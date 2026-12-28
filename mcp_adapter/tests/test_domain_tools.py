@@ -45,7 +45,7 @@ class DomainTest(unittest.TestCase):
 
     def test_registry_exposes_all_tools_annotations_and_routes(self):
         defs = get_tool_definitions()
-        self.assertEqual(len(defs), 69)
+        self.assertEqual(len(defs), 70)
         self.assertTrue(defs['h3_list_loras'].annotations.read_only_hint)
         self.assertTrue(defs['h3_job_status'].annotations.read_only_hint)
         self.assertFalse(defs['h3_job_status'].annotations.destructive_hint)
@@ -136,6 +136,8 @@ class DomainTest(unittest.TestCase):
             excluded_tags=['blurry'],
             active_only=False,
             continuation_only=True,
+            include_kinds=['box', 'layer', 'patch'],
+            include_partial_patches=True,
             include_video=True,
             include_overlap=True,
             link_mode='hardlink',
@@ -149,9 +151,59 @@ class DomainTest(unittest.TestCase):
         self.assertEqual(captured_dataset_body['required_tags'], ['keeper'])
         self.assertEqual(captured_dataset_body['excluded_tags'], ['blurry'])
         self.assertTrue(captured_dataset_body['continuation_only'])
+        self.assertEqual(captured_dataset_body['include_kinds'], ['box', 'layer', 'patch'])
+        self.assertTrue(captured_dataset_body['include_partial_patches'])
         self.assertEqual(captured_dataset_body['link_mode'], 'hardlink')
         with self.assertRaises(StudioError):
             self.tools.h3_export_dataset('   ')
+        with self.assertRaises(StudioError):
+            self.tools.h3_export_dataset()
+        with self.assertRaises(StudioError):
+            self.tools.h3_export_dataset('p1', project_ids=['p1', 'p2'])
+        with self.assertRaises(StudioError):
+            self.tools.h3_export_dataset(project_ids=['p1', 'p2'], folder='Curated')
+
+        captured_corpus_bodies: list[dict] = []
+
+        def _export_corpus_handler(req):
+            body = json.loads(req['body'].decode()) if req.get('body') else {}
+            captured_corpus_bodies.append(body)
+            return (
+                200,
+                {
+                    'ok': True,
+                    'format': 'h3c-dataset-v1',
+                    'project_ids': body.get('project_ids') or ['p1', 'p2'],
+                    'folder': body.get('folder'),
+                    'output_dir': '/out/h3_datasets/corpus_v1',
+                    'sample_count': 6,
+                    'skipped_count': 1,
+                    'splits': {
+                        'train_sequences': ['seq_a'],
+                        'test_sequences': ['seq_b'],
+                        'counts': {'train': 4, 'test': 2},
+                    },
+                },
+            )
+
+        self.host.routes[('POST', '/h3c/datasets/export')] = _export_corpus_handler
+        corpus_ds = self.tools.h3_export_dataset(
+            project_ids=['p1', 'p2'],
+            output_dir='corpus_v1',
+            min_rating=4,
+            test_fraction=0.3,
+            split_seed=7,
+        )
+        self.assertTrue(corpus_ds['ok'])
+        self.assertEqual(corpus_ds['sample_count'], 6)
+        self.assertEqual(captured_corpus_bodies[0]['project_ids'], ['p1', 'p2'])
+        self.assertEqual(captured_corpus_bodies[0]['test_fraction'], 0.3)
+        self.assertEqual(captured_corpus_bodies[0]['split_seed'], 7)
+
+        folder_ds = self.tools.h3_export_dataset(folder='Curated', min_rating=3)
+        self.assertTrue(folder_ds['ok'])
+        self.assertEqual(captured_corpus_bodies[1]['folder'], 'Curated')
+        self.assertEqual(captured_corpus_bodies[1]['min_rating'], 3)
 
         self.route('POST', '/h3c/projects/import', {'project': {'id': 'p3', 'title': 'Imp'}})
         imported = self.tools.h3_project_import_json(exported['archive_json'])

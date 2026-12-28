@@ -11,6 +11,8 @@ from . import timeline as rules
 
 LIGHTNESS_STEP = 4.5
 COLOR_STEP = 8.0
+CHROMA_STEP = 6.0
+WB_SHIFT_THRESHOLD = 0.12
 TEXTURE_STEP = 0.25
 TEXTURE_BANDS = ((2, 8), (8, 32), (32, 128))
 HOLD_STEPS = 2
@@ -257,6 +259,78 @@ def adjacent_color_step(before_frames, after_frames):
     base_lab = lab_mean(before_frames[-min(len(before_frames), 2):])
     head_lab = lab_mean(after_frames[:min(len(after_frames), 2)])
     return float(np.hypot(head_lab[1] - base_lab[1], head_lab[2] - base_lab[2]))
+
+
+def _mean_rgb_255(frame):
+    arr = np.asarray(frame, dtype=np.float64)[..., :3]
+    if arr.size == 0:
+        return np.zeros(3, dtype=np.float64)
+    if np.issubdtype(np.asarray(frame).dtype, np.floating) and float(arr.max()) <= 1.0 + 1e-6:
+        arr = arr * 255.0
+    return arr.reshape(-1, 3).mean(axis=0)
+
+
+def adjacent_chroma_step(before_frames, after_frames, *, fps=None):
+    """Boundary chromatic (CIELAB a*b*) and white-balance (R/G, B/G ratio) shift across a seam.
+
+    Scans the same post-seam ramp window as `adjacent_luma_step` so color/WB shifts missed by
+    scalar luma gain blending are detected.
+    """
+    empty = {
+        "delta_a": 0.0,
+        "delta_b": 0.0,
+        "delta_ab": 0.0,
+        "wb_rg_delta": 0.0,
+        "wb_bg_delta": 0.0,
+        "wb_shift": 0.0,
+        "direction": "",
+        "flagged": False,
+    }
+    if not before_frames or not after_frames:
+        return empty
+    ref_frames = before_frames[-min(len(before_frames), 2):]
+    base_lab = lab_mean(ref_frames)
+    base_rgb = np.mean([_mean_rgb_255(f) for f in ref_frames], axis=0)
+    scale = max(1.0, float(fps or rules.FPS) / rules.FPS)
+    window = max(1, min(len(after_frames), round(4 * scale)))
+    candidates = after_frames[:window]
+    best_da = best_db = best_ab = 0.0
+    best_idx = 0
+    for idx, frame in enumerate(candidates):
+        lab = _lab(frame)
+        da = float(lab[1] - base_lab[1])
+        db = float(lab[2] - base_lab[2])
+        dab = float(np.hypot(da, db))
+        if idx == 0 or dab > best_ab:
+            best_da, best_db, best_ab = da, db, dab
+            best_idx = idx
+    after_rgb = _mean_rgb_255(candidates[best_idx])
+    wb_rg_delta = wb_bg_delta = wb_shift = 0.0
+    if float(base_rgb[1]) >= 10.0 and float(after_rgb[1]) >= 10.0:
+        rg_b = float(base_rgb[0] / base_rgb[1])
+        bg_b = float(base_rgb[2] / base_rgb[1])
+        rg_a = float(after_rgb[0] / after_rgb[1])
+        bg_a = float(after_rgb[2] / after_rgb[1])
+        wb_rg_delta = (rg_a - rg_b) / max(rg_b, 0.1)
+        wb_bg_delta = (bg_a - bg_b) / max(bg_b, 0.1)
+        wb_shift = max(abs(wb_rg_delta), abs(wb_bg_delta))
+    direction = ""
+    if best_ab > 1e-6:
+        if abs(best_db) >= abs(best_da):
+            direction = "warmer" if best_db > 0 else "cooler"
+        else:
+            direction = "redder" if best_da > 0 else "greener"
+    flagged = bool(best_ab >= CHROMA_STEP or wb_shift >= WB_SHIFT_THRESHOLD)
+    return {
+        "delta_a": round(best_da, 2),
+        "delta_b": round(best_db, 2),
+        "delta_ab": round(best_ab, 2),
+        "wb_rg_delta": round(wb_rg_delta, 4),
+        "wb_bg_delta": round(wb_bg_delta, 4),
+        "wb_shift": round(wb_shift, 4),
+        "direction": direction,
+        "flagged": flagged,
+    }
 
 
 def _to_common_grid(frame, gh, gw):

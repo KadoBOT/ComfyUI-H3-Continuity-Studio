@@ -1,0 +1,356 @@
+"""Shared continuity node resolution for disk-cache hashing and run provenance.
+
+Centralizes active model-branch selection, passthrough input filtering, bundled seam LoRA
+resolution, and per-clip ``lora_overrides`` normalization so ``disk_cache.GraphHasher`` and
+``run_record.generation`` stay in sync and future continuity widget additions cannot silently
+drift across caching and provenance.
+
+This module intentionally avoids top-level imports of ``torch``, ``safetensors``, or ComfyUI
+packages so it can be imported in lightweight / host-only environments.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+WEIGHTS_DIR = Path(__file__).resolve().parent / "weights"
+SEAM_LORA_FILENAME = "h3_seam_continuity_lora_v1.safetensors"
+
+# Explicit per-node input classification for schema-drift guardrails.
+# Every input declared in `define_schema` for these three continuity nodes MUST be listed here.
+CONTINUITY_NODE_INPUTS: dict[str, dict[str, str]] = {
+    "H3C_ContinuationModel": {
+        "model": "model_branch",
+        "continuation_model": "model_branch",
+        "segment": "segment_selector",
+        "stg_scale": "stg",
+        "stg_mode": "stg",
+        "stg_blocks": "stg",
+        "stg_start": "stg",
+        "stg_end": "stg",
+        "seam_lora_strength": "seam_lora",
+        "seam_lora_scoped": "seam_lora",
+    },
+    "H3C_ClipLoraRouter": {
+        "model": "model_branch",
+        "continuation_model": "model_branch",
+        "segment": "segment_selector",
+        "clip": "preserved_input",
+        "lora_stack": "preserved_input",
+        "seam_lora_strength": "seam_lora",
+        "seam_lora_scoped": "seam_lora",
+    },
+    "H3C_ContinuityProtection": {
+        "model": "passthrough_active",
+        "latent": "passthrough_active",
+        "enabled": "passthrough_active",
+        "segment": "segment_selector",
+        "strength": "protection_only",
+        "mode": "protection_only",
+        "attention_balance": "protection_only",
+        "attention_blocks": "protection_only",
+        "feature_guard": "protection_only",
+        "tail_noise_aug": "protection_only",
+        "seam_adapter_strength": "protection_only",
+        "on_context_windows": "protection_only",
+    },
+}
+
+PROTECTION_PASSTHROUGH_ALLOWLIST: frozenset[str] = frozenset(
+    name for name, role in CONTINUITY_NODE_INPUTS["H3C_ContinuityProtection"].items()
+    if role == "passthrough_active"
+)
+ROUTER_PRESERVED_INPUTS: frozenset[str] = frozenset(
+    name for name, role in CONTINUITY_NODE_INPUTS["H3C_ClipLoraRouter"].items()
+    if role == "preserved_input"
+)
+MODEL_BRANCH_NODES: frozenset[str] = frozenset({"H3C_ContinuationModel", "H3C_ClipLoraRouter"})
+
+
+@dataclass(frozen=True)
+class ActiveSeamLora:
+    """Resolved bundled seam continuity LoRA configuration on an active continuing clip."""
+
+    name: str
+    path: Path
+    strength: float | None  # None when strength is a linked node output rather than a literal
+    scoped: bool | None  # None when scoped is a linked node output rather than a literal
+    strength_is_link: bool = False
+    scoped_is_link: bool = False
+
+    def run_record_entry(self) -> dict[str, Any] | None:
+        if self.strength_is_link or self.strength is None or self.strength <= 0.0:
+            return None
+        return {
+            "name": self.name,
+            "strength": self.strength,
+            "scoped": bool(self.scoped),
+        }
+
+
+@dataclass(frozen=True)
+class NormalizedLoraOverride:
+    """Normalized active per-clip LoRA override entry."""
+
+    name: str
+    strength_model: float | None
+    strength_clip: float
+
+    def hash_tuple(self) -> tuple[str, float | None, float]:
+        return (self.name, self.strength_model, self.strength_clip)
+
+    def run_record_entry(
+        self,
+        *,
+        include_model: bool = True,
+        include_clip: bool = True,
+    ) -> dict[str, Any] | None:
+        has_model = include_model and self.strength_model is not None and self.strength_model != 0.0
+        has_clip = include_clip and self.strength_clip != 0.0
+        if not has_model and not has_clip:
+            return None
+        entry: dict[str, Any] = {"name": self.name}
+        if has_model:
+            entry["strength"] = self.strength_model
+        if has_clip:
+            entry["strength_clip"] = self.strength_clip
+        return entry
+
+
+@dataclass(frozen=True)
+class ResolvedContinuityNode:
+    """Normalized node inputs and sidecar LoRA/weight metadata for hashing."""
+
+    inputs: dict[str, Any]
+    active_model_input: str | None = None
+    seam_lora: ActiveSeamLora | None = None
+    lora_overrides: tuple[NormalizedLoraOverride, ...] = ()
+    clip_linked: bool = False
+    clip_lora_overrides: tuple[NormalizedLoraOverride, ...] = ()
+
+
+def is_link(value: Any) -> bool:
+    """Return True if `value` is a ComfyUI prompt link `[node_id, slot]`."""
+    return (
+        isinstance(value, (list, tuple))
+        and len(value) == 2
+        and isinstance(value[0], (str, int))
+        and not isinstance(value[0], bool)
+        and isinstance(value[1], int)
+        and not isinstance(value[1], bool)
+    )
+
+
+def _finite_float(value: Any) -> float | None:
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, (int, float)):
+        fval = float(value)
+        return fval if math.isfinite(fval) else None
+    if isinstance(value, str):
+        try:
+            fval = float(value.strip())
+        except ValueError:
+            return None
+        return fval if math.isfinite(fval) else None
+    return None
+
+
+def seam_lora_filename() -> str:
+    lc = sys.modules.get("h3_continuity.learned_continuity")
+    if lc is not None and hasattr(lc, "SEAM_LORA_FILENAME"):
+        return str(lc.SEAM_LORA_FILENAME)
+    return SEAM_LORA_FILENAME
+
+
+def seam_lora_path() -> Path:
+    lc = sys.modules.get("h3_continuity.learned_continuity")
+    if lc is not None and hasattr(lc, "WEIGHTS_DIR") and hasattr(lc, "SEAM_LORA_FILENAME"):
+        return Path(lc.WEIGHTS_DIR) / str(lc.SEAM_LORA_FILENAME)
+    return WEIGHTS_DIR / SEAM_LORA_FILENAME
+
+
+def active_model_input(inputs: dict[str, Any], continues: bool) -> str:
+    """Select the active model input name for H3C_ContinuationModel / H3C_ClipLoraRouter."""
+    if continues and is_link(inputs.get("continuation_model")):
+        return "continuation_model"
+    return "model"
+
+
+def inactive_model_input(class_type: str | None, inputs: dict[str, Any], continues: bool) -> str | None:
+    """Return the unused model input name to prune when traversing upstream links, or None."""
+    if class_type not in MODEL_BRANCH_NODES:
+        return None
+    return "model" if active_model_input(inputs, continues) == "continuation_model" else "continuation_model"
+
+
+def resolve_seam_lora(inputs: dict[str, Any], continues: bool) -> ActiveSeamLora | None:
+    """Resolve active bundled seam LoRA settings on H3C_ContinuationModel / H3C_ClipLoraRouter.
+
+    Returns None whenever `continues` is False or `seam_lora_strength` is absent / <= 0.
+    """
+    if not continues:
+        return None
+    raw_strength = inputs.get("seam_lora_strength")
+    raw_scoped = inputs.get("seam_lora_scoped", False)
+    if is_link(raw_strength):
+        return ActiveSeamLora(
+            name=seam_lora_filename(),
+            path=seam_lora_path(),
+            strength=None,
+            scoped=None if is_link(raw_scoped) else bool(raw_scoped),
+            strength_is_link=True,
+            scoped_is_link=is_link(raw_scoped),
+        )
+    strength = _finite_float(raw_strength)
+    if strength is None or strength <= 0.0:
+        return None
+    return ActiveSeamLora(
+        name=seam_lora_filename(),
+        path=seam_lora_path(),
+        strength=strength,
+        scoped=None if is_link(raw_scoped) else bool(raw_scoped),
+        strength_is_link=False,
+        scoped_is_link=is_link(raw_scoped),
+    )
+
+
+def normalize_lora_overrides(lora_overrides: Any) -> tuple[NormalizedLoraOverride, ...]:
+    """Normalize per-clip `segment.lora_overrides`, dropping disabled, unnamed, or zero-strength entries."""
+    result: list[NormalizedLoraOverride] = []
+    for override in lora_overrides or ():
+        if not isinstance(override, dict) or not override.get("enabled", True):
+            continue
+        raw_name = override.get("name")
+        if not isinstance(raw_name, str):
+            continue
+        name = raw_name.strip()
+        if not name or name == "None":
+            continue
+        sm_raw = override.get("strength_model", 1.0)
+        sc_raw = override.get("strength_clip")
+        sm = _finite_float(sm_raw)
+        sc = 0.0 if sc_raw is None else _finite_float(sc_raw)
+        sc_val = 0.0 if sc is None else sc
+        sm_zero = sm is not None and sm == 0.0
+        sc_zero = sc_val == 0.0
+        if sm_zero and sc_zero:
+            continue
+        result.append(NormalizedLoraOverride(name=name, strength_model=sm, strength_clip=sc_val))
+    return tuple(result)
+
+
+def resolve_continuation_model(inputs: dict[str, Any], continues: bool) -> ResolvedContinuityNode:
+    """Resolve active inputs and optional bundled seam LoRA for H3C_ContinuationModel."""
+    active = active_model_input(inputs, continues)
+    filtered = {key: value for key, value in inputs.items() if key == active}
+    stg_raw = inputs.get("stg_scale")
+    stg_val = _finite_float(stg_raw)
+    if is_link(stg_raw) or (stg_val is not None and stg_val > 0.0):
+        for stg_key in ("stg_scale", "stg_mode", "stg_blocks", "stg_start", "stg_end"):
+            if stg_key in inputs:
+                filtered[stg_key] = inputs[stg_key]
+    seam_lora = resolve_seam_lora(inputs, continues)
+    if seam_lora is not None:
+        filtered["seam_lora_strength"] = (
+            inputs["seam_lora_strength"] if seam_lora.strength_is_link else seam_lora.strength
+        )
+        filtered["seam_lora_scoped"] = (
+            inputs["seam_lora_scoped"] if seam_lora.scoped_is_link else bool(seam_lora.scoped)
+        )
+    return ResolvedContinuityNode(
+        inputs=filtered,
+        active_model_input=active,
+        seam_lora=seam_lora,
+    )
+
+
+def resolve_clip_lora_router(
+    inputs: dict[str, Any],
+    continues: bool,
+    lora_overrides: Any = None,
+) -> ResolvedContinuityNode:
+    """Resolve active model branch, preserved links, optional bundled seam LoRA, and normalized per-clip LoRAs for H3C_ClipLoraRouter."""
+    active = active_model_input(inputs, continues)
+    keep = ROUTER_PRESERVED_INPUTS | {active}
+    filtered = {key: value for key, value in inputs.items() if key in keep}
+    clip_linked = is_link(inputs.get("clip"))
+    seam_lora = resolve_seam_lora(inputs, continues)
+    if seam_lora is not None:
+        filtered["seam_lora_strength"] = (
+            inputs["seam_lora_strength"] if seam_lora.strength_is_link else seam_lora.strength
+        )
+        filtered["seam_lora_scoped"] = (
+            inputs["seam_lora_scoped"] if seam_lora.scoped_is_link else bool(seam_lora.scoped)
+        )
+    normalized = normalize_lora_overrides(lora_overrides)
+    if not clip_linked:
+        normalized = tuple(
+            item for item in normalized if item.strength_model is None or item.strength_model != 0.0
+        )
+    return ResolvedContinuityNode(
+        inputs=filtered,
+        active_model_input=active,
+        seam_lora=seam_lora,
+        lora_overrides=normalized,
+        clip_linked=clip_linked,
+    )
+
+
+def _timeline_json_lora_overrides(inputs: dict[str, Any]) -> list[dict[str, Any]]:
+    """Fallback extraction of per-box lora_overrides from H3C_Timeline's literal timeline JSON input."""
+    raw_tl = inputs.get("timeline")
+    if not isinstance(raw_tl, str) or not raw_tl.strip():
+        return []
+    try:
+        data = json.loads(raw_tl)
+    except ValueError:
+        return []
+    if not isinstance(data, dict):
+        return []
+    boxes = data.get("boxes")
+    if not isinstance(boxes, list) or not boxes:
+        return []
+    render_box = inputs.get("render_box")
+    if is_link(render_box):
+        render_box = None
+    elif render_box is None or render_box == 0:
+        render_box = data.get("render_box")
+    if isinstance(render_box, int) and not isinstance(render_box, bool) and 1 <= render_box <= len(boxes):
+        target_boxes = [boxes[render_box - 1]]
+    else:
+        target_boxes = boxes
+    collected: list[dict[str, Any]] = []
+    for box in target_boxes:
+        if not isinstance(box, dict):
+            continue
+        overrides = box.get("lora_overrides")
+        if isinstance(overrides, list):
+            collected.extend(overrides)
+    return collected
+
+
+def resolve_timeline_clip_loras(
+    inputs: dict[str, Any],
+    lora_overrides: Any = None,
+) -> ResolvedContinuityNode:
+    """Resolve active per-clip CLIP LoRA overrides (non-zero strength_clip) for H3C_Timeline."""
+    source = lora_overrides if lora_overrides is not None else _timeline_json_lora_overrides(inputs)
+    clip_overrides = tuple(
+        item for item in normalize_lora_overrides(source) if item.strength_clip != 0.0
+    )
+    return ResolvedContinuityNode(
+        inputs=inputs,
+        clip_linked=is_link(inputs.get("clip")),
+        clip_lora_overrides=clip_overrides,
+    )
+
+
+def filter_protection_passthrough_inputs(inputs: dict[str, Any]) -> dict[str, Any]:
+    """Keep only allowlisted active passthrough inputs on H3C_ContinuityProtection."""
+    return {key: value for key, value in inputs.items() if key in PROTECTION_PASSTHROUGH_ALLOWLIST}

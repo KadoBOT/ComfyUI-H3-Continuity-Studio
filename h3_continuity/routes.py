@@ -158,6 +158,7 @@ STATUS_ROUTE = "/h3c/timeline/status"
 IMPORT_VIDEO_ROUTE = "/h3c/timeline/import-video"
 VIDEO_BUILD_ROUTE = "/h3c/timeline/video/build"
 EXPORT_STEMS_ROUTE = "/h3c/timeline/export/stems"
+EXPORT_INTERCHANGE_ROUTE = "/h3c/timeline/export/interchange"
 REGENERATION_ROUTE = "/h3c/timeline/regeneration"
 BATCH_PLAN_ROUTE = "/h3c/timeline/batch-plan"
 BATCHES_ROUTE = "/h3c/timeline/batches"
@@ -491,6 +492,16 @@ async def timeline_export_stems(request):
     return web.json_response(result, status=200 if result.get("ok") else 400)
 
 
+async def timeline_export_interchange(request):
+    from . import timeline_node
+    try:
+        body = await request.json()
+    except ValueError:
+        return web.json_response({"ok": False, "error": "H3 Timeline: the interchange export request is not JSON"}, status=400)
+    result = await _run_cancellable(_SEQUENCE_EXECUTOR, timeline_node.request_export_interchange, body)
+    return web.json_response(result, status=200 if result.get("ok") else 400)
+
+
 async def timeline_regeneration(request):
     from . import regeneration
     body = await _object(request)
@@ -689,6 +700,14 @@ def _continuous_export_preflight_sync(body: dict) -> dict:
         first_segment=first_segment,
         last_segment=last_segment,
         output_suffix=str(body.get("output_suffix") or "_continuous"),
+        timeline=body.get("timeline"),
+        profile=body.get("profile"),
+        codec=body.get("codec") if body.get("codec") is not None else body.get("video_codec"),
+        container=body.get("container"),
+        crf=body.get("crf"),
+        video_bitrate=body.get("video_bitrate"),
+        audio_format=body.get("audio_format"),
+        audio_bitrate=body.get("audio_bitrate"),
     )
 
 
@@ -1791,10 +1810,42 @@ async def project_export_dataset(request):
             excluded_tags=body.get("excluded_tags"),
             active_only=body.get("active_only", False),
             continuation_only=body.get("continuation_only", False),
+            include_kinds=body.get("include_kinds"),
+            include_partial_patches=body.get("include_partial_patches", False),
             include_video=body.get("include_video", True),
             include_overlap=body.get("include_overlap", True),
             link_mode=body.get("link_mode", "hardlink"),
             overwrite=body.get("overwrite", False),
+        )
+        return web.json_response(result)
+    except (ValueError, OSError, KeyError, TypeError, APIError) as error:
+        return web.json_response({"error": str(error)}, status=400)
+
+
+async def datasets_export(request):
+    try:
+        body = await _object(request)
+        if body is None:
+            body = {}
+        result = await _run(
+            _SEQUENCE_EXECUTOR,
+            dataset_export.export_corpus_dataset,
+            project_ids=body.get("project_ids"),
+            folder=body.get("folder"),
+            output_dir=body.get("output_dir"),
+            min_rating=body.get("min_rating", 0),
+            required_tags=body.get("required_tags"),
+            excluded_tags=body.get("excluded_tags"),
+            active_only=body.get("active_only", False),
+            continuation_only=body.get("continuation_only", False),
+            include_kinds=body.get("include_kinds"),
+            include_partial_patches=body.get("include_partial_patches", False),
+            include_video=body.get("include_video", True),
+            include_overlap=body.get("include_overlap", True),
+            link_mode=body.get("link_mode", "hardlink"),
+            overwrite=body.get("overwrite", False),
+            test_fraction=body.get("test_fraction", 0.25),
+            split_seed=body.get("split_seed", 42),
         )
         return web.json_response(result)
     except (ValueError, OSError, KeyError, TypeError, APIError) as error:
@@ -1955,6 +2006,7 @@ def register():
     routes.post(IMPORT_VIDEO_ROUTE)(timeline_import_video)
     routes.post(VIDEO_BUILD_ROUTE)(timeline_video_build)
     routes.post(EXPORT_STEMS_ROUTE)(timeline_export_stems)
+    routes.post(EXPORT_INTERCHANGE_ROUTE)(timeline_export_interchange)
     routes.post(REGENERATION_ROUTE)(timeline_regeneration)
     routes.post(BATCH_PLAN_ROUTE)(timeline_batch_plan)
     routes.get(BATCHES_ROUTE)(timeline_batches_list)
@@ -2029,6 +2081,7 @@ def register():
     routes.post("/h3c/projects/{id}/duplicate")(project_duplicate)
     routes.get("/h3c/projects/{id}/export")(project_export)
     routes.post("/h3c/projects/{id}/export-dataset")(project_export_dataset)
+    routes.post("/h3c/datasets/export")(datasets_export)
     routes.get("/h3c/library/projects")(library_projects_list)
     routes.post("/h3c/library/projects/{id}/meta")(library_project_meta)
     routes.post("/h3c/library/projects/{id}/trash")(library_project_trash)

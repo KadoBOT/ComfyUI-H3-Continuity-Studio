@@ -522,6 +522,44 @@ def _key_kind(key: str) -> tuple[str, str]:
     return "box", key
 
 
+def _entry_target(entry: dict) -> tuple[str | None, str | None]:
+    """Derive `(kind, target_id)` for an active or archived manifest entry across
+    bridge, layer, patch, box, and segment entries."""
+    if not isinstance(entry, dict):
+        return None, None
+    record = entry.get("timeline") if isinstance(entry.get("timeline"), dict) else {}
+    bridge_id = record.get("bridge")
+    if bridge_id:
+        return "bridge", str(bridge_id)
+    if entry.get("box") and "index" not in entry and "layer" not in entry and "patch" not in entry:
+        return "bridge", str(entry["box"])
+    layer_id = entry.get("layer") or record.get("layer")
+    if layer_id:
+        return "layer", str(layer_id)
+    patch_id = entry.get("patch") or record.get("patch")
+    if patch_id:
+        return "patch", str(patch_id)
+    box_id = store.box_of(entry)
+    if box_id:
+        return "box", str(box_id)
+    seg_id = entry.get("index", entry.get("stem", ""))
+    if seg_id != "" and seg_id is not None:
+        return "segment", str(seg_id)
+    return None, None
+
+
+def _clear_manifest_video_caches(manifest: dict) -> bool:
+    """Remove all cached sequence/track video build keys from `manifest`."""
+    removed = False
+    for video_key in ("full_video", "draft_video", "preview_video", "partial_video", "delivery_video"):
+        if manifest.pop(video_key, None) is not None:
+            removed = True
+    for track_key in [k for k in manifest if isinstance(k, str) and k.startswith("track_")]:
+        manifest.pop(track_key, None)
+        removed = True
+    return removed
+
+
 def _entry_files_present(directory: str, entry: dict) -> bool:
     if not entry or not entry.get("stem"):
         return False
@@ -1282,21 +1320,23 @@ def restore_checkpoint(project_id, checkpoint_id, *, client_id: str = "") -> dic
 
                 active_items = _manifest_entries(manifest)
                 active_by_key = {key: (kind, entry) for kind, key, entry in active_items}
-                active_by_created = {
-                    entry["created"]: (kind, key, entry)
-                    for kind, key, entry in active_items
-                    if isinstance(entry.get("created"), str) and entry["created"]
-                }
+                active_by_created = {}
+                for kind, key, entry in active_items:
+                    if isinstance(entry.get("created"), str) and entry["created"]:
+                        _, target_id = _key_kind(key)
+                        active_by_created[(kind, target_id, entry["created"])] = (kind, key, entry)
                 archived_by_created = {}
                 for take in archived_list:
                     entry = take.get("entry")
                     if isinstance(entry, dict) and isinstance(entry.get("created"), str) and entry["created"]:
-                        archived_by_created.setdefault(entry["created"], take)
+                        take_kind, take_target_id = _entry_target(entry)
+                        if take_kind is not None and take_target_id is not None:
+                            archived_by_created.setdefault((take_kind, take_target_id, entry["created"]), take)
 
                 required_stems = {}
 
                 for key, created_id in wanted.items():
-                    kind, _ = _key_kind(key)
+                    kind, target_id = _key_kind(key)
                     if not isinstance(created_id, str) or not created_id:
                         raise ValueError(f"Checkpoint {cid!r} has an invalid take id for {key!r}.")
 
@@ -1311,8 +1351,9 @@ def restore_checkpoint(project_id, checkpoint_id, *, client_id: str = "") -> dic
                         kept_entries[key] = (kind, copy.deepcopy(entry))
                         continue
 
-                    if created_id in active_by_created:
-                        _, _, entry = active_by_created[created_id]
+                    target_created_key = (kind, target_id, created_id)
+                    if target_created_key in active_by_created:
+                        _, _, entry = active_by_created[target_created_key]
                         if not folder_exists or not _entry_files_present(folder, entry):
                             raise ValueError(f"Active take {created_id!r} for {key!r} is missing its files on disk.")
                         stem = entry["stem"]
@@ -1322,7 +1363,7 @@ def restore_checkpoint(project_id, checkpoint_id, *, client_id: str = "") -> dic
                         kept_entries[key] = (kind, copy.deepcopy(entry))
                         continue
 
-                    take = archived_by_created.get(created_id)
+                    take = archived_by_created.get(target_created_key)
                     if take is None:
                         raise ValueError(f"Checkpoint {cid!r} references missing take {created_id!r} for {key!r}.")
                     entry = take["entry"]
@@ -1335,11 +1376,15 @@ def restore_checkpoint(project_id, checkpoint_id, *, client_id: str = "") -> dic
                     required_stems[stem] = key
                     to_restore.append((key, kind, take))
 
-                kept_created = {entry["created"] for _, entry in kept_entries.values() if entry.get("created")}
+                kept_created = {
+                    (kind, _key_kind(key)[1], entry["created"])
+                    for key, (kind, entry) in kept_entries.items()
+                    if entry.get("created")
+                }
                 displaced = [
                     (kind, key, entry)
                     for kind, key, entry in active_items
-                    if entry.get("created") not in kept_created
+                    if (kind, _key_kind(key)[1], entry.get("created")) not in kept_created
                 ]
                 restore_stems = {take["entry"]["stem"] for _, _, take in to_restore}
                 displaced_by_stem = {entry["stem"]: (kind, entry) for kind, _, entry in displaced if entry.get("stem")}
@@ -1412,11 +1457,15 @@ def restore_checkpoint(project_id, checkpoint_id, *, client_id: str = "") -> dic
                             if box_ids:
                                 store.align(new_manifest, box_ids)
 
-                        new_manifest.pop("full_video", None)
-                        new_manifest.pop("preview_video", None)
-                        new_manifest.pop("partial_video", None)
+                        _clear_manifest_video_caches(new_manifest)
                         store.write_manifest(folder, new_manifest, release_held_files=False)
                         manifest_written = True
+                    elif manifest_existed:
+                        candidate_manifest = copy.deepcopy(manifest)
+                        if _clear_manifest_video_caches(candidate_manifest):
+                            new_manifest = candidate_manifest
+                            store.write_manifest(folder, new_manifest, release_held_files=False)
+                            manifest_written = True
 
                 # Phase 3: Update current project to the restored checkpoint's timeline & sequence.
                 save_current(

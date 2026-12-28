@@ -646,6 +646,103 @@
       "is_output_node": false
     },
     {
+      "id": "H3C_ClipLoraRouter",
+      "display_name": "H3 Clip LoRA Router",
+      "module": "h3_continuity/nodes.py",
+      "stage": "continuity",
+      "role": "Routes fresh vs. continuing models and applies per-clip LoRA overrides plus optional LORA_STACK and seam LoRA",
+      "description": "Routes fresh vs. continuing models like H3 Continuation Model and applies an optional LORA_STACK followed by the active clip per-box LoRA overrides without mutating the shared base model or CLIP.",
+      "inputs": [
+        {
+          "name": "model",
+          "type": "MODEL",
+          "optional": false,
+          "advanced": false,
+          "lazy": false,
+          "note": "The model for boxes that start fresh or cut."
+        },
+        {
+          "name": "segment",
+          "type": "SEGMENT",
+          "optional": false,
+          "advanced": false,
+          "lazy": false,
+          "note": "From H3 Timeline or H3 Continue."
+        },
+        {
+          "name": "clip",
+          "type": "CLIP",
+          "optional": true,
+          "advanced": false,
+          "lazy": false,
+          "note": "Optional CLIP model for LoRAs that specify strength_clip."
+        },
+        {
+          "name": "continuation_model",
+          "type": "MODEL",
+          "optional": true,
+          "advanced": false,
+          "lazy": false,
+          "note": "The model for continuing boxes. Unconnected: every box uses model."
+        },
+        {
+          "name": "lora_stack",
+          "type": "LORA_STACK",
+          "optional": true,
+          "advanced": false,
+          "lazy": false,
+          "note": "Optional base LoRA stack applied before per-clip overrides."
+        },
+        {
+          "name": "seam_lora_strength",
+          "type": "FLOAT",
+          "optional": true,
+          "advanced": true,
+          "lazy": false,
+          "note": "Opt-in bundled H3 seam-continuity LoRA strength on continuing boxes (0 = off)."
+        },
+        {
+          "name": "seam_lora_scoped",
+          "type": "BOOLEAN",
+          "optional": true,
+          "advanced": true,
+          "lazy": false,
+          "note": "Apply seam LoRA via quantized-safe seam-window-scoped FP32 sidecar hooks."
+        }
+      ],
+      "outputs": [
+        {
+          "name": "model",
+          "type": "MODEL",
+          "optional": false,
+          "advanced": false,
+          "lazy": false
+        },
+        {
+          "name": "clip",
+          "type": "CLIP",
+          "optional": false,
+          "advanced": false,
+          "lazy": false
+        }
+      ],
+      "upstream": [
+        "UNETLoader (model)",
+        "H3C_Timeline (segment)",
+        "CLIPLoader (clip)"
+      ],
+      "downstream": [
+        "H3C_ContinuityProtection",
+        "BasicGuider"
+      ],
+      "when_to_use": "Use when individual clips need different LoRAs or strengths (configured in Studio Clip LoRAs) or an optional LORA_STACK.",
+      "when_to_skip": "Skip when no clips use per-box lora_overrides or a dynamic LORA_STACK.",
+      "guide_url": "../reference/nodes/#h3-clip-lora-router",
+      "is_deprecated": false,
+      "is_dev_only": false,
+      "is_output_node": false
+    },
+    {
       "id": "H3C_SigmasTail",
       "display_name": "H3 Sigmas Tail",
       "module": "h3_continuity/nodes.py",
@@ -773,6 +870,23 @@
           "advanced": true,
           "lazy": false,
           "default": false
+        },
+        {
+          "name": "segment",
+          "type": "SEGMENT",
+          "optional": true,
+          "advanced": false,
+          "lazy": false,
+          "note": "Optional H3 segment plan; when connected, skips context windows for clips that fit in one window or at most min_frames."
+        },
+        {
+          "name": "min_frames",
+          "type": "INT",
+          "optional": true,
+          "advanced": true,
+          "lazy": false,
+          "default": 0,
+          "note": "Skip context windows when segment is connected and segment.frames <= min_frames (0 = skip whenever the clip fits inside one context window)."
         }
       ],
       "outputs": [
@@ -792,13 +906,14 @@
         }
       ],
       "upstream": [
-        "UNETLoader / H3C_ContinuationModel (model)"
+        "UNETLoader / H3C_ContinuationModel (model)",
+        "H3C_Timeline (segment, optional)"
       ],
       "downstream": [
-        "BasicGuider (model)"
+        "H3C_ContinuityProtection / BasicGuider (model)"
       ],
-      "when_to_use": "Opt-in only when a single clip must exceed 362 frames (15.1 s) in one continuous generation.",
-      "when_to_skip": "Skip for normal multi-clip sequences under 362 frames per clip, or when using H3C_ContinuityProtection (incompatible).",
+      "when_to_use": "Enable when a timeline includes single clips exceeding 362 frames (15.1 s). Wire segment so shorter clips automatically bypass windowing and keep full H3C_ContinuityProtection active.",
+      "when_to_skip": "Skip for sequences where every clip fits inside 362 frames. On mixed-length timelines, wire segment to gate windowing per clip alongside H3C_ContinuityProtection.",
       "guide_url": "../reference/nodes/#h3-context-windows-h3-join-chain",
       "is_deprecated": false,
       "is_dev_only": false,
@@ -1044,6 +1159,19 @@
           "lazy": false,
           "default": 0.0,
           "note": "Opt-in zero-VAE in-loop tapered Flow-Matching noise augmentation on carried prefix tokens (0 = off; try 0.04-0.10 on long chains)."
+        },
+        {
+          "name": "on_context_windows",
+          "type": "COMBO",
+          "optional": true,
+          "advanced": true,
+          "lazy": false,
+          "default": "auto",
+          "options": [
+            "auto",
+            "error"
+          ],
+          "note": "Policy when incoming model carries Context Windows: 'auto' (default) strips unused context windows on single-window clips so full protection runs and passes through with a warning on multi-window clips; 'error' raises ValueError."
         }
       ],
       "outputs": [
@@ -1077,7 +1205,7 @@
         }
       ],
       "upstream": [
-        "H3C_ContinuationModel / UNETLoader (model)",
+        "H3C_ContinuationModel / H3C_ContextWindows / UNETLoader (model)",
         "H3C_Timeline (latent, segment)"
       ],
       "downstream": [
@@ -1086,7 +1214,7 @@
         "H3C_SaveSegment (segment)"
       ],
       "when_to_use": "Recommended for multi-clip continuations, same-scene visual-memory cuts, and visual chunk patches. Wire returned segment into H3C_SaveSegment.",
-      "when_to_skip": "Not compatible with H3C_ContextWindows; disable or bypass when running Context Windows on single ultra-long shots.",
+      "when_to_skip": "Compatible with H3C_ContextWindows on mixed-length timelines: under on_context_windows='auto' (default), short continuing clips strip unused window handlers and stay fully protected while multi-window clips pass through cleanly with a warning. Skip only if you intentionally disable continuity protection.",
       "guide_url": "../reference/nodes/#h3-continuity-protection",
       "is_deprecated": false,
       "is_dev_only": false,
@@ -4457,6 +4585,65 @@
         "confirm_prompt_id"
       ],
       "description": "Human-attested close of a held managed job. Requires explicit reason and matching held prompt id."
+    },
+    {
+      "name": "h3_list_loras",
+      "category": "host",
+      "category_label": "Host & discovery",
+      "routes": [
+        "GET /h3c/loras"
+      ],
+      "read_only": true,
+      "destructive": false,
+      "idempotent": true,
+      "open_world": false,
+      "parameters": [],
+      "description": "List installed LoRA files available for per-clip overrides on H3C_ClipLoraRouter and H3C_Timeline."
+    },
+    {
+      "name": "h3_export_stems",
+      "category": "timeline",
+      "category_label": "Timeline & render",
+      "routes": [
+        "POST /h3c/timeline/export/stems",
+        "POST /h3c/api/v1/projects/{project_id}/export"
+      ],
+      "read_only": false,
+      "destructive": false,
+      "idempotent": true,
+      "open_world": false,
+      "parameters": [
+        "target",
+        "expected_revision",
+        "stem_format",
+        "audio_routing",
+        "generated_gain_db",
+        "soundtrack_gain_db",
+        "audio_clip_protection"
+      ],
+      "description": "Export standalone lossless 24-bit WAV or FLAC audio stems (generated, soundtrack slots, and combined mix) without re-encoding video."
+    },
+    {
+      "name": "h3_export_interchange",
+      "category": "timeline",
+      "category_label": "Timeline & render",
+      "routes": [
+        "POST /h3c/timeline/export/interchange",
+        "POST /h3c/api/v1/projects/{project_id}/export"
+      ],
+      "read_only": false,
+      "destructive": false,
+      "idempotent": true,
+      "open_world": false,
+      "parameters": [
+        "target",
+        "expected_revision",
+        "format",
+        "include_audio_stems",
+        "stem_format",
+        "media_path_mode"
+      ],
+      "description": "Export an editable NLE timeline interchange file (FCPXML 1.11 or CMX 3600 EDL) with multi-track, transition, and J/L audio split parity without re-encoding video."
     }
   ],
   "coverage": {
@@ -4867,6 +5054,31 @@
         ],
         "source": "docs/MCP.md"
       },
+      "clip_lora_overrides": {
+        "exposure": "tools",
+        "skills": [
+          "h3-continuity-api"
+        ],
+        "tools": [
+          "h3_list_loras",
+          "h3_timeline_edit"
+        ],
+        "source": "docs/MCP.md"
+      },
+      "delivery_and_stems": {
+        "exposure": "tools",
+        "skills": [
+          "h3-continuity-video",
+          "h3-continuity-sound",
+          "h3-continuity-api"
+        ],
+        "tools": [
+          "h3_timeline_build_video",
+          "h3_export_stems",
+          "h3_export_interchange"
+        ],
+        "source": "docs/TIMELINE-FULL-VIDEO.md"
+      },
       "layout_playback": {
         "exposure": "browser",
         "skills": [
@@ -4892,7 +5104,7 @@
         "source": "docs/research/2026-11-08-mcp-capability-audit.md"
       }
     },
-    "route_count": 105
+    "route_count": 113
   },
   "guided": {
     "goals": [

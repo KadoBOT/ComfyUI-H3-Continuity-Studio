@@ -3,7 +3,7 @@
 // plus playback events) and exposes `registerAction()` for Milestone 2 surgical quick-create actions.
 import { setText } from './h3c_dom.mjs?v=3674cfc74770';
 import { decorateIcon, icon, setIconLabel } from './h3c_icons.mjs?v=064c7fd982f8';
-import { FrameCaptureController } from './h3c_frame_capture.mjs?v=8a462c217596';
+import { FrameCaptureController } from './h3c_frame_capture.mjs?v=76d3baecc7a2';
 
 const STYLE_ID = 'h3c-transport-style';
 const FPS = 24;

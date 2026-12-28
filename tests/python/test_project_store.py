@@ -2096,6 +2096,151 @@ class ProjectStoreTest(unittest.TestCase):
         self.assertEqual({p["id"] for p in payload["projects"]}, {"p-lower", "p-upper"})
         self.assertEqual(payload["project_id"], project_store.find_project_by_sequence("SEQ_CASE"))
 
+    def test_checkpoint_restore_handles_same_second_created_timestamps_across_targets(self):
+        folder = self._seq_folder("seq_same_sec")
+        shared_ts = "2026-11-29T10:00:00"
+        t_a = _seg_entry(1, "a", shared_ts, seed=101)
+        t_b = _seg_entry(2, "b", shared_ts, seed=202)
+        b_b = _bridge_entry("b", shared_ts, seed=303)
+        l_a = _layer_entry("a", "layer_a2", shared_ts, seed=404)
+        p_1 = {
+            "patch": "patch_1",
+            "stem": "patch@patch_1",
+            "frames": 22,
+            "created": shared_ts,
+            "video": {"file": "patch@patch_1.mp4"},
+            "timeline": {"patch": "patch_1", "seed": 505},
+        }
+        _write_take_files(folder, t_a, b"orig-box-a")
+        _write_take_files(folder, t_b, b"orig-box-b")
+        _write_take_files(folder, b_b, b"orig-bridge-b")
+        _write_take_files(folder, l_a, b"orig-layer-a2")
+        _write_take_files(folder, p_1, b"orig-patch-1")
+
+        manifest = {
+            "version": 1,
+            "name": "seq_same_sec",
+            "segments": [t_a, t_b],
+            "bridges": [b_b],
+            "layers": [l_a],
+            "patches": [p_1],
+            "takes": [],
+        }
+        store.write_manifest(folder, manifest)
+
+        tl1 = document([box("a", 22, prompt="A1", seed=101), box("b", 22, prompt="B1", seed=202)])
+        project_store.save_current("proj-same-sec", title="Same Second", sequence="seq_same_sec", timeline=tl1)
+        cp1 = project_store.save_checkpoint("proj-same-sec", "SameSec CP", timeline=tl1, sequence="seq_same_sec")
+
+        # Archive all original takes and replace them with newer takes.
+        now = datetime.datetime(2026, 11, 29, 10, 5, 0)
+        rel_a = store.move_take(folder, t_a["stem"], now)
+        rel_b = store.move_take(folder, t_b["stem"], now)
+        rel_br = store.move_take(folder, b_b["stem"], now)
+        rel_l = store.move_take(folder, l_a["stem"], now)
+        rel_p = store.move_take(folder, p_1["stem"], now)
+
+        new_ts = "2026-11-29T10:05:00"
+        t_a2 = _seg_entry(1, "a", new_ts, seed=111)
+        t_b2 = _seg_entry(2, "b", new_ts, seed=222)
+        b_b2 = _bridge_entry("b", new_ts, seed=333)
+        l_a2 = _layer_entry("a", "layer_a2", new_ts, seed=444)
+        p_12 = {
+            "patch": "patch_1",
+            "stem": "patch@patch_1",
+            "frames": 22,
+            "created": new_ts,
+            "video": {"file": "patch@patch_1.mp4"},
+            "timeline": {"patch": "patch_1", "seed": 555},
+        }
+        _write_take_files(folder, t_a2, b"new-box-a")
+        _write_take_files(folder, t_b2, b"new-box-b")
+        _write_take_files(folder, b_b2, b"new-bridge-b")
+        _write_take_files(folder, l_a2, b"new-layer-a2")
+        _write_take_files(folder, p_12, b"new-patch-1")
+
+        manifest["segments"] = [t_a2, t_b2]
+        manifest["bridges"] = [b_b2]
+        manifest["layers"] = [l_a2]
+        manifest["patches"] = [p_12]
+        manifest["takes"] = [
+            {"index": 1, "archived": new_ts, "folder": rel_a},
+            {"index": 2, "archived": new_ts, "folder": rel_b},
+            {"bridge": "b", "archived": new_ts, "folder": rel_br},
+            {"layer": "layer_a2", "archived": new_ts, "folder": rel_l},
+            {"patch": "patch_1", "archived": new_ts, "folder": rel_p},
+        ]
+        store.write_manifest(folder, manifest)
+
+        tl2 = document([box("a", 22, prompt="A2", seed=111), box("b", 22, prompt="B2", seed=222)])
+        project_store.save_current("proj-same-sec", title="Same Second", sequence="seq_same_sec", timeline=tl2)
+
+        # Restore cp1: every target sharing `shared_ts` must restore cleanly without stem conflicts.
+        restored = project_store.restore_checkpoint("proj-same-sec", cp1["id"])
+        self.assertEqual(restored["project"]["timeline"]["boxes"][0]["prompt"], "A1")
+        self.assertEqual(restored["project"]["timeline"]["boxes"][1]["prompt"], "B1")
+        self.assertEqual(Path(folder, "seg_0001.mp4").read_bytes(), b"orig-box-a")
+        self.assertEqual(Path(folder, "seg_0002.mp4").read_bytes(), b"orig-box-b")
+        self.assertEqual(Path(folder, "bridge@b.mp4").read_bytes(), b"orig-bridge-b")
+        self.assertEqual(Path(folder, "layer@layer_a2.mp4").read_bytes(), b"orig-layer-a2")
+        self.assertEqual(Path(folder, "patch@patch_1.mp4").read_bytes(), b"orig-patch-1")
+
+        reloaded = store.load_manifest(folder)
+        self.assertEqual([e["created"] for e in reloaded["segments"]], [shared_ts, shared_ts])
+        self.assertEqual(reloaded["bridges"][0]["created"], shared_ts)
+        self.assertEqual(reloaded["layers"][0]["created"], shared_ts)
+        self.assertEqual(reloaded["patches"][0]["created"], shared_ts)
+
+    def test_checkpoint_restore_purges_all_cached_video_keys_from_manifest(self):
+        folder = self._seq_folder("seq_vid_purge")
+        t1 = _seg_entry(1, "a", "2026-11-29T11:00:01", seed=1)
+        _write_take_files(folder, t1, b"v1")
+        store.write_manifest(folder, {"version": 1, "name": "seq_vid_purge", "segments": [t1], "takes": []})
+
+        tl1 = document([box("a", 22, prompt="V1", seed=1)])
+        project_store.save_current("proj-vid-purge", title="Vid Purge", sequence="seq_vid_purge", timeline=tl1)
+        cp1 = project_store.save_checkpoint("proj-vid-purge", "Cut 1", timeline=tl1, sequence="seq_vid_purge")
+
+        # Archive t1, replace with t2, and populate every cached video key in manifest.json.
+        now = datetime.datetime(2026, 11, 29, 11, 5, 0)
+        rel_t1 = store.move_take(folder, t1["stem"], now)
+        t2 = _seg_entry(1, "a", "2026-11-29T11:05:00", seed=2)
+        _write_take_files(folder, t2, b"v2")
+        cached_keys = (
+            "full_video",
+            "draft_video",
+            "preview_video",
+            "partial_video",
+            "delivery_video",
+            "track_full",
+            "track_draft",
+            "track_delivery",
+        )
+        manifest_with_caches = {
+            "version": 1,
+            "name": "seq_vid_purge",
+            "segments": [t2],
+            "takes": [{"index": 1, "archived": now.isoformat(timespec="seconds"), "folder": rel_t1}],
+            **{k: {"file": f"{k}.mp4", "sources": "1"} for k in cached_keys},
+        }
+        store.write_manifest(folder, manifest_with_caches)
+
+        project_store.restore_checkpoint("proj-vid-purge", cp1["id"])
+        after = store.load_manifest(folder)
+        for key in cached_keys:
+            self.assertNotIn(key, after, f"restore_checkpoint must remove stale {key!r} cache key")
+
+        # Also verify cached video keys are purged even when no takes are swapped.
+        manifest_no_swap = store.load_manifest(folder)
+        for key in cached_keys:
+            manifest_no_swap[key] = {"file": f"{key}_2.mp4", "sources": "1"}
+        store.write_manifest(folder, manifest_no_swap)
+
+        project_store.restore_checkpoint("proj-vid-purge", cp1["id"])
+        after_no_swap = store.load_manifest(folder)
+        for key in cached_keys:
+            self.assertNotIn(key, after_no_swap, f"restore_checkpoint must purge {key!r} even without take swaps")
+
 
 if __name__ == "__main__":
     unittest.main()

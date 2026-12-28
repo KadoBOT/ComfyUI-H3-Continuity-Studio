@@ -2,7 +2,7 @@
   "id": "b7c4e9a2-51f8-4d3b-9e6a-1f2c8d4a7b91",
   "revision": 0,
   "last_node_id": 14,
-  "last_link_id": 22,
+  "last_link_id": 25,
   "nodes": [
     {
       "id": 1,
@@ -359,7 +359,8 @@
           "name": "segment",
           "type": "H3C_SEGMENT",
           "links": [
-            16
+            16,
+            18
           ]
         },
         {
@@ -481,7 +482,7 @@
       "id": 7,
       "type": "BasicGuider",
       "pos": [
-        920,
+        1280,
         40
       ],
       "size": [
@@ -489,14 +490,14 @@
         54
       ],
       "flags": {},
-      "order": 7,
+      "order": 8,
       "mode": 0,
       "inputs": [
         {
           "localized_name": "model",
           "name": "model",
           "type": "MODEL",
-          "link": 5
+          "link": 23
         },
         {
           "localized_name": "conditioning",
@@ -523,7 +524,7 @@
       "id": 8,
       "type": "BasicScheduler",
       "pos": [
-        920,
+        1280,
         140
       ],
       "size": [
@@ -531,7 +532,7 @@
         106
       ],
       "flags": {},
-      "order": 6,
+      "order": 7,
       "mode": 0,
       "inputs": [
         {
@@ -596,7 +597,7 @@
       "id": 9,
       "type": "RandomNoise",
       "pos": [
-        920,
+        1280,
         290
       ],
       "size": [
@@ -604,7 +605,7 @@
         82
       ],
       "flags": {},
-      "order": 8,
+      "order": 9,
       "mode": 0,
       "inputs": [
         {
@@ -642,7 +643,7 @@
       "id": 10,
       "type": "KSamplerSelect",
       "pos": [
-        920,
+        1280,
         420
       ],
       "size": [
@@ -650,7 +651,7 @@
         58
       ],
       "flags": {},
-      "order": 9,
+      "order": 10,
       "mode": 0,
       "inputs": [
         {
@@ -687,7 +688,7 @@
       "id": 11,
       "type": "SamplerCustomAdvanced",
       "pos": [
-        1210,
+        1570,
         140
       ],
       "size": [
@@ -695,7 +696,7 @@
         120
       ],
       "flags": {},
-      "order": 10,
+      "order": 11,
       "mode": 0,
       "inputs": [
         {
@@ -726,7 +727,7 @@
           "localized_name": "latent_image",
           "name": "latent_image",
           "type": "LATENT",
-          "link": 11
+          "link": 24
         }
       ],
       "outputs": [
@@ -736,7 +737,6 @@
           "type": "LATENT",
           "links": [
             17,
-            18,
             19
           ]
         },
@@ -753,17 +753,17 @@
     },
     {
       "id": 12,
-      "type": "VAEDecode",
+      "type": "H3C_ContextAVDecode",
       "pos": [
-        1520,
-        80
+        1880,
+        140
       ],
       "size": [
-        180,
-        54
+        320,
+        220
       ],
       "flags": {},
-      "order": 11,
+      "order": 12,
       "mode": 0,
       "inputs": [
         {
@@ -777,69 +777,258 @@
           "name": "vae",
           "type": "VAE",
           "link": 13
+        },
+        {
+          "localized_name": "audio_vae",
+          "name": "audio_vae",
+          "type": "VAE",
+          "link": 15,
+          "shape": 7
+        },
+        {
+          "localized_name": "segment",
+          "name": "segment",
+          "type": "H3C_SEGMENT",
+          "link": 18,
+          "shape": 7
+        },
+        {
+          "localized_name": "audio_normalize",
+          "name": "audio_normalize",
+          "type": "COMBO",
+          "widget": {
+            "name": "audio_normalize"
+          },
+          "link": null,
+          "shape": 7
+        },
+        {
+          "localized_name": "halo_ticks",
+          "name": "halo_ticks",
+          "type": "INT",
+          "widget": {
+            "name": "halo_ticks"
+          },
+          "link": null,
+          "shape": 7
+        },
+        {
+          "localized_name": "core_ticks",
+          "name": "core_ticks",
+          "type": "INT",
+          "widget": {
+            "name": "core_ticks"
+          },
+          "link": null,
+          "shape": 7
+        },
+        {
+          "localized_name": "video_output",
+          "name": "video_output",
+          "type": "COMBO",
+          "widget": {
+            "name": "video_output"
+          },
+          "link": null,
+          "shape": 7
         }
       ],
       "outputs": [
         {
-          "localized_name": "IMAGE",
-          "name": "IMAGE",
+          "localized_name": "images",
+          "name": "images",
           "type": "IMAGE",
           "links": [
             20
           ]
-        }
-      ],
-      "properties": {
-        "Node name for S&R": "VAEDecode"
-      }
-    },
-    {
-      "id": 13,
-      "type": "VAEDecodeAudio",
-      "pos": [
-        1520,
-        190
-      ],
-      "size": [
-        180,
-        54
-      ],
-      "flags": {},
-      "order": 12,
-      "mode": 0,
-      "inputs": [
-        {
-          "localized_name": "samples",
-          "name": "samples",
-          "type": "LATENT",
-          "link": 18
         },
         {
-          "localized_name": "vae",
-          "name": "vae",
-          "type": "VAE",
-          "link": 15
-        }
-      ],
-      "outputs": [
-        {
-          "localized_name": "AUDIO",
-          "name": "AUDIO",
+          "localized_name": "audio",
+          "name": "audio",
           "type": "AUDIO",
           "links": [
             21
           ]
+        },
+        {
+          "localized_name": "info",
+          "name": "info",
+          "type": "STRING",
+          "links": []
         }
       ],
       "properties": {
-        "Node name for S&R": "VAEDecodeAudio"
+        "Node name for S&R": "H3C_ContextAVDecode"
+      },
+      "widgets_values": [
+        "raw",
+        40,
+        256,
+        "full_clip",
+        "auto",
+        73,
+        17,
+        17,
+        0.0
+      ],
+      "widgets_values_named": {
+        "audio_normalize": "raw",
+        "halo_ticks": 40,
+        "core_ticks": 256,
+        "video_output": "full_clip",
+        "vae_streaming": "auto",
+        "vae_chunk_frames": 73,
+        "vae_halo_frames": 17,
+        "vae_overlap_frames": 17,
+        "vae_calibrator_strength": 0.0
+      }
+    },
+    {
+      "id": 13,
+      "type": "H3C_ContinuityProtection",
+      "pos": [
+        910,
+        40
+      ],
+      "size": [
+        310,
+        210
+      ],
+      "flags": {},
+      "order": 6,
+      "mode": 0,
+      "inputs": [
+        {
+          "localized_name": "model",
+          "name": "model",
+          "type": "MODEL",
+          "link": 5
+        },
+        {
+          "localized_name": "latent",
+          "name": "latent",
+          "type": "LATENT",
+          "link": 11
+        },
+        {
+          "localized_name": "segment",
+          "name": "segment",
+          "type": "H3C_SEGMENT",
+          "link": 16
+        },
+        {
+          "localized_name": "enabled",
+          "name": "enabled",
+          "type": "BOOLEAN",
+          "widget": {
+            "name": "enabled"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "strength",
+          "name": "strength",
+          "shape": 7,
+          "type": "FLOAT",
+          "widget": {
+            "name": "strength"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "mode",
+          "name": "mode",
+          "shape": 7,
+          "type": "COMBO",
+          "widget": {
+            "name": "mode"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "attention_balance",
+          "name": "attention_balance",
+          "shape": 7,
+          "type": "FLOAT",
+          "widget": {
+            "name": "attention_balance"
+          },
+          "link": null
+        },
+        {
+          "localized_name": "attention_blocks",
+          "name": "attention_blocks",
+          "shape": 7,
+          "type": "STRING",
+          "widget": {
+            "name": "attention_blocks"
+          },
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "localized_name": "model",
+          "name": "MODEL",
+          "type": "MODEL",
+          "links": [
+            23
+          ]
+        },
+        {
+          "localized_name": "latent",
+          "name": "LATENT",
+          "type": "LATENT",
+          "links": [
+            24
+          ]
+        },
+        {
+          "localized_name": "segment",
+          "name": "H3C_SEGMENT",
+          "type": "H3C_SEGMENT",
+          "links": [
+            25
+          ]
+        },
+        {
+          "localized_name": "info",
+          "name": "STRING",
+          "type": "STRING",
+          "links": null
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "H3C_ContinuityProtection"
+      },
+      "widgets_values": [
+        true,
+        0.7,
+        "full",
+        1.0,
+        "31-33, 36-44, 47",
+        0.55,
+        0.0,
+        0.0,
+        "auto"
+      ],
+      "widgets_values_named": {
+        "enabled": true,
+        "strength": 0.7,
+        "mode": "full",
+        "attention_balance": 1.0,
+        "attention_blocks": "31-33, 36-44, 47",
+        "feature_guard": 0.55,
+        "tail_noise_aug": 0.0,
+        "seam_adapter_strength": 0.0,
+        "on_context_windows": "auto"
       }
     },
     {
       "id": 14,
       "type": "H3C_SaveSegment",
       "pos": [
-        1770,
+        2270,
         140
       ],
       "size": [
@@ -854,7 +1043,7 @@
           "localized_name": "segment",
           "name": "segment",
           "type": "H3C_SEGMENT",
-          "link": 16
+          "link": 25
         },
         {
           "localized_name": "latent",
@@ -975,7 +1164,7 @@
       5,
       6,
       0,
-      7,
+      13,
       0,
       "MODEL"
     ],
@@ -1023,8 +1212,8 @@
       11,
       5,
       2,
-      11,
-      4,
+      13,
+      1,
       "LATENT"
     ],
     [
@@ -1055,16 +1244,16 @@
       15,
       4,
       0,
-      13,
-      1,
+      12,
+      2,
       "VAE"
     ],
     [
       16,
       5,
       3,
-      14,
-      0,
+      13,
+      2,
       "H3C_SEGMENT"
     ],
     [
@@ -1077,11 +1266,11 @@
     ],
     [
       18,
-      11,
-      0,
-      13,
-      0,
-      "LATENT"
+      5,
+      3,
+      12,
+      3,
+      "H3C_SEGMENT"
     ],
     [
       19,
@@ -1101,8 +1290,8 @@
     ],
     [
       21,
-      13,
-      0,
+      12,
+      1,
       14,
       3,
       "AUDIO"
@@ -1114,6 +1303,30 @@
       14,
       4,
       "STRING"
+    ],
+    [
+      23,
+      13,
+      0,
+      7,
+      0,
+      "MODEL"
+    ],
+    [
+      24,
+      13,
+      1,
+      11,
+      4,
+      "LATENT"
+    ],
+    [
+      25,
+      13,
+      2,
+      14,
+      0,
+      "H3C_SEGMENT"
     ]
   ],
   "groups": [],

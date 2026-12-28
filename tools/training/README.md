@@ -48,15 +48,34 @@ python -m tools.training train \
   --config configs/training/seam_continuity_lora.yaml \
   --dataset .tmp/h3_dataset.pt
 
-# Evaluate CPU invariants & key structure
+# Evaluate CPU invariants & key structure (default fast mode)
 python -m tools.training evaluate \
   --config configs/training/seam_continuity_lora.yaml \
   --artifact .tmp/training_out/seam_continuity_lora/h3_seam_continuity_lora_v1.safetensors
 
-# Package into h3_continuity/weights/manifest.json (validates keys, SHA-256, and < 5 MB bundled budget)
+# Evaluate held-out recipe metrics on a .pt bundle, h3c-dataset-v1 directory, or raw sequences dir (local GPU or Colab)
+python -m tools.training evaluate \
+  --config configs/training/seam_continuity_lora.yaml \
+  --artifact .tmp/training_out/seam_continuity_lora/h3_seam_continuity_lora_v1.safetensors \
+  --dataset .tmp/h3_dataset.pt \
+  --output .tmp/eval_report.json
+
+# Benchmark a rendered multi-segment sequence against a baseline with threshold gates (read-only)
+python -m tools.training evaluate \
+  --config configs/training/antiburn_universal_lora.yaml \
+  --artifact /path/to/ComfyUI/models/loras/h3_antiburn_universal_v1.safetensors \
+  --sequence /path/to/ComfyUI/output/h3_sequences/cand_seq \
+  --baseline /path/to/ComfyUI/output/h3_sequences/base_seq \
+  --max-delta-e 8.0 \
+  --max-seam-luma-step 6.0 \
+  --output .tmp/antiburn_eval.json
+
+# Package into h3_continuity/weights/manifest.json directly from an evaluation report
 python -m tools.training package \
   --config configs/training/seam_continuity_lora.yaml \
   --artifact .tmp/training_out/seam_continuity_lora/h3_seam_continuity_lora_v1.safetensors \
+  --metrics-json .tmp/eval_report.json \
+  --require-metrics \
   --copy-bundled
 
 # Verify manifest & smoke spec weight mappings

@@ -23,10 +23,7 @@ dataset:
   max_tokens: 22
   split_seed: 42
   test_fraction: 0.25
-  held_out_sequences:
-    - generation_64933481474b4b2abef0f94d0afaff08
-    - orixas_ep01_the_11_pm_street
-    - lantern_pier_19b12075
+  held_out_sequences: []
 
 runtime:
   target: auto

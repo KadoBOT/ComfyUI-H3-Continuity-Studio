@@ -2,7 +2,7 @@
   "id": "b7c9d4e2-3a1f-4c8b-9e6d-1f2a3b4c5d6e",
   "revision": 0,
   "last_node_id": 76,
-  "last_link_id": 122,
+  "last_link_id": 123,
   "nodes": [
     {
       "id": 1,
@@ -2424,10 +2424,10 @@
         "Node name for S&R": "MarkdownNote"
       },
       "widgets_values": [
-        "### Studio Entry Point (`H3C_Timeline`)\nClick **Open Studio** on `H3C_Timeline` to edit the pre-seeded 2-clip *Lantern Harbor* starter project in Classic Studio or Expanded Timeline.\n\n### Critical `H3C_DiskCache` Lazy Wiring\n- `keys.key0`, `keys.key1`, `keys.key2` MUST connect to `H3C_Timeline.positive`, `H3C_Timeline.latent`, and `H3C_Timeline.seed`.\n- Downstream nodes (`H3C_SaveSegment.latent`, `H3C_ContextAVDecode.samples`, FaceRefiner `LTXVSeparateAVLatent`) MUST read from **`H3C_DiskCache.result`**, NOT directly from `SamplerCustomAdvanced`, so cache hits skip 1st-pass sampling lazily.\n\n### Long Clips & Detail Tail\n- `H3C_ContextWindows` (bypassed): enable when generating clips > 362 frames.\n- `H3C_SigmasTail` (bypassed): optional late-step detail emphasis."
+        "### Studio Entry Point (`H3C_Timeline`)\nClick **Open Studio** on `H3C_Timeline` to edit the pre-seeded 2-clip *Lantern Harbor* starter project in Classic Studio or Expanded Timeline.\n\n### Critical `H3C_DiskCache` Lazy Wiring\n- `keys.key0`, `keys.key1`, `keys.key2` MUST connect to `H3C_Timeline.positive`, `H3C_Timeline.latent`, and `H3C_Timeline.seed`.\n- Downstream nodes (`H3C_SaveSegment.latent`, `H3C_ContextAVDecode.samples`, FaceRefiner `LTXVSeparateAVLatent`) MUST read from **`H3C_DiskCache.result`**, NOT directly from `SamplerCustomAdvanced`, so cache hits skip 1st-pass sampling lazily.\n\n### Long Clips & Detail Tail\n- `H3C_ContextWindows` (bypassed, `segment` wired): enable for mixed-length timelines with clips > 362 frames. Short clips automatically bypass windowing and hand off to `H3C_ContinuityProtection` (`on_context_windows=\"auto\"`).\n- `H3C_SigmasTail` (bypassed): optional late-step detail emphasis."
       ],
       "widgets_values_named": {
-        "text": "### Studio Entry Point (`H3C_Timeline`)\nClick **Open Studio** on `H3C_Timeline` to edit the pre-seeded 2-clip *Lantern Harbor* starter project in Classic Studio or Expanded Timeline.\n\n### Critical `H3C_DiskCache` Lazy Wiring\n- `keys.key0`, `keys.key1`, `keys.key2` MUST connect to `H3C_Timeline.positive`, `H3C_Timeline.latent`, and `H3C_Timeline.seed`.\n- Downstream nodes (`H3C_SaveSegment.latent`, `H3C_ContextAVDecode.samples`, FaceRefiner `LTXVSeparateAVLatent`) MUST read from **`H3C_DiskCache.result`**, NOT directly from `SamplerCustomAdvanced`, so cache hits skip 1st-pass sampling lazily.\n\n### Long Clips & Detail Tail\n- `H3C_ContextWindows` (bypassed): enable when generating clips > 362 frames.\n- `H3C_SigmasTail` (bypassed): optional late-step detail emphasis."
+        "text": "### Studio Entry Point (`H3C_Timeline`)\nClick **Open Studio** on `H3C_Timeline` to edit the pre-seeded 2-clip *Lantern Harbor* starter project in Classic Studio or Expanded Timeline.\n\n### Critical `H3C_DiskCache` Lazy Wiring\n- `keys.key0`, `keys.key1`, `keys.key2` MUST connect to `H3C_Timeline.positive`, `H3C_Timeline.latent`, and `H3C_Timeline.seed`.\n- Downstream nodes (`H3C_SaveSegment.latent`, `H3C_ContextAVDecode.samples`, FaceRefiner `LTXVSeparateAVLatent`) MUST read from **`H3C_DiskCache.result`**, NOT directly from `SamplerCustomAdvanced`, so cache hits skip 1st-pass sampling lazily.\n\n### Long Clips & Detail Tail\n- `H3C_ContextWindows` (bypassed, `segment` wired): enable for mixed-length timelines with clips > 362 frames. Short clips automatically bypass windowing and hand off to `H3C_ContinuityProtection` (`on_context_windows=\"auto\"`).\n- `H3C_SigmasTail` (bypassed): optional late-step detail emphasis."
       },
       "color": "#432",
       "bgcolor": "#653"
@@ -2682,7 +2682,8 @@
             40,
             112,
             116,
-            121
+            121,
+            123
           ]
         },
         {
@@ -2911,11 +2912,30 @@
           "link": null
         },
         {
+          "localized_name": "riflex_extrapolation",
           "name": "riflex_extrapolation",
           "type": "COMBO",
           "widget": {
             "name": "riflex_extrapolation"
           },
+          "shape": 7,
+          "link": null
+        },
+        {
+          "localized_name": "segment",
+          "name": "segment",
+          "type": "H3C_SEGMENT",
+          "shape": 7,
+          "link": 123
+        },
+        {
+          "localized_name": "min_frames",
+          "name": "min_frames",
+          "type": "INT",
+          "widget": {
+            "name": "min_frames"
+          },
+          "shape": 7,
           "link": null
         }
       ],
@@ -2945,7 +2965,8 @@
         "pyramid",
         true,
         false,
-        "off"
+        "off",
+        0
       ],
       "widgets_values_named": {
         "context_length": 124,
@@ -2953,7 +2974,8 @@
         "fuse_method": "pyramid",
         "freenoise": true,
         "split_conds_to_windows": false,
-        "riflex_extrapolation": "off"
+        "riflex_extrapolation": "off",
+        "min_frames": 0
       }
     },
     {
@@ -3104,7 +3126,8 @@
         "31-33, 36-44, 47",
         0.55,
         0.0,
-        0.0
+        0.0,
+        "auto"
       ],
       "widgets_values_named": {
         "enabled": true,
@@ -3114,7 +3137,8 @@
         "attention_blocks": "31-33, 36-44, 47",
         "feature_guard": 0.55,
         "tail_noise_aug": 0.0,
-        "seam_adapter_strength": 0.0
+        "seam_adapter_strength": 0.0,
+        "on_context_windows": "auto"
       }
     },
     {
@@ -6941,6 +6965,14 @@
       ],
       "properties": {
         "Node name for S&R": "H3C_ClipLoraRouter"
+      },
+      "widgets_values": [
+        0.0,
+        false
+      ],
+      "widgets_values_named": {
+        "seam_lora_strength": 0.0,
+        "seam_lora_scoped": false
       }
     }
   ],
@@ -7912,6 +7944,14 @@
       76,
       2,
       "CLIP"
+    ],
+    [
+      123,
+      31,
+      3,
+      33,
+      7,
+      "H3C_SEGMENT"
     ]
   ],
   "groups": [

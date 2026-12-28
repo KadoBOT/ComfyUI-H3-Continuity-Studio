@@ -27,10 +27,10 @@ def _video_budget(timeline, index):
 
 
 def windows(timeline, index):
-    """Cast box `index`'s windows: each scheduled character no picture shows as it looks now, then its place unless
-    it continues the previous box there, then the moment before a cut in the same scene. At most 3 less the box's
-    external/RefMods videos, reserving a slot for the moment before a same-scene cut; Same scene's windows without a
-    bible or a schedule."""
+    """Cast box `index`'s windows: each scheduled character no picture shows as it looks now, then (except on a
+    `new_scene`) its place unless it continues the previous box there, then the moment before a cut in the same scene.
+    At most 3 less the box's external/RefMods videos, reserving a slot for the moment before a same-scene cut;
+    Same scene's windows without a bible or a schedule (or empty on a `new_scene`)."""
     box, schedule = timeline.boxes[index], _saved(timeline, index)["schedule"]
     budget = _video_budget(timeline, index)
     if budget <= 0:
@@ -39,6 +39,8 @@ def windows(timeline, index):
     same_scene_cut = before is not None and box.cut and not box.new_scene
     before_window = (before, _near_end(timeline, before), "the moment before this cut") if same_scene_cut else None
     if not timeline.bible or schedule is None:
+        if box.new_scene:
+            return []
         sources = rules.scene_sources(timeline, index)
         trimmed = sources[:budget]
         if before_window is not None and not any(item[:2] == before_window[:2] for item in trimmed):
@@ -52,13 +54,14 @@ def windows(timeline, index):
         entity = by_id.get(entity_id)
         if entity is not None and entity["kind"] == "character" and not _shown(timeline, index, entity, ids):
             found.append(_moment(timeline, index, entity, ids, position, _character_box))
-    place = by_id.get(schedule.get("place"))
-    previous = _saved(timeline, before)["schedule"] if before is not None else None
-    at_place = place is not None and previous is not None and previous.get("place") == place["id"]
-    if place is not None and not (at_place and not box.cut):
-        found.append(_moment(timeline, index, place, ids, position, _place_box))
-    if before_window is not None:
-        found.append(before_window)
+    if not box.new_scene:
+        place = by_id.get(schedule.get("place"))
+        previous = _saved(timeline, before)["schedule"] if before is not None else None
+        at_place = place is not None and previous is not None and previous.get("place") == place["id"]
+        if place is not None and not (at_place and not box.cut):
+            found.append(_moment(timeline, index, place, ids, position, _place_box))
+        if before_window is not None:
+            found.append(before_window)
     result = []
     for window in found:
         if window is not None and all(window[:2] != chosen[:2] for chosen in result):

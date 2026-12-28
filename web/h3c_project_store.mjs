@@ -24,6 +24,7 @@ export class ProjectStoreClient {
     this.lastLoaded = null;
     this._bindGen = 0;
     this._saveGen = 0;
+    this._saveEpoch = 0;
     this._timer = null;
     this._pendingPayload = null;
     this._pendingResolvers = [];
@@ -54,8 +55,50 @@ export class ProjectStoreClient {
     for (const waiter of pending) waiter.resolve({cancelled: true});
   }
 
+  _invalidateSaves() {
+    this._saveEpoch += 1;
+    this._cancelPendingSaves();
+    this._inFlightSave = false;
+  }
+
   _isCurrentBinding(pid, gen) {
     return this.projectId === pid && this._bindGen === gen;
+  }
+
+  _isCurrentSave(pid, gen, saveEpoch) {
+    return this._isCurrentBinding(pid, gen) && this._saveEpoch === saveEpoch;
+  }
+
+  _makeSaveEnvelope(payload, epoch = this._saveEpoch) {
+    const copy = {...(payload || {})};
+    const explicitExpectedRevision = copy.expected_revision !== undefined || Boolean(copy.force);
+    const expectedRevision = !explicitExpectedRevision && typeof this.revision === 'number'
+      ? this.revision
+      : undefined;
+    return {
+      payload: copy,
+      expectedRevision,
+      explicitExpectedRevision,
+      epoch,
+    };
+  }
+
+  _advanceCapturedRevisions(saveEpoch) {
+    if (typeof this.revision !== 'number') return;
+    if (
+      this._pendingPayload
+      && this._pendingPayload.epoch === saveEpoch
+      && !this._pendingPayload.explicitExpectedRevision
+    ) {
+      this._pendingPayload.expectedRevision = this.revision;
+    }
+    if (
+      this._queuedPayload
+      && this._queuedPayload.epoch === saveEpoch
+      && !this._queuedPayload.explicitExpectedRevision
+    ) {
+      this._queuedPayload.expectedRevision = this.revision;
+    }
   }
 
   async _request(path, {method = 'GET', body, allowConflict = false} = {}) {
@@ -93,17 +136,19 @@ export class ProjectStoreClient {
     this._cancelPendingSaves();
   }
 
-  bind(projectId, revision, diskSig) {
+  bind(projectId, revision, diskSig, {cancelPending = false} = {}) {
     const nextId = projectId || null;
     if (this.projectId !== nextId) {
       this._bindGen += 1;
-      this._cancelPendingSaves();
-      this._inFlightSave = false;
+      this._invalidateSaves();
       this.projectId = nextId;
       this.lastLoaded = null;
       this.revision = typeof revision === 'number' ? revision : null;
       this.diskSig = typeof diskSig === 'string' && diskSig ? diskSig : null;
     } else {
+      if (cancelPending) {
+        this._invalidateSaves();
+      }
       if (revision !== undefined) {
         this.revision = typeof revision === 'number' ? revision : null;
       }
@@ -185,19 +230,25 @@ export class ProjectStoreClient {
   }
 
   scheduleSave(payload) {
-    this._requireProjectId();
-    this._pendingPayload = payload;
+    const pid = this._requireProjectId();
+    const gen = this._bindGen;
+    const saveEpoch = this._saveEpoch;
+    this._pendingPayload = this._makeSaveEnvelope(payload, saveEpoch);
     this._clearTimer();
     this._onStatus('Saving…');
     return new Promise((resolve, reject) => {
       this._pendingResolvers.push({resolve, reject});
       this._timer = setTimeout(() => {
-        const nextPayload = this._pendingPayload;
+        const nextEnvelope = this._pendingPayload;
         const waiters = this._pendingResolvers;
         this._timer = null;
         this._pendingPayload = null;
         this._pendingResolvers = [];
-        this.saveNow(nextPayload).then(
+        if (!nextEnvelope || !this._isCurrentSave(pid, gen, saveEpoch)) {
+          waiters.forEach(w => w.resolve({cancelled: true}));
+          return;
+        }
+        this._saveEnvelope(nextEnvelope).then(
           result => waiters.forEach(w => w.resolve(result)),
           error => waiters.forEach(w => w.reject(error)),
         );
@@ -206,22 +257,34 @@ export class ProjectStoreClient {
   }
 
   saveNow(payload) {
+    this._requireProjectId();
+    return this._saveEnvelope(this._makeSaveEnvelope(payload, this._saveEpoch));
+  }
+
+  _saveEnvelope(envelope) {
     const pid = this._requireProjectId();
     const gen = this._bindGen;
+    const saveEpoch = envelope.epoch;
     this._clearTimer();
     const debouncedWaiters = this._pendingResolvers;
     this._pendingPayload = null;
     this._pendingResolvers = [];
 
+    if (!this._isCurrentSave(pid, gen, saveEpoch)) {
+      const cancelled = {cancelled: true};
+      debouncedWaiters.forEach(w => w.resolve(cancelled));
+      return Promise.resolve(cancelled);
+    }
+
     if (this._inFlightSave) {
       // Coalesce overlapping edits into a single follow-up save that will run with the updated revision.
-      this._queuedPayload = payload;
+      this._queuedPayload = envelope;
       return new Promise((resolve, reject) => {
         this._queuedResolvers.push(...debouncedWaiters, {resolve, reject});
       });
     }
 
-    return this._executeSave(pid, gen, payload, debouncedWaiters);
+    return this._executeSave(pid, gen, saveEpoch, envelope, debouncedWaiters);
   }
 
   _matchesProject(body, project) {
@@ -245,12 +308,12 @@ export class ProjectStoreClient {
     return true;
   }
 
-  async _executeSave(pid, gen, payload, extraWaiters = []) {
+  async _executeSave(pid, gen, saveEpoch, envelope, extraWaiters = []) {
     this._inFlightSave = true;
     this._saveGen += 1;
-    const body = {...(payload || {})};
-    if (body.expected_revision === undefined && typeof this.revision === 'number' && !body.force) {
-      body.expected_revision = this.revision;
+    const body = {...(envelope?.payload || {})};
+    if (body.expected_revision === undefined && !body.force && typeof envelope?.expectedRevision === 'number') {
+      body.expected_revision = envelope.expectedRevision;
     }
     if (body.client_id === undefined) {
       body.client_id = this.clientId;
@@ -264,7 +327,7 @@ export class ProjectStoreClient {
         body,
         allowConflict: true,
       });
-      if (this._isCurrentBinding(pid, gen)) {
+      if (this._isCurrentSave(pid, gen, saveEpoch)) {
         if (result?.conflict && result.project && this._matchesProject(body, result.project)) {
           if (typeof result.project.revision === 'number') this.revision = result.project.revision;
           else if (typeof result.revision === 'number') this.revision = result.revision;
@@ -272,6 +335,7 @@ export class ProjectStoreClient {
           else if (typeof result.disk_sig === 'string' && result.disk_sig) this.diskSig = result.disk_sig;
           this.lastLoaded = result.project;
           this._onStatus('Saved');
+          this._advanceCapturedRevisions(saveEpoch);
           const absorbed = {
             ...result,
             revision: this.revision,
@@ -281,7 +345,7 @@ export class ProjectStoreClient {
             deduped: true,
           };
           extraWaiters.forEach(w => w.resolve(absorbed));
-          this._drainQueuedSave(pid, gen);
+          this._drainQueuedSave(pid, gen, saveEpoch);
           return absorbed;
         }
         if (result?.conflict) {
@@ -308,32 +372,33 @@ export class ProjectStoreClient {
             ...(this.diskSig ? {disk_sig: this.diskSig} : {}),
           };
           this._onStatus('Saved');
+          this._advanceCapturedRevisions(saveEpoch);
         }
       }
       extraWaiters.forEach(w => w.resolve(result));
-      this._drainQueuedSave(pid, gen);
+      this._drainQueuedSave(pid, gen, saveEpoch);
       return result;
     } catch (error) {
-      if (this._isCurrentBinding(pid, gen)) {
+      if (this._isCurrentSave(pid, gen, saveEpoch)) {
         this._onStatus('Save failed');
       }
       extraWaiters.forEach(w => w.reject(error));
-      this._drainQueuedSave(pid, gen);
+      this._drainQueuedSave(pid, gen, saveEpoch);
       throw error;
     }
   }
 
-  _drainQueuedSave(pid, gen) {
-    if (!this._isCurrentBinding(pid, gen)) {
+  _drainQueuedSave(pid, gen, saveEpoch) {
+    if (!this._isCurrentSave(pid, gen, saveEpoch)) {
       return;
     }
     this._inFlightSave = false;
     if (this._queuedPayload !== null) {
-      const nextPayload = this._queuedPayload;
+      const nextEnvelope = this._queuedPayload;
       const waiters = this._queuedResolvers;
       this._queuedPayload = null;
       this._queuedResolvers = [];
-      this._executeSave(pid, gen, nextPayload, waiters).catch(() => {});
+      this._executeSave(pid, gen, saveEpoch, nextEnvelope, waiters).catch(() => {});
     }
   }
 
@@ -414,11 +479,13 @@ export class ProjectStoreClient {
   async restoreCheckpoint(cid) {
     const pid = this._requireProjectId();
     const gen = this._bindGen;
+    this._invalidateSaves();
     const result = await this._request(
       `/${encodeURIComponent(pid)}/checkpoints/${encodeURIComponent(cid)}/restore`,
       {method: 'POST', body: {client_id: this.clientId}},
     );
     if (this._isCurrentBinding(pid, gen) && result?.project) {
+      this._invalidateSaves();
       this.lastLoaded = result.project;
       if (typeof result.project.revision === 'number') {
         this.revision = result.project.revision;
@@ -444,8 +511,7 @@ export class ProjectStoreClient {
     const result = await this._request(`/${encodeURIComponent(pid)}`, {method: 'DELETE'});
     if (this._isCurrentBinding(pid, gen)) {
       this._bindGen += 1;
-      this._cancelPendingSaves();
-      this._inFlightSave = false;
+      this._invalidateSaves();
       this.projectId = null;
       this.revision = null;
       this.diskSig = null;
@@ -467,6 +533,43 @@ export class ProjectStoreClient {
     return this._request(`/${encodeURIComponent(pid)}/export`);
   }
 
+  async exportDataset(options = {}) {
+    const {projectId, projectIds, folder, ...body} = options || {};
+    if (Array.isArray(projectIds) || (typeof folder === 'string' && folder.trim())) {
+      const payload = {...body};
+      if (Array.isArray(projectIds)) payload.project_ids = projectIds;
+      if (typeof folder === 'string' && folder.trim()) payload.folder = folder.trim();
+      const datasetsUrl = this._baseUrl.endsWith('/projects')
+        ? `${this._baseUrl.slice(0, -'/projects'.length)}/datasets/export`
+        : '/h3c/datasets/export';
+      const init = {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: stringifyJSON(payload),
+      };
+      const response = await this._fetch(datasetsUrl, init);
+      let data = null;
+      let rawText = '';
+      if (typeof response.text === 'function') {
+        rawText = await response.text();
+        if (rawText) {
+          try { data = parseJSON(rawText); } catch { data = null; }
+        }
+      } else if (typeof response.json === 'function') {
+        data = await response.json();
+      }
+      if (!response.ok) {
+        throw new Error(data?.error || rawText || `HTTP ${response.status}`);
+      }
+      return data;
+    }
+    const pid = this._requireProjectId(projectId ?? this.projectId);
+    return this._request(`/${encodeURIComponent(pid)}/export-dataset`, {
+      method: 'POST',
+      body,
+    });
+  }
+
   async importJson(data) {
     return this._request('/import', {method: 'POST', body: data});
   }
@@ -477,7 +580,6 @@ export class ProjectStoreClient {
 
   dispose() {
     this._bindGen += 1;
-    this._cancelPendingSaves();
-    this._inFlightSave = false;
+    this._invalidateSaves();
   }
 }

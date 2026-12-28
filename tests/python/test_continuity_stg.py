@@ -232,6 +232,8 @@ class ContinuityStgSchemaAndPassthroughTest(unittest.TestCase):
                 "stg_blocks",
                 "stg_start",
                 "stg_end",
+                "seam_lora_strength",
+                "seam_lora_scoped",
             ],
         )
         by_id = {inp.id: inp for inp in schema.inputs}

@@ -255,6 +255,33 @@ class StillContinuityResolveTest(unittest.TestCase):
         self.assertEqual(plan_new["sources"][0]["scope"], "subject_only")
         self.assertIn("<Subject 1>", plan_new["sources"][0]["label"])
 
+        # Same-place new_scene=True (e.g. night -> morning in the same lobby) also suppresses place/tail via shared cast_memory.windows()
+        self.assertFalse(hasattr(still_continuity, "_cast_character_windows"))
+        bible_pinned = {
+            "entities": [
+                {"id": "e1", "kind": "character", "name": "Marco", "pictures": [], "description": "Curly hair, grey suit.",
+                 "looks": [], "pins": [{"box": "b1", "frame": 10}]},
+                {"id": "e2", "kind": "place", "name": "Lobby", "pictures": [], "description": "Warm marble lobby.", "looks": []},
+            ]
+        }
+        parsed_same_place = parse(
+            [
+                box("b1", 39, "Marco in lobby at night.", cut=True, memory="off",
+                    schedule={"entities": ["e1"], "place": "e2"}, cast={"<Subject 1>": "e1"}),
+                box("b2", 39, "Marco in lobby at dawn.", cut=True, new_scene=True, memory="cast",
+                    schedule={"entities": ["e1"], "place": "e2"}, cast={"<Subject 1>": "e1"}),
+            ],
+            bible=bible_pinned,
+        )
+        plan_same_place_new = still_continuity.resolve(parsed_same_place, 1, {"kind": "first"}, manifest=manifest)
+        self.assertTrue(plan_same_place_new["active"])
+        self.assertTrue(plan_same_place_new["new_scene"])
+        self.assertEqual(len(plan_same_place_new["sources"]), 1)
+        self.assertEqual(plan_same_place_new["sources"][0]["box_id"], "b1")
+        self.assertEqual(plan_same_place_new["sources"][0]["frame"], 10)
+        self.assertEqual(plan_same_place_new["sources"][0]["scope"], "subject_only")
+        self.assertIn("<Subject 1>", plan_same_place_new["sources"][0]["label"])
+
     def test_dialogue_does_not_suppress_still_continuity(self):
         parsed = parse([
             box("b1", 39, "Marco says <d>Hold the elevator!</d>", cut=True, memory="off", dialogue="manual"),

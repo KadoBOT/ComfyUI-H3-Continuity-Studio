@@ -298,6 +298,8 @@ def probe_capabilities(*, force: bool = False) -> dict[str, Any]:
             "available": bool(v_ok and a_ok),
         })
 
+    from .nle_interchange import INTERCHANGE_FORMATS
+
     result = {
         "pyav_version": getattr(av, "__version__", ""),
         "video_codecs": video_codecs,
@@ -309,6 +311,7 @@ def probe_capabilities(*, force: bool = False) -> dict[str, Any]:
             {"id": "wav", "label": "24-bit WAV", "extension": ".wav", "available": audio_formats["pcm_s24le"]["available"]},
             {"id": "flac", "label": "FLAC (lossless)", "extension": ".flac", "available": audio_formats["flac"]["available"]},
         ],
+        "interchange_formats": [copy.deepcopy(spec) for spec in INTERCHANGE_FORMATS.values()],
     }
     with _CAPABILITIES_LOCK:
         _CAPABILITIES_CACHE = result
@@ -455,6 +458,14 @@ def resolve_delivery_spec(
     if stem_format not in STEM_FORMATS:
         raise ValueError(f"Unknown stem_format {stem_format!r}; choose one of {', '.join(STEM_FORMATS)}.")
 
+    clip_in = raw.get("audio_clip_protection")
+    if clip_in is None:
+        audio_clip_protection = True
+    elif isinstance(clip_in, bool):
+        audio_clip_protection = clip_in
+    else:
+        raise ValueError("audio_clip_protection must be a boolean.")
+
     if check_available:
         caps = probe_capabilities()
         if not caps["video_codecs"][video_codec]["available"]:
@@ -477,6 +488,7 @@ def resolve_delivery_spec(
         and audio_routing == "replace"
         and generated_gain_db == 0.0
         and soundtrack_gain_db == 0.0
+        and audio_clip_protection
         and not export_stems
     )
 
@@ -493,6 +505,7 @@ def resolve_delivery_spec(
         "audio_routing": audio_routing,
         "generated_gain_db": round(generated_gain_db, 3),
         "soundtrack_gain_db": round(soundtrack_gain_db, 3),
+        "audio_clip_protection": audio_clip_protection,
         "export_stems": export_stems,
         "stem_format": stem_format,
         "is_default_mp4": is_default_mp4,
@@ -513,6 +526,7 @@ def delivery_fingerprint_key(spec: dict[str, Any] | None) -> dict[str, Any] | No
         "audio_routing": spec["audio_routing"],
         "generated_gain_db": spec["generated_gain_db"],
         "soundtrack_gain_db": spec["soundtrack_gain_db"],
+        "audio_clip_protection": bool(spec.get("audio_clip_protection", True)),
         "export_stems": spec["export_stems"],
         "stem_format": spec["stem_format"] if spec["export_stems"] else None,
     }
@@ -524,6 +538,19 @@ def delivery_fingerprint_key(spec: dict[str, Any] | None) -> dict[str, Any] | No
 
 def _is_torch_tensor(value: Any) -> bool:
     return type(value).__module__.startswith("torch") and hasattr(value, "detach")
+
+
+def _get_numpy():
+    try:
+        import numpy as np
+        return np
+    except ImportError:
+        return None
+
+
+def _is_numpy_array(value: Any) -> bool:
+    np = _get_numpy()
+    return np is not None and isinstance(value, np.ndarray)
 
 
 def _to_channel_lists(waveform: Any) -> tuple[list[list[float]], bool]:
@@ -603,6 +630,66 @@ def _db_to_linear(db: float) -> float:
     return math.pow(10.0, float(db) / 20.0)
 
 
+def _apply_clip_protection_tensor(waveform: Any, *, threshold: float = 0.98) -> Any:
+    """Vectorized PyTorch soft-knee limiter keeping all samples within [-1.0, 1.0]."""
+    if waveform.numel() == 0 or float(waveform.abs().max().item()) <= 1.0:
+        return waveform
+    import torch
+    knee = max(0.5, min(0.99, float(threshold)))
+    headroom = 1.0 - knee
+    abs_m = waveform.abs()
+    excess = (abs_m - knee).clamp(min=0.0) / headroom
+    limited = knee + headroom * torch.tanh(excess)
+    return torch.where(abs_m <= knee, waveform, waveform.sign() * limited).clamp(-1.0, 1.0)
+
+
+def _apply_clip_protection_numpy(waveform: Any, *, threshold: float = 0.98) -> Any:
+    """Vectorized NumPy soft-knee limiter keeping all samples within [-1.0, 1.0]."""
+    np = _get_numpy()
+    arr = np.asarray(waveform, dtype=np.float32)
+    if arr.size == 0 or float(np.max(np.abs(arr))) <= 1.0:
+        return arr
+    knee = max(0.5, min(0.99, float(threshold)))
+    headroom = 1.0 - knee
+    abs_m = np.abs(arr)
+    excess = np.maximum(abs_m - knee, 0.0) / headroom
+    limited = knee + headroom * np.tanh(excess)
+    return np.clip(np.where(abs_m <= knee, arr, np.sign(arr) * limited), -1.0, 1.0).astype(np.float32)
+
+
+def _scale_and_clip_protect(
+    waveform: Any,
+    gain_db: float,
+    *,
+    clip_protect: bool = True,
+    threshold: float = 0.98,
+) -> Any:
+    """Apply dB gain and optional soft-knee clip protection using vectorized fast paths when available."""
+    gain = _db_to_linear(gain_db)
+    if _is_torch_tensor(waveform):
+        t = waveform.detach().float().cpu()
+        if t.ndim == 1:
+            t = t.unsqueeze(0)
+        scaled = t * gain
+        if clip_protect:
+            scaled = _apply_clip_protection_tensor(scaled, threshold=threshold)
+        return scaled
+    if _is_numpy_array(waveform):
+        np = _get_numpy()
+        arr = np.asarray(waveform, dtype=np.float32)
+        if arr.ndim == 1:
+            arr = arr[np.newaxis, :]
+        scaled = arr * np.float32(gain)
+        if clip_protect:
+            scaled = _apply_clip_protection_numpy(scaled, threshold=threshold)
+        return scaled
+    channels, was_torch = _to_channel_lists(waveform)
+    scaled = [[s * gain for s in ch] for ch in channels]
+    if clip_protect:
+        scaled = _apply_clip_protection(scaled, threshold=threshold)
+    return _from_channel_lists(scaled, as_torch=was_torch)
+
+
 def mix_audio_buses(
     generated: tuple[Any, int] | None,
     soundtrack: tuple[Any, int] | None,
@@ -632,33 +719,18 @@ def mix_audio_buses(
             return None
         if generated_gain_db == 0.0:
             return generated
-        gen_ch, was_torch = _to_channel_lists(generated[0])
-        gain = _db_to_linear(generated_gain_db)
-        scaled = [[s * gain for s in ch] for ch in gen_ch]
-        if clip_protect:
-            scaled = _apply_clip_protection(scaled)
-        return _from_channel_lists(scaled, as_torch=was_torch), int(generated[1])
+        return _scale_and_clip_protect(generated[0], generated_gain_db, clip_protect=clip_protect), int(generated[1])
 
     if mode == "replace":
         if soundtrack is not None:
             if soundtrack_gain_db == 0.0:
                 return soundtrack
-            st_ch, was_torch = _to_channel_lists(soundtrack[0])
-            gain = _db_to_linear(soundtrack_gain_db)
-            scaled = [[s * gain for s in ch] for ch in st_ch]
-            if clip_protect:
-                scaled = _apply_clip_protection(scaled)
-            return _from_channel_lists(scaled, as_torch=was_torch), int(soundtrack[1])
+            return _scale_and_clip_protect(soundtrack[0], soundtrack_gain_db, clip_protect=clip_protect), int(soundtrack[1])
         if generated is None:
             return None
         if generated_gain_db == 0.0:
             return generated
-        gen_ch, was_torch = _to_channel_lists(generated[0])
-        gain = _db_to_linear(generated_gain_db)
-        scaled = [[s * gain for s in ch] for ch in gen_ch]
-        if clip_protect:
-            scaled = _apply_clip_protection(scaled)
-        return _from_channel_lists(scaled, as_torch=was_torch), int(generated[1])
+        return _scale_and_clip_protect(generated[0], generated_gain_db, clip_protect=clip_protect), int(generated[1])
 
     # mode == "mix"
     if generated is None and soundtrack is None:
@@ -703,13 +775,42 @@ def mix_audio_buses(
         if s.shape[-1] < length:
             s = torch.nn.functional.pad(s, (0, length - s.shape[-1]))
         mixed = g * _db_to_linear(generated_gain_db) + s * _db_to_linear(soundtrack_gain_db)
-        if clip_protect and float(mixed.abs().max().item()) > 1.0:
-            knee = 0.98
-            headroom = 1.0 - knee
-            abs_m = mixed.abs()
-            excess = (abs_m - knee).clamp(min=0.0) / headroom
-            limited = knee + headroom * torch.tanh(excess)
-            mixed = torch.where(abs_m <= knee, mixed, mixed.sign() * limited).clamp(-1.0, 1.0)
+        if clip_protect:
+            mixed = _apply_clip_protection_tensor(mixed)
+        return mixed, target_sr
+
+    # Fast NumPy path when NumPy is available and arrays were supplied
+    if _is_numpy_array(gen_wave) and _is_numpy_array(st_wave):
+        np = _get_numpy()
+        g = np.asarray(gen_wave, dtype=np.float32)
+        s = np.asarray(st_wave, dtype=np.float32)
+        if g.ndim == 1:
+            g = g[np.newaxis, :]
+        if s.ndim == 1:
+            s = s[np.newaxis, :]
+        if gen_sr != target_sr and g.shape[-1] > 0:
+            new_len = max(1, int(round(g.shape[-1] * target_sr / gen_sr)))
+            x_src = np.arange(g.shape[-1], dtype=np.float64)
+            x_dst = np.minimum(np.arange(new_len, dtype=np.float64) * (gen_sr / target_sr), g.shape[-1] - 1)
+            g = np.stack([np.interp(x_dst, x_src, ch) for ch in g], axis=0).astype(np.float32)
+        if st_sr != target_sr and s.shape[-1] > 0:
+            new_len = max(1, int(round(s.shape[-1] * target_sr / st_sr)))
+            x_src = np.arange(s.shape[-1], dtype=np.float64)
+            x_dst = np.minimum(np.arange(new_len, dtype=np.float64) * (st_sr / target_sr), s.shape[-1] - 1)
+            s = np.stack([np.interp(x_dst, x_src, ch) for ch in s], axis=0).astype(np.float32)
+        channels = max(g.shape[0], s.shape[0], 1)
+        if g.shape[0] < channels:
+            g = np.tile(g, (channels, 1))[:channels]
+        if s.shape[0] < channels:
+            s = np.tile(s, (channels, 1))[:channels]
+        length = max(g.shape[-1], s.shape[-1])
+        if g.shape[-1] < length:
+            g = np.pad(g, ((0, 0), (0, length - g.shape[-1])))
+        if s.shape[-1] < length:
+            s = np.pad(s, ((0, 0), (0, length - s.shape[-1])))
+        mixed = g * np.float32(_db_to_linear(generated_gain_db)) + s * np.float32(_db_to_linear(soundtrack_gain_db))
+        if clip_protect:
+            mixed = _apply_clip_protection_numpy(mixed)
         return mixed, target_sr
 
     # Pure Python fallback (no torch/numpy needed)
@@ -741,8 +842,61 @@ def mix_audio_buses(
     return _from_channel_lists(mixed_ch, as_torch=(was_torch_g or was_torch_s)), target_sr
 
 
-def _pack_audio_planes(channels: list[list[float]], sample_format: str) -> list[bytes]:
-    """Pack float32 [-1, 1] channel lists into raw byte planes for PyAV AudioFrame."""
+def _normalize_audio_waveform(waveform: Any) -> tuple[Any, int, int, bool]:
+    """Normalize waveform once to a 2D [C, S] float32 NumPy array (when available) or list[list[float]]."""
+    np = _get_numpy()
+    if np is not None:
+        if _is_torch_tensor(waveform):
+            arr = np.asarray(waveform.detach().float().cpu().numpy(), dtype=np.float32)
+        elif isinstance(waveform, np.ndarray):
+            arr = np.asarray(waveform, dtype=np.float32)
+        else:
+            arr = None
+        if arr is not None:
+            if arr.ndim == 0:
+                arr = arr.reshape(1, 1)
+            elif arr.ndim == 1:
+                arr = arr[np.newaxis, :]
+            if arr.shape[0] == 0:
+                arr = np.empty((1, 0), dtype=np.float32)
+            return arr, int(arr.shape[0]), int(arr.shape[1]), True
+    channels, _ = _to_channel_lists(waveform)
+    n_ch = len(channels)
+    n_samples = len(channels[0]) if n_ch else 0
+    return channels, n_ch, n_samples, False
+
+
+def _pack_audio_planes_numpy(channels: Any, sample_format: str) -> list[bytes]:
+    """Vectorized NumPy packing of float32 [-1, 1] [C, S] array into raw byte planes for PyAV AudioFrame."""
+    np = _get_numpy()
+    n_ch = int(channels.shape[0])
+    n_samples = int(channels.shape[1]) if channels.ndim > 1 else 0
+    if sample_format == "fltp":
+        if n_samples == 0:
+            return [b"" for _ in range(n_ch)]
+        clipped = np.clip(np.asarray(channels, dtype=np.float32), -1.0, 1.0)
+        return [np.ascontiguousarray(clipped[c], dtype=np.float32).tobytes() for c in range(n_ch)]
+    if sample_format == "s16":
+        if n_samples == 0 or n_ch == 0:
+            return [b""]
+        clipped = np.clip(np.asarray(channels, dtype=np.float64), -1.0, 1.0)
+        scaled = np.rint(clipped.T * 32767.0)
+        interleaved = np.clip(scaled, -32768.0, 32767.0).astype(np.int16)
+        return [np.ascontiguousarray(interleaved).tobytes()]
+    if sample_format == "s32":
+        if n_samples == 0 or n_ch == 0:
+            return [b""]
+        clipped = np.clip(np.asarray(channels, dtype=np.float64), -1.0, 1.0)
+        scaled = np.rint(clipped.T * 2147483647.0)
+        # Quantize to 24-bit precision aligned to upper 24 bits of s32 for pcm_s24le / 24-bit flac
+        iv = np.clip(scaled, -2147483648.0, 2147483647.0).astype(np.int32)
+        interleaved = np.bitwise_and(iv, np.int32(-256))
+        return [np.ascontiguousarray(interleaved).tobytes()]
+    raise ValueError(f"Unsupported sample_format {sample_format!r}")
+
+
+def _pack_audio_planes_python(channels: list[list[float]], sample_format: str) -> list[bytes]:
+    """Pure-Python packing of float32 [-1, 1] channel lists into raw byte planes for PyAV AudioFrame."""
     n_ch = len(channels)
     n_samples = len(channels[0]) if n_ch else 0
     if sample_format == "fltp":
@@ -771,11 +925,23 @@ def _pack_audio_planes(channels: list[list[float]], sample_format: str) -> list[
     raise ValueError(f"Unsupported sample_format {sample_format!r}")
 
 
-def encode_audio_to_stream(container, stream, waveform: Any, sample_rate: int, audio_format: str = "aac") -> int:
-    """Mux `waveform` ([C, S] float in [-1, 1]) into an open PyAV `container` and `stream`. Returns sample count."""
-    channels, _ = _to_channel_lists(waveform)
-    n_ch = len(channels)
-    n_samples = len(channels[0]) if n_ch else 0
+def _pack_audio_planes(channels: Any, sample_format: str) -> list[bytes]:
+    """Pack float32 [-1, 1] channels (NumPy array or channel lists) into raw byte planes for PyAV AudioFrame."""
+    if _is_numpy_array(channels):
+        return _pack_audio_planes_numpy(channels, sample_format)
+    return _pack_audio_planes_python(channels, sample_format)
+
+
+def _encode_normalized_audio_to_stream(
+    container,
+    stream,
+    channels: Any,
+    n_ch: int,
+    n_samples: int,
+    is_numpy: bool,
+    sample_rate: int,
+    audio_format: str = "aac",
+) -> int:
     if n_samples == 0:
         return 0
     layout = "mono" if n_ch == 1 else "stereo"
@@ -787,7 +953,7 @@ def encode_audio_to_stream(container, stream, waveform: Any, sample_rate: int, a
     pts = 0
     for start in range(0, n_samples, chunk_size):
         end = min(n_samples, start + chunk_size)
-        sub = [ch[start:end] for ch in channels]
+        sub = channels[:, start:end] if is_numpy else [ch[start:end] for ch in channels]
         frame = av.AudioFrame(format=target_fmt, layout=layout, samples=end - start)
         frame.sample_rate = int(sample_rate)
         frame.pts = pts
@@ -802,13 +968,22 @@ def encode_audio_to_stream(container, stream, waveform: Any, sample_rate: int, a
     return n_samples
 
 
+def encode_audio_to_stream(container, stream, waveform: Any, sample_rate: int, audio_format: str = "aac") -> int:
+    """Mux `waveform` ([C, S] float in [-1, 1]) into an open PyAV `container` and `stream`. Returns sample count."""
+    channels, n_ch, n_samples, is_numpy = _normalize_audio_waveform(waveform)
+    return _encode_normalized_audio_to_stream(
+        container, stream, channels, n_ch, n_samples, is_numpy, sample_rate, audio_format=audio_format
+    )
+
+
 def write_audio_file(path: str, waveform: Any, sample_rate: int, audio_format: str = "pcm_s24le") -> dict[str, Any]:
     """Write a standalone lossless audio file (24-bit WAV or FLAC) via PyAV atomically."""
     if audio_format not in ("pcm_s24le", "pcm_s16le", "flac"):
         raise ValueError(f"Standalone audio export requires pcm_s24le, pcm_s16le, or flac; got {audio_format!r}.")
-    channels, _ = _to_channel_lists(waveform)
-    n_ch = min(2, max(1, len(channels)))
-    n_samples = len(channels[0]) if channels else 0
+    channels, raw_n_ch, n_samples, is_numpy = _normalize_audio_waveform(waveform)
+    n_ch = min(2, max(1, raw_n_ch))
+    if raw_n_ch > n_ch:
+        channels = channels[:n_ch]
     layout = "mono" if n_ch == 1 else "stereo"
     ext = ".flac" if audio_format == "flac" else ".wav"
     parent = os.path.dirname(path)
@@ -820,7 +995,9 @@ def write_audio_file(path: str, waveform: Any, sample_rate: int, audio_format: s
             stream = container.add_stream(audio_format, rate=int(sample_rate), layout=layout)
             if audio_format == "flac":
                 stream.codec_context.format = "s32"
-            encode_audio_to_stream(container, stream, channels[:n_ch], int(sample_rate), audio_format=audio_format)
+            _encode_normalized_audio_to_stream(
+                container, stream, channels, n_ch, n_samples, is_numpy, int(sample_rate), audio_format=audio_format
+            )
         os.replace(tmp_path, path)
     finally:
         if os.path.exists(tmp_path):

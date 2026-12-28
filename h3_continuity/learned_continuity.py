@@ -21,6 +21,7 @@ from __future__ import annotations
 
 from contextlib import nullcontext
 import copy
+import hashlib
 import json
 import math
 import threading
@@ -46,6 +47,59 @@ def load_weights_manifest(path: str | Path | None = None) -> dict[str, Any]:
     if not src.is_file():
         raise FileNotFoundError(f"H3 weights manifest not found at {src}")
     return json.loads(src.read_text(encoding="utf-8"))
+
+
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as fh:
+        while True:
+            chunk = fh.read(1024 * 1024)
+            if not chunk:
+                break
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _resolve_manifest_weight_entry(
+    kind: str,
+    fallback_filename: str,
+) -> tuple[Path, dict[str, Any] | None]:
+    """Resolve the default bundled weight file path and manifest entry for ``kind``."""
+    manifest = load_weights_manifest()
+    artifacts = manifest.get("artifacts") if isinstance(manifest, dict) else None
+    if isinstance(artifacts, dict):
+        matches = [
+            (fname, entry)
+            for fname, entry in artifacts.items()
+            if isinstance(entry, dict) and entry.get("kind") == kind and entry.get("storage") == "bundled"
+        ]
+        if matches:
+            for fname, entry in matches:
+                if fname == fallback_filename:
+                    return WEIGHTS_DIR / str(entry.get("filename") or fname), entry
+            fname, entry = matches[0]
+            return WEIGHTS_DIR / str(entry.get("filename") or fname), entry
+    return WEIGHTS_DIR / fallback_filename, None
+
+
+def _verify_weight_sha256(src: Path, entry: dict[str, Any] | None = None) -> None:
+    """Verify ``src`` matches the SHA-256 digest recorded in ``manifest.json``."""
+    meta = entry
+    if meta is None:
+        manifest = load_weights_manifest()
+        artifacts = manifest.get("artifacts") if isinstance(manifest, dict) else None
+        if isinstance(artifacts, dict):
+            candidate = artifacts.get(src.name)
+            if isinstance(candidate, dict):
+                meta = candidate
+    expected_sha = meta.get("sha256") if isinstance(meta, dict) else None
+    if not isinstance(expected_sha, str) or not expected_sha.strip():
+        raise ValueError(f"No SHA-256 digest recorded in weights manifest for {src.name!r}")
+    actual_sha = _sha256_file(src)
+    if actual_sha.lower() != expected_sha.strip().lower():
+        raise ValueError(
+            f"SHA-256 mismatch for {src.name!r}: expected {expected_sha}, got {actual_sha}"
+        )
 
 NUM_PHASES = 5
 LATENT_CHANNELS = 24
@@ -230,9 +284,223 @@ def _extract_leading_frozen_tokens(denoise_mask: torch.Tensor | None, t_tok: int
     if int(mask3d.shape[0]) != int(t_tok):
         return 0
     per_tok_active = mask3d.float().amax(dim=(-2, -1)) >= 0.5
-    if not bool(per_tok_active.any()):
-        return 0
-    return int(per_tok_active.to(torch.int64).argmax().item())
+    first_active = per_tok_active.to(torch.int64).argmax()
+    c_tok_tensor = torch.where(per_tok_active.any(), first_active, first_active.new_zeros(()))
+    return int(c_tok_tensor.item())
+
+
+def _build_seam_weights(
+    seq_len: int,
+    va: int,
+    vb: int,
+    t_tok: int,
+    frame_rows: int,
+    c_tok: int,
+    seam_window_tokens: int,
+    *,
+    device: torch.device,
+) -> torch.Tensor:
+    """Build vectorized FP32 temporal seam weights ``[seq_len, 1]`` with linear ramp and cosine decay."""
+    weights = torch.zeros(seq_len, 1, device=device, dtype=torch.float32)
+    t_weights = torch.zeros(t_tok, device=device, dtype=torch.float32)
+    win = max(1, int(seam_window_tokens))
+    lo = max(0, c_tok - 2)
+    hi = min(t_tok, c_tok + int(seam_window_tokens))
+    if lo < hi:
+        ramp_hi = min(c_tok, hi)
+        if lo < ramp_hi:
+            denom = float(max(1, c_tok - lo))
+            ti_ramp = torch.arange(lo, ramp_hi, device=device, dtype=torch.float32)
+            t_weights[lo:ramp_hi] = 0.5 * (ti_ramp - float(lo) + 1.0) / denom
+        decay_lo = max(lo, c_tok)
+        if decay_lo < hi:
+            ti_decay = torch.arange(decay_lo, hi, device=device, dtype=torch.float32)
+            u = ((ti_decay - float(c_tok)) / float(win)).clamp(max=1.0)
+            t_weights[decay_lo:hi] = 0.5 * (1.0 + torch.cos(math.pi * u))
+    weights[va:vb, 0] = t_weights.repeat_interleave(frame_rows)
+    return weights
+
+
+class _SidecarLoRARunner:
+    """Wrapper-scoped sidecar LoRA hook runner with thread-safe device cache and hoisted seam mask."""
+
+    def __init__(
+        self,
+        dm: nn.Module,
+        parsed_pairs: dict[tuple[int, str], tuple[torch.Tensor, torch.Tensor, float]],
+        *,
+        seam_scoped: bool,
+        seam_window_tokens: int,
+    ) -> None:
+        self._seam_scoped = bool(seam_scoped)
+        self._seam_window_tokens = int(seam_window_tokens)
+        self._lock = threading.Lock()
+        self._dev_cache: dict[str, dict[tuple[int, str], tuple[torch.Tensor, torch.Tensor]]] = {}
+        self._active_calls = 0
+
+        blocks = getattr(dm, "blocks", None)
+        targets: list[tuple[nn.Module, int, str, torch.Tensor, torch.Tensor, float]] = []
+        if blocks is not None:
+            num_blocks = len(blocks)
+            for (b_idx, proj_name), (d_w, u_w, sc) in parsed_pairs.items():
+                if 0 <= b_idx < num_blocks:
+                    attn = getattr(blocks[b_idx], "attn", None)
+                    proj_mod = getattr(attn, proj_name, None) if attn is not None else None
+                    if proj_mod is not None:
+                        targets.append((proj_mod, b_idx, proj_name, d_w, u_w, sc))
+        self._targets: tuple[tuple[nn.Module, int, str, torch.Tensor, torch.Tensor, float], ...] = tuple(targets)
+
+    def _get_device_weights(
+        self,
+        b_idx: int,
+        proj_name: str,
+        down_cpu: torch.Tensor,
+        up_cpu: torch.Tensor,
+        device: torch.device,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        dev_key = str(device)
+        key = (b_idx, proj_name)
+        with self._lock:
+            per_dev = self._dev_cache.get(dev_key)
+            if per_dev is None:
+                per_dev = {}
+                self._dev_cache[dev_key] = per_dev
+            pair = per_dev.get(key)
+            if pair is None:
+                with _pause_malloc_graph():
+                    pair = (down_cpu.to(device=device), up_cpu.to(device=device))
+                per_dev[key] = pair
+            return pair
+
+    def run(
+        self,
+        run_fn: Any,
+        denoise_mask: torch.Tensor | None,
+        transformer_options: dict[str, Any] | None,
+    ) -> Any:
+        if not self._targets:
+            return run_fn()
+
+        c_tok = 0
+        mask_t = 0
+        if self._seam_scoped:
+            if self._seam_window_tokens <= 0 or transformer_options is None:
+                return run_fn()
+            if denoise_mask is None or not torch.is_tensor(denoise_mask) or denoise_mask.ndim not in (3, 4, 5):
+                return run_fn()
+            mask_t = int(denoise_mask.shape[-3])
+            if mask_t <= 0:
+                return run_fn()
+            with _pause_malloc_graph():
+                c_tok = _extract_leading_frozen_tokens(denoise_mask, mask_t)
+            # Clip 1 (unmasked t2va / all-1s -> c_tok == 0) or fully frozen clips have no continuation seam:
+            # seam_scoped=True must be a strict no-op (0.0 weight) rather than applying full LoRA globally.
+            if c_tok <= 0:
+                return run_fn()
+
+        step_weights: dict[str, tuple[torch.Tensor | None, int]] = {}
+        row_cursors: dict[tuple[int, str], int] = {}
+        step_devices: set[str] = set()
+        owner_tid = threading.get_ident()
+
+        def _resolve_step_weights(device: torch.device) -> tuple[torch.Tensor | None, int]:
+            wk = str(device)
+            if wk in step_weights:
+                return step_weights[wk]
+            layout = transformer_options.get("minimax_h3_layout") if transformer_options is not None else None
+            v_span = next(((a, z) for a, z, kind in getattr(layout, "segments", ()) if kind == "video"), None)
+            sig = getattr(layout, "signature", None)
+            seq_len = int(getattr(layout, "seq_len", -1) or -1)
+            if v_span is None or not sig or len(sig) < 4 or seq_len <= 0:
+                step_weights[wk] = (None, 0)
+                return None, 0
+            va, vb = int(v_span[0]), int(v_span[1])
+            t_tok = int(sig[1])
+            if t_tok != mask_t:
+                step_weights[wk] = (None, 0)
+                return None, 0
+            frame_rows = (vb - va) // max(1, t_tok)
+            if frame_rows <= 0 or va + t_tok * frame_rows != vb or vb > seq_len:
+                step_weights[wk] = (None, 0)
+                return None, 0
+            with _pause_malloc_graph():
+                w = _build_seam_weights(
+                    seq_len,
+                    va,
+                    vb,
+                    t_tok,
+                    frame_rows,
+                    c_tok,
+                    self._seam_window_tokens,
+                    device=device,
+                )
+            step_weights[wk] = (w, seq_len)
+            return w, seq_len
+
+        def _make_hook(b_idx: int, proj_name: str, down_cpu: torch.Tensor, up_cpu: torch.Tensor, sc: float):
+            cursor_key = (b_idx, proj_name)
+
+            def _hook(_mod: nn.Module, inputs: tuple[torch.Tensor, ...], output: torch.Tensor) -> torch.Tensor:
+                if (
+                    threading.get_ident() != owner_tid
+                    or not inputs
+                    or not torch.is_tensor(inputs[0])
+                    or not torch.is_tensor(output)
+                ):
+                    return output
+                x_in = inputs[0]
+                if x_in.ndim < 2:
+                    return output
+
+                weights: torch.Tensor | None = None
+                if self._seam_scoped:
+                    full_w, seq_len = _resolve_step_weights(x_in.device)
+                    if full_w is None or seq_len <= 0:
+                        return output
+                    rows_n = int(x_in.shape[0])
+                    if rows_n == seq_len:
+                        weights = full_w
+                        row_cursors[cursor_key] = 0
+                    elif 0 < rows_n < seq_len:
+                        # BlockSparseAttention projects qkv_proj in PRODUCER_CHUNK (4096-row) slices whose target-video
+                        # rows [va:vb] preserve exact global row indices across both unpermuted and sink_plan orderings.
+                        cur = row_cursors.get(cursor_key, 0)
+                        if cur >= seq_len:
+                            cur = 0
+                        if cur + rows_n > seq_len:
+                            row_cursors[cursor_key] = 0
+                            return output
+                        weights = full_w[cur : cur + rows_n]
+                        next_cur = cur + rows_n
+                        row_cursors[cursor_key] = 0 if next_cur >= seq_len else next_cur
+                    else:
+                        return output
+
+                step_devices.add(str(x_in.device))
+                d_w, u_w = self._get_device_weights(b_idx, proj_name, down_cpu, up_cpu, x_in.device)
+                delta = ((x_in.float() @ d_w.T) @ u_w.T) * sc
+                if weights is not None:
+                    delta = delta * weights
+                return output + delta.to(dtype=output.dtype)
+
+            return _hook
+
+        handles = []
+        with self._lock:
+            self._active_calls += 1
+        try:
+            for proj_mod, b_idx, proj_name, d_w, u_w, sc in self._targets:
+                handles.append(proj_mod.register_forward_hook(_make_hook(b_idx, proj_name, d_w, u_w, sc)))
+            return run_fn()
+        finally:
+            for h in handles:
+                h.remove()
+            with self._lock:
+                self._active_calls -= 1
+                if self._active_calls == 0 and step_devices:
+                    stale = [k for k in self._dev_cache if k not in step_devices]
+                    for k in stale:
+                        del self._dev_cache[k]
 
 
 class PhasePhotometricProjector(nn.Module):
@@ -701,8 +969,11 @@ class H3SeamTransitionAdapter(nn.Module):
 
 _CACHE_LOCK = threading.Lock()
 _CACHED_CALIBRATOR_PAIR: tuple[PhasePhotometricProjector, H3LatentRoundtripCalibrator] | None = None
+_CACHED_CALIBRATOR_PATH: Path | None = None
 _CACHED_SEAM_ADAPTER: H3SeamTransitionAdapter | None = None
+_CACHED_SEAM_ADAPTER_PATH: Path | None = None
 _CACHED_SEAM_LORA: dict[str, torch.Tensor] | None = None
+_CACHED_SEAM_LORA_PATH: Path | None = None
 
 
 def _strip_prefix(sd: dict[str, torch.Tensor], prefix: str) -> dict[str, torch.Tensor]:
@@ -734,17 +1005,26 @@ def load_vae_roundtrip_calibrator(
     path: str | Path | None = None,
     *,
     use_cache: bool = True,
+    verify_hash: bool = False,
 ) -> tuple[PhasePhotometricProjector, H3LatentRoundtripCalibrator]:
     """Load bundled ``(PhasePhotometricProjector, H3LatentRoundtripCalibrator)`` on CPU in eval mode."""
-    global _CACHED_CALIBRATOR_PAIR
-    if path is None and use_cache:
-        with _CACHE_LOCK:
-            if _CACHED_CALIBRATOR_PAIR is not None:
-                return _CACHED_CALIBRATOR_PAIR
+    global _CACHED_CALIBRATOR_PAIR, _CACHED_CALIBRATOR_PATH
+    entry: dict[str, Any] | None = None
+    if path is None:
+        src, entry = _resolve_manifest_weight_entry("vae_calibrator", VAE_CALIBRATOR_FILENAME)
+    else:
+        src = Path(path)
 
-    src = Path(path) if path is not None else (WEIGHTS_DIR / VAE_CALIBRATOR_FILENAME)
     if not src.is_file():
         raise FileNotFoundError(f"Trained H3 VAE calibrator weights not found at {src}")
+    if verify_hash:
+        _verify_weight_sha256(src, entry)
+
+    if path is None and use_cache:
+        with _CACHE_LOCK:
+            if _CACHED_CALIBRATOR_PAIR is not None and _CACHED_CALIBRATOR_PATH == src:
+                return _CACHED_CALIBRATOR_PAIR
+
     sd = load_file(str(src), device="cpu")
     proj_sd = _strip_prefix(sd, "photometric.")
     cal_sd = _strip_prefix(sd, "calibrator.")
@@ -764,6 +1044,7 @@ def load_vae_roundtrip_calibrator(
     if path is None and use_cache:
         with _CACHE_LOCK:
             _CACHED_CALIBRATOR_PAIR = (projector, calibrator)
+            _CACHED_CALIBRATOR_PATH = src
     return projector, calibrator
 
 
@@ -799,17 +1080,26 @@ def load_seam_transition_adapter(
     path: str | Path | None = None,
     *,
     use_cache: bool = True,
+    verify_hash: bool = False,
 ) -> H3SeamTransitionAdapter:
     """Load bundled ``H3SeamTransitionAdapter`` on CPU in eval mode."""
-    global _CACHED_SEAM_ADAPTER
-    if path is None and use_cache:
-        with _CACHE_LOCK:
-            if _CACHED_SEAM_ADAPTER is not None:
-                return _CACHED_SEAM_ADAPTER
+    global _CACHED_SEAM_ADAPTER, _CACHED_SEAM_ADAPTER_PATH
+    entry: dict[str, Any] | None = None
+    if path is None:
+        src, entry = _resolve_manifest_weight_entry("seam_adapter", SEAM_ADAPTER_FILENAME)
+    else:
+        src = Path(path)
 
-    src = Path(path) if path is not None else (WEIGHTS_DIR / SEAM_ADAPTER_FILENAME)
     if not src.is_file():
         raise FileNotFoundError(f"Trained H3 seam transition adapter weights not found at {src}")
+    if verify_hash:
+        _verify_weight_sha256(src, entry)
+
+    if path is None and use_cache:
+        with _CACHE_LOCK:
+            if _CACHED_SEAM_ADAPTER is not None and _CACHED_SEAM_ADAPTER_PATH == src:
+                return _CACHED_SEAM_ADAPTER
+
     sd = _strip_prefix(load_file(str(src), device="cpu"), "seam_adapter.")
     win = int(sd["vel_blend"].shape[0]) if "vel_blend" in sd else SEAM_WINDOW_TOKENS
     rank_ch = int(sd["in_proj.weight"].shape[0]) if "in_proj.weight" in sd else 32
@@ -820,6 +1110,7 @@ def load_seam_transition_adapter(
     if path is None and use_cache:
         with _CACHE_LOCK:
             _CACHED_SEAM_ADAPTER = adapter
+            _CACHED_SEAM_ADAPTER_PATH = src
     return adapter
 
 
@@ -851,21 +1142,31 @@ def load_seam_continuity_lora_tensors(
     path: str | Path | None = None,
     *,
     use_cache: bool = True,
+    verify_hash: bool = False,
 ) -> dict[str, torch.Tensor]:
     """Load ComfyUI-format Rank-4 MiniMax H3 DiT seam-continuity LoRA state dict."""
-    global _CACHED_SEAM_LORA
-    if path is None and use_cache:
-        with _CACHE_LOCK:
-            if _CACHED_SEAM_LORA is not None:
-                return _CACHED_SEAM_LORA
+    global _CACHED_SEAM_LORA, _CACHED_SEAM_LORA_PATH
+    entry: dict[str, Any] | None = None
+    if path is None:
+        src, entry = _resolve_manifest_weight_entry("dit_lora", SEAM_LORA_FILENAME)
+    else:
+        src = Path(path)
 
-    src = Path(path) if path is not None else (WEIGHTS_DIR / SEAM_LORA_FILENAME)
     if not src.is_file():
         raise FileNotFoundError(f"Trained H3 seam continuity LoRA not found at {src}")
+    if verify_hash:
+        _verify_weight_sha256(src, entry)
+
+    if path is None and use_cache:
+        with _CACHE_LOCK:
+            if _CACHED_SEAM_LORA is not None and _CACHED_SEAM_LORA_PATH == src:
+                return _CACHED_SEAM_LORA
+
     sd = load_file(str(src), device="cpu")
     if path is None and use_cache:
         with _CACHE_LOCK:
             _CACHED_SEAM_LORA = sd
+            _CACHED_SEAM_LORA_PATH = src
     return sd
 
 
@@ -911,139 +1212,24 @@ def apply_seam_continuity_lora(
         if len(parts) == 5 and parts[0] == "diffusion_model" and parts[1] == "blocks" and parts[3] == "attn":
             b_idx = int(parts[2])
             proj_name = parts[4]
-            down_w = tensor.detach().float()
-            up_w = lora_sd[up_key].detach().float()
+            down_w = tensor.detach().to(device="cpu", dtype=torch.float32)
+            up_w = lora_sd[up_key].detach().to(device="cpu", dtype=torch.float32)
             rank = int(down_w.shape[0])
             alpha_val = float(lora_sd[alpha_key].item()) if alpha_key in lora_sd else float(rank)
             scale = eff_strength * (alpha_val / max(1, rank))
             parsed_pairs[(b_idx, proj_name)] = (down_w, up_w, scale)
-
-    dev_cache: dict[tuple[int, str, str], tuple[torch.Tensor, torch.Tensor]] = {}
-    dev_cache_lock = threading.Lock()
-
-    def _run_with_sidecar_hooks(
-        dm: nn.Module,
-        run_fn: Any,
-        denoise_mask: torch.Tensor | None,
-        transformer_options: dict[str, Any] | None,
-    ) -> Any:
-        blocks = getattr(dm, "blocks", None)
-        if blocks is None:
-            return run_fn()
-        if seam_scoped:
-            if seam_window_tokens <= 0 or transformer_options is None:
-                return run_fn()
-            # Clip 1 / unmasked fresh or cut clips have no carried prefix seam: skip registering all 16 forward hooks!
-            if denoise_mask is None or not torch.is_tensor(denoise_mask):
-                return run_fn()
-
-        handles = []
-        # Lazily computed once per forward pass (after MiniMaxH3Model._forward populates minimax_h3_layout):
-        # [resolved: bool, full_weights: Tensor | None, seq_len: int]
-        seam_plan: list[Any] = [False, None, 0]
-        row_cursors: dict[tuple[int, str], int] = {}
-
-        def _resolve_seam_weights(device: torch.device) -> tuple[torch.Tensor | None, int]:
-            if seam_plan[0]:
-                return seam_plan[1], seam_plan[2]
-            seam_plan[0] = True
-            layout = transformer_options.get("minimax_h3_layout") if transformer_options is not None else None
-            v_span = next(((a, z) for a, z, kind in getattr(layout, "segments", ()) if kind == "video"), None)
-            sig = getattr(layout, "signature", None)
-            seq_len = int(getattr(layout, "seq_len", -1) or -1)
-            if v_span is None or not sig or len(sig) < 4 or seq_len <= 0:
-                return None, 0
-            va, vb = int(v_span[0]), int(v_span[1])
-            t_tok = int(sig[1])
-            frame_rows = (vb - va) // max(1, t_tok)
-            if frame_rows <= 0 or va + t_tok * frame_rows != vb or vb > seq_len:
-                return None, 0
-            with _pause_malloc_graph():
-                c_tok = _extract_leading_frozen_tokens(denoise_mask, t_tok)
-                if c_tok <= 0:
-                    return None, 0
-                full_w = torch.zeros(seq_len, 1, device=device, dtype=torch.float32)
-                t_weights = torch.zeros(t_tok, device=device, dtype=torch.float32)
-                lo = max(0, c_tok - 2)
-                hi = min(t_tok, c_tok + int(seam_window_tokens))
-                for ti in range(lo, hi):
-                    if ti < c_tok:
-                        t_weights[ti] = 0.5 * (ti - lo + 1) / max(1, c_tok - lo)
-                    else:
-                        u = (ti - c_tok) / float(max(1, seam_window_tokens))
-                        t_weights[ti] = 0.5 * (1.0 + math.cos(math.pi * min(1.0, u)))
-                full_w[va:vb, 0] = t_weights.repeat_interleave(frame_rows)
-            seam_plan[1] = full_w
-            seam_plan[2] = seq_len
-            return full_w, seq_len
-
-        def _make_hook(b_idx: int, proj_name: str, down_cpu: torch.Tensor, up_cpu: torch.Tensor, sc: float):
-            cursor_key = (b_idx, proj_name)
-
-            def _hook(_mod: nn.Module, inputs: tuple[torch.Tensor, ...], output: torch.Tensor) -> torch.Tensor:
-                if not inputs or not torch.is_tensor(inputs[0]) or not torch.is_tensor(output):
-                    return output
-                x_in = inputs[0]
-                if x_in.ndim < 2:
-                    return output
-
-                weights: torch.Tensor | None = None
-                if seam_scoped:
-                    full_w, seq_len = _resolve_seam_weights(x_in.device)
-                    if full_w is None or seq_len <= 0:
-                        return output
-                    rows_n = int(x_in.shape[0])
-                    if rows_n == seq_len:
-                        weights = full_w
-                        row_cursors[cursor_key] = 0
-                    elif 0 < rows_n < seq_len:
-                        # BlockSparseAttention projects qkv_proj in PRODUCER_CHUNK (4096-row) slices whose target-video
-                        # rows [va:vb] preserve exact global row indices across both unpermuted and sink_plan orderings.
-                        cur = row_cursors.get(cursor_key, 0)
-                        if cur >= seq_len:
-                            cur = 0
-                        if cur + rows_n > seq_len:
-                            row_cursors[cursor_key] = 0
-                            return output
-                        weights = full_w[cur : cur + rows_n]
-                        next_cur = cur + rows_n
-                        row_cursors[cursor_key] = 0 if next_cur >= seq_len else next_cur
-                    else:
-                        return output
-
-                ck = (b_idx, proj_name, str(x_in.device))
-                pair = dev_cache.get(ck)
-                if pair is None:
-                    with dev_cache_lock, _pause_malloc_graph():
-                        pair = dev_cache.get(ck)
-                        if pair is None:
-                            pair = (down_cpu.to(device=x_in.device), up_cpu.to(device=x_in.device))
-                            dev_cache[ck] = pair
-                d_w, u_w = pair
-                delta = ((x_in.float() @ d_w.T) @ u_w.T) * sc
-                if weights is not None:
-                    delta = delta * weights
-                return output + delta.to(dtype=output.dtype)
-
-            return _hook
-
-        try:
-            for (b_idx, proj_name), (d_w, u_w, sc) in parsed_pairs.items():
-                if 0 <= b_idx < len(blocks):
-                    attn = getattr(blocks[b_idx], "attn", None)
-                    proj_mod = getattr(attn, proj_name, None) if attn is not None else None
-                    if proj_mod is not None:
-                        handles.append(proj_mod.register_forward_hook(_make_hook(b_idx, proj_name, d_w, u_w, sc)))
-            return run_fn()
-        finally:
-            for h in handles:
-                h.remove()
 
     if hasattr(model, "clone") and hasattr(model, "model_options"):
         import comfy.patcher_extension as pe
 
         cloned = model.clone()
         dm = cloned.model.diffusion_model
+        runner = _SidecarLoRARunner(
+            dm,
+            parsed_pairs,
+            seam_scoped=seam_scoped,
+            seam_window_tokens=seam_window_tokens,
+        )
 
         def _wrapper(
             executor: Any,
@@ -1056,8 +1242,7 @@ def apply_seam_continuity_lora(
             audio_denoise_mask: Any = None,
             **kwargs: Any,
         ) -> Any:
-            return _run_with_sidecar_hooks(
-                dm,
+            return runner.run(
                 lambda: executor(
                     x,
                     timestep,
@@ -1087,12 +1272,17 @@ def apply_seam_continuity_lora(
             def __init__(self, inner: nn.Module):
                 super().__init__()
                 self.inner = inner
+                self._sidecar = _SidecarLoRARunner(
+                    inner,
+                    parsed_pairs,
+                    seam_scoped=seam_scoped,
+                    seam_window_tokens=seam_window_tokens,
+                )
 
             def forward(self, x: Any, timestep: Any, context: Any, transformer_options: dict[str, Any] | None = None, **kwargs: Any) -> Any:
                 t_opts = transformer_options if transformer_options is not None else {}
                 dmask = kwargs.get("denoise_mask")
-                return _run_with_sidecar_hooks(
-                    self.inner,
+                return self._sidecar.run(
                     lambda: self.inner(x, timestep, context, transformer_options=t_opts, **kwargs),
                     dmask,
                     t_opts,

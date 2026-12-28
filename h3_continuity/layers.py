@@ -336,7 +336,10 @@ def reason(folder, timeline, index, layer, entry, known, context):
         return text[:1].upper() + text[1:] + ("" if text.endswith(".") else ".")
     if (entry.get("timeline") or {}).get("layout") not in accepted_keys:
         return "Its prompt or settings changed since it was rendered."
-    if not rules.settings_match((entry.get("timeline") or {}).get("settings") or {}, wanted):
+    saved_settings = (entry.get("timeline") or {}).get("settings") or {}
+    if not rules.settings_match(saved_settings, wanted):
+        if rules.trigger_words_mismatch_only(saved_settings, wanted):
+            return "The node's trigger words changed since it was rendered."
         return "The node's width, height or reference size changed since it was rendered."
     return ""
 

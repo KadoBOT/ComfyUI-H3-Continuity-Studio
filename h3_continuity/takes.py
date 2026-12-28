@@ -1267,8 +1267,10 @@ def reconcile(body):
                     if parsed.boxes:
                         store.align(new_manifest, [box.id for box in parsed.boxes])
 
-                    for video_key in ("full_video", "draft_video", "preview_video", "partial_video"):
+                    for video_key in ("full_video", "draft_video", "preview_video", "partial_video", "delivery_video"):
                         new_manifest.pop(video_key, None)
+                    for track_key in [k for k in new_manifest if isinstance(k, str) and k.startswith("track_")]:
+                        new_manifest.pop(track_key, None)
                     store.write_manifest(folder, new_manifest)
                     manifest = new_manifest
                 except Exception:

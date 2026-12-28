@@ -3,9 +3,9 @@ import {ReferenceClient,applyReferenceApproval,applyReferenceApprovals,requiredA
 // with the server. Browsers may cache the .mjs helpers, so their ?v= tags come from node tools/module_versions.mjs --write.
 import { freshProject } from './h3c_new_project.mjs?v=15f9aba5740b';
 import { app } from '../../scripts/app.js';
-import {syncImageOutputs,compileImageOutputs} from './h3c_timeline_images.mjs?v=f4d3900f784e';
+import {syncImageOutputs,compileImageOutputs} from './h3c_timeline_images.mjs?v=da877568ecb8';
 import { api } from '../../scripts/api.js';
-import { ProjectStoreClient } from './h3c_project_store.mjs?v=9fa859312522';
+import { ProjectStoreClient } from './h3c_project_store.mjs?v=6798eb4f041e';
 import { generateProjectId, bindProjectState, switchTimelineProject, createTimelineProject, shouldSyncProjectEvent, syncExternalProjectUpdate, sameExternalProjectState, canonicalJson, createExternalSyncNotifier, isBlankProjectDraft, isMatchableWorkflowSequence, handleCurrentProjectRemoved, resolveUnboundWorkflowProject, flushActiveEdits, resetEditorForProject } from './h3c_project_switch.mjs?v=74d9912f8ad7';
 import { StoryClient } from './h3c_story_client.mjs?v=3d4cb81d25b3';
 import {setText} from './h3c_dom.mjs?v=3674cfc74770';
@@ -36,24 +36,27 @@ import {
   formatPromptQueueError,
   lookupRunOutcome,
   lookupRunState,
+  lookupRunStates,
   queueAhead,
-} from './h3c_queue_feed.mjs?v=8ce7236dad5d';
-import { studio } from './h3c_studio.mjs?v=983023e9daad';
-import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=cb79afd40d1c';
-import { optionalSocketsExpanded, setOptionalSocketsExpanded, syncOptionalSockets } from './h3c_timeline_sockets.mjs?v=9790516d25b4';
-import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=64f55bb99cba';
-import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=759d0599811a';
-import {referenceImageFile} from './h3c_reference_sources.mjs?v=ed3b88b8ffd9';
-import { pictureRefs } from './h3c_pictures.mjs?v=4de0f0a4585a';
-import { voiceRefs } from './h3c_voices.mjs?v=59fc085abf6d';
+} from './h3c_queue_feed.mjs?v=86792eeb3011';
+import { studio } from './h3c_studio.mjs?v=105da61ab8bd';
+import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=1f761946e766';
+import { optionalSocketsExpanded, resolveTriggerWords, setOptionalSocketsExpanded, syncOptionalSockets } from './h3c_timeline_sockets.mjs?v=66def88fd31e';
+import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=00e59c87afe8';
+import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=0101151551f9';
+import {referenceImageFile} from './h3c_reference_sources.mjs?v=b6877e3fc807';
+import { pictureRefs } from './h3c_pictures.mjs?v=82d5609be22f';
+import { voiceRefs } from './h3c_voices.mjs?v=ef9d1b74f424';
 import {captureRecipe,captureTimelineId,captureStillBody,stillTimelineBody,recipeControls,StillClient,isolateVideoPrompt,videoOutputs,hasVideoOutput as compiledVideoOutput,graphWiring} from './h3c_stills.mjs?v=827b2c80533c';
-import {StillBatchClient} from './h3c_still_batch.mjs?v=d98584f4cf97';
-import {boundarySnapshot} from './h3c_frame_images.mjs?v=8202107f85e0';
+import {StillBatchClient} from './h3c_still_batch.mjs?v=e62a1c5cc44a';
+import {boundarySnapshot} from './h3c_frame_images.mjs?v=3ef24aefab44';
 import {stillPromptSource,sameStillPromptSource} from './h3c_still_prompt_preparation.mjs?v=b78ea5a4b1e6';
-import { TakesClient, reconcileMissingNote } from './h3c_takes.mjs?v=200f9a7e204a';
+import { TakesClient, reconcileMissingNote } from './h3c_takes.mjs?v=3d391434424c';
 import {ProjectSession, cloneJSON, forkProject, parseJSON, projectErrorMessage, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
+import {registerProjectAssets} from './h3c_project_assets.mjs?v=980377f83e66';
 import {TimelineHistory, activeTakesDiff, dropReceipts, withLiveReceipts} from './h3c_history.mjs?v=beac86864965';
 import {confirmRegeneration} from './h3c_regeneration.mjs?v=66a6c378db9f';
+import {findClipLoraRouter, compiledClipLoraRouter, wireClipLoraRouterGraph} from './h3c_lora_router.mjs?v=14c83c3c45f9';
 
 const AUTOSAVE_SETTING = 'H3Continuity.Autosave';
 const LEGACY_AUTOSAVE_SETTING = 'H3C.Autosave';
@@ -387,8 +390,16 @@ export class TimelineHost {
       stillBatchBusy: () => this.stillBatchBusy(),
       startStillBatch: (items, options) => this.startStillBatch(items, options),
       stopStillBatch: () => this.stopStillBatch(),
+      retryStillBatch: () => this.retryStillBatch(),
+      skipStillBatchItem: () => this.skipStillBatchItem(),
+      cancelStillBatch: () => this.cancelStillBatch(),
+      watch: () => this.watch(),
+      titleOf: (id) => this.titleOf(id),
+      nodeTypeOf: (id) => this.nodeTypeOf(id),
       openStillGenerator: () => this.openStillGenerator(),
       hasVideo: () => this.hasVideoOutput(),
+      hasClipLoraRouter: () => this.hasClipLoraRouter(),
+      wireClipLoraRouter: () => this.wireClipLoraRouter(),
       readBoundary: (boxId, options) => this.readBoundary(boxId, options),
       uploadWhisper: (file, hash) => this.project ? this.uploadProjectAsset(file, 'whisper', hash) : Promise.resolve(),
       audioInfo: (file) => this.audioInfo(file),
@@ -420,6 +431,7 @@ export class TimelineHost {
       loaded: () => this.history.capture(true),
       story: () => this.story(),
       hasTextGenerator: () => this.hasTextGenerator(),
+      triggerWordsInfo: () => this.triggerWordsInfo(),
       hasTextAi: () => this.hasTextAi(),
       refreshTextAiStatus: () => this.refreshTextAiStatus(),
       aiSettingsChecked: () => this._aiSettingsChecked,
@@ -677,6 +689,7 @@ export class TimelineHost {
     const ids = new Set(this.directPromptIds);
     for (const id of this.sequencePromptIds ?? []) ids.add(id);
     if (this.serverBatch?.current_prompt_id) ids.add(this.serverBatch.current_prompt_id);
+    if (this.stillBatchClient?.batch?.currentPromptId) ids.add(this.stillBatchClient.batch.currentPromptId);
     if (this.lastEndedPromptId) ids.add(this.lastEndedPromptId);
     return ids;
   }
@@ -1580,7 +1593,7 @@ export class TimelineHost {
       if (this.projectIdWidget) this.projectIdWidget.value = project.id;
       this.node.properties ??= {};
       this.node.properties.h3c_project_id = project.id;
-      this.projectStore.bind(project.id, project.revision, project.disk_sig);
+      this.projectStore.bind(project.id, project.revision, project.disk_sig, {cancelPending: true});
       this.projectStore.lastLoaded = project;
     }
     if (typeof project.revision === 'number') {
@@ -2513,6 +2526,9 @@ export class TimelineHost {
       warn: Boolean(this.feedMessage || scopedWatch.failure) || isBatchNotice(this.serverBatch) || watchStatus(scopedWatch).warn,
       managed: Boolean(this.project),
     });
+    if (this.stillBatchClient?.batch) {
+      this.editor?.stillBatch?.render?.();
+    }
     const shown = studio();
     if (shown.host === this) {
       if (progressOnly && typeof shown.refreshProgress === 'function') shown.refreshProgress();
@@ -2572,6 +2588,13 @@ export class TimelineHost {
     return Boolean(link && delivers(this.node.graph, link));
   }
 
+  triggerWordsInfo() {
+    return resolveTriggerWords(this.node, {
+      status: this.editor?.status ?? null,
+      boxId: this.editor?.box?.()?.id ?? null,
+    });
+  }
+
   hasTextAi() {
     return Boolean(this.hasTextGenerator() || this.aiHttpReady);
   }
@@ -2581,7 +2604,13 @@ export class TimelineHost {
     this._aiSettingsChecked = true;
     if (this.aiHttpReady === next) return;
     this.aiHttpReady = next;
-    if (!this.removed) this.editor?.promptForm?.render?.();
+    if (!this.removed) {
+      this.editor?.promptForm?.render?.();
+      if (typeof studio === 'function') {
+        const shown = studio();
+        if (shown?.host === this) shown.syncStarterCta?.();
+      }
+    }
   }
 
   refreshTextAiStatus() {
@@ -2831,6 +2860,44 @@ export class TimelineHost {
     return signature===this.videoCapabilityKey&&this.videoCapability!=null?this.videoCapability:direct;
   }
 
+  hasClipLoraRouter() {
+    const versions=[app.rootGraph??app.graph,this.node.graph].map(graph=>graph?._version),versioned=versions.every(Number.isFinite),
+      key=versions.join('/'),now=performance.now();
+    if(this.routerAnswer!==undefined&&versioned&&key===this.routerKey&&now-this.routerAt<VIDEO_ANSWER_MS)return this.routerAnswer;
+    this.routerAnswer=this.findClipLoraRouterStatus();this.routerKey=key;this.routerAt=now;
+    if(!versioned)queueMicrotask(()=>{this.routerAnswer=undefined;});
+    return this.routerAnswer;
+  }
+
+  findClipLoraRouterStatus() {
+    const direct=findClipLoraRouter(this.node);
+    const graph=app.rootGraph??app.graph,{nested,signature}=graphWiring(graph);
+    if(!nested)return direct;
+    if(signature!==this.routerCapabilityKey&&!this.routerCapabilityPreparing) {
+      this.routerCapabilityKey=signature;this.routerCapabilityPreparing=true;
+      app.graphToPrompt().then(snapshot=>{
+        if(this.removed)return;
+        const id=captureTimelineId(snapshot,this.node.id,{root:this.node.graph===graph});
+        this.routerCapability=compiledClipLoraRouter(snapshot,id);this.routerAnswer=undefined;
+      }).catch(()=>{this.routerCapability=false;this.routerAnswer=undefined;}).finally(()=>{this.routerCapabilityPreparing=false;if(!this.removed)this.editor.render();});
+    }
+    return signature===this.routerCapabilityKey&&this.routerCapability!=null?this.routerCapability:direct;
+  }
+
+  wireClipLoraRouter() {
+    const rootGraph=app.rootGraph??app.graph;
+    const result=wireClipLoraRouterGraph(this.node,{
+      graph:this.node.graph,
+      rootGraph,
+      undoStep:()=>this.editor?.host?.undoStep?.(),
+      notify:(payload)=>{app.extensionManager?.toast?.add?.(payload);},
+    });
+    this.routerAnswer=undefined;
+    this.routerCapabilityKey=undefined;
+    if(!this.removed)this.editor?.render?.();
+    return result;
+  }
+
   referenceContext() {return stringifyJSON([this.node.graph?.id,findWidget(this.node,'name')?.value,this.project?.project?.sequence,!!this.removed]);}
   referenceState() {return parseState(this.widget.value);}
   // The Timeline parsed once per text, shared by readers that never change it (they copy before editing).
@@ -3041,6 +3108,9 @@ export class TimelineHost {
   stillBatchBusy() { return Boolean(this.stillBatchClient?.busy); }
   startStillBatch(items, options) { return this.stillBatchClient.run(items, options); }
   stopStillBatch() { this.stillBatchClient?.stopAfterCurrent(); }
+  retryStillBatch() { return this.stillBatchClient?.retry(); }
+  skipStillBatchItem() { return this.stillBatchClient?.skip(); }
+  cancelStillBatch() { return this.stillBatchClient?.cancel(); }
 
   async generateStill(request) {
     if(this.editor?.promptDraftsReady?.()===false)throw new Error('Finish or discard the unsaved prompt fields before generating.');
@@ -3496,6 +3566,7 @@ export class TimelineHost {
         cancel: ids => api.fetchApi('/queue', {method: 'POST', headers: {'Content-Type': 'application/json'},
           body: JSON.stringify({delete: ids})}),
         lookup: id => this.runOutcome(id),
+        lookupBatch: ids => this.runStates(ids),
         listen: (type, handler) => {
           const listener = event => handler(event.detail);
           api.addEventListener(type, listener);
@@ -3638,6 +3709,10 @@ export class TimelineHost {
     return lookupRunOutcome(id, (...args) => api.fetchApi(...args));
   }
 
+  async runStates(ids) {
+    return lookupRunStates(ids, (...args) => api.fetchApi(...args));
+  }
+
   settingChanged(name) {
     if (name === 'context_frames') this.editor.contextChanged();
     this.history.capture();
@@ -3758,7 +3833,7 @@ export class TimelineHost {
         if (entry.request === this.request && !this.removed) this.statusRetries = 0;
         show(status);
         // While a requested video build runs in the background, check again now and then in case its event is missed.
-        if ((status?.video_export?.building || status?.full_video_building || status?.partial_video_building || status?.preview_video_building) && entry.request === this.request && !this.removed) this.schedule(15000, {force: true});
+        if ((status?.video_export?.building || status?.full_video_building || status?.partial_video_building || status?.preview_video_building || status?.delivery_video?.building) && entry.request === this.request && !this.removed) this.schedule(15000, {force: true});
         return status;
       } catch (error) {
         if (controller.signal.aborted || error?.name === 'AbortError') return null;
@@ -3789,12 +3864,12 @@ export class TimelineHost {
     if (this.projectAttached || this.project) {
       return { ok: false, error: 'Continuous Export is only available when the Timeline node is open in ComfyUI.' };
     }
-    const name = this.project?.project?.sequence ?? widgetValue(this.node, 'name');
+    const { name, timeline } = this.requestBody();
     if (!name) return { ok: false, error: 'Give this Timeline a sequence name before exporting.' };
     const response = await api.fetchApi(CONTINUOUS_EXPORT_PREFLIGHT_URL, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: stringifyJSON({ name, ...options }),
+      body: stringifyJSON({ name, timeline, ...options }),
     });
     return response.json();
   }
@@ -4030,7 +4105,7 @@ export class TimelineHost {
     if (reopen) this.openStudio(page, {link: false});
   }
 
-  async uploadProjectAsset(file, kind, expectedHash) {
+  async uploadProjectAsset(file, kind, expectedHash, {probeAudio = true} = {}) {
     const body = new FormData(); body.append('kind', kind); body.append('file', file);
     if (expectedHash) body.append('expected_sha256', expectedHash);
     const response = await api.fetchApi('/h3c/api/v1/assets', {method: 'POST', body});
@@ -4038,70 +4113,19 @@ export class TimelineHost {
     if (!response.ok) throw new Error(asset.error?.message ?? 'Could not upload project source.');
     const uploaded = this.node.properties.h3c_uploaded_assets ??= [];
     const sourceFile = asset.files[kind]; uploaded.push({asset_id: asset.id, file: sourceFile});
-    return {file: sourceFile, title: file.name ?? sourceFile.filename,
-      ...(kind === 'audio' ? await this.audioInfo(sourceFile) : {})};
+    return {asset_id: asset.id, file: sourceFile, title: file.name ?? sourceFile.filename,
+      ...(kind === 'audio' && probeAudio ? await this.audioInfo(sourceFile) : {})};
   }
 
   async registerProjectFiles(body) {
-    const line = body.timeline;
-    const old = this.project.project?.inspection?.timeline ?? this.project.project?.timeline ?? {};
-    const fileKey = file => stringifyJSON([file?.type, file?.subfolder ?? '', file?.filename]);
-    const targets = value => [
-      ...Object.entries(value.reference_replacements??{}).map(([slot,item])=>({file:item.file,binding:{kind:'reference_replacement',slot}})),
-      ...(value.pictures ?? []).map(item => ({file: item.file, binding: {kind: 'picture', slot: item.slot, ...(item.title ? {title: item.title} : {})}})),
-      ...(value.audio_clips ?? []).map(item => ({file: item.file, binding: {kind: 'audio_clip', slot: item.slot}})),
-      ...(value.voice_clips ?? []).map(item => ({file: item.file, binding: {kind: 'voice_clip', slot: item.slot}})),
-      ...(value.plates ?? []).map(item => ({file: item.image, binding: {kind: 'plate', id: item.id}})),
-      ...(value.boxes ?? []).flatMap(box => (box.previews ?? []).map(item => ({file: item.guide,
-        binding: {kind: 'guide', box: box.id, ...(item.target ? {target: item.target} : {shot: item.shot})}}))),
-      ...[...(value.boxes ?? []).flatMap(box=>(box.previews ?? []).flatMap(item=>item.images ?? [])),
-          ...(value.still_requests ?? []).flatMap(item=>item.images ?? []),
-          ...(value.reference_preparation?.assets??[]).flatMap(item=>item.candidates??[])].map(image=>({file: image.file,
-        binding:{kind:'candidate',request_id:image.request_id,prompt_id:image.prompt_id,batch_index:image.batch_index}}))
-    ].filter(item => item.file);
-    const identity = binding => stringifyJSON([binding.kind, binding.slot, binding.id, binding.box,
-      binding.kind==='guide' ? binding.target ?? (binding.shot===1?{kind:'first'}:{kind:'shot',shot:binding.shot}) : null,
-      binding.request_id,binding.prompt_id,binding.batch_index]);
-    const desired = [...new Map(targets(line).map(item=>[identity(item.binding),item])).values()], prior = targets(old);
     let bindings = cloneJSON(body.assets ?? []);
-    for (const target of desired) {
-      const was = prior.find(item => identity(item.binding) === identity(target.binding));
-      const registered = bindings.some(asset => asset.bindings.some(binding => identity(binding) === identity(target.binding)));
-      if (registered && was && fileKey(was.file) === fileKey(target.file)) {
-        if (target.binding.kind === 'picture') for (const asset of bindings) for (const binding of asset.bindings) {
-          if (identity(binding) !== identity(target.binding)) continue;
-          if (target.binding.title) binding.title = target.binding.title; else delete binding.title;
-        }
-        continue;
-      }
-      let upload = this.node.properties.h3c_uploaded_assets?.find(item => fileKey(item.file) === fileKey(target.file));
-      if (!upload) {
-        const response = await api.fetchApi(`/view?${new URLSearchParams(target.file)}`);
-        if (!response.ok) throw new Error('Could not read the selected source for this project.');
-        const role = target.binding.kind==='reference_replacement'
-          ? {image:'picture',video:'video',audio:'audio',video_audio:'audio'}[referenceType(target.binding.slot)]
-          : ['audio_clip', 'voice_clip'].includes(target.binding.kind) ? 'audio'
-          : ['plate', 'guide', 'candidate'].includes(target.binding.kind) ? 'guide' : 'picture';
-        const source = await response.blob();
-        await this.uploadProjectAsset(new File([source], target.file.filename), role);
-        upload = this.node.properties.h3c_uploaded_assets.at(-1);
-      }
-      bindings = bindings.map(asset => ({...asset, bindings: asset.bindings.filter(binding => identity(binding) !== identity(target.binding))}));
-      bindings.push({asset_id: upload.asset_id, bindings: [target.binding]});
-      // Use the registered role file in the editable document after ingestion.
-      for(const authored of targets(line).filter(item=>identity(item.binding)===identity(target.binding)))
-        Object.assign(authored.file, upload.file);
-    }
-    const active = new Set(desired.map(item => identity(item.binding)));
-    const textHash = line.timed_text?.source_sha256;
-    bindings = bindings.map(asset => ({...asset, bindings: asset.bindings.filter(binding => binding.kind !== 'whisper'
-      || binding.source_sha256 === textHash)}));
-    if (textHash && !bindings.some(asset => asset.bindings.some(binding => binding.kind === 'whisper'))) {
-      // Asset IDs identify original bytes; this also restores a prior source on Undo.
-      bindings.push({asset_id: `asset_${textHash}`, bindings: [{kind: 'whisper', source_sha256: textHash}]});
-    }
-    body.assets = bindings.map(asset => ({...asset, bindings: asset.bindings.filter(binding => binding.kind === 'whisper'
-      || (binding.kind === 'picture' && Number(binding.slot.slice(5)) <= 16) || active.has(identity(binding)))})).filter(asset => asset.bindings.length);
+    await registerProjectAssets(body, {
+      bindings,
+      priorTimeline: this.project.project?.inspection?.timeline ?? this.project.project?.timeline ?? {},
+      uploadedAssets: this.node.properties.h3c_uploaded_assets,
+      fetchFile: file => api.fetchApi(`/view?${new URLSearchParams(file)}`),
+      uploadAsset: (file, role) => this.uploadProjectAsset(file, role, undefined, {probeAudio: false}),
+    });
   }
 }
 

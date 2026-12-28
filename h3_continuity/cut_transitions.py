@@ -199,31 +199,82 @@ def transition_span(frames: int, len_a: int, len_b: int) -> tuple[int, int]:
     return left, right
 
 
-def blend_frame(frame_a, frame_b, tr_type: str, progress: float, direction: str = "left"):
-    """Blend float32 RGB `[H, W, 3]` frames in `[0, 1]` (HDR-safe) for a deterministic cut transition.
+_HLG_A, _HLG_B, _HLG_C = 0.17883277, 0.28466892, 0.55991073
+_PQ_M1, _PQ_M2, _PQ_C1, _PQ_C2, _PQ_C3 = 0.1593017578125, 78.84375, 0.8359375, 18.8515625, 18.6875
+SDR_WHITE_PQ = 203.0
+SDR_WHITE_HLG = (math.exp((0.75 - _HLG_C) / _HLG_A) + _HLG_B) / 12.0
+
+
+def _to_linear(v, space: str, np):
+    v = np.clip(v, 0.0, 1.0)
+    if space == "HDR":
+        return np.where(v <= 0.5, (v * v) / 3.0, (np.exp((v - _HLG_C) / _HLG_A) + _HLG_B) / 12.0)
+    if space == "HDR PQ":
+        p = np.power(v, 1.0 / _PQ_M2)
+        num = np.maximum(p - _PQ_C1, 0.0)
+        den = np.maximum(_PQ_C2 - _PQ_C3 * p, 1e-12)
+        return 10000.0 * np.power(num / den, 1.0 / _PQ_M1)
+    return np.where(v <= 0.04045, v / 12.92, np.power((v + 0.055) / 1.055, 2.4))
+
+
+def _from_linear(lin, space: str, np):
+    if space == "HDR":
+        e = np.maximum(lin, 0.0)
+        out = np.where(
+            e <= 1.0 / 12.0,
+            np.sqrt(3.0 * e),
+            _HLG_A * np.log(np.maximum(12.0 * e - _HLG_B, 1e-12)) + _HLG_C,
+        )
+        return np.clip(out, 0.0, 1.0).astype(np.float32, copy=False)
+    if space == "HDR PQ":
+        y = np.power(np.clip(lin / 10000.0, 0.0, 1.0), _PQ_M1)
+        out = np.power((_PQ_C1 + _PQ_C2 * y) / (1.0 + _PQ_C3 * y), _PQ_M2)
+        return np.clip(out, 0.0, 1.0).astype(np.float32, copy=False)
+    lin = np.clip(lin, 0.0, 1.0)
+    out = np.where(lin <= 0.0031308, lin * 12.92, 1.055 * np.power(lin, 1.0 / 2.4) - 0.055)
+    return np.clip(out, 0.0, 1.0).astype(np.float32, copy=False)
+
+
+def _white_linear(space: str) -> float:
+    if space == "HDR PQ":
+        return SDR_WHITE_PQ
+    if space == "HDR":
+        return SDR_WHITE_HLG
+    return 1.0
+
+
+def blend_frame(frame_a, frame_b, tr_type: str, progress: float, direction: str = "left", space: str = "sRGB"):
+    """Blend float32 RGB `[H, W, 3]` frames in `[0, 1]` in linear light for a deterministic cut transition.
 
     `progress` is in `[0.0, 1.0]` where `0.0` is fully `frame_a` and `1.0` is fully `frame_b`.
+    `space` is one of `"sRGB"`, `"HDR"` (HLG), or `"HDR PQ"`.
     """
     import numpy as np
 
     t = max(0.0, min(1.0, float(progress)))
     a = np.asarray(frame_a, dtype=np.float32)
     b = np.asarray(frame_b, dtype=np.float32)
+    if tr_type not in ("cross_dissolve", "dip_to_black", "dip_to_white", "wipe"):
+        return np.clip(a if t < 0.5 else b, 0.0, 1.0)
+
+    a_lin = _to_linear(a, space, np)
+    b_lin = _to_linear(b, space, np)
     if tr_type == "cross_dissolve":
-        out = (1.0 - t) * a + t * b
+        out_lin = (1.0 - t) * a_lin + t * b_lin
     elif tr_type == "dip_to_black":
         if t < 0.5:
-            out = (1.0 - 2.0 * t) * a
+            out_lin = (1.0 - 2.0 * t) * a_lin
         else:
-            out = (2.0 * t - 1.0) * b
+            out_lin = (2.0 * t - 1.0) * b_lin
     elif tr_type == "dip_to_white":
+        white = _white_linear(space)
         if t < 0.5:
             u = 2.0 * t
-            out = (1.0 - u) * a + u
+            out_lin = (1.0 - u) * a_lin + u * white
         else:
             u = 2.0 * (t - 0.5)
-            out = (1.0 - u) + u * b
-    elif tr_type == "wipe":
+            out_lin = (1.0 - u) * white + u * b_lin
+    else:  # wipe
         h, w = a.shape[0], a.shape[1]
         feather = 2.0
         if direction == "right":
@@ -246,10 +297,8 @@ def blend_frame(frame_a, frame_b, tr_type: str, progress: float, direction: str 
             pos = (1.0 - t) * w
             xs = np.arange(w, dtype=np.float32) + 0.5
             mask = np.clip((xs - pos) / feather + 0.5, 0.0, 1.0)[None, :, None]
-        out = (1.0 - mask) * a + mask * b
-    else:
-        out = a if t < 0.5 else b
-    return np.clip(out, 0.0, 1.0)
+        out_lin = (1.0 - mask) * a_lin + mask * b_lin
+    return _from_linear(out_lin, space, np)
 
 
 def resolve_audio_cut(
@@ -268,8 +317,8 @@ def resolve_audio_cut(
       using `curr_head_handle_samples` first and clamping to `prev_visible_samples`.
     - Positive `offset_frames` (L-cut): outgoing clip audio trails late by `shift` samples,
       using `prev_tail_handle_samples` first and clamping to `curr_visible_samples`.
-    - `crossfade_frames`: raised-cosine crossfade width in samples, clamped safely to available
-      samples on both sides of the shifted cut boundary.
+    - `crossfade_frames`: raised-cosine crossfade width in samples, clamped to both visible spans
+      and remaining real handle samples on each side of the shifted cut boundary.
     """
     sr = max(1, int(sample_rate or 0))
     prev_vis = max(0, int(prev_visible_samples or 0))
@@ -293,13 +342,36 @@ def resolve_audio_cut(
         used_handle = 0
 
     want_fade = max(0, round(int(crossfade_frames or 0) * sr / float(fps)))
-    # Available samples on each side of the shifted cut boundary
-    avail_left = max(0, prev_vis + shift)
-    avail_right = max(0, curr_vis - shift)
-    fade_samples = min(want_fade, avail_left, avail_right) if want_fade > 0 else 0
+    # Available timeline spans around the shifted cut boundary, bounded by each clip's real waveform length
+    left_span = max(0, prev_vis + shift)
+    right_span = max(0, curr_vis - shift)
+    avail_a = prev_vis + prev_handle
+    avail_b = curr_vis + curr_handle
+    max_fade = min(left_span + right_span, avail_a, avail_b)
+    fade_samples = min(want_fade, max_fade)
+    if fade_samples > 0:
+        half_l = fade_samples // 2
+        half_r = fade_samples - half_l
+        fade_left = min(half_l, left_span)
+        fade_right = min(half_r, right_span)
+        rem = fade_samples - (fade_left + fade_right)
+        if rem > 0 and fade_left < left_span:
+            add = min(rem, left_span - fade_left)
+            fade_left += add
+            rem -= add
+        if rem > 0 and fade_right < right_span:
+            add = min(rem, right_span - fade_right)
+            fade_right += add
+        fade_samples = fade_left + fade_right
+    else:
+        fade_left = 0
+        fade_right = 0
+        fade_samples = 0
     return {
         "shift_samples": shift,
         "fade_samples": fade_samples,
+        "fade_left_samples": fade_left,
+        "fade_right_samples": fade_right,
         "used_handle_samples": used_handle,
     }
 

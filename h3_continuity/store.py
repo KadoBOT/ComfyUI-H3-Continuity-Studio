@@ -306,6 +306,12 @@ def video_latent_shape(folder, entry):
         return tuple(f.get_slice("video").get_shape())
 
 
+def audio_latent_shape(folder, entry):
+    """Shape `(B, C, S, T_audio)` of saved segment `entry`'s audio latent without loading tensor data."""
+    with _open_segment(folder, entry) as f:
+        return tuple(f.get_slice("audio").get_shape())
+
+
 def latent_stamp(folder, entry):
     stat = os.stat(_latent_path(folder, entry))
     return [stat.st_mtime_ns, stat.st_size]

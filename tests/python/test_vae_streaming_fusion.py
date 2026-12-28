@@ -438,7 +438,10 @@ class VAEStreamingFusionTest(unittest.TestCase):
         )
         self.assertEqual(
             exp_inputs[12:],
-            ["vae_streaming", "vae_chunk_frames", "vae_halo_frames", "vae_overlap_frames", "seam_continuity"],
+            [
+                "vae_streaming", "vae_chunk_frames", "vae_halo_frames", "vae_overlap_frames",
+                "seam_continuity", "container", "audio_format",
+            ],
         )
 
         ctx_inputs = [inp.id for inp in continuous_decode.H3C_ContextAVDecode.define_schema().inputs]
@@ -448,7 +451,7 @@ class VAEStreamingFusionTest(unittest.TestCase):
         )
         self.assertEqual(
             ctx_inputs[8:],
-            ["vae_streaming", "vae_chunk_frames", "vae_halo_frames", "vae_overlap_frames"],
+            ["vae_streaming", "vae_chunk_frames", "vae_halo_frames", "vae_overlap_frames", "vae_calibrator_strength"],
         )
 
         # 2. Verify H3C_ContextAVDecode warms causal stateful 3D-VAE from prev_video in both full_clip & new_frames_only

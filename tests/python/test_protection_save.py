@@ -109,7 +109,8 @@ class ProtectionSaveTest(unittest.TestCase):
         self.assertEqual(schema.node_id,'H3C_ContinuityProtection')
         self.assertEqual([v.id for v in schema.inputs],
                          ['model','latent','segment','enabled','strength','mode',
-                          'attention_balance','attention_blocks','feature_guard','tail_noise_aug'])
+                          'attention_balance','attention_blocks','feature_guard','tail_noise_aug',
+                          'seam_adapter_strength','on_context_windows'])
         self.assertIs(next(v for v in schema.inputs if v.id == 'enabled').default, True)
         self.assertAlmostEqual(next(v for v in schema.inputs if v.id == 'strength').default, 0.70)
         mode_in = next(v for v in schema.inputs if v.id == 'mode')

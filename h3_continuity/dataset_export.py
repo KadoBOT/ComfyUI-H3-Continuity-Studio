@@ -8,16 +8,19 @@ re-encoding video.
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import datetime
+import hashlib
 import json
+import math
 import os
 import re
 import shutil
 import struct
 import tempfile
 import uuid
-from typing import Any
+from typing import Any, Iterable
 
 from . import prompt_spec
 
@@ -30,6 +33,8 @@ OVERLAP_SUFFIX = "_overlap.mp4"
 MARKS_FILENAME = "takes_marks.json"
 SEQUENCE_MANIFEST_FILENAME = "manifest.json"
 VALID_LINK_MODES = ("hardlink", "copy")
+VALID_TAKE_KINDS = ("box", "bridge", "layer", "patch")
+DEFAULT_TAKE_KINDS = ("box", "layer")
 _MAX_SAFETENSORS_HEADER_BYTES = 100 * 1024 * 1024
 _WINDOWS_DRIVE_RE = re.compile(r"^[A-Za-z]:")
 
@@ -41,29 +46,52 @@ def datasets_root() -> str:
     return os.path.join(folder_paths.get_output_directory(), "h3_datasets")
 
 
-def read_safetensors_header(path: str) -> tuple[dict[str, Any] | None, list[str]]:
-    """Read `h3c` metadata and tensor names from a `.safetensors` file without loading tensors."""
+def _inspect_safetensors(path: str) -> tuple[bool, dict[str, Any] | None, list[str], str | None]:
+    """Validate a `.safetensors` header and tensor byte offsets without loading tensor data.
+
+    Returns `(ok, h3c_entry, tensor_names, error_reason)` where `error_reason` is
+    `None`, `"invalid_safetensors_header"`, or `"missing_video_tensor"`.
+    """
     try:
         file_size = os.path.getsize(path)
         if file_size < 8:
-            return None, []
+            return False, None, [], "invalid_safetensors_header"
         with open(path, "rb") as handle:
             raw_len = handle.read(8)
             if len(raw_len) != 8:
-                return None, []
+                return False, None, [], "invalid_safetensors_header"
             (header_len,) = struct.unpack("<Q", raw_len)
             if header_len == 0 or header_len > _MAX_SAFETENSORS_HEADER_BYTES or header_len > file_size - 8:
-                return None, []
+                return False, None, [], "invalid_safetensors_header"
             header_bytes = handle.read(header_len)
             if len(header_bytes) != header_len:
-                return None, []
+                return False, None, [], "invalid_safetensors_header"
         header = json.loads(header_bytes.decode("utf-8"))
     except (OSError, ValueError, struct.error, UnicodeDecodeError):
-        return None, []
+        return False, None, [], "invalid_safetensors_header"
     if not isinstance(header, dict):
-        return None, []
-    tensors = sorted(key for key in header.keys() if key != "__metadata__")
+        return False, None, [], "invalid_safetensors_header"
+
+    data_len = file_size - 8 - header_len
     meta = header.get("__metadata__")
+    if meta is not None and not isinstance(meta, dict):
+        return False, None, [], "invalid_safetensors_header"
+
+    tensors: list[str] = []
+    for key, info in header.items():
+        if key == "__metadata__":
+            continue
+        if not isinstance(info, dict):
+            return False, None, [], "invalid_safetensors_header"
+        offsets = info.get("data_offsets")
+        if not isinstance(offsets, list) or len(offsets) != 2:
+            return False, None, [], "invalid_safetensors_header"
+        start, end = offsets[0], offsets[1]
+        if type(start) is not int or type(end) is not int or start < 0 or end < start or end > data_len:
+            return False, None, [], "invalid_safetensors_header"
+        tensors.append(key)
+    tensors.sort()
+
     entry = None
     if isinstance(meta, dict) and isinstance(meta.get("h3c"), str):
         try:
@@ -72,6 +100,17 @@ def read_safetensors_header(path: str) -> tuple[dict[str, Any] | None, list[str]
                 entry = parsed
         except ValueError:
             entry = None
+
+    if "video" not in tensors:
+        return False, entry, tensors, "missing_video_tensor"
+    return True, entry, tensors, None
+
+
+def read_safetensors_header(path: str) -> tuple[dict[str, Any] | None, list[str]]:
+    """Read `h3c` metadata and tensor names from a `.safetensors` file without loading tensors."""
+    _, entry, tensors, error = _inspect_safetensors(path)
+    if error == "invalid_safetensors_header":
+        return None, []
     return entry, tensors
 
 
@@ -136,6 +175,47 @@ def _tag_tokens(raw_tag: str) -> set[str]:
     return tokens
 
 
+def _normalize_kind_list(kinds: Any) -> list[str]:
+    if kinds is None:
+        return list(DEFAULT_TAKE_KINDS)
+    if isinstance(kinds, str):
+        items = [part.strip() for part in kinds.split(",")]
+    elif isinstance(kinds, (list, tuple, set)):
+        items = []
+        for item in kinds:
+            if not isinstance(item, str):
+                raise ValueError("include_kinds entries must be strings.")
+            items.append(item.strip())
+    else:
+        raise ValueError("include_kinds must be a list of strings.")
+    seen: set[str] = set()
+    normalized: list[str] = []
+    for item in items:
+        if not item:
+            continue
+        key = item.lower()
+        if key not in VALID_TAKE_KINDS:
+            raise ValueError(f"include_kinds entries must be one of {', '.join(VALID_TAKE_KINDS)}.")
+        if key not in seen:
+            seen.add(key)
+            normalized.append(key)
+    if not normalized:
+        raise ValueError(f"include_kinds must include at least one of {', '.join(VALID_TAKE_KINDS)}.")
+    return normalized
+
+
+def _classify_take_kind(entry: dict[str, Any]) -> str:
+    """Classify a saved entry into 'box', 'bridge', 'layer', or 'patch' matching takes._target."""
+    record = entry.get("timeline") if isinstance(entry.get("timeline"), dict) else {}
+    if record.get("bridge") is not None:
+        return "bridge"
+    if record.get("layer") is not None:
+        return "layer"
+    if record.get("patch") is not None or entry.get("patch") is not None:
+        return "patch"
+    return "box"
+
+
 def _validate_filters(
     *,
     min_rating: int,
@@ -143,6 +223,8 @@ def _validate_filters(
     excluded_tags: Any,
     active_only: bool,
     continuation_only: bool,
+    include_kinds: Any,
+    include_partial_patches: bool,
     include_video: bool,
     include_overlap: bool,
     link_mode: str,
@@ -154,6 +236,8 @@ def _validate_filters(
         raise ValueError("active_only must be a boolean.")
     if not isinstance(continuation_only, bool):
         raise ValueError("continuation_only must be a boolean.")
+    if not isinstance(include_partial_patches, bool):
+        raise ValueError("include_partial_patches must be a boolean.")
     if not isinstance(include_video, bool):
         raise ValueError("include_video must be a boolean.")
     if not isinstance(include_overlap, bool):
@@ -164,12 +248,15 @@ def _validate_filters(
         raise ValueError(f"link_mode must be one of {', '.join(VALID_LINK_MODES)}.")
     req = _normalize_tag_list(required_tags, "required_tags")
     exc = _normalize_tag_list(excluded_tags, "excluded_tags")
+    kinds = _normalize_kind_list(include_kinds)
     return {
         "min_rating": min_rating,
         "required_tags": req,
         "excluded_tags": exc,
         "active_only": active_only,
         "continuation_only": continuation_only,
+        "include_kinds": kinds,
+        "include_partial_patches": include_partial_patches,
         "include_video": include_video,
         "include_overlap": include_overlap,
         "link_mode": link_mode,
@@ -184,19 +271,63 @@ def _has_traversal_segment(raw_path: str) -> bool:
     return any(part == ".." for part in parts)
 
 
+def _safe_token(raw: str, fallback: str = "dataset") -> str:
+    cleaned = re.sub(r"[^A-Za-z0-9_.-]+", "_", str(raw or "").strip()).strip(".")
+    return cleaned or fallback
+
+
+def assign_sequence_splits(
+    sequence_names: Iterable[str],
+    *,
+    test_fraction: float = 0.25,
+    seed: int = 42,
+) -> dict[str, str]:
+    """Deterministically assign each unique sequence name to `'train'` or `'test'`.
+
+    Matches `tools/training/dataset.py:assign_sequence_splits` so multi-sequence corpora
+    produce leak-free sequence-level train/test splits when two or more unique sequences exist.
+    """
+    unique = sorted({str(name) for name in sequence_names if str(name)})
+    if not unique:
+        return {}
+    if len(unique) == 1:
+        test_set: set[str] = set()
+    else:
+        frac = min(0.5, max(0.0, float(test_fraction)))
+        n_test = max(1, min(len(unique) - 1, int(round(len(unique) * frac))))
+        ranked = sorted(
+            unique,
+            key=lambda s: hashlib.sha256(f"{int(seed)}:{s}".encode("utf-8")).hexdigest(),
+        )
+        test_set = set(ranked[:n_test])
+    return {s: ("test" if s in test_set else "train") for s in unique}
+
+
+def _validate_split_options(*, test_fraction: float, split_seed: int) -> tuple[float, int]:
+    if isinstance(test_fraction, bool) or not isinstance(test_fraction, (int, float)):
+        raise ValueError("test_fraction must be a number between 0.0 and 0.5.")
+    frac = float(test_fraction)
+    if not math.isfinite(frac) or not 0.0 <= frac <= 0.5:
+        raise ValueError("test_fraction must be between 0.0 and 0.5.")
+    if type(split_seed) is not int:
+        raise ValueError("split_seed must be an integer.")
+    return frac, split_seed
+
+
 def _validate_destination(
     output_dir: str | None,
     *,
     allowed_root: str | None,
     default_name: str,
-    sequence_folder: str,
+    sequence_folder: str | None = None,
+    sequence_folders: Iterable[str] | None = None,
     overwrite: bool,
 ) -> str:
     """Validate and resolve the destination directory against path traversal and unsafe overwrites."""
     if output_dir is None or (isinstance(output_dir, str) and not output_dir.strip()):
         if not allowed_root:
             raise ValueError("output_dir is required.")
-        safe_name = re.sub(r"[^A-Za-z0-9_.-]+", "_", default_name.strip()).strip(".") or "dataset"
+        safe_name = _safe_token(default_name, "dataset")
         raw_target = os.path.join(allowed_root, safe_name)
     else:
         if not isinstance(output_dir, str):
@@ -223,13 +354,19 @@ def _validate_destination(
         if common != real_root or resolved == real_root:
             raise ValueError(f"output_dir must be a subdirectory within {real_root!r}.")
 
-    real_seq = os.path.realpath(os.path.abspath(sequence_folder))
-    try:
-        seq_common = os.path.commonpath([real_seq, resolved])
-    except ValueError:
-        seq_common = ""
-    if seq_common in (real_seq, resolved):
-        raise ValueError("output_dir cannot be inside or enclose the source sequence folder.")
+    all_seq_folders: list[str] = []
+    if sequence_folder:
+        all_seq_folders.append(sequence_folder)
+    if sequence_folders:
+        all_seq_folders.extend(sequence_folders)
+    for folder in all_seq_folders:
+        real_seq = os.path.realpath(os.path.abspath(folder))
+        try:
+            seq_common = os.path.commonpath([real_seq, resolved])
+        except ValueError:
+            seq_common = ""
+        if seq_common in (real_seq, resolved):
+            raise ValueError("output_dir cannot be inside or enclose the source sequence folder.")
 
     if os.path.exists(resolved):
         if not os.path.isdir(resolved):
@@ -276,25 +413,64 @@ def _resolve_prompt(
     if source_obj is None and isinstance(box_id, str):
         source_obj = boxes_by_id.get(box_id)
 
-    raw_spec = None
-    if isinstance(source_obj, dict) and source_obj.get("prompt_spec") is not None:
-        raw_spec = source_obj.get("prompt_spec")
-    elif isinstance(tl.get("prompt_spec"), dict):
-        raw_spec = tl.get("prompt_spec")
-
-    if raw_spec is not None:
-        validated = prompt_spec.validate_prompt_spec(raw_spec)
+    # 1. Recorded structured prompt_spec on the entry itself always wins.
+    if isinstance(tl.get("prompt_spec"), dict):
+        validated = prompt_spec.validate_prompt_spec(tl["prompt_spec"])
         compiled = prompt_spec.compile_prompt_spec(validated)
         return compiled, validated
 
-    for candidate in (
-        source_obj.get("prompt") if isinstance(source_obj, dict) else None,
-        tl.get("prompt"),
-        entry.get("description"),
-    ):
+    # 2. Recorded render-time text on the entry (timeline.prompt or description) takes
+    # precedence over current timeline box/layer prompts. Only attach the current
+    # timeline prompt_spec when its compiled text matches the recorded caption.
+    recorded: str | None = None
+    for candidate in (tl.get("prompt"), entry.get("description")):
         if isinstance(candidate, str) and candidate.strip():
-            return candidate.strip(), None
+            recorded = candidate.strip()
+            break
+
+    if recorded is not None:
+        if isinstance(source_obj, dict) and source_obj.get("prompt_spec") is not None:
+            try:
+                validated = prompt_spec.validate_prompt_spec(source_obj["prompt_spec"])
+                compiled = prompt_spec.compile_prompt_spec(validated)
+                if compiled.strip() == recorded:
+                    return recorded, validated
+            except ValueError:
+                pass
+        return recorded, None
+
+    # 3. Fallback to current timeline box/layer fields when no render-time caption exists.
+    if isinstance(source_obj, dict) and source_obj.get("prompt_spec") is not None:
+        validated = prompt_spec.validate_prompt_spec(source_obj["prompt_spec"])
+        compiled = prompt_spec.compile_prompt_spec(validated)
+        return compiled, validated
+
+    if isinstance(source_obj, dict):
+        tl_prompt = source_obj.get("prompt")
+        if isinstance(tl_prompt, str) and tl_prompt.strip():
+            return tl_prompt.strip(), None
     return "", None
+
+
+def _resolve_trim_fields(
+    entry: dict[str, Any],
+    source: str,
+    boxes_by_id: dict[str, dict[str, Any]],
+) -> dict[str, int]:
+    tl = entry.get("timeline") if isinstance(entry.get("timeline"), dict) else {}
+    box_id = tl.get("box")
+    active_box = boxes_by_id.get(box_id) if source == "active" and isinstance(box_id, str) else None
+
+    trims: dict[str, int] = {}
+    for key in ("trim_in", "trim_out", "trim_start_frames"):
+        for container in (entry, tl, active_box):
+            if not isinstance(container, dict):
+                continue
+            val = container.get(key)
+            if type(val) is int:
+                trims[key] = val
+                break
+    return trims
 
 
 def _safe_filename(name: Any) -> str | None:
@@ -344,7 +520,10 @@ def _collect_candidates(sequence_folder: str, manifest: dict[str, Any]) -> list[
                 continue
             latents.sort()
             latent_path = latents[0] if len(latents) == 1 else None
-            entry, tensors = read_safetensors_header(latent_path) if latent_path else (None, [])
+            if latent_path:
+                _, entry, tensors, header_error = _inspect_safetensors(latent_path)
+            else:
+                entry, tensors, header_error = None, [], None
             take_items.append(
                 {
                     "source": "take",
@@ -353,6 +532,8 @@ def _collect_candidates(sequence_folder: str, manifest: dict[str, Any]) -> list[
                     "entry": entry,
                     "latent_path": latent_path,
                     "tensors": tensors,
+                    "header_checked": latent_path is not None,
+                    "header_error": header_error,
                 }
             )
         take_items.sort(
@@ -414,53 +595,17 @@ def _commit_staged_dir(staging_dir: str, destination: str, *, overwrite: bool) -
         shutil.rmtree(backup_dir, ignore_errors=True)
 
 
-def export_sequence_dataset(
+def _filter_sequence_candidates(
     sequence_folder: str,
-    output_dir: str | None,
     *,
-    project_metadata: dict[str, Any] | None = None,
-    timeline: dict[str, Any] | None = None,
-    allowed_root: str | None = None,
-    min_rating: int = 0,
-    required_tags: list[str] | tuple[str, ...] | None = None,
-    excluded_tags: list[str] | tuple[str, ...] | None = None,
-    active_only: bool = False,
-    continuation_only: bool = False,
-    include_video: bool = True,
-    include_overlap: bool = True,
-    link_mode: str = "hardlink",
-    overwrite: bool = False,
-) -> dict[str, Any]:
-    """Export a filtered dataset bundle from `sequence_folder` to `output_dir`.
-
-    Never decodes latents or re-encodes video. Uses atomic staging so interrupted runs
-    leave no partial bundle at `output_dir`.
-    """
-    if not isinstance(sequence_folder, str) or not os.path.isdir(sequence_folder):
-        raise ValueError(f"Sequence folder does not exist: {sequence_folder!r}")
-
-    filters = _validate_filters(
-        min_rating=min_rating,
-        required_tags=required_tags,
-        excluded_tags=excluded_tags,
-        active_only=active_only,
-        continuation_only=continuation_only,
-        include_video=include_video,
-        include_overlap=include_overlap,
-        link_mode=link_mode,
-        overwrite=overwrite,
-    )
-
-    proj_meta = dict(project_metadata or {})
-    default_name = str(proj_meta.get("id") or proj_meta.get("sequence") or os.path.basename(sequence_folder))
-    destination = _validate_destination(
-        output_dir,
-        allowed_root=allowed_root,
-        default_name=default_name,
-        sequence_folder=sequence_folder,
-        overwrite=overwrite,
-    )
-
+    timeline: dict[str, Any] | None,
+    filters: dict[str, Any],
+    project_id: str | None = None,
+    sequence_name: str | None = None,
+    seen_created: set[str] | None = None,
+    seen_latent_paths: set[str] | None = None,
+) -> tuple[dict[str, Any], list[dict[str, Any]], list[dict[str, Any]], int]:
+    """Load sequence manifest/marks and partition candidates into matched and skipped lists."""
     manifest = _load_sequence_manifest(sequence_folder)
     marks_map = _load_marks(sequence_folder)
     boxes_by_id, layers_by_key = _index_timeline_prompts(timeline)
@@ -468,41 +613,58 @@ def export_sequence_dataset(
 
     matched: list[dict[str, Any]] = []
     skipped: list[dict[str, Any]] = []
-    seen_created: set[str] = set()
+    seen = seen_created if seen_created is not None else set()
+    seen_latents = seen_latent_paths if seen_latent_paths is not None else set()
 
+    min_rating = filters["min_rating"]
     req_tags = filters["required_tags"]
     exc_tags = filters["excluded_tags"]
+    active_only = filters["active_only"]
+    continuation_only = filters["continuation_only"]
+    allowed_kinds = set(filters["include_kinds"])
+    allow_partial_patches = filters["include_partial_patches"]
 
     for item in candidates:
         source = item["source"]
         source_folder = item["source_folder"]
         entry = item["entry"]
+        kind = _classify_take_kind(entry) if isinstance(entry, dict) else None
 
         def _skip(reason: str) -> None:
             tl = entry.get("timeline") if isinstance(entry, dict) and isinstance(entry.get("timeline"), dict) else {}
-            skipped.append(
-                {
-                    "source": source,
-                    "source_folder": source_folder,
-                    "created": entry.get("created") if isinstance(entry, dict) else None,
-                    "stem": entry.get("stem") if isinstance(entry, dict) else None,
-                    "box_id": tl.get("box"),
-                    "reason": reason,
-                }
-            )
+            rec: dict[str, Any] = {
+                "source": source,
+                "source_folder": source_folder,
+                "created": entry.get("created") if isinstance(entry, dict) else None,
+                "stem": entry.get("stem") if isinstance(entry, dict) else None,
+                "box_id": tl.get("box"),
+                "kind": kind,
+                "reason": reason,
+            }
+            if project_id is not None:
+                rec["project_id"] = project_id
+            if sequence_name is not None:
+                rec["sequence"] = sequence_name
+            skipped.append(rec)
 
         if source == "take" and active_only:
             _skip("active_only")
             continue
-
+        if item.get("header_error") == "invalid_safetensors_header":
+            _skip("invalid_safetensors_header")
+            continue
         if not isinstance(entry, dict):
             _skip("unreadable_entry")
             continue
-
         if entry.get("imported"):
             _skip("imported_no_latents")
             continue
-
+        if entry.get("latent_is_full_clip") is False and not allow_partial_patches:
+            _skip("partial_patch_latent")
+            continue
+        if kind not in allowed_kinds:
+            _skip("excluded_kind")
+            continue
         latent_path = item["latent_path"]
         if not latent_path or not os.path.isfile(latent_path):
             _skip("missing_latent")
@@ -510,9 +672,14 @@ def export_sequence_dataset(
 
         created = entry.get("created")
         if isinstance(created, str) and created:
-            if created in seen_created:
+            if created in seen:
                 _skip("duplicate_created")
                 continue
+
+        norm_latent = os.path.normcase(os.path.realpath(os.path.abspath(latent_path)))
+        if norm_latent in seen_latents:
+            _skip("duplicate_created")
+            continue
 
         mark_rec = marks_map.get(created) if isinstance(created, str) else None
         rating = int(mark_rec.get("rating", 0)) if isinstance(mark_rec, dict) else 0
@@ -536,20 +703,31 @@ def export_sequence_dataset(
             _skip("not_continuation")
             continue
 
-        tensors = item.get("tensors")
-        if tensors is None:
-            _, tensors = read_safetensors_header(latent_path)
+        if item.get("header_checked"):
+            tensors = item.get("tensors") or []
+            header_error = item.get("header_error")
+        else:
+            _, _, tensors, header_error = _inspect_safetensors(latent_path)
+
+        if header_error is not None:
+            _skip(header_error)
+            continue
 
         if isinstance(created, str) and created:
-            seen_created.add(created)
+            seen.add(created)
+        seen_latents.add(norm_latent)
 
         compiled_prompt, validated_spec = _resolve_prompt(entry, boxes_by_id, layers_by_key)
+        trim_fields = _resolve_trim_fields(entry, source, boxes_by_id)
         matched.append(
             {
                 "source": source,
                 "source_folder": source_folder,
                 "directory": item["directory"],
                 "entry": entry,
+                "kind": kind,
+                "latent_is_full_clip": bool(entry.get("latent_is_full_clip", True)),
+                "trim_fields": trim_fields,
                 "latent_path": latent_path,
                 "tensors": tensors,
                 "rating": rating,
@@ -558,6 +736,159 @@ def export_sequence_dataset(
                 "prompt_spec": validated_spec,
             }
         )
+
+    return manifest, matched, skipped, len(candidates)
+
+
+def _stage_sample_record(
+    sample: dict[str, Any],
+    *,
+    sample_id: str,
+    stem: str,
+    staging_dir: str,
+    include_video: bool,
+    include_overlap: bool,
+    link_mode: str,
+    actual_link_modes: set[str],
+    extra_fields: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Stage latent and optional video/overlap files for one matched sample and build its manifest record."""
+    entry = sample["entry"]
+    tl = entry.get("timeline") if isinstance(entry.get("timeline"), dict) else {}
+
+    latent_rel = f"{SAMPLES_DIRNAME}/{sample_id}.safetensors"
+    actual_link_modes.add(
+        _link_or_copy(
+            sample["latent_path"],
+            os.path.join(staging_dir, latent_rel),
+            link_mode,
+        )
+    )
+    files_map: dict[str, str] = {"latent": latent_rel}
+
+    video_meta = entry.get("video") if isinstance(entry.get("video"), dict) else None
+    if include_video and video_meta:
+        video_name = _safe_filename(video_meta.get("file"))
+        if video_name:
+            video_src = os.path.join(sample["directory"], video_name)
+            if os.path.isfile(video_src):
+                video_rel = f"{SAMPLES_DIRNAME}/{sample_id}.mp4"
+                actual_link_modes.add(
+                    _link_or_copy(video_src, os.path.join(staging_dir, video_rel), link_mode)
+                )
+                files_map["video"] = video_rel
+
+    if include_overlap:
+        overlap_meta = video_meta.get("overlap") if isinstance(video_meta, dict) else None
+        overlap_name = (
+            _safe_filename(overlap_meta.get("file"))
+            if isinstance(overlap_meta, dict)
+            else None
+        ) or f"{stem}{OVERLAP_SUFFIX}"
+        overlap_src = os.path.join(sample["directory"], overlap_name)
+        if os.path.isfile(overlap_src):
+            overlap_rel = f"{SAMPLES_DIRNAME}/{sample_id}{OVERLAP_SUFFIX}"
+            actual_link_modes.add(
+                _link_or_copy(overlap_src, os.path.join(staging_dir, overlap_rel), link_mode)
+            )
+            files_map["overlap"] = overlap_rel
+
+    generation = copy.deepcopy(entry.get("generation")) if isinstance(entry.get("generation"), dict) else {}
+
+    record: dict[str, Any] = {
+        "sample_id": sample_id,
+        **(extra_fields or {}),
+        "source": sample["source"],
+        "source_folder": sample["source_folder"],
+        "kind": sample["kind"],
+        "latent_is_full_clip": sample["latent_is_full_clip"],
+        "index": entry.get("index"),
+        "stem": stem,
+        "box_id": tl.get("box"),
+        "layer_id": tl.get("layer"),
+        "created": entry.get("created"),
+        "carried_from": entry.get("carried_from"),
+        "context_frames": int(entry.get("context_frames") or 0),
+        "frames": entry.get("frames"),
+        "played": _played_frames(entry),
+        "carried_audio": bool(entry.get("carried_audio", False)),
+        "latent_width": entry.get("latent_width"),
+        "latent_height": entry.get("latent_height"),
+        "audio_sample_rate": entry.get("audio_sample_rate"),
+        "seed": tl.get("seed"),
+        "rating": sample["rating"],
+        "tag": sample["tag"],
+        "prompt": sample["prompt"],
+        "generation": generation,
+        "tensors": list(sample["tensors"]),
+        "files": files_map,
+    }
+    for trim_key, trim_val in sample["trim_fields"].items():
+        record[trim_key] = trim_val
+    if sample["prompt_spec"] is not None:
+        record["prompt_spec"] = sample["prompt_spec"]
+    if video_meta is not None:
+        record["video"] = copy.deepcopy(video_meta)
+
+    return record
+
+
+def export_sequence_dataset(
+    sequence_folder: str,
+    output_dir: str | None,
+    *,
+    project_metadata: dict[str, Any] | None = None,
+    timeline: dict[str, Any] | None = None,
+    allowed_root: str | None = None,
+    min_rating: int = 0,
+    required_tags: list[str] | tuple[str, ...] | None = None,
+    excluded_tags: list[str] | tuple[str, ...] | None = None,
+    active_only: bool = False,
+    continuation_only: bool = False,
+    include_kinds: list[str] | tuple[str, ...] | None = None,
+    include_partial_patches: bool = False,
+    include_video: bool = True,
+    include_overlap: bool = True,
+    link_mode: str = "hardlink",
+    overwrite: bool = False,
+) -> dict[str, Any]:
+    """Export a filtered dataset bundle from `sequence_folder` to `output_dir`.
+
+    Never decodes latents or re-encodes video. Uses atomic staging so interrupted runs
+    leave no partial bundle at `output_dir`.
+    """
+    if not isinstance(sequence_folder, str) or not os.path.isdir(sequence_folder):
+        raise ValueError(f"Sequence folder does not exist: {sequence_folder!r}")
+
+    filters = _validate_filters(
+        min_rating=min_rating,
+        required_tags=required_tags,
+        excluded_tags=excluded_tags,
+        active_only=active_only,
+        continuation_only=continuation_only,
+        include_kinds=include_kinds,
+        include_partial_patches=include_partial_patches,
+        include_video=include_video,
+        include_overlap=include_overlap,
+        link_mode=link_mode,
+        overwrite=overwrite,
+    )
+
+    proj_meta = dict(project_metadata or {})
+    default_name = str(proj_meta.get("id") or proj_meta.get("sequence") or os.path.basename(sequence_folder))
+    destination = _validate_destination(
+        output_dir,
+        allowed_root=allowed_root,
+        default_name=default_name,
+        sequence_folder=sequence_folder,
+        overwrite=overwrite,
+    )
+
+    manifest, matched, skipped, candidate_count = _filter_sequence_candidates(
+        sequence_folder,
+        timeline=timeline,
+        filters=filters,
+    )
 
     parent_dir = os.path.dirname(destination)
     os.makedirs(parent_dir, exist_ok=True)
@@ -574,77 +905,18 @@ def export_sequence_dataset(
             entry = sample["entry"]
             stem = _safe_filename(entry.get("stem")) or f"seg_{idx:04d}"
             sample_id = f"{idx:04d}_{stem}"
-            tl = entry.get("timeline") if isinstance(entry.get("timeline"), dict) else {}
-
-            latent_rel = f"{SAMPLES_DIRNAME}/{sample_id}.safetensors"
-            used_mode = _link_or_copy(
-                sample["latent_path"],
-                os.path.join(staging_dir, latent_rel),
-                link_mode,
+            records.append(
+                _stage_sample_record(
+                    sample,
+                    sample_id=sample_id,
+                    stem=stem,
+                    staging_dir=staging_dir,
+                    include_video=include_video,
+                    include_overlap=include_overlap,
+                    link_mode=link_mode,
+                    actual_link_modes=actual_link_modes,
+                )
             )
-            actual_link_modes.add(used_mode)
-            files_map: dict[str, str] = {"latent": latent_rel}
-
-            video_meta = entry.get("video") if isinstance(entry.get("video"), dict) else None
-            if include_video and video_meta:
-                video_name = _safe_filename(video_meta.get("file"))
-                if video_name:
-                    video_src = os.path.join(sample["directory"], video_name)
-                    if os.path.isfile(video_src):
-                        video_rel = f"{SAMPLES_DIRNAME}/{sample_id}.mp4"
-                        actual_link_modes.add(
-                            _link_or_copy(video_src, os.path.join(staging_dir, video_rel), link_mode)
-                        )
-                        files_map["video"] = video_rel
-
-            if include_overlap:
-                overlap_meta = video_meta.get("overlap") if isinstance(video_meta, dict) else None
-                overlap_name = (
-                    _safe_filename(overlap_meta.get("file"))
-                    if isinstance(overlap_meta, dict)
-                    else None
-                ) or f"{stem}{OVERLAP_SUFFIX}"
-                overlap_src = os.path.join(sample["directory"], overlap_name)
-                if os.path.isfile(overlap_src):
-                    overlap_rel = f"{SAMPLES_DIRNAME}/{sample_id}{OVERLAP_SUFFIX}"
-                    actual_link_modes.add(
-                        _link_or_copy(overlap_src, os.path.join(staging_dir, overlap_rel), link_mode)
-                    )
-                    files_map["overlap"] = overlap_rel
-
-            generation = copy.deepcopy(entry.get("generation")) if isinstance(entry.get("generation"), dict) else {}
-
-            record: dict[str, Any] = {
-                "sample_id": sample_id,
-                "source": sample["source"],
-                "source_folder": sample["source_folder"],
-                "index": entry.get("index"),
-                "stem": stem,
-                "box_id": tl.get("box"),
-                "layer_id": tl.get("layer"),
-                "created": entry.get("created"),
-                "carried_from": entry.get("carried_from"),
-                "context_frames": int(entry.get("context_frames") or 0),
-                "frames": entry.get("frames"),
-                "played": _played_frames(entry),
-                "carried_audio": bool(entry.get("carried_audio", False)),
-                "latent_width": entry.get("latent_width"),
-                "latent_height": entry.get("latent_height"),
-                "audio_sample_rate": entry.get("audio_sample_rate"),
-                "seed": tl.get("seed"),
-                "rating": sample["rating"],
-                "tag": sample["tag"],
-                "prompt": sample["prompt"],
-                "generation": generation,
-                "tensors": list(sample["tensors"]),
-                "files": files_map,
-            }
-            if sample["prompt_spec"] is not None:
-                record["prompt_spec"] = sample["prompt_spec"]
-            if video_meta is not None:
-                record["video"] = copy.deepcopy(video_meta)
-
-            records.append(record)
 
         manifest_lines = [
             json.dumps(rec, ensure_ascii=False, allow_nan=False, sort_keys=True, separators=(",", ":"))
@@ -666,7 +938,7 @@ def export_sequence_dataset(
             "filters": {k: v for k, v in filters.items() if k != "overwrite"},
             "link_modes_used": sorted(actual_link_modes),
             "counts": {
-                "candidates": len(candidates),
+                "candidates": candidate_count,
                 "exported": len(records),
                 "skipped": len(skipped),
             },
@@ -712,6 +984,8 @@ def export_project_dataset(
     excluded_tags: list[str] | tuple[str, ...] | None = None,
     active_only: bool = False,
     continuation_only: bool = False,
+    include_kinds: list[str] | tuple[str, ...] | None = None,
+    include_partial_patches: bool = False,
     include_video: bool = True,
     include_overlap: bool = True,
     link_mode: str = "hardlink",
@@ -755,8 +1029,428 @@ def export_project_dataset(
             excluded_tags=excluded_tags,
             active_only=active_only,
             continuation_only=continuation_only,
+            include_kinds=include_kinds,
+            include_partial_patches=include_partial_patches,
             include_video=include_video,
             include_overlap=include_overlap,
             link_mode=link_mode,
             overwrite=overwrite,
+        )
+
+
+def export_sequences_dataset(
+    sequence_sources: list[dict[str, Any]] | tuple[dict[str, Any], ...],
+    output_dir: str | None,
+    *,
+    allowed_root: str | None = None,
+    min_rating: int = 0,
+    required_tags: list[str] | tuple[str, ...] | None = None,
+    excluded_tags: list[str] | tuple[str, ...] | None = None,
+    active_only: bool = False,
+    continuation_only: bool = False,
+    include_kinds: list[str] | tuple[str, ...] | None = None,
+    include_partial_patches: bool = False,
+    include_video: bool = True,
+    include_overlap: bool = True,
+    link_mode: str = "hardlink",
+    overwrite: bool = False,
+    test_fraction: float = 0.25,
+    split_seed: int = 42,
+    folder: str | None = None,
+) -> dict[str, Any]:
+    """Package one or more sequence folders into one atomic multi-sequence `h3c-dataset-v1` corpus.
+
+    Each item in `sequence_sources` is a dict with:
+      - `sequence_folder`: path to sequence directory on disk
+      - `project_metadata` (optional): dict with `id`, `title`, `sequence`, `revision`
+      - `timeline` (optional): project timeline dict
+
+    Prefixes every `sample_id` with a safe sequence identifier, annotates each `manifest.jsonl`
+    record with `project_id`, `sequence`, and deterministic sequence-level `split` (`train`/`test`),
+    and commits atomically without decoding latents or re-encoding video.
+    """
+    if not isinstance(sequence_sources, (list, tuple)) or not sequence_sources:
+        raise ValueError("At least one sequence source is required.")
+
+    filters = _validate_filters(
+        min_rating=min_rating,
+        required_tags=required_tags,
+        excluded_tags=excluded_tags,
+        active_only=active_only,
+        continuation_only=continuation_only,
+        include_kinds=include_kinds,
+        include_partial_patches=include_partial_patches,
+        include_video=include_video,
+        include_overlap=include_overlap,
+        link_mode=link_mode,
+        overwrite=overwrite,
+    )
+    frac, seed_int = _validate_split_options(test_fraction=test_fraction, split_seed=split_seed)
+
+    normalized_sources: list[dict[str, Any]] = []
+    for raw in sequence_sources:
+        if not isinstance(raw, dict):
+            raise ValueError("Each sequence source must be a dict.")
+        seq_folder = raw.get("sequence_folder")
+        if not isinstance(seq_folder, str) or not os.path.isdir(seq_folder):
+            raise ValueError(f"Sequence folder does not exist: {seq_folder!r}")
+        proj_meta = dict(raw.get("project_metadata") or {})
+        timeline = raw.get("timeline") if isinstance(raw.get("timeline"), dict) else None
+        manifest = _load_sequence_manifest(seq_folder)
+        seq_name = str(proj_meta.get("sequence") or manifest.get("name") or os.path.basename(os.path.normpath(seq_folder)))
+        normalized_sources.append(
+            {
+                "sequence_folder": seq_folder,
+                "sequence": seq_name,
+                "project_metadata": proj_meta,
+                "timeline": timeline,
+            }
+        )
+
+    # Sort deterministically so output is invariant to input order
+    normalized_sources.sort(
+        key=lambda item: (
+            item["sequence"],
+            str(item["project_metadata"].get("id") or ""),
+            os.path.normcase(os.path.realpath(os.path.abspath(item["sequence_folder"]))),
+        )
+    )
+
+    if folder:
+        default_name = f"corpus_{_safe_token(folder, 'folder')}"
+    elif len(normalized_sources) == 1:
+        only = normalized_sources[0]
+        default_name = str(only["project_metadata"].get("id") or only["sequence"])
+    else:
+        sig_input = "|".join(
+            f"{s['project_metadata'].get('id') or ''}:{s['sequence']}" for s in normalized_sources
+        )
+        digest = hashlib.sha256(sig_input.encode("utf-8")).hexdigest()[:8]
+        default_name = f"corpus_{len(normalized_sources)}p_{digest}"
+
+    destination = _validate_destination(
+        output_dir,
+        allowed_root=allowed_root,
+        default_name=default_name,
+        sequence_folders=[s["sequence_folder"] for s in normalized_sources],
+        overwrite=overwrite,
+    )
+
+    unique_sequences = sorted({s["sequence"] for s in normalized_sources})
+    sequence_splits = assign_sequence_splits(unique_sequences, test_fraction=frac, seed=seed_int)
+
+    # Build collision-free safe prefixes per unique sequence name
+    seq_prefixes: dict[str, str] = {}
+    used_prefixes: set[str] = set()
+    for seq_name in unique_sequences:
+        base_prefix = _safe_token(seq_name, "seq")
+        prefix = base_prefix
+        if prefix in used_prefixes:
+            short_hash = hashlib.sha256(seq_name.encode("utf-8")).hexdigest()[:6]
+            prefix = f"{base_prefix}_{short_hash}"
+            suffix = 2
+            while prefix in used_prefixes:
+                prefix = f"{base_prefix}_{short_hash}_{suffix}"
+                suffix += 1
+        used_prefixes.add(prefix)
+        seq_prefixes[seq_name] = prefix
+
+    all_matched: list[dict[str, Any]] = []
+    all_skipped: list[dict[str, Any]] = []
+    projects_summary: list[dict[str, Any]] = []
+    total_candidates = 0
+    seen_created_by_folder: dict[str, set[str]] = {}
+    seen_latents_by_folder: dict[str, set[str]] = {}
+
+    for src in normalized_sources:
+        proj_meta = src["project_metadata"]
+        seq_name = src["sequence"]
+        pid = proj_meta.get("id")
+        split_label = sequence_splits.get(seq_name, "train")
+        norm_folder = os.path.normcase(os.path.realpath(os.path.abspath(src["sequence_folder"])))
+        folder_seen_created = seen_created_by_folder.setdefault(norm_folder, set())
+        folder_seen_latents = seen_latents_by_folder.setdefault(norm_folder, set())
+
+        manifest, matched, skipped, cand_count = _filter_sequence_candidates(
+            src["sequence_folder"],
+            timeline=src["timeline"],
+            filters=filters,
+            project_id=pid,
+            sequence_name=seq_name,
+            seen_created=folder_seen_created,
+            seen_latent_paths=folder_seen_latents,
+        )
+        total_candidates += cand_count
+        all_skipped.extend(skipped)
+
+        for sample in matched:
+            sample["project_id"] = pid
+            sample["sequence"] = seq_name
+            sample["split"] = split_label
+            sample["seq_prefix"] = seq_prefixes[seq_name]
+            all_matched.append(sample)
+
+        projects_summary.append(
+            {
+                "id": pid,
+                "title": proj_meta.get("title") or manifest.get("name") or seq_name,
+                "sequence": seq_name,
+                "revision": proj_meta.get("revision"),
+                "split": split_label,
+                "sample_count": len(matched),
+                "skipped_count": len(skipped),
+            }
+        )
+
+    parent_dir = os.path.dirname(destination)
+    os.makedirs(parent_dir, exist_ok=True)
+    staging_dir = tempfile.mkdtemp(dir=parent_dir, prefix=f".{os.path.basename(destination)}.export.")
+
+    try:
+        samples_dir = os.path.join(staging_dir, SAMPLES_DIRNAME)
+        os.makedirs(samples_dir, exist_ok=True)
+
+        records: list[dict[str, Any]] = []
+        actual_link_modes: set[str] = set()
+        split_counts = {"train": 0, "test": 0}
+        used_sample_ids: set[str] = set()
+
+        for idx, sample in enumerate(all_matched, start=1):
+            entry = sample["entry"]
+            stem = _safe_filename(entry.get("stem")) or f"seg_{idx:04d}"
+            base_id = f"{sample['seq_prefix']}_{idx:04d}_{stem}"
+            sample_id = base_id
+            disambig = 2
+            while sample_id in used_sample_ids:
+                sample_id = f"{base_id}_{disambig}"
+                disambig += 1
+            used_sample_ids.add(sample_id)
+
+            split_label = sample["split"]
+            split_counts[split_label] = split_counts.get(split_label, 0) + 1
+            records.append(
+                _stage_sample_record(
+                    sample,
+                    sample_id=sample_id,
+                    stem=stem,
+                    staging_dir=staging_dir,
+                    include_video=include_video,
+                    include_overlap=include_overlap,
+                    link_mode=link_mode,
+                    actual_link_modes=actual_link_modes,
+                    extra_fields={
+                        "project_id": sample["project_id"],
+                        "sequence": sample["sequence"],
+                        "split": split_label,
+                    },
+                )
+            )
+
+        manifest_lines = [
+            json.dumps(rec, ensure_ascii=False, allow_nan=False, sort_keys=True, separators=(",", ":"))
+            for rec in records
+        ]
+        manifest_text = ("\n".join(manifest_lines) + "\n") if manifest_lines else ""
+        _write_text_fsync(os.path.join(staging_dir, MANIFEST_FILENAME), manifest_text)
+
+        train_sequences = [s for s in unique_sequences if sequence_splits.get(s) == "train"]
+        test_sequences = [s for s in unique_sequences if sequence_splits.get(s) == "test"]
+        splits_summary = {
+            "strategy": "sequence_hash",
+            "test_fraction": frac,
+            "split_seed": seed_int,
+            "sequence_splits": sequence_splits,
+            "train_sequences": train_sequences,
+            "test_sequences": test_sequences,
+            "counts": split_counts,
+        }
+
+        if len(projects_summary) == 1:
+            primary_project = {
+                "id": projects_summary[0]["id"],
+                "title": projects_summary[0]["title"],
+                "sequence": projects_summary[0]["sequence"],
+                "revision": projects_summary[0]["revision"],
+            }
+        else:
+            corpus_title = f"Folder: {folder}" if folder else f"Corpus ({len(projects_summary)} projects)"
+            primary_project = {
+                "id": None,
+                "title": corpus_title,
+                "sequence": None,
+                "revision": None,
+            }
+
+        metadata = {
+            "format": DATASET_FORMAT,
+            "version": DATASET_VERSION,
+            "exported": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
+            "project": primary_project,
+            "projects": projects_summary,
+            "folder": folder,
+            "splits": splits_summary,
+            "filters": {
+                **{k: v for k, v in filters.items() if k != "overwrite"},
+                "test_fraction": frac,
+                "split_seed": seed_int,
+            },
+            "link_modes_used": sorted(actual_link_modes),
+            "counts": {
+                "candidates": total_candidates,
+                "exported": len(records),
+                "skipped": len(all_skipped),
+            },
+            "manifest_file": MANIFEST_FILENAME,
+            "samples_dir": SAMPLES_DIRNAME,
+            "skipped": all_skipped,
+        }
+        metadata_text = json.dumps(metadata, ensure_ascii=False, allow_nan=False, sort_keys=True, indent=2) + "\n"
+        _write_text_fsync(os.path.join(staging_dir, METADATA_FILENAME), metadata_text)
+
+        _commit_staged_dir(staging_dir, destination, overwrite=overwrite)
+        staging_dir = ""
+    finally:
+        if staging_dir and os.path.exists(staging_dir):
+            shutil.rmtree(staging_dir, ignore_errors=True)
+
+    return {
+        "ok": True,
+        "format": DATASET_FORMAT,
+        "version": DATASET_VERSION,
+        "project_id": primary_project["id"],
+        "project_ids": [p["id"] for p in projects_summary if p.get("id")],
+        "folder": folder,
+        "sequence": primary_project["sequence"],
+        "sequences": unique_sequences,
+        "projects": projects_summary,
+        "splits": splits_summary,
+        "output_dir": destination,
+        "manifest_path": os.path.join(destination, MANIFEST_FILENAME),
+        "metadata_path": os.path.join(destination, METADATA_FILENAME),
+        "sample_count": len(records),
+        "skipped_count": len(all_skipped),
+        "skipped": all_skipped,
+        "filters": metadata["filters"],
+    }
+
+
+def export_corpus_dataset(
+    project_ids: list[str] | tuple[str, ...] | None = None,
+    *,
+    folder: str | None = None,
+    output_dir: str | None = None,
+    allowed_root: Any = _UNSET,
+    min_rating: int = 0,
+    required_tags: list[str] | tuple[str, ...] | None = None,
+    excluded_tags: list[str] | tuple[str, ...] | None = None,
+    active_only: bool = False,
+    continuation_only: bool = False,
+    include_kinds: list[str] | tuple[str, ...] | None = None,
+    include_partial_patches: bool = False,
+    include_video: bool = True,
+    include_overlap: bool = True,
+    link_mode: str = "hardlink",
+    overwrite: bool = False,
+    test_fraction: float = 0.25,
+    split_seed: int = 42,
+) -> dict[str, Any]:
+    """Export one or more Studio projects (by explicit IDs or library folder) into one atomic corpus bundle.
+
+    Acquires `sequence_read_lock` in sorted sequence-folder order across all target projects to
+    prevent lock-order deadlocks.
+    """
+    from . import library_service, nodes, project_store, store
+
+    has_ids = project_ids is not None
+    has_folder = folder is not None and (not isinstance(folder, str) or bool(folder.strip()))
+    if has_ids and has_folder:
+        raise ValueError("Specify either project_ids or folder, not both.")
+    if not has_ids and not has_folder:
+        raise ValueError("Specify project_ids or folder.")
+
+    resolved_folder: str | None = None
+    target_ids: list[str] = []
+
+    if has_folder:
+        if not isinstance(folder, str) or not folder.strip():
+            raise ValueError("folder must be a non-empty string.")
+        resolved_folder = folder.strip()
+        listing = library_service.list_projects(
+            folder=resolved_folder,
+            view="active",
+            include_projects=True,
+        )
+        found_projects = listing.get("projects") if isinstance(listing, dict) else []
+        target_ids = [
+            str(item["id"])
+            for item in (found_projects or [])
+            if isinstance(item, dict) and item.get("id")
+        ]
+        if not target_ids:
+            raise ValueError(f"No active projects found in folder {resolved_folder!r}.")
+    else:
+        if not isinstance(project_ids, (list, tuple)) or not project_ids:
+            raise ValueError("project_ids must be a non-empty list of project IDs.")
+        seen_ids: set[str] = set()
+        for raw_pid in project_ids:
+            pid = project_store._validate_id(raw_pid, "project_id")
+            if pid not in seen_ids:
+                seen_ids.add(pid)
+                target_ids.append(pid)
+
+    sources: list[dict[str, Any]] = []
+    with project_store.LOCK:
+        for pid in target_ids:
+            current = project_store.load_current(pid)
+            if current is None:
+                raise ValueError(f"Project {pid!r} not found.")
+            sequence_name = current.get("sequence") or ""
+            if not sequence_name:
+                raise ValueError(f"Project {pid!r} has no associated sequence folder.")
+            seq_folder = store.sequence_dir(nodes.sequences_root(), sequence_name)
+            if not os.path.isdir(seq_folder):
+                raise ValueError(f"Sequence folder for project {pid!r} ({sequence_name!r}) does not exist.")
+            sources.append(
+                {
+                    "sequence_folder": seq_folder,
+                    "project_metadata": {
+                        "id": current.get("id") or pid,
+                        "title": current.get("title") or "Untitled project",
+                        "sequence": sequence_name,
+                        "revision": current.get("revision"),
+                    },
+                    "timeline": current.get("timeline") if isinstance(current.get("timeline"), dict) else {},
+                }
+            )
+
+    root = datasets_root() if allowed_root is _UNSET else allowed_root
+
+    # Acquire sequence_read_lock in strictly sorted normalized folder order to prevent deadlocks.
+    unique_lock_folders: dict[str, str] = {}
+    for src in sources:
+        norm_key = os.path.normcase(os.path.realpath(os.path.abspath(src["sequence_folder"])))
+        unique_lock_folders.setdefault(norm_key, src["sequence_folder"])
+    ordered_lock_folders = [unique_lock_folders[k] for k in sorted(unique_lock_folders)]
+
+    with contextlib.ExitStack() as stack:
+        for lock_folder in ordered_lock_folders:
+            stack.enter_context(nodes.sequence_read_lock(lock_folder))
+        return export_sequences_dataset(
+            sources,
+            output_dir,
+            allowed_root=root,
+            min_rating=min_rating,
+            required_tags=required_tags,
+            excluded_tags=excluded_tags,
+            active_only=active_only,
+            continuation_only=continuation_only,
+            include_kinds=include_kinds,
+            include_partial_patches=include_partial_patches,
+            include_video=include_video,
+            include_overlap=include_overlap,
+            link_mode=link_mode,
+            overwrite=overwrite,
+            test_fraction=test_fraction,
+            split_seed=split_seed,
+            folder=resolved_folder,
         )

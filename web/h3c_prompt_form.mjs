@@ -1,15 +1,16 @@
 import {readPromptFields,writePromptField,SECTION_TITLES,RETENTION_VISUAL,RETENTION_AUDIO,SUMMARY_TASKS,SHOT_FIELDS} from './h3c_prompt_fields.mjs?v=943fd306aba3';
 import {promptSections,promptShots,replacePromptRanges} from './h3c_prompt_sections.mjs?v=1f35473e5668';
 import {SwitchSection} from './h3c_switch_section.mjs?v=8c0957cd8920';
-import {MentionLayer} from './h3c_mentions.mjs?v=61391e77dac2';
-import {shotTiming,editPromptShot} from './h3c_prompt_shots.mjs?v=a3593083b867';
+import {MentionLayer} from './h3c_mentions.mjs?v=7bdd481fed36';
+import {shotTiming,editPromptShot} from './h3c_prompt_shots.mjs?v=18fb29103b77';
 import {decorateIcon,icon,iconButton} from './h3c_icons.mjs?v=064c7fd982f8';
-import {FieldAssistController,LEAVE_ASSIST_MESSAGE} from './h3c_field_assist.mjs?v=762f727d5869';
+import {FieldAssistController,LEAVE_ASSIST_MESSAGE} from './h3c_field_assist.mjs?v=fe86081399e1';
 import {CAMERA_CUE_KEYS,CameraPickerModal,recommendCameraSubjects,summarizeShotCamera} from './h3c_camera_picker.mjs?v=585c237bde2c';
 import {compilePromptSpec,createEmptyPromptSpec,lintPromptSpec,normalizePromptSpec} from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
-import {renderContinuityPresenceBar} from './h3c_continuity_presence.mjs?v=d82e933bc119';
+import {renderContinuityPresenceBar} from './h3c_continuity_presence.mjs?v=badf98ddcf4c';
 import {setAccessibleLabel,setText,syncChildren} from './h3c_dom.mjs?v=3674cfc74770';
 import {bindTablist} from './h3c_a11y.mjs?v=7f4e013f154a';
+import {formatTriggerWordsNotice} from './h3c_timeline_sockets.mjs?v=66def88fd31e';
 
 let nextPromptFormId = 0;
 const el=(tag,cls,text)=>{const node=document.createElement(tag);if(cls)node.className=cls;if(text!==undefined)node.textContent=text;return node;};
@@ -34,9 +35,9 @@ const style=()=>{
   const node=el('style');node.id='h3pf-style';node.textContent=`
 .h3pf{border:0;padding:0;margin:0;min-width:0}.h3pf [hidden]{display:none!important}.h3pf>legend{width:100%;padding:0;margin:0 0 8px;min-width:0}
 .h3pf-tabs-wrap{position:relative;display:flex;align-items:center;gap:2px;width:100%;max-width:100%;min-width:0;margin-bottom:12px;padding:2px;border-radius:7px;background:#ffffff08;box-sizing:border-box}
-.h3pf .h3pf-tabs-wrap .h3pf-tabs.h3ct-section-tabs{flex:1 1 auto;min-width:0;width:auto;max-width:100%;margin:0;padding:0;background:transparent;border-radius:5px;display:flex;flex-wrap:nowrap;align-items:center;gap:2px;overflow-x:auto;overflow-y:hidden;scrollbar-width:none;-ms-overflow-style:none}
+.h3pf .h3pf-tabs-wrap .h3pf-tabs.h3ct-section-tabs{flex:1 1 auto;min-width:0;width:auto;max-width:100%;margin:0;padding:0;background:transparent;border-radius:5px;display:flex;flex-wrap:wrap;align-items:center;gap:2px;overflow-x:hidden;overflow-y:visible;scrollbar-width:none;-ms-overflow-style:none}
 .h3pf .h3pf-tabs-wrap .h3pf-tabs.h3ct-section-tabs::-webkit-scrollbar{display:none}
-.h3pf .h3pf-tabs-wrap .h3pf-tabs [role=tab]{flex:0 0 auto}
+.h3cx-studio .h3pf .h3pf-tabs-wrap .h3pf-tabs [role=tab],.h3pf .h3pf-tabs-wrap .h3pf-tabs [role=tab]{flex:0 1 auto;max-width:100%;gap:4px;padding:3px 7px!important}
 .h3pf-tabs [aria-selected=true]{border-color:#809fcc;background:#293545;color:#e3edff}.h3pf-tabs .empty:not([aria-selected=true]):not(:hover)>.h3ci-caption{color:var(--h3c-text-muted,#9ca5b5);opacity:1}
 .h3pf-tabs-wrap.has-right .h3pf-tabs{-webkit-mask-image:linear-gradient(to right,#000 calc(100% - 26px),transparent);mask-image:linear-gradient(to right,#000 calc(100% - 26px),transparent)}
 .h3pf-tabs-wrap.has-left .h3pf-tabs{-webkit-mask-image:linear-gradient(to left,#000 calc(100% - 26px),transparent);mask-image:linear-gradient(to left,#000 calc(100% - 26px),transparent)}
@@ -85,6 +86,10 @@ const style=()=>{
 .h3pf-ac-opt[aria-selected=true] .h3pf-ac-hint{color:#c4d8f8}
 .h3pf-legacy-banner,.h3pf-notice{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:0 0 8px;padding:7px 9px;border:1px solid #354155;border-radius:6px;background:#19202b;font-size:12px;color:#cdd6e5}
 .h3pf-legacy-banner>span,.h3pf-notice>span{margin-right:auto}
+.h3pf-trigger-notice{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:0 0 8px;padding:6px 9px;border:1px solid #354155;border-left:2px solid #4fdbc8;border-radius:6px;background:#1a1b21;font-size:11px;line-height:1.4;color:#bbcac6}
+.h3pf-trigger-badge{display:inline-flex;align-items:center;padding:1px 6px;border-radius:4px;background:rgba(79,219,200,.14);border:1px solid rgba(79,219,200,.35);color:#4fdbc8;font-size:10px;font-weight:600;letter-spacing:.03em;white-space:nowrap}
+.h3pf-trigger-source{color:#e2e2e9;font-weight:500}
+.h3pf-trigger-tokens{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;color:#4fdbc8}
 .h3pf-warnings{display:flex;flex-wrap:wrap;gap:5px;margin:0 0 8px}
 .h3pf-warn-pill{display:inline-flex;align-items:center;gap:5px;padding:3px 8px;border-radius:12px;border:1px solid rgba(240,180,90,.48);background:rgba(240,180,90,.12);color:#f6cc86;font-size:11px;line-height:1.3;cursor:pointer;text-align:left}
 .h3pf-warn-pill:hover{background:rgba(240,180,90,.22);border-color:rgba(240,180,90,.75)}
@@ -374,6 +379,21 @@ export class PromptFormPanel {
     advanced.body.hidden=true;advanced.head.dataset.key='Advanced';
     legend.append(advanced.root,tabsWrap);
 
+    const triggerNotice=el('div','h3pf-trigger-notice');
+    triggerNotice.setAttribute('role','note');
+    triggerNotice.setAttribute('aria-label','Trigger words');
+    triggerNotice.hidden=true;
+    const triggerBadge=el('span','h3pf-trigger-badge','Trigger words');
+    const triggerText=el('span','h3pf-trigger-text');
+    const triggerLead=el('span','h3pf-trigger-lead');
+    const triggerSource=el('strong','h3pf-trigger-source');
+    const triggerTokensPrefix=el('span','h3pf-trigger-tokens-prefix');
+    const triggerTokens=el('code','h3pf-trigger-tokens');
+    const triggerTokensSuffix=el('span','h3pf-trigger-tokens-suffix');
+    const triggerTail=el('span','h3pf-trigger-tail');
+    triggerText.append(triggerLead,triggerSource,triggerTokensPrefix,triggerTokens,triggerTokensSuffix,triggerTail);
+    triggerNotice.append(triggerBadge,triggerText);
+
     const legacyBanner=el('div','h3pf-legacy-banner');
     legacyBanner.hidden=true;
     const legacySpan=el('span',null,'Legacy raw text prompt');
@@ -404,16 +424,40 @@ export class PromptFormPanel {
 
     const panel=el('div');panel.setAttribute('role','tabpanel');
 
-    this.root.replaceChildren(legend,legacyBanner,noticeEl,this._presenceEl,this._warningsEl,this.note,this.discardButton,panel);
+    this.root.replaceChildren(legend,triggerNotice,legacyBanner,noticeEl,this._presenceEl,this._warningsEl,this.note,this.discardButton,panel);
     if(typeof globalThis.ResizeObserver==='function') {
       this._tabsResizeObserver=new globalThis.ResizeObserver(syncTabScroll);
       this._tabsResizeObserver.observe(tabs);
     }
     this._shell={
       legend,advanced,tabsWrap,tabs,prevTabs,nextTabs,syncTabScroll,tabPool:new Map(),
+      triggerNotice,triggerLead,triggerSource,triggerTokensPrefix,triggerTokens,triggerTokensSuffix,triggerTail,triggerSig:'',
       legacyBanner,convertBtn,aiBtn,noticeEl,noticeText,panel,
     };
     return this._shell;
+  }
+  syncTriggerWords() {
+    if(!this._shell)return false;
+    const shell=this._shell;
+    const formatted=formatTriggerWordsNotice(this.editor?.host?.triggerWordsInfo?.());
+    if(!formatted.visible) {
+      shell.triggerNotice.hidden=true;
+      shell.triggerSig='hidden';
+      return false;
+    }
+    shell.triggerNotice.hidden=false;
+    if(shell.triggerSig!==formatted.signature) {
+      shell.triggerSig=formatted.signature;
+      setText(shell.triggerLead,formatted.lead);
+      setText(shell.triggerSource,formatted.sourceTitle);
+      shell.triggerSource.hidden=!formatted.sourceTitle;
+      setText(shell.triggerTokensPrefix,formatted.tokensPrefix);
+      setText(shell.triggerTokens,formatted.tokens);
+      shell.triggerTokens.hidden=!formatted.tokens;
+      setText(shell.triggerTokensSuffix,formatted.tokensSuffix);
+      setText(shell.triggerTail,formatted.tail);
+    }
+    return true;
   }
   focusSubject(label){this.section='subject_definitions';this.editor.setTab?.('prompt');this.render();this.controls.get(`${label} description`)?.focus?.();}
   field(parent,label,value,onChange,{options=null,multiple=false,area=false,suggestions=null,assist=null,actions=null,poolKey=null}={}) {
@@ -2557,10 +2601,11 @@ export class PromptFormPanel {
     if(showNotice)setText(noticeText,this._conversionNotice.text);
 
     this._syncWarningsBar();
+    this.syncTriggerWords();
     setText(this.note,this.message);
     const hasDrafts=this.hasDrafts();
     this.discardButton.hidden=!hasDrafts;
-    const rootChildren=[legend];
+    const rootChildren=[legend,this._shell.triggerNotice];
     if(showLegacy)rootChildren.push(legacyBanner);
     if(showNotice)rootChildren.push(noticeEl);
     rootChildren.push(this._presenceEl,this._warningsEl,this.note);

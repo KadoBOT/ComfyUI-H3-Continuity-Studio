@@ -80,6 +80,20 @@ Picks the model the sampler uses for this run (`H3C_ContinuationModel`): `contin
 | `stg_mode` | Optional combo: `context_contrast` (default; contrasts against spatiotemporal mean-pooled prefix tokens to repel unanchored pop-ins), `temporal_skip` (skips generated-token residual on selected blocks), or `hybrid`. |
 | `stg_blocks` | Optional string, default `"28"`. DiT `double_block` indices or ranges perturbed during the STG sub-pass. |
 | `stg_start`, `stg_end` | Optional floats in `[0.0, 1.0]`, defaults `0.10` and `0.38` (~2 of 8 steps), gating active STG steps with per-phase/per-channel variance-clamped velocity rescaling and zero delta on frozen carried prefix tokens (`carryErr = 0.0`). |
+| `seam_lora_strength`, `seam_lora_scoped` | Optional advanced inputs for the bundled H3 seam-continuity LoRA on continuing clips (`0.0` = off). |
+
+## H3 Clip LoRA Router
+
+Routes fresh vs. continuing models like `H3C_ContinuationModel` and applies an optional `LORA_STACK` followed by the active clip's per-box LoRA overrides (`boxes[].lora_overrides`) without mutating the shared base model or CLIP (`H3C_ClipLoraRouter`). Also supports optional bundled seam-continuity LoRA parity (`seam_lora_strength`, `seam_lora_scoped`).
+
+| Input | Notes |
+| --- | --- |
+| `model` | Base model for fresh or cut clips. |
+| `segment` | From H3 Timeline or H3 Continue. |
+| `clip` | Optional CLIP model for LoRAs with non-zero `strength_clip`. |
+| `continuation_model` | Optional model branch for continuing clips and bridges. |
+| `lora_stack` | Optional base `LORA_STACK` applied before per-clip overrides. |
+| `seam_lora_strength`, `seam_lora_scoped` | Optional advanced inputs for the bundled H3 seam-continuity LoRA on continuing clips (`0.0` = off). |
 
 ## H3 Continuity Protection
 

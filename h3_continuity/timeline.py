@@ -2806,6 +2806,13 @@ def settings_match(saved, wanted):
             == effective_audio_context(context, carry, saved.get('audio_context_frames', 0)))
 
 
+def trigger_words_mismatch_only(saved, wanted):
+    """Whether `settings_match(saved, wanted)` fails solely because `trigger_words` changed."""
+    if settings_match(saved, wanted):
+        return False
+    return settings_match(saved, {**wanted, "trigger_words": None})
+
+
 def segment_matches(entry, layout, settings, media=None):
     """Whether saved segment `entry` was rendered from this box: the same layout (or any accepted layout key),
     the given settings and, unless `media` is None, the same references."""

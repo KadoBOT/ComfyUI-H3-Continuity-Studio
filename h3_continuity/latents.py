@@ -272,6 +272,134 @@ def build_audio_patch(source_video: torch.Tensor, source_audio: torch.Tensor, in
     }
 
 
+def project_spatial_mask_to_latent(
+    spatial_mask: dict,
+    width: int,
+    height: int,
+    run_frames: int,
+    *,
+    start_clip_frame: int = 0,
+) -> torch.Tensor:
+    """Project a static or keyframed `spatial_mask` to the H3 video latent grid `[1, 1, T, H//16, W//16]`.
+
+    Uses `16x` spatial max-pooling matching `pixel_size(video)` and max-pooling across each H3
+    temporal token bucket (`FRAME_PER_TOKEN = (1, 4, 4, 4, 4)`), with optional `dilation_px`
+    applied before downsampling and NO Gaussian feathering. Strictly binarizes output to `0.0` or `1.0`.
+    """
+    import numpy as np
+    from . import stacks
+    from .timing import FRAME_PER_TOKEN
+
+    if width < 16 or height < 16 or width % 16 != 0 or height % 16 != 0:
+        raise ValueError(f"H3 Timeline: spatial mask pixel size {width}x{height} must be multiples of 16")
+    tokens = tokens_for_frames(run_frames)
+    h_lat, w_lat = height // 16, width // 16
+
+    def _frame_to_latent_slice(frame_num: float | None, cache: dict) -> np.ndarray:
+        luma = stacks.evaluate_spatial_mask_luma(
+            spatial_mask,
+            width,
+            height,
+            frame=frame_num,
+            apply_feather=False,
+            apply_dilation=True,
+            _image_cache=cache,
+        )
+        arr = np.asarray(luma, dtype=np.uint8)
+        pooled = arr.reshape(h_lat, 16, w_lat, 16).max(axis=(1, 3))
+        return (pooled > 0).astype(np.float32)
+
+    image_cache: dict = {}
+    if not spatial_mask.get("keyframes"):
+        single = _frame_to_latent_slice(None, image_cache)
+        grid = np.broadcast_to(single[None, None, None, :, :], (1, 1, tokens, h_lat, w_lat)).copy()
+        return torch.from_numpy(grid)
+
+    grid = np.zeros((1, 1, tokens, h_lat, w_lat), dtype=np.float32)
+    run_frame = 0
+    for token_idx in range(tokens):
+        bucket_len = FRAME_PER_TOKEN[token_idx % 5]
+        bucket_max = np.zeros((h_lat, w_lat), dtype=np.float32)
+        for offset in range(bucket_len):
+            clip_frame = start_clip_frame + run_frame + offset
+            slice_bin = _frame_to_latent_slice(clip_frame, image_cache)
+            np.maximum(bucket_max, slice_bin, out=bucket_max)
+        grid[0, 0, token_idx] = (bucket_max > 0.0).astype(np.float32)
+        run_frame += bucket_len
+    return torch.from_numpy(grid)
+
+
+def apply_spatial_mask(
+    latent: dict,
+    base_video: torch.Tensor,
+    spatial_video_mask: torch.Tensor,
+    *,
+    edit_start_token: int = 0,
+    edit_end_token: int | None = None,
+    node: str = "H3 Timeline",
+) -> dict:
+    """Copy the sliced `base_video` latent into the edit span of `latent["samples"]` and apply a
+    strictly binary 5D `video_mask` (`0.0` frozen, `1.0` active) inside `latent["noise_mask"]`.
+
+    Preserves any existing `0.0` prefix/suffix temporal pin masks and leaves `audio` / `audio_mask` untouched.
+    """
+    video, audio = split_h3_latent(latent, node)
+    total_tokens = int(video.shape[2])
+    if (
+        not isinstance(base_video, torch.Tensor)
+        or base_video.ndim != 5
+        or base_video.shape[0] < 1
+        or base_video.shape[1] != video.shape[1]
+        or base_video.shape[2] != total_tokens
+        or tuple(base_video.shape[3:]) != tuple(video.shape[3:])
+    ):
+        raise ValueError(
+            f"{node}: apply_spatial_mask base_video shape {tuple(base_video.shape) if isinstance(base_video, torch.Tensor) else type(base_video)} "
+            f"does not match target video latent {tuple(video.shape)}"
+        )
+
+    mask_t = spatial_video_mask
+    if not isinstance(mask_t, torch.Tensor):
+        raise ValueError(f"{node}: spatial_video_mask must be a torch.Tensor")
+    if mask_t.ndim == 3:
+        mask_t = mask_t.unsqueeze(0).unsqueeze(0)
+    elif mask_t.ndim != 5:
+        raise ValueError(f"{node}: spatial_video_mask must be 5D [1, 1, T, H, W], got {tuple(mask_t.shape)}")
+    expected_spatial = (1, 1) + tuple(video.shape[2:])
+    if tuple(mask_t.shape) != expected_spatial:
+        raise ValueError(
+            f"{node}: spatial_video_mask shape {tuple(mask_t.shape)} does not match {expected_spatial}"
+        )
+
+    start_tok = int(edit_start_token)
+    end_tok = total_tokens if edit_end_token is None else int(edit_end_token)
+    if not 0 <= start_tok <= end_tok <= total_tokens:
+        raise ValueError(f"{node}: invalid edit token span [{start_tok}, {end_tok}) for {total_tokens} tokens")
+
+    masks = latent.get("noise_mask")
+    if masks is not None and getattr(masks, "is_nested", False) and len(masks.tensors) == 2:
+        video_mask = masks.tensors[0].clone()
+        audio_mask = masks.tensors[1].clone()
+    else:
+        video_mask = torch.ones((1, 1) + tuple(video.shape[2:]), device=video.device)
+        audio_mask = torch.ones((1, 1) + tuple(audio.shape[2:]), device=audio.device)
+
+    binary_mask = (mask_t.to(device=video_mask.device) > 0).to(dtype=video_mask.dtype)
+    video = video.clone()
+    if end_tok > start_tok:
+        video[:, :, start_tok:end_tok] = base_video[:1, :, start_tok:end_tok].to(
+            device=video.device, dtype=video.dtype
+        )
+        # Preserve existing 0.0 temporal pins; strictly binarize resulting edit-span entries to 0.0 or 1.0.
+        combined = (video_mask[:, :, start_tok:end_tok] > 0) & (binary_mask[:, :, start_tok:end_tok] > 0)
+        video_mask[:, :, start_tok:end_tok] = combined.to(dtype=video_mask.dtype)
+
+    out = dict(latent)
+    out["samples"] = comfy.nested_tensor.NestedTensor((video, audio.clone()))
+    out["noise_mask"] = comfy.nested_tensor.NestedTensor((video_mask, audio_mask))
+    return out
+
+
 def window(video, audio, start, frames, vae=None, *, warm_halo=None, bias_cancel=None, prepend_video=None):
     """`frames` frames of a saved run from frame `start`, as a run of their own: (video latent, audio ticks).
 

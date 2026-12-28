@@ -4,7 +4,7 @@ This walkthrough renders two clips and checks the join between them. Keep the cl
 
 ## 1. Load the starter workflow
 
-Load `examples/h3c_first_sequence_starter.json` from the node pack through ComfyUI's workflow loader. It uses only core ComfyUI MiniMax H3 nodes, **H3 Timeline**, and **H3 Save Segment**, with two short continuing clips pre-filled. Then, in the four loader nodes, select the H3 **diffusion model**, **text encoder**, **video VAE**, and **audio VAE** that exist on *your* installation. The model names in the example come from its original environment, and nothing is downloaded for you.
+Load `examples/h3c_first_sequence_starter.json` from the node pack through ComfyUI's workflow loader. It wires core ComfyUI MiniMax H3 nodes with **H3 Timeline**, **H3 Continuity Protection**, **H3 Context AV Decode**, and **H3 Save Segment**, with two short continuing clips pre-filled. Then, in the four loader nodes, select the H3 **diffusion model**, **text encoder**, **video VAE**, and **audio VAE** that exist on *your* installation. The model names in the example come from its original environment, and nothing is downloaded for you.
 
 !!! note "The red outlines"
     Until you pick models that you have installed, ComfyUI outlines the loader nodes in red. That is expected.
@@ -13,7 +13,7 @@ For an advanced example that adds ComfyUI's native **Generate Text** node and a 
 
 ## 2. Understand the wiring
 
-At its core the graph has three H3 Continuity nodes between ComfyUI's loaders and sampler:
+At its core the starter graph connects four H3 Continuity nodes around ComfyUI's loaders and sampler (with optional **H3 Story** when writing prompts with a model):
 
 ```mermaid
 flowchart LR
@@ -27,23 +27,31 @@ flowchart LR
     CLIP --> TL
     VAE --> TL
     AVAE --> TL
-    TL -- positive --> GUIDER[BasicGuider]
+    SIGMA --> PROT[H3 Continuity Protection]
+    TL -- latent --> PROT
+    TL -- segment --> PROT
+    PROT -- model --> GUIDER[BasicGuider]
+    TL -- positive --> GUIDER
     TL -- seed --> NOISE[RandomNoise]
-    TL -- latent --> SAMPLER[SamplerCustomAdvanced]
-    SIGMA --> GUIDER
     SIGMA --> SCHED[BasicScheduler]
-    GUIDER --> SAMPLER
+    GUIDER --> SAMPLER[SamplerCustomAdvanced]
     NOISE --> SAMPLER
     SCHED --> SAMPLER
-    SAMPLER --> DEC[VAE Decode and Decode Audio]
-    DEC --> SAVE[H3 Save Segment]
+    PROT -- latent --> SAMPLER
+    SAMPLER -- output --> DEC[H3 Context AV Decode]
+    VAE --> DEC
+    AVAE --> DEC
+    TL -- segment --> DEC
+    DEC -- images & audio --> SAVE[H3 Save Segment]
     SAMPLER -- latent --> SAVE
-    TL -- segment --> SAVE
+    PROT -- segment --> SAVE
     classDef opt stroke-dasharray: 4 3;
 ```
 
 - **H3 Timeline** takes the CLIP and the two VAEs, and outputs the prompt conditioning, the empty latent to sample, the seed and a `segment` describing what this run is. Each run renders **the next clip that needs it**.
+- **H3 Continuity Protection** sits between `MiniMaxH3SigmaShift` / **H3 Timeline** and the sampler, stabilizing predicted latents against color drift, darkening, and contrast burn across continuing clips while passing the protected `model`, `latent`, and `segment` forward. Expert tuning controls stay collapsed under **Advanced** by default.
 - The **sampler section** is ordinary ComfyUI: guider, scheduler, noise, sampler. The Timeline's `seed` output feeds the noise.
+- **H3 Context AV Decode** replaces stock `VAEDecode` and `VAEDecodeAudio`, decoding video and audio with native raw gain and a 40-tick audio overlap-discard halo so continuing clips join without loudness jumps or seam pops.
 - **H3 Save Segment** stores the clip's video and its latents under `output/h3_sequences/<name>/` so that the next clip can continue from them. When every clip is done it also writes the full video.
 - **H3 Story** is optional and only needed to [write prompts with a model](../story/writer.md). Renders never wait for it.
 

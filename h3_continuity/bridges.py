@@ -91,18 +91,54 @@ def can_use_edit_latent_carry(target_frames: int, before_surviving: int, after_s
     )
 
 
-def edit_carry_enabled(timeline, bridge) -> bool:
-    """Whether `bridge` uses zero-VAE 5f prefix/suffix latent carry (no AddGuide) on `timeline`."""
+@dataclass(frozen=True)
+class EditSurvivingBounds:
+    left_taken_a: int
+    right_taken_b: int
+    a_min: int
+    a_max: int
+    b_min: int
+    b_max: int
+    before_surviving: int
+    after_surviving: int
+
+
+def edit_surviving_bounds(timeline, bridge) -> EditSurvivingBounds | None:
+    """True surviving visible-frame bounds `[a_min, a_max]` / `[b_min, b_max]` for an `edit` bridge
+    after subtracting active neighboring `edit` bridge margins (`left_taken_a`, `right_taken_b`)."""
     if bridge_mode(bridge) != "edit":
-        return False
+        return None
     index = position(timeline, bridge)
     prev_idx = rules.previous_index(timeline, index)
     if prev_idx is None:
-        return False
+        return None
+    v_a = rules.visible_frames(timeline, prev_idx)
+    v_b = rules.visible_frames(timeline, index)
     left, right = int(bridge["left"]), int(bridge["right"])
-    before_surv = rules.visible_frames(timeline, prev_idx) - left
-    after_surv = rules.visible_frames(timeline, index) - right
-    return can_use_edit_latent_carry(left + right, before_surv, after_surv)
+    left_taken_a, _ = adjacent_edit_margins(timeline, prev_idx, exclude_before=bridge["before"])
+    _, right_taken_b = adjacent_edit_margins(timeline, index, exclude_before=bridge["before"])
+    a_min = left_taken_a
+    a_max = v_a - left - 1
+    b_min = right
+    b_max = v_b - right_taken_b - 1
+    return EditSurvivingBounds(
+        left_taken_a=left_taken_a,
+        right_taken_b=right_taken_b,
+        a_min=a_min,
+        a_max=a_max,
+        b_min=b_min,
+        b_max=b_max,
+        before_surviving=max(0, a_max - a_min + 1),
+        after_surviving=max(0, b_max - b_min + 1),
+    )
+
+
+def edit_carry_enabled(timeline, bridge) -> bool:
+    """Whether `bridge` uses zero-VAE 5f prefix/suffix latent carry (no AddGuide) on `timeline`."""
+    bounds = edit_surviving_bounds(timeline, bridge)
+    if bounds is None:
+        return False
+    return can_use_edit_latent_carry(bridge_frames(bridge), bounds.before_surviving, bounds.after_surviving)
 
 
 def edit_generated_frames(timeline, bridge) -> tuple[int, int, int]:
@@ -535,8 +571,15 @@ def layout(timeline, bridge):
         payload["right"] = int(bridge["right"])
         payload["seam_mode"] = bridge.get("seam_mode", "auto")
         payload["audio_mode"] = bridge.get("audio_mode", "keep_original")
-        if edit_carry_enabled(timeline, bridge):
-            payload["carry"] = EDIT_CARRY_FRAMES
+        bounds = edit_surviving_bounds(timeline, bridge)
+        if bounds is not None:
+            if can_use_edit_latent_carry(bridge_frames(bridge), bounds.before_surviving, bounds.after_surviving):
+                payload["carry"] = EDIT_CARRY_FRAMES
+            ref_window = max(EDIT_CARRY_FRAMES, EDIT_REF_FRAMES)
+            if bounds.left_taken_a > 0 and bounds.before_surviving < ref_window:
+                payload["before_surviving"] = bounds.before_surviving
+            if bounds.right_taken_b > 0 and bounds.after_surviving < ref_window:
+                payload["after_surviving"] = bounds.after_surviving
     elif mode == "flf2va":
         payload["frames"] = int(bridge["frames"])
         payload["seam_mode"] = bridge.get("seam_mode", "auto")
@@ -935,6 +978,8 @@ def reason(folder, entry, wanted, before, after, files=None, *, before_dir=None,
                     != rules.normalize_trigger_words(wanted["settings"].get("trigger_words")).casefold()):
                 return "the node's trigger words changed"
     elif not rules.settings_match(_source_settings(recorded, before), _source_settings(wanted['settings'], before)):
+        if rules.trigger_words_mismatch_only(_source_settings(recorded, before), _source_settings(wanted['settings'], before)):
+            return "the node's trigger words changed"
         return "the node's width, height, context or audio changed"
     if wanted.get("pinned_audio_digest") != rec.get("pinned_audio_digest"):
         if wanted.get("pinned_audio_digest") is not None or rec.get("pinned_audio_digest") is not None:

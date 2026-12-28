@@ -352,7 +352,158 @@ test('TimelineHost.queueContinuousExport clears continuousExportState.busy on ex
     assert.equal(host.continuousExportState.busy, false);
     assert.equal(host.continuousExportState.promptId, null);
     assert.match(host.continuousExportState.error ?? '', /interrupted/i);
+
+    // 3) Recurring status poll reschedules while status.delivery_video.building is true and stops when false
+    const scheduledDelays = [];
+    const origSchedule = host.schedule.bind(host);
+    host.schedule = (delay, opts) => { scheduledDelays.push({delay, opts}); };
+    let deliveryBuilding = true;
+    const origFetch = mock.fetchImpl;
+    mock.fetchImpl = async (url, init) => {
+      if (url === '/h3c/timeline/status') {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ok: true,
+            boxes: [{id: 'b1', status: 'done'}],
+            delivery_video: deliveryBuilding
+              ? {building: true}
+              : {building: false, file: {filename: 'demo_delivery.mov', subfolder: 'h3_sequences/cont-seq', type: 'output'}},
+          }),
+        };
+      }
+      return origFetch(url, init);
+    };
+    try {
+      await host.refresh({force: true});
+      assert.equal(scheduledDelays.length, 1);
+      assert.equal(scheduledDelays[0].delay, 15000);
+      assert.equal(scheduledDelays[0].opts?.force, true);
+
+      scheduledDelays.length = 0;
+      deliveryBuilding = false;
+      await host.refresh({force: true});
+      assert.equal(scheduledDelays.length, 0);
+    } finally {
+      host.schedule = origSchedule;
+      mock.fetchImpl = origFetch;
+    }
+
+    // 4) preflightContinuousExport posts active timeline JSON from requestBody() alongside export options
+    const preflightBodies = [];
+    const origFetch2 = mock.fetchImpl;
+    mock.fetchImpl = async (url, init) => {
+      if (url === '/h3c/timeline/continuous-export/preflight') {
+        preflightBodies.push(JSON.parse(init.body));
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ok: true,
+            eligible: true,
+            output_filename: 'cont-seq_continuous.mkv',
+            warnings: ['cut_transitions', 'trim_in'],
+            has_warnings: true,
+          }),
+        };
+      }
+      return origFetch2(url, init);
+    };
+    try {
+      const pf = await host.preflightContinuousExport({container: 'mkv', audio_format: 'flac'});
+      assert.equal(pf.ok, true);
+      assert.equal(pf.output_filename, 'cont-seq_continuous.mkv');
+      assert.equal(preflightBodies.length, 1);
+      assert.equal(preflightBodies[0].name, 'cont-seq');
+      assert.equal(preflightBodies[0].timeline, host.requestBody().timeline);
+      assert.equal(preflightBodies[0].container, 'mkv');
+      assert.equal(preflightBodies[0].audio_format, 'flac');
+    } finally {
+      mock.fetchImpl = origFetch2;
+    }
   } finally {
     node.onRemoved?.();
+  }
+});
+
+test('Studio.requestContinuousExport opens confirmation dialog when timeline-only edits exist', async () => {
+  const preflightTimelineOnly = {
+    ok: true,
+    eligible: true,
+    warnings: ['cut_transitions', 'trim_in', 'audio_clips'],
+    has_warnings: true,
+    output_filename: 'seq_continuous.mp4',
+  };
+  const status = {
+    ok: true,
+    boxes: [{id: 'a', status: 'done'}, {id: 'b', status: 'done'}],
+    video_export: {mode: 'full', can_build: true, ready: false, master_ready: false, building: false},
+  };
+  const {studio, confirmCalls, queueCalls} = makeStudio({
+    status,
+    preflightResult: preflightTimelineOnly,
+    confirmResult: false,
+  });
+  const res = await studio.requestContinuousExport();
+  assert.equal(res.cancelled, true);
+  assert.equal(confirmCalls.length, 1);
+  assert.match(confirmCalls[0].msg, /cut_transitions, trim_in, audio_clips/);
+  assert.equal(queueCalls.length, 0);
+});
+
+test('Studio Continuous Export opens focus-managed modal instead of globalThis.confirm when confirmAction is unset', async () => {
+  const preflightWithWarnings = {
+    ok: true,
+    eligible: true,
+    warnings: ['bridges', 'layers'],
+    has_warnings: true,
+  };
+  const status = {
+    ok: true,
+    boxes: [{id: 'a', status: 'done'}],
+    video_export: {mode: 'full', can_build: true, ready: false, master_ready: false, building: false},
+  };
+
+  let nativeConfirmCalled = false;
+  const prevConfirm = globalThis.confirm;
+  globalThis.confirm = () => { nativeConfirmCalled = true; return true; };
+
+  try {
+    // Cancel via modal Cancel button
+    const cancelCase = makeStudio({status, preflightResult: preflightWithWarnings});
+    cancelCase.studio.confirmAction = null;
+    cancelCase.studio.root = document.createElement('div');
+    const cancelPromise = cancelCase.studio.requestContinuousExport();
+    await new Promise(r => setTimeout(r, 0));
+    assert.ok(cancelCase.studio.exportConfirmDialog, 'modal dialog must open');
+    assert.equal(nativeConfirmCalled, false, 'globalThis.confirm must never be called');
+    assert.match(cancelCase.studio.exportConfirmDialog.textContent, /bridges/);
+    assert.match(cancelCase.studio.exportConfirmDialog.textContent, /layers/);
+    const cancelBtn = findAll(cancelCase.studio.exportConfirmDialog, n => n.tagName === 'BUTTON' && n.textContent === 'Cancel')[0];
+    assert.ok(cancelBtn);
+    cancelBtn.dispatchEvent({type: 'click', preventDefault() {}, stopPropagation() {}});
+    const resCancel = await cancelPromise;
+    assert.equal(resCancel.cancelled, true);
+    assert.equal(cancelCase.queueCalls.length, 0);
+    assert.equal(cancelCase.studio.exportConfirmDialog, null);
+
+    // Proceed via modal Proceed button
+    const proceedCase = makeStudio({status, preflightResult: preflightWithWarnings});
+    proceedCase.studio.confirmAction = null;
+    proceedCase.studio.root = document.createElement('div');
+    const proceedPromise = proceedCase.studio.requestContinuousExport();
+    await new Promise(r => setTimeout(r, 0));
+    assert.ok(proceedCase.studio.exportConfirmDialog);
+    const proceedBtn = findAll(proceedCase.studio.exportConfirmDialog, n => n.tagName === 'BUTTON' && n.textContent === 'Proceed')[0];
+    assert.ok(proceedBtn);
+    proceedBtn.dispatchEvent({type: 'click', preventDefault() {}, stopPropagation() {}});
+    const resProceed = await proceedPromise;
+    assert.equal(resProceed.ok, true);
+    assert.equal(proceedCase.queueCalls.length, 1);
+    assert.equal(proceedCase.studio.exportConfirmDialog, null);
+    assert.equal(nativeConfirmCalled, false);
+  } finally {
+    globalThis.confirm = prevConfirm;
   }
 });

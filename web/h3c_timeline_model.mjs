@@ -1,13 +1,13 @@
-import * as tracks from './h3c_tracks.mjs?v=6b320e601336';
-import {FEATURE as SCENE_MAP_FEATURE, normalizeSceneMap} from './h3c_scene_maps.mjs?v=56a4c61b14e8';
+import * as tracks from './h3c_tracks.mjs?v=4b50c85b60ed';
+import {FEATURE as SCENE_MAP_FEATURE, normalizeSceneMap} from './h3c_scene_maps.mjs?v=00432df373ba';
 import {reconcileSceneAnchors} from './h3c_still_scene.mjs?v=0906bb5de9d7';
 // H3 Timeline editor model: the timeline JSON, lengths on the H3 frame grid, edits, and the rules that
 // decide how a box runs. Mirrors h3_continuity/timeline.py.
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=e208a8947e2d';
 import {imageDescriptionPrompt, imageDescriptionSource} from './h3c_image_descriptions.mjs?v=5f858b2b6a5a';
-import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=759d0599811a';
-import {AUDIO_WINDOWS_FEATURE, THROUGH_BRIDGES_FEATURE, pruneWindows, resolveWindows, audioSourceLocked, sourceOrigin} from './h3c_audio_windows.mjs?v=5464653c452f';
-import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=759d0599811a';
+import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=0101151551f9';
+import {AUDIO_WINDOWS_FEATURE, THROUGH_BRIDGES_FEATURE, pruneWindows, resolveWindows, splitWindows, audioSourceLocked, sourceOrigin} from './h3c_audio_windows.mjs?v=9d075bc9044f';
+import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=0101151551f9';
 import {FEATURE as STRUCTURED_PROMPTS_TOKEN, normalizePromptSpec, compilePromptSpec, canCombineMovements} from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
 export const FPS = 24;
 export const AUDIO_TICKS_PER_SECOND = 40;
@@ -17,6 +17,7 @@ export const GRID = 17;
 export const GRID_BASE = 5;
 export const MAX_PATCH_FADE = 12;
 export const MAX_MASK_FEATHER_PX = 128;
+export const MAX_MASK_DILATION_PX = 128;
 export const DEFAULT_GENERATED = 192;
 export const MAX_REF_IMAGES = 9;
 export const MAX_REF_AUDIOS = 3;
@@ -314,6 +315,93 @@ function rebaseKeyframeGuides(patchCopy, keepIn, keepOut, shift = 0, { downgrade
   }
 }
 
+function sameSpatialMaskFile(a, b) {
+  if (!record(a) || !record(b)) return false;
+  return a.filename === b.filename
+    && (a.subfolder ?? '') === (b.subfolder ?? '')
+    && (a.type ?? 'output') === (b.type ?? 'output');
+}
+
+export function rebaseSpatialMaskKeyframes(patchCopy, keepIn, keepOut, shift = 0) {
+  if (!record(patchCopy?.spatial_mask)) return;
+  const mask = patchCopy.spatial_mask;
+  if (!Array.isArray(mask.keyframes) || !mask.keyframes.length) return;
+  if (!Number.isInteger(keepIn) || !Number.isInteger(keepOut) || keepOut <= keepIn) return;
+
+  const origKfs = mask.keyframes
+    .filter((kf) => record(kf) && Number.isInteger(kf.frame))
+    .sort((a, b) => a.frame - b.frame);
+  const nextMask = structuredClone(mask);
+  if (!origKfs.length) {
+    delete nextMask.keyframes;
+    patchCopy.spatial_mask = nextMask;
+    return;
+  }
+
+  const lastKeepFrame = keepOut - 1;
+  const hasBefore = origKfs.some((kf) => kf.frame < keepIn);
+  const hasAfter = origKfs.some((kf) => kf.frame >= keepOut);
+
+  const keptByFrame = new Map();
+  for (const kf of origKfs) {
+    if (kf.frame >= keepIn && kf.frame < keepOut && !keptByFrame.has(kf.frame)) {
+      keptByFrame.set(kf.frame, structuredClone(kf));
+    }
+  }
+
+  if (hasBefore) {
+    const resolvedStart = resolveSpatialMaskAtFrame(mask, keepIn);
+    const startKf = resolvedStart?.keyframes?.[0];
+    if (startKf) {
+      const existing = keptByFrame.get(keepIn);
+      if (existing) {
+        if (!record(existing.file) && record(resolvedStart.file) && !sameSpatialMaskFile(resolvedStart.file, mask.file)) {
+          existing.file = structuredClone(resolvedStart.file);
+        }
+      } else {
+        keptByFrame.set(keepIn, {
+          frame: keepIn,
+          tx: startKf.tx,
+          ty: startKf.ty,
+          sx: startKf.sx,
+          sy: startKf.sy,
+          rot_deg: startKf.rot_deg,
+          ...(record(resolvedStart.file) && !sameSpatialMaskFile(resolvedStart.file, mask.file)
+            ? { file: structuredClone(resolvedStart.file) }
+            : {}),
+        });
+      }
+    }
+  }
+
+  if (hasAfter && !keptByFrame.has(lastKeepFrame)) {
+    const resolvedEnd = resolveSpatialMaskAtFrame(mask, lastKeepFrame);
+    const endKf = resolvedEnd?.keyframes?.[0];
+    if (endKf) {
+      const hadEarlier = keptByFrame.size > 0;
+      keptByFrame.set(lastKeepFrame, {
+        frame: lastKeepFrame,
+        tx: endKf.tx,
+        ty: endKf.ty,
+        sx: endKf.sx,
+        sy: endKf.sy,
+        rot_deg: endKf.rot_deg,
+        ...(!hadEarlier && record(resolvedEnd.file) && !sameSpatialMaskFile(resolvedEnd.file, mask.file)
+          ? { file: structuredClone(resolvedEnd.file) }
+          : {}),
+      });
+    }
+  }
+
+  const rebased = [...keptByFrame.values()]
+    .sort((a, b) => a.frame - b.frame)
+    .map((kf) => ({ ...kf, frame: kf.frame - shift }));
+
+  if (rebased.length) nextMask.keyframes = rebased;
+  else delete nextMask.keyframes;
+  patchCopy.spatial_mask = nextMask;
+}
+
 function rebaseAfterLengthChange(box, tIn, newFrames, fresh) {
   const maxLocal = Math.max(0, newFrames - (fresh ? 1 : 0));
   if (Array.isArray(box.patches)) {
@@ -325,6 +413,7 @@ function rebaseAfterLengthChange(box, tIn, newFrames, fresh) {
       if (inF >= outF) continue;
       const copy = { ...raw, in_frame: inF, out_frame: outF, snapped_start: null, snapped_end: null };
       rebaseKeyframeGuides(copy, inF + tIn, outF + tIn, tIn);
+      rebaseSpatialMaskKeyframes(copy, inF + tIn, outF + tIn, tIn);
       kept.push(copy);
     }
     if (kept.length) box.patches = kept;
@@ -407,8 +496,12 @@ export function commitClipEditsForRender(state, index, context) {
   delete box.imported;
   delete box.import_name;
   if (wasTrimmed || nextFrames !== rendered) rebaseAfterLengthChange(box, tIn, nextFrames, fresh);
-  if (tracks.enabled(state) && nextFrames > visible) {
-    tracks.resolveOverlaps(state, { trackId: box.track, duration: (_, i) => visibleFrames(state, i) });
+  if (tracks.enabled(state)) {
+    if (nextFrames > visible) {
+      tracks.resolveOverlaps(state, { trackId: box.track, duration: (_, i) => visibleFrames(state, i) });
+    } else if (nextFrames < visible) {
+      tracks.reconcileOverlapSwitches(state, { duration: (_, i) => visibleFrames(state, i) });
+    }
   }
   return true;
 }
@@ -870,7 +963,7 @@ function normalizePatchRecord(item, { defaultFadeOut = false, strict = false, li
 
   let spatialMask = null;
   if (isVisual && item.spatial_mask != null) {
-    spatialMask = normalizeSpatialMask(item.spatial_mask, { id, strict });
+    spatialMask = normalizeSpatialMask(item.spatial_mask, { id, strict, inFrame, outFrame });
   }
 
   const parsedSeed = item.seed != null ? (seedValue(item.seed) ?? null) : null;
@@ -903,14 +996,9 @@ function normalizePatchRecord(item, { defaultFadeOut = false, strict = false, li
   };
 }
 
-function normalizeSpatialMask(raw, { id = '', strict = false } = {}) {
-  if (!record(raw)) {
-    if (strict) throw new Error(`Patch ${id} spatial_mask must be an object.`);
-    return null;
-  }
-  const rawFile = raw.file;
+function normalizeSpatialMaskFile(rawFile, { id = '', strict = false, label = 'spatial_mask.file' } = {}) {
   if (!record(rawFile) || typeof rawFile.filename !== 'string' || !rawFile.filename.trim()) {
-    if (strict) throw new Error(`Patch ${id} spatial_mask.file must be a PNG file descriptor.`);
+    if (strict) throw new Error(`Patch ${id} ${label} must be a PNG file descriptor.`);
     return null;
   }
   const filename = rawFile.filename.trim();
@@ -922,13 +1010,22 @@ function normalizeSpatialMask(raw, { id = '', strict = false } = {}) {
     || !filename.toLowerCase().endsWith('.png')
     || !['output', 'input', 'temp'].includes(fileType);
   if (hasBadPath) {
-    if (strict) throw new Error(`Patch ${id} spatial_mask.file must be a safe PNG inside a ComfyUI folder.`);
+    if (strict) throw new Error(`Patch ${id} ${label} must be a safe PNG inside a ComfyUI folder.`);
     return null;
   }
   const normalizedSub = fileType === 'output' && rawSub.replace(/^[/\\]+|[/\\]+$/g, '') === 'h3_previews'
     ? 'h3_previews'
     : rawSub;
-  const file = { ...structuredClone(rawFile), filename, subfolder: normalizedSub, type: fileType };
+  return { ...structuredClone(rawFile), filename, subfolder: normalizedSub, type: fileType };
+}
+
+export function normalizeSpatialMask(raw, { id = '', strict = false, inFrame = null, outFrame = null } = {}) {
+  if (!record(raw)) {
+    if (strict) throw new Error(`Patch ${id} spatial_mask must be an object.`);
+    return null;
+  }
+  const file = normalizeSpatialMaskFile(raw.file, { id, strict, label: 'spatial_mask.file' });
+  if (!file) return null;
 
   let featherPx = 0;
   if (raw.feather_px != null) {
@@ -938,6 +1035,17 @@ function normalizeSpatialMask(raw, { id = '', strict = false } = {}) {
       featherPx = Number.isFinite(num) ? Math.max(0, Math.min(MAX_MASK_FEATHER_PX, num)) : 0;
     } else {
       featherPx = Number.isInteger(num) ? num : num;
+    }
+  }
+
+  let dilationPx;
+  if (raw.dilation_px != null) {
+    const num = typeof raw.dilation_px === 'boolean' ? NaN : Number(raw.dilation_px);
+    if (!Number.isFinite(num) || num < 0 || num > MAX_MASK_DILATION_PX) {
+      if (strict) throw new Error(`Patch ${id} spatial_mask.dilation_px must be between 0 and ${MAX_MASK_DILATION_PX}.`);
+      if (Number.isFinite(num)) dilationPx = Math.max(0, Math.min(MAX_MASK_DILATION_PX, num));
+    } else {
+      dilationPx = Number.isInteger(num) ? num : num;
     }
   }
 
@@ -967,11 +1075,169 @@ function normalizeSpatialMask(raw, { id = '', strict = false } = {}) {
     }
   }
 
+  let keyframes;
+  if (raw.keyframes != null) {
+    if (!Array.isArray(raw.keyframes)) {
+      if (strict) throw new Error(`Patch ${id} spatial_mask.keyframes must be a list.`);
+    } else {
+      const normalizedKfs = [];
+      const seenFrames = new Set();
+      const hasBounds = Number.isInteger(inFrame) && Number.isInteger(outFrame) && outFrame > inFrame;
+      for (let idx = 0; idx < raw.keyframes.length; idx++) {
+        const entry = raw.keyframes[idx];
+        if (!record(entry)) {
+          if (strict) throw new Error(`Patch ${id} spatial_mask.keyframes[${idx}] must be an object.`);
+          continue;
+        }
+        const rawF = entry.frame;
+        if (typeof rawF === 'boolean' || rawF == null || String(rawF).trim() === '' || !Number.isFinite(Number(rawF))) {
+          if (strict) throw new Error(`Patch ${id} spatial_mask.keyframes[${idx}].frame must be a whole number.`);
+          continue;
+        }
+        const numF = Number(rawF);
+        if (strict && !Number.isInteger(numF)) {
+          throw new Error(`Patch ${id} spatial_mask.keyframes[${idx}].frame must be a whole number.`);
+        }
+        let frame = Math.round(numF);
+        if (frame < 0) {
+          if (strict) throw new Error(`Patch ${id} spatial_mask.keyframes[${idx}].frame (${frame}) must be >= 0.`);
+          frame = 0;
+        }
+        if (hasBounds && (frame < inFrame || frame >= outFrame)) {
+          if (strict) {
+            throw new Error(
+              `Patch ${id} spatial_mask.keyframes[${idx}].frame (${frame}) must be within [${inFrame}, ${outFrame}).`
+            );
+          }
+          frame = Math.max(inFrame, Math.min(outFrame - 1, frame));
+        }
+        if (seenFrames.has(frame)) {
+          if (strict) throw new Error(`Patch ${id} spatial_mask.keyframes contains duplicate frame ${frame}.`);
+          continue;
+        }
+        seenFrames.add(frame);
+
+        const kfNorm = { frame };
+        let badTransform = false;
+        for (const [field, fallback, positiveOnly] of [
+          ['tx', 0, false],
+          ['ty', 0, false],
+          ['sx', 1, true],
+          ['sy', 1, true],
+          ['rot_deg', 0, false],
+        ]) {
+          const rawVal = entry[field];
+          if (rawVal == null) {
+            kfNorm[field] = fallback;
+          } else {
+            const num = typeof rawVal === 'boolean' || String(rawVal).trim() === '' ? NaN : Number(rawVal);
+            if (!Number.isFinite(num)) {
+              if (strict) throw new Error(`Patch ${id} spatial_mask.keyframes[${idx}].${field} must be a finite number.`);
+              badTransform = true;
+              break;
+            }
+            if (positiveOnly && num <= 0) {
+              if (strict) throw new Error(`Patch ${id} spatial_mask.keyframes[${idx}].${field} must be > 0.`);
+              badTransform = true;
+              break;
+            }
+            kfNorm[field] = num;
+          }
+        }
+        if (badTransform) continue;
+
+        if (entry.file != null) {
+          const kfFile = normalizeSpatialMaskFile(entry.file, {
+            id,
+            strict,
+            label: `spatial_mask.keyframes[${idx}].file`,
+          });
+          if (kfFile) kfNorm.file = kfFile;
+        }
+        normalizedKfs.push(kfNorm);
+      }
+      normalizedKfs.sort((a, b) => a.frame - b.frame);
+      if (normalizedKfs.length) keyframes = normalizedKfs;
+    }
+  }
+
   return {
     file,
     feather_px: featherPx,
     invert,
+    ...(dilationPx !== undefined ? { dilation_px: dilationPx } : {}),
     ...(bbox ? { bbox } : {}),
+    ...(keyframes ? { keyframes } : {}),
+  };
+}
+
+export function resolveSpatialMaskAtFrame(spatialMask, frame) {
+  if (!record(spatialMask) || !record(spatialMask.file)) return null;
+  const base = structuredClone(spatialMask);
+  const kfs = Array.isArray(base.keyframes) && base.keyframes.length
+    ? [...base.keyframes].sort((a, b) => a.frame - b.frame)
+    : null;
+  if (!kfs) return base;
+
+  const f = Number.isFinite(Number(frame)) ? Number(frame) : kfs[0].frame;
+  const activeFileUpTo = (idx) => {
+    for (let i = idx; i >= 0; i--) {
+      if (record(kfs[i].file)) return structuredClone(kfs[i].file);
+    }
+    return structuredClone(base.file);
+  };
+
+  let resolvedFile;
+  let tx = 0, ty = 0, sx = 1, sy = 1, rotDeg = 0;
+  if (f <= kfs[0].frame) {
+    const kf = kfs[0];
+    resolvedFile = activeFileUpTo(0);
+    tx = Number(kf.tx ?? 0);
+    ty = Number(kf.ty ?? 0);
+    sx = Number(kf.sx ?? 1);
+    sy = Number(kf.sy ?? 1);
+    rotDeg = Number(kf.rot_deg ?? 0);
+  } else if (f >= kfs[kfs.length - 1].frame) {
+    const lastIdx = kfs.length - 1;
+    const kf = kfs[lastIdx];
+    resolvedFile = activeFileUpTo(lastIdx);
+    tx = Number(kf.tx ?? 0);
+    ty = Number(kf.ty ?? 0);
+    sx = Number(kf.sx ?? 1);
+    sy = Number(kf.sy ?? 1);
+    rotDeg = Number(kf.rot_deg ?? 0);
+  } else {
+    resolvedFile = structuredClone(base.file);
+    for (let i = 0; i < kfs.length - 1; i++) {
+      const a = kfs[i];
+      const b = kfs[i + 1];
+      if (f >= a.frame && f <= b.frame) {
+        if (f === b.frame) {
+          resolvedFile = activeFileUpTo(i + 1);
+          tx = Number(b.tx ?? 0);
+          ty = Number(b.ty ?? 0);
+          sx = Number(b.sx ?? 1);
+          sy = Number(b.sy ?? 1);
+          rotDeg = Number(b.rot_deg ?? 0);
+        } else {
+          const span = b.frame - a.frame;
+          const t = span > 0 ? (f - a.frame) / span : 0;
+          resolvedFile = activeFileUpTo(i);
+          tx = Number(a.tx ?? 0) + t * (Number(b.tx ?? 0) - Number(a.tx ?? 0));
+          ty = Number(a.ty ?? 0) + t * (Number(b.ty ?? 0) - Number(a.ty ?? 0));
+          sx = Number(a.sx ?? 1) + t * (Number(b.sx ?? 1) - Number(a.sx ?? 1));
+          sy = Number(a.sy ?? 1) + t * (Number(b.sy ?? 1) - Number(a.sy ?? 1));
+          rotDeg = Number(a.rot_deg ?? 0) + t * (Number(b.rot_deg ?? 0) - Number(a.rot_deg ?? 0));
+        }
+        break;
+      }
+    }
+  }
+
+  return {
+    ...base,
+    file: resolvedFile,
+    keyframes: [{ frame: Math.round(f), tx, ty, sx, sy, rot_deg: rotDeg }],
   };
 }
 
@@ -1917,6 +2183,7 @@ export function buildAudioIndex(state, trackIndex = null) {
     platesBySlotId: null,
     entityById: null,
     allowedContext: null,
+    allowedFxHits: null,
     sceneStarts: null,
     castAppearances: null,
     platePrefix: null,
@@ -3060,32 +3327,67 @@ function fxNegated(text, start) {
 }
 
 const EMPTY_MAP = new Map();
+const PROMPT_LINT_CACHE_MAX = 512;
+const fxHitsCache = new Map();
+const continuationFeaturesCache = new Map();
 const ANY_SCREEN_FX = new RegExp(SCREEN_FX_PATTERNS.map(([, pattern]) => pattern.source).join('|'), 'i');
 
-function fxHits(text) {
-  if (!ANY_SCREEN_FX.test(text)) return EMPTY_MAP;
-  const found = new Map();
-  for (const [token, pattern] of SCREEN_FX_PATTERNS) {
-    for (const match of text.matchAll(pattern)) {
-      if (fxNegated(text, match.index)) continue;
-      if (token === 'crackle') {
-        const window = text.slice(Math.max(0, match.index - 28), Math.min(text.length, match.index + match[0].length + 28));
-        if (DIEGETIC_CRACKLE.test(window)) continue;
-      }
-      if (!found.has(token)) found.set(token, match[0]);
-      break;
-    }
+function setBoundedCache(cache, key, value) {
+  if (!cache.has(key) && cache.size >= PROMPT_LINT_CACHE_MAX) {
+    cache.delete(cache.keys().next().value);
   }
-  return found;
+  cache.set(key, value);
+  return value;
 }
 
-export function lintScreenFx(texts, allowedContext = '') {
-  const items = typeof texts === 'string' ? [texts] : [...(texts ?? [])];
-  const allowed = fxHits(allowedContext || '');
+function fxHits(text) {
+  if (typeof text !== 'string' || !text) return EMPTY_MAP;
+  const cached = fxHitsCache.get(text);
+  if (cached !== undefined) return cached;
+  let found;
+  if (!ANY_SCREEN_FX.test(text)) {
+    found = EMPTY_MAP;
+  } else {
+    found = new Map();
+    for (const [token, pattern] of SCREEN_FX_PATTERNS) {
+      for (const match of text.matchAll(pattern)) {
+        if (fxNegated(text, match.index)) continue;
+        if (token === 'crackle') {
+          const window = text.slice(Math.max(0, match.index - 28), Math.min(text.length, match.index + match[0].length + 28));
+          if (DIEGETIC_CRACKLE.test(window)) continue;
+        }
+        if (!found.has(token)) found.set(token, match[0]);
+        break;
+      }
+    }
+    if (!found.size) found = EMPTY_MAP;
+  }
+  return setBoundedCache(fxHitsCache, text, found);
+}
+
+function lintScreenFxWithAllowed(texts, allowed) {
+  if (typeof texts === 'string') {
+    if (!texts.trim()) return [];
+    const hits = fxHits(texts);
+    if (!hits.size) return [];
+    const warnings = [];
+    for (const [token, matched] of hits) {
+      if (allowed.has(token)) continue;
+      warnings.push({
+        code: 'unsolicited_screen_fx',
+        token,
+        match: matched,
+        message: `Unsolicited screen-FX trigger '${matched}' (${token}); under CFG=1 without a negative prompt this can introduce spontaneous vignette, grain, crackle, or overlays.`,
+      });
+    }
+    return warnings;
+  }
   const warnings = [], seen = new Set();
-  for (const text of items) {
+  for (const text of texts ?? []) {
     if (typeof text !== 'string' || !text.trim()) continue;
-    for (const [token, matched] of fxHits(text)) {
+    const hits = fxHits(text);
+    if (!hits.size) continue;
+    for (const [token, matched] of hits) {
       if (allowed.has(token) || seen.has(token)) continue;
       seen.add(token);
       warnings.push({
@@ -3097,6 +3399,11 @@ export function lintScreenFx(texts, allowedContext = '') {
     }
   }
   return warnings;
+}
+
+export function lintScreenFx(texts, allowedContext = '') {
+  const allowed = fxHits(allowedContext || '');
+  return lintScreenFxWithAllowed(texts, allowed);
 }
 
 function visualParts(prompt) {
@@ -3149,14 +3456,33 @@ const polarity = (text, leftRe, rightRe, leftName, rightName) => {
   return left && !right ? leftName : right && !left ? rightName : '';
 };
 
+function getContinuationFeatures(prompt) {
+  let entry = continuationFeaturesCache.get(prompt);
+  if (!entry) {
+    const [first, last, visual] = visualParts(prompt);
+    entry = setBoundedCache(continuationFeaturesCache, prompt, {
+      first,
+      last,
+      visual,
+      entryFrame: undefined,
+      exitFrame: undefined,
+      entrySpeed: undefined,
+      exitSpeed: undefined,
+      brightness: undefined,
+      temperature: undefined,
+    });
+  }
+  return entry;
+}
+
 export function lintContinuationPair(prevPrompt, nextPrompt, {sameScene = true, continuous = true} = {}) {
-  if (!prevPrompt || !nextPrompt) return [];
-  const [, prevLast, prevVisual] = visualParts(prevPrompt);
-  const [nextFirst, , nextVisual] = visualParts(nextPrompt);
+  if (!prevPrompt || !nextPrompt || (!continuous && !sameScene)) return [];
+  const prev = getContinuationFeatures(prevPrompt);
+  const next = getContinuationFeatures(nextPrompt);
   const warnings = [];
   if (continuous) {
-    const prevFrame = framingTier(prevLast, {first: false});
-    const nextFrame = framingTier(nextFirst, {first: true});
+    const prevFrame = prev.exitFrame ??= framingTier(prev.last, {first: false});
+    const nextFrame = next.entryFrame ??= framingTier(next.first, {first: true});
     if (prevFrame.tier != null && nextFrame.tier != null && Math.abs(prevFrame.tier - nextFrame.tier) >= 2) {
       warnings.push({
         code: 'continuation_framing_jump',
@@ -3165,7 +3491,8 @@ export function lintContinuationPair(prevPrompt, nextPrompt, {sameScene = true, 
         message: `Continuation framing jump without a cut ('${prevFrame.word}' -> '${nextFrame.word}'); match the previous exit framing or mark this box as a cut.`,
       });
     }
-    const prevSpeed = speedPolarity(prevLast), nextSpeed = speedPolarity(nextFirst);
+    const prevSpeed = prev.exitSpeed ??= speedPolarity(prev.last);
+    const nextSpeed = next.entrySpeed ??= speedPolarity(next.first);
     if (prevSpeed && nextSpeed && prevSpeed !== nextSpeed) {
       warnings.push({
         code: 'continuation_speed_flip',
@@ -3176,8 +3503,8 @@ export function lintContinuationPair(prevPrompt, nextPrompt, {sameScene = true, 
     }
   }
   if (sameScene) {
-    const prevBright = polarity(prevVisual, LIGHT_DARK, LIGHT_BRIGHT, 'dark', 'bright');
-    const nextBright = polarity(nextVisual, LIGHT_DARK, LIGHT_BRIGHT, 'dark', 'bright');
+    const prevBright = prev.brightness ??= polarity(prev.visual, LIGHT_DARK, LIGHT_BRIGHT, 'dark', 'bright');
+    const nextBright = next.brightness ??= polarity(next.visual, LIGHT_DARK, LIGHT_BRIGHT, 'dark', 'bright');
     if (prevBright && nextBright && prevBright !== nextBright) {
       warnings.push({
         code: 'lighting_drift',
@@ -3187,8 +3514,8 @@ export function lintContinuationPair(prevPrompt, nextPrompt, {sameScene = true, 
         message: `Same-scene lighting exposure flips from ${prevBright} to ${nextBright}; lock exposure and light sources across adjacent boxes of the same scene.`,
       });
     }
-    const prevTemp = polarity(prevVisual, LIGHT_WARM, LIGHT_COOL, 'warm', 'cool');
-    const nextTemp = polarity(nextVisual, LIGHT_WARM, LIGHT_COOL, 'warm', 'cool');
+    const prevTemp = prev.temperature ??= polarity(prev.visual, LIGHT_WARM, LIGHT_COOL, 'warm', 'cool');
+    const nextTemp = next.temperature ??= polarity(next.visual, LIGHT_WARM, LIGHT_COOL, 'warm', 'cool');
     if (prevTemp && nextTemp && prevTemp !== nextTemp) {
       warnings.push({
         code: 'lighting_drift',
@@ -3392,7 +3719,10 @@ export function describeBox(state, index, connected, context, renderIndex = null
   const allowedContext = renderIndex
     ? (renderIndex.allowedContext ??= [state.prompt ?? '', state.bible?.style ?? ''].filter(Boolean).join('\n'))
     : [state.prompt ?? '', state.bible?.style ?? ''].filter(Boolean).join('\n');
-  const warnings = [...swapWarnings(state, index, renderIndex), ...lintScreenFx(box.prompt ?? '', allowedContext).map((item) => item.message)];
+  const allowedFxHits = renderIndex
+    ? (renderIndex.allowedFxHits ??= fxHits(allowedContext))
+    : fxHits(allowedContext);
+  const warnings = [...swapWarnings(state, index, renderIndex), ...lintScreenFxWithAllowed(box.prompt ?? '', allowedFxHits).map((item) => item.message)];
   const prevIndex = tracks.previousIndex(state, index, true, ti);
   if (prevIndex != null) {
     const prevBox = state.boxes[prevIndex];
@@ -3619,10 +3949,9 @@ function setTrimFields(box, trimIn, trimOut, rendered) {
   else delete box.trim_out;
 }
 
-function splitPatchesAt(state, patches, cutFrame, patchCreatedById = null) {
+function splitPatchesAt(state, patches, cutFrame, patchCreatedById = null, allocated = new Set()) {
   const left = [];
   const right = [];
-  const allocated = new Set();
   for (const raw of patches ?? []) {
     const patch = structuredClone(raw);
     delete patch.active_take;
@@ -3637,6 +3966,7 @@ function splitPatchesAt(state, patches, cutFrame, patchCreatedById = null) {
       leftCopy.out_frame = cutFrame;
       leftCopy.fade_out = 0;
       rebaseKeyframeGuides(leftCopy, leftCopy.in_frame, cutFrame, 0, { downgradeIfEmpty: true, fallbackGuideFrame: effectiveGuide });
+      rebaseSpatialMaskKeyframes(leftCopy, leftCopy.in_frame, cutFrame, 0);
       delete leftCopy.active_take;
       left.push(leftCopy);
 
@@ -3648,6 +3978,7 @@ function splitPatchesAt(state, patches, cutFrame, patchCreatedById = null) {
       rightCopy.fade_in = 0;
       rightCopy.source_take = patch.source_take ?? lookupPatchCreated(patchCreatedById, patch.id) ?? null;
       rebaseKeyframeGuides(rightCopy, cutFrame, rightCopy.out_frame, 0, { downgradeIfEmpty: true, fallbackGuideFrame: effectiveGuide });
+      rebaseSpatialMaskKeyframes(rightCopy, cutFrame, rightCopy.out_frame, 0);
       delete rightCopy.active_take;
       right.push(rightCopy);
     }
@@ -3836,6 +4167,7 @@ export function splitClipAt(state, index, clipLocalFrame, activeTakeCreated = nu
     };
     setTrimFields(box, tIn, f, rendered);
     setTrimFields(rightBox, f, tOut, rendered);
+    splitWindows(state, box.id, box.id, rightId, f / FPS, { preserveOffset: true });
     state.boxes.splice(index + 1, 0, rightBox);
     if (tracks.enabled(state)) {
       tracks.retargetSplitOverlapSwitches(state, box.id, box.id, rightId, { duration: (_, i) => visibleFrames(state, i) });
@@ -3866,6 +4198,7 @@ export function splitClipAt(state, index, clipLocalFrame, activeTakeCreated = nu
     setTrimFields(rightBox, f, tOut, rendered);
     if (leftPatches.length) box.patches = leftPatches;
     else delete box.patches;
+    splitWindows(state, box.id, box.id, rightId, f / FPS, { preserveOffset: true });
     state.boxes.splice(index + 1, 0, rightBox);
     if (tracks.enabled(state)) {
       tracks.retargetSplitOverlapSwitches(state, box.id, box.id, rightId, { duration: (_, i) => visibleFrames(state, i) });
@@ -3899,6 +4232,7 @@ export function splitClipAt(state, index, clipLocalFrame, activeTakeCreated = nu
       leftCopy.snapped_end = null;
       if (hasRight) leftCopy.fade_out = 0;
       rebaseKeyframeGuides(leftCopy, lIn, lOut, tIn, { downgradeIfEmpty: true, fallbackGuideFrame: effectiveGuide });
+      rebaseSpatialMaskKeyframes(leftCopy, lIn, lOut, tIn);
       leftPatches.push(leftCopy);
     }
     if (hasRight) {
@@ -3915,6 +4249,7 @@ export function splitClipAt(state, index, clipLocalFrame, activeTakeCreated = nu
       rightCopy.snapped_start = null;
       rightCopy.snapped_end = null;
       rebaseKeyframeGuides(rightCopy, rIn, rOut, f, { downgradeIfEmpty: true, fallbackGuideFrame: effectiveGuide });
+      rebaseSpatialMaskKeyframes(rightCopy, rIn, rOut, f);
       rightPatches.push(rightCopy);
     }
   }
@@ -3937,6 +4272,8 @@ export function splitClipAt(state, index, clipLocalFrame, activeTakeCreated = nu
   else delete box.patches;
   delete box.trim_in;
   delete box.trim_out;
+  if (tIn > 0) splitWindows(state, box.id, null, box.id, tIn / FPS);
+  splitWindows(state, box.id, box.id, rightId, (f - tIn) / FPS);
   state.boxes.splice(index + 1, 0, rightBox);
   if (tracks.enabled(state)) {
     tracks.retargetSplitOverlapSwitches(state, box.id, box.id, rightId, { duration: (_, i) => visibleFrames(state, i) });
@@ -4045,8 +4382,10 @@ export function branchFromFrame(state, index, clipLocalFrame, contextFrames = 39
     }
   }
 
-  if (tailBox) state.boxes.splice(index + 1, 0, branchBox, tailBox);
-  else state.boxes.splice(index + 1, 0, branchBox);
+  if (tailBox) {
+    splitWindows(state, box.id, box.id, tailBox.id, branchFrame / FPS, { preserveOffset: true });
+    state.boxes.splice(index + 1, 0, branchBox, tailBox);
+  } else state.boxes.splice(index + 1, 0, branchBox);
   if (tracks.enabled(state)) {
     tracks.reconcileOverlapSwitches(state, { duration: (_, i) => visibleFrames(state, i) });
   }
@@ -4244,6 +4583,20 @@ export function updatePatch(state, boxIndex, patchId, updates, options = {}) {
       merged.keyframe_guides = nextGuides;
     }
   }
+  // When trimming/moving a patch span without explicitly replacing spatial_mask, rebase keyframes to [in_frame, out_frame).
+  if ((Object.hasOwn(rest, 'in_frame') || Object.hasOwn(rest, 'out_frame'))
+      && !Object.hasOwn(rest, 'spatial_mask')
+      && record(merged.spatial_mask)
+      && Array.isArray(merged.spatial_mask.keyframes)
+      && merged.spatial_mask.keyframes.length) {
+    const rawIn = merged.in_frame;
+    const rawOut = merged.out_frame;
+    const nextIn = typeof rawIn === 'boolean' || rawIn == null ? NaN : Number(rawIn);
+    const nextOut = typeof rawOut === 'boolean' || rawOut == null ? NaN : Number(rawOut);
+    if (Number.isInteger(nextIn) && Number.isInteger(nextOut) && nextIn >= 0 && nextOut > nextIn) {
+      rebaseSpatialMaskKeyframes(merged, nextIn, nextOut, 0);
+    }
+  }
   // If switching kind without specifying audio_mode, preserve valid modes for the target kind (e.g. ai_chunk <-> keyframe_chunk).
   if (rest.kind && rest.kind !== current.kind && !Object.hasOwn(rest, 'audio_mode')) {
     const validForNext = rest.kind === 'audio_patch'
@@ -4313,12 +4666,50 @@ export function removePatch(state, boxIndex, patchId) {
   return true;
 }
 
+// Evaluate whether a patch can be promoted into a standalone clip.
+export function patchPromotionEligibility(patch, { patchCreated = null, patchCreatedById = null } = {}) {
+  if (!patch || typeof patch !== 'object') {
+    return { eligible: false, code: 'missing', reason: 'Select a patch before promoting it to a standalone clip.', take: null };
+  }
+  if (patch.kind === 'audio_patch') {
+    return {
+      eligible: false,
+      code: 'audio_patch',
+      reason: 'Audio-only patches cannot be promoted to a standalone video clip.',
+      take: null,
+    };
+  }
+  if (patch.spatial_mask != null) {
+    return {
+      eligible: false,
+      code: 'spatial_mask',
+      reason: 'Patches with a spatial mask cannot be promoted directly. Flatten the clip first or clear the spatial mask.',
+      take: null,
+    };
+  }
+  const take = (typeof patch.source_take === 'string' && patch.source_take.trim() ? patch.source_take : null)
+    || (typeof patchCreated === 'string' && patchCreated.trim() ? patchCreated : null)
+    || lookupPatchCreated(patchCreatedById, patch.id);
+  if (!take) {
+    return {
+      eligible: false,
+      code: 'unrendered',
+      reason: 'Render the patch first before promoting it to a standalone clip.',
+      take: null,
+    };
+  }
+  return { eligible: true, code: null, reason: '', take };
+}
+
 // Promote a rendered/take patch to a standalone clip, splitting host clip cleanly around [in_frame, out_frame).
 export function promotePatchToClip(state, boxIndex, patchId, baseCreated = null, patchCreated = null, patchCreatedById = null) {
   const box = state?.boxes?.[boxIndex];
   if (!box) throw new Error(`Clip ${boxIndex + 1} not found.`);
   const patch = (box.patches ?? []).find((p) => p.id === patchId);
   if (!patch) throw new Error(`Patch '${patchId}' not found on clip ${boxIndex + 1}.`);
+  const eligibility = patchPromotionEligibility(patch, { patchCreated, patchCreatedById });
+  if (!eligibility.eligible) throw new Error(eligibility.reason);
+
   const rendered = renderedFrames(state, boxIndex);
   const tIn = Number.isInteger(box.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
   const tOut = Number.isInteger(box.trim_out) ? Math.min(rendered, box.trim_out) : rendered;
@@ -4326,10 +4717,7 @@ export function promotePatchToClip(state, boxIndex, patchId, baseCreated = null,
   const sOut = Math.min(tOut, patch.out_frame);
   if (sIn >= sOut) throw new Error(`Patch '${patchId}' lies outside the visible span of clip ${boxIndex + 1}.`);
 
-  const middleTake = patch.source_take
-    || (typeof patchCreated === 'string' && patchCreated.trim() ? patchCreated : null)
-    || lookupPatchCreated(patchCreatedById, patchId);
-  if (!middleTake) throw new Error('Render the patch before promoting it to a standalone clip.');
+  const middleTake = eligibility.take;
   const baseTake = (typeof baseCreated === 'string' && baseCreated.trim())
     ? baseCreated
     : (typeof box.source_take === 'string' && box.source_take.trim() ? box.source_take : null);
@@ -4362,7 +4750,7 @@ export function promotePatchToClip(state, boxIndex, patchId, baseCreated = null,
   const rootSourceBox = box.source_box ?? box.id;
   const freshExact = Boolean(box.exact || rendered !== playedFrames(rendered, false, true));
 
-  const makeMiddle = (cutFlag) => {
+  const makeMiddle = (cutFlag, middlePatches = []) => {
     const midFresh = cutFlag || isFresh(state, boxIndex);
     const midExact = Boolean(box.exact || rendered !== playedFrames(rendered, false, midFresh));
     const mid = {
@@ -4377,6 +4765,7 @@ export function promotePatchToClip(state, boxIndex, patchId, baseCreated = null,
       source_take: middleTake,
       ...(keepOriginalAudio ? { audio_source_take: originalAudioTake } : {}),
       source_box: rootSourceBox,
+      ...(middlePatches.length ? { patches: middlePatches } : {}),
     };
     delete mid.prompt_spec;
     setTrimFields(mid, sIn, sOut, rendered);
@@ -4385,9 +4774,10 @@ export function promotePatchToClip(state, boxIndex, patchId, baseCreated = null,
 
   if (hasBefore && hasAfter) {
     if (!baseTake) throw new Error('Base clip take id is required to split the trailing half on promotion.');
-    const splitIn = splitPatchesAt(state, others, sIn, patchCreatedById);
-    const splitOut = splitPatchesAt(state, splitIn.right, sOut, patchCreatedById);
-    const middleBox = makeMiddle(true);
+    const allocated = new Set();
+    const splitIn = splitPatchesAt(state, others, sIn, patchCreatedById, allocated);
+    const splitOut = splitPatchesAt(state, splitIn.right, sOut, patchCreatedById, allocated);
+    const middleBox = makeMiddle(true, splitOut.left);
     const afterId = newId({ ...state, boxes: [...state.boxes, middleBox] });
     const afterBox = {
       ...(tracks.enabled(state) ? { track: box.track, start: origStart + (sOut - tIn) } : {}),
@@ -4407,14 +4797,20 @@ export function promotePatchToClip(state, boxIndex, patchId, baseCreated = null,
     setTrimFields(afterBox, sOut, tOut, rendered);
     if (splitIn.left.length) box.patches = splitIn.left;
     else delete box.patches;
+    splitWindows(state, box.id, box.id, middleBox.id, sIn / FPS, { preserveOffset: true });
+    splitWindows(state, middleBox.id, middleBox.id, afterBox.id, sOut / FPS, { preserveOffset: true });
     state.boxes.splice(boxIndex + 1, 0, middleBox, afterBox);
+    if (tracks.enabled(state)) {
+      tracks.retargetSplitOverlapSwitches(state, box.id, [box.id, middleBox.id, afterBox.id], { duration: (_, i) => visibleFrames(state, i) });
+      tracks.reconcileOverlapSwitches(state, { duration: (_, i) => visibleFrames(state, i) });
+    }
     clearNonLastLoop(state);
     return { promotedIndex: boxIndex + 1, promotedId: middleBox.id, indices: [boxIndex, boxIndex + 1, boxIndex + 2] };
   }
 
   if (hasBefore) {
     const splitIn = splitPatchesAt(state, others, sIn, patchCreatedById);
-    const middleBox = makeMiddle(true);
+    const middleBox = makeMiddle(true, splitIn.right);
     if (wasLoopedLast) {
       delete box.loop_to_start;
       middleBox.loop_to_start = true;
@@ -4422,14 +4818,19 @@ export function promotePatchToClip(state, boxIndex, patchId, baseCreated = null,
     setTrimFields(box, tIn, sIn, rendered);
     if (splitIn.left.length) box.patches = splitIn.left;
     else delete box.patches;
+    splitWindows(state, box.id, box.id, middleBox.id, sIn / FPS, { preserveOffset: true });
     state.boxes.splice(boxIndex + 1, 0, middleBox);
+    if (tracks.enabled(state)) {
+      tracks.retargetSplitOverlapSwitches(state, box.id, [box.id, middleBox.id], { duration: (_, i) => visibleFrames(state, i) });
+      tracks.reconcileOverlapSwitches(state, { duration: (_, i) => visibleFrames(state, i) });
+    }
     clearNonLastLoop(state);
     return { promotedIndex: boxIndex + 1, promotedId: middleBox.id, indices: [boxIndex, boxIndex + 1] };
   }
 
   // Only after exists: insert Middle at boxIndex and keep original box as After at boxIndex + 1.
   const splitOut = splitPatchesAt(state, others, sOut, patchCreatedById);
-  const middleBox = makeMiddle(!!box.cut);
+  const middleBox = makeMiddle(!!box.cut, splitOut.left);
   if (box.cut && box.new_scene) middleBox.new_scene = true;
   box.frames = rendered;
   box.cut = true;
@@ -4439,7 +4840,18 @@ export function promotePatchToClip(state, boxIndex, patchId, baseCreated = null,
   if (tracks.enabled(state)) box.start = origStart + (sOut - tIn);
   if (splitOut.right.length) box.patches = splitOut.right;
   else delete box.patches;
+  splitWindows(state, box.id, middleBox.id, box.id, sOut / FPS, { preserveOffset: true });
+  for (const bridge of state.bridges ?? []) {
+    if (bridge?.before === box.id) bridge.before = middleBox.id;
+  }
+  for (const tr of state.cut_transitions ?? []) {
+    if (tr?.before === box.id) tr.before = middleBox.id;
+  }
   state.boxes.splice(boxIndex, 0, middleBox);
+  if (tracks.enabled(state)) {
+    tracks.retargetSplitOverlapSwitches(state, box.id, [middleBox.id, box.id], { duration: (_, i) => visibleFrames(state, i) });
+    tracks.reconcileOverlapSwitches(state, { duration: (_, i) => visibleFrames(state, i) });
+  }
   clearNonLastLoop(state);
   return { promotedIndex: boxIndex, promotedId: middleBox.id, indices: [boxIndex, boxIndex + 1] };
 }

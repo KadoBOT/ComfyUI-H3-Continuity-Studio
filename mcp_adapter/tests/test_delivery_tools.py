@@ -40,6 +40,7 @@ class DeliveryToolsTest(unittest.TestCase):
         self.host.routes[('POST', '/h3c/agent/projects/context')] = (200, context_resp)
         self.host.routes[('POST', '/h3c/timeline/video/build')] = lambda req: (200, {'ok': True, 'echo': json.loads(req['body'])})
         self.host.routes[('POST', '/h3c/timeline/export/stems')] = lambda req: (200, {'ok': True, 'echo': json.loads(req['body'])})
+        self.host.routes[('POST', '/h3c/timeline/export/interchange')] = lambda req: (200, {'ok': True, 'echo': json.loads(req['body'])})
         self.host.routes[('POST', '/h3c/api/v1/projects/proj-123/export')] = lambda req: (200, {'api_version': 1, 'echo': json.loads(req['body'])})
 
     def test_build_video_native_default_and_mezzanine_options(self):
@@ -109,6 +110,22 @@ class DeliveryToolsTest(unittest.TestCase):
         )
         quoted_res = self.tools.h3_export_stems(quoted_target, self.managed_rev, stem_format='wav')
         self.assertEqual(quoted_res['echo']['expected_revision'], 3)
+
+    def test_export_interchange_native_and_managed(self):
+        native_res = self.tools.h3_export_interchange(
+            self.native_target, self.native_rev, format='fcpxml', output_fps=24.0, media_path_mode='relative'
+        )
+        self.assertEqual(native_res['echo']['format'], 'fcpxml')
+        self.assertEqual(native_res['echo']['output_fps'], 24.0)
+        self.assertEqual(native_res['echo']['media_path_mode'], 'relative')
+
+        managed_res = self.tools.h3_export_interchange(
+            self.managed_target, self.managed_rev, format='edl', start_tc_frames=86400
+        )
+        self.assertEqual(managed_res['echo']['kind'], 'interchange')
+        self.assertEqual(managed_res['echo']['expected_revision'], 3)
+        self.assertEqual(managed_res['echo']['format'], 'edl')
+        self.assertEqual(managed_res['echo']['start_tc_frames'], 86400)
 
 
 if __name__ == '__main__':

@@ -91,6 +91,51 @@ export async function lookupRunState(id, fetchFn = globalThis.fetch, options = {
   return outcome.state;
 }
 
+// Batched variant of lookupRunState: fetches /queue once for all tracked IDs, marks active ones as 'queued',
+// and checks /history/<id> with bounded concurrency only for IDs absent from /queue (strictly after /queue resolves).
+export async function lookupRunStates(ids, fetchFn = globalThis.fetch, {concurrency = 4, timeoutMs = DEFAULT_LOOKUP_TIMEOUT_MS} = {}) {
+  const uniqueIds = [...new Set(ids ?? [])];
+  const results = new Map();
+  if (!uniqueIds.length) return results;
+
+  const queueRes = await fetchWithTimeout(fetchFn, '/queue', timeoutMs);
+  if (!queueRes.ok) throw new Error(`Queue lookup HTTP ${queueRes.status}`);
+  const queue = await queueRes.json();
+  const active = new Set();
+  for (const row of [...(queue?.queue_running ?? []), ...(queue?.queue_pending ?? [])]) {
+    if (row?.[1] != null) active.add(row[1]);
+  }
+
+  const missing = [];
+  for (const id of uniqueIds) {
+    if (active.has(id)) results.set(id, 'queued');
+    else missing.push(id);
+  }
+  if (!missing.length) return results;
+
+  const limit = Math.max(1, Math.floor(Number(concurrency)) || 1);
+  const workerCount = Math.min(limit, missing.length);
+  let cursor = 0;
+  let failed = false;
+  const worker = async () => {
+    while (!failed && cursor < missing.length) {
+      const id = missing[cursor++];
+      try {
+        const histRes = await fetchWithTimeout(fetchFn, `/history/${encodeURIComponent(id)}`, timeoutMs);
+        if (!histRes.ok) throw new Error(`History lookup HTTP ${histRes.status}`);
+        const history = await histRes.json();
+        const entry = history?.[id];
+        results.set(id, !entry ? 'gone' : (entry?.status?.status_str === 'error' ? 'error' : 'success'));
+      } catch (error) {
+        failed = true;
+        throw error;
+      }
+    }
+  };
+  await Promise.all(Array.from({length: workerCount}, () => worker()));
+  return results;
+}
+
 // Formats a ComfyUI /prompt error response (including per-node validation errors in `node_errors`) clearly.
 export function formatPromptQueueError(queued, titleOf = () => '') {
   if (!queued || typeof queued !== 'object') return clip(queued || 'Could not queue prompt.');
@@ -126,6 +171,7 @@ export class QueueFeed {
     post,
     cancel,
     lookup,
+    lookupBatch = null,
     listen,
     onEnd = () => {},
     onChange = () => {},
@@ -137,6 +183,7 @@ export class QueueFeed {
     this.post = post;
     this.cancel = cancel;
     this.lookup = lookup;
+    this.lookupBatch = lookupBatch;
     this.onEnd = onEnd;
     this.onChange = onChange;
     this.goneConfirmMs = Number.isFinite(goneConfirmMs) && goneConfirmMs >= 0 ? goneConfirmMs : DEFAULT_GONE_CONFIRM_MS;
@@ -286,15 +333,15 @@ export class QueueFeed {
   async _reconcileLoop() {
     const struckThisCall = new Set();
     let unreachableStruckThisCall = false;
+    const useBatch = typeof this.lookupBatch === 'function';
     do {
       this.reconcileAgain = false;
       let needsConfirm = false;
-      for (const id of [...this.ids]) {
-        if (this.ended) return;
-        if (!this.ids.has(id)) continue;
-        let raw;
+      const tracked = [...this.ids];
+      let batchStates = null;
+      if (useBatch && tracked.length) {
         try {
-          raw = await this.lookup(id);
+          batchStates = await this.lookupBatch(tracked);
           this.unreachableStrikes = 0;
         } catch (err) {
           if (!unreachableStruckThisCall) {
@@ -306,9 +353,41 @@ export class QueueFeed {
             return;
           }
           needsConfirm = true;
-          break;
+          if (!this.ended && !this.goneTimer) {
+            this.goneTimer = setTimeout(() => {
+              this.goneTimer = null;
+              this.reconcile();
+            }, this.goneConfirmMs);
+            this.goneTimer.unref?.();
+          }
+          return;
         }
-        if (this.ended || !this.ids.has(id)) continue;
+        if (this.ended) return;
+      }
+      for (const id of tracked) {
+        if (this.ended) return;
+        if (!this.ids.has(id)) continue;
+        let raw;
+        if (useBatch) {
+          raw = batchStates instanceof Map ? batchStates.get(id) : batchStates?.[id];
+        } else {
+          try {
+            raw = await this.lookup(id);
+            this.unreachableStrikes = 0;
+          } catch (err) {
+            if (!unreachableStruckThisCall) {
+              unreachableStruckThisCall = true;
+              this.unreachableStrikes += 1;
+            }
+            if (this.unreachableStrikes >= 2) {
+              await this.stop({reason: 'unreachable', message: clip(err?.message ?? err)});
+              return;
+            }
+            needsConfirm = true;
+            break;
+          }
+          if (this.ended || !this.ids.has(id)) continue;
+        }
         const state = typeof raw === 'string' ? raw : raw?.state;
         const detail = typeof raw === 'object' && raw ? raw.detail : null;
         if (state === 'queued') {

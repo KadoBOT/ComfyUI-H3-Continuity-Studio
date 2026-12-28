@@ -493,6 +493,7 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
                     from .timeline_api.service import authorize_sequence
                     authorize_sequence(name, managed_owner, 'full_video')
                 active_bridge_ids = {e['box'] for e in spliced}
+                _check_cancelled(cancelled)
                 if mode == 'full':
                     master_rec, master_bld, master_note = track_output.ensure(
                         folder, name, parsed, manifest, FULL_VIDEO_CRF, 'full', make=do_video, quality='master',
@@ -561,17 +562,30 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
         from . import delivery as _delivery
         status["delivery_capabilities"] = _delivery.probe_capabilities()
         delivery_rec = manifest.get("track_delivery" if track_mode else "delivery_video")
-        if (isinstance(delivery_rec, dict) and delivery_rec.get("file")
-                and os.path.isfile(os.path.join(folder, delivery_rec["file"]))):
-            status["delivery_video"] = {
-                "file": _view(name, delivery_rec["file"], delivery_rec.get("sources", "")),
-                "delivery": delivery_rec.get("delivery"),
-                "stems": [
+        delivery_state = continuity.full_video_state(folder, "delivery")
+        if track_mode and not delivery_state.get("building"):
+            track_delivery_state = track_output.delivery_state(folder)
+            if track_delivery_state.get("building") or (track_delivery_state.get("error") and not delivery_state.get("error")):
+                delivery_state = track_delivery_state
+        delivery_building = bool(delivery_state.get("building"))
+        delivery_error = delivery_state.get("error") or ""
+        has_delivery_file = (
+            isinstance(delivery_rec, dict) and bool(delivery_rec.get("file"))
+            and os.path.isfile(os.path.join(folder, delivery_rec["file"]))
+        )
+        if has_delivery_file or delivery_building or delivery_error:
+            delivery_payload = {"building": delivery_building}
+            if delivery_error and not delivery_building:
+                delivery_payload["error"] = delivery_error
+            if has_delivery_file:
+                delivery_payload["file"] = _view(name, delivery_rec["file"], delivery_rec.get("sources", ""))
+                delivery_payload["delivery"] = delivery_rec.get("delivery")
+                delivery_payload["stems"] = [
                     {**s, "view": _view(name, s["file"], delivery_rec.get("sources", ""))}
                     for s in (delivery_rec.get("stems") or [])
                     if isinstance(s, dict) and s.get("file") and os.path.isfile(os.path.join(folder, s["file"]))
-                ],
-            }
+                ]
+            status["delivery_video"] = delivery_payload
         if soundtrack:
             soundtrack_files = {
                 clip["slot"]: dict(clip["file"])
@@ -755,6 +769,9 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
                 first_png = entry["stem"] + "_first.png"
                 if os.path.exists(os.path.join(folder, first_png)):
                     item["first_thumb"] = _view(name, first_png, entry.get("created", ""))
+                saved_tw = ((entry.get("timeline") or {}).get("settings") or {}).get("trigger_words")
+                if isinstance(saved_tw, str) and saved_tw.strip():
+                    item["trigger_words"] = saved_tw
             if entry and entry.get("video"):
                 video = entry["video"]
                 vid_info = {"file": _view(name, video["file"], entry.get("created", "")),
@@ -1035,6 +1052,8 @@ def box_problem(parsed, index, entry, folder, entries, known, context, is_done, 
     if record.get("layout") not in accepted_layouts:
         return "layout", "Its prompt or box settings changed since it was rendered."
     if not rules.segment_matches(entry, accepted_layouts, settings):
+        if rules.trigger_words_mismatch_only(record.get("settings") or {}, settings):
+            return "settings", "The node's trigger words changed since it was rendered."
         return "settings", "The node's width, height, context, audio or reference size changed since it was rendered."
     if saved != memories:
         source = next(item["index"] for old, item in zip(saved, memories) if old != item)
@@ -1423,6 +1442,34 @@ def _layers_affect_tail(parsed, index, tail_start_clip, trim_end, *, carry_audio
     return False
 
 
+def _audio_entry_start_l(audio_entry: dict | None, clip_start_frame: int) -> int | None:
+    """Map clip-local `clip_start_frame` to latent frame index inside `audio_entry`, or None if out of range."""
+    if not isinstance(audio_entry, dict):
+        return None
+    audio_ctx = int(audio_entry.get("context_frames") or 0)
+    audio_origin = 0 if audio_entry.get("latent_is_full_clip") else stacks._patch_origin_frame(audio_entry)
+    if audio_origin > 0 and clip_start_frame < audio_origin:
+        return None
+    start_l = audio_ctx + (clip_start_frame - audio_origin)
+    return start_l if start_l >= 0 else None
+
+
+def _slice_audio_from_entry(audio_dir, audio_entry, clip_start_frame: int, frames: int):
+    """Slice exact 40Hz audio ticks for clip-local `[clip_start_frame, clip_start_frame + frames)` from `audio_entry`,
+    or return `None` when `audio_entry` lacks `.safetensors` latents or does not cover the requested window."""
+    if audio_entry is None or not store.has_segment_latents(audio_dir, audio_entry):
+        return None
+    audio_start_l = _audio_entry_start_l(audio_entry, clip_start_frame)
+    if audio_start_l is None:
+        return None
+    _, audio_lat = store.load_segment_latents(audio_dir, audio_entry)
+    needed_ticks = timing.ticks_for_frames(frames)
+    needed_end_ticks = timing.ticks_for_frames(audio_start_l + frames)
+    if audio_lat.shape[-1] < needed_ticks or audio_lat.shape[-1] < needed_end_ticks:
+        return None
+    return _slice_audio_ticks(audio_lat, audio_start_l, frames)
+
+
 def _default_tail_digest(base_entry, context, *, has_layers=False):
     """Digest representing an unedited clip's closing `context` frames at its full played end."""
     if not isinstance(base_entry, dict):
@@ -1477,14 +1524,19 @@ def _tail_carry_digest(folder, parsed, prev_index, prev_entry, manifest, context
     has_layers = _layers_affect_tail(
         parsed, prev_index, tail_start, trim_end, carry_audio=carried_audio
     )
-    return rules._digest({
+    payload = {
         "base": base_entry.get("created"),
         "end": int(trim_end),
         "context": int(context),
         "freeze": freeze,
         "layers": has_layers,
         "patches": tail_patches,
-    })
+    }
+    if carried_audio:
+        audio_source_take = stacks._box_audio_source_take(parsed, prev_index)
+        if audio_source_take is not None:
+            payload["audio_source_take"] = audio_source_take
+    return rules._digest(payload)
 
 
 def _resolve_tail_carry(folder, parsed, previous_index, previous_entry, context, carry_audio, vae, audio_vae, *, width=None, height=None):
@@ -1540,10 +1592,17 @@ def _resolve_tail_carry(folder, parsed, previous_index, previous_entry, context,
         if p["out_frame"] > tail_start_clip and p["in_frame"] < trim_end
     ]
 
+    audio_pair = stacks._resolve_audio_base_entry(
+        folder, parsed, manifest, previous_index, base_pair=(base_dir, base_entry)
+    )
+    audio_dir, audio_entry = audio_pair if audio_pair is not None else (base_dir, base_entry)
+    has_audio_override = audio_entry is not base_entry or audio_dir != base_dir
+
     base_has_latents = store.has_segment_latents(base_dir, base_entry)
     base_ctx = int(base_entry.get("context_frames") or 0)
     effective_end_l = base_ctx + trim_end
     start_l = effective_end_l - context
+    tail_window_start_clip = trim_end - context
 
     # Fast path 1 & 2: unedited or unpatched trimmed tail directly from base segment latents.
     if freeze is None and not has_layers and not tail_patches and base_has_latents:
@@ -1554,14 +1613,30 @@ def _resolve_tail_carry(folder, parsed, previous_index, previous_entry, context,
                 f"H3 Timeline: box {previous_index + 1} has only {effective_end_l} frames up to trim_out, "
                 f"fewer than the {context} carried"
             )
-        if effective_end_l == total_l and trim_end == store.played_frames(base_entry):
-            return base_v, base_a, store.load_continuation_frame(base_dir, base_entry)
-        tail_v, tail_a = latents.window(base_v, base_a, start_l, context, vae=vae)
-        guide = _read_video_frame_at_24fps(base_dir, base_entry, trim_end - 1)
-        if guide is None and vae is not None:
-            decoded = vae.decode(tail_v)
-            guide = decoded.reshape(-1, *decoded.shape[-3:])[-1:, ..., :3].float().cpu()
-        return tail_v, tail_a, guide
+        if not has_audio_override:
+            if effective_end_l == total_l and trim_end == store.played_frames(base_entry):
+                return base_v, base_a, store.load_continuation_frame(base_dir, base_entry)
+            tail_v, tail_a = latents.window(base_v, base_a, start_l, context, vae=vae)
+            guide = _read_video_frame_at_24fps(base_dir, base_entry, trim_end - 1)
+            if guide is None and vae is not None:
+                decoded = vae.decode(tail_v)
+                guide = decoded.reshape(-1, *decoded.shape[-3:])[-1:, ..., :3].float().cpu()
+            return tail_v, tail_a, guide
+        override_a = (
+            _slice_audio_from_entry(audio_dir, audio_entry, tail_window_start_clip, context)
+            if carry_audio
+            else torch.zeros((1, 32, 2, timing.ticks_for_frames(context)), dtype=base_v.dtype, device=base_v.device)
+        )
+        if override_a is not None:
+            if effective_end_l == total_l and trim_end == store.played_frames(base_entry):
+                tail_v, _ = latents.window(base_v, base_a, start_l, context, vae=vae)
+                return tail_v, override_a, store.load_continuation_frame(base_dir, base_entry)
+            tail_v, _ = latents.window(base_v, base_a, start_l, context, vae=vae)
+            guide = _read_video_frame_at_24fps(base_dir, base_entry, trim_end - 1)
+            if guide is None and vae is not None:
+                decoded = vae.decode(tail_v)
+                guide = decoded.reshape(-1, *decoded.shape[-3:])[-1:, ..., :3].float().cpu()
+            return tail_v, override_a, guide
 
     # Fast path 3: single unfaded active AI patch covering the entire closing `context` frames.
     if freeze is None and not has_layers and len(tail_patches) == 1 and start_l >= 0:
@@ -1590,35 +1665,48 @@ def _resolve_tail_carry(folder, parsed, previous_index, previous_entry, context,
             if 0 <= patch_start_l and patch_start_l + context <= patch_total:
                 tail_v, patch_tail_a = latents.window(patch_v, patch_a, patch_start_l, context, vae=vae)
                 audio_mode = stacks.normalize_audio_mode(p.get("audio_mode"))
-                if audio_mode == "keep_original" and base_has_latents:
-                    _, base_a = store.load_segment_latents(base_dir, base_entry)
-                    tail_a = _slice_audio_ticks(base_a, start_l, context)
+                if audio_mode == "keep_original":
+                    if not carry_audio:
+                        tail_a = torch.zeros(
+                            (1, 32, 2, timing.ticks_for_frames(context)), dtype=tail_v.dtype, device=tail_v.device
+                        )
+                    else:
+                        tail_a = _slice_audio_from_entry(audio_dir, audio_entry, tail_window_start_clip, context)
                 else:
                     tail_a = patch_tail_a
-                origin = stacks._patch_origin_frame(p_entry)
-                guide = _read_video_frame_at_24fps(p_dir, p_entry, trim_end - 1, origin_frame=origin)
-                if guide is None and vae is not None:
-                    decoded = vae.decode(tail_v)
-                    guide = decoded.reshape(-1, *decoded.shape[-3:])[-1:, ..., :3].float().cpu()
-                return tail_v, tail_a, guide
+                if tail_a is not None:
+                    origin = stacks._patch_origin_frame(p_entry)
+                    guide = _read_video_frame_at_24fps(p_dir, p_entry, trim_end - 1, origin_frame=origin)
+                    if guide is None and vae is not None:
+                        decoded = vae.decode(tail_v)
+                        guide = decoded.reshape(-1, *decoded.shape[-3:])[-1:, ..., :3].float().cpu()
+                    return tail_v, tail_a, guide
 
     # Fast path 3b: unedited imported clip -> encode ONLY the closing `context` frames directly (no stack@ build).
     if freeze is None and not has_layers and not tail_patches and not base_has_latents and store.has_segment_media(base_dir, base_entry):
-        if vae is None:
-            raise ValueError(f"H3 Timeline: connect vae to continue from imported clip {previous_index + 1}")
-        if trim_end < context:
-            raise ValueError(
-                f"H3 Timeline: box {previous_index + 1} has only {trim_end} frames up to trim_out, "
-                f"fewer than the {context} carried"
-            )
-        vid_meta = base_entry.get("video") or {}
-        target_w = int(width or base_entry.get("latent_width") or vid_meta.get("width") or 0)
-        target_h = int(height or base_entry.get("latent_height") or vid_meta.get("height") or 0)
-        tail_v, tail_a, _, frames_t = imported_videos.encode_clip_window(
-            base_dir, base_entry, trim_end - context, context, target_w, target_h, vae, audio_vae,
-            carry_audio=carry_audio, return_frames=True,
+        override_a = (
+            _slice_audio_from_entry(audio_dir, audio_entry, tail_window_start_clip, context)
+            if (has_audio_override and carry_audio)
+            else None
         )
-        return tail_v, tail_a, frames_t[-1:].clone()
+        if not has_audio_override or not carry_audio or override_a is not None:
+            if vae is None:
+                raise ValueError(f"H3 Timeline: connect vae to continue from imported clip {previous_index + 1}")
+            if trim_end < context:
+                raise ValueError(
+                    f"H3 Timeline: box {previous_index + 1} has only {trim_end} frames up to trim_out, "
+                    f"fewer than the {context} carried"
+                )
+            vid_meta = base_entry.get("video") or {}
+            target_w = int(width or base_entry.get("latent_width") or vid_meta.get("width") or 0)
+            target_h = int(height or base_entry.get("latent_height") or vid_meta.get("height") or 0)
+            tail_v, tail_a, _, frames_t = imported_videos.encode_clip_window(
+                base_dir, base_entry, trim_end - context, context, target_w, target_h, vae, audio_vae,
+                carry_audio=(carry_audio and not has_audio_override), return_frames=True,
+            )
+            if override_a is not None:
+                tail_a = override_a
+            return tail_v, tail_a, frames_t[-1:].clone()
 
     # General path 4: composited tail from `stack@<clip_id>.mp4` encoded via optional `vae` / `audio_vae`.
     if vae is None:
@@ -1681,47 +1769,52 @@ def _resolve_tail_carry(folder, parsed, previous_index, previous_entry, context,
     )
     if not carry_audio:
         tail_a = torch.zeros((1, 32, 2, expected_ticks), dtype=tail_v.dtype, device=tail_v.device)
-    elif not audio_changed and base_has_latents and start_l >= 0:
-        _, base_a = store.load_segment_latents(base_dir, base_entry)
-        tail_a = _slice_audio_ticks(base_a, start_l, context)
     else:
-        stack_sr = stack_entry.get("audio_sample_rate")
-        stack_wave = store.load_waveform(folder, stack_entry) if stack_sr else None
-        if stack_wave is not None and stack_sr:
-            if audio_vae is None:
-                raise ValueError(
-                    f"H3 Timeline: connect audio_vae to carry composited tail audio from clip {previous_index + 1}"
-                )
-            vae_sr = int(getattr(audio_vae, "audio_sample_rate", 32000))
-            wave = stack_wave.float().cpu()
-            s_ctx = int(stack_entry.get("context_frames") or 0)
-            if not stack_entry.get("stack"):
-                p0 = timing.sample_at_frame(s_ctx + trim_in, int(stack_sr))
-                want_vis = timing.sample_at_frame(vis_len, int(stack_sr))
-                wave = wave[:, p0:p0 + want_vis]
-            elif s_ctx > 0:
-                p0 = timing.sample_at_frame(s_ctx, int(stack_sr))
-                want_vis = timing.sample_at_frame(vis_len, int(stack_sr))
-                wave = wave[:, p0:p0 + want_vis]
-            want_src = timing.sample_at_frame(context, int(stack_sr))
-            if wave.shape[1] >= want_src:
-                wave = wave[:, -want_src:]
-            if int(stack_sr) != vae_sr:
-                import comfy.audio
-                wave = comfy.audio.resample(wave, int(stack_sr), vae_sr)
-            wave = wave[:2] if wave.shape[0] >= 2 else wave.repeat(2, 1)
-            want_samples = timing.sample_at_frame(context, vae_sr)
-            if wave.shape[1] < want_samples:
-                wave = torch.nn.functional.pad(wave, (0, want_samples - wave.shape[1]))
-            elif wave.shape[1] > want_samples:
-                wave = wave[:, -want_samples:]
-            tail_a = audio_vae.encode(wave.unsqueeze(0).movedim(1, -1))[:1]
-            if tail_a.shape[-1] < expected_ticks:
-                tail_a = torch.nn.functional.pad(tail_a, (0, expected_ticks - tail_a.shape[-1]))
-            elif tail_a.shape[-1] > expected_ticks:
-                tail_a = tail_a[..., -expected_ticks:]
+        native_tail_a = (
+            _slice_audio_from_entry(audio_dir, audio_entry, tail_window_start_clip, context)
+            if not audio_changed
+            else None
+        )
+        if native_tail_a is not None:
+            tail_a = native_tail_a
         else:
-            tail_a = torch.zeros((1, 32, 2, expected_ticks), dtype=tail_v.dtype, device=tail_v.device)
+            stack_sr = stack_entry.get("audio_sample_rate")
+            stack_wave = store.load_waveform(folder, stack_entry) if stack_sr else None
+            if stack_wave is not None and stack_sr:
+                if audio_vae is None:
+                    raise ValueError(
+                        f"H3 Timeline: connect audio_vae to carry composited tail audio from clip {previous_index + 1}"
+                    )
+                vae_sr = int(getattr(audio_vae, "audio_sample_rate", 32000))
+                wave = stack_wave.float().cpu()
+                s_ctx = int(stack_entry.get("context_frames") or 0)
+                if not stack_entry.get("stack"):
+                    p0 = timing.sample_at_frame(s_ctx + trim_in, int(stack_sr))
+                    want_vis = timing.sample_at_frame(vis_len, int(stack_sr))
+                    wave = wave[:, p0:p0 + want_vis]
+                elif s_ctx > 0:
+                    p0 = timing.sample_at_frame(s_ctx, int(stack_sr))
+                    want_vis = timing.sample_at_frame(vis_len, int(stack_sr))
+                    wave = wave[:, p0:p0 + want_vis]
+                want_src = timing.sample_at_frame(context, int(stack_sr))
+                if wave.shape[1] >= want_src:
+                    wave = wave[:, -want_src:]
+                if int(stack_sr) != vae_sr:
+                    import comfy.audio
+                    wave = comfy.audio.resample(wave, int(stack_sr), vae_sr)
+                wave = wave[:2] if wave.shape[0] >= 2 else wave.repeat(2, 1)
+                want_samples = timing.sample_at_frame(context, vae_sr)
+                if wave.shape[1] < want_samples:
+                    wave = torch.nn.functional.pad(wave, (0, want_samples - wave.shape[1]))
+                elif wave.shape[1] > want_samples:
+                    wave = wave[:, -want_samples:]
+                tail_a = audio_vae.encode(wave.unsqueeze(0).movedim(1, -1))[:1]
+                if tail_a.shape[-1] < expected_ticks:
+                    tail_a = torch.nn.functional.pad(tail_a, (0, expected_ticks - tail_a.shape[-1]))
+                elif tail_a.shape[-1] > expected_ticks:
+                    tail_a = tail_a[..., -expected_ticks:]
+            else:
+                tail_a = torch.zeros((1, 32, 2, expected_ticks), dtype=tail_v.dtype, device=tail_v.device)
     return tail_v, tail_a, guide
 
 
@@ -1781,6 +1874,12 @@ def _resolve_bridge_edge(
         for (p, p_dir, p_entry) in active_patches
         if p["out_frame"] > edge_start_clip and p["in_frame"] < edge_end_clip
     ]
+    audio_pair = stacks._resolve_audio_base_entry(
+        folder, parsed, manifest, index, base_pair=(base_dir, base_entry)
+    )
+    audio_dir, audio_entry = audio_pair if audio_pair is not None else (base_dir, base_entry)
+    has_audio_override = audio_entry is not base_entry or audio_dir != base_dir
+
     base_has_latents = store.has_segment_latents(base_dir, base_entry)
     base_ctx = int(base_entry.get("context_frames") or 0)
     start_l = base_ctx + edge_start_clip
@@ -1795,8 +1894,17 @@ def _resolve_bridge_edge(
     if freeze is None and not has_layers and not edge_patches and base_has_latents and start_l >= 0 and start_l % timing.GRID_STEP == 0:
         base_v, base_a = store.load_segment_latents(base_dir, base_entry)
         if start_l + edge_frames <= timing.frames_for_tokens(base_v.shape[2]):
-            edge_v, edge_a = latents.window(base_v, base_a, start_l, edge_frames)
-            return edge_v, edge_a, used_edited
+            if not has_audio_override:
+                edge_v, edge_a = latents.window(base_v, base_a, start_l, edge_frames)
+                return edge_v, edge_a, used_edited
+            override_a = (
+                _slice_audio_from_entry(audio_dir, audio_entry, edge_start_clip, edge_frames)
+                if carry_audio
+                else torch.zeros((1, 32, 2, timing.ticks_for_frames(edge_frames)), dtype=base_v.dtype, device=base_v.device)
+            )
+            if override_a is not None:
+                edge_v, _ = latents.window(base_v, base_a, start_l, edge_frames)
+                return edge_v, override_a, used_edited
 
     # Fast path 2: single active unfaded AI patch covering the entire edge on the 17-frame grid (zero VAE).
     if freeze is None and not has_layers and len(edge_patches) == 1 and start_l >= 0:
@@ -1824,22 +1932,35 @@ def _resolve_bridge_edge(
             patch_total = timing.frames_for_tokens(patch_v.shape[2])
             if 0 <= patch_start_l and patch_start_l % timing.GRID_STEP == 0 and patch_start_l + edge_frames <= patch_total:
                 edge_v, patch_edge_a = latents.window(patch_v, patch_a, patch_start_l, edge_frames)
-                if audio_mode == "keep_original" and base_has_latents:
-                    _, base_a = store.load_segment_latents(base_dir, base_entry)
-                    edge_a = _slice_audio_ticks(base_a, start_l, edge_frames)
+                if audio_mode == "keep_original":
+                    if not carry_audio:
+                        edge_a = torch.zeros(
+                            (1, 32, 2, timing.ticks_for_frames(edge_frames)), dtype=edge_v.dtype, device=edge_v.device
+                        )
+                    else:
+                        edge_a = _slice_audio_from_entry(audio_dir, audio_entry, edge_start_clip, edge_frames)
                 else:
                     edge_a = patch_edge_a
-                return edge_v, edge_a, True
+                if edge_a is not None:
+                    return edge_v, edge_a, True
 
     # Fast path 2b: unedited imported clip -> encode ONLY the `edge_frames` edge window directly (no stack@ build).
     if freeze is None and not has_layers and not edge_patches and not base_has_latents and store.has_segment_media(base_dir, base_entry):
-        if vae is None:
-            raise ValueError(f"H3 Timeline: connect vae to extract bridge edge from imported clip {index + 1}")
-        edge_v, edge_a, _ = imported_videos.encode_clip_window(
-            base_dir, base_entry, edge_start_clip, edge_frames, width, height, vae, audio_vae,
-            carry_audio=carry_audio,
+        override_a = (
+            _slice_audio_from_entry(audio_dir, audio_entry, edge_start_clip, edge_frames)
+            if (has_audio_override and carry_audio)
+            else None
         )
-        return edge_v, edge_a, used_edited
+        if not has_audio_override or not carry_audio or override_a is not None:
+            if vae is None:
+                raise ValueError(f"H3 Timeline: connect vae to extract bridge edge from imported clip {index + 1}")
+            edge_v, edge_a, _ = imported_videos.encode_clip_window(
+                base_dir, base_entry, edge_start_clip, edge_frames, width, height, vae, audio_vae,
+                carry_audio=(carry_audio and not has_audio_override),
+            )
+            if override_a is not None:
+                edge_a = override_a
+            return edge_v, edge_a, used_edited
 
     # General path 3: off-grid or composited edge from `stack@<clip_id>.mp4` encoded via `vae` (+ optional `audio_vae`).
     if vae is None:
@@ -1851,6 +1972,10 @@ def _resolve_bridge_edge(
         if freeze is None and not has_layers and not edge_patches and base_has_latents and start_l >= 0:
             base_v, base_a = store.load_segment_latents(base_dir, base_entry)
             edge_v, edge_a = latents.window(base_v, base_a, start_l, edge_frames, vae=vae)
+            if has_audio_override and carry_audio:
+                override_a = _slice_audio_from_entry(audio_dir, audio_entry, edge_start_clip, edge_frames)
+                if override_a is not None:
+                    edge_a = override_a
             return edge_v, edge_a, used_edited
         raise ValueError(f"H3 Timeline: clip {index + 1} has no composited video for bridge")
 
@@ -1905,47 +2030,52 @@ def _resolve_bridge_edge(
     )
     if not carry_audio:
         edge_a = torch.zeros((1, 32, 2, expected_ticks), dtype=edge_v.dtype, device=edge_v.device)
-    elif not audio_changed and base_has_latents and start_l >= 0:
-        _, base_a = store.load_segment_latents(base_dir, base_entry)
-        edge_a = _slice_audio_ticks(base_a, start_l, edge_frames)
     else:
-        stack_sr = stack_entry.get("audio_sample_rate")
-        stack_wave = store.load_waveform(folder, stack_entry) if stack_sr else None
-        if stack_wave is not None and stack_sr:
-            if audio_vae is None:
-                raise ValueError(
-                    f"H3 Timeline: connect audio_vae to carry composited bridge audio from clip {index + 1}"
-                )
-            vae_sr = int(getattr(audio_vae, "audio_sample_rate", 32000))
-            wave = stack_wave.float().cpu()
-            s_ctx = int(stack_entry.get("context_frames") or 0)
-            if not stack_entry.get("stack"):
-                p0 = timing.sample_at_frame(s_ctx + trim_in, int(stack_sr))
-                want_vis = timing.sample_at_frame(vis_len, int(stack_sr))
-                wave = wave[:, p0:p0 + want_vis]
-            elif s_ctx > 0:
-                p0 = timing.sample_at_frame(s_ctx, int(stack_sr))
-                want_vis = timing.sample_at_frame(vis_len, int(stack_sr))
-                wave = wave[:, p0:p0 + want_vis]
-            want_src = timing.sample_at_frame(edge_frames, int(stack_sr))
-            if wave.shape[1] >= want_src:
-                wave = wave[:, -want_src:] if side == "before" else wave[:, :want_src]
-            if int(stack_sr) != vae_sr:
-                import comfy.audio
-                wave = comfy.audio.resample(wave, int(stack_sr), vae_sr)
-            wave = wave[:2] if wave.shape[0] >= 2 else wave.repeat(2, 1)
-            want_samples = timing.sample_at_frame(edge_frames, vae_sr)
-            if wave.shape[1] < want_samples:
-                wave = torch.nn.functional.pad(wave, (0, want_samples - wave.shape[1]))
-            elif wave.shape[1] > want_samples:
-                wave = wave[:, -want_samples:] if side == "before" else wave[:, :want_samples]
-            edge_a = audio_vae.encode(wave.unsqueeze(0).movedim(1, -1))[:1]
-            if edge_a.shape[-1] < expected_ticks:
-                edge_a = torch.nn.functional.pad(edge_a, (0, expected_ticks - edge_a.shape[-1]))
-            elif edge_a.shape[-1] > expected_ticks:
-                edge_a = edge_a[..., -expected_ticks:] if side == "before" else edge_a[..., :expected_ticks]
+        native_edge_a = (
+            _slice_audio_from_entry(audio_dir, audio_entry, edge_start_clip, edge_frames)
+            if not audio_changed
+            else None
+        )
+        if native_edge_a is not None:
+            edge_a = native_edge_a
         else:
-            edge_a = torch.zeros((1, 32, 2, expected_ticks), dtype=edge_v.dtype, device=edge_v.device)
+            stack_sr = stack_entry.get("audio_sample_rate")
+            stack_wave = store.load_waveform(folder, stack_entry) if stack_sr else None
+            if stack_wave is not None and stack_sr:
+                if audio_vae is None:
+                    raise ValueError(
+                        f"H3 Timeline: connect audio_vae to carry composited bridge audio from clip {index + 1}"
+                    )
+                vae_sr = int(getattr(audio_vae, "audio_sample_rate", 32000))
+                wave = stack_wave.float().cpu()
+                s_ctx = int(stack_entry.get("context_frames") or 0)
+                if not stack_entry.get("stack"):
+                    p0 = timing.sample_at_frame(s_ctx + trim_in, int(stack_sr))
+                    want_vis = timing.sample_at_frame(vis_len, int(stack_sr))
+                    wave = wave[:, p0:p0 + want_vis]
+                elif s_ctx > 0:
+                    p0 = timing.sample_at_frame(s_ctx, int(stack_sr))
+                    want_vis = timing.sample_at_frame(vis_len, int(stack_sr))
+                    wave = wave[:, p0:p0 + want_vis]
+                want_src = timing.sample_at_frame(edge_frames, int(stack_sr))
+                if wave.shape[1] >= want_src:
+                    wave = wave[:, -want_src:] if side == "before" else wave[:, :want_src]
+                if int(stack_sr) != vae_sr:
+                    import comfy.audio
+                    wave = comfy.audio.resample(wave, int(stack_sr), vae_sr)
+                wave = wave[:2] if wave.shape[0] >= 2 else wave.repeat(2, 1)
+                want_samples = timing.sample_at_frame(edge_frames, vae_sr)
+                if wave.shape[1] < want_samples:
+                    wave = torch.nn.functional.pad(wave, (0, want_samples - wave.shape[1]))
+                elif wave.shape[1] > want_samples:
+                    wave = wave[:, -want_samples:] if side == "before" else wave[:, :want_samples]
+                edge_a = audio_vae.encode(wave.unsqueeze(0).movedim(1, -1))[:1]
+                if edge_a.shape[-1] < expected_ticks:
+                    edge_a = torch.nn.functional.pad(edge_a, (0, expected_ticks - edge_a.shape[-1]))
+                elif edge_a.shape[-1] > expected_ticks:
+                    edge_a = edge_a[..., -expected_ticks:] if side == "before" else edge_a[..., :expected_ticks]
+            else:
+                edge_a = torch.zeros((1, 32, 2, expected_ticks), dtype=edge_v.dtype, device=edge_v.device)
     return edge_v, edge_a, True
 
 
@@ -2388,12 +2518,17 @@ def _render_flf2va_bridge(state, parsed, name, folder, manifest, by_index, is_do
         left = int(bridge_spec["left"])
         right = int(bridge_spec["right"])
         ref_n = bridges.EDIT_REF_FRAMES
-        v_b = rules.visible_frames(parsed, after_idx)
-        anchor_a = v_a - left - 1
-        anchor_b = right
+        bounds = bridges.edit_surviving_bounds(parsed, bridge_spec)
+        if bounds is not None:
+            a_min, anchor_a = bounds.a_min, bounds.a_max
+            anchor_b, b_max = bounds.b_min, bounds.b_max
+        else:
+            v_b = rules.visible_frames(parsed, after_idx)
+            a_min, anchor_a = 0, v_a - left - 1
+            anchor_b, b_max = right, v_b - 1
         # Off-grid / <5f-surviving fallback: two separate cut-free 5f surviving reference clips + outer AddGuide.
-        a_indices = [max(0, anchor_a - (ref_n - 1) + i) for i in range(ref_n)]
-        b_indices = [min(v_b - 1, anchor_b + i) for i in range(ref_n)]
+        a_indices = [max(a_min, anchor_a - (ref_n - 1) + i) for i in range(ref_n)]
+        b_indices = [min(b_max, anchor_b + i) for i in range(ref_n)]
         a_ref_srgb = _extract_visible_frames_srgb(folder, parsed, manifest, before_idx, a_indices, width, height, vae=vae)
         b_ref_srgb = _extract_visible_frames_srgb(folder, parsed, manifest, after_idx, b_indices, width, height, vae=vae)
         images_arg = {"video1": a_ref_srgb, "video2": b_ref_srgb}
@@ -2692,6 +2827,77 @@ def request_status(body, *, materialize=False, materialize_video=None, include_c
         return {"ok": False, "error": str(error)}
 
 
+def expected_video_export(body, manifest, delivery_spec):
+    """Return `(track_mode, [(manifest_key, expected_fingerprint), ...])` for a video export request."""
+    quality = body.get("quality", "draft")
+    parsed, folder, known, context = read_request(body)
+    effective_crf = delivery_spec["crf"] if delivery_spec.get("crf") is not None else FULL_VIDEO_CRF
+    is_default_mp4 = bool(delivery_spec.get("is_default_mp4", True))
+    pin_audio = bool(known.get("pin_target_audio"))
+    bridge_known = bridges.settings(
+        known.get("width"), known.get("height"), context,
+        known.get("carry_audio"), audio_context_frames=known.get("audio_context_frames", 0),
+        trigger_words=known.get("trigger_words"),
+    )
+    keys = bridges.splice(parsed, bridge_known, folder=folder, manifest=manifest, pin_target_audio=pin_audio)
+    spliced = bridges.spliced(folder, manifest, keys, timeline=parsed) if keys else []
+    track_mode = parsed.tracks is not None
+    if track_mode:
+        active_bridge_ids = {e["box"] for e in spliced}
+        if not is_default_mp4:
+            fp = track_output.fingerprint(
+                folder, parsed, manifest, "full", effective_crf, quality=quality,
+                active_bridges=active_bridge_ids, delivery=delivery_spec,
+            )
+            return True, [("track_delivery", fp)]
+        master_fp = track_output.fingerprint(
+            folder, parsed, manifest, "full", effective_crf, quality="master",
+            active_bridges=active_bridge_ids, delivery=delivery_spec,
+        )
+        if quality == "master":
+            return True, [("track_full", master_fp)]
+        draft_fp = track_output.fingerprint(
+            folder, parsed, manifest, "full", effective_crf, quality="draft",
+            active_bridges=active_bridge_ids, delivery=delivery_spec,
+        )
+        return True, [("track_full", master_fp), ("track_draft", draft_fp)]
+
+    count = len(parsed.boxes)
+    has_edits = any(stacks.has_clip_edits(parsed, i) for i in range(count))
+    view = manifest
+    if parsed.layers or has_edits:
+        view, _ = stacks.substitute(folder, parsed, manifest, count, effective_crf, partial=True, make=False)
+    joined = {**view, "segments": store.placed(view, count)}
+    current_takes = replacement_candidates.takes(folder, parsed, manifest) if parsed.replacements else None
+    _, replaced, _ = replacement_states(
+        folder, parsed, manifest, set(range(count)), bridge_known, current_takes=current_takes,
+    )
+    soundtrack = audio_tracks.marked(parsed, manifest.get("reference_audio"))
+    sources = audio_tracks.soundtrack_sources(soundtrack)
+    loop_trim = rules.is_loop_trim_active(parsed)
+    from . import cut_transitions as ct
+    ct_fp = ct.fingerprint_payload(getattr(parsed, "cut_transitions", None))
+    dkey = media.delivery_fingerprint_key(delivery_spec)
+    if not is_default_mp4:
+        fp = store.full_video_fingerprint(
+            folder, joined, [*spliced, *replaced], sources,
+            blend_seams=(quality == "master"), loop_trim=loop_trim,
+            cut_transitions=ct_fp, delivery_key=dkey,
+        )
+        return False, [("delivery_video", fp)]
+    master_fp = store.full_video_fingerprint(
+        folder, joined, [*spliced, *replaced], sources,
+        blend_seams=True, loop_trim=loop_trim, cut_transitions=ct_fp,
+    )
+    if quality == "master":
+        return False, [("full_video", master_fp)]
+    draft_fp = store.full_video_fingerprint(
+        folder, joined, [*spliced, *replaced], sources,
+        blend_seams=False, loop_trim=loop_trim, cut_transitions=ct_fp,
+    )
+    return False, [("full_video", master_fp), ("draft_video", draft_fp)]
+
+
 def request_video_build(body, *, managed_owner=None, cancelled=None):
     """Explicitly trigger an on-demand background build of the draft preview, video so far, partial video, master,
     or custom mezzanine/delivery export."""
@@ -2849,6 +3055,22 @@ def request_video_build(body, *, managed_owner=None, cancelled=None):
         return {"ok": False, "error": str(error)}
 
 
+def _prune_standalone_stems(folder, name, keep_files=()):
+    """Remove superseded standalone `{name}_stem_*.wav`/`.flac` files except `keep_files`."""
+    prefix = f"{name}_stem_"
+    keep = set(keep_files)
+    try:
+        entries = os.listdir(folder)
+    except OSError:
+        return
+    for file in entries:
+        if file.startswith(prefix) and file.endswith((".wav", ".flac")) and file not in keep:
+            try:
+                os.remove(os.path.join(folder, file))
+            except OSError:
+                pass
+
+
 def request_export_stems(body, *, managed_owner=None, cancelled=None):
     """Export standalone lossless 24-bit WAV or FLAC audio stems (generated, soundtrack slots, combined mix)."""
     if not isinstance(body, dict):
@@ -2876,28 +3098,71 @@ def request_export_stems(body, *, managed_owner=None, cancelled=None):
             _check_cancelled(cancelled)
             manifest = copy.deepcopy(store.load_manifest(folder))
             store.align(manifest, [box.id for box in parsed.boxes])
+            entries = {entry["index"]: entry for entry in manifest["segments"]}
+            stale_cache = {}
+            is_done, _reasons = status_test(parsed, folder, entries, known, context, stale_cache=stale_cache, manifest=manifest)
             count = len(parsed.boxes)
+            placed = store.placed(manifest, count)
+            done = {entry["index"] - 1 for entry in placed if is_done(entry["index"] - 1, entry)}
+            kept = {entry["index"] - 1 for entry in placed if store.has_segment_latents(folder, entry)} - done
+            for i in range(count):
+                if i in done or i in kept:
+                    continue
+                if stacks._box_source_take(parsed, i) is not None or stacks._box_freeze(parsed, i) is not None:
+                    resolved = stacks._resolve_base_entry(folder, parsed, manifest, i)
+                    if (resolved is not None and resolved[1].get("video")
+                            and os.path.isfile(os.path.join(resolved[0], resolved[1]["video"]["file"]))):
+                        done.add(i)
             keys = bridges.splice(parsed, bridge_known, folder=folder, manifest=manifest, pin_target_audio=pin_audio)
             spliced = bridges.spliced(folder, manifest, keys, timeline=parsed) if keys else []
+            current_takes = replacement_candidates.takes(folder, parsed, manifest) if parsed.replacements else None
+            _, replaced, unchecked = replacement_states(folder, parsed, manifest, done, bridge_known, current_takes=current_takes)
+            has_edits = any(stacks.has_clip_edits(parsed, i) for i in range(count))
+            waiting = []
+            if parsed.layers or has_edits:
+                _, waiting = stacks.substitute(folder, parsed, manifest, count, FULL_VIDEO_CRF, partial=False, make=False)
+            track_mode = parsed.tracks is not None
             soundtrack = audio_tracks.marked(parsed, manifest.get('reference_audio'))
             loop_trim = rules.is_loop_trim_active(parsed)
-        # Encode stems outside sequence_lock
+            if unchecked:
+                return {"ok": False, "error": unchecked}
+            if waiting:
+                return {"ok": False, "error": " ".join(waiting)}
+
+        # Run stacks.substitute(..., make=True) and audio encoding outside sequence_lock
         _check_cancelled(cancelled)
-        joined = {**manifest, "segments": store.placed(manifest, count)}
-        ordered = continuity.ordered_parts(joined, spliced, (), timeline=parsed, loop_trim=loop_trim)
-        parts_for_st = continuity.audio_parts(joined, ordered, timeline=parsed) if soundtrack else None
-        final_audio, gen_audio, slot_audios = continuity._assemble_routed_audio(
-            folder,
-            soundtrack,
-            parts_for_st,
-            ordered,
-            loop_wrap=loop_trim,
-            manifest=joined,
-            timeline=parsed,
-            delivery=spec,
-        )
-        from . import media as _media
-        stems = _media.export_audio_stems(
+        if track_mode:
+            active_bridge_ids = {e["box"] for e in spliced}
+            final_audio, gen_audio, slot_audios = track_output.assemble_audio(
+                folder,
+                name,
+                parsed,
+                manifest,
+                FULL_VIDEO_CRF,
+                mode="full",
+                active_bridges=active_bridge_ids,
+                delivery=spec,
+            )
+        else:
+            view = manifest
+            if parsed.layers or has_edits:
+                view, waiting = stacks.substitute(folder, parsed, manifest, count, FULL_VIDEO_CRF, partial=False, make=True)
+                if waiting:
+                    return {"ok": False, "error": " ".join(waiting)}
+            joined = {**view, "segments": store.placed(view, count)}
+            ordered = continuity.ordered_parts(joined, spliced, replaced, timeline=parsed, loop_trim=loop_trim)
+            parts_for_st = continuity.audio_parts(joined, ordered, timeline=parsed) if soundtrack else None
+            final_audio, gen_audio, slot_audios = continuity._assemble_routed_audio(
+                folder,
+                soundtrack,
+                parts_for_st,
+                ordered,
+                loop_wrap=loop_trim,
+                manifest=joined,
+                timeline=parsed,
+                delivery=spec,
+            )
+        stems = _delivery.export_audio_stems(
             folder,
             name,
             generated=gen_audio,
@@ -2905,6 +3170,8 @@ def request_export_stems(body, *, managed_owner=None, cancelled=None):
             mixed=final_audio,
             stem_format=spec["stem_format"],
         )
+        written_files = {s["file"] for s in stems if isinstance(s, dict) and s.get("file")}
+        _prune_standalone_stems(folder, name, keep_files=written_files)
         items = [
             {
                 **{k: v for k, v in s.items() if k != "path"},
@@ -2913,6 +3180,88 @@ def request_export_stems(body, *, managed_owner=None, cancelled=None):
             for s in stems
         ]
         return {"ok": True, "format": spec["stem_format"], "audio_routing": spec["audio_routing"], "stems": items}
+    except (AttributeError, OverflowError, TypeError, ValueError, OSError) as error:
+        return {"ok": False, "error": str(error)}
+
+
+def request_export_interchange(body, *, managed_owner=None, cancelled=None):
+    """Export an editable NLE timeline interchange file (FCPXML 1.11 or CMX 3600 EDL) without re-encoding video."""
+    if not isinstance(body, dict):
+        return {"ok": False, "error": "H3 Timeline: the interchange export request must be a JSON object"}
+    try:
+        from . import nle_interchange
+        fmt = nle_interchange.normalize_format(body.get("format"))
+        media_path_mode = str(body.get("media_path_mode") or "absolute").strip().lower()
+        if media_path_mode not in ("absolute", "relative"):
+            raise ValueError(f"H3 Interchange: media_path_mode must be 'absolute' or 'relative', got {media_path_mode!r}.")
+        _check_cancelled(cancelled)
+        parsed, folder, known, context = read_request(body)
+        from .timeline_api.service import authorize_sequence
+        authorize_sequence(body.get("name"), managed_owner, "full_video")
+    except (AttributeError, OverflowError, TypeError, ValueError, OSError) as error:
+        return {"ok": False, "error": str(error)}
+    name = os.path.basename(folder)
+    pin_audio = bool(known.get("pin_target_audio"))
+    bridge_known = bridges.settings(known.get("width"), known.get("height"), context,
+                                    known.get("carry_audio"), audio_context_frames=known.get('audio_context_frames', 0),
+                                    trigger_words=known.get("trigger_words"))
+    try:
+        with continuity.sequence_read_lock(folder):
+            _check_cancelled(cancelled)
+            manifest = copy.deepcopy(store.load_manifest(folder))
+            store.align(manifest, [box.id for box in parsed.boxes])
+            keys = bridges.splice(parsed, bridge_known, folder=folder, manifest=manifest, pin_target_audio=pin_audio)
+            spliced = bridges.spliced(folder, manifest, keys, timeline=parsed) if keys else []
+            soundtrack = audio_tracks.marked(parsed, manifest.get('reference_audio'))
+        _check_cancelled(cancelled)
+        soundtrack_clips = []
+        for sc in soundtrack or ():
+            sc_file = sc.get("file")
+            if sc_file is not None:
+                sc_path = audio_tracks.file_path(sc_file)
+                soundtrack_clips.append({
+                    "slot": sc.get("slot"),
+                    "path": sc_path,
+                    "start": sc.get("start", 0.0),
+                    "source_start": sc.get("source_start", 0.0),
+                    "duration": sc.get("duration"),
+                    "role": "music",
+                })
+        stems_list = None
+        if body.get("include_stems") and fmt == "fcpxml":
+            stem_res = request_export_stems(body, managed_owner=managed_owner, cancelled=cancelled)
+            if not stem_res.get("ok"):
+                return {"ok": False, "error": stem_res.get("error", "Stem export failed.")}
+            stems_list = stem_res.get("stems") or []
+        result = nle_interchange.export_interchange(
+            folder,
+            name,
+            parsed,
+            manifest,
+            fmt=fmt,
+            output_fps=body.get("output_fps"),
+            width=known.get("width"),
+            height=known.get("height"),
+            active_bridges={e["box"] for e in spliced} if spliced else set(),
+            soundtrack_clips=soundtrack_clips,
+            stems=stems_list,
+            start_tc_frames=int(body.get("start_tc_frames") or 0),
+            media_path_mode=media_path_mode,
+        )
+        return {
+            "ok": True,
+            "format": result["format"],
+            "version": result["version"],
+            "filename": result["filename"],
+            "extension": result["extension"],
+            "mime_type": result["mime_type"],
+            "fps": result["fps"],
+            "clips": result["clips"],
+            "tracks": result["tracks"],
+            "transitions": result["transitions"],
+            "size": result["size"],
+            "view": _view(name, result["filename"], str(result["size"])),
+        }
     except (AttributeError, OverflowError, TypeError, ValueError, OSError) as error:
         return {"ok": False, "error": str(error)}
 
@@ -3251,18 +3600,44 @@ class H3C_Timeline(io.ComfyNode):
             opts = render_continuous_export if isinstance(render_continuous_export, dict) else {}
             folder = store.sequence_dir(continuity.sequences_root(), name)
             seq_name = os.path.basename(folder)
+
+            def _opt_delivery_str(key: str):
+                val = opts.get(key)
+                if val is None:
+                    return None
+                text = str(val).strip()
+                return None if text.lower() in ("", "auto") else text
+
+            def _opt_delivery_int(key: str):
+                val = opts.get(key)
+                if val is None or val == "":
+                    return None
+                if isinstance(val, str) and val.strip().lower() == "auto":
+                    return None
+                if isinstance(val, bool):
+                    raise ValueError(f"H3 Export Continuous Latent: {key} must be a positive integer.")
+                return int(val)
+
+            opt_profile = _opt_delivery_str("profile")
+            opt_codec = _opt_delivery_str("codec") or _opt_delivery_str("video_codec")
             video_path, info = continuous_decode.export_continuous_latent(
                 folder,
                 seq_name,
                 vae,
                 audio_vae=audio_vae,
-                crf=int(opts.get("crf", 16)),
-                codec=str(opts.get("codec", "H.264")),
-                audio_normalize=str(opts.get("audio_normalize", "raw")),
-                first_segment=int(opts.get("first_segment", 1)),
-                last_segment=int(opts.get("last_segment", 0)),
-                output_suffix=str(opts.get("output_suffix", "_continuous")),
+                crf=int(opts["crf"]) if opts.get("crf") is not None else 16,
+                codec=opt_codec,
+                profile=opt_profile,
+                audio_normalize=str(opts["audio_normalize"]) if opts.get("audio_normalize") is not None else "raw",
+                first_segment=int(opts["first_segment"]) if opts.get("first_segment") is not None else 1,
+                last_segment=int(opts["last_segment"]) if opts.get("last_segment") is not None else 0,
+                output_suffix=str(opts["output_suffix"]) if opts.get("output_suffix") not in (None, "") else "_continuous",
                 loop_trim=bool(opts.get("loop_trim", rules.is_loop_trim_active(parsed))),
+                container=_opt_delivery_str("container"),
+                audio_format=_opt_delivery_str("audio_format"),
+                video_bitrate=_opt_delivery_int("video_bitrate"),
+                audio_bitrate=_opt_delivery_int("audio_bitrate"),
+                timeline=parsed,
                 check_cancel=check_interrupted,
             )
             filename = os.path.basename(video_path)
@@ -3676,7 +4051,9 @@ class H3C_Timeline(io.ComfyNode):
             )
             if pin_slot is None:
                 raise ValueError("H3 Timeline: pin_target_audio is enabled, but no active audio input or lane covers this clip")
-        positive, latent = conditioning.encode(box, clip, vae, audio_vae, width, height, ref_image_size,
+        active_loras = rules.active_lora_overrides(box.box.lora_overrides)
+        eff_clip = continuity.apply_clip_loras_to_clip(clip, active_loras)
+        positive, latent = conditioning.encode(box, eff_clip, vae, audio_vae, width, height, ref_image_size,
                                                refs(next_index), effective_audios[next_index],
                                                skip_ref_audios=(pin_slot,) if pin_slot else (), **memory_args)
         internal_guides = [(frame, file) for frame, file in guides
@@ -3688,7 +4065,7 @@ class H3C_Timeline(io.ComfyNode):
             audio_continuation=parsed.audio_continuation)
         segment.preserve_following = True
         segment.regeneration = recovery
-        segment.lora_overrides = rules.active_lora_overrides(box.box.lora_overrides)
+        segment.lora_overrides = active_loras
         following_index = rules.following_index(parsed,next_index)
         following = by_index.get(following_index+1) if following_index is not None else None
         ending = 0
@@ -4064,11 +4441,13 @@ class H3C_Timeline(io.ComfyNode):
                 chunk_ref = conditioning.load_chunk_reference(base_dir, base_entry, window, vae)
         else:
             chunk_ref = None
+        active_loras = rules.active_lora_overrides(box.lora_overrides)
+        eff_clip = continuity.apply_clip_loras_to_clip(clip, active_loras)
         positive, latent = conditioning.encode_chunk(
             final_prompt,
             run_frames,
             patch_slots,
-            clip,
+            eff_clip,
             vae,
             audio_vae,
             width,
@@ -4120,6 +4499,30 @@ class H3C_Timeline(io.ComfyNode):
             positive, _ = latents.drop_guides_before(positive, 0, end_frame)
             negative, _ = latents.drop_guides_before(negative, 0, end_frame)
 
+        spatial_mask = patch.get("spatial_mask")
+        if spatial_mask is not None:
+            base_run_v, _ = latents.window(
+                base_video, base_audio, window.output_start_l - latents_origin_l, run_frames
+            )
+            edit_start_token = timing.tokens_for_frames(prefix_frames) if window.has_prefix_pin else 0
+            suffix_tokens = timing.tokens_for_frames(window.output_end_l - window.edit_end_l) if window.has_suffix_pin else 0
+            edit_end_token = int(base_run_v.shape[2]) - suffix_tokens
+            spatial_video_mask = latents.project_spatial_mask_to_latent(
+                spatial_mask,
+                width,
+                height,
+                run_frames,
+                start_clip_frame=window.output_start_l - base_ctx,
+            )
+            latent = latents.apply_spatial_mask(
+                latent,
+                base_run_v,
+                spatial_video_mask,
+                edit_start_token=edit_start_token,
+                edit_end_token=edit_end_token,
+                node="H3 Timeline",
+            )
+
         patch_window_dict = asdict(window)
         effective_seed = (
             render_seed if render_seed is not None
@@ -4170,7 +4573,7 @@ class H3C_Timeline(io.ComfyNode):
                 "base_played": base_played,
                 "patch_window": patch_window_dict,
             },
-            lora_overrides=rules.active_lora_overrides(box.lora_overrides),
+            lora_overrides=active_loras,
         )
         segment.timeline = {
             "patch": patch_id,
@@ -4475,7 +4878,9 @@ class H3C_Timeline(io.ComfyNode):
                 final_prompt,
                 flags=re.IGNORECASE,
             )
-            eff_clip, mod_blocks = refmods.prepare(clip, vae, mods) if mods else (clip, [])
+            active_loras = rules.active_lora_overrides(box.lora_overrides)
+            patched_clip = continuity.apply_clip_loras_to_clip(clip, active_loras)
+            eff_clip, mod_blocks = refmods.prepare(patched_clip, vae, mods) if mods else (patched_clip, [])
             positive, _ = core.MiniMaxH3ReferenceToVideo.execute(
                 eff_clip,
                 final_prompt,
@@ -4497,9 +4902,11 @@ class H3C_Timeline(io.ComfyNode):
                 ]
             mode = "ref2va"
         else:
+            active_loras = rules.active_lora_overrides(box.lora_overrides)
+            patched_clip = continuity.apply_clip_loras_to_clip(clip, active_loras)
             final_prompt = clean_prompt
             positive, _ = core.MiniMaxH3ImageToVideo.execute(
-                clip, vae, final_prompt, width, height, win.run_frames
+                patched_clip, vae, final_prompt, width, height, win.run_frames
             ).args
             mode = "t2va"
 
@@ -4535,7 +4942,7 @@ class H3C_Timeline(io.ComfyNode):
                 "base_take": base_take,
                 "audio_window": audio_window_dict,
             },
-            lora_overrides=rules.active_lora_overrides(box.lora_overrides),
+            lora_overrides=active_loras,
         )
         segment.timeline = {
             "patch": patch_id,
@@ -4609,7 +5016,9 @@ class H3C_Timeline(io.ComfyNode):
         endpoint_files = {("first" if frame == 0 else "last"): file for frame, file in guides if frame in (0, end)}
         if endpoint_files:
             memory_args["endpoint_images"] = {key: shot_preview.load_image(file) for key, file in endpoint_files.items()}
-        positive, latent = conditioning.encode(plan, clip, vae, audio_vae, width, height, ref_image_size, images, audios,
+        active_loras = rules.active_lora_overrides(parsed.boxes[index].lora_overrides)
+        eff_clip = continuity.apply_clip_loras_to_clip(clip, active_loras)
+        positive, latent = conditioning.encode(plan, eff_clip, vae, audio_vae, width, height, ref_image_size, images, audios,
                                                **memory_args)
         positive = shot_preview.add_guides(positive, latent, vae, [(frame, file) for frame, file in guides
                                                                    if frame not in (0, end)])
@@ -4623,7 +5032,7 @@ class H3C_Timeline(io.ComfyNode):
         segment.box_order = [box.id for box in parsed.boxes]
         segment.restack = stacks.restacker(parsed, len(parsed.boxes))
         segment.description = plan.prompt
-        segment.lora_overrides = rules.active_lora_overrides(parsed.boxes[index].lora_overrides)
+        segment.lora_overrides = active_loras
         effective_seed = render_seed if render_seed is not None else item["seed"]
         seeded_item = item if effective_seed == item["seed"] else {**item, "seed": effective_seed}
         segment.timeline = {"layer": item["id"], "box": parsed.boxes[index].id,
@@ -4856,11 +5265,11 @@ class H3C_Timeline(io.ComfyNode):
                 elif audio_latent.shape[-1] > expected_ticks:
                     audio_latent = audio_latent[..., :expected_ticks]
             else:
-                base_pair = stacks._resolve_base_entry(folder, parsed, manifest, index)
-                if base_pair is not None and store.has_segment_latents(*base_pair):
-                    _, base_audio = store.load_segment_latents(*base_pair)
-                    base_ctx = int(base_pair[1].get("context_frames") or 0)
-                    t0 = timing.ticks_for_frames(base_ctx)
+                audio_pair = stacks._resolve_audio_base_entry(folder, parsed, manifest, index)
+                if audio_pair is not None and store.has_segment_latents(*audio_pair):
+                    _, base_audio = store.load_segment_latents(*audio_pair)
+                    audio_ctx = int(audio_pair[1].get("context_frames") or 0)
+                    t0 = timing.ticks_for_frames(audio_ctx)
                     audio_latent = base_audio[:1, ..., t0:t0 + expected_ticks].clone()
                     if audio_latent.shape[-1] < expected_ticks:
                         audio_latent = torch.nn.functional.pad(audio_latent, (0, expected_ticks - audio_latent.shape[-1]))

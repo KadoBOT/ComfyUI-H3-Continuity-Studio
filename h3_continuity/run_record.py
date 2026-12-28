@@ -1,8 +1,13 @@
 """What a run was made with, read from the prompt ComfyUI ran: the workflow goes into the take's video, where
 ComfyUI reads it when the file is dropped on the canvas, and the models and LoRAs stay with the take for its row."""
+import logging
 import math
 import re
 from collections import namedtuple
+
+from . import continuity_resolution
+
+_log = logging.getLogger(__name__)
 
 # metadata: the tags for the video file, or None. generation: {"models", "loras"}, or None when the prompt is unknown.
 Run = namedtuple("Run", "metadata generation")
@@ -29,6 +34,14 @@ def _weight_fingerprint(filename, folders):
     except ImportError:
         return None
     return disk_cache.weight_fingerprint(filename, folders)
+
+
+def _weight_fingerprint_for_path(path):
+    try:
+        from . import disk_cache
+    except ImportError:
+        return None
+    return disk_cache.weight_fingerprint_for_path(path)
 
 
 def of(node, segment=None):
@@ -72,6 +85,14 @@ def _record_fingerprint(fingerprints, filename, folders):
         fingerprints[filename] = fp
 
 
+def _record_path_fingerprint(fingerprints, name, path):
+    if name in fingerprints:
+        return
+    fp = _weight_fingerprint_for_path(path)
+    if fp is not None:
+        fingerprints[name] = fp
+
+
 def generation(prompt, node_id=None, continues=False, lora_overrides=None):
     """{"models": [name], "loras": [{"name", "strength"?}], ...}: what the nodes that node `node_id` of `prompt` reads
     from loaded, from the farthest loader to the nearest. A LoRA switched off or at strength 0 is left out, and so is
@@ -81,7 +102,14 @@ def generation(prompt, node_id=None, continues=False, lora_overrides=None):
     resolved."""
     models, loras, vaes, clips, weight_dtypes = [], [], [], [], []
     fingerprints = {}
-    for node in reversed(_upstream(prompt, node_id, continues)):
+    upstream = _upstream(prompt, node_id, continues)
+    has_lora_router = any(node.get("class_type") == "H3C_ClipLoraRouter" for node in upstream)
+    has_clip_lora_applier = any(
+        node.get("class_type") in ("H3C_Timeline", "H3C_ClipLoraRouter")
+        and _is_link((node.get("inputs") or {}).get("clip"))
+        for node in upstream
+    )
+    for node in reversed(upstream):
         inputs = node.get("inputs")
         if not isinstance(inputs, dict):
             continue
@@ -110,26 +138,34 @@ def generation(prompt, node_id=None, continues=False, lora_overrides=None):
             if lora not in loras:
                 loras.append(lora)
             _record_fingerprint(fingerprints, lora["name"], ("loras",))
-    for override in lora_overrides or ():
-        if not isinstance(override, dict) or not override.get("enabled", True):
-            continue
-        name = override.get("name")
-        if not isinstance(name, str) or name in ("", "None"):
-            continue
-        sm = override.get("strength_model", 1.0)
-        sc = override.get("strength_clip")
-        sm_zero = not isinstance(sm, bool) and isinstance(sm, (int, float)) and sm == 0
-        sc_zero = sc is None or (not isinstance(sc, bool) and isinstance(sc, (int, float)) and sc == 0)
-        if sm_zero and sc_zero:
-            continue
-        entry = {"name": name}
-        if not isinstance(sm, bool) and isinstance(sm, (int, float)):
-            entry["strength"] = sm
-        if sc is not None and not isinstance(sc, bool) and isinstance(sc, (int, float)) and sc != 0:
-            entry["strength_clip"] = sc
-        if entry not in loras:
-            loras.append(entry)
-        _record_fingerprint(fingerprints, name, ("loras",))
+        if node.get("class_type") in continuity_resolution.MODEL_BRANCH_NODES:
+            seam_lora = continuity_resolution.resolve_seam_lora(inputs, continues)
+            if seam_lora is not None:
+                entry = seam_lora.run_record_entry()
+                if entry is not None:
+                    if entry not in loras:
+                        loras.append(entry)
+                    _record_path_fingerprint(fingerprints, seam_lora.name, seam_lora.path)
+    active_overrides = continuity_resolution.normalize_lora_overrides(lora_overrides)
+    if active_overrides:
+        skipped_model = 0
+        for override in active_overrides:
+            if not has_lora_router and override.strength_model is not None and override.strength_model != 0.0:
+                skipped_model += 1
+            entry = override.run_record_entry(
+                include_model=has_lora_router,
+                include_clip=has_clip_lora_applier,
+            )
+            if entry is not None:
+                if entry not in loras:
+                    loras.append(entry)
+                _record_fingerprint(fingerprints, override.name, ("loras",))
+        if skipped_model:
+            _log.warning(
+                "Skipping model weights for %d active per-clip LoRA override(s) in take metadata because no H3C_ClipLoraRouter ran upstream of node %s.",
+                skipped_model,
+                node_id,
+            )
     result = {"models": models, "loras": loras}
     if vaes:
         result["vaes"] = vaes
@@ -143,8 +179,7 @@ def generation(prompt, node_id=None, continues=False, lora_overrides=None):
 
 
 def _is_link(value):
-    return (isinstance(value, (list, tuple)) and len(value) == 2 and isinstance(value[0], (str, int))
-            and not isinstance(value[0], bool) and isinstance(value[1], int))
+    return continuity_resolution.is_link(value)
 
 
 def _upstream(prompt, node_id, continues):
@@ -160,9 +195,7 @@ def _upstream(prompt, node_id, continues):
         seen.add(current)
         found.append(node)
         inputs = node.get("inputs") if isinstance(node.get("inputs"), dict) else {}
-        unused = None
-        if node.get("class_type") in ("H3C_ContinuationModel", "H3C_ClipLoraRouter"):
-            unused = "model" if continues and _is_link(inputs.get("continuation_model")) else "continuation_model"
+        unused = continuity_resolution.inactive_model_input(node.get("class_type"), inputs, continues)
         queue.extend(str(value[0]) for name, value in inputs.items() if name != unused and _is_link(value))
     return found
 

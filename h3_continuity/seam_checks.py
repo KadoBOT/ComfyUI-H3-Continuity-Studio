@@ -11,6 +11,9 @@ LOCALIZED_POP_RATIO = 4.5
 LOCALIZED_POP_MIN_MAE = 10.0
 LOCALIZED_POP_EPS = 1.5
 LOCALIZED_POP_MAX_MEDIAN = 22.0
+AUDIO_RMS_STEP_DB = 6.0
+AUDIO_SAMPLE_JUMP = 0.25
+AUDIO_OVERLAP_LAG_MS = 12.0
 _BT709 = np.array([0.2126, 0.7152, 0.0722], dtype=np.float32)
 
 
@@ -669,6 +672,73 @@ def overlap_lag(reference, replay, sample_rate):
         return {**result, "status": "ambiguous", "reason": "Competing lag peaks; periodic content cannot establish alignment."}
     delay = best - limit
     return {**result, "status": "ok", "delay_samples": delay, "delay_ms": 1000 * delay / sample_rate}
+
+
+def unavailable_audio_join(reason):
+    return {
+        "status": "unavailable",
+        "before_rms": None,
+        "after_rms": None,
+        "rms_step_db": None,
+        "sample_jump": None,
+        "before_samples": 0,
+        "after_samples": 0,
+        "reason": reason,
+    }
+
+
+def unavailable_overlap_lag(reason):
+    return {
+        "status": "unavailable",
+        "delay_samples": None,
+        "delay_ms": None,
+        "correlation": None,
+        "windows": 0,
+        "reason": reason,
+    }
+
+
+def audio_seam_issues(
+    audio_join_res,
+    overlap_lag_res=None,
+    *,
+    prev_label=None,
+    stage="raw",
+    rms_step_db=AUDIO_RMS_STEP_DB,
+    sample_jump=AUDIO_SAMPLE_JUMP,
+    overlap_lag_ms=AUDIO_OVERLAP_LAG_MS,
+):
+    """Evaluate `audio_join` and optional `overlap_lag` results against thresholds into structured issue dicts."""
+    issues = []
+    suffix = f" from {prev_label}" if prev_label else ""
+    if isinstance(audio_join_res, dict) and audio_join_res.get("status") in ("ok", "partial"):
+        step = audio_join_res.get("rms_step_db")
+        if step is not None and abs(float(step)) >= float(rms_step_db):
+            direction = "louder" if float(step) > 0 else "quieter"
+            issues.append({
+                "stage": stage,
+                "category": "audio",
+                "kind": "audio_loudness",
+                "message": f"audio loudness jumped {abs(float(step)):.1f} dB {direction}{suffix}",
+            })
+        jump = audio_join_res.get("sample_jump")
+        if jump is not None and float(jump) >= float(sample_jump):
+            issues.append({
+                "stage": stage,
+                "category": "audio",
+                "kind": "audio_click",
+                "message": f"audio click at seam (sample jump {float(jump):.2f}){suffix}",
+            })
+    if isinstance(overlap_lag_res, dict) and overlap_lag_res.get("status") == "ok":
+        delay_ms = overlap_lag_res.get("delay_ms")
+        if delay_ms is not None and abs(float(delay_ms)) >= float(overlap_lag_ms):
+            issues.append({
+                "stage": stage,
+                "category": "audio",
+                "kind": "audio_lag",
+                "message": f"audio overlap lag {float(delay_ms):+.1f} ms{suffix}",
+            })
+    return issues
 
 
 def phase_drift(previous, current, carried_tokens, *, ending_tokens=0):

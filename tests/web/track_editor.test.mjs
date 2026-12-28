@@ -140,3 +140,105 @@ test('retracted timeline ruler and stills have sticky left gutter heads above pl
  assert.match(trackCss, /@media\(pointer:coarse\)\{[\s\S]*?\.h3ct-lane \.h3ci-button\.h3ct-lane-action\{[^}]*min-height:32px;min-width:32px/);
  assert.match(studioCss, /\.h3ct-lane-action[^{]*\{[^}]*min-height:\s*32px[^}]*min-width:\s*32px/i);
 });
+
+test('TimelineEditor.scrubStart caches ruler bounds, coalesces pointermove h3c-seek via rAF, and commits scrubbing: false on release', async () => {
+ const { TimelineEditor } = await import('../../web/h3c_timeline_editor.mjs');
+ const host = {
+  text: JSON.stringify({
+   version: 1,
+   prompt: '',
+   boxes: [
+    { id: 'c1', frames: 48, exact: true, cut: false, prompt: 'A', seed: 1 },
+    { id: 'c2', frames: 48, exact: true, cut: true, prompt: 'B', seed: 2 },
+    { id: 'c3', frames: 48, exact: true, cut: true, prompt: 'C', seed: 3 },
+   ],
+  }),
+  read() { return this.text; },
+  write(t) { this.text = t; },
+  context: () => 39,
+  connected: () => ({ images: [], audios: [] }),
+  viewUrl: (f) => `/view?filename=${f.filename}`,
+  changed() {},
+  async queue() {},
+ };
+ const editor = new TimelineEditor(host);
+
+ let bodyRectCalls = 0;
+ let rulerRectCalls = 0;
+ editor.rulerBody.getBoundingClientRect = () => {
+  bodyRectCalls += 1;
+  return { left: 100, top: 0, right: 600, bottom: 24, width: 500, height: 24 };
+ };
+ editor.rulerEl.getBoundingClientRect = () => {
+  rulerRectCalls += 1;
+  return { left: 0, top: 0, right: 600, bottom: 24, width: 600, height: 24 };
+ };
+
+ const rafQueue = [];
+ const origRaf = globalThis.requestAnimationFrame;
+ const origCancelRaf = globalThis.cancelAnimationFrame;
+ globalThis.requestAnimationFrame = (cb) => { rafQueue.push(cb); return rafQueue.length; };
+ globalThis.cancelAnimationFrame = (id) => { rafQueue[id - 1] = null; };
+
+ const events = [];
+ editor.rulerEl.addEventListener('h3c-seek', (e) => events.push({ ...e.detail }));
+
+ try {
+  // 1. pointerdown reads bounds once and emits initial scrubbing: true event
+  editor.scrubStart({
+   button: 0, pointerId: 7, clientX: 150, target: editor.rulerBody, currentTarget: editor.rulerEl,
+   preventDefault() {}, stopPropagation() {},
+  });
+  assert.equal(bodyRectCalls, 1, 'pointerdown reads rulerBody bounds once');
+  assert.equal(rulerRectCalls, 0);
+  assert.equal(events.length, 1);
+  assert.equal(events[0].scrubbing, true);
+
+  // 2. 10 rapid pointermove events: zero getBoundingClientRect calls, immediate playhead update, 1 coalesced rAF
+  for (let i = 1; i <= 10; i += 1) {
+   editor.rulerEl.dispatchEvent({ type: 'pointermove', pointerId: 7, clientX: 150 + i * 30 });
+  }
+  assert.equal(bodyRectCalls, 1, '10 pointermoves must not call getBoundingClientRect() again');
+  assert.equal(rulerRectCalls, 0);
+  assert.equal(events.length, 1, 'pointermoves before rAF must not dispatch synchronous h3c-seek');
+  const expectedMoveFrame = Math.round(((450 - 100) / 500) * (editor.span ?? editor.defaultSpan()));
+  assert.equal(editor.playheadFrame, expectedMoveFrame, 'visual playhead updates immediately on every move');
+  assert.equal(rafQueue.length, 1, '10 pointermoves coalesce to 1 scheduled rAF');
+
+  // Flushing rAF dispatches a single scrubbing: true h3c-seek for the latest pointer position
+  rafQueue.shift()();
+  assert.equal(events.length, 2);
+  assert.deepEqual(events[1], { frame: expectedMoveFrame, scrubbing: true });
+
+  // 3. Another move + pointerup cancels pending rAF and emits final scrubbing: false commit
+  editor.rulerEl.dispatchEvent({ type: 'pointermove', pointerId: 7, clientX: 500 });
+  assert.equal(rafQueue.length, 1);
+  editor.rulerEl.dispatchEvent({ type: 'pointerup', pointerId: 7, clientX: 550 });
+  assert.equal(events.length, 3);
+  const expectedFinalFrame = Math.round(((550 - 100) / 500) * (editor.span ?? editor.defaultSpan()));
+  assert.deepEqual(events[2], { frame: expectedFinalFrame, scrubbing: false });
+  assert.equal(bodyRectCalls, 1, 'pointerup reuses cached bounds without extra reflow');
+
+  // 4. pointercancel also emits final scrubbing: false commit using lastFrame when clientX is absent
+  events.length = 0;
+  editor.scrubStart({
+   button: 0, pointerId: 8, clientX: 200, target: editor.rulerBody, currentTarget: editor.rulerEl,
+   preventDefault() {}, stopPropagation() {},
+  });
+  editor.rulerEl.dispatchEvent({ type: 'pointermove', pointerId: 8, clientX: 350 });
+  editor.rulerEl.dispatchEvent({ type: 'pointercancel', pointerId: 8 });
+  assert.equal(events.at(-1).scrubbing, false, 'pointercancel emits scrubbing: false commit');
+  assert.equal(events.at(-1).frame, Math.round(((350 - 100) / 500) * (editor.span ?? editor.defaultSpan())));
+
+  // 5. Programmatic seekPlayheadTo leaves scrubbing undefined (defaults to immediate commit)
+  events.length = 0;
+  editor.seekPlayheadTo(24);
+  assert.equal(events.length, 1);
+  assert.equal(events[0].frame, 24);
+  assert.equal(events[0].scrubbing, undefined);
+ } finally {
+  globalThis.requestAnimationFrame = origRaf;
+  globalThis.cancelAnimationFrame = origCancelRaf;
+ }
+});
+

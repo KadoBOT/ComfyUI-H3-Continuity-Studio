@@ -2,6 +2,7 @@
 import copy
 import math
 import os
+import re
 import threading
 from fractions import Fraction
 
@@ -15,6 +16,7 @@ from .timing import FPS
 
 _LOCK = threading.RLock()
 _JOBS = {}
+_TRACK_STEM_RE = re.compile(r'_tracks_[0-9a-f]{8}_stem_')
 
 
 def _trim_offset(parsed, entries, box_id):
@@ -200,7 +202,7 @@ def _missing(folder, parsed, row, entries):
     return None
 
 
-def _track_frames(path, picks, size, source_space, target_space='sRGB'):
+def _track_frames(path, picks, size, source_space, target_space='sRGB', *, check_cancel=None):
     """Decode picked frames of `path` to float32 [H, W, 3] in [0, 1] in `target_space` at `size`."""
     if not picks:
         return
@@ -208,6 +210,8 @@ def _track_frames(path, picks, size, source_space, target_space='sRGB'):
     position, last = 0, None
     with av.open(path) as container:
         for number, frame in enumerate(container.decode(video=0)):
+            if check_cancel is not None and (number % media._CANCEL_CHECK_INTERVAL == 0):
+                check_cancel()
             if position >= len(picks):
                 break
             if number < picks[position]:
@@ -222,22 +226,18 @@ def _track_frames(path, picks, size, source_space, target_space='sRGB'):
         yield last
 
 
-def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *, active_bridges=None, mastering=None, delivery=None):
-    """Write a CPU-composed movie, return its record and a user-facing note. Does not mutate the manifest."""
-    opts = sequence_mastering.normalize_options(mastering)
-    spec = delivery or media.resolve_delivery_spec(None, default_crf=crf, check_available=False)
-    effective_crf = spec['crf'] if spec.get('crf') is not None else crf
-    key = fingerprint(folder, parsed, manifest, mode, effective_crf, quality=quality,
-                      active_bridges=active_bridges, delivery=spec)
+def _prepare_rows(folder, name, parsed, manifest, crf, mode='full', *, active_bridges=None):
+    """Prepare substituted entries, edit-list rows, and loop-trim state without decoding any video frames."""
     view = manifest
     if parsed.layers or any(stacks.has_clip_edits(parsed, i) for i in range(len(parsed.boxes))):
         view, waiting = stacks.substitute(folder, parsed, manifest, len(parsed.boxes), crf, partial=mode!='full')
-        if waiting and mode == 'full': return None, ' '.join(waiting)
+        if waiting and mode == 'full':
+            return None, None, None, False, ' '.join(waiting)
     entries = _entries(view)
-    source=manifest.get('source')
-    if mode=='partial' and source:
-        entries['source']=dict(stem=name+'_source',frames=source['frames'],context_frames=0,
-                               video=dict(file=source['file'],fps=24),audio_sample_rate=None)
+    source = manifest.get('source')
+    if mode == 'partial' and source:
+        entries['source'] = dict(stem=name+'_source', frames=source['frames'], context_frames=0,
+                                 video=dict(file=source['file'], fps=24), audio_sample_rate=None)
     loop_trim = (mode == 'full' and rules.is_loop_trim_active(parsed))
     spans, rows = edit_list(parsed, view, loop_trim=loop_trim, active_bridges=active_bridges), []
     note = ''
@@ -245,53 +245,44 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
         missing = _missing(folder, parsed, row, entries)
         if missing:
             note = f'Missing footage for clip {missing} at {row["start"]/FPS:.2f} s.'
-            if mode == 'full': return None, note
-            if mode == 'so_far': break
-            if source and row['end']<=source['frames'] and os.path.isfile(os.path.join(folder,source['file'])):
-                row={**row,'sources':[dict(id='source',first=row['start'],weight=1)],'sound':'source'}
+            if mode == 'full':
+                return None, None, None, False, note
+            if mode == 'so_far':
+                break
+            if source and row['end'] <= source['frames'] and os.path.isfile(os.path.join(folder, source['file'])):
+                row = {**row, 'sources': [dict(id='source', first=row['start'], weight=1)], 'sound': 'source'}
             else:
                 row = {**row, 'sources': [], 'sound': None, 'missing': missing}
         rows.append(row)
-    if not rows: return None, note or 'No visible footage is ready.'
-    used = list(dict.fromkeys(s['id'] for row in rows for s in row['sources']))
-    sig_by_id = {identity: media._signature(os.path.join(folder, entries[identity]['video']['file'])) for identity in used}
-    target_space = color.target_space([sig_by_id[identity][5] for identity in used])
-    hdr = target_space in color.HDR_SPACES
-    codec = media.CODEC_OF_STREAM.get(sig_by_id[used[0]][0], 'H.264') if used else 'H.264'
-    width, height = min((s[2:4] for s in sig_by_id.values()), key=lambda p: p[0] * p[1], default=(256, 144))
-    out_fps = max((float((entries[s].get('video') or {}).get('fps') or FPS)
-                   for s in used if s in entries and entries[s].get('video')), default=float(FPS))
-    out_rate = Fraction(FPS) if abs(out_fps - FPS) < 1e-3 else Fraction(str(round(out_fps, 6)))
-    k_mult = media._fps_multiplier(out_fps)
-    decay_len = max(1, round(media.OVERLAP_EXPOSURE_DECAY_SECONDS * out_fps))
-    box_index = {box.id: idx for idx, box in enumerate(parsed.boxes)}
-    picks = {identity: [] for identity in used}
-    row_out_counts = []
-    for row in rows:
-        out_start, out_count = media.window_at_fps(row['outputStart'], row['outputEnd'] - row['outputStart'], out_fps)
-        row_out_counts.append(out_count)
-        for source in row['sources']:
-            fps = entries[source['id']]['video'].get('fps') or FPS
-            fps_frac = Fraction(str(round(float(fps), 6)))
-            total_src = max(1, int(entries[source['id']]['video'].get('frames') or 0) or 10**9)
-            for out_f in range(out_count):
-                tl_offset = (Fraction(out_start + out_f) + Fraction(1, 2)) * Fraction(FPS) / out_rate - Fraction(row['outputStart'])
-                src_idx = min(total_src - 1, max(0, int((Fraction(source['first']) + tl_offset) * fps_frac / Fraction(FPS))))
-                picks[source['id']].append(src_idx)
-    streams = {identity: _track_frames(os.path.join(folder, entries[identity]['video']['file']), frames,
-                                       (width, height), sig_by_id[identity][5], target_space)
-               for identity, frames in picks.items()}
-    source_sound=None
+    if not rows:
+        return None, None, None, False, note or 'No visible footage is ready.'
+    return view, entries, rows, loop_trim, note
+
+
+def _assemble_rows_audio(folder, parsed, manifest, entries, rows, *, loop_trim=False, spec=None, source=None,
+                         box_index=None, tr_by_box=None):
+    """Assemble multi-track generated, soundtrack, routed mix, and per-slot stem audio without decoding video frames."""
+    spec = spec or {}
+    if box_index is None:
+        box_index = {box.id: idx for idx, box in enumerate(parsed.boxes)}
+    if tr_by_box is None:
+        tr_by_box = cut_transitions.by_before(getattr(parsed, 'cut_transitions', None))
+    source_sound = None
     if source and source.get('audio'):
         from safetensors import safe_open
-        with safe_open(os.path.join(folder,source['audio']),framework='pt') as stream:
-            source_sound=(stream.get_tensor('waveform'),int(stream.metadata()['sample_rate']))
+        with safe_open(os.path.join(folder, source['audio']), framework='pt') as stream:
+            source_sound = (stream.get_tensor('waveform'), int(stream.metadata()['sample_rate']))
     sound_items, own_sound, sound_cut_audio = [], [], []
-    tr_by_box = cut_transitions.by_before(getattr(parsed, 'cut_transitions', None))
     prev_sound_id = None
+    prev_was_bridge = False
+    active_bridge_boxes = {
+        bridge['before']
+        for bridge in getattr(parsed, 'all_bridges', ()) or ()
+        if isinstance(bridge, dict) and bridge.get('bypass') is not True
+    }
     waveform_cache = {}
     for row in rows:
-        count = row['outputEnd']-row['outputStart']
+        count = row['outputEnd'] - row['outputStart']
         sound_id = row['sound']
         entry = entries.get(sound_id)
         if entry and entry.get('audio_sample_rate'):
@@ -308,17 +299,21 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
         else:
             first = 0
         rate = entry.get('audio_sample_rate') if wave is not None else None
-        is_source = row['sound']=='source' and source_sound
+        is_source = row['sound'] == 'source' and source_sound
         if is_source:
-            wave,rate=source_sound;first=row['start']
+            wave, rate = source_sound
+            first = row['start']
         is_bridge_sound = bool(row['sound'] and str(row['sound']).startswith('bridge:'))
+        is_bridge_row = bool(row.get('bridgeId') or is_bridge_sound)
         break_seam = bool(is_bridge_sound or is_source or entry is None)
         continues_prev = (not break_seam and prev_sound_id in box_index and row['sound'] in box_index
                           and not parsed.boxes[box_index[row['sound']]].cut
                           and rules.previous_index(parsed, box_index[row['sound']]) == box_index[prev_sound_id])
         played = store.played_frames(entry) if entry is not None and not break_seam else None
         ca = None
-        if (not break_seam and prev_sound_id in box_index and row['sound'] in box_index
+        if (not break_seam and not is_bridge_row and not prev_was_bridge
+                and prev_sound_id in box_index and row['sound'] in box_index
+                and row['sound'] not in active_bridge_boxes
                 and rules.previous_index(parsed, box_index[row['sound']]) == box_index[prev_sound_id]):
             tr = tr_by_box.get(row['sound'])
             if cut_transitions.is_audio_active(tr):
@@ -331,6 +326,7 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
         # Under a soundtrack, an inserted bridge still plays its own audio.
         own_sound.append(media.entry_audio_window(entry, first, count, wave, rate) if row.get('bridgeId') and entry else None)
         prev_sound_id = None if break_seam else row['sound']
+        prev_was_bridge = is_bridge_row
     generated_sound = media.assemble_entry_audio(
         sound_items,
         loop_wrap=loop_trim,
@@ -384,22 +380,150 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
         mode=spec.get('audio_routing', 'replace'),
         generated_gain_db=spec.get('generated_gain_db', 0.0),
         soundtrack_gain_db=spec.get('soundtrack_gain_db', 0.0),
+        clip_protect=bool(spec.get('audio_clip_protection', True)),
+    )
+    slot_audios = (
+        audio_tracks.soundtrack_slot_audios(soundtrack, coverage, loop_wrap=loop_trim)
+        if (soundtrack and spec.get('export_stems'))
+        else {}
+    )
+    return sound, generated_sound, slot_audios
+
+
+def assemble_audio(folder, name, parsed, manifest, crf, mode='full', *, active_bridges=None, delivery=None):
+    """Assemble multi-track routed mix, generated bus, and soundtrack slot stems without decoding video frames."""
+    spec = delivery or media.resolve_delivery_spec(None, default_crf=crf, check_available=False)
+    view, entries, rows, loop_trim, note = _prepare_rows(
+        folder, name, parsed, manifest, crf, mode=mode, active_bridges=active_bridges
+    )
+    if rows is None:
+        raise ValueError(note)
+    return _assemble_rows_audio(
+        folder,
+        parsed,
+        manifest,
+        entries,
+        rows,
+        loop_trim=loop_trim,
+        spec=spec,
+        source=manifest.get('source'),
+    )
+
+
+def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *, active_bridges=None, mastering=None,
+          delivery=None, check_cancel=None):
+    """Write a CPU-composed movie, return its record and a user-facing note. Does not mutate the manifest."""
+    if check_cancel is not None:
+        check_cancel()
+    opts = sequence_mastering.normalize_options(mastering)
+    spec = delivery or media.resolve_delivery_spec(None, default_crf=crf, check_available=False)
+    effective_crf = spec['crf'] if spec.get('crf') is not None else crf
+    key = fingerprint(folder, parsed, manifest, mode, effective_crf, quality=quality,
+                      active_bridges=active_bridges, delivery=spec)
+    view, entries, rows, loop_trim, note = _prepare_rows(
+        folder, name, parsed, manifest, crf, mode=mode, active_bridges=active_bridges
+    )
+    if rows is None:
+        return None, note
+    source = manifest.get('source')
+    used = list(dict.fromkeys(s['id'] for row in rows for s in row['sources']))
+    sig_by_id = {identity: media._signature(os.path.join(folder, entries[identity]['video']['file'])) for identity in used}
+    target_space = color.target_space([sig_by_id[identity][5] for identity in used])
+    hdr = target_space in color.HDR_SPACES
+    codec = media.CODEC_OF_STREAM.get(sig_by_id[used[0]][0], 'H.264') if used else 'H.264'
+    width, height = min((s[2:4] for s in sig_by_id.values()), key=lambda p: p[0] * p[1], default=(256, 144))
+    out_fps = max((float((entries[s].get('video') or {}).get('fps') or FPS)
+                   for s in used if s in entries and entries[s].get('video')), default=float(FPS))
+    out_rate = Fraction(FPS) if abs(out_fps - FPS) < 1e-3 else Fraction(str(round(out_fps, 6)))
+    k_mult = media._fps_multiplier(out_fps)
+    decay_len = max(1, round(media.OVERLAP_EXPOSURE_DECAY_SECONDS * out_fps))
+    box_index = {box.id: idx for idx, box in enumerate(parsed.boxes)}
+    tr_by_box = cut_transitions.by_before(getattr(parsed, 'cut_transitions', None))
+
+    def _same_track_transition(prev_row, curr_row):
+        if not prev_row or not curr_row or prev_row['bridgeId'] or curr_row['bridgeId']:
+            return None
+        if len(prev_row['sources']) != 1 or len(curr_row['sources']) != 1:
+            return None
+        psrc, csrc = prev_row['sources'][0], curr_row['sources'][0]
+        if psrc['weight'] != 1 or csrc['weight'] != 1:
+            return None
+        pidx, cidx = box_index.get(psrc['id']), box_index.get(csrc['id'])
+        if pidx is None or cidx is None or rules.previous_index(parsed, cidx) != pidx:
+            return None
+        tr = tr_by_box.get(csrc['id'])
+        return tr if cut_transitions.is_visual_active(tr) else None
+
+    row_out_windows = [
+        media.window_at_fps(row['outputStart'], row['outputEnd'] - row['outputStart'], out_fps)
+        for row in rows
+    ]
+    row_out_counts = [out_count for _, out_count in row_out_windows]
+    row_next_cut = [None] * len(rows)
+    for row_idx in range(len(rows) - 1):
+        cut_tr = _same_track_transition(rows[row_idx], rows[row_idx + 1])
+        out_count = row_out_counts[row_idx]
+        next_out_count = row_out_counts[row_idx + 1]
+        if cut_tr is not None and out_count > 0 and next_out_count > 0:
+            tr_out = max(1, round(int(cut_tr['frames']) * out_fps / float(FPS)))
+            span = cut_transitions.transition_span(tr_out, out_count, next_out_count)
+            if span[0] + span[1] > 0:
+                row_next_cut[row_idx] = (cut_tr, span[0], span[1])
+
+    def _source_pick(row, src, out_start, out_f):
+        fps = entries[src['id']]['video'].get('fps') or FPS
+        fps_frac = Fraction(str(round(float(fps), 6)))
+        total_src = max(1, int(entries[src['id']]['video'].get('frames') or 0) or 10**9)
+        tl_offset = (Fraction(out_start + out_f) + Fraction(1, 2)) * Fraction(FPS) / out_rate - Fraction(row['outputStart'])
+        raw_idx = math.floor((Fraction(src['first']) + tl_offset) * fps_frac / Fraction(FPS))
+        return min(total_src - 1, max(0, raw_idx))
+
+    picks = {identity: [] for identity in used}
+    for row_idx, (row, (out_start, out_count)) in enumerate(zip(rows, row_out_windows)):
+        prev_cut = row_next_cut[row_idx - 1] if row_idx > 0 else None
+        if prev_cut is not None and prev_cut[1] > 0:
+            b_src = row['sources'][0]
+            for out_f in range(-prev_cut[1], 0):
+                picks[b_src['id']].append(_source_pick(row, b_src, out_start, out_f))
+        for source in row['sources']:
+            for out_f in range(out_count):
+                picks[source['id']].append(_source_pick(row, source, out_start, out_f))
+        next_cut = row_next_cut[row_idx]
+        if next_cut is not None and next_cut[2] > 0:
+            a_src = row['sources'][0]
+            for out_f in range(out_count, out_count + next_cut[2]):
+                picks[a_src['id']].append(_source_pick(row, a_src, out_start, out_f))
+    streams = {identity: _track_frames(os.path.join(folder, entries[identity]['video']['file']), frames,
+                                       (width, height), sig_by_id[identity][5], target_space,
+                                       check_cancel=check_cancel)
+               for identity, frames in picks.items()}
+    sound, generated_sound, slot_audios = _assemble_rows_audio(
+        folder,
+        parsed,
+        manifest,
+        entries,
+        rows,
+        loop_trim=loop_trim,
+        spec=spec,
+        source=manifest.get('source'),
+        box_index=box_index,
+        tr_by_box=tr_by_box,
     )
     if sound is not None and sequence_mastering.is_audio_active(opts):
+        has_soundtrack = bool(audio_tracks.marked(parsed, manifest.get('reference_audio')))
         seam_samples, clip_spans = sequence_mastering.audio_layout_for_track_rows(
-            rows, entries, sound[1], parsed=parsed, has_soundtrack=bool(soundtrack)
+            rows, entries, sound[1], parsed=parsed, has_soundtrack=has_soundtrack
         )
         sound, _ = sequence_mastering.master_audio(
             sound,
             loudness_preset=opts['loudness_preset'],
             declick_seams=opts['declick_seams'],
-            balance_clips=opts['balance_clips'] and not bool(soundtrack),
+            balance_clips=opts['balance_clips'] and not has_soundtrack,
             seam_samples=seam_samples,
             clip_spans=clip_spans,
         )
     stems = []
     if spec.get('export_stems'):
-        slot_audios = audio_tracks.soundtrack_slot_audios(soundtrack, coverage, loop_wrap=loop_trim) if soundtrack else {}
         stems = media.export_audio_stems(
             folder,
             f'{name}_tracks_{key[:8]}',
@@ -434,31 +558,18 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
             return None
         if rules.previous_index(parsed, cidx) != pidx or parsed.boxes[cidx].cut:
             return None
-        if int(centry.get('context_frames') or 0) <= 0:
+        if not media.continuation_seam_eligible(pentry, centry):
             return None
         if psrc['first'] + (prev_row['outputEnd'] - prev_row['outputStart']) != store.played_frames(pentry):
             return None
         return centry if store.has_overlap_video(folder, centry) else None
-
-    def _same_track_transition(prev_row, curr_row):
-        if not prev_row or not curr_row or prev_row['bridgeId'] or curr_row['bridgeId']:
-            return None
-        if len(prev_row['sources']) != 1 or len(curr_row['sources']) != 1:
-            return None
-        psrc, csrc = prev_row['sources'][0], curr_row['sources'][0]
-        if psrc['weight'] != 1 or csrc['weight'] != 1:
-            return None
-        pidx, cidx = box_index.get(psrc['id']), box_index.get(csrc['id'])
-        if pidx is None or cidx is None or rules.previous_index(parsed, cidx) != pidx:
-            return None
-        tr = tr_by_box.get(csrc['id'])
-        return tr if cut_transitions.is_visual_active(tr) else None
 
     preset = 'veryfast' if quality == 'draft' else 'medium'
     blend_seams = (quality != 'draft')
     target_codec = codec if spec.get('is_default_mp4', True) else spec.get('video_codec', codec)
     target_audio_fmt = spec.get('audio_format', 'aac')
     black_rgb = np.zeros((height, width, 3), dtype=np.float32)
+    encoded_frames = 0
     try:
         with av.open(temporary, mode='w') as container:
             video = media._add_video_stream(container, out_rate, width, height, effective_crf, target_space, target_codec,
@@ -469,8 +580,10 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
                      if sound is not None else None)
             decay_box_id = None
             incoming_gain, decay_pos = 1.0, 0
-            pending_cut = None  # (cut_tr, left, right, a_tail, a_edge)
+            pending_cut = None  # (cut_tr, left, right, a_tail, a_post_handles, a_edge)
             for row_idx, (row, out_count) in enumerate(zip(rows, row_out_counts)):
+                if check_cancel is not None:
+                    check_cancel()
                 row_grader = row_graders[row_idx] if row_graders is not None else None
                 curr_id = row['sources'][0]['id'] if (not row['bridgeId'] and len(row['sources']) == 1 and row['sources'][0]['weight'] == 1) else None
                 if curr_id != decay_box_id:
@@ -478,13 +591,10 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
                 active_cut = pending_cut
                 pending_cut = None
                 next_row = rows[row_idx + 1] if row_idx + 1 < len(rows) else None
-                next_out_count = row_out_counts[row_idx + 1] if row_idx + 1 < len(rows) else 0
-                next_cut_tr = _same_track_transition(row, next_row) if next_row is not None else None
-                next_cut_span = (0, 0)
-                if next_cut_tr is not None and out_count > 0 and next_out_count > 0:
-                    tr_out = max(1, round(int(next_cut_tr['frames']) * out_fps / float(FPS)))
-                    next_cut_span = cut_transitions.transition_span(tr_out, out_count, next_out_count)
-                has_next_cut = next_cut_tr is not None and (next_cut_span[0] + next_cut_span[1]) > 0
+                next_cut = row_next_cut[row_idx]
+                next_cut_tr = next_cut[0] if next_cut is not None else None
+                next_cut_span = (next_cut[1], next_cut[2]) if next_cut is not None else (0, 0)
+                has_next_cut = next_cut is not None
                 next_overlap = _continuing_pair(row, next_row) if (blend_seams and next_row is not None and not has_next_cut) else None
                 if has_next_cut:
                     tail_keep = next_cut_span[0]
@@ -502,7 +612,14 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
                     slate_rgb = np.asarray(slate, dtype=np.float32) / 255.0
                     if target_space != 'sRGB':
                         slate_rgb = color.convert(torch.from_numpy(slate_rgb), 'sRGB', target_space).clamp(0.0, 1.0).numpy()
+                b_pre_handles = (
+                    [next(streams[curr_id]) for _ in range(active_cut[1])]
+                    if (active_cut is not None and active_cut[1] > 0 and curr_id is not None)
+                    else []
+                )
                 for pos in range(out_count):
+                    if check_cancel is not None and (pos % media._CANCEL_CHECK_INTERVAL == 0):
+                        check_cancel()
                     if slate_rgb is not None:
                         rgb = slate_rgb
                     elif row['sources']:
@@ -522,34 +639,53 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
                     else:
                         rgb = black_rgb
                     if active_cut is not None:
-                        cut_tr, cut_left, cut_right, a_tail, a_edge = active_cut
+                        cut_tr, cut_left, cut_right, a_tail, a_post_handles, a_edge = active_cut
                         total_tr = cut_left + cut_right
                         tr_type = cut_tr['type']
                         tr_dir = cut_tr.get('direction', 'left')
                         if pos == 0 and a_tail:
                             b_edge = rgb
                             for k, a_rgb in enumerate(a_tail):
+                                if check_cancel is not None and (k % media._CANCEL_CHECK_INTERVAL == 0):
+                                    check_cancel()
                                 prog = (k + 0.5) / total_tr
-                                blended = cut_transitions.blend_frame(a_rgb, b_edge, tr_type, prog, tr_dir)
+                                b_ref = b_pre_handles[k] if k < len(b_pre_handles) else b_edge
+                                blended = cut_transitions.blend_frame(
+                                    a_rgb, b_ref, tr_type, prog, tr_dir, space=target_space
+                                )
                                 container.mux(video.encode(media._rgb_to_frame(blended, video, target_space, hdr)))
-                            active_cut = (cut_tr, cut_left, cut_right, [], a_edge)
-                        if pos < cut_right and a_edge is not None:
-                            prog = (cut_left + pos + 0.5) / total_tr
-                            rgb = cut_transitions.blend_frame(a_edge, rgb, tr_type, prog, tr_dir)
+                                encoded_frames += 1
+                            active_cut = (cut_tr, cut_left, cut_right, [], a_post_handles, a_edge)
+                        if pos < cut_right:
+                            a_ref = a_post_handles[pos] if pos < len(a_post_handles) else a_edge
+                            if a_ref is not None:
+                                prog = (cut_left + pos + 0.5) / total_tr
+                                rgb = cut_transitions.blend_frame(
+                                    a_ref, rgb, tr_type, prog, tr_dir, space=target_space
+                                )
                         if pos + 1 >= cut_right:
                             active_cut = None
                     if tail_keep > 0 and pos >= tail_start:
                         tail_buf.append(rgb.copy())
                     else:
                         container.mux(video.encode(media._rgb_to_frame(rgb, video, target_space, hdr)))
+                        encoded_frames += 1
                     if has_next_cut and pos == out_count - 1:
                         last_rgb = rgb.copy()
                 if active_cut is not None and active_cut[3]:
-                    for a_rgb in active_cut[3]:
+                    for a_idx, a_rgb in enumerate(active_cut[3]):
+                        if check_cancel is not None and (a_idx % media._CANCEL_CHECK_INTERVAL == 0):
+                            check_cancel()
                         container.mux(video.encode(media._rgb_to_frame(a_rgb, video, target_space, hdr)))
+                        encoded_frames += 1
                 if has_next_cut:
+                    a_post_handles = (
+                        [next(streams[curr_id]) for _ in range(next_cut_span[1])]
+                        if (next_cut_span[1] > 0 and curr_id is not None)
+                        else []
+                    )
                     a_edge = tail_buf[-1] if tail_buf else last_rgb
-                    pending_cut = (next_cut_tr, next_cut_span[0], next_cut_span[1], tail_buf, a_edge)
+                    pending_cut = (next_cut_tr, next_cut_span[0], next_cut_span[1], tail_buf, a_post_handles, a_edge)
                 elif next_overlap is not None and tail_buf:
                     overlap_rgb = media._decode_overlap(store.overlap_video_path(folder, next_overlap),
                                                         target_space, width, height, out_rate, color)
@@ -563,24 +699,47 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
                             axis=0,
                         )
                     blended, gain_delta, applied = media._blend_continuation_seam(tail_buf, overlap_rgb, k_mult, hdr)
-                    for rgb in blended:
+                    for b_idx, rgb in enumerate(blended):
+                        if check_cancel is not None and (b_idx % media._CANCEL_CHECK_INTERVAL == 0):
+                            check_cancel()
                         container.mux(video.encode(media._rgb_to_frame(rgb, video, target_space, hdr)))
+                        encoded_frames += 1
                     if applied:
                         incoming_gain, decay_pos = gain_delta, 0
                         decay_box_id = next_row['sources'][0]['id']
             if pending_cut is not None and pending_cut[3]:
                 for a_rgb in pending_cut[3]:
                     container.mux(video.encode(media._rgb_to_frame(a_rgb, video, target_space, hdr)))
+                    encoded_frames += 1
             container.mux(video.encode(None))
             if audio is not None: media._mux_audio(container,audio,*sound,audio_format=target_audio_fmt)
         os.replace(temporary,path)
     finally:
         for stream in streams.values(): stream.close()
         if os.path.exists(temporary): os.remove(temporary)
+    from . import export_seams
+    seam_boundaries = export_seams.boundaries_from_track_rows(
+        rows,
+        row_out_counts,
+        parsed,
+        out_fps=out_fps,
+        tr_by_box=tr_by_box,
+    )
+    if seam_boundaries:
+        entries_by_box = {box.id: entries[box.id] for box in parsed.boxes if box.id in entries}
+        export_seams.verify_and_save(
+            folder,
+            path,
+            seam_boundaries,
+            export_kind=_record_key(mode, quality),
+            entries_by_box=entries_by_box,
+            out_fps=out_fps,
+        )
     frames = rows[-1]['outputEnd']
     clock = [[s['outputStart'], min(s['outputEnd'],frames)-s['outputStart'],s['start'],0 if s['bridgeId'] else 1]
              for s in tracks.output_spans(tracks.document(parsed)) if s['outputStart']<frames]
-    record = dict(file=filename,sources=key,frames=frames,fps=round(out_fps, 3) if abs(out_fps - FPS) >= 1e-3 else FPS,
+    record = dict(file=filename,sources=key,frames=frames,output_frames=encoded_frames,
+                  fps=round(out_fps, 3) if abs(out_fps - FPS) >= 1e-3 else FPS,
                   clock=clock,mode=mode,note=note)
     if sequence_mastering.is_active(opts):
         record['mastering'] = opts
@@ -603,9 +762,37 @@ def state(folder, mode, quality='master'):
         return {'building': bool(thread and thread.is_alive()), 'key': job.get('key'), 'error': job.get('error')}
 
 
+def delivery_state(folder):
+    """{"building": bool, "error": str or None} for any track delivery job in `folder`."""
+    norm = os.path.normcase(folder)
+    with _LOCK:
+        error = None
+        for (job_folder, _mode, quality), job in _JOBS.items():
+            if job_folder != norm or not isinstance(quality, str) or not quality.startswith('delivery:'):
+                continue
+            thread = job.get('thread')
+            if thread and thread.is_alive():
+                return {'building': True, 'error': None}
+            if job.get('error'):
+                error = job['error']
+        return {'building': False, 'error': error}
+
+
+def _is_request_cancelled(exc):
+    try:
+        from .takes import RequestCancelled
+        if isinstance(exc, RequestCancelled):
+            return True
+    except Exception:
+        pass
+    return type(exc).__name__ == 'RequestCancelled'
+
+
 def ensure(folder, name, parsed, manifest, crf, mode='full', make=True, quality='master', *, active_bridges=None,
-           mastering=None, delivery=None):
+           mastering=None, delivery=None, check_cancel=None):
     """Nonblocking status/save integration, with immutable content-addressed movie files."""
+    if check_cancel is not None:
+        check_cancel()
     spec = delivery or media.resolve_delivery_spec(None, default_crf=crf, check_available=False)
     effective_crf = spec['crf'] if spec.get('crf') is not None else crf
     key = fingerprint(folder, parsed, manifest, mode, effective_crf, quality=quality,
@@ -627,12 +814,14 @@ def ensure(folder, name, parsed, manifest, crf, mode='full', make=True, quality=
 
         def run():
             error = ''
+            cancelled_exc = False
             try:
                 record, error = build(folder, name, parsed, snapshot, effective_crf, mode, quality=quality,
                                       active_bridges=active_bridges, mastering=opts, delivery=spec)
                 if record:
                     from .nodes import sequence_lock
                     discard_file = None
+                    discard_stems = []
                     with sequence_lock(folder):
                         latest = store.load_manifest(folder)
                         if fingerprint(folder, parsed, latest, mode, effective_crf, quality=quality,
@@ -649,6 +838,12 @@ def ensure(folder, name, parsed, manifest, crf, mode='full', make=True, quality=
                                 )
                             if master_current:
                                 discard_file = os.path.join(folder, record['file'])
+                                kept_stems = _kept_stem_files(latest)
+                                discard_stems = [
+                                    os.path.join(folder, s['file'])
+                                    for s in (record.get('stems') or ())
+                                    if isinstance(s, dict) and s.get('file') and s['file'] not in kept_stems
+                                ]
                             else:
                                 latest[record_key] = record
                                 if record_key == 'track_full':
@@ -660,14 +855,33 @@ def ensure(folder, name, parsed, manifest, crf, mode='full', make=True, quality=
                                 discard_superseded(folder, latest)
                         else:
                             discard_file = os.path.join(folder, record['file'])
+                            kept_stems = _kept_stem_files(latest)
+                            discard_stems = [
+                                os.path.join(folder, s['file'])
+                                for s in (record.get('stems') or ())
+                                if isinstance(s, dict) and s.get('file') and s['file'] not in kept_stems
+                            ]
                     if discard_file:
                         try:
                             os.remove(discard_file)
                         except OSError:
                             pass
+                    for stem_path in discard_stems:
+                        try:
+                            os.remove(stem_path)
+                        except OSError:
+                            pass
             except Exception as failure:
-                error = f'Track output could not be built: {failure}'
-            with _LOCK: _JOBS[job_key] = dict(key=build_key, error=error)
+                if _is_request_cancelled(failure):
+                    cancelled_exc = True
+                else:
+                    error = f'Track output could not be built: {failure}'
+            with _LOCK:
+                if cancelled_exc:
+                    if (_JOBS.get(job_key) or {}).get('key') == build_key:
+                        _JOBS.pop(job_key, None)
+                else:
+                    _JOBS[job_key] = dict(key=build_key, error=error)
             from .nodes import _notify
             _notify(name)
 
@@ -677,15 +891,34 @@ def ensure(folder, name, parsed, manifest, crf, mode='full', make=True, quality=
         return None, True, ''
 
 
+def _kept_stem_files(manifest):
+    kept = set()
+    for record in (manifest or {}).values():
+        if isinstance(record, dict):
+            for item in record.get('stems') or ():
+                if isinstance(item, dict) and item.get('file'):
+                    kept.add(item['file'])
+    return kept
+
+
 def discard_superseded(folder, manifest):
     """Outputs are named by content, so every edit writes a new file; only the recorded ones are kept. A file a
     player still holds (Windows) stays until a later edit."""
-    kept = {record['file'] for key,record in manifest.items()
-            if key.startswith('track_') and isinstance(record,dict) and record.get('file')}
-    for file in os.listdir(folder):
-        if file.startswith('tracks@') and file.endswith(('.mp4', '.mov', '.mkv')) and file not in kept:
-            try: os.remove(os.path.join(folder,file))
-            except OSError: pass
+    kept = {record['file'] for key, record in manifest.items()
+            if key.startswith('track_') and isinstance(record, dict) and record.get('file')}
+    kept.update(_kept_stem_files(manifest))
+    try:
+        entries = os.listdir(folder)
+    except OSError:
+        return
+    for file in entries:
+        is_video = file.startswith('tracks@') and file.endswith(('.mp4', '.mov', '.mkv'))
+        is_stem = file.endswith(('.wav', '.flac')) and bool(_TRACK_STEM_RE.search(file))
+        if (is_video or is_stem) and file not in kept:
+            try:
+                os.remove(os.path.join(folder, file))
+            except OSError:
+                pass
 
 
 def restacker(parsed):
