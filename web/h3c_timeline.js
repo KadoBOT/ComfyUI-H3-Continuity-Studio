@@ -3779,12 +3779,12 @@ export class TimelineHost {
     if (this.projectAttached || this.project) {
       return { ok: false, error: 'Continuous Export is only available when the Timeline node is open in ComfyUI.' };
     }
-    const name = this.project?.project?.sequence ?? widgetValue(this.node, 'name');
+    const { name, timeline } = this.requestBody();
     if (!name) return { ok: false, error: 'Give this Timeline a sequence name before exporting.' };
     const response = await api.fetchApi(CONTINUOUS_EXPORT_PREFLIGHT_URL, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: stringifyJSON({ name, ...options }),
+      body: stringifyJSON({ name, timeline, ...options }),
     });
     return response.json();
   }

@@ -7,6 +7,7 @@ follow public ideas from ComfyUI-MiniMaxH3-PrefixStream (MIT) and sfumato-ai/tel
 from __future__ import annotations
 
 import copy
+import json
 import os
 import re
 import threading
@@ -21,7 +22,7 @@ import comfy.model_management
 from comfy_api.latest import io, ui
 from comfy_api.latest._input_impl.video_types import set_video_color_properties
 
-from . import audio_halo, latents, media, store, timing, validation
+from . import audio_halo, cut_transitions, latents, media, store, timeline as rules, timing, validation
 from .interrupt import check_interrupted
 from .nodes import CATEGORY, SegmentType, sequence_read_lock, sequences_root
 
@@ -513,14 +514,238 @@ _NON_LATENT_CONSTRUCT_KEYS = (
 )
 
 
-def _non_latent_constructs(manifest: dict) -> list[str]:
-    return [label for key, label in _NON_LATENT_CONSTRUCT_KEYS if manifest.get(key)]
+def _normalize_auto(value):
+    if value is None:
+        return None
+    if isinstance(value, str) and value.strip().lower() in ("", "auto"):
+        return None
+    return value
+
+
+def _parse_optional_timeline(timeline_input):
+    """Parse an optional timeline JSON string, dict, or Timeline object."""
+    if timeline_input is None:
+        return None
+    if isinstance(timeline_input, rules.Timeline):
+        return timeline_input
+    if isinstance(timeline_input, dict):
+        if not timeline_input:
+            return None
+        return rules.parse(json.dumps(timeline_input))
+    if isinstance(timeline_input, str):
+        if not timeline_input.strip():
+            return None
+        return rules.parse(timeline_input)
+    raise ValueError("H3 Export Continuous Latent: timeline must be a JSON string or object.")
+
+
+def _selected_box_span(parsed, entries: list[dict]) -> tuple[list[int], set[str], tuple[float, float] | None]:
+    """Map selected manifest entries to timeline box indices, box IDs, and time span in seconds."""
+    if not parsed or not parsed.boxes:
+        return [], set(), None
+    box_index_by_id = {box.id: i for i, box in enumerate(parsed.boxes)}
+    selected_indices: list[int] = []
+    selected_ids: set[str] = set()
+    for entry in entries:
+        tl_meta = entry.get("timeline")
+        box_id = tl_meta.get("box") if isinstance(tl_meta, dict) else None
+        if isinstance(box_id, str) and box_id in box_index_by_id:
+            idx = box_index_by_id[box_id]
+        else:
+            raw_idx = int(entry["index"]) - 1
+            if 0 <= raw_idx < len(parsed.boxes):
+                idx = raw_idx
+            else:
+                continue
+        if idx not in selected_indices:
+            selected_indices.append(idx)
+            selected_ids.add(parsed.boxes[idx].id)
+
+    if not selected_indices:
+        return selected_indices, selected_ids, None
+
+    if parsed.placements:
+        starts = [parsed.placements[bid]["start"] for bid in selected_ids if bid in parsed.placements]
+        ends = [parsed.placements[bid]["end"] for bid in selected_ids if bid in parsed.placements]
+        if starts and ends:
+            return selected_indices, selected_ids, (timing.seconds(min(starts)), timing.seconds(max(ends)))
+
+    cursor = 0
+    min_frame = None
+    max_frame = None
+    selected_set = set(selected_indices)
+    for i in range(len(parsed.boxes)):
+        dur = rules.visible_frames(parsed, i)
+        if i in selected_set:
+            if min_frame is None or cursor < min_frame:
+                min_frame = cursor
+            if max_frame is None or cursor + dur > max_frame:
+                max_frame = cursor + dur
+        cursor += dur
+    if min_frame is not None and max_frame is not None:
+        return selected_indices, selected_ids, (timing.seconds(min_frame), timing.seconds(max_frame))
+    return selected_indices, selected_ids, None
+
+
+def _overlaps_time_range(start_sec: float, duration_sec: float, time_range: tuple[float, float] | None) -> bool:
+    if time_range is None:
+        return True
+    range_start, range_end = time_range
+    end_sec = start_sec + max(0.0, duration_sec)
+    return start_sec < range_end and end_sec > range_start
+
+
+def _timeline_non_latent_constructs(parsed, entries: list[dict]) -> list[str]:
+    """Detect non-latent timeline edits active within the selected segment range."""
+    if parsed is None:
+        return []
+    selected_indices, selected_ids, time_range = _selected_box_span(parsed, entries)
+    found: list[str] = []
+
+    def add(label: str):
+        if label not in found:
+            found.append(label)
+
+    if any(
+        isinstance(b, dict) and b.get("bypass") is not True and b.get("before") in selected_ids
+        for b in (parsed.bridges or ())
+    ):
+        add("bridges")
+
+    if any(
+        isinstance(r, dict) and r.get("bypass") is not True and r.get("before") in selected_ids
+        for r in (parsed.replacements or ())
+    ):
+        add("replacements")
+
+    if any(
+        (parsed.layers and parsed.layers.get(bid)) or (parsed.switches and parsed.switches.get(bid))
+        for bid in selected_ids
+    ):
+        add("layers")
+
+    if any(
+        i < len(parsed.patches)
+        and any(isinstance(p, dict) and p.get("bypass") is not True for p in (parsed.patches[i] or ()))
+        for i in selected_indices
+    ):
+        add("patches")
+
+    if any(
+        cut_transitions.is_active(tr) and tr.get("before") in selected_ids
+        for tr in (parsed.cut_transitions or ())
+    ):
+        add("cut_transitions")
+
+    if any(
+        i < len(parsed.trim_in) and int(parsed.trim_in[i] or 0) > 0
+        for i in selected_indices
+    ):
+        add("trim_in")
+
+    if any(
+        i < len(parsed.trim_out) and parsed.trim_out[i] is not None
+        for i in selected_indices
+    ):
+        add("trim_out")
+
+    if any(
+        i < len(parsed.freeze) and parsed.freeze[i] is not None
+        for i in selected_indices
+    ):
+        add("freeze")
+
+    if any(
+        i < len(parsed.source_take) and bool(parsed.source_take[i])
+        for i in selected_indices
+    ):
+        add("source_take")
+
+    if any(
+        i < len(parsed.audio_source_take) and bool(parsed.audio_source_take[i])
+        for i in selected_indices
+    ):
+        add("audio_source_take")
+
+    if isinstance(parsed.tracks, list):
+        video_tracks = [t for t in parsed.tracks if isinstance(t, dict) and t.get("type") == "video"]
+        selected_placements = [parsed.placements[bid] for bid in selected_ids if bid in parsed.placements]
+        selected_tracks = {p["track"] for p in selected_placements}
+        has_track_gap = False
+        if len(selected_tracks) == 1 and selected_placements:
+            ordered = sorted(selected_placements, key=lambda p: p["start"])
+            if (0 in selected_indices and ordered[0]["start"] > 0) or any(
+                nxt["start"] != cur["end"] for cur, nxt in zip(ordered, ordered[1:])
+            ):
+                has_track_gap = True
+        if len(video_tracks) > 1 or len(selected_tracks) > 1 or has_track_gap:
+            add("tracks")
+
+    if any(
+        isinstance(sw, dict) and (sw.get("from") in selected_ids or sw.get("to") in selected_ids)
+        for sw in (parsed.overlap_switches or ())
+    ):
+        add("overlap_switches")
+
+    if any(
+        isinstance(clip, dict)
+        and clip.get("in_full_video") is True
+        and _overlaps_time_range(float(clip.get("start") or 0.0), float(clip.get("duration") or 0.0), time_range)
+        for clip in (parsed.audio_clips or ())
+    ):
+        add("audio_clips")
+
+    has_timed_text = False
+    if isinstance(parsed.timed_text, dict) and parsed.timed_text.get("enabled") is True:
+        if _overlaps_time_range(
+            float(parsed.timed_text.get("start") or 0.0),
+            float(parsed.timed_text.get("duration") or 0.0),
+            time_range,
+        ):
+            has_timed_text = True
+    if not has_timed_text:
+        for lane in (parsed.text_lanes or ()):
+            att = lane.get("attachment") if isinstance(lane, dict) else None
+            if isinstance(att, dict) and att.get("enabled") is True:
+                if _overlaps_time_range(
+                    float(att.get("start") or 0.0),
+                    float(att.get("duration") or 0.0),
+                    time_range,
+                ):
+                    has_timed_text = True
+                    break
+    if has_timed_text:
+        add("timed_text")
+
+    if any(
+        i < len(parsed.imported) and bool(parsed.imported[i])
+        for i in selected_indices
+    ):
+        add("imported")
+
+    return found
+
+
+def _non_latent_constructs(
+    manifest: dict,
+    *,
+    parsed_timeline=None,
+    entries: list[dict] | None = None,
+) -> list[str]:
+    found = [label for key, label in _NON_LATENT_CONSTRUCT_KEYS if manifest.get(key)]
+    if parsed_timeline is not None:
+        for label in _timeline_non_latent_constructs(parsed_timeline, entries or []):
+            if label not in found:
+                found.append(label)
+    return found
 
 
 def _collect_transparency_notes(
     manifest: dict,
     entries: list[dict],
     scenes: list[SceneRun] | None = None,
+    *,
+    parsed_timeline=None,
 ) -> list[str]:
     notes: list[str] = []
     if scenes:
@@ -546,7 +771,11 @@ def _collect_transparency_notes(
             f"(bypassing post-processing on segment(s) {', '.join(post_processed)}). "
             "Use Studio's standard full-video export to preserve upscaling, interpolation, or HDR."
         )
-    non_latent_constructs = _non_latent_constructs(manifest)
+    non_latent_constructs = _non_latent_constructs(
+        manifest,
+        parsed_timeline=parsed_timeline,
+        entries=entries,
+    )
     if non_latent_constructs:
         notes.append(
             f"Note: exported raw saved segment latents directly (ignoring {', '.join(non_latent_constructs)}; "
@@ -562,9 +791,57 @@ def preflight_continuous_export(
     first_segment: int = 1,
     last_segment: int = 0,
     output_suffix: str = "_continuous",
+    timeline: str | dict | rules.Timeline | None = None,
+    profile: str | None = None,
+    codec: str | None = None,
+    container: str | None = None,
+    crf: int | None = None,
+    video_bitrate: int | None = None,
+    audio_format: str | None = None,
+    audio_bitrate: int | None = None,
 ) -> dict:
     """Read-only pre-flight validation for Studio Continuous Export without loading VAEs or writing files."""
     safe_suffix = _sanitize_suffix(output_suffix)
+    try:
+        spec = media.resolve_delivery_spec(
+            {
+                "profile": _normalize_auto(profile),
+                "codec": _normalize_auto(codec),
+                "container": _normalize_auto(container),
+                "crf": crf,
+                "video_bitrate": video_bitrate,
+                "audio_format": _normalize_auto(audio_format),
+                "audio_bitrate": audio_bitrate,
+            },
+            default_crf=16,
+            check_available=True,
+        )
+    except (ValueError, TypeError) as err:
+        return {
+            "ok": True,
+            "eligible": False,
+            "name": name,
+            "reason": str(err),
+            "scenes": [],
+            "warnings": [],
+            "notes": [],
+            "has_warnings": False,
+        }
+
+    try:
+        parsed_timeline = _parse_optional_timeline(timeline)
+    except ValueError as err:
+        return {
+            "ok": True,
+            "eligible": False,
+            "name": name,
+            "reason": str(err),
+            "scenes": [],
+            "warnings": [],
+            "notes": [],
+            "has_warnings": False,
+        }
+
     with sequence_read_lock(folder):
         manifest = copy.deepcopy(store.load_manifest(folder))
 
@@ -623,8 +900,17 @@ def preflight_continuous_export(
             "has_warnings": False,
         }
 
-    warnings = _non_latent_constructs(manifest)
-    notes = _collect_transparency_notes(manifest, entries, scenes=scenes)
+    warnings = _non_latent_constructs(
+        manifest,
+        parsed_timeline=parsed_timeline,
+        entries=entries,
+    )
+    notes = _collect_transparency_notes(
+        manifest,
+        entries,
+        scenes=scenes,
+        parsed_timeline=parsed_timeline,
+    )
     total_frames = sum(scene.played_frames for scene in scenes)
     scene_list = [
         {
@@ -642,7 +928,7 @@ def preflight_continuous_export(
         "eligible": True,
         "name": name,
         "output_suffix": safe_suffix,
-        "output_filename": f"{name}{safe_suffix}.mp4",
+        "output_filename": f"{name}{safe_suffix}{spec['extension']}",
         "first_segment": first,
         "last_segment": last,
         "segment_count": len(entries),
@@ -662,7 +948,8 @@ def export_continuous_latent(
     *,
     audio_vae=None,
     crf: int = 16,
-    codec: str = "H.264",
+    codec: str | None = None,
+    profile: str | None = None,
     audio_normalize: str = "raw",
     first_segment: int = 1,
     last_segment: int = 0,
@@ -674,16 +961,22 @@ def export_continuous_latent(
     video_bitrate: int | None = None,
     audio_format: str | None = None,
     audio_bitrate: int | None = None,
+    timeline: str | dict | rules.Timeline | None = None,
     check_cancel: Callable[[], None] | None = None,
 ) -> tuple[str, str]:
     """Stream scene-partitioned stitched H3 latents directly to a PyAV container in bounded RAM."""
+    norm_profile = _normalize_auto(profile)
+    norm_codec = _normalize_auto(codec)
+    if norm_codec is None and norm_profile is None:
+        norm_codec = "H.264"
     spec = media.resolve_delivery_spec(
         {
-            "codec": codec,
-            "container": container,
+            "profile": norm_profile,
+            "codec": norm_codec,
+            "container": _normalize_auto(container),
             "crf": crf,
             "video_bitrate": video_bitrate,
-            "audio_format": audio_format,
+            "audio_format": _normalize_auto(audio_format),
             "audio_bitrate": audio_bitrate,
         },
         default_crf=int(crf),
@@ -695,6 +988,8 @@ def export_continuous_latent(
         )
     if check_cancel is not None:
         check_cancel()
+
+    parsed_timeline = _parse_optional_timeline(timeline)
 
     with sequence_read_lock(folder):
         manifest = copy.deepcopy(store.load_manifest(folder))
@@ -713,7 +1008,12 @@ def export_continuous_latent(
         )
     entries = [by_index[idx] for idx in range(first, last + 1)]
     scenes = partition_scenes(entries, folder=folder)
-    notes = _collect_transparency_notes(manifest, entries, scenes=scenes)
+    notes = _collect_transparency_notes(
+        manifest,
+        entries,
+        scenes=scenes,
+        parsed_timeline=parsed_timeline,
+    )
     scene_start_indices = {int(s.entries[0]["index"]) for s in scenes if s.entries}
 
     # Determine output resolution from first scene's latent geometry (even-padded for yuv420p)

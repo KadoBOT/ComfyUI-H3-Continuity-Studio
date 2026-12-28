@@ -3440,18 +3440,44 @@ class H3C_Timeline(io.ComfyNode):
             opts = render_continuous_export if isinstance(render_continuous_export, dict) else {}
             folder = store.sequence_dir(continuity.sequences_root(), name)
             seq_name = os.path.basename(folder)
+
+            def _opt_delivery_str(key: str):
+                val = opts.get(key)
+                if val is None:
+                    return None
+                text = str(val).strip()
+                return None if text.lower() in ("", "auto") else text
+
+            def _opt_delivery_int(key: str):
+                val = opts.get(key)
+                if val is None or val == "":
+                    return None
+                if isinstance(val, str) and val.strip().lower() == "auto":
+                    return None
+                if isinstance(val, bool):
+                    raise ValueError(f"H3 Export Continuous Latent: {key} must be a positive integer.")
+                return int(val)
+
+            opt_profile = _opt_delivery_str("profile")
+            opt_codec = _opt_delivery_str("codec") or _opt_delivery_str("video_codec")
             video_path, info = continuous_decode.export_continuous_latent(
                 folder,
                 seq_name,
                 vae,
                 audio_vae=audio_vae,
-                crf=int(opts.get("crf", 16)),
-                codec=str(opts.get("codec", "H.264")),
-                audio_normalize=str(opts.get("audio_normalize", "raw")),
-                first_segment=int(opts.get("first_segment", 1)),
-                last_segment=int(opts.get("last_segment", 0)),
-                output_suffix=str(opts.get("output_suffix", "_continuous")),
+                crf=int(opts["crf"]) if opts.get("crf") is not None else 16,
+                codec=opt_codec,
+                profile=opt_profile,
+                audio_normalize=str(opts["audio_normalize"]) if opts.get("audio_normalize") is not None else "raw",
+                first_segment=int(opts["first_segment"]) if opts.get("first_segment") is not None else 1,
+                last_segment=int(opts["last_segment"]) if opts.get("last_segment") is not None else 0,
+                output_suffix=str(opts["output_suffix"]) if opts.get("output_suffix") not in (None, "") else "_continuous",
                 loop_trim=bool(opts.get("loop_trim", rules.is_loop_trim_active(parsed))),
+                container=_opt_delivery_str("container"),
+                audio_format=_opt_delivery_str("audio_format"),
+                video_bitrate=_opt_delivery_int("video_bitrate"),
+                audio_bitrate=_opt_delivery_int("audio_bitrate"),
+                timeline=parsed,
                 check_cancel=check_interrupted,
             )
             filename = os.path.basename(video_path)
