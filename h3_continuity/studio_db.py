@@ -267,14 +267,32 @@ def _ensure_schema(target: str, real_path: str) -> None:
         _SCHEMA_READY.add(real_path)
 
 
-def _uses_folder_paths_root(target: str) -> bool:
+def _uses_folder_paths_root(target: str) -> bool | None:
     try:
         fp_root = folder_paths.get_system_user_directory("h3c_projects")
     except Exception:
-        return False
+        return None
+    if not fp_root or (isinstance(fp_root, str) and not fp_root.strip()):
+        return None
     target_dir = os.path.normcase(os.path.realpath(os.path.dirname(os.path.abspath(target))))
     fp_dir = os.path.normcase(os.path.realpath(os.path.abspath(fp_root)))
     return target_dir == fp_dir
+
+
+def _meta_flags_present(target: str, keys: tuple[str, ...]) -> bool:
+    if not keys:
+        return True
+    conn = _open_raw(target)
+    try:
+        placeholders = ",".join("?" for _ in keys)
+        rows = conn.execute(
+            f"SELECT key, value FROM studio_meta WHERE key IN ({placeholders})",
+            keys,
+        ).fetchall()
+    finally:
+        conn.close()
+    values = {row["key"]: row["value"] for row in rows}
+    return all(values.get(key) == "1" for key in keys)
 
 
 def _ensure_initialized(target: str, real_path: str) -> None:
@@ -285,14 +303,29 @@ def _ensure_initialized(target: str, real_path: str) -> None:
         _ensure_schema(target, real_path)
         if real_path in _MIGRATED_PATHS and os.path.isfile(real_path):
             return
-        if _uses_folder_paths_root(target):
+        uses_fp_root = _uses_folder_paths_root(target)
+        if uses_fp_root is True:
             migrate_h3c_state_if_needed(target)
             migrate_h3c_agent_if_needed(target)
-        from . import project_store
+            if _meta_flags_present(target, ("h3c_state_migrated_v1", "h3c_agent_migrated_v1")):
+                from . import project_store
 
-        project_store.migrate_h3c_projects_if_needed(target)
-        migrate_mandatory_folders_if_needed(target)
-        _MIGRATED_PATHS.add(real_path)
+                project_store.migrate_h3c_projects_if_needed(target)
+            migrate_mandatory_folders_if_needed(target)
+            if _meta_flags_present(
+                target,
+                ("h3c_state_migrated_v1", "h3c_agent_migrated_v1", "h3c_projects_migrated_v1"),
+            ):
+                _MIGRATED_PATHS.add(real_path)
+        elif uses_fp_root is False:
+            from . import project_store
+
+            project_store.migrate_h3c_projects_if_needed(target)
+            migrate_mandatory_folders_if_needed(target)
+            if _meta_flags_present(target, ("h3c_projects_migrated_v1",)):
+                _MIGRATED_PATHS.add(real_path)
+        else:
+            migrate_mandatory_folders_if_needed(target)
 
 
 @contextmanager
@@ -377,13 +410,24 @@ def migrate_h3c_state_if_needed(path: str | None = None) -> int:
 
             imported = 0
             try:
-                state_root = Path(folder_paths.get_system_user_directory("h3c_state"))
+                raw_state_root = folder_paths.get_system_user_directory("h3c_state")
             except Exception:
-                state_root = None
+                return 0
+            if not raw_state_root or (isinstance(raw_state_root, str) and not raw_state_root.strip()):
+                return 0
+            state_root = Path(raw_state_root)
+            try:
+                is_dir = state_root.is_dir()
+            except OSError:
+                return 0
 
-            if state_root is not None and state_root.is_dir():
+            if is_dir:
+                try:
+                    entries = sorted(state_root.glob("*.json"))
+                except OSError:
+                    return 0
                 names_digest = key_hash("names", "library", "names")
-                for entry in sorted(state_root.glob("*.json")):
+                for entry in entries:
                     stem = entry.stem
                     if not _HEX64_RE.fullmatch(stem):
                         continue
@@ -461,12 +505,23 @@ def migrate_h3c_agent_if_needed(path: str | None = None) -> int:
 
             imported = 0
             try:
-                agent_root = Path(folder_paths.get_system_user_directory("h3c_agent")) / "projects"
+                raw_agent_root = folder_paths.get_system_user_directory("h3c_agent")
             except Exception:
-                agent_root = None
+                return 0
+            if not raw_agent_root or (isinstance(raw_agent_root, str) and not raw_agent_root.strip()):
+                return 0
+            agent_root = Path(raw_agent_root) / "projects"
+            try:
+                is_dir = agent_root.is_dir()
+            except OSError:
+                return 0
 
-            if agent_root is not None and agent_root.is_dir():
-                for entry in sorted(agent_root.glob("*.json")):
+            if is_dir:
+                try:
+                    entries = sorted(agent_root.glob("*.json"))
+                except OSError:
+                    return 0
+                for entry in entries:
                     stem = entry.stem
                     if not _HEX64_RE.fullmatch(stem):
                         continue

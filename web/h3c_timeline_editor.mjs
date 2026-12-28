@@ -1,51 +1,59 @@
 import {decorateIcon,icon,setIconLabel} from './h3c_icons.mjs?v=25a0c476d0fe';
-import {TrackEditor} from './h3c_track_editor.mjs?v=2baaeb3a54a4';
+import {TrackEditor} from './h3c_track_editor.mjs?v=8d6c56aa00b0';
 import {Pins, SwitchSection} from './h3c_switch_section.mjs?v=04e3bb4043b7';
-import {SceneMapSection} from './h3c_scene_map_panel.mjs?v=8da6c3ae1766';
+import {SceneMapSection} from './h3c_scene_map_panel.mjs?v=1d3f5d98d899';
 import * as tracks from './h3c_tracks.mjs?v=4b50c85b60ed';
 // The H3 Timeline editor: a track of boxes, the selected box and the shared prompt.
 // Plain DOM without ComfyUI imports; the host object connects it to the node.
-import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=d6fe11f108ca';
+import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=bbf327b7abfd';
 import { promptSections, promptShots, writePromptSections } from './h3c_prompt_sections.mjs?v=1f35473e5668';
-import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=816c0b9360ac';
+import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=fdc9774f4a19';
 import {compilePromptSpec, normalizePromptSpec, rawToPromptSpec} from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
-import * as model from './h3c_timeline_model.mjs?v=0c549fb90c70';
-import * as videoLayers from './h3c_layers.mjs?v=0c549fb90c70';
-import { AudioLanes } from './h3c_audio_lanes.mjs?v=967f389cd883';
-import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides, resolveLoopTargetInfo } from './h3c_shot_preview.mjs?v=0c549fb90c70';
-import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=8e4e6cc73d51';
-import {StillBatchControl} from './h3c_still_batch.mjs?v=2f86bfd034d0';
-import { splitBox, splitTiming } from './h3c_shot_split.mjs?v=8e12930d8f68';
+import * as model from './h3c_timeline_model.mjs?v=868359bd8821';
+import * as videoLayers from './h3c_layers.mjs?v=868359bd8821';
+import { AudioLanes } from './h3c_audio_lanes.mjs?v=62a493528dd8';
+import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides, resolveLoopTargetInfo } from './h3c_shot_preview.mjs?v=868359bd8821';
+import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=29e4f993514c';
+import {StillBatchControl} from './h3c_still_batch.mjs?v=2f7f631425f5';
+import { splitBox, splitTiming } from './h3c_shot_split.mjs?v=b3983c8e0857';
 import { fillReferenceSwitches } from './h3c_reference_switches.mjs?v=7f6909cdf6bf';
-import { ReferenceReplacements } from './h3c_reference_replacements.mjs?v=73f1e255a3b6';
+import { ReferenceReplacements } from './h3c_reference_replacements.mjs?v=60eca16b4d4d';
 import { fillPicturePicker, mentionedReferences, referenceChip } from './h3c_reference_pictures.mjs?v=5fa71b545719';
-import { CastPage } from './h3c_cast.mjs?v=2b5cf248241a';
-import { PicturesPanel, highestSlot } from './h3c_pictures.mjs?v=e92e106d4f96';
-import { CheckPanel, hasCheckIssue } from './h3c_check.mjs?v=5c818694c120';
-import { BridgePanel, CutTransitionPanel, bridgeLine } from './h3c_bridges.mjs?v=ec97216bbb67';
-import { DialoguePanel } from './h3c_dialogue.mjs?v=7fedf21fd6da';
+import { CastPage } from './h3c_cast.mjs?v=71bce14f447a';
+import { PicturesPanel, highestSlot } from './h3c_pictures.mjs?v=8dba9a03c101';
+import { CheckPanel, hasCheckIssue } from './h3c_check.mjs?v=0ce2b765017c';
+import { BridgePanel, CutTransitionPanel, bridgeLine } from './h3c_bridges.mjs?v=554594d470f0';
+import { DialoguePanel } from './h3c_dialogue.mjs?v=8c86821653d8';
 import { ChainSettings } from './h3c_chain_settings.mjs?v=0c05eb9c8604';
-import { exportedVideo, joinRegion, videoClock, videoSeconds } from './h3c_partial_video.mjs?v=67111cef0519';
-import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=13b24fcc53dc';
+import { exportedVideo, joinRegion, videoClock, videoSeconds } from './h3c_partial_video.mjs?v=4aa11a796fa3';
+import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=b50c8798217b';
 import { drawsSame, replaceChanged, setAccessibleLabel, setText, showImages, syncChildren } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { bindSelectableGroup } from './h3c_a11y.mjs?v=86429c164546';
 import { attachAccessibleSlider, formatFrameTime, formatTimecode, preserveHandleFocus, syncAccessibleSlider } from './h3c_accessible_handle.mjs?v=133fb6cc0c0e';
 import { formatCastChanges } from './h3c_story_client.mjs?v=3d4cb81d25b3';
-import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=a7f3e6ee9e61';
+import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=04f1e81a637f';
 import { openBatchRenderDialog } from './h3c_batch_render.mjs?v=f6a8b2976055';
-import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=0fd1cfdede56';
-import { bindPointerDrag, isSnapBypass, resolveSnap, resolveSnapFrame } from './h3c_timeline_interactions.mjs?v=590541abafbc';
+import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=d1d9c4d45ed7';
+import { bindPointerDrag, isSnapBypass, resolveSnap, resolveSnapFrame } from './h3c_timeline_interactions.mjs?v=a9c4320cf507';
 import { markCommittedNumberInput } from './h3c_history.mjs?v=efae2d75c974';
 import { formatTriggerWordsNotice } from './h3c_timeline_sockets.mjs?v=66def88fd31e';
+import {
+  FLATTEN_COPY,
+  FLF_REFMODS_COPY,
+  H3_MODE_LABELS,
+  PROMPT_MODE_LABELS,
+  describeH3Mode,
+  formatUserError,
+} from './h3c_copy.mjs?v=b1a75346ebe4';
 import {
   BulkInspector,
   applyPasteAttributes,
   extractClipAttributes,
   openPasteAttributesDialog,
   selectedBoxIndices,
-} from './h3c_bulk_inspector.mjs?v=864b9f6ce9b9';
+} from './h3c_bulk_inspector.mjs?v=a5f97675bb9e';
 
-export { MAX_TAKES };
+export { MAX_TAKES, H3_MODE_LABELS, describeH3Mode };
 
 function scheduleScrubRaf(cb) {
   if (typeof globalThis.requestAnimationFrame === 'function') {
@@ -225,17 +233,6 @@ export function prepareBatchStep({state, step, context = 39, undoStep = null, co
 const STYLE_ID = 'h3ct-style';
 const PANEL_HEIGHT = 470;
 const JOIN_LABELS = {continue: 'Continue', transition: 'Transition', cut: 'Cut', new_scene: 'New scene'};
-export const H3_MODE_LABELS = {
-  T2VA: 'Text to video',
-  REF2VA: 'Reference-guided video',
-  FLF2VA: 'First and last frame video',
-  'FLF2VA + RefMods': 'First and last frame video with cached references',
-};
-export function describeH3Mode(modeToken) {
-  const code = String(modeToken ?? '').trim();
-  const label = H3_MODE_LABELS[code] ?? code;
-  return { code, label };
-}
 // Untargeted guides need unique shot numbers; numbers from here on are free frame guides, never prompt shots.
 const FREE_GUIDE = 1000;
 // How long typing pauses before the whole Timeline redraws; drawing a long Timeline on every key lags the keyboard.
@@ -1289,12 +1286,12 @@ export class TimelineEditor {
     });
     this.refmodFramesInput = el('input');
     this.refmodFramesInput.type = 'checkbox';
-    this.refmodFramesInput.setAttribute('aria-label', 'FLF2VA + cached RefMods');
+    this.refmodFramesInput.setAttribute('aria-label', FLF_REFMODS_COPY.label);
     this.refmodFramesInput.addEventListener('change', () => {
       this.setFlfRefmods(this.refmodFramesInput.checked);
     });
-    this.refmodFramesField = field('FLF2VA + cached RefMods', this.refmodFramesInput);
-    this.refmodFramesField.title = 'Experimental. Fresh clips use native First/Last endpoints. Continuous clips keep the full carried video/audio overlap without creating a still. Additional image references use cached RefMods, and audio references are passed on as audio references. Use FLF2VA video model weights and FLF2VA-compatible LoRAs. Stills also reuse compressed image references and accepted guides, with less reference detail. Raw video references retain REF2VA.';
+    this.refmodFramesField = field(FLF_REFMODS_COPY.label, this.refmodFramesInput);
+    this.refmodFramesField.title = FLF_REFMODS_COPY.fieldTooltip;
     this.exactInput = el('input');
     this.exactInput.type = 'checkbox';
     this.exactInput.addEventListener('change', () => {
@@ -1591,11 +1588,10 @@ export class TimelineEditor {
     this.loraSection = section('Clip LoRAs', (on) => this.setClipLorasEnabled(on), this.loraBody);
     this.loraSection.root.classList.add('h3ct-lora-section');
     this.loraSection.titleEl.title = 'Apply per-clip LoRA overrides from models/loras via H3 Clip LoRA Router without affecting other clips.';
-    this.refmodHint = el('p', 'h3ct-hint',
-      'First/Last become start and end frames; mentioned images become cached RefMods; audio stays. Experimental — needs FLF2VA weights and FLF2VA-compatible LoRAs.');
+    this.refmodHint = el('p', 'h3ct-hint', FLF_REFMODS_COPY.hint);
     this.refmodProblemEl = el('p', 'h3ct-hint problem h3ct-refmod-problem');
     this.refmodProblemEl.hidden = true;
-    this.refmodSection = section('FLF2VA + cached RefMods', (on) => this.setFlfRefmods(on), this.refmodHint);
+    this.refmodSection = section(FLF_REFMODS_COPY.label, (on) => this.setFlfRefmods(on), this.refmodHint);
     this.refmodSection.titleEl.title = this.refmodFramesField.title;
     this.refmodSection.root.append(this.refmodProblemEl);
     this.memoryEl = el('div');
@@ -2260,7 +2256,7 @@ export class TimelineEditor {
     if (this.readOnly.length || !video?.prompt_spec) return false;
     if (this.promptDraftsReady?.() === false) return false;
     if (!skipConfirm && typeof globalThis.confirm === 'function'
-        && !globalThis.confirm('Detach this clip from Structured JSON and unlock raw text editing? You can convert back later.')) {
+        && !globalThis.confirm(PROMPT_MODE_LABELS.detachConfirm)) {
       return false;
     }
     video.prompt = compilePromptSpec(video.prompt_spec, { carryMs: this.promptCarryMs() });
@@ -2402,7 +2398,7 @@ export class TimelineEditor {
         this.rawPrompt = false;
         this.renderPrompt();
       });
-      const detachBtn = button('Detach to raw text', 'Unlock raw text editing and drop structured JSON backing', () => {
+      const detachBtn = button(PROMPT_MODE_LABELS.detachToRaw, PROMPT_MODE_LABELS.detachTooltip, () => {
         this.detachPromptSpec();
       });
       detachBtn.disabled = ro;
@@ -2410,18 +2406,18 @@ export class TimelineEditor {
     } else {
       const title = el('span', 'h3ct-raw-banner-title', 'Legacy raw text prompt');
       title.style.marginRight = 'auto';
-      const convertBtn = button('Convert to Structured JSON', 'Convert legacy raw text into structured prompt JSON', () => {
+      const convertBtn = button(PROMPT_MODE_LABELS.convertToStructured, PROMPT_MODE_LABELS.convertTooltip, () => {
         this.convertPromptToStructured({ useAi: false }).catch((err) => {
-          this.promptForm?.draftMessage?.(err?.message ?? String(err));
+          this.promptForm?.draftMessage?.(formatUserError(err, 'Could not convert prompt to Structured Prompt.'));
         });
       });
       convertBtn.disabled = ro;
       banner.append(title, convertBtn);
       if (this.host?.hasTextAi?.() && this.host?.convertPrompt) {
-        const aiBtn = button('Decompose with AI', 'Decompose raw prose into structured prompt JSON with AI', () => {
+        const aiBtn = button('Decompose with AI', 'Decompose raw prose into a Structured Prompt with AI', () => {
           aiBtn.disabled = true;
           this.convertPromptToStructured({ useAi: true })
-            .catch((err) => { this.promptForm?.draftMessage?.(err?.message ?? String(err)); })
+            .catch((err) => { this.promptForm?.draftMessage?.(formatUserError(err, 'Could not decompose prompt with AI.')); })
             .finally(() => { aiBtn.disabled = Boolean(this.readOnly?.length); });
         });
         aiBtn.disabled = ro;
@@ -3478,16 +3474,16 @@ export class TimelineEditor {
   // Mirrors h3_continuity/patches.py:check_flatten_eligibility (preferring fresh backend status when present).
   flattenEligibilityOf(index = this.selected) {
     const box = this.state?.boxes?.[index];
-    if (!box) return { mode: 'gpu', reason: 'Select a clip first.', needs_audio_vae: true };
+    if (!box) return { mode: 'gpu', reason: FLATTEN_COPY.selectClipFirst, needs_audio_vae: true };
     const status = this.stale ? null : this.statusOf(box);
     if (status?.flatten && (status.flatten.mode === 'instant' || status.flatten.mode === 'gpu')) {
       return status.flatten;
     }
     if (box.layers?.length) {
-      return { mode: 'gpu', reason: 'Clip has legacy video layers; requires GPU VAE flatten.', needs_audio_vae: true };
+      return { mode: 'gpu', reason: FLATTEN_COPY.legacyLayers, needs_audio_vae: true };
     }
     if (box.freeze) {
-      return { mode: 'gpu', reason: 'Freeze frame hold has no native H3 latents; requires GPU VAE flatten.', needs_audio_vae: true };
+      return { mode: 'gpu', reason: FLATTEN_COPY.freezeFrame, needs_audio_vae: true };
     }
     const rendered = model.renderedFrames(this.state, index);
     const ctx = model.isFresh(this.state, index) ? 0 : (this.host.context?.() ?? 39);
@@ -3500,16 +3496,15 @@ export class TimelineEditor {
       return Boolean(status && !p.source_take);
     });
     if (unrendered.length) {
-      const ids = unrendered.map((p) => `'${p.id}'`).join(', ');
       return {
         mode: 'gpu',
         blocked: true,
-        reason: `Active patch ${ids} is unrendered or missing its take; render, bypass, or delete it before flattening.`,
+        reason: FLATTEN_COPY.unrenderedPatches(unrendered.length),
         needs_audio_vae: true,
       };
     }
     if (active.some((p) => model.isCpuAudioPatch(p) || p.gain_db != null)) {
-      return { mode: 'gpu', reason: 'Active audio mute/duck envelope requires GPU Audio VAE flatten.', needs_audio_vae: true };
+      return { mode: 'gpu', reason: FLATTEN_COPY.audioEnvelope, needs_audio_vae: true };
     }
     const trimIn = Number.isInteger(box.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
     const trimOut = Number.isInteger(box.trim_out) ? Math.min(rendered, box.trim_out) : rendered;
@@ -3519,16 +3514,16 @@ export class TimelineEditor {
     if (hasTrim) {
       const spanL = clipEndL - clipStartL;
       if (clipStartL % model.GRID !== 0 || spanL < model.GRID_BASE || (spanL - model.GRID_BASE) % model.GRID !== 0) {
-        return { mode: 'gpu', reason: 'Off-grid trim boundaries require GPU VAE flatten.', needs_audio_vae: true };
+        return { mode: 'gpu', reason: FLATTEN_COPY.offGridTrim, needs_audio_vae: true };
       }
     }
     if (active.some((p) => (p.fade_in ?? 0) > 0 || (p.fade_out ?? 0) > 0)) {
       const needsAudio = hasTrim || active.some((p) => p.audio_mode === 'regenerate' || p.audio_mode === 'ai_audio_only');
-      return { mode: 'gpu', reason: 'Non-zero patch fade requires GPU VAE flatten.', needs_audio_vae: needsAudio };
+      return { mode: 'gpu', reason: FLATTEN_COPY.patchFade, needs_audio_vae: needsAudio };
     }
     if (active.some((p) => (p.kind === 'ai_chunk' || p.kind === 'keyframe_chunk') && p.spatial_mask != null)) {
       const needsAudio = hasTrim || active.some((p) => p.audio_mode === 'regenerate' || p.audio_mode === 'ai_audio_only');
-      return { mode: 'gpu', reason: 'Active spatial mask requires GPU VAE flatten.', needs_audio_vae: needsAudio };
+      return { mode: 'gpu', reason: FLATTEN_COPY.spatialMask, needs_audio_vae: needsAudio };
     }
     const isFullClipAiPatch = (p) => {
       if (!model.isAiPatch(p)) return false;
@@ -3554,12 +3549,13 @@ export class TimelineEditor {
         const ch = model.patchChannels(p);
         return (!ch.video || p.id === fullVideoPatchId) && (!ch.audio || p.id === fullAudioPatchId);
       })) {
-        return { mode: 'instant', reason: 'Full-clip unfaded AI patch(es) are eligible for instant CPU flatten.', needs_audio_vae: false };
+        return { mode: 'instant', reason: FLATTEN_COPY.fullClipInstant, needs_audio_vae: false };
       }
     }
     const clipEndOnGrid = (clipEndL - clipStartL) >= model.GRID_BASE
       && (clipEndL - clipStartL - model.GRID_BASE) % model.GRID === 0;
-    for (const p of active) {
+    for (let patchIdx = 0; patchIdx < active.length; patchIdx += 1) {
+      const p = active[patchIdx];
       const ch = model.patchChannels(p);
       if ((!ch.video || p.id === fullVideoPatchId) && (!ch.audio || p.id === fullAudioPatchId)) continue;
       const startL = ctx + p.in_frame;
@@ -3567,10 +3563,10 @@ export class TimelineEditor {
       const endOk = endL % model.GRID === 0 || endL === savedTotalL || (endL === clipEndL && clipEndOnGrid);
       if (startL % model.GRID !== 0 || !endOk) {
         const needsAudio = hasTrim || p.audio_mode === 'regenerate' || p.audio_mode === 'ai_audio_only';
-        return { mode: 'gpu', reason: `Patch '${p.id}' span is off the 17-frame latent grid; requires GPU VAE flatten.`, needs_audio_vae: needsAudio };
+        return { mode: 'gpu', reason: FLATTEN_COPY.offGridPatch(patchIdx + 1), needs_audio_vae: needsAudio };
       }
     }
-    return { mode: 'instant', reason: 'All active spans are on-grid and unfaded; eligible for instant CPU flatten.', needs_audio_vae: false };
+    return { mode: 'instant', reason: FLATTEN_COPY.allOnGridInstant, needs_audio_vae: false };
   }
 
   async queueFlatten(boxId) {
@@ -3655,16 +3651,17 @@ export class TimelineEditor {
         if (queued) {
           this.pendingGpuFlattens.set(boxId, { preCreated, preFlattenedCreated });
           const liveIdx = this.state.boxes.findIndex((b) => b.id === boxId);
-          this.followNote = `Queued GPU flatten for Clip ${(liveIdx >= 0 ? liveIdx : index) + 1} (re-encodes latents via VAE).`;
+          this.followNote = FLATTEN_COPY.queuedGpuFlatten((liveIdx >= 0 ? liveIdx : index) + 1);
           this.renderHint();
         }
         return res;
       }
       return res;
     } catch (error) {
-      this.followNote = error?.message ?? String(error);
+      const msg = formatUserError(error, 'Could not flatten clip. Try again or check the ComfyUI console.');
+      this.followNote = msg;
       this.renderHint();
-      return { ok: false, error: error?.message ?? String(error) };
+      return { ok: false, error: msg };
     }
   }
 
@@ -4041,7 +4038,7 @@ export class TimelineEditor {
         }
       }
     } catch (error) {
-      this.setStatus({ok: false, error: `Could not prepare batch render: ${error?.message ?? error}`});
+      this.setStatus({ok: false, error: `Could not prepare batch render: ${formatUserError(error, 'Check the ComfyUI console and try again.')}`});
       return;
     } finally {
       this.batchBusy = false;
@@ -4141,7 +4138,7 @@ export class TimelineEditor {
       await this.host.queueSteps(steps);
       return true;
     } catch (error) {
-      this.setStatus({ok: false, error: `Could not queue: ${error?.message ?? error}`});
+      this.setStatus({ok: false, error: `Could not queue: ${formatUserError(error, 'Check the ComfyUI console and try again.')}`});
       return false;
     } finally {
       this.queuing = false;
@@ -4267,7 +4264,7 @@ export class TimelineEditor {
       return outcome;
     } catch (error) {
       if (outcome.queued === 0) restoreEditBackup();
-      this.setStatus({ ok: false, error: error?.message ?? String(error) });
+      this.setStatus({ ok: false, error: formatUserError(error, 'Could not complete the request. Try again.') });
       return outcome;
     } finally {
       this.queueBatch = false;
@@ -4358,7 +4355,7 @@ export class TimelineEditor {
       await this.host.queue(count, box, bridge, receipt, ...extra);
       return true;
     } catch (error) {
-      this.setStatus({ ok: false, error: `Could not queue: ${error?.message ?? error}` });
+      this.setStatus({ ok: false, error: `Could not queue: ${formatUserError(error, 'Check the ComfyUI console and try again.')}` });
       return false;
     } finally {
       this.queuing = false;
@@ -5141,7 +5138,7 @@ export class TimelineEditor {
     decorateIcon(add, 'plus', 'Add RefMod', {text: true}).title = 'Assign a saved RefMod to an unused reference slot';
     const refresh = decorateIcon(button('', '', async () => {
       try { await this.host.refreshRefmods?.(); }
-      catch (error) { this.refmodMessage.textContent = error.message; }
+      catch (error) { this.refmodMessage.textContent = formatUserError(error, 'Could not load saved references.'); }
     }), 'history', 'Refresh library', {text: true});
     refresh.title = 'Read saved RefMods and descriptions';
     actions.append(add, refresh);
@@ -8589,16 +8586,16 @@ export class TimelineEditor {
         const ref2va = info.mode === 'REF2VA';
         const disabled = locked || (!on && blocked);
         const state = on
-          ? (info.mode === 'FLF2VA' ? 'Active' : ref2va ? 'Still REF2VA' : 'Waiting for First frame')
+          ? (info.mode === 'FLF2VA' ? FLF_REFMODS_COPY.activeState : ref2va ? FLF_REFMODS_COPY.stillReferenceGuidedState : FLF_REFMODS_COPY.waitingForFirstState)
           : blocked
-            ? (ref2va ? 'Unavailable' : 'Needs First frame')
-            : ref2va ? 'Convert from REF2VA' : '';
+            ? (ref2va ? FLF_REFMODS_COPY.unavailableState : FLF_REFMODS_COPY.needsFirstState)
+            : ref2va ? FLF_REFMODS_COPY.convertActionState : '';
         const title = blocked
           ? conversion.reason
           : on
-            ? 'Turn off FLF2VA + cached RefMods.'
+            ? FLF_REFMODS_COPY.turnOffTooltip
             : ref2va
-              ? 'Turn on FLF2VA + cached RefMods: First/Last frames become start and end frames, mentioned images become cached RefMods, and audio stays an audio reference. Needs FLF2VA video model weights and FLF2VA-compatible LoRAs.'
+              ? FLF_REFMODS_COPY.turnOnFromRefTooltip
               : (this.refmodFramesField?.title ?? '');
         this.refmodSection.set(on, {disabled, title, state});
         const showProblem = blocked && (on || ref2va);

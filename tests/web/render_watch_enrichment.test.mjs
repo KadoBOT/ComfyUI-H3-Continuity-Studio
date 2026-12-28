@@ -58,7 +58,7 @@ test('watchEvent records executing nodeId, resets step timing on node change, an
   const types = { '10': 'UNETLoader', '20': 'KSampler', '30': 'VAEDecode' };
   assert.equal(
     progressText(w, 2, (id) => titles[id] ?? '', null, { nowMs: 15000, nodeTypeOf: (id) => types[id] ?? '' }),
-    'Rendering box 2 · Loading model · 14s',
+    'Rendering clip 2 · Loading model · 14s',
   );
 
   // Switch to sampler node
@@ -76,7 +76,7 @@ test('watchEvent records executing nodeId, resets step timing on node change, an
   assert.equal(estimateRemainingMs(w), null);
   assert.equal(
     progressText(w, 2, (id) => titles[id] ?? '', null, { nowMs: 18000, nodeTypeOf: (id) => types[id] ?? '' }),
-    'Rendering box 2 · Sampling · step 1 of 10 · 17s',
+    'Rendering clip 2 · Sampling · step 1 of 10 · 17s',
   );
 
   // Step 2 (2000ms after step 1) -> EWMA stepMs = 2000ms, 8 steps left = 16s ETA
@@ -86,7 +86,7 @@ test('watchEvent records executing nodeId, resets step timing on node change, an
   assert.equal(estimateRemainingMs(w), 16000);
   assert.equal(
     progressText(w, 2, (id) => titles[id] ?? '', null, { nowMs: 20000, nodeTypeOf: (id) => types[id] ?? '' }),
-    'Rendering box 2 · Sampling · step 2 of 10 · 19s · ~16s left',
+    'Rendering clip 2 · Sampling · step 2 of 10 · 19s · ~16s left',
   );
 
   // Step 3 (3000ms after step 2) -> EWMA smooths 2000 -> 0.35*3000 + 0.65*2000 = 2350ms
@@ -99,7 +99,7 @@ test('watchEvent records executing nodeId, resets step timing on node change, an
   assert.equal(w.preview.source, 'core');
   assert.equal(w.preview.msPerStep, null);
   assert.equal(w.lastEventAt, 23200);
-  assert.equal(liveBadge(w, 2), 'Live · box 2 · step 3 of 10 · about 16s left');
+  assert.equal(liveBadge(w, 2), 'Live · clip 2 · step 3 of 10 · about 16s left');
 
   // Switch to VAE Decode -> clears step/total/stepMs so stage switches cleanly to Decoding video
   w = watchEvent(w, 'executing', '30', 40000);
@@ -109,7 +109,7 @@ test('watchEvent records executing nodeId, resets step timing on node change, an
   assert.equal(w.stepMs, null);
   assert.equal(
     progressText(w, 2, (id) => titles[id] ?? '', null, { nowMs: 45000, nodeTypeOf: (id) => types[id] ?? '' }),
-    'Rendering box 2 · Decoding video · 44s',
+    'Rendering clip 2 · Decoding video · 44s',
   );
 });
 
@@ -142,7 +142,7 @@ test('watchEvent handles progress_state and b_preview_with_metadata and prefers 
   assert.equal(w.preview.source, 'core');
   assert.equal(w.preview.mime, 'image/webp');
   assert.equal(w.lastEventAt, 5600);
-  assert.equal(liveBadge(w, 1), 'Live · box 1 · step 2 of 8 · about 15s left');
+  assert.equal(liveBadge(w, 1), 'Live · clip 1 · step 2 of 8 · about 15s left');
 
   // KJNodes avg_step_ms overrides EWMA when present
   w = watchEvent(w, 'kj_preview_override', {
@@ -153,7 +153,7 @@ test('watchEvent handles progress_state and b_preview_with_metadata and prefers 
     avg_step_ms: 1000,
   }, 5700);
   assert.equal(effectiveStepMs(w), 1000);
-  assert.equal(liveBadge(w, 1), 'Live · box 1 · step 2 of 8 · about 6s left');
+  assert.equal(liveBadge(w, 1), 'Live · clip 1 · step 2 of 8 · about 6s left');
 });
 
 test('batchProgressText includes stage label, elapsed time, and EWMA ETA across sampling and non-sampling stages', () => {

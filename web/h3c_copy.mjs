@@ -1,0 +1,259 @@
+// Centralized user-facing copy, plain-language mode/option labels, and error formatting for H3 Continuity Studio.
+// Pure zero-dependency browser ES module so Node unit tests can import it offline without ComfyUI.
+
+export const H3_MODE_LABELS = Object.freeze({
+  T2VA: 'Text to video',
+  REF2VA: 'Reference-guided video',
+  FLF2VA: 'First and last frame video',
+  'FLF2VA + RefMods': 'First and last frame video with cached references',
+});
+
+export function describeH3Mode(modeToken) {
+  const code = String(modeToken ?? '').trim();
+  const label = H3_MODE_LABELS[code] ?? code;
+  return { code, label };
+}
+
+export const BRIDGE_MODE_LABELS = Object.freeze({
+  edit: 'In-Place Replace (0s)',
+  flf2va: 'First-to-Last Insert',
+  insert: 'Continuation Insert',
+  replace: 'Legacy Replacement',
+});
+
+export function describeBridgeMode(mode) {
+  const key = String(mode ?? '').trim();
+  return BRIDGE_MODE_LABELS[key] ?? key;
+}
+
+export const PROMPT_MODE_LABELS = Object.freeze({
+  structured: 'Structured Prompt',
+  raw: 'Raw Text',
+  convertToStructured: 'Convert to Structured Prompt',
+  convertTooltip: 'Convert legacy raw text into a Structured Prompt',
+  detachToRaw: 'Detach to raw text',
+  detachTooltip: 'Unlock raw text editing and drop Structured Prompt fields',
+  detachConfirm: 'Detach this clip from Structured Prompt and unlock raw text editing? You can convert back later.',
+  cameraCombineHint: '2-axis combining is available after converting this clip to Structured Prompt.',
+});
+
+export const FLF_REFMODS_COPY = Object.freeze({
+  label: 'First & Last Frame + Cached References',
+  shortLabel: 'First & Last Frame',
+  activeState: 'Active',
+  stillReferenceGuidedState: 'Still Reference-guided',
+  waitingForFirstState: 'Waiting for First frame',
+  unavailableState: 'Unavailable',
+  needsFirstState: 'Needs First frame',
+  convertActionState: 'Switch to First & Last Frame',
+  fieldTooltip:
+    'Experimental. Fresh clips use native First/Last endpoints. Continuous clips keep the full carried video/audio overlap without creating a still. Additional image references use cached references, and audio references stay audio references. Requires First & Last Frame video model weights and compatible LoRAs. Stills also reuse compressed image references and accepted guides, with less reference detail. Raw video references stay Reference-guided.',
+  hint:
+    'First/Last become start and end frames; mentioned images become cached references; audio stays. Experimental — requires First & Last Frame weights and compatible LoRAs.',
+  turnOffTooltip: 'Turn off First & Last Frame + Cached References.',
+  turnOnFromRefTooltip:
+    'Turn on First & Last Frame + Cached References: First/Last frames become start and end frames, mentioned images become cached references, and audio stays an audio reference. Requires First & Last Frame video model weights and compatible LoRAs.',
+});
+
+export const FLATTEN_MODE_LABELS = Object.freeze({
+  instant: 'Instant flatten',
+  gpu: 'Full GPU flatten',
+});
+
+export const FLATTEN_COPY = Object.freeze({
+  selectClipFirst: 'Select a clip first.',
+  legacyLayers: 'Clip has legacy video layers; requires a full GPU flatten.',
+  freezeFrame: 'Freeze frame hold requires a full GPU flatten.',
+  audioEnvelope: 'Active audio mute or ducking envelope requires a full GPU flatten.',
+  offGridTrim: 'Off-grid trim boundaries require a full GPU flatten.',
+  patchFade: 'Non-zero patch fade requires a full GPU flatten.',
+  spatialMask: 'Active spatial mask requires a full GPU flatten.',
+  fullClipInstant: 'Full-clip unfaded AI edits are eligible for instant flatten.',
+  allOnGridInstant: 'All active edits align to the 17-frame grid and are unfaded; eligible for instant flatten.',
+  unrenderedPatches(count) {
+    return count === 1
+      ? 'An active patch is unrendered or missing its take; render, bypass, or delete it before flattening.'
+      : `${count} active patches are unrendered or missing takes; render, bypass, or delete them before flattening.`;
+  },
+  offGridPatch(patchNumber) {
+    return `Patch ${patchNumber} is off the 17-frame grid; requires a full GPU flatten.`;
+  },
+  queuedGpuFlatten(clipNumber) {
+    return `Queued full GPU flatten for Clip ${clipNumber} (re-renders edited clip).`;
+  },
+});
+
+export const DATASET_EXPORT_COPY = Object.freeze({
+  buttonTooltip: 'Export rated takes and training clips as a dataset bundle',
+  outputDirLabel: 'Dataset folder name (optional)',
+  outputDirPlaceholderProject: 'Optional folder name (auto-named if blank)',
+  outputDirPlaceholderCorpus: 'Optional folder name (auto-named if blank)',
+  fileLinkModeLabel: 'File transfer mode',
+  linkFastOption: 'Link files (fast, copies if needed)',
+  copyOption: 'Copy files',
+  activeOnlyLabel: 'Active timeline clips only (skip archived takes)',
+  continuationOnlyLabel: 'Continuation clips only (clips that continue an earlier clip)',
+  includeVideoLabel: 'Include played MP4 video clips',
+  includeOverlapLabel: 'Include seam overlap clips',
+  overwriteLabel: 'Overwrite existing non-empty export folder',
+  defaultError: 'Could not export the dataset. Check the folder settings and try again.',
+});
+
+export const CONTINUOUS_EXPORT_COPY = Object.freeze({
+  buttonTooltip: 'Join all rendered clips into a single seamless MP4 master',
+  openTitle: 'Open seamless MP4 master in a new tab',
+  downloadTitle: 'Download seamless MP4 master',
+  warningLead: 'Continuous Export decodes directly from saved clips and will skip the following edits:',
+  warningHint: 'Flatten clips first or use Export master to include those edits. Continue with Continuous Export anyway?',
+  warningConfirm(skipped) {
+    return `Continuous Export decodes directly from saved clips and will skip: ${skipped}.\n\n`
+      + 'Flatten clips first or use Export master to include those edits.\n\n'
+      + 'Continue with Continuous Export anyway?';
+  },
+  queuedNotice: 'Queued Continuous Export…',
+  exportingNotice: 'Exporting seamless MP4 master…',
+  defaultError: 'Continuous Export failed. Try again or check the ComfyUI console for details.',
+});
+
+export const CAMERA_BADGE_LABELS = Object.freeze({
+  EWS: 'Extreme Wide Shot',
+  WS: 'Wide Shot',
+  FS: 'Full Shot',
+  MWS: 'Medium Wide Shot',
+  MS: 'Medium Shot',
+  MCU: 'Medium Close-Up',
+  CU: 'Close-Up',
+  ECU: 'Extreme Close-Up',
+  EYES: 'Eyes Close-Up',
+  INS: 'Insert',
+  FOOT: 'Foot / Detail Insert',
+  ENV: 'Establishing / Environment',
+  EYE: 'Eye Level',
+  BIRD: "Bird's-Eye View",
+  WORM: "Worm's-Eye View",
+  UP90: 'Straight Up (90°)',
+  PROF: 'Profile',
+  '3/4': 'Three-Quarter View',
+  BACK: 'From Behind',
+  DTCH: 'Dutch Angle',
+  'DTCH-H': 'Heavy Dutch Angle',
+  INV: 'Inverted',
+  HIGH: 'High Angle',
+  LOW: 'Low Angle',
+  OVHD: 'Overhead',
+  OTS: 'Over the Shoulder',
+  POV: 'Point of View',
+  SYM: 'Symmetrical',
+});
+
+export function formatCameraBadge(shortCode, label = '') {
+  const code = String(shortCode ?? '').trim();
+  const explicit = String(label ?? '').trim();
+  const fullName = explicit || CAMERA_BADGE_LABELS[code] || code;
+  const alreadyIncludesCode = Boolean(
+    code && fullName && (
+      code.toLowerCase() === fullName.toLowerCase()
+      || fullName.toLowerCase().includes(`(${code.toLowerCase()})`)
+    )
+  );
+  const title = code && fullName && !alreadyIncludesCode
+    ? `${fullName} (${code})`
+    : (fullName || code);
+  return {
+    code,
+    fullName,
+    title,
+    ariaLabel: title,
+  };
+}
+
+const HTTP_STATUS_MESSAGES = Object.freeze({
+  400: 'The request was rejected because some settings are invalid. Check your inputs and try again.',
+  401: 'Authentication is required to complete this action.',
+  403: 'Permission was denied for this action.',
+  404: 'The requested item or endpoint could not be found on the ComfyUI server.',
+  409: 'This action conflicts with an active render or another change. Wait a moment and try again.',
+  413: 'The uploaded file or request is too large for the server.',
+  422: 'The server could not process the request with the current settings.',
+  429: 'Too many requests were sent at once. Wait a moment and try again.',
+  500: 'The ComfyUI server encountered an internal error. Try again or check the ComfyUI console.',
+  502: 'The ComfyUI server returned an invalid response. Check that ComfyUI is running and try again.',
+  503: 'The ComfyUI server is temporarily unavailable or busy. Wait a moment and try again.',
+  504: 'The ComfyUI server timed out while handling this request. Try again.',
+});
+
+export function sanitizeUserCopy(text) {
+  let out = String(text ?? '').replace(/\s+/g, ' ').trim();
+  if (!out) return '';
+  // Replace leaked backend "Box"/"box"/"Boxes"/"boxes" terminology with "Clip"/"clip"/"Clips"/"clips",
+  // avoiding snake_case identifiers like box_windows or box_id.
+  out = out.replace(/(?<![a-zA-Z0-9_])Boxes(?![a-zA-Z0-9_])/g, 'Clips');
+  out = out.replace(/(?<![a-zA-Z0-9_])boxes(?![a-zA-Z0-9_])/g, 'clips');
+  out = out.replace(/(?<![a-zA-Z0-9_])Box(?![a-zA-Z0-9_])/g, 'Clip');
+  out = out.replace(/(?<![a-zA-Z0-9_])box(?![a-zA-Z0-9_])/g, 'clip');
+  return out;
+}
+
+function extractStatusCode(error, rawMessage) {
+  if (error && typeof error === 'object') {
+    const status = Number(error.status ?? error.statusCode);
+    if (Number.isInteger(status) && status >= 400 && status <= 599) return status;
+  }
+  const match = String(rawMessage ?? '').match(/\b(?:HTTP\s+)?([45]\d{2})\b/i);
+  if (match) {
+    const parsed = Number(match[1]);
+    if (Number.isInteger(parsed)) return parsed;
+  }
+  return null;
+}
+
+function isRawHttpOrTransportMessage(text) {
+  if (!text) return true;
+  if (/^<!doctype\b|^<html\b/i.test(text)) return true;
+  if (/^(?:HTTP\s*)?[45]\d{2}(?:\s*[:\-–—]?\s*[A-Za-z][A-Za-z\s-]*)?\.?$/i.test(text)) return true;
+  if (/^(?:Internal Server Error|Bad Gateway|Service Unavailable|Gateway Timeout|Bad Request|Not Found|Unauthorized|Forbidden|Conflict|Unprocessable Entity|Too Many Requests)\.?$/i.test(text)) return true;
+  if (/^[^:]+failed\s*\(\s*HTTP\s+[45]\d{2}\s*\)\.?$/i.test(text)) return true;
+  if (/^\[object\s+[^\]]+\]$/i.test(text)) return true;
+  return false;
+}
+
+export function formatUserError(error, fallback = 'Something went wrong. Please try again.') {
+  const safeFallback = sanitizeUserCopy(fallback) || 'Something went wrong. Please try again.';
+  if (error == null || error === '') return safeFallback;
+
+  let raw = '';
+  if (typeof error === 'string') {
+    raw = error;
+  } else if (typeof error === 'object') {
+    raw = String(error.message ?? error.error ?? '');
+  } else {
+    raw = String(error);
+  }
+  raw = raw.replace(/\s+/g, ' ').trim();
+
+  if (/^(?:TypeError:\s*)?(?:Failed to fetch|NetworkError\b|Load failed\b)/i.test(raw)) {
+    return 'Could not reach the ComfyUI server. Check that ComfyUI is running and try again.';
+  }
+
+  const status = extractStatusCode(error, raw);
+  if (isRawHttpOrTransportMessage(raw)) {
+    if (status && HTTP_STATUS_MESSAGES[status]) return HTTP_STATUS_MESSAGES[status];
+    if (status && status >= 500) return HTTP_STATUS_MESSAGES[500];
+    if (status && status >= 400) return HTTP_STATUS_MESSAGES[400];
+    return safeFallback;
+  }
+
+  // Strip trailing "(HTTP 500)" or leading "HTTP 500:" wrappers while keeping domain details.
+  let cleaned = raw
+    .replace(/\s*\(\s*HTTP\s+[45]\d{2}\s*\)(?=[.!?]?\s*$)/i, '')
+    .replace(/^HTTP\s+[45]\d{2}\s*[:\-–—]\s*/i, '')
+    .trim();
+
+  if (!cleaned || isRawHttpOrTransportMessage(cleaned)) {
+    if (status && HTTP_STATUS_MESSAGES[status]) return HTTP_STATUS_MESSAGES[status];
+    return safeFallback;
+  }
+
+  cleaned = sanitizeUserCopy(cleaned);
+  return cleaned || safeFallback;
+}

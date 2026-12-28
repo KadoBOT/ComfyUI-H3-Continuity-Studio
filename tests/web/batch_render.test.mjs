@@ -1811,7 +1811,7 @@ test('TimelineHost wires server batches, h3c-batch-updated, scoped stop, lastEnd
     mock.fetchCalls.length = 0;
     await host.queue(1, 1);
     mock.emit('execution_start', {prompt_id: 'direct-1'});
-    assert.match(host.progress(), /Rendering box 1/);
+    assert.match(host.progress(), /Rendering clip 1/);
     assert.match(host.progress(), /Batch paused/);
     await host.stop({directOnly: true});
     assert.equal(host.serverBatch?.id, 'srv-paused', 'directOnly stop must keep paused server batch intact');
