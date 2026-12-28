@@ -2453,6 +2453,92 @@ class EvaluateRecipeAndBenchmarkModesTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 train_eval._load_eval_splits(malformed_path)
 
+    def test_load_eval_splits_and_evaluate_accept_h3c_dataset_v1_directory_and_lineage_pairs(self) -> None:
+        recipe = train_cfg.load_recipe(CONFIGS_DIR / "seam_transition_adapter.yaml")
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            bundles_root = tmp_dir / "h3_datasets"
+            for seq_idx in range(4):
+                seq_name = f"eval_seq_{seq_idx:02d}"
+                _write_h3c_bundle(
+                    bundles_root / f"export_{seq_idx:02d}",
+                    sequence=seq_name,
+                    seed=seq_idx + 10,
+                    t_tokens=17,
+                    records=[
+                        {
+                            "sample_id": "0001_seg_0001",
+                            "index": 1,
+                            "stem": "seg_0001",
+                            "created": f"2026-12-01T00:0{seq_idx}:00Z",
+                            "carried_from": None,
+                            "context_frames": 0,
+                        },
+                        {
+                            "sample_id": "0002_seg_0002",
+                            "index": 2,
+                            "stem": "seg_0002",
+                            "created": f"2026-12-01T00:0{seq_idx}:10Z",
+                            "carried_from": f"2026-12-01T00:0{seq_idx}:00Z",
+                            "context_frames": 22,
+                        },
+                    ],
+                )
+
+            test_latents, cont_pairs, ds_summary = train_eval._load_eval_splits(bundles_root, recipe=recipe)
+            self.assertGreaterEqual(len(test_latents), 1)
+            self.assertTrue(all(isinstance(t, torch.Tensor) for t in test_latents))
+            self.assertEqual(ds_summary["format"], "h3c-dataset-v1")
+            self.assertGreaterEqual(len(cont_pairs), 1)
+            self.assertTrue(all(p.get("lineage_verified", True) for p in cont_pairs))
+            self.assertTrue(all(p.get("split") == "test" for p in cont_pairs))
+
+            # Full evaluate_artifact works directly on an h3c-dataset-v1 directory
+            report = train_eval.evaluate_artifact(
+                CONFIGS_DIR / "seam_transition_adapter.yaml",
+                WEIGHTS_DIR / "h3_seam_transition_adapter_v1.safetensors",
+                dataset_path=bundles_root,
+                vae=_MockVideoVAE(),
+            )
+            self.assertTrue(report["passed"])
+            self.assertEqual(report["dataset_evaluation"]["dataset_meta"]["format"], "h3c-dataset-v1")
+            self.assertGreaterEqual(report["dataset_evaluation"]["clips_evaluated"], 1)
+            self.assertGreaterEqual(report["dataset_evaluation"]["real_pairs_evaluated"], 1)
+
+            # Lineage-verified test_pairs fallback to train_pairs when test_pairs has no verified pairs
+            fallback_pt = tmp_dir / "lineage_fallback.pt"
+            torch.save(
+                {
+                    "clips": [
+                        {"seq": "train_s", "split": "train", "video": torch.randn(1, 24, 15, 4, 4)},
+                        {"seq": "test_s", "split": "test", "video": torch.randn(1, 24, 15, 4, 4)},
+                    ],
+                    "continuation_pairs": [
+                        {
+                            "seq": "test_s",
+                            "split": "test",
+                            "ctx_tok": 7,
+                            "curr_window": torch.randn(1, 24, 15, 4, 4),
+                            "lineage_verified": False,
+                        },
+                        {
+                            "seq": "train_s",
+                            "split": "train",
+                            "ctx_tok": 7,
+                            "curr_window": torch.randn(1, 24, 15, 4, 4),
+                            "lineage_verified": True,
+                        },
+                    ],
+                    "meta": {},
+                },
+                str(fallback_pt),
+            )
+            fb_latents, fb_pairs, _ = train_eval._load_eval_splits(fallback_pt, recipe=recipe)
+            self.assertEqual(len(fb_latents), 1)
+            self.assertEqual(len(fb_pairs), 1)
+            self.assertEqual(fb_pairs[0]["seq"], "train_s")
+            self.assertTrue(fb_pairs[0]["lineage_verified"])
+
 
 if __name__ == "__main__":
     unittest.main()

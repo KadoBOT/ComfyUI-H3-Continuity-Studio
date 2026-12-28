@@ -53,7 +53,7 @@ python -m tools.training evaluate \
   --config configs/training/seam_continuity_lora.yaml \
   --artifact .tmp/training_out/seam_continuity_lora/h3_seam_continuity_lora_v1.safetensors
 
-# Evaluate held-out recipe metrics on an extracted .pt bundle (local GPU or Colab)
+# Evaluate held-out recipe metrics on a .pt bundle, h3c-dataset-v1 directory, or raw sequences dir (local GPU or Colab)
 python -m tools.training evaluate \
   --config configs/training/seam_continuity_lora.yaml \
   --artifact .tmp/training_out/seam_continuity_lora/h3_seam_continuity_lora_v1.safetensors \

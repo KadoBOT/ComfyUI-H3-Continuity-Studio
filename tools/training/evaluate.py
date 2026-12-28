@@ -635,18 +635,26 @@ def _resolve_checkpoint_path(
 
 def _load_eval_splits(
     dataset_path: str | Path,
+    *,
+    recipe: Any | None = None,
 ) -> tuple[list[torch.Tensor], list[dict[str, Any]], dict[str, Any]]:
-    """Load held-out test clips and continuation pairs from an extracted ``.pt`` bundle."""
+    """Load held-out test clips and continuation pairs from a ``.pt`` bundle or dataset directory."""
     path = Path(dataset_path)
-    if not path.is_file():
-        raise FileNotFoundError(f"Dataset bundle not found: {path}")
+    if not path.exists():
+        raise FileNotFoundError(f"Dataset path not found: {path}")
     from tools.training.train import _load_dataset_splits
 
-    train_latents, test_latents, cont_pairs, meta = _load_dataset_splits(path)
-    if not test_latents:
-        test_latents = list(train_latents)
+    train_clips, test_clips, train_pairs, test_pairs, dataset_summary = _load_dataset_splits(
+        path,
+        recipe=recipe,
+    )
+    selected_clips = test_clips if test_clips else train_clips
+    test_latents = [c["video"] for c in selected_clips]
+    cont_pairs = [p for p in test_pairs if p.get("lineage_verified", True)]
+    if not cont_pairs:
+        cont_pairs = [p for p in train_pairs if p.get("lineage_verified", True)]
 
-    return test_latents, list(cont_pairs), dict(meta)
+    return test_latents, cont_pairs, dict(dataset_summary)
 
 
 class _LoRALinearEvalSidecar(nn.Module):
@@ -699,7 +707,7 @@ def evaluate_dit_lora_dataset(
 
     resolved_plan = plan if plan is not None else resolve_runtime_plan(recipe)
     device = torch.device(resolved_plan.device)
-    test_latents, _, ds_meta = _load_eval_splits(dataset_path)
+    test_latents, _, ds_meta = _load_eval_splits(dataset_path, recipe=recipe)
 
     ev = recipe.evaluation
     tr = recipe.training
@@ -891,7 +899,7 @@ def evaluate_vae_calibrator_dataset(
     resolved_plan = plan if plan is not None else resolve_runtime_plan(recipe)
     device = torch.device(resolved_plan.device)
     vae_dtype = _precision_to_torch_dtype(resolved_plan.precision)
-    test_latents, _, ds_meta = _load_eval_splits(dataset_path)
+    test_latents, _, ds_meta = _load_eval_splits(dataset_path, recipe=recipe)
 
     ev = recipe.evaluation
     eval_hops = tuple(sorted({int(h) for h in ev.get("eval_hops", (1, 5, 10, 20)) if int(h) >= 1}))
@@ -962,7 +970,7 @@ def evaluate_seam_adapter_dataset(
     resolved_plan = plan if plan is not None else resolve_runtime_plan(recipe)
     device = torch.device(resolved_plan.device)
     vae_dtype = _precision_to_torch_dtype(resolved_plan.precision)
-    test_latents, cont_pairs, ds_meta = _load_eval_splits(dataset_path)
+    test_latents, cont_pairs, ds_meta = _load_eval_splits(dataset_path, recipe=recipe)
 
     ev = recipe.evaluation
     mdl = recipe.model
@@ -1233,7 +1241,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--output", help="Optional path to write JSON evaluation report")
 
     ds_group = parser.add_argument_group("Held-out dataset evaluation")
-    ds_group.add_argument("--dataset", help="Optional path to extracted .pt dataset bundle for recipe evaluation")
+    ds_group.add_argument(
+        "--dataset",
+        help="Optional path to .pt dataset bundle, h3c-dataset-v1 bundle/parent dir, or raw sequences dir for recipe evaluation",
+    )
     ds_group.add_argument("--hf-cache", help="Override runtime.hf_cache_dir for standalone model checkpoints")
     ds_group.add_argument("--target", choices=["auto", "local", "colab"], help="Override runtime.target")
     ds_group.add_argument("--precision", choices=["auto", "bf16", "fp16", "fp32"], help="Override runtime.precision")
