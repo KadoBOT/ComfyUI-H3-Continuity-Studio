@@ -207,7 +207,7 @@ class CutTransitionsSchemaTests(unittest.TestCase):
         parsed2 = _parse_cut_transitions_compat(bypassed_tr)
         self.assertTrue(parsed2[0]["bypass"])
 
-        # Active bridge + audio-only J/L split (type="none") -> allowed
+        # Active bridge + active audio-only J/L split (type="none") -> error
         audio_only = _two_clip_timeline(
             requires=[cut_transitions.FEATURE, "join-bridges-1"],
             bridges=[{"before": "b2", "mode": "edit", "left_frames": 10, "right_frames": 10, "prompt": "pan"}],
@@ -215,8 +215,46 @@ class CutTransitionsSchemaTests(unittest.TestCase):
                 {"before": "b2", "type": "none", "frames": 0, "audio_offset": -12, "audio_crossfade": 6}
             ],
         )
-        parsed3 = _parse_cut_transitions_compat(audio_only)
-        self.assertEqual(parsed3[0]["audio_offset"], -12)
+        with self.assertRaisesRegex(ValueError, "conflicts with an active AI bridge"):
+            _parse_cut_transitions_compat(audio_only)
+
+        # Active bridge + bypassed audio-only J/L split -> allowed
+        bypassed_audio_only = _two_clip_timeline(
+            requires=[cut_transitions.FEATURE, "join-bridges-1"],
+            bridges=[{"before": "b2", "mode": "edit", "left_frames": 10, "right_frames": 10, "prompt": "pan"}],
+            cut_transitions=[
+                {
+                    "before": "b2",
+                    "type": "none",
+                    "frames": 0,
+                    "audio_offset": -12,
+                    "audio_crossfade": 6,
+                    "bypass": True,
+                }
+            ],
+        )
+        parsed3 = _parse_cut_transitions_compat(bypassed_audio_only)
+        self.assertTrue(parsed3[0]["bypass"])
+
+        # Bypassed bridge + active audio-only J/L split -> allowed
+        bypassed_bridge_audio = _two_clip_timeline(
+            requires=[cut_transitions.FEATURE, "join-bridges-1"],
+            bridges=[
+                {
+                    "before": "b2",
+                    "mode": "edit",
+                    "left_frames": 10,
+                    "right_frames": 10,
+                    "prompt": "pan",
+                    "bypass": True,
+                }
+            ],
+            cut_transitions=[
+                {"before": "b2", "type": "none", "frames": 0, "audio_offset": -12, "audio_crossfade": 6}
+            ],
+        )
+        parsed4 = _parse_cut_transitions_compat(bypassed_bridge_audio)
+        self.assertEqual(parsed4[0]["audio_offset"], -12)
 
     def test_full_video_fingerprint_changes_with_cut_transitions(self):
         try:
@@ -306,7 +344,7 @@ class CutTransitionsMathTests(unittest.TestCase):
         self.assertEqual(spec_l["fade_samples"], 8000)
         self.assertEqual(spec_l["used_handle_samples"], 12000)
 
-        # Untrimmed cut (zero handles on both sides) clamps crossfade to 0 instead of padding silence
+        # Untrimmed cut (zero handles on both sides) resolves crossfade against real visible spans
         spec_zero = cut_transitions.resolve_audio_cut(
             offset_frames=0,
             crossfade_frames=6,
@@ -318,22 +356,24 @@ class CutTransitionsMathTests(unittest.TestCase):
             fps=24.0,
         )
         self.assertEqual(spec_zero["shift_samples"], 0)
-        self.assertEqual(spec_zero["fade_samples"], 0)
+        self.assertEqual(spec_zero["fade_samples"], 6000)
+        self.assertEqual(spec_zero["fade_left_samples"], 3000)
+        self.assertEqual(spec_zero["fade_right_samples"], 3000)
 
-        # Partial handles bound crossfade width to remaining real handle samples
-        spec_partial = cut_transitions.resolve_audio_cut(
+        # Short untrimmed clips bound crossfade width to the shortest available waveform length
+        spec_short = cut_transitions.resolve_audio_cut(
             offset_frames=0,
             crossfade_frames=6,
-            prev_visible_samples=48000,
-            curr_visible_samples=48000,
-            prev_tail_handle_samples=500,
-            curr_head_handle_samples=700,
+            prev_visible_samples=1000,
+            curr_visible_samples=800,
+            prev_tail_handle_samples=0,
+            curr_head_handle_samples=0,
             sample_rate=24000,
             fps=24.0,
         )
-        self.assertEqual(spec_partial["fade_samples"], 1200)
-        self.assertEqual(spec_partial["fade_left_samples"], 700)
-        self.assertEqual(spec_partial["fade_right_samples"], 500)
+        self.assertEqual(spec_short["fade_samples"], 800)
+        self.assertEqual(spec_short["fade_left_samples"], 400)
+        self.assertEqual(spec_short["fade_right_samples"], 400)
 
         # Raised cosine weights sum to 1.0
         w_out, w_in = cut_transitions.raised_cosine_weights(8)
@@ -466,7 +506,7 @@ class CutTransitionsMediaAudioTests(unittest.TestCase):
         self.assertAlmostEqual(float(out[0, orig_start_b]), float(b_with_handle[0, sr]), places=5)
         self.assertAlmostEqual(float(out[0, -1]), float(b_with_handle[0, -1]), places=5)
 
-        # 2) J-cut (-12f) with ZERO head handle: must NOT shift clip B early or zero-pad its tail
+        # 2) J-cut (-12f) with ZERO head handle: audibly shifts boundary to 1.5s without silence or length drift
         out_zero_j, _ = media.assemble_audio(
             [
                 (48, 0, a_base, sr, None, None),
@@ -475,11 +515,16 @@ class CutTransitionsMediaAudioTests(unittest.TestCase):
             crossfade_seconds=0.0,
         )
         self.assertEqual(out_zero_j.shape, (2, sr * 4))
+        # Before J-cut at 1.25s -> still clip A (> 0)
+        self.assertAlmostEqual(float(out_zero_j[0, int(1.25 * sr)]), float(a_base[0, int(1.25 * sr)]), places=5)
+        # After J-cut at 1.75s (before visual cut at 2.0s) -> already clip B (< 0, real source samples)
+        self.assertAlmostEqual(float(out_zero_j[0, int(1.75 * sr)]), float(b_no_handle[0, int(0.25 * sr)]), places=5)
+        # At visual cut and end -> non-silent real clip B samples
         self.assertAlmostEqual(float(out_zero_j[0, orig_start_b]), float(b_no_handle[0, 0]), places=5)
-        self.assertAlmostEqual(float(out_zero_j[0, orig_start_b + sr]), float(b_no_handle[0, sr]), places=5)
         self.assertAlmostEqual(float(out_zero_j[0, -1]), float(b_no_handle[0, -1]), places=5)
+        self.assertGreater(float(out_zero_j.abs().min()), 0.05)
 
-        # 3) J-cut (-12f) with ZERO head handle AND crossfade (6f): clamped to 0 (no zero-padded dip at orig_start_b)
+        # 3) J-cut (-12f) with ZERO head handle AND crossfade (6f): shifts to 1.5s and crossfades with zero silence
         out_zero_j_xf, _ = media.assemble_audio(
             [
                 (48, 0, a_base, sr, None, None),
@@ -488,9 +533,10 @@ class CutTransitionsMediaAudioTests(unittest.TestCase):
             crossfade_seconds=0.0,
         )
         self.assertEqual(out_zero_j_xf.shape, (2, sr * 4))
-        self.assertAlmostEqual(float(out_zero_j_xf[0, orig_start_b - 1]), float(a_base[0, -1]), places=5)
-        self.assertAlmostEqual(float(out_zero_j_xf[0, orig_start_b]), float(b_no_handle[0, 0]), places=5)
-        self.assertAlmostEqual(float(out_zero_j_xf[0, orig_start_b + sr]), float(b_no_handle[0, sr]), places=5)
+        # Before crossfade window (1.25s < 1.375s) -> clip A
+        self.assertAlmostEqual(float(out_zero_j_xf[0, int(1.25 * sr)]), float(a_base[0, int(1.25 * sr)]), places=5)
+        # After crossfade window (1.75s > 1.625s) -> clip B
+        self.assertAlmostEqual(float(out_zero_j_xf[0, int(1.75 * sr)]), float(b_no_handle[0, int(0.25 * sr)]), places=5)
         self.assertAlmostEqual(float(out_zero_j_xf[0, -1]), float(b_no_handle[0, -1]), places=5)
 
         # 4) L-cut (+12f) WITH tail handle (24f = 1.0s): A trails to 2.5s, B enters in sync at 2.5s
@@ -506,7 +552,7 @@ class CutTransitionsMediaAudioTests(unittest.TestCase):
         self.assertAlmostEqual(float(out_l[0, int(2.5 * sr)]), float(b_no_handle[0, int(0.5 * sr)]), places=5)
         self.assertAlmostEqual(float(out_l[0, -1]), float(b_no_handle[0, -1]), places=5)
 
-        # 5) L-cut (+12f) with ZERO tail handle: clamps cleanly without dead silence and preserves clip B sync at orig_starts[1]
+        # 5) L-cut (+12f) with ZERO tail handle: audibly trails clip A to 2.5s without silence and keeps B synced at 2.5s
         out_zero_l, _ = media.assemble_audio(
             [
                 (48, 0, a_base, sr, None, None),
@@ -515,8 +561,12 @@ class CutTransitionsMediaAudioTests(unittest.TestCase):
             crossfade_seconds=0.0,
         )
         self.assertEqual(out_zero_l.shape, (2, sr * 4))
-        self.assertAlmostEqual(float(out_zero_l[0, orig_start_b]), float(b_no_handle[0, 0]), places=5)
+        # At 2.25s (after visual cut 2.0s, before L-cut 2.5s) -> still clip A (> 0, real trailing samples)
+        self.assertGreater(float(out_zero_l[0, int(2.25 * sr)]), 0.3)
+        # At 2.5s -> clip B enters in sync at 0.5s
+        self.assertAlmostEqual(float(out_zero_l[0, int(2.5 * sr)]), float(b_no_handle[0, int(0.5 * sr)]), places=5)
         self.assertAlmostEqual(float(out_zero_l[0, -1]), float(b_no_handle[0, -1]), places=5)
+        self.assertGreater(float(out_zero_l.abs().min()), 0.05)
 
     def test_assemble_entry_audio_with_cut_audio_and_trim_handle(self):
         try:
@@ -606,22 +656,40 @@ class CutTransitionsMediaAudioTests(unittest.TestCase):
                 (48, 0, a_pos, sr, None, None),
                 (48, 0, b_pos, sr, None, {"offset_frames": 0, "crossfade_frames": 6}),
             ],
-            crossfade_seconds=0.01,
+            crossfade_seconds=0.0,
         )
         window = out_same[0, orig_start_b - 4000 : orig_start_b + 4000]
         self.assertGreater(float(window.min()), 0.999)
 
-        # Opposite-polarity full-scale signals with zero handles: clamped fade falls back to _declick_cut
+        # Monotonic non-dipping amplitude ramp (0.4 -> 0.8) across full 6-frame crossfade with zero handles
+        a_lo = torch.full((2, sr * 2), 0.4, dtype=torch.float32)
+        b_hi = torch.full((2, sr * 2), 0.8, dtype=torch.float32)
+        out_mono, _ = media.assemble_audio(
+            [
+                (48, 0, a_lo, sr, None, None),
+                (48, 0, b_hi, sr, None, {"offset_frames": 0, "crossfade_frames": 6}),
+            ],
+            crossfade_seconds=0.0,
+        )
+        fade_win = out_mono[0, orig_start_b - 3000 : orig_start_b + 3000]
+        self.assertGreaterEqual(float(fade_win.min()), 0.4 - 1e-6)
+        self.assertLessEqual(float(fade_win.max()), 0.8 + 1e-6)
+        self.assertTrue(bool((fade_win[1:] >= fade_win[:-1] - 1e-6).all()))
+        self.assertAlmostEqual(float(out_mono[0, orig_start_b]), 0.6, places=2)
+
+        # Opposite-polarity full-scale signals with zero handles: smooth raised-cosine crossfade across 6000 samples
         b_neg = -torch.ones((2, sr * 2), dtype=torch.float32)
         out_opp, _ = media.assemble_audio(
             [
                 (48, 0, a_pos, sr, None, None),
                 (48, 0, b_neg, sr, None, {"offset_frames": 0, "crossfade_frames": 6}),
             ],
-            crossfade_seconds=0.01,
+            crossfade_seconds=0.0,
         )
         step_jump = abs(float(out_opp[0, orig_start_b]) - float(out_opp[0, orig_start_b - 1]))
-        self.assertLess(step_jump, 0.1)
+        self.assertLess(step_jump, 0.01)
+        opp_win = out_opp[0, orig_start_b - 3000 : orig_start_b + 3000]
+        self.assertTrue(bool((opp_win[1:] <= opp_win[:-1] + 1e-6).all()))
 
     def test_build_full_video_mixed_fps_resamples_trim_handles(self):
         try:
@@ -818,6 +886,247 @@ class CutTransitionsMediaAudioTests(unittest.TestCase):
             # Falls back cleanly to edge frames (0.15 red / 0.15 green)
             self.assertLess(float(frames_no[11][:, :, 1].mean()), 0.25)
             self.assertLess(float(frames_no[12][:, :, 0].mean()), 0.25)
+
+    def test_build_full_video_60fps_scales_preroll_and_postroll_handles(self):
+        try:
+            import av
+            import numpy as np
+            import torch
+            from h3_continuity import media
+        except ImportError:
+            self.skipTest("torch/av not installed")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            # 1) 60fps clip A (dark 0.15) -> 24fps clip B with 12-frame pre-roll:
+            #    src 0..8 are dark (0.15), src 9..11 are bright (0.85), visible 12..23 are bright (0.85).
+            clip_a60 = os.path.join(tmp, "a_60.mp4")
+            clip_b24 = os.path.join(tmp, "b_24.mp4")
+            out_pre = os.path.join(tmp, "out_60_pre.mp4")
+
+            img_a60 = torch.full((30, 32, 32, 3), 0.15, dtype=torch.float32)
+            media.write_segment_video(clip_a60, img_a60, fps=60, crf=10)
+
+            img_b24 = torch.full((24, 32, 32, 3), 0.15, dtype=torch.float32)
+            img_b24[9:] = 0.85
+            media.write_segment_video(clip_b24, img_b24, fps=24, crf=10)
+
+            # 12 frames at 24fps -> 30 output frames at 60fps (15 on A, 15 on B)
+            tr = [None, {"type": "cross_dissolve", "frames": 12, "direction": "left"}]
+            report_pre = {}
+            media.build_full_video(
+                out_pre,
+                [(clip_a60, 0, 30), (clip_b24, 12, 12)],
+                None,
+                crf=10,
+                transitions=tr,
+                report=report_pre,
+            )
+            self.assertEqual(report_pre["applied_transitions"], 1)
+            with av.open(out_pre) as c:
+                dec_pre = [
+                    f.to_ndarray(format="rgb24", src_colorspace="itu709").astype(np.float32) / 255.0
+                    for f in c.decode(video=0)
+                ]
+            self.assertEqual(len(dec_pre), 60)
+
+            # Output frame 25 is k=10 of A's 15-frame transition tail (t=10.5/30):
+            # scaled B pre-roll idx = 12 + floor((-4.5) * 2/5) = 10 (bright 0.85),
+            # whereas naive 1:1 offset (12 - 15 + 10 = 7) would read src 7 (dark 0.15).
+            luma_25 = float(dec_pre[25].mean())
+            exp_25_scaled = float(
+                cut_transitions.blend_frame(
+                    np.full((1, 1, 3), 0.15, dtype=np.float32),
+                    np.full((1, 1, 3), 0.85, dtype=np.float32),
+                    "cross_dissolve",
+                    10.5 / 30.0,
+                    space="sRGB",
+                ).mean()
+            )
+            exp_25_raw = 0.15
+            self.assertLess(abs(luma_25 - exp_25_scaled), abs(luma_25 - exp_25_raw))
+            self.assertGreater(luma_25, 0.40)
+
+            # 2) 24fps clip A with 12-frame post-roll (src 12..17 bright 0.85, src 18..23 dark 0.15) -> 60fps clip B (dark 0.15)
+            clip_a24 = os.path.join(tmp, "a_24.mp4")
+            clip_b60 = os.path.join(tmp, "b_60.mp4")
+            out_post = os.path.join(tmp, "out_60_post.mp4")
+
+            img_a24 = torch.full((24, 32, 32, 3), 0.15, dtype=torch.float32)
+            img_a24[12:18] = 0.85
+            media.write_segment_video(clip_a24, img_a24, fps=24, crf=10)
+
+            img_b60 = torch.full((30, 32, 32, 3), 0.15, dtype=torch.float32)
+            media.write_segment_video(clip_b60, img_b60, fps=60, crf=10)
+
+            report_post = {}
+            media.build_full_video(
+                out_post,
+                [(clip_a24, 0, 12), (clip_b60, 0, 30)],
+                None,
+                crf=10,
+                transitions=tr,
+                report=report_post,
+            )
+            self.assertEqual(report_post["applied_transitions"], 1)
+            with av.open(out_post) as c:
+                dec_post = [
+                    f.to_ndarray(format="rgb24", src_colorspace="itu709").astype(np.float32) / 255.0
+                    for f in c.decode(video=0)
+                ]
+            self.assertEqual(len(dec_post), 60)
+
+            # Frame 38 is j=8 into B's 15-frame half (t=23.5/30): scaled A post-roll idx = 12 + floor(8.5 * 2/5) = 15 (0.85),
+            # whereas naive 1:1 offset would read src 20 (0.15).
+            luma_38 = float(dec_post[38].mean())
+            exp_38_scaled = float(
+                cut_transitions.blend_frame(
+                    np.full((1, 1, 3), 0.85, dtype=np.float32),
+                    np.full((1, 1, 3), 0.15, dtype=np.float32),
+                    "cross_dissolve",
+                    23.5 / 30.0,
+                    space="sRGB",
+                ).mean()
+            )
+            exp_38_raw = 0.15
+            self.assertLess(abs(luma_38 - exp_38_scaled), abs(luma_38 - exp_38_raw))
+            self.assertGreater(luma_38, 0.30)
+
+    def test_generated_audio_skips_cut_audio_across_ai_bridges(self):
+        try:
+            import torch
+        except ImportError:
+            self.skipTest("torch not installed")
+
+        import types
+        from unittest import mock
+
+        saved_modules = {}
+        injected = []
+        loaded_nodes_with_stubs = False
+        if "h3_continuity.nodes" not in sys.modules and not _HAS_COMFY_RUNTIME:
+            # Provide minimal ComfyUI module stubs so nodes._generated_audio can be exercised without ComfyUI.
+            fp = types.ModuleType("folder_paths")
+            fp.get_output_directory = lambda: tempfile.gettempdir()
+            fp.get_input_directory = lambda: tempfile.gettempdir()
+            comfy_api = types.ModuleType("comfy_api")
+            comfy_api.__path__ = []
+            comfy_latest = types.ModuleType("comfy_api.latest")
+            comfy_latest.__path__ = []
+            comfy_io = types.ModuleType("comfy_api.latest.io")
+            comfy_ui = types.ModuleType("comfy_api.latest.ui")
+
+            class _StubCustom:
+                def __init__(self, name):
+                    self.name = name
+
+                def Input(self, *args, **kwargs):
+                    return (self.name, args, kwargs)
+
+                def Output(self, *args, **kwargs):
+                    return (self.name, args, kwargs)
+
+            class _StubNode:
+                pass
+
+            comfy_io.Custom = _StubCustom
+            comfy_io.ComfyNode = _StubNode
+            comfy_io.NodeOutput = object
+            comfy_io.Schema = object
+            comfy_io.__getattr__ = lambda name: _StubCustom(name)
+            comfy_latest.io = comfy_io
+            comfy_latest.ui = comfy_ui
+            comfy_api.latest = comfy_latest
+            comfy_mod = types.ModuleType("comfy")
+            comfy_mod.__path__ = []
+            comfy_mm = types.ModuleType("comfy.model_management")
+            comfy_mm.processing_interrupted = lambda: False
+            comfy_nt = types.ModuleType("comfy.nested_tensor")
+            comfy_nt.NestedTensor = type("NestedTensor", (), {})
+            comfy_mod.model_management = comfy_mm
+            comfy_mod.nested_tensor = comfy_nt
+            comfy_extras = types.ModuleType("comfy_extras")
+            comfy_extras.__path__ = []
+            comfy_extras_audio = types.ModuleType("comfy_extras.nodes_audio")
+            comfy_extras_audio.load = lambda *_a, **_kw: None
+            comfy_extras.nodes_audio = comfy_extras_audio
+            for name, mod in [
+                ("folder_paths", fp),
+                ("comfy_api", comfy_api),
+                ("comfy_api.latest", comfy_latest),
+                ("comfy_api.latest.io", comfy_io),
+                ("comfy_api.latest.ui", comfy_ui),
+                ("comfy", comfy_mod),
+                ("comfy.model_management", comfy_mm),
+                ("comfy.nested_tensor", comfy_nt),
+                ("comfy_extras", comfy_extras),
+                ("comfy_extras.nodes_audio", comfy_extras_audio),
+            ]:
+                if name in sys.modules:
+                    saved_modules[name] = sys.modules[name]
+                else:
+                    injected.append(name)
+                sys.modules[name] = mod
+            loaded_nodes_with_stubs = True
+        try:
+            from h3_continuity import nodes
+        finally:
+            if loaded_nodes_with_stubs:
+                sys.modules.pop("h3_continuity.nodes", None)
+            for name in injected:
+                sys.modules.pop(name, None)
+            sys.modules.update(saved_modules)
+
+        sr = 24000
+        wave_a = torch.ones((2, sr * 2), dtype=torch.float32)
+        wave_b = -torch.ones((2, sr * 2), dtype=torch.float32)
+        wave_br = torch.full((2, sr), 0.5, dtype=torch.float32)
+        entry_a = {"stem": "seg_a", "frames": 48, "context_frames": 0, "audio_sample_rate": sr, "timeline": {"box": "b1"}}
+        entry_b = {"stem": "seg_b", "frames": 48, "context_frames": 0, "audio_sample_rate": sr, "timeline": {"box": "b2"}}
+        entry_inserted = {"stem": "br_ins", "box": "b2", "frames": 24, "context_frames": 0, "audio_sample_rate": sr, "timeline": {"mode": "insert"}}
+        entry_edit = {
+            "stem": "br_edit",
+            "box": "b2",
+            "frames": 20,
+            "context_frames": 0,
+            "audio_sample_rate": sr,
+            "timeline": {"mode": "edit", "left": 10, "right": 10, "audio_mode": "keep_original"},
+        }
+        timeline = SimpleNamespace(
+            boxes=[SimpleNamespace(id="b1"), SimpleNamespace(id="b2")],
+            cut_transitions=[{"before": "b2", "type": "none", "frames": 0, "audio_offset": -12, "audio_crossfade": 4}],
+        )
+        wave_map = {"seg_a": wave_a, "seg_b": wave_b, "br_ins": wave_br, "br_edit": wave_br}
+
+        captured = []
+
+        def _fake_assemble(items, loop_wrap=False, cut_audio=None):
+            captured.append(cut_audio)
+            return torch.zeros((2, sr)), sr
+
+        with mock.patch.object(nodes.store, "load_waveform", side_effect=lambda _f, e: wave_map[e["stem"]]), \
+             mock.patch.object(nodes.media, "assemble_entry_audio", side_effect=_fake_assemble):
+            # 1) Plain cut without bridge -> attaches cut_audio to b2
+            nodes._generated_audio("/tmp", [(entry_a, 0, 48, False), (entry_b, 0, 48, False)], timeline=timeline)
+            self.assertEqual(len(captured), 1)
+            self.assertIsNotNone(captured[-1])
+            self.assertEqual(captured[-1][1], {"offset_frames": -12, "crossfade_frames": 4})
+
+            # 2) Inserted AI bridge between b1 and b2 -> never attaches cut_audio
+            nodes._generated_audio(
+                "/tmp",
+                [(entry_a, 0, 48, False), (entry_inserted, 0, 24, True), (entry_b, 0, 48, False)],
+                timeline=timeline,
+            )
+            self.assertIsNone(captured[-1])
+
+            # 3) Expanded keep_original edit bridge between b1 and b2 -> never attaches cut_audio
+            nodes._generated_audio(
+                "/tmp",
+                [(entry_a, 0, 38, False), (entry_edit, 0, 20, False), (entry_b, 10, 38, False)],
+                manifest={"segments": [entry_a, entry_b]},
+                timeline=timeline,
+            )
+            self.assertIsNone(captured[-1])
 
 
 if __name__ == "__main__":

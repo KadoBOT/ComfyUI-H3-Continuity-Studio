@@ -163,11 +163,11 @@ def parse_cut_transitions(raw, parsed, requires, *, error_fn, previous_index_fn,
         if "bypass" in item or bypass:
             entry["bypass"] = bypass
 
-        # Bridge conflict rule: cannot run both an active AI bridge and an active visual transition on the same cut.
-        if is_visual_active(entry) and before in active_bridges:
+        # Bridge conflict rule: cannot run both an active AI bridge and any active cut transition on the same cut.
+        if is_active(entry) and before in active_bridges:
             raise error_fn(
                 f"cut transition {n} into box {position + 1} conflicts with an active AI bridge on the same cut: "
-                "bypass or remove the AI bridge, or bypass the visual transition"
+                "bypass or remove the AI bridge, or bypass the cut transition"
             )
 
         taken[before] = index
@@ -342,21 +342,25 @@ def resolve_audio_cut(
         used_handle = 0
 
     want_fade = max(0, round(int(crossfade_frames or 0) * sr / float(fps)))
-    # Available non-padded samples on each side of the shifted cut boundary
-    avail_left = min(max(0, prev_vis + shift), max(0, curr_handle + shift))
-    avail_right = min(max(0, curr_vis - shift), max(0, prev_handle - shift))
-    if want_fade > 0 and (avail_left + avail_right) > 0:
-        half_l = want_fade // 2
-        half_r = want_fade - half_l
-        fade_left = min(half_l, avail_left)
-        fade_right = min(half_r, avail_right)
-        rem = want_fade - (fade_left + fade_right)
-        if rem > 0 and fade_left < avail_left:
-            add = min(rem, avail_left - fade_left)
+    # Available timeline spans around the shifted cut boundary, bounded by each clip's real waveform length
+    left_span = max(0, prev_vis + shift)
+    right_span = max(0, curr_vis - shift)
+    avail_a = prev_vis + prev_handle
+    avail_b = curr_vis + curr_handle
+    max_fade = min(left_span + right_span, avail_a, avail_b)
+    fade_samples = min(want_fade, max_fade)
+    if fade_samples > 0:
+        half_l = fade_samples // 2
+        half_r = fade_samples - half_l
+        fade_left = min(half_l, left_span)
+        fade_right = min(half_r, right_span)
+        rem = fade_samples - (fade_left + fade_right)
+        if rem > 0 and fade_left < left_span:
+            add = min(rem, left_span - fade_left)
             fade_left += add
             rem -= add
-        if rem > 0 and fade_right < avail_right:
-            add = min(rem, avail_right - fade_right)
+        if rem > 0 and fade_right < right_span:
+            add = min(rem, right_span - fade_right)
             fade_right += add
         fade_samples = fade_left + fade_right
     else:
