@@ -158,6 +158,30 @@ class DeliveryRegistryAndProbingTest(unittest.TestCase):
         self.assertNotEqual(delivery.delivery_fingerprint_key(base), delivery.delivery_fingerprint_key(prores))
         self.assertNotEqual(delivery.delivery_fingerprint_key(base), delivery.delivery_fingerprint_key(mixed))
 
+    def test_resolve_delivery_spec_audio_clip_protection(self):
+        default_spec = delivery.resolve_delivery_spec({"quality": "master"}, check_available=False)
+        self.assertTrue(default_spec["audio_clip_protection"])
+        self.assertTrue(default_spec["is_default_mp4"])
+        self.assertIsNone(delivery.delivery_fingerprint_key(default_spec))
+
+        unprotected = delivery.resolve_delivery_spec({"quality": "master", "audio_clip_protection": False}, check_available=False)
+        self.assertFalse(unprotected["audio_clip_protection"])
+        self.assertFalse(unprotected["is_default_mp4"])
+        fp_unprotected = delivery.delivery_fingerprint_key(unprotected)
+        self.assertIsNotNone(fp_unprotected)
+        self.assertFalse(fp_unprotected["audio_clip_protection"])
+
+        mix_protected = delivery.resolve_delivery_spec({"audio_routing": "mix", "audio_clip_protection": True}, check_available=False)
+        mix_unprotected = delivery.resolve_delivery_spec({"audio_routing": "mix", "audio_clip_protection": False}, check_available=False)
+        self.assertNotEqual(
+            delivery.delivery_fingerprint_key(mix_protected),
+            delivery.delivery_fingerprint_key(mix_unprotected),
+        )
+
+        for bad in ("false", "true", 0, 1):
+            with self.assertRaises(ValueError):
+                delivery.resolve_delivery_spec({"audio_clip_protection": bad}, check_available=False)
+
 
 class RealPyAVEncodingAndStemsTest(unittest.TestCase):
     def test_encode_and_decode_mezzanine_formats(self):
@@ -1277,6 +1301,389 @@ class StemPipelineAndCleanupTest(unittest.TestCase):
                 self.assertFalse(res_waiting["ok"])
                 self.assertIn("waiting for layer L1", res_waiting["error"])
                 self.assertEqual(make_true_called, [])
+
+
+class ManagedExportWorkflowTest(unittest.TestCase):
+    def _build_harness(self, tmp, *, project, manifest_data, build_fn=None, full_video_states=None,
+                       track_states=None, expected_export_fn=None):
+        import contextlib
+        import time
+        import types
+
+        saved = {}
+
+        def _set_mod(name, mod):
+            if name not in saved:
+                saved[name] = sys.modules.get(name)
+            sys.modules[name] = mod
+
+        def _restore():
+            for name, prev in saved.items():
+                if prev is None:
+                    sys.modules.pop(name, None)
+                else:
+                    sys.modules[name] = prev
+
+        self.addCleanup(_restore)
+
+        arts, out_root, APIError = ArtifactsMultiFormatTest()._make_artifacts(tmp)
+        seq_dir = out_root / "h3_sequences" / project["sequence"]
+        seq_dir.mkdir(parents=True, exist_ok=True)
+
+        # Ensure prompt_spec stub/real module exists for service.py import
+        if "h3_continuity.prompt_spec" not in sys.modules:
+            _set_mod("h3_continuity.prompt_spec", types.ModuleType("h3_continuity.prompt_spec"))
+        contracts = sys.modules["h3_continuity.timeline_api.contracts"]
+        if not hasattr(contracts, "API_VERSION"):
+            contracts.API_VERSION = 1
+        if not hasattr(contracts, "LIMITS"):
+            contracts.LIMITS = {}
+        if not hasattr(contracts, "SCHEMAS"):
+            contracts.SCHEMAS = {}
+        if not hasattr(contracts, "schemas"):
+            contracts.schemas = lambda: {}
+        if not hasattr(contracts, "validate"):
+            contracts.validate = lambda _name, body: body
+        for mod_name, attr_name in (
+            ("h3_continuity.timeline_api.records", "Records"),
+            ("h3_continuity.timeline_api.profiles", "Profiles"),
+            ("h3_continuity.timeline_api.jobs", "Jobs"),
+        ):
+            if mod_name not in sys.modules:
+                m = types.ModuleType(mod_name)
+                setattr(m, attr_name, object)
+                _set_mod(mod_name, m)
+
+        # Provide pure-Python store stub with authentic full_video_fingerprint (no numpy/torch required)
+        import hashlib as _hashlib
+
+        store_mod = types.ModuleType("h3_continuity.store")
+        manifest_box = {"data": manifest_data}
+        store_mod.sequence_dir = lambda root, name: os.path.join(root, name)
+        store_mod.load_manifest = lambda folder: manifest_box["data"]
+
+        def _full_video_fingerprint(folder, manifest, bridges=(), soundtrack_sources=(), *, blend_seams=True,
+                                    loop_trim=False, cut_transitions=(), delivery_key=None):
+            sources = []
+            for entry in [*manifest.get("segments", []), *bridges]:
+                if not entry.get("video"):
+                    return None
+                vfile = entry["video"]["file"]
+                try:
+                    st = os.stat(os.path.join(folder, vfile))
+                except FileNotFoundError:
+                    return None
+                sources.append([entry, [[vfile, st.st_mtime_ns, st.st_size]]])
+            if sources and soundtrack_sources:
+                sources.append(["soundtrack", list(soundtrack_sources)])
+            if sources and loop_trim:
+                sources.append(["loop_trim", True])
+            if sources and cut_transitions:
+                sources.append(["cut_transitions", list(cut_transitions)])
+            if sources and delivery_key:
+                sources.append(["delivery", delivery_key])
+            prefix = "smallest-clip-size-1" if blend_seams else "fast-draft-1"
+            return _hashlib.sha1(json.dumps([prefix, sources], sort_keys=True).encode("utf-8")).hexdigest() if sources else None
+
+        store_mod.full_video_fingerprint = _full_video_fingerprint
+        _set_mod("h3_continuity.store", store_mod)
+
+        wait_calls = []
+        fv_states = full_video_states if full_video_states is not None else {}
+        tr_states = track_states if track_states is not None else {}
+
+        nodes_mod = types.ModuleType("h3_continuity.nodes")
+        nodes_mod.sequences_root = lambda: str(out_root / "h3_sequences")
+
+        @contextlib.contextmanager
+        def _read_lock(_folder):
+            yield
+
+        def _wait_full_video(folder, timeout=None):
+            # Mirror real nodes.wait_full_video: adding timeout to time.monotonic() raises TypeError on strings.
+            if timeout is not None:
+                _ = time.monotonic() + timeout
+            wait_calls.append((folder, timeout))
+
+        nodes_mod.sequence_read_lock = _read_lock
+        nodes_mod.wait_full_video = _wait_full_video
+        nodes_mod.full_video_state = lambda folder, kind="full": dict(
+            fv_states.get(kind, {"building": False, "fingerprint": None, "error": None})
+        )
+        _set_mod("h3_continuity.nodes", nodes_mod)
+
+        track_mod = types.ModuleType("h3_continuity.track_output")
+        track_mod.state = lambda folder, mode, quality="master": dict(
+            tr_states.get((mode, quality), {"building": False, "key": None, "error": None})
+        )
+        track_mod.delivery_state = lambda folder: dict(
+            tr_states.get(("delivery", "any"), {"building": False, "error": None})
+        )
+        track_mod.fingerprint = lambda folder, parsed, manifest, mode, crf=16, quality="master", **kw: (
+            f"track_fp_{mode}_{quality}_{(delivery.delivery_fingerprint_key(kw.get('delivery')) or {}).get('container', 'mp4')}"
+        )
+        _set_mod("h3_continuity.track_output", track_mod)
+
+        build_requests = []
+        stem_requests = []
+        tn_mod = types.ModuleType("h3_continuity.timeline_node")
+        tn_mod.FULL_VIDEO_CRF = 16
+
+        def _request_video_build(req):
+            build_requests.append(dict(req))
+            if build_fn is not None:
+                return build_fn(req, seq_dir, manifest_box)
+            return {"ok": True}
+
+        def _request_export_stems(req):
+            stem_requests.append(dict(req))
+            return {"ok": True, "format": req.get("stem_format", "wav"), "audio_routing": req.get("audio_routing", "mix"), "stems": []}
+
+        tn_mod.request_video_build = _request_video_build
+        tn_mod.request_export_stems = _request_export_stems
+        if expected_export_fn is not None:
+            tn_mod.expected_video_export = expected_export_fn
+        _set_mod("h3_continuity.timeline_node", tn_mod)
+
+        service_mod = _load_module("h3_continuity.timeline_api.service", "h3_continuity/timeline_api/service.py")
+
+        class StubRecords:
+            def get_project(self, project_id):
+                return dict(project, id=project_id)
+
+        api = object.__new__(service_mod.TimelineAPI)
+        api.artifacts = arts
+        api.records = StubRecords()
+        return api, seq_dir, store_mod, APIError, wait_calls, build_requests, stem_requests, manifest_box
+
+    def _base_project(self, *, fps=24, boxes=None, extra_timeline=None):
+        tl = {"boxes": boxes or [{"id": "b1", "prompt": "a cat", "frames": 12, "exact": True}]}
+        if extra_timeline:
+            tl.update(extra_timeline)
+        return {
+            "id": "proj_1",
+            "sequence": "demo",
+            "revision": 2,
+            "lease": None,
+            "profile_sha256": "prof_sha",
+            "profile_snapshot": {"output_fps": fps},
+            "prepared": {"timeline": tl, "settings": {"width": 256, "height": 144}},
+        }
+
+    def test_export_project_video_default_mp4_and_custom_delivery_waits_with_numeric_timeout(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = self._base_project(fps=24)
+            manifest = {"segments": [{"index": 1, "stem": "seg1", "frames": 12, "video": {"file": "seg1.mp4", "fps": 24}}]}
+
+            def _on_build(req, seq_dir, mbox):
+                spec = delivery.resolve_delivery_spec(req, default_crf=16, check_available=False)
+                dkey = delivery.delivery_fingerprint_key(spec)
+                if spec["is_default_mp4"]:
+                    fname = "demo_full.mp4"
+                    _encode_synthetic_video(seq_dir / fname, container_name="mp4", video_codec_key="H.264", audio_format_key="aac", num_frames=12)
+                    fp = store_mod.full_video_fingerprint(str(seq_dir), mbox["data"], (), (), blend_seams=True)
+                    mbox["data"]["full_video"] = {"file": fname, "sources": fp, "output_frames": 12}
+                else:
+                    fname = "demo_prores.mov"
+                    _encode_synthetic_video(seq_dir / fname, container_name="mov", video_codec_key="ProRes 422 HQ", audio_format_key="pcm_s24le", num_frames=12)
+                    fp = store_mod.full_video_fingerprint(str(seq_dir), mbox["data"], (), (), blend_seams=True, delivery_key=dkey)
+                    mbox["data"]["delivery_video"] = {
+                        "file": fname, "sources": fp, "output_frames": 12,
+                        "delivery": {k: v for k, v in spec.items() if k != "is_default_mp4"},
+                    }
+                return {"ok": True}
+
+            api, seq_dir, store_mod, _APIError, wait_calls, _reqs, _sreqs, _mbox = self._build_harness(
+                tmp, project=project, manifest_data=manifest, build_fn=_on_build,
+            )
+            _encode_synthetic_video(seq_dir / "seg1.mp4", container_name="mp4", video_codec_key="H.264", audio_format_key="aac", num_frames=12)
+
+            # 1. Default master MP4 export
+            res_mp4 = api.export_project("proj_1", {"kind": "video", "expected_revision": 2, "quality": "master"})
+            self.assertEqual(res_mp4["kind"], "video")
+            self.assertEqual(res_mp4["artifact"]["extension"], ".mp4")
+            self.assertEqual(res_mp4["artifact"]["frames"], 12)
+            self.assertEqual(len(wait_calls), 1)
+            self.assertIsInstance(wait_calls[0][1], (int, float))
+            self.assertGreater(wait_calls[0][1], 0)
+
+            # 2. Custom ProRes 422 HQ MOV export
+            res_mov = api.export_project(
+                "proj_1",
+                {"kind": "video", "expected_revision": 2, "quality": "master", "profile": "prores_422_hq_mov"},
+            )
+            self.assertEqual(res_mov["artifact"]["extension"], ".mov")
+            self.assertEqual(res_mov["artifact"]["video_codec"], "prores")
+            self.assertEqual(res_mov["artifact"]["frames"], 12)
+            self.assertEqual(len(wait_calls), 2)
+            self.assertIsInstance(wait_calls[1][1], (int, float))
+
+    def test_export_project_custom_delivery_failure_and_timeout_never_fall_back_to_default_mp4(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = self._base_project(fps=24)
+            manifest = {"segments": [{"index": 1, "stem": "seg1", "frames": 12, "video": {"file": "seg1.mp4", "fps": 24}}]}
+            fv_states = {}
+            api, seq_dir, store_mod, APIError, _waits, _reqs, _sreqs, mbox = self._build_harness(
+                tmp, project=project, manifest_data=manifest, full_video_states=fv_states,
+            )
+            _encode_synthetic_video(seq_dir / "seg1.mp4", container_name="mp4", video_codec_key="H.264", audio_format_key="aac", num_frames=12)
+            _encode_synthetic_video(seq_dir / "demo_full.mp4", container_name="mp4", video_codec_key="H.264", audio_format_key="aac", num_frames=12)
+            master_fp = store_mod.full_video_fingerprint(str(seq_dir), mbox["data"], (), (), blend_seams=True)
+            mbox["data"]["full_video"] = {"file": "demo_full.mp4", "sources": master_fp, "output_frames": 12}
+            mbox["data"]["draft_video"] = {"file": "demo_full.mp4", "sources": master_fp, "output_frames": 12}
+
+            spec = delivery.resolve_delivery_spec({"profile": "prores_422_hq_mov", "quality": "master"}, default_crf=16, check_available=False)
+            custom_fp = store_mod.full_video_fingerprint(
+                str(seq_dir), mbox["data"], (), (), blend_seams=True, delivery_key=delivery.delivery_fingerprint_key(spec),
+            )
+
+            # 1. Background delivery build error -> 422 export_failed, no fallback to full_video
+            fv_states["delivery"] = {"building": False, "fingerprint": custom_fp, "error": "ProRes encoder failed"}
+            with self.assertRaises(APIError) as ctx:
+                api.export_project("proj_1", {"kind": "video", "expected_revision": 2, "quality": "master", "profile": "prores_422_hq_mov"})
+            self.assertEqual(ctx.exception.status, 422)
+            self.assertEqual(ctx.exception.code, "export_failed")
+            self.assertIn("ProRes encoder failed", ctx.exception.message)
+
+            # 2. Background delivery build still running after wait timeout -> 422 export_failed
+            fv_states["delivery"] = {"building": True, "fingerprint": custom_fp, "error": None}
+            with self.assertRaises(APIError) as ctx:
+                api.export_project("proj_1", {"kind": "video", "expected_revision": 2, "quality": "master", "profile": "prores_422_hq_mov"})
+            self.assertEqual(ctx.exception.status, 422)
+            self.assertEqual(ctx.exception.code, "export_failed")
+            self.assertIn("timed out", ctx.exception.message)
+
+            # 3. Stale delivery_video with mismatched fingerprint -> 422 export_failed, no fallback
+            fv_states["delivery"] = {"building": False, "fingerprint": None, "error": None}
+            mbox["data"]["delivery_video"] = {"file": "demo_full.mp4", "sources": "stale_fingerprint", "output_frames": 12}
+            with self.assertRaises(APIError) as ctx:
+                api.export_project("proj_1", {"kind": "video", "expected_revision": 2, "quality": "master", "profile": "prores_422_hq_mov"})
+            self.assertEqual(ctx.exception.status, 422)
+            self.assertEqual(ctx.exception.code, "export_failed")
+
+            # 4. Multi-track custom delivery failure never falls back to track_full
+            track_project = self._base_project(
+                fps=24,
+                boxes=[{"id": "b1", "prompt": "a cat", "frames": 12, "exact": True, "track": "t1", "start": 0}],
+                extra_timeline={
+                    "requires": ["timeline-tracks-1"],
+                    "tracks": [{"id": "t1", "type": "video", "name": "V1"}],
+                },
+            )
+            tr_manifest = {
+                "segments": [{"index": 1, "stem": "seg1", "frames": 12, "video": {"file": "seg1.mp4", "fps": 24}}],
+                "track_full": {"file": "demo_full.mp4", "sources": "track_fp_full_master_mp4", "frames": 12, "output_frames": 12},
+            }
+            tr_states = {("full", "delivery:track_fp_ful"): {"building": False, "key": "track_fp_full_master_mov", "error": "Track encode failed"}}
+            tr_api, tr_dir, _s, tr_APIError, _w, _r, _sr, _mb = self._build_harness(
+                tmp, project=track_project, manifest_data=tr_manifest, track_states=tr_states,
+            )
+            _encode_synthetic_video(tr_dir / "demo_full.mp4", container_name="mp4", video_codec_key="H.264", audio_format_key="aac", num_frames=12)
+            with self.assertRaises(tr_APIError) as ctx:
+                tr_api.export_project("proj_1", {"kind": "video", "expected_revision": 2, "quality": "master", "profile": "prores_422_hq_mov"})
+            self.assertEqual(ctx.exception.status, 422)
+            self.assertEqual(ctx.exception.code, "export_failed")
+            self.assertIn("Track encode failed", ctx.exception.message)
+
+    def test_export_project_verifies_non_24fps_and_edited_timelines(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            # 1. 48fps export with authoritative persisted output_frames
+            project_48 = self._base_project(fps=48)
+            manifest_48 = {"segments": [{"index": 1, "stem": "seg1", "frames": 12, "video": {"file": "seg1.mp4", "fps": 48}}]}
+            api, seq_dir, store_mod, _APIError, _w, _r, _sr, mbox = self._build_harness(
+                tmp, project=project_48, manifest_data=manifest_48,
+            )
+            _encode_synthetic_video(seq_dir / "seg1.mp4", container_name="mp4", video_codec_key="H.264", audio_format_key="aac", fps=48, num_frames=24)
+            _encode_synthetic_video(seq_dir / "demo_full.mp4", container_name="mp4", video_codec_key="H.264", audio_format_key="aac", fps=48, num_frames=24)
+            fp_48 = store_mod.full_video_fingerprint(str(seq_dir), mbox["data"], (), (), blend_seams=True)
+            mbox["data"]["full_video"] = {"file": "demo_full.mp4", "sources": fp_48, "output_frames": 24}
+
+            res = api.export_project("proj_1", {"kind": "video", "expected_revision": 2, "quality": "master"})
+            self.assertEqual(res["artifact"]["frames"], 24)
+            self.assertEqual(res["artifact"]["fps"], 48)
+
+            # 2. Legacy single-track manifest (no output_frames) with 48fps + trim + insert bridge + freeze hold + loop_trim
+            # Box 1: raw 39 frames, trim_in=2, trim_out=12 -> 10 visible frames
+            # Insert bridge before b2: 12 frames (valid bridge length)
+            # Box 2: raw 39 frames, freeze hold 8 frames -> 8 visible frames
+            # Box 3: 10 frames with loop_to_start=True -> loop_trim trims 1 frame (10 -> 9)
+            # Timeline units [10, 12, 8, 9] -> at 48fps = 20 + 24 + 16 + 18 = 78 output frames
+            # (Raw box sum would have been 39 + 39 + 10 = 88, which previously triggered 422 media_invalid.)
+            edited_project = self._base_project(
+                fps=48,
+                boxes=[
+                    {"id": "b1", "prompt": "shot 1", "frames": 39, "exact": True, "trim_in": 2, "trim_out": 12},
+                    {"id": "b2", "prompt": "shot 2", "frames": 39, "exact": True, "cut": True,
+                     "freeze": {"source_take": "take_1", "source_frame": 0, "frames": 8}},
+                    {"id": "b3", "prompt": "shot 3", "frames": 10, "exact": True, "cut": True, "loop_to_start": True},
+                ],
+                extra_timeline={
+                    "bridges": [{"before": "b2", "frames": 12, "mode": "insert"}],
+                },
+            )
+            edited_manifest = {"segments": [{"index": 1, "stem": "seg1", "frames": 39, "video": {"file": "seg1.mp4", "fps": 48}}]}
+            ed_api, ed_dir, ed_store, _ed_err, _w2, _r2, _sr2, ed_mbox = self._build_harness(
+                tmp, project=edited_project, manifest_data=edited_manifest,
+            )
+            _encode_synthetic_video(ed_dir / "seg1.mp4", container_name="mp4", video_codec_key="H.264", audio_format_key="aac", fps=48, num_frames=24)
+            _encode_synthetic_video(ed_dir / "edited_full.mp4", container_name="mp4", video_codec_key="H.264", audio_format_key="aac", fps=48, num_frames=78)
+            ed_fp = ed_store.full_video_fingerprint(str(ed_dir), ed_mbox["data"], (), (), blend_seams=True, loop_trim=True)
+            # Legacy record intentionally omits output_frames
+            ed_mbox["data"]["full_video"] = {"file": "edited_full.mp4", "sources": ed_fp}
+
+            res_ed = ed_api.export_project("proj_1", {"kind": "video", "expected_revision": 2, "quality": "master"})
+            self.assertEqual(res_ed["artifact"]["frames"], 78)
+            self.assertEqual(res_ed["artifact"]["fps"], 48)
+
+    def test_audio_clip_protection_propagates_to_mix_audio_buses(self):
+        # 1. Verify export_project forwards audio_clip_protection=False for both stems and video
+        with tempfile.TemporaryDirectory() as tmp:
+            project = self._base_project(fps=24)
+            manifest = {"segments": [{"index": 1, "stem": "seg1", "frames": 12, "video": {"file": "seg1.mp4", "fps": 24}}]}
+
+            def _on_build(req, seq_dir, mbox):
+                spec = delivery.resolve_delivery_spec(req, default_crf=16, check_available=False)
+                _encode_synthetic_video(seq_dir / "unprot.mp4", container_name="mp4", video_codec_key="H.264", audio_format_key="aac", num_frames=12)
+                fp = store_mod.full_video_fingerprint(
+                    str(seq_dir), mbox["data"], (), (), blend_seams=True,
+                    delivery_key=delivery.delivery_fingerprint_key(spec),
+                )
+                mbox["data"]["delivery_video"] = {"file": "unprot.mp4", "sources": fp, "output_frames": 12, "delivery": spec}
+                return {"ok": True}
+
+            api, seq_dir, store_mod, _APIError, _waits, build_reqs, stem_reqs, _mbox = self._build_harness(
+                tmp, project=project, manifest_data=manifest, build_fn=_on_build,
+            )
+            _encode_synthetic_video(seq_dir / "seg1.mp4", container_name="mp4", video_codec_key="H.264", audio_format_key="aac", num_frames=12)
+
+            api.export_project(
+                "proj_1",
+                {"kind": "stems", "expected_revision": 2, "audio_routing": "mix", "audio_clip_protection": False},
+            )
+            self.assertFalse(stem_reqs[-1]["audio_clip_protection"])
+
+            res = api.export_project(
+                "proj_1",
+                {"kind": "video", "expected_revision": 2, "quality": "master", "audio_routing": "mix", "audio_clip_protection": False},
+            )
+            self.assertFalse(build_reqs[-1]["audio_clip_protection"])
+            self.assertFalse(res["delivery"]["audio_clip_protection"])
+
+        # 2. Verify mix_audio_buses honors clip_protect=False (allows peak > 1.0) vs clip_protect=True (<= 1.0)
+        sr = 48000
+        gen = ([[0.8] * 64, [0.8] * 64], sr)
+        st = ([[0.8] * 64, [0.8] * 64], sr)
+        limited, _ = delivery.mix_audio_buses(gen, st, mode="mix", clip_protect=True)
+        unlimited, _ = delivery.mix_audio_buses(gen, st, mode="mix", clip_protect=False)
+        self.assertLessEqual(max(abs(x) for ch in limited for x in ch), 1.0)
+        self.assertGreater(max(abs(x) for ch in unlimited for x in ch), 1.5)
+
+        # 3. Verify nodes._assemble_routed_audio and track_output.build wire clip_protect from spec
+        nodes_src = (REPO_ROOT / "h3_continuity/nodes.py").read_text(encoding="utf-8")
+        track_src = (REPO_ROOT / "h3_continuity/track_output.py").read_text(encoding="utf-8")
+        self.assertIn('clip_protect=clip_protect', nodes_src)
+        self.assertIn('spec.get("audio_clip_protection", True)', nodes_src)
+        self.assertIn("clip_protect=bool(spec.get('audio_clip_protection', True))", track_src)
 
 
 if __name__ == "__main__":

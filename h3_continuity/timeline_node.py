@@ -2449,12 +2449,17 @@ def _render_flf2va_bridge(state, parsed, name, folder, manifest, by_index, is_do
         left = int(bridge_spec["left"])
         right = int(bridge_spec["right"])
         ref_n = bridges.EDIT_REF_FRAMES
-        v_b = rules.visible_frames(parsed, after_idx)
-        anchor_a = v_a - left - 1
-        anchor_b = right
+        bounds = bridges.edit_surviving_bounds(parsed, bridge_spec)
+        if bounds is not None:
+            a_min, anchor_a = bounds.a_min, bounds.a_max
+            anchor_b, b_max = bounds.b_min, bounds.b_max
+        else:
+            v_b = rules.visible_frames(parsed, after_idx)
+            a_min, anchor_a = 0, v_a - left - 1
+            anchor_b, b_max = right, v_b - 1
         # Off-grid / <5f-surviving fallback: two separate cut-free 5f surviving reference clips + outer AddGuide.
-        a_indices = [max(0, anchor_a - (ref_n - 1) + i) for i in range(ref_n)]
-        b_indices = [min(v_b - 1, anchor_b + i) for i in range(ref_n)]
+        a_indices = [max(a_min, anchor_a - (ref_n - 1) + i) for i in range(ref_n)]
+        b_indices = [min(b_max, anchor_b + i) for i in range(ref_n)]
         a_ref_srgb = _extract_visible_frames_srgb(folder, parsed, manifest, before_idx, a_indices, width, height, vae=vae)
         b_ref_srgb = _extract_visible_frames_srgb(folder, parsed, manifest, after_idx, b_indices, width, height, vae=vae)
         images_arg = {"video1": a_ref_srgb, "video2": b_ref_srgb}
@@ -2751,6 +2756,77 @@ def request_status(body, *, materialize=False, materialize_video=None, include_c
                                         background_video=background_video)
     except (AttributeError, OverflowError, TypeError, ValueError, OSError) as error:
         return {"ok": False, "error": str(error)}
+
+
+def expected_video_export(body, manifest, delivery_spec):
+    """Return `(track_mode, [(manifest_key, expected_fingerprint), ...])` for a video export request."""
+    quality = body.get("quality", "draft")
+    parsed, folder, known, context = read_request(body)
+    effective_crf = delivery_spec["crf"] if delivery_spec.get("crf") is not None else FULL_VIDEO_CRF
+    is_default_mp4 = bool(delivery_spec.get("is_default_mp4", True))
+    pin_audio = bool(known.get("pin_target_audio"))
+    bridge_known = bridges.settings(
+        known.get("width"), known.get("height"), context,
+        known.get("carry_audio"), audio_context_frames=known.get("audio_context_frames", 0),
+        trigger_words=known.get("trigger_words"),
+    )
+    keys = bridges.splice(parsed, bridge_known, folder=folder, manifest=manifest, pin_target_audio=pin_audio)
+    spliced = bridges.spliced(folder, manifest, keys, timeline=parsed) if keys else []
+    track_mode = parsed.tracks is not None
+    if track_mode:
+        active_bridge_ids = {e["box"] for e in spliced}
+        if not is_default_mp4:
+            fp = track_output.fingerprint(
+                folder, parsed, manifest, "full", effective_crf, quality=quality,
+                active_bridges=active_bridge_ids, delivery=delivery_spec,
+            )
+            return True, [("track_delivery", fp)]
+        master_fp = track_output.fingerprint(
+            folder, parsed, manifest, "full", effective_crf, quality="master",
+            active_bridges=active_bridge_ids, delivery=delivery_spec,
+        )
+        if quality == "master":
+            return True, [("track_full", master_fp)]
+        draft_fp = track_output.fingerprint(
+            folder, parsed, manifest, "full", effective_crf, quality="draft",
+            active_bridges=active_bridge_ids, delivery=delivery_spec,
+        )
+        return True, [("track_full", master_fp), ("track_draft", draft_fp)]
+
+    count = len(parsed.boxes)
+    has_edits = any(stacks.has_clip_edits(parsed, i) for i in range(count))
+    view = manifest
+    if parsed.layers or has_edits:
+        view, _ = stacks.substitute(folder, parsed, manifest, count, effective_crf, partial=True, make=False)
+    joined = {**view, "segments": store.placed(view, count)}
+    current_takes = replacement_candidates.takes(folder, parsed, manifest) if parsed.replacements else None
+    _, replaced, _ = replacement_states(
+        folder, parsed, manifest, set(range(count)), bridge_known, current_takes=current_takes,
+    )
+    soundtrack = audio_tracks.marked(parsed, manifest.get("reference_audio"))
+    sources = audio_tracks.soundtrack_sources(soundtrack)
+    loop_trim = rules.is_loop_trim_active(parsed)
+    from . import cut_transitions as ct
+    ct_fp = ct.fingerprint_payload(getattr(parsed, "cut_transitions", None))
+    dkey = media.delivery_fingerprint_key(delivery_spec)
+    if not is_default_mp4:
+        fp = store.full_video_fingerprint(
+            folder, joined, [*spliced, *replaced], sources,
+            blend_seams=(quality == "master"), loop_trim=loop_trim,
+            cut_transitions=ct_fp, delivery_key=dkey,
+        )
+        return False, [("delivery_video", fp)]
+    master_fp = store.full_video_fingerprint(
+        folder, joined, [*spliced, *replaced], sources,
+        blend_seams=True, loop_trim=loop_trim, cut_transitions=ct_fp,
+    )
+    if quality == "master":
+        return False, [("full_video", master_fp)]
+    draft_fp = store.full_video_fingerprint(
+        folder, joined, [*spliced, *replaced], sources,
+        blend_seams=False, loop_trim=loop_trim, cut_transitions=ct_fp,
+    )
+    return False, [("full_video", master_fp), ("draft_video", draft_fp)]
 
 
 def request_video_build(body, *, managed_owner=None, cancelled=None):
@@ -4944,11 +5020,11 @@ class H3C_Timeline(io.ComfyNode):
                 elif audio_latent.shape[-1] > expected_ticks:
                     audio_latent = audio_latent[..., :expected_ticks]
             else:
-                base_pair = stacks._resolve_base_entry(folder, parsed, manifest, index)
-                if base_pair is not None and store.has_segment_latents(*base_pair):
-                    _, base_audio = store.load_segment_latents(*base_pair)
-                    base_ctx = int(base_pair[1].get("context_frames") or 0)
-                    t0 = timing.ticks_for_frames(base_ctx)
+                audio_pair = stacks._resolve_audio_base_entry(folder, parsed, manifest, index)
+                if audio_pair is not None and store.has_segment_latents(*audio_pair):
+                    _, base_audio = store.load_segment_latents(*audio_pair)
+                    audio_ctx = int(audio_pair[1].get("context_frames") or 0)
+                    t0 = timing.ticks_for_frames(audio_ctx)
                     audio_latent = base_audio[:1, ..., t0:t0 + expected_ticks].clone()
                     if audio_latent.shape[-1] < expected_ticks:
                         audio_latent = torch.nn.functional.pad(audio_latent, (0, expected_ticks - audio_latent.shape[-1]))

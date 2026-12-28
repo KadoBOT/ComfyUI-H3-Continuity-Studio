@@ -15,8 +15,68 @@ from .assets import cached_file_hash, contained
 
 _records_provider = None
 LOGGER = logging.getLogger(__name__)
+EXPORT_WAIT_TIMEOUT = 600.0
 
 _cached_file_hash = cached_file_hash
+
+
+def _fallback_output_frames(project, rec, parsed):
+    """Timeline-aware output frame count fallback for legacy cached manifest records lacking `output_frames`."""
+    fps = project.get("profile_snapshot", {}).get("output_fps", 24)
+    if isinstance(rec, dict) and isinstance(rec.get("frames"), int) and rec["frames"] > 0:
+        return round(int(rec["frames"]) * fps / 24)
+    if parsed.tracks is not None:
+        total_tl = rules.total_timeline_frames(parsed)
+        if rules.is_loop_trim_active(parsed) and total_tl > 1:
+            total_tl -= 1
+        return round(total_tl * fps / 24)
+    by_before = {}
+    for bridge in parsed.bridges:
+        if bridge.get("mode", "insert") != "edit" and bridge.get("bypass") is not True:
+            by_before.setdefault(bridge["before"], []).append(int(bridge["frames"]))
+    unit_counts = []
+    for idx, box in enumerate(parsed.boxes):
+        for br_frames in by_before.get(box.id, ()):
+            if br_frames > 0:
+                unit_counts.append(br_frames)
+        vis = rules.visible_frames(parsed, idx)
+        if vis > 0:
+            unit_counts.append(vis)
+    if rules.is_loop_trim_active(parsed) and unit_counts:
+        if unit_counts[-1] > 1:
+            unit_counts[-1] -= 1
+        elif len(unit_counts) > 1 and unit_counts[-1] == 1:
+            unit_counts.pop()
+    return sum(round(count * fps / 24) for count in unit_counts)
+
+
+def _expected_export_candidates(seq_folder, req, manifest, spec, quality, *, parsed, store, timeline_node, track_output):
+    if hasattr(timeline_node, "expected_video_export"):
+        return timeline_node.expected_video_export(req, manifest, spec)
+    is_default_mp4 = bool(spec.get("is_default_mp4", True))
+    effective_crf = spec["crf"] if spec.get("crf") is not None else getattr(timeline_node, "FULL_VIDEO_CRF", 16)
+    track_mode = parsed.tracks is not None
+    if track_mode:
+        if not is_default_mp4:
+            fp = track_output.fingerprint(seq_folder, parsed, manifest, "full", effective_crf, quality=quality, delivery=spec)
+            return True, [("track_delivery", fp)]
+        master_fp = track_output.fingerprint(seq_folder, parsed, manifest, "full", effective_crf, quality="master", delivery=spec)
+        if quality == "master":
+            return True, [("track_full", master_fp)]
+        draft_fp = track_output.fingerprint(seq_folder, parsed, manifest, "full", effective_crf, quality="draft", delivery=spec)
+        return True, [("track_full", master_fp), ("track_draft", draft_fp)]
+    loop_trim = rules.is_loop_trim_active(parsed)
+    dkey = delivery.delivery_fingerprint_key(spec)
+    if not is_default_mp4:
+        fp = store.full_video_fingerprint(
+            seq_folder, manifest, (), (), blend_seams=(quality == "master"), loop_trim=loop_trim, delivery_key=dkey,
+        )
+        return False, [("delivery_video", fp)]
+    master_fp = store.full_video_fingerprint(seq_folder, manifest, (), (), blend_seams=True, loop_trim=loop_trim)
+    if quality == "master":
+        return False, [("full_video", master_fp)]
+    draft_fp = store.full_video_fingerprint(seq_folder, manifest, (), (), blend_seams=False, loop_trim=loop_trim)
+    return False, [("full_video", master_fp), ("draft_video", draft_fp)]
 
 
 def _native_body(project, box=None):
@@ -473,30 +533,80 @@ class TimelineAPI:
 
         seq_folder = store.sequence_dir(nodes.sequences_root(), project["sequence"])
         # Wait for any background export thread to finish before snapshotting.
-        nodes.wait_full_video(seq_folder, "delivery")
-        nodes.wait_full_video(seq_folder, "full")
-        nodes.wait_full_video(seq_folder, "draft")
-        if hasattr(track_output, "wait_pending"):
-            track_output.wait_pending(seq_folder)
+        nodes.wait_full_video(seq_folder, timeout=EXPORT_WAIT_TIMEOUT)
 
-        # Re-read status and manifest to find the produced video descriptor and expected frames.
+        # Re-read manifest, verify build state, and select only the fingerprint-matched record.
         with nodes.sequence_read_lock(seq_folder):
             manifest = store.load_manifest(seq_folder)
         spec = delivery.resolve_delivery_spec(req, default_crf=timeline_node.FULL_VIDEO_CRF, check_available=False)
         is_default_mp4 = bool(spec.get("is_default_mp4", True))
+        quality = req.get("quality", "draft")
+        parsed = rules.parse(req["timeline"])
+        track_mode, candidates = _expected_export_candidates(
+            seq_folder, req, manifest, spec, quality,
+            parsed=parsed, store=store, timeline_node=timeline_node, track_output=track_output,
+        )
+        expected_fps = {fp for _, fp in candidates if fp is not None}
+
+        if track_mode:
+            if not is_default_mp4:
+                delivery_fp = candidates[0][1] if candidates else None
+                if delivery_fp:
+                    build_states = [track_output.state(seq_folder, "full", f"delivery:{delivery_fp[:12]}")]
+                else:
+                    build_states = [track_output.delivery_state(seq_folder)]
+            elif quality == "master":
+                build_states = [track_output.state(seq_folder, "full", "master")]
+            else:
+                build_states = [
+                    track_output.state(seq_folder, "full", "draft"),
+                    track_output.state(seq_folder, "full", "master"),
+                ]
+        else:
+            if not is_default_mp4:
+                build_states = [nodes.full_video_state(seq_folder, "delivery")]
+            elif quality == "master":
+                build_states = [nodes.full_video_state(seq_folder, "full")]
+            else:
+                build_states = [
+                    nodes.full_video_state(seq_folder, "draft"),
+                    nodes.full_video_state(seq_folder, "full"),
+                ]
+
+        state_error = None
+        for st in build_states:
+            if not isinstance(st, dict):
+                continue
+            if st.get("building"):
+                raise APIError("export_failed", "Video export timed out while building.", status=422)
+            err = st.get("error")
+            if err:
+                st_fp = st.get("fingerprint") if "fingerprint" in st else st.get("key")
+                if not expected_fps or st_fp is None or st_fp in expected_fps:
+                    raise APIError("export_failed", err, status=422)
+                if state_error is None:
+                    state_error = err
+
         rec = None
-        if not is_default_mp4:
-            rec = manifest.get("track_delivery") or manifest.get("delivery_video")
+        for key, expected_fp in candidates:
+            cand = manifest.get(key)
+            if isinstance(cand, dict) and cand.get("file") and expected_fp is not None and cand.get("sources") == expected_fp:
+                rec = cand
+                break
         if rec is None:
-            rec = (manifest.get("track_full") or manifest.get("full_video")
-                   or manifest.get("track_draft") or manifest.get("draft_video"))
-        if not isinstance(rec, dict) or not rec.get("file"):
-            err = res.get("export_error") or (res.get("video_export") or {}).get("error") or "Exported video file was not produced."
+            err = (
+                state_error
+                or res.get("export_error")
+                or ((res.get("delivery_video") or {}).get("error") if not is_default_mp4 else None)
+                or (res.get("video_export") or {}).get("error")
+                or "Exported video file was not produced."
+            )
             raise APIError("export_failed", err, status=422)
 
-        expected_frames = int(rec.get("frames") or sum(
-            int(b.get("frames") or 0) for b in (project["prepared"]["timeline"].get("boxes") or ())
-        ))
+        if isinstance(rec.get("output_frames"), int) and rec["output_frames"] > 0:
+            expected_frames = int(rec["output_frames"])
+        else:
+            expected_frames = _fallback_output_frames(project, rec, parsed)
         descriptor = {
             "filename": rec["file"],
             "subfolder": f"h3_sequences/{project['sequence']}",

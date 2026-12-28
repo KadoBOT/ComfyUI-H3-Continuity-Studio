@@ -1276,6 +1276,184 @@ class JoinBridgesEngineTest(unittest.TestCase):
             self.assertEqual(seg3.context_frames, 0)
             self.assertEqual(seg3.timeline["trim_start_frames"], 1)
 
+    def test_sequential_edit_bridges_clamped_fallback_extraction_and_cache_invalidation(self):
+        """Sequential edit bridges leaving 1-4 surviving frames on a shared clip fall back to AddGuide,
+        clamp <Video 1>/<Video 2> indices strictly to [left_taken_a, v_a - left - 1] / [right, v_b - right_taken_b - 1],
+        and invalidate cached takes when a neighbor shifts inside the 5-frame window (while reusing cache at >=5f)."""
+        sr = 24000
+        with tempfile.TemporaryDirectory() as folder:
+            a_cols = _write_indexed_mp4(os.path.join(folder, "a.mp4"), 56, 64, 32, fps=24)
+            b_cols = _write_indexed_mp4(os.path.join(folder, "b.mp4"), 32, 64, 32, fps=24)
+            c_cols = _write_indexed_mp4(os.path.join(folder, "c.mp4"), 56, 64, 32, fps=24)
+            seg_a = {"index": 1, "stem": "a", "frames": 56, "context_frames": 0, "played": 56,
+                     "audio_sample_rate": sr, "timeline": {"box": "a"},
+                     "video": {"file": "a.mp4", "fps": 24, "width": 64, "height": 32, "frames": 56, "color_space": "sRGB"}}
+            seg_b = {"index": 2, "stem": "b", "frames": 32, "context_frames": 0, "played": 32,
+                     "audio_sample_rate": sr, "timeline": {"box": "b"},
+                     "video": {"file": "b.mp4", "fps": 24, "width": 64, "height": 32, "frames": 32, "color_space": "sRGB"}}
+            seg_c = {"index": 3, "stem": "c", "frames": 56, "context_frames": 0, "played": 56,
+                     "audio_sample_rate": sr, "timeline": {"box": "c"},
+                     "video": {"file": "c.mp4", "fps": 24, "width": 64, "height": 32, "frames": 56, "color_space": "sRGB"}}
+            for seg in (seg_a, seg_b, seg_c):
+                store.save_segment(folder, seg, torch.zeros(1, 24, 1, 2, 4), torch.zeros(1, 32, 2, 10), None)
+            manifest = {"segments": [seg_a, seg_b, seg_c], "bridges": []}
+            by_index = {1: seg_a, 2: seg_b, 3: seg_c}
+            known = {"width": 64, "height": 32, "context_frames": 22, "carry_audio": True, "audio_context_frames": 0}
+
+            # Shared clip B (32f): Bridge 1 consumes right=15 (0..14), Bridge 2 consumes left=14 (18..31)
+            # => surviving frames on B are strictly [15, 16, 17] (3 frames < 5).
+            parsed = parse(
+                [box("a", 56, exact=True), box("b", 32, cut=True, exact=True), box("c", 56, cut=True, exact=True)],
+                requires=["join-bridges-1"],
+                bridges=[
+                    {"before": "b", "mode": "edit", "left": 14, "right": 15, "seed": 31,
+                     "prompt": "Pan across A-B.", "audio_mode": "regenerate"},
+                    {"before": "c", "mode": "edit", "left": 14, "right": 15, "seed": 32,
+                     "prompt": "Pan across B-C.", "audio_mode": "regenerate"},
+                ],
+            )
+            states = bridges.states(folder, parsed, manifest, {0, 1, 2}, known)
+
+            ref2va_calls = []
+            guide_calls = []
+
+            class _FakeCore:
+                class MiniMaxH3ReferenceToVideo:
+                    @staticmethod
+                    def execute(clip, prompt, width, height, length, **kwargs):
+                        ref2va_calls.append({"length": length, "ref_videos": kwargs.get("ref_videos")})
+                        return SimpleNamespace(args=([["pos", {}]], _make_fake_nested_latent(length, 2, 4)))
+
+                class MiniMaxH3AddGuide:
+                    @staticmethod
+                    def execute(positive, latent, frame_idx, vae=None, image=None):
+                        guide_calls.append({"frame_idx": frame_idx, "image": image})
+                        return SimpleNamespace(args=(positive,))
+
+            # 1) Render Bridge 1 (A -> B): <Video 2> must clamp upper bound to 17 => B[15, 16, 17, 17, 17]
+            extracted_calls = []
+            orig_extract = timeline_node._extract_visible_frames_srgb
+
+            def _spy_extract(f_dir, tl_arg, man_arg, clip_idx, frame_indices, w, h, **kw):
+                extracted_calls.append((clip_idx, list(frame_indices)))
+                return orig_extract(f_dir, tl_arg, man_arg, clip_idx, frame_indices, w, h, **kw)
+
+            with mock.patch("h3_continuity.conditioning._core", return_value=_FakeCore), \
+                 mock.patch("h3_continuity.timeline_node._extract_visible_frames_srgb", side_effect=_spy_extract), \
+                 mock.patch("h3_continuity.timeline_node._status", return_value={}):
+                out1 = timeline_node.H3C_Timeline.bridge(
+                    states[0], parsed, "seq", folder, manifest, by_index, lambda i, e: True,
+                    known, True, object(), None, None, "match", None,
+                )
+            _, _, _, seg1, _, _, _ = out1.args
+            self.assertEqual(seg1.context_frames, 0)
+            self.assertEqual(seg1.timeline["trim_start_frames"], 1)
+            self.assertEqual(len(guide_calls), 2)
+            self.assertEqual(extracted_calls, [(0, [37, 38, 39, 40, 41]), (1, [15, 16, 17, 17, 17])])
+            v1_b1 = ref2va_calls[-1]["ref_videos"]["ref_video_1"]
+            v2_b1 = ref2va_calls[-1]["ref_videos"]["ref_video_2"]
+            for i, exp_idx in enumerate([37, 38, 39, 40, 41]):
+                got = (v1_b1[i].mean(dim=(0, 1)) * 255.0).tolist()
+                for c in range(3):
+                    self.assertAlmostEqual(got[c], a_cols[exp_idx][c], delta=6.0)
+            for i, exp_idx in enumerate([15, 16, 17, 17, 17]):
+                got = (v2_b1[i].mean(dim=(0, 1)) * 255.0).tolist()
+                for c in range(3):
+                    self.assertAlmostEqual(got[c], b_cols[exp_idx][c], delta=6.0)
+
+            # 2) Render Bridge 2 (B -> C): <Video 1> must clamp lower bound to 15 => B[15, 15, 15, 16, 17]
+            guide_calls.clear()
+            extracted_calls.clear()
+            with mock.patch("h3_continuity.conditioning._core", return_value=_FakeCore), \
+                 mock.patch("h3_continuity.timeline_node._extract_visible_frames_srgb", side_effect=_spy_extract), \
+                 mock.patch("h3_continuity.timeline_node._status", return_value={}):
+                out2 = timeline_node.H3C_Timeline.bridge(
+                    states[1], parsed, "seq", folder, manifest, by_index, lambda i, e: True,
+                    known, True, object(), None, None, "match", None,
+                )
+            _, _, _, seg2, _, _, _ = out2.args
+            self.assertEqual(seg2.context_frames, 0)
+            self.assertEqual(seg2.timeline["trim_start_frames"], 1)
+            self.assertEqual(len(guide_calls), 2)
+            self.assertEqual(extracted_calls, [(1, [15, 15, 15, 16, 17]), (2, [15, 16, 17, 18, 19])])
+            v1_b2 = ref2va_calls[-1]["ref_videos"]["ref_video_1"]
+            v2_b2 = ref2va_calls[-1]["ref_videos"]["ref_video_2"]
+            for i, exp_idx in enumerate([15, 15, 15, 16, 17]):
+                got = (v1_b2[i].mean(dim=(0, 1)) * 255.0).tolist()
+                for c in range(3):
+                    self.assertAlmostEqual(got[c], b_cols[exp_idx][c], delta=6.0)
+            for i, exp_idx in enumerate([15, 16, 17, 18, 19]):
+                got = (v2_b2[i].mean(dim=(0, 1)) * 255.0).tolist()
+                for c in range(3):
+                    self.assertAlmostEqual(got[c], c_cols[exp_idx][c], delta=6.0)
+
+            # 3) Save Bridge 1 take and verify cache invalidation via bridges.states() when Bridge 2 shifts
+            _write_indexed_mp4(os.path.join(folder, "bridge@b.mp4"), 29, 64, 32, fps=24)
+            br1_entry = {
+                "box": "b", "stem": "bridge@b", "frames": 39, "context_frames": 0, "trim_start_frames": 1,
+                "played": 29, "timeline": dict(seg1.timeline),
+                "video": {"file": "bridge@b.mp4", "fps": 24, "width": 64, "height": 32, "frames": 29},
+            }
+            store.save_segment(folder, br1_entry, torch.zeros(1, 24, 1, 2, 4), torch.zeros(1, 32, 2, 10), None)
+            manifest["bridges"] = [br1_entry]
+
+            # Unchanged timeline -> Bridge 1 is done
+            st_same = bridges.states(folder, parsed, manifest, {0, 1, 2}, known)
+            self.assertEqual(st_same[0].status, "done")
+
+            # Bridge 2 grows left 14 -> 15 (surviving on B drops 3 -> 2) -> Bridge 1 invalidated!
+            parsed_tighter = parse(
+                [box("a", 56, exact=True), box("b", 32, cut=True, exact=True), box("c", 56, cut=True, exact=True)],
+                requires=["join-bridges-1"],
+                bridges=[
+                    {"before": "b", "mode": "edit", "left": 14, "right": 15, "seed": 31,
+                     "prompt": "Pan across A-B.", "audio_mode": "regenerate"},
+                    {"before": "c", "mode": "edit", "left": 15, "right": 14, "seed": 32,
+                     "prompt": "Pan across B-C.", "audio_mode": "regenerate"},
+                ],
+            )
+            st_tighter = bridges.states(folder, parsed_tighter, manifest, {0, 1, 2}, known)
+            self.assertEqual(st_tighter[0].status, "next")
+
+            # Bridge 2 shrinks left 14 -> 12 (surviving on B grows 3 -> 5, enabling carry) -> Bridge 1 invalidated!
+            parsed_carry = parse(
+                [box("a", 56, exact=True), box("b", 32, cut=True, exact=True), box("c", 56, cut=True, exact=True)],
+                requires=["join-bridges-1"],
+                bridges=[
+                    {"before": "b", "mode": "edit", "left": 14, "right": 15, "seed": 31,
+                     "prompt": "Pan across A-B.", "audio_mode": "regenerate"},
+                    {"before": "c", "mode": "edit", "left": 12, "right": 17, "seed": 32,
+                     "prompt": "Pan across B-C.", "audio_mode": "regenerate"},
+                ],
+            )
+            st_carry = bridges.states(folder, parsed_carry, manifest, {0, 1, 2}, known)
+            self.assertEqual(st_carry[0].status, "next")
+
+            # When >=5 surviving frames remain on B (left2: 12 -> 10, surviving: 5 -> 7), Bridge 1 stays done!
+            plan_carry = bridges.plan(parsed_carry, parsed_carry.bridges[0], 22, True, 64, 32, seg_a, seg_b)
+            rec_carry = bridges.record(
+                folder, parsed_carry, parsed_carry.bridges[0], plan_carry, seg_a, seg_b, known, manifest=manifest,
+                before_index=0, after_index=1, trim_start_frames=0,
+            )
+            br1_carry_entry = {
+                "box": "b", "stem": "bridge@b", "frames": 39, "context_frames": 5, "played": 29,
+                "timeline": rec_carry,
+                "video": {"file": "bridge@b.mp4", "fps": 24, "width": 64, "height": 32, "frames": 29},
+            }
+            manifest["bridges"] = [br1_carry_entry]
+            parsed_roomier = parse(
+                [box("a", 56, exact=True), box("b", 32, cut=True, exact=True), box("c", 56, cut=True, exact=True)],
+                requires=["join-bridges-1"],
+                bridges=[
+                    {"before": "b", "mode": "edit", "left": 14, "right": 15, "seed": 31,
+                     "prompt": "Pan across A-B.", "audio_mode": "regenerate"},
+                    {"before": "c", "mode": "edit", "left": 10, "right": 19, "seed": 32,
+                     "prompt": "Pan across B-C.", "audio_mode": "regenerate"},
+                ],
+            )
+            st_roomier = bridges.states(folder, parsed_roomier, manifest, {0, 1, 2}, known)
+            self.assertEqual(st_roomier[0].status, "done")
+
 
 if __name__ == "__main__":
     unittest.main()
