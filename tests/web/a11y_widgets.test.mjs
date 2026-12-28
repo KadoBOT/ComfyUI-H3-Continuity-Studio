@@ -275,6 +275,52 @@ test('Studio workspace tabs omit aria-pressed, preserve storyQuickButton aria-pr
   assert.equal(Number(libSplit.getAttribute('aria-valuenow')), 280);
 });
 
+test('Studio workspace tablist skips hidden Story and Cast tabs on starter host during keyboard navigation', () => {
+  const studio = new Studio();
+  studio.host = {
+    story: () => null,
+    hasTextGenerator: () => false,
+    hasTextAi: () => false,
+    connected: () => ({images: [], audios: [], videos: [], video_audios: []}),
+    editor: {
+      state: {boxes: [], bible: {entities: []}},
+      pictures: {root: {open: false}},
+      refmodsEl: {open: false},
+      box: () => null,
+      selected: 0,
+      renderHint() {},
+      setPlayhead() {},
+    },
+  };
+  studio.renderNavigation();
+
+  assert.equal(studio.pageButtons.viewer.hidden, false);
+  assert.equal(studio.pageButtons.story.hidden, true);
+  assert.equal(studio.pageButtons.cast.hidden, true);
+  assert.equal(studio.pageButtons.assets.hidden, false);
+  assert.equal(studio.storyQuickButton.hidden, true);
+
+  // ArrowRight from Viewer skips hidden Story and Cast and lands on References
+  keydown(studio.pageButtons.viewer, 'ArrowRight');
+  assert.equal(studio.focusPage, 'assets');
+  assert.equal(studio.pageButtons.assets.getAttribute('aria-selected'), 'true');
+  assert.equal(document.activeElement, studio.pageButtons.assets);
+
+  // Home returns to Viewer, End jumps directly to References
+  keydown(studio.pageButtons.assets, 'Home');
+  assert.equal(studio.focusPage, null);
+  assert.equal(document.activeElement, studio.pageButtons.viewer);
+
+  keydown(studio.pageButtons.viewer, 'End');
+  assert.equal(studio.focusPage, 'assets');
+  assert.equal(document.activeElement, studio.pageButtons.assets);
+
+  // ArrowLeft from References returns directly to Viewer
+  keydown(studio.pageButtons.assets, 'ArrowLeft');
+  assert.equal(studio.focusPage, null);
+  assert.equal(document.activeElement, studio.pageButtons.viewer);
+});
+
 test('CameraPickerModal mode tabs link tabpanel and preserve keyboard focus across re-renders', () => {
   const modal = new CameraPickerModal({onApply: () => ({ok: true}), onClear: () => ({ok: true})});
   modal.open({shotNumber: 1, initialMode: 'framing', currentCues: {}});

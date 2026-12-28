@@ -1562,9 +1562,10 @@ export class Studio {
     this.mobileMore = el('section', 'h3cx-mobile-more');
     this.mobileMore.setAttribute('aria-label', 'More Studio tools');
     this.mobileMore.append(el('h2', 'h3cx-title', 'Studio tools'));
+    this.mobileMoreButtons = {};
     const moreWorkspace = el('div', 'h3cx-mobile-more-section');
     for (const [page, iconName, label] of [['story', 'story', 'Story'], ['cast', 'cast', 'Cast'], ['assets', 'refs', 'References']]) {
-      const btn = button(label, `Open ${label}`, () => this.openFocus(page));
+      const btn = this.mobileMoreButtons[page] = button(label, `Open ${label}`, () => this.openFocus(page));
       decorateIcon(btn, iconName, label, {text: true});
       btn.title = `Open ${label}`;
       moreWorkspace.append(btn);
@@ -3180,7 +3181,7 @@ export class Studio {
     if (wasFocus) {
       const origin = this._focusReturnEl;
       this._focusReturnEl = null;
-      if (shouldRestoreFocus) restoreFocus(origin);
+      if (shouldRestoreFocus) restoreFocus(origin, this.pageButtons?.viewer ?? null);
     }
   }
 
@@ -6875,6 +6876,27 @@ export class Studio {
     if (this.starterStoryBtn) this.starterStoryBtn.hidden = !aiReady;
     if (this.starterCastBtn) this.starterCastBtn.hidden = !hasCast;
     if (this.emptyInspectorStoryBtn) this.emptyInspectorStoryBtn.hidden = !aiReady;
+    const hasHost = Boolean(this.host);
+    const hideStoryNav = hasHost && !aiReady;
+    const hideCastNav = hasHost && !hasCast;
+    const sameHost = this._starterCapHost === this.host;
+    const prevAiReady = sameHost ? this._starterAiReady : null;
+    const prevCastReady = sameHost ? this._starterCastReady : null;
+    this._starterCapHost = this.host ?? null;
+    this._starterAiReady = hasHost ? aiReady : null;
+    this._starterCastReady = hasHost ? hasCast : null;
+    if (this.pageButtons?.story) this.pageButtons.story.hidden = hideStoryNav;
+    if (this.storyQuickButton) this.storyQuickButton.hidden = hideStoryNav;
+    if (this.mobileMoreButtons?.story) this.mobileMoreButtons.story.hidden = hideStoryNav;
+    if (this.pageButtons?.cast) this.pageButtons.cast.hidden = hideCastNav;
+    if (this.mobileMoreButtons?.cast) this.mobileMoreButtons.cast.hidden = hideCastNav;
+    const storyDisconnected = prevAiReady === true && hideStoryNav;
+    const castDisconnected = prevCastReady === true && hideCastNav;
+    if ((this.focusPage === 'story' && storyDisconnected) || (this.focusPage === 'cast' && castDisconnected)) {
+      this.backToViewer();
+    } else {
+      this.workspaceTabs?.sync(this.focusPage ?? 'viewer');
+    }
   }
 
   startWritingClip1() {

@@ -338,9 +338,15 @@ test('Blank Studio starter CTA and empty Inspector default to core clip writing 
   assert.ok(starterCastBtn);
   assert.equal(starterCastBtn.hidden, true, 'Open Cast is hidden when no references or Cast entities exist');
 
-  // Top Story & Cast workspace tabs remain visible for explicit opt-in
-  assert.equal(studio.pageButtons.story.hidden, false);
-  assert.equal(studio.pageButtons.cast.hidden, false);
+  // Unwired Story & Cast workspace tabs, mobile More buttons, and wand shortcut stay hidden; Viewer & References stay visible
+  assert.equal(studio.pageButtons.viewer.hidden, false);
+  assert.equal(studio.pageButtons.assets.hidden, false);
+  assert.equal(studio.mobileMoreButtons.assets.hidden, false);
+  assert.equal(studio.pageButtons.story.hidden, true, 'Story tab is hidden when no AI backend is ready');
+  assert.equal(studio.storyQuickButton.hidden, true, 'Open AI Story wand button is hidden when no AI backend is ready');
+  assert.equal(studio.mobileMoreButtons.story.hidden, true, 'Mobile Story button is hidden when no AI backend is ready');
+  assert.equal(studio.pageButtons.cast.hidden, true, 'Cast tab is hidden when no references or Cast entities exist');
+  assert.equal(studio.mobileMoreButtons.cast.hidden, true, 'Mobile Cast button is hidden when no references or Cast entities exist');
 
   // Empty Inspector primary button is + Add Clip 1, and Write full story with AI is hidden
   assert.equal(studio.emptyInspector.hidden, false, 'emptyInspector is visible on 0-clip timeline');
@@ -350,32 +356,53 @@ test('Blank Studio starter CTA and empty Inspector default to core clip writing 
   assert.ok(emptyStoryBtn && !emptyStoryBtn.classList.contains('h3ct-primary'), 'Write full story with AI is secondary in emptyInspector');
   assert.equal(emptyStoryBtn.hidden, true, 'Write full story with AI is hidden in emptyInspector when AI is unwired');
 
-  // Connecting HTTP AI via setAiHttpReady(true) immediately reveals Write full story with AI as secondary
+  // Connecting HTTP AI via setAiHttpReady(true) immediately reveals Story tab, wand, mobile button, and CTAs
   host.setAiHttpReady(true);
   assert.equal(starterWriteBtn.hidden, false, 'setAiHttpReady(true) reveals Write full story with AI in starterCta');
   assert.equal(emptyStoryBtn.hidden, false, 'setAiHttpReady(true) reveals Write full story with AI in emptyInspector');
+  assert.equal(studio.pageButtons.story.hidden, false, 'setAiHttpReady(true) reveals Story header tab');
+  assert.equal(studio.storyQuickButton.hidden, false, 'setAiHttpReady(true) reveals Open AI Story wand button');
+  assert.equal(studio.mobileMoreButtons.story.hidden, false, 'setAiHttpReady(true) reveals mobile Story button');
+  studio.openFocus('story');
+  assert.equal(studio.focusPage, 'story');
   host.setAiHttpReady(false);
   assert.equal(starterWriteBtn.hidden, true, 'setAiHttpReady(false) hides Write full story with AI again');
+  assert.equal(studio.pageButtons.story.hidden, true, 'setAiHttpReady(false) hides Story header tab again');
+  assert.equal(studio.storyQuickButton.hidden, true, 'setAiHttpReady(false) hides Open AI Story wand button again');
+  assert.equal(studio.mobileMoreButtons.story.hidden, true, 'setAiHttpReady(false) hides mobile Story button again');
+  assert.equal(studio.focusPage, null, 'Disconnecting AI while on Story returns focus to Viewer');
 
-  // Connecting text_generator or story reveals Write full story with AI on refresh()
+  // Connecting text_generator or story reveals Story controls on refresh()
   host.setTextGenerator(true);
   studio.refresh();
   assert.equal(starterWriteBtn.hidden, false, 'connected text_generator reveals Write full story with AI');
+  assert.equal(studio.pageButtons.story.hidden, false, 'connected text_generator reveals Story tab');
+  assert.equal(studio.storyQuickButton.hidden, false, 'connected text_generator reveals Open AI Story wand');
   host.setTextGenerator(false);
   host.setStory({});
   studio.refresh();
   assert.equal(starterWriteBtn.hidden, false, 'connected story node reveals Write full story with AI');
+  assert.equal(studio.pageButtons.story.hidden, false, 'connected story node reveals Story tab');
   host.setStory(null);
   studio.refresh();
   assert.equal(starterWriteBtn.hidden, true);
+  assert.equal(studio.pageButtons.story.hidden, true);
+  assert.equal(studio.storyQuickButton.hidden, true);
 
-  // Connected references or Cast entities reveal Open Cast in starterCta
+  // Connected references or Cast entities reveal Cast controls and return to Viewer on disconnect
   host.setConnected({ images: [{ name: 'image1', kind: 'image', title: 'Hero' }], audios: [], videos: [], video_audios: [] });
   studio.refresh();
   assert.equal(starterCastBtn.hidden, false, 'connected reference inputs reveal Open Cast in starterCta');
+  assert.equal(studio.pageButtons.cast.hidden, false, 'connected reference inputs reveal Cast header tab');
+  assert.equal(studio.mobileMoreButtons.cast.hidden, false, 'connected reference inputs reveal mobile Cast button');
+  studio.openFocus('cast');
+  assert.equal(studio.focusPage, 'cast');
   host.setConnected({ images: [], audios: [], videos: [], video_audios: [] });
   studio.refresh();
   assert.equal(starterCastBtn.hidden, true);
+  assert.equal(studio.pageButtons.cast.hidden, true);
+  assert.equal(studio.mobileMoreButtons.cast.hidden, true);
+  assert.equal(studio.focusPage, null, 'Disconnecting Cast context while on Cast returns focus to Viewer');
 
   // Clicking emptyInspector + Add Clip 1 creates and selects Clip 1 without opening Story
   emptyAddClipBtn.click();
@@ -400,7 +427,11 @@ test('Blank Studio starter CTA and empty Inspector default to core clip writing 
   assert.equal(editor.selected, 1, '+ Add second clip selects Clip 2');
   assert.equal(studio.starterCta.hidden, true, 'starter CTA hides once timeline has 2 clips');
 
-  // Bottom toolbar icon-only AI Story button still opens Story workspace
+  // When AI and Cast are wired, bottom toolbar icon-only AI Story button opens Story workspace
+  host.setAiHttpReady(true);
+  host.setConnected({ images: [{ name: 'image1', kind: 'image', title: 'Hero' }], audios: [], videos: [], video_audios: [] });
+  studio.refresh();
+  assert.equal(studio.storyQuickButton.hidden, false);
   studio.openFocus('cast');
   assert.equal(studio.page, 'cast');
   assert.equal(studio.storyQuickButton.getAttribute('aria-pressed'), 'false');

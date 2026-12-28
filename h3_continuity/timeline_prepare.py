@@ -43,7 +43,7 @@ def instructions():
                   skill=skills[0]["body"], skills=skills,
                   guides=guides,
                   examples=[dict(id="whisper-source30", body=json.loads(
-                      (root / "examples/whisper-source30.json").read_text(encoding="utf-8")))],
+                      (root / "examples/projects/whisper-source30.json").read_text(encoding="utf-8")))],
                   client=dict(filename="external_timeline.py", language="python",
                               body=(root / "examples/external_timeline.py").read_text(encoding="utf-8")),
                   clients=[dict(filename="timeline_api.py", language="python", api_version=1,

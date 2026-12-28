@@ -1,6 +1,6 @@
 # Reproduce the memory demo
 
-The [demo project](../examples/memory_demo.json) contains six boxes and one generated bridge. It needs no uploaded references, private project files or credentials. It includes the prompts, seeds, duration settings and selected memory moments used for the accepted demo.
+The [demo project](../examples/projects/memory_demo.json) contains six boxes and one generated bridge. It needs no uploaded references, private project files or credentials. It includes the prompts, seeds, duration settings and selected memory moments used for the accepted demo.
 
 1. A detailed living room establishes the sofa, cushions, cat, teapot, fireplace, mirror and fig.
 2. A cut moves outside the house.
