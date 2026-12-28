@@ -1,11 +1,11 @@
 // The Box page's takes: the take in use and the saved takes of the selected box, then of the bridge before it, with
 // Play, Use and Delete, Delete other takes and Delete unusable takes in this sequence. Plain DOM without ComfyUI
 // imports; the editor's host sends the requests, and Play asks the Studio to show the take.
-import * as model from './h3c_timeline_model.mjs?v=6752c7c71414';
+import * as model from './h3c_timeline_model.mjs?v=c1bf6996a287';
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=e208a8947e2d';
 import {drawsSame, ensureFocusStyle, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {decorateIcon} from './h3c_icons.mjs?v=25a0c476d0fe';
-import {applyTakeBoxPatch} from './h3c_video_import.mjs?v=bb232a4f85f5';
+import {applyTakeBoxPatch} from './h3c_video_import.mjs?v=ab1f8d4037f3';
 
 export const MAX_TAKES = 6;
 const TAKES_URLS = {list: '/h3c/timeline/takes', use: '/h3c/timeline/takes/use', clear: '/h3c/timeline/takes/clear',
@@ -152,7 +152,7 @@ function size(bytes) {
 export function fromText(carriedFrom, number, inUse) {
   const beforeNumber = Number.isInteger(inUse?.number) && inUse.number >= 1 ? inUse.number : (number >= 2 ? number - 1 : 0);
   if (!carriedFrom || beforeNumber < 1) return '';
-  return `from box ${beforeNumber}’s take of ${when(carriedFrom)}${inUse?.created === carriedFrom ? ' (in use)' : ''}`;
+  return `from clip ${beforeNumber}’s take of ${when(carriedFrom)}${inUse?.created === carriedFrom ? ' (in use)' : ''}`;
 }
 
 // "★★★★☆ · keeper", "tag: keeper" or '' for a take's rating (0-5) and tag.
@@ -205,8 +205,8 @@ export function followNote(state, followed) {
   const parts = (followed ?? []).flatMap((item) => {
     const number = state.boxes.findIndex((box) => box.id === (item.bridge ?? item.box)) + 1;
     if (!number) return [];
-    return [item.bridge != null ? `the take of the bridge before box ${number} rendered ${when(item.created)}`
-      : `box ${number}’s take rendered ${when(item.created)}`];
+    return [item.bridge != null ? `the take of the bridge before clip ${number} rendered ${when(item.created)}`
+      : `clip ${number}’s take rendered ${when(item.created)}`];
   });
   if (!parts.length) return '';
   return `Put back ${parts.length === 1 ? parts[0] : `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}`}.`;
@@ -442,7 +442,7 @@ class Section {
     if (beside[beside.indexOf(above) + 1] !== this.confirmEl) above.after(this.confirmEl);
     this.actions.hidden = !!part.error || this.panel.editor.host.projectAttached === true;
     this.otherButton.disabled = !!off;
-    this.otherButton.title = off || `Delete every saved take of this ${this.patch ? 'patch' : this.bridge ? 'bridge' : 'box'}, keeping the take in use`;
+    this.otherButton.title = off || `Delete every saved take of this ${this.patch ? 'patch' : this.bridge ? 'bridge' : 'clip'}, keeping the take in use`;
     if (this.unusableButton) {
       this.unusableButton.disabled = !!off;
       this.unusableButton.title = off || 'Delete every saved take in this sequence that can’t be used';
@@ -733,10 +733,10 @@ export class TakesPanel {
     const idx = this.editor.state.boxes.findIndex((b) => b.id === boxId);
     const number = (idx >= 0 ? idx : this.editor.selected) + 1;
     const label = section.patch
-      ? `Box ${number} · patch ${this.list.patch} · take rendered ${when(take.created)} · ${seedText(take.seed)}`
+      ? `Clip ${number} · patch ${this.list.patch} · take rendered ${when(take.created)} · ${seedText(take.seed)}`
       : take.imported
-        ? `Box ${number} · ${importedLabel(take)} · ${when(take.created)}`
-        : `${section.bridge ? `Bridge before box ${number}` : `Box ${number}`} · take rendered ${when(take.created)}`
+        ? `Clip ${number} · ${importedLabel(take)} · ${when(take.created)}`
+        : `${section.bridge ? `Bridge before clip ${number}` : `Clip ${number}`} · take rendered ${when(take.created)}`
           + ` · ${seedText(take.seed)}`;
     section.root.dispatchEvent(new CustomEvent('h3c-play-take', {bubbles: true,
       detail: {box: boxId, bridge: section.bridge, ...(section.patch ? {patch: this.list.patch} : {}),
@@ -850,7 +850,7 @@ export class TakesPanel {
       editor.commit();
       editor.host.undoStep?.();
       const number = editor.state.boxes.findIndex((box) => box.id === boxId) + 1;
-      const who = section.patch ? `Patch ${patchId}` : section.bridge ? `The bridge before box ${number}` : `Box ${number}`;
+      const who = section.patch ? `Patch ${patchId}` : section.bridge ? `The bridge before clip ${number}` : `Clip ${number}`;
       const what = take.imported
         ? `the imported video${take.source_name ? ` (${take.source_name})` : ''}`
         : `the take rendered ${when(take.created)}`;

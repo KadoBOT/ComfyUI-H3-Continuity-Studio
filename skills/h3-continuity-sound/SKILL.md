@@ -5,7 +5,7 @@ description: Use when an H3 Timeline uses music, singing, lip sync, dialogue, am
 
 # Audio lanes, soundtracks, dialogue and timed text
 
-Read `timeline-audio`, `timeline-text`, and `examples/whisper-source30.json` in the instruction bundle for full schemas. Waveform inspection, beat analysis/snap, and preview playback stay in the browser Studio.
+Read `timeline-audio`, `timeline-text`, and `examples/projects/whisper-source30.json` in the instruction bundle for full schemas. Waveform inspection, beat analysis/snap, and preview playback stay in the browser Studio.
 
 ## Audio lanes (`audio_clips`: `@audio4+` uploaded, `@audio1..3` wired)
 

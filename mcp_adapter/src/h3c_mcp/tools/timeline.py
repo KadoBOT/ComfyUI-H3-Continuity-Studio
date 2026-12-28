@@ -2349,8 +2349,10 @@ class TimelineTools(ToolGroup):
         soundtrack_gain_db: float | None = None,
         export_stems: bool = False,
         stem_format: Literal['wav', 'flac'] = 'wav',
+        in_frame: StrictInt | None = None,
+        out_frame: StrictInt | None = None,
     ) -> dict[str, Any]:
-        """Trigger on-demand build of a timeline's draft preview, blended master MP4, or custom mezzanine delivery video (H.264, HEVC, ProRes 422/HQ, DNxHR, FFV1) with optional audio bus routing and lossless stems."""
+        """Trigger on-demand build of a timeline's draft preview, blended master MP4, or custom mezzanine delivery video (H.264, HEVC, ProRes 422/HQ, DNxHR, FFV1) with optional In/Out range bounds, audio bus routing, and lossless stems."""
         extra: dict[str, Any] = {'quality': quality}
         for key, value in (
             ('profile', profile),
@@ -2363,6 +2365,8 @@ class TimelineTools(ToolGroup):
             ('audio_routing', audio_routing),
             ('generated_gain_db', generated_gain_db),
             ('soundtrack_gain_db', soundtrack_gain_db),
+            ('in_frame', in_frame),
+            ('out_frame', out_frame),
         ):
             if value is not None:
                 extra[key] = value

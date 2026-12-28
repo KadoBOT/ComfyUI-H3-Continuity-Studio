@@ -47,6 +47,9 @@ def _fallback_output_frames(project, rec, parsed):
             unit_counts[-1] -= 1
         elif len(unit_counts) > 1 and unit_counts[-1] == 1:
             unit_counts.pop()
+    rec_delivery = rec.get("delivery") if isinstance(rec, dict) else None
+    if isinstance(rec_delivery, dict) and rec_delivery.get("in_frame") is not None and rec_delivery.get("out_frame") is not None:
+        return round((int(rec_delivery["out_frame"]) - int(rec_delivery["in_frame"])) * fps / 24)
     return sum(round(count * fps / 24) for count in unit_counts)
 
 
@@ -559,6 +562,7 @@ class TimelineAPI:
             "quality", "profile", "container", "video_codec", "crf", "video_bitrate",
             "audio_format", "audio_bitrate", "audio_routing", "generated_gain_db",
             "soundtrack_gain_db", "audio_clip_protection", "export_stems", "stem_format",
+            "in_frame", "out_frame",
         )
         req = {**native, **{k: body[k] for k in video_fields if k in body and body[k] is not None}}
         res = timeline_node.request_video_build(req)

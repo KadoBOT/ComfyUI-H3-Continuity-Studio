@@ -1,10 +1,10 @@
 // The Box page's Join Bridge panel into the selected cut clip: unified support for In-Place Replace (0s) (`edit`),
 // FLF2VA Insert (`flf2va`), and Latent Insert (`insert`), plus read-only migration for legacy `replace` records.
 // Plain DOM without ComfyUI imports; the editor's host queues the run, and Play asks the Studio to show a take or join.
-import * as model from './h3c_timeline_model.mjs?v=6752c7c71414';
+import * as model from './h3c_timeline_model.mjs?v=c1bf6996a287';
 import * as tracks from './h3c_tracks.mjs?v=4b50c85b60ed';
 import {decorateIcon} from './h3c_icons.mjs?v=25a0c476d0fe';
-import {CameraPickerModal} from './h3c_camera_picker.mjs?v=fe11201602af';
+import {CameraPickerModal} from './h3c_camera_picker.mjs?v=9d4e63ef0794';
 import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {markCommittedNumberInput} from './h3c_history.mjs?v=efae2d75c974';
 
@@ -79,8 +79,8 @@ export const AUDIO_MODE_OPTIONS = [
 
 const WAIT = "Wait for the Timeline's status to catch up with the last edit.";
 const WAITING = "Waiting for the Timeline's status.";
-const RENDER = 'Render only this bridge with its saved seed, keeping both boxes';
-const CANDIDATE = 'Render a candidate for the confirmed region with the saved seed. It is kept beside the boxes and '
+const RENDER = 'Render only this bridge with its saved seed, keeping both clips';
+const CANDIDATE = 'Render a candidate for the confirmed region with the saved seed. It is kept beside the clips and '
   + 'plays only once you select it';
 const ORIGINAL = ' The full video plays the original cut.';
 const EXPERIMENTAL = 'Experimental: replacement joins are not yet validated with real generations. Watch both joins '
@@ -186,8 +186,8 @@ export function bridgeLine(item, problem = '', bridge = null) {
 // The region a legacy replacement into box `index` covers (status `region`), in each box's own frames.
 export function regionText(region, index) {
   const parts = [];
-  if (region.left) parts.push(`box ${index} frames ${region.before[1]}–${region.before[2] - 1}`);
-  if (region.right) parts.push(`box ${index + 1} frames ${region.after[1]}–${region.after[2] - 1}`);
+  if (region.left) parts.push(`clip ${index} frames ${region.before[1]}–${region.before[2] - 1}`);
+  if (region.right) parts.push(`clip ${index + 1} frames ${region.after[1]}–${region.after[2] - 1}`);
   return `Replaces ${parts.join(' and ')}: ${region.frames} frames (${clock(region.frames)} s) from ${clock(region.start)} s `
     + `to ${clock(region.end)} s. The video keeps its length and every recording stays in place.`;
 }
@@ -209,7 +209,7 @@ export function protectionLine(mark, number) {
   if (mark.kind === 'changed') return `@${mark.slot} has a different file than cue ${mark.id} was written for`;
   if (mark.kind === 'observed') {
     return `Protected footage: ${mark.label} ${span(mark.start, mark.end)}`
-      + (mark.current === false ? ` · marked on an earlier take of box ${number}` : '');
+      + (mark.current === false ? ` · marked on an earlier take of clip ${number}` : '');
   }
   const how = {on_screen: 'speaks on screen', voiceover: 'speaks off screen', unknown: 'speaks (portrayal unknown)'}[mark.kind];
   return `${mark.speaker} ${how} ${span(mark.start, mark.end)}: “${mark.text}”`
@@ -573,9 +573,9 @@ export class BridgePanel {
     const form = el('details', 'h3cb-prompt');
     form.append(el('summary', null, 'Protect footage'));
     this.protectBox = el('select', 'h3ct-select');
-    this.protectBox.setAttribute('aria-label', 'Box whose footage to protect');
-    this.protectFrom = timeInput('Protect from (s of the box)');
-    this.protectTo = timeInput('Protect to (s of the box)');
+    this.protectBox.setAttribute('aria-label', 'Clip whose footage to protect');
+    this.protectFrom = timeInput('Protect from (s of the clip)');
+    this.protectTo = timeInput('Protect to (s of the clip)');
     this.protectLabel = el('input', 'h3ct-input');
     this.protectLabel.placeholder = 'What happens there';
     this.protectLabel.setAttribute('aria-label', 'Protected footage label');
@@ -586,7 +586,7 @@ export class BridgePanel {
     row.append(this.protectBox, field('From', this.protectFrom), field('To', this.protectTo), this.protectLabel, add,
       this.protectMessage);
     form.append(el('p', 'h3ct-hint', 'Mark a gesture, reaction or other moment the region must not take. Times are '
-      + "seconds of the box's own footage; the mark belongs to the take it plays now."), row);
+      + "seconds of the clip's own footage; the mark belongs to the take it plays now."), row);
     return form;
   }
 
@@ -688,13 +688,13 @@ export class BridgePanel {
     const editor = this.editor, item = this.item();
     const index = editor.state.boxes.findIndex((box) => box.id === this.protectBox.value);
     const take = item?.takes?.[this.protectBox.value];
-    if (index < 0 || !take) { this.protectMessage.textContent = 'Render this box first.'; return; }
+    if (index < 0 || !take) { this.protectMessage.textContent = 'Render this clip first.'; return; }
     const start = Math.floor(Number(this.protectFrom.value) * model.FPS + 1e-6);
     const end = Math.ceil(Number(this.protectTo.value) * model.FPS - 1e-6);
     const frames = editor.state.boxes[index].frames;
     if (this.protectFrom.value === '' || this.protectTo.value === '' || !Number.isFinite(start) || !Number.isFinite(end)
       || start < 0 || end <= start || end > frames) {
-      this.protectMessage.textContent = `Choose a range inside box ${index + 1}'s ${clock(frames)} s.`;
+      this.protectMessage.textContent = `Choose a range inside clip ${index + 1}'s ${clock(frames)} s.`;
       return;
     }
     this.protectMessage.textContent = '';
@@ -753,7 +753,7 @@ export class BridgePanel {
     const waiting = pair
       .filter((idx) => !['done', 'outdated'].includes(editor.statusOf(editor.state.boxes[idx])?.status))
       .map((idx) => idx + 1);
-    return waiting.length ? `Render ${waiting.map((n) => `box ${n}`).join(' and ')} first.` : '';
+    return waiting.length ? `Render ${waiting.map((n) => `clip ${n}`).join(' and ')} first.` : '';
   }
 
   async draftWithAI() {
@@ -866,11 +866,11 @@ export class BridgePanel {
     const locked = model.lockedClips(this.editor.state).length > 0;
 
     this.editButton.disabled = !!editBlocked;
-    this.editButton.title = editBlocked || `Replace the tail of box ${index} and head of box ${index + 1} in place with zero duration change; keeps locked audio in sync`;
+    this.editButton.title = editBlocked || `Replace the tail of clip ${index} and head of clip ${index + 1} in place with zero duration change; keeps locked audio in sync`;
     this.flf2vaButton.disabled = !!flfBlocked;
-    this.flf2vaButton.title = flfBlocked || `Insert unique FLF2VA transition frames between box ${index}'s last frame and box ${index + 1}'s first frame`;
+    this.flf2vaButton.title = flfBlocked || `Insert unique transition frames between clip ${index}'s last frame and clip ${index + 1}'s first frame`;
     this.insertButton.disabled = !!insertBlocked;
-    this.insertButton.title = insertBlocked || `Add new latent-carry frames moving from box ${index}'s end into this box's start`;
+    this.insertButton.title = insertBlocked || `Add new continuation frames moving from clip ${index}'s end into clip ${index + 1}'s start`;
     this.replaceButton.hidden = !!this.unavailable();
     this.replaceButton.disabled = !!replaceBlocked;
     this.replaceButton.title = replaceBlocked || `Regenerate a reviewed region around this cut with exactly as many frames. Experimental`;
@@ -914,7 +914,7 @@ export class BridgePanel {
     const ends = [editor.state.boxes[index - 1], editor.state.boxes[index]];
     const chosen = this.protectBox.value;
     this.protectBox.replaceChildren(...ends.map((box, n) => {
-      const option = el('option', null, `Box ${index + n}`); option.value = box.id; return option;
+      const option = el('option', null, `Clip ${index + n}`); option.value = box.id; return option;
     }));
     if (ends.some((box) => box.id === chosen)) this.protectBox.value = chosen;
     this.protectForm.hidden = !item?.takes;
@@ -936,7 +936,7 @@ export class BridgePanel {
       const selected = bridge.selected === candidate.candidate;
       const line = el('li', candidate.state === 'current' ? '' : 'problem');
       line.append(el('span', null, candidateLine(candidate, n + 1, selected)));
-      const label = `Candidate ${n + 1} before box ${index + 1}`;
+      const label = `Candidate ${n + 1} before clip ${index + 1}`;
       if (candidate.preview) {
         line.append(button('In context', 'Play the candidate between the surviving footage, with the recording',
           () => this.playCandidate(candidate.preview.file, `${label} · in context`)),
@@ -991,7 +991,7 @@ export class BridgePanel {
     const problem = model.bridgeProblem(editor.state, index);
     const line = replacing ? replacementLine(item, problem) : bridgeLine(item, problem, bridge);
 
-    this.titleEl.textContent = `${replacing ? 'Replacement' : 'Bridge'} before box ${index + 1}`;
+    this.titleEl.textContent = `${replacing ? 'Replacement' : 'Bridge'} before clip ${index + 1}`;
     this.modeSelect.value = mode;
     this.modeSelect.disabled = readOnly;
     const locked = model.lockedClips(editor.state).length > 0;

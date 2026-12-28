@@ -82,6 +82,29 @@ class DeliveryToolsTest(unittest.TestCase):
             self.tools.h3_timeline_build_video(self.managed_target, {'revision': 3}, quality='master')
         self.assertEqual(ctx.exception.code, 'revision_conflict')
 
+    def test_build_video_forwards_in_out_range_native_and_managed(self):
+        native_res = self.tools.h3_timeline_build_video(
+            self.native_target,
+            self.native_rev,
+            quality='master',
+            in_frame=12,
+            out_frame=60,
+        )
+        self.assertEqual(native_res['echo']['in_frame'], 12)
+        self.assertEqual(native_res['echo']['out_frame'], 60)
+
+        managed_res = self.tools.h3_timeline_build_video(
+            self.managed_target,
+            self.managed_rev,
+            quality='master',
+            profile='prores_422_mov',
+            in_frame=24,
+            out_frame=72,
+        )
+        self.assertEqual(managed_res['echo']['kind'], 'video')
+        self.assertEqual(managed_res['echo']['in_frame'], 24)
+        self.assertEqual(managed_res['echo']['out_frame'], 72)
+
     def test_export_stems_native_and_managed(self):
         native_res = self.tools.h3_export_stems(
             self.native_target, self.native_rev, stem_format='wav', audio_routing='mix', generated_gain_db=-1.5

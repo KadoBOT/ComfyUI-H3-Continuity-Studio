@@ -15,7 +15,7 @@ import time
 import uuid
 from typing import Any, Callable
 
-from . import batch_plan, nodes as continuity
+from . import batch_plan, interrupt, nodes as continuity
 from . import project_store, store, story_vram, studio_db, timeline as rules, tracks
 
 logger = logging.getLogger(__name__)
@@ -1290,40 +1290,7 @@ def cancel_prompt(instance, prompt_id: str) -> bool:
     queue = getattr(instance, "prompt_queue", None)
     if queue is None:
         return False
-    removed = bool(
-        queue.delete_queue_item(
-            lambda row: isinstance(row, (list, tuple)) and len(row) > 1 and row[1] == prompt_id
-        )
-    )
-    interrupted = False
-    if hasattr(queue, "interrupt_if_running"):
-        interrupted = bool(queue.interrupt_if_running(prompt_id))
-    else:
-        def _interrupt_if_sole_owner() -> bool:
-            running, _ = queue.get_current_queue_volatile()
-            if (
-                len(running) == 1
-                and isinstance(running[0], (list, tuple))
-                and len(running[0]) > 1
-                and running[0][1] == prompt_id
-            ):
-                try:
-                    import nodes as comfy_nodes
-
-                    interrupt_fn = getattr(comfy_nodes, "interrupt_processing", None)
-                    if callable(interrupt_fn):
-                        interrupt_fn()
-                        return True
-                except ImportError:
-                    return False
-            return False
-
-        lock = getattr(queue, "mutex", None)
-        if lock is not None:
-            with lock:
-                interrupted = _interrupt_if_sole_owner()
-        else:
-            interrupted = _interrupt_if_sole_owner()
+    removed, interrupted = interrupt.cancel_prompt(queue, prompt_id)
     return removed or interrupted
 
 
@@ -1542,24 +1509,33 @@ def _normalize_create_payload(body: dict[str, Any]) -> dict[str, Any]:
                     f"Unrendered batch step {idx + 1} must have kind 'next', got {kind!r}.",
                     status=400,
                 )
-            steps.append(
-                {
-                    "index": idx,
-                    "kind": "next",
-                    "id": None,
-                    "number": None,
-                    "box_id": None,
-                    "box_number": None,
-                    "label": str(raw.get("label") or f"Run {idx + 1}"),
-                    "role": "unrendered",
-                    "reason": "",
-                    "unfreeze_ending": False,
-                    "defer_full_video": idx < last_idx,
-                    "state": "pending",
-                    "prompt_id": None,
-                    "error": None,
-                }
-            )
+            raw_step_keep_seed = raw.get("keep_seed")
+            if raw_step_keep_seed is not None and type(raw_step_keep_seed) is not bool:
+                raise BatchError(
+                    "invalid_batch",
+                    f"Batch step {idx + 1} keep_seed must be a boolean.",
+                    status=400,
+                )
+            step_keep_seed = bool(raw_keep_seeds or raw_step_keep_seed)
+            step_entry = {
+                "index": idx,
+                "kind": "next",
+                "id": None,
+                "number": None,
+                "box_id": None,
+                "box_number": None,
+                "label": str(raw.get("label") or f"Run {idx + 1}"),
+                "role": "unrendered",
+                "reason": "",
+                "unfreeze_ending": False,
+                "defer_full_video": idx < last_idx,
+                "state": "pending",
+                "prompt_id": None,
+                "error": None,
+            }
+            if step_keep_seed:
+                step_entry["keep_seed"] = True
+            steps.append(step_entry)
             continue
 
         kind = raw.get("kind")
@@ -1626,6 +1602,7 @@ def _normalize_create_payload(body: dict[str, Any]) -> dict[str, Any]:
         "mode": mode,
         "timeline_node": timeline_node,
         "context_frames": context_frames,
+        "keep_seeds": raw_keep_seeds,
         "graph": {
             "prompt": copy.deepcopy(prompt),
             "outputs": outputs,
@@ -2556,6 +2533,7 @@ class StudioBatchRunner:
                 step0,
                 context_frames=normalized["context_frames"],
                 defer_full_video=defer0,
+                keep_seeds=bool(normalized.get("keep_seeds") or normalized["steps"][0].get("keep_seed", False)),
             )
         else:
             prepared0 = await asyncio.to_thread(
@@ -3513,6 +3491,7 @@ class StudioBatchRunner:
                     next_item,
                     context_frames=context_frames,
                     defer_full_video=defer_flag,
+                    keep_seeds=bool(step.get("keep_seed", False)),
                 )
                 step["label"] = prepared["display_label"]
                 step["resolved_kind"] = next_item.get("kind")
