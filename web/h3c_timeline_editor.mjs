@@ -15,7 +15,7 @@ import * as videoLayers from './h3c_layers.mjs?v=9130e14dff74';
 import { AudioLanes } from './h3c_audio_lanes.mjs?v=5b23960a158f';
 import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides, resolveLoopTargetInfo } from './h3c_shot_preview.mjs?v=9130e14dff74';
 import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=ed9f6c926759';
-import {StillBatchControl} from './h3c_still_batch.mjs?v=4302600a4f18';
+import {StillBatchControl} from './h3c_still_batch.mjs?v=580201efc1ea';
 import { splitBox, splitTiming } from './h3c_shot_split.mjs?v=b0b4042dab4d';
 import { fillReferenceSwitches } from './h3c_reference_switches.mjs?v=d63226c7d6bc';
 import { ReferenceReplacements } from './h3c_reference_replacements.mjs?v=d14614940ec1';
@@ -4053,9 +4053,10 @@ export class TimelineEditor {
     this.renderHead();
     this.renderPanelInfo();
     try {
-      await this.host.queueSteps(steps);
-      return true;
+      const result = await this.host.queueSteps(steps);
+      return !result?.preflightBlocked;
     } catch (error) {
+      if (error?.preflightBlocked) return false;
       this.setStatus({ok: false, error: `Could not queue: ${formatUserError(error, 'Check the ComfyUI console and try again.')}`});
       return false;
     } finally {
@@ -4270,9 +4271,10 @@ export class TimelineEditor {
           : layer != null
             ? [layer]
             : [];
-      await this.host.queue(count, box, bridge, receipt, ...extra);
-      return true;
+      const result = await this.host.queue(count, box, bridge, receipt, ...extra);
+      return !result?.preflightBlocked;
     } catch (error) {
+      if (error?.preflightBlocked) return false;
       this.setStatus({ ok: false, error: `Could not queue: ${formatUserError(error, 'Check the ComfyUI console and try again.')}` });
       return false;
     } finally {

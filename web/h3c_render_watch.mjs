@@ -458,6 +458,41 @@ export function watchStatus(watch, { nowMs, stallMs = DEFAULT_STALL_MS } = {}) {
 
 const steps = (step, total) => (total > 0 ? ` · step ${step} of ${total}` : '');
 
+const CUDA_OOM_RE = /out of memory|cuda.*oom|\boom\b|cudaErrorMemoryAllocation|allocat(?:e|ing).*memory|\bvram\b|mps.*out of memory|hip.*out of memory/i;
+const MISSING_MODEL_RE = /file not found|no such file|not in list|value not in list|could not find.*(?:model|checkpoint|vae|clip|lora|unet|file)|missing.*(?:model|checkpoint|vae|clip|lora|unet|safetensors)|model.*not found|invalid.*(?:unet_name|clip_name|vae_name|ckpt_name|lora_name)/i;
+
+export function classifyRenderFailure(failure) {
+  if (!failure || typeof failure !== 'object') {
+    return {
+      category: 'node_error',
+      label: 'Node error',
+      hint: 'Check the failing node settings or ComfyUI log, then retry.',
+    };
+  }
+  const message = String(failure.message ?? '').trim();
+  const type = String(failure.type ?? '').trim();
+  const combined = `${type} ${message}`.trim();
+  if (CUDA_OOM_RE.test(combined)) {
+    return {
+      category: 'cuda_oom',
+      label: 'CUDA out of memory',
+      hint: 'Lower resolution, clip length, or VRAM usage, then retry.',
+    };
+  }
+  if (MISSING_MODEL_RE.test(combined)) {
+    return {
+      category: 'missing_model',
+      label: 'Missing model file',
+      hint: 'Select an installed model file in the loader node, then retry.',
+    };
+  }
+  return {
+    category: 'node_error',
+    label: 'Node error',
+    hint: 'Check the failing node settings or ComfyUI log, then retry.',
+  };
+}
+
 // feed: the Render that is posting runs a few at a time, as {held, note}. held counts the runs not in ComfyUI's queue
 // yet; note says why the last Render stopped early.
 export function progressText(watch, box, titleOf = () => '', feed = null, options = {}) {
@@ -477,7 +512,13 @@ export function progressText(watch, box, titleOf = () => '', feed = null, option
   }
   if (watch.failure) {
     const { node, type, message } = watch.failure;
-    return ['Render failed', titleOf(node) || type, message].filter(Boolean).join(': ') + (feed?.note ? ` ${feed.note}` : '');
+    const classified = classifyRenderFailure(watch.failure);
+    const prefix = classified.category === 'node_error'
+      ? 'Render failed'
+      : `Render failed (${classified.label})`;
+    const detail = [prefix, titleOf(node) || type, message].filter(Boolean).join(': ');
+    const withHint = classified.hint ? `${detail} — ${classified.hint}` : detail;
+    return withHint + (feed?.note ? ` ${feed.note}` : '');
   }
   if (feed?.note) return feed.note;
   if (watch.stopped) return 'Render stopped.';

@@ -15,7 +15,7 @@ import { generateProjectId, bindProjectState, switchTimelineProject, createTimel
 import { StoryClient } from './h3c_story_client.mjs?v=55d9da64a690';
 import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import { showOwnElement } from './h3c_dom_widget.mjs?v=961e6d7f3bb7';
-import { WATCH_EVENTS, estimateRemainingMs, formatDuration, idleWatch, progressText, stageLabel, statusRetryDelay, watchEvent, watchForPrompt, watchStatus } from './h3c_render_watch.mjs?v=7b33a22db338';
+import { WATCH_EVENTS, estimateRemainingMs, formatDuration, idleWatch, progressText, stageLabel, statusRetryDelay, watchEvent, watchForPrompt, watchStatus } from './h3c_render_watch.mjs?v=e592a2b8749a';
 import {
   batchProgressText,
   createBatch,
@@ -32,19 +32,19 @@ import {
   pauseBatch as pauseServerBatch,
   resumeBatch as resumeServerBatch,
   stopScopedRuns,
-} from './h3c_batch_client.mjs?v=173172434044';
+} from './h3c_batch_client.mjs?v=8826ea740e21';
 import { DEFAULT_AHEAD, QueueFeed, feedNote, lookupRunState, lookupRunStates, queueAhead } from './h3c_queue_feed.mjs?v=e716477f6f11';
 import { ContinuousExportClient, parsePreflightResponse } from './h3c_continuous_export_client.mjs?v=b80a051ff4b3';
-import { studio } from './h3c_studio.mjs?v=37a9e762c55d';
-import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=ea4934b2339a';
+import { studio } from './h3c_studio.mjs?v=b796708c18bd';
+import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=41d5c60500b9';
 import { optionalSocketsExpanded, resolveTriggerWords, setOptionalSocketsExpanded, syncOptionalSockets } from './h3c_timeline_sockets.mjs?v=66def88fd31e';
-import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=e358cef44170';
+import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=1900a8864b12';
 import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=9130e14dff74';
 import {referenceImageFile} from './h3c_reference_sources.mjs?v=0319bbed9099';
 import { pictureRefs } from './h3c_pictures.mjs?v=0bcf2cf33722';
 import { voiceRefs } from './h3c_voices.mjs?v=91f458aa5d19';
 import {captureRecipe,captureTimelineId,captureStillBody,stillTimelineBody,recipeControls,StillClient,isolateVideoPrompt,videoOutputs,hasVideoOutput as compiledVideoOutput,graphWiring} from './h3c_stills.mjs?v=827b2c80533c';
-import {StillBatchClient} from './h3c_still_batch.mjs?v=4302600a4f18';
+import {StillBatchClient} from './h3c_still_batch.mjs?v=580201efc1ea';
 import {boundarySnapshot} from './h3c_frame_images.mjs?v=ed9f6c926759';
 import {stillPromptSource,sameStillPromptSource} from './h3c_still_prompt_preparation.mjs?v=6cd6f4691384';
 import { TakesClient, reconcileMissingNote } from './h3c_takes.mjs?v=8743c0c6f9ea';
@@ -54,6 +54,13 @@ import {TimelineHistory, activeTakesDiff, dropReceipts, withLiveReceipts} from '
 import {confirmRegeneration} from './h3c_regeneration.mjs?v=66a6c378db9f';
 import {openConfirmDialog} from './h3c_confirm_dialog.mjs?v=ea154c443b1e';
 import {findClipLoraRouter, compiledClipLoraRouter, wireClipLoraRouterGraph} from './h3c_lora_router.mjs?v=14c83c3c45f9';
+import {
+  createUnavailablePreflight,
+  extractObjectInfoMetadata,
+  fallbackOutputNodeDefinitions,
+  formatPreflightSummary,
+  runModelPreflight,
+} from './h3c_model_preflight.mjs?v=4bf7eebe9098';
 
 const AUTOSAVE_SETTING = 'H3Continuity.Autosave';
 const LEGACY_AUTOSAVE_SETTING = 'H3C.Autosave';
@@ -305,6 +312,11 @@ export class TimelineHost {
     this._reconcileLoop = null;
     this._reconcileTicket = 0;
     this._outputNodeDefinitionsPromise = null;
+    this._objectInfoMetaPromise = null;
+    this._lastObjectInfoMeta = null;
+    this.modelPreflight = null;
+    this._pendingPreflightAction = null;
+    this._lastDirectRender = null;
     this.history = new TimelineHistory({
       read: () => this.historyState(),
       identity: () => `${this.sequenceName()}/${this.node.properties?.h3c_project?.id ?? this.node.properties?.h3c_project_id ?? ''}`,
@@ -404,6 +416,14 @@ export class TimelineHost {
       retryFailedBatch: () => this.retryFailedBatch(),
       continueRemainingBatch: () => this.continueRemainingBatch(),
       dismissBatchNotice: () => this.dismissBatchNotice(),
+      retrySingleClipFailure: () => this.retrySingleClipFailure(),
+      dismissSingleClipFailure: () => this.dismissSingleClipFailure(),
+      canRetrySingleClipFailure: () => this.canRetrySingleClipFailure(),
+      modelPreflightState: () => this.modelPreflight,
+      recheckModelPreflight: (opts) => this.recheckModelPreflight(opts),
+      proceedWithoutModelPreflight: () => this.proceedWithoutModelPreflight(),
+      dismissModelPreflight: () => this.dismissModelPreflight(),
+      focusWorkflowNode: (nodeId) => this.focusWorkflowNode(nodeId),
       batchPreflight: (opts) => this.batchPreflight(opts),
       queueSteps: (steps) => this.queueSteps(steps),
       queue: (count, box, bridge, receipt, layer, patch, options) => this.queue(count, box, bridge, receipt, layer, patch, options),
@@ -821,6 +841,112 @@ export class TimelineHost {
     this._dismissBatchNotice();
     this.feedMessage = null;
     this._refreshBatchUi();
+  }
+
+  canRetrySingleClipFailure() {
+    if (this.project || this.batchActive() || isBatchPaused(this.serverBatch) || isBatchRecoverable(this.serverBatch)) {
+      return false;
+    }
+    return Boolean(this.watch()?.failure && this._lastDirectRender);
+  }
+
+  dismissSingleClipFailure() {
+    if (this.lastEndedPromptId) this.lastEndedPromptId = null;
+    this.feedMessage = null;
+    this.showProgress();
+  }
+
+  async retrySingleClipFailure() {
+    if (!this.canRetrySingleClipFailure()) return null;
+    const saved = this._lastDirectRender;
+    this.lastEndedPromptId = null;
+    this.feedMessage = null;
+    this.showProgress();
+    if (saved.kind === 'steps') {
+      return this.queueSteps(cloneJSON(saved.steps));
+    }
+    const [count, box, bridge, receipt, layer, patch, options] = saved.args;
+    return this.queue(count, box, bridge, receipt, layer, patch, options ? { ...options } : {});
+  }
+
+  modelPreflightState() {
+    return this.modelPreflight;
+  }
+
+  _setModelPreflight(report, pendingAction = null) {
+    this.modelPreflight = report;
+    this._pendingPreflightAction = report ? pendingAction : null;
+    const shown = studio();
+    if (shown.host === this) {
+      shown.syncModelPreflight?.();
+    }
+    if (report && !report.ok && (shown.host !== this || shown.root?.hidden)) {
+      this.feedMessage = formatPreflightSummary(report);
+    }
+    this.showProgress();
+  }
+
+  dismissModelPreflight() {
+    this.feedMessage = null;
+    this._setModelPreflight(null, null);
+  }
+
+  async recheckModelPreflight({ retry = false } = {}) {
+    const pendingAction = this._pendingPreflightAction;
+    try {
+      const meta = await this.loadObjectInfoMetadata({ force: true });
+      const snapshot = await app.graphToPrompt();
+      const id = captureTimelineId(snapshot, this.node.id, {root: this.node.graph === (app.rootGraph ?? app.graph)});
+      const outputs = videoOutputs(snapshot, id, meta.outputNodes);
+      const prompt = isolateVideoPrompt(snapshot, id, outputs);
+      const report = runModelPreflight({
+        promptOutput: prompt.output,
+        workflow: prompt.workflow,
+        objectInfoMeta: meta,
+        titleOf: (nodeId) => this.titleOf(nodeId),
+      });
+      if (!report.ok) {
+        this._setModelPreflight(report, pendingAction);
+        return report;
+      }
+      this.feedMessage = null;
+      this._setModelPreflight(null, null);
+      if (retry && typeof pendingAction === 'function') {
+        await pendingAction({ skipPreflight: true });
+      }
+      return report;
+    } catch (error) {
+      const report = createUnavailablePreflight(error?.message ?? String(error));
+      this._setModelPreflight(report, pendingAction);
+      return report;
+    }
+  }
+
+  async proceedWithoutModelPreflight() {
+    const pendingAction = this._pendingPreflightAction;
+    this.feedMessage = null;
+    this._setModelPreflight(null, null);
+    if (typeof pendingAction === 'function') {
+      return pendingAction({ skipIfUnavailable: true });
+    }
+    return null;
+  }
+
+  focusWorkflowNode(nodeId) {
+    const root = app.rootGraph ?? app.graph;
+    const rootId = String(nodeId ?? '').split(':')[0];
+    if (!root || !rootId) return false;
+    const numericId = Number(rootId);
+    const target = (Number.isFinite(numericId) ? root.getNodeById?.(numericId) : null)
+      ?? root.getNodeById?.(rootId)
+      ?? null;
+    if (!target) return false;
+    studio().close();
+    if (app.canvas?.graph !== root) app.canvas?.setGraph?.(root);
+    app.canvas?.deselectAllNodes?.();
+    app.canvas?.selectNode?.(target);
+    app.canvas?.centerOnNode?.(target);
+    return true;
   }
 
   async retryFailedBatch() {
@@ -3584,8 +3710,12 @@ export class TimelineHost {
     };
   }
 
-  loadOutputNodeDefinitions() {
-    if (!this._outputNodeDefinitionsPromise) {
+  loadObjectInfoMetadata({ force = false } = {}) {
+    if (force) {
+      this._objectInfoMetaPromise = null;
+      this._outputNodeDefinitionsPromise = null;
+    }
+    if (!this._objectInfoMetaPromise) {
       const promise = (async () => {
         const response = await api.fetchApi('/object_info');
         if (!response || response.ok === false) {
@@ -3595,12 +3725,27 @@ export class TimelineHost {
         if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
           throw new Error('Invalid /object_info response.');
         }
-        return Object.fromEntries(
-          Object.entries(raw)
-            .filter(([, def]) => Boolean(def?.output_node))
-            .map(([classType]) => [classType, {output_node: true}]),
-        );
+        const meta = extractObjectInfoMetadata(raw);
+        this._lastObjectInfoMeta = meta;
+        return meta;
       })().catch((error) => {
+        if (this._objectInfoMetaPromise === promise) {
+          this._objectInfoMetaPromise = null;
+        }
+        this._outputNodeDefinitionsPromise = null;
+        throw error;
+      });
+      this._objectInfoMetaPromise = promise;
+    }
+    return this._objectInfoMetaPromise;
+  }
+
+  loadOutputNodeDefinitions({ force = false } = {}) {
+    if (force) {
+      this._outputNodeDefinitionsPromise = null;
+    }
+    if (!this._outputNodeDefinitionsPromise) {
+      const promise = this.loadObjectInfoMetadata({ force }).then((meta) => meta.outputNodes).catch((error) => {
         if (this._outputNodeDefinitionsPromise === promise) {
           this._outputNodeDefinitionsPromise = null;
         }
@@ -3611,15 +3756,51 @@ export class TimelineHost {
     return this._outputNodeDefinitionsPromise;
   }
 
-  async captureBatchGraph() {
-    const definitions = await this.loadOutputNodeDefinitions();
+  async _prepareValidatedVideoGraph({ pendingAction = null, skipPreflight = false, skipIfUnavailable = false } = {}) {
+    let meta = null;
+    let objectInfoError = null;
+    try {
+      meta = await this.loadObjectInfoMetadata();
+    } catch (error) {
+      objectInfoError = error;
+    }
+    if (objectInfoError && !skipPreflight && !skipIfUnavailable) {
+      this._setModelPreflight(createUnavailablePreflight(objectInfoError?.message ?? String(objectInfoError)), pendingAction);
+      throw Object.assign(
+        objectInfoError instanceof Error ? objectInfoError : new Error(String(objectInfoError)),
+        { preflightBlocked: true },
+      );
+    }
     const snapshot = await app.graphToPrompt();
     const id = captureTimelineId(snapshot, this.node.id, {root: this.node.graph === (app.rootGraph ?? app.graph)});
+    const definitions = meta?.outputNodes
+      ?? this._lastObjectInfoMeta?.outputNodes
+      ?? fallbackOutputNodeDefinitions(snapshot);
     if (!this.project && this.projectStore.projectId) {
       this.projectStore.saveWorkflowSnapshot(snapshot.workflow, snapshot.output).catch(() => {});
     }
     const outputs = videoOutputs(snapshot, id, definitions);
     const prompt = isolateVideoPrompt(snapshot, id, outputs);
+    if (meta && !skipPreflight) {
+      const report = runModelPreflight({
+        promptOutput: prompt.output,
+        workflow: prompt.workflow,
+        objectInfoMeta: meta,
+        titleOf: (nodeId) => this.titleOf(nodeId),
+      });
+      if (!report.ok) {
+        this._setModelPreflight(report, pendingAction);
+        return { blocked: true };
+      }
+    }
+    if (this.modelPreflight) this._setModelPreflight(null, null);
+    return { blocked: false, snapshot, id, definitions, outputs, prompt };
+  }
+
+  async captureBatchGraph({ pendingAction = null, skipPreflight = false, skipIfUnavailable = false } = {}) {
+    const prepared = await this._prepareValidatedVideoGraph({ pendingAction, skipPreflight, skipIfUnavailable });
+    if (prepared.blocked) return { preflightBlocked: true };
+    const { id, outputs, prompt } = prepared;
     const target = prompt.output[id];
     if (typeof target?.inputs?.timeline !== 'string') {
       throw new Error('The Timeline clips must be editable here to run a server batch.');
@@ -3648,26 +3829,36 @@ export class TimelineHost {
   async queue(count, box, bridge, receipt, layer = null, patch = null, options = {}) {
     if(this.editor?.promptDraftsReady?.()===false)throw new Error('Finish or discard the unsaved prompt fields before generating.');
     const opts = options ?? {};
+    const skipPreflight = Boolean(opts._skipPreflight);
+    const skipIfUnavailable = Boolean(opts._skipIfUnavailable);
+    const cleanOpts = { ...opts };
+    delete cleanOpts._skipPreflight;
+    delete cleanOpts._skipIfUnavailable;
     const isServerBatch = !this.project
       && count >= 2
       && box == null
       && bridge == null
       && layer == null
       && patch == null
-      && opts.flatten == null;
+      && cleanOpts.flatten == null;
     if (isServerBatch) {
       if (this.feeding()) throw new Error('A batch is already queued, running, or paused. Resume or cancel it first.');
     } else if (this.batchActive()) {
       throw new Error('A server batch is running. Pause it first, or wait for it to finish.');
     }
-    if (this.project && (layer != null || patch != null || opts.flatten != null)) throw new Error("Managed jobs can't render clip videos, patches, or GPU flattens yet. "
+    if (this.project && (layer != null || patch != null || cleanOpts.flatten != null)) throw new Error("Managed jobs can't render clip videos, patches, or GPU flattens yet. "
       + 'Render this Timeline from its node in ComfyUI.');
     this.submitting = true;
     this.requested = box ?? null;
     this.requestedBridge = bridge ?? null;
     this.feedMessage = null;
     this.lastEndedPromptId = null;
-    const one = opts.flatten != null ? 'one flattened clip' : patch != null ? 'one patch' : layer != null ? 'one video' : bridge != null ? 'one bridge' : 'one clip';
+    const retryPending = (override = {}) => this.queue(count, box, bridge, receipt, layer, patch, {
+      ...cleanOpts,
+      _skipPreflight: Boolean(override.skipPreflight),
+      _skipIfUnavailable: Boolean(override.skipIfUnavailable),
+    });
+    const one = cleanOpts.flatten != null ? 'one flattened clip' : patch != null ? 'one patch' : layer != null ? 'one video' : bridge != null ? 'one bridge' : 'one clip';
     try {
       if (this.project) return await this.project.render({count: box == null && bridge == null ? 1 : count,
         boxId: box != null ? this.editor.state.boxes[box - 1]?.id : undefined, bridgeId: bridge, receipt});
@@ -3676,7 +3867,12 @@ export class TimelineHost {
         if (!seq) throw new Error('Give this Timeline a sequence name before running a batch.');
         this._dismissBatchNotice();
         await this.saved.flush?.({ifDirty: true});
-        const graph = await this.captureBatchGraph();
+        const graph = await this.captureBatchGraph({
+          pendingAction: retryPending,
+          skipPreflight,
+          skipIfUnavailable,
+        });
+        if (graph?.preflightBlocked) return { preflightBlocked: true };
         const steps = Array.from({length: count}, (_, i) => ({
           kind: 'next',
           label: `Run ${i + 1}`,
@@ -3694,13 +3890,33 @@ export class TimelineHost {
         this._refreshBatchUi();
         return batch;
       }
-      const definitions = await this.loadOutputNodeDefinitions();
-      const post = () => this.postRun(definitions, box, bridge, one, receipt, layer, {
-        patch,
-        flatten: opts.flatten ?? null,
-        seedOverride: opts.seedOverride ?? null,
-        deferFullVideo: Boolean(opts.deferFullVideo),
+      this._lastDirectRender = {
+        kind: 'queue',
+        args: [count, box, bridge, receipt, layer, patch, cleanOpts],
+      };
+      const prepared = await this._prepareValidatedVideoGraph({
+        pendingAction: retryPending,
+        skipPreflight,
+        skipIfUnavailable,
       });
+      if (prepared.blocked) {
+        this.requested = null;
+        this.requestedBridge = null;
+        return { preflightBlocked: true };
+      }
+      const definitions = prepared.definitions;
+      let initialGraph = prepared;
+      const post = () => {
+        const prebuilt = initialGraph;
+        initialGraph = null;
+        return this.postRun(definitions, box, bridge, one, receipt, layer, {
+          patch,
+          flatten: cleanOpts.flatten ?? null,
+          seedOverride: cleanOpts.seedOverride ?? null,
+          deferFullVideo: Boolean(cleanOpts.deferFullVideo),
+          prebuiltGraph: prebuilt,
+        });
+      };
       const ahead = queueAhead(app.ui?.settings?.getSettingValue?.(QUEUE_AHEAD_SETTING));
       if (!ahead || count <= ahead) {
         for (let run = 0; run < count; run++) await post();
@@ -3735,23 +3951,34 @@ export class TimelineHost {
   }
 
   // Runs an explicit ordered batch on the server (or fast direct /prompt for a single step).
-  async queueSteps(steps) {
+  async queueSteps(steps, options = {}) {
     if (this.editor?.promptDraftsReady?.() === false) throw new Error('Finish or discard the unsaved prompt fields before generating.');
     if (this.feeding()) throw new Error('A batch is already queued, running, or paused. Resume or cancel it first.');
     if (!Array.isArray(steps) || !steps.length) return;
     if (this.project) throw new Error('Managed jobs use queue() directly.');
+    const skipPreflight = Boolean(options?.skipPreflight);
+    const skipIfUnavailable = Boolean(options?.skipIfUnavailable);
     this.submitting = true;
     this.requested = null;
     this.requestedBridge = null;
     this.feedMessage = null;
     this.lastEndedPromptId = null;
     this._dismissBatchNotice();
+    const retryPending = (override = {}) => this.queueSteps(cloneJSON(steps), {
+      skipPreflight: Boolean(override.skipPreflight),
+      skipIfUnavailable: Boolean(override.skipIfUnavailable),
+    });
     try {
       if (steps.length >= 2) {
         const seq = this.sequenceName();
         if (!seq) throw new Error('Give this Timeline a sequence name before running a batch.');
         await this.saved.flush?.({ifDirty: true});
-        const graph = await this.captureBatchGraph();
+        const graph = await this.captureBatchGraph({
+          pendingAction: retryPending,
+          skipPreflight,
+          skipIfUnavailable,
+        });
+        if (graph?.preflightBlocked) return { preflightBlocked: true };
         const batch = await createBatch(this._batchFetch(), {
           sequence: seq,
           project_id: this.projectId || '',
@@ -3764,7 +3991,17 @@ export class TimelineHost {
         this._refreshBatchUi();
         return batch;
       }
-      const definitions = await this.loadOutputNodeDefinitions();
+      this._lastDirectRender = {
+        kind: 'steps',
+        steps: cloneJSON(steps),
+      };
+      const preflight = await this._prepareValidatedVideoGraph({
+        pendingAction: retryPending,
+        skipPreflight,
+        skipIfUnavailable,
+      });
+      if (preflight.blocked) return { preflightBlocked: true };
+      const definitions = preflight.definitions;
       const postStep = async (stepIndex) => {
         const step = steps[stepIndex];
         if (!step) throw Object.assign(new Error(`Batch step ${stepIndex + 1} is missing.`), {status: 400});
@@ -3812,14 +4049,20 @@ export class TimelineHost {
   }
 
   // Posts one run of the Timeline's video outputs to ComfyUI and returns its prompt id.
-  async postRun(definitions, box, bridge, one, receipt, layer = null, { patch = null, flatten = null, continuousExport = null, seedOverride = null, deferFullVideo = false, unfreezeEnding = false, promptId: requestedPromptId = null } = {}) {
+  async postRun(definitions, box, bridge, one, receipt, layer = null, { patch = null, flatten = null, continuousExport = null, seedOverride = null, deferFullVideo = false, unfreezeEnding = false, prebuiltGraph = null, promptId: requestedPromptId = null } = {}) {
     if(receipt?.editor) await this.saved.flush();
-    const snapshot=await app.graphToPrompt();
-    const id=captureTimelineId(snapshot,this.node.id,{root:this.node.graph===(app.rootGraph??app.graph)});
-    if(!this.project&&this.projectStore.projectId) {
-      this.projectStore.saveWorkflowSnapshot(snapshot.workflow,snapshot.output).catch(()=>{});
+    let id, outputs, prompt;
+    if (prebuiltGraph && !receipt?.editor) {
+      ({ id, outputs, prompt } = prebuiltGraph);
+    } else {
+      const snapshot=await app.graphToPrompt();
+      id=captureTimelineId(snapshot,this.node.id,{root:this.node.graph===(app.rootGraph??app.graph)});
+      if(!this.project&&this.projectStore.projectId) {
+        this.projectStore.saveWorkflowSnapshot(snapshot.workflow,snapshot.output).catch(()=>{});
+      }
+      outputs=videoOutputs(snapshot,id,definitions);
+      prompt=isolateVideoPrompt(snapshot,id,outputs);
     }
-    const outputs=videoOutputs(snapshot,id,definitions),prompt=isolateVideoPrompt(snapshot,id,outputs);
     const target=prompt.output[id];
     const request=buildRunRequest({box,bridge,receipt,layer,patch,flatten,continuousExport,seedOverride,deferFullVideo,unfreezeEnding});
     if(Object.keys(request).length) {
