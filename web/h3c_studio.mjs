@@ -1,29 +1,29 @@
 import {decorateIcon, icon} from './h3c_icons.mjs?v=f8df3e8723b9';
-import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=5dedbf5b1a81';
-import {LibraryManager} from './h3c_library_manager.mjs?v=248e89602347';
+import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=c647716670ac';
+import {LibraryManager} from './h3c_library_manager.mjs?v=eb2d7a054921';
 import {rememberDisclosures} from './h3c_switch_section.mjs?v=e48e1702b657';
 // The Studio: the page's one full-window view of a Timeline. While open it holds the editor's regions, and the linked
 // Story's actions, story and files, in its own layout, and it gives each one back to the place it came from when it
 // closes, opens another Timeline or the Timeline's Story changes. Its Story page edits the Story node's inputs.
 import { estimateRemainingMs, formatDuration, liveBadge, progressText, watchStatus } from './h3c_render_watch.mjs?v=02c72ef66e6b';
 import { isBatchActive, isBatchNotice, isBatchPaused, isBatchPausedOnError, isBatchRecoverable } from './h3c_batch_client.mjs?v=6a3d9fde19aa';
-import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=92f43d0d531b';
+import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=c68169ee5270';
 import { templateRow } from './h3c_templates.mjs?v=f06546885f92';
-import { ideaImagesRow } from './h3c_idea_images.mjs?v=42d6999a392e';
+import { ideaImagesRow } from './h3c_idea_images.mjs?v=66ea3334b3b5';
 import { formatCastChanges } from './h3c_story_client.mjs?v=3d4cb81d25b3';
 import { addBox, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, removeBridge, soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=a8c397ca6d55';
 import * as tracks from './h3c_tracks.mjs?v=4b50c85b60ed';
 
 import { draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=3ab4f2694673';
-import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3c_sequence_player.mjs?v=87c783b49463';
-import {historyShortcut} from './h3c_history.mjs?v=1c7d5ad56768';
+import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3c_sequence_player.mjs?v=8ab26832ea1e';
+import {historyShortcut} from './h3c_history.mjs?v=715b013d35c7';
 import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=7a0ce54141c4';
 import {captureFocusOrigin, focusSurface, restoreFocus} from './h3c_focus.mjs?v=f52e67a0f441';
-import {bindActionButton, bindSplitter, bindTablist, createLiveAnnouncer} from './h3c_a11y.mjs?v=2aee169d3785';
+import {bindActionButton, bindSplitter, bindTablist, createLiveAnnouncer} from './h3c_a11y.mjs?v=a33e4bac1945';
 import {createModalFocusManager} from './h3c_focus_trap.mjs?v=a396242629cf';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
-import {StageTransport} from './h3c_transport.mjs?v=7e2f525b6a06';
-import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=2a72bd353b29';
+import {StageTransport} from './h3c_transport.mjs?v=216b057e2c33';
+import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=12ed73134c30';
 import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=d92f38314118';
 
 // Strict input-focus guard for NLE keyboard shortcuts (INPUT|TEXTAREA|SELECT or contenteditable).

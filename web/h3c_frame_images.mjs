@@ -5,7 +5,7 @@ import {StillPromptPreparation,preparedStillPrompt} from './h3c_still_prompt_pre
 
 import {seedValue} from './h3c_project.mjs?v=e208a8947e2d';
 import {decorateIcon,icon,setIconLabel} from './h3c_icons.mjs?v=f8df3e8723b9';
-import {openImageLightbox} from './h3c_reference_pictures.mjs?v=213e270bbca4';
+import {openImageLightbox} from './h3c_reference_pictures.mjs?v=eab7f6590ca0';
 import {setText,syncChildren} from './h3c_dom.mjs?v=7a0ce54141c4';
 import {SwitchSection} from './h3c_switch_section.mjs?v=e48e1702b657';
 import {promptSections} from './h3c_prompt_sections.mjs?v=1f35473e5668';
