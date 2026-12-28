@@ -4882,11 +4882,11 @@ class H3C_Timeline(io.ComfyNode):
                 elif audio_latent.shape[-1] > expected_ticks:
                     audio_latent = audio_latent[..., :expected_ticks]
             else:
-                base_pair = stacks._resolve_base_entry(folder, parsed, manifest, index)
-                if base_pair is not None and store.has_segment_latents(*base_pair):
-                    _, base_audio = store.load_segment_latents(*base_pair)
-                    base_ctx = int(base_pair[1].get("context_frames") or 0)
-                    t0 = timing.ticks_for_frames(base_ctx)
+                audio_pair = stacks._resolve_audio_base_entry(folder, parsed, manifest, index)
+                if audio_pair is not None and store.has_segment_latents(*audio_pair):
+                    _, base_audio = store.load_segment_latents(*audio_pair)
+                    audio_ctx = int(audio_pair[1].get("context_frames") or 0)
+                    t0 = timing.ticks_for_frames(audio_ctx)
                     audio_latent = base_audio[:1, ..., t0:t0 + expected_ticks].clone()
                     if audio_latent.shape[-1] < expected_ticks:
                         audio_latent = torch.nn.functional.pad(audio_latent, (0, expected_ticks - audio_latent.shape[-1]))
