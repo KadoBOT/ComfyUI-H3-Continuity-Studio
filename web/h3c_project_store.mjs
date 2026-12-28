@@ -523,6 +523,43 @@ export class ProjectStoreClient {
     return this._request(`/${encodeURIComponent(pid)}/export`);
   }
 
+  async exportDataset(options = {}) {
+    const {projectId, projectIds, folder, ...body} = options || {};
+    if (Array.isArray(projectIds) || (typeof folder === 'string' && folder.trim())) {
+      const payload = {...body};
+      if (Array.isArray(projectIds)) payload.project_ids = projectIds;
+      if (typeof folder === 'string' && folder.trim()) payload.folder = folder.trim();
+      const datasetsUrl = this._baseUrl.endsWith('/projects')
+        ? `${this._baseUrl.slice(0, -'/projects'.length)}/datasets/export`
+        : '/h3c/datasets/export';
+      const init = {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: stringifyJSON(payload),
+      };
+      const response = await this._fetch(datasetsUrl, init);
+      let data = null;
+      let rawText = '';
+      if (typeof response.text === 'function') {
+        rawText = await response.text();
+        if (rawText) {
+          try { data = parseJSON(rawText); } catch { data = null; }
+        }
+      } else if (typeof response.json === 'function') {
+        data = await response.json();
+      }
+      if (!response.ok) {
+        throw new Error(data?.error || rawText || `HTTP ${response.status}`);
+      }
+      return data;
+    }
+    const pid = this._requireProjectId(projectId ?? this.projectId);
+    return this._request(`/${encodeURIComponent(pid)}/export-dataset`, {
+      method: 'POST',
+      body,
+    });
+  }
+
   async importJson(data) {
     return this._request('/import', {method: 'POST', body: data});
   }

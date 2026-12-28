@@ -202,7 +202,7 @@ def _missing(folder, parsed, row, entries):
     return None
 
 
-def _track_frames(path, picks, size, source_space, target_space='sRGB'):
+def _track_frames(path, picks, size, source_space, target_space='sRGB', *, check_cancel=None):
     """Decode picked frames of `path` to float32 [H, W, 3] in [0, 1] in `target_space` at `size`."""
     if not picks:
         return
@@ -210,6 +210,8 @@ def _track_frames(path, picks, size, source_space, target_space='sRGB'):
     position, last = 0, None
     with av.open(path) as container:
         for number, frame in enumerate(container.decode(video=0)):
+            if check_cancel is not None and (number % media._CANCEL_CHECK_INTERVAL == 0):
+                check_cancel()
             if position >= len(picks):
                 break
             if number < picks[position]:
@@ -272,6 +274,12 @@ def _assemble_rows_audio(folder, parsed, manifest, entries, rows, *, loop_trim=F
             source_sound = (stream.get_tensor('waveform'), int(stream.metadata()['sample_rate']))
     sound_items, own_sound, sound_cut_audio = [], [], []
     prev_sound_id = None
+    prev_was_bridge = False
+    active_bridge_boxes = {
+        bridge['before']
+        for bridge in getattr(parsed, 'all_bridges', ()) or ()
+        if isinstance(bridge, dict) and bridge.get('bypass') is not True
+    }
     waveform_cache = {}
     for row in rows:
         count = row['outputEnd'] - row['outputStart']
@@ -296,13 +304,16 @@ def _assemble_rows_audio(folder, parsed, manifest, entries, rows, *, loop_trim=F
             wave, rate = source_sound
             first = row['start']
         is_bridge_sound = bool(row['sound'] and str(row['sound']).startswith('bridge:'))
+        is_bridge_row = bool(row.get('bridgeId') or is_bridge_sound)
         break_seam = bool(is_bridge_sound or is_source or entry is None)
         continues_prev = (not break_seam and prev_sound_id in box_index and row['sound'] in box_index
                           and not parsed.boxes[box_index[row['sound']]].cut
                           and rules.previous_index(parsed, box_index[row['sound']]) == box_index[prev_sound_id])
         played = store.played_frames(entry) if entry is not None and not break_seam else None
         ca = None
-        if (not break_seam and prev_sound_id in box_index and row['sound'] in box_index
+        if (not break_seam and not is_bridge_row and not prev_was_bridge
+                and prev_sound_id in box_index and row['sound'] in box_index
+                and row['sound'] not in active_bridge_boxes
                 and rules.previous_index(parsed, box_index[row['sound']]) == box_index[prev_sound_id]):
             tr = tr_by_box.get(row['sound'])
             if cut_transitions.is_audio_active(tr):
@@ -315,6 +326,7 @@ def _assemble_rows_audio(folder, parsed, manifest, entries, rows, *, loop_trim=F
         # Under a soundtrack, an inserted bridge still plays its own audio.
         own_sound.append(media.entry_audio_window(entry, first, count, wave, rate) if row.get('bridgeId') and entry else None)
         prev_sound_id = None if break_seam else row['sound']
+        prev_was_bridge = is_bridge_row
     generated_sound = media.assemble_entry_audio(
         sound_items,
         loop_wrap=loop_trim,
@@ -398,8 +410,11 @@ def assemble_audio(folder, name, parsed, manifest, crf, mode='full', *, active_b
     )
 
 
-def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *, active_bridges=None, delivery=None):
+def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *, active_bridges=None, delivery=None,
+          check_cancel=None):
     """Write a CPU-composed movie, return its record and a user-facing note. Does not mutate the manifest."""
+    if check_cancel is not None:
+        check_cancel()
     spec = delivery or media.resolve_delivery_spec(None, default_crf=crf, check_available=False)
     effective_crf = spec['crf'] if spec.get('crf') is not None else crf
     key = fingerprint(folder, parsed, manifest, mode, effective_crf, quality=quality,
@@ -478,7 +493,8 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
             for out_f in range(out_count, out_count + next_cut[2]):
                 picks[a_src['id']].append(_source_pick(row, a_src, out_start, out_f))
     streams = {identity: _track_frames(os.path.join(folder, entries[identity]['video']['file']), frames,
-                                       (width, height), sig_by_id[identity][5], target_space)
+                                       (width, height), sig_by_id[identity][5], target_space,
+                                       check_cancel=check_cancel)
                for identity, frames in picks.items()}
     sound, generated_sound, slot_audios = _assemble_rows_audio(
         folder,
@@ -544,6 +560,8 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
             incoming_gain, decay_pos = 1.0, 0
             pending_cut = None  # (cut_tr, left, right, a_tail, a_post_handles, a_edge)
             for row_idx, (row, out_count) in enumerate(zip(rows, row_out_counts)):
+                if check_cancel is not None:
+                    check_cancel()
                 curr_id = row['sources'][0]['id'] if (not row['bridgeId'] and len(row['sources']) == 1 and row['sources'][0]['weight'] == 1) else None
                 if curr_id != decay_box_id:
                     incoming_gain, decay_pos, decay_box_id = 1.0, 0, None
@@ -577,6 +595,8 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
                     else []
                 )
                 for pos in range(out_count):
+                    if check_cancel is not None and (pos % media._CANCEL_CHECK_INTERVAL == 0):
+                        check_cancel()
                     if slate_rgb is not None:
                         rgb = slate_rgb
                     elif row['sources']:
@@ -601,6 +621,8 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
                         if pos == 0 and a_tail:
                             b_edge = rgb
                             for k, a_rgb in enumerate(a_tail):
+                                if check_cancel is not None and (k % media._CANCEL_CHECK_INTERVAL == 0):
+                                    check_cancel()
                                 prog = (k + 0.5) / total_tr
                                 b_ref = b_pre_handles[k] if k < len(b_pre_handles) else b_edge
                                 blended = cut_transitions.blend_frame(
@@ -626,7 +648,9 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
                     if has_next_cut and pos == out_count - 1:
                         last_rgb = rgb.copy()
                 if active_cut is not None and active_cut[3]:
-                    for a_rgb in active_cut[3]:
+                    for a_idx, a_rgb in enumerate(active_cut[3]):
+                        if check_cancel is not None and (a_idx % media._CANCEL_CHECK_INTERVAL == 0):
+                            check_cancel()
                         container.mux(video.encode(media._rgb_to_frame(a_rgb, video, target_space, hdr)))
                         encoded_frames += 1
                 if has_next_cut:
@@ -641,7 +665,9 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
                     overlap_rgb = media._decode_overlap(store.overlap_video_path(folder, next_overlap),
                                                         target_space, width, height, out_rate, color)
                     blended, gain_delta, applied = media._blend_continuation_seam(tail_buf, overlap_rgb, k_mult, hdr)
-                    for rgb in blended:
+                    for b_idx, rgb in enumerate(blended):
+                        if check_cancel is not None and (b_idx % media._CANCEL_CHECK_INTERVAL == 0):
+                            check_cancel()
                         container.mux(video.encode(media._rgb_to_frame(rgb, video, target_space, hdr)))
                         encoded_frames += 1
                     if applied:
@@ -716,9 +742,21 @@ def delivery_state(folder):
         return {'building': False, 'error': error}
 
 
+def _is_request_cancelled(exc):
+    try:
+        from .takes import RequestCancelled
+        if isinstance(exc, RequestCancelled):
+            return True
+    except Exception:
+        pass
+    return type(exc).__name__ == 'RequestCancelled'
+
+
 def ensure(folder, name, parsed, manifest, crf, mode='full', make=True, quality='master', *, active_bridges=None,
-           delivery=None):
+           delivery=None, check_cancel=None):
     """Nonblocking status/save integration, with immutable content-addressed movie files."""
+    if check_cancel is not None:
+        check_cancel()
     spec = delivery or media.resolve_delivery_spec(None, default_crf=crf, check_available=False)
     effective_crf = spec['crf'] if spec.get('crf') is not None else crf
     key = fingerprint(folder, parsed, manifest, mode, effective_crf, quality=quality,
@@ -737,6 +775,7 @@ def ensure(folder, name, parsed, manifest, crf, mode='full', make=True, quality=
 
         def run():
             error = ''
+            cancelled_exc = False
             try:
                 record, error = build(folder, name, parsed, snapshot, effective_crf, mode, quality=quality,
                                       active_bridges=active_bridges, delivery=spec)
@@ -790,8 +829,16 @@ def ensure(folder, name, parsed, manifest, crf, mode='full', make=True, quality=
                         except OSError:
                             pass
             except Exception as failure:
-                error = f'Track output could not be built: {failure}'
-            with _LOCK: _JOBS[job_key] = dict(key=key, error=error)
+                if _is_request_cancelled(failure):
+                    cancelled_exc = True
+                else:
+                    error = f'Track output could not be built: {failure}'
+            with _LOCK:
+                if cancelled_exc:
+                    if (_JOBS.get(job_key) or {}).get('key') == key:
+                        _JOBS.pop(job_key, None)
+                else:
+                    _JOBS[job_key] = dict(key=key, error=error)
             from .nodes import _notify
             _notify(name)
 

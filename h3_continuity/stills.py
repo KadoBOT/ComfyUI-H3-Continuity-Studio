@@ -1068,10 +1068,25 @@ def result(body):
                 collected = entry.get('outputs', {}).get('h3c_still_output', {}).get('images')
                 if not isinstance(collected, list) or not collected:
                     raise ValueError('H3 still history is missing its collector images')
+                target_info = (body.get('provenance') or {}).get('target')
+                composite_mask = (
+                    isinstance(target_info, dict)
+                    and target_info.get('kind') == 'patch_frame'
+                    and isinstance(target_info.get('spatial_mask'), dict)
+                    and isinstance(target_info.get('source_file'), dict)
+                )
                 for index, file in enumerate(collected):
                     if not re.fullmatch(re.escape(prefix.split('/')[1]) + r'_\d+_\.png', str(file.get('filename', ''))):
                         raise ValueError('H3 still output is outside its owned collector prefix')
-                    images.append({'file': import_image(Path(file_path(file)).read_bytes()), 'batch_index': index})
+                    raw_bytes = Path(file_path(file)).read_bytes()
+                    if composite_mask:
+                        raw_bytes = composite_patch_still(
+                            raw_bytes,
+                            target_info['source_file'],
+                            target_info['spatial_mask'],
+                            frame=target_info.get('frame'),
+                        )
+                    images.append({'file': import_image(raw_bytes), 'batch_index': index})
             else:
                 state = 'unknown'
         return {'ok': True, 'state': state, 'images': images, 'provenance': copy.deepcopy(body['provenance'])}
@@ -1464,6 +1479,50 @@ def _continuity_pixel_ref(src, body, name, folder):
     raise ValueError('Unsupported still continuity source')
 
 
+def composite_patch_still(
+    generated_bytes: bytes,
+    source_file: dict,
+    spatial_mask: dict,
+    frame: float | None = None,
+) -> bytes:
+    """Composite a generated `patch_frame` still onto `source_file` using the feathered frame `k` spatial mask.
+
+    Unmasked pixels where alpha <= 0.0 remain bit-identical to `source_file`.
+    """
+    import io
+    import numpy as np
+    from . import patches, stacks
+
+    validated_mask = patches._validate_spatial_mask('patch_frame', spatial_mask)
+    source_path = reference_replacements.file_path(source_file, 'image')
+    with Image.open(source_path) as src_img:
+        base_rgb = ImageOps.exif_transpose(src_img).convert('RGB')
+    width, height = base_rgb.size
+    with Image.open(io.BytesIO(generated_bytes)) as gen_img:
+        gen_rgb = ImageOps.exif_transpose(gen_img).convert('RGB')
+    if gen_rgb.size != (width, height):
+        gen_rgb = gen_rgb.resize((width, height), resample=Image.Resampling.LANCZOS)
+
+    mask_img = stacks.evaluate_spatial_mask_luma(
+        validated_mask,
+        width,
+        height,
+        frame=frame,
+        apply_feather=True,
+        apply_dilation=False,
+    )
+    alpha = (np.asarray(mask_img, dtype=np.float32) * (1.0 / 255.0))[:, :, None]
+    base_arr = np.asarray(base_rgb, dtype=np.uint8)
+    gen_arr = np.asarray(gen_rgb, dtype=np.uint8)
+    blended_f = base_arr.astype(np.float32) * (1.0 - alpha) + gen_arr.astype(np.float32) * alpha
+    out_arr = np.clip(np.rint(blended_f), 0, 255).astype(np.uint8)
+    out_arr = np.where(alpha <= 0.0, base_arr, out_arr)
+    out_arr = np.where(alpha >= 1.0, gen_arr, out_arr)
+    buf = io.BytesIO()
+    Image.fromarray(out_arr, mode='RGB').save(buf, format='PNG')
+    return buf.getvalue()
+
+
 def _prepare_pixels(body, parsed, index, frame, name, reference_text=None, entities=None, folder=None):
     selection = dict(body, prompt=body['prompt'] if reference_text is None else reference_text)
     from . import reference_assets
@@ -1479,6 +1538,7 @@ def _prepare_pixels(body, parsed, index, frame, name, reference_text=None, entit
     refs += recipe
     target = body.get('target')
     is_patch_frame = isinstance(target, dict) and target.get('kind') == 'patch_frame'
+    patch_mask_ref = None
     if is_patch_frame:
         source_file = target.get('source_file')
         if not isinstance(source_file, dict):
@@ -1487,13 +1547,37 @@ def _prepare_pixels(body, parsed, index, frame, name, reference_text=None, entit
         refs.insert(0, {'slot': 'patch_source', 'kind': 'image', 'roles': ['current action state'],
                         'title': 'Original video frame', **pinned})
         size_bindings = ((body.get('recipe') or {}).get('bindings') or {}).get('size') or {}
-        if body.get('size') is None and all(size_bindings.get(d) for d in ('width', 'height')):
+        need_size = body.get('size') is None and all(size_bindings.get(d) for d in ('width', 'height'))
+        raw_spatial_mask = target.get('spatial_mask')
+        if need_size or raw_spatial_mask is not None:
             with Image.open(reference_replacements.file_path(source_file, 'image')) as picture:
                 raw_w, raw_h = ImageOps.exif_transpose(picture).size
-            body = dict(body, size={
-                'width': max(256, min(8192, round(raw_w / 32) * 32)),
-                'height': max(256, min(8192, round(raw_h / 32) * 32)),
-            })
+            if need_size:
+                body = dict(body, size={
+                    'width': max(256, min(8192, round(raw_w / 32) * 32)),
+                    'height': max(256, min(8192, round(raw_h / 32) * 32)),
+                })
+            if raw_spatial_mask is not None:
+                import io
+                from . import patches, stacks
+                validated_mask = patches._validate_spatial_mask(
+                    str(target.get('patch') or 'patch_frame'),
+                    raw_spatial_mask,
+                )
+                mask_luma = stacks.evaluate_spatial_mask_luma(
+                    validated_mask,
+                    raw_w,
+                    raw_h,
+                    frame=target.get('frame', frame),
+                    apply_feather=False,
+                    apply_dilation=True,
+                )
+                buf = io.BytesIO()
+                mask_luma.save(buf, format='PNG')
+                mask_file = import_mask(buf.getvalue())
+                patch_mask_ref = pin_image(mask_file)
+                new_target = dict(target, spatial_mask=validated_mask)
+                body = dict(body, target=new_target)
     from . import scene_maps
     layout = None if is_patch_frame else scene_maps.still_layout(parsed, index, target)
     if layout is not None:
@@ -1647,6 +1731,8 @@ def _prepare_pixels(body, parsed, index, frame, name, reference_text=None, entit
             refs.append(ref)
             added += 1
     request_payload = dict(body, frame=frame)
+    if patch_mask_ref is not None:
+        request_payload['_patch_mask_ref'] = patch_mask_ref
     request_payload['_continuity'] = {
         'plan': plan,
         'vl_summary': vl_summary,

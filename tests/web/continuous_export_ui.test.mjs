@@ -389,9 +389,67 @@ test('TimelineHost.queueContinuousExport clears continuousExportState.busy on ex
       host.schedule = origSchedule;
       mock.fetchImpl = origFetch;
     }
+
+    // 4) preflightContinuousExport posts active timeline JSON from requestBody() alongside export options
+    const preflightBodies = [];
+    const origFetch2 = mock.fetchImpl;
+    mock.fetchImpl = async (url, init) => {
+      if (url === '/h3c/timeline/continuous-export/preflight') {
+        preflightBodies.push(JSON.parse(init.body));
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ok: true,
+            eligible: true,
+            output_filename: 'cont-seq_continuous.mkv',
+            warnings: ['cut_transitions', 'trim_in'],
+            has_warnings: true,
+          }),
+        };
+      }
+      return origFetch2(url, init);
+    };
+    try {
+      const pf = await host.preflightContinuousExport({container: 'mkv', audio_format: 'flac'});
+      assert.equal(pf.ok, true);
+      assert.equal(pf.output_filename, 'cont-seq_continuous.mkv');
+      assert.equal(preflightBodies.length, 1);
+      assert.equal(preflightBodies[0].name, 'cont-seq');
+      assert.equal(preflightBodies[0].timeline, host.requestBody().timeline);
+      assert.equal(preflightBodies[0].container, 'mkv');
+      assert.equal(preflightBodies[0].audio_format, 'flac');
+    } finally {
+      mock.fetchImpl = origFetch2;
+    }
   } finally {
     node.onRemoved?.();
   }
+});
+
+test('Studio.requestContinuousExport opens confirmation dialog when timeline-only edits exist', async () => {
+  const preflightTimelineOnly = {
+    ok: true,
+    eligible: true,
+    warnings: ['cut_transitions', 'trim_in', 'audio_clips'],
+    has_warnings: true,
+    output_filename: 'seq_continuous.mp4',
+  };
+  const status = {
+    ok: true,
+    boxes: [{id: 'a', status: 'done'}, {id: 'b', status: 'done'}],
+    video_export: {mode: 'full', can_build: true, ready: false, master_ready: false, building: false},
+  };
+  const {studio, confirmCalls, queueCalls} = makeStudio({
+    status,
+    preflightResult: preflightTimelineOnly,
+    confirmResult: false,
+  });
+  const res = await studio.requestContinuousExport();
+  assert.equal(res.cancelled, true);
+  assert.equal(confirmCalls.length, 1);
+  assert.match(confirmCalls[0].msg, /cut_transitions, trim_in, audio_clips/);
+  assert.equal(queueCalls.length, 0);
 });
 
 test('Studio Continuous Export opens focus-managed modal instead of globalThis.confirm when confirmAction is unset', async () => {
