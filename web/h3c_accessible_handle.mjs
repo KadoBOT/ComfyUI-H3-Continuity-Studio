@@ -21,6 +21,8 @@ const CSS = `
 .h3ct-fade-handle:focus-visible,
 .h3ct-playhead-handle:focus-visible,
 .h3cet-edge-handle:focus-visible,
+.h3cet-range-handle:focus-visible,
+.h3cet-ruler-edge:focus-visible,
 .h3cet-audio-handle:focus-visible,
 .h3ct-audio-handle:focus-visible {
   outline: 2px solid #ffd166 !important;
@@ -31,11 +33,15 @@ const CSS = `
 .h3ct-handle:focus-visible,
 .h3ct-seam-handle:focus-visible,
 .h3cet-edge-handle:focus-visible,
+.h3cet-range-handle:focus-visible,
+.h3cet-ruler-edge:focus-visible,
 .h3cet-audio-handle:focus-visible,
 .h3ct-audio-handle:focus-visible {
   background: rgba(255, 209, 102, 0.45) !important;
 }
 .h3cet-edge-handle:focus-visible::after,
+.h3cet-range-handle:focus-visible::after,
+.h3cet-ruler-edge:focus-visible::after,
 .h3cet-audio-handle:focus-visible::after,
 .h3ct-track-clip .h3ct-handle:focus-visible::after {
   opacity: 1 !important;
@@ -148,6 +154,10 @@ export const HANDLE_HINTS = {
   audio: {
     id: 'h3c-handle-hint-audio',
     text: 'Use Left or Right Arrow to trim audio edge by 1 frame, Shift with Arrow or Page Up and Page Down for 10 frames, Home or End for bounds, or click for single-pointer stepper buttons.',
+  },
+  range: {
+    id: 'h3c-handle-hint-range',
+    text: 'Use Left or Right Arrow to move the range bound by 1 frame, Shift with Arrow or Page Up and Page Down for 10 frames, Home or End for bounds, or click for single-pointer stepper buttons.',
   },
 };
 

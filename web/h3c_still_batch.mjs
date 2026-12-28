@@ -1,12 +1,12 @@
 // Batch still generation: chronological target planning, sequential ImageJobClient runner, and toolbar/dialog UI.
-import * as model from './h3c_timeline_model.mjs?v=5b55fcde551b';
+import * as model from './h3c_timeline_model.mjs?v=2f710f59fab3';
 import * as tracks from './h3c_tracks.mjs?v=4b50c85b60ed';
-import {frameTargets, endpointGuide, endpointReference, applyFrameGuide} from './h3c_shot_preview.mjs?v=5b55fcde551b';
-import {preparedStillPrompt} from './h3c_still_prompt_preparation.mjs?v=2887e5a29fe8';
+import {frameTargets, endpointGuide, endpointReference, applyFrameGuide} from './h3c_shot_preview.mjs?v=2f710f59fab3';
+import {preparedStillPrompt} from './h3c_still_prompt_preparation.mjs?v=03533aa2df17';
 import {acceptSceneAnchor} from './h3c_still_scene.mjs?v=0906bb5de9d7';
-import {preparationOf, requiredAssets} from './h3c_reference_preparation.mjs?v=4f8e39aa9840';
-import {decorateIcon, setIconLabel} from './h3c_icons.mjs?v=005b3cde7631';
-import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=003ffd70a8ee';
+import {preparationOf, requiredAssets} from './h3c_reference_preparation.mjs?v=3fcd0de63a3d';
+import {decorateIcon, setIconLabel} from './h3c_icons.mjs?v=af280d14e5b3';
+import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=2bcf86d0521f';
 import {stageLabel, formatDuration, estimateRemainingMs, watchStatus} from './h3c_render_watch.mjs?v=02c72ef66e6b';
 
 const TERMINAL_STATES = new Set(['complete', 'failed', 'cancelled']);
@@ -944,6 +944,7 @@ export class StillBatchControl {
 
   buildDialog() {
     const dialog = this.dialog = el('dialog', 'h3csb-dialog');
+    dialog.setAttribute('data-h3c-surface', '');
     dialog.setAttribute('aria-label', 'Batch generate stills');
     dialog.addEventListener('keydown', (event) => {
       event.stopPropagation();
@@ -1105,6 +1106,7 @@ export class StillBatchControl {
 
   open() {
     if (!this.host?.startStillBatch) return;
+    ensureStyle();
     if (!this.dialog.parentNode) {
       const mount = (typeof document !== 'undefined' ? document.body : null) ?? this.root;
       mount.append(this.dialog);

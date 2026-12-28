@@ -1,30 +1,30 @@
-import {decorateIcon, icon} from './h3c_icons.mjs?v=005b3cde7631';
-import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=6c4789dfdaed';
-import {LibraryManager} from './h3c_library_manager.mjs?v=ce43386e4eca';
-import {rememberDisclosures} from './h3c_switch_section.mjs?v=f8e18a72b348';
+import {decorateIcon, icon} from './h3c_icons.mjs?v=af280d14e5b3';
+import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=f5ab43272713';
+import {LibraryManager} from './h3c_library_manager.mjs?v=1aaa4267a586';
+import {rememberDisclosures} from './h3c_switch_section.mjs?v=00ac93232cdd';
 // The Studio: the page's one full-window view of a Timeline. While open it holds the editor's regions, and the linked
 // Story's actions, story and files, in its own layout, and it gives each one back to the place it came from when it
 // closes, opens another Timeline or the Timeline's Story changes. Its Story page edits the Story node's inputs.
 import { estimateRemainingMs, formatDuration, liveBadge, progressText, watchStatus } from './h3c_render_watch.mjs?v=02c72ef66e6b';
 import { isBatchActive, isBatchNotice, isBatchPaused, isBatchPausedOnError, isBatchRecoverable } from './h3c_batch_client.mjs?v=6a3d9fde19aa';
-import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=3901ae2ab74f';
+import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=286dfca6a5e1';
 import { templateRow } from './h3c_templates.mjs?v=f06546885f92';
-import { ideaImagesRow } from './h3c_idea_images.mjs?v=24678014b6ee';
+import { ideaImagesRow } from './h3c_idea_images.mjs?v=b8eb390ed7a4';
 import { formatCastChanges } from './h3c_story_client.mjs?v=3d4cb81d25b3';
-import { addBox, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, removeBridge, soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=5b55fcde551b';
+import { addBox, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, removeBridge, soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=2f710f59fab3';
 import * as tracks from './h3c_tracks.mjs?v=4b50c85b60ed';
 
-import { draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=3f4ac38ef4a6';
-import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3c_sequence_player.mjs?v=94d689c3bbb8';
-import {historyShortcut} from './h3c_history.mjs?v=e0479e613730';
-import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=003ffd70a8ee';
+import { draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=3665a8013dc3';
+import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3c_sequence_player.mjs?v=c8615bb66f8c';
+import {historyShortcut} from './h3c_history.mjs?v=adb69fa11ec6';
+import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=2bcf86d0521f';
 import {captureFocusOrigin, focusSurface, restoreFocus} from './h3c_focus.mjs?v=f52e67a0f441';
-import {bindSplitter, bindTablist} from './h3c_a11y.mjs?v=7f4e013f154a';
+import {bindActionButton, bindSplitter, bindTablist} from './h3c_a11y.mjs?v=e312a91c22cf';
 import {createModalFocusManager} from './h3c_focus_trap.mjs?v=a396242629cf';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
-import {StageTransport} from './h3c_transport.mjs?v=e1ea15d723d6';
-import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=7a88b9f9b941';
-import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=3aac7c94299a';
+import {StageTransport} from './h3c_transport.mjs?v=593c31c2f836';
+import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=e82a5b3d986b';
+import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=2b62322daae5';
 
 // Strict input-focus guard for NLE keyboard shortcuts (INPUT|TEXTAREA|SELECT or contenteditable).
 export function isEditableTarget(node) {
@@ -1597,10 +1597,12 @@ export class Studio {
     const zoom = el('span', 'h3cx-zoom');
     zoom.setAttribute('role', 'group'); zoom.setAttribute('aria-label', 'Timeline zoom');
     zoom.append(this.zoomOut, this.zoomText, this.zoomIn, this.zoomFit);
-    this.markerButton = button('', 'Add marker (M)', () => {
-      this.markerButton.blur?.();
+    this.markerButton = el('button', 'h3ct-button h3cx-marker-btn');
+    this.markerButton.type = 'button';
+    this.markerButton.title = 'Add marker (M)';
+    bindActionButton(this.markerButton, () => {
       this.addOrEditMarkerAtPlayhead();
-    }, 'h3cx-marker-btn');
+    });
     decorateIcon(this.markerButton, 'marker', 'Add marker (M)');
     this.transport.toolsSlot.append(this.markerButton);
     this.sizeMatchBanner = el('div', 'h3cx-size-match-banner');
@@ -2790,7 +2792,9 @@ export class Studio {
   }
 
   showProjectError(error) {
+    ensureFocusStyle();
     const dialog = this.projectErrorDialog = el('dialog', 'h3cx-new-project');
+    dialog.setAttribute('data-h3c-surface', '');
     dialog.setAttribute('aria-labelledby', 'h3cx-project-error-title');
     const message = el('p', null, error?.message ?? String(error));
     message.setAttribute('role', 'alert');

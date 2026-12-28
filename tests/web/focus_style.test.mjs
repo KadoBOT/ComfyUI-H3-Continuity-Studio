@@ -11,6 +11,12 @@ import {TakesPanel} from '../../web/h3c_takes.mjs';
 import {CastPage} from '../../web/h3c_cast.mjs';
 import {ExpandedTimeline} from '../../web/h3c_expanded_timeline.mjs';
 import {Studio} from '../../web/h3c_studio.mjs';
+import {DatasetExportDialog} from '../../web/h3c_dataset_export_dialog.mjs';
+import {openBatchRenderDialog} from '../../web/h3c_batch_render.mjs';
+import {StillBatchControl} from '../../web/h3c_still_batch.mjs';
+import {CameraPickerModal} from '../../web/h3c_camera_picker.mjs';
+import {openImageLightbox, closeActiveImageLightbox} from '../../web/h3c_reference_pictures.mjs';
+import {ReferenceReplacements} from '../../web/h3c_reference_replacements.mjs';
 
 const root = fileURLToPath(new URL('../..', import.meta.url));
 const readWeb = (file) => fs.readFileSync(path.join(root, 'web', file), 'utf8');
@@ -49,10 +55,10 @@ test('ensureFocusStyle injects a single #h3c-focus-style sheet with tokens, scop
   assert.match(css, /--h3c-placeholder:\s*#9ca5b5;/);
   assert.match(css, /--h3c-action-muted:\s*#939cab;/);
 
-  for (const surface of ['.h3cx-studio', '.h3cl-dialog', '.h3cd-dialog', '.h3csb-dialog', '.h3cc-popover', '.h3csm', '.h3cet-root', '.h3ctk-root']) {
+  for (const surface of ['[data-h3c-surface]', '.h3cx-studio', '.h3cl-dialog', '.h3cd-dialog', '.h3csb-dialog', '.h3cc-popover', '.h3csm', '.h3cet-root', '.h3ctk-root']) {
     assert.ok(css.includes(surface), `missing scoped root ${surface}`);
   }
-  assert.match(css, /:where\([^)]*\.h3cd-dialog[^)]*\.h3csb-dialog[^)]*\)\s*:where\(input,\s*textarea\)::placeholder\s*\{[^}]*color:\s*var\(--h3c-placeholder\);[^}]*opacity:\s*1;/);
+  assert.match(css, /:where\([^)]*\[data-h3c-surface\][^)]*\.h3cd-dialog[^)]*\.h3csb-dialog[^)]*\)\s*:where\(input,\s*textarea\)::placeholder\s*\{[^}]*color:\s*var\(--h3c-placeholder\);[^}]*opacity:\s*1;/);
   assert.match(css, /@media\s*\(forced-colors:\s*active\)/);
   assert.match(css, /--h3c-placeholder:\s*GrayText;/);
   assert.match(css, /--h3c-action-muted:\s*ButtonText;/);
@@ -141,4 +147,126 @@ test('all nine repaired rules drop outline: none, inset offsets are applied, and
 
   const cast = readWeb('h3c_cast.mjs');
   assert.doesNotMatch(cast, /\.h3cc-popover-search:focus\s*\{[^}]*outline:\s*none/);
+});
+
+test('FOCUS_CSS includes [data-h3c-surface] in both :focus-visible and forced-colors rules alongside legacy selectors', () => {
+  resetStyles();
+  ensureFocusStyle();
+  const css = document.getElementById('h3c-focus-style').textContent;
+  const [normalPart, forcedPart = ''] = css.split('@media (forced-colors: active)');
+
+  for (const selector of ['[data-h3c-surface]', '.h3cx-studio', '.h3cl-dialog', '.h3cc-popover', '.h3csm', '.h3cet-root', '.h3ctk-root']) {
+    assert.ok(normalPart.includes(selector), `normal :focus-visible missing ${selector}`);
+    assert.ok(forcedPart.includes(selector), `forced-colors :focus-visible missing ${selector}`);
+  }
+});
+
+test('all seven body-mounted dialog roots carry data-h3c-surface and inject #h3c-focus-style before display', () => {
+  const prepDom = () => {
+    resetStyles();
+    const baseCreate = document.createElement;
+    document.createElement = (tag) => {
+      const node = baseCreate(tag);
+      node.style.setProperty ??= (k, v) => { node.style[k] = v; };
+      node.style.removeProperty ??= (k) => { delete node.style[k]; };
+      node.showModal ??= function () { this.open = true; this.setAttribute('open', ''); };
+      node.close ??= function () { this.open = false; this.removeAttribute('open'); };
+      node.querySelectorAll ??= () => [];
+      node.querySelector ??= function (sel) {
+        if (sel === 'button') {
+          const stack = [...this.children];
+          while (stack.length) {
+            const next = stack.shift();
+            if (next.tagName === 'BUTTON') return next;
+            stack.push(...(next.children ?? []));
+          }
+        }
+        return null;
+      };
+      return node;
+    };
+    document.body = document.createElement('body');
+    document.documentElement = document.createElement('html');
+    document.addEventListener ??= () => {};
+    document.removeEventListener ??= () => {};
+    globalThis.window.addEventListener ??= () => {};
+    globalThis.window.removeEventListener ??= () => {};
+    globalThis.matchMedia ??= () => ({matches: false, addEventListener() {}, removeEventListener() {}});
+    globalThis.MutationObserver ??= class { observe() {} disconnect() {} };
+    globalThis.innerWidth ??= 1440;
+    globalThis.innerHeight ??= 900;
+  };
+
+  // 1. DatasetExportDialog (.h3cd-dialog)
+  prepDom();
+  const exportDialog = new DatasetExportDialog();
+  const exportEl = exportDialog.open({onExport: async () => ({ok: true})});
+  assert.ok(document.getElementById('h3c-focus-style'), 'DatasetExportDialog should inject #h3c-focus-style');
+  assert.equal(exportEl.getAttribute('data-h3c-surface'), '');
+  exportDialog.close();
+
+  // 2. BatchRenderDialog (.h3cb-batch-dialog)
+  prepDom();
+  openBatchRenderDialog({
+    plan: {order: [], box_meta: {}, outdated_items: [], bridges_meta: []},
+    mount: document.body,
+  });
+  const batchEl = document.body.children.find((n) => n.classList?.contains('h3cb-batch-dialog'));
+  assert.ok(batchEl, 'BatchRenderDialog should mount .h3cb-batch-dialog');
+  assert.ok(document.getElementById('h3c-focus-style'), 'BatchRenderDialog should inject #h3c-focus-style');
+  assert.equal(batchEl.getAttribute('data-h3c-surface'), '');
+
+  // 3. StillBatchControl (.h3csb-dialog)
+  prepDom();
+  const stillBatch = new StillBatchControl({
+    editor: {state: {boxes: []}, selected: 0},
+    host: {startStillBatch: () => {}, stillBatchState: () => null, stillControls: async () => ({})},
+  });
+  document.head.innerHTML = '';
+  stillBatch.open();
+  assert.ok(document.getElementById('h3c-focus-style'), 'StillBatchControls.open should inject #h3c-focus-style');
+  assert.equal(stillBatch.dialog.getAttribute('data-h3c-surface'), '');
+  stillBatch.close();
+
+  // 4. CameraPickerModal (.h3cam)
+  prepDom();
+  const camModal = new CameraPickerModal({onApply: () => ({ok: true}), onClear: () => ({ok: true})});
+  document.head.innerHTML = '';
+  camModal.open({shotNumber: 1, initialMode: 'framing', currentCues: {}});
+  assert.ok(document.getElementById('h3c-focus-style'), 'CameraPickerModal.open should inject #h3c-focus-style');
+  assert.equal(camModal.root.getAttribute('data-h3c-surface'), '');
+  camModal.close();
+
+  // 5. Image Lightbox (.h3cr-lightbox)
+  prepDom();
+  const lightbox = openImageLightbox({src: '/view?filename=a.png', title: 'Preview'});
+  assert.ok(document.getElementById('h3c-focus-style'), 'openImageLightbox should inject #h3c-focus-style');
+  assert.equal(lightbox.getAttribute('data-h3c-surface'), '');
+  closeActiveImageLightbox();
+
+  // 6. ReferenceReplacements (.h3cr-replacement)
+  prepDom();
+  const replacements = new ReferenceReplacements({
+    state: {boxes: [], reference_replacements: {}},
+    referenceOptions: () => [{name: 'image1', title: 'Hero'}],
+    host: {connected: () => ({images: []}), viewUrl: (f) => f},
+  });
+  assert.ok(document.getElementById('h3c-focus-style'), 'ReferenceReplacements constructor should inject #h3c-focus-style');
+  assert.equal(replacements.dialog.getAttribute('data-h3c-surface'), '');
+  document.head.innerHTML = '';
+  replacements.open('image1', {preview: true});
+  assert.ok(document.getElementById('h3c-focus-style'), 'ReferenceReplacements.open should inject #h3c-focus-style');
+
+  // 7. Studio showProjectError (.h3cx-new-project)
+  prepDom();
+  const studio = new Studio();
+  document.head.innerHTML = '';
+  studio.showProjectError(new Error('failed'));
+  assert.ok(document.getElementById('h3c-focus-style'), 'Studio.showProjectError should inject #h3c-focus-style');
+  assert.equal(studio.projectErrorDialog.getAttribute('data-h3c-surface'), '');
+});
+
+test('CameraPickerModal drops outline: none on .h3cam-search:focus', () => {
+  const cameraPicker = readWeb('h3c_camera_picker.mjs');
+  assert.doesNotMatch(cameraPicker, /\.h3cam-search:focus\s*\{[^}]*outline:\s*none/);
 });
