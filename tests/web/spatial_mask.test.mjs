@@ -1180,6 +1180,10 @@ test('PatchInspector Dilation px input and inline Mask keyframes controls add, e
 
   // 1. Without a base spatial_mask, dilation and keyframe controls are disabled
   inspector.show('b1', 'p_empty');
+  assert.equal(inspector.maskDilationInput.getAttribute('aria-label'), null);
+  assert.equal(inspector.maskDilationInput.getAttribute('aria-description'), 'Mask dilation radius in pixels');
+  assert.equal(inspector.maskKfRotInput.getAttribute('aria-label'), null);
+  assert.equal(inspector.maskKfRotInput.getAttribute('aria-description'), 'Mask keyframe rotation degrees');
   assert.equal(inspector.maskDilationInput.disabled, true);
   assert.equal(inspector.maskKfAddBtn.disabled, true);
   assert.equal(inspector.maskKfRemoveBtn.disabled, true);

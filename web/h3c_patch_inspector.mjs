@@ -2,14 +2,14 @@
 // (`Studio.inspect({ kind: 'patch', boxId, patchId })`).
 // Exposes clean extension registries (`registerAudioMode`, `registerKindSection`) so Milestone 2 cleanly plugs in
 // audio-only modes (`mute`, `duck`, `ai_audio_only`) and `keyframe_chunk` without rewriting the inspector shell.
-import {decorateIcon, icon, setIconLabel} from './h3c_icons.mjs?v=1f3366d94644';
-import * as model from './h3c_timeline_model.mjs?v=368cf386ba7a';
+import {decorateIcon, icon, setIconLabel} from './h3c_icons.mjs?v=25a0c476d0fe';
+import * as model from './h3c_timeline_model.mjs?v=0c549fb90c70';
 import * as tracks from './h3c_tracks.mjs?v=4b50c85b60ed';
-import {MAX_TAKES, TakesPanel} from './h3c_takes.mjs?v=24273827fce1';
+import {MAX_TAKES, TakesPanel} from './h3c_takes.mjs?v=13b24fcc53dc';
 import {parseJSON} from './h3c_project.mjs?v=e208a8947e2d';
-import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=7a0ce54141c4';
+import {ensureFocusStyle, setAccessibleLabel, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {createModalFocusManager, getActiveModalLayers} from './h3c_focus_trap.mjs?v=a396242629cf';
-import {markCommittedNumberInput} from './h3c_history.mjs?v=06a787ec04ac';
+import {markCommittedNumberInput} from './h3c_history.mjs?v=efae2d75c974';
 
 const STYLE_ID = 'h3c-patch-inspector-style';
 const CSS = `
@@ -2721,7 +2721,6 @@ export class PatchInspector {
       step: '1',
       value: String(this._maskDilationPx),
     });
-    this.maskDilationInput.setAttribute('aria-label', 'Mask dilation radius in pixels');
     markCommittedNumberInput(this.maskDilationInput);
     this.maskDilationInput.addEventListener('change', () => {
       const parsed = Number(this.maskDilationInput.value);
@@ -2736,6 +2735,7 @@ export class PatchInspector {
       }
     });
     dilationWrap.append(el('span', 'h3cp-label', 'Dilation px'), this.maskDilationInput);
+    setAccessibleLabel(this.maskDilationInput, {description: 'Mask dilation radius in pixels'});
 
     const invertWrap = el('label', 'h3cp-field-inline');
     this.maskInvertInput = el('input');
@@ -2793,16 +2793,16 @@ export class PatchInspector {
     this.maskKfFileBadgeEl = el('span', 'h3cp-mask-kf-file-badge');
     this.maskKfFileBadgeEl.hidden = true;
 
-    const makeMaskKfNumInput = (field, labelText, ariaLabel, attrs) => {
+    const makeMaskKfNumInput = (field, labelText, description, attrs) => {
       const wrap = el('label', 'h3cp-mask-kf-field');
       const input = el('input', 'h3ct-number h3cp-mask-kf-num');
       Object.assign(input, {type: 'number', ...attrs});
-      input.setAttribute('aria-label', ariaLabel);
       markCommittedNumberInput(input);
       input.addEventListener('change', () => {
         this._updateMaskKeyframeField(field, input.value, input);
       });
       wrap.append(el('span', 'h3cp-label', labelText), input);
+      setAccessibleLabel(input, {description});
       return {wrap, input};
     };
 
