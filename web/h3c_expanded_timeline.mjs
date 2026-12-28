@@ -36,7 +36,7 @@ import {
   createPixelTrackAdapter,
   bindPointerDrag,
 } from './h3c_timeline_interactions.mjs?v=f6fa75f50033';
-import { placeClip } from './h3c_track_editor.mjs?v=655520749bf0';
+import { placeClip } from './h3c_track_editor.mjs?v=ef29bf6cfff5';
 
 const isRecord = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
 const CAMERA_CUE_KEYS = new Set([...PICKER_CAMERA_KEYS, 'camera_subject', 'focus']);
