@@ -667,6 +667,115 @@ def _db_to_linear(db: float) -> float:
     return math.pow(10.0, float(db) / 20.0)
 
 
+def is_audio_clip_audible(clip: dict[str, Any], clips: list[dict[str, Any]]) -> bool:
+    """Whether `clip` is audible given per-clip `muted` and timeline-wide `solo` flags.
+
+    When any clip has `solo: True`, all non-soloed clips are silenced while individual `muted: True`
+    flags are always respected.
+    """
+    if clip.get("muted") is True:
+        return False
+    any_solo = any(isinstance(c, dict) and c.get("solo") is True for c in clips)
+    if any_solo and clip.get("solo") is not True:
+        return False
+    return True
+
+
+def clamp_audio_fades(fade_in_sec: float, fade_out_sec: float, duration_sec: float) -> tuple[float, float]:
+    """Clamp non-negative fade durations proportionally so `fade_in + fade_out <= duration`."""
+    dur = max(0.0, float(duration_sec or 0.0))
+    fin = max(0.0, float(fade_in_sec or 0.0))
+    fout = max(0.0, float(fade_out_sec or 0.0))
+    total = fin + fout
+    if dur <= 0.0:
+        return 0.0, 0.0
+    if total > dur and total > 0.0:
+        scale = dur / total
+        fin *= scale
+        fout *= scale
+    return fin, fout
+
+
+def apply_clip_mix_envelope(
+    waveform: Any,
+    sample_rate: int,
+    *,
+    window_start_sec: float,
+    clip_start_sec: float,
+    clip_end_sec: float,
+    gain_db: float = 0.0,
+    fade_in_sec: float = 0.0,
+    fade_out_sec: float = 0.0,
+) -> Any:
+    """Apply per-clip dB gain and linear fade-in/fade-out ramps over `[clip_start_sec, clip_end_sec]`.
+
+    Supports `torch.Tensor`, `numpy.ndarray`, and nested Python `list[list[float]]`.
+    `waveform` spans `[window_start_sec, window_start_sec + num_samples / sample_rate)`.
+    """
+    sr = max(1, int(sample_rate))
+    gain = _db_to_linear(max(-60.0, min(24.0, float(gain_db or 0.0))))
+    dur = max(0.0, float(clip_end_sec) - float(clip_start_sec))
+    fin, fout = clamp_audio_fades(fade_in_sec, fade_out_sec, dur)
+    has_fade = fin > 1e-9 or fout > 1e-9
+    if not has_fade and abs(gain - 1.0) <= 1e-9:
+        return waveform
+
+    if _is_torch_tensor(waveform):
+        import torch
+        t = waveform.detach().float().clone()
+        num_samples = t.shape[-1]
+        if num_samples == 0:
+            return t
+        if not has_fade:
+            return t * gain
+        times = float(window_start_sec) + torch.arange(num_samples, dtype=torch.float32, device=t.device) / float(sr)
+        env = torch.full((num_samples,), float(gain), dtype=torch.float32, device=t.device)
+        if fin > 1e-9:
+            ramp_in = ((times - float(clip_start_sec)) / float(fin)).clamp(0.0, 1.0)
+            env = env * ramp_in
+        if fout > 1e-9:
+            ramp_out = ((float(clip_end_sec) - times) / float(fout)).clamp(0.0, 1.0)
+            env = env * ramp_out
+        return t * env
+
+    if _is_numpy_array(waveform):
+        np = _get_numpy()
+        arr = np.asarray(waveform, dtype=np.float32).copy()
+        num_samples = arr.shape[-1]
+        if num_samples == 0:
+            return arr
+        if not has_fade:
+            return arr * np.float32(gain)
+        times = float(window_start_sec) + np.arange(num_samples, dtype=np.float64) / float(sr)
+        env = np.full(num_samples, float(gain), dtype=np.float64)
+        if fin > 1e-9:
+            env *= np.clip((times - float(clip_start_sec)) / float(fin), 0.0, 1.0)
+        if fout > 1e-9:
+            env *= np.clip((float(clip_end_sec) - times) / float(fout), 0.0, 1.0)
+        return (arr * env.astype(np.float32)).astype(np.float32)
+
+    channels, was_torch = _to_channel_lists(waveform)
+    num_samples = len(channels[0]) if channels else 0
+    if num_samples == 0:
+        return _from_channel_lists(channels, as_torch=was_torch)
+    env_list = [gain] * num_samples
+    if has_fade:
+        inv_sr = 1.0 / float(sr)
+        c_start = float(clip_start_sec)
+        c_end = float(clip_end_sec)
+        w_start = float(window_start_sec)
+        for i in range(num_samples):
+            t = w_start + i * inv_sr
+            factor = 1.0
+            if fin > 1e-9 and t < c_start + fin:
+                factor *= max(0.0, min(1.0, (t - c_start) / fin))
+            if fout > 1e-9 and t > c_end - fout:
+                factor *= max(0.0, min(1.0, (c_end - t) / fout))
+            env_list[i] = gain * factor
+    out = [[s * env_list[i] for i, s in enumerate(ch)] for ch in channels]
+    return _from_channel_lists(out, as_torch=was_torch)
+
+
 def _apply_clip_protection_tensor(waveform: Any, *, threshold: float = 0.98) -> Any:
     """Vectorized PyTorch soft-knee limiter keeping all samples within [-1.0, 1.0]."""
     if waveform.numel() == 0 or float(waveform.abs().max().item()) <= 1.0:
