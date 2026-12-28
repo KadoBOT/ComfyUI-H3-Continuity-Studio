@@ -305,3 +305,203 @@ test('toolbar controls have accessible labels, groups, color names, and aria-pre
   assert.equal(made.swatches[2].getAttribute('aria-pressed'), 'true');
   assert.equal(made.swatches[0].getAttribute('aria-pressed'), 'false');
 });
+
+function instrumentCanvas(canvas, getRect) {
+  let width = canvas.width;
+  let height = canvas.height;
+  const counts = {widthSets: 0, heightSets: 0, rectCalls: 0};
+  Object.defineProperty(canvas, 'width', {
+    get: () => width,
+    set: value => { counts.widthSets++; width = value; },
+    configurable: true,
+  });
+  Object.defineProperty(canvas, 'height', {
+    get: () => height,
+    set: value => { counts.heightSets++; height = value; },
+    configurable: true,
+  });
+  canvas.getBoundingClientRect = () => {
+    counts.rectCalls++;
+    return getRect();
+  };
+  return counts;
+}
+
+function mockRaf(t) {
+  const origRaf = globalThis.requestAnimationFrame;
+  const origCancel = globalThis.cancelAnimationFrame;
+  let nextId = 1;
+  const pending = new Map();
+  const cancelled = [];
+  globalThis.requestAnimationFrame = callback => {
+    const id = nextId++;
+    pending.set(id, callback);
+    return id;
+  };
+  globalThis.cancelAnimationFrame = id => {
+    cancelled.push(id);
+    pending.delete(id);
+  };
+  t.after(() => {
+    if (origRaf === undefined) delete globalThis.requestAnimationFrame;
+    else globalThis.requestAnimationFrame = origRaf;
+    if (origCancel === undefined) delete globalThis.cancelAnimationFrame;
+    else globalThis.cancelAnimationFrame = origCancel;
+  });
+  return {
+    pending,
+    cancelled,
+    flush() {
+      const entries = [...pending.entries()];
+      pending.clear();
+      for (const [, callback] of entries) callback(16);
+      return entries.length;
+    },
+  };
+}
+
+test('120 pointermove drag events avoid canvas reallocations, coalesce draw() per frame, and reuse drag bounds', t => {
+  const raf = mockRaf(t);
+  const {made, reported} = editor();
+  const rect = {left: 0, top: 0, width: 200, height: 100};
+  const counts = instrumentCanvas(made.canvas, () => rect);
+  let drawCalls = 0;
+  const origDraw = made.draw.bind(made);
+  made.draw = (...args) => { drawCalls++; return origDraw(...args); };
+
+  // Marker m7 sits at (0.2, 0.5) => (40, 50) on a 200x100 canvas.
+  made.pointerDown(press(40, 50));
+  assert.equal(made.canvas.width, 200);
+  assert.equal(made.canvas.height, 100);
+
+  counts.widthSets = 0;
+  counts.heightSets = 0;
+  counts.rectCalls = 0;
+  drawCalls = 0;
+
+  for (let i = 1; i <= 120; i++) {
+    made.pointerMove(press(40 + i * 0.5, 50));
+  }
+
+  assert.equal(raf.pending.size, 1, 'multiple pointermove events in one frame should coalesce to a single rAF');
+  assert.equal(drawCalls, 0, 'draw() should wait for the scheduled animation frame');
+  assert.equal(counts.rectCalls, 0, 'active drag should reuse cached bounds without extra getBoundingClientRect() calls');
+  assert.equal(counts.widthSets, 0);
+  assert.equal(counts.heightSets, 0);
+
+  raf.flush();
+  assert.equal(drawCalls, 1, 'flushing the coalesced frame should execute draw() once');
+  assert.equal(counts.rectCalls, 0, 'coalesced draw() during drag should reuse cached bounds');
+  assert.equal(counts.widthSets, 0, 'fixed-size canvas must not reallocate width during drag');
+  assert.equal(counts.heightSets, 0, 'fixed-size canvas must not reallocate height during drag');
+  assert.ok(Math.abs(made.layout.markers[0].x - 0.5) < 1e-9);
+
+  made.pointerUp(press(100, 50));
+  assert.equal(reported.length, 1);
+  assert.ok(Math.abs(reported[0].markers[0].x - 0.5) < 1e-9);
+});
+
+test('pointerUp before scheduled animation frame cancels stale handle and commits final position immediately', t => {
+  const raf = mockRaf(t);
+  const {made, reported} = editor();
+  let drawCalls = 0;
+  const origDraw = made.draw.bind(made);
+  made.draw = (...args) => { drawCalls++; return origDraw(...args); };
+
+  made.pointerDown(press(40, 50));
+  drawCalls = 0;
+  made.pointerMove(press(80, 50));
+  made.pointerMove(press(120, 50));
+  assert.equal(raf.pending.size, 1);
+  const [scheduledId] = raf.pending.keys();
+  assert.equal(drawCalls, 0);
+
+  made.pointerUp(press(120, 50));
+  assert.deepEqual(raf.cancelled, [scheduledId]);
+  assert.equal(raf.pending.size, 0);
+  assert.equal(drawCalls, 1, 'commit() in pointerUp should draw the final position immediately');
+  assert.equal(reported.length, 1);
+  assert.ok(Math.abs(reported[0].markers[0].x - 0.6) < 1e-9);
+});
+
+test('canvas resize, mid-drag ResizeObserver invalidation, and devicePixelRatio changes update backing dimensions', t => {
+  const origObserver = globalThis.ResizeObserver;
+  const origDpr = window.devicePixelRatio;
+  let observerCallback = null;
+  globalThis.ResizeObserver = class {
+    constructor(cb) { observerCallback = cb; }
+    observe() {}
+    disconnect() {}
+  };
+  t.after(() => {
+    if (origObserver === undefined) delete globalThis.ResizeObserver;
+    else globalThis.ResizeObserver = origObserver;
+    window.devicePixelRatio = origDpr;
+  });
+
+  const raf = mockRaf(t);
+  let rect = {left: 0, top: 0, width: 200, height: 100};
+  const {made} = editor();
+  const counts = instrumentCanvas(made.canvas, () => rect);
+
+  made.pointerDown(press(40, 50));
+  assert.equal(made.canvas.width, 200);
+  assert.equal(made.canvas.height, 100);
+
+  // Resize mid-drag via ResizeObserver
+  counts.widthSets = 0;
+  counts.heightSets = 0;
+  counts.rectCalls = 0;
+  rect = {left: 0, top: 0, width: 400, height: 200};
+  observerCallback();
+  assert.equal(counts.rectCalls, 1, 'ResizeObserver should re-measure getBoundingClientRect() once');
+  assert.equal(made.canvas.width, 400);
+  assert.equal(made.canvas.height, 200);
+  assert.equal(counts.widthSets, 1);
+  assert.equal(counts.heightSets, 1);
+
+  // Subsequent drag move reuses the refreshed rect without extra layout reads
+  counts.rectCalls = 0;
+  made.pointerMove(press(200, 100));
+  raf.flush();
+  assert.equal(counts.rectCalls, 0);
+  assert.ok(Math.abs(made.layout.markers[0].x - 0.5) < 1e-9);
+  made.pointerUp(press(200, 100));
+
+  // Changing devicePixelRatio updates backing store once, then stays guarded
+  counts.widthSets = 0;
+  counts.heightSets = 0;
+  window.devicePixelRatio = 2;
+  made.draw();
+  assert.equal(made.canvas.width, 800);
+  assert.equal(made.canvas.height, 400);
+  assert.equal(counts.widthSets, 1);
+  assert.equal(counts.heightSets, 1);
+
+  made.draw();
+  assert.equal(counts.widthSets, 1, 'unchanged size and DPR should not reassign canvas.width');
+  assert.equal(counts.heightSets, 1, 'unchanged size and DPR should not reassign canvas.height');
+});
+
+test('destroy cancels any pending animation frame', t => {
+  const raf = mockRaf(t);
+  const {made} = editor();
+  let drawCalls = 0;
+  const origDraw = made.draw.bind(made);
+  made.draw = (...args) => { drawCalls++; return origDraw(...args); };
+
+  made.pointerDown(press(40, 50));
+  drawCalls = 0;
+  made.pointerMove(press(90, 50));
+  assert.equal(raf.pending.size, 1);
+  const [[scheduledId, callback]] = raf.pending.entries();
+
+  made.destroy();
+  assert.deepEqual(raf.cancelled, [scheduledId]);
+  assert.equal(raf.pending.size, 0);
+  assert.equal(made.drawFrame, null);
+
+  // Even if a stale callback fires manually after destroy, it must not draw
+  callback(32);
+  assert.equal(drawCalls, 0);
+});

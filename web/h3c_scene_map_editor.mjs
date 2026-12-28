@@ -88,12 +88,17 @@ export class SceneMapEditor {
     this.color = PALETTE[0];
     this.picture = null;
     this.pictureUrl = null;
+    this.drawFrame = null;
+    this.destroyed = false;
     this.build();
     const height = options.height ?? HEIGHT;
     this.root.style.height = height ? `${height}px` : '100%';
     this.notice.textContent = options.notice ?? '';
     if (typeof ResizeObserver === 'function') {
-      this.observer = new ResizeObserver(() => this.draw());
+      this.observer = new ResizeObserver(() => {
+        if (this.drag) this.drag.box = null;
+        this.draw();
+      });
       this.observer.observe(this.stage);
     }
     this.loadImages();
@@ -419,22 +424,46 @@ export class SceneMapEditor {
     return {width: this.layout.width ?? this.picture?.naturalWidth ?? 1600, height: this.layout.height ?? this.picture?.naturalHeight ?? 900};
   }
 
-  frame() {
+  frame(box) {
     const {width, height} = this.size();
-    const box = this.canvas.getBoundingClientRect();
-    const scale = Math.min(box.width / width, box.height / height) || 1;
-    return {width, height, scale, x: (box.width - width * scale) / 2, y: (box.height - height * scale) / 2, box};
+    const rect = box ?? this.canvas.getBoundingClientRect();
+    const scale = Math.min(rect.width / width, rect.height / height) || 1;
+    return {width, height, scale, x: (rect.width - width * scale) / 2, y: (rect.height - height * scale) / 2, box: rect};
   }
 
-  draw() {
-    const ratio = window.devicePixelRatio || 1, box = this.canvas.getBoundingClientRect();
-    if (!box.width || !box.height) return;
-    this.canvas.width = Math.round(box.width * ratio);
-    this.canvas.height = Math.round(box.height * ratio);
+  scheduleDraw() {
+    if (this.destroyed) return;
+    if (typeof requestAnimationFrame !== 'function') {
+      this.draw();
+      return;
+    }
+    if (this.drawFrame != null) return;
+    this.drawFrame = requestAnimationFrame(() => {
+      this.drawFrame = null;
+      if (!this.destroyed) this.draw();
+    });
+  }
+
+  cancelScheduledDraw() {
+    if (this.drawFrame == null) return;
+    if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(this.drawFrame);
+    this.drawFrame = null;
+  }
+
+  draw(box) {
+    this.cancelScheduledDraw();
+    const ratio = window.devicePixelRatio || 1;
+    const rect = box ?? this.drag?.box ?? this.canvas.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    if (this.drag && !this.drag.box) this.drag.box = rect;
+    const targetWidth = Math.round(rect.width * ratio);
+    const targetHeight = Math.round(rect.height * ratio);
+    if (this.canvas.width !== targetWidth) this.canvas.width = targetWidth;
+    if (this.canvas.height !== targetHeight) this.canvas.height = targetHeight;
     const ctx = this.canvas.getContext('2d');
     ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
-    ctx.clearRect(0, 0, box.width, box.height);
-    const view = this.frame();
+    ctx.clearRect(0, 0, rect.width, rect.height);
+    const view = this.frame(rect);
     ctx.save();
     ctx.translate(view.x, view.y);
     ctx.scale(view.scale, view.scale);
@@ -455,7 +484,7 @@ export class SceneMapEditor {
       ctx.fillStyle = '#aaa';
       ctx.font = '13px system-ui, sans-serif';
       ctx.textAlign = 'center';
-      ctx.fillText(this.linked() ? 'Run once to show the connected background' : 'Choose or upload a map picture', box.width / 2, 22);
+      ctx.fillText(this.linked() ? 'Run once to show the connected background' : 'Choose or upload a map picture', rect.width / 2, 22);
     }
   }
 
@@ -551,8 +580,8 @@ export class SceneMapEditor {
 
   // --- pointer --------------------------------------------------------------------------------------------------
 
-  point(event) {
-    const view = this.frame();
+  point(event, box) {
+    const view = this.frame(box);
     const x = (event.clientX - view.box.left - view.x) / view.scale, y = (event.clientY - view.box.top - view.y) / view.scale;
     return {x, y, u: Math.min(1, Math.max(0, x / view.width)), v: Math.min(1, Math.max(0, y / view.height)), view};
   }
@@ -564,37 +593,39 @@ export class SceneMapEditor {
     this.canvas.focus();
     this.canvas.setPointerCapture?.(event.pointerId);
     const p = this.point(event);
+    const box = p.view.box;
     if (this.mode === 'marker') {
       const index = addMarker(this.layout, p.u, p.v, {icon: this.icon, color: this.color});
       if (this.options.markerId) this.layout.markers[index].id = this.options.markerId();
-      this.drag = {kind: 'marker', index};
+      this.drag = {kind: 'marker', index, box};
       this.select({kind: 'marker', index});
       return;
     }
     if (this.mode === 'camera') {
       placeCamera(this.layout, p.u, p.v);
-      this.drag = {kind: 'aim', x: p.u, y: p.v};
+      this.drag = {kind: 'aim', x: p.u, y: p.v, box};
       this.select({kind: 'camera'});
       return;
     }
     const hit = hitTest(this.layout, p.view.width, p.view.height, p.x, p.y);
     if (hit?.kind === 'camera') {
       const camera = this.layout.camera;
-      this.drag = {kind: 'camera', dx: camera.x - p.u, dy: camera.y - p.v};
+      this.drag = {kind: 'camera', dx: camera.x - p.u, dy: camera.y - p.v, box};
     } else if (hit?.kind === 'marker') {
       const marker = this.layout.markers[hit.index];
-      this.drag = {kind: 'marker', index: hit.index, dx: marker.x - p.u, dy: marker.y - p.v};
-    } else this.drag = hit;
+      this.drag = {kind: 'marker', index: hit.index, dx: marker.x - p.u, dy: marker.y - p.v, box};
+    } else this.drag = hit ? {...hit, box} : null;
     this.select(hit);
   }
 
   pointerMove(event) {
-    const p = this.point(event);
     const drag = this.drag;
+    const p = this.point(event, drag?.box);
     if (!drag) {
       if (this.mode === 'move') this.canvas.style.cursor = hitTest(this.layout, p.view.width, p.view.height, p.x, p.y) ? 'grab' : 'default';
       return;
     }
+    if (!drag.box) drag.box = p.view.box;
     event.stopPropagation();
     const clamp = value => Math.min(1, Math.max(0, value));
     const camera = this.layout.camera;
@@ -612,7 +643,7 @@ export class SceneMapEditor {
       placeCamera(this.layout, drag.x, drag.y, p.u, p.v);
     }
     this.moved = true;
-    this.draw();
+    this.scheduleDraw();
   }
 
   pointerUp(event) {
@@ -621,8 +652,11 @@ export class SceneMapEditor {
     this.canvas.releasePointerCapture?.(event.pointerId);
     const added = this.drag.kind === 'marker' && this.mode === 'marker';
     const moved = this.moved;
+    const pendingDraw = this.drawFrame != null;
+    this.cancelScheduledDraw();
     this.drag = null;
     if (moved || added || this.mode === 'camera') this.commit();
+    else if (pendingDraw) this.draw();
     this.moved = false;
     if (moved) this.renderPanel();
     if (this.mode === 'camera') { this.mode = 'move'; this.renderTools(); }
@@ -733,6 +767,8 @@ export class SceneMapEditor {
   }
 
   destroy() {
+    this.destroyed = true;
+    this.cancelScheduledDraw();
     this.observer?.disconnect();
   }
 }
