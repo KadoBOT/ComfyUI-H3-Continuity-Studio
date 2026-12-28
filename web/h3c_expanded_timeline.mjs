@@ -37,7 +37,7 @@ import {
   createPixelTrackAdapter,
   bindPointerDrag,
 } from './h3c_timeline_interactions.mjs?v=cf039971c218';
-import { placeClip } from './h3c_track_editor.mjs?v=cbddc6687bf4';
+import { placeClip } from './h3c_track_editor.mjs?v=16fa8cf5f21d';
 
 function scheduleScrubRaf(cb) {
   if (typeof globalThis.requestAnimationFrame === 'function') {
@@ -3360,6 +3360,35 @@ export class ExpandedTimeline {
       }
     });
 
+    this._ctxCopyAttrsBtn = el('button', 'h3cet-btn', 'Copy Attrs');
+    this._ctxCopyAttrsBtn.type = 'button';
+    this._ctxCopyAttrsBtn.dataset.action = 'copy-attributes';
+    this._ctxCopyAttrsBtn.title = 'Copy clip attributes (Ctrl/Cmd+Shift+C)';
+    this._ctxCopyAttrsBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      editor.copyAttributes?.();
+    });
+
+    this._ctxPasteAttrsBtn = el('button', 'h3cet-btn', 'Paste Attrs');
+    this._ctxPasteAttrsBtn.type = 'button';
+    this._ctxPasteAttrsBtn.dataset.action = 'paste-attributes';
+    this._ctxPasteAttrsBtn.title = 'Paste copied attributes onto selected clips (Ctrl/Cmd+Shift+V)';
+    this._ctxPasteAttrsBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (guardEdit()) return;
+      editor.pasteAttributes?.({ opener: this._ctxPasteAttrsBtn });
+    });
+
+    this._ctxRenderSelBtn = el('button', 'h3cet-btn', 'Render Selected');
+    this._ctxRenderSelBtn.type = 'button';
+    this._ctxRenderSelBtn.dataset.action = 'render-selected';
+    this._ctxRenderSelBtn.title = 'Open batch render dialog with only selected clips pre-checked';
+    this._ctxRenderSelBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (guardEdit()) return;
+      editor.queueSelected?.();
+    });
+
     this._ctxDelBtn = el('button', 'h3cet-btn is-danger', 'Delete');
     this._ctxDelBtn.type = 'button';
     this._ctxDelBtn.addEventListener('click', (e) => { e.stopPropagation(); if (!guardEdit()) editor.remove(); });
@@ -3393,6 +3422,9 @@ export class ExpandedTimeline {
       this._ctxTakeGroup,
       this._ctxAddVidBtn,
       this._ctxDupBtn,
+      this._ctxCopyAttrsBtn,
+      this._ctxPasteAttrsBtn,
+      this._ctxRenderSelBtn,
       this._ctxDelBtn,
       this._ctxDeselBtn,
       this._ctxAddClipBtn,
@@ -3411,7 +3443,7 @@ export class ExpandedTimeline {
     const hasSel = Boolean(activeBox && selIdx != null);
     let bannerVisible = false;
 
-    for (const node of [this._ctxClipTag, this._ctxEditBtn, this._ctxMoveGroup, this._ctxAddVidBtn, this._ctxDupBtn, this._ctxDelBtn, this._ctxDeselBtn]) {
+    for (const node of [this._ctxClipTag, this._ctxEditBtn, this._ctxMoveGroup, this._ctxAddVidBtn, this._ctxDupBtn, this._ctxCopyAttrsBtn, this._ctxPasteAttrsBtn, this._ctxRenderSelBtn, this._ctxDelBtn, this._ctxDeselBtn]) {
       node.hidden = !hasSel;
     }
     this._ctxTakeGroup.hidden = true;
@@ -3431,7 +3463,13 @@ export class ExpandedTimeline {
       const maxIdx = multiCount ? Math.max(...selIndices) : selIdx;
       this._ctxMoveLeft.disabled = readOnly || minIdx === 0;
       this._ctxMoveRight.disabled = readOnly || maxIdx >= state.boxes.length - 1;
+      setText(this._ctxDupBtn, multiCount ? `Duplicate (${multiCount})` : 'Duplicate');
       setText(this._ctxDelBtn, multiCount ? `Delete (${multiCount})` : 'Delete');
+      const draftsBlocked = editor.promptDraftsReady?.() === false;
+      this._ctxCopyAttrsBtn.disabled = false;
+      this._ctxPasteAttrsBtn.disabled = readOnly || draftsBlocked || !editor.attributeClipboard;
+      this._ctxRenderSelBtn.disabled = readOnly || draftsBlocked || Boolean(editor.batchBusy) || Boolean(editor.queuing)
+        || Boolean(editor.host?.feeding?.()) || editor.host?.hasVideo?.() === false;
 
       const takes = !layer ? this._clipTakes(activeBox) : [];
       if (takes.length > 1) {

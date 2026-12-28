@@ -1,0 +1,1165 @@
+// Multi-clip bulk inspector, attribute clipboard, and Paste Attributes modal.
+// Zero ComfyUI imports so Node DOM tests run directly with tests/web/fake_dom.mjs.
+import * as model from './h3c_timeline_model.mjs?v=9130e14dff74';
+import * as videoLayers from './h3c_layers.mjs?v=9130e14dff74';
+import * as tracks from './h3c_tracks.mjs?v=4b50c85b60ed';
+import { setText, syncChildren, ensureFocusStyle } from './h3c_dom.mjs?v=59dbfd6fe908';
+import { ensureThemeStyle } from './h3c_theme.mjs?v=eeb671e712ec';
+import { createModalFocusManager } from './h3c_focus_trap.mjs?v=a396242629cf';
+import { FLF_REFMODS_COPY } from './h3c_copy.mjs?v=b1a75346ebe4';
+
+const STYLE_ID = 'h3ct-bulk-style';
+const MIXED_SENTINEL = '__h3c_mixed__';
+let pasteDialogSeq = 0;
+
+export const ATTRIBUTE_GROUPS = [
+  { id: 'length', label: 'Frame length & exact length' },
+  { id: 'join', label: 'Cut / join mode' },
+  { id: 'seed_mode', label: 'Seed mode' },
+  { id: 'memory', label: 'Visual memory' },
+  { id: 'flf_refmods', label: FLF_REFMODS_COPY.label },
+  { id: 'lora_overrides', label: 'Clip LoRAs' },
+];
+
+const JOIN_LABELS = {
+  continue: 'Continue',
+  transition: 'Transition',
+  cut: 'Cut',
+  new_scene: 'New scene',
+};
+
+const MEMORY_LABELS = {
+  off: 'Off',
+  scene: 'Same scene',
+  scene_tail: 'Scene tail (latest)',
+  selected: 'Selected moments',
+  cast: 'Cast',
+};
+
+const CSS = `
+.h3ct-bulk-panel { display: flex; flex-direction: column; gap: 10px; }
+.h3ct-bulk-panel[hidden], .h3ct-bulk-panel [hidden],
+.h3ct-panelhead[hidden], .h3ct-panel-tabs[hidden] { display: none !important; }
+.h3ct-bulk-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+  padding-bottom: 8px; border-bottom: 1px solid #2c313c;
+}
+.h3ct-bulk-title {
+  font-size: 13px; font-weight: 600; color: #e8ecf2;
+  display: inline-flex; align-items: center; gap: 6px;
+}
+.h3ct-bulk-badge {
+  display: inline-flex; align-items: center; padding: 1px 7px; border-radius: 999px;
+  background: rgba(61, 107, 184, 0.24); border: 1px solid rgba(143, 188, 255, 0.45);
+  color: #cfe1ff; font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums;
+}
+.h3ct-bulk-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.h3ct-bulk-notice {
+  margin: 0; padding: 6px 8px; border-radius: 5px;
+  border: 1px solid rgba(143, 188, 255, 0.3); background: rgba(61, 107, 184, 0.12);
+  color: #cfe1ff; font-size: 12px; line-height: 1.35;
+}
+.h3ct-bulk-notice[hidden] { display: none !important; }
+.h3ct-bulk-notice.warn {
+  border-color: rgba(240, 196, 122, 0.4); background: rgba(240, 196, 122, 0.1); color: #f6ddb0;
+}
+.h3ct-bulk-grid {
+  display: flex; flex-direction: column; gap: 8px;
+}
+.h3ct-bulk-section {
+  display: flex; flex-direction: column; gap: 6px;
+  padding: 8px 10px; border: 1px solid #2c313c; border-radius: 6px; background: #161920;
+}
+.h3ct-bulk-section-title {
+  font-size: 11px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: #9aa4b4;
+}
+.h3ct-bulk-row {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+}
+.h3ct-bulk-field {
+  display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: #dfe3ea;
+}
+.h3ct-bulk-field input[type="checkbox"] { margin: 0; accent-color: var(--h3b-accent); }
+.h3ct-bulk-hint { margin: 0; font-size: 11px; color: #9aa4b4; line-height: 1.35; }
+.h3ct-bulk-hint[hidden] { display: none !important; }
+.h3ct-bulk-lora-list { display: flex; flex-direction: column; gap: 6px; }
+.h3ct-bulk-lora-mixed {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  font-size: 12px; color: #f0c47a;
+}
+
+.h3cb-paste-dialog:not([open]) { display: none; }
+.h3cb-paste-dialog[open] {
+  position: fixed; inset: 0; margin: auto; padding: 0;
+  width: min(480px, calc(100vw - 32px)); max-width: calc(100vw - 32px);
+  max-height: min(560px, 84dvh);
+  display: flex; flex-direction: column; overflow: hidden;
+  background: #1d2027; color: #dfe3ea;
+  border: 1px solid #2c313c; border-radius: 8px;
+  font: 14px/1.45 system-ui, sans-serif;
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.55);
+  z-index: 1620;
+}
+.h3cb-paste-dialog::backdrop { background: rgba(8, 10, 14, 0.68); }
+.h3cb-paste-dialog * { box-sizing: border-box; }
+.h3cb-paste-dialog [hidden] { display: none !important; }
+.h3cb-paste-head {
+  display: flex; align-items: flex-start; justify-content: space-between; gap: 12px;
+  padding: 14px 16px 12px; border-bottom: 1px solid #2c313c;
+}
+.h3cb-paste-title { margin: 0; font-size: 16px; font-weight: 600; color: #dfe3ea; }
+.h3cb-paste-subtitle { margin: 3px 0 0; font-size: 12px; color: #aab1bd; }
+.h3cb-paste-close {
+  flex: 0 0 auto; min-width: 28px; min-height: 28px; padding: 0 6px;
+  border: 1px solid transparent; border-radius: 5px;
+  background: transparent; color: #aab1bd; font-size: 18px; line-height: 1; cursor: pointer;
+}
+.h3cb-paste-close:hover { background: #252a33; color: #dfe3ea; }
+.h3cb-paste-selbar {
+  display: flex; align-items: center; gap: 10px;
+  padding: 8px 16px; border-bottom: 1px solid #2c313c; background: #1a1c22; font-size: 12px;
+}
+.h3cb-paste-link {
+  padding: 0; border: 0; background: transparent; color: #8fbcff;
+  font: 500 12px/1.3 system-ui, sans-serif; cursor: pointer;
+}
+.h3cb-paste-link:hover { text-decoration: underline; }
+.h3cb-paste-body {
+  flex: 1 1 auto; min-height: 0; overflow-y: auto;
+  display: flex; flex-direction: column; gap: 6px; padding: 12px 16px;
+}
+.h3cb-paste-item {
+  display: flex; align-items: flex-start; gap: 8px; padding: 8px 10px;
+  border: 1px solid #2c313c; border-radius: 6px; background: #15171c; cursor: pointer;
+}
+.h3cb-paste-item input[type="checkbox"] { margin: 3px 0 0; accent-color: var(--h3b-accent); flex: 0 0 auto; }
+.h3cb-paste-item-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
+.h3cb-paste-item-label { font-size: 13px; font-weight: 600; color: #dfe3ea; }
+.h3cb-paste-item-preview { font-size: 12px; color: #aab1bd; }
+.h3cb-paste-foot {
+  display: flex; align-items: center; justify-content: flex-end; gap: 8px;
+  padding: 12px 16px; border-top: 1px solid #2c313c; background: #1d2027;
+}
+`;
+
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text != null) node.textContent = text;
+  return node;
+}
+
+function btn(text, title, onClick, className = '') {
+  const node = el('button', `h3ct-button${className ? ` ${className}` : ''}`, text);
+  node.type = 'button';
+  if (title) node.title = title;
+  if (onClick) node.addEventListener('click', onClick);
+  return node;
+}
+
+function opt(value, text) {
+  const node = el('option', null, text);
+  node.value = value;
+  return node;
+}
+
+function ensureStyle() {
+  if (typeof document === 'undefined' || !document.head) return;
+  ensureThemeStyle();
+  ensureFocusStyle();
+  if (document.getElementById(STYLE_ID)) return;
+  const style = document.createElement('style');
+  style.id = STYLE_ID;
+  style.textContent = CSS;
+  document.head.append(style);
+}
+
+function normalizeLoras(list) {
+  if (!Array.isArray(list) || !list.length) return [];
+  return list
+    .filter((entry) => entry && typeof entry === 'object' && typeof entry.name === 'string')
+    .map((entry) => {
+      const clean = {
+        name: entry.name,
+        strength_model: Number.isFinite(Number(entry.strength_model)) ? Number(entry.strength_model) : 1.0,
+        enabled: entry.enabled !== false,
+      };
+      if (entry.strength_clip !== undefined && Number.isFinite(Number(entry.strength_clip))) {
+        clean.strength_clip = Number(entry.strength_clip);
+      }
+      return clean;
+    });
+}
+
+function loraSignature(list) {
+  return JSON.stringify(normalizeLoras(list));
+}
+
+function commonOrMixed(values) {
+  if (!values.length) return { mixed: false, value: undefined };
+  const first = values[0];
+  for (let i = 1; i < values.length; i += 1) {
+    if (values[i] !== first) return { mixed: true, value: undefined };
+  }
+  return { mixed: false, value: first };
+}
+
+export function selectedBoxIndices(state, selectedIds) {
+  if (!state?.boxes?.length) return [];
+  const ids = selectedIds instanceof Set ? selectedIds : new Set(selectedIds ?? []);
+  const indices = [];
+  for (let i = 0; i < state.boxes.length; i += 1) {
+    if (ids.has(state.boxes[i].id)) indices.push(i);
+  }
+  return indices;
+}
+
+export function extractClipAttributes(state, index) {
+  const box = state?.boxes?.[index];
+  if (!box) return null;
+  const imported = model.isImported(state, index);
+  const joinKind = model.joinKind(box);
+  const loras = normalizeLoras(box.lora_overrides);
+  return {
+    sourceId: box.id,
+    sourceNumber: index + 1,
+    imported,
+    frames: box.frames,
+    exact: Boolean(box.exact),
+    joinKind,
+    joinNote: box.join?.note ?? '',
+    cut: Boolean(box.cut),
+    new_scene: Boolean(box.new_scene),
+    seed_mode: box.seed_mode === 'randomize' ? 'randomize' : 'fixed',
+    memory: box.memory ?? 'off',
+    flf_refmods: Boolean(box.flf_refmods),
+    lora_overrides: structuredClone(loras),
+  };
+}
+
+export function summarizeBulkSelection(state, indices) {
+  const valid = (indices ?? []).filter((idx) => idx >= 0 && idx < (state?.boxes?.length ?? 0));
+  const nonImported = valid.filter((idx) => !model.isImported(state, idx));
+  const importedCount = valid.length - nonImported.length;
+  const joinEligible = valid.filter((idx) => idx > 0);
+  const includesFirstClip = valid.includes(0);
+  const loraEligible = valid.filter((idx) => {
+    const b = state.boxes[idx];
+    return !model.isImported(state, idx) && !b.freeze;
+  });
+  const loraIneligibleCount = valid.length - loraEligible.length;
+
+  const framesSummary = commonOrMixed(nonImported.map((idx) => model.visibleFrames(state, idx)));
+  const exactSummary = commonOrMixed(nonImported.map((idx) => Boolean(state.boxes[idx].exact)));
+  const joinSummary = commonOrMixed(joinEligible.map((idx) => model.joinKind(state.boxes[idx])));
+  const seedModeSummary = commonOrMixed(valid.map((idx) => (state.boxes[idx].seed_mode === 'randomize' ? 'randomize' : 'fixed')));
+  const memorySummary = commonOrMixed(valid.map((idx) => state.boxes[idx].memory ?? 'off'));
+  const flfSummary = commonOrMixed(valid.map((idx) => Boolean(state.boxes[idx].flf_refmods)));
+  const loraSigSummary = commonOrMixed(loraEligible.map((idx) => loraSignature(state.boxes[idx].lora_overrides)));
+  const commonLoras = !loraSigSummary.mixed && loraEligible.length
+    ? normalizeLoras(state.boxes[loraEligible[0]].lora_overrides)
+    : [];
+
+  return {
+    count: valid.length,
+    indices: valid,
+    nonImported,
+    importedCount,
+    joinEligible,
+    includesFirstClip,
+    loraEligible,
+    loraIneligibleCount,
+    frames: framesSummary,
+    exact: exactSummary,
+    joinKind: joinSummary,
+    seed_mode: seedModeSummary,
+    memory: memorySummary,
+    flf_refmods: flfSummary,
+    lora_overrides: {
+      mixed: loraSigSummary.mixed,
+      value: commonLoras,
+    },
+  };
+}
+
+function finalizeMultiTrackIfNeeded(state, context) {
+  if (tracks.enabled(state)) {
+    tracks.reconcileOverlapSwitches(state, { duration: (_, i) => model.visibleFrames(state, i) });
+    model.clearNonLastLoop(state);
+  }
+  model.normalize(state, context);
+}
+
+export function applyBulkFrames(state, indices, rawFrames, context) {
+  const num = Number(rawFrames);
+  if (!Number.isFinite(num) || num <= 0) return { changed: false, skippedImported: 0 };
+  let changed = false;
+  let skippedImported = 0;
+  for (const idx of indices) {
+    if (!state.boxes[idx]) continue;
+    if (model.isImported(state, idx)) {
+      skippedImported += 1;
+      continue;
+    }
+    const prev = state.boxes[idx].frames;
+    model.setFrames(state, idx, num, context);
+    if (state.boxes[idx].frames !== prev) changed = true;
+  }
+  if (changed) finalizeMultiTrackIfNeeded(state, context);
+  return { changed, skippedImported };
+}
+
+export function applyBulkExact(state, indices, exact, context) {
+  const flag = Boolean(exact);
+  let changed = false;
+  let skippedImported = 0;
+  for (const idx of indices) {
+    if (!state.boxes[idx]) continue;
+    if (model.isImported(state, idx)) {
+      skippedImported += 1;
+      continue;
+    }
+    const prev = Boolean(state.boxes[idx].exact);
+    const prevFrames = state.boxes[idx].frames;
+    model.setExact(state, idx, flag, context);
+    if (Boolean(state.boxes[idx].exact) !== prev || state.boxes[idx].frames !== prevFrames) changed = true;
+  }
+  if (changed) finalizeMultiTrackIfNeeded(state, context);
+  return { changed, skippedImported };
+}
+
+export function applyBulkJoin(state, indices, kind, context, { note } = {}) {
+  if (!model.JOINS.includes(kind)) return { changed: false, skippedFirst: false, blockedStack: [] };
+  let changed = false;
+  let skippedFirst = false;
+  const blockedStack = [];
+  const wantsContinue = kind === 'continue' || kind === 'transition';
+
+  for (const idx of indices) {
+    const box = state.boxes[idx];
+    if (!box) continue;
+    if (idx === 0) {
+      skippedFirst = true;
+      continue;
+    }
+    if (wantsContinue) {
+      // Check continuity stacking through videoLayers.continueAfterStack before switching to Continue.
+      const trial = model.parseState(model.serialize(state));
+      model.setJoin(trial, idx, kind, note !== undefined ? note : (trial.boxes[idx].join?.note ?? ''), context);
+      const stackProblem = videoLayers.continueAfterStack(trial, idx - 1);
+      if (stackProblem) {
+        blockedStack.push({ index: idx, message: stackProblem });
+        continue;
+      }
+    }
+    const prevKind = model.joinKind(box);
+    const prevNote = box.join?.note ?? '';
+    const nextNote = note !== undefined ? note : prevNote;
+    model.setJoin(state, idx, kind, nextNote, context);
+    if (model.joinKind(box) !== prevKind || (box.join?.note ?? '') !== prevNote) changed = true;
+  }
+  if (changed) finalizeMultiTrackIfNeeded(state, context);
+  return { changed, skippedFirst, blockedStack };
+}
+
+export function applyBulkSeedMode(state, indices, mode) {
+  if (mode !== 'fixed' && mode !== 'randomize') return { changed: false };
+  let changed = false;
+  for (const idx of indices) {
+    const box = state.boxes[idx];
+    if (!box) continue;
+    const prev = box.seed_mode === 'randomize' ? 'randomize' : 'fixed';
+    if (mode === 'randomize') box.seed_mode = 'randomize';
+    else delete box.seed_mode;
+    if (prev !== mode) changed = true;
+  }
+  return { changed };
+}
+
+export function applyBulkRollSeeds(state, indices, nextSeed = model.newSeed) {
+  let changed = false;
+  for (const idx of indices) {
+    const box = state.boxes[idx];
+    if (!box) continue;
+    box.seed = nextSeed();
+    changed = true;
+  }
+  return { changed };
+}
+
+export function applyBulkMemory(state, indices, memoryMode) {
+  const validModes = new Set(['off', 'scene', 'scene_tail', 'selected', 'cast']);
+  if (!validModes.has(memoryMode)) return { changed: false };
+  let changed = false;
+  for (const idx of indices) {
+    const box = state.boxes[idx];
+    if (!box) continue;
+    const prev = box.memory ?? 'off';
+    box.memory = memoryMode;
+    if (prev !== memoryMode) changed = true;
+  }
+  return { changed };
+}
+
+export function applyBulkFlfRefmods(state, indices, enabled) {
+  const next = Boolean(enabled);
+  let changed = false;
+  for (const idx of indices) {
+    const box = state.boxes[idx];
+    if (!box) continue;
+    if (Boolean(box.flf_refmods) === next) continue;
+    if (next) box.flf_refmods = true;
+    else delete box.flf_refmods;
+    changed = true;
+  }
+  return { changed };
+}
+
+export function applyBulkLoras(state, indices, overrides) {
+  const clean = normalizeLoras(overrides);
+  let changed = false;
+  let skippedIneligible = 0;
+  for (const idx of indices) {
+    const box = state.boxes[idx];
+    if (!box) continue;
+    if (model.isImported(state, idx) || box.freeze) {
+      skippedIneligible += 1;
+      continue;
+    }
+    const prevSig = loraSignature(box.lora_overrides);
+    const nextSig = JSON.stringify(clean);
+    if (prevSig === nextSig) continue;
+    if (clean.length) box.lora_overrides = structuredClone(clean);
+    else delete box.lora_overrides;
+    changed = true;
+  }
+  return { changed, skippedIneligible };
+}
+
+export function applyPasteAttributes(state, indices, clipboard, selectedGroups, context) {
+  if (!clipboard || !indices?.length) return { changed: false, notes: [] };
+  const groups = new Set(selectedGroups ?? []);
+  let changed = false;
+  const notes = [];
+
+  if (groups.has('length')) {
+    const exactRes = applyBulkExact(state, indices, clipboard.exact, context);
+    const framesRes = applyBulkFrames(state, indices, clipboard.frames, context);
+    if (exactRes.changed || framesRes.changed) changed = true;
+    const skipped = Math.max(exactRes.skippedImported, framesRes.skippedImported);
+    if (skipped > 0) {
+      notes.push(`Skipped ${skipped} imported clip${skipped === 1 ? '' : 's'} for length.`);
+    }
+  }
+  if (groups.has('join')) {
+    const joinRes = applyBulkJoin(state, indices, clipboard.joinKind, context, { note: clipboard.joinNote });
+    if (joinRes.changed) changed = true;
+    if (joinRes.skippedFirst) notes.push('Skipped Clip 1 for cut/join.');
+    if (joinRes.blockedStack.length) {
+      notes.push(`Kept ${joinRes.blockedStack.length} clip${joinRes.blockedStack.length === 1 ? '' : 's'} as Cut after a multi-video stack.`);
+    }
+  }
+  if (groups.has('seed_mode')) {
+    const seedRes = applyBulkSeedMode(state, indices, clipboard.seed_mode);
+    if (seedRes.changed) changed = true;
+  }
+  if (groups.has('memory')) {
+    const memRes = applyBulkMemory(state, indices, clipboard.memory);
+    if (memRes.changed) changed = true;
+  }
+  if (groups.has('flf_refmods')) {
+    const flfRes = applyBulkFlfRefmods(state, indices, clipboard.flf_refmods);
+    if (flfRes.changed) changed = true;
+  }
+  if (groups.has('lora_overrides')) {
+    const loraRes = applyBulkLoras(state, indices, clipboard.lora_overrides);
+    if (loraRes.changed) changed = true;
+    if (loraRes.skippedIneligible > 0) {
+      notes.push(`Skipped ${loraRes.skippedIneligible} imported/freeze clip${loraRes.skippedIneligible === 1 ? '' : 's'} for LoRAs.`);
+    }
+  }
+
+  return { changed, notes };
+}
+
+function describeAttributePreview(groupId, clipboard) {
+  if (!clipboard) return '';
+  if (groupId === 'length') {
+    return `${clipboard.frames} frames (${clipboard.exact ? 'exact' : 'H3 grid'})`;
+  }
+  if (groupId === 'join') {
+    const label = JOIN_LABELS[clipboard.joinKind] ?? clipboard.joinKind;
+    return clipboard.joinNote ? `${label} — ${clipboard.joinNote}` : label;
+  }
+  if (groupId === 'seed_mode') {
+    return clipboard.seed_mode === 'randomize' ? 'Randomize each render' : 'Fixed seed';
+  }
+  if (groupId === 'memory') {
+    return MEMORY_LABELS[clipboard.memory] ?? clipboard.memory;
+  }
+  if (groupId === 'flf_refmods') {
+    return clipboard.flf_refmods ? 'Enabled' : 'Off';
+  }
+  if (groupId === 'lora_overrides') {
+    const count = clipboard.lora_overrides?.length ?? 0;
+    if (!count) return 'None (clear LoRAs)';
+    const names = clipboard.lora_overrides.slice(0, 2).map((l) => l.name).join(', ');
+    return count > 2 ? `${count} LoRAs (${names}, +${count - 2})` : `${count} LoRA${count === 1 ? '' : 's'} (${names})`;
+  }
+  return '';
+}
+
+export function openPasteAttributesDialog({
+  clipboard,
+  targetCount = 1,
+  mount = typeof document !== 'undefined' ? document.body : null,
+  opener = null,
+} = {}) {
+  ensureStyle();
+  if (!clipboard) return Promise.resolve({ action: 'cancel', groups: [] });
+
+  const restoreFocus = opener ?? (typeof document !== 'undefined' ? document.activeElement : null);
+  const titleId = `h3cb-paste-title-${++pasteDialogSeq}`;
+  const dialog = el('dialog', 'h3cb-paste-dialog');
+  dialog.setAttribute('data-h3c-surface', '');
+  dialog.setAttribute('aria-labelledby', titleId);
+  dialog.setAttribute('closedby', 'any');
+
+  const head = el('div', 'h3cb-paste-head');
+  const titleWrap = el('div');
+  const titleEl = el('h1', 'h3cb-paste-title', 'Paste Attributes');
+  titleEl.id = titleId;
+  const clipLabel = targetCount === 1 ? '1 selected clip' : `${targetCount} selected clips`;
+  const sourceLabel = clipboard.sourceNumber ? `Clip ${clipboard.sourceNumber}` : 'copied clip';
+  const subtitleEl = el('p', 'h3cb-paste-subtitle',
+    `Choose which attributes from ${sourceLabel} to paste onto ${clipLabel}. Prompts, beats, and frame uploads are never overwritten.`);
+  titleWrap.append(titleEl, subtitleEl);
+  const closeBtn = el('button', 'h3cb-paste-close', '×');
+  closeBtn.type = 'button';
+  closeBtn.setAttribute('aria-label', 'Close');
+  head.append(titleWrap, closeBtn);
+
+  const selected = new Set(ATTRIBUTE_GROUPS.map((g) => g.id));
+  const checkboxes = new Map();
+
+  const selBar = el('div', 'h3cb-paste-selbar');
+  const selectAllBtn = el('button', 'h3cb-paste-link', 'Select all');
+  selectAllBtn.type = 'button';
+  const selectNoneBtn = el('button', 'h3cb-paste-link', 'Select none');
+  selectNoneBtn.type = 'button';
+  selBar.append(selectAllBtn, selectNoneBtn);
+
+  const body = el('div', 'h3cb-paste-body');
+  const foot = el('div', 'h3cb-paste-foot');
+  const cancelBtn = btn('Cancel', '', null);
+  const pasteBtn = btn('Paste Attributes', '', null, 'h3ct-primary');
+  pasteBtn.setAttribute('autofocus', '');
+  foot.append(cancelBtn, pasteBtn);
+
+  const syncPrimary = () => {
+    pasteBtn.disabled = selected.size === 0;
+  };
+
+  for (const group of ATTRIBUTE_GROUPS) {
+    const row = el('label', 'h3cb-paste-item');
+    const cb = el('input');
+    cb.type = 'checkbox';
+    cb.setAttribute('type', 'checkbox');
+    cb.dataset.group = group.id;
+    cb.checked = selected.has(group.id);
+    cb.addEventListener('change', () => {
+      if (cb.checked) selected.add(group.id);
+      else selected.delete(group.id);
+      syncPrimary();
+    });
+    checkboxes.set(group.id, cb);
+    const main = el('div', 'h3cb-paste-item-main');
+    main.append(
+      el('span', 'h3cb-paste-item-label', group.label),
+      el('span', 'h3cb-paste-item-preview', describeAttributePreview(group.id, clipboard)),
+    );
+    row.append(cb, main);
+    body.append(row);
+  }
+
+  selectAllBtn.addEventListener('click', () => {
+    for (const group of ATTRIBUTE_GROUPS) {
+      selected.add(group.id);
+      const cb = checkboxes.get(group.id);
+      if (cb) cb.checked = true;
+    }
+    syncPrimary();
+  });
+  selectNoneBtn.addEventListener('click', () => {
+    selected.clear();
+    for (const cb of checkboxes.values()) cb.checked = false;
+    syncPrimary();
+  });
+
+  dialog.append(head, selBar, body, foot);
+  syncPrimary();
+
+  return new Promise((resolve) => {
+    let settled = false;
+    const focusManager = createModalFocusManager({
+      container: dialog,
+      inertSiblingsOf: dialog,
+      initialFocus: pasteBtn,
+      fallbackFocus: restoreFocus,
+    });
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      if (dialog.open) {
+        if (typeof dialog.close === 'function') dialog.close();
+        else dialog.open = false;
+      }
+      dialog.returnValue = '';
+      dialog.remove();
+      focusManager.deactivate({ restoreFocus: true });
+      resolve(result);
+    };
+
+    closeBtn.addEventListener('click', () => finish({ action: 'cancel', groups: [] }));
+    cancelBtn.addEventListener('click', () => finish({ action: 'cancel', groups: [] }));
+    pasteBtn.addEventListener('click', () => {
+      if (!pasteBtn.disabled) finish({ action: 'paste', groups: [...selected] });
+    });
+    dialog.addEventListener('click', (event) => {
+      if (event.target === dialog) finish({ action: 'cancel', groups: [] });
+    });
+    dialog.addEventListener('keydown', (event) => {
+      event.stopPropagation?.();
+      if (event.key === 'Escape') {
+        event.preventDefault?.();
+        finish({ action: 'cancel', groups: [] });
+      }
+    });
+    dialog.addEventListener('cancel', (event) => {
+      event.preventDefault?.();
+      finish({ action: 'cancel', groups: [] });
+    });
+    dialog.addEventListener('close', () => finish({ action: 'cancel', groups: [] }));
+
+    mount?.append(dialog);
+    if (typeof dialog.showModal === 'function') dialog.showModal();
+    else dialog.open = true;
+    focusManager.activate({ initialFocus: pasteBtn, previousFocus: restoreFocus });
+  });
+}
+
+export class BulkInspector {
+  constructor(editor) {
+    ensureStyle();
+    this.editor = editor;
+    this.noticeText = '';
+    this.noticeWarn = false;
+    this._loraRowPool = [];
+    this._loraOverrideDraft = false;
+
+    this.root = el('div', 'h3ct-bulk-panel');
+    this.root.dataset.role = 'bulk-inspector';
+    this.root.hidden = true;
+
+    const head = el('div', 'h3ct-bulk-head');
+    this.titleEl = el('div', 'h3ct-bulk-title');
+    this.countBadge = el('span', 'h3ct-bulk-badge');
+    this.titleLabel = el('span');
+    this.titleEl.append(this.countBadge, this.titleLabel);
+
+    this.copyBtn = btn('Copy Attributes', 'Copy attributes from the primary selected clip (Ctrl/Cmd+Shift+C)', () => {
+      this.editor.copyAttributes();
+    });
+    this.copyBtn.dataset.action = 'bulk-copy-attributes';
+    this.pasteBtn = btn('Paste Attributes', 'Paste copied attributes onto selected clips (Ctrl/Cmd+Shift+V)', () => {
+      this.editor.pasteAttributes();
+    });
+    this.pasteBtn.dataset.action = 'bulk-paste-attributes';
+    this.duplicateBtn = btn('Duplicate Selected', 'Duplicate all selected clips together in timeline order', () => {
+      this.editor.duplicate();
+    });
+    this.duplicateBtn.dataset.action = 'bulk-duplicate';
+    this.renderBtn = btn('Render Selected', 'Open batch render with only the selected clips pre-checked', () => {
+      this.editor.queueSelected();
+    }, 'h3ct-primary');
+    this.renderBtn.dataset.action = 'bulk-render-selected';
+    this.clearBtn = btn('Clear Selection', 'Return to editing a single clip', () => {
+      this.editor.clearSelection();
+    });
+    this.clearBtn.dataset.action = 'bulk-clear-selection';
+
+    const actions = el('div', 'h3ct-bulk-actions');
+    actions.append(this.copyBtn, this.pasteBtn, this.duplicateBtn, this.renderBtn, this.clearBtn);
+    head.append(this.titleEl, actions);
+
+    this.noticeEl = el('p', 'h3ct-bulk-notice');
+    this.noticeEl.setAttribute('role', 'status');
+    this.noticeEl.hidden = true;
+
+    const grid = el('div', 'h3ct-bulk-grid');
+
+    // 1. Length & exact length
+    const lengthSec = el('section', 'h3ct-bulk-section');
+    lengthSec.append(el('div', 'h3ct-bulk-section-title', 'Length'));
+    const lengthRow = el('div', 'h3ct-bulk-row');
+    this.framesInput = el('input', 'h3ct-number');
+    this.framesInput.type = 'number';
+    this.framesInput.min = '1';
+    this.framesInput.step = '1';
+    this.framesInput.setAttribute('aria-label', 'Bulk frame length');
+    this.framesInput.addEventListener('change', () => {
+      if (this._isBlocked()) return;
+      if (this.framesInput.value.trim() === '') return;
+      this.editor.applyBulkMutation((indices) => {
+        const res = applyBulkFrames(this.editor.state, indices, this.framesInput.value, this.editor.host.context());
+        if (res.skippedImported > 0) {
+          this.setNotice(`Skipped ${res.skippedImported} imported clip${res.skippedImported === 1 ? '' : 's'} for length edit.`, true);
+        } else {
+          this.clearNotice();
+        }
+        return res.changed;
+      });
+    });
+    const framesField = el('label', 'h3ct-bulk-field');
+    framesField.append(el('span', 'h3ct-label', 'Frames'), this.framesInput);
+
+    this.exactInput = el('input');
+    this.exactInput.type = 'checkbox';
+    this.exactInput.setAttribute('aria-label', 'Bulk exact length');
+    this.exactInput.addEventListener('change', () => {
+      if (this._isBlocked()) return;
+      this.editor.applyBulkMutation((indices) => {
+        const res = applyBulkExact(this.editor.state, indices, this.exactInput.checked, this.editor.host.context());
+        if (res.skippedImported > 0) {
+          this.setNotice(`Skipped ${res.skippedImported} imported clip${res.skippedImported === 1 ? '' : 's'} for exact-length edit.`, true);
+        } else {
+          this.clearNotice();
+        }
+        return res.changed;
+      });
+    });
+    const exactField = el('label', 'h3ct-bulk-field');
+    exactField.append(this.exactInput, el('span', null, 'Exact length'));
+    lengthRow.append(framesField, exactField);
+    this.importedHint = el('p', 'h3ct-bulk-hint');
+    this.importedHint.hidden = true;
+    lengthSec.append(lengthRow, this.importedHint);
+
+    // 2. Cut / Join mode
+    const joinSec = el('section', 'h3ct-bulk-section');
+    joinSec.append(el('div', 'h3ct-bulk-section-title', 'Cut & join'));
+    const joinRow = el('div', 'h3ct-bulk-row');
+    this.joinSelect = el('select', 'h3ct-select');
+    this.joinSelect.setAttribute('aria-label', 'Bulk cut or join mode');
+    this.joinMixedOpt = opt(MIXED_SENTINEL, 'Mixed');
+    this.joinTransitionOpt = opt('transition', JOIN_LABELS.transition);
+    this.joinSelect.append(
+      this.joinMixedOpt,
+      opt('continue', JOIN_LABELS.continue),
+      this.joinTransitionOpt,
+      opt('cut', JOIN_LABELS.cut),
+      opt('new_scene', JOIN_LABELS.new_scene),
+    );
+    this.joinSelect.addEventListener('change', () => {
+      if (this._isBlocked()) return;
+      if (this.joinSelect.value === MIXED_SENTINEL) return;
+      const chosen = this.joinSelect.value;
+      this.editor.applyBulkMutation((indices) => {
+        const res = applyBulkJoin(this.editor.state, indices, chosen, this.editor.host.context());
+        const msgs = [];
+        if (res.skippedFirst) msgs.push('Skipped Clip 1 (no predecessor).');
+        if (res.blockedStack.length) {
+          msgs.push(`Kept ${res.blockedStack.length} clip${res.blockedStack.length === 1 ? '' : 's'} as Cut after a multi-video stack.`);
+        }
+        if (msgs.length) this.setNotice(msgs.join(' '), true);
+        else this.clearNotice();
+        return res.changed;
+      });
+    });
+    const joinField = el('label', 'h3ct-bulk-field');
+    joinField.append(el('span', 'h3ct-label', 'Mode'), this.joinSelect);
+    joinRow.append(joinField);
+    this.firstClipHint = el('p', 'h3ct-bulk-hint');
+    this.firstClipHint.hidden = true;
+    joinSec.append(joinRow, this.firstClipHint);
+
+    // 3. Seed mode & roll
+    const seedSec = el('section', 'h3ct-bulk-section');
+    seedSec.append(el('div', 'h3ct-bulk-section-title', 'Seed'));
+    const seedRow = el('div', 'h3ct-bulk-row');
+    this.seedModeSelect = el('select', 'h3ct-select');
+    this.seedModeSelect.setAttribute('aria-label', 'Bulk seed mode');
+    this.seedMixedOpt = opt(MIXED_SENTINEL, 'Mixed');
+    this.seedModeSelect.append(this.seedMixedOpt, opt('fixed', 'Fixed'), opt('randomize', 'Randomize'));
+    this.seedModeSelect.addEventListener('change', () => {
+      if (this._isBlocked()) return;
+      if (this.seedModeSelect.value === MIXED_SENTINEL) return;
+      const chosen = this.seedModeSelect.value;
+      this.editor.applyBulkMutation((indices) => {
+        this.clearNotice();
+        return applyBulkSeedMode(this.editor.state, indices, chosen).changed;
+      });
+    });
+    const seedModeField = el('label', 'h3ct-bulk-field');
+    seedModeField.append(el('span', 'h3ct-label', 'Seed mode'), this.seedModeSelect);
+    this.rollSeedsBtn = btn('Roll seeds', 'Assign a new unique random seed to each selected clip', () => {
+      if (this._isBlocked()) return;
+      this.editor.applyBulkMutation((indices) => {
+        const res = applyBulkRollSeeds(this.editor.state, indices);
+        if (res.changed) this.setNotice(`Rolled new seeds for ${indices.length} clips.`, false);
+        return res.changed;
+      });
+    });
+    this.rollSeedsBtn.dataset.action = 'bulk-roll-seeds';
+    seedRow.append(seedModeField, this.rollSeedsBtn);
+    seedSec.append(seedRow);
+
+    // 4. Visual memory & FLF2VA
+    const contSec = el('section', 'h3ct-bulk-section');
+    contSec.append(el('div', 'h3ct-bulk-section-title', 'Continuity & mode'));
+    const contRow = el('div', 'h3ct-bulk-row');
+    this.memorySelect = el('select', 'h3ct-select');
+    this.memorySelect.setAttribute('aria-label', 'Bulk visual memory mode');
+    this.memoryMixedOpt = opt(MIXED_SENTINEL, 'Mixed');
+    this.memoryCastOpt = opt('cast', MEMORY_LABELS.cast);
+    this.memorySelect.append(
+      this.memoryMixedOpt,
+      opt('off', MEMORY_LABELS.off),
+      opt('scene', MEMORY_LABELS.scene),
+      opt('scene_tail', MEMORY_LABELS.scene_tail),
+      opt('selected', MEMORY_LABELS.selected),
+      this.memoryCastOpt,
+    );
+    this.memorySelect.addEventListener('change', () => {
+      if (this._isBlocked()) return;
+      if (this.memorySelect.value === MIXED_SENTINEL) return;
+      const chosen = this.memorySelect.value;
+      this.editor.applyBulkMutation((indices) => {
+        this.clearNotice();
+        return applyBulkMemory(this.editor.state, indices, chosen).changed;
+      });
+    });
+    const memoryField = el('label', 'h3ct-bulk-field');
+    memoryField.append(el('span', 'h3ct-label', 'Visual memory'), this.memorySelect);
+
+    this.flfInput = el('input');
+    this.flfInput.type = 'checkbox';
+    this.flfInput.setAttribute('aria-label', FLF_REFMODS_COPY.label);
+    this.flfInput.addEventListener('change', () => {
+      if (this._isBlocked()) return;
+      const next = this.flfInput.checked;
+      this.editor.applyBulkMutation((indices) => {
+        this.clearNotice();
+        return applyBulkFlfRefmods(this.editor.state, indices, next).changed;
+      });
+    });
+    const flfField = el('label', 'h3ct-bulk-field');
+    flfField.append(this.flfInput, el('span', null, FLF_REFMODS_COPY.label));
+    contRow.append(memoryField, flfField);
+    contSec.append(contRow);
+
+    // 5. Clip LoRAs
+    const loraSec = el('section', 'h3ct-bulk-section');
+    loraSec.append(el('div', 'h3ct-bulk-section-title', 'Clip LoRAs'));
+    this.loraMixedRow = el('div', 'h3ct-bulk-lora-mixed');
+    this.loraMixedRow.hidden = true;
+    this.loraMixedLabel = el('span', null, 'Mixed LoRA overrides across selected clips.');
+    this.loraReplaceBtn = btn('Add shared LoRA', 'Replace LoRAs on all eligible selected clips with a shared LoRA list', () => {
+      if (this._isBlocked()) return;
+      this._addSharedLora();
+    });
+    this.loraClearMixedBtn = btn('Clear LoRAs', 'Remove all LoRA overrides from eligible selected clips', () => {
+      if (this._isBlocked()) return;
+      this._applyLoras([]);
+    });
+    this.loraMixedRow.append(this.loraMixedLabel, this.loraReplaceBtn, this.loraClearMixedBtn);
+
+    this.loraListEl = el('div', 'h3ct-bulk-lora-list');
+    this.loraActionsRow = el('div', 'h3ct-bulk-row');
+    this.loraAddBtn = btn('+ Add LoRA', 'Add a LoRA override to all eligible selected clips', () => {
+      if (this._isBlocked()) return;
+      this._addSharedLora();
+    });
+    this.loraAddBtn.dataset.action = 'bulk-add-lora';
+    this.loraClearBtn = btn('Clear LoRAs', 'Clear LoRA overrides on all eligible selected clips', () => {
+      if (this._isBlocked()) return;
+      this._applyLoras([]);
+    });
+    this.loraClearBtn.dataset.action = 'bulk-clear-loras';
+    this.loraActionsRow.append(this.loraAddBtn, this.loraClearBtn);
+    this.loraHint = el('p', 'h3ct-bulk-hint');
+    this.loraHint.hidden = true;
+    loraSec.append(this.loraMixedRow, this.loraListEl, this.loraActionsRow, this.loraHint);
+
+    grid.append(lengthSec, joinSec, seedSec, contSec, loraSec);
+
+    this.excludedNote = el('p', 'h3ct-bulk-hint',
+      'Prompt text, story beats, and First/Last frame uploads are edited per clip to prevent accidental overwrites.');
+
+    this.root.append(head, this.noticeEl, grid, this.excludedNote);
+  }
+
+  _isBlocked() {
+    return (this.editor.readOnly?.length ?? 0) > 0 || this.editor.promptDraftsReady?.() === false;
+  }
+
+  setNotice(text, warn = false) {
+    this.noticeText = String(text ?? '');
+    this.noticeWarn = Boolean(warn);
+    this._syncNotice();
+  }
+
+  clearNotice() {
+    this.noticeText = '';
+    this.noticeWarn = false;
+    this._syncNotice();
+  }
+
+  _syncNotice() {
+    this.noticeEl.hidden = !this.noticeText;
+    this.noticeEl.classList.toggle('warn', this.noticeWarn);
+    setText(this.noticeEl, this.noticeText);
+  }
+
+  _applyLoras(nextList) {
+    this.editor.applyBulkMutation((indices) => {
+      const res = applyBulkLoras(this.editor.state, indices, nextList);
+      if (res.skippedIneligible > 0) {
+        this.setNotice(`Skipped ${res.skippedIneligible} imported/freeze clip${res.skippedIneligible === 1 ? '' : 's'} for LoRA edit.`, true);
+      } else {
+        this.clearNotice();
+      }
+      return res.changed;
+    });
+  }
+
+  _addSharedLora() {
+    this.editor.ensureLorasLoaded?.();
+    const indices = selectedBoxIndices(this.editor.state, this.editor.selectedIds);
+    const summary = summarizeBulkSelection(this.editor.state, indices);
+    const base = summary.lora_overrides.mixed ? [] : structuredClone(summary.lora_overrides.value);
+    const choices = this.editor.loraChoices ?? [];
+    const picked = choices.find((name) => !base.some((o) => o.name === name)) ?? choices[0] ?? '';
+    if (!picked) {
+      this.setNotice('No installed LoRAs found in models/loras.', true);
+      return;
+    }
+    base.push({ name: picked, strength_model: 1.0, enabled: true });
+    this._applyLoras(base);
+  }
+
+  _acquireLoraRow(index) {
+    while (this._loraRowPool.length <= index) {
+      const item = {
+        list: null,
+        index: -1,
+        optSig: null,
+        row: el('div', 'h3ct-lora-row'),
+        toggle: el('input', 'h3ct-lora-toggle'),
+        select: el('select', 'h3ct-lora-select'),
+        smWrap: el('label', 'h3ct-lora-field'),
+        smLabel: el('span', 'h3ct-lora-field-label', 'Model'),
+        smInput: el('input', 'h3ct-lora-strength'),
+        scWrap: el('label', 'h3ct-lora-field'),
+        scLabel: el('span', 'h3ct-lora-field-label', 'CLIP'),
+        scInput: el('input', 'h3ct-lora-strength'),
+        removeBtn: null,
+      };
+      item.toggle.type = 'checkbox';
+      item.toggle.addEventListener('change', () => {
+        if (this._isBlocked() || !item.list) return;
+        const next = structuredClone(item.list);
+        if (!next[item.index]) return;
+        next[item.index].enabled = item.toggle.checked;
+        this._applyLoras(next);
+      });
+      item.select.addEventListener('change', () => {
+        if (this._isBlocked() || !item.list) return;
+        const next = structuredClone(item.list);
+        if (!next[item.index]) return;
+        next[item.index].name = item.select.value;
+        this._applyLoras(next);
+      });
+      item.smInput.type = 'number';
+      item.smInput.step = '0.05';
+      item.smInput.min = '-5';
+      item.smInput.max = '5';
+      item.smInput.addEventListener('change', () => {
+        if (this._isBlocked() || !item.list) return;
+        const val = Number(item.smInput.value);
+        if (!Number.isFinite(val)) return;
+        const next = structuredClone(item.list);
+        if (!next[item.index]) return;
+        next[item.index].strength_model = val;
+        this._applyLoras(next);
+      });
+      item.smWrap.append(item.smLabel, item.smInput);
+
+      item.scInput.type = 'number';
+      item.scInput.step = '0.05';
+      item.scInput.min = '-5';
+      item.scInput.max = '5';
+      item.scInput.placeholder = 'Optional';
+      item.scInput.addEventListener('change', () => {
+        if (this._isBlocked() || !item.list) return;
+        const next = structuredClone(item.list);
+        if (!next[item.index]) return;
+        if (item.scInput.value.trim() === '') delete next[item.index].strength_clip;
+        else {
+          const val = Number(item.scInput.value);
+          if (!Number.isFinite(val)) return;
+          next[item.index].strength_clip = val;
+        }
+        this._applyLoras(next);
+      });
+      item.scWrap.append(item.scLabel, item.scInput);
+
+      item.removeBtn = btn('Remove', 'Remove this LoRA from all selected clips', () => {
+        if (this._isBlocked() || !item.list) return;
+        const next = structuredClone(item.list);
+        next.splice(item.index, 1);
+        this._applyLoras(next);
+      });
+      item.row.append(item.toggle, item.select, item.smWrap, item.scWrap, item.removeBtn);
+      this._loraRowPool.push(item);
+    }
+    return this._loraRowPool[index];
+  }
+
+  render() {
+    const editor = this.editor;
+    const indices = selectedBoxIndices(editor.state, editor.selectedIds);
+    const summary = summarizeBulkSelection(editor.state, indices);
+    const blocked = this._isBlocked();
+    const hasClipboard = Boolean(editor.attributeClipboard);
+    const renderDisabled = blocked
+      || Boolean(editor.batchBusy)
+      || Boolean(editor.queuing)
+      || Boolean(editor.host?.feeding?.())
+      || editor.host?.hasVideo?.() === false;
+
+    setText(this.countBadge, String(summary.count));
+    setText(this.titleLabel, `${summary.count} clips selected`);
+
+    this.copyBtn.disabled = summary.count === 0;
+    this.pasteBtn.disabled = blocked || !hasClipboard || summary.count === 0;
+    this.duplicateBtn.disabled = blocked || summary.count === 0;
+    this.renderBtn.disabled = renderDisabled || summary.count === 0;
+    this.clearBtn.disabled = summary.count <= 1;
+
+    this._syncNotice();
+
+    // Length & exact length
+    const allImported = summary.nonImported.length === 0;
+    this.framesInput.disabled = blocked || allImported;
+    if (allImported) {
+      this.framesInput.value = '';
+      this.framesInput.placeholder = 'Imported';
+    } else if (summary.frames.mixed) {
+      this.framesInput.value = '';
+      this.framesInput.placeholder = 'Mixed';
+    } else {
+      this.framesInput.placeholder = '';
+      this.framesInput.value = String(summary.frames.value ?? '');
+    }
+    this.exactInput.disabled = blocked || allImported;
+    this.exactInput.indeterminate = !allImported && summary.exact.mixed;
+    this.exactInput.checked = !allImported && !summary.exact.mixed && Boolean(summary.exact.value);
+    if (summary.importedCount > 0) {
+      this.importedHint.hidden = false;
+      setText(this.importedHint,
+        allImported
+          ? 'All selected clips are imported; length cannot be changed.'
+          : `${summary.importedCount} imported clip${summary.importedCount === 1 ? '' : 's'} will be skipped for length edits.`);
+    } else {
+      this.importedHint.hidden = true;
+    }
+
+    // Cut / Join
+    const noJoinEligible = summary.joinEligible.length === 0;
+    const showTransition = Boolean(editor.state.bible || (!summary.joinKind.mixed && summary.joinKind.value === 'transition'));
+    this.joinTransitionOpt.hidden = !showTransition;
+    this.joinTransitionOpt.disabled = !showTransition;
+    this.joinSelect.disabled = blocked || noJoinEligible;
+    this.joinMixedOpt.hidden = !summary.joinKind.mixed;
+    this.joinMixedOpt.disabled = !summary.joinKind.mixed;
+    this.joinSelect.value = summary.joinKind.mixed ? MIXED_SENTINEL : (summary.joinKind.value ?? 'continue');
+    if (summary.includesFirstClip) {
+      this.firstClipHint.hidden = false;
+      setText(this.firstClipHint, 'Clip 1 has no predecessor and will be skipped for cut/join edits.');
+    } else {
+      this.firstClipHint.hidden = true;
+    }
+
+    // Seed
+    this.seedModeSelect.disabled = blocked;
+    this.seedMixedOpt.hidden = !summary.seed_mode.mixed;
+    this.seedMixedOpt.disabled = !summary.seed_mode.mixed;
+    this.seedModeSelect.value = summary.seed_mode.mixed ? MIXED_SENTINEL : (summary.seed_mode.value ?? 'fixed');
+    this.rollSeedsBtn.disabled = blocked;
+
+    // Visual memory
+    const showCast = Boolean(editor.state.bible || (!summary.memory.mixed && summary.memory.value === 'cast'));
+    this.memoryCastOpt.hidden = !showCast;
+    this.memoryCastOpt.disabled = !showCast;
+    this.memorySelect.disabled = blocked;
+    this.memoryMixedOpt.hidden = !summary.memory.mixed;
+    this.memoryMixedOpt.disabled = !summary.memory.mixed;
+    this.memorySelect.value = summary.memory.mixed ? MIXED_SENTINEL : (summary.memory.value ?? 'off');
+
+    // FLF2VA
+    this.flfInput.disabled = blocked;
+    this.flfInput.indeterminate = summary.flf_refmods.mixed;
+    this.flfInput.checked = !summary.flf_refmods.mixed && Boolean(summary.flf_refmods.value);
+
+    // Clip LoRAs
+    const noLoraEligible = summary.loraEligible.length === 0;
+    if (summary.lora_overrides.mixed) {
+      this.loraMixedRow.hidden = false;
+      this.loraListEl.hidden = true;
+      this.loraActionsRow.hidden = true;
+      this.loraReplaceBtn.disabled = blocked || noLoraEligible;
+      this.loraClearMixedBtn.disabled = blocked || noLoraEligible;
+    } else {
+      this.loraMixedRow.hidden = true;
+      this.loraListEl.hidden = false;
+      this.loraActionsRow.hidden = false;
+      const common = summary.lora_overrides.value;
+      const choices = editor.loraChoices ?? [];
+      if (common.length) editor.ensureLorasLoaded?.();
+      const rows = [];
+      for (let i = 0; i < common.length; i += 1) {
+        const entry = common[i];
+        const item = this._acquireLoraRow(i);
+        item.list = common;
+        item.index = i;
+        item.toggle.checked = entry.enabled !== false;
+        item.toggle.disabled = blocked || noLoraEligible;
+        item.select.disabled = blocked || noLoraEligible;
+        const names = [...choices];
+        if (entry.name && !names.includes(entry.name)) names.unshift(entry.name);
+        const sig = `${names.join('\0')}`;
+        if (item.optSig !== sig) {
+          item.optSig = sig;
+          item.select.replaceChildren(...(names.length ? names.map((n) => opt(n, n)) : [opt('', 'No LoRAs found')]));
+        }
+        item.select.value = entry.name;
+        item.smInput.disabled = blocked || noLoraEligible;
+        item.smInput.value = String(entry.strength_model ?? 1.0);
+        item.scInput.disabled = blocked || noLoraEligible;
+        item.scInput.value = entry.strength_clip !== undefined ? String(entry.strength_clip) : '';
+        item.removeBtn.disabled = blocked || noLoraEligible;
+        rows.push(item.row);
+      }
+      syncChildren(this.loraListEl, rows);
+      this.loraAddBtn.disabled = blocked || noLoraEligible;
+      this.loraClearBtn.disabled = blocked || noLoraEligible || common.length === 0;
+    }
+    if (summary.loraIneligibleCount > 0) {
+      this.loraHint.hidden = false;
+      setText(this.loraHint, `${summary.loraIneligibleCount} imported/freeze clip${summary.loraIneligibleCount === 1 ? '' : 's'} will be skipped for LoRA edits.`);
+    } else {
+      this.loraHint.hidden = true;
+    }
+  }
+}

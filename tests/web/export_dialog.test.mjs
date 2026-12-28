@@ -541,6 +541,19 @@ test('Studio Export dialog falls back to static interchange defaults, disables u
   await new Promise(r => setTimeout(r, 0));
   assert.match(statusLine.textContent, /Interchange network error/);
   assert.equal(exportInterchangeBtn.disabled, false);
+
+  errCase.studio.host.exportInterchange = () => Promise.resolve({ok: false, error: 'HTTP 500'});
+  click(exportInterchangeBtn);
+  await new Promise(r => setTimeout(r, 0));
+  assert.doesNotMatch(statusLine.textContent, /^HTTP 500$/);
+  assert.match(statusLine.textContent, /ComfyUI/i);
+  assert.equal(exportInterchangeBtn.disabled, false);
+
+  errCase.studio.host.exportInterchange = () => Promise.reject(new TypeError('Failed to fetch'));
+  click(exportInterchangeBtn);
+  await new Promise(r => setTimeout(r, 0));
+  assert.match(statusLine.textContent, /Could not reach the ComfyUI server/i);
+  assert.equal(exportInterchangeBtn.disabled, false);
   errCase.studio.closeExportDialog();
 });
 

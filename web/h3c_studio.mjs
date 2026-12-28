@@ -22,7 +22,7 @@ import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=eeb671e712ec';
 import {captureFocusOrigin, focusSurface, restoreFocus} from './h3c_focus.mjs?v=f52e67a0f441';
 import {bindActionButton, bindSplitter, bindTablist, createLiveAnnouncer} from './h3c_a11y.mjs?v=86429c164546';
-import {createModalFocusManager} from './h3c_focus_trap.mjs?v=a396242629cf';
+import {createModalFocusManager, getActiveModalLayers} from './h3c_focus_trap.mjs?v=a396242629cf';
 import {createConfirmDialog, openConfirmDialog} from './h3c_confirm_dialog.mjs?v=ea154c443b1e';
 import {createAsyncLock, runAsyncAction} from './h3c_async.mjs?v=39940d9948c7';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
@@ -31,6 +31,21 @@ import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_
 import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=77fbb327b39c';
 import {CONTINUOUS_EXPORT_COPY, DATASET_EXPORT_COPY, formatUserError} from './h3c_copy.mjs?v=b1a75346ebe4';
 import {scopesMatch} from './h3c_continuous_export_client.mjs?v=b80a051ff4b3';
+
+function findActiveNestedDialog(studio) {
+  const docBody = typeof document !== 'undefined' ? document.body : null;
+  for (const layer of getActiveModalLayers()) {
+    if (!layer || layer === studio?.focusManager) continue;
+    const el = layer.getContainer?.();
+    if (!el || el.hidden || el === studio?.root) continue;
+    if (String(el.tagName ?? '').toUpperCase() !== 'DIALOG') continue;
+    if (!el.open && el.getAttribute?.('open') == null) continue;
+    if (docBody && typeof docBody.contains === 'function' && !docBody.contains(el)) continue;
+    if ('isConnected' in el && !el.isConnected) continue;
+    return el;
+  }
+  return null;
+}
 
 // Strict input-focus guard for NLE keyboard shortcuts (INPUT|TEXTAREA|SELECT or contenteditable).
 export function isEditableTarget(node) {
@@ -1040,7 +1055,9 @@ export class Studio {
     // A button that its own click replaces, such as a take's Use, takes the focus with it to the page, where neither the
     // Studio nor ComfyUI hears keys, so while the Studio is open the page's keys come to it.
     document.addEventListener('keydown', (event) => {
-      if (root.hidden || this.libraryManager?.isOpen || this.datasetExportDialog?.isOpen || document.querySelector?.('dialog.h3cr-lightbox[open]')
+      if (root.hidden || this.libraryManager?.isOpen || this.datasetExportDialog?.isOpen
+        || document.querySelector?.('dialog.h3cr-lightbox[open], dialog.h3cb-paste-dialog[open]')
+        || findActiveNestedDialog(this)
         || (event.target !== document.body && event.target !== document.documentElement)) return;
       root.focus({preventScroll: true});
       this.key(event);
@@ -4826,7 +4843,7 @@ export class Studio {
         }
         const res = await host.exportInterchange?.(payload);
         if (!res || res.ok === false) {
-          setStatusText(res?.error || 'Interchange export failed.', {error: true});
+          setStatusText(formatUserError(res?.error, 'Interchange export failed.'), {error: true});
           return;
         }
         hasInterchangeResult = true;
@@ -4844,7 +4861,7 @@ export class Studio {
         }
         footer.scrollIntoView?.({block: 'nearest'});
       } catch (error) {
-        setStatusText(error?.message || String(error) || 'Interchange export failed.', {error: true});
+        setStatusText(formatUserError(error, 'Interchange export failed.'), {error: true});
       } finally {
         requestActive = false;
         updateBusyState();
@@ -6592,9 +6609,15 @@ export class Studio {
       if (event.key === 'Escape') { event.preventDefault(); this.newProjectDialog.close(); }
       return;
     }
+    const nestedDialogEl = findActiveNestedDialog(this);
+    const openPasteDialog = typeof document !== 'undefined' ? document.querySelector?.('dialog.h3cb-paste-dialog[open]') : null;
+    if (openPasteDialog || nestedDialogEl) {
+      event.stopPropagation();
+      return;
+    }
     const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
     const editable = isEditableTarget(event.target) || isEditableTarget(activeEl);
-    const inModal = Boolean(this.shortcutsDialog?.open || this.historyDialog?.open || this.projectErrorDialog?.open || this.exportDialog?.open || this.exportConfirmDialog?.open || this.host?.editor?.stillBatch?.dialog?.open);
+    const inModal = Boolean(this.shortcutsDialog?.open || this.historyDialog?.open || this.projectErrorDialog?.open || this.exportDialog?.open || this.exportConfirmDialog?.open || this.host?.editor?.stillBatch?.dialog?.open || openPasteDialog || nestedDialogEl);
     const lower = String(event.key ?? '').toLowerCase();
     if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && lower === 'k') {
       if (!editable && !inModal && this.host && !this.host.project && this.host.editor?.host?.projectAttached !== true) {
@@ -6642,6 +6665,15 @@ export class Studio {
     if ((event.ctrlKey || event.metaKey) && !event.altKey && (lower === 'z' || lower === 'y')) {
       event.stopPropagation();
       return;
+    }
+    if ((event.ctrlKey || event.metaKey) && event.shiftKey && !event.altKey && (lower === 'c' || lower === 'v')) {
+      if (!editable && !inModal && this.host?.editor) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (lower === 'c') this.host.editor.copyAttributes?.();
+        else this.host.editor.pasteAttributes?.();
+        return;
+      }
     }
 
     if (!editable && !inModal && !event.defaultPrevented && !event.isComposing) {
