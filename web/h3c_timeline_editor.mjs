@@ -1,39 +1,39 @@
 import {decorateIcon,icon,setIconLabel} from './h3c_icons.mjs?v=1f3366d94644';
-import {TrackEditor} from './h3c_track_editor.mjs?v=9f72706f464a';
+import {TrackEditor} from './h3c_track_editor.mjs?v=8712f7066d8b';
 import {Pins, SwitchSection} from './h3c_switch_section.mjs?v=e48e1702b657';
 import {SceneMapSection} from './h3c_scene_map_panel.mjs?v=e7f8e6f77dde';
 import * as tracks from './h3c_tracks.mjs?v=4b50c85b60ed';
 // The H3 Timeline editor: a track of boxes, the selected box and the shared prompt.
 // Plain DOM without ComfyUI imports; the host object connects it to the node.
-import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=37b4cfeaff88';
+import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=f02d84ff7d00';
 import { promptSections, promptShots, writePromptSections } from './h3c_prompt_sections.mjs?v=1f35473e5668';
-import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=ebf32763ef79';
+import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=01fec15b64b7';
 import {compilePromptSpec, normalizePromptSpec, rawToPromptSpec} from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
-import * as model from './h3c_timeline_model.mjs?v=368cf386ba7a';
-import * as videoLayers from './h3c_layers.mjs?v=368cf386ba7a';
-import { AudioLanes } from './h3c_audio_lanes.mjs?v=01c89660bf23';
-import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides, resolveLoopTargetInfo } from './h3c_shot_preview.mjs?v=368cf386ba7a';
-import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=7a5596721c37';
-import {StillBatchControl} from './h3c_still_batch.mjs?v=63103e18df68';
-import { splitBox, splitTiming } from './h3c_shot_split.mjs?v=d86dcc67ce66';
+import * as model from './h3c_timeline_model.mjs?v=b9cf4515035d';
+import * as videoLayers from './h3c_layers.mjs?v=b9cf4515035d';
+import { AudioLanes } from './h3c_audio_lanes.mjs?v=06622389b6ce';
+import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides, resolveLoopTargetInfo } from './h3c_shot_preview.mjs?v=b9cf4515035d';
+import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=70c72d0b723c';
+import {StillBatchControl} from './h3c_still_batch.mjs?v=e1fa366189cf';
+import { splitBox, splitTiming } from './h3c_shot_split.mjs?v=04671a61a63e';
 import { fillReferenceSwitches } from './h3c_reference_switches.mjs?v=024e8683e343';
-import { ReferenceReplacements } from './h3c_reference_replacements.mjs?v=9c6fabdb20ee';
+import { ReferenceReplacements } from './h3c_reference_replacements.mjs?v=8fb5e9a8f4e5';
 import { fillPicturePicker, mentionedReferences, referenceChip } from './h3c_reference_pictures.mjs?v=a9eb3900dd0e';
-import { CastPage } from './h3c_cast.mjs?v=5d023b95a576';
-import { PicturesPanel, highestSlot } from './h3c_pictures.mjs?v=a414dbfde1cf';
+import { CastPage } from './h3c_cast.mjs?v=8d938846f419';
+import { PicturesPanel, highestSlot } from './h3c_pictures.mjs?v=dbb5a5f4c3b2';
 import { CheckPanel, hasCheckIssue } from './h3c_check.mjs?v=0560f74cc6b1';
-import { BridgePanel, CutTransitionPanel, bridgeLine } from './h3c_bridges.mjs?v=e84d34c7af5d';
-import { DialoguePanel } from './h3c_dialogue.mjs?v=db6ae2a0e142';
+import { BridgePanel, CutTransitionPanel, bridgeLine } from './h3c_bridges.mjs?v=f9eaff426aab';
+import { DialoguePanel } from './h3c_dialogue.mjs?v=c3c5af790762';
 import { ChainSettings } from './h3c_chain_settings.mjs?v=0c05eb9c8604';
-import { exportedVideo, joinRegion, videoClock, videoSeconds } from './h3c_partial_video.mjs?v=c65a54c0db10';
-import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=24273827fce1';
+import { exportedVideo, joinRegion, videoClock, videoSeconds } from './h3c_partial_video.mjs?v=dee06142e6f0';
+import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=7a3ea9086721';
 import { drawsSame, replaceChanged, setAccessibleLabel, setText, showImages, syncChildren } from './h3c_dom.mjs?v=7a0ce54141c4';
-import { attachAccessibleSlider, formatFrameTime, formatTimecode, preserveHandleFocus, syncAccessibleSlider } from './h3c_accessible_handle.mjs?v=133fb6cc0c0e';
+import { attachAccessibleSlider, formatFrameTime, formatTimecode, preserveHandleFocus, syncAccessibleSlider } from './h3c_accessible_handle.mjs?v=0c0a3f43526f';
 import { formatCastChanges } from './h3c_story_client.mjs?v=3d4cb81d25b3';
-import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=435bd418f438';
+import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=a7d0178d03de';
 import { openBatchRenderDialog } from './h3c_batch_render.mjs?v=0e16b009daff';
-import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=5a55466ff0eb';
-import { bindPointerDrag, isSnapBypass, resolveSnap, resolveSnapFrame } from './h3c_timeline_interactions.mjs?v=17b1a598fd61';
+import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=850834594a2a';
+import { bindPointerDrag, isSnapBypass, resolveSnap, resolveSnapFrame } from './h3c_timeline_interactions.mjs?v=481050ed8202';
 import { markCommittedNumberInput } from './h3c_history.mjs?v=9cb6d9c92b67';
 import { formatTriggerWordsNotice } from './h3c_timeline_sockets.mjs?v=66def88fd31e';
 
@@ -406,6 +406,28 @@ const CSS = `
 .h3ct-audio-handle.left { left: 0; } .h3ct-audio-handle.left::after { left: 0; }
 .h3ct-audio-handle.right { right: 0; } .h3ct-audio-handle.right::after { right: 0; }
 .h3ct-audio-handle:hover::after { background: #72b8adaa; }
+.h3ct-audio-lane.is-muted .h3ct-audio-clip, .h3ct-audio-lane.is-dimmed .h3ct-audio-clip { opacity: .38; filter: grayscale(.55); }
+.h3ct-audio-lane-controls { position: absolute; left: 4px; top: 50%; transform: translateY(-50%); display: inline-flex; gap: 3px; z-index: 6; }
+.h3ct-audio-lane-btn { width: 20px; height: 20px; padding: 0; border-radius: 3px; border: 1px solid #486064; background: rgba(18, 24, 28, 0.88);
+  color: #cfe0e2; font: 700 10px/1 system-ui, sans-serif; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; }
+.h3ct-audio-lane-btn:hover:not(:disabled) { border-color: #7ec8bc; color: #fff; }
+.h3ct-audio-lane-btn:focus-visible { outline: 2px solid #ffd166; outline-offset: 1px; }
+.h3ct-audio-lane-btn.h3ct-audio-mute.is-active { background: #b83b3b; border-color: #f08a8a; color: #fff; }
+.h3ct-audio-lane-btn.h3ct-audio-solo.is-active { background: #c28e1c; border-color: #ffd166; color: #111; }
+.h3ct-audio-mix-overlay { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 2; }
+.h3ct-audio-fade-mask { fill: rgba(11, 16, 20, 0.58); }
+.h3ct-audio-gain-curve { fill: none; stroke: #ffd166; stroke-width: 1.8; vector-effect: non-scaling-stroke; opacity: .92; }
+.h3ct-audio-gain-bar { position: absolute; left: 8px; right: 8px; height: 10px; transform: translateY(-50%); cursor: ns-resize; z-index: 3; touch-action: none; }
+.h3ct-audio-gain-bar::after { content: ''; position: absolute; left: 0; right: 0; top: 50%; height: 2px; transform: translateY(-50%);
+  background: rgba(255, 209, 102, 0.82); border-radius: 1px; pointer-events: none; transition: background-color .12s ease, height .12s ease; }
+.h3ct-audio-gain-bar:hover::after, .h3ct-audio-gain-bar:active::after { height: 3px; background: #ffe08a; }
+.h3ct-audio-fade-handle { position: absolute; top: 0; width: 12px; height: 12px; cursor: ew-resize; z-index: 5; touch-action: none; }
+.h3ct-audio-fade-handle::after { content: ''; position: absolute; top: 1px; width: 8px; height: 8px; border-radius: 2px;
+  background: #ffd166; border: 1px solid #101218; pointer-events: none; transition: transform .12s ease, background-color .12s ease; }
+.h3ct-audio-fade-handle.fade-in::after { left: 1px; }
+.h3ct-audio-fade-handle.fade-out::after { right: 1px; }
+.h3ct-audio-fade-handle:hover::after, .h3ct-audio-fade-handle:active::after { background: #fff0b3; transform: scale(1.15); }
+.h3ct-audio-mix-badge { font-size: 10px; opacity: .9; color: #ffe08a; }
 .h3ct-audio-settings { padding: 3px; } .h3ct-audio-settings > * { margin-bottom: 4px; }
 .h3ct-audio-settings audio { width: min(100%, 340px); height: 30px; }
 .h3ct-box { position: absolute; top: 6px; bottom: 6px; overflow: hidden; cursor: pointer;

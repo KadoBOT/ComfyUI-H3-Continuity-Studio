@@ -64,10 +64,30 @@ JOIN_BRIDGES_FEATURE = "join-bridges-1"
 STRUCTURED_PROMPTS_FEATURE = prompt_spec.FEATURE
 CUT_TRANSITIONS_FEATURE = cut_transitions.FEATURE
 CLIP_LORAS_FEATURE = "clip-loras-1"
+AUDIO_MIX_FEATURE = "audio-mix-1"
+AUDIO_GAIN_MIN_DB = -60.0
+AUDIO_GAIN_MAX_DB = 24.0
 # Reader features a Timeline can name in "requires"; an editor writes them when the file depends on them.
 REQUIRES = ("dialogue-cues-1", "replacement-bridges-1", audio_windows.FEATURE, audio_windows.THROUGH,
             layers.FEATURE, tracks.FEATURE, scene_maps.FEATURE, CLIP_EDITS_FEATURE, IMPORTED_VIDEOS_FEATURE,
-            JOIN_BRIDGES_FEATURE, STRUCTURED_PROMPTS_FEATURE, CUT_TRANSITIONS_FEATURE, CLIP_LORAS_FEATURE)
+            JOIN_BRIDGES_FEATURE, STRUCTURED_PROMPTS_FEATURE, CUT_TRANSITIONS_FEATURE, CLIP_LORAS_FEATURE,
+            AUDIO_MIX_FEATURE)
+
+
+def has_audio_mix(clip):
+    """Whether an audio_clips entry uses any non-default per-clip gain, fade, mute, or solo setting."""
+    if not isinstance(clip, dict):
+        return False
+    gain_db = clip.get("gain_db", 0.0)
+    fade_in = clip.get("fade_in_sec", 0.0)
+    fade_out = clip.get("fade_out_sec", 0.0)
+    return (
+        (isinstance(gain_db, (int, float)) and type(gain_db) is not bool and float(gain_db) != 0.0)
+        or (isinstance(fade_in, (int, float)) and type(fade_in) is not bool and float(fade_in) > 0.0)
+        or (isinstance(fade_out, (int, float)) and type(fade_out) is not bool and float(fade_out) > 0.0)
+        or clip.get("muted") is True
+        or clip.get("solo") is True
+    )
 
 
 _BOX_MUTATION_GEN = 0
@@ -434,6 +454,28 @@ def parse(text):
                 raise _error("audio clip through_bridges must be true or false")
             if clip["through_bridges"] and audio_windows.THROUGH not in requires:
                 raise _error("audio that plays through bridges requires " + audio_windows.THROUGH)
+        if "gain_db" in clip:
+            gain_db = _number(clip["gain_db"], "audio clip gain_db")
+            if gain_db < AUDIO_GAIN_MIN_DB or gain_db > AUDIO_GAIN_MAX_DB:
+                raise _error(f"audio clip gain_db must be between {AUDIO_GAIN_MIN_DB:g} and +{AUDIO_GAIN_MAX_DB:g} dB")
+        fade_in_sec = 0.0
+        if "fade_in_sec" in clip:
+            fade_in_sec = _number(clip["fade_in_sec"], "audio clip fade_in_sec")
+            if fade_in_sec < 0:
+                raise _error("audio clip fade_in_sec must be nonnegative")
+        fade_out_sec = 0.0
+        if "fade_out_sec" in clip:
+            fade_out_sec = _number(clip["fade_out_sec"], "audio clip fade_out_sec")
+            if fade_out_sec < 0:
+                raise _error("audio clip fade_out_sec must be nonnegative")
+        if fade_in_sec + fade_out_sec > float(clip["duration"]) + 1e-6:
+            raise _error("audio clip fade_in_sec + fade_out_sec must not exceed duration")
+        if "muted" in clip and type(clip["muted"]) is not bool:
+            raise _error("audio clip muted must be true or false")
+        if "solo" in clip and type(clip["solo"]) is not bool:
+            raise _error("audio clip solo must be true or false")
+        if has_audio_mix(clip) and AUDIO_MIX_FEATURE not in requires:
+            raise _error("audio clip mixing requires " + AUDIO_MIX_FEATURE)
     parsed.pictures = data.get("pictures", [])
     if not isinstance(parsed.pictures, list):
         raise _error("pictures must be a list")

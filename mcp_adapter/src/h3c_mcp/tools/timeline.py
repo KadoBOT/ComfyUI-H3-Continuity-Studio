@@ -1325,9 +1325,13 @@ def apply_timeline_operations(document: dict[str, Any], operations: list[Timelin
                 elif item.audio_slot and 'slot' not in clip:
                     clip['slot'] = item.audio_slot
                 clips.append(clip)
+            # Validate and normalize optional per-clip audio mixing fields (`audio-mix-1`).
+            target_clip = existing if existing is not None else clip
+            _validate_and_normalize_audio_clip_mix(target_clip)
             # A recording that keeps playing while an inserted bridge plays needs a reader that knows the setting.
-            if (existing if existing is not None else clip).get('through_bridges') is True:
+            if target_clip.get('through_bridges') is True:
                 _ensure_requires(tl, 'audio-through-bridges-1')
+            _sync_audio_mix_requires(tl)
             applied.append(f'upsert_audio_clip:{clip_id or slot or "new"}')
 
         elif op == 'remove_audio_clip':
@@ -1341,6 +1345,7 @@ def apply_timeline_operations(document: dict[str, Any], operations: list[Timelin
             if len(remaining) == len(clips):
                 raise StudioError('Matching audio clip not found.', code='invalid_arguments')
             tl['audio_clips'] = remaining
+            _sync_audio_mix_requires(tl)
             applied.append(f'remove_audio_clip:{item.audio_clip_id or item.audio_slot}')
 
         elif op == 'set_scene_map':
@@ -2015,6 +2020,101 @@ def _validate_lora_overrides(raw: Any, label: str) -> list[dict[str, Any]]:
             normalized['strength_clip'] = float(sc)
         result.append(normalized)
     return result
+
+
+_AUDIO_MIX_FEATURE = 'audio-mix-1'
+_AUDIO_GAIN_MIN_DB = -60.0
+_AUDIO_GAIN_MAX_DB = 24.0
+
+
+def _has_audio_clip_mix(clip: Any) -> bool:
+    if not isinstance(clip, dict):
+        return False
+    gain_db = clip.get('gain_db', 0.0)
+    fade_in = clip.get('fade_in_sec', 0.0)
+    fade_out = clip.get('fade_out_sec', 0.0)
+    return (
+        (isinstance(gain_db, (int, float)) and type(gain_db) is not bool and float(gain_db) != 0.0)
+        or (isinstance(fade_in, (int, float)) and type(fade_in) is not bool and float(fade_in) > 0.0)
+        or (isinstance(fade_out, (int, float)) and type(fade_out) is not bool and float(fade_out) > 0.0)
+        or clip.get('muted') is True
+        or clip.get('solo') is True
+    )
+
+
+def _validate_and_normalize_audio_clip_mix(clip: dict[str, Any]) -> None:
+    if 'gain_db' in clip:
+        raw = clip['gain_db']
+        if raw is None:
+            clip.pop('gain_db', None)
+        else:
+            if type(raw) is bool or not isinstance(raw, (int, float)) or not math.isfinite(float(raw)):
+                raise StudioError('audio_clip.gain_db must be a finite number between -60 and +24 dB.', code='invalid_arguments')
+            val = float(raw)
+            if val < _AUDIO_GAIN_MIN_DB or val > _AUDIO_GAIN_MAX_DB:
+                raise StudioError('audio_clip.gain_db must be between -60 and +24 dB.', code='invalid_arguments')
+            if val == 0.0:
+                clip.pop('gain_db', None)
+            else:
+                clip['gain_db'] = round(val, 3)
+
+    fade_in = 0.0
+    if 'fade_in_sec' in clip:
+        raw = clip['fade_in_sec']
+        if raw is None:
+            clip.pop('fade_in_sec', None)
+        else:
+            if type(raw) is bool or not isinstance(raw, (int, float)) or not math.isfinite(float(raw)) or float(raw) < 0.0:
+                raise StudioError('audio_clip.fade_in_sec must be a nonnegative finite number.', code='invalid_arguments')
+            fade_in = float(raw)
+            if fade_in == 0.0:
+                clip.pop('fade_in_sec', None)
+            else:
+                clip['fade_in_sec'] = round(fade_in, 4)
+
+    fade_out = 0.0
+    if 'fade_out_sec' in clip:
+        raw = clip['fade_out_sec']
+        if raw is None:
+            clip.pop('fade_out_sec', None)
+        else:
+            if type(raw) is bool or not isinstance(raw, (int, float)) or not math.isfinite(float(raw)) or float(raw) < 0.0:
+                raise StudioError('audio_clip.fade_out_sec must be a nonnegative finite number.', code='invalid_arguments')
+            fade_out = float(raw)
+            if fade_out == 0.0:
+                clip.pop('fade_out_sec', None)
+            else:
+                clip['fade_out_sec'] = round(fade_out, 4)
+
+    dur = clip.get('duration')
+    if isinstance(dur, (int, float)) and type(dur) is not bool and math.isfinite(float(dur)) and float(dur) > 0.0:
+        cur_in = float(clip.get('fade_in_sec', 0.0) or 0.0)
+        cur_out = float(clip.get('fade_out_sec', 0.0) or 0.0)
+        if cur_in + cur_out > float(dur) + 1e-6:
+            raise StudioError('audio_clip fade_in_sec + fade_out_sec must not exceed duration.', code='invalid_arguments')
+
+    for flag in ('muted', 'solo'):
+        if flag in clip:
+            raw = clip[flag]
+            if raw is None or raw is False:
+                clip.pop(flag, None)
+            elif raw is True:
+                clip[flag] = True
+            else:
+                raise StudioError(f'audio_clip.{flag} must be a boolean.', code='invalid_arguments')
+
+
+def _sync_audio_mix_requires(tl: dict[str, Any]) -> None:
+    clips = tl.get('audio_clips') or []
+    needed = any(_has_audio_clip_mix(c) for c in clips)
+    if needed:
+        _ensure_requires(tl, _AUDIO_MIX_FEATURE)
+    elif isinstance(tl.get('requires'), list) and _AUDIO_MIX_FEATURE in tl['requires']:
+        remaining = [r for r in tl['requires'] if r != _AUDIO_MIX_FEATURE]
+        if remaining:
+            tl['requires'] = remaining
+        else:
+            tl.pop('requires', None)
 
 
 def _sync_clip_loras_requires(tl: dict[str, Any]) -> None:

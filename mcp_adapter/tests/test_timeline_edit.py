@@ -175,6 +175,51 @@ class TimelineEditTest(unittest.TestCase):
         self.assertIn('audio-through-bridges-1', saved['requires'])
         self.assertIs(next(c for c in saved['audio_clips'] if c['slot'] == slot)['through_bridges'], True)
 
+    def test_upsert_audio_clip_mixing_fields_manage_audio_mix_1_and_validate(self):
+        file_ref = {'filename': 'music.wav', 'subfolder': 'h3_api/audio', 'type': 'input'}
+        added = self.tools.h3_timeline_edit(
+            self.target, {'project': 1, 'snapshot': 1},
+            [TimelineOperation(op='upsert_audio_clip', audio_clip={
+                'file': file_ref, 'start': 0, 'source_start': 0, 'duration': 8,
+                'gain_db': -12, 'fade_in_sec': 0.5, 'fade_out_sec': 1.5, 'muted': False, 'solo': True,
+            })],
+        )
+        saved = json.loads(added['document_json'])['timeline']
+        self.assertIn('audio-mix-1', saved['requires'])
+        clip = saved['audio_clips'][-1]
+        self.assertEqual(clip['gain_db'], -12.0)
+        self.assertEqual(clip['fade_in_sec'], 0.5)
+        self.assertEqual(clip['fade_out_sec'], 1.5)
+        self.assertNotIn('muted', clip)
+        self.assertIs(clip['solo'], True)
+
+        # Resetting mixing fields back to defaults prunes audio-mix-1
+        self.doc['timeline'] = saved
+        reset = self.tools.h3_timeline_edit(
+            self.target, {'project': 2, 'snapshot': 1},
+            [TimelineOperation(op='upsert_audio_clip', audio_slot=clip['slot'], audio_clip={
+                'gain_db': 0, 'fade_in_sec': 0, 'fade_out_sec': 0, 'solo': False,
+            })],
+        )
+        saved_reset = json.loads(reset['document_json'])['timeline']
+        self.assertNotIn('audio-mix-1', saved_reset.get('requires', []))
+
+        # Reject invalid gain_db and excessive fades
+        self.doc['timeline'] = saved_reset
+        with self.assertRaises(StudioError) as ctx_gain:
+            self.tools.h3_timeline_edit(
+                self.target, {'project': 3, 'snapshot': 1},
+                [TimelineOperation(op='upsert_audio_clip', audio_slot=clip['slot'], audio_clip={'gain_db': 30})],
+            )
+        self.assertEqual(ctx_gain.exception.code, 'invalid_arguments')
+
+        with self.assertRaises(StudioError) as ctx_fade:
+            self.tools.h3_timeline_edit(
+                self.target, {'project': 3, 'snapshot': 1},
+                [TimelineOperation(op='upsert_audio_clip', audio_slot=clip['slot'], audio_clip={'fade_in_sec': 5, 'fade_out_sec': 4})],
+            )
+        self.assertEqual(ctx_fade.exception.code, 'invalid_arguments')
+
     def test_set_loop_and_structural_invariants_linear(self):
         # Single-clip timeline: set_loop defaults to last clip (b1) and omits requires flag.
         res1 = self.tools.h3_timeline_edit(
