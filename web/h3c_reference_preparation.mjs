@@ -1,9 +1,9 @@
-import {icon,iconButton} from './h3c_icons.mjs?v=064c7fd982f8';
-import {openImageLightbox} from './h3c_reference_pictures.mjs?v=d816e48a5865';
+import {icon,iconButton} from './h3c_icons.mjs?v=bac99a254edb';
+import {openImageLightbox} from './h3c_reference_pictures.mjs?v=6b7e9a187dca';
 import {SHEET_LAYOUT_CHOICES,sheetLayoutPicture} from './h3c_sheet_layouts.mjs?v=0db8977322c8';
 import {stringifyJSON,seedValue} from './h3c_project.mjs?v=e208a8947e2d';
 import {ImageJobClient} from './h3c_image_jobs.mjs?v=23d3e1bb0ccf';
-import {setAccessibleLabel} from './h3c_dom.mjs?v=3674cfc74770';
+import {setAccessibleLabel} from './h3c_dom.mjs?v=78b9043141ac';
 import {bindTablist} from './h3c_a11y.mjs?v=7f4e013f154a';
 
 let nextRefPrepId = 0;
@@ -422,9 +422,9 @@ export class ReferencePreparationPanel {
     for(const part of parts) {
       const item=element('div','h3cr-part'),head=element('div','h3cr-part-head'),send=element('button','h3cr-prepare');
       send.type='button';send.setAttribute('role','switch');send.setAttribute('aria-checked',String(part.enabled));send.disabled=readonly;
-      send.setAttribute('aria-label','Send '+part.label.toLowerCase()+' with '+row.name);
       send.addEventListener('click',()=>edit(part.id,{enabled:!part.enabled}));
       send.append(element('span','h3cr-track'),element('span',null,part.label+(part.where==='before'?' (before the description)':' (after the description)')));
+      setAccessibleLabel(send,{description:'Send '+part.label.toLowerCase()+' with '+row.name});
       head.append(send);
       if(part.edited)head.append(element('span','h3cr-status','edited'));
       item.append(head);
@@ -532,8 +532,11 @@ export class ReferencePreparationPanel {
     const tabEntries=[];
     for(const [category,label] of categories){
       const count=category==='all'?this.rows.length:this.rows.filter(row=>row.category===category).length;
-      const tab=action('',()=>this.setFilter(category));tab.setAttribute('aria-label',label);
-      tab.append(element('span',null,label),element('span','h3cr-tab-count',String(count)));
+      const tab=action('',()=>this.setFilter(category));
+      const badge=element('span','h3cr-tab-count',String(count));
+      badge.setAttribute('aria-hidden','true');
+      tab.append(element('span',null,label),badge);
+      setAccessibleLabel(tab,{description:`${count} ${count===1?'reference':'references'}`});
       tabEntries.push({key:category,tab});
       tabs.append(tab);
     }
@@ -595,11 +598,11 @@ export class ReferencePreparationPanel {
     for(const row of selected?[selected]:[]) {
       const card=element('section','h3cr-asset');card.dataset.asset=row.key;
       const title=element('div','h3cr-title'),include=element('input');include.type='checkbox';include.checked=row.included!==false;
-      include.disabled=readonly;include.setAttribute('aria-label','Include '+row.name+' in batch');include.addEventListener('change',()=>this.editRow(row,{included:include.checked}));
-      const inclusion=element('label','h3cr-include');inclusion.append(include,element('span',null,'Include in batch'));title.append(element('strong',null,row.name),element('span','h3cr-status',statusLabel(row)),inclusion);card.append(title);
+      include.disabled=readonly;include.addEventListener('change',()=>this.editRow(row,{included:include.checked}));
+      const inclusion=element('label','h3cr-include');inclusion.append(include,element('span',null,'Include in batch'));setAccessibleLabel(include,{description:'Include '+row.name+' in batch'});title.append(element('strong',null,row.name),element('span','h3cr-status',statusLabel(row)),inclusion);card.append(title);
       const used=element('div','h3cr-used');used.append(element('span',null,'Used in'));for(const id of row.clips??[]){const index=state.boxes.findIndex(b=>b.id===id);if(index<0)continue;const link=action(`Clip ${index+1}`,()=>{this.editor.select?.(index);this.editor.inspectClip?.();this.root.dispatchEvent(new CustomEvent('h3c-show-page',{bubbles:true,detail:{page:'box'}}));});used.append(link);}card.append(used);
-      const prompt=element('textarea','h3ct-text');prompt.rows=4;prompt.value=this.drafts.get(row.key)??row.prompt??'';prompt.disabled=readonly;prompt.setAttribute('aria-label',row.name+' image prompt');prompt.dataset.focus=row.key+':prompt';
-      prompt.addEventListener('input',()=>this.drafts.set(row.key,prompt.value));prompt.addEventListener('change',()=>this.editRow(row,{prompt:prompt.value}));const description=element('label','h3cr-note','Visual description');description.htmlFor=`h3cr-prompt-${row.key}`;prompt.id=description.htmlFor;card.append(description,prompt);
+      const prompt=element('textarea','h3ct-text');prompt.rows=4;prompt.value=this.drafts.get(row.key)??row.prompt??'';prompt.disabled=readonly;prompt.dataset.focus=row.key+':prompt';
+      prompt.addEventListener('input',()=>this.drafts.set(row.key,prompt.value));prompt.addEventListener('change',()=>this.editRow(row,{prompt:prompt.value}));const description=element('label','h3cr-note','Visual description');description.htmlFor=`h3cr-prompt-${row.key}`;prompt.id=description.htmlFor;card.append(description,prompt);setAccessibleLabel(prompt,{description:row.name+' image prompt'});
       const fields=element('div','h3cr-actions');
       const seed=element('input','h3ct-text');seed.type='text';seed.inputMode='numeric';seed.placeholder='Seed: native generator';seed.value=row.seed==null?'':String(row.seed);seed.setAttribute('aria-label',row.name+' seed');seed.dataset.focus=row.key+':seed';
       seed.addEventListener('change',()=>{const value=seed.value===''?undefined:seedValue(seed.value);if(seed.value!==''&&value===undefined){this.message='Image seed must be an unsigned 64-bit integer.';this.render();return;}this.editRow(row,{seed:value});});

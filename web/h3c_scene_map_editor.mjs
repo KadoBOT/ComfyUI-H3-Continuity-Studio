@@ -2,7 +2,7 @@
 // H3 Scene Map node (h3c_scene_map.js) and the Studio's map page both build one and keep the layout themselves.
 import {LEGEND_POSITIONS, PALETTE, addMarker, hitTest, iconNames, parseLayout, serializeLayout, placeCamera} from './h3c_scene_map_model.mjs?v=e7a88f4152e0';
 import {badge, drawLayout} from './h3c_scene_map_draw.mjs?v=7143aaa9f4a0';
-import {ensureFocusStyle} from './h3c_dom.mjs?v=3674cfc74770';
+import {ensureFocusStyle} from './h3c_dom.mjs?v=78b9043141ac';
 
 export const HEIGHT = 640;
 const MODES = [['move', 'Move', 'Drag markers, the camera arrow or its aim ring'], ['marker', 'Add marker', 'Click the map to add a marker'],
