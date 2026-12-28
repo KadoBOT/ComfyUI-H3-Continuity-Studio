@@ -181,12 +181,18 @@ def _resolve_audio_base_entry(
     index: int,
     base_pair: tuple[str, dict] | None = None,
     take_index: TakeIndex | None = None,
+    *,
+    fallback_to_base: bool = True,
 ) -> tuple[str, dict] | None:
-    """Resolve `(entry_dir, entry)` for clip `index`'s base audio (`audio_source_take` when present & found, else video base)."""
+    """Resolve `(entry_dir, entry)` for clip `index`'s base audio (`audio_source_take` when present & found, else video base).
+
+    When `fallback_to_base` is False and `audio_source_take` is set but missing, returns None instead of falling back
+    to the visual base entry.
+    """
     audio_source_take = _box_audio_source_take(timeline, index)
     if audio_source_take is not None:
         found = _find_take_by_created(folder, manifest, audio_source_take, take_index=take_index)
-        if found is not None:
+        if found is not None or not fallback_to_base:
             return found
     if base_pair is not None:
         return base_pair

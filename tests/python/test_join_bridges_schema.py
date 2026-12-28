@@ -905,6 +905,125 @@ class JoinBridgesSchemaTest(unittest.TestCase):
             bridges.layout(tl_roomy, tl_roomy.bridges[0]),
         )
 
+    def test_sequential_edit_bridges_adjacent_margins_carry_and_cache(self):
+        """Sequential edit bridges subtract adjacent_edit_margins in carry eligibility, planning, and layout/cache keys."""
+        known = bridges.settings(832, 480, 22, True)
+        native = {
+            "ok": True,
+            "boxes": [{"id": bid, "status": "done"} for bid in ("a", "b", "c")],
+            "bridges": [],
+            "unit_evidence": {"box:a": "ea", "box:b": "eb", "box:c": "ec"},
+            "manifest_sha256": "3" * 64,
+        }
+
+        def _seq_doc(v_b: int, *, left1=14, right1=15, left2=14, right2=15, bypass2=False):
+            return document(
+                [box("a", 56, exact=True), box("b", v_b, cut=True, exact=True), box("c", 56, cut=True, exact=True)],
+                requires=["join-bridges-1"],
+                bridges=[
+                    {"before": "b", "mode": "edit", "left": left1, "right": right1, "seed": 7, "prompt": "Move 1."},
+                    {"before": "c", "mode": "edit", "left": left2, "right": right2, "seed": 8, "prompt": "Move 2.", "bypass": bypass2},
+                ],
+            )
+
+        # 1..4 surviving frames on shared clip B: valid, but carry disabled on BOTH bridges
+        layouts_by_surv = {}
+        keys_by_surv = {}
+        shas_by_surv = {}
+        for surv in (1, 2, 3, 4, 5, 6):
+            # V_B = 35, right1 = 15 => left2 = 20 - surv leaves `surv` surviving frames on B
+            left2 = 20 - surv
+            right2 = 29 - left2  # keeps Bridge 2 on 17k+12 = 29 grid
+            doc = _seq_doc(35, left1=14, right1=15, left2=left2, right2=right2)
+            tl = rules.parse(json.dumps(doc))
+            b1, b2 = tl.bridges[0], tl.bridges[1]
+            self.assertEqual(bridges.problem(tl, b1), "")
+            self.assertEqual(bridges.problem(tl, b2), "")
+
+            bounds1 = bridges.edit_surviving_bounds(tl, b1)
+            bounds2 = bridges.edit_surviving_bounds(tl, b2)
+            self.assertEqual((bounds1.right_taken_b, bounds1.b_min, bounds1.b_max, bounds1.after_surviving),
+                             (left2, 15, 35 - left2 - 1, surv))
+            self.assertEqual((bounds2.left_taken_a, bounds2.a_min, bounds2.a_max, bounds2.before_surviving),
+                             (15, 15, 35 - left2 - 1, surv))
+
+            units = _planner(native)._units(_project(doc))
+            u1 = next(u for u in units if u["id"] == "bridge:b")
+            u2 = next(u for u in units if u["id"] == "bridge:c")
+            # Bridges must remain independently renderable from their two parent boxes
+            self.assertEqual(u1["dependencies"], ["box:a", "box:b"])
+            self.assertEqual(u2["dependencies"], ["box:b", "box:c"])
+
+            if surv < 5:
+                self.assertFalse(bridges.edit_carry_enabled(tl, b1))
+                self.assertFalse(bridges.edit_carry_enabled(tl, b2))
+                self.assertEqual(bridges.edit_generated_frames(tl, b1), (0, 0, bridges.flf2va_generated_frames(29)))
+                self.assertEqual(bridges.edit_generated_frames(tl, b2), (0, 0, bridges.flf2va_generated_frames(29)))
+                pl1 = bridges.plan(tl, b1, 22, True, 832, 480, {"frames": 56}, {"frames": 35})
+                pl2 = bridges.plan(tl, b2, 22, True, 832, 480, {"frames": 35}, {"frames": 56})
+                self.assertEqual((pl1.carried, pl1.generated), (0, 39))
+                self.assertEqual((pl2.carried, pl2.generated), (0, 39))
+                self.assertEqual((u1["carried_frames"], u1["frozen_frames"], u1["generated_frames"]), (0, 0, 39))
+                self.assertEqual((u2["carried_frames"], u2["frozen_frames"], u2["generated_frames"]), (0, 0, 39))
+            else:
+                self.assertTrue(bridges.edit_carry_enabled(tl, b1))
+                self.assertTrue(bridges.edit_carry_enabled(tl, b2))
+                self.assertEqual(bridges.edit_generated_frames(tl, b1), (5, 5, 39))
+                self.assertEqual(bridges.edit_generated_frames(tl, b2), (5, 5, 39))
+                self.assertEqual((u1["carried_frames"], u1["frozen_frames"], u1["generated_frames"]), (5, 5, 39))
+                self.assertEqual((u2["carried_frames"], u2["frozen_frames"], u2["generated_frames"]), (5, 5, 39))
+
+            layouts_by_surv[surv] = bridges.layout(tl, b1)
+            keys_by_surv[surv] = bridges.key(tl, b1, known)
+            shas_by_surv[surv] = u1["input_sha256"]
+
+        # Shifting surviving frames within 1..4 or crossing the 5-frame threshold invalidates Bridge 1's layout/key/sha
+        for s_a, s_b in [(1, 2), (2, 3), (3, 4), (4, 5)]:
+            self.assertNotEqual(layouts_by_surv[s_a], layouts_by_surv[s_b])
+            self.assertNotEqual(keys_by_surv[s_a], keys_by_surv[s_b])
+            self.assertNotEqual(shas_by_surv[s_a], shas_by_surv[s_b])
+
+        # Resizing neighbor while >= 5 surviving frames remain preserves Bridge 1's layout, key, and planning input_sha256
+        self.assertEqual(layouts_by_surv[5], layouts_by_surv[6])
+        self.assertEqual(keys_by_surv[5], keys_by_surv[6])
+        self.assertEqual(shas_by_surv[5], shas_by_surv[6])
+
+        # Bypassing an intruding neighbor (surv=3) invalidates Bridge 1 and re-enables carry
+        doc_intrude = _seq_doc(35, left1=14, right1=15, left2=17, right2=12, bypass2=False)
+        doc_bypassed = _seq_doc(35, left1=14, right1=15, left2=17, right2=12, bypass2=True)
+        tl_intrude = rules.parse(json.dumps(doc_intrude))
+        tl_bypassed = rules.parse(json.dumps(doc_bypassed))
+        self.assertFalse(bridges.edit_carry_enabled(tl_intrude, tl_intrude.bridges[0]))
+        self.assertTrue(bridges.edit_carry_enabled(tl_bypassed, tl_bypassed.bridges[0]))
+        self.assertNotEqual(
+            bridges.layout(tl_intrude, tl_intrude.bridges[0]),
+            bridges.layout(tl_bypassed, tl_bypassed.bridges[0]),
+        )
+        self.assertNotEqual(
+            bridges.key(tl_intrude, tl_intrude.bridges[0], known),
+            bridges.key(tl_bypassed, tl_bypassed.bridges[0], known),
+        )
+
+        # Off-grid edit bridges (18+19=37): resizing neighbor within 1..4 surviving frames still invalidates cache,
+        # while resizing with >=5 surviving frames preserves cache.
+        off_layouts = {}
+        off_shas = {}
+        for surv in (3, 4, 5, 7):
+            left2 = 25 - surv  # V_B=44, right1=19 => surviving = 44 - 19 - left2 = surv
+            doc_off = _seq_doc(44, left1=18, right1=19, left2=left2, right2=12)
+            tl_off = rules.parse(json.dumps(doc_off))
+            b1_off = tl_off.bridges[0]
+            self.assertFalse(bridges.edit_carry_enabled(tl_off, b1_off))
+            off_layouts[surv] = bridges.layout(tl_off, b1_off)
+            u1_off = next(u for u in _planner(native)._units(_project(doc_off)) if u["id"] == "bridge:b")
+            off_shas[surv] = u1_off["input_sha256"]
+        self.assertNotEqual(off_layouts[3], off_layouts[4])
+        self.assertNotEqual(off_layouts[4], off_layouts[5])
+        self.assertNotEqual(off_shas[3], off_shas[4])
+        self.assertNotEqual(off_shas[4], off_shas[5])
+        self.assertEqual(off_layouts[5], off_layouts[7])
+        self.assertEqual(off_shas[5], off_shas[7])
+
 
 if __name__ == "__main__":
     unittest.main()
