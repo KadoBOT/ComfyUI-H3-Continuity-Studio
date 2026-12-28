@@ -1,6 +1,6 @@
 // Image sockets are compiled into native image readers, keeping video preparation out of image-only graphs.
-import {assemblePrompt,continuingFollower,describeBox,droppedFrames,effectivePlates,effectiveRefmods,isFresh,isLoopClosing,mentions,referenceEnabled,referenceTags} from './h3c_timeline_model.mjs?v=db7120f77e2c';
-import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=db7120f77e2c';
+import {assemblePrompt,continuingFollower,describeBox,droppedFrames,effectivePlates,effectiveRefmods,isFresh,isLoopClosing,mentions,referenceEnabled,referenceTags} from './h3c_timeline_model.mjs?v=55063fcdbf77';
+import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=55063fcdbf77';
 const imageName = name => /^image_([1-9]\d*)$/.exec(name ?? '')?.[1];
 
 function pictureTags(state, index, context) {

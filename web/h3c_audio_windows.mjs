@@ -72,16 +72,17 @@ export function pruneWindows(state) {
   }
 }
 
-export function splitWindows(state, oldId, leftId, rightId, cutSeconds) {
+export function splitWindows(state, oldId, leftId, rightId, cutSeconds, { preserveOffset = false } = {}) {
   for (const clip of state.audio_clips ?? []) {
     const map = clip.box_windows?.by_box;
     if (!map || !Object.hasOwn(map, oldId)) continue;
-    const window = map[oldId], trim = Math.max(0, cutSeconds-window.offset);
-    const left = Math.min(window.duration, trim), right = window.duration-trim;
+    const window = map[oldId], trim = Math.max(0, cutSeconds - window.offset);
+    const left = Math.min(window.duration, trim), right = window.duration - trim;
+    const rightOffset = preserveOffset ? Math.max(window.offset, cutSeconds) : Math.max(0, window.offset - cutSeconds);
     delete map[oldId];
     clip.box_windows.by_box = {...map,
       ...(leftId && left > 0 ? {[leftId]:{...window, duration:left}} : {}),
-      ...(rightId && right > 0 ? {[rightId]:{offset:Math.max(0,window.offset-cutSeconds), source_start:window.source_start+trim, duration:right}} : {})};
+      ...(rightId && right > 0 ? {[rightId]:{offset:rightOffset, source_start:window.source_start+trim, duration:right}} : {})};
   }
 }
 
