@@ -1726,3 +1726,148 @@ test('SequencePlayer.seek(sec, {scrubbing}) coalesces via rAF, defers cross-segm
   }
 });
 
+test('SequencePlayer toggle buttons keep stable labels, swap soundOff icon, sync fullscreenchange, and expose accessible scrubber', () => {
+  const docListeners = new Map();
+  const origDocAdd = document.addEventListener;
+  const origDocRemove = document.removeEventListener;
+  const origFullscreen = document.fullscreenElement;
+  document.addEventListener = (type, fn) => {
+    if (!docListeners.has(type)) docListeners.set(type, new Set());
+    docListeners.get(type).add(fn);
+  };
+  document.removeEventListener = (type, fn) => {
+    docListeners.get(type)?.delete(fn);
+  };
+  document.fullscreenElement = null;
+  const emitFullscreenChange = () => {
+    for (const fn of [...(docListeners.get('fullscreenchange') ?? [])]) fn({type: 'fullscreenchange'});
+  };
+
+  const state = {
+    version: 1,
+    boxes: [
+      {id: 'a', frames: 96, exact: true},
+      {id: 'b', frames: 96, exact: true, cut: true},
+      {id: 'c', frames: 96, exact: true, cut: true},
+    ],
+  };
+  const status = {
+    ok: true,
+    boxes: [
+      makeStatusBox('a', 'a.mp4', {frames: 96}),
+      makeStatusBox('b', 'b.mp4', {frames: 96}),
+      makeStatusBox('c', 'c.mp4', {frames: 96}),
+    ],
+  };
+  const pl = buildSequencePlaylist(state, status, viewUrl); // 12s total, 3 clips (4s each)
+  const player = new SequencePlayer(pl);
+  try {
+    // 1. Play button: stable aria-label="Play", accurate aria-pressed, icon swap
+    assert.equal(player._playBtn.getAttribute('aria-label'), 'Play');
+    assert.equal(player._playBtn.getAttribute('aria-pressed'), 'false');
+    assert.equal(player._playBtn.dataset.toggleIcon, 'play');
+
+    player.play();
+    assert.equal(player._playBtn.getAttribute('aria-label'), 'Play');
+    assert.equal(player._playBtn.getAttribute('aria-pressed'), 'true');
+    assert.equal(player._playBtn.dataset.toggleIcon, 'pause');
+
+    player.pause();
+    assert.equal(player._playBtn.getAttribute('aria-label'), 'Play');
+    assert.equal(player._playBtn.getAttribute('aria-pressed'), 'false');
+    assert.equal(player._playBtn.dataset.toggleIcon, 'play');
+
+    // 2. Mute button: stable aria-label="Mute", accurate aria-pressed, soundOff slashed icon + .is-muted
+    const svgPath = (btn) => btn.firstElementChild?.firstElementChild?.getAttribute('d') ?? '';
+    assert.equal(player._muteBtn.getAttribute('aria-label'), 'Mute');
+    assert.equal(player._muteBtn.getAttribute('aria-pressed'), 'false');
+    assert.equal(player._muteBtn.classList.contains('is-muted'), false);
+    assert.equal(player._muteBtn.dataset.toggleIcon, 'sound');
+    const unmutedPath = svgPath(player._muteBtn);
+
+    player._muteBtn.dispatchEvent({type: 'click', detail: 0, bubbles: true, preventDefault() {}});
+    assert.equal(player.muted, true);
+    assert.equal(player._muteBtn.getAttribute('aria-label'), 'Mute');
+    assert.equal(player._muteBtn.getAttribute('aria-pressed'), 'true');
+    assert.equal(player._muteBtn.classList.contains('is-muted'), true);
+    assert.equal(player._muteBtn.dataset.toggleIcon, 'soundOff');
+    const mutedPath = svgPath(player._muteBtn);
+    assert.notEqual(mutedPath, unmutedPath, 'muted state must swap SVG icon path, not rely on color alone');
+    assert.match(mutedPath, /M3 3l18 18/, 'soundOff icon must include diagonal slash');
+
+    // 3. Fullscreen button: stable aria-label="Fullscreen", syncs via fullscreenchange (including Escape exit)
+    assert.equal(player._fullscreenBtn.getAttribute('aria-label'), 'Fullscreen');
+    assert.equal(player._fullscreenBtn.getAttribute('aria-pressed'), 'false');
+    assert.equal(player._fullscreenBtn.dataset.toggleIcon, 'maximize');
+
+    document.fullscreenElement = player.root;
+    emitFullscreenChange();
+    assert.equal(player._fullscreenBtn.getAttribute('aria-label'), 'Fullscreen');
+    assert.equal(player._fullscreenBtn.getAttribute('aria-pressed'), 'true');
+    assert.equal(player._fullscreenBtn.dataset.toggleIcon, 'minimize');
+
+    // Simulate Escape exiting fullscreen
+    document.fullscreenElement = null;
+    emitFullscreenChange();
+    assert.equal(player._fullscreenBtn.getAttribute('aria-label'), 'Fullscreen');
+    assert.equal(player._fullscreenBtn.getAttribute('aria-pressed'), 'false');
+    assert.equal(player._fullscreenBtn.dataset.toggleIcon, 'maximize');
+
+    // 4. Scrubber: deterministic step (not 'any'), formatted aria-valuetext, and Arrow/Shift/Home/End stepping
+    assert.notEqual(player._scrubber.step, 'any');
+    assert.ok(Number.isFinite(Number(player._scrubber.step)) && Number(player._scrubber.step) > 0);
+    assert.equal(player._scrubber.getAttribute('aria-valuetext'), '0:00 of 0:12, Clip 1/3');
+
+    const scrubKey = (key, extra = {}) => {
+      let prevented = false;
+      player._scrubber.dispatchEvent({
+        type: 'keydown',
+        key,
+        shiftKey: false,
+        ctrlKey: false,
+        metaKey: false,
+        altKey: false,
+        bubbles: true,
+        preventDefault() { prevented = true; },
+        stopPropagation() {},
+        ...extra,
+      });
+      return prevented;
+    };
+
+    assert.equal(scrubKey('ArrowRight'), true);
+    assert.equal(player.currentTime, 1);
+    assert.equal(player._scrubber.getAttribute('aria-valuetext'), '0:01 of 0:12, Clip 1/3');
+
+    assert.equal(scrubKey('ArrowRight', {shiftKey: true}), true);
+    assert.equal(player.currentTime, 6);
+    assert.equal(player._scrubber.getAttribute('aria-valuetext'), '0:06 of 0:12, Clip 2/3');
+
+    assert.equal(scrubKey('ArrowLeft'), true);
+    assert.equal(player.currentTime, 5);
+    assert.equal(player._scrubber.getAttribute('aria-valuetext'), '0:05 of 0:12, Clip 2/3');
+
+    assert.equal(scrubKey('End'), true);
+    assert.equal(player.currentTime, 12);
+    assert.equal(player._scrubber.getAttribute('aria-valuetext'), '0:12 of 0:12, Clip 3/3');
+
+    assert.equal(scrubKey('Home'), true);
+    assert.equal(player.currentTime, 0);
+    assert.equal(player._scrubber.getAttribute('aria-valuetext'), '0:00 of 0:12, Clip 1/3');
+
+    // Scrub readout update also updates aria-valuetext immediately
+    player._updateScrubReadout(4.2);
+    assert.equal(player._scrubber.getAttribute('aria-valuetext'), '0:04 of 0:12, Clip 2/3');
+
+    // 5. destroy() removes document fullscreenchange listener
+    assert.equal(docListeners.get('fullscreenchange')?.size, 1);
+    player.destroy();
+    assert.equal(docListeners.get('fullscreenchange')?.size, 0);
+  } finally {
+    player.destroy();
+    document.addEventListener = origDocAdd;
+    document.removeEventListener = origDocRemove;
+    document.fullscreenElement = origFullscreen;
+  }
+});
+

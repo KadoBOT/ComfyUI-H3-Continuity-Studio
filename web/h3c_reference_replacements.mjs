@@ -1,6 +1,7 @@
-import {referencePools, referenceType, referenceMediaType, setReferenceReplacement, restoreReferenceReplacement, switchReference, applyImageDescription, effectiveRefmods} from './h3c_timeline_model.mjs?v=55063fcdbf77';
+import {referencePools, referenceType, referenceMediaType, setReferenceReplacement, restoreReferenceReplacement, switchReference, applyImageDescription, effectiveRefmods} from './h3c_timeline_model.mjs?v=368cf386ba7a';
 import {stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
-import {referenceChip} from './h3c_reference_pictures.mjs?v=d816e48a5865';
+import {referenceChip} from './h3c_reference_pictures.mjs?v=4be0ecf76c0d';
+import {ensureFocusStyle} from './h3c_dom.mjs?v=7a0ce54141c4';
 
 const ACCEPT = {image:'image/*',video:'video/*,.mkv,.mov,.webm,.mp4',audio:'audio/*,.wav,.flac,.mp3,.ogg,.m4a',video_audio:'audio/*,video/*,.wav,.flac,.mp3,.mp4'};
 const element = (tag,text) => { const node=document.createElement(tag); if(text)node.textContent=text; return node; };
@@ -13,6 +14,7 @@ export class ReferenceReplacements {
     this.operation=0;
     this.readRevision=0;
     this.dialog=element('dialog');this.dialog.className='h3cr-replacement';
+    this.dialog.setAttribute('data-h3c-surface','');
     this.dialog.setAttribute('aria-label','Reference replacement');
     this.dialog.addEventListener('cancel',event=>{event.preventDefault();this.close();});
     this.input=element('input');this.input.type='file';this.input.hidden=true;
@@ -20,6 +22,7 @@ export class ReferenceReplacements {
       const file=this.input.files?.[0];this.input.value='';
       if(file)this.upload(file);
     });
+    ensureFocusStyle();
     if(!document.getElementById('h3cr-replacement-style')) {
       const style=element('style',`
         .h3cr-replacement{width:min(560px,calc(100vw - 48px));max-height:calc(100vh - 48px);overflow:auto;padding:20px;color:#e7edfa;background:#1a1c22;border:1px solid #526078;border-radius:12px;font:14px system-ui;}
@@ -91,6 +94,7 @@ export class ReferenceReplacements {
     }
     const description=this.descriptionControls(ref);
     this.dialog.replaceChildren(heading,media,this.message,...description?[description]:[],actions,choices,this.input);
+    ensureFocusStyle();
     if(!this.dialog.isConnected)document.body.append(this.dialog);
     this.dialog.showModal();
     if(description)this.readDescription(ref);

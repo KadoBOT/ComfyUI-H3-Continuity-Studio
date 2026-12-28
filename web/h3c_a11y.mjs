@@ -1,5 +1,6 @@
-// Shared, dependency-free WAI-ARIA widget contracts for Studio tablists, pane splitters, and menu popovers.
+// Shared, dependency-free WAI-ARIA widget contracts for Studio tablists, pane splitters, menu popovers, and live regions.
 // Writes attributes with minimal diffs and never inserts or removes wrapper DOM nodes on updates.
+import { ensureSrOnlyStyle } from './h3c_dom.mjs?v=7a0ce54141c4';
 
 let nextUid = 0;
 
@@ -369,6 +370,406 @@ export function bindMenuPopover({
     focusItem,
     destroy: cleanup,
   };
+}
+
+function normalizeRadioEntry(item, index) {
+  if (!item) return null;
+  if (typeof item.setAttribute === 'function') {
+    const key = item.dataset?.value ?? item.dataset?.layout ?? item.value ?? String(index);
+    return { key, radio: item };
+  }
+  const radio = item.radio ?? item.element ?? null;
+  if (!radio) return null;
+  const key = item.key ?? item.value ?? radio.dataset?.value ?? radio.dataset?.layout ?? String(index);
+  return { key, radio };
+}
+
+function collectRadioElements(root) {
+  const found = [];
+  const walk = (node) => {
+    if (!node) return;
+    for (const child of node.children ?? []) {
+      if (child.getAttribute?.('role') === 'radio') found.push(child);
+      else walk(child);
+    }
+  };
+  walk(root);
+  return found;
+}
+
+/**
+ * Bind WAI-ARIA radiogroup roles, roving tabIndex, and Arrow/Home/End keyboard selection
+ * (with wrap-around and skipping hidden/disabled options). Never inserts or removes wrapper DOM nodes.
+ */
+export function wireRadioGroup({
+  container,
+  items = null,
+  getItems = null,
+  activeKey = undefined,
+  label = null,
+  onSelect = null,
+  canSelect = null,
+} = {}) {
+  if (!container) {
+    return { sync: () => {}, focus: () => false, getRadio: () => null, destroy: () => {} };
+  }
+
+  setAttr(container, 'role', 'radiogroup');
+  if (label) setAttr(container, 'aria-label', label);
+
+  const resolveEntries = () => {
+    const raw = typeof getItems === 'function'
+      ? (getItems() ?? [])
+      : Array.isArray(items)
+        ? items
+        : collectRadioElements(container);
+    const out = [];
+    for (let i = 0; i < raw.length; i++) {
+      const entry = normalizeRadioEntry(raw[i], i);
+      if (entry) out.push(entry);
+    }
+    return out;
+  };
+
+  let currentKey = activeKey;
+
+  const sync = (nextKey = currentKey) => {
+    currentKey = nextKey;
+    const entries = resolveEntries();
+    let hasTabStop = false;
+
+    for (const { key, radio } of entries) {
+      setAttr(radio, 'role', 'radio');
+      const checked = currentKey !== undefined
+        ? key === currentKey
+        : radio.getAttribute?.('aria-checked') === 'true';
+      setAttr(radio, 'aria-checked', String(checked));
+      const nextTabIndex = checked && isInteractive(radio) ? 0 : -1;
+      if (radio.tabIndex !== nextTabIndex) radio.tabIndex = nextTabIndex;
+      if (nextTabIndex === 0) hasTabStop = true;
+    }
+
+    if (!hasTabStop) {
+      const firstVisible = entries.find(({ radio }) => isInteractive(radio));
+      if (firstVisible && firstVisible.radio.tabIndex !== 0) {
+        firstVisible.radio.tabIndex = 0;
+      }
+    }
+  };
+
+  const handledKeys = new Set(['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End']);
+
+  const onKeyDown = (event) => {
+    const key = event.key;
+    if (!handledKeys.has(key)) return;
+    const entries = resolveEntries();
+    const visible = entries.filter(({ radio }) => isInteractive(radio));
+    if (!visible.length) return;
+
+    const matchNode = (node) => node
+      ? visible.findIndex(({ radio }) => radio === node || radio.contains?.(node))
+      : -1;
+
+    let baseIdx = matchNode(event.target);
+    if (baseIdx < 0 && typeof document !== 'undefined') baseIdx = matchNode(document.activeElement);
+    if (baseIdx < 0) {
+      baseIdx = visible.findIndex((item) =>
+        currentKey !== undefined ? item.key === currentKey : item.radio.getAttribute?.('aria-checked') === 'true');
+    }
+    if (baseIdx < 0) baseIdx = 0;
+
+    event.preventDefault?.();
+    event.stopPropagation?.();
+
+    let targetIdx = baseIdx;
+    if (key === 'Home') targetIdx = 0;
+    else if (key === 'End') targetIdx = visible.length - 1;
+    else if (key === 'ArrowRight' || key === 'ArrowDown') targetIdx = (baseIdx + 1) % visible.length;
+    else if (key === 'ArrowLeft' || key === 'ArrowUp') targetIdx = (baseIdx - 1 + visible.length) % visible.length;
+
+    const target = visible[targetIdx];
+    if (!target) return;
+    if (typeof canSelect === 'function' && !canSelect(target.key, { viaKeyboard: true, event, radio: target.radio })) return;
+
+    const prevFocused = typeof document !== 'undefined' ? document.activeElement : null;
+    const result = typeof onSelect === 'function'
+      ? onSelect(target.key, { viaKeyboard: true, event, radio: target.radio })
+      : undefined;
+
+    if (result === false) return;
+    const currentFocused = typeof document !== 'undefined' ? document.activeElement : null;
+    const focusMovedElsewhere = currentFocused && currentFocused !== prevFocused && currentFocused !== target.radio;
+    if (!focusMovedElsewhere && target.radio.isConnected !== false) {
+      sync(target.key);
+      target.radio.focus?.();
+    }
+  };
+
+  container.addEventListener?.('keydown', onKeyDown);
+
+  const getRadio = (key) => resolveEntries().find((entry) => entry.key === key)?.radio ?? null;
+
+  const focus = (key = currentKey) => {
+    const radio = getRadio(key);
+    if (radio && isInteractive(radio)) {
+      radio.focus?.();
+      return true;
+    }
+    return false;
+  };
+
+  const destroy = () => {
+    container.removeEventListener?.('keydown', onKeyDown);
+  };
+
+  sync(currentKey);
+  return { sync, focus, getRadio, destroy };
+}
+
+/**
+ * Mount two persistent, visually hidden (.h3c-sr-only) WAI-ARIA live regions inside `container`
+ * (or `document.body` when omitted):
+ * - polite: role="status", aria-live="polite", aria-atomic="true" (WCAG 2.2 Technique ARIA22)
+ * - assertive: role="alert", aria-live="assertive", aria-atomic="true" (WCAG 2.2 Technique ARIA19)
+ *
+ * Keeping both nodes persistently mounted avoids AT failures on newly-inserted or role-mutated elements.
+ * Supports deduplication, throttling for polling updates, and forced re-announcement of repeated messages.
+ */
+export function createLiveAnnouncer(options = {}) {
+  const isNode = options && typeof options === 'object' && typeof options.append === 'function';
+  const {
+    container = null,
+    schedule = null,
+    cancelSchedule = null,
+  } = isNode ? { container: options } : (options ?? {});
+
+  if (typeof document === 'undefined' || typeof document.createElement !== 'function') {
+    return {
+      politeEl: null,
+      assertiveEl: null,
+      announce() {},
+      clear() {},
+      destroy() {},
+    };
+  }
+
+  ensureSrOnlyStyle();
+
+  const target = container ?? document.body ?? null;
+
+  const makeRegion = (politeness) => {
+    const el = document.createElement('div');
+    el.className = 'h3c-sr-only';
+    setAttr(el, 'role', politeness === 'assertive' ? 'alert' : 'status');
+    setAttr(el, 'aria-live', politeness);
+    setAttr(el, 'aria-atomic', 'true');
+    setAttr(el, 'data-h3c-live', politeness);
+    return el;
+  };
+
+  const politeEl = makeRegion('polite');
+  const assertiveEl = makeRegion('assertive');
+  target?.append?.(politeEl, assertiveEl);
+
+  const scheduleFrame = typeof schedule === 'function'
+    ? schedule
+    : (fn) => {
+        if (typeof requestAnimationFrame === 'function') {
+          return { kind: 'raf', id: requestAnimationFrame(fn) };
+        }
+        const id = setTimeout(fn, 0);
+        id?.unref?.();
+        return { kind: 'timeout', id };
+      };
+
+  const cancelFrame = typeof cancelSchedule === 'function'
+    ? cancelSchedule
+    : (handle) => {
+        if (!handle) return;
+        if (handle.kind === 'raf' && typeof cancelAnimationFrame === 'function') {
+          cancelAnimationFrame(handle.id);
+        } else if (handle.kind === 'timeout') {
+          clearTimeout(handle.id);
+        }
+      };
+
+  const channels = {
+    polite: { el: politeEl, lastMessage: '', lastAt: 0, frameHandle: null, throttleTimer: null, pending: null },
+    assertive: { el: assertiveEl, lastMessage: '', lastAt: 0, frameHandle: null, throttleTimer: null, pending: null },
+  };
+
+  let destroyed = false;
+
+  const cancelPending = (ch) => {
+    if (ch.frameHandle != null) {
+      cancelFrame(ch.frameHandle);
+      ch.frameHandle = null;
+    }
+    if (ch.throttleTimer != null) {
+      clearTimeout(ch.throttleTimer);
+      ch.throttleTimer = null;
+    }
+    ch.pending = null;
+  };
+
+  const commit = (ch, text, { force = false } = {}) => {
+    if (destroyed) return;
+    if (ch.frameHandle != null) {
+      cancelFrame(ch.frameHandle);
+      ch.frameHandle = null;
+    }
+    const needsClearAndRewrite = ch.el.textContent === text && (force || text === ch.lastMessage);
+    ch.lastMessage = text;
+    ch.lastAt = Date.now();
+    if (needsClearAndRewrite) {
+      ch.el.textContent = '';
+      ch.frameHandle = scheduleFrame(() => {
+        ch.frameHandle = null;
+        if (!destroyed) ch.el.textContent = text;
+      });
+    } else {
+      ch.el.textContent = text;
+    }
+  };
+
+  const announce = (message, {
+    politeness = 'polite',
+    dedupe = false,
+    throttleMs = 0,
+    force = false,
+  } = {}) => {
+    if (destroyed) return;
+    const text = message == null ? '' : String(message).trim();
+    if (!text) return;
+    const ch = politeness === 'assertive' ? channels.assertive : channels.polite;
+
+    if (dedupe && !force && text === ch.lastMessage && !ch.pending) return;
+
+    const waitMs = Number.isFinite(throttleMs) && throttleMs > 0 ? throttleMs : 0;
+    if (waitMs > 0 && ch.lastAt > 0) {
+      const elapsed = Date.now() - ch.lastAt;
+      if (elapsed < waitMs) {
+        ch.pending = { text, dedupe, force };
+        if (ch.throttleTimer == null) {
+          const timer = setTimeout(() => {
+            ch.throttleTimer = null;
+            const next = ch.pending;
+            ch.pending = null;
+            if (!next || destroyed) return;
+            if (next.dedupe && !next.force && next.text === ch.lastMessage) return;
+            commit(ch, next.text, { force: next.force });
+          }, Math.max(0, waitMs - elapsed));
+          timer?.unref?.();
+          ch.throttleTimer = timer;
+        }
+        return;
+      }
+    }
+
+    if (ch.throttleTimer != null) {
+      clearTimeout(ch.throttleTimer);
+      ch.throttleTimer = null;
+      ch.pending = null;
+    }
+    commit(ch, text, { force });
+  };
+
+  const clear = () => {
+    for (const ch of Object.values(channels)) {
+      cancelPending(ch);
+      ch.el.textContent = '';
+      ch.lastMessage = '';
+      ch.lastAt = 0;
+    }
+  };
+
+  const destroy = () => {
+    if (destroyed) return;
+    destroyed = true;
+    clear();
+    politeEl.remove?.();
+    assertiveEl.remove?.();
+  };
+
+  return {
+    politeEl,
+    assertiveEl,
+    announce,
+    clear,
+    destroy,
+  };
+}
+
+/**
+ * Bind a keyboard-safe click activation listener on a button.
+ * Never calls `blur()` on keyboard-initiated clicks (`event.detail === 0` or omitted).
+ * When `blurOnPointer` is true, only blurs on pointer-initiated clicks (`event.detail > 0`).
+ */
+export function bindActionButton(button, onActivate, { preventDefault = true, blurOnPointer = false } = {}) {
+  if (!button || typeof button.addEventListener !== 'function') {
+    return { destroy: () => {} };
+  }
+  const onClick = (event) => {
+    if (preventDefault) event?.preventDefault?.();
+    const isPointerClick = Number(event?.detail) > 0;
+    if (blurOnPointer && isPointerClick) {
+      button.blur?.();
+    }
+    onActivate?.(event, { viaKeyboard: !isPointerClick });
+  };
+  button.addEventListener('click', onClick);
+  return {
+    destroy: () => {
+      button.removeEventListener?.('click', onClick);
+    },
+  };
+}
+
+/**
+ * Synchronize a WAI-ARIA toggle button with a stable `aria-label`, accurate `aria-pressed`,
+ * optional tooltip `title` and active CSS class, and minimal-diff SVG icon swapping that
+ * preserves any sibling caption or badge elements.
+ */
+export function syncToggleButton(button, {
+  pressed = false,
+  label = null,
+  title = null,
+  iconKey = null,
+  createIcon = null,
+  activeClass = null,
+} = {}) {
+  if (!button) return false;
+  const isPressed = Boolean(pressed);
+  if (label != null && label !== '') {
+    setAttr(button, 'aria-label', label);
+  }
+  setAttr(button, 'aria-pressed', String(isPressed));
+  if (title != null) {
+    button.title = String(title);
+  }
+  if (activeClass) {
+    button.classList?.toggle?.(activeClass, isPressed);
+  }
+  if (iconKey != null && typeof createIcon === 'function') {
+    const nextKey = String(iconKey);
+    if (button.dataset?.toggleIcon !== nextKey) {
+      const nextIcon = createIcon(nextKey);
+      if (nextIcon) {
+        const existingIcon = [...(button.children ?? [])].find(
+          (child) => String(child.tagName || '').toLowerCase() === 'svg'
+        );
+        if (existingIcon && typeof button.replaceChild === 'function') {
+          button.replaceChild(nextIcon, existingIcon);
+        } else if (typeof button.prepend === 'function') {
+          button.prepend(nextIcon);
+        } else if (typeof button.replaceChildren === 'function') {
+          button.replaceChildren(nextIcon);
+        }
+        if (button.dataset) button.dataset.toggleIcon = nextKey;
+      }
+    }
+  }
+  return isPressed;
 }
 
 /**

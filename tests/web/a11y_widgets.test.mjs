@@ -41,12 +41,15 @@ globalThis.MutationObserver ??= class { observe() {} disconnect() {} };
 globalThis.innerWidth ??= 1440;
 globalThis.innerHeight ??= 900;
 
-const {bindTablist, bindSplitter, bindMenuPopover, bindSelectableGroup} = await import('../../web/h3c_a11y.mjs');
+const {bindTablist, bindSplitter, bindMenuPopover, bindActionButton, syncToggleButton, wireRadioGroup, bindSelectableGroup} = await import('../../web/h3c_a11y.mjs');
+const {fillPicturePicker} = await import('../../web/h3c_reference_pictures.mjs');
 const {ReferenceReplacements} = await import('../../web/h3c_reference_replacements.mjs');
 const {Studio} = await import('../../web/h3c_studio.mjs');
+const {StageTransport} = await import('../../web/h3c_transport.mjs');
+const {icon} = await import('../../web/h3c_icons.mjs');
 const {CameraPickerModal} = await import('../../web/h3c_camera_picker.mjs');
 const {LibraryManager} = await import('../../web/h3c_library_manager.mjs');
-const {SceneMapPage} = await import('../../web/h3c_scene_map_panel.mjs');
+const {SceneMapPage, SceneMapSection} = await import('../../web/h3c_scene_map_panel.mjs');
 const {ReferencePreparationPanel} = await import('../../web/h3c_reference_preparation.mjs');
 const {formHarness} = await import('./prompt_form_fixture.mjs');
 const {ExpandedTimeline} = await import('../../web/h3c_expanded_timeline.mjs');
@@ -504,4 +507,405 @@ test('ReferenceReplacements renders non-interactive referenceChip inside replace
   const audioNested = findAll(audioChoice, (n) => n !== audioChoice && (n.tagName === 'BUTTON' || n.getAttribute?.('role') === 'button' || n.tabIndex === 0));
   assert.equal(audioNested.length, 0, 'audio choice button must not nest interactive play buttons');
   replacements.destroy();
+});
+
+test('wireRadioGroup enforces radiogroup/radio roles, roving tabIndex, arrow/Home/End nav, skips hidden/disabled, and destroys cleanly', () => {
+  const container = document.createElement('div');
+  const a = document.createElement('button'); a.dataset.value = 'a';
+  const b = document.createElement('button'); b.dataset.value = 'b'; b.hidden = true;
+  const c = document.createElement('button'); c.dataset.value = 'c'; c.disabled = true;
+  const d = document.createElement('button'); d.dataset.value = 'd';
+  container.append(a, b, c, d);
+
+  let selected = 'a';
+  const group = wireRadioGroup({
+    container,
+    items: [a, b, c, d],
+    activeKey: selected,
+    label: 'Test options',
+    onSelect: (key) => { selected = key; },
+  });
+
+  assert.equal(container.getAttribute('role'), 'radiogroup');
+  assert.equal(container.getAttribute('aria-label'), 'Test options');
+  assert.deepEqual([a, b, c, d].map((el) => el.getAttribute('role')), ['radio', 'radio', 'radio', 'radio']);
+  assert.deepEqual([a, b, c, d].map((el) => el.tabIndex), [0, -1, -1, -1]);
+  assert.equal(a.getAttribute('aria-checked'), 'true');
+  assert.equal(d.getAttribute('aria-checked'), 'false');
+
+  // ArrowRight skips hidden b and disabled c -> selects d
+  a.focus();
+  keydown(a, 'ArrowRight');
+  assert.equal(selected, 'd');
+  assert.equal(document.activeElement, d);
+  assert.deepEqual([a, b, c, d].map((el) => el.tabIndex), [-1, -1, -1, 0]);
+  assert.equal(d.getAttribute('aria-checked'), 'true');
+  assert.equal(a.getAttribute('aria-checked'), 'false');
+
+  // ArrowDown wraps around from d -> a
+  keydown(d, 'ArrowDown');
+  assert.equal(selected, 'a');
+  assert.equal(document.activeElement, a);
+
+  // ArrowLeft wraps around from a -> d
+  keydown(a, 'ArrowLeft');
+  assert.equal(selected, 'd');
+  assert.equal(document.activeElement, d);
+
+  // ArrowUp moves from d -> a
+  keydown(d, 'ArrowUp');
+  assert.equal(selected, 'a');
+  assert.equal(document.activeElement, a);
+
+  // End and Home
+  keydown(a, 'End');
+  assert.equal(selected, 'd');
+  assert.equal(document.activeElement, d);
+  keydown(d, 'Home');
+  assert.equal(selected, 'a');
+  assert.equal(document.activeElement, a);
+
+  // When checked option becomes hidden, sync() falls back to first interactive option
+  a.hidden = true;
+  group.sync('a');
+  assert.equal(a.tabIndex, -1);
+  assert.equal(d.tabIndex, 0);
+
+  // destroy() detaches keydown listener
+  a.hidden = false;
+  group.sync('a');
+  group.destroy();
+  keydown(a, 'ArrowRight');
+  assert.equal(selected, 'a');
+});
+
+test('fillPicturePicker manages roving tabIndex, arrow-key selection, and keeps a valid tab stop while filtering', () => {
+  const root = document.createElement('div');
+  const refs = Array.from({length: 13}, (_, i) => ({
+    name: `image${i + 1}`,
+    title: i === 5 ? 'Lighthouse' : `Frame ${i + 1}`,
+    preview: `/view?filename=img${i + 1}.png`,
+  }));
+
+  let picked = 'image2';
+  const renderPicker = (value = picked, none = false) => {
+    fillPicturePicker(root, {value, refs, none, label: 'Pick picture'}, (next) => {
+      picked = next;
+      renderPicker(next, none);
+    });
+  };
+  renderPicker('image2', false);
+
+  const list = findAll(root, (n) => n.getAttribute?.('role') === 'radiogroup')[0];
+  assert.ok(list);
+  const radios = () => findAll(list, (n) => n.getAttribute?.('role') === 'radio');
+
+  assert.equal(radios().length, 13);
+  assert.deepEqual(
+    radios().filter((r) => r.tabIndex === 0).map((r) => r.dataset.value),
+    ['image2'],
+  );
+  assert.equal(radios().filter((r) => r.tabIndex === -1).length, 12);
+
+  // ArrowRight selects image3 and moves focus
+  const r2 = radios().find((r) => r.dataset.value === 'image2');
+  r2.focus();
+  keydown(r2, 'ArrowRight');
+  assert.equal(picked, 'image3');
+  assert.deepEqual(
+    radios().filter((r) => r.tabIndex === 0).map((r) => r.dataset.value),
+    ['image3'],
+  );
+  assert.equal(document.activeElement?.dataset?.value, 'image3');
+
+  // End and Home navigation
+  keydown(document.activeElement, 'End');
+  assert.equal(picked, 'image13');
+  assert.equal(document.activeElement?.dataset?.value, 'image13');
+  keydown(document.activeElement, 'Home');
+  assert.equal(picked, 'image1');
+  assert.equal(document.activeElement?.dataset?.value, 'image1');
+
+  // Filtering when no option is selected (value='') still keeps exactly one tabIndex === 0 stop
+  renderPicker('', false);
+  const filter = findAll(root, (n) => n.classList?.contains('h3cp-filter'))[0];
+  assert.equal(filter.hidden, false);
+  filter.value = 'lighthouse';
+  filter.fire('input');
+  assert.deepEqual(radios().map((r) => r.dataset.value), ['image6']);
+  assert.deepEqual(radios().map((r) => r.tabIndex), [0]);
+
+  // Filtering when previously selected option is hidden still keeps a valid tabIndex === 0 stop
+  filter.value = '';
+  filter.fire('input');
+  renderPicker('image1', false);
+  radios()[0].hidden = true;
+  root._h3cpRadioGroup.sync('image1');
+  const enabledZero = radios().filter((r) => !r.hidden && r.tabIndex === 0);
+  assert.equal(enabledZero.length, 1);
+  assert.equal(enabledZero[0].dataset.value, 'image2');
+});
+
+test('ReferencePreparationPanel sheet layout radiogroup exposes single roving tab stop and arrow-key selection', async () => {
+  const row = {
+    key: 'char:mara',
+    name: 'Mara',
+    category: 'cast',
+    role: 'character',
+    status: 'missing',
+    input_fingerprint: 'a1',
+    included: true,
+    clips: ['A'],
+    prompt: 'Mara',
+    candidates: [],
+    existing_images: [],
+    prompt_parts: [{
+      id: 'layout',
+      label: 'Character sheet layout',
+      where: 'before',
+      enabled: true,
+      edited: false,
+      choice: 'human',
+      choices: ['human', 'creature', 'custom'],
+      default: 'Default layout',
+      text: 'Default layout',
+    }],
+  };
+  let committedChoice = null;
+  const editor = {
+    state: {boxes: [{id: 'A', frames: 48, cut: true}], reference_preparation: {version: 1, generate: {cast: true, locations: true, props: false}, assets: [], requests: []}},
+    readOnly: [],
+    selected: 0,
+    commit() {
+      const asset = editor.state.reference_preparation.assets.find((a) => a.key === row.key);
+      committedChoice = asset?.part_overrides?.layout?.choice ?? null;
+    },
+    inspectClip() {},
+    host: {
+      referenceContext: () => 'fixture',
+      referenceCatalog: async () => [row],
+      stillControls: async () => ({adapter: 'pixels'}),
+      viewUrl: () => '/image',
+    },
+  };
+  const panel = new ReferencePreparationPanel(editor);
+  panel.root.open = true;
+  await panel.refresh();
+
+  const group = findAll(panel.body, (n) => n.classList?.contains('h3cr-layouts'))[0];
+  assert.ok(group);
+  assert.equal(group.getAttribute('role'), 'radiogroup');
+  const radios = findAll(group, (n) => n.getAttribute?.('role') === 'radio');
+  assert.equal(radios.length, 3);
+  assert.deepEqual(radios.map((r) => r.tabIndex), [0, -1, -1]);
+  assert.deepEqual(radios.map((r) => r.getAttribute('aria-checked')), ['true', 'false', 'false']);
+
+  radios[0].focus();
+  keydown(radios[0], 'ArrowRight');
+  assert.equal(committedChoice, 'creature');
+  assert.deepEqual(radios.map((r) => r.tabIndex), [-1, 0, -1]);
+  assert.deepEqual(radios.map((r) => r.getAttribute('aria-checked')), ['false', 'true', 'false']);
+  assert.equal(document.activeElement, radios[1]);
+
+  keydown(radios[1], 'End');
+  assert.equal(committedChoice, 'custom');
+  assert.equal(radios[2].tabIndex, 0);
+  assert.equal(document.activeElement, radios[2]);
+
+  keydown(radios[2], 'Home');
+  assert.equal(radios[0].tabIndex, 0);
+  assert.equal(document.activeElement, radios[0]);
+});
+
+test('bindActionButton preserves keyboard focus on detail===0 clicks and only blurs pointers when opted in', () => {
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  const calls = [];
+  const handle = bindActionButton(btn, (_event, meta) => calls.push(meta), {blurOnPointer: true});
+
+  btn.focus();
+  assert.equal(document.activeElement, btn);
+  // Keyboard-initiated click (detail === 0) must never blur
+  btn.dispatchEvent({type: 'click', detail: 0, bubbles: true, preventDefault() {}});
+  assert.equal(document.activeElement, btn);
+  assert.deepEqual(calls, [{viaKeyboard: true}]);
+
+  // Synthetic click without detail must never blur
+  btn.click();
+  assert.equal(document.activeElement, btn);
+  assert.deepEqual(calls, [{viaKeyboard: true}, {viaKeyboard: true}]);
+
+  // Pointer click (detail === 1) blurs only when blurOnPointer: true
+  btn.dispatchEvent({type: 'click', detail: 1, bubbles: true, preventDefault() {}});
+  assert.equal(document.activeElement, null);
+  assert.deepEqual(calls, [{viaKeyboard: true}, {viaKeyboard: true}, {viaKeyboard: false}]);
+
+  handle.destroy();
+  btn.dispatchEvent({type: 'click', detail: 0, bubbles: true, preventDefault() {}});
+  assert.equal(calls.length, 3);
+});
+
+test('syncToggleButton keeps stable aria-label, updates aria-pressed/class/icon with minimal DOM diff, and preserves captions', () => {
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  const caption = document.createElement('span');
+  caption.className = 'h3ci-sr';
+  caption.textContent = 'Play';
+  btn.append(icon('play'), caption);
+
+  let iconCreations = 0;
+  const countedIcon = (name) => {
+    iconCreations += 1;
+    return icon(name);
+  };
+
+  syncToggleButton(btn, {
+    pressed: false,
+    label: 'Play',
+    title: 'Play (Space)',
+    iconKey: 'play',
+    createIcon: countedIcon,
+    activeClass: 'is-active',
+  });
+  assert.equal(btn.getAttribute('aria-label'), 'Play');
+  assert.equal(btn.getAttribute('aria-pressed'), 'false');
+  assert.equal(btn.title, 'Play (Space)');
+  assert.equal(btn.classList.contains('is-active'), false);
+  assert.equal(iconCreations, 1);
+  assert.equal(btn.children.length, 2);
+  assert.equal(btn.children[1], caption);
+
+  // Repeat sync with same iconKey must not recreate SVG
+  syncToggleButton(btn, {
+    pressed: false,
+    label: 'Play',
+    title: 'Play (Space)',
+    iconKey: 'play',
+    createIcon: countedIcon,
+    activeClass: 'is-active',
+  });
+  assert.equal(iconCreations, 1);
+
+  // Pressed state keeps stable aria-label="Play" and swaps icon to pause
+  syncToggleButton(btn, {
+    pressed: true,
+    label: 'Play',
+    title: 'Pause (Space)',
+    iconKey: 'pause',
+    createIcon: countedIcon,
+    activeClass: 'is-active',
+  });
+  assert.equal(btn.getAttribute('aria-label'), 'Play');
+  assert.equal(btn.getAttribute('aria-pressed'), 'true');
+  assert.equal(btn.title, 'Pause (Space)');
+  assert.equal(btn.classList.contains('is-active'), true);
+  assert.equal(iconCreations, 2);
+  assert.equal(btn.children.length, 2);
+  assert.equal(btn.children[1], caption);
+});
+
+test('StageTransport and Studio markerButton preserve keyboard focus, keep stable Play toggle semantics, and avoid double Space toggle', () => {
+  const transport = new StageTransport({fps: 24});
+  let customClicks = 0;
+  const extraBtn = transport.registerAction({
+    id: 'test-action',
+    label: 'Fix',
+    onClick: () => { customClicks += 1; },
+  });
+
+  // Keyboard activation on transport and registerAction buttons keeps focus on the button
+  for (const btn of [transport.playButton, transport.stepFwdButton, extraBtn]) {
+    btn.focus();
+    assert.equal(document.activeElement, btn);
+    btn.dispatchEvent({type: 'click', detail: 0, bubbles: true, currentTarget: btn, preventDefault() {}});
+    assert.equal(document.activeElement, btn, 'keyboard activation must preserve focus');
+  }
+  assert.equal(customClicks, 1);
+
+  // StageTransport.playButton keeps stable aria-label="Play" and flips aria-pressed + icon
+  transport.update({playing: false, hasVideo: true});
+  assert.equal(transport.playButton.getAttribute('aria-label'), 'Play');
+  assert.equal(transport.playButton.getAttribute('aria-pressed'), 'false');
+  assert.equal(transport.playButton.dataset.toggleIcon, 'play');
+
+  transport.update({playing: true, hasVideo: true});
+  assert.equal(transport.playButton.getAttribute('aria-label'), 'Play');
+  assert.equal(transport.playButton.getAttribute('aria-pressed'), 'true');
+  assert.equal(transport.playButton.dataset.toggleIcon, 'pause');
+
+  // Studio markerButton preserves keyboard focus, and Space on a focused transport button toggles playback once
+  const studio = new Studio();
+  studio.root.hidden = false;
+  let markerCalls = 0;
+  studio.addOrEditMarkerAtPlayhead = () => { markerCalls += 1; };
+  studio.markerButton.focus();
+  studio.markerButton.dispatchEvent({type: 'click', detail: 0, bubbles: true, target: studio.markerButton, currentTarget: studio.markerButton, preventDefault() {}});
+  assert.equal(markerCalls, 1);
+  assert.equal(document.activeElement, studio.markerButton);
+
+  let playToggles = 0;
+  studio.togglePlayback = () => { playToggles += 1; };
+  studio.transport.playButton.focus();
+  let spacePrevented = false;
+  studio.key({
+    key: ' ',
+    code: 'Space',
+    target: studio.transport.playButton,
+    ctrlKey: false,
+    metaKey: false,
+    altKey: false,
+    shiftKey: false,
+    repeat: false,
+    defaultPrevented: false,
+    isComposing: false,
+    preventDefault() { spacePrevented = true; },
+    stopPropagation() {},
+  });
+  assert.equal(spacePrevented, true, 'Studio Space shortcut prevents native button click to avoid double-toggle');
+  assert.equal(playToggles, 1);
+  assert.equal(document.activeElement, studio.transport.playButton);
+});
+
+test('SceneMapSection editButton moves focus into opened SceneMapPage without blurring to body and releases SwitchSection', () => {
+  const pageRoot = document.createElement('div');
+  const page = new SceneMapPage(pageRoot);
+
+  const state = {
+    version: 1,
+    boxes: [{id: 'c1', frames: 48, cut: true, prompt: '', seed: 1, scene_map: {on: true, markers: [], opening: {markers: {}, camera: null}, end: {markers: {}, camera: null}, absent: []}}],
+  };
+  let openCalls = 0;
+  const fakeEditor = {
+    state,
+    selected: 0,
+    readOnly: [],
+    box: () => state.boxes[0],
+    commit() {},
+    host: {
+      read: () => '',
+      openSceneMap: () => {
+        openCalls += 1;
+        return page;
+      },
+    },
+  };
+
+  const section = new SceneMapSection(fakeEditor);
+  section.root.isConnected = true;
+  section.block.set(true);
+  section.editButton.focus();
+  assert.equal(document.activeElement, section.editButton);
+
+  section.editButton.dispatchEvent({type: 'click', detail: 0, bubbles: true, currentTarget: section.editButton, preventDefault() {}});
+  assert.equal(openCalls, 1);
+  assert.equal(document.activeElement, page.tabs.opening, 'focus moves cleanly into opened SceneMapPage');
+  // Because focus moved out of SwitchSection body, switching to a clip with map off closes SwitchSection cleanly
+  assert.equal(section.block.set(false), false);
+
+  // Without openSceneMap handler, keyboard click preserves focus on editButton (never drops to null/body)
+  fakeEditor.host.openSceneMap = undefined;
+  section.block.set(true);
+  section.editButton.focus();
+  section.editButton.dispatchEvent({type: 'click', detail: 0, bubbles: true, currentTarget: section.editButton, preventDefault() {}});
+  assert.equal(document.activeElement, section.editButton);
 });
