@@ -148,7 +148,7 @@ export class TimelineFace {
         value => onToggleOptionalSockets(Boolean(value)), {
           serialize: false,
           advanced: true,
-          tooltip: 'Show or hide unconnected optional reference, still, and Story/LLM sockets on this node.',
+          tooltip: 'Show or hide unconnected optional reference, still, Story/LLM, and trigger-word sockets on this node.',
         });
       widget.label = 'Show optional sockets';
       widget.advanced = true;

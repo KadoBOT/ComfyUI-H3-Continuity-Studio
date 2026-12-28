@@ -7,6 +7,7 @@ const SINGLE_OPTIONAL_SOCKETS = new Set([
   'still_image',
   'story',
   'text_generator',
+  'trigger_words',
 ]);
 
 const AUTOGROW_OPTIONAL_GROUPS = [
@@ -25,6 +26,7 @@ const OPTIONAL_ORDER = [
   'still_image',
   'story',
   'text_generator',
+  'trigger_words',
 ];
 
 export function optionalSocketGroup(input) {
@@ -151,4 +153,129 @@ export function setOptionalSocketsExpanded(node, expanded) {
   node.properties ??= {};
   node.properties.h3c_show_optional_sockets = Boolean(expanded);
   return syncOptionalSockets(node, { expanded: Boolean(expanded) });
+}
+
+const NODE_MODE_MUTED = 2;
+const NODE_MODE_BYPASSED = 4;
+const STRING_PRIMITIVE_TYPES = new Set([
+  'PrimitiveString',
+  'PrimitiveStringMultiline',
+  'String',
+  'Text',
+  'Text Multiline',
+]);
+const TRIGGER_WIDGET_NAMES = new Set([
+  'trigger_words',
+  'filtered_trigger_words',
+  'value',
+  'string',
+  'text',
+]);
+
+function linkById(graph, id) {
+  const links = graph?.links;
+  return links?.get?.(id) ?? links?.[id] ?? null;
+}
+
+function resolveDeliveringOrigin(graph, link, depth = 0) {
+  if (!graph || !link || depth > 16) return null;
+  const origin = graph.getNodeById?.(link.origin_id);
+  if (!origin) return null;
+  if (origin.mode === NODE_MODE_MUTED) return null;
+  if (origin.mode !== NODE_MODE_BYPASSED) return { node: origin, slot: link.origin_slot };
+  const outType = origin.outputs?.[link.origin_slot]?.type;
+  const passInput = origin.inputs?.find((slot) => slot.link != null && (outType == null || slot.type === outType));
+  const next = passInput ? linkById(graph, passInput.link) : null;
+  return next ? resolveDeliveringOrigin(graph, next, depth + 1) : null;
+}
+
+function isWidgetLinked(node, widgetName) {
+  return Boolean(node?.inputs?.some((slot) => (slot.name === widgetName || slot.widget?.name === widgetName) && slot.link != null));
+}
+
+function readStaticTriggerString(origin, originSlot) {
+  if (!origin || !Array.isArray(origin.widgets) || !origin.widgets.length) return '';
+  const outName = String(origin.outputs?.[originSlot]?.name ?? '').trim();
+  if (outName) {
+    const exact = origin.widgets.find((w) => w?.name === outName && typeof w.value === 'string' && !isWidgetLinked(origin, w.name));
+    if (exact) return exact.value.trim();
+  }
+  const nodeType = String(origin.comfyClass || origin.type || '');
+  const isPrimitive = STRING_PRIMITIVE_TYPES.has(nodeType);
+  if (isPrimitive) {
+    const prim = origin.widgets.find((w) => TRIGGER_WIDGET_NAMES.has(w?.name) && typeof w.value === 'string' && !isWidgetLinked(origin, w.name))
+      ?? origin.widgets.find((w) => typeof w?.value === 'string' && !isWidgetLinked(origin, w.name));
+    if (prim) return prim.value.trim();
+  }
+  const explicit = origin.widgets.find(
+    (w) => (w?.name === 'trigger_words' || w?.name === 'filtered_trigger_words')
+      && typeof w.value === 'string'
+      && !isWidgetLinked(origin, w.name)
+  );
+  return explicit ? explicit.value.trim() : '';
+}
+
+function readLastRenderedTriggerWords(status, boxId = null) {
+  if (!status || typeof status !== 'object') return '';
+  if (typeof status.settings?.trigger_words === 'string' && status.settings.trigger_words.trim()) {
+    return status.settings.trigger_words.trim();
+  }
+  const boxes = Array.isArray(status.boxes) ? status.boxes : [];
+  if (boxId != null) {
+    const current = boxes.find((b) => b?.id === boxId);
+    const val = current?.trigger_words ?? current?.settings?.trigger_words;
+    if (typeof val === 'string' && val.trim()) return val.trim();
+  }
+  for (const box of boxes) {
+    const val = box?.trigger_words ?? box?.settings?.trigger_words;
+    if (typeof val === 'string' && val.trim()) return val.trim();
+  }
+  return '';
+}
+
+export function resolveTriggerWords(node, { status = null, boxId = null } = {}) {
+  const input = node?.inputs?.find((slot) => slot?.name === 'trigger_words');
+  if (input?.link == null) {
+    return { wired: false, sourceTitle: '', tokens: '', tokensSource: null };
+  }
+  const link = linkById(node.graph, input.link);
+  const resolved = resolveDeliveringOrigin(node.graph, link);
+  if (!resolved) {
+    return { wired: false, sourceTitle: '', tokens: '', tokensSource: null };
+  }
+  const { node: origin, slot: originSlot } = resolved;
+  const sourceTitle = String(origin.title || origin.comfyClass || origin.type || '').trim();
+  const staticTokens = readStaticTriggerString(origin, originSlot);
+  if (staticTokens) {
+    return { wired: true, sourceTitle, tokens: staticTokens, tokensSource: 'static' };
+  }
+  const lastRendered = readLastRenderedTriggerWords(status, boxId);
+  if (lastRendered) {
+    return { wired: true, sourceTitle, tokens: lastRendered, tokensSource: 'last_rendered' };
+  }
+  return { wired: true, sourceTitle, tokens: '', tokensSource: 'runtime' };
+}
+
+export function formatTriggerWordsNotice(info) {
+  if (!info || !info.wired) {
+    return { visible: false, signature: 'hidden' };
+  }
+  const sourceTitle = String(info.sourceTitle ?? '').trim();
+  const tokens = String(info.tokens ?? '').trim();
+  const tokensSource = info.tokensSource ?? (tokens ? 'static' : 'runtime');
+  const lead = sourceTitle ? 'Wired from ' : 'Wired on node';
+  const tokensPrefix = tokens ? (tokensSource === 'last_rendered' ? ' (last rendered: ' : ': ') : '';
+  const tokensSuffix = tokens && tokensSource === 'last_rendered' ? ')' : '';
+  const tail = ' — injected at render time without changing saved Timeline JSON.';
+  const signature = `shown|${sourceTitle}|${tokensSource}|${tokens}`;
+  return {
+    visible: true,
+    lead,
+    sourceTitle,
+    tokensPrefix,
+    tokens,
+    tokensSuffix,
+    tail,
+    signature,
+  };
 }
