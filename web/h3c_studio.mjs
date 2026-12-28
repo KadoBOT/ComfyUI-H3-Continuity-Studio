@@ -122,9 +122,11 @@ const TRACK_MIN = 168;
 const ZOOM_MAX = 16;
 const MOBILE_QUERY = '(max-width:600px), (max-width:1100px) and (max-height:500px)';
 const CSS = `
-.h3cx-inspector .h3ct-panelhead{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-bottom:8px}
+.h3cx-inspector .h3ct-panelhead{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;margin-bottom:8px}
 .h3cx-inspector .h3ct-panelhead>.h3ct-title{flex-basis:100%;font-size:12px;line-height:1.5;color:#c3cad4}
-.h3cx-inspector .h3ct-panelhead>.h3ct-grow{display:none}.h3cx-inspector .h3ct-clip-actions{flex:1}.h3cx-inspector .h3ct-clip-actions>.h3ct-row{gap:3px}
+.h3cx-inspector .h3ct-panelhead>.h3ct-grow{display:none}.h3cx-inspector .h3ct-clip-actions{flex:1 0 auto;min-width:0}.h3cx-inspector .h3ct-clip-actions>.h3ct-row{flex-wrap:nowrap;gap:2px}
+.h3cx-inspector .h3ct-clip-actions .h3ct-button{padding:3px 7px;font-size:12px}
+.h3cx-inspector .h3ct-clip-actions .h3ci-button:has(>.h3ci-caption){padding:3px 7px 3px 6px!important}
 .h3cx-studio .h3ct-panel-tabs{flex-wrap:nowrap;overflow-x:auto;gap:0;border-bottom:1px solid #434b58;margin-bottom:10px}
 .h3cx-studio .h3ct-panel-tabs [role=tab]{white-space:nowrap;border:0;border-bottom:2px solid transparent;border-radius:0;background:transparent;font-size:12px;min-height:38px;padding:6px!important}
 .h3cx-studio .h3ct-panel-tabs [aria-selected=true]{border-bottom-color:#9dbef1;color:#d6e5ff;background:#293342}
@@ -297,12 +299,13 @@ const CSS = `
 .h3cx-player > * { flex-shrink:0; }
 .h3cx-inspector { display: flex; flex-direction: column; gap: 6px; min-width:0; min-height: 0; overflow-y: auto; padding: 8px 10px;
   background: #1a1c22; border-left: 1px solid #2c313c; }
-.h3cx-switch { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.h3cx-switch { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
 .h3cx-switch-track { display: inline-flex; align-items: center; gap: 2px; padding: 2px; border-radius: 7px;
   background: #101217; border: 1px solid #2c313c; max-width: 100%; }
-.h3cx-studio .h3cx-switch-track .h3ct-button { min-height: 24px; padding: 2px 10px; border: 1px solid transparent;
-  border-radius: 5px; background: transparent; color: var(--h3b-muted); font-size: 12px; font-weight: 500;
+.h3cx-studio .h3cx-switch-track .h3ct-button { min-height: 24px; padding: 2px 7px; border: 1px solid transparent;
+  border-radius: 5px; background: transparent; color: var(--h3b-muted); font-size: 11.5px; font-weight: 500;
   white-space: nowrap; }
+.h3cx-studio .h3cx-switch > .h3ct-button { min-height: 26px; padding: 2px 7px; font-size: 11.5px; white-space: nowrap; }
 .h3cx-studio .h3cx-switch-track .h3ct-button:not([aria-pressed="true"]):hover:not(:disabled) { color: #e8ecf2; background: #ffffff0d; border-color: transparent; }
 .h3cx-studio .h3cx-switch-track .h3ct-button[aria-pressed="true"],
 .h3cx-studio .h3cx-switch-track .h3ct-button[aria-pressed="true"]:hover:not(:disabled) { background: var(--h3b-pressed);
@@ -311,16 +314,50 @@ const CSS = `
 .h3cx-studio .h3cx-bridge-view { min-height: 28px; padding: 2px 10px; font-size: 12px; white-space: nowrap; }
 .h3cx-export-status { display:flex; align-items:center; gap:8px; margin:0; overflow-wrap:anywhere; }
 .h3cx-export-status progress { width:80px; flex:0 0 80px; accent-color:#729cdd; }
-.h3cx-export-dialog { background:#181b22; color:#e6eaf2; border:1px solid #303848; border-radius:10px; padding:18px 20px; max-width:560px; width:min(560px, 92vw); box-shadow:0 16px 48px rgba(0,0,0,.55); }
-.h3cx-export-dialog::backdrop { background:rgba(8,10,14,.68); }
-.h3cx-export-dialog h3 { margin:0 0 10px; font-size:15px; }
-.h3cx-export-grid { display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:10px 12px; margin:8px 0 12px; }
-.h3cx-export-field { display:flex; flex-direction:column; gap:4px; font-size:12px; color:#b9c3d4; }
-.h3cx-export-field select, .h3cx-export-field input { background:#11141a; color:#e6eaf2; border:1px solid #31394a; border-radius:6px; padding:6px 8px; font-size:12px; }
-.h3cx-export-section { border-top:1px solid #272e3c; padding-top:10px; margin-top:10px; }
-.h3cx-export-actions { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-top:12px; }
-.h3cx-export-results { display:flex; flex-direction:column; gap:6px; margin-top:10px; font-size:12px; }
-.h3cx-export-results a { color:#8cb7ff; text-decoration:underline; }
+.h3cx-export-menu-wrap { position:relative; display:inline-flex; align-items:center; }
+.h3cx-studio .h3cx-export-menu-btn { min-height:28px; padding:2px 10px; font-size:12px; white-space:nowrap; }
+.h3cx-studio .h3cx-export-menu-btn.is-busy { border-color:#5b84c9; color:#e3edff; }
+.h3cx-export-menu { position:absolute; top:calc(100% + 4px); left:0; z-index:45; min-width:210px;
+  display:flex; flex-direction:column; gap:2px; padding:4px; border-radius:8px;
+  background:#181b22; border:1px solid #303848; box-shadow:0 12px 28px rgba(0,0,0,.55); }
+.h3cx-studio .h3cx-export-menu-item { width:100%; justify-content:flex-start; text-align:left;
+  min-height:30px; padding:5px 10px; border:1px solid transparent; border-radius:6px;
+  background:transparent; color:#e6eaf2; font-size:12px; white-space:nowrap; }
+.h3cx-studio .h3cx-export-menu-item:hover:not(:disabled) { background:#272d3a; border-color:#3a4457; }
+.h3cx-studio .h3cx-export-menu-item:focus-visible { outline:2px solid #8fbcff; outline-offset:-2px; }
+.h3cx-export-dialog { background:#1d2025; color:#e1e2e9; border:1px solid #424754; border-radius:12px;
+  padding:0; max-width:640px; width:min(640px, 92vw); box-shadow:0 12px 32px rgba(0,0,0,.55); overflow:hidden; }
+.h3cx-export-dialog::backdrop { background:rgba(11,14,19,.75); backdrop-filter:blur(2px); }
+.h3cx-export-header { display:flex; align-items:center; justify-content:space-between; gap:12px;
+  padding:14px 20px; border-bottom:1px solid #424754; }
+.h3cx-export-dialog h2, .h3cx-export-dialog h3 { margin:0; font-size:15px; font-weight:600; color:#e1e2e9; }
+.h3cx-export-section h3 { font-size:13px; margin-bottom:10px; }
+.h3cx-export-body { padding:18px 20px; display:flex; flex-direction:column; gap:14px; }
+.h3cx-studio .h3cx-export-close { min-width:28px; min-height:28px; padding:0; border:1px solid transparent;
+  background:transparent; color:#c2c6d6; font-size:16px; line-height:1; border-radius:6px; }
+.h3cx-studio .h3cx-export-close:hover { background:#32353a; color:#e1e2e9; }
+.h3cx-export-grid { display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:12px; margin:0; }
+.h3cx-export-field { display:flex; flex-direction:column; gap:4px; font-size:11px; font-weight:500; color:#c2c6d6; }
+.h3cx-export-field-wide { grid-column:1 / -1; }
+.h3cx-export-field.is-disabled { opacity:.55; }
+.h3cx-export-field select, .h3cx-export-field input { height:32px; background:#0b0e13; color:#e1e2e9;
+  border:1px solid #424754; border-radius:6px; padding:0 10px; font-size:12px; }
+.h3cx-export-field select:disabled, .h3cx-export-field input:disabled { cursor:not-allowed; color:#8c909f; }
+.h3cx-export-section { border-top:1px solid #424754; padding-top:12px; margin-top:2px; display:flex; flex-direction:column; gap:10px; }
+.h3cx-export-actions { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:8px; align-items:center; padding-top:4px; }
+.h3cx-export-footer { border-top:1px solid #424754; padding-top:12px; display:flex; flex-direction:column; gap:10px; }
+.h3cx-export-status-line { margin:0; font-size:12px; color:#c2c6d6; }
+.h3cx-export-status-line.is-error { color:#ffb4ab; }
+.h3cx-export-progress { width:100%; height:6px; accent-color:#4d8eff; border-radius:999px; }
+.h3cx-export-results { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px 14px;
+  padding:10px 12px; border-radius:8px; background:#0b0e13; border:1px solid #424754; font-size:12px; }
+.h3cx-export-results:empty { display:none; }
+.h3cx-export-results a { color:#adc6ff; text-decoration:none; }
+.h3cx-export-results a:hover { text-decoration:underline; }
+.h3cx-confirm-dialog { max-width:480px; width:min(480px, 92vw); }
+.h3cx-confirm-message { margin:0; font-size:13px; line-height:1.45; color:#e1e2e9; }
+.h3cx-confirm-list { margin:0; padding-left:18px; display:flex; flex-direction:column; gap:4px; font-size:12px; color:#ffb786; }
+.h3cx-confirm-hint { margin:0; font-size:12px; line-height:1.45; color:#c2c6d6; }
 .h3cx-links { display: inline-flex; flex-wrap:wrap; align-items:center; min-width:0; max-width:100%; gap: 2px; margin-left: auto; }
 .h3cx-links.h3cx-pin-menu { margin-left: 4px; gap: var(--h3c-target-gap, 4px); padding: 2px 4px; border-radius: 6px; background: #1a1c22; border: 1px solid #2c313c; }
 .h3cx-links.h3cx-pin-menu .h3ct-button { min-width: var(--h3c-target-min, 24px); min-height: var(--h3c-target-min, 24px); padding: 2px 8px; font-size: 12px; }
@@ -550,8 +587,10 @@ const CSS = `
  .h3cx-track .h3ct-lane { overscroll-behavior-x:contain; touch-action:pan-x pan-y; }
  .h3cx-track .h3ct-lane > .h3ct-stills, .h3cx-track .h3ct-lane > .h3ct-ruler,
  .h3cx-track .h3ct-lane > .h3ct-track, .h3cx-track .h3ct-lane > .h3ct-track-editor,
- .h3cx-track .h3ct-lane > .h3ct-playhead-overlay, .h3cx-track .h3ct-lane > .h3ct-stack:not(.h3ct-stack-tray),
+ .h3cx-track .h3ct-lane > .h3ct-playhead-overlay,
  .h3cx-track .h3ct-lane > .h3ct-audio { min-width:var(--h3cx-track-width,480px); }
+ .h3cx-track .h3ct-lane > .h3ct-stack { position:sticky; left:0; width:100%; min-width:0; padding:6px 8px; box-sizing:border-box; }
+ .h3cx-track .h3ct-lane > .h3ct-stack .h3ct-stack-rows { margin-left:0!important; width:100%!important; min-width:0; }
  .h3cx-track .h3ct-track { height:68px; touch-action:pan-x pan-y; }
  .h3cx-track .h3ct-audio { touch-action:pan-x pan-y; }
  .h3cx-track .h3ct-box, .h3cx-track .h3ct-audio-clip { touch-action:pan-x pan-y; }
@@ -562,7 +601,7 @@ const CSS = `
  .h3cx-studio button:where(:not(.h3ct-bridge-mark):not(.h3ct-marker)), .h3cx-studio summary { padding:8px 10px; }
  .h3cx-studio .h3ct-still { min-height:0; padding:0; }
  .h3cx-studio .h3ct-lane .h3ci-button.h3ct-lane-action { min-height:32px; min-width:32px; padding:4px !important; }
- .h3cx-studio .h3cx-track-toolbar { flex-wrap:nowrap; overflow-x:auto; overscroll-behavior-x:contain; scrollbar-width:none; gap:4px; margin-bottom:4px; padding-bottom:2px; }
+ .h3cx-studio .h3cx-track-toolbar { position:relative; flex-wrap:nowrap; overflow-x:auto; overscroll-behavior-x:contain; scrollbar-width:none; gap:4px; margin-bottom:4px; padding-bottom:2px; }
  .h3cx-studio .h3cx-track-toolbar > * { flex-shrink:0; }
  .h3cx-studio .h3cx-track-toolbar .h3cx-slot { flex-wrap:nowrap; }
  .h3cx-studio .h3cx-track-toolbar button.h3ct-button,
@@ -571,7 +610,7 @@ const CSS = `
  .h3cx-studio .h3ct-track-footer button.h3ct-button,
  .h3cx-studio .h3ct-track-footer .h3ct-button,
  .h3cx-studio .h3ct-track-footer .h3ci-button { min-height:34px; min-width:34px; padding:4px 8px; }
- .h3cx-studio .h3cx-track-toolbar .h3ct-button.h3cx-mobile-edit-clip { display:inline-flex; }
+ .h3cx-studio .h3cx-track-toolbar .h3ct-button.h3cx-mobile-edit-clip { display:inline-flex; position:sticky; right:0; z-index:2; order:10; margin-left:auto; background:var(--h3b-bg,#252a33); box-shadow:-14px 0 12px -2px #1a1c22; }
  .h3cx-studio .h3cx-toasts .h3ct-button { min-height:30px; padding:3px 8px; font-size:12px; }
  .h3cx-live-pip { width:min(340px, calc(100vw - 24px)); right:12px; bottom:66px; }
  .h3cx-studio .h3cx-live-pip .h3ct-button { min-height:30px; padding:3px 8px; font-size:11px; }
@@ -1164,16 +1203,60 @@ export class Studio {
     viewTrack.setAttribute('aria-label', 'Viewer source');
     this.fullButton = button('Full video', 'Play the whole Timeline', () => this.openFullView());
     this.exportMasterButton = button('Export master',
-      'Blend continuation seams and write the final full MP4 for download', () => this.requestExportMaster());
+      'Blend continuation seams and write the final full MP4 for download', () => {
+        this.closeExportMenu();
+        this.requestExportMaster();
+      }, 'h3cx-export-menu-item');
+    this.exportMasterButton.setAttribute('role', 'menuitem');
     this.exportMasterButton.hidden = true;
     this.continuousExportButton = button('Continuous Export',
       'Stitch native H3 segment latents and decode a seamless MP4 master via ComfyUI VAE',
-      () => this.requestContinuousExport());
+      () => {
+        this.closeExportMenu();
+        this.requestContinuousExport();
+      }, 'h3cx-export-menu-item');
+    this.continuousExportButton.setAttribute('role', 'menuitem');
     this.continuousExportButton.hidden = true;
-    this.exportDialogButton = button('Export…',
+    this.exportDialogButton = button('Delivery & Audio Stems…',
       'Delivery presets (MP4, ProRes, DNxHR, FFV1) and lossless audio stems (WAV, FLAC)',
-      () => this.openExportDialog(), 'h3cx-export-dialog-btn');
+      () => {
+        this.closeExportMenu();
+        this.openExportDialog();
+      }, 'h3cx-export-dialog-btn h3cx-export-menu-item');
+    this.exportDialogButton.setAttribute('role', 'menuitem');
     this.exportDialogButton.hidden = true;
+    this.exportMenuWrap = el('div', 'h3cx-export-menu-wrap');
+    this.exportMenuWrap.hidden = true;
+    this.exportMenuButton = button('Export ▾',
+      'Export master MP4, Continuous Export, or delivery presets & audio stems',
+      () => this.toggleExportMenu(), 'h3cx-export-menu-btn');
+    this.exportMenuButton.setAttribute('aria-haspopup', 'menu');
+    this.exportMenuButton.setAttribute('aria-expanded', 'false');
+    this.exportMenuButton.hidden = true;
+    this.exportMenu = el('div', 'h3cx-export-menu');
+    this.exportMenu.setAttribute('role', 'menu');
+    this.exportMenu.setAttribute('aria-label', 'Export options');
+    this.exportMenu.hidden = true;
+    this.exportMenu.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        this.closeExportMenu({restoreFocus: true});
+        return;
+      }
+      if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+      const items = [this.exportMasterButton, this.continuousExportButton, this.exportDialogButton]
+        .filter((item) => item && !item.hidden && !item.disabled);
+      if (!items.length) return;
+      event.preventDefault();
+      const idx = items.indexOf(document.activeElement);
+      const next = event.key === 'ArrowDown'
+        ? items[(idx + 1 + items.length) % items.length]
+        : items[(idx - 1 + items.length) % items.length];
+      next?.focus?.();
+    });
+    this.exportMenu.append(this.exportMasterButton, this.continuousExportButton, this.exportDialogButton);
+    this.exportMenuWrap.append(this.exportMenuButton, this.exportMenu);
     this.takeButton = button('Clip take', 'Play the selected clip’s active take', () => this.setView('take'));
     viewTrack.append(this.fullButton, this.takeButton);
     this.bridgeViewButton = button('Bridge', 'Play the join bridge before the selected clip', () => {
@@ -1213,7 +1296,7 @@ export class Studio {
     this.takeLinks.append(this.takeOpen, this.takeDownload, this.pinButton);
     this.pinMenu = el('span', 'h3cx-links h3cx-pin-menu');
     this.pinMenu.hidden = true;
-    views.append(viewTrack, this.bridgeViewButton, this.exportMasterButton, this.continuousExportButton, this.exportDialogButton, this.switchButton, this.fullLinks, this.continuousExportLinks, this.takeLinks, this.pinMenu);
+    views.append(viewTrack, this.bridgeViewButton, this.exportMenuWrap, this.switchButton, this.fullLinks, this.continuousExportLinks, this.takeLinks, this.pinMenu);
     this.exportStatus = el('div', 'h3cx-export-status');
     this.exportStatus.setAttribute('role', 'status');
     this.exportProgress = el('progress');
@@ -3249,6 +3332,128 @@ export class Studio {
     }
   }
 
+  openExportMenu() {
+    if (!this.exportMenu || !this.exportMenuButton || this.exportMenuButton.hidden) return;
+    this.exportMenu.hidden = false;
+    this.exportMenuButton.setAttribute('aria-expanded', 'true');
+    if (!this._onExportMenuOutside) {
+      this._onExportMenuOutside = (event) => {
+        if (this.exportMenuWrap?.contains?.(event.target)) return;
+        this.closeExportMenu();
+      };
+      document.addEventListener?.('pointerdown', this._onExportMenuOutside, true);
+    }
+    const firstItem = [this.exportMasterButton, this.continuousExportButton, this.exportDialogButton]
+      .find((item) => item && !item.hidden && !item.disabled);
+    firstItem?.focus?.();
+  }
+
+  closeExportMenu({restoreFocus = false} = {}) {
+    if (this._onExportMenuOutside) {
+      document.removeEventListener?.('pointerdown', this._onExportMenuOutside, true);
+      this._onExportMenuOutside = null;
+    }
+    if (this.exportMenu) this.exportMenu.hidden = true;
+    this.exportMenuButton?.setAttribute?.('aria-expanded', 'false');
+    if (restoreFocus) this.exportMenuButton?.focus?.();
+  }
+
+  toggleExportMenu() {
+    if (this.exportMenu?.hidden) this.openExportMenu();
+    else this.closeExportMenu({restoreFocus: true});
+  }
+
+  closeExportConfirmDialog(result = false) {
+    const resolver = this._resolveExportConfirm;
+    this._resolveExportConfirm = null;
+    const focus = this._exportConfirmFocus;
+    this._exportConfirmFocus = null;
+    const dlg = this.exportConfirmDialog;
+    this.exportConfirmDialog = null;
+    if (dlg) {
+      try { dlg.close?.(); } catch {}
+      dlg.open = false;
+      dlg.remove?.();
+    }
+    focus?.deactivate?.({restoreFocus: true});
+    if (typeof resolver === 'function') resolver(Boolean(result));
+  }
+
+  openContinuousExportConfirmDialog(msg, preflight = null) {
+    this.closeExportConfirmDialog(false);
+    return new Promise((resolve) => {
+      const dialog = el('dialog', 'h3cx-export-dialog h3cx-confirm-dialog');
+      dialog.setAttribute('role', 'alertdialog');
+      dialog.setAttribute('aria-modal', 'true');
+      const titleId = 'h3cx-cont-confirm-title';
+      const descId = 'h3cx-cont-confirm-desc';
+      dialog.setAttribute('aria-labelledby', titleId);
+      dialog.setAttribute('aria-describedby', descId);
+
+      const header = el('div', 'h3cx-export-header');
+      const title = el('h2', null, 'Continuous Export Warning');
+      title.id = titleId;
+      const closeX = button('×', 'Cancel Continuous Export', () => this.closeExportConfirmDialog(false), 'h3cx-export-close');
+      closeX.setAttribute('aria-label', 'Close modal');
+      header.append(title, closeX);
+
+      const body = el('div', 'h3cx-export-body');
+      const lead = el('p', 'h3cx-confirm-message',
+        'Continuous Export decodes raw saved segment latents directly and will skip the following non-latent edits:');
+      lead.id = descId;
+      body.append(lead);
+
+      const warnings = Array.isArray(preflight?.warnings) ? preflight.warnings : [];
+      if (warnings.length > 0) {
+        const list = el('ul', 'h3cx-confirm-list');
+        for (const item of warnings) list.append(el('li', null, String(item)));
+        body.append(list);
+      } else if (msg) {
+        lead.textContent = msg;
+      }
+
+      const hint = el('p', 'h3cx-confirm-hint',
+        'Flatten clips first or use standard pixel Export master to include those edits. Continue with Continuous Export anyway?');
+      body.append(hint);
+
+      const actions = el('div', 'h3cx-export-actions');
+      const cancelBtn = button('Cancel', 'Cancel Continuous Export', () => this.closeExportConfirmDialog(false));
+      const proceedBtn = button('Proceed', 'Continue with Continuous Export', () => this.closeExportConfirmDialog(true), 'h3ct-primary');
+      actions.append(cancelBtn, proceedBtn);
+      body.append(actions);
+
+      dialog.append(header, body);
+      dialog.addEventListener?.('cancel', (event) => {
+        event.preventDefault?.();
+        this.closeExportConfirmDialog(false);
+      });
+      dialog.addEventListener?.('keydown', (event) => {
+        if (event.key === 'Escape') {
+          event.preventDefault?.();
+          event.stopPropagation?.();
+          this.closeExportConfirmDialog(false);
+        }
+      });
+      dialog.addEventListener?.('click', (event) => {
+        if (event.target === dialog) this.closeExportConfirmDialog(false);
+      });
+
+      this._resolveExportConfirm = resolve;
+      this.exportConfirmDialog = dialog;
+      const focusManager = createModalFocusManager({
+        container: dialog,
+        inertSiblingsOf: dialog,
+        initialFocus: cancelBtn,
+        fallbackFocus: () => this.exportMenuButton ?? this.continuousExportButton ?? this.root,
+      });
+      this._exportConfirmFocus = focusManager;
+      this.root?.append?.(dialog);
+      if (typeof dialog.showModal === 'function') dialog.showModal();
+      else dialog.open = true;
+      focusManager.activate({initialFocus: cancelBtn});
+    });
+  }
+
   async requestContinuousExport() {
     const editor = this.host?.editor;
     if (!editor || editor.host?.projectAttached === true) return null;
@@ -3273,7 +3478,7 @@ export class Studio {
           + 'Continue with Continuous Export anyway?';
         const proceed = typeof this.confirmAction === 'function'
           ? await this.confirmAction(msg, preflight)
-          : (typeof globalThis.confirm === 'function' ? globalThis.confirm(msg) : true);
+          : await this.openContinuousExportConfirmDialog(msg, preflight);
         if (!proceed) {
           this._continuousExportNotice = `Continuous Export cancelled (skipped edits: ${skipped}; flatten clips first or use Export master).`;
           return { ...preflight, cancelled: true };
@@ -3298,9 +3503,19 @@ export class Studio {
   closeExportDialog() {
     if (!this.exportDialog) return;
     const dlg = this.exportDialog;
+    const focus = this._exportDialogFocus;
     this.exportDialog = null;
+    this._exportDialogSync = null;
+    this._exportDialogFocus = null;
     try { dlg.close?.(); } catch {}
+    dlg.open = false;
     dlg.remove?.();
+    focus?.deactivate?.({restoreFocus: true});
+  }
+
+  syncExportDialog(status) {
+    if (!this.exportDialog || typeof this._exportDialogSync !== 'function') return;
+    this._exportDialogSync(status);
   }
 
   openExportDialog() {
@@ -3351,11 +3566,21 @@ export class Studio {
     };
 
     const dialog = el('dialog', 'h3cx-export-dialog');
+    dialog.setAttribute('aria-modal', 'true');
+    dialog.setAttribute('aria-labelledby', 'h3cx-export-modal-title');
     dialog.setAttribute('aria-label', 'Export delivery and audio stems');
-    dialog.append(el('h3', null, 'Export Delivery & Audio Stems'));
 
-    const makeField = (labelText, control) => {
-      const wrap = el('label', 'h3cx-export-field');
+    const header = el('div', 'h3cx-export-header');
+    const heading = el('h2', null, 'Export Delivery & Audio Stems');
+    heading.id = 'h3cx-export-modal-title';
+    const closeXBtn = button('×', 'Close export dialog', () => this.closeExportDialog(), 'h3cx-export-close');
+    closeXBtn.setAttribute('aria-label', 'Close modal');
+    header.append(heading, closeXBtn);
+
+    const body = el('div', 'h3cx-export-body');
+
+    const makeField = (labelText, control, extraClass = '') => {
+      const wrap = el('label', extraClass ? `h3cx-export-field ${extraClass}` : 'h3cx-export-field');
       wrap.append(el('span', null, labelText), control);
       return wrap;
     };
@@ -3390,6 +3615,7 @@ export class Studio {
 
     const crfInput = Object.assign(el('input'), {type: 'number', min: '0', max: '51', step: '1', value: '16'});
     crfInput.setAttribute('data-export-field', 'crf');
+    const crfField = makeField('CRF (lower = higher quality)', crfInput);
 
     const audioFormatSelect = el('select');
     audioFormatSelect.setAttribute('data-export-field', 'audio_format');
@@ -3424,7 +3650,9 @@ export class Studio {
     const syncCrfState = () => {
       const key = resolveCodecKey(codecSelect.value);
       const c = key ? codecs[key] : null;
-      crfInput.disabled = c ? !c.supports_crf : false;
+      const disabled = c ? !c.supports_crf : false;
+      crfInput.disabled = disabled;
+      crfField.classList.toggle('is-disabled', disabled);
     };
     const applyProfile = (key) => {
       const p = profiles[key];
@@ -3447,8 +3675,8 @@ export class Studio {
       makeField('Delivery preset', profileSelect),
       makeField('Container', containerSelect),
       makeField('Video codec', codecSelect),
-      makeField('CRF (lower = higher quality)', crfInput),
-      makeField('Audio format', audioFormatSelect),
+      crfField,
+      makeField('Audio format', audioFormatSelect, 'h3cx-export-field-wide'),
     );
 
     const audioSection = el('div', 'h3cx-export-section');
@@ -3464,9 +3692,14 @@ export class Studio {
     );
     audioSection.append(audioGrid, stemsRow);
 
-    const statusLine = el('p', 'h3cx-note');
+    const footer = el('div', 'h3cx-export-footer');
+    const statusLine = el('p', 'h3cx-note h3cx-export-status-line');
     statusLine.setAttribute('role', 'status');
+    const progressEl = el('progress', 'h3cx-export-progress');
+    progressEl.setAttribute('aria-label', 'Encoding delivery video');
+    progressEl.hidden = true;
     const resultsBox = el('div', 'h3cx-export-results');
+    footer.append(statusLine, progressEl, resultsBox);
 
     const renderLink = (label, fileObj, fallbackName) => {
       const href = host.viewUrl ? host.viewUrl(fileObj) : null;
@@ -3475,6 +3708,25 @@ export class Studio {
       a.href = href;
       a.download = fileObj?.filename || fallbackName || '';
       return a;
+    };
+
+    const setStatusText = (text, {error = false} = {}) => {
+      setText(statusLine, text);
+      statusLine.classList.toggle('is-error', Boolean(error));
+    };
+
+    const renderDeliveryResults = (dv) => {
+      resultsBox.textContent = '';
+      if (dv?.file) {
+        const a = renderLink(`Download ${dv.file.filename}`, dv.file, dv.file.filename);
+        if (a) resultsBox.append(a);
+      }
+      for (const s of dv?.stems || []) {
+        if (s?.view) {
+          const sa = renderLink(`Stem (${s.role}): ${s.file}`, s.view, s.file);
+          if (sa) resultsBox.append(sa);
+        }
+      }
     };
 
     const collectOptions = () => {
@@ -3495,72 +3747,208 @@ export class Studio {
       return opts;
     };
 
-    const exportVideoBtn = button('Export video', 'Build and download the selected delivery format', async () => {
-      const opts = collectOptions();
-      setText(statusLine, 'Starting delivery export…');
-      resultsBox.textContent = '';
-      const res = await host.buildVideo?.('master', opts);
-      if (!res || res.ok === false) {
-        setText(statusLine, res?.error || 'Delivery export failed.');
+    let requestActive = false;
+    let pendingDelivery = false;
+    let hasStemsOnlyResult = false;
+    let lastRenderedDeliverySig = '';
+
+    const deliverySignature = (dv) => {
+      if (!dv) return '';
+      const stems = (dv.stems || []).map((s) => `${s?.role ?? ''}:${s?.file ?? ''}`).join(',');
+      return `${Boolean(dv.building)}|${dv.error || ''}|${dv.file?.filename || ''}|${stems}`;
+    };
+
+    let exportVideoBtn;
+    let exportStemsBtn;
+
+    const updateBusyState = () => {
+      const locked = Boolean(requestActive || pendingDelivery);
+      if (exportVideoBtn) {
+        exportVideoBtn.disabled = locked;
+        exportVideoBtn.setAttribute('aria-busy', String(locked));
+      }
+      if (exportStemsBtn) {
+        exportStemsBtn.disabled = locked;
+        exportStemsBtn.setAttribute('aria-busy', String(locked));
+      }
+      progressEl.hidden = !locked;
+    };
+
+    const syncFromStatus = (status, {initial = false} = {}) => {
+      if (requestActive) return;
+      const dv = status?.delivery_video ?? null;
+      const sig = deliverySignature(dv);
+      if (dv?.building) {
+        pendingDelivery = true;
+        hasStemsOnlyResult = false;
+        lastRenderedDeliverySig = sig;
+        setStatusText('Encoding delivery video in background…');
+        if (dv.file) renderDeliveryResults(dv);
+        updateBusyState();
         return;
       }
-      const dv = res.delivery_video;
-      if (dv?.building) {
-        setText(statusLine, 'Encoding delivery video in background…');
-      } else if (dv?.file) {
-        setText(statusLine, 'Delivery export ready.');
-        const a = renderLink(`Download ${dv.file.filename}`, dv.file, dv.file.filename);
-        if (a) resultsBox.append(a);
-        for (const s of dv.stems || []) {
-          if (s.view) {
-            const sa = renderLink(`Stem (${s.role}): ${s.file}`, s.view, s.file);
-            if (sa) resultsBox.append(sa);
-          }
+      if (dv?.error) {
+        const shouldReport = pendingDelivery || initial || sig !== lastRenderedDeliverySig;
+        pendingDelivery = false;
+        if (shouldReport) {
+          lastRenderedDeliverySig = sig;
+          setStatusText(dv.error, {error: true});
         }
-      } else if (res.full_video) {
-        setText(statusLine, 'Master MP4 export ready.');
-        const a = renderLink(`Download ${res.full_video.filename}`, res.full_video, res.full_video.filename);
-        if (a) resultsBox.append(a);
-      } else {
-        setText(statusLine, 'Export started in background.');
+        updateBusyState();
+        return;
+      }
+      if (dv?.file) {
+        const shouldRender = pendingDelivery || initial || (!hasStemsOnlyResult && sig !== lastRenderedDeliverySig);
+        pendingDelivery = false;
+        if (shouldRender) {
+          lastRenderedDeliverySig = sig;
+          setStatusText('Delivery export ready.');
+          renderDeliveryResults(dv);
+        }
+        updateBusyState();
+        return;
+      }
+      if (pendingDelivery) {
+        if (status?.video_export?.building || status?.full_video_building) {
+          updateBusyState();
+          return;
+        }
+        pendingDelivery = false;
+        const err = status?.export_error || status?.video_export?.error || '';
+        if (err) {
+          setStatusText(err, {error: true});
+        } else if (status?.full_video) {
+          setStatusText('Master MP4 export ready.');
+          resultsBox.textContent = '';
+          const a = renderLink(`Download ${status.full_video.filename}`, status.full_video, status.full_video.filename);
+          if (a) resultsBox.append(a);
+        }
+        updateBusyState();
+      }
+    };
+
+    exportVideoBtn = button('Export video', 'Build and download the selected delivery format', async () => {
+      if (requestActive || pendingDelivery) return;
+      const opts = collectOptions();
+      requestActive = true;
+      hasStemsOnlyResult = false;
+      setStatusText('Starting delivery export…');
+      resultsBox.textContent = '';
+      updateBusyState();
+      try {
+        const res = await host.buildVideo?.('master', opts);
+        if (!res || res.ok === false) {
+          pendingDelivery = false;
+          setStatusText(res?.error || 'Delivery export failed.', {error: true});
+          return;
+        }
+        const dv = res.delivery_video;
+        if (dv?.building) {
+          pendingDelivery = true;
+          lastRenderedDeliverySig = deliverySignature(dv);
+          setStatusText('Encoding delivery video in background…');
+          if (dv.file) renderDeliveryResults(dv);
+        } else if (dv?.error) {
+          pendingDelivery = false;
+          lastRenderedDeliverySig = deliverySignature(dv);
+          setStatusText(dv.error, {error: true});
+        } else if (dv?.file) {
+          pendingDelivery = false;
+          lastRenderedDeliverySig = deliverySignature(dv);
+          setStatusText('Delivery export ready.');
+          renderDeliveryResults(dv);
+        } else if (res.full_video) {
+          pendingDelivery = false;
+          setStatusText('Master MP4 export ready.');
+          const a = renderLink(`Download ${res.full_video.filename}`, res.full_video, res.full_video.filename);
+          if (a) resultsBox.append(a);
+        } else if (res.video_export?.building || res.full_video_building) {
+          pendingDelivery = true;
+          setStatusText('Export started in background.');
+        } else {
+          pendingDelivery = false;
+          setStatusText('Export started in background.');
+        }
+      } catch (error) {
+        pendingDelivery = false;
+        setStatusText(error?.message || String(error) || 'Delivery export failed.', {error: true});
+      } finally {
+        requestActive = false;
+        updateBusyState();
       }
     }, 'h3ct-primary');
 
-    const exportStemsBtn = button('Export stems only', 'Export standalone 24-bit WAV or FLAC audio stems', async () => {
-      setText(statusLine, 'Exporting lossless audio stems…');
+    exportStemsBtn = button('Export stems only', 'Export standalone 24-bit WAV or FLAC audio stems', async () => {
+      if (requestActive || pendingDelivery) return;
+      requestActive = true;
+      setStatusText('Exporting lossless audio stems…');
       resultsBox.textContent = '';
-      const res = await host.exportStems?.({
-        stem_format: stemFormatSelect.value,
-        audio_routing: routingSelect.value,
-        generated_gain_db: Number(genGainInput.value) || 0,
-        soundtrack_gain_db: Number(stGainInput.value) || 0,
-      });
-      if (!res || res.ok === false) {
-        setText(statusLine, res?.error || 'Audio stem export failed.');
-        return;
-      }
-      const stems = res.stems || [];
-      setText(statusLine, stems.length ? `Exported ${stems.length} audio stem${stems.length === 1 ? '' : 's'}.` : 'No audio stems available.');
-      for (const s of stems) {
-        if (s.view) {
-          const a = renderLink(`Stem (${s.role}): ${s.file}`, s.view, s.file);
-          if (a) resultsBox.append(a);
+      updateBusyState();
+      try {
+        const res = await host.exportStems?.({
+          stem_format: stemFormatSelect.value,
+          audio_routing: routingSelect.value,
+          generated_gain_db: Number(genGainInput.value) || 0,
+          soundtrack_gain_db: Number(stGainInput.value) || 0,
+        });
+        if (!res || res.ok === false) {
+          setStatusText(res?.error || 'Audio stem export failed.', {error: true});
+          return;
         }
+        hasStemsOnlyResult = true;
+        const stems = res.stems || [];
+        setStatusText(stems.length ? `Exported ${stems.length} audio stem${stems.length === 1 ? '' : 's'}.` : 'No audio stems available.');
+        for (const s of stems) {
+          if (s.view) {
+            const a = renderLink(`Stem (${s.role}): ${s.file}`, s.view, s.file);
+            if (a) resultsBox.append(a);
+          }
+        }
+      } catch (error) {
+        setStatusText(error?.message || String(error) || 'Audio stem export failed.', {error: true});
+      } finally {
+        requestActive = false;
+        updateBusyState();
       }
     });
 
     const actions = el('div', 'h3cx-export-actions');
     const closeBtn = button('Close', 'Close export dialog', () => this.closeExportDialog());
-    actions.append(exportVideoBtn, exportStemsBtn, closeBtn);
+    actions.append(closeBtn, exportStemsBtn, exportVideoBtn);
 
-    dialog.append(videoGrid, audioSection, actions, statusLine, resultsBox);
-    dialog.addEventListener?.('close', () => {
-      if (this.exportDialog === dialog) this.exportDialog = null;
-      dialog.remove?.();
+    body.append(videoGrid, audioSection, actions, footer);
+    dialog.append(header, body);
+    dialog.addEventListener?.('cancel', (event) => {
+      event.preventDefault?.();
+      this.closeExportDialog();
     });
+    dialog.addEventListener?.('keydown', (event) => {
+      if (event.key === 'Escape') {
+        event.preventDefault?.();
+        event.stopPropagation?.();
+        this.closeExportDialog();
+      }
+    });
+    dialog.addEventListener?.('close', () => {
+      if (this.exportDialog === dialog) this.closeExportDialog();
+      else dialog.remove?.();
+    });
+
     this.exportDialog = dialog;
+    this._exportDialogSync = (status) => syncFromStatus(status);
+    const focusManager = createModalFocusManager({
+      container: dialog,
+      inertSiblingsOf: dialog,
+      initialFocus: profileSelect,
+      fallbackFocus: () => this.exportMenuButton ?? this.exportDialogButton ?? this.root,
+    });
+    this._exportDialogFocus = focusManager;
     this.root?.append?.(dialog);
-    dialog.showModal?.();
+    if (typeof dialog.showModal === 'function') dialog.showModal();
+    else dialog.open = true;
+    syncFromStatus(editor.status, {initial: true});
+    updateBusyState();
+    focusManager.activate({initialFocus: profileSelect});
     return dialog;
   }
 
@@ -4155,6 +4543,9 @@ export class Studio {
     editor?.setLaneView();
     this.host = null;
     this.emptyImportMismatch = null;
+    this.closeExportMenu?.();
+    this.closeExportDialog?.();
+    this.closeExportConfirmDialog?.(false);
     this._continuousExportNotice = null;
     this._continuousExportChecking = false;
     if (this.sizeMatchBanner) { this.sizeMatchBanner.hidden = true; this.sizeMatchBanner.replaceChildren(); }
@@ -5209,6 +5600,16 @@ export class Studio {
       event.stopPropagation();
       return;
     }
+    if (this.exportConfirmDialog?.open) {
+      event.stopPropagation();
+      if (event.key === 'Escape') { event.preventDefault(); this.closeExportConfirmDialog(false); }
+      return;
+    }
+    if (this.exportDialog?.open) {
+      event.stopPropagation();
+      if (event.key === 'Escape') { event.preventDefault(); this.closeExportDialog(); }
+      return;
+    }
     if (this.newProjectDialog?.open) {
       event.stopPropagation();
       if (event.key === 'Escape') { event.preventDefault(); this.newProjectDialog.close(); }
@@ -5216,7 +5617,7 @@ export class Studio {
     }
     const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
     const editable = isEditableTarget(event.target) || isEditableTarget(activeEl);
-    const inModal = Boolean(this.historyDialog?.open || this.projectErrorDialog?.open || this.host?.editor?.stillBatch?.dialog?.open);
+    const inModal = Boolean(this.historyDialog?.open || this.projectErrorDialog?.open || this.exportDialog?.open || this.exportConfirmDialog?.open || this.host?.editor?.stillBatch?.dialog?.open);
     const lower = String(event.key ?? '').toLowerCase();
     if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && lower === 'k') {
       if (!editable && !inModal && this.host && !this.host.project && this.host.editor?.host?.projectAttached !== true) {
@@ -5235,6 +5636,8 @@ export class Studio {
         return;
       } else if (this.host?.editor?.cast?.activePopover) {
         this.host.editor.cast.closePopover?.({restoreFocus: true});
+      } else if (!this.exportMenu?.hidden) {
+        this.closeExportMenu({restoreFocus: true});
       } else if (!this.pinMenu?.hidden) {
         this.pinMenu.hidden = true;
         this.pinButton?.setAttribute?.('aria-expanded', 'false');
@@ -6069,11 +6472,13 @@ export class Studio {
       : fullUrl ? 'Play the whole Timeline'
       : canClickFull ? 'Build a fast preview and play the Timeline'
       : this.exportMessage.textContent || 'No video yet: render the first clip to watch the video so far.';
+    let masterExportBusy = false;
     if (this.exportMasterButton) {
       const isFullExport = exportState?.mode === 'full';
       const showExport = !attached && !!exportState?.can_build
         && (isFullExport ? !exportState.master_ready : !exportState.ready);
       const exportBusy = isFullExport ? buildingMaster : building;
+      masterExportBusy = exportBusy;
       this.exportMasterButton.hidden = !showExport;
       this.exportMasterButton.disabled = !showExport || exportBusy;
       this.exportMasterButton.setAttribute('aria-busy', String(exportBusy));
@@ -6124,6 +6529,25 @@ export class Studio {
       this.exportDialogButton.hidden = !showDialogBtn;
       this.exportDialogButton.disabled = !showDialogBtn;
     }
+    const anyExportVisible = Boolean(
+      (this.exportMasterButton && !this.exportMasterButton.hidden)
+      || (this.continuousExportButton && !this.continuousExportButton.hidden)
+      || (this.exportDialogButton && !this.exportDialogButton.hidden),
+    );
+    const deliveryBuilding = Boolean(editor.status?.delivery_video?.building);
+    const anyExportBusy = Boolean(masterExportBusy || contBusy || deliveryBuilding);
+    if (this.exportMenuWrap) this.exportMenuWrap.hidden = !anyExportVisible;
+    if (this.exportMenuButton) {
+      this.exportMenuButton.hidden = !anyExportVisible;
+      this.exportMenuButton.disabled = !anyExportVisible;
+      this.exportMenuButton.setAttribute('aria-busy', String(anyExportBusy));
+      this.exportMenuButton.classList?.toggle?.('is-busy', anyExportBusy);
+      setText(this.exportMenuButton, anyExportBusy ? 'Exporting… ▾' : 'Export ▾');
+    }
+    if (!anyExportVisible && this.exportMenu && !this.exportMenu.hidden) {
+      this.closeExportMenu?.();
+    }
+    this.syncExportDialog?.(editor.status);
     this.takeButton.disabled = !box;
     const boxBridgeEntry = box ? editor.bridgeStatusOf?.(box.id) : null;
     const hasBoxBridgeVideo = Boolean(boxBridgeEntry?.video?.file || boxBridgeEntry?.video?.filename);
