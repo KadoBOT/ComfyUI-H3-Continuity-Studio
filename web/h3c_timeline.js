@@ -29,7 +29,7 @@ import {
   stopScopedRuns,
 } from './h3c_batch_client.mjs?v=6a3d9fde19aa';
 import { DEFAULT_AHEAD, QueueFeed, feedNote, lookupRunState, lookupRunStates, queueAhead } from './h3c_queue_feed.mjs?v=e716477f6f11';
-import { studio } from './h3c_studio.mjs?v=33f41bfc77eb';
+import { studio } from './h3c_studio.mjs?v=36f51c5fc6c8';
 import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=60c5215d2603';
 import { optionalSocketsExpanded, setOptionalSocketsExpanded, syncOptionalSockets } from './h3c_timeline_sockets.mjs?v=9790516d25b4';
 import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=d92141af81fd';
@@ -3680,7 +3680,7 @@ export class TimelineHost {
         if (entry.request === this.request && !this.removed) this.statusRetries = 0;
         show(status);
         // While a requested video build runs in the background, check again now and then in case its event is missed.
-        if ((status?.video_export?.building || status?.full_video_building || status?.partial_video_building || status?.preview_video_building) && entry.request === this.request && !this.removed) this.schedule(15000, {force: true});
+        if ((status?.video_export?.building || status?.full_video_building || status?.partial_video_building || status?.preview_video_building || status?.delivery_video?.building) && entry.request === this.request && !this.removed) this.schedule(15000, {force: true});
         return status;
       } catch (error) {
         if (controller.signal.aborted || error?.name === 'AbortError') return null;
