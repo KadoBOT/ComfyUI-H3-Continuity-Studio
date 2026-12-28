@@ -1,5 +1,5 @@
 import { promptShots } from './h3c_prompt_sections.mjs?v=1f35473e5668';
-import { clearNonLastLoop, FPS, GRID, isFresh, isLoopClosing, limits, newId, newSeed, visibleFrames } from './h3c_timeline_model.mjs?v=25d5b8d51e61';
+import { clearNonLastLoop, FPS, GRID, isFresh, isLoopClosing, limits, newId, newSeed, visibleFrames } from './h3c_timeline_model.mjs?v=a3b724de26d3';
 import * as tracks from './h3c_tracks.mjs?v=6b320e601336';
 import {splitWindows} from './h3c_audio_windows.mjs?v=5464653c452f';
 import {compilePromptSpec, normalizePromptSpec} from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
