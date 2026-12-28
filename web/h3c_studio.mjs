@@ -5,9 +5,9 @@ import {rememberDisclosures} from './h3c_switch_section.mjs?v=04e3bb4043b7';
 // The Studio: the page's one full-window view of a Timeline. While open it holds the editor's regions, and the linked
 // Story's actions, story and files, in its own layout, and it gives each one back to the place it came from when it
 // closes, opens another Timeline or the Timeline's Story changes. Its Story page edits the Story node's inputs.
-import { estimateRemainingMs, formatDuration, liveBadge, progressText, watchStatus } from './h3c_render_watch.mjs?v=7b33a22db338';
-import { isBatchActive, isBatchNotice, isBatchPaused, isBatchPausedOnError, isBatchRecoverable } from './h3c_batch_client.mjs?v=173172434044';
-import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=4302600a4f18';
+import { estimateRemainingMs, formatDuration, liveBadge, progressText, watchStatus } from './h3c_render_watch.mjs?v=e592a2b8749a';
+import { isBatchActive, isBatchNotice, isBatchPaused, isBatchPausedOnError, isBatchRecoverable } from './h3c_batch_client.mjs?v=8826ea740e21';
+import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=580201efc1ea';
 import { templateRow } from './h3c_templates.mjs?v=f06546885f92';
 import { ideaImagesRow } from './h3c_idea_images.mjs?v=b10b65eca288';
 import { formatCastChanges } from './h3c_story_client.mjs?v=55d9da64a690';
@@ -765,6 +765,20 @@ const CSS = `
 .h3cx-studio .h3cx-persistence-banner .h3ct-button.h3cx-persistence-retry { flex:0 0 auto; min-height:26px; padding:3px 10px; font-size:12px; font-weight:500;
   background:#e11d48; border-color:#e11d48; color:#fff; }
 .h3cx-studio .h3cx-persistence-banner .h3ct-button.h3cx-persistence-retry:hover:not(:disabled) { background:#be123c; border-color:#be123c; color:#fff; }
+.h3cx-preflight-banner { flex:0 0 auto; display:flex; flex-direction:column; gap:8px; padding:10px 14px; font-size:12px;
+  background:#362226; color:#ffd9d4; border-bottom:1px solid #7a3e47; }
+.h3cx-preflight-banner.is-warn { background:#352c1d; color:#ffe6bc; border-bottom-color:#7c6234; }
+.h3cx-preflight-head { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+.h3cx-preflight-title { font-weight:600; flex:1 1 auto; min-width:0; }
+.h3cx-preflight-actions { display:flex; align-items:center; gap:6px; flex-wrap:wrap; }
+.h3cx-preflight-list { list-style:none; margin:0; padding:0; display:flex; flex-direction:column; gap:6px; max-height:180px; overflow:auto; }
+.h3cx-preflight-item { display:flex; align-items:flex-start; justify-content:space-between; gap:10px; padding:6px 8px;
+  background:rgba(16,18,24,.45); border:1px solid rgba(255,217,212,.16); border-radius:6px; }
+.h3cx-preflight-item-body { display:flex; flex-direction:column; gap:2px; min-width:0; flex:1 1 auto; }
+.h3cx-preflight-node { font-weight:600; color:#fff2f0; }
+.h3cx-preflight-missing { font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:11px; color:#ffb8b0; word-break:break-all; }
+.h3cx-preflight-choices { font-size:11px; color:#d7dfec; word-break:break-word; }
+.h3cx-preflight-jump { flex:0 0 auto; align-self:center; }
 .h3cx-sync-notice { background:rgba(29,43,60,.96); color:#d6e5ff; border-color:#35527a; }
 .h3cx-size-match-banner { margin-bottom:0; background:rgba(28,44,68,.96); }
 .h3cx-sync-notice-text { flex:1 1 auto; min-width:0; }
@@ -938,7 +952,12 @@ function syncProgressControls(studio, host, watch, {batch, batchActive, batchPau
   if (studio.retryBatchButton) studio.retryBatchButton.hidden = !batchRecoverable;
   if (studio.continueBatchButton) studio.continueBatchButton.hidden = !batchRecoverable;
   if (studio.dismissBatchButton) studio.dismissBatchButton.hidden = !batchRecoverable;
-  studio.activity?.classList?.toggle?.('is-error', Boolean(batchPausedError || studio._activityOverride?.error));
+  const singleClipFailed = !managed && !batchActive && !batchPaused && !batchRecoverable && !hostBatchActive && Boolean(watch.failure);
+  const canRetryClip = singleClipFailed && (host.canRetrySingleClipFailure ? Boolean(host.canRetrySingleClipFailure()) : true);
+  if (studio.retryClipButton) studio.retryClipButton.hidden = !canRetryClip;
+  if (studio.dismissClipButton) studio.dismissClipButton.hidden = !singleClipFailed;
+  studio.progressEl.classList.toggle('h3cx-progress-warn', Boolean(host.feedNote || host.feedMessage || batchWarn || status.warn || singleClipFailed));
+  studio.activity?.classList?.toggle?.('is-error', Boolean(batchPausedError || singleClipFailed || studio._activityOverride?.error));
   studio._syncStillBatchActivity?.(host, watch);
   studio._syncActivityVisibility?.();
 }
@@ -1214,6 +1233,12 @@ export class Studio {
     this.dismissBatchButton = button('Dismiss', 'Dismiss this batch warning',
       () => this.host?.dismissBatchNotice?.(), 'h3cx-dismiss-batch');
     this.dismissBatchButton.hidden = true;
+    this.retryClipButton = button('Retry', 'Retry the failed single-clip render',
+      () => this.host?.retrySingleClipFailure?.()?.catch?.(() => {}), 'h3ct-primary h3cx-retry-clip');
+    this.retryClipButton.hidden = true;
+    this.dismissClipButton = button('Dismiss', 'Dismiss this render error',
+      () => this.host?.dismissSingleClipFailure?.(), 'h3cx-dismiss-clip');
+    this.dismissClipButton.hidden = true;
     this.storyEl = el('div', 'h3cx-story');
     this.actionsSlot = el('span', 'h3cx-slot');
     this.newProjectButton = button('New project', 'Clear the current Timeline for a new project and keep its available sources', () => this.openNewProject());
@@ -1292,6 +1317,53 @@ export class Studio {
       });
     }, 'h3cx-persistence-retry');
     this.persistenceErrorBanner.append(persistenceErrorMain, this.persistenceRetryBtn);
+
+    this.preflightBanner = el('div', 'h3cx-preflight-banner');
+    this.preflightBanner.setAttribute('role', 'alert');
+    this.preflightBanner.hidden = true;
+    const preflightHead = el('div', 'h3cx-preflight-head');
+    this.preflightTitle = el('span', 'h3cx-preflight-title', '');
+    const preflightActions = el('div', 'h3cx-preflight-actions');
+    this._preflightLock = createAsyncLock();
+    const syncPreflightBusy = (busy) => {
+      for (const btn of [this.preflightRetryBtn, this.preflightRefreshBtn, this.preflightProceedBtn]) {
+        if (btn) btn.disabled = busy;
+      }
+    };
+    this._preflightLock.subscribe(syncPreflightBusy);
+    this.preflightRetryBtn = button('Re-check & Render', 'Refresh installed ComfyUI models and retry rendering', () => (
+      runAsyncAction({ button: this.preflightRetryBtn, busyLabel: 'Checking…', lock: this._preflightLock }, async () => {
+        try {
+          await this.host?.recheckModelPreflight?.({ retry: true });
+        } catch {}
+      })
+    ), 'h3ct-primary h3cx-preflight-retry');
+    this.preflightRefreshBtn = button('Refresh models', 'Refresh installed ComfyUI model metadata', () => (
+      runAsyncAction({ button: this.preflightRefreshBtn, busyLabel: 'Checking…', lock: this._preflightLock }, async () => {
+        try {
+          await this.host?.recheckModelPreflight?.({ retry: false });
+        } catch {}
+      }).finally(() => {
+        if (this.preflightRefreshBtn && this.preflightBanner && !this.preflightBanner.hidden) {
+          setText(this.preflightRefreshBtn, this.preflightBanner.classList.contains('is-warn') ? 'Re-check' : 'Refresh models');
+        }
+      })
+    ), 'h3cx-preflight-refresh');
+    this.preflightProceedBtn = button('Proceed anyway', 'Queue the render without model preflight validation', () => (
+      runAsyncAction({ button: this.preflightProceedBtn, busyLabel: 'Queueing…', lock: this._preflightLock }, async () => {
+        try {
+          await this.host?.proceedWithoutModelPreflight?.();
+        } catch {}
+      })
+    ), 'h3ct-primary h3cx-preflight-proceed');
+    this.preflightProceedBtn.hidden = true;
+    this.preflightDismissBtn = button('Dismiss', 'Dismiss this model preflight notice', () => {
+      this.host?.dismissModelPreflight?.();
+    }, 'h3cx-preflight-dismiss');
+    preflightActions.append(this.preflightRetryBtn, this.preflightRefreshBtn, this.preflightProceedBtn, this.preflightDismissBtn);
+    preflightHead.append(this.preflightTitle, preflightActions);
+    this.preflightList = el('ul', 'h3cx-preflight-list');
+    this.preflightBanner.append(preflightHead, this.preflightList);
 
     this.syncNoticeBanner = el('div', 'h3cx-sync-notice');
     this.syncNoticeBanner.setAttribute('role', 'status');
@@ -1398,7 +1470,7 @@ export class Studio {
     }, 'h3cx-toast-dismiss h3cx-activity-dismiss');
     this.activityDismissBtn.setAttribute('aria-label', 'Dismiss status notice');
     this.activityDismissBtn.hidden = true;
-    activity.append(this.connectionPill, this.progressEl, this.progressBar, this.stopButton, this.livePipButton, this.pauseButton, this.resumeButton, this.skipStepButton, this.cancelBatchButton, this.retryBatchButton, this.continueBatchButton, this.dismissBatchButton, this.writerCancel, this.writerMessage, this.activityStopBtn, this.stillBatchRetryBtn, this.stillBatchSkipBtn, this.stillBatchCancelBtn, this.activityActionBtn, this.activityDismissBtn);
+    activity.append(this.connectionPill, this.progressEl, this.progressBar, this.stopButton, this.livePipButton, this.pauseButton, this.resumeButton, this.skipStepButton, this.cancelBatchButton, this.retryBatchButton, this.continueBatchButton, this.dismissBatchButton, this.retryClipButton, this.dismissClipButton, this.writerCancel, this.writerMessage, this.activityStopBtn, this.stillBatchRetryBtn, this.stillBatchSkipBtn, this.stillBatchCancelBtn, this.activityActionBtn, this.activityDismissBtn);
     this._activityHover = false;
     this._activityFocus = false;
     activity.addEventListener('pointerenter', () => {
@@ -1826,7 +1898,7 @@ export class Studio {
     this.toasts.setAttribute('role', 'region');
     this.toasts.setAttribute('aria-label', 'Studio notifications');
     this.toasts.append(this.undoToast, this.syncNoticeBanner, this.sizeMatchBanner, activity, this.exportStatus);
-    root.append(bar, this.persistenceErrorBanner, this.conflictBanner, this.notice, main, this.splitTrack, this.track, this.mobileNav, this.toasts, this.livePip);
+    root.append(bar, this.persistenceErrorBanner, this.conflictBanner, this.preflightBanner, this.notice, main, this.splitTrack, this.track, this.mobileNav, this.toasts, this.livePip);
     this.announcer = createLiveAnnouncer({container: root});
     this._lastExportAnnouncement = '';
     this.applyLayout();
@@ -2355,6 +2427,83 @@ export class Studio {
     if (this.persistenceErrorBanner) this.persistenceErrorBanner.hidden = true;
   }
 
+  syncModelPreflight(report = this.host?.modelPreflightState?.() ?? this.host?.modelPreflight ?? null) {
+    if (!this.preflightBanner) return;
+    if (!report || report.ok) {
+      this.preflightBanner.hidden = true;
+      this.preflightBanner.classList.remove('is-warn');
+      if (this.preflightList) this.preflightList.replaceChildren();
+      this._lastPreflightKey = '';
+      return;
+    }
+    const unavailable = Boolean(report.unavailable);
+    const missing = Array.isArray(report.missing) ? report.missing : [];
+    const renderKey = JSON.stringify({
+      unavailable,
+      warning: report.warning || '',
+      missing: missing.map((item) => [item.nodeId, item.nodeTitle, item.inputName, item.missingFile, item.suggestions]),
+    });
+    if (this._lastPreflightKey === renderKey && !this.preflightBanner.hidden) return;
+    this._lastPreflightKey = renderKey;
+    this.preflightBanner.classList.toggle('is-warn', unavailable);
+    this.preflightBanner.hidden = false;
+    if (unavailable) {
+      setText(this.preflightTitle, report.warning || 'Model preflight could not check installed ComfyUI models.');
+      if (this.preflightRetryBtn) this.preflightRetryBtn.hidden = true;
+      if (this.preflightRefreshBtn) {
+        this.preflightRefreshBtn.hidden = false;
+        setText(this.preflightRefreshBtn, 'Re-check');
+      }
+      if (this.preflightProceedBtn) this.preflightProceedBtn.hidden = false;
+      if (this.preflightList) {
+        this.preflightList.hidden = true;
+        this.preflightList.replaceChildren();
+      }
+      this.announcer?.announce(this.preflightTitle.textContent, { politeness: 'assertive' });
+      return;
+    }
+    const count = missing.length;
+    setText(
+      this.preflightTitle,
+      `Render blocked: ${count} missing model ${count === 1 ? 'file' : 'files'} in workflow loader ${count === 1 ? 'node' : 'nodes'}. Select installed models in ComfyUI, then re-check.`,
+    );
+    if (this.preflightRetryBtn) this.preflightRetryBtn.hidden = false;
+    if (this.preflightRefreshBtn) {
+      this.preflightRefreshBtn.hidden = false;
+      setText(this.preflightRefreshBtn, 'Refresh models');
+    }
+    if (this.preflightProceedBtn) this.preflightProceedBtn.hidden = true;
+    if (this.preflightList) {
+      this.preflightList.hidden = false;
+      const items = missing.map((entry) => {
+        const li = el('li', 'h3cx-preflight-item');
+        const body = el('div', 'h3cx-preflight-item-body');
+        const heading = entry.nodeTitle && entry.nodeTitle !== entry.classType
+          ? `${entry.nodeTitle} (${entry.classType} · ${entry.inputName})`
+          : `${entry.classType || entry.nodeTitle} · ${entry.inputName}`;
+        body.append(el('span', 'h3cx-preflight-node', heading));
+        body.append(el('span', 'h3cx-preflight-missing', `Missing: ${entry.missingFile}`));
+        const choicesText = entry.suggestions?.length
+          ? `Compatible installed: ${entry.suggestions.join(', ')}${entry.totalInstalled > entry.suggestions.length ? ` (+${entry.totalInstalled - entry.suggestions.length} more)` : ''}`
+          : 'No compatible models installed in this ComfyUI folder.';
+        body.append(el('span', 'h3cx-preflight-choices', choicesText));
+        const jumpBtn = button('Jump to node', `Select ${entry.nodeTitle || entry.classType} on the ComfyUI canvas`, () => {
+          this.host?.focusWorkflowNode?.(entry.nodeId);
+        }, 'h3cx-preflight-jump');
+        li.append(body, jumpBtn);
+        return li;
+      });
+      this.preflightList.replaceChildren(...items);
+    }
+    this.announcer?.announce(this.preflightTitle.textContent, { politeness: 'assertive' });
+  }
+
+  hideModelPreflightBanner() {
+    this._lastPreflightKey = '';
+    if (this.preflightBanner) this.preflightBanner.hidden = true;
+    if (this.preflightList) this.preflightList.replaceChildren();
+  }
+
   _isSyncNoticeHeld() {
     return Boolean(this._syncNoticeHover || this._syncNoticeFocus
       || this.syncNoticeBanner?.matches?.(':hover')
@@ -2613,6 +2762,8 @@ export class Studio {
       && (this.retryBatchButton?.hidden ?? true)
       && (this.continueBatchButton?.hidden ?? true)
       && (this.dismissBatchButton?.hidden ?? true)
+      && (this.retryClipButton?.hidden ?? true)
+      && (this.dismissClipButton?.hidden ?? true)
       && (this.activityActionBtn?.hidden ?? true)
       && !this.writerCancel?.textContent;
     this.activity.classList.toggle('h3cx-empty', empty);
@@ -3440,6 +3591,7 @@ export class Studio {
     this.host?.history.endGroup();
     this.hideConflictBanner();
     this.hidePersistenceErrorBanner();
+    this.hideModelPreflightBanner();
     this.hideSyncNotice();
     this.hideActivity();
     this.announcer?.clear?.();
@@ -4618,6 +4770,7 @@ export class Studio {
     const managed = host.editor.host.projectAttached === true;
     this.showStory(host);
     this.syncSaveStatus();
+    this.syncModelPreflight?.();
     this.refreshProjectTrigger();
     syncProgressControls(this, host, watch, {batch, batchActive, batchPaused, batchPausedError, batchWarn, managed});
     this.renderNavigation();
