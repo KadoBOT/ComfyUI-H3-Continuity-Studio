@@ -2449,12 +2449,17 @@ def _render_flf2va_bridge(state, parsed, name, folder, manifest, by_index, is_do
         left = int(bridge_spec["left"])
         right = int(bridge_spec["right"])
         ref_n = bridges.EDIT_REF_FRAMES
-        v_b = rules.visible_frames(parsed, after_idx)
-        anchor_a = v_a - left - 1
-        anchor_b = right
+        bounds = bridges.edit_surviving_bounds(parsed, bridge_spec)
+        if bounds is not None:
+            a_min, anchor_a = bounds.a_min, bounds.a_max
+            anchor_b, b_max = bounds.b_min, bounds.b_max
+        else:
+            v_b = rules.visible_frames(parsed, after_idx)
+            a_min, anchor_a = 0, v_a - left - 1
+            anchor_b, b_max = right, v_b - 1
         # Off-grid / <5f-surviving fallback: two separate cut-free 5f surviving reference clips + outer AddGuide.
-        a_indices = [max(0, anchor_a - (ref_n - 1) + i) for i in range(ref_n)]
-        b_indices = [min(v_b - 1, anchor_b + i) for i in range(ref_n)]
+        a_indices = [max(a_min, anchor_a - (ref_n - 1) + i) for i in range(ref_n)]
+        b_indices = [min(b_max, anchor_b + i) for i in range(ref_n)]
         a_ref_srgb = _extract_visible_frames_srgb(folder, parsed, manifest, before_idx, a_indices, width, height, vae=vae)
         b_ref_srgb = _extract_visible_frames_srgb(folder, parsed, manifest, after_idx, b_indices, width, height, vae=vae)
         images_arg = {"video1": a_ref_srgb, "video2": b_ref_srgb}
