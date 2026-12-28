@@ -2906,6 +2906,22 @@ def request_video_build(body, *, managed_owner=None, cancelled=None):
         return {"ok": False, "error": str(error)}
 
 
+def _prune_standalone_stems(folder, name, keep_files=()):
+    """Remove superseded standalone `{name}_stem_*.wav`/`.flac` files except `keep_files`."""
+    prefix = f"{name}_stem_"
+    keep = set(keep_files)
+    try:
+        entries = os.listdir(folder)
+    except OSError:
+        return
+    for file in entries:
+        if file.startswith(prefix) and file.endswith((".wav", ".flac")) and file not in keep:
+            try:
+                os.remove(os.path.join(folder, file))
+            except OSError:
+                pass
+
+
 def request_export_stems(body, *, managed_owner=None, cancelled=None):
     """Export standalone lossless 24-bit WAV or FLAC audio stems (generated, soundtrack slots, combined mix)."""
     if not isinstance(body, dict):
@@ -2933,27 +2949,71 @@ def request_export_stems(body, *, managed_owner=None, cancelled=None):
             _check_cancelled(cancelled)
             manifest = copy.deepcopy(store.load_manifest(folder))
             store.align(manifest, [box.id for box in parsed.boxes])
+            entries = {entry["index"]: entry for entry in manifest["segments"]}
+            stale_cache = {}
+            is_done, _reasons = status_test(parsed, folder, entries, known, context, stale_cache=stale_cache, manifest=manifest)
             count = len(parsed.boxes)
+            placed = store.placed(manifest, count)
+            done = {entry["index"] - 1 for entry in placed if is_done(entry["index"] - 1, entry)}
+            kept = {entry["index"] - 1 for entry in placed if store.has_segment_latents(folder, entry)} - done
+            for i in range(count):
+                if i in done or i in kept:
+                    continue
+                if stacks._box_source_take(parsed, i) is not None or stacks._box_freeze(parsed, i) is not None:
+                    resolved = stacks._resolve_base_entry(folder, parsed, manifest, i)
+                    if (resolved is not None and resolved[1].get("video")
+                            and os.path.isfile(os.path.join(resolved[0], resolved[1]["video"]["file"]))):
+                        done.add(i)
             keys = bridges.splice(parsed, bridge_known, folder=folder, manifest=manifest, pin_target_audio=pin_audio)
             spliced = bridges.spliced(folder, manifest, keys, timeline=parsed) if keys else []
+            current_takes = replacement_candidates.takes(folder, parsed, manifest) if parsed.replacements else None
+            _, replaced, unchecked = replacement_states(folder, parsed, manifest, done, bridge_known, current_takes=current_takes)
+            has_edits = any(stacks.has_clip_edits(parsed, i) for i in range(count))
+            waiting = []
+            if parsed.layers or has_edits:
+                _, waiting = stacks.substitute(folder, parsed, manifest, count, FULL_VIDEO_CRF, partial=False, make=False)
+            track_mode = parsed.tracks is not None
             soundtrack = audio_tracks.marked(parsed, manifest.get('reference_audio'))
             loop_trim = rules.is_loop_trim_active(parsed)
-        # Encode stems outside sequence_lock
+            if unchecked:
+                return {"ok": False, "error": unchecked}
+            if waiting:
+                return {"ok": False, "error": " ".join(waiting)}
+
+        # Run stacks.substitute(..., make=True) and audio encoding outside sequence_lock
         _check_cancelled(cancelled)
-        joined = {**manifest, "segments": store.placed(manifest, count)}
-        ordered = continuity.ordered_parts(joined, spliced, (), timeline=parsed, loop_trim=loop_trim)
-        parts_for_st = continuity.audio_parts(joined, ordered, timeline=parsed) if soundtrack else None
-        final_audio, gen_audio, slot_audios = continuity._assemble_routed_audio(
-            folder,
-            soundtrack,
-            parts_for_st,
-            ordered,
-            loop_wrap=loop_trim,
-            manifest=joined,
-            timeline=parsed,
-            delivery=spec,
-        )
-        stems = media.export_audio_stems(
+        if track_mode:
+            active_bridge_ids = {e["box"] for e in spliced}
+            final_audio, gen_audio, slot_audios = track_output.assemble_audio(
+                folder,
+                name,
+                parsed,
+                manifest,
+                FULL_VIDEO_CRF,
+                mode="full",
+                active_bridges=active_bridge_ids,
+                delivery=spec,
+            )
+        else:
+            view = manifest
+            if parsed.layers or has_edits:
+                view, waiting = stacks.substitute(folder, parsed, manifest, count, FULL_VIDEO_CRF, partial=False, make=True)
+                if waiting:
+                    return {"ok": False, "error": " ".join(waiting)}
+            joined = {**view, "segments": store.placed(view, count)}
+            ordered = continuity.ordered_parts(joined, spliced, replaced, timeline=parsed, loop_trim=loop_trim)
+            parts_for_st = continuity.audio_parts(joined, ordered, timeline=parsed) if soundtrack else None
+            final_audio, gen_audio, slot_audios = continuity._assemble_routed_audio(
+                folder,
+                soundtrack,
+                parts_for_st,
+                ordered,
+                loop_wrap=loop_trim,
+                manifest=joined,
+                timeline=parsed,
+                delivery=spec,
+            )
+        stems = _delivery.export_audio_stems(
             folder,
             name,
             generated=gen_audio,
@@ -2961,6 +3021,8 @@ def request_export_stems(body, *, managed_owner=None, cancelled=None):
             mixed=final_audio,
             stem_format=spec["stem_format"],
         )
+        written_files = {s["file"] for s in stems if isinstance(s, dict) and s.get("file")}
+        _prune_standalone_stems(folder, name, keep_files=written_files)
         items = [
             {
                 **{k: v for k, v in s.items() if k != "path"},
