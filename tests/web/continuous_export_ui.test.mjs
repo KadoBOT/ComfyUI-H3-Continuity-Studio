@@ -5,6 +5,8 @@ import {findAll, installDom} from './fake_dom.mjs';
 import {buildRunRequest} from '../../web/h3c_timeline_editor.mjs';
 import {Studio} from '../../web/h3c_studio.mjs';
 import {idleWatch} from '../../web/h3c_render_watch.mjs';
+import {ContinuousExportClient, parsePreflightResponse} from '../../web/h3c_continuous_export_client.mjs';
+import {bindProjectState, resetToBlankDraft} from '../../web/h3c_project_switch.mjs';
 
 installDom();
 document.addEventListener ??= () => {};
@@ -44,9 +46,9 @@ document.createElement = (tag) => {
 function makeStudio({status, preflightResult, queueResult = {ok: true, prompt_id: 'p1'}, confirmResult = true, projectAttached = false} = {}) {
   const studio = Object.create(Studio.prototype);
   for (const name of [
-    'screen', 'badge', 'hint', 'fullButton', 'exportMasterButton', 'continuousExportButton',
-    'continuousExportLinks', 'continuousExportOpen', 'continuousExportDownload', 'continuousExportNote',
-    'takeButton', 'switchButton', 'fullLinks', 'takeLinks', 'takeOpen', 'takeDownload',
+    'screen', 'badge', 'hint', 'fullButton', 'exportButton',
+    'continuousExportNote', 'continuousExportBar', 'continuousExportCancelButton',
+    'takeButton', 'switchButton', 'takeLinks', 'takeOpen', 'takeDownload',
     'pinButton', 'pinMenu', 'pinNote', 'soundtrackNote',
     'exportStatus', 'exportProgress', 'exportMessage',
   ]) {
@@ -556,4 +558,430 @@ test('Studio Continuous Export opens focus-managed modal instead of globalThis.c
   } finally {
     globalThis.confirm = prevConfirm;
   }
+});
+
+test('ContinuousExportClient shows live notices during preflight/running, supports Cancel with /interrupt and AbortSignal, and preserves focus', async () => {
+  const fetchCalls = [];
+  let currentScope = {projectId: 'proj-a', sequence: 'seq-a'};
+  let preflightSignal = null;
+  let resolvePreflight = null;
+
+  const {studio} = makeStudio({
+    status: {
+      ok: true,
+      boxes: [{id: 'a', status: 'done'}, {id: 'b', status: 'done'}],
+      video_export: {mode: 'full', can_build: true, ready: false, master_ready: false, building: false},
+    },
+  });
+  studio.exportButton.hidden = false;
+  studio.exportButton.disabled = false;
+  let focusedEl = null;
+  studio.exportButton.focus = () => { focusedEl = studio.exportButton; };
+  studio.continuousExportCancelButton.focus = () => { focusedEl = studio.continuousExportCancelButton; };
+  const dialog = studio.openExportDialog();
+  const quickContinuousBtn = findAll(dialog, (n) => n.classList?.contains('h3cx-export-quick-continuous'))[0];
+  assert.ok(quickContinuousBtn);
+
+  const client = new ContinuousExportClient({
+    getScope: () => currentScope,
+    getNodeId: () => '1',
+    fetchImpl: async (url, init = {}) => {
+      fetchCalls.push({url, init});
+      return {ok: true, status: 200, json: async () => ({}), text: async () => '{}'};
+    },
+    onChange: () => studio.refresh(),
+  });
+  studio.host.continuousExportClient = client;
+  studio.host.projectId = 'proj-a';
+  studio.host.sequenceName = () => currentScope.sequence;
+  studio.host.preflightContinuousExport = (_opts, {signal} = {}) => {
+    preflightSignal = signal;
+    return new Promise((resolve, reject) => {
+      resolvePreflight = resolve;
+      signal?.addEventListener?.('abort', () => {
+        const err = new Error('Aborted');
+        err.name = 'AbortError';
+        reject(err);
+      });
+    });
+  };
+  studio.host.queueContinuousExport = async (_opts, {generation} = {}) => {
+    client.beginQueuing('prompt-live-1', {generation});
+    client.markRunning('prompt-live-1', generation);
+    return {ok: true, prompt_id: 'prompt-live-1'};
+  };
+  studio.host.cancelContinuousExport = () => client.cancel();
+
+  // 1) Starting preflight immediately shows checking notice & cancel button while continuous export trigger is busy
+  const req1 = studio.requestContinuousExport();
+  assert.equal(client.phase, 'checking');
+  assert.equal(studio.exportButton.getAttribute('aria-busy'), 'true');
+  assert.equal(quickContinuousBtn.disabled, true);
+  assert.equal(quickContinuousBtn.getAttribute('aria-busy'), 'true');
+  assert.equal(studio.continuousExportNote.hidden, false);
+  assert.match(studio.continuousExportNote.textContent, /Checking sequence/i);
+  assert.equal(studio.continuousExportCancelButton.hidden, false);
+  assert.ok(preflightSignal);
+  assert.equal(preflightSignal.aborted, false);
+
+  // 2) Cancelling during preflight aborts the request, hides cancel button, restores focus, and shows cancelled notice
+  const prevActive = document.activeElement;
+  document.activeElement = studio.continuousExportCancelButton;
+  try {
+    await studio.cancelContinuousExport();
+    await req1;
+  } finally {
+    document.activeElement = prevActive;
+  }
+  assert.equal(preflightSignal.aborted, true);
+  assert.equal(client.phase, 'cancelled');
+  assert.equal(client.busy, false);
+  assert.equal(studio.exportButton.getAttribute('aria-busy'), 'false');
+  assert.equal(quickContinuousBtn.disabled, false);
+  assert.equal(studio.continuousExportCancelButton.hidden, true);
+  assert.equal(focusedEl, studio.exportButton);
+  assert.equal(studio.continuousExportNote.hidden, false);
+  assert.match(studio.continuousExportNote.textContent, /cancelled/i);
+
+  // 3) Completing preflight transitions to running with visible notice, and Cancel calls /interrupt
+  studio.host.preflightContinuousExport = async () => ({ok: true, eligible: true, warnings: []});
+  const req2 = await studio.requestContinuousExport();
+  assert.equal(req2.ok, true);
+  assert.equal(client.phase, 'running');
+  assert.equal(studio.exportButton.getAttribute('aria-busy'), 'true');
+  assert.equal(quickContinuousBtn.disabled, true);
+  assert.equal(studio.continuousExportNote.hidden, false);
+  assert.match(studio.continuousExportNote.textContent, /Exporting continuous latent master/i);
+  assert.equal(studio.continuousExportCancelButton.hidden, false);
+
+  await studio.cancelContinuousExport();
+  assert.equal(client.phase, 'cancelled');
+  assert.equal(client.busy, false);
+  assert.equal(studio.exportButton.getAttribute('aria-busy'), 'false');
+  assert.equal(quickContinuousBtn.disabled, false);
+  assert.equal(studio.continuousExportCancelButton.hidden, true);
+  assert.ok(fetchCalls.some((c) => c.url === '/interrupt' && JSON.parse(c.init.body).prompt_id === 'prompt-live-1'));
+  studio.closeExportDialog();
+  client.dispose();
+});
+
+test('ContinuousExportClient reconciles success, error, and gone states from /queue and /history/{id} on visibilitychange and watchdog', async () => {
+  const intervals = [];
+  const cleared = [];
+  let nextTimerId = 1;
+  let queuePayload = {queue_running: [], queue_pending: []};
+  let historyPayload = {};
+
+  const {studio} = makeStudio({
+    status: {
+      ok: true,
+      boxes: [{id: 'a', status: 'done'}],
+      video_export: {mode: 'full', can_build: true, ready: false, master_ready: false, building: false},
+    },
+  });
+  studio.host.projectId = 'proj-rec';
+  studio.host.sequenceName = () => 'seq-rec';
+
+  const client = new ContinuousExportClient({
+    getScope: () => ({projectId: 'proj-rec', sequence: 'seq-rec'}),
+    getNodeId: () => '7',
+    fetchImpl: async (url) => {
+      if (url === '/queue') {
+        return {ok: true, status: 200, json: async () => queuePayload};
+      }
+      if (url.startsWith('/history/')) {
+        return {ok: true, status: 200, json: async () => historyPayload};
+      }
+      return {ok: true, status: 200, json: async () => ({})};
+    },
+    onChange: () => studio.refresh(),
+    setIntervalFn: (fn, ms) => {
+      const id = nextTimerId++;
+      intervals.push({id, fn, ms});
+      return id;
+    },
+    clearIntervalFn: (id) => { cleared.push(id); },
+  });
+  studio.host.continuousExportClient = client;
+
+  // 1) Export finishes while tab is hidden -> reconcile recovers h3c_continuous_export output & enables links
+  const g1 = client.beginQueuing('p-done');
+  client.markRunning('p-done', g1);
+  assert.equal(client.hasWatchdog, true);
+  assert.equal(intervals.length, 1);
+
+  queuePayload = {queue_running: [], queue_pending: []};
+  historyPayload = {
+    'p-done': {
+      status: {status_str: 'success'},
+      outputs: {
+        '7': {
+          h3c_continuous_export: [{
+            ok: true,
+            info: 'Continuous latent master: /out/seq-rec_continuous.mp4 — 1 scene.',
+            file: {filename: 'seq-rec_continuous.mp4', subfolder: 'h3_sequences/seq-rec', type: 'output'},
+          }],
+        },
+      },
+    },
+  };
+  await client.reconcile();
+  assert.equal(client.phase, 'complete');
+  assert.equal(client.busy, false);
+  assert.equal(client.hasWatchdog, false);
+  const dialog = studio.openExportDialog();
+  const contLink = findAll(dialog, (n) => n.tagName === 'A' && n.download === 'seq-rec_continuous.mp4')[0];
+  assert.ok(contLink, 'Continuous MP4 download chip should appear in Export dialog');
+  assert.match(studio.continuousExportNote.textContent, /1 scene/);
+  studio.closeExportDialog();
+
+  // 2) Export fails while WebSocket is disconnected -> watchdog tick clears busy and shows failure reason
+  const g2 = client.beginQueuing('p-err');
+  client.markRunning('p-err', g2);
+  historyPayload = {
+    'p-err': {
+      status: {
+        status_str: 'error',
+        messages: [['execution_error', {exception_message: 'CUDA out of memory'}]],
+      },
+      outputs: {},
+    },
+  };
+  await intervals[intervals.length - 1].fn();
+  // Wait microtask tick for async reconcile invoked by watchdog
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(client.phase, 'error');
+  assert.equal(client.busy, false);
+  assert.match(client.error ?? '', /CUDA out of memory/);
+  assert.match(studio.continuousExportNote.textContent, /CUDA out of memory/);
+
+  // 3) Export disappears from queue & history -> clears busy with recovery message
+  const g3 = client.beginQueuing('p-gone');
+  client.markRunning('p-gone', g3);
+  historyPayload = {};
+  await client.reconcile();
+  assert.equal(client.phase, 'error');
+  assert.equal(client.busy, false);
+  assert.match(client.error ?? '', /no longer in the ComfyUI queue/i);
+
+  // 4) dispose() clears active watchdog timer
+  const g4 = client.beginQueuing('p-disp');
+  client.markRunning('p-disp', g4);
+  const activeTimerId = intervals[intervals.length - 1].id;
+  client.dispose();
+  assert.ok(cleared.includes(activeTimerId));
+});
+
+test('parsePreflightResponse handles HTTP 502 HTML and invalid JSON without throwing SyntaxError', async () => {
+  const html502 = await parsePreflightResponse({
+    ok: false,
+    status: 502,
+    statusText: 'Bad Gateway',
+    text: async () => '<html><head><title>502 Bad Gateway</title></head><body><h1>502 Bad Gateway</h1></body></html>',
+  });
+  assert.equal(html502.ok, false);
+  assert.equal(html502.status, 502);
+  assert.match(html502.error, /502/);
+  assert.match(html502.error, /Bad Gateway/);
+
+  const badJson200 = await parsePreflightResponse({
+    ok: true,
+    status: 200,
+    text: async () => '<html>unexpected proxy page</html>',
+  });
+  assert.equal(badJson200.ok, false);
+  assert.match(badJson200.error, /non-JSON|invalid JSON/i);
+});
+
+test('Project switching and blank draft reset clear continuous export links/notes and ignore stale callbacks', () => {
+  let activeProject = {projectId: 'proj-1', sequence: 'seq-1'};
+  const {studio} = makeStudio({
+    status: {
+      ok: true,
+      boxes: [{id: 'a', status: 'done'}],
+      video_export: {mode: 'full', can_build: true, ready: false, master_ready: false, building: false},
+    },
+  });
+  const client = new ContinuousExportClient({
+    getScope: () => activeProject,
+    onChange: () => studio.refresh(),
+  });
+  studio.host.continuousExportClient = client;
+  Object.defineProperty(studio.host, 'projectId', {get: () => activeProject.projectId});
+  studio.host.sequenceName = () => activeProject.sequence;
+  studio.host.node = {properties: {}, setDirtyCanvas() {}};
+  studio.host.projectStore = {bind() {}, cancelPending() {}};
+  studio.host.saved = {clearConflict() {}, cancelPending() {}};
+  studio.host.writeTimeline = () => {};
+  studio.host.editor.load = () => {};
+  studio.host.editor.setStatus = () => {};
+
+  const dialog = studio.openExportDialog();
+  const hasContChip = () => findAll(dialog, (n) => n.tagName === 'A' && n.download === 'seq-1_continuous.mp4').length > 0;
+
+  client.handleExecuted({
+    ok: true,
+    info: 'Exported seq-1',
+    file: {filename: 'seq-1_continuous.mp4', subfolder: 'h3_sequences/seq-1', type: 'output'},
+  });
+  assert.equal(hasContChip(), true);
+  assert.equal(studio.continuousExportNote.hidden, false);
+
+  // Even before reset, switching scope hides prior project's links/notice
+  activeProject = {projectId: 'proj-2', sequence: 'seq-2'};
+  studio.refresh();
+  assert.equal(hasContChip(), false);
+  assert.equal(studio.continuousExportNote.hidden, true);
+
+  // bindProjectState resets client cleanly
+  activeProject = {projectId: 'proj-1', sequence: 'seq-1'};
+  studio.refresh();
+  assert.equal(hasContChip(), true);
+  bindProjectState(studio.host, {id: 'proj-2', sequence: 'seq-2', revision: 1, timeline: {version: 1, prompt: '', boxes: []}});
+  activeProject = {projectId: 'proj-2', sequence: 'seq-2'};
+  studio.refresh();
+  assert.equal(client.phase, 'idle');
+  assert.equal(hasContChip(), false);
+  assert.equal(studio.continuousExportNote.hidden, true);
+  studio.closeExportDialog();
+
+  // Stale handleExecuted from prior project while busy on proj-2 is ignored
+  const gen = client.beginQueuing('p-proj2');
+  client.markRunning('p-proj2', gen);
+  const accepted = client.handleExecuted(
+    {ok: true, info: 'Stale proj-1', file: {filename: 'stale.mp4', subfolder: '', type: 'output'}},
+    {scope: {projectId: 'proj-1', sequence: 'seq-1'}},
+  );
+  assert.equal(accepted, false);
+  assert.equal(client.phase, 'running');
+
+  // resetToBlankDraft clears client
+  resetToBlankDraft(studio.host, {title: 'Fresh Draft'});
+  assert.equal(client.phase, 'idle');
+  assert.equal(client.busy, false);
+  client.dispose();
+});
+
+test('TimelineHost pre-binds promptId before /prompt resolves, blocks newProjectBusy while exporting, and handles HTTP 502 preflight', async () => {
+  const mock = globalThis.__h3cContExportMock;
+  assert.ok(mock, 'TimelineHost mock must be registered by earlier test');
+  const {TimelineHost} = await import('../../web/h3c_timeline.js');
+
+  const node = {
+    id: 9,
+    type: 'H3C_Timeline',
+    title: 'Timeline',
+    inputs: [],
+    outputs: [],
+    properties: {},
+    size: [420, 120],
+    widgets: [
+      {name: 'name', value: 'fast-err-seq'},
+      {name: 'timeline', value: JSON.stringify({version: 1, boxes: [{id: 'b1', frames: 39, prompt: 'One'}]})},
+      {name: 'context_frames', value: 39},
+    ],
+    addWidget(type, name, value, cb, options = {}) { return {type, name, value, callback: cb, options}; },
+    addDOMWidget(name, type, element, options = {}) { return {name, type, element, options}; },
+    setDirtyCanvas() {},
+  };
+  const prevRootGraph = mock.rootGraph;
+  const prevFetch = mock.fetchImpl;
+  const prevGraphToPrompt = mock.graphToPrompt;
+  mock.rootGraph = {_nodes: [node], links: new Map(), getNodeById: (id) => (id === 9 ? node : null)};
+  node.graph = mock.rootGraph;
+  mock.graphToPrompt = async () => ({
+    workflow: {nodes: [{id: 9, type: 'H3C_Timeline'}, {id: 10, type: 'H3C_SaveSegment'}]},
+    output: {
+      '9': {
+        class_type: 'H3C_Timeline',
+        inputs: {
+          name: 'fast-err-seq',
+          timeline: JSON.stringify({version: 1, boxes: [{id: 'b1', frames: 39, prompt: 'One'}]}),
+        },
+      },
+      '10': {class_type: 'H3C_SaveSegment', inputs: {images: ['9', 0]}},
+    },
+  });
+
+  const host = new TimelineHost(node);
+  try {
+    // 1) Fast execution_error arriving BEFORE /prompt resolves still matches pre-bound promptId
+    let releasePrompt = null;
+    let postedPromptId = null;
+    mock.fetchImpl = async (url, init = {}) => {
+      if (url === '/object_info') {
+        return {ok: true, status: 200, json: async () => ({H3C_SaveSegment: {output_node: true}}), text: async () => '{}'};
+      }
+      if (url === '/prompt') {
+        postedPromptId = JSON.parse(init.body).prompt_id;
+        return new Promise((resolve) => {
+          releasePrompt = () => resolve({
+            ok: true,
+            status: 200,
+            json: async () => ({prompt_id: postedPromptId}),
+            text: async () => JSON.stringify({prompt_id: postedPromptId}),
+          });
+        });
+      }
+      if (url === '/h3c/timeline/continuous-export/preflight') {
+        return {
+          ok: false,
+          status: 502,
+          statusText: 'Bad Gateway',
+          text: async () => '<html><body>502 Bad Gateway</body></html>',
+        };
+      }
+      return {ok: true, status: 200, json: async () => ({ok: true}), text: async () => '{"ok":true}'};
+    };
+
+    const queuePromise = host.queueContinuousExport();
+    // Wait until /prompt has been posted
+    for (let i = 0; i < 20 && !postedPromptId; i += 1) {
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    assert.ok(postedPromptId, 'prompt_id must be generated and posted');
+    assert.equal(host.continuousExportState.busy, true);
+    assert.equal(host.continuousExportState.promptId, postedPromptId);
+    assert.ok(host.newProjectBusy(), 'newProjectBusy() must block while Continuous Export is active');
+
+    // Emit execution_error BEFORE /prompt resolves
+    mock.emit('execution_error', {prompt_id: postedPromptId, exception_message: 'Fast VAE failure'});
+    assert.equal(host.continuousExportState.busy, false);
+    assert.match(host.continuousExportState.error ?? '', /Fast VAE failure/);
+
+    // Resolving /prompt later must NOT re-enter running/busy state
+    releasePrompt();
+    await queuePromise;
+    assert.equal(host.continuousExportState.busy, false);
+    assert.match(host.continuousExportState.error ?? '', /Fast VAE failure/);
+    assert.equal(host.newProjectBusy(), null);
+
+    // 2) preflightContinuousExport returns structured {ok: false, error} on HTTP 502 HTML without SyntaxError
+    const pf502 = await host.preflightContinuousExport();
+    assert.equal(pf502.ok, false);
+    assert.equal(pf502.status, 502);
+    assert.match(pf502.error, /502/);
+  } finally {
+    node.onRemoved?.();
+    assert.equal(host.continuousExportClient.hasWatchdog, false);
+    mock.rootGraph = prevRootGraph;
+    mock.fetchImpl = prevFetch;
+    mock.graphToPrompt = prevGraphToPrompt;
+  }
+});
+
+test('Studio.requestContinuousExport preserves read-only and projectAttached guards', async () => {
+  const status = {
+    ok: true,
+    boxes: [{id: 'a', status: 'done'}],
+    video_export: {mode: 'full', can_build: true, ready: false, master_ready: false, building: false},
+  };
+  const attached = makeStudio({status, projectAttached: true, preflightResult: {ok: true, eligible: true}});
+  assert.equal(await attached.studio.requestContinuousExport(), null);
+  assert.equal(attached.preflightCalls.length, 0);
+
+  const ro = makeStudio({status, preflightResult: {ok: true, eligible: true}});
+  ro.studio.host.editor.readOnly = ['future_feature'];
+  assert.equal(await ro.studio.requestContinuousExport(), null);
+  assert.equal(ro.preflightCalls.length, 0);
 });
