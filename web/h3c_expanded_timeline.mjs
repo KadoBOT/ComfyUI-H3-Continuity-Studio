@@ -1,26 +1,26 @@
 // Pure model, routing helpers, and high-performance Full-Screen Expanded Timeline + Floating Composer.
 // Zero DOM dependencies in exported pure helpers; projects strictly existing Timeline schema fields.
-import * as model from './h3c_timeline_model.mjs?v=368cf386ba7a';
+import * as model from './h3c_timeline_model.mjs?v=0c549fb90c70';
 import * as tracks from './h3c_tracks.mjs?v=4b50c85b60ed';
-import { continueAfterStack, onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=368cf386ba7a';
-import { CUT_TRANSITION_TYPE_OPTIONS, WIPE_DIRECTION_OPTIONS, bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=3ac273d6730f';
+import { continueAfterStack, onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=0c549fb90c70';
+import { CUT_TRANSITION_TYPE_OPTIONS, WIPE_DIRECTION_OPTIONS, bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=ec97216bbb67';
 import { outputWindows, resolveWindows, timelineAudioParts } from './h3c_audio_windows.mjs?v=9d075bc9044f';
-import { removeAudioClip } from './h3c_audio_lanes.mjs?v=447e89a45d74';
+import { removeAudioClip } from './h3c_audio_lanes.mjs?v=967f389cd883';
 import { compilePromptSpec, createEmptyPromptSpec, normalizePromptSpec, rawToPromptSpec } from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
 import { readPromptFields } from './h3c_prompt_fields.mjs?v=943fd306aba3';
-import { shotTiming } from './h3c_prompt_shots.mjs?v=55e15a142694';
-import { CAMERA_CUE_KEYS as PICKER_CAMERA_KEYS, computeCameraCuePatch, summarizeShotCamera } from './h3c_camera_picker.mjs?v=2639b558ca15';
+import { shotTiming } from './h3c_prompt_shots.mjs?v=cd3a9256e82c';
+import { CAMERA_CUE_KEYS as PICKER_CAMERA_KEYS, computeCameraCuePatch, summarizeShotCamera } from './h3c_camera_picker.mjs?v=fe11201602af';
 import CAMERA_CATALOG from './h3c_camera_catalog.mjs?v=4490ff3449e4';
-import { picturesAt, scheduleFor, scheduleWithout } from './h3c_cast.mjs?v=6b4b756e2365';
-import { ensureFocusStyle, replaceChanged, setText, showImages } from './h3c_dom.mjs?v=7a0ce54141c4';
+import { picturesAt, scheduleFor, scheduleWithout } from './h3c_cast.mjs?v=2b5cf248241a';
+import { ensureFocusStyle, replaceChanged, setAccessibleLabel, setText, showImages } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { attachAccessibleSlider, formatFrameTime, preserveHandleFocus } from './h3c_accessible_handle.mjs?v=133fb6cc0c0e';
 import { createModalFocusManager } from './h3c_focus_trap.mjs?v=a396242629cf';
-import { icon } from './h3c_icons.mjs?v=1f3366d94644';
-import { bindMenuPopover, bindSelectableGroup } from './h3c_a11y.mjs?v=a33e4bac1945';
-import { adoptEndpointGuides } from './h3c_shot_preview.mjs?v=368cf386ba7a';
+import { icon } from './h3c_icons.mjs?v=25a0c476d0fe';
+import { bindMenuPopover, bindSelectableGroup } from './h3c_a11y.mjs?v=86429c164546';
+import { adoptEndpointGuides } from './h3c_shot_preview.mjs?v=0c549fb90c70';
 import { loadAudio, loaded } from './h3c_waveform.mjs?v=162256e10b5b';
-import { hasVideoDragFiles, isVideoFile } from './h3c_video_import.mjs?v=435bd418f438';
-import { markCommittedNumberInput } from './h3c_history.mjs?v=06a787ec04ac';
+import { hasVideoDragFiles, isVideoFile } from './h3c_video_import.mjs?v=a7f3e6ee9e61';
+import { markCommittedNumberInput } from './h3c_history.mjs?v=efae2d75c974';
 import {
   MEMORY_MODES,
   MEMORY_MODE_MAP,
@@ -36,8 +36,8 @@ import {
   isSnapBypass,
   createPixelTrackAdapter,
   bindPointerDrag,
-} from './h3c_timeline_interactions.mjs?v=17b1a598fd61';
-import { placeClip } from './h3c_track_editor.mjs?v=b91d03078c93';
+} from './h3c_timeline_interactions.mjs?v=590541abafbc';
+import { placeClip } from './h3c_track_editor.mjs?v=2baaeb3a54a4';
 
 function scheduleScrubRaf(cb) {
   if (typeof globalThis.requestAnimationFrame === 'function') {
@@ -3954,12 +3954,12 @@ export class ExpandedTimeline {
       const box = el('button', 'h3cet-bridge-spacer-box');
       box.type = 'button';
       box.dataset.bridgeSpacerFor = br.before;
-      box.setAttribute('aria-label', `Bridge spacer before Clip ${it.boxIndex + 1} (${model.seconds(it.frames)} s)`);
       box.title = `Inserted bridge before Clip ${it.boxIndex + 1} (+${model.seconds(it.frames)} s) — click to inspect in Bridges lane`;
       const pill = el('span', 'h3cet-bridge-spacer-pill', `+${model.seconds(it.frames)}s bridge`);
       const arrow = el('span', 'h3cet-bridge-spacer-arrow', '↓');
       arrow.setAttribute('aria-hidden', 'true');
       box.append(pill, arrow);
+      setAccessibleLabel(box, { description: `Bridge spacer before Clip ${it.boxIndex + 1} (${model.seconds(it.frames)} s)` });
       const selectSpacer = (event) => {
         event.stopPropagation();
         this._closeSubPopover();
@@ -5663,7 +5663,6 @@ export class ExpandedTimeline {
         cell.type = 'button';
         cell.style.width = `${w}px`;
         cell.dataset.promptBridge = br.before;
-        cell.setAttribute('aria-label', `Edit Bridge before Clip ${it.boxIndex + 1} prompt`);
 
         const head = el('div', 'h3cet-p-head');
         const camPill = el('span', 'h3cet-p-pill', it.cameraLabel || 'Bridge');
@@ -5676,6 +5675,7 @@ export class ExpandedTimeline {
         const meta = el('span', 'h3cet-p-foot-meta', `${model.seconds(it.frames)} s · ${it.mode === 'flf2va' ? 'FLF' : 'INS'}`);
         foot.append(meta);
         cell.append(head, preview, foot);
+        setAccessibleLabel(cell, { description: `Edit Bridge before Clip ${it.boxIndex + 1} prompt` });
         cell.addEventListener('click', (event) => {
           event.stopPropagation();
           this._closeSubPopover();
@@ -5696,7 +5696,6 @@ export class ExpandedTimeline {
       cell.style.width = `${w}px`;
       cell.dataset.promptClip = box.id;
       cell.dataset.widthTier = cardWidthTier(w);
-      cell.setAttribute('aria-label', `Edit Clip ${idx + 1} prompt and settings`);
 
       const head = el('div', 'h3cet-p-head');
       const pillsWrap = el('span', 'h3cet-group');
@@ -5722,6 +5721,7 @@ export class ExpandedTimeline {
       footMem.hidden = true;
       foot.append(footMeta, footMem);
       cell.append(head, preview, foot);
+      setAccessibleLabel(cell, { description: `Edit Clip ${idx + 1} prompt and settings` });
 
       cell.addEventListener('click', (event) => {
         event.stopPropagation();
@@ -5790,6 +5790,7 @@ export class ExpandedTimeline {
         setText(entry.camPill, it.cameraLabel || 'Bridge');
         setText(entry.preview, txt || 'Click to write bridge prompt…');
         entry.preview.classList.toggle('is-placeholder', !txt);
+        setAccessibleLabel(entry.cell, { description: `Edit Bridge before Clip ${it.boxIndex + 1} prompt` });
         continue;
       }
       const box = it.box;
@@ -5838,6 +5839,7 @@ export class ExpandedTimeline {
       entry.cell.classList.toggle('is-layer-b', Boolean(layerId));
       if (layerId) entry.cell.dataset.promptLayer = layerId;
       else delete entry.cell.dataset.promptLayer;
+      setAccessibleLabel(entry.cell, { description: `Edit Clip ${idx + 1} prompt and settings` });
     }
   }
 
