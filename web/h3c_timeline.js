@@ -28,7 +28,7 @@ import {
   resumeBatch as resumeServerBatch,
   stopScopedRuns,
 } from './h3c_batch_client.mjs?v=6a3d9fde19aa';
-import { DEFAULT_AHEAD, QueueFeed, feedNote, lookupRunState, queueAhead } from './h3c_queue_feed.mjs?v=a4e5993109fe';
+import { DEFAULT_AHEAD, QueueFeed, feedNote, lookupRunState, lookupRunStates, queueAhead } from './h3c_queue_feed.mjs?v=e716477f6f11';
 import { studio } from './h3c_studio.mjs?v=591da827d8d8';
 import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=60c5215d2603';
 import { optionalSocketsExpanded, setOptionalSocketsExpanded, syncOptionalSockets } from './h3c_timeline_sockets.mjs?v=9790516d25b4';
@@ -43,6 +43,7 @@ import {boundarySnapshot} from './h3c_frame_images.mjs?v=3d8b91c885ad';
 import {stillPromptSource,sameStillPromptSource} from './h3c_still_prompt_preparation.mjs?v=b78ea5a4b1e6';
 import { TakesClient, reconcileMissingNote } from './h3c_takes.mjs?v=12fc0b1aa2a9';
 import {ProjectSession, cloneJSON, forkProject, parseJSON, projectErrorMessage, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
+import {registerProjectAssets} from './h3c_project_assets.mjs?v=cd15f9af2dc4';
 import {TimelineHistory, activeTakesDiff, dropReceipts, withLiveReceipts} from './h3c_history.mjs?v=beac86864965';
 import {confirmRegeneration} from './h3c_regeneration.mjs?v=66a6c378db9f';
 
@@ -3425,6 +3426,7 @@ export class TimelineHost {
         cancel: ids => api.fetchApi('/queue', {method: 'POST', headers: {'Content-Type': 'application/json'},
           body: JSON.stringify({delete: ids})}),
         lookup: id => this.runState(id),
+        lookupBatch: ids => this.runStates(ids),
         listen: (type, handler) => {
           const listener = event => handler(event.detail);
           api.addEventListener(type, listener);
@@ -3552,6 +3554,10 @@ export class TimelineHost {
   // Where ComfyUI has a run: still in its queue, or finished in its history.
   async runState(id) {
     return lookupRunState(id, (...args) => api.fetchApi(...args));
+  }
+
+  async runStates(ids) {
+    return lookupRunStates(ids, (...args) => api.fetchApi(...args));
   }
 
   settingChanged(name) {
@@ -3946,7 +3952,7 @@ export class TimelineHost {
     if (reopen) this.openStudio(page, {link: false});
   }
 
-  async uploadProjectAsset(file, kind, expectedHash) {
+  async uploadProjectAsset(file, kind, expectedHash, {probeAudio = true} = {}) {
     const body = new FormData(); body.append('kind', kind); body.append('file', file);
     if (expectedHash) body.append('expected_sha256', expectedHash);
     const response = await api.fetchApi('/h3c/api/v1/assets', {method: 'POST', body});
@@ -3954,70 +3960,19 @@ export class TimelineHost {
     if (!response.ok) throw new Error(asset.error?.message ?? 'Could not upload project source.');
     const uploaded = this.node.properties.h3c_uploaded_assets ??= [];
     const sourceFile = asset.files[kind]; uploaded.push({asset_id: asset.id, file: sourceFile});
-    return {file: sourceFile, title: file.name ?? sourceFile.filename,
-      ...(kind === 'audio' ? await this.audioInfo(sourceFile) : {})};
+    return {asset_id: asset.id, file: sourceFile, title: file.name ?? sourceFile.filename,
+      ...(kind === 'audio' && probeAudio ? await this.audioInfo(sourceFile) : {})};
   }
 
   async registerProjectFiles(body) {
-    const line = body.timeline;
-    const old = this.project.project?.inspection?.timeline ?? this.project.project?.timeline ?? {};
-    const fileKey = file => stringifyJSON([file?.type, file?.subfolder ?? '', file?.filename]);
-    const targets = value => [
-      ...Object.entries(value.reference_replacements??{}).map(([slot,item])=>({file:item.file,binding:{kind:'reference_replacement',slot}})),
-      ...(value.pictures ?? []).map(item => ({file: item.file, binding: {kind: 'picture', slot: item.slot, ...(item.title ? {title: item.title} : {})}})),
-      ...(value.audio_clips ?? []).map(item => ({file: item.file, binding: {kind: 'audio_clip', slot: item.slot}})),
-      ...(value.voice_clips ?? []).map(item => ({file: item.file, binding: {kind: 'voice_clip', slot: item.slot}})),
-      ...(value.plates ?? []).map(item => ({file: item.image, binding: {kind: 'plate', id: item.id}})),
-      ...(value.boxes ?? []).flatMap(box => (box.previews ?? []).map(item => ({file: item.guide,
-        binding: {kind: 'guide', box: box.id, ...(item.target ? {target: item.target} : {shot: item.shot})}}))),
-      ...[...(value.boxes ?? []).flatMap(box=>(box.previews ?? []).flatMap(item=>item.images ?? [])),
-          ...(value.still_requests ?? []).flatMap(item=>item.images ?? []),
-          ...(value.reference_preparation?.assets??[]).flatMap(item=>item.candidates??[])].map(image=>({file: image.file,
-        binding:{kind:'candidate',request_id:image.request_id,prompt_id:image.prompt_id,batch_index:image.batch_index}}))
-    ].filter(item => item.file);
-    const identity = binding => stringifyJSON([binding.kind, binding.slot, binding.id, binding.box,
-      binding.kind==='guide' ? binding.target ?? (binding.shot===1?{kind:'first'}:{kind:'shot',shot:binding.shot}) : null,
-      binding.request_id,binding.prompt_id,binding.batch_index]);
-    const desired = [...new Map(targets(line).map(item=>[identity(item.binding),item])).values()], prior = targets(old);
     let bindings = cloneJSON(body.assets ?? []);
-    for (const target of desired) {
-      const was = prior.find(item => identity(item.binding) === identity(target.binding));
-      const registered = bindings.some(asset => asset.bindings.some(binding => identity(binding) === identity(target.binding)));
-      if (registered && was && fileKey(was.file) === fileKey(target.file)) {
-        if (target.binding.kind === 'picture') for (const asset of bindings) for (const binding of asset.bindings) {
-          if (identity(binding) !== identity(target.binding)) continue;
-          if (target.binding.title) binding.title = target.binding.title; else delete binding.title;
-        }
-        continue;
-      }
-      let upload = this.node.properties.h3c_uploaded_assets?.find(item => fileKey(item.file) === fileKey(target.file));
-      if (!upload) {
-        const response = await api.fetchApi(`/view?${new URLSearchParams(target.file)}`);
-        if (!response.ok) throw new Error('Could not read the selected source for this project.');
-        const role = target.binding.kind==='reference_replacement'
-          ? {image:'picture',video:'video',audio:'audio',video_audio:'audio'}[referenceType(target.binding.slot)]
-          : ['audio_clip', 'voice_clip'].includes(target.binding.kind) ? 'audio'
-          : ['plate', 'guide', 'candidate'].includes(target.binding.kind) ? 'guide' : 'picture';
-        const source = await response.blob();
-        await this.uploadProjectAsset(new File([source], target.file.filename), role);
-        upload = this.node.properties.h3c_uploaded_assets.at(-1);
-      }
-      bindings = bindings.map(asset => ({...asset, bindings: asset.bindings.filter(binding => identity(binding) !== identity(target.binding))}));
-      bindings.push({asset_id: upload.asset_id, bindings: [target.binding]});
-      // Use the registered role file in the editable document after ingestion.
-      for(const authored of targets(line).filter(item=>identity(item.binding)===identity(target.binding)))
-        Object.assign(authored.file, upload.file);
-    }
-    const active = new Set(desired.map(item => identity(item.binding)));
-    const textHash = line.timed_text?.source_sha256;
-    bindings = bindings.map(asset => ({...asset, bindings: asset.bindings.filter(binding => binding.kind !== 'whisper'
-      || binding.source_sha256 === textHash)}));
-    if (textHash && !bindings.some(asset => asset.bindings.some(binding => binding.kind === 'whisper'))) {
-      // Asset IDs identify original bytes; this also restores a prior source on Undo.
-      bindings.push({asset_id: `asset_${textHash}`, bindings: [{kind: 'whisper', source_sha256: textHash}]});
-    }
-    body.assets = bindings.map(asset => ({...asset, bindings: asset.bindings.filter(binding => binding.kind === 'whisper'
-      || (binding.kind === 'picture' && Number(binding.slot.slice(5)) <= 16) || active.has(identity(binding)))})).filter(asset => asset.bindings.length);
+    await registerProjectAssets(body, {
+      bindings,
+      priorTimeline: this.project.project?.inspection?.timeline ?? this.project.project?.timeline ?? {},
+      uploadedAssets: this.node.properties.h3c_uploaded_assets,
+      fetchFile: file => api.fetchApi(`/view?${new URLSearchParams(file)}`),
+      uploadAsset: (file, role) => this.uploadProjectAsset(file, role, undefined, {probeAudio: false}),
+    });
   }
 }
 
