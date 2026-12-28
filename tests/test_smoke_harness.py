@@ -187,6 +187,7 @@ class ScenarioFilesTest(unittest.TestCase):
 
         p2b = json.loads((smoke_dir / "s1_phase2b.json").read_text(encoding="utf-8"))
         patched_p2b = smoke.arm_graph(canonical, p2b["arms"]["refine1"])
+        self.assertEqual(patched_p2b["ps_split"]["inputs"]["step"], 3)
         self.assertEqual(patched_p2b["ps_refine"]["inputs"]["latent_image"], ["sampler", 0])
         self.assertEqual(patched_p2b["ps_refine"]["inputs"]["guider"], ["guider", 0])
         self.assertEqual(patched_p2b["video_decode"]["inputs"]["samples"], ["ps_refine", 0])
@@ -242,6 +243,77 @@ class SemanticPatcherTest(unittest.TestCase):
             patched = smoke.arm_graph(GRAPH, {"graph": {"1": {"inputs": {"width": 512}}}})
         self.assertEqual(patched["1"]["inputs"]["width"], 512)
 
+    def test_split_sigmas_step_bounds_validation(self):
+        for bad_step in (0, 4, 7):
+            with self.subTest(bad_step=bad_step):
+                with self.assertRaises(smoke.GraphPatchError) as ctx:
+                    smoke.arm_graph(
+                        self.canonical,
+                        {
+                            "graph": {
+                                "ps_split": {
+                                    "class_type": "SplitSigmas",
+                                    "inputs": {
+                                        "sigmas": {"$link": {"role": "sampler", "input": "sigmas"}},
+                                        "step": bad_step,
+                                    },
+                                }
+                            }
+                        },
+                    )
+                self.assertIn("SplitSigmas", str(ctx.exception))
+
+        for valid_step in (1, 3):
+            with self.subTest(valid_step=valid_step):
+                patched = smoke.arm_graph(
+                    self.canonical,
+                    {
+                        "graph": {
+                            "ps_split": {
+                                "class_type": "SplitSigmas",
+                                "inputs": {
+                                    "sigmas": {"$link": {"role": "sampler", "input": "sigmas"}},
+                                    "step": valid_step,
+                                },
+                            }
+                        }
+                    },
+                )
+                self.assertEqual(patched["ps_split"]["inputs"]["step"], valid_step)
+
+    def test_split_sigmas_skips_bound_check_for_non_scheduler_or_non_int_steps(self):
+        non_sched_graph = smoke.arm_graph(
+            self.canonical,
+            {
+                "graph": {
+                    "custom_sigmas": {
+                        "class_type": "CustomSigmasNode",
+                        "inputs": {"sigmas": ["scheduler", 0]},
+                    },
+                    "ps_split": {
+                        "class_type": "SplitSigmas",
+                        "inputs": {"sigmas": ["custom_sigmas", 0], "step": 99},
+                    },
+                }
+            },
+        )
+        self.assertEqual(non_sched_graph["ps_split"]["inputs"]["step"], 99)
+
+        non_int_steps_graph = smoke.arm_graph(
+            self.canonical,
+            {
+                "graph": {
+                    "step_source": {"class_type": "IntConstant", "inputs": {"value": 8}},
+                    "$select:role=scheduler": {"inputs": {"steps": ["step_source", 0]}},
+                    "ps_split": {
+                        "class_type": "SplitSigmas",
+                        "inputs": {"sigmas": ["scheduler", 0], "step": 7},
+                    },
+                }
+            },
+        )
+        self.assertEqual(non_int_steps_graph["ps_split"]["inputs"]["step"], 7)
+
 
 class MatrixSweepTest(unittest.TestCase):
     def setUp(self):
@@ -296,6 +368,126 @@ class MatrixSweepTest(unittest.TestCase):
         smoke.run(spec, self.canonical, "sw", out, out, server="http://x", cap=30,
                   render=render, probe=lambda p: {}, compose=lambda *a: None, build_master=lambda *a: None)
         self.assertEqual(seen, [("ps-sw-ckpt_a", "ckpt_a.safetensors"), ("ps-sw-ckpt_b", "ckpt_b.safetensors")])
+
+    def test_extract_weight_references_scans_matrix_and_declarative_fields(self):
+        spec = {
+            "scene": SCENE,
+            "arms": {
+                "explicit": {
+                    "checkpoint": "minimax-h3/explicit_ckpt.safetensors",
+                    "unet": "minimax-h3/explicit_unet.safetensors",
+                    "lora": "loras/string_lora.safetensors",
+                    "graph": {
+                        "n1": {
+                            "class_type": "LoraLoaderModelOnly",
+                            "inputs": {"lora_name": "sub/graph_lora.safetensors"},
+                        }
+                    },
+                    "graph_patches": [
+                        {
+                            "op": "add_node",
+                            "id": "n2",
+                            "class_type": "LoraLoaderModelOnly",
+                            "inputs": {"lora_name": "sub/patch_lora.safetensors"},
+                        }
+                    ],
+                },
+                "dict_lora_arm": {
+                    "lora": {"lora_name": "loras/dict_lora.safetensors", "strength_model": 0.4},
+                },
+            },
+            "matrix": {
+                "checkpoints": ["minimax-h3/matrix_ckpt.safetensors"],
+                "loras": ["sub/matrix_lora.safetensors"],
+                "lora_strengths": [0.5],
+                "base_arm": {
+                    "graph_patches": [
+                        {
+                            "op": "set_inputs",
+                            "select": {"role": "lora"},
+                            "inputs": {"lora_name": "sub/base_arm_lora.safetensors"},
+                        }
+                    ]
+                },
+            },
+        }
+        self.assertEqual(
+            smoke.extract_weight_references(spec),
+            [
+                "base_arm_lora.safetensors",
+                "dict_lora.safetensors",
+                "explicit_ckpt.safetensors",
+                "explicit_unet.safetensors",
+                "graph_lora.safetensors",
+                "matrix_ckpt.safetensors",
+                "matrix_lora.safetensors",
+                "patch_lora.safetensors",
+                "string_lora.safetensors",
+            ],
+        )
+        with self.assertRaises(ValueError):
+            smoke.validate_spec_weights(
+                {"scene": SCENE, "matrix": {"loras": ["unregistered_matrix_lora.safetensors"]}}
+            )
+
+    def test_declarative_lora_chains_from_prior_model_patch_in_out(self):
+        base_arm = {
+            "graph": {
+                "ps_base_lora": {
+                    "class_type": "LoraLoaderModelOnly",
+                    "inputs": {
+                        "model": {"$link": {"role": "guider", "input": "model"}},
+                        "lora_name": "h3_antiburn_universal_v1.safetensors",
+                        "strength_model": 0.3,
+                    },
+                },
+                "$select:role=guider": {"inputs": {"model": ["ps_base_lora", 0]}},
+            }
+        }
+        spec_direct = {
+            "scene": SCENE,
+            "matrix": {
+                "base_arm": base_arm,
+                "loras": ["h3_seam_continuity_lora_v1.safetensors"],
+                "lora_strengths": [0.5],
+            },
+        }
+        arms_direct = smoke.expand_arms(spec_direct)
+        patched_direct = smoke.arm_graph(self.canonical, next(iter(arms_direct.values())))
+        self.assertEqual(patched_direct["ps_base_lora"]["inputs"]["model"], ["sigma_shift", 0])
+        self.assertEqual(patched_direct["ps_sweep_lora"]["inputs"]["model"], ["ps_base_lora", 0])
+        self.assertEqual(patched_direct["guider"]["inputs"]["model"], ["ps_sweep_lora", 0])
+
+        spec_cont = {
+            "scene": SCENE,
+            "matrix": {
+                "base_arm": base_arm,
+                "loras": ["h3_seam_continuity_lora_v1.safetensors"],
+                "lora_strengths": [0.5],
+                "continuation_only": True,
+            },
+        }
+        arms_cont = smoke.expand_arms(spec_cont)
+        patched_cont = smoke.arm_graph(self.canonical, next(iter(arms_cont.values())))
+        self.assertEqual(patched_cont["ps_sweep_lora"]["inputs"]["model"], ["ps_base_lora", 0])
+        self.assertEqual(patched_cont["ps_sweep_cm"]["inputs"]["model"], ["ps_base_lora", 0])
+        self.assertEqual(patched_cont["ps_sweep_cm"]["inputs"]["continuation_model"], ["ps_sweep_lora", 0])
+        self.assertEqual(patched_cont["guider"]["inputs"]["model"], ["ps_sweep_cm", 0])
+        self.assertIsNot(
+            patched_cont["ps_sweep_lora"]["inputs"]["model"],
+            patched_cont["ps_sweep_cm"]["inputs"]["model"],
+        )
+
+    def test_declarative_lora_rejects_dangling_guider_model_in_out(self):
+        arm = {
+            "graph": {
+                "$select:role=guider": {"inputs": {"model": ["missing_model_node", 0]}},
+            },
+            "lora": {"lora_name": "h3_seam_continuity_lora_v1.safetensors", "strength_model": 0.5},
+        }
+        with self.assertRaises(smoke.GraphPatchError) as ctx:
+            smoke.arm_graph(self.canonical, arm)
+        self.assertIn("missing_model_node", str(ctx.exception))
 
 
 class BuildMasterHttpTest(unittest.TestCase):

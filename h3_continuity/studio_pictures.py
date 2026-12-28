@@ -1,7 +1,69 @@
 """Studio pictures: files the user uploaded into the Timeline, loaded with ComfyUI's own Load Image code."""
+import ntpath
 import os
 
 from . import scene_maps, timeline as rules
+
+_ANNOTATED_FOLDERS = (
+    ("[output]", "output"),
+    ("[input]", "input"),
+    ("[temp]", "temp"),
+)
+
+
+def _annotated_folder_type(name: str) -> tuple[str, str]:
+    """Return (relative_name, folder_type) matching ComfyUI's folder_paths.annotated_filepath."""
+    for suffix, folder_type in _ANNOTATED_FOLDERS:
+        if name.endswith(suffix):
+            return name[:-(len(suffix) + 1)], folder_type
+    return name, "input"
+
+
+def _folder_directory(folder_paths_mod, folder_type: str) -> str | None:
+    getter = getattr(folder_paths_mod, f"get_{folder_type}_directory", None)
+    if callable(getter):
+        return getter()
+    by_type = getattr(folder_paths_mod, "get_directory_by_type", None)
+    if callable(by_type):
+        return by_type(folder_type)
+    return None
+
+
+def resolve_annotated_image_path(annotated, *, allowed_types=("input", "output", "temp")) -> str | None:
+    """Resolve a ComfyUI annotated image name and enforce containment inside its selected base directory."""
+    if not isinstance(annotated, str) or "\x00" in annotated:
+        return None
+    raw = annotated.strip()
+    if not raw:
+        return None
+    rel, folder_type = _annotated_folder_type(raw)
+    if folder_type not in allowed_types:
+        return None
+    if not rel or os.path.isabs(rel) or ntpath.isabs(rel) or bool(ntpath.splitdrive(rel)[0]):
+        return None
+
+    import folder_paths
+
+    base_dir = _folder_directory(folder_paths, folder_type)
+    if not isinstance(base_dir, str) or not base_dir or "\x00" in base_dir:
+        return None
+    try:
+        candidate = folder_paths.get_annotated_filepath(raw)
+    except (TypeError, ValueError, OSError):
+        return None
+    if not isinstance(candidate, str) or not candidate or "\x00" in candidate:
+        return None
+
+    allowed_root = os.path.realpath(base_dir)
+    real_target = os.path.realpath(candidate)
+    try:
+        if os.path.commonpath([allowed_root, real_target]) != allowed_root:
+            return None
+    except ValueError:
+        return None
+    if real_target == allowed_root:
+        return None
+    return real_target if os.path.isfile(real_target) else None
 
 
 def used(timeline, index):
