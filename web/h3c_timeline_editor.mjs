@@ -1,6 +1,6 @@
 import {decorateIcon,icon,setIconLabel} from './h3c_icons.mjs?v=e91c97b6efd3';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=eeb671e712ec';
-import {TrackEditor} from './h3c_track_editor.mjs?v=cbddc6687bf4';
+import {TrackEditor} from './h3c_track_editor.mjs?v=16fa8cf5f21d';
 import {Pins, SwitchSection} from './h3c_switch_section.mjs?v=04e3bb4043b7';
 import {SceneMapSection} from './h3c_scene_map_panel.mjs?v=1d3f5d98d899';
 import * as tracks from './h3c_tracks.mjs?v=4b50c85b60ed';
@@ -33,8 +33,8 @@ import { bindSelectableGroup } from './h3c_a11y.mjs?v=86429c164546';
 import { attachAccessibleSlider, formatFrameTime, formatTimecode, preserveHandleFocus, syncAccessibleSlider } from './h3c_accessible_handle.mjs?v=0c0a3f43526f';
 import { formatCastChanges } from './h3c_story_client.mjs?v=55d9da64a690';
 import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=77fbb327b39c';
-import { openBatchRenderDialog } from './h3c_batch_render.mjs?v=388886aa4a31';
-import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=25ac357d2935';
+import { openBatchRenderDialog } from './h3c_batch_render.mjs?v=e0cfc0ce1f34';
+import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=072607b09187';
 import { bindPointerDrag, isSnapBypass, resolveSnap, resolveSnapFrame } from './h3c_timeline_interactions.mjs?v=cf039971c218';
 import { markCommittedNumberInput } from './h3c_history.mjs?v=b15ea56fe9b4';
 import { formatTriggerWordsNotice } from './h3c_timeline_sockets.mjs?v=66def88fd31e';
@@ -52,7 +52,7 @@ import {
   extractClipAttributes,
   openPasteAttributesDialog,
   selectedBoxIndices,
-} from './h3c_bulk_inspector.mjs?v=a5f97675bb9e';
+} from './h3c_bulk_inspector.mjs?v=6e779ecc287f';
 
 export { MAX_TAKES, H3_MODE_LABELS, describeH3Mode };
 

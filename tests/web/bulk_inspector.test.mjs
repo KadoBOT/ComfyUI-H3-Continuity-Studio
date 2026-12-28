@@ -7,13 +7,18 @@ import { EditHistory } from '../../web/h3c_history.mjs';
 import * as model from '../../web/h3c_timeline_model.mjs';
 import * as tracks from '../../web/h3c_tracks.mjs';
 import {
+  ATTRIBUTE_GROUPS,
   extractClipAttributes,
   summarizeBulkSelection,
   applyBulkFrames,
   applyBulkExact,
   applyBulkJoin,
   applyPasteAttributes,
+  openPasteAttributesDialog,
 } from '../../web/h3c_bulk_inspector.mjs';
+import { getActiveModalLayers } from '../../web/h3c_focus_trap.mjs';
+import { FLF_REFMODS_COPY } from '../../web/h3c_copy.mjs';
+import { Studio } from '../../web/h3c_studio.mjs';
 
 function setupDom() {
   installDom();
@@ -484,4 +489,145 @@ test('expanded timeline _renderControlBar() exposes Copy Attrs, Paste Attrs, and
   editor.copyAttributes();
   et._renderControlBar(editor.state, 1, editor.state.boxes[1]);
   assert.equal(et._ctxPasteAttrsBtn.disabled, false);
+});
+
+test('openPasteAttributesDialog traps Tab focus, marks siblings inert, stops keydown propagation, and blocks Studio.key() leaks', async () => {
+  const { editor } = makeHistoryEditor(makeFiveClipDoc());
+  const bgSibling = document.createElement('div');
+  const openerBtn = document.createElement('button');
+  bgSibling.append(openerBtn);
+  document.body.append(bgSibling);
+  openerBtn.focus();
+
+  const clipboard = extractClipAttributes(editor.state, 1);
+  const dialogPromise = openPasteAttributesDialog({
+    clipboard,
+    targetCount: 2,
+    mount: document.body,
+    opener: openerBtn,
+  });
+
+  const dialog = findAll(document.body, (n) => n.tagName === 'DIALOG' && n.classList.contains('h3cb-paste-dialog'))[0];
+  assert.ok(dialog);
+  assert.equal(dialog.getAttribute('aria-modal'), 'true');
+  assert.equal(bgSibling.inert, true);
+  assert.equal(getActiveModalLayers().some((layer) => layer.getContainer?.() === dialog), true);
+
+  // Tab wraps from last focusable (Paste Attributes button) back to first focusable (Close button),
+  // and Shift+Tab wraps from first back to last.
+  const closeBtn = findAll(dialog, (n) => n.tagName === 'BUTTON' && n.classList.contains('h3cb-paste-close'))[0];
+  const pasteBtn = findAll(dialog, (n) => n.tagName === 'BUTTON' && n.classList.contains('h3ct-primary'))[0];
+  assert.equal(document.activeElement, pasteBtn);
+
+  let tabPrevented = false;
+  dialog.dispatchEvent({
+    type: 'keydown',
+    key: 'Tab',
+    shiftKey: false,
+    target: pasteBtn,
+    bubbles: true,
+    preventDefault() { tabPrevented = true; },
+    stopPropagation() {},
+  });
+  assert.equal(tabPrevented, true);
+  assert.equal(document.activeElement, closeBtn);
+
+  let shiftTabPrevented = false;
+  dialog.dispatchEvent({
+    type: 'keydown',
+    key: 'Tab',
+    shiftKey: true,
+    target: closeBtn,
+    bubbles: true,
+    preventDefault() { shiftTabPrevented = true; },
+    stopPropagation() {},
+  });
+  assert.equal(shiftTabPrevented, true);
+  assert.equal(document.activeElement, pasteBtn);
+
+  // Non-Escape keydown inside dialog stops propagation.
+  for (const keyEvt of [
+    { key: ' ', code: 'Space' },
+    { key: 'j', code: 'KeyJ' },
+    { key: 'k', code: 'KeyK' },
+    { key: 'l', code: 'KeyL' },
+    { key: 'Delete', code: 'Delete' },
+    { key: 'v', code: 'KeyV', ctrlKey: true, shiftKey: true },
+  ]) {
+    let stopped = false;
+    dialog.dispatchEvent({
+      type: 'keydown',
+      ...keyEvt,
+      target: pasteBtn,
+      bubbles: false,
+      preventDefault() {},
+      stopPropagation() { stopped = true; },
+    });
+    assert.equal(stopped, true, `expected dialog keydown to stopPropagation for ${keyEvt.key}`);
+  }
+
+  // Studio.key() must not leak Space, J/K/L, Delete, or Ctrl/Cmd+Shift+V while Paste Attributes is open.
+  const leaked = [];
+  const fakeStudio = Object.create(Studio.prototype);
+  fakeStudio.root = bgSibling;
+  fakeStudio.focusManager = null;
+  fakeStudio.host = {
+    editor: {
+      pasteAttributes: () => leaked.push('pasteAttributes'),
+      copyAttributes: () => leaked.push('copyAttributes'),
+      remove: () => leaked.push('remove'),
+      clearRange: () => leaked.push('clearRange'),
+    },
+  };
+  fakeStudio.togglePlayback = () => leaked.push('togglePlayback');
+  fakeStudio.shuttlePlayback = (dir) => leaked.push(`shuttle:${dir}`);
+  fakeStudio.toggleShortcutsDialog = () => leaked.push('shortcuts');
+  fakeStudio.close = () => leaked.push('close');
+
+  for (const keyEvt of [
+    { key: ' ', code: 'Space' },
+    { key: 'j', code: 'KeyJ' },
+    { key: 'k', code: 'KeyK' },
+    { key: 'l', code: 'KeyL' },
+    { key: 'Delete', code: 'Delete' },
+    { key: 'v', code: 'KeyV', ctrlKey: true, shiftKey: true },
+  ]) {
+    let stopped = false;
+    fakeStudio.key({
+      ...keyEvt,
+      target: bgSibling,
+      preventDefault() {},
+      stopPropagation() { stopped = true; },
+    });
+    assert.equal(stopped, true, `expected Studio.key() to stopPropagation for ${keyEvt.key} while Paste Attributes is open`);
+  }
+  assert.deepEqual(leaked, []);
+
+  // Closing via Escape deactivates focus trap, clears inert, and restores opener focus.
+  dialog.dispatchEvent({
+    type: 'keydown',
+    key: 'Escape',
+    target: pasteBtn,
+    bubbles: true,
+    preventDefault() {},
+    stopPropagation() {},
+  });
+  const result = await dialogPromise;
+  assert.equal(result.action, 'cancel');
+  assert.equal(bgSibling.inert, false);
+  assert.equal(getActiveModalLayers().some((layer) => layer.getContainer?.() === dialog), false);
+  assert.equal(document.activeElement, openerBtn);
+});
+
+test('bulk inspector uses FLF_REFMODS_COPY.label consistently across ATTRIBUTE_GROUPS, aria-label, and checkbox label', () => {
+  const { editor } = makeHistoryEditor(makeFiveClipDoc());
+  const flfGroup = ATTRIBUTE_GROUPS.find((g) => g.id === 'flf_refmods');
+  assert.ok(flfGroup);
+  assert.equal(flfGroup.label, FLF_REFMODS_COPY.label);
+  assert.equal(editor.bulkInspector.flfInput.getAttribute('aria-label'), FLF_REFMODS_COPY.label);
+  const labelText = findAll(editor.bulkInspector.flfInput.parentNode, (n) => n.tagName === 'SPAN')
+    .map((n) => n.textContent)
+    .join(' ');
+  assert.equal(labelText, FLF_REFMODS_COPY.label);
+  assert.equal(labelText.includes('FLF2VA'), false);
 });

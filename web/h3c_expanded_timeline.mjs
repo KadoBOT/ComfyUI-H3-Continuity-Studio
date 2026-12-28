@@ -37,7 +37,7 @@ import {
   createPixelTrackAdapter,
   bindPointerDrag,
 } from './h3c_timeline_interactions.mjs?v=cf039971c218';
-import { placeClip } from './h3c_track_editor.mjs?v=cbddc6687bf4';
+import { placeClip } from './h3c_track_editor.mjs?v=16fa8cf5f21d';
 
 function scheduleScrubRaf(cb) {
   if (typeof globalThis.requestAnimationFrame === 'function') {

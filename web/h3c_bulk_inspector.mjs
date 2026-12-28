@@ -1,9 +1,12 @@
 // Multi-clip bulk inspector, attribute clipboard, and Paste Attributes modal.
 // Zero ComfyUI imports so Node DOM tests run directly with tests/web/fake_dom.mjs.
-import * as model from './h3c_timeline_model.mjs?v=868359bd8821';
-import * as videoLayers from './h3c_layers.mjs?v=868359bd8821';
+import * as model from './h3c_timeline_model.mjs?v=9130e14dff74';
+import * as videoLayers from './h3c_layers.mjs?v=9130e14dff74';
 import * as tracks from './h3c_tracks.mjs?v=4b50c85b60ed';
 import { setText, syncChildren, ensureFocusStyle } from './h3c_dom.mjs?v=59dbfd6fe908';
+import { ensureThemeStyle } from './h3c_theme.mjs?v=eeb671e712ec';
+import { createModalFocusManager } from './h3c_focus_trap.mjs?v=a396242629cf';
+import { FLF_REFMODS_COPY } from './h3c_copy.mjs?v=b1a75346ebe4';
 
 const STYLE_ID = 'h3ct-bulk-style';
 const MIXED_SENTINEL = '__h3c_mixed__';
@@ -14,7 +17,7 @@ export const ATTRIBUTE_GROUPS = [
   { id: 'join', label: 'Cut / join mode' },
   { id: 'seed_mode', label: 'Seed mode' },
   { id: 'memory', label: 'Visual memory' },
-  { id: 'flf_refmods', label: 'FLF2VA + cached RefMods' },
+  { id: 'flf_refmods', label: FLF_REFMODS_COPY.label },
   { id: 'lora_overrides', label: 'Clip LoRAs' },
 ];
 
@@ -76,7 +79,7 @@ const CSS = `
 .h3ct-bulk-field {
   display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: #dfe3ea;
 }
-.h3ct-bulk-field input[type="checkbox"] { margin: 0; accent-color: #4d8eff; }
+.h3ct-bulk-field input[type="checkbox"] { margin: 0; accent-color: var(--h3b-accent); }
 .h3ct-bulk-hint { margin: 0; font-size: 11px; color: #9aa4b4; line-height: 1.35; }
 .h3ct-bulk-hint[hidden] { display: none !important; }
 .h3ct-bulk-lora-list { display: flex; flex-direction: column; gap: 6px; }
@@ -129,7 +132,7 @@ const CSS = `
   display: flex; align-items: flex-start; gap: 8px; padding: 8px 10px;
   border: 1px solid #2c313c; border-radius: 6px; background: #15171c; cursor: pointer;
 }
-.h3cb-paste-item input[type="checkbox"] { margin: 3px 0 0; accent-color: #3d6bb8; flex: 0 0 auto; }
+.h3cb-paste-item input[type="checkbox"] { margin: 3px 0 0; accent-color: var(--h3b-accent); flex: 0 0 auto; }
 .h3cb-paste-item-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
 .h3cb-paste-item-label { font-size: 13px; font-weight: 600; color: #dfe3ea; }
 .h3cb-paste-item-preview { font-size: 12px; color: #aab1bd; }
@@ -162,6 +165,7 @@ function opt(value, text) {
 
 function ensureStyle() {
   if (typeof document === 'undefined' || !document.head) return;
+  ensureThemeStyle();
   ensureFocusStyle();
   if (document.getElementById(STYLE_ID)) return;
   const style = document.createElement('style');
@@ -597,6 +601,12 @@ export function openPasteAttributesDialog({
 
   return new Promise((resolve) => {
     let settled = false;
+    const focusManager = createModalFocusManager({
+      container: dialog,
+      inertSiblingsOf: dialog,
+      initialFocus: pasteBtn,
+      fallbackFocus: restoreFocus,
+    });
     const finish = (result) => {
       if (settled) return;
       settled = true;
@@ -606,7 +616,7 @@ export function openPasteAttributesDialog({
       }
       dialog.returnValue = '';
       dialog.remove();
-      restoreFocus?.focus?.();
+      focusManager.deactivate({ restoreFocus: true });
       resolve(result);
     };
 
@@ -615,15 +625,18 @@ export function openPasteAttributesDialog({
     pasteBtn.addEventListener('click', () => {
       if (!pasteBtn.disabled) finish({ action: 'paste', groups: [...selected] });
     });
+    dialog.addEventListener('click', (event) => {
+      if (event.target === dialog) finish({ action: 'cancel', groups: [] });
+    });
     dialog.addEventListener('keydown', (event) => {
+      event.stopPropagation?.();
       if (event.key === 'Escape') {
-        event.preventDefault();
-        event.stopPropagation();
+        event.preventDefault?.();
         finish({ action: 'cancel', groups: [] });
       }
     });
     dialog.addEventListener('cancel', (event) => {
-      event.preventDefault();
+      event.preventDefault?.();
       finish({ action: 'cancel', groups: [] });
     });
     dialog.addEventListener('close', () => finish({ action: 'cancel', groups: [] }));
@@ -631,7 +644,7 @@ export function openPasteAttributesDialog({
     mount?.append(dialog);
     if (typeof dialog.showModal === 'function') dialog.showModal();
     else dialog.open = true;
-    pasteBtn.focus?.();
+    focusManager.activate({ initialFocus: pasteBtn, previousFocus: restoreFocus });
   });
 }
 
@@ -831,7 +844,7 @@ export class BulkInspector {
 
     this.flfInput = el('input');
     this.flfInput.type = 'checkbox';
-    this.flfInput.setAttribute('aria-label', 'Bulk FLF2VA + cached RefMods');
+    this.flfInput.setAttribute('aria-label', FLF_REFMODS_COPY.label);
     this.flfInput.addEventListener('change', () => {
       if (this._isBlocked()) return;
       const next = this.flfInput.checked;
@@ -841,7 +854,7 @@ export class BulkInspector {
       });
     });
     const flfField = el('label', 'h3ct-bulk-field');
-    flfField.append(this.flfInput, el('span', null, 'FLF2VA + cached RefMods'));
+    flfField.append(this.flfInput, el('span', null, FLF_REFMODS_COPY.label));
     contRow.append(memoryField, flfField);
     contSec.append(contRow);
 
