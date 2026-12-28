@@ -798,3 +798,228 @@ test('PatchInspector.fixStillFrame forwards resolved frame k spatial_mask inside
   assert.equal('spatial_mask' in requests[1].target, false);
 });
 
+test('splitClipAt (rendered & unrendered) and promotePatchToClip rebase spatial_mask.keyframes with visual continuity', async () => {
+  const {
+    normalizeSpatialMask,
+    resolveSpatialMaskAtFrame,
+    splitClipAt,
+    promotePatchToClip,
+  } = await import('../../web/h3c_timeline_model.mjs');
+
+  const baseFile = { filename: 'mask_base.png', subfolder: 'h3_previews', type: 'output' };
+  const overrideA = { filename: 'mask_a.png', subfolder: 'h3_previews', type: 'output' };
+  const origMask = {
+    file: baseFile,
+    feather_px: 8,
+    dilation_px: 4,
+    invert: false,
+    keyframes: [
+      { frame: 10, tx: 0, ty: 0, sx: 1, sy: 1, rot_deg: 0, file: overrideA },
+      { frame: 30, tx: 20, ty: -10, sx: 1.4, sy: 0.8, rot_deg: 20 },
+    ],
+  };
+
+  // 1. Rendered clip split across a straddling keyframed-mask patch
+  const renderedState = {
+    version: 1,
+    boxes: [{
+      id: 'b1',
+      frames: 60,
+      source_take: 'take-base',
+      patches: [{
+        id: 'p1',
+        kind: 'ai_chunk',
+        in_frame: 10,
+        out_frame: 40,
+        prompt: 'masked edit',
+        seed: 42,
+        spatial_mask: structuredClone(origMask),
+      }],
+    }],
+  };
+  splitClipAt(renderedState, 0, 20, 'take-base');
+  const leftPatch = renderedState.boxes[0].patches[0];
+  const rightPatch = renderedState.boxes[1].patches[0];
+  assert.equal(leftPatch.in_frame, 10);
+  assert.equal(leftPatch.out_frame, 20);
+  assert.equal(rightPatch.in_frame, 20);
+  assert.equal(rightPatch.out_frame, 40);
+
+  // Strict JS validation passes on both halves
+  const normLeft = normalizeSpatialMask(leftPatch.spatial_mask, {
+    id: leftPatch.id, strict: true, inFrame: leftPatch.in_frame, outFrame: leftPatch.out_frame,
+  });
+  const normRight = normalizeSpatialMask(rightPatch.spatial_mask, {
+    id: rightPatch.id, strict: true, inFrame: rightPatch.in_frame, outFrame: rightPatch.out_frame,
+  });
+  assert.deepEqual(normLeft.keyframes.map((k) => k.frame), [10, 19]);
+  assert.deepEqual(normRight.keyframes.map((k) => k.frame), [20, 30]);
+  assert.deepEqual(normRight.keyframes[0].file, overrideA);
+
+  // Visual continuity holds at every integer frame on both halves
+  for (let f = 10; f < 20; f++) {
+    const expected = resolveSpatialMaskAtFrame(origMask, f);
+    const actual = resolveSpatialMaskAtFrame(normLeft, f);
+    assert.deepEqual(actual.file, expected.file, `left file mismatch at frame ${f}`);
+    for (const k of ['tx', 'ty', 'sx', 'sy', 'rot_deg']) {
+      assert.ok(Math.abs(actual.keyframes[0][k] - expected.keyframes[0][k]) < 1e-9, `left ${k} mismatch at frame ${f}`);
+    }
+  }
+  for (let f = 20; f < 40; f++) {
+    const expected = resolveSpatialMaskAtFrame(origMask, f);
+    const actual = resolveSpatialMaskAtFrame(normRight, f);
+    assert.deepEqual(actual.file, expected.file, `right file mismatch at frame ${f}`);
+    for (const k of ['tx', 'ty', 'sx', 'sy', 'rot_deg']) {
+      assert.ok(Math.abs(actual.keyframes[0][k] - expected.keyframes[0][k]) < 1e-9, `right ${k} mismatch at frame ${f}`);
+    }
+  }
+
+  // 2. Unrendered clip split rebases AND shifts keyframe coordinates
+  const unrenderedState = {
+    version: 1,
+    boxes: [{
+      id: 'b1',
+      frames: 60,
+      patches: [{
+        id: 'p1',
+        kind: 'ai_chunk',
+        in_frame: 10,
+        out_frame: 40,
+        prompt: 'unrendered masked edit',
+        seed: 99,
+        spatial_mask: structuredClone(origMask),
+      }],
+    }],
+  };
+  splitClipAt(unrenderedState, 0, 20);
+  const uLeft = unrenderedState.boxes[0].patches[0];
+  const uRight = unrenderedState.boxes[1].patches[0];
+  assert.equal(uLeft.in_frame, 10);
+  assert.equal(uLeft.out_frame, 20);
+  assert.equal(uRight.in_frame, 0);
+  assert.equal(uRight.out_frame, 20);
+  const normULeft = normalizeSpatialMask(uLeft.spatial_mask, {
+    id: uLeft.id, strict: true, inFrame: uLeft.in_frame, outFrame: uLeft.out_frame,
+  });
+  const normURight = normalizeSpatialMask(uRight.spatial_mask, {
+    id: uRight.id, strict: true, inFrame: uRight.in_frame, outFrame: uRight.out_frame,
+  });
+  assert.deepEqual(normULeft.keyframes.map((k) => k.frame), [10, 19]);
+  assert.deepEqual(normURight.keyframes.map((k) => k.frame), [0, 10]);
+  assert.deepEqual(normURight.keyframes[0].file, overrideA);
+  for (let f = 20; f < 40; f++) {
+    const expected = resolveSpatialMaskAtFrame(origMask, f);
+    const actual = resolveSpatialMaskAtFrame(normURight, f - 20);
+    assert.deepEqual(actual.file, expected.file, `unrendered right file mismatch at frame ${f}`);
+    for (const k of ['tx', 'ty', 'sx', 'sy', 'rot_deg']) {
+      assert.ok(Math.abs(actual.keyframes[0][k] - expected.keyframes[0][k]) < 1e-9, `unrendered right ${k} mismatch at frame ${f}`);
+    }
+  }
+
+  // 3. promotePatchToClip splits an adjacent straddling keyframed-mask patch cleanly
+  const promoState = {
+    version: 1,
+    boxes: [{
+      id: 'b1',
+      frames: 60,
+      source_take: 'take-base',
+      patches: [
+        { id: 'p_promo', kind: 'ai_chunk', in_frame: 20, out_frame: 30, prompt: 'promo', seed: 1 },
+        { id: 'p_other', kind: 'ai_chunk', in_frame: 10, out_frame: 40, bypass: true, prompt: 'other', seed: 2, spatial_mask: structuredClone(origMask) },
+      ],
+    }],
+  };
+  promotePatchToClip(promoState, 0, 'p_promo', 'take-base', 'take-promo');
+  const beforePatch = promoState.boxes[0].patches[0];
+  const afterPatch = promoState.boxes[2].patches[0];
+  normalizeSpatialMask(beforePatch.spatial_mask, {
+    id: beforePatch.id, strict: true, inFrame: beforePatch.in_frame, outFrame: beforePatch.out_frame,
+  });
+  normalizeSpatialMask(afterPatch.spatial_mask, {
+    id: afterPatch.id, strict: true, inFrame: afterPatch.in_frame, outFrame: afterPatch.out_frame,
+  });
+  assert.deepEqual(beforePatch.spatial_mask.keyframes.map((k) => k.frame), [10, 19]);
+  assert.deepEqual(afterPatch.spatial_mask.keyframes.map((k) => k.frame), [30]);
+});
+
+test('updatePatch rebases spatial_mask.keyframes on span trims and preserves strict validation on explicit spatial_mask', async () => {
+  const {
+    normalizeSpatialMask,
+    resolveSpatialMaskAtFrame,
+    updatePatch,
+  } = await import('../../web/h3c_timeline_model.mjs');
+
+  const baseFile = { filename: 'mask_base.png', subfolder: 'h3_previews', type: 'output' };
+  const overrideA = { filename: 'mask_a.png', subfolder: 'h3_previews', type: 'output' };
+  const origMask = {
+    file: baseFile,
+    feather_px: 6,
+    invert: false,
+    keyframes: [
+      { frame: 10, tx: 0, ty: 0, sx: 1, sy: 1, rot_deg: 0, file: overrideA },
+      { frame: 30, tx: 20, ty: 10, sx: 1.2, sy: 0.8, rot_deg: 10 },
+    ],
+  };
+
+  const state = {
+    version: 1,
+    boxes: [{
+      id: 'b1',
+      frames: 60,
+      patches: [
+        {
+          id: 'p1',
+          kind: 'ai_chunk',
+          in_frame: 10,
+          out_frame: 40,
+          prompt: 'trim me',
+          seed: 7,
+          spatial_mask: structuredClone(origMask),
+        },
+        {
+          id: 'p_blocker',
+          kind: 'ai_chunk',
+          in_frame: 45,
+          out_frame: 55,
+          prompt: 'blocker',
+          seed: 8,
+        },
+      ],
+    }],
+  };
+
+  // Shrinking [10, 40) -> [15, 25) drops both original keyframes and inserts boundary keyframes at 15 and 24
+  const trimmed = updatePatch(state, 0, 'p1', { in_frame: 15, out_frame: 25 });
+  assert.deepEqual(trimmed.spatial_mask.keyframes.map((k) => k.frame), [15, 24]);
+  assert.deepEqual(trimmed.spatial_mask.keyframes[0].file, overrideA);
+  normalizeSpatialMask(trimmed.spatial_mask, {
+    id: trimmed.id, strict: true, inFrame: trimmed.in_frame, outFrame: trimmed.out_frame,
+  });
+  for (let f = 15; f < 25; f++) {
+    const expected = resolveSpatialMaskAtFrame(origMask, f);
+    const actual = resolveSpatialMaskAtFrame(trimmed.spatial_mask, f);
+    assert.deepEqual(actual.file, expected.file, `trimmed file mismatch at frame ${f}`);
+    for (const k of ['tx', 'ty', 'sx', 'sy', 'rot_deg']) {
+      assert.ok(Math.abs(actual.keyframes[0][k] - expected.keyframes[0][k]) < 1e-9, `trimmed ${k} mismatch at frame ${f}`);
+    }
+  }
+
+  // Shrinking to a 1-frame patch [18, 19) yields a single keyframe at 18 without duplicates
+  const oneFrame = updatePatch(state, 0, 'p1', { in_frame: 18, out_frame: 19 });
+  assert.deepEqual(oneFrame.spatial_mask.keyframes.map((k) => k.frame), [18]);
+  assert.deepEqual(oneFrame.spatial_mask.keyframes[0].file, overrideA);
+
+  // Explicit out-of-range spatial_mask in updates still fails strict validation
+  assert.throws(() => updatePatch(state, 0, 'p1', {
+    in_frame: 15,
+    out_frame: 25,
+    spatial_mask: structuredClone(origMask),
+  }));
+
+  // Failed updatePatch (overlap conflict) does not mutate existing patch's spatial_mask
+  const beforeConflict = structuredClone(state.boxes[0].patches[0].spatial_mask);
+  assert.throws(() => updatePatch(state, 0, 'p1', { in_frame: 18, out_frame: 50 }));
+  assert.deepEqual(state.boxes[0].patches[0].spatial_mask, beforeConflict);
+});
+
+

@@ -608,6 +608,109 @@ class MaskUploadAndCompositingTests(unittest.TestCase):
             # Shifted center (tx=6 at frame 20 -> x=38, y=32) matches generated image
             self.assertEqual(out_img.getpixel((38, 32)), (220, 180, 40))
 
+    def test_js_split_and_update_patch_pass_python_parse_patches_validation(self):
+        import shutil
+        import subprocess
+
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node is required for JS->Python round-trip validation")
+
+        repo_root = Path(__file__).resolve().parents[2]
+        js_script = """
+import { splitClipAt, updatePatch } from './web/h3c_timeline_model.mjs';
+const baseFile = { filename: 'mask_base.png', subfolder: 'h3_previews', type: 'output' };
+const overrideFile = { filename: 'mask_override.png', subfolder: 'h3_previews', type: 'output' };
+const origMask = {
+  file: baseFile,
+  feather_px: 8,
+  dilation_px: 4,
+  invert: false,
+  keyframes: [
+    { frame: 10, tx: 0, ty: 0, sx: 1, sy: 1, rot_deg: 0, file: overrideFile },
+    { frame: 30, tx: 20, ty: -10, sx: 1.4, sy: 0.8, rot_deg: 20 },
+  ],
+};
+const splitState = {
+  version: 1,
+  boxes: [{
+    id: 'b1',
+    frames: 60,
+    source_take: 'take-base',
+    patches: [{
+      id: 'p1',
+      kind: 'ai_chunk',
+      in_frame: 10,
+      out_frame: 40,
+      prompt: 'split me',
+      seed: 1,
+      spatial_mask: structuredClone(origMask),
+    }],
+  }],
+};
+splitClipAt(splitState, 0, 20, 'take-base');
+
+const trimState = {
+  version: 1,
+  boxes: [{
+    id: 'b2',
+    frames: 60,
+    patches: [{
+      id: 'p2',
+      kind: 'ai_chunk',
+      in_frame: 10,
+      out_frame: 40,
+      prompt: 'trim me',
+      seed: 2,
+      spatial_mask: structuredClone(origMask),
+    }],
+  }],
+};
+updatePatch(trimState, 0, 'p2', { in_frame: 15, out_frame: 25 });
+console.log(JSON.stringify({ origMask, splitBoxes: splitState.boxes, trimBox: trimState.boxes[0] }));
+"""
+        proc = subprocess.run(
+            [node, "--input-type=module", "-e", js_script],
+            cwd=str(repo_root),
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        payload = json.loads(proc.stdout)
+        orig_mask = payload["origMask"]
+
+        left_patches = patches.parse_patches(payload["splitBoxes"][0], rendered_frames=60)
+        right_patches = patches.parse_patches(payload["splitBoxes"][1], rendered_frames=60)
+        trim_patches = patches.parse_patches(payload["trimBox"], rendered_frames=60)
+
+        self.assertEqual(len(left_patches), 1)
+        self.assertEqual(len(right_patches), 1)
+        self.assertEqual(len(trim_patches), 1)
+
+        left_sm = left_patches[0]["spatial_mask"]
+        right_sm = right_patches[0]["spatial_mask"]
+        trim_sm = trim_patches[0]["spatial_mask"]
+
+        for f in range(10, 20):
+            exp = patches.resolve_spatial_mask_at_frame(orig_mask, f)
+            act = patches.resolve_spatial_mask_at_frame(left_sm, f)
+            self.assertEqual(act["file"], exp["file"])
+            for k in ("tx", "ty", "sx", "sy", "rot_deg"):
+                self.assertAlmostEqual(act[k], exp[k], places=6)
+
+        for f in range(20, 40):
+            exp = patches.resolve_spatial_mask_at_frame(orig_mask, f)
+            act = patches.resolve_spatial_mask_at_frame(right_sm, f)
+            self.assertEqual(act["file"], exp["file"])
+            for k in ("tx", "ty", "sx", "sy", "rot_deg"):
+                self.assertAlmostEqual(act[k], exp[k], places=6)
+
+        for f in range(15, 25):
+            exp = patches.resolve_spatial_mask_at_frame(orig_mask, f)
+            act = patches.resolve_spatial_mask_at_frame(trim_sm, f)
+            self.assertEqual(act["file"], exp["file"])
+            for k in ("tx", "ty", "sx", "sy", "rot_deg"):
+                self.assertAlmostEqual(act[k], exp[k], places=6)
 
 
 if __name__ == "__main__":
