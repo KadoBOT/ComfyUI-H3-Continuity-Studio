@@ -5,10 +5,10 @@ import {MentionLayer} from './h3c_mentions.mjs?v=d6fe11f108ca';
 import {shotTiming,editPromptShot} from './h3c_prompt_shots.mjs?v=cd3a9256e82c';
 import {decorateIcon,icon,iconButton} from './h3c_icons.mjs?v=25a0c476d0fe';
 import {FieldAssistController,LEAVE_ASSIST_MESSAGE} from './h3c_field_assist.mjs?v=31b2c8a54042';
-import {CAMERA_CUE_KEYS,CameraPickerModal,recommendCameraSubjects,summarizeShotCamera} from './h3c_camera_picker.mjs?v=7d33771be551';
+import {CAMERA_CUE_KEYS,CameraPickerModal,recommendCameraSubjects,summarizeShotCamera} from './h3c_camera_picker.mjs?v=fe11201602af';
 import {compilePromptSpec,createEmptyPromptSpec,lintPromptSpec,normalizePromptSpec} from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
 import {setAccessibleLabel,setText,syncChildren} from './h3c_dom.mjs?v=59dbfd6fe908';
-import {bindTablist} from './h3c_a11y.mjs?v=242e8d44e500';
+import {bindTablist} from './h3c_a11y.mjs?v=86429c164546';
 import {formatTriggerWordsNotice} from './h3c_timeline_sockets.mjs?v=66def88fd31e';
 
 let nextPromptFormId = 0;

@@ -228,21 +228,24 @@ def main() -> None:
 
         et_checks = page.evaluate("""() => {
           const cards = [...document.querySelectorAll('.h3cet-clip-card')];
+          const selectBtns = [...document.querySelectorAll('.h3cet-clip-card > button.h3cet-clip-select')];
           const cells = [...document.querySelectorAll('button.h3cet-prompt-cell')];
           return {
             cardCount: cards.length,
+            selectBtnCount: selectBtns.length,
             cellCount: cells.length,
-            cardsHaveManualAriaLabel: cards.some((el) => el.hasAttribute('aria-label')),
+            cardsAreGroups: cards.every((el) => el.getAttribute('role') === 'group'),
             cellsHaveManualAriaLabel: cells.some((el) => el.hasAttribute('aria-label')),
-            cardDescs: cards.map((el) => el.getAttribute('aria-description')),
+            selectBtnLabels: selectBtns.map((el) => el.getAttribute('aria-label')),
             cellDescs: cells.map((el) => el.getAttribute('aria-description')),
           };
         }""")
         assert et_checks["cardCount"] >= 5, et_checks
+        assert et_checks["selectBtnCount"] == et_checks["cardCount"], et_checks
         assert et_checks["cellCount"] >= 5, et_checks
-        assert not et_checks["cardsHaveManualAriaLabel"], et_checks
+        assert et_checks["cardsAreGroups"], et_checks
         assert not et_checks["cellsHaveManualAriaLabel"], et_checks
-        assert all(d and d.startswith("Select Clip ") for d in et_checks["cardDescs"]), et_checks
+        assert all(lbl and lbl.startswith("Select Clip ") for lbl in et_checks["selectBtnLabels"]), et_checks
         assert all(d and d.startswith("Edit ") for d in et_checks["cellDescs"]), et_checks
 
         # Verify zero childList mutations during _updatePromptCardTexts()

@@ -771,3 +771,53 @@ export function syncToggleButton(button, {
   }
   return isPressed;
 }
+
+/**
+ * Bind a structural group container paired with a dedicated sibling select <button type="button">,
+ * syncing aria-pressed without wrapper DOM churn.
+ */
+export function bindSelectableGroup({
+  container,
+  selectButton = null,
+  label = null,
+  buttonLabel = null,
+  selected = false,
+  pressed = undefined,
+} = {}) {
+  if (container) {
+    setAttr(container, 'role', 'group');
+    removeAttr(container, 'tabindex');
+    if (label != null && label !== '') setAttr(container, 'aria-label', label);
+  }
+  if (selectButton) {
+    if (String(selectButton.tagName ?? '').toUpperCase() === 'BUTTON' && !selectButton.getAttribute?.('type')) {
+      selectButton.type = 'button';
+    }
+    const resolvedBtnLabel = buttonLabel ?? (label != null && label !== '' ? `Select ${label}` : null);
+    if (resolvedBtnLabel != null && resolvedBtnLabel !== '') {
+      setAttr(selectButton, 'aria-label', resolvedBtnLabel);
+    }
+  }
+
+  const sync = (next = {}) => {
+    const opts = typeof next === 'boolean' ? { selected: next } : (next ?? {});
+    if (container && opts.label != null && opts.label !== '') {
+      setAttr(container, 'aria-label', opts.label);
+    }
+    if (selectButton) {
+      if (opts.buttonLabel != null && opts.buttonLabel !== '') {
+        setAttr(selectButton, 'aria-label', opts.buttonLabel);
+      }
+      const isPressed = opts.pressed !== undefined
+        ? Boolean(opts.pressed)
+        : (opts.selected !== undefined ? Boolean(opts.selected) : undefined);
+      if (isPressed !== undefined) {
+        setAttr(selectButton, 'aria-pressed', String(isPressed));
+      }
+    }
+  };
+
+  const initialPressed = pressed !== undefined ? Boolean(pressed) : Boolean(selected);
+  if (selectButton) setAttr(selectButton, 'aria-pressed', String(initialPressed));
+  return { sync };
+}

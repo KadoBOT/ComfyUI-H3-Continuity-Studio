@@ -5,7 +5,7 @@ import * as tracks from './h3c_tracks.mjs?v=4b50c85b60ed';
 import {timelineAudioParts, resolveWindows, outputWindows, coalesceWindows} from './h3c_audio_windows.mjs?v=9d075bc9044f';
 import {icon} from './h3c_icons.mjs?v=25a0c476d0fe';
 import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
-import {bindActionButton, syncToggleButton} from './h3c_a11y.mjs?v=242e8d44e500';
+import {bindActionButton, syncToggleButton} from './h3c_a11y.mjs?v=86429c164546';
 
 const STYLE_ID = 'h3csp-style';
 const PRELOAD_REMAINING_SEC = 2.5;

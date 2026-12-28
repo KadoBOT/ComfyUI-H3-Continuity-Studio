@@ -4,10 +4,10 @@ import * as tracks from './h3c_tracks.mjs?v=4b50c85b60ed';
 import {frameTargets, endpointGuide, endpointReference, applyFrameGuide} from './h3c_shot_preview.mjs?v=0c549fb90c70';
 import {preparedStillPrompt} from './h3c_still_prompt_preparation.mjs?v=0eb7d7b69385';
 import {acceptSceneAnchor} from './h3c_still_scene.mjs?v=0906bb5de9d7';
-import {preparationOf, requiredAssets} from './h3c_reference_preparation.mjs?v=458d6e0db44b';
+import {preparationOf, requiredAssets} from './h3c_reference_preparation.mjs?v=054f8696bbfc';
 import {decorateIcon, setIconLabel} from './h3c_icons.mjs?v=25a0c476d0fe';
 import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
-import {createLiveAnnouncer} from './h3c_a11y.mjs?v=242e8d44e500';
+import {createLiveAnnouncer} from './h3c_a11y.mjs?v=86429c164546';
 import {stageLabel, formatDuration, estimateRemainingMs, watchStatus} from './h3c_render_watch.mjs?v=02c72ef66e6b';
 
 const TERMINAL_STATES = new Set(['complete', 'failed', 'cancelled']);
