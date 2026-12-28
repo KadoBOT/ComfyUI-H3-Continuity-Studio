@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import {findAll, installDom} from './fake_dom.mjs';
 
 installDom();
@@ -16,6 +17,72 @@ element.play ??= () => Promise.resolve();
 const model = await import('../../web/h3c_timeline_model.mjs');
 const {generationText} = await import('../../web/h3c_takes.mjs');
 const {TimelineEditor} = await import('../../web/h3c_timeline_editor.mjs');
+const {findClipLoraRouter, compiledClipLoraRouter, wireClipLoraRouterGraph} = await import('../../web/h3c_lora_router.mjs');
+
+function makeFakeGraph() {
+  let nextNodeId = 1;
+  let nextLinkId = 1;
+  const graph = {
+    id: 'root',
+    _version: 1,
+    nodes: [],
+    links: new Map(),
+    subgraphs: new Map(),
+    dirtyCalls: 0,
+    getNodeById(id) {
+      return this.nodes.find((n) => n.id === id) ?? null;
+    },
+    add(node) {
+      if (node.id == null) node.id = nextNodeId++;
+      node.graph = this;
+      this.nodes.push(node);
+      this._version++;
+      return node;
+    },
+    setDirtyCanvas() {
+      this.dirtyCalls++;
+    },
+  };
+
+  function makeNode(type, {pos = [0, 0], size = [200, 100], inputs = [], outputs = [], mode = 0} = {}) {
+    const node = {
+      id: nextNodeId++,
+      type,
+      pos: [...pos],
+      size: [...size],
+      mode,
+      graph: null,
+      inputs: inputs.map((name) => ({name, link: null})),
+      outputs: outputs.map((name) => ({name, links: []})),
+      connect(outSlot, targetNode, inSlot) {
+        const g = this.graph ?? targetNode.graph;
+        const oldLinkId = targetNode.inputs[inSlot].link;
+        if (oldLinkId != null) {
+          const old = g.links.get(oldLinkId);
+          if (old) {
+            const oldSrc = g.getNodeById(old.origin_id);
+            const oldList = oldSrc?.outputs?.[old.origin_slot]?.links;
+            if (oldList) {
+              const idx = oldList.indexOf(oldLinkId);
+              if (idx >= 0) oldList.splice(idx, 1);
+            }
+          }
+          g.links.delete(oldLinkId);
+        }
+        const id = nextLinkId++;
+        const link = {id, origin_id: this.id, origin_slot: outSlot, target_id: targetNode.id, target_slot: inSlot};
+        g.links.set(id, link);
+        this.outputs[outSlot].links.push(id);
+        targetNode.inputs[inSlot].link = id;
+        g._version++;
+        return link;
+      },
+    };
+    return node;
+  }
+
+  return {graph, makeNode};
+}
 
 test('timeline model omits clip-loras-1 when no box has lora_overrides', () => {
   const doc = {version: 1, boxes: [{id: 'b1', frames: 48, seed: 1, prompt: 'Wide.'}]};
@@ -64,7 +131,7 @@ test('generationText formats LoRAs with optional CLIP strength', () => {
   assert.match(text, /clip_style \(0\.75 \/ 0\.4\)/);
 });
 
-test('Studio inspector toggles Clip LoRAs on, edits overrides, and toggles off cleanly', async () => {
+test('Studio inspector seeds first LoRA on async first enable, preserves focus on edits, and toggles off cleanly', async () => {
   const doc = {version: 1, boxes: [{id: 'b1', frames: 48, seed: 1, prompt: 'Wide.'}]};
   const host = {
     text: JSON.stringify(doc),
@@ -74,24 +141,63 @@ test('Studio inspector toggles Clip LoRAs on, edits overrides, and toggles off c
     connected: () => ({images: [], audios: []}),
     viewUrl: (file) => `/view?filename=${file.filename}`,
     listLoras: async () => ['style.safetensors', 'motion.safetensors'],
+    hasClipLoraRouter: () => false,
     changed() {},
   };
   const editor = new TimelineEditor(host);
   assert.equal(editor.loraSection.hidden, false);
 
-  // Toggle Clip LoRAs on -> triggers listLoras and opens section.
+  // Toggle Clip LoRAs on -> triggers async listLoras and auto-seeds the first LoRA upon resolution.
   editor.setClipLorasEnabled(true);
   await new Promise((r) => setTimeout(r, 0));
   assert.deepEqual(editor.loraChoices, ['style.safetensors', 'motion.safetensors']);
+  const seeded = JSON.parse(host.text);
+  assert.ok(seeded.requires.includes('clip-loras-1'));
+  assert.equal(seeded.boxes[0].lora_overrides.length, 1);
+  assert.equal(seeded.boxes[0].lora_overrides[0].name, 'style.safetensors');
 
-  // Add a LoRA override and verify serialized JSON includes clip-loras-1.
+  // Visible Model and CLIP labels are rendered for each row.
+  const fieldLabels = findAll(editor.loraBody, (n) => n.className === 'h3ct-lora-field-label').map((n) => n.textContent);
+  assert.deepEqual(fieldLabels, ['Model', 'CLIP']);
+
+  // Editing checkbox, dropdown, Model strength, and CLIP strength preserves DOM node identity (focus-safe).
+  const rowBefore = findAll(editor.loraBody, (n) => n.className === 'h3ct-lora-row')[0];
+  const toggleBefore = findAll(rowBefore, (n) => n.tagName === 'INPUT' && n.type === 'checkbox')[0];
+  const selectBefore = findAll(rowBefore, (n) => n.tagName === 'SELECT')[0];
+  const numInputsBefore = findAll(rowBefore, (n) => n.tagName === 'INPUT' && n.type === 'number');
+  const [smBefore, scBefore] = numInputsBefore;
+
+  smBefore.value = '0.75';
+  smBefore.dispatchEvent({type: 'change', preventDefault() {}, stopPropagation() {}});
+  scBefore.value = '0.4';
+  scBefore.dispatchEvent({type: 'change', preventDefault() {}, stopPropagation() {}});
+  selectBefore.value = 'motion.safetensors';
+  selectBefore.dispatchEvent({type: 'change', preventDefault() {}, stopPropagation() {}});
+  toggleBefore.checked = false;
+  toggleBefore.dispatchEvent({type: 'change', preventDefault() {}, stopPropagation() {}});
+
+  const rowAfter = findAll(editor.loraBody, (n) => n.className === 'h3ct-lora-row')[0];
+  assert.strictEqual(rowAfter, rowBefore, 'Row element must be reconciled in place');
+  assert.strictEqual(findAll(rowAfter, (n) => n.tagName === 'SELECT')[0], selectBefore, 'Select must keep identity');
+  assert.strictEqual(findAll(rowAfter, (n) => n.tagName === 'INPUT' && n.type === 'number')[0], smBefore, 'Model input must keep identity');
+  assert.strictEqual(findAll(rowAfter, (n) => n.tagName === 'INPUT' && n.type === 'number')[1], scBefore, 'CLIP input must keep identity');
+  assert.strictEqual(findAll(rowAfter, (n) => n.tagName === 'INPUT' && n.type === 'checkbox')[0], toggleBefore, 'Checkbox must keep identity');
+
+  const edited = JSON.parse(host.text);
+  assert.deepEqual(edited.boxes[0].lora_overrides[0], {
+    name: 'motion.safetensors',
+    strength_model: 0.75,
+    strength_clip: 0.4,
+    enabled: false,
+  });
+
+  // Add a second LoRA override and verify it picks the unused choice.
   const addBtn = findAll(editor.loraBody, (n) => n.tagName === 'BUTTON' && n.textContent.includes('Add LoRA'))[0];
   assert.ok(addBtn, 'Add LoRA button should be rendered');
   addBtn.dispatchEvent({type: 'click', preventDefault() {}, stopPropagation() {}});
   const saved = JSON.parse(host.text);
-  assert.ok(saved.requires.includes('clip-loras-1'));
-  assert.equal(saved.boxes[0].lora_overrides.length, 1);
-  assert.equal(saved.boxes[0].lora_overrides[0].name, 'style.safetensors');
+  assert.equal(saved.boxes[0].lora_overrides.length, 2);
+  assert.equal(saved.boxes[0].lora_overrides[1].name, 'style.safetensors');
 
   // Toggle Clip LoRAs off -> clears overrides and drops clip-loras-1.
   editor.setClipLorasEnabled(false);
@@ -99,3 +205,167 @@ test('Studio inspector toggles Clip LoRAs on, edits overrides, and toggles off c
   assert.equal(cleared.boxes[0].lora_overrides, undefined);
   assert.equal(cleared.requires, undefined);
 });
+
+test('Clip LoRAs stylesheet defines dark-theme rules for all .h3ct-lora-* classes', () => {
+  const src = fs.readFileSync(new URL('../../web/h3c_timeline_editor.mjs', import.meta.url), 'utf8');
+  for (const selector of [
+    '.h3ct-lora-section',
+    '.h3ct-lora-body',
+    '.h3ct-lora-row',
+    '.h3ct-lora-select',
+    '.h3ct-lora-strength',
+    '.h3ct-lora-warning',
+  ]) {
+    assert.ok(src.includes(`${selector} {`), `Expected CSS rule for ${selector}`);
+  }
+});
+
+test('Missing router banner renders Insert H3 Clip LoRA Router button and flips to connected state', async () => {
+  const doc = {version: 1, boxes: [{id: 'b1', frames: 48, seed: 1, prompt: 'Wide.'}]};
+  let wired = false;
+  let wireCalls = 0;
+  const host = {
+    text: JSON.stringify(doc),
+    read() { return this.text; },
+    write(value) { this.text = value; },
+    context: () => 15,
+    connected: () => ({images: [], audios: []}),
+    viewUrl: (file) => `/view?filename=${file.filename}`,
+    listLoras: async () => ['style.safetensors'],
+    hasClipLoraRouter: () => wired,
+    wireClipLoraRouter: () => {
+      wireCalls++;
+      wired = true;
+      return {ok: true, wired: true, fallback: false};
+    },
+    changed() {},
+  };
+  const editor = new TimelineEditor(host);
+  editor.setClipLorasEnabled(true);
+  await new Promise((r) => setTimeout(r, 0));
+
+  const warningCard = findAll(editor.loraBody, (n) => n.classList?.contains?.('h3ct-lora-warning'))[0];
+  assert.ok(warningCard, 'Amber warning card should render when router is missing');
+  assert.equal(warningCard.classList.contains('connected'), false);
+  assert.match(warningCard.textContent, /H3 Clip LoRA Router not connected/);
+
+  const wireBtn = findAll(warningCard, (n) => n.tagName === 'BUTTON' && n.textContent.includes('Insert H3 Clip LoRA Router'))[0];
+  assert.ok(wireBtn, 'Insert H3 Clip LoRA Router button should be present');
+  wireBtn.dispatchEvent({type: 'click', preventDefault() {}, stopPropagation() {}});
+
+  assert.equal(wireCalls, 1);
+  assert.equal(warningCard.classList.contains('connected'), true);
+  assert.match(warningCard.textContent, /H3 Clip LoRA Router connected/);
+});
+
+test('wireClipLoraRouterGraph splices standard single-model graph with Undo steps', () => {
+  const {graph, makeNode} = makeFakeGraph();
+  const unet = graph.add(makeNode('UNETLoader', {pos: [0, 0], outputs: ['MODEL']}));
+  const tl = graph.add(makeNode('H3C_Timeline', {pos: [300, 200], inputs: ['clip'], outputs: ['positive', 'negative', 'latent', 'segment']}));
+  const shift = graph.add(makeNode('MiniMaxH3SigmaShift', {pos: [600, 0], inputs: ['model'], outputs: ['MODEL']}));
+  const guider = graph.add(makeNode('BasicGuider', {pos: [900, 0], inputs: ['model', 'conditioning'], outputs: ['GUIDER']}));
+  unet.connect(0, shift, 0);
+  shift.connect(0, guider, 0);
+  tl.connect(0, guider, 1);
+
+  assert.equal(findClipLoraRouter(tl), false);
+
+  let undoCount = 0;
+  const result = wireClipLoraRouterGraph(tl, {
+    graph,
+    rootGraph: graph,
+    createNode: () => makeNode('H3C_ClipLoraRouter', {
+      inputs: ['model', 'segment', 'clip', 'continuation_model', 'lora_stack'],
+      outputs: ['model', 'clip'],
+    }),
+    undoStep: () => { undoCount++; },
+  });
+
+  assert.equal(result.ok, true);
+  assert.equal(result.wired, true);
+  assert.equal(result.fallback, false);
+  assert.equal(undoCount, 2, 'undoStep must be called before and after mutation');
+  assert.equal(findClipLoraRouter(tl), true);
+
+  const router = result.router;
+  const routerModelLink = graph.links.get(router.inputs[0].link);
+  const routerSegLink = graph.links.get(router.inputs[1].link);
+  const shiftModelLink = graph.links.get(shift.inputs[0].link);
+  assert.equal(routerModelLink.origin_id, unet.id);
+  assert.equal(routerSegLink.origin_id, tl.id);
+  assert.equal(routerSegLink.origin_slot, 3);
+  assert.equal(shiftModelLink.origin_id, router.id);
+});
+
+test('wireClipLoraRouterGraph splices continuation-model graph preserving both model and continuation_model', () => {
+  const {graph, makeNode} = makeFakeGraph();
+  const baseUnet = graph.add(makeNode('UNETLoader', {pos: [0, 0], outputs: ['MODEL']}));
+  const contUnet = graph.add(makeNode('UNETLoader', {pos: [0, 120], outputs: ['MODEL']}));
+  const tl = graph.add(makeNode('H3C_Timeline', {pos: [200, 240], outputs: ['positive', 'negative', 'latent', 'segment']}));
+  const cont = graph.add(makeNode('H3C_ContinuationModel', {pos: [500, 40], inputs: ['model', 'continuation_model', 'segment'], outputs: ['model']}));
+  const guider = graph.add(makeNode('BasicGuider', {pos: [800, 40], inputs: ['model', 'conditioning'], outputs: ['GUIDER']}));
+  baseUnet.connect(0, cont, 0);
+  contUnet.connect(0, cont, 1);
+  tl.connect(3, cont, 2);
+  cont.connect(0, guider, 0);
+
+  let undoCount = 0;
+  const result = wireClipLoraRouterGraph(tl, {
+    graph,
+    rootGraph: graph,
+    createNode: () => makeNode('H3C_ClipLoraRouter', {
+      inputs: ['model', 'segment', 'clip', 'continuation_model', 'lora_stack'],
+      outputs: ['model', 'clip'],
+    }),
+    undoStep: () => { undoCount++; },
+  });
+
+  assert.equal(result.ok, true);
+  assert.equal(result.wired, true);
+  assert.equal(undoCount, 2);
+  assert.equal(findClipLoraRouter(tl), true);
+
+  const router = result.router;
+  assert.equal(graph.links.get(router.inputs[0].link).origin_id, baseUnet.id);
+  assert.equal(graph.links.get(router.inputs[1].link).origin_id, tl.id);
+  assert.equal(graph.links.get(router.inputs[3].link).origin_id, contUnet.id);
+  assert.equal(graph.links.get(guider.inputs[0].link).origin_id, router.id);
+});
+
+test('wireClipLoraRouterGraph falls back safely on nested or ambiguous graphs with toast instructions', () => {
+  const {graph, makeNode} = makeFakeGraph();
+  const tl = graph.add(makeNode('H3C_Timeline', {pos: [100, 100], size: [400, 200], outputs: ['positive', 'negative', 'latent', 'segment']}));
+  const notifications = [];
+  let undoCount = 0;
+
+  const result = wireClipLoraRouterGraph(tl, {
+    graph,
+    rootGraph: graph,
+    createNode: () => makeNode('H3C_ClipLoraRouter', {
+      inputs: ['model', 'segment', 'clip', 'continuation_model', 'lora_stack'],
+      outputs: ['model', 'clip'],
+    }),
+    undoStep: () => { undoCount++; },
+    notify: (payload) => notifications.push(payload),
+  });
+
+  assert.equal(result.ok, true);
+  assert.equal(result.wired, false);
+  assert.equal(result.fallback, true);
+  assert.equal(undoCount, 2);
+  assert.equal(notifications.length, 1);
+  assert.match(notifications[0].detail, /Connect your video model link/);
+  assert.equal(result.router.pos[0], 560);
+  assert.equal(graph.links.get(result.router.inputs[1].link).origin_id, tl.id);
+  assert.equal(findClipLoraRouter(tl), false, 'Fallback router with only segment connected must not report connected');
+
+  // Verify compiled subgraph helper recognizes wired router in compiled prompt.
+  assert.equal(compiledClipLoraRouter({
+    output: {
+      '5': {class_type: 'H3C_Timeline', inputs: {}},
+      '4': {class_type: 'H3C_ClipLoraRouter', inputs: {model: ['1', 0], segment: ['5', 3]}},
+      '6': {class_type: 'BasicGuider', inputs: {model: ['4', 0]}},
+    },
+  }, '5'), true);
+});
+

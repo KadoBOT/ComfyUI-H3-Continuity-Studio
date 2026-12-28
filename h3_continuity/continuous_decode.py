@@ -959,6 +959,25 @@ def export_continuous_latent(
             except OSError:
                 pass
 
+    if written_path and len(entries) >= 2:
+        from . import export_seams
+        boundaries = export_seams.boundaries_from_continuous_entries(
+            entries,
+            scene_start_indices=scene_start_indices,
+        )
+        entries_by_box = {
+            ((e.get("timeline") or {}).get("box") or f"segment_{e['index']}"): e
+            for e in entries
+        }
+        export_seams.verify_and_save(
+            folder,
+            written_path,
+            boundaries,
+            export_kind="continuous_latent",
+            entries_by_box=entries_by_box,
+            out_fps=FPS,
+        )
+
     scene_label = f"{len(scenes)} {'scene' if len(scenes) == 1 else 'scenes'}"
     ranges = ", ".join(
         f"{s.entries[0]['index']}" if len(s.entries) == 1 else f"{s.entries[0]['index']}-{s.entries[-1]['index']}"
