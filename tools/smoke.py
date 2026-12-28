@@ -676,7 +676,9 @@ def _evaluate_arm(seq_folder, default_folder, evaluate, plugins):
 
 def run(spec, graph, scenario, out, output_root, server, cap, arms=None,
         render=render_scene.render, probe=probe, compose=compose, build_master=build_master,
-        evaluate=None, measure=True, plugins=None, thresholds=None):
+        evaluate=None, measure=True, plugins=None, thresholds=None,
+        regression_thresholds=None, baseline_arm=None, gate_scope="candidates",
+        gate_arms=None, allow_missing_metrics=False):
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
     scene = load_scene(spec)
@@ -727,6 +729,14 @@ def run(spec, graph, scenario, out, output_root, server, cap, arms=None,
                 arm_entry["info"].append(f"benchmark error: {exc}")
         summary["arms"][name] = arm_entry
 
+    arm_names = list(summary["arms"].keys())
+    if baseline_arm is not None:
+        resolved_baseline = baseline_arm
+    elif len(arm_names) >= 2:
+        resolved_baseline = "base" if "base" in summary["arms"] else arm_names[0]
+    else:
+        resolved_baseline = None
+
     done = [(name, arm["video"]) for name, arm in summary["arms"].items() if arm["video"]]
     if len(done) >= 2 and len(done) == len(summary["arms"]):
         compose([video for _, video in done], [name for name, _ in done], out / "side_by_side.mp4")
@@ -737,7 +747,9 @@ def run(spec, graph, scenario, out, output_root, server, cap, arms=None,
         arm_reports = {name: summary["arms"][name].get("benchmark") for name in finished_arms}
         bench = _load_benchmark_module()
         if bench is not None:
-            report_md = bench.format_arms_markdown(arm_reports, scenario=scenario, arm_meta=summary["arms"])
+            report_md = bench.format_arms_markdown(
+                arm_reports, scenario=scenario, baseline=resolved_baseline, arm_meta=summary["arms"],
+            )
         else:
             report_md = _fallback_arms_markdown(arm_reports, scenario=scenario, arm_meta=summary["arms"])
         report_path = out / "report.md"
@@ -745,23 +757,86 @@ def run(spec, graph, scenario, out, output_root, server, cap, arms=None,
         summary["report"] = str(report_path)
 
     active_thresholds = {k: v for k, v in (thresholds or {}).items() if v is not None}
-    if measure and active_thresholds:
+    active_regressions = {k: v for k, v in (regression_thresholds or {}).items() if v is not None}
+    if measure and (active_thresholds or active_regressions):
         bench = _load_benchmark_module()
-        if bench is not None:
-            per_arm_gates = {}
-            all_passed = True
-            for name, arm in summary["arms"].items():
-                if arm.get("benchmark") is None:
+        if gate_arms:
+            gated_arms = list(dict.fromkeys(gate_arms))
+            effective_scope = "explicit"
+        elif gate_scope == "all":
+            gated_arms = list(arm_names)
+            effective_scope = "all"
+        else:
+            effective_scope = "candidates"
+            candidates = (
+                [n for n in arm_names if n != resolved_baseline]
+                if resolved_baseline is not None
+                else list(arm_names)
+            )
+            gated_arms = candidates if candidates else list(arm_names)
+
+        per_arm_gates = {}
+        top_failures = []
+        all_passed = True
+
+        if bench is None:
+            all_passed = False
+            top_failures.append("Benchmark module is unavailable; cannot evaluate configured gates.")
+        else:
+            if baseline_arm is not None and baseline_arm not in summary["arms"]:
+                all_passed = False
+                top_failures.append(f"Configured baseline arm {baseline_arm!r} was not rendered.")
+            baseline_report = (
+                summary["arms"][resolved_baseline].get("benchmark")
+                if resolved_baseline is not None and resolved_baseline in summary["arms"]
+                else None
+            )
+            if not gated_arms:
+                all_passed = False
+                top_failures.append("No gated arms were evaluated.")
+            for name in gated_arms:
+                if name not in summary["arms"]:
+                    per_arm_gates[name] = {
+                        "passed": False,
+                        "checks": [],
+                        "failures": [f"Configured gated arm {name!r} was not rendered."],
+                    }
+                    all_passed = False
                     continue
-                res = bench.evaluate_gates(arm["benchmark"], active_thresholds)
+                arm = summary["arms"][name]
+                if arm.get("benchmark") is None:
+                    per_arm_gates[name] = {
+                        "passed": False,
+                        "checks": [],
+                        "failures": [f"Arm {name!r} has no benchmark report (render failed or benchmark error)."],
+                    }
+                    all_passed = False
+                    continue
+                arm_baseline = baseline_report if name != resolved_baseline else None
+                res = bench.evaluate_gates(
+                    arm["benchmark"],
+                    active_thresholds,
+                    baseline=arm_baseline,
+                    regression_thresholds=active_regressions,
+                    allow_missing=allow_missing_metrics,
+                )
                 per_arm_gates[name] = res
                 if not res["passed"]:
                     all_passed = False
-            summary["gates"] = {
-                "passed": all_passed,
-                "thresholds": active_thresholds,
-                "arms": per_arm_gates,
-            }
+
+        gates_payload = {
+            "passed": all_passed,
+            "baseline_arm": resolved_baseline,
+            "gate_scope": effective_scope,
+            "gated_arms": gated_arms,
+            "thresholds": active_thresholds,
+            "arms": per_arm_gates,
+        }
+        if active_regressions:
+            gates_payload["regression_thresholds"] = active_regressions
+        if top_failures:
+            gates_payload["failures"] = top_failures
+        summary["gates"] = gates_payload
 
     (out / "summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
     return summary
@@ -779,16 +854,28 @@ def main(argv=None):
     parser.add_argument("--out")
     parser.add_argument("--cap", type=float, default=600)
     parser.add_argument("--arm", action="append", help="render only these arms")
+    parser.add_argument("--baseline-arm", default=None,
+                        help="designate baseline arm for comparison and candidate-scoped gating")
+    parser.add_argument("--gate-scope", choices=("candidates", "all"), default="candidates",
+                        help="apply gates to candidate arms only (default) or all arms")
+    parser.add_argument("--gate-arm", action="append",
+                        help="explicit arm name(s) to gate (overrides --gate-scope)")
     parser.add_argument("--check-weights", action="store_true",
                         help="Validate referenced .safetensors weights against manifest and configs/training/ then exit")
     parser.add_argument("--no-measure", action="store_true", help="skip temporal stability benchmarking and report.md")
     parser.add_argument("--plugin", action="append", help="optional benchmark metric plugin(s): ssim, lpips, face_similarity, all")
-    parser.add_argument("--max-delta-e", type=float, default=None, help="threshold gate: max ΔE76")
-    parser.add_argument("--max-mean-delta-e", type=float, default=None, help="threshold gate: mean ΔE76")
-    parser.add_argument("--max-crackle", type=float, default=None, help="threshold gate: mean crackle")
-    parser.add_argument("--max-crush16", type=float, default=None, help="threshold gate: mean crush16 fraction (0..1)")
-    parser.add_argument("--max-seam-luma-step", type=float, default=None, help="threshold gate: max |seam L* step|")
-    parser.add_argument("--max-overlap-mad", type=float, default=None, help="threshold gate: max latent overlap MAD")
+    bench = _load_benchmark_module()
+    if bench is not None:
+        bench.add_gate_arguments(parser)
+    else:
+        parser.add_argument("--max-delta-e", type=float, default=None, help="threshold gate: max ΔE76")
+        parser.add_argument("--max-mean-delta-e", type=float, default=None, help="threshold gate: mean ΔE76")
+        parser.add_argument("--max-crackle", type=float, default=None, help="threshold gate: mean crackle")
+        parser.add_argument("--max-crush16", type=float, default=None, help="threshold gate: mean crush16 fraction (0..1)")
+        parser.add_argument("--max-seam-luma-step", type=float, default=None, help="threshold gate: max |seam L* step|")
+        parser.add_argument("--max-overlap-mad", type=float, default=None, help="threshold gate: max latent overlap MAD")
+        parser.add_argument("--allow-missing-metrics", action="store_true",
+                            help="opt in to skip missing optional metrics instead of failing closed")
     args = parser.parse_args(argv)
     spec_path = Path(args.spec)
     spec = json.loads(spec_path.read_text(encoding="utf-8"))
@@ -803,17 +890,28 @@ def main(argv=None):
     scenario = spec_path.stem.split("_")[0]
     graph = json.loads(Path(args.graph).read_text(encoding="utf-8"))
     out = args.out or ROOT / ".tmp" / "smoke" / spec_path.stem
-    thresholds = {
-        "max_delta_e": args.max_delta_e,
-        "max_mean_delta_e": args.max_mean_delta_e,
-        "max_crackle": args.max_crackle,
-        "max_crush16": args.max_crush16,
-        "max_seam_luma_step": args.max_seam_luma_step,
-        "max_overlap_mad": args.max_overlap_mad,
-    }
+    if bench is not None:
+        try:
+            thresholds, regression_thresholds, allow_missing = bench.parse_gate_arguments(args)
+        except ValueError as exc:
+            parser.error(str(exc))
+    else:
+        thresholds = {
+            "max_delta_e": args.max_delta_e,
+            "max_mean_delta_e": args.max_mean_delta_e,
+            "max_crackle": args.max_crackle,
+            "max_crush16": args.max_crush16,
+            "max_seam_luma_step": args.max_seam_luma_step,
+            "max_overlap_mad": args.max_overlap_mad,
+        }
+        regression_thresholds = {}
+        allow_missing = bool(args.allow_missing_metrics)
     summary = run(
         spec, graph, scenario, out, args.output, args.server, args.cap, args.arm,
         measure=not args.no_measure, plugins=args.plugin, thresholds=thresholds,
+        regression_thresholds=regression_thresholds, baseline_arm=args.baseline_arm,
+        gate_scope=args.gate_scope, gate_arms=args.gate_arm,
+        allow_missing_metrics=allow_missing,
     )
     print(json.dumps(summary, indent=2))
     if summary.get("gates") and not summary["gates"]["passed"]:
