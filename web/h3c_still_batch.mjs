@@ -1,12 +1,13 @@
 // Batch still generation: chronological target planning, sequential ImageJobClient runner, and toolbar/dialog UI.
-import * as model from './h3c_timeline_model.mjs?v=2f710f59fab3';
+import * as model from './h3c_timeline_model.mjs?v=368cf386ba7a';
 import * as tracks from './h3c_tracks.mjs?v=4b50c85b60ed';
-import {frameTargets, endpointGuide, endpointReference, applyFrameGuide} from './h3c_shot_preview.mjs?v=2f710f59fab3';
-import {preparedStillPrompt} from './h3c_still_prompt_preparation.mjs?v=03533aa2df17';
+import {frameTargets, endpointGuide, endpointReference, applyFrameGuide} from './h3c_shot_preview.mjs?v=368cf386ba7a';
+import {preparedStillPrompt} from './h3c_still_prompt_preparation.mjs?v=a1404ddb5788';
 import {acceptSceneAnchor} from './h3c_still_scene.mjs?v=0906bb5de9d7';
-import {preparationOf, requiredAssets} from './h3c_reference_preparation.mjs?v=3fcd0de63a3d';
-import {decorateIcon, setIconLabel} from './h3c_icons.mjs?v=af280d14e5b3';
-import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=2bcf86d0521f';
+import {preparationOf, requiredAssets} from './h3c_reference_preparation.mjs?v=5043f061cb9d';
+import {decorateIcon, setIconLabel} from './h3c_icons.mjs?v=1f3366d94644';
+import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=7a0ce54141c4';
+import {createLiveAnnouncer} from './h3c_a11y.mjs?v=2aee169d3785';
 import {stageLabel, formatDuration, estimateRemainingMs, watchStatus} from './h3c_render_watch.mjs?v=02c72ef66e6b';
 
 const TERMINAL_STATES = new Set(['complete', 'failed', 'cancelled']);
@@ -1026,12 +1027,10 @@ export class StillBatchControl {
     this.progressWarnEl.hidden = true;
     this.progressHeadEl.append(this.progressTextEl, this.progressWarnEl);
     this.progressAlertEl = el('div', 'h3csb-alert');
-    this.progressAlertEl.setAttribute('role', 'alert');
     this.progressAlertEl.hidden = true;
     this.progressWrap.append(this.progressEl, this.progressHeadEl, this.progressAlertEl);
 
     this.dialogStatusEl = el('p', 'h3csb-status');
-    this.dialogStatusEl.setAttribute('role', 'status');
     this.dialogStatusEl.hidden = true;
     this.warningsEl = el('ul', 'h3csb-warnings');
     this.warningsEl.hidden = true;
@@ -1072,6 +1071,9 @@ export class StillBatchControl {
 
     dialog.append(head, this.scopesEl, this.kindsEl, this.listEl, optionWrap, this.progressWrap,
       this.dialogStatusEl, this.warningsEl, foot);
+    this.dialogAnnouncer = createLiveAnnouncer({container: dialog});
+    this._lastProgressAlert = '';
+    this._lastDialogStatus = '';
   }
 
   entries() {
@@ -1121,6 +1123,9 @@ export class StillBatchControl {
   }
 
   close() {
+    this.dialogAnnouncer?.clear?.();
+    this._lastProgressAlert = '';
+    this._lastDialogStatus = '';
     if (this.dialog.open) {
       this.dialog.close?.();
       this.dialog.open = false;
@@ -1168,6 +1173,7 @@ export class StillBatchControl {
     } catch (err) {
       this.message = err?.message ?? String(err);
       this.error = true;
+      this._lastDialogStatus = '';
     } finally {
       this.render();
     }
@@ -1177,6 +1183,7 @@ export class StillBatchControl {
     if (!this.host?.skipStillBatchItem) return;
     this.message = '';
     this.error = false;
+    this._lastDialogStatus = '';
     this.render();
     try {
       const outcome = await this.host.skipStillBatchItem();
@@ -1184,6 +1191,7 @@ export class StillBatchControl {
     } catch (err) {
       this.message = err?.message ?? String(err);
       this.error = true;
+      this._lastDialogStatus = '';
     } finally {
       this.render();
     }
@@ -1193,6 +1201,7 @@ export class StillBatchControl {
     if (!this.host?.cancelStillBatch) return;
     const outcome = this.host.cancelStillBatch();
     this._handleOutcome(outcome);
+    this._lastDialogStatus = '';
     this.render();
   }
 
@@ -1201,6 +1210,7 @@ export class StillBatchControl {
     if (this.editor?.promptDraftsReady?.() === false) {
       this.message = 'Finish or discard the unsaved prompt fields before generating stills.';
       this.error = true;
+      this._lastDialogStatus = '';
       this.render();
       return;
     }
@@ -1210,11 +1220,13 @@ export class StillBatchControl {
     if (!items.length) {
       this.message = 'Select at least one eligible still to generate.';
       this.error = true;
+      this._lastDialogStatus = '';
       this.render();
       return;
     }
     this.message = '';
     this.error = false;
+    this._lastDialogStatus = '';
     this.render();
     try {
       const outcome = await this.host.startStillBatch(items, {autoAccept: this.autoAccept});
@@ -1222,6 +1234,7 @@ export class StillBatchControl {
     } catch (err) {
       this.message = err?.message ?? String(err);
       this.error = true;
+      this._lastDialogStatus = '';
     } finally {
       this.customSelection = false;
       this.selectedKeys = null;
@@ -1407,36 +1420,49 @@ export class StillBatchControl {
       const status = watchStatus(watch);
       this.progressEl.max = Math.max(1, batch.total);
       this.progressEl.value = stillBatchProgressValue(batch, watch);
-      setText(
-        this.progressTextEl,
-        stillBatchProgressText(batch, watch, this._watchOptions()),
-      );
+      const progressCopy = stillBatchProgressText(batch, watch, this._watchOptions());
+      setText(this.progressTextEl, progressCopy);
+      if (progressCopy) {
+        this.dialogAnnouncer?.announce(progressCopy, {politeness: 'polite', dedupe: true});
+      }
       this._syncWarnPill(this.progressWarnEl, isPaused ? null : status);
       if (isPaused) {
         const failedLabel = batch.failedItem?.label ?? batch.current?.label ?? 'Still';
         const nextItem = batch.items?.[batch.index + 1];
         const skipCopy = nextItem ? `skip to ${nextItem.label}` : 'skip';
         const reason = cleanLine(batch.error) || 'generation failed';
-        setText(
-          this.progressAlertEl,
-          `${failedLabel} failed: ${reason}. Retry this still, ${skipCopy}, or cancel.`,
-        );
+        const alertCopy = `${failedLabel} failed: ${reason}. Retry this still, ${skipCopy}, or cancel.`;
+        setText(this.progressAlertEl, alertCopy);
         this.progressAlertEl.hidden = false;
+        if (alertCopy && alertCopy !== this._lastProgressAlert) {
+          this._lastProgressAlert = alertCopy;
+          this.dialogAnnouncer?.announce(alertCopy, {politeness: 'assertive'});
+        }
       } else {
         this.progressAlertEl.hidden = true;
         setText(this.progressAlertEl, '');
+        this._lastProgressAlert = '';
       }
     } else {
       this._syncWarnPill(this.progressWarnEl, null);
       this.progressAlertEl.hidden = true;
       setText(this.progressAlertEl, '');
+      this._lastProgressAlert = '';
     }
 
     const lastOutcome = !batch ? this.host?.stillBatchOutcome?.() : null;
     const statusText = !batch ? (this.message || lastOutcome?.error || '') : '';
+    const isStatusError = Boolean(this.error || lastOutcome?.state === 'failed');
     this.dialogStatusEl.hidden = !statusText;
-    this.dialogStatusEl.classList.toggle('error', Boolean(this.error || lastOutcome?.state === 'failed'));
+    this.dialogStatusEl.classList.toggle('error', isStatusError);
     setText(this.dialogStatusEl, statusText);
+    const statusKey = statusText ? `${isStatusError ? 'err' : 'info'}:${statusText}` : '';
+    if (statusText && statusKey !== this._lastDialogStatus) {
+      this._lastDialogStatus = statusKey;
+      this.dialogAnnouncer?.announce(statusText, {politeness: isStatusError ? 'assertive' : 'polite'});
+    } else if (!statusText) {
+      this._lastDialogStatus = '';
+    }
 
     const warnings = batch ? batch.warnings : (lastOutcome?.warnings ?? []);
     this.warningsEl.hidden = !warnings.length;
@@ -1472,6 +1498,7 @@ export class StillBatchControl {
 
   destroy() {
     this.close();
+    this.dialogAnnouncer?.destroy?.();
     this.dialog.remove();
   }
 }

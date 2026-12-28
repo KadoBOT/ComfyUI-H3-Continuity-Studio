@@ -1,7 +1,8 @@
 // Pure JS batch render step resolver (mirroring h3_continuity/batch_plan.py:resolve_steps)
 // and native <dialog class="h3cb-batch-dialog"> review modal.
 // No ComfyUI imports so Node tests run directly with tests/web/fake_dom.mjs.
-import {ensureFocusStyle} from './h3c_dom.mjs?v=2bcf86d0521f';
+import { createLiveAnnouncer } from './h3c_a11y.mjs?v=2aee169d3785';
+import {ensureFocusStyle} from './h3c_dom.mjs?v=7a0ce54141c4';
 
 const STYLE_ID = 'h3cb-batch-style';
 const AUTO_LAYER_STATUSES = new Set(['pending', 'waiting', 'next']);
@@ -772,6 +773,9 @@ export function openBatchRenderDialog({
   foot.append(cancelBtn, skipBtn, primaryBtn);
 
   dialog.append(head, ...(selBar ? [selBar] : []), body, optionsEl, summaryEl, orderEl, foot);
+  const announcer = createLiveAnnouncer({container: dialog});
+  let hasRendered = false;
+  let lastStatusAnnouncement = '';
 
   function render(restoreKey = null) {
     currentResolved = resolveBatchSteps(plan, selectedKeys, resolveOpts);
@@ -934,6 +938,20 @@ export function openBatchRenderDialog({
       }
     }
 
+    const statusParts = [summaryTextEl.textContent];
+    if (!extraDepsEl.hidden && extraRows.length > 0) {
+      for (const row of extraRows) statusParts.push(row.textContent);
+    }
+    if (!noticeEl.hidden && noticeEl.textContent) {
+      statusParts.push(noticeEl.textContent);
+    }
+    const statusAnnouncement = statusParts.filter(Boolean).join('. ');
+    if (hasRendered && statusAnnouncement && statusAnnouncement !== lastStatusAnnouncement) {
+      announcer.announce(statusAnnouncement, {politeness: 'polite', dedupe: true});
+    }
+    lastStatusAnnouncement = statusAnnouncement;
+    hasRendered = true;
+
     const fullTexts = steps.map((step) => formatStepText(step, boxMeta, bridgePrevById));
     const stripNodes = [];
     if (!steps.length) {
@@ -997,6 +1015,7 @@ export function openBatchRenderDialog({
     const finish = (result) => {
       if (settled) return;
       settled = true;
+      announcer.destroy();
       if (dialog.open) {
         if (typeof dialog.close === 'function') dialog.close();
         else dialog.open = false;
