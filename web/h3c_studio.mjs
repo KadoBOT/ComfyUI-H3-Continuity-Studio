@@ -1,30 +1,31 @@
-import {decorateIcon, icon} from './h3c_icons.mjs?v=1f3366d94644';
-import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=c647716670ac';
-import {LibraryManager} from './h3c_library_manager.mjs?v=f5a25ec8c444';
-import {rememberDisclosures} from './h3c_switch_section.mjs?v=e48e1702b657';
+import {decorateIcon, icon} from './h3c_icons.mjs?v=25a0c476d0fe';
+import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=ac2774178978';
+import {LibraryManager} from './h3c_library_manager.mjs?v=a9829c32eab0';
+import {rememberDisclosures} from './h3c_switch_section.mjs?v=04e3bb4043b7';
 // The Studio: the page's one full-window view of a Timeline. While open it holds the editor's regions, and the linked
 // Story's actions, story and files, in its own layout, and it gives each one back to the place it came from when it
 // closes, opens another Timeline or the Timeline's Story changes. Its Story page edits the Story node's inputs.
 import { estimateRemainingMs, formatDuration, liveBadge, progressText, watchStatus } from './h3c_render_watch.mjs?v=02c72ef66e6b';
 import { isBatchActive, isBatchNotice, isBatchPaused, isBatchPausedOnError, isBatchRecoverable } from './h3c_batch_client.mjs?v=6a3d9fde19aa';
-import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=97243e8e3283';
+import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=2f86bfd034d0';
 import { templateRow } from './h3c_templates.mjs?v=f06546885f92';
-import { ideaImagesRow } from './h3c_idea_images.mjs?v=c035a6034782';
+import { ideaImagesRow } from './h3c_idea_images.mjs?v=f057fc7f589c';
 import { formatCastChanges } from './h3c_story_client.mjs?v=3d4cb81d25b3';
-import { addBox, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, removeBridge, soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=368cf386ba7a';
+import { addBox, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, removeBridge, soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=0c549fb90c70';
 import * as tracks from './h3c_tracks.mjs?v=4b50c85b60ed';
 
-import { draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=c65a54c0db10';
-import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3c_sequence_player.mjs?v=8d3de19c034a';
-import {historyShortcut} from './h3c_history.mjs?v=06a787ec04ac';
-import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=7a0ce54141c4';
+import { draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=67111cef0519';
+import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3c_sequence_player.mjs?v=270be49dabfb';
+import {historyShortcut} from './h3c_history.mjs?v=efae2d75c974';
+import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {captureFocusOrigin, focusSurface, restoreFocus} from './h3c_focus.mjs?v=f52e67a0f441';
-import {bindActionButton, bindSplitter, bindTablist, createLiveAnnouncer} from './h3c_a11y.mjs?v=a33e4bac1945';
+import {bindActionButton, bindSplitter, bindTablist, createLiveAnnouncer} from './h3c_a11y.mjs?v=86429c164546';
 import {createModalFocusManager} from './h3c_focus_trap.mjs?v=a396242629cf';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
-import {StageTransport} from './h3c_transport.mjs?v=349db1d01e30';
-import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=f1926aeb2680';
-import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=435bd418f438';
+import {StageTransport} from './h3c_transport.mjs?v=367f1fcd028a';
+import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=326cd03d176f';
+import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=a7f3e6ee9e61';
+import {scopesMatch} from './h3c_continuous_export_client.mjs?v=b80a051ff4b3';
 
 // Strict input-focus guard for NLE keyboard shortcuts (INPUT|TEXTAREA|SELECT or contenteditable).
 export function isEditableTarget(node) {
@@ -469,6 +470,10 @@ const CSS = `
 .h3cx-toast-dismiss:hover:not(:disabled) { background:#ffffff18 !important; opacity:1; }
 .h3cx-notice { flex:0 0 auto; padding:0 10px; }
 .h3cx-notice > .h3ct-hint { margin:6px 0; }
+.h3cx-continuous-bar { display:flex; align-items:center; gap:8px; flex-wrap:wrap; padding:4px 10px; font-size:12px; color:#dfe6f2; }
+.h3cx-continuous-bar[hidden] { display:none !important; }
+.h3cx-continuous-note { flex:1 1 180px; min-width:0; padding:0; overflow-wrap:anywhere; }
+.h3cx-continuous-cancel { flex:0 0 auto; min-height:24px; padding:2px 10px; font-size:11px; }
 .h3cx-progress { white-space:normal; font-variant-numeric:tabular-nums; }
 .h3cx-progress-warn { color: #f0b86c; font-weight: 500; }
 .h3cx-progress-bar { position:relative; width:96px; min-width:64px; flex:0 1 96px; height:6px; border-radius:999px; background:#262c38; overflow:hidden; }
@@ -656,6 +661,15 @@ const CSS = `
 .h3cx-conflict-banner, .h3cx-sync-notice { flex:0 0 auto; display:flex; align-items:center; gap:8px; flex-wrap:wrap;
   padding:6px 12px; font-size:12px; border:1px solid #2c313c; }
 .h3cx-conflict-banner { border-width:0 0 1px 0; background:#3b2629; color:#ffd7d2; border-bottom-color:#6b3940; }
+.h3cx-persistence-banner { flex:0 0 auto; display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap;
+  padding:6px 14px; font-size:12px; background:#2c1216; color:#fecdd3; border-bottom:1px solid #6e242d; }
+.h3cx-persistence-banner-main { display:flex; align-items:center; gap:8px; min-width:0; flex:1 1 240px; }
+.h3cx-persistence-banner-icon { display:inline-flex; align-items:center; flex:0 0 auto; color:#fb7185; }
+.h3cx-persistence-banner-icon svg { width:16px; height:16px; }
+.h3cx-persistence-banner-text { min-width:0; overflow-wrap:anywhere; line-height:1.4; }
+.h3cx-studio .h3cx-persistence-banner .h3ct-button.h3cx-persistence-retry { flex:0 0 auto; min-height:26px; padding:3px 10px; font-size:12px; font-weight:500;
+  background:#e11d48; border-color:#e11d48; color:#fff; }
+.h3cx-studio .h3cx-persistence-banner .h3ct-button.h3cx-persistence-retry:hover:not(:disabled) { background:#be123c; border-color:#be123c; color:#fff; }
 .h3cx-sync-notice { background:rgba(29,43,60,.96); color:#d6e5ff; border-color:#35527a; }
 .h3cx-size-match-banner { margin-bottom:0; background:rgba(28,44,68,.96); }
 .h3cx-sync-notice-text { flex:1 1 auto; min-width:0; }
@@ -1153,6 +1167,31 @@ export class Studio {
     });
     this.conflictBanner.append(this.conflictText, this.keepSavedBtn, this.loadWorkflowBtn);
 
+    this.persistenceErrorBanner = el('div', 'h3cx-persistence-banner');
+    this.persistenceErrorBanner.setAttribute('role', 'alert');
+    this.persistenceErrorBanner.hidden = true;
+    const persistenceErrorMain = el('div', 'h3cx-persistence-banner-main');
+    this.persistenceErrorIcon = el('span', 'h3cx-persistence-banner-icon');
+    const warnSvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    for (const [k, v] of Object.entries({viewBox: '0 0 24 24', width: '16', height: '16', fill: 'none', stroke: 'currentColor', 'stroke-width': '2', 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true', focusable: 'false'})) {
+      warnSvg.setAttribute(k, v);
+    }
+    const warnPath = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    warnPath.setAttribute('d', 'M12 9v3.5 M12 16h.01 M10.3 4.8L2.9 17.5a2 2 0 0 0 1.7 3h14.8a2 2 0 0 0 1.7-3L13.7 4.8a2 2 0 0 0-3.4 0z');
+    warnSvg.append(warnPath);
+    this.persistenceErrorIcon.append(warnSvg);
+    this.persistenceErrorText = el('span', 'h3cx-persistence-banner-text', '');
+    persistenceErrorMain.append(this.persistenceErrorIcon, this.persistenceErrorText);
+    this.persistenceRetryBtn = button('Retry save', 'Retry persistence operation', () => {
+      const cb = this._persistenceErrorCallback;
+      if (!cb || this.persistenceRetryBtn.disabled) return;
+      this.persistenceRetryBtn.disabled = true;
+      Promise.resolve().then(() => cb()).catch(() => {}).finally(() => {
+        if (this.persistenceRetryBtn) this.persistenceRetryBtn.disabled = false;
+      });
+    }, 'h3cx-persistence-retry');
+    this.persistenceErrorBanner.append(persistenceErrorMain, this.persistenceRetryBtn);
+
     this.syncNoticeBanner = el('div', 'h3cx-sync-notice');
     this.syncNoticeBanner.setAttribute('role', 'status');
     this.syncNoticeBanner.setAttribute('aria-live', 'polite');
@@ -1351,9 +1390,20 @@ export class Studio {
     this.exportDismissBtn.hidden = true;
     this.exportStatus.append(this.exportProgress, this.exportMessage, this.exportDismissBtn);
     this.exportStatus.hidden = true;
-    this.continuousExportNote = el('div', 'h3cx-notice');
+    this.continuousExportBar = el('div', 'h3cx-notice h3cx-continuous-bar');
+    this.continuousExportBar.hidden = true;
+    this.continuousExportNote = el('div', 'h3cx-continuous-note');
     this.continuousExportNote.setAttribute('role', 'status');
     this.continuousExportNote.hidden = true;
+    this.continuousExportCancelButton = button(
+      'Cancel',
+      'Cancel Continuous Export and reset status',
+      () => this.cancelContinuousExport(),
+      'h3cx-continuous-cancel',
+    );
+    this.continuousExportCancelButton.setAttribute('aria-label', 'Cancel Continuous Export');
+    this.continuousExportCancelButton.hidden = true;
+    this.continuousExportBar.append(this.continuousExportNote, this.continuousExportCancelButton);
     const stage = this.stage = el('div', 'h3cx-stage');
     this.screen = el('div', 'h3cx-screen');
     this.badge = el('span', 'h3cx-badge');
@@ -1406,7 +1456,7 @@ export class Studio {
     starterActions.append(this.starterClipBtn, this.starterSecondClipBtn, this.starterStoryBtn, this.starterCastBtn);
     this.starterCta.append(starterText, starterActions);
     this.player = player;
-    player.append(views, this.continuousExportNote, stage, this.starterCta, this.hint, this.pinNote, this.soundtrackNote);
+    player.append(views, this.continuousExportBar, stage, this.starterCta, this.hint, this.pinNote, this.soundtrackNote);
 
     this.library = el('aside', 'h3cx-library');
     this.library.id = 'h3cx-references';
@@ -1633,7 +1683,7 @@ export class Studio {
     this.toasts.setAttribute('role', 'region');
     this.toasts.setAttribute('aria-label', 'Studio notifications');
     this.toasts.append(this.syncNoticeBanner, this.sizeMatchBanner, activity, this.exportStatus);
-    root.append(bar, this.conflictBanner, this.notice, main, this.splitTrack, this.track, this.mobileNav, this.toasts, this.livePip);
+    root.append(bar, this.persistenceErrorBanner, this.conflictBanner, this.notice, main, this.splitTrack, this.track, this.mobileNav, this.toasts, this.livePip);
     this.announcer = createLiveAnnouncer({container: root});
     this._lastExportAnnouncement = '';
     this.applyLayout();
@@ -2137,6 +2187,31 @@ export class Studio {
     if (this.conflictBanner) this.conflictBanner.hidden = true;
   }
 
+  showPersistenceErrorBanner({
+    message = 'Autosave failed. Your unsaved changes are still in memory.',
+    retryLabel = 'Retry save',
+    onRetry = null,
+    kind = 'save',
+  } = {}) {
+    this._persistenceErrorCallback = typeof onRetry === 'function' ? onRetry : null;
+    if (this.persistenceErrorText) setText(this.persistenceErrorText, message);
+    if (this.persistenceRetryBtn) {
+      setText(this.persistenceRetryBtn, retryLabel);
+      this.persistenceRetryBtn.disabled = false;
+      this.persistenceRetryBtn.hidden = !this._persistenceErrorCallback;
+    }
+    if (this.persistenceErrorBanner) {
+      this.persistenceErrorBanner.dataset.kind = kind;
+      this.persistenceErrorBanner.hidden = false;
+    }
+  }
+
+  hidePersistenceErrorBanner() {
+    this._persistenceErrorCallback = null;
+    if (this.persistenceRetryBtn) this.persistenceRetryBtn.disabled = false;
+    if (this.persistenceErrorBanner) this.persistenceErrorBanner.hidden = true;
+  }
+
   _isSyncNoticeHeld() {
     return Boolean(this._syncNoticeHover || this._syncNoticeFocus
       || this.syncNoticeBanner?.matches?.(':hover')
@@ -2505,6 +2580,7 @@ export class Studio {
     const host = this.host;
     if (!host) return;
     this.hideConflictBanner();
+    this.hidePersistenceErrorBanner();
     this.hideSyncNotice();
     this.hideActivity();
     this._resetLivePip?.();
@@ -2530,6 +2606,7 @@ export class Studio {
     const host = this.host;
     if (!host || this.root.hidden) return;
     this.hideConflictBanner();
+    this.hidePersistenceErrorBanner();
     const activeBoxId = host.editor?.box?.()?.id ?? null;
     if (this.inspectorTarget?.kind === 'clip') {
       this.inspectorTarget = {kind: 'clip', box: activeBoxId};
@@ -2849,6 +2926,7 @@ export class Studio {
       this.pinNoteBox = null;
       this._userToggledBackend = null;
       this.hideConflictBanner();
+      this.hidePersistenceErrorBanner();
       this.hideSyncNotice();
       this.hideActivity();
       this.borrow();
@@ -2860,6 +2938,7 @@ export class Studio {
       this.host.editor.cast?.refresh({link:page == null && remembered ? false : link});
     }
     this.syncSaveStatus();
+    this.host?.saved?.syncErrorBanner?.();
     this.refreshProjectTrigger();
     this.patchInspector?.invalidateStillProbe?.({rerender: false});
     this.refresh();
@@ -3001,6 +3080,7 @@ export class Studio {
     this.historyDialog.close();
     this.host?.history.endGroup();
     this.hideConflictBanner();
+    this.hidePersistenceErrorBanner();
     this.hideSyncNotice();
     this.hideActivity();
     this.announcer?.clear?.();
@@ -3604,9 +3684,93 @@ export class Studio {
     });
   }
 
+  _continuousExportScope() {
+    const host = this.host;
+    return {
+      projectId: host?.projectId ?? host?.projectStore?.projectId ?? null,
+      sequence: typeof host?.sequenceName === 'function' ? host.sequenceName() : (host?.sequence ?? null),
+    };
+  }
+
+  async cancelContinuousExport() {
+    const client = this.host?.continuousExportClient ?? null;
+    this.closeExportConfirmDialog?.(false);
+    if (client) {
+      this._continuousExportChecking = false;
+      this._continuousExportNotice = null;
+      const snap = await (this.host.cancelContinuousExport?.() ?? client.cancel());
+      this.refresh();
+      return snap;
+    }
+    this._continuousExportChecking = false;
+    this._continuousExportNotice = 'Continuous Export cancelled.';
+    if (this.host && 'continuousExportState' in this.host && this.host.continuousExportState?.busy) {
+      this.host.continuousExportState = {
+        ...this.host.continuousExportState,
+        busy: false,
+        promptId: null,
+        error: null,
+      };
+    }
+    this.refresh();
+    return {phase: 'cancelled', busy: false, notice: this._continuousExportNotice};
+  }
+
   async requestContinuousExport() {
     const editor = this.host?.editor;
-    if (!editor || editor.host?.projectAttached === true) return null;
+    if (!editor || editor.host?.projectAttached === true || editor.readOnly?.length) return null;
+    const client = this.host?.continuousExportClient ?? null;
+    if (client) {
+      if (client.busy) return null;
+      const started = client.beginChecking(this._continuousExportScope());
+      if (!started) return null;
+      const {generation, signal} = started;
+      this._continuousExportNotice = null;
+      try {
+        const preflight = await this.host.preflightContinuousExport?.({}, {signal});
+        if (!client.isGenerationCurrent(generation)) return {ok: false, cancelled: true};
+        if (!preflight?.ok) {
+          client.fail(preflight?.error || 'Continuous Export pre-flight check failed.', generation);
+          return preflight ?? null;
+        }
+        if (!preflight.eligible) {
+          client.fail(preflight.reason || 'This sequence is not eligible for Continuous Export.', generation);
+          return preflight;
+        }
+        if (Array.isArray(preflight.warnings) && preflight.warnings.length > 0) {
+          const skipped = preflight.warnings.join(', ');
+          const msg = `Continuous Export decodes raw saved segment latents directly and will skip: ${skipped}.\n\n`
+            + 'Flatten clips first or use standard pixel Export master to include those edits.\n\n'
+            + 'Continue with Continuous Export anyway?';
+          client.beginConfirming(generation);
+          const proceed = typeof this.confirmAction === 'function'
+            ? await this.confirmAction(msg, preflight)
+            : await this.openContinuousExportConfirmDialog(msg, preflight);
+          if (!client.isGenerationCurrent(generation)) return {...preflight, cancelled: true};
+          if (!proceed) {
+            client.finishCancelled(
+              `Continuous Export cancelled (skipped edits: ${skipped}; flatten clips first or use Export master).`,
+              generation,
+            );
+            return {...preflight, cancelled: true};
+          }
+        }
+        const queued = await this.host.queueContinuousExport?.({}, {generation});
+        if (!client.isGenerationCurrent(generation)) return queued ?? {ok: false, cancelled: true};
+        if (queued?.ok === false && !queued.cancelled) {
+          client.fail(queued.error || 'Could not queue Continuous Export.', generation);
+        }
+        return queued ?? {ok: true, preflight};
+      } catch (error) {
+        if (error?.name === 'AbortError' || !client.isGenerationCurrent(generation)) {
+          return {ok: false, cancelled: true};
+        }
+        const errMsg = error?.message ?? String(error);
+        client.fail(errMsg, generation);
+        return {ok: false, error: errMsg};
+      }
+    }
+
     if (this._continuousExportChecking || this.host?.continuousExportState?.busy) return null;
     this._continuousExportChecking = true;
     this._continuousExportNotice = 'Checking sequence for Continuous Export…';
@@ -6629,7 +6793,11 @@ export class Studio {
       : previewPending ? 'video so far'
       : buildingMaster ? 'master full video'
       : exportState?.building_quality === 'draft' ? 'fast preview' : 'full video';
-    const contState = this.host?.continuousExportState ?? null;
+    const contScope = this._continuousExportScope();
+    const rawContState = this.host?.continuousExportClient
+      ? this.host.continuousExportClient.snapshotForScope(contScope)
+      : (this.host?.continuousExportState ?? null);
+    const contState = rawContState && scopesMatch(rawContState, contScope) ? rawContState : null;
     const contBusy = Boolean(this._continuousExportChecking || contState?.busy);
     const exportMsg = building ? `${fullUrl && !buildingMaster ? 'Updating' : buildingMaster ? 'Exporting' : 'Building'} the ${exportName}…`
       : contBusy ? 'Exporting continuous latent master via ComfyUI VAE…'
@@ -6709,9 +6877,27 @@ export class Studio {
     if (this.continuousExportNote) {
       const contNote = contState?.error
         || contState?.result?.info
-        || (contBusy ? '' : (this._continuousExportNotice || ''));
+        || contState?.notice
+        || this._continuousExportNotice
+        || '';
       setText(this.continuousExportNote, contNote);
       this.continuousExportNote.hidden = !contNote;
+    }
+    if (this.continuousExportCancelButton) {
+      const wasFocused = typeof document !== 'undefined' && document.activeElement === this.continuousExportCancelButton;
+      if (!contBusy && wasFocused) {
+        const fallback = (!this.exportMenuButton?.hidden && !this.exportMenuButton?.disabled && this.exportMenuButton)
+          || (!this.continuousExportButton?.hidden && !this.continuousExportButton?.disabled && this.continuousExportButton)
+          || this.root;
+        fallback?.focus?.();
+      }
+      this.continuousExportCancelButton.hidden = !contBusy;
+      this.continuousExportCancelButton.disabled = !contBusy || Boolean(contState?.cancelling);
+      setText(this.continuousExportCancelButton, contState?.cancelling ? 'Cancelling…' : 'Cancel');
+    }
+    if (this.continuousExportBar) {
+      const hasNote = Boolean(this.continuousExportNote && !this.continuousExportNote.hidden);
+      this.continuousExportBar.hidden = !hasNote && !contBusy;
     }
     if (this.exportDialogButton) {
       const showDialogBtn = !attached && Boolean(exportState?.can_build || editor.status?.ok);

@@ -230,3 +230,55 @@ test('replaceChanged patches aria-description in place when keyed without replac
   assert.equal(kept.getAttribute('aria-description'), 'Clip 1, First image, movie frame 24');
   assert.equal(kept.textContent, 'FirstGuide');
 });
+
+test('setAccessibleLabel handles native form controls with wrapping or for-associated labels without appending child spans', () => {
+  const wrap = document.createElement('label');
+  const checkbox = document.createElement('input');
+  checkbox.type = 'checkbox';
+  checkbox.setAttribute('aria-label', 'Include Mara in batch');
+  const text = document.createElement('span');
+  text.textContent = 'Include in batch';
+  wrap.append(checkbox, text);
+  setAccessibleLabel(checkbox, {description: 'Include Mara in batch', srSuffix: 'Mara'});
+  assert.equal(checkbox.getAttribute('aria-label'), null);
+  assert.equal(checkbox.getAttribute('aria-description'), 'Include Mara in batch');
+  assert.equal(checkbox.childNodes.length, 0);
+
+  const card = document.createElement('section');
+  const labelEl = document.createElement('label');
+  labelEl.htmlFor = 'h3cr-prompt-mara';
+  labelEl.textContent = 'Visual description';
+  const textarea = document.createElement('textarea');
+  textarea.id = 'h3cr-prompt-mara';
+  textarea.setAttribute('aria-label', 'Mara image prompt');
+  card.append(labelEl, textarea);
+  setAccessibleLabel(textarea, {description: 'Mara image prompt', srSuffix: 'Mara'});
+  assert.equal(textarea.getAttribute('aria-label'), null);
+  assert.equal(textarea.getAttribute('aria-description'), 'Mara image prompt');
+  assert.equal(textarea.childNodes.length, 0);
+
+  const search = document.createElement('input');
+  search.type = 'search';
+  search.setAttribute('aria-label', 'Search references');
+  setAccessibleLabel(search, {description: 'Filter by reference name', srSuffix: 'ignored'});
+  assert.equal(search.getAttribute('aria-label'), 'Search references');
+  assert.equal(search.getAttribute('aria-description'), 'Filter by reference name');
+  assert.equal(search.childNodes.length, 0);
+});
+
+test('setAccessibleLabel removes conflicting aria-label on tabs with aria-hidden count badges and buttons', () => {
+  const tab = document.createElement('button');
+  tab.setAttribute('role', 'tab');
+  tab.setAttribute('aria-label', 'Characters');
+  const labelSpan = document.createElement('span');
+  labelSpan.textContent = 'Characters';
+  const countBadge = document.createElement('span');
+  countBadge.className = 'h3cr-tab-count';
+  countBadge.setAttribute('aria-hidden', 'true');
+  countBadge.textContent = '2';
+  tab.append(labelSpan, countBadge);
+  setAccessibleLabel(tab, {description: '2 references'});
+  assert.equal(tab.getAttribute('aria-label'), null);
+  assert.equal(tab.getAttribute('aria-description'), '2 references');
+  assert.equal(countBadge.getAttribute('aria-hidden'), 'true');
+});
