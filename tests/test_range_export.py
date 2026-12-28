@@ -54,6 +54,7 @@ delivery = _load_module("h3_continuity.delivery", "h3_continuity/delivery.py")
 timing = _load_module("h3_continuity.timing", "h3_continuity/timing.py")
 timeline = _load_module("h3_continuity.timeline", "h3_continuity/timeline.py")
 tracks = _load_module("h3_continuity.tracks", "h3_continuity/tracks.py")
+audio_windows = _load_module("h3_continuity.audio_windows", "h3_continuity/audio_windows.py")
 
 
 def _extract_functions(rel_path, func_names, namespace):
@@ -121,7 +122,16 @@ class SingleTrackRangeSlicingTest(unittest.TestCase):
         }
         cls.funcs = _extract_functions(
             "h3_continuity/nodes.py",
-            ["_prev_segment_for", "ordered_parts", "_slice_parts_to_range", "_ordered_parts_for_range"],
+            [
+                "_prev_segment_for",
+                "_entry_trim_bounds",
+                "ordered_parts",
+                "_slice_parts_to_range",
+                "_leading_movie_frames",
+                "_virtual_parts_for_range",
+                "_ordered_parts_for_range",
+                "audio_parts",
+            ],
             ns,
         )
 
@@ -191,6 +201,70 @@ class SingleTrackRangeSlicingTest(unittest.TestCase):
         self.assertEqual((parts[1][0]["box"], parts[1][1], parts[1][2], parts[1][3]), ("box_2", 0, 12, True))
         self.assertEqual((parts[2][0]["index"], parts[2][1], parts[2][2], parts[2][3]), (2, 0, 8, False))
         self.assertEqual(sum(p[2] for p in parts), 24)
+
+    def test_slice_strictly_after_inserting_bridge_preserves_offsets(self):
+        # Concrete repro: [box_1: 24f] [insert_bridge before box_2: 12f] [box_2: 24f] (total 60f)
+        parsed = _make_single_track_timeline((24, 24))
+        # Only box_2 is rendered; box_1 is unrendered and range_spliced is [] because bridge ends at 36 == in_frame
+        manifest = {"segments": [self._seg(2, "box_2", 24)]}
+        insert_bridge = {
+            "box": "box_2",
+            "stem": "br_2",
+            "frames": 12,
+            "context_frames": 0,
+            "video": {"file": "br_2.mp4", "fps": 24},
+            "timeline": {"mode": "insert", "box": "box_2"},
+        }
+        parts = self.funcs["_ordered_parts_for_range"](
+            manifest, [], (), 36, 60, timeline=parsed, layout_spliced=[insert_bridge]
+        )
+        self.assertEqual(len(parts), 1)
+        self.assertEqual((parts[0][0]["index"], parts[0][1], parts[0][2], parts[0][3]), (2, 0, 24, False))
+
+        sub_parts = self.funcs["_ordered_parts_for_range"](
+            manifest, [], (), 40, 52, timeline=parsed, layout_spliced=[insert_bridge]
+        )
+        self.assertEqual(len(sub_parts), 1)
+        self.assertEqual((sub_parts[0][0]["index"], sub_parts[0][1], sub_parts[0][2], sub_parts[0][3]), (2, 4, 12, False))
+
+    def test_continuous_soundtrack_uses_leading_movie_offset_single_track(self):
+        # Layout: [box_1: 24f] [insert_bridge: 12f] [box_2: 24f] [box_3: 24f] (total 84f output, 72f movie)
+        parsed = _make_single_track_timeline((24, 24, 24))
+        manifest = {"segments": [self._seg(2, "box_2", 24), self._seg(3, "box_3", 24)]}
+        insert_bridge = {
+            "box": "box_2",
+            "stem": "br_2",
+            "frames": 12,
+            "context_frames": 0,
+            "video": {"file": "br_2.mp4", "fps": 24},
+            "timeline": {"mode": "insert", "box": "box_2"},
+        }
+        # Range [48, 72): second half of box_2 (12f) + first half of box_3 (12f).
+        # Leading frames before 48: box_1 (24f movie) + insert_bridge (12f inserted, NOT movie) + box_2[0..12] (12f movie) = 36 movie frames (1.5s).
+        vparts = self.funcs["_virtual_parts_for_range"](
+            manifest, [], (), timeline=parsed, layout_spliced=[insert_bridge]
+        )
+        ordered = self.funcs["_slice_parts_to_range"](vparts, 48, 72)
+        movie_offset = self.funcs["_leading_movie_frames"](vparts, 48)
+        self.assertEqual(movie_offset, 36)
+
+        parts = self.funcs["audio_parts"](manifest, ordered, timeline=parsed)
+        clip = {"slot": "audio1", "start": 0.0, "source_start": 0.5, "duration": 3.0}
+        windows = audio_windows.on_output(clip, audio_windows.resolve(clip, []), parts, movie_offset=movie_offset)
+        self.assertEqual(len(windows), 1)
+        self.assertAlmostEqual(windows[0]["start"], 0.0)
+        self.assertAlmostEqual(windows[0]["source_start"], 2.0)  # 0.5 + 36/24
+        self.assertAlmostEqual(windows[0]["duration"], 1.0)
+
+        # Continuous clip starting inside the sliced range (at movie t=1.75s = frame 42)
+        late_clip = {"slot": "audio2", "start": 1.75, "source_start": 0.2, "duration": 2.0}
+        late_windows = audio_windows.on_output(
+            late_clip, audio_windows.resolve(late_clip, []), parts, movie_offset=movie_offset
+        )
+        self.assertEqual(len(late_windows), 1)
+        self.assertAlmostEqual(late_windows[0]["start"], 0.25)  # 1.75 - 1.50
+        self.assertAlmostEqual(late_windows[0]["source_start"], 0.2)
+        self.assertAlmostEqual(late_windows[0]["duration"], 0.75)
 
 
 class MultiTrackRangeSlicingTest(unittest.TestCase):
@@ -270,6 +344,23 @@ class RangeScopeReadinessTest(unittest.TestCase):
         self.assertEqual(total, 72)
         # clip_a (0), clip_b (1), overlay (3); clip_c (2) is outside [6, 36)
         self.assertEqual(boxes, {0, 1, 3})
+
+    def test_range_scope_strictly_after_inserting_bridge(self):
+        parsed = _make_single_track_timeline((24, 24))
+        insert_bridge = {
+            "box": "box_2",
+            "stem": "br_2",
+            "frames": 12,
+            "context_frames": 0,
+            "video": {"file": "br_2.mp4", "fps": 24},
+            "timeline": {"mode": "insert", "box": "box_2"},
+        }
+        total, boxes, range_spliced, _ = self.funcs["_range_scope"](
+            parsed, {"segments": []}, [insert_bridge], [], 36, 60
+        )
+        self.assertEqual(total, 60)
+        self.assertEqual(boxes, {1})
+        self.assertEqual(range_spliced, [])
 
 
 class RequestVideoBuildAndServiceForwardingTest(unittest.TestCase):
@@ -389,6 +480,173 @@ class RequestVideoBuildAndServiceForwardingTest(unittest.TestCase):
             self.assertFalse(res_range_oob["ok"])
             self.assertIn("exceeds timeline length", res_range_oob["error"])
             self.assertEqual(len(rebuild_calls), 1)
+
+    def test_request_video_build_passes_layout_spliced_for_earlier_inserting_bridge(self):
+        parsed = _make_single_track_timeline((24, 24))
+        insert_bridge = {
+            "box": "box_2",
+            "stem": "br_2",
+            "frames": 12,
+            "context_frames": 0,
+            "video": {"file": "br_2.mp4", "fps": 24},
+            "timeline": {"mode": "insert", "box": "box_2"},
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(os.path.join(tmp, "seg_2.mp4")).write_bytes(b"fake-mp4-2")
+            manifest = {
+                "segments": [
+                    {
+                        "index": 2,
+                        "stem": "seg_2",
+                        "frames": 24,
+                        "context_frames": 0,
+                        "video": {"file": "seg_2.mp4", "fps": 24},
+                        "timeline": {"box": "box_2"},
+                    }
+                ],
+            }
+            rebuild_calls = []
+
+            class _FakeLock:
+                def __enter__(self): return None
+                def __exit__(self, *a): return False
+
+            fake_continuity = types.SimpleNamespace(
+                BUILDING="building",
+                sequence_lock=lambda folder: _FakeLock(),
+                sequence_read_lock=lambda folder: _FakeLock(),
+                rebuild_full_video=lambda *a, **kw: (rebuild_calls.append((a, kw)), "building")[1],
+                full_video_state=lambda folder, kind="full": {"building": True, "error": None},
+            )
+            fake_store = types.SimpleNamespace(
+                load_manifest=lambda folder: json.loads(json.dumps(manifest)),
+                align=lambda m, ids: False,
+                write_manifest=lambda folder, m: None,
+                placed=lambda m, count: [e for e in m["segments"] if 1 <= e["index"] <= count],
+                has_segment_latents=lambda folder, e: True,
+                played_frames=_FakeStore.played_frames,
+                current_full_video=lambda *a, **kw: None,
+            )
+            fake_stacks = types.SimpleNamespace(
+                _box_source_take=lambda p, i: None,
+                _box_freeze=lambda p, i: None,
+                has_clip_edits=lambda p, i: False,
+                waiting=lambda *a, **kw: [],
+            )
+            fake_bridges = types.SimpleNamespace(
+                settings=lambda *a, **kw: {},
+                splice=lambda *a, **kw: ["br_2"],
+                spliced=lambda *a, **kw: [insert_bridge],
+            )
+            fake_audio_tracks = types.SimpleNamespace(
+                marked=lambda p, ref: [],
+                soundtrack_sources=lambda st: (),
+            )
+            fake_media = types.SimpleNamespace(delivery_fingerprint_key=delivery.delivery_fingerprint_key)
+            sys.modules["h3_continuity.cut_transitions"] = types.SimpleNamespace(fingerprint_payload=lambda x: ())
+            sys.modules["h3_continuity.timeline_api"] = types.ModuleType("h3_continuity.timeline_api")
+            sys.modules["h3_continuity.timeline_api.service"] = types.SimpleNamespace(
+                authorize_sequence=lambda *a, **kw: None
+            )
+            ns = {
+                "os": os,
+                "FULL_VIDEO_CRF": 16,
+                "rules": timeline,
+                "store": fake_store,
+                "continuity": fake_continuity,
+                "stacks": fake_stacks,
+                "bridges": fake_bridges,
+                "audio_tracks": fake_audio_tracks,
+                "media": fake_media,
+                "track_output": types.SimpleNamespace(),
+                "replacement_candidates": types.SimpleNamespace(takes=lambda *a, **kw: None),
+                "replacement_states": lambda *a, **kw: ([], [], ""),
+                "_check_cancelled": lambda c: None,
+                "read_request": lambda body: (parsed, tmp, {}, 0),
+                "status_test": lambda *a, **kw: (lambda idx, entry: idx == 1, lambda idx, entry: ""),
+                "_missing_media_error": lambda p, m: f"missing {sorted(m)}",
+                "_status": lambda *a, **kw: {"ok": True},
+                "_finish_status_timed_text": lambda status, parsed, context: status,
+            }
+            funcs = _extract_functions("h3_continuity/timeline_node.py", ["_range_scope", "request_video_build"], ns)
+            res = funcs["request_video_build"]({"name": "demo", "quality": "master", "in_frame": 36, "out_frame": 60})
+            self.assertTrue(res["ok"], res)
+            self.assertEqual(len(rebuild_calls), 1)
+            args, kw = rebuild_calls[0]
+            # Positional arg 4 is use_spliced (empty for range fingerprinting); layout_spliced preserves insert_bridge.
+            self.assertEqual(args[4], [])
+            self.assertEqual(kw["layout_spliced"], [insert_bridge])
+
+    def test_multitrack_assemble_rows_audio_passes_movie_offset_for_continuous_soundtrack(self):
+        doc = {
+            "version": 1,
+            "requires": ["timeline-tracks-1"],
+            "tracks": [{"id": "v1", "type": "video", "name": "V1"}],
+            "boxes": [
+                {"id": "clip_a", "track": "v1", "start": 0, "frames": 24, "cut": True, "exact": True, "prompt": "a"},
+                {"id": "clip_b", "track": "v1", "start": 24, "frames": 24, "cut": True, "exact": True, "prompt": "b"},
+                {"id": "clip_c", "track": "v1", "start": 48, "frames": 24, "cut": True, "exact": True, "prompt": "c"},
+            ],
+            "bridges": [{"before": "clip_b", "frames": 12, "mode": "insert"}],
+        }
+        parsed = timeline.parse(json.dumps(doc))
+        # Output layout: clip_a [0,24), insert_bridge [24,36), clip_b [36,60), clip_c [60,84)
+        # Range [48, 72): movie_offset should be 36 (24 from clip_a + 12 from clip_b[0..12], skipping bridge).
+        st_clip = {"slot": "audio1", "start": 0.0, "source_start": 0.25, "duration": 3.0}
+        audio_calls = []
+        stem_calls = []
+        fake_audio_tracks = types.SimpleNamespace(
+            marked=lambda p, ref: [st_clip],
+            soundtrack_audio=lambda st, cov, **kw: (audio_calls.append((st, cov, kw)), ("st", 48000))[1],
+            soundtrack_slot_audios=lambda st, cov, **kw: (stem_calls.append((st, cov, kw)), {"audio1": ("st", 48000)})[1],
+        )
+        fake_media = types.SimpleNamespace(
+            entry_audio_window=lambda *a, **kw: None,
+            assemble_entry_audio=lambda *a, **kw: None,
+            mix_audio_buses=lambda gen, st, **kw: st,
+        )
+        fake_ct = types.SimpleNamespace(
+            by_before=lambda *a, **kw: {},
+            is_audio_active=lambda *a, **kw: False,
+        )
+        ns = {
+            "os": os,
+            "tracks": tracks,
+            "rules": timeline,
+            "store": _FakeStore,
+            "bridges": types.SimpleNamespace(layout=lambda *a, **kw: None),
+            "audio_tracks": fake_audio_tracks,
+            "media": fake_media,
+            "cut_transitions": fake_ct,
+        }
+        funcs = _extract_functions(
+            "h3_continuity/track_output.py",
+            ["_trim_offset", "_entries", "edit_list", "_assemble_rows_audio"],
+            ns,
+        )
+        rows = funcs["edit_list"](parsed, {"segments": [], "bridges": []}, in_frame=48, out_frame=72)
+        funcs["_assemble_rows_audio"](
+            "/tmp",
+            parsed,
+            {"segments": []},
+            {},
+            rows,
+            spec={"in_frame": 48, "out_frame": 72, "audio_routing": "replace", "export_stems": True},
+        )
+        self.assertEqual(len(audio_calls), 1)
+        self.assertEqual(len(stem_calls), 1)
+        self.assertEqual(audio_calls[0][2]["movie_offset"], 36)
+        self.assertEqual(stem_calls[0][2]["movie_offset"], 36)
+        windows = audio_windows.on_output(
+            st_clip,
+            audio_windows.resolve(st_clip, []),
+            audio_calls[0][1],
+            movie_offset=audio_calls[0][2]["movie_offset"],
+        )
+        self.assertEqual(len(windows), 1)
+        self.assertAlmostEqual(windows[0]["start"], 0.0)
+        self.assertAlmostEqual(windows[0]["source_start"], 1.75)  # 0.25 + 36/24
+        self.assertAlmostEqual(windows[0]["duration"], 1.0)
 
 
 if __name__ == "__main__":

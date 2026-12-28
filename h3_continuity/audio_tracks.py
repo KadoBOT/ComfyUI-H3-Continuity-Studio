@@ -183,7 +183,7 @@ def soundtrack_sources(clips):
     return sources
 
 
-def place(clips, sources, parts, *, loop_wrap=False):
+def place(clips, sources, parts, *, loop_wrap=False, movie_offset=0):
     """The full video's audio: `clips` from their decoded `sources` by slot, on the full video's clock.
 
     `parts` holds {frames, coverage} for the full video's boxes and inserted bridges (no coverage) in order, as
@@ -211,7 +211,7 @@ def place(clips, sources, parts, *, loop_wrap=False):
     for clip in clips:
         wave = waves[clip["slot"]]
         wave = wave[:channels] if wave.shape[0] >= channels else wave.repeat(channels, 1)
-        windows = audio_windows.on_output(clip,clip.get('windows',audio_windows.resolve(clip,[])),parts)
+        windows = audio_windows.on_output(clip,clip.get('windows',audio_windows.resolve(clip,[])),parts,movie_offset=movie_offset)
         played += windows
         out += samples(dict(waveform=wave,sample_rate=rate),windows,0,out.shape[-1],clip.get('sample_clock'))
     joins, position = [], 0
@@ -256,7 +256,7 @@ def place(clips, sources, parts, *, loop_wrap=False):
             for clip in clips:
                 wave = waves[clip["slot"]]
                 wave = wave[:channels] if wave.shape[0] >= channels else wave.repeat(channels, 1)
-                ext_windows = audio_windows.on_output(clip, clip.get('windows', audio_windows.resolve(clip, [])), extended_parts)
+                ext_windows = audio_windows.on_output(clip, clip.get('windows', audio_windows.resolve(clip, [])), extended_parts, movie_offset=movie_offset)
                 if any(w['start'] + w['duration'] > boundary_sec + 1e-9 for w in ext_windows):
                     has_tail_coverage = True
                     tail += samples(dict(waveform=wave, sample_rate=rate), ext_windows, total_samples, tail_end, clip.get('sample_clock'))
@@ -266,11 +266,11 @@ def place(clips, sources, parts, *, loop_wrap=False):
     return out, rate
 
 
-def soundtrack_audio(clips, parts, *, loop_wrap=False):
-    return place(clips, {clip["slot"]: read(clip["file"]) for clip in clips}, parts, loop_wrap=loop_wrap)
+def soundtrack_audio(clips, parts, *, loop_wrap=False, movie_offset=0):
+    return place(clips, {clip["slot"]: read(clip["file"]) for clip in clips}, parts, loop_wrap=loop_wrap, movie_offset=movie_offset)
 
 
-def soundtrack_slot_audios(clips, parts, *, loop_wrap=False):
+def soundtrack_slot_audios(clips, parts, *, loop_wrap=False, movie_offset=0):
     """Return `{slot: (waveform, sample_rate)}` for each active soundtrack clip on the output clock."""
     if not clips:
         return {}
@@ -280,7 +280,7 @@ def soundtrack_slot_audios(clips, parts, *, loop_wrap=False):
         slot = clip["slot"]
         # Strip bridge `own` audio when rendering isolated soundtrack slot stems.
         slot_parts = [{k: v for k, v in p.items() if k != "own"} for p in parts]
-        result[slot] = place([clip], {slot: sources[slot]}, slot_parts, loop_wrap=loop_wrap)
+        result[slot] = place([clip], {slot: sources[slot]}, slot_parts, loop_wrap=loop_wrap, movie_offset=movie_offset)
     return result
 
 

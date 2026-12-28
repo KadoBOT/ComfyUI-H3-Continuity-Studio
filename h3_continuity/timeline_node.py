@@ -3077,7 +3077,8 @@ def request_video_build(body, *, managed_owner=None, cancelled=None):
                         note = continuity.rebuild_full_video(folder, name, joined, effective_crf, use_spliced, soundtrack,
                                                              managed_owner=managed_owner, replaced=use_replaced, background=True,
                                                              kind=kind, restack=restack, loop_trim=loop_trim, timeline=parsed,
-                                                             delivery=delivery_spec)
+                                                             delivery=delivery_spec,
+                                                             layout_spliced=spliced if has_range else None)
                         check_kind = kind if is_default_mp4 else "delivery"
                         if not continuity.full_video_state(folder, check_kind)["building"] and note != continuity.BUILDING and not note.startswith("Full video:"):
                             sync_error = note

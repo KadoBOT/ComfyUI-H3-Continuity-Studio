@@ -386,8 +386,15 @@ def _assemble_rows_audio(folder, parsed, manifest, entries, rows, *, loop_trim=F
     soundtrack = audio_tracks.marked(parsed, manifest.get('reference_audio'))
     soundtrack_sound = None
     coverage = []
+    in_frame = spec.get('in_frame')
+    out_frame = spec.get('out_frame')
+    has_range = in_frame is not None and out_frame is not None
+    movie_offset = 0
     if soundtrack:
-        inserting_bridges = {s['bridgeId'] for s in tracks.output_spans(tracks.document(parsed)) if s['bridgeId']}
+        doc = tracks.document(parsed)
+        inserting_bridges = {s['bridgeId'] for s in tracks.output_spans(doc) if s['bridgeId']}
+        if has_range:
+            movie_offset = tracks.timeline_frame(doc, in_frame)['frame']
         priority = {t['id']: i for i, t in enumerate(parsed.tracks)}
         for row, own in zip(rows, own_sound):
             cnt = row['outputEnd'] - row['outputStart']
@@ -424,7 +431,9 @@ def _assemble_rows_audio(folder, parsed, manifest, entries, rows, *, loop_trim=F
                 entry_cov['own'] = own
             coverage.append(entry_cov)
         if spec.get('audio_routing', 'replace') != 'generated_only':
-            soundtrack_sound = audio_tracks.soundtrack_audio(soundtrack, coverage, loop_wrap=loop_trim)
+            soundtrack_sound = audio_tracks.soundtrack_audio(
+                soundtrack, coverage, loop_wrap=loop_trim, movie_offset=movie_offset
+            )
     sound = media.mix_audio_buses(
         generated_sound,
         soundtrack_sound,
@@ -434,7 +443,7 @@ def _assemble_rows_audio(folder, parsed, manifest, entries, rows, *, loop_trim=F
         clip_protect=bool(spec.get('audio_clip_protection', True)),
     )
     slot_audios = (
-        audio_tracks.soundtrack_slot_audios(soundtrack, coverage, loop_wrap=loop_trim)
+        audio_tracks.soundtrack_slot_audios(soundtrack, coverage, loop_wrap=loop_trim, movie_offset=movie_offset)
         if (soundtrack and spec.get('export_stems'))
         else {}
     )
