@@ -1979,5 +1979,566 @@ class DiTLoRARuntimePlanAndFullHorizonTests(unittest.TestCase):
             self.assertEqual(info["ranks"], [fast_recipe.model["lora_rank"]])
 
 
+def _write_synthetic_mp4(path: Path, rgb_color: tuple[int, int, int], num_frames: int = 8, size: tuple[int, int] = (32, 32)) -> None:
+    import av
+    import numpy as np
+
+    w, h = size
+    path.parent.mkdir(parents=True, exist_ok=True)
+    container = av.open(str(path), mode="w")
+    try:
+        stream = container.add_stream("mpeg4", rate=24)
+        stream.width = w
+        stream.height = h
+        stream.pix_fmt = "yuv420p"
+        arr = np.zeros((h, w, 3), dtype=np.uint8)
+        arr[..., 0] = rgb_color[0]
+        arr[..., 1] = rgb_color[1]
+        arr[..., 2] = rgb_color[2]
+        for _ in range(num_frames):
+            frame = av.VideoFrame.from_ndarray(arr, format="rgb24")
+            for packet in stream.encode(frame):
+                container.mux(packet)
+        for packet in stream.encode():
+            container.mux(packet)
+    finally:
+        container.close()
+
+
+def _create_synthetic_sequence(seq_dir: Path, name: str, seg_colors: list[tuple[int, int, int]]) -> Path:
+    seq_dir.mkdir(parents=True, exist_ok=True)
+    segments = []
+    for idx, color in enumerate(seg_colors, start=1):
+        fname = f"seg_{idx:04d}.mp4"
+        _write_synthetic_mp4(seq_dir / fname, color, num_frames=8)
+        segments.append(
+            {
+                "index": idx,
+                "stem": f"seg_{idx:04d}",
+                "frames": 8,
+                "context_frames": 0 if idx == 1 else 2,
+                "video": {"file": fname, "fps": 24, "frames": 8},
+            }
+        )
+    manifest = {"name": name, "segments": segments}
+    (seq_dir / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+    return seq_dir
+
+
+class EvaluateRecipeAndBenchmarkModesTests(unittest.TestCase):
+    def test_default_evaluate_cli_outputs_valid_json_and_fails_on_non_finite_artifact(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            out_path = Path(tmp) / "eval_default.json"
+            rc = training_cli.main(
+                [
+                    "evaluate",
+                    "--config",
+                    str(CONFIGS_DIR / "seam_continuity_lora.yaml"),
+                    "--artifact",
+                    str(WEIGHTS_DIR / "h3_seam_continuity_lora_v1.safetensors"),
+                    "--output",
+                    str(out_path),
+                ]
+            )
+            self.assertEqual(rc, 0)
+            payload = json.loads(out_path.read_text(encoding="utf-8"))
+            self.assertTrue(payload["all_finite"])
+            self.assertTrue(payload["invariants_passed"])
+            self.assertTrue(payload["passed"])
+            self.assertEqual(payload["manifest_metrics"], {})
+
+            # Non-finite LoRA weight must fail CPU invariants with exit code 1
+            recipe = train_cfg.load_recipe(CONFIGS_DIR / "seam_continuity_lora.yaml")
+            bad_modules = {
+                (b, p): (torch.full((4, 16), float("nan")), torch.zeros(16, 4), 4.0)
+                for b in recipe.model["target_blocks"]
+                for p in recipe.model["target_projections"]
+            }
+            bad_lora = Path(tmp) / "bad_nan_lora.safetensors"
+            save_file(train_pkg.format_comfyui_lora_state_dict(bad_modules), str(bad_lora))
+            bad_out = Path(tmp) / "eval_bad.json"
+            rc_bad = training_cli.main(
+                [
+                    "evaluate",
+                    "--config",
+                    str(CONFIGS_DIR / "seam_continuity_lora.yaml"),
+                    "--artifact",
+                    str(bad_lora),
+                    "--output",
+                    str(bad_out),
+                ]
+            )
+            self.assertEqual(rc_bad, 1)
+            bad_payload = json.loads(bad_out.read_text(encoding="utf-8"))
+            self.assertFalse(bad_payload["all_finite"])
+            self.assertFalse(bad_payload["invariants_passed"])
+            self.assertFalse(bad_payload["passed"])
+
+    def test_dataset_evaluation_dit_lora_parses_recipe_sigmas_and_window_caps(self) -> None:
+        recipe = train_cfg.load_recipe(CONFIGS_DIR / "seam_continuity_lora.yaml")
+
+        class _TinyAttn(torch.nn.Module):
+            def __init__(self) -> None:
+                super().__init__()
+                self.qkv_proj = torch.nn.Linear(24, 24, bias=False)
+                self.out_proj = torch.nn.Linear(24, 24, bias=False)
+
+        class _TinyBlock(torch.nn.Module):
+            def __init__(self) -> None:
+                super().__init__()
+                self.attn = _TinyAttn()
+
+        class _TinyDiT(torch.nn.Module):
+            def __init__(self, num_blocks: int = 50) -> None:
+                super().__init__()
+                self.blocks = torch.nn.ModuleList([_TinyBlock() for _ in range(num_blocks)])
+
+            def forward_video_continuation(self, z_noisy: torch.Tensor, sigma: float, mask: torch.Tensor) -> torch.Tensor:
+                # Route through one target block so LoRA sidecars affect output deterministically
+                b, c, t, h, w = z_noisy.shape
+                x = z_noisy.permute(0, 2, 3, 4, 1)
+                attn = self.blocks[recipe.model["target_blocks"][0]].attn
+                y = attn.out_proj(attn.qkv_proj(x))
+                return y.permute(0, 4, 1, 2, 3) * (0.1 * float(sigma) + 0.05)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            torch.manual_seed(11)
+            modules = {
+                (b, p): (torch.randn(4, 24) * 0.2, torch.randn(24, 4) * 0.2, 4.0)
+                for b in recipe.model["target_blocks"]
+                for p in recipe.model["target_projections"]
+            }
+            lora_path = tmp_dir / "tiny_lora.safetensors"
+            save_file(train_pkg.format_comfyui_lora_state_dict(modules), str(lora_path))
+
+            clips = [
+                {"seq": f"test_{i}", "split": "test", "video": torch.randn(1, 24, 12, 4, 4)}
+                for i in range(10)
+            ]
+            bundle_path = tmp_dir / "bundle.pt"
+            torch.save({"clips": clips, "continuation_pairs": [], "meta": {"num_test_clips": 10}}, str(bundle_path))
+
+            tiny_dit = _TinyDiT().eval()
+            plan_cpu = train_cfg.resolve_runtime_plan(recipe, gpu_info=train_cfg.GPUInfo(cuda_available=False))
+            r1 = train_eval.evaluate_artifact(
+                CONFIGS_DIR / "seam_continuity_lora.yaml",
+                lora_path,
+                dataset_path=bundle_path,
+                plan=plan_cpu,
+                dit=tiny_dit,
+            )
+            r2 = train_eval.evaluate_artifact(
+                CONFIGS_DIR / "seam_continuity_lora.yaml",
+                lora_path,
+                dataset_path=bundle_path,
+                plan=plan_cpu,
+                dit=tiny_dit,
+            )
+            self.assertEqual(r1["manifest_metrics"], r2["manifest_metrics"], "Dataset evaluation must be deterministic")
+            ds_ev = r1["dataset_evaluation"]
+            self.assertEqual(ds_ev["evaluation_config"]["eval_sigmas"], [0.30, 0.55, 0.75])
+            self.assertEqual(ds_ev["evaluation_config"]["euler_sigmas"], [0.75, 0.50, 0.25, 0.0])
+            self.assertEqual(ds_ev["windows_evaluated"], 8)
+            for key in (
+                "val_rf_velocity_mse_before",
+                "val_rf_velocity_mse_after",
+                "val_post_seam_x0_mse_before",
+                "val_post_seam_x0_mse_after",
+                "val_cross_seam_velocity_l1_before",
+                "val_cross_seam_velocity_l1_after",
+                "val_euler_post_seam_x0_mse_before",
+                "val_euler_post_seam_x0_mse_after",
+                "val_euler_cross_seam_velocity_l1_before",
+                "val_euler_cross_seam_velocity_l1_after",
+            ):
+                self.assertIn(key, r1["manifest_metrics"])
+            self.assertNotEqual(
+                r1["manifest_metrics"]["val_rf_velocity_mse_before"],
+                r1["manifest_metrics"]["val_rf_velocity_mse_after"],
+            )
+
+            # Verify 16 GB VRAM cap honors max_eval_windows_16gb (6 instead of 8)
+            plan_16gb = train_cfg.RuntimePlan(
+                environment="local_cuda",
+                device="cpu",
+                precision="fp32",
+                block_streaming=True,
+                activation_checkpointing=True,
+                gpu_resident_suffix_blocks=18,
+                spatial_tile_cap=(12, 16),
+                hf_cache_dir=".tmp/hf_cache",
+                output_dir=".tmp/out",
+                seed=42,
+                vram_gb=16.0,
+            )
+            r_16gb = train_eval.evaluate_artifact(
+                CONFIGS_DIR / "seam_continuity_lora.yaml",
+                lora_path,
+                dataset_path=bundle_path,
+                plan=plan_16gb,
+                dit=tiny_dit,
+            )
+            self.assertEqual(r_16gb["dataset_evaluation"]["windows_evaluated"], 6)
+            self.assertTrue(r_16gb["dataset_evaluation"]["evaluation_config"]["used_16gb_cap"])
+
+    def test_dataset_evaluation_vae_calibrator_respects_eval_hops_and_max_clips(self) -> None:
+        class _TinyVAE:
+            def decode_01(self, z: torch.Tensor) -> torch.Tensor:
+                b, _, t, h, w = z.shape
+                # Map latent channels 0..2 to [0, 1] sRGB at 16x spatial upsampling for pool_decoded_frames_to_tokens
+                rgb_tok = torch.sigmoid(z[:, :3])
+                frames_list = []
+                for k in range(t):
+                    span = 1 if (k % 5 == 0) else 4
+                    frames_list.append(rgb_tok[:, :, k : k + 1].expand(-1, -1, span, -1, -1))
+                rgb_f = torch.cat(frames_list, dim=2)
+                b2, c2, f2, h2, w2 = rgb_f.shape
+                up = torch.nn.functional.interpolate(
+                    rgb_f.permute(0, 2, 1, 3, 4).reshape(b2 * f2, c2, h2, w2),
+                    size=(h2 * 16, w2 * 16),
+                    mode="nearest",
+                )
+                return up.reshape(b2, f2, c2, h2 * 16, w2 * 16).permute(0, 2, 1, 3, 4).contiguous()
+
+            def encode_01(self, px01: torch.Tensor) -> torch.Tensor:
+                b, _, f_tot, hp, wp = px01.shape
+                # Compute number of tokens matching decode_01
+                t_tok = 0
+                cur = 0
+                while cur < f_tot:
+                    cur += 1 if (t_tok % 5 == 0) else 4
+                    t_tok += 1
+                pooled = train_eval.pool_decoded_frames_to_tokens(px01, t_tok)
+                z_out = torch.zeros((b, 24, t_tok, hp // 16, wp // 16), dtype=torch.float32)
+                z_out[:, :3] = (pooled * 2.0 - 1.0) * 0.95
+                return z_out
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            torch.manual_seed(21)
+            clips = [
+                {"seq": f"test_{i}", "split": "test", "video": torch.randn(1, 24, 5, 2, 2)}
+                for i in range(8)
+            ]
+            bundle_path = tmp_dir / "vae_bundle.pt"
+            torch.save({"clips": clips, "continuation_pairs": [], "meta": {"num_test_clips": 8}}, str(bundle_path))
+
+            report = train_eval.evaluate_artifact(
+                CONFIGS_DIR / "vae_roundtrip_calibrator.yaml",
+                WEIGHTS_DIR / "h3_vae_roundtrip_calibrator_v1.safetensors",
+                dataset_path=bundle_path,
+                vae=_TinyVAE(),
+            )
+            self.assertTrue(report["passed"])
+            ds_ev = report["dataset_evaluation"]
+            self.assertEqual(ds_ev["evaluation_config"]["eval_hops"], [1, 5, 10, 20])
+            self.assertEqual(ds_ev["clips_evaluated"], 6)
+            self.assertEqual(sorted(ds_ev["hops"].keys(), key=int), ["1", "5", "10", "20"])
+            for key in (
+                "stage_a1_psnr_db",
+                "stage_a1_r2",
+                "stage_a1_delta_e76",
+                "stage_a2_hop20_psnr_db",
+                "stage_a2_hop20_ssim",
+                "stage_a2_hop20_delta_e76",
+                "stage_a2_hop20_latent_mse",
+            ):
+                self.assertIn(key, report["manifest_metrics"])
+
+    def test_dataset_evaluation_seam_adapter_uses_clips_and_real_pairs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            torch.manual_seed(33)
+            clips = [
+                {"seq": f"test_{i}", "split": "test", "video": torch.randn(1, 24, 15, 4, 4)}
+                for i in range(8)
+            ]
+            pairs = [
+                {
+                    "seq": f"test_{i}",
+                    "split": "test",
+                    "ctx_tok": 7,
+                    "curr_window": torch.randn(1, 24, 15, 4, 4),
+                }
+                for i in range(10)
+            ]
+            bundle_path = tmp_dir / "seam_bundle.pt"
+            torch.save({"clips": clips, "continuation_pairs": pairs, "meta": {}}, str(bundle_path))
+
+            report = train_eval.evaluate_artifact(
+                CONFIGS_DIR / "seam_transition_adapter.yaml",
+                WEIGHTS_DIR / "h3_seam_transition_adapter_v1.safetensors",
+                dataset_path=bundle_path,
+                vae=_MockVideoVAE(),
+            )
+            self.assertTrue(report["passed"])
+            ds_ev = report["dataset_evaluation"]
+            self.assertEqual(ds_ev["clips_evaluated"], 6)
+            self.assertEqual(ds_ev["real_pairs_evaluated"], 8)
+            mm = report["manifest_metrics"]
+            self.assertEqual(mm["max_carry_err"], 0.0)
+            for key in (
+                "perturbed_seam_psnr_db_before",
+                "perturbed_seam_psnr_db_after",
+                "real_pairs_seam_pop_ratio_before",
+                "real_pairs_seam_pop_ratio_after",
+                "real_pairs_luma_step_u8_before",
+                "real_pairs_luma_step_u8_after",
+            ):
+                self.assertIn(key, mm)
+                self.assertIn(key, report["metrics"])
+
+            # Verify <14-token guard when bundle has only short clips and no continuation pairs
+            short_bundle = tmp_dir / "seam_short_bundle.pt"
+            torch.save(
+                {
+                    "clips": [{"seq": "short_0", "split": "test", "video": torch.randn(1, 24, 12, 4, 4)}],
+                    "continuation_pairs": [],
+                    "meta": {},
+                },
+                str(short_bundle),
+            )
+            with self.assertRaises(ValueError) as ctx:
+                train_eval.evaluate_artifact(
+                    CONFIGS_DIR / "seam_transition_adapter.yaml",
+                    WEIGHTS_DIR / "h3_seam_transition_adapter_v1.safetensors",
+                    dataset_path=short_bundle,
+                    vae=_MockVideoVAE(),
+                )
+            self.assertIn("14", str(ctx.exception))
+
+    def test_sequence_benchmark_mode_comparison_gates_and_package_ingestion(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            # Baseline has large color jump (gray -> bright red); candidate has smaller jump (gray -> warm gray)
+            base_dir = _create_synthetic_sequence(
+                tmp_dir / "seq_base", "base_seq", [(120, 120, 120), (220, 60, 60)]
+            )
+            cand_dir = _create_synthetic_sequence(
+                tmp_dir / "seq_cand", "cand_seq", [(120, 120, 120), (150, 110, 110)]
+            )
+            before_files = sorted(p.name for p in cand_dir.iterdir())
+            before_manifest = (cand_dir / "manifest.json").read_text(encoding="utf-8")
+
+            eval_out = tmp_dir / "seq_eval_report.json"
+            rc_pass = training_cli.main(
+                [
+                    "evaluate",
+                    "--config",
+                    str(CONFIGS_DIR / "seam_continuity_lora.yaml"),
+                    "--artifact",
+                    str(WEIGHTS_DIR / "h3_seam_continuity_lora_v1.safetensors"),
+                    "--sequence",
+                    str(cand_dir),
+                    "--baseline",
+                    str(base_dir),
+                    "--every",
+                    "2",
+                    "--plugin",
+                    "ssim",
+                    "--max-delta-e",
+                    "100.0",
+                    "--output",
+                    str(eval_out),
+                ]
+            )
+            self.assertEqual(rc_pass, 0)
+            # Strictly read-only check on sequence directory
+            self.assertEqual(sorted(p.name for p in cand_dir.iterdir()), before_files)
+            self.assertEqual((cand_dir / "manifest.json").read_text(encoding="utf-8"), before_manifest)
+
+            report = json.loads(eval_out.read_text(encoding="utf-8"))
+            self.assertTrue(report["passed"])
+            self.assertIn("sequence_benchmark", report)
+            sb = report["sequence_benchmark"]
+            self.assertTrue(sb["gates"]["passed"])
+            self.assertIn("comparison", sb)
+            self.assertLess(sb["comparison"]["summary_deltas"]["max_delta_e76"], 0.0)
+            self.assertIn("benchmark_max_delta_e76", report["manifest_metrics"])
+            self.assertIn("benchmark_vs_baseline_max_delta_e76", report["manifest_metrics"])
+
+            # Gate failure must return non-zero exit code 1 and still write report
+            fail_out = tmp_dir / "seq_eval_fail.json"
+            rc_fail = training_cli.main(
+                [
+                    "evaluate",
+                    "--config",
+                    str(CONFIGS_DIR / "seam_continuity_lora.yaml"),
+                    "--artifact",
+                    str(WEIGHTS_DIR / "h3_seam_continuity_lora_v1.safetensors"),
+                    "--sequence",
+                    str(cand_dir),
+                    "--max-delta-e",
+                    "0.01",
+                    "--output",
+                    str(fail_out),
+                ]
+            )
+            self.assertEqual(rc_fail, 1)
+            fail_report = json.loads(fail_out.read_text(encoding="utf-8"))
+            self.assertFalse(fail_report["passed"])
+            self.assertFalse(fail_report["sequence_benchmark"]["gates"]["passed"])
+            self.assertTrue(fail_report["sequence_benchmark"]["gates"]["failures"])
+
+            # Package directly from evaluate.py JSON report (--metrics-json + --require-metrics)
+            manifest_out = tmp_dir / "weights" / "manifest.json"
+            rc_pkg = training_cli.main(
+                [
+                    "package",
+                    "--config",
+                    str(CONFIGS_DIR / "seam_continuity_lora.yaml"),
+                    "--artifact",
+                    str(WEIGHTS_DIR / "h3_seam_continuity_lora_v1.safetensors"),
+                    "--metrics-json",
+                    str(eval_out),
+                    "--manifest",
+                    str(manifest_out),
+                    "--require-metrics",
+                ]
+            )
+            self.assertEqual(rc_pkg, 0)
+            saved_manifest = json.loads(manifest_out.read_text(encoding="utf-8"))
+            recorded_metrics = saved_manifest["artifacts"]["h3_seam_continuity_lora_v1.safetensors"]["metrics"]
+            self.assertEqual(recorded_metrics, report["manifest_metrics"])
+            self.assertIn("benchmark_max_delta_e76", recorded_metrics)
+
+    def test_package_empty_metrics_warning_and_strict_mode(self) -> None:
+        recipe = train_cfg.load_recipe(CONFIGS_DIR / "seam_continuity_lora.yaml")
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            m_path = tmp_dir / "manifest.json"
+            artifact = WEIGHTS_DIR / "h3_seam_continuity_lora_v1.safetensors"
+
+            # Default mode warns when metrics are empty
+            with self.assertWarns(UserWarning):
+                entry = train_pkg.package_artifact(recipe, artifact, manifest_path=m_path, metrics=None, root=REPO_ROOT)
+            self.assertEqual(entry["metrics"], {})
+
+            # Strict mode raises ValueError in Python API
+            with self.assertRaises(ValueError):
+                train_pkg.package_artifact(
+                    recipe, artifact, manifest_path=m_path, metrics={}, root=REPO_ROOT, require_metrics=True
+                )
+
+            # Strict mode returns exit code 1 in CLI when report has empty manifest_metrics
+            empty_eval = tmp_dir / "empty_eval.json"
+            empty_eval.write_text(json.dumps({"recipe": recipe.name, "manifest_metrics": {}}), encoding="utf-8")
+            rc = training_cli.main(
+                [
+                    "package",
+                    "--config",
+                    str(CONFIGS_DIR / "seam_continuity_lora.yaml"),
+                    "--artifact",
+                    str(artifact),
+                    "--metrics-json",
+                    str(empty_eval),
+                    "--manifest",
+                    str(m_path),
+                    "--require-metrics",
+                ]
+            )
+            self.assertEqual(rc, 1)
+
+    def test_load_eval_splits_enforces_weights_only_and_rejects_malformed_bundles(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            evil_path = Path(tmp) / "untrusted_eval_bundle.pt"
+            torch.save({"clips": [], "payload": _UnallowlistedPicklePayload()}, str(evil_path))
+            with self.assertRaises((pickle.UnpicklingError, RuntimeError)) as ctx:
+                train_eval._load_eval_splits(evil_path)
+            self.assertIn("tools/training/dataset.py", str(ctx.exception))
+
+            malformed_path = Path(tmp) / "malformed_eval_bundle.pt"
+            torch.save({"meta": {"num_clips": 0}}, str(malformed_path))
+            with self.assertRaises(ValueError):
+                train_eval._load_eval_splits(malformed_path)
+
+    def test_load_eval_splits_and_evaluate_accept_h3c_dataset_v1_directory_and_lineage_pairs(self) -> None:
+        recipe = train_cfg.load_recipe(CONFIGS_DIR / "seam_transition_adapter.yaml")
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            bundles_root = tmp_dir / "h3_datasets"
+            for seq_idx in range(4):
+                seq_name = f"eval_seq_{seq_idx:02d}"
+                _write_h3c_bundle(
+                    bundles_root / f"export_{seq_idx:02d}",
+                    sequence=seq_name,
+                    seed=seq_idx + 10,
+                    t_tokens=17,
+                    records=[
+                        {
+                            "sample_id": "0001_seg_0001",
+                            "index": 1,
+                            "stem": "seg_0001",
+                            "created": f"2026-12-01T00:0{seq_idx}:00Z",
+                            "carried_from": None,
+                            "context_frames": 0,
+                        },
+                        {
+                            "sample_id": "0002_seg_0002",
+                            "index": 2,
+                            "stem": "seg_0002",
+                            "created": f"2026-12-01T00:0{seq_idx}:10Z",
+                            "carried_from": f"2026-12-01T00:0{seq_idx}:00Z",
+                            "context_frames": 22,
+                        },
+                    ],
+                )
+
+            test_latents, cont_pairs, ds_summary = train_eval._load_eval_splits(bundles_root, recipe=recipe)
+            self.assertGreaterEqual(len(test_latents), 1)
+            self.assertTrue(all(isinstance(t, torch.Tensor) for t in test_latents))
+            self.assertEqual(ds_summary["format"], "h3c-dataset-v1")
+            self.assertGreaterEqual(len(cont_pairs), 1)
+            self.assertTrue(all(p.get("lineage_verified", True) for p in cont_pairs))
+            self.assertTrue(all(p.get("split") == "test" for p in cont_pairs))
+
+            # Full evaluate_artifact works directly on an h3c-dataset-v1 directory
+            report = train_eval.evaluate_artifact(
+                CONFIGS_DIR / "seam_transition_adapter.yaml",
+                WEIGHTS_DIR / "h3_seam_transition_adapter_v1.safetensors",
+                dataset_path=bundles_root,
+                vae=_MockVideoVAE(),
+            )
+            self.assertTrue(report["passed"])
+            self.assertEqual(report["dataset_evaluation"]["dataset_meta"]["format"], "h3c-dataset-v1")
+            self.assertGreaterEqual(report["dataset_evaluation"]["clips_evaluated"], 1)
+            self.assertGreaterEqual(report["dataset_evaluation"]["real_pairs_evaluated"], 1)
+
+            # Lineage-verified test_pairs fallback to train_pairs when test_pairs has no verified pairs
+            fallback_pt = tmp_dir / "lineage_fallback.pt"
+            torch.save(
+                {
+                    "clips": [
+                        {"seq": "train_s", "split": "train", "video": torch.randn(1, 24, 15, 4, 4)},
+                        {"seq": "test_s", "split": "test", "video": torch.randn(1, 24, 15, 4, 4)},
+                    ],
+                    "continuation_pairs": [
+                        {
+                            "seq": "test_s",
+                            "split": "test",
+                            "ctx_tok": 7,
+                            "curr_window": torch.randn(1, 24, 15, 4, 4),
+                            "lineage_verified": False,
+                        },
+                        {
+                            "seq": "train_s",
+                            "split": "train",
+                            "ctx_tok": 7,
+                            "curr_window": torch.randn(1, 24, 15, 4, 4),
+                            "lineage_verified": True,
+                        },
+                    ],
+                    "meta": {},
+                },
+                str(fallback_pt),
+            )
+            fb_latents, fb_pairs, _ = train_eval._load_eval_splits(fallback_pt, recipe=recipe)
+            self.assertEqual(len(fb_latents), 1)
+            self.assertEqual(len(fb_pairs), 1)
+            self.assertEqual(fb_pairs[0]["seq"], "train_s")
+            self.assertTrue(fb_pairs[0]["lineage_verified"])
+
+
 if __name__ == "__main__":
     unittest.main()
