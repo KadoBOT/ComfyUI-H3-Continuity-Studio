@@ -11,6 +11,7 @@ packages so it can be imported in lightweight / host-only environments.
 
 from __future__ import annotations
 
+import json
 import math
 import sys
 from dataclasses import dataclass
@@ -96,11 +97,20 @@ class NormalizedLoraOverride:
     def hash_tuple(self) -> tuple[str, float | None, float]:
         return (self.name, self.strength_model, self.strength_clip)
 
-    def run_record_entry(self) -> dict[str, Any]:
+    def run_record_entry(
+        self,
+        *,
+        include_model: bool = True,
+        include_clip: bool = True,
+    ) -> dict[str, Any] | None:
+        has_model = include_model and self.strength_model is not None and self.strength_model != 0.0
+        has_clip = include_clip and self.strength_clip != 0.0
+        if not has_model and not has_clip:
+            return None
         entry: dict[str, Any] = {"name": self.name}
-        if self.strength_model is not None:
+        if has_model:
             entry["strength"] = self.strength_model
-        if self.strength_clip != 0.0:
+        if has_clip:
             entry["strength_clip"] = self.strength_clip
         return entry
 
@@ -113,6 +123,8 @@ class ResolvedContinuityNode:
     active_model_input: str | None = None
     seam_lora: ActiveSeamLora | None = None
     lora_overrides: tuple[NormalizedLoraOverride, ...] = ()
+    clip_linked: bool = False
+    clip_lora_overrides: tuple[NormalizedLoraOverride, ...] = ()
 
 
 def is_link(value: Any) -> bool:
@@ -254,11 +266,66 @@ def resolve_clip_lora_router(
     active = active_model_input(inputs, continues)
     keep = ROUTER_PRESERVED_INPUTS | {active}
     filtered = {key: value for key, value in inputs.items() if key in keep}
+    clip_linked = is_link(inputs.get("clip"))
     normalized = normalize_lora_overrides(lora_overrides)
+    if not clip_linked:
+        normalized = tuple(
+            item for item in normalized if item.strength_model is None or item.strength_model != 0.0
+        )
     return ResolvedContinuityNode(
         inputs=filtered,
         active_model_input=active,
         lora_overrides=normalized,
+        clip_linked=clip_linked,
+    )
+
+
+def _timeline_json_lora_overrides(inputs: dict[str, Any]) -> list[dict[str, Any]]:
+    """Fallback extraction of per-box lora_overrides from H3C_Timeline's literal timeline JSON input."""
+    raw_tl = inputs.get("timeline")
+    if not isinstance(raw_tl, str) or not raw_tl.strip():
+        return []
+    try:
+        data = json.loads(raw_tl)
+    except ValueError:
+        return []
+    if not isinstance(data, dict):
+        return []
+    boxes = data.get("boxes")
+    if not isinstance(boxes, list) or not boxes:
+        return []
+    render_box = inputs.get("render_box")
+    if is_link(render_box):
+        render_box = None
+    elif render_box is None or render_box == 0:
+        render_box = data.get("render_box")
+    if isinstance(render_box, int) and not isinstance(render_box, bool) and 1 <= render_box <= len(boxes):
+        target_boxes = [boxes[render_box - 1]]
+    else:
+        target_boxes = boxes
+    collected: list[dict[str, Any]] = []
+    for box in target_boxes:
+        if not isinstance(box, dict):
+            continue
+        overrides = box.get("lora_overrides")
+        if isinstance(overrides, list):
+            collected.extend(overrides)
+    return collected
+
+
+def resolve_timeline_clip_loras(
+    inputs: dict[str, Any],
+    lora_overrides: Any = None,
+) -> ResolvedContinuityNode:
+    """Resolve active per-clip CLIP LoRA overrides (non-zero strength_clip) for H3C_Timeline."""
+    source = lora_overrides if lora_overrides is not None else _timeline_json_lora_overrides(inputs)
+    clip_overrides = tuple(
+        item for item in normalize_lora_overrides(source) if item.strength_clip != 0.0
+    )
+    return ResolvedContinuityNode(
+        inputs=inputs,
+        clip_linked=is_link(inputs.get("clip")),
+        clip_lora_overrides=clip_overrides,
     )
 
 

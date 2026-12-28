@@ -597,10 +597,103 @@ class ClipLoraRouterLogicTest(unittest.TestCase):
             self.assertEqual(env_before["loaded_calls"], env_after["loaded_calls"])
             self.assertLess(cached_elapsed, uncached_elapsed)
 
+    def test_apply_clip_loras_skips_clip_only_entry_when_clip_is_none(self):
+        env = _make_fake_comfy_modules({
+            "clip_only.safetensors": "/loras/clip_only.safetensors",
+            "model_and_clip.safetensors": "/loras/model_and_clip.safetensors",
+        })
+        nodes_mod = self._load_apply_clip_loras(env)
+        nodes_mod.clear_clip_lora_cache()
+        base_model = env["FakeModelPatcher"]("base")
+        patch_mods = {
+            "folder_paths": env["folder_paths"],
+            "comfy": env["comfy"],
+            "comfy.utils": env["comfy.utils"],
+            "comfy.sd": env["comfy.sd"],
+        }
+        # CLIP-only override with clip=None must not resolve path, load from disk, or call load_lora_for_models.
+        seg_clip_only = types.SimpleNamespace(
+            carried_video=None,
+            lora_overrides=[
+                {"name": "clip_only.safetensors", "strength_model": 0.0, "strength_clip": 0.6},
+                {"name": "missing_clip_only.safetensors", "strength_model": 0.0, "strength_clip": 0.5},
+            ],
+        )
+        with mock.patch.dict(sys.modules, patch_mods):
+            out_model, out_clip = nodes_mod.apply_clip_loras(base_model, None, seg_clip_only)
+        self.assertIs(out_model, base_model)
+        self.assertIsNone(out_clip)
+        self.assertEqual(env["disk_loads"], [])
+        self.assertEqual(env["loaded_calls"], [])
+
+        # Mixed overrides with clip=None only load entries with non-zero strength_model.
+        seg_mixed = types.SimpleNamespace(
+            carried_video=None,
+            lora_overrides=[
+                {"name": "clip_only.safetensors", "strength_model": 0.0, "strength_clip": 0.6},
+                {"name": "model_and_clip.safetensors", "strength_model": 0.7, "strength_clip": 0.4},
+            ],
+        )
+        with mock.patch.dict(sys.modules, patch_mods):
+            out_model, out_clip = nodes_mod.apply_clip_loras(base_model, None, seg_mixed)
+        self.assertEqual(env["disk_loads"], [("/loras/model_and_clip.safetensors", True)])
+        self.assertEqual(env["loaded_calls"], [("/loras/model_and_clip.safetensors", 0.7, 0.0)])
+        self.assertIsNone(out_clip)
+        self.assertEqual(base_model.patches, [])
+
+    def test_apply_clip_loras_to_clip_patches_cloned_clip_and_reuses_lru_cache(self):
+        env = _make_fake_comfy_modules({
+            "char.safetensors": "/loras/char.safetensors",
+            "model_only.safetensors": "/loras/model_only.safetensors",
+        })
+        nodes_mod = self._load_apply_clip_loras(env)
+        nodes_mod.clear_clip_lora_cache()
+        base_clip = env["FakeClip"]("shared_clip")
+        base_model = env["FakeModelPatcher"]("base")
+        patch_mods = {
+            "folder_paths": env["folder_paths"],
+            "comfy": env["comfy"],
+            "comfy.utils": env["comfy.utils"],
+            "comfy.sd": env["comfy.sd"],
+        }
+
+        def _encode_positive(clip_obj, prompt_text):
+            return (prompt_text, tuple(clip_obj.patches))
+
+        overrides_zero = [{"name": "char.safetensors", "strength_model": 0.8, "strength_clip": 0.0}]
+        overrides_active = [
+            {"name": "model_only.safetensors", "strength_model": 0.7},
+            {"name": "char.safetensors", "strength_model": 0.8, "strength_clip": 0.45},
+        ]
+        with mock.patch.dict(sys.modules, patch_mods):
+            clip_zero = nodes_mod.apply_clip_loras_to_clip(base_clip, overrides_zero)
+            self.assertIs(clip_zero, base_clip)
+            self.assertEqual(env["disk_loads"], [])
+
+            clip_patched_1 = nodes_mod.apply_clip_loras_to_clip(base_clip, overrides_active)
+            clip_patched_2 = nodes_mod.apply_clip_loras_to_clip(base_clip, overrides_active)
+            # Downstream router using the same LoRA reuses the same LRU cache entry (no second disk load).
+            seg = types.SimpleNamespace(carried_video=None, lora_overrides=overrides_active)
+            nodes_mod.apply_clip_loras(base_model, None, seg)
+
+        # Positive conditioning differs between strength_clip=0.0 and strength_clip=0.45.
+        self.assertNotEqual(
+            _encode_positive(clip_zero, "A portrait"),
+            _encode_positive(clip_patched_1, "A portrait"),
+        )
+        # Shared upstream clip is never mutated.
+        self.assertEqual(base_clip.patches, [])
+        self.assertEqual(clip_patched_1.patches, [("/loras/char.safetensors", 0.0, 0.45)])
+        self.assertEqual(clip_patched_2.patches, [("/loras/char.safetensors", 0.0, 0.45)])
+        # char.safetensors loaded from disk exactly once across both H3C_Timeline calls and H3C_ClipLoraRouter.
+        char_loads = [p for p, _ in env["disk_loads"] if p == "/loras/char.safetensors"]
+        self.assertEqual(len(char_loads), 1)
+
 
 class RunRecordClipLorasTest(unittest.TestCase):
     def test_generation_records_router_stack_and_per_clip_overrides(self):
         prompt = {
+            "0": {"class_type": "CLIPLoader", "inputs": {"clip_name": "qwen_clip.safetensors"}},
             "1": {"class_type": "UNETLoader", "inputs": {"unet_name": "ltx_base.safetensors"}},
             "2": {"class_type": "UNETLoader", "inputs": {"unet_name": "ltx_cont.safetensors"}},
             "3": {
@@ -615,7 +708,7 @@ class RunRecordClipLorasTest(unittest.TestCase):
                     "segment": ["5", 0],
                 },
             },
-            "5": {"class_type": "H3C_Timeline", "inputs": {}},
+            "5": {"class_type": "H3C_Timeline", "inputs": {"clip": ["0", 0]}},
             "6": {"class_type": "H3C_SaveSegment", "inputs": {"model": ["4", 0]}},
         }
         gen_cut = run_record.generation(
@@ -646,6 +739,83 @@ class RunRecordClipLorasTest(unittest.TestCase):
             gen_cont["loras"],
             [{"name": "clip_style.safetensors", "strength": 0.7}],
         )
+
+    def test_generation_records_strength_clip_only_when_clip_applied(self):
+        # Router without clip input and no H3C_Timeline with clip input -> omit strength_clip and drop clip-only.
+        prompt_no_clip = {
+            "1": {"class_type": "UNETLoader", "inputs": {"unet_name": "ltx_base.safetensors"}},
+            "4": {"class_type": "H3C_ClipLoraRouter", "inputs": {"model": ["1", 0], "segment": ["5", 0]}},
+            "5": {"class_type": "H3C_Continue", "inputs": {}},
+            "6": {"class_type": "H3C_SaveSegment", "inputs": {"model": ["4", 0]}},
+        }
+        with mock.patch.object(run_record, "_weight_fingerprint", side_effect=lambda name, _f: f"fp:{name}"):
+            gen_no_clip = run_record.generation(
+                prompt_no_clip,
+                node_id="6",
+                continues=False,
+                lora_overrides=[
+                    {"name": "both.safetensors", "strength_model": 0.7, "strength_clip": 0.3},
+                    {"name": "clip_only.safetensors", "strength_model": 0.0, "strength_clip": 0.5},
+                ],
+            )
+        self.assertEqual(gen_no_clip["loras"], [{"name": "both.safetensors", "strength": 0.7}])
+        self.assertIn("both.safetensors", gen_no_clip["fingerprints"])
+        self.assertNotIn("clip_only.safetensors", gen_no_clip["fingerprints"])
+
+        # CLIP-linked H3C_ClipLoraRouter (even without H3C_Timeline) -> records strength_clip.
+        prompt_router_clip = {
+            "0": {"class_type": "CLIPLoader", "inputs": {"clip_name": "qwen_clip.safetensors"}},
+            "1": {"class_type": "UNETLoader", "inputs": {"unet_name": "ltx_base.safetensors"}},
+            "4": {
+                "class_type": "H3C_ClipLoraRouter",
+                "inputs": {"model": ["1", 0], "clip": ["0", 0], "segment": ["5", 0]},
+            },
+            "5": {"class_type": "H3C_Continue", "inputs": {}},
+            "6": {"class_type": "H3C_SaveSegment", "inputs": {"model": ["4", 0]}},
+        }
+        gen_router_clip = run_record.generation(
+            prompt_router_clip,
+            node_id="6",
+            continues=False,
+            lora_overrides=[
+                {"name": "both.safetensors", "strength_model": 0.7, "strength_clip": 0.3},
+                {"name": "clip_only.safetensors", "strength_model": 0.0, "strength_clip": 0.5},
+            ],
+        )
+        self.assertEqual(
+            gen_router_clip["loras"],
+            [
+                {"name": "both.safetensors", "strength": 0.7, "strength_clip": 0.3},
+                {"name": "clip_only.safetensors", "strength_clip": 0.5},
+            ],
+        )
+
+        # H3C_Timeline with clip linked but NO H3C_ClipLoraRouter -> records CLIP-only weights without warning
+        # when strength_model==0.0, and warns when strength_model!=0.0.
+        prompt_tl_only = {
+            "0": {"class_type": "CLIPLoader", "inputs": {"clip_name": "qwen_clip.safetensors"}},
+            "1": {"class_type": "UNETLoader", "inputs": {"unet_name": "ltx_base.safetensors"}},
+            "5": {"class_type": "H3C_Timeline", "inputs": {"clip": ["0", 0]}},
+            "6": {"class_type": "H3C_SaveSegment", "inputs": {"model": ["1", 0], "segment": ["5", 3]}},
+        }
+        with self.assertNoLogs("h3_continuity.run_record", level="WARNING"):
+            gen_tl_clip_only = run_record.generation(
+                prompt_tl_only,
+                node_id="6",
+                continues=False,
+                lora_overrides=[{"name": "clip_only.safetensors", "strength_model": 0.0, "strength_clip": 0.5}],
+            )
+        self.assertEqual(gen_tl_clip_only["loras"], [{"name": "clip_only.safetensors", "strength_clip": 0.5}])
+
+        with self.assertLogs("h3_continuity.run_record", level="WARNING") as logs:
+            gen_tl_mixed = run_record.generation(
+                prompt_tl_only,
+                node_id="6",
+                continues=False,
+                lora_overrides=[{"name": "both.safetensors", "strength_model": 0.8, "strength_clip": 0.4}],
+            )
+        self.assertEqual(gen_tl_mixed["loras"], [{"name": "both.safetensors", "strength_clip": 0.4}])
+        self.assertTrue(any("H3C_ClipLoraRouter" in msg for msg in logs.output))
 
     def test_generation_omits_per_clip_overrides_and_warns_when_no_router_upstream(self):
         prompt_no_router = {
@@ -840,6 +1010,86 @@ class ProfilesClipLorasTest(unittest.TestCase):
         lora_id = api[router_id]["inputs"]["model"][0]
         self.assertEqual(api[lora_id]["class_type"], "LoraLoaderModelOnly")
         self.assertEqual(api[lora_id]["inputs"]["model"], ["10", 0])
+
+    def test_inject_lora_overrides_uses_lora_loader_for_nonzero_strength_clip_and_keeps_model_only(self):
+        workflow = copy.deepcopy(self.raw_workflow["workflow"])
+        target = workflow["timeline_node"]
+        orig_clip = list(workflow["api"][target]["inputs"]["clip"])
+
+        # Non-zero strength_clip -> injects LoraLoader wired to H3C_Timeline.clip; model-only entry stays LoraLoaderModelOnly.
+        updated = profiles._inject_lora_overrides(
+            workflow,
+            settings_loras=[
+                {"name": "style.safetensors", "strength_model": 0.8, "strength_clip": 0.45, "enabled": True},
+                {"name": "motion.safetensors", "strength_model": 0.5, "enabled": True},
+            ],
+            has_box_loras=False,
+        )
+        api = updated["api"]
+        lora_loaders = [
+            (nid, n) for nid, n in api.items() if isinstance(n, dict) and n.get("class_type") == "LoraLoader"
+        ]
+        self.assertEqual(len(lora_loaders), 1)
+        loader_id, loader_node = lora_loaders[0]
+        self.assertEqual(loader_node["inputs"]["lora_name"], "style.safetensors")
+        self.assertEqual(loader_node["inputs"]["strength_model"], 0.8)
+        self.assertEqual(loader_node["inputs"]["strength_clip"], 0.45)
+        self.assertEqual(loader_node["inputs"]["clip"], orig_clip)
+        self.assertEqual(api[target]["inputs"]["clip"], [loader_id, 1])
+
+        # Second override (model-only) still uses LoraLoaderModelOnly chained after LoraLoader.
+        model_only_nodes = [
+            (nid, n)
+            for nid, n in api.items()
+            if isinstance(n, dict)
+            and n.get("class_type") == "LoraLoaderModelOnly"
+            and n["inputs"].get("lora_name") == "motion.safetensors"
+        ]
+        self.assertEqual(len(model_only_nodes), 1)
+        self.assertEqual(model_only_nodes[0][1]["inputs"]["model"], [loader_id, 0])
+
+        # Model-only settings override -> keeps LoraLoaderModelOnly and leaves H3C_Timeline.clip untouched.
+        workflow_mo = copy.deepcopy(self.raw_workflow["workflow"])
+        updated_mo = profiles._inject_lora_overrides(
+            workflow_mo,
+            settings_loras=[{"name": "style.safetensors", "strength_model": 0.7, "strength_clip": 0.0, "enabled": True}],
+            has_box_loras=False,
+        )
+        api_mo = updated_mo["api"]
+        self.assertFalse(any(isinstance(n, dict) and n.get("class_type") == "LoraLoader" for n in api_mo.values()))
+        self.assertEqual(api_mo[target]["inputs"]["clip"], orig_clip)
+
+    def test_inject_lora_overrides_avoids_cycle_when_model_chain_uses_continuation_model(self):
+        # H3C_ContinuationModel consumes H3C_Timeline.segment and feeds MiniMaxH3SigmaShift.
+        workflow = {
+            "timeline_node": "20",
+            "api": {
+                "1": {"class_type": "UNETLoader", "inputs": {"unet_name": "base.safetensors"}},
+                "2": {"class_type": "UNETLoader", "inputs": {"unet_name": "cont.safetensors"}},
+                "3": {"class_type": "CLIPLoader", "inputs": {"clip_name": "clip.safetensors"}},
+                "20": {"class_type": "H3C_Timeline", "inputs": {"clip": ["3", 0]}},
+                "21": {
+                    "class_type": "H3C_ContinuationModel",
+                    "inputs": {"model": ["1", 0], "continuation_model": ["2", 0], "segment": ["20", 3]},
+                },
+                "22": {"class_type": "MiniMaxH3SigmaShift", "inputs": {"model": ["21", 0]}},
+            },
+        }
+        updated = profiles._inject_lora_overrides(
+            workflow,
+            settings_loras=[{"name": "style.safetensors", "strength_model": 0.7, "strength_clip": 0.4, "enabled": True}],
+            has_box_loras=False,
+        )
+        api = updated["api"]
+        # Verify H3C_Timeline.clip was rewired to a LoraLoader and there is NO cycle back to H3C_Timeline.
+        tl_clip = api["20"]["inputs"]["clip"]
+        self.assertNotEqual(tl_clip, ["3", 0])
+        self.assertEqual(api[tl_clip[0]]["class_type"], "LoraLoader")
+        self.assertEqual(api[tl_clip[0]]["inputs"]["strength_clip"], 0.4)
+        # Walk upstream from H3C_Timeline to confirm no cycle.
+        downstream, _ = profiles._timeline_downstream_nodes(api, "20")
+        self.assertNotIn("20", downstream)
+        self.assertNotIn(tl_clip[0], downstream)
 
 
 class VramFitClipLorasTest(unittest.TestCase):

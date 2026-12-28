@@ -125,10 +125,12 @@ test('generationText formats LoRAs with optional CLIP strength', () => {
     loras: [
       {name: 'stack.safetensors', strength: 0.9},
       {name: 'clip_style.safetensors', strength: 0.75, strength_clip: 0.4},
+      {name: 'clip_only.safetensors', strength_clip: 0.5},
     ],
   });
   assert.match(text, /stack \(0\.9\)/);
   assert.match(text, /clip_style \(0\.75 \/ 0\.4\)/);
+  assert.match(text, /clip_only \(clip 0\.5\)/);
 });
 
 test('Studio inspector seeds first LoRA on async first enable, preserves focus on edits, and toggles off cleanly', async () => {
@@ -166,6 +168,7 @@ test('Studio inspector seeds first LoRA on async first enable, preserves focus o
   const selectBefore = findAll(rowBefore, (n) => n.tagName === 'SELECT')[0];
   const numInputsBefore = findAll(rowBefore, (n) => n.tagName === 'INPUT' && n.type === 'number');
   const [smBefore, scBefore] = numInputsBefore;
+  assert.match(scBefore.title, /H3C_Timeline positive prompt encoding/);
 
   smBefore.value = '0.75';
   smBefore.dispatchEvent({type: 'change', preventDefault() {}, stopPropagation() {}});

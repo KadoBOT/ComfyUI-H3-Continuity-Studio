@@ -380,6 +380,16 @@ class GraphHasher:
                 inputs, continues, getattr(segment, "lora_overrides", None)
             )
             inputs = resolved.inputs
+        elif class_type == "H3C_Timeline":
+            segment_overrides = None
+            values = self.outputs(node_id)
+            if values is not None and len(values) > 3:
+                segment = values[3]
+                if isinstance(segment, (tuple, list)) and len(segment) == 1:
+                    segment = segment[0]
+                if segment is not None and hasattr(segment, "lora_overrides"):
+                    segment_overrides = getattr(segment, "lora_overrides", None)
+            resolved = continuity_resolution.resolve_timeline_clip_loras(inputs, segment_overrides)
         h = hashlib.sha256(b"class" + class_type.encode())
         if _has_fingerprint(node_class(class_type)):
             changed = node.get("is_changed")
@@ -408,15 +418,33 @@ class GraphHasher:
                 h.update(f"\0__seam_lora_weight__:{resolved.seam_lora.name}={fp or 'missing'}".encode())
             if resolved.lora_overrides:
                 overrides_payload = [
-                    {
-                        "name": item.name,
-                        "strength_model": item.strength_model,
-                        "strength_clip": item.strength_clip,
-                        "weight": weight_fingerprint(item.name, ("loras",)),
-                    }
+                    (
+                        {
+                            "name": item.name,
+                            "strength_model": item.strength_model,
+                            "strength_clip": item.strength_clip,
+                            "weight": weight_fingerprint(item.name, ("loras",)),
+                        }
+                        if resolved.clip_linked
+                        else {
+                            "name": item.name,
+                            "strength_model": item.strength_model,
+                            "weight": weight_fingerprint(item.name, ("loras",)),
+                        }
+                    )
                     for item in resolved.lora_overrides
                 ]
                 h.update(f"\0__lora_overrides__={_literal(overrides_payload)}".encode())
+            if resolved.clip_lora_overrides:
+                clip_overrides_payload = [
+                    {
+                        "name": item.name,
+                        "strength_clip": item.strength_clip,
+                        "weight": weight_fingerprint(item.name, ("loras",)),
+                    }
+                    for item in resolved.clip_lora_overrides
+                ]
+                h.update(f"\0__clip_lora_overrides__={_literal(clip_overrides_payload)}".encode())
         self.memo[node_id] = h.hexdigest()
         return self.memo[node_id]
 
