@@ -4,9 +4,10 @@ import { importWhisper, validateTimedText, setTextSync, textClock, projectTimedT
 import { loadAudio, loaded, beatTimes, drawWave } from './h3c_waveform.mjs?v=162256e10b5b';
 import {captureWindows,resolveWindows,unlockWindows,lockEligibility,sourceOrigin,outputWindows,equivalentWindows,timelineAudioParts} from './h3c_audio_windows.mjs?v=5464653c452f';
 import {replaceChanged, setText} from './h3c_dom.mjs?v=3674cfc74770';
-import {attachAccessibleSlider, formatFrameTime, preserveHandleFocus} from './h3c_accessible_handle.mjs?v=ab0a0276217e';
+import {attachAccessibleSlider, formatFrameTime, preserveHandleFocus} from './h3c_accessible_handle.mjs?v=73e066f7f5cd';
 import {freeAudioSlot} from './h3c_voices.mjs?v=f36ddc786744';
 import {markCommittedNumberInput} from './h3c_history.mjs?v=beac86864965';
+import {resolveSnap, isSnapBypass, createPercentTrackAdapter, bindPointerDrag} from './h3c_timeline_interactions.mjs?v=795be32e0615';
 
 const node = (tag, cls, text) => {
   const item = document.createElement(tag);
@@ -43,6 +44,39 @@ export function computeLaneTrackWidth({
   const offset = parseTrackHeadOffset(trackHeadOffset, DEFAULT_TRACK_HEAD);
   if (measuredLane > 0 && (total <= 0 || measuredLane < total)) return measuredLane;
   return Math.max(0, total - offset);
+}
+
+export function removeAudioClip(editor, slot, audioLanes = editor?.audioLanes ?? null) {
+  if (!editor || (editor.readOnly?.length ?? 0) > 0 || editor.promptDraftsReady?.() === false) return false;
+  const clips = Array.isArray(editor.state?.audio_clips) ? editor.state.audio_clips : [];
+  const clip = clips.find((c) => c.slot === slot);
+  if (!clip) return false;
+  editor.state.audio_clips = clips.filter((c) => c !== clip);
+  if (clip.file) {
+    editor.state.disabled_refs = [...new Set([...(editor.state.disabled_refs ?? []), clip.slot])];
+  }
+  if (editor.state.reference_replacements?.[clip.slot]) {
+    delete editor.state.reference_replacements[clip.slot];
+    if (!Object.keys(editor.state.reference_replacements).length) delete editor.state.reference_replacements;
+  }
+  const nextSlot = editor.state.audio_clips[0]?.slot;
+  if (audioLanes) audioLanes.selected = nextSlot;
+  if (typeof audioLanes?.commitUndoStep === 'function') {
+    audioLanes.commitUndoStep();
+  } else {
+    editor.host?.undoStep?.();
+    const result = editor.commit?.();
+    if (result && typeof result.then === 'function') {
+      result.finally(() => editor.host?.undoStep?.());
+    } else {
+      editor.host?.undoStep?.();
+    }
+  }
+  if (audioLanes) {
+    if (audioLanes.selected) audioLanes.selectAudio(audioLanes.selected);
+    else editor.inspectClip?.();
+  }
+  return true;
 }
 
 export class AudioLanes {
@@ -492,6 +526,8 @@ export class AudioLanes {
       }
       for(const clip of recording.box_windows?windows.map(window=>({...recording,...window})):[recording]) {
       const item = node('div', 'h3ct-audio-clip');
+      item.dataset.audioSlot = clip.slot;
+      item.dataset.handleKey = clip.box ? `audio-clip-${clip.slot}-${clip.box}` : `audio-clip-${clip.slot}`;
       item.classList.toggle('box-bound',!!recording.box_windows);
       if(clip.box)item.dataset.box=clip.box;
       const clipStart = Number.isFinite(Number(clip.start)) ? Number(clip.start) : 0;
@@ -546,12 +582,12 @@ export class AudioLanes {
         const handle = node('div', `h3ct-audio-handle ${edge}`);
         handle.dataset.audioEdge = edge;
         handle.title = `Drag or use Arrow keys to trim the ${edge} edge`;
-        handle.addEventListener('pointerdown', event => this.drag(event, clip, edge));
+        handle.addEventListener('pointerdown', event => this.drag(event, clip, edge, item));
         attachAccessibleSlider(handle, {
           handleKey: `audio-trim-${edge}-${slot}`,
           label: `Audio @${slot} trim ${edge}`,
           hintKind: 'audio',
-          isDisabled: () => (this.editor.readOnly?.length ?? 0) > 0,
+          isDisabled: () => (this.editor.readOnly?.length ?? 0) > 0 || this.editor.promptDraftsReady?.() === false,
           getMin: () => {
             const live = this.clips.find(c => c.slot === slot);
             if (!live) return 0;
@@ -582,15 +618,42 @@ export class AudioLanes {
         });
         item.append(handle);
       }
-      item.addEventListener('pointerdown', event => this.drag(event, clip, event.shiftKey ? 'source' : 'move'));
+      item.addEventListener('pointerdown', event => this.drag(event, clip, event.shiftKey ? 'source' : 'move', item));
       item.addEventListener('click', () => this.selectAudio(clip.slot,clip.box??null));
       item.addEventListener('keydown', event => {
-        if (event.defaultPrevented || (event.target && event.target !== item && event.target.getAttribute?.('role') === 'slider')) return;
-        if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); item.click(); }
-        if (event.altKey && !event.ctrlKey && !event.metaKey && !recording.box_windows && ['ArrowLeft', 'ArrowRight'].includes(event.key)) {
+        if (event.defaultPrevented) return;
+        if (event.target && event.target !== item && event.target.getAttribute?.('role') === 'slider') {
+          if (event.key === 'Delete' || event.key === 'Backspace') {
+            event.preventDefault();
+            event.stopPropagation();
+          }
+          return;
+        }
+        if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); item.click(); return; }
+        if ((event.key === 'Delete' || event.key === 'Backspace') && !event.ctrlKey && !event.metaKey && !event.altKey && !event.repeat) {
           event.preventDefault();
           event.stopPropagation();
-          Object.assign(clip, model.editAudioClip(clip, 'move', (event.key === 'ArrowLeft' ? -1 : 1) / model.FPS));
+          if ((this.editor.readOnly?.length ?? 0) > 0 || this.editor.promptDraftsReady?.() === false) return;
+          const prevBars = this.lanes.querySelectorAll?.('.h3ct-audio-clip') ?? [];
+          const prevIndex = Math.max(0, [...prevBars].indexOf(item));
+          if (!removeAudioClip(this.editor, clip.slot, this)) return;
+          const remaining = [...(this.lanes.querySelectorAll?.('.h3ct-audio-clip') ?? [])];
+          const nextFocus = remaining[Math.min(prevIndex, remaining.length - 1)] ?? null;
+          if (nextFocus) {
+            nextFocus.focus?.({ preventScroll: true });
+          } else {
+            if (this.lanes.tabIndex < 0 && this.lanes.getAttribute?.('tabindex') == null) this.lanes.tabIndex = -1;
+            this.lanes.focus?.({ preventScroll: true });
+          }
+          return;
+        }
+        if (event.altKey && !event.ctrlKey && !event.metaKey && !recording.box_windows
+          && !(this.editor.readOnly?.length) && this.editor.promptDraftsReady?.() !== false
+          && ['ArrowLeft', 'ArrowRight'].includes(event.key)) {
+          event.preventDefault();
+          event.stopPropagation();
+          const live = this.clips.find(c => c.slot === recording.slot) ?? clip;
+          Object.assign(live, model.editAudioClip(live, 'move', (event.key === 'ArrowLeft' ? -1 : 1) / model.FPS));
           this.commitUndoStep();
         }
       });
@@ -603,7 +666,7 @@ export class AudioLanes {
   }
 
   nudgeAudioTrim(slot, edge, deltaFrames) {
-    if (this.editor.readOnly?.length || !deltaFrames) return;
+    if (this.editor.readOnly?.length || this.editor.promptDraftsReady?.() === false || !deltaFrames) return;
     const live = this.clips.find(c => c.slot === slot);
     if (!live || live.box_windows || model.audioSourceDuration(live) === null) return;
     const next = model.editAudioClip(live, edge, deltaFrames / model.FPS);
@@ -614,41 +677,94 @@ export class AudioLanes {
     this.editor.host?.undoStep?.();
   }
 
-  drag(event, clip, mode) {
-    if(clip.box_windows || (mode !== 'move' && model.audioSourceDuration(clip) === null))return;
+  drag(event, clip, mode, itemEl = null) {
+    if (this.editor?.readOnly?.length || this.editor?.promptDraftsReady?.() === false) return;
+    if (clip.box_windows || (mode !== 'move' && model.audioSourceDuration(clip) === null)) return;
     if (event.button !== 0 || (event.pointerType === 'touch' && !['left', 'right'].includes(mode)
       && getComputedStyle(this.root).touchAction.includes('pan-x'))) return;
-    event.preventDefault(); event.stopPropagation();
-    const before = {...clip}, x = event.clientX, id = event.pointerId;
-    const perPixel = this.span / model.FPS / (this.laneTrackWidth() || 1);
-    this.selectAudio(clip.slot);
-    this.editor.host.undoStep?.();
-    try { this.root.setPointerCapture(id); } catch { /* synthetic test pointers */ }
-    const move = e => {
-      if (e.pointerId !== id) return;
-      const delta = Math.round((e.clientX - x) * perPixel * model.FPS) / model.FPS;
-      if (mode === 'source') clip.source_start = Math.max(0, Math.min(before.source_start + delta, clip.source_duration - clip.duration));
-      else Object.assign(clip, model.editAudioClip(before, mode, delta));
-      this.renderLanes();
+    const threshold = (mode === 'move' || mode === 'source') ? 4 : 0;
+    event.stopPropagation();
+    if (threshold === 0) event.preventDefault();
+    const clipEl = itemEl ?? event.currentTarget?.closest?.('.h3ct-audio-clip') ?? null;
+    const before = { ...clip };
+    const span = Math.max(1, Number(this.span) || 1);
+    const adapter = createPercentTrackAdapter({ span, widthPx: this.laneTrackWidth() || 1 });
+    const origLeft = clipEl?.style?.left ?? '';
+    const origWidth = clipEl?.style?.width ?? '';
+    let preview = null;
+    let nextSourceStart = before.source_start ?? 0;
+    let mutatedStyle = false;
+    const restoreDom = () => {
+      if (!clipEl?.style) return;
+      clipEl.style.left = origLeft;
+      clipEl.style.width = origWidth;
     };
-    const end = e => {
-      if (e.pointerId !== id) return;
-      this.root.removeEventListener('pointermove', move);
-      this.root.removeEventListener('pointerup', end);
-      this.root.removeEventListener('pointercancel', end);
-      if (e.type === 'pointercancel') {
-        Object.assign(clip, before);
-        this.renderLanes();
-        return;
-      }
-      if (clip.start !== before.start || clip.source_start !== before.source_start || clip.duration !== before.duration) {
-        this.editor.commit();
-        this.editor.host.undoStep?.();
-      }
-    };
-    this.root.addEventListener('pointermove', move);
-    this.root.addEventListener('pointerup', end);
-    this.root.addEventListener('pointercancel', end);
+    bindPointerDrag({
+      target: this.root,
+      listenerTarget: this.root,
+      event,
+      dragThresholdPx: threshold,
+      onStart: (e) => {
+        e?.preventDefault?.();
+        this.selectAudio(clip.slot);
+      },
+      onMove: (e, { dx }) => {
+        const df = adapter.deltaPxToFrames(dx);
+        if (mode === 'source') {
+          const deltaSec = df / model.FPS;
+          const srcDur = model.audioSourceDuration(before) ?? ((before.source_start ?? 0) + (before.duration ?? 0));
+          nextSourceStart = Math.max(0, Math.min((before.source_start ?? 0) + deltaSec, srcDur - before.duration));
+          return;
+        }
+        const startF = Math.round((before.start ?? 0) * model.FPS);
+        const endF = Math.round(((before.start ?? 0) + (before.duration ?? 0)) * model.FPS);
+        const edge = mode === 'left' ? 'start' : mode === 'right' ? 'end' : 'move';
+        const snapped = resolveSnap(this.editor.state, {
+          start: mode === 'right' ? startF : startF + df,
+          end: mode === 'left' ? endF : endF + df,
+          tolerance: adapter.toleranceFrames(8),
+          bypass: isSnapBypass(e),
+          playhead: this.editor.playheadFrame,
+          audioLanes: this,
+          edge,
+        });
+        const appliedDf = mode === 'right' ? snapped.end - endF : snapped.start - startF;
+        preview = model.editAudioClip(before, mode, appliedDf / model.FPS);
+        if (clipEl?.style) {
+          clipEl.style.left = `${(100 * preview.start * model.FPS) / span}%`;
+          clipEl.style.width = `${(100 * preview.duration * model.FPS) / span}%`;
+          mutatedStyle = true;
+        }
+      },
+      onEnd: (_e, { dragged }) => {
+        if (!dragged) return;
+        if (mode === 'source') {
+          if (Math.abs(nextSourceStart - (before.source_start ?? 0)) > 1e-6) {
+            this.editor.host?.undoStep?.();
+            clip.source_start = nextSourceStart;
+            this.editor.commit();
+            this.editor.host?.undoStep?.();
+          }
+          return;
+        }
+        const changed = preview && (
+          Math.abs(preview.start - before.start) > 1e-6
+          || Math.abs(preview.duration - before.duration) > 1e-6
+          || Math.abs(preview.source_start - before.source_start) > 1e-6
+        );
+        if (changed) {
+          this.editor.host?.undoStep?.();
+          Object.assign(clip, preview);
+          this.editor.commit();
+          this.editor.host?.undoStep?.();
+        } else if (mutatedStyle) {
+          restoreDom();
+        }
+      },
+      onCancel: () => {
+        if (mutatedStyle) restoreDom();
+      },
+    });
   }
 
   recoverSourceDuration(clip, file) {
@@ -704,15 +820,7 @@ export class AudioLanes {
     if (sourceDuration === null && file && !reference?.replaced && this.editor.host.audioInfo)
       row.append(button('Read source duration', () => this.recoverSourceDuration(clip, file)));
     row.append(choose,fit, button('Remove audio', () => {
-      this.editor.state.audio_clips = this.clips.filter(c => c !== clip);
-      if (clip.file) this.editor.state.disabled_refs = [...new Set([...this.editor.state.disabled_refs ?? [], clip.slot])];
-      if (this.editor.state.reference_replacements?.[clip.slot]) {
-        delete this.editor.state.reference_replacements[clip.slot];
-        if (!Object.keys(this.editor.state.reference_replacements).length) delete this.editor.state.reference_replacements;
-      }
-      this.selected = this.clips[0]?.slot;
-      this.commitUndoStep();
-      if (this.selected) this.selectAudio(this.selected); else this.editor.inspectClip();
+      removeAudioClip(this.editor, clip.slot, this);
     }));
     if (clip.file) {
       const field = node('label', 'h3ct-field', 'In the full video'), input = node('input');

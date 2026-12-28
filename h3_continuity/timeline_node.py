@@ -546,17 +546,30 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
         from . import delivery as _delivery
         status["delivery_capabilities"] = _delivery.probe_capabilities()
         delivery_rec = manifest.get("track_delivery" if track_mode else "delivery_video")
-        if (isinstance(delivery_rec, dict) and delivery_rec.get("file")
-                and os.path.isfile(os.path.join(folder, delivery_rec["file"]))):
-            status["delivery_video"] = {
-                "file": _view(name, delivery_rec["file"], delivery_rec.get("sources", "")),
-                "delivery": delivery_rec.get("delivery"),
-                "stems": [
+        delivery_state = continuity.full_video_state(folder, "delivery")
+        if track_mode and not delivery_state.get("building"):
+            track_delivery_state = track_output.delivery_state(folder)
+            if track_delivery_state.get("building") or (track_delivery_state.get("error") and not delivery_state.get("error")):
+                delivery_state = track_delivery_state
+        delivery_building = bool(delivery_state.get("building"))
+        delivery_error = delivery_state.get("error") or ""
+        has_delivery_file = (
+            isinstance(delivery_rec, dict) and bool(delivery_rec.get("file"))
+            and os.path.isfile(os.path.join(folder, delivery_rec["file"]))
+        )
+        if has_delivery_file or delivery_building or delivery_error:
+            delivery_payload = {"building": delivery_building}
+            if delivery_error and not delivery_building:
+                delivery_payload["error"] = delivery_error
+            if has_delivery_file:
+                delivery_payload["file"] = _view(name, delivery_rec["file"], delivery_rec.get("sources", ""))
+                delivery_payload["delivery"] = delivery_rec.get("delivery")
+                delivery_payload["stems"] = [
                     {**s, "view": _view(name, s["file"], delivery_rec.get("sources", ""))}
                     for s in (delivery_rec.get("stems") or [])
                     if isinstance(s, dict) and s.get("file") and os.path.isfile(os.path.join(folder, s["file"]))
-                ],
-            }
+                ]
+            status["delivery_video"] = delivery_payload
         if soundtrack:
             soundtrack_files = {
                 clip["slot"]: dict(clip["file"])
