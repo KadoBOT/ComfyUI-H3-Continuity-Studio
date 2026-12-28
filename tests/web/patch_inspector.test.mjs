@@ -1212,7 +1212,8 @@ test('Final Review regressions: M1 (aiNoteEl cleared on show & mid-flight guard)
   assert.ok(flattenBtnBlocked);
   assert.equal(flattenBtnBlocked.disabled, true, 'Unrendered active AI patch must disable Flatten button');
   assert.equal(flattenBtnBlocked.dataset.flattenBlocked, 'true');
-  assert.match(flattenBtnBlocked.title, /p2/);
+  assert.match(flattenBtnBlocked.title, /unrendered or missing/i);
+  assert.doesNotMatch(flattenBtnBlocked.title, /\bp2\b/);
 
   // Bypassing unrendered draft p2 unblocks Flatten cleanly -> Instant Flatten / Bake edits (instant) enabled
   editor.togglePatchBypass('b1', 'p2');

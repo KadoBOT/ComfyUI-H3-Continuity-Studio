@@ -4,7 +4,7 @@
     "path": "examples/h3c_reference_all_nodes_studio.json",
     "github_url": "https://github.com/KadoBOT/ComfyUI-H3-Continuity-Studio/blob/main/examples/h3c_reference_all_nodes_studio.json",
     "text_gen_example": "examples/h3c_timeline_generate_text_editing.json",
-    "memory_demo_example": "examples/memory_demo.json",
+    "memory_demo_example": "examples/projects/memory_demo.json",
     "title": "All-25-Nodes Reference Studio Workflow",
     "summary": "Clean left-to-right ComfyUI graph containing all 25 H3C_* nodes, ModelPreviewOverrideKJ TinyVAE live preview (taeh3_full.safetensors), H3FaceAtlas* FaceRefiner pass, H3C_DiskCache 1st-pass preservation, and TextGenerateV2 AI Story wiring."
   },

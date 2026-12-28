@@ -46,6 +46,9 @@ FINGERPRINTED_NODES = {
     "H3C_StillConditioning",
     "H3C_StillImageSource",
     "H3C_DiskCache",
+    # LoRA / seam-weight disk-reading nodes
+    "H3C_ContinuationModel",
+    "H3C_ClipLoraRouter",
 }
 
 NOT_IDEMPOTENT_NODES = {
@@ -60,8 +63,6 @@ NOT_IDEMPOTENT_NODES = {
 # forcing full GPU re-sampling.
 PURE_OR_UPSTREAM_DRIVEN_NODES = {
     "H3C_Continue",
-    "H3C_ContinuationModel",
-    "H3C_ClipLoraRouter",
     "H3C_ContinuityProtection",
     "H3C_SigmasTail",
     "H3C_SaveSegment",
@@ -183,7 +184,12 @@ class _ComfyStubContext:
             Schema=_Schema,
             NodeOutput=_NodeOutput,
             Autogrow=_Autogrow,
-            Hidden=types.SimpleNamespace(dynprompt="dynprompt", unique_id="unique_id", execution_list="execution_list"),
+            Hidden=types.SimpleNamespace(
+                dynprompt="dynprompt",
+                unique_id="unique_id",
+                execution_list="execution_list",
+                extra_pnginfo="extra_pnginfo",
+            ),
             Custom=lambda kind: _SlotType(kind),
             String=_SlotType("STRING"),
             Int=_SlotType("INT"),
@@ -297,6 +303,7 @@ class _ComfyStubContext:
         aiohttp_mod = types.ModuleType("aiohttp")
         aiohttp_web = types.ModuleType("aiohttp.web")
         aiohttp_mod.web = aiohttp_web
+        aiohttp_mod.ClientError = type("ClientError", (Exception,), {})
 
         yaml_mod = types.ModuleType("yaml")
         yaml_mod.safe_load = lambda *a, **k: {}
@@ -397,7 +404,8 @@ class NodeFingerprintAndNotIdempotentBehaviorTest(unittest.TestCase):
         cls._stub.__enter__()
         cls.nodes_mod = importlib.import_module("h3_continuity.nodes")
         cls.store = importlib.import_module("h3_continuity.store")
-        importlib.import_module("h3_continuity.timeline_node")
+        cls.timeline_node = importlib.import_module("h3_continuity.timeline_node")
+        cls.continuity_resolution = importlib.import_module("h3_continuity.continuity_resolution")
         cls.story_node = importlib.import_module("h3_continuity.story_node")
         cls.windows = importlib.import_module("h3_continuity.windows")
         cls.continuous_decode = importlib.import_module("h3_continuity.continuous_decode")
@@ -707,6 +715,346 @@ class NodeFingerprintAndNotIdempotentBehaviorTest(unittest.TestCase):
         desc_run2 = self.protection.validate_save(owned, sampled_latent)
         self.assertEqual(desc_run1, receipt.descriptor)
         self.assertEqual(desc_run2, receipt.descriptor)
+
+    def test_timeline_fingerprint_tracks_patch_masks_guides_loop_guide_and_clip_loras(self):
+        H3C_Timeline = self.timeline_node.H3C_Timeline
+        self.assertFalse(getattr(H3C_Timeline.define_schema(), "not_idempotent", False))
+
+        out_dir = os.path.join(self.tmp, "output")
+        previews_dir = os.path.join(out_dir, "h3_previews")
+        in_dir = os.path.join(self.tmp, "input")
+        loras_dir = os.path.join(self.tmp, "loras")
+        seqs_dir = os.path.join(self.tmp, "sequences")
+        for d in (previews_dir, in_dir, loras_dir, seqs_dir):
+            os.makedirs(d, exist_ok=True)
+
+        mask_file = os.path.join(previews_dir, "mask_main.png")
+        mask_kf_file = os.path.join(previews_dir, "mask_kf.png")
+        patch_guide_file = os.path.join(previews_dir, "patch_guide.png")
+        legacy_guide_file = os.path.join(in_dir, "legacy_guide.png")
+        frame_guide_file = os.path.join(previews_dir, "frame_guide.png")
+        lora_file = os.path.join(loras_dir, "clip_style.safetensors")
+
+        for path, payload in (
+            (mask_file, b"mask-v1"),
+            (mask_kf_file, b"mask-kf-v1"),
+            (patch_guide_file, b"patch-guide-v1"),
+            (legacy_guide_file, b"legacy-guide-v1"),
+            (frame_guide_file, b"frame-guide-v1"),
+            (lora_file, b"clip-lora-v1" * 16),
+        ):
+            with open(path, "wb") as fh:
+                fh.write(payload)
+
+        timeline_payload = {
+            "version": 1,
+            "requires": ["clip-edits-1", "clip-loras-1"],
+            "boxes": [
+                {
+                    "id": "b1",
+                    "frames": 39,
+                    "prompt": "a cat walking",
+                    "seed": 11,
+                    "previews": [
+                        {
+                            "shot": 1,
+                            "frame": 0,
+                            "guide": {"filename": "frame_guide.png", "subfolder": "h3_previews", "type": "output"},
+                        }
+                    ],
+                    "lora_overrides": [
+                        {
+                            "name": "clip_style.safetensors",
+                            "strength_model": 0.7,
+                            "strength_clip": 0.4,
+                            "enabled": True,
+                        }
+                    ],
+                    "patches": [
+                        {
+                            "id": "patch_mask",
+                            "kind": "ai_chunk",
+                            "in_frame": 0,
+                            "out_frame": 16,
+                            "spatial_mask": {
+                                "file": {"filename": "mask_main.png", "subfolder": "h3_previews", "type": "output"},
+                                "keyframes": [
+                                    {
+                                        "frame": 8,
+                                        "file": {"filename": "mask_kf.png", "subfolder": "h3_previews", "type": "output"},
+                                    }
+                                ],
+                            },
+                        },
+                        {
+                            "id": "patch_kf",
+                            "kind": "keyframe_chunk",
+                            "in_frame": 16,
+                            "out_frame": 32,
+                            "keyframe_guides": [
+                                {
+                                    "frame": 20,
+                                    "image": {"filename": "patch_guide.png", "subfolder": "h3_previews", "type": "output"},
+                                }
+                            ],
+                        },
+                    ],
+                },
+                {
+                    "id": "b2",
+                    "frames": 39,
+                    "prompt": "closing loop",
+                    "seed": 12,
+                    "loop_to_start": True,
+                    "patches": [
+                        {
+                            "id": "patch_legacy",
+                            "kind": "keyframe_chunk",
+                            "in_frame": 0,
+                            "out_frame": 16,
+                            "guide_frame": 4,
+                            "keyframe_image": {"filename": "legacy_guide.png", "subfolder": "", "type": "input"},
+                        }
+                    ],
+                },
+            ],
+        }
+        tl_json = json.dumps(timeline_payload)
+
+        def _get_dir_by_type(folder_type):
+            return {"output": out_dir, "input": in_dir, "temp": out_dir}.get(folder_type)
+
+        def _get_full_path(folder, filename):
+            if folder == "loras":
+                cand = os.path.join(loras_dir, filename)
+                return cand if os.path.isfile(cand) else None
+            return None
+
+        import folder_paths as fp_mod
+
+        with (
+            mock.patch.object(self.nodes_mod, "sequences_root", return_value=seqs_dir),
+            mock.patch.object(fp_mod, "get_output_directory", return_value=out_dir),
+            mock.patch.object(fp_mod, "get_input_directory", return_value=in_dir),
+            mock.patch.object(fp_mod, "get_directory_by_type", side_effect=_get_dir_by_type, create=True),
+            mock.patch.object(fp_mod, "get_full_path", side_effect=_get_full_path, create=True),
+        ):
+            fp1 = H3C_Timeline.fingerprint_inputs("seq_tl", timeline=tl_json, context_frames=39)
+            fp2 = H3C_Timeline.fingerprint_inputs("seq_tl", timeline=tl_json, context_frames=39)
+            self.assertFalse(self.disk_cache._is_nan(fp1))
+            self.assertEqual(fp1, fp2)
+            self.assertIsInstance(self.disk_cache._literal(fp1), str)
+
+            # 1. Overwriting spatial_mask PNG changes fingerprint
+            _touch_with_delta(mask_file, b"mask-v2-updated")
+            fp_mask = H3C_Timeline.fingerprint_inputs("seq_tl", timeline=tl_json, context_frames=39)
+            self.assertNotEqual(fp_mask, fp1)
+
+            # 2. Overwriting spatial_mask keyframe PNG changes fingerprint
+            _touch_with_delta(mask_kf_file, b"mask-kf-v2-updated")
+            fp_mask_kf = H3C_Timeline.fingerprint_inputs("seq_tl", timeline=tl_json, context_frames=39)
+            self.assertNotEqual(fp_mask_kf, fp_mask)
+
+            # 3. Overwriting keyframe_guides[*].image PNG changes fingerprint
+            _touch_with_delta(patch_guide_file, b"patch-guide-v2-updated")
+            fp_pg = H3C_Timeline.fingerprint_inputs("seq_tl", timeline=tl_json, context_frames=39)
+            self.assertNotEqual(fp_pg, fp_mask_kf)
+
+            # 4. Overwriting legacy keyframe_image PNG changes fingerprint
+            _touch_with_delta(legacy_guide_file, b"legacy-guide-v2-updated")
+            fp_legacy = H3C_Timeline.fingerprint_inputs("seq_tl", timeline=tl_json, context_frames=39)
+            self.assertNotEqual(fp_legacy, fp_pg)
+
+            # 5. Overwriting frame guide & loop guide PNG changes fingerprint
+            _touch_with_delta(frame_guide_file, b"frame-guide-v2-updated")
+            fp_fg = H3C_Timeline.fingerprint_inputs("seq_tl", timeline=tl_json, context_frames=39)
+            self.assertNotEqual(fp_fg, fp_legacy)
+
+            # 6. Overwriting per-clip LoRA safetensors changes fingerprint
+            _touch_with_delta(lora_file, b"clip-lora-v2-updated" * 16)
+            fp_lora = H3C_Timeline.fingerprint_inputs("seq_tl", timeline=tl_json, context_frames=39)
+            self.assertNotEqual(fp_lora, fp_fg)
+
+            # Verify loop guide_file stamp specifically even when frame_guides is mocked empty
+            with mock.patch.object(self.timeline_node.rules, "frame_guides", return_value=[]):
+                fp_loop_1 = H3C_Timeline.fingerprint_inputs("seq_tl", timeline=tl_json, context_frames=39)
+                _touch_with_delta(frame_guide_file, b"frame-guide-v3-loop-only")
+                fp_loop_2 = H3C_Timeline.fingerprint_inputs("seq_tl", timeline=tl_json, context_frames=39)
+                self.assertNotEqual(fp_loop_1, fp_loop_2)
+
+    def test_continuation_model_fingerprint_tracks_bundled_seam_lora_and_stays_stable_when_off(self):
+        H3C_ContinuationModel = self.nodes_mod.H3C_ContinuationModel
+        self.assertFalse(getattr(H3C_ContinuationModel.define_schema(), "not_idempotent", False))
+
+        seam_file = Path(self.tmp) / "h3_seam_continuity_lora_v1.safetensors"
+        seam_file.write_bytes(b"seam-v1" * 16)
+
+        with mock.patch.object(self.continuity_resolution, "seam_lora_path", return_value=seam_file):
+            # Off (default or 0.0): deterministic off-sentinel, invariant to seam file edits
+            fp_off_default = H3C_ContinuationModel.fingerprint_inputs()
+            fp_off_zero = H3C_ContinuationModel.fingerprint_inputs(seam_lora_strength=0.0)
+            self.assertFalse(self.disk_cache._is_nan(fp_off_default))
+            self.assertEqual(fp_off_default, fp_off_zero)
+            self.assertIsInstance(self.disk_cache._literal(fp_off_default), str)
+
+            # Positive strength: deterministic and invalidates when seam LoRA file is overwritten
+            fp_on_1 = H3C_ContinuationModel.fingerprint_inputs(seam_lora_strength=0.6)
+            fp_on_2 = H3C_ContinuationModel.fingerprint_inputs(seam_lora_strength=0.6)
+            self.assertFalse(self.disk_cache._is_nan(fp_on_1))
+            self.assertEqual(fp_on_1, fp_on_2)
+            self.assertNotEqual(fp_on_1, fp_off_zero)
+            self.assertIsInstance(self.disk_cache._literal(fp_on_1), str)
+
+            # Linked strength (None): stamps seam LoRA file cleanly
+            fp_linked_1 = H3C_ContinuationModel.fingerprint_inputs(seam_lora_strength=None)
+            self.assertFalse(self.disk_cache._is_nan(fp_linked_1))
+            self.assertEqual(fp_linked_1, fp_on_1)
+
+            _touch_with_delta(str(seam_file), b"seam-v2-retrained" * 16)
+            self.assertEqual(H3C_ContinuationModel.fingerprint_inputs(seam_lora_strength=0.0), fp_off_zero)
+            fp_on_v2 = H3C_ContinuationModel.fingerprint_inputs(seam_lora_strength=0.6)
+            fp_linked_v2 = H3C_ContinuationModel.fingerprint_inputs(seam_lora_strength=None)
+            self.assertNotEqual(fp_on_v2, fp_on_1)
+            self.assertNotEqual(fp_linked_v2, fp_linked_1)
+
+            # Recoverable bad input falls back to NaN
+            self.assertTrue(math.isnan(H3C_ContinuationModel.fingerprint_inputs(seam_lora_strength=True)))
+            self.assertTrue(math.isnan(H3C_ContinuationModel.fingerprint_inputs(seam_lora_strength=float("nan"))))
+
+    def test_clip_lora_router_fingerprint_tracks_seam_lora_and_static_or_opaque_lora_stack(self):
+        H3C_ClipLoraRouter = self.nodes_mod.H3C_ClipLoraRouter
+        self.assertFalse(getattr(H3C_ClipLoraRouter.define_schema(), "not_idempotent", False))
+
+        seam_file = Path(self.tmp) / "h3_seam_continuity_lora_v1.safetensors"
+        seam_file.write_bytes(b"seam-router-v1" * 16)
+        loras_dir = os.path.join(self.tmp, "loras")
+        os.makedirs(loras_dir, exist_ok=True)
+        lora_a = os.path.join(loras_dir, "style_a.safetensors")
+        lora_b = os.path.join(loras_dir, "style_b.safetensors")
+        with open(lora_a, "wb") as fh:
+            fh.write(b"lora-a-v1" * 16)
+        with open(lora_b, "wb") as fh:
+            fh.write(b"lora-b-v1" * 16)
+
+        class _FakeDynPrompt:
+            def __init__(self, graph):
+                self._graph = graph
+
+            def has_node(self, node_id):
+                return node_id in self._graph
+
+            def get_node(self, node_id):
+                return self._graph[node_id]
+
+        def _get_full_path(folder, filename):
+            if folder == "loras":
+                cand = os.path.join(loras_dir, filename)
+                return cand if os.path.isfile(cand) else None
+            return None
+
+        import folder_paths as fp_mod
+
+        with (
+            mock.patch.object(self.continuity_resolution, "seam_lora_path", return_value=seam_file),
+            mock.patch.object(fp_mod, "get_full_path", side_effect=_get_full_path, create=True),
+        ):
+            # 1. Unconnected lora_stack (no dynprompt or dynprompt without lora_stack input) -> stable non-NaN
+            fp_unconn_1 = H3C_ClipLoraRouter.fingerprint_inputs(seam_lora_strength=0.0)
+            fp_unconn_2 = H3C_ClipLoraRouter.fingerprint_inputs(seam_lora_strength=0.0)
+            self.assertFalse(self.disk_cache._is_nan(fp_unconn_1))
+            self.assertEqual(fp_unconn_1, fp_unconn_2)
+            self.assertIsInstance(self.disk_cache._literal(fp_unconn_1), str)
+
+            # 2. Chained statically resolvable lora_stack via hidden dynprompt + unique_id
+            static_graph = {
+                "1": {
+                    "class_type": "CR LoRA Stack",
+                    "inputs": {
+                        "switch_1": "On",
+                        "lora_name_1": "style_a.safetensors",
+                        "model_weight_1": 0.8,
+                        "clip_weight_1": 0.5,
+                    },
+                },
+                "2": {
+                    "class_type": "Lora Stacker (LoraManager)",
+                    "inputs": {
+                        "lora_stack": ["1", 0],
+                        "loras": {
+                            "__value__": [
+                                {"name": "style_b.safetensors", "active": True, "strength": 0.0, "strength_clip": 0.6}
+                            ]
+                        },
+                    },
+                },
+                "3": {
+                    "class_type": "H3C_ClipLoraRouter",
+                    "inputs": {
+                        "model": ["m", 0],
+                        "segment": ["tl", 3],
+                        "lora_stack": ["2", 0],
+                        "seam_lora_strength": 0.5,
+                    },
+                },
+            }
+            dyn = _FakeDynPrompt(static_graph)
+            old_hidden = H3C_ClipLoraRouter.hidden
+            try:
+                H3C_ClipLoraRouter.hidden = types.SimpleNamespace(dynprompt=dyn, unique_id="3")
+                fp_static_1 = H3C_ClipLoraRouter.fingerprint_inputs(lora_stack=None, seam_lora_strength=0.5)
+                fp_static_2 = H3C_ClipLoraRouter.fingerprint_inputs(lora_stack=None, seam_lora_strength=0.5)
+                self.assertFalse(self.disk_cache._is_nan(fp_static_1))
+                self.assertEqual(fp_static_1, fp_static_2)
+                self.assertIsInstance(self.disk_cache._literal(fp_static_1), str)
+
+                # Overwriting a LoRA in the chained stack invalidates the fingerprint
+                _touch_with_delta(lora_a, b"lora-a-v2-retrained" * 16)
+                fp_lora_a_v2 = H3C_ClipLoraRouter.fingerprint_inputs(lora_stack=None, seam_lora_strength=0.5)
+                self.assertNotEqual(fp_lora_a_v2, fp_static_1)
+
+                # Overwriting a CLIP-only LoRA in the stack also invalidates the fingerprint
+                _touch_with_delta(lora_b, b"lora-b-v2-retrained" * 16)
+                fp_lora_b_v2 = H3C_ClipLoraRouter.fingerprint_inputs(lora_stack=None, seam_lora_strength=0.5)
+                self.assertNotEqual(fp_lora_b_v2, fp_lora_a_v2)
+
+                # Overwriting the bundled seam LoRA invalidates the fingerprint when active
+                _touch_with_delta(str(seam_file), b"seam-router-v2-retrained" * 16)
+                fp_seam_v2 = H3C_ClipLoraRouter.fingerprint_inputs(lora_stack=None, seam_lora_strength=0.5)
+                self.assertNotEqual(fp_seam_v2, fp_lora_b_v2)
+
+                # 3. Opaque / unresolvable linked lora_stack -> NaN
+                opaque_graph = {
+                    "10": {"class_type": "DynamicScriptStackNode", "inputs": {"expr": "compute()"}},
+                    "11": {
+                        "class_type": "H3C_ClipLoraRouter",
+                        "inputs": {"model": ["m", 0], "segment": ["tl", 3], "lora_stack": ["10", 0]},
+                    },
+                }
+                H3C_ClipLoraRouter.hidden = types.SimpleNamespace(dynprompt=_FakeDynPrompt(opaque_graph), unique_id="11")
+                self.assertTrue(math.isnan(H3C_ClipLoraRouter.fingerprint_inputs(lora_stack=None, seam_lora_strength=0.0)))
+
+                # 4. Linked lora_name inside stacker -> cannot resolve statically -> NaN
+                linked_name_graph = {
+                    "20": {"class_type": "StringLiteral", "inputs": {"text": "style_a.safetensors"}},
+                    "21": {
+                        "class_type": "CR LoRA Stack",
+                        "inputs": {"lora_name_1": ["20", 0], "model_weight_1": 1.0},
+                    },
+                    "22": {
+                        "class_type": "H3C_ClipLoraRouter",
+                        "inputs": {"model": ["m", 0], "segment": ["tl", 3], "lora_stack": ["21", 0]},
+                    },
+                }
+                H3C_ClipLoraRouter.hidden = types.SimpleNamespace(
+                    dynprompt=_FakeDynPrompt(linked_name_graph), unique_id="22"
+                )
+                self.assertTrue(math.isnan(H3C_ClipLoraRouter.fingerprint_inputs(lora_stack=None, seam_lora_strength=0.0)))
+
+                # 5. Linked lora_stack=None without dynprompt -> NaN
+                H3C_ClipLoraRouter.hidden = types.SimpleNamespace(dynprompt=None, unique_id=None)
+                self.assertTrue(math.isnan(H3C_ClipLoraRouter.fingerprint_inputs(lora_stack=None, seam_lora_strength=0.0)))
+            finally:
+                H3C_ClipLoraRouter.hidden = old_hidden
 
 
 if __name__ == "__main__":

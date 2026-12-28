@@ -471,3 +471,53 @@ test('refreshProjectActions groups everyday actions, collapsed Advanced & Mainte
   const dangerLabels = findAll(danger, n => n.tagName === 'BUTTON').map(b => b.textContent);
   assert.deepEqual(dangerLabels, ['Delete story']);
 });
+
+test('Studio Export dialog disables Marked In/Out range when no valid range is marked and omits range bounds', async () => {
+  const {studio, calls} = makeExportStudio({ok: true});
+  const dialog = studio.openExportDialog();
+  const byField = name => findAll(dialog, n => n.getAttribute?.('data-export-field') === name)[0];
+  const scopeSel = byField('export_scope');
+  assert.ok(scopeSel);
+  assert.equal(scopeSel.value, 'full');
+  const opts = findAll(scopeSel, n => n.tagName === 'OPTION');
+  assert.deepEqual(opts.map(o => o.value), ['full', 'range']);
+  assert.equal(opts[0].disabled, false);
+  assert.equal(opts[1].disabled, true);
+  assert.match(opts[1].textContent, /mark I\/O first/i);
+
+  const exportVideoBtn = findAll(dialog, n => n.tagName === 'BUTTON' && n.textContent === 'Export video')[0];
+  exportVideoBtn.dispatchEvent({type: 'click', preventDefault() {}, stopPropagation() {}});
+  await new Promise(r => setTimeout(r, 0));
+  assert.equal(calls.buildVideo.length, 1);
+  assert.equal('in_frame' in calls.buildVideo[0].options, false);
+  assert.equal('out_frame' in calls.buildVideo[0].options, false);
+  studio.closeExportDialog();
+});
+
+test('Studio Export dialog enables Marked In/Out range from editor rangeIn/rangeOut and sends in_frame/out_frame', async () => {
+  const {studio, editor, calls} = makeExportStudio({ok: true});
+  editor.rangeIn = 12;
+  editor.rangeOut = 36;
+  const dialog = studio.openExportDialog();
+  const byField = name => findAll(dialog, n => n.getAttribute?.('data-export-field') === name)[0];
+  const scopeSel = byField('export_scope');
+  assert.ok(scopeSel);
+  const opts = findAll(scopeSel, n => n.tagName === 'OPTION');
+  assert.equal(opts[1].disabled, false);
+  assert.match(opts[1].textContent, /f12–f36/);
+  assert.match(opts[1].textContent, /24f/);
+  assert.equal(scopeSel.dataset.rangeIn, '12');
+  assert.equal(scopeSel.dataset.rangeOut, '36');
+
+  // Switch to marked range and click Export video
+  scopeSel.value = 'range';
+  scopeSel.dispatchEvent({type: 'change'});
+  const exportVideoBtn = findAll(dialog, n => n.tagName === 'BUTTON' && n.textContent === 'Export video')[0];
+  exportVideoBtn.dispatchEvent({type: 'click', preventDefault() {}, stopPropagation() {}});
+  await new Promise(r => setTimeout(r, 0));
+  assert.equal(calls.buildVideo.length, 1);
+  assert.equal(calls.buildVideo[0].quality, 'master');
+  assert.equal(calls.buildVideo[0].options.in_frame, 12);
+  assert.equal(calls.buildVideo[0].options.out_frame, 36);
+  studio.closeExportDialog();
+});
