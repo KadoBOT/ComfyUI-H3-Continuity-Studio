@@ -47,6 +47,54 @@ class TracksTest(unittest.TestCase):
   self.assertEqual(tracks.timeline_frame(data,84),dict(frame=72,bridgeId=None))
   self.assertEqual(tracks.output_spans(data)[-1]['outputEnd'],132)
 
+ def test_reconcile_overlap_switches_clamps_removes_and_supports_custom_duration(self):
+  data = {
+   'version': 1,
+   'requires': [tracks.FEATURE],
+   'tracks': [
+    {'id': 'v1', 'type': 'video', 'name': 'Video 1'},
+    {'id': 'v2', 'type': 'video', 'name': 'Video 2'},
+   ],
+   'boxes': [
+    {'id': 'a', 'track': 'v1', 'start': 0, 'frames': 100, 'trim_out': 40, 'exact': True, 'cut': True, 'prompt': 'A'},
+    {'id': 'b', 'track': 'v1', 'start': 40, 'frames': 60, 'exact': True, 'cut': True, 'prompt': 'B'},
+    {'id': 'c', 'track': 'v2', 'start': 30, 'frames': 50, 'exact': True, 'cut': True, 'prompt': 'C'},
+    {'id': 'd', 'track': 'v2', 'start': 80, 'frames': 20, 'exact': True, 'cut': True, 'prompt': 'D'},
+   ],
+   'overlap_switches': [
+    # Valid overlap with custom duration is [30, 40) (10f). at=90, fade=12, invalid sound -> clamped.
+    {'id': 'sw1', 'from': 'a', 'to': 'c', 'at': 90, 'fade': 12, 'sound': 'bogus'},
+    # Conflicts with sw1 (shares 'c' on overlapping window [30, 40) vs [30, 40)) -> removed.
+    {'id': 'sw_dup_win', 'from': 'a', 'to': 'c', 'at': 35, 'fade': 2, 'sound': 'screen'},
+    # Duplicate ID -> removed.
+    {'id': 'sw1', 'from': 'b', 'to': 'c', 'at': 50, 'fade': 2, 'sound': 'screen'},
+    # Same track -> removed.
+    {'id': 'sw_same', 'from': 'a', 'to': 'b', 'at': 35, 'fade': 0, 'sound': 'screen'},
+    # Non-int / bool fade & at normalized on valid overlap [80, 100).
+    {'id': 'sw2', 'from': 'b', 'to': 'd', 'at': True, 'fade': False, 'sound': 'b'},
+   ],
+  }
+  visible = lambda box, _i: min(box['frames'], box.get('trim_out', box['frames']))
+  summary = tracks.reconcile_overlap_switches(data, duration=visible)
+  self.assertEqual(summary, {'clamped': 2, 'removed': 3, 'changed': True})
+  self.assertEqual([sw['id'] for sw in data['overlap_switches']], ['sw1', 'sw2'])
+  sw1, sw2 = data['overlap_switches']
+  # For [30, 40), fade=10 gives min_at=35, max_at=35, so fade clamps 12 -> 10, at clamps 90 -> 35.
+  self.assertEqual(sw1, {'id': 'sw1', 'from': 'a', 'to': 'c', 'at': 35, 'fade': 10, 'sound': 'screen'})
+  # For [80, 100), non-int fade=False -> 0, non-int at=True -> (80+100)//2 = 90, sound='b' kept.
+  self.assertEqual(sw2, {'id': 'sw2', 'from': 'b', 'to': 'd', 'at': 90, 'fade': 0, 'sound': 'b'})
+  self.assertIs(type(sw2['fade']), int)
+  self.assertIs(type(sw2['at']), int)
+  tracks.validate_data(data, duration=visible)
+
+  # Idempotent second call
+  self.assertEqual(tracks.reconcile_overlap_switches(data, duration=visible), {'clamped': 0, 'removed': 0, 'changed': False})
+
+  # Early return when no switches exist without adding key
+  no_sw = {'version': 1, 'tracks': data['tracks'], 'boxes': data['boxes']}
+  self.assertEqual(tracks.reconcile_overlap_switches(no_sw), {'clamped': 0, 'removed': 0, 'changed': False})
+  self.assertNotIn('overlap_switches', no_sw)
+
 
 class LegacyConversionTest(unittest.TestCase):
  def test_converting_to_tracks_keeps_every_layout_key(self):
