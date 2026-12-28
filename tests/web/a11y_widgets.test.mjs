@@ -41,8 +41,9 @@ globalThis.MutationObserver ??= class { observe() {} disconnect() {} };
 globalThis.innerWidth ??= 1440;
 globalThis.innerHeight ??= 900;
 
-const {bindTablist, bindSplitter, bindMenuPopover, bindActionButton, syncToggleButton, wireRadioGroup} = await import('../../web/h3c_a11y.mjs');
+const {bindTablist, bindSplitter, bindMenuPopover, bindActionButton, syncToggleButton, wireRadioGroup, bindSelectableGroup} = await import('../../web/h3c_a11y.mjs');
 const {fillPicturePicker} = await import('../../web/h3c_reference_pictures.mjs');
+const {ReferenceReplacements} = await import('../../web/h3c_reference_replacements.mjs');
 const {Studio} = await import('../../web/h3c_studio.mjs');
 const {StageTransport} = await import('../../web/h3c_transport.mjs');
 const {icon} = await import('../../web/h3c_icons.mjs');
@@ -470,6 +471,88 @@ test('ExpandedTimeline _openSectionMenu renders role=menu with keyboard navigati
   et._openAnchoredPopover('other:b1', anchor, (p) => { p.append(document.createElement('div')); });
   assert.equal(et._activePopover?.el?.getAttribute('role'), 'dialog');
   et._closeSubPopover();
+});
+
+test('bindSelectableGroup assigns role=group, removes container tabindex, syncs aria-pressed without DOM churn', () => {
+  const container = document.createElement('div');
+  container.setAttribute('tabindex', '0');
+  const selectBtn = document.createElement('button');
+  const siblingAction = document.createElement('button');
+  siblingAction.type = 'button';
+  container.append(selectBtn, siblingAction);
+
+  const initialChildren = [...container.children];
+  const group = bindSelectableGroup({
+    container,
+    selectButton: selectBtn,
+    label: 'Clip 1',
+    selected: false,
+  });
+
+  assert.equal(container.getAttribute('role'), 'group');
+  assert.equal(container.getAttribute('aria-label'), 'Clip 1');
+  assert.equal(container.getAttribute('tabindex'), null);
+  assert.equal(selectBtn.type, 'button');
+  assert.equal(selectBtn.getAttribute('aria-label'), 'Select Clip 1');
+  assert.equal(selectBtn.getAttribute('aria-pressed'), 'false');
+
+  group.sync(true);
+  assert.equal(selectBtn.getAttribute('aria-pressed'), 'true');
+  group.sync({selected: false, label: 'Clip 1 updated', buttonLabel: 'Choose Clip 1'});
+  assert.equal(selectBtn.getAttribute('aria-pressed'), 'false');
+  assert.equal(container.getAttribute('aria-label'), 'Clip 1 updated');
+  assert.equal(selectBtn.getAttribute('aria-label'), 'Choose Clip 1');
+  assert.deepEqual([...container.children], initialChildren, 'sync must not insert or remove wrapper DOM nodes');
+});
+
+test('ReferenceReplacements renders non-interactive referenceChip inside replacement choice buttons', () => {
+  const state = {
+    version: 1,
+    prompt: '',
+    boxes: [{id: 'b1', frames: 39, prompt: 'Use @image1 and @audio1', seed: 1, cut: true}],
+    audio_clips: [{slot: 'audio1', start: 0, duration: 2, source_start: 0, source_duration: 4}],
+  };
+  const connected = {
+    images: [
+      {name: 'image1', title: 'Hero', preview: 'data:image/png;base64,AAA'},
+      {name: 'image2', title: 'Alt Hero', preview: 'data:image/png;base64,BBB'},
+    ],
+    videos: [],
+    video_audios: [],
+    audios: [
+      {name: 'audio1', title: 'Track 1', mediaFile: {filename: 'a1.wav'}},
+      {name: 'audio2', title: 'Track 2', mediaFile: {filename: 'a2.wav'}},
+    ],
+  };
+  const editor = {
+    state,
+    host: {
+      connected: () => connected,
+      referenceSources: () => connected,
+      viewUrl: (file) => `/view?filename=${file.filename}`,
+    },
+    referenceOptions: () => [...connected.images, ...connected.audios],
+    commit() {},
+    renderRefmods() {},
+  };
+  const replacements = new ReferenceReplacements(editor);
+  replacements.dialog.showModal = () => { replacements.dialog.open = true; };
+  replacements.dialog.close = () => { replacements.dialog.open = false; };
+
+  // Image replacement choice button must not contain nested role="button" or focusable chip
+  replacements.open('image1');
+  const imgChoice = findAll(replacements.dialog, (n) => n.tagName === 'BUTTON' && n.dataset?.source === 'image2')[0];
+  assert.ok(imgChoice, 'image replacement choice button rendered');
+  const imgNested = findAll(imgChoice, (n) => n !== imgChoice && (n.tagName === 'BUTTON' || n.getAttribute?.('role') === 'button' || n.tabIndex === 0));
+  assert.equal(imgNested.length, 0, 'image choice button must not nest interactive descendants');
+
+  // Audio replacement choice button must not contain nested audio play <button>
+  replacements.open('audio1');
+  const audioChoice = findAll(replacements.dialog, (n) => n.tagName === 'BUTTON' && n.dataset?.source === 'audio2')[0];
+  assert.ok(audioChoice, 'audio replacement choice button rendered');
+  const audioNested = findAll(audioChoice, (n) => n !== audioChoice && (n.tagName === 'BUTTON' || n.getAttribute?.('role') === 'button' || n.tabIndex === 0));
+  assert.equal(audioNested.length, 0, 'audio choice button must not nest interactive play buttons');
+  replacements.destroy();
 });
 
 test('wireRadioGroup enforces radiogroup/radio roles, roving tabIndex, arrow/Home/End nav, skips hidden/disabled, and destroys cleanly', () => {
