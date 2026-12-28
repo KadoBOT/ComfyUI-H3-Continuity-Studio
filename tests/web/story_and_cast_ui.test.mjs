@@ -151,6 +151,9 @@ const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 async function makeHarness(doc, {
   status = null,
   hasTextAi = true,
+  hasTextGenerator = false,
+  story = null,
+  connected = { images: [{ name: 'image1', kind: 'image', title: 'Hero' }], audios: [], videos: [], video_audios: [] },
   storySettings = { preferred_backend: 'http', base_url: 'https://api.example.com/v1', model: 'gpt-4.1', thinking: 'on', chunk_media_mode: 'auto' },
 } = {}) {
   setupStudioDom();
@@ -190,20 +193,31 @@ async function makeHarness(doc, {
     },
   };
 
+  let aiHttpReady = Boolean(hasTextAi);
+  let textGenConnected = Boolean(hasTextGenerator);
+  let storyNode = story;
+  let connectedRefs = connected;
+  let studioRef = null;
   const host = {
     text: JSON.stringify(doc),
     read() { return this.text; },
     write(value) { this.text = value; },
     context: () => 39,
-    connected: () => ({ images: [{ name: 'image1', kind: 'image', title: 'Hero' }], audios: [], videos: [], video_audios: [] }),
+    connected: () => connectedRefs,
+    setConnected(next) { connectedRefs = next; },
     viewUrl: (file) => `/view?filename=${file.filename}`,
     changed() {},
     undoStep() {},
     refresh() {},
     sequenceName: () => 'story-seq',
     hasVideo: () => true,
-    hasTextAi: () => hasTextAi,
-    setAiHttpReady() {},
+    hasTextGenerator: () => textGenConnected,
+    setTextGenerator(next) { textGenConnected = Boolean(next); },
+    hasTextAi: () => Boolean(textGenConnected || aiHttpReady),
+    setAiHttpReady(ready) {
+      aiHttpReady = Boolean(ready);
+      studioRef?.syncStarterCta?.();
+    },
     history: { canUndo: false, canRedo: false, entries: [], index: 0, endGroup() {} },
     watch: () => ({ running: false, preview: null }),
     runningBox: () => null,
@@ -211,7 +225,8 @@ async function makeHarness(doc, {
     titleOf: (id) => id,
     savedBar: document.createElement('span'),
     storyClient,
-    story: () => null,
+    story: () => storyNode,
+    setStory(next) { storyNode = next; },
     bible: async (body) => ({ ok: true, subjects: [], in_force: {}, bible: body.bible ?? host.editor.state.bible }),
     runStoryWrite: async (opts) => {
       calls.write.push(opts);
@@ -274,6 +289,7 @@ async function makeHarness(doc, {
   host.editor = editor;
   if (status) editor.setStatus(status);
   const studio = new Studio();
+  studioRef = studio;
   studio.host = host;
   studio.root.hidden = false;
   document.body.append(studio.root);
@@ -282,13 +298,18 @@ async function makeHarness(doc, {
   return { studio, editor, host, calls, TimelineFace, model };
 }
 
-test('TimelineFace, bottom toolbar AI Story CTA, and starter blank Viewer CTA navigate directly to Story', async () => {
-  // 1. Starter timeline with 1 untouched blank unrendered clip
-  const { studio, editor, TimelineFace } = await makeHarness({
-    version: 1,
-    prompt: '',
-    boxes: [{ id: 'b1', frames: 96, prompt: '', beat: '', seed: 1, cut: true, first: '', last: '' }],
-  });
+test('Blank Studio starter CTA and empty Inspector default to core clip writing and gate AI Story & Cast on live readiness', async () => {
+  // 1. 0-clip blank timeline with NO AI backend and NO references/Cast
+  const { studio, editor, host, TimelineFace } = await makeHarness(
+    { version: 1, prompt: '', boxes: [] },
+    {
+      hasTextAi: false,
+      hasTextGenerator: false,
+      story: null,
+      connected: { images: [], audios: [], videos: [], video_audios: [] },
+      storySettings: { preferred_backend: 'http', base_url: '', model: '', thinking: 'on', chunk_media_mode: 'auto' },
+    },
+  );
 
   // TimelineFace optional Story button
   let storyOpened = 0;
@@ -302,15 +323,84 @@ test('TimelineFace, bottom toolbar AI Story CTA, and starter blank Viewer CTA na
   const absentStoryBtn = findAll(faceWithoutStory.root, (n) => n.tagName === 'BUTTON' && n.textContent.trim() === 'Story');
   assert.equal(absentStoryBtn.length, 0, 'TimelineFace omits Story button when openStory is absent');
 
-  // Viewer starter CTA is visible on a blank unrendered 1-clip timeline
-  assert.equal(studio.starterCta.hidden, false, 'starter CTA is visible on untouched blank starter clip');
+  // Starter CTA shows core clip buttons first and hides unwired AI Story & Cast
+  assert.equal(studio.starterCta.hidden, false, 'starter CTA is visible on 0-clip blank timeline');
+  const startClipBtn = buttonNamed(studio.starterCta, 'Start writing Clip 1');
+  const addSecondBtn = buttonNamed(studio.starterCta, '+ Add second clip');
   const starterWriteBtn = buttonNamed(studio.starterCta, 'Write full story with AI');
-  assert.ok(starterWriteBtn, 'starter CTA displays Write full story with AI button');
-  starterWriteBtn.click();
-  assert.equal(studio.page, 'story', 'clicking starter CTA opens Story workspace');
-  assert.equal(studio.storyQuickButton.getAttribute('aria-pressed'), 'true');
+  const starterCastBtn = buttonNamed(studio.starterCta, 'Open Cast');
+  assert.ok(startClipBtn && startClipBtn.classList.contains('h3ct-primary'), 'Start writing Clip 1 is the primary starter CTA');
+  assert.equal(startClipBtn.hidden, false);
+  assert.ok(addSecondBtn && !addSecondBtn.classList.contains('h3ct-primary'), '+ Add second clip is a secondary starter CTA');
+  assert.equal(addSecondBtn.hidden, false);
+  assert.ok(starterWriteBtn && !starterWriteBtn.classList.contains('h3ct-primary'), 'Write full story with AI is a secondary button');
+  assert.equal(starterWriteBtn.hidden, true, 'Write full story with AI is hidden when no AI backend is ready');
+  assert.ok(starterCastBtn);
+  assert.equal(starterCastBtn.hidden, true, 'Open Cast is hidden when no references or Cast entities exist');
 
-  // Navigate away and use the bottom timeline toolbar icon-only AI Story button
+  // Top Story & Cast workspace tabs remain visible for explicit opt-in
+  assert.equal(studio.pageButtons.story.hidden, false);
+  assert.equal(studio.pageButtons.cast.hidden, false);
+
+  // Empty Inspector primary button is + Add Clip 1, and Write full story with AI is hidden
+  assert.equal(studio.emptyInspector.hidden, false, 'emptyInspector is visible on 0-clip timeline');
+  const emptyAddClipBtn = buttonNamed(studio.emptyInspector, '+ Add Clip 1');
+  const emptyStoryBtn = buttonNamed(studio.emptyInspector, 'Write full story with AI');
+  assert.ok(emptyAddClipBtn && emptyAddClipBtn.classList.contains('h3ct-primary'), '+ Add Clip 1 is primary in emptyInspector');
+  assert.ok(emptyStoryBtn && !emptyStoryBtn.classList.contains('h3ct-primary'), 'Write full story with AI is secondary in emptyInspector');
+  assert.equal(emptyStoryBtn.hidden, true, 'Write full story with AI is hidden in emptyInspector when AI is unwired');
+
+  // Connecting HTTP AI via setAiHttpReady(true) immediately reveals Write full story with AI as secondary
+  host.setAiHttpReady(true);
+  assert.equal(starterWriteBtn.hidden, false, 'setAiHttpReady(true) reveals Write full story with AI in starterCta');
+  assert.equal(emptyStoryBtn.hidden, false, 'setAiHttpReady(true) reveals Write full story with AI in emptyInspector');
+  host.setAiHttpReady(false);
+  assert.equal(starterWriteBtn.hidden, true, 'setAiHttpReady(false) hides Write full story with AI again');
+
+  // Connecting text_generator or story reveals Write full story with AI on refresh()
+  host.setTextGenerator(true);
+  studio.refresh();
+  assert.equal(starterWriteBtn.hidden, false, 'connected text_generator reveals Write full story with AI');
+  host.setTextGenerator(false);
+  host.setStory({});
+  studio.refresh();
+  assert.equal(starterWriteBtn.hidden, false, 'connected story node reveals Write full story with AI');
+  host.setStory(null);
+  studio.refresh();
+  assert.equal(starterWriteBtn.hidden, true);
+
+  // Connected references or Cast entities reveal Open Cast in starterCta
+  host.setConnected({ images: [{ name: 'image1', kind: 'image', title: 'Hero' }], audios: [], videos: [], video_audios: [] });
+  studio.refresh();
+  assert.equal(starterCastBtn.hidden, false, 'connected reference inputs reveal Open Cast in starterCta');
+  host.setConnected({ images: [], audios: [], videos: [], video_audios: [] });
+  studio.refresh();
+  assert.equal(starterCastBtn.hidden, true);
+
+  // Clicking emptyInspector + Add Clip 1 creates and selects Clip 1 without opening Story
+  emptyAddClipBtn.click();
+  assert.equal(editor.state.boxes.length, 1, '+ Add Clip 1 creates Clip 1');
+  assert.equal(editor.selected, 0);
+  assert.equal(studio.page, 'box', '+ Add Clip 1 stays in Viewer/Clip Inspector instead of opening Story');
+  assert.equal(studio.focusPage, null);
+  assert.equal(studio.emptyInspector.hidden, true);
+  assert.equal(document.activeElement?.tagName, 'TEXTAREA', '+ Add Clip 1 focuses clip prompt textarea');
+
+  // Clicking Start writing Clip 1 on a blank 1-clip timeline keeps Clip 1 selected and focuses prompt
+  document.activeElement?.blur?.();
+  startClipBtn.click();
+  assert.equal(editor.state.boxes.length, 1, 'Start writing Clip 1 does not duplicate existing Clip 1');
+  assert.equal(editor.selected, 0);
+  assert.equal(document.activeElement?.tagName, 'TEXTAREA', 'Start writing Clip 1 focuses clip prompt textarea');
+
+  // Clicking + Add second clip appends a continuing Clip 2 and selects Clip 2 in Inspector
+  addSecondBtn.click();
+  assert.equal(editor.state.boxes.length, 2, '+ Add second clip appends Clip 2');
+  assert.equal(editor.state.boxes[1].cut, false, 'Clip 2 continues from Clip 1');
+  assert.equal(editor.selected, 1, '+ Add second clip selects Clip 2');
+  assert.equal(studio.starterCta.hidden, true, 'starter CTA hides once timeline has 2 clips');
+
+  // Bottom toolbar icon-only AI Story button still opens Story workspace
   studio.openFocus('cast');
   assert.equal(studio.page, 'cast');
   assert.equal(studio.storyQuickButton.getAttribute('aria-pressed'), 'false');
@@ -320,11 +410,24 @@ test('TimelineFace, bottom toolbar AI Story CTA, and starter blank Viewer CTA na
   assert.equal(studio.storyQuickButton.querySelector('.h3ci-caption'), null, 'bottom toolbar AI Story button has no visible text caption');
   studio.storyQuickButton.click();
   assert.equal(studio.page, 'story', 'bottom toolbar AI Story button opens Story workspace');
+});
 
-  // Once the clip has a prompt, the starter CTA hides cleanly
-  editor.state.boxes[0].prompt = 'A misty harbor at dawn.';
-  studio.refresh();
-  assert.equal(studio.starterCta.hidden, true, 'starter CTA hides once clip is no longer blank');
+test('Clicking + Add second clip on a 0-clip timeline creates Clip 1 and continuing Clip 2', async () => {
+  const { studio, editor } = await makeHarness(
+    { version: 1, prompt: '', boxes: [] },
+    {
+      hasTextAi: false,
+      connected: { images: [], audios: [], videos: [], video_audios: [] },
+      storySettings: { preferred_backend: 'http', base_url: '', model: '', thinking: 'on', chunk_media_mode: 'auto' },
+    },
+  );
+  const addSecondBtn = buttonNamed(studio.starterCta, '+ Add second clip');
+  addSecondBtn.click();
+  assert.equal(editor.state.boxes.length, 2);
+  assert.equal(editor.state.boxes[1].cut, false);
+  assert.equal(editor.selected, 1);
+  assert.equal(studio.page, 'box');
+  assert.equal(studio.focusPage, null);
 });
 
 test('Expanded Story workspace persists duration/pacing/format/audio/detail, two-way syncs Visual Style, runs Write/Outline/Expand, renders Cast/Notes/Suggestions, and saves Thinking effort', async () => {
