@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { TakesClient, fromText, marksText } from '../../web/h3c_takes.mjs?v=12fc0b1aa2a9';
+import { TakesClient, fromText, marksText } from '../../web/h3c_takes.mjs?v=ad4ec209e8e9';
 
 test('marks read as stars and tag', () => {
   assert.equal(marksText(4, 'keeper'), '★★★★☆ · keeper');
