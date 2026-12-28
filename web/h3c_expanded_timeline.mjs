@@ -3,7 +3,7 @@
 import * as model from './h3c_timeline_model.mjs?v=6e8c0a0c201d';
 import * as tracks from './h3c_tracks.mjs?v=6b320e601336';
 import { continueAfterStack, onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=6e8c0a0c201d';
-import { bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=06b379094100';
+import { CUT_TRANSITION_TYPE_OPTIONS, WIPE_DIRECTION_OPTIONS, bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=0a5ecf46596f';
 import { outputWindows, resolveWindows, timelineAudioParts } from './h3c_audio_windows.mjs?v=5464653c452f';
 import { removeAudioClip } from './h3c_audio_lanes.mjs?v=2774e8fce279';
 import { compilePromptSpec, createEmptyPromptSpec, normalizePromptSpec, rawToPromptSpec } from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
@@ -1245,6 +1245,12 @@ const CSS = `
 .h3cet-root .h3cet-join-pill.kind-new_scene { border-color: rgba(111,163,239,0.82); color: #9bc0f7; }
 .h3cet-root .h3cet-join-pill.kind-transition { border-color: rgba(224,168,58,0.72); border-style: dotted; color: #f0c265; }
 .h3cet-root .h3cet-join-pill.has-bridge { box-shadow: 0 3px 10px rgba(0,0,0,0.52), inset 0 -2px 0 rgba(127,148,240,0.75); }
+.h3cet-root .h3cet-join-pill.has-cut-transition { box-shadow: 0 3px 10px rgba(0,0,0,0.52), inset 0 -2px 0 rgba(110,165,255,0.85); }
+.h3cet-root .h3cet-cut-badge { position: absolute; top: 86px; left: 50%; transform: translate(-50%, -50%); z-index: 10; min-width: var(--h3c-target-min, 24px); min-height: var(--h3c-target-min, 24px); height: var(--h3c-target-min, 24px); box-sizing: border-box; max-width: 144px; padding: 0 7px; border-radius: 999px; font-family: inherit; font-weight: 600; font-size: 9.5px; line-height: 1; background: rgba(24,44,74,0.95); border: 1px solid #6ea5ff; color: #e2eeff; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; box-shadow: 0 3px 10px rgba(0,0,0,0.52); white-space: nowrap; overflow: hidden; }
+.h3cet-root .h3cet-cut-badge > span { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.h3cet-root .h3cet-cut-badge:hover, .h3cet-root .h3cet-cut-badge:focus-visible { border-color: #93c4ff; background: rgba(34,62,102,0.98); transform: translate(-50%, -50%) scale(1.04); z-index: 11; }
+.h3cet-root .h3cet-cut-badge.bypassed { opacity: 0.58; border-style: dashed; border-color: #8290a6; background: rgba(26,30,40,0.92); color: #b7c2d4; }
+.h3cet-root .h3cet-cut-badge.problem { border-color: #e0605a; background: rgba(74,24,26,0.95); color: #ffc6c2; }
 .h3cet-join-br-dot { width: 4px; height: 4px; border-radius: 50%; background: #8da2ff; flex-shrink: 0; }
 .h3cet-join-br-dot.is-off { background: #6b7488; }
 .h3cet-join-dot { width: 5px; height: 5px; border-radius: 50%; flex-shrink: 0; }
@@ -1582,6 +1588,13 @@ const CSS = `
 .h3cet-root .h3cet-pop-opt.is-active { border-color: #6fa3ef; background: #22324c; color: #eef5ff; }
 .h3cet-root .h3cet-pop-opt:disabled { opacity: 0.45; cursor: default; }
 .h3cet-pop-actions { display: flex; flex-wrap: wrap; gap: 5px; padding-top: 6px; border-top: 1px solid #2e3444; }
+.h3cet-pop-cut-section { display: flex; flex-direction: column; gap: 6px; padding-top: 6px; border-top: 1px solid #2e3444; }
+.h3cet-pop-cut-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.h3cet-pop-cut-pill { font-size: 10px; font-weight: 600; padding: 1px 6px; border-radius: 999px; border: 1px solid #6ea5ff; background: rgba(24,44,74,0.85); color: #e2eeff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 150px; }
+.h3cet-pop-cut-pill.bypassed { border-style: dashed; border-color: #8290a6; background: rgba(26,30,40,0.86); color: #b7c2d4; }
+.h3cet-pop-cut-pill.problem { border-color: #e0605a; background: rgba(74,24,26,0.92); color: #ffc6c2; }
+.h3cet-pop-cut-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.h3cet-pop-cut-problem { font-size: 11px; line-height: 1.3; color: #ffb3ad; background: rgba(74,24,26,0.55); border: 1px solid rgba(224,96,90,0.55); border-radius: 6px; padding: 5px 7px; }
 .h3cet-pop-list { display: flex; flex-direction: column; gap: 3px; max-height: 220px; overflow-y: auto; }
 .h3cet-root .h3cet-pop-item { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 6px 8px; border-radius: 6px; border: 1px solid transparent; background: transparent; color: #d5dce9; font-family: inherit; font-weight: 500; font-size: 11.5px; line-height: 1.2; cursor: pointer; text-align: left; }
 .h3cet-root .h3cet-pop-item:hover:not(:disabled) { background: #2a303d; color: #fff; }
@@ -3776,15 +3789,23 @@ export class ExpandedTimeline {
       spans.items.map((it) => {
         if (it.kind === 'bridge') {
           const targetBox = state.boxes[it.boxIndex];
+          const cutTr = model.cutTransitionOf(state, it.boxIndex);
           return [
             'b', it.beforeBoxId, it.boxIndex, it.frames, it.mode, it.cameraLabel,
             it.track ?? '',
             targetBox ? model.joinKind(targetBox) : 'cut',
+            model.cutTransitionBadgeLabel(cutTr),
+            cutTr?.bypass === true,
+            Boolean(cutTr && model.cutTransitionProblem(state, it.boxIndex)),
           ];
         }
         const st = editor.statusOf?.(it.box) ?? null;
+        const cutTr = model.cutTransitionOf(state, it.index);
         return [
           'c', it.id, it.index, it.frames, it.joinKind, it.bridge?.bypass ?? null, Boolean(it.bridge),
+          model.cutTransitionBadgeLabel(cutTr),
+          cutTr?.bypass === true,
+          Boolean(cutTr && model.cutTransitionProblem(state, it.index)),
           it.track ?? '',
           st?.status ?? '', Boolean(st?.thumb), Boolean(st?.video?.file),
           this._resolveThumbUrl(st?.thumb, it.box.first, connected) ?? '',
@@ -4222,12 +4243,15 @@ export class ExpandedTimeline {
               const meta = JOIN_META[it.joinKind] ?? JOIN_META.cut;
               const br = it.bridge ?? null;
               const brModeLbl = br ? (br.bypass ? 'Bridge bypassed below' : `${br.mode === 'edit' ? 'Edit' : (br.mode === 'flf2va' ? 'FLF2VA' : 'Insert')} bridge below`) : '';
-              const pill = el('button', `h3cet-join-pill kind-${it.joinKind}${br ? ' has-bridge' : ''}`);
+              const cutTr = model.cutTransitionOf(state, it.index);
+              const cutTrLabel = model.cutTransitionBadgeLabel(cutTr);
+              const cutTrProb = cutTr ? model.cutTransitionProblem(state, it.index) : '';
+              const pill = el('button', `h3cet-join-pill kind-${it.joinKind}${br ? ' has-bridge' : ''}${cutTrLabel ? ' has-cut-transition' : ''}`);
               pill.type = 'button';
               pill.dataset.joinFor = targetBox.id;
               pill.dataset.joinIndex = String(it.index);
               pill.style.left = `${Math.max(8, g.x)}px`;
-              pill.title = `Join into Clip ${it.index + 1}: ${meta.label}${brModeLbl ? ` · ${brModeLbl}` : ''} — click to change join or manage bridge`;
+              pill.title = `Join into Clip ${it.index + 1}: ${meta.label}${brModeLbl ? ` · ${brModeLbl}` : ''}${cutTrLabel ? ` · ${cutTrLabel}` : ''} — click to change join or manage transition`;
               pill.append(el('span', 'h3cet-join-dot'), el('span', null, meta.label));
               if (br) pill.append(el('span', `h3cet-join-br-dot${br.bypass ? ' is-off' : ''}`));
               pill.addEventListener('click', (event) => {
@@ -4236,6 +4260,26 @@ export class ExpandedTimeline {
               });
               tBody.append(pill);
               this._seamJoinPills.set(targetBox.id, pill);
+              if (cutTr && cutTrLabel) {
+                const cutBadge = el('button', 'h3cet-cut-badge');
+                cutBadge.append(el('span', null, cutTrLabel));
+                cutBadge.type = 'button';
+                cutBadge.classList.toggle('bypassed', cutTr.bypass === true);
+                cutBadge.classList.toggle('problem', Boolean(cutTrProb));
+                cutBadge.dataset.cutTransitionFor = targetBox.id;
+                cutBadge.dataset.cutTransitionIndex = String(it.index);
+                cutBadge.dataset.bypass = cutTr.bypass === true ? '1' : '0';
+                cutBadge.style.left = `${Math.max(8, g.x)}px`;
+                cutBadge.setAttribute('aria-label', `Cut transition before clip ${it.index + 1}: ${cutTrLabel}`);
+                cutBadge.title = cutTrProb
+                  ? `Cut transition before clip ${it.index + 1}: ${cutTrLabel}\n${cutTrProb}`
+                  : `Cut transition before clip ${it.index + 1}: ${cutTrLabel} (CPU, 0s) — click to edit`;
+                cutBadge.addEventListener('click', (event) => {
+                  event.stopPropagation();
+                  this._toggleJoinPopover(it.index, pill);
+                });
+                tBody.append(cutBadge);
+              }
             }
             tBody.append(col);
           }
@@ -4301,11 +4345,14 @@ export class ExpandedTimeline {
             const meta = JOIN_META[seamKind] ?? JOIN_META.cut;
             const br = it.kind === 'bridge' ? it.bridge : (it.kind === 'clip' ? it.bridge : null);
             const brModeLbl = br ? (br.bypass ? 'Bridge bypassed below' : `${br.mode === 'edit' ? 'Edit' : (br.mode === 'flf2va' ? 'FLF2VA' : 'Insert')} bridge below`) : '';
-            const pill = el('button', `h3cet-join-pill kind-${seamKind}${br ? ' has-bridge' : ''}`);
+            const cutTr = model.cutTransitionOf(state, joinTargetIdx);
+            const cutTrLabel = model.cutTransitionBadgeLabel(cutTr);
+            const cutTrProb = cutTr ? model.cutTransitionProblem(state, joinTargetIdx) : '';
+            const pill = el('button', `h3cet-join-pill kind-${seamKind}${br ? ' has-bridge' : ''}${cutTrLabel ? ' has-cut-transition' : ''}`);
             pill.type = 'button';
             pill.dataset.joinFor = targetBox.id;
             pill.dataset.joinIndex = String(joinTargetIdx);
-            pill.title = `Join into Clip ${joinTargetIdx + 1}: ${meta.label}${brModeLbl ? ` · ${brModeLbl}` : ''} — click to change join or manage bridge`;
+            pill.title = `Join into Clip ${joinTargetIdx + 1}: ${meta.label}${brModeLbl ? ` · ${brModeLbl}` : ''}${cutTrLabel ? ` · ${cutTrLabel}` : ''} — click to change join or manage transition`;
             pill.append(el('span', 'h3cet-join-dot'), el('span', null, meta.label));
             if (br) pill.append(el('span', `h3cet-join-br-dot${br.bypass ? ' is-off' : ''}`));
             pill.addEventListener('click', (event) => {
@@ -4314,6 +4361,25 @@ export class ExpandedTimeline {
             });
             seamCol.append(pill);
             this._seamJoinPills.set(targetBox.id, pill);
+            if (cutTr && cutTrLabel) {
+              const cutBadge = el('button', 'h3cet-cut-badge');
+              cutBadge.append(el('span', null, cutTrLabel));
+              cutBadge.type = 'button';
+              cutBadge.classList.toggle('bypassed', cutTr.bypass === true);
+              cutBadge.classList.toggle('problem', Boolean(cutTrProb));
+              cutBadge.dataset.cutTransitionFor = targetBox.id;
+              cutBadge.dataset.cutTransitionIndex = String(joinTargetIdx);
+              cutBadge.dataset.bypass = cutTr.bypass === true ? '1' : '0';
+              cutBadge.setAttribute('aria-label', `Cut transition before clip ${joinTargetIdx + 1}: ${cutTrLabel}`);
+              cutBadge.title = cutTrProb
+                ? `Cut transition before clip ${joinTargetIdx + 1}: ${cutTrLabel}\n${cutTrProb}`
+                : `Cut transition before clip ${joinTargetIdx + 1}: ${cutTrLabel} (CPU, 0s) — click to edit`;
+              cutBadge.addEventListener('click', (event) => {
+                event.stopPropagation();
+                this._toggleJoinPopover(joinTargetIdx, pill);
+              });
+              seamCol.append(cutBadge);
+            }
           }
           gridNodes.push(seamCol);
         }
@@ -8787,6 +8853,206 @@ export class ExpandedTimeline {
       }
     }
     pop.append(actions);
+
+    if (prevIdx !== null && box.cut) {
+      const cutSection = el('div', 'h3cet-pop-cut-section');
+      cutSection.dataset.section = 'cut-transition';
+
+      const cutHead = el('div', 'h3cet-pop-cut-head');
+      cutHead.append(el('div', 'h3cet-pop-sub', 'Cut transition (CPU, 0s)'));
+      const cutPill = el('span', 'h3cet-pop-cut-pill');
+      cutPill.hidden = true;
+      cutHead.append(cutPill);
+      cutSection.append(cutHead);
+
+      const typeField = el('div', 'h3cet-pop-field');
+      typeField.append(el('span', 'h3cet-pop-lbl', 'Type'));
+      const typeSelect = el('select', 'h3cet-pop-select');
+      typeSelect.dataset.cutField = 'type';
+      typeSelect.setAttribute('aria-label', 'Cut transition type');
+      for (const opt of CUT_TRANSITION_TYPE_OPTIONS) {
+        const o = el('option', null, opt.label);
+        o.value = opt.value;
+        typeSelect.append(o);
+      }
+      typeField.append(typeSelect);
+      cutSection.append(typeField);
+
+      const dirField = el('div', 'h3cet-pop-field');
+      dirField.append(el('span', 'h3cet-pop-lbl', 'Wipe direction'));
+      const dirSelect = el('select', 'h3cet-pop-select');
+      dirSelect.dataset.cutField = 'direction';
+      dirSelect.setAttribute('aria-label', 'Wipe direction');
+      for (const opt of WIPE_DIRECTION_OPTIONS) {
+        const o = el('option', null, opt.label);
+        o.value = opt.value;
+        dirSelect.append(o);
+      }
+      dirField.append(dirSelect);
+      cutSection.append(dirField);
+
+      const numGrid = el('div', 'h3cet-pop-cut-grid');
+      const framesField = el('div', 'h3cet-pop-field');
+      framesField.append(el('span', 'h3cet-pop-lbl', 'Frames'));
+      const framesIn = el('input', 'h3cet-pop-input');
+      framesIn.type = 'number';
+      framesIn.min = '0';
+      framesIn.max = String(model.CUT_TRANSITION_MAX_FRAMES);
+      framesIn.step = '1';
+      framesIn.dataset.cutField = 'frames';
+      framesIn.setAttribute('aria-label', 'Transition frames');
+      framesField.append(framesIn);
+
+      const audioOffField = el('div', 'h3cet-pop-field');
+      audioOffField.append(el('span', 'h3cet-pop-lbl', 'Audio J/L (f)'));
+      const audioOffIn = el('input', 'h3cet-pop-input');
+      audioOffIn.type = 'number';
+      audioOffIn.min = String(-model.CUT_TRANSITION_MAX_FRAMES);
+      audioOffIn.max = String(model.CUT_TRANSITION_MAX_FRAMES);
+      audioOffIn.step = '1';
+      audioOffIn.dataset.cutField = 'audio_offset';
+      audioOffIn.setAttribute('aria-label', 'Audio J/L offset frames');
+      audioOffIn.title = 'Negative = J-cut (incoming audio starts early), Positive = L-cut (outgoing audio trails past cut)';
+      audioOffField.append(audioOffIn);
+
+      numGrid.append(framesField, audioOffField);
+      cutSection.append(numGrid);
+
+      const problemEl = el('div', 'h3cet-pop-cut-problem');
+      problemEl.dataset.cutProblem = '1';
+      problemEl.hidden = true;
+      cutSection.append(problemEl);
+
+      const cutActions = el('div', 'h3cet-pop-row');
+      const bypassBtn = el('button', 'h3cet-btn', 'Bypass');
+      bypassBtn.type = 'button';
+      bypassBtn.dataset.action = 'bypass-cut-transition';
+      const clearBtn = el('button', 'h3cet-btn is-danger', 'Clear');
+      clearBtn.type = 'button';
+      clearBtn.dataset.action = 'clear-cut-transition';
+      const bypassBridgeBtn = el('button', 'h3cet-btn', 'Bypass AI bridge');
+      bypassBridgeBtn.type = 'button';
+      bypassBridgeBtn.dataset.action = 'bypass-ai-bridge';
+      bypassBridgeBtn.hidden = true;
+      const classicBtn = el('button', 'h3cet-btn', 'Classic Settings');
+      classicBtn.type = 'button';
+      classicBtn.dataset.action = 'open-cut-transition-classic';
+      classicBtn.title = 'Open Cut transition controls in Classic Settings';
+      cutActions.append(bypassBtn, clearBtn, bypassBridgeBtn, classicBtn);
+      cutSection.append(cutActions);
+
+      const syncCutSection = () => {
+        const curRo = (editor.readOnly?.length ?? 0) > 0;
+        const curTr = model.cutTransitionOf(state, idx);
+        const curBr = model.bridgeOf(state, idx);
+        const curType = curTr?.type ?? 'none';
+        const curFrames = curTr?.frames ?? 0;
+        const curDir = curTr?.direction ?? 'left';
+        const curOffset = curTr?.audio_offset ?? 0;
+        const curBypassed = curTr?.bypass === true;
+        const curLabel = model.cutTransitionBadgeLabel(curTr);
+        const curProblem = model.cutTransitionProblem(state, idx);
+        const hasConflict = Boolean(curTr && model.isCutTransitionVisualActive(curTr) && curBr && curBr.bypass !== true);
+
+        setText(cutPill, curLabel);
+        cutPill.hidden = !curLabel;
+        cutPill.classList.toggle('bypassed', curBypassed);
+        cutPill.classList.toggle('problem', Boolean(curProblem));
+
+        typeSelect.value = curType;
+        typeSelect.disabled = curRo;
+        dirSelect.value = curDir;
+        dirSelect.disabled = curRo;
+        dirField.hidden = curType !== 'wipe';
+        framesIn.value = String(curFrames);
+        framesIn.disabled = curRo || curType === 'none';
+        markCommittedNumberInput(framesIn, String(curFrames));
+        audioOffIn.value = String(curOffset);
+        audioOffIn.disabled = curRo;
+        markCommittedNumberInput(audioOffIn, String(curOffset));
+
+        setText(problemEl, curProblem);
+        problemEl.hidden = !curProblem;
+        bypassBridgeBtn.hidden = !hasConflict || curRo;
+        bypassBridgeBtn.disabled = curRo || !hasConflict;
+
+        bypassBtn.hidden = !curTr;
+        bypassBtn.disabled = curRo || !curTr;
+        bypassBtn.setAttribute('aria-pressed', String(curBypassed));
+        setText(bypassBtn, curBypassed ? 'Bypassed' : 'Bypass');
+
+        clearBtn.hidden = !curTr;
+        clearBtn.disabled = curRo || !curTr;
+      };
+
+      const mutateCut = (fn) => {
+        if (editor.readOnly?.length || editor.promptDraftsReady?.() === false) return;
+        editor.host?.undoStep?.();
+        fn();
+        editor.commit();
+        editor.host?.undoStep?.();
+        syncCutSection();
+      };
+
+      typeSelect.addEventListener('change', () => {
+        const nextType = typeSelect.value;
+        mutateCut(() => {
+          const existing = model.cutTransitionOf(state, idx);
+          const nextFrames = nextType === 'none' ? 0 : (existing?.frames > 0 ? existing.frames : 12);
+          model.setCutTransition(state, idx, { type: nextType, frames: nextFrames });
+        });
+      });
+
+      dirSelect.addEventListener('change', () => {
+        mutateCut(() => {
+          model.setCutTransition(state, idx, { direction: dirSelect.value });
+        });
+      });
+
+      framesIn.addEventListener('change', () => {
+        const val = Math.max(0, Math.min(model.CUT_TRANSITION_MAX_FRAMES, Math.round(Number(framesIn.value) || 0)));
+        mutateCut(() => {
+          model.setCutTransition(state, idx, { frames: val });
+        });
+      });
+
+      audioOffIn.addEventListener('change', () => {
+        const val = Math.max(-model.CUT_TRANSITION_MAX_FRAMES, Math.min(model.CUT_TRANSITION_MAX_FRAMES, Math.round(Number(audioOffIn.value) || 0)));
+        mutateCut(() => {
+          model.setCutTransition(state, idx, { audio_offset: val });
+        });
+      });
+
+      bypassBtn.addEventListener('click', () => {
+        mutateCut(() => {
+          const existing = model.cutTransitionOf(state, idx);
+          if (!existing) return;
+          model.setCutTransition(state, idx, { bypass: existing.bypass !== true });
+        });
+      });
+
+      clearBtn.addEventListener('click', () => {
+        mutateCut(() => {
+          model.removeCutTransition(state, idx);
+        });
+      });
+
+      bypassBridgeBtn.addEventListener('click', () => {
+        mutateCut(() => {
+          const curBr = model.bridgeOf(state, idx);
+          if (curBr) curBr.bypass = true;
+        });
+      });
+
+      classicBtn.addEventListener('click', () => {
+        this._closeSubPopover();
+        this._minimizeTo({ tab: 'box', page: 'box' });
+        editor.openCutTransitionFor?.(idx);
+      });
+
+      syncCutSection();
+      pop.append(cutSection);
+    }
 
     this.root.append(pop);
     this._positionPopover(pop, anchorEl);
