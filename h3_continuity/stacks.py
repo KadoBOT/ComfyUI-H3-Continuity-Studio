@@ -10,6 +10,7 @@ import copy
 import datetime
 import hashlib
 import json
+import math
 import os
 import re
 import tempfile
@@ -346,10 +347,7 @@ def _file_stamp(directory: str, entry: dict | None, *, require_latents: bool = T
     ]
 
 
-def _spatial_mask_stamp(spatial_mask: dict | None):
-    if not isinstance(spatial_mask, dict):
-        return None
-    file_desc = spatial_mask.get("file")
+def _spatial_mask_file_stamp(file_desc):
     size = mtime_ns = None
     if isinstance(file_desc, dict):
         try:
@@ -358,6 +356,30 @@ def _spatial_mask_stamp(spatial_mask: dict | None):
             size, mtime_ns = st.st_size, st.st_mtime_ns
         except (OSError, ValueError):
             pass
+    return [file_desc, size, mtime_ns]
+
+
+def _spatial_mask_stamp(spatial_mask: dict | None):
+    if not isinstance(spatial_mask, dict):
+        return None
+    file_desc = spatial_mask.get("file")
+    _, size, mtime_ns = _spatial_mask_file_stamp(file_desc)
+    kf_stamps = None
+    raw_kfs = spatial_mask.get("keyframes")
+    if isinstance(raw_kfs, list) and raw_kfs:
+        kf_stamps = [
+            [
+                kf.get("frame"),
+                float(kf.get("tx", 0.0)),
+                float(kf.get("ty", 0.0)),
+                float(kf.get("sx", 1.0)),
+                float(kf.get("sy", 1.0)),
+                float(kf.get("rot_deg", 0.0)),
+                _spatial_mask_file_stamp(kf.get("file")) if kf.get("file") is not None else None,
+            ]
+            for kf in raw_kfs
+            if isinstance(kf, dict)
+        ]
     return [
         file_desc,
         size,
@@ -365,21 +387,127 @@ def _spatial_mask_stamp(spatial_mask: dict | None):
         spatial_mask.get("feather_px", 0),
         bool(spatial_mask.get("invert", False)),
         spatial_mask.get("bbox"),
+        spatial_mask.get("dilation_px"),
+        kf_stamps,
     ]
 
 
-def _load_spatial_mask_yuv420(spatial_mask: dict, width: int, height: int) -> np.ndarray:
-    """Load a patch spatial_mask PNG, apply invert and Gaussian feathering, and pack into 4:2:0 [H * 3 // 2, W] float32 alpha."""
-    mask_path = shot_preview.resolve_patch_mask_path(spatial_mask["file"])
-    with Image.open(mask_path) as src:
-        mask_img = ImageOps.exif_transpose(src).convert("L")
-    if mask_img.size != (width, height):
-        mask_img = mask_img.resize((width, height), resample=Image.Resampling.BILINEAR)
+def _affine_mask_coefficients(
+    width: int,
+    height: int,
+    tx: float,
+    ty: float,
+    sx: float,
+    sy: float,
+    rot_deg: float,
+) -> tuple[float, float, float, float, float, float]:
+    """Inverse affine matrix `(a, b, c, d, e, f)` for Pillow `Image.Transform.AFFINE` mapping
+    output `(x_out, y_out)` -> input `(x_in, y_in)` about the image center."""
+    cx, cy = width / 2.0, height / 2.0
+    theta = math.radians(rot_deg)
+    cos_t = math.cos(theta)
+    sin_t = math.sin(theta)
+    ox = cx + tx
+    oy = cy + ty
+    a = cos_t / sx
+    b = sin_t / sx
+    c = cx - (cos_t * ox + sin_t * oy) / sx
+    d = -sin_t / sy
+    e = cos_t / sy
+    f = cy - (-sin_t * ox + cos_t * oy) / sy
+    return (a, b, c, d, e, f)
+
+
+def _dilate_mask_array(arr: np.ndarray, radius: int) -> np.ndarray:
+    """Separable 2D morphological max-dilation with square radius `radius`."""
+    if radius <= 0:
+        return arr
+    padded_y = np.pad(arr, ((radius, radius), (0, 0)), mode="constant", constant_values=0)
+    win_y = np.lib.stride_tricks.sliding_window_view(padded_y, 2 * radius + 1, axis=0)
+    dilated_y = win_y.max(axis=-1)
+    padded_x = np.pad(dilated_y, ((0, 0), (radius, radius)), mode="constant", constant_values=0)
+    win_x = np.lib.stride_tricks.sliding_window_view(padded_x, 2 * radius + 1, axis=1)
+    return win_x.max(axis=-1)
+
+
+def evaluate_spatial_mask_luma(
+    spatial_mask: dict,
+    width: int,
+    height: int,
+    frame: float | None = None,
+    *,
+    apply_feather: bool = True,
+    apply_dilation: bool = False,
+    _image_cache: dict | None = None,
+) -> Image.Image:
+    """Evaluate a patch `spatial_mask` at clip-local `frame` and size `(width, height)` as an 8-bit `L` image."""
+    resolved = patches.resolve_spatial_mask_at_frame(spatial_mask, frame)
+    mask_path = shot_preview.resolve_patch_mask_path(resolved["file"])
+    cache_key = (mask_path, width, height)
+    mask_img = _image_cache.get(cache_key) if _image_cache is not None else None
+    if mask_img is None:
+        with Image.open(mask_path) as src:
+            mask_img = ImageOps.exif_transpose(src).convert("L")
+        if mask_img.size != (width, height):
+            mask_img = mask_img.resize((width, height), resample=Image.Resampling.BILINEAR)
+        if _image_cache is not None:
+            _image_cache[cache_key] = mask_img
+
+    tx = resolved["tx"]
+    ty = resolved["ty"]
+    sx = resolved["sx"]
+    sy = resolved["sy"]
+    rot_deg = resolved["rot_deg"]
+    is_identity = (tx == 0.0 and ty == 0.0 and sx == 1.0 and sy == 1.0 and rot_deg == 0.0)
+    if not is_identity:
+        coeffs = _affine_mask_coefficients(width, height, tx, ty, sx, sy, rot_deg)
+        mask_img = mask_img.transform(
+            (width, height),
+            Image.Transform.AFFINE,
+            coeffs,
+            resample=Image.Resampling.BILINEAR,
+            fillcolor=0,
+        )
+    elif _image_cache is not None:
+        mask_img = mask_img.copy()
+
     if spatial_mask.get("invert"):
         mask_img = ImageOps.invert(mask_img)
-    feather_px = float(spatial_mask.get("feather_px") or 0.0)
-    if feather_px > 0.0:
-        mask_img = mask_img.filter(ImageFilter.GaussianBlur(radius=feather_px))
+
+    if apply_dilation:
+        dilation_px = float(spatial_mask.get("dilation_px") or 0.0)
+        if dilation_px > 0.0:
+            radius = int(math.ceil(dilation_px))
+            dilated = _dilate_mask_array(np.asarray(mask_img, dtype=np.uint8), radius)
+            mask_img = Image.fromarray(dilated, mode="L")
+
+    if apply_feather:
+        feather_px = float(spatial_mask.get("feather_px") or 0.0)
+        if feather_px > 0.0:
+            mask_img = mask_img.filter(ImageFilter.GaussianBlur(radius=feather_px))
+
+    return mask_img
+
+
+def _load_spatial_mask_yuv420(
+    spatial_mask: dict,
+    width: int,
+    height: int,
+    *,
+    frame: float | None = None,
+    _image_cache: dict | None = None,
+) -> np.ndarray:
+    """Load a patch spatial_mask PNG, apply per-frame affine transform, invert, and Gaussian feathering,
+    and pack into 4:2:0 `[H * 3 // 2, W]` float32 alpha."""
+    mask_img = evaluate_spatial_mask_luma(
+        spatial_mask,
+        width,
+        height,
+        frame=frame,
+        apply_feather=True,
+        apply_dilation=False,
+        _image_cache=_image_cache,
+    )
     alpha_y = np.asarray(mask_img, dtype=np.float32) * (1.0 / 255.0)
     # Exact 2x2 box average for 4:2:0 chroma subsampling: zero-alpha 2x2 blocks stay strictly 0.0 in U/V.
     alpha_uv = (
@@ -1395,12 +1523,16 @@ def build(
                     p_picks.append(max(0, int(local_f * float(p_fps) / FPS)))
             p_iter = _frames(os.path.join(patch_dir or folder, patch_entry["video"]["file"]), p_picks, (width, height), fmt)
             spatial_mask = patch.get("spatial_mask")
-            spatial_alpha = (
-                _load_spatial_mask_yuv420(spatial_mask, width, height)
-                if spatial_mask is not None
-                else None
-            )
-            patch_streams.append((patch, p_iter, spatial_alpha))
+            if spatial_mask is None:
+                spatial_alpha = None
+                mask_cache = None
+            elif spatial_mask.get("keyframes"):
+                spatial_alpha = None
+                mask_cache = {}
+            else:
+                spatial_alpha = _load_spatial_mask_yuv420(spatial_mask, width, height)
+                mask_cache = None
+            patch_streams.append((patch, p_iter, spatial_alpha, mask_cache))
         held_frame = None
 
     align = (switch or {}).get("align", {})
@@ -1427,12 +1559,21 @@ def build(
                                 break
                             incoming = arrays[cut["to"]]
                             picture = incoming if weight >= 1 else picture.astype(np.float32) * (1 - weight) + incoming * weight
-                    for patch, p_iter, spatial_alpha in patch_streams:
+                    for patch, p_iter, spatial_alpha, mask_cache in patch_streams:
                         weight = _patch_weight(patch, frame_time)
                         if weight <= 0.0:
                             continue
                         incoming = next(p_iter)
-                        picture = _blend_patch_yuv(picture, incoming, weight, spatial_alpha)
+                        frame_alpha = spatial_alpha
+                        if frame_alpha is None and mask_cache is not None:
+                            frame_alpha = _load_spatial_mask_yuv420(
+                                patch["spatial_mask"],
+                                width,
+                                height,
+                                frame=frame_time,
+                                _image_cache=mask_cache,
+                            )
+                        picture = _blend_patch_yuv(picture, incoming, weight, frame_alpha)
                 picture = np.clip(np.rint(picture), 0, (1 << bits) - 1).astype(np.uint16 if bits > 8 else np.uint8)
                 frame = av.VideoFrame.from_ndarray(picture, format=fmt)
                 set_video_color_properties(frame, space)
