@@ -2241,6 +2241,130 @@ class ProjectStoreTest(unittest.TestCase):
         for key in cached_keys:
             self.assertNotIn(key, after_no_swap, f"restore_checkpoint must purge {key!r} even without take swaps")
 
+    def test_delete_project_media_fail_closed_on_user_dir_and_workflow_scan_errors(self):
+        # 1) folder_paths.get_user_directory() raising an error must preserve media on disk
+        f_err = self._seq_folder("seq_fp_err")
+        (Path(f_err) / "seg_0001.mp4").write_bytes(b"video")
+        project_store.save_current("p-fp-err", title="FP Err", sequence="seq_fp_err", timeline=document([box("a", 22)]))
+        with mock.patch.object(folder_paths, "get_user_directory", side_effect=RuntimeError("user dir error")):
+            res_err = project_store.delete_project("p-fp-err", delete_media=True)
+        self.assertTrue(res_err["ok"])
+        self.assertFalse(res_err["media_deleted"])
+        self.assertTrue(res_err.get("media_kept_reason"))
+        self.assertIn("unreadable_native_workflow:", res_err["media_kept_reason"])
+        self.assertTrue(os.path.isdir(f_err))
+        self.assertIsNone(project_store.load_current("p-fp-err"))
+
+        # 2) Empty user directory string must preserve media on disk
+        f_empty = self._seq_folder("seq_fp_empty")
+        (Path(f_empty) / "seg_0001.mp4").write_bytes(b"video")
+        project_store.save_current("p-fp-empty", title="FP Empty", sequence="seq_fp_empty", timeline=document([box("a", 22)]))
+        with mock.patch.object(folder_paths, "get_user_directory", return_value=""):
+            res_empty = project_store.delete_project("p-fp-empty", delete_media=True)
+        self.assertTrue(res_empty["ok"])
+        self.assertFalse(res_empty["media_deleted"])
+        self.assertTrue(res_empty.get("media_kept_reason"))
+        self.assertTrue(os.path.isdir(f_empty))
+
+        # 3) Missing user directory on disk must preserve media on disk
+        f_missing = self._seq_folder("seq_fp_missing")
+        (Path(f_missing) / "seg_0001.mp4").write_bytes(b"video")
+        project_store.save_current("p-fp-missing", title="FP Missing", sequence="seq_fp_missing", timeline=document([box("a", 22)]))
+        with mock.patch.object(folder_paths, "get_user_directory", return_value=str(self.root / "nonexistent_user_dir")):
+            res_missing = project_store.delete_project("p-fp-missing", delete_media=True)
+        self.assertTrue(res_missing["ok"])
+        self.assertFalse(res_missing["media_deleted"])
+        self.assertTrue(res_missing.get("media_kept_reason"))
+        self.assertTrue(os.path.isdir(f_missing))
+
+        # 4) Path.glob raising OSError must preserve media on disk
+        f_glob = self._seq_folder("seq_glob_err")
+        (Path(f_glob) / "seg_0001.mp4").write_bytes(b"video")
+        project_store.save_current("p-glob-err", title="Glob Err", sequence="seq_glob_err", timeline=document([box("a", 22)]))
+        with mock.patch.object(Path, "glob", side_effect=OSError("permission denied")):
+            res_glob = project_store.delete_project("p-glob-err", delete_media=True)
+        self.assertTrue(res_glob["ok"])
+        self.assertFalse(res_glob["media_deleted"])
+        self.assertTrue(res_glob.get("media_kept_reason"))
+        self.assertTrue(os.path.isdir(f_glob))
+
+        # 5) Path.is_file raising OSError during workflow scan must preserve media on disk
+        wf_dir = self.user_dir / "default" / "workflows"
+        wf_dir.mkdir(parents=True, exist_ok=True)
+        wf_file = wf_dir / "check_err.json"
+        wf_file.write_text("{}", encoding="utf-8")
+        f_isfile = self._seq_folder("seq_isfile_err")
+        (Path(f_isfile) / "seg_0001.mp4").write_bytes(b"video")
+        project_store.save_current("p-isfile-err", title="IsFile Err", sequence="seq_isfile_err", timeline=document([box("a", 22)]))
+        orig_is_file = Path.is_file
+
+        def _failing_is_file(self_path):
+            if self_path.name == "check_err.json":
+                raise OSError("stat failed")
+            return orig_is_file(self_path)
+
+        with mock.patch.object(Path, "is_file", _failing_is_file):
+            res_isfile = project_store.delete_project("p-isfile-err", delete_media=True)
+        self.assertTrue(res_isfile["ok"])
+        self.assertFalse(res_isfile["media_deleted"])
+        self.assertTrue(res_isfile.get("media_kept_reason"))
+        self.assertTrue(os.path.isdir(f_isfile))
+
+    def test_migrate_h3c_projects_defers_flag_and_cache_on_scandir_oserror_then_recovers(self):
+        from h3_continuity import studio_db
+
+        projects_root = self.system_dir / "h3c_projects"
+        disk_proj_dir = projects_root / "disk-legacy-1"
+        disk_proj_dir.mkdir(parents=True, exist_ok=True)
+        (disk_proj_dir / "current.json").write_text(
+            json.dumps({
+                "id": "disk-legacy-1",
+                "title": "Disk Legacy Project",
+                "sequence": "seq_disk_legacy",
+                "revision": 2,
+                "timeline": document([box("a", 22, prompt="Recovered shot", seed=5)]),
+                "created": 1700000001.0,
+                "updated": 1700000010.0,
+            }),
+            encoding="utf-8",
+        )
+
+        target = studio_db.db_path()
+        real_path = studio_db._canonical_path(target)
+        studio_db._SCHEMA_READY.discard(real_path)
+        studio_db._MIGRATED_PATHS.discard(real_path)
+
+        orig_scandir = os.scandir
+
+        def _failing_scandir(path="."):
+            if os.path.normcase(os.path.realpath(str(path))) == os.path.normcase(os.path.realpath(str(projects_root))):
+                raise OSError("transient scandir failure")
+            return orig_scandir(path)
+
+        with mock.patch("os.scandir", side_effect=_failing_scandir):
+            with studio_db.connect(target) as db:
+                flag = db.execute(
+                    "SELECT value FROM studio_meta WHERE key = 'h3c_projects_migrated_v1'"
+                ).fetchone()
+                row = db.execute("SELECT id FROM projects WHERE id = 'disk-legacy-1'").fetchone()
+
+        self.assertIsNone(flag)
+        self.assertIsNone(row)
+        self.assertNotIn(real_path, studio_db._MIGRATED_PATHS)
+
+        # Subsequent connection after scandir recovers imports disk projects, sets the flag, and caches real_path.
+        with studio_db.connect(target) as db:
+            flag = db.execute(
+                "SELECT value FROM studio_meta WHERE key = 'h3c_projects_migrated_v1'"
+            ).fetchone()
+            row = db.execute("SELECT id, title FROM projects WHERE id = 'disk-legacy-1'").fetchone()
+
+        self.assertIsNotNone(flag)
+        self.assertEqual(flag["value"], "1")
+        self.assertIsNotNone(row)
+        self.assertEqual(row["title"], "Disk Legacy Project")
+        self.assertIn(real_path, studio_db._MIGRATED_PATHS)
+
 
 if __name__ == "__main__":
     unittest.main()
