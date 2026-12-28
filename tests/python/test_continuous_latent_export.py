@@ -870,20 +870,37 @@ class ContinuousLatentExportTest(unittest.TestCase):
 
     def test_bundled_h3_video_examples_wire_context_av_decode(self):
         repo_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-        workflows = [
-            "examples/h3_story_studio.json",
-            "examples/h3_story_studio_qwen_references.json",
-            "examples/h3_timeline_fizgig_still.json",
-            "examples/h3_timeline_flf2va_cached_refmods.json",
-            "examples/h3c_timeline_generate_text_editing.json",
-            "examples/h3c_reference_all_nodes_studio.json",
-        ]
-        for rel in workflows:
-            path = os.path.join(repo_root, rel)
+        examples_dir = os.path.join(repo_root, "examples")
+        discovered = []
+        for entry in sorted(os.listdir(examples_dir)):
+            if not entry.endswith(".json"):
+                continue
+            path = os.path.join(examples_dir, entry)
+            if not os.path.isfile(path):
+                continue
             with open(path, "r", encoding="utf-8") as f:
                 data = json.load(f)
+            if not isinstance(data, dict) or not isinstance(data.get("nodes"), list) or not isinstance(data.get("links"), list):
+                continue
+            node_types = {n.get("type") for n in data["nodes"] if isinstance(n, dict)}
+            if "H3C_Timeline" in node_types and "H3C_SaveSegment" in node_types:
+                discovered.append((f"examples/{entry}", data))
+
+        discovered_names = [rel for rel, _ in discovered]
+        self.assertGreaterEqual(
+            len(discovered),
+            7,
+            f"Expected at least 7 bundled H3 video timeline workflows, found {discovered_names}",
+        )
+        self.assertIn("examples/h3c_first_sequence_starter.json", discovered_names)
+        self.assertNotIn("examples/minimax_h3_image_story_studio.json", discovered_names)
+        self.assertNotIn("examples/qwen_story_studio.json", discovered_names)
+
+        for rel, data in discovered:
             nodes_list = data["nodes"]
+            nodes_by_id = {n["id"]: n for n in nodes_list}
             links_by_id = {l[0]: l for l in data["links"]}
+
             active_ctx = [n for n in nodes_list if n.get("type") == "H3C_ContextAVDecode" and n.get("mode", 0) == 0]
             self.assertEqual(len(active_ctx), 1, f"{rel} should have 1 active H3C_ContextAVDecode")
             ctx_node = active_ctx[0]
@@ -894,6 +911,48 @@ class ContinuousLatentExportTest(unittest.TestCase):
                 self.assertIn(lid, links_by_id, f"{rel}: link {lid} missing from links table")
             self.assertEqual(ctx_node["widgets_values_named"]["audio_normalize"], "raw", rel)
             self.assertEqual(ctx_node["widgets_values_named"]["video_output"], "full_clip", rel)
+
+            active_prot = [n for n in nodes_list if n.get("type") == "H3C_ContinuityProtection" and n.get("mode", 0) == 0]
+            self.assertEqual(len(active_prot), 1, f"{rel} should have 1 active H3C_ContinuityProtection")
+            prot_node = active_prot[0]
+            prot_inputs = {i["name"]: i for i in prot_node["inputs"]}
+            for req_in in ("model", "latent", "segment"):
+                lid = prot_inputs[req_in].get("link")
+                self.assertIsNotNone(lid, f"{rel}: {req_in} must be wired on H3C_ContinuityProtection")
+                self.assertIn(lid, links_by_id, f"{rel}: link {lid} missing from links table")
+            self.assertIs(prot_node["widgets_values_named"].get("enabled"), True, rel)
+
+            out_targets = {}
+            out_target_ids = {}
+            for slot_idx, out in enumerate(prot_node["outputs"][:3]):
+                for lid in out.get("links") or []:
+                    self.assertIn(lid, links_by_id, f"{rel}: dangling output link {lid} on H3C_ContinuityProtection")
+                    _, src_id, src_slot, dst_id, _, _ = links_by_id[lid]
+                    self.assertEqual((src_id, src_slot), (prot_node["id"], slot_idx), rel)
+                    out_targets.setdefault(slot_idx, []).append(nodes_by_id[dst_id]["type"])
+                    out_target_ids.setdefault(slot_idx, []).append(dst_id)
+
+            # Model output (slot 0) must reach BasicGuider (directly or via downstream MODEL node e.g. MiniMaxH3SigmaShift)
+            model_queue = list(out_target_ids.get(0, []))
+            model_seen = set(model_queue)
+            model_downstream_types = set()
+            while model_queue:
+                nid = model_queue.pop(0)
+                node_obj = nodes_by_id[nid]
+                model_downstream_types.add(node_obj.get("type"))
+                for o in node_obj.get("outputs") or []:
+                    if o.get("type") != "MODEL":
+                        continue
+                    for lid in o.get("links") or []:
+                        if lid in links_by_id:
+                            nxt = links_by_id[lid][3]
+                            if nxt not in model_seen:
+                                model_seen.add(nxt)
+                                model_queue.append(nxt)
+            self.assertIn("BasicGuider", model_downstream_types, f"{rel}: protection model output must reach BasicGuider")
+            self.assertIn("SamplerCustomAdvanced", out_targets.get(1, []), f"{rel}: protection latent output must feed SamplerCustomAdvanced")
+            self.assertIn("H3C_SaveSegment", out_targets.get(2, []), f"{rel}: protection segment output must feed H3C_SaveSegment")
+
             active_stock = [
                 n for n in nodes_list
                 if n.get("type") in ("SeparateAVLatent", "VAEDecode", "VAEDecodeAudio") and n.get("mode", 0) == 0

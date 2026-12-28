@@ -173,6 +173,25 @@ def _resolve_base_entry(
     return (folder, fallback) if fallback is not None else None
 
 
+def _resolve_audio_base_entry(
+    folder: str,
+    timeline,
+    manifest: dict | None,
+    index: int,
+    base_pair: tuple[str, dict] | None = None,
+    take_index: TakeIndex | None = None,
+) -> tuple[str, dict] | None:
+    """Resolve `(entry_dir, entry)` for clip `index`'s base audio (`audio_source_take` when present & found, else video base)."""
+    audio_source_take = _box_audio_source_take(timeline, index)
+    if audio_source_take is not None:
+        found = _find_take_by_created(folder, manifest, audio_source_take, take_index=take_index)
+        if found is not None:
+            return found
+    if base_pair is not None:
+        return base_pair
+    return _resolve_base_entry(folder, timeline, manifest, index, take_index=take_index)
+
+
 def _resolve_patch_entry(
     folder: str,
     manifest: dict | None,
@@ -539,7 +558,11 @@ def waiting(folder, timeline, manifest, count):
 def _needs_compositing(timeline, index, has_layers, active_patches):
     if has_layers or active_patches:
         return True
-    if _box_freeze(timeline, index) is not None or _box_source_take(timeline, index) is not None:
+    if (
+        _box_freeze(timeline, index) is not None
+        or _box_source_take(timeline, index) is not None
+        or _box_audio_source_take(timeline, index) is not None
+    ):
         return True
     trim_in, trim_end, base_frames = _box_trim(timeline, index)
     return trim_in > 0 or trim_end < base_frames
@@ -1119,11 +1142,11 @@ def _apply_continuity_metadata(
     out_entry["frames"] = out_ctx + visible
     out_entry["played"] = visible
     if out_ctx > 0:
+        if main_entry.get("carried_from"):
+            out_entry["carried_from"] = main_entry["carried_from"]
         if incoming_audio_intact:
             if main_entry.get("carried_audio"):
                 out_entry["carried_audio"] = bool(main_entry["carried_audio"])
-            if main_entry.get("carried_from"):
-                out_entry["carried_from"] = main_entry["carried_from"]
             if main_entry.get("audio_pin") is not None:
                 out_entry["audio_pin"] = copy.deepcopy(main_entry["audio_pin"])
         overlap_meta = _stack_overlap_meta(folder, base_dir, main_entry)
@@ -1228,8 +1251,14 @@ def build(
         else:
             sound = None
     else:
-        audio_source_take = _box_audio_source_take(timeline, index)
-        audio_override = _find_take_by_created(folder, manifest, audio_source_take) if audio_source_take else None
+        audio_pair = _resolve_audio_base_entry(
+            folder, timeline, manifest, index, base_pair=(base_dir, main_entry)
+        )
+        audio_override = (
+            audio_pair
+            if audio_pair is not None and (audio_pair[1] is not main_entry or audio_pair[0] != base_dir)
+            else None
+        )
         sound = _sound(
             folder,
             clip_id,

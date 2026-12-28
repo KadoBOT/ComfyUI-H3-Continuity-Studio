@@ -1056,6 +1056,136 @@ def meta_upsert(
         return _meta_row_to_dict(row)
 
 
+def meta_upsert_many(
+    project_keys: list[str],
+    *,
+    folder: str | None = None,
+    pinned: bool | None = None,
+    archived: bool | None = None,
+    trashed_at: Any = _UNSET,
+    updated: float | None = None,
+    db: sqlite3.Connection | None = None,
+) -> set[str]:
+    """Batch-upsert library_meta and library_folders for multiple project keys in one transaction.
+
+    Returns the set of project keys for which a new library_meta row was created.
+    """
+    unique_keys = list(dict.fromkeys(project_keys))
+    if not unique_keys:
+        return set()
+    for key in unique_keys:
+        if not isinstance(key, str) or not key:
+            raise ValueError("project_key is required.")
+    norm_folder = _validate_mandatory_folder(folder) if folder is not None else None
+    now = time.time()
+    final_updated = float(updated) if updated is not None else now
+
+    def _run(conn: sqlite3.Connection) -> set[str]:
+        existing_by_key: dict[str, sqlite3.Row] = {}
+        chunk_size = 400
+        for idx in range(0, len(unique_keys), chunk_size):
+            chunk = unique_keys[idx : idx + chunk_size]
+            placeholders = ",".join("?" for _ in chunk)
+            rows = conn.execute(
+                f"SELECT * FROM library_meta WHERE project_key IN ({placeholders})",
+                chunk,
+            ).fetchall()
+            for row in rows:
+                existing_by_key[row["project_key"]] = row
+
+        created_keys: set[str] = set()
+        folders_to_ensure: set[str] = set()
+        fts_keys_by_folder: dict[str, list[str]] = {}
+        upsert_params: list[tuple[Any, ...]] = []
+
+        for key in unique_keys:
+            existing = existing_by_key.get(key)
+            if existing is not None:
+                existing_folder = (existing["folder"] or "").strip()
+                final_folder = (
+                    norm_folder if norm_folder is not None else (existing_folder or DEFAULT_FOLDER)
+                )
+                final_pinned = int(bool(pinned)) if pinned is not None else int(existing["pinned"])
+                final_archived = (
+                    int(bool(archived)) if archived is not None else int(existing["archived"])
+                )
+                final_trashed = (
+                    existing["trashed_at"]
+                    if trashed_at is _UNSET
+                    else (float(trashed_at) if trashed_at is not None else None)
+                )
+                final_title = existing["custom_title"]
+                final_origin = existing["origin"]
+                final_hash = existing["content_hash"]
+                final_created = float(existing["created"])
+                if norm_folder is not None or final_folder != existing["folder"]:
+                    fts_keys_by_folder.setdefault(final_folder, []).append(key)
+            else:
+                created_keys.add(key)
+                final_folder = norm_folder if norm_folder is not None else DEFAULT_FOLDER
+                final_pinned = int(bool(pinned)) if pinned is not None else 0
+                final_archived = int(bool(archived)) if archived is not None else 0
+                final_trashed = (
+                    None
+                    if trashed_at is _UNSET or trashed_at is None
+                    else float(trashed_at)
+                )
+                final_title = ""
+                final_origin = "studio"
+                final_hash = ""
+                final_created = now
+                if norm_folder is not None:
+                    fts_keys_by_folder.setdefault(final_folder, []).append(key)
+
+            folders_to_ensure.add(final_folder)
+            upsert_params.append(
+                (
+                    key,
+                    final_folder,
+                    final_pinned,
+                    final_archived,
+                    final_trashed,
+                    final_title,
+                    final_origin,
+                    final_hash,
+                    final_created,
+                    final_updated,
+                )
+            )
+
+        conn.executemany(
+            "INSERT OR IGNORE INTO library_folders (name, created) VALUES (?, ?)",
+            [(fname, now) for fname in folders_to_ensure],
+        )
+        conn.executemany(
+            """
+            INSERT INTO library_meta
+                (project_key, folder, pinned, archived, trashed_at, custom_title,
+                 origin, content_hash, created, updated)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(project_key) DO UPDATE SET
+                folder = excluded.folder,
+                pinned = excluded.pinned,
+                archived = excluded.archived,
+                trashed_at = excluded.trashed_at,
+                custom_title = excluded.custom_title,
+                origin = excluded.origin,
+                content_hash = excluded.content_hash,
+                created = excluded.created,
+                updated = excluded.updated
+            """,
+            upsert_params,
+        )
+        for target_folder, keys_for_folder in fts_keys_by_folder.items():
+            _update_fts_folder_in_tx(conn, keys_for_folder, target_folder)
+        return created_keys
+
+    if db is not None:
+        return _run(db)
+    with transaction() as conn:
+        return _run(conn)
+
+
 def meta_delete(project_key: str) -> None:
     with transaction() as db:
         db.execute("DELETE FROM library_meta WHERE project_key = ?", (project_key,))

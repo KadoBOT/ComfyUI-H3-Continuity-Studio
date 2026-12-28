@@ -333,29 +333,6 @@ def _resolve_video_entry(parsed, source_idx, frame, closing, by_box, by_layer, f
     }, None
 
 
-def _cast_character_windows(parsed, index):
-    """Character-only windows from Cast memory for `new_scene=True` (never carries old place/tail)."""
-    story = parsed.story[index] if index < len(parsed.story) else {"schedule": None, "source": None, "cast": {}}
-    schedule = story.get("schedule")
-    if not parsed.bible or schedule is None:
-        return []
-    ids = [item.id for item in parsed.boxes]
-    position = {box_id: number for number, box_id in enumerate(ids)}
-    by_id = {entity["id"]: entity for entity in parsed.bible["entities"]}
-    budget = max(
-        0,
-        cast_memory.MAX_WINDOWS - sum(ref["kind"] == "video" for ref in rules.box_slots(parsed, index).refmods),
-    )
-    found = []
-    for entity_id in schedule["entities"]:
-        entity = by_id.get(entity_id)
-        if entity is not None and entity["kind"] == "character" and not cast_memory._shown(parsed, index, entity, ids):
-            moment = cast_memory._moment(parsed, index, entity, ids, position, cast_memory._character_box)
-            if moment is not None and all(moment[:2] != chosen[:2] for chosen in found):
-                found.append(moment)
-    return found[:budget]
-
-
 def _raw_memory_candidates(parsed, index, fresh, new_scene, prev_idx):
     """Return ordered list of `(source_idx, frame, closing, label, scope)` specs before disk lookup."""
     box = parsed.boxes[index]
@@ -455,7 +432,7 @@ def _raw_memory_candidates(parsed, index, fresh, new_scene, prev_idx):
 
     if box.memory == "cast":
         if new_scene:
-            for src_idx, frame, label in _cast_character_windows(parsed, index):
+            for src_idx, frame, label in cast_memory.windows(parsed, index):
                 add(src_idx, frame, False, label, "subject_only")
             return candidates
         if prev_idx is not None:

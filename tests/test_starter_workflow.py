@@ -7,6 +7,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 STARTER_WORKFLOW = ROOT / "examples" / "h3c_first_sequence_starter.json"
 TIMELINE_NODE_PY = ROOT / "h3_continuity" / "timeline_node.py"
+PROTECTION_NODE_PY = ROOT / "h3_continuity" / "protection.py"
 
 ALLOWED_STARTER_NODE_TYPES = {
     "UNETLoader",
@@ -18,8 +19,8 @@ ALLOWED_STARTER_NODE_TYPES = {
     "RandomNoise",
     "KSamplerSelect",
     "SamplerCustomAdvanced",
-    "VAEDecode",
-    "VAEDecodeAudio",
+    "H3C_ContextAVDecode",
+    "H3C_ContinuityProtection",
     "H3C_Timeline",
     "H3C_SaveSegment",
 }
@@ -27,10 +28,10 @@ ALLOWED_STARTER_NODE_TYPES = {
 UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.I)
 
 
-def _extract_timeline_schema_inputs():
-    tree = ast.parse(TIMELINE_NODE_PY.read_text(encoding="utf-8"))
+def _extract_schema_inputs(file_path, class_name):
+    tree = ast.parse(file_path.read_text(encoding="utf-8"))
     for node in ast.walk(tree):
-        if isinstance(node, ast.ClassDef) and node.name == "H3C_Timeline":
+        if isinstance(node, ast.ClassDef) and node.name == class_name:
             for item in node.body:
                 if isinstance(item, ast.FunctionDef) and item.name == "define_schema":
                     for sub in ast.walk(item):
@@ -38,7 +39,11 @@ def _extract_timeline_schema_inputs():
                             for kw in sub.keywords:
                                 if kw.arg == "inputs" and isinstance(kw.value, ast.List):
                                     return kw.value.elts
-    raise AssertionError("Could not find H3C_Timeline.define_schema inputs list")
+    raise AssertionError(f"Could not find {class_name}.define_schema inputs list")
+
+
+def _extract_timeline_schema_inputs():
+    return _extract_schema_inputs(TIMELINE_NODE_PY, "H3C_Timeline")
 
 
 def _input_call_info(call_node):
@@ -94,14 +99,27 @@ class StarterWorkflowGuardrailTest(unittest.TestCase):
         self.assertTrue(STARTER_WORKFLOW.is_file(), "examples/h3c_first_sequence_starter.json must exist")
         wf = json.loads(STARTER_WORKFLOW.read_text(encoding="utf-8"))
         nodes = wf.get("nodes", [])
-        self.assertGreater(len(nodes), 0)
+        self.assertEqual(len(nodes), 14, "Starter workflow should keep 14 total nodes")
 
         types = [n["type"] for n in nodes]
         self.assertIn("H3C_Timeline", types)
         self.assertIn("H3C_SaveSegment", types)
+        self.assertIn("H3C_ContextAVDecode", types)
+        self.assertIn("H3C_ContinuityProtection", types)
+        self.assertNotIn("VAEDecode", types)
+        self.assertNotIn("VAEDecodeAudio", types)
         for node_type in types:
             self.assertIsNone(UUID_RE.match(node_type), f"Opaque UUID subgraph not allowed: {node_type}")
             self.assertIn(node_type, ALLOWED_STARTER_NODE_TYPES, f"Disallowed starter node type: {node_type}")
+
+        active_ctx = [n for n in nodes if n["type"] == "H3C_ContextAVDecode" and n.get("mode", 0) == 0]
+        self.assertEqual(len(active_ctx), 1, "Starter workflow must have 1 active H3C_ContextAVDecode")
+        self.assertEqual(active_ctx[0].get("widgets_values_named", {}).get("audio_normalize"), "raw")
+        self.assertEqual(active_ctx[0].get("widgets_values_named", {}).get("video_output"), "full_clip")
+
+        active_prot = [n for n in nodes if n["type"] == "H3C_ContinuityProtection" and n.get("mode", 0) == 0]
+        self.assertEqual(len(active_prot), 1, "Starter workflow must have 1 active H3C_ContinuityProtection")
+        self.assertIs(active_prot[0].get("widgets_values_named", {}).get("enabled"), True)
 
         tl = next(n for n in nodes if n["type"] == "H3C_Timeline")
         timeline_raw = tl.get("widgets_values_named", {}).get("timeline")
@@ -193,6 +211,33 @@ class StarterWorkflowGuardrailTest(unittest.TestCase):
             if isinstance(tooltip, str):
                 for forbidden in ("noise_mask = 0.0", "Stereo-Stem Packer", "ref_audios", "truncated at layer 50"):
                     self.assertNotIn(forbidden, tooltip, f"Tooltip for {name} contains technical jargon: {forbidden}")
+
+    def test_protection_schema_progressive_disclosure(self):
+        elts = _extract_schema_inputs(PROTECTION_NODE_PY, "H3C_ContinuityProtection")
+        entries = [_input_call_info(elt) for elt in elts]
+        by_name = {name: kw for name, kw in entries if name}
+
+        for visible_name in ("enabled", "strength", "mode"):
+            self.assertIn(visible_name, by_name)
+            self.assertIsNot(
+                by_name[visible_name].get("advanced"),
+                True,
+                f"{visible_name} must remain visible by default on H3C_ContinuityProtection",
+            )
+
+        for adv_name in (
+            "attention_balance",
+            "attention_blocks",
+            "feature_guard",
+            "tail_noise_aug",
+            "seam_adapter_strength",
+        ):
+            self.assertIn(adv_name, by_name)
+            self.assertIs(
+                by_name[adv_name].get("advanced"),
+                True,
+                f"{adv_name} must have advanced=True on H3C_ContinuityProtection",
+            )
 
 
 if __name__ == "__main__":
