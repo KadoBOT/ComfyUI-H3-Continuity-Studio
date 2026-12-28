@@ -480,7 +480,11 @@ def evaluate_artifact_on_dataset(
     )
     device = torch.device(plan.device)
     vae_dtype = _precision_to_torch_dtype(plan.precision)
-    _, test_latents, cont_pairs, _ = _load_dataset_splits(dataset_path)
+    _, test_clips, train_pairs, test_pairs, _ = _load_dataset_splits(dataset_path, recipe=recipe)
+    test_latents = [c["video"] for c in test_clips]
+    cont_pairs = [p for p in test_pairs if p.get("lineage_verified", True)]
+    if not cont_pairs:
+        cont_pairs = [p for p in train_pairs if p.get("lineage_verified", True)]
     vae_ckpt = _download_checkpoint(recipe.base_checkpoints["vae"], plan.hf_cache_dir)
     vae = StandaloneMiniMaxH3VideoVAE.from_safetensors(vae_ckpt, device=device, dtype=vae_dtype)
 

@@ -188,11 +188,12 @@ class DeterministicDatasetSplitTests(unittest.TestCase):
             self.assertEqual(set(meta1["train_sequences"]) & set(meta1["held_out_test_sequences"]), set())
             self.assertGreaterEqual(len(meta1["held_out_test_sequences"]), 1)
 
-            train_latents, test_latents, cont_pairs, loaded_meta = train_mod._load_dataset_splits(out1)
-            self.assertEqual(len(train_latents), meta1["num_train_clips"])
-            self.assertEqual(len(test_latents), meta1["num_test_clips"])
-            self.assertEqual(len(cont_pairs), meta1["num_continuation_pairs"])
-            self.assertEqual(loaded_meta, meta1)
+            train_clips, test_clips, train_pairs, test_pairs, loaded_meta = train_mod._load_dataset_splits(out1)
+            self.assertEqual(len(train_clips), meta1["num_train_clips"])
+            self.assertEqual(len(test_clips), meta1["num_test_clips"])
+            self.assertEqual(len(train_pairs) + len(test_pairs), meta1["num_continuation_pairs"])
+            self.assertEqual(loaded_meta["num_clips"], meta1["num_clips"])
+            self.assertEqual(loaded_meta["split_seed"], meta1["split_seed"])
 
     def test_load_dataset_splits_loads_valid_bundle_with_weights_only(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -207,13 +208,15 @@ class DeterministicDatasetSplitTests(unittest.TestCase):
             }
             torch.save(bundle, str(bundle_path))
 
-            train_latents, test_latents, cont_pairs, meta = train_mod._load_dataset_splits(bundle_path)
-            self.assertEqual(len(train_latents), 1)
-            self.assertEqual(len(test_latents), 1)
-            self.assertEqual(train_latents[0].dtype, torch.float32)
-            self.assertEqual(test_latents[0].dtype, torch.float32)
-            self.assertEqual(cont_pairs, [{"seq": "seq_a", "prev_index": 1, "curr_index": 2}])
-            self.assertEqual(meta, {"num_clips": 2, "split_seed": 7})
+            train_clips, test_clips, train_pairs, test_pairs, meta = train_mod._load_dataset_splits(bundle_path)
+            self.assertEqual(len(train_clips), 1)
+            self.assertEqual(len(test_clips), 1)
+            self.assertEqual(train_clips[0]["video"].dtype, torch.float32)
+            self.assertEqual(test_clips[0]["video"].dtype, torch.float32)
+            self.assertEqual(train_pairs, [{"seq": "seq_a", "prev_index": 1, "curr_index": 2}])
+            self.assertEqual(test_pairs, [])
+            self.assertEqual(meta["num_clips"], 2)
+            self.assertEqual(meta["split_seed"], 7)
 
     def test_load_dataset_splits_rejects_unallowlisted_pickle_global(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -240,6 +243,399 @@ class DeterministicDatasetSplitTests(unittest.TestCase):
             torch.save({"clips": {"bad": True}}, str(non_list_clips))
             with self.assertRaises(ValueError):
                 train_mod._load_dataset_splits(non_list_clips)
+
+    def test_no_hardcoded_developer_sequence_names_in_dataset_or_configs(self) -> None:
+        forbidden = (
+            "generation_2701108ee2f34004be88fe6fbf18f6e9",
+            "generation_64933481474b4b2abef0f94d0afaff08",
+            "orixas_ep01_the_11_pm_street",
+            "lantern_pier_19b12075",
+            "paper_moon_tutorial",
+            "one_more_bowl",
+            "viral_01_kira_busy",
+            "ps-pf11-bf16base",
+            "ps-s1-base",
+            "ps-s1-noguide",
+        )
+        dataset_src = (REPO_ROOT / "tools" / "training" / "dataset.py").read_text(encoding="utf-8")
+        for token in forbidden:
+            self.assertNotIn(token, dataset_src, f"Hardcoded sequence {token!r} found in tools/training/dataset.py")
+        self.assertFalse(hasattr(train_ds, "DEFAULT_SEQUENCES"))
+        self.assertFalse(hasattr(train_ds, "DEFAULT_HELD_OUT_SEQUENCES"))
+
+        for yaml_path in sorted(CONFIGS_DIR.glob("*.yaml")):
+            text = yaml_path.read_text(encoding="utf-8")
+            for token in forbidden:
+                self.assertNotIn(token, text, f"Hardcoded sequence {token!r} found in {yaml_path.name}")
+
+
+def _write_h3c_bundle(
+    bundle_dir: Path,
+    *,
+    sequence: str,
+    records: list[dict],
+    seed: int = 1,
+    t_tokens: int = 17,
+) -> Path:
+    samples_dir = bundle_dir / "samples"
+    samples_dir.mkdir(parents=True, exist_ok=True)
+    manifest_lines = []
+    for i, rec in enumerate(records, start=1):
+        sample_id = rec.get("sample_id") or f"{i:04d}_{rec.get('stem', f'seg_{i:04d}')}"
+        rel_latent = f"samples/{sample_id}.safetensors"
+        torch.manual_seed(seed * 100 + i)
+        save_file({"video": torch.randn(1, 24, t_tokens, 16, 24)}, str(bundle_dir / rel_latent))
+        full_rec = {
+            "sample_id": sample_id,
+            "source": rec.get("source", "active"),
+            "source_folder": sequence,
+            "index": rec.get("index", i),
+            "stem": rec.get("stem", f"seg_{i:04d}"),
+            "created": rec.get("created"),
+            "carried_from": rec.get("carried_from"),
+            "context_frames": rec.get("context_frames", 0),
+            "frames": rec.get("frames", 56),
+            "rating": rec.get("rating", 0),
+            "tag": rec.get("tag", ""),
+            "prompt": rec.get("prompt", ""),
+            "files": {"latent": rel_latent},
+        }
+        if "prompt_spec" in rec and rec["prompt_spec"] is not None:
+            full_rec["prompt_spec"] = rec["prompt_spec"]
+        manifest_lines.append(json.dumps(full_rec, sort_keys=True))
+
+    (bundle_dir / "manifest.jsonl").write_text("\n".join(manifest_lines) + "\n", encoding="utf-8")
+    dataset_meta = {
+        "format": "h3c-dataset-v1",
+        "version": 1,
+        "project": {"id": f"proj_{sequence}", "title": sequence, "sequence": sequence, "revision": 1},
+        "counts": {"candidates": len(records), "exported": len(records), "skipped": 0},
+        "manifest_file": "manifest.jsonl",
+        "samples_dir": "samples",
+    }
+    (bundle_dir / "dataset.json").write_text(json.dumps(dataset_meta, indent=2) + "\n", encoding="utf-8")
+    return bundle_dir
+
+
+class H3CDatasetV1AndLineageTrainingTests(unittest.TestCase):
+    def test_auto_detect_and_extract_h3c_dataset_v1_preserves_metadata_and_lineage(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            bundles_root = Path(tmp) / "h3_datasets"
+            for seq_idx in range(4):
+                seq_name = f"studio_seq_{seq_idx:02d}"
+                t1 = f"2026-04-0{seq_idx + 1}T10:00:00Z"
+                t2 = f"2026-04-0{seq_idx + 1}T10:01:00Z"
+                t2_take = f"2026-04-0{seq_idx + 1}T10:01:30Z"
+                t3_stale = f"2026-04-0{seq_idx + 1}T10:02:00Z"
+                _write_h3c_bundle(
+                    bundles_root / f"export_{seq_idx:02d}",
+                    sequence=seq_name,
+                    seed=seq_idx + 10,
+                    records=[
+                        {
+                            "sample_id": "0001_seg_0001",
+                            "source": "active",
+                            "index": 1,
+                            "stem": "seg_0001",
+                            "created": t1,
+                            "carried_from": None,
+                            "context_frames": 0,
+                            "rating": 5,
+                            "tag": "hero,clean",
+                            "prompt": f"Opening shot for {seq_name}",
+                            "prompt_spec": {"subject": "hero", "lighting": "neon"},
+                        },
+                        {
+                            "sample_id": "0002_seg_0002",
+                            "source": "active",
+                            "index": 2,
+                            "stem": "seg_0002",
+                            "created": t2,
+                            "carried_from": t1,
+                            "context_frames": 22,
+                            "rating": 4,
+                            "tag": "seam_ok",
+                            "prompt": f"Verified continuation for {seq_name}",
+                            "prompt_spec": {"subject": "hero", "motion": "pan"},
+                        },
+                        {
+                            "sample_id": "0003_take_0002_alt",
+                            "source": "take",
+                            "index": 2,
+                            "stem": "take_0002_alt",
+                            "created": t2_take,
+                            "carried_from": t1,
+                            "context_frames": 22,
+                            "rating": 3,
+                            "tag": "archived_take",
+                            "prompt": f"Archived take for {seq_name}",
+                        },
+                        {
+                            "sample_id": "0004_seg_0003_stale",
+                            "source": "active",
+                            "index": 3,
+                            "stem": "seg_0003_stale",
+                            "created": t3_stale,
+                            "carried_from": "2026-01-01T00:00:00Z",  # stale / swapped parent!
+                            "context_frames": 22,
+                            "rating": 2,
+                            "tag": "stale",
+                            "prompt": "Stale take should not form a continuation pair",
+                        },
+                    ],
+                )
+
+            # Auto-detection works on both a single bundle and a parent directory of bundles
+            self.assertTrue(train_ds.is_h3c_dataset_bundle(bundles_root / "export_00"))
+            self.assertEqual(train_ds.detect_dataset_format(bundles_root / "export_00"), "h3c-dataset-v1")
+            self.assertEqual(train_ds.detect_dataset_format(bundles_root), "h3c-dataset-v1")
+            self.assertEqual(len(train_ds.discover_h3c_bundles(bundles_root)), 4)
+
+            out_pt = Path(tmp) / "curated_bundle.pt"
+            rc = training_cli.main(
+                [
+                    "extract",
+                    "--sequences-root",
+                    str(bundles_root),
+                    "--output",
+                    str(out_pt),
+                    "--split-seed",
+                    "13",
+                    "--test-fraction",
+                    "0.25",
+                ]
+            )
+            self.assertEqual(rc, 0)
+            self.assertEqual(train_ds.detect_dataset_format(out_pt), "pt")
+
+            bundle = torch.load(str(out_pt), map_location="cpu", weights_only=False)
+            meta = bundle["meta"]
+            self.assertEqual(meta["dataset_format"], "h3c-dataset-v1")
+            self.assertEqual(meta["bundle_count"], 4)
+            self.assertEqual(meta["num_clips"], 16)
+            # 2 verified pairs per sequence (active seg_0002 + archived take_0002_alt); stale seg_0003 excluded!
+            self.assertEqual(meta["num_continuation_pairs"], 8)
+            self.assertEqual(meta["num_verified_continuation_pairs"], 8)
+            self.assertEqual(set(meta["train_sequences"]) & set(meta["held_out_test_sequences"]), set())
+            self.assertEqual(len(meta["held_out_test_sequences"]), 1)
+            self.assertEqual(len(meta["train_sequences"]), 3)
+
+            # Verify curation metadata and archived takes are preserved
+            sources = {c["source"] for c in bundle["clips"]}
+            self.assertEqual(sources, {"active", "take"})
+            by_id = {(c["seq"], c["sample_id"]): c for c in bundle["clips"]}
+            c0 = by_id[("studio_seq_00", "0001_seg_0001")]
+            self.assertEqual(c0["rating"], 5)
+            self.assertEqual(c0["tag"], "hero,clean")
+            self.assertEqual(c0["prompt"], "Opening shot for studio_seq_00")
+            self.assertEqual(c0["prompt_spec"], {"subject": "hero", "lighting": "neon"})
+            self.assertEqual(c0["created"], "2026-04-01T10:00:00Z")
+            self.assertIsNone(c0["carried_from"])
+
+            # Verify stale takes were excluded from continuation_pairs
+            pair_curr_ids = {p["curr_sample_id"] for p in bundle["continuation_pairs"]}
+            self.assertNotIn("0004_seg_0003_stale", pair_curr_ids)
+            self.assertTrue(all(p["lineage_verified"] for p in bundle["continuation_pairs"]))
+            self.assertTrue(all(p["carried_from"] == p["prev_created"] for p in bundle["continuation_pairs"]))
+
+    def test_train_seam_adapter_cli_consumes_h3c_bundles_pairs_and_records_results(self) -> None:
+        from tools.training import h3_standalone_models
+        from tools.training import train as train_mod
+
+        with tempfile.TemporaryDirectory() as tmp:
+            bundles_root = Path(tmp) / "h3_datasets"
+            for seq_idx in range(4):
+                seq_name = f"seam_seq_{seq_idx:02d}"
+                t1 = f"2026-05-0{seq_idx + 1}T12:00:00Z"
+                t2 = f"2026-05-0{seq_idx + 1}T12:01:00Z"
+                _write_h3c_bundle(
+                    bundles_root / f"bundle_{seq_idx:02d}",
+                    sequence=seq_name,
+                    seed=seq_idx + 30,
+                    records=[
+                        {
+                            "sample_id": "0001_seg_0001",
+                            "index": 1,
+                            "stem": "seg_0001",
+                            "created": t1,
+                            "carried_from": None,
+                            "context_frames": 0,
+                            "rating": 2,
+                        },
+                        {
+                            "sample_id": "0002_seg_0002",
+                            "index": 2,
+                            "stem": "seg_0002",
+                            "created": t2,
+                            "carried_from": t1,
+                            "context_frames": 22,
+                            "rating": 5,
+                        },
+                    ],
+                )
+
+            # Create a fast 4-step recipe based on seam_transition_adapter.yaml with rating weighting enabled
+            base_recipe = train_cfg.load_recipe(CONFIGS_DIR / "seam_transition_adapter.yaml")
+            cfg_path = Path(tmp) / "fast_seam.yaml"
+            import yaml
+
+            raw_cfg = yaml.safe_load((CONFIGS_DIR / "seam_transition_adapter.yaml").read_text(encoding="utf-8"))
+            raw_cfg["training"]["steps"] = 4
+            raw_cfg["training"]["batch_size"] = 2
+            raw_cfg["training"]["continuation_pair_prob"] = 0.75
+            raw_cfg["training"]["rating_weights"] = {"2": 0.5, "5": 3.0, "default": 1.0}
+            cfg_path.write_text(yaml.safe_dump(raw_cfg), encoding="utf-8")
+
+            out_dir = Path(tmp) / "out"
+            with (
+                mock.patch.object(train_mod, "_download_checkpoint", return_value="/fake/vae.safetensors"),
+                mock.patch.object(
+                    h3_standalone_models.StandaloneMiniMaxH3VideoVAE,
+                    "from_safetensors",
+                    return_value=_MockVideoVAE(),
+                ),
+            ):
+                rc = training_cli.main(
+                    [
+                        "train",
+                        "--config",
+                        str(cfg_path),
+                        "--dataset",
+                        str(bundles_root),
+                        "--output-dir",
+                        str(out_dir),
+                    ]
+                )
+            self.assertEqual(rc, 0)
+            results_path = out_dir / f"{base_recipe.name}_results.json"
+            self.assertTrue(results_path.is_file())
+            results = json.loads(results_path.read_text(encoding="utf-8"))
+
+            ds = results["dataset"]
+            self.assertEqual(ds["format"], "h3c-dataset-v1")
+            self.assertEqual(ds["bundle_count"], 4)
+            self.assertEqual(ds["num_clips"], 8)
+            self.assertEqual(ds["num_train_clips"], 6)
+            self.assertEqual(ds["num_test_clips"], 2)
+            self.assertEqual(ds["num_verified_continuation_pairs"], 4)
+            self.assertEqual(ds["split_mode"], "sequence")
+            self.assertEqual(set(ds["train_sequences"]) & set(ds["held_out_test_sequences"]), set())
+            self.assertEqual(len(ds["split_assignments"]), 4)
+
+            metrics = results["metrics"]
+            self.assertEqual(metrics["train_continuation_pairs"], 3)
+            self.assertEqual(metrics["test_continuation_pairs"], 1)
+            self.assertGreater(metrics["continuation_pair_samples_used"], 0)
+            self.assertTrue(metrics["rating_weighting_enabled"])
+            self.assertEqual(metrics["max_carry_err"], 0.0)
+
+            # Verify rating_weight_scale helper produces higher weight for higher ratings
+            w_scale, enabled = train_mod._compute_sample_weights(
+                [{"rating": 1}, {"rating": 5}], {"rating_weight_scale": 0.5}
+            )
+            self.assertTrue(enabled)
+            self.assertLess(w_scale[0], w_scale[1])
+
+    def test_train_dit_lora_consumes_verified_continuation_pairs_from_h3c_bundles(self) -> None:
+        import torch.nn as nn
+        from tools.training import h3_standalone_models as h3m
+        from tools.training import train as train_mod
+
+        class _TinyAttn(nn.Module):
+            def __init__(self) -> None:
+                super().__init__()
+                self.qkv_proj = nn.Linear(24, 24)
+                self.out_proj = nn.Linear(24, 24)
+
+        class _TinyBlock(nn.Module):
+            def __init__(self) -> None:
+                super().__init__()
+                self.attn = _TinyAttn()
+
+        class _TinyDiT(nn.Module):
+            def __init__(self) -> None:
+                super().__init__()
+                self.blocks = nn.ModuleList([_TinyBlock() for _ in range(50)])
+                self.grad_from_block = 0
+                self.use_checkpointing = False
+
+            def forward_video_continuation(self, z_noisy: torch.Tensor, sigma: float, mask: torch.Tensor) -> torch.Tensor:
+                # Apply target block projections so LoRA parameters receive gradients
+                x = z_noisy.permute(0, 2, 3, 4, 1)  # [B, T, H, W, 24]
+                for idx in (20, 24, 28, 32, 36, 40, 44, 47):
+                    x = self.blocks[idx].attn.out_proj(self.blocks[idx].attn.qkv_proj(x))
+                return x.permute(0, 4, 1, 2, 3)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            bundles_root = Path(tmp) / "h3_datasets"
+            for seq_idx in range(3):
+                seq_name = f"lora_seq_{seq_idx:02d}"
+                t1 = f"2026-06-0{seq_idx + 1}T08:00:00Z"
+                t2 = f"2026-06-0{seq_idx + 1}T08:01:00Z"
+                _write_h3c_bundle(
+                    bundles_root / f"bundle_{seq_idx:02d}",
+                    sequence=seq_name,
+                    seed=seq_idx + 50,
+                    records=[
+                        {
+                            "sample_id": "0001_seg_0001",
+                            "index": 1,
+                            "stem": "seg_0001",
+                            "created": t1,
+                            "carried_from": None,
+                            "context_frames": 0,
+                            "rating": 3,
+                        },
+                        {
+                            "sample_id": "0002_seg_0002",
+                            "index": 2,
+                            "stem": "seg_0002",
+                            "created": t2,
+                            "carried_from": t1,
+                            "context_frames": 22,
+                            "rating": 5,
+                        },
+                    ],
+                )
+
+            recipe = train_cfg.load_recipe(CONFIGS_DIR / "seam_continuity_lora.yaml")
+            fast_training = dict(recipe.training)
+            fast_training["steps"] = 3
+            fast_training["steps_16gb"] = 3
+            fast_training["continuation_pair_prob"] = 1.0
+            fast_training["rating_weight_scale"] = 0.25
+            fast_recipe = train_cfg.TrainingRecipe(
+                schema_version=recipe.schema_version,
+                name=recipe.name,
+                description=recipe.description,
+                kind=recipe.kind,
+                artifact=recipe.artifact,
+                base_checkpoints=recipe.base_checkpoints,
+                dataset=recipe.dataset,
+                runtime=recipe.runtime,
+                model=recipe.model,
+                training=fast_training,
+                evaluation={"eval_sigmas": [0.5], "max_eval_windows": 2, "max_eval_windows_16gb": 2},
+                source_path=recipe.source_path,
+            )
+            plan = train_cfg.resolve_runtime_plan(fast_recipe, gpu_info=train_cfg.GPUInfo(cuda_available=False))
+            out_dir = Path(tmp) / "lora_out"
+
+            with (
+                mock.patch.object(train_mod, "_download_checkpoint", return_value="fake.safetensors"),
+                mock.patch.object(h3m.StandaloneMiniMaxH3DiT, "from_safetensors", return_value=_TinyDiT()),
+            ):
+                out_path, metrics = train_mod.train_dit_lora(fast_recipe, plan, bundles_root, out_dir)
+
+            self.assertTrue(out_path.is_file())
+            self.assertEqual(metrics["train_continuation_pairs"], 2)
+            self.assertEqual(metrics["test_continuation_pairs"], 1)
+            self.assertEqual(metrics["continuation_pair_samples_used"], 3)
+            self.assertTrue(metrics["rating_weighting_enabled"])
+            ds = metrics["_dataset_summary"]
+            self.assertEqual(ds["format"], "h3c-dataset-v1")
+            self.assertEqual(ds["bundle_count"], 3)
+            self.assertEqual(set(ds["train_sequences"]) & set(ds["held_out_test_sequences"]), set())
 
 
 class LoRAFormattingAndManifestTests(unittest.TestCase):
