@@ -112,16 +112,24 @@ const FOCUS_CSS = `
   --h3c-focus-width: 2px;
   --h3c-focus-offset: 1px;
   --h3c-focus-offset-inset: -2px;
+  --h3c-placeholder: #9ca5b5;
+  --h3c-action-muted: #939cab;
 }
-:where(.h3cx-studio, .h3cl-dialog, .h3cc-popover, .h3csm, .h3cet-root, .h3ctk-root) :where(a[href], button, input, select, textarea, summary, [tabindex]:not([tabindex="-1"]), [role="separator"]):focus-visible {
+:where([data-h3c-surface], .h3cx-studio, .h3cl-dialog, .h3cd-dialog, .h3csb-dialog, .h3cc-popover, .h3csm, .h3cet-root, .h3ctk-root) :where(a[href], button, input, select, textarea, summary, [tabindex]:not([tabindex="-1"]), [role="separator"]):focus-visible {
   outline: var(--h3c-focus-width) solid var(--h3c-focus-color);
   outline-offset: var(--h3c-focus-offset);
+}
+:where([data-h3c-surface], .h3cx-studio, .h3cl-dialog, .h3cd-dialog, .h3csb-dialog, .h3cc-popover, .h3csm, .h3cet-root, .h3ctk-root) :where(input, textarea)::placeholder {
+  color: var(--h3c-placeholder);
+  opacity: 1;
 }
 @media (forced-colors: active) {
   :root {
     --h3c-focus-color: Highlight;
+    --h3c-placeholder: GrayText;
+    --h3c-action-muted: ButtonText;
   }
-  :where(.h3cx-studio, .h3cl-dialog, .h3cc-popover, .h3csm, .h3cet-root, .h3ctk-root) :where(a[href], button, input, select, textarea, summary, [tabindex]:not([tabindex="-1"]), [role="separator"]):focus-visible {
+  :where([data-h3c-surface], .h3cx-studio, .h3cl-dialog, .h3cd-dialog, .h3csb-dialog, .h3cc-popover, .h3csm, .h3cet-root, .h3ctk-root) :where(a[href], button, input, select, textarea, summary, [tabindex]:not([tabindex="-1"]), [role="separator"]):focus-visible {
     outline: var(--h3c-focus-width) solid Highlight;
     outline-offset: var(--h3c-focus-offset);
   }
@@ -140,7 +148,7 @@ export function ensureFocusStyle() {
 const SR_ONLY_STYLE_ID = 'h3c-dom-sr-only-style';
 const SR_ONLY_CSS = '.h3c-sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);clip-path:inset(50%);white-space:nowrap;border:0}';
 
-function ensureSrOnlyStyle() {
+export function ensureSrOnlyStyle() {
   if (typeof document === 'undefined' || !document.head || document.getElementById?.(SR_ONLY_STYLE_ID)) return;
   const style = document.createElement('style');
   style.id = SR_ONLY_STYLE_ID;

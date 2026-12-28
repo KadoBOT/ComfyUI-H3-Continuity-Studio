@@ -1,30 +1,30 @@
-import {decorateIcon, icon} from './h3c_icons.mjs?v=bac99a254edb';
-import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=ca5e57077a4e';
-import {LibraryManager} from './h3c_library_manager.mjs?v=0f0852d7b9ea';
-import {rememberDisclosures} from './h3c_switch_section.mjs?v=291f5af356f7';
+import {decorateIcon, icon} from './h3c_icons.mjs?v=25a0c476d0fe';
+import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=910cb8ad4285';
+import {LibraryManager} from './h3c_library_manager.mjs?v=bafe3cd4bc03';
+import {rememberDisclosures} from './h3c_switch_section.mjs?v=04e3bb4043b7';
 // The Studio: the page's one full-window view of a Timeline. While open it holds the editor's regions, and the linked
 // Story's actions, story and files, in its own layout, and it gives each one back to the place it came from when it
 // closes, opens another Timeline or the Timeline's Story changes. Its Story page edits the Story node's inputs.
 import { estimateRemainingMs, formatDuration, liveBadge, progressText, watchStatus } from './h3c_render_watch.mjs?v=02c72ef66e6b';
 import { isBatchActive, isBatchNotice, isBatchPaused, isBatchPausedOnError, isBatchRecoverable } from './h3c_batch_client.mjs?v=6a3d9fde19aa';
-import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=eced5818dfb5';
+import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=61d32f6753d0';
 import { templateRow } from './h3c_templates.mjs?v=f06546885f92';
-import { ideaImagesRow } from './h3c_idea_images.mjs?v=bdcecb61d371';
+import { ideaImagesRow } from './h3c_idea_images.mjs?v=7dc725c68173';
 import { formatCastChanges } from './h3c_story_client.mjs?v=3d4cb81d25b3';
-import { addBox, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, removeBridge, soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=e6e5c3d2a3c5';
+import { addBox, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, removeBridge, soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=0c549fb90c70';
 import * as tracks from './h3c_tracks.mjs?v=4b50c85b60ed';
 
-import { draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=c44d3ed350e1';
-import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3c_sequence_player.mjs?v=30f1f569dbfb';
-import {historyShortcut} from './h3c_history.mjs?v=2875da57f3c6';
-import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=78b9043141ac';
+import { draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=67111cef0519';
+import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3c_sequence_player.mjs?v=eae60c4b0cff';
+import {historyShortcut} from './h3c_history.mjs?v=186382e1fc31';
+import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {captureFocusOrigin, focusSurface, restoreFocus} from './h3c_focus.mjs?v=f52e67a0f441';
-import {bindSplitter, bindTablist} from './h3c_a11y.mjs?v=7f4e013f154a';
+import {bindActionButton, bindSplitter, bindTablist, createLiveAnnouncer} from './h3c_a11y.mjs?v=242e8d44e500';
 import {createModalFocusManager} from './h3c_focus_trap.mjs?v=a396242629cf';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
-import {StageTransport} from './h3c_transport.mjs?v=8b1a15307690';
-import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=2bdf3a2809b6';
-import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=b84e0de6e49f';
+import {StageTransport} from './h3c_transport.mjs?v=0d61a204633d';
+import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=c00dcb58d25d';
+import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=a7f3e6ee9e61';
 
 // Strict input-focus guard for NLE keyboard shortcuts (INPUT|TEXTAREA|SELECT or contenteditable).
 export function isEditableTarget(node) {
@@ -1338,7 +1338,6 @@ export class Studio {
     this.pinMenu.hidden = true;
     views.append(viewTrack, this.bridgeViewButton, this.exportMenuWrap, this.switchButton, this.fullLinks, this.continuousExportLinks, this.takeLinks, this.pinMenu);
     this.exportStatus = el('div', 'h3cx-export-status');
-    this.exportStatus.setAttribute('role', 'status');
     this.exportProgress = el('progress');
     this.exportProgress.setAttribute('aria-label', 'Assembling video');
     this.exportMessage = el('span');
@@ -1597,10 +1596,12 @@ export class Studio {
     const zoom = el('span', 'h3cx-zoom');
     zoom.setAttribute('role', 'group'); zoom.setAttribute('aria-label', 'Timeline zoom');
     zoom.append(this.zoomOut, this.zoomText, this.zoomIn, this.zoomFit);
-    this.markerButton = button('', 'Add marker (M)', () => {
-      this.markerButton.blur?.();
+    this.markerButton = el('button', 'h3ct-button h3cx-marker-btn');
+    this.markerButton.type = 'button';
+    this.markerButton.title = 'Add marker (M)';
+    bindActionButton(this.markerButton, () => {
       this.addOrEditMarkerAtPlayhead();
-    }, 'h3cx-marker-btn');
+    });
     decorateIcon(this.markerButton, 'marker', 'Add marker (M)');
     this.transport.toolsSlot.append(this.markerButton);
     this.sizeMatchBanner = el('div', 'h3cx-size-match-banner');
@@ -1627,9 +1628,12 @@ export class Studio {
     this.splitTrack = this.splitter('track', 'h', 'Timeline height');
     this.buildLivePip();
     this.toasts = el('div', 'h3cx-toasts');
+    this.toasts.setAttribute('role', 'region');
     this.toasts.setAttribute('aria-label', 'Studio notifications');
     this.toasts.append(this.syncNoticeBanner, this.sizeMatchBanner, activity, this.exportStatus);
     root.append(bar, this.conflictBanner, this.notice, main, this.splitTrack, this.track, this.mobileNav, this.toasts, this.livePip);
+    this.announcer = createLiveAnnouncer({container: root});
+    this._lastExportAnnouncement = '';
     this.applyLayout();
     // Ctrl + scroll over the lane zooms about the pointer; plain scroll still pans.
     // Coalesce burst wheel events per animation frame to prevent layout thrashing on fast trackpad/wheel zooms.
@@ -2234,6 +2238,9 @@ export class Studio {
       ? autoHideMs : 0;
     this._syncActivityVisibility();
     this._resumeActivityTimer();
+    if (text) {
+      this.announcer?.announce(text, {politeness: isError ? 'assertive' : 'polite'});
+    }
   }
 
   hideActivity() {
@@ -2790,7 +2797,9 @@ export class Studio {
   }
 
   showProjectError(error) {
+    ensureFocusStyle();
     const dialog = this.projectErrorDialog = el('dialog', 'h3cx-new-project');
+    dialog.setAttribute('data-h3c-surface', '');
     dialog.setAttribute('aria-labelledby', 'h3cx-project-error-title');
     const message = el('p', null, error?.message ?? String(error));
     message.setAttribute('role', 'alert');
@@ -2992,6 +3001,8 @@ export class Studio {
     this.hideConflictBanner();
     this.hideSyncNotice();
     this.hideActivity();
+    this.announcer?.clear?.();
+    this._lastExportAnnouncement = '';
     this._clearProgressTick?.();
     this._resetLivePip?.();
     this.trimmingPointer = null;
@@ -3393,11 +3404,22 @@ export class Studio {
       this._lastExportError = '';
     }
     const suppressed = Boolean(!building && err && err === this._dismissedExportError);
-    setText(this.exportMessage, suppressed ? '' : message);
+    const visibleMessage = suppressed ? '' : message;
+    const isError = Boolean(!building && err && !suppressed);
+    setText(this.exportMessage, visibleMessage);
     this.exportProgress.hidden = !building;
     if (this.exportDismissBtn) this.exportDismissBtn.hidden = building || !err || suppressed;
-    this.exportStatus.classList.toggle('is-error', Boolean(!building && err && !suppressed));
+    this.exportStatus.classList.toggle('is-error', isError);
     this.exportStatus.hidden = !this.exportMessage.textContent;
+    if (visibleMessage) {
+      const announceKey = `${isError ? 'err' : 'info'}:${visibleMessage}`;
+      if (announceKey !== this._lastExportAnnouncement) {
+        this._lastExportAnnouncement = announceKey;
+        this.announcer?.announce(visibleMessage, {politeness: isError ? 'assertive' : 'polite'});
+      }
+    } else {
+      this._lastExportAnnouncement = '';
+    }
   }
 
   openFullView() {
@@ -4820,7 +4842,6 @@ export class Studio {
     this._storyBusy = false;
 
     const statusEl = this.storyStatusEl = el('p', 'h3cx-note');
-    statusEl.setAttribute('aria-live', 'polite');
     const progressBar = this.storyProgressBar = el('progress');
     progressBar.setAttribute('aria-label', 'Story generation progress');
     progressBar.hidden = true;
@@ -4829,7 +4850,7 @@ export class Studio {
     const resultsEl = this.storyResultsEl = el('div', 'h3cx-story-results');
     resultsEl.hidden = true;
 
-    const setStatus = (msg, {running = false, current = null, total = null} = {}) => {
+    const setStatus = (msg, {running = false, current = null, total = null, error = false} = {}) => {
       setText(statusEl, msg || '');
       setText(this.writerMessage, msg || '');
       if (running) {
@@ -4845,6 +4866,12 @@ export class Studio {
       }
       this._syncStoryProgressRow();
       this._syncActivityVisibility();
+      if (msg) {
+        this.announcer?.announce(msg, {
+          politeness: error ? 'assertive' : 'polite',
+          dedupe: !error,
+        });
+      }
     };
 
     const readStoryOptions = () => {
@@ -4877,7 +4904,7 @@ export class Studio {
         this.refreshNativeStory();
         this.refresh();
       } catch (err) {
-        setStatus(err?.message ?? String(err), {running: false});
+        setStatus(err?.message ?? String(err), {running: false, error: true});
       } finally {
         this._storyBusy = false;
         syncActionButtons();

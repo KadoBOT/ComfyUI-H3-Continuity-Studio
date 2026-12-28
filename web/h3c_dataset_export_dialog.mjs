@@ -1,10 +1,11 @@
 // Shared Studio training dataset & multi-project corpus export dialog (<dialog class="h3cd-dialog">).
 // Used by both Studio's Project panel (single project) and the Library Manager (multi-project & folder corpora).
-import {ensureFocusStyle} from './h3c_dom.mjs?v=78b9043141ac';
+import {ensureFocusStyle} from './h3c_dom.mjs?v=59dbfd6fe908';
+import {createLiveAnnouncer} from './h3c_a11y.mjs?v=242e8d44e500';
 import {createModalFocusManager} from './h3c_focus_trap.mjs?v=a396242629cf';
 
 let nextDatasetDialogId = 0;
-const STYLE_ID = 'h3cd-style';
+const STYLE_ID = 'h3cd-dataset-export-style';
 
 const CSS = `
 .h3cd-dialog:not([open]) { display: none; }
@@ -90,7 +91,7 @@ const CSS = `
 .h3cd-btn-primary {
   background: #2f6fe4; border-color: #4d88ff; color: #ffffff; font-weight: 600;
 }
-.h3cd-btn-primary:hover:not(:disabled) { background: #3d7cf0; }
+.h3cd-btn-primary:hover:not(:disabled) { background: #2660cc; }
 .h3cd-btn-close {
   min-width: 30px; min-height: 30px; padding: 0; font-size: 18px; line-height: 1;
 }
@@ -137,6 +138,7 @@ export class DatasetExportDialog {
   constructor() {
     this.dialog = null;
     this.focusManager = null;
+    this.announcer = null;
     this.isOpen = false;
     this._exporting = false;
     this._idPrefix = `h3cd-${++nextDatasetDialogId}`;
@@ -158,6 +160,7 @@ export class DatasetExportDialog {
     const isCorpus = mode === 'corpus' || mode === 'folder';
     const titleId = `${this._idPrefix}-title`;
     const dialog = el('dialog', 'h3cd-dialog');
+    dialog.setAttribute('data-h3c-surface', '');
     dialog.setAttribute('aria-modal', 'true');
     dialog.setAttribute('aria-labelledby', titleId);
     dialog.dataset.mode = mode;
@@ -277,8 +280,6 @@ export class DatasetExportDialog {
     body.append(splitSection);
 
     const resultBox = el('div', 'h3cd-result');
-    resultBox.setAttribute('role', 'status');
-    resultBox.setAttribute('aria-live', 'polite');
     resultBox.hidden = true;
     body.append(resultBox);
 
@@ -329,8 +330,9 @@ export class DatasetExportDialog {
         const dest = res?.output_dir ?? '';
         resultBox.hidden = false;
         resultBox.removeAttribute('data-error');
+        const summaryText = `Exported ${exported} ${exported === 1 ? 'sample' : 'samples'} (${skipped} skipped).`;
         resultBox.append(
-          el('div', null, `Exported ${exported} ${exported === 1 ? 'sample' : 'samples'} (${skipped} skipped).`),
+          el('div', null, summaryText),
         );
         if (dest) {
           resultBox.append(el('div', 'h3cd-result-path', dest));
@@ -343,11 +345,14 @@ export class DatasetExportDialog {
           const splitText = `Splits — Train: ${trainSeqs.length} seq (${trainCount} samples)${trainSeqs.length ? ` [${trainSeqs.join(', ')}]` : ''} · Test: ${testSeqs.length} seq (${testCount} samples)${testSeqs.length ? ` [${testSeqs.join(', ')}]` : ''}`;
           resultBox.append(el('div', 'h3cd-result-splits', splitText));
         }
+        this.announcer?.announce(summaryText, {politeness: 'polite'});
         onSuccess?.(res);
       } catch (err) {
+        const errorText = err?.message || String(err);
         resultBox.hidden = false;
         resultBox.setAttribute('data-error', 'true');
-        resultBox.append(el('div', null, err?.message || String(err)));
+        resultBox.append(el('div', null, errorText));
+        this.announcer?.announce(errorText, {politeness: 'assertive'});
       } finally {
         this._exporting = false;
         exportBtn.disabled = false;
@@ -358,6 +363,7 @@ export class DatasetExportDialog {
     exportBtn.addEventListener('click', runExport);
     foot.append(cancelBtn, exportBtn);
     dialog.append(head, body, foot);
+    this.announcer = createLiveAnnouncer({container: dialog});
 
     dialog.addEventListener('keydown', (event) => {
       event.stopPropagation();
@@ -402,6 +408,8 @@ export class DatasetExportDialog {
       // ignore focus restoration errors in detached DOMs
     }
     this.focusManager = null;
+    this.announcer?.destroy?.();
+    this.announcer = null;
     try {
       if (typeof dialog.close === 'function' && dialog.open) dialog.close();
     } catch {

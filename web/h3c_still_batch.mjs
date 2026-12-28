@@ -1,12 +1,13 @@
 // Batch still generation: chronological target planning, sequential ImageJobClient runner, and toolbar/dialog UI.
-import * as model from './h3c_timeline_model.mjs?v=e6e5c3d2a3c5';
+import * as model from './h3c_timeline_model.mjs?v=0c549fb90c70';
 import * as tracks from './h3c_tracks.mjs?v=4b50c85b60ed';
-import {frameTargets, endpointGuide, endpointReference, applyFrameGuide} from './h3c_shot_preview.mjs?v=e6e5c3d2a3c5';
-import {preparedStillPrompt} from './h3c_still_prompt_preparation.mjs?v=968abb6b7359';
+import {frameTargets, endpointGuide, endpointReference, applyFrameGuide} from './h3c_shot_preview.mjs?v=0c549fb90c70';
+import {preparedStillPrompt} from './h3c_still_prompt_preparation.mjs?v=0eb7d7b69385';
 import {acceptSceneAnchor} from './h3c_still_scene.mjs?v=0906bb5de9d7';
-import {preparationOf, requiredAssets} from './h3c_reference_preparation.mjs?v=8f60358ef0c7';
-import {decorateIcon, setIconLabel} from './h3c_icons.mjs?v=bac99a254edb';
-import {setText} from './h3c_dom.mjs?v=78b9043141ac';
+import {preparationOf, requiredAssets} from './h3c_reference_preparation.mjs?v=458d6e0db44b';
+import {decorateIcon, setIconLabel} from './h3c_icons.mjs?v=25a0c476d0fe';
+import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
+import {createLiveAnnouncer} from './h3c_a11y.mjs?v=242e8d44e500';
 import {stageLabel, formatDuration, estimateRemainingMs, watchStatus} from './h3c_render_watch.mjs?v=02c72ef66e6b';
 
 const TERMINAL_STATES = new Set(['complete', 'failed', 'cancelled']);
@@ -41,7 +42,7 @@ const CSS = `
 .h3csb-badge{padding:1px 6px;border-radius:9px;background:#ffffff12;color:#c9d1dd;font-size:11px;white-space:nowrap}
 .h3csb-badge.guide{background:#244838;color:#9de2be}
 .h3csb-badge.candidate{background:#2a3a55;color:#c5dcff}
-.h3csb-badge.disabled{background:#343a46;color:#9aa3b2}
+.h3csb-badge.disabled{background:#343a46;color:#b8c0ce}
 .h3csb-badge.missing{background:#3d2f1e;color:#f0c47a}
 .h3csb-badge.failed{background:#522026;color:#ffb4ab;border:1px solid rgba(255,180,171,.3)}
 .h3csb-option-wrap{display:flex;flex-direction:column;gap:2px;padding:8px 10px;border:1px solid #2c313c;border-radius:6px;background:#15171c}
@@ -859,6 +860,7 @@ function el(tag, className, text) {
 }
 
 function ensureStyle() {
+  ensureFocusStyle();
   if (typeof document === 'undefined' || !document.head || document.getElementById(STYLE_ID)) return;
   const style = el('style');
   style.id = STYLE_ID;
@@ -943,6 +945,7 @@ export class StillBatchControl {
 
   buildDialog() {
     const dialog = this.dialog = el('dialog', 'h3csb-dialog');
+    dialog.setAttribute('data-h3c-surface', '');
     dialog.setAttribute('aria-label', 'Batch generate stills');
     dialog.addEventListener('keydown', (event) => {
       event.stopPropagation();
@@ -1024,12 +1027,10 @@ export class StillBatchControl {
     this.progressWarnEl.hidden = true;
     this.progressHeadEl.append(this.progressTextEl, this.progressWarnEl);
     this.progressAlertEl = el('div', 'h3csb-alert');
-    this.progressAlertEl.setAttribute('role', 'alert');
     this.progressAlertEl.hidden = true;
     this.progressWrap.append(this.progressEl, this.progressHeadEl, this.progressAlertEl);
 
     this.dialogStatusEl = el('p', 'h3csb-status');
-    this.dialogStatusEl.setAttribute('role', 'status');
     this.dialogStatusEl.hidden = true;
     this.warningsEl = el('ul', 'h3csb-warnings');
     this.warningsEl.hidden = true;
@@ -1070,6 +1071,9 @@ export class StillBatchControl {
 
     dialog.append(head, this.scopesEl, this.kindsEl, this.listEl, optionWrap, this.progressWrap,
       this.dialogStatusEl, this.warningsEl, foot);
+    this.dialogAnnouncer = createLiveAnnouncer({container: dialog});
+    this._lastProgressAlert = '';
+    this._lastDialogStatus = '';
   }
 
   entries() {
@@ -1104,6 +1108,7 @@ export class StillBatchControl {
 
   open() {
     if (!this.host?.startStillBatch) return;
+    ensureStyle();
     if (!this.dialog.parentNode) {
       const mount = (typeof document !== 'undefined' ? document.body : null) ?? this.root;
       mount.append(this.dialog);
@@ -1118,6 +1123,9 @@ export class StillBatchControl {
   }
 
   close() {
+    this.dialogAnnouncer?.clear?.();
+    this._lastProgressAlert = '';
+    this._lastDialogStatus = '';
     if (this.dialog.open) {
       this.dialog.close?.();
       this.dialog.open = false;
@@ -1165,6 +1173,7 @@ export class StillBatchControl {
     } catch (err) {
       this.message = err?.message ?? String(err);
       this.error = true;
+      this._lastDialogStatus = '';
     } finally {
       this.render();
     }
@@ -1174,6 +1183,7 @@ export class StillBatchControl {
     if (!this.host?.skipStillBatchItem) return;
     this.message = '';
     this.error = false;
+    this._lastDialogStatus = '';
     this.render();
     try {
       const outcome = await this.host.skipStillBatchItem();
@@ -1181,6 +1191,7 @@ export class StillBatchControl {
     } catch (err) {
       this.message = err?.message ?? String(err);
       this.error = true;
+      this._lastDialogStatus = '';
     } finally {
       this.render();
     }
@@ -1190,6 +1201,7 @@ export class StillBatchControl {
     if (!this.host?.cancelStillBatch) return;
     const outcome = this.host.cancelStillBatch();
     this._handleOutcome(outcome);
+    this._lastDialogStatus = '';
     this.render();
   }
 
@@ -1198,6 +1210,7 @@ export class StillBatchControl {
     if (this.editor?.promptDraftsReady?.() === false) {
       this.message = 'Finish or discard the unsaved prompt fields before generating stills.';
       this.error = true;
+      this._lastDialogStatus = '';
       this.render();
       return;
     }
@@ -1207,11 +1220,13 @@ export class StillBatchControl {
     if (!items.length) {
       this.message = 'Select at least one eligible still to generate.';
       this.error = true;
+      this._lastDialogStatus = '';
       this.render();
       return;
     }
     this.message = '';
     this.error = false;
+    this._lastDialogStatus = '';
     this.render();
     try {
       const outcome = await this.host.startStillBatch(items, {autoAccept: this.autoAccept});
@@ -1219,6 +1234,7 @@ export class StillBatchControl {
     } catch (err) {
       this.message = err?.message ?? String(err);
       this.error = true;
+      this._lastDialogStatus = '';
     } finally {
       this.customSelection = false;
       this.selectedKeys = null;
@@ -1404,36 +1420,49 @@ export class StillBatchControl {
       const status = watchStatus(watch);
       this.progressEl.max = Math.max(1, batch.total);
       this.progressEl.value = stillBatchProgressValue(batch, watch);
-      setText(
-        this.progressTextEl,
-        stillBatchProgressText(batch, watch, this._watchOptions()),
-      );
+      const progressCopy = stillBatchProgressText(batch, watch, this._watchOptions());
+      setText(this.progressTextEl, progressCopy);
+      if (progressCopy) {
+        this.dialogAnnouncer?.announce(progressCopy, {politeness: 'polite', dedupe: true});
+      }
       this._syncWarnPill(this.progressWarnEl, isPaused ? null : status);
       if (isPaused) {
         const failedLabel = batch.failedItem?.label ?? batch.current?.label ?? 'Still';
         const nextItem = batch.items?.[batch.index + 1];
         const skipCopy = nextItem ? `skip to ${nextItem.label}` : 'skip';
         const reason = cleanLine(batch.error) || 'generation failed';
-        setText(
-          this.progressAlertEl,
-          `${failedLabel} failed: ${reason}. Retry this still, ${skipCopy}, or cancel.`,
-        );
+        const alertCopy = `${failedLabel} failed: ${reason}. Retry this still, ${skipCopy}, or cancel.`;
+        setText(this.progressAlertEl, alertCopy);
         this.progressAlertEl.hidden = false;
+        if (alertCopy && alertCopy !== this._lastProgressAlert) {
+          this._lastProgressAlert = alertCopy;
+          this.dialogAnnouncer?.announce(alertCopy, {politeness: 'assertive'});
+        }
       } else {
         this.progressAlertEl.hidden = true;
         setText(this.progressAlertEl, '');
+        this._lastProgressAlert = '';
       }
     } else {
       this._syncWarnPill(this.progressWarnEl, null);
       this.progressAlertEl.hidden = true;
       setText(this.progressAlertEl, '');
+      this._lastProgressAlert = '';
     }
 
     const lastOutcome = !batch ? this.host?.stillBatchOutcome?.() : null;
     const statusText = !batch ? (this.message || lastOutcome?.error || '') : '';
+    const isStatusError = Boolean(this.error || lastOutcome?.state === 'failed');
     this.dialogStatusEl.hidden = !statusText;
-    this.dialogStatusEl.classList.toggle('error', Boolean(this.error || lastOutcome?.state === 'failed'));
+    this.dialogStatusEl.classList.toggle('error', isStatusError);
     setText(this.dialogStatusEl, statusText);
+    const statusKey = statusText ? `${isStatusError ? 'err' : 'info'}:${statusText}` : '';
+    if (statusText && statusKey !== this._lastDialogStatus) {
+      this._lastDialogStatus = statusKey;
+      this.dialogAnnouncer?.announce(statusText, {politeness: isStatusError ? 'assertive' : 'polite'});
+    } else if (!statusText) {
+      this._lastDialogStatus = '';
+    }
 
     const warnings = batch ? batch.warnings : (lastOutcome?.warnings ?? []);
     this.warningsEl.hidden = !warnings.length;
@@ -1469,6 +1498,7 @@ export class StillBatchControl {
 
   destroy() {
     this.close();
+    this.dialogAnnouncer?.destroy?.();
     this.dialog.remove();
   }
 }

@@ -1,10 +1,10 @@
-import {icon,iconButton} from './h3c_icons.mjs?v=bac99a254edb';
-import {openImageLightbox} from './h3c_reference_pictures.mjs?v=6b7e9a187dca';
+import {icon,iconButton} from './h3c_icons.mjs?v=25a0c476d0fe';
+import {openImageLightbox} from './h3c_reference_pictures.mjs?v=29305115bf77';
 import {SHEET_LAYOUT_CHOICES,sheetLayoutPicture} from './h3c_sheet_layouts.mjs?v=0db8977322c8';
 import {stringifyJSON,seedValue} from './h3c_project.mjs?v=e208a8947e2d';
 import {ImageJobClient} from './h3c_image_jobs.mjs?v=23d3e1bb0ccf';
-import {setAccessibleLabel} from './h3c_dom.mjs?v=78b9043141ac';
-import {bindTablist} from './h3c_a11y.mjs?v=7f4e013f154a';
+import {setAccessibleLabel} from './h3c_dom.mjs?v=59dbfd6fe908';
+import {bindTablist,wireRadioGroup} from './h3c_a11y.mjs?v=242e8d44e500';
 
 let nextRefPrepId = 0;
 export const REFERENCE_CATEGORIES = ['cast','locations','props'];
@@ -433,15 +433,25 @@ export class ReferencePreparationPanel {
       const custom=part.choice==='custom';
       // A character sheet follows one of the layouts below; the pictures only show where the studies sit.
       if(part.choices) {
-        const group=element('div','h3cr-layouts');group.setAttribute('role','radiogroup');group.setAttribute('aria-label','Sheet layout for '+row.name);
+        const group=element('div','h3cr-layouts');
+        const layoutItems=[];
         for(const choice of SHEET_LAYOUT_CHOICES.filter(c=>part.choices.includes(c.id))) {
           const pick=element('button','h3cr-layout');pick.type='button';pick.setAttribute('role','radio');pick.setAttribute('aria-checked',String(part.choice===choice.id));
           pick.setAttribute('aria-label',choice.label);pick.disabled=readonly||!part.enabled;pick.dataset.layout=choice.id;
+          pick.dataset.focus=`${row.key}:part:${part.id}:layout:${choice.id}`;
           const picture=element('img');picture.src=sheetLayoutPicture(choice.id);picture.alt='';picture.draggable=false;
           pick.append(picture,element('span',null,choice.label));
           pick.addEventListener('click',()=>{if(part.choice!==choice.id)edit(part.id,{choice:choice.id,text:null});});
           group.append(pick);
+          layoutItems.push({key:choice.id,radio:pick});
         }
+        wireRadioGroup({
+          container:group,
+          items:layoutItems,
+          activeKey:part.choice,
+          label:'Sheet layout for '+row.name,
+          onSelect:(choiceId)=>{if(part.choice!==choiceId)edit(part.id,{choice:choiceId,text:null});},
+        });
         item.append(group);
       }
       const text=element('textarea','h3ct-text');text.rows=part.id==='layout'?(custom?8:14):3;text.value=this.drafts.get(row.key+':'+part.id)??part.text;

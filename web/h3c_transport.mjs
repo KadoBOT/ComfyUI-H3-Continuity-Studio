@@ -1,8 +1,9 @@
 // Compact NLE transport & non-destructive editing bar mounted inside the Studio Timeline footer.
 // Emits custom events (`h3c-range-set`, `h3c-split`, `h3c-branch`, `h3c-freeze`, `h3c-edit-chunk`, `h3c-toggle-loop`,
 // plus playback events) and exposes `registerAction()` for Milestone 2 surgical quick-create actions.
-import { setText } from './h3c_dom.mjs?v=78b9043141ac';
-import { decorateIcon, icon, setIconLabel } from './h3c_icons.mjs?v=bac99a254edb';
+import { setText } from './h3c_dom.mjs?v=59dbfd6fe908';
+import { decorateIcon, icon, setIconLabel } from './h3c_icons.mjs?v=25a0c476d0fe';
+import { bindActionButton, syncToggleButton } from './h3c_a11y.mjs?v=242e8d44e500';
 
 const STYLE_ID = 'h3c-transport-style';
 const FPS = 24;
@@ -152,9 +153,7 @@ export class StageTransport {
       const node = el('button', `h3ct-button ${className}`.trim(), label);
       node.type = 'button';
       if (title) node.title = title;
-      node.addEventListener('click', (event) => {
-        event.preventDefault();
-        event.currentTarget?.blur?.();
+      bindActionButton(node, (event) => {
         onClick(event);
       });
       return node;
@@ -183,8 +182,13 @@ export class StageTransport {
     );
 
     this.playButton = iconBtn('play', 'Play', 'Play (Space)', () => emit('h3c-transport-play', {}), 'h3c-tr-play');
-    this.playButton.setAttribute('aria-label', 'Play');
-    this.playButton.setAttribute('aria-pressed', 'false');
+    syncToggleButton(this.playButton, {
+      pressed: false,
+      label: 'Play',
+      title: 'Play (Space)',
+      iconKey: 'play',
+      createIcon: icon,
+    });
 
     this.stepFwdButton = iconBtn(
       'stepFwd',
@@ -200,8 +204,8 @@ export class StageTransport {
     this.fwdButton.append(this.fwdSpeedEl);
     this.fwdButton.setAttribute('aria-pressed', 'false');
 
-    this.timecodeEl = el('output', 'h3c-tr-timecode', formatTimecode(0, this.fps));
-    this.timecodeEl.setAttribute('aria-label', 'Playhead timecode and frame');
+    this.timecodeEl = el('span', 'h3c-tr-timecode', formatTimecode(0, this.fps));
+    this.timecodeEl.title = 'Playhead timecode and frame';
 
     const playbackGroup = el('div', 'h3c-tr-group h3c-tr-playback');
     playbackGroup.append(this.revButton, this.stepBackButton, this.playButton, this.stepFwdButton, this.fwdButton, this.timecodeEl);
@@ -289,9 +293,7 @@ export class StageTransport {
     if (iconName) decorateIcon(node, iconName, textLabel, { text: true });
     node.dataset.actionId = String(id);
     if (title) node.title = title;
-    node.addEventListener('click', (ev) => {
-      ev.preventDefault();
-      ev.currentTarget?.blur?.();
+    bindActionButton(node, (ev) => {
       const detail = this.snapshot();
       if (typeof onClick === 'function') onClick(detail, ev);
       if (event) this.root.dispatchEvent(new CustomEvent(event, { bubbles: true, detail }));
@@ -327,16 +329,14 @@ export class StageTransport {
 
     setText(this.timecodeEl, formatTimecode(this.frame ?? 0, this.fps));
 
-    if (this._playIconPlaying !== this.playing) {
-      this._playIconPlaying = this.playing;
-      const nextSvg = icon(this.playing ? 'pause' : 'play');
-      const oldSvg = this.playButton.firstElementChild;
-      if (oldSvg) this.playButton.replaceChild(nextSvg, oldSvg);
-      else this.playButton.prepend(nextSvg);
-    }
-    setIconLabel(this.playButton, this.playing ? 'Pause (Space)' : 'Play (Space)');
-    this.playButton.setAttribute('aria-label', this.playing ? 'Pause' : 'Play');
-    this.playButton.setAttribute('aria-pressed', String(this.playing));
+    this._playIconPlaying = this.playing;
+    syncToggleButton(this.playButton, {
+      pressed: this.playing,
+      label: 'Play',
+      title: this.playing ? 'Pause (Space)' : 'Play (Space)',
+      iconKey: this.playing ? 'pause' : 'play',
+      createIcon: icon,
+    });
 
     const revActive = this.shuttleSpeed < 0;
     const fwdActive = this.shuttleSpeed > 1;
