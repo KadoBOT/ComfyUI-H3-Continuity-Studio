@@ -1,0 +1,248 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {findAll, installDom} from './fake_dom.mjs';
+import {ProjectStoreClient} from '../../web/h3c_project_store.mjs';
+import {DatasetExportDialog, parseTagList} from '../../web/h3c_dataset_export_dialog.mjs';
+import {LibraryManager} from '../../web/h3c_library_manager.mjs';
+import {Studio} from '../../web/h3c_studio.mjs';
+
+installDom();
+const baseCreateElement = document.createElement;
+document.createElement = (tag) => {
+  const node = baseCreateElement(tag);
+  if (tag === 'dialog') {
+    node.showModal = () => { node.open = true; node.setAttribute('open', ''); };
+    node.close = () => { node.open = false; node.removeAttribute('open'); };
+  }
+  node.matches = (selector) => {
+    if (selector.startsWith('.')) return node.classList.contains(selector.slice(1));
+    return String(tag).toLowerCase() === selector.toLowerCase();
+  };
+  node.closest = (selector) => {
+    let cur = node;
+    while (cur) {
+      if (cur.matches?.(selector)) return cur;
+      cur = cur.parentNode;
+    }
+    return null;
+  };
+  const baseDispatch = node.dispatchEvent.bind(node);
+  node.dispatchEvent = (event) => {
+    if (event && !event.target) event.target = node;
+    return baseDispatch(event);
+  };
+  node.querySelectorAll = (selector) => findAll(node, (child) => child !== node && Boolean(child.matches?.(selector)));
+  node.querySelector = (selector) => node.querySelectorAll(selector)[0] ?? null;
+  return node;
+};
+
+const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+test('parseTagList trims, deduplicates case-insensitively, and drops blanks', () => {
+  assert.deepEqual(parseTagList(' keeper, Hero , KEEPER, , alt '), ['keeper', 'Hero', 'alt']);
+  assert.deepEqual(parseTagList(''), []);
+});
+
+test('ProjectStoreClient.exportDataset routes single-project, multi-project, and folder exports', async () => {
+  const calls = [];
+  const fetchImpl = async (url, init) => {
+    calls.push({url, method: init?.method ?? 'GET', body: init?.body ? JSON.parse(init.body) : null});
+    return {
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify({ok: true, output_dir: '/out/h3_datasets/test', sample_count: 4, skipped_count: 1}),
+    };
+  };
+  const client = new ProjectStoreClient({fetchImpl});
+  client.bind('proj_1', 1, 'sig');
+
+  await client.exportDataset({min_rating: 4, required_tags: ['keeper']});
+  await client.exportDataset({projectIds: ['proj_1', 'proj_2'], test_fraction: 0.3, split_seed: 9});
+  await client.exportDataset({folder: 'Curated', min_rating: 3});
+
+  assert.equal(calls.length, 3);
+  assert.equal(calls[0].url, '/h3c/projects/proj_1/export-dataset');
+  assert.deepEqual(calls[0].body, {min_rating: 4, required_tags: ['keeper']});
+
+  assert.equal(calls[1].url, '/h3c/datasets/export');
+  assert.deepEqual(calls[1].body, {project_ids: ['proj_1', 'proj_2'], test_fraction: 0.3, split_seed: 9});
+
+  assert.equal(calls[2].url, '/h3c/datasets/export');
+  assert.deepEqual(calls[2].body, {folder: 'Curated', min_rating: 3});
+});
+
+test('DatasetExportDialog collects options, displays split summary on success, and surfaces errors', async () => {
+  const submitted = [];
+  const dialogCtrl = new DatasetExportDialog();
+  const dialog = dialogCtrl.open({
+    mode: 'corpus',
+    label: '2 selected projects',
+    onExport: async (payload) => {
+      submitted.push(payload);
+      if (payload.output_dir === 'fail_me') throw new Error('Destination exists');
+      return {
+        ok: true,
+        sample_count: 5,
+        skipped_count: 2,
+        output_dir: '/out/h3_datasets/my_corpus',
+        splits: {
+          train_sequences: ['seq_a'],
+          test_sequences: ['seq_b'],
+          counts: {train: 3, test: 2},
+        },
+      };
+    },
+  });
+
+  const field = (name) => findAll(dialog, (n) => n.getAttribute?.('data-dataset-field') === name)[0];
+  field('output_dir').value = 'my_corpus';
+  field('min_rating').value = '4';
+  field('required_tags').value = 'keeper, hero';
+  field('excluded_tags').value = 'blurry';
+  field('continuation_only').checked = true;
+  field('include_video').checked = false;
+  field('test_fraction').value = '0.3';
+  field('split_seed').value = '17';
+
+  const submitBtn = findAll(dialog, (n) => n.getAttribute?.('data-dataset-action') === 'submit')[0];
+  submitBtn.click();
+  await flush();
+
+  assert.equal(submitted.length, 1);
+  assert.deepEqual(submitted[0], {
+    output_dir: 'my_corpus',
+    min_rating: 4,
+    required_tags: ['keeper', 'hero'],
+    excluded_tags: ['blurry'],
+    active_only: false,
+    continuation_only: true,
+    include_video: false,
+    include_overlap: true,
+    link_mode: 'hardlink',
+    overwrite: false,
+    test_fraction: 0.3,
+    split_seed: 17,
+  });
+
+  const resultBox = dialog.querySelector('.h3cd-result');
+  assert.equal(resultBox.hidden, false);
+  assert.match(resultBox.textContent, /Exported 5 samples \(2 skipped\)/);
+  assert.match(resultBox.textContent, /\/out\/h3_datasets\/my_corpus/);
+  assert.match(resultBox.textContent, /Train: 1 seq \(3 samples\) \[seq_a\]/);
+  assert.match(resultBox.textContent, /Test: 1 seq \(2 samples\) \[seq_b\]/);
+
+  // Error case stays open and displays error banner
+  field('output_dir').value = 'fail_me';
+  submitBtn.click();
+  await flush();
+  assert.equal(dialogCtrl.isOpen, true);
+  assert.equal(resultBox.getAttribute('data-error'), 'true');
+  assert.match(resultBox.textContent, /Destination exists/);
+
+  dialogCtrl.destroy();
+});
+
+test('Studio Project panel exposes Export dataset button and updates projectActionNote', async () => {
+  const studio = Object.create(Studio.prototype);
+  studio.projectFiles = document.createElement('div');
+  studio.projectActionNote = document.createElement('div');
+  studio.refreshCheckpoints = async () => {};
+
+  const exportCalls = [];
+  let flushed = 0;
+  studio.host = {
+    project: null,
+    editor: {host: {projectAttached: false}},
+    title: () => 'Rainy Violinist',
+    saved: {flush: async () => { flushed += 1; }},
+    projectStore: {
+      projectId: 'proj_demo',
+      exportDataset: async (opts) => {
+        exportCalls.push(opts);
+        return {ok: true, sample_count: 3, skipped_count: 1, output_dir: '/out/h3_datasets/proj_demo'};
+      },
+    },
+  };
+
+  await studio.refreshProjectActions();
+  const exportDatasetBtn = findAll(studio.projectFiles, (n) => n.tagName === 'BUTTON' && n.textContent === 'Export dataset')[0];
+  assert.ok(exportDatasetBtn, 'Project panel renders Export dataset button');
+
+  exportDatasetBtn.click();
+  assert.equal(studio.datasetExportDialog?.isOpen, true);
+  const submitBtn = findAll(studio.datasetExportDialog.dialog, (n) => n.getAttribute?.('data-dataset-action') === 'submit')[0];
+  submitBtn.click();
+  await flush();
+
+  assert.equal(flushed, 1);
+  assert.equal(exportCalls.length, 1);
+  assert.equal(exportCalls[0].projectId, 'proj_demo');
+  assert.match(studio.projectActionNote.textContent, /Exported 3 samples to \/out\/h3_datasets\/proj_demo/);
+  studio.datasetExportDialog.destroy();
+});
+
+test('LibraryManager wires Export dataset in bulk bar (multi-project) and folder actions', async () => {
+  const calls = [];
+  const projects = [
+    {id: 'p1', title: 'Alpha', display_title: 'Alpha', sequence: 'seq_a', folder: 'Curated', boxes: 2, updated: 200, pinned: false, archived: false, trashed_at: null},
+    {id: 'p2', title: 'Beta', display_title: 'Beta', sequence: 'seq_b', folder: 'Curated', boxes: 3, updated: 100, pinned: false, archived: false, trashed_at: null},
+  ];
+  const folders = [
+    {name: 'General', count: 0, total: 0},
+    {name: 'Curated', count: 2, total: 2},
+  ];
+
+  const manager = new LibraryManager({
+    request: async (path, body) => {
+      calls.push({path, body});
+      if (path.startsWith('/h3c/library/projects?')) {
+        return {ok: true, default_folder: 'General', folders, counts: {active: 2, pinned: 0, archived: 0, trash: 0, duplicates: 0, empty: 0, all: 2}, projects};
+      }
+      if (path === '/h3c/datasets/export') {
+        return {
+          ok: true,
+          sample_count: 6,
+          skipped_count: 0,
+          output_dir: '/out/h3_datasets/corpus_curated',
+          splits: {train_sequences: ['seq_a'], test_sequences: ['seq_b'], counts: {train: 3, test: 3}},
+        };
+      }
+      return {ok: true};
+    },
+    currentId: () => 'p1',
+  });
+
+  await manager.open();
+
+  // 1. Custom folder action opens folder export dialog
+  const curatedGroup = findAll(manager.dialog, (n) => n.dataset?.folder === 'Curated')[0];
+  const folderExportBtn = findAll(curatedGroup, (n) => n.tagName === 'BUTTON' && n.textContent === 'Export dataset')[0];
+  assert.ok(folderExportBtn, 'Custom folder summary renders Export dataset button');
+  folderExportBtn.click();
+  assert.equal(manager.datasetExportDialog?.isOpen, true);
+  findAll(manager.datasetExportDialog.dialog, (n) => n.getAttribute?.('data-dataset-action') === 'submit')[0].click();
+  await flush();
+  const folderCall = calls.find((c) => c.path === '/h3c/datasets/export');
+  assert.equal(folderCall?.body?.folder, 'Curated');
+  manager.datasetExportDialog.close();
+
+  // 2. Selecting 2+ projects shows Export dataset in bulk bar and posts project_ids
+  await manager.toggleFolder('Curated');
+  await flush();
+  const checkboxes = findAll(manager.dialog, (n) => n.classList?.contains?.('h3cl-check'));
+  assert.equal(checkboxes.length, 2);
+  for (const cb of checkboxes) {
+    cb.checked = true;
+    cb.fire('change');
+  }
+  const bulkExportBtn = findAll(manager.bulkBar, (n) => n.tagName === 'BUTTON' && n.textContent === 'Export dataset')[0];
+  assert.ok(bulkExportBtn, 'Bulk bar renders Export dataset button');
+  bulkExportBtn.click();
+  findAll(manager.datasetExportDialog.dialog, (n) => n.getAttribute?.('data-dataset-action') === 'submit')[0].click();
+  await flush();
+
+  const bulkCall = calls.filter((c) => c.path === '/h3c/datasets/export').at(-1);
+  assert.deepEqual(bulkCall?.body?.project_ids, ['p1', 'p2']);
+
+  manager.destroy();
+});

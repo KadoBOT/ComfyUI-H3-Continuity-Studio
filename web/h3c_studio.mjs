@@ -1,5 +1,6 @@
 import {decorateIcon, icon} from './h3c_icons.mjs?v=064c7fd982f8';
-import {LibraryManager} from './h3c_library_manager.mjs?v=70b68f8600b2';
+import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=fd6e3ad31bdd';
+import {LibraryManager} from './h3c_library_manager.mjs?v=c920bc97b0db';
 import {rememberDisclosures} from './h3c_switch_section.mjs?v=faf455b657f0';
 // The Studio: the page's one full-window view of a Timeline. While open it holds the editor's regions, and the linked
 // Story's actions, story and files, in its own layout, and it gives each one back to the place it came from when it
@@ -2667,6 +2668,9 @@ export class Studio {
         this.projectActionNote.textContent = 'Exported lightweight project JSON.';
       } catch (err) { this.projectActionNote.textContent = err.message; }
     });
+    const exportDatasetBtn = button('Export dataset', 'Export rated takes and latents as a training dataset bundle', () => {
+      this.openDatasetExportDialog();
+    });
     const importBtn = button('Import JSON', 'Import a project JSON archive as a new project', () => {
       const picker = Object.assign(document.createElement('input'), {type: 'file', accept: '.json,application/json'});
       picker.onchange = async () => {
@@ -2710,8 +2714,36 @@ export class Studio {
         await this.refreshCheckpoints();
       } catch (err) { this.projectActionNote.textContent = err.message; }
     });
-    this.projectFiles.append(libraryBtn, saveCp, dupBtn, exportBtn, importBtn, migrateBtn, deleteStoryBtn);
+    this.projectFiles.append(libraryBtn, saveCp, dupBtn, exportBtn, exportDatasetBtn, importBtn, migrateBtn, deleteStoryBtn);
     await this.refreshCheckpoints();
+  }
+
+  openDatasetExportDialog() {
+    const host = this.host;
+    const projectId = host?.projectStore?.projectId;
+    if (!projectId) {
+      if (this.projectActionNote) this.projectActionNote.textContent = 'Save or open a project before exporting a dataset.';
+      return null;
+    }
+    if (!this.datasetExportDialog) this.datasetExportDialog = new DatasetExportDialog();
+    const label = host.title?.() || projectId;
+    return this.datasetExportDialog.open({
+      mode: 'project',
+      label,
+      onExport: async (payload) => {
+        await host.saved?.flush?.();
+        return host.projectStore.exportDataset({...payload, projectId});
+      },
+      onSuccess: (res) => {
+        const count = res?.sample_count ?? 0;
+        const dest = res?.output_dir ?? '';
+        if (this.projectActionNote) {
+          this.projectActionNote.textContent = dest
+            ? `Exported ${count} ${count === 1 ? 'sample' : 'samples'} to ${dest}.`
+            : `Exported ${count} ${count === 1 ? 'sample' : 'samples'}.`;
+        }
+      },
+    });
   }
 
   async refreshCheckpoints(prefetched = null) {
@@ -5690,6 +5722,10 @@ export class Studio {
   // Keys: Esc leaves a field first, then a mention card, then the Studio. Plain keys stay inside the Studio,
   // so ComfyUI's canvas shortcuts (Delete, Backspace and the rest) do not act on the graph behind it.
   key(event) {
+    if (this.datasetExportDialog?.isOpen) {
+      event.stopPropagation();
+      return;
+    }
     if (this.libraryManager?.isOpen) {
       event.stopPropagation();
       return;
