@@ -482,6 +482,7 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
                     from .timeline_api.service import authorize_sequence
                     authorize_sequence(name, managed_owner, 'full_video')
                 active_bridge_ids = {e['box'] for e in spliced}
+                _check_cancelled(cancelled)
                 if mode == 'full':
                     master_rec, master_bld, master_note = track_output.ensure(
                         folder, name, parsed, manifest, FULL_VIDEO_CRF, 'full', make=do_video, quality='master',
@@ -3107,6 +3108,88 @@ def request_export_stems(body, *, managed_owner=None, cancelled=None):
             for s in stems
         ]
         return {"ok": True, "format": spec["stem_format"], "audio_routing": spec["audio_routing"], "stems": items}
+    except (AttributeError, OverflowError, TypeError, ValueError, OSError) as error:
+        return {"ok": False, "error": str(error)}
+
+
+def request_export_interchange(body, *, managed_owner=None, cancelled=None):
+    """Export an editable NLE timeline interchange file (FCPXML 1.11 or CMX 3600 EDL) without re-encoding video."""
+    if not isinstance(body, dict):
+        return {"ok": False, "error": "H3 Timeline: the interchange export request must be a JSON object"}
+    try:
+        from . import nle_interchange
+        fmt = nle_interchange.normalize_format(body.get("format"))
+        media_path_mode = str(body.get("media_path_mode") or "absolute").strip().lower()
+        if media_path_mode not in ("absolute", "relative"):
+            raise ValueError(f"H3 Interchange: media_path_mode must be 'absolute' or 'relative', got {media_path_mode!r}.")
+        _check_cancelled(cancelled)
+        parsed, folder, known, context = read_request(body)
+        from .timeline_api.service import authorize_sequence
+        authorize_sequence(body.get("name"), managed_owner, "full_video")
+    except (AttributeError, OverflowError, TypeError, ValueError, OSError) as error:
+        return {"ok": False, "error": str(error)}
+    name = os.path.basename(folder)
+    pin_audio = bool(known.get("pin_target_audio"))
+    bridge_known = bridges.settings(known.get("width"), known.get("height"), context,
+                                    known.get("carry_audio"), audio_context_frames=known.get('audio_context_frames', 0),
+                                    trigger_words=known.get("trigger_words"))
+    try:
+        with continuity.sequence_read_lock(folder):
+            _check_cancelled(cancelled)
+            manifest = copy.deepcopy(store.load_manifest(folder))
+            store.align(manifest, [box.id for box in parsed.boxes])
+            keys = bridges.splice(parsed, bridge_known, folder=folder, manifest=manifest, pin_target_audio=pin_audio)
+            spliced = bridges.spliced(folder, manifest, keys, timeline=parsed) if keys else []
+            soundtrack = audio_tracks.marked(parsed, manifest.get('reference_audio'))
+        _check_cancelled(cancelled)
+        soundtrack_clips = []
+        for sc in soundtrack or ():
+            sc_file = sc.get("file")
+            if sc_file is not None:
+                sc_path = audio_tracks.file_path(sc_file)
+                soundtrack_clips.append({
+                    "slot": sc.get("slot"),
+                    "path": sc_path,
+                    "start": sc.get("start", 0.0),
+                    "source_start": sc.get("source_start", 0.0),
+                    "duration": sc.get("duration"),
+                    "role": "music",
+                })
+        stems_list = None
+        if body.get("include_stems") and fmt == "fcpxml":
+            stem_res = request_export_stems(body, managed_owner=managed_owner, cancelled=cancelled)
+            if not stem_res.get("ok"):
+                return {"ok": False, "error": stem_res.get("error", "Stem export failed.")}
+            stems_list = stem_res.get("stems") or []
+        result = nle_interchange.export_interchange(
+            folder,
+            name,
+            parsed,
+            manifest,
+            fmt=fmt,
+            output_fps=body.get("output_fps"),
+            width=known.get("width"),
+            height=known.get("height"),
+            active_bridges={e["box"] for e in spliced} if spliced else set(),
+            soundtrack_clips=soundtrack_clips,
+            stems=stems_list,
+            start_tc_frames=int(body.get("start_tc_frames") or 0),
+            media_path_mode=media_path_mode,
+        )
+        return {
+            "ok": True,
+            "format": result["format"],
+            "version": result["version"],
+            "filename": result["filename"],
+            "extension": result["extension"],
+            "mime_type": result["mime_type"],
+            "fps": result["fps"],
+            "clips": result["clips"],
+            "tracks": result["tracks"],
+            "transitions": result["transitions"],
+            "size": result["size"],
+            "view": _view(name, result["filename"], str(result["size"])),
+        }
     except (AttributeError, OverflowError, TypeError, ValueError, OSError) as error:
         return {"ok": False, "error": str(error)}
 
