@@ -110,7 +110,7 @@ test('buildRunRequest encodes continuousExport into render_continuous_export', (
   );
 });
 
-test('Studio Continuous Export button stays visible when rendered clips exist even after master_ready', () => {
+test('Studio Export dialog keeps Continuous Export enabled when rendered clips exist even after master_ready', () => {
   const {studio} = makeStudio({
     status: {
       ok: true,
@@ -118,11 +118,16 @@ test('Studio Continuous Export button stays visible when rendered clips exist ev
       video_export: {mode: 'full', can_build: true, ready: true, master_ready: true, building: false},
     },
   });
+  studio.exportButton = document.createElement('button');
   studio.refresh();
-  assert.equal(studio.exportMasterButton.hidden, true);
-  assert.equal(studio.continuousExportButton.hidden, false);
-  assert.equal(studio.continuousExportButton.disabled, false);
-  assert.equal(studio.continuousExportButton.textContent, 'Continuous Export');
+  assert.equal(studio.exportButton.hidden, false);
+  assert.equal(studio.exportButton.disabled, false);
+  const dialog = studio.openExportDialog();
+  const contBtn = findAll(dialog, (n) => n.classList?.contains('h3cx-export-quick-continuous'))[0];
+  assert.ok(contBtn);
+  assert.equal(contBtn.disabled, false);
+  assert.equal(contBtn.textContent, 'Continuous Export');
+  studio.closeExportDialog();
 });
 
 test('Studio Continuous Export warns on non-latent edits, respects cancel, and queues on confirm', async () => {
@@ -154,16 +159,21 @@ test('Studio Continuous Export warns on non-latent edits, respects cancel, and q
 
   // Confirming warning queues render_continuous_export and shows progress
   const confirmed = makeStudio({status, preflightResult: preflightWithWarnings, confirmResult: true});
+  confirmed.studio.exportButton = document.createElement('button');
+  const dialog = confirmed.studio.openExportDialog();
+  const contBtn = findAll(dialog, (n) => n.classList?.contains('h3cx-export-quick-continuous'))[0];
   const resOk = await confirmed.studio.requestContinuousExport();
   assert.equal(resOk.ok, true);
   assert.equal(confirmed.confirmCalls.length, 1);
   assert.equal(confirmed.queueCalls.length, 1);
-  assert.equal(confirmed.studio.continuousExportButton.disabled, true);
-  assert.equal(confirmed.studio.continuousExportButton.getAttribute('aria-busy'), 'true');
-  assert.equal(confirmed.studio.continuousExportButton.textContent, 'Exporting continuous…');
+  assert.equal(confirmed.studio.exportButton.getAttribute('aria-busy'), 'true');
+  assert.equal(confirmed.studio.exportButton.textContent, 'Exporting…');
+  assert.equal(contBtn.disabled, true);
+  assert.equal(contBtn.getAttribute('aria-busy'), 'true');
+  assert.equal(contBtn.textContent, 'Exporting continuous…');
   assert.equal(confirmed.studio.exportProgress.hidden, false);
 
-  // Completion surfaces Open/Download links and info notes
+  // Completion surfaces Continuous MP4 download link inside Export dialog and info notes
   confirmed.studio.host.continuousExportState = {
     busy: false,
     error: null,
@@ -174,14 +184,16 @@ test('Studio Continuous Export warns on non-latent edits, respects cancel, and q
     },
   };
   confirmed.studio.refresh();
-  assert.equal(confirmed.studio.continuousExportButton.disabled, false);
-  assert.equal(confirmed.studio.continuousExportLinks.hidden, false);
+  assert.equal(contBtn.disabled, false);
+  const contDownloadLink = findAll(dialog, (n) => n.tagName === 'A' && /seq_continuous\.mp4/.test(n.textContent))[0];
+  assert.ok(contDownloadLink, 'Export dialog renders Continuous MP4 download chip');
   assert.equal(
-    confirmed.studio.continuousExportDownload.href,
+    contDownloadLink.href,
     '/view?filename=seq_continuous.mp4&subfolder=h3_sequences/seq&type=output',
   );
-  assert.equal(confirmed.studio.continuousExportDownload.download, 'seq_continuous.mp4');
+  assert.equal(contDownloadLink.download, 'seq_continuous.mp4');
   assert.match(confirmed.studio.continuousExportNote.textContent, /2 scenes \(1, 2\)/);
+  confirmed.studio.closeExportDialog();
 });
 
 test('Studio.giveBack() clears _continuousExportNotice so notices never leak across timelines', () => {
@@ -341,6 +353,44 @@ test('TimelineHost.queueContinuousExport clears continuousExportState.busy on ex
     assert.equal(host.continuousExportState.busy, false);
     assert.equal(host.continuousExportState.promptId, null);
     assert.match(host.continuousExportState.error ?? '', /VAE OOM/);
+
+    // 1b) exportInterchange posts to /h3c/timeline/export/interchange and enforces projectAttached guard
+    const interchangeCalls = [];
+    const prevFetch = mock.fetchImpl;
+    mock.fetchImpl = async (url, init = {}) => {
+      interchangeCalls.push({url, method: init.method, body: JSON.parse(init.body || '{}')});
+      return {
+        async json() {
+          return {
+            ok: true,
+            format: 'fcpxml',
+            version: '1.11',
+            filename: 'cont-seq.fcpxml',
+            clips: 1,
+            tracks: 1,
+            transitions: 0,
+            view: {filename: 'cont-seq.fcpxml', subfolder: 'h3_sequences/cont-seq', type: 'output'},
+          };
+        },
+      };
+    };
+    const ir = await host.exportInterchange({format: 'fcpxml', media_path_mode: 'relative', start_tc_frames: 24, include_stems: true});
+    assert.equal(ir.ok, true);
+    assert.equal(interchangeCalls.length, 1);
+    assert.equal(interchangeCalls[0].url, '/h3c/timeline/export/interchange');
+    assert.equal(interchangeCalls[0].method, 'POST');
+    assert.equal(interchangeCalls[0].body.format, 'fcpxml');
+    assert.equal(interchangeCalls[0].body.media_path_mode, 'relative');
+    assert.equal(interchangeCalls[0].body.start_tc_frames, 24);
+    assert.equal(interchangeCalls[0].body.include_stems, true);
+
+    host.projectAttached = true;
+    const blocked = await host.exportInterchange({format: 'edl'});
+    assert.equal(blocked.ok, false);
+    assert.match(blocked.error, /attached/i);
+    assert.equal(interchangeCalls.length, 1, 'attached project must not invoke interchange route');
+    host.projectAttached = false;
+    mock.fetchImpl = prevFetch;
 
     // 2) execution_interrupted unlocks busy with interruption notice
     const q2 = await host.queueContinuousExport();

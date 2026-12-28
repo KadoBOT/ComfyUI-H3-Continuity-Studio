@@ -185,7 +185,7 @@ test('Studio Project panel exposes Export dataset button and updates projectActi
   studio.datasetExportDialog.destroy();
 });
 
-test('LibraryManager wires Export dataset in bulk bar (multi-project) and folder actions', async () => {
+test('LibraryManager removes inline Export dataset triggers and consolidates corpus export into Tools menu', async () => {
   const calls = [];
   const projects = [
     {id: 'p1', title: 'Alpha', display_title: 'Alpha', sequence: 'seq_a', folder: 'Curated', boxes: 2, updated: 200, pinned: false, archived: false, trashed_at: null},
@@ -218,11 +218,19 @@ test('LibraryManager wires Export dataset in bulk bar (multi-project) and folder
 
   await manager.open();
 
-  // 1. Custom folder action opens folder export dialog
-  const curatedGroup = findAll(manager.dialog, (n) => n.dataset?.folder === 'Curated')[0];
-  const folderExportBtn = findAll(curatedGroup, (n) => n.tagName === 'BUTTON' && n.textContent === 'Export dataset')[0];
-  assert.ok(folderExportBtn, 'Custom folder summary renders Export dataset button');
-  folderExportBtn.click();
+  // 0. No inline Export dataset buttons exist in folder toolbar, folder rows, or bulk bar
+  const inlineExportButtons = findAll(manager.dialog, (n) => n.tagName === 'BUTTON' && n.textContent === 'Export dataset');
+  assert.equal(inlineExportButtons.length, 0, 'Inline Export dataset buttons must be removed');
+
+  // 1. Opening Tools overflow menu exposes folder corpus export
+  assert.ok(manager.toolsButton, 'Library Manager renders Tools overflow menu button');
+  manager.toolsButton.click();
+  assert.equal(manager.toolsMenu.hidden, false);
+  const folderToolItem = findAll(manager.toolsMenu, (n) => n.dataset?.libraryTools === 'export-folder')[0];
+  assert.ok(folderToolItem, 'Tools menu renders folder dataset export item');
+  assert.match(folderToolItem.textContent, /Folder: Curated/);
+  folderToolItem.click();
+  assert.equal(manager.toolsMenu.hidden, true);
   assert.equal(manager.datasetExportDialog?.isOpen, true);
   findAll(manager.datasetExportDialog.dialog, (n) => n.getAttribute?.('data-dataset-action') === 'submit')[0].click();
   await flush();
@@ -230,7 +238,7 @@ test('LibraryManager wires Export dataset in bulk bar (multi-project) and folder
   assert.equal(folderCall?.body?.folder, 'Curated');
   manager.datasetExportDialog.close();
 
-  // 2. Selecting 2+ projects shows Export dataset in bulk bar and posts project_ids
+  // 2. Selecting 2+ projects keeps bulk bar free of inline Export dataset and exposes selected corpus export in Tools menu
   await manager.toggleFolder('Curated');
   await flush();
   const checkboxes = findAll(manager.dialog, (n) => n.classList?.contains?.('h3cl-check'));
@@ -239,9 +247,14 @@ test('LibraryManager wires Export dataset in bulk bar (multi-project) and folder
     cb.checked = true;
     cb.fire('change');
   }
-  const bulkExportBtn = findAll(manager.bulkBar, (n) => n.tagName === 'BUTTON' && n.textContent === 'Export dataset')[0];
-  assert.ok(bulkExportBtn, 'Bulk bar renders Export dataset button');
-  bulkExportBtn.click();
+  const bulkInlineExport = findAll(manager.bulkBar, (n) => n.tagName === 'BUTTON' && n.textContent === 'Export dataset');
+  assert.equal(bulkInlineExport.length, 0, 'Bulk bar must not render inline Export dataset button');
+
+  manager.toolsButton.click();
+  const selectedToolItem = findAll(manager.toolsMenu, (n) => n.dataset?.libraryTools === 'export-selected')[0];
+  assert.ok(selectedToolItem, 'Tools menu renders selected-projects corpus export item');
+  assert.match(selectedToolItem.textContent, /2 selected/);
+  selectedToolItem.click();
   findAll(manager.datasetExportDialog.dialog, (n) => n.getAttribute?.('data-dataset-action') === 'submit')[0].click();
   await flush();
 

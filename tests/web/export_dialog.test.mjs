@@ -17,8 +17,8 @@ document.createElement = tag => {
 function makeExportStudio(status, overrides = {}) {
   const studio = Object.create(Studio.prototype);
   for (const name of [
-    'screen', 'badge', 'hint', 'fullButton', 'exportMasterButton', 'exportDialogButton',
-    'takeButton', 'switchButton', 'fullLinks', 'takeLinks', 'takeOpen', 'takeDownload',
+    'screen', 'badge', 'hint', 'fullButton', 'exportButton',
+    'takeButton', 'switchButton', 'takeLinks', 'takeOpen', 'takeDownload',
     'pinButton', 'pinMenu', 'pinNote', 'soundtrackNote', 'exportStatus', 'exportProgress', 'exportMessage',
   ]) {
     studio[name] = document.createElement('div');
@@ -31,7 +31,7 @@ function makeExportStudio(status, overrides = {}) {
   studio.pendingFullPlay = false;
   studio.pendingRegion = null;
 
-  const calls = {buildVideo: [], exportStems: []};
+  const calls = {buildVideo: [], exportStems: [], exportInterchange: []};
   const editor = {
     selected: 0,
     state: {version: 1, boxes: [{id: 'a', frames: 24}, {id: 'b', frames: 24}]},
@@ -73,20 +73,38 @@ function makeExportStudio(status, overrides = {}) {
         ],
       });
     },
+    exportInterchange: (options) => {
+      calls.exportInterchange.push(options);
+      const isEdl = options.format === 'edl';
+      return Promise.resolve(overrides.interchangeResult ?? {
+        ok: true,
+        format: isEdl ? 'edl' : 'fcpxml',
+        version: isEdl ? 'cmx3600' : '1.11',
+        filename: isEdl ? 'the_overpass.edl' : 'the_overpass.fcpxml',
+        extension: isEdl ? '.edl' : '.fcpxml',
+        mime_type: isEdl ? 'text/plain' : 'application/xml',
+        fps: 24,
+        clips: 6,
+        tracks: 2,
+        transitions: 1,
+        size: 4096,
+        view: {filename: isEdl ? 'the_overpass.edl' : 'the_overpass.fcpxml', subfolder: 'h3_sequences/demo', type: 'output'},
+      });
+    },
   };
   return {studio, editor, calls};
 }
 
-test('Studio Export dialog button shows even when default master MP4 is ready', () => {
+test('Studio canonical Export button shows even when default master MP4 is ready', () => {
   const {studio} = makeExportStudio({
     ok: true,
     full_video: {filename: 'seq_full.mp4'},
     video_export: {mode: 'full', can_build: true, boxes: 2, total: 2, ready: true, quality: 'master', master_ready: true, needs_master: false, building: false, error: ''},
   });
   studio.refreshPlayer(idleWatch());
-  assert.equal(studio.exportMasterButton.hidden, true);
-  assert.equal(studio.exportDialogButton.hidden, false);
-  assert.equal(studio.exportDialogButton.disabled, false);
+  assert.equal(studio.exportButton.hidden, false);
+  assert.equal(studio.exportButton.disabled, false);
+  assert.equal(studio.exportButton.textContent, 'Export');
 });
 
 test('Studio Export dialog handles probe_capabilities() list shape, disables CRF for ProRes, and triggers delivery and stem exports', async () => {
@@ -305,30 +323,19 @@ test('Studio Export dialog catches rejected buildVideo and exportStems promises 
   studio.closeExportDialog();
 });
 
-test('Player toolbar consolidates export actions into a single Export menu trigger before and after master_ready', () => {
+test('Player toolbar exposes one canonical Export button that reflects busy state before and after master_ready', () => {
   const {studio, editor} = makeExportStudio({
     ok: true,
     video_export: {mode: 'full', can_build: true, boxes: 2, total: 2, ready: false, quality: null, master_ready: false, needs_master: true, building: false, error: ''},
   });
-  studio.continuousExportButton = document.createElement('button');
-  studio.exportMenuWrap = document.createElement('div');
-  studio.exportMenuButton = document.createElement('button');
-  studio.exportMenu = document.createElement('div');
-  studio.exportMenu.hidden = true;
-  studio.exportMenu.append(studio.exportMasterButton, studio.continuousExportButton, studio.exportDialogButton);
-  studio.exportMenuWrap.append(studio.exportMenuButton, studio.exportMenu);
 
-  // Before master_ready: single Export trigger visible, all 3 menu items available inside menu
+  // Before master_ready: single canonical Export button visible
   studio.refreshPlayer(idleWatch());
-  assert.equal(studio.exportMenuWrap.hidden, false);
-  assert.equal(studio.exportMenuButton.hidden, false);
-  assert.equal(studio.exportMenuButton.textContent, 'Export ▾');
-  assert.equal(studio.exportMenuButton.getAttribute('aria-busy'), 'false');
-  assert.equal(studio.exportMasterButton.hidden, false);
-  assert.equal(studio.continuousExportButton.hidden, false);
-  assert.equal(studio.exportDialogButton.hidden, false);
+  assert.equal(studio.exportButton.hidden, false);
+  assert.equal(studio.exportButton.textContent, 'Export');
+  assert.equal(studio.exportButton.getAttribute('aria-busy'), 'false');
 
-  // After master_ready: single Export trigger remains visible, Export master hidden inside menu
+  // During delivery build after master_ready: Export button stays visible and reflects busy state
   editor.status = {
     ok: true,
     full_video: {filename: 'seq_full.mp4'},
@@ -336,19 +343,131 @@ test('Player toolbar consolidates export actions into a single Export menu trigg
     delivery_video: {building: true},
   };
   studio.refreshPlayer(idleWatch());
-  assert.equal(studio.exportMenuWrap.hidden, false);
-  assert.equal(studio.exportMenuButton.hidden, false);
-  assert.equal(studio.exportMenuButton.textContent, 'Exporting… ▾');
-  assert.equal(studio.exportMenuButton.getAttribute('aria-busy'), 'true');
-  assert.equal(studio.exportMasterButton.hidden, true);
-  assert.equal(studio.continuousExportButton.hidden, false);
-  assert.equal(studio.exportDialogButton.hidden, false);
+  assert.equal(studio.exportButton.hidden, false);
+  assert.equal(studio.exportButton.textContent, 'Exporting…');
+  assert.equal(studio.exportButton.getAttribute('aria-busy'), 'true');
+});
 
-  // Toggle open and close menu
-  studio.toggleExportMenu();
-  assert.equal(studio.exportMenu.hidden, false);
-  assert.equal(studio.exportMenuButton.getAttribute('aria-expanded'), 'true');
-  studio.closeExportMenu();
-  assert.equal(studio.exportMenu.hidden, true);
-  assert.equal(studio.exportMenuButton.getAttribute('aria-expanded'), 'false');
+test('Tabbed Export dialog supports Video & Audio and NLE Interchange tabs, EDL disables include_stems, and renders download chip with counts', async () => {
+  const {studio, calls} = makeExportStudio({
+    ok: true,
+    fps: 24,
+    full_video: {filename: 'seq_full.mp4'},
+    video_export: {mode: 'full', can_build: true, boxes: 2, total: 2, ready: true, quality: 'master', master_ready: true, needs_master: false, building: false, error: ''},
+  });
+
+  const dialog = studio.openExportDialog();
+  assert.ok(dialog);
+  const heading = findAll(dialog, n => n.tagName === 'H2')[0];
+  assert.equal(heading.textContent, 'Export');
+
+  const tabs = findAll(dialog, n => n.getAttribute?.('role') === 'tab');
+  assert.equal(tabs.length, 2);
+  assert.equal(tabs[0].textContent, 'Video & Audio');
+  assert.equal(tabs[1].textContent, 'NLE Interchange');
+  assert.equal(tabs[0].getAttribute('aria-selected'), 'true');
+  assert.equal(tabs[1].getAttribute('aria-selected'), 'false');
+
+  // Ready Master MP4 download chip appears in Video & Audio tab
+  const initialLinks = findAll(dialog, n => n.tagName === 'A');
+  assert.ok(initialLinks.some(a => a.href === '/view/seq_full.mp4' && /seq_full\.mp4/.test(a.textContent)));
+
+  // Switch to NLE Interchange tab via ArrowRight keyboard navigation on tab
+  tabs[0].dispatchEvent({type: 'keydown', key: 'ArrowRight', preventDefault() {}, stopPropagation() {}});
+  assert.equal(tabs[1].getAttribute('aria-selected'), 'true');
+  assert.equal(tabs[0].getAttribute('aria-selected'), 'false');
+
+  const byField = name => findAll(dialog, n => n.getAttribute?.('data-export-field') === name)[0];
+  const fmtSel = byField('interchange_format');
+  const pathModeSel = byField('media_path_mode');
+  const startTc = byField('start_tc_frames');
+  const includeStems = byField('include_stems');
+  const outputFps = byField('output_fps');
+
+  assert.equal(fmtSel.value, 'fcpxml');
+  assert.equal(pathModeSel.value, 'absolute');
+  assert.equal(startTc.value, '0');
+  assert.equal(includeStems.disabled, false);
+  assert.equal(includeStems.checked, true);
+  assert.equal(outputFps.textContent, '24 fps');
+
+  // Export FCPXML 1.11
+  const click = (btn) => btn.dispatchEvent({type: 'click', preventDefault() {}, stopPropagation() {}});
+  const exportInterchangeBtn = findAll(dialog, n => n.tagName === 'BUTTON' && n.textContent === 'Export FCPXML')[0];
+  assert.ok(exportInterchangeBtn);
+  pathModeSel.value = 'relative';
+  startTc.value = '48';
+  click(exportInterchangeBtn);
+  await new Promise(r => setTimeout(r, 0));
+
+  assert.equal(calls.exportInterchange.length, 1);
+  assert.deepEqual(calls.exportInterchange[0], {
+    format: 'fcpxml',
+    media_path_mode: 'relative',
+    start_tc_frames: 48,
+    include_stems: true,
+  });
+
+  const fcpxmlLinks = findAll(dialog, n => n.tagName === 'A');
+  assert.equal(fcpxmlLinks.length, 1);
+  assert.equal(fcpxmlLinks[0].href, '/view/the_overpass.fcpxml');
+  assert.equal(fcpxmlLinks[0].download, 'the_overpass.fcpxml');
+  assert.match(fcpxmlLinks[0].textContent, /the_overpass\.fcpxml · 6 clips · 2 tracks · 1 transition/);
+
+  // Switching to CMX 3600 EDL disables include_stems automatically and updates primary CTA
+  fmtSel.value = 'edl';
+  fmtSel.dispatchEvent({type: 'change'});
+  assert.equal(includeStems.disabled, true);
+  assert.equal(exportInterchangeBtn.textContent, 'Export EDL');
+
+  click(exportInterchangeBtn);
+  await new Promise(r => setTimeout(r, 0));
+  assert.equal(calls.exportInterchange.length, 2);
+  assert.deepEqual(calls.exportInterchange[1], {
+    format: 'edl',
+    media_path_mode: 'relative',
+    start_tc_frames: 48,
+    include_stems: false,
+  });
+  const edlLinks = findAll(dialog, n => n.tagName === 'A');
+  assert.equal(edlLinks[0].href, '/view/the_overpass.edl');
+  assert.match(edlLinks[0].textContent, /the_overpass\.edl · 6 clips · 2 tracks · 1 transition/);
+
+  studio.closeExportDialog();
+});
+
+test('refreshProjectActions groups everyday actions, collapsed Advanced & Maintenance disclosure, and Danger zone', async () => {
+  const studio = Object.create(Studio.prototype);
+  studio.projectFiles = document.createElement('div');
+  studio.projectActionNote = document.createElement('div');
+  studio.refreshCheckpoints = async () => {};
+  studio.host = {
+    project: null,
+    editor: {host: {projectAttached: false}},
+    title: () => 'The Overpass',
+    projectStore: {projectId: 'proj_1'},
+  };
+
+  await studio.refreshProjectActions();
+
+  const primary = findAll(studio.projectFiles, n => n.classList?.contains('h3cx-project-actions-primary'))[0];
+  const advanced = findAll(studio.projectFiles, n => n.tagName === 'DETAILS' && n.classList?.contains('h3cx-project-advanced'))[0];
+  const danger = findAll(studio.projectFiles, n => n.classList?.contains('h3cx-project-danger'))[0];
+
+  assert.ok(primary, 'renders primary everyday actions container');
+  assert.ok(advanced, 'renders Advanced & Maintenance disclosure');
+  assert.equal(advanced.open, false, 'Advanced & Maintenance disclosure starts collapsed');
+  assert.ok(danger, 'renders Danger zone section');
+  assert.equal(danger.hidden, false);
+
+  const primaryLabels = findAll(primary, n => n.tagName === 'BUTTON').map(b => b.textContent);
+  assert.deepEqual(primaryLabels, ['Manage library…', 'Save checkpoint…', 'Duplicate project', 'Export JSON', 'Import JSON']);
+
+  const summary = findAll(advanced, n => n.tagName === 'SUMMARY')[0];
+  assert.equal(summary.textContent, 'Advanced & Maintenance');
+  const advancedLabels = findAll(advanced, n => n.tagName === 'BUTTON').map(b => b.textContent);
+  assert.deepEqual(advancedLabels, ['Export dataset', 'Import legacy stories']);
+
+  const dangerLabels = findAll(danger, n => n.tagName === 'BUTTON').map(b => b.textContent);
+  assert.deepEqual(dangerLabels, ['Delete story']);
 });

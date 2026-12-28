@@ -29,7 +29,7 @@ import {
   stopScopedRuns,
 } from './h3c_batch_client.mjs?v=6a3d9fde19aa';
 import { DEFAULT_AHEAD, QueueFeed, feedNote, lookupRunState, lookupRunStates, queueAhead } from './h3c_queue_feed.mjs?v=e716477f6f11';
-import { studio } from './h3c_studio.mjs?v=352a6358359b';
+import { studio } from './h3c_studio.mjs?v=557476c30438';
 import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=3fd46a9efdc7';
 import { optionalSocketsExpanded, resolveTriggerWords, setOptionalSocketsExpanded, syncOptionalSockets } from './h3c_timeline_sockets.mjs?v=66def88fd31e';
 import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=192fa2a72673';
@@ -104,6 +104,7 @@ const STATUS_URL = '/h3c/timeline/status';
 const VIDEO_BUILD_URL = '/h3c/timeline/video/build';
 const CONTINUOUS_EXPORT_PREFLIGHT_URL = '/h3c/timeline/continuous-export/preflight';
 const EXPORT_STEMS_URL = '/h3c/timeline/export/stems';
+const EXPORT_INTERCHANGE_URL = '/h3c/timeline/export/interchange';
 const IMPORT_VIDEO_URL = '/h3c/timeline/import-video';
 const BIBLE_URL = '/h3c/timeline/bible';
 const CONVERT_PROMPT_URL = '/h3c/prompts/convert';
@@ -3931,6 +3932,23 @@ export class TimelineHost {
       return await response.json();
     } catch (error) {
       return {ok: false, error: `Stem export failed: ${error?.message ?? error}`};
+    }
+  }
+
+  async exportInterchange(options = {}) {
+    if (this.projectAttached || this.project) return {ok: false, error: 'NLE interchange export is unavailable on attached API projects.'};
+    const name = widgetValue(this.node, 'name');
+    if (!name) return {ok: false, error: 'Sequence name is required.'};
+    const body = this.requestBody();
+    try {
+      const response = await api.fetchApi(EXPORT_INTERCHANGE_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: stringifyJSON({...body, ...(options && typeof options === 'object' ? options : {})}),
+      });
+      return await response.json();
+    } catch (error) {
+      return {ok: false, error: `Interchange export failed: ${error?.message ?? error}`};
     }
   }
 

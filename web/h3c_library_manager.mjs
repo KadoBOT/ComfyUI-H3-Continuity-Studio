@@ -284,6 +284,20 @@ const CSS = `
   display: inline-flex; align-items: center; gap: 2px;
   padding: 2px; border-radius: 5px; background: #1d2027; border: 1px solid #2c313c;
 }
+.h3cl-tools-wrap { position: relative; display: inline-flex; align-items: center; flex: 0 0 auto; }
+.h3cl-tools-menu {
+  position: absolute; top: calc(100% + 4px); right: 0; z-index: 40; min-width: 240px;
+  display: flex; flex-direction: column; gap: 2px; padding: 4px; border-radius: 8px;
+  background: #181b22; border: 1px solid #303848; box-shadow: 0 12px 28px rgba(0,0,0,.55);
+}
+.h3cl-tools-menu[hidden] { display: none !important; }
+.h3cl-tools-item {
+  width: 100%; justify-content: flex-start; text-align: left;
+  min-height: 30px; padding: 5px 10px; border: 1px solid transparent; border-radius: 6px;
+  background: transparent; color: #e6eaf2; font-size: 12px; white-space: nowrap;
+}
+.h3cl-tools-item:hover:not(:disabled) { background: #272d3a; border-color: #3a4457; }
+.h3cl-tools-item:disabled { opacity: 0.55; cursor: default; }
 .h3cl-move-select { max-width: 140px; min-height: 26px; }
 
 .h3cl-bulk {
@@ -498,10 +512,42 @@ export class LibraryManager {
       }
     }, {title: 'Start a new blank project'});
 
+    this.toolsWrap = el('div', 'h3cl-tools-wrap');
+    this.toolsMenuOpen = false;
+    this.toolsButton = makeButton('Tools ▾', 'h3cl-btn h3cl-btn-quiet h3cl-tools-btn', () => {
+      this.toggleToolsMenu();
+    }, {title: 'Library tools & corpus dataset export', ariaLabel: 'Library tools'});
+    this.toolsButton.setAttribute('aria-haspopup', 'menu');
+    this.toolsButton.setAttribute('aria-expanded', 'false');
+    this.toolsButton.dataset.libraryTools = 'trigger';
+    this.toolsMenu = el('div', 'h3cl-tools-menu');
+    this.toolsMenu.setAttribute('role', 'menu');
+    this.toolsMenu.setAttribute('aria-label', 'Library tools');
+    this.toolsMenu.hidden = true;
+    this.toolsMenu.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        this.closeToolsMenu({restoreFocus: true});
+        return;
+      }
+      if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+      const items = [...(this.toolsMenu.children ?? [])].filter((item) => item && !item.hidden && !item.disabled);
+      if (!items.length) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const idx = items.indexOf(document.activeElement);
+      const next = event.key === 'ArrowDown'
+        ? items[(idx + 1 + items.length) % items.length]
+        : items[(idx - 1 + items.length) % items.length];
+      next?.focus?.();
+    });
+    this.toolsWrap.append(this.toolsButton, this.toolsMenu);
+
     this.closeButton = makeButton('', 'h3cl-btn h3cl-btn-quiet', () => this.close(), {
       title: 'Close project library (Esc)', ariaLabel: 'Close project library', iconName: 'close',
     });
-    head.append(searchWrap, this.newProjectButton, this.closeButton);
+    head.append(searchWrap, this.newProjectButton, this.toolsWrap, this.closeButton);
 
     // Filter strip: view pills + folder & sort controls
     const filters = el('div', 'h3cl-filters');
@@ -562,10 +608,6 @@ export class LibraryManager {
     this.addFolderButton = makeButton('+ Folder', 'h3cl-btn h3cl-btn-quiet', () => {
       this.openFolderEditor('create');
     }, {title: 'Create a folder'});
-    this.exportFolderButton = makeButton('Export dataset', 'h3cl-btn h3cl-btn-quiet', () => {
-      if (this.folder) this.openDatasetExport({mode: 'folder', folder: this.folder});
-    }, {title: 'Export all active projects in this folder as one training corpus'});
-    this.exportFolderButton.hidden = true;
     this.renameFolderButton = makeButton('Rename folder', 'h3cl-btn h3cl-btn-quiet', () => {
       if (this.folder && this.folder !== this.defaultFolder) this.openFolderEditor('rename', this.folder);
     }, {title: 'Rename the selected folder'});
@@ -574,7 +616,7 @@ export class LibraryManager {
       if (this.folder && this.folder !== this.defaultFolder) this.openConfirm({kind: 'delete-folder', folder: this.folder});
     }, {title: 'Delete this folder and move its projects to another folder'});
     this.deleteFolderButton.hidden = true;
-    folderGroup.append(folderSelect, this.addFolderButton, this.exportFolderButton, this.renameFolderButton, this.deleteFolderButton);
+    folderGroup.append(folderSelect, this.addFolderButton, this.renameFolderButton, this.deleteFolderButton);
 
     const sortGroup = el('div', 'h3cl-control-group');
     sortGroup.append(el('span', 'h3cl-control-label', 'Sort'));
@@ -643,10 +685,14 @@ export class LibraryManager {
   }
 
   hasSubState() {
-    return Boolean(this.renamingId || this.confirmState || this.folderEditor || this.menuOpenId || this.moveOpenId);
+    return Boolean(this.toolsMenuOpen || this.renamingId || this.confirmState || this.folderEditor || this.menuOpenId || this.moveOpenId);
   }
 
   dismissSubState() {
+    if (this.toolsMenuOpen) {
+      this.closeToolsMenu({restoreFocus: true});
+      return;
+    }
     if (this.renamingId) {
       this.renamingId = null;
       this.renderList();
@@ -695,6 +741,7 @@ export class LibraryManager {
   }
 
   close() {
+    this.closeToolsMenu();
     this.datasetExportDialog?.close?.();
     clearTimeout(this.searchTimer);
     this.searchTimer = null;
@@ -806,9 +853,106 @@ export class LibraryManager {
 
   renderFolderButtons() {
     const hasCustomFolder = Boolean(this.folder && this.folder !== this.defaultFolder);
-    this.exportFolderButton.hidden = !this.folder;
     this.renameFolderButton.hidden = !hasCustomFolder;
     this.deleteFolderButton.hidden = !hasCustomFolder;
+  }
+
+  renderToolsMenu() {
+    if (!this.toolsMenu) return;
+    this.toolsMenu.replaceChildren();
+    const makeItem = (label, onClick, {disabled = false, title = '', datasetAction = ''} = {}) => {
+      const btn = makeButton(label, 'h3cl-btn h3cl-tools-item', () => {
+        if (disabled) return;
+        this.closeToolsMenu();
+        onClick();
+      }, {title});
+      btn.setAttribute('role', 'menuitem');
+      if (datasetAction) btn.dataset.libraryTools = datasetAction;
+      btn.disabled = disabled;
+      return btn;
+    };
+
+    const selectedIds = this.view === 'trash' ? [] : [...this.selected];
+    if (selectedIds.length > 0) {
+      this.toolsMenu.append(makeItem(
+        `Export dataset (${selectedIds.length} selected)…`,
+        () => this.openDatasetExport({
+          mode: selectedIds.length === 1 ? 'project' : 'corpus',
+          projectIds: selectedIds,
+        }),
+        {
+          title: 'Export selected projects as a training dataset corpus',
+          datasetAction: 'export-selected',
+        },
+      ));
+    }
+
+    const activeFolder = this.folder || this.expandedFolder || '';
+    if (activeFolder) {
+      this.toolsMenu.append(makeItem(
+        `Export dataset (Folder: ${activeFolder})…`,
+        () => this.openDatasetExport({mode: 'folder', folder: activeFolder}),
+        {
+          title: `Export all active projects in folder ${activeFolder} as one training corpus`,
+          datasetAction: 'export-folder',
+        },
+      ));
+    } else if (!selectedIds.length) {
+      const folderEntries = (this.folders ?? [])
+        .map((item) => (typeof item === 'string' ? {name: item, count: null} : item))
+        .filter((f) => f && f.name && (f.count == null || f.count > 0));
+      if (folderEntries.length) {
+        for (const f of folderEntries) {
+          this.toolsMenu.append(makeItem(
+            `Export dataset (Folder: ${f.name})…`,
+            () => this.openDatasetExport({mode: 'folder', folder: f.name}),
+            {
+              title: `Export all active projects in folder ${f.name} as one training corpus`,
+              datasetAction: 'export-folder',
+            },
+          ));
+        }
+      } else {
+        this.toolsMenu.append(makeItem(
+          'Export dataset (select projects or open a folder)',
+          () => {},
+          {disabled: true, datasetAction: 'export-empty'},
+        ));
+      }
+    }
+  }
+
+  openToolsMenu() {
+    if (!this.toolsMenu || !this.toolsButton) return;
+    this.renderToolsMenu();
+    this.toolsMenuOpen = true;
+    this.toolsMenu.hidden = false;
+    this.toolsButton.setAttribute('aria-expanded', 'true');
+    if (!this._onToolsMenuOutside) {
+      this._onToolsMenuOutside = (event) => {
+        if (this.toolsWrap?.contains?.(event.target)) return;
+        this.closeToolsMenu();
+      };
+      document.addEventListener?.('pointerdown', this._onToolsMenuOutside, true);
+    }
+    const firstItem = [...(this.toolsMenu.children ?? [])].find((item) => item && !item.hidden && !item.disabled);
+    firstItem?.focus?.();
+  }
+
+  closeToolsMenu({restoreFocus = false} = {}) {
+    if (this._onToolsMenuOutside) {
+      document.removeEventListener?.('pointerdown', this._onToolsMenuOutside, true);
+      this._onToolsMenuOutside = null;
+    }
+    this.toolsMenuOpen = false;
+    if (this.toolsMenu) this.toolsMenu.hidden = true;
+    this.toolsButton?.setAttribute?.('aria-expanded', 'false');
+    if (restoreFocus) this.toolsButton?.focus?.();
+  }
+
+  toggleToolsMenu() {
+    if (this.toolsMenuOpen) this.closeToolsMenu({restoreFocus: true});
+    else this.openToolsMenu();
   }
 
   openFolderEditor(mode, oldName = '', moveProjectId = null, moveProjectIds = null) {
@@ -1208,9 +1352,6 @@ export class LibraryManager {
         folderActions.append(el('span', 'h3cl-tag h3cl-folder-default', 'Default'));
       } else {
         folderActions.append(
-          makeButton('Export dataset', 'h3cl-btn h3cl-btn-quiet', () => {
-            this.openDatasetExport({mode: 'folder', folder: folder.name});
-          }, {title: `Export dataset corpus for folder ${folder.name}`, ariaLabel: `Export dataset for folder ${folder.name}`}),
           makeButton('Rename', 'h3cl-btn h3cl-btn-quiet', () => {
             this.openFolderEditor('rename', folder.name);
           }, {title: `Rename folder ${folder.name}`, ariaLabel: `Rename folder ${folder.name}`}),
@@ -1493,12 +1634,6 @@ export class LibraryManager {
         this.runBulk(ids, 'move', {folder});
       });
       actions.append(
-        makeButton('Export dataset', 'h3cl-btn', () => {
-          this.openDatasetExport({
-            mode: ids.length === 1 ? 'project' : 'corpus',
-            projectIds: ids,
-          });
-        }),
         moveSelect,
         makeButton(this.view === 'archived' ? 'Unarchive' : 'Archive', 'h3cl-btn', () =>
           this.runBulk(ids, this.view === 'archived' ? 'unarchive' : 'archive')),

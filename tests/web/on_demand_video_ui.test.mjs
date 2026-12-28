@@ -47,8 +47,8 @@ function editorWithStatus(boxes, status) {
 
 function makeStudio(status, {fullHref = null, projectAttached = false, boxes = null, audioClips = null, timelineSize = null} = {}) {
   const studio = Object.create(Studio.prototype);
-  for (const name of ['screen', 'badge', 'hint', 'fullButton', 'exportMasterButton', 'takeButton', 'switchButton',
-    'fullLinks', 'takeLinks', 'takeOpen', 'takeDownload', 'pinButton', 'pinMenu', 'pinNote', 'soundtrackNote',
+  for (const name of ['screen', 'badge', 'hint', 'fullButton', 'exportButton', 'takeButton', 'switchButton',
+    'takeLinks', 'takeOpen', 'takeDownload', 'pinButton', 'pinMenu', 'pinNote', 'soundtrackNote',
     'exportStatus', 'exportProgress', 'exportMessage']) {
     studio[name] = document.createElement('div');
   }
@@ -133,7 +133,7 @@ test('Studio defaults to take view even when full video is available, and enable
   studio.refreshPlayer(idleWatch());
   assert.equal(studio.takeButton.getAttribute('aria-pressed'), 'true');
   assert.equal(studio.fullButton.disabled, false);
-  assert.equal(studio.exportMasterButton.hidden, false);
+  assert.equal(studio.exportButton.hidden, false);
 
   // Even when a full video IS ready on disk, default view stays take until user clicks Full video.
   const ready = makeStudio({
@@ -143,7 +143,7 @@ test('Studio defaults to take view even when full video is available, and enable
   }, {fullHref: '/view/seq_full.mp4'});
   ready.studio.refreshPlayer(idleWatch());
   assert.equal(ready.studio.takeButton.getAttribute('aria-pressed'), 'true');
-  assert.equal(ready.studio.exportMasterButton.hidden, true);
+  assert.equal(ready.studio.exportButton.hidden, false);
 });
 
 test('clicking Full video triggers draft build when unbuilt and skips build when already ready', () => {
@@ -175,19 +175,19 @@ test('clicking Full video triggers draft build when unbuilt and skips build when
   assert.deepEqual(buildCalls, ['draft']);
 });
 
-test('Export master triggers master build and hides once master is ready', () => {
+test('Export master triggers master build and clears draft badge once master is ready', () => {
   const {studio, editor, buildCalls} = makeStudio({
     ok: true,
     full_video: {filename: 'seq_draft.mp4'},
     video_export: {mode: 'full', can_build: true, boxes: 2, total: 2, ready: true, quality: 'draft', master_ready: false, needs_master: true, building: false, building_quality: null, error: ''},
   }, {fullHref: '/view/seq_draft.mp4'});
   studio.refreshPlayer(idleWatch());
-  assert.equal(studio.exportMasterButton.hidden, false);
+  assert.equal(studio.exportButton.hidden, false);
 
   studio.requestExportMaster();
   assert.deepEqual(buildCalls, ['master']);
 
-  // Once master completes, badge clears and Export master hides.
+  // Once master completes, badge clears and Export button stays ready.
   editor.status = {
     ok: true,
     full_video: {filename: 'seq_full.mp4'},
@@ -196,7 +196,7 @@ test('Export master triggers master build and hides once master is ready', () =>
   editor.fullLink.setAttribute('href', '/view/seq_full.mp4');
   studio.view = 'full';
   studio.refreshPlayer(idleWatch());
-  assert.equal(studio.exportMasterButton.hidden, true);
+  assert.equal(studio.exportButton.hidden, false);
   assert.equal(studio.badge.textContent, '');
 });
 
@@ -448,8 +448,8 @@ test('openFullView mounts SequencePlayer instantaneously with zero buildVideo ca
   studio.refreshPlayer(idleWatch());
   assert.equal(studio.fullButton.disabled, false);
   assert.equal(studio.fullButton.textContent, 'Full video');
-  assert.equal(studio.exportMasterButton.hidden, false);
-  assert.equal(studio.exportMasterButton.textContent, 'Export master');
+  assert.equal(studio.exportButton.hidden, false);
+  assert.equal(studio.exportButton.textContent, 'Export');
 
   studio.openFullView();
   assert.deepEqual(buildCalls, [], 'opening Full video with rendered clips must NOT call buildVideo');
@@ -461,8 +461,8 @@ test('openFullView mounts SequencePlayer instantaneously with zero buildVideo ca
   assert.equal(studio.activeVideo(), null, 'activeVideo must not return internal SequencePlayer slot');
   assert.equal(studio.sequencePlayer.paused, false, 'instant preview auto-plays on openFullView');
   assert.equal(studio.badge.textContent, 'Instant preview · 2 clips');
-  assert.equal(studio.exportMasterButton.hidden, false);
-  assert.equal(studio.exportMasterButton.textContent, 'Export master');
+  assert.equal(studio.exportButton.hidden, false);
+  assert.equal(studio.exportButton.textContent, 'Export');
 
   studio.setScreen();
 });
@@ -482,8 +482,8 @@ test('openFullView on incomplete timeline mounts SequencePlayer with Video so fa
   assert.deepEqual(buildCalls, [], 'opening Video so far must NOT call buildVideo');
   assert.equal(studio.fullButton.textContent, 'Video so far · 1/2');
   assert.equal(studio.badge.textContent, 'Video so far · clip 1 of 2 · instant preview');
-  assert.equal(studio.exportMasterButton.hidden, false);
-  assert.equal(studio.exportMasterButton.textContent, 'Export video');
+  assert.equal(studio.exportButton.hidden, false);
+  assert.equal(studio.exportButton.textContent, 'Export');
 
   const firstPlayer = studio.sequencePlayer;
   assert.ok(firstPlayer);
@@ -509,7 +509,7 @@ test('openFullView on incomplete timeline mounts SequencePlayer with Video so fa
   assert.equal(firstPlayer.duration, 4.0);
   assert.equal(studio.fullButton.textContent, 'Full video');
   assert.equal(studio.badge.textContent, 'Instant preview · 2 clips');
-  assert.equal(studio.exportMasterButton.textContent, 'Export master');
+  assert.equal(studio.exportButton.textContent, 'Export');
 
   studio.setScreen();
 });
@@ -556,7 +556,7 @@ test('Export master from SequencePlayer builds master and switches cleanly to si
   assert.equal(studio.screen.firstElementChild.tagName, 'VIDEO');
   assert.equal(studio.screen.firstElementChild.src, '/view/seq_full.mp4');
   assert.equal(studio.screen.firstElementChild.currentTime, 1.5, 'preserves playback moment across switch');
-  assert.equal(studio.exportMasterButton.hidden, true);
+  assert.equal(studio.exportButton.hidden, false);
   assert.equal(studio.badge.textContent, '');
 });
 
@@ -727,9 +727,9 @@ test('stale MP4 does not seek/stutter active SequencePlayer during status polls,
   const seq = studio.sequencePlayer;
   assert.ok(seq, 'mounts SequencePlayer over stale MP4');
   assert.equal(studio.fullButton.textContent, 'Video so far · 2/3');
-  assert.equal(studio.exportMasterButton.hidden, false);
-  assert.equal(studio.exportMasterButton.disabled, true);
-  assert.equal(studio.exportMasterButton.textContent, 'Exporting video…');
+  assert.equal(studio.exportButton.hidden, false);
+  assert.equal(studio.exportButton.getAttribute('aria-busy'), 'true');
+  assert.equal(studio.exportButton.textContent, 'Exporting…');
 
   let seekCalls = 0;
   const origSeek = seq.seek.bind(seq);
