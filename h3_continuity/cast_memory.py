@@ -22,13 +22,13 @@ def check(timeline):
 
 
 def windows(timeline, index):
-    """Cast box `index`'s windows: each scheduled character no picture shows as it looks now, then its place unless
-    it continues the previous box there, then the moment before a cut at the same place. At most 3 less the box's
-    RefMods videos; Same scene's windows without a bible or a schedule."""
+    """Cast box `index`'s windows: each scheduled character no picture shows as it looks now, then (except on a
+    `new_scene`) its place unless it continues the previous box there, then the moment before a cut at the same
+    place. At most 3 less the box's RefMods videos; Same scene's windows without a bible or a schedule."""
     box, schedule = timeline.boxes[index], _saved(timeline, index)["schedule"]
     budget = max(0, MAX_WINDOWS - sum(ref["kind"] == "video" for ref in rules.box_slots(timeline, index).refmods))
     if not timeline.bible or schedule is None:
-        return rules.scene_sources(timeline, index)[:budget]
+        return [] if box.new_scene else rules.scene_sources(timeline, index)[:budget]
     ids = [item.id for item in timeline.boxes]
     position = {box_id: number for number, box_id in enumerate(ids)}
     by_id = {entity["id"]: entity for entity in timeline.bible["entities"]}
@@ -37,14 +37,15 @@ def windows(timeline, index):
         entity = by_id.get(entity_id)
         if entity is not None and entity["kind"] == "character" and not _shown(timeline, index, entity, ids):
             found.append(_moment(timeline, index, entity, ids, position, _character_box))
-    place = by_id.get(schedule.get("place"))
-    before=rules.previous_index(timeline,index,False)
-    previous = _saved(timeline,before)["schedule"] if before is not None else None
-    at_place = place is not None and previous is not None and previous.get("place") == place["id"]
-    if place is not None and not (at_place and not box.cut):
-        found.append(_moment(timeline, index, place, ids, position, _place_box))
-    if at_place and box.cut:
-        found.append((before, _near_end(timeline,before), "the moment before this cut"))
+    if not box.new_scene:
+        place = by_id.get(schedule.get("place"))
+        before = rules.previous_index(timeline, index, False)
+        previous = _saved(timeline, before)["schedule"] if before is not None else None
+        at_place = place is not None and previous is not None and previous.get("place") == place["id"]
+        if place is not None and not (at_place and not box.cut):
+            found.append(_moment(timeline, index, place, ids, position, _place_box))
+        if at_place and box.cut:
+            found.append((before, _near_end(timeline, before), "the moment before this cut"))
     result = []
     for window in found:
         if window is not None and all(window[:2] != chosen[:2] for chosen in result):
