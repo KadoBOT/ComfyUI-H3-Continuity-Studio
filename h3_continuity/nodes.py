@@ -2349,6 +2349,12 @@ def _plan_full_video(folder, name, manifest, crf, spliced, soundtrack, replaced,
             )
         except ValueError as error:
             return None, _not_rebuilt(error)
+    from . import export_seams
+    seam_boundaries = export_seams.boundaries_from_ordered_parts(
+        ordered,
+        timeline=timeline,
+        transitions=raw_transitions if has_active_transitions else None,
+    )
     return {"folder": folder, "name": name, "manifest": manifest, "segments": copy.deepcopy(segments),
             "bridges": [copy.deepcopy(entry) for entry in [*spliced, *replaced]], "sources": sources,
             "fingerprint": fingerprint, "master_fingerprint": master_fingerprint,
@@ -2356,6 +2362,7 @@ def _plan_full_video(folder, name, manifest, crf, spliced, soundtrack, replaced,
             "has_active_transitions": has_active_transitions, "cut_transitions": ct_fp,
             "loop_trim": bool(loop_trim), "delivery": spec,
             "windows": _video_windows(folder, ordered),
+            "seam_boundaries": seam_boundaries,
             "seams": raw_seams if blend_seams else None,
             "transitions": raw_transitions if has_active_transitions else None,
             "audio": audio, "_generated_audio": gen_audio, "_slot_audios": slot_audios,
@@ -2503,5 +2510,20 @@ def _finish_full_video(plan):
         _prune_video_files(folder, name, suffix, keep_file=record["file"])
     if key == "full_video":
         _prune_video_files(folder, name, VIDEO_KINDS["draft"][1], keep_file=None)
+    seam_boundaries = plan.get("seam_boundaries") or []
+    if seam_boundaries:
+        from . import export_seams
+        entries_by_box = {
+            ((seg.get("timeline") or {}).get("box") or f"segment_{seg['index']}"): seg
+            for seg in (plan.get("segments") or ())
+            if isinstance(seg, dict) and ("index" in seg or (seg.get("timeline") or {}).get("box"))
+        }
+        export_seams.verify_and_save(
+            folder,
+            written,
+            seam_boundaries,
+            export_kind=key,
+            entries_by_box=entries_by_box,
+        )
     heard = f", with the soundtrack from {plan['heard']}" if plan["heard"] else ""
     return f"Full video: {written}{heard}." + (f" {note}" if note else "")
