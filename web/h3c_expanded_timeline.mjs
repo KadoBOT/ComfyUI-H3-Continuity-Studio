@@ -5,7 +5,7 @@ import * as tracks from './h3c_tracks.mjs?v=6b320e601336';
 import { continueAfterStack, onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=6e8c0a0c201d';
 import { CUT_TRANSITION_TYPE_OPTIONS, WIPE_DIRECTION_OPTIONS, bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=0a5ecf46596f';
 import { outputWindows, resolveWindows, timelineAudioParts } from './h3c_audio_windows.mjs?v=5464653c452f';
-import { removeAudioClip } from './h3c_audio_lanes.mjs?v=2774e8fce279';
+import { removeAudioClip } from './h3c_audio_lanes.mjs?v=abc916bfb35a';
 import { compilePromptSpec, createEmptyPromptSpec, normalizePromptSpec, rawToPromptSpec } from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
 import { readPromptFields } from './h3c_prompt_fields.mjs?v=943fd306aba3';
 import { shotTiming } from './h3c_prompt_shots.mjs?v=21b5c0370e2a';
@@ -36,8 +36,8 @@ import {
   isSnapBypass,
   createPixelTrackAdapter,
   bindPointerDrag,
-} from './h3c_timeline_interactions.mjs?v=f6fa75f50033';
-import { placeClip } from './h3c_track_editor.mjs?v=f850edbe7c43';
+} from './h3c_timeline_interactions.mjs?v=795be32e0615';
+import { placeClip } from './h3c_track_editor.mjs?v=f1493f6af57c';
 
 const isRecord = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
 const CAMERA_CUE_KEYS = new Set([...PICKER_CAMERA_KEYS, 'camera_subject', 'focus']);
