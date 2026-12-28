@@ -114,7 +114,13 @@ def _build_flattened_waveform(
 
     ctx_samples = timing.sample_at_frame(out_ctx, sr)
     base_sr = base_entry.get("audio_sample_rate")
-    base_wave = store.load_waveform(base_dir, base_entry) if base_sr else None
+    base_ctx = int(base_entry.get("context_frames") or 0)
+    base_origin = stacks._patch_origin_frame(base_entry)
+    base_wave = (
+        store.load_waveform(base_dir, base_entry)
+        if (base_sr and base_ctx > 0 and base_origin == 0)
+        else None
+    )
     if base_wave is not None and base_sr:
         base_wave = base_wave.float().cpu()
         if int(base_sr) != sr:
@@ -122,9 +128,11 @@ def _build_flattened_waveform(
             base_wave = comfy.audio.resample(base_wave, int(base_sr), sr)
         channels = played_wave.shape[0]
         base_wave = base_wave[:channels] if base_wave.shape[0] >= channels else base_wave.repeat(channels, 1)
-        lead = base_wave[:, :ctx_samples]
+        ctx_end = timing.sample_at_frame(base_ctx, sr)
+        ctx_start = max(0, ctx_end - ctx_samples)
+        lead = base_wave[:, ctx_start:ctx_end]
         if lead.shape[1] < ctx_samples:
-            lead = torch.nn.functional.pad(lead, (0, ctx_samples - lead.shape[1]))
+            lead = torch.nn.functional.pad(lead, (ctx_samples - lead.shape[1], 0))
     else:
         lead = torch.zeros((played_wave.shape[0], ctx_samples), dtype=torch.float32)
     return torch.cat([lead, played_wave], dim=1), sr
@@ -162,6 +170,11 @@ def flatten_instant_cpu(
         base_dir, base_entry = resolved
         if not store.has_segment_latents(base_dir, base_entry):
             raise ValueError(f"H3 Timeline: clip {index + 1}'s base take is missing its latent file")
+        audio_resolved = stacks._resolve_audio_base_entry(
+            folder, timeline, live_manifest, index, base_pair=(base_dir, base_entry)
+        )
+        audio_dir, audio_entry = audio_resolved if audio_resolved is not None else (base_dir, base_entry)
+        has_audio_override = audio_entry is not base_entry or audio_dir != base_dir
 
         box = timeline.boxes[index]
         base_video, base_audio = store.load_segment_latents(base_dir, base_entry)
@@ -171,6 +184,38 @@ def flatten_instant_cpu(
         trim_in, trim_end, _ = stacks._box_trim(timeline, index)
         visible = max(1, trim_end - trim_in)
         has_trim = trim_in > 0 or trim_end < rendered
+
+        if has_audio_override:
+            if not store.has_segment_latents(audio_dir, audio_entry):
+                raise ValueError(f"H3 Timeline: clip {index + 1}'s audio_source_take is missing its latent file")
+            _, override_audio_raw = store.load_segment_latents(audio_dir, audio_entry)
+            audio_ctx = int(audio_entry.get("context_frames") or 0)
+            audio_origin = 0 if audio_entry.get("latent_is_full_clip") else stacks._patch_origin_frame(audio_entry)
+            clip_start_l = (base_ctx + trim_in) if trim_in > 0 else 0
+            clip_end_l = base_ctx + trim_end
+            flat_clip_start = trim_in if trim_in > 0 else -base_ctx
+            flat_span = (clip_end_l - clip_start_l) if has_trim else base_total_l
+            if audio_origin > 0 and flat_clip_start < audio_origin:
+                raise ValueError(f"H3 Timeline: clip {index + 1}'s audio_source_take does not cover the flattened span")
+            audio_start_l = audio_ctx + (flat_clip_start - audio_origin)
+            needed_ticks = timing.ticks_for_frames(flat_span)
+            needed_end_ticks = timing.ticks_for_frames(audio_start_l + flat_span)
+            if (
+                audio_start_l < 0
+                or override_audio_raw.shape[-1] < needed_ticks
+                or override_audio_raw.shape[-1] < needed_end_ticks
+            ):
+                raise ValueError(f"H3 Timeline: clip {index + 1}'s audio_source_take does not cover the flattened span")
+            src_tick = max(0, min(timing.ticks_for_frames(audio_start_l), override_audio_raw.shape[-1] - needed_ticks))
+            sliced_override = override_audio_raw[:1, ..., src_tick:src_tick + needed_ticks].to(
+                device=base_audio.device, dtype=base_audio.dtype
+            )
+            if has_trim:
+                base_audio = base_audio[:1].clone()
+                dest_tick = max(0, min(timing.ticks_for_frames(clip_start_l), base_audio.shape[-1] - needed_ticks))
+                base_audio[..., dest_tick:dest_tick + needed_ticks] = sliced_override
+            else:
+                base_audio = sliced_override.clone()
 
         active = stacks._active_patches(folder, timeline, live_manifest, index, base_entry)
 
@@ -309,7 +354,7 @@ def flatten_instant_cpu(
             raise ValueError(f"H3 Timeline: clip {index + 1} has no video to flatten")
         stack_dir = folder if stack_entry is not base_entry else base_dir
         out_wave, out_sr = _build_flattened_waveform(
-            folder, stack_dir, stack_entry, base_dir, base_entry, out_ctx, out_played
+            folder, stack_dir, stack_entry, audio_dir, audio_entry, out_ctx, out_played
         )
 
         now, created = nodes.unique_created(folder, live_manifest)
@@ -329,7 +374,13 @@ def flatten_instant_cpu(
             and int(p.get("out_frame") or 0) > 0
             for p, _, _ in active
         )
-        incoming_audio_intact = out_ctx > 0 and bool(base_entry.get("carried_audio")) and not frame0_audio_replaced
+        incoming_audio_intact = (
+            out_ctx > 0
+            and bool(audio_entry.get("carried_audio"))
+            and int(audio_entry.get("context_frames") or 0) >= out_ctx
+            and stacks._patch_origin_frame(audio_entry) == 0
+            and not frame0_audio_replaced
+        )
 
         src_mp4 = os.path.join(stack_dir, stack_entry["video"]["file"])
         if not os.path.isfile(src_mp4):
@@ -409,7 +460,7 @@ def flatten_instant_cpu(
             flat_layout = rules.layout_key(parsed_after, index, eff_context)
             carry_audio = eff_known.get("carry_audio")
             if carry_audio is None:
-                carry_audio = bool(base_entry.get("carried_audio")) if not fresh_after else False
+                carry_audio = bool(audio_entry.get("carried_audio")) if not fresh_after else False
             flat_settings = rules.box_settings(
                 fresh_after,
                 slots_after.mode,
@@ -426,7 +477,7 @@ def flatten_instant_cpu(
                 "stem": new_stem,
                 "frames": out_frames,
                 "context_frames": out_ctx,
-                "carried_audio": bool(out_ctx > 0 and base_entry.get("carried_audio")),
+                "carried_audio": bool(out_ctx > 0 and audio_entry.get("carried_audio")),
                 "latent_width": width,
                 "latent_height": height,
                 "video": {
@@ -455,8 +506,8 @@ def flatten_instant_cpu(
                 entry["video"]["overlap"] = dst_overlap_record
             if out_ctx > 0 and base_entry.get("carried_from"):
                 entry["carried_from"] = base_entry["carried_from"]
-            if incoming_audio_intact and base_entry.get("audio_pin") is not None:
-                entry["audio_pin"] = copy.deepcopy(base_entry["audio_pin"])
+            if incoming_audio_intact and audio_entry.get("audio_pin") is not None:
+                entry["audio_pin"] = copy.deepcopy(audio_entry["audio_pin"])
             if out_frames > out_ctx + out_played:
                 entry["played"] = out_played
 

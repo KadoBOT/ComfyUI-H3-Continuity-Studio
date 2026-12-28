@@ -264,19 +264,61 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
     k_mult = media._fps_multiplier(out_fps)
     decay_len = max(1, round(media.OVERLAP_EXPOSURE_DECAY_SECONDS * out_fps))
     box_index = {box.id: idx for idx, box in enumerate(parsed.boxes)}
+    tr_by_box = cut_transitions.by_before(getattr(parsed, 'cut_transitions', None))
+
+    def _same_track_transition(prev_row, curr_row):
+        if not prev_row or not curr_row or prev_row['bridgeId'] or curr_row['bridgeId']:
+            return None
+        if len(prev_row['sources']) != 1 or len(curr_row['sources']) != 1:
+            return None
+        psrc, csrc = prev_row['sources'][0], curr_row['sources'][0]
+        if psrc['weight'] != 1 or csrc['weight'] != 1:
+            return None
+        pidx, cidx = box_index.get(psrc['id']), box_index.get(csrc['id'])
+        if pidx is None or cidx is None or rules.previous_index(parsed, cidx) != pidx:
+            return None
+        tr = tr_by_box.get(csrc['id'])
+        return tr if cut_transitions.is_visual_active(tr) else None
+
+    row_out_windows = [
+        media.window_at_fps(row['outputStart'], row['outputEnd'] - row['outputStart'], out_fps)
+        for row in rows
+    ]
+    row_out_counts = [out_count for _, out_count in row_out_windows]
+    row_next_cut = [None] * len(rows)
+    for row_idx in range(len(rows) - 1):
+        cut_tr = _same_track_transition(rows[row_idx], rows[row_idx + 1])
+        out_count = row_out_counts[row_idx]
+        next_out_count = row_out_counts[row_idx + 1]
+        if cut_tr is not None and out_count > 0 and next_out_count > 0:
+            tr_out = max(1, round(int(cut_tr['frames']) * out_fps / float(FPS)))
+            span = cut_transitions.transition_span(tr_out, out_count, next_out_count)
+            if span[0] + span[1] > 0:
+                row_next_cut[row_idx] = (cut_tr, span[0], span[1])
+
+    def _source_pick(row, src, out_start, out_f):
+        fps = entries[src['id']]['video'].get('fps') or FPS
+        fps_frac = Fraction(str(round(float(fps), 6)))
+        total_src = max(1, int(entries[src['id']]['video'].get('frames') or 0) or 10**9)
+        tl_offset = (Fraction(out_start + out_f) + Fraction(1, 2)) * Fraction(FPS) / out_rate - Fraction(row['outputStart'])
+        raw_idx = math.floor((Fraction(src['first']) + tl_offset) * fps_frac / Fraction(FPS))
+        return min(total_src - 1, max(0, raw_idx))
+
     picks = {identity: [] for identity in used}
-    row_out_counts = []
-    for row in rows:
-        out_start, out_count = media.window_at_fps(row['outputStart'], row['outputEnd'] - row['outputStart'], out_fps)
-        row_out_counts.append(out_count)
+    for row_idx, (row, (out_start, out_count)) in enumerate(zip(rows, row_out_windows)):
+        prev_cut = row_next_cut[row_idx - 1] if row_idx > 0 else None
+        if prev_cut is not None and prev_cut[1] > 0:
+            b_src = row['sources'][0]
+            for out_f in range(-prev_cut[1], 0):
+                picks[b_src['id']].append(_source_pick(row, b_src, out_start, out_f))
         for source in row['sources']:
-            fps = entries[source['id']]['video'].get('fps') or FPS
-            fps_frac = Fraction(str(round(float(fps), 6)))
-            total_src = max(1, int(entries[source['id']]['video'].get('frames') or 0) or 10**9)
             for out_f in range(out_count):
-                tl_offset = (Fraction(out_start + out_f) + Fraction(1, 2)) * Fraction(FPS) / out_rate - Fraction(row['outputStart'])
-                src_idx = min(total_src - 1, max(0, int((Fraction(source['first']) + tl_offset) * fps_frac / Fraction(FPS))))
-                picks[source['id']].append(src_idx)
+                picks[source['id']].append(_source_pick(row, source, out_start, out_f))
+        next_cut = row_next_cut[row_idx]
+        if next_cut is not None and next_cut[2] > 0:
+            a_src = row['sources'][0]
+            for out_f in range(out_count, out_count + next_cut[2]):
+                picks[a_src['id']].append(_source_pick(row, a_src, out_start, out_f))
     streams = {identity: _track_frames(os.path.join(folder, entries[identity]['video']['file']), frames,
                                        (width, height), sig_by_id[identity][5], target_space)
                for identity, frames in picks.items()}
@@ -286,7 +328,6 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
         with safe_open(os.path.join(folder,source['audio']),framework='pt') as stream:
             source_sound=(stream.get_tensor('waveform'),int(stream.metadata()['sample_rate']))
     sound_items, own_sound, sound_cut_audio = [], [], []
-    tr_by_box = cut_transitions.by_before(getattr(parsed, 'cut_transitions', None))
     prev_sound_id = None
     waveform_cache = {}
     for row in rows:
@@ -413,25 +454,11 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
             return None
         if rules.previous_index(parsed, cidx) != pidx or parsed.boxes[cidx].cut:
             return None
-        if int(centry.get('context_frames') or 0) <= 0:
+        if not media.continuation_seam_eligible(pentry, centry):
             return None
         if psrc['first'] + (prev_row['outputEnd'] - prev_row['outputStart']) != store.played_frames(pentry):
             return None
         return centry if store.has_overlap_video(folder, centry) else None
-
-    def _same_track_transition(prev_row, curr_row):
-        if not prev_row or not curr_row or prev_row['bridgeId'] or curr_row['bridgeId']:
-            return None
-        if len(prev_row['sources']) != 1 or len(curr_row['sources']) != 1:
-            return None
-        psrc, csrc = prev_row['sources'][0], curr_row['sources'][0]
-        if psrc['weight'] != 1 or csrc['weight'] != 1:
-            return None
-        pidx, cidx = box_index.get(psrc['id']), box_index.get(csrc['id'])
-        if pidx is None or cidx is None or rules.previous_index(parsed, cidx) != pidx:
-            return None
-        tr = tr_by_box.get(csrc['id'])
-        return tr if cut_transitions.is_visual_active(tr) else None
 
     preset = 'veryfast' if quality == 'draft' else 'medium'
     blend_seams = (quality != 'draft')
@@ -448,7 +475,7 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
                      if sound is not None else None)
             decay_box_id = None
             incoming_gain, decay_pos = 1.0, 0
-            pending_cut = None  # (cut_tr, left, right, a_tail, a_edge)
+            pending_cut = None  # (cut_tr, left, right, a_tail, a_post_handles, a_edge)
             for row_idx, (row, out_count) in enumerate(zip(rows, row_out_counts)):
                 curr_id = row['sources'][0]['id'] if (not row['bridgeId'] and len(row['sources']) == 1 and row['sources'][0]['weight'] == 1) else None
                 if curr_id != decay_box_id:
@@ -456,13 +483,10 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
                 active_cut = pending_cut
                 pending_cut = None
                 next_row = rows[row_idx + 1] if row_idx + 1 < len(rows) else None
-                next_out_count = row_out_counts[row_idx + 1] if row_idx + 1 < len(rows) else 0
-                next_cut_tr = _same_track_transition(row, next_row) if next_row is not None else None
-                next_cut_span = (0, 0)
-                if next_cut_tr is not None and out_count > 0 and next_out_count > 0:
-                    tr_out = max(1, round(int(next_cut_tr['frames']) * out_fps / float(FPS)))
-                    next_cut_span = cut_transitions.transition_span(tr_out, out_count, next_out_count)
-                has_next_cut = next_cut_tr is not None and (next_cut_span[0] + next_cut_span[1]) > 0
+                next_cut = row_next_cut[row_idx]
+                next_cut_tr = next_cut[0] if next_cut is not None else None
+                next_cut_span = (next_cut[1], next_cut[2]) if next_cut is not None else (0, 0)
+                has_next_cut = next_cut is not None
                 next_overlap = _continuing_pair(row, next_row) if (blend_seams and next_row is not None and not has_next_cut) else None
                 if has_next_cut:
                     tail_keep = next_cut_span[0]
@@ -480,6 +504,11 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
                     slate_rgb = np.asarray(slate, dtype=np.float32) / 255.0
                     if target_space != 'sRGB':
                         slate_rgb = color.convert(torch.from_numpy(slate_rgb), 'sRGB', target_space).clamp(0.0, 1.0).numpy()
+                b_pre_handles = (
+                    [next(streams[curr_id]) for _ in range(active_cut[1])]
+                    if (active_cut is not None and active_cut[1] > 0 and curr_id is not None)
+                    else []
+                )
                 for pos in range(out_count):
                     if slate_rgb is not None:
                         rgb = slate_rgb
@@ -498,7 +527,7 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
                     else:
                         rgb = black_rgb
                     if active_cut is not None:
-                        cut_tr, cut_left, cut_right, a_tail, a_edge = active_cut
+                        cut_tr, cut_left, cut_right, a_tail, a_post_handles, a_edge = active_cut
                         total_tr = cut_left + cut_right
                         tr_type = cut_tr['type']
                         tr_dir = cut_tr.get('direction', 'left')
@@ -506,12 +535,19 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
                             b_edge = rgb
                             for k, a_rgb in enumerate(a_tail):
                                 prog = (k + 0.5) / total_tr
-                                blended = cut_transitions.blend_frame(a_rgb, b_edge, tr_type, prog, tr_dir)
+                                b_ref = b_pre_handles[k] if k < len(b_pre_handles) else b_edge
+                                blended = cut_transitions.blend_frame(
+                                    a_rgb, b_ref, tr_type, prog, tr_dir, space=target_space
+                                )
                                 container.mux(video.encode(media._rgb_to_frame(blended, video, target_space, hdr)))
-                            active_cut = (cut_tr, cut_left, cut_right, [], a_edge)
-                        if pos < cut_right and a_edge is not None:
-                            prog = (cut_left + pos + 0.5) / total_tr
-                            rgb = cut_transitions.blend_frame(a_edge, rgb, tr_type, prog, tr_dir)
+                            active_cut = (cut_tr, cut_left, cut_right, [], a_post_handles, a_edge)
+                        if pos < cut_right:
+                            a_ref = a_post_handles[pos] if pos < len(a_post_handles) else a_edge
+                            if a_ref is not None:
+                                prog = (cut_left + pos + 0.5) / total_tr
+                                rgb = cut_transitions.blend_frame(
+                                    a_ref, rgb, tr_type, prog, tr_dir, space=target_space
+                                )
                         if pos + 1 >= cut_right:
                             active_cut = None
                     if tail_keep > 0 and pos >= tail_start:
@@ -524,8 +560,13 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
                     for a_rgb in active_cut[3]:
                         container.mux(video.encode(media._rgb_to_frame(a_rgb, video, target_space, hdr)))
                 if has_next_cut:
+                    a_post_handles = (
+                        [next(streams[curr_id]) for _ in range(next_cut_span[1])]
+                        if (next_cut_span[1] > 0 and curr_id is not None)
+                        else []
+                    )
                     a_edge = tail_buf[-1] if tail_buf else last_rgb
-                    pending_cut = (next_cut_tr, next_cut_span[0], next_cut_span[1], tail_buf, a_edge)
+                    pending_cut = (next_cut_tr, next_cut_span[0], next_cut_span[1], tail_buf, a_post_handles, a_edge)
                 elif next_overlap is not None and tail_buf:
                     overlap_rgb = media._decode_overlap(store.overlap_video_path(folder, next_overlap),
                                                         target_space, width, height, out_rate, color)
