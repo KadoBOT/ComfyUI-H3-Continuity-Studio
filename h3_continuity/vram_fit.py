@@ -2,8 +2,11 @@
 
 from dataclasses import dataclass
 import json
+import logging
 import os
 import re
+
+_log = logging.getLogger(__name__)
 
 GIB = 1024 ** 3
 IMAGE_SAFETY_MARGIN_BYTES = 4 * GIB
@@ -169,7 +172,7 @@ def _resolve_gpu_device(model_management, dev=None):
     return target
 
 
-def _comfy_reclaimable_bytes(dev) -> int:
+def _comfy_reclaimable_bytes(dev, *, raise_on_error: bool = False) -> int:
     reclaimable = 0
     try:
         import comfy.memory_management as memory_management
@@ -179,8 +182,10 @@ def _comfy_reclaimable_bytes(dev) -> int:
 
             aimdo_dev = dev.index if getattr(dev, "type", None) == "cuda" else None
             reclaimable += max(0, int(model_vbar.vbars_analyze(aimdo_dev) or 0))
-    except Exception:
-        pass
+    except (ImportError, AttributeError, RuntimeError, TypeError, ValueError, OSError) as exc:
+        if raise_on_error:
+            raise
+        _log.debug("[H3C VRAM] Aimdo VBAR probe failed: %s", exc)
 
     try:
         import comfy.model_management as model_management
@@ -196,8 +201,10 @@ def _comfy_reclaimable_bytes(dev) -> int:
             if callable(is_dyn) and is_dyn():
                 continue
             reclaimable += max(0, int(lm.model_loaded_memory() or 0))
-    except Exception:
-        pass
+    except (ImportError, AttributeError, RuntimeError, TypeError, ValueError, OSError) as exc:
+        if raise_on_error:
+            raise
+        _log.debug("[H3C VRAM] ComfyUI current_loaded_models probe failed: %s", exc)
 
     return reclaimable
 
@@ -216,7 +223,8 @@ def effective_free_vram(dev=None) -> tuple[int, int] | None:
         comfy_free = int(model_management.get_free_memory(target))
         reclaimable = _comfy_reclaimable_bytes(target)
         return (min(total, max(0, comfy_free + reclaimable)), total)
-    except Exception:
+    except (ImportError, AttributeError, RuntimeError, TypeError, ValueError, OSError) as exc:
+        _log.warning("[H3C VRAM] Failed to query effective free VRAM: %s", exc)
         return None
 
 
@@ -241,7 +249,8 @@ def raw_free_vram(dev=None) -> int | None:
             reserved = int(torch.xpu.memory_stats(target)["reserved_bytes.all.current"])
             return max(0, total - reserved)
         return None
-    except (ImportError, RuntimeError, AttributeError, OSError, TypeError, ValueError, KeyError):
+    except (ImportError, RuntimeError, AttributeError, OSError, TypeError, ValueError, KeyError) as exc:
+        _log.debug("[H3C VRAM] Failed to query raw free VRAM: %s", exc)
         return None
 
 
@@ -253,7 +262,7 @@ def comfy_has_loaded_models(dev=None) -> bool:
         target = _resolve_gpu_device(model_management, dev)
         if target is None:
             return False
-        if _comfy_reclaimable_bytes(target) > 0:
+        if _comfy_reclaimable_bytes(target, raise_on_error=True) > 0:
             return True
         for lm in list(getattr(model_management, "current_loaded_models", None) or ()):
             lm_dev = getattr(lm, "device", None)
@@ -264,8 +273,9 @@ def comfy_has_loaded_models(dev=None) -> bool:
             if int(lm.model_loaded_memory() or 0) > 0:
                 return True
         return False
-    except Exception:
-        return False
+    except (ImportError, AttributeError, RuntimeError, TypeError, ValueError, OSError) as exc:
+        _log.warning("[H3C VRAM] Failed to inspect ComfyUI loaded models; assuming models are loaded: %s", exc)
+        return True
 
 
 def _reachable_nodes(prompt: dict, partial_execution_targets=None) -> list[dict]:
@@ -286,8 +296,8 @@ def _reachable_nodes(prompt: dict, partial_execution_targets=None) -> list[dict]
                     out_seeds.append(nid)
             if out_seeds:
                 seeds = out_seeds
-        except Exception:
-            pass
+        except (ImportError, AttributeError, TypeError, RuntimeError) as exc:
+            _log.debug("[H3C VRAM] Unable to inspect nodes.NODE_CLASS_MAPPINGS for reachability: %s", exc)
 
     if seeds is None:
         seeds = list(prompt.keys())
@@ -349,12 +359,14 @@ def _resolve_model_size(filename: str, folders: tuple[str, ...]) -> int | None:
         return None
     try:
         import folder_paths
-    except Exception:
+    except ImportError as exc:
+        _log.debug("[H3C VRAM] folder_paths unavailable when resolving %s: %s", filename, exc)
         return None
     for folder in folders:
         try:
             path = folder_paths.get_full_path(folder, filename)
-        except Exception:
+        except (AttributeError, OSError, TypeError, ValueError, RuntimeError, KeyError) as exc:
+            _log.debug("[H3C VRAM] Failed to resolve model path %s in %s: %s", filename, folder, exc)
             path = None
         if not path:
             continue
@@ -385,7 +397,8 @@ def _minimax_enhancers() -> list[str]:
         from . import minimax_image_nodes
 
         return list(minimax_image_nodes.enhancers() or ())
-    except Exception:
+    except (ImportError, AttributeError, OSError, RuntimeError, TypeError, ValueError) as exc:
+        _log.debug("[H3C VRAM] Failed to enumerate MiniMax enhancers: %s", exc)
         return []
 
 
@@ -781,7 +794,8 @@ def _is_cpu_or_mps_mode() -> bool:
         import comfy.model_management as model_management
 
         return bool(model_management.cpu_mode() or model_management.mps_mode())
-    except Exception:
+    except (ImportError, AttributeError, RuntimeError, TypeError) as exc:
+        _log.debug("[H3C VRAM] Failed to query ComfyUI CPU/MPS mode: %s", exc)
         return False
 
 
@@ -790,7 +804,8 @@ def _minimum_inference_bytes() -> int:
         import comfy.model_management as model_management
 
         return int(model_management.minimum_inference_memory())
-    except Exception:
+    except (ImportError, AttributeError, RuntimeError, TypeError, ValueError) as exc:
+        _log.debug("[H3C VRAM] Failed to query minimum inference memory; using default: %s", exc)
         return _DEFAULT_MIN_INFERENCE_BYTES
 
 

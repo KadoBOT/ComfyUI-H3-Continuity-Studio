@@ -466,6 +466,36 @@ def resolve_delivery_spec(
     else:
         raise ValueError("audio_clip_protection must be a boolean.")
 
+    in_raw = raw.get("in_frame")
+    out_raw = raw.get("out_frame")
+    has_in = in_raw is not None and in_raw != ""
+    has_out = out_raw is not None and out_raw != ""
+    if has_in != has_out:
+        raise ValueError("Both in_frame and out_frame must be provided together for range export.")
+    if has_in and has_out:
+        def _parse_frame_bound(val: Any, field_name: str) -> int:
+            if isinstance(val, bool):
+                raise ValueError(f"{field_name} must be an integer.")
+            if isinstance(val, int):
+                return val
+            if isinstance(val, str):
+                try:
+                    return int(val.strip())
+                except ValueError:
+                    pass
+            raise ValueError(f"{field_name} must be an integer.")
+
+        in_frame: int | None = _parse_frame_bound(in_raw, "in_frame")
+        out_frame: int | None = _parse_frame_bound(out_raw, "out_frame")
+        if in_frame < 0:
+            raise ValueError(f"in_frame must be >= 0, got {in_frame}.")
+        if out_frame <= in_frame:
+            raise ValueError(f"out_frame ({out_frame}) must be greater than in_frame ({in_frame}).")
+    else:
+        in_frame = None
+        out_frame = None
+    has_range = in_frame is not None and out_frame is not None
+
     if check_available:
         caps = probe_capabilities()
         if not caps["video_codecs"][video_codec]["available"]:
@@ -490,6 +520,7 @@ def resolve_delivery_spec(
         and soundtrack_gain_db == 0.0
         and audio_clip_protection
         and not export_stems
+        and not has_range
     )
 
     return {
@@ -508,6 +539,8 @@ def resolve_delivery_spec(
         "audio_clip_protection": audio_clip_protection,
         "export_stems": export_stems,
         "stem_format": stem_format,
+        "in_frame": in_frame,
+        "out_frame": out_frame,
         "is_default_mp4": is_default_mp4,
     }
 
@@ -516,7 +549,7 @@ def delivery_fingerprint_key(spec: dict[str, Any] | None) -> dict[str, Any] | No
     """Compact deterministic dict for fingerprinting non-default delivery builds, or None for default MP4."""
     if not spec or spec.get("is_default_mp4"):
         return None
-    return {
+    key: dict[str, Any] = {
         "container": spec["container"],
         "video_codec": spec["video_codec"],
         "crf": spec["crf"],
@@ -530,6 +563,10 @@ def delivery_fingerprint_key(spec: dict[str, Any] | None) -> dict[str, Any] | No
         "export_stems": spec["export_stems"],
         "stem_format": spec["stem_format"] if spec["export_stems"] else None,
     }
+    if spec.get("in_frame") is not None or spec.get("out_frame") is not None:
+        key["in_frame"] = spec.get("in_frame")
+        key["out_frame"] = spec.get("out_frame")
+    return key
 
 
 # ---------------------------------------------------------------------------
