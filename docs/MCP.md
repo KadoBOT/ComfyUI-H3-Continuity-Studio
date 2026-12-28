@@ -230,6 +230,12 @@ Safety annotations: `RO` (read-only), `WRITE` (mutating, non-destructive), `DEST
 - **Routes**: `POST /h3c/timeline/export/stems`, `POST /h3c/api/v1/projects/{project_id}/export`
 - **Behavior**: Exports standalone lossless 24-bit WAV (`pcm_s24le`) or FLAC (`flac`) audio stems for the generated clip bus, each soundtrack slot, and the combined mix with per-bus dB gain controls and soft-knee clipping protection. On managed targets, snapshots verified `.wav`/`.flac` artifacts.
 
+#### `h3_export_interchange`
+- **Safety**: `WRITE`, `IDEM`
+- **Parameters**: `target` (native or managed), `expected_revision`, `format` (`fcpxml` | `edl`, default `fcpxml`), `output_fps?`, `include_stems` (default `false`), `start_tc_frames` (default `0`), `media_path_mode` (`absolute` | `relative`, default `absolute`)
+- **Routes**: `POST /h3c/timeline/export/interchange`, `POST /h3c/api/v1/projects/{project_id}/export`
+- **Behavior**: Exports a non-destructive NLE timeline interchange file in FCPXML 1.11 (`.fcpxml`) or CMX 3600 EDL (`.edl`) referencing rendered source clip media, trims, active bridges, multi-track lanes, visual cut transitions, J/L audio splits, overlap switches, and optional soundtrack/audio stems without re-encoding video. On managed targets, snapshots verified `.fcpxml`/`.edl` artifacts via `/h3c/api/v1/projects/{project_id}/export` (`kind: "interchange"`).
+
 #### `h3_timeline_flatten`
 - **Safety**: `WRITE`
 - **Parameters**: `target` (native), `expected_revision`, `box`, `dry_run` (default `false`), `submit_gpu` (default `false`), `request_key?`, `defer_full_video` (default `false`)

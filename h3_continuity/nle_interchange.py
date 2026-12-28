@@ -1,0 +1,1235 @@
+"""Pure-Python NLE timeline interchange exporter: FCPXML 1.11 (.fcpxml) and CMX 3600 EDL (.edl).
+
+Uses only the Python standard library (`xml.etree.ElementTree`, `fractions`, `pathlib`, `urllib.parse`)
+with zero `torch`, `av`, or ComfyUI runtime imports so unit tests and Timeline API validation run standalone.
+"""
+
+from __future__ import annotations
+
+import math
+import os
+import re
+import xml.etree.ElementTree as ET
+from fractions import Fraction
+from pathlib import Path
+from typing import Any
+from urllib.parse import quote
+
+from . import atomic_io, cut_transitions, tracks
+from .timing import FPS
+
+INTERCHANGE_FORMATS: dict[str, dict[str, Any]] = {
+    "fcpxml": {
+        "id": "fcpxml",
+        "label": "Final Cut Pro XML (FCPXML 1.11)",
+        "extension": ".fcpxml",
+        "mime_type": "application/xml",
+        "version": "1.11",
+        "available": True,
+    },
+    "edl": {
+        "id": "edl",
+        "label": "CMX 3600 EDL",
+        "extension": ".edl",
+        "mime_type": "text/plain",
+        "version": "CMX 3600",
+        "available": True,
+    },
+}
+
+_FORMAT_ALIASES: dict[str, str] = {
+    "fcpxml": "fcpxml",
+    "fcpxml11": "fcpxml",
+    "fcpxml_1_11": "fcpxml",
+    "fcpxml-1.11": "fcpxml",
+    "xml": "fcpxml",
+    "edl": "edl",
+    "cmx3600": "edl",
+    "cmx_3600": "edl",
+    "cmx-3600": "edl",
+}
+
+_TRANSITION_LABELS: dict[str, str] = {
+    "cross_dissolve": "Cross Dissolve",
+    "dip_to_black": "Fade to Color",
+    "dip_to_white": "Fade to Color",
+    "wipe": "Wipe",
+}
+
+_TRANSITION_UIDS: dict[str, str] = {
+    "cross_dissolve": "FxPlug:4731E73A-8DAC-4113-9A30-AE85B1761265",
+    "dip_to_black": "FxPlug:6B58168E-7D65-4347-BD8B-8F00A3588332",
+    "dip_to_white": "FxPlug:6B58168E-7D65-4347-BD8B-8F00A3588332",
+    "wipe": "FxPlug:23E9C2F1-4D88-4C7A-9F7B-74F195A9C4C0",
+}
+
+_REEL_SAFE_RE = re.compile(r"[^A-Z0-9_]+")
+
+
+def normalize_format(fmt: str | None) -> str:
+    """Normalize an interchange format name or alias to `'fcpxml'` or `'edl'`."""
+    key = str(fmt or "fcpxml").strip().lower()
+    resolved = _FORMAT_ALIASES.get(key)
+    if resolved is None:
+        raise ValueError(
+            f"Unsupported interchange format {fmt!r}; choose 'fcpxml' or 'edl'."
+        )
+    return resolved
+
+
+def frame_rate_fraction(fps: float | int | Fraction | None = FPS) -> tuple[int, int]:
+    """Return canonical `(frame_num, frame_den)` for one frame duration in FCPXML rational seconds.
+
+    Examples:
+        24 -> `(100, 2400)` -> `"100/2400s"`
+        48 -> `(100, 4800)` -> `"100/4800s"`
+        23.976 -> `(1001, 24000)` -> `"1001/24000s"`
+    """
+    val = float(FPS if fps is None else fps)
+    if not math.isfinite(val) or val <= 0:
+        raise ValueError(f"Invalid output fps {fps!r}; must be a positive number.")
+    # Standard NTSC drop/non-drop rates
+    for ntsc_num in (24000, 30000, 60000):
+        if abs(val - (ntsc_num / 1001.0)) < 1e-3:
+            return 1001, ntsc_num
+    nearest = round(val)
+    if abs(val - nearest) < 1e-3 and nearest > 0:
+        return 100, nearest * 100
+    frac = Fraction(val).limit_denominator(10000)
+    return frac.denominator, frac.numerator
+
+
+def frame_duration_str(fps: float | int | Fraction | None = FPS) -> str:
+    """Return FCPXML `frameDuration` string such as `'100/2400s'`."""
+    num, den = frame_rate_fraction(fps)
+    return f"{num}/{den}s"
+
+
+def rational_time(frames: int, fps: float | int | Fraction | None = FPS) -> str:
+    """Return FCPXML rational time string for `frames` at `fps` (e.g. `'0s'`, `'100/2400s'`, `'4800/2400s'`)."""
+    n = int(frames)
+    if n == 0:
+        return "0s"
+    num, den = frame_rate_fraction(fps)
+    return f"{n * num}/{den}s"
+
+
+def rational_seconds(seconds: float, fps: float | int | Fraction | None = FPS) -> str:
+    """Quantize `seconds` to the nearest frame at `fps` and format as an FCPXML rational time."""
+    rate = float(FPS if fps is None else fps)
+    frames = round(float(seconds) * rate)
+    return rational_time(frames, fps)
+
+
+def frames_to_timecode(frames: int, fps: float | int | Fraction | None = FPS) -> str:
+    """Format `frames` as CMX 3600 non-drop-frame timecode `HH:MM:SS:FF`."""
+    rate = max(1, int(round(float(FPS if fps is None else fps))))
+    total = max(0, int(frames))
+    ff = total % rate
+    total_sec = total // rate
+    ss = total_sec % 60
+    total_min = total_sec // 60
+    mm = total_min % 60
+    hh = total_min // 60
+    return f"{hh:02d}:{mm:02d}:{ss:02d}:{ff:02d}"
+
+
+def _scale_frames(timeline_frames: int, out_fps: float) -> int:
+    """Convert 24 fps timeline frame count to output fps frame count."""
+    if abs(out_fps - float(FPS)) < 1e-3:
+        return int(timeline_frames)
+    return int(round(int(timeline_frames) * out_fps / float(FPS)))
+
+
+def _file_uri(path: str, *, media_path_mode: str = "absolute", base_folder: str | None = None) -> str:
+    """Convert a local filesystem path into a file:// URI or relative URI."""
+    if media_path_mode == "relative" and base_folder:
+        try:
+            rel = os.path.relpath(path, base_folder)
+            return Path(rel).as_posix()
+        except ValueError:
+            pass
+    abs_path = os.path.abspath(path)
+    posix = Path(abs_path).as_posix()
+    if not posix.startswith("/"):
+        posix = "/" + posix
+    return "file://" + quote(posix, safe="/:@")
+
+
+def _reel_name(identifier: str, fallback_index: int) -> str:
+    """Derive a valid CMX 3600 8-character uppercase reel name."""
+    cleaned = _REEL_SAFE_RE.sub("", str(identifier or "").upper())
+    if not cleaned:
+        cleaned = f"AX{fallback_index:03d}"
+    return cleaned[:8]
+
+
+def _box_of(entry: dict[str, Any]) -> str | None:
+    tl = entry.get("timeline")
+    if isinstance(tl, dict) and tl.get("box"):
+        return str(tl["box"])
+    if entry.get("box"):
+        return str(entry["box"])
+    return None
+
+
+def _entry_played_frames(entry: dict[str, Any]) -> int:
+    """Total playable frames of a manifest segment or bridge entry at 24 fps."""
+    if "frames" in entry and entry["frames"] is not None:
+        carried = int(entry.get("context_frames") or 0)
+        return max(0, int(entry["frames"]) - carried)
+    video = entry.get("video") or {}
+    if video.get("frames"):
+        return int(video["frames"])
+    return 0
+
+
+def _manifest_entries(manifest: dict[str, Any]) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
+    """Return `(segments_by_box_id, bridges_by_before_id)` from a sequence manifest."""
+    seg_map: dict[str, dict[str, Any]] = {}
+    for idx, entry in enumerate(manifest.get("segments") or ()):
+        if not isinstance(entry, dict):
+            continue
+        bid = _box_of(entry)
+        if bid:
+            seg_map[bid] = entry
+        seg_map[f"__idx_{idx}"] = entry
+    bridge_map: dict[str, dict[str, Any]] = {}
+    for entry in manifest.get("bridges") or ():
+        if not isinstance(entry, dict):
+            continue
+        bid = entry.get("box") or _box_of(entry)
+        if bid:
+            bridge_map[str(bid)] = entry
+    return seg_map, bridge_map
+
+
+def _validate_media_file(folder: str, rel_or_abs: str | None, label: str) -> str:
+    """Validate that a media path is non-empty, contained (when relative), and exists on disk."""
+    if not isinstance(rel_or_abs, str) or not rel_or_abs.strip():
+        raise ValueError(f"H3 Interchange: {label} has no media file recorded in the sequence manifest.")
+    candidate = rel_or_abs.strip()
+    if os.path.isabs(candidate):
+        resolved = os.path.realpath(candidate)
+    else:
+        base = os.path.realpath(folder)
+        resolved = os.path.realpath(os.path.join(base, candidate))
+        try:
+            common = os.path.commonpath([base, resolved])
+        except ValueError:
+            common = ""
+        if common != base:
+            raise ValueError(
+                f"H3 Interchange: {label} media path {candidate!r} escapes the sequence folder."
+            )
+    if not os.path.isfile(resolved):
+        raise ValueError(
+            f"H3 Interchange: missing media file for {label}: {resolved}"
+        )
+    return resolved
+
+
+def _resolve_dimensions(
+    parsed: Any,
+    manifest: dict[str, Any],
+    width: int | None,
+    height: int | None,
+) -> tuple[int, int]:
+    if width and height:
+        return int(width), int(height)
+    for seg in manifest.get("segments") or ():
+        if not isinstance(seg, dict):
+            continue
+        video = seg.get("video") or {}
+        w = video.get("width") or seg.get("width")
+        h = video.get("height") or seg.get("height")
+        if w and h:
+            return int(w), int(h)
+    src = manifest.get("source") or {}
+    if src.get("width") and src.get("height"):
+        return int(src["width"]), int(src["height"])
+    return int(width or 1920), int(height or 1080)
+
+
+def _resolve_output_fps(
+    manifest: dict[str, Any],
+    output_fps: float | int | None,
+) -> float:
+    if output_fps is not None:
+        val = float(output_fps)
+        if not math.isfinite(val) or val <= 0:
+            raise ValueError(f"H3 Interchange: invalid output_fps {output_fps!r}.")
+        return val
+    found = [
+        float((seg.get("video") or {}).get("fps") or FPS)
+        for seg in (manifest.get("segments") or ())
+        if isinstance(seg, dict) and isinstance(seg.get("video"), dict) and (seg.get("video") or {}).get("fps")
+    ]
+    return max(found) if found else float(FPS)
+
+
+def _trim_bounds(parsed: Any, idx: int, base_frames: int) -> tuple[int, int]:
+    """Return `(trim_in, visible_frames)` for box `idx`."""
+    trim_in_list = getattr(parsed, "trim_in", None) or []
+    trim_out_list = getattr(parsed, "trim_out", None) or []
+    ti = int(trim_in_list[idx] or 0) if idx < len(trim_in_list) else 0
+    to = trim_out_list[idx] if idx < len(trim_out_list) else None
+    if to is not None:
+        vis = max(1, int(to) - ti)
+    else:
+        vis = max(1, int(base_frames) - ti)
+    return ti, vis
+
+
+def _active_bridges_list(parsed: Any, active_bridges: set[str] | None) -> list[dict[str, Any]]:
+    raw = getattr(parsed, "all_bridges", None)
+    if raw is None:
+        raw = getattr(parsed, "bridges", None) or []
+    result = []
+    for br in raw:
+        if not isinstance(br, dict) or br.get("bypass") is True:
+            continue
+        bid = br.get("before")
+        if not bid:
+            continue
+        if active_bridges is not None and bid not in active_bridges:
+            continue
+        result.append(br)
+    return result
+
+
+def _collect_interchange_model(
+    folder: str,
+    name: str,
+    parsed: Any,
+    manifest: dict[str, Any],
+    *,
+    output_fps: float | int | None = None,
+    width: int | None = None,
+    height: int | None = None,
+    active_bridges: set[str] | None = None,
+    soundtrack_clips: list[dict[str, Any]] | None = None,
+    stems: list[dict[str, Any]] | None = None,
+    media_path_mode: str = "absolute",
+) -> dict[str, Any]:
+    """Build a validated, format-independent interchange model from `parsed` + `manifest`."""
+    boxes = list(getattr(parsed, "boxes", None) or ())
+    if not boxes:
+        raise ValueError("H3 Interchange: timeline has no clips to export.")
+
+    out_fps = _resolve_output_fps(manifest, output_fps)
+    out_w, out_h = _resolve_dimensions(parsed, manifest, width, height)
+    seg_map, bridge_map = _manifest_entries(manifest)
+    active_brs = _active_bridges_list(parsed, active_bridges)
+    br_by_before = {br["before"]: br for br in active_brs}
+    tr_by_box = cut_transitions.by_before(getattr(parsed, "cut_transitions", None))
+
+    assets: dict[str, dict[str, Any]] = {}
+    asset_order: list[str] = []
+
+    def register_asset(
+        key: str,
+        media_path: str,
+        display_name: str,
+        duration_tl_frames: int,
+        *,
+        has_video: bool = True,
+        has_audio: bool = True,
+        audio_sample_rate: int | None = 48000,
+        audio_channels: int = 2,
+    ) -> str:
+        if key in assets:
+            return assets[key]["id"]
+        asset_id = f"r{len(asset_order) + 2}"  # r1 is reserved for <format>
+        assets[key] = {
+            "id": asset_id,
+            "name": display_name,
+            "path": media_path,
+            "src": _file_uri(media_path, media_path_mode=media_path_mode, base_folder=folder),
+            "duration_frames": max(1, _scale_frames(duration_tl_frames, out_fps)),
+            "has_video": has_video,
+            "has_audio": has_audio,
+            "audio_sample_rate": int(audio_sample_rate or 48000),
+            "audio_channels": int(audio_channels or 2),
+        }
+        asset_order.append(key)
+        return asset_id
+
+    # Validate and register clip assets for every box
+    box_assets: dict[str, dict[str, Any]] = {}
+    for idx, box in enumerate(boxes):
+        entry = seg_map.get(box.id) or seg_map.get(f"__idx_{idx}")
+        if not entry or not isinstance(entry.get("video"), dict):
+            raise ValueError(
+                f"H3 Interchange: clip {box.id!r} (box {idx + 1}) has no rendered video in the sequence manifest."
+            )
+        media_path = _validate_media_file(folder, entry["video"].get("file"), f"clip {box.id!r}")
+        played = _entry_played_frames(entry) or int(getattr(box, "frames", 0) or 0)
+        ti, vis = _trim_bounds(parsed, idx, int(getattr(box, "frames", played) or played))
+        full_src_frames = max(played, ti + vis)
+        has_audio = bool(entry.get("audio_sample_rate"))
+        clip_name = getattr(box, "name", None) or getattr(box, "label", None) or f"Clip {idx + 1} ({box.id})"
+        aid = register_asset(
+            f"clip:{box.id}",
+            media_path,
+            clip_name,
+            full_src_frames,
+            has_video=True,
+            has_audio=has_audio,
+            audio_sample_rate=entry.get("audio_sample_rate") or 48000,
+        )
+        box_assets[box.id] = {
+            "asset_id": aid,
+            "name": clip_name,
+            "path": media_path,
+            "trim_in": ti,
+            "visible_frames": vis,
+            "source_frames": full_src_frames,
+            "has_audio": has_audio,
+            "index": idx,
+        }
+
+    # Validate and register active bridge assets
+    bridge_assets: dict[str, dict[str, Any]] = {}
+    for br in active_brs:
+        bid = br["before"]
+        b_entry = bridge_map.get(bid)
+        if not b_entry or not isinstance(b_entry.get("video"), dict):
+            raise ValueError(
+                f"H3 Interchange: active bridge before clip {bid!r} has no rendered video in the sequence manifest."
+            )
+        b_path = _validate_media_file(folder, b_entry["video"].get("file"), f"bridge before {bid!r}")
+        b_mode = br.get("mode", "insert")
+        b_frames = (
+            int(br.get("left") or 0) + int(br.get("right") or 0)
+            if b_mode == "edit"
+            else int(br.get("frames") or _entry_played_frames(b_entry) or 1)
+        )
+        b_name = f"Bridge -> {bid}"
+        b_has_audio = bool(b_entry.get("audio_sample_rate"))
+        aid = register_asset(
+            f"bridge:{bid}",
+            b_path,
+            b_name,
+            b_frames,
+            has_video=True,
+            has_audio=b_has_audio,
+            audio_sample_rate=b_entry.get("audio_sample_rate") or 48000,
+        )
+        bridge_assets[bid] = {
+            "asset_id": aid,
+            "name": b_name,
+            "path": b_path,
+            "frames": b_frames,
+            "mode": b_mode,
+            "left": int(br.get("left") or 0),
+            "right": int(br.get("right") or 0),
+            "audio_mode": br.get("audio_mode", "keep_original"),
+            "has_audio": b_has_audio,
+        }
+
+    is_multitrack = getattr(parsed, "tracks", None) is not None
+    spine_items: list[dict[str, Any]] = []
+    connected_video: list[dict[str, Any]] = []
+    transitions_out: list[dict[str, Any]] = []
+    overlap_switches_out: list[dict[str, Any]] = []
+
+    if not is_multitrack:
+        # Single-track sequential timeline
+        cursor = 0
+        # Precompute edit-bridge trims on adjacent boxes
+        edit_right_trim: dict[str, int] = {}
+        edit_left_trim: dict[str, int] = {}
+        for idx, box in enumerate(boxes):
+            br_info = bridge_assets.get(box.id)
+            if br_info and br_info["mode"] == "edit" and idx > 0:
+                prev_id = boxes[idx - 1].id
+                edit_right_trim[prev_id] = br_info["left"]
+                edit_left_trim[box.id] = br_info["right"]
+
+        for idx, box in enumerate(boxes):
+            ba = box_assets[box.id]
+            br_info = bridge_assets.get(box.id)
+            # Active visual or audio cut transition before this box
+            tr = tr_by_box.get(box.id)
+            if br_info and br_info["mode"] in ("insert", "flf2va"):
+                dur_tl = br_info["frames"]
+                spine_items.append({
+                    "kind": "bridge",
+                    "id": f"bridge:{box.id}",
+                    "box_id": box.id,
+                    "asset_id": br_info["asset_id"],
+                    "name": br_info["name"],
+                    "path": br_info["path"],
+                    "timeline_start": cursor,
+                    "duration": dur_tl,
+                    "source_start": 0,
+                    "source_frames": br_info["frames"],
+                    "has_audio": br_info["has_audio"],
+                    "lane": 0,
+                    "audio_offset_in": 0,
+                    "audio_offset_out": 0,
+                    "audio_crossfade": 0,
+                })
+                cursor += dur_tl
+            elif br_info and br_info["mode"] == "edit":
+                dur_tl = br_info["frames"]
+                spine_items.append({
+                    "kind": "bridge",
+                    "id": f"bridge:{box.id}",
+                    "box_id": box.id,
+                    "asset_id": br_info["asset_id"],
+                    "name": br_info["name"],
+                    "path": br_info["path"],
+                    "timeline_start": cursor,
+                    "duration": dur_tl,
+                    "source_start": 0,
+                    "source_frames": br_info["frames"],
+                    "has_audio": br_info["has_audio"],
+                    "lane": 0,
+                    "audio_offset_in": 0,
+                    "audio_offset_out": 0,
+                    "audio_crossfade": 0,
+                })
+                cursor += dur_tl
+
+            src_start = ba["trim_in"] + edit_left_trim.get(box.id, 0)
+            dur_tl = max(1, ba["visible_frames"] - edit_left_trim.get(box.id, 0) - edit_right_trim.get(box.id, 0))
+            item = {
+                "kind": "clip",
+                "id": box.id,
+                "box_id": box.id,
+                "asset_id": ba["asset_id"],
+                "name": ba["name"],
+                "path": ba["path"],
+                "timeline_start": cursor,
+                "duration": dur_tl,
+                "source_start": src_start,
+                "source_frames": ba["source_frames"],
+                "has_audio": ba["has_audio"],
+                "lane": 0,
+                "audio_offset_in": 0,
+                "audio_offset_out": 0,
+                "audio_crossfade": 0,
+            }
+            if tr is not None and spine_items and spine_items[-1]["kind"] == "clip":
+                prev_item = spine_items[-1]
+                if cut_transitions.is_visual_active(tr):
+                    left, right = cut_transitions.transition_span(
+                        int(tr["frames"]), prev_item["duration"], dur_tl
+                    )
+                    if left + right > 0:
+                        transitions_out.append({
+                            "before": box.id,
+                            "after_index": len(spine_items) - 1,
+                            "type": tr["type"],
+                            "direction": tr.get("direction", "left"),
+                            "frames": left + right,
+                            "left": left,
+                            "right": right,
+                            "timeline_offset": cursor - left,
+                        })
+                if cut_transitions.is_audio_active(tr):
+                    ao = int(tr.get("audio_offset") or 0)
+                    axf = int(tr.get("audio_crossfade") or 0)
+                    # Negative audio_offset = J-cut (incoming B audio enters early)
+                    # Positive audio_offset = L-cut (outgoing A audio extends into B)
+                    prev_item["audio_offset_out"] = ao
+                    item["audio_offset_in"] = ao
+                    item["audio_crossfade"] = axf
+            spine_items.append(item)
+            cursor += dur_tl
+        total_tl_frames = cursor
+    else:
+        # Multi-track timeline
+        doc = tracks.document(parsed)
+        spans = tracks.output_spans(doc)
+        video_tracks = [t for t in parsed.tracks if t.get("type") == "video"]
+        if not video_tracks:
+            raise ValueError("H3 Interchange: multi-track timeline has no video tracks.")
+        track_lane = {t["id"]: idx for idx, t in enumerate(video_tracks)}
+        primary_track_id = video_tracks[0]["id"]
+
+        # Helper to map timeline frame -> output frame (accounting for inserted bridges)
+        def tl_to_out(frame: int) -> int:
+            return tracks.output_frame(doc, frame)
+
+        # Build primary spine items (track 0 clips + inserted bridges + gaps)
+        primary_placements = sorted(
+            (p for p in parsed.placements.values() if p["track"] == primary_track_id),
+            key=lambda p: p["start"],
+        )
+        # Collect primary events in output-clock order
+        raw_primary: list[dict[str, Any]] = []
+        for span in spans:
+            if span["bridgeId"]:
+                bid = span["bridgeId"]
+                br_info = bridge_assets.get(bid)
+                if br_info is not None:
+                    raw_primary.append({
+                        "kind": "bridge",
+                        "id": f"bridge:{bid}",
+                        "box_id": bid,
+                        "asset_id": br_info["asset_id"],
+                        "name": br_info["name"],
+                        "path": br_info["path"],
+                        "timeline_start": span["outputStart"],
+                        "duration": span["outputEnd"] - span["outputStart"],
+                        "source_start": 0,
+                        "source_frames": br_info["frames"],
+                        "has_audio": br_info["has_audio"],
+                        "lane": 0,
+                        "audio_offset_in": 0,
+                        "audio_offset_out": 0,
+                        "audio_crossfade": 0,
+                    })
+                continue
+            for p in primary_placements:
+                seg_start = max(p["start"], span["start"])
+                seg_end = min(p["end"], span["end"])
+                if seg_end <= seg_start:
+                    continue
+                ba = box_assets[p["id"]]
+                out_s = span["outputStart"] + (seg_start - span["start"])
+                dur_tl = seg_end - seg_start
+                raw_primary.append({
+                    "kind": "clip",
+                    "id": p["id"],
+                    "box_id": p["id"],
+                    "asset_id": ba["asset_id"],
+                    "name": ba["name"],
+                    "path": ba["path"],
+                    "timeline_start": out_s,
+                    "duration": dur_tl,
+                    "source_start": ba["trim_in"] + (seg_start - p["start"]),
+                    "source_frames": ba["source_frames"],
+                    "has_audio": ba["has_audio"],
+                    "lane": 0,
+                    "audio_offset_in": 0,
+                    "audio_offset_out": 0,
+                    "audio_crossfade": 0,
+                })
+
+        total_tl_frames = spans[-1]["outputEnd"] if spans else 0
+        raw_primary.sort(key=lambda r: r["timeline_start"])
+
+        # Fill gaps on primary spine so spine is contiguous from 0 to total_tl_frames
+        cursor = 0
+        for row in raw_primary:
+            if row["timeline_start"] > cursor:
+                spine_items.append({
+                    "kind": "gap",
+                    "id": f"gap_{cursor}",
+                    "name": "Gap",
+                    "timeline_start": cursor,
+                    "duration": row["timeline_start"] - cursor,
+                    "source_start": 0,
+                    "lane": 0,
+                })
+                cursor = row["timeline_start"]
+            # Check same-track cut transition from immediately preceding spine clip
+            if (
+                row["kind"] == "clip"
+                and spine_items
+                and spine_items[-1]["kind"] == "clip"
+                and spine_items[-1]["timeline_start"] + spine_items[-1]["duration"] == row["timeline_start"]
+            ):
+                tr = tr_by_box.get(row["box_id"])
+                if tr is not None:
+                    prev_item = spine_items[-1]
+                    if cut_transitions.is_visual_active(tr):
+                        left, right = cut_transitions.transition_span(
+                            int(tr["frames"]), prev_item["duration"], row["duration"]
+                        )
+                        if left + right > 0:
+                            transitions_out.append({
+                                "before": row["box_id"],
+                                "after_index": len(spine_items) - 1,
+                                "type": tr["type"],
+                                "direction": tr.get("direction", "left"),
+                                "frames": left + right,
+                                "left": left,
+                                "right": right,
+                                "timeline_offset": row["timeline_start"] - left,
+                            })
+                    if cut_transitions.is_audio_active(tr):
+                        ao = int(tr.get("audio_offset") or 0)
+                        axf = int(tr.get("audio_crossfade") or 0)
+                        prev_item["audio_offset_out"] = ao
+                        row["audio_offset_in"] = ao
+                        row["audio_crossfade"] = axf
+            spine_items.append(row)
+            cursor = row["timeline_start"] + row["duration"]
+
+        if total_tl_frames > cursor:
+            spine_items.append({
+                "kind": "gap",
+                "id": f"gap_{cursor}",
+                "name": "Gap",
+                "timeline_start": cursor,
+                "duration": total_tl_frames - cursor,
+                "source_start": 0,
+                "lane": 0,
+            })
+
+        # Connected clips on higher video tracks (lane >= 1)
+        for p in sorted(parsed.placements.values(), key=lambda x: (track_lane.get(x["track"], 0), x["start"])):
+            lane = track_lane.get(p["track"], 0)
+            if lane == 0:
+                continue
+            ba = box_assets[p["id"]]
+            out_s = tl_to_out(p["start"])
+            dur_tl = p["end"] - p["start"]
+            connected_video.append({
+                "kind": "clip",
+                "id": p["id"],
+                "box_id": p["id"],
+                "asset_id": ba["asset_id"],
+                "name": ba["name"],
+                "path": ba["path"],
+                "timeline_start": out_s,
+                "duration": dur_tl,
+                "source_start": ba["trim_in"],
+                "source_frames": ba["source_frames"],
+                "has_audio": ba["has_audio"],
+                "lane": lane,
+                "track_id": p["track"],
+            })
+
+        # Overlap switches metadata
+        for sw in getattr(parsed, "overlap_switches", None) or ():
+            if not isinstance(sw, dict):
+                continue
+            out_at = tl_to_out(int(sw["at"]))
+            overlap_switches_out.append({
+                "id": sw.get("id", ""),
+                "from": sw["from"],
+                "to": sw["to"],
+                "at": out_at,
+                "fade": int(sw.get("fade") or 0),
+                "sound": sw.get("sound", "screen"),
+            })
+
+    # Soundtrack audio clips and optional stems on negative audio lanes
+    connected_audio: list[dict[str, Any]] = []
+    audio_lane_cursor = -1
+
+    # Explicit soundtrack clips passed by caller (already resolved to file paths)
+    for sc in soundtrack_clips or ():
+        sc_path = sc.get("path")
+        if not sc_path:
+            continue
+        resolved_sc = _validate_media_file(folder, sc_path, f"soundtrack slot {sc.get('slot', 'audio')!r}")
+        sc_start_sec = float(sc.get("start") or 0.0)
+        sc_src_start_sec = float(sc.get("source_start") or 0.0)
+        sc_dur_sec = float(sc.get("duration") or (total_tl_frames / float(FPS)))
+        sc_start_frames = max(0, round(sc_start_sec * float(FPS)))
+        sc_src_frames = max(0, round(sc_src_start_sec * float(FPS)))
+        sc_dur_frames = max(1, round(sc_dur_sec * float(FPS)))
+        slot_name = str(sc.get("slot") or f"audio{abs(audio_lane_cursor)}")
+        aid = register_asset(
+            f"soundtrack:{slot_name}:{resolved_sc}",
+            resolved_sc,
+            f"Soundtrack ({slot_name})",
+            sc_src_frames + sc_dur_frames,
+            has_video=False,
+            has_audio=True,
+            audio_sample_rate=int(sc.get("sample_rate") or 48000),
+        )
+        connected_audio.append({
+            "asset_id": aid,
+            "name": f"Soundtrack ({slot_name})",
+            "role": str(sc.get("role") or "music"),
+            "lane": audio_lane_cursor,
+            "timeline_start": sc_start_frames,
+            "source_start": sc_src_frames,
+            "duration": sc_dur_frames,
+            "path": resolved_sc,
+        })
+        audio_lane_cursor -= 1
+
+    # Optional exported stems
+    for st in stems or ():
+        st_path = st.get("path") or (os.path.join(folder, st["file"]) if st.get("file") else None)
+        if not st_path:
+            continue
+        resolved_st = _validate_media_file(folder, st_path, f"audio stem {st.get('role', 'mix')!r}")
+        role = str(st.get("role") or "dialogue")
+        fcpxml_role = "dialogue" if role == "generated" else ("music" if role.startswith("audio") else "effects")
+        aid = register_asset(
+            f"stem:{role}:{resolved_st}",
+            resolved_st,
+            f"Stem ({role})",
+            max(1, total_tl_frames),
+            has_video=False,
+            has_audio=True,
+            audio_sample_rate=int(st.get("sample_rate") or 48000),
+            audio_channels=int(st.get("channels") or 2),
+        )
+        connected_audio.append({
+            "asset_id": aid,
+            "name": f"Stem ({role})",
+            "role": fcpxml_role,
+            "lane": audio_lane_cursor,
+            "timeline_start": 0,
+            "source_start": 0,
+            "duration": max(1, total_tl_frames),
+            "path": resolved_st,
+        })
+        audio_lane_cursor -= 1
+
+    return {
+        "name": name or "H3 Timeline",
+        "fps": out_fps,
+        "width": out_w,
+        "height": out_h,
+        "total_tl_frames": total_tl_frames,
+        "assets": [assets[k] for k in asset_order],
+        "spine": spine_items,
+        "connected_video": connected_video,
+        "connected_audio": connected_audio,
+        "transitions": transitions_out,
+        "overlap_switches": overlap_switches_out,
+        "track_count": (
+            len([t for t in getattr(parsed, "tracks", None) or () if t.get("type") == "video"])
+            if is_multitrack
+            else 1
+        ),
+    }
+
+
+def _find_anchor_index(spine: list[dict[str, Any]], timeline_start: int) -> int:
+    """Find the spine element index covering `timeline_start` (clamped to valid spine indices)."""
+    for idx, item in enumerate(spine):
+        start = item["timeline_start"]
+        end = start + item["duration"]
+        if start <= timeline_start < end:
+            return idx
+    return max(0, len(spine) - 1)
+
+
+def build_fcpxml(
+    folder: str,
+    name: str,
+    parsed: Any,
+    manifest: dict[str, Any],
+    *,
+    output_fps: float | int | None = None,
+    width: int | None = None,
+    height: int | None = None,
+    active_bridges: set[str] | None = None,
+    soundtrack_clips: list[dict[str, Any]] | None = None,
+    stems: list[dict[str, Any]] | None = None,
+    media_path_mode: str = "absolute",
+) -> tuple[str, dict[str, Any]]:
+    """Generate an FCPXML 1.11 document string and summary stats."""
+    model = _collect_interchange_model(
+        folder,
+        name,
+        parsed,
+        manifest,
+        output_fps=output_fps,
+        width=width,
+        height=height,
+        active_bridges=active_bridges,
+        soundtrack_clips=soundtrack_clips,
+        stems=stems,
+        media_path_mode=media_path_mode,
+    )
+    fps = model["fps"]
+    fmt_id = "r1"
+    f_dur = frame_duration_str(fps)
+
+    root = ET.Element("fcpxml", {"version": "1.11"})
+    resources = ET.SubElement(root, "resources")
+    ET.SubElement(
+        resources,
+        "format",
+        {
+            "id": fmt_id,
+            "name": f"FFVideoFormat{model['height']}p{int(round(fps))}",
+            "frameDuration": f_dur,
+            "width": str(model["width"]),
+            "height": str(model["height"]),
+        },
+    )
+    for asset in model["assets"]:
+        attrs = {
+            "id": asset["id"],
+            "name": asset["name"],
+            "start": "0s",
+            "duration": rational_time(asset["duration_frames"], fps),
+            "hasVideo": "1" if asset["has_video"] else "0",
+            "hasAudio": "1" if asset["has_audio"] else "0",
+        }
+        if asset["has_video"]:
+            attrs["format"] = fmt_id
+        if asset["has_audio"]:
+            attrs["audioSources"] = "1"
+            attrs["audioChannels"] = str(asset["audio_channels"])
+            attrs["audioRate"] = str(asset["audio_sample_rate"])
+        asset_el = ET.SubElement(resources, "asset", attrs)
+        ET.SubElement(asset_el, "media-rep", {"kind": "original-media", "src": asset["src"]})
+
+    library = ET.SubElement(root, "library")
+    event = ET.SubElement(library, "event", {"name": model["name"]})
+    project = ET.SubElement(event, "project", {"name": model["name"]})
+    total_out_frames = _scale_frames(model["total_tl_frames"], fps)
+    sequence = ET.SubElement(
+        project,
+        "sequence",
+        {
+            "format": fmt_id,
+            "duration": rational_time(total_out_frames, fps),
+            "tcStart": "0s",
+            "tcFormat": "NDF",
+            "audioLayout": "stereo",
+            "audioRate": "48k",
+        },
+    )
+    spine = ET.SubElement(sequence, "spine")
+
+    # Index transitions by the spine item they follow
+    tr_after: dict[int, dict[str, Any]] = {
+        tr["after_index"]: tr for tr in model["transitions"]
+    }
+    # Index connected video & audio clips by their anchor spine element
+    connected_by_anchor: dict[int, list[tuple[str, dict[str, Any]]]] = {}
+    for vc in model["connected_video"]:
+        aidx = _find_anchor_index(model["spine"], vc["timeline_start"])
+        connected_by_anchor.setdefault(aidx, []).append(("video", vc))
+    for ac in model["connected_audio"]:
+        aidx = _find_anchor_index(model["spine"], ac["timeline_start"])
+        connected_by_anchor.setdefault(aidx, []).append(("audio", ac))
+
+    # Index overlap switches by `to` clip id (or `from` if `to` is on spine)
+    switches_by_clip: dict[str, list[dict[str, Any]]] = {}
+    for sw in model["overlap_switches"]:
+        switches_by_clip.setdefault(sw["to"], []).append(sw)
+
+    for idx, item in enumerate(model["spine"]):
+        out_offset = _scale_frames(item["timeline_start"], fps)
+        out_dur = _scale_frames(item["duration"], fps)
+        out_src_start = _scale_frames(item.get("source_start", 0), fps)
+
+        if item["kind"] == "gap":
+            el = ET.SubElement(
+                spine,
+                "gap",
+                {
+                    "name": item["name"],
+                    "offset": rational_time(out_offset, fps),
+                    "start": "0s",
+                    "duration": rational_time(out_dur, fps),
+                },
+            )
+        else:
+            attrs = {
+                "ref": item["asset_id"],
+                "name": item["name"],
+                "offset": rational_time(out_offset, fps),
+                "start": rational_time(out_src_start, fps),
+                "duration": rational_time(out_dur, fps),
+            }
+            if item.get("has_audio"):
+                attrs["audioRole"] = "dialogue"
+            # Apply J/L audio split offsets (FCPXML 1.11 audioStart / audioDuration)
+            ao_in = int(item.get("audio_offset_in") or 0)
+            ao_out = int(item.get("audio_offset_out") or 0)
+            axf = int(item.get("audio_crossfade") or 0)
+            if item.get("has_audio") and (ao_in != 0 or ao_out != 0):
+                # Shift audio start by ao_in (negative = J-cut earlier, positive = L-cut later)
+                a_start_tl = max(0, item.get("source_start", 0) + ao_in)
+                # Shift audio end by ao_out (negative = J-cut shorter, positive = L-cut longer)
+                a_end_tl = max(a_start_tl + 1, item.get("source_start", 0) + item["duration"] + ao_out)
+                a_dur_tl = max(1, a_end_tl - a_start_tl)
+                attrs["audioStart"] = rational_time(_scale_frames(a_start_tl, fps), fps)
+                attrs["audioDuration"] = rational_time(_scale_frames(a_dur_tl, fps), fps)
+            el = ET.SubElement(spine, "asset-clip", attrs)
+            if axf > 0:
+                note_el = ET.SubElement(el, "note")
+                note_el.text = f"audio_crossfade={axf}f"
+
+        # Attach overlap switch markers if this spine clip is targeted
+        for sw in switches_by_clip.get(item.get("box_id", ""), ()):
+            sw_rel = _scale_frames(item.get("source_start", 0) + (sw["at"] - item["timeline_start"]), fps)
+            ET.SubElement(
+                el,
+                "marker",
+                {
+                    "start": rational_time(max(0, sw_rel), fps),
+                    "duration": rational_time(max(1, _scale_frames(sw["fade"] or 1, fps)), fps),
+                    "value": f"Overlap Switch: {sw['from']} -> {sw['to']} (fade={sw['fade']}f, sound={sw['sound']})",
+                },
+            )
+
+        # Attach connected clips anchored to this spine element
+        for kind_tag, child in connected_by_anchor.get(idx, ()):
+            # FCPXML 1.11 parent-relative offset: parent.start + (child.timeline_start - parent.timeline_start)
+            parent_rel_tl = item.get("source_start", 0) + (child["timeline_start"] - item["timeline_start"])
+            child_offset_out = _scale_frames(parent_rel_tl, fps)
+            child_src_start = _scale_frames(child["source_start"], fps)
+            child_dur = _scale_frames(child["duration"], fps)
+            c_attrs = {
+                "ref": child["asset_id"],
+                "lane": str(child["lane"]),
+                "name": child["name"],
+                "offset": rational_time(child_offset_out, fps),
+                "start": rational_time(child_src_start, fps),
+                "duration": rational_time(child_dur, fps),
+            }
+            if kind_tag == "audio":
+                c_attrs["role"] = child["role"]
+            elif child.get("has_audio"):
+                c_attrs["audioRole"] = "dialogue"
+            child_el = ET.SubElement(el, "asset-clip", c_attrs)
+            if kind_tag == "video":
+                for sw in switches_by_clip.get(child.get("box_id", ""), ()):
+                    sw_rel = _scale_frames(
+                        child["source_start"] + (sw["at"] - child["timeline_start"]), fps
+                    )
+                    ET.SubElement(
+                        child_el,
+                        "marker",
+                        {
+                            "start": rational_time(max(0, sw_rel), fps),
+                            "duration": rational_time(max(1, _scale_frames(sw["fade"] or 1, fps)), fps),
+                            "value": f"Overlap Switch: {sw['from']} -> {sw['to']} (fade={sw['fade']}f, sound={sw['sound']})",
+                        },
+                    )
+                    if sw["fade"] > 0:
+                        blend_el = ET.SubElement(child_el, "adjust-blend", {"amount": "1.0"})
+                        param = ET.SubElement(blend_el, "param", {"name": "Opacity"})
+                        kf_anim = ET.SubElement(param, "keyframeAnimation")
+                        fade_start = max(0, sw_rel - _scale_frames(sw["fade"] // 2, fps))
+                        fade_end = fade_start + max(1, _scale_frames(sw["fade"], fps))
+                        ET.SubElement(kf_anim, "keyframe", {"time": rational_time(fade_start, fps), "value": "0"})
+                        ET.SubElement(kf_anim, "keyframe", {"time": rational_time(fade_end, fps), "value": "1"})
+
+        # Emit visual cut transition element immediately after this spine clip
+        tr = tr_after.get(idx)
+        if tr is not None:
+            tr_offset = _scale_frames(tr["timeline_offset"], fps)
+            tr_dur = max(1, _scale_frames(tr["frames"], fps))
+            tr_name = _TRANSITION_LABELS.get(tr["type"], "Cross Dissolve")
+            tr_el = ET.SubElement(
+                spine,
+                "transition",
+                {
+                    "name": tr_name,
+                    "offset": rational_time(tr_offset, fps),
+                    "duration": rational_time(tr_dur, fps),
+                },
+            )
+            filter_attrs = {
+                "ref": fmt_id,
+                "name": tr_name,
+            }
+            if tr["type"] in _TRANSITION_UIDS:
+                filter_attrs["uid"] = _TRANSITION_UIDS[tr["type"]]
+            fv = ET.SubElement(tr_el, "filter-video", filter_attrs)
+            if tr["type"] == "wipe":
+                ET.SubElement(fv, "param", {"name": "Direction", "value": tr.get("direction", "left")})
+            elif tr["type"] == "dip_to_black":
+                ET.SubElement(fv, "param", {"name": "Color", "value": "0 0 0 1"})
+            elif tr["type"] == "dip_to_white":
+                ET.SubElement(fv, "param", {"name": "Color", "value": "1 1 1 1"})
+
+    ET.indent(root, space="  ")
+    xml_body = ET.tostring(root, encoding="unicode", xml_declaration=False)
+    xml_text = '<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE fcpxml>\n' + xml_body + "\n"
+    stats = {
+        "format": "fcpxml",
+        "version": "1.11",
+        "fps": fps,
+        "width": model["width"],
+        "height": model["height"],
+        "clips": sum(1 for s in model["spine"] if s["kind"] != "gap") + len(model["connected_video"]),
+        "tracks": model["track_count"],
+        "transitions": len(model["transitions"]),
+        "audio_clips": len(model["connected_audio"]),
+        "duration_frames": total_out_frames,
+    }
+    return xml_text, stats
+
+
+def build_edl(
+    folder: str,
+    name: str,
+    parsed: Any,
+    manifest: dict[str, Any],
+    *,
+    output_fps: float | int | None = None,
+    width: int | None = None,
+    height: int | None = None,
+    active_bridges: set[str] | None = None,
+    start_tc_frames: int = 0,
+    media_path_mode: str = "absolute",
+) -> tuple[str, dict[str, Any]]:
+    """Generate a CMX 3600 EDL string and summary stats for the primary video track."""
+    model = _collect_interchange_model(
+        folder,
+        name,
+        parsed,
+        manifest,
+        output_fps=output_fps,
+        width=width,
+        height=height,
+        active_bridges=active_bridges,
+        media_path_mode=media_path_mode,
+    )
+    fps = model["fps"]
+    tc_base = max(0, int(start_tc_frames or 0))
+    tr_by_before = {tr["before"]: tr for tr in model["transitions"]}
+
+    lines: list[str] = [
+        f"TITLE: {model['name']}",
+        "FCM: NON-DROP FRAME",
+        "",
+    ]
+
+    event_num = 1
+    dissolve_count = 0
+    clip_count = 0
+
+    for idx, item in enumerate(model["spine"]):
+        rec_in_f = tc_base + _scale_frames(item["timeline_start"], fps)
+        dur_f = _scale_frames(item["duration"], fps)
+        rec_out_f = rec_in_f + dur_f
+        src_in_f = _scale_frames(item.get("source_start", 0), fps)
+        src_out_f = src_in_f + dur_f
+
+        if item["kind"] == "gap":
+            lines.append(
+                f"{event_num:03d}  {'BL':<8s} V     C        "
+                f"{frames_to_timecode(0, fps)} {frames_to_timecode(dur_f, fps)} "
+                f"{frames_to_timecode(rec_in_f, fps)} {frames_to_timecode(rec_out_f, fps)}"
+            )
+            lines.append("")
+            event_num += 1
+            continue
+
+        clip_count += 1
+        reel = _reel_name(item["id"], event_num)
+        tr = tr_by_before.get(item.get("box_id", "")) if item["kind"] == "clip" else None
+        has_prev_clip = idx > 0 and model["spine"][idx - 1]["kind"] == "clip"
+
+        if tr is not None and has_prev_clip:
+            dissolve_dur = max(1, min(999, _scale_frames(tr["frames"], fps)))
+            left_f = _scale_frames(tr["left"], fps)
+            # CMX 3600 dissolve: incoming clip transitions over `dissolve_dur` frames
+            d_rec_in = max(tc_base, rec_in_f - left_f)
+            d_src_in = max(0, src_in_f - left_f)
+            lines.append(
+                f"{event_num:03d}  {reel:<8s} V     D    {dissolve_dur:03d} "
+                f"{frames_to_timecode(d_src_in, fps)} {frames_to_timecode(src_out_f, fps)} "
+                f"{frames_to_timecode(d_rec_in, fps)} {frames_to_timecode(rec_out_f, fps)}"
+            )
+            dissolve_count += 1
+        else:
+            lines.append(
+                f"{event_num:03d}  {reel:<8s} V     C        "
+                f"{frames_to_timecode(src_in_f, fps)} {frames_to_timecode(src_out_f, fps)} "
+                f"{frames_to_timecode(rec_in_f, fps)} {frames_to_timecode(rec_out_f, fps)}"
+            )
+
+        lines.append(f"* FROM CLIP NAME: {item['name']}")
+        media_ref = (
+            os.path.relpath(item["path"], folder)
+            if media_path_mode == "relative"
+            else os.path.abspath(item["path"])
+        )
+        lines.append(f"* SOURCE FILE: {Path(media_ref).as_posix()}")
+        if tr is not None and has_prev_clip:
+            note = tr["type"]
+            if tr["type"] == "wipe":
+                note = f"wipe ({tr.get('direction', 'left')})"
+            lines.append(f"* COMMENT: TRANSITION {note} {tr['frames']}f")
+        lines.append("")
+        event_num += 1
+
+    edl_text = "\n".join(lines).rstrip() + "\n"
+    stats = {
+        "format": "edl",
+        "version": "CMX 3600",
+        "fps": fps,
+        "width": model["width"],
+        "height": model["height"],
+        "clips": clip_count,
+        "tracks": 1,
+        "transitions": dissolve_count,
+        "duration_frames": _scale_frames(model["total_tl_frames"], fps),
+    }
+    return edl_text, stats
+
+
+def export_interchange(
+    folder: str,
+    name: str,
+    parsed: Any,
+    manifest: dict[str, Any],
+    *,
+    fmt: str = "fcpxml",
+    output_fps: float | int | None = None,
+    width: int | None = None,
+    height: int | None = None,
+    active_bridges: set[str] | None = None,
+    soundtrack_clips: list[dict[str, Any]] | None = None,
+    stems: list[dict[str, Any]] | None = None,
+    start_tc_frames: int = 0,
+    media_path_mode: str = "absolute",
+    filename: str | None = None,
+) -> dict[str, Any]:
+    """Build and atomically write an FCPXML 1.11 or CMX 3600 EDL file into `folder`."""
+    resolved_fmt = normalize_format(fmt)
+    spec = INTERCHANGE_FORMATS[resolved_fmt]
+    if resolved_fmt == "fcpxml":
+        content, stats = build_fcpxml(
+            folder,
+            name,
+            parsed,
+            manifest,
+            output_fps=output_fps,
+            width=width,
+            height=height,
+            active_bridges=active_bridges,
+            soundtrack_clips=soundtrack_clips,
+            stems=stems,
+            media_path_mode=media_path_mode,
+        )
+    else:
+        content, stats = build_edl(
+            folder,
+            name,
+            parsed,
+            manifest,
+            output_fps=output_fps,
+            width=width,
+            height=height,
+            active_bridges=active_bridges,
+            start_tc_frames=start_tc_frames,
+            media_path_mode=media_path_mode,
+        )
+
+    safe_name = re.sub(r"[^A-Za-z0-9._-]+", "_", str(name or "timeline")).strip("._") or "timeline"
+    out_filename = filename or f"{safe_name}_timeline{spec['extension']}"
+    if os.path.basename(out_filename) != out_filename:
+        raise ValueError(f"H3 Interchange: output filename {out_filename!r} must not contain path separators.")
+    if not out_filename.lower().endswith(spec["extension"]):
+        out_filename = out_filename + spec["extension"]
+    out_path = os.path.join(folder, out_filename)
+
+    data_bytes = content.encode("utf-8")
+    with atomic_io.atomic_write_path(out_path) as tmp_path:
+        with open(tmp_path, "wb") as handle:
+            handle.write(data_bytes)
+            handle.flush()
+
+    return {
+        **stats,
+        "filename": out_filename,
+        "path": out_path,
+        "extension": spec["extension"],
+        "mime_type": spec["mime_type"],
+        "size": len(data_bytes),
+    }

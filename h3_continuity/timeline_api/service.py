@@ -409,14 +409,18 @@ class TimelineAPI:
                 LOGGER.warning("Timeline take mutation remains reserved: %s",operation["id"])
 
     def export_project(self, project_id, body):
-        """Export a managed project as a delivery video or lossless audio stems artifact."""
+        """Export a managed project as a delivery video, lossless audio stems, or NLE interchange artifact."""
         if self.artifacts is None:
             raise APIError("artifacts_unavailable", "Artifacts are unavailable.", status=503)
         if not isinstance(body, dict):
             raise APIError("invalid_request", "Export request must be a JSON object.", status=400)
         kind = str(body.get("kind") or "video").lower()
-        if kind not in ("video", "stems"):
-            raise APIError("invalid_request", f"Unsupported export kind {kind!r}; choose 'video' or 'stems'.", status=400)
+        if kind not in ("video", "stems", "interchange"):
+            raise APIError(
+                "invalid_request",
+                f"Unsupported export kind {kind!r}; choose 'video', 'stems', or 'interchange'.",
+                status=400,
+            )
         expected_revision = body.get("expected_revision")
         if type(expected_revision) is not int or expected_revision < 1:
             raise APIError("invalid_request", "expected_revision must be a positive integer.", status=400)
@@ -433,6 +437,36 @@ class TimelineAPI:
             "created": datetime.datetime.now(datetime.timezone.utc).isoformat(),
         }
         native = _native_body(project)
+
+        if kind == "interchange":
+            interchange_fields = ("format", "output_fps", "include_stems", "start_tc_frames", "media_path_mode")
+            req = {**native, **{k: body[k] for k in interchange_fields if k in body and body[k] is not None}}
+            if "output_fps" not in req:
+                profile_fps = (project.get("profile_snapshot") or {}).get("output_fps")
+                if profile_fps:
+                    req["output_fps"] = profile_fps
+            res = timeline_node.request_export_interchange(req)
+            if not res.get("ok"):
+                raise APIError("export_failed", res.get("error", "Timeline interchange export failed."), status=422)
+            artifact = self.artifacts.snapshot(
+                project,
+                export_job,
+                res["view"],
+                expected_frames=0,
+                kind=f"interchange_{res['format']}",
+            )
+            return {
+                "api_version": 1,
+                "project_id": project_id,
+                "revision": project["revision"],
+                "kind": "interchange",
+                "format": res["format"],
+                "fps": res.get("fps"),
+                "clips": res.get("clips"),
+                "tracks": res.get("tracks"),
+                "transitions": res.get("transitions"),
+                "artifact": artifact,
+            }
 
         if kind == "stems":
             stem_fields = ("stem_format", "audio_routing", "generated_gain_db", "soundtrack_gain_db", "audio_clip_protection")

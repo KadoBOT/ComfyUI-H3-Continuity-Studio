@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import uuid
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import av
@@ -16,13 +17,18 @@ from .planning import media_units, native_status
 
 VIDEO_ARTIFACT_EXTENSIONS = frozenset({".mp4", ".mov", ".mkv"})
 AUDIO_ARTIFACT_EXTENSIONS = frozenset({".wav", ".flac"})
-SUPPORTED_ARTIFACT_EXTENSIONS = VIDEO_ARTIFACT_EXTENSIONS | AUDIO_ARTIFACT_EXTENSIONS
+INTERCHANGE_ARTIFACT_EXTENSIONS = frozenset({".fcpxml", ".edl"})
+SUPPORTED_ARTIFACT_EXTENSIONS = (
+    VIDEO_ARTIFACT_EXTENSIONS | AUDIO_ARTIFACT_EXTENSIONS | INTERCHANGE_ARTIFACT_EXTENSIONS
+)
 ARTIFACT_MEDIA_TYPES = {
     ".mp4": "video/mp4",
     ".mov": "video/quicktime",
     ".mkv": "video/x-matroska",
     ".wav": "audio/wav",
     ".flac": "audio/flac",
+    ".fcpxml": "application/xml",
+    ".edl": "text/plain",
 }
 
 
@@ -139,12 +145,44 @@ class Artifacts:
         except (OSError, ValueError, av.error.FFmpegError):
             raise APIError("media_invalid", "Saved audio stem has invalid stream or sample metadata.", status=422) from None
 
+    def _inspect_interchange(self, path, descriptor, ext):
+        try:
+            if ext == ".fcpxml":
+                tree = ET.parse(str(path))
+                root = tree.getroot()
+                if root.tag != "fcpxml":
+                    raise ValueError("Root element must be <fcpxml>.")
+                return {
+                    "extension": ext,
+                    "media_type": ARTIFACT_MEDIA_TYPES[ext],
+                    "interchange": {
+                        "format": "fcpxml",
+                        "version": root.attrib.get("version", ""),
+                    },
+                }
+            text = Path(path).read_text(encoding="utf-8")
+            stripped = text.strip()
+            if not stripped or "TITLE:" not in stripped:
+                raise ValueError("Invalid CMX 3600 EDL header.")
+            return {
+                "extension": ext,
+                "media_type": ARTIFACT_MEDIA_TYPES[ext],
+                "interchange": {
+                    "format": "edl",
+                    "version": "CMX 3600",
+                },
+            }
+        except (OSError, UnicodeError, ValueError, ET.ParseError):
+            raise APIError("media_invalid", "Saved timeline interchange file is malformed or unreadable.", status=422) from None
+
     def _inspect(self, path, project, descriptor, expected_frames):
         ext = Path(descriptor["filename"]).suffix.lower()
         if ext in VIDEO_ARTIFACT_EXTENSIONS:
             return self._inspect_video(path, project, descriptor, expected_frames, ext)
         if ext in AUDIO_ARTIFACT_EXTENSIONS:
             return self._inspect_audio(path, descriptor, ext)
+        if ext in INTERCHANGE_ARTIFACT_EXTENSIONS:
+            return self._inspect_interchange(path, descriptor, ext)
         raise APIError("invalid_artifact", f"Unsupported artifact extension {ext!r}.", status=422)
 
     def snapshot(self, project, job, descriptor, *, expected_frames, kind):

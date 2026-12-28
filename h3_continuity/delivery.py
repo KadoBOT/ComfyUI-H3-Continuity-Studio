@@ -298,6 +298,8 @@ def probe_capabilities(*, force: bool = False) -> dict[str, Any]:
             "available": bool(v_ok and a_ok),
         })
 
+    from .nle_interchange import INTERCHANGE_FORMATS
+
     result = {
         "pyav_version": getattr(av, "__version__", ""),
         "video_codecs": video_codecs,
@@ -309,6 +311,7 @@ def probe_capabilities(*, force: bool = False) -> dict[str, Any]:
             {"id": "wav", "label": "24-bit WAV", "extension": ".wav", "available": audio_formats["pcm_s24le"]["available"]},
             {"id": "flac", "label": "FLAC (lossless)", "extension": ".flac", "available": audio_formats["flac"]["available"]},
         ],
+        "interchange_formats": [copy.deepcopy(spec) for spec in INTERCHANGE_FORMATS.values()],
     }
     with _CAPABILITIES_LOCK:
         _CAPABILITIES_CACHE = result

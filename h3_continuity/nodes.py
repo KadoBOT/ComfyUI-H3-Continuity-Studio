@@ -2169,6 +2169,7 @@ def rebuild_full_video(folder, name, manifest, crf, spliced=(), soundtrack=(), *
             folder, name, manifest['_track_timeline'], manifest, effective_crf, mode, quality=quality,
             active_bridges={e['box'] for e in spliced} if spliced is not None else None,
             delivery=spec,
+            check_cancel=check_cancel,
         )
         return BUILDING if building else (f"Full video: {record['file']}" if record else note)
     with sequence_lock(folder):
