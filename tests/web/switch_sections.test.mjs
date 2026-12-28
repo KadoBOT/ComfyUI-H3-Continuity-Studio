@@ -161,39 +161,41 @@ test('Settings has one unified FLF2VA + cached RefMods switch that converts REF2
     {name: 'image3', kind: 'image', title: 'Opening'},
     {name: 'image4', kind: 'image', title: 'Character'},
   ]);
-  const flfButtons = findAll(editor.tabPanels.box, (node) => /FLF2VA/i.test(node.textContent ?? '')
+  const FLF_LABEL = 'First & Last Frame + Cached References';
+  const flfButtons = findAll(editor.tabPanels.box, (node) => /First & Last Frame \+ Cached References/i.test(node.textContent ?? '')
     && (node.tagName === 'BUTTON' || node.getAttribute?.('role') === 'switch'));
-  assert.equal(flfButtons.length, 1, 'Settings must contain only one FLF2VA control');
-  const sw = heading(editor, 'FLF2VA + cached RefMods');
-  assert.equal(on(editor, 'FLF2VA + cached RefMods'), false);
+  assert.equal(flfButtons.length, 1, 'Settings must contain only one First & Last Frame control');
+  const sw = heading(editor, FLF_LABEL);
+  assert.equal(on(editor, FLF_LABEL), false);
   assert.equal(sw.disabled, false);
-  assert.equal(sw.children[2].textContent, 'Convert from REF2VA');
+  assert.equal(sw.children[2].textContent, 'Switch to First & Last Frame');
   assert.equal(editor.refmodProblemEl.hidden, true);
 
   sw.click();
   const afterOn = saved(editor);
   assert.equal(afterOn.boxes[0].flf_refmods, true);
   assert.deepEqual(afterOn.boxes[0].previews[0].target, {kind: 'first'}, 'turning on adopts free endpoint guides');
-  assert.equal(on(editor, 'FLF2VA + cached RefMods'), true);
+  assert.equal(on(editor, FLF_LABEL), true);
   assert.equal(sw.children[2].textContent, 'Active');
   assert.equal(editor.refmodFramesInput.checked, true);
 
   sw.click();
   assert.equal(saved(editor).boxes[0].flf_refmods, undefined);
-  assert.equal(on(editor, 'FLF2VA + cached RefMods'), false);
+  assert.equal(on(editor, FLF_LABEL), false);
   assert.equal(editor.refmodFramesInput.checked, false);
 
   // Toggling via the native ComfyUI node widget backing input uses the same path and syncs the switch.
   editor.refmodFramesInput.checked = true;
   editor.refmodFramesInput.fire('change');
   assert.equal(saved(editor).boxes[0].flf_refmods, true);
-  assert.equal(on(editor, 'FLF2VA + cached RefMods'), true);
+  assert.equal(on(editor, FLF_LABEL), true);
 });
 
 test('FLF2VA + cached RefMods switch disables with inline reason when REF2VA cannot convert, but stays switchable off if already on', () => {
+  const FLF_LABEL = 'First & Last Frame + Cached References';
   const editor = panel(doc({first: '', prompt: '@image3 walks.'}));
-  const sw = heading(editor, 'FLF2VA + cached RefMods');
-  assert.equal(on(editor, 'FLF2VA + cached RefMods'), false);
+  const sw = heading(editor, FLF_LABEL);
+  assert.equal(on(editor, FLF_LABEL), false);
   assert.equal(sw.disabled, true);
   assert.equal(sw.children[2].textContent, 'Unavailable');
   assert.equal(editor.refmodProblemEl.hidden, false);
@@ -202,25 +204,26 @@ test('FLF2VA + cached RefMods switch disables with inline reason when REF2VA can
   // If flf_refmods was already enabled before the clip became blocked, the switch stays enabled so it can be turned off.
   editor.state.boxes[0].flf_refmods = true;
   editor.renderPanel();
-  assert.equal(on(editor, 'FLF2VA + cached RefMods'), true);
+  assert.equal(on(editor, FLF_LABEL), true);
   assert.equal(sw.disabled, false);
-  assert.equal(sw.children[2].textContent, 'Still REF2VA');
+  assert.equal(sw.children[2].textContent, 'Still Reference-guided');
   assert.equal(editor.refmodProblemEl.hidden, false);
   sw.click();
   assert.equal(saved(editor).boxes[0].flf_refmods, undefined);
-  assert.equal(on(editor, 'FLF2VA + cached RefMods'), false);
+  assert.equal(on(editor, FLF_LABEL), false);
 });
 
 test('FLF2VA + cached RefMods is enabled on continuing clips without First frame and hidden on alternate video layers', () => {
+  const FLF_LABEL = 'First & Last Frame + Cached References';
   const state = doc();
   state.boxes[1].cut = false;
   state.boxes[1].prompt = '@image3 looks around.';
   const editor = panel(state);
   editor.select(1);
-  const sw = heading(editor, 'FLF2VA + cached RefMods');
+  const sw = heading(editor, FLF_LABEL);
   assert.equal(editor.refmodSection.hidden, false);
   assert.equal(sw.disabled, false);
-  assert.equal(sw.children[2].textContent, 'Convert from REF2VA');
+  assert.equal(sw.children[2].textContent, 'Switch to First & Last Frame');
   sw.click();
   assert.equal(saved(editor).boxes[1].flf_refmods, true);
 

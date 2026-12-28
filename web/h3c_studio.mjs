@@ -1,21 +1,21 @@
 import {decorateIcon, icon} from './h3c_icons.mjs?v=25a0c476d0fe';
-import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=ac2774178978';
-import {LibraryManager} from './h3c_library_manager.mjs?v=a9829c32eab0';
+import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=7839f0d46cac';
+import {LibraryManager} from './h3c_library_manager.mjs?v=6851b3303c31';
 import {rememberDisclosures} from './h3c_switch_section.mjs?v=04e3bb4043b7';
 // The Studio: the page's one full-window view of a Timeline. While open it holds the editor's regions, and the linked
 // Story's actions, story and files, in its own layout, and it gives each one back to the place it came from when it
 // closes, opens another Timeline or the Timeline's Story changes. Its Story page edits the Story node's inputs.
-import { estimateRemainingMs, formatDuration, liveBadge, progressText, watchStatus } from './h3c_render_watch.mjs?v=02c72ef66e6b';
-import { isBatchActive, isBatchNotice, isBatchPaused, isBatchPausedOnError, isBatchRecoverable } from './h3c_batch_client.mjs?v=6a3d9fde19aa';
-import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=2f86bfd034d0';
+import { estimateRemainingMs, formatDuration, liveBadge, progressText, watchStatus } from './h3c_render_watch.mjs?v=7b33a22db338';
+import { isBatchActive, isBatchNotice, isBatchPaused, isBatchPausedOnError, isBatchRecoverable } from './h3c_batch_client.mjs?v=173172434044';
+import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=2f7f631425f5';
 import { templateRow } from './h3c_templates.mjs?v=f06546885f92';
 import { ideaImagesRow } from './h3c_idea_images.mjs?v=f057fc7f589c';
 import { formatCastChanges } from './h3c_story_client.mjs?v=3d4cb81d25b3';
-import { addBox, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, removeBridge, soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=0c549fb90c70';
+import { addBox, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, removeBridge, soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=868359bd8821';
 import * as tracks from './h3c_tracks.mjs?v=4b50c85b60ed';
 
-import { draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=67111cef0519';
-import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3c_sequence_player.mjs?v=270be49dabfb';
+import { draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=4aa11a796fa3';
+import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3c_sequence_player.mjs?v=6a92bfcb4da7';
 import {historyShortcut} from './h3c_history.mjs?v=efae2d75c974';
 import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {captureFocusOrigin, focusSurface, restoreFocus} from './h3c_focus.mjs?v=f52e67a0f441';
@@ -24,8 +24,9 @@ import {createModalFocusManager} from './h3c_focus_trap.mjs?v=a396242629cf';
 import {createConfirmDialog, openConfirmDialog} from './h3c_confirm_dialog.mjs?v=ea154c443b1e';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {StageTransport} from './h3c_transport.mjs?v=367f1fcd028a';
-import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=326cd03d176f';
-import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=a7f3e6ee9e61';
+import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=0d51ec3f29cf';
+import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=04f1e81a637f';
+import {CONTINUOUS_EXPORT_COPY, DATASET_EXPORT_COPY, formatUserError} from './h3c_copy.mjs?v=b1a75346ebe4';
 import {scopesMatch} from './h3c_continuous_export_client.mjs?v=b80a051ff4b3';
 
 // Strict input-focus guard for NLE keyboard shortcuts (INPUT|TEXTAREA|SELECT or contenteditable).
@@ -1341,7 +1342,7 @@ export class Studio {
     this.exportMasterButton.setAttribute('role', 'menuitem');
     this.exportMasterButton.hidden = true;
     this.continuousExportButton = button('Continuous Export',
-      'Stitch native H3 segment latents and decode a seamless MP4 master via ComfyUI VAE',
+      CONTINUOUS_EXPORT_COPY.buttonTooltip,
       () => {
         this.closeExportMenu();
         this.requestContinuousExport();
@@ -1399,14 +1400,14 @@ export class Studio {
     this.bridgeViewButton.hidden = true;
     this.switchButton = button('Compare with active take', '', () => this.switchTake());
     this.fullLinks = el('span', 'h3cx-links');
-    this.continuousExportOpen = link('h3cx-continuous-open', 'Open continuous MP4', 'Open continuous latent master in a new tab');
+    this.continuousExportOpen = link('h3cx-continuous-open', 'Open continuous MP4', CONTINUOUS_EXPORT_COPY.openTitle);
     this.continuousExportOpen.target = '_blank';
     this.continuousExportOpen.rel = 'noopener';
     decorateIcon(this.continuousExportOpen, 'promote', 'Open continuous MP4');
-    this.continuousExportOpen.title = 'Open continuous latent master in a new tab';
-    this.continuousExportDownload = link('h3cx-continuous-download', 'Download continuous MP4', 'Download continuous latent master');
+    this.continuousExportOpen.title = CONTINUOUS_EXPORT_COPY.openTitle;
+    this.continuousExportDownload = link('h3cx-continuous-download', 'Download continuous MP4', CONTINUOUS_EXPORT_COPY.downloadTitle);
     decorateIcon(this.continuousExportDownload, 'download', 'Download continuous MP4');
-    this.continuousExportDownload.title = 'Download continuous latent master';
+    this.continuousExportDownload.title = CONTINUOUS_EXPORT_COPY.downloadTitle;
     this.continuousExportLinks = el('span', 'h3cx-links h3cx-continuous-links');
     this.continuousExportLinks.append(this.continuousExportOpen, this.continuousExportDownload);
     this.continuousExportLinks.hidden = true;
@@ -1645,7 +1646,7 @@ export class Studio {
     this.projectActionNote.setAttribute('aria-live', 'polite');
     this.projectStill = el('div');
     const notes = el('ul', 'h3cx-project-notes');
-    for (const note of ['Each Clip is one generation box. Project JSON and backend messages keep the existing box names.',
+    for (const note of ['Each Clip is one generated shot on the timeline.',
       'AI Story settings live in Studio (Story → Brief), or wire a ComfyUI Generate Text node directly to H3C_Timeline.text_generator.',
       'Timeline name, width, height, context frames, carry audio and reference image size stay on the H3 Timeline node.']) notes.append(el('li', null, note));
     const back = decorateIcon(button('', '', () => this.close()), 'left', 'Back to graph', {text:true});
@@ -2856,7 +2857,7 @@ export class Studio {
         this.projectActionNote.textContent = 'Exported lightweight project JSON.';
       } catch (err) { this.projectActionNote.textContent = err.message; }
     });
-    const exportDatasetBtn = button('Export dataset', 'Export rated takes and latents as a training dataset bundle', () => {
+    const exportDatasetBtn = button('Export dataset', DATASET_EXPORT_COPY.buttonTooltip, () => {
       this.openDatasetExportDialog();
     });
     const importBtn = button('Import JSON', 'Import a project JSON archive as a new project', () => {
@@ -3715,13 +3716,13 @@ export class Studio {
     this.closeExportConfirmDialog(false);
     const warnings = Array.isArray(preflight?.warnings) ? preflight.warnings : [];
     const leadMessage = warnings.length > 0 || !msg
-      ? 'Continuous Export decodes raw saved segment latents directly and will skip the following non-latent edits:'
+      ? CONTINUOUS_EXPORT_COPY.warningLead
       : String(msg);
     const handle = createConfirmDialog({
       title: 'Continuous Export Warning',
       message: leadMessage,
       warnings,
-      hint: 'Flatten clips first or use standard pixel Export master to include those edits. Continue with Continuous Export anyway?',
+      hint: CONTINUOUS_EXPORT_COPY.warningHint,
       confirmLabel: 'Proceed',
       cancelLabel: 'Cancel',
       closeLabel: 'Close modal',
@@ -3786,18 +3787,16 @@ export class Studio {
         const preflight = await this.host.preflightContinuousExport?.({}, {signal});
         if (!client.isGenerationCurrent(generation)) return {ok: false, cancelled: true};
         if (!preflight?.ok) {
-          client.fail(preflight?.error || 'Continuous Export pre-flight check failed.', generation);
+          client.fail(formatUserError(preflight?.error, 'Continuous Export pre-flight check failed.'), generation);
           return preflight ?? null;
         }
         if (!preflight.eligible) {
-          client.fail(preflight.reason || 'This sequence is not eligible for Continuous Export.', generation);
+          client.fail(formatUserError(preflight.reason, 'This sequence is not eligible for Continuous Export.'), generation);
           return preflight;
         }
         if (Array.isArray(preflight.warnings) && preflight.warnings.length > 0) {
           const skipped = preflight.warnings.join(', ');
-          const msg = `Continuous Export decodes raw saved segment latents directly and will skip: ${skipped}.\n\n`
-            + 'Flatten clips first or use standard pixel Export master to include those edits.\n\n'
-            + 'Continue with Continuous Export anyway?';
+          const msg = CONTINUOUS_EXPORT_COPY.warningConfirm(skipped);
           client.beginConfirming(generation);
           const proceed = typeof this.confirmAction === 'function'
             ? await this.confirmAction(msg, preflight)
@@ -3814,14 +3813,14 @@ export class Studio {
         const queued = await this.host.queueContinuousExport?.({}, {generation});
         if (!client.isGenerationCurrent(generation)) return queued ?? {ok: false, cancelled: true};
         if (queued?.ok === false && !queued.cancelled) {
-          client.fail(queued.error || 'Could not queue Continuous Export.', generation);
+          client.fail(formatUserError(queued.error, 'Could not queue Continuous Export.'), generation);
         }
         return queued ?? {ok: true, preflight};
       } catch (error) {
         if (error?.name === 'AbortError' || !client.isGenerationCurrent(generation)) {
           return {ok: false, cancelled: true};
         }
-        const errMsg = error?.message ?? String(error);
+        const errMsg = formatUserError(error, CONTINUOUS_EXPORT_COPY.defaultError);
         client.fail(errMsg, generation);
         return {ok: false, error: errMsg};
       }
@@ -3834,18 +3833,16 @@ export class Studio {
     try {
       const preflight = await this.host.preflightContinuousExport?.();
       if (!preflight?.ok) {
-        this._continuousExportNotice = preflight?.error || 'Continuous Export pre-flight check failed.';
+        this._continuousExportNotice = formatUserError(preflight?.error, 'Continuous Export pre-flight check failed.');
         return preflight ?? null;
       }
       if (!preflight.eligible) {
-        this._continuousExportNotice = preflight.reason || 'This sequence is not eligible for Continuous Export.';
+        this._continuousExportNotice = formatUserError(preflight.reason, 'This sequence is not eligible for Continuous Export.');
         return preflight;
       }
       if (Array.isArray(preflight.warnings) && preflight.warnings.length > 0) {
         const skipped = preflight.warnings.join(', ');
-        const msg = `Continuous Export decodes raw saved segment latents directly and will skip: ${skipped}.\n\n`
-          + 'Flatten clips first or use standard pixel Export master to include those edits.\n\n'
-          + 'Continue with Continuous Export anyway?';
+        const msg = CONTINUOUS_EXPORT_COPY.warningConfirm(skipped);
         const proceed = typeof this.confirmAction === 'function'
           ? await this.confirmAction(msg, preflight)
           : await this.openContinuousExportConfirmDialog(msg, preflight);
@@ -3854,15 +3851,15 @@ export class Studio {
           return { ...preflight, cancelled: true };
         }
       }
-      this._continuousExportNotice = 'Queued Continuous Export via ComfyUI VAE…';
+      this._continuousExportNotice = CONTINUOUS_EXPORT_COPY.queuedNotice;
       this.refresh();
       const queued = await this.host.queueContinuousExport?.();
       if (queued?.ok === false) {
-        this._continuousExportNotice = queued.error || 'Could not queue Continuous Export.';
+        this._continuousExportNotice = formatUserError(queued.error, 'Could not queue Continuous Export.');
       }
       return queued ?? { ok: true, preflight };
     } catch (error) {
-      this._continuousExportNotice = error?.message ?? String(error);
+      this._continuousExportNotice = formatUserError(error, CONTINUOUS_EXPORT_COPY.defaultError);
       return { ok: false, error: this._continuousExportNotice };
     } finally {
       this._continuousExportChecking = false;
@@ -4245,7 +4242,7 @@ export class Studio {
         const res = await host.buildVideo?.('master', opts);
         if (!res || res.ok === false) {
           pendingDelivery = false;
-          setStatusText(res?.error || 'Delivery export failed.', {error: true});
+          setStatusText(formatUserError(res?.error, 'Delivery export failed.'), {error: true});
           return;
         }
         const dv = res.delivery_video;
@@ -4257,7 +4254,7 @@ export class Studio {
         } else if (dv?.error) {
           pendingDelivery = false;
           lastRenderedDeliverySig = deliverySignature(dv);
-          setStatusText(dv.error, {error: true});
+          setStatusText(formatUserError(dv.error, 'Delivery export failed.'), {error: true});
         } else if (dv?.file) {
           pendingDelivery = false;
           lastRenderedDeliverySig = deliverySignature(dv);
@@ -4277,7 +4274,7 @@ export class Studio {
         }
       } catch (error) {
         pendingDelivery = false;
-        setStatusText(error?.message || String(error) || 'Delivery export failed.', {error: true});
+        setStatusText(formatUserError(error, 'Delivery export failed.'), {error: true});
       } finally {
         requestActive = false;
         updateBusyState();
@@ -4298,7 +4295,7 @@ export class Studio {
           soundtrack_gain_db: Number(stGainInput.value) || 0,
         });
         if (!res || res.ok === false) {
-          setStatusText(res?.error || 'Audio stem export failed.', {error: true});
+          setStatusText(formatUserError(res?.error, 'Audio stem export failed.'), {error: true});
           return;
         }
         hasStemsOnlyResult = true;
@@ -4311,7 +4308,7 @@ export class Studio {
           }
         }
       } catch (error) {
-        setStatusText(error?.message || String(error) || 'Audio stem export failed.', {error: true});
+        setStatusText(formatUserError(error, 'Audio stem export failed.'), {error: true});
       } finally {
         requestActive = false;
         updateBusyState();
@@ -6892,7 +6889,7 @@ export class Studio {
     const contState = rawContState && scopesMatch(rawContState, contScope) ? rawContState : null;
     const contBusy = Boolean(this._continuousExportChecking || contState?.busy);
     const exportMsg = building ? `${fullUrl && !buildingMaster ? 'Updating' : buildingMaster ? 'Exporting' : 'Building'} the ${exportName}…`
-      : contBusy ? 'Exporting continuous latent master via ComfyUI VAE…'
+      : contBusy ? CONTINUOUS_EXPORT_COPY.exportingNotice
       : exportError;
     this._syncExportToast({building: building || contBusy, exportError, message: exportMsg});
     const view = this.view ?? 'take';
@@ -6946,7 +6943,7 @@ export class Studio {
       this.continuousExportButton.disabled = !showContinuous || contBusy;
       this.continuousExportButton.setAttribute('aria-busy', String(contBusy));
       setText(this.continuousExportButton, contBusy ? 'Exporting continuous…' : 'Continuous Export');
-      this.continuousExportButton.title = 'Stitch native H3 segment latents and decode a seamless MP4 master via ComfyUI VAE';
+      this.continuousExportButton.title = CONTINUOUS_EXPORT_COPY.buttonTooltip;
     }
     if (this.continuousExportLinks) {
       const contFile = contState?.result?.file ?? null;

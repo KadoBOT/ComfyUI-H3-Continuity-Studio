@@ -40,10 +40,10 @@ test('replacement lines say what the full video plays', () => {
 test('the region names the frames each box gives up and keeps the duration', () => {
   const region = {join: 107, start: 93, end: 122, left: 14, right: 15, frames: 29, before: ['a', 93, 107], after: ['b', 0, 15]};
   assert.equal(regionText(region, 1),
-    'Replaces box 1 frames 93–106 and box 2 frames 0–14: 29 frames (1.21 s) from 3.88 s to 5.08 s. '
+    'Replaces clip 1 frames 93–106 and clip 2 frames 0–14: 29 frames (1.21 s) from 3.88 s to 5.08 s. '
     + 'The video keeps its length and every recording stays in place.');
   assert.equal(regionText({...region, left: 0, start: 107, before: ['a', 107, 107]}, 1),
-    'Replaces box 2 frames 0–14: 29 frames (1.21 s) from 4.46 s to 5.08 s. '
+    'Replaces clip 2 frames 0–14: 29 frames (1.21 s) from 4.46 s to 5.08 s. '
     + 'The video keeps its length and every recording stays in place.');
 });
 
@@ -65,7 +65,7 @@ test('protections say what keeps footage', () => {
   assert.equal(protectionLine({kind: 'changed', slot: 'audio1', id: 'c1', start: 0, end: 720}),
     '@audio1 has a different file than cue c1 was written for');
   assert.equal(protectionLine({kind: 'observed', start: 147, end: 157, label: 'door slam', box: 'b', current: false}, 2),
-    'Protected footage: door slam 6.13–6.54 s · marked on an earlier take of box 2');
+    'Protected footage: door slam 6.13–6.54 s · marked on an earlier take of clip 2');
 });
 
 test('candidate rows', () => {

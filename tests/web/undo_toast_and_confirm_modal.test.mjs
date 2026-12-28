@@ -246,7 +246,7 @@ test('TimelineEditor undoable edits execute without confirm and restore cleanly 
     });
     assert.equal(h.editor.detachPromptSpec(), true);
     assert.equal(h.saved().boxes[0].prompt_spec, undefined);
-    assert.match(h.toasts.at(-1).message, /Detached clip from Structured JSON/);
+    assert.match(h.toasts.at(-1).message, /Detached clip from Structured Prompt/);
     h.clickLastUndo();
     assert.ok(h.saved().boxes[0].prompt_spec, 'Undo must restore prompt_spec');
   }

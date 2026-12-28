@@ -14,10 +14,10 @@ export function validateWindows(clip, boxes, origin) {
   if (stable(saved.source) !== stable(origin) || stable(saved.placement) !== stable(placement(clip))) {
     throw Error('Unlock audio windows before changing the source or placement.');
   }
-  if (!saved.by_box || typeof saved.by_box !== 'object' || Array.isArray(saved.by_box)) throw Error('Audio windows need a box mapping.');
+  if (!saved.by_box || typeof saved.by_box !== 'object' || Array.isArray(saved.by_box)) throw Error('Audio windows need a clip mapping.');
   const ids = new Set(boxes.map(box => box.id));
   for (const [id, window] of Object.entries(saved.by_box)) {
-    if (!ids.has(id) || !window || typeof window !== 'object') throw Error('Audio window refers to an unknown box.');
+    if (!ids.has(id) || !window || typeof window !== 'object') throw Error('Audio window refers to an unknown clip.');
     for (const key of ['offset', 'source_start', 'duration']) {
       if (typeof window[key] !== 'number' || !Number.isFinite(window[key]) || window[key] < 0 || (key === 'duration' && window[key] === 0)) {
         throw Error('Audio windows need finite nonnegative times and positive durations.');
@@ -200,7 +200,7 @@ export function audioSourceLocked(state, slot) {
 }
 
 export function lockEligibility(state, clip) {
-  if(!state.boxes.length)return {ok:false,conflicts:['Add boxes before locking their audio ranges.']};
+  if(!state.boxes.length)return {ok:false,conflicts:['Add clips before locking their audio ranges.']};
   const parts=timelineAudioParts(state);let start=0,inserted=0;
   const boxes=state.boxes.map((box,index)=>{
     if(index>0 && box.cut)inserted+=(state.bridges??[]).find(b=>b.before===box.id && b.mode!=='replace')?.frames??0;
@@ -216,11 +216,11 @@ export function lockEligibility(state, clip) {
     resolvedSlot=replacement.source;
   }
   if(!replacedByFile && (state.refmods??[]).some(ref=>ref.slot===resolvedSlot && (ref.strength??1)>0)) {
-    conflicts.push('Box-bound audio cannot use an aliased audio RefMod; restore or switch its source before locking.');
+    conflicts.push('Clip-locked audio cannot use an aliased audio RefMod; restore or switch its source before locking.');
   }
   if(clip.in_full_video && !equivalentWindows(outputWindows(clip,resolveWindows(clip,boxes),parts),outputWindows(candidate,resolveWindows(candidate,boxes),parts))) {
     for(let index=1;index<state.boxes.length;index++)if((state.bridges??[]).some(b=>b.before===state.boxes[index].id && b.mode!=='replace' && b.mode!=='edit' && b.bypass!==true)) {
-      conflicts.push(`Resolve the inserted bridge before box ${index+1} before locking: locking would change this soundtrack's playback.`);
+      conflicts.push(`Resolve the inserted bridge before clip ${index+1} before locking: locking would change this soundtrack's playback.`);
     }
   }
   return {ok:!conflicts.length,conflicts};

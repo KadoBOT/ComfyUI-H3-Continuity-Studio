@@ -468,7 +468,7 @@ test('Legacy non-empty raw clip offers deterministic Convert to Structured JSON 
 
   // Shows legacy banner in Sections while preserving legacy prompt untouched
   assert.match(h.panel.root.textContent, /Legacy raw text/i);
-  const convertBtn = buttonNamed(h.panel.root, 'Convert to Structured JSON');
+  const convertBtn = buttonNamed(h.panel.root, 'Convert to Structured Prompt');
   assert.ok(convertBtn);
   assert.ok(buttonNamed(h.panel.root, 'Decompose with AI'));
 
@@ -742,7 +742,7 @@ test('PromptFormPanel renders secondary camera fields, compound summary bar, and
   assert.equal(rawModal.allowCombine, false);
   findAll(rawModal.root, (n) => n.getAttribute?.('role') === 'tab' && /Movement/.test(n.textContent))[0].click();
   assert.equal(findAll(rawModal.root, (n) => n.dataset?.recipeId).length, 0, 'Raw-only clip must not show 2-axis recipes');
-  assert.match(rawModal.root.textContent, /Structured JSON/i);
+  assert.match(rawModal.root.textContent, /Structured Prompt/i);
   rawModal.close();
 });
 

@@ -48,7 +48,7 @@ test('a replacement with a rendered candidate offers review, playback and select
   const target = editor(value, {ok: true, boxes: done, bridges: [replacementItem()], full_video: output('full.mp4')});
   const panel = new BridgePanel(target);
   panel.render();
-  assert.equal(panel.titleEl.textContent, 'Replacement before box 2');
+  assert.equal(panel.titleEl.textContent, 'Replacement before clip 2');
   assert.equal(panel.stateEl.textContent, 'Review the candidates, then select one or keep the original cut.');
   assert.equal(panel.renderButton.textContent, 'Render candidate');
   assert.equal(panel.renderButton.disabled, false);
@@ -56,7 +56,7 @@ test('a replacement with a rendered candidate offers review, playback and select
   assert.equal(panel.confirmButton.disabled, true);
   assert.equal(panel.suggestButton.hidden, true);
   assert.equal(panel.allowedEl.textContent, 'Allowed before the cut for 29 frames: 10–14.');
-  assert.match(panel.regionEl.textContent, /^Replaces box 1 frames 93–106 and box 2 frames 0–14/);
+  assert.match(panel.regionEl.textContent, /^Replaces clip 1 frames 93–106 and clip 2 frames 0–14/);
   assert.equal(panel.protectedEl.children.length, 1);
   assert.equal(panel.playButton.hidden, true);
 
@@ -67,8 +67,8 @@ test('a replacement with a rendered candidate offers review, playback and select
   buttonNamed(panel.candidatesEl, 'Original').click();
   panel.previewButton.click();
   assert.deepEqual(played, [
-    {box: 'b', file: output('n1-context.mp4'), label: 'Candidate 1 before box 2 · in context'},
-    {box: 'b', file: output('n1-original.mp4'), label: 'Candidate 1 before box 2 · original cut'},
+    {box: 'b', file: output('n1-context.mp4'), label: 'Candidate 1 before clip 2 · in context'},
+    {box: 'b', file: output('n1-original.mp4'), label: 'Candidate 1 before clip 2 · original cut'},
     {start: (93 - 24) / 24, end: (122 + 24) / 24}]);
 
   buttonNamed(panel.candidatesEl, 'Select').click();
@@ -122,7 +122,7 @@ test('protecting footage writes an observed mark on the take the box plays', () 
   panel.protectFrom.value = '';
   panel.protectTo.value = '2';
   buttonNamed(panel.protectForm, 'Protect').click();
-  assert.match(panel.protectMessage.textContent, /^Choose a range inside box 2/);
+  assert.match(panel.protectMessage.textContent, /^Choose a range inside clip 2/);
   panel.protectFrom.value = '1';
   panel.protectLabel.value = ' door slam ';
   buttonNamed(panel.protectForm, 'Protect').click();
@@ -193,7 +193,7 @@ test('an insertion keeps its controls and says why it waits', () => {
   assert.equal(panel.insertButton.disabled, true);
   assert.equal(panel.editButton.disabled, true);
   assert.equal(panel.flf2vaButton.disabled, true);
-  assert.equal(panel.hint.textContent, 'Render box 2 first.');
+  assert.equal(panel.hint.textContent, 'Render clip 2 first.');
   assert.equal(panel.replaceButton.disabled, false);
 });
 
