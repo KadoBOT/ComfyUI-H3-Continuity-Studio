@@ -524,3 +524,75 @@ export function wireRadioGroup({
   sync(currentKey);
   return { sync, focus, getRadio, destroy };
 }
+
+/**
+ * Bind a keyboard-safe click activation listener on a button.
+ * Never calls `blur()` on keyboard-initiated clicks (`event.detail === 0` or omitted).
+ * When `blurOnPointer` is true, only blurs on pointer-initiated clicks (`event.detail > 0`).
+ */
+export function bindActionButton(button, onActivate, { preventDefault = true, blurOnPointer = false } = {}) {
+  if (!button || typeof button.addEventListener !== 'function') {
+    return { destroy: () => {} };
+  }
+  const onClick = (event) => {
+    if (preventDefault) event?.preventDefault?.();
+    const isPointerClick = Number(event?.detail) > 0;
+    if (blurOnPointer && isPointerClick) {
+      button.blur?.();
+    }
+    onActivate?.(event, { viaKeyboard: !isPointerClick });
+  };
+  button.addEventListener('click', onClick);
+  return {
+    destroy: () => {
+      button.removeEventListener?.('click', onClick);
+    },
+  };
+}
+
+/**
+ * Synchronize a WAI-ARIA toggle button with a stable `aria-label`, accurate `aria-pressed`,
+ * optional tooltip `title` and active CSS class, and minimal-diff SVG icon swapping that
+ * preserves any sibling caption or badge elements.
+ */
+export function syncToggleButton(button, {
+  pressed = false,
+  label = null,
+  title = null,
+  iconKey = null,
+  createIcon = null,
+  activeClass = null,
+} = {}) {
+  if (!button) return false;
+  const isPressed = Boolean(pressed);
+  if (label != null && label !== '') {
+    setAttr(button, 'aria-label', label);
+  }
+  setAttr(button, 'aria-pressed', String(isPressed));
+  if (title != null) {
+    button.title = String(title);
+  }
+  if (activeClass) {
+    button.classList?.toggle?.(activeClass, isPressed);
+  }
+  if (iconKey != null && typeof createIcon === 'function') {
+    const nextKey = String(iconKey);
+    if (button.dataset?.toggleIcon !== nextKey) {
+      const nextIcon = createIcon(nextKey);
+      if (nextIcon) {
+        const existingIcon = [...(button.children ?? [])].find(
+          (child) => String(child.tagName || '').toLowerCase() === 'svg'
+        );
+        if (existingIcon && typeof button.replaceChild === 'function') {
+          button.replaceChild(nextIcon, existingIcon);
+        } else if (typeof button.prepend === 'function') {
+          button.prepend(nextIcon);
+        } else if (typeof button.replaceChildren === 'function') {
+          button.replaceChildren(nextIcon);
+        }
+        if (button.dataset) button.dataset.toggleIcon = nextKey;
+      }
+    }
+  }
+  return isPressed;
+}
