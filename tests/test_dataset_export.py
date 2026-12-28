@@ -503,6 +503,494 @@ class DatasetExportTest(unittest.TestCase):
             sorted(os.listdir(os.path.join(cli_out, "samples"))),
         )
 
+    def test_render_time_prompt_precedence_and_prompt_spec_divergence(self):
+        seq_dir = os.path.join(self.tmp.name, "h3_sequences", "prompt_seq")
+        os.makedirs(seq_dir, exist_ok=True)
+
+        current_spec = _sample_prompt_spec()
+        compiled_current = prompt_spec.compile_prompt_spec(prompt_spec.validate_prompt_spec(current_spec))
+        recorded_spec = {
+            "version": 1,
+            "advanced": False,
+            "mode": "base",
+            "shots": [
+                {
+                    "number": 1,
+                    "subject_state": {"summary": "A cellist tuning in a sunlit attic"},
+                }
+            ],
+        }
+        compiled_recorded = prompt_spec.compile_prompt_spec(prompt_spec.validate_prompt_spec(recorded_spec))
+
+        timeline = {
+            "version": 1,
+            "boxes": [
+                {
+                    "id": "b1",
+                    "frames": 81,
+                    "seed": 111,
+                    "prompt_spec": current_spec,
+                    "prompt": "Edited newer timeline prompt.",
+                }
+            ],
+        }
+
+        # Active segment whose description matches the compiled current prompt_spec
+        seg_matching = {
+            "index": 1,
+            "stem": "seg_0001",
+            "frames": 81,
+            "context_frames": 0,
+            "played": 81,
+            "description": compiled_current,
+            "created": "2026-11-05T10:00:00",
+            "timeline": {"box": "b1", "seed": 111},
+        }
+        manifest = {"version": 1, "name": "prompt_seq", "segments": [seg_matching], "takes": []}
+        with open(os.path.join(seq_dir, "manifest.json"), "w", encoding="utf-8") as handle:
+            json.dump(manifest, handle)
+        _write_fake_safetensors(os.path.join(seq_dir, "seg_0001.safetensors"), seg_matching)
+
+        # Archived take 1: rendered before box prompt was edited -> description differs from current timeline
+        take_diverged = {
+            "index": 1,
+            "stem": "seg_0001",
+            "frames": 81,
+            "context_frames": 0,
+            "played": 81,
+            "description": "Original render-time violinist caption before edit.",
+            "created": "2026-11-05T09:58:00",
+            "timeline": {"box": "b1", "seed": 100},
+        }
+        _write_fake_safetensors(
+            os.path.join(seq_dir, "takes", "2026-11-05T09-58-00", "seg_0001.safetensors"),
+            take_diverged,
+        )
+
+        # Archived take 2: has its own recorded timeline.prompt_spec
+        take_recorded_spec = {
+            "index": 1,
+            "stem": "seg_0001",
+            "frames": 81,
+            "context_frames": 0,
+            "played": 81,
+            "description": "Fallback description ignored because timeline.prompt_spec exists.",
+            "created": "2026-11-05T09:59:00",
+            "timeline": {"box": "b1", "seed": 101, "prompt_spec": recorded_spec},
+        }
+        _write_fake_safetensors(
+            os.path.join(seq_dir, "takes", "2026-11-05T09-59-00", "seg_0001.safetensors"),
+            take_recorded_spec,
+        )
+
+        out_dir = os.path.join(self.tmp.name, "exports", "prompt_precedence")
+        res = dataset_export.export_sequence_dataset(seq_dir, out_dir, timeline=timeline)
+        self.assertEqual(res["sample_count"], 3)
+        by_created = {rec["created"]: rec for rec in self._read_jsonl(res["manifest_path"])}
+
+        # Matching active segment keeps current prompt_spec
+        self.assertEqual(by_created["2026-11-05T10:00:00"]["prompt"], compiled_current)
+        self.assertEqual(
+            by_created["2026-11-05T10:00:00"]["prompt_spec"],
+            prompt_spec.validate_prompt_spec(current_spec),
+        )
+
+        # Diverged archived take preserves render-time description and omits newer prompt_spec
+        self.assertEqual(
+            by_created["2026-11-05T09:58:00"]["prompt"],
+            "Original render-time violinist caption before edit.",
+        )
+        self.assertNotIn("prompt_spec", by_created["2026-11-05T09:58:00"])
+
+        # Recorded timeline.prompt_spec wins over both description and current timeline
+        self.assertEqual(by_created["2026-11-05T09:59:00"]["prompt"], compiled_recorded)
+        self.assertEqual(
+            by_created["2026-11-05T09:59:00"]["prompt_spec"],
+            prompt_spec.validate_prompt_spec(recorded_spec),
+        )
+
+    def test_corrupt_truncated_and_videoless_safetensors_rejected(self):
+        seq_dir = os.path.join(self.tmp.name, "h3_sequences", "corrupt_seq")
+        os.makedirs(seq_dir, exist_ok=True)
+
+        seg_ok = {
+            "index": 1,
+            "stem": "seg_0001",
+            "frames": 81,
+            "context_frames": 0,
+            "played": 81,
+            "created": "2026-11-05T11:00:00",
+            "timeline": {"box": "b1", "seed": 1},
+        }
+        seg_corrupt = {
+            "index": 2,
+            "stem": "seg_0002",
+            "frames": 81,
+            "context_frames": 0,
+            "played": 81,
+            "created": "2026-11-05T11:01:00",
+            "timeline": {"box": "b2", "seed": 2},
+        }
+        seg_trunc_payload = {
+            "index": 3,
+            "stem": "seg_0003",
+            "frames": 81,
+            "context_frames": 0,
+            "played": 81,
+            "created": "2026-11-05T11:02:00",
+            "timeline": {"box": "b3", "seed": 3},
+        }
+        seg_no_video = {
+            "index": 4,
+            "stem": "seg_0004",
+            "frames": 81,
+            "context_frames": 0,
+            "played": 81,
+            "created": "2026-11-05T11:03:00",
+            "timeline": {"box": "b4", "seed": 4},
+        }
+        manifest = {
+            "version": 1,
+            "name": "corrupt_seq",
+            "segments": [seg_ok, seg_corrupt, seg_trunc_payload, seg_no_video],
+            "takes": [],
+        }
+        with open(os.path.join(seq_dir, "manifest.json"), "w", encoding="utf-8") as handle:
+            json.dump(manifest, handle)
+
+        # Valid active segment
+        _write_fake_safetensors(os.path.join(seq_dir, "seg_0001.safetensors"), seg_ok)
+
+        # Corrupt active segment (invalid header bytes)
+        with open(os.path.join(seq_dir, "seg_0002.safetensors"), "wb") as handle:
+            handle.write(b"\x10\x00\x00\x00\x00\x00\x00\x00not-valid-json!!")
+
+        # Active segment with valid JSON header but truncated tensor payload (offset out of bounds)
+        bad_header = json.dumps(
+            {
+                "__metadata__": {"h3c": json.dumps(seg_trunc_payload)},
+                "video": {"dtype": "U8", "shape": [1024], "data_offsets": [0, 1024]},
+            },
+            separators=(",", ":"),
+        ).encode("utf-8")
+        with open(os.path.join(seq_dir, "seg_0003.safetensors"), "wb") as handle:
+            handle.write(struct.pack("<Q", len(bad_header)))
+            handle.write(bad_header)
+            handle.write(b"\x00" * 16)  # shorter than 1024
+
+        # Active segment with valid header/offsets but missing "video" tensor
+        _write_fake_safetensors(
+            os.path.join(seq_dir, "seg_0004.safetensors"),
+            seg_no_video,
+            tensors={"audio": b"\x01" * 8},
+        )
+
+        # Corrupt archived take (truncated header)
+        take_corrupt_dir = os.path.join(seq_dir, "takes", "2026-11-05T10-58-00")
+        os.makedirs(take_corrupt_dir, exist_ok=True)
+        with open(os.path.join(take_corrupt_dir, "seg_0001.safetensors"), "wb") as handle:
+            handle.write(b"\xff\x00\x00")
+
+        # Video-less archived take
+        take_no_video = {
+            "index": 1,
+            "stem": "seg_0001",
+            "frames": 81,
+            "context_frames": 0,
+            "played": 81,
+            "created": "2026-11-05T10-59-00",
+            "timeline": {"box": "b1", "seed": 9},
+        }
+        _write_fake_safetensors(
+            os.path.join(seq_dir, "takes", "2026-11-05T10-59-00", "seg_0001.safetensors"),
+            take_no_video,
+            tensors={"audio": b"\x02" * 8},
+        )
+
+        out_dir = os.path.join(self.tmp.name, "exports", "corrupt_check")
+        res = dataset_export.export_sequence_dataset(seq_dir, out_dir)
+        self.assertEqual(res["sample_count"], 1)
+        self.assertEqual(res["skipped_count"], 5)
+
+        records = self._read_jsonl(res["manifest_path"])
+        self.assertEqual([r["created"] for r in records], ["2026-11-05T11:00:00"])
+        self.assertEqual(os.listdir(os.path.join(out_dir, "samples")), ["0001_seg_0001.safetensors"])
+
+        with open(res["metadata_path"], encoding="utf-8") as handle:
+            meta = json.load(handle)
+        skipped_by_key = {
+            (item["source"], item["source_folder"], item["stem"]): item["reason"]
+            for item in meta["skipped"]
+        }
+        self.assertEqual(skipped_by_key[("active", "", "seg_0002")], "invalid_safetensors_header")
+        self.assertEqual(skipped_by_key[("active", "", "seg_0003")], "invalid_safetensors_header")
+        self.assertEqual(skipped_by_key[("active", "", "seg_0004")], "missing_video_tensor")
+        self.assertEqual(
+            skipped_by_key[("take", "takes/2026-11-05T10-58-00", None)],
+            "invalid_safetensors_header",
+        )
+        self.assertEqual(
+            skipped_by_key[("take", "takes/2026-11-05T10-59-00", "seg_0001")],
+            "missing_video_tensor",
+        )
+
+    def test_take_kind_filtering_and_partial_patch_exclusion(self):
+        seq_dir = os.path.join(self.tmp.name, "h3_sequences", "kinds_seq")
+        os.makedirs(seq_dir, exist_ok=True)
+
+        seg_box = {
+            "index": 1,
+            "stem": "seg_0001",
+            "frames": 81,
+            "context_frames": 0,
+            "played": 81,
+            "description": "Box clip",
+            "created": "2026-11-05T12:00:00",
+            "timeline": {"box": "b1", "seed": 1},
+        }
+        manifest = {"version": 1, "name": "kinds_seq", "segments": [seg_box], "takes": []}
+        with open(os.path.join(seq_dir, "manifest.json"), "w", encoding="utf-8") as handle:
+            json.dump(manifest, handle)
+        _write_fake_safetensors(os.path.join(seq_dir, "seg_0001.safetensors"), seg_box)
+
+        take_layer = {
+            "index": 1,
+            "stem": "layer_l1",
+            "frames": 81,
+            "context_frames": 0,
+            "played": 81,
+            "description": "Layer clip",
+            "created": "2026-11-05T12:01:00",
+            "timeline": {"box": "b1", "layer": "l1", "seed": 2},
+        }
+        _write_fake_safetensors(
+            os.path.join(seq_dir, "takes", "2026-11-05T12-01-00", "layer_l1.safetensors"),
+            take_layer,
+        )
+
+        take_bridge = {
+            "box": "b2",
+            "stem": "bridge@b2",
+            "frames": 39,
+            "context_frames": 0,
+            "played": 37,
+            "trim_start_frames": 2,
+            "description": "Bridge clip",
+            "created": "2026-11-05T12:02:00",
+            "timeline": {"bridge": "b2", "seed": 3},
+        }
+        _write_fake_safetensors(
+            os.path.join(seq_dir, "takes", "2026-11-05T12-02-00", "bridge@b2.safetensors"),
+            take_bridge,
+        )
+
+        take_patch_full = {
+            "patch": "p_full",
+            "box": "b1",
+            "stem": "patch_p_full",
+            "frames": 81,
+            "context_frames": 0,
+            "played": 81,
+            "latent_is_full_clip": True,
+            "description": "Full clip patch",
+            "created": "2026-11-05T12:03:00",
+            "timeline": {"box": "b1", "patch": "p_full", "seed": 4},
+        }
+        _write_fake_safetensors(
+            os.path.join(seq_dir, "takes", "2026-11-05T12-03-00", "patch_p_full.safetensors"),
+            take_patch_full,
+        )
+
+        take_patch_partial = {
+            "patch": "p_partial",
+            "box": "b1",
+            "stem": "patch_p_partial",
+            "frames": 33,
+            "context_frames": 8,
+            "played": 81,
+            "latent_is_full_clip": False,
+            "description": "Partial window patch",
+            "created": "2026-11-05T12:04:00",
+            "timeline": {"box": "b1", "patch": "p_partial", "seed": 5},
+        }
+        _write_fake_safetensors(
+            os.path.join(seq_dir, "takes", "2026-11-05T12-04-00", "patch_p_partial.safetensors"),
+            take_patch_partial,
+        )
+
+        # Default export: only box and layer; bridge & full patch -> excluded_kind; partial patch -> partial_patch_latent
+        out_default = os.path.join(self.tmp.name, "exports", "kinds_default")
+        res_default = dataset_export.export_sequence_dataset(seq_dir, out_default)
+        self.assertEqual(res_default["sample_count"], 2)
+        default_records = self._read_jsonl(res_default["manifest_path"])
+        self.assertEqual([(r["kind"], r["latent_is_full_clip"]) for r in default_records], [("box", True), ("layer", True)])
+        skip_map = {item["stem"]: item["reason"] for item in res_default["skipped"]}
+        self.assertEqual(
+            skip_map,
+            {
+                "bridge@b2": "excluded_kind",
+                "patch_p_full": "excluded_kind",
+                "patch_p_partial": "partial_patch_latent",
+            },
+        )
+
+        # Opting into bridge & patch without partial patches still skips partial_patch_latent
+        out_full_patch = os.path.join(self.tmp.name, "exports", "kinds_full_patch")
+        res_full_patch = dataset_export.export_sequence_dataset(
+            seq_dir,
+            out_full_patch,
+            include_kinds=["box", "layer", "bridge", "patch"],
+        )
+        self.assertEqual(res_full_patch["sample_count"], 4)
+        self.assertEqual(
+            [item["reason"] for item in res_full_patch["skipped"]],
+            ["partial_patch_latent"],
+        )
+
+        # Opting into all kinds + partial patches exports all 5 and records latent_is_full_clip=False
+        out_all = os.path.join(self.tmp.name, "exports", "kinds_all")
+        res_all = dataset_export.export_sequence_dataset(
+            seq_dir,
+            out_all,
+            include_kinds=["box", "layer", "bridge", "patch"],
+            include_partial_patches=True,
+        )
+        self.assertEqual(res_all["sample_count"], 5)
+        by_stem = {r["stem"]: r for r in self._read_jsonl(res_all["manifest_path"])}
+        self.assertEqual(by_stem["bridge@b2"]["kind"], "bridge")
+        self.assertEqual(by_stem["patch_p_full"]["kind"], "patch")
+        self.assertTrue(by_stem["patch_p_full"]["latent_is_full_clip"])
+        self.assertEqual(by_stem["patch_p_partial"]["kind"], "patch")
+        self.assertFalse(by_stem["patch_p_partial"]["latent_is_full_clip"])
+
+        # CLI forwards --include-kind and --include-partial-patches identically
+        cli_out = os.path.join(self.tmp.name, "exports", "kinds_cli")
+        repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+        proc = subprocess.run(
+            [
+                sys.executable,
+                os.path.join(repo_root, "tools", "export_dataset.py"),
+                "--sequence-dir",
+                seq_dir,
+                "--output",
+                cli_out,
+                "--include-kind",
+                "box",
+                "--include-kind",
+                "bridge",
+                "--include-kind",
+                "patch",
+                "--include-partial-patches",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+        cli_summary = json.loads(proc.stdout)
+        self.assertEqual(cli_summary["sample_count"], 4)
+
+        # Invalid include_kinds rejected
+        with self.assertRaises(ValueError):
+            dataset_export.export_sequence_dataset(seq_dir, os.path.join(self.tmp.name, "exports", "bad_kind"), include_kinds=["invalid"])
+        with self.assertRaises(ValueError):
+            dataset_export.export_sequence_dataset(seq_dir, os.path.join(self.tmp.name, "exports", "empty_kind"), include_kinds=[])
+
+    def test_trim_metadata_fields_exported_from_active_box_and_entries(self):
+        seq_dir = os.path.join(self.tmp.name, "h3_sequences", "trim_seq")
+        os.makedirs(seq_dir, exist_ok=True)
+
+        timeline = {
+            "version": 1,
+            "boxes": [
+                {"id": "b1", "frames": 81, "seed": 1, "prompt": "Trimmed box.", "trim_in": 6, "trim_out": 64},
+                {"id": "b2", "frames": 81, "seed": 2, "prompt": "Untrimmed box."},
+            ],
+        }
+        seg1 = {
+            "index": 1,
+            "stem": "seg_0001",
+            "frames": 81,
+            "context_frames": 0,
+            "played": 81,
+            "created": "2026-11-05T13:00:00",
+            "timeline": {"box": "b1", "seed": 1},
+        }
+        seg2 = {
+            "index": 2,
+            "stem": "seg_0002",
+            "frames": 81,
+            "context_frames": 0,
+            "played": 81,
+            "created": "2026-11-05T13:01:00",
+            "timeline": {"box": "b2", "seed": 2},
+        }
+        manifest = {"version": 1, "name": "trim_seq", "segments": [seg1, seg2], "takes": []}
+        with open(os.path.join(seq_dir, "manifest.json"), "w", encoding="utf-8") as handle:
+            json.dump(manifest, handle)
+        _write_fake_safetensors(os.path.join(seq_dir, "seg_0001.safetensors"), seg1)
+        _write_fake_safetensors(os.path.join(seq_dir, "seg_0002.safetensors"), seg2)
+
+        # Archived box take for b1 without trim fields should NOT inherit active box trims
+        take_box = {
+            "index": 1,
+            "stem": "seg_0001",
+            "frames": 81,
+            "context_frames": 0,
+            "played": 81,
+            "description": "Archived untrimmed take.",
+            "created": "2026-11-05T12:59:00",
+            "timeline": {"box": "b1", "seed": 99},
+        }
+        _write_fake_safetensors(
+            os.path.join(seq_dir, "takes", "2026-11-05T12-59-00", "seg_0001.safetensors"),
+            take_box,
+        )
+
+        # Archived bridge take with trim_start_frames stored on entry
+        take_bridge = {
+            "box": "b2",
+            "stem": "bridge@b2",
+            "frames": 39,
+            "context_frames": 0,
+            "played": 37,
+            "trim_start_frames": 2,
+            "description": "Trimmed bridge.",
+            "created": "2026-11-05T13:02:00",
+            "timeline": {"bridge": "b2", "seed": 5, "trim_start_frames": 2},
+        }
+        _write_fake_safetensors(
+            os.path.join(seq_dir, "takes", "2026-11-05T13-02-00", "bridge@b2.safetensors"),
+            take_bridge,
+        )
+
+        out_dir = os.path.join(self.tmp.name, "exports", "trims")
+        res = dataset_export.export_sequence_dataset(
+            seq_dir,
+            out_dir,
+            timeline=timeline,
+            include_kinds=["box", "bridge"],
+        )
+        self.assertEqual(res["sample_count"], 4)
+        by_created = {r["created"]: r for r in self._read_jsonl(res["manifest_path"])}
+
+        # Active trimmed box gets trim_in and trim_out
+        self.assertEqual(by_created["2026-11-05T13:00:00"]["trim_in"], 6)
+        self.assertEqual(by_created["2026-11-05T13:00:00"]["trim_out"], 64)
+        self.assertNotIn("trim_start_frames", by_created["2026-11-05T13:00:00"])
+
+        # Active untrimmed box omits trim fields
+        for key in ("trim_in", "trim_out", "trim_start_frames"):
+            self.assertNotIn(key, by_created["2026-11-05T13:01:00"])
+
+        # Archived take does not inherit active box trims
+        for key in ("trim_in", "trim_out", "trim_start_frames"):
+            self.assertNotIn(key, by_created["2026-11-05T12:59:00"])
+
+        # Bridge entry exports trim_start_frames
+        self.assertEqual(by_created["2026-11-05T13:02:00"]["trim_start_frames"], 2)
+        self.assertEqual(by_created["2026-11-05T13:02:00"]["kind"], "bridge")
+
 
 if __name__ == "__main__":
     unittest.main()

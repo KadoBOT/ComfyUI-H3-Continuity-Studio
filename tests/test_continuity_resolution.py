@@ -534,6 +534,128 @@ class ContinuityResolutionGraphHasherTest(unittest.TestCase):
                 disk_cache.weight_fingerprint_for_path(seam_file),
             )
 
+    def test_clip_lora_router_seam_lora_hashing_and_invariance(self):
+        seam_file = self._write_file("weights/h3_seam_continuity_lora_v1.safetensors", b"router-seam-v1" * 16)
+        fresh = types.SimpleNamespace(carried_video=None, lora_overrides=[])
+        continuing = types.SimpleNamespace(carried_video="carried", lora_overrides=[])
+
+        def graph(*, strength=None, scoped=None, link_cont=True):
+            router_inputs = {"model": ["base", 0], "segment": ["tl", 3]}
+            if link_cont:
+                router_inputs["continuation_model"] = ["cont", 0]
+            if strength is not None:
+                router_inputs["seam_lora_strength"] = strength
+            if scoped is not None:
+                router_inputs["seam_lora_scoped"] = scoped
+            return {
+                "base": {"class_type": "UNETLoader", "inputs": {"unet_name": "base.safetensors"}},
+                "cont": {"class_type": "UNETLoader", "inputs": {"unet_name": "cont.safetensors"}},
+                "tl": {"class_type": "H3C_Timeline", "inputs": {}},
+                "router": {"class_type": "H3C_ClipLoraRouter", "inputs": router_inputs},
+            }
+
+        with mock.patch.object(continuity_resolution, "seam_lora_path", return_value=seam_file):
+            # Fresh clip ignores seam_lora_strength and seam_lora_scoped.
+            h_fresh_default = self._hash_node(graph(), "router", {"tl": (None, None, None, [fresh])})
+            h_fresh_active = self._hash_node(
+                graph(strength=0.8, scoped=True), "router", {"tl": (None, None, None, [fresh])}
+            )
+            self.assertEqual(h_fresh_default, h_fresh_active)
+
+            # Continuing clip with strength == 0.0 matches omitted default regardless of scoped.
+            h_cont_omitted = self._hash_node(graph(), "router", {"tl": (None, None, None, [continuing])})
+            h_cont_zero_off = self._hash_node(
+                graph(strength=0.0, scoped=False), "router", {"tl": (None, None, None, [continuing])}
+            )
+            h_cont_zero_on = self._hash_node(
+                graph(strength=0.0, scoped=True), "router", {"tl": (None, None, None, [continuing])}
+            )
+            self.assertEqual(h_cont_omitted, h_cont_zero_off)
+            self.assertEqual(h_cont_zero_off, h_cont_zero_on)
+
+            # Active seam LoRA on continuing clip invalidates on strength, scoped toggle, and file bytes.
+            h_cont_global = self._hash_node(
+                graph(strength=0.6, scoped=False), "router", {"tl": (None, None, None, [continuing])}
+            )
+            h_cont_scoped = self._hash_node(
+                graph(strength=0.6, scoped=True), "router", {"tl": (None, None, None, [continuing])}
+            )
+            h_cont_stronger = self._hash_node(
+                graph(strength=0.9, scoped=False), "router", {"tl": (None, None, None, [continuing])}
+            )
+            self.assertNotEqual(h_cont_zero_off, h_cont_global)
+            self.assertNotEqual(h_cont_global, h_cont_scoped)
+            self.assertNotEqual(h_cont_global, h_cont_stronger)
+
+            # Normalized float equivalence: 1 vs 1.0 hashes identically.
+            h_int = self._hash_node(graph(strength=1, scoped=False), "router", {"tl": (None, None, None, [continuing])})
+            h_flt = self._hash_node(graph(strength=1.0, scoped=False), "router", {"tl": (None, None, None, [continuing])})
+            self.assertEqual(h_int, h_flt)
+
+            # Overwriting bundled seam LoRA bytes busts the active hash.
+            self._write_file("weights/h3_seam_continuity_lora_v1.safetensors", b"router-seam-v2" * 16, bump_ns=2_000_000)
+            h_cont_v2 = self._hash_node(
+                graph(strength=0.6, scoped=False), "router", {"tl": (None, None, None, [continuing])}
+            )
+            self.assertNotEqual(h_cont_global, h_cont_v2)
+
+    def test_run_record_generation_records_and_omits_bundled_seam_lora_on_clip_lora_router(self):
+        seam_file = self._write_file("weights/h3_seam_continuity_lora_v1.safetensors", b"router-prov-v1" * 16)
+        style_file = self._write_file("loras/style.safetensors", b"style-prov-v1" * 16)
+
+        def prompt(*, strength=0.0, scoped=False):
+            return {
+                "1": {"class_type": "UNETLoader", "inputs": {"unet_name": "h3_video.safetensors"}},
+                "2": {
+                    "class_type": "H3C_ClipLoraRouter",
+                    "inputs": {
+                        "model": ["1", 0],
+                        "segment": ["3", 3],
+                        "seam_lora_strength": strength,
+                        "seam_lora_scoped": scoped,
+                    },
+                },
+                "3": {"class_type": "H3C_Timeline", "inputs": {}},
+                "4": {"class_type": "Sampler", "inputs": {"model": ["2", 0], "latent": ["3", 1]}},
+                "5": {"class_type": "H3C_SaveSegment", "inputs": {"segment": ["3", 3], "latent": ["4", 0]}},
+            }
+
+        with mock.patch.object(continuity_resolution, "seam_lora_path", return_value=seam_file), \
+                mock.patch.object(disk_cache.folder_paths, "get_full_path", side_effect=self._resolve_folder):
+            # Fresh clip: seam LoRA omitted even when strength > 0.
+            gen_fresh = run_record.generation(prompt(strength=0.6, scoped=True), "5", continues=False)
+            self.assertEqual(gen_fresh["loras"], [])
+            self.assertNotIn("fingerprints", gen_fresh)
+
+            # Continuing clip with strength == 0.0: seam LoRA omitted.
+            gen_zero = run_record.generation(prompt(strength=0.0, scoped=True), "5", continues=True)
+            self.assertEqual(gen_zero["loras"], [])
+            self.assertNotIn("fingerprints", gen_zero)
+
+            # Continuing clip with strength > 0 + per-clip override: both recorded with fingerprints.
+            gen_active = run_record.generation(
+                prompt(strength=0.6, scoped=True),
+                "5",
+                continues=True,
+                lora_overrides=[{"name": "style.safetensors", "strength_model": 0.8, "enabled": True}],
+            )
+            expected_name = continuity_resolution.SEAM_LORA_FILENAME
+            self.assertEqual(
+                gen_active["loras"],
+                [
+                    {"name": expected_name, "strength": 0.6, "scoped": True},
+                    {"name": "style.safetensors", "strength": 0.8},
+                ],
+            )
+            self.assertEqual(
+                gen_active["fingerprints"].get(expected_name),
+                disk_cache.weight_fingerprint_for_path(seam_file),
+            )
+            self.assertEqual(
+                gen_active["fingerprints"].get("style.safetensors"),
+                disk_cache.weight_fingerprint_for_path(style_file),
+            )
+
 
 class ContinuitySchemaDriftAstTest(unittest.TestCase):
     def test_every_continuity_node_schema_input_is_classified(self):

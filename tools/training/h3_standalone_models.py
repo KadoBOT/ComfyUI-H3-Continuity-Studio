@@ -939,12 +939,18 @@ class StandaloneMiniMaxH3DiT(nn.Module):
         device: torch.device | str = "cuda",
         *,
         grad_from_block: int = 20,
+        compute_dtype: torch.dtype | None = None,
+        cpu_offload_before_block: int | None = None,
         fp8_frozen_blocks: bool | None = None,
     ) -> "StandaloneMiniMaxH3DiT":
         dev = torch.device(device)
-        cpu_prefix = 0
+        cpu_prefix = max(0, min(50, int(cpu_offload_before_block))) if cpu_offload_before_block is not None else 0
         use_fp8_blocks = bool(fp8_frozen_blocks) if fp8_frozen_blocks is not None else False
-        if dev.type == "cuda" and torch.cuda.is_available():
+        if (
+            dev.type == "cuda"
+            and torch.cuda.is_available()
+            and (fp8_frozen_blocks is None or cpu_offload_before_block is None)
+        ):
             vram_gb = torch.cuda.get_device_properties(dev).total_memory / 1e9
             if vram_gb < 60.0:
                 # On <60 GB GPUs (A100-40GB, L4-24GB, T4-16GB), store frozen 2D DiT block matrices
@@ -954,10 +960,11 @@ class StandaloneMiniMaxH3DiT(nn.Module):
                 #   - T4   (16GB): 18 blocks stay on GPU (~7.4 GB VRAM), 32 on CPU (~13.0 GB RAM)
                 if fp8_frozen_blocks is None:
                     use_fp8_blocks = True
-                per_block_gb = 0.42 if use_fp8_blocks else 0.82
-                headroom_gb = 7.8 if vram_gb < 20.0 else 9.5
-                gpu_blocks = max(4, min(50, int((vram_gb - headroom_gb) / per_block_gb)))
-                cpu_prefix = max(0, 50 - gpu_blocks)
+                if cpu_offload_before_block is None:
+                    per_block_gb = 0.42 if use_fp8_blocks else 0.82
+                    headroom_gb = 7.8 if vram_gb < 20.0 else 9.5
+                    gpu_blocks = max(4, min(50, int((vram_gb - headroom_gb) / per_block_gb)))
+                    cpu_prefix = max(0, 50 - gpu_blocks)
 
         with safe_open(ckpt_path, framework="pt", device="cpu") as f:
             t_shape = f.get_slice("adaln_t_table").get_shape()
@@ -966,6 +973,7 @@ class StandaloneMiniMaxH3DiT(nn.Module):
                 model = cls(num_layers=50, adaln_curve_grid=int(t_shape[0]), time_embed_dim=int(t_shape[1]))
             model.grad_from_block = int(grad_from_block)
             model.cpu_offload_before_block = int(cpu_prefix)
+            model.compute_dtype = compute_dtype
 
             sd: dict[str, torch.Tensor] = {}
             for k in f.keys():
@@ -1018,7 +1026,9 @@ class StandaloneMiniMaxH3DiT(nn.Module):
         """Run 50-block DiT velocity prediction on ``[1, 24, T, H, W]`` masked continuation latent."""
         dev = video_x.device
         if self.compute_dtype is None:
-            if dev.type != "cuda" or not torch.cuda.is_available() or torch.cuda.get_device_capability(dev)[0] >= 8:
+            if dev.type != "cuda" or not torch.cuda.is_available():
+                self.compute_dtype = torch.float32
+            elif torch.cuda.get_device_capability(dev)[0] >= 8:
                 self.compute_dtype = torch.bfloat16
             else:
                 # On pre-Ampere GPUs (e.g. Turing T4 SM 7.5), probe native FP16 Tensor Cores once;

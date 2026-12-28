@@ -44,7 +44,7 @@ function makeFakeGraph() {
     },
   };
 
-  function makeNode(type, {pos = [0, 0], size = [200, 100], inputs = [], outputs = [], mode = 0} = {}) {
+  function makeNode(type, {pos = [0, 0], size = [200, 100], inputs = [], outputs = [], widgets = [], mode = 0} = {}) {
     const node = {
       id: nextNodeId++,
       type,
@@ -54,6 +54,10 @@ function makeFakeGraph() {
       graph: null,
       inputs: inputs.map((name) => ({name, link: null})),
       outputs: outputs.map((name) => ({name, links: []})),
+      widgets: widgets.map((w) => ({...w})),
+      addInput(name, inputType) {
+        this.inputs.push({name, type: inputType, link: null});
+      },
       connect(outSlot, targetNode, inSlot) {
         const g = this.graph ?? targetNode.graph;
         const oldLinkId = targetNode.inputs[inSlot].link;
@@ -333,6 +337,92 @@ test('wireClipLoraRouterGraph splices continuation-model graph preserving both m
   assert.equal(graph.links.get(router.inputs[1].link).origin_id, tl.id);
   assert.equal(graph.links.get(router.inputs[3].link).origin_id, contUnet.id);
   assert.equal(graph.links.get(guider.inputs[0].link).origin_id, router.id);
+});
+
+test('wireClipLoraRouterGraph copies seam_lora_strength and seam_lora_scoped widget values from H3C_ContinuationModel', () => {
+  const {graph, makeNode} = makeFakeGraph();
+  const baseUnet = graph.add(makeNode('UNETLoader', {pos: [0, 0], outputs: ['MODEL']}));
+  const tl = graph.add(makeNode('H3C_Timeline', {pos: [200, 240], outputs: ['positive', 'negative', 'latent', 'segment']}));
+  const cont = graph.add(makeNode('H3C_ContinuationModel', {
+    pos: [500, 40],
+    inputs: ['model', 'segment', 'continuation_model'],
+    outputs: ['model'],
+    widgets: [
+      {name: 'seam_lora_strength', value: 0.6},
+      {name: 'seam_lora_scoped', value: true},
+    ],
+  }));
+  const guider = graph.add(makeNode('BasicGuider', {pos: [800, 40], inputs: ['model', 'conditioning'], outputs: ['GUIDER']}));
+  baseUnet.connect(0, cont, 0);
+  tl.connect(3, cont, 1);
+  cont.connect(0, guider, 0);
+
+  const result = wireClipLoraRouterGraph(tl, {
+    graph,
+    rootGraph: graph,
+    createNode: () => makeNode('H3C_ClipLoraRouter', {
+      inputs: ['model', 'segment', 'clip', 'continuation_model', 'lora_stack'],
+      outputs: ['model', 'clip'],
+      widgets: [
+        {name: 'seam_lora_strength', value: 0.0},
+        {name: 'seam_lora_scoped', value: false},
+      ],
+    }),
+  });
+
+  assert.equal(result.ok, true);
+  assert.equal(result.wired, true);
+  const router = result.router;
+  assert.equal(router.widgets.find((w) => w.name === 'seam_lora_strength')?.value, 0.6);
+  assert.equal(router.widgets.find((w) => w.name === 'seam_lora_scoped')?.value, true);
+});
+
+test('wireClipLoraRouterGraph preserves incoming links to seam_lora_strength and seam_lora_scoped from H3C_ContinuationModel', () => {
+  const {graph, makeNode} = makeFakeGraph();
+  const baseUnet = graph.add(makeNode('UNETLoader', {pos: [0, 0], outputs: ['MODEL']}));
+  const strengthNode = graph.add(makeNode('PrimitiveFloat', {pos: [0, 120], outputs: ['FLOAT']}));
+  const scopedNode = graph.add(makeNode('PrimitiveBoolean', {pos: [0, 180], outputs: ['BOOLEAN']}));
+  const tl = graph.add(makeNode('H3C_Timeline', {pos: [200, 240], outputs: ['positive', 'negative', 'latent', 'segment']}));
+  const cont = graph.add(makeNode('H3C_ContinuationModel', {
+    pos: [500, 40],
+    inputs: ['model', 'segment', 'continuation_model', 'seam_lora_strength', 'seam_lora_scoped'],
+    outputs: ['model'],
+    widgets: [
+      {name: 'seam_lora_strength', value: 0.4},
+      {name: 'seam_lora_scoped', value: false},
+    ],
+  }));
+  const guider = graph.add(makeNode('BasicGuider', {pos: [800, 40], inputs: ['model', 'conditioning'], outputs: ['GUIDER']}));
+  baseUnet.connect(0, cont, 0);
+  tl.connect(3, cont, 1);
+  strengthNode.connect(0, cont, 3);
+  scopedNode.connect(0, cont, 4);
+  cont.connect(0, guider, 0);
+
+  const result = wireClipLoraRouterGraph(tl, {
+    graph,
+    rootGraph: graph,
+    createNode: () => makeNode('H3C_ClipLoraRouter', {
+      inputs: ['model', 'segment', 'clip', 'continuation_model', 'lora_stack'],
+      outputs: ['model', 'clip'],
+      widgets: [
+        {name: 'seam_lora_strength', value: 0.0},
+        {name: 'seam_lora_scoped', value: false},
+      ],
+    }),
+  });
+
+  assert.equal(result.ok, true);
+  assert.equal(result.wired, true);
+  const router = result.router;
+  const strengthSlot = router.inputs.find((p) => p.name === 'seam_lora_strength');
+  const scopedSlot = router.inputs.find((p) => p.name === 'seam_lora_scoped');
+  assert.ok(strengthSlot, 'router should have seam_lora_strength input slot');
+  assert.ok(scopedSlot, 'router should have seam_lora_scoped input slot');
+  assert.equal(graph.links.get(strengthSlot.link)?.origin_id, strengthNode.id);
+  assert.equal(graph.links.get(scopedSlot.link)?.origin_id, scopedNode.id);
+  assert.equal(router.widgets.find((w) => w.name === 'seam_lora_strength')?.value, 0.4);
+  assert.equal(router.widgets.find((w) => w.name === 'seam_lora_scoped')?.value, false);
 });
 
 test('wireClipLoraRouterGraph falls back safely on nested or ambiguous graphs with toast instructions', () => {

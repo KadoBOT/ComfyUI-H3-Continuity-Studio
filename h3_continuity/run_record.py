@@ -138,7 +138,7 @@ def generation(prompt, node_id=None, continues=False, lora_overrides=None):
             if lora not in loras:
                 loras.append(lora)
             _record_fingerprint(fingerprints, lora["name"], ("loras",))
-        if node.get("class_type") == "H3C_ContinuationModel":
+        if node.get("class_type") in continuity_resolution.MODEL_BRANCH_NODES:
             seam_lora = continuity_resolution.resolve_seam_lora(inputs, continues)
             if seam_lora is not None:
                 entry = seam_lora.run_record_entry()

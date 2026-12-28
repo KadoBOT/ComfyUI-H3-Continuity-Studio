@@ -592,11 +592,27 @@ def apply_clip_loras_to_clip(clip, lora_overrides):
     return active_clip
 
 
-def apply_clip_loras(model, clip, segment, continuation_model=None, lora_stack=None):
-    """Select base vs continuation model and apply optional lora_stack + per-clip lora_overrides in order
-    without mutating the shared upstream base model."""
+def apply_clip_loras(
+    model,
+    clip,
+    segment,
+    continuation_model=None,
+    lora_stack=None,
+    seam_lora_strength=0.0,
+    seam_lora_scoped=False,
+):
+    """Select base vs continuation model, apply optional bundled seam LoRA on continuing clips,
+    and apply optional lora_stack + per-clip lora_overrides in order without mutating the
+    shared upstream base model."""
     continues = getattr(segment, "carried_video", None) is not None
     active_model = continuation_model if continues and continuation_model is not None else model
+    if continues and float(seam_lora_strength or 0.0) > 0.0:
+        from . import learned_continuity
+        active_model = learned_continuity.apply_seam_continuity_lora(
+            active_model,
+            strength=float(seam_lora_strength),
+            seam_scoped=bool(seam_lora_scoped),
+        )
     active_clip = clip
     overrides = getattr(segment, "lora_overrides", None)
     effective_entries = []
@@ -638,6 +654,13 @@ class H3C_ClipLoraRouter(io.ComfyNode):
                                tooltip="The model for continuing boxes. Unconnected: every box uses model."),
                 io.Custom("LORA_STACK").Input("lora_stack", optional=True,
                                               tooltip="Optional base LoRA stack applied before per-clip overrides."),
+                io.Float.Input("seam_lora_strength", default=0.0, min=0.0, max=2.0, step=0.05,
+                               optional=True, advanced=True,
+                               tooltip="Opt-in bundled H3 seam-continuity LoRA strength on continuing boxes "
+                                       "(0 = off, default render output unchanged)."),
+                io.Boolean.Input("seam_lora_scoped", default=False, optional=True, advanced=True,
+                                 tooltip="When seam_lora_strength > 0, apply via quantized-safe seam-window-scoped "
+                                         "FP32 sidecar hooks instead of global ModelPatcher weight patching."),
             ],
             outputs=[
                 io.Model.Output(display_name="model"),
@@ -646,9 +669,14 @@ class H3C_ClipLoraRouter(io.ComfyNode):
         )
 
     @classmethod
-    def execute(cls, model, segment, clip=None, continuation_model=None, lora_stack=None) -> io.NodeOutput:
+    def execute(cls, model, segment, clip=None, continuation_model=None, lora_stack=None,
+                seam_lora_strength=0.0, seam_lora_scoped=False) -> io.NodeOutput:
         patched_model, patched_clip = apply_clip_loras(
-            model, clip, segment, continuation_model=continuation_model, lora_stack=lora_stack
+            model, clip, segment,
+            continuation_model=continuation_model,
+            lora_stack=lora_stack,
+            seam_lora_strength=seam_lora_strength,
+            seam_lora_scoped=seam_lora_scoped,
         )
         return io.NodeOutput(patched_model, patched_clip)
 
@@ -1979,6 +2007,7 @@ def _assemble_routed_audio(folder, soundtrack, parts_for_soundtrack, ordered, *,
     routing = spec.get("audio_routing", "replace")
     gen_gain = float(spec.get("generated_gain_db", 0.0) or 0.0)
     st_gain = float(spec.get("soundtrack_gain_db", 0.0) or 0.0)
+    clip_protect = bool(spec.get("audio_clip_protection", True))
     need_stems = bool(spec.get("export_stems", False))
 
     need_gen = need_stems or routing in ("mix", "generated_only") or not soundtrack
@@ -1999,6 +2028,7 @@ def _assemble_routed_audio(folder, soundtrack, parts_for_soundtrack, ordered, *,
         mode=routing,
         generated_gain_db=gen_gain,
         soundtrack_gain_db=st_gain,
+        clip_protect=clip_protect,
     )
     return final_audio, gen_audio, slot_audios
 
@@ -2399,6 +2429,33 @@ def _plan_full_video(folder, name, manifest, crf, spliced, soundtrack, replaced,
             "crf": crf, "heard": audio_tracks.named(soundtrack) if soundtrack else ""}, ""
 
 
+def _kept_manifest_stems(manifest):
+    """Return the set of stem filenames currently referenced by manifest video records."""
+    kept = set()
+    for record in (manifest or {}).values():
+        if isinstance(record, dict):
+            for item in record.get("stems") or ():
+                if isinstance(item, dict) and item.get("file"):
+                    kept.add(item["file"])
+    return kept
+
+
+def _prune_video_stem_files(folder, name, keep_files=()):
+    """Remove superseded `{name}_{fp8}_stem_*.wav`/`.flac` files not in `keep_files`."""
+    pattern = re.compile(rf"^{re.escape(name)}_[0-9a-f]{{8}}_stem_")
+    keep = set(keep_files)
+    try:
+        entries = os.listdir(folder)
+    except OSError:
+        return
+    for file in entries:
+        if file not in keep and file.endswith((".wav", ".flac")) and pattern.match(file):
+            try:
+                os.remove(os.path.join(folder, file))
+            except OSError:
+                pass
+
+
 def _prune_video_files(folder, name, suffix, keep_file=None):
     """Remove superseded `{name}{suffix}` and dated `{name}{stem}_*.mp4` files except `keep_file`."""
     stem = f"{name}{suffix.removesuffix('.mp4')}"
@@ -2491,6 +2548,7 @@ def _finish_full_video(plan):
     target_key, target_suffix = VIDEO_KINDS["full"] if promoted else (key, suffix)
     discarded_written = False
     record = None
+    kept_stems = set()
     with sequence_lock(folder):
         latest = store.load_manifest(folder)
         restack = plan.get("restack")
@@ -2500,15 +2558,23 @@ def _finish_full_video(plan):
                 folder, {**view, "segments": joined}, plan["bridges"], plan["sources"],
                 blend_seams=verify_blend, loop_trim=loop_trim, cut_transitions=ct_fp, delivery_key=dkey) != expected_fp):
             discarded_written = True
+            kept_stems = _kept_manifest_stems(latest)
         elif kind == "draft" and store.current_full_video(
                 folder, {**view, "segments": joined}, plan["bridges"], plan["sources"],
                 key="full_video", blend_seams=True, loop_trim=loop_trim, cut_transitions=ct_fp) is not None:
             discarded_written = True
+            kept_stems = _kept_manifest_stems(latest)
             existing = latest["full_video"]["file"]
             try:
                 os.remove(written)
             except OSError:
                 pass
+            for s in stems:
+                if isinstance(s, dict) and s.get("file") and s["file"] not in kept_stems:
+                    try:
+                        os.remove(os.path.join(folder, s["file"]))
+                    except OSError:
+                        pass
             return f"Full video: {os.path.join(folder, existing)}."
         else:
             if promoted:
@@ -2517,6 +2583,8 @@ def _finish_full_video(plan):
                     note = (note + " " + replace_note).strip()
             key, suffix = target_key, target_suffix
             record = {"file": os.path.basename(written), "sources": expected_fp}
+            if isinstance(report.get("frames"), int) and report["frames"] > 0:
+                record["output_frames"] = int(report["frames"])
             if key == "preview_video":
                 record["boxes"] = len(plan["segments"])
             if not spec.get("is_default_mp4", True):
@@ -2529,16 +2597,24 @@ def _finish_full_video(plan):
                 plan["manifest"].pop("draft_video", None)
             store.write_manifest(folder, latest)
             plan["manifest"][key] = record
+            kept_stems = _kept_manifest_stems(latest)
     if discarded_written:
         try:
             os.remove(written)
         except OSError:
             pass
+        for s in stems:
+            if isinstance(s, dict) and s.get("file") and s["file"] not in kept_stems:
+                try:
+                    os.remove(os.path.join(folder, s["file"]))
+                except OSError:
+                    pass
         return "Full video not recorded: the saved boxes changed while it was built; it is built again from them."
     if kind != "delivery":
         _prune_video_files(folder, name, suffix, keep_file=record["file"])
     if key == "full_video":
         _prune_video_files(folder, name, VIDEO_KINDS["draft"][1], keep_file=None)
+    _prune_video_stem_files(folder, name, keep_files=kept_stems)
     seam_boundaries = plan.get("seam_boundaries") or []
     if seam_boundaries:
         from . import export_seams
