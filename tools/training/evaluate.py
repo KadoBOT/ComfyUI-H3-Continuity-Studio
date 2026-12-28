@@ -6,7 +6,7 @@ import argparse
 import dataclasses
 import json
 import math
-import os
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -160,6 +160,384 @@ def evaluate_photometric_pairs(
     }
 
 
+def select_calibrator_strength(
+    calibrator: H3LatentRoundtripCalibrator,
+    vae: Any,
+    calibration_latents: Sequence[torch.Tensor],
+    *,
+    candidate_strengths: Sequence[float] = (0.0, 0.35, 0.50, 0.65, 0.80, 0.95),
+    sweep_hops: Sequence[int] = (1, 5, 12),
+    max_clips: int = 4,
+    max_tokens: int = 7,
+    hf_threshold: float = 1.03,
+    hf_penalty_weight: float = 8.0,
+    device: torch.device | str | None = None,
+) -> dict[str, Any]:
+    """Sweep ``candidate_strengths`` on calibration/training rollouts and set ``calibrator.calibrated_strength`` in place.
+
+    Strictly operates on caller-supplied calibration/training clips so held-out test clips remain uncontaminated.
+    """
+    candidates = [float(c) for c in candidate_strengths]
+    if not candidates:
+        raise ValueError("candidate_strengths must contain at least one scalar value.")
+    hops = sorted({int(h) for h in sweep_hops if int(h) >= 1})
+    if not hops:
+        raise ValueError("sweep_hops must contain at least one positive hop index.")
+    src_clips = list(calibration_latents)[: max(1, int(max_clips))]
+    if not src_clips:
+        raise ValueError("calibration_latents must contain at least one clip for strength calibration.")
+
+    dev = torch.device(device) if device is not None else next(calibrator.parameters()).device
+    calibrator.eval()
+    max_hop = max(hops)
+    hops_set = set(hops)
+    val_clips = [
+        z[:, :, : min(int(max_tokens), int(z.shape[2]))].to(device=dev, dtype=torch.float32)
+        for z in src_clips
+    ]
+
+    sweep_results: list[dict[str, float]] = []
+    best_pos_alpha: float | None = None
+    best_pos_score = -1e9
+    best_any_alpha = candidates[0]
+    best_any_score = -1e9
+
+    with torch.no_grad():
+        val_refs = [vae.decode_01(zc) for zc in val_clips]
+        val_z1s = [vae.encode_01(pr).float() for pr in val_refs]
+        for cand in candidates:
+            calibrator.calibrated_strength.fill_(float(cand))
+            hop_psnrs: list[float] = []
+            hf_pen = 0.0
+            for px_r, z1_r in zip(val_refs, val_z1s):
+                z_e = z1_r.clone()
+                for h_i in range(1, max_hop + 1):
+                    z_cal = z_e if cand == 0.0 else calibrator(z_e)
+                    px_out = vae.decode_01(z_cal)
+                    if h_i in hops_set:
+                        mv = compute_video_metrics(px_out, px_r)
+                        hop_psnrs.append(mv["psnr_db"])
+                        if h_i == max_hop and mv["hf_grad_ratio"] > hf_threshold:
+                            hf_pen += hf_penalty_weight * (mv["hf_grad_ratio"] - hf_threshold)
+                    if h_i < max_hop:
+                        z_e = vae.encode_01(px_out).float()
+            mean_psnr = float(np.mean(hop_psnrs))
+            score = mean_psnr - hf_pen
+            sweep_results.append(
+                {
+                    "strength": round(cand, 4),
+                    "mean_psnr_db": round(mean_psnr, 4),
+                    "hf_penalty": round(hf_pen, 4),
+                    "score": round(score, 4),
+                }
+            )
+            if score > best_any_score:
+                best_any_score = score
+                best_any_alpha = float(cand)
+            if cand > 0.0 and score > best_pos_score:
+                best_pos_score = score
+                best_pos_alpha = float(cand)
+
+        chosen_alpha = best_pos_alpha if best_pos_alpha is not None else best_any_alpha
+        chosen_score = best_pos_score if best_pos_alpha is not None else best_any_score
+        calibrator.calibrated_strength.fill_(float(chosen_alpha))
+
+    return {
+        "calibrated_strength": round(float(chosen_alpha), 4),
+        "best_score": round(float(chosen_score), 4),
+        "candidates": sweep_results,
+    }
+
+
+def evaluate_vae_calibrator(
+    projector: PhasePhotometricProjector,
+    calibrator: H3LatentRoundtripCalibrator,
+    vae: Any,
+    test_latents: Sequence[torch.Tensor],
+    *,
+    eval_hops: Sequence[int] = (1, 5, 10, 20),
+    max_eval_clips: int = 6,
+    max_stage_a1_clips: int = 14,
+    a1_eval: dict[str, dict[str, float]] | None = None,
+    device: torch.device | str | None = None,
+    details_out: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Evaluate Stage A1 photometric projection and Stage A2 multi-hop VAE rollouts on held-out clips."""
+    dev = torch.device(device) if device is not None else next(calibrator.parameters()).device
+    projector.eval()
+    calibrator.eval()
+
+    hops = tuple(sorted({int(h) for h in eval_hops if int(h) >= 1}))
+    if not hops:
+        hops = (1,)
+    hop_max = max(hops)
+
+    test_list = list(test_latents)
+    if a1_eval is None:
+        test_pairs: list[tuple[torch.Tensor, torch.Tensor]] = []
+        with torch.no_grad():
+            for z in test_list[: max(0, int(max_stage_a1_clips))]:
+                z_dev = z.to(device=dev, dtype=torch.float32)
+                gt_srgb = pool_decoded_frames_to_tokens(vae.decode_01(z_dev), int(z_dev.shape[2]))
+                test_pairs.append((z_dev.detach(), gt_srgb.detach()))
+        if test_pairs:
+            a1_eval = evaluate_photometric_pairs(projector, test_pairs, dev)
+
+    eval_clips = [
+        z[:, :, : min(12, int(z.shape[2]))].to(device=dev, dtype=torch.float32)
+        for z in test_list[: max(0, int(max_eval_clips))]
+    ]
+    hop_rows: dict[int, list[dict[str, float]]] = {h: [] for h in hops}
+    with torch.no_grad():
+        for z_orig in eval_clips:
+            px_ref = vae.decode_01(z_orig)
+            z1_ref = vae.encode_01(px_ref).float()
+            z_enc = z1_ref.clone()
+            for hop in range(1, hop_max + 1):
+                px_out = vae.decode_01(calibrator(z_enc))
+                z_next_enc = vae.encode_01(px_out).float()
+                if hop in hop_rows:
+                    m = compute_video_metrics(px_out, px_ref)
+                    m["latent_mse"] = round(float(F.mse_loss(z_next_enc, z1_ref).item()), 5)
+                    hop_rows[hop].append(m)
+                z_enc = z_next_enc
+
+    if details_out is not None:
+        hops_summary: dict[str, dict[str, float]] = {}
+        for hop in hops:
+            rows = hop_rows[hop]
+            if rows:
+                hops_summary[str(hop)] = {
+                    "psnr_db": round(float(np.mean([r["psnr_db"] for r in rows])), 4),
+                    "ssim": round(float(np.mean([r["ssim"] for r in rows])), 4),
+                    "delta_e76": round(float(np.mean([r["delta_e76"] for r in rows])), 4),
+                    "latent_mse": round(float(np.mean([r["latent_mse"] for r in rows])), 4),
+                    "hf_grad_ratio": round(float(np.mean([r["hf_grad_ratio"] for r in rows])), 4),
+                }
+        details_out["clips_evaluated"] = len(eval_clips)
+        details_out["stage_a1"] = a1_eval
+        details_out["hops"] = hops_summary
+
+    a1_mlp = a1_eval["calibrated_phase_gated_mlp"] if a1_eval else None
+    max_rows = hop_rows[hop_max]
+    return {
+        "calibrated_strength": round(float(calibrator.calibrated_strength.item()), 4),
+        "stage_a1_psnr_db": a1_mlp["psnr_db"] if a1_mlp else None,
+        "stage_a1_r2": a1_mlp["r2"] if a1_mlp else None,
+        "stage_a1_delta_e76": a1_mlp["delta_e76_overall"] if a1_mlp else None,
+        f"stage_a2_hop{hop_max}_psnr_db": round(float(np.mean([r["psnr_db"] for r in max_rows])), 4) if max_rows else None,
+        f"stage_a2_hop{hop_max}_ssim": round(float(np.mean([r["ssim"] for r in max_rows])), 4) if max_rows else None,
+        f"stage_a2_hop{hop_max}_delta_e76": round(float(np.mean([r["delta_e76"] for r in max_rows])), 4) if max_rows else None,
+        f"stage_a2_hop{hop_max}_latent_mse": round(float(np.mean([r["latent_mse"] for r in max_rows])), 4) if max_rows else None,
+    }
+
+
+def simulate_continuation_seam_artifact(
+    z_clean: torch.Tensor,
+    ctx_tok: int,
+    *,
+    rng: torch.Generator | None = None,
+) -> torch.Tensor:
+    """Synthesize a continuation seam freeze + channel shift/scale drift starting at ``ctx_tok``."""
+    z_pert = z_clean.clone()
+    _, c, t_total, _, _ = z_clean.shape
+    c_tok = int(ctx_tok)
+    post_len = t_total - c_tok
+    if post_len <= 1:
+        return z_pert
+
+    if rng is None:
+        freeze_mix = float(torch.rand(()).item()) * 0.55 + 0.25
+        ch_shift = torch.randn((1, c, 1, 1, 1), device=z_clean.device, dtype=torch.float32) * 0.14
+        ch_scale = 1.0 + torch.randn((1, c, 1, 1, 1), device=z_clean.device, dtype=torch.float32) * 0.08
+    else:
+        freeze_mix = float(torch.rand((), generator=rng).item()) * 0.55 + 0.25
+        ch_shift = torch.randn((1, c, 1, 1, 1), generator=rng, dtype=torch.float32).to(z_clean.device) * 0.14
+        ch_scale = 1.0 + torch.randn((1, c, 1, 1, 1), generator=rng, dtype=torch.float32).to(z_clean.device) * 0.08
+
+    z_pert[:, :, c_tok] = (1.0 - freeze_mix) * z_clean[:, :, c_tok] + freeze_mix * z_clean[:, :, c_tok - 1]
+    taper = torch.exp(-0.22 * torch.arange(post_len, device=z_clean.device, dtype=torch.float32)).view(
+        1, 1, post_len, 1, 1
+    )
+    z_pert[:, :, c_tok:] = (z_pert[:, :, c_tok:] * (1.0 + (ch_scale - 1.0) * taper)) + ch_shift * taper
+    return z_pert
+
+
+def evaluate_seam_adapter(
+    adapter: H3SeamTransitionAdapter,
+    vae: Any,
+    test_latents: Sequence[torch.Tensor],
+    cont_pairs: Sequence[dict[str, Any]] | None = None,
+    *,
+    max_eval_clips: int = 6,
+    max_real_pairs: int = 8,
+    seed: int = 2026,
+    device: torch.device | str | None = None,
+    details_out: dict[str, Any] | None = None,
+) -> dict[str, float | None]:
+    """Evaluate ``H3SeamTransitionAdapter`` on perturbed held-out clips and real continuation pairs.
+
+    Emits all seven metrics tracked in ``h3_continuity/weights/manifest.json``. When ``cont_pairs`` is
+    empty or yields no valid pairs, perturbed-seam metrics are still computed and real-pair metrics are
+    returned as ``None`` (serialized as JSON ``null``).
+    """
+    dev = torch.device(device) if device is not None else next(adapter.parameters()).device
+    adapter.eval()
+
+    max_clips_n = max(0, int(max_eval_clips))
+    max_pairs_n = max(0, int(max_real_pairs))
+    test_long = [z for z in test_latents if int(z.shape[2]) >= 14][:max_clips_n]
+
+    gen_eval = torch.Generator(device="cpu").manual_seed(int(seed))
+    gt_before_psnr: list[float] = []
+    gt_after_psnr: list[float] = []
+    max_carry_err = 0.0
+
+    with torch.no_grad():
+        for z_true in test_long:
+            c_tok = 7
+            z_true_dev = z_true.to(device=dev, dtype=torch.float32)
+            z_pert = simulate_continuation_seam_artifact(z_true.cpu().float(), c_tok, rng=gen_eval).to(dev)
+            z_fix = adapter(z_pert, c_tok)
+            carry_diff = float((z_fix[:, :, :c_tok] - z_pert[:, :, :c_tok]).abs().max().item())
+            max_carry_err = max(max_carry_err, carry_diff)
+
+            px_true = vae.decode_01(z_true_dev[:, :, :12])
+            px_pert = vae.decode_01(z_pert[:, :, :12])
+            px_fix = vae.decode_01(z_fix[:, :, :12])
+            f_total = int(px_true.shape[2])
+            sf = 22 if f_total > 22 else max(1, min(f_total - 1, int(round(f_total * (c_tok / 12.0)))))
+            gt_before_psnr.append(compute_psnr(px_pert[:, :, sf:], px_true[:, :, sf:]))
+            gt_after_psnr.append(compute_psnr(px_fix[:, :, sf:], px_true[:, :, sf:]))
+
+    pairs_all = list(cont_pairs or [])
+    eval_pairs = [p for p in pairs_all if p.get("split") == "test"] + [
+        p for p in pairs_all if p.get("split") != "test" and "noguide" in str(p.get("seq", ""))
+    ]
+    if not eval_pairs:
+        eval_pairs = pairs_all
+
+    real_pop_before: list[float] = []
+    real_pop_after: list[float] = []
+    real_luma_step_before: list[float] = []
+    real_luma_step_after: list[float] = []
+    real_pairs_evaluated = 0
+
+    with torch.no_grad():
+        for pair in eval_pairs[:max_pairs_n]:
+            c_tok = int(pair["ctx_tok"])
+            z_win = pair["curr_window"].to(device=dev, dtype=torch.float32)
+            if int(z_win.shape[2]) < c_tok + 4:
+                continue
+            real_pairs_evaluated += 1
+            z_sm = adapter(z_win, c_tok)
+            max_carry_err = max(
+                max_carry_err,
+                float((z_sm[:, :, :c_tok] - z_win[:, :, :c_tok]).abs().max().item()),
+            )
+
+            t_lo = (max(0, c_tok - 5) // 5) * 5
+            t_hi = min(int(z_win.shape[2]), t_lo + 12)
+            if t_hi - t_lo >= 7:
+                local_c = c_tok - t_lo
+                q, r = divmod(local_c, 5)
+                sf_local = 17 * q + (0 if r == 0 else (1 if r == 1 else 1 + 4 * (r - 1)))
+                px_raw = vae.decode_01(z_win[:, :, t_lo:t_hi])[0]
+                px_sm = vae.decode_01(z_sm[:, :, t_lo:t_hi])[0]
+                if 3 <= sf_local < int(px_raw.shape[1]) - 3:
+                    for px_cur, pop_list, luma_list in (
+                        (px_raw, real_pop_before, real_luma_step_before),
+                        (px_sm, real_pop_after, real_luma_step_after),
+                    ):
+                        steps_all = (px_cur[:, 1:] - px_cur[:, :-1]).abs().mean(dim=(0, 2, 3)) * 255.0
+                        seam_max = float(steps_all[sf_local - 1 : sf_local + 2].max().item())
+                        med_base = max(0.25, float(steps_all.median().item()))
+                        pop_list.append(seam_max / med_base)
+                        luma = (
+                            0.2126 * px_cur[0] + 0.7152 * px_cur[1] + 0.0722 * px_cur[2]
+                        ).mean(dim=(-2, -1)) * 255.0
+                        luma_jump = float((luma[sf_local : sf_local + 3] - luma[sf_local - 1]).abs().max().item())
+                        luma_list.append(luma_jump)
+
+    if details_out is not None:
+        details_out["clips_evaluated"] = len(test_long)
+        details_out["real_pairs_evaluated"] = real_pairs_evaluated
+
+    return {
+        "max_carry_err": max_carry_err,
+        "perturbed_seam_psnr_db_before": round(float(np.mean(gt_before_psnr)), 3) if gt_before_psnr else None,
+        "perturbed_seam_psnr_db_after": round(float(np.mean(gt_after_psnr)), 3) if gt_after_psnr else None,
+        "real_pairs_seam_pop_ratio_before": round(float(np.mean(real_pop_before)), 4) if real_pop_before else None,
+        "real_pairs_seam_pop_ratio_after": round(float(np.mean(real_pop_after)), 4) if real_pop_after else None,
+        "real_pairs_luma_step_u8_before": round(float(np.mean(real_luma_step_before)), 4) if real_luma_step_before else None,
+        "real_pairs_luma_step_u8_after": round(float(np.mean(real_luma_step_after)), 4) if real_luma_step_after else None,
+    }
+
+
+def evaluate_artifact_on_dataset(
+    recipe_path: str | Path,
+    artifact_path: str | Path,
+    dataset_path: str | Path,
+    *,
+    hf_cache_dir: str | None = None,
+    precision: str | None = None,
+) -> dict[str, Any]:
+    """Run dataset-backed VAE evaluation on a saved ``vae_calibrator`` or ``seam_adapter`` artifact."""
+    from tools.training.config import load_recipe, resolve_runtime_plan
+    from tools.training.h3_standalone_models import StandaloneMiniMaxH3VideoVAE
+    from tools.training.train import _download_checkpoint, _load_dataset_splits, _precision_to_torch_dtype
+
+    recipe = load_recipe(recipe_path)
+    src = Path(artifact_path)
+    if not src.is_file():
+        raise FileNotFoundError(f"Artifact not found: {src}")
+
+    if recipe.kind not in ("vae_calibrator", "seam_adapter"):
+        raise NotImplementedError(
+            f"Dataset-backed evaluation is supported for 'vae_calibrator' and 'seam_adapter' recipes, got {recipe.kind!r}."
+        )
+
+    plan = resolve_runtime_plan(
+        recipe,
+        overrides={
+            "hf_cache_dir": hf_cache_dir,
+            "precision": precision,
+        },
+    )
+    device = torch.device(plan.device)
+    vae_dtype = _precision_to_torch_dtype(plan.precision)
+    _, test_latents, cont_pairs, _ = _load_dataset_splits(dataset_path)
+    vae_ckpt = _download_checkpoint(recipe.base_checkpoints["vae"], plan.hf_cache_dir)
+    vae = StandaloneMiniMaxH3VideoVAE.from_safetensors(vae_ckpt, device=device, dtype=vae_dtype)
+
+    ev = recipe.evaluation
+    if recipe.kind == "vae_calibrator":
+        projector, calibrator = load_vae_roundtrip_calibrator(src, use_cache=False)
+        projector = projector.to(device).eval()
+        calibrator = calibrator.to(device).eval()
+        eval_hops = tuple(int(h) for h in ev.get("eval_hops", (1, 5, 10, 20)))
+        return evaluate_vae_calibrator(
+            projector,
+            calibrator,
+            vae,
+            test_latents,
+            eval_hops=eval_hops,
+            max_eval_clips=int(ev.get("max_eval_clips", 6)),
+            device=device,
+        )
+
+    adapter = load_seam_transition_adapter(src, use_cache=False).to(device).eval()
+    return evaluate_seam_adapter(
+        adapter,
+        vae,
+        test_latents,
+        cont_pairs,
+        max_eval_clips=int(ev.get("max_eval_clips", 6)),
+        max_real_pairs=int(ev.get("max_real_pairs", 8)),
+        device=device,
+    )
+
+
 def evaluate_artifact_cpu_invariants(recipe_path: Any, artifact_path: str | Path) -> dict[str, Any]:
     """Run fast CPU structural & invariant checks on a trained artifact without downloading checkpoints."""
     from safetensors.torch import load_file
@@ -246,12 +624,9 @@ def _resolve_checkpoint_path(
         if not p.is_file():
             raise FileNotFoundError(f"Checkpoint override not found: {p}")
         return str(p)
-    from huggingface_hub import hf_hub_download
-    from tools.training.config import split_checkpoint_spec
+    from tools.training.train import _download_checkpoint
 
-    os.environ.setdefault("HF_HUB_ENABLE_HF_TRANSFER", "1")
-    repo_id, filename = split_checkpoint_spec(spec)
-    return hf_hub_download(repo_id=repo_id, filename=filename, cache_dir=cache_dir)
+    return _download_checkpoint(spec, cache_dir)
 
 
 def _load_eval_splits(
@@ -267,11 +642,7 @@ def _load_eval_splits(
     if not test_latents:
         test_latents = list(train_latents)
 
-    test_pairs = [p for p in cont_pairs if p.get("split") == "test"]
-    if not test_pairs:
-        test_pairs = list(cont_pairs)
-
-    return test_latents, test_pairs, dict(meta)
+    return test_latents, list(cont_pairs), dict(meta)
 
 
 class _LoRALinearEvalSidecar(nn.Module):
@@ -524,11 +895,7 @@ def evaluate_vae_calibrator_dataset(
         eval_hops = (1,)
     max_eval_clips = int(ev.get("max_eval_clips", 6))
 
-    eval_clips = [
-        z[:, :, : min(12, int(z.shape[2]))].to(device=device, dtype=torch.float32)
-        for z in test_latents[:max_eval_clips]
-    ]
-    if not eval_clips:
+    if not test_latents[: max(0, max_eval_clips)]:
         raise ValueError(f"Dataset bundle {dataset_path} has no held-out test clips for vae_calibrator evaluation.")
 
     projector, calibrator = load_vae_roundtrip_calibrator(artifact_path, use_cache=False)
@@ -545,50 +912,17 @@ def evaluate_vae_calibrator_dataset(
     else:
         vae_model = vae
 
-    test_pairs: list[tuple[torch.Tensor, torch.Tensor]] = []
-    with torch.no_grad():
-        for z_gpu in eval_clips:
-            gt_srgb = pool_decoded_frames_to_tokens(vae_model.decode_01(z_gpu), int(z_gpu.shape[2]))
-            test_pairs.append((z_gpu.detach(), gt_srgb.detach()))
-    a1_eval = evaluate_photometric_pairs(projector, test_pairs, device)
-
-    hop_rows: dict[int, list[dict[str, float]]] = {h: [] for h in eval_hops}
-    hop_max = max(eval_hops)
-    with torch.no_grad():
-        for z_orig in eval_clips:
-            px_ref = vae_model.decode_01(z_orig)
-            z1_ref = vae_model.encode_01(px_ref).float()
-            z_enc = z1_ref.clone()
-            for hop in range(1, hop_max + 1):
-                px_out = vae_model.decode_01(calibrator(z_enc))
-                z_next_enc = vae_model.encode_01(px_out).float()
-                if hop in hop_rows:
-                    m = compute_video_metrics(px_out, px_ref)
-                    m["latent_mse"] = round(float(F.mse_loss(z_next_enc, z1_ref).item()), 5)
-                    hop_rows[hop].append(m)
-                z_enc = z_next_enc
-
-    hops_summary: dict[str, dict[str, float]] = {}
-    for hop in eval_hops:
-        rows = hop_rows[hop]
-        hops_summary[str(hop)] = {
-            "psnr_db": round(float(np.mean([r["psnr_db"] for r in rows])), 4),
-            "ssim": round(float(np.mean([r["ssim"] for r in rows])), 4),
-            "delta_e76": round(float(np.mean([r["delta_e76"] for r in rows])), 4),
-            "latent_mse": round(float(np.mean([r["latent_mse"] for r in rows])), 4),
-            "hf_grad_ratio": round(float(np.mean([r["hf_grad_ratio"] for r in rows])), 4),
-        }
-
-    max_hop_metrics = hops_summary[str(hop_max)]
-    summary = {
-        "stage_a1_psnr_db": a1_eval["calibrated_phase_gated_mlp"]["psnr_db"],
-        "stage_a1_r2": a1_eval["calibrated_phase_gated_mlp"]["r2"],
-        "stage_a1_delta_e76": a1_eval["calibrated_phase_gated_mlp"]["delta_e76_overall"],
-        f"stage_a2_hop{hop_max}_psnr_db": max_hop_metrics["psnr_db"],
-        f"stage_a2_hop{hop_max}_ssim": max_hop_metrics["ssim"],
-        f"stage_a2_hop{hop_max}_delta_e76": max_hop_metrics["delta_e76"],
-        f"stage_a2_hop{hop_max}_latent_mse": max_hop_metrics["latent_mse"],
-    }
+    details: dict[str, Any] = {}
+    summary = evaluate_vae_calibrator(
+        projector,
+        calibrator,
+        vae_model,
+        test_latents,
+        eval_hops=eval_hops,
+        max_eval_clips=max_eval_clips,
+        device=device,
+        details_out=details,
+    )
 
     return {
         "kind": "vae_calibrator",
@@ -599,31 +933,11 @@ def evaluate_vae_calibrator_dataset(
             "eval_hops": list(eval_hops),
             "max_eval_clips": max_eval_clips,
         },
-        "clips_evaluated": len(eval_clips),
-        "stage_a1": a1_eval,
-        "hops": hops_summary,
+        "clips_evaluated": details.get("clips_evaluated", 0),
+        "stage_a1": details.get("stage_a1"),
+        "hops": details.get("hops", {}),
         "summary": summary,
     }
-
-
-def _seam_pop_ratio(z: torch.Tensor, ctx_tok: int) -> float:
-    """Ratio of cross-seam token L1 velocity to mean interior token L1 velocity."""
-    diffs = (z[:, :, 1:] - z[:, :, :-1]).abs().mean(dim=(0, 1, 3, 4))
-    seam_idx = ctx_tok - 1
-    seam_vel = float(diffs[seam_idx].item())
-    mask = torch.ones(diffs.shape[0], dtype=torch.bool, device=diffs.device)
-    mask[seam_idx] = False
-    interior = diffs[mask]
-    denom = float(interior.mean().item()) if interior.numel() > 0 else seam_vel
-    return float(seam_vel / max(1e-6, denom))
-
-
-def _seam_luma_step_u8(projector: PhasePhotometricProjector, z: torch.Tensor, ctx_tok: int) -> float:
-    """Absolute sRGB Rec.709 luminance jump (0..255 scale) across ``ctx_tok - 1 -> ctx_tok``."""
-    pair = z[:, :, ctx_tok - 1 : ctx_tok + 1]
-    rgb01 = projector.project_srgb01(pair, abs_offset=ctx_tok - 1, linear_only=True)
-    luma = 0.2126 * rgb01[:, 0] + 0.7152 * rgb01[:, 1] + 0.0722 * rgb01[:, 2]
-    return float((luma[:, 1].mean() - luma[:, 0].mean()).abs().item() * 255.0)
 
 
 def evaluate_seam_adapter_dataset(
@@ -632,14 +946,19 @@ def evaluate_seam_adapter_dataset(
     dataset_path: str | Path,
     *,
     plan: Any | None = None,
+    vae: Any | None = None,
+    vae_checkpoint: str | Path | None = None,
     projector: PhasePhotometricProjector | None = None,
 ) -> dict[str, Any]:
     """Evaluate a ``seam_adapter`` artifact on held-out clips and real continuation pairs."""
     from tools.training.config import resolve_runtime_plan
+    from tools.training.h3_standalone_models import StandaloneMiniMaxH3VideoVAE
 
+    _ = projector  # Reserved for backward compatibility; pixel-space evaluation uses the Video VAE.
     resolved_plan = plan if plan is not None else resolve_runtime_plan(recipe)
     device = torch.device(resolved_plan.device)
-    test_latents, test_pairs, ds_meta = _load_eval_splits(dataset_path)
+    vae_dtype = _precision_to_torch_dtype(resolved_plan.precision)
+    test_latents, cont_pairs, ds_meta = _load_eval_splits(dataset_path)
 
     ev = recipe.evaluation
     mdl = recipe.model
@@ -647,92 +966,34 @@ def evaluate_seam_adapter_dataset(
     max_real_pairs = int(ev.get("max_real_pairs", 8))
     window_tokens = int(mdl.get("window_tokens", 6))
 
-    adapter = load_seam_transition_adapter(artifact_path, use_cache=False).to(device).eval()
-    if projector is None:
-        proj, _ = load_vae_roundtrip_calibrator()
-        proj = proj.to(device).eval()
-    else:
-        proj = projector.to(device).eval()
-
-    eligible_clips = [z for z in test_latents if int(z.shape[2]) >= 10][:max_eval_clips]
-    if not eligible_clips and not test_pairs:
+    eligible_clips = [z for z in test_latents if int(z.shape[2]) >= 14][: max(0, max_eval_clips)]
+    if not eligible_clips and not cont_pairs:
         raise ValueError(
-            f"Dataset bundle {dataset_path} has no held-out clips (T >= 10) or continuation pairs for seam_adapter evaluation."
+            f"Dataset bundle {dataset_path} has no held-out clips (T >= 14) or continuation pairs for seam_adapter evaluation."
         )
 
-    psnr_before, psnr_after = [], []
-    mse_before, mse_after = [], []
-    max_carry_err = 0.0
+    adapter = load_seam_transition_adapter(artifact_path, use_cache=False).to(device).eval()
+    if vae is None:
+        vae_ckpt = _resolve_checkpoint_path(
+            recipe.base_checkpoints["vae"],
+            resolved_plan.hf_cache_dir,
+            override_path=vae_checkpoint,
+        )
+        vae_model = StandaloneMiniMaxH3VideoVAE.from_safetensors(vae_ckpt, device=device, dtype=vae_dtype)
+    else:
+        vae_model = vae
 
-    with torch.no_grad():
-        for idx, z_cpu in enumerate(eligible_clips):
-            z_true = z_cpu.to(device=device, dtype=torch.float32)
-            t_len = int(z_true.shape[2])
-            c_tok = 7 if t_len >= 14 else max(2, t_len // 2)
-            post_len = t_len - c_tok
-            gen = torch.Generator(device="cpu").manual_seed(3000 + idx * 17)
-            freeze_mix = 0.25 + 0.55 * float(torch.rand((), generator=gen).item())
-            ch_shift = (torch.randn((1, z_true.shape[1], 1, 1, 1), generator=gen) * 0.14).to(device)
-            ch_scale = (1.0 + torch.randn((1, z_true.shape[1], 1, 1, 1), generator=gen) * 0.08).to(device)
-            taper = torch.exp(-0.22 * torch.arange(post_len, device=device, dtype=torch.float32)).view(1, 1, post_len, 1, 1)
-
-            z_corrupt = z_true.clone()
-            z_corrupt[:, :, c_tok] = (1.0 - freeze_mix) * z_true[:, :, c_tok] + freeze_mix * z_true[:, :, c_tok - 1]
-            z_corrupt[:, :, c_tok:] = (z_corrupt[:, :, c_tok:] * (1.0 + (ch_scale - 1.0) * taper)) + ch_shift * taper
-
-            z_fixed = adapter(z_corrupt, c_tok)
-            carry_err = float((z_fixed[:, :, :c_tok] - z_corrupt[:, :, :c_tok]).abs().max().item())
-            max_carry_err = max(max_carry_err, carry_err)
-
-            win_hi = min(t_len, c_tok + window_tokens)
-            sub_true = z_true[:, :, c_tok:win_hi]
-            sub_corr = z_corrupt[:, :, c_tok:win_hi]
-            sub_fix = z_fixed[:, :, c_tok:win_hi]
-            mse_before.append(float(F.mse_loss(sub_corr, sub_true).item()))
-            mse_after.append(float(F.mse_loss(sub_fix, sub_true).item()))
-
-            rgb_true = proj.project_srgb01(sub_true, abs_offset=c_tok, linear_only=True)
-            rgb_corr = proj.project_srgb01(sub_corr, abs_offset=c_tok, linear_only=True)
-            rgb_fix = proj.project_srgb01(sub_fix, abs_offset=c_tok, linear_only=True)
-            psnr_before.append(compute_psnr(rgb_corr, rgb_true))
-            psnr_after.append(compute_psnr(rgb_fix, rgb_true))
-
-    pop_before, pop_after = [], []
-    luma_before, luma_after = [], []
-    eval_pairs = [
-        p
-        for p in test_pairs
-        if "curr_window" in p
-        and int(p.get("ctx_tok", 0)) >= 1
-        and int(p["curr_window"].shape[2]) > int(p.get("ctx_tok", 0)) + 1
-    ][:max_real_pairs]
-
-    with torch.no_grad():
-        for pair in eval_pairs:
-            z_curr = pair["curr_window"].float().to(device)
-            c_tok = int(pair["ctx_tok"])
-            z_fixed = adapter(z_curr, c_tok)
-            carry_err = float((z_fixed[:, :, :c_tok] - z_curr[:, :, :c_tok]).abs().max().item())
-            max_carry_err = max(max_carry_err, carry_err)
-
-            pop_before.append(_seam_pop_ratio(z_curr, c_tok))
-            pop_after.append(_seam_pop_ratio(z_fixed, c_tok))
-            luma_before.append(_seam_luma_step_u8(proj, z_curr, c_tok))
-            luma_after.append(_seam_luma_step_u8(proj, z_fixed, c_tok))
-
-    summary: dict[str, float] = {
-        "max_carry_err": round(max_carry_err, 6),
-    }
-    if psnr_before:
-        summary["perturbed_seam_psnr_db_before"] = round(float(np.mean(psnr_before)), 3)
-        summary["perturbed_seam_psnr_db_after"] = round(float(np.mean(psnr_after)), 3)
-        summary["perturbed_seam_latent_mse_before"] = round(float(np.mean(mse_before)), 5)
-        summary["perturbed_seam_latent_mse_after"] = round(float(np.mean(mse_after)), 5)
-    if pop_before:
-        summary["real_pairs_seam_pop_ratio_before"] = round(float(np.mean(pop_before)), 4)
-        summary["real_pairs_seam_pop_ratio_after"] = round(float(np.mean(pop_after)), 4)
-        summary["real_pairs_luma_step_u8_before"] = round(float(np.mean(luma_before)), 4)
-        summary["real_pairs_luma_step_u8_after"] = round(float(np.mean(luma_after)), 4)
+    details: dict[str, Any] = {}
+    summary = evaluate_seam_adapter(
+        adapter,
+        vae_model,
+        test_latents,
+        cont_pairs,
+        max_eval_clips=max_eval_clips,
+        max_real_pairs=max_real_pairs,
+        device=device,
+        details_out=details,
+    )
 
     return {
         "kind": "seam_adapter",
@@ -744,8 +1005,8 @@ def evaluate_seam_adapter_dataset(
             "max_real_pairs": max_real_pairs,
             "window_tokens": window_tokens,
         },
-        "clips_evaluated": len(eligible_clips),
-        "real_pairs_evaluated": len(eval_pairs),
+        "clips_evaluated": details.get("clips_evaluated", 0),
+        "real_pairs_evaluated": details.get("real_pairs_evaluated", 0),
         "summary": summary,
     }
 
@@ -792,6 +1053,8 @@ def evaluate_artifact_dataset(
             artifact_path,
             dataset_path,
             plan=resolved_plan,
+            vae=vae,
+            vae_checkpoint=vae_checkpoint,
             projector=projector,
         )
     raise ValueError(f"Unsupported recipe kind for dataset evaluation: {recipe.kind}")
@@ -935,7 +1198,9 @@ def evaluate_artifact(
             dit_checkpoint=dit_checkpoint,
             vae_checkpoint=vae_checkpoint,
         )
+        report["dataset"] = str(dataset_path)
         report["dataset_evaluation"] = dataset_report
+        report["metrics"] = dict(dataset_report.get("summary") or {})
 
     gates_passed = True
     if sequence_dir is not None:
