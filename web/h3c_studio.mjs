@@ -917,7 +917,7 @@ export class Studio {
     // A button that its own click replaces, such as a take's Use, takes the focus with it to the page, where neither the
     // Studio nor ComfyUI hears keys, so while the Studio is open the page's keys come to it.
     document.addEventListener('keydown', (event) => {
-      if (root.hidden || this.libraryManager?.isOpen || document.querySelector?.('dialog.h3cr-lightbox[open]')
+      if (root.hidden || this.libraryManager?.isOpen || this.datasetExportDialog?.isOpen || document.querySelector?.('dialog.h3cr-lightbox[open]')
         || (event.target !== document.body && event.target !== document.documentElement)) return;
       root.focus({preventScroll: true});
       this.key(event);
@@ -2985,6 +2985,7 @@ export class Studio {
     if (this.root.hidden) return;
     const closingHost = this.host;
     this.libraryManager?.close();
+    this.datasetExportDialog?.close?.();
     this.historyDialog.close();
     this.host?.history.endGroup();
     this.hideConflictBanner();

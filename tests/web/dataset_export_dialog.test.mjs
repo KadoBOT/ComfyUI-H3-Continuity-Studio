@@ -31,6 +31,10 @@ document.createElement = (tag) => {
     if (event && !event.target) event.target = node;
     return baseDispatch(event);
   };
+  if (node.style && typeof node.style.removeProperty !== 'function') {
+    node.style.removeProperty = (k) => { delete node.style[k]; };
+    node.style.setProperty = (k, v) => { node.style[k] = v; };
+  }
   node.querySelectorAll = (selector) => findAll(node, (child) => child !== node && Boolean(child.matches?.(selector)));
   node.querySelector = (selector) => node.querySelectorAll(selector)[0] ?? null;
   return node;
@@ -245,4 +249,81 @@ test('LibraryManager wires Export dataset in bulk bar (multi-project) and folder
   assert.deepEqual(bulkCall?.body?.project_ids, ['p1', 'p2']);
 
   manager.destroy();
+});
+
+test('Studio.close() closes datasetExportDialog and document keydown guard ignores keys while open', () => {
+  let closeCalls = 0;
+  const studio = Object.create(Studio.prototype);
+  studio.root = document.createElement('div');
+  studio.root.hidden = false;
+  studio.libraryManager = {close() {}};
+  studio.datasetExportDialog = {isOpen: true, close() { closeCalls += 1; this.isOpen = false; }};
+  studio.historyDialog = {close() {}};
+  studio.host = {history: {endGroup() {}}, saved: {syncPolling() {}}};
+  studio.hideConflictBanner = () => {};
+  studio.hideSyncNotice = () => {};
+  studio.hideActivity = () => {};
+  studio.snapshot = () => ({});
+  studio.giveBack = () => {};
+  studio.focusManager = {deactivate() {}};
+  studio.scrollBefore = [];
+  studio.cover = () => {};
+
+  studio.close();
+  assert.equal(closeCalls, 1, 'Studio.close() must close datasetExportDialog');
+  assert.equal(studio.datasetExportDialog.isOpen, false);
+
+  // Verify document-level keydown guard does not steal focus when datasetExportDialog.isOpen is true
+  const docKeyListeners = [];
+  const origAdd = document.addEventListener;
+  const savedGlobals = {
+    window: globalThis.window,
+    innerWidth: globalThis.innerWidth,
+    innerHeight: globalThis.innerHeight,
+    matchMedia: globalThis.matchMedia,
+    MutationObserver: globalThis.MutationObserver,
+    requestAnimationFrame: globalThis.requestAnimationFrame,
+    cancelAnimationFrame: globalThis.cancelAnimationFrame,
+  };
+  document.addEventListener = (type, fn, opts) => {
+    if (type === 'keydown') docKeyListeners.push(fn);
+    return origAdd?.call(document, type, fn, opts);
+  };
+  globalThis.window = {innerWidth: 1400, innerHeight: 900, addEventListener() {}, removeEventListener() {}};
+  globalThis.innerWidth = 1400;
+  globalThis.innerHeight = 900;
+  globalThis.matchMedia = () => ({matches: false, addEventListener() {}, removeEventListener() {}});
+  globalThis.MutationObserver = class { observe() {} disconnect() {} };
+  globalThis.requestAnimationFrame = () => 1;
+  globalThis.cancelAnimationFrame = () => {};
+  let realStudio;
+  try {
+    realStudio = new Studio();
+  } finally {
+    document.addEventListener = origAdd;
+    for (const [k, v] of Object.entries(savedGlobals)) {
+      if (v === undefined) delete globalThis[k];
+      else globalThis[k] = v;
+    }
+  }
+  assert.ok(docKeyListeners.length > 0, 'Studio registers a document keydown listener');
+  realStudio.root.hidden = false;
+  let focused = 0;
+  let keyHandled = 0;
+  realStudio.root.focus = () => { focused += 1; };
+  realStudio.key = () => { keyHandled += 1; };
+  realStudio.datasetExportDialog = {isOpen: true, close() { this.isOpen = false; }};
+
+  for (const fn of docKeyListeners) {
+    fn({target: document.body, key: 'Escape', stopPropagation() {}, preventDefault() {}});
+  }
+  assert.equal(focused, 0, 'document keydown guard must not steal focus when datasetExportDialog is open');
+  assert.equal(keyHandled, 0, 'document keydown guard must not forward keys when datasetExportDialog is open');
+
+  realStudio.datasetExportDialog.isOpen = false;
+  for (const fn of docKeyListeners) {
+    fn({target: document.body, key: 'a', stopPropagation() {}, preventDefault() {}});
+  }
+  assert.equal(focused, 1, 'document keydown listener focuses root once datasetExportDialog closes');
+  assert.equal(keyHandled, 1);
 });

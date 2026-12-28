@@ -1232,6 +1232,145 @@ class DatasetExportTest(unittest.TestCase):
         self.assertEqual(len(records), 5)
         self.assertEqual(len({r["sample_id"] for r in records}), 5)
 
+    def test_corpus_deduplicates_two_projects_sharing_one_sequence_folder(self):
+        """Two projects pointing at the same sequence folder must not export duplicate samples."""
+        seq_b_dir, _, timeline_b = self._build_extra_sequence("beta_seq")
+        out_dir = os.path.join(self.tmp.name, "exports", "shared_seq_corpus")
+
+        # Pass two projects referencing self.seq_dir (including a non-normalized path with ./),
+        # plus a distinct second sequence so splits are also exercised.
+        alt_seq_dir = os.path.join(self.seq_dir, ".")
+        res = dataset_export.export_sequences_dataset(
+            [
+                {
+                    "sequence_folder": self.seq_dir,
+                    "project_metadata": {"id": "proj_orig", "title": "Original", "sequence": "demo_seq", "revision": 1},
+                    "timeline": self.timeline,
+                },
+                {
+                    "sequence_folder": alt_seq_dir,
+                    "project_metadata": {"id": "proj_branch", "title": "Branched", "sequence": "demo_seq", "revision": 2},
+                    "timeline": self.timeline,
+                },
+                {
+                    "sequence_folder": seq_b_dir,
+                    "project_metadata": {"id": "proj_beta", "title": "Beta", "sequence": "beta_seq", "revision": 1},
+                    "timeline": timeline_b,
+                },
+            ],
+            out_dir,
+            min_rating=4,
+            test_fraction=0.5,
+            split_seed=42,
+        )
+
+        self.assertTrue(res["ok"])
+        # demo_seq has 3 samples (min_rating=4) and beta_seq has 2 -> 5 total, NOT 8
+        self.assertEqual(res["sample_count"], 5)
+        records = self._read_jsonl(res["manifest_path"])
+        self.assertEqual(len(records), 5)
+        created_values = [r["created"] for r in records]
+        self.assertEqual(len(created_values), len(set(created_values)), "manifest must not contain duplicate created timestamps")
+
+        # proj_branch sorts before proj_orig alphabetically, so proj_branch exports 3 and proj_orig skips them as duplicates
+        orig_dups = [
+            s for s in res["skipped"]
+            if s.get("project_id") == "proj_orig" and s.get("reason") == "duplicate_created"
+        ]
+        self.assertGreaterEqual(len(orig_dups), 3)
+
+        by_pid = {p["id"]: p for p in res["projects"]}
+        self.assertEqual(by_pid["proj_branch"]["sample_count"], 3)
+        self.assertEqual(by_pid["proj_orig"]["sample_count"], 0)
+        self.assertEqual(by_pid["proj_beta"]["sample_count"], 2)
+
+    def test_corpus_preserves_359_kind_and_partial_patch_hardening(self):
+        """Corpus exports must enforce #359 include_kinds, include_partial_patches, video-tensor validation, and metadata."""
+        seq_b_dir, _, timeline_b = self._build_extra_sequence("hardened_seq")
+
+        # Add a bridge take and a partial-window patch take to seq_b_dir/takes/
+        bridge_entry = {
+            "index": 1,
+            "stem": "bridge_0001",
+            "frames": 33,
+            "context_frames": 16,
+            "played": 17,
+            "created": "2026-12-27T11:00:00Z",
+            "timeline": {"box": "b1", "bridge": "br1", "seed": 77, "prompt": "Bridge prompt"},
+        }
+        _write_fake_safetensors(
+            os.path.join(seq_b_dir, "takes", "20261227_110000_bridge", "bridge_0001.safetensors"),
+            bridge_entry,
+        )
+        partial_patch_entry = {
+            "index": 1,
+            "stem": "patch_0001",
+            "frames": 25,
+            "context_frames": 0,
+            "played": 25,
+            "latent_is_full_clip": False,
+            "created": "2026-12-27T11:01:00Z",
+            "timeline": {"box": "b1", "patch": "p1", "seed": 88, "prompt": "Partial patch prompt"},
+        }
+        _write_fake_safetensors(
+            os.path.join(seq_b_dir, "takes", "20261227_110100_patch", "patch_0001.safetensors"),
+            partial_patch_entry,
+        )
+        # Add a corrupt/audio-only safetensors missing the "video" tensor
+        no_video_entry = {
+            "index": 1,
+            "stem": "novid_0001",
+            "frames": 49,
+            "context_frames": 0,
+            "played": 49,
+            "created": "2026-12-27T11:02:00Z",
+            "timeline": {"box": "b1", "seed": 99, "prompt": "Missing video tensor"},
+        }
+        _write_fake_safetensors(
+            os.path.join(seq_b_dir, "takes", "20261227_110200_novid", "novid_0001.safetensors"),
+            no_video_entry,
+            tensors={"audio": b"\x01" * 8},
+        )
+
+        # Default export excludes bridges, partial patches, and missing-video-tensor takes
+        out_default = os.path.join(self.tmp.name, "exports", "corpus_359_default")
+        res_default = dataset_export.export_sequences_dataset(
+            [
+                {"sequence_folder": self.seq_dir, "project_metadata": {"id": "p1", "sequence": "demo_seq"}, "timeline": self.timeline},
+                {"sequence_folder": seq_b_dir, "project_metadata": {"id": "p2", "sequence": "hardened_seq"}, "timeline": timeline_b},
+            ],
+            out_default,
+        )
+        default_records = self._read_jsonl(res_default["manifest_path"])
+        default_stems = {r["stem"] for r in default_records}
+        self.assertNotIn("bridge_0001", default_stems)
+        self.assertNotIn("patch_0001", default_stems)
+        self.assertNotIn("novid_0001", default_stems)
+        for rec in default_records:
+            self.assertIn("kind", rec)
+            self.assertIn("latent_is_full_clip", rec)
+        skip_reasons = {s["stem"]: s["reason"] for s in res_default["skipped"] if s.get("stem")}
+        self.assertEqual(skip_reasons.get("bridge_0001"), "excluded_kind")
+        self.assertEqual(skip_reasons.get("patch_0001"), "partial_patch_latent")
+        self.assertEqual(skip_reasons.get("novid_0001"), "missing_video_tensor")
+
+        # Opting into bridge + patch + partial patches exports them while still rejecting missing_video_tensor
+        out_all = os.path.join(self.tmp.name, "exports", "corpus_359_all")
+        res_all = dataset_export.export_sequences_dataset(
+            [
+                {"sequence_folder": self.seq_dir, "project_metadata": {"id": "p1", "sequence": "demo_seq"}, "timeline": self.timeline},
+                {"sequence_folder": seq_b_dir, "project_metadata": {"id": "p2", "sequence": "hardened_seq"}, "timeline": timeline_b},
+            ],
+            out_all,
+            include_kinds=["box", "layer", "bridge", "patch"],
+            include_partial_patches=True,
+        )
+        all_records = {r["stem"]: r for r in self._read_jsonl(res_all["manifest_path"])}
+        self.assertEqual(all_records["bridge_0001"]["kind"], "bridge")
+        self.assertEqual(all_records["patch_0001"]["kind"], "patch")
+        self.assertIs(all_records["patch_0001"]["latent_is_full_clip"], False)
+        self.assertNotIn("novid_0001", all_records)
+
 
 if __name__ == "__main__":
     unittest.main()
