@@ -18,7 +18,7 @@ from urllib.parse import urlsplit
 
 import aiohttp
 
-from . import llm, story_keys, vram_fit
+from . import interrupt, llm, story_keys, vram_fit
 
 _log = logging.getLogger(__name__)
 
@@ -260,9 +260,7 @@ class Comfy:
 
     def cancel(self, prompt_id):
         """Takes prompt `prompt_id` off the queue, or interrupts it while it runs."""
-        queue = self._queue()
-        if not queue.delete_queue_item(lambda item: item[1] == prompt_id):
-            queue.interrupt_if_running(prompt_id)
+        interrupt.cancel_prompt(self._queue(), prompt_id)
 
 
 class Turn:

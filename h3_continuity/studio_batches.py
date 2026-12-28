@@ -15,7 +15,7 @@ import time
 import uuid
 from typing import Any, Callable
 
-from . import batch_plan, nodes as continuity
+from . import batch_plan, interrupt, nodes as continuity
 from . import project_store, store, story_vram, studio_db, timeline as rules, tracks
 
 logger = logging.getLogger(__name__)
@@ -1290,40 +1290,7 @@ def cancel_prompt(instance, prompt_id: str) -> bool:
     queue = getattr(instance, "prompt_queue", None)
     if queue is None:
         return False
-    removed = bool(
-        queue.delete_queue_item(
-            lambda row: isinstance(row, (list, tuple)) and len(row) > 1 and row[1] == prompt_id
-        )
-    )
-    interrupted = False
-    if hasattr(queue, "interrupt_if_running"):
-        interrupted = bool(queue.interrupt_if_running(prompt_id))
-    else:
-        def _interrupt_if_sole_owner() -> bool:
-            running, _ = queue.get_current_queue_volatile()
-            if (
-                len(running) == 1
-                and isinstance(running[0], (list, tuple))
-                and len(running[0]) > 1
-                and running[0][1] == prompt_id
-            ):
-                try:
-                    import nodes as comfy_nodes
-
-                    interrupt_fn = getattr(comfy_nodes, "interrupt_processing", None)
-                    if callable(interrupt_fn):
-                        interrupt_fn()
-                        return True
-                except ImportError:
-                    return False
-            return False
-
-        lock = getattr(queue, "mutex", None)
-        if lock is not None:
-            with lock:
-                interrupted = _interrupt_if_sole_owner()
-        else:
-            interrupted = _interrupt_if_sole_owner()
+    removed, interrupted = interrupt.cancel_prompt(queue, prompt_id)
     return removed or interrupted
 
 
