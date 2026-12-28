@@ -16,6 +16,7 @@ import * as tracks from './h3c_tracks.mjs?v=4b50c85b60ed';
 
 import { draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=c65a54c0db10';
 import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3c_sequence_player.mjs?v=3bda84a4f81c';
+import { ComparePlayer } from './h3c_compare_player.mjs?v=31636dc3b540';
 import {historyShortcut} from './h3c_history.mjs?v=9cb6d9c92b67';
 import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=7a0ce54141c4';
 import {captureFocusOrigin, focusSurface, restoreFocus} from './h3c_focus.mjs?v=f52e67a0f441';
@@ -23,7 +24,7 @@ import {bindActionButton, bindSplitter, bindTablist, createLiveAnnouncer} from '
 import {createModalFocusManager} from './h3c_focus_trap.mjs?v=a396242629cf';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {StageTransport} from './h3c_transport.mjs?v=0f254e33cfad';
-import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=effbd90b1779';
+import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=bfbf2d202789';
 import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=435bd418f438';
 
 // Strict input-focus guard for NLE keyboard shortcuts (INPUT|TEXTAREA|SELECT or contenteditable).
@@ -845,6 +846,12 @@ export class Studio {
     this.inspectorTarget = {kind: 'clip', box: null};
     this.view = null;
     this.sequencePlayer = null;
+    this.comparePlayer = null;
+    this._compareLayout = 'wipe';
+    this._compareWipe = 50;
+    this._compareAudio = 'a';
+    this._compareSwapped = false;
+    this._compareReturnView = null;
     this.bridgeBox = null;
     // The take Play chose on the Box page, {box, bridge, video, label}; Switch flips between it and the take in use.
     this.chosen = null;
@@ -986,6 +993,24 @@ export class Studio {
       this.chosen = event.detail ?? null;
       this.setView('chosen', {autoplay: event.detail?.autoplay !== false});
     });
+    root.addEventListener('h3c-compare-take', (event) => {
+      const detail = event.detail ?? null;
+      if (!detail?.video) return;
+      const cur = this.activePlayer();
+      const curMedia = this._mediaOf(cur);
+      const sameBox = curMedia && cur?.kind !== 'sequence'
+        && (curMedia.dataset?.box === detail.box || this.host?.editor?.box?.()?.id === detail.box);
+      this.chosen = detail;
+      this._compareReturnView = this.view === 'compare'
+        ? (this._compareReturnView ?? 'chosen')
+        : (this.view === 'chosen' ? 'chosen' : detail.bridge ? 'bridge' : 'take');
+      if (sameBox && curMedia) {
+        this.resumeAt = {time: curMedia.currentTime || 0, playing: !curMedia.paused};
+      } else {
+        this.resumeAt = {time: 0, playing: Boolean(detail.autoplay)};
+      }
+      this.setView('compare', {autoplay: false});
+    });
     root.addEventListener('h3c-play-candidate', (event) => {
       this.candidate = event.detail ?? null;
       this.setView('candidate', {autoplay: event.detail?.autoplay !== false});
@@ -1032,7 +1057,9 @@ export class Studio {
       this.moving = false;
       if (affectsChosen) {
         this.chosen = null;
-        if (this.view === 'chosen') this.view = 'take';
+        if (this.view === 'chosen' || this.view === 'compare') {
+          this.view = event.detail?.bridge ? 'bridge' : 'take';
+        }
       }
       this.refresh();
     });
@@ -1306,7 +1333,7 @@ export class Studio {
       this.setView('bridge', {autoplay: true});
     }, 'h3cx-bridge-view');
     this.bridgeViewButton.hidden = true;
-    this.switchButton = button('Compare with active take', '', () => this.switchTake());
+    this.switchButton = button('Compare A/B', '', () => this.switchTake());
     this.fullLinks = el('span', 'h3cx-links');
     this.continuousExportOpen = link('h3cx-continuous-open', 'Open continuous MP4', 'Open continuous latent master in a new tab');
     this.continuousExportOpen.target = '_blank';
@@ -2871,7 +2898,8 @@ export class Studio {
   snapshot() {
     const editor = this.host?.editor;
     const active = this.activePlayer();
-    const activeTime = active ? (active.kind === 'sequence' ? active.player.currentTime : active.video.currentTime) : null;
+    const activeMedia = this._mediaOf(active);
+    const activeTime = activeMedia ? activeMedia.currentTime : null;
     return {
       libraryPage:this.libraryPage, focusPage:this.focusPage, inspectorTarget:{...this.inspectorTarget},
       referencesVisible:this.referencesVisible,
@@ -2924,11 +2952,12 @@ export class Studio {
     this.chosen = chosen?.box === box?.id && this.chosenAvailable(chosen) ? chosen : null;
     const candidate = snapshot.candidate;
     this.candidate = candidate?.box === box?.id && this.candidateAvailable(candidate) ? candidate : null;
-    this.view = ['full','take','chosen','bridge','candidate'].includes(snapshot.view) ? snapshot.view : null;
-    if ((this.view === 'chosen' && !this.chosen) || (this.view === 'bridge' && !this.bridgeBox)
+    this.view = ['full','take','chosen','compare','bridge','candidate'].includes(snapshot.view) ? snapshot.view : null;
+    if (((this.view === 'chosen' || this.view === 'compare') && !this.chosen) || (this.view === 'bridge' && !this.bridgeBox)
       || (this.view === 'candidate' && !this.candidate)) this.view = 'take';
     const hasFullPlayable = !editor.fullLink.hidden || this.currentSequencePlaylist().segments.length > 0;
-    const mediaValid = this.view === snapshot.view && (this.view === 'full' ? hasFullPlayable : this.view === 'chosen' ? !!this.chosen
+    const mediaValid = this.view === snapshot.view && (this.view === 'full' ? hasFullPlayable
+      : (this.view === 'chosen' || this.view === 'compare') ? !!this.chosen
       : this.view === 'bridge' ? !!this.bridgeBox : this.view === 'candidate' ? !!this.candidate
       : box?.id === snapshot.selectedBoxId && !!editor.statusOf(box)?.video);
     this.resumeAt = mediaValid && Number.isFinite(snapshot.resumeAt) && snapshot.resumeAt >= 0
@@ -5808,6 +5837,7 @@ export class Studio {
         this.root.focus();
       } else if (this.focusPage) this.backToViewer();
       else if (this.isTimelineExpanded?.()) this.setTimelineExpanded(false);
+      else if (this.view === 'compare') this.exitCompare();
       else if (this.mobileMedia?.matches && this.mobilePage !== 'viewer') this.backToViewer();
       else this.close();
       return;
@@ -5941,16 +5971,30 @@ export class Studio {
     return Boolean(root.isConnected);
   }
 
+  _isCompareMounted() {
+    const root = this.comparePlayer?.root;
+    if (!root || !this.screen) return false;
+    if (this.screen.firstElementChild === root) return true;
+    if (typeof this.screen.contains === 'function') return this.screen.contains(root);
+    return Boolean(root.isConnected);
+  }
+
+  _mediaOf(active) {
+    if (!active) return null;
+    return active.kind === 'video' ? active.video : active.player;
+  }
+
   activeVideo() {
-    if (this._isSequenceMounted()) return null;
+    if (this._isSequenceMounted() || this._isCompareMounted()) return null;
     const direct = this.screen?.firstElementChild;
     if (direct?.matches?.('video:not(.h3cx-live)')) return direct;
     const found = this.screen?.querySelector?.('video:not(.h3cx-live)') ?? null;
-    return found && !found.classList?.contains?.('h3csp-video') ? found : null;
+    return found && !found.classList?.contains?.('h3csp-video') && !found.classList?.contains?.('h3ccmp-video') ? found : null;
   }
 
   activePlayer() {
     if (this._isSequenceMounted()) return {kind: 'sequence', player: this.sequencePlayer};
+    if (this._isCompareMounted()) return {kind: 'compare', player: this.comparePlayer};
     const video = this.activeVideo();
     return video ? {kind: 'video', video} : null;
   }
@@ -6002,7 +6046,7 @@ export class Studio {
       this.syncTransport?.();
       return;
     }
-    const media = active.kind === 'sequence' ? active.player : active.video;
+    const media = this._mediaOf(active);
     if (wasReverse) {
       media.pause();
       media.playbackRate = 1;
@@ -6041,13 +6085,13 @@ export class Studio {
     }
     const active = this.activePlayer();
     if (active) {
-      const media = active.kind === 'sequence' ? active.player : active.video;
+      const media = this._mediaOf(active);
       media.pause();
       media.playbackRate = 1;
       this.shuttleSpeed = 0;
       const maxTime = Number.isFinite(media.duration) && media.duration > 0 ? media.duration : Infinity;
       const nextTime = Math.max(0, Math.min(maxTime, (Number(media.currentTime) || 0) + deltaFrames / FPS));
-      if (active.kind === 'sequence') media.seek(nextTime);
+      if (active.kind === 'sequence' || active.kind === 'compare') media.seek(nextTime);
       else media.currentTime = nextTime;
       this.syncPlayhead(media);
     } else if (this.host?.editor) {
@@ -6066,7 +6110,7 @@ export class Studio {
         this._stopReverseShuttle();
         this._clearRegionPlayback?.();
         const active = this.activePlayer();
-        const media = active ? (active.kind === 'sequence' ? active.player : active.video) : null;
+        const media = this._mediaOf(active);
         if (media) {
           media.pause?.();
           media.playbackRate = 1;
@@ -6078,7 +6122,7 @@ export class Studio {
       this.setTimelineExpanded(false);
     }
     const active = this.activePlayer();
-    const media = active ? (active.kind === 'sequence' ? active.player : active.video) : null;
+    const media = this._mediaOf(active);
     this._clearRegionPlayback?.();
     if (dir === 0) {
       this._stopReverseShuttle();
@@ -6118,14 +6162,14 @@ export class Studio {
     this.shuttleSpeed = next;
     const stepReverse = () => {
       const cur = this.activePlayer();
-      const curMedia = cur ? (cur.kind === 'sequence' ? cur.player : cur.video) : null;
+      const curMedia = this._mediaOf(cur);
       if (!curMedia || curMedia !== media) {
         this._stopReverseShuttle();
         this.syncTransport?.();
         return;
       }
       const nextTime = Math.max(0, (Number(curMedia.currentTime) || 0) - 1 / FPS);
-      if (cur.kind === 'sequence') curMedia.seek(nextTime);
+      if (cur.kind === 'sequence' || cur.kind === 'compare') curMedia.seek(nextTime);
       else curMedia.currentTime = nextTime;
       this.syncPlayhead(curMedia);
       if (nextTime <= 0) {
@@ -6237,14 +6281,14 @@ export class Studio {
     }
     if (editor.loopRange) return true;
     const active = this.activePlayer();
-    const activeView = active?.kind === 'sequence' ? 'full' : active?.video?.dataset?.view;
+    const activeView = active?.kind === 'sequence' ? 'full' : active?.kind === 'compare' ? 'compare' : active?.video?.dataset?.view;
     const resolvedView = view ?? activeView ?? this.view ?? 'take';
     return this.isAutoLoopView(resolvedView);
   }
 
   syncVideoLoop(target = undefined) {
     const resolved = target === undefined ? this.activePlayer() : target;
-    const media = resolved?.kind === 'sequence' ? resolved.player
+    const media = (resolved?.kind === 'sequence' || resolved?.kind === 'compare') ? resolved.player
       : resolved?.kind === 'video' ? resolved.video
       : resolved;
     if (!media) return;
@@ -6362,7 +6406,7 @@ export class Studio {
     if (!this.transport) return;
     const editor = this.host?.editor;
     const active = this.activePlayer();
-    const media = active ? (active.kind === 'sequence' ? active.player : active.video) : null;
+    const media = this._mediaOf(active);
     const editorFrame = editor?.playheadFrame;
     const frame = Number.isFinite(editorFrame) ? editorFrame : (media ? this.timelineFrameOf(media) : 0);
     const inlinePlaying = Boolean(this.isTimelineExpanded?.() && editor?.expandedTimeline?.isInlinePlaying?.());
@@ -6545,7 +6589,7 @@ export class Studio {
     if (seen?.box !== box.id || !file || seen.key === key) return;
     const chosen = this.chosen?.box === box.id && !this.chosen.bridge && !this.chosen.patch;
     if (chosen) this.chosen = null;
-    if ((chosen && this.view === 'chosen') || (reopened && this.view === 'full')) {
+    if ((chosen && (this.view === 'chosen' || this.view === 'compare')) || (reopened && this.view === 'full')) {
       this.view = 'take';
       this.resumeAt = null;
     }
@@ -6561,7 +6605,7 @@ export class Studio {
     }
     if (this.chosen && !this.chosenAvailable(this.chosen)) {
       this.chosen = this.resumeAt = null;
-      if (this.view === 'chosen') {
+      if (this.view === 'chosen' || this.view === 'compare') {
         this.view = 'take';
         this.setScreen();
       }
@@ -6573,7 +6617,13 @@ export class Studio {
       || (editor.status != null && !editor.bridgeStatusOf?.(this.bridgeBox)?.video && runningBridge !== this.bridgeBox))) this.view = 'take';
     // A chosen take plays only while its box is selected.
     const chosen = box && this.chosen?.box === box.id ? this.chosen : null;
-    if (this.view === 'chosen' && !chosen) this.view = 'take';
+    if ((this.view === 'chosen' || this.view === 'compare') && !chosen) this.view = 'take';
+    const compareInUseFile = chosen ? this._activeTakeVideoFor(chosen, box) : null;
+    const compareSrcA = compareInUseFile ? this.host.viewUrl(compareInUseFile) : null;
+    const compareSrcB = chosen?.video ? this.host.viewUrl(chosen.video) : null;
+    if (this.view === 'compare' && (!compareSrcA || !compareSrcB)) {
+      this.view = compareSrcB ? 'chosen' : (chosen?.bridge ? 'bridge' : 'take');
+    }
     const entry = this.view === 'bridge' ? editor.bridgeStatusOf?.(this.bridgeBox) : box ? editor.statusOf(box) : null;
     // A clip with several videos plays its stack; a picked video of it plays its own take.
     const layer = this.view === 'bridge' ? null : editor.pickedLayer?.();
@@ -6717,13 +6767,15 @@ export class Studio {
       this.bridgeViewButton.setAttribute('aria-pressed', String(view === 'bridge'));
       if (showBridgeBtn) setText(this.bridgeViewButton, `Bridge → Clip ${editor.selected + 1}`);
     }
-    const inUse = chosen?.bridge ? editor.bridgeStatusOf?.(chosen.box) : chosen ? editor.statusOf(box) : null;
-    this.switchButton.hidden = !inUse?.video || !['chosen', chosen.bridge ? 'bridge' : 'take'].includes(view);
-    setText(this.switchButton, view === 'chosen' ? 'Compare with active take' : 'Back to selected take');
-    this.switchButton.title = view === 'chosen' ? 'Play the take in use from the same moment'
-      : 'Play the chosen take from the same moment';
+    const canCompare = Boolean(chosen && compareSrcA && compareSrcB);
+    this.switchButton.hidden = !canCompare || !['chosen', 'compare', chosen.bridge ? 'bridge' : 'take'].includes(view);
+    this.switchButton.setAttribute?.('aria-pressed', String(view === 'compare'));
+    setText(this.switchButton, view === 'compare' ? 'Exit compare' : 'Compare A/B');
+    this.switchButton.title = view === 'compare'
+      ? 'Exit A/B comparison and return to single-take view from the same moment'
+      : 'Compare this take against the active take in split-wipe or side-by-side mode from the same moment';
     this.fullLinks.hidden = view !== 'full' || !fullUrl;
-    this.takeLinks.hidden = view === 'full' || !takeUrl;
+    this.takeLinks.hidden = view === 'full' || view === 'compare' || !takeUrl;
     for (const node of [this.takeOpen, this.takeDownload]) {
       if (takeUrl) node.href = takeUrl;
       else node.removeAttribute('href');
@@ -6765,6 +6817,7 @@ export class Studio {
         && !watch.stopped
         && view !== 'full'
         && view !== 'chosen'
+        && view !== 'compare'
         && view !== 'candidate'
         && this.screen.querySelector('.h3cx-live')
         && (
@@ -6815,6 +6868,14 @@ export class Studio {
         this.pendingRegion = null;
         this.pendingFullPlay = false;
         this.showSequence(playlist, {autoPlay, region});
+      } else if (view === 'compare' && compareSrcA && compareSrcB) {
+        this.showCompare(compareSrcA, compareSrcB, {
+          chosen,
+          boxId: chosen.bridge ? chosen.box : (box?.id ?? chosen.box ?? ''),
+          stacked: !chosen.bridge && !chosen.patch && !layer && !!entry?.stack?.file,
+          canUseB: this._canUseComparedTake(chosen),
+          useBTitle: this._useComparedTakeTitle(chosen),
+        });
       } else if (src) {
         this.showVideo(src, {view, box: view === 'bridge' ? this.bridgeBox : box?.id ?? '', stacked: stacked ? '1' : ''});
       } else {
@@ -6828,7 +6889,8 @@ export class Studio {
       }
       const isDraftFull = view === 'full' && !usingSequence && !partial && !soFar && !!src
         && exportState?.quality === 'draft' && !!exportState?.needs_master;
-      setText(this.badge, view === 'chosen' ? this.chosenLabel(chosen) : view === 'candidate' ? this.candidate.label
+      setText(this.badge, view === 'compare' ? ''
+        : view === 'chosen' ? this.chosenLabel(chosen) : view === 'candidate' ? this.candidate.label
         : view === 'bridge'
         ? `Bridge before clip ${editor.selected + 1}${!entry || entry.status === 'done' ? '' : ' · older take'}`
         : view === 'take' && takeUrl && (layer ? layerEntry : entry)?.status !== 'done'
@@ -6923,13 +6985,105 @@ export class Studio {
     return number ? `${prefix} · take ${number}` : `${prefix} · ${chosen.label.replace(/^.*?take /i, 'take ')}`;
   }
 
-  // Switch keeps the moment: the other take starts where this one is, playing if this one was.
+  _activeTakeVideoFor(chosen, box = null) {
+    const editor = this.host?.editor;
+    if (!chosen || !editor) return null;
+    if (chosen.patch) {
+      const pList = this.patchInspector?.takesPanel?.list;
+      const patchInUse = pList?.patch === chosen.patch ? pList.found?.patch?.in_use?.video : null;
+      const raw = patchInUse ?? chosen.inUseVideo ?? null;
+      return raw?.file ?? (raw?.filename ? raw : null);
+    }
+    if (chosen.bridge) {
+      const bEntry = editor.bridgeStatusOf?.(chosen.box);
+      const raw = bEntry?.video ?? chosen.inUseVideo ?? null;
+      return raw?.file ?? (raw?.filename ? raw : null);
+    }
+    const targetBox = box && box.id === chosen.box ? box
+      : editor.state?.boxes?.find((item) => item.id === chosen.box) ?? box;
+    const entry = targetBox ? editor.statusOf?.(targetBox) : null;
+    const layer = editor.pickedLayer?.();
+    const layerEntry = layer ? entry?.videos?.find((video) => video.id === layer.id) ?? null : null;
+    const raw = (layer ? layerEntry?.video?.file : null)
+      ?? entry?.stack?.file ?? entry?.video?.file ?? (entry?.video?.filename ? entry.video : null)
+      ?? chosen.inUseVideo ?? null;
+    return raw?.file ?? (raw?.filename ? raw : null);
+  }
+
+  _findComparedTakeRecord(chosen = this.chosen) {
+    const editor = this.host?.editor;
+    if (!chosen || !editor) return null;
+    const panel = chosen.patch ? this.patchInspector?.takesPanel : editor.takes;
+    if (!panel) return null;
+    const section = chosen.patch ? panel.patchSection : (chosen.bridge ? panel.bridgeSection : panel.boxSection);
+    const list = panel.list;
+    const part = chosen.patch
+      ? (list?.patch === chosen.patch ? list.found?.patch : null)
+      : (list?.box === chosen.box ? list.found?.[chosen.bridge ? 'bridge' : 'box'] : null);
+    const takes = part?.takes ?? [];
+    const matched = takes.find((item) => (chosen.take && item.folder === chosen.take)
+      || (chosen.created && item.created === chosen.created)
+      || (item.video && chosen.video
+        && item.video.filename === chosen.video.filename
+        && item.video.subfolder === chosen.video.subfolder
+        && item.video.type === chosen.video.type)) ?? null;
+    return matched && section ? {panel, section, take: matched} : null;
+  }
+
+  _canUseComparedTake(chosen = this.chosen) {
+    const editor = this.host?.editor;
+    if (!chosen || !editor) return false;
+    if (editor.readOnly?.length || editor.host?.projectAttached === true) return false;
+    if (editor.stale || editor.status?.ok !== true || editor.status?.unavailable) return false;
+    const found = this._findComparedTakeRecord(chosen);
+    if (found) return Boolean(found.take.usable);
+    return chosen.usable !== false;
+  }
+
+  _useComparedTakeTitle(chosen = this.chosen) {
+    const editor = this.host?.editor;
+    if (editor?.host?.projectAttached === true) return 'Take activation is disabled while a project is attached';
+    if (editor?.readOnly?.length) return 'This Timeline is read-only';
+    const found = this._findComparedTakeRecord(chosen);
+    if (found && !found.take.usable) return `Can’t be used: ${found.take.why ?? 'incompatible take'}`;
+    if (chosen?.usable === false) return 'This take can’t be promoted to active';
+    return 'Promote Take B to be the active take';
+  }
+
+  useComparedTake() {
+    if (!this._canUseComparedTake(this.chosen)) return false;
+    const found = this._findComparedTakeRecord(this.chosen);
+    if (!found) return false;
+    const {panel, section, take} = found;
+    panel.askUse(section, take);
+    if (section.confirm) {
+      if (!this.chosen?.patch) {
+        this.host?.editor?.setTab?.('takes');
+        this.setInspectorVisible?.(true);
+      }
+    }
+    return true;
+  }
+
+  // Switch enters or exits A/B comparison while keeping the current timestamp and playing state.
   switchTake() {
-    const video = this.activeVideo();
-    this.resumeAt = video ? {time: video.currentTime, playing: !video.paused} : null;
-    if (this.view !== 'chosen') return this.setView('chosen');
-    if (this.chosen.bridge) this.bridgeBox = this.chosen.box;
-    this.setView(this.chosen.bridge ? 'bridge' : 'take');
+    const active = this.activePlayer();
+    const media = this._mediaOf(active);
+    this.resumeAt = media ? {time: media.currentTime || 0, playing: !media.paused} : null;
+    if (this.view === 'compare') {
+      const back = this._compareReturnView === 'chosen' ? 'chosen'
+        : this.chosen?.bridge ? 'bridge' : 'take';
+      if (back === 'bridge' && this.chosen?.box) this.bridgeBox = this.chosen.box;
+      return this.setView(back);
+    }
+    if (!this.chosen) return;
+    this._compareReturnView = this.view === 'chosen' ? 'chosen' : this.chosen.bridge ? 'bridge' : 'take';
+    this.setView('compare');
+  }
+
+  exitCompare() {
+    if (this.view !== 'compare') return;
+    this.switchTake();
   }
 
   // Before a take's files move, the player lets go of its video, which Windows would otherwise keep from moving.
@@ -6977,6 +7131,14 @@ export class Studio {
     const mutatesSavedOnly = detail.action === 'delete'
       && ['take', 'other', 'unusable'].includes(detail.scope);
     if (active.kind === 'sequence') return !mutatesSavedOnly;
+    if (active.kind === 'compare') {
+      if (this._takeChangeAffectsChosen(detail)) return true;
+      const sameOwner = this.chosen
+        && (!detail.boxId || detail.boxId === this.chosen.box)
+        && Boolean(this.chosen.bridge) === Boolean(detail.bridge)
+        && (this.chosen.patch ?? null) === (detail.patchId ?? null);
+      return Boolean(sameOwner && !mutatesSavedOnly);
+    }
     const shownView = active.video.dataset?.view || this.view;
     const shownBox = active.video.dataset?.box || null;
     if (shownView === 'full') return !mutatesSavedOnly;
@@ -7012,7 +7174,16 @@ export class Studio {
       if (typeof prevPlayer.destroy === 'function') prevPlayer.destroy();
       else prevPlayer.release?.();
     }
-    if (!keepSequence || this.screen.firstElementChild !== prevPlayer.root) {
+    const prevCompare = this.comparePlayer;
+    const keepCompare = Boolean(prevCompare?.root && nodes.length === 1 && nodes[0] === prevCompare.root);
+    if (prevCompare && !keepCompare) {
+      this.comparePlayer = null;
+      if (typeof prevCompare.destroy === 'function') prevCompare.destroy();
+      else prevCompare.release?.();
+    }
+    const keptExisting = (keepSequence && this.screen.firstElementChild === prevPlayer.root)
+      || (keepCompare && this.screen.firstElementChild === prevCompare.root);
+    if (!keptExisting) {
       for (const video of this.screen.querySelectorAll('video:not(.h3cx-live)')) {
         video.pause();
         video.removeAttribute('src');
@@ -7029,7 +7200,8 @@ export class Studio {
   timelineFrameOf(target) {
     const editor = this.host?.editor;
     if (!editor || !target) return null;
-    const media = target?.kind === 'sequence' ? target.player : target?.kind === 'video' ? target.video : target;
+    const media = (target?.kind === 'sequence' || target?.kind === 'compare') ? target.player
+      : target?.kind === 'video' ? target.video : target;
     if (!media) return null;
     if (media === this.sequencePlayer || media?.playlist) {
       const clock = media.playlist?.clock?.length
@@ -7043,9 +7215,9 @@ export class Studio {
       return timelineFrame(clock, time);
     }
     const index = editor.state.boxes.findIndex((box) => box.id === media.dataset?.box);
-    if (index < 0 || !['take', 'chosen', 'bridge'].includes(view)) return null;
+    if (index < 0 || !['take', 'chosen', 'compare', 'bridge'].includes(view)) return null;
     const start = boxStart(editor.state, index);
-    if (view === 'bridge') {
+    if (view === 'bridge' || (view === 'compare' && media.dataset?.bridge === '1')) {
       const bridge = editor.state.bridges?.find((item) => item.before === media.dataset?.box);
       if (bridge?.mode === 'edit' && Number.isFinite(bridge.left)) {
         const span = Math.max(0, (Number(bridge.left) || 0) + (Number(bridge.right) || 0));
@@ -7060,8 +7232,9 @@ export class Studio {
   }
 
   syncPlayhead(target) {
-    const media = target?.kind === 'sequence' ? target.player : target?.kind === 'video' ? target.video : target;
-    const node = media === this.sequencePlayer || media?.root ? media.root : media;
+    const media = (target?.kind === 'sequence' || target?.kind === 'compare') ? target.player
+      : target?.kind === 'video' ? target.video : target;
+    const node = (media === this.sequencePlayer || media === this.comparePlayer || media?.root) ? media.root : media;
     if (!node || this.screen.firstElementChild !== node) return;
     this.host?.editor.setPlayhead?.(this.timelineFrameOf(media));
     if (!this.host?.editor?.onPlayheadChange) this.syncTransport?.();
@@ -7081,6 +7254,21 @@ export class Studio {
       return;
     }
     const active = this.activePlayer();
+    if (active?.kind === 'compare' && active.player?.dataset?.bridge !== '1') {
+      const player = active.player;
+      const index = editor.state.boxes.findIndex((box) => box.id === player.dataset?.box);
+      if (index >= 0) {
+        const start = boxStart(editor.state, index);
+        const box = editor.state.boxes[index];
+        const visible = visibleFrames(editor.state, index);
+        const at = takeVideoSeconds(start, visible, box.trim_in ?? 0, frame, { trimmed: player.dataset?.stacked === '1', fps: FPS });
+        if (at != null) {
+          player.seek(at);
+          this.syncPlayhead(player);
+          return;
+        }
+      }
+    }
     if (active?.kind === 'video' && ['take', 'chosen'].includes(active.video.dataset.view)) {
       const shown = active.video;
       const index = editor.state.boxes.findIndex((box) => box.id === shown.dataset.box);
@@ -7211,6 +7399,59 @@ export class Studio {
       if (resume.playing || autoPlay) player.play();
     } else if (autoPlay) {
       player.play();
+    }
+    if (mountedFresh || resume) this.syncPlayhead(player);
+    return player;
+  }
+
+  showCompare(srcA, srcB, {chosen = null, boxId = '', stacked = false, canUseB = true, useBTitle = ''} = {}) {
+    const resume = this.resumeAt;
+    this.resumeAt = null;
+    const labelA = chosen?.inUseLabel || 'A · Active';
+    const labelB = chosen ? `B · ${this.chosenLabel(chosen)}` : 'B · Saved';
+    const dataset = {
+      view: 'compare',
+      box: boxId,
+      bridge: chosen?.bridge ? '1' : '',
+      stacked: stacked ? '1' : '',
+    };
+    let player = this.comparePlayer;
+    let mountedFresh = false;
+    if (!player || this.screen.firstElementChild !== player.root) {
+      player = new ComparePlayer({
+        srcA,
+        srcB,
+        labelA,
+        labelB,
+        layout: this._compareLayout ?? 'wipe',
+        wipe: this._compareWipe ?? 50,
+        audioSource: this._compareAudio ?? 'a',
+        swapped: Boolean(this._compareSwapped),
+        canUseB,
+        useBTitle,
+        dataset,
+        onTimeChange: () => this.syncPlayhead(player),
+        onStateChange: () => {
+          if (player.paused && (this.shuttleSpeed ?? 0) > 0) this.shuttleSpeed = 0;
+          this.syncTransport?.();
+        },
+        onUseTakeB: () => this.useComparedTake(),
+        onExit: () => this.exitCompare(),
+        onLayoutChange: (layout) => { this._compareLayout = layout; },
+        onAudioChange: (audio) => { this._compareAudio = audio; },
+        onSwapChange: (swapped) => { this._compareSwapped = swapped; },
+        onWipeChange: (wipe) => { this._compareWipe = wipe; },
+      });
+      this.comparePlayer = player;
+      this.setScreen(player.root);
+      mountedFresh = true;
+    } else {
+      player.updateSources({srcA, srcB, labelA, labelB, canUseB, useBTitle, dataset});
+    }
+    this.syncVideoLoop(player);
+    if (resume) {
+      player.seek(Number.isFinite(resume.time) ? resume.time : 0);
+      if (resume.playing) player.play();
     }
     if (mountedFresh || resume) this.syncPlayhead(player);
     return player;
