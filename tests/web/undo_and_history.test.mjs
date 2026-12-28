@@ -382,3 +382,243 @@ test('TimelineHost undo/redo reconciles clear, same-seed switch, relink, multi-s
   await new Promise((r) => setTimeout(r, 10));
   assert.ok(notices.some((n) => typeof n === 'string' && /2026-12-05T10:00:00/.test(n) && /no longer on disk/.test(n)));
 });
+
+test('syncActiveTakesFromStatus patches re-rendered takes so unrelated Undo keeps Take B active with zero reconcile calls', async () => {
+  const {TakesClient} = await import('../../web/h3c_takes.mjs');
+  const initialDoc = {
+    version: 1,
+    prompt: 'base',
+    boxes: [
+      {id: 'a', frames: 107, prompt: 'Clip 1', seed: 11, cut: true},
+      {id: 'b', frames: 107, prompt: 'Clip 2', seed: 22, cut: true},
+    ],
+  };
+  const widget = {name: 'timeline', value: JSON.stringify(initialDoc)};
+  const nameWidget = {name: 'name', value: 'seq_rerender'};
+  const pidWidget = {name: 'project_id', value: 'p_rerender'};
+  const node = {
+    id: 8,
+    type: 'H3C_Timeline',
+    widgets: [nameWidget, widget, pidWidget],
+    inputs: [],
+    properties: {h3c_project_id: 'p_rerender'},
+    setDirtyCanvas() {},
+  };
+  const reconcileCalls = [];
+  const host = Object.create(TimelineHost.prototype);
+  Object.assign(host, {
+    node,
+    widget,
+    projectIdWidget: pidWidget,
+    removed: false,
+    project: null,
+    activeTakes: null,
+    _desiredActiveTakes: null,
+    _desiredVersion: 0,
+    _reconcileLoop: null,
+    _reconcileTicket: 0,
+    takesClient: new TakesClient(async (url, body) => {
+      if (url === '/h3c/timeline/takes/reconcile') reconcileCalls.push(structuredClone(body));
+      return {ok: true, reconciled: true, missing: [], active_takes: {...host.activeTakes, ...body.active_takes}};
+    }),
+    editor: {
+      state: structuredClone(initialDoc),
+      selected: 0,
+      selectedShot: 1,
+      followNote: '',
+      root: document.createElement('div'),
+      box() { return this.state.boxes[this.selected]; },
+      load() { this.state = JSON.parse(widget.value); },
+      renderHint() {},
+      flushTyping() {},
+    },
+    changed() {},
+    async refresh() {},
+  });
+  host.history = new TimelineHistory({
+    read: () => host.historyState(),
+    identity: () => 'seq_rerender/p_rerender',
+    apply: (value) => host.restoreHistory(value),
+    notify: () => {},
+    group: () => null,
+    flush: () => {},
+    fresh: true,
+  });
+
+  // Initial status: Clip 1 has Take A.
+  host.syncActiveTakesFromStatus({ok: true, active_takes: {a: '2026-12-05T10:00:00', b: '2026-12-05T10:01:00'}});
+  assert.deepEqual(host.history.value.active_takes, {a: '2026-12-05T10:00:00', b: '2026-12-05T10:01:00'});
+
+  // Re-render Clip 1 -> server status now reports Take B. Current history entry must patch to Take B!
+  host.syncActiveTakesFromStatus({ok: true, active_takes: {a: '2026-12-05T10:05:00', b: '2026-12-05T10:01:00'}});
+  assert.equal(host.history.entries.length, 1);
+  assert.deepEqual(host.history.value.active_takes, {a: '2026-12-05T10:05:00', b: '2026-12-05T10:01:00'});
+
+  // Make an unrelated edit to Clip 2's prompt and press Undo.
+  const edited = JSON.parse(widget.value);
+  edited.boxes[1].prompt = 'Clip 2 edited';
+  host.writeTimeline(JSON.stringify(edited));
+  assert.equal(host.history.entries.length, 2);
+
+  host.undo();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(JSON.parse(widget.value).boxes[1].prompt, 'Clip 2');
+  assert.equal(host.activeTakes.a, '2026-12-05T10:05:00');
+  assert.equal(reconcileCalls.length, 0, 'unrelated Undo after re-render must send zero reconcile requests');
+});
+
+test('TimelineHost single-flight reconcile coalesces rapid Undo-to-Redo and Undo x3 bursts with at most 1 in-flight request', async () => {
+  const {TakesClient, reconcileMissingNote} = await import('../../web/h3c_takes.mjs');
+  const initialDoc = {
+    version: 1,
+    prompt: 'base',
+    requires: ['video-layers-1'],
+    boxes: [
+      {
+        id: 'a',
+        frames: 107,
+        prompt: 'Clip 1',
+        seed: 11,
+        cut: true,
+        layers: [{id: 'la', prompt: 'Layer A', seed: 12}],
+        switch: {fade: 0, cuts: [{at: 40, to: 'la'}]},
+      },
+    ],
+  };
+  const widget = {name: 'timeline', value: JSON.stringify(initialDoc)};
+  const nameWidget = {name: 'name', value: 'seq_burst'};
+  const pidWidget = {name: 'project_id', value: 'p_burst'};
+  const node = {
+    id: 9,
+    type: 'H3C_Timeline',
+    widgets: [nameWidget, widget, pidWidget],
+    inputs: [],
+    properties: {h3c_project_id: 'p_burst'},
+    setDirtyCanvas() {},
+  };
+
+  let diskState = {a: 'T0', 'layer:la': 'L0'};
+  let inFlight = 0;
+  let maxInFlight = 0;
+  const pendingRequests = [];
+  const reconcileBodies = [];
+
+  const host = Object.create(TimelineHost.prototype);
+  Object.assign(host, {
+    node,
+    widget,
+    projectIdWidget: pidWidget,
+    removed: false,
+    project: null,
+    activeTakes: null,
+    _desiredActiveTakes: null,
+    _desiredVersion: 0,
+    _reconcileLoop: null,
+    _reconcileTicket: 0,
+    takesClient: new TakesClient((url, body) => {
+      assert.equal(url, '/h3c/timeline/takes/reconcile');
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      reconcileBodies.push(structuredClone(body.active_takes));
+      return new Promise((resolve) => {
+        pendingRequests.push(() => {
+          diskState = {...diskState, ...body.active_takes};
+          inFlight -= 1;
+          resolve({ok: true, reconciled: true, missing: [], active_takes: {...diskState}});
+        });
+      });
+    }),
+    editor: {
+      state: structuredClone(initialDoc),
+      selected: 0,
+      selectedShot: 1,
+      followNote: '',
+      root: document.createElement('div'),
+      box() { return this.state.boxes[this.selected]; },
+      load() { this.state = JSON.parse(widget.value); },
+      renderHint() {},
+      flushTyping() {},
+    },
+    changed() {},
+    async refresh() {},
+  });
+  host.history = new TimelineHistory({
+    read: () => host.historyState(),
+    identity: () => 'seq_burst/p_burst',
+    apply: (value) => host.restoreHistory(value),
+    notify: () => {},
+    group: () => null,
+    flush: () => {},
+    fresh: true,
+  });
+
+  // Initial status captures both box a and layer:la.
+  host.syncActiveTakesFromStatus({ok: true, active_takes: {...diskState}});
+  assert.deepEqual(host.history.value.active_takes, {a: 'T0', 'layer:la': 'L0'});
+
+  // Build 3 distinct take history entries: T0 -> T1 -> T2 -> T3 (with layer take change on T3).
+  for (const [boxTake, layerTake] of [['T1', 'L0'], ['T2', 'L0'], ['T3', 'L1']]) {
+    diskState = {a: boxTake, 'layer:la': layerTake};
+    host.setActiveTake('a', boxTake);
+    host.setActiveTake('layer:la', layerTake);
+    host.history.capture();
+  }
+  assert.equal(host.history.entries.length, 4);
+  assert.equal(host.history.index, 3);
+
+  // 1. Rapid Undo-to-Redo while first reconcile is still in flight.
+  host.undo(); // wants T2, L0
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(pendingRequests.length, 1);
+  assert.deepEqual(reconcileBodies[0], {a: 'T2', 'layer:la': 'L0'});
+
+  // Status poll arriving while reconcile loop is active must be ignored!
+  host.syncActiveTakesFromStatus({ok: true, active_takes: {a: 'STALE', 'layer:la': 'STALE'}});
+  assert.notEqual(host.activeTakes.a, 'STALE');
+
+  // Press Redo BEFORE the first request resolves!
+  host.redo(); // wants T3, L1 again
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(pendingRequests.length, 1, 'must not send a second concurrent reconcile while first is in flight');
+
+  // Resolve first request (disk is now T2/L0); loop must automatically send follow-up to T3/L1.
+  pendingRequests.shift()();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(pendingRequests.length, 1, 'follow-up reconcile must be sent after first resolves');
+  assert.deepEqual(reconcileBodies[1], {a: 'T3', 'layer:la': 'L1'});
+
+  pendingRequests.shift()();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(pendingRequests.length, 0);
+  assert.equal(maxInFlight, 1, 'at most one reconcile request may be in flight at any time');
+  assert.deepEqual(diskState, {a: 'T3', 'layer:la': 'L1'});
+  assert.deepEqual(host.activeTakes, {a: 'T3', 'layer:la': 'L1'});
+
+  // 2. Rapid Undo x3 (T3 -> T2 -> T1 -> T0): T1 is coalesced; disk converges to T0/L0.
+  reconcileBodies.length = 0;
+  host.undo(); // -> T2, L0 (starts request 1)
+  await new Promise((r) => setTimeout(r, 0));
+  host.undo(); // -> T1, L0 (coalesced)
+  host.undo(); // -> T0, L0 (overwrites desired target)
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(pendingRequests.length, 1);
+  assert.deepEqual(reconcileBodies[0], {a: 'T2', 'layer:la': 'L0'});
+
+  pendingRequests.shift()();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(pendingRequests.length, 1);
+  assert.deepEqual(reconcileBodies[1], {a: 'T0'}, 'intermediate T1 must be coalesced into final T0 (layer:la already L0)');
+
+  pendingRequests.shift()();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(pendingRequests.length, 0);
+  assert.equal(maxInFlight, 1);
+  assert.deepEqual(diskState, {a: 'T0', 'layer:la': 'L0'});
+  assert.deepEqual(host.activeTakes, {a: 'T0', 'layer:la': 'L0'});
+
+  // 3. reconcileMissingNote formats deleted layer takes clearly.
+  const missingLayerMsg = reconcileMissingNote(initialDoc, [
+    {key: 'layer:la', kind: 'layer', id: 'la', created: '2026-12-05T10:15:00'},
+  ]);
+  assert.match(missingLayerMsg, /clip 1 layer la take 12-05 10:15 \(2026-12-05T10:15:00\)/);
+});

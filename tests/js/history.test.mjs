@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {EditHistory, TimelineHistory, activeTakesDiff, editLabel, historyShortcut, editingSnapshot, withLiveReceipts} from '../../web/h3c_history.mjs?v=beac86864965';
-import {Studio} from '../../web/h3c_studio.mjs?v=94a05e1858a2';
+import {EditHistory, TimelineHistory, activeTakesDiff, editLabel, historyShortcut, editingSnapshot, withLiveReceipts} from '../../web/h3c_history.mjs?v=85e34f625e6d';
+import {Studio} from '../../web/h3c_studio.mjs?v=80e103ef334c';
 
 const state = (prompt = '', boxes = [{id:'a', prompt, frames:124, seed:1}]) => ({timeline:{prompt:'', boxes}, settings:{width:960}});
 
@@ -247,8 +247,8 @@ test('activeTakesDiff detects only changed or vacated takes and skips identical 
   assert.deepEqual(activeTakesDiff({a: 't1', b: 't2'}, {a: null, b: 't2'}), {a: 't1'});
   assert.deepEqual(activeTakesDiff({a: null, b: 't2'}, {a: 't1', b: 't2'}), {a: null});
   assert.deepEqual(
-    activeTakesDiff({a: 't1', 'bridge:b': 'tb1', 'patch:p1': 'tp1'}, {a: 't2', 'bridge:b': 'tb1', 'patch:p1': null}),
-    {a: 't1', 'patch:p1': 'tp1'},
+    activeTakesDiff({a: 't1', 'bridge:b': 'tb1', 'layer:l1': 'tl1', 'patch:p1': 'tp1'}, {a: 't2', 'bridge:b': 'tb1', 'layer:l1': null, 'patch:p1': null}),
+    {a: 't1', 'layer:l1': 'tl1', 'patch:p1': 'tp1'},
   );
 });
 
@@ -268,4 +268,15 @@ test('patchCurrent backfills active_takes without creating an undo entry and edi
   assert.equal(editLabel(history.value, bridgeSwitched), 'Switch bridge 1 take');
   const patchSwitched = {...state('shot'), active_takes: {a: 't1', 'patch:p1': 'tp1'}};
   assert.equal(editLabel(history.value, patchSwitched), 'Switch patch take');
+  const withLayer = {
+    timeline: {prompt: '', boxes: [{id: 'a', prompt: 'shot', frames: 124, seed: 1, layers: [{id: 'l1', prompt: 'alt', seed: 2}]}]},
+    settings: {width: 960},
+    active_takes: {a: 't1', 'layer:l1': null},
+  };
+  const layerSwitched = {...withLayer, active_takes: {a: 't1', 'layer:l1': 'tl1'}};
+  assert.equal(editLabel(withLayer, layerSwitched), 'Switch clip 1 layer take');
+  assert.equal(editLabel(layerSwitched, withLayer), 'Clear clip 1 layer take');
+  const orphanLayerSwitched = {...state('shot'), active_takes: {a: 't1', 'layer:orphan': 'tl2'}};
+  assert.equal(editLabel(history.value, orphanLayerSwitched), 'Switch layer take');
+  assert.equal(editLabel(orphanLayerSwitched, history.value), 'Clear layer take');
 });
