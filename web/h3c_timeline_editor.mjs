@@ -14,7 +14,7 @@ import * as videoLayers from './h3c_layers.mjs?v=368cf386ba7a';
 import { AudioLanes } from './h3c_audio_lanes.mjs?v=01c89660bf23';
 import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides, resolveLoopTargetInfo } from './h3c_shot_preview.mjs?v=368cf386ba7a';
 import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=7a5596721c37';
-import {StillBatchControl} from './h3c_still_batch.mjs?v=63103e18df68';
+import {StillBatchControl} from './h3c_still_batch.mjs?v=2c1e25f31c33';
 import { splitBox, splitTiming } from './h3c_shot_split.mjs?v=d86dcc67ce66';
 import { fillReferenceSwitches } from './h3c_reference_switches.mjs?v=024e8683e343';
 import { ReferenceReplacements } from './h3c_reference_replacements.mjs?v=9c6fabdb20ee';
@@ -3938,9 +3938,10 @@ export class TimelineEditor {
     this.renderHead();
     this.renderPanelInfo();
     try {
-      await this.host.queueSteps(steps);
-      return true;
+      const result = await this.host.queueSteps(steps);
+      return !result?.preflightBlocked;
     } catch (error) {
+      if (error?.preflightBlocked) return false;
       this.setStatus({ok: false, error: `Could not queue: ${error?.message ?? error}`});
       return false;
     } finally {
@@ -4155,9 +4156,10 @@ export class TimelineEditor {
           : layer != null
             ? [layer]
             : [];
-      await this.host.queue(count, box, bridge, receipt, ...extra);
-      return true;
+      const result = await this.host.queue(count, box, bridge, receipt, ...extra);
+      return !result?.preflightBlocked;
     } catch (error) {
+      if (error?.preflightBlocked) return false;
       this.setStatus({ ok: false, error: `Could not queue: ${error?.message ?? error}` });
       return false;
     } finally {

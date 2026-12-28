@@ -162,7 +162,7 @@ test('the progress text counts runs the feed has not queued', () => {
     'Render stopped after a failed run.');
   const failed = watchEvent(idle, 'execution_error', {node_id: '9', node_type: 'Refine', exception_message: 'No memory'});
   assert.equal(progressText(failed, null, () => '', {held: 0, note: '69 runs left.'}),
-    'Render failed: Refine: No memory 69 runs left.');
+    'Render failed: Refine: No memory — Check the failing node settings or ComfyUI log, then retry. 69 runs left.');
 });
 
 test('reconcile requires two consecutive gone strikes and recovers when follow-up returns queued or success', async context => {

@@ -8,7 +8,7 @@ import {preparationOf, requiredAssets} from './h3c_reference_preparation.mjs?v=5
 import {decorateIcon, setIconLabel} from './h3c_icons.mjs?v=1f3366d94644';
 import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=7a0ce54141c4';
 import {createLiveAnnouncer} from './h3c_a11y.mjs?v=2aee169d3785';
-import {stageLabel, formatDuration, estimateRemainingMs, watchStatus} from './h3c_render_watch.mjs?v=02c72ef66e6b';
+import {stageLabel, formatDuration, estimateRemainingMs, watchStatus} from './h3c_render_watch.mjs?v=dd30d03f7270';
 
 const TERMINAL_STATES = new Set(['complete', 'failed', 'cancelled']);
 const STYLE_ID = 'h3c-still-batch-style';
