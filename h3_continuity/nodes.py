@@ -1931,6 +1931,93 @@ def ordered_parts(manifest, spliced=(), replaced=(), *, timeline=None, loop_trim
     return parts
 
 
+def _slice_parts_to_range(parts, in_frame, out_frame):
+    """Slice a list of `(entry, first, count, inserted[, label])` parts to `[in_frame, out_frame)`."""
+    total_frames = sum(part[2] for part in parts)
+    if out_frame > total_frames:
+        raise ValueError(
+            f"Export range out_frame ({out_frame}) exceeds timeline length ({total_frames} frames)."
+        )
+    sliced = []
+    cursor = 0
+    for part in parts:
+        entry, first, count, inserted = part[:4]
+        label = part[4] if len(part) > 4 else f"segment {entry['index'] if isinstance(entry, dict) and 'index' in entry else '?'}"
+        part_end = cursor + count
+        lo = max(in_frame, cursor)
+        hi = min(out_frame, part_end)
+        if hi > lo:
+            if entry is None or not entry.get("video"):
+                raise ValueError(
+                    f"Cannot export range [{in_frame}, {out_frame}): {label} has no saved frames."
+                )
+            sliced.append((entry, first + (lo - cursor), hi - lo, inserted))
+        cursor = part_end
+    if not sliced:
+        raise ValueError(f"Export range [{in_frame}, {out_frame}) contains no frames.")
+    return sliced
+
+
+def _ordered_parts_for_range(manifest, spliced, replaced, in_frame, out_frame, *, timeline=None):
+    """Build ordered video/audio parts sliced to `[in_frame, out_frame)`, allowing unrendered boxes outside the range."""
+    if timeline is None:
+        ordered = ordered_parts(manifest, spliced, replaced, timeline=None, loop_trim=False)
+        return _slice_parts_to_range(ordered, in_frame, out_frame)
+    from . import timeline as rules
+
+    segments = manifest["segments"]
+    by_box = {(entry.get("timeline") or {}).get("box"): entry for entry in segments}
+    by_index = {entry["index"]: entry for entry in segments if "index" in entry}
+    inserting = [entry for entry in spliced if (entry.get("timeline") or {}).get("mode", "insert") != "edit"]
+    editing = [entry for entry in spliced if (entry.get("timeline") or {}).get("mode") == "edit"]
+    leading = {entry["box"]: entry for entry in inserting}
+    all_replacing = [*editing, *replaced]
+    candidates = {entry["box"]: entry for entry in all_replacing}
+    box_indices = {box.id: idx for idx, box in enumerate(timeline.boxes)}
+    cuts = {}
+    for candidate in all_replacing:
+        after_idx = box_indices.get(candidate["box"])
+        if after_idx is None:
+            continue
+        before_idx = rules.previous_index(timeline, after_idx)
+        if before_idx is None:
+            label = candidate.get("candidate") or candidate.get("box")
+            raise ValueError(f"H3 Timeline: replacement {label} has no saved boxes on both sides")
+        record = candidate["timeline"]
+        cuts[after_idx] = (record["right"], cuts.get(after_idx, (0, 0))[1])
+        cuts[before_idx] = (cuts.get(before_idx, (0, 0))[0], record["left"])
+    ti_list = getattr(timeline, "trim_in", None) or []
+    to_list = getattr(timeline, "trim_out", None) or []
+    virtual_parts = []
+    for b_idx, box in enumerate(timeline.boxes):
+        box_id = box.id
+        entry = by_box.get(box_id) or by_index.get(b_idx + 1)
+        if box_id in leading:
+            virtual_parts.append((leading[box_id], 0, store.played_frames(leading[box_id]), True, f"bridge before {box_id}"))
+        if box_id in candidates:
+            virtual_parts.append((candidates[box_id], 0, store.played_frames(candidates[box_id]), False, f"bridge before {box_id}"))
+        start, end = cuts.get(b_idx, (0, 0))
+        if entry is not None:
+            total_played = store.played_frames(entry)
+            trim_in = 0
+            trim_end = total_played
+            if "stack" not in entry:
+                if b_idx < len(ti_list) and ti_list[b_idx]:
+                    trim_in = int(ti_list[b_idx])
+                if b_idx < len(to_list) and to_list[b_idx] is not None:
+                    trim_end = min(total_played, int(to_list[b_idx]))
+            first = trim_in + start
+            count = (trim_end - trim_in) - start - end
+            if count < 1:
+                raise ValueError(f"H3 Timeline: replacements leave no frame of segment {entry['index']}")
+            virtual_parts.append((entry, first, count, False, f"clip {b_idx + 1} ({box_id})"))
+        else:
+            vis = max(0, rules.visible_frames(timeline, b_idx) - start - end)
+            if vis > 0:
+                virtual_parts.append((None, 0, vis, False, f"clip {b_idx + 1} ({box_id})"))
+    return _slice_parts_to_range(virtual_parts, in_frame, out_frame)
+
+
 def _entry_trim_bounds(entry, box_id, timeline=None, box_indices=None):
     """(base_in, visible_frames) for `entry` in its clip's local frame coordinates."""
     if "stack" in entry:
@@ -2364,11 +2451,17 @@ def _plan_full_video(folder, name, manifest, crf, spliced, soundtrack, replaced,
     """(what to encode, None), or (None, why the full video can't be built). Holds no files open."""
     spec = delivery or media.resolve_delivery_spec(None, default_crf=crf, check_available=False)
     dkey = media.delivery_fingerprint_key(spec)
+    in_frame = spec.get("in_frame")
+    out_frame = spec.get("out_frame")
+    has_range = in_frame is not None and out_frame is not None
+    if has_range:
+        loop_trim = False
     segments = manifest["segments"]
-    if not segments:
+    if not segments and not (has_range and spliced):
         return None, "Full video not rebuilt: no segments are saved."
-    if [e["index"] for e in segments] != list(range(1, len(segments) + 1)):
-        return None, "Full video not rebuilt: generate the missing earlier boxes first."
+    if not (has_range and timeline is not None):
+        if [e["index"] for e in segments] != list(range(1, len(segments) + 1)):
+            return None, "Full video not rebuilt: generate the missing earlier boxes first."
     missing = [str(e["index"]) for e in segments if not e.get("video")]
     if missing:
         return None, (f"Full video not rebuilt: {_plural(len(missing), 'segment')} {', '.join(missing)} "
@@ -2389,7 +2482,10 @@ def _plan_full_video(folder, name, manifest, crf, spliced, soundtrack, replaced,
                                                             blend_seams=True, loop_trim=loop_trim,
                                                             cut_transitions=ct_fp, delivery_key=dkey))
     try:
-        ordered = ordered_parts(manifest, spliced, replaced, timeline=timeline, loop_trim=loop_trim)
+        if has_range:
+            ordered = _ordered_parts_for_range(manifest, spliced, replaced, in_frame, out_frame, timeline=timeline)
+        else:
+            ordered = ordered_parts(manifest, spliced, replaced, timeline=timeline, loop_trim=loop_trim)
     except ValueError as error:
         return None, _not_rebuilt(error)
     raw_seams = _video_seams(folder, ordered)
@@ -2429,6 +2525,7 @@ def _plan_full_video(folder, name, manifest, crf, spliced, soundtrack, replaced,
         transitions=raw_transitions if has_active_transitions else None,
     )
     return {"folder": folder, "name": name, "manifest": manifest, "segments": copy.deepcopy(segments),
+            "segment_indices": [seg["index"] for seg in segments] if has_range else None,
             "bridges": [copy.deepcopy(entry) for entry in [*spliced, *replaced]], "sources": sources,
             "fingerprint": fingerprint, "master_fingerprint": master_fingerprint,
             "blend_seams": blend_seams, "preset": preset, "has_active_seams": has_active_seams,
@@ -2567,7 +2664,12 @@ def _finish_full_video(plan):
         latest = store.load_manifest(folder)
         restack = plan.get("restack")
         view = restack(folder, latest, plan["crf"], make=False) if restack is not None else latest
-        joined = [entry for entry in view["segments"] if 1 <= entry["index"] <= len(plan["segments"])]
+        plan_indices = plan.get("segment_indices")
+        if plan_indices is not None:
+            index_set = set(plan_indices)
+            joined = [entry for entry in view["segments"] if entry["index"] in index_set]
+        else:
+            joined = [entry for entry in view["segments"] if 1 <= entry["index"] <= len(plan["segments"])]
         if (joined != plan["segments"] or store.full_video_fingerprint(
                 folder, {**view, "segments": joined}, plan["bridges"], plan["sources"],
                 blend_seams=verify_blend, loop_trim=loop_trim, cut_transitions=ct_fp, delivery_key=dkey) != expected_fp):

@@ -2759,12 +2759,94 @@ def request_status(body, *, materialize=False, materialize_video=None, include_c
         return {"ok": False, "error": str(error)}
 
 
+def _range_scope(parsed, manifest, spliced, replaced, in_frame, out_frame):
+    """Compute `(total_frames, box_indices, range_spliced, range_replaced)` overlapping `[in_frame, out_frame)`."""
+    box_idx_by_id = {box.id: idx for idx, box in enumerate(parsed.boxes)}
+    if parsed.tracks is not None:
+        from . import tracks as _tracks
+        active_bridge_ids = {e["box"] for e in spliced}
+        spans = _tracks.output_spans(_tracks.document(parsed))
+        total_frames = spans[-1]["outputEnd"] if spans else 0
+        if out_frame > total_frames:
+            return total_frames, set(), [], []
+        rows = track_output.edit_list(
+            parsed, manifest, loop_trim=False, active_bridges=active_bridge_ids,
+            in_frame=in_frame, out_frame=out_frame,
+        )
+        range_boxes = set()
+        used_bridges = set()
+        for row in rows:
+            for src in row["sources"]:
+                sid = src["id"]
+                if sid in box_idx_by_id:
+                    range_boxes.add(box_idx_by_id[sid])
+                elif isinstance(sid, str) and sid.startswith("bridge:"):
+                    used_bridges.add(sid.removeprefix("bridge:"))
+            snd = row.get("sound")
+            if snd in box_idx_by_id:
+                range_boxes.add(box_idx_by_id[snd])
+            elif isinstance(snd, str) and snd.startswith("bridge:"):
+                used_bridges.add(snd.removeprefix("bridge:"))
+            if row.get("bridgeId"):
+                used_bridges.add(row["bridgeId"])
+        range_spliced = [e for e in spliced if e.get("box") in used_bridges]
+        return total_frames, range_boxes, range_spliced, []
+
+    inserting = {e["box"]: e for e in spliced if (e.get("timeline") or {}).get("mode", "insert") != "edit"}
+    editing = {e["box"]: e for e in spliced if (e.get("timeline") or {}).get("mode") == "edit"}
+    replaced_map = {e["box"]: e for e in replaced}
+    box_spans = {}
+    cursor = 0
+    range_boxes = set()
+    used_spliced_ids = set()
+    used_replaced_ids = set()
+    for idx, box in enumerate(parsed.boxes):
+        bid = box.id
+        if bid in inserting:
+            b_len = store.played_frames(inserting[bid])
+            if cursor < out_frame and cursor + b_len > in_frame:
+                used_spliced_ids.add(bid)
+            cursor += b_len
+        vis = rules.visible_frames(parsed, idx)
+        box_spans[idx] = (cursor, cursor + vis)
+        if cursor < out_frame and cursor + vis > in_frame:
+            range_boxes.add(idx)
+        cursor += vis
+    total_frames = cursor
+    if out_frame > total_frames:
+        return total_frames, set(), [], []
+    for bid, entry in [*editing.items(), *replaced_map.items()]:
+        after_idx = box_idx_by_id.get(bid)
+        if after_idx is None:
+            continue
+        before_idx = rules.previous_index(parsed, after_idx)
+        if before_idx is None:
+            continue
+        cut = box_spans[after_idx][0]
+        rec = entry.get("timeline") or {}
+        left_n = int(rec.get("left") or 0)
+        right_n = int(rec.get("right") or 0)
+        if cut - left_n < out_frame and cut + right_n > in_frame:
+            range_boxes.add(before_idx)
+            range_boxes.add(after_idx)
+            if bid in editing:
+                used_spliced_ids.add(bid)
+            if bid in replaced_map:
+                used_replaced_ids.add(bid)
+    range_spliced = [e for e in spliced if e.get("box") in used_spliced_ids]
+    range_replaced = [e for e in replaced if e.get("box") in used_replaced_ids]
+    return total_frames, range_boxes, range_spliced, range_replaced
+
+
 def expected_video_export(body, manifest, delivery_spec):
     """Return `(track_mode, [(manifest_key, expected_fingerprint), ...])` for a video export request."""
     quality = body.get("quality", "draft")
     parsed, folder, known, context = read_request(body)
     effective_crf = delivery_spec["crf"] if delivery_spec.get("crf") is not None else FULL_VIDEO_CRF
     is_default_mp4 = bool(delivery_spec.get("is_default_mp4", True))
+    in_frame = delivery_spec.get("in_frame")
+    out_frame = delivery_spec.get("out_frame")
+    has_range = in_frame is not None and out_frame is not None
     pin_audio = bool(known.get("pin_target_audio"))
     bridge_known = bridges.settings(
         known.get("width"), known.get("height"), context,
@@ -2799,32 +2881,38 @@ def expected_video_export(body, manifest, delivery_spec):
     view = manifest
     if parsed.layers or has_edits:
         view, _ = stacks.substitute(folder, parsed, manifest, count, effective_crf, partial=True, make=False)
-    joined = {**view, "segments": store.placed(view, count)}
     current_takes = replacement_candidates.takes(folder, parsed, manifest) if parsed.replacements else None
     _, replaced, _ = replacement_states(
         folder, parsed, manifest, set(range(count)), bridge_known, current_takes=current_takes,
     )
+    if has_range:
+        _, range_boxes, use_spliced, use_replaced = _range_scope(parsed, view, spliced, replaced, in_frame, out_frame)
+        wanted_indices = {i + 1 for i in range_boxes}
+        joined = {**view, "segments": [e for e in store.placed(view, count) if e["index"] in wanted_indices]}
+    else:
+        use_spliced, use_replaced = spliced, replaced
+        joined = {**view, "segments": store.placed(view, count)}
     soundtrack = audio_tracks.marked(parsed, manifest.get("reference_audio"))
     sources = audio_tracks.soundtrack_sources(soundtrack)
-    loop_trim = rules.is_loop_trim_active(parsed)
+    loop_trim = False if has_range else rules.is_loop_trim_active(parsed)
     from . import cut_transitions as ct
     ct_fp = ct.fingerprint_payload(getattr(parsed, "cut_transitions", None))
     dkey = media.delivery_fingerprint_key(delivery_spec)
     if not is_default_mp4:
         fp = store.full_video_fingerprint(
-            folder, joined, [*spliced, *replaced], sources,
+            folder, joined, [*use_spliced, *use_replaced], sources,
             blend_seams=(quality == "master"), loop_trim=loop_trim,
             cut_transitions=ct_fp, delivery_key=dkey,
         )
         return False, [("delivery_video", fp)]
     master_fp = store.full_video_fingerprint(
-        folder, joined, [*spliced, *replaced], sources,
+        folder, joined, [*use_spliced, *use_replaced], sources,
         blend_seams=True, loop_trim=loop_trim, cut_transitions=ct_fp,
     )
     if quality == "master":
         return False, [("full_video", master_fp)]
     draft_fp = store.full_video_fingerprint(
-        folder, joined, [*spliced, *replaced], sources,
+        folder, joined, [*use_spliced, *use_replaced], sources,
         blend_seams=False, loop_trim=loop_trim, cut_transitions=ct_fp,
     )
     return False, [("full_video", master_fp), ("draft_video", draft_fp)]
@@ -2854,6 +2942,12 @@ def request_video_build(body, *, managed_owner=None, cancelled=None):
                                     trigger_words=known.get("trigger_words"))
     effective_crf = delivery_spec["crf"] if delivery_spec.get("crf") is not None else FULL_VIDEO_CRF
     is_default_mp4 = bool(delivery_spec.get("is_default_mp4", True))
+    in_frame = delivery_spec.get("in_frame")
+    out_frame = delivery_spec.get("out_frame")
+    has_range = in_frame is not None and out_frame is not None
+    range_boxes = set()
+    range_spliced = []
+    range_replaced = []
     try:
         # Hold sequence_lock ONLY for loading/aligning manifest and eligibility validation (make=False).
         with continuity.sequence_lock(folder):
@@ -2892,7 +2986,35 @@ def request_video_build(body, *, managed_owner=None, cancelled=None):
             soundtrack = audio_tracks.marked(parsed, manifest.get('reference_audio'))
             if unchecked:
                 return {"ok": False, "error": unchecked}
-            if quality == "master" or not is_default_mp4:
+            if has_range:
+                total_frames, range_boxes, range_spliced, range_replaced = _range_scope(
+                    parsed, view, spliced, replaced, in_frame, out_frame
+                )
+                if out_frame > total_frames:
+                    return {
+                        "ok": False,
+                        "error": f"Export range out_frame ({out_frame}) exceeds timeline length ({total_frames} frames).",
+                    }
+                range_missing = missing & range_boxes
+                if range_missing:
+                    return {"ok": False, "error": _missing_media_error(parsed, range_missing)}
+                range_unrendered = sorted(
+                    i for i in range_boxes if i not in done and i not in kept and i not in missing
+                )
+                if range_unrendered:
+                    labels = [f"clip {i + 1} ({parsed.boxes[i].id})" for i in range_unrendered]
+                    noun = "clip" if len(labels) == 1 else "clips"
+                    return {
+                        "ok": False,
+                        "error": f"Cannot export range [{in_frame}, {out_frame}): render {noun} {', '.join(labels)} first.",
+                    }
+                range_waiting = (
+                    stacks.waiting(folder, parsed, manifest, count, indices=range_boxes)
+                    if parsed.layers else []
+                )
+                if range_waiting:
+                    return {"ok": False, "error": " ".join(range_waiting)}
+            elif quality == "master" or not is_default_mp4:
                 if missing:
                     return {"ok": False, "error": _missing_media_error(parsed, missing)}
                 if not complete:
@@ -2905,7 +3027,7 @@ def request_video_build(body, *, managed_owner=None, cancelled=None):
         sync_error = ""
         if track_mode:
             active_bridge_ids = {e['box'] for e in spliced}
-            mode = 'full' if complete and not waiting else ('partial' if parsed.video_slices else 'so_far')
+            mode = 'full' if (has_range or (complete and not waiting)) else ('partial' if parsed.video_slices else 'so_far')
             build_q = quality if mode == 'full' else 'draft'
             if mode == 'full' and build_q == 'draft' and is_default_mp4:
                 m_rec, _, _ = track_output.ensure(folder, name, parsed, manifest, effective_crf, 'full', make=False, quality='master',
@@ -2923,31 +3045,37 @@ def request_video_build(body, *, managed_owner=None, cancelled=None):
         else:
             if parsed.layers or has_edits:
                 view, waiting = stacks.substitute(folder, parsed, manifest, count, effective_crf, partial=True, make=True)
-            if complete and not waiting:
-                joined = {**view, "segments": store.placed(view, count)}
+            if has_range or (complete and not waiting):
+                if has_range:
+                    wanted_indices = {i + 1 for i in range_boxes}
+                    joined = {**view, "segments": [e for e in store.placed(view, count) if e["index"] in wanted_indices]}
+                    use_spliced, use_replaced = range_spliced, range_replaced
+                else:
+                    joined = {**view, "segments": store.placed(view, count)}
+                    use_spliced, use_replaced = spliced, replaced
                 sources = audio_tracks.soundtrack_sources(soundtrack)
-                loop_trim = rules.is_loop_trim_active(parsed)
+                loop_trim = False if has_range else rules.is_loop_trim_active(parsed)
                 from . import cut_transitions as ct
                 ct_fp = ct.fingerprint_payload(getattr(parsed, "cut_transitions", None))
                 dkey = media.delivery_fingerprint_key(delivery_spec)
                 if is_default_mp4:
-                    saved_master = store.current_full_video(folder, joined, [*spliced, *replaced], sources,
+                    saved_master = store.current_full_video(folder, joined, [*use_spliced, *use_replaced], sources,
                                                             key="full_video", blend_seams=True, loop_trim=loop_trim,
                                                             cut_transitions=ct_fp)
                 else:
-                    saved_master = store.current_full_video(folder, joined, [*spliced, *replaced], sources,
+                    saved_master = store.current_full_video(folder, joined, [*use_spliced, *use_replaced], sources,
                                                             key="delivery_video", blend_seams=(quality == "master"),
                                                             loop_trim=loop_trim, cut_transitions=ct_fp,
                                                             delivery_key=dkey)
                 if saved_master is None:
                     kind = "full" if quality == "master" else "draft"
                     saved_target = (None if (kind == "full" or not is_default_mp4) else
-                                    store.current_full_video(folder, joined, [*spliced, *replaced], sources,
+                                    store.current_full_video(folder, joined, [*use_spliced, *use_replaced], sources,
                                                              key="draft_video", blend_seams=False, loop_trim=loop_trim,
                                                              cut_transitions=ct_fp))
                     if saved_target is None:
-                        note = continuity.rebuild_full_video(folder, name, joined, effective_crf, spliced, soundtrack,
-                                                             managed_owner=managed_owner, replaced=replaced, background=True,
+                        note = continuity.rebuild_full_video(folder, name, joined, effective_crf, use_spliced, soundtrack,
+                                                             managed_owner=managed_owner, replaced=use_replaced, background=True,
                                                              kind=kind, restack=restack, loop_trim=loop_trim, timeline=parsed,
                                                              delivery=delivery_spec)
                         check_kind = kind if is_default_mp4 else "delivery"

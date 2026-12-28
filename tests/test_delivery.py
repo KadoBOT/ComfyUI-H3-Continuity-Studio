@@ -178,6 +178,49 @@ class DeliveryRegistryAndProbingTest(unittest.TestCase):
             delivery.delivery_fingerprint_key(mix_unprotected),
         )
 
+    def test_resolve_delivery_spec_in_out_range_validation_and_fingerprint(self):
+        default_spec = delivery.resolve_delivery_spec({"quality": "master"}, check_available=False)
+        self.assertIsNone(default_spec["in_frame"])
+        self.assertIsNone(default_spec["out_frame"])
+        self.assertTrue(default_spec["is_default_mp4"])
+        self.assertIsNone(delivery.delivery_fingerprint_key(default_spec))
+
+        ranged = delivery.resolve_delivery_spec(
+            {"quality": "master", "in_frame": 12, "out_frame": 60}, check_available=False
+        )
+        self.assertEqual(ranged["in_frame"], 12)
+        self.assertEqual(ranged["out_frame"], 60)
+        self.assertFalse(ranged["is_default_mp4"])
+        fp1 = delivery.delivery_fingerprint_key(ranged)
+        self.assertIsNotNone(fp1)
+        self.assertEqual(fp1["in_frame"], 12)
+        self.assertEqual(fp1["out_frame"], 60)
+
+        ranged2 = delivery.resolve_delivery_spec(
+            {"quality": "master", "in_frame": 12, "out_frame": 72}, check_available=False
+        )
+        self.assertNotEqual(fp1, delivery.delivery_fingerprint_key(ranged2))
+
+        # Non-ranged custom delivery omits in_frame/out_frame from fingerprint key (backward compatible)
+        prores = delivery.resolve_delivery_spec({"profile": "prores_422_hq_mov"}, check_available=False)
+        fp_prores = delivery.delivery_fingerprint_key(prores)
+        self.assertNotIn("in_frame", fp_prores)
+        self.assertNotIn("out_frame", fp_prores)
+
+        # Invalid range bounds must be rejected
+        for bad in (
+            {"in_frame": 10},
+            {"out_frame": 20},
+            {"in_frame": -1, "out_frame": 10},
+            {"in_frame": 20, "out_frame": 20},
+            {"in_frame": 30, "out_frame": 10},
+            {"in_frame": True, "out_frame": 10},
+            {"in_frame": 0, "out_frame": 10.5},
+            {"in_frame": "abc", "out_frame": 10},
+        ):
+            with self.assertRaises(ValueError, msg=f"Expected ValueError for {bad}"):
+                delivery.resolve_delivery_spec(bad, check_available=False)
+
         for bad in ("false", "true", 0, 1):
             with self.assertRaises(ValueError):
                 delivery.resolve_delivery_spec({"audio_clip_protection": bad}, check_available=False)
