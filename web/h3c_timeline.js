@@ -35,10 +35,10 @@ import {
 } from './h3c_batch_client.mjs?v=173172434044';
 import { DEFAULT_AHEAD, QueueFeed, feedNote, lookupRunState, lookupRunStates, queueAhead } from './h3c_queue_feed.mjs?v=e716477f6f11';
 import { ContinuousExportClient, parsePreflightResponse } from './h3c_continuous_export_client.mjs?v=b80a051ff4b3';
-import { studio } from './h3c_studio.mjs?v=e0f77a5d6c96';
+import { studio } from './h3c_studio.mjs?v=74f3c767a2f6';
 import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=1e0902736ec8';
 import { optionalSocketsExpanded, resolveTriggerWords, setOptionalSocketsExpanded, syncOptionalSockets } from './h3c_timeline_sockets.mjs?v=66def88fd31e';
-import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=b6c4e4ad13cf';
+import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=c1914b9c5049';
 import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=6fe0103688ad';
 import {referenceImageFile} from './h3c_reference_sources.mjs?v=36adfcf74e41';
 import { pictureRefs } from './h3c_pictures.mjs?v=b6c0d3e4bad8';
@@ -52,6 +52,7 @@ import {ProjectSession, cloneJSON, forkProject, parseJSON, projectErrorMessage, 
 import {registerProjectAssets} from './h3c_project_assets.mjs?v=e0d932525285';
 import {TimelineHistory, activeTakesDiff, dropReceipts, withLiveReceipts} from './h3c_history.mjs?v=b15ea56fe9b4';
 import {confirmRegeneration} from './h3c_regeneration.mjs?v=66a6c378db9f';
+import {openConfirmDialog} from './h3c_confirm_dialog.mjs?v=ea154c443b1e';
 import {findClipLoraRouter, compiledClipLoraRouter, wireClipLoraRouterGraph} from './h3c_lora_router.mjs?v=14c83c3c45f9';
 
 const AUTOSAVE_SETTING = 'H3Continuity.Autosave';
@@ -434,6 +435,11 @@ export class TimelineHost {
       // ComfyUI's Undo history records the graph on clicks and keys, and a Cast edit lands after its click. Unless the
       // edit is recorded when it lands, an Undo right after it also undoes the change before, and Redo loses the edit.
       undoStep: recordStep,
+      undo: () => this.undo(),
+      showUndoToast: (message, options = {}) => {
+        const shown = studio();
+        if (shown.host === this) shown.showUndoToast(message, {onUndo: () => this.undo(), ...options});
+      },
       editStory: (edit, onProgress) => this.editStory(edit, onProgress),
       runStoryCast: (opts) => this.runStoryCast(opts),
       cancelStoryJob: () => this.cancelStoryJob(),
@@ -2572,7 +2578,11 @@ export class TimelineHost {
   }
 
   jumpHistory(index) { this.history.restore(index); }
-  undo() { this.history.undo(); }
+  undo() {
+    const shown = studio();
+    if (shown.host === this) shown.hideUndoToast?.();
+    this.history.undo();
+  }
   redo() { this.history.redo(); }
 
   // Whether a batch is queued, running, or paused (or a legacy Render is still posting runs).
@@ -3494,9 +3504,21 @@ export class TimelineHost {
     this.node.setDirtyCanvas?.(true, true);
   }
 
+  _confirmDialogContainer() {
+    const shown = studio();
+    return shown?.host === this && shown?.root?.isConnected ? shown.root : document.body;
+  }
+
   confirmAudioUnlock() {
     const options={title:'Return to continuous audio?',message:'Clip-specific gaps and audio ordering will be removed.'};
-    return app.extensionManager?.dialog?.confirm?.(options) ?? window.confirm(`${options.title}\n\n${options.message}`);
+    return app.extensionManager?.dialog?.confirm?.(options) ?? openConfirmDialog({
+      title: options.title,
+      message: options.message,
+      confirmLabel: 'Return to continuous audio',
+      cancelLabel: 'Cancel',
+      danger: true,
+      container: this._confirmDialogContainer(),
+    });
   }
 
   async prepareRegeneration(box, count, rebuild) {
@@ -3521,7 +3543,14 @@ export class TimelineHost {
       return confirmRegeneration({body,box:id,count,rebuild,signal:controller.signal,
         snapshot:()=>stringifyJSON([this.requestBody(),this.project?.project?.revision]),
         request:(url,payload,options)=>this.stillRequest(url,payload,options),
-        confirm:options=>app.extensionManager?.dialog?.confirm?.(options)??window.confirm(`${options.title}\n\n${options.message}`)});
+        confirm:options=>app.extensionManager?.dialog?.confirm?.(options)??openConfirmDialog({
+          title: options.title,
+          message: options.message,
+          confirmLabel: options.confirmLabel ?? 'Regenerate',
+          cancelLabel: options.denyLabel ?? 'Cancel',
+          danger: true,
+          container: this._confirmDialogContainer(),
+        })});
     })();
     this.preflightPromise = run;
     try { return await run; } finally {

@@ -37,7 +37,7 @@ import {
   createPixelTrackAdapter,
   bindPointerDrag,
 } from './h3c_timeline_interactions.mjs?v=8e786f7233c0';
-import { placeClip } from './h3c_track_editor.mjs?v=498352aaa337';
+import { placeClip } from './h3c_track_editor.mjs?v=09a8d512f274';
 
 function scheduleScrubRaf(cb) {
   if (typeof globalThis.requestAnimationFrame === 'function') {
@@ -5243,7 +5243,6 @@ export class ExpandedTimeline {
           const trial = model.parseState(model.serialize(state));
           model.moveBox(trial, idx, delta, ctx);
           const stacked = trial.boxes.findIndex((_b, i) => continueAfterStack(trial, i));
-          if (stacked >= 0 && !globalThis.confirm?.(continueAfterStack(trial, stacked))) return;
           editor.host?.undoStep?.();
           const movedTo = model.moveBox(state, idx, delta, ctx);
           if (stacked >= 0) state.boxes[stacked + 1].cut = true;
@@ -5252,6 +5251,7 @@ export class ExpandedTimeline {
           editor.selectedIds = new Set([box.id]);
           editor.commit();
           editor.host?.undoStep?.();
+          if (stacked >= 0) editor.host?.showUndoToast?.(`Switched clip ${stacked + 2} to Cut after reorder`);
         }
       },
       onCancel: () => {

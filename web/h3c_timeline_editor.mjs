@@ -1,5 +1,5 @@
 import {decorateIcon,icon,setIconLabel} from './h3c_icons.mjs?v=e91c97b6efd3';
-import {TrackEditor} from './h3c_track_editor.mjs?v=498352aaa337';
+import {TrackEditor} from './h3c_track_editor.mjs?v=09a8d512f274';
 import {Pins, SwitchSection} from './h3c_switch_section.mjs?v=04e3bb4043b7';
 import {SceneMapSection} from './h3c_scene_map_panel.mjs?v=1d3f5d98d899';
 import * as tracks from './h3c_tracks.mjs?v=4b50c85b60ed';
@@ -7,7 +7,7 @@ import * as tracks from './h3c_tracks.mjs?v=4b50c85b60ed';
 // Plain DOM without ComfyUI imports; the host object connects it to the node.
 import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=3e1323c0dbef';
 import { promptSections, promptShots, writePromptSections } from './h3c_prompt_sections.mjs?v=1f35473e5668';
-import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=9e1947c28aa6';
+import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=e51400000f0a';
 import {compilePromptSpec, normalizePromptSpec, rawToPromptSpec} from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
 import * as model from './h3c_timeline_model.mjs?v=6fe0103688ad';
 import * as videoLayers from './h3c_layers.mjs?v=6fe0103688ad';
@@ -33,7 +33,7 @@ import { attachAccessibleSlider, formatFrameTime, formatTimecode, preserveHandle
 import { formatCastChanges } from './h3c_story_client.mjs?v=55d9da64a690';
 import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=27012eb71a6d';
 import { openBatchRenderDialog } from './h3c_batch_render.mjs?v=69ca99d865cb';
-import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=137e2a1543c6';
+import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=e70cb7963a84';
 import { bindPointerDrag, isSnapBypass, resolveSnap, resolveSnapFrame } from './h3c_timeline_interactions.mjs?v=8e786f7233c0';
 import { markCommittedNumberInput } from './h3c_history.mjs?v=b15ea56fe9b4';
 import { formatTriggerWordsNotice } from './h3c_timeline_sockets.mjs?v=66def88fd31e';
@@ -2230,20 +2230,17 @@ export class TimelineEditor {
     return true;
   }
 
-  detachPromptSpec({ skipConfirm = false } = {}) {
+  detachPromptSpec({ skipConfirm: _skipConfirm = false } = {}) {
     const video = this.video?.();
     if (this.readOnly.length || !video?.prompt_spec) return false;
     if (this.promptDraftsReady?.() === false) return false;
-    if (!skipConfirm && typeof globalThis.confirm === 'function'
-        && !globalThis.confirm(PROMPT_MODE_LABELS.detachConfirm)) {
-      return false;
-    }
     video.prompt = compilePromptSpec(video.prompt_spec, { carryMs: this.promptCarryMs() });
     delete video.prompt_spec;
     this.host?.undoStep?.();
     this.commit();
     this.host?.undoStep?.();
     this.renderPrompt();
+    this.host?.showUndoToast?.(`Detached clip from ${PROMPT_MODE_LABELS.structured}`);
     return true;
   }
 
@@ -2704,6 +2701,7 @@ export class TimelineEditor {
   // is asked first.
   move(delta) {
     if(this.promptDraftsReady?.()===false)return;
+    if(this.readOnly.length)return;
     if(tracks.enabled(this.state))return this.trackEditor.move(delta);
     this.syncSelectedIds();
     const context = this.host.context();
@@ -2715,7 +2713,6 @@ export class TimelineEditor {
       const order = step < 0 ? indices : [...indices].reverse();
       for (const idx of order) model.moveBox(trial, idx, step, context);
       const stacked = trial.boxes.findIndex((box, index) => videoLayers.continueAfterStack(trial, index));
-      if (stacked >= 0 && !globalThis.confirm?.(videoLayers.continueAfterStack(trial, stacked))) return;
       this.host.undoStep?.();
       for (const idx of order) model.moveBox(this.state, idx, step, context);
       if (stacked >= 0) this.state.boxes[stacked + 1].cut = true;
@@ -2724,17 +2721,22 @@ export class TimelineEditor {
       this.commit();
       this.host.undoStep?.();
       this.inspectClip();
+      if (stacked >= 0) this.host.showUndoToast?.(`Switched clip ${stacked + 2} to Cut after reorder`);
       return;
     }
+    const target = this.selected + delta;
+    if (target < 0 || target >= this.state.boxes.length) return;
     const trial = model.parseState(model.serialize(this.state));
     model.moveBox(trial, this.selected, delta, context);
     const stacked = trial.boxes.findIndex((box, index) => videoLayers.continueAfterStack(trial, index));
-    if (stacked >= 0 && !globalThis.confirm?.(videoLayers.continueAfterStack(trial, stacked))) return;
+    this.host.undoStep?.();
     this.selected = model.moveBox(this.state, this.selected, delta, context);
     this.selectionAnchor = this.selected;
     if (stacked >= 0) this.state.boxes[stacked + 1].cut = true;
     this.commit();
+    this.host.undoStep?.();
     this.inspectClip();
+    if (stacked >= 0) this.host.showUndoToast?.(`Switched clip ${stacked + 2} to Cut after reorder`);
   }
 
   duplicate() {
@@ -2762,13 +2764,16 @@ export class TimelineEditor {
     const targets = targetIds.map((id) => this.state.boxes.findIndex((b) => b.id === id)).filter((i) => i >= 0);
     if (!targets.length) return false;
     const multiVideo = targets.filter((idx) => (this.state.boxes[idx]?.layers?.length ?? 0) > 0);
-    if (multiVideo.length) {
-      const msg = targets.length === 1
-        ? `Delete clip ${targets[0] + 1} and its ${1 + this.state.boxes[targets[0]].layers.length} videos?`
-        : `Delete ${targets.length} selected clips (including ${multiVideo.length} with multiple videos)?`;
-      if (!globalThis.confirm?.(msg)) return false;
+    const undoMsg = multiVideo.length
+      ? (targets.length === 1
+        ? `Deleted clip ${targets[0] + 1} and its ${1 + this.state.boxes[targets[0]].layers.length} videos`
+        : `Deleted ${targets.length} clips (${multiVideo.length} with multiple videos)`)
+      : '';
+    if (tracks.enabled(this.state)) {
+      const ok = this.trackEditor.deleteSelected({ lift, ids: targetIds });
+      if (ok && undoMsg) this.host.showUndoToast?.(undoMsg);
+      return ok;
     }
-    if (tracks.enabled(this.state)) return this.trackEditor.deleteSelected({ lift, ids: targetIds });
     this.picked = null;
     this.host.undoStep?.();
     const descending = [...targets].sort((a, b) => b - a);
@@ -2782,6 +2787,7 @@ export class TimelineEditor {
     this.commit();
     this.host.undoStep?.();
     this.inspectClip();
+    if (undoMsg) this.host.showUndoToast?.(undoMsg);
     return true;
   }
 
@@ -6299,29 +6305,36 @@ export class TimelineEditor {
     return videoLayers.clampSwitch(trial, index) ? '' : 'This clip is too short for another swap with this fade.';
   }
 
-  // Adds a video to the selected clip. A Continue clip after it must become a Cut first, so that is asked.
+  // Adds a video to the selected clip. A Continue clip after it becomes a Cut and can be undone in one step.
   addVideo() {
     const index = this.selected;
     if (this.addVideoBlocked(index) || this.readOnly.length) return;
-    const question = videoLayers.continueAfterStack(this.state, index, true);
-    if (question) {
-      if (!globalThis.confirm?.(question)) return;
-      this.state.boxes[index + 1].cut = true;
-    }
+    const switchedContinue = Boolean(videoLayers.continueAfterStack(this.state, index, true));
+    this.host.undoStep?.();
+    if (switchedContinue) this.state.boxes[index + 1].cut = true;
     delete this.state.boxes[index].loop_to_start;
     this.picked = videoLayers.addVideo(this.state, index);
     this.commit();
+    this.host.undoStep?.();
+    if (switchedContinue) {
+      this.host.showUndoToast?.(`Added video to clip ${index + 1} and switched clip ${index + 2} to Cut`);
+    }
   }
 
   // Off keeps only the main video; the removed videos' prompts come back with Undo.
   toggleVideos(on) {
     if (on) return this.addVideo();
+    if (this.readOnly.length) return;
     const box = this.box(), others = box?.layers ?? [];
     if (!others.length) return;
-    if (!globalThis.confirm?.(`Remove ${others.length === 1 ? 'the other video' : `the other ${others.length} videos`} of clip ${this.selected + 1} and its switch?`)) return;
+    const count = others.length;
+    const clipNum = this.selected + 1;
+    this.host.undoStep?.();
     for (const layer of [...others]) videoLayers.removeVideo(this.state, this.selected, layer.id);
     this.picked = null;
     this.commit();
+    this.host.undoStep?.();
+    this.host.showUndoToast?.(`Removed ${count === 1 ? '1 other video' : `${count} other videos`} from clip ${clipNum}`);
   }
 
   // Off clears both frames, kept until the switch comes back on; on with nothing kept shows the empty pickers.
