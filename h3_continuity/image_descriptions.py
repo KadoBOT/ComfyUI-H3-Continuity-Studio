@@ -14,7 +14,7 @@ import secrets
 import shutil
 import tempfile
 import threading
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 
 import aiohttp
 import folder_paths
@@ -385,14 +385,14 @@ async def gpu_turn(candidates, free_vram):
             story_vram.end_turn(comfy, identity)
 
 
-async def _await_thread_to_completion(fn, *args):
-    """Run `fn(*args)` on a worker thread and wait for it to exit even if cancelled.
+async def _await_thread_to_completion(fn, *args, **kwargs):
+    """Run `fn(*args, **kwargs)` on a worker thread and wait for it to exit even if cancelled.
 
     Prevents releasing GPU barriers such as `H3C_StoryTurn` while the worker thread is
     still executing inference or its `finally:` VRAM cleanup. Re-raises the caller's
     `asyncio.CancelledError` once the worker thread has finished.
     """
-    task = asyncio.create_task(asyncio.to_thread(fn, *args))
+    task = asyncio.create_task(asyncio.to_thread(fn, *args, **kwargs))
     cancelled = None
     while not task.done():
         try:
@@ -414,12 +414,13 @@ async def _await_thread_to_completion(fn, *args):
 async def _local_vl_turn(*, comfy_available: bool = True, wait_timeout: float | None = None):
     """Acquire an H3C_StoryTurn queue barrier for local TextGenerateV2 continuity fallback.
 
-    Yields True when the caller may run `_run_local_textgen_vl` (either the H3C_StoryTurn barrier
-    is held, or ComfyUI's PromptServer is unavailable in host-only test environments). Yields False
-    when ComfyUI drops, interrupts, or delays the turn beyond `wait_timeout`.
+    Yields `(True, turn)` when the caller may run `_run_local_textgen_vl` (`turn` is the
+    acquired `story_vram.Turn` when running under ComfyUI, or `None` in host-only test
+    environments where ComfyUI's PromptServer is unavailable). Yields `(False, None)` when
+    ComfyUI drops, interrupts, or delays the turn beyond `wait_timeout`.
     """
     if not comfy_available:
-        yield True
+        yield True, None
         return
 
     from . import story_vram
@@ -428,24 +429,23 @@ async def _local_vl_turn(*, comfy_available: bool = True, wait_timeout: float | 
     try:
         comfy = story_vram.Comfy()
     except (ImportError, AttributeError):
-        yield True
+        yield True, None
         return
 
     identity = "local-vl-" + secrets.token_urlsafe(12)
-    acquired = False
+    turn = None
     try:
-        await asyncio.wait_for(
+        turn = await asyncio.wait_for(
             story_vram.take_turn(comfy, identity, lambda _message: None),
             timeout=timeout,
         )
-        acquired = True
     except TimeoutError:
         _log.warning(
             "Skipping local continuity vision fallback: timed out after %.2fs waiting for H3C_StoryTurn.",
             timeout,
         )
         story_vram.end_turn(comfy, identity)
-        yield False
+        yield False, None
         return
     except ValueError as exc:
         _log.warning(
@@ -453,17 +453,31 @@ async def _local_vl_turn(*, comfy_available: bool = True, wait_timeout: float | 
             exc,
         )
         story_vram.end_turn(comfy, identity)
-        yield False
+        yield False, None
         return
     except (ImportError, AttributeError):
         story_vram.end_turn(comfy, identity)
-        yield True
+        yield True, None
         return
 
+    entered_gpu = False
+    if turn is not None:
+        with turn._lock:
+            if not turn.interrupted.is_set() and turn.owns_gpu.is_set():
+                turn.in_process_gpu.set()
+                entered_gpu = True
+        if not entered_gpu:
+            story_vram.end_turn(comfy, identity)
+            yield False, None
+            return
+
     try:
-        yield True
+        yield True, turn
     finally:
-        if acquired:
+        if entered_gpu and turn is not None:
+            with turn._lock:
+                turn.in_process_gpu.clear()
+        if turn is not None:
             story_vram.end_turn(comfy, identity)
 
 
@@ -725,8 +739,27 @@ def _pngs_to_comfy_tensors(png_list):
     return tensors
 
 
-def _run_local_textgen_vl(model_name, png_list, system_prompt, user_prompt):
-    """Run local ComfyUI TextGenerateV2 on an installed Qwen3.5 VL model and always unload VRAM in finally."""
+def _release_local_clip(clip):
+    """Best-effort release of only this worker's local CLIP reference and patcher."""
+    if clip is None:
+        return
+    patcher = getattr(clip, 'patcher', None)
+    if patcher is None:
+        return
+    detach = getattr(patcher, 'detach', None)
+    if callable(detach):
+        detach()
+        return
+    unpatch = getattr(patcher, 'unpatch_model', None)
+    if callable(unpatch):
+        unpatch()
+
+
+def _run_local_textgen_vl(model_name, png_list, system_prompt, user_prompt, *, turn=None):
+    """Run local ComfyUI TextGenerateV2 on an installed Qwen3.5 VL model and guard VRAM cleanup in finally."""
+    if turn is not None and turn.interrupted.is_set():
+        return ''
+
     import comfy.model_management
     import nodes
 
@@ -749,6 +782,9 @@ def _run_local_textgen_vl(model_name, png_list, system_prompt, user_prompt):
     if not tensors:
         return ''
 
+    if turn is not None and turn.interrupted.is_set():
+        return ''
+
     clip = None
     try:
         try:
@@ -760,6 +796,9 @@ def _run_local_textgen_vl(model_name, png_list, system_prompt, user_prompt):
         except Exception:
             _log.exception("Local continuity vision failed to load model %s.", model_name)
             raise
+
+        if turn is not None and turn.interrupted.is_set():
+            return ''
 
         sampling_mode = {
             'sampling_mode': 'on',
@@ -791,13 +830,28 @@ def _run_local_textgen_vl(model_name, png_list, system_prompt, user_prompt):
         text = args[0] if isinstance(args, (tuple, list)) and args else str(args or '')
         return str(text or '').strip()
     finally:
+        local_clip = clip
         clip = None
+        lock = getattr(turn, '_lock', None)
+        guard = lock if lock is not None else nullcontext()
         try:
-            comfy.model_management.unload_all_models()
-            comfy.model_management.soft_empty_cache()
-            cleanup_ephemeral = getattr(comfy.model_management, 'cleanup_ephemeral_models', None)
-            if callable(cleanup_ephemeral):
-                cleanup_ephemeral()
+            with guard:
+                owns_gpu = turn is None or turn.owns_gpu.is_set()
+                if owns_gpu:
+                    local_clip = None
+                    comfy.model_management.unload_all_models()
+                    comfy.model_management.soft_empty_cache()
+                    cleanup_ephemeral = getattr(comfy.model_management, 'cleanup_ephemeral_models', None)
+                    if callable(cleanup_ephemeral):
+                        cleanup_ephemeral()
+                else:
+                    _release_local_clip(local_clip)
+                    local_clip = None
+                    _log.warning(
+                        "Local continuity vision (%s) skipped global VRAM unload because "
+                        "H3C_StoryTurn lost GPU ownership.",
+                        model_name,
+                    )
         except Exception:
             _log.warning(
                 "Local continuity vision cleanup failed after running model %s.",
@@ -1003,17 +1057,27 @@ async def describe_continuity(
                 async with _local_vl_turn(
                     comfy_available=comfy_available,
                     wait_timeout=local_turn_timeout,
-                ) as acquired:
+                ) as (acquired, turn):
                     if not acquired:
                         return _empty_continuity()
                     try:
-                        raw_reply = await _await_thread_to_completion(
-                            _run_local_textgen_vl,
-                            model_name,
-                            png_list,
-                            CONTINUITY_INSTRUCTION,
-                            user_content,
-                        )
+                        if turn is not None:
+                            raw_reply = await _await_thread_to_completion(
+                                _run_local_textgen_vl,
+                                model_name,
+                                png_list,
+                                CONTINUITY_INSTRUCTION,
+                                user_content,
+                                turn=turn,
+                            )
+                        else:
+                            raw_reply = await _await_thread_to_completion(
+                                _run_local_textgen_vl,
+                                model_name,
+                                png_list,
+                                CONTINUITY_INSTRUCTION,
+                                user_content,
+                            )
                     except Exception:
                         _log.exception(
                             "Local continuity vision fallback failed for model %s.",

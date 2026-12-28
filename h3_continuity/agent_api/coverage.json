@@ -857,6 +857,17 @@
       ],
       "source": "guide/output/full-video-and-projects.md"
     },
+    "in_out_range_export": {
+      "exposure": "tools",
+      "skills": [
+        "h3-continuity-api",
+        "h3-continuity-video"
+      ],
+      "tools": [
+        "h3_timeline_build_video"
+      ],
+      "source": "guide/automation/mcp.md"
+    },
     "seamless_loop_video": {
       "exposure": "tools",
       "skills": [
