@@ -1,6 +1,6 @@
 import {decorateIcon, icon} from './h3c_icons.mjs?v=1f3366d94644';
-import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=f07f46edb5a7';
-import {LibraryManager} from './h3c_library_manager.mjs?v=bc9125498c12';
+import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=c647716670ac';
+import {LibraryManager} from './h3c_library_manager.mjs?v=f5a25ec8c444';
 import {rememberDisclosures} from './h3c_switch_section.mjs?v=e48e1702b657';
 // The Studio: the page's one full-window view of a Timeline. While open it holds the editor's regions, and the linked
 // Story's actions, story and files, in its own layout, and it gives each one back to the place it came from when it
