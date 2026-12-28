@@ -1631,6 +1631,215 @@ class StudioBatchRunnerTest(unittest.IsolatedAsyncioTestCase):
             await self.runner.create_batch(bad_body)
         self.assertEqual(ctx.exception.status, 400)
 
+    async def test_unrendered_keep_seeds_preserves_randomized_box_and_layer_seeds(self):
+        tl = {
+            "version": 1,
+            "requires": ["video-layers-1"],
+            "prompt": "unrendered keep seeds",
+            "boxes": [
+                {
+                    "id": "b1",
+                    "frames": 73,
+                    "prompt": "c1",
+                    "seed": 777,
+                    "seed_mode": "randomize",
+                    "layers": [
+                        {"id": "l1", "prompt": "alt", "seed": 888, "seed_mode": "randomize"},
+                    ],
+                    "switch": {"start": "b1", "fade": 0, "cuts": [{"at": 36, "to": "l1"}]},
+                },
+                {
+                    "id": "b2",
+                    "frames": 73,
+                    "cut": True,
+                    "prompt": "c2",
+                    "seed": None,
+                    "seed_mode": "randomize",
+                },
+            ],
+        }
+
+        body = _make_batch_body(
+            sequence="seq_unrendered_keep_seeds",
+            mode="unrendered",
+            timeline_doc=tl,
+            steps=[
+                {"kind": "next", "label": "Run 1"},
+                {"kind": "next", "label": "Run 2"},
+                {"kind": "next", "label": "Run 3"},
+            ],
+        )
+        body["keep_seeds"] = True
+
+        # Verify _normalize_create_payload preserves keep_seeds and stamps keep_seed on each next step.
+        normalized = studio_batches._normalize_create_payload(body)
+        self.assertTrue(normalized["keep_seeds"])
+        self.assertTrue(all(s.get("keep_seed") is True for s in normalized["steps"]))
+
+        plans = iter([
+            # create_batch preflight
+            {"ok": True, "steps": [
+                {"kind": "box", "id": "b1", "number": 1, "role": "unrendered"},
+                {"kind": "layer", "id": "l1", "box_id": "b1", "box_number": 1, "role": "unrendered"},
+                {"kind": "box", "id": "b2", "number": 2, "role": "unrendered"},
+            ]},
+            # Step 0 dispatch (randomized box b1)
+            {"ok": True, "steps": [
+                {"kind": "box", "id": "b1", "number": 1, "role": "unrendered"},
+                {"kind": "layer", "id": "l1", "box_id": "b1", "box_number": 1, "role": "unrendered"},
+                {"kind": "box", "id": "b2", "number": 2, "role": "unrendered"},
+            ]},
+            # Step 1 dispatch after pause/resume (randomized layer l1)
+            {"ok": True, "steps": [
+                {"kind": "layer", "id": "l1", "box_id": "b1", "box_number": 1, "role": "unrendered"},
+                {"kind": "box", "id": "b2", "number": 2, "role": "unrendered"},
+            ]},
+            # Step 2 dispatch (randomized box b2 with seed=None -> must still roll a seed)
+            {"ok": True, "steps": [
+                {"kind": "box", "id": "b2", "number": 2, "role": "unrendered"},
+            ]},
+        ])
+        orig_prepare = studio_batches.prepare_batch_step
+        seen_keep_seeds = []
+
+        def spy_prepare(*args, **kwargs):
+            seen_keep_seeds.append(kwargs.get("keep_seeds"))
+            return orig_prepare(*args, **kwargs)
+
+        with (
+            mock.patch("h3_continuity.batch_plan.request", side_effect=lambda _body: next(plans)),
+            mock.patch("h3_continuity.studio_batches.prepare_batch_step", side_effect=spy_prepare),
+        ):
+            batch, created = await self.runner.create_batch(body)
+            self.assertTrue(created)
+            self.assertEqual(batch["state"], "running")
+            self.assertTrue(all(s.get("keep_seed") is True for s in batch["steps"]))
+            # Both preflight and step 0 dispatch saw keep_seeds=True.
+            self.assertEqual(seen_keep_seeds, [True, True])
+
+            row0 = self.server.prompt_queue.queue[0]
+            pid0 = row0[1]
+            tl0 = json.loads(row0[2]["1"]["inputs"]["timeline"])
+            self.assertEqual(tl0.get("render_box"), 1)
+            self.assertEqual(tl0["boxes"][0]["seed"], 777)
+
+            # Request pause after current step, complete step 0, and verify paused state.
+            self.server.prompt_queue.start_prompt(pid0)
+            await self.runner.pause_batch(batch["id"], immediate=False)
+            self.server.prompt_queue.complete_prompt(pid0)
+            self.assertTrue(await self.runner.tick())
+
+            paused = studio_batches.get_batch(batch["id"])
+            self.assertEqual(paused["state"], "paused")
+            self.assertTrue(paused["steps"][0].get("keep_seed"))
+            self.assertTrue(paused["steps"][1].get("keep_seed"))
+            self.assertTrue(paused["steps"][2].get("keep_seed"))
+
+            # Resume via a fresh runner (simulating restart) and verify layer seed is preserved.
+            fresh_runner = studio_batches.StudioBatchRunner(self.server, validator=self.validator)
+            await fresh_runner.resume_batch(batch["id"])
+            self.assertTrue(await fresh_runner.tick())
+
+            row1 = self.server.prompt_queue.queue[0]
+            pid1 = row1[1]
+            tl1 = json.loads(row1[2]["1"]["inputs"]["timeline"])
+            self.assertEqual(tl1.get("render_layer"), "l1")
+            self.assertEqual(tl1["boxes"][0]["layers"][0]["seed"], 888)
+            self.assertEqual(seen_keep_seeds, [True, True, True])
+
+            # Complete step 1 and verify step 2 (seed=None) still rolls a non-None seed.
+            self.server.prompt_queue.start_prompt(pid1)
+            self.server.prompt_queue.complete_prompt(pid1)
+            self.assertTrue(await fresh_runner.tick())
+
+            row2 = self.server.prompt_queue.queue[0]
+            pid2 = row2[1]
+            tl2 = json.loads(row2[2]["1"]["inputs"]["timeline"])
+            self.assertEqual(tl2.get("render_box"), 2)
+            self.assertIsInstance(tl2["boxes"][1]["seed"], int)
+            self.assertEqual(seen_keep_seeds, [True, True, True, True])
+
+            self.server.prompt_queue.start_prompt(pid2)
+            self.server.prompt_queue.complete_prompt(pid2)
+            self.assertTrue(await fresh_runner.tick())
+
+        final = studio_batches.get_batch(batch["id"])
+        self.assertEqual(final["state"], "succeeded")
+        self.assertTrue(all(s.get("keep_seed") is True for s in final["steps"]))
+
+        # With keep_seeds=False, unrendered mode rolls new seeds for randomized clips and layers.
+        body_roll = _make_batch_body(
+            sequence="seq_unrendered_roll_seeds",
+            mode="unrendered",
+            timeline_doc=tl,
+            steps=[
+                {"kind": "next", "label": "Run 1"},
+                {"kind": "next", "label": "Run 2"},
+            ],
+        )
+        body_roll["keep_seeds"] = False
+        roll_plans = iter([
+            {"ok": True, "steps": [
+                {"kind": "box", "id": "b1", "number": 1, "role": "unrendered"},
+                {"kind": "layer", "id": "l1", "box_id": "b1", "box_number": 1, "role": "unrendered"},
+            ]},
+            {"ok": True, "steps": [
+                {"kind": "box", "id": "b1", "number": 1, "role": "unrendered"},
+                {"kind": "layer", "id": "l1", "box_id": "b1", "box_number": 1, "role": "unrendered"},
+            ]},
+            {"ok": True, "steps": [
+                {"kind": "layer", "id": "l1", "box_id": "b1", "box_number": 1, "role": "unrendered"},
+            ]},
+        ])
+        with mock.patch("h3_continuity.batch_plan.request", side_effect=lambda _body: next(roll_plans)):
+            roll_batch, _ = await self.runner.create_batch(body_roll)
+            self.assertFalse(any(s.get("keep_seed") for s in roll_batch["steps"]))
+
+            r0 = self.server.prompt_queue.queue[0]
+            r0_tl = json.loads(r0[2]["1"]["inputs"]["timeline"])
+            self.assertNotEqual(r0_tl["boxes"][0]["seed"], 777)
+
+            self.server.prompt_queue.start_prompt(r0[1])
+            self.server.prompt_queue.complete_prompt(r0[1])
+            self.assertTrue(await self.runner.tick())
+
+            r1 = self.server.prompt_queue.queue[0]
+            r1_tl = json.loads(r1[2]["1"]["inputs"]["timeline"])
+            self.assertNotEqual(r1_tl["boxes"][0]["layers"][0]["seed"], 888)
+
+            self.server.prompt_queue.start_prompt(r1[1])
+            self.server.prompt_queue.complete_prompt(r1[1])
+            self.assertTrue(await self.runner.tick())
+
+        # Per-step keep_seed=True works even when top-level keep_seeds is omitted.
+        body_per_step = _make_batch_body(
+            sequence="seq_unrendered_per_step_keep",
+            mode="unrendered",
+            timeline_doc=tl,
+            steps=[{"kind": "next", "label": "Run 1", "keep_seed": True}],
+        )
+        per_step_plans = iter([
+            {"ok": True, "steps": [{"kind": "box", "id": "b1", "number": 1, "role": "unrendered"}]},
+            {"ok": True, "steps": [{"kind": "box", "id": "b1", "number": 1, "role": "unrendered"}]},
+        ])
+        with mock.patch("h3_continuity.batch_plan.request", side_effect=lambda _body: next(per_step_plans)):
+            ps_batch, _ = await self.runner.create_batch(body_per_step)
+            self.assertTrue(ps_batch["steps"][0].get("keep_seed"))
+            ps_row = self.server.prompt_queue.queue[0]
+            ps_tl = json.loads(ps_row[2]["1"]["inputs"]["timeline"])
+            self.assertEqual(ps_tl["boxes"][0]["seed"], 777)
+
+        # Invalid non-boolean per-step keep_seed on unrendered batch raises 400.
+        bad_step_body = _make_batch_body(
+            sequence="seq_unrendered_bad_step_keep",
+            mode="unrendered",
+            timeline_doc=tl,
+            steps=[{"kind": "next", "label": "Run 1", "keep_seed": "yes"}],
+        )
+        with self.assertRaises(studio_batches.BatchError) as ctx:
+            await self.runner.create_batch(bad_step_body)
+        self.assertEqual(ctx.exception.status, 400)
+
     def test_commit_clip_edits_resolves_tracks_overlap_when_short_trimmed_clip_snaps_up(self):
         from h3_continuity import tracks as track_rules
 
