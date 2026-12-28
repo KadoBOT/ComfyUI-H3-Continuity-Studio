@@ -5276,7 +5276,7 @@ export class Studio {
     const regions = this.host.editor.regions();
     this.place(regions.summary, this.summarySlot);
     this.place(this.host.savedBar, this.savedSlot);
-    for (const name of ['add', 'next', 'all']) if (regions[name]) this.place(regions[name], this.actionsSlot);
+    for (const name of ['add', 'next', 'all', 'stillsToggle']) if (regions[name]) this.place(regions[name], this.actionsSlot);
     this._borrowLinkIcon(regions.open, 'promote', 'Open in new tab');
     this._borrowLinkIcon(regions.download, 'download', 'Download');
     this.place(regions.open, this.fullLinks);

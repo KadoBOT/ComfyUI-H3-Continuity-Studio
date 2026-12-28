@@ -770,3 +770,40 @@ test('Write full story reports Outline updated (no unrendered clips to write). w
   assert.equal(studio.storyStatusEl.textContent, 'Outline updated (no unrendered clips to write).');
   assert.equal(studio.writerMessage.textContent, 'Outline updated (no unrendered clips to write).');
 });
+
+test('Clip Inspector auto-hides empty In this clip Cast heading, Story beat, and Revise clip with AI until Cast links or AI/Story is wired', async () => {
+  const { editor, host } = await makeHarness(
+    {
+      version: 1,
+      prompt: '',
+      boxes: [{ id: 'b1', frames: 90, exact: true, prompt: 'Nadia crosses the overpass.', seed: 1, cut: true, first: '', last: '' }],
+    },
+    {
+      hasTextAi: false,
+      hasTextGenerator: false,
+      story: null,
+      connected: { images: [], audios: [], videos: [], video_audios: [] },
+    },
+  );
+
+  // Unwired plain starter clip hides Cast section, Story beat, and Revise clip with AI
+  assert.equal(editor.castSection.hidden, true, 'Empty In this clip Cast section must be hidden');
+  assert.equal(editor.beatWrap.hidden, true, 'Story beat must be hidden when unwired');
+  assert.equal(editor.reviseDetails.hidden, true, 'Revise clip with AI must be hidden when unwired');
+  assert.equal(editor.moreToolsDetails.hidden, false, '+ More tools disclosure offers opt-in Story beat');
+
+  // Connecting text_generator reveals Story beat and Revise clip with AI
+  host.setTextGenerator(true);
+  editor.renderPanel();
+  assert.equal(editor.beatWrap.hidden, false, 'Connecting text_generator reveals Story beat');
+  assert.equal(editor.reviseDetails.hidden, false, 'Connecting text_generator reveals Revise clip with AI');
+
+  // Adding a Cast entity linked to this clip reveals In this clip Cast section
+  editor.state.bible = {
+    entities: [{ id: 'e1', kind: 'character', name: 'Nadia', pictures: [], description: 'Traveler', looks: [] }],
+    next: 2,
+  };
+  editor.state.boxes[0].schedule = { entities: ['e1'], place: null };
+  editor.renderCastChips();
+  assert.equal(editor.castSection.hidden, false, 'Linking Cast entries to the clip reveals In this clip section');
+});

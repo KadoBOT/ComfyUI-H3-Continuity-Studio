@@ -313,10 +313,10 @@ with sync_playwright() as p:
     if not only or 'a11y' in only:
         a11y_report = run_accessibility_regressions()
     shots = [
-        ('prompt', lambda: tab('Prompt'), 1700),
-        ('shots', lambda: tab('Shots'), 1700),
+        ('prompt', lambda: tab('Clip'), 1700),
+        ('shots', lambda: tab('Still shots'), 1700),
         ('takes', lambda: tab('Takes'), None),
-        ('settings', lambda: tab('Settings'), 1700),
+        ('settings', lambda: tab('Continuity'), 1700),
         ('story', lambda: page.get_by_role('tab', name='Story', exact=True).click(), 1700),
         ('story-outline', lambda: (page.get_by_role('tab', name='Story', exact=True).click(),
                                    page.locator('.h3cx-subtabs [role=tab]').filter(has_text='Outline').click()), None),
@@ -339,7 +339,7 @@ with sync_playwright() as p:
             page.evaluate('studio.setPage("viewer");studio.backToViewer?.()')
     if not only:
         page.evaluate('studio.setPage("viewer");studio.backToViewer?.()')
-        tab('Prompt')
+        tab('Clip')
         revise = page.locator('.h3cx-inspector .h3ct-revise-details > summary')
         assert revise.is_visible(), 'Revise clip with AI sits in the clip prompt tab'
         page.get_by_role('tab', name='Story', exact=True).click()
