@@ -3961,7 +3961,9 @@ class H3C_Timeline(io.ComfyNode):
             )
             if pin_slot is None:
                 raise ValueError("H3 Timeline: pin_target_audio is enabled, but no active audio input or lane covers this clip")
-        positive, latent = conditioning.encode(box, clip, vae, audio_vae, width, height, ref_image_size,
+        active_loras = rules.active_lora_overrides(box.box.lora_overrides)
+        eff_clip = continuity.apply_clip_loras_to_clip(clip, active_loras)
+        positive, latent = conditioning.encode(box, eff_clip, vae, audio_vae, width, height, ref_image_size,
                                                refs(next_index), effective_audios[next_index],
                                                skip_ref_audios=(pin_slot,) if pin_slot else (), **memory_args)
         internal_guides = [(frame, file) for frame, file in guides
@@ -3973,7 +3975,7 @@ class H3C_Timeline(io.ComfyNode):
             audio_continuation=parsed.audio_continuation)
         segment.preserve_following = True
         segment.regeneration = recovery
-        segment.lora_overrides = rules.active_lora_overrides(box.box.lora_overrides)
+        segment.lora_overrides = active_loras
         following_index = rules.following_index(parsed,next_index)
         following = by_index.get(following_index+1) if following_index is not None else None
         ending = 0
@@ -4348,11 +4350,13 @@ class H3C_Timeline(io.ComfyNode):
                 chunk_ref = conditioning.load_chunk_reference(base_dir, base_entry, window, vae)
         else:
             chunk_ref = None
+        active_loras = rules.active_lora_overrides(box.lora_overrides)
+        eff_clip = continuity.apply_clip_loras_to_clip(clip, active_loras)
         positive, latent = conditioning.encode_chunk(
             final_prompt,
             run_frames,
             patch_slots,
-            clip,
+            eff_clip,
             vae,
             audio_vae,
             width,
@@ -4470,7 +4474,7 @@ class H3C_Timeline(io.ComfyNode):
                 "base_played": base_played,
                 "patch_window": patch_window_dict,
             },
-            lora_overrides=rules.active_lora_overrides(box.lora_overrides),
+            lora_overrides=active_loras,
         )
         segment.timeline = {
             "patch": patch_id,
@@ -4775,7 +4779,9 @@ class H3C_Timeline(io.ComfyNode):
                 final_prompt,
                 flags=re.IGNORECASE,
             )
-            eff_clip, mod_blocks = refmods.prepare(clip, vae, mods) if mods else (clip, [])
+            active_loras = rules.active_lora_overrides(box.lora_overrides)
+            patched_clip = continuity.apply_clip_loras_to_clip(clip, active_loras)
+            eff_clip, mod_blocks = refmods.prepare(patched_clip, vae, mods) if mods else (patched_clip, [])
             positive, _ = core.MiniMaxH3ReferenceToVideo.execute(
                 eff_clip,
                 final_prompt,
@@ -4797,9 +4803,11 @@ class H3C_Timeline(io.ComfyNode):
                 ]
             mode = "ref2va"
         else:
+            active_loras = rules.active_lora_overrides(box.lora_overrides)
+            patched_clip = continuity.apply_clip_loras_to_clip(clip, active_loras)
             final_prompt = clean_prompt
             positive, _ = core.MiniMaxH3ImageToVideo.execute(
-                clip, vae, final_prompt, width, height, win.run_frames
+                patched_clip, vae, final_prompt, width, height, win.run_frames
             ).args
             mode = "t2va"
 
@@ -4834,7 +4842,7 @@ class H3C_Timeline(io.ComfyNode):
                 "base_take": base_take,
                 "audio_window": audio_window_dict,
             },
-            lora_overrides=rules.active_lora_overrides(box.lora_overrides),
+            lora_overrides=active_loras,
         )
         segment.timeline = {
             "patch": patch_id,
@@ -4908,7 +4916,9 @@ class H3C_Timeline(io.ComfyNode):
         endpoint_files = {("first" if frame == 0 else "last"): file for frame, file in guides if frame in (0, end)}
         if endpoint_files:
             memory_args["endpoint_images"] = {key: shot_preview.load_image(file) for key, file in endpoint_files.items()}
-        positive, latent = conditioning.encode(plan, clip, vae, audio_vae, width, height, ref_image_size, images, audios,
+        active_loras = rules.active_lora_overrides(parsed.boxes[index].lora_overrides)
+        eff_clip = continuity.apply_clip_loras_to_clip(clip, active_loras)
+        positive, latent = conditioning.encode(plan, eff_clip, vae, audio_vae, width, height, ref_image_size, images, audios,
                                                **memory_args)
         positive = shot_preview.add_guides(positive, latent, vae, [(frame, file) for frame, file in guides
                                                                    if frame not in (0, end)])
@@ -4920,7 +4930,7 @@ class H3C_Timeline(io.ComfyNode):
         segment.box_order = [box.id for box in parsed.boxes]
         segment.restack = stacks.restacker(parsed, len(parsed.boxes))
         segment.description = plan.prompt
-        segment.lora_overrides = rules.active_lora_overrides(parsed.boxes[index].lora_overrides)
+        segment.lora_overrides = active_loras
         effective_seed = render_seed if render_seed is not None else item["seed"]
         seeded_item = item if effective_seed == item["seed"] else {**item, "seed": effective_seed}
         segment.timeline = {"layer": item["id"], "box": parsed.boxes[index].id,

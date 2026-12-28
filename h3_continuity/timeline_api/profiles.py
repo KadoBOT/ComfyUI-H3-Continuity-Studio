@@ -308,8 +308,33 @@ def _upstream_has_class(api, link, class_types):
     return False
 
 
+def _find_upstream_model_link(api, link, forbidden_nodes):
+    """Walk upstream model/continuation_model links to find a link whose source node is not in forbidden_nodes."""
+    visited = set()
+    queue = [link] if isinstance(link, list) and len(link) == 2 and isinstance(link[0], str) else []
+    while queue:
+        cur = queue.pop(0)
+        nid = cur[0]
+        if nid not in forbidden_nodes:
+            return list(cur)
+        if nid in visited:
+            continue
+        visited.add(nid)
+        node = api.get(nid)
+        if not isinstance(node, dict):
+            continue
+        inputs = node.get("inputs")
+        if not isinstance(inputs, dict):
+            continue
+        for key in ("model", "continuation_model"):
+            val = inputs.get(key)
+            if isinstance(val, list) and len(val) == 2 and isinstance(val[0], str):
+                queue.append(val)
+    return None
+
+
 def _inject_lora_overrides(workflow, *, settings_loras=None, has_box_loras=False):
-    """Chain settings-level LoraLoaderModelOnly nodes and/or H3C_ClipLoraRouter into a cloned API graph."""
+    """Chain settings-level LoraLoader/LoraLoaderModelOnly nodes and/or H3C_ClipLoraRouter into a cloned API graph."""
     active_settings = timeline_rules.active_lora_overrides(settings_loras)
     if not active_settings and not has_box_loras:
         return workflow
@@ -350,25 +375,71 @@ def _inject_lora_overrides(workflow, *, settings_loras=None, has_box_loras=False
         if model_in == source_link and (best_tier == 4 or tier < 4)
     ]
 
+    tl_inputs = api[target].get("inputs") if isinstance(api[target].get("inputs"), dict) else {}
+    tl_clip_link = tl_inputs.get("clip")
+    has_tl_clip = isinstance(tl_clip_link, list) and len(tl_clip_link) == 2 and isinstance(tl_clip_link[0], str)
+    forbidden_clip_sources = downstream | {target}
+    source_is_cycle_safe = source_link[0] not in forbidden_clip_sources
+    clip_model_link = (
+        None if source_is_cycle_safe else _find_upstream_model_link(api, source_link, forbidden_clip_sources)
+    )
+
     current_link = source_link
+    current_clip_link = list(tl_clip_link) if has_tl_clip else None
     for entry in active_settings:
+        entry_clip = float(entry.get("strength_clip") or 0.0)
+        entry_model = float(entry.get("strength_model", 1.0))
+        if has_tl_clip and entry_clip != 0.0:
+            if source_is_cycle_safe:
+                new_id = _next_api_node_id(api)
+                api[new_id] = {
+                    "class_type": "LoraLoader",
+                    "inputs": {
+                        "model": current_link,
+                        "clip": current_clip_link,
+                        "lora_name": entry["name"],
+                        "strength_model": entry_model,
+                        "strength_clip": entry_clip,
+                    },
+                }
+                current_link = [new_id, 0]
+                current_clip_link = [new_id, 1]
+                continue
+            if clip_model_link is not None:
+                clip_loader_id = _next_api_node_id(api)
+                api[clip_loader_id] = {
+                    "class_type": "LoraLoader",
+                    "inputs": {
+                        "model": clip_model_link,
+                        "clip": current_clip_link,
+                        "lora_name": entry["name"],
+                        "strength_model": 0.0,
+                        "strength_clip": entry_clip,
+                    },
+                }
+                current_clip_link = [clip_loader_id, 1]
+                if entry_model == 0.0:
+                    continue
         new_id = _next_api_node_id(api)
         api[new_id] = {
             "class_type": "LoraLoaderModelOnly",
             "inputs": {
                 "model": current_link,
                 "lora_name": entry["name"],
-                "strength_model": entry["strength_model"],
+                "strength_model": entry_model,
             },
         }
         current_link = [new_id, 0]
+
+    if has_tl_clip and current_clip_link != tl_clip_link:
+        api[target]["inputs"]["clip"] = list(current_clip_link)
 
     if has_box_loras and not any(
         isinstance(n, dict) and n.get("class_type") == "H3C_ClipLoraRouter" for n in api.values()
     ):
         router_id = _next_api_node_id(api)
         # Omit `clip` because the injected router's output slot 1 (`clip`) has no downstream consumer
-        # (H3C_Timeline runs upstream), avoiding unnecessary CLIP weight cloning/patching.
+        # (H3C_Timeline runs upstream and patches per-clip CLIP weights directly), avoiding redundant CLIP patching.
         router_inputs = {
             "model": current_link,
             "segment": [target, 3],

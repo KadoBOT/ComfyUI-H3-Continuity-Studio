@@ -6450,7 +6450,8 @@ export class TimelineEditor {
       item.scInput.min = '-5';
       item.scInput.max = '5';
       item.scInput.placeholder = 'Optional';
-      item.scInput.title = 'Optional CLIP strength (leave blank for model-only)';
+      item.scInput.title = 'Optional CLIP strength — patches H3C_Timeline positive prompt encoding (leave blank for model-only; upstream negative conditioning is unaffected)';
+      item.scWrap.title = item.scInput.title;
       item.scInput.addEventListener('change', () => {
         if (this.readOnly.length || !item.entry) return;
         if (item.scInput.value.trim() === '') {

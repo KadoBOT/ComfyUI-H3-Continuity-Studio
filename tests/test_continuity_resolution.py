@@ -370,6 +370,76 @@ class ContinuityResolutionGraphHasherTest(unittest.TestCase):
             with self.assertRaises(disk_cache.Uncacheable):
                 self._hash_node(graph(), "router", {"tl": (None, None, None, [object()])})
 
+    def test_timeline_and_unlinked_router_strength_clip_cache_hashing(self):
+        self._write_file("loras/style.safetensors", b"style-v1" * 16)
+        self._write_file("loras/clip_only.safetensors", b"clip-only-v1" * 16)
+
+        def make_graph(*, router_clip=False, tl_json=None):
+            router_inputs = {
+                "model": ["base", 0],
+                "segment": ["tl", 3],
+            }
+            if router_clip:
+                router_inputs["clip"] = ["clip_node", 0]
+            tl_inputs = {"clip": ["clip_node", 0]}
+            if tl_json is not None:
+                tl_inputs["timeline"] = tl_json
+            return {
+                "base": {"class_type": "UNETLoader", "inputs": {"unet_name": "base.safetensors"}},
+                "clip_node": {"class_type": "CLIPLoader", "inputs": {"clip_name": "clip.safetensors"}},
+                "tl": {"class_type": "H3C_Timeline", "inputs": tl_inputs},
+                "router": {"class_type": "H3C_ClipLoraRouter", "inputs": router_inputs},
+            }
+
+        with mock.patch.object(disk_cache.folder_paths, "get_full_path", side_effect=self._resolve_folder):
+            seg_none = types.SimpleNamespace(carried_video=None, lora_overrides=[])
+            seg_model_only = types.SimpleNamespace(
+                carried_video=None,
+                lora_overrides=[{"name": "style.safetensors", "enabled": True, "strength_model": 0.7, "strength_clip": 0.0}],
+            )
+            seg_model_and_clip = types.SimpleNamespace(
+                carried_video=None,
+                lora_overrides=[{"name": "style.safetensors", "enabled": True, "strength_model": 0.7, "strength_clip": 0.4}],
+            )
+            seg_model_and_clip_2 = types.SimpleNamespace(
+                carried_video=None,
+                lora_overrides=[{"name": "style.safetensors", "enabled": True, "strength_model": 0.7, "strength_clip": 0.8}],
+            )
+            seg_clip_only = types.SimpleNamespace(
+                carried_video=None,
+                lora_overrides=[{"name": "clip_only.safetensors", "enabled": True, "strength_model": 0.0, "strength_clip": 0.5}],
+            )
+
+            # Unlinked router: editing strength_clip or adding clip-only overrides does NOT invalidate router cache.
+            h_router_mo = self._hash_node(make_graph(router_clip=False), "router", {"tl": (None, None, None, [seg_model_only])})
+            h_router_mc = self._hash_node(make_graph(router_clip=False), "router", {"tl": (None, None, None, [seg_model_and_clip])})
+            h_router_mc2 = self._hash_node(make_graph(router_clip=False), "router", {"tl": (None, None, None, [seg_model_and_clip_2])})
+            self.assertEqual(h_router_mo, h_router_mc)
+            self.assertEqual(h_router_mc, h_router_mc2)
+
+            h_router_none = self._hash_node(make_graph(router_clip=False), "router", {"tl": (None, None, None, [seg_none])})
+            h_router_clip_only = self._hash_node(make_graph(router_clip=False), "router", {"tl": (None, None, None, [seg_clip_only])})
+            self.assertEqual(h_router_none, h_router_clip_only)
+
+            # Linked router: editing strength_clip DOES invalidate router cache.
+            h_linked_mo = self._hash_node(make_graph(router_clip=True), "router", {"tl": (None, None, None, [seg_model_only])})
+            h_linked_mc = self._hash_node(make_graph(router_clip=True), "router", {"tl": (None, None, None, [seg_model_and_clip])})
+            self.assertNotEqual(h_linked_mo, h_linked_mc)
+
+            # H3C_Timeline: editing strength_clip invalidates H3C_Timeline cache; strength_clip=0.0 matches no overrides.
+            h_tl_none = self._hash_node(make_graph(), "tl", {"tl": (None, None, None, [seg_none])})
+            h_tl_mo = self._hash_node(make_graph(), "tl", {"tl": (None, None, None, [seg_model_only])})
+            h_tl_mc = self._hash_node(make_graph(), "tl", {"tl": (None, None, None, [seg_model_and_clip])})
+            h_tl_mc2 = self._hash_node(make_graph(), "tl", {"tl": (None, None, None, [seg_model_and_clip_2])})
+            self.assertEqual(h_tl_none, h_tl_mo)
+            self.assertNotEqual(h_tl_mo, h_tl_mc)
+            self.assertNotEqual(h_tl_mc, h_tl_mc2)
+
+            # Overwriting the LoRA file on disk invalidates H3C_Timeline cache when strength_clip != 0.0.
+            self._write_file("loras/style.safetensors", b"style-v2" * 16, bump_ns=2_000_000)
+            h_tl_mc_v2 = self._hash_node(make_graph(), "tl", {"tl": (None, None, None, [seg_model_and_clip])})
+            self.assertNotEqual(h_tl_mc, h_tl_mc_v2)
+
     def test_continuity_protection_passthrough_ignores_seam_adapter_strength_and_future_widgets(self):
         def graph(*, enabled=False, seam_adapter_strength=None, future_widget=None):
             prot_inputs = {

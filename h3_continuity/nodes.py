@@ -567,6 +567,31 @@ def _load_clip_lora_cached(lora_path: str):
     return lora_sd
 
 
+def apply_clip_loras_to_clip(clip, lora_overrides):
+    """Apply active per-clip lora_overrides with non-zero strength_clip to a cloned clip
+    without mutating the shared upstream clip."""
+    if clip is None:
+        return clip
+    entries = [
+        (lora_name, strength_clip)
+        for lora_name, _strength_model, strength_clip in _iter_router_loras(lora_overrides=lora_overrides)
+        if strength_clip != 0.0
+    ]
+    if not entries:
+        return clip
+    import comfy.sd
+    active_clip = clip
+    for lora_name, strength_clip in entries:
+        lora_path = folder_paths.get_full_path("loras", lora_name)
+        if not lora_path:
+            raise ValueError(f"H3 Timeline: LoRA '{lora_name}' was not found in models/loras.")
+        lora_sd = _load_clip_lora_cached(lora_path)
+        _, active_clip = comfy.sd.load_lora_for_models(
+            None, active_clip, lora_sd, 0.0, strength_clip
+        )
+    return active_clip
+
+
 def apply_clip_loras(
     model,
     clip,
@@ -590,16 +615,20 @@ def apply_clip_loras(
         )
     active_clip = clip
     overrides = getattr(segment, "lora_overrides", None)
-    entries = list(_iter_router_loras(lora_stack=lora_stack, lora_overrides=overrides))
-    if not entries:
+    effective_entries = []
+    for lora_name, strength_model, strength_clip in _iter_router_loras(lora_stack=lora_stack, lora_overrides=overrides):
+        eff_clip_strength = strength_clip if active_clip is not None else 0.0
+        if strength_model == 0.0 and eff_clip_strength == 0.0:
+            continue
+        effective_entries.append((lora_name, strength_model, eff_clip_strength))
+    if not effective_entries:
         return active_model, active_clip
     import comfy.sd
-    for lora_name, strength_model, strength_clip in entries:
+    for lora_name, strength_model, eff_clip_strength in effective_entries:
         lora_path = folder_paths.get_full_path("loras", lora_name)
         if not lora_path:
             raise ValueError(f"H3 Clip LoRA Router: LoRA '{lora_name}' was not found in models/loras.")
         lora_sd = _load_clip_lora_cached(lora_path)
-        eff_clip_strength = strength_clip if active_clip is not None else 0.0
         active_model, active_clip = comfy.sd.load_lora_for_models(
             active_model, active_clip, lora_sd, strength_model, eff_clip_strength
         )
