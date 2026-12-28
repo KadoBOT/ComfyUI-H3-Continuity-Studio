@@ -41,6 +41,7 @@ function setupDom() {
   proto.getBoundingClientRect = () => ({ left: 100, top: 100, right: 500, bottom: 140, width: 400, height: 40 });
   proto.setCustomValidity ??= () => {};
   proto.checkValidity ??= () => true;
+  proto.pause ??= () => {};
   if (!('validity' in proto)) Object.defineProperty(proto, 'validity', { get: () => ({ valid: true }) });
   proto.matches = function matches(selector) {
     const tag = this.tagName?.toLowerCase() ?? '';
@@ -116,6 +117,7 @@ function makeEditor(initialState, { statusBoxes = null, tracksEnabled = false } 
     context: () => 39,
     connected: () => ({ images: [], audios: [], videos: [] }),
     readOnly: () => [],
+    viewUrl: (f) => `/view/${f?.filename ?? ''}`,
     undoStep: () => { undoCount += 1; },
     status: async () => ({
       boxes: statusBoxes ?? initialState.boxes.map((b) => ({ id: b.id, status: 'pending' })),
@@ -435,4 +437,279 @@ test('Audio Lanes: left and right trim handles call model.editAudioClip via keyb
   const incBtn = findAll(stepper, (n) => n.tagName === 'BUTTON' && n.dataset.step === 'inc')[0];
   incBtn.click();
   assert.ok(Math.abs(editor.state.audio_clips[0].duration - (durBefore + 1 / model.FPS)) < 1e-6);
+});
+
+test('Expanded Timeline: repeated ArrowRight nudges on audio clip retain focus across lane rebuilds', () => {
+  setupDom();
+  const state = {
+    version: 1,
+    prompt: 'Audio nudge expanded',
+    boxes: [{ id: 'v1', frames: 120, exact: true, prompt: 'Clip', seed: 1, cut: true }],
+    audio_clips: [
+      { slot: 'audio1', title: 'Music', start: 1.0, duration: 2.0, source_start: 0.5, source_duration: 5.0 },
+    ],
+  };
+  const { editor } = makeEditor(state);
+  const expanded = new ExpandedTimeline(editor);
+  editor.expandedTimeline = expanded;
+  expanded.active = true;
+  document.body.append(expanded.root);
+  expanded.render();
+
+  const initialBar = findAll(expanded.audioTrack, (n) => n.classList?.contains('h3cet-audio-clip'))[0];
+  assert.ok(initialBar, 'expanded audio clip bar should be rendered');
+  assert.ok(initialBar.dataset.handleKey, 'expanded audio clip bar should expose data-handle-key');
+  const expectedKey = initialBar.dataset.handleKey;
+
+  initialBar.focus();
+  assert.equal(document.activeElement, initialBar);
+
+  for (let i = 1; i <= 3; i += 1) {
+    const active = document.activeElement;
+    assert.equal(active?.dataset?.handleKey, expectedKey, `focus retained before nudge ${i}`);
+    const res = keydown(active, 'ArrowRight');
+    assert.equal(res.prevented, true);
+    assert.equal(res.stopped, true);
+    assert.equal(document.activeElement?.dataset?.handleKey, expectedKey, `focus retained after nudge ${i}`);
+    assert.equal(document.activeElement?.dataset?.audioSlot, 'audio1');
+  }
+
+  assert.ok(Math.abs(editor.state.audio_clips[0].start - (1.0 + 3 / model.FPS)) < 1e-6);
+});
+
+test('Compact Timeline (AudioLanes): repeated Alt+ArrowRight nudges retain focus across lane rebuilds', () => {
+  setupDom();
+  const state = {
+    version: 1,
+    prompt: 'Audio nudge compact',
+    boxes: [{ id: 'v1', frames: 120, exact: true, prompt: 'Clip', seed: 1, cut: true }],
+    audio_clips: [
+      { slot: 'audio1', title: 'Music', start: 1.0, duration: 2.0, source_start: 0.5, source_duration: 5.0 },
+    ],
+  };
+  const { editor } = makeEditor(state);
+
+  const initialBar = findAll(editor.audioLanes.lanes, (n) => n.classList?.contains('h3ct-audio-clip'))[0];
+  assert.ok(initialBar, 'compact audio clip bar should be rendered');
+  assert.ok(initialBar.dataset.handleKey, 'compact audio clip bar should expose data-handle-key');
+  const expectedKey = initialBar.dataset.handleKey;
+
+  initialBar.focus();
+  assert.equal(document.activeElement, initialBar);
+
+  for (let i = 1; i <= 3; i += 1) {
+    const active = document.activeElement;
+    assert.equal(active?.dataset?.handleKey, expectedKey, `focus retained before compact nudge ${i}`);
+    let prevented = false;
+    let stopped = false;
+    active.dispatchEvent({
+      type: 'keydown',
+      target: active,
+      key: 'ArrowRight',
+      altKey: true,
+      ctrlKey: false,
+      metaKey: false,
+      shiftKey: false,
+      bubbles: true,
+      defaultPrevented: false,
+      preventDefault() { prevented = true; this.defaultPrevented = true; },
+      stopPropagation() { stopped = true; },
+    });
+    assert.equal(prevented, true);
+    assert.equal(stopped, true);
+    assert.equal(document.activeElement?.dataset?.handleKey, expectedKey, `focus retained after compact nudge ${i}`);
+  }
+
+  assert.ok(Math.abs(editor.state.audio_clips[0].start - (1.0 + 3 / model.FPS)) < 1e-6);
+});
+
+test('Expanded Timeline: audio trim handles expose accessible sliders, retain focus on Arrow/Shift+Arrow, guard parent bar, and include focus-visible CSS', () => {
+  setupDom();
+  const state = {
+    version: 1,
+    prompt: 'Expanded audio trim',
+    boxes: [{ id: 'v1', frames: 120, exact: true, prompt: 'Clip', seed: 1, cut: true }],
+    audio_clips: [
+      { slot: 'audio1', title: 'Music', start: 1.0, duration: 2.0, source_start: 0.5, source_duration: 5.0 },
+    ],
+  };
+  const { editor, host } = makeEditor(state);
+  const expanded = new ExpandedTimeline(editor);
+  editor.expandedTimeline = expanded;
+  expanded.active = true;
+  document.body.append(expanded.root);
+  expanded.render();
+
+  const bar = findAll(expanded.audioTrack, (n) => n.classList?.contains('h3cet-audio-clip'))[0];
+  const leftH = findAll(expanded.audioTrack, (n) => n.classList?.contains('h3cet-audio-handle') && n.classList?.contains('left'))[0];
+  const rightH = findAll(expanded.audioTrack, (n) => n.classList?.contains('h3cet-audio-handle') && n.classList?.contains('right'))[0];
+  assert.ok(bar && leftH && rightH, 'expanded audio clip and trim handles rendered');
+
+  assertSliderAria(leftH, 'expanded audio trim left');
+  assertSliderAria(rightH, 'expanded audio trim right');
+  assert.equal(leftH.getAttribute('aria-describedby'), 'h3c-handle-hint-audio');
+  assert.equal(rightH.getAttribute('aria-describedby'), 'h3c-handle-hint-audio');
+
+  // Verify focus-visible CSS rules are injected in both stylesheets
+  const handleCss = document.getElementById('h3c-accessible-handle-style')?.textContent ?? '';
+  assert.match(handleCss, /\.h3cet-audio-handle:focus-visible/);
+  assert.match(handleCss, /\.h3cet-audio-handle:focus-visible::after/);
+  const expandedCss = document.getElementById('h3cet-style')?.textContent ?? '';
+  assert.match(expandedCss, /\.h3cet-audio-handle:focus-visible::after/);
+  assert.match(expandedCss, /\.h3cet-audio-handle:focus-visible/);
+
+  // Fine 1-frame left trim via ArrowRight retains focus
+  leftH.focus();
+  const undoBefore = host.getUndoCount();
+  keydown(leftH, 'ArrowRight');
+  assert.ok(Math.abs(editor.state.audio_clips[0].start - (1.0 + 1 / model.FPS)) < 1e-6);
+  assert.ok(Math.abs(editor.state.audio_clips[0].duration - (2.0 - 1 / model.FPS)) < 1e-6);
+  assert.ok(host.getUndoCount() > undoBefore, 'undoStep recorded on expanded audio trim');
+  assert.equal(document.activeElement?.dataset?.handleKey, leftH.dataset.handleKey, 'focus preserved on left handle');
+
+  // Coarse 10-frame right trim via Shift+ArrowRight retains focus
+  const rebuiltRight = findAll(expanded.audioTrack, (n) => n.classList?.contains('h3cet-audio-handle') && n.classList?.contains('right'))[0];
+  const durBeforeCoarse = editor.state.audio_clips[0].duration;
+  rebuiltRight.focus();
+  keydown(rebuiltRight, 'ArrowRight', { shiftKey: true });
+  assert.ok(Math.abs(editor.state.audio_clips[0].duration - (durBeforeCoarse + 10 / model.FPS)) < 1e-6);
+  assert.equal(document.activeElement?.dataset?.handleKey, rebuiltRight.dataset.handleKey, 'focus preserved on right handle');
+
+  // Guard: keydown events originating on child role="slider" trim handle do NOT trigger parent bar nudge or popover
+  const rebuiltBar = findAll(expanded.audioTrack, (n) => n.classList?.contains('h3cet-audio-clip'))[0];
+  const childSlider = findAll(rebuiltBar, (n) => n.classList?.contains('h3cet-audio-handle'))[0];
+  const startBeforeChildEnter = editor.state.audio_clips[0].start;
+  let popoverOpened = false;
+  expanded._openAudioPopover = () => { popoverOpened = true; };
+  rebuiltBar.dispatchEvent({
+    type: 'keydown',
+    target: childSlider,
+    key: 'Enter',
+    bubbles: true,
+    defaultPrevented: false,
+    preventDefault() {},
+    stopPropagation() {},
+  });
+  rebuiltBar.dispatchEvent({
+    type: 'keydown',
+    target: childSlider,
+    key: 'ArrowRight',
+    bubbles: true,
+    defaultPrevented: false,
+    preventDefault() {},
+    stopPropagation() {},
+  });
+  assert.equal(popoverOpened, false, 'child slider Enter must not open parent audio popover');
+  assert.equal(editor.state.audio_clips[0].start, startBeforeChildEnter, 'child slider ArrowRight must not nudge parent clip');
+});
+
+test('Expanded and Compact timelines: Delete/Backspace on focused audio clip removes only that audio clip, records undo, updates refs, and moves focus cleanly', () => {
+  setupDom();
+  const state = {
+    version: 1,
+    prompt: 'Delete audio',
+    boxes: [
+      { id: 'v1', frames: 96, exact: true, prompt: 'Clip 1', seed: 1, cut: true },
+      { id: 'v2', frames: 96, exact: true, prompt: 'Clip 2', seed: 2, cut: true },
+    ],
+    audio_clips: [
+      { slot: 'audio1', file: { filename: 'a1.wav' }, title: 'Track 1', start: 0, duration: 2, source_start: 0, source_duration: 4 },
+      { slot: 'audio2', file: { filename: 'a2.wav' }, title: 'Track 2', start: 1, duration: 2, source_start: 0, source_duration: 4 },
+    ],
+    reference_replacements: {
+      audio1: { filename: 'rep1.wav' },
+      audio2: { filename: 'rep2.wav' },
+    },
+  };
+  const { editor, host } = makeEditor(state);
+  const expanded = new ExpandedTimeline(editor);
+  editor.expandedTimeline = expanded;
+  expanded.active = true;
+  document.body.append(expanded.root);
+  expanded.render();
+
+  const bars = findAll(expanded.audioTrack, (n) => n.classList?.contains('h3cet-audio-clip'));
+  assert.equal(bars.length, 2);
+  bars[0].focus();
+
+  const undoBefore = host.getUndoCount();
+  const del1 = keydown(bars[0], 'Delete');
+  assert.equal(del1.prevented, true, 'Delete prevented on expanded audio bar');
+  assert.equal(del1.stopped, true, 'Delete propagation stopped so Studio.key() never deletes video clip');
+  assert.equal(editor.state.boxes.length, 2, 'video boxes remain untouched');
+  assert.deepEqual(editor.state.audio_clips.map((c) => c.slot), ['audio2']);
+  assert.ok(editor.state.disabled_refs.includes('audio1'), 'disabled_refs updated for deleted file-backed audio');
+  assert.equal(editor.state.reference_replacements?.audio1, undefined, 'reference_replacements entry cleaned up');
+  assert.ok(editor.state.reference_replacements?.audio2, 'other reference_replacements preserved');
+  assert.ok(host.getUndoCount() >= undoBefore + 2, 'undoStep recorded before and after commit');
+  assert.equal(document.activeElement?.dataset?.audioSlot, 'audio2', 'focus moves cleanly to remaining audio clip');
+
+  // Backspace on the last remaining audio clip moves focus cleanly to audioTrack container
+  const lastBar = document.activeElement;
+  const del2 = keydown(lastBar, 'Backspace');
+  assert.equal(del2.prevented, true);
+  assert.equal(del2.stopped, true);
+  assert.equal(editor.state.boxes.length, 2, 'video boxes still untouched');
+  assert.equal(editor.state.audio_clips.length, 0);
+  assert.equal(editor.state.reference_replacements, undefined, 'empty reference_replacements object deleted');
+  assert.equal(document.activeElement, expanded.audioTrack, 'focus moves cleanly to lane container when empty');
+
+  // Compact Timeline (AudioLanes) Delete/Backspace interception
+  expanded.active = false;
+  editor.state.audio_clips = [
+    { slot: 'audio3', file: { filename: 'a3.wav' }, title: 'Track 3', start: 0, duration: 2, source_start: 0, source_duration: 4 },
+  ];
+  editor.commit();
+  const compactBar = findAll(editor.audioLanes.lanes, (n) => n.classList?.contains('h3ct-audio-clip'))[0];
+  assert.ok(compactBar);
+  compactBar.focus();
+  const compactDel = keydown(compactBar, 'Delete');
+  assert.equal(compactDel.prevented, true);
+  assert.equal(compactDel.stopped, true);
+  assert.equal(editor.state.audio_clips.length, 0);
+  assert.equal(editor.state.boxes.length, 2);
+  assert.equal(document.activeElement, editor.audioLanes.lanes, 'compact focus moves cleanly to lanes container when empty');
+});
+
+test('Read-only mode and unready prompt drafts disable audio keyboard nudging, trimming, and deletion while still blocking Delete bubbling', () => {
+  setupDom();
+  const state = {
+    version: 1,
+    prompt: 'Guards',
+    boxes: [{ id: 'v1', frames: 96, exact: true, prompt: 'Clip 1', seed: 1, cut: true }],
+    audio_clips: [
+      { slot: 'audio1', title: 'Track 1', start: 1.0, duration: 2.0, source_start: 0.5, source_duration: 5.0 },
+    ],
+  };
+  const { editor } = makeEditor(state);
+  const expanded = new ExpandedTimeline(editor);
+  editor.expandedTimeline = expanded;
+  expanded.active = true;
+  document.body.append(expanded.root);
+  expanded.render();
+
+  // Unready prompt drafts block nudge, trim, and delete
+  editor.promptDraftsReady = () => false;
+  const bar = findAll(expanded.audioTrack, (n) => n.classList?.contains('h3cet-audio-clip'))[0];
+  const leftH = findAll(expanded.audioTrack, (n) => n.classList?.contains('h3cet-audio-handle') && n.classList?.contains('left'))[0];
+  keydown(bar, 'ArrowRight');
+  assert.equal(editor.state.audio_clips[0].start, 1.0, 'nudge blocked when prompt drafts unready');
+  keydown(leftH, 'ArrowRight');
+  assert.equal(editor.state.audio_clips[0].start, 1.0, 'trim blocked when prompt drafts unready');
+  const blockedDel = keydown(bar, 'Delete');
+  assert.equal(blockedDel.prevented, true, 'Delete still intercepted so video clip is not deleted');
+  assert.equal(blockedDel.stopped, true);
+  assert.equal(editor.state.audio_clips.length, 1, 'audio clip not deleted when prompt drafts unready');
+
+  // Read-only mode blocks delete and omits trim handles
+  editor.promptDraftsReady = () => true;
+  Object.defineProperty(editor, 'readOnly', { value: ['Rendering'], configurable: true });
+  expanded.render();
+  const roBar = findAll(expanded.audioTrack, (n) => n.classList?.contains('h3cet-audio-clip'))[0];
+  const roHandles = findAll(expanded.audioTrack, (n) => n.classList?.contains('h3cet-audio-handle'));
+  assert.equal(roHandles.length, 0, 'trim handles omitted in read-only mode');
+  const roDel = keydown(roBar, 'Delete');
+  assert.equal(roDel.prevented, true);
+  assert.equal(roDel.stopped, true);
+  assert.equal(editor.state.audio_clips.length, 1, 'audio clip not deleted in read-only mode');
 });

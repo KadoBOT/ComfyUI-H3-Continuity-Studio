@@ -211,3 +211,144 @@ test('Studio Export dialog also supports legacy map-shaped profiles with crf fie
 
   studio.closeExportDialog();
 });
+
+test('Studio Export dialog locks buttons during background delivery encode and syncs completion and errors from refreshPlayer', async () => {
+  let resolveBuild;
+  const {studio, editor} = makeExportStudio({ok: true});
+  studio.host.buildVideo = () => new Promise((resolve) => { resolveBuild = resolve; });
+
+  const dialog = studio.openExportDialog();
+  const click = (btn) => btn.dispatchEvent({type: 'click', preventDefault() {}, stopPropagation() {}});
+  const exportVideoBtn = findAll(dialog, n => n.tagName === 'BUTTON' && n.textContent === 'Export video')[0];
+  const exportStemsBtn = findAll(dialog, n => n.tagName === 'BUTTON' && n.textContent === 'Export stems only')[0];
+  const statusLine = findAll(dialog, n => n.getAttribute?.('role') === 'status')[0];
+  const resultsBox = findAll(dialog, n => n.classList?.contains('h3cx-export-results'))[0];
+
+  // Clicking Export video immediately locks both buttons while the request is in flight
+  click(exportVideoBtn);
+  assert.equal(exportVideoBtn.disabled, true);
+  assert.equal(exportStemsBtn.disabled, true);
+  assert.equal(exportVideoBtn.getAttribute('aria-busy'), 'true');
+  assert.match(statusLine.textContent, /Starting delivery export/);
+
+  // Server responds with background building: true -> buttons remain locked
+  resolveBuild({ok: true, delivery_video: {building: true}});
+  await new Promise(r => setTimeout(r, 0));
+  assert.equal(exportVideoBtn.disabled, true);
+  assert.equal(exportStemsBtn.disabled, true);
+  assert.match(statusLine.textContent, /Encoding delivery video in background/);
+
+  // Status poll completes -> refreshPlayer syncs links and unlocks both buttons
+  editor.status = {
+    ok: true,
+    delivery_video: {
+      building: false,
+      file: {filename: 'demo_prores_422_hq_mov.mov', subfolder: 'h3_sequences/demo', type: 'output'},
+      stems: [{role: 'mix', file: 'demo_stem_mix.wav', view: {filename: 'demo_stem_mix.wav'}}],
+    },
+  };
+  studio.refreshPlayer(idleWatch());
+  assert.equal(exportVideoBtn.disabled, false);
+  assert.equal(exportStemsBtn.disabled, false);
+  assert.match(statusLine.textContent, /Delivery export ready/);
+  const links = findAll(resultsBox, n => n.tagName === 'A');
+  assert.equal(links.length, 2);
+  assert.match(links[0].textContent, /demo_prores_422_hq_mov\.mov/);
+  assert.match(links[1].textContent, /demo_stem_mix\.wav/);
+
+  // Closing and reopening preserves cached download links
+  studio.closeExportDialog();
+  assert.equal(studio.exportDialog, null);
+  const reopened = studio.openExportDialog();
+  const reopenedLinks = findAll(reopened, n => n.tagName === 'A');
+  assert.equal(reopenedLinks.length, 2);
+  assert.match(reopenedLinks[0].textContent, /demo_prores_422_hq_mov\.mov/);
+
+  // Backend encode error surfaces in status region and keeps buttons enabled for retry
+  editor.status = {ok: true, delivery_video: {building: false, error: 'ffmpeg exited with code 1'}};
+  studio.refreshPlayer(idleWatch());
+  const reopenedStatus = findAll(reopened, n => n.getAttribute?.('role') === 'status')[0];
+  const reopenedVideoBtn = findAll(reopened, n => n.tagName === 'BUTTON' && n.textContent === 'Export video')[0];
+  const reopenedStemsBtn = findAll(reopened, n => n.tagName === 'BUTTON' && n.textContent === 'Export stems only')[0];
+  assert.match(reopenedStatus.textContent, /ffmpeg exited with code 1/);
+  assert.equal(reopenedVideoBtn.disabled, false);
+  assert.equal(reopenedStemsBtn.disabled, false);
+
+  // Escape key closes the dialog cleanly
+  reopened.dispatchEvent({type: 'keydown', key: 'Escape', preventDefault() {}, stopPropagation() {}});
+  assert.equal(studio.exportDialog, null);
+});
+
+test('Studio Export dialog catches rejected buildVideo and exportStems promises and restores controls', async () => {
+  const {studio} = makeExportStudio({ok: true});
+  studio.host.buildVideo = () => Promise.reject(new Error('Network offline'));
+  studio.host.exportStems = () => Promise.reject(new Error('Disk full'));
+
+  const dialog = studio.openExportDialog();
+  const click = (btn) => btn.dispatchEvent({type: 'click', preventDefault() {}, stopPropagation() {}});
+  const exportVideoBtn = findAll(dialog, n => n.tagName === 'BUTTON' && n.textContent === 'Export video')[0];
+  const exportStemsBtn = findAll(dialog, n => n.tagName === 'BUTTON' && n.textContent === 'Export stems only')[0];
+  const statusLine = findAll(dialog, n => n.getAttribute?.('role') === 'status')[0];
+
+  click(exportVideoBtn);
+  await new Promise(r => setTimeout(r, 0));
+  assert.match(statusLine.textContent, /Network offline/);
+  assert.equal(exportVideoBtn.disabled, false);
+  assert.equal(exportStemsBtn.disabled, false);
+
+  click(exportStemsBtn);
+  await new Promise(r => setTimeout(r, 0));
+  assert.match(statusLine.textContent, /Disk full/);
+  assert.equal(exportVideoBtn.disabled, false);
+  assert.equal(exportStemsBtn.disabled, false);
+
+  studio.closeExportDialog();
+});
+
+test('Player toolbar consolidates export actions into a single Export menu trigger before and after master_ready', () => {
+  const {studio, editor} = makeExportStudio({
+    ok: true,
+    video_export: {mode: 'full', can_build: true, boxes: 2, total: 2, ready: false, quality: null, master_ready: false, needs_master: true, building: false, error: ''},
+  });
+  studio.continuousExportButton = document.createElement('button');
+  studio.exportMenuWrap = document.createElement('div');
+  studio.exportMenuButton = document.createElement('button');
+  studio.exportMenu = document.createElement('div');
+  studio.exportMenu.hidden = true;
+  studio.exportMenu.append(studio.exportMasterButton, studio.continuousExportButton, studio.exportDialogButton);
+  studio.exportMenuWrap.append(studio.exportMenuButton, studio.exportMenu);
+
+  // Before master_ready: single Export trigger visible, all 3 menu items available inside menu
+  studio.refreshPlayer(idleWatch());
+  assert.equal(studio.exportMenuWrap.hidden, false);
+  assert.equal(studio.exportMenuButton.hidden, false);
+  assert.equal(studio.exportMenuButton.textContent, 'Export ▾');
+  assert.equal(studio.exportMenuButton.getAttribute('aria-busy'), 'false');
+  assert.equal(studio.exportMasterButton.hidden, false);
+  assert.equal(studio.continuousExportButton.hidden, false);
+  assert.equal(studio.exportDialogButton.hidden, false);
+
+  // After master_ready: single Export trigger remains visible, Export master hidden inside menu
+  editor.status = {
+    ok: true,
+    full_video: {filename: 'seq_full.mp4'},
+    video_export: {mode: 'full', can_build: true, boxes: 2, total: 2, ready: true, quality: 'master', master_ready: true, needs_master: false, building: false, error: ''},
+    delivery_video: {building: true},
+  };
+  studio.refreshPlayer(idleWatch());
+  assert.equal(studio.exportMenuWrap.hidden, false);
+  assert.equal(studio.exportMenuButton.hidden, false);
+  assert.equal(studio.exportMenuButton.textContent, 'Exporting… ▾');
+  assert.equal(studio.exportMenuButton.getAttribute('aria-busy'), 'true');
+  assert.equal(studio.exportMasterButton.hidden, true);
+  assert.equal(studio.continuousExportButton.hidden, false);
+  assert.equal(studio.exportDialogButton.hidden, false);
+
+  // Toggle open and close menu
+  studio.toggleExportMenu();
+  assert.equal(studio.exportMenu.hidden, false);
+  assert.equal(studio.exportMenuButton.getAttribute('aria-expanded'), 'true');
+  studio.closeExportMenu();
+  assert.equal(studio.exportMenu.hidden, true);
+  assert.equal(studio.exportMenuButton.getAttribute('aria-expanded'), 'false');
+});

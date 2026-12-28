@@ -1,13 +1,13 @@
 import {OverlapInspector} from './h3c_overlap_inspector.mjs?v=eee03836d8c3';
-import {hasCheckIssue} from './h3c_check.mjs?v=317a0fc3de9c';
+import {hasCheckIssue} from './h3c_check.mjs?v=c3933064de52';
 import * as tracks from './h3c_tracks.mjs?v=6b320e601336';
 import * as model from './h3c_timeline_model.mjs?v=6e8c0a0c201d';
 import {resolveLoopTargetInfo} from './h3c_shot_preview.mjs?v=6e8c0a0c201d';
 import {icon,iconButton} from './h3c_icons.mjs?v=064c7fd982f8';
 import {replaceChanged} from './h3c_dom.mjs?v=3674cfc74770';
-import {attachAccessibleSlider,formatFrameTime,preserveHandleFocus} from './h3c_accessible_handle.mjs?v=ab0a0276217e';
+import {attachAccessibleSlider,formatFrameTime,preserveHandleFocus} from './h3c_accessible_handle.mjs?v=73e066f7f5cd';
 import {isVideoFile,hasVideoDragFiles} from './h3c_video_import.mjs?v=22be48a881f2';
-import {resolveSnap,isSnapBypass,createPercentTrackAdapter,bindPointerDrag} from './h3c_timeline_interactions.mjs?v=f6fa75f50033';
+import {resolveSnap,resolveSnapFrame,isSnapBypass,createPercentTrackAdapter,bindPointerDrag} from './h3c_timeline_interactions.mjs?v=795be32e0615';
 const el=(tag,cls,text)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(text!=null)n.textContent=text;return n;};
 // A lane's type as an icon and its number, with the full name for screen readers and as a tooltip.
 function laneLabel(track) {
@@ -192,7 +192,7 @@ export class TrackEditor {
    const {continues,frames}=resolveAt(start);
    const box={id:model.newId(state),track:id,start,frames,cut:!continues,memory:state.bible?'cast':'scene',prompt:'',seed:model.newSeed(),first:'',last:''};
    state.boxes.push(box);return box.id;
-  });this.editor.inspectClip();
+  });this.editor.inspectClip({reveal: !this.editor.expandedTimeline?.active});
  }
  move(delta) {
   this.mutate(state=>{
@@ -719,31 +719,39 @@ export class TrackEditor {
  slipDrag(event,index,item,body) {
   if(event.button!==0||this.editor.readOnly.length||this.editor.promptDraftsReady?.()===false)return;
   const box=this.editor.state.boxes[index];if(!box)return;
-  event.preventDefault();event.stopPropagation();
+  event.stopPropagation();
   const rect=body.getBoundingClientRect();
   const adapter=createPercentTrackAdapter({span:this.span,widthPx:rect.width});
   const rendered=model.renderedFrames(this.editor.state,index);
   const initIn=Number.isInteger(box.trim_in)&&box.trim_in>0?box.trim_in:0;
   const initOut=Number.isInteger(box.trim_out)?Math.min(rendered,box.trim_out):rendered;
-  const badge=el('span','h3ct-slip-preview',`Slip 0f (f${initIn}–f${initOut})`);
-  badge.setAttribute('role','status');
-  item.classList.add('is-slipping');
-  item.append(badge);
+  let badge=null;
   let pendingDelta=0;
-  const cleanupUi=()=>{item.classList.remove('is-slipping');badge.remove();};
+  const cleanupUi=()=>{item.classList.remove('is-slipping');badge?.remove();badge=null;};
   bindPointerDrag({
    target:item,
    event,
+   dragThresholdPx:4,
+   onStart:(e)=>{
+    e?.preventDefault?.();
+    badge=el('span','h3ct-slip-preview',`Slip 0f (f${initIn}–f${initOut})`);
+    badge.setAttribute('role','status');
+    item.classList.add('is-slipping');
+    item.append(badge);
+   },
    onMove:(_e,{dx})=>{
     const rawDelta=adapter.deltaPxToFrames(dx);
     const trial=structuredClone(this.editor.state);
     const res=model.slipClip(trial,index,rawDelta);
     pendingDelta=res.trim_in-initIn;
     const sign=pendingDelta>0?'+':'';
-    badge.textContent=`Slip ${sign}${pendingDelta}f (f${res.trim_in}–f${res.trim_out})`;
-    badge.dataset.slipDelta=String(pendingDelta);
+    if(badge){
+     badge.textContent=`Slip ${sign}${pendingDelta}f (f${res.trim_in}–f${res.trim_out})`;
+     badge.dataset.slipDelta=String(pendingDelta);
+    }
    },
-   onEnd:()=>{
+   onEnd:(_e,{dragged})=>{
+    if(!dragged)return;
     cleanupUi();
     if(pendingDelta)this.mutate(state=>{model.slipClip(state,index,pendingDelta);return box.id;});
    },
@@ -766,6 +774,9 @@ export class TrackEditor {
    ? targetEl
    : bodyChildren.find(n=>n.dataset?.seamLeft===String(leftIndex)&&n.dataset?.seamRight===String(rightIndex))??null;
   const origLeftW=leftEl?.style.width,origRightL=rightEl?.style.left,origRightW=rightEl?.style.width,origSeamL=seamEl?.style.left;
+  const guide=el('div','h3ct-snap-guide');guide.hidden=true;body.append(guide);
+  const initSeamFrame=right.start;
+  let playheadCleared=!Number.isFinite(this.editor.playheadFrame)||Math.round(this.editor.playheadFrame)!==Math.round(initSeamFrame);
   let pendingDelta=0,mutatedStyle=false;
   const restore=()=>{
    if(leftEl)leftEl.style.width=origLeftW;
@@ -775,30 +786,49 @@ export class TrackEditor {
   bindPointerDrag({
    target:targetEl,
    event,
-   onMove:(_e,{dx})=>{
-    pendingDelta=adapter.deltaPxToFrames(dx);
+   onMove:(e,{dx})=>{
+    let delta=adapter.deltaPxToFrames(dx);
+    const tol=adapter.toleranceFrames(7);
+    if(!playheadCleared&&Math.abs(delta)>tol)playheadCleared=true;
+    const snapped=resolveSnapFrame(this.editor.state,initSeamFrame+delta,{
+     excludeIds:[left.id,right.id],
+     tolerance:tol,
+     bypass:isSnapBypass(e),
+     playhead:this.editor.playheadFrame,
+     audioLanes:this.editor.audioLanes,
+     includePlayhead:playheadCleared,
+    });
+    if(snapped.guide!==null)delta=snapped.frame-initSeamFrame;
     const trial=structuredClone(this.editor.state);
     try{
-     model.slideSeam(trial,leftIndex,rightIndex,pendingDelta);
+     const res=model.slideSeam(trial,leftIndex,rightIndex,delta);
+     pendingDelta=res.delta;
      const tLeft=trial.boxes[leftIndex],tRight=trial.boxes[rightIndex];
      if(leftEl)adapter.applyGeometry(leftEl,{frames:tracks.visibleLength(tLeft)});
      if(rightEl)adapter.applyGeometry(rightEl,{start:tRight.start,frames:tracks.visibleLength(tRight)});
      if(seamEl)seamEl.style.left=adapter.frameToPos(tRight.start);
      mutatedStyle=true;
-    }catch{}
+     adapter.placeGuide(guide,snapped.guide!==null?tRight.start:null);
+    }catch{
+     adapter.placeGuide(guide,null);
+    }
    },
    onEnd:()=>{
+    guide.remove();
     let committed=false;
     if(pendingDelta)committed=this.mutate(state=>{model.slideSeam(state,leftIndex,rightIndex,pendingDelta);return left.id;});
     if(mutatedStyle&&!committed){restore();this.render(this.span);}
    },
    onCancel:()=>{
+    guide.remove();
     if(mutatedStyle)restore();
    },
   });
  }
  drag(event,index,item,body,resize=false) {
-  if(event.button!==0||this.editor.readOnly.length||this.editor.promptDraftsReady?.()===false)return;event.preventDefault();event.stopPropagation();
+  if(event.button!==0||this.editor.readOnly.length||this.editor.promptDraftsReady?.()===false)return;
+  event.stopPropagation();
+  if(resize)event.preventDefault();
   const box=this.editor.state.boxes[index],initial={...box},initVisible=tracks.visibleLength(initial),rect=body.getBoundingClientRect();
   const adapter=createPercentTrackAdapter({span:this.span,widthPx:rect.width});
   const groupMove=!resize&&(this.editor.selectedIds?.size??0)>1&&this.editor.selectedIds.has(box.id);
@@ -810,7 +840,7 @@ export class TrackEditor {
       .map(el=>({el,start:this.editor.state.boxes.find(b=>b.id===el.dataset.boxId)?.start??0,origLeft:el.style.left}))
    : null;
   const origLeft=item.style.left,origWidth=item.style.width;
-  const guide=el('div','h3ct-snap-guide');guide.hidden=true;body.append(guide);let target=null,groupDelta=0,mutatedStyle=false;
+  let guide=null,target=null,groupDelta=0,mutatedStyle=false;
   const restore=()=>{
    if(groupEls?.length){for(const entry of groupEls)entry.el.style.left=entry.origLeft;}
    item.style.left=origLeft;item.style.width=origWidth;
@@ -818,6 +848,11 @@ export class TrackEditor {
   bindPointerDrag({
    target:item,
    event,
+   dragThresholdPx:resize?0:4,
+   onStart:(e)=>{
+    e?.preventDefault?.();
+    guide=el('div','h3ct-snap-guide');guide.hidden=true;body.append(guide);
+   },
    onMove:(e,{dx})=>{
     const delta=adapter.deltaPxToFrames(dx);
     const tolerance=adapter.toleranceFrames(7);
@@ -840,8 +875,9 @@ export class TrackEditor {
     mutatedStyle=true;
     adapter.placeGuide(guide,target.guide);
    },
-   onEnd:()=>{
-    guide.remove();
+   onEnd:(_e,{dragged})=>{
+    if(!dragged)return;
+    guide?.remove();
     let committed=false;
     if(groupMove){if(groupDelta)committed=this.moveGroup(groupDelta,groupIds);}
     else if(target){
@@ -851,7 +887,7 @@ export class TrackEditor {
     if(mutatedStyle&&!committed){restore();this.render(this.span);}
    },
    onCancel:()=>{
-    guide.remove();
+    guide?.remove();
     if(mutatedStyle)restore();
    },
   });

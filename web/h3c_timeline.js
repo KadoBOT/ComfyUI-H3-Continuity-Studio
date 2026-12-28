@@ -29,16 +29,16 @@ import {
   stopScopedRuns,
 } from './h3c_batch_client.mjs?v=6a3d9fde19aa';
 import { DEFAULT_AHEAD, QueueFeed, feedNote, lookupRunState, lookupRunStates, queueAhead } from './h3c_queue_feed.mjs?v=e716477f6f11';
-import { studio } from './h3c_studio.mjs?v=33f41bfc77eb';
+import { studio } from './h3c_studio.mjs?v=14572e9b914e';
 import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=60c5215d2603';
 import { optionalSocketsExpanded, setOptionalSocketsExpanded, syncOptionalSockets } from './h3c_timeline_sockets.mjs?v=9790516d25b4';
-import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=820c01b6d42c';
+import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=ac2263cd08db';
 import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=6e8c0a0c201d';
 import {referenceImageFile} from './h3c_reference_sources.mjs?v=1074229308d0';
 import { pictureRefs } from './h3c_pictures.mjs?v=04a89ca57c21';
 import { voiceRefs } from './h3c_voices.mjs?v=f36ddc786744';
 import {captureRecipe,captureTimelineId,captureStillBody,stillTimelineBody,recipeControls,StillClient,isolateVideoPrompt,videoOutputs,hasVideoOutput as compiledVideoOutput,graphWiring} from './h3c_stills.mjs?v=827b2c80533c';
-import {StillBatchClient} from './h3c_still_batch.mjs?v=da413db05d2a';
+import {StillBatchClient} from './h3c_still_batch.mjs?v=e103248978af';
 import {boundarySnapshot} from './h3c_frame_images.mjs?v=3d8b91c885ad';
 import {stillPromptSource,sameStillPromptSource} from './h3c_still_prompt_preparation.mjs?v=b78ea5a4b1e6';
 import { TakesClient, reconcileMissingNote } from './h3c_takes.mjs?v=12fc0b1aa2a9';
@@ -46,6 +46,7 @@ import {ProjectSession, cloneJSON, forkProject, parseJSON, projectErrorMessage, 
 import {registerProjectAssets} from './h3c_project_assets.mjs?v=cd15f9af2dc4';
 import {TimelineHistory, activeTakesDiff, dropReceipts, withLiveReceipts} from './h3c_history.mjs?v=beac86864965';
 import {confirmRegeneration} from './h3c_regeneration.mjs?v=66a6c378db9f';
+import {findClipLoraRouter, compiledClipLoraRouter, wireClipLoraRouterGraph} from './h3c_lora_router.mjs?v=3993157125fa';
 
 const AUTOSAVE_SETTING = 'H3Continuity.Autosave';
 const LEGACY_AUTOSAVE_SETTING = 'H3C.Autosave';
@@ -369,8 +370,16 @@ export class TimelineHost {
       stillBatchBusy: () => this.stillBatchBusy(),
       startStillBatch: (items, options) => this.startStillBatch(items, options),
       stopStillBatch: () => this.stopStillBatch(),
+      retryStillBatch: () => this.retryStillBatch(),
+      skipStillBatchItem: () => this.skipStillBatchItem(),
+      cancelStillBatch: () => this.cancelStillBatch(),
+      watch: () => this.watch(),
+      titleOf: (id) => this.titleOf(id),
+      nodeTypeOf: (id) => this.nodeTypeOf(id),
       openStillGenerator: () => this.openStillGenerator(),
       hasVideo: () => this.hasVideoOutput(),
+      hasClipLoraRouter: () => this.hasClipLoraRouter(),
+      wireClipLoraRouter: () => this.wireClipLoraRouter(),
       readBoundary: (boxId, options) => this.readBoundary(boxId, options),
       uploadWhisper: (file, hash) => this.project ? this.uploadProjectAsset(file, 'whisper', hash) : Promise.resolve(),
       audioInfo: (file) => this.audioInfo(file),
@@ -658,6 +667,7 @@ export class TimelineHost {
     const ids = new Set(this.directPromptIds);
     for (const id of this.sequencePromptIds ?? []) ids.add(id);
     if (this.serverBatch?.current_prompt_id) ids.add(this.serverBatch.current_prompt_id);
+    if (this.stillBatchClient?.batch?.currentPromptId) ids.add(this.stillBatchClient.batch.currentPromptId);
     if (this.lastEndedPromptId) ids.add(this.lastEndedPromptId);
     return ids;
   }
@@ -2455,6 +2465,9 @@ export class TimelineHost {
       warn: Boolean(this.feedMessage) || isBatchNotice(this.serverBatch) || watchStatus(scopedWatch).warn,
       managed: Boolean(this.project),
     });
+    if (this.stillBatchClient?.batch) {
+      this.editor?.stillBatch?.render?.();
+    }
     const shown = studio();
     if (shown.host === this) {
       if (progressOnly && typeof shown.refreshProgress === 'function') shown.refreshProgress();
@@ -2523,7 +2536,13 @@ export class TimelineHost {
     this._aiSettingsChecked = true;
     if (this.aiHttpReady === next) return;
     this.aiHttpReady = next;
-    if (!this.removed) this.editor?.promptForm?.render?.();
+    if (!this.removed) {
+      this.editor?.promptForm?.render?.();
+      if (typeof studio === 'function') {
+        const shown = studio();
+        if (shown?.host === this) shown.syncStarterCta?.();
+      }
+    }
   }
 
   refreshTextAiStatus() {
@@ -2764,6 +2783,44 @@ export class TimelineHost {
     return signature===this.videoCapabilityKey&&this.videoCapability!=null?this.videoCapability:direct;
   }
 
+  hasClipLoraRouter() {
+    const versions=[app.rootGraph??app.graph,this.node.graph].map(graph=>graph?._version),versioned=versions.every(Number.isFinite),
+      key=versions.join('/'),now=performance.now();
+    if(this.routerAnswer!==undefined&&versioned&&key===this.routerKey&&now-this.routerAt<VIDEO_ANSWER_MS)return this.routerAnswer;
+    this.routerAnswer=this.findClipLoraRouterStatus();this.routerKey=key;this.routerAt=now;
+    if(!versioned)queueMicrotask(()=>{this.routerAnswer=undefined;});
+    return this.routerAnswer;
+  }
+
+  findClipLoraRouterStatus() {
+    const direct=findClipLoraRouter(this.node);
+    const graph=app.rootGraph??app.graph,{nested,signature}=graphWiring(graph);
+    if(!nested)return direct;
+    if(signature!==this.routerCapabilityKey&&!this.routerCapabilityPreparing) {
+      this.routerCapabilityKey=signature;this.routerCapabilityPreparing=true;
+      app.graphToPrompt().then(snapshot=>{
+        if(this.removed)return;
+        const id=captureTimelineId(snapshot,this.node.id,{root:this.node.graph===graph});
+        this.routerCapability=compiledClipLoraRouter(snapshot,id);this.routerAnswer=undefined;
+      }).catch(()=>{this.routerCapability=false;this.routerAnswer=undefined;}).finally(()=>{this.routerCapabilityPreparing=false;if(!this.removed)this.editor.render();});
+    }
+    return signature===this.routerCapabilityKey&&this.routerCapability!=null?this.routerCapability:direct;
+  }
+
+  wireClipLoraRouter() {
+    const rootGraph=app.rootGraph??app.graph;
+    const result=wireClipLoraRouterGraph(this.node,{
+      graph:this.node.graph,
+      rootGraph,
+      undoStep:()=>this.editor?.host?.undoStep?.(),
+      notify:(payload)=>{app.extensionManager?.toast?.add?.(payload);},
+    });
+    this.routerAnswer=undefined;
+    this.routerCapabilityKey=undefined;
+    if(!this.removed)this.editor?.render?.();
+    return result;
+  }
+
   referenceContext() {return stringifyJSON([this.node.graph?.id,findWidget(this.node,'name')?.value,this.project?.project?.sequence,!!this.removed]);}
   referenceState() {return parseState(this.widget.value);}
   // The Timeline parsed once per text, shared by readers that never change it (they copy before editing).
@@ -2974,6 +3031,9 @@ export class TimelineHost {
   stillBatchBusy() { return Boolean(this.stillBatchClient?.busy); }
   startStillBatch(items, options) { return this.stillBatchClient.run(items, options); }
   stopStillBatch() { this.stillBatchClient?.stopAfterCurrent(); }
+  retryStillBatch() { return this.stillBatchClient?.retry(); }
+  skipStillBatchItem() { return this.stillBatchClient?.skip(); }
+  cancelStillBatch() { return this.stillBatchClient?.cancel(); }
 
   async generateStill(request) {
     if(this.editor?.promptDraftsReady?.()===false)throw new Error('Finish or discard the unsaved prompt fields before generating.');
@@ -3680,7 +3740,7 @@ export class TimelineHost {
         if (entry.request === this.request && !this.removed) this.statusRetries = 0;
         show(status);
         // While a requested video build runs in the background, check again now and then in case its event is missed.
-        if ((status?.video_export?.building || status?.full_video_building || status?.partial_video_building || status?.preview_video_building) && entry.request === this.request && !this.removed) this.schedule(15000, {force: true});
+        if ((status?.video_export?.building || status?.full_video_building || status?.partial_video_building || status?.preview_video_building || status?.delivery_video?.building) && entry.request === this.request && !this.removed) this.schedule(15000, {force: true});
         return status;
       } catch (error) {
         if (controller.signal.aborted || error?.name === 'AbortError') return null;

@@ -17,9 +17,10 @@ import traceback
 
 import av
 import folder_paths
+import numpy as np
 from PIL import Image
 
-from . import box_checks, check_frames, llm, media, seam_checks, store, story_backend, story_bible, story_keys
+from . import box_checks, check_frames, cut_transitions, export_seams, llm, media, seam_checks, store, story_backend, story_bible, story_keys, timing
 from . import studio_pictures, reference_replacements
 from . import h3_prompt_schema as prompt_schema
 from . import nodes as continuity
@@ -249,6 +250,7 @@ def read(prompt, story_id=None, boxes=None, *, timeline_id=None, settings=None, 
             raise ValueError(NOTHING_RENDERED)
         records = box_checks.load(folder)
         chosen = [box_id for box_id, entry in rendered.items() if not box_checks.current(records.get(box_id), entry)
+                  or records[box_id].get("export_only")
                   or vision and not records[box_id].get("model")]
         if not chosen:
             raise ValueError(ALL_CURRENT)
@@ -562,72 +564,245 @@ def _native_edge_frames(ctx, entry, *, tail=False, count=10, index=None):
     return [found[idx] for idx in indices]
 
 
+def _evaluate_audio_seams(ctx, prev_index, before, index, entry, *, continuous):
+    """Run `seam_checks.audio_join` and `seam_checks.overlap_lag` on saved waveforms, degrading cleanly."""
+    prev_sr = before.get("audio_sample_rate")
+    curr_sr = entry.get("audio_sample_rate")
+    if not prev_sr or not curr_sr or int(prev_sr) <= 0 or int(curr_sr) <= 0:
+        reason = "Audio sample rate is absent on one or both segments."
+        return seam_checks.unavailable_audio_join(reason), seam_checks.unavailable_overlap_lag(reason)
+    if int(prev_sr) != int(curr_sr):
+        reason = f"Audio sample rate differs across seam ({prev_sr} vs {curr_sr})."
+        return seam_checks.unavailable_audio_join(reason), seam_checks.unavailable_overlap_lag(reason)
+    sr = int(curr_sr)
+
+    prev_dir = _entry_dir(ctx, before)
+    curr_dir = _entry_dir(ctx, entry)
+    prev_has = bool(before.get("stem")) and os.path.isfile(store._latent_path(prev_dir, before))
+    curr_has = bool(entry.get("stem")) and os.path.isfile(store._latent_path(curr_dir, entry))
+    if not prev_has or not curr_has:
+        reason = "Saved waveform artifact is absent on one or both segments."
+        return seam_checks.unavailable_audio_join(reason), seam_checks.unavailable_overlap_lag(reason)
+
+    try:
+        prev_wave = store.load_waveform(prev_dir, before)
+        curr_wave = store.load_waveform(curr_dir, entry)
+    except (OSError, ValueError, RuntimeError) as exc:
+        reason = f"Unable to read saved waveform: {exc}"
+        return seam_checks.unavailable_audio_join(reason), seam_checks.unavailable_overlap_lag(reason)
+
+    if prev_wave is None or curr_wave is None:
+        reason = "Saved waveform tensor is absent on one or both segments."
+        return seam_checks.unavailable_audio_join(reason), seam_checks.unavailable_overlap_lag(reason)
+
+    prev_np = prev_wave.detach().cpu().numpy() if hasattr(prev_wave, "detach") else np.asarray(prev_wave)
+    curr_np = curr_wave.detach().cpu().numpy() if hasattr(curr_wave, "detach") else np.asarray(curr_wave)
+    if prev_np.ndim == 1:
+        prev_np = prev_np[None, :]
+    if curr_np.ndim == 1:
+        curr_np = curr_np[None, :]
+
+    prev_ctx = int(before.get("context_frames") or 0)
+    curr_ctx = int(entry.get("context_frames") or 0)
+    prev_trim_in, prev_trim_end = _visible_range(ctx, prev_index, before)
+    curr_trim_in, curr_trim_end = _visible_range(ctx, index, entry)
+    prev_start_s = timing.sample_at_frame(prev_ctx + prev_trim_in, sr)
+    prev_end_s = timing.sample_at_frame(prev_ctx + prev_trim_end, sr) if prev_trim_end > 0 else prev_np.shape[-1]
+    curr_start_s = timing.sample_at_frame(curr_ctx + curr_trim_in, sr)
+    curr_end_s = timing.sample_at_frame(curr_ctx + curr_trim_end, sr) if curr_trim_end > 0 else curr_np.shape[-1]
+
+    before_played = prev_np[:, prev_start_s:min(prev_end_s, prev_np.shape[-1])] if prev_start_s < prev_np.shape[-1] else prev_np
+    after_played = curr_np[:, curr_start_s:min(curr_end_s, curr_np.shape[-1])] if curr_start_s < curr_np.shape[-1] else curr_np
+
+    aj = seam_checks.audio_join(before_played, after_played, sr)
+    if not continuous or curr_ctx <= 0 or entry.get("carried_audio") is False:
+        ol = seam_checks.unavailable_overlap_lag("Segment does not carry audio overlap from the previous segment.")
+    else:
+        overlap_samples = timing.sample_at_frame(curr_ctx, sr)
+        ref = prev_np[:, max(0, prev_np.shape[-1] - overlap_samples):]
+        rep = curr_np[:, :overlap_samples]
+        ol = seam_checks.overlap_lag(ref, rep, sr)
+    return aj, ol
+
+
+def _find_current_export(ctx):
+    """Return `(export_path, export_kind)` for a current stitched export on disk, or `(None, None)`."""
+    folder = getattr(ctx, "folder", None)
+    if not folder or not os.path.isdir(folder):
+        return None, None
+    try:
+        manifest = store.load_manifest(folder)
+    except (OSError, ValueError):
+        return None, None
+    for key in ("full_video", "track_full", "delivery_video"):
+        rec = manifest.get(key)
+        if isinstance(rec, dict) and rec.get("file"):
+            candidate = os.path.join(folder, rec["file"])
+            if os.path.isfile(candidate):
+                return candidate, key
+    return None, None
+
+
+def _boundary_sec_for_box(ctx, index):
+    """Compute cumulative 24 fps seconds before `index` across rendered boxes up to `index`."""
+    cum_frames = 0
+    for idx in range(index):
+        box = ctx.timeline.boxes[idx]
+        item = ctx.rendered.get(box.id)
+        if item is None:
+            return None
+        trim_in, trim_end = _visible_range(ctx, idx, item)
+        cum_frames += max(0, trim_end - trim_in)
+    return float(cum_frames) / float(rules.FPS)
+
+
+def _verify_current_export_seam(ctx, index, prev_index, *, same_scene, continuous):
+    """If a current stitched export exists on disk, verify `index`'s seam window in it; else None."""
+    export_path, export_kind = _find_current_export(ctx)
+    if not export_path:
+        return None
+    b_sec = _boundary_sec_for_box(ctx, index)
+    if b_sec is None or b_sec <= 0.0:
+        return None
+    box_id = ctx.timeline.boxes[index].id
+    prev_id = ctx.timeline.boxes[prev_index].id
+    tr = cut_transitions.by_before(getattr(ctx.timeline, "cut_transitions", None)).get(box_id)
+    tr_type = (tr.get("type") or None) if cut_transitions.is_visual_active(tr) else None
+    boundary = {
+        "box_id": box_id,
+        "box_index": index + 1,
+        "previous_box": prev_id,
+        "previous_index": prev_index + 1,
+        "boundary_sec": b_sec,
+        "same_scene": same_scene,
+        "continuous": continuous,
+        "transition": tr_type,
+    }
+    results, _meta = export_seams.verify_export_seams(export_path, [boundary], export_kind=export_kind)
+    return results.get(box_id)
+
+
 def _continuity_metrics(ctx, index, entry, frames):
-    """Per-box screen-FX (vignette, smooth-area crackle) and adjacent-box native-FPS seam metrics."""
+    """Per-box screen-FX (vignette, smooth-area crackle) and adjacent-box native-FPS video, chroma, and audio seam metrics."""
     vignette = round(check_frames.vignette_mean(frames), 4)
     crackle = round(check_frames.crackle_mean(frames), 5)
-    warnings = []
+    raw_issues = []
+
+    def add_issue(category, kind, message):
+        raw_issues.append({"stage": "raw", "category": category, "kind": kind, "message": message})
+
     if vignette >= check_frames.VIGNETTE_THRESHOLD:
-        warnings.append(f"vignette detected ({round(vignette * 100)}% symmetric corner darkening)")
+        add_issue("video", "vignette", f"vignette detected ({round(vignette * 100)}% symmetric corner darkening)")
     if crackle >= check_frames.CRACKLE_THRESHOLD:
-        warnings.append(f"smooth-area grain/crackle spike ({crackle:.4f})")
-    metrics = {"vignette": vignette, "crackle": crackle, "warnings": warnings}
+        add_issue("video", "crackle", f"smooth-area grain/crackle spike ({crackle:.4f})")
+
+    metrics = {
+        "stage": "raw",
+        "vignette": vignette,
+        "crackle": crackle,
+        "warnings": [item["message"] for item in raw_issues],
+    }
     prev_index = rules.previous_index(ctx.timeline, index)
     before = ctx.rendered.get(ctx.timeline.boxes[prev_index].id) if prev_index is not None else None
     if before is None:
+        metrics["raw"] = {"stage": "raw", "warnings": list(metrics["warnings"]), "issues": raw_issues}
         return metrics
+
     same_scene = not (ctx.timeline.boxes[index].cut and ctx.timeline.boxes[index].new_scene)
     continuous = not rules.is_fresh(ctx.timeline, index)
+    prev_id = ctx.timeline.boxes[prev_index].id
+    prev_label = f"box {prev_index + 1}"
+    metrics["previous_box"] = prev_id
+
+    raw_stage = {"stage": "raw", "previous_box": prev_id}
+
+    # Live audio seam checks (run whenever saved waveforms with matching sample rates exist).
+    audio_join_res, overlap_lag_res = _evaluate_audio_seams(
+        ctx, prev_index, before, index, entry, continuous=continuous
+    )
+    metrics["audio_join"] = audio_join_res
+    metrics["overlap_lag"] = overlap_lag_res
+    raw_stage["audio_join"] = audio_join_res
+    raw_stage["overlap_lag"] = overlap_lag_res
+    raw_issues.extend(
+        seam_checks.audio_seam_issues(audio_join_res, overlap_lag_res, prev_label=prev_label, stage="raw")
+    )
+
     try:
         before_tail = _native_edge_frames(ctx, before, tail=True, count=10, index=prev_index)
         after_head = _native_edge_frames(ctx, entry, tail=False, count=10, index=index)
     except (ValueError, OSError, av.error.FFmpegError):
-        return metrics
-    if not before_tail or not after_head:
-        return metrics
-    prev_id = ctx.timeline.boxes[prev_index].id
-    metrics["previous_box"] = prev_id
-    if same_scene:
-        fps_b = before["video"].get("fps") or rules.FPS
-        fps_a = entry["video"].get("fps") or rules.FPS
-        wb = max(2, min(len(before_tail), round(fps_b / 12)))
-        adj_luma = round(check_frames.adjacent_luma_step(before_tail[-wb:], after_head, fps=fps_a), 2)
-        vig_step = round(check_frames.vignette_step(before_tail[-wb:], frames), 4)
-        prev_crackle = check_frames.crackle_mean(before_tail[-wb:])
-        metrics["adjacent_luma_step"] = adj_luma
-        metrics["vignette_step"] = vig_step
-        if abs(adj_luma) >= check_frames.LIGHTNESS_STEP:
-            direction = "brighter" if adj_luma > 0 else "darker"
-            warnings.append(f"exposure jumped {abs(adj_luma):.1f} L* {direction} from box {prev_index + 1}")
-        if abs(vig_step) >= check_frames.VIGNETTE_STEP:
-            sign = "+" if vig_step > 0 else "-"
-            warnings.append(f"vignette shifted {sign}{round(abs(vig_step) * 100)}% from box {prev_index + 1}")
-        if prev_crackle >= check_frames.CRACKLE_FLOOR:
-            ratio = round(crackle / prev_crackle, 3)
-            metrics["crackle_ratio"] = ratio
-            if ratio >= check_frames.CRACKLE_RATIO:
-                warnings.append(f"smooth-area grain/crackle jumped {ratio:.2f}x from box {prev_index + 1}")
-    if continuous:
-        fps_b = before["video"].get("fps") or rules.FPS
-        fps_a = entry["video"].get("fps") or rules.FPS
-        freeze = check_frames.seam_freeze(before_tail, after_head, before_fps=fps_b, after_fps=fps_a)
-        speed = check_frames.motion_speed_ratio(
-            before_tail, after_head,
-            before_fps=fps_b,
-            after_fps=fps_a,
-        )
-        v_join = seam_checks.video_join(before_tail, after_head, fps=fps_a)
-        metrics["seam_freeze"] = freeze
-        metrics["speed_ratio"] = speed
-        if v_join.get("contrast_drop_ratio") is not None:
-            metrics["contrast_drop_ratio"] = round(float(v_join["contrast_drop_ratio"]), 3)
-        if freeze["frozen"]:
-            warnings.append(f"1-step native-FPS freeze at join from box {prev_index + 1}")
-        if speed["flagged"]:
-            warnings.append(f"motion speed changed {speed['ratio']:.2f}x at join from box {prev_index + 1}")
-        if v_join.get("seam_flash"):
-            pct = round((1.0 - float(v_join["contrast_drop_ratio"])) * 100)
-            warnings.append(f"contrast flash (-{pct}% std) at join from box {prev_index + 1}")
+        before_tail, after_head = [], []
+
+    if before_tail and after_head:
+        if same_scene:
+            fps_b = before["video"].get("fps") or rules.FPS
+            fps_a = entry["video"].get("fps") or rules.FPS
+            wb = max(2, min(len(before_tail), round(fps_b / 12)))
+            adj_luma = round(check_frames.adjacent_luma_step(before_tail[-wb:], after_head, fps=fps_a), 2)
+            chroma = check_frames.adjacent_chroma_step(before_tail[-wb:], after_head, fps=fps_a)
+            vig_step = round(check_frames.vignette_step(before_tail[-wb:], frames), 4)
+            prev_crackle = check_frames.crackle_mean(before_tail[-wb:])
+            metrics["adjacent_luma_step"] = adj_luma
+            metrics["chroma_step"] = chroma
+            metrics["vignette_step"] = vig_step
+            raw_stage["adjacent_luma_step"] = adj_luma
+            raw_stage["chroma_step"] = chroma
+            raw_stage["vignette_step"] = vig_step
+            if abs(adj_luma) >= check_frames.LIGHTNESS_STEP:
+                direction = "brighter" if adj_luma > 0 else "darker"
+                add_issue("video", "exposure_jump", f"exposure jumped {abs(adj_luma):.1f} L* {direction} from {prev_label}")
+            if chroma["flagged"]:
+                dir_word = chroma["direction"] or "shifted"
+                add_issue(
+                    "chroma",
+                    "chroma_shift",
+                    f"color/white-balance shifted {dir_word} (dE_ab {chroma['delta_ab']:.1f}) from {prev_label}",
+                )
+            if abs(vig_step) >= check_frames.VIGNETTE_STEP:
+                sign = "+" if vig_step > 0 else "-"
+                add_issue("video", "vignette_step", f"vignette shifted {sign}{round(abs(vig_step) * 100)}% from {prev_label}")
+            if prev_crackle >= check_frames.CRACKLE_FLOOR:
+                ratio = round(crackle / prev_crackle, 3)
+                metrics["crackle_ratio"] = ratio
+                raw_stage["crackle_ratio"] = ratio
+                if ratio >= check_frames.CRACKLE_RATIO:
+                    add_issue("video", "crackle_ratio", f"smooth-area grain/crackle jumped {ratio:.2f}x from {prev_label}")
+        if continuous:
+            fps_b = before["video"].get("fps") or rules.FPS
+            fps_a = entry["video"].get("fps") or rules.FPS
+            freeze = check_frames.seam_freeze(before_tail, after_head, before_fps=fps_b, after_fps=fps_a)
+            speed = check_frames.motion_speed_ratio(
+                before_tail, after_head,
+                before_fps=fps_b,
+                after_fps=fps_a,
+            )
+            v_join = seam_checks.video_join(before_tail, after_head, fps=fps_a)
+            metrics["seam_freeze"] = freeze
+            metrics["speed_ratio"] = speed
+            raw_stage["seam_freeze"] = freeze
+            raw_stage["speed_ratio"] = speed
+            if v_join.get("contrast_drop_ratio") is not None:
+                cdr = round(float(v_join["contrast_drop_ratio"]), 3)
+                metrics["contrast_drop_ratio"] = cdr
+                raw_stage["contrast_drop_ratio"] = cdr
+            if freeze["frozen"]:
+                add_issue("video", "seam_freeze", f"1-step native-FPS freeze at join from {prev_label}")
+            if speed["flagged"]:
+                add_issue("video", "speed_ratio", f"motion speed changed {speed['ratio']:.2f}x at join from {prev_label}")
+            if v_join.get("seam_flash"):
+                pct = round((1.0 - float(v_join["contrast_drop_ratio"])) * 100)
+                add_issue("video", "contrast_flash", f"contrast flash (-{pct}% std) at join from {prev_label}")
+
+    raw_warnings = [item["message"] for item in raw_issues]
+    raw_stage["warnings"] = raw_warnings
+    raw_stage["issues"] = raw_issues
+    metrics["raw"] = raw_stage
+    metrics["warnings"] = list(raw_warnings)
+
+    export_seam = _verify_current_export_seam(ctx, index, prev_index, same_scene=same_scene, continuous=continuous)
+    if export_seam is not None:
+        metrics = box_checks.reconcile_continuity(metrics, export_seam)
     return metrics
 
 
