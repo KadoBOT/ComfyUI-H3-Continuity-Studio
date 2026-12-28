@@ -1,8 +1,8 @@
 // Compact NLE transport & non-destructive editing bar mounted inside the Studio Timeline footer.
 // Emits custom events (`h3c-range-set`, `h3c-split`, `h3c-branch`, `h3c-freeze`, `h3c-edit-chunk`, `h3c-toggle-loop`,
 // plus playback events) and exposes `registerAction()` for Milestone 2 surgical quick-create actions.
-import { setText } from './h3c_dom.mjs?v=3674cfc74770';
-import { decorateIcon, icon, setIconLabel } from './h3c_icons.mjs?v=064c7fd982f8';
+import { setText } from './h3c_dom.mjs?v=356cc7a4ede4';
+import { decorateIcon, icon, setIconLabel } from './h3c_icons.mjs?v=5f590e5fc166';
 
 const STYLE_ID = 'h3c-transport-style';
 const FPS = 24;
@@ -200,8 +200,8 @@ export class StageTransport {
     this.fwdButton.append(this.fwdSpeedEl);
     this.fwdButton.setAttribute('aria-pressed', 'false');
 
-    this.timecodeEl = el('output', 'h3c-tr-timecode', formatTimecode(0, this.fps));
-    this.timecodeEl.setAttribute('aria-label', 'Playhead timecode and frame');
+    this.timecodeEl = el('span', 'h3c-tr-timecode', formatTimecode(0, this.fps));
+    this.timecodeEl.title = 'Playhead timecode and frame';
 
     const playbackGroup = el('div', 'h3c-tr-group h3c-tr-playback');
     playbackGroup.append(this.revButton, this.stepBackButton, this.playButton, this.stepFwdButton, this.fwdButton, this.timecodeEl);

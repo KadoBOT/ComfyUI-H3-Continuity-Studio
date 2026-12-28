@@ -1,5 +1,6 @@
-// Shared, dependency-free WAI-ARIA widget contracts for Studio tablists, pane splitters, and menu popovers.
+// Shared, dependency-free WAI-ARIA widget contracts for Studio tablists, pane splitters, menu popovers, and live regions.
 // Writes attributes with minimal diffs and never inserts or removes wrapper DOM nodes on updates.
+import { ensureSrOnlyStyle } from './h3c_dom.mjs?v=356cc7a4ede4';
 
 let nextUid = 0;
 
@@ -368,5 +369,179 @@ export function bindMenuPopover({
   return {
     focusItem,
     destroy: cleanup,
+  };
+}
+
+/**
+ * Mount two persistent, visually hidden (.h3c-sr-only) WAI-ARIA live regions inside `container`
+ * (or `document.body` when omitted):
+ * - polite: role="status", aria-live="polite", aria-atomic="true" (WCAG 2.2 Technique ARIA22)
+ * - assertive: role="alert", aria-live="assertive", aria-atomic="true" (WCAG 2.2 Technique ARIA19)
+ *
+ * Keeping both nodes persistently mounted avoids AT failures on newly-inserted or role-mutated elements.
+ * Supports deduplication, throttling for polling updates, and forced re-announcement of repeated messages.
+ */
+export function createLiveAnnouncer(options = {}) {
+  const isNode = options && typeof options === 'object' && typeof options.append === 'function';
+  const {
+    container = null,
+    schedule = null,
+    cancelSchedule = null,
+  } = isNode ? { container: options } : (options ?? {});
+
+  if (typeof document === 'undefined' || typeof document.createElement !== 'function') {
+    return {
+      politeEl: null,
+      assertiveEl: null,
+      announce() {},
+      clear() {},
+      destroy() {},
+    };
+  }
+
+  ensureSrOnlyStyle();
+
+  const target = container ?? document.body ?? null;
+
+  const makeRegion = (politeness) => {
+    const el = document.createElement('div');
+    el.className = 'h3c-sr-only';
+    setAttr(el, 'role', politeness === 'assertive' ? 'alert' : 'status');
+    setAttr(el, 'aria-live', politeness);
+    setAttr(el, 'aria-atomic', 'true');
+    setAttr(el, 'data-h3c-live', politeness);
+    return el;
+  };
+
+  const politeEl = makeRegion('polite');
+  const assertiveEl = makeRegion('assertive');
+  target?.append?.(politeEl, assertiveEl);
+
+  const scheduleFrame = typeof schedule === 'function'
+    ? schedule
+    : (fn) => {
+        if (typeof requestAnimationFrame === 'function') {
+          return { kind: 'raf', id: requestAnimationFrame(fn) };
+        }
+        const id = setTimeout(fn, 0);
+        id?.unref?.();
+        return { kind: 'timeout', id };
+      };
+
+  const cancelFrame = typeof cancelSchedule === 'function'
+    ? cancelSchedule
+    : (handle) => {
+        if (!handle) return;
+        if (handle.kind === 'raf' && typeof cancelAnimationFrame === 'function') {
+          cancelAnimationFrame(handle.id);
+        } else if (handle.kind === 'timeout') {
+          clearTimeout(handle.id);
+        }
+      };
+
+  const channels = {
+    polite: { el: politeEl, lastMessage: '', lastAt: 0, frameHandle: null, throttleTimer: null, pending: null },
+    assertive: { el: assertiveEl, lastMessage: '', lastAt: 0, frameHandle: null, throttleTimer: null, pending: null },
+  };
+
+  let destroyed = false;
+
+  const cancelPending = (ch) => {
+    if (ch.frameHandle != null) {
+      cancelFrame(ch.frameHandle);
+      ch.frameHandle = null;
+    }
+    if (ch.throttleTimer != null) {
+      clearTimeout(ch.throttleTimer);
+      ch.throttleTimer = null;
+    }
+    ch.pending = null;
+  };
+
+  const commit = (ch, text, { force = false } = {}) => {
+    if (destroyed) return;
+    if (ch.frameHandle != null) {
+      cancelFrame(ch.frameHandle);
+      ch.frameHandle = null;
+    }
+    const needsClearAndRewrite = ch.el.textContent === text && (force || text === ch.lastMessage);
+    ch.lastMessage = text;
+    ch.lastAt = Date.now();
+    if (needsClearAndRewrite) {
+      ch.el.textContent = '';
+      ch.frameHandle = scheduleFrame(() => {
+        ch.frameHandle = null;
+        if (!destroyed) ch.el.textContent = text;
+      });
+    } else {
+      ch.el.textContent = text;
+    }
+  };
+
+  const announce = (message, {
+    politeness = 'polite',
+    dedupe = false,
+    throttleMs = 0,
+    force = false,
+  } = {}) => {
+    if (destroyed) return;
+    const text = message == null ? '' : String(message).trim();
+    if (!text) return;
+    const ch = politeness === 'assertive' ? channels.assertive : channels.polite;
+
+    if (dedupe && !force && text === ch.lastMessage && !ch.pending) return;
+
+    const waitMs = Number.isFinite(throttleMs) && throttleMs > 0 ? throttleMs : 0;
+    if (waitMs > 0 && ch.lastAt > 0) {
+      const elapsed = Date.now() - ch.lastAt;
+      if (elapsed < waitMs) {
+        ch.pending = { text, dedupe, force };
+        if (ch.throttleTimer == null) {
+          const timer = setTimeout(() => {
+            ch.throttleTimer = null;
+            const next = ch.pending;
+            ch.pending = null;
+            if (!next || destroyed) return;
+            if (next.dedupe && !next.force && next.text === ch.lastMessage) return;
+            commit(ch, next.text, { force: next.force });
+          }, Math.max(0, waitMs - elapsed));
+          timer?.unref?.();
+          ch.throttleTimer = timer;
+        }
+        return;
+      }
+    }
+
+    if (ch.throttleTimer != null) {
+      clearTimeout(ch.throttleTimer);
+      ch.throttleTimer = null;
+      ch.pending = null;
+    }
+    commit(ch, text, { force });
+  };
+
+  const clear = () => {
+    for (const ch of Object.values(channels)) {
+      cancelPending(ch);
+      ch.el.textContent = '';
+      ch.lastMessage = '';
+      ch.lastAt = 0;
+    }
+  };
+
+  const destroy = () => {
+    if (destroyed) return;
+    destroyed = true;
+    clear();
+    politeEl.remove?.();
+    assertiveEl.remove?.();
+  };
+
+  return {
+    politeEl,
+    assertiveEl,
+    announce,
+    clear,
+    destroy,
   };
 }

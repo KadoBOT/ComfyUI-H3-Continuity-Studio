@@ -1,11 +1,11 @@
 // The Studio's scene map: the clip panel's Scene map section and the map page in the centre. Edits go through
 // h3c_scene_maps.mjs, so a clip that continues another keeps sharing its map; the timeline editor commits them.
 import * as maps from './h3c_scene_maps.mjs?v=00432df373ba';
-import {SceneMapEditor, el, inputFile} from './h3c_scene_map_editor.mjs?v=040102de8a9e';
+import {SceneMapEditor, el, inputFile} from './h3c_scene_map_editor.mjs?v=229ea4759f9a';
 import {drawLayout} from './h3c_scene_map_draw.mjs?v=7143aaa9f4a0';
 import {parseLayout} from './h3c_scene_map_model.mjs?v=e7a88f4152e0';
-import {SwitchSection} from './h3c_switch_section.mjs?v=faf455b657f0';
-import {bindTablist} from './h3c_a11y.mjs?v=7f4e013f154a';
+import {SwitchSection} from './h3c_switch_section.mjs?v=0bfc02dd3819';
+import {bindTablist} from './h3c_a11y.mjs?v=5c024ff888af';
 
 let nextSceneMapPageId = 0;
 
