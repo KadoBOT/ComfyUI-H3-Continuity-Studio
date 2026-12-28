@@ -1,30 +1,32 @@
-import {decorateIcon, icon} from './h3c_icons.mjs?v=25a0c476d0fe';
-import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=ac2774178978';
-import {LibraryManager} from './h3c_library_manager.mjs?v=a9829c32eab0';
+import {decorateIcon, icon} from './h3c_icons.mjs?v=e91c97b6efd3';
+import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=7839f0d46cac';
+import {LibraryManager} from './h3c_library_manager.mjs?v=2a39b8583083';
 import {rememberDisclosures} from './h3c_switch_section.mjs?v=04e3bb4043b7';
 // The Studio: the page's one full-window view of a Timeline. While open it holds the editor's regions, and the linked
 // Story's actions, story and files, in its own layout, and it gives each one back to the place it came from when it
 // closes, opens another Timeline or the Timeline's Story changes. Its Story page edits the Story node's inputs.
-import { estimateRemainingMs, formatDuration, liveBadge, progressText, watchStatus } from './h3c_render_watch.mjs?v=02c72ef66e6b';
-import { isBatchActive, isBatchNotice, isBatchPaused, isBatchPausedOnError, isBatchRecoverable } from './h3c_batch_client.mjs?v=6a3d9fde19aa';
-import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=2f86bfd034d0';
+import { estimateRemainingMs, formatDuration, liveBadge, progressText, watchStatus } from './h3c_render_watch.mjs?v=7b33a22db338';
+import { isBatchActive, isBatchNotice, isBatchPaused, isBatchPausedOnError, isBatchRecoverable } from './h3c_batch_client.mjs?v=173172434044';
+import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=672b4ada9c1c';
 import { templateRow } from './h3c_templates.mjs?v=f06546885f92';
-import { ideaImagesRow } from './h3c_idea_images.mjs?v=f057fc7f589c';
-import { formatCastChanges } from './h3c_story_client.mjs?v=3d4cb81d25b3';
-import { addBox, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, removeBridge, soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=0c549fb90c70';
+import { ideaImagesRow } from './h3c_idea_images.mjs?v=b10b65eca288';
+import { formatCastChanges } from './h3c_story_client.mjs?v=55d9da64a690';
+import { addBox, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, removeBridge, soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=6fe0103688ad';
 import * as tracks from './h3c_tracks.mjs?v=4b50c85b60ed';
 
-import { draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=67111cef0519';
-import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3c_sequence_player.mjs?v=270be49dabfb';
-import {historyShortcut} from './h3c_history.mjs?v=efae2d75c974';
+import { draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=db31c8e66003';
+import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3c_sequence_player.mjs?v=872cc783f85d';
+import {historyShortcut} from './h3c_history.mjs?v=b15ea56fe9b4';
 import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {captureFocusOrigin, focusSurface, restoreFocus} from './h3c_focus.mjs?v=f52e67a0f441';
 import {bindActionButton, bindSplitter, bindTablist, createLiveAnnouncer} from './h3c_a11y.mjs?v=86429c164546';
 import {createModalFocusManager} from './h3c_focus_trap.mjs?v=a396242629cf';
+import {createAsyncLock, runAsyncAction} from './h3c_async.mjs?v=39940d9948c7';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
-import {StageTransport} from './h3c_transport.mjs?v=a960c8a2044d';
-import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=326cd03d176f';
-import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=a7f3e6ee9e61';
+import {StageTransport} from './h3c_transport.mjs?v=8cde555a347f';
+import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=cc20ef3a9dcd';
+import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=27012eb71a6d';
+import {CONTINUOUS_EXPORT_COPY, DATASET_EXPORT_COPY, formatUserError} from './h3c_copy.mjs?v=b1a75346ebe4';
 import {scopesMatch} from './h3c_continuous_export_client.mjs?v=b80a051ff4b3';
 
 // Strict input-focus guard for NLE keyboard shortcuts (INPUT|TEXTAREA|SELECT or contenteditable).
@@ -55,6 +57,55 @@ export function shouldNativeSpacePassThrough(node) {
   if (role === 'checkbox' || role === 'radio' || role === 'switch' || role === 'link') return true;
   return false;
 }
+
+// Single source of truth for keyboard shortcuts handled by Studio.key().
+export const STUDIO_SHORTCUTS = Object.freeze([
+  Object.freeze({
+    category: 'Playback and Shuttle',
+    items: Object.freeze([
+      Object.freeze({ keys: Object.freeze(['Space']), description: 'Play or pause timeline playback' }),
+      Object.freeze({ keys: Object.freeze(['J']), description: 'Shuttle backward (tap repeatedly to speed up)' }),
+      Object.freeze({ keys: Object.freeze(['K']), description: 'Stop or pause shuttle playback' }),
+      Object.freeze({ keys: Object.freeze(['L']), description: 'Shuttle forward (tap repeatedly to speed up)' }),
+    ]),
+  }),
+  Object.freeze({
+    category: 'Navigation and 17-Frame Stepping',
+    items: Object.freeze([
+      Object.freeze({ keys: Object.freeze(['←']), description: 'Step backward 1 frame' }),
+      Object.freeze({ keys: Object.freeze(['→']), description: 'Step forward 1 frame' }),
+      Object.freeze({ keys: Object.freeze(['Shift', '←']), description: 'Jump backward 17 frames (H3 frame grid)' }),
+      Object.freeze({ keys: Object.freeze(['Shift', '→']), description: 'Jump forward 17 frames (H3 frame grid)' }),
+    ]),
+  }),
+  Object.freeze({
+    category: 'Editing and Marking',
+    items: Object.freeze([
+      Object.freeze({ keys: Object.freeze(['I']), description: 'Mark In point at playhead' }),
+      Object.freeze({ keys: Object.freeze(['O']), description: 'Mark Out point at playhead' }),
+      Object.freeze({ keys: Object.freeze(['Alt', 'X']), description: 'Clear marked In / Out range' }),
+      Object.freeze({ keys: Object.freeze(['S']), description: 'Split clip at playhead' }),
+      Object.freeze({ keys: Object.freeze(['M']), description: 'Add or edit marker at playhead' }),
+      Object.freeze({ keys: Object.freeze(['Delete']), altKeys: Object.freeze(['Backspace']), description: 'Ripple delete selected clip, bridge, or patch' }),
+      Object.freeze({ keys: Object.freeze(['Shift', 'Delete']), altKeys: Object.freeze(['Shift', 'Backspace']), description: 'Lift delete selected clip (leave gap)' }),
+    ]),
+  }),
+  Object.freeze({
+    category: 'History and Workspace',
+    items: Object.freeze([
+      Object.freeze({ keys: Object.freeze(['Ctrl/Cmd', 'Z']), description: 'Undo last Timeline edit' }),
+      Object.freeze({ keys: Object.freeze(['Ctrl/Cmd', 'Shift', 'Z']), altKeys: Object.freeze(['Ctrl/Cmd', 'Y']), description: 'Redo undone edit' }),
+      Object.freeze({ keys: Object.freeze(['Ctrl/Cmd', 'K']), description: 'Open project library' }),
+      Object.freeze({ keys: Object.freeze(['Esc']), description: 'Dismiss modal or popover, leave field, exit view, or close Studio' }),
+    ]),
+  }),
+  Object.freeze({
+    category: 'Help',
+    items: Object.freeze([
+      Object.freeze({ keys: Object.freeze(['?']), description: 'Open or close keyboard shortcuts' }),
+    ]),
+  }),
+]);
 
 const LIBRARY = ['references', 'cast', 'story', 'pictures', 'refmods', 'assets'];
 const CENTER = ['viewer', 'story', 'cast', 'assets'];
@@ -543,6 +594,22 @@ const CSS = `
 .h3cx-history-list button { width:100%; text-align:left; padding:8px; }
 .h3cx-history-list [aria-current="step"] { background:#293e60; border-color:#729cdd; }
 .h3cx-history-list .h3cx-future { opacity:.65; }
+.h3cx-shortcuts { width:min(780px,calc(100vw - 24px)); max-height:84dvh; overflow:auto; padding:18px 20px;
+  background:#1d2027; color:var(--input-text,#ddd); border:1px solid #535b6c; border-radius:8px; font:14px/1.45 system-ui,sans-serif; }
+.h3cx-shortcuts::backdrop { background:#0009; }
+.h3cx-shortcuts-head { display:flex; justify-content:space-between; align-items:center; gap:12px; margin-bottom:4px; }
+.h3cx-shortcuts-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(320px,1fr)); gap:18px 26px; margin-top:14px; }
+.h3cx-shortcuts-section { min-width:0; }
+.h3cx-shortcuts-cat { margin:0 0 8px; padding-bottom:5px; border-bottom:1px solid #2e3440; font-size:12px; font-weight:700;
+  letter-spacing:.04em; text-transform:uppercase; color:#9fb3d4; }
+.h3cx-shortcuts-list { margin:0; padding:0; display:flex; flex-direction:column; gap:8px; }
+.h3cx-shortcuts-row { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:4px 12px; }
+.h3cx-shortcuts-keys { display:inline-flex; flex-wrap:wrap; align-items:center; gap:4px; flex:0 1 auto; margin:0; }
+.h3cx-shortcuts-keys kbd { display:inline-flex; align-items:center; justify-content:center; min-width:22px; padding:2px 6px;
+  border:1px solid #535b6c; border-bottom-width:2px; border-radius:4px; background:#2a2f3a; color:#eef2f8;
+  font:600 12px/1.2 ui-monospace,SFMono-Regular,Menlo,monospace; white-space:nowrap; }
+.h3cx-shortcuts-sep, .h3cx-shortcuts-or { font-size:11px; color:#8f98a8; }
+.h3cx-shortcuts-desc { margin:0; flex:1 1 150px; min-width:0; text-align:right; color:#d3d8e2; font-size:13px; overflow-wrap:break-word; }
 .h3cx-mobile-nav, .h3cx-mobile-more { display:none; }
 .h3cx-focus-body { flex:1; min-width:0; }
 @media(max-width:1320px) {
@@ -900,6 +967,7 @@ export class Studio {
     this._userToggledBackend = null;
     this.libraryManager = null;
     this.shuttleSpeed = 0;
+    this.playbackRate = 1;
     this._reverseTimer = null;
     this.layout = this.loadLayout();
     this.build();
@@ -1010,6 +1078,7 @@ export class Studio {
     root.addEventListener('h3c-transport-play', () => this.togglePlayback());
     root.addEventListener('h3c-transport-step', (event) => this.stepFrames(event.detail?.frames ?? 1));
     root.addEventListener('h3c-transport-shuttle', (event) => this.shuttle(event.detail?.dir ?? 0));
+    root.addEventListener('h3c-transport-rate', (event) => this.setPlaybackRate(event.detail?.rate));
     root.addEventListener('h3c-range-set', (event) => {
       const editor = this.host?.editor;
       if (!editor) return;
@@ -1126,6 +1195,8 @@ export class Studio {
       const download = this.host?.editor.regions().download;
       if (!this.downloadVideo.disabled) download?.click();
     }, 'h3cx-download-video');
+    this.shortcutsButton = button('Keyboard shortcuts', 'Keyboard shortcuts (?)', () => this.toggleShortcutsDialog(), 'h3cx-shortcuts-button');
+    this.shortcutsButton.setAttribute('aria-haspopup', 'dialog');
     this.referencesVisible = innerWidth >= 900;
     this.libraryToggle = button('References', 'Show or hide References sidebar', () => this.setReferencesVisible(!this.referencesVisible), 'h3cx-library-toggle');
     this.libraryToggle.setAttribute('aria-controls', 'h3cx-references');
@@ -1142,14 +1213,15 @@ export class Studio {
     this.paneToggles = el('div', 'h3cx-pane-toggles');
     this.paneToggles.setAttribute('role', 'group');
     this.paneToggles.setAttribute('aria-label', 'Panels');
-    for(const [control,name,label] of [[close,'close','Close the Studio'],[this.undoButton,'undo','Undo'],[this.redoButton,'redo','Redo'],[this.historyButton,'history','History'],[this.newProjectButton,'new','New project'],[this.projectButton,'settings','Project settings'],[this.downloadVideo,'download','Download video'],[this.libraryToggle,'panelLeft','Toggle references sidebar'],[this.timelineToggle,'panelBottom','Toggle timeline dock'],[this.inspectorToggle,'panelRight','Toggle inspector sidebar']])decorateIcon(control,name,label);
+    for(const [control,name,label] of [[close,'close','Close the Studio'],[this.undoButton,'undo','Undo'],[this.redoButton,'redo','Redo'],[this.historyButton,'history','History'],[this.newProjectButton,'new','New project'],[this.projectButton,'settings','Project settings'],[this.downloadVideo,'download','Download video'],[this.shortcutsButton,'help','Keyboard shortcuts (?)'],[this.libraryToggle,'panelLeft','Toggle references sidebar'],[this.timelineToggle,'panelBottom','Toggle timeline dock'],[this.inspectorToggle,'panelRight','Toggle inspector sidebar']])decorateIcon(control,name,label);
     this.projectActions.append(this.undoButton, this.redoButton, this.historyButton,
-      this.newProjectButton, this.projectButton, this.downloadVideo);
+      this.newProjectButton, this.projectButton, this.downloadVideo, this.shortcutsButton);
     this.paneToggles.append(this.libraryToggle, this.timelineToggle, this.inspectorToggle);
     bar.append(close, this.nameEl, this.workspaceNav, this.summarySlot, this.savedSlot,
       el('span', 'h3cx-grow'), this.projectActions, this.paneToggles);
     this.bar = bar;
     this.buildHistory();
+    this.buildShortcutsDialog();
     this.conflictBanner = el('div', 'h3cx-conflict-banner');
     this.conflictBanner.setAttribute('role', 'alert');
     this.conflictBanner.hidden = true;
@@ -1290,7 +1362,7 @@ export class Studio {
     this.exportMasterButton.setAttribute('role', 'menuitem');
     this.exportMasterButton.hidden = true;
     this.continuousExportButton = button('Continuous Export',
-      'Stitch native H3 segment latents and decode a seamless MP4 master via ComfyUI VAE',
+      CONTINUOUS_EXPORT_COPY.buttonTooltip,
       () => {
         this.closeExportMenu();
         this.requestContinuousExport();
@@ -1356,14 +1428,14 @@ export class Studio {
     this.bridgeViewButton.hidden = true;
     this.switchButton = button('Compare with active take', '', () => this.switchTake());
     this.fullLinks = el('span', 'h3cx-links');
-    this.continuousExportOpen = link('h3cx-continuous-open', 'Open continuous MP4', 'Open continuous latent master in a new tab');
+    this.continuousExportOpen = link('h3cx-continuous-open', 'Open continuous MP4', CONTINUOUS_EXPORT_COPY.openTitle);
     this.continuousExportOpen.target = '_blank';
     this.continuousExportOpen.rel = 'noopener';
     decorateIcon(this.continuousExportOpen, 'promote', 'Open continuous MP4');
-    this.continuousExportOpen.title = 'Open continuous latent master in a new tab';
-    this.continuousExportDownload = link('h3cx-continuous-download', 'Download continuous MP4', 'Download continuous latent master');
+    this.continuousExportOpen.title = CONTINUOUS_EXPORT_COPY.openTitle;
+    this.continuousExportDownload = link('h3cx-continuous-download', 'Download continuous MP4', CONTINUOUS_EXPORT_COPY.downloadTitle);
     decorateIcon(this.continuousExportDownload, 'download', 'Download continuous MP4');
-    this.continuousExportDownload.title = 'Download continuous latent master';
+    this.continuousExportDownload.title = CONTINUOUS_EXPORT_COPY.downloadTitle;
     this.continuousExportLinks = el('span', 'h3cx-links h3cx-continuous-links');
     this.continuousExportLinks.append(this.continuousExportOpen, this.continuousExportDownload);
     this.continuousExportLinks.hidden = true;
@@ -1602,7 +1674,7 @@ export class Studio {
     this.projectActionNote.setAttribute('aria-live', 'polite');
     this.projectStill = el('div');
     const notes = el('ul', 'h3cx-project-notes');
-    for (const note of ['Each Clip is one generation box. Project JSON and backend messages keep the existing box names.',
+    for (const note of ['Each Clip is one generated shot on the timeline.',
       'AI Story settings live in Studio (Story → Brief), or wire a ComfyUI Generate Text node directly to H3C_Timeline.text_generator.',
       'Timeline name, width, height, context frames, carry audio and reference image size stay on the H3 Timeline node.']) notes.append(el('li', null, note));
     const back = decorateIcon(button('', '', () => this.close()), 'left', 'Back to graph', {text:true});
@@ -2718,79 +2790,111 @@ export class Studio {
     }
   }
 
+  _projectBusyLock() {
+    if (!this._projectLock) {
+      this._projectLock = createAsyncLock();
+      this._projectLock.subscribe(() => this._syncProjectMutationButtons());
+    }
+    return this._projectLock;
+  }
+
+  _syncProjectMutationButtons() {
+    const busy = Boolean(this._projectLock?.busy);
+    for (const btn of this._projectMutationButtons ?? []) {
+      if (btn) btn.disabled = busy;
+    }
+    for (const btn of this._checkpointMutationButtons ?? []) {
+      if (btn) btn.disabled = busy;
+    }
+  }
+
   async refreshProjectActions() {
     const host = this.host;
     if (!host?.projectStore) return;
+    const projectLock = this._projectBusyLock();
     this.projectFiles.replaceChildren();
     const attached = Boolean(host.project || host.editor?.host?.projectAttached === true);
     const libraryBtn = button('Manage library…', 'Browse, search, organize, and switch saved projects (Ctrl/Cmd+K)', () => {
       this.openLibrary();
     }, 'h3ct-primary');
     libraryBtn.hidden = attached;
-    const saveCp = button('Save checkpoint…', 'Save a lightweight JSON checkpoint of this timeline and its active takes', async () => {
+    const saveCp = button('Save checkpoint…', 'Save a lightweight JSON checkpoint of this timeline and its active takes', () => {
+      if (projectLock.busy) return;
       const name = globalThis.prompt?.('Checkpoint name:', host.title?.() || 'Checkpoint');
       if (!name || !name.trim()) return;
-      try {
-        await host.saved.flush();
-        await host.projectStore.saveCheckpoint(name.trim(), host.projectPayload());
-        this.projectActionNote.textContent = `Checkpoint “${name.trim()}” saved.`;
-        await this.refreshCheckpoints();
-      } catch (err) { this.projectActionNote.textContent = err.message; }
-    });
-    const dupBtn = button('Duplicate project', 'Create an independent copy with its own sequence folder', async () => {
-      try {
-        await host.saved.flush();
-        const res = await host.projectStore.duplicate();
-        if (res?.project) {
-          host.applyLoadedProject(res.project);
-          this.projectActionNote.textContent = `Duplicated into “${res.project.title}” (${res.project.sequence}).`;
-          this.refreshProjectTrigger();
-          await this.refreshCheckpoints();
-        }
-      } catch (err) { this.projectActionNote.textContent = err.message; }
-    });
-    const exportBtn = button('Export JSON', 'Download a lightweight JSON archive (metadata, story settings, timeline, Cast)', async () => {
-      try {
-        await host.saved.flush();
-        const archive = await host.projectStore.exportJson();
-        const blob = new Blob([stringifyJSON(archive)], {type: 'application/json'});
-        const url = URL.createObjectURL(blob);
-        const link = Object.assign(document.createElement('a'), {href: url, download: `${host.sequenceName?.() || 'project'}.h3c-project.json`});
-        document.body.append(link); link.click(); link.remove();
-        setTimeout(() => URL.revokeObjectURL(url), 1000);
-        this.projectActionNote.textContent = 'Exported lightweight project JSON.';
-      } catch (err) { this.projectActionNote.textContent = err.message; }
-    });
-    const exportDatasetBtn = button('Export dataset', 'Export rated takes and latents as a training dataset bundle', () => {
-      this.openDatasetExportDialog();
-    });
-    const importBtn = button('Import JSON', 'Import a project JSON archive as a new project', () => {
-      const picker = Object.assign(document.createElement('input'), {type: 'file', accept: '.json,application/json'});
-      picker.onchange = async () => {
-        const file = picker.files?.[0];
-        if (!file) return;
+      return runAsyncAction({button: saveCp, busyLabel: 'Saving…', lock: projectLock}, async () => {
         try {
-          const parsed = parseJSON(await file.text());
-          const res = await host.projectStore.importJson(parsed);
+          await host.saved.flush();
+          await host.projectStore.saveCheckpoint(name.trim(), host.projectPayload());
+          this.projectActionNote.textContent = `Checkpoint “${name.trim()}” saved.`;
+          await this.refreshCheckpoints();
+        } catch (err) { this.projectActionNote.textContent = err?.message ?? String(err); }
+      });
+    });
+    const dupBtn = button('Duplicate project', 'Create an independent copy with its own sequence folder', () => {
+      return runAsyncAction({button: dupBtn, busyLabel: 'Duplicating…', lock: projectLock}, async () => {
+        try {
+          await host.saved.flush();
+          const res = await host.projectStore.duplicate();
           if (res?.project) {
             host.applyLoadedProject(res.project);
-            this.projectActionNote.textContent = `Imported “${res.project.title}”.`;
+            this.projectActionNote.textContent = `Duplicated into “${res.project.title}” (${res.project.sequence}).`;
             this.refreshProjectTrigger();
             await this.refreshCheckpoints();
           }
-        } catch (err) { this.projectActionNote.textContent = err.message; }
+        } catch (err) { this.projectActionNote.textContent = err?.message ?? String(err); }
+      });
+    });
+    const exportBtn = button('Export JSON', 'Download a lightweight JSON archive (metadata, story settings, timeline, Cast)', () => {
+      return runAsyncAction({button: exportBtn, busyLabel: 'Exporting…'}, async () => {
+        try {
+          await host.saved.flush();
+          const archive = await host.projectStore.exportJson();
+          const blob = new Blob([stringifyJSON(archive)], {type: 'application/json'});
+          const url = URL.createObjectURL(blob);
+          const link = Object.assign(document.createElement('a'), {href: url, download: `${host.sequenceName?.() || 'project'}.h3c-project.json`});
+          document.body.append(link); link.click(); link.remove();
+          setTimeout(() => URL.revokeObjectURL(url), 1000);
+          this.projectActionNote.textContent = 'Exported lightweight project JSON.';
+        } catch (err) { this.projectActionNote.textContent = err?.message ?? String(err); }
+      });
+    });
+    const exportDatasetBtn = button('Export dataset', DATASET_EXPORT_COPY.buttonTooltip, () => {
+      this.openDatasetExportDialog();
+    });
+    const importBtn = button('Import JSON', 'Import a project JSON archive as a new project', () => {
+      if (projectLock.busy) return;
+      const picker = Object.assign(document.createElement('input'), {type: 'file', accept: '.json,application/json'});
+      picker.onchange = () => {
+        const file = picker.files?.[0];
+        if (!file) return;
+        return runAsyncAction({button: importBtn, busyLabel: 'Importing…', lock: projectLock}, async () => {
+          try {
+            const parsed = parseJSON(await file.text());
+            const res = await host.projectStore.importJson(parsed);
+            if (res?.project) {
+              host.applyLoadedProject(res.project);
+              this.projectActionNote.textContent = `Imported “${res.project.title}”.`;
+              this.refreshProjectTrigger();
+              await this.refreshCheckpoints();
+            }
+          } catch (err) { this.projectActionNote.textContent = err?.message ?? String(err); }
+        });
       };
       picker.click();
     });
-    const migrateBtn = button('Import legacy stories', 'Read-only import of legacy h3c_state entries', async () => {
-      try {
-        const res = await host.projectStore.migrateLegacy();
-        const count = res?.imported?.length ?? 0;
-        this.projectActionNote.textContent = count ? `Imported ${count} legacy project(s).` : 'No new legacy projects found.';
-        this.refreshProjectTrigger();
-      } catch (err) { this.projectActionNote.textContent = err.message; }
+    const migrateBtn = button('Import legacy stories', 'Read-only import of legacy h3c_state entries', () => {
+      return runAsyncAction({button: migrateBtn, busyLabel: 'Importing…'}, async () => {
+        try {
+          const res = await host.projectStore.migrateLegacy();
+          const count = res?.imported?.length ?? 0;
+          this.projectActionNote.textContent = count ? `Imported ${count} legacy project(s).` : 'No new legacy projects found.';
+          this.refreshProjectTrigger();
+        } catch (err) { this.projectActionNote.textContent = err?.message ?? String(err); }
+      });
     });
-    const deleteStoryBtn = button('Delete story', 'Delete the current saved story from Studio (media renders are kept)', async () => {
+    const deleteStoryBtn = button('Delete story', 'Delete the current saved story from Studio (media renders are kept)', () => {
+      if (projectLock.busy) return;
       if (host.project) return;
       const busy = host.newProjectBusy?.();
       if (busy) { this.projectActionNote.textContent = busy; return; }
@@ -2798,15 +2902,19 @@ export class Studio {
       if (!currentId) return;
       const title = host.title?.() || currentId;
       if (globalThis.confirm && !globalThis.confirm(`Delete saved story “${title}”? Rendered media files on disk are kept.`)) return;
-      try {
-        host.saved?.cancelPending?.();
-        await host.projectStore.deleteProject(currentId);
-        await host.handleCurrentProjectRemoved?.([currentId], 'delete');
-        this.projectActionNote.textContent = `Deleted “${title}”.`;
-        this.refreshProjectTrigger();
-        await this.refreshCheckpoints();
-      } catch (err) { this.projectActionNote.textContent = err.message; }
+      return runAsyncAction({button: deleteStoryBtn, busyLabel: 'Deleting…', lock: projectLock}, async () => {
+        try {
+          host.saved?.cancelPending?.();
+          await host.projectStore.deleteProject(currentId);
+          await host.handleCurrentProjectRemoved?.([currentId], 'delete');
+          this.projectActionNote.textContent = `Deleted “${title}”.`;
+          this.refreshProjectTrigger();
+          await this.refreshCheckpoints();
+        } catch (err) { this.projectActionNote.textContent = err?.message ?? String(err); }
+      });
     });
+    this._projectMutationButtons = [saveCp, dupBtn, importBtn, deleteStoryBtn];
+    this._syncProjectMutationButtons();
     this.projectFiles.append(libraryBtn, saveCp, dupBtn, exportBtn, exportDatasetBtn, importBtn, migrateBtn, deleteStoryBtn);
     await this.refreshCheckpoints();
   }
@@ -2843,11 +2951,13 @@ export class Studio {
     const host = this.host;
     const expectedPid = host?.projectStore?.projectId;
     if (!expectedPid) return;
+    const projectLock = this._projectBusyLock();
     try {
       const list = Array.isArray(prefetched)
         ? prefetched
         : ((await host.projectStore.loadProject(expectedPid, {bind: false}))?.checkpoints ?? []);
       if (host !== this.host || host.projectStore?.projectId !== expectedPid) return;
+      const cpButtons = [];
       const renderInto = (container) => {
         container.replaceChildren();
         if (!list.length) {
@@ -2857,28 +2967,53 @@ export class Studio {
         for (const cp of list) {
           const row = el('div', 'h3ct-row');
           row.append(el('span', null, `${cp.name} (${cp.boxes} clips)`));
-          row.append(button('Restore', 'Restore this checkpoint (auto-saves a safety checkpoint first)', async () => {
-            try {
-              host.saved?.cancelPending?.();
-              const res = await host.projectStore.restoreCheckpoint(cp.id);
-              if (res?.project) host.applyLoadedProject(res.project);
-              this.projectActionNote.textContent = `Restored “${cp.name}” (safety checkpoint saved).`;
-              await this.refreshCheckpoints();
-            } catch (err) { this.projectActionNote.textContent = err.message; }
-          }));
-          row.append(button('Delete', 'Delete this checkpoint', async () => {
-            try {
-              await host.projectStore.deleteCheckpoint(cp.id);
-              await this.refreshCheckpoints();
-            } catch (err) { this.projectActionNote.textContent = err.message; }
-          }));
+          const restoreBtn = button('Restore', 'Restore this checkpoint (auto-saves a safety checkpoint first)', () => {
+            return runAsyncAction({button: restoreBtn, busyLabel: 'Restoring…', lock: projectLock}, async () => {
+              try {
+                host.saved?.cancelPending?.();
+                const res = await host.projectStore.restoreCheckpoint(cp.id);
+                if (res?.project) host.applyLoadedProject(res.project);
+                this.projectActionNote.textContent = `Restored “${cp.name}” (safety checkpoint saved).`;
+                await this.refreshCheckpoints();
+              } catch (err) { this.projectActionNote.textContent = err?.message ?? String(err); }
+            });
+          });
+          const deleteBtn = button('Delete', 'Delete this checkpoint', () => {
+            return runAsyncAction({button: deleteBtn, busyLabel: 'Deleting…', lock: projectLock}, async () => {
+              try {
+                await host.projectStore.deleteCheckpoint(cp.id);
+                await this.refreshCheckpoints();
+              } catch (err) { this.projectActionNote.textContent = err?.message ?? String(err); }
+            });
+          });
+          restoreBtn.disabled = projectLock.busy;
+          deleteBtn.disabled = projectLock.busy;
+          cpButtons.push(restoreBtn, deleteBtn);
+          row.append(restoreBtn, deleteBtn);
           container.append(row);
         }
       };
       renderInto(this.checkpointList);
       if (this.storySavedList) renderInto(this.storySavedList);
-    } catch {
-      this.checkpointList.replaceChildren();
+      this._checkpointMutationButtons = cpButtons;
+    } catch (err) {
+      if (host !== this.host || host.projectStore?.projectId !== expectedPid) return;
+      this._checkpointMutationButtons = [];
+      const detail = err?.message ? `: ${err.message}` : '';
+      const message = `Could not load checkpoints${detail}`;
+      const renderErrorInto = (container) => {
+        container.replaceChildren();
+        const row = el('div', 'h3ct-row h3cx-checkpoint-error');
+        const alertEl = el('p', 'h3cx-note', message);
+        alertEl.setAttribute('role', 'alert');
+        const retryBtn = button('Retry', 'Retry loading checkpoints', () => {
+          return runAsyncAction({button: retryBtn, busyLabel: 'Retrying…'}, () => this.refreshCheckpoints());
+        });
+        row.append(alertEl, retryBtn);
+        container.append(row);
+      };
+      renderErrorInto(this.checkpointList);
+      if (this.storySavedList) renderErrorInto(this.storySavedList);
     }
   }
 
@@ -3045,6 +3180,97 @@ export class Studio {
     this.root.append(dialog);
   }
 
+  buildShortcutsDialog() {
+    const dialog = this.shortcutsDialog = el('dialog', 'h3cx-shortcuts');
+    dialog.setAttribute('aria-labelledby', 'h3cx-shortcuts-title');
+    const head = el('div', 'h3cx-shortcuts-head');
+    const title = el('h2', 'h3cx-title', 'Keyboard shortcuts');
+    title.id = 'h3cx-shortcuts-title';
+    const closeBtn = this._shortcutsCloseBtn = button('Close', 'Close keyboard shortcuts', () => this.closeShortcutsDialog());
+    head.append(title, closeBtn);
+
+    const note = el('p', 'h3cx-note', 'Shortcuts are active outside text inputs and modal dialogs. Press ? or Esc to close.');
+    const grid = el('div', 'h3cx-shortcuts-grid');
+    const appendKeySeq = (container, seq) => {
+      seq.forEach((keyLabel, index) => {
+        if (index > 0) container.append(el('span', 'h3cx-shortcuts-sep', '+'));
+        container.append(el('kbd', null, keyLabel));
+      });
+    };
+    for (const group of STUDIO_SHORTCUTS) {
+      const section = el('section', 'h3cx-shortcuts-section');
+      section.append(el('h3', 'h3cx-shortcuts-cat', group.category));
+      const list = el('dl', 'h3cx-shortcuts-list');
+      for (const item of group.items) {
+        const row = el('div', 'h3cx-shortcuts-row');
+        const dt = el('dt', 'h3cx-shortcuts-keys');
+        appendKeySeq(dt, item.keys);
+        if (item.altKeys?.length) {
+          dt.append(el('span', 'h3cx-shortcuts-or', '/'));
+          appendKeySeq(dt, item.altKeys);
+        }
+        const dd = el('dd', 'h3cx-shortcuts-desc', item.description);
+        row.append(dt, dd);
+        list.append(row);
+      }
+      section.append(list);
+      grid.append(section);
+    }
+
+    dialog.append(head, note, grid);
+    dialog.addEventListener?.('cancel', (event) => {
+      event.preventDefault?.();
+      this.closeShortcutsDialog();
+    });
+    dialog.addEventListener?.('keydown', (event) => {
+      event.stopPropagation?.();
+      if (event.key === 'Escape' || (event.key === '?' && !event.ctrlKey && !event.metaKey && !event.altKey && !event.repeat)) {
+        event.preventDefault?.();
+        this.closeShortcutsDialog();
+      }
+    });
+    dialog.addEventListener?.('click', (event) => {
+      if (event.target === dialog) this.closeShortcutsDialog();
+    });
+    dialog.addEventListener?.('close', () => {
+      if (this._shortcutsFocus?.isActive?.()) {
+        this._shortcutsFocus.deactivate({ restoreFocus: true });
+      }
+    });
+    this._shortcutsFocus = createModalFocusManager({
+      container: dialog,
+      inertSiblingsOf: dialog,
+      initialFocus: closeBtn,
+      fallbackFocus: () => this.shortcutsButton ?? this.root,
+    });
+    this.root.append(dialog);
+  }
+
+  openShortcutsDialog() {
+    const dialog = this.shortcutsDialog;
+    if (!dialog || dialog.open) return;
+    const previousFocus = typeof document !== 'undefined' ? document.activeElement ?? null : null;
+    if (typeof dialog.showModal === 'function') dialog.showModal();
+    else dialog.open = true;
+    this._shortcutsFocus?.activate?.({ initialFocus: this._shortcutsCloseBtn, previousFocus });
+  }
+
+  closeShortcutsDialog({ restoreFocus = true } = {}) {
+    const dialog = this.shortcutsDialog;
+    if (!dialog) return;
+    const wasOpen = Boolean(dialog.open);
+    try { dialog.close?.(); } catch {}
+    dialog.open = false;
+    if (wasOpen || this._shortcutsFocus?.isActive?.()) {
+      this._shortcutsFocus?.deactivate?.({ restoreFocus });
+    }
+  }
+
+  toggleShortcutsDialog() {
+    if (this.shortcutsDialog?.open) this.closeShortcutsDialog();
+    else this.openShortcutsDialog();
+  }
+
   openHistory() {
     if (!this.host) return;
     document.activeElement?.blur?.();
@@ -3084,6 +3310,7 @@ export class Studio {
     const closingHost = this.host;
     this.libraryManager?.close();
     this.datasetExportDialog?.close?.();
+    this.closeShortcutsDialog({ restoreFocus: false });
     this.historyDialog.close();
     this.host?.history.endGroup();
     this.hideConflictBanner();
@@ -3635,8 +3862,7 @@ export class Studio {
       header.append(title, closeX);
 
       const body = el('div', 'h3cx-export-body');
-      const lead = el('p', 'h3cx-confirm-message',
-        'Continuous Export decodes raw saved segment latents directly and will skip the following non-latent edits:');
+      const lead = el('p', 'h3cx-confirm-message', CONTINUOUS_EXPORT_COPY.warningLead);
       lead.id = descId;
       body.append(lead);
 
@@ -3649,8 +3875,7 @@ export class Studio {
         lead.textContent = msg;
       }
 
-      const hint = el('p', 'h3cx-confirm-hint',
-        'Flatten clips first or use standard pixel Export master to include those edits. Continue with Continuous Export anyway?');
+      const hint = el('p', 'h3cx-confirm-hint', CONTINUOUS_EXPORT_COPY.warningHint);
       body.append(hint);
 
       const actions = el('div', 'h3cx-export-actions');
@@ -3737,18 +3962,16 @@ export class Studio {
         const preflight = await this.host.preflightContinuousExport?.({}, {signal});
         if (!client.isGenerationCurrent(generation)) return {ok: false, cancelled: true};
         if (!preflight?.ok) {
-          client.fail(preflight?.error || 'Continuous Export pre-flight check failed.', generation);
+          client.fail(formatUserError(preflight?.error, 'Continuous Export pre-flight check failed.'), generation);
           return preflight ?? null;
         }
         if (!preflight.eligible) {
-          client.fail(preflight.reason || 'This sequence is not eligible for Continuous Export.', generation);
+          client.fail(formatUserError(preflight.reason, 'This sequence is not eligible for Continuous Export.'), generation);
           return preflight;
         }
         if (Array.isArray(preflight.warnings) && preflight.warnings.length > 0) {
           const skipped = preflight.warnings.join(', ');
-          const msg = `Continuous Export decodes raw saved segment latents directly and will skip: ${skipped}.\n\n`
-            + 'Flatten clips first or use standard pixel Export master to include those edits.\n\n'
-            + 'Continue with Continuous Export anyway?';
+          const msg = CONTINUOUS_EXPORT_COPY.warningConfirm(skipped);
           client.beginConfirming(generation);
           const proceed = typeof this.confirmAction === 'function'
             ? await this.confirmAction(msg, preflight)
@@ -3765,14 +3988,14 @@ export class Studio {
         const queued = await this.host.queueContinuousExport?.({}, {generation});
         if (!client.isGenerationCurrent(generation)) return queued ?? {ok: false, cancelled: true};
         if (queued?.ok === false && !queued.cancelled) {
-          client.fail(queued.error || 'Could not queue Continuous Export.', generation);
+          client.fail(formatUserError(queued.error, 'Could not queue Continuous Export.'), generation);
         }
         return queued ?? {ok: true, preflight};
       } catch (error) {
         if (error?.name === 'AbortError' || !client.isGenerationCurrent(generation)) {
           return {ok: false, cancelled: true};
         }
-        const errMsg = error?.message ?? String(error);
+        const errMsg = formatUserError(error, CONTINUOUS_EXPORT_COPY.defaultError);
         client.fail(errMsg, generation);
         return {ok: false, error: errMsg};
       }
@@ -3785,18 +4008,16 @@ export class Studio {
     try {
       const preflight = await this.host.preflightContinuousExport?.();
       if (!preflight?.ok) {
-        this._continuousExportNotice = preflight?.error || 'Continuous Export pre-flight check failed.';
+        this._continuousExportNotice = formatUserError(preflight?.error, 'Continuous Export pre-flight check failed.');
         return preflight ?? null;
       }
       if (!preflight.eligible) {
-        this._continuousExportNotice = preflight.reason || 'This sequence is not eligible for Continuous Export.';
+        this._continuousExportNotice = formatUserError(preflight.reason, 'This sequence is not eligible for Continuous Export.');
         return preflight;
       }
       if (Array.isArray(preflight.warnings) && preflight.warnings.length > 0) {
         const skipped = preflight.warnings.join(', ');
-        const msg = `Continuous Export decodes raw saved segment latents directly and will skip: ${skipped}.\n\n`
-          + 'Flatten clips first or use standard pixel Export master to include those edits.\n\n'
-          + 'Continue with Continuous Export anyway?';
+        const msg = CONTINUOUS_EXPORT_COPY.warningConfirm(skipped);
         const proceed = typeof this.confirmAction === 'function'
           ? await this.confirmAction(msg, preflight)
           : await this.openContinuousExportConfirmDialog(msg, preflight);
@@ -3805,15 +4026,15 @@ export class Studio {
           return { ...preflight, cancelled: true };
         }
       }
-      this._continuousExportNotice = 'Queued Continuous Export via ComfyUI VAE…';
+      this._continuousExportNotice = CONTINUOUS_EXPORT_COPY.queuedNotice;
       this.refresh();
       const queued = await this.host.queueContinuousExport?.();
       if (queued?.ok === false) {
-        this._continuousExportNotice = queued.error || 'Could not queue Continuous Export.';
+        this._continuousExportNotice = formatUserError(queued.error, 'Could not queue Continuous Export.');
       }
       return queued ?? { ok: true, preflight };
     } catch (error) {
-      this._continuousExportNotice = error?.message ?? String(error);
+      this._continuousExportNotice = formatUserError(error, CONTINUOUS_EXPORT_COPY.defaultError);
       return { ok: false, error: this._continuousExportNotice };
     } finally {
       this._continuousExportChecking = false;
@@ -3920,6 +4141,37 @@ export class Studio {
       }
     };
 
+    const resolveMarkedRange = () => {
+      const active = editor?.activeRange?.();
+      if (active && Number.isFinite(active.inFrame) && Number.isFinite(active.outFrame) && active.outFrame > active.inFrame) {
+        return {inFrame: Math.max(0, Math.round(active.inFrame)), outFrame: Math.max(0, Math.round(active.outFrame))};
+      }
+      const rawIn = editor?.rangeIn;
+      const rawOut = editor?.rangeOut;
+      if (Number.isFinite(rawIn) && Number.isFinite(rawOut)) {
+        const a = Math.max(0, Math.round(Math.min(rawIn, rawOut)));
+        const b = Math.max(0, Math.round(Math.max(rawIn, rawOut)));
+        if (b > a) return {inFrame: a, outFrame: b};
+      }
+      return null;
+    };
+    const markedRange = resolveMarkedRange();
+    const scopeSelect = el('select');
+    scopeSelect.setAttribute('data-export-field', 'export_scope');
+    if (markedRange) {
+      scopeSelect.dataset.rangeIn = String(markedRange.inFrame);
+      scopeSelect.dataset.rangeOut = String(markedRange.outFrame);
+    }
+    const rangeFrames = markedRange ? (markedRange.outFrame - markedRange.inFrame) : 0;
+    const rangeOptionLabel = markedRange
+      ? `Marked In/Out range (f${markedRange.inFrame}–f${markedRange.outFrame}, ${rangeFrames}f · ${(rangeFrames / 24).toFixed(2)}s)`
+      : 'Marked In/Out range (mark I/O first)';
+    addOptions(scopeSelect, [
+      ['full', 'Full timeline'],
+      ['range', rangeOptionLabel, !markedRange],
+    ]);
+    scopeSelect.value = 'full';
+
     const profileSelect = el('select');
     profileSelect.setAttribute('data-export-field', 'profile');
     addOptions(profileSelect, Object.entries(profiles).map(([key, p]) => [
@@ -3999,6 +4251,7 @@ export class Studio {
 
     const videoGrid = el('div', 'h3cx-export-grid');
     videoGrid.append(
+      makeField('Export scope', scopeSelect, 'h3cx-export-field-wide'),
       makeField('Delivery preset', profileSelect),
       makeField('Container', containerSelect),
       makeField('Video codec', codecSelect),
@@ -4109,6 +4362,10 @@ export class Studio {
       };
       if (!crfInput.disabled && crfInput.value !== '') {
         opts.crf = Number(crfInput.value);
+      }
+      if (scopeSelect.value === 'range' && markedRange) {
+        opts.in_frame = markedRange.inFrame;
+        opts.out_frame = markedRange.outFrame;
       }
       return opts;
     };
@@ -4226,7 +4483,7 @@ export class Studio {
         const res = await host.buildVideo?.('master', opts);
         if (!res || res.ok === false) {
           pendingDelivery = false;
-          setStatusText(res?.error || 'Delivery export failed.', {error: true});
+          setStatusText(formatUserError(res?.error, 'Delivery export failed.'), {error: true});
           return;
         }
         const dv = res.delivery_video;
@@ -4238,7 +4495,7 @@ export class Studio {
         } else if (dv?.error) {
           pendingDelivery = false;
           lastRenderedDeliverySig = deliverySignature(dv);
-          setStatusText(dv.error, {error: true});
+          setStatusText(formatUserError(dv.error, 'Delivery export failed.'), {error: true});
         } else if (dv?.file) {
           pendingDelivery = false;
           lastRenderedDeliverySig = deliverySignature(dv);
@@ -4258,7 +4515,7 @@ export class Studio {
         }
       } catch (error) {
         pendingDelivery = false;
-        setStatusText(error?.message || String(error) || 'Delivery export failed.', {error: true});
+        setStatusText(formatUserError(error, 'Delivery export failed.'), {error: true});
       } finally {
         requestActive = false;
         updateBusyState();
@@ -4279,7 +4536,7 @@ export class Studio {
           soundtrack_gain_db: Number(stGainInput.value) || 0,
         });
         if (!res || res.ok === false) {
-          setStatusText(res?.error || 'Audio stem export failed.', {error: true});
+          setStatusText(formatUserError(res?.error, 'Audio stem export failed.'), {error: true});
           return;
         }
         hasStemsOnlyResult = true;
@@ -4293,7 +4550,7 @@ export class Studio {
           }
         }
       } catch (error) {
-        setStatusText(error?.message || String(error) || 'Audio stem export failed.', {error: true});
+        setStatusText(formatUserError(error, 'Audio stem export failed.'), {error: true});
       } finally {
         requestActive = false;
         updateBusyState();
@@ -5284,6 +5541,8 @@ export class Studio {
     const cancelBtn = button('Cancel', 'Cancel running story job', () => host.cancelStoryJob?.());
     cancelBtn.hidden = true;
 
+    let checkBtn = null;
+
     const syncActionButtons = () => {
       const locked = Boolean(host.editor.readOnly?.length);
       const busy = Boolean(this._storyBusy);
@@ -5291,6 +5550,7 @@ export class Studio {
       outlineBtn.disabled = locked || busy;
       expandAllBtn.disabled = locked || busy;
       rippleBtn.disabled = locked || busy;
+      if (checkBtn) checkBtn.disabled = locked || busy;
       cancelBtn.hidden = !busy;
       cancelBtn.disabled = !busy;
     };
@@ -5754,12 +6014,24 @@ export class Studio {
     notesInput.value = story.continuity_notes;
     notesInput.addEventListener('input', () => this._updateStoryField('continuity_notes', notesInput.value, {typing: true}));
     notesInput.addEventListener('change', () => this._updateStoryField('continuity_notes', notesInput.value));
-    const checkBtn = button('Check rendered clips', 'Run continuity check on rendered clips', async () => {
-      setStatus('Checking rendered clips…', {running: true});
-      try {
-        await host.runCheck(null, (v) => setStatus(v?.progress || 'Checking clips…', {running: true}));
-        setStatus('Continuity check finished.', {running: false});
-      } catch (err) { setStatus(err.message, {running: false}); }
+    checkBtn = button('Check rendered clips', 'Run continuity check on rendered clips', () => {
+      if (this._storyBusy) return;
+      return runAsyncAction({
+        button: checkBtn,
+        busyLabel: 'Checking…',
+        onBusyChange: (active) => {
+          this._storyBusy = active;
+          syncActionButtons();
+        },
+      }, async () => {
+        setStatus('Checking rendered clips…', {running: true});
+        try {
+          await host.runCheck(null, (v) => setStatus(v?.progress || 'Checking clips…', {running: true}));
+          setStatus('Continuity check finished.', {running: false});
+        } catch (err) {
+          setStatus(err?.message ?? String(err), {running: false, error: true});
+        }
+      });
     });
     this.storyContinuityResultsEl = el('div', 'h3cx-story-results');
     this.storyContinuityResultsEl.hidden = true;
@@ -6042,6 +6314,14 @@ export class Studio {
   // Keys: Esc leaves a field first, then a mention card, then the Studio. Plain keys stay inside the Studio,
   // so ComfyUI's canvas shortcuts (Delete, Backspace and the rest) do not act on the graph behind it.
   key(event) {
+    if (this.shortcutsDialog?.open) {
+      event.stopPropagation();
+      if (event.key === 'Escape' || (event.key === '?' && !event.ctrlKey && !event.metaKey && !event.altKey && !event.repeat)) {
+        event.preventDefault();
+        this.closeShortcutsDialog();
+      }
+      return;
+    }
     if (this.datasetExportDialog?.isOpen) {
       event.stopPropagation();
       return;
@@ -6067,7 +6347,7 @@ export class Studio {
     }
     const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
     const editable = isEditableTarget(event.target) || isEditableTarget(activeEl);
-    const inModal = Boolean(this.historyDialog?.open || this.projectErrorDialog?.open || this.exportDialog?.open || this.exportConfirmDialog?.open || this.host?.editor?.stillBatch?.dialog?.open);
+    const inModal = Boolean(this.shortcutsDialog?.open || this.historyDialog?.open || this.projectErrorDialog?.open || this.exportDialog?.open || this.exportConfirmDialog?.open || this.host?.editor?.stillBatch?.dialog?.open);
     const lower = String(event.key ?? '').toLowerCase();
     if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && lower === 'k') {
       if (!editable && !inModal && this.host && !this.host.project && this.host.editor?.host?.projectAttached !== true) {
@@ -6117,6 +6397,12 @@ export class Studio {
     }
 
     if (!editable && !inModal && !event.defaultPrevented && !event.isComposing) {
+      if (event.key === '?' && !event.ctrlKey && !event.metaKey && !event.altKey && !event.repeat) {
+        event.preventDefault();
+        event.stopPropagation();
+        this.toggleShortcutsDialog();
+        return;
+      }
       if (!this.focusPage) {
         if (!event.ctrlKey && !event.metaKey && !event.altKey
           && (event.key === ' ' || event.code === 'Space') && !event.shiftKey && !event.repeat
@@ -6257,6 +6543,31 @@ export class Studio {
     return 0;
   }
 
+  _effectivePlaybackRate() {
+    const num = Number(this.playbackRate);
+    if (this.playbackRate == null || this.playbackRate === '' || !Number.isFinite(num)) return 1;
+    return Math.min(4, Math.max(0.25, num));
+  }
+
+  setPlaybackRate(rate) {
+    const next = (rate == null || rate === '' || !Number.isFinite(Number(rate)))
+      ? 1
+      : Math.min(4, Math.max(0.25, Number(rate)));
+    this.playbackRate = next;
+    if ((this.shuttleSpeed ?? 0) < 0) this._stopReverseShuttle();
+    const active = this.activePlayer();
+    const media = active ? (active.kind === 'sequence' ? active.player : active.video) : null;
+    if ((this.shuttleSpeed ?? 0) > 1) {
+      this.shuttleSpeed = media && !media.paused ? 1 : 0;
+    }
+    if (media) {
+      if (active.kind !== 'sequence') media.defaultPlaybackRate = next;
+      media.playbackRate = next;
+    }
+    this.syncTransport?.();
+    return next;
+  }
+
   _stopReverseShuttle() {
     if (this._reverseTimer != null) {
       clearInterval(this._reverseTimer);
@@ -6294,15 +6605,16 @@ export class Studio {
       return;
     }
     const media = active.kind === 'sequence' ? active.player : active.video;
+    const baseRate = this._effectivePlaybackRate();
     if (wasReverse) {
       media.pause();
-      media.playbackRate = 1;
+      media.playbackRate = baseRate;
       this.shuttleSpeed = 0;
       this.syncTransport?.();
       return;
     }
     if (media.paused) {
-      media.playbackRate = 1;
+      media.playbackRate = baseRate;
       this.shuttleSpeed = 1;
       if (editor?.loopRange && editor.activeRange?.()) {
         this.playActiveRangeLoop();
@@ -6312,7 +6624,7 @@ export class Studio {
     } else {
       this._clearRegionPlayback?.();
       media.pause();
-      media.playbackRate = 1;
+      media.playbackRate = baseRate;
       this.shuttleSpeed = 0;
     }
     this.syncTransport?.();
@@ -6334,7 +6646,7 @@ export class Studio {
     if (active) {
       const media = active.kind === 'sequence' ? active.player : active.video;
       media.pause();
-      media.playbackRate = 1;
+      media.playbackRate = this._effectivePlaybackRate();
       this.shuttleSpeed = 0;
       const maxTime = Number.isFinite(media.duration) && media.duration > 0 ? media.duration : Infinity;
       const nextTime = Math.max(0, Math.min(maxTime, (Number(media.currentTime) || 0) + deltaFrames / FPS));
@@ -6351,6 +6663,7 @@ export class Studio {
   }
 
   shuttle(dir) {
+    const baseRate = this._effectivePlaybackRate();
     if (this.isTimelineExpanded?.()) {
       if (dir === 0) {
         this.host?.editor?.expandedTimeline?.stopInlinePlayback?.();
@@ -6360,7 +6673,7 @@ export class Studio {
         const media = active ? (active.kind === 'sequence' ? active.player : active.video) : null;
         if (media) {
           media.pause?.();
-          media.playbackRate = 1;
+          media.playbackRate = baseRate;
         }
         this.shuttleSpeed = 0;
         this.syncTransport?.();
@@ -6375,7 +6688,7 @@ export class Studio {
       this._stopReverseShuttle();
       if (media) {
         media.pause();
-        media.playbackRate = 1;
+        media.playbackRate = baseRate;
       }
       this.shuttleSpeed = 0;
       this.syncTransport?.();
@@ -6388,14 +6701,14 @@ export class Studio {
         this.syncTransport?.();
         return;
       }
-      const next = (this.shuttleSpeed ?? 0) >= 1 ? Math.min(2, this.shuttleSpeed * 2) : 1;
+      const next = (this.shuttleSpeed ?? 0) >= 1 ? Math.min(4, this.shuttleSpeed * 2) : 1;
       this.shuttleSpeed = next;
       media.playbackRate = next;
       media.play?.()?.catch?.(() => {});
       this.syncTransport?.();
       return;
     }
-    // Reverse shuttle (J): browsers do not play negative playbackRate natively, so step cleanly at 1x/2x.
+    // Reverse shuttle (J): browsers do not play negative playbackRate natively, so step cleanly at 1x/2x/4x.
     if (this._reverseTimer != null) {
       clearInterval(this._reverseTimer);
       this._reverseTimer = null;
@@ -6405,7 +6718,7 @@ export class Studio {
       this.syncTransport?.();
       return;
     }
-    const next = (this.shuttleSpeed ?? 0) <= -1 ? Math.max(-2, this.shuttleSpeed * 2) : -1;
+    const next = (this.shuttleSpeed ?? 0) <= -1 ? Math.max(-4, this.shuttleSpeed * 2) : -1;
     this.shuttleSpeed = next;
     const stepReverse = () => {
       const cur = this.activePlayer();
@@ -6425,7 +6738,7 @@ export class Studio {
       }
     };
     media.pause();
-    media.playbackRate = 1;
+    media.playbackRate = baseRate;
     stepReverse();
     if (this.shuttleSpeed < 0 && (media.currentTime || 0) > 0) {
       this._reverseTimer = setInterval(stepReverse, Math.max(16, Math.round(1000 / (FPS * Math.abs(next)))));
@@ -6666,6 +6979,7 @@ export class Studio {
       frame: Number.isFinite(frame) ? frame : (editor?.playheadFrame ?? 0),
       playing,
       shuttleSpeed: this.shuttleSpeed ?? 0,
+      playbackRate: this._effectivePlaybackRate(),
       range: editor?.activeRange?.() ?? null,
       rangeIn: editor?.rangeIn ?? null,
       rangeOut: editor?.rangeOut ?? null,
@@ -6897,7 +7211,7 @@ export class Studio {
     const contState = rawContState && scopesMatch(rawContState, contScope) ? rawContState : null;
     const contBusy = Boolean(this._continuousExportChecking || contState?.busy);
     const exportMsg = building ? `${fullUrl && !buildingMaster ? 'Updating' : buildingMaster ? 'Exporting' : 'Building'} the ${exportName}…`
-      : contBusy ? 'Exporting continuous latent master via ComfyUI VAE…'
+      : contBusy ? CONTINUOUS_EXPORT_COPY.exportingNotice
       : exportError;
     this._syncExportToast({building: building || contBusy, exportError, message: exportMsg});
     const view = this.view ?? 'take';
@@ -6951,7 +7265,7 @@ export class Studio {
       this.continuousExportButton.disabled = !showContinuous || contBusy;
       this.continuousExportButton.setAttribute('aria-busy', String(contBusy));
       setText(this.continuousExportButton, contBusy ? 'Exporting continuous…' : 'Continuous Export');
-      this.continuousExportButton.title = 'Stitch native H3 segment latents and decode a seamless MP4 master via ComfyUI VAE';
+      this.continuousExportButton.title = CONTINUOUS_EXPORT_COPY.buttonTooltip;
     }
     if (this.continuousExportLinks) {
       const contFile = contState?.result?.file ?? null;
@@ -7495,13 +7809,16 @@ export class Studio {
         width,
         height,
         loop: this.effectiveLoopPlayback('full'),
+        playbackRate: this._effectivePlaybackRate(),
         onTimeUpdate: () => {
           if (!player._region && this._clearRegionPlayback) this._clearRegionPlayback();
           this.syncPlayhead(player);
         },
         onPlayStateChange: (playing) => {
           if (!playing) {
+            const wasShuttle = (this.shuttleSpeed ?? 0) > 1;
             if ((this.shuttleSpeed ?? 0) > 0) this.shuttleSpeed = 0;
+            if (wasShuttle) player.playbackRate = this._effectivePlaybackRate();
             if (!player._region && this._clearRegionPlayback) this._clearRegionPlayback();
           }
           this.syncTransport?.();
@@ -7509,7 +7826,7 @@ export class Studio {
         onEnded: () => {
           this._stopReverseShuttle?.();
           this.shuttleSpeed = 0;
-          player.playbackRate = 1;
+          player.playbackRate = this._effectivePlaybackRate();
           this.syncTransport?.();
         },
       });
@@ -7570,8 +7887,11 @@ export class Studio {
       return;
     }
     const video = el('video');
+    const baseRate = this._effectivePlaybackRate();
     video.controls = true;
     video.preload = 'metadata';
+    video.defaultPlaybackRate = baseRate;
+    video.playbackRate = baseRate;
     video.src = src;
     Object.assign(video.dataset, {view: shown.view ?? '', box: shown.box ?? '', stacked: shown.stacked ?? ''});
     this.syncVideoLoop(video);
@@ -7579,13 +7899,15 @@ export class Studio {
     const sync = () => this.syncPlayhead(video);
     for (const type of ['loadedmetadata', 'timeupdate', 'seeking', 'seeked']) video.addEventListener(type, sync);
     video.addEventListener('pause', () => {
+      const wasShuttle = (this.shuttleSpeed ?? 0) > 1;
       if ((this.shuttleSpeed ?? 0) > 0) this.shuttleSpeed = 0;
+      if (wasShuttle) video.playbackRate = this._effectivePlaybackRate();
       this.syncTransport?.();
     });
     video.addEventListener('ended', () => {
       this._stopReverseShuttle?.();
       this.shuttleSpeed = 0;
-      video.playbackRate = 1;
+      video.playbackRate = this._effectivePlaybackRate();
       this.syncTransport?.();
     });
     video.addEventListener('ratechange', () => this.syncTransport?.());

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { TakesClient, fromText, marksText } from '../../web/h3c_takes.mjs?v=13b24fcc53dc';
+import { TakesClient, fromText, marksText } from '../../web/h3c_takes.mjs?v=4a6215097572';
 
 test('marks read as stars and tag', () => {
   assert.equal(marksText(4, 'keeper'), '★★★★☆ · keeper');
@@ -16,12 +16,12 @@ test('a rating posts to the rate route', async () => {
 });
 
 test('lineage names the take of the box before and whether it is in use', () => {
-  assert.equal(fromText('2026-11-04T07:30:46', 3, {created: '2026-11-04T07:30:46'}), 'from box 2’s take of 11-04 07:30 (in use)');
-  assert.equal(fromText('2026-11-04T07:30:46', 3, {created: 'other'}), 'from box 2’s take of 11-04 07:30');
+  assert.equal(fromText('2026-11-04T07:30:46', 3, {created: '2026-11-04T07:30:46'}), 'from clip 2’s take of 11-04 07:30 (in use)');
+  assert.equal(fromText('2026-11-04T07:30:46', 3, {created: 'other'}), 'from clip 2’s take of 11-04 07:30');
   assert.equal(fromText(null, 3, null), '');
   assert.equal(fromText('x', 1, null), '');
   // Multi-track: predecessor clip number from listing metadata is rendered even when selected clip is at position 1.
-  assert.equal(fromText('2026-11-04T07:30:46', 1, {created: '2026-11-04T07:30:46', number: 3}), 'from box 3’s take of 11-04 07:30 (in use)');
-  assert.equal(fromText('2026-11-04T07:30:46', 1, {created: 'other', number: 3}), 'from box 3’s take of 11-04 07:30');
-  assert.equal(fromText('2026-11-04T07:30:46', 1, {created: null, number: 3}), 'from box 3’s take of 11-04 07:30');
+  assert.equal(fromText('2026-11-04T07:30:46', 1, {created: '2026-11-04T07:30:46', number: 3}), 'from clip 3’s take of 11-04 07:30 (in use)');
+  assert.equal(fromText('2026-11-04T07:30:46', 1, {created: 'other', number: 3}), 'from clip 3’s take of 11-04 07:30');
+  assert.equal(fromText('2026-11-04T07:30:46', 1, {created: null, number: 3}), 'from clip 3’s take of 11-04 07:30');
 });

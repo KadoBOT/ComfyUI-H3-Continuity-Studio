@@ -1,9 +1,9 @@
-import {ReferenceClient,applyReferenceApproval,applyReferenceApprovals,requiredAssets,preparationOf} from './h3c_reference_preparation.mjs?v=054f8696bbfc';
+import {ReferenceClient,applyReferenceApproval,applyReferenceApprovals,requiredAssets,preparationOf} from './h3c_reference_preparation.mjs?v=6cfd2974bdc7';
 // Mounts the H3 Timeline face on H3C_Timeline nodes, edits the Timeline in the Studio, and keeps its status in sync
 // with the server. Browsers may cache the .mjs helpers, so their ?v= tags come from node tools/module_versions.mjs --write.
 import { freshProject } from './h3c_new_project.mjs?v=15f9aba5740b';
 import { app } from '../../scripts/app.js';
-import {syncImageOutputs,compileImageOutputs} from './h3c_timeline_images.mjs?v=9408d34d77bf';
+import {syncImageOutputs,compileImageOutputs} from './h3c_timeline_images.mjs?v=74dc1cc63748';
 import { api } from '../../scripts/api.js';
 import {
   ProjectStoreClient,
@@ -12,10 +12,10 @@ import {
   isProjectNotFoundError,
 } from './h3c_project_store.mjs?v=b6732e6e94ab';
 import { generateProjectId, bindProjectState, switchTimelineProject, createTimelineProject, shouldSyncProjectEvent, syncExternalProjectUpdate, sameExternalProjectState, canonicalJson, createExternalSyncNotifier, isBlankProjectDraft, isMatchableWorkflowSequence, handleCurrentProjectRemoved, resolveUnboundWorkflowProject, flushActiveEdits, resetEditorForProject } from './h3c_project_switch.mjs?v=e3bf5f286cd8';
-import { StoryClient } from './h3c_story_client.mjs?v=3d4cb81d25b3';
+import { StoryClient } from './h3c_story_client.mjs?v=55d9da64a690';
 import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import { showOwnElement } from './h3c_dom_widget.mjs?v=961e6d7f3bb7';
-import { WATCH_EVENTS, estimateRemainingMs, formatDuration, idleWatch, progressText, stageLabel, statusRetryDelay, watchEvent, watchForPrompt, watchStatus } from './h3c_render_watch.mjs?v=02c72ef66e6b';
+import { WATCH_EVENTS, estimateRemainingMs, formatDuration, idleWatch, progressText, stageLabel, statusRetryDelay, watchEvent, watchForPrompt, watchStatus } from './h3c_render_watch.mjs?v=7b33a22db338';
 import {
   batchProgressText,
   createBatch,
@@ -32,25 +32,25 @@ import {
   pauseBatch as pauseServerBatch,
   resumeBatch as resumeServerBatch,
   stopScopedRuns,
-} from './h3c_batch_client.mjs?v=6a3d9fde19aa';
+} from './h3c_batch_client.mjs?v=173172434044';
 import { DEFAULT_AHEAD, QueueFeed, feedNote, lookupRunState, lookupRunStates, queueAhead } from './h3c_queue_feed.mjs?v=e716477f6f11';
 import { ContinuousExportClient, parsePreflightResponse } from './h3c_continuous_export_client.mjs?v=b80a051ff4b3';
-import { studio } from './h3c_studio.mjs?v=c3089a8eac7c';
-import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=5aece8ace13d';
+import { studio } from './h3c_studio.mjs?v=041ba6325eb3';
+import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=1e0902736ec8';
 import { optionalSocketsExpanded, resolveTriggerWords, setOptionalSocketsExpanded, syncOptionalSockets } from './h3c_timeline_sockets.mjs?v=66def88fd31e';
-import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=d77e791a9ee1';
-import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=0c549fb90c70';
-import {referenceImageFile} from './h3c_reference_sources.mjs?v=1266eebf4993';
-import { pictureRefs } from './h3c_pictures.mjs?v=e92e106d4f96';
-import { voiceRefs } from './h3c_voices.mjs?v=1cce26900edd';
+import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=b6c4e4ad13cf';
+import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=6fe0103688ad';
+import {referenceImageFile} from './h3c_reference_sources.mjs?v=36adfcf74e41';
+import { pictureRefs } from './h3c_pictures.mjs?v=b6c0d3e4bad8';
+import { voiceRefs } from './h3c_voices.mjs?v=3d2cc270350d';
 import {captureRecipe,captureTimelineId,captureStillBody,stillTimelineBody,recipeControls,StillClient,isolateVideoPrompt,videoOutputs,hasVideoOutput as compiledVideoOutput,graphWiring} from './h3c_stills.mjs?v=827b2c80533c';
-import {StillBatchClient} from './h3c_still_batch.mjs?v=2f86bfd034d0';
-import {boundarySnapshot} from './h3c_frame_images.mjs?v=8e4e6cc73d51';
-import {stillPromptSource,sameStillPromptSource} from './h3c_still_prompt_preparation.mjs?v=0eb7d7b69385';
-import { TakesClient, reconcileMissingNote } from './h3c_takes.mjs?v=13b24fcc53dc';
+import {StillBatchClient} from './h3c_still_batch.mjs?v=672b4ada9c1c';
+import {boundarySnapshot} from './h3c_frame_images.mjs?v=c4b0731e99b1';
+import {stillPromptSource,sameStillPromptSource} from './h3c_still_prompt_preparation.mjs?v=6cd6f4691384';
+import { TakesClient, reconcileMissingNote } from './h3c_takes.mjs?v=4a6215097572';
 import {ProjectSession, cloneJSON, forkProject, parseJSON, projectErrorMessage, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
-import {registerProjectAssets} from './h3c_project_assets.mjs?v=e979a62166a3';
-import {TimelineHistory, activeTakesDiff, dropReceipts, withLiveReceipts} from './h3c_history.mjs?v=efae2d75c974';
+import {registerProjectAssets} from './h3c_project_assets.mjs?v=e0d932525285';
+import {TimelineHistory, activeTakesDiff, dropReceipts, withLiveReceipts} from './h3c_history.mjs?v=b15ea56fe9b4';
 import {confirmRegeneration} from './h3c_regeneration.mjs?v=66a6c378db9f';
 import {findClipLoraRouter, compiledClipLoraRouter, wireClipLoraRouterGraph} from './h3c_lora_router.mjs?v=14c83c3c45f9';
 
@@ -3496,7 +3496,7 @@ export class TimelineHost {
   }
 
   confirmAudioUnlock() {
-    const options={title:'Return to continuous audio?',message:'Box-specific gaps and audio ordering will be removed.'};
+    const options={title:'Return to continuous audio?',message:'Clip-specific gaps and audio ordering will be removed.'};
     return app.extensionManager?.dialog?.confirm?.(options) ?? window.confirm(`${options.title}\n\n${options.message}`);
   }
 
@@ -3594,7 +3594,7 @@ export class TimelineHost {
     const prompt = isolateVideoPrompt(snapshot, id, outputs);
     const target = prompt.output[id];
     if (typeof target?.inputs?.timeline !== 'string') {
-      throw new Error('The Timeline boxes must be editable here to run a server batch.');
+      throw new Error('The Timeline clips must be editable here to run a server batch.');
     }
     const rawCtx = target.inputs.context_frames;
     let contextFrames = null;
@@ -3639,7 +3639,7 @@ export class TimelineHost {
     this.requestedBridge = bridge ?? null;
     this.feedMessage = null;
     this.lastEndedPromptId = null;
-    const one = opts.flatten != null ? 'one flattened clip' : patch != null ? 'one patch' : layer != null ? 'one video' : bridge != null ? 'one bridge' : 'one box';
+    const one = opts.flatten != null ? 'one flattened clip' : patch != null ? 'one patch' : layer != null ? 'one video' : bridge != null ? 'one bridge' : 'one clip';
     try {
       if (this.project) return await this.project.render({count: box == null && bridge == null ? 1 : count,
         boxId: box != null ? this.editor.state.boxes[box - 1]?.id : undefined, bridgeId: bridge, receipt});
@@ -3795,7 +3795,7 @@ export class TimelineHost {
     const target=prompt.output[id];
     const request=buildRunRequest({box,bridge,receipt,layer,patch,flatten,continuousExport,seedOverride,deferFullVideo,unfreezeEnding});
     if(Object.keys(request).length) {
-      if(typeof target.inputs.timeline!=='string') throw new Error(`The Timeline boxes must be editable here to render ${one}.`);
+      if(typeof target.inputs.timeline!=='string') throw new Error(`The Timeline clips must be editable here to render ${one}.`);
       target.inputs.timeline=stringifyJSON({...parseJSON(target.inputs.timeline),...request});
     }
     const promptId=requestedPromptId || crypto.randomUUID();
@@ -4280,7 +4280,7 @@ app.registerExtension({
     id: QUEUE_AHEAD_SETTING,
     category: ['H3 Continuity', 'Timeline', 'Runs kept in the queue'],
     name: 'Runs kept in ComfyUI’s queue while Render all works',
-    tooltip: 'Render all queues the next runs as earlier ones finish and stops at the first failure, so a failing box is not '
+    tooltip: 'Render all queues the next runs as earlier ones finish and stops at the first failure, so a failing clip is not '
       + 'retried down a long queue. Keep this page open while it works. 0 queues every run at once.',
     type: 'number',
     attrs: {min: 0, max: 100, step: 1},

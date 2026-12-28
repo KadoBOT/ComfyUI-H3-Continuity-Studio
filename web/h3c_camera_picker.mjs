@@ -1,9 +1,10 @@
 import CAMERA_CATALOG from './h3c_camera_catalog.mjs?v=4490ff3449e4';
-import {icon} from './h3c_icons.mjs?v=25a0c476d0fe';
+import {icon} from './h3c_icons.mjs?v=e91c97b6efd3';
 import {createModalFocusManager} from './h3c_focus_trap.mjs?v=a396242629cf';
 import {canCombineMovements} from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
 import {bindTablist} from './h3c_a11y.mjs?v=86429c164546';
 import {ensureFocusStyle} from './h3c_dom.mjs?v=59dbfd6fe908';
+import {PROMPT_MODE_LABELS, formatCameraBadge} from './h3c_copy.mjs?v=b1a75346ebe4';
 
 let nextCameraPickerId = 0;
 
@@ -921,7 +922,7 @@ export class CameraPickerModal {
     this._slotsEl.hidden = false;
     if (!this.allowCombine) {
       this._slotsEl.replaceChildren(
-        el('span', 'h3cam-slot-hint', '2-axis combining is available after converting this clip to Structured JSON.'),
+        el('span', 'h3cam-slot-hint', PROMPT_MODE_LABELS.cameraCombineHint),
       );
       return;
     }
@@ -1122,7 +1123,11 @@ export class CameraPickerModal {
   _fallbackTile(item, isFraming) {
     const box = el('div', 'h3cam-fallback');
     const prefix = isFraming ? 'Preview unavailable' : 'GIF pending';
-    box.append(icon('camera'), el('span', 'h3cam-fallback-tag', `${prefix} · ${item.shortCode}`));
+    const badge = formatCameraBadge(item.shortCode, item.label);
+    const tag = el('span', 'h3cam-fallback-tag', `${prefix} · ${badge.title}`);
+    tag.title = badge.title;
+    tag.setAttribute('aria-label', `${prefix}: ${badge.ariaLabel}`);
+    box.append(icon('camera'), tag);
     return box;
   }
 
@@ -1245,7 +1250,11 @@ export class CameraPickerModal {
       img.loading = 'lazy';
       thumb.append(img);
     }
-    thumb.append(el('span', 'h3cam-code', item.shortCode));
+    const badge = formatCameraBadge(item.shortCode, item.label);
+    const codeEl = el('span', 'h3cam-code', badge.code);
+    codeEl.title = badge.title;
+    codeEl.setAttribute('aria-label', badge.ariaLabel);
+    thumb.append(codeEl);
     if (isFraming && recommendCameraSubjects(item.cues, []).recommendedCount >= 2) {
       thumb.append(el('span', 'h3cam-vbadge', '2 subj'));
     } else if (!isFraming && item.variants.length > 1) {

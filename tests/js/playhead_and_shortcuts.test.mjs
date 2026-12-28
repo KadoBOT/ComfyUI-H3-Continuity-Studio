@@ -2469,3 +2469,305 @@ test('Studio.refreshPlayer holds live preview across execution_success until ren
     editor.destroy();
   }
 });
+
+test('STUDIO_SHORTCUTS registry and modal: ? opens/toggles, Esc dismisses, restores focus, suppresses in inputs/modals, and stays reachable in mobileMore', async () => {
+  const doc = {
+    version: 1,
+    boxes: [
+      { id: 'a', frames: 90, exact: true, cut: true, prompt: 'First.', seed: 1 },
+    ],
+  };
+  const { studio, editor } = await makeStudioHarness(doc);
+  const { STUDIO_SHORTCUTS } = await import('../../web/h3c_studio.mjs');
+
+  try {
+    // 1) Registry structure & required entries (17-frame stepping and lift delete)
+    assert.ok(Array.isArray(STUDIO_SHORTCUTS) && STUDIO_SHORTCUTS.length === 5);
+    assert.deepEqual(
+      STUDIO_SHORTCUTS.map((group) => group.category),
+      [
+        'Playback and Shuttle',
+        'Navigation and 17-Frame Stepping',
+        'Editing and Marking',
+        'History and Workspace',
+        'Help',
+      ],
+    );
+    const allItems = STUDIO_SHORTCUTS.flatMap((g) => g.items);
+    assert.ok(
+      allItems.some((item) => item.keys.includes('Shift') && item.keys.includes('←') && /17/.test(item.description)),
+      'registry includes Shift+Left 17-frame jump',
+    );
+    assert.ok(
+      allItems.some((item) => item.keys.includes('Shift') && item.keys.includes('→') && /17/.test(item.description)),
+      'registry includes Shift+Right 17-frame jump',
+    );
+    assert.ok(
+      allItems.some((item) => item.keys.includes('Shift') && item.keys.includes('Delete') && /lift delete/i.test(item.description)),
+      'registry includes Shift+Delete lift delete',
+    );
+
+    // 2) Dialog DOM renders all categories and <kbd> badges from STUDIO_SHORTCUTS
+    assert.ok(studio.shortcutsDialog, 'Studio builds shortcutsDialog');
+    assert.equal(studio.shortcutsDialog.tagName, 'DIALOG');
+    assert.equal(studio.shortcutsDialog.classList.contains('h3cx-shortcuts'), true);
+    const headings = findAll(studio.shortcutsDialog, (n) => n.tagName === 'H3').map((n) => n.textContent);
+    assert.deepEqual(headings, STUDIO_SHORTCUTS.map((g) => g.category));
+    const kbds = findAll(studio.shortcutsDialog, (n) => n.tagName === 'KBD').map((n) => n.textContent);
+    assert.ok(kbds.includes('Space') && kbds.includes('Shift') && kbds.includes('Delete') && kbds.includes('?'));
+    assert.match(studio.shortcutsDialog.textContent, /17 frames/);
+    assert.match(studio.shortcutsDialog.textContent, /Lift delete/i);
+
+    // 3) Header button is in projectActions with accessible label and icon
+    assert.equal(studio.shortcutsButton.parentNode, studio.projectActions);
+    assert.equal(studio.shortcutsButton.getAttribute('aria-label'), 'Keyboard shortcuts (?)');
+    assert.equal(studio.shortcutsButton.getAttribute('aria-haspopup'), 'dialog');
+
+    // 4) '?' opens modal, traps/moves focus inside, and '?' toggles it closed with focus restored
+    studio.shortcutsButton.focus();
+    assert.equal(document.activeElement, studio.shortcutsButton);
+
+    const openEv = makeKeyEvent('?', studio.root, { shiftKey: true });
+    studio.key(openEv);
+    assert.equal(openEv.defaultPrevented, true);
+    assert.equal(studio.shortcutsDialog.open, true);
+    assert.equal(studio.shortcutsDialog.getAttribute('aria-modal'), 'true');
+    assert.equal(studio.shortcutsDialog.contains(document.activeElement), true, 'focus moves inside shortcuts dialog');
+
+    // Non-close shortcuts are blocked while shortcutsDialog is open
+    const blockedSpace = makeKeyEvent(' ', studio.shortcutsDialog);
+    studio.key(blockedSpace);
+    assert.equal(blockedSpace.stopped, true);
+    assert.equal(blockedSpace.defaultPrevented, false);
+    assert.equal(studio.shortcutsDialog.open, true);
+
+    // '?' toggles modal closed and restores focus to opener
+    const toggleCloseEv = makeKeyEvent('?', studio.shortcutsDialog, { shiftKey: true });
+    studio.key(toggleCloseEv);
+    assert.equal(toggleCloseEv.defaultPrevented, true);
+    assert.equal(studio.shortcutsDialog.open, false);
+    assert.equal(document.activeElement, studio.shortcutsButton, 'focus restores to previous opener after ? toggle');
+
+    // 5) Escape dismisses shortcutsDialog without closing Studio, and restores focus
+    studio.historyButton.focus();
+    studio.key(makeKeyEvent('?', studio.root));
+    assert.equal(studio.shortcutsDialog.open, true);
+    assert.equal(studio.shortcutsDialog.contains(document.activeElement), true);
+
+    const escEv = makeKeyEvent('Escape', studio.shortcutsDialog);
+    studio.key(escEv);
+    assert.equal(escEv.defaultPrevented, true);
+    assert.equal(studio.shortcutsDialog.open, false);
+    assert.equal(studio.root.hidden, false, 'Escape closes shortcuts dialog without closing Studio');
+    assert.equal(document.activeElement, studio.historyButton, 'focus restores to previously focused control on Escape');
+
+    // 6) Suppression inside editable inputs (input, textarea, select, contenteditable)
+    const editableNodes = [
+      Object.assign(document.createElement('input'), { type: 'text' }),
+      document.createElement('textarea'),
+      document.createElement('select'),
+      (() => { const d = document.createElement('div'); d.setAttribute('contenteditable', 'true'); d.isContentEditable = true; return d; })(),
+    ];
+    for (const node of editableNodes) {
+      document.activeElement = node;
+      const ev = makeKeyEvent('?', node, { shiftKey: true });
+      studio.key(ev);
+      assert.equal(ev.defaultPrevented, false, `? must not preventDefault inside ${node.tagName}`);
+      assert.equal(studio.shortcutsDialog.open, false, `? must not open shortcuts dialog inside ${node.tagName}`);
+    }
+    document.activeElement = studio.root;
+
+    // 7) Suppression with Ctrl/Meta/Alt modifiers
+    for (const mod of [{ ctrlKey: true }, { metaKey: true }, { altKey: true }]) {
+      const ev = makeKeyEvent('?', studio.root, mod);
+      studio.key(ev);
+      assert.equal(ev.defaultPrevented, false);
+      assert.equal(studio.shortcutsDialog.open, false);
+    }
+
+    // 8) Suppression when other modals are open
+    studio.historyDialog.open = true;
+    studio.key(makeKeyEvent('?', studio.root, { shiftKey: true }));
+    assert.equal(studio.shortcutsDialog.open, false, 'blocked when historyDialog is open');
+    studio.historyDialog.open = false;
+
+    studio.exportDialog = { open: true };
+    studio.key(makeKeyEvent('?', studio.root, { shiftKey: true }));
+    assert.equal(studio.shortcutsDialog.open, false, 'blocked when exportDialog is open');
+    studio.exportDialog = null;
+
+    studio.datasetExportDialog = { isOpen: true, close() {} };
+    studio.key(makeKeyEvent('?', studio.root, { shiftKey: true }));
+    assert.equal(studio.shortcutsDialog.open, false, 'blocked when datasetExportDialog is open');
+    studio.datasetExportDialog = null;
+
+    studio.libraryManager = { isOpen: true, close() {} };
+    studio.key(makeKeyEvent('?', studio.root, { shiftKey: true }));
+    assert.equal(studio.shortcutsDialog.open, false, 'blocked when libraryManager is open');
+    studio.libraryManager = null;
+
+    // 9) Narrow viewport moves projectActions (including shortcutsButton) into mobileMore
+    studio.mobileMedia = { matches: true, addEventListener() {}, removeEventListener() {} };
+    studio.renderMobile();
+    assert.equal(studio.projectActions.parentNode, studio.mobileMore);
+    assert.equal(studio.mobileMore.contains(studio.shortcutsButton), true);
+    assert.equal(studio.shortcutsButton.getAttribute('aria-label'), 'Keyboard shortcuts (?)');
+
+    // 10) Studio.close() closes an open shortcutsDialog
+    studio.historyDialog.close ??= () => { studio.historyDialog.open = false; };
+    studio.openShortcutsDialog();
+    assert.equal(studio.shortcutsDialog.open, true);
+    studio.close();
+    assert.equal(studio.shortcutsDialog.open, false);
+  } finally {
+    studio.giveBack();
+    editor.destroy();
+  }
+});
+
+test('StageTransport playback speed selector (0.25x..4x) emits h3c-transport-rate, syncs snapshot/disabled state, persists across pause/ended/mount, and J/L shuttle reaches 4x/-4x', async () => {
+  const doc = {
+    version: 1,
+    boxes: [{ id: 'a', frames: 124, cut: true, prompt: 'Clip.', seed: 1 }],
+  };
+  const { studio, editor } = await makeStudioHarness(doc, {
+    status: {
+      ok: true,
+      message: 'done',
+      full_video: { file: { filename: 'full.mp4' } },
+      full_video_clock: [[0, 124, 0, 1]],
+      boxes: [{ id: 'a', status: 'done', video: { file: { filename: 'a.mp4', v: 'T1' }, frames: 124, fps: 24 } }],
+    },
+  });
+
+  try {
+    const tr = studio.transport;
+    assert.ok(tr.rateSelect, 'StageTransport must expose rateSelect');
+    assert.equal(tr.rateSelect.tagName, 'SELECT');
+    assert.deepEqual(
+      tr.rateSelect.children.map((opt) => opt.textContent),
+      ['0.25x', '0.5x', '0.75x', '1x', '1.5x', '2x', '4x'],
+    );
+    assert.equal(tr.rateSelect.value, '1');
+    assert.equal(tr.snapshot().playbackRate, 1);
+
+    // Disables speed selector when hasVideo is false
+    tr.update({ hasVideo: false, playbackRate: 1.5 });
+    assert.equal(tr.rateSelect.disabled, true);
+    assert.equal(tr.rateSelect.value, '1.5');
+    assert.equal(tr.snapshot().playbackRate, 1.5);
+    tr.update({ hasVideo: true, playbackRate: 1 });
+    assert.equal(tr.rateSelect.disabled, false);
+
+    // Selecting 0.5x emits h3c-transport-rate and updates Studio + active video
+    const emittedRates = [];
+    tr.root.addEventListener('h3c-transport-rate', (e) => emittedRates.push(e.detail.rate));
+
+    const video = studio.activeVideo();
+    assert.ok(video, 'harness must mount active video');
+    video.currentTime = 2.0;
+    video.duration = 5.0;
+    video.paused = true;
+
+    tr.rateSelect.value = '0.5';
+    tr.rateSelect.dispatchEvent({ type: 'change' });
+    assert.deepEqual(emittedRates, [0.5]);
+    assert.equal(studio.playbackRate, 0.5);
+    assert.equal(video.playbackRate, 0.5);
+    assert.equal(tr.snapshot().playbackRate, 0.5);
+
+    // Out-of-range and invalid rates clamp to [0.25, 4] (or 1 for invalid)
+    assert.equal(studio.setPlaybackRate(0.1), 0.25);
+    assert.equal(video.playbackRate, 0.25);
+    assert.equal(studio.setPlaybackRate(9), 4);
+    assert.equal(video.playbackRate, 4);
+    assert.equal(studio.setPlaybackRate('invalid'), 1);
+    assert.equal(video.playbackRate, 1);
+
+    // Choose 1.5x base rate and verify persistence across Space play/pause, stepFrames, and ended
+    studio.setPlaybackRate(1.5);
+    assert.equal(video.playbackRate, 1.5);
+    assert.equal(tr.rateSelect.value, '1.5');
+
+    studio.togglePlayback(); // play
+    assert.equal(video.paused, false);
+    assert.equal(video.playbackRate, 1.5);
+
+    studio.togglePlayback(); // pause
+    assert.equal(video.paused, true);
+    assert.equal(video.playbackRate, 1.5);
+
+    studio.stepFrames(1);
+    assert.equal(video.playbackRate, 1.5);
+
+    video.dispatchEvent({ type: 'ended' });
+    assert.equal(studio.shuttleSpeed, 0);
+    assert.equal(video.playbackRate, 1.5, 'ended must restore chosen playbackRate instead of resetting to 1');
+
+    // Newly mounted <video> and SequencePlayer inherit chosen playbackRate
+    studio.showVideo('/view?filename=other.mp4', { view: 'take', box: 'a' });
+    const nextVideo = studio.activeVideo();
+    assert.notEqual(nextVideo, video);
+    assert.equal(nextVideo.playbackRate, 1.5, 'newly mounted <video> must inherit studio.playbackRate');
+
+    const seqPlayer = studio.showSequence({
+      duration: 5.0,
+      segments: [{ kind: 'video', url: '/view?filename=a.mp4', sourceStartSec: 0, outputStartSec: 0, outputEndSec: 5.0 }],
+    });
+    assert.equal(seqPlayer.playbackRate, 1.5, 'newly mounted SequencePlayer must inherit studio.playbackRate');
+
+    // Switch back to video for J/K/L 1x -> 2x -> 4x shuttle checks
+    studio.showVideo('/view?filename=full.mp4', { view: 'full' });
+    const shuttleVideo = studio.activeVideo();
+    shuttleVideo.currentTime = 3.0;
+    shuttleVideo.duration = 5.0;
+    shuttleVideo.paused = true;
+
+    // L: 1x -> 2x -> 4x (clamps at 4x)
+    studio.key(makeKeyEvent('l', studio.root));
+    assert.equal(studio.shuttleSpeed, 1);
+    assert.equal(shuttleVideo.playbackRate, 1);
+    studio.key(makeKeyEvent('l', studio.root));
+    assert.equal(studio.shuttleSpeed, 2);
+    assert.equal(shuttleVideo.playbackRate, 2);
+    studio.key(makeKeyEvent('l', studio.root));
+    assert.equal(studio.shuttleSpeed, 4);
+    assert.equal(shuttleVideo.playbackRate, 4);
+    assert.equal(tr.fwdSpeedEl.textContent, '4×');
+    studio.key(makeKeyEvent('l', studio.root));
+    assert.equal(studio.shuttleSpeed, 4, 'L shuttle clamps at 4x');
+
+    // K restores chosen base playbackRate (1.5x), not 4x or 1x
+    studio.key(makeKeyEvent('k', studio.root));
+    assert.equal(shuttleVideo.paused, true);
+    assert.equal(studio.shuttleSpeed, 0);
+    assert.equal(shuttleVideo.playbackRate, 1.5);
+
+    // Space after 4x L shuttle pauses and restores base playbackRate (1.5x)
+    studio.key(makeKeyEvent('l', studio.root));
+    studio.key(makeKeyEvent('l', studio.root));
+    studio.key(makeKeyEvent('l', studio.root));
+    assert.equal(shuttleVideo.playbackRate, 4);
+    studio.key(makeKeyEvent(' ', studio.root));
+    assert.equal(shuttleVideo.paused, true);
+    assert.equal(studio.shuttleSpeed, 0);
+    assert.equal(shuttleVideo.playbackRate, 1.5);
+
+    // J: -1x -> -2x -> -4x (clamps at -4x), K stops and preserves base playbackRate
+    studio.key(makeKeyEvent('j', studio.root));
+    assert.equal(studio.shuttleSpeed, -1);
+    studio.key(makeKeyEvent('j', studio.root));
+    assert.equal(studio.shuttleSpeed, -2);
+    studio.key(makeKeyEvent('j', studio.root));
+    assert.equal(studio.shuttleSpeed, -4);
+    assert.equal(tr.revSpeedEl.textContent, '4×');
+    studio.key(makeKeyEvent('j', studio.root));
+    assert.equal(studio.shuttleSpeed, -4, 'J shuttle clamps at -4x');
+    studio.key(makeKeyEvent('k', studio.root));
+    assert.equal(studio.shuttleSpeed, 0);
+    assert.equal(shuttleVideo.playbackRate, 1.5);
+  } finally {
+    studio.giveBack();
+    editor.destroy();
+  }
+});

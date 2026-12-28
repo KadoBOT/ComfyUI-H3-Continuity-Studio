@@ -430,8 +430,8 @@ test('TakesPanel displays predecessor clip number from part.before even when sel
     },
   };
   panel.show();
-  assert.match(panel.boxSection.inUseEl.textContent, /from box 3’s take of 12-05 10:00 \(in use\)/);
-  assert.match(panel.boxSection.rowsEl.textContent, /from box 3’s take of 12-05 09:50/);
+  assert.match(panel.boxSection.inUseEl.textContent, /from clip 3’s take of 12-05 10:00 \(in use\)/);
+  assert.match(panel.boxSection.rowsEl.textContent, /from clip 3’s take of 12-05 09:50/);
 });
 
 test('Takes.change dispatches target detail on h3c-takes-changing and h3c-takes-changed', async () => {
