@@ -1,0 +1,476 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { buttonNamed, findAll, installDom } from '../web/fake_dom.mjs';
+
+function setupMaskTestDom() {
+  installDom();
+  const body = document.createElement('body');
+  const docEl = document.createElement('html');
+  document.body = body;
+  document.documentElement = docEl;
+
+  const docListeners = new Map();
+  document.addEventListener = (type, fn, capture = false) => {
+    const key = `${type}:${Boolean(capture)}`;
+    if (!docListeners.has(key)) docListeners.set(key, []);
+    docListeners.get(key).push(fn);
+  };
+  document.removeEventListener = (type, fn, capture = false) => {
+    const key = `${type}:${Boolean(capture)}`;
+    docListeners.set(key, (docListeners.get(key) ?? []).filter((f) => f !== fn));
+  };
+  document.dispatchDocEvent = (event, capture = true) => {
+    const key = `${event.type}:${Boolean(capture)}`;
+    for (const fn of [...(docListeners.get(key) ?? [])]) fn(event);
+  };
+
+  const proto = Object.getPrototypeOf(document.createElement('div'));
+  Object.defineProperty(proto, 'isConnected', {
+    configurable: true,
+    get() {
+      let cur = this;
+      while (cur) {
+        if (cur === document.body || cur === document.head) return true;
+        cur = cur.parentNode;
+      }
+      return false;
+    },
+  });
+  Object.defineProperty(proto, 'nextSibling', {
+    configurable: true,
+    get() {
+      const list = this.parentNode?.childNodes;
+      if (!list) return null;
+      const i = list.indexOf(this);
+      return i >= 0 && i + 1 < list.length ? list[i + 1] : null;
+    },
+  });
+  proto.insertBefore = function insertBefore(node, ref) {
+    node.parentNode?.removeChild(node);
+    const idx = ref ? this.childNodes.indexOf(ref) : -1;
+    if (idx < 0) this.childNodes.push(node);
+    else this.childNodes.splice(idx, 0, node);
+    node.parentNode = this;
+    return node;
+  };
+  proto.getBoundingClientRect = () => ({ left: 0, top: 0, right: 640, bottom: 360, width: 640, height: 360 });
+  proto.getClientRects = () => [proto.getBoundingClientRect()];
+  proto.setCustomValidity = () => {};
+  proto.checkValidity = () => true;
+  if (!('validity' in proto)) Object.defineProperty(proto, 'validity', { get: () => ({ valid: true }) });
+  proto.focus = function focus() {
+    const prev = document.activeElement;
+    if (prev && prev !== this) {
+      prev.dispatchEvent({ type: 'blur', target: prev, preventDefault() {}, stopPropagation() {} });
+    }
+    document.activeElement = this;
+    this.dispatchEvent({ type: 'focus', target: this, preventDefault() {}, stopPropagation() {} });
+    document.dispatchDocEvent({ type: 'focusin', target: this, preventDefault() {}, stopPropagation() {} }, true);
+  };
+  proto.blur = function blur() {
+    if (document.activeElement === this) {
+      document.activeElement = null;
+      this.dispatchEvent({ type: 'blur', target: this, preventDefault() {}, stopPropagation() {} });
+    }
+  };
+  proto.matches = function matches(selector) {
+    const tag = String(this.tagName ?? '').toLowerCase();
+    return selector.split(',').some((raw) => {
+      let rest = raw.trim();
+      if (!rest) return false;
+      const attrs = [];
+      rest = rest.replace(/\[([^\]=]+)(?:=(?:"([^"]*)"|'([^']*)'|([^\]]*)))?\]/g, (_, name, v1, v2, v3) => {
+        attrs.push([name.trim(), v1 ?? v2 ?? v3 ?? null]);
+        return '';
+      });
+      const classes = [];
+      rest = rest.replace(/\.([a-zA-Z0-9_-]+)/g, (_, cls) => {
+        classes.push(cls);
+        return '';
+      });
+      const wantTag = rest.trim().toLowerCase();
+      if (wantTag && wantTag !== '*' && wantTag !== tag) return false;
+      for (const cls of classes) if (!this.classList?.contains(cls)) return false;
+      for (const [name, expected] of attrs) {
+        const actual = this.getAttribute?.(name);
+        if (actual == null) return false;
+        if (expected !== null && actual !== expected) return false;
+      }
+      return Boolean(wantTag || classes.length || attrs.length);
+    });
+  };
+  proto.closest = function closest(selector) {
+    for (let cur = this; cur; cur = cur.parentNode) {
+      if (cur.matches?.(selector)) return cur;
+    }
+    return null;
+  };
+  proto.querySelectorAll = function querySelectorAll(selector) {
+    return findAll(this, (node) => node !== this && node.matches?.(selector));
+  };
+  proto.querySelector = function querySelector(selector) {
+    return this.querySelectorAll(selector)[0] ?? null;
+  };
+  document.querySelectorAll = (selector) => body.querySelectorAll(selector);
+  document.querySelector = (selector) => body.querySelector(selector);
+  const origGetById = document.getElementById?.bind(document);
+  document.getElementById = (id) => origGetById?.(id) ?? findAll(body, (n) => n.id === id)[0] ?? null;
+  proto.setPointerCapture = () => {};
+  proto.releasePointerCapture = () => {};
+  proto.click = function click() {
+    if (!this.disabled) {
+      this.dispatchEvent({ type: 'click', target: this, bubbles: true, button: 0, preventDefault() {}, stopPropagation() {} });
+    }
+  };
+
+  const patchStyle = (node) => {
+    node.style.setProperty = function setProperty(k, v) { this[k] = v; };
+    node.style.removeProperty = function removeProperty(k) { delete this[k]; };
+    return node;
+  };
+  patchStyle(body);
+  patchStyle(docEl);
+
+  const origCreate = document.createElement.bind(document);
+  document.createElement = (tag) => {
+    const node = patchStyle(origCreate(tag));
+    if (String(tag).toLowerCase() === 'canvas') {
+      node.width = 640;
+      node.height = 360;
+      const ops = [];
+      node._ops = ops;
+      const ctx = {
+        fillStyle: '#000',
+        strokeStyle: '#fff',
+        lineWidth: 1,
+        lineCap: 'round',
+        lineJoin: 'round',
+        save() { ops.push(['save']); },
+        restore() { ops.push(['restore']); },
+        clearRect(...a) { ops.push(['clearRect', ...a]); },
+        fillRect(...a) { ops.push(['fillRect', ...a]); },
+        strokeRect(...a) { ops.push(['strokeRect', ...a]); },
+        beginPath() { ops.push(['beginPath']); },
+        moveTo(...a) { ops.push(['moveTo', ...a]); },
+        lineTo(...a) { ops.push(['lineTo', ...a]); },
+        arc(...a) { ops.push(['arc', ...a]); },
+        fill() { ops.push(['fill']); },
+        stroke() { ops.push(['stroke']); },
+        setLineDash(...a) { ops.push(['setLineDash', ...a]); },
+        drawImage(...a) { ops.push(['drawImage', ...a]); },
+        getImageData(x, y, w, h) {
+          return { data: new Uint8ClampedArray(Math.max(1, w * h * 4)) };
+        },
+        putImageData() {},
+      };
+      node.getContext = () => ctx;
+      node.toBlob = (cb) => cb(new Blob([new Uint8Array([137, 80, 78, 71])], { type: 'image/png' }));
+    }
+    return node;
+  };
+
+  globalThis.window = globalThis;
+  globalThis.addEventListener ??= () => {};
+  globalThis.removeEventListener ??= () => {};
+}
+
+function makeFixture({ withStage = true, readOnly = false } = {}) {
+  const stageEl = withStage ? document.createElement('div') : null;
+  if (stageEl) {
+    stageEl.classList.add('h3c-stage');
+    document.body.append(stageEl);
+  }
+  const patches = [
+    {
+      id: 'p_ai',
+      kind: 'ai_chunk',
+      in_frame: 10,
+      out_frame: 40,
+      prompt: 'Replace sign',
+      audio_mode: 'keep_original',
+      bypass: false,
+    },
+    {
+      id: 'p_other',
+      kind: 'ai_chunk',
+      in_frame: 40,
+      out_frame: 70,
+      prompt: 'Second patch',
+      audio_mode: 'keep_original',
+      bypass: false,
+    },
+    {
+      id: 'p_aud',
+      kind: 'audio_patch',
+      in_frame: 0,
+      out_frame: 10,
+      audio_mode: 'mute',
+    },
+  ];
+  const clip = { id: 'b1', frames: 90, patches };
+  const state = {
+    version: 1,
+    prompt: '',
+    boxes: [clip],
+    settings: { width: 640, height: 360 },
+  };
+  const editor = {
+    state,
+    readOnly: readOnly ? ['unknown-feature-1'] : [],
+    status: {},
+    host: {
+      viewUrl: (file) => `/view?filename=${file.filename}`,
+      connected: () => true,
+      context: () => 39,
+      runningBox: () => null,
+    },
+    commit: () => {},
+    sync: () => {},
+    _isPatchStale: () => false,
+  };
+  const studio = withStage ? { stage: stageEl, editor, refresh: () => {} } : null;
+  return { stageEl, editor, studio, clip };
+}
+
+function keyEvent(key, extra = {}) {
+  let prevented = false;
+  let stopped = false;
+  let immediateStopped = false;
+  return {
+    type: 'keydown',
+    key,
+    shiftKey: false,
+    ctrlKey: false,
+    metaKey: false,
+    altKey: false,
+    ...extra,
+    preventDefault() { prevented = true; },
+    stopPropagation() { stopped = true; },
+    stopImmediatePropagation() { immediateStopped = true; },
+    get defaultPrevented() { return prevented; },
+    get propagationStopped() { return stopped; },
+    get immediatePropagationStopped() { return immediateStopped; },
+  };
+}
+
+test('mask editor transfers focus on open, supports Arrow/Space/Enter keyboard painting without polluting mask canvas, and restores focus on Escape', async () => {
+  setupMaskTestDom();
+  const { PatchInspector } = await import('../../web/h3c_patch_inspector.mjs');
+  const { stageEl, editor, studio } = makeFixture({ withStage: true });
+
+  const inspector = new PatchInspector({ editor, studio });
+  document.body.append(inspector.root);
+  inspector.show('b1', 'p_ai');
+
+  // Shared focus stylesheet injected via ensureFocusStyle
+  assert.ok(document.getElementById('h3c-focus-style'), 'ensureFocusStyle must inject shared focus stylesheet');
+
+  // Open from maskToggleBtn
+  inspector.maskToggleBtn.focus();
+  assert.equal(document.activeElement, inspector.maskToggleBtn);
+  inspector.maskToggleBtn.click();
+
+  assert.equal(inspector._maskOpen, true);
+  assert.equal(inspector._maskOverlayEl.parentNode, stageEl);
+
+  // Focus moves into the overlay toolbar (active tool button: Brush)
+  const brushBtn = inspector._maskOverlayToolButtons.get('brush');
+  assert.equal(document.activeElement, brushBtn, 'openMaskEditor must move focus to active tool button in overlay bar');
+
+  // Canvas accessibility attributes & polite live region
+  const canvas = inspector._maskCanvasEl;
+  assert.equal(canvas.tabIndex, 0);
+  assert.equal(canvas.getAttribute('tabindex'), '0');
+  assert.equal(canvas.getAttribute('role'), 'application');
+  assert.equal(canvas.getAttribute('aria-roledescription'), 'interactive spatial mask canvas');
+  const descId = canvas.getAttribute('aria-describedby');
+  assert.ok(descId && document.getElementById(descId), 'canvas aria-describedby must reference instructions element');
+  const liveEl = inspector._maskOverlayEl.querySelector('[aria-live="polite"]');
+  assert.ok(liveEl, 'overlay must include a polite aria-live status region');
+
+  // Focus canvas -> reticle draws on separate reticle canvas, never on exportable mask canvas
+  canvas._ops.length = 0;
+  inspector._maskReticleCanvasEl._ops.length = 0;
+  canvas.focus();
+  assert.equal(inspector._maskCanvasFocused, true);
+  assert.equal(canvas._ops.length, 0, 'focusing canvas must not draw reticle onto exportable mask canvas');
+  assert.ok(
+    inspector._maskReticleCanvasEl._ops.some(([op]) => op === 'stroke'),
+    'reticle must draw onto dedicated non-exported reticle canvas while focused',
+  );
+  assert.match(liveEl.textContent, /Mask canvas focused/i);
+
+  // Fine Arrow move (8px) and coarse Shift+Arrow move (32px)
+  const start = { ...inspector._maskCursor };
+  const evRight = keyEvent('ArrowRight');
+  canvas.dispatchEvent(evRight);
+  assert.equal(evRight.defaultPrevented, true);
+  assert.equal(inspector._maskCursor.x, start.x + 8);
+  assert.equal(inspector._maskCursor.y, start.y);
+
+  const evShiftUp = keyEvent('ArrowUp', { shiftKey: true });
+  canvas.dispatchEvent(evShiftUp);
+  assert.equal(inspector._maskCursor.x, start.x + 8);
+  assert.equal(inspector._maskCursor.y, start.y - 32);
+
+  // Space paints a brush dab at cursor
+  const evSpace = keyEvent(' ');
+  canvas.dispatchEvent(evSpace);
+  assert.equal(evSpace.defaultPrevented, true);
+  assert.equal(inspector._maskDirty, true);
+  assert.equal(inspector._maskStrokes.length, 1);
+  assert.equal(inspector._maskStrokes[0].tool, 'brush');
+  assert.deepEqual(inspector._maskStrokes[0].points, [{ x: start.x + 8, y: start.y - 32 }]);
+  assert.match(liveEl.textContent, /Painted brush dab/i);
+
+  // Enter starts continuous stroke painting and subsequent Arrow extends it; second Enter stops it
+  canvas.dispatchEvent(keyEvent('Enter'));
+  assert.equal(inspector._maskKeyStrokeActive, true);
+  assert.equal(inspector._maskStrokes.length, 2);
+  canvas.dispatchEvent(keyEvent('ArrowDown'));
+  assert.equal(inspector._maskStrokes[1].points.length, 2);
+  assert.deepEqual(inspector._maskStrokes[1].points[1], { x: start.x + 8, y: start.y - 24 });
+  canvas.dispatchEvent(keyEvent('Enter'));
+  assert.equal(inspector._maskKeyStrokeActive, false);
+  assert.match(liveEl.textContent, /Stopped continuous brush stroke/i);
+
+  // Escape closes overlay and restores focus to maskToggleBtn
+  const esc = keyEvent('Escape', { target: canvas });
+  document.dispatchDocEvent(esc, true);
+  assert.equal(esc.defaultPrevented, true);
+  assert.equal(inspector._maskOpen, false);
+  assert.equal(inspector._maskOverlayEl.parentNode, null);
+  assert.equal(document.activeElement, inspector.maskToggleBtn, 'Escape dismissal must restore focus to maskToggleBtn');
+});
+
+test('mask editor supports numeric rectangle inputs and quick region presets without dragging', async () => {
+  setupMaskTestDom();
+  const { PatchInspector } = await import('../../web/h3c_patch_inspector.mjs');
+  const { editor, studio } = makeFixture({ withStage: true });
+
+  const inspector = new PatchInspector({ editor, studio });
+  document.body.append(inspector.root);
+  inspector.show('b1', 'p_ai');
+  inspector.openMaskEditor();
+
+  const overlay = inspector._maskOverlayEl;
+  const liveEl = overlay.querySelector('[aria-live="polite"]');
+
+  // Enter out-of-range values to confirm clamping to canvas bounds (640x360)
+  inspector._maskRectInputs.x.value = '80';
+  inspector._maskRectInputs.y.value = '50';
+  inspector._maskRectInputs.w.value = '50'; // 80% + 50% -> clamped to remaining 20% (128px)
+  inspector._maskRectInputs.h.value = '120'; // clamped to 100%, then remaining 50% (180px)
+  const applyBtn = buttonNamed(overlay, 'Apply rectangle');
+  assert.ok(applyBtn, 'Apply rectangle button must exist in overlay bar');
+  applyBtn.click();
+
+  assert.equal(inspector._maskDirty, true);
+  assert.equal(inspector._maskStrokes.length, 1);
+  assert.deepEqual(inspector._maskStrokes[0], {
+    tool: 'rect',
+    x: 512,
+    y: 180,
+    w: 128,
+    h: 180,
+  });
+  assert.match(liveEl.textContent, /Applied rectangle mask/i);
+
+  // Quick region presets: Center, Left half, Right half, Full frame
+  for (const [label, expected] of [
+    ['Center', { tool: 'rect', x: 160, y: 90, w: 320, h: 180 }],
+    ['Left half', { tool: 'rect', x: 0, y: 0, w: 320, h: 360 }],
+    ['Right half', { tool: 'rect', x: 320, y: 0, w: 320, h: 360 }],
+    ['Full frame', { tool: 'rect', x: 0, y: 0, w: 640, h: 360 }],
+  ]) {
+    const presetBtn = buttonNamed(overlay, label);
+    assert.ok(presetBtn, `Preset button "${label}" must exist`);
+    presetBtn.click();
+    assert.deepEqual(inspector._maskStrokes.at(-1), expected);
+    assert.match(liveEl.textContent, new RegExp(`Applied ${label} mask region`, 'i'));
+  }
+
+  inspector.closeMaskEditor({ restoreFocus: false });
+});
+
+test('mask editor ignores Escape when a higher modal layer or open <dialog> is above it, and skips focus restoration on non-user teardown', async () => {
+  setupMaskTestDom();
+  const { PatchInspector } = await import('../../web/h3c_patch_inspector.mjs');
+  const { createModalFocusManager } = await import('../../web/h3c_focus_trap.mjs');
+  const { editor, studio } = makeFixture({ withStage: true });
+
+  const inspector = new PatchInspector({ editor, studio });
+  document.body.append(inspector.root);
+  inspector.show('b1', 'p_ai');
+  inspector.maskToggleBtn.focus();
+  inspector.openMaskEditor();
+  assert.equal(inspector._maskOpen, true);
+
+  // 1. Higher modal layer on active stack blocks Escape
+  const topModal = document.createElement('div');
+  const topBtn = document.createElement('button');
+  topModal.append(topBtn);
+  document.body.append(topModal);
+  const topManager = createModalFocusManager({ container: topModal, initialFocus: topBtn });
+  topManager.activate();
+
+  document.dispatchDocEvent(keyEvent('Escape', { target: topBtn }), true);
+  assert.equal(inspector._maskOpen, true, 'Escape must be ignored when another modal focus layer is topmost');
+  topManager.deactivate({ restoreFocus: false });
+  topModal.remove();
+
+  // 2. Open native <dialog> blocks Escape
+  const nativeDialog = document.createElement('dialog');
+  nativeDialog.open = true;
+  nativeDialog.setAttribute('open', '');
+  const dlgBtn = document.createElement('button');
+  nativeDialog.append(dlgBtn);
+  document.body.append(nativeDialog);
+
+  document.dispatchDocEvent(keyEvent('Escape', { target: dlgBtn }), true);
+  assert.equal(inspector._maskOpen, true, 'Escape must be ignored when an open native <dialog> is present');
+  nativeDialog.open = false;
+  nativeDialog.removeAttribute('open');
+  nativeDialog.remove();
+
+  // 3. Non-user teardown via show() (patch switch) must not restore focus to maskToggleBtn
+  inspector.show('b1', 'p_other');
+  assert.equal(inspector._maskOpen, false);
+  assert.notEqual(document.activeElement, inspector.maskToggleBtn, 'Patch switch teardown must not restore focus to maskToggleBtn');
+
+  // 4. Non-user teardown via render() read-only transition must close overlay without restoring focus
+  inspector.maskToggleBtn.focus();
+  inspector.openMaskEditor();
+  assert.equal(inspector._maskOpen, true);
+  editor.readOnly = ['unknown-feature-1'];
+  inspector.render();
+  assert.equal(inspector._maskOpen, false);
+  assert.notEqual(document.activeElement, inspector.maskToggleBtn, 'Read-only transition teardown must not restore focus to maskToggleBtn');
+});
+
+test('mask editor inline host fallback transfers focus on open and restores focus on Escape', async () => {
+  setupMaskTestDom();
+  const { PatchInspector } = await import('../../web/h3c_patch_inspector.mjs');
+  const { editor } = makeFixture({ withStage: false });
+
+  const inspector = new PatchInspector(editor);
+  document.body.append(inspector.root);
+  inspector.show('b1', 'p_ai');
+
+  inspector.maskToggleBtn.focus();
+  inspector.maskToggleBtn.click();
+
+  assert.equal(inspector._maskOpen, true);
+  assert.equal(inspector.maskInlineHostEl.hidden, false);
+  assert.equal(inspector._maskOverlayEl.parentNode, inspector.maskInlineHostEl);
+  assert.equal(
+    document.activeElement,
+    inspector._maskOverlayToolButtons.get('brush'),
+    'Inline host fallback must still move focus into overlay toolbar',
+  );
+
+  document.dispatchDocEvent(keyEvent('Escape', { target: inspector._maskCanvasEl }), true);
+  assert.equal(inspector._maskOpen, false);
+  assert.equal(inspector.maskInlineHostEl.hidden, true);
+  assert.equal(document.activeElement, inspector.maskToggleBtn, 'Inline host Escape must restore focus to maskToggleBtn');
+});

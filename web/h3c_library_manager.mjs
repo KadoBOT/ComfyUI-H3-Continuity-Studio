@@ -1,10 +1,10 @@
 // Minimal Projects-only Library Manager modal (<dialog class="h3cl-dialog">).
 // Talks to /h3c/library/* via an injected host adapter so both `main` and RC share one UI.
-import {icon} from './h3c_icons.mjs?v=5f590e5fc166';
+import {icon} from './h3c_icons.mjs?v=9ce49e53a35d';
 import {ensureFocusStyle} from './h3c_dom.mjs?v=356cc7a4ede4';
-import {bindTablist} from './h3c_a11y.mjs?v=5c024ff888af';
+import {bindTablist} from './h3c_a11y.mjs?v=97e937c12e85';
 import {createModalFocusManager} from './h3c_focus_trap.mjs?v=a396242629cf';
-import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=8d2dc8c91f58';
+import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=3d605f5dd4a3';
 
 let nextLibraryId = 0;
 

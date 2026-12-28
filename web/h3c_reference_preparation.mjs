@@ -1,10 +1,10 @@
-import {icon,iconButton} from './h3c_icons.mjs?v=5f590e5fc166';
-import {openImageLightbox} from './h3c_reference_pictures.mjs?v=1c75d83f0633';
+import {icon,iconButton} from './h3c_icons.mjs?v=9ce49e53a35d';
+import {openImageLightbox} from './h3c_reference_pictures.mjs?v=85118acefa11';
 import {SHEET_LAYOUT_CHOICES,sheetLayoutPicture} from './h3c_sheet_layouts.mjs?v=0db8977322c8';
 import {stringifyJSON,seedValue} from './h3c_project.mjs?v=e208a8947e2d';
 import {ImageJobClient} from './h3c_image_jobs.mjs?v=23d3e1bb0ccf';
 import {setAccessibleLabel} from './h3c_dom.mjs?v=356cc7a4ede4';
-import {bindTablist} from './h3c_a11y.mjs?v=5c024ff888af';
+import {bindTablist} from './h3c_a11y.mjs?v=97e937c12e85';
 
 let nextRefPrepId = 0;
 export const REFERENCE_CATEGORIES = ['cast','locations','props'];

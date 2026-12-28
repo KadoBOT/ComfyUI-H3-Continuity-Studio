@@ -1,7 +1,7 @@
 // Shared Studio training dataset & multi-project corpus export dialog (<dialog class="h3cd-dialog">).
 // Used by both Studio's Project panel (single project) and the Library Manager (multi-project & folder corpora).
 import {ensureFocusStyle} from './h3c_dom.mjs?v=356cc7a4ede4';
-import {createLiveAnnouncer} from './h3c_a11y.mjs?v=5c024ff888af';
+import {createLiveAnnouncer} from './h3c_a11y.mjs?v=97e937c12e85';
 import {createModalFocusManager} from './h3c_focus_trap.mjs?v=a396242629cf';
 
 let nextDatasetDialogId = 0;

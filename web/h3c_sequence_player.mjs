@@ -1,10 +1,11 @@
 // Instant client-side sequential full-video player (<= 2 concurrent <video> elements + synced soundtrack <audio>).
 // Zero ComfyUI imports: pure DOM + timeline model so it runs cleanly in both browsers and Node tests.
-import {FPS, visibleFrames, isLoopTrimActive} from './h3c_timeline_model.mjs?v=952eb89d9bf2';
+import {FPS, visibleFrames, isLoopTrimActive} from './h3c_timeline_model.mjs?v=13c35698bce8';
 import * as tracks from './h3c_tracks.mjs?v=4b50c85b60ed';
 import {timelineAudioParts, resolveWindows, outputWindows, coalesceWindows} from './h3c_audio_windows.mjs?v=9d075bc9044f';
-import {icon} from './h3c_icons.mjs?v=5f590e5fc166';
+import {icon} from './h3c_icons.mjs?v=9ce49e53a35d';
 import {setText} from './h3c_dom.mjs?v=356cc7a4ede4';
+import {bindActionButton, syncToggleButton} from './h3c_a11y.mjs?v=97e937c12e85';
 
 const STYLE_ID = 'h3csp-style';
 const PRELOAD_REMAINING_SEC = 2.5;
@@ -828,9 +829,14 @@ export class SequencePlayer {
     this._playBtn = document.createElement('button');
     this._playBtn.type = 'button';
     this._playBtn.className = 'h3csp-btn h3csp-play';
-    this._playBtn.setAttribute('aria-label', 'Play');
-    this._playBtn.append(icon('play'));
-    this._playBtn.addEventListener('click', () => {
+    syncToggleButton(this._playBtn, {
+      pressed: false,
+      label: 'Play',
+      title: 'Play',
+      iconKey: 'play',
+      createIcon: icon,
+    });
+    bindActionButton(this._playBtn, () => {
       if (this._playing) this.pause();
       else this.play();
     });
@@ -844,7 +850,7 @@ export class SequencePlayer {
     this._scrubber.className = 'h3csp-scrubber';
     this._scrubber.min = '0';
     this._scrubber.max = String(this.duration);
-    this._scrubber.step = 'any';
+    this._scrubber.step = String(1 / FPS);
     this._scrubber.value = '0';
     this._scrubber.setAttribute('aria-label', 'Seek timeline');
     const onScrubInput = () => {
@@ -855,8 +861,31 @@ export class SequencePlayer {
       this._cancelPendingScrub();
       if (Number.isFinite(target)) this.seek(target);
     };
+    const onScrubKeyDown = (event) => {
+      if (event.ctrlKey || event.metaKey || event.altKey) return;
+      const key = event.key;
+      let target = null;
+      const jump = event.shiftKey ? 5 : 1;
+      if (key === 'ArrowRight' || key === 'ArrowUp') target = clamp(this._outputTime + jump, 0, this.duration);
+      else if (key === 'ArrowLeft' || key === 'ArrowDown') target = clamp(this._outputTime - jump, 0, this.duration);
+      else if (key === 'PageUp') target = clamp(this._outputTime + 5, 0, this.duration);
+      else if (key === 'PageDown') target = clamp(this._outputTime - 5, 0, this.duration);
+      else if (key === 'Home') target = 0;
+      else if (key === 'End') target = this.duration;
+      if (target == null) return;
+      event.preventDefault?.();
+      event.stopPropagation?.();
+      this._cancelPendingScrub();
+      this.seek(target);
+    };
     this._scrubber.addEventListener('input', onScrubInput);
     this._scrubber.addEventListener('change', onScrubChange);
+    this._scrubber.addEventListener('keydown', onScrubKeyDown);
+    this._slotListeners.push(
+      [this._scrubber, 'input', onScrubInput],
+      [this._scrubber, 'change', onScrubChange],
+      [this._scrubber, 'keydown', onScrubKeyDown],
+    );
     this._scrubberWrap.append(this._ticksEl, this._scrubber);
 
     this._timeEl = document.createElement('span');
@@ -868,25 +897,37 @@ export class SequencePlayer {
     this._muteBtn = document.createElement('button');
     this._muteBtn.type = 'button';
     this._muteBtn.className = 'h3csp-btn h3csp-mute';
-    this._muteBtn.setAttribute('aria-label', 'Mute');
-    this._muteBtn.setAttribute('aria-pressed', String(this._muted));
-    this._muteBtn.append(icon('sound'));
-    this._muteBtn.addEventListener('click', () => {
+    syncToggleButton(this._muteBtn, {
+      pressed: this._muted,
+      label: 'Mute',
+      title: this._muted ? 'Unmute' : 'Mute',
+      iconKey: this._muted ? 'soundOff' : 'sound',
+      createIcon: icon,
+      activeClass: 'is-muted',
+    });
+    bindActionButton(this._muteBtn, () => {
       this.muted = !this._muted;
     });
 
     this._fullscreenBtn = document.createElement('button');
     this._fullscreenBtn.type = 'button';
     this._fullscreenBtn.className = 'h3csp-btn h3csp-fullscreen';
-    this._fullscreenBtn.setAttribute('aria-label', 'Fullscreen');
-    this._fullscreenBtn.append(icon('viewer'));
-    this._fullscreenBtn.addEventListener('click', () => {
-      if (typeof document !== 'undefined' && document.fullscreenElement === this.root) {
+    this._syncFullscreenButton();
+    bindActionButton(this._fullscreenBtn, () => {
+      if (this._isFullscreen()) {
         document.exitFullscreen?.();
       } else {
         this.root.requestFullscreen?.();
       }
     });
+
+    this._onFullscreenChange = () => {
+      if (this._destroyed) return;
+      this._syncFullscreenButton();
+    };
+    if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+      document.addEventListener('fullscreenchange', this._onFullscreenChange);
+    }
 
     this._controls.append(
       this._playBtn,
@@ -1322,6 +1363,7 @@ export class SequencePlayer {
       : seg.kind === 'bridge' ? `Bridge ${seg.clipNumber ?? ''}`.trim()
       : `Clip ${seg.clipNumber ?? 1}/${totalBoxes || 1}`;
     setText(this._clipEl, clipText);
+    this._syncScrubberA11y(this._outputTime, clipText);
     this.onTimeUpdate?.(this._outputTime);
   }
 
@@ -1731,13 +1773,38 @@ export class SequencePlayer {
     this._ticksEl.replaceChildren(...nodes);
   }
 
+  _isFullscreen() {
+    return typeof document !== 'undefined' && Boolean(this.root) && document.fullscreenElement === this.root;
+  }
+
+  _syncFullscreenButton() {
+    const active = this._isFullscreen();
+    syncToggleButton(this._fullscreenBtn, {
+      pressed: active,
+      label: 'Fullscreen',
+      title: active ? 'Exit fullscreen' : 'Fullscreen',
+      iconKey: active ? 'minimize' : 'maximize',
+      createIcon: icon,
+    });
+  }
+
+  _syncScrubberA11y(timeSec, clipText = '') {
+    const base = `${formatTime(timeSec)} of ${formatTime(this.duration)}`;
+    const valueText = clipText ? `${base}, ${clipText}` : base;
+    if (this._scrubber.getAttribute('aria-valuetext') !== valueText) {
+      this._scrubber.setAttribute('aria-valuetext', valueText);
+    }
+  }
+
   _syncControls(displayIdx = null) {
     const playing = this._playing;
-    const wantLabel = playing ? 'Pause' : 'Play';
-    if (this._playBtn.getAttribute('aria-label') !== wantLabel) {
-      this._playBtn.setAttribute('aria-label', wantLabel);
-      this._playBtn.replaceChildren(icon(playing ? 'pause' : 'play'));
-    }
+    syncToggleButton(this._playBtn, {
+      pressed: playing,
+      label: 'Play',
+      title: playing ? 'Pause' : 'Play',
+      iconKey: playing ? 'pause' : 'play',
+      createIcon: icon,
+    });
     this._scrubber.max = String(this.duration);
     this._scrubber.value = String(this._outputTime);
     setText(this._timeEl, `${formatTime(this._outputTime)} / ${formatTime(this.duration)}`);
@@ -1750,10 +1817,17 @@ export class SequencePlayer {
       : seg.kind === 'bridge' ? `Bridge ${seg.clipNumber ?? ''}`.trim()
       : `Clip ${seg.clipNumber ?? 1}/${totalBoxes || 1}`;
     setText(this._clipEl, clipText);
+    this._syncScrubberA11y(this._outputTime, clipText);
 
-    this._muteBtn.setAttribute('aria-label', this._muted ? 'Unmute' : 'Mute');
-    this._muteBtn.setAttribute('aria-pressed', String(this._muted));
-    this._muteBtn.classList.toggle('is-muted', this._muted);
+    syncToggleButton(this._muteBtn, {
+      pressed: this._muted,
+      label: 'Mute',
+      title: this._muted ? 'Unmute' : 'Mute',
+      iconKey: this._muted ? 'soundOff' : 'sound',
+      createIcon: icon,
+      activeClass: 'is-muted',
+    });
+    this._syncFullscreenButton();
   }
 
   release() {
@@ -1779,6 +1853,9 @@ export class SequencePlayer {
   destroy() {
     this._destroyed = true;
     this.release();
+    if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function' && this._onFullscreenChange) {
+      document.removeEventListener('fullscreenchange', this._onFullscreenChange);
+    }
     for (const [el, type, fn] of this._slotListeners) el.removeEventListener(type, fn);
     this._slotListeners.length = 0;
     this.root.remove?.();
