@@ -7,7 +7,6 @@ import dataclasses
 import json
 import math
 import os
-import pickle
 from pathlib import Path
 from typing import Any
 
@@ -262,35 +261,17 @@ def _load_eval_splits(
     path = Path(dataset_path)
     if not path.is_file():
         raise FileNotFoundError(f"Dataset bundle not found: {path}")
-    try:
-        bundle = torch.load(str(path), map_location="cpu", weights_only=True)
-    except pickle.UnpicklingError as exc:
-        raise pickle.UnpicklingError(
-            f"Failed to safely load dataset bundle '{path}' with weights_only=True. "
-            "Re-extract the dataset with tools/training/dataset.py so it contains only plain Python primitives, "
-            "containers, and torch.Tensor objects."
-        ) from exc
-    if not isinstance(bundle, dict) or not isinstance(bundle.get("clips"), list):
-        raise ValueError(
-            f"Malformed dataset bundle '{path}': expected a dict containing a 'clips' list."
-        )
-    clips = bundle["clips"]
-    cont_pairs = bundle.get("continuation_pairs", [])
+    from tools.training.train import _load_dataset_splits
 
-    test_latents = [c["video"].float() for c in clips if c.get("split") == "test"]
+    train_latents, test_latents, cont_pairs, meta = _load_dataset_splits(path)
     if not test_latents:
-        all_latents = [c["video"].float() for c in clips]
-        if len(all_latents) >= 2:
-            split_at = max(1, int(len(all_latents) * 0.75))
-            test_latents = all_latents[split_at:]
-        else:
-            test_latents = all_latents
+        test_latents = list(train_latents)
 
     test_pairs = [p for p in cont_pairs if p.get("split") == "test"]
     if not test_pairs:
         test_pairs = list(cont_pairs)
 
-    return test_latents, test_pairs, dict(bundle.get("meta", {}))
+    return test_latents, test_pairs, dict(meta)
 
 
 class _LoRALinearEvalSidecar(nn.Module):
