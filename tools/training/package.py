@@ -7,6 +7,8 @@ import hashlib
 import json
 import re
 import shutil
+import sys
+import warnings
 from pathlib import Path
 from typing import Any
 
@@ -123,6 +125,19 @@ def save_manifest(manifest: dict[str, Any], manifest_path: str | Path = MANIFEST
     return path
 
 
+def extract_metrics_payload(payload: dict[str, Any] | None) -> dict[str, Any]:
+    """Normalize a flat metrics dict, an ``evaluate.py`` report (``manifest_metrics``), or a ``train.py`` results JSON."""
+    if payload is None:
+        return {}
+    if not isinstance(payload, dict):
+        raise ValueError(f"Expected a JSON object for metrics, got {type(payload).__name__}")
+    if "manifest_metrics" in payload and isinstance(payload["manifest_metrics"], dict):
+        return dict(payload["manifest_metrics"])
+    if "metrics" in payload and isinstance(payload["metrics"], dict) and "recipe" in payload:
+        return dict(payload["metrics"])
+    return dict(payload)
+
+
 def package_artifact(
     recipe: TrainingRecipe,
     artifact_path: str | Path,
@@ -132,6 +147,7 @@ def package_artifact(
     metrics: dict[str, Any] | None = None,
     copy_to_weights_dir: bool = False,
     root: str | Path = REPO_ROOT,
+    require_metrics: bool = False,
 ) -> dict[str, Any]:
     """Validate a trained ``.safetensors`` artifact and record its SHA-256 + recipe metadata in ``manifest.json``."""
     src = Path(artifact_path)
@@ -139,6 +155,16 @@ def package_artifact(
         raise FileNotFoundError(f"Artifact file not found: {src}")
     if src.suffix != ".safetensors":
         raise ValueError(f"Expected a .safetensors file, got {src}")
+
+    resolved_metrics = extract_metrics_payload(metrics)
+    if not resolved_metrics:
+        msg = (
+            f"Packaging artifact {recipe.artifact_filename!r} with an empty metrics object. "
+            "Run `python -m tools.training evaluate` with --dataset and/or --sequence and pass --metrics-json."
+        )
+        if require_metrics:
+            raise ValueError(msg)
+        warnings.warn(msg, UserWarning, stacklevel=2)
 
     # Validate tensors if safetensors + torch are available
     if recipe.kind == "dit_lora":
@@ -195,7 +221,7 @@ def package_artifact(
         "sha256": digest,
         "comfyui_loader": str(recipe.artifact.get("comfyui_loader", "learned_continuity")),
         "compatible_nodes": list(recipe.artifact.get("compatible_nodes", [])),
-        "metrics": dict(metrics or {}),
+        "metrics": resolved_metrics,
     }
     if recipe.artifact.get("storage_note"):
         entry["storage_note"] = str(recipe.artifact["storage_note"])
@@ -277,9 +303,19 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--verify", action="store_true", help="Verify manifest hashes, recipes, and size budget")
     parser.add_argument("--config", help="YAML recipe path in configs/training/ for packaging an artifact")
     parser.add_argument("--artifact", help="Path to trained .safetensors file to package")
-    parser.add_argument("--metrics-json", help="Optional JSON file containing evaluation metrics to record")
+    parser.add_argument(
+        "--metrics-json",
+        help="Optional JSON file containing flat metrics or a full `evaluate` report with `manifest_metrics`",
+    )
     parser.add_argument("--manifest", default=str(MANIFEST_PATH), help="Path to manifest.json")
     parser.add_argument("--copy-bundled", action="store_true", help="Copy bundled artifacts into h3_continuity/weights/")
+    parser.add_argument(
+        "--require-metrics",
+        "--strict-metrics",
+        dest="require_metrics",
+        action="store_true",
+        help="Fail with a non-zero exit code if the resolved metrics object is empty",
+    )
     return parser
 
 
@@ -294,13 +330,21 @@ def main(argv: list[str] | None = None) -> int:
         raise SystemExit("Specify --verify, or provide both --config and --artifact to package a weight file.")
 
     recipe = load_recipe(args.config)
-    metrics = json.loads(Path(args.metrics_json).read_text(encoding="utf-8")) if args.metrics_json else None
+    raw_metrics = json.loads(Path(args.metrics_json).read_text(encoding="utf-8")) if args.metrics_json else None
+    metrics = extract_metrics_payload(raw_metrics)
+    if not metrics and args.require_metrics:
+        print(
+            f"Error: refusing to package {recipe.artifact_filename!r} with empty metrics (--require-metrics).",
+            file=sys.stderr,
+        )
+        return 1
     entry = package_artifact(
         recipe,
         args.artifact,
         manifest_path=args.manifest,
         metrics=metrics,
         copy_to_weights_dir=bool(args.copy_bundled),
+        require_metrics=bool(args.require_metrics),
     )
     print(json.dumps(entry, indent=2))
     return 0
