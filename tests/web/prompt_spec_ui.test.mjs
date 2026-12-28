@@ -393,15 +393,17 @@ test('test_raw_preview_displays_carry_shifted_clock_while_persisting_local_start
   buttonNamed(h.editor.promptMarks.root, 'Edit in Sections').click();
   assert.equal(h.editor.rawPrompt, false);
 
-  // Detach unlocks Raw text editing, keeps compiled prose, and removes structured-prompts-1
+  // Detach unlocks Raw text editing, keeps compiled prose, and removes structured-prompts-1 without confirm()
   h.editor.rawPrompt = true;
   h.editor.renderPrompt();
-  globalThis.confirm = () => true;
+  let detachConfirmCalled = false;
+  globalThis.confirm = () => { detachConfirmCalled = true; return false; };
   try {
     buttonNamed(h.editor.promptMarks.root, 'Detach to raw text').click();
   } finally {
     delete globalThis.confirm;
   }
+  assert.equal(detachConfirmCalled, false, 'Detach to raw text must not call globalThis.confirm');
   assert.equal(h.stored().boxes[1].prompt_spec, undefined);
   assert.equal(h.editor.promptEl.readOnly, false);
   assert.match(h.stored().boxes[1].prompt, /Streetlights blink on\./);
