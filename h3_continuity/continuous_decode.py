@@ -1415,6 +1415,8 @@ class H3C_ExportContinuousLatent(io.ComfyNode):
         output_suffix=None,
         audio_core_ticks=None,
         audio_halo_ticks=None,
+        container=None,
+        audio_format=None,
         **kwargs,
     ):
         checks = [
@@ -1429,6 +1431,10 @@ class H3C_ExportContinuousLatent(io.ComfyNode):
                                           node="H3 Export Continuous Latent"),
             validation.validate_int_range(audio_halo_ticks, label="audio_halo_ticks", min_value=0, max_value=128,
                                           node="H3 Export Continuous Latent"),
+            validation.validate_choice(container, ("auto", *media.CONTAINERS.keys()), label="container",
+                                       node="H3 Export Continuous Latent"),
+            validation.validate_choice(audio_format, ("auto", *media.AUDIO_FORMATS.keys()), label="audio_format",
+                                       node="H3 Export Continuous Latent"),
         ]
         if name is not None:
             if not isinstance(name, str):
@@ -1440,6 +1446,33 @@ class H3C_ExportContinuousLatent(io.ComfyNode):
                 checks.append("H3 Export Continuous Latent: output_suffix must be a string.")
             else:
                 checks.append(validation.validate_callable(_sanitize_suffix, output_suffix))
+        if validation.first_error(*checks) is True:
+            norm_container = _normalize_auto(container)
+            norm_audio_format = _normalize_auto(audio_format)
+            if codec is not None and container is not None:
+                checks.append(
+                    validation.validate_callable(
+                        media.resolve_delivery_spec,
+                        {
+                            "codec": codec,
+                            "container": norm_container,
+                            "audio_format": norm_audio_format,
+                        },
+                        check_available=False,
+                    )
+                )
+            elif codec is None and norm_container is not None and norm_audio_format is not None:
+                checks.append(
+                    validation.validate_callable(
+                        media.resolve_delivery_spec,
+                        {
+                            "codec": media.CONTAINERS[norm_container]["video_codecs"][0],
+                            "container": norm_container,
+                            "audio_format": norm_audio_format,
+                        },
+                        check_available=False,
+                    )
+                )
         return validation.first_error(*checks)
 
     @classmethod
@@ -1733,6 +1766,7 @@ class H3C_ContextAVDecode(io.ComfyNode):
         halo_ticks=None,
         core_ticks=None,
         video_output=None,
+        vae_calibrator_strength=None,
         **kwargs,
     ):
         return validation.first_error(
@@ -1746,6 +1780,10 @@ class H3C_ContextAVDecode(io.ComfyNode):
                                           node="H3 Context AV Decode"),
             validation.validate_choice(
                 video_output, CONTEXT_VIDEO_OUTPUT_MODES, label="video_output",
+                node="H3 Context AV Decode",
+            ),
+            validation.validate_float_range(
+                vae_calibrator_strength, label="vae_calibrator_strength", min_value=0.0, max_value=1.0,
                 node="H3 Context AV Decode",
             ),
         )
