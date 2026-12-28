@@ -659,6 +659,16 @@ def delivery_state(folder):
         return {'building': False, 'error': error}
 
 
+def _is_request_cancelled(exc):
+    try:
+        from .takes import RequestCancelled
+        if isinstance(exc, RequestCancelled):
+            return True
+    except Exception:
+        pass
+    return type(exc).__name__ == 'RequestCancelled'
+
+
 def ensure(folder, name, parsed, manifest, crf, mode='full', make=True, quality='master', *, active_bridges=None,
            delivery=None, check_cancel=None):
     """Nonblocking status/save integration, with immutable content-addressed movie files."""
@@ -682,9 +692,10 @@ def ensure(folder, name, parsed, manifest, crf, mode='full', make=True, quality=
 
         def run():
             error = ''
+            cancelled_exc = False
             try:
                 record, error = build(folder, name, parsed, snapshot, effective_crf, mode, quality=quality,
-                                      active_bridges=active_bridges, delivery=spec, check_cancel=check_cancel)
+                                      active_bridges=active_bridges, delivery=spec)
                 if record:
                     from .nodes import sequence_lock
                     discard_file = None
@@ -717,8 +728,16 @@ def ensure(folder, name, parsed, manifest, crf, mode='full', make=True, quality=
                         except OSError:
                             pass
             except Exception as failure:
-                error = f'Track output could not be built: {failure}'
-            with _LOCK: _JOBS[job_key] = dict(key=key, error=error)
+                if _is_request_cancelled(failure):
+                    cancelled_exc = True
+                else:
+                    error = f'Track output could not be built: {failure}'
+            with _LOCK:
+                if cancelled_exc:
+                    if (_JOBS.get(job_key) or {}).get('key') == key:
+                        _JOBS.pop(job_key, None)
+                else:
+                    _JOBS[job_key] = dict(key=key, error=error)
             from .nodes import _notify
             _notify(name)
 

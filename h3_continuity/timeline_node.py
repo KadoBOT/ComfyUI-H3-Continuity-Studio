@@ -482,16 +482,15 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
                     from .timeline_api.service import authorize_sequence
                     authorize_sequence(name, managed_owner, 'full_video')
                 active_bridge_ids = {e['box'] for e in spliced}
-                cancel_cb = (lambda: _check_cancelled(cancelled)) if cancelled is not None else None
+                _check_cancelled(cancelled)
                 if mode == 'full':
                     master_rec, master_bld, master_note = track_output.ensure(
                         folder, name, parsed, manifest, FULL_VIDEO_CRF, 'full', make=do_video, quality='master',
-                        active_bridges=active_bridge_ids, check_cancel=cancel_cb)
+                        active_bridges=active_bridge_ids)
                     draft_rec, draft_bld, draft_note = (
                         (None, False, '') if master_rec is not None
                         else track_output.ensure(folder, name, parsed, manifest, FULL_VIDEO_CRF, 'full',
-                                                 make=False, quality='draft', active_bridges=active_bridge_ids,
-                                                 check_cancel=cancel_cb)
+                                                 make=False, quality='draft', active_bridges=active_bridge_ids)
                     )
                     record = master_rec or draft_rec
                     t_building = master_bld or (draft_bld and master_rec is None)
@@ -516,11 +515,11 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
                 else:
                     record, t_building, note = track_output.ensure(
                         folder, name, parsed, manifest, FULL_VIDEO_CRF, mode, make=do_video, quality='draft',
-                        active_bridges=active_bridge_ids, check_cancel=cancel_cb)
+                        active_bridges=active_bridge_ids)
                     if record is None and not t_building:
                         m_rec, _, _ = track_output.ensure(
                             folder, name, parsed, manifest, FULL_VIDEO_CRF, mode, make=False, quality='master',
-                            active_bridges=active_bridge_ids, check_cancel=cancel_cb)
+                            active_bridges=active_bridge_ids)
                         if m_rec is not None:
                             record = m_rec
                     if record:
@@ -2830,23 +2829,19 @@ def request_video_build(body, *, managed_owner=None, cancelled=None):
         sync_error = ""
         if track_mode:
             active_bridge_ids = {e['box'] for e in spliced}
-            cancel_cb = (lambda: _check_cancelled(cancelled)) if cancelled is not None else None
             mode = 'full' if complete and not waiting else ('partial' if parsed.video_slices else 'so_far')
             build_q = quality if mode == 'full' else 'draft'
             if mode == 'full' and build_q == 'draft' and is_default_mp4:
                 m_rec, _, _ = track_output.ensure(folder, name, parsed, manifest, effective_crf, 'full', make=False, quality='master',
-                                                  active_bridges=active_bridge_ids, delivery=delivery_spec,
-                                                  check_cancel=cancel_cb)
+                                                  active_bridges=active_bridge_ids, delivery=delivery_spec)
                 if m_rec is None:
                     rec, bld, note = track_output.ensure(folder, name, parsed, manifest, effective_crf, 'full', make=True, quality='draft',
-                                                         active_bridges=active_bridge_ids, delivery=delivery_spec,
-                                                         check_cancel=cancel_cb)
+                                                         active_bridges=active_bridge_ids, delivery=delivery_spec)
                     if rec is None and not bld and note:
                         sync_error = note
             else:
                 rec, bld, note = track_output.ensure(folder, name, parsed, manifest, effective_crf, mode, make=True, quality=build_q,
-                                                     active_bridges=active_bridge_ids, delivery=delivery_spec,
-                                                     check_cancel=cancel_cb)
+                                                     active_bridges=active_bridge_ids, delivery=delivery_spec)
                 if rec is None and not bld and note:
                     sync_error = note
         else:

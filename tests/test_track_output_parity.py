@@ -321,6 +321,120 @@ class TrackOutputParityTests(unittest.TestCase):
             fp2 = track_output.fingerprint(str(tmp), parsed_bypassed, manifest, "full", 16)
             self.assertEqual(fp1, fp2)
 
+    def test_ensure_pre_spawn_cancel_and_background_isolation(self):
+        import contextlib
+        import threading
+
+        track_output, _ = self._load_track_output()
+
+        class RequestCancelled(Exception):
+            pass
+
+        # Stub nodes module for sequence_lock and _notify used by ensure()'s background thread
+        nodes_stub = types.ModuleType("h3_continuity.nodes")
+        nodes_stub.sequence_lock = lambda _folder: contextlib.nullcontext()
+        nodes_stub._notify = lambda _name: None
+        prev_nodes = sys.modules.get("h3_continuity.nodes")
+        sys.modules["h3_continuity.nodes"] = nodes_stub
+        self.addCleanup(
+            lambda: sys.modules.pop("h3_continuity.nodes", None)
+            if prev_nodes is None
+            else sys.modules.__setitem__("h3_continuity.nodes", prev_nodes)
+        )
+        # Stub store.load_manifest / write_manifest for ensure() completion
+        store_mod = sys.modules["h3_continuity.store"]
+
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            parsed, manifest = self._make_two_clip_multitrack(tmp, with_handles=False, with_transition=False)
+            saved_manifests = []
+            store_mod.load_manifest = lambda _folder: dict(manifest)
+            store_mod.write_manifest = lambda _folder, latest: saved_manifests.append(dict(latest))
+
+            # 1) Pre-spawn check_cancel raises before spawning any thread or recording a job
+            def pre_cancel():
+                raise RequestCancelled("pre-spawn")
+
+            with self.assertRaises(RequestCancelled):
+                track_output.ensure(
+                    str(tmp), "demo", parsed, manifest, crf=18, mode="full", make=True, quality="master",
+                    check_cancel=pre_cancel,
+                )
+            st = track_output.state(str(tmp), "full", "master")
+            self.assertFalse(st["building"])
+            self.assertIsNone(st["error"])
+
+            # 2) Once spawned, caller setting its cancel flag MUST NOT abort the detached background build
+            caller_cancelled = threading.Event()
+            started = threading.Event()
+            proceed = threading.Event()
+            real_build = track_output.build
+            seen_check_cancel = []
+
+            def wrapped_build(*args, **kwargs):
+                seen_check_cancel.append(kwargs.get("check_cancel"))
+                started.set()
+                proceed.wait(timeout=5.0)
+                return real_build(*args, **kwargs)
+
+            track_output.build = wrapped_build
+            try:
+                rec, building, note = track_output.ensure(
+                    str(tmp), "demo", parsed, manifest, crf=18, mode="full", make=True, quality="master",
+                    check_cancel=lambda: (_ for _ in ()).throw(RequestCancelled()) if caller_cancelled.is_set() else None,
+                )
+                self.assertIsNone(rec)
+                self.assertTrue(building)
+                self.assertEqual(note, "")
+                self.assertTrue(started.wait(timeout=5.0))
+                # Caller disconnects / cancels while background build is in flight
+                caller_cancelled.set()
+                proceed.set()
+                with track_output._LOCK:
+                    job = track_output._JOBS.get((os.path.normcase(str(tmp)), "full", "master")) or {}
+                    worker = job.get("thread")
+                if worker is not None:
+                    worker.join(timeout=15.0)
+                self.assertEqual(seen_check_cancel, [None])
+                st_after = track_output.state(str(tmp), "full", "master")
+                self.assertFalse(st_after["building"])
+                self.assertEqual(st_after["error"], "")
+                self.assertTrue(saved_manifests, "Detached build should finish and persist manifest")
+            finally:
+                track_output.build = real_build
+                with track_output._LOCK:
+                    track_output._JOBS.pop((os.path.normcase(str(tmp)), "full", "master"), None)
+
+            # 3) If RequestCancelled is ever raised inside ensure()'s worker, it must NOT stick in _JOBS
+            def raise_cancelled(*args, **kwargs):
+                raise RequestCancelled("aborted")
+
+            track_output.build = raise_cancelled
+            try:
+                rec, building, note = track_output.ensure(
+                    str(tmp), "demo", parsed, manifest, crf=18, mode="full", make=True, quality="draft",
+                )
+                self.assertTrue(building)
+                with track_output._LOCK:
+                    job = track_output._JOBS.get((os.path.normcase(str(tmp)), "full", "draft")) or {}
+                    worker = job.get("thread")
+                if worker is not None:
+                    worker.join(timeout=5.0)
+                st_cancelled = track_output.state(str(tmp), "full", "draft")
+                self.assertFalse(st_cancelled["building"])
+                self.assertIsNone(st_cancelled["error"])
+                # Subsequent ensure() is NOT blocked by a cached error
+                rec2, building2, note2 = track_output.ensure(
+                    str(tmp), "demo", parsed, manifest, crf=18, mode="full", make=False, quality="draft",
+                )
+                self.assertIsNone(rec2)
+                self.assertFalse(building2)
+                self.assertEqual(note2, "")
+            finally:
+                track_output.build = real_build
+                with track_output._LOCK:
+                    track_output._JOBS.pop((os.path.normcase(str(tmp)), "full", "draft"), None)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -204,16 +204,23 @@ def _manifest_entries(manifest: dict[str, Any]) -> tuple[dict[str, dict[str, Any
     return seg_map, bridge_map
 
 
-def _validate_media_file(folder: str, rel_or_abs: str | None, label: str) -> str:
-    """Validate that a media path is non-empty, contained (when relative), and exists on disk."""
+def _validate_media_file(
+    folder: str,
+    rel_or_abs: str | None,
+    label: str,
+    *,
+    allow_external: bool = False,
+) -> str:
+    """Validate that a media path is non-empty, contained in `folder` (unless `allow_external=True` for absolute paths), and exists on disk."""
     if not isinstance(rel_or_abs, str) or not rel_or_abs.strip():
         raise ValueError(f"H3 Interchange: {label} has no media file recorded in the sequence manifest.")
     candidate = rel_or_abs.strip()
+    base = os.path.realpath(folder)
     if os.path.isabs(candidate):
         resolved = os.path.realpath(candidate)
     else:
-        base = os.path.realpath(folder)
         resolved = os.path.realpath(os.path.join(base, candidate))
+    if not (allow_external and os.path.isabs(candidate)):
         try:
             common = os.path.commonpath([base, resolved])
         except ValueError:
@@ -390,21 +397,34 @@ def _collect_interchange_model(
         }
 
     # Validate and register active bridge assets
+    is_multitrack = getattr(parsed, "tracks", None) is not None
+    mt_doc = tracks.document(parsed) if is_multitrack else None
+    box_index_by_id = {b.id: idx for idx, b in enumerate(boxes)}
     bridge_assets: dict[str, dict[str, Any]] = {}
     for br in active_brs:
         bid = br["before"]
+        b_mode = br.get("mode", "insert")
+        is_zero_time = b_mode in ("edit", "replace")
+        # Zero-time edit/replace bridges require a preceding clip on the same track
+        if is_zero_time:
+            if is_multitrack:
+                if bid not in parsed.placements or tracks.predecessor(mt_doc, bid) is None:
+                    continue
+            else:
+                if box_index_by_id.get(bid, 0) <= 0:
+                    continue
         b_entry = bridge_map.get(bid)
         if not b_entry or not isinstance(b_entry.get("video"), dict):
             raise ValueError(
                 f"H3 Interchange: active bridge before clip {bid!r} has no rendered video in the sequence manifest."
             )
         b_path = _validate_media_file(folder, b_entry["video"].get("file"), f"bridge before {bid!r}")
-        b_mode = br.get("mode", "insert")
-        b_frames = (
-            int(br.get("left") or 0) + int(br.get("right") or 0)
-            if b_mode == "edit"
-            else int(br.get("frames") or _entry_played_frames(b_entry) or 1)
-        )
+        if is_zero_time:
+            b_frames = int(br.get("left") or 0) + int(br.get("right") or 0)
+            if b_frames <= 0:
+                b_frames = int(br.get("frames") or _entry_played_frames(b_entry) or 1)
+        else:
+            b_frames = int(br.get("frames") or _entry_played_frames(b_entry) or 1)
         b_name = f"Bridge -> {bid}"
         b_has_audio = bool(b_entry.get("audio_sample_rate"))
         aid = register_asset(
@@ -428,7 +448,6 @@ def _collect_interchange_model(
             "has_audio": b_has_audio,
         }
 
-    is_multitrack = getattr(parsed, "tracks", None) is not None
     spine_items: list[dict[str, Any]] = []
     connected_video: list[dict[str, Any]] = []
     transitions_out: list[dict[str, Any]] = []
@@ -437,12 +456,12 @@ def _collect_interchange_model(
     if not is_multitrack:
         # Single-track sequential timeline
         cursor = 0
-        # Precompute edit-bridge trims on adjacent boxes
+        # Precompute zero-time edit/replace bridge trims on adjacent boxes
         edit_right_trim: dict[str, int] = {}
         edit_left_trim: dict[str, int] = {}
         for idx, box in enumerate(boxes):
             br_info = bridge_assets.get(box.id)
-            if br_info and br_info["mode"] == "edit" and idx > 0:
+            if br_info and br_info["mode"] in ("edit", "replace") and idx > 0:
                 prev_id = boxes[idx - 1].id
                 edit_right_trim[prev_id] = br_info["left"]
                 edit_left_trim[box.id] = br_info["right"]
@@ -472,7 +491,7 @@ def _collect_interchange_model(
                     "audio_crossfade": 0,
                 })
                 cursor += dur_tl
-            elif br_info and br_info["mode"] == "edit":
+            elif br_info and br_info["mode"] in ("edit", "replace") and idx > 0:
                 dur_tl = br_info["frames"]
                 spine_items.append({
                     "kind": "bridge",
@@ -542,7 +561,7 @@ def _collect_interchange_model(
         total_tl_frames = cursor
     else:
         # Multi-track timeline
-        doc = tracks.document(parsed)
+        doc = mt_doc
         spans = tracks.output_spans(doc)
         video_tracks = [t for t in parsed.tracks if t.get("type") == "video"]
         if not video_tracks:
@@ -554,10 +573,38 @@ def _collect_interchange_model(
         def tl_to_out(frame: int) -> int:
             return tracks.output_frame(doc, frame)
 
-        # Build primary spine items (track 0 clips + inserted bridges + gaps)
+        # Precompute zero-time edit/replace bridge trims and windows per track
+        mt_edit_left_trim: dict[str, int] = {}
+        mt_edit_right_trim: dict[str, int] = {}
+        mt_zero_time_bridges: list[dict[str, Any]] = []
+        for bid, br_info in bridge_assets.items():
+            if br_info["mode"] not in ("edit", "replace"):
+                continue
+            after_p = parsed.placements.get(bid)
+            prev_id = tracks.predecessor(doc, bid) if after_p is not None else None
+            if after_p is None or prev_id is None:
+                continue
+            cut = after_p["start"]
+            left_n = br_info["left"]
+            right_n = br_info["right"]
+            mt_edit_right_trim[prev_id] = left_n
+            mt_edit_left_trim[bid] = right_n
+            mt_zero_time_bridges.append({
+                "bid": bid,
+                "track": after_p["track"],
+                "start": cut - left_n,
+                "end": cut + right_n,
+                "info": br_info,
+            })
+
+        # Build primary spine items (track 0 clips + inserted & zero-time bridges + gaps)
         primary_placements = sorted(
             (p for p in parsed.placements.values() if p["track"] == primary_track_id),
             key=lambda p: p["start"],
+        )
+        primary_zero_bridges = sorted(
+            (zb for zb in mt_zero_time_bridges if zb["track"] == primary_track_id),
+            key=lambda zb: zb["start"],
         )
         # Collect primary events in output-clock order
         raw_primary: list[dict[str, Any]] = []
@@ -585,8 +632,10 @@ def _collect_interchange_model(
                     })
                 continue
             for p in primary_placements:
-                seg_start = max(p["start"], span["start"])
-                seg_end = min(p["end"], span["end"])
+                eff_start = p["start"] + mt_edit_left_trim.get(p["id"], 0)
+                eff_end = p["end"] - mt_edit_right_trim.get(p["id"], 0)
+                seg_start = max(eff_start, span["start"])
+                seg_end = min(eff_end, span["end"])
                 if seg_end <= seg_start:
                     continue
                 ba = box_assets[p["id"]]
@@ -604,6 +653,32 @@ def _collect_interchange_model(
                     "source_start": ba["trim_in"] + (seg_start - p["start"]),
                     "source_frames": ba["source_frames"],
                     "has_audio": ba["has_audio"],
+                    "lane": 0,
+                    "audio_offset_in": 0,
+                    "audio_offset_out": 0,
+                    "audio_crossfade": 0,
+                })
+            for zb in primary_zero_bridges:
+                seg_start = max(zb["start"], span["start"])
+                seg_end = min(zb["end"], span["end"])
+                if seg_end <= seg_start:
+                    continue
+                br_info = zb["info"]
+                bid = zb["bid"]
+                out_s = span["outputStart"] + (seg_start - span["start"])
+                dur_tl = seg_end - seg_start
+                raw_primary.append({
+                    "kind": "bridge",
+                    "id": f"bridge:{bid}",
+                    "box_id": bid,
+                    "asset_id": br_info["asset_id"],
+                    "name": br_info["name"],
+                    "path": br_info["path"],
+                    "timeline_start": out_s,
+                    "duration": dur_tl,
+                    "source_start": seg_start - zb["start"],
+                    "source_frames": br_info["frames"],
+                    "has_audio": br_info["has_audio"],
                     "lane": 0,
                     "audio_offset_in": 0,
                     "audio_offset_out": 0,
@@ -677,9 +752,13 @@ def _collect_interchange_model(
             lane = track_lane.get(p["track"], 0)
             if lane == 0:
                 continue
+            eff_start = p["start"] + mt_edit_left_trim.get(p["id"], 0)
+            eff_end = p["end"] - mt_edit_right_trim.get(p["id"], 0)
+            if eff_end <= eff_start:
+                continue
             ba = box_assets[p["id"]]
-            out_s = tl_to_out(p["start"])
-            dur_tl = p["end"] - p["start"]
+            out_s = tl_to_out(eff_start)
+            dur_tl = eff_end - eff_start
             connected_video.append({
                 "kind": "clip",
                 "id": p["id"],
@@ -689,12 +768,34 @@ def _collect_interchange_model(
                 "path": ba["path"],
                 "timeline_start": out_s,
                 "duration": dur_tl,
-                "source_start": ba["trim_in"],
+                "source_start": ba["trim_in"] + (eff_start - p["start"]),
                 "source_frames": ba["source_frames"],
                 "has_audio": ba["has_audio"],
                 "lane": lane,
                 "track_id": p["track"],
             })
+        for zb in sorted(mt_zero_time_bridges, key=lambda x: (track_lane.get(x["track"], 0), x["start"])):
+            lane = track_lane.get(zb["track"], 0)
+            if lane == 0 or zb["end"] <= zb["start"]:
+                continue
+            br_info = zb["info"]
+            bid = zb["bid"]
+            connected_video.append({
+                "kind": "bridge",
+                "id": f"bridge:{bid}",
+                "box_id": bid,
+                "asset_id": br_info["asset_id"],
+                "name": br_info["name"],
+                "path": br_info["path"],
+                "timeline_start": tl_to_out(zb["start"]),
+                "duration": zb["end"] - zb["start"],
+                "source_start": 0,
+                "source_frames": br_info["frames"],
+                "has_audio": br_info["has_audio"],
+                "lane": lane,
+                "track_id": zb["track"],
+            })
+        connected_video.sort(key=lambda x: (x["lane"], x["timeline_start"]))
 
         # Overlap switches metadata
         for sw in getattr(parsed, "overlap_switches", None) or ():
@@ -719,7 +820,9 @@ def _collect_interchange_model(
         sc_path = sc.get("path")
         if not sc_path:
             continue
-        resolved_sc = _validate_media_file(folder, sc_path, f"soundtrack slot {sc.get('slot', 'audio')!r}")
+        resolved_sc = _validate_media_file(
+            folder, sc_path, f"soundtrack slot {sc.get('slot', 'audio')!r}", allow_external=True
+        )
         sc_start_sec = float(sc.get("start") or 0.0)
         sc_src_start_sec = float(sc.get("source_start") or 0.0)
         sc_dur_sec = float(sc.get("duration") or (total_tl_frames / float(FPS)))

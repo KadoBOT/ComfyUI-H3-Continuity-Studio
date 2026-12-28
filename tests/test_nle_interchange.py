@@ -298,6 +298,177 @@ class FCPXMLInterchangeTests(unittest.TestCase):
                 nle_interchange.export_interchange(str(tmp), "demo", parsed, manifest, fmt="edl")
             self.assertFalse((tmp / "demo_timeline.edl").exists())
 
+    def test_absolute_path_containment_enforced_for_clips_bridges_stems_only_soundtrack_external(self):
+        with tempfile.TemporaryDirectory() as td, tempfile.TemporaryDirectory() as external_td:
+            tmp = Path(td)
+            ext_dir = Path(external_td)
+            ext_video = ext_dir / "outside.mp4"
+            ext_video.write_bytes(b"\x00\x00\x00\x18ftypmp42")
+            ext_audio = ext_dir / "external_score.wav"
+            ext_audio.write_bytes(b"RIFF\x00\x00\x00\x00WAVE")
+
+            # External absolute clip video is rejected
+            parsed, manifest = _single_track_fixture(tmp)
+            manifest["segments"][0]["video"]["file"] = str(ext_video)
+            with self.assertRaisesRegex(ValueError, "escapes the sequence folder"):
+                nle_interchange.build_fcpxml(str(tmp), "demo", parsed, manifest)
+
+            # External absolute bridge video is rejected
+            parsed, manifest = _single_track_fixture(tmp)
+            manifest["bridges"][0]["video"]["file"] = str(ext_video)
+            with self.assertRaisesRegex(ValueError, "escapes the sequence folder"):
+                nle_interchange.build_fcpxml(str(tmp), "demo", parsed, manifest)
+
+            # External absolute stem path is rejected
+            parsed, manifest = _single_track_fixture(tmp)
+            with self.assertRaisesRegex(ValueError, "escapes the sequence folder"):
+                nle_interchange.build_fcpxml(
+                    str(tmp), "demo", parsed, manifest,
+                    stems=[{"role": "generated", "path": str(ext_audio)}],
+                )
+
+            # External absolute soundtrack path IS allowed
+            xml_text, stats = nle_interchange.build_fcpxml(
+                str(tmp), "demo", parsed, manifest,
+                soundtrack_clips=[{"slot": "audio1", "path": str(ext_audio), "start": 0.0, "duration": 2.0}],
+            )
+            self.assertEqual(stats["audio_clips"], 1)
+            self.assertIn("external_score.wav", xml_text)
+
+            # Relative traversal soundtrack path is still rejected
+            with self.assertRaisesRegex(ValueError, "escapes the sequence folder"):
+                nle_interchange.build_fcpxml(
+                    str(tmp), "demo", parsed, manifest,
+                    soundtrack_clips=[{"slot": "audio1", "path": "../outside.wav", "start": 0.0, "duration": 2.0}],
+                )
+
+    def test_single_track_edit_and_replace_bridges_trim_neighbors_zero_time(self):
+        for mode in ("edit", "replace"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as td:
+                tmp = Path(td)
+                f1 = _touch_media(tmp, "seg_001.mp4")
+                f2 = _touch_media(tmp, "seg_002.mp4")
+                fb = _touch_media(tmp, f"bridge_{mode}.mp4")
+                parsed = SimpleNamespace(
+                    boxes=[
+                        SimpleNamespace(id="b1", frames=48, cut=True),
+                        SimpleNamespace(id="b2", frames=48, cut=True),
+                    ],
+                    tracks=None,
+                    placements={},
+                    all_bridges=[
+                        {"before": "b2", "mode": mode, "left": 6, "right": 8, "bypass": False},
+                    ],
+                    bridges=[],
+                    overlap_switches=[],
+                    cut_transitions=[],
+                    trim_in=[0, 4],
+                    trim_out=[None, None],
+                    audio_clips=[],
+                )
+                manifest = {
+                    "segments": [
+                        {"timeline": {"box": "b1"}, "frames": 48, "video": {"file": f1, "fps": 24, "width": 1280, "height": 720}},
+                        {"timeline": {"box": "b2"}, "frames": 52, "video": {"file": f2, "fps": 24, "width": 1280, "height": 720}},
+                    ],
+                    "bridges": [
+                        {"box": "b2", "frames": 14, "video": {"file": fb, "fps": 24, "width": 1280, "height": 720}},
+                    ],
+                }
+                xml_text, stats = nle_interchange.build_fcpxml(str(tmp), "zero_time_single", parsed, manifest)
+                root = ET.fromstring(xml_text.split("<!DOCTYPE fcpxml>\n", 1)[1])
+                spine = root.find("./library/event/project/sequence/spine")
+                clips = list(spine)
+                self.assertEqual([c.tag for c in clips], ["asset-clip", "asset-clip", "asset-clip"])
+                c1, br, c2 = clips
+                # b1 trimmed by left=6: 0..42 (dur 42)
+                self.assertEqual(c1.attrib["offset"], "0s")
+                self.assertEqual(c1.attrib["duration"], "4200/2400s")
+                # bridge: 42..56 (dur 14 = 6 + 8)
+                self.assertEqual(br.attrib["name"], "Bridge -> b2")
+                self.assertEqual(br.attrib["offset"], "4200/2400s")
+                self.assertEqual(br.attrib["duration"], "1400/2400s")
+                # b2 trimmed by right=8: start = trim_in(4) + 8 = 12, dur = (48-4) - 8 = 36, offset = 56
+                self.assertEqual(c2.attrib["offset"], "5600/2400s")
+                self.assertEqual(c2.attrib["start"], "1200/2400s")
+                self.assertEqual(c2.attrib["duration"], "3600/2400s")
+                # Total duration preserved (48 + 44 = 92 = 42 + 14 + 36)
+                self.assertEqual(stats["duration_frames"], 92)
+                self.assertEqual(stats["clips"], 3)
+
+                # EDL also emits all 3 events with matching record timecodes
+                edl_text, edl_stats = nle_interchange.build_edl(str(tmp), "zero_time_single", parsed, manifest)
+                self.assertEqual(edl_stats["clips"], 3)
+                self.assertEqual(edl_stats["duration_frames"], 92)
+                self.assertIn("* FROM CLIP NAME: Bridge -> b2", edl_text)
+
+    def test_multitrack_edit_and_replace_bridges_trim_neighbors_zero_time(self):
+        for mode in ("edit", "replace"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as td:
+                tmp = Path(td)
+                f1 = _touch_media(tmp, "v1_c1.mp4")
+                f2 = _touch_media(tmp, "v1_c2.mp4")
+                fb = _touch_media(tmp, f"mt_bridge_{mode}.mp4")
+                parsed = SimpleNamespace(
+                    boxes=[
+                        SimpleNamespace(id="c1", frames=48, cut=True),
+                        SimpleNamespace(id="c2", frames=48, cut=True),
+                    ],
+                    tracks=[
+                        {"id": "t_v1", "type": "video", "name": "Video 1"},
+                    ],
+                    placements={
+                        "c1": {"id": "c1", "track": "t_v1", "start": 0, "end": 48},
+                        "c2": {"id": "c2", "track": "t_v1", "start": 48, "end": 96},
+                    },
+                    all_bridges=[
+                        {"before": "c2", "mode": mode, "left": 6, "right": 6, "bypass": False},
+                    ],
+                    bridges=[],
+                    overlap_switches=[],
+                    cut_transitions=[],
+                    trim_in=[0, 2],
+                    trim_out=[None, None],
+                    audio_clips=[],
+                )
+                manifest = {
+                    "segments": [
+                        {"timeline": {"box": "c1"}, "frames": 48, "video": {"file": f1, "fps": 24, "width": 1920, "height": 1080}},
+                        {"timeline": {"box": "c2"}, "frames": 50, "video": {"file": f2, "fps": 24, "width": 1920, "height": 1080}},
+                    ],
+                    "bridges": [
+                        {"box": "c2", "frames": 12, "video": {"file": fb, "fps": 24, "width": 1920, "height": 1080}},
+                    ],
+                }
+                xml_text, stats = nle_interchange.build_fcpxml(str(tmp), "zero_time_mt", parsed, manifest)
+                root = ET.fromstring(xml_text.split("<!DOCTYPE fcpxml>\n", 1)[1])
+                spine = root.find("./library/event/project/sequence/spine")
+                clips = list(spine)
+                self.assertEqual([c.tag for c in clips], ["asset-clip", "asset-clip", "asset-clip"])
+                c1, br, c2 = clips
+                # c1: 0..42 (dur 42)
+                self.assertEqual(c1.attrib["offset"], "0s")
+                self.assertEqual(c1.attrib["duration"], "4200/2400s")
+                # bridge: 42..54 (dur 12)
+                self.assertEqual(br.attrib["name"], "Bridge -> c2")
+                self.assertEqual(br.attrib["offset"], "4200/2400s")
+                self.assertEqual(br.attrib["duration"], "1200/2400s")
+                # c2: 54..96 (dur 42), source_start = trim_in(2) + right(6) = 8
+                self.assertEqual(c2.attrib["offset"], "5400/2400s")
+                self.assertEqual(c2.attrib["start"], "800/2400s")
+                self.assertEqual(c2.attrib["duration"], "4200/2400s")
+                # Zero-time preserved (total 96 frames) and no unused assets
+                self.assertEqual(stats["duration_frames"], 96)
+                self.assertEqual(stats["clips"], 3)
+                assets = root.findall("./resources/asset")
+                used_refs = {c.attrib["ref"] for c in clips}
+                self.assertEqual({a.attrib["id"] for a in assets}, used_refs)
+
+                edl_text, edl_stats = nle_interchange.build_edl(str(tmp), "zero_time_mt", parsed, manifest)
+                self.assertEqual(edl_stats["clips"], 3)
+                self.assertEqual(edl_stats["duration_frames"], 96)
+                self.assertIn("* FROM CLIP NAME: Bridge -> c2", edl_text)
+
 
 class CMX3600EDLTests(unittest.TestCase):
     def test_edl_timecodes_reels_cuts_dissolves_and_comments(self):
