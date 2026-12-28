@@ -2,7 +2,7 @@ import CAMERA_CATALOG from './h3c_camera_catalog.mjs?v=4490ff3449e4';
 import {icon} from './h3c_icons.mjs?v=1f3366d94644';
 import {createModalFocusManager} from './h3c_focus_trap.mjs?v=a396242629cf';
 import {canCombineMovements} from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
-import {bindTablist} from './h3c_a11y.mjs?v=2aee169d3785';
+import {bindTablist} from './h3c_a11y.mjs?v=a33e4bac1945';
 import {ensureFocusStyle} from './h3c_dom.mjs?v=7a0ce54141c4';
 
 let nextCameraPickerId = 0;
