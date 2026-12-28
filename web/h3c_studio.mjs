@@ -1,31 +1,31 @@
-import {decorateIcon, icon} from './h3c_icons.mjs?v=1f3366d94644';
-import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=5dedbf5b1a81';
-import {LibraryManager} from './h3c_library_manager.mjs?v=a401fa2fe328';
-import {rememberDisclosures} from './h3c_switch_section.mjs?v=e48e1702b657';
+import {decorateIcon, icon} from './h3c_icons.mjs?v=25a0c476d0fe';
+import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=ac2774178978';
+import {LibraryManager} from './h3c_library_manager.mjs?v=a9829c32eab0';
+import {rememberDisclosures} from './h3c_switch_section.mjs?v=04e3bb4043b7';
 // The Studio: the page's one full-window view of a Timeline. While open it holds the editor's regions, and the linked
 // Story's actions, story and files, in its own layout, and it gives each one back to the place it came from when it
 // closes, opens another Timeline or the Timeline's Story changes. Its Story page edits the Story node's inputs.
 import { estimateRemainingMs, formatDuration, liveBadge, progressText, watchStatus } from './h3c_render_watch.mjs?v=02c72ef66e6b';
 import { isBatchActive, isBatchNotice, isBatchPaused, isBatchPausedOnError, isBatchRecoverable } from './h3c_batch_client.mjs?v=6a3d9fde19aa';
-import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=63103e18df68';
+import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=2f86bfd034d0';
 import { templateRow } from './h3c_templates.mjs?v=f06546885f92';
-import { ideaImagesRow } from './h3c_idea_images.mjs?v=0c23de18da67';
+import { ideaImagesRow } from './h3c_idea_images.mjs?v=f057fc7f589c';
 import { formatCastChanges } from './h3c_story_client.mjs?v=3d4cb81d25b3';
-import { addBox, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, removeBridge, soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=368cf386ba7a';
+import { addBox, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, removeBridge, soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=0c549fb90c70';
 import * as tracks from './h3c_tracks.mjs?v=4b50c85b60ed';
 
-import { draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=c65a54c0db10';
-import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3c_sequence_player.mjs?v=3bda84a4f81c';
-import {historyShortcut} from './h3c_history.mjs?v=9cb6d9c92b67';
-import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=7a0ce54141c4';
+import { draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=67111cef0519';
+import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3c_sequence_player.mjs?v=270be49dabfb';
+import {historyShortcut} from './h3c_history.mjs?v=efae2d75c974';
+import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {captureFocusOrigin, focusSurface, restoreFocus} from './h3c_focus.mjs?v=f52e67a0f441';
-import {bindActionButton, bindSplitter, bindTablist, createLiveAnnouncer} from './h3c_a11y.mjs?v=2aee169d3785';
+import {bindActionButton, bindSplitter, bindTablist, createLiveAnnouncer} from './h3c_a11y.mjs?v=86429c164546';
 import {createModalFocusManager} from './h3c_focus_trap.mjs?v=a396242629cf';
 import {createConfirmDialog, openConfirmDialog} from './h3c_confirm_dialog.mjs?v=ea154c443b1e';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
-import {StageTransport} from './h3c_transport.mjs?v=0f254e33cfad';
-import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=effbd90b1779';
-import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=435bd418f438';
+import {StageTransport} from './h3c_transport.mjs?v=a960c8a2044d';
+import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=84135f660095';
+import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=a7f3e6ee9e61';
 
 // Strict input-focus guard for NLE keyboard shortcuts (INPUT|TEXTAREA|SELECT or contenteditable).
 export function isEditableTarget(node) {
@@ -664,6 +664,15 @@ const CSS = `
 .h3cx-conflict-banner, .h3cx-sync-notice { flex:0 0 auto; display:flex; align-items:center; gap:8px; flex-wrap:wrap;
   padding:6px 12px; font-size:12px; border:1px solid #2c313c; }
 .h3cx-conflict-banner { border-width:0 0 1px 0; background:#3b2629; color:#ffd7d2; border-bottom-color:#6b3940; }
+.h3cx-persistence-banner { flex:0 0 auto; display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap;
+  padding:6px 14px; font-size:12px; background:#2c1216; color:#fecdd3; border-bottom:1px solid #6e242d; }
+.h3cx-persistence-banner-main { display:flex; align-items:center; gap:8px; min-width:0; flex:1 1 240px; }
+.h3cx-persistence-banner-icon { display:inline-flex; align-items:center; flex:0 0 auto; color:#fb7185; }
+.h3cx-persistence-banner-icon svg { width:16px; height:16px; }
+.h3cx-persistence-banner-text { min-width:0; overflow-wrap:anywhere; line-height:1.4; }
+.h3cx-studio .h3cx-persistence-banner .h3ct-button.h3cx-persistence-retry { flex:0 0 auto; min-height:26px; padding:3px 10px; font-size:12px; font-weight:500;
+  background:#e11d48; border-color:#e11d48; color:#fff; }
+.h3cx-studio .h3cx-persistence-banner .h3ct-button.h3cx-persistence-retry:hover:not(:disabled) { background:#be123c; border-color:#be123c; color:#fff; }
 .h3cx-sync-notice { background:rgba(29,43,60,.96); color:#d6e5ff; border-color:#35527a; }
 .h3cx-size-match-banner { margin-bottom:0; background:rgba(28,44,68,.96); }
 .h3cx-sync-notice-text { flex:1 1 auto; min-width:0; }
@@ -1158,6 +1167,31 @@ export class Studio {
       cb?.();
     });
     this.conflictBanner.append(this.conflictText, this.keepSavedBtn, this.loadWorkflowBtn);
+
+    this.persistenceErrorBanner = el('div', 'h3cx-persistence-banner');
+    this.persistenceErrorBanner.setAttribute('role', 'alert');
+    this.persistenceErrorBanner.hidden = true;
+    const persistenceErrorMain = el('div', 'h3cx-persistence-banner-main');
+    this.persistenceErrorIcon = el('span', 'h3cx-persistence-banner-icon');
+    const warnSvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    for (const [k, v] of Object.entries({viewBox: '0 0 24 24', width: '16', height: '16', fill: 'none', stroke: 'currentColor', 'stroke-width': '2', 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true', focusable: 'false'})) {
+      warnSvg.setAttribute(k, v);
+    }
+    const warnPath = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    warnPath.setAttribute('d', 'M12 9v3.5 M12 16h.01 M10.3 4.8L2.9 17.5a2 2 0 0 0 1.7 3h14.8a2 2 0 0 0 1.7-3L13.7 4.8a2 2 0 0 0-3.4 0z');
+    warnSvg.append(warnPath);
+    this.persistenceErrorIcon.append(warnSvg);
+    this.persistenceErrorText = el('span', 'h3cx-persistence-banner-text', '');
+    persistenceErrorMain.append(this.persistenceErrorIcon, this.persistenceErrorText);
+    this.persistenceRetryBtn = button('Retry save', 'Retry persistence operation', () => {
+      const cb = this._persistenceErrorCallback;
+      if (!cb || this.persistenceRetryBtn.disabled) return;
+      this.persistenceRetryBtn.disabled = true;
+      Promise.resolve().then(() => cb()).catch(() => {}).finally(() => {
+        if (this.persistenceRetryBtn) this.persistenceRetryBtn.disabled = false;
+      });
+    }, 'h3cx-persistence-retry');
+    this.persistenceErrorBanner.append(persistenceErrorMain, this.persistenceRetryBtn);
 
     this.syncNoticeBanner = el('div', 'h3cx-sync-notice');
     this.syncNoticeBanner.setAttribute('role', 'status');
@@ -1681,7 +1715,7 @@ export class Studio {
     this.toasts.setAttribute('role', 'region');
     this.toasts.setAttribute('aria-label', 'Studio notifications');
     this.toasts.append(this.undoToast, this.syncNoticeBanner, this.sizeMatchBanner, activity, this.exportStatus);
-    root.append(bar, this.conflictBanner, this.notice, main, this.splitTrack, this.track, this.mobileNav, this.toasts, this.livePip);
+    root.append(bar, this.persistenceErrorBanner, this.conflictBanner, this.notice, main, this.splitTrack, this.track, this.mobileNav, this.toasts, this.livePip);
     this.announcer = createLiveAnnouncer({container: root});
     this._lastExportAnnouncement = '';
     this.applyLayout();
@@ -2185,6 +2219,31 @@ export class Studio {
     if (this.conflictBanner) this.conflictBanner.hidden = true;
   }
 
+  showPersistenceErrorBanner({
+    message = 'Autosave failed. Your unsaved changes are still in memory.',
+    retryLabel = 'Retry save',
+    onRetry = null,
+    kind = 'save',
+  } = {}) {
+    this._persistenceErrorCallback = typeof onRetry === 'function' ? onRetry : null;
+    if (this.persistenceErrorText) setText(this.persistenceErrorText, message);
+    if (this.persistenceRetryBtn) {
+      setText(this.persistenceRetryBtn, retryLabel);
+      this.persistenceRetryBtn.disabled = false;
+      this.persistenceRetryBtn.hidden = !this._persistenceErrorCallback;
+    }
+    if (this.persistenceErrorBanner) {
+      this.persistenceErrorBanner.dataset.kind = kind;
+      this.persistenceErrorBanner.hidden = false;
+    }
+  }
+
+  hidePersistenceErrorBanner() {
+    this._persistenceErrorCallback = null;
+    if (this.persistenceRetryBtn) this.persistenceRetryBtn.disabled = false;
+    if (this.persistenceErrorBanner) this.persistenceErrorBanner.hidden = true;
+  }
+
   _isSyncNoticeHeld() {
     return Boolean(this._syncNoticeHover || this._syncNoticeFocus
       || this.syncNoticeBanner?.matches?.(':hover')
@@ -2605,6 +2664,7 @@ export class Studio {
     const host = this.host;
     if (!host) return;
     this.hideConflictBanner();
+    this.hidePersistenceErrorBanner();
     this.hideSyncNotice();
     this.hideActivity();
     this._resetLivePip?.();
@@ -2630,6 +2690,7 @@ export class Studio {
     const host = this.host;
     if (!host || this.root.hidden) return;
     this.hideConflictBanner();
+    this.hidePersistenceErrorBanner();
     const activeBoxId = host.editor?.box?.()?.id ?? null;
     if (this.inspectorTarget?.kind === 'clip') {
       this.inspectorTarget = {kind: 'clip', box: activeBoxId};
@@ -2958,6 +3019,7 @@ export class Studio {
       this.pinNoteBox = null;
       this._userToggledBackend = null;
       this.hideConflictBanner();
+      this.hidePersistenceErrorBanner();
       this.hideSyncNotice();
       this.hideActivity();
       this.borrow();
@@ -2969,6 +3031,7 @@ export class Studio {
       this.host.editor.cast?.refresh({link:page == null && remembered ? false : link});
     }
     this.syncSaveStatus();
+    this.host?.saved?.syncErrorBanner?.();
     this.refreshProjectTrigger();
     this.patchInspector?.invalidateStillProbe?.({rerender: false});
     this.refresh();
@@ -3110,6 +3173,7 @@ export class Studio {
     this.historyDialog.close();
     this.host?.history.endGroup();
     this.hideConflictBanner();
+    this.hidePersistenceErrorBanner();
     this.hideSyncNotice();
     this.hideActivity();
     this.announcer?.clear?.();

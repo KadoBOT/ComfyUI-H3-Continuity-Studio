@@ -1,6 +1,6 @@
 // Idea images belong to Story, independently of Timeline render references.
-import {decorateIcon} from './h3c_icons.mjs?v=1f3366d94644';
-import {openImageLightbox} from './h3c_reference_pictures.mjs?v=a9eb3900dd0e';
+import {decorateIcon} from './h3c_icons.mjs?v=25a0c476d0fe';
+import {openImageLightbox} from './h3c_reference_pictures.mjs?v=5fa71b545719';
 
 function el(tag, className, text) {
   const node = document.createElement(tag);
