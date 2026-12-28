@@ -1950,6 +1950,7 @@ def _assemble_routed_audio(folder, soundtrack, parts_for_soundtrack, ordered, *,
     routing = spec.get("audio_routing", "replace")
     gen_gain = float(spec.get("generated_gain_db", 0.0) or 0.0)
     st_gain = float(spec.get("soundtrack_gain_db", 0.0) or 0.0)
+    clip_protect = bool(spec.get("audio_clip_protection", True))
     need_stems = bool(spec.get("export_stems", False))
 
     need_gen = need_stems or routing in ("mix", "generated_only") or not soundtrack
@@ -1970,6 +1971,7 @@ def _assemble_routed_audio(folder, soundtrack, parts_for_soundtrack, ordered, *,
         mode=routing,
         generated_gain_db=gen_gain,
         soundtrack_gain_db=st_gain,
+        clip_protect=clip_protect,
     )
     return final_audio, gen_audio, slot_audios
 
@@ -2488,6 +2490,8 @@ def _finish_full_video(plan):
                     note = (note + " " + replace_note).strip()
             key, suffix = target_key, target_suffix
             record = {"file": os.path.basename(written), "sources": expected_fp}
+            if isinstance(report.get("frames"), int) and report["frames"] > 0:
+                record["output_frames"] = int(report["frames"])
             if key == "preview_video":
                 record["boxes"] = len(plan["segments"])
             if not spec.get("is_default_mp4", True):
