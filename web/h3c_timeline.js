@@ -29,7 +29,7 @@ import {
   stopScopedRuns,
 } from './h3c_batch_client.mjs?v=6a3d9fde19aa';
 import { DEFAULT_AHEAD, QueueFeed, feedNote, lookupRunState, lookupRunStates, queueAhead } from './h3c_queue_feed.mjs?v=e716477f6f11';
-import { studio } from './h3c_studio.mjs?v=0e02770d1c8b';
+import { studio } from './h3c_studio.mjs?v=380c76d8f8c8';
 import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=d81eb1c0cb88';
 import { optionalSocketsExpanded, resolveTriggerWords, setOptionalSocketsExpanded, syncOptionalSockets } from './h3c_timeline_sockets.mjs?v=66def88fd31e';
 import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=82b4a2e0b75b';

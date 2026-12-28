@@ -23,7 +23,7 @@ import {bindSplitter, bindTablist} from './h3c_a11y.mjs?v=b0a40d2c7406';
 import {createModalFocusManager} from './h3c_focus_trap.mjs?v=a396242629cf';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {StageTransport} from './h3c_transport.mjs?v=dffb63ded7f5';
-import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=97ef4cb60c48';
+import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=676bd1b24694';
 import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=b688341cd96e';
 
 // Strict input-focus guard for NLE keyboard shortcuts (INPUT|TEXTAREA|SELECT or contenteditable).
