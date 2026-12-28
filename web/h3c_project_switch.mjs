@@ -101,6 +101,11 @@ export function bindProjectState(host, {id, sequence, revision = 0, timeline, re
   onSwitched = null,
 } = {}) {
   host.saved?.clearConflict?.();
+  if (typeof host.continuousExportClient?.reset === 'function') {
+    host.continuousExportClient.reset();
+  } else if ('continuousExportState' in host) {
+    host.continuousExportState = null;
+  }
   const pidWidget = host.projectIdWidget ?? findWidget?.(host.node, 'project_id');
   if (pidWidget) pidWidget.value = id;
   host.node.properties ??= {};
@@ -141,6 +146,11 @@ export function resetToBlankDraft(host, {
   host.editor?.cancelPendingTyping?.();
   host.saved?.cancelPending?.();
   host.projectStore?.cancelPending?.();
+  if (typeof host.continuousExportClient?.reset === 'function') {
+    host.continuousExportClient.reset();
+  } else if ('continuousExportState' in host) {
+    host.continuousExportState = null;
+  }
   const cleanTitle = String(title ?? '').trim().slice(0, 120);
   const cleanFolder = String(folder ?? '').trim();
   const newPid = generateProjectId();

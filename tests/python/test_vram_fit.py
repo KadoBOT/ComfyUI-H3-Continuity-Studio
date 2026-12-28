@@ -243,6 +243,81 @@ class TestVramTelemetry(unittest.TestCase):
         ):
             self.assertFalse(vram_fit.comfy_has_loaded_models())
 
+    def test_comfy_has_loaded_models_fails_closed_and_logs_on_probe_errors(self):
+        dev = _FakeDevice("cuda", 0)
+        fake_aimdo = types.ModuleType("comfy_aimdo")
+        fake_vbar = types.ModuleType("comfy_aimdo.model_vbar")
+        fake_vbar.vbars_analyze = mock.Mock(side_effect=RuntimeError("aimdo probe failed"))
+        fake_aimdo.model_vbar = fake_vbar
+
+        # 1. Aimdo VBAR probe raises -> returns True and logs WARNING
+        with (
+            mock.patch.object(model_management, "cpu_mode", return_value=False),
+            mock.patch.object(model_management, "mps_mode", return_value=False),
+            mock.patch.object(model_management, "get_torch_device", return_value=dev),
+            mock.patch.object(model_management, "current_loaded_models", []),
+            mock.patch.object(memory_management, "aimdo_enabled", True),
+            mock.patch.dict(sys.modules, {"comfy_aimdo": fake_aimdo, "comfy_aimdo.model_vbar": fake_vbar}),
+            self.assertLogs(vram_fit._log, level="WARNING") as logs_aimdo,
+        ):
+            self.assertTrue(vram_fit.comfy_has_loaded_models())
+        self.assertTrue(any("aimdo probe failed" in line for line in logs_aimdo.output))
+
+        # 2. current_loaded_models inspection raises -> returns True and logs WARNING
+        broken_lm = mock.Mock(device=dev, model=_FakePatcher(dynamic=False))
+        broken_lm.model_loaded_memory.side_effect = RuntimeError("loaded memory boom")
+        with (
+            mock.patch.object(model_management, "cpu_mode", return_value=False),
+            mock.patch.object(model_management, "mps_mode", return_value=False),
+            mock.patch.object(model_management, "get_torch_device", return_value=dev),
+            mock.patch.object(model_management, "current_loaded_models", [broken_lm]),
+            mock.patch.object(memory_management, "aimdo_enabled", False),
+            self.assertLogs(vram_fit._log, level="WARNING") as logs_lm,
+        ):
+            self.assertTrue(vram_fit.comfy_has_loaded_models())
+        self.assertTrue(any("loaded memory boom" in line for line in logs_lm.output))
+
+    def test_telemetry_fallbacks_emit_diagnostic_logs(self):
+        dev = _FakeDevice("cuda", 0)
+
+        with (
+            mock.patch.object(model_management, "cpu_mode", return_value=False),
+            mock.patch.object(model_management, "mps_mode", return_value=False),
+            mock.patch.object(model_management, "get_torch_device", return_value=dev),
+            mock.patch.object(model_management, "get_total_memory", side_effect=RuntimeError("nvml error")),
+            self.assertLogs(vram_fit._log, level="WARNING") as logs_eff,
+        ):
+            self.assertIsNone(vram_fit.effective_free_vram())
+        self.assertTrue(any("nvml error" in line for line in logs_eff.output))
+
+        with (
+            mock.patch.object(model_management, "cpu_mode", side_effect=RuntimeError("mode error")),
+            self.assertLogs(vram_fit._log, level="DEBUG") as logs_mode,
+        ):
+            self.assertFalse(vram_fit._is_cpu_or_mps_mode())
+        self.assertTrue(any("mode error" in line for line in logs_mode.output))
+
+        with (
+            mock.patch.object(model_management, "minimum_inference_memory", side_effect=RuntimeError("min mem error")),
+            self.assertLogs(vram_fit._log, level="DEBUG") as logs_min,
+        ):
+            self.assertEqual(vram_fit._minimum_inference_bytes(), vram_fit._DEFAULT_MIN_INFERENCE_BYTES)
+        self.assertTrue(any("min mem error" in line for line in logs_min.output))
+
+        with (
+            mock.patch.object(folder_paths, "get_full_path", side_effect=RuntimeError("folder error")),
+            self.assertLogs(vram_fit._log, level="DEBUG") as logs_path,
+        ):
+            self.assertIsNone(vram_fit._resolve_model_size("a.safetensors", ("diffusion_models",)))
+        self.assertTrue(any("folder error" in line for line in logs_path.output))
+
+        with (
+            mock.patch.object(minimax_image_nodes, "enhancers", side_effect=RuntimeError("enhancer error")),
+            self.assertLogs(vram_fit._log, level="DEBUG") as logs_enh,
+        ):
+            self.assertEqual(vram_fit._minimax_enhancers(), [])
+        self.assertTrue(any("enhancer error" in line for line in logs_enh.output))
+
 
 class TestEstimatePromptVram(unittest.TestCase):
     def test_estimate_non_gpu_and_internal_control_prompts(self):

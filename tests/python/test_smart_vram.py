@@ -660,8 +660,8 @@ class TestReleaseForGateAndPerformRelease(unittest.TestCase):
         unload_cold.assert_awaited_once_with("http://localhost:11434/v1", "cold-model", None)
         self.assertIsNone(story_vram.get_resident())
 
-        # 5. Unload exception -> logs scrubbed warning, clears _RESIDENT, does NOT raise
-        story_vram.mark_resident("http://localhost:11434/v1", "broken-model", key="my-secret-key")
+        # 5. Unload exception -> logs scrubbed warning, keeps _RESIDENT set, does NOT raise
+        broken_res = story_vram.mark_resident("http://localhost:11434/v1", "broken-model", key="my-secret-key")
         rel_err = self._register_gate(target_id="cold-target", gate_id="gate-err")
         with (
             mock.patch.dict("sys.modules", {"server": self._server_mod}),
@@ -671,7 +671,7 @@ class TestReleaseForGateAndPerformRelease(unittest.TestCase):
             self.assertLogs(story_vram._log, level="WARNING") as logs,
         ):
             asyncio.run(story_vram.release_for_gate(rel_err))
-        self.assertIsNone(story_vram.get_resident())
+        self.assertEqual(story_vram.get_resident(), broken_res)
         self.assertFalse(story_vram.is_releasing())
         self.assertTrue(any("my-secret-key" not in line and "[key]" in line for line in logs.output))
 
@@ -772,6 +772,191 @@ class TestReleaseForGateAndPerformRelease(unittest.TestCase):
         free_mock.assert_not_called()
         unload_mock.assert_awaited_once()
         self.assertIsNone(story_vram.get_resident())
+
+    def test_release_if_needed_busy_check_error_fails_closed_and_logs_warning(self):
+        story_vram.mark_resident("http://localhost:11434/v1", "qwen3")
+        broken_comfy = types.SimpleNamespace(busy=mock.Mock(side_effect=RuntimeError("queue lock broken")))
+        unload_status_mock = mock.AsyncMock(
+            return_value=story_vram.UnloadResult(True, "Ollama unloaded the model.", "unloaded")
+        )
+
+        with (
+            mock.patch.object(vram_fit, "should_unload_local_llm") as fit_mock,
+            mock.patch.object(story_vram, "is_server_loaded", mock.AsyncMock(return_value=True)),
+            mock.patch.object(story_vram, "unload_with_status", unload_status_mock),
+            self.assertLogs(story_vram._log, level="WARNING") as logs,
+        ):
+            released = asyncio.run(story_vram.release_if_needed(_gpu_prompt(), force=False, comfy=broken_comfy))
+
+        self.assertTrue(released)
+        fit_mock.assert_not_called()
+        unload_status_mock.assert_awaited_once()
+        self.assertIsNone(story_vram.get_resident())
+        self.assertTrue(any("busy check failed" in line.lower() for line in logs.output))
+
+    def test_perform_release_keeps_resident_on_structured_unload_failure_and_exception(self):
+        res = story_vram.mark_resident("http://localhost:11434/v1", "qwen3", key="sk-secret-999")
+
+        # 1. unload_with_status returns unloaded=False -> keeps _RESIDENT, logs scrubbed warning, returns False
+        fail_result = story_vram.UnloadResult(
+            False, "Ollama kept the model loaded: bad token sk-secret-999.", "kept_loaded"
+        )
+        with (
+            mock.patch.object(story_vram, "is_server_loaded", mock.AsyncMock(return_value=True)),
+            mock.patch.object(story_vram, "unload_with_status", mock.AsyncMock(return_value=fail_result)),
+            self.assertLogs(story_vram._log, level="WARNING") as logs,
+        ):
+            released = asyncio.run(story_vram._perform_release("tight vram", interruptible=False))
+
+        self.assertFalse(released)
+        self.assertEqual(story_vram.get_resident(), res)
+        self.assertFalse(story_vram.is_releasing())
+        self.assertTrue(any("sk-secret-999" not in line and "[key]" in line for line in logs.output))
+
+        # 2. unload_with_status raises Exception -> keeps _RESIDENT, logs scrubbed warning, returns False
+        with (
+            mock.patch.object(story_vram, "is_server_loaded", mock.AsyncMock(return_value=True)),
+            mock.patch.object(
+                story_vram, "unload_with_status", mock.AsyncMock(side_effect=RuntimeError("boom sk-secret-999"))
+            ),
+            self.assertLogs(story_vram._log, level="WARNING") as logs2,
+        ):
+            released2 = asyncio.run(story_vram._perform_release("tight vram", interruptible=False))
+
+        self.assertFalse(released2)
+        self.assertEqual(story_vram.get_resident(), res)
+        self.assertFalse(story_vram.is_releasing())
+        self.assertTrue(any("sk-secret-999" not in line and "[key]" in line for line in logs2.output))
+
+
+class TestUnloadWithStatusAndHookLogging(unittest.TestCase):
+    def setUp(self):
+        _reset_story_vram()
+
+    def tearDown(self):
+        _reset_story_vram()
+
+    def _run_unload_status(self, routes, *, model="qwen3:8b", key=None):
+        session = _FakeSession(routes)
+        with mock.patch.object(aiohttp, "ClientSession", return_value=session):
+            return asyncio.run(story_vram.unload_with_status("http://localhost:8000/v1", model, key=key))
+
+    def test_unload_with_status_structured_failures_and_successes(self):
+        # 1. Timeout
+        res_timeout = self._run_unload_status({"/api/health": TimeoutError("timed out")})
+        self.assertFalse(res_timeout.unloaded)
+        self.assertEqual(res_timeout.reason, "timeout")
+        self.assertIn("didn't answer", res_timeout.message)
+
+        # 2. Redirect (302)
+        res_redir = self._run_unload_status({"/api/health": (302, {})})
+        self.assertFalse(res_redir.unloaded)
+        self.assertEqual(res_redir.reason, "redirect")
+        self.assertIn("redirected", res_redir.message)
+
+        # 3. HTTP 401 / 403 refusal
+        res_401 = self._run_unload_status({"/api/health": (401, {"error": "unauthorized"})})
+        self.assertFalse(res_401.unloaded)
+        self.assertEqual(res_401.reason, "auth_refused")
+        self.assertIn("refused the key", res_401.message)
+
+        res_403 = self._run_unload_status({"/api/v1/models": (403, {"error": "forbidden"})})
+        self.assertFalse(res_403.unloaded)
+        self.assertEqual(res_403.reason, "auth_refused")
+
+        # 4. Server kept-loaded (Ollama 500, LM Studio 500, Unsloth still active, Strata unconfirmed)
+        res_ollama_err = self._run_unload_status(
+            {
+                "/api/version": (200, {"version": "0.6.0"}),
+                "/api/chat": (500, {"error": "busy sk-secret-1"}),
+            },
+            key="sk-secret-1",
+        )
+        self.assertFalse(res_ollama_err.unloaded)
+        self.assertEqual(res_ollama_err.reason, "kept_loaded")
+        self.assertNotIn("sk-secret-1", res_ollama_err.message)
+        self.assertIn("[key]", res_ollama_err.message)
+
+        res_lms_err = self._run_unload_status(
+            {
+                "/api/v1/models": (200, {"models": [{"key": "qwen3:8b", "loaded_instances": [{"id": "i1"}]}]}),
+                "/api/v1/models/unload": (500, {"error": "busy"}),
+            }
+        )
+        self.assertFalse(res_lms_err.unloaded)
+        self.assertEqual(res_lms_err.reason, "kept_loaded")
+
+        res_unsloth_kept = self._run_unload_status(
+            {
+                "/api/health": (200, {"service": "Unsloth UI Backend"}),
+                "/v1/status": (200, {"active_model": "Qwen3", "model_identifier": "unsloth/qwen3"}),
+                "/v1/unload": (200, {"ok": True}),
+            }
+        )
+        self.assertFalse(res_unsloth_kept.unloaded)
+        self.assertEqual(res_unsloth_kept.reason, "kept_loaded")
+
+        res_strata_unconfirmed = self._run_unload_status(
+            {
+                "/api/health": (200, {"service": "strata"}),
+                "/v1/status": (200, {"loaded": True, "model": "qwen3"}),
+                "/v1/unload": (200, {"ok": True}),
+            }
+        )
+        self.assertFalse(res_strata_unconfirmed.unloaded)
+        self.assertEqual(res_strata_unconfirmed.reason, "unconfirmed")
+
+        # 5. Unknown server
+        res_unknown = self._run_unload_status({})
+        self.assertFalse(res_unknown.unloaded)
+        self.assertEqual(res_unknown.reason, "unknown_server")
+
+        # 6. Success & unload() wrapper returns message str
+        routes_ok = {
+            "/api/version": (200, {"version": "0.6.0"}),
+            "/api/chat": (200, {"done": True}),
+        }
+        res_ok = self._run_unload_status(routes_ok)
+        self.assertTrue(res_ok.unloaded)
+        self.assertEqual(res_ok.reason, "unloaded")
+        session_ok = _FakeSession(routes_ok)
+        with mock.patch.object(aiohttp, "ClientSession", return_value=session_ok):
+            msg = asyncio.run(story_vram.unload("http://localhost:8000/v1", "qwen3:8b"))
+        self.assertIsInstance(msg, str)
+        self.assertEqual(msg, res_ok.message)
+
+    def test_gate_and_prompt_hook_log_warnings_on_lookup_failures(self):
+        story_vram.mark_resident("http://localhost:11434/v1", "qwen3")
+        server = _FakeServer(number=5)
+
+        # 1. nodes import failure in enqueue_release_gate_if_needed -> logs WARNING, returns None
+        with (
+            mock.patch.dict("sys.modules", {"nodes": None}),
+            self.assertLogs(story_vram._log, level="WARNING") as logs_nodes,
+        ):
+            out = story_vram.enqueue_release_gate_if_needed(server, str(uuid.uuid4()), _gpu_prompt())
+        self.assertIsNone(out)
+        self.assertTrue(any("registration" in line.lower() for line in logs_nodes.output))
+
+        # 2. PromptServer.instance failure in on_prompt_handler -> logs WARNING, returns payload unchanged
+        body = {"prompt": _gpu_prompt()}
+        with (
+            mock.patch.dict("sys.modules", {"server": None}),
+            self.assertLogs(story_vram._log, level="WARNING") as logs_srv,
+        ):
+            res_body = story_vram.on_prompt_handler(body)
+        self.assertIs(res_body, body)
+        self.assertTrue(any("promptserver" in line.lower() for line in logs_srv.output))
+
+        # 3. native_queue._internal_validation failure -> logs WARNING and still proceeds
+        broken_var = types.SimpleNamespace(get=mock.Mock(side_effect=RuntimeError("ctx err")))
+        with (
+            mock.patch.object(native_queue, "_internal_validation", broken_var),
+            mock.patch.dict("sys.modules", {"server": None}),
+            self.assertLogs(story_vram._log, level="WARNING") as logs_nq,
+        ):
+            story_vram.on_prompt_handler({"prompt": _gpu_prompt()})
+        self.assertTrue(any("internal validation" in line.lower() for line in logs_nq.output))
 
 
 if __name__ == "__main__":
