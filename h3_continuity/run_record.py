@@ -1,10 +1,13 @@
 """What a run was made with, read from the prompt ComfyUI ran: the workflow goes into the take's video, where
 ComfyUI reads it when the file is dropped on the canvas, and the models and LoRAs stay with the take for its row."""
+import logging
 import math
 import re
 from collections import namedtuple
 
 from . import continuity_resolution
+
+_log = logging.getLogger(__name__)
 
 # metadata: the tags for the video file, or None. generation: {"models", "loras"}, or None when the prompt is unknown.
 Run = namedtuple("Run", "metadata generation")
@@ -99,7 +102,9 @@ def generation(prompt, node_id=None, continues=False, lora_overrides=None):
     resolved."""
     models, loras, vaes, clips, weight_dtypes = [], [], [], [], []
     fingerprints = {}
-    for node in reversed(_upstream(prompt, node_id, continues)):
+    upstream = _upstream(prompt, node_id, continues)
+    has_lora_router = any(node.get("class_type") == "H3C_ClipLoraRouter" for node in upstream)
+    for node in reversed(upstream):
         inputs = node.get("inputs")
         if not isinstance(inputs, dict):
             continue
@@ -136,11 +141,20 @@ def generation(prompt, node_id=None, continues=False, lora_overrides=None):
                     if entry not in loras:
                         loras.append(entry)
                     _record_path_fingerprint(fingerprints, seam_lora.name, seam_lora.path)
-    for override in continuity_resolution.normalize_lora_overrides(lora_overrides):
-        entry = override.run_record_entry()
-        if entry not in loras:
-            loras.append(entry)
-        _record_fingerprint(fingerprints, override.name, ("loras",))
+    active_overrides = continuity_resolution.normalize_lora_overrides(lora_overrides)
+    if active_overrides:
+        if has_lora_router:
+            for override in active_overrides:
+                entry = override.run_record_entry()
+                if entry not in loras:
+                    loras.append(entry)
+                _record_fingerprint(fingerprints, override.name, ("loras",))
+        else:
+            _log.warning(
+                "Skipping %d active per-clip LoRA override(s) in take metadata because no H3C_ClipLoraRouter ran upstream of node %s.",
+                len(active_overrides),
+                node_id,
+            )
     result = {"models": models, "loras": loras}
     if vaes:
         result["vaes"] = vaes

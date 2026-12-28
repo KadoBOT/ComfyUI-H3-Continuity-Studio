@@ -32,7 +32,7 @@ import { DEFAULT_AHEAD, QueueFeed, feedNote, lookupRunState, lookupRunStates, qu
 import { studio } from './h3c_studio.mjs?v=42ba68d3c79c';
 import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=60c5215d2603';
 import { optionalSocketsExpanded, setOptionalSocketsExpanded, syncOptionalSockets } from './h3c_timeline_sockets.mjs?v=9790516d25b4';
-import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=d3507f215498';
+import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=8e82955205ef';
 import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=6e8c0a0c201d';
 import {referenceImageFile} from './h3c_reference_sources.mjs?v=1074229308d0';
 import { pictureRefs } from './h3c_pictures.mjs?v=04a89ca57c21';
@@ -46,6 +46,7 @@ import {ProjectSession, cloneJSON, forkProject, parseJSON, projectErrorMessage, 
 import {registerProjectAssets} from './h3c_project_assets.mjs?v=cd15f9af2dc4';
 import {TimelineHistory, activeTakesDiff, dropReceipts, withLiveReceipts} from './h3c_history.mjs?v=beac86864965';
 import {confirmRegeneration} from './h3c_regeneration.mjs?v=66a6c378db9f';
+import {findClipLoraRouter, compiledClipLoraRouter, wireClipLoraRouterGraph} from './h3c_lora_router.mjs?v=3993157125fa';
 
 const AUTOSAVE_SETTING = 'H3Continuity.Autosave';
 const LEGACY_AUTOSAVE_SETTING = 'H3C.Autosave';
@@ -371,6 +372,8 @@ export class TimelineHost {
       stopStillBatch: () => this.stopStillBatch(),
       openStillGenerator: () => this.openStillGenerator(),
       hasVideo: () => this.hasVideoOutput(),
+      hasClipLoraRouter: () => this.hasClipLoraRouter(),
+      wireClipLoraRouter: () => this.wireClipLoraRouter(),
       readBoundary: (boxId, options) => this.readBoundary(boxId, options),
       uploadWhisper: (file, hash) => this.project ? this.uploadProjectAsset(file, 'whisper', hash) : Promise.resolve(),
       audioInfo: (file) => this.audioInfo(file),
@@ -2768,6 +2771,44 @@ export class TimelineHost {
       }).catch(()=>{this.videoCapability=false;this.videoAnswer=undefined;}).finally(()=>{this.videoCapabilityPreparing=false;if(!this.removed)this.editor.render();});
     }
     return signature===this.videoCapabilityKey&&this.videoCapability!=null?this.videoCapability:direct;
+  }
+
+  hasClipLoraRouter() {
+    const versions=[app.rootGraph??app.graph,this.node.graph].map(graph=>graph?._version),versioned=versions.every(Number.isFinite),
+      key=versions.join('/'),now=performance.now();
+    if(this.routerAnswer!==undefined&&versioned&&key===this.routerKey&&now-this.routerAt<VIDEO_ANSWER_MS)return this.routerAnswer;
+    this.routerAnswer=this.findClipLoraRouterStatus();this.routerKey=key;this.routerAt=now;
+    if(!versioned)queueMicrotask(()=>{this.routerAnswer=undefined;});
+    return this.routerAnswer;
+  }
+
+  findClipLoraRouterStatus() {
+    const direct=findClipLoraRouter(this.node);
+    const graph=app.rootGraph??app.graph,{nested,signature}=graphWiring(graph);
+    if(!nested)return direct;
+    if(signature!==this.routerCapabilityKey&&!this.routerCapabilityPreparing) {
+      this.routerCapabilityKey=signature;this.routerCapabilityPreparing=true;
+      app.graphToPrompt().then(snapshot=>{
+        if(this.removed)return;
+        const id=captureTimelineId(snapshot,this.node.id,{root:this.node.graph===graph});
+        this.routerCapability=compiledClipLoraRouter(snapshot,id);this.routerAnswer=undefined;
+      }).catch(()=>{this.routerCapability=false;this.routerAnswer=undefined;}).finally(()=>{this.routerCapabilityPreparing=false;if(!this.removed)this.editor.render();});
+    }
+    return signature===this.routerCapabilityKey&&this.routerCapability!=null?this.routerCapability:direct;
+  }
+
+  wireClipLoraRouter() {
+    const rootGraph=app.rootGraph??app.graph;
+    const result=wireClipLoraRouterGraph(this.node,{
+      graph:this.node.graph,
+      rootGraph,
+      undoStep:()=>this.editor?.host?.undoStep?.(),
+      notify:(payload)=>{app.extensionManager?.toast?.add?.(payload);},
+    });
+    this.routerAnswer=undefined;
+    this.routerCapabilityKey=undefined;
+    if(!this.removed)this.editor?.render?.();
+    return result;
   }
 
   referenceContext() {return stringifyJSON([this.node.graph?.id,findWidget(this.node,'name')?.value,this.project?.project?.sequence,!!this.removed]);}
