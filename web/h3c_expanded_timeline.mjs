@@ -1417,15 +1417,16 @@ const CSS = `
 .h3cet-audio-clip:hover { border-color: #7cd0ec; }
 .h3cet-audio-clip.is-disabled { opacity: 0.42; border-style: dashed; }
 .h3cet-audio-clip.is-dragging { border-color: #9fe6ff; box-shadow: 0 0 0 1.5px rgba(124,208,236,0.65); cursor: grabbing; z-index: 6; }
-.h3cet-audio-handle { position: absolute; top: 0; bottom: 0; width: 8px; cursor: ew-resize; z-index: 5; background: transparent; }
+.h3cet-audio-handle { position: absolute; top: 0; bottom: 0; width: min(var(--h3c-target-min, 24px), 35%); cursor: ew-resize; z-index: 5; background: transparent; }
 .h3cet-audio-handle.left { left: 0; }
 .h3cet-audio-handle.right { right: 0; }
-.h3cet-audio-handle::before { content: ""; position: absolute; top: 0; bottom: 0; width: var(--h3c-target-min, 24px); }
-.h3cet-audio-handle.left::before { left: 0; }
-.h3cet-audio-handle.right::before { right: 0; }
 .h3cet-audio-handle::after { content: ""; position: absolute; top: 50%; left: 50%; width: 2px; height: 14px; transform: translate(-50%,-50%); border-radius: 2px; background: #9fe6ff; opacity: 0; pointer-events: none; }
+.h3cet-audio-handle.left::after { left: 3px; right: auto; transform: translateY(-50%); }
+.h3cet-audio-handle.right::after { right: 3px; left: auto; transform: translateY(-50%); }
 .h3cet-audio-clip:hover .h3cet-audio-handle::after, .h3cet-audio-handle:hover::after, .h3cet-audio-handle:focus-visible::after { opacity: 0.85; }
-.h3cet-audio-handle:hover, .h3cet-audio-handle:focus-visible { background: rgba(124,208,236,0.26); }
+.h3cet-audio-handle.left:hover { background: linear-gradient(90deg, rgba(124,208,236,0.26) 0, rgba(124,208,236,0.26) 8px, transparent 8px); }
+.h3cet-audio-handle.right:hover { background: linear-gradient(270deg, rgba(124,208,236,0.26) 0, rgba(124,208,236,0.26) 8px, transparent 8px); }
+.h3cet-audio-handle:focus-visible { background: rgba(124,208,236,0.26); }
 .h3cet-audio-wave { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 .h3cet-audio-meta { position: absolute; top: 3px; left: 6px; z-index: 3; display: inline-flex; align-items: center; gap: 5px; font-size: 10px; font-weight: 600; color: #c4e9f6; background: rgba(12,26,33,0.84); border: 1px solid rgba(79,167,196,0.38); border-radius: 4px; padding: 1px 6px; pointer-events: none; max-width: calc(100% - 12px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .h3cet-audio-slice { position: absolute; top: 0; bottom: 0; background: rgba(79,167,196,0.28); border-left: 2px solid #7cd0ec; border-right: 2px solid #7cd0ec; z-index: 2; pointer-events: none; }

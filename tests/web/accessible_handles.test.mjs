@@ -893,7 +893,7 @@ test('Expanded Timeline: SVG memory bus pills expose accessible button semantics
   assert.match(expandedCss, /\.h3cet-bus-pill:focus-visible\s+rect\s*\{[^}]*stroke:/);
   assert.match(expandedCss, /\.h3cet-ruler-edge::before\s*\{[^}]*width:\s*var\(--h3c-target-min,\s*24px\)/);
   assert.match(expandedCss, /\.h3cet-range-handle::before\s*\{[^}]*width:\s*var\(--h3c-target-min,\s*24px\)/);
-  assert.match(expandedCss, /\.h3cet-audio-handle::before\s*\{[^}]*width:\s*var\(--h3c-target-min,\s*24px\)/);
-  assert.match(expandedCss, /\.h3cet-audio-handle\.left::before\s*\{[^}]*left:\s*0/);
-  assert.match(expandedCss, /\.h3cet-audio-handle\.right::before\s*\{[^}]*right:\s*0/);
+  assert.match(expandedCss, /\.h3cet-audio-handle\s*\{[^}]*width:\s*min\(var\(--h3c-target-min,\s*24px\),\s*35%\)/);
+  assert.match(expandedCss, /\.h3cet-audio-handle\.left::after\s*\{[^}]*left:\s*3px/);
+  assert.match(expandedCss, /\.h3cet-audio-handle\.right::after\s*\{[^}]*right:\s*3px/);
 });
