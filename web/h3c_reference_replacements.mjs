@@ -1,7 +1,7 @@
-import {referencePools, referenceType, referenceMediaType, setReferenceReplacement, restoreReferenceReplacement, switchReference, applyImageDescription, effectiveRefmods} from './h3c_timeline_model.mjs?v=b9cf4515035d';
+import {referencePools, referenceType, referenceMediaType, setReferenceReplacement, restoreReferenceReplacement, switchReference, applyImageDescription, effectiveRefmods} from './h3c_timeline_model.mjs?v=6752c7c71414';
 import {stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
-import {referenceChip} from './h3c_reference_pictures.mjs?v=a9eb3900dd0e';
-import {ensureFocusStyle} from './h3c_dom.mjs?v=7a0ce54141c4';
+import {referenceChip} from './h3c_reference_pictures.mjs?v=5fa71b545719';
+import {ensureFocusStyle} from './h3c_dom.mjs?v=59dbfd6fe908';
 
 const ACCEPT = {image:'image/*',video:'video/*,.mkv,.mov,.webm,.mp4',audio:'audio/*,.wav,.flac,.mp3,.ogg,.m4a',video_audio:'audio/*,video/*,.wav,.flac,.mp3,.mp4'};
 const element = (tag,text) => { const node=document.createElement(tag); if(text)node.textContent=text; return node; };
@@ -90,7 +90,7 @@ export class ReferenceReplacements {
       }
       catch {continue;}
       const choose=button('',()=>this.apply(replacement));choose.dataset.source=source.name;
-      choose.setAttribute('aria-label',`Use ${source.name} for ${slot}`);choose.append(referenceChip(source));choices.append(choose);
+      choose.setAttribute('aria-label',`Use ${source.name} for ${slot}`);choose.append(referenceChip(source,{interactive:false}));choices.append(choose);
     }
     const description=this.descriptionControls(ref);
     this.dialog.replaceChildren(heading,media,this.message,...description?[description]:[],actions,choices,this.input);
