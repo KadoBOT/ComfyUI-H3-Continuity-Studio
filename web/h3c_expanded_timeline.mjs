@@ -11,7 +11,7 @@ import { readPromptFields } from './h3c_prompt_fields.mjs?v=943fd306aba3';
 import { shotTiming } from './h3c_prompt_shots.mjs?v=55e15a142694';
 import { CAMERA_CUE_KEYS as PICKER_CAMERA_KEYS, computeCameraCuePatch, summarizeShotCamera } from './h3c_camera_picker.mjs?v=bf9f79387ac9';
 import CAMERA_CATALOG from './h3c_camera_catalog.mjs?v=4490ff3449e4';
-import { picturesAt, scheduleFor, scheduleWithout } from './h3c_cast.mjs?v=5d023b95a576';
+import { picturesAt, scheduleFor, scheduleWithout } from './h3c_cast.mjs?v=c0ea09e05ced';
 import { ensureFocusStyle, replaceChanged, setText, showImages } from './h3c_dom.mjs?v=7a0ce54141c4';
 import { attachAccessibleSlider, formatFrameTime, preserveHandleFocus } from './h3c_accessible_handle.mjs?v=133fb6cc0c0e';
 import { createModalFocusManager } from './h3c_focus_trap.mjs?v=a396242629cf';
@@ -2498,11 +2498,19 @@ export class ExpandedTimeline {
         if (block) brGen.title = block;
       }
     }
+    const flattening = Boolean(editor?.flattening);
     const bakeBtn = this.editsTrack?.querySelector?.('[data-action="bake-edits"]');
     if (bakeBtn) {
       const idx = this._activeClipIndex();
       const elig = idx != null ? editor?.flattenEligibilityOf?.(idx) : null;
-      bakeBtn.disabled = readOnly || queuing || Boolean(elig?.blocked);
+      bakeBtn.disabled = readOnly || queuing || flattening || Boolean(elig?.blocked);
+      if (flattening) {
+        bakeBtn.setAttribute('aria-busy', 'true');
+        bakeBtn.textContent = 'Baking edits…';
+      } else {
+        bakeBtn.removeAttribute('aria-busy');
+        if (elig) bakeBtn.textContent = elig.mode === 'instant' ? 'Bake edits (instant)' : 'Bake edits';
+      }
     }
   }
 
@@ -5488,7 +5496,7 @@ export class ExpandedTimeline {
     const readOnly = (editor.readOnly?.length ?? 0) > 0;
     const elig = editor.flattenEligibilityOf?.(selIdx);
     const key = JSON.stringify([
-      activeBox.id, selIdx, readOnly, Boolean(editor.queuing),
+      activeBox.id, selIdx, readOnly, Boolean(editor.queuing), Boolean(editor.flattening),
       elig?.mode ?? null, elig?.blocked ?? null,
       patches.map((p) => [p.id, p.kind, p.in_frame, p.out_frame, Boolean(p.bypass)]),
     ]);
@@ -5527,10 +5535,12 @@ export class ExpandedTimeline {
       nodes.push(chip);
     }
     if (elig) {
-      const bakeBtn = el('button', 'h3cet-btn is-primary', elig.mode === 'instant' ? 'Bake edits (instant)' : 'Bake edits');
+      const flattening = Boolean(editor.flattening);
+      const bakeBtn = el('button', 'h3cet-btn is-primary', flattening ? 'Baking edits…' : (elig.mode === 'instant' ? 'Bake edits (instant)' : 'Bake edits'));
       bakeBtn.type = 'button';
       bakeBtn.dataset.action = 'bake-edits';
-      bakeBtn.disabled = readOnly || Boolean(editor.queuing) || Boolean(elig.blocked);
+      bakeBtn.disabled = readOnly || Boolean(editor.queuing) || flattening || Boolean(elig.blocked);
+      if (flattening) bakeBtn.setAttribute('aria-busy', 'true');
       bakeBtn.title = elig.reason || 'Bake layered edits permanently into this clip';
       bakeBtn.addEventListener('click', (e) => {
         e.stopPropagation();

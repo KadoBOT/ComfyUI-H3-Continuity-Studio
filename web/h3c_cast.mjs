@@ -7,7 +7,7 @@ import { LONG_CLIP_SECONDS, dropVoiceClip, freeVoiceSlot, setVoiceClip, voiceCli
 import { drawsSame, ensureFocusStyle, setAccessibleLabel, setText } from './h3c_dom.mjs?v=7a0ce54141c4';
 import { createModalFocusManager } from './h3c_focus_trap.mjs?v=a396242629cf';
 import { decorateIcon, icon } from './h3c_icons.mjs?v=1f3366d94644';
-import { formatCastChanges } from './h3c_story_client.mjs?v=3d4cb81d25b3';
+import { formatCastChanges } from './h3c_story_client.mjs?v=55d9da64a690';
 
 const EMPTY_CAST = 'Cast holds characters, places, and props with their reference pictures, looks, voice clips, and pinned frames.';
 const STALE = 'The Timeline changed while Cast was updating; try again.';
