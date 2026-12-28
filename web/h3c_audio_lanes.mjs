@@ -4,7 +4,7 @@ import { importWhisper, validateTimedText, setTextSync, textClock, projectTimedT
 import { loadAudio, loaded, beatTimes, drawWave } from './h3c_waveform.mjs?v=162256e10b5b';
 import {captureWindows,resolveWindows,unlockWindows,lockEligibility,sourceOrigin,outputWindows,equivalentWindows,timelineAudioParts} from './h3c_audio_windows.mjs?v=9d075bc9044f';
 import {replaceChanged, setText} from './h3c_dom.mjs?v=3674cfc74770';
-import {attachAccessibleSlider, formatFrameTime, preserveHandleFocus} from './h3c_accessible_handle.mjs?v=73e066f7f5cd';
+import {attachAccessibleSlider, formatFrameTime, preserveHandleFocus} from './h3c_accessible_handle.mjs?v=133fb6cc0c0e';
 import {freeAudioSlot} from './h3c_voices.mjs?v=4040649c5976';
 import {markCommittedNumberInput} from './h3c_history.mjs?v=85e34f625e6d';
 import {resolveSnap, isSnapBypass, createPercentTrackAdapter, bindPointerDrag} from './h3c_timeline_interactions.mjs?v=1efff97cf582';
