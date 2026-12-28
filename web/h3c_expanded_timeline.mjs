@@ -1,26 +1,26 @@
 // Pure model, routing helpers, and high-performance Full-Screen Expanded Timeline + Floating Composer.
 // Zero DOM dependencies in exported pure helpers; projects strictly existing Timeline schema fields.
-import * as model from './h3c_timeline_model.mjs?v=13c35698bce8';
+import * as model from './h3c_timeline_model.mjs?v=368cf386ba7a';
 import * as tracks from './h3c_tracks.mjs?v=4b50c85b60ed';
-import { continueAfterStack, onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=13c35698bce8';
-import { CUT_TRANSITION_TYPE_OPTIONS, WIPE_DIRECTION_OPTIONS, bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=27308c6fbdd2';
+import { continueAfterStack, onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=368cf386ba7a';
+import { CUT_TRANSITION_TYPE_OPTIONS, WIPE_DIRECTION_OPTIONS, bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=e84d34c7af5d';
 import { outputWindows, resolveWindows, timelineAudioParts } from './h3c_audio_windows.mjs?v=9d075bc9044f';
-import { removeAudioClip } from './h3c_audio_lanes.mjs?v=48ee0e8efb67';
+import { removeAudioClip } from './h3c_audio_lanes.mjs?v=01c89660bf23';
 import { compilePromptSpec, createEmptyPromptSpec, normalizePromptSpec, rawToPromptSpec } from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
 import { readPromptFields } from './h3c_prompt_fields.mjs?v=943fd306aba3';
-import { shotTiming } from './h3c_prompt_shots.mjs?v=16f3851769de';
-import { CAMERA_CUE_KEYS as PICKER_CAMERA_KEYS, computeCameraCuePatch, summarizeShotCamera } from './h3c_camera_picker.mjs?v=33c84c0dc2f5';
+import { shotTiming } from './h3c_prompt_shots.mjs?v=55e15a142694';
+import { CAMERA_CUE_KEYS as PICKER_CAMERA_KEYS, computeCameraCuePatch, summarizeShotCamera } from './h3c_camera_picker.mjs?v=bf9f79387ac9';
 import CAMERA_CATALOG from './h3c_camera_catalog.mjs?v=4490ff3449e4';
-import { picturesAt, scheduleFor, scheduleWithout } from './h3c_cast.mjs?v=252dd155d5bf';
-import { ensureFocusStyle, replaceChanged, setText, showImages } from './h3c_dom.mjs?v=356cc7a4ede4';
+import { picturesAt, scheduleFor, scheduleWithout } from './h3c_cast.mjs?v=5d023b95a576';
+import { ensureFocusStyle, replaceChanged, setText, showImages } from './h3c_dom.mjs?v=7a0ce54141c4';
 import { attachAccessibleSlider, formatFrameTime, preserveHandleFocus } from './h3c_accessible_handle.mjs?v=133fb6cc0c0e';
 import { createModalFocusManager } from './h3c_focus_trap.mjs?v=a396242629cf';
-import { icon } from './h3c_icons.mjs?v=9ce49e53a35d';
-import { bindMenuPopover } from './h3c_a11y.mjs?v=97e937c12e85';
-import { adoptEndpointGuides } from './h3c_shot_preview.mjs?v=13c35698bce8';
+import { icon } from './h3c_icons.mjs?v=1f3366d94644';
+import { bindMenuPopover } from './h3c_a11y.mjs?v=2aee169d3785';
+import { adoptEndpointGuides } from './h3c_shot_preview.mjs?v=368cf386ba7a';
 import { loadAudio, loaded } from './h3c_waveform.mjs?v=162256e10b5b';
-import { hasVideoDragFiles, isVideoFile } from './h3c_video_import.mjs?v=aee06bd1bfe3';
-import { markCommittedNumberInput } from './h3c_history.mjs?v=245f4344e610';
+import { hasVideoDragFiles, isVideoFile } from './h3c_video_import.mjs?v=435bd418f438';
+import { markCommittedNumberInput } from './h3c_history.mjs?v=9cb6d9c92b67';
 import {
   MEMORY_MODES,
   MEMORY_MODE_MAP,
@@ -36,8 +36,8 @@ import {
   isSnapBypass,
   createPixelTrackAdapter,
   bindPointerDrag,
-} from './h3c_timeline_interactions.mjs?v=fa657a4fce8c';
-import { placeClip } from './h3c_track_editor.mjs?v=12eb17691861';
+} from './h3c_timeline_interactions.mjs?v=17b1a598fd61';
+import { placeClip } from './h3c_track_editor.mjs?v=9f72706f464a';
 
 function scheduleScrubRaf(cb) {
   if (typeof globalThis.requestAnimationFrame === 'function') {

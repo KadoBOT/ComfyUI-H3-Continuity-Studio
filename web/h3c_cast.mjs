@@ -1,12 +1,12 @@
-import {ReferencePreparationPanel} from './h3c_reference_preparation.mjs?v=44d8f3494ad9';
+import {ReferencePreparationPanel} from './h3c_reference_preparation.mjs?v=5043f061cb9d';
 // The Studio's Cast page: a pure Entity Registry of characters, places and props, their reference pictures,
 // looks over time, voice clips, and pinned frames. Cast edits update the registry without rewriting clip prompts.
-import * as model from './h3c_timeline_model.mjs?v=13c35698bce8';
-import { fillPicturePicker, openImageLightbox, referenceChip } from './h3c_reference_pictures.mjs?v=85118acefa11';
-import { LONG_CLIP_SECONDS, dropVoiceClip, freeVoiceSlot, setVoiceClip, voiceClipOf } from './h3c_voices.mjs?v=c50f7c5f2806';
-import { drawsSame, ensureFocusStyle, setAccessibleLabel, setText } from './h3c_dom.mjs?v=356cc7a4ede4';
+import * as model from './h3c_timeline_model.mjs?v=368cf386ba7a';
+import { fillPicturePicker, openImageLightbox, referenceChip } from './h3c_reference_pictures.mjs?v=a9eb3900dd0e';
+import { LONG_CLIP_SECONDS, dropVoiceClip, freeVoiceSlot, setVoiceClip, voiceClipOf } from './h3c_voices.mjs?v=0ec4dc4ae8b2';
+import { drawsSame, ensureFocusStyle, setAccessibleLabel, setText } from './h3c_dom.mjs?v=7a0ce54141c4';
 import { createModalFocusManager } from './h3c_focus_trap.mjs?v=a396242629cf';
-import { decorateIcon, icon } from './h3c_icons.mjs?v=9ce49e53a35d';
+import { decorateIcon, icon } from './h3c_icons.mjs?v=1f3366d94644';
 import { formatCastChanges } from './h3c_story_client.mjs?v=3d4cb81d25b3';
 
 const EMPTY_CAST = 'Cast holds characters, places, and props with their reference pictures, looks, voice clips, and pinned frames.';

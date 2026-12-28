@@ -1,13 +1,13 @@
 // Batch still generation: chronological target planning, sequential ImageJobClient runner, and toolbar/dialog UI.
-import * as model from './h3c_timeline_model.mjs?v=13c35698bce8';
+import * as model from './h3c_timeline_model.mjs?v=368cf386ba7a';
 import * as tracks from './h3c_tracks.mjs?v=4b50c85b60ed';
-import {frameTargets, endpointGuide, endpointReference, applyFrameGuide} from './h3c_shot_preview.mjs?v=13c35698bce8';
-import {preparedStillPrompt} from './h3c_still_prompt_preparation.mjs?v=f2b91a7f2667';
+import {frameTargets, endpointGuide, endpointReference, applyFrameGuide} from './h3c_shot_preview.mjs?v=368cf386ba7a';
+import {preparedStillPrompt} from './h3c_still_prompt_preparation.mjs?v=a1404ddb5788';
 import {acceptSceneAnchor} from './h3c_still_scene.mjs?v=0906bb5de9d7';
-import {preparationOf, requiredAssets} from './h3c_reference_preparation.mjs?v=44d8f3494ad9';
-import {decorateIcon, setIconLabel} from './h3c_icons.mjs?v=9ce49e53a35d';
-import {setText} from './h3c_dom.mjs?v=356cc7a4ede4';
-import {createLiveAnnouncer} from './h3c_a11y.mjs?v=97e937c12e85';
+import {preparationOf, requiredAssets} from './h3c_reference_preparation.mjs?v=5043f061cb9d';
+import {decorateIcon, setIconLabel} from './h3c_icons.mjs?v=1f3366d94644';
+import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=7a0ce54141c4';
+import {createLiveAnnouncer} from './h3c_a11y.mjs?v=2aee169d3785';
 import {stageLabel, formatDuration, estimateRemainingMs, watchStatus} from './h3c_render_watch.mjs?v=02c72ef66e6b';
 
 const TERMINAL_STATES = new Set(['complete', 'failed', 'cancelled']);
@@ -42,7 +42,7 @@ const CSS = `
 .h3csb-badge{padding:1px 6px;border-radius:9px;background:#ffffff12;color:#c9d1dd;font-size:11px;white-space:nowrap}
 .h3csb-badge.guide{background:#244838;color:#9de2be}
 .h3csb-badge.candidate{background:#2a3a55;color:#c5dcff}
-.h3csb-badge.disabled{background:#343a46;color:#9aa3b2}
+.h3csb-badge.disabled{background:#343a46;color:#b8c0ce}
 .h3csb-badge.missing{background:#3d2f1e;color:#f0c47a}
 .h3csb-badge.failed{background:#522026;color:#ffb4ab;border:1px solid rgba(255,180,171,.3)}
 .h3csb-option-wrap{display:flex;flex-direction:column;gap:2px;padding:8px 10px;border:1px solid #2c313c;border-radius:6px;background:#15171c}
@@ -860,6 +860,7 @@ function el(tag, className, text) {
 }
 
 function ensureStyle() {
+  ensureFocusStyle();
   if (typeof document === 'undefined' || !document.head || document.getElementById(STYLE_ID)) return;
   const style = el('style');
   style.id = STYLE_ID;
@@ -944,6 +945,7 @@ export class StillBatchControl {
 
   buildDialog() {
     const dialog = this.dialog = el('dialog', 'h3csb-dialog');
+    dialog.setAttribute('data-h3c-surface', '');
     dialog.setAttribute('aria-label', 'Batch generate stills');
     dialog.addEventListener('keydown', (event) => {
       event.stopPropagation();
@@ -1106,6 +1108,7 @@ export class StillBatchControl {
 
   open() {
     if (!this.host?.startStillBatch) return;
+    ensureStyle();
     if (!this.dialog.parentNode) {
       const mount = (typeof document !== 'undefined' ? document.body : null) ?? this.root;
       mount.append(this.dialog);

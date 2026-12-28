@@ -41,7 +41,8 @@ globalThis.MutationObserver ??= class { observe() {} disconnect() {} };
 globalThis.innerWidth ??= 1440;
 globalThis.innerHeight ??= 900;
 
-const {bindTablist, bindSplitter, bindMenuPopover, bindActionButton, syncToggleButton} = await import('../../web/h3c_a11y.mjs');
+const {bindTablist, bindSplitter, bindMenuPopover, bindActionButton, syncToggleButton, wireRadioGroup} = await import('../../web/h3c_a11y.mjs');
+const {fillPicturePicker} = await import('../../web/h3c_reference_pictures.mjs');
 const {Studio} = await import('../../web/h3c_studio.mjs');
 const {StageTransport} = await import('../../web/h3c_transport.mjs');
 const {icon} = await import('../../web/h3c_icons.mjs');
@@ -423,6 +424,214 @@ test('ExpandedTimeline _openSectionMenu renders role=menu with keyboard navigati
   et._openAnchoredPopover('other:b1', anchor, (p) => { p.append(document.createElement('div')); });
   assert.equal(et._activePopover?.el?.getAttribute('role'), 'dialog');
   et._closeSubPopover();
+});
+
+test('wireRadioGroup enforces radiogroup/radio roles, roving tabIndex, arrow/Home/End nav, skips hidden/disabled, and destroys cleanly', () => {
+  const container = document.createElement('div');
+  const a = document.createElement('button'); a.dataset.value = 'a';
+  const b = document.createElement('button'); b.dataset.value = 'b'; b.hidden = true;
+  const c = document.createElement('button'); c.dataset.value = 'c'; c.disabled = true;
+  const d = document.createElement('button'); d.dataset.value = 'd';
+  container.append(a, b, c, d);
+
+  let selected = 'a';
+  const group = wireRadioGroup({
+    container,
+    items: [a, b, c, d],
+    activeKey: selected,
+    label: 'Test options',
+    onSelect: (key) => { selected = key; },
+  });
+
+  assert.equal(container.getAttribute('role'), 'radiogroup');
+  assert.equal(container.getAttribute('aria-label'), 'Test options');
+  assert.deepEqual([a, b, c, d].map((el) => el.getAttribute('role')), ['radio', 'radio', 'radio', 'radio']);
+  assert.deepEqual([a, b, c, d].map((el) => el.tabIndex), [0, -1, -1, -1]);
+  assert.equal(a.getAttribute('aria-checked'), 'true');
+  assert.equal(d.getAttribute('aria-checked'), 'false');
+
+  // ArrowRight skips hidden b and disabled c -> selects d
+  a.focus();
+  keydown(a, 'ArrowRight');
+  assert.equal(selected, 'd');
+  assert.equal(document.activeElement, d);
+  assert.deepEqual([a, b, c, d].map((el) => el.tabIndex), [-1, -1, -1, 0]);
+  assert.equal(d.getAttribute('aria-checked'), 'true');
+  assert.equal(a.getAttribute('aria-checked'), 'false');
+
+  // ArrowDown wraps around from d -> a
+  keydown(d, 'ArrowDown');
+  assert.equal(selected, 'a');
+  assert.equal(document.activeElement, a);
+
+  // ArrowLeft wraps around from a -> d
+  keydown(a, 'ArrowLeft');
+  assert.equal(selected, 'd');
+  assert.equal(document.activeElement, d);
+
+  // ArrowUp moves from d -> a
+  keydown(d, 'ArrowUp');
+  assert.equal(selected, 'a');
+  assert.equal(document.activeElement, a);
+
+  // End and Home
+  keydown(a, 'End');
+  assert.equal(selected, 'd');
+  assert.equal(document.activeElement, d);
+  keydown(d, 'Home');
+  assert.equal(selected, 'a');
+  assert.equal(document.activeElement, a);
+
+  // When checked option becomes hidden, sync() falls back to first interactive option
+  a.hidden = true;
+  group.sync('a');
+  assert.equal(a.tabIndex, -1);
+  assert.equal(d.tabIndex, 0);
+
+  // destroy() detaches keydown listener
+  a.hidden = false;
+  group.sync('a');
+  group.destroy();
+  keydown(a, 'ArrowRight');
+  assert.equal(selected, 'a');
+});
+
+test('fillPicturePicker manages roving tabIndex, arrow-key selection, and keeps a valid tab stop while filtering', () => {
+  const root = document.createElement('div');
+  const refs = Array.from({length: 13}, (_, i) => ({
+    name: `image${i + 1}`,
+    title: i === 5 ? 'Lighthouse' : `Frame ${i + 1}`,
+    preview: `/view?filename=img${i + 1}.png`,
+  }));
+
+  let picked = 'image2';
+  const renderPicker = (value = picked, none = false) => {
+    fillPicturePicker(root, {value, refs, none, label: 'Pick picture'}, (next) => {
+      picked = next;
+      renderPicker(next, none);
+    });
+  };
+  renderPicker('image2', false);
+
+  const list = findAll(root, (n) => n.getAttribute?.('role') === 'radiogroup')[0];
+  assert.ok(list);
+  const radios = () => findAll(list, (n) => n.getAttribute?.('role') === 'radio');
+
+  assert.equal(radios().length, 13);
+  assert.deepEqual(
+    radios().filter((r) => r.tabIndex === 0).map((r) => r.dataset.value),
+    ['image2'],
+  );
+  assert.equal(radios().filter((r) => r.tabIndex === -1).length, 12);
+
+  // ArrowRight selects image3 and moves focus
+  const r2 = radios().find((r) => r.dataset.value === 'image2');
+  r2.focus();
+  keydown(r2, 'ArrowRight');
+  assert.equal(picked, 'image3');
+  assert.deepEqual(
+    radios().filter((r) => r.tabIndex === 0).map((r) => r.dataset.value),
+    ['image3'],
+  );
+  assert.equal(document.activeElement?.dataset?.value, 'image3');
+
+  // End and Home navigation
+  keydown(document.activeElement, 'End');
+  assert.equal(picked, 'image13');
+  assert.equal(document.activeElement?.dataset?.value, 'image13');
+  keydown(document.activeElement, 'Home');
+  assert.equal(picked, 'image1');
+  assert.equal(document.activeElement?.dataset?.value, 'image1');
+
+  // Filtering when no option is selected (value='') still keeps exactly one tabIndex === 0 stop
+  renderPicker('', false);
+  const filter = findAll(root, (n) => n.classList?.contains('h3cp-filter'))[0];
+  assert.equal(filter.hidden, false);
+  filter.value = 'lighthouse';
+  filter.fire('input');
+  assert.deepEqual(radios().map((r) => r.dataset.value), ['image6']);
+  assert.deepEqual(radios().map((r) => r.tabIndex), [0]);
+
+  // Filtering when previously selected option is hidden still keeps a valid tabIndex === 0 stop
+  filter.value = '';
+  filter.fire('input');
+  renderPicker('image1', false);
+  radios()[0].hidden = true;
+  root._h3cpRadioGroup.sync('image1');
+  const enabledZero = radios().filter((r) => !r.hidden && r.tabIndex === 0);
+  assert.equal(enabledZero.length, 1);
+  assert.equal(enabledZero[0].dataset.value, 'image2');
+});
+
+test('ReferencePreparationPanel sheet layout radiogroup exposes single roving tab stop and arrow-key selection', async () => {
+  const row = {
+    key: 'char:mara',
+    name: 'Mara',
+    category: 'cast',
+    role: 'character',
+    status: 'missing',
+    input_fingerprint: 'a1',
+    included: true,
+    clips: ['A'],
+    prompt: 'Mara',
+    candidates: [],
+    existing_images: [],
+    prompt_parts: [{
+      id: 'layout',
+      label: 'Character sheet layout',
+      where: 'before',
+      enabled: true,
+      edited: false,
+      choice: 'human',
+      choices: ['human', 'creature', 'custom'],
+      default: 'Default layout',
+      text: 'Default layout',
+    }],
+  };
+  let committedChoice = null;
+  const editor = {
+    state: {boxes: [{id: 'A', frames: 48, cut: true}], reference_preparation: {version: 1, generate: {cast: true, locations: true, props: false}, assets: [], requests: []}},
+    readOnly: [],
+    selected: 0,
+    commit() {
+      const asset = editor.state.reference_preparation.assets.find((a) => a.key === row.key);
+      committedChoice = asset?.part_overrides?.layout?.choice ?? null;
+    },
+    inspectClip() {},
+    host: {
+      referenceContext: () => 'fixture',
+      referenceCatalog: async () => [row],
+      stillControls: async () => ({adapter: 'pixels'}),
+      viewUrl: () => '/image',
+    },
+  };
+  const panel = new ReferencePreparationPanel(editor);
+  panel.root.open = true;
+  await panel.refresh();
+
+  const group = findAll(panel.body, (n) => n.classList?.contains('h3cr-layouts'))[0];
+  assert.ok(group);
+  assert.equal(group.getAttribute('role'), 'radiogroup');
+  const radios = findAll(group, (n) => n.getAttribute?.('role') === 'radio');
+  assert.equal(radios.length, 3);
+  assert.deepEqual(radios.map((r) => r.tabIndex), [0, -1, -1]);
+  assert.deepEqual(radios.map((r) => r.getAttribute('aria-checked')), ['true', 'false', 'false']);
+
+  radios[0].focus();
+  keydown(radios[0], 'ArrowRight');
+  assert.equal(committedChoice, 'creature');
+  assert.deepEqual(radios.map((r) => r.tabIndex), [-1, 0, -1]);
+  assert.deepEqual(radios.map((r) => r.getAttribute('aria-checked')), ['false', 'true', 'false']);
+  assert.equal(document.activeElement, radios[1]);
+
+  keydown(radios[1], 'End');
+  assert.equal(committedChoice, 'custom');
+  assert.equal(radios[2].tabIndex, 0);
+  assert.equal(document.activeElement, radios[2]);
+
+  keydown(radios[2], 'Home');
+  assert.equal(radios[0].tabIndex, 0);
+  assert.equal(document.activeElement, radios[0]);
 });
 
 test('bindActionButton preserves keyboard focus on detail===0 clicks and only blurs pointers when opted in', () => {

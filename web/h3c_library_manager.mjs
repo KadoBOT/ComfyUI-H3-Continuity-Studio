@@ -1,10 +1,10 @@
 // Minimal Projects-only Library Manager modal (<dialog class="h3cl-dialog">).
 // Talks to /h3c/library/* via an injected host adapter so both `main` and RC share one UI.
-import {icon} from './h3c_icons.mjs?v=9ce49e53a35d';
-import {ensureFocusStyle} from './h3c_dom.mjs?v=356cc7a4ede4';
-import {bindTablist} from './h3c_a11y.mjs?v=97e937c12e85';
+import {icon} from './h3c_icons.mjs?v=1f3366d94644';
+import {ensureFocusStyle} from './h3c_dom.mjs?v=7a0ce54141c4';
+import {bindTablist} from './h3c_a11y.mjs?v=2aee169d3785';
 import {createModalFocusManager} from './h3c_focus_trap.mjs?v=a396242629cf';
-import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=3d605f5dd4a3';
+import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=5dedbf5b1a81';
 
 let nextLibraryId = 0;
 
@@ -60,7 +60,6 @@ const CSS = `
   background: #15171c; color: #dfe3ea; border: 1px solid #2c313c; border-radius: 6px;
   font: inherit;
 }
-.h3cl-search::placeholder { color: #aab1bd; }
 .h3cl-search:focus { border-color: #3d6bb8; }
 
 .h3cl-btn {
@@ -77,8 +76,8 @@ const CSS = `
 .h3cl-btn-primary:hover:not(:disabled) { background: #4777c6; border-color: #6b97e0; }
 .h3cl-btn-quiet { background: transparent; border-color: transparent; color: #aab1bd; padding: 4px 8px; }
 .h3cl-btn-quiet:hover:not(:disabled) { background: #252a33; color: #dfe3ea; border-color: transparent; }
-.h3cl-btn-danger { background: #c95454; border-color: #d96a6a; color: #fff; }
-.h3cl-btn-danger:hover:not(:disabled) { background: #d66060; border-color: #e47d7d; }
+.h3cl-btn-danger { background: #b83b3b; border-color: #c94c4c; color: #fff; }
+.h3cl-btn-danger:hover:not(:disabled) { background: #a33232; border-color: #b84242; }
 .h3cl-btn-danger-quiet { background: transparent; border-color: transparent; color: #e28b8b; padding: 4px 8px; }
 .h3cl-btn-danger-quiet:hover:not(:disabled) { background: rgba(201, 84, 84, 0.16); color: #ffb3b3; }
 
@@ -271,12 +270,15 @@ const CSS = `
 
 .h3cl-actions {
   flex: 0 0 auto; display: flex; align-items: center; gap: 2px;
-  opacity: 0.45; transition: opacity 0.1s;
 }
-.h3cl-row:hover .h3cl-actions,
-.h3cl-row:focus-within .h3cl-actions,
-.h3cl-row[data-focused="true"] .h3cl-actions,
-.h3cl-row[data-menu-open="true"] .h3cl-actions { opacity: 1; }
+.h3cl-actions .h3cl-btn-quiet {
+  color: var(--h3c-action-muted, #939cab);
+  transition: color 0.1s;
+}
+.h3cl-row:hover .h3cl-actions .h3cl-btn-quiet,
+.h3cl-row:focus-within .h3cl-actions .h3cl-btn-quiet,
+.h3cl-row[data-focused="true"] .h3cl-actions .h3cl-btn-quiet,
+.h3cl-row[data-menu-open="true"] .h3cl-actions .h3cl-btn-quiet { color: #dfe3ea; }
 .h3cl-actions .h3cl-btn { min-height: 26px; padding: 2px 7px; font-size: 12px; }
 .h3cl-menu {
   display: inline-flex; align-items: center; gap: 2px;
@@ -301,7 +303,7 @@ const CSS = `
   .h3cl-folder-actions .h3cl-btn, .h3cl-actions .h3cl-btn { min-height: 44px; padding: 8px 10px; }
   .h3cl-pin { width: 44px; height: 44px; }
   .h3cl-row { flex-wrap: wrap; padding: 10px 12px; min-height: 52px; }
-  .h3cl-actions { opacity: 1; width: 100%; justify-content: flex-end; }
+  .h3cl-actions { width: 100%; justify-content: flex-end; }
   .h3cl-folder-summary { min-height: 44px; padding: 10px 12px; flex-wrap: wrap; }
   .h3cl-folder-body .h3cl-row { padding-left: 16px; }
 }

@@ -1,7 +1,8 @@
 // Pure JS batch render step resolver (mirroring h3_continuity/batch_plan.py:resolve_steps)
 // and native <dialog class="h3cb-batch-dialog"> review modal.
 // No ComfyUI imports so Node tests run directly with tests/web/fake_dom.mjs.
-import { createLiveAnnouncer } from './h3c_a11y.mjs?v=97e937c12e85';
+import { createLiveAnnouncer } from './h3c_a11y.mjs?v=2aee169d3785';
+import {ensureFocusStyle} from './h3c_dom.mjs?v=7a0ce54141c4';
 
 const STYLE_ID = 'h3cb-batch-style';
 const AUTO_LAYER_STATUSES = new Set(['pending', 'waiting', 'next']);
@@ -217,6 +218,7 @@ function formatItemCost(frames, fps) {
 }
 
 function ensureStyle() {
+  ensureFocusStyle();
   if (typeof document === 'undefined' || !document.head || document.getElementById(STYLE_ID)) return;
   const style = document.createElement('style');
   style.id = STYLE_ID;
@@ -675,6 +677,7 @@ export function openBatchRenderDialog({
   const restoreFocus = opener ?? (typeof document !== 'undefined' ? document.activeElement : null);
   const titleId = `h3cb-batch-title-${++dialogSeq}`;
   const dialog = el('dialog', 'h3cb-batch-dialog');
+  dialog.setAttribute('data-h3c-surface', '');
   dialog.setAttribute('aria-labelledby', titleId);
   dialog.setAttribute('closedby', 'any');
 

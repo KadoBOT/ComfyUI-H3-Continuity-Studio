@@ -1,5 +1,7 @@
 // Reference chips, shared image lightbox, and picture pickers.
-import { decorateIcon, icon } from './h3c_icons.mjs?v=9ce49e53a35d';
+import { decorateIcon, icon } from './h3c_icons.mjs?v=1f3366d94644';
+import { ensureFocusStyle } from './h3c_dom.mjs?v=7a0ce54141c4';
+import { wireRadioGroup } from './h3c_a11y.mjs?v=2aee169d3785';
 
 const STYLE_ID = 'h3cp-style';
 const CSS = `
@@ -99,6 +101,7 @@ button .h3cp-image-chip.is-previewable { padding: 0; min-height: 0; border: 0; b
 `;
 
 function ensureStyle() {
+  ensureFocusStyle();
   if (document.getElementById?.(STYLE_ID)) return;
   const style = document.createElement('style');
   style.id = STYLE_ID;
@@ -143,6 +146,7 @@ export function openImageLightbox({
   closeActiveImageLightbox();
 
   const dialog = el('dialog', ['h3cr-lightbox', className].filter(Boolean).join(' '));
+  dialog.setAttribute('data-h3c-surface', '');
   dialog.setAttribute('aria-label', title ? `${title} preview` : 'Image preview');
 
   let finished = false;
@@ -458,8 +462,10 @@ const FILTER_AFTER = 12;
 export function fillPicturePicker(root, { value, refs, none = true, label }, onPick) {
   ensureStyle();
   root.classList.add('h3cp-picker');
-  let filter = root.querySelector(':scope > .h3cp-filter');
-  let list = root.querySelector(':scope > .h3cp-choices');
+  let filter = root.querySelector?.(':scope > .h3cp-filter')
+    ?? [...(root.children ?? [])].find((node) => node.classList?.contains('h3cp-filter')) ?? null;
+  let list = root.querySelector?.(':scope > .h3cp-choices')
+    ?? [...(root.children ?? [])].find((node) => node.classList?.contains('h3cp-choices')) ?? null;
   if (!filter || !list) {
     filter = el('input', 'h3cp-filter');
     filter.type = 'search';
@@ -471,6 +477,18 @@ export function fillPicturePicker(root, { value, refs, none = true, label }, onP
     root.replaceChildren(filter, list);
     root._h3cpPool = new Map();
     root._h3cpOrderSig = '';
+    root._h3cpRadioGroup?.destroy?.();
+    root._h3cpRadioGroup = wireRadioGroup({
+      container: list,
+      getItems: () => [...(list.children ?? [])].map((radio) => ({ key: radio.dataset?.value ?? '', radio })),
+      onSelect: (key) => { root._h3cpOnPick?.(key); },
+    });
+  } else if (!root._h3cpRadioGroup) {
+    root._h3cpRadioGroup = wireRadioGroup({
+      container: list,
+      getItems: () => [...(list.children ?? [])].map((radio) => ({ key: radio.dataset?.value ?? '', radio })),
+      onSelect: (key) => { root._h3cpOnPick?.(key); },
+    });
   }
   if (label && list.getAttribute('aria-label') !== label) list.setAttribute('aria-label', label);
   filter.hidden = refs.length <= FILTER_AFTER;
@@ -517,6 +535,7 @@ export function fillPicturePicker(root, { value, refs, none = true, label }, onP
     }
     if (root._h3cpOrderSig === orderParts && list.childNodes.length === nextNodes.length
       && nextNodes.every((node, i) => list.childNodes[i] === node)) {
+      root._h3cpRadioGroup?.sync(current);
       return;
     }
     // Keep unused pooled options out of the DOM only when the choice set itself changes.
@@ -525,6 +544,7 @@ export function fillPicturePicker(root, { value, refs, none = true, label }, onP
     }
     root._h3cpOrderSig = orderParts;
     list.replaceChildren(...nextNodes);
+    root._h3cpRadioGroup?.sync(current);
   };
   root.h3cpShow();
 }
