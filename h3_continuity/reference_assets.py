@@ -154,7 +154,7 @@ def _look_from(entity, position, index):
     return chosen
 
 
-def catalog(document, body=None):
+def catalog(document, body=None, *, parsed=None):
     state = validate(document.get('reference_preparation'))
     saved = {row['key']:row for row in state['assets']}
     boxes = document.get('boxes', [])
@@ -199,7 +199,7 @@ def catalog(document, body=None):
                      'name':'Composed scene — '+box['id'], 'description':'An unoccupied scene with the approved location and objects. '
                      'Keep room geometry, materials, lighting and object placement consistent.',
                      'sources':sources, 'pictures':[], 'clips':[ids[i] for i in member_indices], 'included':False, 'candidates':[]})
-    parsed_body = rules.parse(body['timeline']) if (body and body.get('workflow')) else None
+    parsed_body = (parsed if parsed is not None else rules.parse(body['timeline'])) if (body and body.get('workflow')) else None
     for row in rows:
         stored = saved.pop(row['key'], {})
         for key in ('included','prompt','seed','size','candidates','approved','slot','sources','include_character','input_sources','part_overrides'):
@@ -253,14 +253,14 @@ def required(document, box_id, body=None, *, rows=None):
             and box_id in r['clips'] and r['status'] not in ('approved','orphan')]
 
 
-def _row(document, key, body=None):
-    row = next((r for r in catalog(document,body) if r['key']==key), None)
+def _row(document, key, body=None, *, rows_by_key=None):
+    row = rows_by_key.get(key) if rows_by_key is not None else next((r for r in catalog(document,body) if r['key']==key), None)
     if not row or row['status']=='orphan':
         raise ValueError('Reference owner was removed; choose a current Story entity or scene.')
     return row
 
 
-def _approved_pixels(document, row, body):
+def _approved_pixels(document, row, body, *, parsed=None):
     if row['status']!='approved':
         raise ValueError('Approve '+row['name']+' before composing the scene.')
     accepted = row.get('approved') or {}
@@ -271,7 +271,8 @@ def _approved_pixels(document, row, body):
             raise ValueError('Approved '+row['name']+' image bytes changed.')
         return [dict(pin, roles=[row['role']+': '+row['name']], asset_key=row['key'],
                      approval_revision=accepted['revision'], **({'slot':row['slot']} if row.get('slot') else {}))]
-    parsed = rules.parse(body['timeline'])
+    if parsed is None:
+        parsed = rules.parse(body['timeline'])
     selection = dict(body, prompt=' '.join('@'+s for s in row['pictures']))
     index = next((i for i,b in enumerate(parsed.boxes) if b.id in row['clips']), 0)
     return [dict(ref,roles=[row['role']+': '+row['name']],asset_key=row['key'])
@@ -285,7 +286,8 @@ def prepare(body):
             raise ValueError('Reference generation needs a connected version-2 pixel recipe. Import images or connect an image generator.')
         document = json.loads(body['timeline'])
         parsed = rules.parse(body['timeline'])
-        row = _row(document, body['asset_key'], body)
+        rows_by_key = {r['key']: r for r in catalog(document, body, parsed=parsed)}
+        row = _row(document, body['asset_key'], body, rows_by_key=rows_by_key)
         for slot,value in row['input_sources'].items():
             if isinstance(value,dict) and 'unavailable' in value:
                 raise ValueError('Reference @'+slot+' is unavailable: '+str(value['unavailable']))
@@ -297,10 +299,10 @@ def prepare(body):
         prompt = body['prompt']
         if row['role']=='scene_layout':
             for key in row['sources']:
-                source = _row(document,key,body)
+                source = _row(document,key,body,rows_by_key=rows_by_key)
                 if source['category']=='cast' and not row.get('include_character'):
                     continue
-                refs.extend(_approved_pixels(document,source,body))
+                refs.extend(_approved_pixels(document,source,body,parsed=parsed))
             if not refs:
                 raise ValueError('Choose and approve location/object references before composing the scene.')
         elif row['category']=='locations':
@@ -316,11 +318,12 @@ def prepare(body):
                 ref['roles'] = ['identity' if ref['slot'] in identity else 'reference for '+row['name']]
             if row['role']=='appearance':
                 if not identity:
-                    base = _row(document,'entity:'+row['entity'],body)
-                    refs = _approved_pixels(document,base,body)+refs
+                    base = _row(document,'entity:'+row['entity'],body,rows_by_key=rows_by_key)
+                    refs = _approved_pixels(document,base,body,parsed=parsed)+refs
                 if not refs:
                     raise ValueError('Import or approve the original identity image for '+row['name']+' first.')
-        parts = [p for p in resolve_parts(document, row) if p['enabled']]
+        raw_parts = row['prompt_parts'] if 'prompt_parts' in row else resolve_parts(document, row)
+        parts = [p for p in raw_parts if p['enabled']]
         lines = lambda where: [p['text'].strip() for p in parts if p['where']==where and p['text'].strip()]
         before = lines('before')
         # A layout that says where the description goes gets it there; any other text comes first and the description follows.
