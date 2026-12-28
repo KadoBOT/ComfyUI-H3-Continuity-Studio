@@ -991,6 +991,386 @@ class DatasetExportTest(unittest.TestCase):
         self.assertEqual(by_created["2026-11-05T13:02:00"]["trim_start_frames"], 2)
         self.assertEqual(by_created["2026-11-05T13:02:00"]["kind"], "bridge")
 
+    def _build_extra_sequence(self, seq_name: str, *, rating: int = 5, tag: str = "keeper") -> tuple[str, dict, dict]:
+        seq_dir = os.path.join(self.tmp.name, "h3_sequences", seq_name)
+        os.makedirs(seq_dir, exist_ok=True)
+        seg1 = {
+            "index": 1,
+            "stem": "seg_0001",
+            "frames": 81,
+            "context_frames": 0,
+            "played": 81,
+            "carried_audio": False,
+            "latent_width": 832,
+            "latent_height": 480,
+            "audio_sample_rate": 48000,
+            "created": f"2026-11-05T08:00:00_{seq_name}",
+            "timeline": {"box": "b1", "seed": 444},
+            "generation": {"models": ["h3_base.safetensors"], "loras": []},
+            "video": {"file": "seg_0001.mp4", "fps": 24, "width": 832, "height": 480, "frames": 81},
+        }
+        seg2 = {
+            "index": 2,
+            "stem": "seg_0002",
+            "frames": 97,
+            "context_frames": 16,
+            "played": 81,
+            "carried_audio": True,
+            "carried_from": seg1["created"],
+            "latent_width": 832,
+            "latent_height": 480,
+            "audio_sample_rate": 48000,
+            "created": f"2026-11-05T08:01:00_{seq_name}",
+            "timeline": {"box": "b2", "seed": 555},
+            "generation": {"models": ["h3_base.safetensors"], "loras": []},
+            "video": {
+                "file": "seg_0002.mp4",
+                "fps": 24,
+                "width": 832,
+                "height": 480,
+                "frames": 81,
+                "overlap": {"file": "seg_0002_overlap.mp4", "frames": 4, "fps": 24},
+            },
+        }
+        manifest = {"version": 1, "name": seq_name, "segments": [seg1, seg2], "takes": []}
+        with open(os.path.join(seq_dir, "manifest.json"), "w", encoding="utf-8") as handle:
+            json.dump(manifest, handle, indent=2)
+        _write_fake_safetensors(os.path.join(seq_dir, "seg_0001.safetensors"), seg1)
+        _write_fake_safetensors(os.path.join(seq_dir, "seg_0002.safetensors"), seg2)
+        with open(os.path.join(seq_dir, "seg_0001.mp4"), "wb") as handle:
+            handle.write(b"MP4_EXTRA_1")
+        with open(os.path.join(seq_dir, "seg_0002.mp4"), "wb") as handle:
+            handle.write(b"MP4_EXTRA_2")
+        with open(os.path.join(seq_dir, "seg_0002_overlap.mp4"), "wb") as handle:
+            handle.write(b"MP4_EXTRA_OVERLAP")
+        marks = {
+            "version": 1,
+            "takes": {
+                seg1["created"]: {"rating": rating, "tag": tag},
+                seg2["created"]: {"rating": rating, "tag": tag},
+            },
+        }
+        with open(os.path.join(seq_dir, "takes_marks.json"), "w", encoding="utf-8") as handle:
+            json.dump(marks, handle, indent=1)
+        timeline = {
+            "version": 1,
+            "boxes": [
+                {"id": "b1", "frames": 81, "prompt": f"Opening shot for {seq_name}."},
+                {"id": "b2", "frames": 81, "prompt": f"Continuation shot for {seq_name}."},
+            ],
+        }
+        meta = {"id": f"proj_{seq_name}", "title": f"Project {seq_name}", "sequence": seq_name, "revision": 3}
+        return seq_dir, meta, timeline
+
+    def test_assign_sequence_splits_matches_training_dataset_module(self):
+        from tools.training.dataset import assign_sequence_splits as train_assign
+
+        for names in (
+            [],
+            ["only_one"],
+            ["alpha", "beta"],
+            ["seq_a", "seq_b", "seq_c", "seq_d", "seq_e"],
+        ):
+            for frac in (0.0, 0.25, 0.4, 0.5):
+                for seed in (0, 42, 999):
+                    self.assertEqual(
+                        dataset_export.assign_sequence_splits(names, test_fraction=frac, seed=seed),
+                        train_assign(names, held_out_sequences=(), test_fraction=frac, seed=seed),
+                    )
+
+    def test_export_corpus_dataset_is_deterministic_leak_free_and_acquires_sorted_locks(self):
+        seq_a_dir, meta_a, tl_a = self._build_extra_sequence("alpha_seq")
+        seq_z_dir, meta_z, tl_z = self._build_extra_sequence("zeta_seq")
+        datasets_dir = os.path.join(self.tmp.name, "h3_datasets")
+
+        projects_by_id = {
+            "proj_z": {"id": "proj_z", "title": "Zeta", "sequence": "zeta_seq", "revision": 2, "timeline": tl_z},
+            "proj_demo": {
+                "id": "proj_demo",
+                "title": self.project_meta["title"],
+                "sequence": "demo_seq",
+                "revision": 7,
+                "timeline": self.timeline,
+            },
+            "proj_a": {"id": "proj_a", "title": "Alpha", "sequence": "alpha_seq", "revision": 1, "timeline": tl_a},
+        }
+        lock_events: list[tuple[str, str]] = []
+
+        @contextlib.contextmanager
+        def _fake_read_lock(folder: str):
+            lock_events.append(("enter", os.path.basename(folder)))
+            try:
+                yield
+            finally:
+                lock_events.append(("exit", os.path.basename(folder)))
+
+        fake_project_store = types.SimpleNamespace(
+            LOCK=contextlib.nullcontext(),
+            _validate_id=lambda pid, label="project_id": pid,
+            load_current=lambda pid: projects_by_id.get(pid),
+        )
+        fake_nodes = types.SimpleNamespace(
+            sequences_root=lambda: os.path.join(self.tmp.name, "h3_sequences"),
+            sequence_read_lock=_fake_read_lock,
+        )
+        fake_store = types.SimpleNamespace(
+            sequence_dir=lambda root, name: os.path.join(root, name),
+        )
+        fake_folder_paths = types.SimpleNamespace(
+            get_output_directory=lambda: self.tmp.name,
+        )
+        fake_library_service = types.SimpleNamespace(
+            list_projects=lambda **kwargs: {"projects": [{"id": "proj_z"}, {"id": "proj_a"}]},
+        )
+
+        with mock.patch.dict(
+            sys.modules,
+            {
+                "folder_paths": fake_folder_paths,
+                "h3_continuity.project_store": fake_project_store,
+                "h3_continuity.nodes": fake_nodes,
+                "h3_continuity.store": fake_store,
+                "h3_continuity.library_service": fake_library_service,
+            },
+        ):
+            # Pass project_ids in reverse sequence order to verify sorted lock acquisition and determinism
+            res1 = dataset_export.export_corpus_dataset(
+                project_ids=["proj_z", "proj_demo", "proj_a"],
+                output_dir="corpus_1",
+                min_rating=4,
+                test_fraction=0.34,
+                split_seed=42,
+            )
+            entered = [name for ev, name in lock_events if ev == "enter"]
+            exited = [name for ev, name in lock_events if ev == "exit"]
+            self.assertEqual(entered, ["alpha_seq", "demo_seq", "zeta_seq"])
+            self.assertEqual(exited, ["zeta_seq", "demo_seq", "alpha_seq"])
+
+            res2 = dataset_export.export_corpus_dataset(
+                project_ids=["proj_a", "proj_z", "proj_demo"],
+                output_dir="corpus_2",
+                min_rating=4,
+                test_fraction=0.34,
+                split_seed=42,
+            )
+
+            # Folder export packages all active projects in the folder
+            res_folder = dataset_export.export_corpus_dataset(
+                folder="Curated",
+                output_dir="corpus_folder",
+                min_rating=4,
+            )
+
+        self.assertTrue(res1["ok"])
+        self.assertEqual(res1["output_dir"], os.path.realpath(os.path.join(datasets_dir, "corpus_1")))
+        self.assertEqual(res1["sample_count"], 7)  # 2 alpha + 3 demo + 2 zeta
+        self.assertEqual(res_folder["folder"], "Curated")
+        self.assertEqual(res_folder["sample_count"], 4)
+
+        # Manifests must be byte-for-byte identical regardless of project_ids input order
+        with open(res1["manifest_path"], encoding="utf-8") as f1, open(res2["manifest_path"], encoding="utf-8") as f2:
+            self.assertEqual(f1.read(), f2.read())
+
+        records = self._read_jsonl(res1["manifest_path"])
+        sample_ids = [r["sample_id"] for r in records]
+        self.assertEqual(len(sample_ids), len(set(sample_ids)), "sample_id must have zero collisions")
+        for r in records:
+            self.assertTrue(r["sample_id"].startswith(f"{r['sequence']}_"))
+            self.assertIn(r["project_id"], ("proj_a", "proj_demo", "proj_z"))
+            self.assertIn(r["split"], ("train", "test"))
+
+        # Verify zero sequence leakage across train/test splits
+        train_seqs = {r["sequence"] for r in records if r["split"] == "train"}
+        test_seqs = {r["sequence"] for r in records if r["split"] == "test"}
+        self.assertTrue(train_seqs, "train split must be non-empty")
+        self.assertTrue(test_seqs, "test split must be non-empty")
+        self.assertEqual(train_seqs & test_seqs, set(), "zero sequence leakage between train and test")
+
+        # Verify dataset.json preserves h3c-dataset-v1 compatibility + projects & splits
+        with open(res1["metadata_path"], encoding="utf-8") as handle:
+            meta_json = json.load(handle)
+        self.assertEqual(meta_json["format"], dataset_export.DATASET_FORMAT)
+        self.assertEqual(meta_json["version"], dataset_export.DATASET_VERSION)
+        self.assertIn("project", meta_json)
+        self.assertEqual(len(meta_json["projects"]), 3)
+        self.assertEqual(sorted(meta_json["splits"]["train_sequences"]), sorted(train_seqs))
+        self.assertEqual(sorted(meta_json["splits"]["test_sequences"]), sorted(test_seqs))
+        self.assertEqual(meta_json["splits"]["counts"]["train"] + meta_json["splits"]["counts"]["test"], 7)
+
+    def test_cli_multi_sequence_dir_produces_valid_corpus_bundle(self):
+        seq_b_dir, _, _ = self._build_extra_sequence("beta_seq")
+        cli_out = os.path.join(self.tmp.name, "exports", "cli_multi_seq")
+        repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+        proc = subprocess.run(
+            [
+                sys.executable,
+                os.path.join(repo_root, "tools", "export_dataset.py"),
+                "--sequence-dir",
+                self.seq_dir,
+                "--sequence-dir",
+                seq_b_dir,
+                "--output",
+                cli_out,
+                "--min-rating",
+                "4",
+                "--test-fraction",
+                "0.5",
+                "--split-seed",
+                "7",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+        summary = json.loads(proc.stdout)
+        self.assertTrue(summary["ok"])
+        self.assertEqual(summary["sample_count"], 5)
+        self.assertEqual(len(summary["splits"]["train_sequences"]), 1)
+        self.assertEqual(len(summary["splits"]["test_sequences"]), 1)
+        records = self._read_jsonl(summary["manifest_path"])
+        self.assertEqual(len(records), 5)
+        self.assertEqual(len({r["sample_id"] for r in records}), 5)
+
+    def test_corpus_deduplicates_two_projects_sharing_one_sequence_folder(self):
+        """Two projects pointing at the same sequence folder must not export duplicate samples."""
+        seq_b_dir, _, timeline_b = self._build_extra_sequence("beta_seq")
+        out_dir = os.path.join(self.tmp.name, "exports", "shared_seq_corpus")
+
+        # Pass two projects referencing self.seq_dir (including a non-normalized path with ./),
+        # plus a distinct second sequence so splits are also exercised.
+        alt_seq_dir = os.path.join(self.seq_dir, ".")
+        res = dataset_export.export_sequences_dataset(
+            [
+                {
+                    "sequence_folder": self.seq_dir,
+                    "project_metadata": {"id": "proj_orig", "title": "Original", "sequence": "demo_seq", "revision": 1},
+                    "timeline": self.timeline,
+                },
+                {
+                    "sequence_folder": alt_seq_dir,
+                    "project_metadata": {"id": "proj_branch", "title": "Branched", "sequence": "demo_seq", "revision": 2},
+                    "timeline": self.timeline,
+                },
+                {
+                    "sequence_folder": seq_b_dir,
+                    "project_metadata": {"id": "proj_beta", "title": "Beta", "sequence": "beta_seq", "revision": 1},
+                    "timeline": timeline_b,
+                },
+            ],
+            out_dir,
+            min_rating=4,
+            test_fraction=0.5,
+            split_seed=42,
+        )
+
+        self.assertTrue(res["ok"])
+        # demo_seq has 3 samples (min_rating=4) and beta_seq has 2 -> 5 total, NOT 8
+        self.assertEqual(res["sample_count"], 5)
+        records = self._read_jsonl(res["manifest_path"])
+        self.assertEqual(len(records), 5)
+        created_values = [r["created"] for r in records]
+        self.assertEqual(len(created_values), len(set(created_values)), "manifest must not contain duplicate created timestamps")
+
+        # proj_branch sorts before proj_orig alphabetically, so proj_branch exports 3 and proj_orig skips them as duplicates
+        orig_dups = [
+            s for s in res["skipped"]
+            if s.get("project_id") == "proj_orig" and s.get("reason") == "duplicate_created"
+        ]
+        self.assertGreaterEqual(len(orig_dups), 3)
+
+        by_pid = {p["id"]: p for p in res["projects"]}
+        self.assertEqual(by_pid["proj_branch"]["sample_count"], 3)
+        self.assertEqual(by_pid["proj_orig"]["sample_count"], 0)
+        self.assertEqual(by_pid["proj_beta"]["sample_count"], 2)
+
+    def test_corpus_preserves_359_kind_and_partial_patch_hardening(self):
+        """Corpus exports must enforce #359 include_kinds, include_partial_patches, video-tensor validation, and metadata."""
+        seq_b_dir, _, timeline_b = self._build_extra_sequence("hardened_seq")
+
+        # Add a bridge take and a partial-window patch take to seq_b_dir/takes/
+        bridge_entry = {
+            "index": 1,
+            "stem": "bridge_0001",
+            "frames": 33,
+            "context_frames": 16,
+            "played": 17,
+            "created": "2026-12-27T11:00:00Z",
+            "timeline": {"box": "b1", "bridge": "br1", "seed": 77, "prompt": "Bridge prompt"},
+        }
+        _write_fake_safetensors(
+            os.path.join(seq_b_dir, "takes", "20261227_110000_bridge", "bridge_0001.safetensors"),
+            bridge_entry,
+        )
+        partial_patch_entry = {
+            "index": 1,
+            "stem": "patch_0001",
+            "frames": 25,
+            "context_frames": 0,
+            "played": 25,
+            "latent_is_full_clip": False,
+            "created": "2026-12-27T11:01:00Z",
+            "timeline": {"box": "b1", "patch": "p1", "seed": 88, "prompt": "Partial patch prompt"},
+        }
+        _write_fake_safetensors(
+            os.path.join(seq_b_dir, "takes", "20261227_110100_patch", "patch_0001.safetensors"),
+            partial_patch_entry,
+        )
+        # Add a corrupt/audio-only safetensors missing the "video" tensor
+        no_video_entry = {
+            "index": 1,
+            "stem": "novid_0001",
+            "frames": 49,
+            "context_frames": 0,
+            "played": 49,
+            "created": "2026-12-27T11:02:00Z",
+            "timeline": {"box": "b1", "seed": 99, "prompt": "Missing video tensor"},
+        }
+        _write_fake_safetensors(
+            os.path.join(seq_b_dir, "takes", "20261227_110200_novid", "novid_0001.safetensors"),
+            no_video_entry,
+            tensors={"audio": b"\x01" * 8},
+        )
+
+        # Default export excludes bridges, partial patches, and missing-video-tensor takes
+        out_default = os.path.join(self.tmp.name, "exports", "corpus_359_default")
+        res_default = dataset_export.export_sequences_dataset(
+            [
+                {"sequence_folder": self.seq_dir, "project_metadata": {"id": "p1", "sequence": "demo_seq"}, "timeline": self.timeline},
+                {"sequence_folder": seq_b_dir, "project_metadata": {"id": "p2", "sequence": "hardened_seq"}, "timeline": timeline_b},
+            ],
+            out_default,
+        )
+        default_records = self._read_jsonl(res_default["manifest_path"])
+        default_stems = {r["stem"] for r in default_records}
+        self.assertNotIn("bridge_0001", default_stems)
+        self.assertNotIn("patch_0001", default_stems)
+        self.assertNotIn("novid_0001", default_stems)
+        for rec in default_records:
+            self.assertIn("kind", rec)
+            self.assertIn("latent_is_full_clip", rec)
+        skip_reasons = {s["stem"]: s["reason"] for s in res_default["skipped"] if s.get("stem")}
+        self.assertEqual(skip_reasons.get("bridge_0001"), "excluded_kind")
+        self.assertEqual(skip_reasons.get("patch_0001"), "partial_patch_latent")
+        self.assertEqual(skip_reasons.get("novid_0001"), "missing_video_tensor")
+
+        # Opting into bridge + patch + partial patches exports them while still rejecting missing_video_tensor
+        out_all = os.path.join(self.tmp.name, "exports", "corpus_359_all")
+        res_all = dataset_export.export_sequences_dataset(
+            [
+                {"sequence_folder": self.seq_dir, "project_metadata": {"id": "p1", "sequence": "demo_seq"}, "timeline": self.timeline},
+                {"sequence_folder": seq_b_dir, "project_metadata": {"id": "p2", "sequence": "hardened_seq"}, "timeline": timeline_b},
+            ],
+            out_all,
+            include_kinds=["box", "layer", "bridge", "patch"],
+            include_partial_patches=True,
+        )
+        all_records = {r["stem"]: r for r in self._read_jsonl(res_all["manifest_path"])}
+        self.assertEqual(all_records["bridge_0001"]["kind"], "bridge")
+        self.assertEqual(all_records["patch_0001"]["kind"], "patch")
+        self.assertIs(all_records["patch_0001"]["latent_is_full_clip"], False)
+        self.assertNotIn("novid_0001", all_records)
+
 
 if __name__ == "__main__":
     unittest.main()
