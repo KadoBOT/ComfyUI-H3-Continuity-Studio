@@ -367,7 +367,7 @@ boundaries and native validation messages explain the technical problem.
 ## Complete Whisper attachment and sparse references
 
 The bundle's `whisper-source30` example (local file
-[`examples/whisper-source30.json`](../examples/whisper-source30.json)) is a complete
+[`examples/projects/whisper-source30.json`](../examples/projects/whisper-source30.json)) is a complete
 **preparation** body with three boxes, a normalized attachment, synchronized
 audio1 and a computed IMAGE linked to the sparse logical slot `images.image9`.
 The example uses a generated solid image as an executable reference computation;
