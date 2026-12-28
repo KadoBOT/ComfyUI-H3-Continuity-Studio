@@ -207,11 +207,33 @@ class LoRAFormattingAndManifestTests(unittest.TestCase):
     def test_shipped_manifest_verifies_hashes_and_budget(self) -> None:
         report = train_pkg.verify_manifest(MANIFEST_PATH, root=REPO_ROOT, weights_dir=WEIGHTS_DIR)
         self.assertTrue(report["ok"])
-        self.assertGreaterEqual(report["artifacts_verified"], 4)
+        self.assertEqual(report["bundled_verified_count"], 3)
+        self.assertEqual(report["external_verified_count"], 0)
+        self.assertEqual(report["external_unpublished_count"], 1)
+        self.assertEqual(report["artifacts_verified"], 3)
+        self.assertEqual(
+            set(report["bundled_verified"]),
+            {
+                "h3_vae_roundtrip_calibrator_v1.safetensors",
+                "h3_seam_continuity_lora_v1.safetensors",
+                "h3_seam_transition_adapter_v1.safetensors",
+            },
+        )
+        self.assertEqual(report["external_verified"], [])
+        self.assertEqual(report["external_unpublished"], ["h3_antiburn_universal_v1.safetensors"])
         self.assertLess(report["bundled_total_bytes"], 5 * 1024 * 1024)
 
-        # CLI verify-manifest returns 0
+        # CLI verify-manifest returns 0 in default offline mode
         self.assertEqual(training_cli.main(["verify-manifest"]), 0)
+
+        # Strict external mode must fail while antiburn LoRA is unpublished
+        with self.assertRaises(ValueError):
+            train_pkg.verify_manifest(
+                MANIFEST_PATH,
+                root=REPO_ROOT,
+                weights_dir=WEIGHTS_DIR,
+                strict_external=True,
+            )
 
     def test_package_artifact_writes_manifest_and_detects_tampering(self) -> None:
         recipe = train_cfg.load_recipe(CONFIGS_DIR / "seam_continuity_lora.yaml")
@@ -245,6 +267,221 @@ class LoRAFormattingAndManifestTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 train_pkg.verify_manifest(m_path, root=REPO_ROOT, weights_dir=w_dir)
 
+    def test_package_artifact_validates_and_rejects_bad_artifacts_for_all_kinds(self) -> None:
+        from h3_continuity import learned_continuity as lc
+
+        cal_recipe = train_cfg.load_recipe(CONFIGS_DIR / "vae_roundtrip_calibrator.yaml")
+        seam_recipe = train_cfg.load_recipe(CONFIGS_DIR / "seam_transition_adapter.yaml")
+        lora_recipe = train_cfg.load_recipe(CONFIGS_DIR / "seam_continuity_lora.yaml")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            w_dir = tmp_dir / "weights"
+            m_path = w_dir / "manifest.json"
+
+            # Valid vae_calibrator and seam_adapter artifacts package cleanly
+            valid_cal = tmp_dir / "valid_cal.safetensors"
+            lc.save_vae_calibrator_bundle(
+                lc.PhasePhotometricProjector(hidden_dim=48),
+                lc.H3LatentRoundtripCalibrator(hidden_channels=64),
+                valid_cal,
+            )
+            cal_entry = train_pkg.package_artifact(
+                cal_recipe,
+                valid_cal,
+                manifest_path=m_path,
+                weights_dir=w_dir,
+                copy_to_weights_dir=True,
+                root=REPO_ROOT,
+            )
+            self.assertEqual(cal_entry["kind"], "vae_calibrator")
+
+            valid_seam = tmp_dir / "valid_seam.safetensors"
+            lc.save_seam_transition_adapter(
+                lc.H3SeamTransitionAdapter(window_tokens=6, rank_channels=32),
+                valid_seam,
+            )
+            seam_entry = train_pkg.package_artifact(
+                seam_recipe,
+                valid_seam,
+                manifest_path=m_path,
+                weights_dir=w_dir,
+                copy_to_weights_dir=True,
+                root=REPO_ROOT,
+            )
+            self.assertEqual(seam_entry["kind"], "seam_adapter")
+
+            manifest_before = m_path.read_text(encoding="utf-8")
+            cal_bytes_before = (w_dir / cal_recipe.artifact_filename).read_bytes()
+            seam_bytes_before = (w_dir / seam_recipe.artifact_filename).read_bytes()
+
+            # 1. Corrupt safetensors files rejected for all 3 kinds
+            corrupt = tmp_dir / "corrupt.safetensors"
+            corrupt.write_bytes(b"not a valid safetensors payload")
+            for recipe in (cal_recipe, seam_recipe, lora_recipe):
+                with self.assertRaises(ValueError):
+                    train_pkg.package_artifact(
+                        recipe,
+                        corrupt,
+                        manifest_path=m_path,
+                        weights_dir=w_dir,
+                        copy_to_weights_dir=True,
+                        root=REPO_ROOT,
+                    )
+
+            # 2. Wrong-shape vae_calibrator (hidden_channels=32 vs recipe's 64) rejected
+            wrong_shape_cal = tmp_dir / "wrong_shape_cal.safetensors"
+            lc.save_vae_calibrator_bundle(
+                lc.PhasePhotometricProjector(hidden_dim=48),
+                lc.H3LatentRoundtripCalibrator(hidden_channels=32),
+                wrong_shape_cal,
+            )
+            with self.assertRaises(ValueError):
+                train_pkg.package_artifact(
+                    cal_recipe,
+                    wrong_shape_cal,
+                    manifest_path=m_path,
+                    weights_dir=w_dir,
+                    copy_to_weights_dir=True,
+                    root=REPO_ROOT,
+                )
+
+            # 3. NaN-containing vae_calibrator rejected
+            nan_cal_proj = lc.PhasePhotometricProjector(hidden_dim=48)
+            with torch.no_grad():
+                nan_cal_proj.mlp_in.weight.fill_(float("nan"))
+            nan_cal = tmp_dir / "nan_cal.safetensors"
+            lc.save_vae_calibrator_bundle(
+                nan_cal_proj,
+                lc.H3LatentRoundtripCalibrator(hidden_channels=64),
+                nan_cal,
+            )
+            with self.assertRaises(ValueError):
+                train_pkg.package_artifact(
+                    cal_recipe,
+                    nan_cal,
+                    manifest_path=m_path,
+                    weights_dir=w_dir,
+                    copy_to_weights_dir=True,
+                    root=REPO_ROOT,
+                )
+
+            # 4. Wrong-shape seam_adapter (rank_channels=16 vs recipe's 32) rejected
+            wrong_shape_seam = tmp_dir / "wrong_shape_seam.safetensors"
+            lc.save_seam_transition_adapter(
+                lc.H3SeamTransitionAdapter(window_tokens=6, rank_channels=16),
+                wrong_shape_seam,
+            )
+            with self.assertRaises(ValueError):
+                train_pkg.package_artifact(
+                    seam_recipe,
+                    wrong_shape_seam,
+                    manifest_path=m_path,
+                    weights_dir=w_dir,
+                    copy_to_weights_dir=True,
+                    root=REPO_ROOT,
+                )
+
+            # 5. NaN-containing seam_adapter rejected
+            nan_seam_mod = lc.H3SeamTransitionAdapter(window_tokens=6, rank_channels=32)
+            with torch.no_grad():
+                nan_seam_mod.in_proj.weight.fill_(float("nan"))
+            nan_seam = tmp_dir / "nan_seam.safetensors"
+            lc.save_seam_transition_adapter(nan_seam_mod, nan_seam)
+            with self.assertRaises(ValueError):
+                train_pkg.package_artifact(
+                    seam_recipe,
+                    nan_seam,
+                    manifest_path=m_path,
+                    weights_dir=w_dir,
+                    copy_to_weights_dir=True,
+                    root=REPO_ROOT,
+                )
+
+            # 6. NaN-containing dit_lora rejected
+            nan_modules = {
+                (b, p): (torch.full((4, 16), float("nan")), torch.randn(16, 4), 4.0)
+                for b in lora_recipe.model["target_blocks"]
+                for p in lora_recipe.model["target_projections"]
+            }
+            nan_lora = tmp_dir / "nan_lora.safetensors"
+            save_file(train_pkg.format_comfyui_lora_state_dict(nan_modules), str(nan_lora))
+            with self.assertRaises(ValueError):
+                train_pkg.package_artifact(
+                    lora_recipe,
+                    nan_lora,
+                    manifest_path=m_path,
+                    weights_dir=w_dir,
+                    copy_to_weights_dir=True,
+                    root=REPO_ROOT,
+                )
+
+            # Rejected calls must leave manifest.json and weights_dir completely untouched
+            self.assertEqual(m_path.read_text(encoding="utf-8"), manifest_before)
+            self.assertEqual((w_dir / cal_recipe.artifact_filename).read_bytes(), cal_bytes_before)
+            self.assertEqual((w_dir / seam_recipe.artifact_filename).read_bytes(), seam_bytes_before)
+            self.assertFalse((w_dir / lora_recipe.artifact_filename).exists())
+
+    def test_verify_manifest_external_modes_and_local_dir_checks(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            ext_dir = tmp_dir / "ext_loras"
+            ext_dir.mkdir()
+            ext_file = ext_dir / "h3_antiburn_universal_v1.safetensors"
+            ext_file.write_bytes(b"synthetic-external-lora-payload")
+            ext_size = ext_file.stat().st_size
+            ext_sha = train_pkg.sha256_file(ext_file)
+
+            def _write_manifest(entry_overrides: dict) -> Path:
+                base = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
+                base["artifacts"]["h3_antiburn_universal_v1.safetensors"].update(entry_overrides)
+                mp = tmp_dir / "manifest.json"
+                mp.write_text(json.dumps(base, indent=2), encoding="utf-8")
+                return mp
+
+            # Published external entry missing size_bytes, sha256, or download_url must fail
+            for bad_override in (
+                {"external_status": "published", "size_bytes": None, "sha256": ext_sha, "download_url": "https://example.com/a.safetensors"},
+                {"external_status": "published", "size_bytes": ext_size, "sha256": None, "download_url": "https://example.com/a.safetensors"},
+                {"external_status": "published", "size_bytes": ext_size, "sha256": "not-hex", "download_url": "https://example.com/a.safetensors"},
+                {"external_status": "published", "size_bytes": ext_size, "sha256": ext_sha, "download_url": None},
+            ):
+                mp = _write_manifest(bad_override)
+                with self.assertRaises(ValueError):
+                    train_pkg.verify_manifest(mp, root=REPO_ROOT, weights_dir=WEIGHTS_DIR)
+
+            # Valid published external entry passes in normal, strict, and external-dir modes
+            mp_pub = _write_manifest(
+                {
+                    "external_status": "published",
+                    "size_bytes": ext_size,
+                    "sha256": ext_sha,
+                    "download_url": "https://example.com/h3_antiburn_universal_v1.safetensors",
+                }
+            )
+            rep = train_pkg.verify_manifest(
+                mp_pub,
+                root=REPO_ROOT,
+                weights_dir=WEIGHTS_DIR,
+                external_dir=ext_dir,
+                strict_external=True,
+            )
+            self.assertTrue(rep["ok"])
+            self.assertEqual(rep["bundled_verified_count"], 3)
+            self.assertEqual(rep["external_verified_count"], 1)
+            self.assertEqual(rep["external_unpublished_count"], 0)
+            self.assertEqual(rep["external_verified"], ["h3_antiburn_universal_v1.safetensors"])
+
+            # Mutating the local external file must fail --external-dir verification
+            ext_file.write_bytes(b"synthetic-external-lora-TAMPERED")
+            with self.assertRaises(ValueError):
+                train_pkg.verify_manifest(
+                    mp_pub,
+                    root=REPO_ROOT,
+                    weights_dir=WEIGHTS_DIR,
+                    external_dir=ext_dir,
+                )
+
     def test_evaluate_cli_invariants_on_bundled_weights(self) -> None:
         cases = (
             ("seam_continuity_lora.yaml", "h3_seam_continuity_lora_v1.safetensors"),
@@ -254,6 +491,33 @@ class LoRAFormattingAndManifestTests(unittest.TestCase):
         for recipe_name, weight_name in cases:
             report = train_eval.evaluate_artifact_cpu_invariants(CONFIGS_DIR / recipe_name, WEIGHTS_DIR / weight_name)
             self.assertTrue(report["all_finite"], f"Non-finite tensors in {weight_name}")
+
+    def test_runtime_loaders_resolve_from_manifest_and_verify_hash(self) -> None:
+        from h3_continuity import learned_continuity as lc
+
+        # All 3 default loaders call load_weights_manifest and pass verify_hash=True
+        with mock.patch.object(lc, "load_weights_manifest", wraps=lc.load_weights_manifest) as spy_manifest:
+            lc.load_vae_roundtrip_calibrator(use_cache=False, verify_hash=True)
+            lc.load_seam_transition_adapter(use_cache=False, verify_hash=True)
+            lc.load_seam_continuity_lora_tensors(use_cache=False, verify_hash=True)
+            self.assertGreaterEqual(spy_manifest.call_count, 3)
+
+        # verify_hash=True must fail when manifest digest disagrees with disk file
+        bad_manifest = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
+        for fname in (
+            "h3_vae_roundtrip_calibrator_v1.safetensors",
+            "h3_seam_transition_adapter_v1.safetensors",
+            "h3_seam_continuity_lora_v1.safetensors",
+        ):
+            bad_manifest["artifacts"][fname]["sha256"] = "0" * 64
+
+        with mock.patch.object(lc, "load_weights_manifest", return_value=bad_manifest):
+            with self.assertRaises(ValueError):
+                lc.load_vae_roundtrip_calibrator(use_cache=False, verify_hash=True)
+            with self.assertRaises(ValueError):
+                lc.load_seam_transition_adapter(use_cache=False, verify_hash=True)
+            with self.assertRaises(ValueError):
+                lc.load_seam_continuity_lora_tensors(use_cache=False, verify_hash=True)
 
 
 class SmokeSpecsAndRequirementsIsolationTests(unittest.TestCase):
@@ -272,6 +536,36 @@ class SmokeSpecsAndRequirementsIsolationTests(unittest.TestCase):
             self.assertIn("h3_antiburn_universal_v1.safetensors", refs)
             report = smoke.validate_spec_weights(spec, manifest_path=MANIFEST_PATH, root=REPO_ROOT)
             self.assertEqual(report["weights"][0]["recipe"], "configs/training/antiburn_universal_lora.yaml")
+            self.assertEqual(report["weights"][0]["external_status"], "unpublished")
+            self.assertFalse(report["weights"][0]["local_verified"])
+
+        # Local external LoRA verification via validate_spec_weights
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            ext_dir = tmp_dir / "loras"
+            ext_dir.mkdir()
+            ext_file = ext_dir / "h3_antiburn_universal_v1.safetensors"
+            ext_file.write_bytes(b"local-antiburn-payload")
+            ext_manifest = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
+            ext_manifest["artifacts"]["h3_antiburn_universal_v1.safetensors"].update(
+                {
+                    "external_status": "published",
+                    "size_bytes": ext_file.stat().st_size,
+                    "sha256": train_pkg.sha256_file(ext_file),
+                    "download_url": "https://example.com/h3_antiburn_universal_v1.safetensors",
+                }
+            )
+            mp = tmp_dir / "manifest.json"
+            mp.write_text(json.dumps(ext_manifest, indent=2), encoding="utf-8")
+
+            spec = json.loads((smoke_dir / "s1_antiburn03.json").read_text(encoding="utf-8"))
+            ok_report = smoke.validate_spec_weights(spec, manifest_path=mp, root=REPO_ROOT, external_dir=ext_dir)
+            self.assertEqual(ok_report["weights"][0]["external_status"], "published")
+            self.assertTrue(ok_report["weights"][0]["local_verified"])
+
+            ext_file.write_bytes(b"corrupted-local-antiburn")
+            with self.assertRaises(ValueError):
+                smoke.validate_spec_weights(spec, manifest_path=mp, root=REPO_ROOT, external_dir=ext_dir)
 
         # Unknown weight in a smoke spec must fail validation
         bad_spec = {"arms": {"x": {"graph": {"n": {"inputs": {"lora_name": "unregistered_lora.safetensors"}}}}}}

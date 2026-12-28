@@ -50,7 +50,25 @@ def extract_weight_references(spec):
     return sorted(found)
 
 
-def validate_spec_weights(spec, *, manifest_path=MANIFEST_PATH, root=ROOT):
+_SHA256_HEX_RE = re.compile(r"^[0-9a-fA-F]{64}$")
+
+
+def _find_local_external_weight(filename, *, manifest_path, external_dir=None):
+    if external_dir is not None:
+        candidate = Path(external_dir) / filename
+        return candidate if candidate.is_file() else None
+    candidates = []
+    comfy_root = os.environ.get("COMFY_ROOT")
+    if comfy_root:
+        candidates.append(Path(comfy_root) / "models" / "loras" / filename)
+    candidates.append(Path(manifest_path).parent / filename)
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def validate_spec_weights(spec, *, manifest_path=MANIFEST_PATH, root=ROOT, external_dir=None):
     """Verify every ``.safetensors`` referenced by ``spec`` exists in ``manifest.json`` with a valid recipe."""
     refs = extract_weight_references(spec)
     if not refs:
@@ -69,14 +87,61 @@ def validate_spec_weights(spec, *, manifest_path=MANIFEST_PATH, root=ROOT):
         recipe_rel = entry.get("recipe")
         if not recipe_rel or not (root_path / recipe_rel).is_file():
             raise FileNotFoundError(f"Manifest entry for {filename!r} points to missing recipe {recipe_rel!r}")
-        if entry.get("storage") == "bundled":
+        storage = entry.get("storage")
+        if storage == "bundled":
             wpath = mpath.parent / filename
             if not wpath.is_file():
                 raise FileNotFoundError(f"Bundled weight {filename!r} missing at {wpath}")
             actual_sha = hashlib.sha256(wpath.read_bytes()).hexdigest()
             if actual_sha != entry.get("sha256"):
                 raise ValueError(f"SHA-256 mismatch for bundled weight {filename!r}")
-        checked.append({"filename": filename, "recipe": recipe_rel, "storage": entry.get("storage")})
+            checked.append({
+                "filename": filename,
+                "recipe": recipe_rel,
+                "storage": storage,
+                "status": "verified",
+            })
+        elif storage == "external":
+            ext_status = entry.get("external_status") or "unpublished"
+            expected_sha = entry.get("sha256")
+            expected_size = entry.get("size_bytes")
+            download_url = entry.get("download_url")
+            if ext_status == "published":
+                if not isinstance(expected_size, int) or isinstance(expected_size, bool) or expected_size <= 0:
+                    raise ValueError(f"Published external weight {filename!r} has invalid size_bytes: {expected_size!r}")
+                if not isinstance(expected_sha, str) or not _SHA256_HEX_RE.match(expected_sha):
+                    raise ValueError(f"Published external weight {filename!r} has invalid sha256: {expected_sha!r}")
+                if not isinstance(download_url, str) or not download_url.strip():
+                    raise ValueError(f"Published external weight {filename!r} is missing download_url")
+            local_path = _find_local_external_weight(filename, manifest_path=mpath, external_dir=external_dir)
+            local_verified = False
+            if local_path is not None and isinstance(expected_sha, str) and expected_sha:
+                actual_sha = hashlib.sha256(local_path.read_bytes()).hexdigest()
+                if actual_sha.lower() != expected_sha.lower():
+                    raise ValueError(
+                        f"SHA-256 mismatch for local external weight {filename!r}: "
+                        f"expected {expected_sha}, got {actual_sha}"
+                    )
+                if expected_size is not None and local_path.stat().st_size != int(expected_size):
+                    raise ValueError(
+                        f"Size mismatch for local external weight {filename!r}: "
+                        f"expected {expected_size}, got {local_path.stat().st_size}"
+                    )
+                local_verified = True
+            item = {
+                "filename": filename,
+                "recipe": recipe_rel,
+                "storage": storage,
+                "external_status": ext_status,
+                "local_verified": local_verified,
+            }
+            if download_url:
+                item["download_url"] = download_url
+            if local_path is not None:
+                item["local_path"] = str(local_path)
+            checked.append(item)
+        else:
+            checked.append({"filename": filename, "recipe": recipe_rel, "storage": storage})
     return {"ok": True, "weights": checked}
 
 
@@ -781,6 +846,8 @@ def main(argv=None):
     parser.add_argument("--arm", action="append", help="render only these arms")
     parser.add_argument("--check-weights", action="store_true",
                         help="Validate referenced .safetensors weights against manifest and configs/training/ then exit")
+    parser.add_argument("--external-dir", default=None,
+                        help="Optional local directory containing external .safetensors weights to verify")
     parser.add_argument("--no-measure", action="store_true", help="skip temporal stability benchmarking and report.md")
     parser.add_argument("--plugin", action="append", help="optional benchmark metric plugin(s): ssim, lpips, face_similarity, all")
     parser.add_argument("--max-delta-e", type=float, default=None, help="threshold gate: max ΔE76")
@@ -792,7 +859,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     spec_path = Path(args.spec)
     spec = json.loads(spec_path.read_text(encoding="utf-8"))
-    weight_report = validate_spec_weights(spec)
+    weight_report = validate_spec_weights(spec, external_dir=args.external_dir)
     if args.check_weights:
         print(json.dumps({"spec": str(spec_path), **weight_report}, indent=2))
         return
