@@ -2,7 +2,7 @@
 // with no last slot. Every picture list shows them through the host's connected(), and the node loads them with
 // ComfyUI's Load Image.
 import * as model from './h3c_timeline_model.mjs?v=368cf386ba7a';
-import { openImageLightbox } from './h3c_reference_pictures.mjs?v=a9eb3900dd0e';
+import { openImageLightbox } from './h3c_reference_pictures.mjs?v=4be0ecf76c0d';
 import { decorateIcon, icon } from './h3c_icons.mjs?v=1f3366d94644';
 
 const FIRST_SLOT = 17;

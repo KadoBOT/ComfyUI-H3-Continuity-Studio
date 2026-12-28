@@ -399,8 +399,8 @@ test('ExpandedTimeline: live edge drag geometry + snap + readout, clip reorder, 
 
   // ArrowLeft nudges audio timing by -1 frame
   const afterMoveStart = editor.state.audio_clips[0].start;
-  const liveAudioBar = findAll(et.audioTrack, (n) => n.classList?.contains('h3cet-audio-clip'))[0];
-  liveAudioBar.dispatchEvent({ type: 'keydown', key: 'ArrowLeft', preventDefault() {}, stopPropagation() {} });
+  const liveAudioSelect = findAll(et.audioTrack, (n) => n.classList?.contains('h3cet-audio-select'))[0];
+  liveAudioSelect.dispatchEvent({ type: 'keydown', key: 'ArrowLeft', target: liveAudioSelect, preventDefault() {}, stopPropagation() {} });
   assert.ok(editor.state.audio_clips[0].start < afterMoveStart, 'ArrowLeft must nudge audio timing earlier');
 
   // Audio right-edge trim and Shift+Drag source-slip
