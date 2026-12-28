@@ -749,6 +749,9 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
                 first_png = entry["stem"] + "_first.png"
                 if os.path.exists(os.path.join(folder, first_png)):
                     item["first_thumb"] = _view(name, first_png, entry.get("created", ""))
+                saved_tw = ((entry.get("timeline") or {}).get("settings") or {}).get("trigger_words")
+                if isinstance(saved_tw, str) and saved_tw.strip():
+                    item["trigger_words"] = saved_tw
             if entry and entry.get("video"):
                 video = entry["video"]
                 vid_info = {"file": _view(name, video["file"], entry.get("created", "")),
@@ -1029,6 +1032,8 @@ def box_problem(parsed, index, entry, folder, entries, known, context, is_done, 
     if record.get("layout") not in accepted_layouts:
         return "layout", "Its prompt or box settings changed since it was rendered."
     if not rules.segment_matches(entry, accepted_layouts, settings):
+        if rules.trigger_words_mismatch_only(record.get("settings") or {}, settings):
+            return "settings", "The node's trigger words changed since it was rendered."
         return "settings", "The node's width, height, context, audio or reference size changed since it was rendered."
     if saved != memories:
         source = next(item["index"] for old, item in zip(saved, memories) if old != item)

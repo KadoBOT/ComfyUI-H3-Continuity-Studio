@@ -30,9 +30,9 @@ import {
 } from './h3c_batch_client.mjs?v=6a3d9fde19aa';
 import { DEFAULT_AHEAD, QueueFeed, feedNote, lookupRunState, lookupRunStates, queueAhead } from './h3c_queue_feed.mjs?v=e716477f6f11';
 import { studio } from './h3c_studio.mjs?v=4a9d057fd2c1';
-import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=9cdba1854b9e';
-import { optionalSocketsExpanded, setOptionalSocketsExpanded, syncOptionalSockets } from './h3c_timeline_sockets.mjs?v=9790516d25b4';
-import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=7e00a65670b6';
+import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=95946457ee1f';
+import { optionalSocketsExpanded, resolveTriggerWords, setOptionalSocketsExpanded, syncOptionalSockets } from './h3c_timeline_sockets.mjs?v=66def88fd31e';
+import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=d1b273b5a041';
 import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=a3b724de26d3';
 import {referenceImageFile} from './h3c_reference_sources.mjs?v=3fb92ba79839';
 import { pictureRefs } from './h3c_pictures.mjs?v=946097491469';
@@ -411,6 +411,7 @@ export class TimelineHost {
       loaded: () => this.history.capture(true),
       story: () => this.story(),
       hasTextGenerator: () => this.hasTextGenerator(),
+      triggerWordsInfo: () => this.triggerWordsInfo(),
       hasTextAi: () => this.hasTextAi(),
       refreshTextAiStatus: () => this.refreshTextAiStatus(),
       aiSettingsChecked: () => this._aiSettingsChecked,
@@ -2525,6 +2526,13 @@ export class TimelineHost {
     if (input?.link == null) return false;
     const link = linkOf(this.node.graph, input.link);
     return Boolean(link && delivers(this.node.graph, link));
+  }
+
+  triggerWordsInfo() {
+    return resolveTriggerWords(this.node, {
+      status: this.editor?.status ?? null,
+      boxId: this.editor?.box?.()?.id ?? null,
+    });
   }
 
   hasTextAi() {
