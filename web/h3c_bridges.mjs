@@ -6,7 +6,7 @@ import * as tracks from './h3c_tracks.mjs?v=4b50c85b60ed';
 import {decorateIcon} from './h3c_icons.mjs?v=005b3cde7631';
 import {CameraPickerModal} from './h3c_camera_picker.mjs?v=cf05f07a880f';
 import {setText} from './h3c_dom.mjs?v=003ffd70a8ee';
-import {markCommittedNumberInput} from './h3c_history.mjs?v=3dd3d1659488';
+import {markCommittedNumberInput} from './h3c_history.mjs?v=e0479e613730';
 
 const STYLE_ID = 'h3cb-style';
 const CSS = `
