@@ -458,6 +458,14 @@ def resolve_delivery_spec(
     if stem_format not in STEM_FORMATS:
         raise ValueError(f"Unknown stem_format {stem_format!r}; choose one of {', '.join(STEM_FORMATS)}.")
 
+    clip_in = raw.get("audio_clip_protection")
+    if clip_in is None:
+        audio_clip_protection = True
+    elif isinstance(clip_in, bool):
+        audio_clip_protection = clip_in
+    else:
+        raise ValueError("audio_clip_protection must be a boolean.")
+
     if check_available:
         caps = probe_capabilities()
         if not caps["video_codecs"][video_codec]["available"]:
@@ -480,6 +488,7 @@ def resolve_delivery_spec(
         and audio_routing == "replace"
         and generated_gain_db == 0.0
         and soundtrack_gain_db == 0.0
+        and audio_clip_protection
         and not export_stems
     )
 
@@ -496,6 +505,7 @@ def resolve_delivery_spec(
         "audio_routing": audio_routing,
         "generated_gain_db": round(generated_gain_db, 3),
         "soundtrack_gain_db": round(soundtrack_gain_db, 3),
+        "audio_clip_protection": audio_clip_protection,
         "export_stems": export_stems,
         "stem_format": stem_format,
         "is_default_mp4": is_default_mp4,
@@ -516,6 +526,7 @@ def delivery_fingerprint_key(spec: dict[str, Any] | None) -> dict[str, Any] | No
         "audio_routing": spec["audio_routing"],
         "generated_gain_db": spec["generated_gain_db"],
         "soundtrack_gain_db": spec["soundtrack_gain_db"],
+        "audio_clip_protection": bool(spec.get("audio_clip_protection", True)),
         "export_stems": spec["export_stems"],
         "stem_format": spec["stem_format"] if spec["export_stems"] else None,
     }

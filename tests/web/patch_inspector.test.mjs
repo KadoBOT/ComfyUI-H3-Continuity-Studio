@@ -1586,3 +1586,91 @@ test('PatchInspector parses manually pasted 64-bit integer seeds > 2^53 - 1 via 
   assert.notEqual(editor.state.boxes[0].patches[0].seed, 9007199254740993n);
   assert.equal(typeof editor.state.boxes[0].patches[0].seed, 'number');
 });
+
+test('PatchInspector disables Promote to Clip with specific tooltips for audio_patch, masked visual patch, and unrendered patch', async () => {
+  const mask = {
+    file: { filename: 'mask_01.png', subfolder: 'h3c_masks', type: 'input' },
+    feather_px: 12,
+    invert: false,
+  };
+  const doc = {
+    version: 3,
+    boxes: [{
+      id: 'b1',
+      frames: 124,
+      cut: true,
+      prompt: 'Base clip.',
+      seed: 1,
+      first: '',
+      last: '',
+      patches: [
+        {
+          id: 'p_audio',
+          kind: 'audio_patch',
+          in_frame: 0,
+          out_frame: 40,
+          audio_mode: 'ai_audio_only',
+          source_take: 'AUD_T1',
+        },
+        {
+          id: 'p_masked',
+          kind: 'ai_chunk',
+          in_frame: 40,
+          out_frame: 80,
+          audio_mode: 'keep_original',
+          source_take: 'VIS_MASKED_T1',
+          spatial_mask: mask,
+          prompt: 'Masked edit.',
+        },
+        {
+          id: 'p_unrendered',
+          kind: 'ai_chunk',
+          in_frame: 80,
+          out_frame: 100,
+          audio_mode: 'keep_original',
+          prompt: 'Unrendered edit.',
+        },
+        {
+          id: 'p_ready',
+          kind: 'ai_chunk',
+          in_frame: 100,
+          out_frame: 124,
+          audio_mode: 'keep_original',
+          source_take: 'VIS_READY_T1',
+          prompt: 'Ready edit.',
+        },
+      ],
+    }],
+  };
+
+  const { studio } = await makeHarness(doc, {
+    status: {
+      ok: true,
+      boxes: [{ id: 'b1', status: 'done', video: { file: { filename: 'seg_0001.mp4' }, frames: 124, fps: 24 } }],
+    },
+  });
+
+  const pi = studio.patchInspector;
+
+  studio.inspect({ kind: 'patch', boxId: 'b1', patchId: 'p_audio' });
+  await tick();
+  assert.equal(pi.promoteBtn.disabled, true);
+  assert.match(pi.promoteBtn.title, /audio/i);
+
+  studio.inspect({ kind: 'patch', boxId: 'b1', patchId: 'p_masked' });
+  await tick();
+  assert.equal(pi.promoteBtn.disabled, true);
+  assert.match(pi.promoteBtn.title, /spatial mask/i);
+  assert.match(pi.promoteBtn.title, /flatten|clear/i);
+
+  studio.inspect({ kind: 'patch', boxId: 'b1', patchId: 'p_unrendered' });
+  await tick();
+  assert.equal(pi.promoteBtn.disabled, true);
+  assert.match(pi.promoteBtn.title, /render/i);
+
+  studio.inspect({ kind: 'patch', boxId: 'b1', patchId: 'p_ready' });
+  await tick();
+  assert.equal(pi.promoteBtn.disabled, false);
+  assert.match(pi.promoteBtn.title, /standalone clip/i);
+});
+

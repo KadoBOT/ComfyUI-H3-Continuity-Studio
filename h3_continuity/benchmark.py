@@ -144,6 +144,7 @@ def register_metric(
     *,
     description: str = "",
     overwrite: bool = True,
+    higher_is_better: bool | None = None,
 ) -> None:
     """Register an optional metric plugin callable under `name`.
 
@@ -157,7 +158,11 @@ def register_metric(
         raise TypeError(f"Metric plugin {key!r} must be callable.")
     if not overwrite and key in _PLUGIN_REGISTRY:
         raise ValueError(f"Metric plugin {key!r} is already registered.")
-    _PLUGIN_REGISTRY[key] = {"fn": fn, "description": str(description)}
+    _PLUGIN_REGISTRY[key] = {
+        "fn": fn,
+        "description": str(description),
+        "higher_is_better": higher_is_better,
+    }
 
 
 def unregister_metric(name: str) -> bool:
@@ -534,6 +539,16 @@ def _round_or_none(value: float | None, digits: int = 4) -> float | None:
     return round(float(value), digits)
 
 
+def _finite_float(value: Any) -> float | None:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        out = float(value)
+    except (TypeError, ValueError):
+        return None
+    return out if math.isfinite(out) else None
+
+
 def _summarize_segments(segments: list[dict[str, Any]], slopes: dict[str, float | None]) -> dict[str, Any]:
     if not segments:
         return {
@@ -552,6 +567,19 @@ def _summarize_segments(segments: list[dict[str, Any]], slopes: dict[str, float 
             "max_boundary_frame_mae": None,
             "max_abs_luma_step": None,
             "max_overlap_mad": None,
+            "max_chroma_step": None,
+            "max_wb_shift": None,
+            "seam_chroma_flag_count": 0,
+            "max_abs_vignette_step": None,
+            "max_audio_rms_step_db": None,
+            "max_audio_sample_jump": None,
+            "max_audio_overlap_lag_ms": None,
+            "min_audio_overlap_correlation": None,
+            "max_phase_mean_delta": None,
+            "max_phase_spread_delta": None,
+            "max_motion_speed_ratio": None,
+            "min_motion_speed_ratio": None,
+            "motion_speed_flag_count": 0,
             "slopes": slopes,
         }
 
@@ -569,9 +597,21 @@ def _summarize_segments(segments: list[dict[str, Any]], slopes: dict[str, float 
     freeze_count = 0
     flash_count = 0
     stale_count = 0
+    chroma_flag_count = 0
+    motion_flag_count = 0
     bmaes: list[float] = []
     lsteps: list[float] = []
     mads: list[float] = []
+    chroma_steps: list[float] = []
+    wb_shifts: list[float] = []
+    vsteps: list[float] = []
+    audio_rms_steps: list[float] = []
+    audio_sample_jumps: list[float] = []
+    audio_lag_ms: list[float] = []
+    audio_corrs: list[float] = []
+    phase_mean_deltas: list[float] = []
+    phase_spread_deltas: list[float] = []
+    motion_ratios: list[float] = []
 
     for s in segments:
         seam = s.get("seam") or {}
@@ -581,16 +621,67 @@ def _summarize_segments(segments: list[dict[str, Any]], slopes: dict[str, float 
             freeze_count += 1
         if vj.get("seam_flash"):
             flash_count += 1
-        if vj.get("status") == "ok" and vj.get("boundary_frame_mae") is not None:
-            bmaes.append(float(vj["boundary_frame_mae"]))
-        adj = seam.get("adjacent_luma_step")
+        if vj.get("status") == "ok":
+            bmae = _finite_float(vj.get("boundary_frame_mae"))
+            if bmae is not None:
+                bmaes.append(bmae)
+        adj = _finite_float(seam.get("adjacent_luma_step"))
         if adj is not None:
-            lsteps.append(abs(float(adj)))
+            lsteps.append(abs(adj))
+        vstep = _finite_float(seam.get("vignette_step"))
+        if vstep is not None:
+            vsteps.append(abs(vstep))
+        cstep = seam.get("adjacent_chroma_step")
+        if isinstance(cstep, dict):
+            dab = _finite_float(cstep.get("delta_ab"))
+            if dab is not None:
+                chroma_steps.append(dab)
+            wbs = _finite_float(cstep.get("wb_shift"))
+            if wbs is not None:
+                wb_shifts.append(wbs)
+            if cstep.get("flagged"):
+                chroma_flag_count += 1
+        mr = seam.get("motion_speed_ratio")
+        if isinstance(mr, dict):
+            ratio = _finite_float(mr.get("ratio"))
+            if ratio is not None:
+                motion_ratios.append(ratio)
+            if mr.get("flagged"):
+                motion_flag_count += 1
+        aj = seam.get("audio_join") or {}
+        if aj.get("status") in ("ok", "partial"):
+            rms_step = _finite_float(aj.get("rms_step_db"))
+            if rms_step is not None:
+                audio_rms_steps.append(abs(rms_step))
+            sjump = _finite_float(aj.get("sample_jump"))
+            if sjump is not None:
+                audio_sample_jumps.append(sjump)
+        ol = seam.get("overlap_lag") or {}
+        if ol.get("status") == "ok":
+            dms = _finite_float(ol.get("delay_ms"))
+            if dms is not None:
+                audio_lag_ms.append(abs(dms))
+            corr = _finite_float(ol.get("correlation"))
+            if corr is not None:
+                audio_corrs.append(corr)
+        pd = seam.get("phase_drift") or {}
+        if pd.get("status") == "ok":
+            for pair in pd.get("pairs") or []:
+                if not isinstance(pair, dict):
+                    continue
+                md = _finite_float(pair.get("mean_delta"))
+                if md is not None:
+                    phase_mean_deltas.append(md)
+                sd = _finite_float(pair.get("spread_delta"))
+                if sd is not None:
+                    phase_spread_deltas.append(sd)
         lom = seam.get("latent_overlap_mismatch") or {}
         if lom.get("stale"):
             stale_count += 1
-        if lom.get("status") == "ok" and lom.get("overlap_mad") is not None:
-            mads.append(float(lom["overlap_mad"]))
+        if lom.get("status") == "ok":
+            omad = _finite_float(lom.get("overlap_mad"))
+            if omad is not None:
+                mads.append(omad)
 
     return {
         "segment_count": len(segments),
@@ -608,6 +699,19 @@ def _summarize_segments(segments: list[dict[str, Any]], slopes: dict[str, float 
         "max_boundary_frame_mae": round(max(bmaes), 4) if bmaes else None,
         "max_abs_luma_step": round(max(lsteps), 4) if lsteps else None,
         "max_overlap_mad": round(max(mads), 6) if mads else None,
+        "max_chroma_step": round(max(chroma_steps), 4) if chroma_steps else None,
+        "max_wb_shift": round(max(wb_shifts), 4) if wb_shifts else None,
+        "seam_chroma_flag_count": int(chroma_flag_count),
+        "max_abs_vignette_step": round(max(vsteps), 5) if vsteps else None,
+        "max_audio_rms_step_db": round(max(audio_rms_steps), 4) if audio_rms_steps else None,
+        "max_audio_sample_jump": round(max(audio_sample_jumps), 6) if audio_sample_jumps else None,
+        "max_audio_overlap_lag_ms": round(max(audio_lag_ms), 4) if audio_lag_ms else None,
+        "min_audio_overlap_correlation": round(min(audio_corrs), 4) if audio_corrs else None,
+        "max_phase_mean_delta": round(max(phase_mean_deltas), 6) if phase_mean_deltas else None,
+        "max_phase_spread_delta": round(max(phase_spread_deltas), 6) if phase_spread_deltas else None,
+        "max_motion_speed_ratio": round(max(motion_ratios), 4) if motion_ratios else None,
+        "min_motion_speed_ratio": round(min(motion_ratios), 4) if motion_ratios else None,
+        "motion_speed_flag_count": int(motion_flag_count),
         "slopes": slopes,
     }
 
@@ -690,6 +794,7 @@ def evaluate_sequence(
             seam_block: dict[str, Any] = {
                 "vignette_step": None,
                 "adjacent_luma_step": None,
+                "adjacent_chroma_step": None,
                 "seam_freeze": None,
                 "motion_speed_ratio": None,
                 "video_join": (
@@ -705,6 +810,7 @@ def evaluate_sequence(
         else:
             v_step = check_frames.vignette_step(prev_tail, curr_head)
             l_step = check_frames.adjacent_luma_step(prev_tail, curr_head, fps=sampled_fps)
+            c_step = check_frames.adjacent_chroma_step(prev_tail, curr_head, fps=sampled_fps)
             s_freeze = check_frames.seam_freeze(prev_tail, curr_head, before_fps=prev_fps, after_fps=sampled_fps)
             m_ratio = check_frames.motion_speed_ratio(prev_tail, curr_head, before_fps=prev_fps, after_fps=sampled_fps)
             if seam_checks is not None:
@@ -716,6 +822,7 @@ def evaluate_sequence(
             seam_block = {
                 "vignette_step": round(float(v_step), 5),
                 "adjacent_luma_step": round(float(l_step), 4),
+                "adjacent_chroma_step": c_step,
                 "seam_freeze": s_freeze,
                 "motion_speed_ratio": m_ratio,
                 "video_join": v_join,
@@ -772,20 +879,24 @@ def evaluate_sequence(
     if resolved_plugins:
         for name in resolved_plugins:
             statuses = [r["plugins"][name]["status"] for r in rows if "plugins" in r and name in r["plugins"]]
-            scores = [
-                float(r["plugins"][name]["score"])
+            scored_rows = [
+                (r["segment"] != r["anchor_segment"], float(r["plugins"][name]["score"]))
                 for r in rows
                 if "plugins" in r
                 and name in r["plugins"]
                 and r["plugins"][name].get("status") == "ok"
                 and isinstance(r["plugins"][name].get("score"), (int, float))
+                and not isinstance(r["plugins"][name].get("score"), bool)
+                and math.isfinite(float(r["plugins"][name]["score"]))
             ]
-            if scores:
+            non_anchor_scores = [score for is_non_anchor, score in scored_rows if is_non_anchor]
+            score_pool = non_anchor_scores if non_anchor_scores else [score for _, score in scored_rows]
+            if score_pool:
                 plugin_summary[name] = {
                     "status": "ok",
-                    "mean_score": round(float(np.mean(scores)), 6),
-                    "min_score": round(float(np.min(scores)), 6),
-                    "max_score": round(float(np.max(scores)), 6),
+                    "mean_score": round(float(np.mean(score_pool)), 6),
+                    "min_score": round(float(np.min(score_pool)), 6),
+                    "max_score": round(float(np.max(score_pool)), 6),
                 }
             elif statuses:
                 first_res = next(r["plugins"][name] for r in rows if "plugins" in r and name in r["plugins"])
@@ -811,46 +922,437 @@ def evaluate_sequence(
 
 
 # ---------------------------------------------------------------------------
-# Threshold gates
+# Threshold & regression gates (fail-closed)
 # ---------------------------------------------------------------------------
 
-def evaluate_gates(report: dict[str, Any], thresholds: dict[str, float] | None) -> dict[str, Any]:
-    """Evaluate optional scalar threshold gates against a benchmark report."""
-    if not thresholds:
+# (source, field, op, label, higher_is_better)
+_ABSOLUTE_GATE_SPECS: dict[str, tuple[str, str, str, str, bool]] = {
+    # Legacy & core upper-bound gates
+    "max_delta_e": ("summary", "max_delta_e76", "<=", "Max ΔE76", False),
+    "max_mean_delta_e": ("summary", "mean_delta_e76", "<=", "Mean ΔE76", False),
+    "max_crackle": ("summary", "mean_crackle", "<=", "Mean crackle", False),
+    "max_crush16": ("summary", "mean_crush16", "<=", "Mean crush16", False),
+    "max_seam_luma_step": ("summary", "max_abs_luma_step", "<=", "Max |seam L* step|", False),
+    "max_overlap_mad": ("summary", "max_overlap_mad", "<=", "Max latent overlap MAD", False),
+    # Full seam & summary upper-bound gates
+    "max_boundary_frame_mae": ("summary", "max_boundary_frame_mae", "<=", "Max boundary frame MAE", False),
+    "max_chroma_step": ("summary", "max_chroma_step", "<=", "Max chroma step Δa*b*", False),
+    "max_wb_shift": ("summary", "max_wb_shift", "<=", "Max WB shift", False),
+    "max_seam_chroma_flags": ("summary", "seam_chroma_flag_count", "<=", "Seam chroma flags", False),
+    "max_abs_vignette_step": ("summary", "max_abs_vignette_step", "<=", "Max |vignette step|", False),
+    "max_audio_rms_step_db": ("summary", "max_audio_rms_step_db", "<=", "Max audio |RMS step| (dB)", False),
+    "max_audio_sample_jump": ("summary", "max_audio_sample_jump", "<=", "Max audio sample jump", False),
+    "max_audio_overlap_lag_ms": ("summary", "max_audio_overlap_lag_ms", "<=", "Max audio |overlap lag| (ms)", False),
+    "max_phase_mean_delta": ("summary", "max_phase_mean_delta", "<=", "Max phase drift (mean)", False),
+    "max_phase_spread_delta": ("summary", "max_phase_spread_delta", "<=", "Max phase drift (spread)", False),
+    "max_motion_speed_ratio": ("summary", "max_motion_speed_ratio", "<=", "Max motion speed ratio", False),
+    "max_motion_speed_flags": ("summary", "motion_speed_flag_count", "<=", "Motion speed flags", False),
+    "max_total_holds": ("summary", "total_holds", "<=", "Total holds", False),
+    "max_seam_freezes": ("summary", "seam_freeze_count", "<=", "Seam freezes", False),
+    "max_seam_flashes": ("summary", "seam_flash_count", "<=", "Seam flashes", False),
+    "max_stale_overlaps": ("summary", "stale_overlap_count", "<=", "Stale overlaps", False),
+    "max_vignette": ("summary", "mean_vignette", "<=", "Mean vignette", False),
+    # Core lower-bound gates
+    "min_lightness": ("summary", "mean_lightness", ">=", "Mean L*", True),
+    "min_saturation": ("summary", "mean_saturation", ">=", "Mean saturation", True),
+    "min_audio_overlap_correlation": ("summary", "min_audio_overlap_correlation", ">=", "Min audio overlap correlation", True),
+    "min_motion_speed_ratio": ("summary", "min_motion_speed_ratio", ">=", "Min motion speed ratio", True),
+    # Built-in optional plugin aliases
+    "min_ssim": ("plugin", "ssim", ">=", "Plugin 'ssim' mean score", True),
+    "max_lpips": ("plugin", "lpips", "<=", "Plugin 'lpips' mean score", False),
+    "min_face_similarity": ("plugin", "face_similarity", ">=", "Plugin 'face_similarity' mean score", True),
+}
+
+# Known summary metric keys for direct delta/regression lookups: field -> (label, higher_is_better)
+_SUMMARY_METRIC_INFO: dict[str, tuple[str, bool]] = {
+    "mean_delta_e76": ("Mean ΔE76", False),
+    "max_delta_e76": ("Max ΔE76", False),
+    "mean_lightness": ("Mean L*", True),
+    "mean_saturation": ("Mean saturation", True),
+    "mean_crush16": ("Mean crush16", False),
+    "mean_crackle": ("Mean crackle", False),
+    "mean_vignette": ("Mean vignette", False),
+    "total_holds": ("Total holds", False),
+    "seam_freeze_count": ("Seam freezes", False),
+    "seam_flash_count": ("Seam flashes", False),
+    "stale_overlap_count": ("Stale overlaps", False),
+    "max_boundary_frame_mae": ("Max boundary frame MAE", False),
+    "max_abs_luma_step": ("Max |seam L* step|", False),
+    "max_overlap_mad": ("Max latent overlap MAD", False),
+    "max_chroma_step": ("Max chroma step Δa*b*", False),
+    "max_wb_shift": ("Max WB shift", False),
+    "seam_chroma_flag_count": ("Seam chroma flags", False),
+    "max_abs_vignette_step": ("Max |vignette step|", False),
+    "max_audio_rms_step_db": ("Max audio |RMS step| (dB)", False),
+    "max_audio_sample_jump": ("Max audio sample jump", False),
+    "max_audio_overlap_lag_ms": ("Max audio |overlap lag| (ms)", False),
+    "min_audio_overlap_correlation": ("Min audio overlap correlation", True),
+    "max_phase_mean_delta": ("Max phase drift (mean)", False),
+    "max_phase_spread_delta": ("Max phase drift (spread)", False),
+    "max_motion_speed_ratio": ("Max motion speed ratio", False),
+    "min_motion_speed_ratio": ("Min motion speed ratio", True),
+    "motion_speed_flag_count": ("Motion speed flags", False),
+}
+
+_PLUGIN_HIGHER_IS_BETTER: dict[str, bool] = {
+    "ssim": True,
+    "face_similarity": True,
+    "lpips": False,
+}
+
+
+def _resolve_metric_target(metric_key: str) -> tuple[str, str, str, bool] | None:
+    """Resolve a metric identifier to `(source, field, label, higher_is_better)` or `None` if unknown."""
+    key = str(metric_key).strip()
+    if not key:
+        return None
+    if key in _ABSOLUTE_GATE_SPECS:
+        src, field, _op, label, higher = _ABSOLUTE_GATE_SPECS[key]
+        return src, field, label, higher
+    if key in _SUMMARY_METRIC_INFO:
+        label, higher = _SUMMARY_METRIC_INFO[key]
+        return "summary", key, label, higher
+    if key in _PLUGIN_HIGHER_IS_BETTER:
+        return "plugin", key, f"Plugin '{key}' mean score", _PLUGIN_HIGHER_IS_BETTER[key]
+    if key.startswith("plugin:"):
+        pname = key[len("plugin:"):].strip()
+        if pname:
+            reg = _PLUGIN_REGISTRY.get(pname) or {}
+            higher = reg.get("higher_is_better")
+            if higher is None:
+                higher = _PLUGIN_HIGHER_IS_BETTER.get(pname, False)
+            return "plugin", pname, f"Plugin '{pname}' mean score", bool(higher)
+    return None
+
+
+def _resolve_gate_spec(key: str) -> tuple[str, str, str, str, str] | None:
+    """Resolve a threshold gate key to `(mode, source, field, op, label)` or `None` if unknown.
+
+    `mode` is `"absolute"` or `"delta"`.
+    """
+    raw = str(key).strip()
+    if not raw:
+        return None
+    if raw in _ABSOLUTE_GATE_SPECS:
+        src, field, op, label, _higher = _ABSOLUTE_GATE_SPECS[raw]
+        return "absolute", src, field, op, label
+    if raw.startswith("max_plugin:"):
+        pname = raw[len("max_plugin:"):].strip()
+        if pname:
+            return "absolute", "plugin", pname, "<=", f"Plugin '{pname}' mean score"
+        return None
+    if raw.startswith("min_plugin:"):
+        pname = raw[len("min_plugin:"):].strip()
+        if pname:
+            return "absolute", "plugin", pname, ">=", f"Plugin '{pname}' mean score"
+        return None
+    if raw.startswith("max_delta:"):
+        target = _resolve_metric_target(raw[len("max_delta:"):])
+        if target is None:
+            return None
+        src, field, label, _higher = target
+        return "delta", src, field, "<=", f"Δ {label}"
+    if raw.startswith("min_delta:"):
+        target = _resolve_metric_target(raw[len("min_delta:"):])
+        if target is None:
+            return None
+        src, field, label, _higher = target
+        return "delta", src, field, ">=", f"Δ {label}"
+    if raw.startswith("max_regression:"):
+        target = _resolve_metric_target(raw[len("max_regression:"):])
+        if target is None:
+            return None
+        src, field, label, higher = target
+        op = ">=" if higher else "<="
+        return "regression", src, field, op, f"Regression {label}"
+    return None
+
+
+def _extract_metric_value(report: dict[str, Any] | None, source: str, field: str) -> float | None:
+    if not isinstance(report, dict):
+        return None
+    if source == "summary":
+        return _finite_float((report.get("summary") or {}).get(field))
+    if source == "plugin":
+        entry = (report.get("plugins") or {}).get(field)
+        if not isinstance(entry, dict) or entry.get("status") != "ok":
+            return None
+        return _finite_float(entry.get("mean_score"))
+    return None
+
+
+def evaluate_gates(
+    report: dict[str, Any] | None,
+    thresholds: dict[str, float] | None,
+    *,
+    baseline: dict[str, Any] | None = None,
+    regression_thresholds: dict[str, float] | None = None,
+    allow_missing: bool = False,
+) -> dict[str, Any]:
+    """Evaluate scalar, plugin, and baseline-relative gates against a benchmark report (fail-closed).
+
+    - Unknown or misspelled gate keys always fail closed.
+    - Missing or unmeasured metrics fail closed unless `allow_missing=True`.
+    - Baseline-relative gates (`max_delta:<metric>`, `min_delta:<metric>`, `max_regression:<metric>`,
+      or entries in `regression_thresholds`) require a valid `baseline` report and fail closed if
+      either side is missing.
+    """
+    active_thresholds = {k: v for k, v in (thresholds or {}).items() if v is not None}
+    active_regressions = {k: v for k, v in (regression_thresholds or {}).items() if v is not None}
+    if not active_thresholds and not active_regressions:
         return {"passed": True, "checks": [], "failures": []}
 
-    summary = report.get("summary") or {}
-    mapping = {
-        "max_delta_e": ("max_delta_e76", "Max ΔE76"),
-        "max_mean_delta_e": ("mean_delta_e76", "Mean ΔE76"),
-        "max_crackle": ("mean_crackle", "Mean crackle"),
-        "max_crush16": ("mean_crush16", "Mean crush16"),
-        "max_seam_luma_step": ("max_abs_luma_step", "Max |seam L* step|"),
-        "max_overlap_mad": ("max_overlap_mad", "Max latent overlap MAD"),
-    }
+    if report is None:
+        return {
+            "passed": False,
+            "checks": [],
+            "failures": ["Benchmark report is missing or unmeasured."],
+        }
 
     checks: list[dict[str, Any]] = []
     failures: list[str] = []
-    for key, limit in thresholds.items():
-        if limit is None:
+
+    gate_items: list[tuple[str, float, tuple[str, str, str, str, str] | None]] = []
+    for key, limit in active_thresholds.items():
+        gate_items.append((str(key), float(limit), _resolve_gate_spec(str(key))))
+    for key, limit in active_regressions.items():
+        spec = _resolve_gate_spec(str(key))
+        if spec is None:
+            target = _resolve_metric_target(str(key))
+            if target is not None:
+                src, field, label, higher = target
+                op = ">=" if higher else "<="
+                spec = ("regression", src, field, op, f"Regression {label}")
+        elif spec[0] == "absolute":
+            # Convert an absolute gate key passed in regression_thresholds to a regression gate
+            # preserving its direction (`>=` means higher is better, `<=` means lower is better).
+            _mode, src, field, op, label = spec
+            spec = ("regression", src, field, op, f"Regression {label}")
+        gate_items.append((f"regression:{key}" if not str(key).startswith(("max_delta:", "min_delta:", "max_regression:")) else str(key), float(limit), spec))
+
+    for gate_key, limit, spec in gate_items:
+        if spec is None:
+            reason = f"Unknown gate threshold key: {gate_key!r}"
+            checks.append({
+                "gate": gate_key,
+                "label": gate_key,
+                "limit": limit,
+                "actual": None,
+                "passed": False,
+                "reason": reason,
+            })
+            failures.append(reason)
             continue
-        summary_key, label = mapping.get(key, (key, key))
-        actual = summary.get(summary_key)
-        if actual is None:
-            checks.append({"gate": key, "label": label, "limit": float(limit), "actual": None, "passed": True})
+
+        mode, source, field, op, label = spec
+        cand_val = _extract_metric_value(report, source, field)
+
+        if mode == "absolute":
+            if cand_val is None:
+                if allow_missing:
+                    checks.append({
+                        "gate": gate_key,
+                        "label": label,
+                        "op": op,
+                        "limit": limit,
+                        "actual": None,
+                        "passed": True,
+                        "skipped": True,
+                        "reason": f"{label} is unmeasured (skipped via allow_missing).",
+                    })
+                else:
+                    reason = f"{label} is missing or unmeasured (required {op} {limit:.4f})"
+                    checks.append({
+                        "gate": gate_key,
+                        "label": label,
+                        "op": op,
+                        "limit": limit,
+                        "actual": None,
+                        "passed": False,
+                        "reason": reason,
+                    })
+                    failures.append(reason)
+                continue
+
+            passed = (cand_val <= limit) if op == "<=" else (cand_val >= limit)
+            check_rec: dict[str, Any] = {
+                "gate": gate_key,
+                "label": label,
+                "op": op,
+                "limit": limit,
+                "actual": cand_val,
+                "passed": passed,
+            }
+            if not passed:
+                verb = "exceeded limit" if op == "<=" else "fell below limit"
+                msg = f"{label} {cand_val:.4f} {verb} {limit:.4f}"
+                check_rec["reason"] = msg
+                failures.append(msg)
+            checks.append(check_rec)
             continue
-        passed = float(actual) <= float(limit)
-        checks.append({
-            "gate": key,
+
+        # Baseline-relative delta or regression gate
+        if baseline is None:
+            reason = f"{label} requires a baseline report for comparison."
+            checks.append({
+                "gate": gate_key,
+                "label": label,
+                "op": op,
+                "limit": limit,
+                "actual": None,
+                "baseline": None,
+                "passed": False,
+                "reason": reason,
+            })
+            failures.append(reason)
+            continue
+
+        base_val = _extract_metric_value(baseline, source, field)
+        if cand_val is None or base_val is None:
+            missing_side = (
+                "candidate and baseline"
+                if cand_val is None and base_val is None
+                else ("candidate" if cand_val is None else "baseline")
+            )
+            if allow_missing:
+                checks.append({
+                    "gate": gate_key,
+                    "label": label,
+                    "op": op,
+                    "limit": limit,
+                    "actual": None,
+                    "candidate": cand_val,
+                    "baseline": base_val,
+                    "passed": True,
+                    "skipped": True,
+                    "reason": f"{label} is unmeasured in {missing_side} (skipped via allow_missing).",
+                })
+            else:
+                reason = f"{label} is missing or unmeasured in {missing_side}."
+                checks.append({
+                    "gate": gate_key,
+                    "label": label,
+                    "op": op,
+                    "limit": limit,
+                    "actual": None,
+                    "candidate": cand_val,
+                    "baseline": base_val,
+                    "passed": False,
+                    "reason": reason,
+                })
+                failures.append(reason)
+            continue
+
+        delta = round(cand_val - base_val, 6)
+        if mode == "regression":
+            effective_limit = -abs(limit) if op == ">=" else abs(limit)
+        else:
+            effective_limit = limit
+
+        passed = (delta <= effective_limit) if op == "<=" else (delta >= effective_limit)
+        check_rec = {
+            "gate": gate_key,
             "label": label,
-            "limit": float(limit),
-            "actual": float(actual),
+            "op": op,
+            "limit": effective_limit,
+            "actual": delta,
+            "candidate": cand_val,
+            "baseline": base_val,
             "passed": passed,
-        })
+        }
         if not passed:
-            failures.append(f"{label} {float(actual):.4f} exceeded limit {float(limit):.4f}")
+            verb = "exceeded max delta" if op == "<=" else "fell below min delta"
+            msg = (
+                f"{label} delta {delta:+.4f} (candidate {cand_val:.4f} vs baseline {base_val:.4f}) "
+                f"{verb} {effective_limit:+.4f}"
+            )
+            check_rec["reason"] = msg
+            failures.append(msg)
+        checks.append(check_rec)
 
     return {"passed": not failures, "checks": checks, "failures": failures}
+
+
+def _parse_kv_gates(items: list[str] | None) -> dict[str, float]:
+    parsed: dict[str, float] = {}
+    for raw in items or []:
+        text = str(raw).strip()
+        if "=" not in text:
+            raise ValueError(f"Expected KEY=VALUE for gate specification, got {raw!r}.")
+        k, v = text.split("=", 1)
+        k = k.strip()
+        if not k:
+            raise ValueError(f"Gate key must be non-empty in {raw!r}.")
+        try:
+            val = float(v.strip())
+        except ValueError as exc:
+            raise ValueError(f"Gate value for {k!r} must be numeric, got {v!r}.") from exc
+        if not math.isfinite(val):
+            raise ValueError(f"Gate value for {k!r} must be finite, got {v!r}.")
+        parsed[k] = val
+    return parsed
+
+
+_CLI_GATE_FLAGS: tuple[tuple[str, str, str], ...] = (
+    ("--max-delta-e", "max_delta_e", "threshold gate: max ΔE76"),
+    ("--max-mean-delta-e", "max_mean_delta_e", "threshold gate: mean ΔE76"),
+    ("--max-crackle", "max_crackle", "threshold gate: mean crackle"),
+    ("--max-crush16", "max_crush16", "threshold gate: mean crush16 fraction (0..1)"),
+    ("--max-seam-luma-step", "max_seam_luma_step", "threshold gate: max |seam L* step|"),
+    ("--max-overlap-mad", "max_overlap_mad", "threshold gate: max latent overlap MAD"),
+    ("--max-boundary-frame-mae", "max_boundary_frame_mae", "threshold gate: max boundary frame MAE"),
+    ("--max-chroma-step", "max_chroma_step", "threshold gate: max chroma step Δa*b*"),
+    ("--max-wb-shift", "max_wb_shift", "threshold gate: max white-balance shift"),
+    ("--max-audio-rms-step-db", "max_audio_rms_step_db", "threshold gate: max audio |RMS step| (dB)"),
+    ("--max-audio-sample-jump", "max_audio_sample_jump", "threshold gate: max audio sample jump"),
+    ("--max-audio-overlap-lag-ms", "max_audio_overlap_lag_ms", "threshold gate: max audio |overlap lag| (ms)"),
+    ("--min-audio-overlap-correlation", "min_audio_overlap_correlation", "threshold gate: min audio overlap correlation"),
+    ("--max-phase-mean-delta", "max_phase_mean_delta", "threshold gate: max latent phase mean delta"),
+    ("--max-phase-spread-delta", "max_phase_spread_delta", "threshold gate: max latent phase spread delta"),
+    ("--max-motion-speed-ratio", "max_motion_speed_ratio", "threshold gate: max motion speed ratio"),
+    ("--min-motion-speed-ratio", "min_motion_speed_ratio", "threshold gate: min motion speed ratio"),
+    ("--min-ssim", "min_ssim", "threshold gate: min SSIM plugin mean score"),
+    ("--max-lpips", "max_lpips", "threshold gate: max LPIPS plugin mean score"),
+    ("--min-face-similarity", "min_face_similarity", "threshold gate: min face_similarity plugin mean score"),
+)
+
+
+def add_gate_arguments(parser: Any) -> None:
+    """Register shared threshold, plugin, and regression gate CLI flags on an ArgumentParser."""
+    for flag, dest, help_text in _CLI_GATE_FLAGS:
+        parser.add_argument(flag, dest=dest, type=float, default=None, help=help_text)
+    parser.add_argument(
+        "--gate",
+        action="append",
+        dest="extra_gates",
+        metavar="KEY=VALUE",
+        help="Additional gate threshold (e.g. min_plugin:custom=0.8, max_delta:mean_delta_e76=1.0)",
+    )
+    parser.add_argument(
+        "--regression-gate",
+        action="append",
+        dest="regression_gates",
+        metavar="KEY=VALUE",
+        help="Baseline-relative max allowed regression (e.g. max_delta_e=1.0, plugin:ssim=0.05)",
+    )
+    parser.add_argument(
+        "--allow-missing-metrics",
+        action="store_true",
+        help="Opt in to skip missing optional metrics instead of failing closed",
+    )
+
+
+def parse_gate_arguments(args: Any) -> tuple[dict[str, float], dict[str, float], bool]:
+    """Extract `(thresholds, regression_thresholds, allow_missing)` from parsed CLI args."""
+    thresholds: dict[str, float] = {}
+    for _flag, dest, _help in _CLI_GATE_FLAGS:
+        val = getattr(args, dest, None)
+        if val is not None:
+            thresholds[dest] = float(val)
+    thresholds.update(_parse_kv_gates(getattr(args, "extra_gates", None)))
+    regression_thresholds = _parse_kv_gates(getattr(args, "regression_gates", None))
+    allow_missing = bool(getattr(args, "allow_missing_metrics", False))
+    return thresholds, regression_thresholds, allow_missing
 
 
 # ---------------------------------------------------------------------------
@@ -891,12 +1393,42 @@ def compare_reports(
         "max_boundary_frame_mae",
         "max_abs_luma_step",
         "max_overlap_mad",
+        "max_chroma_step",
+        "max_wb_shift",
+        "seam_chroma_flag_count",
+        "max_abs_vignette_step",
+        "max_audio_rms_step_db",
+        "max_audio_sample_jump",
+        "max_audio_overlap_lag_ms",
+        "min_audio_overlap_correlation",
+        "max_phase_mean_delta",
+        "max_phase_spread_delta",
+        "max_motion_speed_ratio",
+        "min_motion_speed_ratio",
+        "motion_speed_flag_count",
     )
-    summary_deltas = {k: _diff(b_sum.get(k), c_sum.get(k), 6 if "crackle" in k or "mad" in k else 4) for k in summary_keys}
+    six_digit_keys = {"mean_crackle", "max_overlap_mad", "max_audio_sample_jump", "max_phase_mean_delta", "max_phase_spread_delta"}
+    five_digit_keys = {"max_abs_vignette_step"}
+    summary_deltas = {
+        k: _diff(
+            b_sum.get(k),
+            c_sum.get(k),
+            6 if k in six_digit_keys else (5 if k in five_digit_keys else 4),
+        )
+        for k in summary_keys
+    }
     slope_deltas = {
         k: _diff(b_slopes.get(k), c_slopes.get(k), 8 if k == "crackle" else 6)
         for k in ("delta_e76", "lightness", "texture", "crackle", "saturation", "crush16")
     }
+
+    b_plugins = baseline.get("plugins") or {}
+    c_plugins = candidate.get("plugins") or {}
+    plugin_deltas: dict[str, float | None] = {}
+    for pname in dict.fromkeys(list(b_plugins.keys()) + list(c_plugins.keys())):
+        b_score = (b_plugins.get(pname) or {}).get("mean_score") if isinstance(b_plugins.get(pname), dict) else None
+        c_score = (c_plugins.get(pname) or {}).get("mean_score") if isinstance(c_plugins.get(pname), dict) else None
+        plugin_deltas[pname] = _diff(b_score, c_score, 6)
 
     b_by_seg = {s["segment"]: s for s in baseline.get("segments", [])}
     seg_deltas = []
@@ -919,6 +1451,7 @@ def compare_reports(
         "candidate": candidate_name or candidate.get("name") or "candidate",
         "summary_deltas": summary_deltas,
         "slope_deltas": slope_deltas,
+        "plugin_deltas": plugin_deltas,
         "segment_deltas": seg_deltas,
     }
 
@@ -964,7 +1497,15 @@ def format_markdown(report: dict[str, Any], *, comparison: dict[str, Any] | None
         f"| Seam Freezes / Flashes | {summary.get('seam_freeze_count', 0)} / {summary.get('seam_flash_count', 0)} |",
         f"| Max Boundary MAE | {_fmt(summary.get('max_boundary_frame_mae'), '.2f')} |",
         f"| Max \\|Seam L* Step\\| | {_fmt(summary.get('max_abs_luma_step'), '.2f')} |",
+        f"| Max Chroma Step (Δa*b*) | {_fmt(summary.get('max_chroma_step'), '.2f')} |",
+        f"| Max WB Shift | {_fmt(summary.get('max_wb_shift'), '.4f')} |",
         f"| Max Latent Overlap MAD | {_fmt(summary.get('max_overlap_mad'), '.5f')} |",
+        f"| Max Phase Drift (mean / spread) | {_fmt(summary.get('max_phase_mean_delta'), '.5f')} / {_fmt(summary.get('max_phase_spread_delta'), '.5f')} |",
+        f"| Max Audio \\|RMS Step\\| (dB) | {_fmt(summary.get('max_audio_rms_step_db'), '.2f')} |",
+        f"| Max Audio Sample Jump | {_fmt(summary.get('max_audio_sample_jump'), '.5f')} |",
+        f"| Max Audio \\|Overlap Lag\\| (ms) | {_fmt(summary.get('max_audio_overlap_lag_ms'), '.2f')} |",
+        f"| Min Audio Overlap Corr | {_fmt(summary.get('min_audio_overlap_correlation'), '.4f')} |",
+        f"| Motion Speed Ratio (min / max) | {_fmt(summary.get('min_motion_speed_ratio'), '.3f')} / {_fmt(summary.get('max_motion_speed_ratio'), '.3f')} |",
         "",
         "## Linear Drift Slopes (per segment)",
         "",
@@ -1014,6 +1555,7 @@ def format_markdown(report: dict[str, Any], *, comparison: dict[str, Any] | None
     if comparison is not None:
         sd = comparison.get("summary_deltas") or {}
         sld = comparison.get("slope_deltas") or {}
+        pd = comparison.get("plugin_deltas") or {}
         lines.extend([
             "",
             f"## Comparison vs `{comparison.get('baseline', 'baseline')}` (`candidate - baseline`)",
@@ -1026,10 +1568,30 @@ def format_markdown(report: dict[str, Any], *, comparison: dict[str, Any] | None
             f"| Mean Saturation | {_fmt(sd.get('mean_saturation'), '.3f', signed=True)} |",
             f"| Mean Crush16 | {_fmt_pct(sd.get('mean_crush16'), signed=True)} |",
             f"| Mean Crackle (×10³) | {_fmt(sd['mean_crackle'] * 1000 if sd.get('mean_crackle') is not None else None, '.3f', signed=True)} |",
+            f"| Max Chroma Step (Δa*b*) | {_fmt(sd.get('max_chroma_step'), '.2f', signed=True)} |",
+            f"| Max WB Shift | {_fmt(sd.get('max_wb_shift'), '.4f', signed=True)} |",
+            f"| Max Audio \\|RMS Step\\| (dB) | {_fmt(sd.get('max_audio_rms_step_db'), '.2f', signed=True)} |",
+            f"| Max Audio \\|Overlap Lag\\| (ms) | {_fmt(sd.get('max_audio_overlap_lag_ms'), '.2f', signed=True)} |",
+            f"| Max Phase Drift (mean) | {_fmt(sd.get('max_phase_mean_delta'), '.5f', signed=True)} |",
+            f"| Max Motion Speed Ratio | {_fmt(sd.get('max_motion_speed_ratio'), '.3f', signed=True)} |",
             f"| ΔE76 Slope | {_fmt(sld.get('delta_e76'), '.4f', signed=True)} |",
             f"| L* Slope | {_fmt(sld.get('lightness'), '.4f', signed=True)} |",
             f"| Crackle Slope | {_fmt(sld.get('crackle'), '.6f', signed=True)} |",
         ])
+        for pname, pdelta in pd.items():
+            lines.append(f"| Plugin `{pname}` | {_fmt(pdelta, '.4f', signed=True)} |")
+
+    gates = report.get("gates")
+    if isinstance(gates, dict):
+        status_word = "PASSED" if gates.get("passed") else "FAILED"
+        lines.extend(["", f"## Gates ({status_word})", "", "| Gate | Actual | Limit | Status | Notes |", "|---|---:|---:|---|---|"])
+        for chk in gates.get("checks") or []:
+            chk_status = "SKIP" if chk.get("skipped") else ("PASS" if chk.get("passed") else "FAIL")
+            op_str = f"{chk.get('op', '<=')} " if chk.get("op") else ""
+            lines.append(
+                f"| `{chk.get('gate', '')}` | {_fmt(chk.get('actual'), '.4f')} "
+                f"| {op_str}{_fmt(chk.get('limit'), '.4f')} | {chk_status} | {chk.get('reason', '')} |"
+            )
 
     return "\n".join(lines) + "\n"
 
@@ -1107,6 +1669,37 @@ def format_arms_markdown(
                 f"| {_fmt(sld.get('delta_e76'), '.4f', signed=True)} "
                 f"| {_fmt(sld.get('lightness'), '.4f', signed=True)} |"
             )
+
+        all_plugins = list(
+            dict.fromkeys(
+                pname
+                for rep in arm_reports.values()
+                if isinstance(rep, dict)
+                for pname in (rep.get("plugins") or {}).keys()
+            )
+        )
+        if all_plugins:
+            lines.extend([
+                "",
+                f"## Plugin Deltas vs `{base_name}` (`arm - {base_name}`)",
+                "",
+                "| Arm | " + " | ".join(f"Δ `{p}`" for p in all_plugins) + " |",
+                "|---|" + "|".join("---:" for _ in all_plugins) + "|",
+            ])
+            for name in arm_names:
+                if name == base_name:
+                    continue
+                rep = arm_reports.get(name)
+                if not rep:
+                    lines.append(f"| `{name}` | " + " | ".join("—" for _ in all_plugins) + " |")
+                    continue
+                diff = compare_reports(base_report, rep, baseline_name=base_name, candidate_name=name)
+                pdeltas = diff.get("plugin_deltas") or {}
+                lines.append(
+                    f"| `{name}` | "
+                    + " | ".join(_fmt(pdeltas.get(p), ".4f", signed=True) for p in all_plugins)
+                    + " |"
+                )
 
     if arm_meta:
         lines.extend([

@@ -153,9 +153,8 @@ def _wired_image_path(prompt: dict, link) -> str | None:
     if not isinstance(node, dict):
         return None
     inputs = node.get("inputs") or {}
-    if node.get("class_type") in ("LoadImage", "LoadImageMask") and isinstance(inputs.get("image"), str):
-        candidate = folder_paths.get_annotated_filepath(inputs["image"])
-        return candidate if candidate and os.path.isfile(candidate) else None
+    if node.get("class_type") in ("LoadImage", "LoadImageMask"):
+        return studio_pictures.resolve_annotated_image_path(inputs.get("image"))
     return None
 
 

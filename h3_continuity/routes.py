@@ -1766,6 +1766,8 @@ async def project_export_dataset(request):
             excluded_tags=body.get("excluded_tags"),
             active_only=body.get("active_only", False),
             continuation_only=body.get("continuation_only", False),
+            include_kinds=body.get("include_kinds"),
+            include_partial_patches=body.get("include_partial_patches", False),
             include_video=body.get("include_video", True),
             include_overlap=body.get("include_overlap", True),
             link_mode=body.get("link_mode", "hardlink"),
