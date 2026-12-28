@@ -5345,12 +5345,13 @@ export class TimelineEditor {
     const connectedObj = this.host.connected();
     const connected = this.connectedSets(connectedObj);
     const span = this.span ?? this.defaultSpan();
-    // Measured before drawing: a size read after class/DOM writes restyles the whole ComfyUI page once more.
-    const stillsWidth = this.stillsWidth(), laneWidth = this.audioLanes.width();
     const independent = tracks.enabled(this.state);
     if (this.laneEl.classList.contains('h3ct-independent') !== independent) {
       this.laneEl.classList.toggle('h3ct-independent', independent);
     }
+    // Measured before drawing: in steady state classList is untouched so zero forced reflow occurs,
+    // while mode transitions update h3ct-independent first so audioLanes.width() and CSS reflect the new mode.
+    const stillsWidth = this.stillsWidth(), laneWidth = this.audioLanes.width();
     const nodes = [];
     let start = 0;
     const starts = [];

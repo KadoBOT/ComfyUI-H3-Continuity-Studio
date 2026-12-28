@@ -554,7 +554,7 @@ test('renderTrack performs zero synchronous layout reads across 100 drag frames 
   }
 });
 
-test('renderTrack measures stillsWidth and audioLanes.width before toggling h3ct-independent and skips unchanged classList writes', async () => {
+test('renderTrack skips unchanged h3ct-independent writes and updates class before width reads on mode transitions', async () => {
   setupDom();
   const { TimelineEditor } = await import('../../web/h3c_timeline_editor.mjs');
   const tracks = await import('../../web/h3c_tracks.mjs');
@@ -576,13 +576,19 @@ test('renderTrack measures stillsWidth and audioLanes.width before toggling h3ct
   });
 
   const events = [];
+  const measuredAudioWidths = [];
   const origStillsWidth = editor.stillsWidth.bind(editor);
   const origAudioWidth = editor.audioLanes.width.bind(editor.audioLanes);
   const origTrackEditorRender = editor.trackEditor.render.bind(editor.trackEditor);
   const protoClassList = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(editor.laneEl), 'classList');
 
   editor.stillsWidth = () => { events.push('stillsWidth'); return origStillsWidth(); };
-  editor.audioLanes.width = () => { events.push('audioLanes.width'); return origAudioWidth(); };
+  editor.audioLanes.width = () => {
+    const w = origAudioWidth();
+    events.push('audioLanes.width');
+    measuredAudioWidths.push(w);
+    return w;
+  };
   editor.trackEditor.render = (...args) => { events.push('trackEditor.render'); return origTrackEditorRender(...args); };
   Object.defineProperty(editor.laneEl, 'classList', {
     configurable: true,
@@ -597,9 +603,10 @@ test('renderTrack measures stillsWidth and audioLanes.width before toggling h3ct
     },
   });
 
-  // Steady state: h3ct-independent already set -> zero pre-draw classList.toggle writes in renderTrack
+  // Steady state (independent=true): zero pre-draw classList.toggle writes in renderTrack
   assert.equal(editor.laneEl.classList.contains('h3ct-independent'), true);
   events.length = 0;
+  measuredAudioWidths.length = 0;
   editor.renderTrack();
   const steadyBeforeTrackEditor = events.slice(0, events.indexOf('trackEditor.render'));
   assert.deepEqual(
@@ -607,18 +614,56 @@ test('renderTrack measures stillsWidth and audioLanes.width before toggling h3ct
     ['stillsWidth', 'audioLanes.width'],
     'unchanged h3ct-independent must not call classList.toggle in renderTrack',
   );
+  // Default fake_dom getBoundingClientRect().width is 900; independent subtracts DEFAULT_TRACK_HEAD (68)
+  assert.equal(measuredAudioWidths[0], 832);
 
-  // Transition state: reads must happen strictly before classList.toggle
+  // Transition false -> true: classList.toggle must run before measuring widths
   editor.laneEl.classList.remove('h3ct-independent');
   events.length = 0;
+  measuredAudioWidths.length = 0;
   editor.renderTrack();
-  const transitionBeforeTrackEditor = events.slice(0, events.indexOf('trackEditor.render'));
+  const falseToTrueBeforeTrackEditor = events.slice(0, events.indexOf('trackEditor.render'));
   assert.deepEqual(
-    transitionBeforeTrackEditor,
-    ['stillsWidth', 'audioLanes.width', 'toggle:true'],
-    'stillsWidth and audioLanes.width must run before mutating laneEl.classList',
+    falseToTrueBeforeTrackEditor,
+    ['toggle:true', 'stillsWidth', 'audioLanes.width'],
+    'false -> true transition must update h3ct-independent before measuring widths',
   );
   assert.equal(editor.laneEl.classList.contains('h3ct-independent'), true);
+  assert.equal(measuredAudioWidths[0], 832);
+
+  // Regression: transition true -> false (independent -> compact) must remove h3ct-independent
+  // BEFORE audioLanes.width() runs so it returns full non-independent width (900, not 900 - 68 = 832)
+  editor.state = {
+    version: 1,
+    boxes: [{ id: 'a', frames: 96, cut: true, prompt: 'Compact clip.' }],
+  };
+  assert.equal(tracks.enabled(editor.state), false);
+  assert.equal(editor.laneEl.classList.contains('h3ct-independent'), true);
+  events.length = 0;
+  measuredAudioWidths.length = 0;
+  editor.renderTrack();
+  assert.deepEqual(
+    events.slice(0, 3),
+    ['toggle:false', 'stillsWidth', 'audioLanes.width'],
+    'true -> false transition must remove h3ct-independent before measuring widths',
+  );
+  assert.equal(editor.laneEl.classList.contains('h3ct-independent'), false);
+  assert.equal(
+    measuredAudioWidths[0],
+    900,
+    'true -> false transition must return full non-independent audioLanes.width() without subtracting track head',
+  );
+
+  // Steady state (independent=false): zero pre-draw classList.toggle writes
+  events.length = 0;
+  measuredAudioWidths.length = 0;
+  editor.renderTrack();
+  assert.deepEqual(
+    events.slice(0, 2),
+    ['stillsWidth', 'audioLanes.width'],
+    'unchanged compact state must not call classList.toggle in renderTrack',
+  );
+  assert.equal(measuredAudioWidths[0], 900);
 
   editor.destroy();
 });
