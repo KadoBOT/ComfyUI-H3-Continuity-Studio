@@ -5,7 +5,7 @@ import {createLiveAnnouncer} from './h3c_a11y.mjs?v=86429c164546';
 import {createModalFocusManager} from './h3c_focus_trap.mjs?v=a396242629cf';
 
 let nextDatasetDialogId = 0;
-const STYLE_ID = 'h3cd-dataset-export-style';
+const STYLE_ID = 'h3c-dataset-export-dialog-style';
 
 const CSS = `
 .h3cd-dialog:not([open]) { display: none; }
