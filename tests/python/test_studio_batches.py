@@ -2498,6 +2498,226 @@ class StudioBatchRunnerTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(paused_after["error"]["skipped_box_ids"], ["b1"])
         self.assertEqual(len(self.server.prompt_queue.queue), 0)
 
+    async def test_idle_runner_performs_zero_db_queries_and_wakes_on_create_and_resume(self):
+        runner = studio_batches.StudioBatchRunner(self.server, poll_interval=0.02, validator=self.validator)
+        self.addAsyncCleanup(runner.close)
+
+        startup_conns = 0
+        orig_connect = studio_db.connect
+
+        def count_startup(*args, **kwargs):
+            nonlocal startup_conns
+            startup_conns += 1
+            return orig_connect(*args, **kwargs)
+
+        with mock.patch.object(studio_db, "connect", side_effect=count_startup):
+            await runner.start()
+            # Let the background loop run its single initial empty check and enter idle sleep.
+            await asyncio.sleep(0.06)
+
+        # Startup recovery (1 query) + single combined idle existence check (1 query) = 2 connections total.
+        self.assertEqual(startup_conns, 2)
+
+        idle_conns = 0
+
+        def count_idle(*args, **kwargs):
+            nonlocal idle_conns
+            idle_conns += 1
+            return orig_connect(*args, **kwargs)
+
+        # Wait 10x poll_interval while idle: must open zero SQLite connections.
+        with mock.patch.object(studio_db, "connect", side_effect=count_idle):
+            await asyncio.sleep(0.2)
+        self.assertEqual(idle_conns, 0)
+
+        # Creating a batch wakes the runner and starts Step 0.
+        tl = {"version": 1, "prompt": "s", "boxes": [{"id": "b1", "frames": 73, "prompt": "p1", "seed": 1, "seed_mode": "fixed"}]}
+        steps = [{"kind": "box", "id": "b1", "number": 1, "label": "Clip 1"}]
+        batch, created = await runner.create_batch(
+            _make_batch_body(sequence="seq_idle_wake", timeline_doc=tl, steps=steps)
+        )
+        self.assertTrue(created)
+        self.assertEqual(batch["state"], "running")
+        batch_id = batch["id"]
+
+        # Pausing a pending step transitions to paused; once idle again, zero DB polling occurs.
+        paused = await runner.pause_batch(batch_id)
+        self.assertEqual(paused["state"], "paused")
+        await asyncio.sleep(0.06)
+
+        paused_idle_conns = 0
+
+        def count_paused_idle(*args, **kwargs):
+            nonlocal paused_idle_conns
+            paused_idle_conns += 1
+            return orig_connect(*args, **kwargs)
+
+        with mock.patch.object(studio_db, "connect", side_effect=count_paused_idle):
+            await asyncio.sleep(0.15)
+        self.assertEqual(paused_idle_conns, 0)
+
+        # Resuming wakes the sleeping runner immediately without calling tick() manually.
+        resumed = await runner.resume_batch(batch_id)
+        self.assertEqual(resumed["state"], "queued")
+
+        deadline = asyncio.get_running_loop().time() + 1.0
+        while asyncio.get_running_loop().time() < deadline:
+            cur = studio_batches.get_batch(batch_id)
+            if cur is not None and cur["state"] == "running" and cur.get("current_prompt_id"):
+                break
+            await asyncio.sleep(0.01)
+        cur = studio_batches.get_batch(batch_id)
+        self.assertIsNotNone(cur)
+        self.assertEqual(cur["state"], "running")
+        self.assertIsNotNone(cur["current_prompt_id"])
+
+        # Complete the prompt and confirm the runner returns to zero-query idle sleep.
+        pid = cur["current_prompt_id"]
+        self.server.prompt_queue.start_prompt(pid)
+        self.server.prompt_queue.complete_prompt(pid)
+        deadline = asyncio.get_running_loop().time() + 1.0
+        while asyncio.get_running_loop().time() < deadline:
+            cur = studio_batches.get_batch(batch_id)
+            if cur is not None and cur["state"] == "succeeded":
+                break
+            await asyncio.sleep(0.01)
+        self.assertEqual(studio_batches.get_batch(batch_id)["state"], "succeeded")
+        await asyncio.sleep(0.06)
+
+        post_done_conns = 0
+
+        def count_post_done(*args, **kwargs):
+            nonlocal post_done_conns
+            post_done_conns += 1
+            return orig_connect(*args, **kwargs)
+
+        with mock.patch.object(studio_db, "connect", side_effect=count_post_done):
+            await asyncio.sleep(0.15)
+        self.assertEqual(post_done_conns, 0)
+
+    async def test_active_noop_ticks_project_status_columns_without_blob_reads_or_deepcopy(self):
+        from contextlib import contextmanager
+
+        pad = "z" * 4096
+        body = _make_batch_body(sequence="seq_proj", workflow={"nodes": [], "pad": pad})
+        body["base_timeline"]["pad"] = pad
+        batch, created = await self.runner.create_batch(body)
+        self.assertTrue(created)
+        self.assertEqual(batch["state"], "running")
+        pid = batch["current_prompt_id"]
+
+        executed_sql: list[str] = []
+        fetched_cols: set[str] = set()
+        orig_connect = studio_db.connect
+
+        class _TraceCursor:
+            def __init__(self, cur):
+                self._cur = cur
+
+            def _record(self, row):
+                if row is not None:
+                    fetched_cols.update(row.keys())
+
+            def fetchone(self):
+                row = self._cur.fetchone()
+                self._record(row)
+                return row
+
+            def fetchall(self):
+                rows = self._cur.fetchall()
+                for r in rows:
+                    self._record(r)
+                return rows
+
+            def __getattr__(self, name):
+                return getattr(self._cur, name)
+
+        class _TraceConn:
+            def __init__(self, conn):
+                self._conn = conn
+
+            def execute(self, sql, *args, **kwargs):
+                executed_sql.append(sql)
+                return _TraceCursor(self._conn.execute(sql, *args, **kwargs))
+
+            def __getattr__(self, name):
+                return getattr(self._conn, name)
+
+        @contextmanager
+        def tracing_connect(*args, **kwargs):
+            with orig_connect(*args, **kwargs) as conn:
+                yield _TraceConn(conn)
+
+        orig_deepcopy = copy.deepcopy
+        deepcopy_calls = 0
+
+        def counting_deepcopy(x, memo=None):
+            nonlocal deepcopy_calls
+            deepcopy_calls += 1
+            return orig_deepcopy(x, memo)
+
+        # Pending no-op ticks must not select blob columns or deepcopy steps.
+        with (
+            mock.patch.object(studio_db, "connect", side_effect=tracing_connect),
+            mock.patch.object(copy, "deepcopy", side_effect=counting_deepcopy),
+        ):
+            for _ in range(5):
+                self.assertFalse(await self.runner.tick())
+
+        self.assertEqual(len(executed_sql), 5)
+        for sql in executed_sql:
+            self.assertNotIn("SELECT *", sql)
+            self.assertNotIn("graph_json", sql)
+            self.assertNotIn("base_timeline_json", sql)
+            self.assertNotIn("steps_json", sql)
+        self.assertTrue(fetched_cols.isdisjoint({"graph_json", "base_timeline_json", "steps_json"}))
+        self.assertEqual(deepcopy_calls, 0)
+
+        # Transition prompt to running: first tick updates step state from queued -> running.
+        self.server.prompt_queue.start_prompt(pid)
+        self.assertFalse(await self.runner.tick())
+        refreshed = studio_batches.get_batch(batch["id"])
+        self.assertEqual(refreshed["steps"][0]["state"], "running")
+
+        # Subsequent steady running ticks must not select blob columns or deepcopy steps.
+        executed_sql.clear()
+        fetched_cols.clear()
+        deepcopy_calls = 0
+        with (
+            mock.patch.object(studio_db, "connect", side_effect=tracing_connect),
+            mock.patch.object(copy, "deepcopy", side_effect=counting_deepcopy),
+        ):
+            for _ in range(5):
+                self.assertFalse(await self.runner.tick())
+
+        self.assertEqual(len(executed_sql), 5)
+        for sql in executed_sql:
+            self.assertNotIn("SELECT *", sql)
+            self.assertNotIn("graph_json", sql)
+            self.assertNotIn("base_timeline_json", sql)
+            self.assertNotIn("steps_json", sql)
+        self.assertTrue(fetched_cols.isdisjoint({"graph_json", "base_timeline_json", "steps_json"}))
+        self.assertEqual(deepcopy_calls, 0)
+
+    async def test_inspect_prompt_runs_off_event_loop_thread(self):
+        body = _make_batch_body(sequence="seq_thread")
+        batch, created = await self.runner.create_batch(body)
+        self.assertTrue(created)
+
+        loop_thread = threading.current_thread()
+        observed_threads: list[threading.Thread] = []
+        orig_inspect = self.runner._inspect_prompt
+
+        def recording_inspect(prompt_id):
+            observed_threads.append(threading.current_thread())
+            return orig_inspect(prompt_id)
+
+        with mock.patch.object(self.runner, "_inspect_prompt", side_effect=recording_inspect):
+            self.assertFalse(await self.runner.tick())
+
+        self.assertEqual(len(observed_threads), 1)
+        self.assertIsNot(observed_threads[0], loop_thread)
+
 
 if __name__ == "__main__":
     unittest.main()
