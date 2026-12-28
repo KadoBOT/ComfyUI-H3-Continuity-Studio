@@ -424,6 +424,7 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
         mode=spec.get('audio_routing', 'replace'),
         generated_gain_db=spec.get('generated_gain_db', 0.0),
         soundtrack_gain_db=spec.get('soundtrack_gain_db', 0.0),
+        clip_protect=bool(spec.get('audio_clip_protection', True)),
     )
     stems = []
     if spec.get('export_stems'):
@@ -465,6 +466,7 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
     target_codec = codec if spec.get('is_default_mp4', True) else spec.get('video_codec', codec)
     target_audio_fmt = spec.get('audio_format', 'aac')
     black_rgb = np.zeros((height, width, 3), dtype=np.float32)
+    encoded_frames = 0
     try:
         with av.open(temporary, mode='w') as container:
             video = media._add_video_stream(container, out_rate, width, height, effective_crf, target_space, target_codec,
@@ -540,6 +542,7 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
                                     a_rgb, b_ref, tr_type, prog, tr_dir, space=target_space
                                 )
                                 container.mux(video.encode(media._rgb_to_frame(blended, video, target_space, hdr)))
+                                encoded_frames += 1
                             active_cut = (cut_tr, cut_left, cut_right, [], a_post_handles, a_edge)
                         if pos < cut_right:
                             a_ref = a_post_handles[pos] if pos < len(a_post_handles) else a_edge
@@ -554,11 +557,13 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
                         tail_buf.append(rgb.copy())
                     else:
                         container.mux(video.encode(media._rgb_to_frame(rgb, video, target_space, hdr)))
+                        encoded_frames += 1
                     if has_next_cut and pos == out_count - 1:
                         last_rgb = rgb.copy()
                 if active_cut is not None and active_cut[3]:
                     for a_rgb in active_cut[3]:
                         container.mux(video.encode(media._rgb_to_frame(a_rgb, video, target_space, hdr)))
+                        encoded_frames += 1
                 if has_next_cut:
                     a_post_handles = (
                         [next(streams[curr_id]) for _ in range(next_cut_span[1])]
@@ -573,12 +578,14 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
                     blended, gain_delta, applied = media._blend_continuation_seam(tail_buf, overlap_rgb, k_mult, hdr)
                     for rgb in blended:
                         container.mux(video.encode(media._rgb_to_frame(rgb, video, target_space, hdr)))
+                        encoded_frames += 1
                     if applied:
                         incoming_gain, decay_pos = gain_delta, 0
                         decay_box_id = next_row['sources'][0]['id']
             if pending_cut is not None and pending_cut[3]:
                 for a_rgb in pending_cut[3]:
                     container.mux(video.encode(media._rgb_to_frame(a_rgb, video, target_space, hdr)))
+                    encoded_frames += 1
             container.mux(video.encode(None))
             if audio is not None: media._mux_audio(container,audio,*sound,audio_format=target_audio_fmt)
         os.replace(temporary,path)
@@ -606,7 +613,8 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
     frames = rows[-1]['outputEnd']
     clock = [[s['outputStart'], min(s['outputEnd'],frames)-s['outputStart'],s['start'],0 if s['bridgeId'] else 1]
              for s in tracks.output_spans(tracks.document(parsed)) if s['outputStart']<frames]
-    record = dict(file=filename,sources=key,frames=frames,fps=round(out_fps, 3) if abs(out_fps - FPS) >= 1e-3 else FPS,
+    record = dict(file=filename,sources=key,frames=frames,output_frames=encoded_frames,
+                  fps=round(out_fps, 3) if abs(out_fps - FPS) >= 1e-3 else FPS,
                   clock=clock,mode=mode,note=note)
     if not spec.get('is_default_mp4'):
         record['delivery'] = {k: v for k, v in spec.items() if k != 'is_default_mp4'}
