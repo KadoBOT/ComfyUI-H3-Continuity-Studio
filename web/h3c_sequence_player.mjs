@@ -74,7 +74,7 @@ const CSS = `
 .h3csp-tick-gap { background: rgba(230, 192, 123, 0.45); }
 .h3csp-scrubber {
   position: relative; z-index: 1; width: 100%; margin: 0;
-  accent-color: #729cdd; cursor: pointer;
+  accent-color: var(--h3b-accent); cursor: pointer;
 }
 .h3csp-time, .h3csp-clip {
   flex: 0 0 auto; white-space: nowrap; font-variant-numeric: tabular-nums;

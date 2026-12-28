@@ -1,0 +1,284 @@
+// Shared Studio CSS custom properties (:root), scoped dark-mode form controls,
+// and unified modal dialog shell rules (.h3c-dialog).
+// Zero external dependencies so Node unit tests import directly without a browser.
+
+export const THEME_STYLE_ID = 'h3c-theme-style';
+
+export const THEME_CSS = `
+:root {
+  /* Surfaces */
+  --h3c-bg: #15171c;
+  --h3c-surface: #1d2027;
+  --h3c-surface-low: #181c23;
+  --h3c-surface-recessed: #12151b;
+  --h3c-surface-hover: #252a33;
+
+  /* Borders, radii & elevation */
+  --h3c-border: #2c313c;
+  --h3c-border-strong: #414754;
+  --h3c-dialog-radius: 12px;
+  --h3c-control-radius: 6px;
+  --h3c-dialog-shadow: 0 20px 60px rgba(0, 0, 0, 0.6);
+  --h3c-backdrop: rgba(10, 14, 21, 0.75);
+  --h3c-backdrop-blur: blur(2px);
+
+  /* Text & icon tokens (WCAG 2.2 AA verified on dark Studio surfaces) */
+  --h3c-text: #dfe3ea;
+  --h3c-text-strong: #f0f3f8;
+  --h3c-text-muted: #9ca5b5;
+  --h3c-text-subtle: #8e98ab;
+  --h3c-icon-muted: #8892a4;
+  --h3c-placeholder: #9ca5b5;
+  --h3c-action-muted: #939cab;
+
+  /* Buttons & canonical Studio accent blue */
+  --h3b-bg: #252a33;
+  --h3b-line: #3a414d;
+  --h3b-hover: #2e343f;
+  --h3b-hover-line: #4b5363;
+  --h3b-text: #dfe3ea;
+  --h3b-muted: #aab1bd;
+  --h3b-accent: #3d6bb8;
+  --h3b-accent-line: #5283d6;
+  --h3b-accent-hover: #335ea6;
+  --h3b-accent-hover-line: #6b97e0;
+  --h3b-pressed: #2a3a55;
+  --h3b-pressed-line: #5b84c9;
+
+  /* Focus outlines & target sizes */
+  --h3c-focus-color: #8fbcff;
+  --h3c-focus-width: 2px;
+  --h3c-focus-offset: 1px;
+  --h3c-focus-offset-inset: -2px;
+  --h3c-target-min: 24px;
+  --h3c-target-coarse: 44px;
+  --h3c-target-gap: 4px;
+}
+
+/* Scope color-scheme: dark and canonical accent-color strictly to Studio roots and dialogs
+   so unrelated ComfyUI host graph widgets are not altered. */
+:where(
+  .h3cx-studio,
+  .h3c-dialog,
+  .h3cd-dialog,
+  .h3cl-dialog,
+  .h3cb-batch-dialog,
+  .h3cx-export-dialog,
+  .h3cx-new-project,
+  .h3cr-replacement,
+  .h3cam,
+  .h3csb-dialog,
+  .h3cet-root,
+  .h3csm,
+  [data-h3c-surface]
+) {
+  color-scheme: dark;
+  accent-color: var(--h3b-accent);
+}
+
+:where(
+  .h3cx-studio,
+  .h3c-dialog,
+  .h3cd-dialog,
+  .h3cl-dialog,
+  .h3cb-batch-dialog,
+  .h3cx-export-dialog,
+  .h3cx-new-project,
+  .h3cr-replacement,
+  .h3cam,
+  .h3csb-dialog,
+  .h3cet-root,
+  .h3csm,
+  [data-h3c-surface]
+) :where(select, option) {
+  color-scheme: dark;
+}
+
+:where(
+  .h3cx-studio,
+  .h3c-dialog,
+  .h3cd-dialog,
+  .h3cl-dialog,
+  .h3cb-batch-dialog,
+  .h3cx-export-dialog,
+  .h3cx-new-project,
+  .h3cr-replacement,
+  .h3cam,
+  .h3csb-dialog,
+  .h3cet-root,
+  .h3csm,
+  [data-h3c-surface]
+) select option {
+  background: var(--h3c-surface);
+  color: var(--h3c-text);
+}
+
+/* Shared modal dialog shell (.h3c-dialog) */
+.h3c-dialog:not([open]) {
+  display: none;
+}
+.h3c-dialog[open] {
+  position: fixed;
+  inset: 0;
+  margin: auto;
+  padding: 0;
+  max-width: calc(100vw - 32px);
+  max-height: 86dvh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--h3c-surface);
+  color: var(--h3c-text);
+  border: 1px solid var(--h3c-border-strong);
+  border-radius: var(--h3c-dialog-radius);
+  font: 14px/1.45 system-ui, sans-serif;
+  box-shadow: var(--h3c-dialog-shadow);
+}
+.h3c-dialog::backdrop {
+  background: var(--h3c-backdrop);
+  backdrop-filter: var(--h3c-backdrop-blur);
+}
+.h3c-dialog * {
+  box-sizing: border-box;
+}
+.h3c-dialog [hidden] {
+  display: none !important;
+}
+.h3c-dialog-head {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 18px;
+  background: var(--h3c-surface);
+  border-bottom: 1px solid var(--h3c-border-strong);
+}
+.h3c-dialog-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--h3c-text-strong);
+}
+.h3c-dialog-subtitle {
+  margin: 2px 0 0;
+  font-size: 12px;
+  color: var(--h3b-muted);
+}
+.h3c-dialog-close {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 30px;
+  min-height: 30px;
+  padding: 0 6px;
+  border: 1px solid transparent;
+  border-radius: var(--h3c-control-radius);
+  background: transparent;
+  color: var(--h3b-muted);
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+  transition: background-color 0.15s, color 0.15s;
+}
+.h3c-dialog-close:hover:not(:disabled) {
+  background: var(--h3b-hover);
+  border-color: transparent;
+  color: var(--h3c-text-strong);
+}
+.h3c-dialog-close:focus-visible {
+  outline: var(--h3c-focus-width) solid var(--h3c-focus-color);
+  outline-offset: var(--h3c-focus-offset);
+}
+.h3c-dialog-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 16px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.h3c-dialog-foot {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 12px 18px;
+  background: var(--h3c-surface-low);
+  border-top: 1px solid var(--h3c-border-strong);
+}
+
+/* Shared dark form controls */
+.h3c-select,
+.h3c-input {
+  width: 100%;
+  min-width: 0;
+  min-height: 32px;
+  padding: 6px 10px;
+  background: var(--h3c-surface-recessed);
+  color: var(--h3c-text);
+  border: 1px solid var(--h3c-border-strong);
+  border-radius: var(--h3c-control-radius);
+  font: 13px/1.3 system-ui, sans-serif;
+  color-scheme: dark;
+}
+.h3c-select:disabled,
+.h3c-input:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+.h3c-select option {
+  background: var(--h3c-surface);
+  color: var(--h3c-text);
+}
+.h3c-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 6px 12px;
+  border: 1px solid var(--h3b-line);
+  border-radius: var(--h3c-control-radius);
+  background: var(--h3b-bg);
+  color: var(--h3b-text);
+  font: 500 13px/1.25 system-ui, sans-serif;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.15s, border-color 0.15s, color 0.15s;
+}
+.h3c-btn:hover:not(:disabled) {
+  background: var(--h3b-hover);
+  border-color: var(--h3b-hover-line);
+}
+.h3c-btn:focus-visible {
+  outline: var(--h3c-focus-width) solid var(--h3c-focus-color);
+  outline-offset: var(--h3c-focus-offset);
+}
+.h3c-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.h3c-btn-primary {
+  background: var(--h3b-accent);
+  border-color: var(--h3b-accent-line);
+  color: #ffffff;
+  font-weight: 600;
+}
+.h3c-btn-primary:hover:not(:disabled) {
+  background: var(--h3b-accent-hover);
+  border-color: var(--h3b-accent-hover-line);
+}
+`;
+
+export function ensureThemeStyle() {
+  if (typeof document === 'undefined' || !document.head) return;
+  if (document.getElementById?.(THEME_STYLE_ID)) return;
+  const style = document.createElement('style');
+  style.id = THEME_STYLE_ID;
+  style.textContent = THEME_CSS;
+  document.head.append(style);
+}
