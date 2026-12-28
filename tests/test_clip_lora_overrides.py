@@ -1,7 +1,9 @@
 import copy
 import json
+import os
 import sys
 import tempfile
+import time
 import types
 import unittest
 from pathlib import Path
@@ -134,9 +136,11 @@ from h3_continuity import run_record, timeline, vram_fit
 from h3_continuity.timeline_api import profiles
 
 
-def _make_fake_comfy_modules(lora_files: dict[str, str]):
+def _make_fake_comfy_modules(lora_files: dict[str, str], *, load_delay: float = 0.0):
     """Build lightweight sys.modules stubs so nodes.py can be tested without torch/ComfyUI."""
     loaded_calls = []
+    loaded_sds = []
+    disk_loads = []
 
     class FakeModelPatcher:
         def __init__(self, tag="base", patches=None):
@@ -160,12 +164,20 @@ def _make_fake_comfy_modules(lora_files: dict[str, str]):
     folder_paths.get_full_path_or_raise = lambda kind, name: lora_files[name]
 
     comfy_utils = types.ModuleType("comfy.utils")
-    comfy_utils.load_torch_file = lambda path, safe_load=True: {"path": path, "safe_load": safe_load}
+
+    def fake_load_torch_file(path, safe_load=True):
+        if load_delay > 0.0:
+            time.sleep(load_delay)
+        disk_loads.append((path, safe_load))
+        return {"path": path, "safe_load": safe_load, "load_index": len(disk_loads)}
+
+    comfy_utils.load_torch_file = fake_load_torch_file
 
     comfy_sd = types.ModuleType("comfy.sd")
 
     def fake_load_lora_for_models(model, clip, lora, strength_model, strength_clip):
         loaded_calls.append((lora["path"], strength_model, strength_clip))
+        loaded_sds.append(lora)
         new_model = model.clone() if hasattr(model, "clone") else model
         if hasattr(new_model, "patches"):
             new_model.patches.append((lora["path"], strength_model, strength_clip))
@@ -191,6 +203,8 @@ def _make_fake_comfy_modules(lora_files: dict[str, str]):
         "FakeModelPatcher": FakeModelPatcher,
         "FakeClip": FakeClip,
         "loaded_calls": loaded_calls,
+        "loaded_sds": loaded_sds,
+        "disk_loads": disk_loads,
     }
 
 
@@ -361,6 +375,227 @@ class ClipLoraRouterLogicTest(unittest.TestCase):
         }):
             with self.assertRaisesRegex(ValueError, "missing.safetensors"):
                 nodes_mod.apply_clip_loras(base_model, None, segment)
+        self.assertEqual(env["disk_loads"], [])
+
+    def test_apply_clip_loras_cache_reuses_state_dicts_across_clips(self):
+        env = _make_fake_comfy_modules({
+            "stack_a.safetensors": "/loras/stack_a.safetensors",
+            "char_a.safetensors": "/loras/char_a.safetensors",
+            "char_b.safetensors": "/loras/char_b.safetensors",
+        })
+        nodes_mod = self._load_apply_clip_loras(env)
+        nodes_mod.clear_clip_lora_cache()
+        base_model = env["FakeModelPatcher"]("base")
+        cont_model = env["FakeModelPatcher"]("cont")
+        base_clip = env["FakeClip"]("clip")
+        stack = [("stack_a.safetensors", 0.8, 0.2)]
+        segments = [
+            types.SimpleNamespace(carried_video=None, lora_overrides=[{"name": "char_a.safetensors", "strength_model": 0.7}]),
+            types.SimpleNamespace(carried_video=object(), lora_overrides=[{"name": "char_b.safetensors", "strength_model": 0.6}]),
+            types.SimpleNamespace(carried_video=object(), lora_overrides=[{"name": "char_a.safetensors", "strength_model": 0.5}]),
+            types.SimpleNamespace(carried_video=object(), lora_overrides=[{"name": "char_b.safetensors", "strength_model": 0.4}]),
+        ]
+        patch_mods = {
+            "folder_paths": env["folder_paths"],
+            "comfy": env["comfy"],
+            "comfy.utils": env["comfy.utils"],
+            "comfy.sd": env["comfy.sd"],
+        }
+        with mock.patch.dict(sys.modules, patch_mods):
+            for seg in segments:
+                nodes_mod.apply_clip_loras(
+                    base_model, base_clip, seg, continuation_model=cont_model, lora_stack=stack
+                )
+
+        # 4 clips x 2 LoRAs = 8 patches, but only 3 unique disk loads.
+        self.assertEqual(len(env["loaded_calls"]), 8)
+        self.assertEqual(len(env["disk_loads"]), 3)
+        self.assertEqual(base_model.patches, [])
+        self.assertEqual(cont_model.patches, [])
+        self.assertEqual(base_clip.patches, [])
+        # Exact same cached dict object reused for stack_a across clips 0 and 2.
+        self.assertIs(env["loaded_sds"][0], env["loaded_sds"][4])
+        # Exact same cached dict object reused for char_a across clips 0 and 2.
+        self.assertIs(env["loaded_sds"][1], env["loaded_sds"][5])
+
+        # Clearing the cache forces fresh disk loads on subsequent clip.
+        nodes_mod.clear_clip_lora_cache()
+        with mock.patch.dict(sys.modules, patch_mods):
+            nodes_mod.apply_clip_loras(
+                base_model, base_clip, segments[0], continuation_model=cont_model, lora_stack=stack
+            )
+        self.assertEqual(len(env["disk_loads"]), 5)
+        self.assertIsNot(env["loaded_sds"][0], env["loaded_sds"][8])
+
+    def test_apply_clip_loras_cache_invalidates_on_file_size_and_mtime_change(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            lora_file = Path(tmpdir) / "style.safetensors"
+            lora_file.write_bytes(b"v1-data")
+            env = _make_fake_comfy_modules({"style.safetensors": str(lora_file)})
+            nodes_mod = self._load_apply_clip_loras(env)
+            nodes_mod.clear_clip_lora_cache()
+            base_model = env["FakeModelPatcher"]("base")
+            segment = types.SimpleNamespace(
+                carried_video=None,
+                lora_overrides=[{"name": "style.safetensors", "strength_model": 0.8}],
+            )
+            patch_mods = {
+                "folder_paths": env["folder_paths"],
+                "comfy": env["comfy"],
+                "comfy.utils": env["comfy.utils"],
+                "comfy.sd": env["comfy.sd"],
+            }
+            with mock.patch.dict(sys.modules, patch_mods):
+                # Initial load + cache hit.
+                nodes_mod.apply_clip_loras(base_model, None, segment)
+                nodes_mod.apply_clip_loras(base_model, None, segment)
+                self.assertEqual(len(env["disk_loads"]), 1)
+                self.assertIs(env["loaded_sds"][0], env["loaded_sds"][1])
+
+                # Change file size -> must invalidate and reload.
+                lora_file.write_bytes(b"v2-longer-data")
+                nodes_mod.apply_clip_loras(base_model, None, segment)
+                self.assertEqual(len(env["disk_loads"]), 2)
+                self.assertIsNot(env["loaded_sds"][1], env["loaded_sds"][2])
+                self.assertEqual(len(nodes_mod._CLIP_LORA_CACHE), 1)
+
+                # Keep exact same file size, bump mtime_ns -> must invalidate and reload.
+                st_before = os.stat(lora_file)
+                lora_file.write_bytes(b"v3-longer-data")
+                os.utime(lora_file, ns=(st_before.st_atime_ns, st_before.st_mtime_ns + 5_000_000))
+                nodes_mod.apply_clip_loras(base_model, None, segment)
+                self.assertEqual(len(env["disk_loads"]), 3)
+                self.assertIsNot(env["loaded_sds"][2], env["loaded_sds"][3])
+                self.assertEqual(len(nodes_mod._CLIP_LORA_CACHE), 1)
+
+    def test_apply_clip_loras_cache_lru_eviction_at_capacity(self):
+        env = _make_fake_comfy_modules({
+            "a.safetensors": "/loras/a.safetensors",
+            "b.safetensors": "/loras/b.safetensors",
+            "c.safetensors": "/loras/c.safetensors",
+        })
+        nodes_mod = self._load_apply_clip_loras(env)
+        nodes_mod.clear_clip_lora_cache()
+        base_model = env["FakeModelPatcher"]("base")
+        patch_mods = {
+            "folder_paths": env["folder_paths"],
+            "comfy": env["comfy"],
+            "comfy.utils": env["comfy.utils"],
+            "comfy.sd": env["comfy.sd"],
+        }
+
+        def _seg(name):
+            return types.SimpleNamespace(
+                carried_video=None,
+                lora_overrides=[{"name": name, "strength_model": 0.5}],
+            )
+
+        with mock.patch.object(nodes_mod, "_CLIP_LORA_CACHE_MAX", 2), mock.patch.dict(sys.modules, patch_mods):
+            # Fill cache: [a, b]
+            nodes_mod.apply_clip_loras(base_model, None, _seg("a.safetensors"))
+            nodes_mod.apply_clip_loras(base_model, None, _seg("b.safetensors"))
+            self.assertEqual(len(env["disk_loads"]), 2)
+            self.assertEqual(len(nodes_mod._CLIP_LORA_CACHE), 2)
+
+            # Touch 'a' so 'b' becomes least recently used: [b, a]
+            nodes_mod.apply_clip_loras(base_model, None, _seg("a.safetensors"))
+            self.assertEqual(len(env["disk_loads"]), 2)
+
+            # Insert 'c' -> evicts 'b', leaving [a, c]
+            nodes_mod.apply_clip_loras(base_model, None, _seg("c.safetensors"))
+            self.assertEqual(len(env["disk_loads"]), 3)
+            self.assertEqual(len(nodes_mod._CLIP_LORA_CACHE), 2)
+
+            # 'a' is still cached (hit).
+            nodes_mod.apply_clip_loras(base_model, None, _seg("a.safetensors"))
+            self.assertEqual(len(env["disk_loads"]), 3)
+
+            # 'b' was evicted (miss -> reload).
+            nodes_mod.apply_clip_loras(base_model, None, _seg("b.safetensors"))
+            self.assertEqual(len(env["disk_loads"]), 4)
+            self.assertEqual(len(nodes_mod._CLIP_LORA_CACHE), 2)
+
+    def test_apply_clip_loras_20_clip_batch_benchmark(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            lora_names = [
+                "shared_style.safetensors",
+                "shared_motion.safetensors",
+                "char_hero.safetensors",
+                "char_villain.safetensors",
+                "env_rain.safetensors",
+            ]
+            lora_files = {}
+            for name in lora_names:
+                p = Path(tmpdir) / name
+                p.write_bytes(f"weights:{name}".encode("utf-8"))
+                lora_files[name] = str(p)
+
+            lora_stack = [
+                ("shared_style.safetensors", 0.85, 0.25),
+                ("shared_motion.safetensors", 0.65, 0.0),
+            ]
+            recurring_overrides = [
+                "char_hero.safetensors",
+                "char_villain.safetensors",
+                "env_rain.safetensors",
+            ]
+            segments = [
+                types.SimpleNamespace(
+                    carried_video=None if idx == 0 else object(),
+                    lora_overrides=[
+                        {"name": recurring_overrides[idx % len(recurring_overrides)], "strength_model": 0.7}
+                    ],
+                )
+                for idx in range(20)
+            ]
+
+            # Uncached baseline (simulating pre-cache behavior by clearing cache before each clip).
+            env_before = _make_fake_comfy_modules(lora_files, load_delay=0.002)
+            nodes_mod = self._load_apply_clip_loras(env_before)
+            base_model = env_before["FakeModelPatcher"]("base")
+            cont_model = env_before["FakeModelPatcher"]("cont")
+            base_clip = env_before["FakeClip"]("clip")
+            t0 = time.perf_counter()
+            with mock.patch.dict(sys.modules, {
+                "folder_paths": env_before["folder_paths"],
+                "comfy": env_before["comfy"],
+                "comfy.utils": env_before["comfy.utils"],
+                "comfy.sd": env_before["comfy.sd"],
+            }):
+                for seg in segments:
+                    nodes_mod.clear_clip_lora_cache()
+                    nodes_mod.apply_clip_loras(
+                        base_model, base_clip, seg, continuation_model=cont_model, lora_stack=lora_stack
+                    )
+            uncached_elapsed = time.perf_counter() - t0
+            uncached_loads = len(env_before["disk_loads"])
+
+            # Cached run using bounded LRU cache across the 20-clip batch.
+            env_after = _make_fake_comfy_modules(lora_files, load_delay=0.002)
+            nodes_mod = self._load_apply_clip_loras(env_after)
+            nodes_mod.clear_clip_lora_cache()
+            base_model = env_after["FakeModelPatcher"]("base")
+            cont_model = env_after["FakeModelPatcher"]("cont")
+            base_clip = env_after["FakeClip"]("clip")
+            t1 = time.perf_counter()
+            with mock.patch.dict(sys.modules, {
+                "folder_paths": env_after["folder_paths"],
+                "comfy": env_after["comfy"],
+                "comfy.utils": env_after["comfy.utils"],
+                "comfy.sd": env_after["comfy.sd"],
+            }):
+                for seg in segments:
+                    nodes_mod.apply_clip_loras(
+                        base_model, base_clip, seg, continuation_model=cont_model, lora_stack=lora_stack
+                    )
+            cached_elapsed = time.perf_counter() - t1
+            cached_loads = len(env_after["disk_loads"])
+
+            # 20 clips x 3 LoRAs = 60 loads uncached -> 5 loads cached (1 per unique LoRA file).
+            self.assertEqual(uncached_loads, 60)
+            self.assertEqual(cached_loads, len(lora_names))
+            self.assertEqual(env_before["loaded_calls"], env_after["loaded_calls"])
+            self.assertLess(cached_elapsed, uncached_elapsed)
 
 
 class RunRecordClipLorasTest(unittest.TestCase):

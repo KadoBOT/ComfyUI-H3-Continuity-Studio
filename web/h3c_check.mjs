@@ -14,6 +14,8 @@ const CSS = `
 .h3ck-heading { font-size: 11px; text-transform: uppercase; letter-spacing: .04em; color: #aab1bd; }
 .h3ck-problem { padding-left: 10px; overflow-wrap: anywhere; }
 .h3ck-line { overflow-wrap: anywhere; }
+.h3ck-resolved { color: #8fd19e; }
+.h3ck-info { color: #aab1bd; }
 .h3ck-note { color: #ff8a80; overflow-wrap: anywhere; }
 .h3ck-retake { align-self: flex-start; }
 .h3sw-body > .h3ck-root { padding: 0; background: transparent; border: 0; }
@@ -52,9 +54,100 @@ const problemText = ({what, shot}) => (shot > 0 ? what.replace(/[.!?]?$/, (end) 
 
 const TAIL_GROUPS = {place: 1, join: 2, fx: 3};
 
+const punctuate = (text) => (/[.!?]$/.test(text) ? text : `${text}.`);
+
+function stagePrefix(category, stageLabel) {
+  if (category === 'audio') return `Audio seam (${stageLabel})`;
+  if (category === 'chroma') return `Color seam (${stageLabel})`;
+  return `Continuity (${stageLabel})`;
+}
+
+function extractContinuity(continuity) {
+  if (!continuity || typeof continuity !== 'object') {
+    return {activeWarnings: [], activeLines: [], resolvedWarnings: [], resolvedLines: [], infoLines: []};
+  }
+  const rawObj = continuity.raw && typeof continuity.raw === 'object' ? continuity.raw : null;
+  const exportObj = continuity.export && typeof continuity.export === 'object' ? continuity.export : null;
+  if (!rawObj && !exportObj) {
+    const activeWarnings = (continuity.warnings ?? [])
+      .filter((w) => typeof w === 'string' && w.trim())
+      .map((w) => w.trim());
+    return {
+      activeWarnings,
+      activeLines: activeWarnings.map((w) => `Continuity: ${punctuate(w)}`),
+      resolvedWarnings: [],
+      resolvedLines: [],
+      infoLines: [],
+    };
+  }
+
+  const activeWarnings = [];
+  const activeLines = [];
+  const seenMsg = new Set();
+  const pushActive = (msg, line) => {
+    const clean = String(msg ?? '').trim();
+    if (!clean || seenMsg.has(clean)) return;
+    seenMsg.add(clean);
+    activeWarnings.push(clean);
+    activeLines.push(line);
+  };
+
+  const resolvedWarnings = (exportObj?.resolved_raw_warnings ?? [])
+    .filter((w) => typeof w === 'string' && w.trim())
+    .map((w) => w.trim());
+  const resolvedSet = new Set(resolvedWarnings);
+  const resolvedLines = resolvedWarnings.map((w) => `Resolved in stitched export: ${punctuate(w)}`);
+
+  const exportIssues = Array.isArray(exportObj?.issues) ? exportObj.issues : [];
+  const exportKinds = new Set(exportIssues.map((item) => item?.kind).filter(Boolean));
+  const exportActiveBefore = activeWarnings.length;
+
+  if (exportIssues.length) {
+    for (const item of exportIssues) {
+      const msg = String(item?.message ?? '').trim();
+      if (!msg) continue;
+      pushActive(msg, `${stagePrefix(item?.category, 'stitched export')}: ${punctuate(msg)}`);
+    }
+  } else if (Array.isArray(exportObj?.warnings)) {
+    for (const w of exportObj.warnings) {
+      if (typeof w !== 'string' || !w.trim()) continue;
+      pushActive(w, `Continuity (stitched export): ${punctuate(w.trim())}`);
+    }
+  }
+  const hasExportWarnings = activeWarnings.length > exportActiveBefore;
+
+  const rawIssues = Array.isArray(rawObj?.issues) ? rawObj.issues : [];
+  if (rawIssues.length) {
+    for (const item of rawIssues) {
+      const msg = String(item?.message ?? '').trim();
+      if (!msg || resolvedSet.has(msg)) continue;
+      if (item?.kind && exportKinds.has(item.kind)) continue;
+      pushActive(msg, `${stagePrefix(item?.category, 'raw clips')}: ${punctuate(msg)}`);
+    }
+  } else if (Array.isArray(rawObj?.warnings)) {
+    for (const w of rawObj.warnings) {
+      if (typeof w !== 'string' || !w.trim()) continue;
+      const clean = w.trim();
+      if (resolvedSet.has(clean)) continue;
+      pushActive(clean, `Continuity (raw clips): ${punctuate(clean)}`);
+    }
+  }
+
+  const infoLines = [];
+  if (exportObj?.status === 'unavailable' && exportObj.reason) {
+    infoLines.push(`Stitched export check unavailable: ${punctuate(String(exportObj.reason).trim())}`);
+  } else if ((exportObj?.status === 'ok' || exportObj?.status === 'partial') && !hasExportWarnings && !resolvedLines.length) {
+    infoLines.push('Stitched export verified: seams clean.');
+  }
+
+  return {activeWarnings, activeLines, resolvedWarnings, resolvedLines, infoLines};
+}
+
 export function hasCheckIssue(check) {
-  return !!(check && !check.stale && (check.error || check.problems?.length || check.drift?.flagged
-    || check.holds?.length || check.continuity?.warnings?.length));
+  if (!check || check.stale) return false;
+  const {activeWarnings} = extractContinuity(check.continuity);
+  return !!(check.error || check.problems?.length || check.drift?.flagged
+    || check.holds?.length || activeWarnings.length);
 }
 
 // The problems of `check` under headings: the entities of `schedule` ({entities, place}, the box's) by name in its
@@ -79,17 +172,19 @@ export function checkGroups(check, bible, schedule) {
 // first box, numbered by `numberOf(id)`, any still holds, and quantitative seam continuity warnings.
 // `retake` is whether the current check found something.
 export function checkState(check, numberOf = () => null) {
-  if (!check) return {state: 'Not checked yet.', lines: [], continuityWarnings: [], retake: false};
-  if (check.stale) return {state: 'The last check was of an earlier render.', lines: [], continuityWarnings: [], retake: false};
+  if (!check) return {state: 'Not checked yet.', lines: [], continuityWarnings: [], resolvedWarnings: [], retake: false};
+  if (check.stale) return {state: 'The last check was of an earlier render.', lines: [], continuityWarnings: [], resolvedWarnings: [], retake: false};
   const time = String(check.checked ?? '').slice(11, 16);
+  const exportFile = check.continuity?.export?.export_file;
   const state = check.model ? `Checked at ${time} with ${check.model}.`
-    : `Checked at ${time}: drift only, because the Story has no Vision model.`;
+    : (check.export_only && check.continuity?.export)
+      ? `Export verified at ${time}${exportFile ? ` (${exportFile})` : ''}.`
+      : `Checked at ${time}: drift only, because the Story has no Vision model.`;
   const lines = [];
   const words = check.drift?.words;
   const holds = Array.isArray(check.holds) ? check.holds : [];
-  const continuityWarnings = (check.continuity?.warnings ?? []).filter((w) => typeof w === 'string' && w.trim())
-    .map((w) => w.trim());
-  const anyIssue = !!(check.problems?.length || check.error || words || holds.length || continuityWarnings.length);
+  const {activeWarnings, activeLines, resolvedWarnings, resolvedLines, infoLines} = extractContinuity(check.continuity);
+  const anyIssue = !!(check.problems?.length || check.error || words || holds.length || activeWarnings.length);
   if (check.error) lines.push(check.error);
   else if (!anyIssue && Array.isArray(check.problems) && !check.problems.length) lines.push('No problems found.');
   if (words) {
@@ -100,10 +195,10 @@ export function checkState(check, numberOf = () => null) {
     const where = hold.join ? 'at the join' : `at ${(hold.start_ms / 1000).toFixed(1)} s`;
     lines.push(`Holds still: ${hold.frames} frames ${where}.`);
   }
-  for (const warning of continuityWarnings) {
-    lines.push(`Continuity: ${/[.!?]$/.test(warning) ? warning : `${warning}.`}`);
-  }
-  return {state, lines, continuityWarnings, retake: anyIssue};
+  for (const line of activeLines) lines.push(line);
+  for (const line of resolvedLines) lines.push(line);
+  for (const line of infoLines) lines.push(line);
+  return {state, lines, continuityWarnings: activeWarnings, resolvedWarnings, retake: anyIssue};
 }
 
 export class CheckPanel {
@@ -183,7 +278,12 @@ export class CheckPanel {
       group.append(el('div', 'h3ck-heading', heading), ...items.map((text) => el('div', 'h3ck-problem', text)));
       return group;
     }));
-    replaceChanged(this.linesEl, lines.map((text) => el('div', 'h3ck-line', text)));
+    replaceChanged(this.linesEl, lines.map((text) => {
+      const cls = text.startsWith('Resolved in stitched export:') ? 'h3ck-line h3ck-resolved'
+        : text.startsWith('Stitched export ') ? 'h3ck-line h3ck-info'
+        : 'h3ck-line';
+      return el('div', cls, text);
+    }));
     const why = this.blocked();
     // While the status catches up the button stays as the last one left it, and a press says to wait: switching it
     // off and on for every edit restyles the whole ComfyUI page twice.

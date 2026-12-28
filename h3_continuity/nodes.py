@@ -10,6 +10,7 @@ import shutil
 import tempfile
 import threading
 import time
+from collections import OrderedDict
 from dataclasses import dataclass, field
 
 import torch
@@ -524,6 +525,48 @@ def _iter_router_loras(lora_stack=None, lora_overrides=None):
         yield (name.strip(), sm, sc)
 
 
+_CLIP_LORA_CACHE: OrderedDict = OrderedDict()
+_CLIP_LORA_CACHE_LOCK = threading.Lock()
+_CLIP_LORA_CACHE_MAX = 8
+
+
+def _clip_lora_cache_key(lora_path: str):
+    """Build a cache key from resolved path and stat metadata, falling back for virtual/mocked paths."""
+    try:
+        st = os.stat(lora_path)
+        return (os.path.realpath(lora_path), st.st_mtime_ns, st.st_size)
+    except OSError:
+        return (lora_path, None, None)
+
+
+def clear_clip_lora_cache() -> None:
+    """Clear the bounded in-memory LoRA state-dict cache used by H3C_ClipLoraRouter."""
+    with _CLIP_LORA_CACHE_LOCK:
+        _CLIP_LORA_CACHE.clear()
+
+
+def _load_clip_lora_cached(lora_path: str):
+    """Load a LoRA state dict through a bounded, thread-safe LRU cache keyed by path and file stat."""
+    key = _clip_lora_cache_key(lora_path)
+    with _CLIP_LORA_CACHE_LOCK:
+        cached = _CLIP_LORA_CACHE.get(key)
+        if cached is not None:
+            _CLIP_LORA_CACHE.move_to_end(key)
+            return cached
+    import comfy.utils
+    lora_sd = comfy.utils.load_torch_file(lora_path, safe_load=True)
+    with _CLIP_LORA_CACHE_LOCK:
+        stale_keys = [k for k in _CLIP_LORA_CACHE if k[0] == key[0] and k != key]
+        for stale in stale_keys:
+            _CLIP_LORA_CACHE.pop(stale, None)
+        _CLIP_LORA_CACHE[key] = lora_sd
+        _CLIP_LORA_CACHE.move_to_end(key)
+        limit = max(0, int(_CLIP_LORA_CACHE_MAX))
+        while len(_CLIP_LORA_CACHE) > limit:
+            _CLIP_LORA_CACHE.popitem(last=False)
+    return lora_sd
+
+
 def apply_clip_loras(model, clip, segment, continuation_model=None, lora_stack=None):
     """Select base vs continuation model and apply optional lora_stack + per-clip lora_overrides in order
     without mutating the shared upstream base model."""
@@ -535,12 +578,11 @@ def apply_clip_loras(model, clip, segment, continuation_model=None, lora_stack=N
     if not entries:
         return active_model, active_clip
     import comfy.sd
-    import comfy.utils
     for lora_name, strength_model, strength_clip in entries:
         lora_path = folder_paths.get_full_path("loras", lora_name)
         if not lora_path:
             raise ValueError(f"H3 Clip LoRA Router: LoRA '{lora_name}' was not found in models/loras.")
-        lora_sd = comfy.utils.load_torch_file(lora_path, safe_load=True)
+        lora_sd = _load_clip_lora_cached(lora_path)
         eff_clip_strength = strength_clip if active_clip is not None else 0.0
         active_model, active_clip = comfy.sd.load_lora_for_models(
             active_model, active_clip, lora_sd, strength_model, eff_clip_strength
@@ -1711,7 +1753,7 @@ def _write_video(folder, entry, images, fps, crf, waveform, sample_rate, notes, 
     if run is not None and run.generation is not None:
         entry["generation"] = run.generation
     overlap_record = None
-    if context > 0 and trim > 0:
+    if context > 0 and trim_start == 0 and trim > 0:
         overlap_count = min(trim, max(4, round(float(fps) / 24.0) * 4))
         overlap_images = images[trim - overlap_count:trim]
         if overlap_images.shape[0] > 0:
@@ -2038,7 +2080,7 @@ def _video_seams(folder, parts):
         entry, first, _, inserted = parts[idx]
         if inserted or prev_inserted or first != 0:
             continue
-        if int(entry.get("context_frames") or 0) <= 0:
+        if not media.continuation_seam_eligible(prev_entry, entry):
             continue
         if prev_first + prev_count != store.played_frames(prev_entry):
             continue
@@ -2307,6 +2349,12 @@ def _plan_full_video(folder, name, manifest, crf, spliced, soundtrack, replaced,
             )
         except ValueError as error:
             return None, _not_rebuilt(error)
+    from . import export_seams
+    seam_boundaries = export_seams.boundaries_from_ordered_parts(
+        ordered,
+        timeline=timeline,
+        transitions=raw_transitions if has_active_transitions else None,
+    )
     return {"folder": folder, "name": name, "manifest": manifest, "segments": copy.deepcopy(segments),
             "bridges": [copy.deepcopy(entry) for entry in [*spliced, *replaced]], "sources": sources,
             "fingerprint": fingerprint, "master_fingerprint": master_fingerprint,
@@ -2314,6 +2362,7 @@ def _plan_full_video(folder, name, manifest, crf, spliced, soundtrack, replaced,
             "has_active_transitions": has_active_transitions, "cut_transitions": ct_fp,
             "loop_trim": bool(loop_trim), "delivery": spec,
             "windows": _video_windows(folder, ordered),
+            "seam_boundaries": seam_boundaries,
             "seams": raw_seams if blend_seams else None,
             "transitions": raw_transitions if has_active_transitions else None,
             "audio": audio, "_generated_audio": gen_audio, "_slot_audios": slot_audios,
@@ -2461,5 +2510,20 @@ def _finish_full_video(plan):
         _prune_video_files(folder, name, suffix, keep_file=record["file"])
     if key == "full_video":
         _prune_video_files(folder, name, VIDEO_KINDS["draft"][1], keep_file=None)
+    seam_boundaries = plan.get("seam_boundaries") or []
+    if seam_boundaries:
+        from . import export_seams
+        entries_by_box = {
+            ((seg.get("timeline") or {}).get("box") or f"segment_{seg['index']}"): seg
+            for seg in (plan.get("segments") or ())
+            if isinstance(seg, dict) and ("index" in seg or (seg.get("timeline") or {}).get("box"))
+        }
+        export_seams.verify_and_save(
+            folder,
+            written,
+            seam_boundaries,
+            export_kind=key,
+            entries_by_box=entries_by_box,
+        )
     heard = f", with the soundtrack from {plan['heard']}" if plan["heard"] else ""
     return f"Full video: {written}{heard}." + (f" {note}" if note else "")

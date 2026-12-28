@@ -528,8 +528,8 @@ class StackAndFlattenSeamTests(unittest.TestCase):
 
     def test_frame0_audio_replacement_and_mute_clear_incoming_audio_metadata(self):
         # 1. Frame-0 ai_audio_only patch replaces incoming audio while keeping video intact:
-        #    video.overlap and context_frames stay preserved, but carried_audio/carried_from/audio_pin are omitted.
-        tl, manifest, _, seg2 = self._two_clip_continuing_setup()
+        #    video.overlap, context_frames, and carried_from stay preserved, while carried_audio/audio_pin are omitted.
+        tl, manifest, seg1, seg2 = self._two_clip_continuing_setup()
         ctx_f = 22
         played_f = 34
         p_wave = torch.cat([
@@ -564,11 +564,11 @@ class StackAndFlattenSeamTests(unittest.TestCase):
         st_ai0 = view_ai0["segments"][1]
         self.assertEqual(st_ai0["context_frames"], ctx_f)
         self.assertTrue(store.has_overlap_video(self.folder, st_ai0))
+        self.assertEqual(st_ai0.get("carried_from"), seg1["created"])
         self.assertNotIn("carried_audio", st_ai0)
-        self.assertNotIn("carried_from", st_ai0)
         self.assertNotIn("audio_pin", st_ai0)
 
-        # 2. Frame-0 mute patch also clears carried_audio/carried_from/audio_pin while keeping video.overlap.
+        # 2. Frame-0 mute patch also clears carried_audio/audio_pin while keeping video.overlap and carried_from.
         tl_mute0 = rules.parse(json.dumps(document(
             [
                 box("a", 56, "First.", cut=True, exact=True),
@@ -582,8 +582,8 @@ class StackAndFlattenSeamTests(unittest.TestCase):
         st_mute0 = view_mute0["segments"][1]
         self.assertEqual(st_mute0["context_frames"], ctx_f)
         self.assertTrue(store.has_overlap_video(self.folder, st_mute0))
+        self.assertEqual(st_mute0.get("carried_from"), seg1["created"])
         self.assertNotIn("carried_audio", st_mute0)
-        self.assertNotIn("carried_from", st_mute0)
         self.assertNotIn("audio_pin", st_mute0)
 
         # 3. Direct parity check for _incoming_audio_intact across regenerate / ai_audio_only / mute / non-frame-0.

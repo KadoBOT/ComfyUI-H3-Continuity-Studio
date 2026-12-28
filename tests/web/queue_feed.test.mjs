@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {DEFAULT_AHEAD, QueueFeed, feedNote, lookupRunState, queueAhead} from '../../web/h3c_queue_feed.mjs';
+import {DEFAULT_AHEAD, QueueFeed, feedNote, lookupRunState, lookupRunStates, queueAhead} from '../../web/h3c_queue_feed.mjs';
 import {idleWatch, progressText, watchEvent} from '../../web/h3c_render_watch.mjs';
 import {Studio} from '../../web/h3c_studio.mjs';
 
@@ -565,4 +565,187 @@ test('post receives the 0-based step index and ahead: 1 never posts step 2 after
   assert.equal(ends[0].reason, 'failed');
   assert.equal(ends[0].succeeded, 1);
   assert.equal(ends[0].left, 2);
+});
+
+test('lookupRunStates fetches /queue once, checks only missing /history/<id> with bounded concurrency, and throws on non-2xx', async () => {
+  // 1) Empty input returns an empty Map without any HTTP calls.
+  let emptyCalls = 0;
+  const emptyMap = await lookupRunStates([], async () => {
+    emptyCalls += 1;
+    throw new Error('should not be called');
+  });
+  assert.ok(emptyMap instanceof Map);
+  assert.equal(emptyMap.size, 0);
+  assert.equal(emptyCalls, 0);
+
+  // 2) 10 tracked prompt IDs: 4 active in /queue (2 running, 2 pending) + 6 absent (3 success, 1 error, 2 gone).
+  const ids = ['p1', 'p2', 'p3', 'p4', 'p/5', 'p6', 'p7', 'p8', 'p9', 'p10'];
+  const historyPayloads = {
+    'p/5': {'p/5': {status: {status_str: 'success'}}},
+    p6: {p6: {status: {status_str: 'success'}}},
+    p7: {p7: {status: {status_str: 'error'}}},
+    p8: {p8: {status: {status_str: 'success'}}},
+    p9: {},
+    p10: {},
+  };
+  let queueCalls = 0;
+  let queueResolved = false;
+  let inFlightHistory = 0;
+  let maxInFlightHistory = 0;
+  const historyUrls = [];
+  const states = await lookupRunStates(ids, async url => {
+    if (url === '/queue') {
+      queueCalls += 1;
+      await new Promise(resolve => setTimeout(resolve, 5));
+      queueResolved = true;
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          queue_running: [[0, 'p1'], [1, 'p2']],
+          queue_pending: [[2, 'p3'], [3, 'p4']],
+        }),
+      };
+    }
+    assert.equal(queueResolved, true, '/history must only be fetched after /queue resolves');
+    historyUrls.push(url);
+    inFlightHistory += 1;
+    maxInFlightHistory = Math.max(maxInFlightHistory, inFlightHistory);
+    await new Promise(resolve => setTimeout(resolve, 10));
+    inFlightHistory -= 1;
+    const decoded = decodeURIComponent(url.slice('/history/'.length));
+    return {
+      ok: true,
+      status: 200,
+      json: async () => historyPayloads[decoded] ?? {},
+    };
+  }, {concurrency: 4});
+
+  assert.equal(queueCalls, 1, 'must issue exactly one GET /queue call');
+  assert.deepEqual(
+    [...historyUrls].sort(),
+    ['/history/p%2F5', '/history/p10', '/history/p6', '/history/p7', '/history/p8', '/history/p9'],
+    'must only fetch /history/<id> for IDs absent from /queue',
+  );
+  assert.ok(maxInFlightHistory > 1 && maxInFlightHistory <= 4,
+    `expected bounded parallel history lookups in (1, 4], got ${maxInFlightHistory}`);
+  assert.equal(states.get('p1'), 'queued');
+  assert.equal(states.get('p2'), 'queued');
+  assert.equal(states.get('p3'), 'queued');
+  assert.equal(states.get('p4'), 'queued');
+  assert.equal(states.get('p/5'), 'success');
+  assert.equal(states.get('p6'), 'success');
+  assert.equal(states.get('p7'), 'error');
+  assert.equal(states.get('p8'), 'success');
+  assert.equal(states.get('p9'), 'gone');
+  assert.equal(states.get('p10'), 'gone');
+
+  // 3) Non-2xx on /queue throws without issuing /history calls.
+  let historyCalledAfterQueueErr = false;
+  await assert.rejects(
+    lookupRunStates(['p1', 'p2'], async url => {
+      if (url !== '/queue') historyCalledAfterQueueErr = true;
+      return {ok: false, status: 503, json: async () => ({})};
+    }),
+    /503/,
+  );
+  assert.equal(historyCalledAfterQueueErr, false);
+
+  // 4) Non-2xx on /history/<id> throws.
+  await assert.rejects(
+    lookupRunStates(['p1', 'p2'], async url => (
+      url === '/queue'
+        ? {ok: true, status: 200, json: async () => ({queue_running: [], queue_pending: []})}
+        : {ok: false, status: 502, json: async () => ({})}
+    )),
+    /502/,
+  );
+});
+
+test('QueueFeed with lookupBatch calls batch once per pass, enforces two-strike gone, handles single-flight overlap and in-flight WS removals', async context => {
+  context.mock.timers.enable({apis: ['setTimeout']});
+  const handlers = new Map(), posted = [], cancelled = [], ends = [];
+  let idCount = 0;
+  let lookupCalls = 0;
+  let batchCalls = 0;
+  let batchInFlight = 0;
+  let maxBatchInFlight = 0;
+  let failBatch = false;
+  const gates = [];
+  const stateMap = {run1: 'queued', run2: 'queued', run3: 'queued'};
+
+  const feed = new QueueFeed({
+    total: 5,
+    ahead: 3,
+    goneConfirmMs: 2500,
+    post: async () => {
+      const id = `run${++idCount}`;
+      posted.push(id);
+      return id;
+    },
+    cancel: async ids => { cancelled.push(...ids); },
+    lookup: async () => {
+      lookupCalls += 1;
+      throw new Error('single lookup should not be called when lookupBatch is provided');
+    },
+    lookupBatch: async ids => {
+      batchCalls += 1;
+      batchInFlight += 1;
+      maxBatchInFlight = Math.max(maxBatchInFlight, batchInFlight);
+      if (gates.length) await new Promise(resolve => gates.shift()(resolve));
+      batchInFlight -= 1;
+      if (failBatch) throw new Error('HTTP 503');
+      return new Map(ids.map(id => [id, stateMap[id] ?? 'queued']));
+    },
+    listen: (type, handler) => { handlers.set(type, handler); return () => handlers.delete(type); },
+    onEnd: outcome => ends.push(outcome),
+  });
+  const send = (type, detail) => handlers.get(type)?.({detail});
+  const settle = () => new Promise(resolve => setImmediate(resolve));
+
+  await feed.start();
+  assert.deepEqual(posted, ['run1', 'run2', 'run3']);
+
+  // 1) Overlapping reconcile calls run single-flight with one batch call per pass.
+  let releasePass1;
+  gates.push(resolve => { releasePass1 = resolve; });
+  const p1 = feed.reconcile();
+  const p2 = feed.reconcile();
+  const p3 = feed.reconcile();
+  assert.equal(batchCalls, 1);
+  releasePass1();
+  await Promise.all([p1, p2, p3]);
+  assert.equal(maxBatchInFlight, 1, 'overlapping reconcile calls must not overlap lookupBatch');
+  assert.equal(batchCalls, 2, 'overlapping reconcile runs one follow-up batch pass');
+  assert.equal(lookupCalls, 0);
+
+  // 2) WebSocket execution_success removing an ID while lookupBatch is in flight is skipped cleanly.
+  let releaseWsGate;
+  gates.push(resolve => { releaseWsGate = resolve; });
+  stateMap.run1 = 'error'; // Stale batch result that must be ignored because WS already completed run1.
+  const wsReconcile = feed.reconcile();
+  send('execution_success', {prompt_id: 'run1'});
+  await settle();
+  releaseWsGate();
+  await wsReconcile;
+  assert.equal(ends.length, 0, 'in-flight WS removal must prevent stale batch error from stopping feed');
+  assert.deepEqual(posted, ['run1', 'run2', 'run3', 'run4']);
+
+  // 3) Transient lookupBatch failure aborts pass without incrementing goneStrikes.
+  stateMap.run2 = 'gone';
+  failBatch = true;
+  await feed.reconcile();
+  assert.equal(feed.goneStrikes.size, 0, 'failed lookupBatch must not increment goneStrikes');
+  failBatch = false;
+
+  // 4) Two-strike gone confirmation before reason: cleared.
+  await feed.reconcile();
+  assert.equal(ends.length, 0, 'first gone strike must not stop feed');
+  assert.equal(feed.goneStrikes.get('run2'), 1);
+
+  context.mock.timers.tick(2500);
+  await settle();
+  assert.equal(ends.length, 1);
+  assert.equal(ends[0].reason, 'cleared');
+  assert.equal(lookupCalls, 0);
 });
