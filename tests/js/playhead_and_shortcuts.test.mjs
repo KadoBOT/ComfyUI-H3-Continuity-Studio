@@ -2469,3 +2469,150 @@ test('Studio.refreshPlayer holds live preview across execution_success until ren
     editor.destroy();
   }
 });
+
+test('StageTransport playback speed selector (0.25x..4x) emits h3c-transport-rate, syncs snapshot/disabled state, persists across pause/ended/mount, and J/L shuttle reaches 4x/-4x', async () => {
+  const doc = {
+    version: 1,
+    boxes: [{ id: 'a', frames: 124, cut: true, prompt: 'Clip.', seed: 1 }],
+  };
+  const { studio, editor } = await makeStudioHarness(doc, {
+    status: {
+      ok: true,
+      message: 'done',
+      full_video: { file: { filename: 'full.mp4' } },
+      full_video_clock: [[0, 124, 0, 1]],
+      boxes: [{ id: 'a', status: 'done', video: { file: { filename: 'a.mp4', v: 'T1' }, frames: 124, fps: 24 } }],
+    },
+  });
+
+  try {
+    const tr = studio.transport;
+    assert.ok(tr.rateSelect, 'StageTransport must expose rateSelect');
+    assert.equal(tr.rateSelect.tagName, 'SELECT');
+    assert.deepEqual(
+      tr.rateSelect.children.map((opt) => opt.textContent),
+      ['0.25x', '0.5x', '0.75x', '1x', '1.5x', '2x', '4x'],
+    );
+    assert.equal(tr.rateSelect.value, '1');
+    assert.equal(tr.snapshot().playbackRate, 1);
+
+    // Disables speed selector when hasVideo is false
+    tr.update({ hasVideo: false, playbackRate: 1.5 });
+    assert.equal(tr.rateSelect.disabled, true);
+    assert.equal(tr.rateSelect.value, '1.5');
+    assert.equal(tr.snapshot().playbackRate, 1.5);
+    tr.update({ hasVideo: true, playbackRate: 1 });
+    assert.equal(tr.rateSelect.disabled, false);
+
+    // Selecting 0.5x emits h3c-transport-rate and updates Studio + active video
+    const emittedRates = [];
+    tr.root.addEventListener('h3c-transport-rate', (e) => emittedRates.push(e.detail.rate));
+
+    const video = studio.activeVideo();
+    assert.ok(video, 'harness must mount active video');
+    video.currentTime = 2.0;
+    video.duration = 5.0;
+    video.paused = true;
+
+    tr.rateSelect.value = '0.5';
+    tr.rateSelect.dispatchEvent({ type: 'change' });
+    assert.deepEqual(emittedRates, [0.5]);
+    assert.equal(studio.playbackRate, 0.5);
+    assert.equal(video.playbackRate, 0.5);
+    assert.equal(tr.snapshot().playbackRate, 0.5);
+
+    // Out-of-range and invalid rates clamp to [0.25, 4] (or 1 for invalid)
+    assert.equal(studio.setPlaybackRate(0.1), 0.25);
+    assert.equal(video.playbackRate, 0.25);
+    assert.equal(studio.setPlaybackRate(9), 4);
+    assert.equal(video.playbackRate, 4);
+    assert.equal(studio.setPlaybackRate('invalid'), 1);
+    assert.equal(video.playbackRate, 1);
+
+    // Choose 1.5x base rate and verify persistence across Space play/pause, stepFrames, and ended
+    studio.setPlaybackRate(1.5);
+    assert.equal(video.playbackRate, 1.5);
+    assert.equal(tr.rateSelect.value, '1.5');
+
+    studio.togglePlayback(); // play
+    assert.equal(video.paused, false);
+    assert.equal(video.playbackRate, 1.5);
+
+    studio.togglePlayback(); // pause
+    assert.equal(video.paused, true);
+    assert.equal(video.playbackRate, 1.5);
+
+    studio.stepFrames(1);
+    assert.equal(video.playbackRate, 1.5);
+
+    video.dispatchEvent({ type: 'ended' });
+    assert.equal(studio.shuttleSpeed, 0);
+    assert.equal(video.playbackRate, 1.5, 'ended must restore chosen playbackRate instead of resetting to 1');
+
+    // Newly mounted <video> and SequencePlayer inherit chosen playbackRate
+    studio.showVideo('/view?filename=other.mp4', { view: 'take', box: 'a' });
+    const nextVideo = studio.activeVideo();
+    assert.notEqual(nextVideo, video);
+    assert.equal(nextVideo.playbackRate, 1.5, 'newly mounted <video> must inherit studio.playbackRate');
+
+    const seqPlayer = studio.showSequence({
+      duration: 5.0,
+      segments: [{ kind: 'video', url: '/view?filename=a.mp4', sourceStartSec: 0, outputStartSec: 0, outputEndSec: 5.0 }],
+    });
+    assert.equal(seqPlayer.playbackRate, 1.5, 'newly mounted SequencePlayer must inherit studio.playbackRate');
+
+    // Switch back to video for J/K/L 1x -> 2x -> 4x shuttle checks
+    studio.showVideo('/view?filename=full.mp4', { view: 'full' });
+    const shuttleVideo = studio.activeVideo();
+    shuttleVideo.currentTime = 3.0;
+    shuttleVideo.duration = 5.0;
+    shuttleVideo.paused = true;
+
+    // L: 1x -> 2x -> 4x (clamps at 4x)
+    studio.key(makeKeyEvent('l', studio.root));
+    assert.equal(studio.shuttleSpeed, 1);
+    assert.equal(shuttleVideo.playbackRate, 1);
+    studio.key(makeKeyEvent('l', studio.root));
+    assert.equal(studio.shuttleSpeed, 2);
+    assert.equal(shuttleVideo.playbackRate, 2);
+    studio.key(makeKeyEvent('l', studio.root));
+    assert.equal(studio.shuttleSpeed, 4);
+    assert.equal(shuttleVideo.playbackRate, 4);
+    assert.equal(tr.fwdSpeedEl.textContent, '4×');
+    studio.key(makeKeyEvent('l', studio.root));
+    assert.equal(studio.shuttleSpeed, 4, 'L shuttle clamps at 4x');
+
+    // K restores chosen base playbackRate (1.5x), not 4x or 1x
+    studio.key(makeKeyEvent('k', studio.root));
+    assert.equal(shuttleVideo.paused, true);
+    assert.equal(studio.shuttleSpeed, 0);
+    assert.equal(shuttleVideo.playbackRate, 1.5);
+
+    // Space after 4x L shuttle pauses and restores base playbackRate (1.5x)
+    studio.key(makeKeyEvent('l', studio.root));
+    studio.key(makeKeyEvent('l', studio.root));
+    studio.key(makeKeyEvent('l', studio.root));
+    assert.equal(shuttleVideo.playbackRate, 4);
+    studio.key(makeKeyEvent(' ', studio.root));
+    assert.equal(shuttleVideo.paused, true);
+    assert.equal(studio.shuttleSpeed, 0);
+    assert.equal(shuttleVideo.playbackRate, 1.5);
+
+    // J: -1x -> -2x -> -4x (clamps at -4x), K stops and preserves base playbackRate
+    studio.key(makeKeyEvent('j', studio.root));
+    assert.equal(studio.shuttleSpeed, -1);
+    studio.key(makeKeyEvent('j', studio.root));
+    assert.equal(studio.shuttleSpeed, -2);
+    studio.key(makeKeyEvent('j', studio.root));
+    assert.equal(studio.shuttleSpeed, -4);
+    assert.equal(tr.revSpeedEl.textContent, '4×');
+    studio.key(makeKeyEvent('j', studio.root));
+    assert.equal(studio.shuttleSpeed, -4, 'J shuttle clamps at -4x');
+    studio.key(makeKeyEvent('k', studio.root));
+    assert.equal(studio.shuttleSpeed, 0);
+    assert.equal(shuttleVideo.playbackRate, 1.5);
+  } finally {
+    studio.giveBack();
+    editor.destroy();
+  }
+});

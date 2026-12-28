@@ -691,6 +691,476 @@ class TestSmartVramIntegration(unittest.TestCase):
         self.assertLess(idx_ephemeral, idx_hold_end)
         self.assertLess(idx_hold_end, idx_render_start)
 
+    def test_comfy_interrupt_during_local_vl_holds_prompt_worker_until_cleanup_finishes(self):
+        import comfy.model_management
+
+        wf = {"timeline_node": "1", "api": {"1": {"class_type": "H3C_Timeline", "inputs": {}}}}
+        png = _png_bytes()
+        events = []
+        vl_started = threading.Event()
+        allow_vl_finish = threading.Event()
+        interrupted = {"flag": False}
+
+        class _InterruptExc(Exception):
+            pass
+
+        class _WorkerComfy:
+            def __init__(self):
+                self.running = []
+                self.waiting = []
+                self._next_id = 0
+
+            def busy(self):
+                return bool(self.running or self.waiting)
+
+            async def queue(self, prompt, outputs=None, front=False):
+                self._next_id += 1
+                pid = f"turn-{self._next_id}"
+                self.waiting.append((self._next_id, pid, prompt))
+                events.append(("queue_turn", pid))
+                self.waiting.append((self._next_id + 1, "render-1", {"1": {"class_type": "KSampler", "inputs": {}}}))
+                events.append(("queue_render", "render-1"))
+                return pid
+
+            def ahead(self, prompt_id):
+                if any(item[1] == prompt_id for item in self.running):
+                    return 0
+                for idx, item in enumerate(self.waiting):
+                    if item[1] == prompt_id:
+                        return len(self.running) + idx
+                return None
+
+            def cancel(self, prompt_id):
+                self.waiting = [item for item in self.waiting if item[1] != prompt_id]
+
+        comfy_client = _WorkerComfy()
+
+        class FakeCLIPLoader:
+            def load_clip(self, clip_name, type, device):
+                events.append(("vl_load", clip_name))
+                return ("FAKE_CLIP",)
+
+        class FakeTextGen:
+            @classmethod
+            def execute(cls, **kwargs):
+                events.append(("vl_exec_start",))
+                vl_started.set()
+                allow_vl_finish.wait(timeout=2.0)
+                events.append(("vl_exec_end",))
+                return ('{"continuity_facts": "Finished within grace.", "conflicting_phrases": []}', "")
+
+        def check_interrupt():
+            if interrupted["flag"]:
+                raise _InterruptExc("interrupted")
+
+        async def run_scenario():
+            worker_done = asyncio.Event()
+
+            async def prompt_worker():
+                while True:
+                    if comfy_client.waiting:
+                        item = comfy_client.waiting.pop(0)
+                        comfy_client.running.append(item)
+                        _, pid, prompt = item
+                        try:
+                            if "h3c_turn" in prompt:
+                                write_id = prompt["h3c_turn"]["inputs"]["write"]
+                                events.append(("hold_start", pid))
+                                try:
+                                    await story_vram.hold(write_id)
+                                    events.append(("hold_end", pid))
+                                except _InterruptExc:
+                                    events.append(("hold_interrupted", pid))
+                            else:
+                                events.append(("render_start", pid))
+                                worker_done.set()
+                                return
+                        finally:
+                            comfy_client.running.remove(item)
+                    else:
+                        await asyncio.sleep(0.005)
+
+            worker_task = asyncio.create_task(prompt_worker())
+            describe_task = asyncio.create_task(
+                image_descriptions.describe_continuity(
+                    [{"kind": "video_frame", "scope": "full"}],
+                    None,
+                    wf,
+                    state={},
+                    extract_fn=lambda s, f: png,
+                    local_turn_timeout=1.0,
+                )
+            )
+            try:
+                self.assertTrue(await asyncio.to_thread(vl_started.wait, 2.0))
+                events.append(("interrupt_requested",))
+                interrupted["flag"] = True
+                await asyncio.sleep(0.05)
+
+                # prompt_worker must stay blocked in hold() until the active vision thread finishes cleanup.
+                self.assertNotIn(("hold_interrupted", "turn-1"), events)
+                self.assertNotIn(("render_start", "render-1"), events)
+                active_turns = list(story_vram.TURNS.values())
+                self.assertEqual(len(active_turns), 1)
+                self.assertTrue(active_turns[0].interrupted.is_set())
+                self.assertTrue(active_turns[0].in_process_gpu.is_set())
+                self.assertTrue(active_turns[0].owns_gpu.is_set())
+
+                allow_vl_finish.set()
+                await asyncio.wait_for(describe_task, timeout=2.0)
+                await asyncio.wait_for(worker_done.wait(), timeout=1.0)
+                self.assertFalse(active_turns[0].owns_gpu.is_set())
+            finally:
+                allow_vl_finish.set()
+                worker_task.cancel()
+                try:
+                    await worker_task
+                except asyncio.CancelledError:
+                    pass
+
+        with (
+            mock.patch.object(story_vram, "TURN_POLL_SECONDS", 0.01),
+            mock.patch.object(story_vram, "IN_PROCESS_INTERRUPT_GRACE_SECONDS", 2.0),
+            mock.patch.object(image_descriptions, "local_vision_models", return_value=["qwen3.5_9b.safetensors"]),
+            mock.patch.object(story_vram, "Comfy", return_value=comfy_client),
+            mock.patch.object(story_writer.WRITER_JOBS, "busy", return_value=None),
+            mock.patch.dict(nodes.NODE_CLASS_MAPPINGS, {"CLIPLoader": FakeCLIPLoader, "TextGenerateV2": FakeTextGen}),
+            mock.patch.object(comfy.model_management, "InterruptProcessingException", _InterruptExc),
+            mock.patch.object(comfy.model_management, "throw_exception_if_processing_interrupted", side_effect=check_interrupt),
+            mock.patch.object(comfy.model_management, "unload_all_models", side_effect=lambda: events.append(("unload_all_models",))),
+            mock.patch.object(comfy.model_management, "soft_empty_cache", side_effect=lambda: events.append(("soft_empty_cache",))),
+            mock.patch.object(comfy.model_management, "cleanup_ephemeral_models", side_effect=lambda: events.append(("cleanup_ephemeral",)), create=True),
+        ):
+            asyncio.run(run_scenario())
+
+        self.assertEqual(story_vram.TURNS, {})
+        idx_interrupt = events.index(("interrupt_requested",))
+        idx_vl_end = events.index(("vl_exec_end",))
+        idx_unload = events.index(("unload_all_models",), idx_vl_end)
+        idx_cache = events.index(("soft_empty_cache",), idx_unload)
+        idx_ephemeral = events.index(("cleanup_ephemeral",), idx_cache)
+        idx_hold_interrupted = events.index(("hold_interrupted", "turn-1"))
+        idx_render_start = events.index(("render_start", "render-1"))
+        self.assertLess(idx_interrupt, idx_vl_end)
+        self.assertLess(idx_vl_end, idx_unload)
+        self.assertLess(idx_unload, idx_cache)
+        self.assertLess(idx_cache, idx_ephemeral)
+        self.assertLess(idx_ephemeral, idx_hold_interrupted)
+        self.assertLess(idx_hold_interrupted, idx_render_start)
+
+    def test_comfy_interrupt_grace_timeout_clears_ownership_and_skips_global_unload(self):
+        import comfy.model_management
+
+        wf = {"timeline_node": "1", "api": {"1": {"class_type": "H3C_Timeline", "inputs": {}}}}
+        png = _png_bytes()
+        events = []
+        vl_started = threading.Event()
+        allow_vl_finish = threading.Event()
+        interrupted = {"flag": False}
+
+        class _InterruptExc(Exception):
+            pass
+
+        class _FakePatcher:
+            def detach(self):
+                events.append(("patcher_detach",))
+
+        class _FakeClip:
+            def __init__(self):
+                self.patcher = _FakePatcher()
+
+        class _WorkerComfy:
+            def __init__(self):
+                self.running = []
+                self.waiting = []
+                self._next_id = 0
+
+            def busy(self):
+                return bool(self.running or self.waiting)
+
+            async def queue(self, prompt, outputs=None, front=False):
+                self._next_id += 1
+                pid = f"turn-{self._next_id}"
+                self.waiting.append((self._next_id, pid, prompt))
+                self.waiting.append((self._next_id + 1, "render-1", {"1": {"class_type": "KSampler", "inputs": {}}}))
+                return pid
+
+            def ahead(self, prompt_id):
+                if any(item[1] == prompt_id for item in self.running):
+                    return 0
+                for idx, item in enumerate(self.waiting):
+                    if item[1] == prompt_id:
+                        return len(self.running) + idx
+                return None
+
+            def cancel(self, prompt_id):
+                self.waiting = [item for item in self.waiting if item[1] != prompt_id]
+
+        comfy_client = _WorkerComfy()
+
+        class FakeCLIPLoader:
+            def load_clip(self, clip_name, type, device):
+                events.append(("vl_load", clip_name))
+                return (_FakeClip(),)
+
+        class FakeTextGen:
+            @classmethod
+            def execute(cls, **kwargs):
+                events.append(("vl_exec_start",))
+                vl_started.set()
+                allow_vl_finish.wait(timeout=2.0)
+                events.append(("vl_exec_end",))
+                return ('{"continuity_facts": "Late exit after timeout.", "conflicting_phrases": []}', "")
+
+        def check_interrupt():
+            if interrupted["flag"]:
+                raise _InterruptExc("interrupted")
+
+        async def run_scenario():
+            worker_done = asyncio.Event()
+
+            async def prompt_worker():
+                while True:
+                    if comfy_client.waiting:
+                        item = comfy_client.waiting.pop(0)
+                        comfy_client.running.append(item)
+                        _, pid, prompt = item
+                        try:
+                            if "h3c_turn" in prompt:
+                                write_id = prompt["h3c_turn"]["inputs"]["write"]
+                                try:
+                                    await story_vram.hold(write_id)
+                                except _InterruptExc:
+                                    events.append(("hold_interrupted", pid))
+                            else:
+                                events.append(("render_start", pid))
+                                worker_done.set()
+                                return
+                        finally:
+                            comfy_client.running.remove(item)
+                    else:
+                        await asyncio.sleep(0.005)
+
+            worker_task = asyncio.create_task(prompt_worker())
+            describe_task = asyncio.create_task(
+                image_descriptions.describe_continuity(
+                    [{"kind": "video_frame", "scope": "full"}],
+                    None,
+                    wf,
+                    state={},
+                    extract_fn=lambda s, f: png,
+                    local_turn_timeout=1.0,
+                )
+            )
+            try:
+                self.assertTrue(await asyncio.to_thread(vl_started.wait, 2.0))
+                interrupted["flag"] = True
+                # Grace timeout expires while TextGenerateV2 is still running -> prompt_worker starts render-1.
+                await asyncio.wait_for(worker_done.wait(), timeout=1.0)
+                self.assertIn(("hold_interrupted", "turn-1"), events)
+                self.assertIn(("render_start", "render-1"), events)
+                self.assertNotIn(("vl_exec_end",), events)
+
+                allow_vl_finish.set()
+                await asyncio.wait_for(describe_task, timeout=2.0)
+            finally:
+                allow_vl_finish.set()
+                worker_task.cancel()
+                try:
+                    await worker_task
+                except asyncio.CancelledError:
+                    pass
+
+        with (
+            mock.patch.object(story_vram, "TURN_POLL_SECONDS", 0.01),
+            mock.patch.object(story_vram, "IN_PROCESS_INTERRUPT_GRACE_SECONDS", 0.04),
+            mock.patch.object(image_descriptions, "local_vision_models", return_value=["qwen3.5_9b.safetensors"]),
+            mock.patch.object(story_vram, "Comfy", return_value=comfy_client),
+            mock.patch.object(story_writer.WRITER_JOBS, "busy", return_value=None),
+            mock.patch.dict(nodes.NODE_CLASS_MAPPINGS, {"CLIPLoader": FakeCLIPLoader, "TextGenerateV2": FakeTextGen}),
+            mock.patch.object(comfy.model_management, "InterruptProcessingException", _InterruptExc),
+            mock.patch.object(comfy.model_management, "throw_exception_if_processing_interrupted", side_effect=check_interrupt),
+            mock.patch.object(comfy.model_management, "unload_all_models", side_effect=lambda: events.append(("unload_all_models",))),
+            mock.patch.object(comfy.model_management, "soft_empty_cache", side_effect=lambda: events.append(("soft_empty_cache",))),
+            mock.patch.object(comfy.model_management, "cleanup_ephemeral_models", side_effect=lambda: events.append(("cleanup_ephemeral",)), create=True),
+            self.assertLogs(image_descriptions._log, level="WARNING") as logs,
+        ):
+            asyncio.run(run_scenario())
+
+        self.assertEqual(story_vram.TURNS, {})
+        idx_render_start = events.index(("render_start", "render-1"))
+        idx_vl_end = events.index(("vl_exec_end",))
+        self.assertLess(idx_render_start, idx_vl_end)
+        post_vl_events = events[idx_vl_end:]
+        self.assertNotIn(("unload_all_models",), post_vl_events)
+        self.assertNotIn(("soft_empty_cache",), post_vl_events)
+        self.assertNotIn(("cleanup_ephemeral",), post_vl_events)
+        self.assertIn(("patcher_detach",), post_vl_events)
+        self.assertTrue(any("lost GPU ownership" in msg for msg in logs.output))
+
+    def test_comfy_interrupt_before_local_vl_load_aborts_early(self):
+        import comfy.model_management
+
+        wf = {"timeline_node": "1", "api": {"1": {"class_type": "H3C_Timeline", "inputs": {}}}}
+        png = _png_bytes()
+        events = []
+        interrupted = {"flag": False}
+        interrupt_observed = threading.Event()
+
+        class _InterruptExc(Exception):
+            pass
+
+        class _WorkerComfy:
+            def __init__(self):
+                self.running = []
+                self.waiting = []
+                self._next_id = 0
+
+            def busy(self):
+                return bool(self.running or self.waiting)
+
+            async def queue(self, prompt, outputs=None, front=False):
+                self._next_id += 1
+                pid = f"turn-{self._next_id}"
+                self.waiting.append((self._next_id, pid, prompt))
+                self.waiting.append((self._next_id + 1, "render-1", {"1": {"class_type": "KSampler", "inputs": {}}}))
+                return pid
+
+            def ahead(self, prompt_id):
+                if any(item[1] == prompt_id for item in self.running):
+                    return 0
+                for idx, item in enumerate(self.waiting):
+                    if item[1] == prompt_id:
+                        return len(self.running) + idx
+                return None
+
+            def cancel(self, prompt_id):
+                self.waiting = [item for item in self.waiting if item[1] != prompt_id]
+
+        comfy_client = _WorkerComfy()
+
+        class FakeCLIPLoader:
+            def load_clip(self, clip_name, type, device):
+                events.append(("vl_load", clip_name))
+                return ("FAKE_CLIP",)
+
+        class FakeTextGen:
+            @classmethod
+            def execute(cls, **kwargs):
+                events.append(("vl_exec_start",))
+                return ('{"continuity_facts": "Should not run.", "conflicting_phrases": []}', "")
+
+        def check_interrupt():
+            if interrupted["flag"]:
+                interrupt_observed.set()
+                raise _InterruptExc("interrupted")
+
+        real_to_tensors = image_descriptions._pngs_to_comfy_tensors
+
+        def delayed_to_tensors(png_list):
+            # Trigger interrupt right after turn is active and before CLIPLoader allocates GPU memory.
+            interrupted["flag"] = True
+            interrupt_observed.wait(timeout=1.0)
+            return real_to_tensors(png_list)
+
+        async def run_scenario():
+            worker_done = asyncio.Event()
+
+            async def prompt_worker():
+                while True:
+                    if comfy_client.waiting:
+                        item = comfy_client.waiting.pop(0)
+                        comfy_client.running.append(item)
+                        _, pid, prompt = item
+                        try:
+                            if "h3c_turn" in prompt:
+                                write_id = prompt["h3c_turn"]["inputs"]["write"]
+                                try:
+                                    await story_vram.hold(write_id)
+                                except _InterruptExc:
+                                    events.append(("hold_interrupted", pid))
+                            else:
+                                events.append(("render_start", pid))
+                                worker_done.set()
+                                return
+                        finally:
+                            comfy_client.running.remove(item)
+                    else:
+                        await asyncio.sleep(0.005)
+
+            worker_task = asyncio.create_task(prompt_worker())
+            try:
+                out = await asyncio.wait_for(
+                    image_descriptions.describe_continuity(
+                        [{"kind": "video_frame", "scope": "full"}],
+                        None,
+                        wf,
+                        state={},
+                        extract_fn=lambda s, f: png,
+                        local_turn_timeout=1.0,
+                    ),
+                    timeout=2.0,
+                )
+                await asyncio.wait_for(worker_done.wait(), timeout=1.0)
+            finally:
+                worker_task.cancel()
+                try:
+                    await worker_task
+                except asyncio.CancelledError:
+                    pass
+            return out
+
+        with (
+            mock.patch.object(story_vram, "TURN_POLL_SECONDS", 0.01),
+            mock.patch.object(story_vram, "IN_PROCESS_INTERRUPT_GRACE_SECONDS", 2.0),
+            mock.patch.object(image_descriptions, "local_vision_models", return_value=["qwen3.5_9b.safetensors"]),
+            mock.patch.object(image_descriptions, "_pngs_to_comfy_tensors", side_effect=delayed_to_tensors),
+            mock.patch.object(story_vram, "Comfy", return_value=comfy_client),
+            mock.patch.object(story_writer.WRITER_JOBS, "busy", return_value=None),
+            mock.patch.dict(nodes.NODE_CLASS_MAPPINGS, {"CLIPLoader": FakeCLIPLoader, "TextGenerateV2": FakeTextGen}),
+            mock.patch.object(comfy.model_management, "InterruptProcessingException", _InterruptExc),
+            mock.patch.object(comfy.model_management, "throw_exception_if_processing_interrupted", side_effect=check_interrupt),
+            mock.patch.object(comfy.model_management, "unload_all_models", side_effect=lambda: events.append(("unload_all_models",))),
+            mock.patch.object(comfy.model_management, "soft_empty_cache", side_effect=lambda: events.append(("soft_empty_cache",))),
+        ):
+            out = asyncio.run(run_scenario())
+
+        self.assertEqual(out, {"facts": "", "conflicting_phrases": []})
+        self.assertEqual(story_vram.TURNS, {})
+        self.assertNotIn(("vl_load", "qwen3.5_9b.safetensors"), events)
+        self.assertNotIn(("vl_exec_start",), events)
+        self.assertIn(("hold_interrupted", "turn-1"), events)
+        self.assertIn(("render_start", "render-1"), events)
+
+    def test_comfy_interrupt_on_external_llm_turn_exits_immediately(self):
+        import comfy.model_management
+
+        class _InterruptExc(Exception):
+            pass
+
+        turn = story_vram.Turn()
+        story_vram.TURNS["ext-llm-1"] = turn
+
+        with (
+            mock.patch.object(story_vram, "TURN_POLL_SECONDS", 0.01),
+            mock.patch.object(story_vram, "IN_PROCESS_INTERRUPT_GRACE_SECONDS", 10.0),
+            mock.patch.object(comfy.model_management, "InterruptProcessingException", _InterruptExc),
+            mock.patch.object(
+                comfy.model_management,
+                "throw_exception_if_processing_interrupted",
+                side_effect=_InterruptExc("interrupted"),
+            ),
+            mock.patch.object(comfy.model_management, "unload_all_models"),
+            mock.patch.object(comfy.model_management, "soft_empty_cache"),
+        ):
+            with self.assertRaises(_InterruptExc):
+                asyncio.run(asyncio.wait_for(story_vram.hold("ext-llm-1"), timeout=0.5))
+
+        self.assertTrue(turn.ready.is_set())
+        self.assertTrue(turn.interrupted.is_set())
+        self.assertFalse(turn.in_process_gpu.is_set())
+        self.assertFalse(turn.owns_gpu.is_set())
+
 
 if __name__ == "__main__":
     unittest.main()
