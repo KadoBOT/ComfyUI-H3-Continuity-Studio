@@ -1,20 +1,21 @@
 import {decorateIcon, icon} from './h3c_icons.mjs?v=064c7fd982f8';
-import {LibraryManager} from './h3c_library_manager.mjs?v=70b68f8600b2';
+import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=fd6e3ad31bdd';
+import {LibraryManager} from './h3c_library_manager.mjs?v=c920bc97b0db';
 import {rememberDisclosures} from './h3c_switch_section.mjs?v=faf455b657f0';
 // The Studio: the page's one full-window view of a Timeline. While open it holds the editor's regions, and the linked
 // Story's actions, story and files, in its own layout, and it gives each one back to the place it came from when it
 // closes, opens another Timeline or the Timeline's Story changes. Its Story page edits the Story node's inputs.
 import { estimateRemainingMs, formatDuration, liveBadge, progressText, watchStatus } from './h3c_render_watch.mjs?v=02c72ef66e6b';
 import { isBatchActive, isBatchNotice, isBatchPaused, isBatchPausedOnError, isBatchRecoverable } from './h3c_batch_client.mjs?v=6a3d9fde19aa';
-import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=a168f8a33537';
+import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=5c3e7e9fd9e6';
 import { templateRow } from './h3c_templates.mjs?v=f06546885f92';
 import { ideaImagesRow } from './h3c_idea_images.mjs?v=fbd2587e5cdb';
 import { formatCastChanges } from './h3c_story_client.mjs?v=3d4cb81d25b3';
-import { addBox, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, removeBridge, soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=aa78fbe39019';
+import { addBox, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, removeBridge, soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=55063fcdbf77';
 import * as tracks from './h3c_tracks.mjs?v=4b50c85b60ed';
 
-import { draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=338eebf98969';
-import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3c_sequence_player.mjs?v=748acd2fc4b2';
+import { draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=efdb08a8633e';
+import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3c_sequence_player.mjs?v=5f6e115b16e4';
 import {historyShortcut} from './h3c_history.mjs?v=85e34f625e6d';
 import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=3674cfc74770';
 import {captureFocusOrigin, focusSurface, restoreFocus} from './h3c_focus.mjs?v=f52e67a0f441';
@@ -22,8 +23,8 @@ import {bindSplitter, bindTablist} from './h3c_a11y.mjs?v=7f4e013f154a';
 import {createModalFocusManager} from './h3c_focus_trap.mjs?v=a396242629cf';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {StageTransport} from './h3c_transport.mjs?v=2cc635dff022';
-import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=4e3e0ec009f9';
-import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=28cf2e3210c6';
+import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=67480c3e4ddc';
+import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=023fcb0f0460';
 
 // Strict input-focus guard for NLE keyboard shortcuts (INPUT|TEXTAREA|SELECT or contenteditable).
 export function isEditableTarget(node) {
@@ -916,7 +917,7 @@ export class Studio {
     // A button that its own click replaces, such as a take's Use, takes the focus with it to the page, where neither the
     // Studio nor ComfyUI hears keys, so while the Studio is open the page's keys come to it.
     document.addEventListener('keydown', (event) => {
-      if (root.hidden || this.libraryManager?.isOpen || document.querySelector?.('dialog.h3cr-lightbox[open]')
+      if (root.hidden || this.libraryManager?.isOpen || this.datasetExportDialog?.isOpen || document.querySelector?.('dialog.h3cr-lightbox[open]')
         || (event.target !== document.body && event.target !== document.documentElement)) return;
       root.focus({preventScroll: true});
       this.key(event);
@@ -2667,6 +2668,9 @@ export class Studio {
         this.projectActionNote.textContent = 'Exported lightweight project JSON.';
       } catch (err) { this.projectActionNote.textContent = err.message; }
     });
+    const exportDatasetBtn = button('Export dataset', 'Export rated takes and latents as a training dataset bundle', () => {
+      this.openDatasetExportDialog();
+    });
     const importBtn = button('Import JSON', 'Import a project JSON archive as a new project', () => {
       const picker = Object.assign(document.createElement('input'), {type: 'file', accept: '.json,application/json'});
       picker.onchange = async () => {
@@ -2710,8 +2714,36 @@ export class Studio {
         await this.refreshCheckpoints();
       } catch (err) { this.projectActionNote.textContent = err.message; }
     });
-    this.projectFiles.append(libraryBtn, saveCp, dupBtn, exportBtn, importBtn, migrateBtn, deleteStoryBtn);
+    this.projectFiles.append(libraryBtn, saveCp, dupBtn, exportBtn, exportDatasetBtn, importBtn, migrateBtn, deleteStoryBtn);
     await this.refreshCheckpoints();
+  }
+
+  openDatasetExportDialog() {
+    const host = this.host;
+    const projectId = host?.projectStore?.projectId;
+    if (!projectId) {
+      if (this.projectActionNote) this.projectActionNote.textContent = 'Save or open a project before exporting a dataset.';
+      return null;
+    }
+    if (!this.datasetExportDialog) this.datasetExportDialog = new DatasetExportDialog();
+    const label = host.title?.() || projectId;
+    return this.datasetExportDialog.open({
+      mode: 'project',
+      label,
+      onExport: async (payload) => {
+        await host.saved?.flush?.();
+        return host.projectStore.exportDataset({...payload, projectId});
+      },
+      onSuccess: (res) => {
+        const count = res?.sample_count ?? 0;
+        const dest = res?.output_dir ?? '';
+        if (this.projectActionNote) {
+          this.projectActionNote.textContent = dest
+            ? `Exported ${count} ${count === 1 ? 'sample' : 'samples'} to ${dest}.`
+            : `Exported ${count} ${count === 1 ? 'sample' : 'samples'}.`;
+        }
+      },
+    });
   }
 
   async refreshCheckpoints(prefetched = null) {
@@ -2734,6 +2766,7 @@ export class Studio {
           row.append(el('span', null, `${cp.name} (${cp.boxes} clips)`));
           row.append(button('Restore', 'Restore this checkpoint (auto-saves a safety checkpoint first)', async () => {
             try {
+              host.saved?.cancelPending?.();
               const res = await host.projectStore.restoreCheckpoint(cp.id);
               if (res?.project) host.applyLoadedProject(res.project);
               this.projectActionNote.textContent = `Restored “${cp.name}” (safety checkpoint saved).`;
@@ -2953,6 +2986,7 @@ export class Studio {
     if (this.root.hidden) return;
     const closingHost = this.host;
     this.libraryManager?.close();
+    this.datasetExportDialog?.close?.();
     this.historyDialog.close();
     this.host?.history.endGroup();
     this.hideConflictBanner();
@@ -5690,6 +5724,10 @@ export class Studio {
   // Keys: Esc leaves a field first, then a mention card, then the Studio. Plain keys stay inside the Studio,
   // so ComfyUI's canvas shortcuts (Delete, Backspace and the rest) do not act on the graph behind it.
   key(event) {
+    if (this.datasetExportDialog?.isOpen) {
+      event.stopPropagation();
+      return;
+    }
     if (this.libraryManager?.isOpen) {
       event.stopPropagation();
       return;

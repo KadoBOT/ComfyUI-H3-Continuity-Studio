@@ -567,6 +567,31 @@ def _load_clip_lora_cached(lora_path: str):
     return lora_sd
 
 
+def apply_clip_loras_to_clip(clip, lora_overrides):
+    """Apply active per-clip lora_overrides with non-zero strength_clip to a cloned clip
+    without mutating the shared upstream clip."""
+    if clip is None:
+        return clip
+    entries = [
+        (lora_name, strength_clip)
+        for lora_name, _strength_model, strength_clip in _iter_router_loras(lora_overrides=lora_overrides)
+        if strength_clip != 0.0
+    ]
+    if not entries:
+        return clip
+    import comfy.sd
+    active_clip = clip
+    for lora_name, strength_clip in entries:
+        lora_path = folder_paths.get_full_path("loras", lora_name)
+        if not lora_path:
+            raise ValueError(f"H3 Timeline: LoRA '{lora_name}' was not found in models/loras.")
+        lora_sd = _load_clip_lora_cached(lora_path)
+        _, active_clip = comfy.sd.load_lora_for_models(
+            None, active_clip, lora_sd, 0.0, strength_clip
+        )
+    return active_clip
+
+
 def apply_clip_loras(
     model,
     clip,
@@ -590,16 +615,20 @@ def apply_clip_loras(
         )
     active_clip = clip
     overrides = getattr(segment, "lora_overrides", None)
-    entries = list(_iter_router_loras(lora_stack=lora_stack, lora_overrides=overrides))
-    if not entries:
+    effective_entries = []
+    for lora_name, strength_model, strength_clip in _iter_router_loras(lora_stack=lora_stack, lora_overrides=overrides):
+        eff_clip_strength = strength_clip if active_clip is not None else 0.0
+        if strength_model == 0.0 and eff_clip_strength == 0.0:
+            continue
+        effective_entries.append((lora_name, strength_model, eff_clip_strength))
+    if not effective_entries:
         return active_model, active_clip
     import comfy.sd
-    for lora_name, strength_model, strength_clip in entries:
+    for lora_name, strength_model, eff_clip_strength in effective_entries:
         lora_path = folder_paths.get_full_path("loras", lora_name)
         if not lora_path:
             raise ValueError(f"H3 Clip LoRA Router: LoRA '{lora_name}' was not found in models/loras.")
         lora_sd = _load_clip_lora_cached(lora_path)
-        eff_clip_strength = strength_clip if active_clip is not None else 0.0
         active_model, active_clip = comfy.sd.load_lora_for_models(
             active_model, active_clip, lora_sd, strength_model, eff_clip_strength
         )
@@ -2014,7 +2043,13 @@ def _generated_audio(folder, parts, *, loop_wrap=False, manifest=None, timeline=
 
     items = []
     cut_audio = []
+    prev_was_bridge = False
     tr_by_box = ct.by_before(getattr(timeline, "cut_transitions", None)) if timeline is not None else {}
+    active_bridge_boxes = {
+        bridge["before"]
+        for bridge in getattr(timeline, "all_bridges", ()) or ()
+        if isinstance(bridge, dict) and bridge.get("bypass") is not True
+    } if timeline is not None else set()
     segments = (manifest or {}).get("segments") or []
     by_box = {(e.get("timeline") or {}).get("box"): e for e in segments}
     box_indices = {box.id: idx for idx, box in enumerate(timeline.boxes)} if timeline is not None else {}
@@ -2047,6 +2082,7 @@ def _generated_audio(folder, parts, *, loop_wrap=False, manifest=None, timeline=
             if before_entry is not None and after_entry is not None:
                 sub_spans = [(before_entry, before_cut_first, left_n), (after_entry, after_base_first, right_n)]
                 cursor = 0
+                added_any = False
                 for sub_e, sub_base, sub_len in sub_spans:
                     lo = max(first, cursor)
                     hi = min(first + count, cursor + sub_len)
@@ -2055,21 +2091,27 @@ def _generated_audio(folder, parts, *, loop_wrap=False, manifest=None, timeline=
                         sub_wave = store.load_waveform(folder, sub_e) if sub_sr else None
                         items.append((sub_e, sub_base + lo - cursor, hi - lo, store.played_frames(sub_e), sub_wave, sub_sr, False, False))
                         cut_audio.append(None)
+                        added_any = True
                     cursor += sub_len
+                if added_any:
+                    prev_was_bridge = True
                 continue
         sr = e.get("audio_sample_rate")
         wave = store.load_waveform(folder, e) if sr else None
+        is_bridge = bool(inserted or is_edit or "box" in e)
         break_seam = bool(inserted or is_edit)
-        box_id = rec.get("box") if not inserted and not is_edit and "box" not in e else None
+        box_id = rec.get("box") if not is_bridge else None
         tr = tr_by_box.get(box_id) if box_id else None
         ca = None
-        if len(items) > 0 and ct.is_audio_active(tr):
+        if (len(items) > 0 and not is_bridge and not prev_was_bridge
+                and box_id not in active_bridge_boxes and ct.is_audio_active(tr)):
             ca = {
                 "offset_frames": int(tr.get("audio_offset") or 0),
                 "crossfade_frames": int(tr.get("audio_crossfade") or 0),
             }
         items.append((e, first, count, store.played_frames(e), wave, sr, break_seam))
         cut_audio.append(ca)
+        prev_was_bridge = is_bridge
     return media.assemble_entry_audio(items, loop_wrap=loop_wrap, cut_audio=cut_audio if any(cut_audio) else None)
 
 
@@ -2199,6 +2241,7 @@ def rebuild_full_video(folder, name, manifest, crf, spliced=(), soundtrack=(), *
             folder, name, manifest['_track_timeline'], manifest, effective_crf, mode, quality=quality,
             active_bridges={e['box'] for e in spliced} if spliced is not None else None,
             delivery=spec,
+            check_cancel=check_cancel,
         )
         return BUILDING if building else (f"Full video: {record['file']}" if record else note)
     with sequence_lock(folder):

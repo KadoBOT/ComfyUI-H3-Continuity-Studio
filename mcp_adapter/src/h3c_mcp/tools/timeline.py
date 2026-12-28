@@ -2312,6 +2312,44 @@ class TimelineTools(ToolGroup):
         return self.post('/h3c/timeline/export/stems', body, timeout=self.client.long_timeout)
 
     @studio_tool(
+        'h3_export_interchange',
+        read_only=False,
+        destructive=False,
+        idempotent=True,
+        open_world=False,
+        routes=('POST /h3c/timeline/export/interchange', 'POST /h3c/api/v1/projects/{project_id}/export'),
+    )
+    def h3_export_interchange(
+        self,
+        target: Target,
+        expected_revision: dict[str, StrictInt],
+        format: Literal['fcpxml', 'edl'] = 'fcpxml',
+        output_fps: float | None = None,
+        include_stems: bool = False,
+        start_tc_frames: int = 0,
+        media_path_mode: Literal['absolute', 'relative'] = 'absolute',
+    ) -> dict[str, Any]:
+        """Export an editable NLE timeline interchange file (FCPXML 1.11 or CMX 3600 EDL) without re-encoding video."""
+        extra: dict[str, Any] = {
+            'format': format,
+            'media_path_mode': media_path_mode,
+        }
+        if output_fps is not None:
+            extra['output_fps'] = output_fps
+        if include_stems:
+            extra['include_stems'] = True
+        if start_tc_frames:
+            extra['start_tc_frames'] = start_tc_frames
+        if target.kind == 'managed':
+            return self.post(
+                managed_project_path(target, '/export'),
+                {'kind': 'interchange', 'expected_revision': managed_revision(expected_revision), **extra},
+                timeout=self.client.long_timeout,
+            )
+        _, body = self.ctx.domain(target, expected_revision, extra)
+        return self.post('/h3c/timeline/export/interchange', body, timeout=self.client.long_timeout)
+
+    @studio_tool(
         'h3_timeline_flatten',
         read_only=False,
         destructive=False,

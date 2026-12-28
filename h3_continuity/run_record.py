@@ -104,6 +104,11 @@ def generation(prompt, node_id=None, continues=False, lora_overrides=None):
     fingerprints = {}
     upstream = _upstream(prompt, node_id, continues)
     has_lora_router = any(node.get("class_type") == "H3C_ClipLoraRouter" for node in upstream)
+    has_clip_lora_applier = any(
+        node.get("class_type") in ("H3C_Timeline", "H3C_ClipLoraRouter")
+        and _is_link((node.get("inputs") or {}).get("clip"))
+        for node in upstream
+    )
     for node in reversed(upstream):
         inputs = node.get("inputs")
         if not isinstance(inputs, dict):
@@ -143,16 +148,22 @@ def generation(prompt, node_id=None, continues=False, lora_overrides=None):
                     _record_path_fingerprint(fingerprints, seam_lora.name, seam_lora.path)
     active_overrides = continuity_resolution.normalize_lora_overrides(lora_overrides)
     if active_overrides:
-        if has_lora_router:
-            for override in active_overrides:
-                entry = override.run_record_entry()
+        skipped_model = 0
+        for override in active_overrides:
+            if not has_lora_router and override.strength_model is not None and override.strength_model != 0.0:
+                skipped_model += 1
+            entry = override.run_record_entry(
+                include_model=has_lora_router,
+                include_clip=has_clip_lora_applier,
+            )
+            if entry is not None:
                 if entry not in loras:
                     loras.append(entry)
                 _record_fingerprint(fingerprints, override.name, ("loras",))
-        else:
+        if skipped_model:
             _log.warning(
-                "Skipping %d active per-clip LoRA override(s) in take metadata because no H3C_ClipLoraRouter ran upstream of node %s.",
-                len(active_overrides),
+                "Skipping model weights for %d active per-clip LoRA override(s) in take metadata because no H3C_ClipLoraRouter ran upstream of node %s.",
+                skipped_model,
                 node_id,
             )
     result = {"models": models, "loras": loras}

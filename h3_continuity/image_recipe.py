@@ -128,7 +128,7 @@ def prepare(recipe, workflow, request, references):
     keys=[(loc.get('node'),loc.get('input')) for port in ports for loc in _targets(port)]
     if len(set(keys))!=len(keys):
         raise ValueError('Still recipe has duplicate reference ports')
-    controls=[bindings.get(key) for key in ('prompt','instruction','seed','negative')]+[loc for group in bindings.get('size',{}).values() for loc in group]
+    controls=[bindings.get(key) for key in ('prompt','instruction','seed','negative','mask')]+[loc for group in bindings.get('size',{}).values() for loc in group]
     scalar_ports={(loc.get('node'),loc.get('input')) for control in controls if isinstance(control,dict) for loc in _targets(control)}
     if scalar_ports.intersection(keys):raise ValueError('Still reference IMAGE ports collide with scalar controls')
     needed=[]
@@ -384,6 +384,27 @@ def prepare(recipe, workflow, request, references):
         bind(bindings['instruction'], '')
     bind(bindings['prompt'],prompt)
     if bindings.get('negative') and 'negative' in body: bind(bindings['negative'],body['negative'])
+    if bindings.get('mask') and isinstance(body.get('_patch_mask_ref'), dict):
+        mask_src_node = 'h3c_still_mask_source'
+        mask_node = 'h3c_still_mask'
+        if mask_src_node in graph or mask_node in graph:
+            raise ValueError('Still recipe collides with invocation mask node')
+        graph[mask_src_node] = {
+            'class_type': 'H3C_StillImageSource',
+            'inputs': {'source': json.dumps(copy.deepcopy(body['_patch_mask_ref']))},
+        }
+        needs_mask_convert = False
+        for loc in _targets(bindings['mask']):
+            if str(loc.get('type') or '').upper() == 'IMAGE':
+                bind(loc, [mask_src_node, 0], True)
+            else:
+                needs_mask_convert = True
+                bind(loc, [mask_node, 0], True)
+        if needs_mask_convert:
+            graph[mask_node] = {
+                'class_type': 'ImageToMask',
+                'inputs': {'image': [mask_src_node, 0], 'channel': 'red'},
+            }
     graph=_ancestry(graph,output)
     for ref in unique:
         if ref['port']['node'] not in graph:raise ValueError('Still reference IMAGE port does not reach the recipe output')
