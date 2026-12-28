@@ -156,29 +156,77 @@ export function ensureSrOnlyStyle() {
   document.head.append(style);
 }
 
+const NATIVE_FORM_CONTROLS = new Set(['INPUT', 'TEXTAREA', 'SELECT']);
+const NO_SR_CHILD_ELEMENTS = new Set([
+  'INPUT', 'TEXTAREA', 'SELECT', 'OPTION',
+  'IMG', 'BR', 'HR', 'AREA', 'BASE', 'COL', 'EMBED', 'LINK', 'META', 'PARAM', 'SOURCE', 'TRACK', 'WBR',
+]);
+
 function visibleText(node) {
   if (!node) return '';
   if (node.nodeType === TEXT_NODE) return node.data ?? '';
   if (node.nodeType !== 1) return '';
   if (node.hidden || node.getAttribute?.('aria-hidden') === 'true') return '';
   if (node.classList?.contains('h3c-sr-only') || node.classList?.contains('h3ci-sr')) return '';
+  if (NATIVE_FORM_CONTROLS.has(node.nodeName)) return '';
   if (node.nodeName === 'IMG') return node.getAttribute?.('alt') ?? '';
   let out = '';
   for (const child of node.childNodes ?? []) out += visibleText(child);
   return out;
 }
 
+function findLabelForId(root, id) {
+  if (!root || !id) return null;
+  if (root.nodeType === 1 && root.nodeName === 'LABEL' && (root.htmlFor === id || root.getAttribute?.('for') === id)) {
+    return root;
+  }
+  for (const child of root.children ?? root.childNodes ?? []) {
+    const found = findLabelForId(child, id);
+    if (found) return found;
+  }
+  return null;
+}
+
+function hasAssociatedLabel(element) {
+  if (element.labels?.length) {
+    for (const label of element.labels) {
+      if (visibleText(label).trim()) return true;
+    }
+  }
+  let root = element;
+  for (let node = element.parentNode; node; node = node.parentNode) {
+    root = node;
+    if (node.nodeName === 'LABEL' && visibleText(node).trim()) return true;
+  }
+  const id = element.id || element.getAttribute?.('id');
+  if (id) {
+    const searchRoot = root === element ? (typeof document !== 'undefined' ? document : null) : root;
+    if (typeof searchRoot?.querySelectorAll === 'function') {
+      for (const label of searchRoot.querySelectorAll('label[for]')) {
+        if ((label.htmlFor === id || label.getAttribute?.('for') === id) && visibleText(label).trim()) return true;
+      }
+    } else {
+      const label = findLabelForId(searchRoot, id);
+      if (label && visibleText(label).trim()) return true;
+    }
+  }
+  return false;
+}
+
 // Keeps a control's visible text as its accessible name (WCAG 2.2 SC 2.5.3) while exposing supplementary context via
 // aria-description, with an optional visually hidden suffix (.h3c-sr-only) when name disambiguation is needed.
 export function setAccessibleLabel(element, { description = '', srSuffix = '' } = {}) {
   if (!element) return element;
-  if (visibleText(element).trim()) element.removeAttribute('aria-label');
+  const isNativeControl = NATIVE_FORM_CONTROLS.has(element.nodeName);
+  const hasVisibleLabel = isNativeControl ? hasAssociatedLabel(element) : Boolean(visibleText(element).trim());
+  if (hasVisibleLabel && element.getAttribute('aria-label') != null) element.removeAttribute('aria-label');
   const desc = description == null ? '' : String(description).trim();
   if (desc) {
     if (element.getAttribute('aria-description') !== desc) element.setAttribute('aria-description', desc);
   } else if (element.getAttribute('aria-description') != null) {
     element.removeAttribute('aria-description');
   }
+  if (NO_SR_CHILD_ELEMENTS.has(element.nodeName)) return element;
   const suffix = srSuffix == null ? '' : String(srSuffix).trim();
   const existing = [...(element.children ?? [])].find((node) => node.classList?.contains('h3c-sr-only'));
   if (suffix) {

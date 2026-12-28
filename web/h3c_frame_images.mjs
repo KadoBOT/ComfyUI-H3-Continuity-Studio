@@ -1,13 +1,13 @@
 // Marker images own editable still prompts, candidates and the acceptance transaction. Queue recovery belongs to the host.
-import {frameTargets, applyFrameGuide, endpointGuide, endpointReference, resolveLoopTargetInfo} from './h3c_shot_preview.mjs?v=368cf386ba7a';
-import {parseState, serialize, newSeed, isFresh, continuingFollower, isLoopClosing, isLoopEnabled, firstClipIndex, lastClipIndex} from './h3c_timeline_model.mjs?v=368cf386ba7a';
-import {StillPromptPreparation,preparedStillPrompt} from './h3c_still_prompt_preparation.mjs?v=a1404ddb5788';
+import {frameTargets, applyFrameGuide, endpointGuide, endpointReference, resolveLoopTargetInfo} from './h3c_shot_preview.mjs?v=0c549fb90c70';
+import {parseState, serialize, newSeed, isFresh, continuingFollower, isLoopClosing, isLoopEnabled, firstClipIndex, lastClipIndex} from './h3c_timeline_model.mjs?v=0c549fb90c70';
+import {StillPromptPreparation,preparedStillPrompt} from './h3c_still_prompt_preparation.mjs?v=0eb7d7b69385';
 
 import {seedValue} from './h3c_project.mjs?v=e208a8947e2d';
-import {decorateIcon,icon,setIconLabel} from './h3c_icons.mjs?v=1f3366d94644';
-import {openImageLightbox} from './h3c_reference_pictures.mjs?v=a9eb3900dd0e';
-import {setText,syncChildren} from './h3c_dom.mjs?v=7a0ce54141c4';
-import {SwitchSection} from './h3c_switch_section.mjs?v=e48e1702b657';
+import {decorateIcon,icon,setIconLabel} from './h3c_icons.mjs?v=25a0c476d0fe';
+import {openImageLightbox} from './h3c_reference_pictures.mjs?v=5fa71b545719';
+import {setText,syncChildren} from './h3c_dom.mjs?v=59dbfd6fe908';
+import {SwitchSection} from './h3c_switch_section.mjs?v=04e3bb4043b7';
 import {promptSections} from './h3c_prompt_sections.mjs?v=1f35473e5668';
 
 const MEMORY_LABELS = {scene: 'Same scene', scene_tail: 'Scene tail', selected: 'Selected moments', cast: 'Cast'};
