@@ -1187,16 +1187,18 @@ def decode_context_av(
     total_frames = timing.frames_for_tokens(int(video.shape[2]))
 
     context_frames = int(getattr(segment, "context_frames", 0) or 0) if segment is not None else 0
-    if float(vae_calibrator_strength or 0.0) > 0.0:
+    cal_strength = float(vae_calibrator_strength or 0.0)
+    calibrator = None
+    if cal_strength > 0.0:
         from . import learned_continuity
         _, calibrator = learned_continuity.load_vae_roundtrip_calibrator()
-        ctx_tok = timing.tokens_for_frames(context_frames) if context_frames > 0 else 0
+
+    def _calibrate_video(z: torch.Tensor) -> torch.Tensor:
+        if calibrator is None:
+            return z
         with torch.no_grad():
-            video = calibrator(
-                video,
-                strength=float(vae_calibrator_strength),
-                preserve_prefix_tokens=ctx_tok,
-            )
+            return calibrator(z, strength=cal_strength, preserve_prefix_tokens=0)
+
     seq = getattr(segment, "sequence", None) if segment is not None else None
     prev_video = getattr(seq, "video", None) if seq is not None else None
     prev_audio = getattr(seq, "audio", None) if seq is not None else None
@@ -1215,46 +1217,52 @@ def decode_context_av(
             context_frames == 5
             and not is_noncausal
             and prev_video is not None
+            and getattr(prev_video, "ndim", 0) == 5
             and int(prev_video.shape[2]) >= 7
             and tuple(prev_video.shape[3:]) == tuple(video.shape[3:])
         ):
             pre_v = prev_video[:1, :, -7:-2].to(device=video.device, dtype=video.dtype)
-            warmed_v = torch.cat([pre_v, video], dim=2)
+            warmed_v = _calibrate_video(torch.cat([pre_v, video], dim=2))
             dec_mode, chunks = iter_video_vae_chunks(vae, warmed_v, check_cancel=check_cancel)
             images = _collect_video_chunks(chunks)[17 : 17 + total_frames]
             video_note = f"{dec_mode} (5-token seam warm-up)"
         else:
-            dec_mode, chunks = iter_video_vae_chunks(vae, video, check_cancel=check_cancel)
+            cal_video = _calibrate_video(video)
+            dec_mode, chunks = iter_video_vae_chunks(vae, cal_video, check_cancel=check_cancel)
             images = _collect_video_chunks(chunks)[:total_frames]
             video_note = dec_mode
     else:
         # Lightweight `new_frames_only` mode
         if is_noncausal:
-            dec_mode, chunks = iter_video_vae_chunks(vae, video, check_cancel=check_cancel)
+            cal_video = _calibrate_video(video)
+            dec_mode, chunks = iter_video_vae_chunks(vae, cal_video, check_cancel=check_cancel)
             images = _collect_video_chunks(chunks)[context_frames:total_frames]
             video_note = f"{dec_mode} (noncausal cropped to new frames)"
         else:
             ctx_tokens = timing.tokens_for_frames(context_frames)
             if ctx_tokens >= 7:
+                cal_video = _calibrate_video(video)
                 start_tok = ctx_tokens - 7
                 skipped_chunks = start_tok // 5
-                dec_mode, chunks = iter_video_vae_chunks(vae, video[:, :, start_tok:], check_cancel=check_cancel)
+                dec_mode, chunks = iter_video_vae_chunks(vae, cal_video[:, :, start_tok:], check_cancel=check_cancel)
                 warmup_frames = timing.frames_for_tokens(7)  # 22
                 images = _collect_video_chunks(chunks)[warmup_frames:]
                 video_note = f"{dec_mode} (skipped {skipped_chunks} carried {'chunk' if skipped_chunks == 1 else 'chunks'})"
             elif (
                 prev_video is not None
+                and getattr(prev_video, "ndim", 0) == 5
                 and int(prev_video.shape[2]) >= 7
                 and tuple(prev_video.shape[3:]) == tuple(video.shape[3:])
             ):
                 pre_v = prev_video[:1, :, -7:-2].to(device=video.device, dtype=video.dtype)
-                warmed_v = torch.cat([pre_v, video], dim=2)
+                warmed_v = _calibrate_video(torch.cat([pre_v, video], dim=2))
                 dec_mode, chunks = iter_video_vae_chunks(vae, warmed_v, check_cancel=check_cancel)
                 warmup_frames = timing.frames_for_tokens(7)  # 22
                 images = _collect_video_chunks(chunks)[warmup_frames:]
                 video_note = f"{dec_mode} (5-token prev warm-up)"
             else:
-                dec_mode, chunks = iter_video_vae_chunks(vae, video, check_cancel=check_cancel)
+                cal_video = _calibrate_video(video)
+                dec_mode, chunks = iter_video_vae_chunks(vae, cal_video, check_cancel=check_cancel)
                 images = _collect_video_chunks(chunks)[context_frames:total_frames]
                 video_note = dec_mode
 
