@@ -11,6 +11,7 @@ elementProto.querySelector ??= () => null;
 elementProto.setCustomValidity ??= () => {};
 elementProto.focus ??= () => {};
 elementProto.scrollIntoView ??= () => {};
+elementProto.getContext ??= () => new Proxy({}, { get: () => () => {} });
 elementProto.closest ??= function closest(selector) {
   const classes = selector.split(',').map((part) => part.trim()).filter((part) => part.startsWith('.')).map((part) => part.slice(1));
   for (let node = this; node; node = node.parentNode) {
@@ -203,46 +204,166 @@ test('single-clip loop missing First frame renders Choose First frame button tha
   assert.equal(focused, true, 'Must focus First frame control');
 });
 
-test('tabPanels.box groups settings into Core clip settings, Continuity and memory, and collapsed Advanced and experimental', () => {
+test('tabPanels.prompt renders Core Strip at the top and tabPanels.box groups Continuity and memory + collapsed Advanced and experimental (with SceneMapSection)', () => {
   const { editor } = makeEditor({
     version: 1,
-    boxes: [{ id: 'b1', frames: 56, seed: 1, cut: true, prompt: 'A scene.' }],
+    boxes: [
+      { id: 'b1', frames: 56, seed: 1, cut: true, prompt: 'A scene.' },
+      { id: 'b2', frames: 51, seed: 2, cut: false, prompt: 'Continuing scene.' },
+    ],
   });
+  // Core Strip lives on primary Clip tab (tabPanels.prompt)
+  assert.equal(editor.coreStrip.parentNode, editor.tabPanels.prompt, 'Core Strip must live on primary Clip tab');
+  assert.equal(editor.coreStrip.dataset.settingsGroup, 'core');
+  assert.ok(findAll(editor.coreStrip, (n) => n === editor.joinSettings.root).length === 1, 'joinSettings must live in Core Strip');
+  assert.ok(findAll(editor.coreStrip, (n) => n === editor.lengthSettings.root).length === 1, 'lengthSettings must live in Core Strip');
+  assert.ok(findAll(editor.coreStrip, (n) => n === editor.seedSettings.root).length === 1, 'seedSettings must live in Core Strip');
+  assert.match(editor.lengthGridBadge.textContent, /24 fps · 17k\+5/, 'Fresh clip shows 17k+5 grid');
+
+  editor.select(1);
+  assert.match(editor.lengthGridBadge.textContent, /24 fps · 17k\b/, 'Continuing clip shows 17k grid');
+  assert.match(editor.lengthSettings.stateEl.textContent, /51f/, 'Frame count stays visible when Exact length is off');
+
+  // Continuity tab (tabPanels.box) has modeEl, continuitySettingsGroup (including frameSettings), and collapsed advancedSettingsDetails (including sceneMap)
   const children = editor.tabPanels.box.children;
   assert.equal(children[0], editor.modeEl);
-  assert.equal(children[1], editor.coreSettingsGroup);
-  assert.equal(children[2], editor.continuitySettingsGroup);
-  assert.equal(children[3], editor.advancedSettingsDetails);
+  assert.equal(children[1], editor.continuitySettingsGroup);
+  assert.equal(children[2], editor.advancedSettingsDetails);
 
-  assert.equal(editor.coreSettingsGroup.children[0].textContent, 'Core clip settings');
   assert.equal(editor.continuitySettingsGroup.children[0].textContent, 'Continuity and memory');
+  assert.equal(findAll(editor.continuitySettingsGroup, (n) => n === editor.frameSettings.root).length, 1, 'First & last frame lives in Continuity and memory');
   assert.equal(editor.advancedSettingsDetails.tagName, 'DETAILS');
   assert.equal(Boolean(editor.advancedSettingsDetails.open), false, 'Advanced and experimental must start collapsed');
   assert.equal(editor.advancedSettingsDetails.children[0].textContent, 'Advanced and experimental');
 
   const refmodInsideAdvanced = findAll(editor.advancedSettingsDetails, (n) => n === editor.refmodSection.root);
   assert.equal(refmodInsideAdvanced.length, 1, 'FLF2VA + cached RefMods must live inside Advanced and experimental');
+  const sceneMapInsideAdvanced = findAll(editor.advancedSettingsDetails, (n) => n === editor.sceneMap.root);
+  assert.equal(sceneMapInsideAdvanced.length, 1, 'SceneMapSection must live inside Advanced and experimental by default');
+
+  // When timeline has scene map data, SceneMapSection moves into Continuity and memory
+  const withMap = makeEditor({
+    version: 1,
+    boxes: [{ id: 'b1', frames: 56, seed: 1, cut: true, prompt: 'A scene.', scene_map: { on: true, width: 12, height: 8, markers: [] } }],
+  });
+  assert.equal(withMap.editor.sceneMap.root.parentNode, withMap.editor.continuitySettingsGroup, 'SceneMapSection stays in Continuity and memory when scene map data exists');
 });
 
-test('top-level still tab is labeled Still shots with preserved DOM ID and keyboard navigation, distinct from Prompt Shots subtab', () => {
+test('inspector tabs order Clip, Continuity, Takes, Still shots with preserved DOM IDs and keyboard navigation', () => {
   const { editor } = makeEditor({
     version: 1,
     boxes: [{ id: 'b1', frames: 56, seed: 1, cut: true, prompt: 'A scene.' }],
   });
+  assert.equal(editor.tabButtons.prompt.textContent, 'Clip');
+  assert.equal(editor.tabButtons.box.textContent, 'Continuity');
+  assert.equal(editor.tabButtons.takes.textContent, 'Takes');
   const stillTab = editor.tabButtons.still;
   assert.equal(stillTab.textContent, 'Still shots');
+  assert.match(editor.tabButtons.prompt.id, /^h3ct-tab-prompt-/);
+  assert.match(editor.tabButtons.box.id, /^h3ct-tab-box-/);
+  assert.match(editor.tabButtons.takes.id, /^h3ct-tab-takes-/);
   assert.match(stillTab.id, /^h3ct-tab-still-/);
   assert.equal(stillTab.getAttribute('aria-controls'), editor.tabPanels.still.id);
   assert.equal(editor.tabPanels.still.getAttribute('aria-labelledby'), stillTab.id);
 
-  // Keyboard navigation from prompt -> ArrowRight -> still
+  // Keyboard navigation: prompt -> ArrowRight -> box -> ArrowRight -> takes -> ArrowRight -> still
   editor.setTab('prompt');
   editor.tabButtons.prompt.dispatchEvent({ type: 'keydown', key: 'ArrowRight', preventDefault() {}, stopPropagation() {} });
+  assert.equal(editor.activeTab, 'box');
+  editor.tabButtons.box.dispatchEvent({ type: 'keydown', key: 'ArrowRight', preventDefault() {}, stopPropagation() {} });
+  assert.equal(editor.activeTab, 'takes');
+  editor.tabButtons.takes.dispatchEvent({ type: 'keydown', key: 'ArrowRight', preventDefault() {}, stopPropagation() {} });
   assert.equal(editor.activeTab, 'still');
 
-  // Prompt subtab keeps 'Shots'
+  // Clicking Structure prompt reveals PromptFormPanel with 'Shots' subtab
+  editor.setTab('prompt');
+  editor.structurePromptButton.click();
   const promptSubtabs = findAll(editor.structureEl, (n) => n.getAttribute?.('role') === 'tab').map((t) => t.getAttribute('title'));
   assert.ok(promptSubtabs.includes('Shots'), 'Prompt form keeps Shots subtab');
+});
+
+test('starter plain-text clips default to clean raw prompt without Legacy banner, empty Cast, unwired Story controls, or empty stills strip', () => {
+  const spec = createEmptyPromptSpec({ advanced: false });
+  spec.shots[0].action_chain.primary_action = 'She enters the hall.';
+  const { editor } = makeEditor({
+    version: 1,
+    boxes: [
+      { id: 'plain1', frames: 90, exact: true, seed: 1, cut: true, prompt: 'Nadia climbs the overpass at dusk.' },
+      { id: 'spec2', frames: 51, seed: 2, cut: false, prompt: compilePromptSpec(spec), prompt_spec: spec },
+    ],
+  });
+
+  // 1. Plain-text starter clip opens cleanly in raw text mode
+  assert.equal(editor.rawPrompt, true);
+  assert.equal(editor.structureEl.hidden, true);
+  assert.equal(editor.promptMarks.root.hidden, false);
+  assert.equal(editor.structurePromptButton.hidden, false);
+  assert.equal(editor.promptModeEl.hidden, true);
+  assert.equal(editor._rawBannerEl.hidden, true, 'Legacy raw text prompt banner must be hidden in plain-text mode');
+  assert.doesNotMatch(editor.promptMarks.root.textContent, /Legacy raw text prompt/i);
+
+  // 2. Empty In this clip Cast section is auto-hidden
+  assert.equal(editor.castSection.hidden, true, 'Empty In this clip Cast section must be hidden');
+
+  // 3. Unwired Story beat and Revise clip with AI are auto-hidden, with + More tools opt-in
+  assert.equal(editor.beatWrap.hidden, true, 'Story beat must be hidden when no beat, story, or text AI exists');
+  assert.equal(editor.reviseDetails.hidden, true, 'Revise clip with AI must be hidden when unwired');
+  assert.equal(editor.moreToolsDetails.hidden, false, '+ More tools disclosure must offer opt-in Story beat');
+  editor.addBeatButton.click();
+  assert.equal(editor.beatWrap.hidden, false, 'Clicking Story beat in + More tools reveals beatWrap');
+
+  // 4. Stills strip is auto-hidden when zero stills/guides/shots exist, and toggles on demand
+  assert.equal(editor.stillsEl.hidden, true, '.h3ct-stills must stay hidden when zero stills exist');
+  assert.equal(editor.stillsToggleButton.getAttribute('aria-pressed'), 'false');
+  editor.stillsToggleButton.click();
+  assert.equal(editor.stillsEl.hidden, false, 'Clicking Stills toolbar toggle reveals .h3ct-stills');
+  assert.equal(editor.stillsToggleButton.getAttribute('aria-pressed'), 'true');
+  editor.stillsToggleButton.click();
+  assert.equal(editor.stillsEl.hidden, true, 'Clicking Stills toolbar toggle again hides .h3ct-stills');
+
+  // 5. Clicking Structure prompt switches to Sections mode with Convert to Structured Prompt
+  editor.structurePromptButton.click();
+  assert.equal(editor.rawPrompt, false);
+  assert.equal(editor.structureEl.hidden, false);
+  assert.equal(editor.structurePromptButton.hidden, true);
+  assert.equal(editor.promptModeEl.hidden, false);
+  assert.ok(buttonNamed(editor.structureEl, 'Convert to Structured Prompt'), 'Sections mode exposes Convert to Structured Prompt');
+
+  // 5b. Clicking Raw text clears _structuredOptIn so switching clips and returning stays in Raw text mode
+  editor.rawButton.click();
+  assert.equal(editor.rawPrompt, true);
+  assert.equal(editor.structurePromptButton.hidden, false);
+  assert.equal(editor.promptModeEl.hidden, true);
+
+  // 6. Selecting a clip with prompt_spec opens directly in Sections mode
+  editor.select(1);
+  assert.equal(editor.rawPrompt, false);
+  assert.equal(editor.structureEl.hidden, false);
+  assert.equal(editor.structurePromptButton.hidden, true);
+  assert.equal(editor.promptModeEl.hidden, false);
+
+  // 7. Returning to clip 0 stays in Raw text mode (did not revert to Sections mode)
+  editor.select(0);
+  assert.equal(editor.rawPrompt, true);
+  assert.equal(editor.structureEl.hidden, true);
+  assert.equal(editor.structurePromptButton.hidden, false);
+  assert.equal(editor.promptModeEl.hidden, true);
+});
+
+test('read-only timelines lock core strip inputs and opt-in Story beat trigger while preserving text byte-for-byte', () => {
+  const { editor, host } = makeEditor(
+    { version: 1, boxes: [{ id: 'b1', frames: 56, exact: true, seed: 7, cut: true, prompt: 'Locked prompt.' }] },
+    { readOnly: true },
+  );
+  const before = host.text;
+  assert.equal(editor.framesInput.disabled, true);
+  assert.equal(editor.seedInput.disabled, true);
+  assert.equal(editor.rollSeedButton.disabled, true);
+  assert.equal(editor.promptEl.readOnly, true);
+  assert.equal(editor.addBeatButton.disabled, true);
+  editor.addBeatButton.click();
+  assert.equal(editor.beatWrap.hidden, true);
+  assert.equal(host.text, before);
 });
 
 test('_jumpToWarning enables Advanced, switches to detail_camera, scrolls into view after savedScroll restoration, and focuses target', () => {
