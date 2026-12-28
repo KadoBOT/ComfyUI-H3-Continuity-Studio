@@ -87,7 +87,7 @@ export class ReferenceReplacements {
       }
       catch {continue;}
       const choose=button('',()=>this.apply(replacement));choose.dataset.source=source.name;
-      choose.setAttribute('aria-label',`Use ${source.name} for ${slot}`);choose.append(referenceChip(source));choices.append(choose);
+      choose.setAttribute('aria-label',`Use ${source.name} for ${slot}`);choose.append(referenceChip(source,{interactive:false}));choices.append(choose);
     }
     const description=this.descriptionControls(ref);
     this.dialog.replaceChildren(heading,media,this.message,...description?[description]:[],actions,choices,this.input);

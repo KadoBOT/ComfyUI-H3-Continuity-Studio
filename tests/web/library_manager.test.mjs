@@ -177,6 +177,10 @@ function folderGroupByName(root, name) {
 }
 
 function folderSummaryByName(root, name) {
+  return folderGroupByName(root, name)?.querySelector('.h3cl-folder-toggle') ?? null;
+}
+
+function folderHeaderByName(root, name) {
   return folderGroupByName(root, name)?.querySelector('.h3cl-folder-summary') ?? null;
 }
 
@@ -234,24 +238,33 @@ test('opens dialog folder-first with include_projects=0, lazily loads only expan
     '/h3c/library/projects?q=&view=active&folder=&sort=updated&dir=desc&include_projects=0',
   );
 
-  // Zero project rows mounted initially; only semantic <details class="h3cl-folder-group"> summaries
+  // Zero project rows mounted initially; non-interactive folder header with disclosure button + sibling actions
   const initialRows = findAll(h.manager.dialog, (n) => n.classList.contains('h3cl-row'));
   assert.equal(initialRows.length, 0, 'zero project rows mounted on initial folder-first open');
   const groups = findAll(h.manager.dialog, (n) => n.classList.contains('h3cl-folder-group'));
   assert.equal(groups.length, 3);
   for (const group of groups) {
-    assert.equal(group.tagName, 'DETAILS');
-    assert.equal(group.open, false);
+    assert.equal(group.tagName, 'DIV');
+    assert.equal(group.dataset.expanded, 'false');
     const summary = group.querySelector('.h3cl-folder-summary');
-    assert.ok(summary && summary.tagName === 'SUMMARY');
-    // Modern Web Guidance accordion: NO headings inside <summary>
+    assert.ok(summary && summary.tagName === 'DIV');
+    const toggle = group.querySelector('.h3cl-folder-toggle');
+    assert.ok(toggle && toggle.tagName === 'BUTTON' && toggle.type === 'button');
+    assert.equal(toggle.getAttribute('aria-expanded'), 'false');
+    const body = group.querySelector('.h3cl-folder-body');
+    assert.ok(body && body.id && toggle.getAttribute('aria-controls') === body.id);
+    assert.equal(body.getAttribute('role'), 'list');
+    assert.equal(body.hidden, true);
     const headings = findAll(summary, (n) => /^H[1-6]$/.test(n.tagName));
-    assert.equal(headings.length, 0, 'no heading tags inside <summary>');
-    assert.ok(summary.querySelector('.h3cl-folder-chevron'), 'rotated chevron marker present');
+    assert.equal(headings.length, 0, 'no heading tags inside folder header');
+    assert.ok(toggle.querySelector('.h3cl-folder-chevron'), 'rotated chevron marker present');
+    // Sibling folder actions are NOT nested inside the disclosure toggle button
+    const nestedButtons = findAll(toggle, (n) => n !== toggle && n.tagName === 'BUTTON');
+    assert.equal(nestedButtons.length, 0, 'disclosure button must not nest action buttons');
   }
   assert.equal(document.activeElement, h.manager.searchInput);
 
-  // Clicking Album <summary> fetches ONLY Album with include_projects=1 and mounts Album's rows in .h3cl-folder-body
+  // Clicking Album disclosure button fetches ONLY Album with include_projects=1 and mounts Album's rows in .h3cl-folder-body
   folderSummaryByName(h.manager.dialog, 'Album').click();
   await flush();
   assert.equal(
@@ -259,9 +272,15 @@ test('opens dialog folder-first with include_projects=0, lazily loads only expan
     '/h3c/library/projects?q=&view=active&folder=Album&sort=updated&dir=desc&include_projects=1',
   );
   const albumGroup = folderGroupByName(h.manager.dialog, 'Album');
-  assert.equal(albumGroup.open, true);
+  assert.equal(albumGroup.dataset.expanded, 'true');
+  assert.equal(albumGroup.querySelector('.h3cl-folder-toggle').getAttribute('aria-expanded'), 'true');
   const albumRows = findAll(albumGroup.querySelector('.h3cl-folder-body'), (n) => n.classList.contains('h3cl-row'));
   assert.equal(albumRows.length, 1);
+  assert.equal(albumRows[0].getAttribute('role'), 'listitem');
+  assert.equal(albumRows[0].getAttribute('aria-selected'), null);
+  const albumMain = albumRows[0].querySelector('.h3cl-main');
+  assert.equal(albumMain.tagName, 'BUTTON');
+  assert.equal(albumMain.type, 'button');
   assert.equal(albumRows[0].dataset.id, 'p1');
   assert.equal(albumRows[0].dataset.current, 'true');
   assert.match(albumRows[0].textContent, /audio-horizon-two-seconds-behind-v2/);
@@ -280,10 +299,10 @@ test('opens dialog folder-first with include_projects=0, lazily loads only expan
     h.calls.at(-1).path,
     '/h3c/library/projects?q=&view=active&folder=Shorts&sort=updated&dir=desc&include_projects=1',
   );
-  assert.equal(folderGroupByName(h.manager.dialog, 'Album').open, false);
+  assert.equal(folderGroupByName(h.manager.dialog, 'Album').dataset.expanded, 'false');
   assert.equal(findAll(folderGroupByName(h.manager.dialog, 'Album'), (n) => n.classList.contains('h3cl-row')).length, 0);
   const shortsGroup = folderGroupByName(h.manager.dialog, 'Shorts');
-  assert.equal(shortsGroup.open, true);
+  assert.equal(shortsGroup.dataset.expanded, 'true');
   const shortsRows = findAll(shortsGroup.querySelector('.h3cl-folder-body'), (n) => n.classList.contains('h3cl-row'));
   assert.equal(shortsRows.length, 1);
   assert.equal(shortsRows[0].dataset.id, 'p4');
@@ -292,7 +311,7 @@ test('opens dialog folder-first with include_projects=0, lazily loads only expan
   // Clicking Shorts again collapses back to folders-only with zero .h3cl-row mounted
   folderSummaryByName(h.manager.dialog, 'Shorts').click();
   await flush();
-  assert.equal(folderGroupByName(h.manager.dialog, 'Shorts').open, false);
+  assert.equal(folderGroupByName(h.manager.dialog, 'Shorts').dataset.expanded, 'false');
   assert.equal(findAll(h.manager.dialog, (n) => n.classList.contains('h3cl-row')).length, 0);
 
   // + New project passes {folder: 'General'} when collapsed, and {folder: 'Album'} when Album is expanded
@@ -694,11 +713,11 @@ test('General folder shows Default badge without Rename/Delete; custom folder De
   await h.manager.open();
 
   // General folder shows Default badge and NO Rename/Delete buttons
-  const generalSummary = folderSummaryByName(h.manager.dialog, 'General');
-  assert.ok(generalSummary, 'General folder summary rendered');
-  assert.match(generalSummary.textContent, /Default/);
-  const generalButtons = findAll(generalSummary, (n) => n.tagName === 'BUTTON');
-  assert.equal(generalButtons.length, 0, 'General folder must have NO Rename or Delete buttons');
+  const generalHeader = folderHeaderByName(h.manager.dialog, 'General');
+  assert.ok(generalHeader, 'General folder header rendered');
+  assert.match(generalHeader.textContent, /Default/);
+  const generalActionButtons = findAll(generalHeader.querySelector('.h3cl-folder-actions'), (n) => n.tagName === 'BUTTON');
+  assert.equal(generalActionButtons.length, 0, 'General folder must have NO Rename or Delete buttons');
 
   // Selecting General in folder filter keeps toolbar Rename/Delete buttons hidden
   h.manager.folderSelect.value = 'General';
@@ -721,10 +740,10 @@ test('General folder shows Default badge without Rename/Delete; custom folder De
   await flush();
   assert.deepEqual(h.calls.find((c) => c.path === '/h3c/library/folders')?.body, {action: 'create', name: 'Commercials'});
 
-  // Inline Rename button on Album summary opens folder editor WITHOUT expanding Album
-  const albumSummary = folderSummaryByName(h.manager.dialog, 'Album');
-  buttonNamed(albumSummary, 'Rename').click();
-  assert.equal(folderGroupByName(h.manager.dialog, 'Album').open, false, 'clicking Rename must not toggle <details>');
+  // Inline Rename button on Album header opens folder editor WITHOUT expanding Album
+  const albumHeader = folderHeaderByName(h.manager.dialog, 'Album');
+  buttonNamed(albumHeader, 'Rename').click();
+  assert.equal(folderGroupByName(h.manager.dialog, 'Album').dataset.expanded, 'false', 'clicking Rename must not expand folder');
   const renameInput = h.manager.folderBar.querySelector('.h3cl-folder-input');
   assert.ok(renameInput);
   renameInput.value = 'LP Releases';
@@ -742,9 +761,9 @@ test('General folder shows Default badge without Rename/Delete; custom folder De
     {name: 'Shorts', count: 1, total: 1},
   ]);
   await h.manager.refresh();
-  const lpSummary = folderSummaryByName(h.manager.dialog, 'LP Releases');
-  buttonNamed(lpSummary, 'Delete').click();
-  assert.equal(folderGroupByName(h.manager.dialog, 'LP Releases').open, false, 'clicking Delete must not toggle <details>');
+  const lpHeader = folderHeaderByName(h.manager.dialog, 'LP Releases');
+  buttonNamed(lpHeader, 'Delete').click();
+  assert.equal(folderGroupByName(h.manager.dialog, 'LP Releases').dataset.expanded, 'false', 'clicking Delete must not expand folder');
   assert.equal(h.manager.confirmBar.hidden, false);
   assert.match(h.manager.confirmBar.textContent, /Move its projects to/);
   const destSelect = h.manager.confirmBar.querySelector('select');
@@ -764,7 +783,7 @@ test('General folder shows Default badge without Rename/Delete; custom folder De
   );
 
   // Confirm delete with custom destination (Shorts)
-  buttonNamed(folderSummaryByName(h.manager.dialog, 'LP Releases'), 'Delete').click();
+  buttonNamed(folderHeaderByName(h.manager.dialog, 'LP Releases'), 'Delete').click();
   const destSelect2 = h.manager.confirmBar.querySelector('select');
   destSelect2.value = 'Shorts';
   destSelect2.fire('change');

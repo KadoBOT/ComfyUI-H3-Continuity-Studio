@@ -5,7 +5,7 @@ import {SceneMapEditor, el, inputFile} from './h3c_scene_map_editor.mjs?v=040102
 import {drawLayout} from './h3c_scene_map_draw.mjs?v=7143aaa9f4a0';
 import {parseLayout} from './h3c_scene_map_model.mjs?v=e7a88f4152e0';
 import {SwitchSection} from './h3c_switch_section.mjs?v=faf455b657f0';
-import {bindTablist} from './h3c_a11y.mjs?v=7f4e013f154a';
+import {bindTablist} from './h3c_a11y.mjs?v=5823a0ca6df0';
 
 let nextSceneMapPageId = 0;
 

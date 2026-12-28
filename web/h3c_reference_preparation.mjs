@@ -4,7 +4,7 @@ import {SHEET_LAYOUT_CHOICES,sheetLayoutPicture} from './h3c_sheet_layouts.mjs?v
 import {stringifyJSON,seedValue} from './h3c_project.mjs?v=e208a8947e2d';
 import {ImageJobClient} from './h3c_image_jobs.mjs?v=23d3e1bb0ccf';
 import {setAccessibleLabel} from './h3c_dom.mjs?v=3674cfc74770';
-import {bindTablist} from './h3c_a11y.mjs?v=7f4e013f154a';
+import {bindTablist} from './h3c_a11y.mjs?v=5823a0ca6df0';
 
 let nextRefPrepId = 0;
 export const REFERENCE_CATEGORIES = ['cast','locations','props'];
