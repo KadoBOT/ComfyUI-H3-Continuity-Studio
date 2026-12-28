@@ -6,7 +6,7 @@ import {captureWindows,resolveWindows,unlockWindows,lockEligibility,sourceOrigin
 import {replaceChanged, setText} from './h3c_dom.mjs?v=78b9043141ac';
 import {attachAccessibleSlider, formatFrameTime, preserveHandleFocus} from './h3c_accessible_handle.mjs?v=73e066f7f5cd';
 import {freeAudioSlot} from './h3c_voices.mjs?v=9109c8f49d63';
-import {markCommittedNumberInput} from './h3c_history.mjs?v=ea18da5f2cd3';
+import {markCommittedNumberInput} from './h3c_history.mjs?v=2875da57f3c6';
 import {resolveSnap, isSnapBypass, createPercentTrackAdapter, bindPointerDrag} from './h3c_timeline_interactions.mjs?v=adb0b14f788b';
 
 const node = (tag, cls, text) => {

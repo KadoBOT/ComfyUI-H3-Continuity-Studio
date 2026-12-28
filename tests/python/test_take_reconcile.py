@@ -253,6 +253,103 @@ class TakeReconcileTest(unittest.TestCase):
         self.assertEqual(res2["missing"][0]["id"], "a")
         self.assertFalse(os.path.exists(missing_folder))
 
+    def test_reconcile_restores_and_vacates_layer_takes_and_clears_all_cached_video_keys(self):
+        layer_line = document(
+            [
+                box(
+                    "a",
+                    107,
+                    seed=42,
+                    layers=[{"id": "la", "prompt": "Alt angle", "seed": 77}],
+                    switch={"fade": 0, "cuts": [{"at": 40, "to": "la"}]},
+                ),
+                box("b", 107, cut=True, seed=99),
+            ],
+            requires=["video-layers-1"],
+        )
+        layer_parsed = rules.parse(json.dumps(layer_line))
+        t_l1 = "2026-12-05T11:00:00"
+        layer_stem = "layer_la_0001"
+        layer_entry = {
+            "layer": "la",
+            "stem": layer_stem,
+            "frames": 107,
+            "context_frames": 0,
+            "carried_audio": False,
+            "latent_width": KNOWN["width"],
+            "latent_height": KNOWN["height"],
+            "video": {"file": f"{layer_stem}.mp4", "width": KNOWN["width"], "height": KNOWN["height"], "frames": 107, "fps": 24.0},
+            "audio_sample_rate": 24000,
+            "created": t_l1,
+            "timeline": {"layer": "la", "box": "a", "seed": 77},
+        }
+        self._write_entry(layer_entry, payload=b"layer-take-1")
+        manifest = store.load_manifest(self.folder)
+        manifest["layers"] = [layer_entry]
+        # Seed all cached video keys that must be invalidated on reconcile.
+        for cache_key in (
+            "full_video",
+            "draft_video",
+            "preview_video",
+            "partial_video",
+            "delivery_video",
+            "track_full",
+            "track_draft",
+            "track_preview",
+            "track_partial",
+            "track_delivery",
+        ):
+            manifest[cache_key] = {"file": f"{cache_key}.mp4", "sources": ["stale"]}
+        store.write_manifest(self.folder, manifest)
+
+        # active_takes_map reports active layer take.
+        active_map = takes.active_takes_map(manifest, layer_parsed)
+        self.assertEqual(active_map["layer:la"], t_l1)
+
+        # Vacate layer:la via reconcile -> archives layer take, clears all video + track_* keys, reports None in active_takes.
+        layer_body = {"name": self.seq, "timeline": json.dumps(layer_line), "settings": KNOWN}
+        vacated = takes.reconcile({**layer_body, "active_takes": {"layer:la": None}})
+        self.assertTrue(vacated["ok"], vacated)
+        self.assertTrue(vacated["reconciled"])
+        self.assertIsNone(vacated["active_takes"]["layer:la"])
+        manifest_after_vacate = store.load_manifest(self.folder)
+        self.assertEqual(manifest_after_vacate.get("layers"), [])
+        for cache_key in (
+            "full_video",
+            "draft_video",
+            "preview_video",
+            "partial_video",
+            "delivery_video",
+            "track_full",
+            "track_draft",
+            "track_preview",
+            "track_partial",
+            "track_delivery",
+        ):
+            self.assertNotIn(cache_key, manifest_after_vacate)
+
+        # Simulate an archived layer entry missing top-level `layer` field to verify normalization on restore.
+        archived_takes = takes.saved_takes(self.folder)
+        self.assertEqual(len(archived_takes), 1)
+        archived_meta = os.path.join(self.folder, archived_takes[0]["folder"], "take.json")
+        if os.path.isfile(archived_meta):
+            with open(archived_meta, "r", encoding="utf-8") as handle:
+                meta = json.load(handle)
+            meta.pop("layer", None)
+            with open(archived_meta, "w", encoding="utf-8") as handle:
+                json.dump(meta, handle)
+
+        # Restore layer:la via reconcile -> brings layer entry back with normalized `entry["layer"] == "la"`.
+        restored = takes.reconcile({**layer_body, "active_takes": {"layer:la": t_l1}})
+        self.assertTrue(restored["ok"], restored)
+        self.assertTrue(restored["reconciled"])
+        self.assertEqual(restored["active_takes"]["layer:la"], t_l1)
+        manifest_after_restore = store.load_manifest(self.folder)
+        self.assertEqual(len(manifest_after_restore.get("layers", [])), 1)
+        self.assertEqual(manifest_after_restore["layers"][0].get("layer"), "la")
+        with open(os.path.join(self.folder, f"{layer_stem}.mp4"), "rb") as handle:
+            self.assertEqual(handle.read(), b"layer-take-1")
+
     def test_route_constant_and_handler_exist(self):
         self.assertEqual(routes.RECONCILE_TAKES_ROUTE, "/h3c/timeline/takes/reconcile")
         self.assertTrue(callable(routes.timeline_reconcile_takes))

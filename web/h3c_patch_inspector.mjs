@@ -5,10 +5,10 @@
 import {decorateIcon, icon, setIconLabel} from './h3c_icons.mjs?v=bac99a254edb';
 import * as model from './h3c_timeline_model.mjs?v=e6e5c3d2a3c5';
 import * as tracks from './h3c_tracks.mjs?v=4b50c85b60ed';
-import {MAX_TAKES, TakesPanel} from './h3c_takes.mjs?v=746a20529455';
+import {MAX_TAKES, TakesPanel} from './h3c_takes.mjs?v=cffe0d792229';
 import {parseJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {setText} from './h3c_dom.mjs?v=78b9043141ac';
-import {markCommittedNumberInput} from './h3c_history.mjs?v=ea18da5f2cd3';
+import {markCommittedNumberInput} from './h3c_history.mjs?v=2875da57f3c6';
 
 const STYLE_ID = 'h3c-patch-inspector-style';
 const CSS = `
