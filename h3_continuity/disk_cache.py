@@ -194,16 +194,21 @@ def _resolve_weight_path(filename, folders=WEIGHT_FOLDERS):
     return None
 
 
-def weight_fingerprint(filename, folders=WEIGHT_FOLDERS):
-    """Short fingerprint of a resolved weight file on disk (stat + header/tail SHA-256), or None if unresolved."""
-    path = _resolve_weight_path(filename, folders)
+def weight_fingerprint_for_path(path):
+    """Short fingerprint of a weight file at `path` on disk (stat + header/tail SHA-256), or None if missing/unreadable."""
     if path is None:
         return None
     try:
-        st = os.stat(path)
+        path_str = os.fspath(path)
+    except TypeError:
+        return None
+    if not path_str or not os.path.isfile(path_str):
+        return None
+    try:
+        st = os.stat(path_str)
     except OSError:
         return None
-    key = (os.path.normcase(os.path.abspath(path)), st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_ino)
+    key = (os.path.normcase(os.path.abspath(path_str)), st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_ino)
     with _WEIGHT_FINGERPRINT_LOCK:
         cached = _WEIGHT_FINGERPRINT_CACHE.get(key)
         if cached is not None:
@@ -211,7 +216,7 @@ def weight_fingerprint(filename, folders=WEIGHT_FOLDERS):
             return cached
     h = hashlib.sha256(f"{st.st_size}:{st.st_mtime_ns}\0".encode())
     try:
-        with open(path, "rb") as handle:
+        with open(path_str, "rb") as handle:
             h.update(handle.read(_WEIGHT_FINGERPRINT_BYTES))
             if st.st_size > _WEIGHT_FINGERPRINT_BYTES:
                 tail_offset = max(_WEIGHT_FINGERPRINT_BYTES, st.st_size - _WEIGHT_FINGERPRINT_BYTES)
@@ -226,6 +231,14 @@ def weight_fingerprint(filename, folders=WEIGHT_FOLDERS):
         if len(_WEIGHT_FINGERPRINT_CACHE) > _WEIGHT_FINGERPRINT_MAX:
             _WEIGHT_FINGERPRINT_CACHE.popitem(last=False)
     return digest
+
+
+def weight_fingerprint(filename, folders=WEIGHT_FOLDERS):
+    """Short fingerprint of a resolved weight file on disk (stat + header/tail SHA-256), or None if unresolved."""
+    path = _resolve_weight_path(filename, folders)
+    if path is None:
+        return None
+    return weight_fingerprint_for_path(path)
 
 
 def _combine_lora_fingerprints(lora_items, single_value=False):
@@ -315,6 +328,21 @@ class GraphHasher:
                     pass
         return f"node:{self.node(source)}:{slot}"
 
+    def _resolve_segment_input(self, node_id, inputs):
+        segment_link = inputs.get("segment")
+        if not is_link(segment_link):
+            raise Uncacheable(f"{self.label(node_id)} requires a linked segment output")
+        values = self.outputs(str(segment_link[0]))
+        slot = int(segment_link[1])
+        if values is None or slot < 0 or slot >= len(values):
+            raise Uncacheable(f"{self.label(node_id)} segment output is not available")
+        segment = values[slot]
+        if isinstance(segment, (tuple, list)) and len(segment) == 1:
+            segment = segment[0]
+        if segment is None or not hasattr(segment, "carried_video"):
+            raise Uncacheable(f"{self.label(node_id)} segment is missing carried_video")
+        return segment
+
     def node(self, node_id):
         if node_id in self.memo:
             return self.memo[node_id]
@@ -323,6 +351,8 @@ class GraphHasher:
         node = self.dynprompt.get_node(node_id)
         class_type = node.get("class_type", "")
         inputs = node.get("inputs", {})
+        resolved = None
+        from . import continuity_resolution
         if class_type == 'H3C_ContinuityProtection':
             passed = inputs.get('enabled', True) is False
             segment_link = inputs.get('segment')
@@ -337,25 +367,19 @@ class GraphHasher:
             if not passed:
                 raise Uncacheable('continuity protection requires a live sampling receipt')
             # A disabled/fresh protection node returns model/latent unchanged; its segment is not sampled.
-            inputs = {key: value for key, value in inputs.items()
-                      if key not in ('segment', 'strength', 'mode', 'attention_balance', 'attention_blocks',
-                                     'feature_guard', 'tail_noise_aug')}
+            inputs = continuity_resolution.filter_protection_passthrough_inputs(inputs)
         elif class_type == "H3C_ContinuationModel":
-            segment_link = inputs.get("segment")
-            if not is_link(segment_link):
-                raise Uncacheable(f"{self.label(node_id)} requires a linked segment output")
-            values = self.outputs(str(segment_link[0]))
-            slot = int(segment_link[1])
-            if values is None or slot < 0 or slot >= len(values):
-                raise Uncacheable(f"{self.label(node_id)} segment output is not available")
-            segment = values[slot]
-            if isinstance(segment, (tuple, list)) and len(segment) == 1:
-                segment = segment[0]
-            if segment is None or not hasattr(segment, "carried_video"):
-                raise Uncacheable(f"{self.label(node_id)} segment is missing carried_video")
+            segment = self._resolve_segment_input(node_id, inputs)
             continues = segment.carried_video is not None
-            active = "continuation_model" if continues and is_link(inputs.get("continuation_model")) else "model"
-            inputs = {key: value for key, value in inputs.items() if key == active}
+            resolved = continuity_resolution.resolve_continuation_model(inputs, continues)
+            inputs = resolved.inputs
+        elif class_type == "H3C_ClipLoraRouter":
+            segment = self._resolve_segment_input(node_id, inputs)
+            continues = segment.carried_video is not None
+            resolved = continuity_resolution.resolve_clip_lora_router(
+                inputs, continues, getattr(segment, "lora_overrides", None)
+            )
+            inputs = resolved.inputs
         h = hashlib.sha256(b"class" + class_type.encode())
         if _has_fingerprint(node_class(class_type)):
             changed = node.get("is_changed")
@@ -378,6 +402,21 @@ class GraphHasher:
                 if fp is not None:
                     part += f":weight={fp}"
             h.update(f"\0{name}={part}".encode())
+        if resolved is not None:
+            if resolved.seam_lora is not None:
+                fp = weight_fingerprint_for_path(resolved.seam_lora.path)
+                h.update(f"\0__seam_lora_weight__:{resolved.seam_lora.name}={fp or 'missing'}".encode())
+            if resolved.lora_overrides:
+                overrides_payload = [
+                    {
+                        "name": item.name,
+                        "strength_model": item.strength_model,
+                        "strength_clip": item.strength_clip,
+                        "weight": weight_fingerprint(item.name, ("loras",)),
+                    }
+                    for item in resolved.lora_overrides
+                ]
+                h.update(f"\0__lora_overrides__={_literal(overrides_payload)}".encode())
         self.memo[node_id] = h.hexdigest()
         return self.memo[node_id]
 

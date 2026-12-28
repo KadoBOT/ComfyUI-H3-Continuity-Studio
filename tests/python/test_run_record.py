@@ -293,6 +293,38 @@ class GenerationTest(unittest.TestCase):
             {"name": "explicit_key.safetensors", "strength": 0.6},
         ])
 
+    def test_records_active_bundled_seam_lora_and_fingerprint_on_continuing_clips(self):
+        from h3_continuity import continuity_resolution, disk_cache
+
+        weights_dir = tempfile.mkdtemp(prefix="h3c-seam-prov-")
+        self.addCleanup(shutil.rmtree, weights_dir, True)
+        seam_name = continuity_resolution.SEAM_LORA_FILENAME
+        seam_path = os.path.join(weights_dir, seam_name)
+        with open(seam_path, "wb") as handle:
+            handle.write(b"seam-lora-provenance" * 16)
+
+        graph = prompt()
+        graph["5"]["inputs"]["seam_lora_strength"] = 0.75
+        graph["5"]["inputs"]["seam_lora_scoped"] = True
+
+        with mock.patch.object(continuity_resolution, "seam_lora_path", return_value=seam_path), \
+                mock.patch.object(disk_cache.folder_paths, "get_full_path", return_value=None):
+            fresh = run_record.generation(graph, "9", continues=False)
+            self.assertNotIn(seam_name, names(fresh))
+            self.assertNotIn("fingerprints", fresh)
+
+            continuing = run_record.generation(graph, "9", continues=True)
+            self.assertIn({"name": seam_name, "strength": 0.75, "scoped": True}, continuing["loras"])
+            self.assertEqual(
+                continuing["fingerprints"].get(seam_name),
+                disk_cache.weight_fingerprint_for_path(seam_path),
+            )
+
+            graph["5"]["inputs"]["seam_lora_strength"] = 0.0
+            inactive = run_record.generation(graph, "9", continues=True)
+            self.assertNotIn(seam_name, names(inactive))
+            self.assertNotIn("fingerprints", inactive)
+
 
 class Node:
     """An executing node, as ComfyUI sets it up: its hidden inputs are on `hidden`."""

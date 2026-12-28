@@ -318,7 +318,6 @@ class NativeProjectsTest(unittest.TestCase):
         operations = [
             lambda: projects.save(self.target, projects.read(self.target)['revision'], json.loads(projects.read(self.target)['document_json'])),
             lambda: projects.register(self.target, self.ui, self.api, projects.read(self.target)['revision']),
-            lambda: projects.context(self.target, projects.read(self.target)['revision'], 'video_plan'),
         ]
         for operation in operations:
             errors = []
@@ -663,6 +662,125 @@ class NativeProjectsTest(unittest.TestCase):
         worker.join(timeout=3.0)
         saver.join(timeout=3.0)
         self.assertEqual(errors, [])
+
+    def test_context_video_plan_does_not_hold_global_locks_during_audio_hash_or_status_scan(self):
+        from h3_continuity import timeline_node
+        reg = self.registered()
+        rev = reg['revision']
+
+        # projects.context must never acquire nodes.SEQUENCE_LOCK: it should complete
+        # while another thread holds SEQUENCE_LOCK across all operation modes.
+        seq_held = threading.Event()
+        release_seq = threading.Event()
+        holder_errors = []
+
+        def hold_sequence_lock():
+            try:
+                with projects.nodes.SEQUENCE_LOCK:
+                    seq_held.set()
+                    if not release_seq.wait(timeout=5.0):
+                        raise TimeoutError('Timed out waiting to release SEQUENCE_LOCK')
+            except BaseException as exc:
+                holder_errors.append(exc)
+
+        holder = threading.Thread(target=hold_sequence_lock, daemon=True)
+        holder.start()
+        try:
+            self.assertTrue(seq_held.wait(timeout=2.0), 'holder thread did not acquire SEQUENCE_LOCK')
+            for op in ('saved', 'domain', 'video', 'video_plan'):
+                with self.subTest(while_sequence_locked=op):
+                    ctx = projects.context(self.target, rev, op)
+                    self.assertEqual(ctx['revision'], rev)
+                    self.assertEqual(ctx['project_id'], 'proj-a')
+                    if op == 'video_plan':
+                        self.assertIn('assets', ctx)
+                        self.assertIn('native_status', ctx)
+        finally:
+            release_seq.set()
+            holder.join(timeout=3.0)
+        self.assertEqual(holder_errors, [])
+
+        # While projects.context(..., 'video_plan') is paused inside _text_audio_assets or
+        # timeline_node.request_status, concurrent project_store.save_current and
+        # nodes.SEQUENCE_LOCK acquisitions must succeed immediately without blocking.
+        orig_text_audio_assets = projects._text_audio_assets
+        orig_request_status = timeline_node.request_status
+
+        for phase in ('_text_audio_assets', 'request_status'):
+            with self.subTest(phase=phase):
+                entered_phase = threading.Event()
+                allow_finish = threading.Event()
+                save_completed = threading.Event()
+                seq_acquired = threading.Event()
+                errors = []
+                context_result = []
+
+                def make_blocking(orig):
+                    def blocking(*args, **kwargs):
+                        entered_phase.set()
+                        if not allow_finish.wait(timeout=3.0):
+                            raise TimeoutError(f'Timed out waiting inside {phase}')
+                        return orig(*args, **kwargs)
+                    return blocking
+
+                def run_context():
+                    try:
+                        if phase == '_text_audio_assets':
+                            patcher = mock.patch.object(projects, '_text_audio_assets', side_effect=make_blocking(orig_text_audio_assets))
+                        else:
+                            patcher = mock.patch.object(timeline_node, 'request_status', side_effect=make_blocking(orig_request_status))
+                        with patcher:
+                            context_result.append(projects.context(self.target, rev, 'video_plan'))
+                    except BaseException as exc:
+                        errors.append(exc)
+
+                worker = threading.Thread(target=run_context, daemon=True)
+                worker.start()
+                self.assertTrue(entered_phase.wait(timeout=3.0), f'projects.context did not reach {phase}')
+
+                def run_save():
+                    try:
+                        project_store.save_current(
+                            f'proj-concurrent-{phase}',
+                            title='Concurrent Save',
+                            sequence=f'concurrent_seq_{phase}',
+                            timeline={'version': 1, 'prompt': '', 'boxes': []},
+                        )
+                        save_completed.set()
+                    except BaseException as exc:
+                        errors.append(exc)
+
+                def run_seq_lock():
+                    try:
+                        with projects.nodes.SEQUENCE_LOCK:
+                            seq_acquired.set()
+                    except BaseException as exc:
+                        errors.append(exc)
+
+                saver = threading.Thread(target=run_save, daemon=True)
+                seq_probe = threading.Thread(target=run_seq_lock, daemon=True)
+                saver.start()
+                seq_probe.start()
+                try:
+                    self.assertTrue(
+                        save_completed.wait(timeout=2.0),
+                        f'project_store.save_current blocked on project_store.LOCK during {phase}',
+                    )
+                    self.assertTrue(
+                        seq_acquired.wait(timeout=2.0),
+                        f'nodes.SEQUENCE_LOCK acquisition blocked during {phase}',
+                    )
+                finally:
+                    allow_finish.set()
+                    worker.join(timeout=3.0)
+                    saver.join(timeout=3.0)
+                    seq_probe.join(timeout=3.0)
+
+                self.assertFalse(worker.is_alive())
+                self.assertEqual(errors, [])
+                self.assertEqual(len(context_result), 1)
+                self.assertIn('assets', context_result[0])
+                self.assertIn('native_status', context_result[0])
 
 
 if __name__ == '__main__':
