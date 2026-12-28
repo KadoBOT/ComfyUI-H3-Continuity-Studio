@@ -25,6 +25,7 @@ import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {StageTransport} from './h3c_transport.mjs?v=a960c8a2044d';
 import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=84135f660095';
 import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=a7f3e6ee9e61';
+import {scopesMatch} from './h3c_continuous_export_client.mjs?v=b80a051ff4b3';
 
 // Strict input-focus guard for NLE keyboard shortcuts (INPUT|TEXTAREA|SELECT or contenteditable).
 export function isEditableTarget(node) {
@@ -469,6 +470,10 @@ const CSS = `
 .h3cx-toast-dismiss:hover:not(:disabled) { background:#ffffff18 !important; opacity:1; }
 .h3cx-notice { flex:0 0 auto; padding:0 10px; }
 .h3cx-notice > .h3ct-hint { margin:6px 0; }
+.h3cx-continuous-bar { display:flex; align-items:center; gap:8px; flex-wrap:wrap; padding:4px 10px; font-size:12px; color:#dfe6f2; }
+.h3cx-continuous-bar[hidden] { display:none !important; }
+.h3cx-continuous-note { flex:1 1 180px; min-width:0; padding:0; overflow-wrap:anywhere; }
+.h3cx-continuous-cancel { flex:0 0 auto; min-height:24px; padding:2px 10px; font-size:11px; }
 .h3cx-progress { white-space:normal; font-variant-numeric:tabular-nums; }
 .h3cx-progress-warn { color: #f0b86c; font-weight: 500; }
 .h3cx-progress-bar { position:relative; width:96px; min-width:64px; flex:0 1 96px; height:6px; border-radius:999px; background:#262c38; overflow:hidden; }
@@ -1383,9 +1388,20 @@ export class Studio {
     this.exportDismissBtn.hidden = true;
     this.exportStatus.append(this.exportProgress, this.exportMessage, this.exportDismissBtn);
     this.exportStatus.hidden = true;
-    this.continuousExportNote = el('div', 'h3cx-notice');
+    this.continuousExportBar = el('div', 'h3cx-notice h3cx-continuous-bar');
+    this.continuousExportBar.hidden = true;
+    this.continuousExportNote = el('div', 'h3cx-continuous-note');
     this.continuousExportNote.setAttribute('role', 'status');
     this.continuousExportNote.hidden = true;
+    this.continuousExportCancelButton = button(
+      'Cancel',
+      'Cancel Continuous Export and reset status',
+      () => this.cancelContinuousExport(),
+      'h3cx-continuous-cancel',
+    );
+    this.continuousExportCancelButton.setAttribute('aria-label', 'Cancel Continuous Export');
+    this.continuousExportCancelButton.hidden = true;
+    this.continuousExportBar.append(this.continuousExportNote, this.continuousExportCancelButton);
     const stage = this.stage = el('div', 'h3cx-stage');
     this.screen = el('div', 'h3cx-screen');
     this.badge = el('span', 'h3cx-badge');
@@ -1438,7 +1454,7 @@ export class Studio {
     starterActions.append(this.starterClipBtn, this.starterSecondClipBtn, this.starterStoryBtn, this.starterCastBtn);
     this.starterCta.append(starterText, starterActions);
     this.player = player;
-    player.append(views, this.continuousExportNote, stage, this.starterCta, this.hint, this.pinNote, this.soundtrackNote);
+    player.append(views, this.continuousExportBar, stage, this.starterCta, this.hint, this.pinNote, this.soundtrackNote);
 
     this.library = el('aside', 'h3cx-library');
     this.library.id = 'h3cx-references';
@@ -3666,9 +3682,93 @@ export class Studio {
     });
   }
 
+  _continuousExportScope() {
+    const host = this.host;
+    return {
+      projectId: host?.projectId ?? host?.projectStore?.projectId ?? null,
+      sequence: typeof host?.sequenceName === 'function' ? host.sequenceName() : (host?.sequence ?? null),
+    };
+  }
+
+  async cancelContinuousExport() {
+    const client = this.host?.continuousExportClient ?? null;
+    this.closeExportConfirmDialog?.(false);
+    if (client) {
+      this._continuousExportChecking = false;
+      this._continuousExportNotice = null;
+      const snap = await (this.host.cancelContinuousExport?.() ?? client.cancel());
+      this.refresh();
+      return snap;
+    }
+    this._continuousExportChecking = false;
+    this._continuousExportNotice = 'Continuous Export cancelled.';
+    if (this.host && 'continuousExportState' in this.host && this.host.continuousExportState?.busy) {
+      this.host.continuousExportState = {
+        ...this.host.continuousExportState,
+        busy: false,
+        promptId: null,
+        error: null,
+      };
+    }
+    this.refresh();
+    return {phase: 'cancelled', busy: false, notice: this._continuousExportNotice};
+  }
+
   async requestContinuousExport() {
     const editor = this.host?.editor;
-    if (!editor || editor.host?.projectAttached === true) return null;
+    if (!editor || editor.host?.projectAttached === true || editor.readOnly?.length) return null;
+    const client = this.host?.continuousExportClient ?? null;
+    if (client) {
+      if (client.busy) return null;
+      const started = client.beginChecking(this._continuousExportScope());
+      if (!started) return null;
+      const {generation, signal} = started;
+      this._continuousExportNotice = null;
+      try {
+        const preflight = await this.host.preflightContinuousExport?.({}, {signal});
+        if (!client.isGenerationCurrent(generation)) return {ok: false, cancelled: true};
+        if (!preflight?.ok) {
+          client.fail(preflight?.error || 'Continuous Export pre-flight check failed.', generation);
+          return preflight ?? null;
+        }
+        if (!preflight.eligible) {
+          client.fail(preflight.reason || 'This sequence is not eligible for Continuous Export.', generation);
+          return preflight;
+        }
+        if (Array.isArray(preflight.warnings) && preflight.warnings.length > 0) {
+          const skipped = preflight.warnings.join(', ');
+          const msg = `Continuous Export decodes raw saved segment latents directly and will skip: ${skipped}.\n\n`
+            + 'Flatten clips first or use standard pixel Export master to include those edits.\n\n'
+            + 'Continue with Continuous Export anyway?';
+          client.beginConfirming(generation);
+          const proceed = typeof this.confirmAction === 'function'
+            ? await this.confirmAction(msg, preflight)
+            : await this.openContinuousExportConfirmDialog(msg, preflight);
+          if (!client.isGenerationCurrent(generation)) return {...preflight, cancelled: true};
+          if (!proceed) {
+            client.finishCancelled(
+              `Continuous Export cancelled (skipped edits: ${skipped}; flatten clips first or use Export master).`,
+              generation,
+            );
+            return {...preflight, cancelled: true};
+          }
+        }
+        const queued = await this.host.queueContinuousExport?.({}, {generation});
+        if (!client.isGenerationCurrent(generation)) return queued ?? {ok: false, cancelled: true};
+        if (queued?.ok === false && !queued.cancelled) {
+          client.fail(queued.error || 'Could not queue Continuous Export.', generation);
+        }
+        return queued ?? {ok: true, preflight};
+      } catch (error) {
+        if (error?.name === 'AbortError' || !client.isGenerationCurrent(generation)) {
+          return {ok: false, cancelled: true};
+        }
+        const errMsg = error?.message ?? String(error);
+        client.fail(errMsg, generation);
+        return {ok: false, error: errMsg};
+      }
+    }
+
     if (this._continuousExportChecking || this.host?.continuousExportState?.busy) return null;
     this._continuousExportChecking = true;
     this._continuousExportNotice = 'Checking sequence for Continuous Export…';
@@ -6663,7 +6763,11 @@ export class Studio {
       : previewPending ? 'video so far'
       : buildingMaster ? 'master full video'
       : exportState?.building_quality === 'draft' ? 'fast preview' : 'full video';
-    const contState = this.host?.continuousExportState ?? null;
+    const contScope = this._continuousExportScope();
+    const rawContState = this.host?.continuousExportClient
+      ? this.host.continuousExportClient.snapshotForScope(contScope)
+      : (this.host?.continuousExportState ?? null);
+    const contState = rawContState && scopesMatch(rawContState, contScope) ? rawContState : null;
     const contBusy = Boolean(this._continuousExportChecking || contState?.busy);
     const exportMsg = building ? `${fullUrl && !buildingMaster ? 'Updating' : buildingMaster ? 'Exporting' : 'Building'} the ${exportName}…`
       : contBusy ? 'Exporting continuous latent master via ComfyUI VAE…'
@@ -6743,9 +6847,27 @@ export class Studio {
     if (this.continuousExportNote) {
       const contNote = contState?.error
         || contState?.result?.info
-        || (contBusy ? '' : (this._continuousExportNotice || ''));
+        || contState?.notice
+        || this._continuousExportNotice
+        || '';
       setText(this.continuousExportNote, contNote);
       this.continuousExportNote.hidden = !contNote;
+    }
+    if (this.continuousExportCancelButton) {
+      const wasFocused = typeof document !== 'undefined' && document.activeElement === this.continuousExportCancelButton;
+      if (!contBusy && wasFocused) {
+        const fallback = (!this.exportMenuButton?.hidden && !this.exportMenuButton?.disabled && this.exportMenuButton)
+          || (!this.continuousExportButton?.hidden && !this.continuousExportButton?.disabled && this.continuousExportButton)
+          || this.root;
+        fallback?.focus?.();
+      }
+      this.continuousExportCancelButton.hidden = !contBusy;
+      this.continuousExportCancelButton.disabled = !contBusy || Boolean(contState?.cancelling);
+      setText(this.continuousExportCancelButton, contState?.cancelling ? 'Cancelling…' : 'Cancel');
+    }
+    if (this.continuousExportBar) {
+      const hasNote = Boolean(this.continuousExportNote && !this.continuousExportNote.hidden);
+      this.continuousExportBar.hidden = !hasNote && !contBusy;
     }
     if (this.exportDialogButton) {
       const showDialogBtn = !attached && Boolean(exportState?.can_build || editor.status?.ok);
