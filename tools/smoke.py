@@ -38,15 +38,37 @@ DEFAULT_GRAPH = ROOT / "examples" / "prefixstream_scenes" / "smoke" / "graphs" /
 
 
 def extract_weight_references(spec):
-    """Return sorted unique ``.safetensors`` filenames referenced across all arm graph inputs."""
+    """Return sorted unique ``.safetensors`` filenames referenced across all expanded arms."""
     found = set()
-    for arm in (spec.get("arms") or {}).values():
+
+    def _add_weight(value):
+        if isinstance(value, str) and value.endswith(".safetensors"):
+            found.add(Path(value).name)
+
+    for arm in expand_arms(spec).values():
+        if not isinstance(arm, dict):
+            continue
         for node in (arm.get("graph") or {}).values():
             if not isinstance(node, dict):
                 continue
-            for value in (node.get("inputs") or {}).values():
-                if isinstance(value, str) and value.endswith(".safetensors"):
-                    found.add(Path(value).name)
+            inputs = node.get("inputs")
+            if isinstance(inputs, dict):
+                for value in inputs.values():
+                    _add_weight(value)
+        for op in arm.get("graph_patches") or ():
+            if not isinstance(op, dict):
+                continue
+            inputs = op.get("inputs")
+            if isinstance(inputs, dict):
+                for value in inputs.values():
+                    _add_weight(value)
+        for field in ("checkpoint", "unet"):
+            _add_weight(arm.get(field))
+        lora = arm.get("lora")
+        if isinstance(lora, str):
+            _add_weight(lora)
+        elif isinstance(lora, dict):
+            _add_weight(lora.get("lora_name"))
     return sorted(found)
 
 
@@ -322,6 +344,26 @@ def validate_graph(graph):
                     f"Dangling link in node {node_id!r} ({class_type}) input {inp_name!r}: "
                     f"target node {inp_val[0]!r} does not exist"
                 )
+    for node_id, node in graph.items():
+        if node.get("class_type") != "SplitSigmas":
+            continue
+        inputs = node["inputs"]
+        sigmas_link = inputs.get("sigmas")
+        if not _is_link(sigmas_link):
+            continue
+        sched_id = sigmas_link[0]
+        sched_node = graph[sched_id]
+        if sched_node.get("class_type") not in _SCHEDULER_CLASSES:
+            continue
+        steps = sched_node["inputs"].get("steps")
+        if not isinstance(steps, int) or isinstance(steps, bool):
+            continue
+        step = inputs.get("step")
+        if isinstance(step, int) and not isinstance(step, bool) and not (1 <= step < steps):
+            raise GraphPatchError(
+                f"SplitSigmas node {node_id!r} has step={step} outside valid range 1 <= step < {steps} "
+                f"for linked {sched_node['class_type']} node {sched_id!r}"
+            )
     return graph
 
 
@@ -427,12 +469,25 @@ def _apply_declarative_model_patches(base_graph, out, arm):
                 inputs["strength_model"] = strength
         elif lora_name is not None:
             guider_id = resolve_selector(base_graph, {"role": "guider"})
-            upstream_model = resolve_link(base_graph, {"role": "guider", "input": "model"})
+            guider_node = out.get(guider_id)
+            if not isinstance(guider_node, dict):
+                raise GraphPatchError(f"Guider node {guider_id!r} was removed from patched graph")
+            guider_inputs = guider_node.get("inputs")
+            if not isinstance(guider_inputs, dict):
+                raise GraphPatchError(f"Guider node {guider_id!r} must have a dict 'inputs'")
+            upstream_model = guider_inputs.get("model")
+            if not _is_link(upstream_model):
+                raise GraphPatchError(f"Node {guider_id!r} input 'model' is not a link: {upstream_model!r}")
+            if upstream_model[0] not in out:
+                raise GraphPatchError(
+                    f"Node {guider_id!r} input 'model' links to missing node {upstream_model[0]!r}"
+                )
+            upstream_model = copy.deepcopy(upstream_model)
             lora_node_id = lora_cfg.get("node_id") or "ps_sweep_lora"
             out[lora_node_id] = {
                 "class_type": "LoraLoaderModelOnly",
                 "inputs": {
-                    "model": upstream_model,
+                    "model": copy.deepcopy(upstream_model),
                     "lora_name": lora_name,
                     "strength_model": 1.0 if strength is None else strength,
                 },
@@ -448,9 +503,9 @@ def _apply_declarative_model_patches(base_graph, out, arm):
                         "continuation_model": [lora_node_id, 0],
                     },
                 }
-                out[guider_id]["inputs"]["model"] = [cm_node_id, 0]
+                guider_inputs["model"] = [cm_node_id, 0]
             else:
-                out[guider_id]["inputs"]["model"] = [lora_node_id, 0]
+                guider_inputs["model"] = [lora_node_id, 0]
         elif strength is not None:
             lora_id = resolve_selector(base_graph, {"role": "lora"})
             out[lora_id].setdefault("inputs", {})["strength_model"] = strength
