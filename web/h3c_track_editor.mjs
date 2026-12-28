@@ -169,8 +169,9 @@ export class TrackEditor {
  removeLane(id) {
   if(this.editor.readOnly.length)return;
   const state=this.editor.state,track=state.tracks.find(t=>t.id===id),contents=tracks.trackContents(state,id);
-  if(Object.values(contents).some(Boolean)&&!globalThis.confirm?.(`Delete ${track.name} and its contents? ${contents.clips} video clips, ${contents.audio} audio sources, ${contents.text} text attachments. Media files will be kept.`))return;
-  this.mutate(state=>{const gone=state.boxes.filter(b=>b.track===id).map(b=>b.id);tracks.removeTrack(state,id);model.forgetBoxes(state,gone);});
+  const hadContents=Object.values(contents).some(Boolean);
+  const ok=this.mutate(state=>{const gone=state.boxes.filter(b=>b.track===id).map(b=>b.id);tracks.removeTrack(state,id);model.forgetBoxes(state,gone);});
+  if(ok&&track)this.editor.host?.showUndoToast?.(hadContents?`Deleted ${track.name} and its contents`:`Deleted ${track.name}`);
  }
  addClip() {
   this.mutate(state=>{
@@ -283,8 +284,9 @@ export class TrackEditor {
    const header=el('div','h3ct-lane-header');
    header.append(laneLabel({type:'audio',name:track?.name??`Audio ${index+1}`}));
    const remove=laneAction('trash',`Delete ${track?.name??'audio lane'}`,()=>{
-    if(!globalThis.confirm?.(`Delete this audio lane and its recording? Media files will be kept.`))return;
-    this.mutate(state=>{tracks.enableTracks(state);const clip=state.audio_clips.find(c=>c.slot===recording.slot);if(clip)tracks.removeTrack(state,clip.track);});
+    if(this.editor.readOnly.length)return;
+    const ok=this.mutate(state=>{tracks.enableTracks(state);const clip=state.audio_clips.find(c=>c.slot===recording.slot);if(clip)tracks.removeTrack(state,clip.track);});
+    if(ok)this.editor.host?.showUndoToast?.(`Deleted ${track?.name??'audio lane'}`);
    });
    remove.classList.add('h3ct-lane-delete');header.append(remove);
    if(!tracks.enabled(state)){header.style.marginLeft='0';header.style.position='absolute';header.style.right='0';}

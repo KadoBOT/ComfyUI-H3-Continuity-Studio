@@ -90,22 +90,31 @@ test('the Cut switch is the join: hidden on the first clip, Continue off and Cut
   assert.equal(heading(editor, 'Cut').children[2].textContent, 'Continues clip 1');
 });
 
-test('Multiple videos is on with other videos, and off keeps only the main video after a confirmation', () => {
+test('Multiple videos is on with other videos, and off keeps only the main video immediately with an Undo toast', () => {
   const state = doc();
   Object.assign(state.boxes[0], {frames: 90, layers: [LAYER], switch: {cuts: [{at: 27, to: 'b2v1'}], fade: 6, sound: 'screen'}});
   state.boxes[0].id = 'b2x';
   state.requires = ['video-layers-1'];
   state.boxes[1].cut = true;
   const editor = panel(state);
+  const toasts = [];
+  let undoSteps = 0;
+  editor.host.undoStep = () => { undoSteps += 1; };
+  editor.host.showUndoToast = (msg) => { toasts.push(msg); };
   assert.equal(on(editor, 'Multiple videos'), true);
-  globalThis.confirm = () => false;
-  heading(editor, 'Multiple videos').click();
-  assert.equal(saved(editor).boxes[0].layers.length, 1, 'a dismissed confirmation keeps the videos');
-  globalThis.confirm = () => true;
-  heading(editor, 'Multiple videos').click();
+  let confirmCalled = false;
+  globalThis.confirm = () => { confirmCalled = true; return false; };
+  try {
+    heading(editor, 'Multiple videos').click();
+  } finally {
+    delete globalThis.confirm;
+  }
+  assert.equal(confirmCalled, false, 'toggleVideos(false) must not invoke globalThis.confirm');
   assert.equal(saved(editor).boxes[0].layers, undefined);
   assert.equal(on(editor, 'Multiple videos'), false);
-  delete globalThis.confirm;
+  assert.equal(undoSteps, 2, 'toggleVideos(false) must bracket commit with undoStep()');
+  assert.equal(toasts.length, 1);
+  assert.match(toasts[0], /Removed 1 other video from clip 1/);
 });
 
 test('the continuity check switch follows the render and cannot be pressed', () => {
