@@ -2734,6 +2734,7 @@ export class Studio {
           row.append(el('span', null, `${cp.name} (${cp.boxes} clips)`));
           row.append(button('Restore', 'Restore this checkpoint (auto-saves a safety checkpoint first)', async () => {
             try {
+              host.saved?.cancelPending?.();
               const res = await host.projectStore.restoreCheckpoint(cp.id);
               if (res?.project) host.applyLoadedProject(res.project);
               this.projectActionNote.textContent = `Restored “${cp.name}” (safety checkpoint saved).`;
