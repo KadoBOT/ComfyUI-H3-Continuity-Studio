@@ -1,21 +1,21 @@
 import {decorateIcon, icon} from './h3c_icons.mjs?v=1f3366d94644';
-import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=5dedbf5b1a81';
-import {LibraryManager} from './h3c_library_manager.mjs?v=a401fa2fe328';
+import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=a0bf0e5e9115';
+import {LibraryManager} from './h3c_library_manager.mjs?v=60c4eeba310a';
 import {rememberDisclosures} from './h3c_switch_section.mjs?v=e48e1702b657';
 // The Studio: the page's one full-window view of a Timeline. While open it holds the editor's regions, and the linked
 // Story's actions, story and files, in its own layout, and it gives each one back to the place it came from when it
 // closes, opens another Timeline or the Timeline's Story changes. Its Story page edits the Story node's inputs.
-import { estimateRemainingMs, formatDuration, liveBadge, progressText, watchStatus } from './h3c_render_watch.mjs?v=02c72ef66e6b';
-import { isBatchActive, isBatchNotice, isBatchPaused, isBatchPausedOnError, isBatchRecoverable } from './h3c_batch_client.mjs?v=6a3d9fde19aa';
-import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=63103e18df68';
+import { estimateRemainingMs, formatDuration, liveBadge, progressText, watchStatus } from './h3c_render_watch.mjs?v=7b33a22db338';
+import { isBatchActive, isBatchNotice, isBatchPaused, isBatchPausedOnError, isBatchRecoverable } from './h3c_batch_client.mjs?v=173172434044';
+import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=7d390705e872';
 import { templateRow } from './h3c_templates.mjs?v=f06546885f92';
 import { ideaImagesRow } from './h3c_idea_images.mjs?v=0c23de18da67';
 import { formatCastChanges } from './h3c_story_client.mjs?v=3d4cb81d25b3';
-import { addBox, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, removeBridge, soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=368cf386ba7a';
+import { addBox, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, removeBridge, soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=eab5f974b8d4';
 import * as tracks from './h3c_tracks.mjs?v=4b50c85b60ed';
 
-import { draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=c65a54c0db10';
-import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3c_sequence_player.mjs?v=3bda84a4f81c';
+import { draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=711ffc8d725b';
+import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3c_sequence_player.mjs?v=befd1ebcb738';
 import {historyShortcut} from './h3c_history.mjs?v=9cb6d9c92b67';
 import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=7a0ce54141c4';
 import {captureFocusOrigin, focusSurface, restoreFocus} from './h3c_focus.mjs?v=f52e67a0f441';
@@ -23,8 +23,9 @@ import {bindActionButton, bindSplitter, bindTablist, createLiveAnnouncer} from '
 import {createModalFocusManager} from './h3c_focus_trap.mjs?v=a396242629cf';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {StageTransport} from './h3c_transport.mjs?v=0f254e33cfad';
-import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=effbd90b1779';
-import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=435bd418f438';
+import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=86c87f1a627e';
+import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=fd29b9562201';
+import {CONTINUOUS_EXPORT_COPY, DATASET_EXPORT_COPY, formatUserError} from './h3c_copy.mjs?v=b1a75346ebe4';
 
 // Strict input-focus guard for NLE keyboard shortcuts (INPUT|TEXTAREA|SELECT or contenteditable).
 export function isEditableTarget(node) {
@@ -1250,7 +1251,7 @@ export class Studio {
     this.exportMasterButton.setAttribute('role', 'menuitem');
     this.exportMasterButton.hidden = true;
     this.continuousExportButton = button('Continuous Export',
-      'Stitch native H3 segment latents and decode a seamless MP4 master via ComfyUI VAE',
+      CONTINUOUS_EXPORT_COPY.buttonTooltip,
       () => {
         this.closeExportMenu();
         this.requestContinuousExport();
@@ -1308,14 +1309,14 @@ export class Studio {
     this.bridgeViewButton.hidden = true;
     this.switchButton = button('Compare with active take', '', () => this.switchTake());
     this.fullLinks = el('span', 'h3cx-links');
-    this.continuousExportOpen = link('h3cx-continuous-open', 'Open continuous MP4', 'Open continuous latent master in a new tab');
+    this.continuousExportOpen = link('h3cx-continuous-open', 'Open continuous MP4', CONTINUOUS_EXPORT_COPY.openTitle);
     this.continuousExportOpen.target = '_blank';
     this.continuousExportOpen.rel = 'noopener';
     decorateIcon(this.continuousExportOpen, 'promote', 'Open continuous MP4');
-    this.continuousExportOpen.title = 'Open continuous latent master in a new tab';
-    this.continuousExportDownload = link('h3cx-continuous-download', 'Download continuous MP4', 'Download continuous latent master');
+    this.continuousExportOpen.title = CONTINUOUS_EXPORT_COPY.openTitle;
+    this.continuousExportDownload = link('h3cx-continuous-download', 'Download continuous MP4', CONTINUOUS_EXPORT_COPY.downloadTitle);
     decorateIcon(this.continuousExportDownload, 'download', 'Download continuous MP4');
-    this.continuousExportDownload.title = 'Download continuous latent master';
+    this.continuousExportDownload.title = CONTINUOUS_EXPORT_COPY.downloadTitle;
     this.continuousExportLinks = el('span', 'h3cx-links h3cx-continuous-links');
     this.continuousExportLinks.append(this.continuousExportOpen, this.continuousExportDownload);
     this.continuousExportLinks.hidden = true;
@@ -1543,7 +1544,7 @@ export class Studio {
     this.projectActionNote.setAttribute('aria-live', 'polite');
     this.projectStill = el('div');
     const notes = el('ul', 'h3cx-project-notes');
-    for (const note of ['Each Clip is one generation box. Project JSON and backend messages keep the existing box names.',
+    for (const note of ['Each Clip is one generated shot on the timeline.',
       'AI Story settings live in Studio (Story → Brief), or wire a ComfyUI Generate Text node directly to H3C_Timeline.text_generator.',
       'Timeline name, width, height, context frames, carry audio and reference image size stay on the H3 Timeline node.']) notes.append(el('li', null, note));
     const back = decorateIcon(button('', '', () => this.close()), 'left', 'Back to graph', {text:true});
@@ -2675,7 +2676,7 @@ export class Studio {
         this.projectActionNote.textContent = 'Exported lightweight project JSON.';
       } catch (err) { this.projectActionNote.textContent = err.message; }
     });
-    const exportDatasetBtn = button('Export dataset', 'Export rated takes and latents as a training dataset bundle', () => {
+    const exportDatasetBtn = button('Export dataset', DATASET_EXPORT_COPY.buttonTooltip, () => {
       this.openDatasetExportDialog();
     });
     const importBtn = button('Import JSON', 'Import a project JSON archive as a new project', () => {
@@ -3546,8 +3547,7 @@ export class Studio {
       header.append(title, closeX);
 
       const body = el('div', 'h3cx-export-body');
-      const lead = el('p', 'h3cx-confirm-message',
-        'Continuous Export decodes raw saved segment latents directly and will skip the following non-latent edits:');
+      const lead = el('p', 'h3cx-confirm-message', CONTINUOUS_EXPORT_COPY.warningLead);
       lead.id = descId;
       body.append(lead);
 
@@ -3560,8 +3560,7 @@ export class Studio {
         lead.textContent = msg;
       }
 
-      const hint = el('p', 'h3cx-confirm-hint',
-        'Flatten clips first or use standard pixel Export master to include those edits. Continue with Continuous Export anyway?');
+      const hint = el('p', 'h3cx-confirm-hint', CONTINUOUS_EXPORT_COPY.warningHint);
       body.append(hint);
 
       const actions = el('div', 'h3cx-export-actions');
@@ -3612,18 +3611,16 @@ export class Studio {
     try {
       const preflight = await this.host.preflightContinuousExport?.();
       if (!preflight?.ok) {
-        this._continuousExportNotice = preflight?.error || 'Continuous Export pre-flight check failed.';
+        this._continuousExportNotice = formatUserError(preflight?.error, 'Continuous Export pre-flight check failed.');
         return preflight ?? null;
       }
       if (!preflight.eligible) {
-        this._continuousExportNotice = preflight.reason || 'This sequence is not eligible for Continuous Export.';
+        this._continuousExportNotice = formatUserError(preflight.reason, 'This sequence is not eligible for Continuous Export.');
         return preflight;
       }
       if (Array.isArray(preflight.warnings) && preflight.warnings.length > 0) {
         const skipped = preflight.warnings.join(', ');
-        const msg = `Continuous Export decodes raw saved segment latents directly and will skip: ${skipped}.\n\n`
-          + 'Flatten clips first or use standard pixel Export master to include those edits.\n\n'
-          + 'Continue with Continuous Export anyway?';
+        const msg = CONTINUOUS_EXPORT_COPY.warningConfirm(skipped);
         const proceed = typeof this.confirmAction === 'function'
           ? await this.confirmAction(msg, preflight)
           : await this.openContinuousExportConfirmDialog(msg, preflight);
@@ -3632,15 +3629,15 @@ export class Studio {
           return { ...preflight, cancelled: true };
         }
       }
-      this._continuousExportNotice = 'Queued Continuous Export via ComfyUI VAE…';
+      this._continuousExportNotice = CONTINUOUS_EXPORT_COPY.queuedNotice;
       this.refresh();
       const queued = await this.host.queueContinuousExport?.();
       if (queued?.ok === false) {
-        this._continuousExportNotice = queued.error || 'Could not queue Continuous Export.';
+        this._continuousExportNotice = formatUserError(queued.error, 'Could not queue Continuous Export.');
       }
       return queued ?? { ok: true, preflight };
     } catch (error) {
-      this._continuousExportNotice = error?.message ?? String(error);
+      this._continuousExportNotice = formatUserError(error, CONTINUOUS_EXPORT_COPY.defaultError);
       return { ok: false, error: this._continuousExportNotice };
     } finally {
       this._continuousExportChecking = false;
@@ -3987,7 +3984,7 @@ export class Studio {
         const res = await host.buildVideo?.('master', opts);
         if (!res || res.ok === false) {
           pendingDelivery = false;
-          setStatusText(res?.error || 'Delivery export failed.', {error: true});
+          setStatusText(formatUserError(res?.error, 'Delivery export failed.'), {error: true});
           return;
         }
         const dv = res.delivery_video;
@@ -3999,7 +3996,7 @@ export class Studio {
         } else if (dv?.error) {
           pendingDelivery = false;
           lastRenderedDeliverySig = deliverySignature(dv);
-          setStatusText(dv.error, {error: true});
+          setStatusText(formatUserError(dv.error, 'Delivery export failed.'), {error: true});
         } else if (dv?.file) {
           pendingDelivery = false;
           lastRenderedDeliverySig = deliverySignature(dv);
@@ -4019,7 +4016,7 @@ export class Studio {
         }
       } catch (error) {
         pendingDelivery = false;
-        setStatusText(error?.message || String(error) || 'Delivery export failed.', {error: true});
+        setStatusText(formatUserError(error, 'Delivery export failed.'), {error: true});
       } finally {
         requestActive = false;
         updateBusyState();
@@ -4040,7 +4037,7 @@ export class Studio {
           soundtrack_gain_db: Number(stGainInput.value) || 0,
         });
         if (!res || res.ok === false) {
-          setStatusText(res?.error || 'Audio stem export failed.', {error: true});
+          setStatusText(formatUserError(res?.error, 'Audio stem export failed.'), {error: true});
           return;
         }
         hasStemsOnlyResult = true;
@@ -4053,7 +4050,7 @@ export class Studio {
           }
         }
       } catch (error) {
-        setStatusText(error?.message || String(error) || 'Audio stem export failed.', {error: true});
+        setStatusText(formatUserError(error, 'Audio stem export failed.'), {error: true});
       } finally {
         requestActive = false;
         updateBusyState();
@@ -6602,7 +6599,7 @@ export class Studio {
     const contState = this.host?.continuousExportState ?? null;
     const contBusy = Boolean(this._continuousExportChecking || contState?.busy);
     const exportMsg = building ? `${fullUrl && !buildingMaster ? 'Updating' : buildingMaster ? 'Exporting' : 'Building'} the ${exportName}…`
-      : contBusy ? 'Exporting continuous latent master via ComfyUI VAE…'
+      : contBusy ? CONTINUOUS_EXPORT_COPY.exportingNotice
       : exportError;
     this._syncExportToast({building: building || contBusy, exportError, message: exportMsg});
     const view = this.view ?? 'take';
@@ -6656,7 +6653,7 @@ export class Studio {
       this.continuousExportButton.disabled = !showContinuous || contBusy;
       this.continuousExportButton.setAttribute('aria-busy', String(contBusy));
       setText(this.continuousExportButton, contBusy ? 'Exporting continuous…' : 'Continuous Export');
-      this.continuousExportButton.title = 'Stitch native H3 segment latents and decode a seamless MP4 master via ComfyUI VAE';
+      this.continuousExportButton.title = CONTINUOUS_EXPORT_COPY.buttonTooltip;
     }
     if (this.continuousExportLinks) {
       const contFile = contState?.result?.file ?? null;

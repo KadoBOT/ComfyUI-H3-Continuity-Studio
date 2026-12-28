@@ -3,6 +3,7 @@
 import {LEGEND_POSITIONS, PALETTE, addMarker, hitTest, iconNames, parseLayout, serializeLayout, placeCamera} from './h3c_scene_map_model.mjs?v=e7a88f4152e0';
 import {badge, drawLayout} from './h3c_scene_map_draw.mjs?v=7143aaa9f4a0';
 import {ensureFocusStyle} from './h3c_dom.mjs?v=7a0ce54141c4';
+import {formatUserError} from './h3c_copy.mjs?v=b1a75346ebe4';
 
 export const HEIGHT = 640;
 const MODES = [['move', 'Move', 'Drag markers, the camera arrow or its aim ring'], ['marker', 'Add marker', 'Click the map to add a marker'],
@@ -373,13 +374,17 @@ export class SceneMapEditor {
     body.append('subfolder', 'maps');
     try {
       const response = await this.api.fetchApi('/upload/image', {method: 'POST', body});
-      if (!response.ok) throw new Error(`${response.status} ${response.statusText}`);
+      if (!response.ok) {
+        const err = new Error(response.statusText || '');
+        err.status = response.status;
+        throw err;
+      }
       const saved = await response.json();
       const name = saved.subfolder ? `${saved.subfolder}/${saved.name}` : saved.name;
       this.chooseImage(name);
       await this.loadImages();
     } catch (error) {
-      this.sourceNote.textContent = `Upload failed: ${error.message}`;
+      this.sourceNote.textContent = `Upload failed: ${formatUserError(error, 'Could not upload the map picture. Please try again.')}`;
     } finally {
       this.fileInput.value = '';
     }

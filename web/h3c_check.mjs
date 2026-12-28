@@ -189,7 +189,7 @@ export function checkState(check, numberOf = () => null) {
   else if (!anyIssue && Array.isArray(check.problems) && !check.problems.length) lines.push('No problems found.');
   if (words) {
     const number = numberOf(check.drift.box);
-    lines.push(`Drift: ${words} than ${number == null ? "the scene's first box" : `box ${number}`}.`);
+    lines.push(`Drift: ${words} than ${number == null ? "the scene's first clip" : `clip ${number}`}.`);
   }
   for (const hold of holds) {
     const where = hold.join ? 'at the join' : `at ${(hold.start_ms / 1000).toFixed(1)} s`;
@@ -253,7 +253,7 @@ export class CheckPanel {
     const run = editor.host?.runStoryCheck ?? editor.host?.check;
     if (typeof run !== 'function') return 'Continuity check is unavailable on this host.';
     if (this.checking || editor.host?.storyBusy?.()) return 'Wait for the current Story job to finish.';
-    if (editor.queuing) return 'Wait until the box is queued.';
+    if (editor.queuing) return 'Wait until the clip is queued.';
     if (editor.stale) return STALE;
     return '';
   }

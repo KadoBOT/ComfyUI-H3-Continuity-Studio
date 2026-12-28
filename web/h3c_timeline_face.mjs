@@ -1,7 +1,8 @@
 // The Timeline face and native advanced widgets share the Studio editor's saved state.
-import {joinKind, visibleFrames} from './h3c_timeline_model.mjs?v=368cf386ba7a';
+import {joinKind, visibleFrames} from './h3c_timeline_model.mjs?v=eab5f974b8d4';
 import {setText} from './h3c_dom.mjs?v=7a0ce54141c4';
-import {isBatchActive, isBatchNotice, isBatchPaused, isBatchPausedOnError, isBatchRecoverable} from './h3c_batch_client.mjs?v=6a3d9fde19aa';
+import {isBatchActive, isBatchNotice, isBatchPaused, isBatchPausedOnError, isBatchRecoverable} from './h3c_batch_client.mjs?v=173172434044';
+import {FLF_REFMODS_COPY} from './h3c_copy.mjs?v=b1a75346ebe4';
 export const FACE_HEIGHT = 120;
 const STYLE_ID = 'h3ct-face-style';
 const CSS = `
@@ -63,8 +64,8 @@ export class TimelineFace {
     this.summaryEl = el('div', 'h3ct-face-summary');
     this.progressEl = el('div', 'h3ct-face-progress');
     this.progressEl.setAttribute('aria-live', 'polite');
-    this.nextButton = button('Render next', 'Queue one run, for the next box that is not rendered yet', renderNext);
-    this.allButton = button('▶ Render', 'Queue one run per box that is not rendered yet', renderAll, 'h3ct-primary');
+    this.nextButton = button('Render next', 'Queue one run, for the next clip that is not rendered yet', renderNext);
+    this.allButton = button('▶ Render', 'Queue one run per clip that is not rendered yet', renderAll, 'h3ct-primary');
     this.generateButton = button('Generate clip', 'Generate the selected clip using its seed mode',
       (event) => editor.queueBox(1, {rebuild: !!(event?.ctrlKey || event?.metaKey)}));
     this.pauseButton = button('Pause', 'Pause after the current clip finishes', () => this._onPause?.());
@@ -142,7 +143,7 @@ export class TimelineFace {
     add('combo','h3c_clip_memory','Clip visual memory','Off', value => {
       editor.box().memory = Object.keys(this.memories).find(key => this.memories[key] === value); editor.commit();
     }, {values:Object.values(this.memories)});
-    add('toggle','h3c_clip_refmods','FLF2VA + cached RefMods',false, value => edit('refmodFramesInput',value), {tooltip:editor.refmodFramesField.title});
+    add('toggle','h3c_clip_refmods',FLF_REFMODS_COPY.label,false, value => edit('refmodFramesInput',value), {tooltip:editor.refmodFramesField.title});
     if (typeof onToggleOptionalSockets === 'function') {
       const widget = node.addWidget('toggle', 'h3c_optional_sockets', Boolean(optionalSockets?.()),
         value => onToggleOptionalSockets(Boolean(value)), {

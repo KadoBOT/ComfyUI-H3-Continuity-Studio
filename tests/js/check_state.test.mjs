@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { checkGroups, checkState, hasCheckIssue } from '../../web/h3c_check.mjs?v=0560f74cc6b1';
+import { checkGroups, checkState, hasCheckIssue } from '../../web/h3c_check.mjs?v=5a85ad6c20e5';
 
 const base = {checked: '2026-11-04T07:40:00', model: null, problems: null};
 
@@ -12,7 +12,7 @@ test('holds read as lines and enable Retake', () => {
 
 test('texture words arrive through drift words unchanged', () => {
   const state = checkState({...base, drift: {box: 'a', words: 'warmer and 30% grainier', texture: [1.3, 1, 1]}}, () => 1);
-  assert.deepEqual(state.lines, ['Drift: warmer and 30% grainier than box 1.']);
+  assert.deepEqual(state.lines, ['Drift: warmer and 30% grainier than clip 1.']);
 });
 
 test('no holds and no drift: nothing to retake', () => {

@@ -1,15 +1,16 @@
 import {readPromptFields,writePromptField,SECTION_TITLES,RETENTION_VISUAL,RETENTION_AUDIO,SUMMARY_TASKS,SHOT_FIELDS} from './h3c_prompt_fields.mjs?v=943fd306aba3';
 import {promptSections,promptShots,replacePromptRanges} from './h3c_prompt_sections.mjs?v=1f35473e5668';
 import {SwitchSection} from './h3c_switch_section.mjs?v=e48e1702b657';
-import {MentionLayer} from './h3c_mentions.mjs?v=37b4cfeaff88';
-import {shotTiming,editPromptShot} from './h3c_prompt_shots.mjs?v=55e15a142694';
+import {MentionLayer} from './h3c_mentions.mjs?v=9ac4563db106';
+import {shotTiming,editPromptShot} from './h3c_prompt_shots.mjs?v=acae16f49254';
 import {decorateIcon,icon,iconButton} from './h3c_icons.mjs?v=1f3366d94644';
-import {FieldAssistController,LEAVE_ASSIST_MESSAGE} from './h3c_field_assist.mjs?v=607ceb836c8a';
-import {CAMERA_CUE_KEYS,CameraPickerModal,recommendCameraSubjects,summarizeShotCamera} from './h3c_camera_picker.mjs?v=bf9f79387ac9';
+import {FieldAssistController,LEAVE_ASSIST_MESSAGE} from './h3c_field_assist.mjs?v=6b271e6ed9a9';
+import {CAMERA_CUE_KEYS,CameraPickerModal,recommendCameraSubjects,summarizeShotCamera} from './h3c_camera_picker.mjs?v=2d16e329e646';
 import {compilePromptSpec,createEmptyPromptSpec,lintPromptSpec,normalizePromptSpec} from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
 import {setAccessibleLabel,setText,syncChildren} from './h3c_dom.mjs?v=7a0ce54141c4';
 import {bindTablist} from './h3c_a11y.mjs?v=2aee169d3785';
 import {formatTriggerWordsNotice} from './h3c_timeline_sockets.mjs?v=66def88fd31e';
+import {PROMPT_MODE_LABELS, formatUserError} from './h3c_copy.mjs?v=b1a75346ebe4';
 
 let nextPromptFormId = 0;
 const el=(tag,cls,text)=>{const node=document.createElement(tag);if(cls)node.className=cls;if(text!==undefined)node.textContent=text;return node;};
@@ -391,13 +392,13 @@ export class PromptFormPanel {
     const legacyBanner=el('div','h3pf-legacy-banner');
     legacyBanner.hidden=true;
     const legacySpan=el('span',null,'Legacy raw text prompt');
-    const convertBtn=button('Convert to Structured JSON',()=>{
-      this.editor.convertPromptToStructured({useAi:false}).catch(err=>this.draftMessage(err?.message??String(err)));
+    const convertBtn=button(PROMPT_MODE_LABELS.convertToStructured,()=>{
+      this.editor.convertPromptToStructured({useAi:false}).catch(err=>this.draftMessage(formatUserError(err,'Could not convert prompt to Structured Prompt.')));
     });
     const aiBtn=button('Decompose with AI',()=>{
       aiBtn.disabled=true;
       this.editor.convertPromptToStructured({useAi:true})
-        .catch(err=>this.draftMessage(err?.message??String(err)))
+        .catch(err=>this.draftMessage(formatUserError(err,'Could not decompose prompt with AI.')))
         .finally(()=>{aiBtn.disabled=Boolean(this.editor.readOnly?.length);});
     });
     legacyBanner.append(legacySpan,convertBtn,aiBtn);
