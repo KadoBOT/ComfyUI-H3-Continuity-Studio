@@ -1,41 +1,41 @@
-import {decorateIcon,icon,setIconLabel} from './h3c_icons.mjs?v=25a0c476d0fe';
-import {TrackEditor} from './h3c_track_editor.mjs?v=c38828dcd3a4';
+import {decorateIcon,icon,setIconLabel} from './h3c_icons.mjs?v=e91c97b6efd3';
+import {TrackEditor} from './h3c_track_editor.mjs?v=09a8d512f274';
 import {Pins, SwitchSection} from './h3c_switch_section.mjs?v=04e3bb4043b7';
 import {SceneMapSection} from './h3c_scene_map_panel.mjs?v=1d3f5d98d899';
 import * as tracks from './h3c_tracks.mjs?v=4b50c85b60ed';
 // The H3 Timeline editor: a track of boxes, the selected box and the shared prompt.
 // Plain DOM without ComfyUI imports; the host object connects it to the node.
-import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=bbf327b7abfd';
+import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=3e1323c0dbef';
 import { promptSections, promptShots, writePromptSections } from './h3c_prompt_sections.mjs?v=1f35473e5668';
-import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=fdc9774f4a19';
+import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=e51400000f0a';
 import {compilePromptSpec, normalizePromptSpec, rawToPromptSpec} from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
-import * as model from './h3c_timeline_model.mjs?v=868359bd8821';
-import * as videoLayers from './h3c_layers.mjs?v=868359bd8821';
-import { AudioLanes } from './h3c_audio_lanes.mjs?v=62a493528dd8';
-import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides, resolveLoopTargetInfo } from './h3c_shot_preview.mjs?v=868359bd8821';
-import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=29e4f993514c';
-import {StillBatchControl} from './h3c_still_batch.mjs?v=2f7f631425f5';
-import { splitBox, splitTiming } from './h3c_shot_split.mjs?v=b3983c8e0857';
-import { fillReferenceSwitches } from './h3c_reference_switches.mjs?v=7f6909cdf6bf';
-import { ReferenceReplacements } from './h3c_reference_replacements.mjs?v=60eca16b4d4d';
-import { fillPicturePicker, mentionedReferences, referenceChip } from './h3c_reference_pictures.mjs?v=5fa71b545719';
-import { CastPage } from './h3c_cast.mjs?v=71bce14f447a';
-import { PicturesPanel, highestSlot } from './h3c_pictures.mjs?v=8dba9a03c101';
+import * as model from './h3c_timeline_model.mjs?v=6fe0103688ad';
+import * as videoLayers from './h3c_layers.mjs?v=6fe0103688ad';
+import { AudioLanes } from './h3c_audio_lanes.mjs?v=ccee57a58f0e';
+import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides, resolveLoopTargetInfo } from './h3c_shot_preview.mjs?v=6fe0103688ad';
+import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=c4b0731e99b1';
+import {StillBatchControl} from './h3c_still_batch.mjs?v=672b4ada9c1c';
+import { splitBox, splitTiming } from './h3c_shot_split.mjs?v=af1a976eb852';
+import { fillReferenceSwitches } from './h3c_reference_switches.mjs?v=e71abf3bc560';
+import { ReferenceReplacements } from './h3c_reference_replacements.mjs?v=efb39e87d1ac';
+import { fillPicturePicker, mentionedReferences, referenceChip } from './h3c_reference_pictures.mjs?v=1ed9acc114e7';
+import { CastPage } from './h3c_cast.mjs?v=abee24556b25';
+import { PicturesPanel, highestSlot } from './h3c_pictures.mjs?v=b6c0d3e4bad8';
 import { CheckPanel, hasCheckIssue } from './h3c_check.mjs?v=0ce2b765017c';
-import { BridgePanel, CutTransitionPanel, bridgeLine } from './h3c_bridges.mjs?v=554594d470f0';
-import { DialoguePanel } from './h3c_dialogue.mjs?v=8c86821653d8';
+import { BridgePanel, CutTransitionPanel, bridgeLine } from './h3c_bridges.mjs?v=6b033fb706e4';
+import { DialoguePanel } from './h3c_dialogue.mjs?v=c74b404c7aaa';
 import { ChainSettings } from './h3c_chain_settings.mjs?v=0c05eb9c8604';
-import { exportedVideo, joinRegion, videoClock, videoSeconds } from './h3c_partial_video.mjs?v=4aa11a796fa3';
-import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=b50c8798217b';
+import { exportedVideo, joinRegion, videoClock, videoSeconds } from './h3c_partial_video.mjs?v=db31c8e66003';
+import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=4a6215097572';
 import { drawsSame, replaceChanged, setAccessibleLabel, setText, showImages, syncChildren } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { bindSelectableGroup } from './h3c_a11y.mjs?v=86429c164546';
 import { attachAccessibleSlider, formatFrameTime, formatTimecode, preserveHandleFocus, syncAccessibleSlider } from './h3c_accessible_handle.mjs?v=133fb6cc0c0e';
-import { formatCastChanges } from './h3c_story_client.mjs?v=3d4cb81d25b3';
-import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=04f1e81a637f';
+import { formatCastChanges } from './h3c_story_client.mjs?v=55d9da64a690';
+import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=27012eb71a6d';
 import { openBatchRenderDialog } from './h3c_batch_render.mjs?v=69ca99d865cb';
-import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=b14f8dfadb26';
-import { bindPointerDrag, isSnapBypass, resolveSnap, resolveSnapFrame } from './h3c_timeline_interactions.mjs?v=a9c4320cf507';
-import { markCommittedNumberInput } from './h3c_history.mjs?v=efae2d75c974';
+import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=e70cb7963a84';
+import { bindPointerDrag, isSnapBypass, resolveSnap, resolveSnapFrame } from './h3c_timeline_interactions.mjs?v=8e786f7233c0';
+import { markCommittedNumberInput } from './h3c_history.mjs?v=b15ea56fe9b4';
 import { formatTriggerWordsNotice } from './h3c_timeline_sockets.mjs?v=66def88fd31e';
 import {
   FLATTEN_COPY,
@@ -977,6 +977,7 @@ export class TimelineEditor {
     this.pendingGpuFlattens = new Map();
     this.stale = true;
     this.queuing = false;
+    this.flattening = false;
     this.batchBusy = false;
     this.importingVideos = false;
     this.importNote = '';
@@ -1243,6 +1244,8 @@ export class TimelineEditor {
     });
     this.rawButton = button('Raw text', 'Raw text — Edit the complete H3 prompt', () => {
       if(this.promptDraftsReady?.()===false)return;
+      const vid = this.video()?.id;
+      if (vid) this._structuredOptIn.delete(vid);
       this.rawPrompt = true;
       this.renderPrompt();
     });
@@ -2281,20 +2284,17 @@ export class TimelineEditor {
     return true;
   }
 
-  detachPromptSpec({ skipConfirm = false } = {}) {
+  detachPromptSpec({ skipConfirm: _skipConfirm = false } = {}) {
     const video = this.video?.();
     if (this.readOnly.length || !video?.prompt_spec) return false;
     if (this.promptDraftsReady?.() === false) return false;
-    if (!skipConfirm && typeof globalThis.confirm === 'function'
-        && !globalThis.confirm(PROMPT_MODE_LABELS.detachConfirm)) {
-      return false;
-    }
     video.prompt = compilePromptSpec(video.prompt_spec, { carryMs: this.promptCarryMs() });
     delete video.prompt_spec;
     this.host?.undoStep?.();
     this.commit();
     this.host?.undoStep?.();
     this.renderPrompt();
+    this.host?.showUndoToast?.(`Detached clip from ${PROMPT_MODE_LABELS.structured}`);
     return true;
   }
 
@@ -2734,6 +2734,7 @@ export class TimelineEditor {
   // is asked first.
   move(delta) {
     if(this.promptDraftsReady?.()===false)return;
+    if(this.readOnly.length)return;
     if(tracks.enabled(this.state))return this.trackEditor.move(delta);
     this.syncSelectedIds();
     const context = this.host.context();
@@ -2745,7 +2746,6 @@ export class TimelineEditor {
       const order = step < 0 ? indices : [...indices].reverse();
       for (const idx of order) model.moveBox(trial, idx, step, context);
       const stacked = trial.boxes.findIndex((box, index) => videoLayers.continueAfterStack(trial, index));
-      if (stacked >= 0 && !globalThis.confirm?.(videoLayers.continueAfterStack(trial, stacked))) return;
       this.host.undoStep?.();
       for (const idx of order) model.moveBox(this.state, idx, step, context);
       if (stacked >= 0) this.state.boxes[stacked + 1].cut = true;
@@ -2754,17 +2754,22 @@ export class TimelineEditor {
       this.commit();
       this.host.undoStep?.();
       this.inspectClip();
+      if (stacked >= 0) this.host.showUndoToast?.(`Switched clip ${stacked + 2} to Cut after reorder`);
       return;
     }
+    const target = this.selected + delta;
+    if (target < 0 || target >= this.state.boxes.length) return;
     const trial = model.parseState(model.serialize(this.state));
     model.moveBox(trial, this.selected, delta, context);
     const stacked = trial.boxes.findIndex((box, index) => videoLayers.continueAfterStack(trial, index));
-    if (stacked >= 0 && !globalThis.confirm?.(videoLayers.continueAfterStack(trial, stacked))) return;
+    this.host.undoStep?.();
     this.selected = model.moveBox(this.state, this.selected, delta, context);
     this.selectionAnchor = this.selected;
     if (stacked >= 0) this.state.boxes[stacked + 1].cut = true;
     this.commit();
+    this.host.undoStep?.();
     this.inspectClip();
+    if (stacked >= 0) this.host.showUndoToast?.(`Switched clip ${stacked + 2} to Cut after reorder`);
   }
 
   duplicate() {
@@ -2792,13 +2797,16 @@ export class TimelineEditor {
     const targets = targetIds.map((id) => this.state.boxes.findIndex((b) => b.id === id)).filter((i) => i >= 0);
     if (!targets.length) return false;
     const multiVideo = targets.filter((idx) => (this.state.boxes[idx]?.layers?.length ?? 0) > 0);
-    if (multiVideo.length) {
-      const msg = targets.length === 1
-        ? `Delete clip ${targets[0] + 1} and its ${1 + this.state.boxes[targets[0]].layers.length} videos?`
-        : `Delete ${targets.length} selected clips (including ${multiVideo.length} with multiple videos)?`;
-      if (!globalThis.confirm?.(msg)) return false;
+    const undoMsg = multiVideo.length
+      ? (targets.length === 1
+        ? `Deleted clip ${targets[0] + 1} and its ${1 + this.state.boxes[targets[0]].layers.length} videos`
+        : `Deleted ${targets.length} clips (${multiVideo.length} with multiple videos)`)
+      : '';
+    if (tracks.enabled(this.state)) {
+      const ok = this.trackEditor.deleteSelected({ lift, ids: targetIds });
+      if (ok && undoMsg) this.host.showUndoToast?.(undoMsg);
+      return ok;
     }
-    if (tracks.enabled(this.state)) return this.trackEditor.deleteSelected({ lift, ids: targetIds });
     this.picked = null;
     this.host.undoStep?.();
     const descending = [...targets].sort((a, b) => b - a);
@@ -2812,6 +2820,7 @@ export class TimelineEditor {
     this.commit();
     this.host.undoStep?.();
     this.inspectClip();
+    if (undoMsg) this.host.showUndoToast?.(undoMsg);
     return true;
   }
 
@@ -3502,8 +3511,43 @@ export class TimelineEditor {
     return true;
   }
 
+  _liveFlattenButton() {
+    const stack = this.stackEl;
+    if (!stack) return null;
+    if (typeof stack.querySelector === 'function') {
+      const found = stack.querySelector('.h3ct-flatten-btn');
+      if (found) return found;
+    }
+    const walk = (node) => {
+      for (const child of node?.childNodes ?? []) {
+        if (child?.classList?.contains?.('h3ct-flatten-btn')) return child;
+        const nested = walk(child);
+        if (nested) return nested;
+      }
+      return null;
+    };
+    return walk(stack);
+  }
+
+  _syncFlattenButtons() {
+    const flattening = Boolean(this.flattening);
+    const btn = this._liveFlattenButton();
+    if (btn) {
+      const elig = this.flattenEligibilityOf?.(this.selected);
+      btn.disabled = this.readOnly.length > 0 || this.queuing || flattening || Boolean(elig?.blocked);
+      if (flattening) {
+        btn.setAttribute('aria-busy', 'true');
+        btn.textContent = 'Baking edits…';
+      } else {
+        btn.removeAttribute('aria-busy');
+        if (elig) btn.textContent = elig.mode === 'instant' ? 'Bake edits (instant)' : 'Bake edits';
+      }
+    }
+    this.expandedTimeline?.syncQueuingState?.();
+  }
+
   async flattenClip(index = this.selected) {
-    if (this.readOnly.length || this.promptDraftsReady?.() === false || this.queuing) return null;
+    if (this.readOnly.length || this.promptDraftsReady?.() === false || this.queuing || this.flattening) return null;
     const box = this.state?.boxes?.[index];
     if (!box) return null;
     const boxId = box.id;
@@ -3513,6 +3557,11 @@ export class TimelineEditor {
       ?? boxStatusBefore?.created
       ?? boxStatusBefore?.video?.file?.v
       ?? null;
+    this.flattening = true;
+    const busyNote = `Baking edits for Clip ${index + 1}…`;
+    this.followNote = busyNote;
+    this.renderHint();
+    this._syncFlattenButtons();
     try {
       let res;
       if (typeof this.host.flatten === 'function') {
@@ -3559,6 +3608,13 @@ export class TimelineEditor {
       this.followNote = msg;
       this.renderHint();
       return { ok: false, error: msg };
+    } finally {
+      this.flattening = false;
+      if (this.followNote === busyNote) {
+        this.followNote = '';
+        this.renderHint();
+      }
+      this._syncFlattenButtons();
     }
   }
 
@@ -6115,15 +6171,17 @@ export class TimelineEditor {
       : elig.mode === 'instant'
         ? `Bake layered edits permanently into Clip ${index + 1} immediately (no GPU needed). ${elig.reason}`
         : `Bake layered edits permanently into Clip ${index + 1} (re-encodes on GPU). ${elig.reason}`;
+    const flattening = Boolean(this.flattening);
     const flattenBtn = button(
-      flattenLabel,
+      flattening ? 'Baking edits…' : flattenLabel,
       flattenTitle,
       () => this.flattenClip(this.selected),
       'h3ct-flatten-btn',
     );
     flattenBtn.dataset.flattenMode = elig.mode;
     if (elig.blocked) flattenBtn.dataset.flattenBlocked = 'true';
-    flattenBtn.disabled = this.readOnly.length > 0 || this.queuing || Boolean(elig.blocked);
+    flattenBtn.disabled = this.readOnly.length > 0 || this.queuing || flattening || Boolean(elig.blocked);
+    if (flattening) flattenBtn.setAttribute('aria-busy', 'true');
 
     if (isTray) {
       if (hasLayers) {
@@ -6280,29 +6338,36 @@ export class TimelineEditor {
     return videoLayers.clampSwitch(trial, index) ? '' : 'This clip is too short for another swap with this fade.';
   }
 
-  // Adds a video to the selected clip. A Continue clip after it must become a Cut first, so that is asked.
+  // Adds a video to the selected clip. A Continue clip after it becomes a Cut and can be undone in one step.
   addVideo() {
     const index = this.selected;
     if (this.addVideoBlocked(index) || this.readOnly.length) return;
-    const question = videoLayers.continueAfterStack(this.state, index, true);
-    if (question) {
-      if (!globalThis.confirm?.(question)) return;
-      this.state.boxes[index + 1].cut = true;
-    }
+    const switchedContinue = Boolean(videoLayers.continueAfterStack(this.state, index, true));
+    this.host.undoStep?.();
+    if (switchedContinue) this.state.boxes[index + 1].cut = true;
     delete this.state.boxes[index].loop_to_start;
     this.picked = videoLayers.addVideo(this.state, index);
     this.commit();
+    this.host.undoStep?.();
+    if (switchedContinue) {
+      this.host.showUndoToast?.(`Added video to clip ${index + 1} and switched clip ${index + 2} to Cut`);
+    }
   }
 
   // Off keeps only the main video; the removed videos' prompts come back with Undo.
   toggleVideos(on) {
     if (on) return this.addVideo();
+    if (this.readOnly.length) return;
     const box = this.box(), others = box?.layers ?? [];
     if (!others.length) return;
-    if (!globalThis.confirm?.(`Remove ${others.length === 1 ? 'the other video' : `the other ${others.length} videos`} of clip ${this.selected + 1} and its switch?`)) return;
+    const count = others.length;
+    const clipNum = this.selected + 1;
+    this.host.undoStep?.();
     for (const layer of [...others]) videoLayers.removeVideo(this.state, this.selected, layer.id);
     this.picked = null;
     this.commit();
+    this.host.undoStep?.();
+    this.host.showUndoToast?.(`Removed ${count === 1 ? '1 other video' : `${count} other videos`} from clip ${clipNum}`);
   }
 
   // Off clears both frames, kept until the switch comes back on; on with nothing kept shows the empty pickers.

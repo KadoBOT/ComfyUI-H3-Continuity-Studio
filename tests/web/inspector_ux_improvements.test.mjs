@@ -329,12 +329,25 @@ test('starter plain-text clips default to clean raw prompt without Legacy banner
   assert.equal(editor.promptModeEl.hidden, false);
   assert.ok(buttonNamed(editor.structureEl, 'Convert to Structured Prompt'), 'Sections mode exposes Convert to Structured Prompt');
 
+  // 5b. Clicking Raw text clears _structuredOptIn so switching clips and returning stays in Raw text mode
+  editor.rawButton.click();
+  assert.equal(editor.rawPrompt, true);
+  assert.equal(editor.structurePromptButton.hidden, false);
+  assert.equal(editor.promptModeEl.hidden, true);
+
   // 6. Selecting a clip with prompt_spec opens directly in Sections mode
   editor.select(1);
   assert.equal(editor.rawPrompt, false);
   assert.equal(editor.structureEl.hidden, false);
   assert.equal(editor.structurePromptButton.hidden, true);
   assert.equal(editor.promptModeEl.hidden, false);
+
+  // 7. Returning to clip 0 stays in Raw text mode (did not revert to Sections mode)
+  editor.select(0);
+  assert.equal(editor.rawPrompt, true);
+  assert.equal(editor.structureEl.hidden, true);
+  assert.equal(editor.structurePromptButton.hidden, false);
+  assert.equal(editor.promptModeEl.hidden, true);
 });
 
 test('read-only timelines lock core strip inputs and opt-in Story beat trigger while preserving text byte-for-byte', () => {
