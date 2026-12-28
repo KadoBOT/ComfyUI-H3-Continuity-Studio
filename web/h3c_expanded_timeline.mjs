@@ -3,9 +3,9 @@
 import * as model from './h3c_timeline_model.mjs?v=952eb89d9bf2';
 import * as tracks from './h3c_tracks.mjs?v=4b50c85b60ed';
 import { continueAfterStack, onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=952eb89d9bf2';
-import { CUT_TRANSITION_TYPE_OPTIONS, WIPE_DIRECTION_OPTIONS, bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=cfb6f4477633';
+import { CUT_TRANSITION_TYPE_OPTIONS, WIPE_DIRECTION_OPTIONS, bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=df8d67ec5774';
 import { outputWindows, resolveWindows, timelineAudioParts } from './h3c_audio_windows.mjs?v=9d075bc9044f';
-import { removeAudioClip } from './h3c_audio_lanes.mjs?v=12e97597ac82';
+import { removeAudioClip } from './h3c_audio_lanes.mjs?v=3e9d16c9c756';
 import { compilePromptSpec, createEmptyPromptSpec, normalizePromptSpec, rawToPromptSpec } from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
 import { readPromptFields } from './h3c_prompt_fields.mjs?v=943fd306aba3';
 import { shotTiming } from './h3c_prompt_shots.mjs?v=edd06e1dc9a6';
@@ -20,7 +20,7 @@ import { bindMenuPopover } from './h3c_a11y.mjs?v=5c024ff888af';
 import { adoptEndpointGuides } from './h3c_shot_preview.mjs?v=952eb89d9bf2';
 import { loadAudio, loaded } from './h3c_waveform.mjs?v=162256e10b5b';
 import { hasVideoDragFiles, isVideoFile } from './h3c_video_import.mjs?v=58a335ba91af';
-import { markCommittedNumberInput } from './h3c_history.mjs?v=b1c0a2e6001c';
+import { markCommittedNumberInput } from './h3c_history.mjs?v=d2e948ad2c21';
 import {
   MEMORY_MODES,
   MEMORY_MODE_MAP,

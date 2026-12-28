@@ -29,10 +29,10 @@ import {
   stopScopedRuns,
 } from './h3c_batch_client.mjs?v=6a3d9fde19aa';
 import { DEFAULT_AHEAD, QueueFeed, feedNote, lookupRunState, lookupRunStates, queueAhead } from './h3c_queue_feed.mjs?v=e716477f6f11';
-import { studio } from './h3c_studio.mjs?v=cf84f059ae97';
+import { studio } from './h3c_studio.mjs?v=5db0a9d992b8';
 import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=03023efc220a';
 import { optionalSocketsExpanded, resolveTriggerWords, setOptionalSocketsExpanded, syncOptionalSockets } from './h3c_timeline_sockets.mjs?v=66def88fd31e';
-import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=a4494515c34d';
+import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=27c7badfdcee';
 import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=952eb89d9bf2';
 import {referenceImageFile} from './h3c_reference_sources.mjs?v=770eda49198f';
 import { pictureRefs } from './h3c_pictures.mjs?v=f7ec76135d48';
@@ -41,10 +41,10 @@ import {captureRecipe,captureTimelineId,captureStillBody,stillTimelineBody,recip
 import {StillBatchClient} from './h3c_still_batch.mjs?v=ae99af5f571d';
 import {boundarySnapshot} from './h3c_frame_images.mjs?v=304d351cf542';
 import {stillPromptSource,sameStillPromptSource} from './h3c_still_prompt_preparation.mjs?v=338177e8b635';
-import { TakesClient, reconcileMissingNote } from './h3c_takes.mjs?v=0cec81fdf97f';
+import { TakesClient, reconcileMissingNote } from './h3c_takes.mjs?v=f725e4aea6d7';
 import {ProjectSession, cloneJSON, forkProject, parseJSON, projectErrorMessage, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {registerProjectAssets} from './h3c_project_assets.mjs?v=b76a16dc762b';
-import {TimelineHistory, activeTakesDiff, dropReceipts, withLiveReceipts} from './h3c_history.mjs?v=b1c0a2e6001c';
+import {TimelineHistory, activeTakesDiff, dropReceipts, withLiveReceipts} from './h3c_history.mjs?v=d2e948ad2c21';
 import {confirmRegeneration} from './h3c_regeneration.mjs?v=66a6c378db9f';
 import {findClipLoraRouter, compiledClipLoraRouter, wireClipLoraRouterGraph} from './h3c_lora_router.mjs?v=14c83c3c45f9';
 
@@ -293,6 +293,9 @@ export class TimelineHost {
     this._aiSettingsChecked = false;
     this._aiSettingsPromise = null;
     this.activeTakes = null;
+    this._desiredActiveTakes = null;
+    this._desiredVersion = 0;
+    this._reconcileLoop = null;
     this._reconcileTicket = 0;
     this._outputNodeDefinitionsPromise = null;
     this.history = new TimelineHistory({
@@ -1568,6 +1571,7 @@ export class TimelineHost {
     }
     if (resetHistory && this.history) {
       this.activeTakes = null;
+      this._desiredActiveTakes = null;
       this.history.projectIdentity = this.history.identity();
       this.history.reset(this.historyState());
       this.history.notify();
@@ -2243,38 +2247,46 @@ export class TimelineHost {
     this.editor.frameImages.refreshControls();
   }
 
-  // Normalized snapshot of active takes for all boxes, bridges, and non-take patches in `state`, or null before initial status.
+  // Normalized snapshot of active takes for all boxes, layers, bridges, and non-take patches in `state`, or null before initial status.
   activeTakesSnapshot(state = this.readState()) {
-    if (!this.activeTakes || typeof this.activeTakes !== 'object') return null;
+    const base = this._desiredActiveTakes ?? this.activeTakes;
+    if (!base || typeof base !== 'object') return null;
+    const lookup = (key) => {
+      const val = Object.hasOwn(base, key) ? base[key] : this.activeTakes?.[key];
+      return typeof val === 'string' && val ? val : null;
+    };
     const snap = {};
     for (const box of state?.boxes ?? []) {
       if (!box?.id) continue;
-      const val = this.activeTakes[box.id];
-      snap[box.id] = typeof val === 'string' && val ? val : null;
+      snap[box.id] = lookup(box.id);
+      for (const layer of box.layers ?? []) {
+        if (!layer?.id) continue;
+        snap[`layer:${layer.id}`] = lookup(`layer:${layer.id}`);
+      }
       for (const patch of box.patches ?? []) {
         if (!patch?.id || patch.kind === 'take') continue;
-        const pKey = `patch:${patch.id}`;
-        const pVal = this.activeTakes[pKey];
-        snap[pKey] = typeof pVal === 'string' && pVal ? pVal : null;
+        snap[`patch:${patch.id}`] = lookup(`patch:${patch.id}`);
       }
     }
     for (const bridge of state?.bridges ?? []) {
       if (!bridge?.before || bridge.mode === 'replace') continue;
-      const bKey = `bridge:${bridge.before}`;
-      const bVal = this.activeTakes[bKey];
-      snap[bKey] = typeof bVal === 'string' && bVal ? bVal : null;
+      snap[`bridge:${bridge.before}`] = lookup(`bridge:${bridge.before}`);
     }
     return snap;
   }
 
   setActiveTake(key, created) {
     if (typeof key !== 'string' || !key) return;
+    const normalized = typeof created === 'string' && created ? created : null;
     if (!this.activeTakes || typeof this.activeTakes !== 'object') this.activeTakes = {};
-    this.activeTakes[key] = typeof created === 'string' && created ? created : null;
+    this.activeTakes[key] = normalized;
+    if (this._desiredActiveTakes && typeof this._desiredActiveTakes === 'object') {
+      this._desiredActiveTakes[key] = normalized;
+    }
   }
 
   syncActiveTakesFromStatus(status) {
-    if (!status?.ok || status.unavailable || this.history?.restoring || (this.takesClient?.pending ?? 0) > 0) return;
+    if (!status?.ok || status.unavailable || this.history?.restoring || (this.takesClient?.pending ?? 0) > 0 || this._reconcileLoop) return;
     const raw = status.active_takes;
     if (!raw || typeof raw !== 'object') return;
     const next = {};
@@ -2290,7 +2302,7 @@ export class TimelineHost {
       let updated = false;
       const merged = {...entry.active_takes};
       for (const [key, val] of Object.entries(snap)) {
-        if ((merged[key] ?? null) === null && val !== null) {
+        if (!Object.hasOwn(merged, key) || (merged[key] ?? null) !== val) {
           merged[key] = val;
           updated = true;
         }
@@ -2319,39 +2331,72 @@ export class TimelineHost {
     }
   }
 
-  async reconcileActiveTakes(diff) {
-    if (!diff || !this.takesClient || this.project) return null;
-    const ticket = ++this._reconcileTicket;
-    const targetNode = this.editor?.root;
-    targetNode?.dispatchEvent?.(new CustomEvent('h3c-takes-changing', {bubbles: true}));
-    let result;
-    try {
-      result = await this.takesClient.send('reconcile', {active_takes: diff});
-    } finally {
-      targetNode?.dispatchEvent?.(new CustomEvent('h3c-takes-changed', {bubbles: true}));
+  _normalizeTakesMap(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    const out = {};
+    for (const [key, val] of Object.entries(raw)) {
+      out[key] = typeof val === 'string' && val ? val : null;
     }
-    if (this.removed || ticket !== this._reconcileTicket) return result;
-    if (result?.ok) {
-      if (result.active_takes && typeof result.active_takes === 'object') {
-        const next = {...(this.activeTakes ?? {})};
-        for (const [key, val] of Object.entries(result.active_takes)) {
-          next[key] = typeof val === 'string' && val ? val : null;
+    return out;
+  }
+
+  reconcileActiveTakes(target) {
+    if (!target || typeof target !== 'object' || !this.takesClient || this.project) return Promise.resolve(null);
+    this._desiredActiveTakes = this._normalizeTakesMap(target);
+    this._desiredVersion = (this._desiredVersion ?? 0) + 1;
+    if (this._reconcileLoop) return this._reconcileLoop;
+    const run = async () => {
+      const targetNode = this.editor?.root;
+      targetNode?.dispatchEvent?.(new CustomEvent('h3c-takes-changing', {bubbles: true}));
+      let lastResult = null;
+      let sentAny = false;
+      try {
+        while (!this.removed) {
+          const passVersion = this._desiredVersion;
+          const diff = activeTakesDiff(this._desiredActiveTakes, this.activeTakes);
+          if (!diff) break;
+          sentAny = true;
+          this._reconcileTicket = (this._reconcileTicket ?? 0) + 1;
+          const result = await this.takesClient.send('reconcile', {active_takes: diff});
+          lastResult = result;
+          if (this.removed) break;
+          if (result?.ok) {
+            const confirmed = (result.active_takes && typeof result.active_takes === 'object') ? result.active_takes : diff;
+            const next = {...(this.activeTakes ?? {})};
+            for (const [key, val] of Object.entries(confirmed)) {
+              next[key] = typeof val === 'string' && val ? val : null;
+            }
+            this.activeTakes = next;
+            if (passVersion === this._desiredVersion) {
+              if (result.missing?.length) {
+                const msg = reconcileMissingNote(this.editor?.state, result.missing);
+                if (msg) this.showUndoTakeNotice(msg, {problem: true});
+              }
+              break;
+            }
+          } else {
+            if (passVersion === this._desiredVersion) {
+              if (!result?.aborted) {
+                const reason = result?.error || 'Could not reconcile takes on disk.';
+                this.showUndoTakeNotice(
+                  result?.busy ? `Restored timeline, but takes on disk were left untouched: ${reason}` : `Restored timeline, but could not reconcile takes on disk: ${reason}`,
+                  {problem: true},
+                );
+              }
+              break;
+            }
+          }
         }
-        this.activeTakes = next;
+      } finally {
+        this._reconcileLoop = null;
+        this._desiredActiveTakes = null;
+        targetNode?.dispatchEvent?.(new CustomEvent('h3c-takes-changed', {bubbles: true}));
       }
-      if (result.missing?.length) {
-        const msg = reconcileMissingNote(this.editor?.state, result.missing);
-        if (msg) this.showUndoTakeNotice(msg, {problem: true});
-      }
-    } else if (!result?.aborted) {
-      const reason = result?.error || 'Could not reconcile takes on disk.';
-      this.showUndoTakeNotice(
-        result?.busy ? `Restored timeline, but takes on disk were left untouched: ${reason}` : `Restored timeline, but could not reconcile takes on disk: ${reason}`,
-        {problem: true},
-      );
-    }
-    await this.refresh?.({force: true});
-    return result;
+      if (!this.removed && sentAny) await this.refresh?.({force: true});
+      return lastResult;
+    };
+    this._reconcileLoop = run();
+    return this._reconcileLoop;
   }
 
   // A Timeline from a newer Studio is kept as written, or undoing back to it would drop what this one doesn't know.
@@ -2377,8 +2422,11 @@ export class TimelineHost {
     this.editor.selectedShot = 1;
     this.editor.load();
     this.node.setDirtyCanvas?.(true, true);
-    const diff = !this.project ? activeTakesDiff(value.active_takes, this.activeTakes) : null;
-    if (diff) this.reconcileActiveTakes(diff);
+    if (!this.project && value.active_takes && typeof value.active_takes === 'object') {
+      if (this._reconcileLoop || activeTakesDiff(value.active_takes, this.activeTakes)) {
+        this.reconcileActiveTakes(value.active_takes);
+      }
+    }
     this.changed();
     recordStep();
   }
