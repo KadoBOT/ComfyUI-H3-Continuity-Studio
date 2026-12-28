@@ -175,6 +175,17 @@ def _export_encoder_threads() -> int:
     return min(4, max(1, (os.cpu_count() or 4) // 2))
 
 
+def _is_high_bit_depth_pix_fmt(pix_fmt) -> bool:
+    """Return True when `pix_fmt` (format name or `av.VideoFormat`) has any component wider than 8 bits."""
+    if not pix_fmt:
+        return False
+    try:
+        fmt = pix_fmt if isinstance(pix_fmt, av.VideoFormat) else av.VideoFormat(pix_fmt)
+    except (TypeError, ValueError):
+        return False
+    return any(component.bits > 8 for component in fmt.components)
+
+
 def _add_video_stream(container, fps, width, height, crf, color_space="sRGB", codec="H.264", preset="medium",
                       threads: int | None = None, video_bitrate: int | None = None):
     if codec not in VIDEO_CODECS:
@@ -255,14 +266,15 @@ def write_segment_video(path, images, fps, crf, audio=None, color_space="sRGB", 
             for key, value in (metadata or {}).items():
                 container.metadata[key] = value if isinstance(value, str) else json.dumps(value)
             video_stream = _add_video_stream(container, fps, out_width, out_height, crf, color_space, codec)
+            high_bit_depth = hdr or _is_high_bit_depth_pix_fmt(video_stream.pix_fmt)
             audio_stream = _add_audio_stream(container, *audio) if audio is not None else None
             for idx, image in enumerate(images):
                 if check_cancel is not None and (idx % _CANCEL_CHECK_INTERVAL == 0):
                     check_cancel()
-                array = (image[..., :3].float().clamp(0, 1) * (65535 if hdr else 255)).round().cpu().numpy().astype(np.uint16 if hdr else np.uint8)
+                array = (image[..., :3].float().clamp(0, 1) * (65535 if high_bit_depth else 255)).round().cpu().numpy().astype(np.uint16 if high_bit_depth else np.uint8)
                 if pad_h or pad_w:
                     array = np.pad(array, ((0, pad_h), (0, pad_w), (0, 0)), mode="edge")
-                frame = av.VideoFrame.from_ndarray(array, format="rgb48le" if hdr else "rgb24")
+                frame = av.VideoFrame.from_ndarray(array, format="rgb48le" if high_bit_depth else "rgb24")
                 frame = frame.reformat(width=out_width, height=out_height, format=video_stream.pix_fmt,
                                        dst_colorspace=video_stream.codec_context.colorspace)
                 set_video_color_properties(frame, color_space)
@@ -1012,15 +1024,17 @@ def _frame_to_rgb(frame, source_space, target_space, width, height, color_mod):
         return rgb.clamp(0.0, 1.0).numpy()
     if (frame.width, frame.height) != (width, height):
         frame = frame.reformat(width=width, height=height)
-    if hdr_dst:
-        array = frame.to_ndarray(format="rgb48le", src_colorspace="bt2020")
+    high_bit_depth = hdr_dst or _is_high_bit_depth_pix_fmt(frame.format)
+    src_colorspace = "bt2020" if hdr_dst else "itu709"
+    if high_bit_depth:
+        array = frame.to_ndarray(format="rgb48le", src_colorspace=src_colorspace)
         return array.astype(np.float32) / 65535.0
-    return frame.to_ndarray(format="rgb24", src_colorspace="itu709").astype(np.float32) / 255.0
+    return frame.to_ndarray(format="rgb24", src_colorspace=src_colorspace).astype(np.float32) / 255.0
 
 
 def _rgb_to_frame(rgb, video_stream, target_space, hdr):
     rgb = np.clip(rgb, 0.0, 1.0)
-    if hdr:
+    if bool(hdr) or _is_high_bit_depth_pix_fmt(video_stream.pix_fmt):
         array = np.rint(rgb * 65535.0).astype(np.uint16)
         frame = av.VideoFrame.from_ndarray(array, format="rgb48le")
     else:

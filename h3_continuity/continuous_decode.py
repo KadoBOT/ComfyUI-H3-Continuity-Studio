@@ -767,6 +767,7 @@ def export_continuous_latent(
                 threads=media._export_encoder_threads(),
                 video_bitrate=spec["video_bitrate"],
             )
+            high_bit_depth = media._is_high_bit_depth_pix_fmt(video_stream.pix_fmt)
             audio_stream = None
             stream_sr: int | None = None
             stream_audio_channels = 2
@@ -882,11 +883,14 @@ def export_continuous_latent(
                         for img_idx, img in enumerate(sub):
                             if check_cancel is not None and (img_idx % _CANCEL_CHECK_INTERVAL == 0):
                                 check_cancel()
-                            arr = (img[..., :3].float().clamp(0.0, 1.0) * 255.0).round().numpy().astype(np.uint8)
+                            if high_bit_depth:
+                                arr = (img[..., :3].float().clamp(0.0, 1.0) * 65535.0).round().numpy().astype(np.uint16)
+                            else:
+                                arr = (img[..., :3].float().clamp(0.0, 1.0) * 255.0).round().numpy().astype(np.uint8)
                             h_img, w_img = arr.shape[0], arr.shape[1]
                             if (h_img % 2) or (w_img % 2):
                                 arr = np.pad(arr, ((0, h_img % 2), (0, w_img % 2), (0, 0)), mode="edge")
-                            frame = av.VideoFrame.from_ndarray(arr, format="rgb24")
+                            frame = av.VideoFrame.from_ndarray(arr, format="rgb48le" if high_bit_depth else "rgb24")
                             frame = frame.reformat(
                                 width=out_width,
                                 height=out_height,
