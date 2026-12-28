@@ -12,7 +12,7 @@ import {
   isProjectNotFoundError,
 } from './h3c_project_store.mjs?v=b6732e6e94ab';
 import { generateProjectId, bindProjectState, switchTimelineProject, createTimelineProject, shouldSyncProjectEvent, syncExternalProjectUpdate, sameExternalProjectState, canonicalJson, createExternalSyncNotifier, isBlankProjectDraft, isMatchableWorkflowSequence, handleCurrentProjectRemoved, resolveUnboundWorkflowProject, flushActiveEdits, resetEditorForProject } from './h3c_project_switch.mjs?v=e3bf5f286cd8';
-import { StoryClient } from './h3c_story_client.mjs?v=3d4cb81d25b3';
+import { StoryClient } from './h3c_story_client.mjs?v=55d9da64a690';
 import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import { showOwnElement } from './h3c_dom_widget.mjs?v=961e6d7f3bb7';
 import { WATCH_EVENTS, estimateRemainingMs, formatDuration, idleWatch, progressText, stageLabel, statusRetryDelay, watchEvent, watchForPrompt, watchStatus } from './h3c_render_watch.mjs?v=7b33a22db338';
@@ -35,10 +35,10 @@ import {
 } from './h3c_batch_client.mjs?v=173172434044';
 import { DEFAULT_AHEAD, QueueFeed, feedNote, lookupRunState, lookupRunStates, queueAhead } from './h3c_queue_feed.mjs?v=e716477f6f11';
 import { ContinuousExportClient, parsePreflightResponse } from './h3c_continuous_export_client.mjs?v=b80a051ff4b3';
-import { studio } from './h3c_studio.mjs?v=d341afeb2ea4';
+import { studio } from './h3c_studio.mjs?v=e0f77a5d6c96';
 import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=1e0902736ec8';
 import { optionalSocketsExpanded, resolveTriggerWords, setOptionalSocketsExpanded, syncOptionalSockets } from './h3c_timeline_sockets.mjs?v=66def88fd31e';
-import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=5170defe0de9';
+import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=b6c4e4ad13cf';
 import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=6fe0103688ad';
 import {referenceImageFile} from './h3c_reference_sources.mjs?v=36adfcf74e41';
 import { pictureRefs } from './h3c_pictures.mjs?v=b6c0d3e4bad8';

@@ -19,7 +19,7 @@ import { splitBox, splitTiming } from './h3c_shot_split.mjs?v=af1a976eb852';
 import { fillReferenceSwitches } from './h3c_reference_switches.mjs?v=e71abf3bc560';
 import { ReferenceReplacements } from './h3c_reference_replacements.mjs?v=efb39e87d1ac';
 import { fillPicturePicker, mentionedReferences, referenceChip } from './h3c_reference_pictures.mjs?v=1ed9acc114e7';
-import { CastPage } from './h3c_cast.mjs?v=595a39575519';
+import { CastPage } from './h3c_cast.mjs?v=abee24556b25';
 import { PicturesPanel, highestSlot } from './h3c_pictures.mjs?v=b6c0d3e4bad8';
 import { CheckPanel, hasCheckIssue } from './h3c_check.mjs?v=0ce2b765017c';
 import { BridgePanel, CutTransitionPanel, bridgeLine } from './h3c_bridges.mjs?v=6b033fb706e4';
@@ -30,10 +30,10 @@ import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?
 import { drawsSame, replaceChanged, setAccessibleLabel, setText, showImages, syncChildren } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { bindSelectableGroup } from './h3c_a11y.mjs?v=86429c164546';
 import { attachAccessibleSlider, formatFrameTime, formatTimecode, preserveHandleFocus, syncAccessibleSlider } from './h3c_accessible_handle.mjs?v=133fb6cc0c0e';
-import { formatCastChanges } from './h3c_story_client.mjs?v=3d4cb81d25b3';
+import { formatCastChanges } from './h3c_story_client.mjs?v=55d9da64a690';
 import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=27012eb71a6d';
 import { openBatchRenderDialog } from './h3c_batch_render.mjs?v=69ca99d865cb';
-import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=bab8d8b8e90c';
+import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=137e2a1543c6';
 import { bindPointerDrag, isSnapBypass, resolveSnap, resolveSnapFrame } from './h3c_timeline_interactions.mjs?v=8e786f7233c0';
 import { markCommittedNumberInput } from './h3c_history.mjs?v=b15ea56fe9b4';
 import { formatTriggerWordsNotice } from './h3c_timeline_sockets.mjs?v=66def88fd31e';
@@ -959,6 +959,7 @@ export class TimelineEditor {
     this.pendingGpuFlattens = new Map();
     this.stale = true;
     this.queuing = false;
+    this.flattening = false;
     this.batchBusy = false;
     this.importingVideos = false;
     this.importNote = '';
@@ -3471,8 +3472,43 @@ export class TimelineEditor {
     return true;
   }
 
+  _liveFlattenButton() {
+    const stack = this.stackEl;
+    if (!stack) return null;
+    if (typeof stack.querySelector === 'function') {
+      const found = stack.querySelector('.h3ct-flatten-btn');
+      if (found) return found;
+    }
+    const walk = (node) => {
+      for (const child of node?.childNodes ?? []) {
+        if (child?.classList?.contains?.('h3ct-flatten-btn')) return child;
+        const nested = walk(child);
+        if (nested) return nested;
+      }
+      return null;
+    };
+    return walk(stack);
+  }
+
+  _syncFlattenButtons() {
+    const flattening = Boolean(this.flattening);
+    const btn = this._liveFlattenButton();
+    if (btn) {
+      const elig = this.flattenEligibilityOf?.(this.selected);
+      btn.disabled = this.readOnly.length > 0 || this.queuing || flattening || Boolean(elig?.blocked);
+      if (flattening) {
+        btn.setAttribute('aria-busy', 'true');
+        btn.textContent = 'Baking edits…';
+      } else {
+        btn.removeAttribute('aria-busy');
+        if (elig) btn.textContent = elig.mode === 'instant' ? 'Bake edits (instant)' : 'Bake edits';
+      }
+    }
+    this.expandedTimeline?.syncQueuingState?.();
+  }
+
   async flattenClip(index = this.selected) {
-    if (this.readOnly.length || this.promptDraftsReady?.() === false || this.queuing) return null;
+    if (this.readOnly.length || this.promptDraftsReady?.() === false || this.queuing || this.flattening) return null;
     const box = this.state?.boxes?.[index];
     if (!box) return null;
     const boxId = box.id;
@@ -3482,6 +3518,11 @@ export class TimelineEditor {
       ?? boxStatusBefore?.created
       ?? boxStatusBefore?.video?.file?.v
       ?? null;
+    this.flattening = true;
+    const busyNote = `Baking edits for Clip ${index + 1}…`;
+    this.followNote = busyNote;
+    this.renderHint();
+    this._syncFlattenButtons();
     try {
       let res;
       if (typeof this.host.flatten === 'function') {
@@ -3528,6 +3569,13 @@ export class TimelineEditor {
       this.followNote = msg;
       this.renderHint();
       return { ok: false, error: msg };
+    } finally {
+      this.flattening = false;
+      if (this.followNote === busyNote) {
+        this.followNote = '';
+        this.renderHint();
+      }
+      this._syncFlattenButtons();
     }
   }
 
@@ -6084,15 +6132,17 @@ export class TimelineEditor {
       : elig.mode === 'instant'
         ? `Bake layered edits permanently into Clip ${index + 1} immediately (no GPU needed). ${elig.reason}`
         : `Bake layered edits permanently into Clip ${index + 1} (re-encodes on GPU). ${elig.reason}`;
+    const flattening = Boolean(this.flattening);
     const flattenBtn = button(
-      flattenLabel,
+      flattening ? 'Baking edits…' : flattenLabel,
       flattenTitle,
       () => this.flattenClip(this.selected),
       'h3ct-flatten-btn',
     );
     flattenBtn.dataset.flattenMode = elig.mode;
     if (elig.blocked) flattenBtn.dataset.flattenBlocked = 'true';
-    flattenBtn.disabled = this.readOnly.length > 0 || this.queuing || Boolean(elig.blocked);
+    flattenBtn.disabled = this.readOnly.length > 0 || this.queuing || flattening || Boolean(elig.blocked);
+    if (flattening) flattenBtn.setAttribute('aria-busy', 'true');
 
     if (isTray) {
       if (hasLayers) {
