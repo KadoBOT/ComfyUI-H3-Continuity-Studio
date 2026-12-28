@@ -1961,6 +1961,116 @@ def ordered_parts(manifest, spliced=(), replaced=(), *, timeline=None, loop_trim
     return parts
 
 
+def _slice_parts_to_range(parts, in_frame, out_frame):
+    """Slice a list of `(entry, first, count, inserted[, label])` parts to `[in_frame, out_frame)`."""
+    total_frames = sum(part[2] for part in parts)
+    if out_frame > total_frames:
+        raise ValueError(
+            f"Export range out_frame ({out_frame}) exceeds timeline length ({total_frames} frames)."
+        )
+    sliced = []
+    cursor = 0
+    for part in parts:
+        entry, first, count, inserted = part[:4]
+        label = part[4] if len(part) > 4 else f"segment {entry['index'] if isinstance(entry, dict) and 'index' in entry else '?'}"
+        part_end = cursor + count
+        lo = max(in_frame, cursor)
+        hi = min(out_frame, part_end)
+        if hi > lo:
+            if entry is None or not entry.get("video"):
+                raise ValueError(
+                    f"Cannot export range [{in_frame}, {out_frame}): {label} has no saved frames."
+                )
+            sliced.append((entry, first + (lo - cursor), hi - lo, inserted))
+        cursor = part_end
+    if not sliced:
+        raise ValueError(f"Export range [{in_frame}, {out_frame}) contains no frames.")
+    return sliced
+
+
+def _leading_movie_frames(parts, in_frame):
+    """Count non-inserted Timeline movie frames strictly preceding `in_frame` in `parts`."""
+    movie = 0
+    cursor = 0
+    for part in parts:
+        count, inserted = part[2], part[3]
+        part_end = cursor + count
+        if cursor >= in_frame:
+            break
+        if not inserted:
+            movie += min(in_frame, part_end) - cursor
+        cursor = part_end
+    return movie
+
+
+def _virtual_parts_for_range(manifest, spliced, replaced, *, timeline=None, layout_spliced=None):
+    """Build full-timeline virtual parts for range slicing, preserving earlier inserting-bridge durations."""
+    spliced_for_layout = spliced if layout_spliced is None else layout_spliced
+    if timeline is None:
+        return ordered_parts(manifest, spliced_for_layout, replaced, timeline=None, loop_trim=False)
+    from . import timeline as rules
+
+    segments = manifest["segments"]
+    by_box = {(entry.get("timeline") or {}).get("box"): entry for entry in segments}
+    by_index = {entry["index"]: entry for entry in segments if "index" in entry}
+    inserting = [entry for entry in spliced_for_layout if (entry.get("timeline") or {}).get("mode", "insert") != "edit"]
+    editing = [entry for entry in spliced if (entry.get("timeline") or {}).get("mode") == "edit"]
+    leading = {entry["box"]: entry for entry in inserting}
+    all_replacing = [*editing, *replaced]
+    candidates = {entry["box"]: entry for entry in all_replacing}
+    box_indices = {box.id: idx for idx, box in enumerate(timeline.boxes)}
+    cuts = {}
+    for candidate in all_replacing:
+        after_idx = box_indices.get(candidate["box"])
+        if after_idx is None:
+            continue
+        before_idx = rules.previous_index(timeline, after_idx)
+        if before_idx is None:
+            label = candidate.get("candidate") or candidate.get("box")
+            raise ValueError(f"H3 Timeline: replacement {label} has no saved boxes on both sides")
+        record = candidate["timeline"]
+        cuts[after_idx] = (record["right"], cuts.get(after_idx, (0, 0))[1])
+        cuts[before_idx] = (cuts.get(before_idx, (0, 0))[0], record["left"])
+    ti_list = getattr(timeline, "trim_in", None) or []
+    to_list = getattr(timeline, "trim_out", None) or []
+    virtual_parts = []
+    for b_idx, box in enumerate(timeline.boxes):
+        box_id = box.id
+        entry = by_box.get(box_id) or by_index.get(b_idx + 1)
+        if box_id in leading:
+            virtual_parts.append((leading[box_id], 0, store.played_frames(leading[box_id]), True, f"bridge before {box_id}"))
+        if box_id in candidates:
+            virtual_parts.append((candidates[box_id], 0, store.played_frames(candidates[box_id]), False, f"bridge before {box_id}"))
+        start, end = cuts.get(b_idx, (0, 0))
+        if entry is not None:
+            total_played = store.played_frames(entry)
+            trim_in = 0
+            trim_end = total_played
+            if "stack" not in entry:
+                if b_idx < len(ti_list) and ti_list[b_idx]:
+                    trim_in = int(ti_list[b_idx])
+                if b_idx < len(to_list) and to_list[b_idx] is not None:
+                    trim_end = min(total_played, int(to_list[b_idx]))
+            first = trim_in + start
+            count = (trim_end - trim_in) - start - end
+            if count < 1:
+                raise ValueError(f"H3 Timeline: replacements leave no frame of segment {entry['index']}")
+            virtual_parts.append((entry, first, count, False, f"clip {b_idx + 1} ({box_id})"))
+        else:
+            vis = max(0, rules.visible_frames(timeline, b_idx) - start - end)
+            if vis > 0:
+                virtual_parts.append((None, 0, vis, False, f"clip {b_idx + 1} ({box_id})"))
+    return virtual_parts
+
+
+def _ordered_parts_for_range(manifest, spliced, replaced, in_frame, out_frame, *, timeline=None, layout_spliced=None):
+    """Build ordered video/audio parts sliced to `[in_frame, out_frame)`, allowing unrendered boxes outside the range."""
+    virtual_parts = _virtual_parts_for_range(
+        manifest, spliced, replaced, timeline=timeline, layout_spliced=layout_spliced
+    )
+    return _slice_parts_to_range(virtual_parts, in_frame, out_frame)
+
+
 def _entry_trim_bounds(entry, box_id, timeline=None, box_indices=None):
     """(base_in, visible_frames) for `entry` in its clip's local frame coordinates."""
     if "stack" in entry:
@@ -2017,7 +2127,7 @@ def audio_parts(manifest, ordered, *, timeline=None):
     return result
 
 
-def _soundtrack_audio(folder, soundtrack, parts, ordered, *, loop_wrap=False):
+def _soundtrack_audio(folder, soundtrack, parts, ordered, *, loop_wrap=False, movie_offset=0):
     """The `soundtrack` clips over `ordered`'s `audio_parts`, with each inserted bridge's own audio over the bridge: a
     bridge pushes the clips, so the box after it starts with the sound it has on the Timeline."""
     heard = []
@@ -2026,11 +2136,11 @@ def _soundtrack_audio(folder, soundtrack, parts, ordered, *, loop_wrap=False):
             part = {**part, "own": media.entry_audio_window(entry, first, count, store.load_waveform(folder, entry),
                                                             entry["audio_sample_rate"])}
         heard.append(part)
-    return audio_tracks.soundtrack_audio(soundtrack, heard, loop_wrap=loop_wrap)
+    return audio_tracks.soundtrack_audio(soundtrack, heard, loop_wrap=loop_wrap, movie_offset=movie_offset)
 
 
 def _assemble_routed_audio(folder, soundtrack, parts_for_soundtrack, ordered, *, loop_wrap=False, manifest=None,
-                           timeline=None, delivery=None):
+                           timeline=None, delivery=None, movie_offset=0):
     """Assemble final audio according to `delivery['audio_routing']` (`replace`, `mix`, `generated_only`),
     returning `(final_audio, generated_audio, soundtrack_slot_audios)`."""
     spec = delivery or {}
@@ -2049,9 +2159,11 @@ def _assemble_routed_audio(folder, soundtrack, parts_for_soundtrack, ordered, *,
     slot_audios = {}
     if need_st:
         parts = parts_for_soundtrack if parts_for_soundtrack is not None else audio_parts(manifest, ordered, timeline=timeline)
-        st_audio = _soundtrack_audio(folder, soundtrack, parts, ordered, loop_wrap=loop_wrap)
+        st_audio = _soundtrack_audio(folder, soundtrack, parts, ordered, loop_wrap=loop_wrap, movie_offset=movie_offset)
         if need_stems:
-            slot_audios = audio_tracks.soundtrack_slot_audios(soundtrack, parts, loop_wrap=loop_wrap)
+            slot_audios = audio_tracks.soundtrack_slot_audios(
+                soundtrack, parts, loop_wrap=loop_wrap, movie_offset=movie_offset
+            )
     final_audio = media.mix_audio_buses(
         gen_audio,
         st_audio,
@@ -2239,7 +2351,7 @@ def write_previews(folder, manifest, candidate, crf, spliced=(), soundtrack=()):
 
 def rebuild_full_video(folder, name, manifest, crf, spliced=(), soundtrack=(), *, managed_owner=None, replaced=(),
                        background=False, kind="full", restack=None, blend_seams=None, preset=None, loop_trim=False,
-                       timeline=None, delivery=None, check_cancel=None):
+                       timeline=None, delivery=None, check_cancel=None, layout_spliced=None):
     """Joins the saved segments, each `spliced` bridge before the segment of its box and each `replaced` candidate in
     place of the frames it covers. With `soundtrack` clips (`audio_tracks.marked`), it routes audio according to
     `delivery['audio_routing']` (`replace`, `mix`, or `generated_only`).
@@ -2290,11 +2402,13 @@ def rebuild_full_video(folder, name, manifest, crf, spliced=(), soundtrack=(), *
         if background:
             plan, note = _plan_full_video(folder, name, manifest, effective_crf, spliced, soundtrack, replaced,
                                           defer_audio=True, blend_seams=blend_seams, preset=preset,
-                                          loop_trim=effective_loop_trim, timeline=timeline, delivery=spec)
+                                          loop_trim=effective_loop_trim, timeline=timeline, delivery=spec,
+                                          layout_spliced=layout_spliced)
         else:
             plan, note = _plan_full_video(folder, name, manifest, effective_crf, spliced, soundtrack, replaced,
                                           blend_seams=blend_seams, preset=preset,
-                                          loop_trim=effective_loop_trim, timeline=timeline, delivery=spec)
+                                          loop_trim=effective_loop_trim, timeline=timeline, delivery=spec,
+                                          layout_spliced=layout_spliced)
         if plan is not None:
             plan["kind"] = kind if spec.get("is_default_mp4", True) else "delivery"
             plan["restack"] = restack
@@ -2390,15 +2504,22 @@ def _notify(name):
 
 
 def _plan_full_video(folder, name, manifest, crf, spliced, soundtrack, replaced, *, defer_audio=False,
-                     blend_seams=True, preset="medium", loop_trim=False, timeline=None, delivery=None):
+                     blend_seams=True, preset="medium", loop_trim=False, timeline=None, delivery=None,
+                     layout_spliced=None):
     """(what to encode, None), or (None, why the full video can't be built). Holds no files open."""
     spec = delivery or media.resolve_delivery_spec(None, default_crf=crf, check_available=False)
     dkey = media.delivery_fingerprint_key(spec)
+    in_frame = spec.get("in_frame")
+    out_frame = spec.get("out_frame")
+    has_range = in_frame is not None and out_frame is not None
+    if has_range:
+        loop_trim = False
     segments = manifest["segments"]
-    if not segments:
+    if not segments and not (has_range and spliced):
         return None, "Full video not rebuilt: no segments are saved."
-    if [e["index"] for e in segments] != list(range(1, len(segments) + 1)):
-        return None, "Full video not rebuilt: generate the missing earlier boxes first."
+    if not (has_range and timeline is not None):
+        if [e["index"] for e in segments] != list(range(1, len(segments) + 1)):
+            return None, "Full video not rebuilt: generate the missing earlier boxes first."
     missing = [str(e["index"]) for e in segments if not e.get("video")]
     if missing:
         return None, (f"Full video not rebuilt: {_plural(len(missing), 'segment')} {', '.join(missing)} "
@@ -2419,7 +2540,15 @@ def _plan_full_video(folder, name, manifest, crf, spliced, soundtrack, replaced,
                                                             blend_seams=True, loop_trim=loop_trim,
                                                             cut_transitions=ct_fp, delivery_key=dkey))
     try:
-        ordered = ordered_parts(manifest, spliced, replaced, timeline=timeline, loop_trim=loop_trim)
+        if has_range:
+            virtual_parts = _virtual_parts_for_range(
+                manifest, spliced, replaced, timeline=timeline, layout_spliced=layout_spliced
+            )
+            ordered = _slice_parts_to_range(virtual_parts, in_frame, out_frame)
+            movie_offset = _leading_movie_frames(virtual_parts, in_frame)
+        else:
+            ordered = ordered_parts(manifest, spliced, replaced, timeline=timeline, loop_trim=loop_trim)
+            movie_offset = 0
     except ValueError as error:
         return None, _not_rebuilt(error)
     raw_seams = _video_seams(folder, ordered)
@@ -2437,6 +2566,7 @@ def _plan_full_video(folder, name, manifest, crf, spliced, soundtrack, replaced,
             copy.deepcopy(ordered),
             copy.deepcopy(manifest),
             timeline,
+            movie_offset,
         )
     else:
         try:
@@ -2449,6 +2579,7 @@ def _plan_full_video(folder, name, manifest, crf, spliced, soundtrack, replaced,
                 manifest=manifest,
                 timeline=timeline,
                 delivery=spec,
+                movie_offset=movie_offset,
             )
         except ValueError as error:
             return None, _not_rebuilt(error)
@@ -2459,6 +2590,7 @@ def _plan_full_video(folder, name, manifest, crf, spliced, soundtrack, replaced,
         transitions=raw_transitions if has_active_transitions else None,
     )
     return {"folder": folder, "name": name, "manifest": manifest, "segments": copy.deepcopy(segments),
+            "segment_indices": [seg["index"] for seg in segments] if has_range else None,
             "bridges": [copy.deepcopy(entry) for entry in [*spliced, *replaced]], "sources": sources,
             "fingerprint": fingerprint, "master_fingerprint": master_fingerprint,
             "blend_seams": blend_seams, "preset": preset, "has_active_seams": has_active_seams,
@@ -2536,6 +2668,7 @@ def _finish_full_video(plan):
         soundtrack, parts_for_soundtrack, ordered = deferred[:3]
         deferred_manifest = deferred[3] if len(deferred) > 3 else plan.get("manifest")
         deferred_timeline = deferred[4] if len(deferred) > 4 else None
+        deferred_movie_offset = deferred[5] if len(deferred) > 5 else 0
         try:
             audio, gen_audio, slot_audios = _assemble_routed_audio(
                 folder,
@@ -2546,6 +2679,7 @@ def _finish_full_video(plan):
                 manifest=deferred_manifest,
                 timeline=deferred_timeline,
                 delivery=spec,
+                movie_offset=deferred_movie_offset,
             )
         except ValueError as error:
             return _not_rebuilt(error)
@@ -2597,7 +2731,12 @@ def _finish_full_video(plan):
         latest = store.load_manifest(folder)
         restack = plan.get("restack")
         view = restack(folder, latest, plan["crf"], make=False) if restack is not None else latest
-        joined = [entry for entry in view["segments"] if 1 <= entry["index"] <= len(plan["segments"])]
+        plan_indices = plan.get("segment_indices")
+        if plan_indices is not None:
+            index_set = set(plan_indices)
+            joined = [entry for entry in view["segments"] if entry["index"] in index_set]
+        else:
+            joined = [entry for entry in view["segments"] if 1 <= entry["index"] <= len(plan["segments"])]
         if (joined != plan["segments"] or store.full_video_fingerprint(
                 folder, {**view, "segments": joined}, plan["bridges"], plan["sources"],
                 blend_seams=verify_blend, loop_trim=loop_trim, cut_transitions=ct_fp, delivery_key=dkey) != expected_fp):

@@ -679,12 +679,12 @@ def _takes(folder, timeline, manifest, clip_id):
     return found, waiting_ids
 
 
-def waiting(folder, timeline, manifest, count):
-    """Notes naming the other videos of the first `count` clips that have no take yet."""
+def waiting(folder, timeline, manifest, count, *, indices=None):
+    """Notes naming the other videos of the first `count` clips (or `indices` when given) that have no take yet."""
     return [
         f"Clip {index + 1}'s video {layers.label(timeline, index, video)} has no take yet."
         for index, clip in enumerate(timeline.boxes[:count])
-        if clip.id in timeline.layers
+        if (indices is None or index in indices) and clip.id in timeline.layers
         for video in _takes(folder, timeline, manifest, clip.id)[1]
     ]
 
