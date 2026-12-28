@@ -413,7 +413,7 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
             return None
         if rules.previous_index(parsed, cidx) != pidx or parsed.boxes[cidx].cut:
             return None
-        if int(centry.get('context_frames') or 0) <= 0:
+        if not media.continuation_seam_eligible(pentry, centry):
             return None
         if psrc['first'] + (prev_row['outputEnd'] - prev_row['outputStart']) != store.played_frames(pentry):
             return None

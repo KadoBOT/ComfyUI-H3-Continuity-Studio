@@ -1119,11 +1119,11 @@ def _apply_continuity_metadata(
     out_entry["frames"] = out_ctx + visible
     out_entry["played"] = visible
     if out_ctx > 0:
+        if main_entry.get("carried_from"):
+            out_entry["carried_from"] = main_entry["carried_from"]
         if incoming_audio_intact:
             if main_entry.get("carried_audio"):
                 out_entry["carried_audio"] = bool(main_entry["carried_audio"])
-            if main_entry.get("carried_from"):
-                out_entry["carried_from"] = main_entry["carried_from"]
             if main_entry.get("audio_pin") is not None:
                 out_entry["audio_pin"] = copy.deepcopy(main_entry["audio_pin"])
         overlap_meta = _stack_overlap_meta(folder, base_dir, main_entry)
