@@ -335,5 +335,397 @@ class OptInContinuationModelCompatibilityTests(unittest.TestCase):
         self.assertIn('io.Boolean.Input("seam_lora_scoped", default=False', nodes_src)
 
 
+class DiTLoRARuntimePlanAndFullHorizonTests(unittest.TestCase):
+    def test_train_cli_runtime_override_flags_resolve_into_plan(self) -> None:
+        from tools.training import train as train_mod
+
+        parser = train_mod.build_parser()
+        args = parser.parse_args(
+            [
+                "--config",
+                str(CONFIGS_DIR / "antiburn_universal_lora.yaml"),
+                "--precision",
+                "fp16",
+                "--vram-budget-gb",
+                "16",
+                "--no-block-streaming",
+                "--dry-run",
+            ]
+        )
+        recipe = train_cfg.load_recipe(args.config)
+        plan = train_cfg.resolve_runtime_plan(
+            recipe,
+            gpu_info=train_cfg.GPUInfo(cuda_available=True, vram_gb=80.0, compute_capability=(9, 0), bf16_supported=True),
+            overrides={
+                "precision": args.precision,
+                "vram_budget_gb": args.vram_budget_gb,
+                "block_streaming": args.block_streaming,
+            },
+        )
+        self.assertEqual(plan.precision, "fp16")
+        self.assertEqual(plan.vram_gb, 16.0)
+        self.assertFalse(plan.block_streaming)
+        self.assertEqual(plan.gpu_resident_suffix_blocks, 50)
+        self.assertEqual(plan.spatial_tile_cap, (12, 16))
+
+        rc = training_cli.main(
+            [
+                "train",
+                "--config",
+                str(CONFIGS_DIR / "antiburn_universal_lora.yaml"),
+                "--precision",
+                "fp32",
+                "--vram-budget-gb",
+                "16",
+                "--block-streaming",
+                "--dry-run",
+            ]
+        )
+        self.assertEqual(rc, 0)
+
+    def test_from_safetensors_honors_explicit_runtime_plan_without_cuda_probing(self) -> None:
+        from tools.training import h3_standalone_models as h3m
+
+        class _TinyStandaloneDiT(h3m.StandaloneMiniMaxH3DiT):
+            def __init__(self, num_layers: int = 50, adaln_curve_grid: int = 16, time_embed_dim: int = 4):
+                torch.nn.Module.__init__(self)
+                self.hidden_size = 8
+                self.patch_size = (1, 2, 2)
+                self.sigma_shift_video = 12.0
+                self.sigma_shift_audio = 3.0
+                self.video_patch_proj = torch.nn.Linear(96, 8, bias=True)
+                self.audio_patch_proj = torch.nn.Linear(32, 8, bias=True)
+                self.register_buffer("adaln_t_table", torch.empty(adaln_curve_grid, time_embed_dim, dtype=torch.float32))
+                self.rope = torch.nn.Module()
+                self.rope.register_buffer("inv_freq", torch.empty(16, dtype=torch.float32))
+                self.blocks = torch.nn.ModuleList(
+                    [
+                        h3m.StandaloneDiTBlock(hidden=8, heads=2, head_dim=4, ffn=16, t_dim=time_embed_dim)
+                        for _ in range(num_layers)
+                    ]
+                )
+                self.final_layer = h3m.StandaloneFinalLayer(hidden=8, t_dim=time_embed_dim, video_dim=96, audio_dim=32)
+                self.use_checkpointing = True
+                self.grad_from_block = 20
+                self.cpu_offload_before_block = 0
+                self.compute_dtype = None
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ckpt = Path(tmp) / "tiny_dit.safetensors"
+            template = _TinyStandaloneDiT(num_layers=50, adaln_curve_grid=16, time_embed_dim=4)
+            save_file({k: v.detach().cpu().contiguous() for k, v in template.state_dict().items()}, str(ckpt))
+
+            # Explicit RuntimePlan parameters must skip CUDA VRAM probing entirely.
+            with (
+                mock.patch.object(torch.cuda, "is_available", return_value=True),
+                mock.patch.object(
+                    torch.cuda,
+                    "get_device_properties",
+                    side_effect=AssertionError("CUDA VRAM should not be re-probed when RuntimePlan params are explicit"),
+                ),
+            ):
+                loaded_fp8 = _TinyStandaloneDiT.from_safetensors(
+                    str(ckpt),
+                    device="cpu",
+                    grad_from_block=26,
+                    compute_dtype=torch.bfloat16,
+                    cpu_offload_before_block=32,
+                    fp8_frozen_blocks=True,
+                )
+            self.assertEqual(loaded_fp8.grad_from_block, 26)
+            self.assertEqual(loaded_fp8.compute_dtype, torch.bfloat16)
+            self.assertEqual(loaded_fp8.cpu_offload_before_block, 32)
+            self.assertEqual(loaded_fp8.blocks[0].attn.qkv_proj.weight.dtype, torch.float8_e4m3fn)
+            self.assertNotEqual(loaded_fp8.blocks[0].adaln_proj.linear.weight.dtype, torch.float8_e4m3fn)
+
+            # Explicit fp8_frozen_blocks=False keeps original non-FP8 weights.
+            loaded_bf16 = _TinyStandaloneDiT.from_safetensors(
+                str(ckpt),
+                device="cpu",
+                grad_from_block=20,
+                compute_dtype=torch.float32,
+                cpu_offload_before_block=0,
+                fp8_frozen_blocks=False,
+            )
+            self.assertEqual(loaded_bf16.compute_dtype, torch.float32)
+            self.assertEqual(loaded_bf16.cpu_offload_before_block, 0)
+            self.assertEqual(loaded_bf16.blocks[0].attn.qkv_proj.weight.dtype, torch.float32)
+
+            # Backward-compatible direct caller without RuntimePlan params leaves compute_dtype=None on CPU.
+            loaded_default = _TinyStandaloneDiT.from_safetensors(str(ckpt), device="cpu")
+            self.assertIsNone(loaded_default.compute_dtype)
+            self.assertEqual(loaded_default.cpu_offload_before_block, 0)
+
+    def test_forward_video_continuation_respects_explicit_compute_dtype_and_skips_fp16_probe(self) -> None:
+        from tools.training import h3_standalone_models as h3m
+
+        class _MiniDiT(h3m.StandaloneMiniMaxH3DiT):
+            def __init__(self):
+                torch.nn.Module.__init__(self)
+                self.hidden_size = 8
+                self.patch_size = (1, 2, 2)
+                self.sigma_shift_video = 12.0
+                self.sigma_shift_audio = 3.0
+                self.video_patch_proj = torch.nn.Linear(96, 8, bias=True)
+                self.audio_patch_proj = torch.nn.Linear(32, 8, bias=True)
+                self.register_buffer("adaln_t_table", torch.zeros(16, 4, dtype=torch.float32))
+                self.rope = torch.nn.Module()
+                self.rope.register_buffer("inv_freq", torch.ones(16, dtype=torch.float32))
+                self.blocks = torch.nn.ModuleList([])
+                self.final_layer = h3m.StandaloneFinalLayer(hidden=8, t_dim=4, video_dim=96, audio_dim=32)
+                self.use_checkpointing = False
+                self.grad_from_block = 0
+                self.cpu_offload_before_block = 0
+                self.compute_dtype = None
+
+        z = torch.randn(1, 24, 4, 4, 4)
+        mask = torch.ones(1, 1, 4, 4, 4)
+        mask[:, :, :2] = 0.0
+
+        # Pre-Ampere plan with explicit compute_dtype=bfloat16 must NOT run recursive FP16 probe.
+        model_bf16 = _MiniDiT()
+        model_bf16.compute_dtype = torch.bfloat16
+        call_count = 0
+        orig_forward = _MiniDiT.forward_video_continuation
+
+        def _counting_forward(self_m, *args, **kwargs):
+            nonlocal call_count
+            call_count += 1
+            return orig_forward(self_m, *args, **kwargs)
+
+        with (
+            mock.patch.object(_MiniDiT, "forward_video_continuation", _counting_forward),
+            mock.patch.object(torch.cuda, "is_available", return_value=True),
+            mock.patch.object(torch.cuda, "get_device_capability", return_value=(7, 5)),
+        ):
+            out = model_bf16.forward_video_continuation(z, 0.5, mask)
+        self.assertEqual(call_count, 1)
+        self.assertEqual(model_bf16.compute_dtype, torch.bfloat16)
+        self.assertTrue(torch.isfinite(out).all())
+
+        # CPU plan with explicit compute_dtype=float32 stays float32.
+        model_fp32 = _MiniDiT()
+        model_fp32.compute_dtype = torch.float32
+        out_fp32 = model_fp32.forward_video_continuation(z, 0.5, mask)
+        self.assertEqual(model_fp32.compute_dtype, torch.float32)
+        self.assertTrue(torch.isfinite(out_fp32).all())
+
+    def test_full_horizon_windowing_ctx_sampling_and_seam_weights(self) -> None:
+        from tools.training import train as train_mod
+
+        clips = [
+            torch.randn(1, 24, 17, 16, 24),
+            torch.randn(1, 24, 22, 16, 24),
+            torch.randn(1, 24, 30, 15, 23),
+            torch.randn(1, 24, 10, 16, 24),  # too short, skipped
+        ]
+        wins = train_mod._prep_dit_windows(clips, spatial_tile_cap=(12, 16), max_tokens=22)
+        self.assertEqual(len(wins), 3)
+        self.assertEqual(tuple(wins[0].shape), (1, 24, 17, 12, 16))
+        self.assertEqual(tuple(wins[1].shape), (1, 24, 22, 12, 16))
+        self.assertEqual(tuple(wins[2].shape), (1, 24, 22, 12, 16))
+
+        # Dynamic context selection includes both 7 and 12 for 17- and 22-token clips
+        self.assertEqual(train_mod._valid_ctx_tokens(12, (7, 12)), [7])
+        self.assertEqual(train_mod._valid_ctx_tokens(17, (7, 12)), [7, 12])
+        self.assertEqual(train_mod._valid_ctx_tokens(22, (7, 12)), [7, 12])
+
+        # Seam weights with tail tokens: normalized to mean 1.0, seam > 1.0, tail < 1.0
+        tok_w_tail, span_tail = train_mod._compute_seam_token_weights(10, 5, 1.5, device=torch.device("cpu"))
+        self.assertEqual(span_tail, 5)
+        self.assertAlmostEqual(float(tok_w_tail.mean().item()), 1.0, places=5)
+        self.assertGreater(float(tok_w_tail[0, 0, 0, 0, 0].item()), 1.0)
+        self.assertLess(float(tok_w_tail[0, 0, -1, 0, 0].item()), 1.0)
+        self.assertAlmostEqual(
+            float(tok_w_tail[0, 0, 0, 0, 0].item() / tok_w_tail[0, 0, -1, 0, 0].item()),
+            1.5,
+            places=5,
+        )
+
+        # Seam weights when seam_span covers all post-seam tokens: NOT reset to 1.0
+        tok_w_full, span_full = train_mod._compute_seam_token_weights(5, 5, 1.5, device=torch.device("cpu"))
+        self.assertEqual(span_full, 5)
+        self.assertAlmostEqual(float(tok_w_full.min().item()), 1.5, places=5)
+        self.assertAlmostEqual(float(tok_w_full.max().item()), 1.5, places=5)
+
+    def test_dit_hf_overshoot_loss_penalizes_horizontal_and_vertical_gradients(self) -> None:
+        from tools.training import train as train_mod
+
+        base = torch.zeros(1, 4, 5, 8, 8)
+        self.assertAlmostEqual(float(train_mod._compute_dit_hf_overshoot_loss(base, base).item()), 0.0, places=6)
+
+        # Horizontal-only oscillation
+        horiz = base.clone()
+        horiz[:, :, :, :, ::2] = 1.0
+        horiz[:, :, :, :, 1::2] = -1.0
+        loss_h = float(train_mod._compute_dit_hf_overshoot_loss(horiz, base).item())
+        self.assertGreater(loss_h, 0.0)
+
+        # Vertical-only oscillation
+        vert = base.clone()
+        vert[:, :, :, ::2, :] = 1.0
+        vert[:, :, :, 1::2, :] = -1.0
+        loss_v = float(train_mod._compute_dit_hf_overshoot_loss(vert, base).item())
+        self.assertGreater(loss_v, 0.0)
+        self.assertAlmostEqual(loss_h, loss_v, places=5)
+
+        # No penalty when predicted gradients are smaller than target gradients
+        self.assertAlmostEqual(float(train_mod._compute_dit_hf_overshoot_loss(base, vert).item()), 0.0, places=6)
+
+    def test_train_dit_lora_forwards_runtime_plan_samples_multi_ctx_and_reports_euler_metrics(self) -> None:
+        from tools.training import h3_standalone_models as h3m
+        from tools.training import train as train_mod
+
+        recipe = train_cfg.load_recipe(CONFIGS_DIR / "antiburn_universal_lora.yaml")
+        # Keep the CPU integration test fast while exercising all features
+        fast_training = dict(recipe.training)
+        fast_training["steps"] = 12
+        fast_training["steps_16gb"] = 12
+        fast_eval = dict(recipe.evaluation)
+        fast_eval["max_eval_windows"] = 2
+        fast_eval["max_eval_windows_16gb"] = 2
+        fast_recipe = train_cfg.TrainingRecipe(
+            schema_version=recipe.schema_version,
+            name=recipe.name,
+            description=recipe.description,
+            kind=recipe.kind,
+            artifact=recipe.artifact,
+            base_checkpoints=recipe.base_checkpoints,
+            dataset=recipe.dataset,
+            runtime=recipe.runtime,
+            model=recipe.model,
+            training=fast_training,
+            evaluation=fast_eval,
+            source_path=recipe.source_path,
+        )
+
+        # Construct a resolved RuntimePlan simulating 16 GB settings but running on CPU device
+        plan = train_cfg.RuntimePlan(
+            environment="cpu",
+            device="cpu",
+            precision="fp32",
+            block_streaming=True,
+            activation_checkpointing=True,
+            gpu_resident_suffix_blocks=18,
+            spatial_tile_cap=(12, 16),
+            hf_cache_dir=".tmp/hf_cache",
+            output_dir=".tmp/training_out/test_dit",
+            seed=42,
+            vram_gb=16.0,
+        )
+
+        seen_train_ctx: set[int] = set()
+        seen_eval_ctx: set[int] = set()
+        seen_eval_sigmas: list[float] = []
+        captured_loader_kwargs: dict[str, object] = {}
+
+        class _FakeAttn(torch.nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.qkv_proj = torch.nn.Linear(24, 24, bias=False)
+                self.out_proj = torch.nn.Linear(24, 24, bias=False)
+
+        class _FakeBlock(torch.nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.attn = _FakeAttn()
+
+        class _FakeDiT(torch.nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.blocks = torch.nn.ModuleList([_FakeBlock() for _ in range(50)])
+                self.grad_from_block = 0
+                self.use_checkpointing = False
+                self.compute_dtype = None
+                self.cpu_offload_before_block = 0
+
+            def forward_video_continuation(self, video_x, sigma_v, denoise_mask):
+                c_tok = int((denoise_mask[0, 0, :, 0, 0] == 0.0).sum().item())
+                if torch.is_grad_enabled():
+                    seen_train_ctx.add(c_tok)
+                else:
+                    seen_eval_ctx.add(c_tok)
+                    seen_eval_sigmas.append(float(sigma_v))
+                # Route through one target block's LoRA-wrapped projections so gradients flow cleanly
+                x = video_x.permute(0, 2, 3, 4, 1)
+                for b_idx in fast_recipe.model["target_blocks"]:
+                    attn = self.blocks[b_idx].attn
+                    x = x + 0.01 * attn.out_proj(attn.qkv_proj(x))
+                return x.permute(0, 4, 1, 2, 3) * denoise_mask.float()
+
+        fake_dit = _FakeDiT()
+
+        def _fake_from_safetensors(ckpt_path, device="cuda", **kwargs):
+            captured_loader_kwargs["ckpt_path"] = ckpt_path
+            captured_loader_kwargs["device"] = str(device)
+            captured_loader_kwargs.update(kwargs)
+            fake_dit.grad_from_block = int(kwargs.get("grad_from_block", 20))
+            fake_dit.compute_dtype = kwargs.get("compute_dtype")
+            fake_dit.cpu_offload_before_block = int(kwargs.get("cpu_offload_before_block", 0))
+            return fake_dit
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ds_path = Path(tmp) / "synthetic_dataset.pt"
+            torch.manual_seed(123)
+            torch.save(
+                {
+                    "clips": [
+                        {"video": torch.randn(1, 24, 17, 16, 24), "split": "train"},
+                        {"video": torch.randn(1, 24, 22, 16, 24), "split": "train"},
+                        {"video": torch.randn(1, 24, 17, 16, 24), "split": "test"},
+                        {"video": torch.randn(1, 24, 22, 16, 24), "split": "test"},
+                    ],
+                    "meta": {},
+                },
+                str(ds_path),
+            )
+            out_dir = Path(tmp) / "out"
+            train_mod.seed_everything(42)
+
+            with (
+                mock.patch.object(train_mod, "_download_checkpoint", return_value="fake_dit.safetensors"),
+                mock.patch.object(h3m.StandaloneMiniMaxH3DiT, "from_safetensors", side_effect=_fake_from_safetensors),
+            ):
+                out_path, metrics = train_mod.train_dit_lora(fast_recipe, plan, ds_path, out_dir)
+
+            # Verify RuntimePlan forwarding into from_safetensors
+            self.assertEqual(captured_loader_kwargs["grad_from_block"], min(fast_recipe.model["target_blocks"]))
+            self.assertEqual(captured_loader_kwargs["compute_dtype"], torch.float32)
+            self.assertEqual(captured_loader_kwargs["fp8_frozen_blocks"], True)
+            self.assertEqual(captured_loader_kwargs["cpu_offload_before_block"], 32)
+            self.assertTrue(fake_dit.use_checkpointing)
+
+            # Verify both 7-token and 12-token context regimes were exercised in train and eval
+            self.assertEqual(seen_train_ctx, {7, 12})
+            self.assertEqual(seen_eval_ctx, {7, 12})
+            for expected_euler_sigma in (0.75, 0.50, 0.25):
+                self.assertIn(expected_euler_sigma, seen_eval_sigmas)
+
+            # Verify Euler rollout metrics are present and finite
+            for k in (
+                "val_euler_x0_mse_before",
+                "val_euler_x0_mse_after",
+                "val_euler_cross_seam_velocity_l1_before",
+                "val_euler_cross_seam_velocity_l1_after",
+                "val_euler_hf_grad_ratio_before",
+                "val_euler_hf_grad_ratio_after",
+            ):
+                self.assertIn(k, metrics)
+                self.assertTrue(torch.isfinite(torch.tensor(float(metrics[k]))))
+
+            # Verify exported ComfyUI LoRA format is unchanged and valid
+            self.assertTrue(out_path.is_file())
+            from safetensors.torch import load_file
+
+            sd = load_file(str(out_path), device="cpu")
+            info = train_pkg.validate_comfyui_lora_keys(
+                sd,
+                expected_blocks=fast_recipe.model["target_blocks"],
+                expected_projections=fast_recipe.model["target_projections"],
+                expected_rank=fast_recipe.model["lora_rank"],
+            )
+            self.assertEqual(info["ranks"], [fast_recipe.model["lora_rank"]])
+
+
 if __name__ == "__main__":
     unittest.main()
