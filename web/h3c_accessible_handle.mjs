@@ -21,6 +21,7 @@ const CSS = `
 .h3ct-fade-handle:focus-visible,
 .h3ct-playhead-handle:focus-visible,
 .h3cet-edge-handle:focus-visible,
+.h3cet-audio-handle:focus-visible,
 .h3ct-audio-handle:focus-visible {
   outline: 2px solid #ffd166 !important;
   outline-offset: 1px;
@@ -30,10 +31,12 @@ const CSS = `
 .h3ct-handle:focus-visible,
 .h3ct-seam-handle:focus-visible,
 .h3cet-edge-handle:focus-visible,
+.h3cet-audio-handle:focus-visible,
 .h3ct-audio-handle:focus-visible {
   background: rgba(255, 209, 102, 0.45) !important;
 }
 .h3cet-edge-handle:focus-visible::after,
+.h3cet-audio-handle:focus-visible::after,
 .h3ct-track-clip .h3ct-handle:focus-visible::after {
   opacity: 1 !important;
   background: #ffd166 !important;
