@@ -4,7 +4,7 @@ import {icon} from './h3c_icons.mjs?v=25a0c476d0fe';
 import {ensureFocusStyle} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {bindTablist} from './h3c_a11y.mjs?v=86429c164546';
 import {createModalFocusManager} from './h3c_focus_trap.mjs?v=a396242629cf';
-import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=ac2774178978';
+import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=7839f0d46cac';
 
 let nextLibraryId = 0;
 
