@@ -1986,6 +1986,11 @@ def _generated_audio(folder, parts, *, loop_wrap=False, manifest=None, timeline=
     cut_audio = []
     prev_was_bridge = False
     tr_by_box = ct.by_before(getattr(timeline, "cut_transitions", None)) if timeline is not None else {}
+    active_bridge_boxes = {
+        bridge["before"]
+        for bridge in getattr(timeline, "all_bridges", ()) or ()
+        if isinstance(bridge, dict) and bridge.get("bypass") is not True
+    } if timeline is not None else set()
     segments = (manifest or {}).get("segments") or []
     by_box = {(e.get("timeline") or {}).get("box"): e for e in segments}
     box_indices = {box.id: idx for idx, box in enumerate(timeline.boxes)} if timeline is not None else {}
@@ -2039,7 +2044,8 @@ def _generated_audio(folder, parts, *, loop_wrap=False, manifest=None, timeline=
         box_id = rec.get("box") if not is_bridge else None
         tr = tr_by_box.get(box_id) if box_id else None
         ca = None
-        if len(items) > 0 and not is_bridge and not prev_was_bridge and ct.is_audio_active(tr):
+        if (len(items) > 0 and not is_bridge and not prev_was_bridge
+                and box_id not in active_bridge_boxes and ct.is_audio_active(tr)):
             ca = {
                 "offset_frames": int(tr.get("audio_offset") or 0),
                 "crossfade_frames": int(tr.get("audio_crossfade") or 0),

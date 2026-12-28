@@ -207,7 +207,8 @@ class CutTransitionsSchemaTests(unittest.TestCase):
         parsed2 = _parse_cut_transitions_compat(bypassed_tr)
         self.assertTrue(parsed2[0]["bypass"])
 
-        # Active bridge + active audio-only J/L split (type="none") -> error
+        # Active bridge + audio-only J/L split (type="none") -> allowed at parse time for backwards compatibility
+        # with saved timelines and Web UI parity (audio assembly silently ignores cut_audio across active bridges)
         audio_only = _two_clip_timeline(
             requires=[cut_transitions.FEATURE, "join-bridges-1"],
             bridges=[{"before": "b2", "mode": "edit", "left_frames": 10, "right_frames": 10, "prompt": "pan"}],
@@ -215,46 +216,9 @@ class CutTransitionsSchemaTests(unittest.TestCase):
                 {"before": "b2", "type": "none", "frames": 0, "audio_offset": -12, "audio_crossfade": 6}
             ],
         )
-        with self.assertRaisesRegex(ValueError, "conflicts with an active AI bridge"):
-            _parse_cut_transitions_compat(audio_only)
-
-        # Active bridge + bypassed audio-only J/L split -> allowed
-        bypassed_audio_only = _two_clip_timeline(
-            requires=[cut_transitions.FEATURE, "join-bridges-1"],
-            bridges=[{"before": "b2", "mode": "edit", "left_frames": 10, "right_frames": 10, "prompt": "pan"}],
-            cut_transitions=[
-                {
-                    "before": "b2",
-                    "type": "none",
-                    "frames": 0,
-                    "audio_offset": -12,
-                    "audio_crossfade": 6,
-                    "bypass": True,
-                }
-            ],
-        )
-        parsed3 = _parse_cut_transitions_compat(bypassed_audio_only)
-        self.assertTrue(parsed3[0]["bypass"])
-
-        # Bypassed bridge + active audio-only J/L split -> allowed
-        bypassed_bridge_audio = _two_clip_timeline(
-            requires=[cut_transitions.FEATURE, "join-bridges-1"],
-            bridges=[
-                {
-                    "before": "b2",
-                    "mode": "edit",
-                    "left_frames": 10,
-                    "right_frames": 10,
-                    "prompt": "pan",
-                    "bypass": True,
-                }
-            ],
-            cut_transitions=[
-                {"before": "b2", "type": "none", "frames": 0, "audio_offset": -12, "audio_crossfade": 6}
-            ],
-        )
-        parsed4 = _parse_cut_transitions_compat(bypassed_bridge_audio)
-        self.assertEqual(parsed4[0]["audio_offset"], -12)
+        parsed3 = _parse_cut_transitions_compat(audio_only)
+        self.assertEqual(parsed3[0]["audio_offset"], -12)
+        self.assertEqual(parsed3[0]["audio_crossfade"], 6)
 
     def test_full_video_fingerprint_changes_with_cut_transitions(self):
         try:
@@ -1127,6 +1091,74 @@ class CutTransitionsMediaAudioTests(unittest.TestCase):
                 timeline=timeline,
             )
             self.assertIsNone(captured[-1])
+
+            # 4) Active bridge declared in timeline.all_bridges (even without a spliced entry) -> skips cut_audio
+            tl_active_br = SimpleNamespace(
+                boxes=[SimpleNamespace(id="b1"), SimpleNamespace(id="b2")],
+                all_bridges=[{"before": "b2", "mode": "edit"}],
+                cut_transitions=timeline.cut_transitions,
+            )
+            nodes._generated_audio("/tmp", [(entry_a, 0, 48, False), (entry_b, 0, 48, False)], timeline=tl_active_br)
+            self.assertIsNone(captured[-1])
+
+            # 5) Bypassed bridge in timeline.all_bridges -> still attaches cut_audio
+            tl_bypassed_br = SimpleNamespace(
+                boxes=[SimpleNamespace(id="b1"), SimpleNamespace(id="b2")],
+                all_bridges=[{"before": "b2", "mode": "edit", "bypass": True}],
+                cut_transitions=timeline.cut_transitions,
+            )
+            nodes._generated_audio("/tmp", [(entry_a, 0, 48, False), (entry_b, 0, 48, False)], timeline=tl_bypassed_br)
+            self.assertIsNotNone(captured[-1])
+            self.assertEqual(captured[-1][1], {"offset_frames": -12, "crossfade_frames": 4})
+
+    def test_assemble_audio_real_end_when_short_clip_consumed_by_head_def(self):
+        try:
+            import torch
+            from h3_continuity import media
+        except ImportError:
+            self.skipTest("torch not installed")
+
+        from unittest import mock
+
+        sr = 24000
+        # Clip B has 12 visible frames (orig_starts[1]=2.0s, orig_ends[1]=2.5s) and a -12f J-cut (seg_s=1.5s),
+        # while Clip C has a -12f J-cut (seg_e=2.0s == orig_starts[1]), so B's entire span [1.5s, 2.0s) is head_def.
+        # B's waveform is only 2000 samples (< head_def=12000), so take_head=2000 < head_def and avail_main=0.
+        a = torch.full((2, sr * 2), 0.5, dtype=torch.float32)
+        b_short = torch.full((2, 2000), 0.8, dtype=torch.float32)
+        c = torch.full((2, sr * 2), -0.6, dtype=torch.float32)
+        parts = [
+            (48, 0, a, sr, None, None),
+            (12, 0, b_short, sr, None, {"offset_frames": -12, "crossfade_frames": 0}),
+            (48, 0, c, sr, None, {"offset_frames": -12, "crossfade_frames": 0}),
+        ]
+        out, out_sr = media.assemble_audio(parts, crossfade_seconds=0.0)
+        self.assertEqual(out_sr, sr)
+        self.assertEqual(out.shape, (2, int(4.5 * sr)))
+        # B wrote 2000 samples at [36000, 38000), then [38000, 48000) stays silent (unfilled head_def gap).
+        self.assertGreater(float(out[0, 36500]), 0.7)
+        self.assertEqual(float(out[0, 38000:48000].abs().max()), 0.0)
+
+        # When Clip C is silent (None), real_end must be seg_s + take_head (38000), not seg_e (48000).
+        parts_silent_next = [
+            (48, 0, a, sr, None, None),
+            (12, 0, b_short, sr, None, {"offset_frames": -12, "crossfade_frames": 0}),
+            (48, 0, None, None, None, {"offset_frames": -12, "crossfade_frames": 0}),
+        ]
+        taper_ends = []
+        orig_taper = media._taper_tail
+
+        def _spy_taper(buf, end, rate):
+            taper_ends.append(end)
+            return orig_taper(buf, end, rate)
+
+        with mock.patch.object(media, "_taper_tail", side_effect=_spy_taper):
+            out_silent_next, _ = media.assemble_audio(parts_silent_next, crossfade_seconds=0.01)
+        self.assertEqual(out_silent_next.shape, (2, int(4.5 * sr)))
+        self.assertEqual(float(out_silent_next[0, 38000:].abs().max()), 0.0)
+        self.assertLess(abs(float(out_silent_next[0, 37999])), 0.1)
+        self.assertTrue(taper_ends)
+        self.assertTrue(all(end == 38000 for end in taper_ends), f"unexpected taper ends: {taper_ends}")
 
 
 if __name__ == "__main__":

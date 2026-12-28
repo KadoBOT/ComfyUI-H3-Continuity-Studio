@@ -329,6 +329,12 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
             source_sound=(stream.get_tensor('waveform'),int(stream.metadata()['sample_rate']))
     sound_items, own_sound, sound_cut_audio = [], [], []
     prev_sound_id = None
+    prev_was_bridge = False
+    active_bridge_boxes = {
+        bridge['before']
+        for bridge in getattr(parsed, 'all_bridges', ()) or ()
+        if isinstance(bridge, dict) and bridge.get('bypass') is not True
+    }
     waveform_cache = {}
     for row in rows:
         count = row['outputEnd']-row['outputStart']
@@ -352,13 +358,16 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
         if is_source:
             wave,rate=source_sound;first=row['start']
         is_bridge_sound = bool(row['sound'] and str(row['sound']).startswith('bridge:'))
+        is_bridge_row = bool(row.get('bridgeId') or is_bridge_sound)
         break_seam = bool(is_bridge_sound or is_source or entry is None)
         continues_prev = (not break_seam and prev_sound_id in box_index and row['sound'] in box_index
                           and not parsed.boxes[box_index[row['sound']]].cut
                           and rules.previous_index(parsed, box_index[row['sound']]) == box_index[prev_sound_id])
         played = store.played_frames(entry) if entry is not None and not break_seam else None
         ca = None
-        if (not break_seam and prev_sound_id in box_index and row['sound'] in box_index
+        if (not break_seam and not is_bridge_row and not prev_was_bridge
+                and prev_sound_id in box_index and row['sound'] in box_index
+                and row['sound'] not in active_bridge_boxes
                 and rules.previous_index(parsed, box_index[row['sound']]) == box_index[prev_sound_id]):
             tr = tr_by_box.get(row['sound'])
             if cut_transitions.is_audio_active(tr):
@@ -371,6 +380,7 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
         # Under a soundtrack, an inserted bridge still plays its own audio.
         own_sound.append(media.entry_audio_window(entry, first, count, wave, rate) if row.get('bridgeId') and entry else None)
         prev_sound_id = None if break_seam else row['sound']
+        prev_was_bridge = is_bridge_row
     generated_sound = media.assemble_entry_audio(
         sound_items,
         loop_wrap=loop_trim,

@@ -676,6 +676,7 @@ def _assemble_audio_with_cuts(normalized, sample_rate, channels, crossfade_secon
             continue
         src_start = _source_pos_for(i, seg_s)
         head_def = min(span, max(0, -src_start))
+        take_head = 0
         if head_def > 0:
             take_head = min(head_def, w.shape[1])
             out[:, seg_s:seg_s + take_head] = w[:, :take_head]
@@ -713,7 +714,10 @@ def _assemble_audio_with_cuts(normalized, sample_rate, channels, crossfade_secon
                     )
             elif crossfade_seconds > 0 and real_end >= seg_s:
                 _declick_cut(out, seg_s, span, seg_e, sample_rate)
-        real_end = min(total, tail_s + take_tail)
+        if avail_main > 0 or take_tail > 0:
+            real_end = min(total, tail_s + take_tail)
+        elif take_head > 0:
+            real_end = min(total, seg_s + take_head)
 
     # Apply per-cut raised-cosine crossfades (or declick when crossfade_frames == 0) at shifted/custom boundaries.
     for i in range(1, n):

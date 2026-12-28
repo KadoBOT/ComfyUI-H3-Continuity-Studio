@@ -163,11 +163,11 @@ def parse_cut_transitions(raw, parsed, requires, *, error_fn, previous_index_fn,
         if "bypass" in item or bypass:
             entry["bypass"] = bypass
 
-        # Bridge conflict rule: cannot run both an active AI bridge and any active cut transition on the same cut.
-        if is_active(entry) and before in active_bridges:
+        # Bridge conflict rule: cannot run both an active AI bridge and an active visual transition on the same cut.
+        if is_visual_active(entry) and before in active_bridges:
             raise error_fn(
                 f"cut transition {n} into box {position + 1} conflicts with an active AI bridge on the same cut: "
-                "bypass or remove the AI bridge, or bypass the cut transition"
+                "bypass or remove the AI bridge, or bypass the visual transition"
             )
 
         taken[before] = index
