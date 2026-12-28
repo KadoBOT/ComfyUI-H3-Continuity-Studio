@@ -39,6 +39,24 @@ import {
 } from './h3c_timeline_interactions.mjs?v=c1b0fe13769f';
 import { placeClip } from './h3c_track_editor.mjs?v=221e7530970c';
 
+function scheduleScrubRaf(cb) {
+  if (typeof globalThis.requestAnimationFrame === 'function') {
+    return { kind: 'raf', id: globalThis.requestAnimationFrame(cb) };
+  }
+  const timer = setTimeout(cb, 16);
+  timer.unref?.();
+  return { kind: 'timeout', id: timer };
+}
+
+function cancelScrubRaf(handle) {
+  if (!handle) return;
+  if (handle.kind === 'raf' && typeof globalThis.cancelAnimationFrame === 'function') {
+    globalThis.cancelAnimationFrame(handle.id);
+  } else {
+    clearTimeout(handle.id);
+  }
+}
+
 const isRecord = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
 const CAMERA_CUE_KEYS = new Set([...PICKER_CAMERA_KEYS, 'camera_subject', 'focus']);
 const CUT_TAIL_LABELS = new Set([
@@ -10036,29 +10054,63 @@ export class ExpandedTimeline {
   _scrubStart(event) {
     if (event.button !== 0 || !this._layout) return;
     event.preventDefault();
-    this._endScrub?.();
-    const seekFromEvent = (evt) => {
-      const r = this.rulerTrack.getBoundingClientRect?.() ?? { left: 0 };
-      const info = this._trackXToSeekInfo(evt.clientX - r.left);
+    this._endScrub?.({ commit: false });
+    const cachedRect = this.rulerTrack.getBoundingClientRect?.() ?? { left: 0 };
+    let rafHandle = null;
+    let pendingInfo = null;
+    let lastInfo = null;
+    let ended = false;
+    const detailFor = (info, scrubbing) => (info.bridgeBefore
+      ? { frame: info.frame, sec: info.sec, bridgeBefore: info.bridgeBefore, bridgeFrac: info.bridgeFrac, scrubbing }
+      : { frame: info.frame, scrubbing });
+    const dispatchSeek = (info, scrubbing) => {
+      this.root.dispatchEvent(new CustomEvent('h3c-seek', {
+        bubbles: true,
+        detail: detailFor(info, scrubbing),
+      }));
+    };
+    const updatePlayheadFromEvent = (evt) => {
+      const info = this._trackXToSeekInfo(evt.clientX - cachedRect.left);
       this._bridgeScrub = info.bridgeBefore ? { before: info.bridgeBefore, frac: info.bridgeFrac } : null;
       this.editor?.setPlayhead?.(info.frame);
       this.placePlayhead(info.frame);
-      this.root.dispatchEvent(new CustomEvent('h3c-seek', {
-        bubbles: true,
-        detail: info.bridgeBefore
-          ? { frame: info.frame, sec: info.sec, bridgeBefore: info.bridgeBefore, bridgeFrac: info.bridgeFrac }
-          : { frame: info.frame },
-      }));
+      lastInfo = info;
+      return info;
     };
-    seekFromEvent(event);
-    const move = (evt) => seekFromEvent(evt);
-    const end = () => {
+    const initialInfo = updatePlayheadFromEvent(event);
+    dispatchSeek(initialInfo, true);
+    const move = (evt) => {
+      if (ended) return;
+      pendingInfo = updatePlayheadFromEvent(evt);
+      if (!rafHandle) {
+        rafHandle = scheduleScrubRaf(() => {
+          rafHandle = null;
+          if (ended || !pendingInfo) return;
+          const info = pendingInfo;
+          pendingInfo = null;
+          dispatchSeek(info, true);
+        });
+      }
+    };
+    const finish = (evt, { commit = true } = {}) => {
+      if (ended) return;
+      ended = true;
+      if (rafHandle) {
+        cancelScrubRaf(rafHandle);
+        rafHandle = null;
+      }
+      pendingInfo = null;
       this._endScrub = null;
       globalThis.window?.removeEventListener?.('pointermove', move);
       globalThis.window?.removeEventListener?.('pointerup', end);
       globalThis.window?.removeEventListener?.('pointercancel', end);
+      if (commit) {
+        const finalInfo = Number.isFinite(evt?.clientX) ? updatePlayheadFromEvent(evt) : lastInfo;
+        if (finalInfo) dispatchSeek(finalInfo, false);
+      }
     };
-    this._endScrub = end;
+    const end = (evt) => finish(evt, { commit: true });
+    this._endScrub = (opts) => finish(null, opts ?? { commit: false });
     globalThis.window?.addEventListener?.('pointermove', move);
     globalThis.window?.addEventListener?.('pointerup', end);
     globalThis.window?.addEventListener?.('pointercancel', end);
