@@ -2094,6 +2094,278 @@ class ClipEditsCompositorTests(unittest.TestCase):
         self.assertNotIn("audio_source_take", prepared["timeline"]["boxes"][0])
         self.assertIn("audio_source_take", prepared["mutation"]["delete"])
 
+    # ------------------------------------------------------------------
+    # Test 19: Dual-source audio_source_take flatten (CPU instant,
+    #          misaligned/missing GPU fallback, and GPU non-Audio-VAE reuse)
+    # ------------------------------------------------------------------
+    def test_audio_source_take_flatten_cpu_fallback_and_gpu_reuse(self):
+        from h3_continuity import flatten as flatten_mod
+
+        ctx = 39
+        played = 51  # 39 + 51 = 90 (5*17 + 5)
+        total = ctx + played
+        v_created = "2026-11-30T14:00:01"
+        a_created = "2026-11-30T14:00:02"
+        v_lat, v_aud = _make_latents(total, fill_v=0.72, fill_a=0.91)
+        a_lat_v, a_lat_a = _make_latents(total, fill_v=0.11, fill_a=0.33)
+
+        v_entry = _write_segment(
+            self.folder,
+            "seg_v_promoted",
+            coded(played, 2, SIZE),
+            0.91,
+            created=v_created,
+            index=1,
+            box_id="a",
+            context_frames=ctx,
+            played=played,
+            video_latent=v_lat,
+            audio_latent=v_aud,
+            extra={"carried_audio": False},
+        )
+        a_entry = _write_segment(
+            self.folder,
+            "seg_a_orig",
+            coded(played, 0, SIZE),
+            0.33,
+            created=a_created,
+            index=2,
+            box_id="orig_a",
+            context_frames=ctx,
+            played=played,
+            video_latent=a_lat_v,
+            audio_latent=a_lat_a,
+            extra={"carried_audio": True, "audio_pin": {"source": "orig_pin"}},
+        )
+        # Write distinct lead-in vs played waveform on audio_source_take to verify lead-in comes from audio_source_take
+        ctx_s = timing.sample_at_frame(ctx, RATE)
+        play_s = timing.sample_at_frame(played, RATE)
+        distinct_wave = torch.cat(
+            [
+                torch.full((2, ctx_s), 0.14, dtype=torch.float32),
+                torch.full((2, play_s), 0.33, dtype=torch.float32),
+            ],
+            dim=1,
+        )
+        store.save_segment(self.folder, a_entry, a_lat_v, a_lat_a, distinct_wave)
+
+        # Misaligned / missing-latent / short audio candidates
+        a_no_ctx = _write_segment(
+            self.folder,
+            "seg_a_no_ctx",
+            coded(played, 0, SIZE),
+            0.25,
+            created="2026-11-30T14:00:03",
+            index=3,
+            box_id="a_no_ctx",
+            context_frames=0,
+            played=played,
+        )
+        a_short = _write_segment(
+            self.folder,
+            "seg_a_short",
+            coded(22, 0, SIZE),
+            0.25,
+            created="2026-11-30T14:00:04",
+            index=4,
+            box_id="a_short",
+            context_frames=0,
+            played=22,
+        )
+        a_no_lat = _write_segment(
+            self.folder,
+            "seg_a_no_lat",
+            coded(played, 0, SIZE),
+            0.25,
+            created="2026-11-30T14:00:05",
+            index=5,
+            box_id="a_no_lat",
+            context_frames=ctx,
+            played=played,
+        )
+        os.remove(os.path.join(self.folder, "seg_a_no_lat.safetensors"))
+
+        manifest = {
+            "version": 1,
+            "name": "seq_comp",
+            "segments": [v_entry, a_entry, a_no_ctx, a_short, a_no_lat],
+            "patches": [],
+            "takes": [],
+        }
+        store.write_manifest(self.folder, manifest)
+
+        # 1. Misaligned / missing / latent-less audio_source_take -> mode="gpu", needs_audio_vae=True
+        for bad_id in ("2026-11-30T99:99:99", a_no_ctx["created"], a_short["created"], a_no_lat["created"]):
+            tl_bad = rules.parse(
+                json.dumps(
+                    document(
+                        [box("a", played, "Bad audio.", cut=False, exact=True, source_take=v_created, audio_source_take=bad_id)],
+                        requires=[patches.FEATURE],
+                    )
+                )
+            )
+            elig_bad = patches.check_flatten_eligibility(tl_bad, 0, self.folder, manifest)
+            self.assertEqual(elig_bad.mode, "gpu", f"expected gpu for {bad_id}")
+            self.assertTrue(elig_bad.needs_audio_vae, f"expected needs_audio_vae=True for {bad_id}")
+
+        # 2. Instant CPU dual-source flatten preserves audio_source_take latents, waveform lead-in, carried_audio, audio_pin
+        doc_cpu = document(
+            [box("a", played, "Promoted.", cut=False, exact=True, source_take=v_created, audio_source_take=a_created)],
+            requires=[patches.FEATURE],
+        )
+        tl_cpu = rules.parse(json.dumps(doc_cpu))
+        elig_cpu = patches.check_flatten_eligibility(tl_cpu, 0, self.folder, manifest)
+        self.assertEqual(elig_cpu.mode, "instant")
+        res_cpu = flatten_mod.flatten_instant_cpu(self.folder, tl_cpu, manifest, 0)
+        self.assertTrue(res_cpu["ok"])
+        self.assertEqual(res_cpu["mode"], "instant")
+        self.assertIsNone(tl_cpu.audio_source_take[0])
+        flat_entry = res_cpu["entry"]
+        self.assertTrue(flat_entry["carried_audio"])
+        self.assertEqual(flat_entry.get("audio_pin"), {"source": "orig_pin"})
+        out_v, out_a = store.load_segment_latents(self.folder, flat_entry)
+        self.assertTrue(torch.allclose(out_v, torch.full_like(out_v, 0.72)))
+        self.assertTrue(torch.allclose(out_a, torch.full_like(out_a, 0.33)))
+        out_wave = store.load_waveform(self.folder, flat_entry)
+        self.assertIsNotNone(out_wave)
+        self.assertAlmostEqual(float(out_wave[:, :ctx_s].mean()), 0.14, places=3)
+        self.assertAlmostEqual(float(out_wave[:, ctx_s:].mean()), 0.33, places=3)
+
+        # 3. GPU flatten with visual-only fade or spatial mask + compatible audio_source_take:
+        #    needs_audio_vae=False and H3C_Timeline.flatten reuses audio_source_take latents with audio_vae=None!
+        m_gpu_setup = store.load_manifest(self.folder)
+        p_gpu_frames = 56
+        v_gpu_lat, v_gpu_aud = _make_latents(p_gpu_frames, fill_v=0.61, fill_a=0.88)
+        a_gpu_lat_v, a_gpu_lat_a = _make_latents(p_gpu_frames, fill_v=0.12, fill_a=0.27)
+        v_gpu_created = "2026-11-30T14:10:01"
+        a_gpu_created = "2026-11-30T14:10:02"
+        p_gpu_created = "2026-11-30T14:10:03"
+        v_gpu_entry = _write_segment(
+            self.folder,
+            "seg_gpu_v",
+            coded(p_gpu_frames, 1, SIZE),
+            0.88,
+            created=v_gpu_created,
+            index=10,
+            box_id="gpu_box",
+            context_frames=0,
+            played=p_gpu_frames,
+            video_latent=v_gpu_lat,
+            audio_latent=v_gpu_aud,
+        )
+        a_gpu_entry = _write_segment(
+            self.folder,
+            "seg_gpu_a",
+            coded(p_gpu_frames, 0, SIZE),
+            0.27,
+            created=a_gpu_created,
+            index=11,
+            box_id="gpu_orig_a",
+            context_frames=0,
+            played=p_gpu_frames,
+            video_latent=a_gpu_lat_v,
+            audio_latent=a_gpu_lat_a,
+        )
+        p_gpu_entry = _write_segment(
+            self.folder,
+            "patch@p_vis",
+            coded(p_gpu_frames, 2, SIZE),
+            0.95,
+            created=p_gpu_created,
+            box_id="gpu_box",
+            patch_id="p_vis",
+            base_take=v_gpu_created,
+            context_frames=0,
+            played=p_gpu_frames,
+            extra={"patch_window": {"is_full_clip": True, "output_start_l": 0}},
+        )
+        m_gpu_setup["segments"] = [v_gpu_entry, a_gpu_entry]
+        m_gpu_setup["patches"] = [p_gpu_entry]
+        store.write_manifest(self.folder, m_gpu_setup)
+
+        # 3a. Spatial mask + keep_original + audio_source_take -> gpu, needs_audio_vae=False
+        doc_mask = document(
+            [
+                box(
+                    "gpu_box",
+                    p_gpu_frames,
+                    "Masked.",
+                    cut=True,
+                    exact=True,
+                    source_take=v_gpu_created,
+                    audio_source_take=a_gpu_created,
+                    patches=[
+                        {
+                            "id": "p_vis",
+                            "kind": "ai_chunk",
+                            "in_frame": 0,
+                            "out_frame": p_gpu_frames,
+                            "audio_mode": "keep_original",
+                            "spatial_mask": {"file": {"filename": "mask.png", "subfolder": "", "type": "input"}},
+                        }
+                    ],
+                )
+            ],
+            requires=[patches.FEATURE],
+        )
+        tl_mask = rules.parse(json.dumps(doc_mask))
+        elig_mask = patches.check_flatten_eligibility(tl_mask, 0, self.folder, m_gpu_setup)
+        self.assertEqual(elig_mask.mode, "gpu")
+        self.assertFalse(elig_mask.needs_audio_vae)
+
+        # 3b. Visual fade + keep_original + audio_source_take -> gpu, needs_audio_vae=False,
+        #     and E2E H3C_Timeline.execute + H3C_SaveSegment with audio_vae=None writes audio_source_take (0.27)!
+        doc_fade = document(
+            [
+                box(
+                    "gpu_box",
+                    p_gpu_frames,
+                    "Faded.",
+                    cut=True,
+                    exact=True,
+                    source_take=v_gpu_created,
+                    audio_source_take=a_gpu_created,
+                    patches=[
+                        {
+                            "id": "p_vis",
+                            "kind": "ai_chunk",
+                            "in_frame": 4,
+                            "out_frame": 40,
+                            "fade_in": 4,
+                            "fade_out": 4,
+                            "audio_mode": "keep_original",
+                        }
+                    ],
+                )
+            ],
+            requires=[patches.FEATURE],
+        )
+        tl_fade = rules.parse(json.dumps(doc_fade))
+        elig_fade = patches.check_flatten_eligibility(tl_fade, 0, self.folder, m_gpu_setup)
+        self.assertEqual(elig_fade.mode, "gpu")
+        self.assertFalse(elig_fade.needs_audio_vae)
+
+        fake_vae = FakeVideoVAE(fill=0.77)
+        tl_fade_exec = json.dumps({**doc_fade, "render_flatten": "gpu_box"})
+        out = timeline_node.H3C_Timeline.execute(
+            clip=None,
+            vae=fake_vae,
+            audio_vae=None,
+            name="seq_comp",
+            width=SIZE,
+            height=SIZE,
+            timeline=tl_fade_exec,
+        )
+        latent_out, seg_out = out.args[2], out.args[3]
+        self.assertEqual(fake_vae.calls, 1)
+        nodes.H3C_SaveSegment.execute(seg_out, latent_out, 24.0, True, 16)
+        nodes.wait_full_video(self.folder, 15)
+        m_after_gpu = store.load_manifest(self.folder)
+        saved_gpu = next(s for s in m_after_gpu["segments"] if store.box_of(s) == "gpu_box")
+        saved_v, saved_a = store.load_segment_latents(self.folder, saved_gpu)
+        self.assertTrue(torch.allclose(saved_v, torch.full_like(saved_v, 0.77)))
+        self.assertTrue(torch.allclose(saved_a, torch.full_like(saved_a, 0.27)))
+
 
 if __name__ == "__main__":
     unittest.main()

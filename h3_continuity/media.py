@@ -1519,6 +1519,7 @@ def build_full_video(path, videos, audio, crf, size=None, temporary=None, *, sea
                         packet.stream = video_stream
                         container.mux(packet)
                         count += 1
+                    encoded += count
                     offset += Fraction(count) / source.average_rate
             if not copy and pending_tr is not None and pending_tr["a_tail"]:
                 for a_idx, a_rgb in enumerate(pending_tr["a_tail"]):
@@ -1546,6 +1547,7 @@ def build_full_video(path, videos, audio, crf, size=None, temporary=None, *, sea
             os.remove(temporary)
     if isinstance(report, dict):
         report["copy"] = bool(copy)
+        report["frames"] = int(encoded)
         report["blended_seams"] = int(blended_seams)
         report["applied_transitions"] = int(applied_transitions)
     if not copy:

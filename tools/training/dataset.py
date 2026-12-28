@@ -15,6 +15,7 @@ import argparse
 import hashlib
 import json
 import os
+import pickle
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -521,7 +522,18 @@ def build_dataset_bundle(
     if fmt == "pt":
         import torch
 
-        bundle = torch.load(str(p), map_location="cpu", weights_only=False)
+        try:
+            bundle = torch.load(str(p), map_location="cpu", weights_only=True)
+        except pickle.UnpicklingError as exc:
+            raise pickle.UnpicklingError(
+                f"Failed to safely load dataset bundle '{p}' with weights_only=True. "
+                "Re-extract the dataset with tools/training/dataset.py so it contains only plain Python primitives, "
+                "containers, and torch.Tensor objects."
+            ) from exc
+        if not isinstance(bundle, dict) or not isinstance(bundle.get("clips"), list):
+            raise ValueError(
+                f"Malformed dataset bundle '{p}': expected a dict containing a 'clips' list."
+            )
         meta = dict(bundle.get("meta") or {})
         clips = bundle.get("clips", [])
         cont_pairs = bundle.get("continuation_pairs", [])
@@ -596,6 +608,8 @@ def extract_bundle(
     )
     out = Path(output_path)
     out.parent.mkdir(parents=True, exist_ok=True)
+    # Keep bundle contents limited to built-in primitives, containers, and torch.Tensor
+    # so tools/training/train.py can safely load bundles with weights_only=True.
     torch.save(bundle, str(out))
     return bundle["meta"]
 

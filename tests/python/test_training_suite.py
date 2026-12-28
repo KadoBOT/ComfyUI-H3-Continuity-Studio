@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import pickle
 import shutil
 import subprocess
 import sys
@@ -28,6 +29,14 @@ from tools.training import config as train_cfg  # noqa: E402
 from tools.training import dataset as train_ds  # noqa: E402
 from tools.training import evaluate as train_eval  # noqa: E402
 from tools.training import package as train_pkg  # noqa: E402
+from tools.training import train as train_mod  # noqa: E402
+
+
+class _UnallowlistedPicklePayload:
+    """Test-only pickle gadget whose __reduce__ should be blocked by weights_only=True."""
+
+    def __reduce__(self):
+        return (eval, ("1 + 1",))
 
 
 class TrainingConfigAndRuntimePlanTests(unittest.TestCase):
@@ -178,6 +187,62 @@ class DeterministicDatasetSplitTests(unittest.TestCase):
             self.assertEqual(meta1["num_continuation_pairs"], 4)
             self.assertEqual(set(meta1["train_sequences"]) & set(meta1["held_out_test_sequences"]), set())
             self.assertGreaterEqual(len(meta1["held_out_test_sequences"]), 1)
+
+            train_clips, test_clips, train_pairs, test_pairs, loaded_meta = train_mod._load_dataset_splits(out1)
+            self.assertEqual(len(train_clips), meta1["num_train_clips"])
+            self.assertEqual(len(test_clips), meta1["num_test_clips"])
+            self.assertEqual(len(train_pairs) + len(test_pairs), meta1["num_continuation_pairs"])
+            self.assertEqual(loaded_meta["num_clips"], meta1["num_clips"])
+            self.assertEqual(loaded_meta["split_seed"], meta1["split_seed"])
+
+    def test_load_dataset_splits_loads_valid_bundle_with_weights_only(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle_path = Path(tmp) / "valid_bundle.pt"
+            bundle = {
+                "clips": [
+                    {"seq": "seq_a", "split": "train", "video": torch.ones(1, 24, 5, 4, 4, dtype=torch.float16)},
+                    {"seq": "seq_b", "split": "test", "video": torch.zeros(1, 24, 5, 4, 4, dtype=torch.float16)},
+                ],
+                "continuation_pairs": [{"seq": "seq_a", "prev_index": 1, "curr_index": 2}],
+                "meta": {"num_clips": 2, "split_seed": 7},
+            }
+            torch.save(bundle, str(bundle_path))
+
+            train_clips, test_clips, train_pairs, test_pairs, meta = train_mod._load_dataset_splits(bundle_path)
+            self.assertEqual(len(train_clips), 1)
+            self.assertEqual(len(test_clips), 1)
+            self.assertEqual(train_clips[0]["video"].dtype, torch.float32)
+            self.assertEqual(test_clips[0]["video"].dtype, torch.float32)
+            self.assertEqual(train_pairs, [{"seq": "seq_a", "prev_index": 1, "curr_index": 2}])
+            self.assertEqual(test_pairs, [])
+            self.assertEqual(meta["num_clips"], 2)
+            self.assertEqual(meta["split_seed"], 7)
+
+    def test_load_dataset_splits_rejects_unallowlisted_pickle_global(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            evil_path = Path(tmp) / "untrusted_bundle.pt"
+            torch.save({"clips": [], "payload": _UnallowlistedPicklePayload()}, str(evil_path))
+
+            with self.assertRaises((pickle.UnpicklingError, RuntimeError)) as ctx:
+                train_mod._load_dataset_splits(evil_path)
+            self.assertIn("tools/training/dataset.py", str(ctx.exception))
+
+    def test_load_dataset_splits_rejects_malformed_bundles(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            not_a_dict = Path(tmp) / "not_a_dict.pt"
+            torch.save([torch.zeros(1)], str(not_a_dict))
+            with self.assertRaises(ValueError):
+                train_mod._load_dataset_splits(not_a_dict)
+
+            missing_clips = Path(tmp) / "missing_clips.pt"
+            torch.save({"meta": {"num_clips": 0}}, str(missing_clips))
+            with self.assertRaises(ValueError):
+                train_mod._load_dataset_splits(missing_clips)
+
+            non_list_clips = Path(tmp) / "non_list_clips.pt"
+            torch.save({"clips": {"bad": True}}, str(non_list_clips))
+            with self.assertRaises(ValueError):
+                train_mod._load_dataset_splits(non_list_clips)
 
     def test_no_hardcoded_developer_sequence_names_in_dataset_or_configs(self) -> None:
         forbidden = (

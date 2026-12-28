@@ -21,7 +21,7 @@ from PIL import Image, ImageOps, UnidentifiedImageError
 from . import timeline as rules
 from . import image_recipe, scene_map, still_scene
 from .image_recipe import _link, _scalar, _ancestry
-from . import nodes as continuity, store, takes, visual_memory, media, reference_replacements, refmods, timeline_prepare, story_bible, image_descriptions, layers
+from . import nodes as continuity, store, takes, visual_memory, media, reference_replacements, refmods, timeline_prepare, story_bible, image_descriptions, layers, studio_pictures
 
 REFERENCE_PORT = re.compile(r"ref_(images|videos|video_audios|audios)\.ref_(image|video|video_audio|audio)_(\d+)")
 
@@ -1209,8 +1209,13 @@ def _pixel_link(owner, link, graph):
         raise ValueError(f'Still reference @{owner["slot"]} needs a connected IMAGE output')
     producer=graph[link[0]]
     if producer['class_type']=='LoadImage' and link[1]==0:
-        annotated=_scalar(graph,producer['inputs']['image'])
-        path=folder_paths.get_annotated_filepath(annotated)
+        annotated=_scalar(graph,(producer.get('inputs') or {}).get('image'))
+        path=studio_pictures.resolve_annotated_image_path(annotated)
+        if path is None:
+            raise ValueError(
+                f'Still reference @{owner["slot"]} must be an existing image inside '
+                "ComfyUI's input, output, or temp folder"
+            )
         file=import_image(Path(path).read_bytes()); owner.update(pin_image(file))
     else:
         ancestry = _ancestry(graph, link)

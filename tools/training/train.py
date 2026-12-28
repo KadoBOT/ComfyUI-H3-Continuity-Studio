@@ -130,7 +130,7 @@ def _load_dataset_splits(
         test_fraction=float(ds_cfg.get("test_fraction", 0.25)),
         split_seed=int(ds_cfg.get("split_seed", 42)),
     )
-    clips = bundle.get("clips", [])
+    clips = bundle["clips"]
     cont_pairs = bundle.get("continuation_pairs", [])
     meta = dict(bundle.get("meta") or {})
 
