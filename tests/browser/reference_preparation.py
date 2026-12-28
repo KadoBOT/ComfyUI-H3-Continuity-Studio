@@ -34,15 +34,16 @@ with sync_playwright() as p:
  page.route('**/*',route);page.goto('https://h3c.test/fixture');page.wait_for_function('window.ready===true');page.evaluate('showStudio()')
  page.get_by_role('tab',name='Cast',exact=True).click();page.wait_for_function('editor.cast.preparation.rows.length===2')
  panel=page.locator('.h3cr-preparation')
- assert panel.get_by_role('textbox',name='Mara image prompt',exact=True).count()==1
- assert panel.get_by_role('textbox',name='The field image prompt',exact=True).count()==0
+ assert panel.get_by_role('textbox',name='Visual description',exact=True).count()==1
+ assert panel.get_by_role('textbox',name='Visual description',exact=True).get_attribute('aria-description')=='Mara image prompt'
  assert panel.locator('.h3cr-batch-options').count()==0
  panel.get_by_role('tab',name='Locations',exact=True).click()
  assert panel.get_by_role('switch',name='Prepare locations references',exact=True).get_attribute('aria-checked')=='false'
- assert panel.get_by_role('textbox',name='The field image prompt',exact=True).is_visible()
+ assert panel.get_by_role('textbox',name='Visual description',exact=True).is_visible()
+ assert panel.get_by_role('textbox',name='Visual description',exact=True).get_attribute('aria-description')=='The field image prompt'
  assert not page.evaluate('editor.state.reference_preparation?.generate.locations??false')
  panel.get_by_role('tab',name='All',exact=True).click();panel.get_by_role('button',name='Mara Missing',exact=True).click()
- prompt=panel.get_by_role('textbox',name='Mara image prompt',exact=True);prompt.fill('A traveler, carrying a red satchel.')
+ prompt=panel.get_by_role('textbox',name='Visual description',exact=True);prompt.fill('A traveler, carrying a red satchel.')
  page.evaluate('editor.cast.preparation.refresh()')
  assert prompt.input_value()=='A traveler, carrying a red satchel.'
  prompt.dispatch_event('change');page.wait_for_function("stored().reference_preparation.assets.find(a=>a.key==='mara').prompt.includes('red satchel')")
@@ -54,12 +55,13 @@ with sync_playwright() as p:
  panel.get_by_role('tab',name='All',exact=True).click();panel.get_by_role('button',name='Mara Missing',exact=True).click()
  panel.get_by_role('button',name='Generate reference',exact=True).click()
  page.wait_for_function("editor.cast.preparation.message.includes('Fixture generator unavailable')")
- assert panel.get_by_role('textbox',name='Mara image prompt',exact=True).input_value().endswith('red satchel.')
+ assert panel.get_by_role('textbox',name='Visual description',exact=True).input_value().endswith('red satchel.')
  page.set_viewport_size(dict(width=390,height=844));page.evaluate("studio.openFocus('cast')")
  panel.get_by_role('button',name='Back to references',exact=True).click()
  assert panel.get_by_role('button',name='The field Approved',exact=True).is_visible()
  panel.get_by_role('button',name='The field Approved',exact=True).click()
- assert panel.get_by_role('textbox',name='The field image prompt',exact=True).is_visible()
+ assert panel.get_by_role('textbox',name='Visual description',exact=True).is_visible()
+ assert panel.get_by_role('textbox',name='Visual description',exact=True).get_attribute('aria-description')=='The field image prompt'
  assert panel.get_by_role('button',name='Back to references',exact=True).is_visible()
  assert not errors,errors
  print(json.dumps(dict(master_detail='pass',draft='pass',category_flags='pass',errors_and_mobile='pass',page_errors=errors)))

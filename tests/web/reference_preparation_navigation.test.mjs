@@ -7,8 +7,8 @@ const row=(key,name,category)=>({key,name,category,role:category==='cast'?'chara
 const rows=[row('a','Mara','cast'),row('b','The field','locations')];
 async function open(){const editor={state:{boxes:[{id:'A',frames:48,cut:true}],reference_preparation:{version:1,generate:{cast:true,locations:true,props:false},assets:[],requests:[]}},readOnly:[],selected:0,commit(){},inspectClip(){},host:{referenceContext:()=> 'fixture',referenceCatalog:async()=>structuredClone(rows),stillControls:async()=>({adapter:'pixels'}),viewUrl:()=>'/image'}};const panel=new ReferencePreparationPanel(editor);panel.root.open=true;await panel.refresh();return panel;}
 test('reference preparation edits one selected asset instead of rendering every form',async()=>{
- const panel=await open();let inputs=findAll(panel.body,n=>n.tagName==='TEXTAREA');assert.equal(inputs.length,1);assert.equal(inputs[0].getAttribute('aria-label'),'Mara image prompt');
- panel.choose('b');inputs=findAll(panel.body,n=>n.tagName==='TEXTAREA');assert.equal(inputs.length,1);assert.equal(inputs[0].getAttribute('aria-label'),'The field image prompt');
+ const panel=await open();let inputs=findAll(panel.body,n=>n.tagName==='TEXTAREA');assert.equal(inputs.length,1);assert.equal(inputs[0].getAttribute('aria-label'),null);assert.equal(inputs[0].getAttribute('aria-description'),'Mara image prompt');
+ panel.choose('b');inputs=findAll(panel.body,n=>n.tagName==='TEXTAREA');assert.equal(inputs.length,1);assert.equal(inputs[0].getAttribute('aria-label'),null);assert.equal(inputs[0].getAttribute('aria-description'),'The field image prompt');
  panel.setFilter('cast');assert.equal(panel.selectedKey,'a');assert.equal(panel.editor.state.reference_preparation.generate.locations,true);
 });
 test('category tabs replace batch checkboxes: each category tab owns its preparation switch',async()=>{
@@ -57,7 +57,7 @@ test('a reference shows the text added to its prompt and edits or switches it of
  fields()[1].value='Visual style: Flat.';fields()[1].fire('change');await new Promise(setImmediate);
  assert.deepEqual(saved().part_overrides,{style:{text:'Visual style: Flat.'}});
  assert.equal(saved().prompt_parts,undefined);
- const off=()=>findAll(box(),n=>n.getAttribute?.('role')==='switch'&&n.getAttribute('aria-label')==='Send visual style with Mara')[0];
+ const off=()=>findAll(box(),n=>n.getAttribute?.('role')==='switch'&&n.getAttribute('aria-description')==='Send visual style with Mara')[0];
  await new Promise(setImmediate);off().fire('click');await new Promise(setImmediate);
  assert.deepEqual(saved().part_overrides,{style:{text:'Visual style: Flat.',enabled:false}});
  // Switched off, the part shows only its switch: no text to edit, and the layout part is untouched.
@@ -103,7 +103,7 @@ test('switching the sheet layout off hides its pictures and text',async()=>{
  panel.host.referenceCatalog=async()=>[{...rows[0],part_overrides:enabled?{}:{layout:{enabled:false}},prompt_parts:[layout(enabled)]},rows[1]];await panel.refresh();
  const radios=()=>findAll(panel.body,n=>n.getAttribute?.('role')==='radio').length,fields=()=>findAll(panel.body,n=>n.tagName==='TEXTAREA'&&n.getAttribute('aria-label')==='Character sheet layout for Mara').length;
  assert.deepEqual([radios(),fields()],[3,1]);
- enabled=false;findAll(panel.body,n=>n.getAttribute?.('role')==='switch'&&n.getAttribute('aria-label')==='Send character sheet layout with Mara')[0].fire('click');await new Promise(setImmediate);
+ enabled=false;findAll(panel.body,n=>n.getAttribute?.('role')==='switch'&&n.getAttribute('aria-description')==='Send character sheet layout with Mara')[0].fire('click');await new Promise(setImmediate);
  assert.deepEqual([radios(),fields()],[0,0]);
 });
 
