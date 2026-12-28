@@ -46,11 +46,16 @@ test('ensureFocusStyle injects a single #h3c-focus-style sheet with tokens, scop
   assert.match(css, /--h3c-focus-width:\s*2px;/);
   assert.match(css, /--h3c-focus-offset:\s*1px;/);
   assert.match(css, /--h3c-focus-offset-inset:\s*-2px;/);
+  assert.match(css, /--h3c-placeholder:\s*#9ca5b5;/);
+  assert.match(css, /--h3c-action-muted:\s*#939cab;/);
 
-  for (const surface of ['.h3cx-studio', '.h3cl-dialog', '.h3cc-popover', '.h3csm', '.h3cet-root', '.h3ctk-root']) {
+  for (const surface of ['.h3cx-studio', '.h3cl-dialog', '.h3cd-dialog', '.h3csb-dialog', '.h3cc-popover', '.h3csm', '.h3cet-root', '.h3ctk-root']) {
     assert.ok(css.includes(surface), `missing scoped root ${surface}`);
   }
+  assert.match(css, /:where\([^)]*\.h3cd-dialog[^)]*\.h3csb-dialog[^)]*\)\s*:where\(input,\s*textarea\)::placeholder\s*\{[^}]*color:\s*var\(--h3c-placeholder\);[^}]*opacity:\s*1;/);
   assert.match(css, /@media\s*\(forced-colors:\s*active\)/);
+  assert.match(css, /--h3c-placeholder:\s*GrayText;/);
+  assert.match(css, /--h3c-action-muted:\s*ButtonText;/);
   assert.match(css, /solid\s+Highlight/);
 });
 
@@ -89,11 +94,27 @@ test('SceneMapEditor, LibraryManager, TakesPanel, CastPage, ExpandedTimeline, an
   assert.ok(document.getElementById('h3c-focus-style'), 'CastPage should inject #h3c-focus-style');
   assert.ok(document.getElementById('h3cc-style'), 'CastPage should inject #h3cc-style');
 
-  // ExpandedTimeline & Studio call ensureFocusStyle() in their ensureStyle() paths
+  // ExpandedTimeline, Studio, and StillBatchControl call ensureFocusStyle() in their ensureStyle() paths
   assert.match(readWeb('h3c_expanded_timeline.mjs'), /function ensureStyle\(\)\s*\{\s*ensureFocusStyle\(\);/);
   assert.match(readWeb('h3c_studio.mjs'), /function ensureStyle\(\)\s*\{\s*ensureFocusStyle\(\);/);
+  assert.match(readWeb('h3c_still_batch.mjs'), /function ensureStyle\(\)\s*\{\s*ensureFocusStyle\(\);/);
   assert.equal(typeof ExpandedTimeline, 'function');
   assert.equal(typeof Studio, 'function');
+});
+
+test('dark-theme contrast rules in LibraryManager, DatasetExportDialog, and StillBatch meet WCAG AA targets', () => {
+  const library = readWeb('h3c_library_manager.mjs');
+  assert.doesNotMatch(library, /\.h3cl-search::placeholder/);
+  assert.doesNotMatch(library, /\.h3cl-actions\s*\{[^}]*opacity:\s*0\.45/);
+  assert.match(library, /\.h3cl-actions\s+\.h3cl-btn-quiet\s*\{[^}]*color:\s*var\(--h3c-action-muted,\s*#939cab\);/);
+  assert.match(library, /\.h3cl-btn-danger\s*\{[^}]*background:\s*#b83b3b;/);
+  assert.match(library, /\.h3cl-btn-danger:hover:not\(:disabled\)\s*\{[^}]*background:\s*#a33232;/);
+
+  const exportDialog = readWeb('h3c_dataset_export_dialog.mjs');
+  assert.match(exportDialog, /\.h3cd-btn-primary:hover:not\(:disabled\)\s*\{[^}]*background:\s*#2660cc;/);
+
+  const stillBatch = readWeb('h3c_still_batch.mjs');
+  assert.match(stillBatch, /\.h3csb-badge\.disabled\{background:#343a46;color:#b8c0ce\}/);
 });
 
 test('all nine repaired rules drop outline: none, inset offsets are applied, and .h3cx-studio keeps outline: none', () => {

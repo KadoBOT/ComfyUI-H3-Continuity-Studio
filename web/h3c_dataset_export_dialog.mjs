@@ -1,10 +1,10 @@
 // Shared Studio training dataset & multi-project corpus export dialog (<dialog class="h3cd-dialog">).
 // Used by both Studio's Project panel (single project) and the Library Manager (multi-project & folder corpora).
-import {ensureFocusStyle} from './h3c_dom.mjs?v=3674cfc74770';
+import {ensureFocusStyle} from './h3c_dom.mjs?v=003ffd70a8ee';
 import {createModalFocusManager} from './h3c_focus_trap.mjs?v=a396242629cf';
 
 let nextDatasetDialogId = 0;
-const STYLE_ID = 'h3cd-style';
+const STYLE_ID = 'h3cd-dataset-export-style';
 
 const CSS = `
 .h3cd-dialog:not([open]) { display: none; }
@@ -90,7 +90,7 @@ const CSS = `
 .h3cd-btn-primary {
   background: #2f6fe4; border-color: #4d88ff; color: #ffffff; font-weight: 600;
 }
-.h3cd-btn-primary:hover:not(:disabled) { background: #3d7cf0; }
+.h3cd-btn-primary:hover:not(:disabled) { background: #2660cc; }
 .h3cd-btn-close {
   min-width: 30px; min-height: 30px; padding: 0; font-size: 18px; line-height: 1;
 }

@@ -1,12 +1,12 @@
 // Batch still generation: chronological target planning, sequential ImageJobClient runner, and toolbar/dialog UI.
-import * as model from './h3c_timeline_model.mjs?v=55063fcdbf77';
+import * as model from './h3c_timeline_model.mjs?v=5b55fcde551b';
 import * as tracks from './h3c_tracks.mjs?v=4b50c85b60ed';
-import {frameTargets, endpointGuide, endpointReference, applyFrameGuide} from './h3c_shot_preview.mjs?v=55063fcdbf77';
-import {preparedStillPrompt} from './h3c_still_prompt_preparation.mjs?v=b78ea5a4b1e6';
+import {frameTargets, endpointGuide, endpointReference, applyFrameGuide} from './h3c_shot_preview.mjs?v=5b55fcde551b';
+import {preparedStillPrompt} from './h3c_still_prompt_preparation.mjs?v=2887e5a29fe8';
 import {acceptSceneAnchor} from './h3c_still_scene.mjs?v=0906bb5de9d7';
-import {preparationOf, requiredAssets} from './h3c_reference_preparation.mjs?v=564fc1b3e0af';
-import {decorateIcon, setIconLabel} from './h3c_icons.mjs?v=064c7fd982f8';
-import {setText} from './h3c_dom.mjs?v=3674cfc74770';
+import {preparationOf, requiredAssets} from './h3c_reference_preparation.mjs?v=4f8e39aa9840';
+import {decorateIcon, setIconLabel} from './h3c_icons.mjs?v=005b3cde7631';
+import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=003ffd70a8ee';
 import {stageLabel, formatDuration, estimateRemainingMs, watchStatus} from './h3c_render_watch.mjs?v=02c72ef66e6b';
 
 const TERMINAL_STATES = new Set(['complete', 'failed', 'cancelled']);
@@ -41,7 +41,7 @@ const CSS = `
 .h3csb-badge{padding:1px 6px;border-radius:9px;background:#ffffff12;color:#c9d1dd;font-size:11px;white-space:nowrap}
 .h3csb-badge.guide{background:#244838;color:#9de2be}
 .h3csb-badge.candidate{background:#2a3a55;color:#c5dcff}
-.h3csb-badge.disabled{background:#343a46;color:#9aa3b2}
+.h3csb-badge.disabled{background:#343a46;color:#b8c0ce}
 .h3csb-badge.missing{background:#3d2f1e;color:#f0c47a}
 .h3csb-badge.failed{background:#522026;color:#ffb4ab;border:1px solid rgba(255,180,171,.3)}
 .h3csb-option-wrap{display:flex;flex-direction:column;gap:2px;padding:8px 10px;border:1px solid #2c313c;border-radius:6px;background:#15171c}
@@ -859,6 +859,7 @@ function el(tag, className, text) {
 }
 
 function ensureStyle() {
+  ensureFocusStyle();
   if (typeof document === 'undefined' || !document.head || document.getElementById(STYLE_ID)) return;
   const style = el('style');
   style.id = STYLE_ID;

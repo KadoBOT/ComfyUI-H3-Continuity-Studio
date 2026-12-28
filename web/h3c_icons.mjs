@@ -1,4 +1,4 @@
-import {setText} from './h3c_dom.mjs?v=3674cfc74770';
+import {setText} from './h3c_dom.mjs?v=003ffd70a8ee';
 // Shared 24-unit stroke icons for Studio actions and navigation.
 const paths={
  video:'M3 5h18v14H3z M3 9h18 M7 5v4 M17 5v4', audio:'M9 18V5l11-2v13 M9 9l11-2 M5 16a3 3 0 1 0 0 6 3 3 0 0 0 0-6 M17 14a3 3 0 1 0 0 6 3 3 0 0 0 0-6',
