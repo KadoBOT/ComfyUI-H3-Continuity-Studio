@@ -4,6 +4,7 @@ import {icon} from './h3c_icons.mjs?v=064c7fd982f8';
 import {ensureFocusStyle} from './h3c_dom.mjs?v=3674cfc74770';
 import {bindTablist} from './h3c_a11y.mjs?v=7f4e013f154a';
 import {createModalFocusManager} from './h3c_focus_trap.mjs?v=a396242629cf';
+import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=fd6e3ad31bdd';
 
 let nextLibraryId = 0;
 
@@ -559,6 +560,10 @@ export class LibraryManager {
     this.addFolderButton = makeButton('+ Folder', 'h3cl-btn h3cl-btn-quiet', () => {
       this.openFolderEditor('create');
     }, {title: 'Create a folder'});
+    this.exportFolderButton = makeButton('Export dataset', 'h3cl-btn h3cl-btn-quiet', () => {
+      if (this.folder) this.openDatasetExport({mode: 'folder', folder: this.folder});
+    }, {title: 'Export all active projects in this folder as one training corpus'});
+    this.exportFolderButton.hidden = true;
     this.renameFolderButton = makeButton('Rename folder', 'h3cl-btn h3cl-btn-quiet', () => {
       if (this.folder && this.folder !== this.defaultFolder) this.openFolderEditor('rename', this.folder);
     }, {title: 'Rename the selected folder'});
@@ -567,7 +572,7 @@ export class LibraryManager {
       if (this.folder && this.folder !== this.defaultFolder) this.openConfirm({kind: 'delete-folder', folder: this.folder});
     }, {title: 'Delete this folder and move its projects to another folder'});
     this.deleteFolderButton.hidden = true;
-    folderGroup.append(folderSelect, this.addFolderButton, this.renameFolderButton, this.deleteFolderButton);
+    folderGroup.append(folderSelect, this.addFolderButton, this.exportFolderButton, this.renameFolderButton, this.deleteFolderButton);
 
     const sortGroup = el('div', 'h3cl-control-group');
     sortGroup.append(el('span', 'h3cl-control-label', 'Sort'));
@@ -688,6 +693,7 @@ export class LibraryManager {
   }
 
   close() {
+    this.datasetExportDialog?.close?.();
     clearTimeout(this.searchTimer);
     this.searchTimer = null;
     this.renamingId = null;
@@ -798,6 +804,7 @@ export class LibraryManager {
 
   renderFolderButtons() {
     const hasCustomFolder = Boolean(this.folder && this.folder !== this.defaultFolder);
+    this.exportFolderButton.hidden = !this.folder;
     this.renameFolderButton.hidden = !hasCustomFolder;
     this.deleteFolderButton.hidden = !hasCustomFolder;
   }
@@ -1199,6 +1206,9 @@ export class LibraryManager {
         folderActions.append(el('span', 'h3cl-tag h3cl-folder-default', 'Default'));
       } else {
         folderActions.append(
+          makeButton('Export dataset', 'h3cl-btn h3cl-btn-quiet', () => {
+            this.openDatasetExport({mode: 'folder', folder: folder.name});
+          }, {title: `Export dataset corpus for folder ${folder.name}`, ariaLabel: `Export dataset for folder ${folder.name}`}),
           makeButton('Rename', 'h3cl-btn h3cl-btn-quiet', () => {
             this.openFolderEditor('rename', folder.name);
           }, {title: `Rename folder ${folder.name}`, ariaLabel: `Rename folder ${folder.name}`}),
@@ -1481,6 +1491,12 @@ export class LibraryManager {
         this.runBulk(ids, 'move', {folder});
       });
       actions.append(
+        makeButton('Export dataset', 'h3cl-btn', () => {
+          this.openDatasetExport({
+            mode: ids.length === 1 ? 'project' : 'corpus',
+            projectIds: ids,
+          });
+        }),
         moveSelect,
         makeButton(this.view === 'archived' ? 'Unarchive' : 'Archive', 'h3cl-btn', () =>
           this.runBulk(ids, this.view === 'archived' ? 'unarchive' : 'archive')),
@@ -1494,6 +1510,46 @@ export class LibraryManager {
     }));
 
     this.bulkBar.append(el('span', 'h3cl-bulk-count', `${count} selected`), actions);
+  }
+
+  openDatasetExport({mode = 'corpus', projectIds = null, folder = null} = {}) {
+    if (!this.datasetExportDialog) this.datasetExportDialog = new DatasetExportDialog();
+    const isFolder = mode === 'folder' && Boolean(folder);
+    const ids = Array.isArray(projectIds) ? projectIds.filter(Boolean) : [];
+    if (!isFolder && !ids.length) return null;
+
+    let label = '';
+    if (isFolder) {
+      label = `Folder: ${folder}`;
+    } else if (ids.length === 1) {
+      const match = this.projects.find((p) => p.id === ids[0]);
+      label = match ? displayTitleOf(match) : ids[0];
+    } else {
+      label = `${ids.length} selected projects`;
+    }
+
+    return this.datasetExportDialog.open({
+      mode: isFolder ? 'folder' : (ids.length === 1 ? 'project' : 'corpus'),
+      label,
+      onExport: async (payload) => {
+        if (isFolder) {
+          return this.post('/h3c/datasets/export', {...payload, folder});
+        }
+        if (ids.length === 1) {
+          return this.post(`/h3c/projects/${encodeURIComponent(ids[0])}/export-dataset`, payload);
+        }
+        return this.post('/h3c/datasets/export', {...payload, project_ids: ids});
+      },
+      onSuccess: (res) => {
+        const count = res?.sample_count ?? 0;
+        const dest = res?.output_dir ?? '';
+        this.showStatus(
+          dest
+            ? `Exported ${count} ${count === 1 ? 'sample' : 'samples'} to ${dest}.`
+            : `Exported ${count} ${count === 1 ? 'sample' : 'samples'}.`,
+        );
+      },
+    });
   }
 
   async openRow(project) {

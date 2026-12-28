@@ -1328,3 +1328,361 @@ test('splitClipAt downgrades unguided keyframe_chunk half to ai_chunk without ke
   assert.equal('guide_frame' in unrendOmitted.boxes[1].patches[0], false);
   assert.equal('guide_image' in unrendOmitted.boxes[1].patches[0], false);
 });
+
+test('promotePatchToClip partitions locked audio windows and retargets bridges, cut transitions, and overlap switches', () => {
+  const lockAudio = (s, clipDef = { slot: 'audio1', track: 'a1', start: 0, source_start: 10, duration: 5 }) => {
+    s.audio_clips = [{ track: 'a1', ...clipDef }];
+    s.audio_clips[0].box_windows = audioWindows.captureWindows(
+      s.audio_clips[0],
+      model.audioBoxSpans(s),
+      { source: clipDef.slot },
+    );
+  };
+  const heardOutput = (s) => audioWindows.outputWindows(
+    s.audio_clips[0],
+    audioWindows.resolveWindows(s.audio_clips[0], model.audioBoxSpans(s)),
+    audioWindows.timelineAudioParts(s),
+  );
+  const validateAudio = (s) => audioWindows.validateWindows(
+    s.audio_clips[0],
+    s.boxes,
+    { source: s.audio_clips[0].slot },
+  );
+  const validateVis = (s) => tracks.validate(s, (_, i) => model.visibleFrames(s, i));
+  const twoVideoOneAudio = [
+    { id: 'v1', type: 'video', name: 'Video 1' },
+    { id: 'v2', type: 'video', name: 'Video 2' },
+    { id: 'a1', type: 'audio', name: 'Audio 1' },
+  ];
+
+  // 1. Middle patch (hasBefore && hasAfter) with locked audio + overlap switches targeting left, middle, and right
+  const sMid = model.parseState(trackedDoc([
+    { id: 'a', track: 'v1', start: 0, frames: 120, exact: true, cut: true, prompt: 'Base.', seed: 1, source_take: 'BASE_T1' },
+    { id: 'p_left', track: 'v2', start: 0, frames: 36, exact: true, cut: true, prompt: 'L', seed: 2 },
+    { id: 'p_mid', track: 'v2', start: 48, frames: 60, exact: true, cut: true, prompt: 'M', seed: 3 },
+    { id: 'p_right', track: 'v2', start: 108, frames: 12, exact: true, cut: true, prompt: 'R', seed: 4 },
+  ], {
+    tracks: twoVideoOneAudio,
+    overlap_switches: [
+      { id: 'sw_l', from: 'a', to: 'p_left', at: 18, fade: 0, sound: 'a' },
+      { id: 'sw_m', from: 'a', to: 'p_mid', at: 60, fade: 0, sound: 'a' },
+      { id: 'sw_r', from: 'a', to: 'p_right', at: 112, fade: 0, sound: 'a' },
+    ],
+  }));
+  lockAudio(sMid, { slot: 'audio1', start: 0, source_start: 10, duration: 5 });
+  const beforeMid = heardOutput(sMid);
+  const midPatchId = model.addPatch(sMid, 0, { kind: 'ai_chunk', in_frame: 36, out_frame: 84, prompt: 'Mid fix.' });
+  const midRes = model.promotePatchToClip(sMid, 0, midPatchId, 'BASE_T1', 'MID_T1');
+  const [leftId, middleId, afterId] = midRes.indices.map((idx) => sMid.boxes[idx].id);
+  assert.equal(leftId, 'a');
+  assert.notEqual(middleId, 'a');
+  assert.notEqual(afterId, 'a');
+  validateAudio(sMid);
+  assert.deepEqual(sMid.audio_clips[0].box_windows.by_box[leftId], { offset: 0, source_start: 10, duration: 1.5 });
+  assert.deepEqual(sMid.audio_clips[0].box_windows.by_box[middleId], { offset: 1.5, source_start: 11.5, duration: 2 });
+  assert.deepEqual(sMid.audio_clips[0].box_windows.by_box[afterId], { offset: 3.5, source_start: 13.5, duration: 1.5 });
+  assert.ok(audioWindows.equivalentWindows(beforeMid, heardOutput(sMid)));
+  const swById = Object.fromEntries(sMid.overlap_switches.map((sw) => [sw.id, sw]));
+  assert.equal(swById.sw_l.from, leftId);
+  assert.equal(swById.sw_m.from, middleId);
+  assert.equal(swById.sw_m.sound, middleId);
+  assert.equal(swById.sw_r.from, afterId);
+  assert.equal(swById.sw_r.sound, afterId);
+  validateVis(sMid);
+
+  // 2. Trailing patch (hasBefore && !hasAfter) with locked audio + overlap switch on trailing half
+  const sTrail = model.parseState(trackedDoc([
+    { id: 'a', track: 'v1', start: 0, frames: 120, exact: true, cut: true, prompt: 'Base.', seed: 1, source_take: 'BASE_T1' },
+    { id: 'p_after', track: 'v2', start: 72, frames: 48, exact: true, cut: true, prompt: 'Overlay', seed: 2 },
+  ], {
+    tracks: twoVideoOneAudio,
+    overlap_switches: [
+      { id: 'sw_t', from: 'a', to: 'p_after', at: 96, fade: 0, sound: 'a' },
+    ],
+  }));
+  lockAudio(sTrail, { slot: 'audio1', start: 0, source_start: 5, duration: 5 });
+  const beforeTrail = heardOutput(sTrail);
+  const trailPatchId = model.addPatch(sTrail, 0, { kind: 'ai_chunk', in_frame: 72, out_frame: 120, prompt: 'End fix.' });
+  const trailRes = model.promotePatchToClip(sTrail, 0, trailPatchId, 'BASE_T1', 'END_T1');
+  validateAudio(sTrail);
+  assert.deepEqual(sTrail.audio_clips[0].box_windows.by_box.a, { offset: 0, source_start: 5, duration: 3 });
+  assert.deepEqual(sTrail.audio_clips[0].box_windows.by_box[trailRes.promotedId], { offset: 3, source_start: 8, duration: 2 });
+  assert.ok(audioWindows.equivalentWindows(beforeTrail, heardOutput(sTrail)));
+  assert.equal(sTrail.overlap_switches[0].from, trailRes.promotedId);
+  assert.equal(sTrail.overlap_switches[0].sound, trailRes.promotedId);
+  validateVis(sTrail);
+
+  // 3. Leading patch (!hasBefore && hasAfter): box.id stays on trailing clip, audio splits cleanly,
+  // incoming bridges/cut_transitions retarget to middleBox.id, and overlap switches retarget by span.
+  const sLead = model.parseState(trackedDoc([
+    { id: 'prev', track: 'v1', start: 0, frames: 48, exact: true, cut: true, prompt: 'Prev.', seed: 1 },
+    { id: 'a', track: 'v1', start: 48, frames: 120, exact: true, cut: true, new_scene: true, prompt: 'Base.', seed: 2, source_take: 'BASE_T1' },
+    { id: 'ov_lead', track: 'v2', start: 48, frames: 48, exact: true, cut: true, prompt: 'OvL', seed: 3 },
+    { id: 'ov_tail', track: 'v2', start: 108, frames: 48, exact: true, cut: true, prompt: 'OvR', seed: 4 },
+  ], {
+    tracks: twoVideoOneAudio,
+    bridges: [{ before: 'a', frames: 12, mode: 'replace', prompt: 'Join', seed: 7 }],
+    cut_transitions: [{ before: 'a', type: 'cross_dissolve', frames: 12 }],
+    overlap_switches: [
+      { id: 'sw_lead', from: 'a', to: 'ov_lead', at: 60, fade: 0, sound: 'a' },
+      { id: 'sw_tail', from: 'a', to: 'ov_tail', at: 120, fade: 0, sound: 'a' },
+    ],
+  }));
+  lockAudio(sLead, { slot: 'audio1', start: 2, source_start: 20, duration: 5 });
+  const beforeLead = heardOutput(sLead);
+  const leadPatchId = model.addPatch(sLead, 1, { kind: 'ai_chunk', in_frame: 0, out_frame: 48, prompt: 'Opening fix.' });
+  const leadRes = model.promotePatchToClip(sLead, 1, leadPatchId, 'BASE_T1', 'OPEN_T1');
+  assert.equal(leadRes.promotedIndex, 1);
+  assert.equal(sLead.boxes[2].id, 'a');
+  validateAudio(sLead);
+  assert.deepEqual(sLead.audio_clips[0].box_windows.by_box[leadRes.promotedId], { offset: 0, source_start: 20, duration: 2 });
+  assert.deepEqual(sLead.audio_clips[0].box_windows.by_box.a, { offset: 2, source_start: 22, duration: 3 });
+  assert.ok(audioWindows.equivalentWindows(beforeLead, heardOutput(sLead)));
+  assert.equal(sLead.bridges[0].before, leadRes.promotedId);
+  assert.equal(sLead.cut_transitions[0].before, leadRes.promotedId);
+  const leadSw = Object.fromEntries(sLead.overlap_switches.map((sw) => [sw.id, sw]));
+  assert.equal(leadSw.sw_lead.from, leadRes.promotedId);
+  assert.equal(leadSw.sw_lead.sound, leadRes.promotedId);
+  assert.equal(leadSw.sw_tail.from, 'a');
+  assert.equal(leadSw.sw_tail.sound, 'a');
+  validateVis(sLead);
+});
+
+test('promotePatchToClip rejects audio_patch and masked visual patches without mutating state', () => {
+  const mask = {
+    file: { filename: 'mask_01.png', subfolder: 'h3c_masks', type: 'input' },
+    feather_px: 12,
+    invert: false,
+  };
+
+  // 1. patchPromotionEligibility reports specific codes/reasons
+  const audioElig = model.patchPromotionEligibility(
+    { id: 'pa', kind: 'audio_patch', in_frame: 10, out_frame: 50, audio_mode: 'ai_audio_only', source_take: 'AUD_T1' },
+    { patchCreated: 'AUD_T1' },
+  );
+  assert.equal(audioElig.eligible, false);
+  assert.equal(audioElig.code, 'audio_patch');
+  assert.match(audioElig.reason, /audio/i);
+
+  const maskElig = model.patchPromotionEligibility(
+    { id: 'pm', kind: 'ai_chunk', in_frame: 10, out_frame: 50, source_take: 'VIS_T1', spatial_mask: mask },
+    { patchCreated: 'VIS_T1' },
+  );
+  assert.equal(maskElig.eligible, false);
+  assert.equal(maskElig.code, 'spatial_mask');
+  assert.match(maskElig.reason, /spatial mask/i);
+  assert.match(maskElig.reason, /flatten/i);
+
+  const unrendElig = model.patchPromotionEligibility({ id: 'pu', kind: 'ai_chunk', in_frame: 10, out_frame: 50 });
+  assert.equal(unrendElig.eligible, false);
+  assert.equal(unrendElig.code, 'unrendered');
+  assert.match(unrendElig.reason, /render/i);
+
+  const okElig = model.patchPromotionEligibility(
+    { id: 'pv', kind: 'ai_chunk', in_frame: 10, out_frame: 50, spatial_mask: null },
+    { patchCreated: 'VIS_T1' },
+  );
+  assert.equal(okElig.eligible, true);
+  assert.equal(okElig.take, 'VIS_T1');
+
+  // 2. promotePatchToClip rejects audio_patch and leaves state unchanged
+  const audioState = model.parseState(trackedDoc([
+    {
+      id: 'a', track: 'v1', start: 0, frames: 124, cut: true, prompt: 'Base.', seed: 1,
+      patches: [{
+        id: 'pa', kind: 'audio_patch', in_frame: 20, out_frame: 80,
+        audio_mode: 'ai_audio_only', source_take: 'AUD_T1',
+      }],
+    },
+  ]));
+  const audioSnapshot = structuredClone(audioState);
+  assert.throws(
+    () => model.promotePatchToClip(audioState, 0, 'pa', 'BASE_T1', 'AUD_T1'),
+    /audio/i,
+  );
+  assert.deepEqual(audioState, audioSnapshot);
+
+  // 3. promotePatchToClip rejects visual patches with non-null spatial_mask and leaves state unchanged
+  const maskedState = model.parseState(trackedDoc([
+    {
+      id: 'a', track: 'v1', start: 0, frames: 124, cut: true, prompt: 'Base.', seed: 1,
+      patches: [{
+        id: 'pm', kind: 'ai_chunk', in_frame: 20, out_frame: 80,
+        prompt: 'Masked edit.', source_take: 'VIS_T1', spatial_mask: mask,
+      }],
+    },
+  ]));
+  const maskedSnapshot = structuredClone(maskedState);
+  assert.throws(
+    () => model.promotePatchToClip(maskedState, 0, 'pm', 'BASE_T1', 'VIS_T1'),
+    /spatial mask/i,
+  );
+  assert.deepEqual(maskedState, maskedSnapshot);
+});
+
+test('promotePatchToClip preserves overlapping opposite-channel patch slices across 3-way, leading, and trailing splits', () => {
+  // 1. 3-way split (interior): visual [30, 80) overlapping audio [10, 110) and interior audio [40, 70)
+  const threeWay = model.parseState(trackedDoc([
+    { id: 'a', track: 'v1', start: 0, frames: 124, cut: true, prompt: 'Base.', seed: 1 },
+  ]));
+  const vMid = model.addPatch(threeWay, 0, { kind: 'ai_chunk', in_frame: 30, out_frame: 80, audio_mode: 'keep_original', prompt: 'Mid fix.' });
+  const aSpan = model.addPatch(threeWay, 0, { kind: 'audio_patch', in_frame: 10, out_frame: 110, audio_mode: 'duck', gain_db: -10 });
+  const res3 = model.promotePatchToClip(threeWay, 0, vMid, 'BASE_T1', 'VIS_MID');
+  assert.equal(threeWay.boxes.length, 3);
+  assert.equal(res3.promotedIndex, 1);
+
+  assert.equal(threeWay.boxes[0].patches?.length, 1);
+  assert.equal(threeWay.boxes[0].patches[0].id, aSpan);
+  assert.equal(threeWay.boxes[0].patches[0].in_frame, 10);
+  assert.equal(threeWay.boxes[0].patches[0].out_frame, 30);
+
+  assert.equal(threeWay.boxes[1].patches?.length, 1, 'promoted middle clip must retain overlapping audio patch slice');
+  assert.equal(threeWay.boxes[1].patches[0].kind, 'audio_patch');
+  assert.equal(threeWay.boxes[1].patches[0].in_frame, 30);
+  assert.equal(threeWay.boxes[1].patches[0].out_frame, 80);
+
+  assert.equal(threeWay.boxes[2].patches?.length, 1);
+  assert.equal(threeWay.boxes[2].patches[0].in_frame, 80);
+  assert.equal(threeWay.boxes[2].patches[0].out_frame, 110);
+
+  const ids3 = new Set([
+    threeWay.boxes[0].patches[0].id,
+    threeWay.boxes[1].patches[0].id,
+    threeWay.boxes[2].patches[0].id,
+  ]);
+  assert.equal(ids3.size, 3, 'all three split audio slices must have distinct patch IDs');
+  tracks.validate(threeWay, (_, i) => model.visibleFrames(threeWay, i));
+
+  // 2. Trailing split (hasBefore && !hasAfter): visual [60, 124) overlapping audio [40, 100)
+  const trailing = model.parseState(trackedDoc([
+    { id: 'a', track: 'v1', start: 0, frames: 124, cut: true, prompt: 'Base.', seed: 1 },
+  ]));
+  const vTrail = model.addPatch(trailing, 0, { kind: 'ai_chunk', in_frame: 60, out_frame: 124, audio_mode: 'keep_original', prompt: 'Trail fix.' });
+  model.addPatch(trailing, 0, { kind: 'audio_patch', in_frame: 40, out_frame: 100, audio_mode: 'mute' });
+  const resTrail = model.promotePatchToClip(trailing, 0, vTrail, 'BASE_T1', 'VIS_TRAIL');
+  assert.equal(trailing.boxes.length, 2);
+  assert.equal(resTrail.promotedIndex, 1);
+  assert.equal(trailing.boxes[0].patches?.length, 1);
+  assert.equal(trailing.boxes[0].patches[0].in_frame, 40);
+  assert.equal(trailing.boxes[0].patches[0].out_frame, 60);
+  assert.equal(trailing.boxes[1].patches?.length, 1, 'promoted trailing clip must retain overlapping audio patch slice');
+  assert.equal(trailing.boxes[1].patches[0].in_frame, 60);
+  assert.equal(trailing.boxes[1].patches[0].out_frame, 100);
+  tracks.validate(trailing, (_, i) => model.visibleFrames(trailing, i));
+
+  // 3. Leading split (!hasBefore && hasAfter): visual [0, 50) overlapping audio [20, 80)
+  const leading = model.parseState(trackedDoc([
+    { id: 'a', track: 'v1', start: 0, frames: 124, cut: true, prompt: 'Base.', seed: 1 },
+  ]));
+  const vLead = model.addPatch(leading, 0, { kind: 'ai_chunk', in_frame: 0, out_frame: 50, audio_mode: 'keep_original', prompt: 'Lead fix.' });
+  model.addPatch(leading, 0, { kind: 'audio_patch', in_frame: 20, out_frame: 80, audio_mode: 'duck', gain_db: -6 });
+  const resLead = model.promotePatchToClip(leading, 0, vLead, 'BASE_T1', 'VIS_LEAD');
+  assert.equal(leading.boxes.length, 2);
+  assert.equal(resLead.promotedIndex, 0);
+  assert.equal(leading.boxes[0].patches?.length, 1, 'promoted leading clip must retain overlapping audio patch slice');
+  assert.equal(leading.boxes[0].patches[0].in_frame, 20);
+  assert.equal(leading.boxes[0].patches[0].out_frame, 50);
+  assert.equal(leading.boxes[1].patches?.length, 1);
+  assert.equal(leading.boxes[1].patches[0].in_frame, 50);
+  assert.equal(leading.boxes[1].patches[0].out_frame, 80);
+  tracks.validate(leading, (_, i) => model.visibleFrames(leading, i));
+});
+
+test('promotePatchToClip preserves incoming bridges and cut_transitions on leading-edge splits', () => {
+  const state = model.parseState(makeDoc([
+    { id: 'a', frames: 90, exact: true, cut: true, prompt: 'First.', seed: 1 },
+    { id: 'b', frames: 124, exact: true, cut: true, prompt: 'Second.', seed: 2 },
+  ]));
+  model.insertBridge(state, 1, 'flf2va', { frames: 37, prompt: 'Smooth join.' });
+  model.setCutTransition(state, 1, { type: 'cross_dissolve', frames: 12, audio_crossfade: 8 });
+  const pLead = model.addPatch(state, 1, { kind: 'ai_chunk', in_frame: 0, out_frame: 50, prompt: 'Opening fix.' });
+
+  const res = model.promotePatchToClip(state, 1, pLead, 'BASE_B', 'OPEN_B');
+  assert.equal(state.boxes.length, 3);
+  assert.equal(res.promotedIndex, 1);
+  assert.equal(state.boxes[1].id, res.promotedId);
+  assert.equal(state.boxes[2].id, 'b');
+
+  // Incoming bridge stays on the leading cut (before promoted clip at index 1), not the internal split seam (index 2)
+  assert.equal(model.bridgeOf(state, 1)?.before, res.promotedId);
+  assert.equal(model.bridgeOf(state, 2), undefined);
+
+  // Incoming cut transition stays on the leading cut (before promoted clip at index 1), not index 2
+  assert.equal(model.cutTransitionOf(state, 1)?.before, res.promotedId);
+  assert.equal(model.cutTransitionOf(state, 1)?.type, 'cross_dissolve');
+  assert.equal(model.cutTransitionOf(state, 2), null);
+});
+
+test('promotePatchToClip retargets and reconciles multi-track overlap_switches across 2-way and 3-way splits', () => {
+  const makeTwoTrackDoc = (boxes, overlapSwitches) => makeDoc(boxes.map((b) => ({ first: '', last: '', ...b })), {
+    requires: [tracks.FEATURE],
+    tracks: [
+      { id: 'v1', type: 'video', name: 'V1' },
+      { id: 'v2', type: 'video', name: 'V2' },
+    ],
+    overlap_switches: overlapSwitches,
+  });
+
+  // 1. 3-way split: switch in middle span retargets to promoted middle clip; switch in after span retargets to after clip
+  const s3 = model.parseState(makeTwoTrackDoc([
+    { id: 'a', track: 'v1', start: 0, frames: 124, exact: true, cut: true, prompt: 'Base.', seed: 1 },
+    { id: 'b1', track: 'v2', start: 40, frames: 40, exact: true, cut: true, prompt: 'Overlay mid.', seed: 2 },
+    { id: 'b2', track: 'v2', start: 90, frames: 30, exact: true, cut: true, prompt: 'Overlay after.', seed: 3 },
+  ], [
+    { id: 'sw_mid', from: 'a', to: 'b1', at: 60, fade: 4, sound: 'a' },
+    { id: 'sw_after', from: 'b2', to: 'a', at: 100, fade: 4, sound: 'a' },
+  ]));
+  const p3 = model.addPatch(s3, 0, { kind: 'ai_chunk', in_frame: 30, out_frame: 85, prompt: 'Mid fix.' });
+  const res3 = model.promotePatchToClip(s3, 0, p3, 'BASE_A', 'PATCH_MID');
+  const midId = res3.promotedId;
+  const afterId = s3.boxes[2].id;
+  const swMid = s3.overlap_switches.find((sw) => sw.id === 'sw_mid');
+  const swAfter = s3.overlap_switches.find((sw) => sw.id === 'sw_after');
+  assert.equal(swMid.from, midId);
+  assert.equal(swMid.sound, midId);
+  assert.equal(swAfter.to, afterId);
+  assert.equal(swAfter.sound, afterId);
+  tracks.validate(s3, (_, i) => model.visibleFrames(s3, i));
+
+  // 2. 3-way split with partner overlapping all three pieces selects piece matching sw.at
+  const sSpan = model.parseState(makeTwoTrackDoc([
+    { id: 'a', track: 'v1', start: 0, frames: 124, exact: true, cut: true, prompt: 'Base.', seed: 1 },
+    { id: 'b', track: 'v2', start: 10, frames: 100, exact: true, cut: true, prompt: 'Wide overlay.', seed: 2 },
+  ], [
+    { id: 'sw_span', from: 'a', to: 'b', at: 60, fade: 4, sound: 'a' },
+  ]));
+  const pSpan = model.addPatch(sSpan, 0, { kind: 'ai_chunk', in_frame: 30, out_frame: 85, prompt: 'Mid fix.' });
+  const resSpan = model.promotePatchToClip(sSpan, 0, pSpan, 'BASE_A', 'PATCH_SPAN');
+  assert.equal(sSpan.overlap_switches.length, 1);
+  assert.equal(sSpan.overlap_switches[0].from, resSpan.promotedId);
+  assert.equal(sSpan.overlap_switches[0].sound, resSpan.promotedId);
+  tracks.validate(sSpan, (_, i) => model.visibleFrames(sSpan, i));
+
+  // 3. Leading-edge 2-way split: switch in [0, 50) retargets from 'a' to the leading promoted clip ID
+  const sLead = model.parseState(makeTwoTrackDoc([
+    { id: 'a', track: 'v1', start: 0, frames: 124, exact: true, cut: true, prompt: 'Base.', seed: 1 },
+    { id: 'b', track: 'v2', start: 10, frames: 35, exact: true, cut: true, prompt: 'Overlay lead.', seed: 2 },
+  ], [
+    { id: 'sw_lead', from: 'a', to: 'b', at: 25, fade: 4, sound: 'a' },
+  ]));
+  const pLead = model.addPatch(sLead, 0, { kind: 'ai_chunk', in_frame: 0, out_frame: 50, prompt: 'Lead fix.' });
+  const resLead = model.promotePatchToClip(sLead, 0, pLead, 'BASE_A', 'PATCH_LEAD');
+  assert.equal(sLead.overlap_switches.length, 1);
+  assert.equal(sLead.overlap_switches[0].from, resLead.promotedId);
+  assert.equal(sLead.overlap_switches[0].sound, resLead.promotedId);
+  tracks.validate(sLead, (_, i) => model.visibleFrames(sLead, i));
+
+  // 4. Trailing-edge 2-way split: switch overlapping only trailing half retargets to promoted trailing clip
+  const sTrail = model.parseState(makeTwoTrackDoc([
+    { id: 'a', track: 'v1', start: 0, frames: 124, exact: true, cut: true, prompt: 'Base.', seed: 1 },
+    { id: 'b', track: 'v2', start: 70, frames: 40, exact: true, cut: true, prompt: 'Overlay trail.', seed: 2 },
+  ], [
+    { id: 'sw_trail', from: 'a', to: 'b', at: 90, fade: 4, sound: 'a' },
+  ]));
+  const pTrail = model.addPatch(sTrail, 0, { kind: 'ai_chunk', in_frame: 60, out_frame: 124, prompt: 'Trail fix.' });
+  const resTrail = model.promotePatchToClip(sTrail, 0, pTrail, 'BASE_A', 'PATCH_TRAIL');
+  assert.equal(sTrail.overlap_switches.length, 1);
+  assert.equal(sTrail.overlap_switches[0].from, resTrail.promotedId);
+  assert.equal(sTrail.overlap_switches[0].sound, resTrail.promotedId);
+  tracks.validate(sTrail, (_, i) => model.visibleFrames(sTrail, i));
+});

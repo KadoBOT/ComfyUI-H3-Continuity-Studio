@@ -1,5 +1,5 @@
 """Project listing, reading, saving, workflow snapshots, export/import JSON, duplication, and checkpoints."""
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 from urllib.parse import quote, urlencode
 
 from pydantic import Field, StrictInt
@@ -183,13 +183,16 @@ class ProjectTools(ToolGroup):
         destructive=True,
         idempotent=False,
         open_world=False,
-        routes=('POST /h3c/projects/{id}/export-dataset',),
+        routes=(
+            'POST /h3c/projects/{id}/export-dataset',
+            'POST /h3c/datasets/export',
+        ),
     )
     def h3_export_dataset(
         self,
-        project_id: str,
+        project_id: str | None = None,
         output_dir: str | None = None,
-        min_rating: int = Field(0, ge=0, le=5),
+        min_rating: Annotated[int, Field(ge=0, le=5)] = 0,
         required_tags: list[str] | None = None,
         excluded_tags: list[str] | None = None,
         active_only: bool = False,
@@ -200,10 +203,20 @@ class ProjectTools(ToolGroup):
         include_overlap: bool = True,
         link_mode: Literal['hardlink', 'copy'] = 'hardlink',
         overwrite: bool = False,
+        project_ids: list[str] | None = None,
+        folder: str | None = None,
+        test_fraction: Annotated[float, Field(ge=0.0, le=0.5)] = 0.25,
+        split_seed: int = 42,
     ) -> dict[str, Any]:
-        """Export a curated training dataset bundle (latents, prompts, lineage, overlap clips) from rated project takes."""
-        if not project_id.strip():
-            raise StudioError('project_id must be non-empty.', code='invalid_arguments')
+        """Export a curated training dataset bundle for one project (`project_id`) or a multi-project corpus (`project_ids` or `folder`)."""
+        provided = sum(
+            1 for flag in (project_id is not None, project_ids is not None, folder is not None) if flag
+        )
+        if provided != 1:
+            raise StudioError(
+                'Provide exactly one of project_id, project_ids, or folder.',
+                code='invalid_arguments',
+            )
         body: dict[str, Any] = {
             'min_rating': min_rating,
             'active_only': active_only,
@@ -222,8 +235,29 @@ class ProjectTools(ToolGroup):
             body['excluded_tags'] = excluded_tags
         if include_kinds is not None:
             body['include_kinds'] = include_kinds
+
+        if project_id is not None:
+            if not project_id.strip():
+                raise StudioError('project_id must be non-empty.', code='invalid_arguments')
+            return self.post(
+                '/h3c/projects/' + quote(project_id, safe='') + '/export-dataset',
+                body,
+                timeout=self.client.long_timeout,
+            )
+
+        body['test_fraction'] = test_fraction
+        body['split_seed'] = split_seed
+        if project_ids is not None:
+            cleaned_ids = [pid.strip() for pid in project_ids if isinstance(pid, str) and pid.strip()]
+            if not cleaned_ids or len(cleaned_ids) != len(project_ids):
+                raise StudioError('project_ids must be a non-empty list of non-empty project IDs.', code='invalid_arguments')
+            body['project_ids'] = cleaned_ids
+        else:
+            if not folder or not folder.strip():
+                raise StudioError('folder must be non-empty.', code='invalid_arguments')
+            body['folder'] = folder.strip()
         return self.post(
-            '/h3c/projects/' + quote(project_id, safe='') + '/export-dataset',
+            '/h3c/datasets/export',
             body,
             timeout=self.client.long_timeout,
         )

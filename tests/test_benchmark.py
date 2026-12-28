@@ -203,6 +203,9 @@ class BenchmarkEvaluatorTest(unittest.TestCase):
             seam = seg["seam"]
             self.assertIsInstance(seam["vignette_step"], float)
             self.assertIsInstance(seam["adjacent_luma_step"], float)
+            self.assertIsInstance(seam["adjacent_chroma_step"], dict)
+            self.assertIn("delta_ab", seam["adjacent_chroma_step"])
+            self.assertIn("wb_shift", seam["adjacent_chroma_step"])
             self.assertIn("frozen", seam["seam_freeze"])
             self.assertIn("ratio", seam["motion_speed_ratio"])
             self.assertEqual(seam["video_join"]["status"], "ok")
@@ -214,6 +217,26 @@ class BenchmarkEvaluatorTest(unittest.TestCase):
             self.assertEqual(seam["latent_overlap_mismatch"]["status"], "ok")
             self.assertFalse(seam["latent_overlap_mismatch"]["stale"])
             self.assertAlmostEqual(seam["latent_overlap_mismatch"]["overlap_mad"], 0.0, places=5)
+
+        # Full seam diagnostics are aggregated into summary.
+        summary = report["summary"]
+        for key in (
+            "max_chroma_step",
+            "max_wb_shift",
+            "max_abs_vignette_step",
+            "max_audio_rms_step_db",
+            "max_audio_sample_jump",
+            "max_audio_overlap_lag_ms",
+            "min_audio_overlap_correlation",
+            "max_phase_mean_delta",
+            "max_phase_spread_delta",
+            "max_motion_speed_ratio",
+            "min_motion_speed_ratio",
+        ):
+            self.assertIsNotNone(summary[key], f"Expected {key} to be populated in summary")
+        self.assertIsInstance(summary["seam_chroma_flag_count"], int)
+        self.assertIsInstance(summary["motion_speed_flag_count"], int)
+        self.assertIsNone(s1["seam"]["adjacent_chroma_step"])
 
         # Drift slopes reflect darkening (negative L* slope) and growing ΔE76 / crackle.
         slopes = report["slopes"]
@@ -245,6 +268,44 @@ class BenchmarkEvaluatorTest(unittest.TestCase):
         # Segment 3 started a new scene, so its anchor is itself and ΔE76 resets to 0.
         self.assertEqual(report["segments"][2]["anchor_segment"], 3)
         self.assertEqual(report["segments"][2]["delta_e76"], 0.0)
+
+    def test_compare_reports_and_markdown_include_full_seam_and_plugin_deltas(self):
+        base_dir = _build_sequence_fixture(self.tmp / "cmp_base", name="cmp_base", include_artifacts=True, drift_step=18)
+        cand_dir = _build_sequence_fixture(self.tmp / "cmp_cand", name="cmp_cand", include_artifacts=True, drift_step=4)
+
+        def score_plugin(anchor_frames, seg_frames, _ctx):
+            return {"status": "ok", "score": round(float(np.mean(seg_frames)) / max(float(np.mean(anchor_frames)), 1.0), 4)}
+
+        base_rep = benchmark.evaluate_sequence(base_dir, every=8, plugins={"luma_sim": score_plugin})
+        cand_rep = benchmark.evaluate_sequence(cand_dir, every=8, plugins={"luma_sim": score_plugin})
+        diff = benchmark.compare_reports(base_rep, cand_rep)
+
+        for key in (
+            "max_chroma_step",
+            "max_wb_shift",
+            "max_audio_rms_step_db",
+            "max_audio_sample_jump",
+            "max_audio_overlap_lag_ms",
+            "min_audio_overlap_correlation",
+            "max_phase_mean_delta",
+            "max_phase_spread_delta",
+            "max_motion_speed_ratio",
+            "min_motion_speed_ratio",
+        ):
+            self.assertIn(key, diff["summary_deltas"])
+            self.assertIsNotNone(diff["summary_deltas"][key])
+        self.assertIn("luma_sim", diff["plugin_deltas"])
+        self.assertIsNotNone(diff["plugin_deltas"]["luma_sim"])
+
+        md = benchmark.format_markdown(cand_rep, comparison=diff)
+        self.assertIn("Max Chroma Step", md)
+        self.assertIn("Max Audio", md)
+        self.assertIn("Max Phase Drift", md)
+        self.assertIn("Plugin `luma_sim`", md)
+
+        arms_md = benchmark.format_arms_markdown({"base": base_rep, "cand": cand_rep}, scenario="s1", baseline="base")
+        self.assertIn("Plugin Deltas vs `base`", arms_md)
+        self.assertIn("`luma_sim`", arms_md)
 
 
 class PluginRegistryTest(unittest.TestCase):
@@ -365,6 +426,126 @@ class PluginRegistryTest(unittest.TestCase):
             self.assertEqual(len(face_inits), 2)
             self.assertEqual(len(face_prepares), 2)
 
+    def test_plugin_summary_excludes_anchor_self_comparison_when_non_anchor_exists(self):
+        scores_by_seg = {1: 1.0, 2: 0.6, 3: 0.4}
+
+        def anchor_aware_plugin(_anchor_frames, _seg_frames, ctx):
+            return {"status": "ok", "score": scores_by_seg[ctx["segment"]]}
+
+        report = benchmark.evaluate_sequence(self.seq_dir, every=8, plugins={"sim": anchor_aware_plugin})
+        # Segment 1 is the anchor (score 1.0); mean/min/max must reflect only non-anchor segments (0.6, 0.4).
+        self.assertAlmostEqual(report["plugins"]["sim"]["mean_score"], 0.5, places=6)
+        self.assertAlmostEqual(report["plugins"]["sim"]["min_score"], 0.4, places=6)
+        self.assertAlmostEqual(report["plugins"]["sim"]["max_score"], 0.6, places=6)
+
+        # When every segment is its own anchor (single-segment sequence), fall back to all scored segments.
+        single_dir = self.tmp / "single_seg"
+        single_dir.mkdir(parents=True, exist_ok=True)
+        frames = _moving_color_frames(24, base_rgb=(120, 120, 120))
+        _write_rgb_mp4(single_dir / "seg_0001.mp4", frames, fps=24)
+        manifest = {
+            "version": 1,
+            "name": "single",
+            "segments": [{
+                "index": 1,
+                "stem": "seg_0001",
+                "frames": 24,
+                "played": 24,
+                "context_frames": 0,
+                "carried_audio": False,
+                "audio_sample_rate": None,
+                "video": {"file": "seg_0001.mp4", "fps": 24, "frames": 24, "width": 96, "height": 64},
+                "timeline": {"box": "b001", "new_scene": False},
+            }],
+            "takes": [],
+        }
+        (single_dir / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+        single_rep = benchmark.evaluate_sequence(single_dir, every=8, plugins={"sim": anchor_aware_plugin})
+        self.assertAlmostEqual(single_rep["plugins"]["sim"]["mean_score"], 1.0, places=6)
+
+
+class GateEvaluatorTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="h3c-gates-test-"))
+        self.video_only_dir = _build_sequence_fixture(self.tmp / "vo", include_artifacts=False, drift_step=6)
+        self.full_base_dir = _build_sequence_fixture(self.tmp / "fb", include_artifacts=True, drift_step=16)
+        self.full_cand_dir = _build_sequence_fixture(self.tmp / "fc", include_artifacts=True, drift_step=4)
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_fail_closed_on_missing_metrics_and_allow_missing_opt_in(self):
+        report = benchmark.evaluate_sequence(self.video_only_dir, every=8)
+        self.assertIsNone(report["summary"]["max_overlap_mad"])
+        self.assertIsNone(report["summary"]["max_audio_rms_step_db"])
+
+        res = benchmark.evaluate_gates(report, {"max_overlap_mad": 0.05, "max_audio_rms_step_db": 6.0})
+        self.assertFalse(res["passed"])
+        self.assertEqual(len(res["failures"]), 2)
+        self.assertTrue(all(not c["passed"] and c.get("reason") for c in res["checks"]))
+
+        # Explicit opt-in allows skipping missing optional metrics.
+        res_opt = benchmark.evaluate_gates(
+            report,
+            {"max_overlap_mad": 0.05, "max_audio_rms_step_db": 6.0},
+            allow_missing=True,
+        )
+        self.assertTrue(res_opt["passed"])
+        self.assertEqual(res_opt["failures"], [])
+        self.assertTrue(all(c.get("skipped") for c in res_opt["checks"]))
+
+    def test_fail_closed_on_unknown_key_and_missing_report(self):
+        report = benchmark.evaluate_sequence(self.video_only_dir, every=8)
+        # Misspelled keys always fail closed, even with allow_missing=True.
+        res = benchmark.evaluate_gates(report, {"max_delta_ee": 5.0}, allow_missing=True)
+        self.assertFalse(res["passed"])
+        self.assertIn("Unknown gate threshold key", res["failures"][0])
+
+        # None report fails closed when gates are configured.
+        res_none = benchmark.evaluate_gates(None, {"max_delta_e": 5.0})
+        self.assertFalse(res_none["passed"])
+        self.assertTrue(res_none["failures"])
+
+    def test_upper_lower_plugin_and_baseline_regression_gates(self):
+        def sim_plugin(_a, seg_frames, _ctx):
+            return {"status": "ok", "score": round(float(np.mean(seg_frames)) / 255.0, 4)}
+
+        base_rep = benchmark.evaluate_sequence(self.full_base_dir, every=8, plugins={"sim": sim_plugin})
+        cand_rep = benchmark.evaluate_sequence(self.full_cand_dir, every=8, plugins={"sim": sim_plugin})
+
+        # Upper-bound, lower-bound, plugin, and baseline-relative gates all pass when candidate is better.
+        res_pass = benchmark.evaluate_gates(
+            cand_rep,
+            {
+                "max_chroma_step": 20.0,
+                "max_audio_rms_step_db": 20.0,
+                "min_audio_overlap_correlation": 0.5,
+                "min_motion_speed_ratio": 0.2,
+                "max_motion_speed_ratio": 5.0,
+                "min_plugin:sim": 0.2,
+                "max_delta:mean_delta_e76": 0.0,
+                "min_delta:plugin:sim": 0.0,
+            },
+            baseline=base_rep,
+            regression_thresholds={"max_delta_e": 0.5, "min_plugin:sim": 0.05},
+        )
+        self.assertTrue(res_pass["passed"], res_pass["failures"])
+
+        # Lower-bound failure and regression failure when reversed (drifting base evaluated against good cand).
+        res_fail = benchmark.evaluate_gates(
+            base_rep,
+            {"min_plugin:sim": 0.99},
+            baseline=cand_rep,
+            regression_thresholds={"max_delta_e": 0.5},
+        )
+        self.assertFalse(res_fail["passed"])
+        self.assertEqual(len(res_fail["failures"]), 2)
+
+        # Baseline-relative gate without baseline fails closed.
+        res_no_base = benchmark.evaluate_gates(cand_rep, {"max_delta:mean_delta_e76": 1.0})
+        self.assertFalse(res_no_base["passed"])
+        self.assertIn("baseline", res_no_base["failures"][0].lower())
+
 
 class MeasureCLITest(unittest.TestCase):
     def setUp(self):
@@ -406,6 +587,51 @@ class MeasureCLITest(unittest.TestCase):
         self.assertIn("## Comparison vs `arm_base`", md)
         self.assertIn("`lpips`", md)
         self.assertIn("unavailable", md)
+
+    def test_measure_cli_gates_and_exit_codes(self):
+        # Passing threshold + regression gate -> exit code 0
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = measure_cli.main([
+                str(self.cand_dir),
+                "--every", "8",
+                "--compare", str(self.base_dir),
+                "--max-delta-e", "10.0",
+                "--regression-gate", "max_delta_e=0.5",
+            ])
+        self.assertEqual(rc, 0)
+        parsed = json.loads(buf.getvalue())
+        self.assertTrue(parsed["gates"]["passed"])
+
+        # Failing threshold gate -> exit code 1 and Markdown includes gate section
+        buf_fail = io.StringIO()
+        with contextlib.redirect_stdout(buf_fail):
+            rc_fail = measure_cli.main([
+                str(self.base_dir),
+                "--every", "8",
+                "--format", "markdown",
+                "--max-delta-e", "1.0",
+            ])
+        self.assertEqual(rc_fail, 1)
+        self.assertIn("## Gates (FAILED)", buf_fail.getvalue())
+
+        # Missing metric fails closed (exit code 1), unless --allow-missing-metrics is passed (exit code 0)
+        buf_missing = io.StringIO()
+        with contextlib.redirect_stdout(buf_missing):
+            rc_missing = measure_cli.main([str(self.cand_dir), "--every", "8", "--max-overlap-mad", "0.05"])
+        self.assertEqual(rc_missing, 1)
+        self.assertFalse(json.loads(buf_missing.getvalue())["gates"]["passed"])
+
+        buf_allow = io.StringIO()
+        with contextlib.redirect_stdout(buf_allow):
+            rc_allow = measure_cli.main([
+                str(self.cand_dir),
+                "--every", "8",
+                "--max-overlap-mad", "0.05",
+                "--allow-missing-metrics",
+            ])
+        self.assertEqual(rc_allow, 0)
+        self.assertTrue(json.loads(buf_allow.getvalue())["gates"]["passed"])
 
 
 class SmokeBenchmarkIntegrationTest(unittest.TestCase):
@@ -466,11 +692,154 @@ class SmokeBenchmarkIntegrationTest(unittest.TestCase):
         self.assertIn("Deltas vs `base`", md)
         self.assertIn("`prot`", md)
 
-        # Base arm drifted strongly (> 5.0 ΔE76), so the gate fails; prot arm passes.
+        # Candidate-scoped gating (default): drifting `base` is reference-only, `prot` meets ceiling -> overall passes.
         self.assertIn("gates", summary)
-        self.assertFalse(summary["gates"]["passed"])
-        self.assertFalse(summary["gates"]["arms"]["base"]["passed"])
+        self.assertTrue(summary["gates"]["passed"])
+        self.assertEqual(summary["gates"]["baseline_arm"], "base")
+        self.assertEqual(summary["gates"]["gate_scope"], "candidates")
+        self.assertEqual(summary["gates"]["gated_arms"], ["prot"])
+        self.assertNotIn("base", summary["gates"]["arms"])
         self.assertTrue(summary["gates"]["arms"]["prot"]["passed"])
+
+        # Explicit gate_scope="all" gates `base` too, so the drifting base arm fails the overall gate.
+        summary_all = smoke.run(
+            spec,
+            self.graph,
+            "s2",
+            self.tmp / "smoke_out_all",
+            root,
+            server="http://x",
+            cap=60,
+            render=render,
+            probe=lambda path: {"duration": 3.0, "frames": 72, "audio": False},
+            compose=lambda clips, labels, path: Path(path).write_bytes(b"sbs"),
+            thresholds={"max_delta_e": 5.0},
+            gate_scope="all",
+        )
+        self.assertFalse(summary_all["gates"]["passed"])
+        self.assertFalse(summary_all["gates"]["arms"]["base"]["passed"])
+        self.assertTrue(summary_all["gates"]["arms"]["prot"]["passed"])
+
+    def test_smoke_fails_closed_on_failed_render_and_benchmark_error(self):
+        root = self.tmp / "output_fail"
+        out = self.tmp / "smoke_out_fail"
+
+        def render_with_failure(server, graph, scene, project, cap):
+            if project.endswith("prot"):
+                yield {"seconds": 1.0, "status": "error", "info": ["render crashed"], "timeline": []}
+                return
+            folder = root / "h3_sequences" / project
+            _build_sequence_fixture(folder, name=project, include_artifacts=False, drift_step=10)
+            (folder / "full.mp4").write_bytes(project.encode())
+            yield {
+                "seconds": 1.0,
+                "status": "success",
+                "info": [],
+                "timeline": [{"next": None, "full_video": {"filename": "full.mp4", "subfolder": f"h3_sequences/{project}", "type": "output"}}],
+            }
+
+        spec = {"scene": self.scene, "arms": {"base": {}, "prot": {}}}
+        summary = smoke.run(
+            spec,
+            self.graph,
+            "s2",
+            out,
+            root,
+            server="http://x",
+            cap=60,
+            render=render_with_failure,
+            probe=lambda path: {"duration": 3.0, "frames": 72, "audio": False},
+            compose=lambda clips, labels, path: Path(path).write_bytes(b"sbs"),
+            thresholds={"max_delta_e": 5.0},
+        )
+        self.assertFalse(summary["gates"]["passed"])
+        self.assertIn("prot", summary["gates"]["arms"])
+        self.assertFalse(summary["gates"]["arms"]["prot"]["passed"])
+        self.assertTrue(summary["gates"]["arms"]["prot"]["failures"])
+
+        # Benchmark exception during evaluation also fails closed.
+        def failing_eval(_folder):
+            raise ValueError("corrupt manifest")
+
+        def render_ok(server, graph, scene, project, cap):
+            folder = root / "h3_sequences" / project
+            _build_sequence_fixture(folder, name=project, include_artifacts=False, drift_step=3)
+            (folder / "full.mp4").write_bytes(project.encode())
+            yield {
+                "seconds": 1.0,
+                "status": "success",
+                "info": [],
+                "timeline": [{"next": None, "full_video": {"filename": "full.mp4", "subfolder": f"h3_sequences/{project}", "type": "output"}}],
+            }
+
+        summary_err = smoke.run(
+            spec,
+            self.graph,
+            "s2",
+            self.tmp / "smoke_out_err",
+            root,
+            server="http://x",
+            cap=60,
+            render=render_ok,
+            probe=lambda path: {"duration": 3.0, "frames": 72, "audio": False},
+            compose=lambda clips, labels, path: Path(path).write_bytes(b"sbs"),
+            evaluate=failing_eval,
+            thresholds={"max_delta_e": 5.0},
+        )
+        self.assertFalse(summary_err["gates"]["passed"])
+        self.assertFalse(summary_err["gates"]["arms"]["prot"]["passed"])
+
+        # Verify smoke.main() returns exit code 1 when gates fail closed.
+        from unittest import mock
+
+        spec_path = self.tmp / "s2_fail.json"
+        graph_path = self.tmp / "graph.json"
+        spec_path.write_text(json.dumps(spec), encoding="utf-8")
+        graph_path.write_text(json.dumps(self.graph), encoding="utf-8")
+        buf = io.StringIO()
+        with mock.patch.object(smoke, "run", return_value=summary), contextlib.redirect_stdout(buf):
+            rc = smoke.main([
+                "--spec", str(spec_path),
+                "--graph", str(graph_path),
+                "--output", str(root),
+                "--out", str(out),
+                "--max-delta-e", "5.0",
+            ])
+        self.assertEqual(rc, 1)
+
+    def test_smoke_candidate_regression_gate_against_baseline(self):
+        root = self.tmp / "output_reg"
+        out = self.tmp / "smoke_out_reg"
+
+        def render(server, graph, scene, project, cap):
+            folder = root / "h3_sequences" / project
+            drift = 4 if project.endswith("base") else 18
+            _build_sequence_fixture(folder, name=project, include_artifacts=False, drift_step=drift)
+            (folder / "full.mp4").write_bytes(project.encode())
+            yield {
+                "seconds": 1.0,
+                "status": "success",
+                "info": [],
+                "timeline": [{"next": None, "full_video": {"filename": "full.mp4", "subfolder": f"h3_sequences/{project}", "type": "output"}}],
+            }
+
+        spec = {"scene": self.scene, "arms": {"base": {}, "cand": {}}}
+        summary = smoke.run(
+            spec,
+            self.graph,
+            "s2",
+            out,
+            root,
+            server="http://x",
+            cap=60,
+            render=render,
+            probe=lambda path: {"duration": 3.0, "frames": 72, "audio": False},
+            compose=lambda clips, labels, path: Path(path).write_bytes(b"sbs"),
+            regression_thresholds={"max_delta_e": 1.0},
+            baseline_arm="base",
+        )
+        self.assertFalse(summary["gates"]["passed"])
+        self.assertFalse(summary["gates"]["arms"]["cand"]["passed"])
 
     def test_smoke_no_measure_skips_benchmark_and_report_md(self):
         root = self.tmp / "output_nm"

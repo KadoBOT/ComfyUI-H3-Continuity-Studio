@@ -8,7 +8,7 @@ import sys
 USAGE = """Usage: python -m tools.training <command> [args...]
 
 Commands:
-  extract          Extract a read-only .pt dataset bundle from output/h3_sequences/
+  extract          Extract a read-only .pt dataset bundle from h3c-dataset-v1 exports or output/h3_sequences/
   train            Train a continuity LoRA, VAE calibrator, or seam adapter from a YAML recipe
   evaluate         Evaluate a trained .safetensors artifact against its recipe
   package          Validate a trained .safetensors artifact and update weights/manifest.json
