@@ -113,7 +113,7 @@ const FOCUS_CSS = `
   --h3c-focus-offset: 1px;
   --h3c-focus-offset-inset: -2px;
 }
-:where(.h3cx-studio, .h3cl-dialog, .h3cc-popover, .h3csm, .h3cet-root, .h3ctk-root) :where(a[href], button, input, select, textarea, summary, [tabindex]:not([tabindex="-1"]), [role="separator"]):focus-visible {
+:where([data-h3c-surface], .h3cx-studio, .h3cl-dialog, .h3cc-popover, .h3csm, .h3cet-root, .h3ctk-root) :where(a[href], button, input, select, textarea, summary, [tabindex]:not([tabindex="-1"]), [role="separator"]):focus-visible {
   outline: var(--h3c-focus-width) solid var(--h3c-focus-color);
   outline-offset: var(--h3c-focus-offset);
 }
@@ -121,7 +121,7 @@ const FOCUS_CSS = `
   :root {
     --h3c-focus-color: Highlight;
   }
-  :where(.h3cx-studio, .h3cl-dialog, .h3cc-popover, .h3csm, .h3cet-root, .h3ctk-root) :where(a[href], button, input, select, textarea, summary, [tabindex]:not([tabindex="-1"]), [role="separator"]):focus-visible {
+  :where([data-h3c-surface], .h3cx-studio, .h3cl-dialog, .h3cc-popover, .h3csm, .h3cet-root, .h3ctk-root) :where(a[href], button, input, select, textarea, summary, [tabindex]:not([tabindex="-1"]), [role="separator"]):focus-visible {
     outline: var(--h3c-focus-width) solid Highlight;
     outline-offset: var(--h3c-focus-offset);
   }

@@ -370,3 +370,157 @@ export function bindMenuPopover({
     destroy: cleanup,
   };
 }
+
+function normalizeRadioEntry(item, index) {
+  if (!item) return null;
+  if (typeof item.setAttribute === 'function') {
+    const key = item.dataset?.value ?? item.dataset?.layout ?? item.value ?? String(index);
+    return { key, radio: item };
+  }
+  const radio = item.radio ?? item.element ?? null;
+  if (!radio) return null;
+  const key = item.key ?? item.value ?? radio.dataset?.value ?? radio.dataset?.layout ?? String(index);
+  return { key, radio };
+}
+
+function collectRadioElements(root) {
+  const found = [];
+  const walk = (node) => {
+    if (!node) return;
+    for (const child of node.children ?? []) {
+      if (child.getAttribute?.('role') === 'radio') found.push(child);
+      else walk(child);
+    }
+  };
+  walk(root);
+  return found;
+}
+
+/**
+ * Bind WAI-ARIA radiogroup roles, roving tabIndex, and Arrow/Home/End keyboard selection
+ * (with wrap-around and skipping hidden/disabled options). Never inserts or removes wrapper DOM nodes.
+ */
+export function wireRadioGroup({
+  container,
+  items = null,
+  getItems = null,
+  activeKey = undefined,
+  label = null,
+  onSelect = null,
+  canSelect = null,
+} = {}) {
+  if (!container) {
+    return { sync: () => {}, focus: () => false, getRadio: () => null, destroy: () => {} };
+  }
+
+  setAttr(container, 'role', 'radiogroup');
+  if (label) setAttr(container, 'aria-label', label);
+
+  const resolveEntries = () => {
+    const raw = typeof getItems === 'function'
+      ? (getItems() ?? [])
+      : Array.isArray(items)
+        ? items
+        : collectRadioElements(container);
+    const out = [];
+    for (let i = 0; i < raw.length; i++) {
+      const entry = normalizeRadioEntry(raw[i], i);
+      if (entry) out.push(entry);
+    }
+    return out;
+  };
+
+  let currentKey = activeKey;
+
+  const sync = (nextKey = currentKey) => {
+    currentKey = nextKey;
+    const entries = resolveEntries();
+    let hasTabStop = false;
+
+    for (const { key, radio } of entries) {
+      setAttr(radio, 'role', 'radio');
+      const checked = currentKey !== undefined
+        ? key === currentKey
+        : radio.getAttribute?.('aria-checked') === 'true';
+      setAttr(radio, 'aria-checked', String(checked));
+      const nextTabIndex = checked && isInteractive(radio) ? 0 : -1;
+      if (radio.tabIndex !== nextTabIndex) radio.tabIndex = nextTabIndex;
+      if (nextTabIndex === 0) hasTabStop = true;
+    }
+
+    if (!hasTabStop) {
+      const firstVisible = entries.find(({ radio }) => isInteractive(radio));
+      if (firstVisible && firstVisible.radio.tabIndex !== 0) {
+        firstVisible.radio.tabIndex = 0;
+      }
+    }
+  };
+
+  const handledKeys = new Set(['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End']);
+
+  const onKeyDown = (event) => {
+    const key = event.key;
+    if (!handledKeys.has(key)) return;
+    const entries = resolveEntries();
+    const visible = entries.filter(({ radio }) => isInteractive(radio));
+    if (!visible.length) return;
+
+    const matchNode = (node) => node
+      ? visible.findIndex(({ radio }) => radio === node || radio.contains?.(node))
+      : -1;
+
+    let baseIdx = matchNode(event.target);
+    if (baseIdx < 0 && typeof document !== 'undefined') baseIdx = matchNode(document.activeElement);
+    if (baseIdx < 0) {
+      baseIdx = visible.findIndex((item) =>
+        currentKey !== undefined ? item.key === currentKey : item.radio.getAttribute?.('aria-checked') === 'true');
+    }
+    if (baseIdx < 0) baseIdx = 0;
+
+    event.preventDefault?.();
+    event.stopPropagation?.();
+
+    let targetIdx = baseIdx;
+    if (key === 'Home') targetIdx = 0;
+    else if (key === 'End') targetIdx = visible.length - 1;
+    else if (key === 'ArrowRight' || key === 'ArrowDown') targetIdx = (baseIdx + 1) % visible.length;
+    else if (key === 'ArrowLeft' || key === 'ArrowUp') targetIdx = (baseIdx - 1 + visible.length) % visible.length;
+
+    const target = visible[targetIdx];
+    if (!target) return;
+    if (typeof canSelect === 'function' && !canSelect(target.key, { viaKeyboard: true, event, radio: target.radio })) return;
+
+    const prevFocused = typeof document !== 'undefined' ? document.activeElement : null;
+    const result = typeof onSelect === 'function'
+      ? onSelect(target.key, { viaKeyboard: true, event, radio: target.radio })
+      : undefined;
+
+    if (result === false) return;
+    const currentFocused = typeof document !== 'undefined' ? document.activeElement : null;
+    const focusMovedElsewhere = currentFocused && currentFocused !== prevFocused && currentFocused !== target.radio;
+    if (!focusMovedElsewhere && target.radio.isConnected !== false) {
+      sync(target.key);
+      target.radio.focus?.();
+    }
+  };
+
+  container.addEventListener?.('keydown', onKeyDown);
+
+  const getRadio = (key) => resolveEntries().find((entry) => entry.key === key)?.radio ?? null;
+
+  const focus = (key = currentKey) => {
+    const radio = getRadio(key);
+    if (radio && isInteractive(radio)) {
+      radio.focus?.();
+      return true;
+    }
+    return false;
+  };
+
+  const destroy = () => {
+    container.removeEventListener?.('keydown', onKeyDown);
+  };
+
+  sync(currentKey);
+  return { sync, focus, getRadio, destroy };
+}
