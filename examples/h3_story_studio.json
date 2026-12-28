@@ -631,20 +631,6 @@
           "link": 55
         },
         {
-          "localized_name": "image1",
-          "name": "images.image1",
-          "shape": 7,
-          "type": "IMAGE",
-          "link": null
-        },
-        {
-          "localized_name": "audio1",
-          "name": "audios.audio1",
-          "shape": 7,
-          "type": "AUDIO",
-          "link": null
-        },
-        {
           "localized_name": "negative",
           "name": "negative",
           "shape": 7,
@@ -657,27 +643,6 @@
           "shape": 7,
           "type": "H3C_STILL_RECIPE",
           "link": 52
-        },
-        {
-          "localized_name": "story",
-          "name": "story",
-          "shape": 7,
-          "type": "H3C_STORY",
-          "link": null
-        },
-        {
-          "localized_name": "video1",
-          "name": "videos.video1",
-          "shape": 7,
-          "type": "IMAGE",
-          "link": null
-        },
-        {
-          "localized_name": "video_audio1",
-          "name": "video_audios.video_audio1",
-          "shape": 7,
-          "type": "AUDIO",
-          "link": null
         },
         {
           "localized_name": "name",
@@ -808,7 +773,7 @@
         "39",
         true,
         "match",
-        "{\"version\":1,\"boxes\":[]}",
+        "{\"version\":1,\"prompt\":\"\",\"boxes\":[{\"id\":\"clip_1\",\"frames\":90,\"prompt\":\"Wide cinematic shot along a quiet wooden harbor pier at twilight. Warm amber paper lanterns strung between weathered pilings sway gently in the evening breeze while golden reflections ripple across the dark bay. The camera glides slowly forward down the boardwalk. Soft lapping water against wooden posts, faint pier creaks, and a distant harbor bell.\",\"seed\":4201,\"cut\":false,\"first\":\"\",\"last\":\"\"},{\"id\":\"clip_2\",\"frames\":85,\"prompt\":\"Continuing smoothly forward along the same lantern-lit wooden pier at twilight, a small wooden rowboat drifts into view beneath the swaying amber lanterns and glides out toward the open bay, leaving shimmering ripples across the water. Warm lantern glow against the deep indigo sky, soft rhythmic oar splashes, and gentle lapping water.\",\"seed\":4202,\"cut\":false,\"join\":{\"kind\":\"continue\",\"note\":\"Continues smoothly forward along the pier from Clip 1\"},\"first\":\"\",\"last\":\"\"}]}",
         0,
         "",
         false
@@ -820,7 +785,7 @@
         "context_frames": "39",
         "carry_audio": true,
         "ref_image_size": "match",
-        "timeline": "{\"version\":1,\"boxes\":[]}",
+        "timeline": "{\"version\":1,\"prompt\":\"\",\"boxes\":[{\"id\":\"clip_1\",\"frames\":90,\"prompt\":\"Wide cinematic shot along a quiet wooden harbor pier at twilight. Warm amber paper lanterns strung between weathered pilings sway gently in the evening breeze while golden reflections ripple across the dark bay. The camera glides slowly forward down the boardwalk. Soft lapping water against wooden posts, faint pier creaks, and a distant harbor bell.\",\"seed\":4201,\"cut\":false,\"first\":\"\",\"last\":\"\"},{\"id\":\"clip_2\",\"frames\":85,\"prompt\":\"Continuing smoothly forward along the same lantern-lit wooden pier at twilight, a small wooden rowboat drifts into view beneath the swaying amber lanterns and glides out toward the open bay, leaving shimmering ripples across the water. Warm lantern glow against the deep indigo sky, soft rhythmic oar splashes, and gentle lapping water.\",\"seed\":4202,\"cut\":false,\"join\":{\"kind\":\"continue\",\"note\":\"Continues smoothly forward along the pier from Clip 1\"},\"first\":\"\",\"last\":\"\"}]}",
         "audio_context_frames": 0,
         "project_id": "",
         "pin_target_audio": false
@@ -1650,7 +1615,7 @@
       23,
       0,
       24,
-      6,
+      4,
       "H3C_STILL_RECIPE"
     ],
     [
