@@ -12,7 +12,8 @@ from comfy_execution.graph_utils import ExecutionBlocker
 
 from . import conditioning, latents, store, timing, shot_preview, refmods, audio_tracks, visual_memory
 from . import box_checks, bridges, dialogue, studio_pictures, voice_clips, reference_replacements, replacement_candidates
-from . import partial_video, patches, replacement, regeneration, layers, stacks, track_output, tracks, imported_videos
+from . import partial_video, patches, replacement, regeneration, layers, stacks, stills, track_output, tracks, imported_videos
+from . import disk_cache
 from . import nodes as continuity
 from . import timeline as rules
 from . import validation
@@ -3347,6 +3348,18 @@ def describe(plan, count, saved, preserve_following=False):
     return " ".join(parts + plan.notes)
 
 
+def _guide_file_stamp(image, *, preview_only: bool = False):
+    """Return `(resolved_path, size, mtime_ns)` for a guide still descriptor, or `(None, None, None)` if missing."""
+    if not isinstance(image, dict):
+        return (None, None, None)
+    try:
+        path = stills.file_path(image) if preview_only else shot_preview.resolve_patch_guide_path(image)
+        st = os.stat(path)
+        return (path, st.st_size, st.st_mtime_ns)
+    except (OSError, ValueError):
+        return (None, None, None)
+
+
 class H3C_Timeline(io.ComfyNode):
     @classmethod
     def define_schema(cls):
@@ -3492,13 +3505,61 @@ class H3C_Timeline(io.ComfyNode):
                 value += (studio_pictures.fingerprint(parsed),)
             if parsed.reference_replacements:
                 value += (reference_replacements.fingerprint(parsed),)
+            patch_mask_stamps = []
+            patch_guide_stamps = []
+            for box_index, box_patches in enumerate(parsed.patches):
+                for patch in box_patches:
+                    if not isinstance(patch, dict):
+                        continue
+                    patch_id = patch.get("id")
+                    spatial_mask = patch.get("spatial_mask")
+                    if isinstance(spatial_mask, dict):
+                        patch_mask_stamps.append((box_index, patch_id, stacks._spatial_mask_stamp(spatial_mask)))
+                    raw_guides = patch.get("keyframe_guides")
+                    stamped_guide_images = []
+                    if isinstance(raw_guides, list):
+                        for entry in raw_guides:
+                            if not isinstance(entry, dict):
+                                continue
+                            img = entry.get("image")
+                            if isinstance(img, dict):
+                                stamped_guide_images.append(img)
+                                patch_guide_stamps.append((box_index, patch_id, entry.get("frame"), _guide_file_stamp(img)))
+                    legacy_img = patch.get("keyframe_image")
+                    if isinstance(legacy_img, dict) and legacy_img not in stamped_guide_images:
+                        patch_guide_stamps.append((box_index, patch_id, patch.get("guide_frame"), _guide_file_stamp(legacy_img)))
+            if patch_mask_stamps:
+                value += (("patch_masks", patch_mask_stamps),)
+            if patch_guide_stamps:
+                value += (("patch_guides", patch_guide_stamps),)
+            if any(box.previews for box in parsed.boxes):
+                guide_context = int(kwargs.get("context_frames", 39))
+                frame_guide_stamps = []
+                for index in range(len(parsed.boxes)):
+                    for frame, image in rules.frame_guides(parsed, index, guide_context):
+                        frame_guide_stamps.append((index, frame, _guide_file_stamp(image, preview_only=True)))
+                if frame_guide_stamps:
+                    value += (("frame_guides", frame_guide_stamps),)
+            lora_stamps = []
+            seen_loras = set()
+            for box in parsed.boxes:
+                for override in rules.active_lora_overrides(box.lora_overrides):
+                    lora_name = override["name"]
+                    if lora_name in seen_loras:
+                        continue
+                    seen_loras.add(lora_name)
+                    lora_stamps.append((lora_name, disk_cache.weight_fingerprint(lora_name, ("loras",))))
+            if lora_stamps:
+                value += (("clip_loras", lora_stamps),)
             if rules.is_loop_enabled(parsed):
                 fp_manifest = saved_manifest(folder, parsed)
                 loop_info = _resolve_loop_source(
                     folder, os.path.basename(folder), parsed, fp_manifest,
                     context=int(kwargs.get("context_frames", 39)),
                 )
-                value += (("loop", loop_info["source_record"] if loop_info else None),)
+                loop_guide = loop_info.get("guide_file") if loop_info else None
+                loop_guide_stamp = _guide_file_stamp(loop_guide, preview_only=True) if loop_guide else None
+                value += (("loop", loop_info["source_record"] if loop_info else None, loop_guide_stamp),)
             return (*value, voice_clips.fingerprint(parsed)) if parsed.voice_clips else value
 
         if not isinstance(name, str):
@@ -4538,7 +4599,8 @@ class H3C_Timeline(io.ComfyNode):
             negative, _ = latents.drop_guides_before(negative, 0, end_frame)
 
         spatial_mask = patch.get("spatial_mask")
-        if spatial_mask is not None:
+        has_spatial_mask = spatial_mask is not None
+        if has_spatial_mask:
             base_run_v, _ = latents.window(
                 base_video, base_audio, window.output_start_l - latents_origin_l, run_frames
             )
@@ -4593,6 +4655,7 @@ class H3C_Timeline(io.ComfyNode):
                 folder=folder,
                 has_prefix_pin=window.has_prefix_pin,
                 has_suffix_pin=window.has_suffix_pin,
+                has_spatial_mask=has_spatial_mask,
             ),
             audio_vae=audio_vae,
             patch_meta={
@@ -4619,6 +4682,8 @@ class H3C_Timeline(io.ComfyNode):
             "mode": patch_slots.mode,
             "seed": effective_seed,
         }
+        if has_spatial_mask:
+            segment.timeline["has_spatial_mask"] = True
         if norm_triggers:
             segment.timeline["trigger_words"] = norm_triggers
         if defer_full_video:
