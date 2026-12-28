@@ -418,5 +418,208 @@ class ArtifactsMultiFormatTest(unittest.TestCase):
             self.assertEqual(ctx.exception.details.get("details", ctx.exception.details).get("current_revision"), 4)
 
 
+class VectorizedAudioParityAndRegressionTest(unittest.TestCase):
+    @staticmethod
+    def _make_test_waveforms():
+        """Return (mono_list, stereo_list) containing quiet, full-scale, negative, and clipping samples."""
+        base = [
+            -1.75, -1.0, -0.99, -0.98, -0.75, -0.5, -0.123456, -1e-5,
+            0.0, 1e-5, 0.123456, 0.5, 0.75, 0.98, 0.99, 1.0, 1.75,
+        ]
+        # Add a short sine sweep with occasional clipping peaks
+        for i in range(128):
+            base.append(1.25 * math.sin(2.0 * math.pi * i / 37.0))
+        right = [(-0.85 * v) + (0.25 if idx % 11 == 0 else 0.0) for idx, v in enumerate(base)]
+        return [base], [base, right]
+
+    def test_pack_audio_planes_numpy_matches_python_reference(self):
+        np = delivery._get_numpy()
+        if np is None:
+            self.skipTest("numpy not installed")
+        import array
+
+        mono_list, stereo_list = self._make_test_waveforms()
+        for layout_name, ch_list in (("mono", mono_list), ("stereo", stereo_list)):
+            arr = np.asarray(ch_list, dtype=np.float32)
+            # Round-trip through float32 so both paths see identical float32 inputs
+            ch_list_f32 = arr.tolist()
+
+            for fmt in ("fltp", "s16", "s32"):
+                with self.subTest(layout=layout_name, sample_format=fmt):
+                    py_planes = delivery._pack_audio_planes_python(ch_list_f32, fmt)
+                    np_planes = delivery._pack_audio_planes(arr, fmt)
+                    self.assertEqual(len(np_planes), len(py_planes))
+                    for py_raw, np_raw in zip(py_planes, np_planes):
+                        self.assertEqual(len(np_raw), len(py_raw))
+                        if fmt == "fltp":
+                            py_vals = array.array("f")
+                            py_vals.frombytes(py_raw)
+                            np_vals = array.array("f")
+                            np_vals.frombytes(np_raw)
+                            for a, b in zip(py_vals, np_vals):
+                                self.assertAlmostEqual(a, b, delta=1e-6)
+                        elif fmt == "s16":
+                            py_vals = array.array("h")
+                            py_vals.frombytes(py_raw)
+                            np_vals = array.array("h")
+                            np_vals.frombytes(np_raw)
+                            for a, b in zip(py_vals, np_vals):
+                                self.assertLessEqual(abs(a - b), 1)
+                        elif fmt == "s32":
+                            py_vals = array.array("i")
+                            py_vals.frombytes(py_raw)
+                            np_vals = array.array("i")
+                            np_vals.frombytes(np_raw)
+                            for a, b in zip(py_vals, np_vals):
+                                # Exact 24-bit alignment in upper 24 bits of s32
+                                self.assertEqual(b & 0xFF, 0)
+                                self.assertLessEqual(abs(a - b), 1)
+
+    def test_clip_protection_vectorized_matches_python_reference(self):
+        np = delivery._get_numpy()
+        if np is None:
+            self.skipTest("numpy not installed")
+        mono_list, stereo_list = self._make_test_waveforms()
+        for layout_name, ch_list in (("mono", mono_list), ("stereo", stereo_list)):
+            arr = np.asarray(ch_list, dtype=np.float32)
+            ch_list_f32 = arr.tolist()
+            py_out = delivery._apply_clip_protection(ch_list_f32)
+            np_out = delivery._apply_clip_protection_numpy(arr)
+            with self.subTest(backend="numpy", layout=layout_name):
+                self.assertLessEqual(float(np.max(np.abs(np_out))), 1.0)
+                for c in range(len(py_out)):
+                    for a, b in zip(py_out[c], np_out[c].tolist()):
+                        self.assertAlmostEqual(a, b, delta=1e-6)
+
+            try:
+                import torch
+            except ImportError:
+                torch = None
+            if torch is not None:
+                with self.subTest(backend="torch", layout=layout_name):
+                    t_out = delivery._apply_clip_protection_tensor(torch.from_numpy(arr.copy()))
+                    self.assertLessEqual(float(t_out.abs().max().item()), 1.0)
+                    for c in range(len(py_out)):
+                        for a, b in zip(py_out[c], t_out[c].tolist()):
+                            self.assertAlmostEqual(a, b, delta=1e-6)
+
+    def test_write_audio_file_no_redundant_to_channel_lists(self):
+        from unittest import mock
+
+        sr = 48000
+        _, stereo_list = self._make_test_waveforms()
+        with tempfile.TemporaryDirectory() as tmp:
+            # 1. Plain list input: _to_channel_lists called once (not twice)
+            with mock.patch.object(delivery, "_to_channel_lists", wraps=delivery._to_channel_lists) as spy:
+                info = delivery.write_audio_file(
+                    os.path.join(tmp, "list.wav"), stereo_list, sr, audio_format="pcm_s24le"
+                )
+                self.assertEqual(spy.call_count, 1)
+                self.assertEqual(info["channels"], 2)
+                self.assertEqual(info["samples"], len(stereo_list[0]))
+
+            # 2. NumPy array input: _to_channel_lists never called
+            np = delivery._get_numpy()
+            if np is not None:
+                arr = np.asarray(stereo_list, dtype=np.float32)
+                with mock.patch.object(delivery, "_to_channel_lists", wraps=delivery._to_channel_lists) as spy:
+                    info = delivery.write_audio_file(
+                        os.path.join(tmp, "numpy.wav"), arr, sr, audio_format="pcm_s24le"
+                    )
+                    self.assertEqual(spy.call_count, 0)
+                    self.assertEqual(info["channels"], 2)
+                    self.assertEqual(info["samples"], arr.shape[1])
+
+                # 3. PyTorch tensor input: _to_channel_lists never called
+                try:
+                    import torch
+                except ImportError:
+                    torch = None
+                if torch is not None:
+                    tensor = torch.from_numpy(arr.copy())
+                    with mock.patch.object(delivery, "_to_channel_lists", wraps=delivery._to_channel_lists) as spy:
+                        info = delivery.write_audio_file(
+                            os.path.join(tmp, "torch.flac"), tensor, sr, audio_format="flac"
+                        )
+                        self.assertEqual(spy.call_count, 0)
+                        self.assertEqual(info["channels"], 2)
+                        self.assertEqual(info["samples"], tensor.shape[1])
+
+            # 4. Simulated no-NumPy environment still falls back cleanly and calls _to_channel_lists once
+            with mock.patch.object(delivery, "_get_numpy", return_value=None):
+                with mock.patch.object(delivery, "_to_channel_lists", wraps=delivery._to_channel_lists) as spy:
+                    info = delivery.write_audio_file(
+                        os.path.join(tmp, "fallback.wav"), stereo_list, sr, audio_format="pcm_s16le"
+                    )
+                    self.assertEqual(spy.call_count, 1)
+                    self.assertEqual(info["samples"], len(stereo_list[0]))
+
+    def test_mix_audio_buses_vectorized_gain_in_generated_only_and_replace(self):
+        from unittest import mock
+
+        sr = 48000
+        _, stereo_list = self._make_test_waveforms()
+        np = delivery._get_numpy()
+
+        # Reference pure-Python output for +6 dB gain with clip protection
+        ref_go, ref_sr = delivery.mix_audio_buses(
+            (stereo_list, sr), None, mode="generated_only", generated_gain_db=6.0
+        )
+        ref_rep, _ = delivery.mix_audio_buses(
+            (stereo_list, sr), (stereo_list, sr), mode="replace", soundtrack_gain_db=6.0
+        )
+        self.assertEqual(ref_sr, sr)
+
+        if np is not None:
+            arr = np.asarray(stereo_list, dtype=np.float32)
+            with mock.patch.object(delivery, "_to_channel_lists", wraps=delivery._to_channel_lists) as spy:
+                out_go, out_sr = delivery.mix_audio_buses(
+                    (arr, sr), None, mode="generated_only", generated_gain_db=6.0
+                )
+                out_rep_st, _ = delivery.mix_audio_buses(
+                    (arr, sr), (arr, sr), mode="replace", soundtrack_gain_db=6.0
+                )
+                out_rep_gen, _ = delivery.mix_audio_buses(
+                    (arr, sr), None, mode="replace", generated_gain_db=6.0
+                )
+                self.assertEqual(spy.call_count, 0)
+                self.assertEqual(out_sr, sr)
+                self.assertIsInstance(out_go, np.ndarray)
+                self.assertIsInstance(out_rep_st, np.ndarray)
+                self.assertIsInstance(out_rep_gen, np.ndarray)
+                for c in range(2):
+                    for a, b in zip(ref_go[c], out_go[c].tolist()):
+                        self.assertAlmostEqual(a, b, delta=1e-5)
+                    for a, b in zip(ref_rep[c], out_rep_st[c].tolist()):
+                        self.assertAlmostEqual(a, b, delta=1e-5)
+
+        try:
+            import torch
+        except ImportError:
+            torch = None
+        if torch is not None:
+            t = torch.tensor(stereo_list, dtype=torch.float32)
+            with mock.patch.object(delivery, "_to_channel_lists", wraps=delivery._to_channel_lists) as spy:
+                out_go, out_sr = delivery.mix_audio_buses(
+                    (t, sr), None, mode="generated_only", generated_gain_db=6.0
+                )
+                out_rep_st, _ = delivery.mix_audio_buses(
+                    (t, sr), (t, sr), mode="replace", soundtrack_gain_db=6.0
+                )
+                out_rep_gen, _ = delivery.mix_audio_buses(
+                    (t, sr), None, mode="replace", generated_gain_db=6.0
+                )
+                self.assertEqual(spy.call_count, 0)
+                self.assertEqual(out_sr, sr)
+                self.assertIsInstance(out_go, torch.Tensor)
+                self.assertIsInstance(out_rep_st, torch.Tensor)
+                self.assertIsInstance(out_rep_gen, torch.Tensor)
+                for c in range(2):
+                    for a, b in zip(ref_go[c], out_go[c].tolist()):
+                        self.assertAlmostEqual(a, b, delta=1e-5)
+                    for a, b in zip(ref_rep[c], out_rep_st[c].tolist()):
+                        self.assertAlmostEqual(a, b, delta=1e-5)
+
+
 if __name__ == "__main__":
     unittest.main()
