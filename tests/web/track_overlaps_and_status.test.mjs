@@ -154,6 +154,59 @@ test('commitClipEditsForRender resolves overlap when a short trimmed clip snaps 
   tracks.validate(s, (_, i) => model.visibleFrames(s, i));
 });
 
+test('commitClipEditsForRender reconciles overlap_switches when a continuing follower snaps a clip shorter', () => {
+  // 1. Clamping case: b1 trimmed to 50f with continuing follower at 50 snaps down to 39f.
+  // Overlap (b1, c1) shrinks from [30, 50) to [30, 39), clamping sw_clamp at=45 -> 36.
+  const sClamp = {
+    version: 1,
+    requires: [tracks.FEATURE, model.CLIP_EDITS_FEATURE],
+    tracks: [
+      { id: 'v1', type: 'video', name: 'Video 1' },
+      { id: 'v2', type: 'video', name: 'Video 2' },
+    ],
+    prompt: '',
+    boxes: [
+      { id: 'b1', track: 'v1', start: 0, frames: 107, trim_out: 50, cut: true, prompt: 'Trimmed' },
+      { id: 'b2', track: 'v1', start: 50, frames: 102, cut: false, prompt: 'Continuing' },
+      { id: 'c1', track: 'v2', start: 30, frames: 40, exact: true, cut: true, prompt: 'Cam 2' },
+    ],
+    overlap_switches: [
+      { id: 'sw_clamp', from: 'b1', to: 'c1', at: 45, fade: 6, sound: 'screen' },
+    ],
+  };
+  tracks.validate(sClamp, (_, i) => model.visibleFrames(sClamp, i));
+  assert.equal(model.commitClipEditsForRender(sClamp, 0, 39), true);
+  assert.equal(sClamp.boxes[0].frames, 39);
+  assert.equal(sClamp.overlap_switches.length, 1);
+  assert.equal(sClamp.overlap_switches[0].at, 36);
+  assert.equal(sClamp.overlap_switches[0].fade, 6);
+  tracks.validate(sClamp, (_, i) => model.visibleFrames(sClamp, i));
+
+  // 2. Removal case: overlap shrinks from [38, 50) to [38, 39) (1f < 2), removing sw_drop.
+  const sDrop = {
+    version: 1,
+    requires: [tracks.FEATURE, model.CLIP_EDITS_FEATURE],
+    tracks: [
+      { id: 'v1', type: 'video', name: 'Video 1' },
+      { id: 'v2', type: 'video', name: 'Video 2' },
+    ],
+    prompt: '',
+    boxes: [
+      { id: 'b1', track: 'v1', start: 0, frames: 107, trim_out: 50, cut: true, prompt: 'Trimmed' },
+      { id: 'b2', track: 'v1', start: 50, frames: 102, cut: false, prompt: 'Continuing' },
+      { id: 'c1', track: 'v2', start: 38, frames: 30, exact: true, cut: true, prompt: 'Cam 2' },
+    ],
+    overlap_switches: [
+      { id: 'sw_drop', from: 'b1', to: 'c1', at: 44, fade: 4, sound: 'screen' },
+    ],
+  };
+  tracks.validate(sDrop, (_, i) => model.visibleFrames(sDrop, i));
+  assert.equal(model.commitClipEditsForRender(sDrop, 0, 39), true);
+  assert.equal(sDrop.boxes[0].frames, 39);
+  assert.deepEqual(sDrop.overlap_switches, []);
+  tracks.validate(sDrop, (_, i) => model.visibleFrames(sDrop, i));
+});
+
 test('splitBox in tracks mode positions the right half after the left half and pushes colliding later clips', () => {
   const s = tracksTimeline([
     {

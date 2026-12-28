@@ -1728,6 +1728,198 @@ class StudioBatchRunnerTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(studio_batches.merge_step_mutation_to_project(pid, seq, starts_only_mut))
         self.assertEqual(project_store.load_current(pid)["timeline"]["boxes"][1]["start"], 240)
 
+    def test_commit_clip_edits_grow_and_shift_reconciles_overlap_switches_and_writeback(self):
+        from h3_continuity import tracks as track_rules
+
+        tl = {
+            "version": 1,
+            "requires": [track_rules.FEATURE, "clip-edits-1"],
+            "tracks": [
+                {"id": "v1", "type": "video", "name": "Video 1"},
+                {"id": "v2", "type": "video", "name": "Video 2"},
+            ],
+            "boxes": [
+                {"id": "b1", "track": "v1", "start": 0, "frames": 107, "trim_out": 10, "cut": True, "prompt": "Short", "seed": 1},
+                {"id": "b2", "track": "v1", "start": 10, "frames": 102, "cut": False, "prompt": "Next", "seed": 2},
+                {"id": "b3", "track": "v1", "start": 112, "frames": 102, "cut": False, "prompt": "Third", "seed": 3},
+                {"id": "c1", "track": "v2", "start": 10, "frames": 30, "exact": True, "cut": True, "prompt": "Angle B", "seed": 4},
+                {"id": "c2", "track": "v2", "start": 150, "frames": 50, "exact": True, "cut": True, "prompt": "Angle B2", "seed": 5},
+            ],
+            "overlap_switches": [
+                # Overlap b2 [10, 112) x c1 [10, 40) is [10, 40); after b1 grows 10->22 and b2 shifts to [22, 124),
+                # overlap becomes [22, 40) so at=15, fade=6 must be clamped.
+                {"id": "sw1", "from": "b2", "to": "c1", "at": 15, "fade": 6, "sound": "screen"},
+            ],
+        }
+        prep = studio_batches.prepare_batch_step(
+            tl,
+            {"kind": "box", "id": "b1", "number": 1},
+            context_frames=39,
+            next_seed=lambda: 99,
+        )
+        out_tl = prep["timeline"]
+        self.assertEqual(out_tl["boxes"][0]["frames"], 22)
+        self.assertEqual(out_tl["boxes"][1]["start"], 22)
+        self.assertEqual(out_tl["boxes"][2]["start"], 124)
+        # Mutation schema stays backwards-compatible (no overlap_switches key added).
+        self.assertEqual(set(prep["mutation"].keys()), {"kind", "box_id", "set", "delete", "box_starts"})
+        # Strict timeline.parse must pass on prepared timeline.
+        timeline.parse(json.dumps(out_tl))
+        self.assertEqual(len(out_tl["overlap_switches"]), 1)
+        self.assertGreaterEqual(out_tl["overlap_switches"][0]["at"], 25)
+
+        # Save initial project, then simulate concurrent user edit adding a second valid switch on (b3, c2)
+        # AND force a revision conflict retry on first save_current call.
+        pid = "proj_overlap_grow_shift"
+        seq = "seq_overlap_grow_shift"
+        project_store.save_current(pid, title="Overlap Grow Shift", sequence=seq, timeline=tl)
+
+        concurrent_tl = copy.deepcopy(tl)
+        concurrent_tl["overlap_switches"].append(
+            {"id": "sw_concurrent", "from": "b3", "to": "c2", "at": 175, "fade": 4, "sound": "c2"}
+        )
+        project_store.save_current(pid, title="Overlap Grow Shift", sequence=seq, timeline=concurrent_tl, expected_revision=1)
+
+        real_save = project_store.save_current
+        calls = {"n": 0}
+
+        def save_with_one_conflict(*args, **kwargs):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return {"conflict": True}
+            return real_save(*args, **kwargs)
+
+        with mock.patch.object(project_store, "save_current", side_effect=save_with_one_conflict):
+            self.assertTrue(studio_batches.merge_step_mutation_to_project(pid, seq, prep["mutation"]))
+        self.assertEqual(calls["n"], 2)
+
+        saved = project_store.load_current(pid)["timeline"]
+        timeline.parse(json.dumps(saved))
+        by_sw_id = {sw["id"]: sw for sw in saved["overlap_switches"]}
+        self.assertEqual(set(by_sw_id.keys()), {"sw1", "sw_concurrent"})
+        self.assertGreaterEqual(by_sw_id["sw1"]["at"], 25)
+        # Concurrent valid switch on unrelated clips is preserved untouched.
+        self.assertEqual(by_sw_id["sw_concurrent"], {"id": "sw_concurrent", "from": "b3", "to": "c2", "at": 175, "fade": 4, "sound": "c2"})
+
+    def test_commit_clip_edits_shrink_with_continuing_follower_reconciles_overlap_switches(self):
+        from h3_continuity import tracks as track_rules
+
+        # b1 is trimmed to 50f with continuing follower b2 at start=50 -> snaps down from 50 to 39 (grid 17*2+5).
+        # c1 [30, 70) overlaps b1 on [30, 50) -> shrinks to [30, 39), clamping sw_clamp (at=45, fade=6).
+        # c2 [38, 68) on v3 overlaps b1 on [38, 50) -> shrinks to [38, 39) (1f < 2), removing sw_drop.
+        tl = {
+            "version": 1,
+            "requires": [track_rules.FEATURE, "clip-edits-1"],
+            "tracks": [
+                {"id": "v1", "type": "video", "name": "Video 1"},
+                {"id": "v2", "type": "video", "name": "Video 2"},
+                {"id": "v3", "type": "video", "name": "Video 3"},
+            ],
+            "boxes": [
+                {"id": "b1", "track": "v1", "start": 0, "frames": 107, "trim_out": 50, "cut": True, "prompt": "Trimmed", "seed": 1},
+                {"id": "b2", "track": "v1", "start": 50, "frames": 102, "cut": False, "prompt": "Follower", "seed": 2},
+                {"id": "c1", "track": "v2", "start": 30, "frames": 40, "exact": True, "cut": True, "prompt": "Cam 2", "seed": 3},
+                {"id": "c2", "track": "v3", "start": 38, "frames": 30, "exact": True, "cut": True, "prompt": "Cam 3", "seed": 4},
+            ],
+            "overlap_switches": [
+                {"id": "sw_clamp", "from": "b1", "to": "c1", "at": 45, "fade": 6, "sound": "screen"},
+                {"id": "sw_drop", "from": "b2", "to": "c2", "at": 58, "fade": 4, "sound": "screen"},
+            ],
+        }
+        # Make sw_drop target b1->c2 in a separate check so we don't conflict with sw_clamp on b1.
+        tl_drop = copy.deepcopy(tl)
+        tl_drop["overlap_switches"] = [
+            {"id": "sw_drop", "from": "b1", "to": "c2", "at": 44, "fade": 4, "sound": "screen"},
+        ]
+
+        # 1. Clamp case
+        prep = studio_batches.prepare_batch_step(
+            tl,
+            {"kind": "box", "id": "b1", "number": 1},
+            context_frames=39,
+            next_seed=lambda: 99,
+        )
+        out_tl = prep["timeline"]
+        self.assertEqual(out_tl["boxes"][0]["frames"], 39)
+        self.assertEqual(out_tl["boxes"][1]["start"], 50)
+        timeline.parse(json.dumps(out_tl))
+        sw_clamp = next(sw for sw in out_tl["overlap_switches"] if sw["id"] == "sw_clamp")
+        self.assertEqual(sw_clamp["at"], 36)
+        self.assertEqual(sw_clamp["fade"], 6)
+
+        pid = "proj_overlap_shrink"
+        seq = "seq_overlap_shrink"
+        project_store.save_current(pid, title="Overlap Shrink", sequence=seq, timeline=tl)
+        self.assertTrue(studio_batches.merge_step_mutation_to_project(pid, seq, prep["mutation"]))
+        saved = project_store.load_current(pid)["timeline"]
+        timeline.parse(json.dumps(saved))
+        self.assertEqual(next(sw for sw in saved["overlap_switches"] if sw["id"] == "sw_clamp")["at"], 36)
+
+        # 2. Removal case (overlap drops below 2 frames)
+        prep_drop = studio_batches.prepare_batch_step(
+            tl_drop,
+            {"kind": "box", "id": "b1", "number": 1},
+            context_frames=39,
+            next_seed=lambda: 99,
+        )
+        self.assertEqual(prep_drop["timeline"]["overlap_switches"], [])
+        timeline.parse(json.dumps(prep_drop["timeline"]))
+
+        pid_drop = "proj_overlap_shrink_drop"
+        project_store.save_current(pid_drop, title="Overlap Shrink Drop", sequence=seq, timeline=tl_drop)
+        self.assertTrue(studio_batches.merge_step_mutation_to_project(pid_drop, seq, prep_drop["mutation"]))
+        saved_drop = project_store.load_current(pid_drop)["timeline"]
+        self.assertEqual(saved_drop["overlap_switches"], [])
+        timeline.parse(json.dumps(saved_drop))
+
+    def test_commit_clip_edits_removes_conflicting_overlap_switches_on_shift(self):
+        from h3_continuity import tracks as track_rules
+
+        # Initially: b1 [0, 10) (trimmed), continuing follower b2 [10, 44) on v1; c1 [0, 80) on v2; d1 [45, 70) on v3.
+        # sw1 is on (b2, c1) over [10, 44) and sw2 is on (d1, c1) over [45, 70) (disjoint, both valid).
+        # When b1 snaps up 10->22, b2 shifts to [22, 56), so (b2, c1) [22, 56) now overlaps (d1, c1) [45, 70)
+        # while sharing c1 -> conflict, so sw2 must be removed.
+        tl = {
+            "version": 1,
+            "requires": [track_rules.FEATURE, "clip-edits-1"],
+            "tracks": [
+                {"id": "v1", "type": "video", "name": "Video 1"},
+                {"id": "v2", "type": "video", "name": "Video 2"},
+                {"id": "v3", "type": "video", "name": "Video 3"},
+            ],
+            "boxes": [
+                {"id": "b1", "track": "v1", "start": 0, "frames": 107, "trim_out": 10, "cut": True, "prompt": "Short", "seed": 1},
+                {"id": "b2", "track": "v1", "start": 10, "frames": 34, "cut": False, "prompt": "Mid", "seed": 2},
+                {"id": "c1", "track": "v2", "start": 0, "frames": 80, "exact": True, "cut": True, "prompt": "Cam 2", "seed": 3},
+                {"id": "d1", "track": "v3", "start": 45, "frames": 25, "exact": True, "cut": True, "prompt": "Cam 3", "seed": 4},
+            ],
+            "overlap_switches": [
+                {"id": "sw1", "from": "b2", "to": "c1", "at": 26, "fade": 4, "sound": "screen"},
+                {"id": "sw2", "from": "d1", "to": "c1", "at": 55, "fade": 4, "sound": "screen"},
+            ],
+        }
+        timeline.parse(json.dumps(tl))
+
+        prep = studio_batches.prepare_batch_step(
+            tl,
+            {"kind": "box", "id": "b1", "number": 1},
+            context_frames=39,
+            next_seed=lambda: 99,
+        )
+        out_tl = prep["timeline"]
+        self.assertEqual(out_tl["boxes"][0]["frames"], 22)
+        self.assertEqual(out_tl["boxes"][1]["start"], 22)
+        self.assertEqual([sw["id"] for sw in out_tl["overlap_switches"]], ["sw1"])
+        timeline.parse(json.dumps(out_tl))
+
+        pid = "proj_overlap_conflict"
+        seq = "seq_overlap_conflict"
+        project_store.save_current(pid, title="Overlap Conflict", sequence=seq, timeline=tl)
+        self.assertTrue(studio_batches.merge_step_mutation_to_project(pid, seq, prep["mutation"]))
+        saved = project_store.load_current(pid)["timeline"]
+        self.assertEqual([sw["id"] for sw in saved["overlap_switches"]], ["sw1"])
+        timeline.parse(json.dumps(saved))
+
     async def test_execution_error_pauses_retries_and_builds_draft_video_outside_lock(self):
         tl = {
             "version": 1,

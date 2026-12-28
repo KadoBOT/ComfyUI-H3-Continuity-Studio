@@ -1,25 +1,25 @@
 // Pure model, routing helpers, and high-performance Full-Screen Expanded Timeline + Floating Composer.
 // Zero DOM dependencies in exported pure helpers; projects strictly existing Timeline schema fields.
-import * as model from './h3c_timeline_model.mjs?v=6e8c0a0c201d';
+import * as model from './h3c_timeline_model.mjs?v=a3b724de26d3';
 import * as tracks from './h3c_tracks.mjs?v=6b320e601336';
-import { continueAfterStack, onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=6e8c0a0c201d';
-import { CUT_TRANSITION_TYPE_OPTIONS, WIPE_DIRECTION_OPTIONS, bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=0a5ecf46596f';
+import { continueAfterStack, onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=a3b724de26d3';
+import { CUT_TRANSITION_TYPE_OPTIONS, WIPE_DIRECTION_OPTIONS, bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=d1b98ff33151';
 import { outputWindows, resolveWindows, timelineAudioParts } from './h3c_audio_windows.mjs?v=5464653c452f';
-import { removeAudioClip } from './h3c_audio_lanes.mjs?v=abc916bfb35a';
+import { removeAudioClip } from './h3c_audio_lanes.mjs?v=bf564a676e6c';
 import { compilePromptSpec, createEmptyPromptSpec, normalizePromptSpec, rawToPromptSpec } from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
 import { readPromptFields } from './h3c_prompt_fields.mjs?v=943fd306aba3';
-import { shotTiming } from './h3c_prompt_shots.mjs?v=21b5c0370e2a';
+import { shotTiming } from './h3c_prompt_shots.mjs?v=cb3ed24e4315';
 import { CAMERA_CUE_KEYS as PICKER_CAMERA_KEYS, computeCameraCuePatch, summarizeShotCamera } from './h3c_camera_picker.mjs?v=585c237bde2c';
 import CAMERA_CATALOG from './h3c_camera_catalog.mjs?v=4490ff3449e4';
-import { picturesAt, scheduleFor, scheduleWithout } from './h3c_cast.mjs?v=53303947e963';
+import { picturesAt, scheduleFor, scheduleWithout } from './h3c_cast.mjs?v=472ade57c623';
 import { ensureFocusStyle, replaceChanged, setText, showImages } from './h3c_dom.mjs?v=3674cfc74770';
 import { attachAccessibleSlider, formatFrameTime, preserveHandleFocus } from './h3c_accessible_handle.mjs?v=73e066f7f5cd';
 import { createModalFocusManager } from './h3c_focus_trap.mjs?v=a396242629cf';
 import { icon } from './h3c_icons.mjs?v=064c7fd982f8';
 import { bindMenuPopover } from './h3c_a11y.mjs?v=7f4e013f154a';
-import { adoptEndpointGuides } from './h3c_shot_preview.mjs?v=6e8c0a0c201d';
+import { adoptEndpointGuides } from './h3c_shot_preview.mjs?v=a3b724de26d3';
 import { loadAudio, loaded } from './h3c_waveform.mjs?v=162256e10b5b';
-import { hasVideoDragFiles, isVideoFile } from './h3c_video_import.mjs?v=22be48a881f2';
+import { hasVideoDragFiles, isVideoFile } from './h3c_video_import.mjs?v=2e91c1f92a68';
 import { markCommittedNumberInput } from './h3c_history.mjs?v=beac86864965';
 import {
   MEMORY_MODES,
@@ -36,8 +36,26 @@ import {
   isSnapBypass,
   createPixelTrackAdapter,
   bindPointerDrag,
-} from './h3c_timeline_interactions.mjs?v=795be32e0615';
-import { placeClip } from './h3c_track_editor.mjs?v=f1493f6af57c';
+} from './h3c_timeline_interactions.mjs?v=c1b0fe13769f';
+import { placeClip } from './h3c_track_editor.mjs?v=221e7530970c';
+
+function scheduleScrubRaf(cb) {
+  if (typeof globalThis.requestAnimationFrame === 'function') {
+    return { kind: 'raf', id: globalThis.requestAnimationFrame(cb) };
+  }
+  const timer = setTimeout(cb, 16);
+  timer.unref?.();
+  return { kind: 'timeout', id: timer };
+}
+
+function cancelScrubRaf(handle) {
+  if (!handle) return;
+  if (handle.kind === 'raf' && typeof globalThis.cancelAnimationFrame === 'function') {
+    globalThis.cancelAnimationFrame(handle.id);
+  } else {
+    clearTimeout(handle.id);
+  }
+}
 
 const isRecord = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
 const CAMERA_CUE_KEYS = new Set([...PICKER_CAMERA_KEYS, 'camera_subject', 'focus']);
@@ -10036,29 +10054,63 @@ export class ExpandedTimeline {
   _scrubStart(event) {
     if (event.button !== 0 || !this._layout) return;
     event.preventDefault();
-    this._endScrub?.();
-    const seekFromEvent = (evt) => {
-      const r = this.rulerTrack.getBoundingClientRect?.() ?? { left: 0 };
-      const info = this._trackXToSeekInfo(evt.clientX - r.left);
+    this._endScrub?.({ commit: false });
+    const cachedRect = this.rulerTrack.getBoundingClientRect?.() ?? { left: 0 };
+    let rafHandle = null;
+    let pendingInfo = null;
+    let lastInfo = null;
+    let ended = false;
+    const detailFor = (info, scrubbing) => (info.bridgeBefore
+      ? { frame: info.frame, sec: info.sec, bridgeBefore: info.bridgeBefore, bridgeFrac: info.bridgeFrac, scrubbing }
+      : { frame: info.frame, scrubbing });
+    const dispatchSeek = (info, scrubbing) => {
+      this.root.dispatchEvent(new CustomEvent('h3c-seek', {
+        bubbles: true,
+        detail: detailFor(info, scrubbing),
+      }));
+    };
+    const updatePlayheadFromEvent = (evt) => {
+      const info = this._trackXToSeekInfo(evt.clientX - cachedRect.left);
       this._bridgeScrub = info.bridgeBefore ? { before: info.bridgeBefore, frac: info.bridgeFrac } : null;
       this.editor?.setPlayhead?.(info.frame);
       this.placePlayhead(info.frame);
-      this.root.dispatchEvent(new CustomEvent('h3c-seek', {
-        bubbles: true,
-        detail: info.bridgeBefore
-          ? { frame: info.frame, sec: info.sec, bridgeBefore: info.bridgeBefore, bridgeFrac: info.bridgeFrac }
-          : { frame: info.frame },
-      }));
+      lastInfo = info;
+      return info;
     };
-    seekFromEvent(event);
-    const move = (evt) => seekFromEvent(evt);
-    const end = () => {
+    const initialInfo = updatePlayheadFromEvent(event);
+    dispatchSeek(initialInfo, true);
+    const move = (evt) => {
+      if (ended) return;
+      pendingInfo = updatePlayheadFromEvent(evt);
+      if (!rafHandle) {
+        rafHandle = scheduleScrubRaf(() => {
+          rafHandle = null;
+          if (ended || !pendingInfo) return;
+          const info = pendingInfo;
+          pendingInfo = null;
+          dispatchSeek(info, true);
+        });
+      }
+    };
+    const finish = (evt, { commit = true } = {}) => {
+      if (ended) return;
+      ended = true;
+      if (rafHandle) {
+        cancelScrubRaf(rafHandle);
+        rafHandle = null;
+      }
+      pendingInfo = null;
       this._endScrub = null;
       globalThis.window?.removeEventListener?.('pointermove', move);
       globalThis.window?.removeEventListener?.('pointerup', end);
       globalThis.window?.removeEventListener?.('pointercancel', end);
+      if (commit) {
+        const finalInfo = Number.isFinite(evt?.clientX) ? updatePlayheadFromEvent(evt) : lastInfo;
+        if (finalInfo) dispatchSeek(finalInfo, false);
+      }
     };
-    this._endScrub = end;
+    const end = (evt) => finish(evt, { commit: true });
+    this._endScrub = (opts) => finish(null, opts ?? { commit: false });
     globalThis.window?.addEventListener?.('pointermove', move);
     globalThis.window?.addEventListener?.('pointerup', end);
     globalThis.window?.addEventListener?.('pointercancel', end);

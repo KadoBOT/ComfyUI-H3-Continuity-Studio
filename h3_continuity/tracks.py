@@ -82,6 +82,87 @@ def predecessor(data, box_id, duration=None):
                  and p["end"] == at["start"]), None)
 
 
+def reconcile_overlap_switches(data, duration=None):
+    """Clamp or drop overlap switches to match current clip placements (parity with h3c_tracks.mjs)."""
+    if (
+        not isinstance(data, dict)
+        or not isinstance(data.get("tracks"), list)
+        or not isinstance(data.get("overlap_switches"), list)
+        or not data["overlap_switches"]
+    ):
+        return {"clamped": 0, "removed": 0, "changed": False}
+
+    by_id = {p["id"]: p for p in placements(data, duration)}
+    used_ids = set()
+    for track in data.get("tracks") or []:
+        if isinstance(track, dict) and isinstance(track.get("id"), str) and track["id"]:
+            used_ids.add(track["id"])
+    for box in data.get("boxes") or []:
+        if isinstance(box, dict):
+            if isinstance(box.get("id"), str) and box["id"]:
+                used_ids.add(box["id"])
+            for layer in box.get("layers") or []:
+                if isinstance(layer, dict) and isinstance(layer.get("id"), str) and layer["id"]:
+                    used_ids.add(layer["id"])
+
+    windows = []
+    kept = []
+    clamped = 0
+    removed = 0
+    for sw in data["overlap_switches"]:
+        if not isinstance(sw, dict) or not isinstance(sw.get("id"), str) or not sw["id"] or sw["id"] in used_ids:
+            removed += 1
+            continue
+        sw_from = sw.get("from")
+        sw_to = sw.get("to")
+        a = by_id.get(sw_from) if isinstance(sw_from, str) else None
+        b = by_id.get(sw_to) if isinstance(sw_to, str) else None
+        if not a or not b or a["track"] == b["track"]:
+            removed += 1
+            continue
+        start, end = max(a["start"], b["start"]), min(a["end"], b["end"])
+        if end - start < 2:
+            removed += 1
+            continue
+        pair = {sw_from, sw_to}
+        if any(s < end and start < e and (pair & existing) for s, e, existing in windows):
+            removed += 1
+            continue
+
+        prev_fade = sw.get("fade")
+        prev_at = sw.get("at")
+        prev_sound = sw.get("sound")
+        fade = max(0, min(12, prev_fade if type(prev_fade) is int else 0))
+        min_at, max_at = start + 1, end - 1
+        while fade >= 0:
+            min_at = max(start + 1, start + fade // 2)
+            max_at = min(end - 1, end - (fade + 1) // 2)
+            if min_at <= max_at:
+                break
+            fade -= 1
+        if fade < 0 or min_at > max_at:
+            removed += 1
+            continue
+        base_at = prev_at if type(prev_at) is int else (start + end) // 2
+        next_at = max(min_at, min(max_at, base_at))
+        next_sound = prev_sound if prev_sound in ("screen", sw_from, sw_to) else "screen"
+        if (
+            type(prev_fade) is not int or fade != prev_fade
+            or type(prev_at) is not int or next_at != prev_at
+            or next_sound != prev_sound
+        ):
+            sw["fade"] = fade
+            sw["at"] = next_at
+            sw["sound"] = next_sound
+            clamped += 1
+        used_ids.add(sw["id"])
+        windows.append((start, end, pair))
+        kept.append(sw)
+
+    data["overlap_switches"] = kept
+    return {"clamped": clamped, "removed": removed, "changed": clamped > 0 or removed > 0}
+
+
 def validate_data(data, duration=None):
     if "tracks" not in data:
         if any("track" in b or "start" in b for b in data.get("boxes", []) or []) or "text_lanes" in data or "overlap_switches" in data:

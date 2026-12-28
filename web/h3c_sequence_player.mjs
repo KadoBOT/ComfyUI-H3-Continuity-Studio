@@ -1,6 +1,6 @@
 // Instant client-side sequential full-video player (<= 2 concurrent <video> elements + synced soundtrack <audio>).
 // Zero ComfyUI imports: pure DOM + timeline model so it runs cleanly in both browsers and Node tests.
-import {FPS, visibleFrames, isLoopTrimActive} from './h3c_timeline_model.mjs?v=6e8c0a0c201d';
+import {FPS, visibleFrames, isLoopTrimActive} from './h3c_timeline_model.mjs?v=a3b724de26d3';
 import * as tracks from './h3c_tracks.mjs?v=6b320e601336';
 import {timelineAudioParts, resolveWindows, outputWindows, coalesceWindows} from './h3c_audio_windows.mjs?v=5464653c452f';
 import {icon} from './h3c_icons.mjs?v=064c7fd982f8';
@@ -848,20 +848,7 @@ export class SequencePlayer {
     this._scrubber.value = '0';
     this._scrubber.setAttribute('aria-label', 'Seek timeline');
     const onScrubInput = () => {
-      const target = Number(this._scrubber.value);
-      if (!Number.isFinite(target)) return;
-      this._scrubbing = true;
-      this._scrubPendingTarget = clamp(target, 0, this.duration);
-      this._updateScrubReadout(this._scrubPendingTarget);
-      if (!this._scrubRafHandle) {
-        this._scrubRafHandle = scheduleRaf(() => {
-          this._scrubRafHandle = null;
-          if (this._destroyed || this._scrubPendingTarget == null) return;
-          const pending = this._scrubPendingTarget;
-          this._scrubPendingTarget = null;
-          this._seekInternal(pending, {fromRegion: false, emit: true, scrubbing: true});
-        });
-      }
+      this._scheduleScrubSeek(Number(this._scrubber.value));
     };
     const onScrubChange = () => {
       const target = Number(this._scrubber.value);
@@ -1409,8 +1396,30 @@ export class SequencePlayer {
     if (emit) this.onTimeUpdate?.(this._outputTime);
   }
 
-  seek(outputSec) {
-    this._seekInternal(outputSec, {fromRegion: false, emit: true});
+  _scheduleScrubSeek(outputSec) {
+    const target = Number(outputSec);
+    if (!Number.isFinite(target)) return;
+    this._scrubbing = true;
+    this._scrubPendingTarget = clamp(target, 0, this.duration);
+    this._updateScrubReadout(this._scrubPendingTarget);
+    if (!this._scrubRafHandle) {
+      this._scrubRafHandle = scheduleRaf(() => {
+        this._scrubRafHandle = null;
+        if (this._destroyed || this._scrubPendingTarget == null) return;
+        const pending = this._scrubPendingTarget;
+        this._scrubPendingTarget = null;
+        this._seekInternal(pending, {fromRegion: false, emit: true, scrubbing: true});
+      });
+    }
+  }
+
+  seek(outputSec, options = {}) {
+    if (options?.scrubbing) {
+      this._scheduleScrubSeek(outputSec);
+      return;
+    }
+    this._cancelPendingScrub();
+    this._seekInternal(outputSec, {fromRegion: false, emit: true, scrubbing: false});
   }
 
   play() {

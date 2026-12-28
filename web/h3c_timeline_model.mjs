@@ -5,9 +5,9 @@ import {reconcileSceneAnchors} from './h3c_still_scene.mjs?v=0906bb5de9d7';
 // decide how a box runs. Mirrors h3_continuity/timeline.py.
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=e208a8947e2d';
 import {imageDescriptionPrompt, imageDescriptionSource} from './h3c_image_descriptions.mjs?v=5f858b2b6a5a';
-import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=6e8c0a0c201d';
+import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=a3b724de26d3';
 import {AUDIO_WINDOWS_FEATURE, THROUGH_BRIDGES_FEATURE, pruneWindows, resolveWindows, audioSourceLocked, sourceOrigin} from './h3c_audio_windows.mjs?v=5464653c452f';
-import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=6e8c0a0c201d';
+import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=a3b724de26d3';
 import {FEATURE as STRUCTURED_PROMPTS_TOKEN, normalizePromptSpec, compilePromptSpec, canCombineMovements} from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
 export const FPS = 24;
 export const AUDIO_TICKS_PER_SECOND = 40;
@@ -407,8 +407,12 @@ export function commitClipEditsForRender(state, index, context) {
   delete box.imported;
   delete box.import_name;
   if (wasTrimmed || nextFrames !== rendered) rebaseAfterLengthChange(box, tIn, nextFrames, fresh);
-  if (tracks.enabled(state) && nextFrames > visible) {
-    tracks.resolveOverlaps(state, { trackId: box.track, duration: (_, i) => visibleFrames(state, i) });
+  if (tracks.enabled(state)) {
+    if (nextFrames > visible) {
+      tracks.resolveOverlaps(state, { trackId: box.track, duration: (_, i) => visibleFrames(state, i) });
+    } else if (nextFrames < visible) {
+      tracks.reconcileOverlapSwitches(state, { duration: (_, i) => visibleFrames(state, i) });
+    }
   }
   return true;
 }
@@ -1917,6 +1921,7 @@ export function buildAudioIndex(state, trackIndex = null) {
     platesBySlotId: null,
     entityById: null,
     allowedContext: null,
+    allowedFxHits: null,
     sceneStarts: null,
     castAppearances: null,
     platePrefix: null,
@@ -3060,32 +3065,67 @@ function fxNegated(text, start) {
 }
 
 const EMPTY_MAP = new Map();
+const PROMPT_LINT_CACHE_MAX = 512;
+const fxHitsCache = new Map();
+const continuationFeaturesCache = new Map();
 const ANY_SCREEN_FX = new RegExp(SCREEN_FX_PATTERNS.map(([, pattern]) => pattern.source).join('|'), 'i');
 
-function fxHits(text) {
-  if (!ANY_SCREEN_FX.test(text)) return EMPTY_MAP;
-  const found = new Map();
-  for (const [token, pattern] of SCREEN_FX_PATTERNS) {
-    for (const match of text.matchAll(pattern)) {
-      if (fxNegated(text, match.index)) continue;
-      if (token === 'crackle') {
-        const window = text.slice(Math.max(0, match.index - 28), Math.min(text.length, match.index + match[0].length + 28));
-        if (DIEGETIC_CRACKLE.test(window)) continue;
-      }
-      if (!found.has(token)) found.set(token, match[0]);
-      break;
-    }
+function setBoundedCache(cache, key, value) {
+  if (!cache.has(key) && cache.size >= PROMPT_LINT_CACHE_MAX) {
+    cache.delete(cache.keys().next().value);
   }
-  return found;
+  cache.set(key, value);
+  return value;
 }
 
-export function lintScreenFx(texts, allowedContext = '') {
-  const items = typeof texts === 'string' ? [texts] : [...(texts ?? [])];
-  const allowed = fxHits(allowedContext || '');
+function fxHits(text) {
+  if (typeof text !== 'string' || !text) return EMPTY_MAP;
+  const cached = fxHitsCache.get(text);
+  if (cached !== undefined) return cached;
+  let found;
+  if (!ANY_SCREEN_FX.test(text)) {
+    found = EMPTY_MAP;
+  } else {
+    found = new Map();
+    for (const [token, pattern] of SCREEN_FX_PATTERNS) {
+      for (const match of text.matchAll(pattern)) {
+        if (fxNegated(text, match.index)) continue;
+        if (token === 'crackle') {
+          const window = text.slice(Math.max(0, match.index - 28), Math.min(text.length, match.index + match[0].length + 28));
+          if (DIEGETIC_CRACKLE.test(window)) continue;
+        }
+        if (!found.has(token)) found.set(token, match[0]);
+        break;
+      }
+    }
+    if (!found.size) found = EMPTY_MAP;
+  }
+  return setBoundedCache(fxHitsCache, text, found);
+}
+
+function lintScreenFxWithAllowed(texts, allowed) {
+  if (typeof texts === 'string') {
+    if (!texts.trim()) return [];
+    const hits = fxHits(texts);
+    if (!hits.size) return [];
+    const warnings = [];
+    for (const [token, matched] of hits) {
+      if (allowed.has(token)) continue;
+      warnings.push({
+        code: 'unsolicited_screen_fx',
+        token,
+        match: matched,
+        message: `Unsolicited screen-FX trigger '${matched}' (${token}); under CFG=1 without a negative prompt this can introduce spontaneous vignette, grain, crackle, or overlays.`,
+      });
+    }
+    return warnings;
+  }
   const warnings = [], seen = new Set();
-  for (const text of items) {
+  for (const text of texts ?? []) {
     if (typeof text !== 'string' || !text.trim()) continue;
-    for (const [token, matched] of fxHits(text)) {
+    const hits = fxHits(text);
+    if (!hits.size) continue;
+    for (const [token, matched] of hits) {
       if (allowed.has(token) || seen.has(token)) continue;
       seen.add(token);
       warnings.push({
@@ -3097,6 +3137,11 @@ export function lintScreenFx(texts, allowedContext = '') {
     }
   }
   return warnings;
+}
+
+export function lintScreenFx(texts, allowedContext = '') {
+  const allowed = fxHits(allowedContext || '');
+  return lintScreenFxWithAllowed(texts, allowed);
 }
 
 function visualParts(prompt) {
@@ -3149,14 +3194,33 @@ const polarity = (text, leftRe, rightRe, leftName, rightName) => {
   return left && !right ? leftName : right && !left ? rightName : '';
 };
 
+function getContinuationFeatures(prompt) {
+  let entry = continuationFeaturesCache.get(prompt);
+  if (!entry) {
+    const [first, last, visual] = visualParts(prompt);
+    entry = setBoundedCache(continuationFeaturesCache, prompt, {
+      first,
+      last,
+      visual,
+      entryFrame: undefined,
+      exitFrame: undefined,
+      entrySpeed: undefined,
+      exitSpeed: undefined,
+      brightness: undefined,
+      temperature: undefined,
+    });
+  }
+  return entry;
+}
+
 export function lintContinuationPair(prevPrompt, nextPrompt, {sameScene = true, continuous = true} = {}) {
-  if (!prevPrompt || !nextPrompt) return [];
-  const [, prevLast, prevVisual] = visualParts(prevPrompt);
-  const [nextFirst, , nextVisual] = visualParts(nextPrompt);
+  if (!prevPrompt || !nextPrompt || (!continuous && !sameScene)) return [];
+  const prev = getContinuationFeatures(prevPrompt);
+  const next = getContinuationFeatures(nextPrompt);
   const warnings = [];
   if (continuous) {
-    const prevFrame = framingTier(prevLast, {first: false});
-    const nextFrame = framingTier(nextFirst, {first: true});
+    const prevFrame = prev.exitFrame ??= framingTier(prev.last, {first: false});
+    const nextFrame = next.entryFrame ??= framingTier(next.first, {first: true});
     if (prevFrame.tier != null && nextFrame.tier != null && Math.abs(prevFrame.tier - nextFrame.tier) >= 2) {
       warnings.push({
         code: 'continuation_framing_jump',
@@ -3165,7 +3229,8 @@ export function lintContinuationPair(prevPrompt, nextPrompt, {sameScene = true, 
         message: `Continuation framing jump without a cut ('${prevFrame.word}' -> '${nextFrame.word}'); match the previous exit framing or mark this box as a cut.`,
       });
     }
-    const prevSpeed = speedPolarity(prevLast), nextSpeed = speedPolarity(nextFirst);
+    const prevSpeed = prev.exitSpeed ??= speedPolarity(prev.last);
+    const nextSpeed = next.entrySpeed ??= speedPolarity(next.first);
     if (prevSpeed && nextSpeed && prevSpeed !== nextSpeed) {
       warnings.push({
         code: 'continuation_speed_flip',
@@ -3176,8 +3241,8 @@ export function lintContinuationPair(prevPrompt, nextPrompt, {sameScene = true, 
     }
   }
   if (sameScene) {
-    const prevBright = polarity(prevVisual, LIGHT_DARK, LIGHT_BRIGHT, 'dark', 'bright');
-    const nextBright = polarity(nextVisual, LIGHT_DARK, LIGHT_BRIGHT, 'dark', 'bright');
+    const prevBright = prev.brightness ??= polarity(prev.visual, LIGHT_DARK, LIGHT_BRIGHT, 'dark', 'bright');
+    const nextBright = next.brightness ??= polarity(next.visual, LIGHT_DARK, LIGHT_BRIGHT, 'dark', 'bright');
     if (prevBright && nextBright && prevBright !== nextBright) {
       warnings.push({
         code: 'lighting_drift',
@@ -3187,8 +3252,8 @@ export function lintContinuationPair(prevPrompt, nextPrompt, {sameScene = true, 
         message: `Same-scene lighting exposure flips from ${prevBright} to ${nextBright}; lock exposure and light sources across adjacent boxes of the same scene.`,
       });
     }
-    const prevTemp = polarity(prevVisual, LIGHT_WARM, LIGHT_COOL, 'warm', 'cool');
-    const nextTemp = polarity(nextVisual, LIGHT_WARM, LIGHT_COOL, 'warm', 'cool');
+    const prevTemp = prev.temperature ??= polarity(prev.visual, LIGHT_WARM, LIGHT_COOL, 'warm', 'cool');
+    const nextTemp = next.temperature ??= polarity(next.visual, LIGHT_WARM, LIGHT_COOL, 'warm', 'cool');
     if (prevTemp && nextTemp && prevTemp !== nextTemp) {
       warnings.push({
         code: 'lighting_drift',
@@ -3386,7 +3451,10 @@ export function describeBox(state, index, connected, context, renderIndex = null
   const allowedContext = renderIndex
     ? (renderIndex.allowedContext ??= [state.prompt ?? '', state.bible?.style ?? ''].filter(Boolean).join('\n'))
     : [state.prompt ?? '', state.bible?.style ?? ''].filter(Boolean).join('\n');
-  const warnings = [...swapWarnings(state, index, renderIndex), ...lintScreenFx(box.prompt ?? '', allowedContext).map((item) => item.message)];
+  const allowedFxHits = renderIndex
+    ? (renderIndex.allowedFxHits ??= fxHits(allowedContext))
+    : fxHits(allowedContext);
+  const warnings = [...swapWarnings(state, index, renderIndex), ...lintScreenFxWithAllowed(box.prompt ?? '', allowedFxHits).map((item) => item.message)];
   const prevIndex = tracks.previousIndex(state, index, true, ti);
   if (prevIndex != null) {
     const prevBox = state.boxes[prevIndex];
