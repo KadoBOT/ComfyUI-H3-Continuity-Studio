@@ -11,7 +11,7 @@ const STARTER_PATH = path.join(root, 'examples', 'h3c_first_sequence_starter.jso
 const README_PATH = path.join(root, 'README.md');
 const TIMELINE_NODE_PATH = path.join(root, 'h3_continuity', 'timeline_node.py');
 
-// Core ComfyUI MiniMax H3 nodes + H3C_Timeline & H3C_SaveSegment only.
+// Core ComfyUI MiniMax H3 nodes + H3C starter continuity nodes only.
 const ALLOWED_STARTER_NODE_TYPES = new Set([
   'UNETLoader',
   'CLIPLoader',
@@ -22,8 +22,8 @@ const ALLOWED_STARTER_NODE_TYPES = new Set([
   'RandomNoise',
   'KSamplerSelect',
   'SamplerCustomAdvanced',
-  'VAEDecode',
-  'VAEDecodeAudio',
+  'H3C_ContextAVDecode',
+  'H3C_ContinuityProtection',
   'H3C_Timeline',
   'H3C_SaveSegment',
 ]);
@@ -34,15 +34,28 @@ function loadJson(filePath) {
   return JSON.parse(fs.readFileSync(filePath, 'utf8'));
 }
 
-test('primary starter workflow uses only core ComfyUI MiniMax H3 nodes, H3C_Timeline, and H3C_SaveSegment', () => {
+test('primary starter workflow uses only core ComfyUI MiniMax H3 nodes and active H3C continuity nodes', () => {
   assert.ok(fs.existsSync(STARTER_PATH), 'examples/h3c_first_sequence_starter.json must exist');
   const workflow = loadJson(STARTER_PATH);
-  assert.ok(Array.isArray(workflow.nodes) && workflow.nodes.length > 0, 'starter workflow must contain nodes');
+  assert.ok(Array.isArray(workflow.nodes) && workflow.nodes.length === 14, 'starter workflow must contain exactly 14 nodes');
   assert.ok(Array.isArray(workflow.links) && workflow.links.length > 0, 'starter workflow must contain links');
 
   const nodeTypes = workflow.nodes.map((n) => n.type);
   assert.ok(nodeTypes.includes('H3C_Timeline'), 'starter workflow must include H3C_Timeline');
   assert.ok(nodeTypes.includes('H3C_SaveSegment'), 'starter workflow must include H3C_SaveSegment');
+  assert.ok(nodeTypes.includes('H3C_ContextAVDecode'), 'starter workflow must include H3C_ContextAVDecode');
+  assert.ok(nodeTypes.includes('H3C_ContinuityProtection'), 'starter workflow must include H3C_ContinuityProtection');
+  assert.ok(!nodeTypes.includes('VAEDecode'), 'starter workflow must not include stock VAEDecode');
+  assert.ok(!nodeTypes.includes('VAEDecodeAudio'), 'starter workflow must not include stock VAEDecodeAudio');
+
+  const activeCtx = workflow.nodes.filter((n) => n.type === 'H3C_ContextAVDecode' && (n.mode ?? 0) === 0);
+  assert.equal(activeCtx.length, 1, 'starter workflow must have 1 active H3C_ContextAVDecode');
+  assert.equal(activeCtx[0].widgets_values_named?.audio_normalize, 'raw');
+  assert.equal(activeCtx[0].widgets_values_named?.video_output, 'full_clip');
+
+  const activeProt = workflow.nodes.filter((n) => n.type === 'H3C_ContinuityProtection' && (n.mode ?? 0) === 0);
+  assert.equal(activeProt.length, 1, 'starter workflow must have 1 active H3C_ContinuityProtection');
+  assert.equal(activeProt[0].widgets_values_named?.enabled, true);
 
   for (const type of nodeTypes) {
     assert.ok(!UUID_PATTERN.test(type), `starter workflow must not contain opaque UUID subgraph node: ${type}`);
