@@ -1,5 +1,5 @@
-import {icon,iconButton} from './h3c_icons.mjs?v=1f3366d94644';
-import {openImageLightbox} from './h3c_reference_pictures.mjs?v=a9eb3900dd0e';
+import {icon,iconButton} from './h3c_icons.mjs?v=f8df3e8723b9';
+import {openImageLightbox} from './h3c_reference_pictures.mjs?v=213e270bbca4';
 import {SHEET_LAYOUT_CHOICES,sheetLayoutPicture} from './h3c_sheet_layouts.mjs?v=0db8977322c8';
 import {stringifyJSON,seedValue} from './h3c_project.mjs?v=e208a8947e2d';
 import {ImageJobClient} from './h3c_image_jobs.mjs?v=23d3e1bb0ccf';
