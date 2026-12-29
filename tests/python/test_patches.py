@@ -480,7 +480,11 @@ class ClipEditsTimelineTests(unittest.TestCase):
                 },
             ],
             requires=["clip-edits-1"],
-            markers=[{"id": "m_1", "frame": 120, "label": "Dialogue beat", "color": "#4EA1F3"}],
+            markers=[
+                {"id": "m_1", "frame": 120, "label": "Dialogue beat", "color": "#4EA1F3"},
+                {"id": "m_2", "frame": 144, "label": "VFX cue", "color": "#E0605A", "notes": "  Check sparks  "},
+                {"id": "m_3", "frame": 160, "label": "Empty note", "color": "#52C48A", "notes": "   "},
+            ],
         ))
         self.assertEqual(parsed.trim_in, [0, 96, 0])
         self.assertEqual(parsed.trim_out, [96, 192, None])
@@ -489,7 +493,14 @@ class ClipEditsTimelineTests(unittest.TestCase):
         self.assertEqual(parsed.freeze[2], {"source_take": "2026-11-29T21:14:05", "source_frame": 95, "frames": 24})
         self.assertEqual(len(parsed.patches[0]), 1)
         self.assertEqual(parsed.patches[1], [])
-        self.assertEqual(parsed.markers, [{"id": "m_1", "frame": 120, "label": "Dialogue beat", "color": "#4EA1F3"}])
+        self.assertEqual(
+            parsed.markers,
+            [
+                {"id": "m_1", "frame": 120, "label": "Dialogue beat", "color": "#4EA1F3"},
+                {"id": "m_2", "frame": 144, "label": "VFX cue", "color": "#E0605A", "notes": "Check sparks"},
+                {"id": "m_3", "frame": 160, "label": "Empty note", "color": "#52C48A"},
+            ],
+        )
         # Visible frames vs played_frames
         self.assertEqual(rules.played_frames(parsed, 0), 192)
         self.assertEqual(rules.visible_frames(parsed, 0), 96)
@@ -663,10 +674,11 @@ class ClipEditsTimelineTests(unittest.TestCase):
         ):
             with self.assertRaises(ValueError):
                 rules.parse(_doc([bad_box]))
-        # Duplicate marker IDs or negative frame rejected
+        # Duplicate marker IDs, negative frame, or non-string notes rejected
         for bad_markers in (
             [{"id": "m1", "frame": -1}],
             [{"id": "m1", "frame": 10}, {"id": "m1", "frame": 20}],
+            [{"id": "m1", "frame": 10, "notes": 123}],
         ):
             with self.assertRaises(ValueError):
                 rules.parse(_doc([{"id": "a", "frames": 124, "prompt": "One."}], markers=bad_markers))

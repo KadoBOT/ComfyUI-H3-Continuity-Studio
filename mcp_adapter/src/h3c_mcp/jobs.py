@@ -389,6 +389,72 @@ def _disabled_refs_set(timeline):
     return {item for item in raw if isinstance(item, str)}
 
 
+_STILL_PREPARE_BATCH_SIZE = 20
+_STILL_PREPARE_BATCH_VL_SIZE = 8
+_REQUIRED_PREPARED_STILL_KEYS = ('prompt_id', 'prompt', 'outputs', 'provenance')
+
+
+def _validate_prepared_still(prepared):
+    if not isinstance(prepared, dict):
+        raise StudioError('Batch still prepare returned a malformed item.', code='invalid_response')
+    missing = [key for key in _REQUIRED_PREPARED_STILL_KEYS if key not in prepared]
+    if missing:
+        raise StudioError(
+            f"Batch still prepare item missing required field(s): {', '.join(missing)}.",
+            code='invalid_response',
+        )
+    if not isinstance(prepared['prompt_id'], str) or not prepared['prompt_id'].strip():
+        raise StudioError('Batch still prepare item has an invalid prompt_id.', code='invalid_response')
+    if not isinstance(prepared['prompt'], dict):
+        raise StudioError('Batch still prepare item has an invalid prompt graph.', code='invalid_response')
+    if not isinstance(prepared['outputs'], list):
+        raise StudioError('Batch still prepare item has an invalid outputs list.', code='invalid_response')
+    if not isinstance(prepared['provenance'], dict):
+        raise StudioError('Batch still prepare item has invalid provenance.', code='invalid_response')
+    return prepared
+
+
+def _workflow_has_continuity_vision(workflow_api):
+    if not isinstance(workflow_api, dict):
+        return False
+
+    def _present(val):
+        if isinstance(val, str):
+            return bool(val.strip())
+        # Wired link (e.g. PrimitiveString, StringConcatenate, CustomCombo): conservatively treat as configured.
+        return isinstance(val, list) and len(val) == 2
+
+    for node in workflow_api.values():
+        if not isinstance(node, dict) or node.get('class_type') != 'H3C_Story':
+            continue
+        inputs = node.get('inputs')
+        if not isinstance(inputs, dict):
+            continue
+        has_base = _present(inputs.get('base_url'))
+        if _present(inputs.get('vision_model')) and (_present(inputs.get('vision_base_url')) or has_base):
+            return True
+        if inputs.get('pictures', True) is not False and _present(inputs.get('model')) and has_base:
+            return True
+    return False
+
+
+def _timeline_has_continuity_sources(timeline, native_status):
+    if isinstance(native_status, dict):
+        for row in native_status.get('boxes') or ():
+            if isinstance(row, dict) and (
+                row.get('status') in ('done', 'outdated') or bool((row.get('video') or {}).get('file'))
+            ):
+                return True
+    if isinstance(timeline, dict):
+        for box in timeline.get('boxes') or ():
+            if not isinstance(box, dict):
+                continue
+            for preview in box.get('previews') or ():
+                if isinstance(preview, dict) and preview.get('guide'):
+                    return True
+    return False
+
+
 class NativeJobs:
     def __init__(self, client, state_dir, context_helper=None):
         self.client = client
@@ -1131,20 +1197,71 @@ class NativeJobs:
 
         # Phase 1: Verify idempotency hashes & prepare all unsubmitted items before queueing any /prompt job.
         prepared_entries = []
+        to_prepare = []
         for item in planned:
             req_hash = digest(dict(kind='still', target=target.wire(), revision=revision, args=item['args']))
             existing = self.store.load(item['request_key'])
             if existing is not None:
                 if existing.get('request_sha256') != req_hash:
                     raise StudioError('Request key already belongs to different content.', code='idempotency_conflict')
-                prepared_entries.append((item, req_hash, None, None))
+                prepared_entries.append([item, req_hash, None, None])
                 continue
-            body = {**copy.deepcopy(base_body), **copy.deepcopy(item['args'])}
-            body['request_id'] = str(uuid.uuid4())
-            prepared = self._post('/h3c/stills/prepare', body, timeout=self.client.long_timeout)
-            prepared_entries.append((item, req_hash, body['request_id'], prepared))
+            request_id = str(uuid.uuid4())
+            entry_idx = len(prepared_entries)
+            prepared_entries.append([item, req_hash, request_id, None])
+            to_prepare.append((entry_idx, item, request_id))
 
-        # Phase 2: Claim receipts and submit prepared graphs in chronological order.
+        if to_prepare:
+            any_continuity = any(item['continuity'] != 'off' for _, item, _ in to_prepare)
+            host_vl = context.get('has_continuity_vision')
+            if isinstance(host_vl, bool):
+                vl_active = host_vl and any_continuity
+            else:
+                vl_active = any_continuity and (
+                    _workflow_has_continuity_vision(context['workflow']['api'])
+                    or _timeline_has_continuity_sources(timeline, native_status)
+                )
+            chunk_size = _STILL_PREPARE_BATCH_VL_SIZE if vl_active else _STILL_PREPARE_BATCH_SIZE
+            fallback_to_single = False
+            for start in range(0, len(to_prepare), chunk_size):
+                chunk = to_prepare[start:start + chunk_size]
+                if fallback_to_single:
+                    for entry_idx, item, request_id in chunk:
+                        body = {**base_body, **item['args'], 'request_id': request_id}
+                        prepared_entries[entry_idx][3] = _validate_prepared_still(
+                            self._post('/h3c/stills/prepare', body, timeout=self.client.long_timeout)
+                        )
+                    continue
+                batch_items = []
+                for _, item, request_id in chunk:
+                    item_payload = {
+                        k: v for k, v in item['args'].items()
+                        if k != 'recipe' and not (k == 'size' and size is not None and v == size)
+                    }
+                    item_payload['request_id'] = request_id
+                    batch_items.append(item_payload)
+                batch_body = {**base_body, 'recipe': recipe, 'items': batch_items}
+                if size is not None:
+                    batch_body['size'] = size
+                try:
+                    reply = self._post('/h3c/stills/prepare-batch', batch_body, timeout=self.client.long_timeout)
+                except StudioError as error:
+                    if error.status not in (404, 405):
+                        raise
+                    fallback_to_single = True
+                    for entry_idx, item, request_id in chunk:
+                        body = {**base_body, **item['args'], 'request_id': request_id}
+                        prepared_entries[entry_idx][3] = _validate_prepared_still(
+                            self._post('/h3c/stills/prepare', body, timeout=self.client.long_timeout)
+                        )
+                else:
+                    prepared_list = reply.get('items') if isinstance(reply, dict) else None
+                    if not isinstance(prepared_list, list) or len(prepared_list) != len(chunk):
+                        raise StudioError('Batch still prepare returned an unexpected item count.', code='invalid_response')
+                    for (entry_idx, _, _), prepared in zip(chunk, prepared_list):
+                        prepared_entries[entry_idx][3] = _validate_prepared_still(prepared)
+
+        # Phase 2: Claim per-key receipts and submit prepared graphs chronologically with durable per-item writes.
         jobs = []
         ui_workflow = context['workflow']['ui']
         for item, req_hash, request_id, prepared in prepared_entries:
@@ -1153,10 +1270,11 @@ class NativeJobs:
                     jobs.append(self._result(record))
                     continue
                 if prepared is None:
-                    body = {**copy.deepcopy(base_body), **copy.deepcopy(item['args'])}
                     request_id = str(uuid.uuid4())
-                    body['request_id'] = request_id
-                    prepared = self._post('/h3c/stills/prepare', body, timeout=self.client.long_timeout)
+                    body = {**base_body, **item['args'], 'request_id': request_id}
+                    prepared = _validate_prepared_still(
+                        self._post('/h3c/stills/prepare', body, timeout=self.client.long_timeout)
+                    )
                 receipt = dict(request_id=request_id, prompt_id=prepared['prompt_id'], provenance=prepared['provenance'])
                 metadata = {**receipt, 'collector': 'h3c_still_output'}
                 jobs.append(self._submit_locked(

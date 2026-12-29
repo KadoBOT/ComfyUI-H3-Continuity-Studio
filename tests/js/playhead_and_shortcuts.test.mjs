@@ -2771,3 +2771,204 @@ test('StageTransport playback speed selector (0.25x..4x) emits h3c-transport-rat
     editor.destroy();
   }
 });
+
+test('Inline marker editor popover (save, color, notes, delete, Escape, promptFn fallback) and Shift+M / Alt+M marker jump shortcuts', async () => {
+  const { STUDIO_SHORTCUTS } = await import('../../web/h3c_studio.mjs');
+  const editingGroup = STUDIO_SHORTCUTS.find((g) => g.category === 'Editing and Marking');
+  assert.ok(editingGroup, 'Editing and Marking shortcut group must exist');
+  assert.ok(editingGroup.items.some((it) => it.keys.join('+') === 'Shift+M'), 'STUDIO_SHORTCUTS must list Shift+M');
+  assert.ok(editingGroup.items.some((it) => it.keys.join('+') === 'Alt+M'), 'STUDIO_SHORTCUTS must list Alt+M');
+
+  const doc = {
+    version: 1,
+    boxes: [
+      { id: 'a', frames: 96, cut: true, prompt: 'First.', seed: 1 },
+      { id: 'b', frames: 96, cut: true, prompt: 'Second.', seed: 2 },
+    ],
+  };
+  const { editor, studio } = await makeStudioHarness(doc);
+  const prevPrompt = globalThis.prompt;
+  let globalPromptCalls = 0;
+  globalThis.prompt = () => { globalPromptCalls += 1; return 'SHOULD NOT BE CALLED'; };
+  try {
+    document.activeElement = studio.root;
+    editor.setPlayhead(48);
+
+    // 1) Pressing M once drops a marker without stealing focus; pressing M again opens the inline popover without calling globalThis.prompt
+    studio.key(makeKeyEvent('m', studio.root));
+    assert.equal(globalPromptCalls, 0, 'globalThis.prompt must never be called');
+    assert.equal(editor.state.markers.length, 1);
+    assert.equal(editor.markerPopover, null, 'first M press drops marker without stealing focus');
+
+    studio.key(makeKeyEvent('m', studio.root));
+    assert.equal(globalPromptCalls, 0, 'globalThis.prompt must never be called on edit');
+    assert.ok(editor.markerPopover, 'second M press on existing marker opens inline marker popover');
+    assert.equal(editor.markerPopover.el.dataset.markerId, editor.state.markers[0].id);
+
+    // 2) Edit label, pick Red swatch, add notes, click Save
+    editor.markerPopover.labelInput.value = 'VFX Beat';
+    const redSwatch = editor.markerPopover.swatches.find((s) => s.dataset.color === '#E0605A');
+    assert.ok(redSwatch, 'Red color preset swatch must exist');
+    redSwatch.click();
+    assert.equal(redSwatch.getAttribute('aria-pressed'), 'true');
+    editor.markerPopover.notesInput.value = 'Check sparks continuity';
+    editor.markerPopover.saveBtn.click();
+
+    assert.equal(editor.markerPopover, null, 'Save closes inline marker popover');
+    assert.equal(editor.state.markers[0].label, 'VFX Beat');
+    assert.equal(editor.state.markers[0].color, '#E0605A');
+    assert.equal(editor.state.markers[0].notes, 'Check sparks continuity');
+
+    // Tooltip on ruler pin includes notes
+    const pin = findAll(editor.rulerEl, (n) => n.classList?.contains?.('h3ct-marker'))[0];
+    assert.ok(pin, 'ruler marker pin rendered');
+    assert.match(pin.title, /VFX Beat/);
+    assert.match(pin.title, /Check sparks continuity/);
+
+    // 3) Double-click pin reopens popover; Escape via Studio.key() dismisses it without closing Studio
+    pin.dispatchEvent({ type: 'dblclick', preventDefault() {}, stopPropagation() {} });
+    assert.ok(editor.markerPopover, 'double-clicking pin opens inline marker popover');
+    studio.key(makeKeyEvent('Escape', editor.markerPopover.labelInput));
+    assert.equal(editor.markerPopover, null, 'Escape dismisses inline marker popover');
+    assert.equal(studio.root.hidden, false, 'Escape on marker popover must not close Studio');
+
+    // 4) Explicit promptFn parameter still works as headless fallback
+    editor.addOrEditMarkerAt(48, { promptFn: () => 'Prompt Fallback' });
+    assert.equal(editor.state.markers[0].label, 'Prompt Fallback');
+    assert.equal(editor.markerPopover, null, 'promptFn fallback does not open popover');
+
+    // 5) Popover Delete button removes the marker
+    editor.addOrEditMarkerAt(48);
+    assert.ok(editor.markerPopover);
+    editor.markerPopover.deleteBtn.click();
+    assert.equal(editor.markerPopover, null, 'Delete closes popover');
+    assert.equal(editor.state.markers, undefined, 'Delete removes marker');
+
+    // 6) Shift+M (previous marker) and Alt+M / macOS Option+M (KeyM) (next marker) navigation
+    editor.addOrEditMarkerAt(24, { label: 'M1' });
+    editor.addOrEditMarkerAt(72, { label: 'M2' });
+    editor.addOrEditMarkerAt(140, { label: 'M3' });
+
+    const seekCalls = [];
+    const origSeek = studio.seekTimeline.bind(studio);
+    studio.seekTimeline = (frame, opts) => {
+      seekCalls.push(frame);
+      editor.setPlayhead(frame);
+      return origSeek(frame, opts);
+    };
+
+    editor.setPlayhead(0);
+    // Alt+M with macOS Option+M character ('µ') and code 'KeyM'
+    studio.key(makeKeyEvent('µ', studio.root, { altKey: true, code: 'KeyM' }));
+    assert.equal(seekCalls.at(-1), 24, 'Alt+M (KeyM) jumps to first marker after 0');
+
+    studio.key(makeKeyEvent('m', studio.root, { altKey: true, code: 'KeyM' }));
+    assert.equal(seekCalls.at(-1), 72, 'Alt+M jumps to next marker (72)');
+
+    studio.key(makeKeyEvent('m', studio.root, { altKey: true, code: 'KeyM' }));
+    assert.equal(seekCalls.at(-1), 140, 'Alt+M jumps to last marker (140)');
+
+    const countAtEnd = seekCalls.length;
+    studio.key(makeKeyEvent('m', studio.root, { altKey: true, code: 'KeyM' }));
+    assert.equal(seekCalls.length, countAtEnd, 'Alt+M at last marker is a no-op');
+
+    studio.key(makeKeyEvent('M', studio.root, { shiftKey: true, code: 'KeyM' }));
+    assert.equal(seekCalls.at(-1), 72, 'Shift+M jumps to previous marker (72)');
+
+    studio.key(makeKeyEvent('M', studio.root, { shiftKey: true, code: 'KeyM' }));
+    assert.equal(seekCalls.at(-1), 24, 'Shift+M jumps to first marker (24)');
+
+    const countAtStart = seekCalls.length;
+    studio.key(makeKeyEvent('M', studio.root, { shiftKey: true, code: 'KeyM' }));
+    assert.equal(seekCalls.length, countAtStart, 'Shift+M at first marker is a no-op');
+
+    // 7) Regression: Studio.key() blocks timeline shortcuts (Delete/Backspace/J/K/L/M/Arrows) while non-input controls inside markerPopover are focused
+    editor.setPlayhead(24);
+    editor.pick(editor.state.boxes[0].id);
+    const boxesBefore = editor.state.boxes.length;
+    editor.addOrEditMarkerAt(24);
+    assert.ok(editor.markerPopover, 'popover open on existing marker');
+    const swatchEl = editor.markerPopover.swatches[0];
+    document.activeElement = swatchEl;
+    studio.key(makeKeyEvent('Delete', swatchEl));
+    studio.key(makeKeyEvent('Backspace', swatchEl));
+    assert.equal(editor.state.boxes.length, boxesBefore, 'Delete/Backspace on popover swatch must not delete selected clip');
+    studio.key(makeKeyEvent('ArrowRight', swatchEl));
+    studio.key(makeKeyEvent('m', swatchEl));
+    assert.equal(editor.playheadFrame, 24, 'ArrowRight/M while popover is open must not move playhead');
+    assert.equal(editor.state.markers.length, 3, 'M while popover is open must not drop a new marker');
+    editor.closeMarkerPopover({ restoreFocus: false });
+
+    // 8) Regression: Double-clicking a marker pin opens that exact marker even when two markers are <= 2 frames apart
+    editor.state.markers.push({ id: 'close_a', frame: 100, label: 'Close A', color: '#4EA1F3' });
+    editor.state.markers.push({ id: 'close_b', frame: 101, label: 'Close B', color: '#E0605A' });
+    editor.renderRuler();
+    const closeBPin = findAll(editor.rulerEl, (n) => n.dataset?.markerId === 'close_b')[0];
+    assert.ok(closeBPin, 'pin for close_b rendered');
+    closeBPin.dispatchEvent({ type: 'dblclick', preventDefault() {}, stopPropagation() {} });
+    assert.equal(editor.markerPopover?.markerId, 'close_b', 'dblclick on close_b pin must open close_b, not close_a');
+    editor.closeMarkerPopover({ restoreFocus: false });
+
+    // 9) Regression: Focus restoration on Delete and non-focusable anchors restores to previousActiveEl / focusable container (never drops to body)
+    let studioRootFocused = 0;
+    const origStudioFocus = studio.root.focus?.bind(studio.root);
+    studio.root.tabIndex = -1;
+    studio.root.focus = () => {
+      studioRootFocused += 1;
+      document.activeElement = studio.root;
+      origStudioFocus?.();
+    };
+    document.activeElement = studio.root;
+    editor.openMarkerPopover('close_b', { anchorEl: editor.rulerEl }); // rulerEl is a non-focusable div
+    assert.ok(editor.markerPopover);
+    studioRootFocused = 0;
+    editor.markerPopover.deleteBtn.click();
+    assert.equal(editor.markerPopover, null);
+    assert.ok(studioRootFocused > 0, 'Delete must restore focus to previous focusable element instead of dropping to body');
+
+    // Escape when anchored to non-focusable rulerEl also restores focus to live pin (focusable button) or previousActiveEl
+    document.activeElement = studio.root;
+    editor.openMarkerPopover('close_a', { anchorEl: editor.rulerEl });
+    const closeAPin = findAll(editor.rulerEl, (n) => n.dataset?.markerId === 'close_a')[0];
+    let pinFocused = 0;
+    closeAPin.focus = () => { pinFocused += 1; document.activeElement = closeAPin; };
+    studio.key(makeKeyEvent('Escape', editor.markerPopover.labelInput));
+    assert.equal(editor.markerPopover, null);
+    assert.equal(pinFocused, 1, 'Escape must restore focus to live focusable pin when marker still exists');
+
+    // 10) Regression: Popover closes cleanly on ExpandedTimeline.setActive() toggle and Studio.giveBack()
+    editor.openMarkerPopover('close_a');
+    assert.ok(editor.markerPopover);
+    if (editor.expandedTimeline) {
+      editor.expandedTimeline.setActive(true, { render: false });
+      assert.equal(editor.markerPopover, null, 'ExpandedTimeline.setActive(true) must close open marker popover');
+      editor.openMarkerPopover('close_a');
+      assert.ok(editor.markerPopover);
+      editor.expandedTimeline.setActive(false, { render: false });
+      assert.equal(editor.markerPopover, null, 'ExpandedTimeline.setActive(false) must close open marker popover');
+    }
+    editor.openMarkerPopover('close_a');
+    assert.ok(editor.markerPopover);
+    studio.giveBack();
+    assert.equal(editor.markerPopover, null, 'Studio.giveBack() must close open marker popover');
+
+    // 11) Regression: Standalone positioning accounts for container.scrollLeft / container.scrollTop
+    editor.root.scrollLeft = 40;
+    editor.root.scrollTop = 120;
+    editor.root.getBoundingClientRect = () => ({ left: 0, top: 0, width: 600, height: 400, right: 600, bottom: 400 });
+    const mockAnchor = {
+      isConnected: true,
+      getBoundingClientRect: () => ({ left: 200, top: 50, width: 12, height: 16, right: 212, bottom: 66 }),
+    };
+    const popState = editor.openMarkerPopover('close_a', { anchorEl: mockAnchor });
+    assert.ok(popState);
+    assert.equal(popState.el.style.top, '192px', 'top must include container.scrollTop (66 + 120 + 6 = 192)');
+    assert.equal(popState.el.style.left, '114px', 'left must include container.scrollLeft (200 + 40 + 6 - 132 = 114)');
+    editor.closeMarkerPopover({ restoreFocus: false });
+  } finally {
+    globalThis.prompt = prevPrompt;
+    studio.giveBack();
+    editor.destroy();
+  }
+});
+
