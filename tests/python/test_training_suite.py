@@ -2968,7 +2968,7 @@ class EvaluateRecipeAndBenchmarkModesTests(unittest.TestCase):
 
         base_recipe = train_cfg.load_recipe(CONFIGS_DIR / "antiburn_universal_lora.yaml")
         fast_model = dict(base_recipe.model)
-        fast_model["export_dtype"] = "float32"
+        fast_model["export_dtype"] = "float16"
         fast_training = dict(base_recipe.training)
         fast_training["steps"] = 3
         fast_training["steps_16gb"] = 3
@@ -3007,8 +3007,11 @@ class EvaluateRecipeAndBenchmarkModesTests(unittest.TestCase):
                 self.blocks = torch.nn.ModuleList([_TinyBlock() for _ in range(50)])
                 self.grad_from_block = 0
                 self.use_checkpointing = False
+                self.seen_training_modes_in_no_grad: list[bool] = []
 
             def forward_video_continuation(self, z_noisy: torch.Tensor, sigma: float, mask: torch.Tensor) -> torch.Tensor:
+                if not torch.is_grad_enabled():
+                    self.seen_training_modes_in_no_grad.append(bool(self.training))
                 x = z_noisy.permute(0, 2, 3, 4, 1)
                 for b_idx in recipe.model["target_blocks"]:
                     attn = self.blocks[b_idx].attn
@@ -3019,6 +3022,11 @@ class EvaluateRecipeAndBenchmarkModesTests(unittest.TestCase):
         train_dit = _TinyDiT()
         eval_dit = _TinyDiT()
         eval_dit.load_state_dict(train_dit.state_dict())
+
+        # Verify valid_dit_ctx_tokens / train._valid_ctx_tokens edge case for t_len <= 1
+        self.assertEqual(train_eval.valid_dit_ctx_tokens(1, (7, 12)), [])
+        self.assertEqual(train_eval.valid_dit_ctx_tokens(0, (7, 12)), [])
+        self.assertEqual(train_mod._valid_ctx_tokens(1, (7, 12)), [])
 
         plan_cpu = train_cfg.resolve_runtime_plan(recipe, gpu_info=train_cfg.GPUInfo(cuda_available=False))
 
@@ -3048,6 +3056,15 @@ class EvaluateRecipeAndBenchmarkModesTests(unittest.TestCase):
             ):
                 lora_path, train_metrics = train_mod.train_dit_lora(recipe, plan_cpu, ds_path, out_dir)
 
+            # Capture original nn.Linear modules and put eval_dit in train() mode to verify both are restored
+            original_linears = {
+                (b_idx, proj): getattr(eval_dit.blocks[b_idx].attn, proj)
+                for b_idx in recipe.model["target_blocks"]
+                for proj in recipe.model["target_projections"]
+            }
+            eval_dit.train(True)
+            eval_dit.seen_training_modes_in_no_grad.clear()
+
             eval_report = train_eval.evaluate_dit_lora_dataset(
                 recipe,
                 lora_path,
@@ -3055,6 +3072,13 @@ class EvaluateRecipeAndBenchmarkModesTests(unittest.TestCase):
                 plan=plan_cpu,
                 dit=eval_dit,
             )
+
+            self.assertTrue(eval_dit.training)
+            self.assertTrue(eval_dit.seen_training_modes_in_no_grad)
+            self.assertTrue(all(mode is False for mode in eval_dit.seen_training_modes_in_no_grad))
+            for (b_idx, proj), orig_lin in original_linears.items():
+                self.assertIs(getattr(eval_dit.blocks[b_idx].attn, proj), orig_lin)
+            self.assertIs(eval_report["evaluation_config"]["used_train_split_fallback"], False)
 
             expected_keys = (
                 "val_rf_velocity_mse_before",
@@ -3076,15 +3100,17 @@ class EvaluateRecipeAndBenchmarkModesTests(unittest.TestCase):
                 self.assertEqual(
                     train_metrics[key],
                     eval_report["summary"][key],
-                    f"Metric mismatch for {key}: train={train_metrics[key]} vs eval={eval_report['summary'][key]}",
+                    f"float16 metric mismatch for {key}: train={train_metrics[key]} vs eval={eval_report['summary'][key]}",
                 )
 
-            # Verify continuation_pairs fallback when no clips meet T >= 12
+            # Verify strict held-out prioritization: when test_clips == [] and train_clips is non-empty,
+            # evaluate_dit_lora_dataset evaluates verified test_pairs (matching train_dit_lora) without
+            # leaking train_clips, and sets used_train_split_fallback=False.
             pair_ds_path = tmp_dir / "pair_only_dataset.pt"
             torch.save(
                 {
                     "clips": [
-                        {"video": torch.randn(1, 24, 8, 12, 16), "split": "test"},
+                        {"video": torch.randn(1, 24, 17, 12, 16), "split": "train"},
                     ],
                     "continuation_pairs": [
                         {
@@ -3104,15 +3130,50 @@ class EvaluateRecipeAndBenchmarkModesTests(unittest.TestCase):
                 },
                 str(pair_ds_path),
             )
+            train_dit_pair = _TinyDiT()
+            train_dit_pair.load_state_dict(eval_dit.state_dict())
+            train_mod.seed_everything(42)
+            with (
+                mock.patch.object(train_mod, "_download_checkpoint", return_value="fake_dit.safetensors"),
+                mock.patch.object(h3m.StandaloneMiniMaxH3DiT, "from_safetensors", return_value=train_dit_pair),
+            ):
+                pair_lora_path, pair_train_metrics = train_mod.train_dit_lora(
+                    recipe, plan_cpu, pair_ds_path, tmp_dir / "out_pair"
+                )
             pair_eval = train_eval.evaluate_dit_lora_dataset(
                 recipe,
-                lora_path,
+                pair_lora_path,
                 pair_ds_path,
                 plan=plan_cpu,
                 dit=eval_dit,
             )
             self.assertEqual(pair_eval["windows_evaluated"], 1)
-            self.assertIn("val_euler_hf_grad_ratio_after", pair_eval["summary"])
+            self.assertIs(pair_eval["evaluation_config"]["used_train_split_fallback"], False)
+            for key in expected_keys:
+                self.assertEqual(pair_train_metrics[key], pair_eval["summary"][key])
+
+            # Verify train-split fallback only triggers when neither test_clips nor test_pairs yield items,
+            # and records used_train_split_fallback=True.
+            train_only_ds_path = tmp_dir / "train_only_dataset.pt"
+            torch.save(
+                {
+                    "clips": [
+                        {"video": torch.randn(1, 24, 17, 12, 16), "split": "train"},
+                    ],
+                    "continuation_pairs": [],
+                    "meta": {},
+                },
+                str(train_only_ds_path),
+            )
+            fallback_eval = train_eval.evaluate_dit_lora_dataset(
+                recipe,
+                lora_path,
+                train_only_ds_path,
+                plan=plan_cpu,
+                dit=eval_dit,
+            )
+            self.assertEqual(fallback_eval["windows_evaluated"], 1)
+            self.assertIs(fallback_eval["evaluation_config"]["used_train_split_fallback"], True)
 
     def test_low_vram_helper_excludes_cpu_zero_vram_in_train_and_eval(self) -> None:
         import dataclasses
@@ -3233,7 +3294,17 @@ class EvaluateRecipeAndBenchmarkModesTests(unittest.TestCase):
             self.assertEqual(gpu16_dit.eval_calls, 2)
 
     def test_evaluate_artifact_on_dataset_delegates_and_cli_forwards_runtime_overrides(self) -> None:
-        with mock.patch.object(train_eval, "evaluate_artifact_dataset", return_value={"kind": "dit_lora", "summary": {}}) as m_eval:
+        fake_dataset_report = {
+            "kind": "dit_lora",
+            "dataset": "/tmp/ds.pt",
+            "summary": {
+                "val_rf_velocity_mse_before": 0.42,
+                "val_rf_velocity_mse_after": 0.31,
+                "bad_nan": float("nan"),
+                "note": "ignored",
+            },
+        }
+        with mock.patch.object(train_eval, "evaluate_artifact_dataset", return_value=fake_dataset_report) as m_eval:
             out = train_eval.evaluate_artifact_on_dataset(
                 CONFIGS_DIR / "seam_continuity_lora.yaml",
                 WEIGHTS_DIR / "h3_seam_continuity_lora_v1.safetensors",
@@ -3250,6 +3321,28 @@ class EvaluateRecipeAndBenchmarkModesTests(unittest.TestCase):
             runtime_overrides={"hf_cache_dir": "/tmp/cache", "precision": "bf16"},
             dit_checkpoint="/tmp/dit.safetensors",
         )
+
+        # Verify package.extract_metrics_payload & package_artifact unwrap evaluate_artifact_on_dataset reports cleanly
+        unwrapped = train_pkg.extract_metrics_payload(out)
+        self.assertEqual(
+            unwrapped,
+            {
+                "val_rf_velocity_mse_before": 0.42,
+                "val_rf_velocity_mse_after": 0.31,
+            },
+        )
+        recipe = train_cfg.load_recipe(CONFIGS_DIR / "seam_continuity_lora.yaml")
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            entry = train_pkg.package_artifact(
+                recipe,
+                WEIGHTS_DIR / "h3_seam_continuity_lora_v1.safetensors",
+                manifest_path=tmp_dir / "manifest.json",
+                weights_dir=tmp_dir / "weights",
+                metrics=out,
+                require_metrics=True,
+            )
+            self.assertEqual(entry["metrics"], unwrapped)
 
         with mock.patch.object(train_eval, "evaluate_artifact", return_value={"passed": True}) as m_cli:
             rc = train_eval.main(

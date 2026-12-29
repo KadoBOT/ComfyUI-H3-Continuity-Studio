@@ -483,7 +483,12 @@ def evaluate_artifact_on_dataset(
     precision: str | None = None,
     **kwargs: Any,
 ) -> dict[str, Any]:
-    """Compatibility wrapper delegating directly to :func:`evaluate_artifact_dataset`."""
+    """Compatibility wrapper delegating directly to :func:`evaluate_artifact_dataset`.
+
+    Returns the structured dataset evaluation envelope (with flat scalar metrics under
+    ``report["summary"]``), which :func:`tools.training.package.extract_metrics_payload`
+    and :func:`tools.training.package.package_artifact` unwrap automatically.
+    """
     runtime_overrides = dict(kwargs.pop("runtime_overrides", None) or {})
     if hf_cache_dir is not None:
         runtime_overrides["hf_cache_dir"] = hf_cache_dir
@@ -656,12 +661,15 @@ DIT_LORA_EULER_METRIC_KEYS = (
 
 
 def valid_dit_ctx_tokens(t_len: int, ctx_choices: Sequence[int]) -> list[int]:
-    """Return all valid context token lengths ``1 <= c < t_len`` (with clamped fallback)."""
-    valid = [int(c) for c in ctx_choices if 1 <= int(c) < int(t_len)]
+    """Return all valid context token lengths ``1 <= c < t_len`` (with clamped fallback; ``[]`` if ``t_len <= 1``)."""
+    t_int = int(t_len)
+    if t_int <= 1:
+        return []
+    valid = [int(c) for c in ctx_choices if 1 <= int(c) < t_int]
     if valid:
         return valid
     fallback = min(int(c) for c in ctx_choices) if ctx_choices else 7
-    return [max(1, min(fallback, int(t_len) - 1))]
+    return [max(1, min(fallback, t_int - 1))]
 
 
 def prepare_dit_eval_items(
@@ -732,57 +740,64 @@ def evaluate_dit_lora_windows(
     euler_vel_errs: list[float] = []
     euler_hf_ratios: list[float] = []
 
-    with torch.no_grad():
-        for wi, (z0_cpu, explicit_c_eval) in enumerate(eval_items):
-            z0 = z0_cpu.to(device)
-            t_len = int(z0.shape[2])
-            eval_ctx_list = (
-                [int(explicit_c_eval)]
-                if explicit_c_eval is not None and 1 <= int(explicit_c_eval) < t_len
-                else valid_dit_ctx_tokens(t_len, ctx_choices)
-            )
-            for c_eval in eval_ctx_list:
-                eval_span = min(4, t_len - c_eval)
-                if eval_span <= 0:
-                    continue
-                mask = torch.ones((1, 1, t_len, z0.shape[3], z0.shape[4]), device=device)
-                mask[:, :, :c_eval] = 0.0
-                for sv in eval_sigmas:
-                    gen = torch.Generator(device="cpu").manual_seed(1000 + wi * 31 + c_eval * 7 + int(sv * 100))
-                    eps = torch.randn(z0.shape, generator=gen, dtype=torch.float32).to(device)
-                    z_noisy = z0.clone()
-                    z_noisy[:, :, c_eval:] = (1.0 - sv) * z0[:, :, c_eval:] + sv * eps[:, :, c_eval:]
-                    v_pred = dit_model.forward_video_continuation(z_noisy, sv, mask)
-                    v_target = (eps - z0) * mask
-                    rf_losses.append(float(((v_pred[:, :, c_eval:] - v_target[:, :, c_eval:]) ** 2).mean().item()))
-                    x0_hat = z_noisy - sv * v_pred
-                    x0_hat[:, :, :c_eval] = z0[:, :, :c_eval]
-                    x0_mses.append(
-                        float(F.mse_loss(x0_hat[:, :, c_eval : c_eval + eval_span], z0[:, :, c_eval : c_eval + eval_span]).item())
-                    )
-                    vel_pred = x0_hat[:, :, c_eval : c_eval + eval_span] - x0_hat[:, :, c_eval - 1 : c_eval + eval_span - 1]
-                    vel_true = z0[:, :, c_eval : c_eval + eval_span] - z0[:, :, c_eval - 1 : c_eval + eval_span - 1]
-                    vel_errs.append(float(F.l1_loss(vel_pred, vel_true).item()))
+    was_training = bool(getattr(dit_model, "training", False))
+    if hasattr(dit_model, "eval") and callable(dit_model.eval):
+        dit_model.eval()
+    try:
+        with torch.no_grad():
+            for wi, (z0_cpu, explicit_c_eval) in enumerate(eval_items):
+                z0 = z0_cpu.to(device)
+                t_len = int(z0.shape[2])
+                eval_ctx_list = (
+                    [int(explicit_c_eval)]
+                    if explicit_c_eval is not None and 1 <= int(explicit_c_eval) < t_len
+                    else valid_dit_ctx_tokens(t_len, ctx_choices)
+                )
+                for c_eval in eval_ctx_list:
+                    eval_span = min(4, t_len - c_eval)
+                    if eval_span <= 0:
+                        continue
+                    mask = torch.ones((1, 1, t_len, z0.shape[3], z0.shape[4]), device=device)
+                    mask[:, :, :c_eval] = 0.0
+                    for sv in eval_sigmas:
+                        gen = torch.Generator(device="cpu").manual_seed(1000 + wi * 31 + c_eval * 7 + int(sv * 100))
+                        eps = torch.randn(z0.shape, generator=gen, dtype=torch.float32).to(device)
+                        z_noisy = z0.clone()
+                        z_noisy[:, :, c_eval:] = (1.0 - sv) * z0[:, :, c_eval:] + sv * eps[:, :, c_eval:]
+                        v_pred = dit_model.forward_video_continuation(z_noisy, sv, mask)
+                        v_target = (eps - z0) * mask
+                        rf_losses.append(float(((v_pred[:, :, c_eval:] - v_target[:, :, c_eval:]) ** 2).mean().item()))
+                        x0_hat = z_noisy - sv * v_pred
+                        x0_hat[:, :, :c_eval] = z0[:, :, :c_eval]
+                        x0_mses.append(
+                            float(F.mse_loss(x0_hat[:, :, c_eval : c_eval + eval_span], z0[:, :, c_eval : c_eval + eval_span]).item())
+                        )
+                        vel_pred = x0_hat[:, :, c_eval : c_eval + eval_span] - x0_hat[:, :, c_eval - 1 : c_eval + eval_span - 1]
+                        vel_true = z0[:, :, c_eval : c_eval + eval_span] - z0[:, :, c_eval - 1 : c_eval + eval_span - 1]
+                        vel_errs.append(float(F.l1_loss(vel_pred, vel_true).item()))
 
-                if len(euler_sigmas) >= 2:
-                    s0 = float(euler_sigmas[0])
-                    gen_e = torch.Generator(device="cpu").manual_seed(2000 + wi * 31 + c_eval * 7)
-                    eps_e = torch.randn(z0.shape, generator=gen_e, dtype=torch.float32).to(device)
-                    z_roll = z0.clone()
-                    z_roll[:, :, c_eval:] = (1.0 - s0) * z0[:, :, c_eval:] + s0 * eps_e[:, :, c_eval:]
-                    for s_cur, s_next in zip(euler_sigmas[:-1], euler_sigmas[1:]):
-                        v_pred = dit_model.forward_video_continuation(z_roll, s_cur, mask)
-                        z_roll[:, :, c_eval:] = z_roll[:, :, c_eval:] + (s_next - s_cur) * v_pred[:, :, c_eval:]
-                        z_roll[:, :, :c_eval] = z0[:, :, :c_eval]
-                    euler_x0_mses.append(float(F.mse_loss(z_roll[:, :, c_eval:], z0[:, :, c_eval:]).item()))
-                    e_vel_pred = z_roll[:, :, c_eval : c_eval + eval_span] - z_roll[:, :, c_eval - 1 : c_eval + eval_span - 1]
-                    e_vel_true = z0[:, :, c_eval : c_eval + eval_span] - z0[:, :, c_eval - 1 : c_eval + eval_span - 1]
-                    euler_vel_errs.append(float(F.l1_loss(e_vel_pred, e_vel_true).item()))
-                    gx_p = (z_roll[:, :, c_eval:, :, 1:] - z_roll[:, :, c_eval:, :, :-1]).abs().mean()
-                    gy_p = (z_roll[:, :, c_eval:, 1:, :] - z_roll[:, :, c_eval:, :-1, :]).abs().mean()
-                    gx_r = (z0[:, :, c_eval:, :, 1:] - z0[:, :, c_eval:, :, :-1]).abs().mean()
-                    gy_r = (z0[:, :, c_eval:, 1:, :] - z0[:, :, c_eval:, :-1, :]).abs().mean()
-                    euler_hf_ratios.append(float(((gx_p + gy_p) / (gx_r + gy_r).clamp_min(1e-8)).item()))
+                    if len(euler_sigmas) >= 2:
+                        s0 = float(euler_sigmas[0])
+                        gen_e = torch.Generator(device="cpu").manual_seed(2000 + wi * 31 + c_eval * 7)
+                        eps_e = torch.randn(z0.shape, generator=gen_e, dtype=torch.float32).to(device)
+                        z_roll = z0.clone()
+                        z_roll[:, :, c_eval:] = (1.0 - s0) * z0[:, :, c_eval:] + s0 * eps_e[:, :, c_eval:]
+                        for s_cur, s_next in zip(euler_sigmas[:-1], euler_sigmas[1:]):
+                            v_pred = dit_model.forward_video_continuation(z_roll, s_cur, mask)
+                            z_roll[:, :, c_eval:] = z_roll[:, :, c_eval:] + (s_next - s_cur) * v_pred[:, :, c_eval:]
+                            z_roll[:, :, :c_eval] = z0[:, :, :c_eval]
+                        euler_x0_mses.append(float(F.mse_loss(z_roll[:, :, c_eval:], z0[:, :, c_eval:]).item()))
+                        e_vel_pred = z_roll[:, :, c_eval : c_eval + eval_span] - z_roll[:, :, c_eval - 1 : c_eval + eval_span - 1]
+                        e_vel_true = z0[:, :, c_eval : c_eval + eval_span] - z0[:, :, c_eval - 1 : c_eval + eval_span - 1]
+                        euler_vel_errs.append(float(F.l1_loss(e_vel_pred, e_vel_true).item()))
+                        gx_p = (z_roll[:, :, c_eval:, :, 1:] - z_roll[:, :, c_eval:, :, :-1]).abs().mean()
+                        gy_p = (z_roll[:, :, c_eval:, 1:, :] - z_roll[:, :, c_eval:, :-1, :]).abs().mean()
+                        gx_r = (z0[:, :, c_eval:, :, 1:] - z0[:, :, c_eval:, :, :-1]).abs().mean()
+                        gy_r = (z0[:, :, c_eval:, 1:, :] - z0[:, :, c_eval:, :-1, :]).abs().mean()
+                        euler_hf_ratios.append(float(((gx_p + gy_p) / (gx_r + gy_r).clamp_min(1e-8)).item()))
+    finally:
+        if hasattr(dit_model, "train") and callable(dit_model.train):
+            dit_model.train(was_training)
 
     out: dict[str, float] = {
         "val_rf_velocity_mse": round(float(np.mean(rf_losses)), 5) if rf_losses else 0.0,
@@ -813,7 +828,16 @@ def evaluate_dit_lora_dataset(
 
     resolved_plan = plan if plan is not None else resolve_runtime_plan(recipe)
     device = torch.device(resolved_plan.device)
-    test_latents, cont_pairs, ds_meta = _load_eval_splits(dataset_path, recipe=recipe)
+    ds_path = Path(dataset_path)
+    if not ds_path.exists():
+        raise FileNotFoundError(f"Dataset path not found: {ds_path}")
+    from tools.training.train import _load_dataset_splits
+
+    train_clips, test_clips, train_pairs, test_pairs, raw_ds_meta = _load_dataset_splits(
+        ds_path,
+        recipe=recipe,
+    )
+    ds_meta = dict(raw_ds_meta)
 
     ev = recipe.evaluation
     tr = recipe.training
@@ -827,13 +851,24 @@ def evaluate_dit_lora_dataset(
     max_tokens = int(recipe.dataset.get("max_tokens", 22))
 
     eval_items = prepare_dit_eval_items(
-        test_latents,
-        cont_pairs,
+        [c["video"] for c in test_clips],
+        test_pairs,
         spatial_tile_cap=resolved_plan.spatial_tile_cap,
         max_tokens=max_tokens,
         seam_span_tokens=seam_span_cfg,
         max_eval_windows=max_eval,
     )
+    used_train_split_fallback = False
+    if not eval_items:
+        eval_items = prepare_dit_eval_items(
+            [c["video"] for c in train_clips],
+            train_pairs,
+            spatial_tile_cap=resolved_plan.spatial_tile_cap,
+            max_tokens=max_tokens,
+            seam_span_tokens=seam_span_cfg,
+            max_eval_windows=max_eval,
+        )
+        used_train_split_fallback = bool(eval_items)
     if not eval_items:
         raise ValueError(
             f"Dataset bundle {dataset_path} has no eligible held-out test windows or verified continuation_pairs for dit_lora evaluation."
@@ -915,6 +950,7 @@ def evaluate_dit_lora_dataset(
                 "euler_sigmas": list(euler_sigmas),
                 "max_eval_windows": max_eval,
                 "used_16gb_cap": use_16gb_cap,
+                "used_train_split_fallback": used_train_split_fallback,
                 "ctx_tokens": list(ctx_choices),
                 "max_tokens": max_tokens,
             },
@@ -936,7 +972,7 @@ def evaluate_dit_lora_dataset(
 
         return result
     finally:
-        for attn, proj_name, orig_lin in originals:
+        for attn, proj_name, orig_lin in reversed(originals):
             setattr(attn, proj_name, orig_lin)
 
 

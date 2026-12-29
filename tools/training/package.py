@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import re
 import shutil
 import sys
@@ -128,7 +129,7 @@ def save_manifest(manifest: dict[str, Any], manifest_path: str | Path = MANIFEST
 
 
 def extract_metrics_payload(payload: dict[str, Any] | None) -> dict[str, Any]:
-    """Normalize a flat metrics dict, an ``evaluate.py`` report (``manifest_metrics``), or a ``train.py`` results JSON."""
+    """Normalize a flat metrics dict, an ``evaluate.py`` report (``manifest_metrics`` or dataset ``summary``), or a ``train.py`` results JSON."""
     if payload is None:
         return {}
     if not isinstance(payload, dict):
@@ -137,6 +138,12 @@ def extract_metrics_payload(payload: dict[str, Any] | None) -> dict[str, Any]:
         return dict(payload["manifest_metrics"])
     if "metrics" in payload and isinstance(payload["metrics"], dict) and "recipe" in payload:
         return dict(payload["metrics"])
+    if "summary" in payload and isinstance(payload["summary"], dict) and "kind" in payload and "dataset" in payload:
+        return {
+            str(k): v
+            for k, v in payload["summary"].items()
+            if isinstance(v, (int, float, bool)) and not (isinstance(v, float) and not math.isfinite(v))
+        }
     return dict(payload)
 
 

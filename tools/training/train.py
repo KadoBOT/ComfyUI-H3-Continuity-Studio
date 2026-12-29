@@ -624,11 +624,9 @@ def _prep_dit_windows(
 
 
 def _valid_ctx_tokens(t_len: int, ctx_choices: tuple[int, ...]) -> list[int]:
-    valid = [int(c) for c in ctx_choices if 1 <= int(c) < int(t_len)]
-    if valid:
-        return valid
-    fallback = min(int(c) for c in ctx_choices) if ctx_choices else 7
-    return [max(1, min(fallback, int(t_len) - 1))]
+    from tools.training.evaluate import valid_dit_ctx_tokens
+
+    return valid_dit_ctx_tokens(t_len, ctx_choices)
 
 
 def _compute_seam_token_weights(
@@ -885,12 +883,22 @@ def train_dit_lora(
         opt.step()
         sched.step()
 
-    after = _eval(enable_lora=True)
-
+    export_dtype_name = str(mdl.get("export_dtype", "float16"))
     lora_sd = format_comfyui_lora_state_dict(
         {k: (m.lora_down.weight, m.lora_up.weight, m.alpha) for k, m in lora_modules.items()},
-        dtype=str(mdl.get("export_dtype", "float16")),
+        dtype=export_dtype_name,
     )
+    with torch.no_grad():
+        for (b_idx, proj_name), mod in lora_modules.items():
+            prefix = f"diffusion_model.blocks.{b_idx}.attn.{proj_name}"
+            mod.lora_down.weight.copy_(
+                lora_sd[f"{prefix}.lora_down.weight"].to(device=device, dtype=mod.lora_down.weight.dtype)
+            )
+            mod.lora_up.weight.copy_(
+                lora_sd[f"{prefix}.lora_up.weight"].to(device=device, dtype=mod.lora_up.weight.dtype)
+            )
+
+    after = _eval(enable_lora=True)
     out_path = out_dir / recipe.artifact_filename
     out_path.parent.mkdir(parents=True, exist_ok=True)
     save_file(
