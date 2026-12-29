@@ -545,7 +545,8 @@ test('Compact Prompt Lane stays calm at rest; clicking opens Unified Floating Co
   ta1.value = '<Subject 1> darts behind rusted barrels.';
   ta1.dispatchEvent({ type: 'input', target: ta1, bubbles: true });
   assert.equal(editor.state.boxes[0].prompt_spec.shots[0].action_chain.primary_action, '<Subject 1> darts behind rusted barrels.');
-  assert.ok(editor.promptEl.value.includes('darts behind rusted barrels'));
+  assert.ok(editor.state.boxes[0].prompt.includes('darts behind rusted barrels'));
+  assert.equal(editor._rawPromptDirty, true);
   assert.ok(p1.textContent.includes('darts behind rusted barrels'));
 
   // Plug & Mute 40x40 refs right on the composer top strip

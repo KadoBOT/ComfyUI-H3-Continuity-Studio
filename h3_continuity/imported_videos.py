@@ -807,10 +807,16 @@ def _decode_clip_frames(
         picks = picks + picks[-1:] * (need_len - len(picks))
     window_picks = picks[start_frame : start_frame + frame_count]
 
+    from . import chunked_encode
+    from .interrupt import check_interrupted
+
     decoded = []
     pos, last_rgb = 0, None
+    check_interrupted()
     with av.open(video_path) as container:
         for number, frame in enumerate(container.decode(video=0)):
+            if number % chunked_encode.CANCEL_CHECK_INTERVAL == 0:
+                check_interrupted()
             if pos >= len(window_picks):
                 break
             if number < window_picks[pos]:
@@ -820,6 +826,8 @@ def _decode_clip_frames(
                 decoded.append(last_rgb)
                 pos += 1
     while pos < len(window_picks) and last_rgb is not None:
+        if pos % chunked_encode.CANCEL_CHECK_INTERVAL == 0:
+            check_interrupted()
         decoded.append(last_rgb)
         pos += 1
     if len(decoded) != frame_count:
@@ -843,28 +851,37 @@ def encode_clip_window(
     carry_audio: bool = True,
     return_frames: bool = False,
 ):
-    """Lazily decode and H3-VAE-encode `[start_frame, start_frame + frame_count)` of an imported clip.
+    """Lazily stream-decode and H3-VAE-encode `[start_frame, start_frame + frame_count)` of an imported clip.
 
     Returns `(video_latent, audio_latent, grid_frames)` (or 4-tuple appending decoded `[frame_count, H, W, 3]`
     when `return_frames=True`). Silent clips or `carry_audio=False` yield zero stereo audio latents.
     """
+    from . import chunked_encode
+    from .interrupt import check_interrupted
+
     if vae is None:
         raise ValueError("H3 Timeline: connect vae to encode imported video footage.")
 
-    grid_frames = _grid_frames_for_count(frame_count)
-    frames_t = _decode_clip_frames(folder, entry, start_frame, frame_count, width, height)
-    padded = media.fit_frame_count(frames_t, grid_frames)
+    vid = entry.get("video") if isinstance(entry, dict) else None
+    if not isinstance(vid, dict) or not vid.get("file"):
+        raise ValueError("H3 Timeline: imported clip has no video file to encode.")
+    video_path = os.path.join(folder, vid["file"])
+    if not os.path.isfile(video_path):
+        raise ValueError(f"H3 Timeline: imported video file {vid['file']!r} is missing.")
 
-    video_latent = vae.encode(padded)
-    if video_latent.ndim == 4:
-        video_latent = video_latent.unsqueeze(0)
-    video_latent = video_latent[:1]
-    expected_tokens = timing.tokens_for_frames(grid_frames)
-    if video_latent.ndim != 5 or video_latent.shape[1] != 24 or video_latent.shape[2] != expected_tokens:
-        raise ValueError(
-            f"H3 Timeline: VAE encoded imported clip window as {tuple(video_latent.shape)}, "
-            f"expected (1, 24, {expected_tokens}, H/16, W/16)."
-        )
+    grid_frames = _grid_frames_for_count(frame_count)
+    video_latent, frames_t = chunked_encode.encode_video_file(
+        video_path,
+        start_frame=start_frame,
+        frame_count=frame_count,
+        grid_frames=grid_frames,
+        width=width,
+        height=height,
+        vae=vae,
+        return_frames=return_frames,
+        check_cancel=check_interrupted,
+        error_context="imported clip window",
+    )
 
     expected_ticks = timing.ticks_for_frames(grid_frames)
     wave = store.load_waveform(folder, entry) if (carry_audio and entry.get("audio_sample_rate")) else None
@@ -885,21 +902,13 @@ def encode_clip_window(
         want_src = max(0, s1 - s0)
         if w.shape[1] < want_src:
             w = torch.nn.functional.pad(w, (0, want_src - w.shape[1]))
-        vae_sr = int(getattr(audio_vae, "audio_sample_rate", 32000))
-        if src_sr != vae_sr and w.shape[0] > 0 and w.shape[1] > 0:
-            import comfy.audio
-            w = comfy.audio.resample(w, src_sr, vae_sr)
-        w = w[:2] if w.shape[0] >= 2 else w.repeat(2, 1)
-        want_samples = timing.sample_at_frame(grid_frames, vae_sr)
-        if w.shape[1] < want_samples:
-            w = torch.nn.functional.pad(w, (0, want_samples - w.shape[1]))
-        elif w.shape[1] > want_samples:
-            w = w[:, :want_samples]
-        audio_latent = audio_vae.encode(w.unsqueeze(0).movedim(1, -1))[:1]
-        if audio_latent.shape[-1] < expected_ticks:
-            audio_latent = torch.nn.functional.pad(audio_latent, (0, expected_ticks - audio_latent.shape[-1]))
-        elif audio_latent.shape[-1] > expected_ticks:
-            audio_latent = audio_latent[..., :expected_ticks]
+        audio_latent = chunked_encode.encode_audio_chunked(
+            audio_vae,
+            w,
+            src_sr,
+            grid_frames,
+            check_cancel=check_interrupted,
+        )
     else:
         audio_latent = torch.zeros((1, 32, 2, expected_ticks), dtype=video_latent.dtype, device=video_latent.device)
 
