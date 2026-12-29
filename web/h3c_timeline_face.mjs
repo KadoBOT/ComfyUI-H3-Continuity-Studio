@@ -1,8 +1,8 @@
 // The Timeline face and native advanced widgets share the Studio editor's saved state.
-import {joinKind, visibleFrames} from './h3c_timeline_model.mjs?v=432d19c9363e';
-import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
-import {isBatchActive, isBatchNotice, isBatchPaused, isBatchPausedOnError, isBatchRecoverable} from './h3c_batch_client.mjs?v=8826ea740e21';
-import {FLF_REFMODS_COPY} from './h3c_copy.mjs?v=b1a75346ebe4';
+import {joinKind, visibleFrames} from './h3c_timeline_model.mjs?v=c579bc7e4b07';
+import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
+import {isBatchActive, isBatchNotice, isBatchPaused, isBatchPausedOnError, isBatchRecoverable} from './h3c_batch_client.mjs?v=f49f78d53758';
+import {FLF_REFMODS_COPY, OPTIONAL_SOCKET_COPY} from './h3c_copy.mjs?v=fd024fecd04d';
 export const FACE_HEIGHT = 120;
 const STYLE_ID = 'h3ct-face-style';
 const CSS = `
@@ -17,9 +17,10 @@ const CSS = `
 .h3ct-face-actions { display: flex; gap: 6px; flex-wrap: wrap; }
 .h3ct-conflict-actions { display: inline-flex; gap: 4px; align-items: center; flex-wrap: wrap; }
 .h3ct-conflict-actions[hidden] { display: none !important; }
-.h3ct-face button { padding: 2px 8px; font: inherit; color: var(--input-text, #ddd); white-space: nowrap; cursor: pointer;
+.h3ct-face button { min-height: 24px; padding: 2px 8px; font: inherit; color: var(--input-text, #ddd); white-space: nowrap; cursor: pointer;
   background: var(--comfy-input-bg, #222); border: 1px solid var(--border-color, #444); border-radius: 4px; }
 .h3ct-face button:hover:not(:disabled) { filter: brightness(1.25); }
+.h3ct-face button:focus-visible { outline: var(--h3c-focus-width, 2px) solid var(--h3c-focus-color, #8fbcff); outline-offset: var(--h3c-focus-offset, 1px); }
 .h3ct-face button:disabled { opacity: .45; cursor: default; }
 .h3ct-face .h3ct-primary { border-color: #2AA9A1; }
 `;
@@ -43,7 +44,8 @@ function button(text, title, onClick, className = '') {
 }
 
 export class TimelineFace {
-  constructor({open, openStory, renderNext, renderAll, editor, pauseBatch, resumeBatch, stopBatch, retryFailedBatch, continueRemainingBatch, dismissBatchNotice}) {
+  constructor({open, openStory, renderNext, renderAll, editor, pauseBatch, resumeBatch, stopBatch, retryFailedBatch, continueRemainingBatch, dismissBatchNotice, optionalSockets = null, onToggleOptionalSockets = null}) {
+    ensureFocusStyle();
     if (!document.getElementById(STYLE_ID)) {
       const style = el('style');
       style.id = STYLE_ID;
@@ -56,6 +58,8 @@ export class TimelineFace {
     this._onRetry = retryFailedBatch ?? null;
     this._onContinue = continueRemainingBatch ?? null;
     this._onDismiss = dismissBatchNotice ?? null;
+    this._optionalSockets = typeof optionalSockets === 'function' ? optionalSockets : null;
+    this._onToggleOptionalSockets = typeof onToggleOptionalSockets === 'function' ? onToggleOptionalSockets : null;
     this.root = el('div', 'h3ct-face');
     this.root.addEventListener('pointerdown', (event) => event.stopPropagation());
     this.root.addEventListener('keydown', (event) => {
@@ -89,6 +93,18 @@ export class TimelineFace {
     this.dismissBatchButton = button('Dismiss', 'Dismiss this batch warning',
       () => this._onDismiss?.());
     this.dismissBatchButton.hidden = true;
+    this.socketsButton = button(
+      OPTIONAL_SOCKET_COPY.showSocketsLabel,
+      OPTIONAL_SOCKET_COPY.showSocketsTooltip,
+      () => {
+        if (typeof this._onToggleOptionalSockets !== 'function') return;
+        const next = !Boolean(this._optionalSockets?.());
+        this._onToggleOptionalSockets(next);
+        this.syncOptionalSockets(this._optionalSockets ? Boolean(this._optionalSockets()) : next);
+      },
+      'h3ct-sockets-toggle',
+    );
+    this.socketsButton.hidden = !this._onToggleOptionalSockets;
     this._stopDirectOnly = false;
     const actions = el('div', 'h3ct-face-actions');
     actions.append(button('Open Studio', 'Edit this Timeline in a full-window Studio', open));
@@ -100,6 +116,7 @@ export class TimelineFace {
       this.nextButton,
       this.allButton,
       this.generateButton,
+      this.socketsButton,
       this.pauseButton,
       this.resumeButton,
       this.skipStepButton,
@@ -111,6 +128,26 @@ export class TimelineFace {
     );
     this.root.append(this.summaryEl, this.progressEl, actions);
     this.editor = editor;
+    if (this._onToggleOptionalSockets) {
+      this.syncOptionalSockets(Boolean(this._optionalSockets?.()));
+    }
+  }
+
+  syncOptionalSockets(expanded = Boolean(this._optionalSockets?.())) {
+    const isExpanded = Boolean(expanded);
+    if (this.socketsButton) {
+      this.socketsButton.hidden = !this._onToggleOptionalSockets;
+      setText(
+        this.socketsButton,
+        isExpanded ? OPTIONAL_SOCKET_COPY.hideSocketsLabel : OPTIONAL_SOCKET_COPY.showSocketsLabel,
+      );
+      this.socketsButton.title = isExpanded
+        ? OPTIONAL_SOCKET_COPY.hideSocketsTooltip
+        : OPTIONAL_SOCKET_COPY.showSocketsTooltip;
+    }
+    if (this.optionalSocketsWidget) {
+      this.optionalSocketsWidget.value = isExpanded;
+    }
   }
 
   height() { return Math.max(FACE_HEIGHT, this.root.scrollHeight); }
@@ -145,8 +182,14 @@ export class TimelineFace {
     }, {values:Object.values(this.memories)});
     add('toggle','h3c_clip_refmods',FLF_REFMODS_COPY.label,false, value => edit('refmodFramesInput',value), {tooltip:editor.refmodFramesField.title});
     if (typeof onToggleOptionalSockets === 'function') {
-      const widget = node.addWidget('toggle', 'h3c_optional_sockets', Boolean(optionalSockets?.()),
-        value => onToggleOptionalSockets(Boolean(value)), {
+      this._optionalSockets = typeof optionalSockets === 'function' ? optionalSockets : this._optionalSockets;
+      this._onToggleOptionalSockets = onToggleOptionalSockets;
+      const widget = node.addWidget('toggle', 'h3c_optional_sockets', Boolean(this._optionalSockets?.()),
+        value => {
+          const next = Boolean(value);
+          this._onToggleOptionalSockets(next);
+          this.syncOptionalSockets(this._optionalSockets ? Boolean(this._optionalSockets()) : next);
+        }, {
           serialize: false,
           advanced: true,
           tooltip: 'Show or hide unconnected optional reference, still, Story/LLM, and trigger-word sockets on this node.',
@@ -155,6 +198,7 @@ export class TimelineFace {
       widget.advanced = true;
       widget.serialize = false;
       this.optionalSocketsWidget = widget;
+      this.syncOptionalSockets(Boolean(this._optionalSockets?.()));
     }
     this.settings();
   }
