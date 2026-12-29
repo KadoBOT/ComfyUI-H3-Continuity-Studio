@@ -1,8 +1,9 @@
 import {referencePools, referenceType, referenceMediaType, setReferenceReplacement, restoreReferenceReplacement, switchReference, applyImageDescription, effectiveRefmods} from './h3c_timeline_model.mjs?v=c579bc7e4b07';
 import {stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
-import {referenceChip} from './h3c_reference_pictures.mjs?v=1ed9acc114e7';
+import {referenceChip} from './h3c_reference_pictures.mjs?v=f0a33354b276';
 import {ensureFocusStyle} from './h3c_dom.mjs?v=59dbfd6fe908';
-import {ensureThemeStyle} from './h3c_theme.mjs?v=8ac3b8140677';
+import {openAccessibleModalDialog} from './h3c_focus_trap.mjs?v=b350e23a78be';
+import {ensureThemeStyle} from './h3c_theme.mjs?v=5d148575dc93';
 
 const ACCEPT = {image:'image/*',video:'video/*,.mkv,.mov,.webm,.mp4',audio:'audio/*,.wav,.flac,.mp3,.ogg,.m4a',video_audio:'audio/*,video/*,.wav,.flac,.mp3,.mp4'};
 const element = (tag,text) => { const node=document.createElement(tag); if(text)node.textContent=text; return node; };
@@ -17,7 +18,7 @@ export class ReferenceReplacements {
     this.dialog=element('dialog');this.dialog.className='h3cr-replacement';
     this.dialog.setAttribute('data-h3c-surface','');
     this.dialog.setAttribute('aria-label','Reference replacement');
-    this.dialog.addEventListener('cancel',event=>{event.preventDefault();this.close();});
+    this._dialogController=null;
     this.input=element('input');this.input.type='file';this.input.hidden=true;
     this.input.addEventListener('change',()=>{
       const file=this.input.files?.[0];this.input.value='';
@@ -57,8 +58,11 @@ export class ReferenceReplacements {
 
   open(slot,{preview=false}={}) {
     if(this.busy)return;
-    this.close();
-    this.slot=slot;this.state=this.editor.state;this.returnFocus=document.activeElement;
+    const preservedFocus=this._dialogController?.isOpen()
+      ?(this.returnFocus??this._dialogController.getPreviousFocus())
+      :(typeof document!=='undefined'?document.activeElement:null);
+    this._closeDialog({restoreFocus:false});
+    this.slot=slot;this.state=this.editor.state;this.returnFocus=preservedFocus;
     this.original=JSON.stringify(this.state.reference_replacements?.[slot] ?? null);
     this.input.accept=ACCEPT[referenceType(slot)];
     const heading=element('div');heading.className='h3cr-replacement-head';
@@ -101,8 +105,18 @@ export class ReferenceReplacements {
     this.dialog.replaceChildren(heading,media,this.message,...description?[description]:[],actions,choices,this.input);
     ensureFocusStyle();
     ensureThemeStyle();
-    if(!this.dialog.isConnected)document.body.append(this.dialog);
-    this.dialog.showModal();
+    this._dialogController=openAccessibleModalDialog(this.dialog,{
+      mount:typeof document!=='undefined'?document.body:null,
+      previousFocus:this.returnFocus,
+      initialFocus:closeBtn,
+      fallbackFocus:()=>this.editor?.refmodMessage??(typeof document!=='undefined'?document.body:null),
+      stopKeydownPropagation:true,
+      canDismiss:()=>!this.busy,
+      onClose:()=>{
+        this._dialogController=null;
+        this._cleanupOnClose();
+      },
+    });
     if(description)this.readDescription(ref);
   }
 
@@ -226,11 +240,26 @@ export class ReferenceReplacements {
     }
   }
 
-  close() {
+  _cleanupOnClose() {
     this.operation++;
     for(const media of this.dialog.querySelectorAll('video,audio'))media.pause();
-    if(this.dialog.open)this.dialog.close();
-    if(this.returnFocus?.isConnected)this.returnFocus.focus();
+  }
+
+  _closeDialog({restoreFocus=true}={}) {
+    const controller=this._dialogController;
+    this._dialogController=null;
+    if(controller) {
+      controller.close({restoreFocus});
+    } else {
+      this._cleanupOnClose();
+      if(this.dialog.open)this.dialog.close?.();
+      if(restoreFocus&&this.returnFocus?.isConnected)this.returnFocus.focus();
+    }
+    if(restoreFocus)this.returnFocus=null;
+  }
+
+  close() {
+    this._closeDialog({restoreFocus:true});
   }
 
   destroy(){this.close();this.dialog.remove();}
