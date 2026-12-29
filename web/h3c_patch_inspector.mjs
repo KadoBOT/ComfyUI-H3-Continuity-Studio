@@ -11,8 +11,8 @@ import {ensureFocusStyle, setAccessibleLabel, setText} from './h3c_dom.mjs?v=59d
 import {captureFocusOrigin, restoreFocus} from './h3c_focus.mjs?v=6ff91d818c20';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=ef6afd558258';
 import {createModalFocusManager, getActiveModalLayers} from './h3c_focus_trap.mjs?v=b350e23a78be';
-import {markCommittedNumberInput} from './h3c_history.mjs?v=3046854160a6';
-import {OPTIONAL_SOCKET_COPY, formatUnwiredSocketGuidance, missingSocketFromError} from './h3c_copy.mjs?v=fd024fecd04d';
+import {markCommittedNumberInput} from './h3c_history.mjs?v=90ba37f5f5f5';
+import {OPTIONAL_SOCKET_COPY, formatUnwiredSocketGuidance, missingSocketFromError} from './h3c_copy.mjs?v=f5d4c571c35a';
 import {normalizeVisualBoxes} from './h3c_stage_annotations.mjs?v=b6797c5e03d0';
 
 const STYLE_ID = 'h3c-patch-inspector-style';
