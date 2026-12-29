@@ -151,6 +151,7 @@ const CSS = `
 .h3cti-host { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .h3cti-host[hidden] { display: none !important; }
 .h3cti-host.is-compact {
+  --h3cti-drawer-max-h: min(420px, 52vh, var(--h3cti-max-h, 420px));
   flex: 0 0 auto;
   margin-bottom: 6px;
   overflow: hidden;
@@ -182,7 +183,7 @@ const CSS = `
 }
 .h3cti-drawer[hidden] { display: none !important; }
 .h3cti-host.is-compact .h3cti-drawer {
-  max-height: min(420px, 52vh, var(--h3cti-max-h, 420px));
+  max-height: var(--h3cti-drawer-max-h);
 }
 .h3cx-studio > .h3cti-host.is-compact .h3cti-drawer {
   background: rgba(22, 27, 36, 0.96);
@@ -299,17 +300,15 @@ const CSS = `
   flex-shrink: 0;
 }
 .h3cti-host.is-compact .h3cti-filters {
-  max-height: 45%;
+  max-height: min(160px, calc(max(0px, var(--h3cti-drawer-max-h) - 52px) * 0.45));
   overflow-y: auto;
-  flex-shrink: 1;
-  min-height: 0;
+  flex-shrink: 0;
 }
 @media (max-height: 500px) {
-  .h3cti-filters {
-    max-height: 45%;
+  .h3cet-index-host .h3cti-filters {
+    max-height: min(45%, 36vh);
     overflow-y: auto;
-    flex-shrink: 1;
-    min-height: 0;
+    flex-shrink: 0;
   }
 }
 .h3cti-filters[hidden] { display: none !important; }
@@ -318,6 +317,7 @@ const CSS = `
   align-items: center;
   flex-wrap: wrap;
   gap: 4px;
+  flex-shrink: 0;
 }
 .h3cti-pill-row[hidden] { display: none !important; }
 .h3cti-pill-label {

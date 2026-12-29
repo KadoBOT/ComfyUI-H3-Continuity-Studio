@@ -781,4 +781,79 @@ test('Filters toggle badge has aria-hidden + dynamic aria-label, and closing dra
   click(idx.closeBtn);
   assert.equal(idx.isOpen, false);
   assert.equal(document.activeElement, compactToggle, 'closing Edit Index via closeBtn restores focus to Index toggle button');
+
+  // CSS regression: .h3cti-host.is-compact .h3cti-filters must keep flex-shrink: 0 and a definite max-height
+  const indexStyle = document.getElementById('h3cti-style')?.textContent || '';
+  assert.match(
+    indexStyle,
+    /\.h3cti-host\.is-compact\s*\{[^}]*--h3cti-drawer-max-h:\s*min\(420px,\s*52vh,\s*var\(--h3cti-max-h,\s*420px\)\)/i,
+    '.h3cti-host.is-compact must define --h3cti-drawer-max-h',
+  );
+  assert.match(
+    indexStyle,
+    /\.h3cti-host\.is-compact\s+\.h3cti-drawer\s*\{[^}]*max-height:\s*var\(--h3cti-drawer-max-h\)/i,
+    '.h3cti-host.is-compact .h3cti-drawer must consume --h3cti-drawer-max-h',
+  );
+  assert.match(
+    indexStyle,
+    /\.h3cti-host\.is-compact\s+\.h3cti-filters\s*\{[^}]*max-height:\s*min\(160px,\s*calc\(max\(0px,\s*var\(--h3cti-drawer-max-h\)\s*-\s*52px\)\s*\*\s*0\.45\)\)[^}]*flex-shrink:\s*0/i,
+    '.h3cti-host.is-compact .h3cti-filters must keep flex-shrink: 0 and a definite max-height bound',
+  );
+  assert.doesNotMatch(
+    indexStyle,
+    /\.h3cti-filters\s*\{[^}]*flex-shrink:\s*1/i,
+    '.h3cti-filters must never set flex-shrink: 1 (collapses filters on long timelines)',
+  );
+  assert.match(
+    indexStyle,
+    /\.h3cti-pill-row\s*\{[^}]*flex-shrink:\s*0/i,
+    '.h3cti-pill-row must keep flex-shrink: 0 so rows stay uncrushed when Filters scrolls',
+  );
+
+  // Studio.key() Escape: preserves focus restoration to Index toggle when focus is inside drawerEl,
+  // and focuses studio.root when focus is outside drawerEl.
+  const studio = new Studio();
+  const savedWrap = document.createElement('div');
+  const savedBar = document.createElement('div');
+  savedWrap.append(savedBar);
+  studio.host = { editor, savedBar, hasVideo: () => true, watch: () => null, sync: () => {} };
+  studio.borrow();
+  document.body.append(studio.root);
+
+  idx.setOpen(true);
+  idx.filtersToggleBtn.focus();
+  assert.equal(document.activeElement, idx.filtersToggleBtn);
+  studio.key({
+    type: 'keydown',
+    key: 'Escape',
+    ctrlKey: false,
+    metaKey: false,
+    shiftKey: false,
+    altKey: false,
+    repeat: false,
+    target: idx.filtersToggleBtn,
+    preventDefault() {},
+    stopPropagation() {},
+  });
+  assert.equal(idx.isOpen, false);
+  assert.equal(document.activeElement, compactToggle, 'Escape inside drawerEl preserves focus restoration to Index toggle');
+
+  idx.setOpen(true);
+  studio.root.focus();
+  studio.key({
+    type: 'keydown',
+    key: 'Escape',
+    ctrlKey: false,
+    metaKey: false,
+    shiftKey: false,
+    altKey: false,
+    repeat: false,
+    target: studio.root,
+    preventDefault() {},
+    stopPropagation() {},
+  });
+  assert.equal(idx.isOpen, false);
+  assert.equal(document.activeElement, studio.root, 'Escape outside drawerEl focuses studio.root');
+
+  studio.giveBack();
 });

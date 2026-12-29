@@ -732,8 +732,7 @@ const CSS = `
  .h3cx-focus-body { padding:12px; scroll-padding:12px; }
  .h3cx-studio .h3cx-track, .h3cx-track, .h3cx-split-h { display:none; }
  .h3cx-studio:not([data-mobile-page="timeline"]) > .h3cti-host.is-compact { display:none !important; }
- .h3cx-studio[data-mobile-page="timeline"] > .h3cti-host.is-compact { left:8px; right:8px; width:auto; max-width:none; bottom:calc(64px + env(safe-area-inset-bottom)); }
- .h3cx-studio[data-mobile-page="timeline"] > .h3cti-host.is-compact .h3cti-drawer { max-height:min(420px, calc(var(--h3cx-viewport-height, 100dvh) - 136px), calc(var(--h3cx-viewport-height, 100dvh) * 0.52)); }
+ .h3cx-studio[data-mobile-page="timeline"] > .h3cti-host.is-compact { left:8px; right:8px; width:auto; max-width:none; bottom:calc(64px + env(safe-area-inset-bottom)); --h3cti-drawer-max-h:min(420px, calc(var(--h3cx-viewport-height, 100dvh) - 136px), calc(var(--h3cx-viewport-height, 100dvh) * 0.52)); }
  .h3cx-studio[data-mobile-page="timeline"] .h3cx-main { display:none; }
  .h3cx-studio[data-mobile-page="timeline"] .h3cx-track { display:flex; flex-direction:column; flex:1; min-height:0; max-height:none; padding:6px 8px; overflow-y:auto; }
  .h3cx-studio[data-mobile-page="timeline"] .h3cx-track > .h3ct-lane { flex:1 0 auto; min-height:220px; }
@@ -2231,7 +2230,11 @@ export class Studio {
     this.page = 'box';
     this.setReferencesVisible(this.referencesVisible);
     this.setInspectorVisible(this.inspectorVisible);
-    if (typeof ResizeObserver === 'function') new ResizeObserver(() => this.trackResized()).observe(this.track);
+    if (typeof ResizeObserver === 'function') {
+      const trackObserver = new ResizeObserver(() => this.trackResized());
+      trackObserver.observe(this.track);
+      if (this.main) trackObserver.observe(this.main);
+    }
     this.renderNavigation();
   }
 
@@ -7983,8 +7986,11 @@ export class Studio {
         && !this.isTimelineMinimized?.()
         && (!this.mobileMedia?.matches || this.mobilePage === 'timeline')
       ) {
-        this.host.editor.timelineIndex.setOpen(false);
-        this.root.focus();
+        const index = this.host.editor.timelineIndex;
+        const active = document.activeElement;
+        const focusInDrawer = Boolean(active && index.drawerEl?.contains?.(active));
+        index.setOpen(false);
+        if (!focusInDrawer) this.root.focus();
       } else if (this.focusPage) this.backToViewer();
       else if (
         this.host?.editor?.selectedIds?.size > 1
