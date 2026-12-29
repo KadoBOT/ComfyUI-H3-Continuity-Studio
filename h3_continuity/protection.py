@@ -1623,22 +1623,20 @@ def cache_descriptor(
         raise ValueError(f'{WHO}: unsupported on_context_windows policy {policy!r}; expected one of {CONTEXT_WINDOWS_POLICIES}.')
     if mode not in MODES:
         raise ValueError(f'{WHO}: unsupported protection mode {mode!r}; expected one of {MODES}.')
-    strength = float(strength)
-    if not math.isfinite(strength) or not 0.0 <= strength <= 1.0:
-        raise ValueError(f'{WHO}: strength must be between 0.0 and 1.0.')
-    attention_balance = float(attention_balance)
-    if not math.isfinite(attention_balance) or not 0.0 <= attention_balance <= 1000.0:
-        raise ValueError(f'{WHO}: attention_balance must be between 0.0 and 1000.0.')
+    def _checked_float(val, label, lo, hi):
+        if isinstance(val, bool):
+            raise ValueError(f'{WHO}: {label} must be a number, not bool.')
+        f = float(val)
+        if not math.isfinite(f) or not lo <= f <= hi:
+            raise ValueError(f'{WHO}: {label} must be between {lo:g} and {hi:g}.')
+        return f
+
+    strength = _checked_float(strength, 'strength', 0.0, 1.0)
+    attention_balance = _checked_float(attention_balance, 'attention_balance', 0.0, 1000.0)
     blocks = sorted(parse_blocks(attention_blocks))
-    feature_guard = float(feature_guard)
-    if not math.isfinite(feature_guard) or not 0.0 <= feature_guard <= 1.0:
-        raise ValueError(f'{WHO}: feature_guard must be between 0.0 and 1.0.')
-    tail_noise_aug = float(tail_noise_aug)
-    if not math.isfinite(tail_noise_aug) or not 0.0 <= tail_noise_aug <= MAX_TAIL_NOISE_AUG:
-        raise ValueError(f'{WHO}: tail_noise_aug must be between 0.0 and {MAX_TAIL_NOISE_AUG:g}.')
-    seam_adapter_strength = float(seam_adapter_strength)
-    if not math.isfinite(seam_adapter_strength) or not 0.0 <= seam_adapter_strength <= 1.0:
-        raise ValueError(f'{WHO}: seam_adapter_strength must be between 0.0 and 1.0.')
+    feature_guard = _checked_float(feature_guard, 'feature_guard', 0.0, 1.0)
+    tail_noise_aug = _checked_float(tail_noise_aug, 'tail_noise_aug', 0.0, MAX_TAIL_NOISE_AUG)
+    seam_adapter_strength = _checked_float(seam_adapter_strength, 'seam_adapter_strength', 0.0, 1.0)
 
     resolved_source = getattr(segment, 'protection_source', None)
     if not isinstance(resolved_source, dict) or resolved_source.get('status') != 'ready':
@@ -1684,7 +1682,7 @@ def serialize_receipt(receipt, samples):
     """Serialize a completed, sample-verified ProtectionReceipt for H3C_DiskCache persistence."""
     if not isinstance(receipt, ProtectionReceipt):
         raise disk_cache.Uncacheable('continuity protection receipt is invalid')
-    if not receipt.complete or not isinstance(receipt.descriptor, dict):
+    if not receipt.complete or not isinstance(receipt.descriptor, dict) or not isinstance(receipt.prepared, dict):
         raise disk_cache.Uncacheable('continuity protection requires a completed sampling receipt')
     digest = disk_cache.content_digest(samples)
     if digest not in receipt.accepted:
@@ -1705,6 +1703,9 @@ def deserialize_receipt(payload):
     """Reconstruct a cached ProtectionReceipt from H3C_DiskCache metadata."""
     if not isinstance(payload, dict):
         raise ValueError(f'{WHO}: cached protection receipt must be a JSON object.')
+    version = payload.get('version')
+    if isinstance(version, bool) or version != 1:
+        raise ValueError(f'{WHO}: unsupported cached protection receipt version {version!r}.')
     if payload.get('method') != METHOD:
         raise ValueError(f'{WHO}: unsupported cached protection receipt method {payload.get("method")!r}.')
     descriptor = payload.get('descriptor')
@@ -1717,15 +1718,17 @@ def deserialize_receipt(payload):
         accepted_bytes = bytes.fromhex(accepted_hex)
     except ValueError as err:
         raise ValueError(f'{WHO}: cached protection receipt has invalid hex digest: {err}') from None
+    if len(accepted_bytes) != 32 or accepted_hex != accepted_bytes.hex():
+        raise ValueError(f'{WHO}: cached protection receipt accepted_digest must be 64 lowercase hex chars.')
     prepared = payload.get('prepared')
-    if prepared is not None and not isinstance(prepared, dict):
-        raise ValueError(f'{WHO}: cached protection receipt has invalid prepared metadata.')
+    if not isinstance(prepared, dict):
+        raise ValueError(f'{WHO}: cached protection receipt is missing prepared metadata.')
     rec = ProtectionReceipt()
     rec.from_cache = True
     rec.complete = True
     rec.accepted = {accepted_bytes}
     rec.descriptor = _json_canonical(descriptor)
-    rec.prepared = _json_canonical(prepared) if prepared is not None else None
+    rec.prepared = _json_canonical(prepared)
     return rec
 
 
@@ -2575,14 +2578,16 @@ def _validate_cached_receipt(segment, receipt, cached_receipt, latent):
     prep = receipt.prepared
     if not isinstance(prep, dict):
         raise ValueError(f'{WHO}: segment has no active prepared protection parameters; sample again.')
-    if cached_receipt.prepared is not None and cached_receipt.prepared != prep:
+    if not isinstance(cached_receipt.prepared, dict) or cached_receipt.prepared != prep:
         raise ValueError(f'{WHO}: cached output does not match current segment or protection settings; sample again.')
     desc = _json_canonical(cached_receipt.descriptor)
     is_windowed = bool(desc.get('windowed_protection', False))
     if prep.get('windowed_at_prepare') and not is_windowed:
         raise ValueError(f'{WHO}: cached output was not sampled in windowed protection mode; sample again.')
     if is_windowed:
-        if prep.get('cw_policy') != 'auto' or not continuity_resolution.segment_has_windowed_protection_work(segment):
+        if prep.get('cw_policy') != 'auto':
+            raise ValueError(f'{WHO}: cached windowed output does not match current segment settings; sample again.')
+        if prep.get('windowed_at_prepare') and not continuity_resolution.segment_has_windowed_protection_work(segment):
             raise ValueError(f'{WHO}: cached windowed output does not match current segment settings; sample again.')
     expected_strength = 0.0 if is_windowed else prep['strength']
     expected_balance = None if is_windowed else prep['configured_attention_balance']

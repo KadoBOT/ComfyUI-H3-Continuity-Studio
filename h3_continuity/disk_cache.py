@@ -467,13 +467,15 @@ class GraphHasher:
                     if isinstance(model_obj, (tuple, list)) and len(model_obj) == 1:
                         model_obj = model_obj[0]
                     opts = getattr(model_obj, "model_options", None)
-                    if isinstance(opts, dict) and opts.get("context_handler") is not None:
-                        if policy == "error":
-                            raise Uncacheable("continuity protection rejects Context Windows when on_context_windows='error'")
-                        fits_one, _, _ = protection._context_windows_fit(model_obj, segment)
-                        if fits_one:
-                            return "stripped_single_window"
-                        return "windowed_multi_window" if has_windowed_work else "passthrough_multi_window"
+                    if isinstance(opts, dict):
+                        if opts.get("context_handler") is not None:
+                            if policy == "error":
+                                raise Uncacheable("continuity protection rejects Context Windows when on_context_windows='error'")
+                            fits_one, _, _ = protection._context_windows_fit(model_obj, segment)
+                            if fits_one:
+                                return "stripped_single_window"
+                            return "windowed_multi_window" if has_windowed_work else "passthrough_multi_window"
+                        return "none"
             if not self.dynprompt.has_node(nid):
                 break
             node = self.dynprompt.get_node(nid)
@@ -962,6 +964,15 @@ def _validate_spec(spec, available_keys):
         items = spec["dict"]
         if not isinstance(items, dict) or not all(isinstance(k, str) for k in items):
             raise ValueError("invalid dict spec")
+        protection = _protection_module()
+        if protection.RECEIPT_KEY in items:
+            receipt_item = items[protection.RECEIPT_KEY]
+            if (
+                "samples" not in items
+                or not isinstance(receipt_item, dict)
+                or "protection_receipt" not in receipt_item
+            ):
+                raise ValueError("invalid protection receipt dict spec")
         for item in items.values():
             _validate_spec(item, available_keys)
         return

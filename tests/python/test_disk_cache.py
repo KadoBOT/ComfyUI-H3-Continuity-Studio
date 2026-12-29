@@ -467,6 +467,42 @@ class ProtectionSchedulerTest(unittest.TestCase):
         run(self.graph(manifest='anchor_tensor_changed'), cache_type=execution.CacheType.NONE)
         self.assertIn('TestProtectedSampler', RAN)
 
+        # Dynamic unevaluated link on an active protection parameter raises Uncacheable.
+        g_dyn = self.graph(manifest='dyn_link')
+        g_dyn['dyn_s'] = dict(class_type='TestSettings', inputs=dict(width=64, steps=4, second_pass=768))
+        g_dyn['protect']['inputs']['strength'] = ['dyn_s', 0]
+        lat, seg, _ = self.carried()
+        exec_list = types.SimpleNamespace(
+            output_cache=types.SimpleNamespace(
+                get_local=lambda nid: types.SimpleNamespace(outputs=(None, lat, 7, seg)) if nid == 'tl' else None
+            )
+        )
+        with self.assertRaises(disk_cache.Uncacheable):
+            disk_cache.describe_key(DynamicPrompt(g_dyn), 'cache', 'first_pass',
+                                    {'key0': [], 'key1': lat, 'key2': 7}, exec_list)
+
+        # Mutating the bundled seam adapter weight file invalidates active protection keys when seam_adapter_strength > 0.
+        from h3_continuity import continuity_resolution
+        seam_tmp = tempfile.mkdtemp(prefix='h3c-seam-adapter-')
+        self.addCleanup(shutil.rmtree, seam_tmp, True)
+        seam_file = os.path.join(seam_tmp, continuity_resolution.SEAM_ADAPTER_FILENAME)
+        with open(seam_file, 'wb') as fh:
+            fh.write(b'seam-adapter-v1' * 16)
+        with mock.patch.object(continuity_resolution, 'seam_adapter_path', return_value=seam_file):
+            k_v1, _ = disk_cache.describe_key(
+                DynamicPrompt(self.graph(seam_adapter_strength=0.40, manifest='sa1')),
+                'cache', 'first_pass', {'key0': [], 'key1': lat, 'key2': 7}, exec_list,
+            )
+            with open(seam_file, 'wb') as fh:
+                fh.write(b'seam-adapter-v2' * 16)
+            st = os.stat(seam_file)
+            os.utime(seam_file, ns=(st.st_atime_ns, st.st_mtime_ns + 5_000_000))
+            k_v2, _ = disk_cache.describe_key(
+                DynamicPrompt(self.graph(seam_adapter_strength=0.40, manifest='sa2')),
+                'cache', 'first_pass', {'key0': [], 'key1': lat, 'key2': 7}, exec_list,
+            )
+            self.assertNotEqual(k_v1, k_v2)
+
     def test_protected_save_segment_end_to_end_on_live_and_cache_hit(self):
         from h3_continuity import timing
         from tests.python.test_protection_sampling import run as run_protected_sampler
@@ -485,7 +521,7 @@ class ProtectionSchedulerTest(unittest.TestCase):
         store.save_segment(seq_dir, root_entry, root_video, root_audio, None)
         store.write_manifest(seq_dir, {'segments': [root_entry]})
 
-        def make_cont_tl(width, box, manifest, frames):
+        def make_cont_tl(width, box, manifest, frames, cut_memory):
             with torch.random.fork_rng():
                 torch.manual_seed(77)
                 context = max(22, frames - 85) if frames > 0 else 39
@@ -494,10 +530,23 @@ class ProtectionSchedulerTest(unittest.TestCase):
             seg.sequence = continuity.SequenceRef('seq_e2e', seq_dir, 2, current_root, root_video, root_audio)
             seg.timeline = {'box': 'b2', 'seed': 7}
             seg.box_order = ['b1', 'b2']
-            seg.protection_source = dict(
-                status='ready', mode='continuation', same_shot=True,
-                source=dict(current_root), context_noise=False, capstone_suppressed='guide',
-            )
+            if cut_memory:
+                latent = dict(samples=latent['samples'])
+                seg.carried_video = None
+                seg.carried_audio = None
+                seg.ending_video = None
+                seg.ending_audio = None
+                seg.context_frames = 0
+                seg.protection_source = dict(
+                    status='ready', mode='cut_memory', same_shot=False,
+                    source=dict(current_root), context_noise=False,
+                    capstone_suppressed='Cut memory clip: anchor statistical protection active.',
+                )
+            else:
+                seg.protection_source = dict(
+                    status='ready', mode='continuation', same_shot=True,
+                    source=dict(current_root), context_noise=False, capstone_suppressed='guide',
+                )
             return ([[torch.zeros(1, 3), {}]], latent, 7, seg)
 
         def real_sampler(model, positive, latent, seed, steps):
@@ -515,7 +564,7 @@ class ProtectionSchedulerTest(unittest.TestCase):
 
         e2e_nodes = {
             'TestE2ETimeline': stand_in(
-                'TestE2ETimeline', dict(width='INT', box='INT', manifest='STRING', frames='INT'),
+                'TestE2ETimeline', dict(width='INT', box='INT', manifest='STRING', frames='INT', cut_memory='BOOLEAN'),
                 ('CONDITIONING', 'LATENT', 'INT', 'H3C_SEGMENT'), make_cont_tl,
             ),
             'TestE2ESampler': stand_in(
@@ -525,10 +574,10 @@ class ProtectionSchedulerTest(unittest.TestCase):
             ),
         }
 
-        def build_e2e_graph(manifest_tag, second_pass_size, *, frames=124, downstream_cw=False):
+        def build_e2e_graph(manifest_tag, second_pass_size, *, frames=124, downstream_cw=False, cut_memory=False):
             g = {
                 'cfg': {'class_type': 'TestSettings', 'inputs': {'width': 64, 'steps': 4, 'second_pass': second_pass_size}},
-                'tl': {'class_type': 'TestE2ETimeline', 'inputs': {'width': ['cfg', 0], 'box': 2, 'manifest': manifest_tag, 'frames': frames}},
+                'tl': {'class_type': 'TestE2ETimeline', 'inputs': {'width': ['cfg', 0], 'box': 2, 'manifest': manifest_tag, 'frames': frames, 'cut_memory': cut_memory}},
                 'model': {'class_type': 'TestProtectionModel', 'inputs': {}},
                 'protect': {
                     'class_type': 'H3C_ContinuityProtection',
@@ -616,6 +665,19 @@ class ProtectionSchedulerTest(unittest.TestCase):
             self.assertEqual(
                 seg2_win_cached['timeline']['degradation_protection'],
                 seg2_win_live['timeline']['degradation_protection'],
+            )
+
+            # Run 6-7 (downstream H3C_ContextWindows on multi-window 209f cut_memory clip: live windowed + cache hit + SaveSegment!)
+            run(build_e2e_graph('run6_cm_cw', 768, frames=209, downstream_cw=True, cut_memory=True), cache_type=execution.CacheType.NONE)
+            self.assertIn('TestE2ESampler', RAN)
+            seg2_cm_live = next(e for e in store.load_manifest(seq_dir)['segments'] if e['index'] == 2)
+            self.assertIs(seg2_cm_live['timeline']['degradation_protection']['windowed_protection'], True)
+            run(build_e2e_graph('run7_cm_cw', 1536, frames=209, downstream_cw=True, cut_memory=True), cache_type=execution.CacheType.NONE)
+            self.assertNotIn('TestE2ESampler', RAN)
+            seg2_cm_cached = next(e for e in store.load_manifest(seq_dir)['segments'] if e['index'] == 2)
+            self.assertEqual(
+                seg2_cm_cached['timeline']['degradation_protection'],
+                seg2_cm_live['timeline']['degradation_protection'],
             )
 
     def test_context_windows_single_vs_multi_window_and_error_policy_with_disk_cache(self):

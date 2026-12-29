@@ -218,6 +218,24 @@ class ProtectionSaveTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'source latent changed'):
             protection.validate_save(owned_fresh, loaded)
 
+        # 7. Malformed serialized receipts (wrong version, missing prepared, padded hex, missing samples) are rejected.
+        valid_payload = protection.serialize_receipt(owned.protection_receipt, outputs[0]['samples'])
+        for bad_patch in (
+            {'version': 2},
+            {'version': True},
+            {'prepared': None},
+            {'accepted_digest': 'ab' * 16 + ' ' * 32},
+            {'accepted_digest': valid_payload['accepted_digest'].upper()},
+        ):
+            bad = dict(valid_payload, **bad_patch)
+            with self.assertRaises(ValueError):
+                protection.deserialize_receipt(bad)
+        with self.assertRaises(ValueError):
+            disk_cache._validate_spec({'dict': {protection.RECEIPT_KEY: {'protection_receipt': valid_payload}}}, set())
+        cached_receipt.prepared = None
+        with self.assertRaisesRegex(ValueError, 'settings|segment|Protection'):
+            protection.validate_save(owned_fresh, loaded)
+
     def test_node_schema_and_inventory_are_complete(self):
         cls=protection.H3C_ContinuityProtection
         schema=cls.define_schema()
