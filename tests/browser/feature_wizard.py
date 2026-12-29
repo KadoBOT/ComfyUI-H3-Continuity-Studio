@@ -56,8 +56,43 @@ class ReusableTCPServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
 
 
 def _assert_no_overflow(page, label: str) -> None:
-    dims = page.evaluate("() => ({ sw: document.documentElement.scrollWidth, cw: document.documentElement.clientWidth })")
+    dims = page.evaluate("""() => {
+      const doc = { sw: document.documentElement.scrollWidth, cw: document.documentElement.clientWidth };
+      const root = document.querySelector('#h3-wizard-root');
+      if (!root) return { ...doc, rootMissing: true, clipped: [] };
+      const rootRect = root.getBoundingClientRect();
+      const rootEdge = rootRect.right - (root.offsetWidth - root.clientWidth) / 2;
+      const clipped = [];
+      for (const el of root.querySelectorAll('*')) {
+        if (el.parentElement?.closest('.h3w-table-wrap, .h3w-pre')) continue;
+        const style = getComputedStyle(el);
+        if (style.display === 'none' || style.visibility === 'hidden') continue;
+        const rects = el.getClientRects();
+        if (!rects.length) continue;
+        const rect = el.getBoundingClientRect();
+        if (rect.width === 0 || rect.height === 0) continue;
+        if (rect.right > rootEdge + 1) {
+          clipped.push({
+            tag: el.tagName.toLowerCase(),
+            cls: typeof el.className === 'string' ? el.className : '',
+            overflowPx: Math.round((rect.right - rootEdge) * 10) / 10,
+            text: (el.textContent || '').trim().slice(0, 60),
+          });
+        }
+      }
+      return {
+        ...doc,
+        rootSw: root.scrollWidth,
+        rootCw: root.clientWidth,
+        clipped: clipped.slice(0, 10),
+      };
+    }""")
     assert dims["sw"] <= dims["cw"], f"Horizontal overflow at {label}: scrollWidth={dims['sw']} > clientWidth={dims['cw']}"
+    assert not dims.get("rootMissing"), f"Missing #h3-wizard-root at {label}"
+    assert dims["rootSw"] <= dims["rootCw"], (
+        f"#h3-wizard-root horizontal overflow at {label}: rootScrollW={dims['rootSw']} > rootClientW={dims['rootCw']}"
+    )
+    assert not dims["clipped"], f"Clipped descendants inside #h3-wizard-root at {label}: {dims['clipped']}"
 
 
 _CONTRAST_JS = """(els) => {
@@ -490,8 +525,8 @@ def run_tests() -> None:
             page.locator('[data-tool-list="true"] button[data-tool-name="h3_timeline_edit"]').click()
             assert _active_element_info(page)["toolName"] == "h3_timeline_edit"
 
-            # 8. Mobile responsiveness (390x844 and 360x740) across all 4 tabs
-            for vw, vh in ((390, 844), (360, 740)):
+            # 8. Mobile responsiveness (390x844, 360x740, and 320x640 WCAG 1.4.10 reflow) across all 4 tabs
+            for vw, vh in ((390, 844), (360, 740), (320, 640)):
                 page.set_viewport_size({"width": vw, "height": vh})
                 for tab_id in ("guided", "nodes", "matrix", "mcp"):
                     page.goto(f"{wizard_url}#tab={tab_id}", wait_until="networkidle")
