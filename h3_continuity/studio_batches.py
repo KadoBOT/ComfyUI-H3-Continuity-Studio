@@ -1632,7 +1632,7 @@ _ACTIVE_STATUS_SQL = (
     "sequence, project_id, context_frames "
     "FROM studio_batches "
     "WHERE state IN ('running', 'queued') "
-    "ORDER BY CASE WHEN state = 'running' THEN 0 ELSE 1 END ASC, created ASC "
+    "ORDER BY CASE WHEN state = 'running' OR current_prompt_id IS NOT NULL THEN 0 ELSE 1 END ASC, created ASC "
     "LIMIT 1"
 )
 
@@ -2449,7 +2449,7 @@ class StudioBatchRunner:
             for row in rows:
                 steps = copy.deepcopy(row["steps"])
                 idx = int(row["current_index"])
-                if 0 <= idx < len(steps) and steps[idx].get("state") in ("running", "queued"):
+                if 0 <= idx < len(steps) and steps[idx].get("state") in ("submitting", "running", "queued"):
                     steps[idx]["state"] = "pending"
                     steps[idx]["prompt_id"] = None
                     steps[idx]["error"] = None
@@ -2629,7 +2629,7 @@ class StudioBatchRunner:
                     f"Batch {batch_id!r} cannot be paused from state {state!r}.",
                     status=409,
                 )
-            if state == "queued":
+            if state == "queued" and not batch.get("current_prompt_id"):
                 summary = await asyncio.to_thread(
                     update_batch,
                     batch_id,
@@ -2890,7 +2890,7 @@ class StudioBatchRunner:
                 return await asyncio.to_thread(get_batch, batch_id, include_graph=False) or batch
 
             prompt_id = batch.get("current_prompt_id")
-            if batch["state"] == "running" and prompt_id:
+            if batch["state"] in ("running", "queued") and prompt_id:
                 cancel_prompt(self.instance, prompt_id)
                 after_state, _ = await asyncio.to_thread(self._inspect_prompt, prompt_id)
                 if after_state == "running":
@@ -2905,7 +2905,7 @@ class StudioBatchRunner:
 
             steps = copy.deepcopy(batch["steps"])
             idx = int(batch["current_index"])
-            if 0 <= idx < len(steps) and steps[idx].get("state") in ("pending", "queued", "running"):
+            if 0 <= idx < len(steps) and steps[idx].get("state") in ("pending", "submitting", "queued", "running"):
                 steps[idx]["state"] = "cancelled"
             error_obj = {"code": "cancelled", "message": "Batch cancelled.", "step_index": idx}
             summary = await asyncio.to_thread(
@@ -2946,7 +2946,7 @@ class StudioBatchRunner:
             if active is None:
                 return False, False
 
-            if active["state"] == "running":
+            if active["state"] == "running" or active.get("current_prompt_id"):
                 progressed = await self._tick_running(active)
                 return progressed, True
 
@@ -2957,7 +2957,7 @@ class StudioBatchRunner:
                     return False, False
                 steps = copy.deepcopy(nxt["steps"])
                 idx = int(nxt["current_index"])
-                if 0 <= idx < len(steps) and steps[idx].get("state") in ("pending", "queued", "running"):
+                if 0 <= idx < len(steps) and steps[idx].get("state") in ("pending", "submitting", "queued", "running"):
                     steps[idx]["state"] = "cancelled"
                 summary = await asyncio.to_thread(
                     update_batch,
@@ -3076,10 +3076,16 @@ class StudioBatchRunner:
                 full_batch = await self._load_full_batch(batch)
                 if full_batch is not None:
                     steps = full_batch["steps"]
-                    if 0 <= idx < len(steps) and steps[idx].get("state") != "running":
+                    if 0 <= idx < len(steps) and (
+                        steps[idx].get("state") != "running" or full_batch.get("state") != "running"
+                    ):
                         steps = copy.deepcopy(steps)
                         steps[idx]["state"] = "running"
-                        summary = await asyncio.to_thread(update_batch, batch_id, {"steps": steps})
+                        summary = await asyncio.to_thread(
+                            update_batch,
+                            batch_id,
+                            {"state": "running", "steps": steps},
+                        )
                         self._emit_updated(summary, step_completed=False)
                     self._running_step_marked[batch_id] = (idx, prompt_id)
             return False
@@ -3406,6 +3412,9 @@ class StudioBatchRunner:
             return True
 
         step = copy.deepcopy(steps[idx])
+        intent_committed = False
+        intent_summary: dict[str, Any] | None = None
+        validated: dict[str, Any] | None = None
         try:
             if batch["mode"] == "unrendered" or step.get("kind") == "next":
                 plan, remaining = await asyncio.to_thread(
@@ -3437,7 +3446,7 @@ class StudioBatchRunner:
                     ]
                 if not remaining:
                     for j in range(idx, len(steps)):
-                        if steps[j].get("state") in ("pending", "queued", "running"):
+                        if steps[j].get("state") in ("pending", "submitting", "queued", "running"):
                             steps[j]["state"] = "skipped"
                             steps[j]["prompt_id"] = None
                     summary = await asyncio.to_thread(
@@ -3518,6 +3527,25 @@ class StudioBatchRunner:
                 prepared=prepared,
             )
 
+            # Persist durable write-ahead intent BEFORE mutating queue state or enqueueing.
+            # Keep batch state unchanged until prompt_queue.put succeeds so external observers
+            # never see state="running" before the prompt is actually queued.
+            step["state"] = "submitting"
+            step["prompt_id"] = validated["prompt_id"]
+            step["error"] = None
+            steps[idx] = step
+            intent_summary = await asyncio.to_thread(
+                update_batch,
+                batch_id,
+                {
+                    "current_prompt_id": validated["prompt_id"],
+                    "steps": steps,
+                },
+            )
+            intent_committed = True
+            self._missing_strikes.pop(batch_id, None)
+            self._running_step_marked.pop(batch_id, None)
+
             number = getattr(self.instance, "number", 0)
             self.instance.number = number + 1
             story_vram.enqueue_release_gate_if_needed(
@@ -3539,7 +3567,7 @@ class StudioBatchRunner:
                 )
             )
 
-            # Commit mutated timeline only AFTER validation and enqueue succeeded.
+            # Commit queued step state and mutated timeline only AFTER validation and enqueue succeeded.
             step["state"] = "queued"
             step["prompt_id"] = validated["prompt_id"]
             step["error"] = None
@@ -3552,8 +3580,6 @@ class StudioBatchRunner:
             if prepared["changed"]:
                 updates["base_timeline_json"] = _encode_json(prepared["timeline"])
             summary = await asyncio.to_thread(update_batch, batch_id, updates)
-            self._missing_strikes.pop(batch_id, None)
-            self._running_step_marked.pop(batch_id, None)
 
             if prepared["changed"] and prepared["mutation"] and batch.get("project_id"):
                 try:
@@ -3573,6 +3599,16 @@ class StudioBatchRunner:
             self._emit_updated(summary, step_completed=False)
             return True
         except Exception as err:
+            if intent_committed:
+                logger.exception(
+                    "studio_batches: post-intent submission error for batch %s step %d (prompt %s); deferring to reconciliation",
+                    batch_id,
+                    idx,
+                    validated["prompt_id"] if validated else None,
+                )
+                if intent_summary is not None:
+                    self._emit_updated(intent_summary, step_completed=False)
+                return False
             if isinstance(err, BatchError) and isinstance(err.details, dict) and isinstance(err.details.get("diagnostics"), dict):
                 error_obj = {**err.details["diagnostics"], "step_index": idx}
             elif isinstance(err, BatchError):
