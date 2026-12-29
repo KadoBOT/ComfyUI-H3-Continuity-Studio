@@ -963,8 +963,12 @@ test('Expanded Timeline: SVG memory bus pills expose accessible button semantics
   assert.match(handleCss, /\.h3cet-range-handle:focus-visible::after/);
   assert.match(handleCss, /\.h3cet-ruler-edge:focus-visible::after/);
 
+  const hitRect = findAll(pill, (n) => n.tagName?.toLowerCase() === 'rect' && n.classList?.contains('h3cet-bus-pill-hit'))[0];
+  assert.ok(hitRect, 'bus pill includes transparent 24px hit-target rect');
+  assert.equal(hitRect.getAttribute('height'), '24', 'bus pill hit-target rect height is 24px');
+
   const expandedCss = document.getElementById('h3cet-style')?.textContent ?? '';
-  assert.match(expandedCss, /\.h3cet-bus-pill:focus-visible\s+rect\s*\{[^}]*stroke:/);
+  assert.match(expandedCss, /\.h3cet-bus-pill:focus-visible\s+rect:not\(\.h3cet-bus-pill-hit\)\s*\{[^}]*stroke:/);
   assert.match(expandedCss, /\.h3cet-ruler-edge::before\s*\{[^}]*width:\s*var\(--h3c-target-min,\s*24px\)/);
   assert.match(expandedCss, /\.h3cet-range-handle::before\s*\{[^}]*width:\s*var\(--h3c-target-min,\s*24px\)/);
   assert.match(expandedCss, /\.h3cet-audio-handle\s*\{[^}]*width:\s*min\(var\(--h3c-target-min,\s*24px\),\s*35%\)/);

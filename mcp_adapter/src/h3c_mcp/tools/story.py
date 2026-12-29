@@ -6,6 +6,7 @@ from pydantic import Field, StrictInt
 
 from ..context import Target
 from ..transport import StudioError, encoded, parse
+from ..visual_boxes import CHUNK_MEDIA_MODES, validate_visual_boxes
 from .registry import ToolGroup, studio_tool
 
 
@@ -132,9 +133,11 @@ class StoryTools(ToolGroup):
         boxes: list[str] | None = None,
         instructions: str | None = None,
         source: dict[str, Any] | None = None,
+        visual_boxes: list[dict[str, Any]] | None = None,
+        chunk_media_mode: Literal['auto', 'video_audio', 'video', 'keyframes'] | None = None,
         options: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """Start an async native Story/Cast/continuity job (`outline`, `expand`, `ripple`, `write`, `cast`, `check`, `still_prompts`). For `write`/`expand`/`ripple`, passing `advanced=True` emits structured `prompt_spec` v1 JSON with camera/framing/lens/focus/bokeh isolated inside `composition` + `camera_chain`. For `outline`/`write`, `replace_existing` is tri-state: omitted/`None` (`auto`) adapts unrendered clip structure to `total_seconds`/`clip_count` while preserving rendered clips, `True` replaces unrendered clips, and `False` keeps existing clip structure. Poll via `h3_job_status`; save proposals explicitly."""
+        """Start an async native Story/Cast/continuity job (`outline`, `expand`, `ripple`, `write`, `cast`, `check`, `still_prompts`). For `write`/`expand`/`ripple`, passing `advanced=True` emits structured `prompt_spec` v1 JSON with camera/framing/lens/focus/bokeh isolated inside `composition` + `camera_chain`. For `expand`, optional `visual_boxes` (1..8 normalized Stage feedback boxes with `intent` `"change"` or `"keep"`) attaches rendered clip media annotated with `#N` boxes to the Vision AI using `chunk_media_mode` (`auto`, `video_audio`, `video`, `keyframes`). For `outline`/`write`, `replace_existing` is tri-state: omitted/`None` (`auto`) adapts unrendered clip structure to `total_seconds`/`clip_count` while preserving rendered clips, `True` replaces unrendered clips, and `False` keeps existing clip structure. Poll via `h3_job_status`; save proposals explicitly."""
         if total_seconds is not None and (isinstance(total_seconds, bool) or total_seconds < 0):
             raise StudioError('total_seconds must be a non-negative number.', code='invalid_arguments')
         if clip_count is not None and (isinstance(clip_count, bool) or clip_count < 0):
@@ -153,6 +156,14 @@ class StoryTools(ToolGroup):
         elif action == 'expand':
             if not box_id:
                 raise StudioError('expand requires box_id.', code='invalid_arguments')
+            validated_boxes = None
+            if visual_boxes is not None:
+                validated_boxes = validate_visual_boxes(visual_boxes, min_frame=0, label='visual_boxes')
+            if chunk_media_mode is not None and chunk_media_mode not in CHUNK_MEDIA_MODES:
+                raise StudioError(
+                    f'chunk_media_mode must be one of {", ".join(CHUNK_MEDIA_MODES)}.',
+                    code='invalid_arguments',
+                )
             args['box_id'] = box_id
             if force:
                 args['force'] = True
@@ -161,6 +172,8 @@ class StoryTools(ToolGroup):
                 update_premise=update_premise,
                 update_cast=update_cast,
                 advanced=advanced,
+                visual_boxes=validated_boxes,
+                chunk_media_mode=chunk_media_mode,
             )
             args.update({k: v for k, v in optional.items() if v is not None})
         elif action == 'ripple':
@@ -235,6 +248,7 @@ class StoryTools(ToolGroup):
         current_prompt: str | None = None,
         context_frames: int | None = None,
         chunk_media_mode: str | None = None,
+        visual_boxes: list[dict[str, Any]] | None = None,
         before_box_id: str | None = None,
         after_box_id: str | None = None,
         bridge_frames: int | None = None,
@@ -244,9 +258,25 @@ class StoryTools(ToolGroup):
         camera: dict[str, Any] | None = None,
         seam_mode: Literal['auto', 'motion_blur', 'rack_focus', 'foreground_pass'] | None = None,
     ) -> dict[str, Any]:
-        """Draft a synchronous AI chunk-edit patch prompt (/h3c/story/chunk-edit) or Join Bridge prompt (/h3c/story/bridge-draft for insert, flf2va, or edit bridges)."""
+        """Draft a synchronous AI chunk-edit patch prompt (/h3c/story/chunk-edit, with optional Stage `visual_boxes` feedback) or Join Bridge prompt (/h3c/story/bridge-draft for insert, flf2va, or edit bridges)."""
         if target.kind != 'native':
             raise StudioError('Story drafting requires a native project target.', code='unsupported_target_operation')
+        validated_boxes = None
+        if kind == 'chunk_edit':
+            if not box_id:
+                raise StudioError('chunk_edit requires box_id.', code='invalid_arguments')
+            if visual_boxes is not None:
+                min_f = in_frame if type(in_frame) is int and in_frame >= 0 else 0
+                max_f = out_frame if type(out_frame) is int and out_frame > min_f else None
+                validated_boxes = validate_visual_boxes(
+                    visual_boxes,
+                    min_frame=min_f,
+                    max_frame=max_f,
+                    label='visual_boxes',
+                )
+        else:
+            if not before_box_id or not after_box_id:
+                raise StudioError('bridge draft requires before_box_id and after_box_id.', code='invalid_arguments')
         try:
             ctx = self.ctx.context(target, expected_revision, 'domain')
         except StudioError as error:
@@ -263,18 +293,14 @@ class StoryTools(ToolGroup):
         if ctx.get('prompt'):
             body['snapshot'] = ctx['prompt']
         if kind == 'chunk_edit':
-            if not box_id:
-                raise StudioError('chunk_edit requires box_id.', code='invalid_arguments')
             optional = dict(
                 box_id=box_id, patch_id=patch_id, patch_kind=patch_kind, history=history,
                 in_frame=in_frame, out_frame=out_frame, exit_mode=exit_mode, audio_mode=audio_mode,
                 loosen_ref=loosen_ref, current_prompt=current_prompt, context_frames=context_frames,
-                chunk_media_mode=chunk_media_mode,
+                chunk_media_mode=chunk_media_mode, visual_boxes=validated_boxes,
             )
             body.update({k: v for k, v in optional.items() if v is not None})
             return self.post('/h3c/story/chunk-edit', body, timeout=self.client.long_timeout)
-        if not before_box_id or not after_box_id:
-            raise StudioError('bridge draft requires before_box_id and after_box_id.', code='invalid_arguments')
         if bridge_frames is not None and (isinstance(bridge_frames, bool) or bridge_frames <= 0):
             raise StudioError('bridge_frames must be a positive integer.', code='invalid_arguments')
         if left_frames is not None and left_frames < 1:
