@@ -47,9 +47,13 @@ training:
   weight_decay: 2.0e-4
   grad_clip_norm: 1.0
   batch_size: 8
+  continuation_pair_prob: 0.5
   velocity_loss_weight: 0.65
   photometric_loss_weight: 0.45
   identity_loss_weight: 0.25
+  real_pair_velocity_loss_weight: 0.60
+  real_pair_luma_loss_weight: 0.50
+  real_pair_anchor_loss_weight: 0.35
 
 evaluation:
   max_eval_clips: 6
