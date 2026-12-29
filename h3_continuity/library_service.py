@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import OrderedDict
 import os
 import threading
 import time
@@ -11,12 +12,16 @@ from . import nodes, project_store, store, studio_db
 from .timeline_api.contracts import APIError
 
 VALID_VIEWS = ("active", "pinned", "archived", "trash", "duplicates", "empty", "all")
-VALID_SORTS = ("updated", "created", "title", "clips")
+VALID_SORTS = ("updated", "created", "title", "clips", "size")
 VALID_BULK_ACTIONS = ("archive", "unarchive", "trash", "restore", "delete", "move")
 MAX_TITLE = 120
 
 _RENDERED_CACHE_LOCK = threading.Lock()
 _RENDERED_CACHE: dict[str, tuple[int, int, int | None]] = {}
+_DISK_BYTES_CACHE_LOCK = threading.Lock()
+_DISK_BYTES_CACHE_TTL_S = 20.0
+_DISK_BYTES_CACHE_MAX_ENTRIES = 512
+_DISK_BYTES_CACHE: OrderedDict[str, tuple[tuple[Any, ...], int, float]] = OrderedDict()
 
 _SCALAR_SELECT_SQL = """
     SELECT p.id, p.title, p.sequence, p.box_count, p.duration_s,
@@ -77,6 +82,170 @@ def _rendered(sequence: str, cache: dict[str, int | None] | None = None) -> int 
     if cache is not None:
         cache[sequence] = count
     return count
+
+
+def _dir_disk_bytes(root_dir: str) -> int:
+    total = 0
+    stack = [root_dir]
+    while stack:
+        current = stack.pop()
+        try:
+            with os.scandir(current) as entries:
+                for entry in entries:
+                    try:
+                        if entry.is_dir(follow_symlinks=False):
+                            stack.append(entry.path)
+                        elif entry.is_file(follow_symlinks=False):
+                            total += entry.stat(follow_symlinks=False).st_size
+                    except OSError:
+                        continue
+        except OSError:
+            continue
+    return total
+
+
+def invalidate_disk_bytes_cache(seq_dir: str | None = None) -> None:
+    """Invalidate cached sequence disk usage for `seq_dir`, or clear the entire cache when `seq_dir` is None."""
+    with _DISK_BYTES_CACHE_LOCK:
+        if seq_dir is None:
+            _DISK_BYTES_CACHE.clear()
+            return
+        cache_key = os.path.normcase(os.path.abspath(seq_dir))
+        _DISK_BYTES_CACHE.pop(cache_key, None)
+
+
+def _disk_bytes_stamp(seq_dir: str) -> tuple[int, int, int, tuple[tuple[str, int], ...]] | None:
+    try:
+        dir_st = os.stat(seq_dir)
+    except OSError:
+        return None
+    manifest_mtime_ns = 0
+    manifest_size = 0
+    try:
+        man_st = os.stat(os.path.join(seq_dir, store.MANIFEST))
+        manifest_mtime_ns = man_st.st_mtime_ns
+        manifest_size = man_st.st_size
+    except OSError:
+        pass
+    child_dirs: list[tuple[str, int]] = []
+    try:
+        with os.scandir(seq_dir) as entries:
+            for entry in entries:
+                try:
+                    if entry.is_dir(follow_symlinks=False):
+                        child_dirs.append((entry.name, entry.stat(follow_symlinks=False).st_mtime_ns))
+                except OSError:
+                    continue
+    except OSError:
+        pass
+    child_dirs.sort()
+    return (dir_st.st_mtime_ns, manifest_mtime_ns, manifest_size, tuple(child_dirs))
+
+
+def _sequence_cache_key(sequence: str) -> tuple[str, str] | None:
+    if not sequence:
+        return None
+    try:
+        seq_dir = store.sequence_dir(nodes.sequences_root(), sequence)
+        return seq_dir, os.path.normcase(os.path.abspath(seq_dir))
+    except (OSError, ValueError, TypeError, AttributeError):
+        return None
+
+
+def _disk_bytes(sequence: str, cache: dict[str, int] | None = None) -> int:
+    if not sequence:
+        return 0
+    if cache is not None and sequence in cache:
+        return cache[sequence]
+    resolved = _sequence_cache_key(sequence)
+    if resolved is None:
+        if cache is not None:
+            cache[sequence] = 0
+        return 0
+    seq_dir, cache_key = resolved
+    stamp = _disk_bytes_stamp(seq_dir)
+    if stamp is None:
+        with _DISK_BYTES_CACHE_LOCK:
+            _DISK_BYTES_CACHE.pop(cache_key, None)
+        if cache is not None:
+            cache[sequence] = 0
+        return 0
+    now = time.monotonic()
+    with _DISK_BYTES_CACHE_LOCK:
+        cached = _DISK_BYTES_CACHE.get(cache_key)
+        if cached is not None and cached[0] == stamp and (now - cached[2]) < _DISK_BYTES_CACHE_TTL_S:
+            _DISK_BYTES_CACHE.move_to_end(cache_key)
+            total = cached[1]
+            hit = True
+        else:
+            hit = False
+    if not hit:
+        total = _dir_disk_bytes(seq_dir)
+        with _DISK_BYTES_CACHE_LOCK:
+            _DISK_BYTES_CACHE[cache_key] = (stamp, total, now)
+            _DISK_BYTES_CACHE.move_to_end(cache_key)
+            while len(_DISK_BYTES_CACHE) > _DISK_BYTES_CACHE_MAX_ENTRIES:
+                _DISK_BYTES_CACHE.popitem(last=False)
+    if cache is not None:
+        cache[sequence] = total
+    return total
+
+
+def _cached_total_disk_bytes(items: list[dict[str, Any]]) -> int | None:
+    """Return deduplicated workspace disk_bytes using only warm, fresh cache entries (never walks disk)."""
+    seen_seq_keys: set[str] = set()
+    total = 0
+    now = time.monotonic()
+    for item in items:
+        seq = item.get("sequence") or ""
+        if not seq:
+            continue
+        resolved = _sequence_cache_key(seq)
+        if resolved is None:
+            continue
+        seq_dir, norm_key = resolved
+        if norm_key in seen_seq_keys:
+            continue
+        seen_seq_keys.add(norm_key)
+        with _DISK_BYTES_CACHE_LOCK:
+            cached = _DISK_BYTES_CACHE.get(norm_key)
+        if cached is None:
+            try:
+                os.stat(seq_dir)
+            except OSError:
+                continue
+            return None
+        if (now - cached[2]) >= _DISK_BYTES_CACHE_TTL_S:
+            return None
+        stamp = _disk_bytes_stamp(seq_dir)
+        if stamp is None:
+            with _DISK_BYTES_CACHE_LOCK:
+                _DISK_BYTES_CACHE.pop(norm_key, None)
+            continue
+        with _DISK_BYTES_CACHE_LOCK:
+            cached = _DISK_BYTES_CACHE.get(norm_key)
+            if cached is None or cached[0] != stamp or (now - cached[2]) >= _DISK_BYTES_CACHE_TTL_S:
+                return None
+            _DISK_BYTES_CACHE.move_to_end(norm_key)
+            total += cached[1]
+    return total
+
+
+def _populate_disk_bytes(items: list[dict[str, Any]]) -> int:
+    disk_cache: dict[str, int] = {}
+    seen_seq_keys: set[str] = set()
+    total_disk_bytes = 0
+    for item in items:
+        seq = item.get("sequence") or ""
+        size = _disk_bytes(seq, disk_cache)
+        item["disk_bytes"] = size
+        resolved = _sequence_cache_key(seq)
+        if resolved is not None:
+            _, norm_key = resolved
+            if norm_key not in seen_seq_keys:
+                seen_seq_keys.add(norm_key)
+                total_disk_bytes += size
+    return total_disk_bytes
 
 
 def _annotate_duplicates(items: list[dict[str, Any]]) -> None:
@@ -185,6 +354,7 @@ def _scalar_row_to_item(row: Any) -> dict[str, Any]:
         "sequence": sequence,
         "boxes": int(row["box_count"] or 0),
         "rendered": None,
+        "disk_bytes": 0,
         "duration_s": float(row["duration_s"] or 0.0),
         "updated": updated,
         "created": created,
@@ -315,6 +485,8 @@ def _sort_items(
             return (item["display_title"].lower(), item["id"])
         if sort == "clips":
             return (item["boxes"], item["updated"], item["id"])
+        if sort == "size":
+            return (int(item.get("disk_bytes") or 0), item["updated"], item["id"])
         if sort == "created":
             return (item["created"], item["id"])
         return (item["updated"], item["id"])
@@ -410,6 +582,7 @@ def _get_item(project_id: str) -> dict[str, Any]:
 
         item.pop("_content_hash", None)
         item["rendered"] = _rendered(item["sequence"], {})
+        item["disk_bytes"] = _disk_bytes(item["sequence"], {})
         return item
 
 
@@ -421,6 +594,7 @@ def list_projects(
     sort: str = "updated",
     direction: str = "desc",
     include_projects: bool = True,
+    compute_total: bool = False,
 ) -> dict[str, Any]:
     view_norm = (view or "active").strip().lower()
     if view_norm not in VALID_VIEWS:
@@ -447,12 +621,18 @@ def list_projects(
     folders = _folders_summary(all_items, view=view_norm)
 
     if not include_projects:
+        summary_total = (
+            _populate_disk_bytes(all_items)
+            if compute_total
+            else _cached_total_disk_bytes(all_items)
+        )
         return {
             "ok": True,
             "projects": [],
             "folders": folders,
             "counts": counts,
             "default_folder": studio_db.DEFAULT_FOLDER,
+            "total_disk_bytes": summary_total,
         }
 
     filtered = _filter_by_view(all_items, view_norm)
@@ -464,10 +644,22 @@ def list_projects(
         fts_hits = set(studio_db.fts_search(q_text))
         filtered = [p for p in filtered if p["id"] in fts_hits or _substring_match(p, q_text)]
 
+    filtered_disk_bytes = _populate_disk_bytes(filtered)
     ordered = _sort_items(filtered, view=view_norm, sort=sort_norm, direction=dir_norm)
     for item in ordered:
         if item["rendered"] is None:
             item["rendered"] = _rendered(item["sequence"], rendered_cache)
+
+    if compute_total:
+        total_disk_bytes: int | None = _populate_disk_bytes(all_items)
+    else:
+        cached_workspace_total = _cached_total_disk_bytes(all_items)
+        if cached_workspace_total is not None:
+            total_disk_bytes = cached_workspace_total
+        elif view_norm == "all" and not folder_norm and not q_text:
+            total_disk_bytes = filtered_disk_bytes
+        else:
+            total_disk_bytes = None
 
     return {
         "ok": True,
@@ -475,6 +667,7 @@ def list_projects(
         "folders": folders,
         "counts": counts,
         "default_folder": studio_db.DEFAULT_FOLDER,
+        "total_disk_bytes": total_disk_bytes,
     }
 
 
