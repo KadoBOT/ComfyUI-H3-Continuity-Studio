@@ -491,6 +491,265 @@ test('expanded timeline _renderControlBar() exposes Copy Attrs, Paste Attrs, and
   assert.equal(et._ctxPasteAttrsBtn.disabled, false);
 });
 
+test('expanded timeline _renderControlBar() collapses secondary actions into More menu below 1260px and keeps state synchronized', () => {
+  const { editor } = makeHistoryEditor(makeFiveClipDoc());
+  const et = editor.expandedTimeline;
+  et.active = true;
+  et.controlBar.clientWidth = 1004;
+  editor.setSelectedIds(['b2', 'b3']);
+  et._renderControlBar(editor.state, 1, editor.state.boxes[1]);
+
+  // Primary controls stay visible; secondary inline buttons hide; More trigger shows
+  assert.equal(et._ctxEditBtn.hidden, false);
+  assert.equal(et._ctxAddVidBtn.hidden, false);
+  assert.equal(et._ctxDeselBtn.hidden, false);
+  assert.equal(et._ctxAddClipBtn.hidden, false);
+  assert.equal(et._ctxMoreBtn.hidden, false);
+  assert.equal(et._ctxCopyAttrsBtn.hidden, true);
+  assert.equal(et._ctxPasteAttrsBtn.hidden, true);
+  assert.equal(et._ctxRenderSelBtn.hidden, true);
+  assert.equal(et._ctxDupBtn.hidden, true);
+  assert.equal(et._ctxDelBtn.hidden, true);
+
+  // Open More menu and verify synchronized labels, disabled state, tooltips, and data-action
+  et._openCtxMoreMenu();
+  const pop = et._activePopover?.el;
+  assert.ok(pop);
+  const items = findAll(pop, (n) => n.tagName === 'BUTTON' && n.getAttribute('role') === 'menuitem');
+  assert.deepEqual(items.map((b) => b.dataset.action), ['copy-attributes', 'paste-attributes', 'render-selected', 'duplicate', 'delete']);
+  assert.equal(items[1].disabled, true);
+  assert.equal(items[1].title, et._ctxPasteAttrsBtn.title);
+  assert.equal(items[3].textContent, 'Duplicate (2)');
+  assert.equal(items[4].textContent, 'Delete (2)');
+
+  // State change while menu is open stays synchronized
+  editor.copyAttributes();
+  et._renderControlBar(editor.state, 1, editor.state.boxes[1]);
+  assert.equal(items[1].disabled, false);
+
+  // Widening above 1260px restores inline buttons, hides More, closes overflow menu,
+  // and moves focus from the closed menu to a visible inline control instead of dropping it.
+  assert.equal(pop.contains(document.activeElement), true);
+  et.controlBar.clientWidth = 1280;
+  et._renderControlBar(editor.state, 1, editor.state.boxes[1]);
+  assert.equal(et._ctxMoreBtn.hidden, true);
+  assert.equal(et._ctxMoreBtn.getAttribute('aria-expanded'), 'false');
+  assert.equal(et._ctxCopyAttrsBtn.hidden, false);
+  assert.equal(et._ctxPasteAttrsBtn.hidden, false);
+  assert.equal(et._ctxRenderSelBtn.hidden, false);
+  assert.equal(et._ctxDupBtn.hidden, false);
+  assert.equal(et._ctxDelBtn.hidden, false);
+  assert.equal(et._activePopover, null);
+  assert.equal(document.activeElement, et._ctxCopyAttrsBtn);
+});
+
+test('expanded timeline _renderControlBar() migrates focus across compact/wide and deselect transitions when More popover is closed', () => {
+  const { editor } = makeHistoryEditor(makeFiveClipDoc());
+  const et = editor.expandedTimeline;
+  et.active = true;
+  editor.setSelectedIds(['b2', 'b3']);
+
+  // 1. Compact with closed popover, focus on More -> widen past 1260px -> moves focus to Copy Attrs
+  et.controlBar.clientWidth = 1200;
+  et._renderControlBar(editor.state, 1, editor.state.boxes[1]);
+  assert.equal(et._ctxMoreBtn.hidden, false);
+  assert.equal(et._activePopover, null);
+  et._ctxMoreBtn.focus();
+  assert.equal(document.activeElement, et._ctxMoreBtn);
+
+  et.controlBar.clientWidth = 1280;
+  et._renderControlBar(editor.state, 1, editor.state.boxes[1]);
+  assert.equal(et._ctxMoreBtn.hidden, true);
+  assert.equal(document.activeElement, et._ctxCopyAttrsBtn);
+
+  // 2. Wide with closed popover, focus on an inline secondary button -> narrow below 1260px -> moves focus to More
+  et._ctxDupBtn.focus();
+  assert.equal(document.activeElement, et._ctxDupBtn);
+  et.controlBar.clientWidth = 1200;
+  et._renderControlBar(editor.state, 1, editor.state.boxes[1]);
+  assert.equal(et._ctxDupBtn.hidden, true);
+  assert.equal(et._ctxMoreBtn.hidden, false);
+  assert.equal(document.activeElement, et._ctxMoreBtn);
+
+  // 3. Compact with closed popover, focus on More -> deselect -> moves focus to + Clip
+  et._renderControlBar(editor.state, null, null);
+  assert.equal(et._ctxMoreBtn.hidden, true);
+  assert.equal(document.activeElement, et._ctxAddClipBtn);
+
+  // 4. Wide with closed popover, focus on inline secondary button -> deselect -> moves focus to + Clip
+  et.controlBar.clientWidth = 1280;
+  et._renderControlBar(editor.state, 1, editor.state.boxes[1]);
+  et._ctxDelBtn.focus();
+  assert.equal(document.activeElement, et._ctxDelBtn);
+  et._renderControlBar(editor.state, null, null);
+  assert.equal(et._ctxDelBtn.hidden, true);
+  assert.equal(document.activeElement, et._ctxAddClipBtn);
+});
+
+test('expanded timeline raises compact-bar threshold when the Takes stepper is visible so 1280px collapses cleanly', () => {
+  const { editor } = makeHistoryEditor(makeFiveClipDoc());
+  const et = editor.expandedTimeline;
+  et.active = true;
+  editor.takes = {
+    list: {
+      box: 'b2',
+      found: {
+        ok: true,
+        box: {
+          in_use: { seed: 101, created: '2026-01-01T00:00:00Z' },
+          takes: [{ folder: 't2', seed: 202, usable: true }],
+          warnings: [],
+        },
+      },
+    },
+  };
+
+  // At 1260px bar width (~1280px viewport) with Takes stepper visible, secondary actions collapse into More
+  et.controlBar.clientWidth = 1260;
+  et._renderControlBar(editor.state, 1, editor.state.boxes[1]);
+  assert.equal(et._ctxTakeGroup.hidden, false);
+  assert.equal(et._ctxMoreBtn.hidden, false);
+  assert.equal(et._ctxCopyAttrsBtn.hidden, true);
+  assert.equal(et._ctxDelBtn.hidden, true);
+
+  // Widening to 1420px bar width (~1440px viewport) keeps Takes stepper and inline secondary actions visible
+  et.controlBar.clientWidth = 1420;
+  et._renderControlBar(editor.state, 1, editor.state.boxes[1]);
+  assert.equal(et._ctxTakeGroup.hidden, false);
+  assert.equal(et._ctxMoreBtn.hidden, true);
+  assert.equal(et._ctxCopyAttrsBtn.hidden, false);
+  assert.equal(et._ctxDelBtn.hidden, false);
+
+  // At 1260px bar width, switching to a clip without takes expands inline buttons and migrates focus from More
+  et.controlBar.clientWidth = 1260;
+  et._renderControlBar(editor.state, 1, editor.state.boxes[1]);
+  et._ctxMoreBtn.focus();
+  assert.equal(document.activeElement, et._ctxMoreBtn);
+  et._renderControlBar(editor.state, 0, editor.state.boxes[0]);
+  assert.equal(et._ctxTakeGroup.hidden, true);
+  assert.equal(et._ctxMoreBtn.hidden, true);
+  assert.equal(et._ctxCopyAttrsBtn.hidden, false);
+  assert.equal(document.activeElement, et._ctxCopyAttrsBtn);
+});
+
+test('expanded timeline More menu handles aria-expanded, toggle click, ArrowDown/ArrowUp/Escape, outside click, right align, and Render Selected focus', () => {
+  const { editor } = makeHistoryEditor(makeFiveClipDoc());
+  const et = editor.expandedTimeline;
+  et.active = true;
+  et.controlBar.clientWidth = 1004;
+  editor.setSelectedIds(['b2', 'b3']);
+  et._renderControlBar(editor.state, 1, editor.state.boxes[1]);
+
+  // Initial aria-expanded is false
+  assert.equal(et._ctxMoreBtn.getAttribute('aria-expanded'), 'false');
+
+  // Right-aligned popover positioning uses rAnchor.right - rRoot.left - popW
+  et.root.getBoundingClientRect = () => ({ left: 20, top: 10, right: 1024, bottom: 710, width: 1004, height: 700 });
+  et._ctxMoreBtn.getBoundingClientRect = () => ({ left: 760, top: 40, right: 824, bottom: 64, width: 64, height: 24 });
+  const probePop = document.createElement('div');
+  probePop.getBoundingClientRect = () => ({ left: 0, top: 0, right: 180, bottom: 160, width: 180, height: 160 });
+  et._positionPopover(probePop, et._ctxMoreBtn, { align: 'right' });
+  // (824 - 20) - 180 = 624px
+  assert.equal(probePop.style.left, '624px');
+
+  // Toggle click opens and closes menu while syncing aria-expanded and keeping focus on More
+  et._ctxMoreBtn.dispatchEvent({ type: 'click', stopPropagation() {} });
+  assert.ok(et._activePopover?.el);
+  assert.equal(et._ctxMoreBtn.getAttribute('aria-expanded'), 'true');
+  assert.equal(document.activeElement?.dataset?.action, 'copy-attributes');
+
+  et._ctxMoreBtn.dispatchEvent({ type: 'click', stopPropagation() {} });
+  assert.equal(et._activePopover, null);
+  assert.equal(et._ctxMoreBtn.getAttribute('aria-expanded'), 'false');
+  assert.equal(document.activeElement, et._ctxMoreBtn);
+
+  // ArrowDown on More opens menu and focuses first enabled item; Escape closes and restores focus to More
+  let arrowDownPrevented = false;
+  et._ctxMoreBtn.dispatchEvent({
+    type: 'keydown',
+    key: 'ArrowDown',
+    preventDefault() { arrowDownPrevented = true; },
+    stopPropagation() {},
+  });
+  assert.equal(arrowDownPrevented, true);
+  assert.equal(et._ctxMoreBtn.getAttribute('aria-expanded'), 'true');
+  const firstMenu = et._activePopover?.el;
+  assert.ok(firstMenu);
+  assert.equal(document.activeElement?.dataset?.action, 'copy-attributes');
+
+  firstMenu.dispatchEvent({
+    type: 'keydown',
+    key: 'Escape',
+    preventDefault() {},
+    stopPropagation() {},
+  });
+  assert.equal(et._activePopover, null);
+  assert.equal(et._ctxMoreBtn.getAttribute('aria-expanded'), 'false');
+  assert.equal(document.activeElement, et._ctxMoreBtn);
+
+  // ArrowUp on More opens menu and focuses last enabled item (Delete (2))
+  let arrowUpPrevented = false;
+  et._ctxMoreBtn.dispatchEvent({
+    type: 'keydown',
+    key: 'ArrowUp',
+    preventDefault() { arrowUpPrevented = true; },
+    stopPropagation() {},
+  });
+  assert.equal(arrowUpPrevented, true);
+  assert.equal(et._ctxMoreBtn.getAttribute('aria-expanded'), 'true');
+  assert.equal(document.activeElement?.dataset?.action, 'delete');
+
+  // Outside click closes menu without stealing focus back to More
+  const externalBtn = document.createElement('button');
+  document.body.append(externalBtn);
+  externalBtn.focus();
+  et._onDocClick({ target: externalBtn });
+  assert.equal(et._activePopover, null);
+  assert.equal(et._ctxMoreBtn.getAttribute('aria-expanded'), 'false');
+  assert.equal(document.activeElement, externalBtn);
+
+  // ArrowUp skips disabled last item (single clip -> Delete disabled -> focuses Duplicate)
+  const oneClipDoc = makeFiveClipDoc();
+  oneClipDoc.boxes = [oneClipDoc.boxes[0]];
+  const { editor: singleEditor } = makeHistoryEditor(oneClipDoc);
+  const singleEt = singleEditor.expandedTimeline;
+  singleEt.active = true;
+  singleEt.controlBar.clientWidth = 1004;
+  singleEditor.select(0);
+  singleEt._renderControlBar(singleEditor.state, 0, singleEditor.state.boxes[0]);
+  assert.equal(singleEt._ctxDelBtn.disabled, true);
+  singleEt._ctxMoreBtn.dispatchEvent({
+    type: 'keydown',
+    key: 'ArrowUp',
+    preventDefault() {},
+    stopPropagation() {},
+  });
+  assert.equal(document.activeElement?.dataset?.action, 'duplicate');
+  singleEt._closeSubPopover({ restoreFocus: false });
+
+  // Render Selected restores focus to More before queueSelected() and on guarded no-ops
+  let activeDuringQueue = null;
+  editor.queueSelected = () => { activeDuringQueue = document.activeElement; };
+  et._openCtxMoreMenu();
+  const renderItem = findAll(et._activePopover.el, (n) => n.dataset?.action === 'render-selected')[0];
+  assert.ok(renderItem);
+  renderItem.dispatchEvent({ type: 'click', stopPropagation() {} });
+  assert.equal(et._activePopover, null);
+  assert.equal(activeDuringQueue, et._ctxMoreBtn);
+  assert.equal(document.activeElement, et._ctxMoreBtn);
+
+  // Guarded no-op (promptDraftsReady === false) still restores focus to More instead of dropping it
+  let queueCalled = false;
+  editor.queueSelected = () => { queueCalled = true; };
+  et._openCtxMoreMenu();
+  const guardedRenderItem = findAll(et._activePopover.el, (n) => n.dataset?.action === 'render-selected')[0];
+  editor.promptDraftsReady = () => false;
+  guardedRenderItem.dispatchEvent({ type: 'click', stopPropagation() {} });
+  assert.equal(queueCalled, false);
+  assert.equal(et._activePopover, null);
+  assert.equal(document.activeElement, et._ctxMoreBtn);
+});
+
 test('openPasteAttributesDialog traps Tab focus, marks siblings inert, stops keydown propagation, and blocks Studio.key() leaks', async () => {
   const { editor } = makeHistoryEditor(makeFiveClipDoc());
   const bgSibling = document.createElement('div');
@@ -630,6 +889,166 @@ test('bulk inspector uses FLF_REFMODS_COPY.label consistently across ATTRIBUTE_G
     .join(' ');
   assert.equal(labelText, FLF_REFMODS_COPY.label);
   assert.equal(labelText.includes('FLF2VA'), false);
+});
+
+test('copyAttributes and pasteAttributes emit Studio toasts and announcer messages in single-clip and Expanded Timeline modes', async () => {
+  const doc = {
+    version: 1,
+    prompt: '',
+    boxes: [
+      { id: 'b1', frames: 73, cut: true, prompt: 'Clip 1', seed: 101, memory: 'off' },
+      { id: 'b2', frames: 102, cut: false, prompt: 'Clip 2', seed: 202, memory: 'scene', seed_mode: 'randomize' },
+      { id: 'b3', frames: 90, cut: true, imported: true, imported_frames: 90, prompt: 'Imported clip', seed: 303, memory: 'off' },
+    ],
+  };
+
+  const statusCalls = [];
+  const undoCalls = [];
+  const announced = [];
+  const { editor } = makeHistoryEditor(doc, {
+    showStatusToast: (message, options = {}) => {
+      statusCalls.push({ message, options });
+      studio.showStatusToast(message, options);
+    },
+    hideStatusToast: () => {
+      studio.hideStatusToast();
+    },
+    showUndoToast: (message, options = {}) => {
+      undoCalls.push({ message, options });
+      studio.showUndoToast(message, options);
+    },
+    undo: () => {
+      undoTriggered += 1;
+    },
+  });
+  let undoTriggered = 0;
+  // Save and set up minimal Studio DOM stubs needed for toast & announcer verification
+  const savedGlobals = {
+    docAdd: document.addEventListener,
+    docRemove: document.removeEventListener,
+    window: globalThis.window,
+    innerWidth: globalThis.innerWidth,
+    innerHeight: globalThis.innerHeight,
+    addEventListener: globalThis.addEventListener,
+    removeEventListener: globalThis.removeEventListener,
+    matchMedia: globalThis.matchMedia,
+    MutationObserver: globalThis.MutationObserver,
+    localStorage: globalThis.localStorage,
+  };
+  document.addEventListener ??= () => {};
+  document.removeEventListener ??= () => {};
+  globalThis.window ??= globalThis;
+  globalThis.innerWidth ??= 1440;
+  globalThis.innerHeight ??= 900;
+  globalThis.addEventListener ??= () => {};
+  globalThis.removeEventListener ??= () => {};
+  globalThis.matchMedia ??= () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
+  globalThis.MutationObserver ??= class { observe() {} disconnect() {} };
+  globalThis.localStorage ??= { getItem: () => null, setItem() {} };
+  const studio = new Studio();
+  studio.announcer = {
+    announce(msg, opts) { announced.push({ msg, opts }); },
+  };
+  document.body.append(studio.root);
+
+  try {
+    // Seed an active/paused job in studio.activity to verify transient toasts never clobber it
+    studio.showActivity({ text: 'Generating still batch…', onStop: () => {} });
+    studio._stillBatchActivity = true;
+    studio.stillBatchRetryBtn.hidden = false;
+    assert.equal(studio.activityStopBtn.hidden, false);
+
+    // 1. Empty clipboard paste emits polite statusToast instead of failing silently or clobbering studio.activity
+    editor.select(0);
+    const emptyResult = await editor.pasteAttributes();
+    assert.equal(emptyResult, false);
+    assert.equal(statusCalls.length, 1);
+    assert.match(statusCalls[0].message, /Copy attributes from a clip first/i);
+    assert.equal(studio.statusToast.hidden, false);
+    assert.equal(studio.statusToast.classList.contains('is-error'), false);
+    assert.equal(announced.at(-1)?.opts?.politeness, 'polite');
+    assert.equal(studio._stillBatchActivity, true, 'Transient status toast must not clear _stillBatchActivity');
+    assert.equal(studio.writerMessage.textContent, 'Generating still batch…');
+    assert.equal(studio.activityStopBtn.hidden, false);
+    assert.equal(studio.stillBatchRetryBtn.hidden, false);
+
+    // 2. Copy Attributes in single-clip mode updates bulkInspector AND emits Studio statusToast + announcer
+    assert.equal(editor.bulkInspector.root.hidden, true);
+    editor.select(1);
+    editor.copyAttributes();
+    assert.equal(statusCalls.at(-1)?.message, 'Copied attributes from Clip 2.');
+    assert.equal(editor.bulkInspector.noticeEl.textContent, 'Copied attributes from Clip 2.');
+    assert.equal(studio.statusToastText.textContent, 'Copied attributes from Clip 2.');
+    assert.equal(announced.at(-1)?.msg, 'Copied attributes from Clip 2.');
+    assert.equal(announced.at(-1)?.opts?.politeness, 'polite');
+    assert.equal(studio.writerMessage.textContent, 'Generating still batch…');
+
+    // 3. Paste Attributes in single-clip mode emits Undo toast + announcer
+    editor.select(0);
+    const singleChanged = await editor.pasteAttributes({ groups: ['memory', 'seed_mode'], skipDialog: true });
+    assert.equal(singleChanged, true);
+    assert.equal(undoCalls.at(-1)?.message, 'Pasted attributes onto 1 clip.');
+    assert.equal(studio.undoToast.hidden, false);
+    assert.equal(studio.undoToastText.textContent, 'Pasted attributes onto 1 clip.');
+    assert.equal(announced.at(-1)?.msg, 'Pasted attributes onto 1 clip.');
+    assert.equal(announced.at(-1)?.opts?.politeness, 'polite');
+
+    // 3b. No-op paste (already identical attributes) emits polite "No attributes changed." toast
+    const noopChanged = await editor.pasteAttributes({ groups: ['memory', 'seed_mode'], skipDialog: true });
+    assert.equal(noopChanged, false);
+    assert.equal(statusCalls.at(-1)?.message, 'No attributes changed.');
+    assert.equal(studio.statusToast.hidden, false);
+    assert.equal(studio.statusToast.classList.contains('is-error'), false);
+    assert.equal(studio.statusToastText.textContent, 'No attributes changed.');
+
+    // 4. Paste Attributes in Expanded Timeline mode with compatibility warning emits sticky error statusToast;
+    //    clicking Undo clears both the warning statusToast and BulkInspector.noticeEl while leaving live activity intact.
+    editor.expandedTimeline.active = true;
+    editor.setSelectedIds(['b1', 'b3']);
+    const expandedChanged = await editor.pasteAttributes({ groups: ['length'], skipDialog: true });
+    assert.equal(expandedChanged, true);
+    assert.equal(undoCalls.at(-1)?.message, 'Pasted attributes onto 2 clips.');
+    assert.match(statusCalls.at(-1)?.message ?? '', /Skipped 1 imported clip/i);
+    assert.equal(statusCalls.at(-1)?.options?.error, true);
+    assert.equal(studio.statusToast.hidden, false);
+    assert.equal(studio.statusToast.classList.contains('is-error'), true);
+    assert.equal(studio.statusToastDismissBtn.hidden, false);
+    assert.match(announced.at(-1)?.msg ?? '', /Skipped 1 imported clip/i);
+    assert.match(editor.bulkInspector.noticeEl.textContent, /Skipped 1 imported clip/i);
+    assert.equal(studio.activity.classList.contains('is-error'), false, 'Live activity bar is untouched by warning toast');
+    assert.equal(studio._stillBatchActivity, true);
+
+    studio.undoToastActionBtn.dispatchEvent({ type: 'click', target: studio.undoToastActionBtn, preventDefault() {}, stopPropagation() {} });
+    assert.equal(undoTriggered, 1);
+    assert.equal(studio.undoToast.hidden, true);
+    assert.equal(studio.statusToast.hidden, true, 'Undo clears paired warning statusToast');
+    assert.equal(editor.bulkInspector.noticeEl.hidden, true, 'Undo clears BulkInspector notice');
+    assert.equal(editor.bulkInspector.noticeEl.textContent, '');
+
+    // 5. openPasteAttributesDialog returns cancel immediately when mount is null (no detached showModal error)
+    const nullMountRes = await openPasteAttributesDialog({
+      clipboard: editor.attributeClipboard,
+      targetCount: 1,
+      mount: null,
+    });
+    assert.deepEqual(nullMountRes, { action: 'cancel', groups: [] });
+  } finally {
+    studio.hideActivity();
+    studio.hideStatusToast();
+    studio.hideUndoToast();
+    studio.root.remove?.();
+    editor.destroy();
+    document.addEventListener = savedGlobals.docAdd;
+    document.removeEventListener = savedGlobals.docRemove;
+    globalThis.window = savedGlobals.window;
+    globalThis.innerWidth = savedGlobals.innerWidth;
+    globalThis.innerHeight = savedGlobals.innerHeight;
+    globalThis.addEventListener = savedGlobals.addEventListener;
+    globalThis.removeEventListener = savedGlobals.removeEventListener;
+    globalThis.matchMedia = savedGlobals.matchMedia;
+    globalThis.MutationObserver = savedGlobals.MutationObserver;
+    globalThis.localStorage = savedGlobals.localStorage;
+  }
 });
 
 test('bulk inspector labels pooled LoRA controls per row index and aligns Frames accessible name with visible label', () => {
