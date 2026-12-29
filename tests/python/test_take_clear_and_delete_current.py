@@ -227,6 +227,107 @@ class TakeClearAndDeleteCurrentTest(unittest.TestCase):
         self.assertEqual(routes.CLEAR_TAKE_ROUTE, "/h3c/timeline/takes/clear")
         self.assertTrue(callable(routes.timeline_clear_take))
 
+    def _archive_take(self, folder_name, entry, extra_bytes=b"fake-video"):
+        rel = f"takes/{folder_name}"
+        target_dir = os.path.join(self.folder, rel)
+        os.makedirs(target_dir, exist_ok=True)
+        store.save_segment(
+            target_dir,
+            entry,
+            torch.zeros(1, 24, timing.tokens_for_frames(entry.get("frames", 107)), 4, 4),
+            torch.zeros(1, 32, 2, timing.ticks_for_frames(entry.get("frames", 107))),
+            None,
+        )
+        video_file = (entry.get("video") or {}).get("file") or f"{entry['stem']}.mp4"
+        with open(os.path.join(target_dir, video_file), "wb") as handle:
+            handle.write(extra_bytes)
+        manifest = store.load_manifest(self.folder)
+        manifest.setdefault("takes", []).append({"folder": rel, "entry": entry})
+        store.write_manifest(self.folder, manifest)
+        return rel
+
+    def test_delete_unused_dry_run_and_apply_across_kinds_with_protections(self):
+        # Create archived takes across box, bridge, layer, and patch kinds.
+        box_take = self._make_entry(0, "a", 101, "2026-12-05T09:01:00", stem="seg_0001")
+        box_protected = self._make_entry(0, "a", 102, "2026-12-05T09:02:00", stem="seg_0001")
+        box_split_ref = self._make_entry(1, "b", 103, "2026-12-05T09:03:00", stem="seg_0002")
+        bridge_take = {
+            "stem": "bridge_b",
+            "frames": 29,
+            "video": {"file": "bridge_b.mp4"},
+            "created": "2026-12-05T09:04:00",
+            "timeline": {"bridge": "b", "seed": 201},
+        }
+        layer_take = {
+            "stem": "layer_l1",
+            "frames": 29,
+            "video": {"file": "layer_l1.mp4"},
+            "created": "2026-12-05T09:05:00",
+            "timeline": {"layer": "l1", "seed": 202},
+        }
+        patch_take = {
+            "stem": "patch_p1",
+            "frames": 29,
+            "patch": "p1",
+            "video": {"file": "patch_p1.mp4"},
+            "created": "2026-12-05T09:06:00",
+            "timeline": {"patch": "p1", "seed": 203},
+        }
+
+        rel_box = self._archive_take("box_old", box_take, b"a" * 512)
+        rel_protected = self._archive_take("box_ckpt", box_protected, b"b" * 512)
+        rel_split = self._archive_take("box_split", box_split_ref, b"c" * 512)
+        rel_bridge = self._archive_take("bridge_old", bridge_take, b"d" * 512)
+        rel_layer = self._archive_take("layer_old", layer_take, b"e" * 512)
+        rel_patch = self._archive_take("patch_old", patch_take, b"f" * 512)
+
+        line_with_split = document([
+            box("a", 107, seed=42),
+            box("b", 107, cut=True, seed=99, source_take="2026-12-05T09:03:00"),
+        ])
+        req = {
+            "name": self.seq,
+            "timeline": json.dumps(line_with_split),
+            "settings": KNOWN,
+            "scope": "unused",
+        }
+
+        with mock.patch.object(project_store, "referenced_takes", return_value={"2026-12-05T09:02:00"}):
+            dry = takes.delete({**req, "apply": False})
+        self.assertTrue(dry["ok"], dry)
+        self.assertEqual(dry["count"], 4)
+        self.assertGreater(dry["bytes"], 0)
+        self.assertEqual(dry["protected_by_checkpoints"], 2)
+        self.assertIn("Kept 2 takes", dry.get("protected_note", ""))
+        # Dry run must not delete anything.
+        for rel in (rel_box, rel_protected, rel_split, rel_bridge, rel_layer, rel_patch):
+            self.assertTrue(os.path.isdir(os.path.join(self.folder, rel)))
+
+        with mock.patch.object(project_store, "referenced_takes", return_value={"2026-12-05T09:02:00"}):
+            applied = takes.delete({**req, "apply": True})
+        self.assertTrue(applied["ok"], applied)
+        self.assertEqual(applied["count"], 4)
+        self.assertEqual(applied["bytes"], dry["bytes"])
+        self.assertEqual(applied["protected_by_checkpoints"], 2)
+
+        # Unprotected archived takes across all 4 kinds are removed.
+        for rel in (rel_box, rel_bridge, rel_layer, rel_patch):
+            self.assertFalse(os.path.exists(os.path.join(self.folder, rel)))
+        # Protected takes remain on disk and in manifest["takes"].
+        for rel in (rel_protected, rel_split):
+            self.assertTrue(os.path.isdir(os.path.join(self.folder, rel)))
+        # Active takes in sequence root and manifest["segments"] are untouched.
+        self.assertTrue(os.path.exists(os.path.join(self.folder, "seg_0001.safetensors")))
+        self.assertTrue(os.path.exists(os.path.join(self.folder, "seg_0002.safetensors")))
+        manifest_after = store.load_manifest(self.folder)
+        self.assertEqual([store.box_of(seg) for seg in manifest_after["segments"]], ["a", "b"])
+        self.assertEqual({item["folder"] for item in manifest_after.get("takes", [])}, {rel_protected, rel_split})
+
+        # Busy sequence rejects scope="unused".
+        with mock.patch.object(takes, "busy", return_value=True):
+            busy_res = takes.delete({**req, "apply": True})
+        self.assertEqual(busy_res, {"ok": False, "error": takes.BUSY})
+
 
 if __name__ == "__main__":
     unittest.main()

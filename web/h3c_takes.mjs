@@ -354,8 +354,9 @@ class Section {
     this.actions = el('div', 'h3ctk-head h3ctk-actions');
     this.actions.append(this.otherButton);
     if (this.kind === 'box') {
+      this.unusedButton = button('Delete unused takes in this sequence', '', () => panel.remove(this, {scope: 'unused'}));
       this.unusableButton = button('Delete unusable takes in this sequence', '', () => panel.remove(this, {scope: 'unusable'}));
-      this.actions.append(this.unusableButton);
+      this.actions.append(this.unusedButton, this.unusableButton);
     }
     this.confirmEl = el('div', 'h3ctk-confirm');
     this.askEl = el('span', 'h3ctk-ask');
@@ -451,6 +452,10 @@ class Section {
     this.actions.hidden = !!part.error || this.panel.editor.host.projectAttached === true;
     this.otherButton.disabled = !!off;
     this.otherButton.title = off || `Delete every saved take of this ${this.patch ? 'patch' : this.bridge ? 'bridge' : 'clip'}, keeping the take in use`;
+    if (this.unusedButton) {
+      this.unusedButton.disabled = !!off;
+      this.unusedButton.title = off || 'Delete every archived take in this sequence, keeping active and protected takes';
+    }
     if (this.unusableButton) {
       this.unusableButton.disabled = !!off;
       this.unusableButton.title = off || 'Delete every saved take in this sequence that can’t be used';

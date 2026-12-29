@@ -1,6 +1,6 @@
 import {decorateIcon, icon} from './h3c_icons.mjs?v=e91c97b6efd3';
 import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=ce020774815f';
-import {LibraryManager} from './h3c_library_manager.mjs?v=a4f035bf9a4c';
+import {LibraryManager} from './h3c_library_manager.mjs?v=0c0c9e8b5f20';
 import {rememberDisclosures} from './h3c_switch_section.mjs?v=04e3bb4043b7';
 // The Studio: the page's one full-window view of a Timeline. While open it holds the editor's regions, and the linked
 // Story's actions, story and files, in its own layout, and it gives each one back to the place it came from when it
@@ -27,7 +27,7 @@ import {createConfirmDialog, openConfirmDialog} from './h3c_confirm_dialog.mjs?v
 import {createAsyncLock, runAsyncAction} from './h3c_async.mjs?v=39940d9948c7';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {StageTransport} from './h3c_transport.mjs?v=8cde555a347f';
-import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=6b1e711835f2';
+import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=742d81ad190a';
 import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=77fbb327b39c';
 import {CONTINUOUS_EXPORT_COPY, DATASET_EXPORT_COPY, formatUserError} from './h3c_copy.mjs?v=b1a75346ebe4';
 import {scopesMatch} from './h3c_continuous_export_client.mjs?v=b80a051ff4b3';
@@ -7998,7 +7998,7 @@ export class Studio {
     if (detail.action === 'delete') {
       if (detail.scope === 'take') return detail.take ? this._chosenMatchesTake(detail.take) : true;
       if (detail.scope === 'other') return sameOwner;
-      if (detail.scope === 'unusable') return true;
+      if (detail.scope === 'unusable' || detail.scope === 'unused') return true;
       if (detail.scope === 'current') return false;
       return true;
     }
@@ -8012,7 +8012,7 @@ export class Studio {
     const active = this.activePlayer();
     if (!active) return false;
     const mutatesSavedOnly = detail.action === 'delete'
-      && ['take', 'other', 'unusable'].includes(detail.scope);
+      && ['take', 'other', 'unusable', 'unused'].includes(detail.scope);
     if (active.kind === 'sequence') return !mutatesSavedOnly;
     if (active.kind === 'compare') {
       if (this._takeChangeAffectsChosen(detail)) return true;

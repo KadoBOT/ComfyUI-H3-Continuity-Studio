@@ -25,6 +25,7 @@ const SORTS = [
   ['updated', 'desc', 'Updated'],
   ['title', 'asc', 'Name'],
   ['clips', 'desc', 'Clips'],
+  ['size', 'desc', 'Size'],
 ];
 
 const CSS = `
@@ -281,6 +282,12 @@ button.h3cl-main:focus-visible { outline: 2px solid #8fbcff; outline-offset: 2px
   flex: 0 0 auto; display: flex; flex-direction: column; align-items: flex-end; gap: 1px;
   font-size: 12px; color: #aab1bd; font-variant-numeric: tabular-nums; white-space: nowrap;
 }
+.h3cl-stats-meta { display: inline-flex; align-items: center; gap: 6px; }
+.h3cl-size { color: #c7ceda; }
+.h3cl-storage-total {
+  font-size: 12px; color: #aab1bd; font-variant-numeric: tabular-nums; white-space: nowrap;
+  padding: 2px 7px; border-radius: 5px; background: #20242c; border: 1px solid #2c313c;
+}
 .h3cl-clips { color: #c7ceda; }
 
 .h3cl-actions {
@@ -362,6 +369,15 @@ function displayTitleOf(project) {
   return project.display_title || project.title || project.sequence || project.id;
 }
 
+export function formatDiskBytes(bytes) {
+  if (!Number.isFinite(bytes) || bytes < 0) return '';
+  if (bytes === 0) return '0 B';
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  if (bytes < 1024 ** 2) return `${Math.round(bytes / 1024)} KB`;
+  if (bytes < 1024 ** 3) return `${(bytes / 1024 ** 2).toFixed(1)} MB`;
+  return `${(bytes / 1024 ** 3).toFixed(1)} GB`;
+}
+
 export function formatRelativeTime(ts, now = Date.now()) {
   if (!Number.isFinite(ts) || ts <= 0) return '';
   const tsMs = ts < 1e12 ? ts * 1000 : ts;
@@ -412,6 +428,7 @@ export class LibraryManager {
     this.dir = 'desc';
     this.projects = [];
     this.folders = [];
+    this.totalDiskBytes = null;
     this.counts = {active: 0, pinned: 0, archived: 0, trash: 0, duplicates: 0, empty: 0, all: 0};
     this.selected = new Set();
     this.focusedIndex = 0;
@@ -595,7 +612,10 @@ export class LibraryManager {
     folderGroup.append(folderSelect, this.addFolderButton, this.exportFolderButton, this.renameFolderButton, this.deleteFolderButton);
 
     const sortGroup = el('div', 'h3cl-control-group');
-    sortGroup.append(el('span', 'h3cl-control-label', 'Sort'));
+    this.storageTotalEl = el('span', 'h3cl-storage-total');
+    this.storageTotalEl.title = 'Total workspace media storage across unique sequences';
+    this.storageTotalEl.hidden = true;
+    sortGroup.append(this.storageTotalEl, el('span', 'h3cl-control-label', 'Sort'));
     const sortSelect = this.sortSelect = el('select', 'h3cl-select h3cl-sort-select');
     sortSelect.setAttribute('aria-label', 'Sort projects');
     for (const [value, , label] of SORTS) {
@@ -786,6 +806,17 @@ export class LibraryManager {
     const disabled = !this.canOpen();
     this.hintBanner.hidden = !disabled;
     this.hintBanner.textContent = disabled ? this.openDisabledReason() : '';
+  }
+
+  renderStorageTotal() {
+    if (!this.storageTotalEl) return;
+    if (!Number.isFinite(this.totalDiskBytes) || this.totalDiskBytes < 0) {
+      this.storageTotalEl.hidden = true;
+      this.storageTotalEl.textContent = '';
+      return;
+    }
+    this.storageTotalEl.hidden = false;
+    this.storageTotalEl.textContent = `Storage: ${formatDiskBytes(this.totalDiskBytes)}`;
   }
 
   renderViews() {
@@ -1078,6 +1109,7 @@ export class LibraryManager {
         this.defaultFolder = data.default_folder.trim();
       }
       this.folders = Array.isArray(data?.folders) ? data.folders : [];
+      this.totalDiskBytes = Number.isFinite(data?.total_disk_bytes) ? data.total_disk_bytes : null;
       if (data?.counts && typeof data.counts === 'object') {
         this.counts = {...this.counts, ...data.counts};
       }
@@ -1104,6 +1136,7 @@ export class LibraryManager {
         this.focusedIndex = Math.max(0, this.projects.length - 1);
       }
       this.renderHintBanner();
+      this.renderStorageTotal();
       this.renderViews();
       this.renderFolders();
       this.renderList();
@@ -1389,8 +1422,14 @@ export class LibraryManager {
     const stats = el('div', 'h3cl-stats');
     const clips = Number(project.boxes ?? 0);
     stats.append(el('span', 'h3cl-clips', `${clips} ${clips === 1 ? 'clip' : 'clips'}`));
+    const diskSize = Number.isFinite(project.disk_bytes) ? formatDiskBytes(project.disk_bytes) : '';
     const rel = formatRelativeTime(project.updated);
-    if (rel) stats.append(el('span', null, rel));
+    if (diskSize || rel) {
+      const meta = el('span', 'h3cl-stats-meta');
+      if (diskSize) meta.append(el('span', 'h3cl-size', diskSize));
+      if (rel) meta.append(el('span', null, rel));
+      stats.append(meta);
+    }
 
     const actions = el('div', 'h3cl-actions');
     if (isTrashed) {

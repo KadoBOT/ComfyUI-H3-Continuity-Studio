@@ -22,11 +22,11 @@ class LibraryTools(ToolGroup):
         q: str = '',
         view: Literal['active', 'pinned', 'archived', 'trash', 'duplicates', 'empty', 'all'] = 'active',
         folder: str = '',
-        sort: Literal['updated', 'created', 'title', 'clips'] = 'updated',
+        sort: Literal['updated', 'created', 'title', 'clips', 'size'] = 'updated',
         direction: Literal['asc', 'desc'] = 'desc',
         include_projects: bool = True,
     ) -> dict[str, Any]:
-        """Search and filter saved projects in the Studio Library Manager (FTS query, view, folder, sort, or folder/count summary with include_projects=False)."""
+        """Search and filter saved projects in the Studio Library Manager (FTS query, view, folder, sort including disk size, per-project disk_bytes, deduplicated total_disk_bytes, or folder/count summary with include_projects=False)."""
         params = {
             'q': q,
             'view': view,

@@ -60,7 +60,7 @@ if (!document.body) {
   document.body = document.createElement('body');
 }
 
-const {LibraryManager, formatRelativeTime, selectDuplicateExtras} = await import('../../web/h3c_library_manager.mjs');
+const {LibraryManager, formatDiskBytes, formatRelativeTime, selectDuplicateExtras} = await import('../../web/h3c_library_manager.mjs');
 
 const NOW = 1_760_000_000_000;
 const ts = (secondsAgo) => Math.floor((NOW / 1000) - secondsAgo);
@@ -1306,6 +1306,75 @@ test('onKeydown does not hijack ArrowDown or ArrowUp on <select> or non-search/n
   h.manager.dialog.dispatchEvent(searchDown);
   assert.equal(searchDown.prevented, true);
   assert.equal(h.manager.focusedIndex, 1);
+
+  h.manager.destroy();
+});
+
+test('formatDiskBytes formats byte sizes cleanly across units', () => {
+  assert.equal(formatDiskBytes(0), '0 B');
+  assert.equal(formatDiskBytes(512), '512 B');
+  assert.equal(formatDiskBytes(4096), '4 KB');
+  assert.equal(formatDiskBytes(15 * 1024 * 1024), '15.0 MB');
+  assert.equal(formatDiskBytes(2.5 * 1024 ** 3), '2.5 GB');
+  assert.equal(formatDiskBytes(-1), '');
+  assert.equal(formatDiskBytes(null), '');
+});
+
+test('Library Manager displays workspace storage total, per-project disk sizes, and supports Size sort', async () => {
+  const sizedProjects = sampleProjects().map((p, idx) => ({
+    ...p,
+    disk_bytes: [50 * 1024 * 1024, 250 * 1024 * 1024, 250 * 1024 * 1024, 2048][idx],
+  }));
+  const totalBytes = 300 * 1024 * 1024 + 2048;
+  const h = createHarness({
+    projects: sizedProjects,
+    request: async (path) => {
+      if (path.startsWith('/h3c/library/projects?')) {
+        const qs = new URLSearchParams(path.split('?')[1] ?? '');
+        const includeProjects = !['0', 'false', 'no'].includes((qs.get('include_projects') ?? '1').toLowerCase());
+        const folderFilter = (qs.get('folder') ?? '').trim();
+        let list = includeProjects ? [...sizedProjects] : [];
+        if (folderFilter) list = list.filter((p) => p.folder === folderFilter);
+        if (qs.get('sort') === 'size') {
+          const mul = qs.get('dir') === 'asc' ? 1 : -1;
+          list.sort((a, b) => mul * ((a.disk_bytes ?? 0) - (b.disk_bytes ?? 0)));
+        }
+        return {
+          ok: true,
+          projects: list,
+          folders: [
+            {name: 'General', count: 2, total: 2},
+            {name: 'Album', count: 1, total: 1},
+            {name: 'Shorts', count: 1, total: 1},
+          ],
+          counts: {active: 4, pinned: 1, archived: 0, trash: 0, duplicates: 2, empty: 0, all: 4},
+          default_folder: 'General',
+          total_disk_bytes: totalBytes,
+        };
+      }
+      return undefined;
+    },
+  });
+
+  await h.manager.open();
+  // Workspace storage total is visible immediately in the toolbar even on initial include_projects=0 load.
+  assert.equal(h.manager.storageTotalEl.hidden, false);
+  assert.equal(h.manager.storageTotalEl.textContent, 'Storage: 300.0 MB');
+
+  // Sort select includes the Size option and sends sort=size&dir=desc.
+  const sortOptions = [...h.manager.sortSelect.children].map((opt) => ({value: opt.value, text: opt.textContent}));
+  assert.ok(sortOptions.some((o) => o.value === 'size' && o.text === 'Size'));
+
+  folderSummaryByName(h.manager.dialog, 'General').click();
+  await flush();
+  const sizeSpans = findAll(h.manager.dialog, (n) => n.classList.contains('h3cl-size'));
+  assert.equal(sizeSpans.length, 2);
+  assert.equal(sizeSpans[0].textContent, '250.0 MB');
+
+  h.manager.sortSelect.value = 'size';
+  h.manager.sortSelect.fire('change');
+  await flush();
+  assert.match(h.calls.at(-1).path, /sort=size&dir=desc/);
 
   h.manager.destroy();
 });

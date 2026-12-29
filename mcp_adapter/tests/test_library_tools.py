@@ -105,6 +105,62 @@ class LibraryAndFolderToolsTest(unittest.TestCase):
             self.tools.h3_project_import_json(archive, folder="  ")
         self.assertEqual(err_empty.exception.code, "invalid_arguments")
 
+    def test_library_search_sort_size_returns_disk_usage_fields(self):
+        self.route(
+            "GET",
+            "/h3c/library/projects?q=&view=active&folder=&sort=size&dir=desc&include_projects=1",
+            {
+                "ok": True,
+                "projects": [
+                    {"id": "p2", "title": "Big", "disk_bytes": 4096},
+                    {"id": "p1", "title": "Small", "disk_bytes": 1024},
+                ],
+                "folders": [{"name": "General", "count": 2, "total": 2}],
+                "counts": {"active": 2},
+                "default_folder": "General",
+                "total_disk_bytes": 5120,
+            },
+        )
+        res = self.tools.h3_library_search(sort="size", direction="desc")
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["total_disk_bytes"], 5120)
+        self.assertEqual([p["id"] for p in res["projects"]], ["p2", "p1"])
+
+    def test_takes_delete_unused_dry_run_and_apply(self):
+        self.route(
+            "POST",
+            "/h3c/agent/projects/context",
+            {
+                "name": "seq1",
+                "project_id": "p1",
+                "timeline": {"version": 1, "boxes": []},
+                "settings": {},
+                "story_settings": {},
+                "workflow": {"ui": {"nodes": []}, "api": {}},
+                "prompt": {},
+                "outputs": [],
+                "fields": {},
+                "timeline_node": "2",
+            },
+        )
+        self.route(
+            "POST",
+            "/h3c/timeline/takes/delete",
+            {"ok": True, "count": 2, "bytes": 8192, "protected_by_checkpoints": 1},
+        )
+        preview = self.tools.h3_takes_delete(self.native_target, self.native_rev, scope="unused", dry_run=True)
+        self.assertTrue(preview["ok"])
+        self.assertEqual(preview["count"], 2)
+        posted_preview = json.loads(self.host.requests[-1]["body"])
+        self.assertEqual(posted_preview["scope"], "unused")
+        self.assertIs(posted_preview["apply"], False)
+
+        applied = self.tools.h3_takes_delete(self.native_target, self.native_rev, scope="unused", dry_run=False)
+        self.assertTrue(applied["ok"])
+        posted_apply = json.loads(self.host.requests[-1]["body"])
+        self.assertEqual(posted_apply["scope"], "unused")
+        self.assertIs(posted_apply["apply"], True)
+
 
 if __name__ == "__main__":
     unittest.main()

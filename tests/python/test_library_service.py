@@ -877,6 +877,69 @@ class LibraryServiceTest(unittest.TestCase):
         self.assertIn(pids[0], fts_hits)
         self.assertIn(pids[-1], fts_hits)
 
+    def test_disk_bytes_reporting_size_sorting_caching_and_deduplicated_totals(self):
+        p_small = self._save_project("p-small", "Small Project", "Seq-Small", rendered_count=1, updated=1000.0)
+        p_large = self._save_project("p-large", "Large Project", "Seq-Large", rendered_count=1, updated=1001.0)
+        p_shared = self._save_project("p-shared", "Shared Sequence Copy", "Seq-Large", rendered_count=0, updated=1002.0)
+        p_empty = self._save_project("p-nodir", "No Dir Project", "Seq-Missing", rendered_count=0, updated=1003.0)
+
+        # Add extra media and archived take files to Seq-Large so it is clearly larger than Seq-Small.
+        large_dir = self.seq_root / "Seq-Large"
+        takes_sub = large_dir / "takes" / "seg_0001_old"
+        takes_sub.mkdir(parents=True, exist_ok=True)
+        (takes_sub / "seg_0001.mp4").write_bytes(b"x" * 4096)
+        (large_dir / "extra.bin").write_bytes(b"y" * 2048)
+
+        expected_small = sum(p.stat().st_size for p in (self.seq_root / "Seq-Small").rglob("*") if p.is_file())
+        expected_large = sum(p.stat().st_size for p in large_dir.rglob("*") if p.is_file())
+        self.assertGreater(expected_large, expected_small)
+
+        # Clear cache before verifying hit/miss behavior.
+        with library_service._DISK_BYTES_CACHE_LOCK:
+            library_service._DISK_BYTES_CACHE.clear()
+
+        res_desc = library_service.list_projects(view="active", sort="size", direction="desc")
+        self.assertTrue(res_desc["ok"])
+        by_id = {p["id"]: p for p in res_desc["projects"]}
+        self.assertEqual(by_id[p_small]["disk_bytes"], expected_small)
+        self.assertEqual(by_id[p_large]["disk_bytes"], expected_large)
+        self.assertEqual(by_id[p_shared]["disk_bytes"], expected_large)
+        self.assertEqual(by_id[p_empty]["disk_bytes"], 0)
+
+        # Workspace total counts Seq-Large only once despite p_large and p_shared sharing it.
+        self.assertEqual(res_desc["total_disk_bytes"], expected_small + expected_large)
+
+        # Desc order: large projects first (tie-broken by updated desc), then small, then empty.
+        self.assertEqual([p["id"] for p in res_desc["projects"]], [p_shared, p_large, p_small, p_empty])
+
+        # Asc order: empty first, then small, then large projects.
+        res_asc = library_service.list_projects(view="active", sort="size", direction="asc")
+        self.assertEqual([p["id"] for p in res_asc["projects"]], [p_empty, p_small, p_large, p_shared])
+
+        # Fast summary (include_projects=False) still includes deduplicated total_disk_bytes.
+        summary = library_service.list_projects(view="active", include_projects=False)
+        self.assertEqual(summary["projects"], [])
+        self.assertEqual(summary["total_disk_bytes"], expected_small + expected_large)
+
+        # Repeated queries hit _DISK_BYTES_CACHE without calling _dir_disk_bytes.
+        with mock.patch.object(
+            library_service,
+            "_dir_disk_bytes",
+            side_effect=AssertionError("expected disk_bytes cache hit"),
+        ):
+            cached_res = library_service.list_projects(view="active", sort="size", direction="desc")
+        self.assertEqual(cached_res["total_disk_bytes"], expected_small + expected_large)
+
+        # Adding a new take folder invalidates the cache stamp and updates disk_bytes.
+        takes_new = large_dir / "takes" / "seg_0001_newer"
+        takes_new.mkdir(parents=True, exist_ok=True)
+        (takes_new / "seg_0001.mp4").write_bytes(b"z" * 1024)
+        # Bump takes dir mtime explicitly in case filesystem granularity is coarse.
+        st = (large_dir / "takes").stat()
+        os.utime(large_dir / "takes", ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000))
+        res_updated = library_service.list_projects(view="active", sort="size", direction="desc")
+        self.assertEqual(res_updated["total_disk_bytes"], expected_small + expected_large + 1024)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -915,7 +915,8 @@ def follow(body, *, cancelled=None):
 
 def _chosen(sequence, body):
     """The saved takes `body["scope"]` names: "take", the listed folder `body["take"]`; "other", every take of box
-    `body["box"]`, or of the bridge before it with `"bridge": true`; "unusable", every take that can't be used."""
+    `body["box"]`, or of the bridge before it with `"bridge": true`; "unusable", every take that can't be used;
+    "unused", every archived take in `takes/` across clips, bridges, layers, and patches."""
     scope = body.get("scope")
     if scope == "take":
         return [take for take in sequence.saved if take["folder"] == body.get("take")]
@@ -925,6 +926,16 @@ def _chosen(sequence, body):
         return sequence.takes_of("bridge" if body.get("bridge") is True else "box", body.get("box"))
     if scope == "unusable":
         return [take for take in sequence.saved if sequence.why(take)]
+    if scope == "unused":
+        active_created = {
+            entry.get("created")
+            for _, _, _, entry in _active_manifest_items(sequence.manifest)
+            if entry.get("created")
+        }
+        return [
+            take for take in sequence.saved
+            if not ((take.get("entry") or {}).get("created") in active_created)
+        ]
     raise ValueError(f"H3 Timeline: there is no takes scope {scope!r}")
 
 
