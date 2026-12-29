@@ -694,8 +694,253 @@ test('TimelineHost end-to-end preflight blocks missing starter models, refreshes
   assert.equal(host.modelPreflight, null);
   assert.equal(mock.promptCalls.length, 9, 'Proceed anyway must submit /prompt even when /object_info is unavailable');
 
+  // 6) Single-clip retry failure preserves lastEndedPromptId, sets feedMessage, and rethrows.
+  mock.emit('execution_start', { prompt_id: 'p-9' });
+  mock.emit('execution_error', {
+    prompt_id: 'p-9',
+    node_id: '10',
+    node_type: 'KSampler',
+    exception_message: 'CUDA out of memory',
+  });
+  const origFetchApi = comfyApi.fetchApi;
+  let promptFailStatus = 500;
+  let shouldFailPrompt = true;
+  comfyApi.fetchApi = async (url, init = {}) => {
+    if (url === '/prompt' && shouldFailPrompt) {
+      return {
+        ok: false,
+        status: promptFailStatus,
+        text: async () => JSON.stringify({ error: { message: 'Queue backend overloaded' } }),
+        json: async () => ({ error: { message: 'Queue backend overloaded' } }),
+      };
+    }
+    return origFetchApi(url, init);
+  };
+  try {
+    mock.objectInfoFail = false;
+    await assert.rejects(() => host.retrySingleClipFailure(), /Queue backend overloaded|500/);
+    assert.equal(host.lastEndedPromptId, 'p-9', 'lastEndedPromptId must be preserved when retry queuing fails');
+    assert.equal(host.canRetrySingleClipFailure(), true, 'retry context must remain available after queue failure');
+    assert.match(host.feedMessage, /Could not retry render:/);
+    assert.match(host.progress(), /Could not retry render:/);
+
+    // 7) recheckModelPreflight({ retry: true }) when metadata succeeds and /prompt fails:
+    //    must close preflight banner (NOT show unavailable-metadata banner), set feedMessage, and rethrow.
+    host.dismissSingleClipFailure();
+    liveOutput['1'].inputs.unet_name = 'minimax-h3\\fastvideo_fasth3_8step_v2_pruned_int8_convrot.safetensors';
+    const reblocked = await host.queue(1, 1);
+    assert.deepEqual(reblocked, { preflightBlocked: true });
+    assert.equal(host.modelPreflight?.missing?.length, 1);
+    liveOutput['1'].inputs.unet_name = 'minimax-h3/fastvideo_fasth3_8step_v2_pruned_int8_convrot.safetensors';
+    await assert.rejects(() => host.recheckModelPreflight({ retry: true }), /Queue backend overloaded|500/);
+    assert.equal(host.modelPreflight, null, 'must NOT misreport post-preflight queue error as unavailable metadata');
+    assert.match(host.feedMessage, /Could not queue render:/);
+    assert.match(host.progress(), /Could not queue render:/);
+
+    // 8) proceedWithoutModelPreflight() when /prompt fails: sets feedMessage and rethrows.
+    mock.objectInfoFail = true;
+    host._objectInfoMetaPromise = null;
+    host._outputNodeDefinitionsPromise = null;
+    host._lastObjectInfoMeta = null;
+    await assert.rejects(() => host.queue(1, 1), /503/);
+    assert.equal(host.modelPreflight?.unavailable, true);
+    await assert.rejects(() => host.proceedWithoutModelPreflight(), /Queue backend overloaded|500/);
+    assert.equal(host.modelPreflight, null);
+    assert.match(host.feedMessage, /Could not queue render:/);
+    assert.match(host.progress(), /Could not queue render:/);
+  } finally {
+    comfyApi.fetchApi = origFetchApi;
+  }
+
   host.removed = true;
   clearTimeout(host.timer);
   clearTimeout(host.stillTimer);
   clearTimeout(host.referenceTimer);
+});
+
+test('Studio recovery buttons lock with runAsyncAction and surface rejected errors in the activity bar', async () => {
+  setupStudioDom();
+  const studio = new Studio();
+  studio.root.hidden = false;
+  studio.refreshHistory = () => {};
+  studio.showStory = () => {};
+  studio.syncSaveStatus = () => {};
+  studio.refreshProjectTrigger = () => {};
+  studio.renderNavigation = () => {};
+  studio.refreshPlayer = () => {};
+  studio.giveBack = () => {};
+
+  const flush = () => new Promise((r) => setTimeout(r, 0));
+  let resolveRetry;
+  let retryCalls = 0;
+  let rejectRetry = null;
+
+  studio.host = {
+    feedNote: null,
+    feedMessage: null,
+    watch: () => watchEvent(idleWatch(), 'execution_error', {
+      prompt_id: 'clip-err-1',
+      node_id: '9',
+      node_type: 'KSampler',
+      exception_message: 'CUDA out of memory',
+    }),
+    batchState: () => null,
+    batchActive: () => false,
+    runningBox: () => 1,
+    titleOf: () => 'KSampler',
+    nodeTypeOf: () => 'KSampler',
+    history: { endGroup() {} },
+    modelPreflightState: () => createUnavailablePreflight('503 Service Unavailable'),
+    canRetrySingleClipFailure: () => true,
+    retrySingleClipFailure: () => {
+      retryCalls += 1;
+      return new Promise((res, rej) => {
+        resolveRetry = res;
+        rejectRetry = rej;
+      });
+    },
+    recheckModelPreflight: async () => {
+      throw new Error('POST /prompt failed (500)');
+    },
+    proceedWithoutModelPreflight: async () => {
+      throw new Error('Server queue unavailable');
+    },
+    editor: {
+      host: { projectAttached: false },
+      box: () => null,
+      fullLink: { hidden: true, getAttribute: () => null },
+      fullDownloadLink: { download: '' },
+      partialVideo: null,
+      previewVideo: null,
+      status: null,
+    },
+  };
+
+  studio.refresh();
+  assert.equal(studio.retryClipButton.hidden, false);
+
+  // 1) retryClipButton locks against double-click, sets aria-busy, and surfaces rejection in activity bar.
+  studio.retryClipButton.click();
+  studio.retryClipButton.click();
+  assert.equal(retryCalls, 1);
+  assert.equal(studio.retryClipButton.disabled, true);
+  assert.equal(studio.retryClipButton.getAttribute('aria-busy'), 'true');
+  assert.equal(studio.retryClipButton.textContent, 'Retrying…');
+
+  rejectRetry(new Error('Network offline'));
+  await flush();
+  assert.equal(studio.retryClipButton.disabled, false);
+  assert.equal(studio.retryClipButton.getAttribute('aria-busy'), null);
+  assert.equal(studio.retryClipButton.textContent, 'Retry');
+  assert.equal(studio.errorToast.hidden, false);
+  assert.equal(studio.errorToast.getAttribute('role'), 'alert');
+  assert.match(studio.errorToastText.textContent, /Could not retry render: Network offline/);
+  assert.equal(studio.errorToastDismissBtn.hidden, false);
+
+  // Dismissing the error toast hides it cleanly.
+  studio.errorToastDismissBtn.click();
+  assert.equal(studio.errorToast.hidden, true);
+
+  // 2) preflightRetryBtn surfaces rejection in dismissible error toast.
+  studio.preflightRetryBtn.hidden = false;
+  studio.preflightRetryBtn.click();
+  await flush();
+  assert.equal(studio.errorToast.hidden, false);
+  assert.match(studio.errorToastText.textContent, /Could not queue render: POST \/prompt failed \(500\)/);
+
+  // 3) preflightProceedBtn surfaces rejection in dismissible error toast.
+  studio.hideErrorNotice();
+  studio.preflightProceedBtn.hidden = false;
+  studio.preflightProceedBtn.click();
+  await flush();
+  assert.equal(studio.errorToast.hidden, false);
+  assert.match(studio.errorToastText.textContent, /Could not queue render: Server queue unavailable/);
+
+  studio.close();
+});
+
+test('Studio _showRecoveryError surfaces dismissible error toast even when host.feedMessage is populated without duplicating text', async () => {
+  setupStudioDom();
+  const studio = new Studio();
+  studio.root.hidden = false;
+  studio.refreshHistory = () => {};
+  studio.showStory = () => {};
+  studio.syncSaveStatus = () => {};
+  studio.refreshProjectTrigger = () => {};
+  studio.renderNavigation = () => {};
+  studio.refreshPlayer = () => {};
+  studio.giveBack = () => {};
+
+  const announcements = [];
+  studio.announcer = {
+    announce(msg, opts) { announcements.push({ msg, opts }); },
+    clear() {},
+  };
+
+  const flush = () => new Promise((r) => setTimeout(r, 0));
+  const host = {
+    feedNote: null,
+    feedMessage: 'Stale earlier status message',
+    watch: () => idleWatch(), // singleClipFailed === false
+    progress() { return this.feedMessage ?? ''; },
+    batchState: () => null,
+    batchActive: () => false,
+    runningBox: () => null,
+    titleOf: () => '',
+    nodeTypeOf: () => '',
+    history: { endGroup() {} },
+    modelPreflightState: () => null,
+    canRetrySingleClipFailure: () => false,
+    recheckModelPreflight: async () => {
+      const err = new Error('POST /prompt failed (500)');
+      host.feedMessage = `Could not queue render: ${err.message}`;
+      studio.refreshProgress();
+      throw err;
+    },
+    proceedWithoutModelPreflight: async () => {
+      const err = new Error('Queue full');
+      // Leave a stale unrelated feedMessage to verify it cannot mask the fresh error.
+      host.feedMessage = 'Stale unrelated warning';
+      throw err;
+    },
+    editor: {
+      host: { projectAttached: false },
+      box: () => null,
+      fullLink: { hidden: true, getAttribute: () => null },
+      fullDownloadLink: { download: '' },
+      partialVideo: null,
+      previewVideo: null,
+      status: null,
+    },
+  };
+  studio.host = host;
+  studio.refresh();
+
+  // 1) Post-preflight queue failure sets host.feedMessage before rethrowing:
+  // Studio must surface the dismissible error toast with assertive announcement and avoid duplicate text in progressEl.
+  studio.preflightRetryBtn.hidden = false;
+  studio.preflightRetryBtn.click();
+  await flush();
+  assert.equal(studio.errorToast.hidden, false);
+  assert.equal(studio.errorToast.getAttribute('role'), 'alert');
+  assert.match(studio.errorToastText.textContent, /Could not queue render: POST \/prompt failed \(500\)/);
+  assert.equal(host.feedMessage, null, 'matching host.feedMessage should be cleared to avoid duplicate text');
+  assert.equal(studio.progressEl.textContent, '', 'progressEl must not duplicate the recovery error');
+  assert.ok(
+    announcements.some((a) => /POST \/prompt failed \(500\)/.test(a.msg) && a.opts?.politeness === 'assertive'),
+    'recovery error must be announced assertively',
+  );
+
+  // Dismiss button hides the error toast.
+  studio.errorToastDismissBtn.click();
+  assert.equal(studio.errorToast.hidden, true);
+
+  // 2) Stale unrelated host.feedMessage must NOT mask a fresh recovery error.
+  studio.preflightProceedBtn.hidden = false;
+  studio.preflightProceedBtn.click();
+  await flush();
+  assert.equal(studio.errorToast.hidden, false);
+  assert.match(studio.errorToastText.textContent, /Could not queue render: Queue full/);
+
+  studio.close();
 });

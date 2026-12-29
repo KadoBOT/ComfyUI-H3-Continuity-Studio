@@ -5,10 +5,11 @@ import {StillPromptPreparation,preparedStillPrompt} from './h3c_still_prompt_pre
 
 import {seedValue} from './h3c_project.mjs?v=e208a8947e2d';
 import {decorateIcon,icon,setIconLabel} from './h3c_icons.mjs?v=e91c97b6efd3';
-import {openImageLightbox} from './h3c_reference_pictures.mjs?v=1ed9acc114e7';
+import {openImageLightbox} from './h3c_reference_pictures.mjs?v=f0a33354b276';
 import {setText,syncChildren} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {SwitchSection} from './h3c_switch_section.mjs?v=04e3bb4043b7';
 import {promptSections} from './h3c_prompt_sections.mjs?v=1f35473e5668';
+import {OPTIONAL_SOCKET_COPY, formatUnwiredSocketGuidance, missingSocketFromError} from './h3c_copy.mjs?v=fd024fecd04d';
 
 const MEMORY_LABELS = {scene: 'Same scene', scene_tail: 'Scene tail', selected: 'Selected moments', cast: 'Cast'};
 const key = target => target?.kind === 'shot' ? `shot:${target.shot}` : (target?.kind ?? '');
@@ -113,6 +114,20 @@ export class FrameImages {
     this.candidatesEl=el('div',null,'h3ct-candidates');this.endingEl=el('div',null,'h3ct-row');
     this.recoveryEl=el('div');
     this.noteEl=el('p',null,'h3ct-hint');this.noteEl.setAttribute('role','status');
+    this.socketCalloutEl=el('div',null,'h3c-socket-callout');
+    const socketCalloutBody=el('div',null,'h3c-socket-callout-body');
+    const socketCalloutIcon=el('span','⚠','h3c-socket-callout-icon');
+    socketCalloutIcon.setAttribute('aria-hidden','true');
+    this.socketCalloutTextEl=el('p',formatUnwiredSocketGuidance('still_image','stillPreparation'),'h3c-socket-callout-text');
+    socketCalloutBody.append(socketCalloutIcon,this.socketCalloutTextEl);
+    const socketCalloutActions=el('div',null,'h3c-socket-callout-actions');
+    this.revealSocketButton=button(OPTIONAL_SOCKET_COPY.still_image.revealLabel,()=>this.host?.revealOptionalSocket?.('still_image'));
+    this.revealSocketButton.classList.add('h3ct-primary','h3c-socket-reveal-btn');
+    this.revealSocketButton.title=OPTIONAL_SOCKET_COPY.still_image.revealTooltip;
+    this.revealSocketButton.hidden=true;
+    socketCalloutActions.append(this.revealSocketButton);
+    this.socketCalloutEl.append(socketCalloutBody,socketCalloutActions);
+    this.socketCalloutEl.hidden=true;
     this.preparation=new StillPromptPreparation(editor,()=>{this.promptEditing=false;this.render();});
     this.promptExcerpt=el('p',null,'h3ct-prompt-excerpt');
     this.promptSummary=el('div',null,'h3ct-prompt-summary');
@@ -126,12 +141,24 @@ export class FrameImages {
     const head=el('div',null,'h3ct-row h3ct-image-head');head.append(this.titleEl);
     // Candidates sit right under the image so a finished generation can be chosen without scrolling past the prompt.
     this.candidatePicker=el('div',null,'h3ct-candidate-picker');this.candidatePicker.append(this.candidateTitle,this.candidatesEl,this.candidateHint);
-    this.root.append(head,this.acceptedEl,this.candidatePicker,actions,this.noteEl,this.continuitySection.root,this.boundaryHintEl,this.endingEl,this.additionalReferencesEl,this.promptSummary,
+    this.root.append(head,this.acceptedEl,this.candidatePicker,actions,this.noteEl,this.socketCalloutEl,this.continuitySection.root,this.boundaryHintEl,this.endingEl,this.additionalReferencesEl,this.promptSummary,
       this.seedSection.root,this.recoveryEl);
     this.candidateCounts=new Map();
   }
+  _syncSocketCallout(noteText=this.noteEl?.textContent??'') {
+    const canReveal=typeof this.host?.revealOptionalSocket==='function';
+    const missingFromNote=missingSocketFromError(noteText)==='still_image';
+    const show=canReveal&&(this.recipeAvailable===false||missingFromNote);
+    if (this.socketCalloutEl) this.socketCalloutEl.hidden=!show;
+    if (this.revealSocketButton) this.revealSocketButton.hidden=!show;
+    if (this.socketCalloutTextEl) {
+      setText(this.socketCalloutTextEl,formatUnwiredSocketGuidance('still_image','stillPreparation'));
+      this.socketCalloutTextEl.hidden=missingFromNote&&Boolean(String(noteText).trim());
+    }
+  }
   note(text) {
     setText(this.noteEl,text);
+    this._syncSocketCallout(text);
     if (this.editor.uploadNote) {setText(this.editor.uploadNote,text);this.editor.uploadNote.hidden=!text;}
   }
   batchBusy() {
@@ -676,7 +703,8 @@ export class FrameImages {
     this.generateButton.disabled=!!this.generating||batchBusy||empty||typeof this.host.generateStill!=='function'||this.recipeAvailable===false;
     setIconLabel(this.generateButton,this.generating?'Generating candidates…':'Generate candidates');
     this.generateButton.title=this.generating?'Preparing or submitting still candidates.':batchBusy?'Still batch generation is running.':empty?'Enter a frame image prompt or a clip video prompt.':
-      this.generateButton.disabled?'Configure a local still recipe to generate images.':'Generate image candidates for this frame';
+      this.generateButton.disabled?formatUnwiredSocketGuidance('still_image','stillPreparation'):'Generate image candidates for this frame';
+    this._syncSocketCallout();
   }
   renderRecovery() {
     const owner=this.editor.state.boxes.length?this.root:this.editor.root;
