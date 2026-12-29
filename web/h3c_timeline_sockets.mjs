@@ -72,12 +72,60 @@ function cloneSlotDescriptor(slot) {
   return copy;
 }
 
+function restoreSlot(node, slot) {
+  const extra = {};
+  if (slot.shape !== undefined) extra.shape = slot.shape;
+  if (slot.localized_name !== undefined) extra.localized_name = slot.localized_name;
+  if (slot.label !== undefined) extra.label = slot.label;
+  if (slot.dir !== undefined) extra.dir = slot.dir;
+  if (slot.group !== undefined) extra.group = slot.group;
+  if (typeof node.addInput === 'function') {
+    node.addInput(slot.name, slot.type, extra);
+  } else {
+    node.inputs.push({ ...slot, link: null });
+  }
+}
+
 export function hasCollapsedOptionalSockets(node) {
   return Array.isArray(node?._h3cCollapsedOptionalInputs) && node._h3cCollapsedOptionalInputs.length > 0;
 }
 
 export function optionalSocketsExpanded(node) {
   return Boolean(node?.properties?.h3c_show_optional_sockets);
+}
+
+export function revealOptionalSocket(node, socketName) {
+  const group = optionalSocketGroup(socketName);
+  if (!node || !Array.isArray(node.inputs) || !group) {
+    return { revealed: 0, alreadyVisible: false, group: null };
+  }
+  node._h3cCollapsedOptionalInputs ??= [];
+  node._h3cRevealedOptionalSockets ??= new Set();
+  node._h3cRevealedOptionalSockets.add(group);
+
+  const existing = new Set(node.inputs.map((input) => input.name));
+  const alreadyPresent = node.inputs.some((input) => optionalSocketGroup(input) === group);
+  const matching = [];
+  const remaining = [];
+  for (const slot of node._h3cCollapsedOptionalInputs) {
+    if (optionalSocketGroup(slot) === group) matching.push(slot);
+    else remaining.push(slot);
+  }
+  matching.sort(compareSlots);
+  node._h3cCollapsedOptionalInputs = remaining;
+
+  let revealed = 0;
+  for (const slot of matching) {
+    if (existing.has(slot.name)) continue;
+    restoreSlot(node, slot);
+    existing.add(slot.name);
+    revealed += 1;
+  }
+  return {
+    revealed,
+    alreadyVisible: alreadyPresent || revealed > 0,
+    group,
+  };
 }
 
 export function syncOptionalSockets(node, { expanded = optionalSocketsExpanded(node) } = {}) {
@@ -93,28 +141,19 @@ export function syncOptionalSockets(node, { expanded = optionalSocketsExpanded(n
     node._h3cCollapsedOptionalInputs = [];
     let restored = 0;
     for (const slot of toRestore) {
-      const extra = {};
-      if (slot.shape !== undefined) extra.shape = slot.shape;
-      if (slot.localized_name !== undefined) extra.localized_name = slot.localized_name;
-      if (slot.label !== undefined) extra.label = slot.label;
-      if (slot.dir !== undefined) extra.dir = slot.dir;
-      if (slot.group !== undefined) extra.group = slot.group;
-      if (typeof node.addInput === 'function') {
-        node.addInput(slot.name, slot.type, extra);
-      } else {
-        node.inputs.push({ ...slot, link: null });
-      }
+      restoreSlot(node, slot);
       restored += 1;
     }
     return { collapsed: 0, restored };
   }
 
-  // Keep any Autogrow group visible when at least one slot in that group is connected.
-  const connectedGroups = new Set();
+  // Keep any Autogrow group visible when at least one slot in that group is connected,
+  // and keep any socket group explicitly revealed via revealOptionalSocket().
+  const keptGroups = new Set(node._h3cRevealedOptionalSockets ?? []);
   for (const input of node.inputs) {
     if (input.link != null) {
       const group = optionalSocketGroup(input);
-      if (group) connectedGroups.add(group);
+      if (group) keptGroups.add(group);
     }
   }
 
@@ -124,7 +163,7 @@ export function syncOptionalSockets(node, { expanded = optionalSocketsExpanded(n
     if (!isOptionalCanvasSocket(input)) continue;
     if (input.link != null) continue;
     const group = optionalSocketGroup(input);
-    if (group && connectedGroups.has(group)) continue;
+    if (group && keptGroups.has(group)) continue;
     removable.push({ index, descriptor: cloneSlotDescriptor(input) });
   }
 
@@ -151,8 +190,12 @@ export function syncOptionalSockets(node, { expanded = optionalSocketsExpanded(n
 export function setOptionalSocketsExpanded(node, expanded) {
   if (!node) return { collapsed: 0, restored: 0 };
   node.properties ??= {};
-  node.properties.h3c_show_optional_sockets = Boolean(expanded);
-  return syncOptionalSockets(node, { expanded: Boolean(expanded) });
+  const next = Boolean(expanded);
+  node.properties.h3c_show_optional_sockets = next;
+  if (!next && node._h3cRevealedOptionalSockets instanceof Set) {
+    node._h3cRevealedOptionalSockets.clear();
+  }
+  return syncOptionalSockets(node, { expanded: next });
 }
 
 const NODE_MODE_MUTED = 2;
