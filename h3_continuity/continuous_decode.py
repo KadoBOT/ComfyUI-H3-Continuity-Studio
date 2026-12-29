@@ -1628,7 +1628,15 @@ class H3C_ExportContinuousLatent(io.ComfyNode):
                 stamps.append((idx, *store.latent_stamp(folder, entry)))
         except (AttributeError, KeyError, OSError, TypeError, ValueError):
             return float("nan")
-        return (manifest_fp, first, last, tuple(stamps), safe_suffix, cal_strength)
+        cal_fp = disk_cache.bundled_weight_fingerprint(
+            "vae_calibrator",
+            continuity_resolution.vae_calibrator_path,
+            continuity_resolution.vae_calibrator_filename,
+            cal_strength,
+        )
+        if disk_cache._is_nan(cal_fp):
+            return float("nan")
+        return (manifest_fp, first, last, tuple(stamps), safe_suffix, cal_strength, cal_fp)
 
     @classmethod
     def validate_inputs(
