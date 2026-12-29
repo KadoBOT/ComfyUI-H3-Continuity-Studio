@@ -46,7 +46,7 @@ import {
   shortcutsButtonLabel,
   shortcutsDialogNote,
   shouldNativeSpacePassThrough,
-} from './h3c_shortcuts.mjs?v=7b94f0ed74a9';
+} from './h3c_shortcuts.mjs?v=c269cae98d4d';
 
 export { STUDIO_SHORTCUTS, isEditableTarget, isPlaybackScrubber, shouldNativeSpacePassThrough };
 
@@ -790,6 +790,7 @@ const CSS = `
 .h3cx-studio.h3cx-timeline-expanded .h3cx-inspector-toggle,
 .h3cx-studio.h3cx-timeline-expanded .h3cx-minimize-track,
 .h3cx-studio.h3cx-timeline-expanded .h3cx-track-toolbar .h3ct-button.h3cx-mobile-edit-clip,
+.h3cx-studio.h3cx-timeline-expanded .h3cti-bar.is-compact,
 .h3cx-studio.h3cx-timeline-expanded .h3cx-story-quick { display:none; }
 .h3cx-studio.h3cx-timeline-expanded > .h3cx-track { flex:1 1 auto; min-height:0; max-height:none; width:100%; border-top:0; display:flex; flex-direction:column; overflow:hidden; padding:6px 10px 0; }
 .h3cx-studio.h3cx-timeline-expanded > .h3cx-track > :not(.h3cet-root) { flex-shrink:0; }
@@ -1999,7 +2000,9 @@ export class Studio {
     decorateIcon(this.expandTrackBtn, 'maximize', 'Expand timeline');
     this.expandTrackBtn.dataset.icon = 'maximize';
     this.expandTrackBtn.setAttribute('aria-pressed', 'false');
-    toolbar.append(el('h2', 'h3cx-title', 'Timeline'), toolbarActions, this.mobileEditClipBtn, zoom, this.minimizeTrackBtn, this.expandTrackBtn);
+    this.trackToolbar = toolbar;
+    this.searchSlot = el('span', 'h3cx-slot h3cx-search-slot');
+    toolbar.append(el('h2', 'h3cx-title', 'Timeline'), toolbarActions, this.searchSlot, this.mobileEditClipBtn, zoom, this.minimizeTrackBtn, this.expandTrackBtn);
     this.track.append(toolbar, this.transport.root);
     this._splitters = [];
     main.append(this.splitter('lib', 'v', 'References width'), this.splitter('insp', 'v', 'Inspector width'));
@@ -5895,6 +5898,8 @@ export class Studio {
     this.place(regions.stillPrompts, this.actionsSlot);
     if (regions.stillBatch) this.place(regions.stillBatch, this.actionsSlot);
     if(regions.stillInstructions)this.place(regions.stillInstructions,this.projectStill);
+    if (regions.searchBar) this.place(regions.searchBar, this.searchSlot);
+    if (regions.indexDrawer) this.place(regions.indexDrawer, this.track);
     this.place(regions.lane, this.track);
     if (regions.expandedLane) this.place(regions.expandedLane, this.track);
     this.place(regions.laneFooter, this.track);
@@ -7108,6 +7113,16 @@ export class Studio {
       && (!activeEditable || activeIsScrubber);
     const inModal = Boolean(this.shortcutsDialog?.open || this.historyDialog?.open || this.projectErrorDialog?.open || this.exportDialog?.open || this.exportConfirmDialog?.open || this.host?.editor?.stillBatch?.dialog?.open || this.host?.editor?.markerPopover || openPasteDialog || nestedDialogEl);
     const lower = String(event.key ?? '').toLowerCase();
+    if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && lower === 'f') {
+      const onHiddenMobileTab = Boolean(this.mobileMedia?.matches && this.mobilePage !== 'timeline');
+      if (!inModal && !this.focusPage && !onHiddenMobileTab && this.host?.editor?.timelineIndex) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (this.layout?.minimized) this.setTimelineMinimized(false);
+        this.host.editor.timelineIndex.focusSearch({ openDrawer: true });
+        return;
+      }
+    }
     if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && lower === 'k') {
       if (!editable && !inModal && this.host && !this.host.project && this.host.editor?.host?.projectAttached !== true) {
         event.preventDefault();
@@ -7136,7 +7151,14 @@ export class Studio {
       else if (this.host?.editor?.card?.root?.isConnected) this.host.editor.card.hide();
       else if (this.host?.editor?.clipActions?.open) this.host.editor.clipActions.open = false;
       else if (field) {
-        field.blur();
+        if (field.classList?.contains?.('h3cti-search') && (this.host?.editor?.timelineIndex?.query?.trim() || field.value?.trim())) {
+          this.host.editor.timelineIndex.setQuery('', { immediate: true });
+        } else {
+          field.blur();
+          this.root.focus();
+        }
+      } else if (this.host?.editor?.timelineIndex?.isOpen) {
+        this.host.editor.timelineIndex.setOpen(false);
         this.root.focus();
       } else if (this.focusPage) this.backToViewer();
       else if (this.isTimelineExpanded?.()) this.setTimelineExpanded(false);
