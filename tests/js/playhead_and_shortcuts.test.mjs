@@ -2772,7 +2772,7 @@ test('StageTransport playback speed selector (0.25x..4x) emits h3c-transport-rat
   }
 });
 
-test('Grab Frame transport action: enables without In/Out range, supports accessible menu navigation, extracts clip-local PNG, saves to Stills without duplicate upload, falls back to canvas, and handles Shift+G', async () => {
+test('Grab Frame transport action: enables without In/Out range, supports accessible menu navigation, saves to state.pictures with readOnly guard, handles all view/player modes, deferred blob revoke, ready events, host-switch cancellation, and Expanded Timeline notices', async () => {
   const doc = {
     version: 1,
     boxes: [
@@ -2796,12 +2796,9 @@ test('Grab Frame transport action: enables without In/Out range, supports access
   const origCreateElement = document.createElement.bind(document);
   const origCreateObjectURL = URL.createObjectURL;
   const origRevokeObjectURL = URL.revokeObjectURL;
+  const origSetTimeout = globalThis.setTimeout;
 
   try {
-    const timelineSrc = readWeb('h3c_timeline.js');
-    assert.match(timelineSrc, /recordManualGuide\s*\(file\)/, 'h3c_timeline.js must define recordManualGuide(file)');
-    assert.match(timelineSrc, /recordManualGuide:\s*file\s*=>\s*this\.recordManualGuide\(file\)/, 'h3c_timeline.js must expose recordManualGuide on editor host');
-
     const { STUDIO_SHORTCUTS } = await import('../../web/h3c_studio.mjs');
     const shiftGEntry = STUDIO_SHORTCUTS.flatMap((g) => g.items).find(
       (item) => item.keys.join('+') === 'Shift+G',
@@ -2857,12 +2854,31 @@ test('Grab Frame transport action: enables without In/Out range, supports access
     assert.equal(studio.grabFrameMenu.hidden, true, 'Studio.key Escape closes open Grab frame menu');
     assert.equal(document.activeElement, grabBtn, 'Studio.key Escape restores focus to trigger button');
 
-    // 3) Track anchor downloads and mock host helpers
+    // 3) Track anchor downloads, announcements, commits, undoSteps, and mock host helpers
     const downloads = [];
     const extractedPayloads = [];
-    const recordedGuides = [];
-    const importedGuides = [];
+    const uploadedPictures = [];
+    const revokedUrls = [];
+    const scheduledRevokes = [];
+    const announcements = [];
+    let undoSteps = 0;
+    let commitCount = 0;
     let nextExtractDeferred = null;
+
+    const origCommit = editor.commit.bind(editor);
+    editor.commit = (...args) => {
+      commitCount += 1;
+      return origCommit(...args);
+    };
+    editor.host.undoStep = () => { undoSteps += 1; };
+
+    const origAnnounce = studio.announcer?.announce?.bind(studio.announcer);
+    if (studio.announcer) {
+      studio.announcer.announce = (text, opts) => {
+        announcements.push({ text, opts });
+        return origAnnounce?.(text, opts);
+      };
+    }
 
     editor.host.extractPatchFrame = async (payload) => {
       extractedPayloads.push(payload);
@@ -2879,13 +2895,9 @@ test('Grab Frame transport action: enables without In/Out range, supports access
         height: 720,
       };
     };
-    editor.host.recordManualGuide = (file) => {
-      recordedGuides.push(file);
-      return file;
-    };
-    editor.host.importGuide = async (file) => {
-      importedGuides.push(file);
-      return { filename: 'uploaded_canvas.png', subfolder: 'h3_previews', type: 'output' };
+    editor.host.uploadPicture = async (file) => {
+      uploadedPictures.push(file);
+      return { file: { filename: 'uploaded_canvas.png', subfolder: 'h3_pictures', type: 'input' } };
     };
 
     const canvasCalls = [];
@@ -2913,7 +2925,14 @@ test('Grab Frame transport action: enables without In/Out range, supports access
       return node;
     };
     URL.createObjectURL = () => 'blob:grab-frame-test';
-    URL.revokeObjectURL = () => {};
+    URL.revokeObjectURL = (url) => { revokedUrls.push(url); };
+    globalThis.setTimeout = (fn, ms, ...args) => {
+      if (ms === 1000) {
+        scheduledRevokes.push({ fn, ms });
+        return { unref() {} };
+      }
+      return origSetTimeout(fn, ms, ...args);
+    };
 
     // Download PNG via extractPatchFrame with trim_in (playhead=15, trim_in=10 => frame=25)
     const dlFile = await studio.grabCurrentFrame({ mode: 'download' });
@@ -2925,7 +2944,8 @@ test('Grab Frame transport action: enables without In/Out range, supports access
     assert.equal(downloads[0].download, 'clip_1_f25.png');
     assert.match(downloads[0].href, /grab_a_f25\.png/);
     assert.match(studio.pinNote.textContent, /Downloaded Clip 1 frame f25/);
-    assert.equal(studio.pinNote.hidden, false);
+    assert.match(studio.writerMessage.textContent, /Downloaded Clip 1 frame f25/, 'confirmation surfaces in visible Studio toast for Expanded Timeline');
+    assert.ok(announcements.some((a) => /Downloaded Clip 1 frame f25/.test(a.text) && a.opts?.politeness === 'polite'), 'confirmation announced via live announcer');
 
     // Clamp clip-local frame to [0, played - 1] when playhead is at end of trimmed clip
     const savedClipB = editor.state.boxes.pop();
@@ -2940,13 +2960,34 @@ test('Grab Frame transport action: enables without In/Out range, supports access
     editor.state.boxes[0].trim_out = 60;
     editor.playheadFrame = 15;
 
-    // 4) Save to Stills uses recordManualGuide without duplicate importGuide upload
+    // 4) Save to Stills saves directly into serialized state.pictures with commit + undo, without duplicate upload
+    const commitsBefore = commitCount;
+    const undoBefore = undoSteps;
     const savedFile = await studio.grabCurrentFrame({ mode: 'stills' });
     assert.equal(savedFile.filename, 'grab_a_f25.png');
-    assert.equal(recordedGuides.length, 1);
-    assert.equal(recordedGuides[0].filename, 'grab_a_f25.png');
-    assert.equal(importedGuides.length, 0, 'Save to Stills for extracted clip frame must not re-upload via importGuide');
-    assert.match(studio.pinNote.textContent, /Saved Clip 1 frame f25 to Stills/);
+    assert.equal(savedFile.slot, 'image17');
+    assert.equal(uploadedPictures.length, 0, 'Save to Stills for extracted clip frame must not re-upload');
+    assert.equal(editor.state.pictures.length, 1);
+    assert.equal(editor.state.pictures[0].slot, 'image17');
+    assert.equal(editor.state.pictures[0].file.filename, 'grab_a_f25.png');
+    assert.equal(editor.state.pictures[0].title, 'Clip 1 · f25');
+    assert.equal(commitCount, commitsBefore + 1, 'Save to Stills must commit timeline state');
+    assert.equal(undoSteps, undoBefore + 1, 'Save to Stills must record an undo step');
+    assert.match(studio.writerMessage.textContent, /Saved Clip 1 frame f25 to Stills \(@image17\)/);
+
+    // Read-only timeline disables Save to Stills while keeping Download PNG enabled
+    editor.state.requires = ['future-feature-x'];
+    studio.syncTransport();
+    assert.equal(studio.grabFrameSaveItem.disabled, true, 'Save to Stills disabled on read-only timeline');
+    assert.equal(studio.grabFrameDownloadItem.disabled, false, 'Download PNG stays enabled on read-only timeline');
+    const roSaved = await studio.grabCurrentFrame({ mode: 'stills' });
+    assert.equal(roSaved, null, 'Save to Stills rejected on read-only timeline');
+    assert.equal(editor.state.pictures.length, 1, 'read-only Save to Stills must not mutate state.pictures');
+    const roDl = await studio.grabCurrentFrame({ mode: 'download' });
+    assert.equal(roDl.filename, 'grab_a_f25.png', 'Download PNG still works on read-only timeline');
+    delete editor.state.requires;
+    studio.syncTransport();
+    assert.equal(studio.grabFrameSaveItem.disabled, false, 'Save to Stills re-enables when editable');
 
     // 5) Busy flag guards concurrent grabs
     let resolveDeferred;
@@ -2961,7 +3002,8 @@ test('Grab Frame transport action: enables without In/Out range, supports access
     assert.equal(studio._grabFrameBusy, false);
     assert.equal(grabBtn.disabled, false);
 
-    // 6) Unrendered clip / join bridge fallback: disabled with clear tooltip when no ready video, canvas capture when video is ready
+    // 6) Unrendered clip + ready events (loadeddata / canplay / emptied) + deferred URL.revokeObjectURL
+    studio.showVideo('/view?filename=preview.mp4', { view: 'full', box: 'a' });
     editor.playheadFrame = 60; // inside unrendered clip 'b' (50..106)
     const video = studio.activeVideo();
     assert.ok(video);
@@ -2972,63 +3014,155 @@ test('Grab Frame transport action: enables without In/Out range, supports access
     assert.equal(grabBtn.disabled, true, 'disabled on unrendered clip when video is not ready');
     assert.match(grabBtn.title, /unavailable/i, 'disabled button exposes clear tooltip');
 
-    // Now make active <video> ready -> canvas fallback activates for both Download PNG and Save to Stills
-    video.readyState = 4;
+    // Video finishes loading first frame -> loadeddata event automatically re-enables Grab frame
+    video.readyState = 2;
     video.videoWidth = 640;
     video.videoHeight = 360;
-    studio.syncTransport();
-    assert.equal(grabBtn.disabled, false, 'enabled via canvas fallback when active video is ready');
+    video.dispatchEvent({ type: 'loadeddata' });
+    assert.equal(grabBtn.disabled, false, 'loadeddata re-enables grab-frame without manual scrub');
+
+    // emptied disables it again; canplay re-enables it
+    video.readyState = 0;
+    video.dispatchEvent({ type: 'emptied' });
+    assert.equal(grabBtn.disabled, true, 'emptied disables grab-frame');
+    video.readyState = 3;
+    video.dispatchEvent({ type: 'canplay' });
+    assert.equal(grabBtn.disabled, false, 'canplay re-enables grab-frame');
 
     const prevExtractCount = extractedPayloads.length;
+    const revokesBefore = revokedUrls.length;
+    const scheduledBefore = scheduledRevokes.length;
     const canvasDl = await studio.grabCurrentFrame({ mode: 'download' });
     assert.equal(canvasDl.source, 'canvas');
     assert.equal(extractedPayloads.length, prevExtractCount, 'canvas fallback must not call extractPatchFrame');
     assert.equal(canvasCalls.length, 1);
     assert.equal(downloads.at(-1).download, 'frame_f60.png');
     assert.equal(downloads.at(-1).href, 'blob:grab-frame-test');
+    assert.equal(revokedUrls.length, revokesBefore, 'URL.revokeObjectURL must NOT be called synchronously after anchor.click()');
+    assert.equal(scheduledRevokes.length, scheduledBefore + 1, 'URL.revokeObjectURL must be deferred via setTimeout(..., 1000)');
+    scheduledRevokes.at(-1).fn();
+    assert.equal(revokedUrls.at(-1), 'blob:grab-frame-test', 'deferred timer revokes object URL');
 
+    // Canvas Save to Stills uploads via uploadPicture and saves into state.pictures
     const canvasSaved = await studio.grabCurrentFrame({ mode: 'stills' });
     assert.equal(canvasSaved.filename, 'uploaded_canvas.png');
-    assert.equal(importedGuides.length, 1, 'canvas Save to Stills uploads via importGuide');
-    assert.match(studio.pinNote.textContent, /Saved frame f60 to Stills/);
+    assert.equal(canvasSaved.slot, 'image18');
+    assert.equal(uploadedPictures.length, 1, 'canvas Save to Stills uploads via uploadPicture');
+    assert.equal(editor.state.pictures.length, 2);
+    assert.equal(editor.state.pictures[1].slot, 'image18');
+    assert.equal(editor.state.pictures[1].title, 'Frame f60');
 
-    // Join bridge view also uses canvas fallback instead of clip extraction
-    studio.view = 'bridge';
-    editor.playheadFrame = 15;
-    const bridgeDl = await studio.grabCurrentFrame({ mode: 'download' });
-    assert.equal(bridgeDl.source, 'canvas');
-    assert.equal(extractedPayloads.length, prevExtractCount, 'bridge view must use canvas fallback');
+    // 7) View / layer / box / SequencePlayer gap / ComparePlayer videoA fallback rules
+    editor.playheadFrame = 15; // playhead is on rendered clip 'a'
+    for (const nonBaseView of ['chosen', 'candidate', 'bridge', 'compare']) {
+      studio.view = nonBaseView;
+      const before = extractedPayloads.length;
+      const res = await studio.grabCurrentFrame({ mode: 'download' });
+      assert.equal(res.source, 'canvas', `${nonBaseView} view must use canvas capture, not extractPatchFrame`);
+      assert.equal(extractedPayloads.length, before, `${nonBaseView} view must not call extractPatchFrame`);
+    }
+
+    // Non-base video layer in take view uses canvas capture
+    studio.view = 'take';
+    const origPickedLayer = editor.pickedLayer;
+    editor.pickedLayer = () => ({ id: 'layer-1' });
+    const beforeLayer = extractedPayloads.length;
+    const layerRes = await studio.grabCurrentFrame({ mode: 'download' });
+    assert.equal(layerRes.source, 'canvas', 'non-base video layer must use canvas capture');
+    assert.equal(extractedPayloads.length, beforeLayer);
+    editor.pickedLayer = origPickedLayer;
+
+    // Mismatched take view (displayed box 'b' while playhead is on clip 'a') uses canvas capture
+    video.dataset.view = 'take';
+    video.dataset.box = 'b';
+    const beforeMismatch = extractedPayloads.length;
+    const mismatchRes = await studio.grabCurrentFrame({ mode: 'download' });
+    assert.equal(mismatchRes.source, 'canvas', 'mismatched take box must use canvas capture');
+    assert.equal(extractedPayloads.length, beforeMismatch);
+    video.dataset.box = 'a';
+
+    // SequencePlayer on a gap segment returns null from _activeCaptureVideo and _resolveClipGrabTarget
+    const origIsSeq = studio._isSequenceMounted.bind(studio);
+    const origSeqPlayer = studio.sequencePlayer;
+    studio.view = 'full';
+    studio._isSequenceMounted = () => true;
+    studio.sequencePlayer = {
+      _gapOverlay: { hidden: false },
+      _segments: [{ kind: 'gap' }],
+      _activeIndex: 0,
+      _activeSlot: () => video,
+    };
+    assert.equal(studio._activeCaptureVideo(), null, 'SequencePlayer on gap must not expose capture video');
+    assert.equal(studio._resolveClipGrabTarget(), null, 'SequencePlayer on gap must not resolve clip target');
+    studio.syncTransport();
+    assert.equal(grabBtn.disabled, true, 'Grab frame disabled on SequencePlayer gap');
+    studio._isSequenceMounted = origIsSeq;
+    studio.sequencePlayer = origSeqPlayer;
+
+    // ComparePlayer falls back to videoA when videoB readyState < 2
+    const origIsCmp = studio._isCompareMounted.bind(studio);
+    const origCmpPlayer = studio.comparePlayer;
+    const fakeVideoA = { readyState: 4, videoWidth: 640, videoHeight: 360 };
+    const fakeVideoB = { readyState: 1, videoWidth: 640, videoHeight: 360 };
+    studio.view = 'compare';
+    studio._isCompareMounted = () => true;
+    studio.comparePlayer = { videoA: fakeVideoA, videoB: fakeVideoB };
+    assert.equal(studio._activeCaptureVideo(), fakeVideoA, 'ComparePlayer falls back to videoA when videoB is not ready');
+    studio._isCompareMounted = origIsCmp;
+    studio.comparePlayer = origCmpPlayer;
     studio.view = 'full';
 
-    // Canvas CORS SecurityError surfaces clear message and resets busy flag
+    // Canvas CORS SecurityError surfaces clear message via assertive announcer and resets busy flag
     canvasSecurityError = true;
     editor.playheadFrame = 60;
     const corsRes = await studio.grabCurrentFrame({ mode: 'download' });
     assert.equal(corsRes, null);
     assert.equal(studio._grabFrameBusy, false, 'busy flag must not stay stuck after CORS error');
-    assert.match(studio.pinNote.textContent, /CORS/i);
+    assert.match(studio.writerMessage.textContent, /CORS/i);
+    assert.ok(announcements.some((a) => /CORS/i.test(a.text) && a.opts?.politeness === 'assertive'), 'CORS error announced assertively');
     canvasSecurityError = false;
 
-    // 7) Shift+G keyboard shortcut triggers Download PNG, respecting input-focus and modal guards
+    // 8) In-flight async grab bails cleanly when Studio closes / switches host
+    editor.playheadFrame = 15;
+    let resolveStale;
+    nextExtractDeferred = new Promise((resolve) => { resolveStale = resolve; });
+    const picsBeforeStale = editor.state.pictures.length;
+    const dlBeforeStale = downloads.length;
+    const staleGrab = studio.grabCurrentFrame({ mode: 'stills' });
+    assert.equal(studio._grabFrameBusy, true);
+    const savedHost = studio.host;
+    studio.root.hidden = true;
+    studio.host = null;
+    resolveStale({ ok: true, file: { filename: 'stale.png', subfolder: 'h3_previews', type: 'output' } });
+    const staleResult = await staleGrab;
+    assert.equal(staleResult, null, 'in-flight grab must bail cleanly when host changes or Studio hides');
+    assert.equal(editor.state.pictures.length, picsBeforeStale, 'stale grab must not mutate state.pictures');
+    assert.equal(downloads.length, dlBeforeStale, 'stale grab must not trigger downloads');
+    assert.equal(studio._grabFrameBusy, false, 'busy flag resets cleanly on stale bail');
+    studio.host = savedHost;
+    studio.root.hidden = false;
+
+    // 9) Shift+G keyboard shortcut triggers Download PNG, respecting input-focus and modal guards
     editor.playheadFrame = 15;
     const beforeShortcutExtracts = extractedPayloads.length;
     studio.key(makeKeyEvent('G', studio.root, { shiftKey: true }));
-    await new Promise((r) => setTimeout(r, 0));
+    await new Promise((r) => origSetTimeout(r, 0));
     assert.equal(extractedPayloads.length, beforeShortcutExtracts + 1, 'Shift+G triggers Download PNG');
 
     // Blocked in text input
     const input = document.createElement('input');
     studio.key(makeKeyEvent('G', input, { shiftKey: true }));
-    await new Promise((r) => setTimeout(r, 0));
+    await new Promise((r) => origSetTimeout(r, 0));
     assert.equal(extractedPayloads.length, beforeShortcutExtracts + 1, 'Shift+G blocked when input is focused');
 
     // Blocked when modal is open
     studio.openShortcutsDialog();
     studio.key(makeKeyEvent('G', studio.root, { shiftKey: true }));
-    await new Promise((r) => setTimeout(r, 0));
+    await new Promise((r) => origSetTimeout(r, 0));
     assert.equal(extractedPayloads.length, beforeShortcutExtracts + 1, 'Shift+G blocked when shortcuts modal is open');
     studio.closeShortcutsDialog();
   } finally {
+    globalThis.setTimeout = origSetTimeout;
     document.createElement = origCreateElement;
     URL.createObjectURL = origCreateObjectURL;
     URL.revokeObjectURL = origRevokeObjectURL;

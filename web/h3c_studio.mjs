@@ -12,6 +12,7 @@ import { templateRow } from './h3c_templates.mjs?v=f06546885f92';
 import { ideaImagesRow } from './h3c_idea_images.mjs?v=b10b65eca288';
 import { formatCastChanges } from './h3c_story_client.mjs?v=55d9da64a690';
 import { addBox, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, removeBridge, renderedFrames, serialize, soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=0c9411b835d6';
+import { addPictures } from './h3c_pictures.mjs?v=b4f3988d13dd';
 import * as tracks from './h3c_tracks.mjs?v=4b50c85b60ed';
 
 import { draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=11a534247514';
@@ -1686,6 +1687,7 @@ export class Studio {
       isEnabled: (snap) => this._canQuickCreateRangePatch(snap),
     });
     this._grabFrameBusy = false;
+    this._grabFrameToken = 0;
     this._grabFrameMenuBinding = null;
     this._onGrabFrameMenuOutside = null;
     this.grabFrameMenu = el('div', 'h3c-tr-menu');
@@ -1701,8 +1703,9 @@ export class Studio {
     );
     this.grabFrameSaveItem = button(
       'Save to Stills',
-      'Save the current frame to Stills guides',
+      'Save the current frame to Pictures / Stills (@image17+)',
       () => {
+        if (this.grabFrameSaveItem?.disabled) return;
         this.closeGrabFrameMenu();
         this.grabCurrentFrame({ mode: 'stills' });
       },
@@ -5541,6 +5544,8 @@ export class Studio {
     this.emptyImportMismatch = null;
     this.closeExportMenu?.();
     this.closeGrabFrameMenu?.();
+    this._grabFrameToken = (this._grabFrameToken ?? 0) + 1;
+    this._grabFrameBusy = false;
     this.closeExportDialog?.();
     this.closeExportConfirmDialog?.(false);
     this._continuousExportNotice = null;
@@ -7311,8 +7316,30 @@ export class Studio {
     }
   }
 
+  _announceGrabStatus(message, { error = false, autoHideMs = 5000 } = {}) {
+    const text = String(message || '');
+    this._setPinNote(text);
+    if (!text) return;
+    if (typeof this.showActivity === 'function') {
+      this.showActivity({ text, error, autoHideMs: error ? 0 : autoHideMs });
+    } else {
+      this.announcer?.announce?.(text, { politeness: error ? 'assertive' : 'polite' });
+    }
+  }
+
+  _syncGrabFrameMenuItems() {
+    const isReadOnly = Boolean(this.host?.editor?.readOnly?.length);
+    if (this.grabFrameSaveItem) {
+      this.grabFrameSaveItem.disabled = isReadOnly;
+      this.grabFrameSaveItem.title = isReadOnly
+        ? 'Saving to Stills is disabled on read-only timelines'
+        : 'Save the current frame to Pictures / Stills (@image17+)';
+    }
+  }
+
   openGrabFrameMenu() {
     if (!this.grabFrameMenu || !this.grabFrameButton || this.grabFrameButton.disabled) return;
+    this._syncGrabFrameMenuItems();
     this._grabFrameMenuBinding?.destroy?.({ restoreFocus: false });
     this._grabFrameMenuBinding = null;
     this.grabFrameMenu.hidden = false;
@@ -7353,28 +7380,54 @@ export class Studio {
     else this.closeGrabFrameMenu({ restoreFocus: true });
   }
 
-  _activeCaptureVideo() {
-    let video = null;
-    if (this._isSequenceMounted()) {
-      video = this.sequencePlayer?._activeSlot?.() ?? null;
-    } else if (this._isCompareMounted()) {
-      video = this.comparePlayer?.videoB ?? this.comparePlayer?.videoA ?? null;
-    } else {
-      video = this.activeVideo();
-    }
-    if (!video) return null;
+  _isVideoReadyForCapture(video) {
+    if (!video) return false;
     const ready = Number(video.readyState);
     const width = Number(video.videoWidth);
     const height = Number(video.videoHeight);
-    if (ready >= 2 && width > 0 && height > 0) return video;
-    return null;
+    return ready >= 2 && width > 0 && height > 0;
+  }
+
+  _isSequenceOnGap() {
+    if (!this._isSequenceMounted()) return false;
+    const player = this.sequencePlayer;
+    if (!player) return false;
+    if (player._gapOverlay && !player._gapOverlay.hidden) return true;
+    const seg = player._segments?.[player._activeIndex];
+    if (seg?.kind === 'gap') return true;
+    return false;
+  }
+
+  _activeCaptureVideo() {
+    if (this._isSequenceMounted()) {
+      if (this._isSequenceOnGap()) return null;
+      const video = this.sequencePlayer?._activeSlot?.() ?? null;
+      return this._isVideoReadyForCapture(video) ? video : null;
+    }
+    if (this._isCompareMounted()) {
+      const videoB = this.comparePlayer?.videoB ?? null;
+      if (this._isVideoReadyForCapture(videoB)) return videoB;
+      const videoA = this.comparePlayer?.videoA ?? null;
+      if (this._isVideoReadyForCapture(videoA)) return videoA;
+      return null;
+    }
+    const video = this.activeVideo();
+    return this._isVideoReadyForCapture(video) ? video : null;
   }
 
   _resolveClipGrabTarget() {
-    if (this.view === 'bridge') return null;
+    if (this._isCompareMounted()) return null;
+    const view = this.view ?? 'take';
+    if (view !== 'full' && view !== 'take') return null;
+    if (view === 'full' && this._isSequenceOnGap()) return null;
     const editor = this.host?.editor;
     const boxes = editor?.state?.boxes;
     if (!boxes?.length) return null;
+    const activeVideo = this._isSequenceMounted() ? null : this.activeVideo();
+    if (activeVideo?.dataset?.view && !['full', 'take'].includes(activeVideo.dataset.view)) {
+      return null;
+    }
+    if (view === 'take' && editor.pickedLayer?.()) return null;
     const globalFrame = this.currentPlayheadFrame();
     if (!Number.isFinite(globalFrame)) return null;
     const duration = (item, i) => visibleFrames(editor.state, i);
@@ -7386,6 +7439,10 @@ export class Studio {
       if (last && globalFrame === last.end) span = last;
     }
     if (!span?.id) return null;
+    if (view === 'take') {
+      const displayedBoxId = activeVideo?.dataset?.box || boxes[editor.selected]?.id || null;
+      if (displayedBoxId && span.id !== displayedBoxId) return null;
+    }
     const boxIndex = boxes.findIndex((b) => b.id === span.id);
     if (boxIndex < 0 || !editor.isClipRendered?.(boxIndex)) return null;
     const box = boxes[boxIndex];
@@ -7406,6 +7463,19 @@ export class Studio {
     if (this._grabFrameBusy) return 'Grabbing frame…';
     if (this._canGrabFrame()) return 'Grab current frame as PNG or save to Stills (Shift+G to download PNG)';
     return 'Grab frame unavailable: move playhead onto a rendered clip or load a video first';
+  }
+
+  _saveGrabbedFrameToPictures(editor, file, title) {
+    if (!editor?.state || !file?.filename) {
+      throw new Error('Could not save grabbed frame to Stills.');
+    }
+    const [slot] = addPictures(editor.state, [{ file }]);
+    const picture = editor.state.pictures?.find((item) => item.slot === slot);
+    if (picture && title) picture.title = title;
+    editor.commit?.();
+    editor.host?.undoStep?.();
+    editor.renderRefmods?.();
+    return slot;
   }
 
   async _extractClipFrame(editor, boxId, frame) {
@@ -7486,55 +7556,68 @@ export class Studio {
 
   async grabCurrentFrame({ mode = 'download' } = {}) {
     if (this._grabFrameBusy) return null;
-    const editor = this.host?.editor;
+    const host = this.host;
+    if (!host || this.root?.hidden) return null;
+    const editor = host.editor;
+    if (mode === 'stills' && editor?.readOnly?.length) {
+      this._announceGrabStatus('Saving to Stills is unavailable on read-only timelines.', { error: true });
+      return null;
+    }
     const clipTarget = this._resolveClipGrabTarget();
     const videoEl = clipTarget ? null : this._activeCaptureVideo();
     if (!clipTarget && !videoEl) {
-      this._setPinNote('No rendered clip or loaded video frame available to grab.');
+      this._announceGrabStatus('No rendered clip or loaded video frame available to grab.', { error: true });
       return null;
     }
+    const token = (this._grabFrameToken = (this._grabFrameToken ?? 0) + 1);
+    const isStale = () => this._grabFrameToken !== token || this.host !== host || Boolean(this.root?.hidden);
     this._grabFrameBusy = true;
     this.syncTransport?.();
-    this._setPinNote(mode === 'stills' ? 'Saving frame to Stills…' : 'Grabbing frame…');
+    this._announceGrabStatus(mode === 'stills' ? 'Saving frame to Stills…' : 'Grabbing frame…', { autoHideMs: 0 });
     try {
       if (clipTarget) {
         const extracted = await this._extractClipFrame(editor, clipTarget.box.id, clipTarget.frame);
+        if (isStale()) return null;
         if (mode === 'stills') {
-          if (typeof editor.host?.recordManualGuide === 'function') {
-            editor.host.recordManualGuide(extracted.file);
-          } else if (typeof this.host?.recordManualGuide === 'function') {
-            this.host.recordManualGuide(extracted.file);
-          }
-          this._setPinNote(`Saved Clip ${clipTarget.clipNum} frame f${clipTarget.frame} to Stills.`);
-          return extracted.file;
+          const slot = this._saveGrabbedFrameToPictures(editor, extracted.file, `Clip ${clipTarget.clipNum} · f${clipTarget.frame}`);
+          this._announceGrabStatus(`Saved Clip ${clipTarget.clipNum} frame f${clipTarget.frame} to Stills (@${slot}).`);
+          return { ...extracted.file, slot };
         }
-        const url = this.host?.viewUrl?.(extracted.file)
+        const url = host.viewUrl?.(extracted.file)
           ?? editor.host?.viewUrl?.(extracted.file)
           ?? this._defaultViewUrl(extracted.file);
         this._downloadFileUrl(url, `clip_${clipTarget.clipNum}_f${clipTarget.frame}.png`);
-        this._setPinNote(`Downloaded Clip ${clipTarget.clipNum} frame f${clipTarget.frame} as PNG.`);
+        this._announceGrabStatus(`Downloaded Clip ${clipTarget.clipNum} frame f${clipTarget.frame} as PNG.`);
         return extracted.file;
       }
 
       const frameNum = Math.max(0, this.currentPlayheadFrame());
       const filename = `frame_f${frameNum}.png`;
       const { blob, dataUrl } = await this._captureVideoFramePng(videoEl);
+      if (isStale()) return null;
       if (mode === 'stills') {
-        const importGuide = editor?.host?.importGuide ?? this.host?.importGuide;
-        if (typeof importGuide !== 'function') {
+        const uploadPicture = editor?.host?.uploadPicture ?? host.uploadPicture;
+        const importGuide = editor?.host?.importGuide ?? host.importGuide;
+        if (typeof uploadPicture !== 'function' && typeof importGuide !== 'function') {
           throw new Error('Saving to Stills is unavailable.');
         }
         let uploadBlob = blob;
         if (!uploadBlob && dataUrl && typeof globalThis.fetch === 'function') {
           uploadBlob = await (await globalThis.fetch(dataUrl)).blob();
+          if (isStale()) return null;
         }
         if (!uploadBlob) throw new Error('Could not encode video frame for Stills import.');
         const fileObj = typeof File === 'function'
           ? new File([uploadBlob], filename, { type: 'image/png' })
           : uploadBlob;
-        const imported = await importGuide(fileObj);
-        this._setPinNote(`Saved frame f${frameNum} to Stills.`);
-        return imported;
+        const uploaded = typeof uploadPicture === 'function'
+          ? await uploadPicture(fileObj)
+          : await importGuide(fileObj);
+        if (isStale()) return null;
+        const savedFile = uploaded?.file ?? uploaded;
+        const slot = this._saveGrabbedFrameToPictures(editor, savedFile, `Frame f${frameNum}`);
+        this._announceGrabStatus(`Saved frame f${frameNum} to Stills (@${slot}).`);
+        return { ...savedFile, slot };
       }
 
       if (blob && typeof URL?.createObjectURL === 'function') {
@@ -7542,24 +7625,28 @@ export class Studio {
         try {
           this._downloadFileUrl(objectUrl, filename);
         } finally {
-          URL.revokeObjectURL?.(objectUrl);
+          const revokeTimer = setTimeout(() => URL.revokeObjectURL?.(objectUrl), 1000);
+          revokeTimer?.unref?.();
         }
       } else if (dataUrl) {
         this._downloadFileUrl(dataUrl, filename);
       } else {
         throw new Error('Could not create PNG download URL.');
       }
-      this._setPinNote(`Downloaded frame f${frameNum} as PNG.`);
+      this._announceGrabStatus(`Downloaded frame f${frameNum} as PNG.`);
       return { filename, source: 'canvas' };
     } catch (error) {
+      if (isStale()) return null;
       const msg = error?.name === 'SecurityError'
         ? 'Cannot capture video frame due to cross-origin (CORS) restrictions.'
         : (error?.message ?? String(error));
-      this._setPinNote(msg);
+      this._announceGrabStatus(msg, { error: true });
       return null;
     } finally {
-      this._grabFrameBusy = false;
-      this.syncTransport?.();
+      if (this._grabFrameToken === token) {
+        this._grabFrameBusy = false;
+        if (!isStale()) this.syncTransport?.();
+      }
     }
   }
 
@@ -7589,6 +7676,7 @@ export class Studio {
       hasClip: Boolean(editor?.state?.boxes?.length),
       readOnly: Boolean(editor?.readOnly?.length),
     });
+    this._syncGrabFrameMenuItems();
     if (this.grabFrameButton?.disabled && this.grabFrameMenu && !this.grabFrameMenu.hidden) {
       this.closeGrabFrameMenu();
     }
@@ -8585,6 +8673,10 @@ export class Studio {
         else prev.release?.();
       }
       this.sequencePlayer = player;
+      const syncReady = () => this.syncTransport?.();
+      for (const slot of player._slots ?? []) {
+        for (const type of ['loadeddata', 'canplay', 'emptied']) slot?.addEventListener?.(type, syncReady);
+      }
       this.setScreen(player.root);
     }
     this.syncVideoLoop(player);
@@ -8641,6 +8733,10 @@ export class Studio {
         onWipeChange: (wipe) => { this._compareWipe = wipe; },
       });
       this.comparePlayer = player;
+      const syncReady = () => this.syncTransport?.();
+      for (const media of [player.videoA, player.videoB]) {
+        for (const type of ['loadeddata', 'canplay', 'emptied']) media?.addEventListener?.(type, syncReady);
+      }
       this.setScreen(player.root);
       mountedFresh = true;
     } else {
@@ -8702,6 +8798,8 @@ export class Studio {
     // The playhead follows the video: on each frame while it plays, and whenever it seeks.
     const sync = () => this.syncPlayhead(video);
     for (const type of ['loadedmetadata', 'timeupdate', 'seeking', 'seeked']) video.addEventListener(type, sync);
+    const syncReady = () => this.syncTransport?.();
+    for (const type of ['loadeddata', 'canplay', 'emptied']) video.addEventListener(type, syncReady);
     video.addEventListener('pause', () => {
       const wasShuttle = (this.shuttleSpeed ?? 0) > 1;
       if ((this.shuttleSpeed ?? 0) > 0) this.shuttleSpeed = 0;
