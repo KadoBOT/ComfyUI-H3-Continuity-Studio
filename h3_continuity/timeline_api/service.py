@@ -478,10 +478,10 @@ class TimelineAPI:
         if not isinstance(body, dict):
             raise APIError("invalid_request", "Export request must be a JSON object.", status=400)
         kind = str(body.get("kind") or "video").lower()
-        if kind not in ("video", "stems", "interchange"):
+        if kind not in ("video", "stems", "interchange", "subtitles"):
             raise APIError(
                 "invalid_request",
-                f"Unsupported export kind {kind!r}; choose 'video', 'stems', or 'interchange'.",
+                f"Unsupported export kind {kind!r}; choose 'video', 'stems', 'interchange', or 'subtitles'.",
                 status=400,
             )
         expected_revision = body.get("expected_revision")
@@ -500,6 +500,33 @@ class TimelineAPI:
             "created": datetime.datetime.now(datetime.timezone.utc).isoformat(),
         }
         native = _native_body(project)
+
+        if kind == "subtitles":
+            subtitle_fields = ("format", "source", "include_speakers", "in_frame", "out_frame")
+            req = {**native, **{k: body[k] for k in subtitle_fields if k in body and body[k] is not None}}
+            res = timeline_node.request_export_subtitles(req)
+            if not res.get("ok"):
+                raise APIError("export_failed", res.get("error", "Subtitle export failed."), status=422)
+            artifact = self.artifacts.snapshot(
+                project,
+                export_job,
+                res["view"],
+                expected_frames=0,
+                kind=f"subtitles_{res['format']}",
+            )
+            return {
+                "api_version": 1,
+                "project_id": project_id,
+                "revision": project["revision"],
+                "kind": "subtitles",
+                "format": res["format"],
+                "source": res["source"],
+                "cues": res["cues"],
+                "include_speakers": res.get("include_speakers", False),
+                "in_frame": res.get("in_frame"),
+                "out_frame": res.get("out_frame"),
+                "artifact": artifact,
+            }
 
         if kind == "interchange":
             interchange_fields = ("format", "output_fps", "include_stems", "start_tc_frames", "media_path_mode")
@@ -562,6 +589,8 @@ class TimelineAPI:
             "quality", "profile", "container", "video_codec", "crf", "video_bitrate",
             "audio_format", "audio_bitrate", "audio_routing", "generated_gain_db",
             "soundtrack_gain_db", "audio_clip_protection", "export_stems", "stem_format",
+            "export_subtitles", "subtitle_format", "subtitle_source",
+            "subtitle_include_speakers", "burn_in_captions",
             "in_frame", "out_frame",
         )
         req = {**native, **{k: body[k] for k in video_fields if k in body and body[k] is not None}}
@@ -670,6 +699,21 @@ class TimelineAPI:
                     project, export_job, s_desc, expected_frames=0, kind=f"audio_stem_{item['role']}"
                 ),
             })
+        subtitle_artifacts = []
+        for item in rec.get("subtitles") or ():
+            sub_desc = {
+                "filename": item["file"],
+                "subfolder": f"h3_sequences/{project['sequence']}",
+                "type": "output",
+            }
+            subtitle_artifacts.append({
+                "format": item["format"],
+                "source": item.get("source"),
+                "cues": item.get("cues"),
+                "artifact": self.artifacts.snapshot(
+                    project, export_job, sub_desc, expected_frames=0, kind=f"subtitles_{item['format']}"
+                ),
+            })
         return {
             "api_version": 1,
             "project_id": project_id,
@@ -678,6 +722,7 @@ class TimelineAPI:
             "delivery": rec.get("delivery") or spec,
             "artifact": video_artifact,
             "stems": stem_artifacts,
+            "subtitles": subtitle_artifacts,
         }
 
 # static-configuration-interop-v1

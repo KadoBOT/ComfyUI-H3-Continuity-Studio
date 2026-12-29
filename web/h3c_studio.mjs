@@ -1557,10 +1557,18 @@ export class Studio {
       }, 'h3cx-export-interchange-btn h3cx-export-menu-item');
     this.exportInterchangeButton.setAttribute('role', 'menuitem');
     this.exportInterchangeButton.hidden = true;
+    this.exportSubtitlesButton = button('Export Subtitles (SRT / VTT)…',
+      'Export sequence-aligned SRT or WebVTT sidecar subtitles or burn captions into video',
+      () => {
+        this.closeExportMenu();
+        this.openExportDialog({focusSection: 'subtitles'});
+      }, 'h3cx-export-subtitles-btn h3cx-export-menu-item');
+    this.exportSubtitlesButton.setAttribute('role', 'menuitem');
+    this.exportSubtitlesButton.hidden = true;
     this.exportMenuWrap = el('div', 'h3cx-export-menu-wrap');
     this.exportMenuWrap.hidden = true;
     this.exportMenuButton = button('Export ▾',
-      'Export master MP4, Continuous Export, delivery presets, audio stems, or FCPXML / EDL interchange',
+      'Export master MP4, Continuous Export, delivery presets, audio stems, FCPXML / EDL, or SRT / WebVTT subtitles',
       () => this.toggleExportMenu(), 'h3cx-export-menu-btn');
     this.exportMenuButton.setAttribute('aria-haspopup', 'menu');
     this.exportMenuButton.setAttribute('aria-expanded', 'false');
@@ -1577,7 +1585,7 @@ export class Studio {
         return;
       }
       if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
-      const items = [this.exportMasterButton, this.continuousExportButton, this.exportDialogButton, this.exportInterchangeButton]
+      const items = [this.exportMasterButton, this.continuousExportButton, this.exportDialogButton, this.exportInterchangeButton, this.exportSubtitlesButton]
         .filter((item) => item && !item.hidden && !item.disabled);
       if (!items.length) return;
       event.preventDefault();
@@ -1587,7 +1595,7 @@ export class Studio {
         : items[(idx - 1 + items.length) % items.length];
       next?.focus?.();
     });
-    this.exportMenu.append(this.exportMasterButton, this.continuousExportButton, this.exportDialogButton, this.exportInterchangeButton);
+    this.exportMenu.append(this.exportMasterButton, this.continuousExportButton, this.exportDialogButton, this.exportInterchangeButton, this.exportSubtitlesButton);
     this.exportMenuWrap.append(this.exportMenuButton, this.exportMenu);
     this.takeButton = button('Clip take', 'Play the selected clip’s active take', () => this.setView('take'));
     viewTrack.append(this.fullButton, this.takeButton);
@@ -4122,7 +4130,7 @@ export class Studio {
       };
       document.addEventListener?.('pointerdown', this._onExportMenuOutside, true);
     }
-    const firstItem = [this.exportMasterButton, this.continuousExportButton, this.exportDialogButton, this.exportInterchangeButton]
+    const firstItem = [this.exportMasterButton, this.continuousExportButton, this.exportDialogButton, this.exportInterchangeButton, this.exportSubtitlesButton]
       .find((item) => item && !item.hidden && !item.disabled);
     firstItem?.focus?.();
   }
@@ -4349,6 +4357,10 @@ export class Studio {
       fcpxml: {id: 'fcpxml', label: 'Final Cut Pro XML (FCPXML 1.11)', extension: '.fcpxml', mime_type: 'application/xml', version: '1.11', available: true},
       edl: {id: 'edl', label: 'CMX 3600 EDL', extension: '.edl', mime_type: 'text/plain', version: 'CMX 3600', available: true},
     };
+    const defaultSubtitleFormats = {
+      srt: {id: 'srt', label: 'SubRip (.srt)', extension: '.srt', mime_type: 'application/x-subrip', available: true},
+      vtt: {id: 'vtt', label: 'WebVTT (.vtt)', extension: '.vtt', mime_type: 'text/vtt', available: true},
+    };
     const normalizeById = raw => {
       const map = {};
       if (Array.isArray(raw)) {
@@ -4368,6 +4380,8 @@ export class Studio {
     const codecs = Object.keys(parsedCodecs).length ? parsedCodecs : defaultCodecs;
     const parsedInterchangeFormats = normalizeById(caps?.interchange_formats);
     const interchangeFormats = Object.keys(parsedInterchangeFormats).length ? parsedInterchangeFormats : defaultInterchangeFormats;
+    const parsedSubtitleFormats = normalizeById(caps?.subtitle_formats);
+    const subtitleFormats = Object.keys(parsedSubtitleFormats).length ? parsedSubtitleFormats : defaultSubtitleFormats;
     const resolveCodecKey = raw => {
       if (!raw) return null;
       if (Object.prototype.hasOwnProperty.call(codecs, raw)) return raw;
@@ -4574,6 +4588,57 @@ export class Studio {
     );
     interchangeSection.append(interchangeGrid, includeStemsRow);
 
+    const subtitleFormatSelect = el('select');
+    subtitleFormatSelect.setAttribute('data-export-field', 'subtitle_format');
+    addOptions(subtitleFormatSelect, Object.entries(subtitleFormats).map(([key, f]) => [
+      key,
+      f.available === false ? `${f.label || key} (unavailable)` : (f.label || key),
+      f.available === false,
+    ]));
+    subtitleFormatSelect.value = Object.keys(subtitleFormats)[0] || 'srt';
+
+    const subtitleSourceSelect = el('select');
+    subtitleSourceSelect.setAttribute('data-export-field', 'subtitle_source');
+    addOptions(subtitleSourceSelect, [
+      ['both', 'Dialogue + Timed text'],
+      ['dialogue', 'Dialogue cues only'],
+      ['timed_text', 'Timed text only'],
+    ]);
+    subtitleSourceSelect.value = 'both';
+
+    const subtitleSpeakersCheckbox = Object.assign(el('input'), {type: 'checkbox', checked: false});
+    subtitleSpeakersCheckbox.setAttribute('data-export-field', 'subtitle_include_speakers');
+    const subtitleSpeakersRow = el('label', 'h3cx-autosave-row');
+    subtitleSpeakersRow.append(subtitleSpeakersCheckbox, el('span', null, 'Include speaker labels on dialogue cues'));
+
+    const exportSubtitlesCheckbox = Object.assign(el('input'), {type: 'checkbox', checked: false});
+    exportSubtitlesCheckbox.setAttribute('data-export-field', 'export_subtitles');
+    const exportSubtitlesRow = el('label', 'h3cx-autosave-row');
+    exportSubtitlesRow.append(exportSubtitlesCheckbox, el('span', null, 'Also export subtitle sidecar alongside video'));
+
+    const burnInCaptionsCheckbox = Object.assign(el('input'), {type: 'checkbox', checked: false});
+    burnInCaptionsCheckbox.setAttribute('data-export-field', 'burn_in_captions');
+    const burnInCaptionsRow = el('label', 'h3cx-autosave-row');
+    burnInCaptionsRow.append(burnInCaptionsCheckbox, el('span', null, 'Burn in open captions onto exported video frames'));
+
+    const subtitleCueNote = el('p', 'h3cx-note h3cx-export-subtitle-note');
+    subtitleCueNote.setAttribute('data-export-subtitle-note', '');
+
+    const subtitlesSection = el('div', 'h3cx-export-section');
+    subtitlesSection.append(el('h3', null, 'Subtitles & Captions (SRT / WebVTT)'));
+    const subtitlesGrid = el('div', 'h3cx-export-grid');
+    subtitlesGrid.append(
+      makeField('Subtitle format', subtitleFormatSelect),
+      makeField('Cue source', subtitleSourceSelect),
+    );
+    subtitlesSection.append(
+      subtitlesGrid,
+      subtitleSpeakersRow,
+      exportSubtitlesRow,
+      burnInCaptionsRow,
+      subtitleCueNote,
+    );
+
     const footer = el('div', 'h3cx-export-footer');
     const statusLine = el('p', 'h3cx-note h3cx-export-status-line');
     statusLine.setAttribute('role', 'status');
@@ -4609,6 +4674,38 @@ export class Studio {
           if (sa) resultsBox.append(sa);
         }
       }
+      for (const sub of dv?.subtitles || []) {
+        if (sub?.view) {
+          const fmtTag = String(sub.format || 'srt').toUpperCase();
+          const subLink = renderLink(`Subtitles (${fmtTag}): ${sub.file || sub.filename}`, sub.view, sub.file || sub.filename);
+          if (subLink) resultsBox.append(subLink);
+        }
+      }
+    };
+
+    const resolveSubtitleCueCounts = (status) => {
+      const fromStatus = status?.subtitle_cues;
+      if (fromStatus && typeof fromStatus === 'object') {
+        const dialogueCount = Math.max(0, Number(fromStatus.dialogue) || 0);
+        const timedTextCount = Math.max(0, Number(fromStatus.timed_text) || 0);
+        return {dialogue: dialogueCount, timed_text: timedTextCount, total: dialogueCount + timedTextCount};
+      }
+      const doc = editor?.doc ?? editor?.timeline ?? null;
+      if (doc && typeof doc === 'object') {
+        const dialogueCount = Array.isArray(doc.dialogue?.cues) ? doc.dialogue.cues.length : 0;
+        let timedTextCount = 0;
+        if (Array.isArray(doc.text_lanes) && doc.text_lanes.length) {
+          for (const lane of doc.text_lanes) {
+            if (lane?.attachment?.enabled && Array.isArray(lane.attachment.cues)) {
+              timedTextCount += lane.attachment.cues.length;
+            }
+          }
+        } else if (doc.timed_text?.enabled && Array.isArray(doc.timed_text.cues)) {
+          timedTextCount = doc.timed_text.cues.length;
+        }
+        return {dialogue: dialogueCount, timed_text: timedTextCount, total: dialogueCount + timedTextCount};
+      }
+      return {dialogue: 0, timed_text: 0, total: 0};
     };
 
     const collectOptions = () => {
@@ -4623,6 +4720,17 @@ export class Studio {
         export_stems: Boolean(stemsCheckbox.checked),
         stem_format: stemFormatSelect.value,
       };
+      if (exportSubtitlesCheckbox.checked) {
+        opts.export_subtitles = true;
+        opts.subtitle_format = subtitleFormatSelect.value;
+      }
+      if (burnInCaptionsCheckbox.checked) {
+        opts.burn_in_captions = true;
+      }
+      if (exportSubtitlesCheckbox.checked || burnInCaptionsCheckbox.checked) {
+        opts.subtitle_source = subtitleSourceSelect.value;
+        opts.subtitle_include_speakers = Boolean(subtitleSpeakersCheckbox.checked);
+      }
       if (!crfInput.disabled && crfInput.value !== '') {
         opts.crf = Number(crfInput.value);
       }
@@ -4637,21 +4745,50 @@ export class Studio {
     let pendingDelivery = false;
     let hasStemsOnlyResult = false;
     let hasInterchangeResult = false;
+    let hasSubtitlesResult = false;
     let lastRenderedDeliverySig = '';
+    let latestCueCounts = resolveSubtitleCueCounts(editor.status);
 
     const deliverySignature = (dv) => {
       if (!dv) return '';
       const stems = (dv.stems || []).map((s) => `${s?.role ?? ''}:${s?.file ?? ''}`).join(',');
-      return `${Boolean(dv.building)}|${dv.error || ''}|${dv.file?.filename || ''}|${stems}`;
+      const subs = (dv.subtitles || []).map((s) => `${s?.format ?? ''}:${s?.file ?? s?.filename ?? ''}`).join(',');
+      return `${Boolean(dv.building)}|${dv.error || ''}|${dv.file?.filename || ''}|${stems}|${subs}`;
     };
 
     let exportVideoBtn;
     let exportStemsBtn;
     let exportInterchangeBtn;
+    let exportSubtitlesBtn;
 
     const isSelectedInterchangeAvailable = () => {
       const spec = interchangeFormats[interchangeFormatSelect.value];
       return spec ? spec.available !== false : false;
+    };
+
+    const activeSubtitleCueCount = () => {
+      const src = subtitleSourceSelect.value;
+      if (src === 'dialogue') return latestCueCounts.dialogue;
+      if (src === 'timed_text') return latestCueCounts.timed_text;
+      return latestCueCounts.total;
+    };
+
+    const syncSubtitleState = () => {
+      const count = activeSubtitleCueCount();
+      const src = subtitleSourceSelect.value;
+      if (count <= 0) {
+        const msg = src === 'dialogue'
+          ? 'No bound dialogue cues available for subtitle export.'
+          : src === 'timed_text'
+            ? 'No enabled timed text cues available for subtitle export.'
+            : 'No dialogue or timed text cues available for subtitle export.';
+        setText(subtitleCueNote, msg);
+        subtitleCueNote.classList.add('is-warning');
+      } else {
+        setText(subtitleCueNote, `${count} subtitle cue${count === 1 ? '' : 's'} ready for export.`);
+        subtitleCueNote.classList.remove('is-warning');
+      }
+      updateBusyState();
     };
 
     const updateBusyState = () => {
@@ -4668,8 +4805,14 @@ export class Studio {
         exportInterchangeBtn.disabled = locked || !isSelectedInterchangeAvailable();
         exportInterchangeBtn.setAttribute('aria-busy', String(locked));
       }
+      if (exportSubtitlesBtn) {
+        exportSubtitlesBtn.disabled = locked || activeSubtitleCueCount() <= 0;
+        exportSubtitlesBtn.setAttribute('aria-busy', String(locked));
+      }
       progressEl.hidden = !locked;
     };
+
+    subtitleSourceSelect.addEventListener('change', syncSubtitleState);
 
     const syncInterchangeState = () => {
       const stemsAllowed = interchangeFormatSelect.value === 'fcpxml';
@@ -4680,6 +4823,8 @@ export class Studio {
     interchangeFormatSelect.addEventListener('change', syncInterchangeState);
 
     const syncFromStatus = (status, {initial = false} = {}) => {
+      latestCueCounts = resolveSubtitleCueCounts(status);
+      syncSubtitleState();
       if (requestActive) return;
       const dv = status?.delivery_video ?? null;
       const sig = deliverySignature(dv);
@@ -4687,6 +4832,7 @@ export class Studio {
         pendingDelivery = true;
         hasStemsOnlyResult = false;
         hasInterchangeResult = false;
+        hasSubtitlesResult = false;
         lastRenderedDeliverySig = sig;
         setStatusText('Encoding delivery video in background…');
         if (dv.file) renderDeliveryResults(dv);
@@ -4704,7 +4850,7 @@ export class Studio {
         return;
       }
       if (dv?.file) {
-        const shouldRender = pendingDelivery || initial || (!hasStemsOnlyResult && !hasInterchangeResult && sig !== lastRenderedDeliverySig);
+        const shouldRender = pendingDelivery || initial || (!hasStemsOnlyResult && !hasInterchangeResult && !hasSubtitlesResult && sig !== lastRenderedDeliverySig);
         pendingDelivery = false;
         if (shouldRender) {
           lastRenderedDeliverySig = sig;
@@ -4848,6 +4994,7 @@ export class Studio {
         }
         hasInterchangeResult = true;
         hasStemsOnlyResult = false;
+        hasSubtitlesResult = false;
         const clipCount = Number(res.clips ?? 0);
         const trackCount = Number(res.tracks ?? 0);
         const formatLabel = String(res.format || fmt).toUpperCase();
@@ -4868,11 +5015,55 @@ export class Studio {
       }
     });
 
+    exportSubtitlesBtn = button('Export SRT / VTT', 'Export UTF-8 SRT or WebVTT sidecar subtitles without re-encoding video', async () => {
+      if (requestActive || pendingDelivery || activeSubtitleCueCount() <= 0) return;
+      requestActive = true;
+      setStatusText('Exporting subtitles…');
+      resultsBox.textContent = '';
+      updateBusyState();
+      try {
+        const fmt = subtitleFormatSelect.value;
+        const payload = {
+          format: fmt,
+          source: subtitleSourceSelect.value,
+          include_speakers: Boolean(subtitleSpeakersCheckbox.checked),
+        };
+        if (scopeSelect.value === 'range' && markedRange) {
+          payload.in_frame = markedRange.inFrame;
+          payload.out_frame = markedRange.outFrame;
+        }
+        const res = await host.exportSubtitles?.(payload);
+        if (!res || res.ok === false) {
+          setStatusText(formatUserError(res?.error, 'Subtitle export failed.'), {error: true});
+          return;
+        }
+        hasSubtitlesResult = true;
+        hasStemsOnlyResult = false;
+        hasInterchangeResult = false;
+        const cueCount = Number(res.cues ?? 0);
+        const formatLabel = String(res.format || fmt).toUpperCase();
+        setStatusText(
+          `Exported ${formatLabel}: ${cueCount} cue${cueCount === 1 ? '' : 's'}.`,
+        );
+        if (res.view) {
+          const filename = res.filename || res.view.filename || `subtitles.${fmt}`;
+          const a = renderLink(`Download ${filename}`, res.view, filename);
+          if (a) resultsBox.append(a);
+        }
+        footer.scrollIntoView?.({block: 'nearest'});
+      } catch (error) {
+        setStatusText(formatUserError(error, 'Subtitle export failed.'), {error: true});
+      } finally {
+        requestActive = false;
+        updateBusyState();
+      }
+    });
+
     const actions = el('div', 'h3cx-export-actions');
     const closeBtn = button('Close', 'Close export dialog', () => this.closeExportDialog());
-    actions.append(closeBtn, exportStemsBtn, exportInterchangeBtn, exportVideoBtn);
+    actions.append(closeBtn, exportStemsBtn, exportInterchangeBtn, exportSubtitlesBtn, exportVideoBtn);
 
-    body.append(videoGrid, audioSection, interchangeSection, actions, footer);
+    body.append(videoGrid, audioSection, subtitlesSection, interchangeSection, actions, footer);
     dialog.append(header, body);
     dialog.addEventListener?.('cancel', (event) => {
       event.preventDefault?.();
@@ -4892,7 +5083,11 @@ export class Studio {
 
     this.exportDialog = dialog;
     this._exportDialogSync = (status) => syncFromStatus(status);
-    const initialFocusTarget = options?.focusSection === 'interchange' ? interchangeFormatSelect : profileSelect;
+    const initialFocusTarget = options?.focusSection === 'interchange'
+      ? interchangeFormatSelect
+      : options?.focusSection === 'subtitles'
+        ? subtitleFormatSelect
+        : profileSelect;
     const focusManager = createModalFocusManager({
       container: dialog,
       inertSiblingsOf: dialog,
@@ -4907,6 +5102,7 @@ export class Studio {
     syncFromStatus(editor.status, {initial: true});
     updateBusyState();
     if (options?.focusSection === 'interchange') interchangeSection.scrollIntoView?.({block: 'nearest'});
+    if (options?.focusSection === 'subtitles') subtitlesSection.scrollIntoView?.({block: 'nearest'});
     focusManager.activate({initialFocus: initialFocusTarget});
     return dialog;
   }
@@ -7620,11 +7816,17 @@ export class Studio {
       this.exportInterchangeButton.hidden = !showInterchangeBtn;
       this.exportInterchangeButton.disabled = !showInterchangeBtn;
     }
+    if (this.exportSubtitlesButton) {
+      const showSubtitlesBtn = !attached && Boolean(exportState?.can_build || editor.status?.ok);
+      this.exportSubtitlesButton.hidden = !showSubtitlesBtn;
+      this.exportSubtitlesButton.disabled = !showSubtitlesBtn;
+    }
     const anyExportVisible = Boolean(
       (this.exportMasterButton && !this.exportMasterButton.hidden)
       || (this.continuousExportButton && !this.continuousExportButton.hidden)
       || (this.exportDialogButton && !this.exportDialogButton.hidden)
-      || (this.exportInterchangeButton && !this.exportInterchangeButton.hidden),
+      || (this.exportInterchangeButton && !this.exportInterchangeButton.hidden)
+      || (this.exportSubtitlesButton && !this.exportSubtitlesButton.hidden),
     );
     const deliveryBuilding = Boolean(editor.status?.delivery_video?.building);
     const anyExportBusy = Boolean(masterExportBusy || contBusy || deliveryBuilding);

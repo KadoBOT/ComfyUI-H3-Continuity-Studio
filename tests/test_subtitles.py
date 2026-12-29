@@ -1,0 +1,416 @@
+"""Unit and integration tests for SRT/WebVTT subtitle export and caption burn-in."""
+
+import os
+import sys
+import tempfile
+import types
+import unittest
+from fractions import Fraction
+
+
+def _mock_timeline(*, dialogue_obj=None, timed_text_obj=None, text_lanes=None, audio_clips=None, disabled_refs=None):
+    return types.SimpleNamespace(
+        dialogue=dialogue_obj,
+        timed_text=timed_text_obj,
+        text_lanes=text_lanes or [],
+        audio_clips=audio_clips or [],
+        pictures=[],
+        voice_clips=[],
+        disabled_refs=set(disabled_refs or ()),
+        reference_replacements={},
+    )
+
+
+class PurePythonSubtitlesTest(unittest.TestCase):
+    def test_module_has_no_heavy_imports(self):
+        # Ensure subtitles.py imports cleanly without torch/av/PIL/ComfyUI at module import time.
+        import h3_continuity.subtitles as subtitles
+
+        self.assertIn("srt", subtitles.SUBTITLE_FORMATS)
+        self.assertIn("vtt", subtitles.SUBTITLE_FORMATS)
+        self.assertEqual(subtitles.SUBTITLE_SOURCES, ("dialogue", "timed_text", "both"))
+
+    def test_timestamp_formatting(self):
+        from h3_continuity.subtitles import format_srt_timestamp, format_vtt_timestamp
+
+        self.assertEqual(format_srt_timestamp(0), "00:00:00,000")
+        self.assertEqual(format_srt_timestamp(3723456), "01:02:03,456")
+        self.assertEqual(format_vtt_timestamp(0), "00:00:00.000")
+        self.assertEqual(format_vtt_timestamp(3723456), "01:02:03.456")
+
+    def test_collect_and_serialize_dialogue_and_timed_text_srt_and_vtt(self):
+        from h3_continuity import subtitles
+
+        audio_file = {"type": "input", "subfolder": "", "filename": "line.wav"}
+        audio_clips = [
+            {"slot": "audio1", "file": audio_file, "start": 1.0, "source_start": 0.5, "duration": 4.0},
+        ]
+        dialogue_obj = {
+            "version": 1,
+            "cues": [
+                {
+                    "id": "d1",
+                    "recording": {"slot": "audio1", "file": audio_file},
+                    "start": 0.5,
+                    "end": 2.0,
+                    "text": "Hello world!",
+                    "speaker": "Elena",
+                    "portrayal": "on_screen",
+                },
+                {
+                    "id": "d2",
+                    "recording": {"slot": "audio1", "file": audio_file},
+                    "start": 2.5,
+                    "end": 4.0,
+                    "text": "Welcome back.",
+                    "speaker": "Marcus",
+                    "portrayal": "voiceover",
+                },
+            ],
+            "observed": [],
+        }
+        timed_text_obj = {
+            "version": 1,
+            "source_name": "whisper.json",
+            "source_sha256": "a" * 64,
+            "enabled": True,
+            "audio_slot": "audio1",
+            "sync_audio": False,
+            "start": 0.0,
+            "source_start": 0.0,
+            "duration": 5.0,
+            "direction": "",
+            "cues": [
+                {"id": "t1", "start": 0.25, "end": 0.9, "text": "TITLE CARD"},
+            ],
+        }
+        tl = _mock_timeline(dialogue_obj=dialogue_obj, timed_text_obj=timed_text_obj, audio_clips=audio_clips)
+
+        # Both sources
+        counts = subtitles.count_cues(tl)
+        self.assertEqual(counts, {"dialogue": 2, "timed_text": 1, "total": 3})
+
+        both_cues = subtitles.collect_cues(tl, source="both", include_speakers=True)
+        self.assertEqual(len(both_cues), 3)
+        self.assertEqual([c["id"] for c in both_cues], ["t1", "d1", "d2"])
+        # d1 source [0.5, 2.0] mapped through clip start=1.0, source_start=0.5 => sequence [1.0, 2.5]
+        self.assertEqual(both_cues[1]["start_ms"], 1000)
+        self.assertEqual(both_cues[1]["end_ms"], 2500)
+        self.assertEqual(both_cues[1]["display_text"], "Elena: Hello world!")
+
+        srt = subtitles.serialize_srt(both_cues, include_speakers=True)
+        self.assertIn("1\n00:00:00,250 --> 00:00:00,900\nTITLE CARD", srt)
+        self.assertIn("2\n00:00:01,000 --> 00:00:02,500\nElena: Hello world!", srt)
+        self.assertIn("3\n00:00:03,000 --> 00:00:04,500\nMarcus: Welcome back.", srt)
+
+        vtt = subtitles.serialize_vtt(both_cues, include_speakers=False)
+        self.assertTrue(vtt.startswith("WEBVTT\n\n"))
+        self.assertIn("00:00:01.000 --> 00:00:02.500\nElena: Hello world!", vtt)
+
+        # Dialogue-only without speakers
+        dlg_only = subtitles.collect_cues(tl, source="dialogue", include_speakers=False)
+        self.assertEqual([c["id"] for c in dlg_only], ["d1", "d2"])
+        self.assertEqual(dlg_only[0]["display_text"], "Hello world!")
+
+        # Timed-text-only
+        tt_only = subtitles.collect_cues(tl, source="timed_text")
+        self.assertEqual([c["id"] for c in tt_only], ["t1"])
+
+    def test_in_out_range_clipping_and_zero_shift(self):
+        from h3_continuity import subtitles
+
+        timed_text_obj = {
+            "version": 1,
+            "source_name": "w.json",
+            "source_sha256": "b" * 64,
+            "enabled": True,
+            "audio_slot": "audio1",
+            "sync_audio": False,
+            "start": 0.0,
+            "source_start": 0.0,
+            "duration": 10.0,
+            "direction": "",
+            "cues": [
+                {"id": "c1", "start": 0.0, "end": 0.5, "text": "Before range"},
+                {"id": "c2", "start": 0.75, "end": 2.0, "text": "Starts before, ends inside"},
+                {"id": "c3", "start": 2.5, "end": 4.0, "text": "Starts inside, ends after"},
+                {"id": "c4", "start": 5.0, "end": 6.0, "text": "After range"},
+            ],
+        }
+        tl = _mock_timeline(timed_text_obj=timed_text_obj)
+        # Range [24, 72) frames at 24 fps => [1.0s, 3.0s)
+        clipped = subtitles.collect_cues(tl, source="timed_text", in_frame=24, out_frame=72)
+        self.assertEqual([c["id"] for c in clipped], ["c2", "c3"])
+        # c2 clipped to [1.0, 2.0] shifted by -1.0 => [0.0, 1.0]
+        self.assertEqual(clipped[0]["start_ms"], 0)
+        self.assertEqual(clipped[0]["end_ms"], 1000)
+        # c3 clipped to [2.5, 3.0] shifted by -1.0 => [1.5, 2.0]
+        self.assertEqual(clipped[1]["start_ms"], 1500)
+        self.assertEqual(clipped[1]["end_ms"], 2000)
+
+        with self.assertRaises(ValueError):
+            subtitles.collect_cues(tl, in_frame=24, out_frame=None)
+        with self.assertRaises(ValueError):
+            subtitles.collect_cues(tl, in_frame=24, out_frame=24)
+
+    def test_export_subtitles_writes_utf8_files_and_rejects_empty(self):
+        from h3_continuity import subtitles
+
+        timed_text_obj = {
+            "version": 1,
+            "source_name": "w.json",
+            "source_sha256": "c" * 64,
+            "enabled": True,
+            "audio_slot": "audio1",
+            "sync_audio": False,
+            "start": 0.0,
+            "source_start": 0.0,
+            "duration": 4.0,
+            "direction": "",
+            "cues": [{"id": "c1", "start": 0.5, "end": 1.5, "text": "Café — résumé"}],
+        }
+        tl = _mock_timeline(timed_text_obj=timed_text_obj)
+        with tempfile.TemporaryDirectory() as tmp:
+            res_srt = subtitles.export_subtitles(tmp, "demo", tl, fmt="srt", source="timed_text")
+            self.assertEqual(res_srt["filename"], "demo.srt")
+            self.assertEqual(res_srt["cues"], 1)
+            with open(res_srt["path"], "r", encoding="utf-8") as fh:
+                content = fh.read()
+            self.assertIn("00:00:00,500 --> 00:00:01,500\nCafé — résumé", content)
+
+            res_vtt = subtitles.export_subtitles(tmp, "demo", tl, fmt="vtt", source="timed_text")
+            self.assertEqual(res_vtt["filename"], "demo.vtt")
+            with open(res_vtt["path"], "r", encoding="utf-8") as fh:
+                vtt_content = fh.read()
+            self.assertTrue(vtt_content.startswith("WEBVTT\n\n"))
+            self.assertIn("00:00:00.500 --> 00:00:01.500\nCafé — résumé", vtt_content)
+
+            empty_tl = _mock_timeline()
+            with self.assertRaises(ValueError):
+                subtitles.export_subtitles(tmp, "empty", empty_tl, fmt="srt")
+
+
+class DeliverySubtitlesSpecTest(unittest.TestCase):
+    def test_delivery_capabilities_spec_and_fingerprint_for_subtitles_and_burn_in(self):
+        try:
+            from h3_continuity import delivery, subtitles
+        except ImportError:
+            self.skipTest("PyAV (av) not available in this Python environment")
+
+        caps = delivery.probe_capabilities(force=True)
+        self.assertTrue(caps.get("caption_burn_in"))
+        self.assertEqual([f["id"] for f in caps["subtitle_formats"]], ["srt", "vtt"])
+        self.assertEqual(caps["subtitle_sources"], ["dialogue", "timed_text", "both"])
+
+        # Default spec remains is_default_mp4=True when subtitles & burn-in are disabled.
+        default_spec = delivery.resolve_delivery_spec({}, check_available=False)
+        self.assertTrue(default_spec["is_default_mp4"])
+        self.assertFalse(default_spec["export_subtitles"])
+        self.assertFalse(default_spec["burn_in_captions"])
+        self.assertIsNone(delivery.delivery_fingerprint_key(default_spec))
+
+        # Enabling burn_in_captions flips is_default_mp4=False and updates fingerprint.
+        burn_spec = delivery.resolve_delivery_spec(
+            {"burn_in_captions": True, "subtitle_source": "dialogue", "subtitle_include_speakers": True},
+            check_available=False,
+        )
+        self.assertFalse(burn_spec["is_default_mp4"])
+        burn_key = delivery.delivery_fingerprint_key(burn_spec)
+        self.assertIsNotNone(burn_key)
+        self.assertTrue(burn_key["burn_in_captions"])
+        self.assertEqual(burn_key["subtitle_source"], "dialogue")
+        self.assertTrue(burn_key["subtitle_include_speakers"])
+
+        # Sidecar-only export also flips is_default_mp4=False and includes subtitle_format.
+        sidecar_spec = delivery.resolve_delivery_spec(
+            {"export_subtitles": True, "subtitle_format": "vtt"},
+            check_available=False,
+        )
+        self.assertFalse(sidecar_spec["is_default_mp4"])
+        sidecar_key = delivery.delivery_fingerprint_key(sidecar_spec)
+        self.assertNotEqual(burn_key, sidecar_key)
+        self.assertEqual(sidecar_key["subtitle_format"], "vtt")
+
+        # Subtitle digest invalidation when cue text changes.
+        tl_a = _mock_timeline(timed_text_obj={
+            "version": 1, "source_name": "a.json", "source_sha256": "a" * 64, "enabled": True,
+            "audio_slot": "audio1", "sync_audio": False, "start": 0.0, "source_start": 0.0, "duration": 2.0,
+            "direction": "", "cues": [{"id": "c1", "start": 0.0, "end": 1.0, "text": "Line A"}],
+        })
+        tl_b = _mock_timeline(timed_text_obj={
+            "version": 1, "source_name": "a.json", "source_sha256": "a" * 64, "enabled": True,
+            "audio_slot": "audio1", "sync_audio": False, "start": 0.0, "source_start": 0.0, "duration": 2.0,
+            "direction": "", "cues": [{"id": "c1", "start": 0.0, "end": 1.0, "text": "Line B"}],
+        })
+        digest_spec = delivery.resolve_delivery_spec(
+            {"burn_in_captions": True, "subtitle_source": "timed_text"},
+            check_available=False,
+        )
+        key_a = delivery.delivery_fingerprint_key(subtitles.attach_subtitle_digest(digest_spec, tl_a))
+        key_b = delivery.delivery_fingerprint_key(subtitles.attach_subtitle_digest(digest_spec, tl_b))
+        self.assertNotEqual(key_a, key_b)
+
+
+class CaptionBurnInRenderTest(unittest.TestCase):
+    def test_caption_burn_in_renderer_modifies_active_frames_only(self):
+        try:
+            import numpy as np
+            from PIL import Image
+        except ImportError:
+            self.skipTest("numpy or Pillow not available in this Python environment")
+
+        from h3_continuity.subtitles import CaptionBurnInRenderer
+
+        cues = [
+            {
+                "id": "c1",
+                "source": "dialogue",
+                "start": 0.5,
+                "end": 1.5,
+                "start_ms": 500,
+                "end_ms": 1500,
+                "text": "A long caption line that should wrap cleanly inside the lower safe area.",
+                "speaker": "Elena",
+                "display_text": "Elena: A long caption line that should wrap cleanly inside the lower safe area.",
+            }
+        ]
+        renderer = CaptionBurnInRenderer(cues, include_speakers=True)
+        blank = np.full((180, 320, 3), 0.15, dtype=np.float32)
+
+        # Before cue starts: frame untouched
+        before = renderer.apply(blank, 0.25)
+        self.assertTrue(np.allclose(before, blank))
+
+        # During cue: lower half has bright white caption pixels + dark backdrop
+        during = renderer.apply(blank, 1.0)
+        self.assertFalse(np.allclose(during, blank))
+        lower_half = during[90:, :, :]
+        self.assertGreater(float(lower_half.max()), 0.85)
+        self.assertLess(float(lower_half.min()), 0.10)
+
+        # After cue ends: frame untouched again
+        after = renderer.apply(blank, 1.75)
+        self.assertTrue(np.allclose(after, blank))
+
+    def test_pyav_caption_burn_in_roundtrip_without_torch(self):
+        try:
+            import av
+            import numpy as np
+            from PIL import Image  # noqa: F401
+        except ImportError:
+            self.skipTest("av, numpy, or Pillow not available in this Python environment")
+
+        from h3_continuity.subtitles import CaptionBurnInRenderer
+
+        cues = [
+            {
+                "id": "c1",
+                "source": "timed_text",
+                "start": 0.5,
+                "end": 1.0,
+                "start_ms": 500,
+                "end_ms": 1000,
+                "text": "BURNED IN CAPTION",
+                "speaker": "",
+                "display_text": "BURNED IN CAPTION",
+            }
+        ]
+        renderer = CaptionBurnInRenderer(cues)
+        with tempfile.TemporaryDirectory() as tmp:
+            out_path = os.path.join(tmp, "captioned.mp4")
+            width, height, fps = 320, 180, 24
+            base = np.zeros((height, width, 3), dtype=np.uint8)
+            base[:, :, 0] = 30
+            base[:, :, 1] = 60
+            base[:, :, 2] = 80
+            with av.open(out_path, mode="w") as container:
+                stream = container.add_stream("libx264", rate=Fraction(fps))
+                stream.width, stream.height, stream.pix_fmt = width, height, "yuv420p"
+                for idx in range(24):
+                    rgb = renderer.apply(base, idx / fps)
+                    frame = av.VideoFrame.from_ndarray(rgb, format="rgb24")
+                    frame.pts = idx
+                    frame.time_base = Fraction(1, fps)
+                    container.mux(stream.encode(frame))
+                container.mux(stream.encode(None))
+
+            decoded = []
+            with av.open(out_path) as container:
+                for frame in container.decode(video=0):
+                    decoded.append(frame.to_ndarray(format="rgb24"))
+            self.assertEqual(len(decoded), 24)
+            self.assertLess(int(decoded[2][height // 2 :, :, :].max()), 110)
+            self.assertGreater(int(decoded[16][height // 2 :, :, :].max()), 200)
+
+    def test_build_full_video_burns_captions_into_encoded_frames(self):
+        try:
+            import av
+            import numpy as np
+            import torch  # noqa: F401
+            from PIL import Image  # noqa: F401
+        except ImportError:
+            self.skipTest("av, numpy, torch, or Pillow not available in this Python environment")
+
+        from h3_continuity import media
+        from h3_continuity.subtitles import CaptionBurnInRenderer
+
+        with tempfile.TemporaryDirectory() as tmp:
+            src_path = os.path.join(tmp, "seg.mp4")
+            out_path = os.path.join(tmp, "captioned.mp4")
+            width, height, fps = 320, 180, 24
+
+            # Write a 24-frame (1.0s) uniform dark-teal source MP4
+            with av.open(src_path, mode="w") as container:
+                stream = container.add_stream("libx264", rate=Fraction(fps))
+                stream.width, stream.height, stream.pix_fmt = width, height, "yuv420p"
+                base = np.zeros((height, width, 3), dtype=np.uint8)
+                base[:, :, 0] = 30
+                base[:, :, 1] = 60
+                base[:, :, 2] = 80
+                for idx in range(24):
+                    frame = av.VideoFrame.from_ndarray(base, format="rgb24")
+                    frame.pts = idx
+                    frame.time_base = Fraction(1, fps)
+                    container.mux(stream.encode(frame))
+                container.mux(stream.encode(None))
+
+            cues = [
+                {
+                    "id": "c1",
+                    "source": "timed_text",
+                    "start": 0.5,
+                    "end": 1.0,
+                    "start_ms": 500,
+                    "end_ms": 1000,
+                    "text": "BURNED IN CAPTION",
+                    "speaker": "",
+                    "display_text": "BURNED IN CAPTION",
+                }
+            ]
+            renderer = CaptionBurnInRenderer(cues)
+            report = {}
+            written, _note = media.build_full_video(
+                out_path,
+                [src_path],
+                None,
+                16,
+                report=report,
+                caption_burn_in=renderer,
+            )
+            self.assertEqual(written, out_path)
+            self.assertFalse(report.get("copy"))
+            self.assertEqual(report.get("frames"), 24)
+
+            decoded = []
+            with av.open(out_path) as container:
+                for frame in container.decode(video=0):
+                    decoded.append(frame.to_ndarray(format="rgb24"))
+            self.assertEqual(len(decoded), 24)
+            # Frame 2 (t = 2/24 = 0.083s) is before caption => uniform dark teal (max < 110)
+            self.assertLess(int(decoded[2][height // 2 :, :, :].max()), 110)
+            # Frame 16 (t = 16/24 = 0.667s) has burned-in white caption text in lower half (max > 200)
+            self.assertGreater(int(decoded[16][height // 2 :, :, :].max()), 200)
+
+
+if __name__ == "__main__":
+    unittest.main()

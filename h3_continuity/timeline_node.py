@@ -545,8 +545,9 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
                     }
         if include_cached_videos and video_export is not None:
             status["video_export"] = video_export
-        from . import delivery as _delivery
+        from . import delivery as _delivery, subtitles as _subtitles
         status["delivery_capabilities"] = _delivery.probe_capabilities()
+        status["subtitle_cues"] = _subtitles.count_cues(parsed)
         delivery_rec = manifest.get("track_delivery" if track_mode else "delivery_video")
         delivery_state = continuity.full_video_state(folder, "delivery")
         if track_mode and not delivery_state.get("building"):
@@ -569,6 +570,11 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
                 delivery_payload["stems"] = [
                     {**s, "view": _view(name, s["file"], delivery_rec.get("sources", ""))}
                     for s in (delivery_rec.get("stems") or [])
+                    if isinstance(s, dict) and s.get("file") and os.path.isfile(os.path.join(folder, s["file"]))
+                ]
+                delivery_payload["subtitles"] = [
+                    {**s, "view": _view(name, s["file"], delivery_rec.get("sources", ""))}
+                    for s in (delivery_rec.get("subtitles") or [])
                     if isinstance(s, dict) and s.get("file") and os.path.isfile(os.path.join(folder, s["file"]))
                 ]
             status["delivery_video"] = delivery_payload
@@ -2896,8 +2902,9 @@ def expected_video_export(body, manifest, delivery_spec):
     soundtrack = audio_tracks.marked(parsed, manifest.get("reference_audio"))
     sources = audio_tracks.soundtrack_sources(soundtrack)
     loop_trim = False if has_range else rules.is_loop_trim_active(parsed)
-    from . import cut_transitions as ct
+    from . import cut_transitions as ct, subtitles as _subtitles
     ct_fp = ct.fingerprint_payload(getattr(parsed, "cut_transitions", None))
+    delivery_spec = _subtitles.attach_subtitle_digest(delivery_spec, parsed)
     dkey = media.delivery_fingerprint_key(delivery_spec)
     if not is_default_mp4:
         fp = store.full_video_fingerprint(
@@ -2928,10 +2935,11 @@ def request_video_build(body, *, managed_owner=None, cancelled=None):
     if quality not in ("draft", "master"):
         return {"ok": False, "error": "H3 Timeline: quality must be 'draft' or 'master'"}
     try:
-        from . import delivery as _delivery
+        from . import delivery as _delivery, subtitles as _subtitles
         delivery_spec = _delivery.resolve_delivery_spec(body, default_crf=FULL_VIDEO_CRF, check_available=True)
         _check_cancelled(cancelled)
         parsed, folder, known, context = read_request(body)
+        delivery_spec = _subtitles.attach_subtitle_digest(delivery_spec, parsed)
         from .timeline_api.service import authorize_sequence
         authorize_sequence(body.get("name"), managed_owner, "full_video")
     except (AttributeError, OverflowError, TypeError, ValueError, OSError) as error:
@@ -3318,6 +3326,55 @@ def request_export_interchange(body, *, managed_owner=None, cancelled=None):
             "tracks": result["tracks"],
             "transitions": result["transitions"],
             "size": result["size"],
+            "view": _view(name, result["filename"], str(result["size"])),
+        }
+    except (AttributeError, OverflowError, TypeError, ValueError, OSError) as error:
+        return {"ok": False, "error": str(error)}
+
+
+def request_export_subtitles(body, *, managed_owner=None, cancelled=None):
+    """Export sequence-aligned SRT or WebVTT sidecar subtitles without re-encoding video."""
+    if not isinstance(body, dict):
+        return {"ok": False, "error": "H3 Timeline: the subtitle export request must be a JSON object"}
+    try:
+        from . import subtitles as _subtitles
+        fmt = _subtitles.normalize_format(body.get("format"))
+        source = _subtitles.normalize_source(body.get("source"))
+        include_speakers = bool(body.get("include_speakers", False))
+        in_frame = body.get("in_frame")
+        out_frame = body.get("out_frame")
+        _check_cancelled(cancelled)
+        parsed, folder, _known, _context = read_request(body)
+        from .timeline_api.service import authorize_sequence
+        authorize_sequence(body.get("name"), managed_owner, "full_video")
+    except (AttributeError, OverflowError, TypeError, ValueError, OSError) as error:
+        return {"ok": False, "error": str(error)}
+    name = os.path.basename(folder)
+    try:
+        _check_cancelled(cancelled)
+        os.makedirs(folder, exist_ok=True)
+        result = _subtitles.export_subtitles(
+            folder,
+            name,
+            parsed,
+            fmt=fmt,
+            source=source,
+            include_speakers=include_speakers,
+            in_frame=in_frame,
+            out_frame=out_frame,
+        )
+        return {
+            "ok": True,
+            "format": result["format"],
+            "source": result["source"],
+            "filename": result["filename"],
+            "extension": result["extension"],
+            "mime_type": result["mime_type"],
+            "cues": result["cues"],
+            "size": result["size"],
+            "include_speakers": result["include_speakers"],
+            "in_frame": result["in_frame"],
+            "out_frame": result["out_frame"],
             "view": _view(name, result["filename"], str(result["size"])),
         }
     except (AttributeError, OverflowError, TypeError, ValueError, OSError) as error:

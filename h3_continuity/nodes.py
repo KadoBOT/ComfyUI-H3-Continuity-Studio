@@ -2714,7 +2714,9 @@ def _plan_full_video(folder, name, manifest, crf, spliced, soundtrack, replaced,
                      blend_seams=True, preset="medium", loop_trim=False, timeline=None, delivery=None,
                      layout_spliced=None):
     """(what to encode, None), or (None, why the full video can't be built). Holds no files open."""
+    from . import subtitles as _subtitles
     spec = delivery or media.resolve_delivery_spec(None, default_crf=crf, check_available=False)
+    spec = _subtitles.attach_subtitle_digest(spec, timeline)
     dkey = media.delivery_fingerprint_key(spec)
     in_frame = spec.get("in_frame")
     out_frame = spec.get("out_frame")
@@ -2802,7 +2804,7 @@ def _plan_full_video(folder, name, manifest, crf, spliced, soundtrack, replaced,
             "fingerprint": fingerprint, "master_fingerprint": master_fingerprint,
             "blend_seams": blend_seams, "preset": preset, "has_active_seams": has_active_seams,
             "has_active_transitions": has_active_transitions, "cut_transitions": ct_fp,
-            "loop_trim": bool(loop_trim), "delivery": spec,
+            "loop_trim": bool(loop_trim), "delivery": spec, "timeline": timeline,
             "windows": _video_windows(folder, ordered),
             "seam_boundaries": seam_boundaries,
             "seams": raw_seams if blend_seams else None,
@@ -2890,6 +2892,7 @@ def _finish_full_video(plan):
             )
         except ValueError as error:
             return _not_rebuilt(error)
+    from . import subtitles as _subtitles
     stems = []
     if spec.get("export_stems"):
         stems = media.export_audio_stems(
@@ -2900,6 +2903,18 @@ def _finish_full_video(plan):
             mixed=audio,
             stem_format=spec.get("stem_format", "wav"),
         )
+    subtitles_out = []
+    if spec.get("export_subtitles") and plan.get("timeline") is not None:
+        subtitles_out = _subtitles.export_delivery_subtitles(
+            folder,
+            f"{name}_{plan['fingerprint'][:8]}",
+            plan["timeline"],
+            spec,
+        )
+    caption_renderer = (
+        _subtitles.make_burn_in_renderer(plan.get("timeline"), spec)
+        if spec.get("burn_in_captions") else None
+    )
     temporary = os.path.join(folder, f"{name}{suffix.removesuffix(ext)}.{threading.get_ident()}.tmp{ext}")
     seams = plan.get("seams")
     transitions = plan.get("transitions")
@@ -2919,6 +2934,8 @@ def _finish_full_video(plan):
         kwargs["seams"] = seams
     if transitions and any(item is not None for item in transitions):
         kwargs["transitions"] = transitions
+    if caption_renderer is not None:
+        kwargs["caption_burn_in"] = caption_renderer
     if plan.get("check_cancel") is not None:
         kwargs["check_cancel"] = plan["check_cancel"]
     written, note = media.build_full_video(os.path.join(folder, f"{name}{suffix}"), plan["windows"], audio,
@@ -2981,6 +2998,8 @@ def _finish_full_video(plan):
                 record["delivery"] = {k: v for k, v in spec.items() if k != "is_default_mp4"}
             if stems:
                 record["stems"] = [{k: v for k, v in s.items() if k != "path"} for s in stems]
+            if subtitles_out:
+                record["subtitles"] = [{k: v for k, v in s.items() if k != "path"} for s in subtitles_out]
             latest[key] = record
             if key == "full_video":
                 latest.pop("draft_video", None)
