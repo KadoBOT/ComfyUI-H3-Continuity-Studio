@@ -4,7 +4,7 @@ import * as model from './h3c_timeline_model.mjs?v=c579bc7e4b07';
 import * as videoLayers from './h3c_layers.mjs?v=c579bc7e4b07';
 import * as tracks from './h3c_tracks.mjs?v=2beaad31d4e1';
 import { setText, syncChildren, ensureFocusStyle } from './h3c_dom.mjs?v=59dbfd6fe908';
-import { ensureThemeStyle } from './h3c_theme.mjs?v=5d148575dc93';
+import { ensureThemeStyle } from './h3c_theme.mjs?v=7372258896e8';
 import { createModalFocusManager } from './h3c_focus_trap.mjs?v=b350e23a78be';
 import { FLF_REFMODS_COPY } from './h3c_copy.mjs?v=fd024fecd04d';
 
@@ -79,7 +79,6 @@ const CSS = `
 .h3ct-bulk-field {
   display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: #dfe3ea;
 }
-.h3ct-bulk-field input[type="checkbox"] { margin: 0; accent-color: var(--h3b-accent); }
 .h3ct-bulk-hint { margin: 0; font-size: 11px; color: #9aa4b4; line-height: 1.35; }
 .h3ct-bulk-hint[hidden] { display: none !important; }
 .h3ct-bulk-lora-list { display: flex; flex-direction: column; gap: 6px; }
@@ -120,10 +119,13 @@ const CSS = `
   padding: 8px 16px; border-bottom: 1px solid #2c313c; background: #1a1c22; font-size: 12px;
 }
 .h3cb-paste-link {
-  padding: 0; border: 0; background: transparent; color: #8fbcff;
+  display: inline-flex; align-items: center; justify-content: center;
+  min-width: var(--h3c-target-min, 24px); min-height: var(--h3c-target-min, 24px);
+  padding: 0 4px; border: 0; border-radius: 4px; background: transparent; color: #8fbcff;
   font: 500 12px/1.3 system-ui, sans-serif; cursor: pointer;
 }
 .h3cb-paste-link:hover { text-decoration: underline; }
+.h3cb-paste-link:focus-visible { outline: var(--h3c-focus-width, 2px) solid var(--h3c-focus-color, #8fbcff); outline-offset: var(--h3c-focus-offset, 1px); }
 .h3cb-paste-body {
   flex: 1 1 auto; min-height: 0; overflow-y: auto;
   display: flex; flex-direction: column; gap: 6px; padding: 12px 16px;
@@ -132,7 +134,7 @@ const CSS = `
   display: flex; align-items: flex-start; gap: 8px; padding: 8px 10px;
   border: 1px solid #2c313c; border-radius: 6px; background: #15171c; cursor: pointer;
 }
-.h3cb-paste-item input[type="checkbox"] { margin: 3px 0 0; accent-color: var(--h3b-accent); flex: 0 0 auto; }
+.h3cb-paste-item input[type="checkbox"] { margin: 0; }
 .h3cb-paste-item-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
 .h3cb-paste-item-label { font-size: 13px; font-weight: 600; color: #dfe3ea; }
 .h3cb-paste-item-preview { font-size: 12px; color: #aab1bd; }
