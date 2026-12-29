@@ -6,6 +6,7 @@ import {ensureThemeStyle} from './h3c_theme.mjs?v=7372258896e8';
 import {bindMenuPopover, bindTablist} from './h3c_a11y.mjs?v=86429c164546';
 import {createModalFocusManager, openAccessibleModalDialog} from './h3c_focus_trap.mjs?v=b350e23a78be';
 import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=c792a61384db';
+import {createAsyncLock, runAsyncAction} from './h3c_async.mjs?v=39940d9948c7';
 
 let nextLibraryId = 0;
 
@@ -147,6 +148,10 @@ const CSS = `
 }
 .h3cl-empty {
   padding: 36px 20px; text-align: center; color: #aab1bd; font-size: 13px;
+}
+.h3cl-empty-error {
+  display: flex; flex-direction: column; align-items: center; gap: 10px;
+  color: #f2b4b4;
 }
 
 .h3cl-folder-group {
@@ -452,9 +457,12 @@ export class LibraryManager {
     this.confirmState = null; // { kind: 'delete-projects' | 'delete-folder', projects?: [], folder?: string }
     this.statusMessage = '';
     this.statusIsError = false;
+    this.loadError = null;
     this.requestSeq = 0;
     this.searchTimer = null;
     this.loading = false;
+    this.mutationLock = createAsyncLock();
+    this._unsubscribeMutationLock = this.mutationLock.subscribe(() => this._syncMutationControls());
     this.build();
   }
 
@@ -526,14 +534,8 @@ export class LibraryManager {
     });
     searchWrap.append(searchIcon, searchInput);
 
-    this.newProjectButton = makeButton('+ New project', 'h3cl-btn h3cl-btn-primary', async () => {
-      const folder = this.expandedFolder || this.folder || this.defaultFolder;
-      try {
-        this.close();
-        await this.adapter.createProject?.({folder});
-      } catch (error) {
-        this.showStatus(error?.message ?? String(error), true);
-      }
+    this.newProjectButton = makeButton('+ New project', 'h3cl-btn h3cl-btn-primary', () => {
+      this.createProject(this.newProjectButton);
     }, {title: 'Start a new blank project'});
 
     this.closeButton = makeButton('', 'h3cl-btn h3cl-btn-quiet', () => this.close(), {
@@ -874,11 +876,13 @@ export class LibraryManager {
       return;
     }
     if (this.confirmState) {
+      if (this.mutationLock.busy) return;
       this.confirmState = null;
       this.renderConfirmBar();
       return;
     }
     if (this.folderEditor) {
+      if (this.mutationLock.busy) return;
       this.folderEditor = null;
       this.renderFolderBar();
       return;
@@ -914,7 +918,9 @@ export class LibraryManager {
     this.expandedFolder = null;
     this.folder = '';
     this.folderLoading = null;
+    this.folders = [];
     this.projects = [];
+    this.loadError = null;
     this.renamingId = null;
     this._closeMenu({restoreFocus: false});
     this.moveOpenId = null;
@@ -933,6 +939,7 @@ export class LibraryManager {
         fallbackFocus: () => this.mount,
         beforeCancel: ({reason}) => {
           if ((reason === 'escape' || reason === 'cancel') && this.hasSubState()) {
+            if (this.confirmState && this.mutationLock.busy) return false;
             this.dismissSubState();
             return false;
           }
@@ -979,7 +986,53 @@ export class LibraryManager {
 
   destroy() {
     this.close();
+    this._unsubscribeMutationLock?.();
+    this._unsubscribeMutationLock = null;
     this.dialog.remove();
+  }
+
+  _syncMutationControls() {
+    const busy = Boolean(this.mutationLock?.busy);
+    for (const control of [
+      this.newProjectButton,
+      this.addFolderButton,
+      this.exportFolderButton,
+      this.renameFolderButton,
+      this.deleteFolderButton,
+    ]) {
+      if (control) control.disabled = busy;
+    }
+    for (const container of [this.folderBar, this.confirmBar, this.bulkBar]) {
+      if (!container) continue;
+      for (const control of container.querySelectorAll?.('button, select, input') ?? []) {
+        control.disabled = busy;
+      }
+    }
+    if (this.listEl) {
+      for (const container of this.listEl.querySelectorAll?.('.h3cl-folder-actions, .h3cl-actions, .h3cl-rename-wrap') ?? []) {
+        for (const control of container.querySelectorAll?.('button, select, input') ?? []) {
+          control.disabled = busy;
+        }
+      }
+      for (const control of this.listEl.querySelectorAll?.('.h3cl-pin, .h3cl-main') ?? []) {
+        if (control.tagName === 'BUTTON') control.disabled = busy;
+      }
+    }
+  }
+
+  async createProject(button = this.newProjectButton, folderOverride = null) {
+    const folder = folderOverride ?? (this.expandedFolder || this.folder || this.defaultFolder);
+    return runAsyncAction({button, busyLabel: button ? 'Creating…' : null, lock: this.mutationLock}, async () => {
+      try {
+        await this.adapter.createProject?.({folder});
+        this.clearStatus();
+        if (this.isOpen) this.close();
+      } catch (error) {
+        this.showStatus(error?.message ?? String(error), true, {
+          onRetry: () => this.createProject(null, folder),
+        });
+      }
+    });
   }
 
   setView(view) {
@@ -988,7 +1041,9 @@ export class LibraryManager {
     this.folder = '';
     this.expandedFolder = null;
     this.folderLoading = null;
+    this.folders = [];
     this.projects = [];
+    this.loadError = null;
     this.selected.clear();
     this.focusedIndex = 0;
     this.renamingId = null;
@@ -1002,7 +1057,8 @@ export class LibraryManager {
     this.refresh();
   }
 
-  showStatus(message, isError = false) {
+  showStatus(message, isError = false, options = null) {
+    const onRetry = typeof options === 'function' ? options : (options?.onRetry ?? null);
     this.statusMessage = message || '';
     this.statusIsError = Boolean(isError);
     this.statusBanner.hidden = !this.statusMessage;
@@ -1010,10 +1066,14 @@ export class LibraryManager {
     this.statusBanner.setAttribute('role', this.statusIsError ? 'alert' : 'status');
     this.statusBanner.replaceChildren();
     if (!this.statusMessage) return;
-    this.statusBanner.append(
-      el('span', null, this.statusMessage),
-      makeButton('Dismiss', 'h3cl-btn h3cl-btn-quiet', () => this.clearStatus()),
-    );
+    const actions = el('div', 'h3cl-banner-actions');
+    if (typeof onRetry === 'function') {
+      const retryBtn = makeButton('Retry', 'h3cl-btn', () =>
+        runAsyncAction({button: retryBtn, busyLabel: 'Retrying…'}, () => onRetry()));
+      actions.append(retryBtn);
+    }
+    actions.append(makeButton('Dismiss', 'h3cl-btn h3cl-btn-quiet', () => this.clearStatus()));
+    this.statusBanner.append(el('span', null, this.statusMessage), actions);
   }
 
   clearStatus() {
@@ -1100,9 +1160,11 @@ export class LibraryManager {
     this.exportFolderButton.hidden = !this.folder;
     this.renameFolderButton.hidden = !hasCustomFolder;
     this.deleteFolderButton.hidden = !hasCustomFolder;
+    this._syncMutationControls();
   }
 
   openFolderEditor(mode, oldName = '', moveProjectId = null, moveProjectIds = null) {
+    if (this.mutationLock.busy) return;
     if (mode === 'rename' && oldName === this.defaultFolder) return;
     this._closeMenu({restoreFocus: false});
     this.folderEditor = {mode, oldName, moveProjectId, moveProjectIds};
@@ -1123,37 +1185,42 @@ export class LibraryManager {
     input.placeholder = 'Folder name';
     input.setAttribute('aria-label', label);
 
-    const submit = async () => {
+    let submitBtn = null;
+    const submit = () => {
       const name = input.value.trim();
       if (!name) return;
-      try {
-        let alreadyRefreshed = false;
-        if (editor.mode === 'rename') {
-          if (name !== editor.oldName) {
-            await this.post('/h3c/library/folders', {action: 'rename', name: editor.oldName, new_name: name});
-            if (this.folder === editor.oldName) this.folder = name;
-            if (this.expandedFolder === editor.oldName) this.expandedFolder = name;
+      return runAsyncAction({
+        button: submitBtn,
+        busyLabel: editor.mode === 'rename' ? 'Renaming…' : 'Creating…',
+        lock: this.mutationLock,
+      }, async () => {
+        try {
+          let alreadyRefreshed = false;
+          if (editor.mode === 'rename') {
+            if (name !== editor.oldName) {
+              await this.post('/h3c/library/folders', {action: 'rename', name: editor.oldName, new_name: name});
+              if (this.folder === editor.oldName) this.folder = name;
+              if (this.expandedFolder === editor.oldName) this.expandedFolder = name;
+            }
+          } else {
+            await this.post('/h3c/library/folders', {action: 'create', name});
+            if (editor.moveProjectId) {
+              await this.postMeta(editor.moveProjectId, {folder: name});
+            } else if (Array.isArray(editor.moveProjectIds) && editor.moveProjectIds.length) {
+              await this.runBulk(editor.moveProjectIds, 'move', {folder: name, useLock: false});
+              alreadyRefreshed = true;
+            }
           }
-        } else {
-          await this.post('/h3c/library/folders', {action: 'create', name});
-          if (editor.moveProjectId) {
-            await this.postMeta(editor.moveProjectId, {folder: name});
-          } else if (Array.isArray(editor.moveProjectIds) && editor.moveProjectIds.length) {
-            this.folderEditor = null;
-            this.renderFolderBar();
-            await this.runBulk(editor.moveProjectIds, 'move', {folder: name});
-            alreadyRefreshed = true;
-          }
-        }
-        if (!alreadyRefreshed) {
           this.folderEditor = null;
           this.renderFolderBar();
-          this.adapter.onMutated?.();
-          await this.refresh();
+          if (!alreadyRefreshed) {
+            this.adapter.onMutated?.();
+            await this.refresh();
+          }
+        } catch (error) {
+          this.showStatus(error?.message ?? String(error), true);
         }
-      } catch (error) {
-        this.showStatus(error?.message ?? String(error), true);
-      }
+      });
     };
 
     input.addEventListener('keydown', (event) => {
@@ -1163,24 +1230,27 @@ export class LibraryManager {
         submit();
       } else if (event.key === 'Escape') {
         event.preventDefault();
+        if (this.mutationLock.busy) return;
         this.folderEditor = null;
         this.renderFolderBar();
       }
     });
 
     const actions = el('div', 'h3cl-banner-actions');
-    actions.append(
-      makeButton(editor.mode === 'rename' ? 'Rename' : 'Create', 'h3cl-btn h3cl-btn-primary', submit),
-      makeButton('Cancel', 'h3cl-btn h3cl-btn-quiet', () => {
-        this.folderEditor = null;
-        this.renderFolderBar();
-      }),
-    );
+    submitBtn = makeButton(editor.mode === 'rename' ? 'Rename' : 'Create', 'h3cl-btn h3cl-btn-primary', submit);
+    const cancelBtn = makeButton('Cancel', 'h3cl-btn h3cl-btn-quiet', () => {
+      if (this.mutationLock.busy) return;
+      this.folderEditor = null;
+      this.renderFolderBar();
+    });
+    actions.append(submitBtn, cancelBtn);
     this.folderBar.append(el('span', null, label), input, actions);
+    this._syncMutationControls();
     input.focus?.();
   }
 
   openConfirm(state) {
+    if (this.mutationLock.busy) return;
     if (state?.kind === 'delete-folder' && state.folder === this.defaultFolder) return;
     this._closeMenu({restoreFocus: false});
     this.confirmState = state;
@@ -1217,12 +1287,13 @@ export class LibraryManager {
       copy.append(msg, destSelect);
 
       const actions = el('div', 'h3cl-banner-actions');
-      actions.append(
-        makeButton('Cancel', 'h3cl-btn', () => {
-          this.confirmState = null;
-          this.renderConfirmBar();
-        }),
-        makeButton('Delete folder', 'h3cl-btn h3cl-btn-danger', async () => {
+      const cancelBtn = makeButton('Cancel', 'h3cl-btn', () => {
+        if (this.mutationLock.busy) return;
+        this.confirmState = null;
+        this.renderConfirmBar();
+      });
+      const deleteFolderBtn = makeButton('Delete folder', 'h3cl-btn h3cl-btn-danger', () =>
+        runAsyncAction({button: deleteFolderBtn, busyLabel: 'Deleting…', lock: this.mutationLock}, async () => {
           const moveTo = destSelect.value || defaultDest;
           try {
             await this.post('/h3c/library/folders', {action: 'delete', name: state.folder, move_to: moveTo});
@@ -1238,9 +1309,10 @@ export class LibraryManager {
           } catch (error) {
             this.showStatus(error?.message ?? String(error), true);
           }
-        }),
-      );
+        }));
+      actions.append(cancelBtn, deleteFolderBtn);
       this.confirmBar.append(copy, actions);
+      this._syncMutationControls();
       this.confirmFocus?.activate({initialFocus: destSelect});
       return;
     }
@@ -1265,23 +1337,27 @@ export class LibraryManager {
 
     const actions = el('div', 'h3cl-banner-actions');
     const cancelBtn = makeButton('Cancel', 'h3cl-btn', () => {
+      if (this.mutationLock.busy) return;
       this.confirmState = null;
       this.renderConfirmBar();
     });
-    actions.append(
-      cancelBtn,
-      makeButton('Delete permanently', 'h3cl-btn h3cl-btn-danger', async () => {
+    const deletePermBtn = makeButton('Delete permanently', 'h3cl-btn h3cl-btn-danger', () =>
+      runAsyncAction({button: deletePermBtn, busyLabel: 'Deleting…', lock: this.mutationLock}, async () => {
         const deleteMedia = deleteMediaCheckbox ? Boolean(deleteMediaCheckbox.checked) : undefined;
-        this.confirmState = null;
-        this.renderConfirmBar();
-        if (targets.length === 1) {
-          await this.deleteSingle(targets[0].id, deleteMedia);
-        } else {
-          await this.runBulk(targets.map((p) => p.id), 'delete', {deleteMedia});
+        try {
+          if (targets.length === 1) {
+            await this.deleteSingle(targets[0].id, deleteMedia, {useLock: false});
+          } else {
+            await this.runBulk(targets.map((p) => p.id), 'delete', {deleteMedia, useLock: false});
+          }
+        } finally {
+          this.confirmState = null;
+          this.renderConfirmBar();
         }
-      }),
-    );
+      }));
+    actions.append(cancelBtn, deletePermBtn);
     this.confirmBar.append(copy, actions);
+    this._syncMutationControls();
     this.confirmFocus?.activate({initialFocus: deleteMediaCheckbox ?? cancelBtn});
   }
 
@@ -1333,7 +1409,10 @@ export class LibraryManager {
 
   async refresh() {
     const seq = ++this.requestSeq;
+    const hadLoadError = Boolean(this.loadError);
     this.loading = true;
+    this.loadError = null;
+    this.renderList();
     const folderFirst = this.isFolderFirstMode();
     const targetFolder = folderFirst ? (this.expandedFolder || '') : this.folder;
     const includeProjects = folderFirst ? Boolean(this.expandedFolder) : true;
@@ -1378,6 +1457,9 @@ export class LibraryManager {
         this.projects = Array.isArray(data?.projects) ? data.projects : [];
       }
       this.folderLoading = null;
+      this.loading = false;
+      this.loadError = null;
+      if (hadLoadError) this.clearStatus();
       const visibleIds = new Set(this.projects.map((p) => p.id));
       for (const id of [...this.selected]) {
         if (!visibleIds.has(id)) this.selected.delete(id);
@@ -1397,14 +1479,30 @@ export class LibraryManager {
       return data;
     } catch (error) {
       if (seq === this.requestSeq) {
+        this.loading = false;
         this.folderLoading = null;
-        this.showStatus(error?.message ?? String(error), true);
-        if (this.isFolderFirstMode()) this.renderList();
+        const message = error?.message ?? String(error);
+        this.loadError = message;
+        this.showStatus(message, true, {onRetry: () => this.refresh()});
+        this.renderList();
       }
       return null;
     } finally {
-      if (seq === this.requestSeq) this.loading = false;
+      if (seq === this.requestSeq) {
+        this.loading = false;
+        this.listEl?.removeAttribute?.('aria-busy');
+      }
     }
+  }
+
+  _renderInlineError(message) {
+    const wrap = el('div', 'h3cl-empty h3cl-empty-error');
+    wrap.setAttribute('role', 'alert');
+    wrap.append(el('div', 'h3cl-empty-error-msg', message || 'Could not load projects.'));
+    const retryBtn = makeButton('Retry', 'h3cl-btn', () =>
+      runAsyncAction({button: retryBtn, busyLabel: 'Retrying…'}, () => this.refresh()));
+    wrap.append(retryBtn);
+    return wrap;
   }
 
   emptyMessage() {
@@ -1428,11 +1526,19 @@ export class LibraryManager {
     this.listEl.replaceChildren();
     this.listEl.setAttribute('role', 'list');
     this.listEl.setAttribute('aria-label', 'Projects');
+    if (this.loading) this.listEl.setAttribute('aria-busy', 'true');
+    else this.listEl.removeAttribute('aria-busy');
     const currentId = this.adapter.currentId?.() ?? null;
     const canOpen = this.canOpen();
 
     if (!this.projects.length) {
-      this.listEl.append(el('div', 'h3cl-empty', this.emptyMessage()));
+      if (this.loading) {
+        this.listEl.append(el('div', 'h3cl-empty h3cl-loading', 'Loading projects…'));
+      } else if (this.loadError) {
+        this.listEl.append(this._renderInlineError(this.loadError));
+      } else {
+        this.listEl.append(el('div', 'h3cl-empty', this.emptyMessage()));
+      }
       return;
     }
 
@@ -1441,6 +1547,7 @@ export class LibraryManager {
       this._renderedRows.push(row);
       this.listEl.append(row);
     }
+    this._syncMutationControls();
     this._activeMenuHandle?.focusItem(0);
   }
 
@@ -1481,6 +1588,8 @@ export class LibraryManager {
     this.listEl.replaceChildren();
     this.listEl.removeAttribute('role');
     this.listEl.setAttribute('aria-label', 'Project folders');
+    if (this.loading) this.listEl.setAttribute('aria-busy', 'true');
+    else this.listEl.removeAttribute('aria-busy');
     const currentId = this.adapter.currentId?.() ?? null;
     const canOpen = this.canOpen();
 
@@ -1489,7 +1598,13 @@ export class LibraryManager {
       showEmptyFolders || folder.count == null || folder.count > 0);
 
     if (!visibleFolders.length) {
-      this.listEl.append(el('div', 'h3cl-empty', this.emptyMessage()));
+      if (this.loading) {
+        this.listEl.append(el('div', 'h3cl-empty h3cl-loading', 'Loading projects…'));
+      } else if (this.loadError) {
+        this.listEl.append(this._renderInlineError(this.loadError));
+      } else {
+        this.listEl.append(el('div', 'h3cl-empty', this.emptyMessage()));
+      }
       return;
     }
 
@@ -1553,6 +1668,8 @@ export class LibraryManager {
       if (isExpanded) {
         if (this.folderLoading === folder.name) {
           body.append(el('div', 'h3cl-folder-loading', 'Loading…'));
+        } else if (this.loadError && !this.projects.length) {
+          body.append(this._renderInlineError(this.loadError));
         } else if (!this.projects.length) {
           body.append(el('div', 'h3cl-folder-empty', 'No projects in this folder.'));
         } else {
@@ -1567,6 +1684,7 @@ export class LibraryManager {
 
       this.listEl.append(group);
     }
+    this._syncMutationControls();
     if (this._activeMenuHandle) {
       this._activeMenuHandle.focusItem(0);
     } else if (focusedSummaryFolder && !this.renamingId) {
@@ -1613,7 +1731,7 @@ export class LibraryManager {
     pinBtn.addEventListener('click', (event) => {
       event.preventDefault();
       event.stopPropagation();
-      this.togglePin(project);
+      this.togglePin(project, {button: pinBtn});
     });
 
     const main = el(isRenaming ? 'div' : 'button', 'h3cl-main');
@@ -1627,7 +1745,7 @@ export class LibraryManager {
     main.addEventListener('click', () => {
       this.focusedIndex = index;
       if (this.renamingId === project.id || !canOpen || isTrashed) return;
-      this.openRow(project);
+      this.openRow(project, {button: main});
     });
 
     const titleLine = el(isRenaming ? 'div' : 'span', 'h3cl-title-line');
@@ -1638,25 +1756,27 @@ export class LibraryManager {
       renameInput.value = title;
       renameInput.setAttribute('aria-label', 'Rename project');
       renameInput.addEventListener('click', (event) => event.stopPropagation());
+      let saveRenameBtn = null;
       renameInput.addEventListener('keydown', (event) => {
         event.stopPropagation();
         if (event.key === 'Enter') {
           event.preventDefault();
-          this.commitRename(project, renameInput.value);
+          this.commitRename(project, renameInput.value, {button: saveRenameBtn});
         } else if (event.key === 'Escape') {
           event.preventDefault();
+          if (this.mutationLock.busy) return;
           this.renamingId = null;
           this.renderList();
         }
       });
-      renameWrap.append(
-        renameInput,
-        makeButton('Save', 'h3cl-btn h3cl-btn-primary', () => this.commitRename(project, renameInput.value)),
-        makeButton('Cancel', 'h3cl-btn h3cl-btn-quiet', () => {
-          this.renamingId = null;
-          this.renderList();
-        }),
-      );
+      saveRenameBtn = makeButton('Save', 'h3cl-btn h3cl-btn-primary', () =>
+        this.commitRename(project, renameInput.value, {button: saveRenameBtn}));
+      const cancelRenameBtn = makeButton('Cancel', 'h3cl-btn h3cl-btn-quiet', () => {
+        if (this.mutationLock.busy) return;
+        this.renamingId = null;
+        this.renderList();
+      });
+      renameWrap.append(renameInput, saveRenameBtn, cancelRenameBtn);
       titleLine.append(renameWrap);
       queueMicrotask(() => {
         renameInput.focus?.();
@@ -1701,8 +1821,10 @@ export class LibraryManager {
 
     const actions = el('div', 'h3cl-actions');
     if (isTrashed) {
+      const restoreBtn = makeButton('Restore', 'h3cl-btn h3cl-btn-quiet', () =>
+        this.restoreProject(project.id, {button: restoreBtn}));
       actions.append(
-        makeButton('Restore', 'h3cl-btn h3cl-btn-quiet', () => this.restoreProject(project.id)),
+        restoreBtn,
         makeButton('Delete permanently', 'h3cl-btn h3cl-btn-danger-quiet', () => {
           this.openConfirm({kind: 'delete-projects', projects: [project]});
         }),
@@ -1710,6 +1832,7 @@ export class LibraryManager {
     } else {
       actions.append(
         makeButton('Rename', 'h3cl-btn h3cl-btn-quiet', () => {
+          if (this.mutationLock.busy) return;
           this.renamingId = project.id;
           this._closeMenu({restoreFocus: false});
           this.moveOpenId = null;
@@ -1733,6 +1856,7 @@ export class LibraryManager {
         moveSelect.value = '__prompt__';
         moveSelect.addEventListener('click', (event) => event.stopPropagation());
         moveSelect.addEventListener('change', async () => {
+          if (this.mutationLock.busy) return;
           const chosen = moveSelect.value;
           this.moveOpenId = null;
           if (chosen === '__prompt__') return;
@@ -1747,6 +1871,7 @@ export class LibraryManager {
       } else {
         actions.append(
           makeButton('Move', 'h3cl-btn h3cl-btn-quiet', () => {
+            if (this.mutationLock.busy) return;
             this.moveOpenId = project.id;
             this._closeMenu({restoreFocus: false});
             this.renderList();
@@ -1755,6 +1880,7 @@ export class LibraryManager {
       }
 
       const moreBtn = makeButton('', 'h3cl-btn h3cl-btn-quiet h3cl-more-btn', () => {
+        if (this.mutationLock.busy) return;
         if (this.menuOpenId === project.id) {
           this._closeMenu({restoreFocus: true, reason: 'toggle'});
         } else {
@@ -1769,12 +1895,13 @@ export class LibraryManager {
 
       if (isMenuOpen) {
         const menu = el('div', 'h3cl-menu');
-        const items = [
-          makeButton('Duplicate', 'h3cl-btn h3cl-btn-quiet', () => this.duplicateProject(project.id)),
-          makeButton(project.archived ? 'Unarchive' : 'Archive', 'h3cl-btn h3cl-btn-quiet', () =>
-            this.setArchived(project.id, !project.archived)),
-          makeButton('Move to Trash', 'h3cl-btn h3cl-btn-danger-quiet', () => this.trashProject(project.id)),
-        ];
+        const dupBtn = makeButton('Duplicate', 'h3cl-btn h3cl-btn-quiet', () =>
+          this.duplicateProject(project.id, {button: dupBtn}));
+        const archiveBtn = makeButton(project.archived ? 'Unarchive' : 'Archive', 'h3cl-btn h3cl-btn-quiet', () =>
+          this.setArchived(project.id, !project.archived, {button: archiveBtn}));
+        const trashBtn = makeButton('Move to Trash', 'h3cl-btn h3cl-btn-danger-quiet', () =>
+          this.trashProject(project.id, {button: trashBtn}));
+        const items = [dupBtn, archiveBtn, trashBtn];
         menu.append(...items);
         actions.append(menu);
         this._activeMenuContext = {menu, row, trigger: moreBtn, projectId: project.id};
@@ -1803,8 +1930,10 @@ export class LibraryManager {
     const ids = [...this.selected];
     const actions = el('div', 'h3cl-bulk-actions');
     if (this.view === 'trash') {
+      const restoreBulkBtn = makeButton('Restore', 'h3cl-btn', () =>
+        this.runBulk(ids, 'restore', {button: restoreBulkBtn, busyLabel: 'Restoring…'}));
       actions.append(
-        makeButton('Restore', 'h3cl-btn', () => this.runBulk(ids, 'restore')),
+        restoreBulkBtn,
         makeButton('Delete permanently', 'h3cl-btn h3cl-btn-danger', () => {
           const targets = this.projects.filter((p) => this.selected.has(p.id));
           this.openConfirm({kind: 'delete-projects', projects: targets});
@@ -1826,6 +1955,7 @@ export class LibraryManager {
       moveSelect.append(newOpt);
       moveSelect.value = '__prompt__';
       moveSelect.addEventListener('change', () => {
+        if (this.mutationLock.busy) return;
         if (moveSelect.value === '__prompt__') return;
         const folder = moveSelect.value;
         moveSelect.value = '__prompt__';
@@ -1835,6 +1965,14 @@ export class LibraryManager {
         }
         this.runBulk(ids, 'move', {folder});
       });
+      const archiveAction = this.view === 'archived' ? 'unarchive' : 'archive';
+      const archiveBulkBtn = makeButton(this.view === 'archived' ? 'Unarchive' : 'Archive', 'h3cl-btn', () =>
+        this.runBulk(ids, archiveAction, {
+          button: archiveBulkBtn,
+          busyLabel: archiveAction === 'unarchive' ? 'Unarchiving…' : 'Archiving…',
+        }));
+      const trashBulkBtn = makeButton('Move to Trash', 'h3cl-btn h3cl-btn-danger', () =>
+        this.runBulk(ids, 'trash', {button: trashBulkBtn, busyLabel: 'Moving…'}));
       actions.append(
         makeButton('Export dataset', 'h3cl-btn', () => {
           this.openDatasetExport({
@@ -1843,18 +1981,19 @@ export class LibraryManager {
           });
         }),
         moveSelect,
-        makeButton(this.view === 'archived' ? 'Unarchive' : 'Archive', 'h3cl-btn', () =>
-          this.runBulk(ids, this.view === 'archived' ? 'unarchive' : 'archive')),
-        makeButton('Move to Trash', 'h3cl-btn h3cl-btn-danger', () => this.runBulk(ids, 'trash')),
+        archiveBulkBtn,
+        trashBulkBtn,
       );
     }
     actions.append(makeButton('Clear', 'h3cl-btn h3cl-btn-quiet', () => {
+      if (this.mutationLock.busy) return;
       this.selected.clear();
       this.renderList();
       this.renderBulkBar();
     }));
 
     this.bulkBar.append(el('span', 'h3cl-bulk-count', `${count} selected`), actions);
+    this._syncMutationControls();
   }
 
   openDatasetExport({mode = 'corpus', projectIds = null, folder = null} = {}) {
@@ -1897,155 +2036,197 @@ export class LibraryManager {
     });
   }
 
-  async openRow(project) {
+  async openRow(project, {button = null} = {}) {
     if (!this.canOpen()) return;
-    try {
-      await this.adapter.openProject?.(project);
-      this.close();
-    } catch (error) {
-      this.showStatus(error?.message ?? String(error), true);
-    }
+    return runAsyncAction({button, lock: this.mutationLock}, async () => {
+      try {
+        await this.adapter.openProject?.(project);
+        this.close();
+      } catch (error) {
+        this.showStatus(error?.message ?? String(error), true, {
+          onRetry: () => this.openRow(project),
+        });
+      }
+    });
   }
 
-  async togglePin(project) {
-    const nextPinned = !project.pinned;
-    project.pinned = nextPinned;
-    this.renderList();
-    try {
-      await this.postMeta(project.id, {pinned: nextPinned});
-      this.adapter.onMutated?.();
-      await this.refresh();
-    } catch (error) {
-      project.pinned = !nextPinned;
+  async togglePin(project, {button = null} = {}) {
+    return runAsyncAction({button, lock: this.mutationLock}, async () => {
+      const nextPinned = !project.pinned;
+      project.pinned = nextPinned;
       this.renderList();
-      this.showStatus(error?.message ?? String(error), true);
-    }
+      try {
+        await this.postMeta(project.id, {pinned: nextPinned});
+        this.adapter.onMutated?.();
+        await this.refresh();
+      } catch (error) {
+        project.pinned = !nextPinned;
+        this.renderList();
+        this.showStatus(error?.message ?? String(error), true);
+      }
+    });
   }
 
-  async commitRename(project, rawValue) {
+  async commitRename(project, rawValue, {button = null} = {}) {
+    if (this.mutationLock.busy) return;
     const trimmed = String(rawValue ?? '').trim();
-    this.renamingId = null;
     if (!trimmed || trimmed === displayTitleOf(project)) {
+      this.renamingId = null;
       this.renderList();
       return;
     }
-    try {
-      const result = await this.postMeta(project.id, {title: trimmed});
+    return runAsyncAction({button, busyLabel: button ? 'Saving…' : null, lock: this.mutationLock}, async () => {
+      try {
+        const result = await this.postMeta(project.id, {title: trimmed});
+        this.renamingId = null;
+        const currentId = this.adapter.currentId?.() ?? null;
+        if (currentId && project.id === currentId) {
+          await this.adapter.onCurrentRenamed?.(trimmed, result?.project ?? result ?? null);
+        }
+        this.adapter.onMutated?.();
+        await this.refresh();
+      } catch (error) {
+        this.renamingId = null;
+        this.renderList();
+        this.showStatus(error?.message ?? String(error), true);
+      }
+    });
+  }
+
+  async moveProject(id, folder, {button = null} = {}) {
+    return runAsyncAction({button, busyLabel: button ? 'Moving…' : null, lock: this.mutationLock}, async () => {
+      try {
+        await this.postMeta(id, {folder});
+        this.adapter.onMutated?.();
+        await this.refresh();
+      } catch (error) {
+        this.showStatus(error?.message ?? String(error), true);
+      }
+    });
+  }
+
+  async setArchived(id, archived, {button = null} = {}) {
+    return runAsyncAction({
+      button,
+      busyLabel: button ? (archived ? 'Archiving…' : 'Unarchiving…') : null,
+      lock: this.mutationLock,
+    }, async () => {
+      this._closeMenu({restoreFocus: this._isFocusInActiveMenu()});
+      try {
+        await this.postMeta(id, {archived});
+        this.adapter.onMutated?.();
+        await this.refresh();
+      } catch (error) {
+        this.showStatus(error?.message ?? String(error), true);
+      }
+    });
+  }
+
+  async duplicateProject(id, {button = null} = {}) {
+    return runAsyncAction({button, busyLabel: button ? 'Duplicating…' : null, lock: this.mutationLock}, async () => {
+      this._closeMenu({restoreFocus: this._isFocusInActiveMenu()});
+      try {
+        await this.post(`/h3c/library/projects/${encodeURIComponent(id)}/duplicate`, {});
+        this.adapter.onMutated?.();
+        await this.refresh();
+      } catch (error) {
+        this.showStatus(error?.message ?? String(error), true);
+      }
+    });
+  }
+
+  async trashProject(id, {button = null} = {}) {
+    return runAsyncAction({button, busyLabel: button ? 'Moving…' : null, lock: this.mutationLock}, async () => {
+      this._closeMenu({restoreFocus: this._isFocusInActiveMenu()});
       const currentId = this.adapter.currentId?.() ?? null;
-      if (currentId && project.id === currentId) {
-        await this.adapter.onCurrentRenamed?.(trimmed, result?.project ?? result ?? null);
+      try {
+        await this.post(`/h3c/library/projects/${encodeURIComponent(id)}/trash`, {});
+        if (currentId && id === currentId) {
+          await this.adapter.onCurrentRemoved?.([id], 'trash');
+        }
+        this.selected.delete(id);
+        this.adapter.onMutated?.();
+        await this.refresh();
+      } catch (error) {
+        this.showStatus(error?.message ?? String(error), true);
       }
-      this.adapter.onMutated?.();
-      await this.refresh();
-    } catch (error) {
-      this.renderList();
-      this.showStatus(error?.message ?? String(error), true);
-    }
+    });
   }
 
-  async moveProject(id, folder) {
-    try {
-      await this.postMeta(id, {folder});
-      this.adapter.onMutated?.();
-      await this.refresh();
-    } catch (error) {
-      this.showStatus(error?.message ?? String(error), true);
-    }
-  }
-
-  async setArchived(id, archived) {
-    this._closeMenu({restoreFocus: this._isFocusInActiveMenu()});
-    try {
-      await this.postMeta(id, {archived});
-      this.adapter.onMutated?.();
-      await this.refresh();
-    } catch (error) {
-      this.showStatus(error?.message ?? String(error), true);
-    }
-  }
-
-  async duplicateProject(id) {
-    this._closeMenu({restoreFocus: this._isFocusInActiveMenu()});
-    try {
-      await this.post(`/h3c/library/projects/${encodeURIComponent(id)}/duplicate`, {});
-      this.adapter.onMutated?.();
-      await this.refresh();
-    } catch (error) {
-      this.showStatus(error?.message ?? String(error), true);
-    }
-  }
-
-  async trashProject(id) {
-    this._closeMenu({restoreFocus: this._isFocusInActiveMenu()});
-    const currentId = this.adapter.currentId?.() ?? null;
-    try {
-      await this.post(`/h3c/library/projects/${encodeURIComponent(id)}/trash`, {});
-      if (currentId && id === currentId) {
-        await this.adapter.onCurrentRemoved?.([id], 'trash');
+  async restoreProject(id, {button = null} = {}) {
+    return runAsyncAction({button, busyLabel: button ? 'Restoring…' : null, lock: this.mutationLock}, async () => {
+      try {
+        await this.post(`/h3c/library/projects/${encodeURIComponent(id)}/restore`, {});
+        this.selected.delete(id);
+        this.adapter.onMutated?.();
+        await this.refresh();
+      } catch (error) {
+        this.showStatus(error?.message ?? String(error), true);
       }
-      this.selected.delete(id);
-      this.adapter.onMutated?.();
-      await this.refresh();
-    } catch (error) {
-      this.showStatus(error?.message ?? String(error), true);
-    }
+    });
   }
 
-  async restoreProject(id) {
-    try {
-      await this.post(`/h3c/library/projects/${encodeURIComponent(id)}/restore`, {});
-      this.selected.delete(id);
-      this.adapter.onMutated?.();
-      await this.refresh();
-    } catch (error) {
-      this.showStatus(error?.message ?? String(error), true);
-    }
-  }
-
-  async deleteSingle(id, deleteMedia) {
-    const currentId = this.adapter.currentId?.() ?? null;
-    const body = this.supportsDeleteMediaOption() ? {delete_media: Boolean(deleteMedia)} : {};
-    try {
-      await this.post(`/h3c/library/projects/${encodeURIComponent(id)}/delete`, body);
-      if (currentId && id === currentId) {
-        await this.adapter.onCurrentRemoved?.([id], 'delete');
+  async deleteSingle(id, deleteMedia, {button = null, useLock = true} = {}) {
+    return runAsyncAction({
+      button,
+      busyLabel: button ? 'Deleting…' : null,
+      lock: useLock ? this.mutationLock : null,
+    }, async () => {
+      const currentId = this.adapter.currentId?.() ?? null;
+      const body = this.supportsDeleteMediaOption() ? {delete_media: Boolean(deleteMedia)} : {};
+      try {
+        await this.post(`/h3c/library/projects/${encodeURIComponent(id)}/delete`, body);
+        if (currentId && id === currentId) {
+          await this.adapter.onCurrentRemoved?.([id], 'delete');
+        }
+        this.selected.delete(id);
+        this.adapter.onMutated?.();
+        await this.refresh();
+      } catch (error) {
+        this.showStatus(error?.message ?? String(error), true);
       }
-      this.selected.delete(id);
-      this.adapter.onMutated?.();
-      await this.refresh();
-    } catch (error) {
-      this.showStatus(error?.message ?? String(error), true);
-    }
+    });
   }
 
-  async runBulk(ids, action, {folder, deleteMedia} = {}) {
+  async runBulk(ids, action, {folder, deleteMedia, button = null, busyLabel = null, useLock = true} = {}) {
     if (!ids.length) return;
-    const currentId = this.adapter.currentId?.() ?? null;
-    const body = {ids, action};
-    if (action === 'move') body.folder = folder ?? '';
-    if (action === 'delete' && this.supportsDeleteMediaOption()) {
-      body.delete_media = Boolean(deleteMedia);
-    }
-    try {
-      const result = await this.post('/h3c/library/bulk', body);
-      const succeeded = Array.isArray(result.succeeded) ? result.succeeded : [];
-      const failed = Array.isArray(result.failed) ? result.failed : [];
-      for (const id of succeeded) this.selected.delete(id);
-      if ((action === 'trash' || action === 'delete') && currentId && succeeded.includes(currentId)) {
-        await this.adapter.onCurrentRemoved?.([currentId], action);
+    const defaultBusyLabel = action === 'restore' ? 'Restoring…'
+      : action === 'archive' ? 'Archiving…'
+      : action === 'unarchive' ? 'Unarchiving…'
+      : action === 'delete' ? 'Deleting…'
+      : 'Moving…';
+    return runAsyncAction({
+      button,
+      busyLabel: button ? (busyLabel ?? defaultBusyLabel) : null,
+      lock: useLock ? this.mutationLock : null,
+    }, async () => {
+      const currentId = this.adapter.currentId?.() ?? null;
+      const body = {ids, action};
+      if (action === 'move') body.folder = folder ?? '';
+      if (action === 'delete' && this.supportsDeleteMediaOption()) {
+        body.delete_media = Boolean(deleteMedia);
       }
-      if (failed.length) {
-        const errors = failed.map((item) => item.error || item.id).join('; ');
-        const prefix = succeeded.length ? `${succeeded.length} updated, ${failed.length} failed` : `${failed.length} failed`;
-        this.showStatus(`${prefix}: ${errors}`, true);
-      } else {
-        this.clearStatus();
+      try {
+        const result = await this.post('/h3c/library/bulk', body);
+        const succeeded = Array.isArray(result.succeeded) ? result.succeeded : [];
+        const failed = Array.isArray(result.failed) ? result.failed : [];
+        for (const id of succeeded) this.selected.delete(id);
+        if ((action === 'trash' || action === 'delete') && currentId && succeeded.includes(currentId)) {
+          await this.adapter.onCurrentRemoved?.([currentId], action);
+        }
+        if (failed.length) {
+          const errors = failed.map((item) => item.error || item.id).join('; ');
+          const prefix = succeeded.length ? `${succeeded.length} updated, ${failed.length} failed` : `${failed.length} failed`;
+          this.showStatus(`${prefix}: ${errors}`, true);
+        } else {
+          this.clearStatus();
+        }
+        this.adapter.onMutated?.();
+        await this.refresh();
+      } catch (error) {
+        this.showStatus(error?.message ?? String(error), true);
       }
-      this.adapter.onMutated?.();
-      await this.refresh();
-    } catch (error) {
-      this.showStatus(error?.message ?? String(error), true);
-    }
+    });
   }
 
   updateFocusStyles() {
@@ -2089,6 +2270,7 @@ export class LibraryManager {
       return;
     }
     if (event.key === 'F2') {
+      if (this.mutationLock.busy) return;
       const focused = this.projects[this.focusedIndex];
       if (!focused || this.view === 'trash' || focused.trashed_at != null) return;
       event.preventDefault();
@@ -2108,6 +2290,7 @@ export class LibraryManager {
         this.refresh();
         return;
       }
+      if (this.mutationLock.busy) return;
       const focused = this.projects[this.focusedIndex];
       if (!focused || !this.canOpen() || this.view === 'trash' || focused.trashed_at != null) return;
       event.preventDefault();
