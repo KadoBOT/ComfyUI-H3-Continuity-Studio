@@ -64,7 +64,7 @@ def _assert_no_overflow(page, label: str) -> None:
       const rootEdge = rootRect.right - (root.offsetWidth - root.clientWidth) / 2;
       const clipped = [];
       for (const el of root.querySelectorAll('*')) {
-        if (el.closest('.h3w-table-wrap, .h3w-pre')) continue;
+        if (el.parentElement?.closest('.h3w-table-wrap, .h3w-pre')) continue;
         const style = getComputedStyle(el);
         if (style.display === 'none' || style.visibility === 'hidden') continue;
         const rects = el.getClientRects();

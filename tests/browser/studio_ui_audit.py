@@ -355,7 +355,7 @@ with sync_playwright() as p:
         capture('mobile-clip.png')
     if not only or 'mobile' in only or 'shortcuts' in only:
         page.set_viewport_size(dict(width=320, height=640))
-        page.evaluate('studio.toggleShortcutsDialog(true)')
+        page.evaluate('studio.openShortcutsDialog()')
         page.wait_for_timeout(120)
         shortcuts_320 = page.evaluate('''() => {
             const dlg = document.querySelector('dialog.h3cx-shortcuts');
