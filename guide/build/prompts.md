@@ -6,7 +6,14 @@ Each clip has its own beat and prompt in the Right Inspector's **Write** tab.
 
 ## Clip beat, Structured Prompt JSON (`prompt_spec` v1) & compiled prose
 
-At the top of **Write**, you see the clip's **Story Beat** (a free-text beat with AI actions for **Expand beat**, **Revise clip with AI** with optional Cast creation/updates, and **Update downstream**) and the **Sections** / **Raw text** prompt workspace. Both work without opening the **Story** tab.
+At the top of **Write**, you see the clip's **Story Beat** (a free-text beat with AI actions for **Expand beat**, **Revise clip with AI** with optional Cast creation/updates and Stage bounding-box visual feedback on rendered clips, and **Update downstream**) and the **Sections** / **Raw text** prompt workspace. Both work without opening the **Story** tab.
+
+### Visual feedback boxes in `Revise clip with AI`
+
+When a clip already has rendered video on Stage, expand **Revise clip with AI** to give the Vision AI concrete pixel-level grounding instead of guessing from text alone:
+
+- **Draw boxes on Stage:** Click **Draw boxes on Stage** to draw 1–8 numbered red **Change** (`#1`–`#8`) or green **Keep** boxes directly over the clip's active video, add short notes (for example, `#1 Change: remove duplicate foreground figure`, `#2 Keep: keep distant silhouette`), and optionally scrub/keyframe moving subjects or mark **Hide at fN** occlusions. Boxes live in transient UI state for that clip render (clear with **Clear** anytime) and never add new `requires` flags.
+- **Vision input & anti-leak rules:** Choose **Auto**, **Keyframes**, **Video**, or **Video+Audio** next to **Draw boxes on Stage**. When boxes are present, **Apply change** attaches annotated clip media (burned with `#N` boxes for the Vision AI only—never sent to MiniMax H3) and enforces anti-leak rules so `"Box #1"` or coordinate text never appears in your compiled H3 prompt. When visual feedback flags an unwanted foreground duplicate of a distant figure, the AI can also unbind conflicting close-up Cast `@imageN` references automatically. You can even leave the text instruction blank if at least one box has a note.
 
 Structured clips store a typed JSON schema (**`prompt_spec` v1**, flagged by `"structured-prompts-1"` in `timeline.requires`) on `box.prompt_spec` (and `layer.prompt_spec`) that compiles deterministically into clean, natural-language MiniMax-H3 prose with **zero `Key: Value` cue-line leakage** and **zero redundant `shot.description` contradictions**:
 

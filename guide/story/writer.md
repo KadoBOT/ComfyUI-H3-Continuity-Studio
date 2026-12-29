@@ -19,13 +19,13 @@ Inside **Story → Brief → AI Backend & Settings**, pick **Auto** (prefers a w
 
 ### Multimodal chunk routing (`H3C_ChunkMediaSource`)
 
-When you use **AI Assist** on a marked `[In, Out]` chunk or **AI Draft Bridge** across a cut, Studio inspects the upstream CLIP feeding **Generate Text** and routes chunk media automatically through `H3C_ChunkMediaSource`:
+When you use **AI Assist** on a marked `[In, Out]` chunk, **Revise clip with AI** with Stage visual feedback boxes on a rendered clip, or **AI Draft Bridge** across a cut, Studio inspects the upstream CLIP feeding **Generate Text** and routes clip/chunk media automatically through `H3C_ChunkMediaSource`:
 
-- **Qwen 3.5 / Qwen 3.8:** sends chunk video (`videos.video1`, 2 fps).
-- **Gemma 4** *(non-31B)*: sends chunk video + audio (`videos.video1` and `audios.audio1`, 30 s audio cap).
-- **Qwen3-VL**, **Gemma 4 31B**, unknown CLIP, API LLM nodes, or **HTTP endpoint**: extracts evenly sampled PNG keyframes so vision models never silently drop unsupported video/audio sockets.
+- **Qwen 3.5 / Qwen 3.8:** sends video (`videos.video1`, 2 fps), burning any drawn Stage visual boxes directly onto decoded RGB frames via `H3C_ChunkMediaSource.annotations_json`.
+- **Gemma 4** *(non-31B)*: sends video + audio (`videos.video1` and `audios.audio1`, 30 s audio cap), burning any drawn Stage visual boxes onto video frames.
+- **Qwen3-VL**, **Gemma 4 31B**, unknown CLIP, API LLM nodes, or **HTTP endpoint**: extracts PNG keyframes (prioritizing user-authored box keyframes plus boundary context and burning `#N` labels) so vision models never silently drop unsupported video/audio sockets. Explicitly choosing **Video** or **Video+Audio** on an HTTP endpoint sends a compact 8 fps silent H.264 MP4 and falls back automatically to annotated PNG keyframes if the server rejects `video_url` payloads.
 
-Set **Chunk AI media mode** (**Auto**, **Video+Audio**, **Video**, or **Keyframes**) in **AI Backend & Settings** (or override per patch in the Patch Inspector's **Vision input** selector). See [Standalone `Generate Text` and multimodal AI Assist](../build/video-editing.md#standalone-generate-text-and-multimodal-ai-assist) and [Unblocked Insertion Bridges and AI Draft Bridge](../build/video-editing.md#unblocked-insertion-bridges-and-ai-draft-bridge).
+Set **Chunk AI media mode** (**Auto**, **Video+Audio**, **Video**, or **Keyframes**) in **AI Backend & Settings** (or override per patch in the Patch Inspector's **Vision input** selector, or per clip inside **Revise clip with AI**). See [Standalone `Generate Text` and multimodal AI Assist](../build/video-editing.md#standalone-generate-text-and-multimodal-ai-assist) and [Unblocked Insertion Bridges and AI Draft Bridge](../build/video-editing.md#unblocked-insertion-bridges-and-ai-draft-bridge).
 
 ## Write a full story or plan an outline
 
@@ -47,10 +47,10 @@ Set **Chunk AI media mode** (**Auto**, **Video+Audio**, **Video**, or **Keyframe
 | **Write Full Story** | One-shot timed story generation (`/h3c/story/write`): plans grid-snapped clips, creates/updates Cast entries & clip bindings, and writes every target clip prompt with live progress, Cast change summary, and Notes/Suggestions. |
 | **Generate Outline & Cast** | Stage 1 only (`/h3c/story/outline`): plans or updates living per-clip beats (`boxes[].beat`), joins, schedules, and Cast entities from your brief, duration/pacing, rules, template, and idea images. |
 | **Expand All Clips** | Expands all unexpanded/blank-prompt clips in sequence while keeping already-written prompts intact. |
-| **Expand / Revise clip with AI** | Expands one clip's beat or applies a revision instruction (`/h3c/story/expand`) into a persisted **`prompt_spec` v1** JSON object compiled into clean natural H3 prose (`prompt_origin: "ai"`, camera-free `summary`, Cast `<Subject N>` injected pre-compile), updating Cast entities/bindings when allowed (`Allow AI to create/update Cast`, on by default) and recording `ending_summary`. Weak local models that fall back to plain prose stay editable raw text. |
+| **Expand / Revise clip with AI** | Expands one clip's beat or applies a revision instruction (`/h3c/story/expand`) into a persisted **`prompt_spec` v1** JSON object compiled into clean natural H3 prose (`prompt_origin: "ai"`, camera-free `summary`, Cast `<Subject N>` injected pre-compile), updating Cast entities/bindings when allowed (`Allow AI to create/update Cast`, on by default) and recording `ending_summary`. On rendered clips, drawing Stage **Change**/**Keep** bounding boxes attaches annotated clip media (`visual_boxes` + `chunk_media_mode`), enforces anti-leak prompt rules, and lets the AI unbind conflicting close-up Cast references when fixing foreground duplicates. Weak local models that fall back to plain prose stay editable raw text. |
 | **Update Downstream** | Non-destructive downstream ripple (`/h3c/story/ripple`): rewrites eligible AI-owned unrendered clips marked **Story changed** (or unexpanded beats), while protecting manually edited and already-rendered clips by default. |
 | **AI Cast Director** *(Cast tab)* | Generates, extracts, or syncs Cast entities, visual style, and clip bindings (`/h3c/story/cast`) from your premise, rules, clips, or a custom instruction. See [Cast and the Story bible](cast.md). |
-| **AI Assist** *(Patch Inspector)* | Multi-turn surgical chunk prompt drafting (`/h3c/story/chunk-edit`) with chunk video/audio/keyframe context; never auto-renders GPU. |
+| **AI Assist** *(Patch Inspector)* | Multi-turn surgical chunk prompt drafting (`/h3c/story/chunk-edit`) with chunk video/audio/keyframe context and optional Stage `visual_boxes` annotations; never auto-renders GPU. |
 | **AI Draft Bridge** *(Bridge panel)* | Drafts a transition prompt (`/h3c/story/bridge-draft`) from both adjacent clips' edge frames and prompts; never auto-renders GPU. |
 | **Check rendered clips** | Runs the [continuity check](../continuity/check.md) across rendered clips. |
 
