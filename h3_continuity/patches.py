@@ -1213,7 +1213,7 @@ def check_flatten_eligibility(
     has_trim_in = trim_in > 0
     has_trim_out = trim_out is not None and trim_out < rendered
     has_trim = has_trim_in or has_trim_out
-    any_audio_edit = has_trim or audio_override_missing or any(
+    any_audio_edit = audio_override_missing or any(
         stacks.normalize_audio_mode(p.get("audio_mode")) in ("regenerate", "ai_audio_only", "mute", "duck")
         for p, _, _ in active
     )

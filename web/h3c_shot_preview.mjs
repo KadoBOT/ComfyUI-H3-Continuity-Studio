@@ -2,8 +2,8 @@ import { promptShots } from './h3c_prompt_sections.mjs?v=1f35473e5668';
 import {
   FPS, isFresh, globalFrame, lookAt, assemblePrompt, referenceEnabled, continuingFollower, isLastFrameDisabled,
   firstClipIndex, lastClipIndex, isLastClip, isLoopClosing, isLoopTrimActive, loopDisallowedReason, playedFrames, renderedFrames,
-} from './h3c_timeline_model.mjs?v=680bf55bb0a5';
-import * as tracks from './h3c_tracks.mjs?v=4b50c85b60ed';
+} from './h3c_timeline_model.mjs?v=c579bc7e4b07';
+import * as tracks from './h3c_tracks.mjs?v=2beaad31d4e1';
 
 import {framePrompt} from './h3c_still_scene.mjs?v=0906bb5de9d7';
 import {preparedStillPrompt} from './h3c_still_prompt_preparation.mjs?v=6cd6f4691384';
@@ -381,10 +381,11 @@ function legacyStillPrompt(state, index, target, {instruction = '', extra = '', 
     const description = state.reference_descriptions?.[replacement]?.text ?? ref?.description ?? '';
     return description ? `@${slot}: ${description}` : '';
   });
+  const ti = tracks.enabled(state) ? tracks.buildIndex(state) : null;
   for (const entity of state.bible?.entities ?? []) {
-    const chosen = lookAt(entity,state.boxes,index), look = chosen ? entity.looks[chosen-1] : null;
+    const chosen = lookAt(entity,state.boxes,index,null,ti), look = chosen ? entity.looks[chosen-1] : null;
     const pictureLooks = (entity.looks ?? []).filter(item => item.pictures?.length);
-    const pictureLook = lookAt({looks:pictureLooks},state.boxes,index);
+    const pictureLook = lookAt({looks:pictureLooks},state.boxes,index,null,ti);
     const pictures = pictureLook ? pictureLooks[pictureLook-1].pictures : entity.pictures ?? [];
     if (!pictures.some(slot => slots.has(slot))) continue;
     if (look?.description ?? entity.description) descriptions.push(`${entity.name}: ${look?.description ?? entity.description}`);
@@ -406,11 +407,12 @@ function pixelStillPrompt(state,index,target,{instruction='',extra='',referenceL
     .replace(/At \d+:\d+\.\d+,\s*/gi,'').replace(/From \d+:\d+\.\d+ to \d+:\d+\.\d+:\s*/gi,'')
     .replace(/<scenetrans>/gi,'').replace(/\[(?:Shot|Audio)[^\]]*\]/gi,'').trim();
   const entities=state.bible?.entities??[],wording=source.wording??{},bindings=new Map(),descriptions=[];
+  const ti=tracks.enabled(state)?tracks.buildIndex(state):null;
   for(const id of new Set([...(source.schedule?.entities??[]),source.schedule?.place,...(shot?.subjects??[]),...Object.keys(wording)].filter(Boolean))) {
-    const entity=entities.find(e=>e.id===id),look=entity&&lookAt(entity,state.boxes,index);
+    const entity=entities.find(e=>e.id===id),look=entity&&lookAt(entity,state.boxes,index,null,ti);
     const text=wording[id]??(look?entity.looks[look-1].description:entity?.description)??'';
     const pictures=[...String(text).matchAll(/@image[1-9]\d*\b/g)].map(m=>m[0]);
-    const pictureLooks=(entity?.looks??[]).filter(item=>item.pictures?.length),chosenPicture=entity&&lookAt({looks:pictureLooks},state.boxes,index);
+    const pictureLooks=(entity?.looks??[]).filter(item=>item.pictures?.length),chosenPicture=entity&&lookAt({looks:pictureLooks},state.boxes,index,null,ti);
     const entityPictures=chosenPicture?pictureLooks[chosenPicture-1].pictures:entity?.pictures??[];
     const refs=pictures.length?pictures:entityPictures.map(slot=>'@'+slot);
     const noun=entity?.kind==='place'?'scene':entity?.kind==='prop'?'object':'subject';
