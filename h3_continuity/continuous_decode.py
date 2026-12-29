@@ -233,7 +233,7 @@ def _iter_noncausal_stream(
     vae,
     fsm,
     z: torch.Tensor,
-    est_vram: int,
+    est_vram: int | None,
     *,
     check_cancel: Callable[[], None] | None = None,
 ) -> Iterator[torch.Tensor]:
@@ -393,7 +393,7 @@ def _iter_generic_vae_chunked(
 _DEFAULT_FREE_VRAM_BYTES = 16 * 1024**3
 
 
-def _coerce_positive_bytes(value) -> int | None:
+def _coerce_nonneg_bytes(value) -> int | None:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
     if not math.isfinite(value):
@@ -402,40 +402,115 @@ def _coerce_positive_bytes(value) -> int | None:
         num = int(value)
     except (ValueError, OverflowError):
         return None
-    return num if num > 0 else None
+    return num if num >= 0 else None
 
 
-def _vae_loaded_vram_bytes(vae, device) -> int:
-    """Return VRAM bytes already occupied by `vae.patcher` on `device`."""
+def _coerce_positive_bytes(value) -> int | None:
+    num = _coerce_nonneg_bytes(value)
+    return num if num is not None and num > 0 else None
+
+
+def _normalize_device_key(dev) -> tuple[str, int | None] | None:
+    if isinstance(dev, str):
+        try:
+            dev = torch.device(dev)
+        except Exception:
+            return None
+    dev_type = getattr(dev, "type", None)
+    if not isinstance(dev_type, str):
+        return None
+    dev_index = getattr(dev, "index", None)
+    if dev_type == "cuda" and dev_index is None:
+        dev_index = 0
+    return (dev_type, dev_index)
+
+
+def _devices_match(dev_a, dev_b) -> bool:
+    if dev_a is None or dev_b is None:
+        return True
+    key_a = _normalize_device_key(dev_a)
+    key_b = _normalize_device_key(dev_b)
+    if key_a is not None and key_b is not None:
+        return key_a == key_b
+    return dev_a == dev_b
+
+
+def _vae_vram_deduction_bytes(vae, device) -> int:
+    """Return `(vae_in_reclaimable + vae_still_to_load)` bytes to deduct from `effective_free_vram`.
+
+    - `vae_in_reclaimable`: bytes of `vae.patcher` that `vram_fit._comfy_reclaimable_bytes` actually added
+      (`lm.model_loaded_memory()` on `device` when not `is_dynamic()`, or `loaded_size()` when Aimdo VBARs
+      are enabled for a dynamic patcher). Untracked or non-Aimdo `is_dynamic()` patchers are excluded by
+      `_comfy_reclaimable_bytes`, so they contribute 0 and are not double-subtracted.
+    - `vae_still_to_load`: `max(0, model_size - loaded_size)` for VAE weights not yet resident on `device`
+      that `load_models_gpu` will allocate in addition to decode activations.
+    """
     patcher = getattr(vae, "patcher", None)
     if patcher is None:
         return 0
-    total = 0
+
+    is_dynamic = False
+    is_dyn_fn = getattr(patcher, "is_dynamic", None)
+    if callable(is_dyn_fn):
+        try:
+            is_dynamic = bool(is_dyn_fn())
+        except Exception:
+            is_dynamic = False
+
+    aimdo_enabled = False
+    if is_dynamic:
+        try:
+            import comfy.memory_management as memory_management
+
+            aimdo_enabled = bool(getattr(memory_management, "aimdo_enabled", False))
+        except Exception:
+            aimdo_enabled = False
+
+    clm_loaded = 0
     try:
         for lm in list(getattr(comfy.model_management, "current_loaded_models", None) or ()):
-            lm_dev = getattr(lm, "device", None)
-            if device is not None and lm_dev is not None and lm_dev != device:
+            if not _devices_match(device, getattr(lm, "device", None)):
                 continue
             if getattr(lm, "model", None) is not patcher:
                 continue
             mem = _coerce_positive_bytes(lm.model_loaded_memory())
             if mem is not None:
-                total += mem
+                clm_loaded += mem
     except Exception:
-        total = 0
-    if total > 0:
-        return total
-    loaded_size = getattr(patcher, "loaded_size", None)
-    if callable(loaded_size):
-        load_dev = getattr(patcher, "load_device", None)
-        if device is None or load_dev is None or load_dev == device:
+        clm_loaded = 0
+
+    loaded_on_device: int | None = None
+    loaded_size_fn = getattr(patcher, "loaded_size", None)
+    if callable(loaded_size_fn):
+        if _devices_match(device, getattr(patcher, "load_device", None)):
             try:
-                mem = _coerce_positive_bytes(loaded_size())
-                if mem is not None:
-                    return mem
+                loaded_on_device = _coerce_nonneg_bytes(loaded_size_fn())
             except Exception:
-                pass
-    return 0
+                loaded_on_device = None
+        else:
+            loaded_on_device = 0
+
+    effective_loaded = loaded_on_device if loaded_on_device is not None else clm_loaded
+
+    if not is_dynamic:
+        vae_in_reclaimable = clm_loaded
+    elif aimdo_enabled:
+        vae_in_reclaimable = effective_loaded
+    else:
+        vae_in_reclaimable = 0
+
+    model_size = 0
+    model_size_fn = getattr(patcher, "model_size", None)
+    if callable(model_size_fn):
+        try:
+            ms = _coerce_positive_bytes(model_size_fn())
+            if ms is not None:
+                model_size = ms
+        except Exception:
+            model_size = 0
+
+    vae_still_to_load = max(0, model_size - effective_loaded)
+    return vae_in_reclaimable + vae_still_to_load
 
 
 def _prepare_vae_decode(
@@ -467,7 +542,7 @@ def _prepare_vae_decode(
 
 
 def _get_free_vram_bytes(device, *, vae=None) -> int:
-    """Query reclaimable-aware free VRAM in bytes, excluding resident VAE weights and falling back cleanly."""
+    """Query reclaimable-aware free VRAM in bytes, reserving VAE weight headroom and falling back cleanly."""
     try:
         eff_info = vram_fit.effective_free_vram(device)
     except Exception:
@@ -475,8 +550,8 @@ def _get_free_vram_bytes(device, *, vae=None) -> int:
     if isinstance(eff_info, (tuple, list)) and len(eff_info) >= 1:
         eff_bytes = _coerce_positive_bytes(eff_info[0])
         if eff_bytes is not None:
-            vae_loaded = _vae_loaded_vram_bytes(vae, device) if vae is not None else 0
-            return max(1, eff_bytes - vae_loaded)
+            vae_deduction = _vae_vram_deduction_bytes(vae, device) if vae is not None else 0
+            return max(1, eff_bytes - vae_deduction)
 
     get_free_memory = getattr(comfy.model_management, "get_free_memory", None)
     if not callable(get_free_memory):
@@ -524,15 +599,16 @@ def iter_video_vae_chunks(
         dtype = getattr(vae, "vae_dtype", z.dtype)
         block = int(getattr(fsm.decoder, "block", 5))
         free_vram = _get_free_vram_bytes(device, vae=vae)
-        est = int(vae.memory_used_decode(z.shape, dtype)) if hasattr(vae, "memory_used_decode") else 0
-        if est < int(0.85 * free_vram) or int(z.shape[2]) <= 4 * block:
+        mem_fn = getattr(vae, "memory_used_decode", None)
+        est: int | None = int(mem_fn(z.shape, dtype)) if callable(mem_fn) else None
+        if est is None or est < int(0.85 * free_vram) or int(z.shape[2]) <= 4 * block:
             return "noncausal_stream", _iter_noncausal_stream(vae, fsm, z, est, check_cancel=check_cancel)
         # Choose largest block-aligned super-window W_blocks >= 4 fitting inside 0.70 * free_vram
         budget = int(0.70 * free_vram)
         max_blocks = max(4, (int(z.shape[2]) - 1) // block)
         w_blocks = 4
         for cand in range(4, max_blocks + 1):
-            cand_est = int(vae.memory_used_decode((1, int(z.shape[1]), cand * block, int(z.shape[3]), int(z.shape[4])), dtype))
+            cand_est = int(mem_fn((1, int(z.shape[1]), cand * block, int(z.shape[3]), int(z.shape[4])), dtype))
             if cand_est < budget:
                 w_blocks = cand
             else:

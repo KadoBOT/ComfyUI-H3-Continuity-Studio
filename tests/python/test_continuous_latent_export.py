@@ -494,17 +494,29 @@ class ContinuousLatentExportTest(unittest.TestCase):
         self.assertEqual(vae.prepare_calls[0][0][2], 25)
         self.assertTrue(all(c[0][2] < 52 for c in vae.prepare_calls))
 
-        # Also subtracts patcher.loaded_size() when not listed in current_loaded_models
-        class _LoadedSizePatcher:
-            def __init__(self, size_bytes, load_device):
-                self._size = size_bytes
+        # 2. Unloaded VAE (offloaded to CPU: model_size > 0, loaded_size == 0) must deduct model_size
+        class _SizedPatcher:
+            def __init__(self, *, model_bytes, loaded_bytes, load_device, dynamic=False):
+                self._model_bytes = model_bytes
+                self._loaded_bytes = loaded_bytes
                 self.load_device = load_device
+                self._dynamic = dynamic
+
+            def model_size(self):
+                return self._model_bytes
 
             def loaded_size(self):
-                return self._size
+                return self._loaded_bytes
 
-        vae_ls = _MockNonCausalVAE(bytes_per_token=10 * 1024**2)
-        vae_ls.patcher = _LoadedSizePatcher(250 * 1024**2, vae_ls.device)
+            def is_dynamic(self):
+                return self._dynamic
+
+        vae_unloaded = _MockNonCausalVAE(bytes_per_token=10 * 1024**2)
+        vae_unloaded.patcher = _SizedPatcher(
+            model_bytes=300 * 1024**2,
+            loaded_bytes=0,
+            load_device=vae_unloaded.device,
+        )
         with (
             mock.patch.object(vram_fit, "effective_free_vram", return_value=(700 * 1024**2, 16 * 1024**3)),
             mock.patch.object(
@@ -514,30 +526,180 @@ class ContinuousLatentExportTest(unittest.TestCase):
                 create=True,
             ),
         ):
-            self.assertEqual(continuous_decode._get_free_vram_bytes(vae_ls.device, vae=vae_ls), 450 * 1024**2)
+            self.assertEqual(continuous_decode._get_free_vram_bytes(vae_unloaded.device, vae=vae_unloaded), 400 * 1024**2)
+            mode_u, _ = continuous_decode.iter_video_vae_chunks(vae_unloaded, z)
+        self.assertEqual(mode_u, "noncausal_windowed")
 
-        # End-to-end with real vram_fit.effective_free_vram: raw 1 GiB + UNet 10 GiB + VAE 1 GiB -> 11 GiB net headroom
-        class _CudaDev:
-            type = "cuda"
-            index = 0
+        # 3. Resident non-dynamic VAE with model_size == loaded_size subtracts weights once (not twice),
+        #    and partially loaded non-dynamic VAE deducts loaded + (model_size - loaded) == model_size
+        vae_partial = _MockNonCausalVAE(bytes_per_token=10 * 1024**2)
+        vae_partial.patcher = _SizedPatcher(
+            model_bytes=300 * 1024**2,
+            loaded_bytes=100 * 1024**2,
+            load_device=vae_partial.device,
+            dynamic=False,
+        )
+        with (
+            mock.patch.object(vram_fit, "effective_free_vram", return_value=(700 * 1024**2, 16 * 1024**3)),
+            mock.patch.object(
+                continuous_decode.comfy.model_management,
+                "current_loaded_models",
+                [_LoadedModelEntry(vae_partial.patcher, 100 * 1024**2, vae_partial.device)],
+                create=True,
+            ),
+        ):
+            self.assertEqual(continuous_decode._get_free_vram_bytes(vae_partial.device, vae=vae_partial), 400 * 1024**2)
 
-            def __eq__(self, other):
-                return getattr(other, "type", None) == "cuda" and getattr(other, "index", None) == 0
+        # 4. is_dynamic() == True without Aimdo: _comfy_reclaimable_bytes skips dynamic patchers, so
+        #    already-loaded weights must NOT be subtracted a second time; only unloaded tail is deducted.
+        vae_dyn_loaded = _MockNonCausalVAE(bytes_per_token=10 * 1024**2)
+        vae_dyn_loaded.patcher = _SizedPatcher(
+            model_bytes=300 * 1024**2,
+            loaded_bytes=300 * 1024**2,
+            load_device=vae_dyn_loaded.device,
+            dynamic=True,
+        )
+        vae_dyn_partial = _MockNonCausalVAE(bytes_per_token=10 * 1024**2)
+        vae_dyn_partial.patcher = _SizedPatcher(
+            model_bytes=300 * 1024**2,
+            loaded_bytes=200 * 1024**2,
+            load_device=vae_dyn_partial.device,
+            dynamic=True,
+        )
+        import comfy.memory_management as memory_management
+        with (
+            mock.patch.object(memory_management, "aimdo_enabled", False, create=True),
+            mock.patch.object(vram_fit, "effective_free_vram", return_value=(700 * 1024**2, 16 * 1024**3)),
+            mock.patch.object(
+                continuous_decode.comfy.model_management,
+                "current_loaded_models",
+                [_LoadedModelEntry(vae_dyn_loaded.patcher, 300 * 1024**2, vae_dyn_loaded.device)],
+                create=True,
+            ),
+        ):
+            self.assertEqual(continuous_decode._get_free_vram_bytes(vae_dyn_loaded.device, vae=vae_dyn_loaded), 700 * 1024**2)
+            self.assertEqual(continuous_decode._get_free_vram_bytes(vae_dyn_partial.device, vae=vae_dyn_partial), 600 * 1024**2)
 
-        cuda_dev = _CudaDev()
-        e2e_vae = _MockNonCausalVAE(bytes_per_token=10 * 1024**2)
+        # 5. is_dynamic() == True WITH Aimdo: VBAR bytes are included in effective_free_vram, so loaded_size is deducted
+        with (
+            mock.patch.object(memory_management, "aimdo_enabled", True, create=True),
+            mock.patch.object(vram_fit, "effective_free_vram", return_value=(700 * 1024**2, 16 * 1024**3)),
+            mock.patch.object(
+                continuous_decode.comfy.model_management,
+                "current_loaded_models",
+                [],
+                create=True,
+            ),
+        ):
+            self.assertEqual(continuous_decode._get_free_vram_bytes(vae_dyn_loaded.device, vae=vae_dyn_loaded), 400 * 1024**2)
+
+        # 6. Device normalization: torch.device("cuda") matches torch.device("cuda:0") and not "cuda:1"
+        vae_cuda = _MockNonCausalVAE(bytes_per_token=10 * 1024**2)
+        vae_cuda.device = torch.device("cuda")
+        vae_cuda.patcher = _SizedPatcher(
+            model_bytes=300 * 1024**2,
+            loaded_bytes=300 * 1024**2,
+            load_device=torch.device("cuda:0"),
+            dynamic=False,
+        )
+        with (
+            mock.patch.object(vram_fit, "effective_free_vram", return_value=(700 * 1024**2, 16 * 1024**3)),
+            mock.patch.object(
+                continuous_decode.comfy.model_management,
+                "current_loaded_models",
+                [
+                    _LoadedModelEntry(vae_cuda.patcher, 300 * 1024**2, torch.device("cuda:0")),
+                    _LoadedModelEntry(vae_cuda.patcher, 200 * 1024**2, torch.device("cuda:1")),
+                ],
+                create=True,
+            ),
+        ):
+            self.assertEqual(continuous_decode._get_free_vram_bytes(torch.device("cuda"), vae=vae_cuda), 400 * 1024**2)
+
+        # 7. End-to-end with real vram_fit.effective_free_vram:
+        #    raw 1 GiB + UNet 10 GiB + VAE 1 GiB (resident non-dynamic) -> 11 GiB net headroom
+        #    raw 1 GiB + UNet 10 GiB + VAE 1 GiB (offloaded to CPU) -> 10 GiB net headroom
+        #    raw 1 GiB + UNet 10 GiB + VAE 1 GiB (resident is_dynamic without Aimdo) -> 11 GiB net headroom
+        cuda_dev = torch.device("cuda:0")
+        e2e_vae_res = _MockNonCausalVAE(bytes_per_token=10 * 1024**2)
+        e2e_vae_res.patcher = _SizedPatcher(
+            model_bytes=1 * 1024**3,
+            loaded_bytes=1 * 1024**3,
+            load_device=cuda_dev,
+            dynamic=False,
+        )
+        e2e_vae_offloaded = _MockNonCausalVAE(bytes_per_token=10 * 1024**2)
+        e2e_vae_offloaded.patcher = _SizedPatcher(
+            model_bytes=1 * 1024**3,
+            loaded_bytes=0,
+            load_device=cuda_dev,
+            dynamic=False,
+        )
+        e2e_vae_dyn = _MockNonCausalVAE(bytes_per_token=10 * 1024**2)
+        e2e_vae_dyn.patcher = _SizedPatcher(
+            model_bytes=1 * 1024**3,
+            loaded_bytes=1 * 1024**3,
+            load_device=cuda_dev,
+            dynamic=True,
+        )
         e2e_loaded = [
             _LoadedModelEntry(_MockPatcher(), 10 * 1024**3, cuda_dev),
-            _LoadedModelEntry(e2e_vae.patcher, 1 * 1024**3, cuda_dev),
+            _LoadedModelEntry(e2e_vae_res.patcher, 1 * 1024**3, cuda_dev),
+            _LoadedModelEntry(e2e_vae_dyn.patcher, 1 * 1024**3, cuda_dev),
         ]
         with (
+            mock.patch.object(memory_management, "aimdo_enabled", False, create=True),
             mock.patch.object(continuous_decode.comfy.model_management, "cpu_mode", return_value=False, create=True),
             mock.patch.object(continuous_decode.comfy.model_management, "mps_mode", return_value=False, create=True),
             mock.patch.object(continuous_decode.comfy.model_management, "get_total_memory", return_value=16 * 1024**3, create=True),
             mock.patch.object(continuous_decode.comfy.model_management, "get_free_memory", return_value=1 * 1024**3, create=True),
             mock.patch.object(continuous_decode.comfy.model_management, "current_loaded_models", e2e_loaded, create=True),
         ):
-            self.assertEqual(continuous_decode._get_free_vram_bytes(cuda_dev, vae=e2e_vae), 11 * 1024**3)
+            self.assertEqual(continuous_decode._get_free_vram_bytes(cuda_dev, vae=e2e_vae_res), 11 * 1024**3)
+            self.assertEqual(continuous_decode._get_free_vram_bytes(cuda_dev, vae=e2e_vae_offloaded), 11 * 1024**3)
+            self.assertEqual(continuous_decode._get_free_vram_bytes(cuda_dev, vae=e2e_vae_dyn), 12 * 1024**3)
+
+        # Also check offloaded VAE when it is NOT in current_loaded_models (only UNet 10 GiB + raw 1 GiB -> 10 GiB net)
+        with (
+            mock.patch.object(memory_management, "aimdo_enabled", False, create=True),
+            mock.patch.object(continuous_decode.comfy.model_management, "cpu_mode", return_value=False, create=True),
+            mock.patch.object(continuous_decode.comfy.model_management, "mps_mode", return_value=False, create=True),
+            mock.patch.object(continuous_decode.comfy.model_management, "get_total_memory", return_value=16 * 1024**3, create=True),
+            mock.patch.object(continuous_decode.comfy.model_management, "get_free_memory", return_value=1 * 1024**3, create=True),
+            mock.patch.object(
+                continuous_decode.comfy.model_management,
+                "current_loaded_models",
+                [_LoadedModelEntry(_MockPatcher(), 10 * 1024**3, cuda_dev)],
+                create=True,
+            ),
+        ):
+            self.assertEqual(continuous_decode._get_free_vram_bytes(cuda_dev, vae=e2e_vae_offloaded), 10 * 1024**3)
+
+    def test_noncausal_without_memory_used_decode_handles_clamped_free_vram_without_attribute_error(self):
+        from h3_continuity import continuous_decode, vram_fit
+
+        class _NoMemEstNonCausalVAE:
+            def __init__(self):
+                self.first_stage_model = _MockNonCausalFSM()
+                self.device = torch.device("cpu")
+                self.vae_dtype = torch.float32
+                self.patcher = _MockPatcher()
+                self.prepare_calls = []
+
+            def prepare_decode(self, shape, memory_required=None):
+                self.prepare_calls.append((tuple(shape), memory_required))
+
+        gen = torch.Generator().manual_seed(64)
+        z = torch.randn((1, 24, 52, 3, 4), generator=gen)  # 52 > 4 * 5
+        vae = _NoMemEstNonCausalVAE()
+        # Simulate clamped free_vram == 1 (int(0.85 * 1) == 0)
+        with mock.patch.object(vram_fit, "effective_free_vram", return_value=(1, 16 * 1024**3)):
+            mode, chunks_iter = continuous_decode.iter_video_vae_chunks(vae, z)
+        self.assertEqual(mode, "noncausal_stream")
+        self.assertEqual(vae.prepare_calls, [])
+        out = torch.cat(list(chunks_iter), dim=0)
+        self.assertEqual(out.shape[0], timing.frames_for_tokens(52))
+        self.assertEqual(vae.prepare_calls, [((1, 24, 52, 3, 4), None)])
 
     def test_streaming_paths_fall_back_to_load_models_gpu_without_prepare_decode(self):
         from h3_continuity import continuous_decode
