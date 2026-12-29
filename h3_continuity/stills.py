@@ -700,6 +700,16 @@ def _merge_batch_item(body, item):
     return merged
 
 
+def _context_frames(body):
+    settings = body.get('settings')
+    if settings is not None and not isinstance(settings, dict):
+        raise ValueError('H3 still settings must be a JSON object')
+    raw = (settings or {}).get('context_frames')
+    if isinstance(raw, bool):
+        raise ValueError('H3 still context_frames must be an integer')
+    return int(raw or 39)
+
+
 def _prepare_one(
     body, parsed, folder, name, *,
     document=None, manifest=_UNSET, saved_takes=_UNSET, box_index_map=None,
@@ -730,7 +740,7 @@ def _prepare_one(
     raw_prompt, is_video_fallback = _resolve_still_prompt(body, parsed, index, target)
     if not raw_prompt.strip():
         raise ValueError('Enter a frame image prompt or a clip video prompt before generating candidates.')
-    context = int((body.get('settings') or {}).get('context_frames') or 39)
+    context = _context_frames(body)
     frame = _target_frame(parsed, index, target, context)
     played, carried = rules.box_length(parsed, index, context)
     duration_s = round(played / rules.FPS, 1)
@@ -968,6 +978,7 @@ def validate_batch_context(body):
         top_recipe = body.get('recipe')
         if top_recipe is not None and not isinstance(top_recipe, dict):
             raise ValueError('H3 still recipe must be a JSON object')
+        context = _context_frames(body)
         document = json.loads(body['timeline']) if body.get('timeline') else {}
         box_index_map = {box.id: i for i, box in enumerate(parsed.boxes)}
         manifest = store.load_manifest(folder) if folder and os.path.isdir(folder) else None
@@ -977,7 +988,6 @@ def validate_batch_context(body):
     except (ValueError, OSError, TypeError, KeyError, IndexError) as error:
         return {'ok': False, 'error': str(error)}
 
-    context = int((body.get('settings') or {}).get('context_frames') or 39)
     for idx, item in enumerate(items):
         if not isinstance(item, dict):
             return {'ok': False, 'error': 'H3 batch still item must be a JSON object', 'item_index': idx}

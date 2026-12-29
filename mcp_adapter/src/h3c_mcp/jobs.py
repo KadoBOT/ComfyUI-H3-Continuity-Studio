@@ -417,14 +417,41 @@ def _validate_prepared_still(prepared):
 def _workflow_has_continuity_vision(workflow_api):
     if not isinstance(workflow_api, dict):
         return False
+
+    def _present(val):
+        if isinstance(val, str):
+            return bool(val.strip())
+        # Wired link (e.g. PrimitiveString, StringConcatenate, CustomCombo): conservatively treat as configured.
+        return isinstance(val, list) and len(val) == 2
+
     for node in workflow_api.values():
         if not isinstance(node, dict) or node.get('class_type') != 'H3C_Story':
             continue
         inputs = node.get('inputs')
-        if isinstance(inputs, dict):
-            vision_model = inputs.get('vision_model')
-            if isinstance(vision_model, str) and vision_model.strip():
+        if not isinstance(inputs, dict):
+            continue
+        has_base = _present(inputs.get('base_url'))
+        if _present(inputs.get('vision_model')) and (_present(inputs.get('vision_base_url')) or has_base):
+            return True
+        if inputs.get('pictures', True) is not False and _present(inputs.get('model')) and has_base:
+            return True
+    return False
+
+
+def _timeline_has_continuity_sources(timeline, native_status):
+    if isinstance(native_status, dict):
+        for row in native_status.get('boxes') or ():
+            if isinstance(row, dict) and (
+                row.get('status') in ('done', 'outdated') or bool((row.get('video') or {}).get('file'))
+            ):
                 return True
+    if isinstance(timeline, dict):
+        for box in timeline.get('boxes') or ():
+            if not isinstance(box, dict):
+                continue
+            for preview in box.get('previews') or ():
+                if isinstance(preview, dict) and preview.get('guide'):
+                    return True
     return False
 
 
@@ -1185,10 +1212,15 @@ class NativeJobs:
             to_prepare.append((entry_idx, item, request_id))
 
         if to_prepare:
-            vl_active = (
-                _workflow_has_continuity_vision(context['workflow']['api'])
-                and any(item['continuity'] != 'off' for _, item, _ in to_prepare)
-            )
+            any_continuity = any(item['continuity'] != 'off' for _, item, _ in to_prepare)
+            host_vl = context.get('has_continuity_vision')
+            if isinstance(host_vl, bool):
+                vl_active = host_vl and any_continuity
+            else:
+                vl_active = any_continuity and (
+                    _workflow_has_continuity_vision(context['workflow']['api'])
+                    or _timeline_has_continuity_sources(timeline, native_status)
+                )
             chunk_size = _STILL_PREPARE_BATCH_VL_SIZE if vl_active else _STILL_PREPARE_BATCH_SIZE
             fallback_to_single = False
             for start in range(0, len(to_prepare), chunk_size):

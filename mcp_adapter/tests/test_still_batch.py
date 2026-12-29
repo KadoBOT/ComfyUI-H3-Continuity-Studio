@@ -453,6 +453,67 @@ class StillBatchTest(unittest.TestCase):
         self.assertEqual([len(json.loads(req['body'])['items']) for req in vl_posts], [8, 8, 8, 8, 8])
         self.context['workflow']['api'].pop('story1')
 
+        # Host-reported has_continuity_vision=True (e.g. local Qwen3.5 VL with no H3C_Story node) uses 8-item chunks
+        # when continuity is enabled, and 20-item chunks when continuity='off'.
+        self.context['has_continuity_vision'] = True
+        self.host.requests.clear()
+        self.jobs.start_still_batch(
+            self.target, self.revision, self.recipe, 'batch-40-local-vl', scope='missing', dry_run=False,
+        )
+        self.assertEqual(
+            [len(json.loads(req['body'])['items']) for req in self._posts('/h3c/stills/prepare-batch')],
+            [8, 8, 8, 8, 8],
+        )
+        self.host.requests.clear()
+        self.jobs.start_still_batch(
+            self.target, self.revision, self.recipe, 'batch-40-local-vl-off',
+            scope='missing', continuity='off', dry_run=False,
+        )
+        self.assertEqual(
+            [len(json.loads(req['body'])['items']) for req in self._posts('/h3c/stills/prepare-batch')],
+            [20, 20],
+        )
+        self.context.pop('has_continuity_vision')
+
+        # Legacy host (no has_continuity_vision flag): multimodal primary model + base_url, wired inputs,
+        # and timelines with prior rendered clips/guides all drop to 8-item chunks.
+        self.context['workflow']['api']['story_mm'] = {
+            'class_type': 'H3C_Story',
+            'inputs': {'base_url': 'http://localhost:1234/v1', 'model': 'qwen3.5-vl', 'pictures': True},
+        }
+        self.host.requests.clear()
+        self.jobs.start_still_batch(
+            self.target, self.revision, self.recipe, 'batch-40-mm', scope='missing', dry_run=False,
+        )
+        self.assertEqual(
+            [len(json.loads(req['body'])['items']) for req in self._posts('/h3c/stills/prepare-batch')],
+            [8, 8, 8, 8, 8],
+        )
+        self.context['workflow']['api']['story_mm']['inputs'] = {
+            'base_url': ['90', 0], 'vision_model': ['91', 0],
+        }
+        self.host.requests.clear()
+        self.jobs.start_still_batch(
+            self.target, self.revision, self.recipe, 'batch-40-wired', scope='missing', dry_run=False,
+        )
+        self.assertEqual(
+            [len(json.loads(req['body'])['items']) for req in self._posts('/h3c/stills/prepare-batch')],
+            [8, 8, 8, 8, 8],
+        )
+        self.context['workflow']['api'].pop('story_mm')
+
+        # Legacy host with no H3C_Story node but prior rendered clip still uses 8-item chunks.
+        self.context['native_status']['boxes'][0]['status'] = 'done'
+        self.host.requests.clear()
+        self.jobs.start_still_batch(
+            self.target, self.revision, self.recipe, 'batch-40-prior', scope='missing', dry_run=False,
+        )
+        self.assertEqual(
+            [len(json.loads(req['body'])['items']) for req in self._posts('/h3c/stills/prepare-batch')],
+            [8, 8, 8, 8, 8],
+        )
+        self.context['native_status']['boxes'][0]['status'] = 'pending'
+
         # Fallback on HTTP 404 (older host without /h3c/stills/prepare-batch).
         self.host.routes.pop(('POST', '/h3c/stills/prepare-batch'))
         self.host.requests.clear()

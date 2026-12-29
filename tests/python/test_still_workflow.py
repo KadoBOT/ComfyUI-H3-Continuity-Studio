@@ -409,6 +409,13 @@ class StillWorkflowTest(unittest.TestCase):
                 self.assertEqual(bad_recipe_resp.status, 400)
                 self.assertFalse(json.loads(bad_recipe_resp.text)["ok"])
 
+                # Malformed settings (non-dict) or non-integer/bool context_frames return HTTP 400 cleanly.
+                for bad_settings in (["bad"], "invalid", 123, {"context_frames": "not-an-int"}, {"context_frames": True}):
+                    bad_settings_payload = dict(payload, settings=bad_settings)
+                    bad_settings_resp = asyncio.run(routes.still_prepare_batch(FakeRequest(bad_settings_payload)))
+                    self.assertEqual(bad_settings_resp.status, 400, bad_settings)
+                    self.assertFalse(json.loads(bad_settings_resp.text)["ok"])
+
                 # Explicit None on optional overrides (continuity, size, recipe) preserves top-level defaults.
                 none_override_payload = dict(
                     payload,
