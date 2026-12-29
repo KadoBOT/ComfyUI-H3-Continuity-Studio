@@ -3439,19 +3439,52 @@ def request_export_interchange(body, *, managed_owner=None, cancelled=None):
             spliced = bridges.spliced(folder, manifest, keys, timeline=parsed) if keys else []
             soundtrack = audio_tracks.marked(parsed, manifest.get('reference_audio'))
         _check_cancelled(cancelled)
+        count = len(parsed.boxes)
+        stacked_indices = {
+            i for i, box in enumerate(parsed.boxes)
+            if (
+                box.id in (getattr(parsed, "layers", None) or {})
+                or stacks._box_freeze(parsed, i) is not None
+                or stacks._box_source_take(parsed, i) is not None
+                or stacks._box_audio_source_take(parsed, i) is not None
+                or any(not p.get("bypass", False) for p in stacks._box_patches(parsed, i))
+            )
+        }
+        if stacked_indices:
+            stack_parsed = copy.copy(parsed)
+            orig_ti = list(getattr(parsed, "trim_in", None) or ())
+            orig_to = list(getattr(parsed, "trim_out", None) or ())
+            stack_parsed.trim_in = [
+                orig_ti[i] if (i in stacked_indices and i < len(orig_ti)) else 0
+                for i in range(count)
+            ]
+            stack_parsed.trim_out = [
+                orig_to[i] if (i in stacked_indices and i < len(orig_to)) else None
+                for i in range(count)
+            ]
+            manifest, waiting = stacks.substitute(
+                folder, stack_parsed, manifest, count, FULL_VIDEO_CRF, partial=False, make=True
+            )
+            if waiting:
+                return {"ok": False, "error": " ".join(waiting)}
+            _check_cancelled(cancelled)
         soundtrack_clips = []
         for sc in soundtrack or ():
             sc_file = sc.get("file")
             if sc_file is not None:
                 sc_path = audio_tracks.file_path(sc_file)
-                soundtrack_clips.append({
+                sc_entry = {
                     "slot": sc.get("slot"),
                     "path": sc_path,
                     "start": sc.get("start", 0.0),
                     "source_start": sc.get("source_start", 0.0),
                     "duration": sc.get("duration"),
                     "role": "music",
-                })
+                }
+                for key in (*audio_tracks.MIX_KEYS, "through_bridges", "windows"):
+                    if key in sc:
+                        sc_entry[key] = sc[key]
+                soundtrack_clips.append(sc_entry)
         stems_list = None
         if body.get("include_stems") and fmt == "fcpxml":
             stem_res = request_export_stems(body, managed_owner=managed_owner, cancelled=cancelled)
