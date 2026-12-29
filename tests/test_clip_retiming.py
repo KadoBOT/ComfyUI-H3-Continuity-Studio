@@ -770,9 +770,11 @@ class ClipRetimingReviewRegressionTests(unittest.TestCase):
         import subprocess
 
         code = (
-            "import sys, tests.test_clip_retiming; "
-            "leaked = [n for n in ('comfy', 'comfy.model_management', 'folder_paths') if n in sys.modules]; "
-            "assert not leaked, f'leaked sys.modules entries: {leaked}'"
+            f"import sys; sys.path.insert(0, {str(ROOT)!r}); "
+            "import tests.test_clip_retiming; "
+            "leaked = [n for n in ('comfy', 'comfy.model_management', 'folder_paths') "
+            "if n in sys.modules and getattr(sys.modules[n], '__spec__', None) is None]; "
+            "assert not leaked, f'leaked synthetic sys.modules stubs: {leaked}'"
         )
         proc = subprocess.run(
             [sys.executable, "-c", code],

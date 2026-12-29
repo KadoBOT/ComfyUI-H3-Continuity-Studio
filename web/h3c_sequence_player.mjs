@@ -2343,7 +2343,7 @@ export class SequencePlayer {
       const expectedSeg = expectedNext >= 0 ? nextPlaylist.segments[expectedNext] : null;
       if (!expectedSeg || !this._standbyMeta || this._standbyMeta.index !== expectedNext
         || this._standbyMeta.url !== expectedSeg.url
-        || Math.abs(this._standbyMeta.sourceStartSec - expectedSeg.sourceStartSec) >= 1e-4) {
+        || Math.abs(this._standbyMeta.sourceStartSec - this._segOutputToSource(expectedSeg, 0)) >= 1e-4) {
         this._standbyMeta = null;
         this._maybePreloadStandby();
       }
