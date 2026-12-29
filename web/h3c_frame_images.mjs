@@ -1,21 +1,22 @@
 // Marker images own editable still prompts, candidates and the acceptance transaction. Queue recovery belongs to the host.
-import {frameTargets, applyFrameGuide, endpointGuide, endpointReference, resolveLoopTargetInfo} from './h3c_shot_preview.mjs?v=0101151551f9';
-import {parseState, serialize, newSeed, isFresh, continuingFollower, isLoopClosing, isLoopEnabled, firstClipIndex, lastClipIndex} from './h3c_timeline_model.mjs?v=0101151551f9';
-import {StillPromptPreparation,preparedStillPrompt} from './h3c_still_prompt_preparation.mjs?v=b78ea5a4b1e6';
+import {frameTargets, applyFrameGuide, endpointGuide, endpointReference, resolveLoopTargetInfo} from './h3c_shot_preview.mjs?v=0b030db7a153';
+import {parseState, serialize, newSeed, isFresh, continuingFollower, isLoopClosing, isLoopEnabled, firstClipIndex, lastClipIndex} from './h3c_timeline_model.mjs?v=0b030db7a153';
+import {StillPromptPreparation,preparedStillPrompt} from './h3c_still_prompt_preparation.mjs?v=6cd6f4691384';
 
 import {seedValue} from './h3c_project.mjs?v=e208a8947e2d';
-import {decorateIcon,icon,setIconLabel} from './h3c_icons.mjs?v=064c7fd982f8';
-import {openImageLightbox} from './h3c_reference_pictures.mjs?v=d816e48a5865';
-import {setText,syncChildren} from './h3c_dom.mjs?v=3674cfc74770';
-import {SwitchSection} from './h3c_switch_section.mjs?v=8c0957cd8920';
+import {decorateIcon,icon,setIconLabel} from './h3c_icons.mjs?v=e91c97b6efd3';
+import {openImageLightbox} from './h3c_reference_pictures.mjs?v=f0a33354b276';
+import {setText,syncChildren} from './h3c_dom.mjs?v=59dbfd6fe908';
+import {SwitchSection} from './h3c_switch_section.mjs?v=3555e2f9c2d9';
 import {promptSections} from './h3c_prompt_sections.mjs?v=1f35473e5668';
+import {OPTIONAL_SOCKET_COPY, formatUnwiredSocketGuidance, missingSocketFromError} from './h3c_copy.mjs?v=fd024fecd04d';
 
 const MEMORY_LABELS = {scene: 'Same scene', scene_tail: 'Scene tail', selected: 'Selected moments', cast: 'Cast'};
 const key = target => target?.kind === 'shot' ? `shot:${target.shot}` : (target?.kind ?? '');
 export const targetLabel = target => target?.kind === 'shot' ? `Shot ${target.shot}` : target?.kind === 'last' ? 'Last' : target?.kind === 'patch_frame' ? `Patch f${target.frame ?? 0}` : 'First';
 const itemTarget = item => item.target ?? (item.shot === 1 ? {kind:'first'} : {kind:'shot',shot:item.shot});
 import {acceptSceneAnchor,selectSceneAnchor,sceneAnchor} from './h3c_still_scene.mjs?v=0906bb5de9d7';
-import {registerEditorForCapture} from './h3c_frame_capture.mjs?v=76d3baecc7a2';
+import {registerEditorForCapture} from './h3c_frame_capture.mjs?v=83e9ddfff9f1';
 
 const guideLabel = (state, guide) => {
   const index=state.boxes.findIndex(box=>box.id===guide.box);
@@ -115,6 +116,20 @@ export class FrameImages {
     this.candidatesEl=el('div',null,'h3ct-candidates');this.endingEl=el('div',null,'h3ct-row');
     this.recoveryEl=el('div');
     this.noteEl=el('p',null,'h3ct-hint');this.noteEl.setAttribute('role','status');
+    this.socketCalloutEl=el('div',null,'h3c-socket-callout');
+    const socketCalloutBody=el('div',null,'h3c-socket-callout-body');
+    const socketCalloutIcon=el('span','⚠','h3c-socket-callout-icon');
+    socketCalloutIcon.setAttribute('aria-hidden','true');
+    this.socketCalloutTextEl=el('p',formatUnwiredSocketGuidance('still_image','stillPreparation'),'h3c-socket-callout-text');
+    socketCalloutBody.append(socketCalloutIcon,this.socketCalloutTextEl);
+    const socketCalloutActions=el('div',null,'h3c-socket-callout-actions');
+    this.revealSocketButton=button(OPTIONAL_SOCKET_COPY.still_image.revealLabel,()=>this.host?.revealOptionalSocket?.('still_image'));
+    this.revealSocketButton.classList.add('h3ct-primary','h3c-socket-reveal-btn');
+    this.revealSocketButton.title=OPTIONAL_SOCKET_COPY.still_image.revealTooltip;
+    this.revealSocketButton.hidden=true;
+    socketCalloutActions.append(this.revealSocketButton);
+    this.socketCalloutEl.append(socketCalloutBody,socketCalloutActions);
+    this.socketCalloutEl.hidden=true;
     this.preparation=new StillPromptPreparation(editor,()=>{this.promptEditing=false;this.render();});
     this.promptExcerpt=el('p',null,'h3ct-prompt-excerpt');
     this.promptSummary=el('div',null,'h3ct-prompt-summary');
@@ -128,12 +143,24 @@ export class FrameImages {
     const head=el('div',null,'h3ct-row h3ct-image-head');head.append(this.titleEl);
     // Candidates sit right under the image so a finished generation can be chosen without scrolling past the prompt.
     this.candidatePicker=el('div',null,'h3ct-candidate-picker');this.candidatePicker.append(this.candidateTitle,this.candidatesEl,this.candidateHint);
-    this.root.append(head,this.acceptedEl,this.candidatePicker,actions,this.noteEl,this.continuitySection.root,this.boundaryHintEl,this.endingEl,this.additionalReferencesEl,this.promptSummary,
+    this.root.append(head,this.acceptedEl,this.candidatePicker,actions,this.noteEl,this.socketCalloutEl,this.continuitySection.root,this.boundaryHintEl,this.endingEl,this.additionalReferencesEl,this.promptSummary,
       this.seedSection.root,this.recoveryEl);
     this.candidateCounts=new Map();
   }
+  _syncSocketCallout(noteText=this.noteEl?.textContent??'') {
+    const canReveal=typeof this.host?.revealOptionalSocket==='function';
+    const missingFromNote=missingSocketFromError(noteText)==='still_image';
+    const show=canReveal&&(this.recipeAvailable===false||missingFromNote);
+    if (this.socketCalloutEl) this.socketCalloutEl.hidden=!show;
+    if (this.revealSocketButton) this.revealSocketButton.hidden=!show;
+    if (this.socketCalloutTextEl) {
+      setText(this.socketCalloutTextEl,formatUnwiredSocketGuidance('still_image','stillPreparation'));
+      this.socketCalloutTextEl.hidden=missingFromNote&&Boolean(String(noteText).trim());
+    }
+  }
   note(text) {
     setText(this.noteEl,text);
+    this._syncSocketCallout(text);
     if (this.editor.uploadNote) {setText(this.editor.uploadNote,text);this.editor.uploadNote.hidden=!text;}
   }
   batchBusy() {
@@ -224,6 +251,7 @@ export class FrameImages {
       if (this.endingEl.firstChild) this.endingEl.replaceChildren();
       this.lastSourcesKey=null;
       const saved=this.location().box.previews?.find(item=>key(itemTarget(item))===key(target));
+      this.controlLoad=null;this.controlsLoading=false;
       this.recipeAvailable=undefined;this.seedEdited=false;this.seedEl.value=saved?.still_seed==null?'':String(saved.still_seed);
       this.note('');
       for(const details of this.root.querySelectorAll(':scope > details')) details.open=false;
@@ -233,7 +261,7 @@ export class FrameImages {
     }
     this.render();
     if (!active) return;
-    if (moved||this.pendingControls) {
+    if (moved||this.pendingControls||(this.recipeAvailable===undefined&&!this.controlsLoading)) {
       this.pendingControls=false;
       this.refreshControls();
     }
@@ -255,7 +283,7 @@ export class FrameImages {
     const box=this.editor.state.boxes.find(b=>b.id===this.boxId);
     if (!box) return;
     this.host.touchStills?.();
-    if (this.pendingControls||this.recipeAvailable===undefined) {
+    if (this.pendingControls||(this.recipeAvailable===undefined&&!this.controlsLoading)) {
       this.pendingControls=false;
       this.refreshControls();
     }
@@ -287,10 +315,12 @@ export class FrameImages {
     if(!this.host.stillControls) return;
     const boxId=this.boxId,stamp=key(this.target);
     const generation=this.host.referenceContext?.(),load=this.controlLoad={};
+    this.controlsLoading=true;
     this.controlsFailed=false;
     let controls;
     try {controls=await this.host.stillControls();}
     catch(error) {if(this.controlLoad===load&&generation===this.host.referenceContext?.()&&boxId===this.boxId&&stamp===key(this.target)) this.controlsFailed=true;throw error;}
+    finally {if(this.controlLoad===load) this.controlsLoading=false;}
     if(this.controlLoad!==load||generation!==this.host.referenceContext?.()||boxId!==this.boxId||stamp!==key(this.target)) return;
     this.recipeAvailable=!!controls;
     this.generatorLabel=controls?.label;this.adapter=controls?.adapter;this.referenceLabel=controls?.referenceLabel;this.seedScope=controls?.seedScope;
@@ -675,7 +705,8 @@ export class FrameImages {
     this.generateButton.disabled=!!this.generating||batchBusy||empty||typeof this.host.generateStill!=='function'||this.recipeAvailable===false;
     setIconLabel(this.generateButton,this.generating?'Generating candidates…':'Generate candidates');
     this.generateButton.title=this.generating?'Preparing or submitting still candidates.':batchBusy?'Still batch generation is running.':empty?'Enter a frame image prompt or a clip video prompt.':
-      this.generateButton.disabled?'Configure a local still recipe to generate images.':'Generate image candidates for this frame';
+      this.generateButton.disabled?formatUnwiredSocketGuidance('still_image','stillPreparation'):'Generate image candidates for this frame';
+    this._syncSocketCallout();
   }
   renderRecovery() {
     const owner=this.editor.state.boxes.length?this.root:this.editor.root;

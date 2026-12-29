@@ -60,7 +60,7 @@ if (!document.body) {
   document.body = document.createElement('body');
 }
 
-const {LibraryManager, formatRelativeTime, selectDuplicateExtras} = await import('../../web/h3c_library_manager.mjs');
+const {LibraryManager, formatDiskBytes, formatRelativeTime, selectDuplicateExtras} = await import('../../web/h3c_library_manager.mjs');
 
 const NOW = 1_760_000_000_000;
 const ts = (secondsAgo) => Math.floor((NOW / 1000) - secondsAgo);
@@ -177,6 +177,10 @@ function folderGroupByName(root, name) {
 }
 
 function folderSummaryByName(root, name) {
+  return folderGroupByName(root, name)?.querySelector('.h3cl-folder-toggle') ?? null;
+}
+
+function folderHeaderByName(root, name) {
   return folderGroupByName(root, name)?.querySelector('.h3cl-folder-summary') ?? null;
 }
 
@@ -234,24 +238,33 @@ test('opens dialog folder-first with include_projects=0, lazily loads only expan
     '/h3c/library/projects?q=&view=active&folder=&sort=updated&dir=desc&include_projects=0',
   );
 
-  // Zero project rows mounted initially; only semantic <details class="h3cl-folder-group"> summaries
+  // Zero project rows mounted initially; non-interactive folder header with disclosure button + sibling actions
   const initialRows = findAll(h.manager.dialog, (n) => n.classList.contains('h3cl-row'));
   assert.equal(initialRows.length, 0, 'zero project rows mounted on initial folder-first open');
   const groups = findAll(h.manager.dialog, (n) => n.classList.contains('h3cl-folder-group'));
   assert.equal(groups.length, 3);
   for (const group of groups) {
-    assert.equal(group.tagName, 'DETAILS');
-    assert.equal(group.open, false);
+    assert.equal(group.tagName, 'DIV');
+    assert.equal(group.dataset.expanded, 'false');
     const summary = group.querySelector('.h3cl-folder-summary');
-    assert.ok(summary && summary.tagName === 'SUMMARY');
-    // Modern Web Guidance accordion: NO headings inside <summary>
+    assert.ok(summary && summary.tagName === 'DIV');
+    const toggle = group.querySelector('.h3cl-folder-toggle');
+    assert.ok(toggle && toggle.tagName === 'BUTTON' && toggle.type === 'button');
+    assert.equal(toggle.getAttribute('aria-expanded'), 'false');
+    const body = group.querySelector('.h3cl-folder-body');
+    assert.ok(body && body.id && toggle.getAttribute('aria-controls') === body.id);
+    assert.equal(body.getAttribute('role'), 'list');
+    assert.equal(body.hidden, true);
     const headings = findAll(summary, (n) => /^H[1-6]$/.test(n.tagName));
-    assert.equal(headings.length, 0, 'no heading tags inside <summary>');
-    assert.ok(summary.querySelector('.h3cl-folder-chevron'), 'rotated chevron marker present');
+    assert.equal(headings.length, 0, 'no heading tags inside folder header');
+    assert.ok(toggle.querySelector('.h3cl-folder-chevron'), 'rotated chevron marker present');
+    // Sibling folder actions are NOT nested inside the disclosure toggle button
+    const nestedButtons = findAll(toggle, (n) => n !== toggle && n.tagName === 'BUTTON');
+    assert.equal(nestedButtons.length, 0, 'disclosure button must not nest action buttons');
   }
   assert.equal(document.activeElement, h.manager.searchInput);
 
-  // Clicking Album <summary> fetches ONLY Album with include_projects=1 and mounts Album's rows in .h3cl-folder-body
+  // Clicking Album disclosure button fetches ONLY Album with include_projects=1 and mounts Album's rows in .h3cl-folder-body
   folderSummaryByName(h.manager.dialog, 'Album').click();
   await flush();
   assert.equal(
@@ -259,9 +272,15 @@ test('opens dialog folder-first with include_projects=0, lazily loads only expan
     '/h3c/library/projects?q=&view=active&folder=Album&sort=updated&dir=desc&include_projects=1',
   );
   const albumGroup = folderGroupByName(h.manager.dialog, 'Album');
-  assert.equal(albumGroup.open, true);
+  assert.equal(albumGroup.dataset.expanded, 'true');
+  assert.equal(albumGroup.querySelector('.h3cl-folder-toggle').getAttribute('aria-expanded'), 'true');
   const albumRows = findAll(albumGroup.querySelector('.h3cl-folder-body'), (n) => n.classList.contains('h3cl-row'));
   assert.equal(albumRows.length, 1);
+  assert.equal(albumRows[0].getAttribute('role'), 'listitem');
+  assert.equal(albumRows[0].getAttribute('aria-selected'), null);
+  const albumMain = albumRows[0].querySelector('.h3cl-main');
+  assert.equal(albumMain.tagName, 'BUTTON');
+  assert.equal(albumMain.type, 'button');
   assert.equal(albumRows[0].dataset.id, 'p1');
   assert.equal(albumRows[0].dataset.current, 'true');
   assert.match(albumRows[0].textContent, /audio-horizon-two-seconds-behind-v2/);
@@ -280,10 +299,10 @@ test('opens dialog folder-first with include_projects=0, lazily loads only expan
     h.calls.at(-1).path,
     '/h3c/library/projects?q=&view=active&folder=Shorts&sort=updated&dir=desc&include_projects=1',
   );
-  assert.equal(folderGroupByName(h.manager.dialog, 'Album').open, false);
+  assert.equal(folderGroupByName(h.manager.dialog, 'Album').dataset.expanded, 'false');
   assert.equal(findAll(folderGroupByName(h.manager.dialog, 'Album'), (n) => n.classList.contains('h3cl-row')).length, 0);
   const shortsGroup = folderGroupByName(h.manager.dialog, 'Shorts');
-  assert.equal(shortsGroup.open, true);
+  assert.equal(shortsGroup.dataset.expanded, 'true');
   const shortsRows = findAll(shortsGroup.querySelector('.h3cl-folder-body'), (n) => n.classList.contains('h3cl-row'));
   assert.equal(shortsRows.length, 1);
   assert.equal(shortsRows[0].dataset.id, 'p4');
@@ -292,7 +311,7 @@ test('opens dialog folder-first with include_projects=0, lazily loads only expan
   // Clicking Shorts again collapses back to folders-only with zero .h3cl-row mounted
   folderSummaryByName(h.manager.dialog, 'Shorts').click();
   await flush();
-  assert.equal(folderGroupByName(h.manager.dialog, 'Shorts').open, false);
+  assert.equal(folderGroupByName(h.manager.dialog, 'Shorts').dataset.expanded, 'false');
   assert.equal(findAll(h.manager.dialog, (n) => n.classList.contains('h3cl-row')).length, 0);
 
   // + New project passes {folder: 'General'} when collapsed, and {folder: 'Album'} when Album is expanded
@@ -694,11 +713,11 @@ test('General folder shows Default badge without Rename/Delete; custom folder De
   await h.manager.open();
 
   // General folder shows Default badge and NO Rename/Delete buttons
-  const generalSummary = folderSummaryByName(h.manager.dialog, 'General');
-  assert.ok(generalSummary, 'General folder summary rendered');
-  assert.match(generalSummary.textContent, /Default/);
-  const generalButtons = findAll(generalSummary, (n) => n.tagName === 'BUTTON');
-  assert.equal(generalButtons.length, 0, 'General folder must have NO Rename or Delete buttons');
+  const generalHeader = folderHeaderByName(h.manager.dialog, 'General');
+  assert.ok(generalHeader, 'General folder header rendered');
+  assert.match(generalHeader.textContent, /Default/);
+  const generalActionButtons = findAll(generalHeader.querySelector('.h3cl-folder-actions'), (n) => n.tagName === 'BUTTON');
+  assert.equal(generalActionButtons.length, 0, 'General folder must have NO Rename or Delete buttons');
 
   // Selecting General in folder filter keeps toolbar Rename/Delete buttons hidden
   h.manager.folderSelect.value = 'General';
@@ -721,10 +740,10 @@ test('General folder shows Default badge without Rename/Delete; custom folder De
   await flush();
   assert.deepEqual(h.calls.find((c) => c.path === '/h3c/library/folders')?.body, {action: 'create', name: 'Commercials'});
 
-  // Inline Rename button on Album summary opens folder editor WITHOUT expanding Album
-  const albumSummary = folderSummaryByName(h.manager.dialog, 'Album');
-  buttonNamed(albumSummary, 'Rename').click();
-  assert.equal(folderGroupByName(h.manager.dialog, 'Album').open, false, 'clicking Rename must not toggle <details>');
+  // Inline Rename button on Album header opens folder editor WITHOUT expanding Album
+  const albumHeader = folderHeaderByName(h.manager.dialog, 'Album');
+  buttonNamed(albumHeader, 'Rename').click();
+  assert.equal(folderGroupByName(h.manager.dialog, 'Album').dataset.expanded, 'false', 'clicking Rename must not expand folder');
   const renameInput = h.manager.folderBar.querySelector('.h3cl-folder-input');
   assert.ok(renameInput);
   renameInput.value = 'LP Releases';
@@ -742,9 +761,9 @@ test('General folder shows Default badge without Rename/Delete; custom folder De
     {name: 'Shorts', count: 1, total: 1},
   ]);
   await h.manager.refresh();
-  const lpSummary = folderSummaryByName(h.manager.dialog, 'LP Releases');
-  buttonNamed(lpSummary, 'Delete').click();
-  assert.equal(folderGroupByName(h.manager.dialog, 'LP Releases').open, false, 'clicking Delete must not toggle <details>');
+  const lpHeader = folderHeaderByName(h.manager.dialog, 'LP Releases');
+  buttonNamed(lpHeader, 'Delete').click();
+  assert.equal(folderGroupByName(h.manager.dialog, 'LP Releases').dataset.expanded, 'false', 'clicking Delete must not expand folder');
   assert.equal(h.manager.confirmBar.hidden, false);
   assert.match(h.manager.confirmBar.textContent, /Move its projects to/);
   const destSelect = h.manager.confirmBar.querySelector('select');
@@ -764,7 +783,7 @@ test('General folder shows Default badge without Rename/Delete; custom folder De
   );
 
   // Confirm delete with custom destination (Shorts)
-  buttonNamed(folderSummaryByName(h.manager.dialog, 'LP Releases'), 'Delete').click();
+  buttonNamed(folderHeaderByName(h.manager.dialog, 'LP Releases'), 'Delete').click();
   const destSelect2 = h.manager.confirmBar.querySelector('select');
   destSelect2.value = 'Shorts';
   destSelect2.fire('change');
@@ -1468,32 +1487,32 @@ test('Studio rememberDisclosures + MutationObserver does not block toggling Proj
     await waitTick();
 
     const g1 = folderGroupByName(studioInstance.libraryManager.dialog, 'General');
-    assert.equal(g1?.open, true, 'General folder <details> stays open after async load and disclosure timers');
+    assert.equal(g1?.dataset.expanded, 'true', 'General folder stays expanded after async load and disclosure timers');
     assert.equal(
       findAll(g1, (n) => n.classList?.contains?.('h3cl-row')).length,
       2,
       'General folder renders its 2 projects while open',
     );
 
-    // 2. Click General folder summary again to toggle closed
+    // 2. Click General folder toggle again to collapse
     browserClick(folderSummaryByName(studioInstance.libraryManager.dialog, 'General'));
     await waitTick();
     await flush();
     assert.equal(
-      folderGroupByName(studioInstance.libraryManager.dialog, 'General')?.open,
-      false,
-      'General folder <details> toggles closed on second click',
+      folderGroupByName(studioInstance.libraryManager.dialog, 'General')?.dataset.expanded,
+      'false',
+      'General folder collapses on second click',
     );
 
-    // 3. Click General folder summary a third time to toggle open again
+    // 3. Click General folder toggle a third time to expand again
     browserClick(folderSummaryByName(studioInstance.libraryManager.dialog, 'General'));
     await waitTick();
     await flush();
     await waitTick();
     assert.equal(
-      folderGroupByName(studioInstance.libraryManager.dialog, 'General')?.open,
-      true,
-      'General folder <details> toggles back open cleanly on third click',
+      folderGroupByName(studioInstance.libraryManager.dialog, 'General')?.dataset.expanded,
+      'true',
+      'General folder expands cleanly on third click',
     );
 
     // 4. Plain uncontrolled Studio <details> sections still remember their user-toggled state across DOM rebuilds
@@ -1523,6 +1542,7 @@ test('Studio rememberDisclosures + MutationObserver does not block toggling Proj
     studioInstance.libraryManager.destroy();
   } finally {
     observers.clear();
+    document.activeElement = null;
     document.createElement = origCreate;
     document.addEventListener = prevDocAdd;
     document.removeEventListener = prevDocRemove;
@@ -1678,4 +1698,123 @@ test('Studio Project settings button and Project library trigger toggle open and
     globalThis.innerHeight = prevInnerHeight;
     globalThis.MutationObserver = prevMutationObserver;
   }
+});
+
+test('formatDiskBytes formats byte sizes cleanly across units', () => {
+  assert.equal(formatDiskBytes(0), '0 B');
+  assert.equal(formatDiskBytes(512), '512 B');
+  assert.equal(formatDiskBytes(4096), '4 KB');
+  assert.equal(formatDiskBytes(15 * 1024 * 1024), '15.0 MB');
+  assert.equal(formatDiskBytes(2.5 * 1024 ** 3), '2.5 GB');
+  assert.equal(formatDiskBytes(-1), '');
+  assert.equal(formatDiskBytes(null), '');
+});
+
+test('Library Manager hides storage total on cold null total_disk_bytes, hydrates via deduplicated compute_total=1, and supports Size sort', async () => {
+  const sizedProjects = sampleProjects().map((p, idx) => ({
+    ...p,
+    disk_bytes: [50 * 1024 * 1024, 250 * 1024 * 1024, 250 * 1024 * 1024, 2048][idx],
+  }));
+  const totalBytes = 300 * 1024 * 1024 + 2048;
+  let warm = false;
+  let resolveWarmup = null;
+  let warmupCount = 0;
+
+  const h = createHarness({
+    projects: sizedProjects,
+    request: async (path) => {
+      if (path.startsWith('/h3c/library/projects?')) {
+        const qs = new URLSearchParams(path.split('?')[1] ?? '');
+        const includeProjects = !['0', 'false', 'no'].includes((qs.get('include_projects') ?? '1').toLowerCase());
+        const computeTotal = ['1', 'true', 'yes'].includes((qs.get('compute_total') ?? '0').toLowerCase());
+        if (computeTotal) {
+          warmupCount += 1;
+          return new Promise((resolve) => {
+            resolveWarmup = () => {
+              warm = true;
+              resolve({
+                ok: true,
+                projects: [],
+                folders: [
+                  {name: 'General', count: 2, total: 2},
+                  {name: 'Album', count: 1, total: 1},
+                  {name: 'Shorts', count: 1, total: 1},
+                ],
+                counts: {active: 4, pinned: 1, archived: 0, trash: 0, duplicates: 2, empty: 0, all: 4},
+                default_folder: 'General',
+                total_disk_bytes: totalBytes,
+              });
+            };
+          });
+        }
+        const folderFilter = (qs.get('folder') ?? '').trim();
+        let list = includeProjects ? [...sizedProjects] : [];
+        if (folderFilter) list = list.filter((p) => p.folder === folderFilter);
+        if (qs.get('sort') === 'size') {
+          const mul = qs.get('dir') === 'asc' ? 1 : -1;
+          list.sort((a, b) => mul * ((a.disk_bytes ?? 0) - (b.disk_bytes ?? 0)));
+        }
+        return {
+          ok: true,
+          projects: list,
+          folders: [
+            {name: 'General', count: 2, total: 2},
+            {name: 'Album', count: 1, total: 1},
+            {name: 'Shorts', count: 1, total: 1},
+          ],
+          counts: {active: 4, pinned: 1, archived: 0, trash: 0, duplicates: 2, empty: 0, all: 4},
+          default_folder: 'General',
+          total_disk_bytes: warm ? totalBytes : null,
+        };
+      }
+      return undefined;
+    },
+  });
+
+  await h.manager.open();
+  await flush();
+  // On cold cache (total_disk_bytes: null), badge stays hidden initially while background compute_total=1 runs.
+  assert.equal(h.manager.storageTotalEl.hidden, true);
+  assert.equal(h.manager.storageTotalEl.textContent, '');
+  assert.equal(warmupCount, 1);
+  assert.ok(h.calls.some((c) => c.path === '/h3c/library/projects?include_projects=0&compute_total=1'));
+
+  // Sort select includes the Size option and sends sort=size&dir=desc.
+  const sortOptions = [...h.manager.sortSelect.children].map((opt) => ({value: opt.value, text: opt.textContent}));
+  assert.ok(sortOptions.some((o) => o.value === 'size' && o.text === 'Size'));
+
+  // Expanding a folder while compute_total=1 is still in flight must NOT fire a duplicate warm-up request.
+  folderSummaryByName(h.manager.dialog, 'General').click();
+  await flush();
+  assert.equal(warmupCount, 1);
+  assert.equal(h.manager.storageTotalEl.hidden, true);
+  const sizeSpans = findAll(h.manager.dialog, (n) => n.classList.contains('h3cl-size'));
+  assert.equal(sizeSpans.length, 2);
+  assert.equal(sizeSpans[0].textContent, '250.0 MB');
+
+  // Once the background compute_total=1 resolves, storageTotalEl hydrates.
+  resolveWarmup();
+  await flush();
+  assert.equal(h.manager.storageTotalEl.hidden, false);
+  assert.equal(h.manager.storageTotalEl.textContent, 'Storage: 300.0 MB');
+
+  h.manager.sortSelect.value = 'size';
+  h.manager.sortSelect.fire('change');
+  await flush();
+  assert.match(h.calls.at(-1).path, /sort=size&dir=desc/);
+
+  // Closing while a warm-up is in flight discards the stale resolution.
+  warm = false;
+  resolveWarmup = null;
+  await h.manager.refresh();
+  await flush();
+  assert.equal(warmupCount, 2);
+  assert.equal(h.manager.storageTotalEl.hidden, true);
+  h.manager.close();
+  resolveWarmup();
+  await flush();
+  assert.equal(h.manager.storageTotalEl.hidden, true);
+  assert.equal(h.manager.storageTotalEl.textContent, '');
+
+  h.manager.destroy();
 });

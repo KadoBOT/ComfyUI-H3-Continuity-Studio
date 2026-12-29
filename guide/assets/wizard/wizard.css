@@ -15,6 +15,7 @@
   --h3w-surface-3: #e3e8f0;
   --h3w-border: #cfd6e3;
   --h3w-border-strong: #9aa7bd;
+  --h3w-border-control: #6e7a8e;
   --h3w-text: #141821;
   --h3w-muted: #525d70;
   --h3w-accent: #7a4a00;
@@ -49,6 +50,7 @@
   --h3w-surface-3: #262d3b;
   --h3w-border: #2c3445;
   --h3w-border-strong: #46536e;
+  --h3w-border-control: #6e7c96;
   --h3w-text: #e8ecf4;
   --h3w-muted: #9aa5b8;
   --h3w-accent: #e5a93b;
@@ -147,6 +149,8 @@
 .h3w-mono {
   font-family: var(--h3w-mono);
   font-size: 0.8em;
+  overflow-wrap: anywhere;
+  max-width: 100%;
 }
 
 .h3w-muted {
@@ -160,6 +164,11 @@
   justify-content: space-between;
   gap: 0.5rem 1rem;
   margin-bottom: 0.85rem;
+}
+
+.h3w-section-head > * {
+  min-width: 0;
+  max-width: 100%;
 }
 
 .h3w-section-head h2,
@@ -298,7 +307,7 @@
 .h3w-select {
   width: 100%;
   min-width: 0;
-  border: 1px solid var(--h3w-border);
+  border: 1px solid var(--h3w-border-control, #6e7a8e);
   background: var(--h3w-surface);
   color: var(--h3w-text);
   font: inherit;
@@ -434,6 +443,11 @@
   margin-top: 0.9rem;
   padding-top: 0.75rem;
   border-top: 1px solid var(--h3w-border);
+}
+
+.h3w-step-footer > * {
+  min-width: 0;
+  max-width: 100%;
 }
 
 .h3w-recipe-block {

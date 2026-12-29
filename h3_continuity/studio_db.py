@@ -7,7 +7,7 @@ short-lived connections closed immediately after each operation for Windows temp
 
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import hashlib
 import json
 import os
@@ -33,6 +33,7 @@ _LOCKS_GUARD = threading.Lock()
 _DB_LOCKS: dict[str, threading.RLock] = {}
 _SCHEMA_READY: set[str] = set()
 _MIGRATED_PATHS: set[str] = set()
+_WAL_PATHS: set[str] = set()
 
 _SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS studio_meta (
@@ -128,6 +129,17 @@ CREATE TABLE IF NOT EXISTS studio_settings (
     updated REAL NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS prompt_presets (
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    category TEXT NOT NULL DEFAULT 'look',
+    description TEXT NOT NULL DEFAULT '',
+    fields_json TEXT NOT NULL,
+    created REAL NOT NULL,
+    updated REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_prompt_presets_updated ON prompt_presets(updated DESC, title ASC);
+
 CREATE VIRTUAL TABLE IF NOT EXISTS projects_fts USING fts5(
     project_key UNINDEXED,
     title,
@@ -202,12 +214,20 @@ def _lock_for(real_path: str) -> threading.RLock:
         return lock
 
 
-def _open_raw(target: str) -> sqlite3.Connection:
+def _open_raw(target: str, *, wal: bool | None = None) -> sqlite3.Connection:
+    is_wal = (_canonical_path(target) in _WAL_PATHS) if wal is None else bool(wal)
     conn = sqlite3.connect(target, timeout=5.0, isolation_level=None)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA busy_timeout=5000")
-    conn.execute("PRAGMA foreign_keys=ON")
-    conn.execute("PRAGMA synchronous=FULL")
+    try:
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA busy_timeout=5000")
+        conn.execute("PRAGMA foreign_keys=ON")
+        # Deliberate durability trade-off vs timeline_api/records.py (which keeps FULL for
+        # API leases/idempotency): WAL+NORMAL is safe against process crashes and avoids
+        # per-commit fsync overhead on Studio UI state/metadata; falls back to FULL off-WAL.
+        conn.execute("PRAGMA synchronous=NORMAL" if is_wal else "PRAGMA synchronous=FULL")
+    except BaseException:
+        conn.close()
+        raise
     return conn
 
 
@@ -218,9 +238,11 @@ def _ensure_schema(target: str, real_path: str) -> None:
         if real_path in _SCHEMA_READY and os.path.isfile(real_path):
             return
         os.makedirs(os.path.dirname(real_path), exist_ok=True)
-        conn = _open_raw(target)
+        conn = _open_raw(target, wal=False)
         try:
-            conn.execute("PRAGMA journal_mode=WAL")
+            mode_row = conn.execute("PRAGMA journal_mode=WAL").fetchone()
+            is_wal = bool(mode_row is not None and str(mode_row[0]).lower() == "wal")
+            conn.execute("PRAGMA synchronous=NORMAL" if is_wal else "PRAGMA synchronous=FULL")
             conn.executescript(_SCHEMA_SQL)
             project_cols = {
                 row["name"] for row in conn.execute("PRAGMA table_info(projects)").fetchall()
@@ -261,20 +283,41 @@ def _ensure_schema(target: str, real_path: str) -> None:
                         pass
                     raise
             conn.execute("PRAGMA foreign_keys=ON")
-            conn.execute("PRAGMA synchronous=FULL")
         finally:
             conn.close()
+        if is_wal:
+            _WAL_PATHS.add(real_path)
+        else:
+            _WAL_PATHS.discard(real_path)
         _SCHEMA_READY.add(real_path)
 
 
-def _uses_folder_paths_root(target: str) -> bool:
+def _uses_folder_paths_root(target: str) -> bool | None:
     try:
         fp_root = folder_paths.get_system_user_directory("h3c_projects")
     except Exception:
-        return False
+        return None
+    if not fp_root or (isinstance(fp_root, str) and not fp_root.strip()):
+        return None
     target_dir = os.path.normcase(os.path.realpath(os.path.dirname(os.path.abspath(target))))
     fp_dir = os.path.normcase(os.path.realpath(os.path.abspath(fp_root)))
     return target_dir == fp_dir
+
+
+def _meta_flags_present(target: str, keys: tuple[str, ...]) -> bool:
+    if not keys:
+        return True
+    conn = _open_raw(target)
+    try:
+        placeholders = ",".join("?" for _ in keys)
+        rows = conn.execute(
+            f"SELECT key, value FROM studio_meta WHERE key IN ({placeholders})",
+            keys,
+        ).fetchall()
+    finally:
+        conn.close()
+    values = {row["key"]: row["value"] for row in rows}
+    return all(values.get(key) == "1" for key in keys)
 
 
 def _ensure_initialized(target: str, real_path: str) -> None:
@@ -285,27 +328,51 @@ def _ensure_initialized(target: str, real_path: str) -> None:
         _ensure_schema(target, real_path)
         if real_path in _MIGRATED_PATHS and os.path.isfile(real_path):
             return
-        if _uses_folder_paths_root(target):
+        uses_fp_root = _uses_folder_paths_root(target)
+        if uses_fp_root is True:
             migrate_h3c_state_if_needed(target)
             migrate_h3c_agent_if_needed(target)
-        from . import project_store
+            if _meta_flags_present(target, ("h3c_state_migrated_v1", "h3c_agent_migrated_v1")):
+                from . import project_store
 
-        project_store.migrate_h3c_projects_if_needed(target)
-        migrate_mandatory_folders_if_needed(target)
-        _MIGRATED_PATHS.add(real_path)
+                project_store.migrate_h3c_projects_if_needed(target)
+            migrate_mandatory_folders_if_needed(target)
+            if _meta_flags_present(
+                target,
+                ("h3c_state_migrated_v1", "h3c_agent_migrated_v1", "h3c_projects_migrated_v1"),
+            ):
+                _MIGRATED_PATHS.add(real_path)
+        elif uses_fp_root is False:
+            from . import project_store
+
+            project_store.migrate_h3c_projects_if_needed(target)
+            migrate_mandatory_folders_if_needed(target)
+            if _meta_flags_present(target, ("h3c_projects_migrated_v1",)):
+                _MIGRATED_PATHS.add(real_path)
+        else:
+            migrate_mandatory_folders_if_needed(target)
 
 
 @contextmanager
 def connect(path: str | None = None):
-    """Short-lived read/write SQLite connection, closed immediately on exit."""
+    """Short-lived read-only SQLite connection (PRAGMA query_only=ON, BEGIN DEFERRED), closed immediately on exit."""
     target = path or db_path()
     real_path = _canonical_path(target)
     _ensure_initialized(target, real_path)
-    with _lock_for(real_path):
-        conn = _open_raw(target)
+    is_wal = real_path in _WAL_PATHS
+    lock_ctx = nullcontext() if is_wal else _lock_for(real_path)
+    with lock_ctx:
+        conn = _open_raw(target, wal=is_wal)
         try:
+            conn.execute("PRAGMA query_only=ON")
+            conn.execute("BEGIN DEFERRED")
             yield conn
         finally:
+            try:
+                if conn.in_transaction:
+                    conn.execute("ROLLBACK")
+            except sqlite3.Error:
+                pass
             conn.close()
 
 
@@ -316,7 +383,7 @@ def transaction(path: str | None = None):
     real_path = _canonical_path(target)
     _ensure_initialized(target, real_path)
     with _lock_for(real_path):
-        conn = _open_raw(target)
+        conn = _open_raw(target, wal=real_path in _WAL_PATHS)
         try:
             conn.execute("BEGIN IMMEDIATE")
             yield conn
@@ -337,7 +404,7 @@ def _schema_transaction(target: str, real_path: str):
     """Transaction that initializes schema only (used by migration entrypoints)."""
     _ensure_schema(target, real_path)
     with _lock_for(real_path):
-        conn = _open_raw(target)
+        conn = _open_raw(target, wal=real_path in _WAL_PATHS)
         try:
             conn.execute("BEGIN IMMEDIATE")
             yield conn
@@ -377,13 +444,24 @@ def migrate_h3c_state_if_needed(path: str | None = None) -> int:
 
             imported = 0
             try:
-                state_root = Path(folder_paths.get_system_user_directory("h3c_state"))
+                raw_state_root = folder_paths.get_system_user_directory("h3c_state")
             except Exception:
-                state_root = None
+                return 0
+            if not raw_state_root or (isinstance(raw_state_root, str) and not raw_state_root.strip()):
+                return 0
+            state_root = Path(raw_state_root)
+            try:
+                is_dir = state_root.is_dir()
+            except OSError:
+                return 0
 
-            if state_root is not None and state_root.is_dir():
+            if is_dir:
+                try:
+                    entries = sorted(state_root.glob("*.json"))
+                except OSError:
+                    return 0
                 names_digest = key_hash("names", "library", "names")
-                for entry in sorted(state_root.glob("*.json")):
+                for entry in entries:
                     stem = entry.stem
                     if not _HEX64_RE.fullmatch(stem):
                         continue
@@ -461,12 +539,23 @@ def migrate_h3c_agent_if_needed(path: str | None = None) -> int:
 
             imported = 0
             try:
-                agent_root = Path(folder_paths.get_system_user_directory("h3c_agent")) / "projects"
+                raw_agent_root = folder_paths.get_system_user_directory("h3c_agent")
             except Exception:
-                agent_root = None
+                return 0
+            if not raw_agent_root or (isinstance(raw_agent_root, str) and not raw_agent_root.strip()):
+                return 0
+            agent_root = Path(raw_agent_root) / "projects"
+            try:
+                is_dir = agent_root.is_dir()
+            except OSError:
+                return 0
 
-            if agent_root is not None and agent_root.is_dir():
-                for entry in sorted(agent_root.glob("*.json")):
+            if is_dir:
+                try:
+                    entries = sorted(agent_root.glob("*.json"))
+                except OSError:
+                    return 0
+                for entry in entries:
                     stem = entry.stem
                     if not _HEX64_RE.fullmatch(stem):
                         continue
@@ -1407,6 +1496,185 @@ def setting_set(key: str, value: Any, *, path: str | None = None) -> None:
             """,
             (key, encoded, now),
         )
+
+
+# ---------------------------------------------------------------------------
+# Workspace prompt presets
+# ---------------------------------------------------------------------------
+
+def _prompt_preset_row(row: sqlite3.Row) -> dict[str, Any]:
+    return {
+        "id": row["id"],
+        "title": row["title"],
+        "category": row["category"],
+        "description": row["description"],
+        "fields": json.loads(row["fields_json"] or "{}"),
+        "builtin": False,
+        "created": float(row["created"]),
+        "updated": float(row["updated"]),
+    }
+
+
+def prompt_preset_list(*, path: str | None = None) -> list[dict[str, Any]]:
+    with connect(path) as db:
+        rows = db.execute(
+            """
+            SELECT id, title, category, description, fields_json, created, updated
+            FROM prompt_presets
+            ORDER BY updated DESC, LOWER(title) ASC, id ASC
+            """
+        ).fetchall()
+        return [_prompt_preset_row(row) for row in rows]
+
+
+def prompt_preset_get(preset_id: str, *, path: str | None = None) -> dict[str, Any] | None:
+    with connect(path) as db:
+        row = db.execute(
+            """
+            SELECT id, title, category, description, fields_json, created, updated
+            FROM prompt_presets
+            WHERE id = ?
+            """,
+            (preset_id,),
+        ).fetchone()
+        return _prompt_preset_row(row) if row is not None else None
+
+
+def prompt_preset_insert(
+    preset_id: str,
+    *,
+    title: str,
+    category: str,
+    description: str,
+    fields: dict[str, Any],
+    created: float | None = None,
+    updated: float | None = None,
+    path: str | None = None,
+) -> dict[str, Any]:
+    now = time.time()
+    ts_updated = float(now if updated is None else updated)
+    ts_created = float(ts_updated if created is None else created)
+    encoded = _encode_json(fields)
+    try:
+        with transaction(path) as db:
+            db.execute(
+                """
+                INSERT INTO prompt_presets (id, title, category, description, fields_json, created, updated)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (preset_id, title, category, description, encoded, ts_created, ts_updated),
+            )
+    except sqlite3.IntegrityError as exc:
+        raise FileExistsError(f"Prompt preset already exists: {preset_id}") from exc
+    return {
+        "id": preset_id,
+        "title": title,
+        "category": category,
+        "description": description,
+        "fields": json.loads(encoded),
+        "builtin": False,
+        "created": ts_created,
+        "updated": ts_updated,
+    }
+
+
+def prompt_preset_update(
+    preset_id: str,
+    updater,
+    *,
+    updated: float | None = None,
+    path: str | None = None,
+) -> dict[str, Any]:
+    ts_updated = float(time.time() if updated is None else updated)
+    with transaction(path) as db:
+        row = db.execute(
+            """
+            SELECT id, title, category, description, fields_json, created, updated
+            FROM prompt_presets
+            WHERE id = ?
+            """,
+            (preset_id,),
+        ).fetchone()
+        if row is None:
+            raise LookupError(f"Prompt preset not found: {preset_id}")
+        existing = _prompt_preset_row(row)
+        merged = updater(existing)
+        title = merged["title"]
+        category = merged["category"]
+        description = merged["description"]
+        encoded = _encode_json(merged["fields"])
+        ts_created = float(existing["created"])
+        db.execute(
+            """
+            UPDATE prompt_presets
+            SET title = ?, category = ?, description = ?, fields_json = ?, updated = ?
+            WHERE id = ?
+            """,
+            (title, category, description, encoded, ts_updated, preset_id),
+        )
+    return {
+        "id": preset_id,
+        "title": title,
+        "category": category,
+        "description": description,
+        "fields": json.loads(encoded),
+        "builtin": False,
+        "created": ts_created,
+        "updated": ts_updated,
+    }
+
+
+def prompt_preset_upsert(
+    preset_id: str,
+    *,
+    title: str,
+    category: str,
+    description: str,
+    fields: dict[str, Any],
+    created: float | None = None,
+    updated: float | None = None,
+    path: str | None = None,
+) -> dict[str, Any]:
+    now = time.time()
+    ts_updated = float(now if updated is None else updated)
+    ts_created = float(ts_updated if created is None else created)
+    encoded = _encode_json(fields)
+    with transaction(path) as db:
+        existing = db.execute(
+            "SELECT created FROM prompt_presets WHERE id = ?",
+            (preset_id,),
+        ).fetchone()
+        if existing is not None:
+            ts_created = float(existing["created"])
+        db.execute(
+            """
+            INSERT INTO prompt_presets (id, title, category, description, fields_json, created, updated)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+                title = excluded.title,
+                category = excluded.category,
+                description = excluded.description,
+                fields_json = excluded.fields_json,
+                updated = excluded.updated
+            """,
+            (preset_id, title, category, description, encoded, ts_created, ts_updated),
+        )
+    return {
+        "id": preset_id,
+        "title": title,
+        "category": category,
+        "description": description,
+        "fields": json.loads(encoded),
+        "builtin": False,
+        "created": ts_created,
+        "updated": ts_updated,
+    }
+
+
+def prompt_preset_delete(preset_id: str, *, path: str | None = None) -> bool:
+    with transaction(path) as db:
+        cursor = db.execute("DELETE FROM prompt_presets WHERE id = ?", (preset_id,))
+        return cursor.rowcount > 0
 
 
 # ---------------------------------------------------------------------------

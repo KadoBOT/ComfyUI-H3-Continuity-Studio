@@ -5,6 +5,8 @@ import * as tracks from '../../web/h3c_tracks.mjs';
 import * as model from '../../web/h3c_timeline_model.mjs';
 import * as shotPreview from '../../web/h3c_shot_preview.mjs';
 import {overlapPairs, visibleSpans} from '../../web/h3c_track_editor.mjs';
+import {captureWindows, resolveWindows, outputWindows, timelineAudioParts} from '../../web/h3c_audio_windows.mjs';
+import {buildSequencePlaylist} from '../../web/h3c_sequence_player.mjs';
 
 installDom();
 const element = Object.getPrototypeOf(document.createElement('div'));
@@ -570,6 +572,7 @@ test('TimelineEditor gates FrameImages.open by activeTab, activates lazily, avoi
   const initial = richState({withTracks: false, count: 8});
   let connectedCalls = 0;
   let refreshCalls = 0;
+  let stillControlsCalls = 0;
   let releasePreflight;
   const host = {
     text: model.serialize(initial),
@@ -587,6 +590,10 @@ test('TimelineEditor gates FrameImages.open by activeTab, activates lazily, avoi
     },
     viewUrl: (f) => `/view?filename=${f.filename}`,
     changed() {},
+    async stillControls() {
+      stillControlsCalls += 1;
+      return {adapter: 'pixels', label: 'MiniMax H3 Image'};
+    },
     async refresh() { refreshCalls += 1; },
     async preflight() {
       return new Promise((resolve) => { releasePreflight = resolve; });
@@ -604,19 +611,30 @@ test('TimelineEditor gates FrameImages.open by activeTab, activates lazily, avoi
   };
   editor.frameImages.onTabActivated = () => { tabActivated += 1; };
 
-  // Prompt tab is active by default: selecting a clip passes {active: false}
+  // Prompt tab is active by default: selecting a clip defers hidden Still tab rendering and FrameImages.open
   editor.setTab('prompt');
   openCalls.length = 0;
   editor.select(1);
-  assert.equal(openCalls.length, 1);
-  assert.equal(openCalls[0].boxId, 'b2');
-  assert.equal(openCalls[0].options?.active, false);
+  assert.equal(openCalls.length, 0);
   assert.equal(tabActivated, 0);
 
-  // Switching to still tab invokes onTabActivated once; redundant setTab('still') does not re-trigger
+  // Switching to still tab flushes FrameImages.open once with {active: true}, does not double-trigger onTabActivated or stillControls; redundant setTab('still') does not re-trigger
+  stillControlsCalls = 0;
   editor.setTab('still');
-  assert.equal(tabActivated, 1);
+  assert.equal(openCalls.length, 1);
+  assert.equal(openCalls[0].boxId, 'b2');
+  assert.equal(openCalls[0].options?.active, true);
+  assert.equal(tabActivated, 0, 'flushing still tab via renderStillTab must not redundantly invoke onTabActivated');
+  assert.equal(stillControlsCalls, 1, 'setTab("still") must trigger stillControls once, not twice');
   editor.setTab('still');
+  assert.equal(openCalls.length, 1);
+  assert.equal(tabActivated, 0);
+  assert.equal(stillControlsCalls, 1);
+
+  // Switching away and back without dirtying still invokes onTabActivated once
+  editor.setTab('prompt');
+  editor.setTab('still');
+  assert.equal(openCalls.length, 1);
   assert.equal(tabActivated, 1);
 
   // Clicking a filmstrip target calls frameImages.open ONCE (no double open from renderPanel)
@@ -626,6 +644,20 @@ test('TimelineEditor gates FrameImages.open by activeTab, activates lazily, avoi
   filmstripButtons[1].click();
   assert.equal(openCalls.length, 1, 'filmstrip target click must not double-call frameImages.open');
   assert.equal(openCalls[0].options?.active, true);
+
+  // openStillTarget from another tab passes {activate: false, flush: false}, calling frameImages.open and stillControls ONCE for the target clip/frame
+  editor.setTab('prompt');
+  tabActivated = 0;
+  openCalls.length = 0;
+  stillControlsCalls = 0;
+  editor.openStillTarget('b3', {kind: 'last'});
+  assert.equal(editor.activeTab, 'still');
+  assert.equal(openCalls.length, 1, 'openStillTarget must call frameImages.open once');
+  assert.equal(openCalls[0].boxId, 'b3');
+  assert.equal(openCalls[0].target.kind, 'last');
+  assert.equal(openCalls[0].options?.active, true);
+  assert.equal(tabActivated, 0, 'openStillTarget must not fire stale onTabActivated');
+  assert.equal(stillControlsCalls, 1, 'openStillTarget must trigger stillControls once for target frame');
 
   // Clicking a timeline still mark from another tab opens with {active: true} ONCE and does not fire stale onTabActivated
   editor.setTab('prompt');
@@ -699,4 +731,867 @@ test('TimelineEditor gates FrameImages.open by activeTab, activates lazily, avoi
   await pending;
   assert.equal(editor.queueBatch, false);
   assert.equal(editor.boxRenderButton.disabled, false);
+});
+
+test('TimelineEditor defers hidden tabs, collapsed references disclosure, and hidden raw prompt compilation until opened', async () => {
+  const {TimelineEditor} = await import('../../web/h3c_timeline_editor.mjs');
+  const makeSpec = (action) => ({
+    version: 1,
+    advanced: false,
+    subject_definitions: [],
+    summary: '',
+    task_types: [],
+    retention_analysis: [],
+    style: 'Cinematic',
+    shots: [{
+      number: 1,
+      start_ms: 0,
+      transition: 'cut',
+      composition: {shot_size: 'Medium Shot', framing: ''},
+      camera_chain: {position: '', movement: 'Tracking', direction: '', secondary_movement: '', secondary_direction: '', speed: '', amplitude: '', subject_followed: '', focus: '', depth_of_field: ''},
+      subject_state: {summary: action},
+      action_chain: {primary_action: action},
+      environment_feedback: {physical_response: '', effects: []},
+      lighting: {},
+      continuity: {},
+      style: 'Cinematic',
+      scene_sound: 'Rain',
+      dialogue: [],
+    }],
+    overall_soundscape: '',
+    non_diegetic_music: '',
+    alignment: [],
+  });
+  const doc = {
+    version: 2,
+    prompt: 'Shared world.',
+    boxes: [
+      {id: 'c1', frames: 73, exact: true, cut: true, seed: 101, memory: 'off', first: 'image1', prompt: '@image1 opens the gate.', prompt_spec: makeSpec('@image1 Hero opens the gate.')},
+      {id: 'c2', frames: 73, exact: true, cut: true, seed: 202, memory: 'scene', first: 'image2', prompt: '@image2 crosses the bridge.', prompt_spec: makeSpec('@image2 Mara crosses the bridge.')},
+    ],
+  };
+  const host = {
+    text: JSON.stringify(doc),
+    read() { return this.text; },
+    write(v) { this.text = v; },
+    context: () => 39,
+    connected: () => ({
+      images: [
+        {name: 'image1', title: 'Gate', preview: 'data:image/png;base64,a', file: {filename: 'g.png', subfolder: '', type: 'input'}},
+        {name: 'image2', title: 'Bridge', preview: 'data:image/png;base64,b', file: {filename: 'b.png', subfolder: '', type: 'input'}},
+      ],
+      audios: [],
+      videos: [],
+      video_audios: [],
+    }),
+    viewUrl: (f) => `/view?filename=${f.filename}`,
+    changed() {},
+    async queue() {},
+  };
+  const editor = new TimelineEditor(host);
+  assert.equal(editor.activeTab, 'prompt');
+  assert.equal(editor.rawPrompt, false);
+  assert.equal(editor._rawPromptDirty, true);
+
+  const counts = {plates: 0, memory: 0, sceneMap: 0, bridgeSwitch: 0, videoSettings: 0, stillTab: 0, promptMarks: 0, chips: 0};
+  const wrap = (obj, k, name) => {
+    const orig = obj[k].bind(obj);
+    obj[k] = (...a) => { counts[name] += 1; return orig(...a); };
+  };
+  wrap(editor, 'renderPlates', 'plates');
+  wrap(editor, 'renderMemory', 'memory');
+  wrap(editor.sceneMap, 'render', 'sceneMap');
+  wrap(editor, 'renderBridgeSwitch', 'bridgeSwitch');
+  wrap(editor, 'renderVideoSettings', 'videoSettings');
+  wrap(editor, 'renderStillTab', 'stillTab');
+  wrap(editor.promptMarks, 'render', 'promptMarks');
+  wrap(editor, 'renderChips', 'chips');
+
+  // Switch clip while on prompt tab with references disclosure collapsed and structured prompt active
+  editor.promptEl.value = 'STALE_RAW_TEXT';
+  editor.select(1);
+  assert.equal(counts.plates, 0, 'renderPlates must be skipped while Still tab is hidden');
+  assert.equal(counts.memory, 0, 'renderMemory must be skipped while Continuity tab is hidden');
+  assert.equal(counts.sceneMap, 0, 'sceneMap.render must be skipped while Continuity tab is hidden');
+  assert.equal(counts.bridgeSwitch, 0, 'renderBridgeSwitch must be skipped while Continuity tab is hidden');
+  assert.equal(counts.videoSettings, 0, 'renderVideoSettings must be skipped while Continuity tab is hidden');
+  assert.equal(counts.stillTab, 0, 'renderStillTab must be skipped while Still tab is hidden');
+  assert.equal(counts.promptMarks, 0, 'promptMarks.render must be skipped while structured prompt hides raw editor');
+  assert.equal(counts.chips, 0, 'renderChips must be skipped while promptReferencesDetails is closed');
+  assert.equal(editor.promptEl.value, 'STALE_RAW_TEXT', 'promptEl.value must not be compiled while hidden');
+  assert.equal(editor._tabDirty.box, true);
+  assert.equal(editor._tabDirty.still, true);
+  assert.equal(editor._tabDirty.takes, true);
+  assert.equal(editor._tabDirty.references, true);
+  assert.match(editor.promptRefsEl.textContent, /@image2/, 'visible promptRefsEl chips must still update immediately');
+
+  // Opening promptReferencesDetails flushes referenceOverviewEl and chipsEl synchronously
+  editor.promptReferencesDetails.open = true;
+  editor.promptReferencesDetails.fire('toggle');
+  assert.equal(editor._tabDirty.references, false);
+  assert.equal(counts.chips, 1);
+  assert.match(editor.referenceOverviewEl.textContent, /@image2/);
+
+  // Clicking Raw text flushes freshly compiled prompt text and promptMarks
+  editor.rawButton.click();
+  assert.equal(editor._rawPromptDirty, false);
+  assert.equal(counts.promptMarks, 1);
+  assert.match(editor.promptEl.value, /Mara crosses the bridge\./);
+
+  // Switching back to Sections, then to Continuity tab flushes pickers, memory, sceneMap, bridgeSwitch, videoSettings
+  editor.sectionsButton.click();
+  editor.setTab('box');
+  assert.equal(editor._tabDirty.box, false);
+  assert.equal(counts.memory, 1);
+  assert.equal(counts.sceneMap, 1);
+  assert.equal(counts.bridgeSwitch, 1);
+  assert.equal(counts.videoSettings, 1);
+  assert.match(editor.frameSettings.stateEl.textContent, /@image2/);
+
+  // Switching to Still shots tab flushes filmstrip and plates synchronously
+  editor.setTab('still');
+  assert.equal(editor._tabDirty.still, false);
+  assert.equal(counts.stillTab, 1);
+  assert.equal(counts.plates, 1);
+  assert.ok(editor.stripEl.children.length >= 2);
+  assert.equal(editor.stripEl.children[0].dataset.box, 'c2');
+
+  // Switching to Takes tab flushes takes dirty flag
+  editor.setTab('takes');
+  assert.equal(editor._tabDirty.takes, false);
+
+  // PromptFormPanel.render passes normalized spec directly to _syncWarningsBar
+  editor.setTab('prompt');
+  let passedSpec = null;
+  const origSyncWarn = editor.promptForm._syncWarningsBar.bind(editor.promptForm);
+  editor.promptForm._syncWarningsBar = (spec) => { passedSpec = spec; return origSyncWarn(spec); };
+  editor.promptForm.render();
+  assert.ok(passedSpec && typeof passedSpec === 'object' && Array.isArray(passedSpec.shots),
+    'PromptFormPanel.render must pass pre-normalized spec into _syncWarningsBar');
+});
+
+test('TimelineEditor review regressions: Raw->Sections chip insert, Expanded->Compact tab flush, single Takes render, applyPromptSpec raw guard, and in-flight stillControls guard', async () => {
+  const {TimelineEditor} = await import('../../web/h3c_timeline_editor.mjs');
+  const makeSpec = (action) => ({
+    version: 1,
+    advanced: false,
+    subject_definitions: [],
+    summary: '',
+    task_types: [],
+    retention_analysis: [],
+    style: 'Cinematic',
+    shots: [{
+      number: 1,
+      start_ms: 0,
+      transition: 'cut',
+      composition: {shot_size: 'Medium Shot', framing: ''},
+      camera_chain: {position: '', movement: 'Tracking', direction: '', secondary_movement: '', secondary_direction: '', speed: '', amplitude: '', subject_followed: '', focus: '', depth_of_field: ''},
+      subject_state: {summary: action},
+      action_chain: {primary_action: action},
+      environment_feedback: {physical_response: '', effects: []},
+      lighting: {},
+      continuity: {},
+      style: 'Cinematic',
+      scene_sound: 'Rain',
+      dialogue: [],
+    }],
+    overall_soundscape: '',
+    non_diegetic_music: '',
+    alignment: [],
+  });
+  let stillControlsCalls = 0;
+  let releaseControls;
+  const doc = {
+    version: 2,
+    prompt: 'Shared world.',
+    boxes: [
+      {id: 'c1', frames: 73, exact: true, cut: true, seed: 101, memory: 'off', first: 'image1', prompt: 'CLIP_ONE_RAW_TEXT'},
+      {id: 'c2', frames: 73, exact: true, cut: true, seed: 202, memory: 'scene', first: 'image2', prompt: '@image2 crosses the bridge.', prompt_spec: makeSpec('@image2 Mara crosses the bridge.')},
+    ],
+  };
+  const host = {
+    text: JSON.stringify(doc),
+    read() { return this.text; },
+    write(v) { this.text = v; },
+    context: () => 39,
+    connected: () => ({
+      images: [
+        {name: 'image1', title: 'Gate', preview: 'data:image/png;base64,a', file: {filename: 'g.png', subfolder: '', type: 'input'}},
+        {name: 'image2', title: 'Bridge', preview: 'data:image/png;base64,b', file: {filename: 'b.png', subfolder: '', type: 'input'}},
+      ],
+      audios: [],
+      videos: [],
+      video_audios: [],
+    }),
+    viewUrl: (f) => `/view?filename=${f.filename}`,
+    changed() {},
+    stillControls: () => {
+      stillControlsCalls += 1;
+      return new Promise((resolve) => { releaseControls = () => resolve({adapter: 'pixels', label: 'H3 Image'}); });
+    },
+    async queue() {},
+  };
+  const editor = new TimelineEditor(host);
+
+  // 1. Raw Clip 1 -> Sections Clip 2 -> chipsEl click must NOT overwrite Clip 2 with Clip 1's stale promptEl text
+  assert.equal(editor.rawPrompt, true, 'Clip 1 without prompt_spec starts in Raw mode');
+  assert.equal(editor.activePromptEl, editor.promptEl);
+  assert.equal(editor.promptEl.value, 'CLIP_ONE_RAW_TEXT');
+
+  editor.select(1);
+  assert.equal(editor.rawPrompt, false, 'Clip 2 with prompt_spec switches to Sections mode');
+  assert.notEqual(editor.activePromptEl, editor.promptEl, 'renderPrompt must clear stale activePromptEl when structured is true');
+  assert.equal(editor.promptEl.value, 'CLIP_ONE_RAW_TEXT', 'hidden promptEl stays deferred');
+
+  editor.promptReferencesDetails.open = true;
+  editor.promptReferencesDetails.fire('toggle');
+  const refButtons = editor.chipsEl.children.filter((node) => node.tagName === 'BUTTON');
+  assert.ok(refButtons.length >= 1, 'chipsEl should contain reference chip buttons');
+  refButtons[0].click();
+  assert.equal(editor.promptEl.value, 'CLIP_ONE_RAW_TEXT', 'hidden promptEl must not be edited by chip click in Sections mode');
+  assert.ok(!editor.box().prompt.includes('CLIP_ONE_RAW_TEXT'), 'Clip 2 prompt must never be overwritten with Clip 1 raw text');
+  assert.match(editor.box().prompt, /Mara crosses the bridge\./, 'Clip 2 prompt must retain Clip 2 content');
+  assert.match(editor.box().prompt, /@image1/, 'Chip click must insert @image1 into Clip 2 Sections field');
+
+  // Even if activePromptEl is somehow pointed at hidden readOnly promptEl, insert() falls back to focusClipPrompt()
+  editor.activePromptEl = editor.promptEl;
+  editor.insert('@image2');
+  assert.equal(editor.promptEl.value, 'CLIP_ONE_RAW_TEXT');
+  assert.ok(!editor.box().prompt.includes('CLIP_ONE_RAW_TEXT'));
+
+  // 2. applyPromptSpec in Sections mode skips compiling into hidden promptEl and marks _rawPromptDirty
+  editor._rawPromptDirty = false;
+  editor.applyPromptSpec(makeSpec('Updated structured action.'));
+  assert.equal(editor.promptEl.value, 'CLIP_ONE_RAW_TEXT', 'applyPromptSpec must not update hidden promptEl when !rawPrompt');
+  assert.equal(editor._rawPromptDirty, true, 'applyPromptSpec must mark _rawPromptDirty when !rawPrompt');
+
+  // 3. Expanded -> setTab('box') -> Compact exit flushes the newly active tab
+  editor.select(0);
+  editor.select(1);
+  assert.equal(editor._tabDirty.box, true);
+  editor.expandedTimeline.active = true;
+  editor._panelDirty = false;
+  let boxTabCalls = 0;
+  const origRenderBoxTab = editor.renderBoxTab.bind(editor);
+  editor.renderBoxTab = (...args) => { boxTabCalls += 1; return origRenderBoxTab(...args); };
+  editor.setTab('box');
+  assert.equal(boxTabCalls, 0, 'setTab while expanded must defer Compact tab rendering');
+  assert.equal(editor._tabDirty.box, true);
+  editor.expandedTimeline.active = false;
+  editor.flushHiddenViews();
+  assert.equal(boxTabCalls, 1, 'exiting Expanded Timeline must flush the background-selected Compact tab');
+  assert.equal(editor._tabDirty.box, false);
+  assert.match(editor.frameSettings.stateEl.textContent, /@image2/);
+
+  // 4. Takes tab renders takes.render() and checks.render() ONCE per switch and ONCE per renderPanel()
+  let takesRenderCount = 0;
+  let checksRenderCount = 0;
+  const origTakesRender = editor.takes.render.bind(editor.takes);
+  const origChecksRender = editor.checks.render.bind(editor.checks);
+  editor.takes.render = (...args) => { takesRenderCount += 1; return origTakesRender(...args); };
+  editor.checks.render = (...args) => { checksRenderCount += 1; return origChecksRender(...args); };
+  editor.setTab('takes');
+  assert.equal(takesRenderCount, 1, 'setTab("takes") must call takes.render() exactly once');
+  assert.equal(checksRenderCount, 1, 'setTab("takes") must call checks.render() exactly once');
+  assert.equal(editor._tabDirty.takes, false);
+
+  takesRenderCount = 0;
+  checksRenderCount = 0;
+  editor.renderPanel();
+  assert.equal(takesRenderCount, 1, 'renderPanel() on Takes tab must call takes.render() exactly once');
+  assert.equal(checksRenderCount, 1, 'renderPanel() on Takes tab must call checks.render() exactly once');
+
+  // 5. openBridgeFor / openCutTransitionFor pass {flush: false} so box tab only renders once for target clip
+  editor.setTab('prompt');
+  editor.select(0);
+  boxTabCalls = 0;
+  editor.openBridgeFor(1);
+  assert.equal(boxTabCalls, 1, 'openBridgeFor must render box tab once for target clip, not flush stale clip first');
+
+  editor.setTab('prompt');
+  editor.select(0);
+  boxTabCalls = 0;
+  editor.openCutTransitionFor(1);
+  assert.equal(boxTabCalls, 1, 'openCutTransitionFor must render box tab once for target clip, not flush stale clip first');
+
+  // 6. FrameImages in-flight controlsLoading guard prevents duplicate host.stillControls() if onTabActivated fires while loading
+  stillControlsCalls = 0;
+  editor.setTab('still');
+  assert.equal(stillControlsCalls, 1, 'setTab("still") starts one stillControls request');
+  editor.frameImages.onTabActivated();
+  assert.equal(stillControlsCalls, 1, 'onTabActivated while stillControls is in flight must not start a duplicate request');
+  releaseControls?.();
+  await editor.frameImages.controlsReady;
+});
+
+test('TimelineEditor merge-interaction regressions: borrowed shared prompt sync, FrameImages.open retry after stillControls failure, and bridge/cut-transition draft guards', async () => {
+  const {TimelineEditor} = await import('../../web/h3c_timeline_editor.mjs');
+  let failControls = true;
+  let stillControlsCalls = 0;
+  const docA = {
+    version: 2,
+    prompt: 'Project A shared prompt with @image1.',
+    boxes: [
+      {id: 'c1', frames: 73, exact: true, cut: true, seed: 101, prompt: 'Clip 1'},
+      {id: 'c2', frames: 73, exact: true, cut: true, seed: 202, prompt: 'Clip 2'},
+    ],
+  };
+  const docB = {
+    version: 2,
+    prompt: 'Project B shared prompt with @image2.',
+    boxes: [
+      {id: 'c1', frames: 73, exact: true, cut: true, seed: 101, prompt: 'Clip 1'},
+      {id: 'c2', frames: 73, exact: true, cut: true, seed: 202, prompt: 'Clip 2'},
+    ],
+  };
+  const host = {
+    text: JSON.stringify(docA),
+    read() { return this.text; },
+    write(v) { this.text = v; },
+    context: () => 39,
+    connected: () => ({
+      images: [
+        {name: 'image1', title: 'Gate', preview: 'data:image/png;base64,a', file: {filename: 'g.png', subfolder: '', type: 'input'}},
+        {name: 'image2', title: 'Bridge', preview: 'data:image/png;base64,b', file: {filename: 'b.png', subfolder: '', type: 'input'}},
+      ],
+      audios: [],
+      videos: [],
+      video_audios: [],
+    }),
+    viewUrl: (f) => `/view?filename=${f.filename}`,
+    changed() {},
+    async stillControls() {
+      stillControlsCalls += 1;
+      if (failControls) throw new Error('transient controls failure');
+      return {adapter: 'pixels', label: 'H3 Image'};
+    },
+    async queue() {},
+  };
+  const editor = new TimelineEditor(host);
+
+  // 1. Simulate Studio.borrow() moving sharedRoot out of tabPanels.prompt onto Project page
+  const studioProjectSlot = document.createElement('div');
+  studioProjectSlot.append(editor.sharedRoot);
+  assert.notEqual(editor.sharedRoot.parentNode, editor.tabPanels.prompt);
+
+  let sharedMarksRenders = 0;
+  const origSharedMarksRender = editor.sharedMarks.render.bind(editor.sharedMarks);
+  editor.sharedMarks.render = (...args) => {
+    sharedMarksRenders += 1;
+    return origSharedMarksRender(...args);
+  };
+
+  for (const tab of ['box', 'takes', 'still']) {
+    editor.setTab(tab);
+    sharedMarksRenders = 0;
+    const nextPrompt = `Updated shared prompt while on ${tab} tab.`;
+    host.text = JSON.stringify({...docB, prompt: nextPrompt});
+    editor.load();
+    assert.equal(editor.sharedEl.value, nextPrompt, `borrowed sharedEl.value must sync on load() when activeTab="${tab}"`);
+    assert.ok(sharedMarksRenders >= 1, `borrowed sharedMarks.render() must run on load() when activeTab="${tab}"`);
+    // Typing in borrowed sharedEl after load() must append to the new prompt, never overwrite with stale text
+    editor.sharedEl.value += ' Extra.';
+    editor.sharedEl.fire('input');
+    assert.equal(editor.state.prompt, `${nextPrompt} Extra.`);
+  }
+
+  // 2. FrameImages.open() retries a failed stillControls() probe when returning to a dirtied Stills tab on the same clip
+  await editor.frameImages.controlsReady?.catch(() => {});
+  failControls = true;
+  stillControlsCalls = 0;
+  editor.setTab('prompt');
+  editor.select(1);
+  editor.setTab('still');
+  await editor.frameImages.controlsReady.catch(() => {});
+  assert.equal(stillControlsCalls, 1, 'initial Stills tab open triggers stillControls once');
+  assert.equal(editor.frameImages.recipeAvailable, undefined, 'failed probe leaves recipeAvailable undefined');
+  assert.equal(editor.frameImages.controlsLoading, false);
+
+  // Switch away, dirty the Stills tab via an edit on Prompt tab, then return to the same clip on Stills tab
+  failControls = false;
+  editor.setTab('prompt');
+  editor.state.boxes[1].prompt = 'Edited clip 2 prompt.';
+  editor.renderPanel();
+  assert.equal(editor._tabDirty.still, true, 'renderPanel on prompt tab must dirty still tab');
+
+  editor.setTab('still');
+  await editor.frameImages.controlsReady;
+  assert.equal(stillControlsCalls, 2, 'FrameImages.open() must retry stillControls after transient failure on dirtied Stills tab');
+  assert.equal(editor.frameImages.recipeAvailable, true, 'recovered stillControls probe must initialize recipeAvailable');
+
+  // 3. openBridgeFor() and openCutTransitionFor() must guard promptDraftsReady() before switching tabs
+  editor.setTab('prompt');
+  editor.select(0);
+  editor.bridgeDetails.open = false;
+  if (editor.cutTransitionDetails) editor.cutTransitionDetails.open = false;
+  const origDraftsReady = editor.promptDraftsReady.bind(editor);
+  editor.promptDraftsReady = () => false;
+  try {
+    editor.openBridgeFor(1);
+    assert.equal(editor.activeTab, 'prompt', 'openBridgeFor must not switch activeTab when promptDraftsReady() is false');
+    assert.equal(editor.selected, 0, 'openBridgeFor must not change selected clip when promptDraftsReady() is false');
+    assert.equal(editor.bridgeDetails.open, false, 'openBridgeFor must not open bridgeDetails when aborted');
+
+    editor.openCutTransitionFor(1);
+    assert.equal(editor.activeTab, 'prompt', 'openCutTransitionFor must not switch activeTab when promptDraftsReady() is false');
+    assert.equal(editor.selected, 0, 'openCutTransitionFor must not change selected clip when promptDraftsReady() is false');
+    if (editor.cutTransitionDetails) {
+      assert.equal(editor.cutTransitionDetails.open, false, 'openCutTransitionFor must not open cutTransitionDetails when aborted');
+    }
+  } finally {
+    editor.promptDraftsReady = origDraftsReady;
+  }
+});
+
+test('slotNumber matches regex digit extraction across edge cases', () => {
+  const regexSlotNumber = (name) => Number(name.replace(/\D/g, ''));
+  const samples = [
+    'image1',
+    'image12',
+    'image100',
+    'audio1',
+    'audio30',
+    'video1',
+    'video_audio3',
+    'video_audio14',
+    'image0',
+    'image007',
+    '',
+    'abc',
+    '123',
+    'a1b2c3',
+    'image10_foo',
+    '12abc34',
+  ];
+  for (const name of samples) {
+    assert.equal(model.slotNumber(name), regexSlotNumber(name), `slotNumber(${JSON.stringify(name)})`);
+  }
+});
+
+test('referenceTags preserves exact tag ordering without mutating inputs or duplicate sorting', () => {
+  const images = ['image10', 'image2', 'image4', 'image1', 'image5', 'image3'];
+  const audios = ['audio12', 'audio2', 'audio1', 'audio3'];
+  const videos = ['video2', 'video1'];
+  const videoAudios = ['video_audio2', 'video_audio1'];
+  const refmods = [
+    {slot: 'image4', kind: 'image', strength: 1},
+    {slot: 'image5', kind: 'video', strength: 1},
+    {slot: 'image3', kind: 'image', strength: 1}, // overridden by plate -> raw Picture
+    {slot: 'image2', kind: 'image', strength: 0}, // disabled refmod -> raw Picture
+    {slot: 'audio2', kind: 'audio', strength: 1},
+  ];
+  const plates = {image3: {id: 'p3', slot: 'image3'}};
+  const snap = {
+    images: [...images],
+    audios: [...audios],
+    videos: [...videos],
+    videoAudios: [...videoAudios],
+  };
+
+  let sortCalls = 0;
+  const origSort = Array.prototype.sort;
+  Array.prototype.sort = function (...args) {
+    sortCalls += 1;
+    return origSort.apply(this, args);
+  };
+  let tags;
+  try {
+    tags = model.referenceTags(images, audios, refmods, plates, videos, videoAudios);
+  } finally {
+    Array.prototype.sort = origSort;
+  }
+
+  assert.deepEqual(tags, [
+    {name: 'image1', tag: '<Picture 1>'},
+    {name: 'image2', tag: '<Picture 2>'},
+    {name: 'image3', tag: '<Picture 3>'},
+    {name: 'image10', tag: '<Picture 4>'},
+    {name: 'video1', tag: '<Video 1>'},
+    {name: 'video2', tag: '<Video 2>'},
+    {name: 'video_audio1', tag: '<Audio 1>'},
+    {name: 'video_audio2', tag: '<Audio 2>'},
+    {name: 'audio1', tag: '<Audio 3>'},
+    {name: 'audio3', tag: '<Audio 4>'},
+    {name: 'audio12', tag: '<Audio 5>'},
+    {name: 'image4', tag: '<Picture 5>'},
+    {name: 'image5', tag: '<Video 3>'},
+    {name: 'audio2', tag: '<Audio 6>'},
+  ]);
+  assert.deepEqual(images, snap.images, 'images must not be mutated');
+  assert.deepEqual(audios, snap.audios, 'audios must not be mutated');
+  assert.deepEqual(videos, snap.videos, 'videos must not be mutated');
+  assert.deepEqual(videoAudios, snap.videoAudios, 'videoAudios must not be mutated');
+  assert.equal(sortCalls, 4, 'referenceTags must sort each non-trivial slot list at most once (images, audios, videos, videoAudios)');
+});
+
+test('activeAudioClips binary-search window index matches non-indexed path on unsorted overlapping windows without linear scans', () => {
+  const state = model.parseState(JSON.stringify({
+    version: 1,
+    prompt: '',
+    tracks: [
+      {id: 'v1', type: 'video', name: 'Video 1'},
+      {id: 'v2', type: 'video', name: 'Video 2'},
+    ],
+    boxes: [
+      {id: 'b1', track: 'v1', start: 0, frames: 240, cut: true, prompt: 'a'},     // [0, 10s)
+      {id: 'b2', track: 'v1', start: 240, frames: 72, cut: false, prompt: 'b'},   // [10, 13s)
+      {id: 'b3', track: 'v2', start: 48, frames: 48, cut: true, prompt: 'c'},     // [2, 4s) — out of start order vs b2!
+      {id: 'b4', track: 'v1', start: 312, frames: 72, cut: false, prompt: 'd'},   // [13, 16s)
+      {id: 'b5', track: 'v2', start: 192, frames: 72, cut: true, prompt: 'e'},    // [8, 11s)
+      {id: 'b6', track: 'v1', start: 408, frames: 72, cut: true, prompt: 'f'},    // [17, 20s)
+    ],
+    audio_clips: [
+      {
+        slot: 'audio1',
+        file: {filename: 'overlap.wav', subfolder: '', type: 'input'},
+        start: 0,
+        source_start: 0,
+        duration: 20,
+        source_duration: 20,
+        box_windows: {
+          by_box: {
+            // Long window [0, 9.5) followed by shorter overlapping window [2, 3.5) and later window [10, 11.5)
+            b1: {offset: 0, duration: 9.5, source_start: 0},
+            b3: {offset: 0, duration: 1.5, source_start: 2},
+            b5: {offset: 2, duration: 1.5, source_start: 8},
+          },
+        },
+      },
+      {
+        slot: 'audio2',
+        file: {filename: 'boundary.wav', subfolder: '', type: 'input'},
+        start: 0,
+        source_start: 0,
+        duration: 20,
+        source_duration: 20,
+        box_windows: {
+          by_box: {
+            // Ends exactly at 10.0s (touches b2 start at 10.0s: zero-context false, carried-context true)
+            b1: {offset: 8, duration: 2, source_start: 0},
+            // Starts exactly at 16.0s (touches b4 end at 16.0s: false)
+            b6: {offset: 0, duration: 1, source_start: 2},
+          },
+        },
+      },
+      {
+        slot: 'audio3',
+        file: {filename: 'empty.wav', subfolder: '', type: 'input'},
+        start: 0,
+        source_start: 0,
+        duration: 5,
+        source_duration: 5,
+        box_windows: {by_box: {}},
+      },
+      {
+        slot: 'audio4',
+        file: {filename: 'unlocked.wav', subfolder: '', type: 'input'},
+        start: 10,
+        source_start: 0,
+        duration: 4,
+        source_duration: 4,
+      },
+    ],
+  }));
+
+  const renderIndex = model.buildAudioIndex(state);
+  for (const ctx of [0, 39]) {
+    for (let i = 0; i < state.boxes.length; i++) {
+      assert.deepEqual(
+        model.activeAudioClips(state, i, ctx, renderIndex),
+        model.activeAudioClips(state, i, ctx),
+        `activeAudioClips parity failed at box ${i} ctx=${ctx}`,
+      );
+    }
+  }
+
+  // Verify cached clipWindows entry is sorted by start with prefixMaxEnd
+  const overlapClip = state.audio_clips[0];
+  const entry = renderIndex.clipWindows.get(overlapClip);
+  assert.ok(entry && Array.isArray(entry.sorted) && Array.isArray(entry.prefixMaxEnd));
+  assert.equal(entry.sorted.length, 3);
+  for (let i = 1; i < entry.sorted.length; i++) {
+    assert.ok(entry.sorted[i].start >= entry.sorted[i - 1].start, 'sorted windows must be non-decreasing by start');
+    assert.ok(entry.prefixMaxEnd[i] >= entry.prefixMaxEnd[i - 1], 'prefixMaxEnd must be non-decreasing');
+  }
+  // At index 1 (window [2, 3.5)), prefixMaxEnd must carry 9.5 from window 0 ([0, 9.5))
+  assert.equal(entry.prefixMaxEnd[1], 9.5);
+
+  // Verify no linear Array.prototype.some scan occurs on cached window lookups
+  let someCallsOnWindows = 0;
+  const origSome = Array.prototype.some;
+  Array.prototype.some = function (...args) {
+    if (this.length && this[0] && typeof this[0] === 'object' && 'duration' in this[0] && 'start' in this[0]) {
+      someCallsOnWindows += 1;
+    }
+    return origSome.apply(this, args);
+  };
+  try {
+    for (let i = 0; i < state.boxes.length; i++) {
+      model.activeAudioClips(state, i, 39, renderIndex);
+    }
+  } finally {
+    Array.prototype.some = origSome;
+  }
+  assert.equal(someCallsOnWindows, 0, 'indexed activeAudioClips must use binary search instead of windows.some(...)');
+});
+
+test('multi-track dropConflictBlocker, carryConflictBlocker, and describeBox match non-indexed paths without duplicate sorts', () => {
+  const state = model.parseState(JSON.stringify({
+    version: 1,
+    prompt: 'Cinematic.',
+    tracks: [
+      {id: 'v1', type: 'video', name: 'Video 1'},
+      {id: 'v2', type: 'video', name: 'Video 2'},
+    ],
+    boxes: [
+      // v1: exact clip dropping generated frames followed by a continuing clip -> drop_conflict
+      {id: 'b1', track: 'v1', start: 0, frames: 60, exact: true, cut: true, prompt: 'REF2VA @image4 @image2 @image1 @audio2 @audio1'},
+      {id: 'b2', track: 'v1', start: 60, frames: 68, cut: false, prompt: 'Continue @image1 @image5 @video1 @video_audio1'},
+      // v1: short fresh clip followed by a continuing clip -> carry_conflict
+      {id: 'b3', track: 'v1', start: 128, frames: 22, cut: true, prompt: 'Short cut @image1', first: 'image1', flf_refmods: true},
+      {id: 'b4', track: 'v1', start: 150, frames: 68, cut: false, prompt: 'Continue after short @image2'},
+      // v2: continuing clip with no adjacent predecessor -> carry_conflict (no predecessor)
+      {id: 'b5', track: 'v2', start: 12, frames: 73, cut: false, prompt: 'Orphan continue @image1'},
+      // v2: T2VA clip
+      {id: 'b6', track: 'v2', start: 85, frames: 73, cut: true, prompt: 'Pure text clip.'},
+    ],
+    refmods: [
+      {slot: 'image4', name: 'hero', member: -1, kind: 'image', strength: 1},
+      {slot: 'image5', name: 'motion', member: -1, kind: 'video', strength: 1},
+    ],
+    audio_clips: [
+      {
+        slot: 'audio1',
+        file: {filename: 'a1.wav', subfolder: '', type: 'input'},
+        start: 0,
+        source_start: 0,
+        duration: 10,
+        source_duration: 10,
+        box_windows: {by_box: {b1: {offset: 0, duration: 2, source_start: 0}, b4: {offset: 0, duration: 2, source_start: 2}}},
+      },
+      {
+        slot: 'audio2',
+        file: {filename: 'a2.wav', subfolder: '', type: 'input'},
+        start: 0,
+        source_start: 0,
+        duration: 10,
+        source_duration: 10,
+      },
+    ],
+  }));
+
+  const connected = {
+    images: new Set(['image1', 'image2']),
+    audios: new Set(['audio1', 'audio2']),
+    videos: new Set(['video1']),
+    video_audios: new Set(['video_audio1']),
+    problems: new Map(),
+    conflicts: new Set(),
+  };
+
+  const renderIndex = model.buildAudioIndex(state);
+  const ti = renderIndex.trackIndex;
+
+  // Verify blockers actually trigger on the expected clips and match with/without trackIndex
+  assert.equal(model.dropConflictBlocker(state, 0, 39, ti)?.code, 'drop_conflict');
+  assert.equal(model.dropConflictBlocker(state, 1, 39, ti)?.code, 'drop_conflict');
+  assert.equal(model.carryConflictBlocker(state, 3, 39, ti)?.code, 'carry_conflict');
+  assert.equal(model.carryConflictBlocker(state, 4, 39, ti)?.code, 'carry_conflict');
+
+  for (let i = 0; i < state.boxes.length; i++) {
+    assert.equal(model.droppedFrames(state, i, ti), model.droppedFrames(state, i));
+    assert.equal(model.droppedFrames(state, i, renderIndex), model.droppedFrames(state, i));
+    assert.deepEqual(model.dropConflictBlocker(state, i, 39, ti), model.dropConflictBlocker(state, i, 39));
+    assert.deepEqual(model.dropConflictBlocker(state, i, 39, renderIndex), model.dropConflictBlocker(state, i, 39));
+    assert.equal(model.dropConflict(state, i, 39, ti), model.dropConflict(state, i, 39));
+    assert.deepEqual(model.carryConflictBlocker(state, i, 39, ti), model.carryConflictBlocker(state, i, 39));
+    assert.deepEqual(model.carryConflictBlocker(state, i, 39, renderIndex), model.carryConflictBlocker(state, i, 39));
+    assert.equal(model.carryConflict(state, i, 39, ti), model.carryConflict(state, i, 39));
+    for (const ctx of [undefined, 0, 39]) {
+      assert.deepEqual(
+        model.describeBox(state, i, connected, ctx, renderIndex),
+        model.describeBox(state, i, connected, ctx),
+        `describeBox parity failed at box ${i} ctx=${ctx}`,
+      );
+    }
+  }
+  // Specifically verify a non-fresh box with a box-window-locked audio clip retains its locked audio slot when context is undefined
+  const descUndefined = model.describeBox(state, 3, connected, undefined, renderIndex);
+  assert.ok(descUndefined.tags.some((t) => t.name === 'audio1'), 'box-window-locked audio1 must remain active when context is undefined');
+
+  // Verify REF2VA describeBox does not duplicate-sort slot arrays (at most 1 sort for images + 1 for audios)
+  let slotSortCalls = 0;
+  const origSort = Array.prototype.sort;
+  Array.prototype.sort = function (...args) {
+    if (this.length > 1 && typeof this[0] === 'string' && /^(?:image|audio|video)/.test(this[0])) {
+      slotSortCalls += 1;
+    }
+    return origSort.apply(this, args);
+  };
+  try {
+    const desc = model.describeBox(state, 0, connected, 39, renderIndex);
+    assert.equal(desc.mode, 'REF2VA');
+  } finally {
+    Array.prototype.sort = origSort;
+  }
+  assert.equal(slotSortCalls, 2, 'REF2VA describeBox must sort images and audios once each, with no redundant pre-sorts');
+});
+
+function makeAudioBridgeBenchState(clipCount, trackCount = 30) {
+  const boxes = [];
+  const bridges = [];
+  const statusBoxes = [];
+  const statusBridges = [];
+  for (let i = 0; i < clipCount; i++) {
+    const id = `b${i + 1}`;
+    boxes.push({id, frames: 96, cut: true, exact: true, prompt: 'shot', seed: i});
+    statusBoxes.push({id, status: 'done', video: {filename: `${id}.mp4`, subfolder: '', type: 'output'}});
+    if (i > 0 && i % 2 === 0) {
+      bridges.push({before: id, frames: 12, mode: 'insert'});
+      statusBridges.push({box: id, status: 'done', video: {filename: `br_${id}.mp4`, frames: 12}});
+    } else if (i > 0 && i % 5 === 0) {
+      bridges.push({before: id, mode: 'edit', left: 12, right: 12});
+      statusBridges.push({box: id, status: 'done', video: {filename: `eb_${id}.mp4`, frames: 24}});
+    }
+  }
+  const boxSpans = [];
+  let start = 0;
+  let inserted = 0;
+  for (let i = 0; i < clipCount; i++) {
+    const id = boxes[i].id;
+    const br = bridges.find(b => b.before === id && b.mode === 'insert');
+    if (br) inserted += br.frames / 24;
+    boxSpans.push({id, start, duration: 4, ...(inserted ? {inserted} : {})});
+    start += 4;
+  }
+  const audio_clips = [];
+  for (let t = 0; t < trackCount; t++) {
+    const base = {
+      slot: `audio${t + 1}`,
+      file: {filename: `track${t + 1}.wav`, subfolder: '', type: 'input'},
+      start: 0,
+      source_start: 0,
+      duration: clipCount * 4,
+      in_full_video: true,
+      through_bridges: true,
+    };
+    base.box_windows = captureWindows(base, boxSpans, {file: base.file});
+    audio_clips.push(base);
+  }
+  return {
+    state: {version: 1, prompt: '', boxes, bridges, audio_clips},
+    status: {ok: true, boxes: statusBoxes, bridges: statusBridges},
+    boxSpans,
+  };
+}
+
+test('outputWindows, timelineAudioParts, and buildSequencePlaylist preserve exact outputs for overlapping windows, through_bridges gaps, and multi-bridge timelines', () => {
+  const {state, status, boxSpans} = makeAudioBridgeBenchState(12, 4);
+  // Add bypassed and replace bridges, and convert b7 to an edit bridge adjacent to b6's edit bridge
+  state.bridges = state.bridges.filter(b => b.before !== 'b7');
+  status.bridges = status.bridges.filter(b => b.box !== 'b7');
+  state.bridges.push(
+    {before: 'b2', frames: 12, bypass: true},
+    {before: 'b4', mode: 'replace', left: 12, right: 12},
+    {before: 'b7', mode: 'edit', left: 12, right: 12},
+  );
+  status.bridges.push({box: 'b7', status: 'done', video: {filename: 'eb_b7.mp4', frames: 24}});
+
+  // Naive reference for timelineAudioParts
+  const expectedParts = state.boxes.flatMap((box, index) => {
+    const bridge = index > 0 && box.cut
+      ? state.bridges.find(b => b.before === box.id && b.mode !== 'replace' && b.mode !== 'edit' && b.bypass !== true)
+      : null;
+    return [...(bridge ? [{frames: bridge.frames, coverage: []}] : []), {frames: box.frames, coverage: [{box: box.id, first: 0, frames: box.frames}]}];
+  });
+  const parts = timelineAudioParts(state);
+  assert.deepEqual(parts, expectedParts);
+
+  // Overlapping duplicate windows on the same box + through_bridges gaps
+  const clip = state.audio_clips[0];
+  const resolved = resolveWindows(clip, boxSpans);
+  const overlapping = [
+    ...resolved,
+    {box: 'b3', offset: 1, source_start: resolved[2].source_start + 1, duration: 2},
+  ];
+  const naiveOut = (() => {
+    const result = [], empty = []; let output = 0;
+    for (const part of parts) {
+      let cursor = 0;
+      for (const cover of part.coverage) {
+        const first = cover.first / 24, last = (cover.first + cover.frames) / 24;
+        for (const w of overlapping) {
+          if (w.box !== cover.box) continue;
+          const left = Math.max(first, w.offset), right = Math.min(last, w.offset + w.duration);
+          if (right > left) result.push({box: w.box, offset: left, start: output + cursor / 24 + left - first, source_start: w.source_start + left - w.offset, duration: right - left});
+        }
+        cursor += cover.frames;
+      }
+      if (!part.coverage.length && part.frames) empty.push([output, part.frames / 24]);
+      output += part.frames / 24;
+    }
+    for (const [s, d] of empty) {
+      const after = result.find(w => Math.abs(w.start - s - d) < 1e-9);
+      if (after && result.some(w => Math.abs(w.start + w.duration - s) < 1e-9)) result.push({box: null, offset: 0, start: s, source_start: after.source_start - d, duration: d});
+    }
+    return result.sort((a, b) => a.start - b.start);
+  })();
+  assert.deepEqual(outputWindows(clip, overlapping, parts), naiveOut);
+
+  // buildSequencePlaylist splices both insert and edit bridges and keeps through_bridges tracks continuous
+  const playlist = buildSequencePlaylist(state, status, f => `/view/${f.filename}`);
+  assert.equal(playlist.mode, 'full');
+  assert.equal(playlist.audioTracks.length, 4);
+  assert.ok(playlist.segments.some(s => s.kind === 'bridge' && s.movesTimeline === false), 'must include insert bridges');
+  assert.ok(playlist.segments.some(s => s.kind === 'bridge' && s.movesTimeline === true && s.boxId === 'b6'), 'must include edit bridge on b6');
+  assert.ok(playlist.segments.some(s => s.kind === 'bridge' && s.movesTimeline === true && s.boxId === 'b7'), 'must include adjacent edit bridge on b7');
+  // Every through_bridges soundtrack spans the full output duration as one coalesced window
+  for (const track of playlist.audioTracks) {
+    assert.equal(track.windows.length, 1);
+    assert.equal(track.windows[0].outputStartSec, 0);
+    assert.ok(Math.abs(track.windows[0].outputEndSec - playlist.totalDuration) < 1e-6);
+  }
+});
+
+test('outputWindows, timelineAudioParts, and buildSequencePlaylist scale near-linearly from 50 to 400 clips', () => {
+  const s50 = makeAudioBridgeBenchState(50, 30);
+  const s400 = makeAudioBridgeBenchState(400, 30);
+  const p50 = timelineAudioParts(s50.state);
+  const p400 = timelineAudioParts(s400.state);
+  const r50 = s50.state.audio_clips.map(c => resolveWindows(c, s50.boxSpans));
+  const r400 = s400.state.audio_clips.map(c => resolveWindows(c, s400.boxSpans));
+  const viewUrl = f => `/view/${f.filename}`;
+
+  const measureMedian = (fn, runs = 5) => {
+    for (let w = 0; w < 3; w++) fn();
+    const times = [];
+    for (let r = 0; r < runs; r++) {
+      const t0 = performance.now();
+      fn();
+      times.push(performance.now() - t0);
+    }
+    times.sort((a, b) => a - b);
+    return times[Math.floor(times.length / 2)];
+  };
+
+  // 8x more clips (50 -> 400): quadratic would grow ~64x; near-linear stays well under 28x.
+  const out50 = measureMedian(() => {
+    for (let i = 0; i < s50.state.audio_clips.length; i++) outputWindows(s50.state.audio_clips[i], r50[i], p50);
+  });
+  const out400 = measureMedian(() => {
+    for (let i = 0; i < s400.state.audio_clips.length; i++) outputWindows(s400.state.audio_clips[i], r400[i], p400);
+  });
+  const outRatio = out400 / Math.max(out50, 0.25);
+  assert.ok(outRatio < 28, `outputWindows x30 scaling 50->400 should be near-linear, got ${outRatio.toFixed(1)}x (${out50.toFixed(2)}ms -> ${out400.toFixed(2)}ms)`);
+  assert.ok(out400 < 25, `outputWindows x30 on 400 clips should stay well below 25ms, got ${out400.toFixed(2)}ms`);
+
+  const parts50 = measureMedian(() => timelineAudioParts(s50.state));
+  const parts400 = measureMedian(() => timelineAudioParts(s400.state));
+  const partsRatio = parts400 / Math.max(parts50, 0.05);
+  assert.ok(partsRatio < 28, `timelineAudioParts scaling 50->400 should be near-linear, got ${partsRatio.toFixed(1)}x (${parts50.toFixed(2)}ms -> ${parts400.toFixed(2)}ms)`);
+
+  const play50 = measureMedian(() => buildSequencePlaylist(s50.state, s50.status, viewUrl));
+  const play400 = measureMedian(() => buildSequencePlaylist(s400.state, s400.status, viewUrl));
+  const playRatio = play400 / Math.max(play50, 0.5);
+  assert.ok(playRatio < 25, `buildSequencePlaylist scaling 50->400 should be near-linear, got ${playRatio.toFixed(1)}x (${play50.toFixed(2)}ms -> ${play400.toFixed(2)}ms)`);
 });

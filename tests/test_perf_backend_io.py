@@ -20,7 +20,7 @@ from tests.continuity_support import enable_comfy_cpu
 
 enable_comfy_cpu()
 
-from h3_continuity import box_checks, bridges, disk_cache, nodes, patches, regeneration, routes, stacks, store, takes, timeline_node, timing  # noqa: E402
+from h3_continuity import box_checks, bridges, disk_cache, nodes, patches, regeneration, routes, stacks, store, takes, timeline_node, timing, visual_memory  # noqa: E402
 from h3_continuity import timeline as rules  # noqa: E402
 
 
@@ -434,6 +434,175 @@ class StoreEdgeAndCacheTest(unittest.TestCase):
             )
         self.assertTrue(res_active["ok"], res_active)
         self.assertEqual(calls, 0, "request_status must not call saved_takes when all referenced takes live in manifest")
+
+    def test_visual_memory_pinned_takes_scan_saved_takes_at_most_once(self):
+        # Create archived takes under takes/ referenced by pinned source_take boxes.
+        archived_ids = []
+        for t in range(12):
+            tdir = os.path.join(self.folder, "takes", f"seg_{t:04d}_20261106-10{t:02d}00")
+            os.makedirs(tdir)
+            created = f"2026-11-06T10:00:{t:02d}"
+            archived_ids.append(created)
+            entry = {
+                "index": (t % 3) + 1,
+                "stem": f"seg_{t:04d}",
+                "frames": 107,
+                "context_frames": 0,
+                "created": created,
+                "latent_width": 64,
+                "latent_height": 64,
+                "video": {"file": f"seg_{t:04d}.mp4", "frames": 107, "fps": 24},
+                "timeline": {"box": f"b{t % 3}", "seed": t + 1},
+            }
+            self._save_seg(tdir, f"seg_{t:04d}", 107, 1.0, entry)
+            with open(os.path.join(tdir, f"seg_{t:04d}.mp4"), "wb") as handle:
+                handle.write(b"fake-mp4")
+
+        boxes = []
+        for i in range(3):
+            box = _box(f"b{i}", 107, cut=True, seed=i + 1)
+            box["source_take"] = archived_ids[i]
+            boxes.append(box)
+        for j in range(3):
+            box = _box(f"c{j}", 107, cut=True, seed=10 + j)
+            box["new_scene"] = True
+            box["memory"] = "selected"
+            box["memories"] = [
+                {"box": f"b{k}", "frame": 17, "label": f"ref {k}"}
+                for k in range(3)
+            ]
+            boxes.append(box)
+
+        doc = _doc(boxes)
+        parsed = rules.parse(json.dumps(doc))
+        settings = rules.box_settings(True, "t2va", 64, 64, 39, True, "match")
+
+        # Save active segments for consumer boxes c0..c2 so status_test runs box_problem -> visual_memory.records.
+        manifest_segs = []
+        base_manifest = {"version": 1, "name": "seq", "segments": [], "takes": []}
+        store.write_manifest(self.folder, base_manifest)
+        for j in range(3):
+            idx = 3 + j
+            recs = visual_memory.records(
+                parsed, idx, self.folder, {}, lambda _i, _e: True, 64, 64, manifest=base_manifest
+            )
+            seg_entry = {
+                "index": idx + 1,
+                "stem": f"seg_{idx + 1:04d}",
+                "frames": 107,
+                "context_frames": 0,
+                "created": f"2026-11-06T12:00:{j:02d}",
+                "latent_width": 64,
+                "latent_height": 64,
+                "video": {"file": f"seg_{idx + 1:04d}.mp4", "frames": 107, "fps": 24},
+                "timeline": {
+                    "box": f"c{j}",
+                    "prompt": rules.assemble_prompt(parsed, idx),
+                    "seed": 10 + j,
+                    "layout": rules.layout_key(parsed, idx, 39),
+                    "settings": settings,
+                    "memories": recs,
+                },
+            }
+            self._save_seg(self.folder, seg_entry["stem"], 107, 1.0, seg_entry)
+            with open(os.path.join(self.folder, seg_entry["video"]["file"]), "wb") as handle:
+                handle.write(b"fake-mp4")
+            manifest_segs.append(seg_entry)
+
+        manifest = {"version": 1, "name": "seq", "segments": manifest_segs, "takes": []}
+        store.write_manifest(self.folder, manifest)
+        body = {"name": "seq", "timeline": json.dumps(doc), "settings": KNOWN}
+
+        calls = 0
+        real_saved_takes = takes.saved_takes
+
+        def spy(*args, **kwargs):
+            nonlocal calls
+            calls += 1
+            return real_saved_takes(*args, **kwargs)
+
+        with mock.patch.object(nodes, "sequences_root", lambda: self.root), \
+                mock.patch("h3_continuity.timeline_api.service.authorize_sequence", lambda *a, **k: None), \
+                mock.patch.object(takes, "saved_takes", spy):
+            # 1) Read-only status poll scans takes/ at most once across status_test + _status.
+            calls = 0
+            res_ro = timeline_node.request_status(body, materialize=False)
+            self.assertTrue(res_ro["ok"], res_ro)
+            self.assertEqual(calls, 1, "request_status(materialize=False) must scan takes/ at most once")
+
+            # 2) Materializing status poll (read-lock path) scans takes/ at most once.
+            with mock.patch.object(stacks, "inspect", lambda f, p, m, c, partial=False, take_index=None: (m, [], False)):
+                calls = 0
+                res_mat = timeline_node.request_status(body, materialize=True, materialize_video=False)
+                self.assertTrue(res_mat["ok"], res_mat)
+                self.assertEqual(calls, 1, "request_status(materialize=True) must scan takes/ at most once on read lock")
+
+                # 3) takes.status with follow=True reuses Sequence.take_index and scans takes/ at most once.
+                calls = 0
+                res_follow = takes.status({**body, "follow": True})
+                self.assertTrue(res_follow["ok"], res_follow)
+                self.assertEqual(calls, 1, "takes.status(follow=True) must scan takes/ at most once")
+
+            # 4) Write-lock fallback constructs a fresh TakeIndex inside the exclusive sequence_lock.
+            seen_indices = []
+            real_status_test = timeline_node.status_test
+
+            def spy_status_test(*a, **kw):
+                seen_indices.append(kw.get("take_index"))
+                return real_status_test(*a, **kw)
+
+            with mock.patch.object(stacks, "inspect", lambda f, p, m, c, partial=False, take_index=None: (m, [], True)), \
+                    mock.patch.object(stacks, "substitute", lambda f, p, m, c, crf=16, partial=False, make=True, take_index=None: (m, [])), \
+                    mock.patch.object(timeline_node, "status_test", spy_status_test):
+                res_wr = timeline_node.request_status(body, materialize=True, materialize_video=False)
+                self.assertTrue(res_wr["ok"], res_wr)
+                self.assertEqual(len(seen_indices), 2)
+                self.assertIsNot(seen_indices[0], seen_indices[1], "write-lock path must construct a fresh TakeIndex")
+
+            # 5) Sequence.reload creates a fresh TakeIndex and box_fit reuses it.
+            calls = 0
+            seq = takes._Sequence(body)
+            first_index = seq.take_index
+            self.assertIsInstance(first_index, stacks.TakeIndex)
+            for j in range(3):
+                self.assertTrue(seq.done(3 + j))
+                why = takes.box_fit(seq, 3 + j, {"folder": "", "entry": manifest_segs[j]})
+                self.assertEqual(why, "")
+            self.assertEqual(calls, 1, "Sequence status and box_fit checks must scan takes/ at most once")
+            seq.reload()
+            self.assertIsNot(seq.take_index, first_index, "Sequence.reload must refresh take_index")
+
+            # 6) Execution-style pass: shared TakeIndex + manifest across records, load, and load_pixels.
+            calls = 0
+            shared_ti = stacks.TakeIndex(self.folder)
+            by_index = {e["index"]: e for e in manifest_segs}
+            with mock.patch.object(store, "load_manifest", side_effect=AssertionError("must reuse provided manifest")):
+                for j in range(3):
+                    recs = visual_memory.records(
+                        parsed, 3 + j, self.folder, by_index, lambda _i, _e: True, 64, 64,
+                        manifest=manifest, take_index=shared_ti,
+                    )
+                    windows = visual_memory.load(
+                        self.folder, by_index, recs, manifest=manifest, take_index=shared_ti,
+                    )
+                    pixels = visual_memory.load_pixels(
+                        self.folder, by_index, recs, manifest=manifest, take_index=shared_ti,
+                    )
+                    self.assertEqual(len(recs), 3)
+                    self.assertEqual(len(windows), 3)
+                    self.assertEqual(len(pixels), 3)
+            self.assertEqual(calls, 1, "visual_memory records/load/load_pixels with shared TakeIndex must scan once")
+
+            # 7) Standalone calls without take_index still scan at most once per call.
+            calls = 0
+            recs = visual_memory.records(parsed, 3, self.folder, by_index, lambda _i, _e: True, 64, 64)
+            self.assertEqual(calls, 1, "standalone visual_memory.records must scan takes/ at most once")
+            calls = 0
+            visual_memory.load(self.folder, by_index, recs)
+            self.assertEqual(calls, 1, "standalone visual_memory.load must scan takes/ at most once")
+            calls = 0
+            visual_memory.load_pixels(self.folder, by_index, recs)
+            self.assertEqual(calls, 1, "standalone visual_memory.load_pixels must scan takes/ at most once")
 
     def test_follow_scans_saved_takes_once_and_preserves_order(self):
         boxes = [_box("a", 107, cut=True, seed=10), _box("b", 107, cut=True, seed=20)]

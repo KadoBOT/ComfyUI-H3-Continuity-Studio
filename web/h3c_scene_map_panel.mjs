@@ -1,18 +1,19 @@
 // The Studio's scene map: the clip panel's Scene map section and the map page in the centre. Edits go through
 // h3c_scene_maps.mjs, so a clip that continues another keeps sharing its map; the timeline editor commits them.
-import * as maps from './h3c_scene_maps.mjs?v=00432df373ba';
-import {SceneMapEditor, el, inputFile} from './h3c_scene_map_editor.mjs?v=d739fd0f33de';
+import * as maps from './h3c_scene_maps.mjs?v=76c8011cfa24';
+import {SceneMapEditor, el, inputFile} from './h3c_scene_map_editor.mjs?v=2c972e9a3db1';
 import {drawLayout, setLayoutAxisResolver} from './h3c_scene_map_draw.mjs?v=993368fe424e';
 import {parseLayout} from './h3c_scene_map_model.mjs?v=e7a88f4152e0';
-import {SwitchSection} from './h3c_switch_section.mjs?v=8c0957cd8920';
-import {bindTablist} from './h3c_a11y.mjs?v=7f4e013f154a';
+import {SwitchSection} from './h3c_switch_section.mjs?v=3555e2f9c2d9';
+import {bindActionButton, bindTablist} from './h3c_a11y.mjs?v=86429c164546';
+import {focusSurface} from './h3c_focus.mjs?v=f52e67a0f441';
 import {
   CinematographyDirectorBar,
   analyzeClipContinuity,
   applyCameraPresetToState,
   applyEyelineClauseToBox,
   buildCanvasAxisGuide,
-} from './h3c_eyeline_axis.mjs?v=84e250932351';
+} from './h3c_eyeline_axis.mjs?v=58c5c8c8601e';
 
 let nextSceneMapPageId = 0;
 
@@ -132,8 +133,14 @@ export class SceneMapSection {
     this.root = this.block.root;
     this.canvas = el('canvas', {className: 'h3csm-preview', width: 320, height: 180});
     this.editButton = el('button', {type: 'button', className: 'h3ct-button', textContent: 'Edit map', title: 'Open the map in the centre'});
-    // A focused control keeps its SwitchSection on, so the button lets go before the next clip's switch is drawn.
-    this.editButton.addEventListener('click', () => { this.editButton.blur(); editor.host.openSceneMap?.(); });
+    // Move focus into the opened Scene Map editor instead of blurring to document.body so SwitchSection releases cleanly.
+    bindActionButton(this.editButton, () => {
+      const opened = editor.host.openSceneMap?.();
+      if (opened && typeof document !== 'undefined' && document.activeElement === this.editButton) {
+        if (typeof opened.focus === 'function') opened.focus();
+        else if (opened.root) focusSurface(opened.root);
+      }
+    });
     this.director = new CinematographyDirectorBar({
       onToggleAxis: () => this.drawPreview(),
       onPairChange: () => {
@@ -321,6 +328,11 @@ export class SceneMapPage {
       onSelect: (phase) => { this.phase = phase; this.refresh(this.timeline); },
     });
     this.root.append(this.head, this.absentRow, this.director.root, this.message, this.holder);
+  }
+
+  focus() {
+    if (!this.head.hidden && this.phaseTabs?.focus(this.phase)) return true;
+    return focusSurface(this.root);
   }
 
   refresh(timeline) {

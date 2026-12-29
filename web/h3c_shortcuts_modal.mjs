@@ -1,10 +1,10 @@
 // NLE Pro Shuttle, Cut-Jump, Incoming Seam-Loop (`P`), and Searchable Keyboard Shortcuts & Command Palette (`?` / `Ctrl+/`).
 // Pure DOM + timeline model helpers with capture-phase dialog keyboard isolation so `Escape` never closes Studio underneath.
-import { setText } from './h3c_dom.mjs?v=3674cfc74770';
-import { icon } from './h3c_icons.mjs?v=064c7fd982f8';
-import { exportedVideo, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=96e9842128cd';
-import { FPS, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=0101151551f9';
-import * as tracks from './h3c_tracks.mjs?v=4b50c85b60ed';
+import { setText } from './h3c_dom.mjs?v=59dbfd6fe908';
+import { icon } from './h3c_icons.mjs?v=e91c97b6efd3';
+import { exportedVideo, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=98887f05a9aa';
+import { FPS, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=0b030db7a153';
+import * as tracks from './h3c_tracks.mjs?v=2beaad31d4e1';
 
 const STYLE_ID = 'h3c-shortcuts-modal-style';
 export const DEFAULT_SEAM_LOOP_LEAD_SEC = 1.5;
@@ -237,7 +237,7 @@ function clamp(value, min, max) {
 
 function isDialogOpen(node) {
   if (!node || typeof node !== 'object') return false;
-  if (node.open === true) return true;
+  if (typeof node.open === 'boolean') return node.open;
   if (typeof node.getAttribute === 'function' && node.getAttribute('open') !== null) return true;
   return false;
 }
@@ -250,11 +250,14 @@ function treeHasOpenModal(root, studioRoot, selfDialog, ignoreNodes = null) {
     const node = stack.pop();
     if (!node || typeof node !== 'object' || visited.has(node)) continue;
     visited.add(node);
-    if (node !== studioRoot && node !== selfDialog && !ignoreNodes?.has?.(node)) {
+    if (node !== studioRoot && node !== selfDialog && !node.classList?.contains?.('h3cx-studio') && !ignoreNodes?.has?.(node)) {
       const tag = String(node.tagName || '').toUpperCase();
-      if (tag === 'DIALOG' && isDialogOpen(node)) return true;
-      const ariaModal = typeof node.getAttribute === 'function' ? node.getAttribute('aria-modal') : null;
-      if (ariaModal === 'true' && !node.hidden) return true;
+      if (tag === 'DIALOG') {
+        if (isDialogOpen(node)) return true;
+      } else {
+        const ariaModal = typeof node.getAttribute === 'function' ? node.getAttribute('aria-modal') : null;
+        if (ariaModal === 'true' && !node.hidden) return true;
+      }
     }
     const children = node.children ?? node.childNodes;
     if (Array.isArray(children)) {
@@ -279,11 +282,14 @@ export function hasOpenOverlayModal(studio, event = null, { ignoreNodes = null }
 
   let cur = event?.target ?? null;
   while (cur && typeof cur === 'object') {
-    if (cur !== studioRoot && cur !== selfDialog && !ignoreNodes?.has?.(cur)) {
+    if (cur !== studioRoot && cur !== selfDialog && !cur.classList?.contains?.('h3cx-studio') && !ignoreNodes?.has?.(cur)) {
       const tag = String(cur.tagName || '').toUpperCase();
-      if (tag === 'DIALOG' && (isDialogOpen(cur) || !cur.hidden)) return true;
-      const ariaModal = typeof cur.getAttribute === 'function' ? cur.getAttribute('aria-modal') : null;
-      if (ariaModal === 'true' && !cur.hidden) return true;
+      if (tag === 'DIALOG') {
+        if (isDialogOpen(cur)) return true;
+      } else {
+        const ariaModal = typeof cur.getAttribute === 'function' ? cur.getAttribute('aria-modal') : null;
+        if (ariaModal === 'true' && !cur.hidden) return true;
+      }
     }
     cur = cur.parentNode;
   }
@@ -291,9 +297,9 @@ export function hasOpenOverlayModal(studio, event = null, { ignoreNodes = null }
   if (typeof document !== 'undefined') {
     try {
       const lightbox = document.querySelector?.('dialog.h3cr-lightbox[open]');
-      if (lightbox && lightbox !== selfDialog) return true;
+      if (lightbox && lightbox !== selfDialog && isDialogOpen(lightbox)) return true;
       const anyDialog = document.querySelector?.('dialog[open]');
-      if (anyDialog && anyDialog !== selfDialog) return true;
+      if (anyDialog && anyDialog !== selfDialog && isDialogOpen(anyDialog)) return true;
     } catch { /* ignore custom fake_dom selector limitations */ }
     if (treeHasOpenModal(document.body, studioRoot, selfDialog, ignoreNodes)) return true;
     if (studioRoot && studioRoot.parentNode !== document.body && treeHasOpenModal(studioRoot, studioRoot, selfDialog, ignoreNodes)) {
@@ -766,14 +772,22 @@ export function auditionIncomingSeam(studio, { leadSec = DEFAULT_SEAM_LOOP_LEAD_
   return region;
 }
 
-function isPaletteToggleShortcut(event, { editable = false } = {}) {
+function isCommandPaletteShortcut(event, { editable = false } = {}) {
   if (!event) return false;
   const key = String(event.key ?? '');
   const code = String(event.code ?? '');
   // Ctrl+/ or Cmd+/
   if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey) {
-    if (key === '/' || key === '?' || code === 'Slash') return !editable;
+    if (key === '/' || code === 'Slash') return !editable;
   }
+  return false;
+}
+
+function isPaletteToggleShortcut(event, { editable = false } = {}) {
+  if (isCommandPaletteShortcut(event, { editable })) return true;
+  if (!event) return false;
+  const key = String(event.key ?? '');
+  const code = String(event.code ?? '');
   // Plain `?` (Shift + `/` on US layouts, or direct `?` key on international layouts)
   if (!editable && !event.ctrlKey && !event.metaKey && !event.altKey) {
     if (key === '?' || (event.shiftKey && (key === '/' || code === 'Slash'))) return true;
@@ -783,13 +797,14 @@ function isPaletteToggleShortcut(event, { editable = false } = {}) {
 
 /**
  * Handles NLE shuttle, cut-jump, sequence home/end, incoming seam audition (`P`),
- * and `?` / `Ctrl+/` command-palette shortcuts when focus is outside editable fields and other modals.
+ * and `Ctrl+/` / `Cmd+/` command-palette shortcuts when focus is outside editable fields and other modals.
  */
 export function handleExtraStudioKey(studio, event, { editable = false, inModal = false } = {}) {
   if (!studio || !event || editable || inModal || event.defaultPrevented || event.isComposing) return false;
 
-  // `?` or `Ctrl+/` / `Cmd+/` opens the Keyboard Shortcuts & Command Palette from any Studio screen.
-  if (!event.repeat && isPaletteToggleShortcut(event, { editable })) {
+  // `Ctrl+/` / `Cmd+/` opens the searchable Command Palette from any Studio screen
+  // (`?` / `Alt+Shift+?` is handled by Studio's character-shortcut-mode-aware Shortcuts dialog).
+  if (!event.repeat && isCommandPaletteShortcut(event, { editable })) {
     event.preventDefault();
     event.stopPropagation();
     studio.openShortcuts?.();
@@ -871,7 +886,7 @@ export function handleExtraStudioKey(studio, event, { editable = false, inModal 
   }
 
   // `P` auditions incoming seam loop `[cut - 1.5s, cut + 1.5s]` without overwriting user [In, Out] marks.
-  if (!event.shiftKey && !event.repeat && (lower === 'p' || code === 'KeyP')) {
+  if (!event.shiftKey && !event.repeat && (lower === 'p' || code === 'KeyP') && studio.shortcutMode?.() !== 'off') {
     event.preventDefault();
     event.stopPropagation();
     auditionIncomingSeam(studio);

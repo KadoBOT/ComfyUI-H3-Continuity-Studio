@@ -2,8 +2,11 @@
 
 from dataclasses import dataclass
 import json
+import logging
 import os
 import re
+
+_log = logging.getLogger(__name__)
 
 GIB = 1024 ** 3
 IMAGE_SAFETY_MARGIN_BYTES = 4 * GIB
@@ -160,34 +163,99 @@ def _is_zero(value) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool) and value == 0
 
 
+def _default_cuda_index() -> int:
+    try:
+        import torch
+
+        if torch.cuda.is_available():
+            idx = torch.cuda.current_device()
+            if isinstance(idx, int) and not isinstance(idx, bool) and idx >= 0:
+                return idx
+    except (ImportError, RuntimeError, AttributeError, AssertionError, TypeError, ValueError):
+        pass
+    return 0
+
+
+def normalize_device(dev):
+    """Normalize device strings and unindexed CUDA devices to a concrete device object."""
+    if dev is None:
+        return None
+    if isinstance(dev, str):
+        try:
+            import torch
+
+            dev = torch.device(dev)
+        except (ImportError, RuntimeError, TypeError, ValueError):
+            return None
+    dev_type = getattr(dev, "type", None)
+    if not isinstance(dev_type, str):
+        return dev
+    if dev_type == "cuda" and getattr(dev, "index", None) is None:
+        try:
+            import torch
+
+            return torch.device("cuda", _default_cuda_index())
+        except (ImportError, RuntimeError, TypeError, ValueError):
+            return dev
+    return dev
+
+
+def normalize_device_key(dev) -> tuple[str, int | None] | None:
+    """Return a canonical `(type, index)` key for device comparisons (unindexed `cuda` -> current CUDA device or 0)."""
+    norm = normalize_device(dev)
+    dev_type = getattr(norm, "type", None)
+    if not isinstance(dev_type, str):
+        return None
+    dev_index = getattr(norm, "index", None)
+    if dev_type == "cuda" and dev_index is None:
+        dev_index = _default_cuda_index()
+    return (dev_type, dev_index)
+
+
+def devices_match(dev_a, dev_b) -> bool:
+    """Compare two devices after normalizing strings and unindexed CUDA devices."""
+    if dev_a is None or dev_b is None:
+        return True
+    key_a = normalize_device_key(dev_a)
+    key_b = normalize_device_key(dev_b)
+    if key_a is not None and key_b is not None:
+        return key_a == key_b
+    return dev_a == dev_b
+
+
 def _resolve_gpu_device(model_management, dev=None):
     if model_management.cpu_mode() or model_management.mps_mode():
         return None
-    target = model_management.get_torch_device() if dev is None else dev
+    raw_target = model_management.get_torch_device() if dev is None else dev
+    target = normalize_device(raw_target)
     if getattr(target, "type", None) in (None, "cpu", "mps"):
         return None
     return target
 
 
-def _comfy_reclaimable_bytes(dev) -> int:
+def _comfy_reclaimable_bytes(dev, *, raise_on_error: bool = False) -> int:
     reclaimable = 0
+    dev = normalize_device(dev)
     try:
         import comfy.memory_management as memory_management
 
         if getattr(memory_management, "aimdo_enabled", False):
             import comfy_aimdo.model_vbar as model_vbar
 
-            aimdo_dev = dev.index if getattr(dev, "type", None) == "cuda" else None
+            dev_key = normalize_device_key(dev)
+            aimdo_dev = dev_key[1] if dev_key is not None and dev_key[0] == "cuda" else None
             reclaimable += max(0, int(model_vbar.vbars_analyze(aimdo_dev) or 0))
-    except Exception:
-        pass
+    except (ImportError, AttributeError, RuntimeError, TypeError, ValueError, OSError) as exc:
+        if raise_on_error:
+            raise
+        _log.debug("[H3C VRAM] Aimdo VBAR probe failed: %s", exc)
 
     try:
         import comfy.model_management as model_management
 
         for lm in list(getattr(model_management, "current_loaded_models", None) or ()):
             lm_dev = getattr(lm, "device", None)
-            if dev is not None and lm_dev is not None and lm_dev != dev:
+            if dev is not None and lm_dev is not None and not devices_match(dev, lm_dev):
                 continue
             patcher = getattr(lm, "model", None)
             if patcher is None:
@@ -196,8 +264,10 @@ def _comfy_reclaimable_bytes(dev) -> int:
             if callable(is_dyn) and is_dyn():
                 continue
             reclaimable += max(0, int(lm.model_loaded_memory() or 0))
-    except Exception:
-        pass
+    except (ImportError, AttributeError, RuntimeError, TypeError, ValueError, OSError) as exc:
+        if raise_on_error:
+            raise
+        _log.debug("[H3C VRAM] ComfyUI current_loaded_models probe failed: %s", exc)
 
     return reclaimable
 
@@ -216,7 +286,8 @@ def effective_free_vram(dev=None) -> tuple[int, int] | None:
         comfy_free = int(model_management.get_free_memory(target))
         reclaimable = _comfy_reclaimable_bytes(target)
         return (min(total, max(0, comfy_free + reclaimable)), total)
-    except Exception:
+    except (ImportError, AttributeError, RuntimeError, TypeError, ValueError, OSError) as exc:
+        _log.warning("[H3C VRAM] Failed to query effective free VRAM: %s", exc)
         return None
 
 
@@ -241,7 +312,8 @@ def raw_free_vram(dev=None) -> int | None:
             reserved = int(torch.xpu.memory_stats(target)["reserved_bytes.all.current"])
             return max(0, total - reserved)
         return None
-    except (ImportError, RuntimeError, AttributeError, OSError, TypeError, ValueError, KeyError):
+    except (ImportError, RuntimeError, AttributeError, OSError, TypeError, ValueError, KeyError) as exc:
+        _log.debug("[H3C VRAM] Failed to query raw free VRAM: %s", exc)
         return None
 
 
@@ -253,19 +325,20 @@ def comfy_has_loaded_models(dev=None) -> bool:
         target = _resolve_gpu_device(model_management, dev)
         if target is None:
             return False
-        if _comfy_reclaimable_bytes(target) > 0:
+        if _comfy_reclaimable_bytes(target, raise_on_error=True) > 0:
             return True
         for lm in list(getattr(model_management, "current_loaded_models", None) or ()):
             lm_dev = getattr(lm, "device", None)
-            if lm_dev is not None and lm_dev != target:
+            if lm_dev is not None and not devices_match(target, lm_dev):
                 continue
             if getattr(lm, "model", None) is None:
                 continue
             if int(lm.model_loaded_memory() or 0) > 0:
                 return True
         return False
-    except Exception:
-        return False
+    except (ImportError, AttributeError, RuntimeError, TypeError, ValueError, OSError) as exc:
+        _log.warning("[H3C VRAM] Failed to inspect ComfyUI loaded models; assuming models are loaded: %s", exc)
+        return True
 
 
 def _reachable_nodes(prompt: dict, partial_execution_targets=None) -> list[dict]:
@@ -286,8 +359,8 @@ def _reachable_nodes(prompt: dict, partial_execution_targets=None) -> list[dict]
                     out_seeds.append(nid)
             if out_seeds:
                 seeds = out_seeds
-        except Exception:
-            pass
+        except (ImportError, AttributeError, TypeError, RuntimeError) as exc:
+            _log.debug("[H3C VRAM] Unable to inspect nodes.NODE_CLASS_MAPPINGS for reachability: %s", exc)
 
     if seeds is None:
         seeds = list(prompt.keys())
@@ -349,12 +422,14 @@ def _resolve_model_size(filename: str, folders: tuple[str, ...]) -> int | None:
         return None
     try:
         import folder_paths
-    except Exception:
+    except ImportError as exc:
+        _log.debug("[H3C VRAM] folder_paths unavailable when resolving %s: %s", filename, exc)
         return None
     for folder in folders:
         try:
             path = folder_paths.get_full_path(folder, filename)
-        except Exception:
+        except (AttributeError, OSError, TypeError, ValueError, RuntimeError, KeyError) as exc:
+            _log.debug("[H3C VRAM] Failed to resolve model path %s in %s: %s", filename, folder, exc)
             path = None
         if not path:
             continue
@@ -385,7 +460,8 @@ def _minimax_enhancers() -> list[str]:
         from . import minimax_image_nodes
 
         return list(minimax_image_nodes.enhancers() or ())
-    except Exception:
+    except (ImportError, AttributeError, OSError, RuntimeError, TypeError, ValueError) as exc:
+        _log.debug("[H3C VRAM] Failed to enumerate MiniMax enhancers: %s", exc)
         return []
 
 
@@ -781,7 +857,8 @@ def _is_cpu_or_mps_mode() -> bool:
         import comfy.model_management as model_management
 
         return bool(model_management.cpu_mode() or model_management.mps_mode())
-    except Exception:
+    except (ImportError, AttributeError, RuntimeError, TypeError) as exc:
+        _log.debug("[H3C VRAM] Failed to query ComfyUI CPU/MPS mode: %s", exc)
         return False
 
 
@@ -790,7 +867,8 @@ def _minimum_inference_bytes() -> int:
         import comfy.model_management as model_management
 
         return int(model_management.minimum_inference_memory())
-    except Exception:
+    except (ImportError, AttributeError, RuntimeError, TypeError, ValueError) as exc:
+        _log.debug("[H3C VRAM] Failed to query minimum inference memory; using default: %s", exc)
         return _DEFAULT_MIN_INFERENCE_BYTES
 
 

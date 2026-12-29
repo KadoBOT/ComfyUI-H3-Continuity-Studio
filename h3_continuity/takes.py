@@ -107,7 +107,9 @@ def read_entry(path, *, _stat=None):
     try:
         with safe_open(path, framework="pt") as f:
             entry = json.loads((f.metadata() or {})["h3c"])
-    except (OSError, KeyError, ValueError, SafetensorError):
+    except OSError:
+        return None
+    except (KeyError, ValueError, SafetensorError):
         entry = None
     result = entry if isinstance(entry, dict) else None
     _entry_cache_put(key, result)
@@ -205,13 +207,15 @@ class _Sequence:
         self.reload()
 
     def reload(self, *, removed_folder=None, added_folders=()):
+        from . import stacks
         self.manifest = store.load_manifest(self.folder)
         self.aligned = store.align(self.manifest, [item.id for item in self.parsed.boxes])
         self.entries = {entry["index"]: entry for entry in self.manifest["segments"]}
         self.stale_cache = {}
+        self.take_index = stacks.TakeIndex(self.folder, cancelled=self._cancelled)
         self.is_done, self.reasons = timeline_node.status_test(
             self.parsed, self.folder, self.entries, self.known, self.context,
-            stale_cache=self.stale_cache, manifest=self.manifest)
+            stale_cache=self.stale_cache, manifest=self.manifest, take_index=self.take_index)
         if (removed_folder is not None or added_folders) and self._saved is not None:
             added_list = [rel for rel in added_folders if rel]
             try:
@@ -237,7 +241,11 @@ class _Sequence:
     @property
     def saved(self):
         if self._saved is None:
-            self._saved = saved_takes(self.folder, cancelled=self._cancelled)
+            self._saved = (
+                self.take_index.saved_items()
+                if getattr(self, "take_index", None) is not None
+                else saved_takes(self.folder, cancelled=self._cancelled)
+            )
             by_target = {}
             for take in self._saved:
                 by_target.setdefault(_target(take["entry"]), []).append(take)
@@ -360,7 +368,8 @@ def box_fit(sequence, index, take):
     variant = _parsed_for_native_box_take(sequence.parsed, index, seed, entry)
     problem = timeline_node.box_problem(variant, index, entry, sequence.folder, sequence.entries, sequence.known,
                                         sequence.context, sequence.is_done, files=directory,
-                                        manifest=sequence.manifest)
+                                        manifest=sequence.manifest,
+                                        take_index=getattr(sequence, "take_index", None))
     if problem:
         kind, sentence = problem
         return WHY.get(kind) or sentence[:1].lower() + sentence[1:].removesuffix(".")
@@ -915,7 +924,8 @@ def follow(body, *, cancelled=None):
 
 def _chosen(sequence, body):
     """The saved takes `body["scope"]` names: "take", the listed folder `body["take"]`; "other", every take of box
-    `body["box"]`, or of the bridge before it with `"bridge": true`; "unusable", every take that can't be used."""
+    `body["box"]`, or of the bridge before it with `"bridge": true`; "unusable", every take that can't be used;
+    "unused", every archived take in `takes/` across clips, bridges, layers, and patches."""
     scope = body.get("scope")
     if scope == "take":
         return [take for take in sequence.saved if take["folder"] == body.get("take")]
@@ -925,6 +935,20 @@ def _chosen(sequence, body):
         return sequence.takes_of("bridge" if body.get("bridge") is True else "box", body.get("box"))
     if scope == "unusable":
         return [take for take in sequence.saved if sequence.why(take)]
+    if scope == "unused":
+        active_created = {
+            entry.get("created")
+            for _, _, _, entry in _active_manifest_items(sequence.manifest)
+            if isinstance(entry.get("created"), str) and entry.get("created")
+        }
+        chosen = []
+        for take in sequence.saved:
+            created = (take.get("entry") or {}).get("created")
+            if not (isinstance(created, str) and created):
+                continue
+            if created not in active_created:
+                chosen.append(take)
+        return chosen
     raise ValueError(f"H3 Timeline: there is no takes scope {scope!r}")
 
 
@@ -990,7 +1014,7 @@ def _active_manifest_items(manifest):
 
 
 def active_takes_map(manifest, parsed=None):
-    """Map each box, bridge, and non-take patch target to its active immutable `created` ID or None when vacated."""
+    """Map each box, bridge, layer, and non-take patch target to its active immutable `created` ID or None when vacated."""
     result = {}
     if parsed is not None:
         for box in getattr(parsed, "boxes", ()):
@@ -998,6 +1022,12 @@ def active_takes_map(manifest, parsed=None):
         for bridge in getattr(parsed, "all_bridges", ()):
             if isinstance(bridge, dict) and bridge.get("before") and bridges.bridge_mode(bridge) != "replace":
                 result[f"bridge:{bridge['before']}"] = None
+        raw_layers = getattr(parsed, "layers", None) or {}
+        layer_groups = raw_layers.values() if isinstance(raw_layers, dict) else raw_layers
+        for box_layers in layer_groups:
+            for layer in box_layers or ():
+                if isinstance(layer, dict) and layer.get("id"):
+                    result[f"layer:{layer['id']}"] = None
         for box_patches in getattr(parsed, "patches", ()):
             for patch in box_patches or ():
                 if isinstance(patch, dict) and patch.get("kind") != "take" and patch.get("id"):
@@ -1222,6 +1252,8 @@ def reconcile(body):
                             entry["patch"] = target_id
                         elif kind == "bridge" and entry.get("box") != target_id:
                             entry["box"] = target_id
+                        elif kind == "layer" and entry.get("layer") != target_id:
+                            entry["layer"] = target_id
                         archived, moves = store.put_back_take(folder, stem, take["folder"], now)
                         all_moves.extend(moves)
                         if archived:
@@ -1376,6 +1408,7 @@ def _delete_current(sequence, box_id, protected, apply):
         if staged:
             shutil.rmtree(os.path.join(sequence.folder, staged), ignore_errors=True)
         sequence.reload()
+        _invalidate_disk_bytes_cache(sequence.folder)
     return {"ok": True, "count": 1, "bytes": total_bytes, "protected_by_checkpoints": 0}
 
 
@@ -1452,6 +1485,15 @@ def _remove(sequence, chosen):
             manifest["takes"] = [item for item in manifest.get("takes", []) if item.get("folder") not in removed]
             store.write_manifest(sequence.folder, manifest)
             sequence.reload()
+            _invalidate_disk_bytes_cache(sequence.folder)
+
+
+def _invalidate_disk_bytes_cache(folder):
+    try:
+        from . import library_service
+        library_service.invalidate_disk_bytes_cache(folder)
+    except Exception:
+        pass
 
 
 def status(body, *, cancelled=None):
@@ -1469,6 +1511,7 @@ def status(body, *, cancelled=None):
     _check_cancelled(cancelled)
     followed = []
     preloaded = None
+    preloaded_take_index = None
     has_takes_dir = os.path.isdir(os.path.join(folder, "takes"))
     try:
         from .timeline_api.service import authorize_sequence
@@ -1496,6 +1539,7 @@ def status(body, *, cancelled=None):
                 if not need_follow:
                     preloaded = (sequence.manifest, sequence.is_done, sequence.reasons,
                                  sequence.stale_cache, sequence.aligned, manifest_stamp)
+                    preloaded_take_index = sequence.take_index
             if need_follow:
                 with continuity.sequence_lock(folder):
                     _check_cancelled(cancelled)
@@ -1503,13 +1547,16 @@ def status(body, *, cancelled=None):
                     followed = _follow_sequence(sequence, cancelled=cancelled)
                     preloaded = (sequence.manifest, sequence.is_done, sequence.reasons,
                                  sequence.stale_cache, sequence.aligned, store.manifest_stamp(folder))
+                    preloaded_take_index = sequence.take_index
     except ERRORS:
         followed = []
         preloaded = None
+        preloaded_take_index = None
     try:
         found = timeline_node._request_status_prepared(
             body.get("name"), parsed, folder, known, context,
-            materialize=True, materialize_video=False, cancelled=cancelled, preloaded=preloaded)
+            materialize=True, materialize_video=False, cancelled=cancelled, preloaded=preloaded,
+            preloaded_take_index=preloaded_take_index)
     except (AttributeError, OverflowError, TypeError, ValueError, OSError) as error:
         return {"ok": False, "error": str(error)}
     if followed and found.get("ok"):

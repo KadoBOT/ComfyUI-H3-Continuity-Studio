@@ -5,9 +5,19 @@ import {Studio} from '../../web/h3c_studio.mjs';
 import {idleWatch} from '../../web/h3c_render_watch.mjs';
 
 installDom();
+globalThis.matchMedia ??= () => ({matches: false, addEventListener() {}, removeEventListener() {}});
+globalThis.MutationObserver ??= class { observe() {} disconnect() {} };
+globalThis.innerWidth ??= 1280;
+globalThis.innerHeight ??= 800;
+globalThis.window ??= {addEventListener() {}, removeEventListener() {}, matchMedia: globalThis.matchMedia, innerWidth: 1280, innerHeight: 800};
+document.addEventListener ??= () => {};
+document.removeEventListener ??= () => {};
 const baseCreateElement = document.createElement;
 document.createElement = tag => {
   const node = baseCreateElement(tag);
+  node.style.setProperty ??= (k, v) => { node.style[k] = v; };
+  node.style.removeProperty ??= (k) => { delete node.style[k]; };
+  node.focus ??= () => { document.activeElement = node; };
   node.matches = selector => selector.startsWith('.') ? node.classList.contains(selector.slice(1)) : tag === selector;
   node.querySelectorAll = selector => findAll(node, child => child !== node && Boolean(child.matches?.(selector)));
   node.querySelector = selector => node.querySelectorAll(selector)[0] ?? null;
@@ -17,7 +27,7 @@ document.createElement = tag => {
 function makeExportStudio(status, overrides = {}) {
   const studio = Object.create(Studio.prototype);
   for (const name of [
-    'screen', 'badge', 'hint', 'fullButton', 'exportMasterButton', 'exportDialogButton',
+    'screen', 'badge', 'hint', 'fullButton', 'exportMasterButton', 'exportDialogButton', 'exportInterchangeButton',
     'takeButton', 'switchButton', 'fullLinks', 'takeLinks', 'takeOpen', 'takeDownload',
     'pinButton', 'pinMenu', 'pinNote', 'soundtrackNote', 'exportStatus', 'exportProgress', 'exportMessage',
   ]) {
@@ -31,7 +41,7 @@ function makeExportStudio(status, overrides = {}) {
   studio.pendingFullPlay = false;
   studio.pendingRegion = null;
 
-  const calls = {buildVideo: [], exportStems: []};
+  const calls = {buildVideo: [], exportStems: [], exportInterchange: []};
   const editor = {
     selected: 0,
     state: {version: 1, boxes: [{id: 'a', frames: 24}, {id: 'b', frames: 24}]},
@@ -71,6 +81,22 @@ function makeExportStudio(status, overrides = {}) {
           {role: 'generated', file: 'demo_stem_generated.wav', view: {filename: 'demo_stem_generated.wav'}},
           {role: 'mix', file: 'demo_stem_mix.wav', view: {filename: 'demo_stem_mix.wav'}},
         ],
+      });
+    },
+    exportInterchange: (options) => {
+      calls.exportInterchange.push(options);
+      const ext = options.format === 'edl' ? '.edl' : '.fcpxml';
+      const filename = `demo_timeline${ext}`;
+      return Promise.resolve(overrides.interchangeResult ?? {
+        ok: true,
+        format: options.format,
+        version: options.format === 'edl' ? 'CMX 3600' : '1.11',
+        filename,
+        extension: ext,
+        clips: 3,
+        tracks: 2,
+        transitions: 1,
+        view: {filename, subfolder: 'h3_sequences/demo', type: 'output'},
       });
     },
   };
@@ -351,4 +377,425 @@ test('Player toolbar consolidates export actions into a single Export menu trigg
   studio.closeExportMenu();
   assert.equal(studio.exportMenu.hidden, true);
   assert.equal(studio.exportMenuButton.getAttribute('aria-expanded'), 'false');
+});
+
+test('Studio Export dialog parses interchange_formats capabilities, disables include_stems for EDL, and submits exportInterchange', async () => {
+  const {studio, editor, calls} = makeExportStudio({
+    ok: true,
+    delivery_video: {
+      building: false,
+      file: {filename: 'existing_delivery.mp4', subfolder: 'h3_sequences/demo', type: 'output'},
+    },
+    delivery_capabilities: {
+      interchange_formats: [
+        {id: 'fcpxml', label: 'Final Cut Pro XML (FCPXML 1.11)', extension: '.fcpxml', version: '1.11', available: true},
+        {id: 'edl', label: 'CMX 3600 EDL', extension: '.edl', version: 'CMX 3600', available: true},
+      ],
+    },
+  });
+
+  const dialog = studio.openExportDialog();
+  const byField = name => findAll(dialog, n => n.getAttribute?.('data-export-field') === name)[0];
+  const formatSel = byField('format');
+  const pathModeSel = byField('media_path_mode');
+  const startTcInput = byField('start_tc_frames');
+  const includeStemsCb = byField('include_stems');
+  const routingSel = byField('audio_routing');
+  const stemFmtSel = byField('stem_format');
+  const genGain = byField('generated_gain_db');
+  const stGain = byField('soundtrack_gain_db');
+
+  const formatValues = findAll(formatSel, n => n.tagName === 'OPTION').map(o => o.value);
+  assert.deepEqual(formatValues, ['fcpxml', 'edl']);
+  assert.equal(formatSel.value, 'fcpxml');
+  assert.equal(pathModeSel.value, 'absolute');
+  assert.equal(startTcInput.value, '0');
+  assert.equal(includeStemsCb.disabled, false);
+
+  // Configure FCPXML with stems and custom timecode
+  pathModeSel.value = 'relative';
+  startTcInput.value = '86400';
+  includeStemsCb.checked = true;
+  routingSel.value = 'mix';
+  stemFmtSel.value = 'flac';
+  genGain.value = '-2';
+  stGain.value = '1.5';
+
+  const click = (btn) => btn.dispatchEvent({type: 'click', preventDefault() {}, stopPropagation() {}});
+  const exportInterchangeBtn = findAll(dialog, n => n.tagName === 'BUTTON' && n.textContent === 'Export FCPXML / EDL')[0];
+  const statusLine = findAll(dialog, n => n.getAttribute?.('role') === 'status')[0];
+  const resultsBox = findAll(dialog, n => n.classList?.contains('h3cx-export-results'))[0];
+
+  click(exportInterchangeBtn);
+  await new Promise(r => setTimeout(r, 0));
+
+  assert.equal(calls.exportInterchange.length, 1);
+  assert.deepEqual(calls.exportInterchange[0], {
+    format: 'fcpxml',
+    media_path_mode: 'relative',
+    include_stems: true,
+    start_tc_frames: 86400,
+    stem_format: 'flac',
+    audio_routing: 'mix',
+    generated_gain_db: -2,
+    soundtrack_gain_db: 1.5,
+  });
+  assert.match(statusLine.textContent, /FCPXML/);
+  assert.match(statusLine.textContent, /3 clips/);
+  assert.match(statusLine.textContent, /2 tracks/);
+  const fcpxmlLinks = findAll(resultsBox, n => n.tagName === 'A');
+  assert.equal(fcpxmlLinks.length, 1);
+  assert.equal(fcpxmlLinks[0].download, 'demo_timeline.fcpxml');
+  assert.equal(fcpxmlLinks[0].href, '/view/demo_timeline.fcpxml');
+
+  // Background status poll must preserve interchange result rather than overwriting with delivery_video
+  editor.status = {
+    ...editor.status,
+    delivery_video: {
+      building: false,
+      file: {filename: 'other_delivery.mp4', subfolder: 'h3_sequences/demo', type: 'output'},
+    },
+  };
+  studio.refreshPlayer(idleWatch());
+  assert.match(statusLine.textContent, /FCPXML/);
+  assert.equal(findAll(resultsBox, n => n.tagName === 'A')[0].download, 'demo_timeline.fcpxml');
+
+  // Switching to EDL disables include_stems and submits include_stems: false
+  formatSel.value = 'edl';
+  formatSel.dispatchEvent({type: 'change'});
+  assert.equal(includeStemsCb.disabled, true);
+
+  click(exportInterchangeBtn);
+  await new Promise(r => setTimeout(r, 0));
+  assert.equal(calls.exportInterchange.length, 2);
+  assert.deepEqual(calls.exportInterchange[1], {
+    format: 'edl',
+    media_path_mode: 'relative',
+    include_stems: false,
+    start_tc_frames: 86400,
+  });
+  assert.match(statusLine.textContent, /EDL/);
+  const edlLinks = findAll(resultsBox, n => n.tagName === 'A');
+  assert.equal(edlLinks.length, 1);
+  assert.equal(edlLinks[0].download, 'demo_timeline.edl');
+
+  // Switching back to FCPXML re-enables include_stems
+  formatSel.value = 'fcpxml';
+  formatSel.dispatchEvent({type: 'change'});
+  assert.equal(includeStemsCb.disabled, false);
+
+  studio.closeExportDialog();
+});
+
+test('Studio Export dialog falls back to static interchange defaults, disables unavailable formats, and surfaces errors without locking', async () => {
+  // Missing delivery_capabilities falls back to static fcpxml + edl defaults
+  const fallback = makeExportStudio({ok: true});
+  const fallbackDialog = fallback.studio.openExportDialog();
+  const fallbackFormatSel = findAll(fallbackDialog, n => n.getAttribute?.('data-export-field') === 'format')[0];
+  assert.deepEqual(
+    findAll(fallbackFormatSel, n => n.tagName === 'OPTION').map(o => o.value),
+    ['fcpxml', 'edl'],
+  );
+  fallback.studio.closeExportDialog();
+
+  // Unavailable format is marked disabled and first available format is selected
+  const partial = makeExportStudio({
+    ok: true,
+    delivery_capabilities: {
+      interchange_formats: [
+        {id: 'fcpxml', label: 'Final Cut Pro XML (FCPXML 1.11)', available: false},
+        {id: 'edl', label: 'CMX 3600 EDL', available: true},
+      ],
+    },
+  });
+  const partialDialog = partial.studio.openExportDialog();
+  const partialFormatSel = findAll(partialDialog, n => n.getAttribute?.('data-export-field') === 'format')[0];
+  const opts = findAll(partialFormatSel, n => n.tagName === 'OPTION');
+  assert.equal(opts[0].disabled, true);
+  assert.match(opts[0].textContent, /\(unavailable\)/);
+  assert.equal(partialFormatSel.value, 'edl');
+  const partialIncludeStems = findAll(partialDialog, n => n.getAttribute?.('data-export-field') === 'include_stems')[0];
+  assert.equal(partialIncludeStems.disabled, true);
+  partial.studio.closeExportDialog();
+
+  // Backend error and rejected promise surface in statusLine without locking buttons
+  const errCase = makeExportStudio(
+    {ok: true},
+    {interchangeResult: {ok: false, error: 'Stem export failed: no rendered audio'}},
+  );
+  const errDialog = errCase.studio.openExportDialog();
+  const click = (btn) => btn.dispatchEvent({type: 'click', preventDefault() {}, stopPropagation() {}});
+  const exportInterchangeBtn = findAll(errDialog, n => n.tagName === 'BUTTON' && n.textContent === 'Export FCPXML / EDL')[0];
+  const exportVideoBtn = findAll(errDialog, n => n.tagName === 'BUTTON' && n.textContent === 'Export video')[0];
+  const statusLine = findAll(errDialog, n => n.getAttribute?.('role') === 'status')[0];
+
+  click(exportInterchangeBtn);
+  await new Promise(r => setTimeout(r, 0));
+  assert.match(statusLine.textContent, /Stem export failed: no rendered audio/);
+  assert.equal(statusLine.classList.contains('is-error'), true);
+  assert.equal(exportInterchangeBtn.disabled, false);
+  assert.equal(exportVideoBtn.disabled, false);
+
+  errCase.studio.host.exportInterchange = () => Promise.reject(new Error('Interchange network error'));
+  click(exportInterchangeBtn);
+  await new Promise(r => setTimeout(r, 0));
+  assert.match(statusLine.textContent, /Interchange network error/);
+  assert.equal(exportInterchangeBtn.disabled, false);
+
+  errCase.studio.host.exportInterchange = () => Promise.resolve({ok: false, error: 'HTTP 500'});
+  click(exportInterchangeBtn);
+  await new Promise(r => setTimeout(r, 0));
+  assert.doesNotMatch(statusLine.textContent, /^HTTP 500$/);
+  assert.match(statusLine.textContent, /ComfyUI/i);
+  assert.equal(exportInterchangeBtn.disabled, false);
+
+  errCase.studio.host.exportInterchange = () => Promise.reject(new TypeError('Failed to fetch'));
+  click(exportInterchangeBtn);
+  await new Promise(r => setTimeout(r, 0));
+  assert.match(statusLine.textContent, /Could not reach the ComfyUI server/i);
+  assert.equal(exportInterchangeBtn.disabled, false);
+  errCase.studio.closeExportDialog();
+});
+
+test('Studio Export menu includes Export FCPXML / EDL item, supports arrow navigation, focuses interchange section, and hides on attached projects', () => {
+  const {studio, editor} = makeExportStudio({
+    ok: true,
+    video_export: {mode: 'full', can_build: true, boxes: 2, total: 2, ready: false, quality: null, master_ready: false, needs_master: true, building: false, error: ''},
+  });
+  studio.continuousExportButton = document.createElement('button');
+  studio.exportMenuWrap = document.createElement('div');
+  studio.exportMenuButton = document.createElement('button');
+  studio.exportMenu = document.createElement('div');
+  studio.exportMenu.hidden = true;
+  studio.exportInterchangeButton = document.createElement('button');
+  studio.exportMenu.append(
+    studio.exportMasterButton,
+    studio.continuousExportButton,
+    studio.exportDialogButton,
+    studio.exportInterchangeButton,
+  );
+  studio.exportMenuWrap.append(studio.exportMenuButton, studio.exportMenu);
+
+  // Clicking exportInterchangeButton closes menu and opens Export dialog focused on interchange format select
+  const real = new Studio();
+  real.host = studio.host;
+  real.root.hidden = false;
+  real.refreshPlayer(idleWatch());
+  assert.equal(real.exportInterchangeButton.hidden, false);
+  assert.equal(real.exportInterchangeButton.disabled, false);
+  assert.equal(real.exportInterchangeButton.textContent, 'Export FCPXML / EDL…');
+
+  // ArrowDown / ArrowUp cycles through all 5 visible menu items including exportInterchangeButton and exportSubtitlesButton
+  real.openExportMenu();
+  assert.equal(document.activeElement, real.exportMasterButton);
+  const key = (k) => real.exportMenu.dispatchEvent({type: 'keydown', key: k, preventDefault() {}, stopPropagation() {}});
+  key('ArrowDown');
+  assert.equal(document.activeElement, real.continuousExportButton);
+  key('ArrowDown');
+  assert.equal(document.activeElement, real.exportDialogButton);
+  key('ArrowDown');
+  assert.equal(document.activeElement, real.exportInterchangeButton);
+  key('ArrowDown');
+  assert.equal(document.activeElement, real.exportSubtitlesButton);
+  key('ArrowDown');
+  assert.equal(document.activeElement, real.exportMasterButton);
+  key('ArrowUp');
+  assert.equal(document.activeElement, real.exportSubtitlesButton);
+  key('ArrowUp');
+  assert.equal(document.activeElement, real.exportInterchangeButton);
+
+  // Clicking exportInterchangeButton closes menu and opens Export dialog focused on the interchange format select
+  real.exportInterchangeButton.dispatchEvent({type: 'click', preventDefault() {}, stopPropagation() {}});
+  assert.equal(real.exportMenu.hidden, true);
+  assert.ok(real.exportDialog);
+  const formatSel = findAll(real.exportDialog, n => n.getAttribute?.('data-export-field') === 'format')[0];
+  assert.equal(document.activeElement, formatSel);
+  real.closeExportDialog();
+
+  // Attached API project hides exportInterchangeButton and rejects openExportDialog
+  editor.host.projectAttached = true;
+  real.refreshPlayer(idleWatch());
+  assert.equal(real.exportInterchangeButton.hidden, true);
+  assert.equal(real.exportInterchangeButton.disabled, true);
+  assert.equal(real.exportMenuWrap.hidden, true);
+  assert.equal(real.openExportDialog({focusSection: 'interchange'}), null);
+});
+
+test('Studio Export dialog disables Marked In/Out range when no valid range is marked and omits range bounds', async () => {
+  const {studio, calls} = makeExportStudio({ok: true});
+  const dialog = studio.openExportDialog();
+  const byField = name => findAll(dialog, n => n.getAttribute?.('data-export-field') === name)[0];
+  const scopeSel = byField('export_scope');
+  assert.ok(scopeSel);
+  assert.equal(scopeSel.value, 'full');
+  const opts = findAll(scopeSel, n => n.tagName === 'OPTION');
+  assert.deepEqual(opts.map(o => o.value), ['full', 'range']);
+  assert.equal(opts[0].disabled, false);
+  assert.equal(opts[1].disabled, true);
+  assert.match(opts[1].textContent, /mark I\/O first/i);
+
+  const exportVideoBtn = findAll(dialog, n => n.tagName === 'BUTTON' && n.textContent === 'Export video')[0];
+  exportVideoBtn.dispatchEvent({type: 'click', preventDefault() {}, stopPropagation() {}});
+  await new Promise(r => setTimeout(r, 0));
+  assert.equal(calls.buildVideo.length, 1);
+  assert.equal('in_frame' in calls.buildVideo[0].options, false);
+  assert.equal('out_frame' in calls.buildVideo[0].options, false);
+  studio.closeExportDialog();
+});
+
+test('Studio Export dialog enables Marked In/Out range from editor rangeIn/rangeOut and sends in_frame/out_frame', async () => {
+  const {studio, editor, calls} = makeExportStudio({ok: true});
+  editor.rangeIn = 12;
+  editor.rangeOut = 36;
+  const dialog = studio.openExportDialog();
+  const byField = name => findAll(dialog, n => n.getAttribute?.('data-export-field') === name)[0];
+  const scopeSel = byField('export_scope');
+  assert.ok(scopeSel);
+  const opts = findAll(scopeSel, n => n.tagName === 'OPTION');
+  assert.equal(opts[1].disabled, false);
+  assert.match(opts[1].textContent, /f12–f36/);
+  assert.match(opts[1].textContent, /24f/);
+  assert.equal(scopeSel.dataset.rangeIn, '12');
+  assert.equal(scopeSel.dataset.rangeOut, '36');
+
+  // Switch to marked range and click Export video
+  scopeSel.value = 'range';
+  scopeSel.dispatchEvent({type: 'change'});
+  const exportVideoBtn = findAll(dialog, n => n.tagName === 'BUTTON' && n.textContent === 'Export video')[0];
+  exportVideoBtn.dispatchEvent({type: 'click', preventDefault() {}, stopPropagation() {}});
+  await new Promise(r => setTimeout(r, 0));
+  assert.equal(calls.buildVideo.length, 1);
+  assert.equal(calls.buildVideo[0].quality, 'master');
+  assert.equal(calls.buildVideo[0].options.in_frame, 12);
+  assert.equal(calls.buildVideo[0].options.out_frame, 36);
+  studio.closeExportDialog();
+});
+
+test('Studio Export dialog warns and disables Export SRT / VTT when no cues exist, and exports subtitles with range and burn-in when cues exist', async () => {
+  // 1. No cues => disabled Export SRT / VTT and warning note
+  const emptyCase = makeExportStudio({ok: true, subtitle_cues: {dialogue: 0, timed_text: 0, total: 0}});
+  const emptyDialog = emptyCase.studio.openExportDialog({focusSection: 'subtitles'});
+  const emptySubBtn = findAll(emptyDialog, n => n.tagName === 'BUTTON' && n.textContent === 'Export SRT / VTT')[0];
+  const emptyNote = findAll(emptyDialog, n => n.getAttribute?.('data-export-subtitle-note') !== null)[0];
+  assert.ok(emptySubBtn);
+  assert.equal(emptySubBtn.disabled, true);
+  assert.match(emptyNote.textContent, /No dialogue or timed text cues/i);
+  emptyCase.studio.closeExportDialog();
+
+  // 2. Cues present => standalone VTT export with In/Out range and speaker labels
+  const subtitleCalls = [];
+  const {studio, editor, calls} = makeExportStudio({
+    ok: true,
+    subtitle_cues: {dialogue: 2, timed_text: 1, total: 3},
+    delivery_capabilities: {
+      subtitle_formats: [
+        {id: 'srt', label: 'SubRip (.srt)', extension: '.srt', available: true},
+        {id: 'vtt', label: 'WebVTT (.vtt)', extension: '.vtt', available: true},
+      ],
+    },
+  });
+  editor.rangeIn = 24;
+  editor.rangeOut = 72;
+  studio.host.exportSubtitles = async (opts) => {
+    subtitleCalls.push(opts);
+    return {
+      ok: true,
+      format: opts.format,
+      cues: 2,
+      filename: `demo.${opts.format}`,
+      view: {filename: `demo.${opts.format}`, subfolder: 'h3_sequences/demo', type: 'output'},
+    };
+  };
+  const dialog = studio.openExportDialog({focusSection: 'subtitles'});
+  const byField = name => findAll(dialog, n => n.getAttribute?.('data-export-field') === name)[0];
+  const fmtSel = byField('subtitle_format');
+  const srcSel = byField('subtitle_source');
+  const spkCb = byField('subtitle_include_speakers');
+  const sidecarCb = byField('export_subtitles');
+  const burnInCb = byField('burn_in_captions');
+  const scopeSel = byField('export_scope');
+  const exportSubBtn = findAll(dialog, n => n.tagName === 'BUTTON' && n.textContent === 'Export SRT / VTT')[0];
+  const exportVideoBtn = findAll(dialog, n => n.tagName === 'BUTTON' && n.textContent === 'Export video')[0];
+
+  assert.equal(exportSubBtn.disabled, false);
+  fmtSel.value = 'vtt';
+  srcSel.value = 'dialogue';
+  srcSel.dispatchEvent({type: 'change'});
+  spkCb.checked = true;
+  scopeSel.value = 'range';
+
+  exportSubBtn.dispatchEvent({type: 'click', preventDefault() {}, stopPropagation() {}});
+  await new Promise(r => setTimeout(r, 0));
+  assert.equal(subtitleCalls.length, 1);
+  assert.deepEqual(subtitleCalls[0], {
+    format: 'vtt',
+    source: 'dialogue',
+    include_speakers: true,
+    in_frame: 24,
+    out_frame: 72,
+  });
+  const links = findAll(dialog, n => n.tagName === 'A');
+  assert.ok(links.some(a => /demo\.vtt/.test(a.textContent)));
+
+  // 3. Paired sidecar + burn-in on Export video forwards subtitle options and renders paired sidecar download link
+  sidecarCb.checked = true;
+  burnInCb.checked = true;
+  studio.host.buildVideo = async (quality, options) => {
+    calls.buildVideo.push({quality, options});
+    return {
+      ok: true,
+      delivery_video: {
+        building: false,
+        file: {filename: 'demo_captioned.mp4', subfolder: 'h3_sequences/demo', type: 'output'},
+        subtitles: [
+          {
+            format: 'vtt',
+            file: 'demo_captioned.vtt',
+            view: {filename: 'demo_captioned.vtt', subfolder: 'h3_sequences/demo', type: 'output'},
+          },
+        ],
+      },
+    };
+  };
+  exportVideoBtn.dispatchEvent({type: 'click', preventDefault() {}, stopPropagation() {}});
+  await new Promise(r => setTimeout(r, 0));
+  assert.equal(calls.buildVideo.length, 1);
+  assert.equal(calls.buildVideo[0].options.export_subtitles, true);
+  assert.equal(calls.buildVideo[0].options.subtitle_format, 'vtt');
+  assert.equal(calls.buildVideo[0].options.burn_in_captions, true);
+  assert.equal(calls.buildVideo[0].options.subtitle_source, 'dialogue');
+  assert.equal(calls.buildVideo[0].options.subtitle_include_speakers, true);
+  const videoLinks = findAll(dialog, n => n.tagName === 'A');
+  assert.ok(videoLinks.some(a => /demo_captioned\.mp4/.test(a.textContent)));
+  assert.ok(videoLinks.some(a => /demo_captioned\.vtt/.test(a.textContent)));
+  studio.closeExportDialog();
+});
+
+test('Studio Export dialog disables caption burn-in when Pillow is unavailable and falls back to editor.state cue counts', () => {
+  const {studio, editor} = makeExportStudio({
+    ok: true,
+    delivery_capabilities: {
+      caption_burn_in: false,
+      subtitle_formats: [
+        {id: 'srt', label: 'SubRip (.srt)', extension: '.srt', available: true},
+        {id: 'vtt', label: 'WebVTT (.vtt)', extension: '.vtt', available: true},
+      ],
+    },
+  });
+  editor.state = {
+    dialogue: {cues: [{id: 'd1', text: 'Hi'}]},
+    timed_text: {enabled: true, cues: [{id: 't1', text: 'Title'}]},
+  };
+  const dialog = studio.openExportDialog({focusSection: 'subtitles'});
+  const byField = name => findAll(dialog, n => n.getAttribute?.('data-export-field') === name)[0];
+  const burnInCb = byField('burn_in_captions');
+  const exportSubBtn = findAll(dialog, n => n.tagName === 'BUTTON' && n.textContent === 'Export SRT / VTT')[0];
+  const note = findAll(dialog, n => n.getAttribute?.('data-export-subtitle-note') !== null)[0];
+
+  assert.equal(burnInCb.disabled, true);
+  assert.equal(burnInCb.checked, false);
+  assert.match(burnInCb.title, /Pillow/i);
+  assert.equal(exportSubBtn.disabled, false);
+  assert.match(note.textContent, /2 subtitle cues ready/i);
+  studio.closeExportDialog();
 });

@@ -249,10 +249,9 @@ test('TakesPanel mounts Compare A/B on Clip, Bridge, and Patch takes only when >
   const clipRows = multi.panel.boxSection.rowsEl.children.filter((n) => n !== multi.panel.boxSection.confirmEl);
   assert.ok(buttonNamed(clipRows[0], 'Compare'), 'Saved take row renders Compare button');
 
-  // Clicking row 2's Compare opens modal targeting that specific take as Take B
-  buttonNamed(clipRows[1], 'Compare').click();
-  const modal = getActiveTakeCompare();
-  assert.ok(modal?.isOpen, 'Compare modal opens on row Compare click');
+  // Opening Take Compare modal targeting saved take 2 as Take B (header Compare A/B opens modal; row Compare dispatches stage compare)
+  const modal = openTakeCompare(multi.panel.boxSection, {takeB: multi.panel.boxSection.drawnPart.takes[1]});
+  assert.ok(modal?.isOpen, 'Compare modal opens targeting take 2 as Take B');
   assert.equal(modal.takeA.isActive, true);
   assert.equal(modal.takeB.take.folder, 'takes/t2');
   modal.close();

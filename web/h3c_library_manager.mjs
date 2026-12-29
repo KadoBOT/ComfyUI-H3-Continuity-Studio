@@ -1,10 +1,11 @@
 // Minimal Projects-only Library Manager modal (<dialog class="h3cl-dialog">).
 // Talks to /h3c/library/* via an injected host adapter so both `main` and RC share one UI.
-import {icon} from './h3c_icons.mjs?v=064c7fd982f8';
-import {ensureFocusStyle} from './h3c_dom.mjs?v=3674cfc74770';
-import {bindTablist} from './h3c_a11y.mjs?v=7f4e013f154a';
-import {createModalFocusManager} from './h3c_focus_trap.mjs?v=a396242629cf';
-import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=fd6e3ad31bdd';
+import {icon} from './h3c_icons.mjs?v=e91c97b6efd3';
+import {ensureFocusStyle} from './h3c_dom.mjs?v=59dbfd6fe908';
+import {ensureThemeStyle} from './h3c_theme.mjs?v=7372258896e8';
+import {bindTablist} from './h3c_a11y.mjs?v=86429c164546';
+import {createModalFocusManager, openAccessibleModalDialog} from './h3c_focus_trap.mjs?v=b350e23a78be';
+import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=c792a61384db';
 
 let nextLibraryId = 0;
 
@@ -24,6 +25,7 @@ const SORTS = [
   ['updated', 'desc', 'Updated'],
   ['title', 'asc', 'Name'],
   ['clips', 'desc', 'Clips'],
+  ['size', 'desc', 'Size'],
 ];
 
 const CSS = `
@@ -33,52 +35,54 @@ const CSS = `
   width: min(780px, calc(100vw - 32px)); max-width: calc(100vw - 32px);
   height: min(680px, 82dvh); max-height: 82dvh;
   display: flex; flex-direction: column; overflow: hidden;
-  background: #1d2027; color: #dfe3ea;
-  border: 1px solid #2c313c; border-radius: 8px;
+  background: var(--h3c-surface, #1d2027); color: var(--h3c-text, #dfe3ea);
+  border: 1px solid var(--h3c-border-strong, #414754); border-radius: var(--h3c-dialog-radius, 12px);
   font: 14px/1.45 system-ui, sans-serif;
-  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.55);
+  box-shadow: var(--h3c-dialog-shadow, 0 20px 60px rgba(0, 0, 0, 0.6));
   z-index: 1600;
 }
-.h3cl-dialog::backdrop { background: rgba(8, 10, 14, 0.68); }
+.h3cl-dialog::backdrop {
+  background: var(--h3c-backdrop, rgba(10, 14, 21, 0.75));
+  backdrop-filter: var(--h3c-backdrop-blur, blur(2px));
+}
 .h3cl-dialog * { box-sizing: border-box; }
 .h3cl-dialog [hidden] { display: none !important; }
 
 .h3cl-head {
   flex: 0 0 auto; display: flex; align-items: center; gap: 8px;
-  padding: 12px 14px; background: #1d2027; border-bottom: 1px solid #2c313c;
+  padding: 12px 14px; background: var(--h3c-surface, #1d2027); border-bottom: 1px solid var(--h3c-border-strong, #414754);
 }
 .h3cl-search-wrap {
   position: relative; flex: 1 1 auto; min-width: 0; display: flex; align-items: center;
 }
 .h3cl-search-icon {
-  position: absolute; left: 10px; pointer-events: none; color: #aab1bd;
+  position: absolute; left: 10px; pointer-events: none; color: var(--h3b-muted, #aab1bd);
   display: inline-flex; align-items: center;
 }
 .h3cl-search-icon svg { width: 15px; height: 15px; }
 .h3cl-search {
   width: 100%; min-width: 0; min-height: 34px; padding: 6px 10px 6px 32px;
-  background: #15171c; color: #dfe3ea; border: 1px solid #2c313c; border-radius: 6px;
+  background: var(--h3c-surface-recessed, #12151b); color: var(--h3c-text, #dfe3ea); border: 1px solid var(--h3c-border-strong, #414754); border-radius: var(--h3c-control-radius, 6px);
   font: inherit;
 }
-.h3cl-search::placeholder { color: #aab1bd; }
-.h3cl-search:focus { border-color: #3d6bb8; }
+.h3cl-search:focus { border-color: var(--h3b-accent, #3d6bb8); }
 
 .h3cl-btn {
   display: inline-flex; align-items: center; justify-content: center; gap: 6px;
-  min-height: 30px; padding: 4px 10px; border-radius: 5px;
-  border: 1px solid #2c313c; background: #252a33; color: #dfe3ea;
+  min-height: 30px; padding: 4px 10px; border-radius: var(--h3c-control-radius, 6px);
+  border: 1px solid var(--h3b-line, #3a414d); background: var(--h3b-bg, #252a33); color: var(--h3b-text, #dfe3ea);
   font: 500 13px/1.25 system-ui, sans-serif; cursor: pointer; white-space: nowrap;
 }
-.h3cl-btn:hover:not(:disabled) { background: #2e343f; border-color: #3f4756; }
-.h3cl-btn:focus-visible { outline: 2px solid #8fbcff; outline-offset: 1px; }
+.h3cl-btn:hover:not(:disabled) { background: var(--h3b-hover, #2e343f); border-color: var(--h3b-hover-line, #4b5363); }
+.h3cl-btn:focus-visible { outline: var(--h3c-focus-width, 2px) solid var(--h3c-focus-color, #8fbcff); outline-offset: var(--h3c-focus-offset, 1px); }
 .h3cl-btn:disabled { opacity: 0.45; cursor: default; }
 .h3cl-btn svg { width: 15px; height: 15px; flex: 0 0 15px; }
-.h3cl-btn-primary { background: #3d6bb8; border-color: #5283d6; color: #fff; }
-.h3cl-btn-primary:hover:not(:disabled) { background: #4777c6; border-color: #6b97e0; }
-.h3cl-btn-quiet { background: transparent; border-color: transparent; color: #aab1bd; padding: 4px 8px; }
-.h3cl-btn-quiet:hover:not(:disabled) { background: #252a33; color: #dfe3ea; border-color: transparent; }
-.h3cl-btn-danger { background: #c95454; border-color: #d96a6a; color: #fff; }
-.h3cl-btn-danger:hover:not(:disabled) { background: #d66060; border-color: #e47d7d; }
+.h3cl-btn-primary { background: var(--h3b-accent, #3d6bb8); border-color: var(--h3b-accent-line, #5283d6); color: #fff; }
+.h3cl-btn-primary:hover:not(:disabled) { background: var(--h3b-accent-hover, #335ea6); border-color: var(--h3b-accent-hover-line, #6b97e0); }
+.h3cl-btn-quiet { background: transparent; border-color: transparent; color: var(--h3b-muted, #aab1bd); padding: 4px 8px; }
+.h3cl-btn-quiet:hover:not(:disabled) { background: var(--h3b-hover, #2e343f); color: var(--h3c-text-strong, #f0f3f8); border-color: transparent; }
+.h3cl-btn-danger { background: #b83b3b; border-color: #c94c4c; color: #fff; }
+.h3cl-btn-danger:hover:not(:disabled) { background: #a33232; border-color: #b84242; }
 .h3cl-btn-danger-quiet { background: transparent; border-color: transparent; color: #e28b8b; padding: 4px 8px; }
 .h3cl-btn-danger-quiet:hover:not(:disabled) { background: rgba(201, 84, 84, 0.16); color: #ffb3b3; }
 
@@ -110,11 +114,11 @@ const CSS = `
 }
 .h3cl-control-group { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
 .h3cl-select {
-  min-height: 28px; padding: 3px 8px; border-radius: 5px;
-  border: 1px solid #2c313c; background: #15171c; color: #dfe3ea;
-  font: 12px/1.3 system-ui, sans-serif; max-width: 220px;
+  min-height: 28px; padding: 3px 8px; border-radius: var(--h3c-control-radius, 6px);
+  border: 1px solid var(--h3c-border-strong, #414754); background: var(--h3c-surface-recessed, #12151b); color: var(--h3c-text, #dfe3ea);
+  font: 12px/1.3 system-ui, sans-serif; max-width: 220px; color-scheme: dark;
 }
-.h3cl-select:focus { outline: 2px solid #3d6bb8; outline-offset: 0; }
+.h3cl-select:focus { outline: var(--h3c-focus-width, 2px) solid var(--h3b-accent, #3d6bb8); outline-offset: 0; }
 .h3cl-control-label { font-size: 12px; color: #aab1bd; }
 
 .h3cl-banner {
@@ -150,25 +154,28 @@ const CSS = `
   background: #15171c;
 }
 .h3cl-folder-summary {
-  list-style: none;
   display: flex; align-items: center; gap: 8px;
-  padding: 10px 14px;
+  padding: 6px 14px;
   background: #1a1c22; color: #dfe3ea;
-  cursor: pointer; user-select: none;
+  user-select: none;
   transition: background-color 0.1s;
 }
-.h3cl-folder-summary::-webkit-details-marker { display: none; }
-.h3cl-folder-summary::marker { content: ''; }
-.h3cl-folder-summary::before { display: none; content: none; }
 .h3cl-folder-summary:hover { background: #222630; }
-.h3cl-folder-summary:focus-visible { outline: 2px solid #8fbcff; outline-offset: -2px; }
+.h3cl-folder-toggle {
+  flex: 1 1 auto; min-width: 0; min-height: 28px;
+  display: flex; align-items: center; gap: 8px;
+  padding: 4px 0; border: 0; border-radius: 4px;
+  background: transparent; color: inherit; font: inherit; text-align: left;
+  cursor: pointer;
+}
+.h3cl-folder-toggle:focus-visible { outline: 2px solid #8fbcff; outline-offset: 2px; }
 .h3cl-folder-chevron {
   flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center;
   width: 16px; height: 16px; color: #aab1bd;
   rotate: -90deg;
 }
 .h3cl-folder-summary:dir(rtl) .h3cl-folder-chevron { rotate: 90deg; }
-.h3cl-folder-group[open] > .h3cl-folder-summary .h3cl-folder-chevron { rotate: 0deg; }
+.h3cl-folder-group[data-expanded="true"] > .h3cl-folder-summary .h3cl-folder-chevron { rotate: 0deg; }
 @media (prefers-reduced-motion: no-preference) {
   .h3cl-folder-chevron { transition: rotate 0.18s ease; }
 }
@@ -207,10 +214,11 @@ const CSS = `
   background: transparent; transition: background-color 0.1s;
 }
 .h3cl-row:hover, .h3cl-row[data-focused="true"] { background: #252a33; }
+.h3cl-row[data-focused="true"] { transition: none; }
 .h3cl-row[data-current="true"] { box-shadow: inset 3px 0 0 #3d6bb8; }
 
 .h3cl-check {
-  flex: 0 0 auto; width: 15px; height: 15px; margin: 0; accent-color: #3d6bb8; cursor: pointer;
+  flex: 0 0 auto; width: 15px; height: 15px; margin: 0; accent-color: var(--h3b-accent); cursor: pointer;
 }
 .h3cl-pin {
   flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center;
@@ -226,6 +234,11 @@ const CSS = `
   flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 2px;
   cursor: pointer; padding: 2px 0;
 }
+button.h3cl-main {
+  width: 100%; border: 0; border-radius: 4px; background: transparent;
+  color: inherit; font: inherit; text-align: left;
+}
+button.h3cl-main:focus-visible { outline: 2px solid #8fbcff; outline-offset: 2px; }
 .h3cl-main[aria-disabled="true"] { cursor: default; }
 .h3cl-title-line {
   display: flex; align-items: center; gap: 6px; min-width: 0;
@@ -269,16 +282,26 @@ const CSS = `
   flex: 0 0 auto; display: flex; flex-direction: column; align-items: flex-end; gap: 1px;
   font-size: 12px; color: #aab1bd; font-variant-numeric: tabular-nums; white-space: nowrap;
 }
+.h3cl-stats-meta { display: inline-flex; align-items: center; gap: 6px; }
+.h3cl-size { color: #c7ceda; }
+.h3cl-storage-total {
+  font-size: 12px; color: #aab1bd; font-variant-numeric: tabular-nums; white-space: nowrap;
+  padding: 2px 7px; border-radius: 5px; background: #20242c; border: 1px solid #2c313c;
+}
 .h3cl-clips { color: #c7ceda; }
 
 .h3cl-actions {
   flex: 0 0 auto; display: flex; align-items: center; gap: 2px;
-  opacity: 0.45; transition: opacity 0.1s;
 }
-.h3cl-row:hover .h3cl-actions,
-.h3cl-row:focus-within .h3cl-actions,
-.h3cl-row[data-focused="true"] .h3cl-actions,
-.h3cl-row[data-menu-open="true"] .h3cl-actions { opacity: 1; }
+.h3cl-actions .h3cl-btn-quiet {
+  color: var(--h3c-action-muted, #939cab);
+  transition: color 0.1s;
+}
+.h3cl-row:hover .h3cl-actions .h3cl-btn-quiet,
+.h3cl-row:focus-within .h3cl-actions .h3cl-btn-quiet,
+.h3cl-row[data-focused="true"] .h3cl-actions .h3cl-btn-quiet,
+.h3cl-row[data-menu-open="true"] .h3cl-actions .h3cl-btn-quiet { color: #dfe3ea; }
+.h3cl-row[data-focused="true"] .h3cl-actions .h3cl-btn-quiet { transition: none; }
 .h3cl-actions .h3cl-btn { min-height: 26px; padding: 2px 7px; font-size: 12px; }
 .h3cl-menu {
   display: inline-flex; align-items: center; gap: 2px;
@@ -303,14 +326,16 @@ const CSS = `
   .h3cl-folder-actions .h3cl-btn, .h3cl-actions .h3cl-btn { min-height: 44px; padding: 8px 10px; }
   .h3cl-pin { width: 44px; height: 44px; }
   .h3cl-row { flex-wrap: wrap; padding: 10px 12px; min-height: 52px; }
-  .h3cl-actions { opacity: 1; width: 100%; justify-content: flex-end; }
-  .h3cl-folder-summary { min-height: 44px; padding: 10px 12px; flex-wrap: wrap; }
+  .h3cl-actions { width: 100%; justify-content: flex-end; }
+  .h3cl-folder-summary { min-height: 44px; padding: 6px 12px; flex-wrap: wrap; }
+  .h3cl-folder-toggle { min-height: 44px; }
   .h3cl-folder-body .h3cl-row { padding-left: 16px; }
 }
 `;
 
 function ensureStyle() {
   ensureFocusStyle();
+  ensureThemeStyle();
   if (document.getElementById(STYLE_ID)) return;
   const style = document.createElement('style');
   style.id = STYLE_ID;
@@ -342,6 +367,15 @@ function makeButton(label, className, onClick, {title, ariaLabel, iconName} = {}
 
 function displayTitleOf(project) {
   return project.display_title || project.title || project.sequence || project.id;
+}
+
+export function formatDiskBytes(bytes) {
+  if (!Number.isFinite(bytes) || bytes < 0) return '';
+  if (bytes === 0) return '0 B';
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  if (bytes < 1024 ** 2) return `${Math.round(bytes / 1024)} KB`;
+  if (bytes < 1024 ** 3) return `${(bytes / 1024 ** 2).toFixed(1)} MB`;
+  return `${(bytes / 1024 ** 3).toFixed(1)} GB`;
 }
 
 export function formatRelativeTime(ts, now = Date.now()) {
@@ -394,6 +428,9 @@ export class LibraryManager {
     this.dir = 'desc';
     this.projects = [];
     this.folders = [];
+    this.totalDiskBytes = null;
+    this._totalDiskSeq = 0;
+    this._totalDiskInFlight = false;
     this.counts = {active: 0, pinned: 0, archived: 0, trash: 0, duplicates: 0, empty: 0, all: 0};
     this.selected = new Set();
     this.focusedIndex = 0;
@@ -449,17 +486,8 @@ export class LibraryManager {
     const dialog = this.dialog = el('dialog', 'h3cl-dialog');
     dialog.setAttribute('aria-label', 'Project library');
     dialog.addEventListener('keydown', (event) => this.onKeydown(event));
-    dialog.addEventListener('cancel', (event) => {
-      if (this.hasSubState()) {
-        event.preventDefault();
-        this.dismissSubState();
-      }
-    });
     dialog.addEventListener('click', (event) => {
       if (event.target === dialog) this.close();
-    });
-    dialog.addEventListener('close', () => {
-      this.adapter.onOpenChange?.(false);
     });
 
     // Header: search + New project + Close
@@ -580,7 +608,10 @@ export class LibraryManager {
     folderGroup.append(folderSelect, this.addFolderButton, this.exportFolderButton, this.renameFolderButton, this.deleteFolderButton);
 
     const sortGroup = el('div', 'h3cl-control-group');
-    sortGroup.append(el('span', 'h3cl-control-label', 'Sort'));
+    this.storageTotalEl = el('span', 'h3cl-storage-total');
+    this.storageTotalEl.title = 'Total workspace media storage across unique sequences';
+    this.storageTotalEl.hidden = true;
+    sortGroup.append(this.storageTotalEl, el('span', 'h3cl-control-label', 'Sort'));
     const sortSelect = this.sortSelect = el('select', 'h3cl-select h3cl-sort-select');
     sortSelect.setAttribute('aria-label', 'Sort projects');
     for (const [value, , label] of SORTS) {
@@ -689,16 +720,36 @@ export class LibraryManager {
     this.renderFolderBar();
     this.renderConfirmBar();
     this.renderBulkBar();
-    if (!this.dialog.open) {
-      if (typeof this.dialog.showModal === 'function') this.dialog.showModal();
-      else this.dialog.open = true;
+    if (!this._dialogController?.isOpen()) {
+      this._dialogController = openAccessibleModalDialog(this.dialog, {
+        mount: this.mount,
+        initialFocus: () => this.searchInput,
+        fallbackFocus: () => this.mount,
+        beforeCancel: ({reason}) => {
+          if ((reason === 'escape' || reason === 'cancel') && this.hasSubState()) {
+            this.dismissSubState();
+            return false;
+          }
+          return true;
+        },
+        onBeforeClose: () => {
+          this._cleanupState();
+        },
+        onClose: () => {
+          this._dialogController = null;
+          this.adapter.onOpenChange?.(false);
+        },
+      });
+    } else {
+      this.searchInput.focus?.();
     }
     this.adapter.onOpenChange?.(true);
-    this.searchInput.focus?.();
     return this.refresh();
   }
 
-  close() {
+  _cleanupState() {
+    this._totalDiskSeq += 1;
+    this._totalDiskInFlight = false;
     this.datasetExportDialog?.close?.();
     clearTimeout(this.searchTimer);
     this.searchTimer = null;
@@ -708,15 +759,15 @@ export class LibraryManager {
     this.folderEditor = null;
     this.confirmState = null;
     this.confirmFocus?.deactivate({restoreFocus: false});
-    const active = typeof document !== 'undefined' ? document.activeElement : null;
-    if (active && typeof active.blur === 'function') {
-      let cur = active;
-      while (cur) {
-        if (cur === this.dialog) { active.blur(); break; }
-        cur = cur.parentNode;
-      }
-    }
-    if (this.dialog.open) {
+  }
+
+  close() {
+    this._cleanupState();
+    const controller = this._dialogController;
+    this._dialogController = null;
+    if (controller) {
+      controller.close({restoreFocus: true});
+    } else if (this.dialog.open) {
       if (typeof this.dialog.close === 'function') this.dialog.close();
       else {
         this.dialog.open = false;
@@ -775,6 +826,38 @@ export class LibraryManager {
     const disabled = !this.canOpen();
     this.hintBanner.hidden = !disabled;
     this.hintBanner.textContent = disabled ? this.openDisabledReason() : '';
+  }
+
+  renderStorageTotal() {
+    if (!this.storageTotalEl) return;
+    if (!Number.isFinite(this.totalDiskBytes) || this.totalDiskBytes < 0) {
+      this.storageTotalEl.hidden = true;
+      this.storageTotalEl.textContent = '';
+      return;
+    }
+    this.storageTotalEl.hidden = false;
+    this.storageTotalEl.textContent = `Storage: ${formatDiskBytes(this.totalDiskBytes)}`;
+  }
+
+  _hydrateWorkspaceStorageTotal() {
+    if (!this.isOpen || this._totalDiskInFlight) return;
+    this._totalDiskInFlight = true;
+    const token = ++this._totalDiskSeq;
+    Promise.resolve()
+      .then(() => this.adapter.request('/h3c/library/projects?include_projects=0&compute_total=1'))
+      .then((data) => {
+        if (token !== this._totalDiskSeq || !this.isOpen) return;
+        if (data && data.ok !== false && Number.isFinite(data.total_disk_bytes)) {
+          this.totalDiskBytes = data.total_disk_bytes;
+          this.renderStorageTotal();
+        }
+      })
+      .catch(() => {
+        // Best-effort background warm-up; keep storage badge hidden on error.
+      })
+      .finally(() => {
+        if (token === this._totalDiskSeq) this._totalDiskInFlight = false;
+      });
   }
 
   renderViews() {
@@ -1067,6 +1150,13 @@ export class LibraryManager {
         this.defaultFolder = data.default_folder.trim();
       }
       this.folders = Array.isArray(data?.folders) ? data.folders : [];
+      if (Number.isFinite(data?.total_disk_bytes)) {
+        this.totalDiskBytes = data.total_disk_bytes;
+        this._totalDiskSeq += 1;
+        this._totalDiskInFlight = false;
+      } else {
+        this.totalDiskBytes = null;
+      }
       if (data?.counts && typeof data.counts === 'object') {
         this.counts = {...this.counts, ...data.counts};
       }
@@ -1093,6 +1183,10 @@ export class LibraryManager {
         this.focusedIndex = Math.max(0, this.projects.length - 1);
       }
       this.renderHintBanner();
+      this.renderStorageTotal();
+      if (data?.total_disk_bytes === null && this.counts.all > 0) {
+        this._hydrateWorkspaceStorageTotal();
+      }
       this.renderViews();
       this.renderFolders();
       this.renderList();
@@ -1128,7 +1222,7 @@ export class LibraryManager {
       return;
     }
     this.listEl.replaceChildren();
-    this.listEl.setAttribute('role', 'listbox');
+    this.listEl.setAttribute('role', 'list');
     this.listEl.setAttribute('aria-label', 'Projects');
     const currentId = this.adapter.currentId?.() ?? null;
     const canOpen = this.canOpen();
@@ -1149,19 +1243,18 @@ export class LibraryManager {
     if (typeof document === 'undefined' || !this.listEl) return null;
     const active = document.activeElement;
     if (!active || !this.listEl.contains(active)) return null;
-    if (active.closest?.('button')) return null;
-    const summary = active.closest?.('.h3cl-folder-summary')
-      ?? (active.classList?.contains?.('h3cl-folder-summary') ? active : null);
-    if (!summary) return null;
-    const details = summary.closest?.('.h3cl-folder-group') ?? summary.parentNode;
-    return details?.dataset?.folder ?? null;
+    const toggle = active.closest?.('.h3cl-folder-toggle')
+      ?? (active.classList?.contains?.('h3cl-folder-toggle') ? active : null);
+    if (!toggle) return null;
+    const group = toggle.closest?.('.h3cl-folder-group') ?? toggle.parentNode?.parentNode;
+    return group?.dataset?.folder ?? null;
   }
 
   _findFolderSummary(folderName) {
     if (!this.listEl || !folderName) return null;
     for (const group of this.listEl.querySelectorAll?.('.h3cl-folder-group') ?? []) {
       if (group?.dataset?.folder === folderName) {
-        return group.querySelector?.('.h3cl-folder-summary') ?? null;
+        return group.querySelector?.('.h3cl-folder-toggle') ?? null;
       }
     }
     return null;
@@ -1184,32 +1277,38 @@ export class LibraryManager {
       return;
     }
 
-    for (const folder of visibleFolders) {
+    for (let folderIdx = 0; folderIdx < visibleFolders.length; folderIdx += 1) {
+      const folder = visibleFolders[folderIdx];
       const isDefault = folder.name === this.defaultFolder;
       const isExpanded = this.expandedFolder === folder.name;
-      const details = el('details', 'h3cl-folder-group');
-      details.dataset.folder = folder.name;
-      details.dataset.managedDisclosure = 'true';
-      if (isExpanded) {
-        details.open = true;
-        details.setAttribute('open', '');
-      } else {
-        details.open = false;
-        details.removeAttribute('open');
-      }
+      const group = el('div', 'h3cl-folder-group');
+      group.dataset.folder = folder.name;
+      group.dataset.expanded = String(isExpanded);
 
-      const summary = el('summary', 'h3cl-folder-summary');
+      const safeFolderId = String(folder.name ?? '').replace(/[^A-Za-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '') || `folder-${folderIdx}`;
+      const bodyId = `${this.idPrefix}-folder-body-${folderIdx}-${safeFolderId}`;
+
+      const header = el('div', 'h3cl-folder-summary');
+      const toggleBtn = el('button', 'h3cl-folder-toggle');
+      toggleBtn.type = 'button';
+      toggleBtn.setAttribute('aria-expanded', String(isExpanded));
+      toggleBtn.setAttribute('aria-controls', bodyId);
+
       const chevron = el('span', 'h3cl-folder-chevron');
       chevron.append(icon('chevron'));
       const folderIcon = el('span', 'h3cl-folder-icon');
       folderIcon.append(icon('folder'));
       const folderName = el('span', 'h3cl-folder-name', folder.name);
-      summary.append(chevron, folderIcon, folderName);
+      toggleBtn.append(chevron, folderIcon, folderName);
 
       if (folder.count != null) {
         const countLabel = `${folder.count} ${folder.count === 1 ? 'project' : 'projects'}`;
-        summary.append(el('span', 'h3cl-folder-count', countLabel));
+        toggleBtn.append(el('span', 'h3cl-folder-count', countLabel));
       }
+      toggleBtn.addEventListener('click', (event) => {
+        event.preventDefault();
+        this.toggleFolder(folder.name);
+      });
 
       const folderActions = el('span', 'h3cl-folder-actions');
       if (isDefault) {
@@ -1227,19 +1326,15 @@ export class LibraryManager {
           }, {title: `Delete folder ${folder.name}`, ariaLabel: `Delete folder ${folder.name}`}),
         );
       }
-      summary.append(folderActions);
-      summary.addEventListener('click', (event) => {
-        if (event.target?.closest?.('button')) return;
-        event.preventDefault();
-        this.toggleFolder(folder.name);
-      });
+      header.append(toggleBtn, folderActions);
+      group.append(header);
 
-      details.append(summary);
-
+      const body = el('div', 'h3cl-folder-body');
+      body.id = bodyId;
+      body.setAttribute('role', 'list');
+      body.setAttribute('aria-label', `${folder.name} projects`);
+      body.hidden = !isExpanded;
       if (isExpanded) {
-        const body = el('div', 'h3cl-folder-body');
-        body.setAttribute('role', 'listbox');
-        body.setAttribute('aria-label', `${folder.name} projects`);
         if (this.folderLoading === folder.name) {
           body.append(el('div', 'h3cl-folder-loading', 'Loading…'));
         } else if (!this.projects.length) {
@@ -1251,10 +1346,10 @@ export class LibraryManager {
             body.append(row);
           }
         }
-        details.append(body);
       }
+      group.append(body);
 
-      this.listEl.append(details);
+      this.listEl.append(group);
     }
     if (focusedSummaryFolder && !this.renamingId) {
       this._findFolderSummary(focusedSummaryFolder)?.focus?.();
@@ -1275,8 +1370,8 @@ export class LibraryManager {
     row.dataset.focused = String(index === this.focusedIndex);
     if (isCurrent) row.dataset.current = 'true';
     if (isMenuOpen || isMoveOpen) row.dataset.menuOpen = 'true';
-    row.setAttribute('role', 'option');
-    row.setAttribute('aria-selected', String(this.selected.has(project.id)));
+    row.setAttribute('role', 'listitem');
+    row.dataset.selected = String(this.selected.has(project.id));
 
     const checkbox = el('input', 'h3cl-check');
     checkbox.type = 'checkbox';
@@ -1287,7 +1382,7 @@ export class LibraryManager {
     checkbox.addEventListener('change', () => {
       if (checkbox.checked) this.selected.add(project.id);
       else this.selected.delete(project.id);
-      row.setAttribute('aria-selected', String(checkbox.checked));
+      row.dataset.selected = String(checkbox.checked);
       this.renderBulkBar();
     });
 
@@ -1303,7 +1398,8 @@ export class LibraryManager {
       this.togglePin(project);
     });
 
-    const main = el('div', 'h3cl-main');
+    const main = el(isRenaming ? 'div' : 'button', 'h3cl-main');
+    if (!isRenaming) main.type = 'button';
     if (!canOpen || isTrashed) {
       main.setAttribute('aria-disabled', 'true');
       if (!canOpen) main.title = this.openDisabledReason();
@@ -1316,7 +1412,7 @@ export class LibraryManager {
       this.openRow(project);
     });
 
-    const titleLine = el('div', 'h3cl-title-line');
+    const titleLine = el(isRenaming ? 'div' : 'span', 'h3cl-title-line');
     if (isRenaming) {
       const renameWrap = el('div', 'h3cl-rename-wrap');
       const renameInput = el('input', 'h3cl-rename-input');
@@ -1359,7 +1455,7 @@ export class LibraryManager {
       }
     }
 
-    const sub = el('div', 'h3cl-sub');
+    const sub = el('span', 'h3cl-sub');
     if (project.folder) {
       const pill = el('span', 'h3cl-folder-pill');
       pill.append(icon('folder'), el('span', null, project.folder));
@@ -1376,8 +1472,14 @@ export class LibraryManager {
     const stats = el('div', 'h3cl-stats');
     const clips = Number(project.boxes ?? 0);
     stats.append(el('span', 'h3cl-clips', `${clips} ${clips === 1 ? 'clip' : 'clips'}`));
+    const diskSize = Number.isFinite(project.disk_bytes) ? formatDiskBytes(project.disk_bytes) : '';
     const rel = formatRelativeTime(project.updated);
-    if (rel) stats.append(el('span', null, rel));
+    if (diskSize || rel) {
+      const meta = el('span', 'h3cl-stats-meta');
+      if (diskSize) meta.append(el('span', 'h3cl-size', diskSize));
+      if (rel) meta.append(el('span', null, rel));
+      stats.append(meta);
+    }
 
     const actions = el('div', 'h3cl-actions');
     if (isTrashed) {
@@ -1724,12 +1826,7 @@ export class LibraryManager {
   onKeydown(event) {
     event.stopPropagation();
     const target = event.target;
-    if (event.key === 'Escape') {
-      event.preventDefault();
-      if (this.hasSubState()) this.dismissSubState();
-      else this.close();
-      return;
-    }
+    if (event.key === 'Escape') return;
     if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && String(event.key ?? '').toLowerCase() === 'k') {
       event.preventDefault();
       this.close();

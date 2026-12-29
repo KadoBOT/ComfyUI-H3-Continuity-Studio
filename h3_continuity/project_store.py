@@ -1615,17 +1615,30 @@ def referenced_takes(sequence) -> set[str]:
 def _native_workflow_sequences() -> tuple[set[str], str | None]:
     """Scan saved ComfyUI workflows under user/*/workflows/**/*.json for referenced H3C_Timeline sequences.
 
-    Returns (set_of_normcase_sequences, unreadable_filename_or_None).
+    Returns (set_of_normcase_sequences, unreadable_filename_or_error_reason_or_None).
     """
     sequences: set[str] = set()
     try:
         user_dir = folder_paths.get_user_directory()
     except Exception:
-        return sequences, None
-    if not user_dir or not os.path.isdir(user_dir):
-        return sequences, None
-    for path in Path(user_dir).glob("*/workflows/**/*.json"):
-        if not path.is_file():
+        return sequences, "user_directory_unavailable"
+    if not user_dir or (isinstance(user_dir, str) and not user_dir.strip()):
+        return sequences, "user_directory_unavailable"
+    try:
+        if not os.path.isdir(user_dir):
+            return sequences, "user_directory_missing"
+    except OSError:
+        return sequences, "user_directory_unreadable"
+    try:
+        candidates = list(Path(user_dir).glob("*/workflows/**/*.json"))
+    except OSError:
+        return sequences, "workflow_scan_error"
+    for path in candidates:
+        try:
+            is_file = path.is_file()
+        except OSError:
+            return sequences, path.name or "workflow_scan_error"
+        if not is_file:
             continue
         try:
             with open(path, encoding="utf-8-sig") as stream:
@@ -1808,6 +1821,11 @@ def delete_project(project_id, *, delete_media: bool = False) -> dict:
             if delete_media and media_target and os.path.isdir(media_target):
                 shutil.rmtree(media_target)
                 media_deleted = True
+                try:
+                    from . import library_service
+                    library_service.invalidate_disk_bytes_cache(media_target)
+                except Exception:
+                    pass
 
             result = {"ok": True, "id": pid, "media_deleted": media_deleted}
             if delete_media and not media_deleted and media_kept_reason:
@@ -2294,11 +2312,15 @@ def migrate_h3c_projects_if_needed(path: str | None = None) -> int:
                         pass
 
             # 2) Migrate disk h3c_projects/<pid>/{current.json,workflow_snapshot.json,checkpoints/*.json}
-            if os.path.isdir(root):
+            try:
+                root_is_dir = os.path.isdir(root)
+            except OSError:
+                return 0
+            if root_is_dir:
                 try:
                     entries = sorted(os.scandir(root), key=lambda e: e.name)
                 except OSError:
-                    entries = []
+                    return 0
                 for entry in entries:
                     if not entry.is_dir() or entry.name.startswith(("_", ".")):
                         continue

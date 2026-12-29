@@ -39,6 +39,7 @@ const shown = (editor) => findAll(editor.structureEl, (node) => node.getAttribut
 
 test('prompt sections are tabs that show one section at a time and keep the choice across redraws', () => {
   const timeline = editor();
+  timeline.structurePromptButton.click();
   assert.deepEqual(tabs(timeline).map((tab) => tab.getAttribute('title')),
     ['Subjects & references', 'Summary', 'Reference retention', 'Shots', 'Soundscape', 'Background music']);
   assert.equal(shown(timeline).length, 1);
@@ -53,6 +54,7 @@ test('prompt sections are tabs that show one section at a time and keep the choi
 
 test('turning a section tab off clears it, marks the tab empty, and on brings the text back', () => {
   const timeline = editor();
+  timeline.structurePromptButton.click();
   tabs(timeline)[1].click();
   const toggle = () => findAll(shown(timeline)[0], (node) => node.getAttribute?.('role') === 'switch')[0];
   toggle().click();
@@ -65,6 +67,7 @@ test('turning a section tab off clears it, marks the tab empty, and on brings th
 
 test('Clip prompt Sections / Raw text toggle uses compact icon-only segmented buttons with .h3ci-sr and aria-pressed', () => {
   const timeline = editor();
+  timeline.structurePromptButton.click();
   const modeGroup = findAll(timeline.panelEl, (node) => node.classList?.contains('h3ct-prompt-mode'))[0];
   assert.ok(modeGroup, 'segmented icon pill track .h3ct-prompt-mode must exist');
   assert.equal(modeGroup.getAttribute('role'), 'group');

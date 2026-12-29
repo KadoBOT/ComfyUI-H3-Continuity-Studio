@@ -556,6 +556,44 @@ class StoryBackendTest(unittest.TestCase):
         self.assertEqual(out, "Fallback reply")
         self.assertEqual(events, ["take_turn", "complete", "end_turn"])
 
+    def test_http_backend_calls_take_turn_when_raw_free_vram_none_and_comfy_probe_raises(self):
+        import comfy.model_management as model_management
+
+        events = []
+        story_vram.mark_resident("http://127.0.0.1:11434/v1", "qwen3")
+
+        async def fake_take_turn(*args, **kwargs):
+            events.append("take_turn")
+            return object()
+
+        async def fake_complete(*args, **kwargs):
+            events.append("complete")
+            return "Safe turn reply"
+
+        def fake_end_turn(*args, **kwargs):
+            events.append("end_turn")
+
+        local_settings = {
+            "base_url": "http://127.0.0.1:11434/v1",
+            "model": "qwen3",
+            "pictures": False,
+            "thinking": "off",
+            "preferred_backend": "http",
+        }
+        with mock.patch.object(story_vram, "take_turn", side_effect=fake_take_turn), \
+             mock.patch.object(story_vram, "end_turn", side_effect=fake_end_turn), \
+             mock.patch.object(story_vram, "is_server_loaded", mock.AsyncMock(return_value=True)), \
+             mock.patch.object(vram_fit, "raw_free_vram", return_value=None), \
+             mock.patch.object(model_management, "cpu_mode", side_effect=RuntimeError("probe boom")), \
+             mock.patch.object(llm, "complete", side_effect=fake_complete), \
+             self.assertLogs(vram_fit._log, level="WARNING") as logs:
+            out = asyncio.run(
+                story_backend.generate_text("sys", "usr", settings=local_settings, comfy=_FakeComfy())
+            )
+        self.assertEqual(out, "Safe turn reply")
+        self.assertEqual(events, ["take_turn", "complete", "end_turn"])
+        self.assertTrue(any("probe boom" in line for line in logs.output))
+
     def test_http_backend_falls_back_to_take_turn_on_toctou_fast_claim_rejection(self):
         events = []
         story_vram.mark_resident("http://127.0.0.1:11434/v1", "qwen3")

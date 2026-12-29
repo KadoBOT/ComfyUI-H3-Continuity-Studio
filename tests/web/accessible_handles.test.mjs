@@ -214,6 +214,46 @@ test('shared accessible slider helper supports keyboard nudging, Shift slide, bo
   assert.equal(formatTimecode(36, 192, 24), '00:01:12 (frame 36 of 192)');
 });
 
+test('shared accessible slider helper supports vertical orientation and preserves it across keyboard and stepper updates', () => {
+  setupDom();
+  let gain = 0;
+  const verticalEl = document.createElement('div');
+  document.body.append(verticalEl);
+  attachAccessibleSlider(verticalEl, {
+    handleKey: 'unit-vertical-gain',
+    label: 'Audio gain',
+    orientation: 'vertical',
+    hintKind: 'audioGain',
+    getMin: () => -36,
+    getMax: () => 12,
+    getValue: () => gain,
+    step: 1,
+    coarseStep: 6,
+    formatValue: (v) => `${v >= 0 ? '+' : ''}${v} dB`,
+    onStep: (delta) => { gain = Math.max(-36, Math.min(12, gain + delta)); },
+  });
+
+  assert.equal(verticalEl.getAttribute('role'), 'slider');
+  assert.equal(verticalEl.getAttribute('aria-orientation'), 'vertical');
+
+  keydown(verticalEl, 'ArrowUp');
+  assert.equal(gain, 1);
+  assert.equal(verticalEl.getAttribute('aria-orientation'), 'vertical');
+
+  keydown(verticalEl, 'ArrowDown');
+  assert.equal(gain, 0);
+  assert.equal(verticalEl.getAttribute('aria-orientation'), 'vertical');
+
+  verticalEl.click();
+  const stepper = getActiveHandleStepper();
+  assert.ok(stepper, 'stepper popover opens on vertical slider click');
+  const incBtn = findAll(stepper, (n) => n.tagName === 'BUTTON' && n.dataset.step === 'inc')[0];
+  incBtn.click();
+  assert.equal(gain, 1);
+  assert.equal(verticalEl.getAttribute('aria-orientation'), 'vertical');
+  closeHandleStepper();
+});
+
 test('Classic Timeline: trim, resize, seam slide, patch fade, and playhead handles work via keyboard and single-pointer steppers with focus preserved', () => {
   setupDom();
   const state = {
@@ -458,11 +498,15 @@ test('Expanded Timeline: repeated ArrowRight nudges on audio clip retain focus a
 
   const initialBar = findAll(expanded.audioTrack, (n) => n.classList?.contains('h3cet-audio-clip'))[0];
   assert.ok(initialBar, 'expanded audio clip bar should be rendered');
-  assert.ok(initialBar.dataset.handleKey, 'expanded audio clip bar should expose data-handle-key');
-  const expectedKey = initialBar.dataset.handleKey;
+  assert.equal(initialBar.getAttribute('role'), 'group', 'audio clip bar should be a non-interactive group container');
+  assert.equal(initialBar.getAttribute('tabindex'), null, 'audio clip bar should not be focusable');
+  const initialSelect = findAll(initialBar, (n) => n.classList?.contains('h3cet-audio-select'))[0];
+  assert.ok(initialSelect && initialSelect.tagName === 'BUTTON', 'audio clip bar should have sibling select button');
+  assert.ok(initialSelect.dataset.handleKey, 'audio clip select button should expose data-handle-key');
+  const expectedKey = initialSelect.dataset.handleKey;
 
-  initialBar.focus();
-  assert.equal(document.activeElement, initialBar);
+  initialSelect.focus();
+  assert.equal(document.activeElement, initialSelect);
 
   for (let i = 1; i <= 3; i += 1) {
     const active = document.activeElement;
@@ -491,11 +535,14 @@ test('Compact Timeline (AudioLanes): repeated Alt+ArrowRight nudges retain focus
 
   const initialBar = findAll(editor.audioLanes.lanes, (n) => n.classList?.contains('h3ct-audio-clip'))[0];
   assert.ok(initialBar, 'compact audio clip bar should be rendered');
-  assert.ok(initialBar.dataset.handleKey, 'compact audio clip bar should expose data-handle-key');
-  const expectedKey = initialBar.dataset.handleKey;
+  assert.equal(initialBar.getAttribute('role'), 'group');
+  const initialSelect = findAll(initialBar, (n) => n.classList?.contains('h3ct-audio-select'))[0];
+  assert.ok(initialSelect && initialSelect.tagName === 'BUTTON', 'compact audio clip should expose sibling select button');
+  assert.ok(initialSelect.dataset.handleKey, 'compact audio clip select button should expose data-handle-key');
+  const expectedKey = initialSelect.dataset.handleKey;
 
-  initialBar.focus();
-  assert.equal(document.activeElement, initialBar);
+  initialSelect.focus();
+  assert.equal(document.activeElement, initialSelect);
 
   for (let i = 1; i <= 3; i += 1) {
     const active = document.activeElement;
@@ -629,12 +676,14 @@ test('Expanded and Compact timelines: Delete/Backspace on focused audio clip rem
   expanded.render();
 
   const bars = findAll(expanded.audioTrack, (n) => n.classList?.contains('h3cet-audio-clip'));
+  const selects = findAll(expanded.audioTrack, (n) => n.classList?.contains('h3cet-audio-select'));
   assert.equal(bars.length, 2);
-  bars[0].focus();
+  assert.equal(selects.length, 2);
+  selects[0].focus();
 
   const undoBefore = host.getUndoCount();
-  const del1 = keydown(bars[0], 'Delete');
-  assert.equal(del1.prevented, true, 'Delete prevented on expanded audio bar');
+  const del1 = keydown(selects[0], 'Delete');
+  assert.equal(del1.prevented, true, 'Delete prevented on expanded audio select button');
   assert.equal(del1.stopped, true, 'Delete propagation stopped so Studio.key() never deletes video clip');
   assert.equal(editor.state.boxes.length, 2, 'video boxes remain untouched');
   assert.deepEqual(editor.state.audio_clips.map((c) => c.slot), ['audio2']);
@@ -642,11 +691,12 @@ test('Expanded and Compact timelines: Delete/Backspace on focused audio clip rem
   assert.equal(editor.state.reference_replacements?.audio1, undefined, 'reference_replacements entry cleaned up');
   assert.ok(editor.state.reference_replacements?.audio2, 'other reference_replacements preserved');
   assert.ok(host.getUndoCount() >= undoBefore + 2, 'undoStep recorded before and after commit');
-  assert.equal(document.activeElement?.dataset?.audioSlot, 'audio2', 'focus moves cleanly to remaining audio clip');
+  assert.equal(document.activeElement?.dataset?.audioSlot, 'audio2', 'focus moves cleanly to remaining audio clip select button');
+  assert.equal(document.activeElement?.tagName, 'BUTTON');
 
   // Backspace on the last remaining audio clip moves focus cleanly to audioTrack container
-  const lastBar = document.activeElement;
-  const del2 = keydown(lastBar, 'Backspace');
+  const lastSelect = document.activeElement;
+  const del2 = keydown(lastSelect, 'Backspace');
   assert.equal(del2.prevented, true);
   assert.equal(del2.stopped, true);
   assert.equal(editor.state.boxes.length, 2, 'video boxes still untouched');
@@ -660,10 +710,10 @@ test('Expanded and Compact timelines: Delete/Backspace on focused audio clip rem
     { slot: 'audio3', file: { filename: 'a3.wav' }, title: 'Track 3', start: 0, duration: 2, source_start: 0, source_duration: 4 },
   ];
   editor.commit();
-  const compactBar = findAll(editor.audioLanes.lanes, (n) => n.classList?.contains('h3ct-audio-clip'))[0];
-  assert.ok(compactBar);
-  compactBar.focus();
-  const compactDel = keydown(compactBar, 'Delete');
+  const compactSelect = findAll(editor.audioLanes.lanes, (n) => n.classList?.contains('h3ct-audio-select'))[0];
+  assert.ok(compactSelect);
+  compactSelect.focus();
+  const compactDel = keydown(compactSelect, 'Delete');
   assert.equal(compactDel.prevented, true);
   assert.equal(compactDel.stopped, true);
   assert.equal(editor.state.audio_clips.length, 0);
@@ -690,13 +740,13 @@ test('Read-only mode and unready prompt drafts disable audio keyboard nudging, t
 
   // Unready prompt drafts block nudge, trim, and delete
   editor.promptDraftsReady = () => false;
-  const bar = findAll(expanded.audioTrack, (n) => n.classList?.contains('h3cet-audio-clip'))[0];
+  const audioSelect = findAll(expanded.audioTrack, (n) => n.classList?.contains('h3cet-audio-select'))[0];
   const leftH = findAll(expanded.audioTrack, (n) => n.classList?.contains('h3cet-audio-handle') && n.classList?.contains('left'))[0];
-  keydown(bar, 'ArrowRight');
+  keydown(audioSelect, 'ArrowRight');
   assert.equal(editor.state.audio_clips[0].start, 1.0, 'nudge blocked when prompt drafts unready');
   keydown(leftH, 'ArrowRight');
   assert.equal(editor.state.audio_clips[0].start, 1.0, 'trim blocked when prompt drafts unready');
-  const blockedDel = keydown(bar, 'Delete');
+  const blockedDel = keydown(audioSelect, 'Delete');
   assert.equal(blockedDel.prevented, true, 'Delete still intercepted so video clip is not deleted');
   assert.equal(blockedDel.stopped, true);
   assert.equal(editor.state.audio_clips.length, 1, 'audio clip not deleted when prompt drafts unready');
@@ -705,11 +755,223 @@ test('Read-only mode and unready prompt drafts disable audio keyboard nudging, t
   editor.promptDraftsReady = () => true;
   Object.defineProperty(editor, 'readOnly', { value: ['Rendering'], configurable: true });
   expanded.render();
-  const roBar = findAll(expanded.audioTrack, (n) => n.classList?.contains('h3cet-audio-clip'))[0];
+  const roSelect = findAll(expanded.audioTrack, (n) => n.classList?.contains('h3cet-audio-select'))[0];
   const roHandles = findAll(expanded.audioTrack, (n) => n.classList?.contains('h3cet-audio-handle'));
   assert.equal(roHandles.length, 0, 'trim handles omitted in read-only mode');
-  const roDel = keydown(roBar, 'Delete');
+  const roDel = keydown(roSelect, 'Delete');
   assert.equal(roDel.prevented, true);
   assert.equal(roDel.stopped, true);
   assert.equal(editor.state.audio_clips.length, 1, 'audio clip not deleted in read-only mode');
+
+  // Verify non-nested structure on Classic Timeline .h3ct-box and Expanded Timeline .h3cet-clip-card
+  Object.defineProperty(editor, 'readOnly', { value: [], configurable: true });
+  expanded.active = false;
+  editor.renderTrack();
+  const classicBox = findAll(editor.trackEl, (n) => n.classList?.contains('h3ct-box'))[0];
+  assert.equal(classicBox.getAttribute('role'), 'group');
+  assert.equal(classicBox.getAttribute('tabindex'), null);
+  const classicSelect = findAll(classicBox, (n) => n.classList?.contains('h3ct-box-select'))[0];
+  assert.equal(classicSelect?.tagName, 'BUTTON');
+  assert.equal(classicSelect?.getAttribute('aria-pressed'), 'true');
+  const classicSlider = findAll(classicBox, (n) => n.getAttribute?.('role') === 'slider')[0];
+  assert.ok(classicSlider && classicSlider.parentNode === classicBox, 'classic slider is sibling of select button');
+
+  expanded.active = true;
+  expanded.render();
+  const expCard = findAll(expanded.videoGrid, (n) => n.classList?.contains('h3cet-clip-card'))[0];
+  assert.equal(expCard.getAttribute('role'), 'group');
+  assert.equal(expCard.getAttribute('tabindex'), null);
+  const expSelect = findAll(expCard, (n) => n.classList?.contains('h3cet-clip-select'))[0];
+  assert.equal(expSelect?.tagName, 'BUTTON');
+  assert.equal(expSelect?.getAttribute('aria-pressed'), 'true');
+  const expHandle = findAll(expCard, (n) => n.classList?.contains('h3cet-edge-handle'))[0];
+  assert.ok(expHandle && expHandle.parentNode === expCard, 'expanded edge handle is sibling of select button');
+});
+
+test('Expanded Timeline: range handles and ruler edges expose accessible sliders, clamp bounds, preserve focus, open steppers, and honor guards', () => {
+  setupDom();
+  const state = {
+    version: 1,
+    prompt: 'Range handles',
+    boxes: [
+      { id: 'r1', frames: 48, exact: true, prompt: 'Clip 1', seed: 1, cut: true },
+      { id: 'r2', frames: 48, exact: true, prompt: 'Clip 2', seed: 2, cut: true },
+    ],
+  };
+  const { editor } = makeEditor(state);
+  const expanded = new ExpandedTimeline(editor);
+  editor.expandedTimeline = expanded;
+  expanded.active = true;
+  document.body.append(expanded.root);
+
+  // 1. Active [In, Out] range handles
+  editor.setRange(10, 40);
+  const inHandle = findAll(expanded.rulerBgLayer, (n) => n.classList?.contains('h3cet-range-handle') && n.classList?.contains('in'))[0];
+  const outHandle = findAll(expanded.rulerBgLayer, (n) => n.classList?.contains('h3cet-range-handle') && n.classList?.contains('out'))[0];
+  assert.ok(inHandle && outHandle, 'both range handles rendered');
+  assertSliderAria(inHandle, 'expanded range In');
+  assertSliderAria(outHandle, 'expanded range Out');
+  assert.equal(inHandle.dataset.handleKey, 'expanded-range-in');
+  assert.equal(outHandle.dataset.handleKey, 'expanded-range-out');
+  assert.equal(inHandle.getAttribute('aria-describedby'), 'h3c-handle-hint-range');
+  assert.equal(outHandle.getAttribute('aria-describedby'), 'h3c-handle-hint-range');
+  assert.ok(document.getElementById('h3c-handle-hint-range')?.textContent.includes('Arrow'));
+  assert.equal(inHandle.getAttribute('aria-valuemin'), '0');
+  assert.equal(inHandle.getAttribute('aria-valuemax'), '39');
+  assert.equal(inHandle.getAttribute('aria-valuenow'), '10');
+  assert.equal(outHandle.getAttribute('aria-valuemin'), '11');
+  assert.equal(outHandle.getAttribute('aria-valuemax'), '96');
+  assert.equal(outHandle.getAttribute('aria-valuenow'), '40');
+
+  inHandle.focus();
+  keydown(inHandle, 'ArrowRight');
+  assert.equal(editor.rangeIn, 11);
+  assert.equal(document.activeElement?.dataset?.handleKey, 'expanded-range-in', 'focus preserved on Range In handle');
+  assert.equal(document.activeElement?.getAttribute('aria-valuenow'), '11');
+
+  keydown(document.activeElement, 'PageUp');
+  assert.equal(editor.rangeIn, 21);
+
+  // End on Range In clamps to rangeOut - 1 without collapsing rangeOut
+  keydown(document.activeElement, 'End');
+  assert.equal(editor.rangeIn, 39);
+  assert.equal(editor.rangeOut, 40, 'rangeOut preserved when Range In hits max bound');
+
+  // Home on Range Out clamps to rangeIn + 1 without collapsing rangeIn
+  const liveOut = findAll(expanded.rulerBgLayer, (n) => n.classList?.contains('h3cet-range-handle') && n.classList?.contains('out'))[0];
+  liveOut.focus();
+  keydown(liveOut, 'Home');
+  assert.equal(editor.rangeOut, 40);
+  assert.equal(editor.rangeIn, 39, 'rangeIn preserved when Range Out hits min bound');
+
+  keydown(document.activeElement, 'PageUp');
+  assert.equal(editor.rangeOut, 50);
+
+  // Single-pointer inline stepper works on range handle
+  closeHandleStepper();
+  const stepperTarget = findAll(expanded.rulerBgLayer, (n) => n.classList?.contains('h3cet-range-handle') && n.classList?.contains('out'))[0];
+  stepperTarget.click();
+  const rangeStepper = getActiveHandleStepper();
+  assert.ok(rangeStepper, 'inline stepper opens on range handle click');
+  const incBtn = findAll(rangeStepper, (n) => n.tagName === 'BUTTON' && n.dataset.step === 'inc')[0];
+  incBtn.click();
+  assert.equal(editor.rangeOut, 51);
+  assert.equal(getActiveHandleStepper(), rangeStepper, 'stepper remains open after range re-render');
+  keydown(stepperTarget, 'Escape');
+  assert.equal(getActiveHandleStepper(), null);
+
+  // 2. Single-bound ruler edge (In-only)
+  editor.clearRange();
+  editor.setRangeIn(15);
+  const inEdge = findAll(expanded.rulerBgLayer, (n) => n.classList?.contains('h3cet-ruler-edge') && n.classList?.contains('is-in'))[0];
+  assert.ok(inEdge, 'In-only ruler edge rendered');
+  assertSliderAria(inEdge, 'expanded ruler edge In');
+  assert.equal(inEdge.dataset.handleKey, 'expanded-range-in');
+  assert.equal(inEdge.getAttribute('aria-describedby'), 'h3c-handle-hint-range');
+  inEdge.focus();
+  keydown(inEdge, 'ArrowRight');
+  assert.equal(editor.rangeIn, 16);
+  assert.equal(document.activeElement?.dataset?.handleKey, 'expanded-range-in', 'focus preserved on In ruler edge');
+
+  closeHandleStepper();
+  document.activeElement.click();
+  const edgeStepper = getActiveHandleStepper();
+  assert.ok(edgeStepper, 'inline stepper opens on ruler edge click');
+  const coarseInc = findAll(edgeStepper, (n) => n.tagName === 'BUTTON' && n.dataset.step === 'coarse-inc')[0];
+  coarseInc.click();
+  assert.equal(editor.rangeIn, 26);
+  closeHandleStepper();
+
+  // 3. Single-bound ruler edge (Out-only)
+  editor.clearRange();
+  editor.setRangeOut(60);
+  const outEdge = findAll(expanded.rulerBgLayer, (n) => n.classList?.contains('h3cet-ruler-edge') && n.classList?.contains('is-out'))[0];
+  assert.ok(outEdge, 'Out-only ruler edge rendered');
+  assertSliderAria(outEdge, 'expanded ruler edge Out');
+  assert.equal(outEdge.dataset.handleKey, 'expanded-range-out');
+  outEdge.focus();
+  keydown(outEdge, 'ArrowLeft');
+  assert.equal(editor.rangeOut, 59);
+  assert.equal(document.activeElement?.dataset?.handleKey, 'expanded-range-out', 'focus preserved on Out ruler edge');
+  closeHandleStepper();
+
+  // 4. Guards: unready prompt drafts and read-only mode disable stepping and stepper popover
+  editor.promptDraftsReady = () => false;
+  expanded.render();
+  const guardedEdge = findAll(expanded.rulerBgLayer, (n) => n.classList?.contains('h3cet-ruler-edge') && n.classList?.contains('is-out'))[0];
+  assert.equal(guardedEdge.getAttribute('aria-disabled'), 'true');
+  keydown(guardedEdge, 'ArrowLeft');
+  assert.equal(editor.rangeOut, 59, 'keyboard stepping blocked when prompt drafts unready');
+  guardedEdge.click();
+  assert.equal(getActiveHandleStepper(), null, 'stepper popover blocked when prompt drafts unready');
+
+  editor.promptDraftsReady = () => true;
+  Object.defineProperty(editor, 'readOnly', { value: ['Rendering'], configurable: true });
+  expanded.render();
+  const roEdge = findAll(expanded.rulerBgLayer, (n) => n.classList?.contains('h3cet-ruler-edge') && n.classList?.contains('is-out'))[0];
+  assert.equal(roEdge.getAttribute('aria-disabled'), 'true');
+  keydown(roEdge, 'ArrowLeft');
+  assert.equal(editor.rangeOut, 59, 'keyboard stepping blocked in read-only mode');
+  roEdge.click();
+  assert.equal(getActiveHandleStepper(), null, 'stepper popover blocked in read-only mode');
+});
+
+test('Expanded Timeline: SVG memory bus pills expose accessible button semantics, keyboard activation, and 24px handle target CSS', () => {
+  setupDom();
+  const state = {
+    version: 1,
+    prompt: 'Bus pills',
+    boxes: [
+      { id: 'b1', frames: 48, exact: true, prompt: 'Scene start', seed: 1, cut: true },
+      { id: 'b2', frames: 48, exact: true, prompt: 'Same scene', seed: 2, cut: true, memory: 'scene' },
+    ],
+  };
+  const { editor } = makeEditor(state);
+  const expanded = new ExpandedTimeline(editor);
+  editor.expandedTimeline = expanded;
+  expanded.active = true;
+  document.body.append(expanded.root);
+  editor.select(1);
+
+  assert.equal(expanded.topMemSvg.getAttribute('aria-hidden'), null, 'topMemSvg must not hide interactive bus pills with aria-hidden');
+  const pill = findAll(expanded.topMemSvg, (n) => n.classList?.contains('h3cet-bus-pill') && n.style.display !== 'none')[0];
+  assert.ok(pill, 'visible memory bus pill rendered');
+  assert.equal(pill.getAttribute('role'), 'button');
+  assert.equal(pill.getAttribute('tabindex'), '0');
+  const ariaLabel = pill.getAttribute('aria-label');
+  assert.ok(ariaLabel && ariaLabel.length > 0, 'bus pill has non-empty aria-label');
+  const titleEl = findAll(pill, (n) => n.tagName?.toLowerCase() === 'title')[0];
+  assert.equal(ariaLabel, titleEl?.textContent, 'bus pill aria-label matches title text');
+
+  const opened = [];
+  expanded.openClipComposer = (idx) => { opened.push(idx); };
+
+  const enterRes = keydown(pill, 'Enter');
+  assert.equal(enterRes.prevented, true, 'Enter prevents default on bus pill');
+  assert.equal(enterRes.stopped, true, 'Enter stops propagation on bus pill');
+  assert.deepEqual(opened, [1]);
+
+  const spaceRes = keydown(pill, ' ');
+  assert.equal(spaceRes.prevented, true, 'Space prevents default on bus pill');
+  assert.equal(spaceRes.stopped, true, 'Space stops propagation so playback shortcut is not triggered');
+  assert.deepEqual(opened, [1, 1]);
+
+  // Verify focus-visible and 24px ::before hit-area CSS rules
+  const handleCss = document.getElementById('h3c-accessible-handle-style')?.textContent ?? '';
+  assert.match(handleCss, /\.h3cet-range-handle:focus-visible/);
+  assert.match(handleCss, /\.h3cet-ruler-edge:focus-visible/);
+  assert.match(handleCss, /\.h3cet-range-handle:focus-visible::after/);
+  assert.match(handleCss, /\.h3cet-ruler-edge:focus-visible::after/);
+
+  const hitRect = findAll(pill, (n) => n.tagName?.toLowerCase() === 'rect' && n.classList?.contains('h3cet-bus-pill-hit'))[0];
+  assert.ok(hitRect, 'bus pill includes transparent 24px hit-target rect');
+  assert.equal(hitRect.getAttribute('height'), '24', 'bus pill hit-target rect height is 24px');
+
+  const expandedCss = document.getElementById('h3cet-style')?.textContent ?? '';
+  assert.match(expandedCss, /\.h3cet-bus-pill:focus-visible\s+rect:not\(\.h3cet-bus-pill-hit\)\s*\{[^}]*stroke:/);
+  assert.match(expandedCss, /\.h3cet-ruler-edge::before\s*\{[^}]*width:\s*var\(--h3c-target-min,\s*24px\)/);
+  assert.match(expandedCss, /\.h3cet-range-handle::before\s*\{[^}]*width:\s*var\(--h3c-target-min,\s*24px\)/);
+  assert.match(expandedCss, /\.h3cet-audio-handle\s*\{[^}]*width:\s*min\(var\(--h3c-target-min,\s*24px\),\s*35%\)/);
+  assert.match(expandedCss, /\.h3cet-audio-handle\.left::after\s*\{[^}]*left:\s*3px/);
+  assert.match(expandedCss, /\.h3cet-audio-handle\.right::after\s*\{[^}]*right:\s*3px/);
 });

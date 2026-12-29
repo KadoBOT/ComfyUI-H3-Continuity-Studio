@@ -37,6 +37,8 @@ def context_noise_delta(vae, source_video, context_frames, amplitude=0.4, seed=0
     """E(noisy) - E(clean) of the source's last `context_frames` decoded frames, after PrefixStream's paired context
     noise: adding it to the carried latent changes it by the noise's effect alone, without the VAE's round-trip error.
     The noise is seeded, so the same source gives the same delta."""
+    if type(vae).__name__ == "CalibratedVAEWrapper" and hasattr(vae, "_vae"):
+        vae = vae._vae
     images = vae.decode(source_video[:1])
     clean = images.reshape(-1, *images.shape[-3:])[-context_frames:, ..., :3].float()
     noise = torch.randn(clean.shape, generator=torch.Generator().manual_seed(seed)).to(clean)

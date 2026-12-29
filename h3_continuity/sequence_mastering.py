@@ -101,6 +101,16 @@ def normalize_options(
         raise ValueError(
             f"H3 Timeline: color_match must be one of {', '.join(repr(m) for m in COLOR_MATCH_MODES)}"
         )
+    if isinstance(lp, str):
+        lp_norm = lp.strip().lower()
+        if lp_norm in (
+            "streaming_14", "podcast_16", "broadcast_24", "custom",
+            "none", "disabled", "-14", "-14_lufs", "youtube", "streaming",
+            "-16", "-16_lufs", "podcast", "mobile", "-24", "-24_lufs",
+            "broadcast", "ebu_r128", "r128",
+        ):
+            # Handled by delivery.py loudness normalization to avoid double normalization.
+            lp = "off"
     if not isinstance(lp, str) or lp not in LOUDNESS_PRESETS:
         raise ValueError(
             f"H3 Timeline: loudness_preset must be one of {', '.join(repr(p) for p in LOUDNESS_PRESETS)}"

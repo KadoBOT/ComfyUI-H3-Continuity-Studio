@@ -1,5 +1,6 @@
 // Timeline-wide settings for long continuing chains: the Timeline keys context_noise, continuation_guide,
-// audio_feather, audio_continuation and video_slices, as h3_continuity/timeline.py reads them. A default is never written.
+// audio_feather, audio_continuation, vae_calibrator_strength and video_slices, as h3_continuity/timeline.py reads them.
+// A default is never written.
 const MAX_FEATHER = 16;
 const slotNumber = (slot) => Number(slot.slice('video'.length));
 
@@ -25,7 +26,7 @@ function checkbox(onChange) {
 }
 
 function select(options, onChange) {
-  const input = el('select');
+  const input = el('select', 'h3ct-select');
   for (const [value, label] of options) {
     const option = el('option', null, label);
     option.value = value;
@@ -58,10 +59,18 @@ export class ChainSettings {
       this.featherInput.value = String(ticks);
       this.set('audio_feather', ticks || undefined);
     });
+    this.vaeCalibratorInput = el('input', 'h3ct-number');
+    Object.assign(this.vaeCalibratorInput, {type: 'number', min: '0', max: '1', step: '0.05'});
+    this.vaeCalibratorInput.addEventListener('change', () => {
+      const raw = Number(this.vaeCalibratorInput.value);
+      const strength = Number.isFinite(raw) ? Math.min(1, Math.max(0, Math.round(raw * 1000) / 1000)) : 0;
+      this.vaeCalibratorInput.value = String(strength);
+      this.set('vae_calibrator_strength', strength > 0 ? strength : undefined);
+    });
     this.slicesEl = el('div');
     this.root.append(el('summary', null, 'Long continuing chains'),
       el('p', 'h3ct-hint', 'These apply to every continuing clip; a split video, to every clip that mentions it. '
-        + 'Changing noise, guide, audio continuation or feather marks those clips as changed until they render again. A split changes only '
+        + 'Changing noise, guide, audio continuation, feather, or VAE calibrator marks affected clips as changed until they render again. A split changes only '
         + 'the video they receive, which the Studio cannot see: rendered clips still show as rendered, and Run in the '
         + 'graph renders them again.'),
       field('Context noise', 'Adds fading noise to the frames each continuing clip carries, so fine texture builds up '
@@ -74,6 +83,9 @@ export class ChainSettings {
       this.audioContinuationInput),
       field('Audio feather', 'The last carried audio regenerates over this many ticks of 25 ms, rising from frozen to '
         + 'free. 0 keeps all carried audio frozen (freeze mode only).', this.featherInput, el('span', 'h3ct-hint', 'ticks of 25 ms, 0–16')),
+      field('VAE round-trip calibrator', 'Applies the trained inverse round-trip calibrator (0.0–1.0) to pixel re-encodes '
+        + '(composited tails, bridges, flatten, imported clips) and Studio continuous export. 0 disables it.',
+      this.vaeCalibratorInput, el('span', 'h3ct-hint', '0–1, default 0')),
       this.slicesEl);
   }
 
@@ -97,6 +109,7 @@ export class ChainSettings {
     this.audioContinuationInput.value = state.audio_continuation === 'guide' ? 'guide' : 'freeze';
     this.featherInput.disabled = state.audio_continuation === 'guide';
     if (document.activeElement !== this.featherInput) this.featherInput.value = String(state.audio_feather ?? 0);
+    if (document.activeElement !== this.vaeCalibratorInput) this.vaeCalibratorInput.value = String(state.vae_calibrator_strength ?? 0);
     const listed = state.video_slices ?? [];
     const connected = (this.editor.host.connected().videos ?? []).filter((ref) => !ref.problem).map((ref) => ref.name);
     const slots = [...new Set([...connected, ...listed])].sort((a, b) => slotNumber(a) - slotNumber(b));

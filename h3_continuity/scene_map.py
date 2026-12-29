@@ -589,7 +589,10 @@ class H3C_SceneMap(io.ComfyNode):
         )
 
     @classmethod
-    def fingerprint_inputs(cls, image='', layout='', megapixels=1.0, background=None):
+    def fingerprint_inputs(cls, image=None, layout=None, megapixels=None, background=None, **kwargs):
+        if image is None:
+            return float('nan')
+
         def _compute():
             try:
                 stamp = os.path.getmtime(image_path(image))

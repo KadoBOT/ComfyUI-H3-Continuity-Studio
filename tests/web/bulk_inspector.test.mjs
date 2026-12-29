@@ -1,0 +1,869 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { installDom, findAll } from './fake_dom.mjs';
+import { TimelineEditor } from '../../web/h3c_timeline_editor.mjs';
+import { openBatchRenderDialog } from '../../web/h3c_batch_render.mjs';
+import { EditHistory } from '../../web/h3c_history.mjs';
+import * as model from '../../web/h3c_timeline_model.mjs';
+import * as tracks from '../../web/h3c_tracks.mjs';
+import {
+  ATTRIBUTE_GROUPS,
+  extractClipAttributes,
+  summarizeBulkSelection,
+  applyBulkFrames,
+  applyBulkExact,
+  applyBulkJoin,
+  applyPasteAttributes,
+  openPasteAttributesDialog,
+} from '../../web/h3c_bulk_inspector.mjs';
+import { getActiveModalLayers } from '../../web/h3c_focus_trap.mjs';
+import { FLF_REFMODS_COPY } from '../../web/h3c_copy.mjs';
+import { Studio } from '../../web/h3c_studio.mjs';
+
+function setupDom() {
+  installDom();
+  const body = document.createElement('body');
+  document.body = body;
+  const proto = Object.getPrototypeOf(body);
+  proto.showModal ??= function showModal() { this.open = true; };
+  proto.close ??= function close(value) {
+    if (value !== undefined) this.returnValue = String(value);
+    if (!this.open) return;
+    this.open = false;
+    this.dispatchEvent({ type: 'close', bubbles: false, preventDefault() {}, stopPropagation() {} });
+  };
+  proto.focus ??= function focus() { document.activeElement = this; };
+  proto.getBoundingClientRect ??= () => ({ left: 0, top: 0, right: 900, bottom: 100, width: 900, height: 100 });
+  if (!('validity' in proto)) Object.defineProperty(proto, 'validity', { get: () => ({ valid: true }) });
+  proto.querySelectorAll ??= function querySelectorAll(selector) {
+    if (selector === 'button') return findAll(this, (n) => n.tagName === 'BUTTON');
+    return [];
+  };
+  proto.querySelector ??= () => null;
+  proto.matches ??= () => false;
+  proto.setCustomValidity ??= () => {};
+  proto.pause ??= () => {};
+  proto.load ??= () => {};
+  proto.play ??= () => Promise.resolve();
+  const origCreate = document.createElement.bind(document);
+  document.createElement = function (...args) {
+    const node = origCreate(...args);
+    if (node.style && typeof node.style.removeProperty !== 'function') {
+      node.style.removeProperty = (k) => { delete node.style[k]; };
+      node.style.setProperty ??= (k, v) => { node.style[k] = v; };
+    }
+    return node;
+  };
+  return body;
+}
+
+function makeHistoryEditor(doc, hostOverrides = {}) {
+  setupDom();
+  let text = JSON.stringify(doc);
+  let editor = null;
+  const calls = { undoStep: 0, writes: 0, queueSteps: [], preflightOpts: [] };
+  const rawHistory = new EditHistory(text);
+  const history = {
+    get index() { return rawHistory.index; },
+    get entries() { return rawHistory.entries; },
+    undo() {
+      const prev = rawHistory.jump(rawHistory.index - 1);
+      if (prev == null) return false;
+      text = prev;
+      editor?.load();
+      return true;
+    },
+    redo() {
+      const next = rawHistory.jump(rawHistory.index + 1);
+      if (next == null) return false;
+      text = next;
+      editor?.load();
+      return true;
+    },
+  };
+  const host = {
+    get text() { return text; },
+    read: () => text,
+    write: (value) => {
+      text = value;
+      calls.writes += 1;
+      rawHistory.record(value, 'Edit', 'active-group');
+    },
+    context: () => 22,
+    connected: () => ({ images: [], audios: [] }),
+    viewUrl: (file) => `/view?filename=${file.filename}`,
+    changed() {},
+    hasVideo: () => true,
+    feeding: () => false,
+    undoStep: () => {
+      calls.undoStep += 1;
+      rawHistory.endGroup();
+    },
+    refresh: async () => {},
+    queue: async () => {},
+    queueSteps: async (steps) => { calls.queueSteps.push(steps); },
+    listLoras: async () => ['style_a.safetensors', 'style_b.safetensors'],
+    ...hostOverrides,
+  };
+  editor = new TimelineEditor(host);
+  editor.loraChoices = ['style_a.safetensors', 'style_b.safetensors'];
+  return { editor, host, history, calls };
+}
+
+const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+function makeFiveClipDoc() {
+  return {
+    version: 1,
+    prompt: '',
+    boxes: [
+      { id: 'b1', frames: 73, cut: true, prompt: 'Clip 1 prompt', beat: 'Beat 1', seed: 101, memory: 'off', first: 'image1', last: '' },
+      { id: 'b2', frames: 68, cut: false, prompt: 'Clip 2 prompt', beat: 'Beat 2', seed: 202, memory: 'scene', seed_mode: 'randomize', flf_refmods: true, lora_overrides: [{ name: 'style_a.safetensors', strength_model: 0.8, enabled: true }], first: '', last: '' },
+      { id: 'b3', frames: 85, cut: true, prompt: 'Clip 3 prompt', beat: 'Beat 3', seed: 303, memory: 'scene', exact: true, first: '', last: '' },
+      { id: 'b4', frames: 68, cut: false, prompt: 'Clip 4 prompt', beat: 'Beat 4', seed: 404, memory: 'scene_tail', first: '', last: '' },
+      { id: 'b5', frames: 68, cut: false, prompt: 'Clip 5 prompt', beat: 'Beat 5', seed: 505, memory: 'off', first: '', last: '' },
+    ],
+  };
+}
+
+test('selecting 2+ clips switches renderPanel() to bulk edit mode with accurate shared and Mixed states', () => {
+  const { editor } = makeHistoryEditor(makeFiveClipDoc());
+
+  // Single clip initially: bulk panel hidden, single panel head visible.
+  assert.equal(editor.bulkInspector.root.hidden, true);
+  assert.equal(editor._panelHeadEl.hidden, false);
+
+  // Select 3 clips with differing values (b2, b3, b4).
+  editor.setSelectedIds(['b2', 'b3', 'b4']);
+  assert.equal(editor.bulkInspector.root.hidden, false);
+  assert.equal(editor._panelHeadEl.hidden, true);
+  assert.equal(editor.bulkInspector.titleLabel.textContent, '3 clips selected');
+  assert.equal(editor.bulkInspector.framesInput.placeholder, 'Mixed');
+  assert.equal(editor.bulkInspector.framesInput.value, '');
+  assert.equal(editor.bulkInspector.exactInput.indeterminate, true);
+  assert.equal(editor.bulkInspector.flfInput.indeterminate, true);
+  assert.equal(editor.bulkInspector.joinSelect.value, '__h3c_mixed__');
+  assert.equal(editor.bulkInspector.seedModeSelect.value, '__h3c_mixed__');
+  assert.equal(editor.bulkInspector.memorySelect.value, '__h3c_mixed__');
+  assert.equal(editor.bulkInspector.loraMixedRow.hidden, false);
+
+  // Select 2 clips with matching length, exact, cut, seed_mode, flf_refmods (b4, b5).
+  editor.setSelectedIds(['b4', 'b5']);
+  assert.equal(editor.bulkInspector.titleLabel.textContent, '2 clips selected');
+  assert.equal(editor.bulkInspector.framesInput.value, '68');
+  assert.equal(editor.bulkInspector.framesInput.placeholder, '');
+  assert.equal(editor.bulkInspector.exactInput.indeterminate, false);
+  assert.equal(editor.bulkInspector.exactInput.checked, false);
+  assert.equal(editor.bulkInspector.joinSelect.value, 'continue');
+  assert.equal(editor.bulkInspector.seedModeSelect.value, 'fixed');
+  assert.equal(editor.bulkInspector.flfInput.indeterminate, false);
+  assert.equal(editor.bulkInspector.flfInput.checked, false);
+  assert.equal(editor.bulkInspector.memorySelect.value, '__h3c_mixed__');
+
+  // Clear Selection returns to single-clip inspector.
+  editor.bulkInspector.clearBtn.click();
+  assert.equal(editor.selectedIds.size, 1);
+  assert.equal(editor.bulkInspector.root.hidden, true);
+  assert.equal(editor._panelHeadEl.hidden, false);
+});
+
+test('bulk edits update all eligible selected clips in one undo step and snap to H3 frame grid', () => {
+  const { editor, history } = makeHistoryEditor(makeFiveClipDoc());
+  editor.setSelectedIds(['b2', 'b3', 'b4', 'b5']);
+
+  // Bulk frame length edit: 100 frames snaps to H3 grid (102 for continuing, 107 for fresh/cut)
+  editor.bulkInspector.framesInput.value = '100';
+  editor.bulkInspector.framesInput.fire('change');
+  assert.equal(editor.state.boxes[1].frames, 102); // b2 continuing
+  assert.equal(editor.state.boxes[2].frames, 100); // b3 has exact: true
+  assert.equal(editor.state.boxes[3].frames, 102); // b4 continuing
+  assert.equal(editor.state.boxes[4].frames, 102); // b5 continuing
+  // Prompts, beats, first frames untouched
+  assert.equal(editor.state.boxes[1].prompt, 'Clip 2 prompt');
+  assert.equal(editor.state.boxes[2].beat, 'Beat 3');
+
+  // Single Undo restores ALL 4 clips to their prior frame lengths!
+  assert.equal(history.undo(), true);
+  assert.equal(editor.state.boxes[1].frames, 68);
+  assert.equal(editor.state.boxes[2].frames, 85);
+  assert.equal(editor.state.boxes[3].frames, 68);
+  assert.equal(editor.state.boxes[4].frames, 68);
+
+  // Bulk seed mode, visual memory, FLF2VA, and Roll seeds each take 1 undo step.
+  editor.setSelectedIds(['b2', 'b3', 'b4']);
+  editor.bulkInspector.seedModeSelect.value = 'randomize';
+  editor.bulkInspector.seedModeSelect.fire('change');
+  assert.deepEqual([1, 2, 3].map((i) => editor.state.boxes[i].seed_mode), ['randomize', 'randomize', 'randomize']);
+  assert.equal(history.undo(), true);
+  assert.equal(editor.state.boxes[2].seed_mode, undefined);
+
+  editor.setSelectedIds(['b2', 'b3', 'b4']);
+  editor.bulkInspector.memorySelect.value = 'scene_tail';
+  editor.bulkInspector.memorySelect.fire('change');
+  assert.deepEqual([1, 2, 3].map((i) => editor.state.boxes[i].memory), ['scene_tail', 'scene_tail', 'scene_tail']);
+  assert.equal(history.undo(), true);
+  assert.equal(editor.state.boxes[1].memory, 'scene');
+
+  editor.setSelectedIds(['b2', 'b3', 'b4']);
+  editor.bulkInspector.flfInput.checked = true;
+  editor.bulkInspector.flfInput.fire('change');
+  assert.deepEqual([1, 2, 3].map((i) => Boolean(editor.state.boxes[i].flf_refmods)), [true, true, true]);
+  assert.equal(history.undo(), true);
+  assert.equal(Boolean(editor.state.boxes[2].flf_refmods), false);
+
+  const prevSeeds = [1, 2, 3].map((i) => editor.state.boxes[i].seed);
+  editor.setSelectedIds(['b2', 'b3', 'b4']);
+  editor.bulkInspector.rollSeedsBtn.click();
+  const nextSeeds = [1, 2, 3].map((i) => editor.state.boxes[i].seed);
+  assert.notDeepEqual(nextSeeds, prevSeeds);
+  assert.equal(history.undo(), true);
+  assert.deepEqual([1, 2, 3].map((i) => editor.state.boxes[i].seed), prevSeeds);
+});
+
+test('bulk LoRA add and clear update all eligible selected clips in one undo step', () => {
+  const { editor, history } = makeHistoryEditor(makeFiveClipDoc());
+  editor.setSelectedIds(['b4', 'b5']);
+
+  editor.bulkInspector.loraAddBtn.click();
+  assert.equal(editor.state.boxes[3].lora_overrides?.length, 1);
+  assert.equal(editor.state.boxes[4].lora_overrides?.length, 1);
+  assert.equal(editor.state.boxes[3].lora_overrides[0].name, 'style_a.safetensors');
+  assert.equal(editor.state.boxes[4].lora_overrides[0].name, 'style_a.safetensors');
+
+  assert.equal(history.undo(), true);
+  assert.equal(editor.state.boxes[3].lora_overrides, undefined);
+  assert.equal(editor.state.boxes[4].lora_overrides, undefined);
+});
+
+test('guardrails: skip imported clips on length/exact edits, skip Clip 1 on cut/join, validate continueAfterStack', () => {
+  const doc = {
+    version: 1,
+    prompt: '',
+    boxes: [
+      { id: 'b1', frames: 73, cut: true, prompt: 'p1', seed: 1, layers: [{ id: 'l1', prompt: 'alt', seed: 9 }], switch: { cuts: [{ at: 24, to: 'l1' }], fade: 0, sound: 'screen' } },
+      { id: 'b2', frames: 73, cut: true, prompt: 'p2', seed: 2 },
+      { id: 'b3', frames: 90, cut: true, imported: true, imported_frames: 90, prompt: 'imp', seed: 3 },
+      { id: 'b4', frames: 73, cut: true, prompt: 'p4', seed: 4 },
+    ],
+  };
+  const { editor } = makeHistoryEditor(doc);
+  editor.setSelectedIds(['b1', 'b2', 'b3', 'b4']);
+
+  // Bulk length edit skips imported clip b3 and displays note.
+  editor.bulkInspector.framesInput.value = '107';
+  editor.bulkInspector.framesInput.fire('change');
+  assert.equal(editor.state.boxes[2].frames, 90);
+  assert.equal(editor.state.boxes[3].frames, 107);
+  assert.match(editor.bulkInspector.noticeEl.textContent, /Skipped 1 imported clip/);
+
+  // Bulk exact length edit skips imported clip b3.
+  editor.bulkInspector.exactInput.checked = true;
+  editor.bulkInspector.exactInput.fire('change');
+  assert.equal(Boolean(editor.state.boxes[2].exact), false);
+  assert.equal(Boolean(editor.state.boxes[3].exact), true);
+  assert.match(editor.bulkInspector.noticeEl.textContent, /Skipped 1 imported clip/);
+
+  // Bulk join edit to Continue skips Clip 1 AND keeps b2 as Cut because b1 is a multi-video stack!
+  editor.bulkInspector.joinSelect.value = 'continue';
+  editor.bulkInspector.joinSelect.fire('change');
+  assert.equal(editor.state.boxes[0].cut, true); // Clip 1 skipped
+  assert.equal(editor.state.boxes[1].cut, true); // b2 blocked by continueAfterStack(b1)
+  assert.equal(editor.state.boxes[3].cut, false); // b4 allowed to continue
+  assert.match(editor.bulkInspector.noticeEl.textContent, /Skipped Clip 1/);
+  assert.match(editor.bulkInspector.noticeEl.textContent, /multi-video stack/);
+});
+
+test('readOnly and promptDraftsReady() === false disable bulk controls and block mutations', () => {
+  const roDoc = { ...makeFiveClipDoc(), requires: ['future-feature-99'] };
+  const { editor: roEditor } = makeHistoryEditor(roDoc);
+  roEditor.setSelectedIds(['b2', 'b3']);
+  assert.ok(roEditor.readOnly.length > 0);
+  assert.equal(roEditor.bulkInspector.framesInput.disabled, true);
+  assert.equal(roEditor.bulkInspector.exactInput.disabled, true);
+  assert.equal(roEditor.bulkInspector.joinSelect.disabled, true);
+  assert.equal(roEditor.bulkInspector.seedModeSelect.disabled, true);
+  assert.equal(roEditor.bulkInspector.rollSeedsBtn.disabled, true);
+  assert.equal(roEditor.bulkInspector.memorySelect.disabled, true);
+  assert.equal(roEditor.bulkInspector.flfInput.disabled, true);
+  assert.equal(roEditor.bulkInspector.pasteBtn.disabled, true);
+  assert.equal(roEditor.bulkInspector.duplicateBtn.disabled, true);
+  assert.equal(roEditor.bulkInspector.renderBtn.disabled, true);
+  assert.equal(roEditor.applyBulkMutation(() => true), false);
+
+  const { editor } = makeHistoryEditor(makeFiveClipDoc());
+  editor.setSelectedIds(['b2', 'b3']);
+  editor.promptDraftsReady = () => false;
+  editor.renderPanel();
+  assert.equal(editor.bulkInspector.framesInput.disabled, true);
+  assert.equal(editor.bulkInspector.pasteBtn.disabled, true);
+  assert.equal(editor.applyBulkMutation(() => true), false);
+});
+
+test('Copy Attributes (Ctrl+Shift+C) and Paste Attributes (Ctrl+Shift+V) modal preserve prompts and undo in one step', async () => {
+  const { editor, history } = makeHistoryEditor(makeFiveClipDoc());
+
+  // Select Clip 2 and copy attributes via Ctrl+Shift+C.
+  editor.select(1);
+  editor.root.dispatchEvent({
+    type: 'keydown',
+    key: 'C',
+    ctrlKey: true,
+    shiftKey: true,
+    altKey: false,
+    target: editor.root,
+    preventDefault() {},
+    stopPropagation() {},
+  });
+  assert.ok(editor.attributeClipboard);
+  assert.equal(editor.attributeClipboard.sourceId, 'b2');
+  assert.equal(editor.attributeClipboard.memory, 'scene');
+  assert.equal(editor.attributeClipboard.seed_mode, 'randomize');
+  assert.equal(editor.attributeClipboard.lora_overrides.length, 1);
+
+  // Select Clips 4 and 5 and trigger Paste Attributes via Ctrl+Shift+V.
+  editor.setSelectedIds(['b4', 'b5']);
+  const pastePromise = editor.pasteAttributes();
+  await flush();
+  const dialogs = findAll(document.body, (n) => n.tagName === 'DIALOG' && n.classList.contains('h3cb-paste-dialog'));
+  assert.equal(dialogs.length, 1);
+  const dialog = dialogs[0];
+
+  // Uncheck 'length' and 'join' so only seed_mode, memory, flf_refmods, lora_overrides are pasted.
+  const checkboxes = findAll(dialog, (n) => n.tagName === 'INPUT' && n.type === 'checkbox');
+  const lengthCb = checkboxes.find((c) => c.dataset.group === 'length');
+  const joinCb = checkboxes.find((c) => c.dataset.group === 'join');
+  lengthCb.checked = false;
+  lengthCb.fire('change');
+  joinCb.checked = false;
+  joinCb.fire('change');
+
+  const pasteBtn = findAll(dialog, (n) => n.tagName === 'BUTTON' && n.textContent === 'Paste Attributes')[0];
+  pasteBtn.click();
+  const changed = await pastePromise;
+  assert.equal(changed, true);
+
+  // Verify chosen groups applied to b4 and b5, while prompts/beats/first/last stayed intact.
+  for (const idx of [3, 4]) {
+    assert.equal(editor.state.boxes[idx].memory, 'scene');
+    assert.equal(editor.state.boxes[idx].seed_mode, 'randomize');
+    assert.equal(editor.state.boxes[idx].flf_refmods, true);
+    assert.equal(editor.state.boxes[idx].lora_overrides?.[0]?.name, 'style_a.safetensors');
+  }
+  assert.equal(editor.state.boxes[3].prompt, 'Clip 4 prompt');
+  assert.equal(editor.state.boxes[4].prompt, 'Clip 5 prompt');
+  assert.equal(editor.state.boxes[3].beat, 'Beat 4');
+  assert.equal(editor.state.boxes[4].beat, 'Beat 5');
+
+  // Single Undo restores both b4 and b5.
+  assert.equal(history.undo(), true);
+  assert.equal(editor.state.boxes[3].memory, 'scene_tail');
+  assert.equal(editor.state.boxes[4].memory, 'off');
+  assert.equal(editor.state.boxes[3].lora_overrides, undefined);
+  assert.equal(editor.state.boxes[4].lora_overrides, undefined);
+});
+
+test('Copy/Paste Attributes and multi-clip duplicate() work identically in multi-track mode', async () => {
+  const doc = makeFiveClipDoc();
+  tracks.enableTracks(doc);
+  const { editor, history } = makeHistoryEditor(doc);
+  assert.equal(tracks.enabled(editor.state), true);
+
+  // Copy from Clip 2 and paste onto Clips 4 and 5.
+  editor.select(1);
+  editor.copyAttributes();
+  editor.setSelectedIds(['b4', 'b5']);
+  const changed = await editor.pasteAttributes({ groups: ['memory', 'seed_mode', 'lora_overrides'], skipDialog: true });
+  assert.equal(changed, true);
+  assert.equal(editor.state.boxes[3].memory, 'scene');
+  assert.equal(editor.state.boxes[4].memory, 'scene');
+  assert.equal(editor.state.boxes[3].seed_mode, 'randomize');
+  assert.equal(editor.state.boxes[4].lora_overrides?.[0]?.name, 'style_a.safetensors');
+
+  // Undo paste in one step.
+  assert.equal(history.undo(), true);
+  assert.equal(editor.state.boxes[3].memory, 'scene_tail');
+  assert.equal(editor.state.boxes[4].memory, 'off');
+
+  // Multi-clip duplicate in multi-track mode duplicates all selected clips in timeline order in one undo step.
+  editor.setSelectedIds(['b1', 'b2']);
+  const beforeCount = editor.state.boxes.length;
+  editor.duplicate();
+  assert.equal(editor.state.boxes.length, beforeCount + 2);
+  assert.equal(editor.selectedIds.size, 2);
+  const copies = editor.state.boxes.filter((b) => editor.selectedIds.has(b.id));
+  assert.deepEqual(copies.map((b) => b.prompt), ['Clip 1 prompt', 'Clip 2 prompt']);
+  assert.ok(copies[0].start < copies[1].start);
+
+  assert.equal(history.undo(), true);
+  assert.equal(editor.state.boxes.length, beforeCount);
+});
+
+test('multi-clip duplicate() in single-track mode duplicates selected clips together in timeline order in one undo step', () => {
+  const { editor, history } = makeHistoryEditor(makeFiveClipDoc());
+  editor.setSelectedIds(['b1', 'b3']);
+  editor.duplicate();
+
+  assert.equal(editor.state.boxes.length, 7);
+  // Inserted right after b3 (index 2) at indices 3 and 4 in timeline order.
+  assert.equal(editor.state.boxes[3].prompt, 'Clip 1 prompt');
+  assert.equal(editor.state.boxes[4].prompt, 'Clip 3 prompt');
+  assert.equal(editor.selectedIds.size, 2);
+  assert.equal(editor.selectedIds.has(editor.state.boxes[3].id), true);
+  assert.equal(editor.selectedIds.has(editor.state.boxes[4].id), true);
+
+  assert.equal(history.undo(), true);
+  assert.equal(editor.state.boxes.length, 5);
+});
+
+test('openBatchRenderDialog initialSelectedIds and editor.queueSelected() pre-check only selected clips plus locked continuity dependencies', async () => {
+  const plan = {
+    ok: true,
+    order: ['b1', 'b2', 'b3', 'b4'],
+    unrendered_count: 0,
+    outdated_items: [
+      { key: 'box:b2', kind: 'box', id: 'b2', number: 2, label: 'Clip 2', reason: 'Prompt changed', deferred: false },
+    ],
+    rendered_items: [
+      { key: 'box:b1', kind: 'box', id: 'b1', number: 1, label: 'Clip 1', reason: '', deferred: false },
+      { key: 'box:b3', kind: 'box', id: 'b3', number: 3, label: 'Clip 3', reason: '', deferred: false },
+      { key: 'box:b4', kind: 'box', id: 'b4', number: 4, label: 'Clip 4', reason: '', deferred: false },
+    ],
+    box_meta: {
+      b1: { id: 'b1', number: 1, status: 'done', incompatible_rebuild: false, required_continuations: [], upstream_prerequisites: [], memory_loop_dependents: [] },
+      b2: { id: 'b2', number: 2, status: 'outdated', incompatible_rebuild: true, incompatible_reason: 'Length changed', required_continuations: ['b3'], upstream_prerequisites: [], memory_loop_dependents: [] },
+      b3: { id: 'b3', number: 3, status: 'done', incompatible_rebuild: false, required_continuations: [], upstream_prerequisites: [], memory_loop_dependents: [] },
+      b4: { id: 'b4', number: 4, status: 'done', incompatible_rebuild: false, required_continuations: [], upstream_prerequisites: [], memory_loop_dependents: [] },
+    },
+    layers_meta: [],
+    bridges_meta: [],
+  };
+
+  const { editor, calls } = makeHistoryEditor(makeFiveClipDoc(), {
+    batchPreflight: async (opts) => {
+      calls.preflightOpts.push(opts);
+      return { plan, isUnchanged: () => true };
+    },
+  });
+  editor.status = { ok: true, boxes: [] };
+  editor.stale = false;
+  editor.setSelectedIds(['b2']);
+
+  const queuePromise = editor.queueSelected();
+  await flush();
+  assert.deepEqual(calls.preflightOpts[0], { includeAll: true });
+
+  const dialog = findAll(document.body, (n) => n.tagName === 'DIALOG' && n.classList.contains('h3cb-batch-dialog'))[0];
+  assert.ok(dialog);
+  const cbs = findAll(dialog, (n) => n.tagName === 'INPUT' && n.dataset.key);
+  const byKey = Object.fromEntries(cbs.map((c) => [c.dataset.key, c]));
+
+  // Only b2 is user-selected, b3 is locked required dependent of b2, b1 and b4 remain UNCHECKED!
+  assert.equal(byKey['box:b1'].checked, false);
+  assert.equal(byKey['box:b2'].checked, true);
+  assert.equal(byKey['box:b3'].checked, true);
+  assert.equal(byKey['box:b3'].disabled, true);
+  assert.equal(byKey['box:b4'].checked, false);
+
+  const renderBtn = findAll(dialog, (n) => n.tagName === 'BUTTON' && n.classList.contains('h3cb-btn-primary'))[0];
+  renderBtn.click();
+  await queuePromise;
+
+  assert.equal(calls.queueSteps.length, 1);
+  assert.deepEqual(calls.queueSteps[0].map((s) => s.id), ['b2', 'b3']);
+});
+
+test('expanded timeline _renderControlBar() exposes Copy Attrs, Paste Attrs, and Render Selected buttons', () => {
+  const { editor } = makeHistoryEditor(makeFiveClipDoc());
+  const et = editor.expandedTimeline;
+  editor.setSelectedIds(['b2', 'b3']);
+  et._renderControlBar(editor.state, 1, editor.state.boxes[1]);
+
+  assert.equal(et._ctxCopyAttrsBtn.hidden, false);
+  assert.equal(et._ctxPasteAttrsBtn.hidden, false);
+  assert.equal(et._ctxRenderSelBtn.hidden, false);
+  assert.equal(et._ctxCopyAttrsBtn.disabled, false);
+  assert.equal(et._ctxPasteAttrsBtn.disabled, true); // no clipboard yet
+  assert.equal(et._ctxRenderSelBtn.disabled, false);
+  assert.equal(et._ctxDupBtn.textContent, 'Duplicate (2)');
+
+  editor.copyAttributes();
+  et._renderControlBar(editor.state, 1, editor.state.boxes[1]);
+  assert.equal(et._ctxPasteAttrsBtn.disabled, false);
+});
+
+test('openPasteAttributesDialog traps Tab focus, marks siblings inert, stops keydown propagation, and blocks Studio.key() leaks', async () => {
+  const { editor } = makeHistoryEditor(makeFiveClipDoc());
+  const bgSibling = document.createElement('div');
+  const openerBtn = document.createElement('button');
+  bgSibling.append(openerBtn);
+  document.body.append(bgSibling);
+  openerBtn.focus();
+
+  const clipboard = extractClipAttributes(editor.state, 1);
+  const dialogPromise = openPasteAttributesDialog({
+    clipboard,
+    targetCount: 2,
+    mount: document.body,
+    opener: openerBtn,
+  });
+
+  const dialog = findAll(document.body, (n) => n.tagName === 'DIALOG' && n.classList.contains('h3cb-paste-dialog'))[0];
+  assert.ok(dialog);
+  assert.equal(dialog.getAttribute('aria-modal'), 'true');
+  assert.equal(bgSibling.inert, true);
+  assert.equal(getActiveModalLayers().some((layer) => layer.getContainer?.() === dialog), true);
+
+  // Tab wraps from last focusable (Paste Attributes button) back to first focusable (Close button),
+  // and Shift+Tab wraps from first back to last.
+  const closeBtn = findAll(dialog, (n) => n.tagName === 'BUTTON' && n.classList.contains('h3cb-paste-close'))[0];
+  const pasteBtn = findAll(dialog, (n) => n.tagName === 'BUTTON' && n.classList.contains('h3ct-primary'))[0];
+  assert.equal(document.activeElement, pasteBtn);
+
+  let tabPrevented = false;
+  dialog.dispatchEvent({
+    type: 'keydown',
+    key: 'Tab',
+    shiftKey: false,
+    target: pasteBtn,
+    bubbles: true,
+    preventDefault() { tabPrevented = true; },
+    stopPropagation() {},
+  });
+  assert.equal(tabPrevented, true);
+  assert.equal(document.activeElement, closeBtn);
+
+  let shiftTabPrevented = false;
+  dialog.dispatchEvent({
+    type: 'keydown',
+    key: 'Tab',
+    shiftKey: true,
+    target: closeBtn,
+    bubbles: true,
+    preventDefault() { shiftTabPrevented = true; },
+    stopPropagation() {},
+  });
+  assert.equal(shiftTabPrevented, true);
+  assert.equal(document.activeElement, pasteBtn);
+
+  // Non-Escape keydown inside dialog stops propagation.
+  for (const keyEvt of [
+    { key: ' ', code: 'Space' },
+    { key: 'j', code: 'KeyJ' },
+    { key: 'k', code: 'KeyK' },
+    { key: 'l', code: 'KeyL' },
+    { key: 'Delete', code: 'Delete' },
+    { key: 'v', code: 'KeyV', ctrlKey: true, shiftKey: true },
+  ]) {
+    let stopped = false;
+    dialog.dispatchEvent({
+      type: 'keydown',
+      ...keyEvt,
+      target: pasteBtn,
+      bubbles: false,
+      preventDefault() {},
+      stopPropagation() { stopped = true; },
+    });
+    assert.equal(stopped, true, `expected dialog keydown to stopPropagation for ${keyEvt.key}`);
+  }
+
+  // Studio.key() must not leak Space, J/K/L, Delete, or Ctrl/Cmd+Shift+V while Paste Attributes is open.
+  const leaked = [];
+  const fakeStudio = Object.create(Studio.prototype);
+  fakeStudio.root = bgSibling;
+  fakeStudio.focusManager = null;
+  fakeStudio.host = {
+    editor: {
+      pasteAttributes: () => leaked.push('pasteAttributes'),
+      copyAttributes: () => leaked.push('copyAttributes'),
+      remove: () => leaked.push('remove'),
+      clearRange: () => leaked.push('clearRange'),
+    },
+  };
+  fakeStudio.togglePlayback = () => leaked.push('togglePlayback');
+  fakeStudio.shuttlePlayback = (dir) => leaked.push(`shuttle:${dir}`);
+  fakeStudio.toggleShortcutsDialog = () => leaked.push('shortcuts');
+  fakeStudio.close = () => leaked.push('close');
+
+  for (const keyEvt of [
+    { key: ' ', code: 'Space' },
+    { key: 'j', code: 'KeyJ' },
+    { key: 'k', code: 'KeyK' },
+    { key: 'l', code: 'KeyL' },
+    { key: 'Delete', code: 'Delete' },
+    { key: 'v', code: 'KeyV', ctrlKey: true, shiftKey: true },
+  ]) {
+    let stopped = false;
+    fakeStudio.key({
+      ...keyEvt,
+      target: bgSibling,
+      preventDefault() {},
+      stopPropagation() { stopped = true; },
+    });
+    assert.equal(stopped, true, `expected Studio.key() to stopPropagation for ${keyEvt.key} while Paste Attributes is open`);
+  }
+  assert.deepEqual(leaked, []);
+
+  // Closing via Escape deactivates focus trap, clears inert, and restores opener focus.
+  dialog.dispatchEvent({
+    type: 'keydown',
+    key: 'Escape',
+    target: pasteBtn,
+    bubbles: true,
+    preventDefault() {},
+    stopPropagation() {},
+  });
+  const result = await dialogPromise;
+  assert.equal(result.action, 'cancel');
+  assert.equal(bgSibling.inert, false);
+  assert.equal(getActiveModalLayers().some((layer) => layer.getContainer?.() === dialog), false);
+  assert.equal(document.activeElement, openerBtn);
+});
+
+test('bulk inspector uses FLF_REFMODS_COPY.label consistently across ATTRIBUTE_GROUPS, aria-label, and checkbox label', () => {
+  const { editor } = makeHistoryEditor(makeFiveClipDoc());
+  const flfGroup = ATTRIBUTE_GROUPS.find((g) => g.id === 'flf_refmods');
+  assert.ok(flfGroup);
+  assert.equal(flfGroup.label, FLF_REFMODS_COPY.label);
+  assert.equal(editor.bulkInspector.flfInput.getAttribute('aria-label'), FLF_REFMODS_COPY.label);
+  const labelText = findAll(editor.bulkInspector.flfInput.parentNode, (n) => n.tagName === 'SPAN')
+    .map((n) => n.textContent)
+    .join(' ');
+  assert.equal(labelText, FLF_REFMODS_COPY.label);
+  assert.equal(labelText.includes('FLF2VA'), false);
+});
+
+test('copyAttributes and pasteAttributes emit Studio toasts and announcer messages in single-clip and Expanded Timeline modes', async () => {
+  const doc = {
+    version: 1,
+    prompt: '',
+    boxes: [
+      { id: 'b1', frames: 73, cut: true, prompt: 'Clip 1', seed: 101, memory: 'off' },
+      { id: 'b2', frames: 102, cut: false, prompt: 'Clip 2', seed: 202, memory: 'scene', seed_mode: 'randomize' },
+      { id: 'b3', frames: 90, cut: true, imported: true, imported_frames: 90, prompt: 'Imported clip', seed: 303, memory: 'off' },
+    ],
+  };
+
+  const statusCalls = [];
+  const undoCalls = [];
+  const announced = [];
+  const { editor } = makeHistoryEditor(doc, {
+    showStatusToast: (message, options = {}) => {
+      statusCalls.push({ message, options });
+      studio.showStatusToast(message, options);
+    },
+    hideStatusToast: () => {
+      studio.hideStatusToast();
+    },
+    showUndoToast: (message, options = {}) => {
+      undoCalls.push({ message, options });
+      studio.showUndoToast(message, options);
+    },
+    undo: () => {
+      undoTriggered += 1;
+    },
+  });
+  let undoTriggered = 0;
+  // Save and set up minimal Studio DOM stubs needed for toast & announcer verification
+  const savedGlobals = {
+    docAdd: document.addEventListener,
+    docRemove: document.removeEventListener,
+    window: globalThis.window,
+    innerWidth: globalThis.innerWidth,
+    innerHeight: globalThis.innerHeight,
+    addEventListener: globalThis.addEventListener,
+    removeEventListener: globalThis.removeEventListener,
+    matchMedia: globalThis.matchMedia,
+    MutationObserver: globalThis.MutationObserver,
+    localStorage: globalThis.localStorage,
+  };
+  document.addEventListener ??= () => {};
+  document.removeEventListener ??= () => {};
+  globalThis.window ??= globalThis;
+  globalThis.innerWidth ??= 1440;
+  globalThis.innerHeight ??= 900;
+  globalThis.addEventListener ??= () => {};
+  globalThis.removeEventListener ??= () => {};
+  globalThis.matchMedia ??= () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
+  globalThis.MutationObserver ??= class { observe() {} disconnect() {} };
+  globalThis.localStorage ??= { getItem: () => null, setItem() {} };
+  const studio = new Studio();
+  studio.announcer = {
+    announce(msg, opts) { announced.push({ msg, opts }); },
+  };
+  document.body.append(studio.root);
+
+  try {
+    // Seed an active/paused job in studio.activity to verify transient toasts never clobber it
+    studio.showActivity({ text: 'Generating still batch…', onStop: () => {} });
+    studio._stillBatchActivity = true;
+    studio.stillBatchRetryBtn.hidden = false;
+    assert.equal(studio.activityStopBtn.hidden, false);
+
+    // 1. Empty clipboard paste emits polite statusToast instead of failing silently or clobbering studio.activity
+    editor.select(0);
+    const emptyResult = await editor.pasteAttributes();
+    assert.equal(emptyResult, false);
+    assert.equal(statusCalls.length, 1);
+    assert.match(statusCalls[0].message, /Copy attributes from a clip first/i);
+    assert.equal(studio.statusToast.hidden, false);
+    assert.equal(studio.statusToast.classList.contains('is-error'), false);
+    assert.equal(announced.at(-1)?.opts?.politeness, 'polite');
+    assert.equal(studio._stillBatchActivity, true, 'Transient status toast must not clear _stillBatchActivity');
+    assert.equal(studio.writerMessage.textContent, 'Generating still batch…');
+    assert.equal(studio.activityStopBtn.hidden, false);
+    assert.equal(studio.stillBatchRetryBtn.hidden, false);
+
+    // 2. Copy Attributes in single-clip mode updates bulkInspector AND emits Studio statusToast + announcer
+    assert.equal(editor.bulkInspector.root.hidden, true);
+    editor.select(1);
+    editor.copyAttributes();
+    assert.equal(statusCalls.at(-1)?.message, 'Copied attributes from Clip 2.');
+    assert.equal(editor.bulkInspector.noticeEl.textContent, 'Copied attributes from Clip 2.');
+    assert.equal(studio.statusToastText.textContent, 'Copied attributes from Clip 2.');
+    assert.equal(announced.at(-1)?.msg, 'Copied attributes from Clip 2.');
+    assert.equal(announced.at(-1)?.opts?.politeness, 'polite');
+    assert.equal(studio.writerMessage.textContent, 'Generating still batch…');
+
+    // 3. Paste Attributes in single-clip mode emits Undo toast + announcer
+    editor.select(0);
+    const singleChanged = await editor.pasteAttributes({ groups: ['memory', 'seed_mode'], skipDialog: true });
+    assert.equal(singleChanged, true);
+    assert.equal(undoCalls.at(-1)?.message, 'Pasted attributes onto 1 clip.');
+    assert.equal(studio.undoToast.hidden, false);
+    assert.equal(studio.undoToastText.textContent, 'Pasted attributes onto 1 clip.');
+    assert.equal(announced.at(-1)?.msg, 'Pasted attributes onto 1 clip.');
+    assert.equal(announced.at(-1)?.opts?.politeness, 'polite');
+
+    // 3b. No-op paste (already identical attributes) emits polite "No attributes changed." toast
+    const noopChanged = await editor.pasteAttributes({ groups: ['memory', 'seed_mode'], skipDialog: true });
+    assert.equal(noopChanged, false);
+    assert.equal(statusCalls.at(-1)?.message, 'No attributes changed.');
+    assert.equal(studio.statusToast.hidden, false);
+    assert.equal(studio.statusToast.classList.contains('is-error'), false);
+    assert.equal(studio.statusToastText.textContent, 'No attributes changed.');
+
+    // 4. Paste Attributes in Expanded Timeline mode with compatibility warning emits sticky error statusToast;
+    //    clicking Undo clears both the warning statusToast and BulkInspector.noticeEl while leaving live activity intact.
+    editor.expandedTimeline.active = true;
+    editor.setSelectedIds(['b1', 'b3']);
+    const expandedChanged = await editor.pasteAttributes({ groups: ['length'], skipDialog: true });
+    assert.equal(expandedChanged, true);
+    assert.equal(undoCalls.at(-1)?.message, 'Pasted attributes onto 2 clips.');
+    assert.match(statusCalls.at(-1)?.message ?? '', /Skipped 1 imported clip/i);
+    assert.equal(statusCalls.at(-1)?.options?.error, true);
+    assert.equal(studio.statusToast.hidden, false);
+    assert.equal(studio.statusToast.classList.contains('is-error'), true);
+    assert.equal(studio.statusToastDismissBtn.hidden, false);
+    assert.match(announced.at(-1)?.msg ?? '', /Skipped 1 imported clip/i);
+    assert.match(editor.bulkInspector.noticeEl.textContent, /Skipped 1 imported clip/i);
+    assert.equal(studio.activity.classList.contains('is-error'), false, 'Live activity bar is untouched by warning toast');
+    assert.equal(studio._stillBatchActivity, true);
+
+    studio.undoToastActionBtn.dispatchEvent({ type: 'click', target: studio.undoToastActionBtn, preventDefault() {}, stopPropagation() {} });
+    assert.equal(undoTriggered, 1);
+    assert.equal(studio.undoToast.hidden, true);
+    assert.equal(studio.statusToast.hidden, true, 'Undo clears paired warning statusToast');
+    assert.equal(editor.bulkInspector.noticeEl.hidden, true, 'Undo clears BulkInspector notice');
+    assert.equal(editor.bulkInspector.noticeEl.textContent, '');
+
+    // 5. openPasteAttributesDialog returns cancel immediately when mount is null (no detached showModal error)
+    const nullMountRes = await openPasteAttributesDialog({
+      clipboard: editor.attributeClipboard,
+      targetCount: 1,
+      mount: null,
+    });
+    assert.deepEqual(nullMountRes, { action: 'cancel', groups: [] });
+  } finally {
+    studio.hideActivity();
+    studio.hideStatusToast();
+    studio.hideUndoToast();
+    studio.root.remove?.();
+    editor.destroy();
+    document.addEventListener = savedGlobals.docAdd;
+    document.removeEventListener = savedGlobals.docRemove;
+    globalThis.window = savedGlobals.window;
+    globalThis.innerWidth = savedGlobals.innerWidth;
+    globalThis.innerHeight = savedGlobals.innerHeight;
+    globalThis.addEventListener = savedGlobals.addEventListener;
+    globalThis.removeEventListener = savedGlobals.removeEventListener;
+    globalThis.matchMedia = savedGlobals.matchMedia;
+    globalThis.MutationObserver = savedGlobals.MutationObserver;
+    globalThis.localStorage = savedGlobals.localStorage;
+  }
+});
+
+test('bulk inspector labels pooled LoRA controls per row index and aligns Frames accessible name with visible label', () => {
+  const { editor } = makeHistoryEditor(makeFiveClipDoc());
+  editor.setSelectedIds(['b4', 'b5']);
+
+  // Frames input accessible name must start with its visible label "Frames" (WCAG 2.2 SC 2.5.3).
+  const framesVisibleLabel = findAll(editor.bulkInspector.framesInput.parentNode, (n) => n.tagName === 'SPAN')
+    .map((n) => n.textContent.trim())
+    .join(' ');
+  assert.equal(framesVisibleLabel, 'Frames');
+  const framesAriaLabel = editor.bulkInspector.framesInput.getAttribute('aria-label') ?? '';
+  assert.equal(framesAriaLabel, 'Frames (bulk)');
+  assert.equal(framesAriaLabel.startsWith(framesVisibleLabel), true);
+
+  // Add two shared LoRA rows and confirm row-indexed aria-labels on toggle and select (WCAG 2.2 SC 4.1.2).
+  editor.bulkInspector.loraAddBtn.click();
+  editor.bulkInspector.loraAddBtn.click();
+  const toggles = findAll(editor.bulkInspector.loraListEl, (n) => n.classList.contains('h3ct-lora-toggle'));
+  const selects = findAll(editor.bulkInspector.loraListEl, (n) => n.classList.contains('h3ct-lora-select'));
+  assert.equal(toggles.length, 2);
+  assert.equal(selects.length, 2);
+  assert.equal(toggles[0].getAttribute('aria-label'), 'Enable shared LoRA 1');
+  assert.equal(selects[0].getAttribute('aria-label'), 'Shared LoRA 1 model');
+  assert.equal(toggles[1].getAttribute('aria-label'), 'Enable shared LoRA 2');
+  assert.equal(selects[1].getAttribute('aria-label'), 'Shared LoRA 2 model');
+
+  // Remove the first LoRA row and confirm pooled row labels refresh to index 1 (no stale index 2).
+  const removeBtns = findAll(editor.bulkInspector.loraListEl, (n) => n.tagName === 'BUTTON' && n.textContent === 'Remove');
+  assert.equal(removeBtns.length, 2);
+  removeBtns[0].click();
+  const remainingToggles = findAll(editor.bulkInspector.loraListEl, (n) => n.classList.contains('h3ct-lora-toggle'));
+  const remainingSelects = findAll(editor.bulkInspector.loraListEl, (n) => n.classList.contains('h3ct-lora-select'));
+  assert.equal(remainingToggles.length, 1);
+  assert.equal(remainingSelects.length, 1);
+  assert.equal(remainingToggles[0].getAttribute('aria-label'), 'Enable shared LoRA 1');
+  assert.equal(remainingSelects[0].getAttribute('aria-label'), 'Shared LoRA 1 model');
+});
+
+test('clearing bulk selection moves focus out of hidden bulk panel into single-clip panelEl without stealing external focus', () => {
+  const { editor } = makeHistoryEditor(makeFiveClipDoc());
+  document.body.append(editor.root);
+
+  // Case 1: Focus on Clear Selection button inside bulk panel -> clicking moves focus into panelEl (active tab).
+  editor.setSelectedIds(['b2', 'b3']);
+  assert.equal(editor.bulkInspector.root.hidden, false);
+  editor.bulkInspector.clearBtn.focus();
+  assert.equal(document.activeElement, editor.bulkInspector.clearBtn);
+
+  editor.bulkInspector.clearBtn.click();
+  assert.equal(editor.bulkInspector.root.hidden, true);
+  assert.equal(editor.bulkInspector.root.contains(document.activeElement), false);
+  assert.equal(editor.panelEl.contains(document.activeElement), true);
+  assert.equal(document.activeElement, editor.tabButtons[editor.activeTab]);
+
+  // Case 2: When active tab button is disabled, focusSurface still moves focus out of hidden bulk panel into panelEl.
+  editor.setSelectedIds(['b2', 'b3']);
+  const activeTabBtn = editor.tabButtons[editor.activeTab];
+  activeTabBtn.disabled = true;
+  editor.bulkInspector.clearBtn.focus();
+  editor.bulkInspector.clearBtn.click();
+  assert.equal(editor.bulkInspector.root.hidden, true);
+  assert.equal(editor.bulkInspector.root.contains(document.activeElement), false);
+  assert.equal(editor.panelEl.contains(document.activeElement), true);
+  activeTabBtn.disabled = false;
+
+  // Case 3: When focus is outside bulkInspector.root (e.g. clicking a timeline clip), hiding bulk panel does not steal focus.
+  editor.setSelectedIds(['b2', 'b3']);
+  const outsideBtn = document.createElement('button');
+  document.body.append(outsideBtn);
+  outsideBtn.focus();
+  assert.equal(document.activeElement, outsideBtn);
+
+  editor.select(0);
+  assert.equal(editor.bulkInspector.root.hidden, true);
+  assert.equal(document.activeElement, outsideBtn);
+});

@@ -139,6 +139,7 @@ function makeHarness({
 test('AI readiness, readOnly, dialogue mode, and excluded control eligibility', () => {
   const prompt = 'subject_definitions:\n<Subject 1> is Mara.\n\nsummary:\nA quiet pause.\n\nretention_analysis:\n<Subject 1> (appears in [Shot 1]): fully_preserved - Coat.\n\nintegrated_multimodal_description:\n[Shot 1] A room.\nDialogue: <Subject 1> (S1) says: <d>[English] Hello.</d>\n[Shot 2] At 00:02.000, the camera cuts to a doorway.';
   const h = makeHarness({prompt, hasTextAi: false, aiSettingsChecked: false, dialogue: 'recording'});
+  h.editor.state.dialogue = { cues: [{ id: 'cue-1', start: 0, end: 24, text: 'Hello' }] };
   assert.equal(h.panel.assist.constructor.name, 'FieldAssistController');
   assert.equal(h.refreshCalls(), 1, 'lazy refreshTextAiStatus fires once when unchecked');
   assert.equal(h.allTriggers().length, 0, 'hidden when hasTextAi() is false');
@@ -1263,7 +1264,7 @@ test('PromptFormPanel atomic Camera block Accept adds, updates, clears cues in 1
       });
     },
   });
-  h.advancedSwitch().click();
+  if (h.advancedSwitch().getAttribute('aria-checked') !== 'true') h.advancedSwitch().click();
   h.openTab('Camera');
   h.trigger('Shot 1 Camera block').click();
   buttonNamed(h.region(), 'Enhance').click();
@@ -1302,7 +1303,7 @@ test('PromptFormPanel atomic Action block Accept handles repeatable Action singl
       });
     },
   });
-  h.advancedSwitch().click();
+  if (h.advancedSwitch().getAttribute('aria-checked') !== 'true') h.advancedSwitch().click();
   h.openTab('Action');
   buttonNamed(h.panel.root, 'Add Shot 1 action').click();
   h.trigger('Shot 1 Action block').click();
@@ -1346,7 +1347,8 @@ test('PromptFormPanel atomic Shots block Accept updates narrative, style, dialog
   assert.match(next, /Style: Modern digital/);
   assert.match(next, /<Subject 1> \(S1\), Whispering, says: <d>\[English\] Stay right behind me\.<\/d>/);
 
-  // Non-manual dialogue mode excludes dialogue fields from block payload
+  // Non-manual dialogue mode (when timeline has recording cues) excludes dialogue fields from block payload
+  h.editor.state.dialogue = { cues: [{ id: 'cue-1', start: 0, end: 24, text: 'Wait here.' }] };
   h.editor.video().dialogue = 'recording';
   h.panel.render();
   h.trigger('Shot 1 block').click();

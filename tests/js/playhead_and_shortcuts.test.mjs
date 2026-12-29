@@ -2469,3 +2469,1127 @@ test('Studio.refreshPlayer holds live preview across execution_success until ren
     editor.destroy();
   }
 });
+
+test('STUDIO_SHORTCUTS registry and modal: ? opens/toggles, Esc dismisses, restores focus, suppresses in inputs/modals, and stays reachable in mobileMore', async () => {
+  const doc = {
+    version: 1,
+    boxes: [
+      { id: 'a', frames: 90, exact: true, cut: true, prompt: 'First.', seed: 1 },
+    ],
+  };
+  const { studio, editor } = await makeStudioHarness(doc);
+  const { STUDIO_SHORTCUTS } = await import('../../web/h3c_studio.mjs');
+
+  try {
+    // 1) Registry structure & required entries (17-frame stepping and lift delete)
+    assert.ok(Array.isArray(STUDIO_SHORTCUTS) && STUDIO_SHORTCUTS.length === 5);
+    assert.deepEqual(
+      STUDIO_SHORTCUTS.map((group) => group.category),
+      [
+        'Playback and Shuttle',
+        'Navigation and 17-Frame Stepping',
+        'Editing and Marking',
+        'History and Workspace',
+        'Help',
+      ],
+    );
+    const allItems = STUDIO_SHORTCUTS.flatMap((g) => g.items);
+    assert.ok(
+      allItems.some((item) => item.keys.includes('Shift') && item.keys.includes('←') && /17/.test(item.description)),
+      'registry includes Shift+Left 17-frame jump',
+    );
+    assert.ok(
+      allItems.some((item) => item.keys.includes('Shift') && item.keys.includes('→') && /17/.test(item.description)),
+      'registry includes Shift+Right 17-frame jump',
+    );
+    assert.ok(
+      allItems.some((item) => item.keys.includes('Shift') && item.keys.includes('Delete') && /lift delete/i.test(item.description)),
+      'registry includes Shift+Delete lift delete',
+    );
+
+    // 2) Dialog DOM renders all categories and <kbd> badges from STUDIO_SHORTCUTS
+    assert.ok(studio.shortcutsDialog, 'Studio builds shortcutsDialog');
+    assert.equal(studio.shortcutsDialog.tagName, 'DIALOG');
+    assert.equal(studio.shortcutsDialog.classList.contains('h3cx-shortcuts'), true);
+    const headings = findAll(studio.shortcutsDialog, (n) => n.tagName === 'H3').map((n) => n.textContent);
+    assert.deepEqual(headings, STUDIO_SHORTCUTS.map((g) => g.category));
+    const kbds = findAll(studio.shortcutsDialog, (n) => n.tagName === 'KBD').map((n) => n.textContent);
+    assert.ok(kbds.includes('Space') && kbds.includes('Shift') && kbds.includes('Delete') && kbds.includes('?'));
+    assert.match(studio.shortcutsDialog.textContent, /17 frames/);
+    assert.match(studio.shortcutsDialog.textContent, /Lift delete/i);
+
+    // 3) Header button is in projectActions with accessible label and icon
+    assert.equal(studio.shortcutsButton.parentNode, studio.projectActions);
+    assert.equal(studio.shortcutsButton.getAttribute('aria-label'), 'Keyboard shortcuts (?)');
+    assert.equal(studio.shortcutsButton.getAttribute('aria-haspopup'), 'dialog');
+
+    // 4) '?' opens modal, traps/moves focus inside, and '?' toggles it closed with focus restored
+    studio.shortcutsButton.focus();
+    assert.equal(document.activeElement, studio.shortcutsButton);
+
+    const openEv = makeKeyEvent('?', studio.root, { shiftKey: true });
+    studio.key(openEv);
+    assert.equal(openEv.defaultPrevented, true);
+    assert.equal(studio.shortcutsDialog.open, true);
+    assert.equal(studio.shortcutsDialog.getAttribute('aria-modal'), 'true');
+    assert.equal(studio.shortcutsDialog.contains(document.activeElement), true, 'focus moves inside shortcuts dialog');
+
+    // Non-close shortcuts are blocked while shortcutsDialog is open
+    const blockedSpace = makeKeyEvent(' ', studio.shortcutsDialog);
+    studio.key(blockedSpace);
+    assert.equal(blockedSpace.stopped, true);
+    assert.equal(blockedSpace.defaultPrevented, false);
+    assert.equal(studio.shortcutsDialog.open, true);
+
+    // '?' toggles modal closed and restores focus to opener
+    const toggleCloseEv = makeKeyEvent('?', studio.shortcutsDialog, { shiftKey: true });
+    studio.key(toggleCloseEv);
+    assert.equal(toggleCloseEv.defaultPrevented, true);
+    assert.equal(studio.shortcutsDialog.open, false);
+    assert.equal(document.activeElement, studio.shortcutsButton, 'focus restores to previous opener after ? toggle');
+
+    // 5) Escape dismisses shortcutsDialog without closing Studio, and restores focus
+    studio.historyButton.focus();
+    studio.key(makeKeyEvent('?', studio.root));
+    assert.equal(studio.shortcutsDialog.open, true);
+    assert.equal(studio.shortcutsDialog.contains(document.activeElement), true);
+
+    const escEv = makeKeyEvent('Escape', studio.shortcutsDialog);
+    studio.key(escEv);
+    assert.equal(escEv.defaultPrevented, true);
+    assert.equal(studio.shortcutsDialog.open, false);
+    assert.equal(studio.root.hidden, false, 'Escape closes shortcuts dialog without closing Studio');
+    assert.equal(document.activeElement, studio.historyButton, 'focus restores to previously focused control on Escape');
+
+    // 6) Suppression inside editable inputs (input, textarea, select, contenteditable)
+    const editableNodes = [
+      Object.assign(document.createElement('input'), { type: 'text' }),
+      document.createElement('textarea'),
+      document.createElement('select'),
+      (() => { const d = document.createElement('div'); d.setAttribute('contenteditable', 'true'); d.isContentEditable = true; return d; })(),
+    ];
+    for (const node of editableNodes) {
+      document.activeElement = node;
+      const ev = makeKeyEvent('?', node, { shiftKey: true });
+      studio.key(ev);
+      assert.equal(ev.defaultPrevented, false, `? must not preventDefault inside ${node.tagName}`);
+      assert.equal(studio.shortcutsDialog.open, false, `? must not open shortcuts dialog inside ${node.tagName}`);
+    }
+    document.activeElement = studio.root;
+
+    // 7) Suppression with Ctrl/Meta/Alt modifiers
+    for (const mod of [{ ctrlKey: true }, { metaKey: true }, { altKey: true }]) {
+      const ev = makeKeyEvent('?', studio.root, mod);
+      studio.key(ev);
+      assert.equal(ev.defaultPrevented, false);
+      assert.equal(studio.shortcutsDialog.open, false);
+    }
+
+    // 8) Suppression when other modals are open
+    studio.historyDialog.open = true;
+    studio.key(makeKeyEvent('?', studio.root, { shiftKey: true }));
+    assert.equal(studio.shortcutsDialog.open, false, 'blocked when historyDialog is open');
+    studio.historyDialog.open = false;
+
+    studio.exportDialog = { open: true };
+    studio.key(makeKeyEvent('?', studio.root, { shiftKey: true }));
+    assert.equal(studio.shortcutsDialog.open, false, 'blocked when exportDialog is open');
+    studio.exportDialog = null;
+
+    studio.datasetExportDialog = { isOpen: true, close() {} };
+    studio.key(makeKeyEvent('?', studio.root, { shiftKey: true }));
+    assert.equal(studio.shortcutsDialog.open, false, 'blocked when datasetExportDialog is open');
+    studio.datasetExportDialog = null;
+
+    studio.libraryManager = { isOpen: true, close() {} };
+    studio.key(makeKeyEvent('?', studio.root, { shiftKey: true }));
+    assert.equal(studio.shortcutsDialog.open, false, 'blocked when libraryManager is open');
+    studio.libraryManager = null;
+
+    // 9) Narrow viewport moves projectActions (including shortcutsButton) into mobileMore
+    studio.mobileMedia = { matches: true, addEventListener() {}, removeEventListener() {} };
+    studio.renderMobile();
+    assert.equal(studio.projectActions.parentNode, studio.mobileMore);
+    assert.equal(studio.mobileMore.contains(studio.shortcutsButton), true);
+    assert.equal(studio.shortcutsButton.getAttribute('aria-label'), 'Keyboard shortcuts (?)');
+
+    // 10) Studio.close() closes an open shortcutsDialog
+    studio.historyDialog.close ??= () => { studio.historyDialog.open = false; };
+    studio.openShortcutsDialog();
+    assert.equal(studio.shortcutsDialog.open, true);
+    studio.close();
+    assert.equal(studio.shortcutsDialog.open, false);
+  } finally {
+    studio.giveBack();
+    editor.destroy();
+  }
+});
+
+test('StageTransport playback speed selector (0.25x..4x) emits h3c-transport-rate, syncs snapshot/disabled state, persists across pause/ended/mount, and J/L shuttle reaches 4x/-4x', async () => {
+  const doc = {
+    version: 1,
+    boxes: [{ id: 'a', frames: 124, cut: true, prompt: 'Clip.', seed: 1 }],
+  };
+  const { studio, editor } = await makeStudioHarness(doc, {
+    status: {
+      ok: true,
+      message: 'done',
+      full_video: { file: { filename: 'full.mp4' } },
+      full_video_clock: [[0, 124, 0, 1]],
+      boxes: [{ id: 'a', status: 'done', video: { file: { filename: 'a.mp4', v: 'T1' }, frames: 124, fps: 24 } }],
+    },
+  });
+
+  try {
+    const tr = studio.transport;
+    assert.ok(tr.rateSelect, 'StageTransport must expose rateSelect');
+    assert.equal(tr.rateSelect.tagName, 'SELECT');
+    assert.deepEqual(
+      tr.rateSelect.children.map((opt) => opt.textContent),
+      ['0.25x', '0.5x', '0.75x', '1x', '1.5x', '2x', '4x'],
+    );
+    assert.equal(tr.rateSelect.value, '1');
+    assert.equal(tr.snapshot().playbackRate, 1);
+
+    // Disables speed selector when hasVideo is false
+    tr.update({ hasVideo: false, playbackRate: 1.5 });
+    assert.equal(tr.rateSelect.disabled, true);
+    assert.equal(tr.rateSelect.value, '1.5');
+    assert.equal(tr.snapshot().playbackRate, 1.5);
+    tr.update({ hasVideo: true, playbackRate: 1 });
+    assert.equal(tr.rateSelect.disabled, false);
+
+    // Selecting 0.5x emits h3c-transport-rate and updates Studio + active video
+    const emittedRates = [];
+    tr.root.addEventListener('h3c-transport-rate', (e) => emittedRates.push(e.detail.rate));
+
+    const video = studio.activeVideo();
+    assert.ok(video, 'harness must mount active video');
+    video.currentTime = 2.0;
+    video.duration = 5.0;
+    video.paused = true;
+
+    tr.rateSelect.value = '0.5';
+    tr.rateSelect.dispatchEvent({ type: 'change' });
+    assert.deepEqual(emittedRates, [0.5]);
+    assert.equal(studio.playbackRate, 0.5);
+    assert.equal(video.playbackRate, 0.5);
+    assert.equal(tr.snapshot().playbackRate, 0.5);
+
+    // Out-of-range and invalid rates clamp to [0.25, 4] (or 1 for invalid)
+    assert.equal(studio.setPlaybackRate(0.1), 0.25);
+    assert.equal(video.playbackRate, 0.25);
+    assert.equal(studio.setPlaybackRate(9), 4);
+    assert.equal(video.playbackRate, 4);
+    assert.equal(studio.setPlaybackRate('invalid'), 1);
+    assert.equal(video.playbackRate, 1);
+
+    // Choose 1.5x base rate and verify persistence across Space play/pause, stepFrames, and ended
+    studio.setPlaybackRate(1.5);
+    assert.equal(video.playbackRate, 1.5);
+    assert.equal(tr.rateSelect.value, '1.5');
+
+    studio.togglePlayback(); // play
+    assert.equal(video.paused, false);
+    assert.equal(video.playbackRate, 1.5);
+
+    studio.togglePlayback(); // pause
+    assert.equal(video.paused, true);
+    assert.equal(video.playbackRate, 1.5);
+
+    studio.stepFrames(1);
+    assert.equal(video.playbackRate, 1.5);
+
+    video.dispatchEvent({ type: 'ended' });
+    assert.equal(studio.shuttleSpeed, 0);
+    assert.equal(video.playbackRate, 1.5, 'ended must restore chosen playbackRate instead of resetting to 1');
+
+    // Newly mounted <video> and SequencePlayer inherit chosen playbackRate
+    studio.showVideo('/view?filename=other.mp4', { view: 'take', box: 'a' });
+    const nextVideo = studio.activeVideo();
+    assert.notEqual(nextVideo, video);
+    assert.equal(nextVideo.playbackRate, 1.5, 'newly mounted <video> must inherit studio.playbackRate');
+
+    const seqPlayer = studio.showSequence({
+      duration: 5.0,
+      segments: [{ kind: 'video', url: '/view?filename=a.mp4', sourceStartSec: 0, outputStartSec: 0, outputEndSec: 5.0 }],
+    });
+    assert.equal(seqPlayer.playbackRate, 1.5, 'newly mounted SequencePlayer must inherit studio.playbackRate');
+
+    // Switch back to video for J/K/L 1x -> 2x -> 4x shuttle checks
+    studio.showVideo('/view?filename=full.mp4', { view: 'full' });
+    const shuttleVideo = studio.activeVideo();
+    shuttleVideo.currentTime = 3.0;
+    shuttleVideo.duration = 5.0;
+    shuttleVideo.paused = true;
+
+    // L: 1x -> 2x -> 4x (clamps at 4x)
+    studio.key(makeKeyEvent('l', studio.root));
+    assert.equal(studio.shuttleSpeed, 1);
+    assert.equal(shuttleVideo.playbackRate, 1);
+    studio.key(makeKeyEvent('l', studio.root));
+    assert.equal(studio.shuttleSpeed, 2);
+    assert.equal(shuttleVideo.playbackRate, 2);
+    studio.key(makeKeyEvent('l', studio.root));
+    assert.equal(studio.shuttleSpeed, 4);
+    assert.equal(shuttleVideo.playbackRate, 4);
+    assert.equal(tr.fwdSpeedEl.textContent, '4×');
+    studio.key(makeKeyEvent('l', studio.root));
+    assert.equal(studio.shuttleSpeed, 4, 'L shuttle clamps at 4x');
+
+    // K restores chosen base playbackRate (1.5x), not 4x or 1x
+    studio.key(makeKeyEvent('k', studio.root));
+    assert.equal(shuttleVideo.paused, true);
+    assert.equal(studio.shuttleSpeed, 0);
+    assert.equal(shuttleVideo.playbackRate, 1.5);
+
+    // Space after 4x L shuttle pauses and restores base playbackRate (1.5x)
+    studio.key(makeKeyEvent('l', studio.root));
+    studio.key(makeKeyEvent('l', studio.root));
+    studio.key(makeKeyEvent('l', studio.root));
+    assert.equal(shuttleVideo.playbackRate, 4);
+    studio.key(makeKeyEvent(' ', studio.root));
+    assert.equal(shuttleVideo.paused, true);
+    assert.equal(studio.shuttleSpeed, 0);
+    assert.equal(shuttleVideo.playbackRate, 1.5);
+
+    // J: -1x -> -2x -> -4x (clamps at -4x), K stops and preserves base playbackRate
+    studio.key(makeKeyEvent('j', studio.root));
+    assert.equal(studio.shuttleSpeed, -1);
+    studio.key(makeKeyEvent('j', studio.root));
+    assert.equal(studio.shuttleSpeed, -2);
+    studio.key(makeKeyEvent('j', studio.root));
+    assert.equal(studio.shuttleSpeed, -4);
+    assert.equal(tr.revSpeedEl.textContent, '4×');
+    studio.key(makeKeyEvent('j', studio.root));
+    assert.equal(studio.shuttleSpeed, -4, 'J shuttle clamps at -4x');
+    studio.key(makeKeyEvent('k', studio.root));
+    assert.equal(studio.shuttleSpeed, 0);
+    assert.equal(shuttleVideo.playbackRate, 1.5);
+  } finally {
+    studio.giveBack();
+    editor.destroy();
+  }
+});
+
+test('h3c_shortcuts shared module: persistence, character matcher (incl. macOS event.code & non-QWERTY guard), playback scrubbers, and shouldNativeSpacePassThrough', async () => {
+  const {
+    SHORTCUTS_PREFS_KEY,
+    SHORTCUT_MODE_OPTIONS,
+    loadShortcutPrefs,
+    saveShortcutPrefs,
+    matchesCharacterShortcut,
+    isPlaybackScrubber,
+    shouldNativeSpacePassThrough,
+    formatShortcutItemKeys,
+    shortcutsDialogNote,
+  } = await import('../../web/h3c_shortcuts.mjs');
+
+  // 1) Persistence under h3cx-shortcuts-prefs with safe fallback on malformed/missing/throwing storage
+  const map = new Map();
+  const fakeStorage = {
+    getItem: (k) => (map.has(k) ? map.get(k) : null),
+    setItem: (k, v) => map.set(k, String(v)),
+  };
+  assert.deepEqual(loadShortcutPrefs(fakeStorage), { mode: 'single' });
+  saveShortcutPrefs({ mode: 'modifier' }, fakeStorage);
+  assert.equal(map.get(SHORTCUTS_PREFS_KEY), JSON.stringify({ mode: 'modifier' }));
+  assert.deepEqual(loadShortcutPrefs(fakeStorage), { mode: 'modifier' });
+  map.set(SHORTCUTS_PREFS_KEY, '{broken-json');
+  assert.deepEqual(loadShortcutPrefs(fakeStorage), { mode: 'single' });
+  map.set(SHORTCUTS_PREFS_KEY, JSON.stringify({ mode: 'unknown-mode' }));
+  assert.deepEqual(loadShortcutPrefs(fakeStorage), { mode: 'single' });
+  const throwingStorage = {
+    getItem() { throw new Error('denied'); },
+    setItem() { throw new Error('denied'); },
+  };
+  assert.deepEqual(loadShortcutPrefs(throwingStorage), { mode: 'single' });
+  assert.deepEqual(saveShortcutPrefs({ mode: 'off' }, throwingStorage), { mode: 'off' });
+
+  // Throwing globalThis.localStorage getter (strict privacy mode / sandboxed iframe SecurityError)
+  const origLocalStorageDesc = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  try {
+    Object.defineProperty(globalThis, 'localStorage', {
+      configurable: true,
+      get() {
+        const err = new Error('Access is denied for this document.');
+        err.name = 'SecurityError';
+        throw err;
+      },
+    });
+    assert.deepEqual(loadShortcutPrefs(), { mode: 'single' }, 'loadShortcutPrefs() must not throw when localStorage getter throws SecurityError');
+    assert.deepEqual(saveShortcutPrefs({ mode: 'off' }), { mode: 'off' }, 'saveShortcutPrefs() must not throw when localStorage getter throws SecurityError');
+  } finally {
+    if (origLocalStorageDesc) Object.defineProperty(globalThis, 'localStorage', origLocalStorageDesc);
+    else delete globalThis.localStorage;
+  }
+
+  // 2) matchesCharacterShortcut across single, modifier (macOS event.code + non-QWERTY safety), and off
+  assert.equal(matchesCharacterShortcut({ key: 's', code: 'KeyS' }, 'split', 'single'), true);
+  assert.equal(matchesCharacterShortcut({ key: 's', code: 'KeyS', altKey: true, shiftKey: true }, 'split', 'single'), false);
+  assert.equal(matchesCharacterShortcut({ key: 's', code: 'KeyS' }, 'split', 'modifier'), false);
+  assert.equal(matchesCharacterShortcut({ key: 'S', code: 'KeyS', altKey: true, shiftKey: true }, 'split', 'modifier'), true);
+  // macOS Option+Shift+S emits composed symbol 'Í' in event.key, matched via event.code === 'KeyS'
+  assert.equal(matchesCharacterShortcut({ key: 'Í', code: 'KeyS', altKey: true, shiftKey: true }, 'split', 'modifier'), true);
+  // macOS Option+Shift+/ emits '¿' in event.key, matched via event.code === 'Slash'
+  assert.equal(matchesCharacterShortcut({ key: '¿', code: 'Slash', altKey: true, shiftKey: true }, 'help', 'modifier'), true);
+  // Dead key still uses event.code fallback
+  assert.equal(matchesCharacterShortcut({ key: 'Dead', code: 'KeyI', altKey: true, shiftKey: true }, 'markIn', 'modifier'), true);
+  // Non-QWERTY layouts (Dvorak/Colemak/AZERTY): ASCII event.key must NOT fall back to physical event.code
+  assert.equal(
+    matchesCharacterShortcut({ key: 'R', code: 'KeyO', altKey: true, shiftKey: true }, 'markOut', 'modifier'),
+    false,
+    'Dvorak Alt+Shift+R (code KeyO) must not misfire markOut',
+  );
+  assert.equal(
+    matchesCharacterShortcut({ key: 'R', code: 'KeyS', altKey: true, shiftKey: true }, 'split', 'modifier'),
+    false,
+    'Colemak Alt+Shift+R (code KeyS) must not misfire split',
+  );
+  assert.equal(
+    matchesCharacterShortcut({ key: 'O', code: 'KeyS', altKey: true, shiftKey: true }, 'markOut', 'modifier'),
+    true,
+    'Dvorak Alt+Shift+O (code KeyS) matches markOut by event.key',
+  );
+  assert.equal(
+    matchesCharacterShortcut({ key: 'O', code: 'KeyS', altKey: true, shiftKey: true }, 'split', 'modifier'),
+    false,
+    'Dvorak Alt+Shift+O (code KeyS) must not misfire split',
+  );
+  assert.equal(matchesCharacterShortcut({ key: '?', code: 'Slash', shiftKey: true }, 'help', 'modifier'), false);
+  assert.equal(matchesCharacterShortcut({ key: '?', code: 'Slash', shiftKey: true }, 'help', 'off'), false);
+  assert.equal(matchesCharacterShortcut({ key: 's', code: 'KeyS', altKey: true, shiftKey: true }, 'split', 'off'), false);
+  assert.equal(matchesCharacterShortcut({ key: 's', code: 'KeyS', repeat: true }, 'split', 'single'), false);
+  // Tightened printable ASCII punctuation guard: '-', '_', '!', ';' on QWERTZ/AZERTY must not fall back to event.code
+  for (const ch of ['-', '_', '!', ';']) {
+    assert.equal(
+      matchesCharacterShortcut({ key: ch, code: 'Slash', altKey: true, shiftKey: true }, 'help', 'modifier'),
+      false,
+      `printable ASCII '${ch}' (code Slash) must not misfire help in modifier mode`,
+    );
+    assert.equal(
+      matchesCharacterShortcut({ key: ch, code: 'KeyS', altKey: true, shiftKey: true }, 'split', 'modifier'),
+      false,
+      `printable ASCII '${ch}' (code KeyS) must not misfire split in modifier mode`,
+    );
+  }
+  // WCAG 2.1.4 Shift+M (prevMarker): active only in 'single' mode, suppressed in 'modifier' and 'off', and never misfires on AZERTY '?'
+  assert.equal(matchesCharacterShortcut({ key: 'M', code: 'KeyM', shiftKey: true }, 'prevMarker', 'single'), true);
+  assert.equal(matchesCharacterShortcut({ key: 'm', code: 'KeyM', shiftKey: false }, 'prevMarker', 'single'), false);
+  assert.equal(matchesCharacterShortcut({ key: 'm', code: 'KeyM', shiftKey: false }, 'm', 'single'), true, 'lookup by key "m" still resolves marker, not prevMarker');
+  assert.equal(matchesCharacterShortcut({ key: 'M', code: 'KeyM', shiftKey: true }, 'prevMarker', 'modifier'), false);
+  assert.equal(matchesCharacterShortcut({ key: 'M', code: 'KeyM', altKey: true, shiftKey: true }, 'prevMarker', 'modifier'), false);
+  assert.equal(matchesCharacterShortcut({ key: 'M', code: 'KeyM', shiftKey: true }, 'prevMarker', 'off'), false);
+  assert.equal(matchesCharacterShortcut({ key: '?', code: 'KeyM', shiftKey: true }, 'prevMarker', 'single'), false, 'AZERTY Shift+? (code KeyM) must not misfire prevMarker');
+  assert.equal(matchesCharacterShortcut({ key: '?', code: 'KeyM', shiftKey: true }, 'prevMarker', 'off'), false, 'AZERTY Shift+? (code KeyM) must not misfire prevMarker in off mode');
+
+  // 3) formatShortcutItemKeys adapts character items per mode while keeping non-character items intact
+  assert.deepEqual(formatShortcutItemKeys({ keys: ['S'], characterKey: true }, 'modifier'), {
+    keys: ['Alt', 'Shift', 'S'],
+    altKeys: null,
+    disabled: false,
+  });
+  assert.deepEqual(formatShortcutItemKeys({ keys: ['S'], characterKey: true }, 'off'), {
+    keys: [],
+    altKeys: null,
+    disabled: true,
+  });
+  assert.deepEqual(formatShortcutItemKeys({ keys: ['Shift', 'M'], characterKey: true, singleOnly: true }, 'single'), {
+    keys: ['Shift', 'M'],
+    altKeys: null,
+    disabled: false,
+  });
+  assert.deepEqual(formatShortcutItemKeys({ keys: ['Shift', 'M'], characterKey: true, singleOnly: true }, 'modifier'), {
+    keys: [],
+    altKeys: null,
+    disabled: true,
+  });
+  assert.deepEqual(formatShortcutItemKeys({ keys: ['Shift', 'M'], characterKey: true, singleOnly: true }, 'off'), {
+    keys: [],
+    altKeys: null,
+    disabled: true,
+  });
+  assert.deepEqual(formatShortcutItemKeys({ keys: ['Space'] }, 'off'), {
+    keys: ['Space'],
+    altKeys: null,
+    disabled: false,
+  });
+  const offOption = SHORTCUT_MODE_OPTIONS.find((opt) => opt.id === 'off');
+  assert.match(offOption.description, /Alt\+X.*Alt\+M|Alt\+M.*Alt\+X/, 'Off mode option mentions both Alt+X and Alt+M');
+  assert.match(shortcutsDialogNote('off'), /Alt\+X.*Alt\+M|Alt\+M.*Alt\+X/, 'Off mode dialog note mentions both Alt+X and Alt+M');
+
+  // 4) shouldNativeSpacePassThrough covers all <button> elements and interactive ARIA roles,
+  // while preserving Space-to-play on timeline clip focus targets and playback scrubbers
+  const btnOutsideDialog = document.createElement('button');
+  assert.equal(shouldNativeSpacePassThrough(btnOutsideDialog), true, 'toolbar <button> passes Space through');
+  for (const role of ['button', 'tab', 'menuitem', 'menuitemcheckbox', 'menuitemradio', 'option', 'checkbox', 'radio', 'switch', 'link']) {
+    const widget = document.createElement('div');
+    widget.setAttribute('role', role);
+    assert.equal(shouldNativeSpacePassThrough(widget), true, `role="${role}" passes Space through`);
+  }
+  const trackClip = document.createElement('div');
+  trackClip.className = 'h3ct-track-clip';
+  trackClip.setAttribute('role', 'button');
+  assert.equal(shouldNativeSpacePassThrough(trackClip), false, 'TrackEditor clip <div> keeps Space-to-play');
+  const legacyClip = document.createElement('div');
+  legacyClip.className = 'h3ct-box';
+  assert.equal(shouldNativeSpacePassThrough(legacyClip), false, 'legacy .h3ct-box <div> keeps Space-to-play');
+  const compactSelectBtn = document.createElement('button');
+  compactSelectBtn.type = 'button';
+  compactSelectBtn.className = 'h3ct-box-select';
+  assert.equal(shouldNativeSpacePassThrough(compactSelectBtn), false, 'Compact Timeline .h3ct-box-select <button> keeps Space-to-play');
+  const expandedSelectBtn = document.createElement('button');
+  expandedSelectBtn.type = 'button';
+  expandedSelectBtn.className = 'h3cet-clip-select';
+  assert.equal(shouldNativeSpacePassThrough(expandedSelectBtn), false, 'Expanded Timeline .h3cet-clip-select <button> keeps Space-to-play');
+  const plainDiv = document.createElement('div');
+  assert.equal(shouldNativeSpacePassThrough(plainDiv), false, 'plain container <div> keeps Space-to-play');
+
+  // 5) Targeted playback-scrubber support: ONLY playback scrubbers are exempted, non-scrubber range sliders stay protected
+  const seqScrubber = Object.assign(document.createElement('input'), { type: 'range', className: 'h3csp-scrubber' });
+  const cmpScrubber = Object.assign(document.createElement('input'), { type: 'range', className: 'h3ccmp-scrubber' });
+  const dataScrubber = Object.assign(document.createElement('input'), { type: 'range' });
+  dataScrubber.setAttribute('data-playback-scrubber', '');
+  const dataScrubberFalse = Object.assign(document.createElement('input'), { type: 'range' });
+  dataScrubberFalse.setAttribute('data-playback-scrubber', 'false');
+  const dataScrubberDatasetFalse = Object.assign(document.createElement('input'), { type: 'range' });
+  dataScrubberDatasetFalse.dataset.playbackScrubber = 'FALSE';
+  const splitSlider = Object.assign(document.createElement('input'), { type: 'range', className: 'h3cb-split-slider' });
+  const textWithClass = Object.assign(document.createElement('input'), { type: 'text', className: 'h3csp-scrubber' });
+
+  for (const scrubber of [seqScrubber, cmpScrubber, dataScrubber]) {
+    assert.equal(isPlaybackScrubber(scrubber), true, `${scrubber.className || 'data-playback-scrubber'} is recognized as playback scrubber`);
+    assert.equal(shouldNativeSpacePassThrough(scrubber), false, `${scrubber.className || 'data-playback-scrubber'} allows Space-to-play`);
+  }
+  assert.equal(isPlaybackScrubber(dataScrubberFalse), false, 'data-playback-scrubber="false" must opt out');
+  assert.equal(shouldNativeSpacePassThrough(dataScrubberFalse), true, 'data-playback-scrubber="false" keeps native Space pass-through');
+  assert.equal(isPlaybackScrubber(dataScrubberDatasetFalse), false, 'dataset.playbackScrubber="FALSE" must opt out');
+  assert.equal(isPlaybackScrubber(splitSlider), false, 'non-scrubber range slider is NOT a playback scrubber');
+  assert.equal(shouldNativeSpacePassThrough(splitSlider), true, 'non-scrubber range slider keeps native Space pass-through');
+  assert.equal(isPlaybackScrubber(textWithClass), false, 'non-range input is never a playback scrubber');
+});
+
+test('WCAG 2.1.4 & 2.1.1: shortcut mode toggle (Off / Require Alt+Shift) gates all 8 character keys, persists, announces, updates badges/labels, and Space activates toolbar buttons', async () => {
+  const prevLocalStorage = globalThis.localStorage;
+  const store = new Map();
+  globalThis.localStorage = {
+    getItem: (k) => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => { store.set(k, String(v)); },
+    removeItem: (k) => { store.delete(k); },
+    clear: () => { store.clear(); },
+  };
+  const doc = {
+    version: 1,
+    boxes: [
+      { id: 'a', frames: 96, exact: true, cut: true, prompt: 'First clip.', seed: 1 },
+      { id: 'b', frames: 48, exact: true, cut: true, prompt: 'Second clip.', seed: 2 },
+    ],
+  };
+  const { studio, editor } = await makeStudioHarness(doc, {
+    status: {
+      ok: true,
+      message: 'Ready',
+      boxes: [
+        { id: 'a', status: 'done', video: { file: { filename: 'a.mp4', v: '1' } } },
+        { id: 'b', status: 'done', video: { file: { filename: 'b.mp4', v: '2' } } },
+      ],
+    },
+  });
+
+  try {
+    // 1) Radio group exists at top of shortcutsDialog with 3 modes wired via wireRadioGroup
+    const radioGroup = studio._shortcutsModeGroup;
+    assert.ok(radioGroup, 'shortcutsDialog renders character shortcut mode radiogroup');
+    assert.equal(radioGroup.getAttribute('role'), 'radiogroup');
+    const radios = findAll(radioGroup, (n) => n.getAttribute?.('role') === 'radio');
+    assert.equal(radios.length, 3);
+    const radioByMode = Object.fromEntries(radios.map((r) => [r.dataset.shortcutMode, r]));
+    assert.equal(radioByMode.single.getAttribute('aria-checked'), 'true');
+    assert.equal(radioByMode.modifier.getAttribute('aria-checked'), 'false');
+    assert.equal(radioByMode.off.getAttribute('aria-checked'), 'false');
+
+    // 2) Switch to 'Off' via radio click -> persists, announces, updates button label & <kbd> badges
+    studio.openShortcutsDialog();
+    radioByMode.off.click();
+    assert.equal(studio.shortcutMode(), 'off');
+    assert.equal(radioByMode.off.getAttribute('aria-checked'), 'true');
+    assert.equal(JSON.parse(localStorage.getItem('h3cx-shortcuts-prefs')).mode, 'off');
+    assert.equal(studio.shortcutsButton.getAttribute('aria-label'), 'Keyboard shortcuts (character shortcuts off)');
+    assert.match(studio.announcer.politeEl.textContent, /off/i, 'announces Off mode via live announcer');
+
+    // In 'Off' mode, '?' must NOT close shortcutsDialog, while Esc still closes it
+    const qInOff = makeKeyEvent('?', studio.shortcutsDialog, { shiftKey: true, code: 'Slash' });
+    studio.key(qInOff);
+    assert.equal(studio.shortcutsDialog.open, true, '? must not close dialog when mode is Off');
+    studio.key(makeKeyEvent('Escape', studio.shortcutsDialog));
+    assert.equal(studio.shortcutsDialog.open, false, 'Esc still closes shortcutsDialog when mode is Off');
+
+    // In 'Off' mode, all 8 single-character shortcuts (?, J, K, L, I, O, S, M) are ignored
+    const video = studio.activeVideo();
+    video.paused = true;
+    video.currentTime = 2.0; // frame 48 inside clip 'a'
+    studio.syncPlayhead(48);
+    const initialBoxCount = editor.state.boxes.length;
+    const initialMarkerCount = (editor.state.markers ?? []).length;
+
+    for (const [k, code, extra] of [
+      ['?', 'Slash', { shiftKey: true }],
+      ['j', 'KeyJ', {}],
+      ['k', 'KeyK', {}],
+      ['l', 'KeyL', {}],
+      ['i', 'KeyI', {}],
+      ['o', 'KeyO', {}],
+      ['s', 'KeyS', {}],
+      ['m', 'KeyM', {}],
+    ]) {
+      const ev = makeKeyEvent(k, studio.root, { code, ...extra });
+      studio.key(ev);
+      assert.equal(ev.defaultPrevented, false, `plain '${k}' must not fire in Off mode`);
+    }
+    assert.equal(studio.shortcutsDialog.open, false);
+    assert.equal(studio.shuttleSpeed, 0);
+    assert.equal(editor.rangeIn, null);
+    assert.equal(editor.rangeOut, null);
+    assert.equal(editor.state.boxes.length, initialBoxCount, 'S must not split clip in Off mode');
+    assert.equal((editor.state.markers ?? []).length, initialMarkerCount, 'M must not add marker in Off mode');
+
+    // Non-character shortcuts (ArrowRight, ArrowLeft, Alt+X, Ctrl/Cmd+Z, Ctrl/Cmd+K, Delete, Space, Esc) stay active in Off mode
+    const beforeFrame = Math.round(video.currentTime * 24);
+    const arrowEv = makeKeyEvent('ArrowRight', studio.root);
+    studio.key(arrowEv);
+    assert.equal(arrowEv.defaultPrevented, true, 'ArrowRight stays active in Off mode');
+    assert.equal(Math.round(video.currentTime * 24), beforeFrame + 1);
+    const arrowLeftEv = makeKeyEvent('ArrowLeft', studio.root);
+    studio.key(arrowLeftEv);
+    assert.equal(arrowLeftEv.defaultPrevented, true, 'ArrowLeft stays active in Off mode');
+    assert.equal(Math.round(video.currentTime * 24), beforeFrame);
+
+    editor.setRangeIn(10);
+    editor.setRangeOut(40);
+    const altXEv = makeKeyEvent('x', studio.root, { altKey: true, code: 'KeyX' });
+    studio.key(altXEv);
+    assert.equal(altXEv.defaultPrevented, true, 'Alt+X stays active in Off mode');
+    assert.equal(editor.rangeIn, null);
+
+    let libraryOpened = false;
+    const origOpenLibrary = studio.openLibrary.bind(studio);
+    studio.openLibrary = () => { libraryOpened = true; };
+    const ctrlKEv = makeKeyEvent('k', studio.root, { ctrlKey: true, code: 'KeyK' });
+    studio.key(ctrlKEv);
+    assert.equal(ctrlKEv.defaultPrevented, true, 'Ctrl+K stays active in Off mode');
+    assert.equal(libraryOpened, true);
+    studio.openLibrary = origOpenLibrary;
+
+    let undoCalled = false;
+    const origUndo = studio.host.undo;
+    studio.host.undo = () => { undoCalled = true; };
+    const ctrlZEv = makeKeyEvent('z', studio.root, { ctrlKey: true, code: 'KeyZ' });
+    studio.key(ctrlZEv);
+    assert.equal(ctrlZEv.defaultPrevented, true, 'Ctrl+Z stays active in Off mode');
+    assert.equal(undoCalled, true);
+    studio.host.undo = origUndo;
+
+    // Space on studio.root still toggles playback in Off mode
+    video.paused = true;
+    document.activeElement = studio.root;
+    const rootSpace = makeKeyEvent(' ', studio.root);
+    studio.key(rootSpace);
+    assert.equal(rootSpace.defaultPrevented, true, 'Space on studio.root still toggles playback in Off mode');
+    assert.equal(video.paused, false);
+    studio.togglePlayback();
+    assert.equal(video.paused, true);
+
+    // 3) Persistence across page reload (fresh Studio instance reads h3cx-shortcuts-prefs)
+    const { studio: reloadedStudio, editor: reloadedEditor } = await makeStudioHarness(doc);
+    try {
+      assert.equal(reloadedStudio.shortcutMode(), 'off', 'fresh Studio restores persisted Off mode');
+      assert.equal(reloadedStudio.shortcutsButton.getAttribute('aria-label'), 'Keyboard shortcuts (character shortcuts off)');
+    } finally {
+      reloadedStudio.giveBack();
+      reloadedEditor.destroy();
+    }
+
+    // 4) Switch to 'Require Alt+Shift' -> updates <kbd> badges, button label, and announces
+    studio.openShortcutsDialog();
+    radioByMode.modifier.click();
+    assert.equal(studio.shortcutMode(), 'modifier');
+    assert.equal(radioByMode.modifier.getAttribute('aria-checked'), 'true');
+    assert.equal(studio.shortcutsButton.getAttribute('aria-label'), 'Keyboard shortcuts (Alt+Shift+?)');
+    assert.match(studio.announcer.politeEl.textContent, /Alt\+Shift/i, 'announces Require Alt+Shift via live announcer');
+
+    const modifierRows = findAll(studio._shortcutsGrid, (n) => n.classList?.contains?.('h3cx-shortcuts-row'));
+    const splitRow = modifierRows.find((r) => /Split clip/i.test(r.textContent));
+    assert.ok(splitRow, 'Split clip row exists in dialog');
+    const splitKbds = findAll(splitRow, (n) => n.tagName === 'KBD').map((n) => n.textContent);
+    assert.deepEqual(splitKbds, ['Alt', 'Shift', 'S'], 'character shortcut badge updates to Alt + Shift + S');
+
+    // Plain '?' does NOT close dialog in modifier mode, while Alt+Shift+? (even with macOS '¿' + Slash) closes it
+    studio.key(makeKeyEvent('?', studio.shortcutsDialog, { shiftKey: true, code: 'Slash' }));
+    assert.equal(studio.shortcutsDialog.open, true, 'plain ? must not close dialog in modifier mode');
+    studio.key(makeKeyEvent('¿', studio.shortcutsDialog, { altKey: true, shiftKey: true, code: 'Slash' }));
+    assert.equal(studio.shortcutsDialog.open, false, 'Alt+Shift+? (macOS event.code Slash) closes dialog in modifier mode');
+
+    // Plain single keys do NOT fire in modifier mode
+    for (const [k, code] of [['j', 'KeyJ'], ['k', 'KeyK'], ['l', 'KeyL'], ['i', 'KeyI'], ['o', 'KeyO'], ['s', 'KeyS'], ['m', 'KeyM']]) {
+      const ev = makeKeyEvent(k, studio.root, { code });
+      studio.key(ev);
+      assert.equal(ev.defaultPrevented, false, `plain '${k}' blocked in modifier mode`);
+    }
+
+    // Alt+Shift+<key> fires all 8 actions (testing macOS composed key + event.code fallback too)
+    // '?' via Alt+Shift+Slash opens & closes dialog
+    studio.key(makeKeyEvent('¿', studio.root, { altKey: true, shiftKey: true, code: 'Slash' }));
+    assert.equal(studio.shortcutsDialog.open, true, 'Alt+Shift+? opens shortcutsDialog');
+    studio.key(makeKeyEvent('¿', studio.shortcutsDialog, { altKey: true, shiftKey: true, code: 'Slash' }));
+    assert.equal(studio.shortcutsDialog.open, false);
+
+    // L / J / K shuttle via Alt+Shift + event.code
+    studio.key(makeKeyEvent('Ò', studio.root, { altKey: true, shiftKey: true, code: 'KeyL' }));
+    assert.equal(studio.shuttleSpeed, 1, 'Alt+Shift+L starts forward shuttle');
+    studio.key(makeKeyEvent('', studio.root, { altKey: true, shiftKey: true, code: 'KeyK' }));
+    assert.equal(studio.shuttleSpeed, 0, 'Alt+Shift+K stops shuttle');
+    studio.key(makeKeyEvent('Ô', studio.root, { altKey: true, shiftKey: true, code: 'KeyJ' }));
+    assert.equal(studio.shuttleSpeed, -1, 'Alt+Shift+J starts reverse shuttle');
+    studio.key(makeKeyEvent('k', studio.root, { altKey: true, shiftKey: true, code: 'KeyK' }));
+    assert.equal(studio.shuttleSpeed, 0);
+
+    // I / O range marking via Alt+Shift
+    const inFrame = studio.currentPlayheadFrame();
+    studio.key(makeKeyEvent('ˆ', studio.root, { altKey: true, shiftKey: true, code: 'KeyI' }));
+    assert.equal(editor.rangeIn, inFrame, 'Alt+Shift+I marks In point');
+    studio.stepFrames(17);
+    const outFrame = studio.currentPlayheadFrame();
+    studio.key(makeKeyEvent('Ø', studio.root, { altKey: true, shiftKey: true, code: 'KeyO' }));
+    assert.equal(editor.rangeOut, outFrame, 'Alt+Shift+O marks Out point');
+
+    // M adds marker via Alt+Shift+KeyM
+    studio.key(makeKeyEvent('Â', studio.root, { altKey: true, shiftKey: true, code: 'KeyM' }));
+    assert.equal((editor.state.markers ?? []).length, initialMarkerCount + 1, 'Alt+Shift+M adds marker');
+
+    // S splits clip via Alt+Shift+KeyS
+    const countBeforeSplit = editor.state.boxes.length;
+    studio.key(makeKeyEvent('Í', studio.root, { altKey: true, shiftKey: true, code: 'KeyS' }));
+    assert.equal(editor.state.boxes.length, countBeforeSplit + 1, 'Alt+Shift+S splits clip');
+
+    // 5) WCAG 2.1.1 Space pass-through on toolbar buttons (projectButton, inspectorToggle, etc.)
+    video.paused = true;
+    for (const btn of [studio.projectButton, studio.inspectorToggle, studio.shortcutsButton]) {
+      document.activeElement = btn;
+      const spaceEv = makeKeyEvent(' ', btn);
+      studio.key(spaceEv);
+      assert.equal(spaceEv.defaultPrevented, false, `Space must pass through on focused ${btn.className || btn.textContent}`);
+      assert.equal(video.paused, true, 'Space on focused toolbar <button> must NOT call togglePlayback()');
+    }
+
+    // 6) Mode radiogroup uses aria-labelledby pointing to h3cx-shortcuts-mode-label
+    assert.equal(studio._shortcutsModeGroup.getAttribute('aria-labelledby'), 'h3cx-shortcuts-mode-label');
+    assert.equal(studio._shortcutsModeGroup.getAttribute('aria-label'), null);
+  } finally {
+    if (prevLocalStorage === undefined) delete globalThis.localStorage;
+    else globalThis.localStorage = prevLocalStorage;
+    studio.giveBack();
+    editor.destroy();
+  }
+});
+
+test('Studio shortcut edge cases: throwing localStorage getter, Compact Timeline .h3ct-box-select Space-to-play, and playback scrubber vs non-scrubber range sliders', async () => {
+  // 1) new Studio() must not crash when globalThis.localStorage getter throws SecurityError
+  const origLocalStorageDesc = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  try {
+    Object.defineProperty(globalThis, 'localStorage', {
+      configurable: true,
+      get() {
+        const err = new Error('The operation is insecure.');
+        err.name = 'SecurityError';
+        throw err;
+      },
+    });
+    const { studio: restrictedStudio, editor: restrictedEditor } = await makeStudioHarness({
+      version: 1,
+      boxes: [{ id: 'a', frames: 48, exact: true, cut: true, prompt: 'Clip.', seed: 1 }],
+    });
+    try {
+      assert.equal(restrictedStudio.shortcutMode(), 'single');
+      assert.equal(restrictedStudio.setShortcutMode('off'), 'off');
+    } finally {
+      restrictedStudio.giveBack();
+      restrictedEditor.destroy();
+    }
+  } finally {
+    if (origLocalStorageDesc) Object.defineProperty(globalThis, 'localStorage', origLocalStorageDesc);
+    else delete globalThis.localStorage;
+  }
+
+  // 2) Compact Timeline real focusable .h3ct-box-select <button> keeps Space-to-play,
+  //    and playback scrubbers allow Space + J/K/L while blocking Delete/S/I/O/M/?
+  const doc = {
+    version: 1,
+    boxes: [
+      { id: 'a', frames: 96, exact: true, cut: true, prompt: 'First clip.', seed: 1 },
+      { id: 'b', frames: 48, exact: true, cut: true, prompt: 'Second clip.', seed: 2 },
+    ],
+  };
+  const { studio, editor } = await makeStudioHarness(doc, {
+    status: {
+      ok: true,
+      message: 'Ready',
+      boxes: [
+        { id: 'a', status: 'done', video: { file: { filename: 'a.mp4', v: '1' } } },
+        { id: 'b', status: 'done', video: { file: { filename: 'b.mp4', v: '2' } } },
+      ],
+    },
+  });
+
+  try {
+    studio.setShortcutMode('single', { announce: false });
+    editor.renderTrack();
+    const compactSelectBtn = findAll(editor.trackEl, (n) => n.tagName === 'BUTTON' && n.classList?.contains?.('h3ct-box-select'))[0];
+    assert.ok(compactSelectBtn, 'Compact Timeline renders real focusable <button class="h3ct-box-select">');
+
+    const video = studio.activeVideo();
+    video.paused = true;
+    video.currentTime = 2.0;
+    studio.syncPlayhead(48);
+
+    // Space on focused .h3ct-box-select toggles playback
+    document.activeElement = compactSelectBtn;
+    const clipSpace = makeKeyEvent(' ', compactSelectBtn);
+    studio.key(clipSpace);
+    assert.equal(clipSpace.defaultPrevented, true, 'Space on focused .h3ct-box-select prevents default');
+    assert.equal(video.paused, false, 'Space on focused .h3ct-box-select starts playback');
+    studio.togglePlayback();
+    assert.equal(video.paused, true);
+
+    // Playback scrubbers (.h3csp-scrubber, .h3ccmp-scrubber, [data-playback-scrubber]) allow Space and J/K/L
+    const seqScrubber = Object.assign(document.createElement('input'), { type: 'range', className: 'h3csp-scrubber' });
+    const cmpScrubber = Object.assign(document.createElement('input'), { type: 'range', className: 'h3ccmp-scrubber' });
+    const dataScrubber = Object.assign(document.createElement('input'), { type: 'range' });
+    dataScrubber.setAttribute('data-playback-scrubber', '');
+
+    for (const scrubber of [seqScrubber, cmpScrubber, dataScrubber]) {
+      video.paused = true;
+      document.activeElement = scrubber;
+
+      // Space toggles playback
+      const sp = makeKeyEvent(' ', scrubber);
+      studio.key(sp);
+      assert.equal(sp.defaultPrevented, true, `Space works on ${scrubber.className || 'data-playback-scrubber'}`);
+      assert.equal(video.paused, false);
+      studio.togglePlayback();
+
+      // L / K / J shuttle work on playback scrubber
+      const lEv = makeKeyEvent('l', scrubber, { code: 'KeyL' });
+      studio.key(lEv);
+      assert.equal(lEv.defaultPrevented, true);
+      assert.equal(studio.shuttleSpeed, 1);
+      const kEv = makeKeyEvent('k', scrubber, { code: 'KeyK' });
+      studio.key(kEv);
+      assert.equal(kEv.defaultPrevented, true);
+      assert.equal(studio.shuttleSpeed, 0);
+      const jEv = makeKeyEvent('j', scrubber, { code: 'KeyJ' });
+      studio.key(jEv);
+      assert.equal(jEv.defaultPrevented, true);
+      assert.equal(studio.shuttleSpeed, -1);
+      studio.shuttle(0);
+
+      // Delete, Backspace, S, I, O, M, ? remain strictly blocked on playback scrubber
+      const boxCountBefore = editor.state.boxes.length;
+      for (const [k, code] of [['Delete', 'Delete'], ['Backspace', 'Backspace'], ['s', 'KeyS'], ['i', 'KeyI'], ['o', 'KeyO'], ['m', 'KeyM'], ['?', 'Slash']]) {
+        const blockedEv = makeKeyEvent(k, scrubber, { code });
+        studio.key(blockedEv);
+        assert.equal(blockedEv.defaultPrevented, false, `'${k}' must stay blocked on playback scrubber`);
+      }
+      assert.equal(editor.state.boxes.length, boxCountBefore, 'Delete/S on scrubber must not delete or split clips');
+      assert.equal(studio.shortcutsDialog.open, false);
+    }
+
+    // In 'off' mode, J/K/L on playback scrubber are blocked while Space still works
+    studio.setShortcutMode('off', { announce: false });
+    document.activeElement = seqScrubber;
+    const jInOff = makeKeyEvent('j', seqScrubber, { code: 'KeyJ' });
+    studio.key(jInOff);
+    assert.equal(jInOff.defaultPrevented, false, 'J on scrubber respects Off mode');
+    assert.equal(studio.shuttleSpeed, 0);
+    video.paused = true;
+    const spInOff = makeKeyEvent(' ', seqScrubber);
+    studio.key(spInOff);
+    assert.equal(spInOff.defaultPrevented, true, 'Space on scrubber still works in Off mode');
+    assert.equal(video.paused, false);
+    studio.togglePlayback();
+
+    // Non-scrubber range sliders (e.g. BridgePanel.splitSlider, PatchInspector duck-gain, VisualMemoryDiagrams pinned-frame)
+    // remain strictly protected from Space, J/K/L, and Delete/Backspace
+    studio.setShortcutMode('single', { announce: false });
+    const nonScrubberSliders = [
+      Object.assign(document.createElement('input'), { type: 'range', className: 'h3cb-split-slider' }),
+      Object.assign(document.createElement('input'), { type: 'range', className: 'h3cp-duck-gain' }),
+      Object.assign(document.createElement('input'), { type: 'range', className: 'h3cv-pin-frame' }),
+    ];
+    for (const slider of nonScrubberSliders) {
+      video.paused = true;
+      document.activeElement = slider;
+      const boxCountBefore = editor.state.boxes.length;
+      for (const [k, code] of [[' ', 'Space'], ['j', 'KeyJ'], ['k', 'KeyK'], ['l', 'KeyL'], ['Delete', 'Delete'], ['Backspace', 'Backspace']]) {
+        const ev = makeKeyEvent(k, slider, { code });
+        studio.key(ev);
+        assert.equal(ev.defaultPrevented, false, `'${k}' must stay blocked on non-scrubber range slider ${slider.className}`);
+      }
+      assert.equal(video.paused, true, `Space must not toggle playback on ${slider.className}`);
+      assert.equal(studio.shuttleSpeed, 0, `J/K/L must not shuttle on ${slider.className}`);
+      assert.equal(editor.state.boxes.length, boxCountBefore, `Delete/Backspace must not delete clip on ${slider.className}`);
+    }
+
+    // 3) Disabled shortcut row CSS does not use whole-row opacity:.65 (WCAG 1.4.3 contrast >= 4.5:1 on "Off" badge)
+    const studioSrc = readWeb('h3c_studio.mjs');
+    assert.doesNotMatch(studioSrc, /\.h3cx-shortcuts-row\.is-disabled\s*\{\s*opacity\s*:/, 'disabled shortcut rows must not dim the whole row with opacity');
+  } finally {
+    studio.giveBack();
+    editor.destroy();
+  }
+});
+
+test('Inline marker editor popover (save, color, notes, delete, Escape, promptFn fallback) and Shift+M / Alt+M marker jump shortcuts', async () => {
+  const { STUDIO_SHORTCUTS } = await import('../../web/h3c_studio.mjs');
+  const editingGroup = STUDIO_SHORTCUTS.find((g) => g.category === 'Editing and Marking');
+  assert.ok(editingGroup, 'Editing and Marking shortcut group must exist');
+  assert.ok(editingGroup.items.some((it) => it.keys.join('+') === 'Shift+M'), 'STUDIO_SHORTCUTS must list Shift+M');
+  assert.ok(editingGroup.items.some((it) => it.keys.join('+') === 'Alt+M'), 'STUDIO_SHORTCUTS must list Alt+M');
+
+  const doc = {
+    version: 1,
+    boxes: [
+      { id: 'a', frames: 96, cut: true, prompt: 'First.', seed: 1 },
+      { id: 'b', frames: 96, cut: true, prompt: 'Second.', seed: 2 },
+    ],
+  };
+  const { editor, studio } = await makeStudioHarness(doc);
+  const prevPrompt = globalThis.prompt;
+  let globalPromptCalls = 0;
+  globalThis.prompt = () => { globalPromptCalls += 1; return 'SHOULD NOT BE CALLED'; };
+  try {
+    document.activeElement = studio.root;
+    editor.setPlayhead(48);
+
+    // 1) Pressing M once drops a marker without stealing focus; pressing M again opens the inline popover without calling globalThis.prompt
+    studio.key(makeKeyEvent('m', studio.root));
+    assert.equal(globalPromptCalls, 0, 'globalThis.prompt must never be called');
+    assert.equal(editor.state.markers.length, 1);
+    assert.equal(editor.markerPopover, null, 'first M press drops marker without stealing focus');
+
+    studio.key(makeKeyEvent('m', studio.root));
+    assert.equal(globalPromptCalls, 0, 'globalThis.prompt must never be called on edit');
+    assert.ok(editor.markerPopover, 'second M press on existing marker opens inline marker popover');
+    assert.equal(editor.markerPopover.el.dataset.markerId, editor.state.markers[0].id);
+
+    // 2) Edit label, pick Red swatch, add notes, click Save
+    editor.markerPopover.labelInput.value = 'VFX Beat';
+    const redSwatch = editor.markerPopover.swatches.find((s) => s.dataset.color === '#E0605A');
+    assert.ok(redSwatch, 'Red color preset swatch must exist');
+    redSwatch.click();
+    assert.equal(redSwatch.getAttribute('aria-pressed'), 'true');
+    editor.markerPopover.notesInput.value = 'Check sparks continuity';
+    editor.markerPopover.saveBtn.click();
+
+    assert.equal(editor.markerPopover, null, 'Save closes inline marker popover');
+    assert.equal(editor.state.markers[0].label, 'VFX Beat');
+    assert.equal(editor.state.markers[0].color, '#E0605A');
+    assert.equal(editor.state.markers[0].notes, 'Check sparks continuity');
+
+    // Tooltip on ruler pin includes notes
+    const pin = findAll(editor.rulerEl, (n) => n.classList?.contains?.('h3ct-marker'))[0];
+    assert.ok(pin, 'ruler marker pin rendered');
+    assert.match(pin.title, /VFX Beat/);
+    assert.match(pin.title, /Check sparks continuity/);
+
+    // 3) Double-click pin reopens popover; Escape via Studio.key() dismisses it without closing Studio
+    pin.dispatchEvent({ type: 'dblclick', preventDefault() {}, stopPropagation() {} });
+    assert.ok(editor.markerPopover, 'double-clicking pin opens inline marker popover');
+    studio.key(makeKeyEvent('Escape', editor.markerPopover.labelInput));
+    assert.equal(editor.markerPopover, null, 'Escape dismisses inline marker popover');
+    assert.equal(studio.root.hidden, false, 'Escape on marker popover must not close Studio');
+
+    // 4) Explicit promptFn parameter still works as headless fallback
+    editor.addOrEditMarkerAt(48, { promptFn: () => 'Prompt Fallback' });
+    assert.equal(editor.state.markers[0].label, 'Prompt Fallback');
+    assert.equal(editor.markerPopover, null, 'promptFn fallback does not open popover');
+
+    // 5) Popover Delete button removes the marker
+    editor.addOrEditMarkerAt(48);
+    assert.ok(editor.markerPopover);
+    editor.markerPopover.deleteBtn.click();
+    assert.equal(editor.markerPopover, null, 'Delete closes popover');
+    assert.equal(editor.state.markers, undefined, 'Delete removes marker');
+
+    // 6) Shift+M (previous marker) and Alt+M / macOS Option+M (KeyM) (next marker) navigation
+    editor.addOrEditMarkerAt(24, { label: 'M1' });
+    editor.addOrEditMarkerAt(72, { label: 'M2' });
+    editor.addOrEditMarkerAt(140, { label: 'M3' });
+
+    const seekCalls = [];
+    const origSeek = studio.seekTimeline.bind(studio);
+    studio.seekTimeline = (frame, opts) => {
+      seekCalls.push(frame);
+      editor.setPlayhead(frame);
+      return origSeek(frame, opts);
+    };
+
+    editor.setPlayhead(0);
+    // Alt+M with macOS Option+M character ('µ') and code 'KeyM'
+    studio.key(makeKeyEvent('µ', studio.root, { altKey: true, code: 'KeyM' }));
+    assert.equal(seekCalls.at(-1), 24, 'Alt+M (KeyM) jumps to first marker after 0');
+
+    studio.key(makeKeyEvent('m', studio.root, { altKey: true, code: 'KeyM' }));
+    assert.equal(seekCalls.at(-1), 72, 'Alt+M jumps to next marker (72)');
+
+    studio.key(makeKeyEvent('m', studio.root, { altKey: true, code: 'KeyM' }));
+    assert.equal(seekCalls.at(-1), 140, 'Alt+M jumps to last marker (140)');
+
+    const countAtEnd = seekCalls.length;
+    studio.key(makeKeyEvent('m', studio.root, { altKey: true, code: 'KeyM' }));
+    assert.equal(seekCalls.length, countAtEnd, 'Alt+M at last marker is a no-op');
+
+    studio.key(makeKeyEvent('M', studio.root, { shiftKey: true, code: 'KeyM' }));
+    assert.equal(seekCalls.at(-1), 72, 'Shift+M jumps to previous marker (72)');
+
+    studio.key(makeKeyEvent('M', studio.root, { shiftKey: true, code: 'KeyM' }));
+    assert.equal(seekCalls.at(-1), 24, 'Shift+M jumps to first marker (24)');
+
+    const countAtStart = seekCalls.length;
+    studio.key(makeKeyEvent('M', studio.root, { shiftKey: true, code: 'KeyM' }));
+    assert.equal(seekCalls.length, countAtStart, 'Shift+M at first marker is a no-op');
+
+    // 6b) WCAG 2.1.4: Shift+M is gated through shortcutMode (active in 'single', suppressed in 'off' & 'modifier', and never misfires on AZERTY '?')
+    editor.setPlayhead(140);
+    // In 'single' mode, AZERTY '?' (code KeyM + shiftKey) opens shortcuts dialog and does NOT jump to previous marker
+    const countBeforeAzerty = seekCalls.length;
+    studio.key(makeKeyEvent('?', studio.root, { shiftKey: true, code: 'KeyM' }));
+    assert.equal(seekCalls.length, countBeforeAzerty, 'AZERTY ? (code KeyM) in single mode must not jump to previous marker');
+    assert.equal(studio.shortcutsDialog.open, true, 'AZERTY ? opens shortcuts dialog in single mode');
+    studio.key(makeKeyEvent('Escape', studio.shortcutsDialog));
+    assert.equal(studio.shortcutsDialog.open, false);
+
+    // In 'off' mode: Shift+M and AZERTY ? are suppressed, Alt+M stays active, and dialog shows Off badge for Shift+M
+    studio.setShortcutMode('off', { announce: false });
+    const prevMarkerRowsOff = findAll(studio._shortcutsGrid, (n) => n.classList?.contains?.('h3cx-shortcuts-row'))
+      .find((r) => /Jump to previous marker/i.test(r.textContent));
+    assert.ok(prevMarkerRowsOff?.classList?.contains('is-disabled'), 'Shift+M row is marked disabled in Off mode');
+    assert.equal(findAll(prevMarkerRowsOff, (n) => n.tagName === 'KBD').length, 0, 'Shift+M row shows Off badge without <kbd> in Off mode');
+    const shiftMOff = makeKeyEvent('M', studio.root, { shiftKey: true, code: 'KeyM' });
+    studio.key(shiftMOff);
+    assert.equal(shiftMOff.defaultPrevented, false, 'Shift+M must be suppressed in Off mode');
+    assert.equal(editor.playheadFrame, 140);
+    const azertyOff = makeKeyEvent('?', studio.root, { shiftKey: true, code: 'KeyM' });
+    studio.key(azertyOff);
+    assert.equal(azertyOff.defaultPrevented, false, 'AZERTY ? (code KeyM) must be suppressed in Off mode');
+    assert.equal(editor.playheadFrame, 140);
+    editor.setPlayhead(0);
+    const altMOff = makeKeyEvent('m', studio.root, { altKey: true, code: 'KeyM' });
+    studio.key(altMOff);
+    assert.equal(altMOff.defaultPrevented, true, 'Alt+M stays active in Off mode');
+    assert.equal(seekCalls.at(-1), 24);
+
+    // In 'modifier' mode: Shift+M is suppressed and shows Off badge, while Alt+M stays active
+    studio.setShortcutMode('modifier', { announce: false });
+    const prevMarkerRowMod = findAll(studio._shortcutsGrid, (n) => n.classList?.contains?.('h3cx-shortcuts-row'))
+      .find((r) => /Jump to previous marker/i.test(r.textContent));
+    assert.ok(prevMarkerRowMod?.classList?.contains('is-disabled'), 'Shift+M row is marked disabled in Require Alt+Shift mode');
+    assert.equal(findAll(prevMarkerRowMod, (n) => n.tagName === 'KBD').length, 0, 'Shift+M row shows Off badge without <kbd> in Require Alt+Shift mode');
+    editor.setPlayhead(140);
+    const shiftMMod = makeKeyEvent('M', studio.root, { shiftKey: true, code: 'KeyM' });
+    studio.key(shiftMMod);
+    assert.equal(shiftMMod.defaultPrevented, false, 'Shift+M must be suppressed in Require Alt+Shift mode');
+    assert.equal(editor.playheadFrame, 140);
+
+    // Restore 'single' mode for remaining assertions
+    studio.setShortcutMode('single', { announce: false });
+
+    // 7) Regression: Studio.key() blocks timeline shortcuts (Delete/Backspace/J/K/L/M/Arrows) while non-input controls inside markerPopover are focused
+    editor.setPlayhead(24);
+    editor.pick(editor.state.boxes[0].id);
+    const boxesBefore = editor.state.boxes.length;
+    editor.addOrEditMarkerAt(24);
+    assert.ok(editor.markerPopover, 'popover open on existing marker');
+    const swatchEl = editor.markerPopover.swatches[0];
+    document.activeElement = swatchEl;
+    studio.key(makeKeyEvent('Delete', swatchEl));
+    studio.key(makeKeyEvent('Backspace', swatchEl));
+    assert.equal(editor.state.boxes.length, boxesBefore, 'Delete/Backspace on popover swatch must not delete selected clip');
+    studio.key(makeKeyEvent('ArrowRight', swatchEl));
+    studio.key(makeKeyEvent('m', swatchEl));
+    assert.equal(editor.playheadFrame, 24, 'ArrowRight/M while popover is open must not move playhead');
+    assert.equal(editor.state.markers.length, 3, 'M while popover is open must not drop a new marker');
+    editor.closeMarkerPopover({ restoreFocus: false });
+
+    // 8) Regression: Double-clicking a marker pin opens that exact marker even when two markers are <= 2 frames apart
+    editor.state.markers.push({ id: 'close_a', frame: 100, label: 'Close A', color: '#4EA1F3' });
+    editor.state.markers.push({ id: 'close_b', frame: 101, label: 'Close B', color: '#E0605A' });
+    editor.renderRuler();
+    const closeBPin = findAll(editor.rulerEl, (n) => n.dataset?.markerId === 'close_b')[0];
+    assert.ok(closeBPin, 'pin for close_b rendered');
+    closeBPin.dispatchEvent({ type: 'dblclick', preventDefault() {}, stopPropagation() {} });
+    assert.equal(editor.markerPopover?.markerId, 'close_b', 'dblclick on close_b pin must open close_b, not close_a');
+    editor.closeMarkerPopover({ restoreFocus: false });
+
+    // 9) Regression: Focus restoration on Delete and non-focusable anchors restores to previousActiveEl / focusable container (never drops to body)
+    let studioRootFocused = 0;
+    const origStudioFocus = studio.root.focus?.bind(studio.root);
+    studio.root.tabIndex = -1;
+    studio.root.focus = () => {
+      studioRootFocused += 1;
+      document.activeElement = studio.root;
+      origStudioFocus?.();
+    };
+    document.activeElement = studio.root;
+    editor.openMarkerPopover('close_b', { anchorEl: editor.rulerEl }); // rulerEl is a non-focusable div
+    assert.ok(editor.markerPopover);
+    studioRootFocused = 0;
+    editor.markerPopover.deleteBtn.click();
+    assert.equal(editor.markerPopover, null);
+    assert.ok(studioRootFocused > 0, 'Delete must restore focus to previous focusable element instead of dropping to body');
+
+    // Escape when anchored to non-focusable rulerEl also restores focus to live pin (focusable button) or previousActiveEl
+    document.activeElement = studio.root;
+    editor.openMarkerPopover('close_a', { anchorEl: editor.rulerEl });
+    const closeAPin = findAll(editor.rulerEl, (n) => n.dataset?.markerId === 'close_a')[0];
+    let pinFocused = 0;
+    closeAPin.focus = () => { pinFocused += 1; document.activeElement = closeAPin; };
+    studio.key(makeKeyEvent('Escape', editor.markerPopover.labelInput));
+    assert.equal(editor.markerPopover, null);
+    assert.equal(pinFocused, 1, 'Escape must restore focus to live focusable pin when marker still exists');
+
+    // 10) Regression: Popover closes cleanly on ExpandedTimeline.setActive() toggle and Studio.giveBack()
+    editor.openMarkerPopover('close_a');
+    assert.ok(editor.markerPopover);
+    if (editor.expandedTimeline) {
+      editor.expandedTimeline.setActive(true, { render: false });
+      assert.equal(editor.markerPopover, null, 'ExpandedTimeline.setActive(true) must close open marker popover');
+      editor.openMarkerPopover('close_a');
+      assert.ok(editor.markerPopover);
+      editor.expandedTimeline.setActive(false, { render: false });
+      assert.equal(editor.markerPopover, null, 'ExpandedTimeline.setActive(false) must close open marker popover');
+    }
+    editor.openMarkerPopover('close_a');
+    assert.ok(editor.markerPopover);
+    studio.giveBack();
+    assert.equal(editor.markerPopover, null, 'Studio.giveBack() must close open marker popover');
+
+    // 11) Regression: Standalone positioning accounts for container.scrollLeft / container.scrollTop
+    editor.root.scrollLeft = 40;
+    editor.root.scrollTop = 120;
+    editor.root.getBoundingClientRect = () => ({ left: 0, top: 0, width: 600, height: 400, right: 600, bottom: 400 });
+    const mockAnchor = {
+      isConnected: true,
+      getBoundingClientRect: () => ({ left: 200, top: 50, width: 12, height: 16, right: 212, bottom: 66 }),
+    };
+    const popState = editor.openMarkerPopover('close_a', { anchorEl: mockAnchor });
+    assert.ok(popState);
+    assert.equal(popState.el.style.top, '192px', 'top must include container.scrollTop (66 + 120 + 6 = 192)');
+    assert.equal(popState.el.style.left, '114px', 'left must include container.scrollLeft (200 + 40 + 6 - 132 = 114)');
+    editor.closeMarkerPopover({ restoreFocus: false });
+  } finally {
+    globalThis.prompt = prevPrompt;
+    studio.giveBack();
+    editor.destroy();
+  }
+});
+

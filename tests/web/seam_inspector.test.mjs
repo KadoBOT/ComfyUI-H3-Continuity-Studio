@@ -664,6 +664,7 @@ test('TimelineEditor mounts Inspect A/B seam in clip header actions for Continue
 
     // Clip 2 (Continue, unrendered) -> visible, disabled with reason
     editor.select(1);
+    editor.setTab('box');
     assert.equal(editor.bridgeDetails.hidden, true, 'bridgeDetails is hidden on Continue clips');
     assert.equal(editor.inspectSeamButton.hidden, false, 'header Inspect A/B seam is visible on Continue clips!');
     assert.equal(editor.inspectSeamButton.disabled, true);

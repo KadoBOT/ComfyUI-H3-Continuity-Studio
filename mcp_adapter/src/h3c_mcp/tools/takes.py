@@ -133,14 +133,14 @@ class TakesTools(ToolGroup):
         self,
         target: Target,
         expected_revision: dict[str, StrictInt],
-        scope: Literal['take', 'other', 'unusable', 'current'],
+        scope: Literal['take', 'other', 'unusable', 'unused', 'current'],
         dry_run: bool = True,
         take: str | None = None,
         box: str | None = None,
         bridge: bool | None = None,
         patch: str | None = None,
     ) -> dict[str, Any]:
-        """Preview (dry_run=True default) or delete native takes (scope: take|other|unusable|current), skipping checkpoint-referenced takes."""
+        """Preview (dry_run=True default) or delete native takes (scope: take|other|unusable|unused|current), skipping checkpoint-referenced takes."""
         if target.kind != 'native':
             raise StudioError('Managed take cleanup is unavailable; fork to native first.', code='unsupported_target_operation')
         payload: dict[str, Any] = {'scope': scope, 'apply': not dry_run}

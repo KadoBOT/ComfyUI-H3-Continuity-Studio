@@ -506,6 +506,9 @@ class FieldAssistRouteTest(unittest.TestCase):
             def delete(self, path):
                 return lambda fn: fn
 
+            def put(self, path):
+                return lambda fn: fn
+
         fake_instance = mock.MagicMock()
         fake_instance.routes = _FakeRoutes()
         fake_server_mod = mock.MagicMock()

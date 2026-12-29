@@ -21,7 +21,8 @@ def window_frame(entry, moment):
     return min(max((moment + context) // 17 * 17, -(-context // 17) * 17), upper)
 
 
-def records(timeline, index, folder, entries, is_done, width=None, height=None, layer_entries=None):
+def records(timeline, index, folder, entries, is_done, width=None, height=None, layer_entries=None, *,
+            manifest=None, take_index=None):
     """The memory windows of box `index`. A moment of a clip with several videos reads the video on screen then, and
     the whole-video replay reads the closing one, from `layer_entries` (the up-to-date layer renders, by layer id)."""
     if timeline.boxes[index].memory == "framepack":
@@ -31,7 +32,6 @@ def records(timeline, index, folder, entries, is_done, width=None, height=None, 
         )
     from . import stacks
     result = []
-    manifest = None
     for number, (source, frame, label) in enumerate(rules.memory_sources(timeline, index)):
         whole = number == 0 and rules.replays_previous(timeline, index)
         video = layers.closing(timeline, source) if whole else layers.on_screen(timeline, source, frame)
@@ -49,7 +49,9 @@ def records(timeline, index, folder, entries, is_done, width=None, height=None, 
             if pinned_source is not None:
                 if manifest is None:
                     manifest = store.load_manifest(folder)
-                resolved = stacks._find_take_by_created(folder, manifest, pinned_source)
+                if take_index is None:
+                    take_index = stacks.TakeIndex(folder)
+                resolved = stacks._find_take_by_created(folder, manifest, pinned_source, take_index=take_index)
                 if resolved is None or not (
                     store.has_segment_latents(resolved[0], resolved[1])
                     or store.has_segment_media(resolved[0], resolved[1])
@@ -129,7 +131,8 @@ def records(timeline, index, folder, entries, is_done, width=None, height=None, 
     return result
 
 
-def load(folder, entries, records, layer_entries=None, *, vae=None, width=None, height=None):
+def load(folder, entries, records, layer_entries=None, *, vae=None, width=None, height=None,
+         manifest=None, take_index=None):
     """Read just the selected slices; lazily VAE-encode 5-frame or capped-whole windows for imported clips."""
     if any("framepack_tier" in record for record in records):
         from . import framepack_memory
@@ -138,7 +141,6 @@ def load(folder, entries, records, layer_entries=None, *, vae=None, width=None, 
         )
     from . import imported_videos, stacks
     windows = []
-    manifest = None
     for record in records:
         tokens = record.get("tokens", 2)
         entry_dir = folder
@@ -151,7 +153,9 @@ def load(folder, entries, records, layer_entries=None, *, vae=None, width=None, 
         elif record.get("source_take"):
             if manifest is None:
                 manifest = store.load_manifest(folder)
-            resolved = stacks._find_take_by_created(folder, manifest, record["source_take"])
+            if take_index is None:
+                take_index = stacks.TakeIndex(folder)
+            resolved = stacks._find_take_by_created(folder, manifest, record["source_take"], take_index=take_index)
             if resolved is None:
                 raise ValueError(f"H3 Timeline: memory source box {record['index']} pinned take is missing")
             entry_dir, entry = resolved
@@ -183,7 +187,7 @@ def load(folder, entries, records, layer_entries=None, *, vae=None, width=None, 
     return windows
 
 
-def _resolve_record_entry(folder, entries, record, layer_entries, manifest_box):
+def _resolve_record_entry(folder, entries, record, layer_entries, manifest_box, take_index=None):
     from . import stacks
     entry_dir = folder
     if "layer" in record:
@@ -193,7 +197,9 @@ def _resolve_record_entry(folder, entries, record, layer_entries, manifest_box):
     elif record.get("source_take"):
         if manifest_box[0] is None:
             manifest_box[0] = store.load_manifest(folder)
-        resolved = stacks._find_take_by_created(folder, manifest_box[0], record["source_take"])
+        if take_index is None:
+            take_index = stacks.TakeIndex(folder)
+        resolved = stacks._find_take_by_created(folder, manifest_box[0], record["source_take"], take_index=take_index)
         if resolved is None:
             return None, None
         entry_dir, entry = resolved
@@ -204,7 +210,7 @@ def _resolve_record_entry(folder, entries, record, layer_entries, manifest_box):
     return entry_dir, entry
 
 
-def load_pixels(folder, entries, records, layer_entries=None):
+def load_pixels(folder, entries, records, layer_entries=None, *, manifest=None, take_index=None):
     """Load pre-decoded RGB presentation frames for Qwen3-VL without running the H3 Video VAE.
 
     Checks `<stem>_mem.zip` first (raw 24 fps keyframes saved by `H3C_SaveSegment`), then falls back
@@ -214,12 +220,17 @@ def load_pixels(folder, entries, records, layer_entries=None):
     import os
     import numpy as np
     import torch
-    from . import box_checks, color, conditioning, media
+    from . import box_checks, color, conditioning, media, stacks
 
     results = []
-    manifest_box = [None]
+    manifest_box = [manifest]
+    local_take_index = take_index
     for record in records:
-        entry_dir, entry = _resolve_record_entry(folder, entries, record, layer_entries, manifest_box)
+        if local_take_index is None and record.get("source_take"):
+            local_take_index = stacks.TakeIndex(folder)
+        entry_dir, entry = _resolve_record_entry(
+            folder, entries, record, layer_entries, manifest_box, take_index=local_take_index
+        )
         if entry is None:
             results.append(None)
             continue

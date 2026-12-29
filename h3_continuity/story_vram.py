@@ -18,17 +18,19 @@ from urllib.parse import urlsplit
 
 import aiohttp
 
-from . import llm, story_keys, vram_fit
+from . import interrupt, llm, story_keys, vram_fit
 
 _log = logging.getLogger(__name__)
 
 TURN_POLL_SECONDS = 0.1
+TURN_INTERRUPT_POLL_SECONDS = 0.05
 UNLOAD_SECONDS = 10
 STATUS_SECONDS = 2.0
 LLM_KVCACHE_HEADROOM_BYTES = 2 * 1024 ** 3
 TARGET_APPEAR_GRACE_SECONDS = 3.0
 TARGET_POLL_SECONDS = 0.05
 RELEASE_WAIT_POLL_SECONDS = 0.05
+IN_PROCESS_INTERRUPT_GRACE_SECONDS = 30.0
 _RELEASES_TTL_SECONDS = 3600.0
 TURN = "H3C_StoryTurn"
 RELEASE = "H3C_ReleaseLocalAI"
@@ -57,14 +59,29 @@ class ReleaseRequest:
     created_at: float
 
 
+@dataclass(frozen=True)
+class UnloadResult:
+    unloaded: bool
+    message: str
+    reason: str
+
+
 _STATE_LOCK = threading.RLock()
 _RESIDENT: ResidentLLM | None = None
+_RESIDENT_CLEAR_GEN: int = 0
 _ACTIVE_AI_CALLS: int = 0
 _AI_IDLE = threading.Event()
 _AI_IDLE.set()
 _RELEASE_DONE: threading.Event | None = None
 _suppress_prompt_hook = contextvars.ContextVar("h3c_suppress_release_hook", default=False)
 RELEASES: dict[str, ReleaseRequest] = {}
+
+
+class TurnInterruptedError(RuntimeError):
+    """Raised when a local AI turn (`H3C_StoryTurn`) is interrupted by ComfyUI."""
+
+    def __init__(self, message: str = ENDED):
+        super().__init__(message)
 
 
 @contextlib.contextmanager
@@ -94,9 +111,29 @@ def mark_resident(base_url: str, model: str, key: str | None = None) -> Resident
 
 def clear_resident(expected: ResidentLLM | None = None) -> None:
     with _STATE_LOCK:
-        global _RESIDENT
+        global _RESIDENT, _RESIDENT_CLEAR_GEN
         if expected is None or _RESIDENT == expected:
             _RESIDENT = None
+            _RESIDENT_CLEAR_GEN += 1
+
+
+def resident_clear_generation() -> int:
+    with _STATE_LOCK:
+        return _RESIDENT_CLEAR_GEN
+
+
+def mark_resident_if_unreleased(
+    base_url: str,
+    model: str,
+    key: str | None = None,
+    *,
+    clear_gen: int,
+) -> ResidentLLM | None:
+    """Mark `model` resident only if no release is active or has cleared residency since `clear_gen`."""
+    with _STATE_LOCK:
+        if _RELEASE_DONE is not None or _RESIDENT_CLEAR_GEN != clear_gen:
+            return None
+        return mark_resident(base_url, model, key)
 
 
 def get_resident() -> ResidentLLM | None:
@@ -260,9 +297,7 @@ class Comfy:
 
     def cancel(self, prompt_id):
         """Takes prompt `prompt_id` off the queue, or interrupts it while it runs."""
-        queue = self._queue()
-        if not queue.delete_queue_item(lambda item: item[1] == prompt_id):
-            queue.interrupt_if_running(prompt_id)
+        interrupt.cancel_prompt(self._queue(), prompt_id)
 
 
 class Turn:
@@ -272,6 +307,10 @@ class Turn:
     def __init__(self):
         self.prompt_id = None
         self.ready, self.over = threading.Event(), threading.Event()
+        self.interrupted = threading.Event()
+        self.in_process_gpu = threading.Event()
+        self.owns_gpu = threading.Event()
+        self._lock = threading.Lock()
 
 
 async def hold(write_id):
@@ -283,10 +322,39 @@ async def hold(write_id):
         return
     model_management.unload_all_models()
     model_management.soft_empty_cache()
-    turn.ready.set()
-    while not turn.over.is_set():
-        model_management.throw_exception_if_processing_interrupted()
-        await asyncio.sleep(TURN_POLL_SECONDS)
+    with turn._lock:
+        turn.owns_gpu.set()
+        turn.ready.set()
+    interrupt_exc = getattr(model_management, "InterruptProcessingException", ())
+    try:
+        while not turn.over.is_set():
+            try:
+                model_management.throw_exception_if_processing_interrupted()
+            except interrupt_exc:
+                with turn._lock:
+                    turn.interrupted.set()
+                    wait_for_worker = turn.in_process_gpu.is_set()
+                    if not wait_for_worker:
+                        turn.owns_gpu.clear()
+                if wait_for_worker:
+                    deadline = time.monotonic() + IN_PROCESS_INTERRUPT_GRACE_SECONDS
+                    while not turn.over.is_set() and turn.in_process_gpu.is_set():
+                        if time.monotonic() >= deadline:
+                            _log.warning(
+                                "[H3C VRAM] H3C_StoryTurn %s interrupt grace period (%.1fs) expired while "
+                                "in-process GPU worker was still active.",
+                                write_id,
+                                IN_PROCESS_INTERRUPT_GRACE_SECONDS,
+                            )
+                            break
+                        await asyncio.sleep(TURN_POLL_SECONDS)
+                    with turn._lock:
+                        turn.owns_gpu.clear()
+                raise
+            await asyncio.sleep(TURN_POLL_SECONDS)
+    finally:
+        with turn._lock:
+            turn.owns_gpu.clear()
 
 
 async def take_turn(comfy, write_id, report):
@@ -316,6 +384,61 @@ def end_turn(comfy, write_id):
     turn.over.set()
     if turn.prompt_id and not turn.ready.is_set():
         comfy.cancel(turn.prompt_id)
+
+
+def is_turn_interrupted(turn) -> bool:
+    """Return True iff `turn` has a `threading.Event` `interrupted` flag that is currently set."""
+    event = getattr(turn, "interrupted", None)
+    return isinstance(event, threading.Event) and event.is_set()
+
+
+async def run_with_turn(turn, coro, *, poll_seconds: float | None = None):
+    """Await `coro` while watching `turn.interrupted`; cancel `coro` and raise `TurnInterruptedError` on interrupt."""
+    event = getattr(turn, "interrupted", None)
+    if not isinstance(event, threading.Event):
+        return await coro
+    if event.is_set():
+        if hasattr(coro, "close"):
+            coro.close()
+        raise TurnInterruptedError()
+
+    interval = TURN_INTERRUPT_POLL_SECONDS if poll_seconds is None else max(0.005, float(poll_seconds))
+
+    async def _watch_interrupted():
+        while not event.is_set():
+            await asyncio.sleep(interval)
+
+    task = asyncio.create_task(coro)
+    watcher = asyncio.create_task(_watch_interrupted())
+    try:
+        done, _pending = await asyncio.wait(
+            {task, watcher},
+            return_when=asyncio.FIRST_COMPLETED,
+        )
+        if task in done:
+            watcher.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await watcher
+            return task.result()
+
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+        except Exception:
+            pass
+        raise TurnInterruptedError()
+    except BaseException:
+        if not watcher.done():
+            watcher.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await watcher
+        if not task.done():
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await task
+        raise
 
 
 def _reason(text, status):
@@ -356,28 +479,30 @@ async def _call(session, method, url, body=None, headers=None):
     return response.status, data, text
 
 
-async def _lm_studio(session, root, models, model, headers=None):
+async def _lm_studio(session, root, models, model, headers=None) -> UnloadResult:
     instances = _instances(models, model)
     if not instances:
-        return "LM Studio had already unloaded the model."
+        return UnloadResult(True, "LM Studio had already unloaded the model.", "already_unloaded")
     for instance in instances:
         status, _, text = await _call(
             session, "POST", root + "/api/v1/models/unload", {"instance_id": instance}, headers=headers
         )
         if status != 200:
-            return f"LM Studio kept the model loaded: {_reason(text, status)}."
-    return "LM Studio unloaded the model."
+            reason = "auth_refused" if status in (401, 403) else "kept_loaded"
+            return UnloadResult(False, f"LM Studio kept the model loaded: {_reason(text, status)}.", reason)
+    return UnloadResult(True, "LM Studio unloaded the model.", "unloaded")
 
 
-async def _ollama(session, root, model, headers=None):
+async def _ollama(session, root, model, headers=None) -> UnloadResult:
     status, _, text = await _call(
         session, "POST", root + "/api/chat",
         {"model": model, "messages": [], "keep_alive": 0},
         headers=headers,
     )
     if status == 200:
-        return "Ollama unloaded the model."
-    return f"Ollama kept the model loaded: {_reason(text, status)}."
+        return UnloadResult(True, "Ollama unloaded the model.", "unloaded")
+    reason = "auth_refused" if status in (401, 403) else "kept_loaded"
+    return UnloadResult(False, f"Ollama kept the model loaded: {_reason(text, status)}.", reason)
 
 
 def _unsloth_model(data):
@@ -388,66 +513,72 @@ def _unsloth_model(data):
     return data.get("model_identifier") or data["active_model"]
 
 
-async def _unsloth(session, root, host, headers=None):
+async def _unsloth(session, root, host, headers=None) -> UnloadResult:
     """Unloads Unsloth Studio's one loaded chat model, the one that answered Write. The unload has to name it the
     way the status does: the node's model may be an alias such as "default", and an alias leaves it loaded."""
     status, data, text = await _call(session, "GET", root + "/v1/status", headers=headers)
     if status in (401, 403):
-        return REFUSED.format(host=host)
+        return UnloadResult(False, REFUSED.format(host=host), "auth_refused")
     if status != 200:
-        return f"Unsloth Studio kept the model loaded: {_reason(text, status)}."
+        return UnloadResult(False, f"Unsloth Studio kept the model loaded: {_reason(text, status)}.", "kept_loaded")
     loaded = _unsloth_model(data)
     if loaded is None:
-        return "Unsloth Studio had already unloaded the model."
+        return UnloadResult(True, "Unsloth Studio had already unloaded the model.", "already_unloaded")
     status, _, text = await _call(session, "POST", root + "/v1/unload", {"model_path": loaded}, headers=headers)
     if status != 200:
-        return f"Unsloth Studio kept the model loaded: {_reason(text, status)}."
+        reason = "auth_refused" if status in (401, 403) else "kept_loaded"
+        return UnloadResult(False, f"Unsloth Studio kept the model loaded: {_reason(text, status)}.", reason)
     status, data, _ = await _call(session, "GET", root + "/v1/status", headers=headers)
     if status == 200 and _unsloth_model(data) == loaded:
-        return "Unsloth Studio answered the unload but still has the model loaded."
+        return UnloadResult(False, "Unsloth Studio answered the unload but still has the model loaded.", "kept_loaded")
     status, data, _ = await _call(session, "GET", root + "/api/settings/openai-auto-switch", headers=headers)
     if status == 200 and isinstance(data, dict) and data.get("enabled") is False:
-        return ("Unsloth Studio unloaded the model. Its Model auto-switch is off, so load the model again in Unsloth "
-                "Studio before the next Write, or turn auto-switch on in Settings > API.")
-    return "Unsloth Studio unloaded the model."
+        return UnloadResult(
+            True,
+            ("Unsloth Studio unloaded the model. Its Model auto-switch is off, so load the model again in Unsloth "
+             "Studio before the next Write, or turn auto-switch on in Settings > API."),
+            "unloaded",
+        )
+    return UnloadResult(True, "Unsloth Studio unloaded the model.", "unloaded")
 
 
-async def _unload(session, root, host, model, headers=None):
+async def _unload(session, root, host, model, headers=None) -> UnloadResult:
     status, data, _ = await _call(session, "GET", root + "/api/health", headers=headers)
     if status in (401, 403):
-        return REFUSED.format(host=host)
+        return UnloadResult(False, REFUSED.format(host=host), "auth_refused")
     if status == 200 and isinstance(data, dict) and data.get("service") == "Unsloth UI Backend":
         return await _unsloth(session, root, host, headers=headers)
     if status == 200 and isinstance(data, dict) and data.get("service") == "strata":
         status, data, text = await _call(session, "GET", root + "/v1/status", headers=headers)
         if status != 200 or not isinstance(data, dict):
-            return f"Strata kept the model loaded: {_reason(text, status)}."
+            reason = "auth_refused" if status in (401, 403) else "kept_loaded"
+            return UnloadResult(False, f"Strata kept the model loaded: {_reason(text, status)}.", reason)
         if data.get("loaded") is False:
-            return "Strata had already unloaded the model."
+            return UnloadResult(True, "Strata had already unloaded the model.", "already_unloaded")
         status, _, text = await _call(session, "POST", root + "/v1/unload", {"model": data.get("model")}, headers=headers)
         if status != 200:
-            return f"Strata kept the model loaded: {_reason(text, status)}."
+            reason = "auth_refused" if status in (401, 403) else "kept_loaded"
+            return UnloadResult(False, f"Strata kept the model loaded: {_reason(text, status)}.", reason)
         status, data, _ = await _call(session, "GET", root + "/v1/status", headers=headers)
         if status == 200 and isinstance(data, dict) and data.get("loaded") is False:
-            return "Strata unloaded the model; the next request loads it again."
-        return "Strata answered the unload but did not confirm the model was unloaded."
+            return UnloadResult(True, "Strata unloaded the model; the next request loads it again.", "unloaded")
+        return UnloadResult(False, "Strata answered the unload but did not confirm the model was unloaded.", "unconfirmed")
     status, data, _ = await _call(session, "GET", root + "/api/v1/models", headers=headers)
     if status in (401, 403):
-        return REFUSED.format(host=host)
+        return UnloadResult(False, REFUSED.format(host=host), "auth_refused")
     if status == 200 and isinstance(data, dict) and isinstance(data.get("models"), list):
         return await _lm_studio(session, root, data["models"], model, headers=headers)
     status, data, _ = await _call(session, "GET", root + "/api/version", headers=headers)
     if status in (401, 403):
-        return REFUSED.format(host=host)
+        return UnloadResult(False, REFUSED.format(host=host), "auth_refused")
     if status == 200 and isinstance(data, dict) and isinstance(data.get("version"), str):
         return await _ollama(session, root, model, headers=headers)
-    return UNKNOWN.format(host=host)
+    return UnloadResult(False, UNKNOWN.format(host=host), "unknown_server")
 
 
-async def unload(base_url, model, key=None, timeout=UNLOAD_SECONDS):
-    """Asks Strata, Unsloth Studio, LM Studio or Ollama at the root of `base_url` to unload the model Write used: `model`,
-    or on Unsloth Studio the chat model it has loaded. Returns one sentence saying what happened, without the key.
-    Failures are sentences too; each request may take `timeout` seconds."""
+async def unload_with_status(base_url, model, key=None, timeout=UNLOAD_SECONDS) -> UnloadResult:
+    """Asks Strata, Unsloth Studio, LM Studio or Ollama at the root of `base_url` to unload the model Write used.
+    Returns a structured `UnloadResult` whose `message` is scrubbed of `key`."""
     host = story_keys.validate_outbound_url(base_url, resolve_dns=False)
     root = f"{urlsplit(base_url.strip()).scheme.lower()}://{host}"
     headers = {"Authorization": f"Bearer {key}"} if key else None
@@ -458,12 +589,26 @@ async def unload(base_url, model, key=None, timeout=UNLOAD_SECONDS):
                 connector_owner=False,
                 timeout=aiohttp.ClientTimeout(total=timeout),
             ) as session:
-                sentence = await _unload(session, root, host, model, headers=headers)
+                result = await _unload(session, root, host, model, headers=headers)
     except _RedirectError:
-        sentence = f"{host} redirected the request, so the model may still be loaded."
-    except (TimeoutError, ValueError, aiohttp.ClientError):
-        sentence = SILENT.format(host=host)
-    return llm.scrub(sentence, key)
+        result = UnloadResult(False, f"{host} redirected the request, so the model may still be loaded.", "redirect")
+    except TimeoutError:
+        result = UnloadResult(False, SILENT.format(host=host), "timeout")
+    except (ValueError, aiohttp.ClientError):
+        result = UnloadResult(False, SILENT.format(host=host), "transport_error")
+    return UnloadResult(result.unloaded, llm.scrub(result.message, key), result.reason)
+
+
+async def unload(base_url, model, key=None, timeout=UNLOAD_SECONDS) -> str:
+    """Asks Strata, Unsloth Studio, LM Studio or Ollama at the root of `base_url` to unload the model Write used: `model`,
+    or on Unsloth Studio the chat model it has loaded. Returns one sentence saying what happened, without the key.
+    Failures are sentences too; each request may take `timeout` seconds."""
+    result = await unload_with_status(base_url, model, key=key, timeout=timeout)
+    return result.message
+
+
+_DEFAULT_UNLOAD_WITH_STATUS = unload_with_status
+_DEFAULT_UNLOAD = unload
 
 
 def _ollama_names_match(requested: str, running: str) -> bool:
@@ -552,7 +697,8 @@ def enqueue_release_gate_if_needed(
 
         if RELEASE not in (getattr(nodes, "NODE_CLASS_MAPPINGS", None) or {}):
             return None
-    except Exception:
+    except (ImportError, AttributeError, TypeError, RuntimeError) as exc:
+        _log.warning("[H3C VRAM] Unable to verify %s node registration; skipping release gate: %s", RELEASE, exc)
         return None
 
     estimate = vram_fit.estimate_prompt_vram(prompt, partial_execution_targets=outputs_to_execute)
@@ -608,8 +754,8 @@ def on_prompt_handler(json_data: dict) -> dict:
 
         if native_queue._internal_validation.get():
             return json_data
-    except Exception:
-        pass
+    except (ImportError, AttributeError, RuntimeError) as exc:
+        _log.warning("[H3C VRAM] Unable to check internal validation flag in on_prompt_handler: %s", exc)
 
     prompt = json_data.get("prompt")
     if not isinstance(prompt, dict) or not prompt:
@@ -634,7 +780,8 @@ def on_prompt_handler(json_data: dict) -> dict:
         from server import PromptServer
 
         server = PromptServer.instance
-    except Exception:
+    except (ImportError, AttributeError, RuntimeError) as exc:
+        _log.warning("[H3C VRAM] PromptServer.instance unavailable in on_prompt_handler; skipping release gate: %s", exc)
         return json_data
     if server is None:
         return json_data
@@ -689,8 +836,8 @@ def _schedule_history_cleanup(gate_prompt_id: str) -> None:
         if loop is None or queue is None:
             return
         loop.call_soon_threadsafe(loop.call_later, 1.0, queue.delete_history_item, gate_prompt_id)
-    except Exception:
-        pass
+    except (ImportError, AttributeError, RuntimeError, TypeError) as exc:
+        _log.debug("[H3C VRAM] Failed to schedule release gate history cleanup for %s: %s", gate_prompt_id, exc)
 
 
 def _throw_if_interrupted() -> None:
@@ -704,7 +851,8 @@ def _interrupt_exception_type():
         from comfy import model_management
 
         return model_management.InterruptProcessingException
-    except Exception:
+    except (ImportError, AttributeError) as exc:
+        _log.debug("[H3C VRAM] ComfyUI InterruptProcessingException unavailable: %s", exc)
         return ()
 
 
@@ -748,14 +896,33 @@ async def _perform_release(reason: str, *, interruptible: bool) -> bool:
             if interruptible:
                 _throw_if_interrupted()
 
-            sentence = await unload(resident.base_url, resident.model, resident.key)
-            clear_resident(resident)
-            _log.info("[H3C VRAM] %s (%s)", llm.scrub(str(sentence or ""), resident.key), reason)
-            return True
+            if unload_with_status is not _DEFAULT_UNLOAD_WITH_STATUS or unload is _DEFAULT_UNLOAD:
+                result = await unload_with_status(resident.base_url, resident.model, resident.key)
+            else:
+                raw = await unload(resident.base_url, resident.model, resident.key)
+                if isinstance(raw, UnloadResult):
+                    result = raw
+                else:
+                    result = UnloadResult(True, llm.scrub(str(raw or ""), resident.key), "unloaded")
+
+            scrubbed_message = llm.scrub(str(result.message or ""), resident.key)
+            if result.unloaded:
+                clear_resident(resident)
+                _log.info("[H3C VRAM] %s (%s)", scrubbed_message, reason)
+                return True
+
+            _log.warning(
+                "[H3C VRAM] Failed to unload local AI (%s on %s, reason=%s): %s (%s)",
+                resident.model,
+                resident.host,
+                result.reason,
+                scrubbed_message,
+                reason,
+            )
+            return False
         except interrupt_exc:
             raise
         except Exception as exc:
-            clear_resident(resident)
             _log.warning(
                 "[H3C VRAM] Failed to unload local AI (%s on %s): %s",
                 resident.model,
@@ -828,8 +995,9 @@ async def release_if_needed(
         comfy_busy = False
         try:
             comfy_busy = bool((comfy or Comfy()).busy())
-        except Exception:
-            comfy_busy = False
+        except (ImportError, AttributeError, RuntimeError, TypeError, ValueError, OSError) as exc:
+            _log.warning("[H3C VRAM] ComfyUI busy check failed; assuming busy: %s", exc)
+            comfy_busy = True
         if comfy_busy:
             should_unload = True
             fit_reason = "unload (ComfyUI busy)"

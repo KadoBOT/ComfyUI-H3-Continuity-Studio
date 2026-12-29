@@ -350,6 +350,7 @@ test('BridgePanel, TakesPanel, ExpandedTimeline, and syncTakesEmpty show the rea
     assert.equal(expBridge.reason, errMsg);
 
     // Takes empty state shows the real error rather than "No takes yet"
+    ed.setTab('takes');
     assert.match(ed.takesEmptyTitle.textContent, /status error/i);
     assert.equal(ed.takesEmptyBody.textContent, errMsg);
 
@@ -445,8 +446,8 @@ test('ExpandedTimeline end-cap + Cut applies join to the live tracks state witho
 const repoRoot = fileURLToPath(new URL('../..', import.meta.url));
 function validatePythonTracks(doc) {
   const script = [
-    'import json, sys',
-    'if "." not in sys.path: sys.path.insert(0, ".")',
+    'import json, os, sys',
+    'sys.path.insert(0, os.getcwd())',
     'from h3_continuity import tracks',
     'data = json.loads(sys.stdin.read())',
     'def vis(box, _idx):',

@@ -26,6 +26,7 @@ from . import (
     nodes as continuity,
     project_store,
     prompt_fields,
+    prompt_presets,
     prompt_spec,
     reference_assets,
     refmods,
@@ -159,6 +160,7 @@ IMPORT_VIDEO_ROUTE = "/h3c/timeline/import-video"
 VIDEO_BUILD_ROUTE = "/h3c/timeline/video/build"
 EXPORT_STEMS_ROUTE = "/h3c/timeline/export/stems"
 EXPORT_INTERCHANGE_ROUTE = "/h3c/timeline/export/interchange"
+EXPORT_SUBTITLES_ROUTE = "/h3c/timeline/export/subtitles"
 REGENERATION_ROUTE = "/h3c/timeline/regeneration"
 BATCH_PLAN_ROUTE = "/h3c/timeline/batch-plan"
 BATCHES_ROUTE = "/h3c/timeline/batches"
@@ -195,6 +197,8 @@ TEMPLATES_ROUTE = "/h3c/story/templates"
 FIELD_ASSIST_ROUTE = "/h3c/prompt/field-assist"
 BLOCK_ASSIST_ROUTE = "/h3c/prompt/block-assist"
 CONVERT_PROMPT_ROUTE = "/h3c/prompts/convert"
+PROMPT_PRESETS_ROUTE = "/h3c/prompt-presets"
+PROMPT_PRESET_ITEM_ROUTE = "/h3c/prompt-presets/{id}"
 
 
 async def prompt_field_view(request):
@@ -499,6 +503,16 @@ async def timeline_export_interchange(request):
     except ValueError:
         return web.json_response({"ok": False, "error": "H3 Timeline: the interchange export request is not JSON"}, status=400)
     result = await _run_cancellable(_SEQUENCE_EXECUTOR, timeline_node.request_export_interchange, body)
+    return web.json_response(result, status=200 if result.get("ok") else 400)
+
+
+async def timeline_export_subtitles(request):
+    from . import timeline_node
+    try:
+        body = await request.json()
+    except ValueError:
+        return web.json_response({"ok": False, "error": "H3 Timeline: the subtitle export request is not JSON"}, status=400)
+    result = await _run_cancellable(_SEQUENCE_EXECUTOR, timeline_node.request_export_subtitles, body)
     return web.json_response(result, status=200 if result.get("ok") else 400)
 
 
@@ -858,6 +872,62 @@ async def still_prepare(request):
     return web.json_response(result, status=200 if result['ok'] else 400)
 
 
+async def still_prepare_batch(request):
+    body = await _object(request)
+    validated = await _run(_SEQUENCE_EXECUTOR, stills.validate_batch_context, body)
+    if not validated['ok']:
+        return web.json_response(validated, status=400)
+    state = validated['state']
+    if body.get('items'):
+        default_cont = body.get('continuity')
+        needs_vl = any(
+            (item.get('continuity') if item.get('continuity') is not None else default_cont) != 'off'
+            and not item.get('vl_summary')
+            for item in body['items']
+        )
+        if needs_vl:
+            workflow = body.get('workflow') or body.get('prompt')
+            from . import image_descriptions
+            if await _run(_FAST_EXECUTOR, image_descriptions.has_continuity_vision, workflow):
+                try:
+                    contexts = await _run(
+                        _SEQUENCE_EXECUTOR,
+                        lambda: stills.resolve_continuity_contexts_batch(body, state=state),
+                    )
+                    if contexts:
+                        updated_items = list(body['items'])
+                        for idx, plan, folder, prev_prompt, target_prompt in contexts:
+                            try:
+                                vl_result = await image_descriptions.describe_continuity(
+                                    plan['sources'],
+                                    folder,
+                                    workflow,
+                                    previous_prompt=prev_prompt,
+                                    target_prompt=target_prompt,
+                                    target_kind=plan.get('target_kind', 'first'),
+                                    duration_s=plan.get('duration_seconds'),
+                                )
+                                if isinstance(vl_result, dict):
+                                    facts = str(vl_result.get('facts') or '').strip()
+                                    conflicts = list(vl_result.get('conflicting_phrases') or [])
+                                else:
+                                    facts = str(vl_result or '').strip()
+                                    conflicts = []
+                                if facts or conflicts:
+                                    updated_items[idx] = dict(
+                                        updated_items[idx],
+                                        vl_summary=facts,
+                                        vl_conflicting_phrases=conflicts,
+                                    )
+                            except (ValueError, OSError, TypeError, KeyError, RuntimeError):
+                                pass
+                        body = dict(body, items=updated_items)
+                except (ValueError, OSError, TypeError, KeyError, RuntimeError):
+                    pass
+    result = await _run(_SEQUENCE_EXECUTOR, lambda: stills.prepare_batch(body, state=state))
+    return web.json_response(result, status=200 if result['ok'] else 400)
+
+
 async def reference_catalog(request):
     try:
         body = await _object(request)
@@ -905,13 +975,13 @@ async def reference_result(request):
 
 
 async def image_description(request):
-    from . import image_descriptions
+    from . import image_descriptions, story_vram
     try:
         body = await _object(request)
         if body is None:
             raise ValueError('The image description request must be a JSON object.')
         return web.json_response(await image_descriptions.handle(body))
-    except (ValueError, OSError, TypeError, KeyError) as error:
+    except (ValueError, OSError, TypeError, KeyError, story_vram.TurnInterruptedError) as error:
         return web.json_response({'ok': False, 'error': str(error)}, status=400)
 
 
@@ -1880,8 +1950,10 @@ async def library_projects_list(request):
     try:
         query = request.query
         include_projects = str(query.get("include_projects", "1")).strip().lower() not in ("0", "false", "no")
+        compute_total = str(query.get("compute_total", "0")).strip().lower() in ("1", "true", "yes")
+        executor = _SEQUENCE_EXECUTOR if (include_projects or compute_total) else _FAST_EXECUTOR
         result = await _run(
-            _FAST_EXECUTOR,
+            executor,
             library_service.list_projects,
             q=query.get("q", ""),
             view=query.get("view", "active"),
@@ -1889,6 +1961,7 @@ async def library_projects_list(request):
             sort=query.get("sort", "updated"),
             direction=query.get("dir", "desc"),
             include_projects=include_projects,
+            compute_total=compute_total,
         )
         return web.json_response(result)
     except (ValueError, OSError, KeyError, TypeError, APIError) as error:
@@ -1991,6 +2064,76 @@ async def library_folders_manage(request):
         return web.json_response({"ok": False, "error": str(error)}, status=400)
 
 
+async def prompt_presets_list(request):
+    try:
+        q = request.query.get("q", "")
+        category = request.query.get("category", "")
+        scope = request.query.get("scope", "all")
+        result = await _run(
+            _FAST_EXECUTOR,
+            lambda: prompt_presets.list_presets(q=q, category=category, scope=scope),
+        )
+        return web.json_response(result)
+    except (ValueError, TypeError, OSError) as error:
+        return web.json_response({"ok": False, "error": str(error)}, status=400)
+
+
+async def prompt_presets_create(request):
+    try:
+        body = await _object(request)
+        if body is None:
+            return web.json_response({"ok": False, "error": "Request body must be a JSON object."}, status=400)
+        result = await _run(
+            _FAST_EXECUTOR,
+            lambda: prompt_presets.create_preset(
+                title=body.get("title", ""),
+                fields=body.get("fields"),
+                category=body.get("category", "look"),
+                description=body.get("description", ""),
+                preset_id=body.get("id"),
+            ),
+        )
+        return web.json_response(result, status=201)
+    except FileExistsError as error:
+        return web.json_response({"ok": False, "error": str(error)}, status=409)
+    except (ValueError, TypeError, KeyError, OSError) as error:
+        return web.json_response({"ok": False, "error": str(error)}, status=400)
+
+
+async def prompt_presets_update(request):
+    try:
+        preset_id = request.match_info.get("id", "")
+        body = await _object(request)
+        if body is None:
+            return web.json_response({"ok": False, "error": "Request body must be a JSON object."}, status=400)
+        result = await _run(
+            _FAST_EXECUTOR,
+            lambda: prompt_presets.update_preset(
+                preset_id,
+                title=body.get("title") if "title" in body else None,
+                fields=body.get("fields") if "fields" in body else None,
+                category=body.get("category") if "category" in body else None,
+                description=body.get("description") if "description" in body else None,
+            ),
+        )
+        return web.json_response(result)
+    except LookupError as error:
+        return web.json_response({"ok": False, "error": str(error)}, status=404)
+    except (ValueError, TypeError, KeyError, OSError) as error:
+        return web.json_response({"ok": False, "error": str(error)}, status=400)
+
+
+async def prompt_presets_delete(request):
+    try:
+        preset_id = request.match_info.get("id", "")
+        result = await _run(_FAST_EXECUTOR, lambda: prompt_presets.delete_preset(preset_id))
+        return web.json_response(result)
+    except LookupError as error:
+        return web.json_response({"ok": False, "error": str(error)}, status=404)
+    except (ValueError, TypeError, OSError) as error:
+        return web.json_response({"ok": False, "error": str(error)}, status=400)
+
+
 def register():
     """Adds the routes to the running ComfyUI server; returns False when there is none."""
     try:
@@ -2007,6 +2150,7 @@ def register():
     routes.post(VIDEO_BUILD_ROUTE)(timeline_video_build)
     routes.post(EXPORT_STEMS_ROUTE)(timeline_export_stems)
     routes.post(EXPORT_INTERCHANGE_ROUTE)(timeline_export_interchange)
+    routes.post(EXPORT_SUBTITLES_ROUTE)(timeline_export_subtitles)
     routes.post(REGENERATION_ROUTE)(timeline_regeneration)
     routes.post(BATCH_PLAN_ROUTE)(timeline_batch_plan)
     routes.get(BATCHES_ROUTE)(timeline_batches_list)
@@ -2042,6 +2186,7 @@ def register():
     routes.post("/h3c/stills/pin")(still_pin)
     routes.post("/h3c/stills/sources")(still_sources)
     routes.post("/h3c/stills/prepare")(still_prepare)
+    routes.post("/h3c/stills/prepare-batch")(still_prepare_batch)
     routes.post("/h3c/stills/result")(still_result)
     routes.get("/h3c/refmods")(refmod_library)
     routes.get("/h3c/refmods/thumbnail")(refmod_thumbnail)
@@ -2067,6 +2212,10 @@ def register():
     routes.post(CONVERT_PROMPT_ROUTE)(prompt_convert)
     routes.post(FIELD_ASSIST_ROUTE)(prompt_field_assist)
     routes.post(BLOCK_ASSIST_ROUTE)(prompt_block_assist)
+    routes.get(PROMPT_PRESETS_ROUTE)(prompt_presets_list)
+    routes.post(PROMPT_PRESETS_ROUTE)(prompt_presets_create)
+    routes.put(PROMPT_PRESET_ITEM_ROUTE)(prompt_presets_update)
+    routes.delete(PROMPT_PRESET_ITEM_ROUTE)(prompt_presets_delete)
     routes.get("/h3c/projects")(projects_list)
     routes.get("/h3c/projects/by-sequence/{sequence}")(project_by_sequence)
     routes.post("/h3c/projects/import")(project_import)

@@ -180,6 +180,49 @@ class DeliveryRegistryAndProbingTest(unittest.TestCase):
             delivery.delivery_fingerprint_key(mix_unprotected),
         )
 
+    def test_resolve_delivery_spec_in_out_range_validation_and_fingerprint(self):
+        default_spec = delivery.resolve_delivery_spec({"quality": "master"}, check_available=False)
+        self.assertIsNone(default_spec["in_frame"])
+        self.assertIsNone(default_spec["out_frame"])
+        self.assertTrue(default_spec["is_default_mp4"])
+        self.assertIsNone(delivery.delivery_fingerprint_key(default_spec))
+
+        ranged = delivery.resolve_delivery_spec(
+            {"quality": "master", "in_frame": 12, "out_frame": 60}, check_available=False
+        )
+        self.assertEqual(ranged["in_frame"], 12)
+        self.assertEqual(ranged["out_frame"], 60)
+        self.assertFalse(ranged["is_default_mp4"])
+        fp1 = delivery.delivery_fingerprint_key(ranged)
+        self.assertIsNotNone(fp1)
+        self.assertEqual(fp1["in_frame"], 12)
+        self.assertEqual(fp1["out_frame"], 60)
+
+        ranged2 = delivery.resolve_delivery_spec(
+            {"quality": "master", "in_frame": 12, "out_frame": 72}, check_available=False
+        )
+        self.assertNotEqual(fp1, delivery.delivery_fingerprint_key(ranged2))
+
+        # Non-ranged custom delivery omits in_frame/out_frame from fingerprint key (backward compatible)
+        prores = delivery.resolve_delivery_spec({"profile": "prores_422_hq_mov"}, check_available=False)
+        fp_prores = delivery.delivery_fingerprint_key(prores)
+        self.assertNotIn("in_frame", fp_prores)
+        self.assertNotIn("out_frame", fp_prores)
+
+        # Invalid range bounds must be rejected
+        for bad in (
+            {"in_frame": 10},
+            {"out_frame": 20},
+            {"in_frame": -1, "out_frame": 10},
+            {"in_frame": 20, "out_frame": 20},
+            {"in_frame": 30, "out_frame": 10},
+            {"in_frame": True, "out_frame": 10},
+            {"in_frame": 0, "out_frame": 10.5},
+            {"in_frame": "abc", "out_frame": 10},
+        ):
+            with self.assertRaises(ValueError, msg=f"Expected ValueError for {bad}"):
+                delivery.resolve_delivery_spec(bad, check_available=False)
+
         for bad in ("false", "true", 0, 1):
             with self.assertRaises(ValueError):
                 delivery.resolve_delivery_spec({"audio_clip_protection": bad}, check_available=False)
@@ -1319,7 +1362,8 @@ class StemPipelineAndCleanupTest(unittest.TestCase):
 
             mt_calls = []
 
-            def fake_assemble_audio(fld, nm, p, m, crf, mode="full", *, active_bridges=None, delivery=None):
+            def fake_assemble_audio(fld, nm, p, m, crf, mode="full", *, active_bridges=None, delivery=None,
+                                    loudness_report=None):
                 self.assertFalse(lock_state["held"], "track_output.assemble_audio must run outside sequence lock")
                 mt_calls.append((fld, nm, mode, active_bridges, delivery["stem_format"]))
                 return wave, wave, {"audio1": wave}
@@ -1823,6 +1867,542 @@ class ManagedExportWorkflowTest(unittest.TestCase):
         self.assertIn('clip_protect=clip_protect', nodes_src)
         self.assertIn('spec.get("audio_clip_protection", True)', nodes_src)
         self.assertIn("clip_protect=bool(spec.get('audio_clip_protection', True))", track_src)
+
+
+class LoudnessNormalizationTest(unittest.TestCase):
+    def _stereo_sine(self, amplitude, *, freq=1000.0, sr=48000, duration_sec=1.2):
+        n = int(round(sr * duration_sec))
+        ch = [amplitude * math.sin(2.0 * math.pi * freq * i / sr) for i in range(n)]
+        return [ch, list(ch)]
+
+    def test_probe_capabilities_and_resolve_loudness_presets(self):
+        caps = delivery.probe_capabilities()
+        preset_ids = [p["id"] for p in caps["loudness_presets"]]
+        self.assertEqual(preset_ids, ["off", "streaming_14", "podcast_16", "broadcast_24"])
+
+        default_spec = delivery.resolve_delivery_spec({"quality": "master"}, check_available=False)
+        self.assertTrue(default_spec["is_default_mp4"])
+        self.assertEqual(default_spec["loudness_preset"], "off")
+        self.assertIsNone(default_spec["loudness_target_lufs"])
+        self.assertIsNone(delivery.delivery_fingerprint_key(default_spec))
+
+        for preset, expected_lufs in (("streaming_14", -14.0), ("podcast_16", -16.0), ("broadcast_24", -24.0)):
+            spec = delivery.resolve_delivery_spec({"loudness_preset": preset}, check_available=False)
+            self.assertFalse(spec["is_default_mp4"])
+            self.assertEqual(spec["loudness_preset"], preset)
+            self.assertEqual(spec["loudness_target_lufs"], expected_lufs)
+            fp_key = delivery.delivery_fingerprint_key(spec)
+            self.assertEqual(fp_key["loudness_preset"], preset)
+            self.assertEqual(fp_key["loudness_target_lufs"], expected_lufs)
+
+        custom = delivery.resolve_delivery_spec({"loudness_target_lufs": -18.5}, check_available=False)
+        self.assertEqual(custom["loudness_preset"], "custom")
+        self.assertEqual(custom["loudness_target_lufs"], -18.5)
+
+        with self.assertRaises(ValueError):
+            delivery.resolve_delivery_spec({"loudness_preset": "unknown_preset"}, check_available=False)
+        with self.assertRaises(ValueError):
+            delivery.resolve_delivery_spec({"loudness_target_lufs": -2.0}, check_available=False)
+
+    def test_lufs_normalization_hits_targets_within_1lu_and_stays_in_bounds(self):
+        sr = 48000
+        # Quiet stereo 1 kHz sine (~ -27 LUFS input)
+        wave = self._stereo_sine(0.05, freq=1000.0, sr=sr, duration_sec=1.2)
+        for preset, target in (("streaming_14", -14.0), ("podcast_16", -16.0), ("broadcast_24", -24.0)):
+            report = {}
+            out, out_sr = delivery.mix_audio_buses(
+                (wave, sr),
+                None,
+                mode="generated_only",
+                loudness_target_lufs=target,
+                loudness_preset=preset,
+                loudness_report=report,
+            )
+            self.assertEqual(out_sr, sr)
+            self.assertTrue(report["applied"])
+            self.assertEqual(report["preset"], preset)
+            self.assertEqual(report["target_lufs"], target)
+            measured = delivery.measure_integrated_lufs(out, sr)
+            self.assertIsNotNone(measured)
+            self.assertLessEqual(abs(measured - target), 1.0, f"{preset}: measured {measured} vs target {target}")
+            self.assertLessEqual(abs(report["output_lufs"] - target), 1.0)
+            peak = max(abs(s) for ch in out for s in ch)
+            self.assertLessEqual(peak, 1.0)
+
+    def test_lufs_normalization_numpy_path_and_true_peak_ceiling(self):
+        np = delivery._get_numpy()
+        if np is None:
+            self.skipTest("numpy not installed")
+        sr = 48000
+        n = int(sr * 1.2)
+        t = np.arange(n, dtype=np.float32) / float(sr)
+        # Mix a quiet body with a sharp high-crest transient to exercise -1.0 dBTP limiting
+        sig = (0.04 * np.sin(2.0 * np.pi * 1000.0 * t)).astype(np.float32)
+        sig[10000:10020] = 0.85
+        arr = np.stack([sig, sig], axis=0)
+        report = {}
+        out, _ = delivery.mix_audio_buses(
+            (arr, sr),
+            None,
+            mode="generated_only",
+            loudness_target_lufs=-14.0,
+            loudness_preset="streaming_14",
+            loudness_report=report,
+        )
+        self.assertIsInstance(out, np.ndarray)
+        self.assertTrue(report["applied"])
+        self.assertLessEqual(float(np.max(np.abs(out))), 1.0)
+        self.assertLessEqual(float(np.max(np.abs(out))), delivery.LOUDNESS_TRUE_PEAK_CEILING + 1e-4)
+        self.assertLessEqual(abs(report["output_lufs"] - (-14.0)), 1.0)
+
+    def test_lufs_normalization_skips_silent_audio_with_zero_boost(self):
+        sr = 48000
+        silent = [[0.0] * sr, [0.0] * sr]
+        report = {}
+        out, _ = delivery.mix_audio_buses(
+            (silent, sr),
+            None,
+            mode="generated_only",
+            loudness_target_lufs=-14.0,
+            loudness_preset="streaming_14",
+            loudness_report=report,
+        )
+        self.assertFalse(report["applied"])
+        self.assertEqual(report["gain_db"], 0.0)
+        self.assertEqual(report.get("skipped_reason"), "below_gate")
+        self.assertEqual(max(abs(s) for ch in out for s in ch), 0.0)
+
+        # Near-silent noise floor below -70 LUFS also receives zero boost
+        tiny = [[1e-5] * sr, [1e-5] * sr]
+        report2 = {}
+        out2, _ = delivery.mix_audio_buses(
+            (tiny, sr),
+            None,
+            mode="generated_only",
+            loudness_target_lufs=-14.0,
+            loudness_preset="streaming_14",
+            loudness_report=report2,
+        )
+        self.assertFalse(report2["applied"])
+        self.assertEqual(report2["gain_db"], 0.0)
+        self.assertAlmostEqual(max(abs(s) for ch in out2 for s in ch), 1e-5, places=8)
+
+    def test_bs1770_997hz_calibration_and_sample_rates(self):
+        # ITU-R BS.1770-4 calibration: 997 Hz 0 dBFS sine -> 0.00 LUFS stereo, -3.01 LUFS mono at 48 kHz.
+        sr = 48000
+        stereo = self._stereo_sine(1.0, freq=997.0, sr=sr, duration_sec=1.5)
+        mono = [stereo[0]]
+        stereo_lufs = delivery.measure_integrated_lufs(stereo, sr)
+        mono_lufs = delivery.measure_integrated_lufs(mono, sr)
+        self.assertIsNotNone(stereo_lufs)
+        self.assertIsNotNone(mono_lufs)
+        self.assertAlmostEqual(stereo_lufs, 0.0, delta=0.05)
+        self.assertAlmostEqual(mono_lufs, -3.0103, delta=0.05)
+
+        # Verify multi-rate consistency (44.1 kHz, 24 kHz, 16 kHz)
+        for rate in (44100, 24000, 16000):
+            s_wave = self._stereo_sine(0.5, freq=997.0, sr=rate, duration_sec=1.2)
+            lufs = delivery.measure_integrated_lufs(s_wave, rate)
+            self.assertIsNotNone(lufs, f"rate={rate}")
+            # -6.02 dBFS stereo 997 Hz sine -> ~ -6.02 LUFS
+            self.assertAlmostEqual(lufs, -6.0206, delta=0.15, msg=f"rate={rate}")
+
+    def test_short_clip_below_400ms_and_mono_normalization(self):
+        sr = 48000
+        # 200 ms mono clip (< 400 ms BS.1770 block)
+        n = int(sr * 0.2)
+        mono = [[0.08 * math.sin(2.0 * math.pi * 997.0 * i / sr) for i in range(n)]]
+        lufs = delivery.measure_integrated_lufs(mono, sr)
+        self.assertIsNotNone(lufs)
+        norm, report = delivery.normalize_audio_loudness(mono, sr, -16.0, preset="podcast_16")
+        self.assertTrue(report["applied"])
+        self.assertEqual(len(norm), 1)
+        self.assertEqual(len(norm[0]), n)
+        self.assertAlmostEqual(report["output_lufs"], -16.0, delta=0.5)
+
+    def test_intersample_true_peak_4x_detection_and_limiting(self):
+        sr = 48000
+        n = int(sr * 1.0)
+        # fs/4 (12 kHz) sine shifted by pi/4: sample peak is 0.7071 * amp (-3.01 dB below true peak!)
+        amp = 1.25  # sample peak ~0.884 (-1.07 dBFS), true peak 1.25 (+1.94 dBTP)
+        ch = [amp * math.sin(2.0 * math.pi * (sr / 4.0) * i / sr + math.pi / 4.0) for i in range(n)]
+        wave = [ch, list(ch)]
+        sp = delivery._waveform_peak_linear(wave)
+        tp = delivery.measure_true_peak_linear(wave, sr)
+        self.assertLess(sp, 0.90)
+        self.assertGreater(tp, 1.15, "4x oversampled true peak must detect inter-sample overshoot")
+
+        # Quiet 997 Hz body with a short fs/4 pi/4 inter-sample burst whose sample peak is < -1 dBFS
+        # but whose 4x true peak exceeds -1 dBTP once gained toward -14 LUFS.
+        body = [0.08 * math.sin(2.0 * math.pi * 997.0 * i / sr) for i in range(n)]
+        for i in range(4000, 5000):
+            body[i] = 0.70 * math.sin(2.0 * math.pi * (sr / 4.0) * i / sr + math.pi / 4.0)
+        burst_wave = [body, list(body)]
+        norm, report = delivery.normalize_audio_loudness(burst_wave, sr, -14.0, preset="streaming_14")
+        self.assertTrue(report["applied"])
+        self.assertTrue(report["peak_limited"])
+        tp_after = delivery.measure_true_peak_linear(norm, sr)
+        self.assertLessEqual(tp_after, delivery.LOUDNESS_TRUE_PEAK_CEILING + 1e-3)
+        self.assertLessEqual(report["true_peak_dbtp"], delivery.LOUDNESS_TRUE_PEAK_DBTP + 0.05)
+
+    def test_gain_only_fast_path_skips_redundant_remeasurement(self):
+        from unittest import mock
+
+        sr = 48000
+        wave = self._stereo_sine(0.05, freq=997.0, sr=sr, duration_sec=1.0)
+        orig_measure = delivery.measure_integrated_lufs
+        calls = 0
+
+        def counting_measure(w, rate):
+            nonlocal calls
+            calls += 1
+            return orig_measure(w, rate)
+
+        with mock.patch.object(delivery, "measure_integrated_lufs", side_effect=counting_measure):
+            norm, report = delivery.normalize_audio_loudness(wave, sr, -24.0, preset="broadcast_24")
+        self.assertEqual(calls, 1, "Gain-only path strictly below true-peak ceiling should measure LUFS only once")
+        self.assertFalse(report["peak_limited"])
+        self.assertAlmostEqual(report["output_lufs"], -24.0, delta=0.05)
+        self.assertAlmostEqual(orig_measure(norm, sr), -24.0, delta=0.05)
+
+    def test_no_double_soft_clipping_in_generated_only_and_replace_modes(self):
+        sr = 48000
+        # Hot input with positive bus gain that would soft-clip if clip_protect ran before LUFS normalization
+        wave = self._stereo_sine(0.8, freq=997.0, sr=sr, duration_sec=1.0)
+        for mode in ("generated_only", "replace"):
+            report = {}
+            out, _ = delivery.mix_audio_buses(
+                (wave, sr) if mode == "generated_only" else None,
+                (wave, sr) if mode == "replace" else None,
+                mode=mode,
+                generated_gain_db=6.0 if mode == "generated_only" else 0.0,
+                soundtrack_gain_db=6.0 if mode == "replace" else 0.0,
+                clip_protect=True,
+                loudness_target_lufs=-24.0,
+                loudness_preset="broadcast_24",
+                loudness_report=report,
+            )
+            self.assertTrue(report["applied"])
+            self.assertFalse(report["peak_limited"])
+            # Output should be pure sine at -24 LUFS (no prior tanh distortion), so peak ~ 0.089
+            self.assertAlmostEqual(report["output_lufs"], -24.0, delta=0.05)
+            self.assertLess(delivery._waveform_peak_linear(out), 0.15)
+
+    def test_3d_batch_waveform_squeeze_in_to_channel_lists_and_lufs(self):
+        sr = 48000
+        stereo = self._stereo_sine(0.1, freq=997.0, sr=sr, duration_sec=0.5)
+        batch_list = [stereo]  # [1, 2, S]
+        chs, _ = delivery._to_channel_lists(batch_list)
+        self.assertEqual(len(chs), 2)
+        self.assertEqual(len(chs[0]), len(stereo[0]))
+        lufs_2d = delivery.measure_integrated_lufs(stereo, sr)
+        lufs_3d = delivery.measure_integrated_lufs(batch_list, sr)
+        self.assertAlmostEqual(lufs_2d, lufs_3d, places=4)
+
+        np = delivery._get_numpy()
+        if np is not None:
+            arr_3d = np.asarray(batch_list, dtype=np.float32)
+            chs_np, _ = delivery._to_channel_lists(arr_3d)
+            self.assertEqual(len(chs_np), 2)
+            norm, rep = delivery.normalize_audio_loudness(arr_3d, sr, -16.0, preset="podcast_16")
+            self.assertEqual(norm.ndim, 2)
+            self.assertAlmostEqual(rep["output_lufs"], -16.0, delta=0.1)
+
+        try:
+            import torch
+        except ImportError:
+            return
+        t_2d = torch.tensor(stereo, dtype=torch.float32)
+        t_3d = t_2d.unsqueeze(0)  # [1, 2, S]
+        chs_t, was_t = delivery._to_channel_lists(t_3d)
+        self.assertTrue(was_t)
+        self.assertEqual(len(chs_t), 2)
+        norm_t, rep_t = delivery.normalize_audio_loudness(t_3d, sr, -16.0, preset="podcast_16")
+        self.assertTrue(isinstance(norm_t, torch.Tensor))
+        self.assertEqual(norm_t.ndim, 2)
+        self.assertAlmostEqual(rep_t["output_lufs"], -16.0, delta=0.1)
+
+        # mode="mix" must also squeeze 3D [1, C, S] tensors
+        mixed_t, _ = delivery.mix_audio_buses((t_3d, sr), (t_3d, sr), mode="mix")
+        self.assertTrue(isinstance(mixed_t, torch.Tensor))
+        self.assertEqual(mixed_t.ndim, 2)
+        self.assertEqual(mixed_t.shape[0], 2)
+
+    def test_true_peak_limiter_zero_latency_onset_alignment_and_short_clip_preservation(self):
+        # Verify :latency=1 eliminates the +5 ms alimiter delay across sample rates
+        # and preserves sub-5 ms hot clips instead of zeroing them.
+        for sr in (16000, 24000, 44100, 48000, 96000):
+            n = int(sr * 0.5)
+            onset = int(sr * 0.1)
+            ch = [0.0] * n
+            for i in range(onset, min(n, onset + int(sr * 0.05))):
+                ch[i] = 1.4 * math.sin(2.0 * math.pi * 1000.0 * (i - onset) / sr)
+            wave = [ch, list(ch)]
+            limited, tp_after = delivery._apply_true_peak_limiter(wave, sr, delivery.LOUDNESS_TRUE_PEAK_CEILING)
+            self.assertEqual(len(limited[0]), n)
+            self.assertLessEqual(tp_after, delivery.LOUDNESS_TRUE_PEAK_CEILING + 1e-3)
+            # Find first sample exceeding 0.05 amplitude; onset shift must be <= 2 samples
+            first_idx = next((idx for idx, s in enumerate(limited[0]) if abs(s) > 0.05), None)
+            self.assertIsNotNone(first_idx, f"sr={sr}: limited waveform unexpectedly silent")
+            self.assertLessEqual(abs(first_idx - onset), 2, f"sr={sr}: onset shifted from {onset} to {first_idx}")
+
+        # Sub-5 ms hot clip (3 ms at 48 kHz = 144 samples) must be preserved, not zeroed
+        sr = 48000
+        short_n = int(sr * 0.003)
+        short_ch = [1.5 * math.sin(2.0 * math.pi * 1000.0 * i / sr) for i in range(short_n)]
+        short_wave = [short_ch, list(short_ch)]
+        short_lim, short_tp = delivery._apply_true_peak_limiter(short_wave, sr, delivery.LOUDNESS_TRUE_PEAK_CEILING)
+        self.assertEqual(len(short_lim[0]), short_n)
+        self.assertGreater(delivery._waveform_peak_linear(short_lim), 0.3, "Sub-5 ms hot clip must not be zeroed")
+        self.assertLessEqual(short_tp, delivery.LOUDNESS_TRUE_PEAK_CEILING + 1e-3)
+
+    def test_3d_batch_mix_audio_buses_numpy_mode_mix(self):
+        np = delivery._get_numpy()
+        if np is None:
+            self.skipTest("numpy not installed")
+        sr = 48000
+        stereo = self._stereo_sine(0.1, freq=997.0, sr=sr, duration_sec=0.2)
+        arr_3d = np.asarray([stereo], dtype=np.float32)  # [1, 2, S]
+        mixed, out_sr = delivery.mix_audio_buses((arr_3d, sr), (arr_3d, sr), mode="mix")
+        self.assertEqual(out_sr, sr)
+        self.assertIsInstance(mixed, np.ndarray)
+        self.assertEqual(mixed.ndim, 2)
+        self.assertEqual(mixed.shape[0], 2)
+
+
+class NonTrackVideoDeliveryTest(unittest.TestCase):
+    """Regression tests invoking real timeline_node.expected_video_export and request_video_build."""
+
+    def _load_real_timeline_node(self):
+        import types
+        from unittest import mock
+
+        stubs = {}
+        for name in (
+            "torch", "numpy", "folder_paths", "comfy_api", "comfy_api.latest",
+            "comfy_execution", "comfy_execution.graph_utils", "safetensors",
+        ):
+            if name not in sys.modules:
+                stubs[name] = types.ModuleType(name)
+        if "torch" in stubs:
+            stubs["torch"].Tensor = object
+            stubs["torch"].no_grad = lambda: (lambda fn: fn)
+        if "comfy_api.latest" in stubs:
+            stubs["comfy_api.latest"].io = types.SimpleNamespace(
+                Custom=lambda x: x,
+                ComfyNode=object,
+                NodeOutput=lambda *a, **kw: (a, kw),
+                Schema=lambda **kw: kw,
+            )
+        if "comfy_execution.graph_utils" in stubs:
+            stubs["comfy_execution.graph_utils"].ExecutionBlocker = type("ExecutionBlocker", (), {})
+
+        pkg = types.ModuleType("h3_continuity")
+        pkg.__path__ = [str(REPO_ROOT / "h3_continuity")]
+        stubs["h3_continuity"] = pkg
+
+        sub_names = (
+            "atomic_io", "audio_tracks", "box_checks", "bridges", "conditioning", "cut_transitions",
+            "dialogue", "disk_cache", "frame_extraction", "imported_videos", "interrupt", "latents",
+            "layers", "media", "nodes", "partial_video", "patches", "reference_replacements", "refmods",
+            "regeneration", "replacement", "replacement_candidates", "run_record", "shot_preview",
+            "stacks", "stills", "store", "studio_pictures", "timeline", "timing", "track_output",
+            "tracks", "validation", "visual_memory", "voice_clips",
+        )
+        for sub in sub_names:
+            fq = f"h3_continuity.{sub}"
+            sub_mod = types.ModuleType(fq)
+            stubs[fq] = sub_mod
+            setattr(pkg, sub, sub_mod)
+
+        stubs["h3_continuity.delivery"] = delivery
+        pkg.delivery = delivery
+
+        stubs["h3_continuity.timeline"].IMAGE_SLOTS = list(timeline.IMAGE_SLOTS)
+        stubs["h3_continuity.timeline"].MAX_REF_AUDIOS = timeline.MAX_REF_AUDIOS
+        stubs["h3_continuity.timing"].FPS = timing.FPS
+        stubs["h3_continuity.interrupt"].check_interrupted = lambda: None
+        stubs["h3_continuity.nodes"].SequenceType = "H3C_SEQUENCE"
+        stubs["h3_continuity.nodes"].SegmentType = "H3C_SEGMENT"
+        stubs["h3_continuity.nodes"].FULL_VIDEO_CRF = 16
+        stubs["h3_continuity.nodes"].BUILDING = "building"
+        stubs["h3_continuity.store"].validate_name = lambda x: x
+        stubs["h3_continuity.media"].delivery_fingerprint_key = delivery.delivery_fingerprint_key
+        stubs["h3_continuity.cut_transitions"].fingerprint_payload = lambda ct: ct or None
+
+        sn_stub = types.ModuleType("h3_continuity.story_node")
+        sn_stub.StoryType = "H3C_STORY"
+        stubs["h3_continuity.story_node"] = sn_stub
+        pkg.story_node = sn_stub
+
+        stn_stub = types.ModuleType("h3_continuity.still_nodes")
+        stn_stub.StillRecipeType = "H3C_STILL_RECIPE"
+        stubs["h3_continuity.still_nodes"] = stn_stub
+        pkg.still_nodes = stn_stub
+
+        tpkg = types.ModuleType("h3_continuity.timeline_api")
+        tpkg.__path__ = [str(REPO_ROOT / "h3_continuity/timeline_api")]
+        stubs["h3_continuity.timeline_api"] = tpkg
+        pkg.timeline_api = tpkg
+        service_stub = types.ModuleType("h3_continuity.timeline_api.service")
+        service_stub.authorize_sequence = lambda *a, **kw: None
+        stubs["h3_continuity.timeline_api.service"] = service_stub
+        tpkg.service = service_stub
+
+        fq_name = "h3_continuity._test_real_timeline_node_delivery"
+        with mock.patch.dict(sys.modules, stubs, clear=False):
+            spec = importlib.util.spec_from_file_location(fq_name, REPO_ROOT / "h3_continuity/timeline_node.py")
+            mod = importlib.util.module_from_spec(spec)
+            mod.__package__ = "h3_continuity"
+            sys.modules[fq_name] = mod
+            try:
+                spec.loader.exec_module(mod)
+            finally:
+                sys.modules.pop(fq_name, None)
+        return mod, stubs
+
+    def _wire_non_track_deps(self, tn, folder, manifest, parsed):
+        import contextlib
+        import copy
+
+        @contextlib.contextmanager
+        def fake_lock(_folder):
+            yield
+
+        tn.read_request = lambda body: (parsed, folder, {"width": 256, "height": 144}, 0)
+        tn.continuity.sequence_lock = fake_lock
+        tn.continuity.sequence_read_lock = fake_lock
+        tn.store.load_manifest = lambda _f: copy.deepcopy(manifest)
+        tn.store.align = lambda _m, _ids: False
+        tn.store.placed = lambda m, c: list(m["segments"][:c])
+        tn.store.has_segment_latents = lambda _f, _e: False
+        tn.status_test = lambda *a, **kw: (lambda i, e: True, {})
+        tn.bridges.settings = lambda *a, **kw: {}
+        tn.bridges.splice = lambda *a, **kw: []
+        tn.bridges.spliced = lambda *a, **kw: []
+        tn.audio_tracks.marked = lambda *a, **kw: []
+        tn.audio_tracks.soundtrack_sources = lambda _st: ()
+        tn.stacks.has_clip_edits = lambda *a, **kw: False
+        tn.stacks._box_source_take = lambda *a, **kw: None
+        tn.stacks._box_freeze = lambda *a, **kw: None
+        tn.replacement_candidates.takes = lambda *a, **kw: {}
+        tn.replacement_states = lambda *a, **kw: ([], [], "")
+        tn.rules.is_imported = lambda *a, **kw: False
+        tn.rules.render_order = lambda p: list(range(len(p.boxes)))
+        tn.rules.is_loop_trim_active = lambda _p: False
+
+    def test_expected_video_export_non_track_default_and_custom_delivery(self):
+        import types
+        from unittest import mock
+
+        tn, stubs = self._load_real_timeline_node()
+        parsed = types.SimpleNamespace(
+            boxes=[types.SimpleNamespace(id="b1")],
+            tracks=None,
+            layers=None,
+            replacements=None,
+            cut_transitions=None,
+            video_slices=None,
+        )
+        manifest = {"segments": [{"index": 1, "stem": "seg1", "timeline": {"box": "b1"}, "video": {"file": "s1.mp4"}}]}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = os.path.join(tmp, "demo_seq")
+            os.makedirs(folder, exist_ok=True)
+            self._wire_non_track_deps(tn, folder, manifest, parsed)
+
+            fp_calls = []
+
+            def fake_full_video_fp(_folder, _joined, _extras, _sources, **kw):
+                fp_calls.append(dict(kw))
+                return f"fp_blend={kw.get('blend_seams')}_dkey={json.dumps(kw.get('delivery_key'), sort_keys=True)}"
+
+            tn.store.full_video_fingerprint = fake_full_video_fp
+
+            with mock.patch.dict(sys.modules, stubs, clear=False):
+                default_spec = delivery.resolve_delivery_spec({"quality": "master"}, default_crf=16, check_available=False)
+                self.assertTrue(default_spec["is_default_mp4"])
+                self.assertIsNone(delivery.delivery_fingerprint_key(default_spec))
+
+                is_track, targets_master = tn.expected_video_export({"name": "demo_seq", "quality": "master"}, manifest, default_spec)
+                self.assertFalse(is_track)
+                self.assertEqual(len(targets_master), 1)
+                self.assertEqual(targets_master[0][0], "full_video")
+
+                is_track_draft, targets_draft = tn.expected_video_export({"name": "demo_seq", "quality": "draft"}, manifest, default_spec)
+                self.assertFalse(is_track_draft)
+                self.assertEqual([k for k, _ in targets_draft], ["full_video", "draft_video"])
+
+                custom_spec = delivery.resolve_delivery_spec(
+                    {"profile": "prores_422_hq_mov", "quality": "master"}, default_crf=16, check_available=False
+                )
+                expected_dkey = delivery.delivery_fingerprint_key(custom_spec)
+                self.assertIsInstance(expected_dkey, dict)
+
+                is_track_custom, targets_custom = tn.expected_video_export({"name": "demo_seq", "quality": "master"}, manifest, custom_spec)
+                self.assertFalse(is_track_custom)
+                self.assertEqual(len(targets_custom), 1)
+                self.assertEqual(targets_custom[0][0], "delivery_video")
+                self.assertEqual(fp_calls[-1]["delivery_key"], expected_dkey)
+                self.assertTrue(fp_calls[-1]["blend_seams"])
+
+    def test_request_video_build_non_track_default_and_custom_delivery(self):
+        import types
+        from unittest import mock
+
+        tn, stubs = self._load_real_timeline_node()
+        parsed = types.SimpleNamespace(
+            boxes=[types.SimpleNamespace(id="b1")],
+            tracks=None,
+            layers=None,
+            replacements=None,
+            cut_transitions=None,
+            video_slices=None,
+        )
+        manifest = {"segments": [{"index": 1, "stem": "seg1", "timeline": {"box": "b1"}, "video": {"file": "s1.mp4"}}]}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = os.path.join(tmp, "demo_seq")
+            os.makedirs(folder, exist_ok=True)
+            self._wire_non_track_deps(tn, folder, manifest, parsed)
+
+            current_calls = []
+            rebuild_calls = []
+
+            def fake_current_full_video(_folder, _joined, _extras, _sources, **kw):
+                current_calls.append(dict(kw))
+                return None
+
+            def fake_rebuild_full_video(_folder, _name, _joined, _crf, _spliced, _soundtrack, **kw):
+                rebuild_calls.append(dict(kw))
+                return tn.continuity.BUILDING
+
+            tn.store.current_full_video = fake_current_full_video
+            tn.continuity.rebuild_full_video = fake_rebuild_full_video
+            tn.continuity.full_video_state = lambda _folder, _kind: {"building": True, "error": None}
+            tn._status = lambda *a, **kw: {"ok": True}
+            tn._finish_status_timed_text = lambda status, _parsed, _context: status
+
+            with mock.patch.dict(sys.modules, stubs, clear=False):
+                # 1. Default MP4 master build (is_default_mp4=True, delivery_fingerprint_key -> None)
+                res_default = tn.request_video_build({"name": "demo_seq", "quality": "master"})
+                self.assertTrue(res_default.get("ok"), res_default)
+                self.assertEqual(current_calls[-1]["key"], "full_video")
+                self.assertNotIn("delivery_key", current_calls[-1])
+                self.assertTrue(rebuild_calls[-1]["delivery"]["is_default_mp4"])
+
+                # 2. Custom delivery profile build (is_default_mp4=False, delivery_fingerprint_key -> dict)
+                res_custom = tn.request_video_build(
+                    {"name": "demo_seq", "quality": "master", "profile": "prores_422_hq_mov"}
+                )
+                self.assertTrue(res_custom.get("ok"), res_custom)
+                expected_spec = delivery.resolve_delivery_spec(
+                    {"quality": "master", "profile": "prores_422_hq_mov"}, default_crf=16, check_available=False
+                )
+                self.assertEqual(current_calls[-1]["key"], "delivery_video")
+                self.assertEqual(current_calls[-1]["delivery_key"], delivery.delivery_fingerprint_key(expected_spec))
+                self.assertFalse(rebuild_calls[-1]["delivery"]["is_default_mp4"])
+                self.assertEqual(rebuild_calls[-1]["delivery"]["profile"], "prores_422_hq_mov")
 
 
 if __name__ == "__main__":

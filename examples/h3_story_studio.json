@@ -52,11 +52,11 @@
         "Node name for S&R": "UNETLoader"
       },
       "widgets_values": [
-        "minimax-h3\\fastvideo_fasth3_8step_v2_pruned_int8_convrot.safetensors",
+        "minimax-h3/fastvideo_fasth3_8step_v2_pruned_int8_convrot.safetensors",
         "default"
       ],
       "widgets_values_named": {
-        "unet_name": "minimax-h3\\fastvideo_fasth3_8step_v2_pruned_int8_convrot.safetensors",
+        "unet_name": "minimax-h3/fastvideo_fasth3_8step_v2_pruned_int8_convrot.safetensors",
         "weight_dtype": "default"
       }
     },
@@ -114,11 +114,11 @@
         "Node name for S&R": "LoraLoaderModelOnly"
       },
       "widgets_values": [
-        "minimax-h3\\minimax_h3_ref2v_turbo_8step_v1.0_768p_comfyui_bf16.safetensors",
+        "minimax-h3/minimax_h3_ref2v_turbo_8step_v1.0_768p_comfyui_bf16.safetensors",
         1
       ],
       "widgets_values_named": {
-        "lora_name": "minimax-h3\\minimax_h3_ref2v_turbo_8step_v1.0_768p_comfyui_bf16.safetensors",
+        "lora_name": "minimax-h3/minimax_h3_ref2v_turbo_8step_v1.0_768p_comfyui_bf16.safetensors",
         "strength_model": 1
       }
     },
@@ -181,12 +181,12 @@
         "Node name for S&R": "CLIPLoader"
       },
       "widgets_values": [
-        "minimax-h3\\qwen3vl_32b_minimax_h3_int8_convrot.safetensors",
+        "minimax-h3/qwen3vl_32b_minimax_h3_int8_convrot.safetensors",
         "minimax",
         "default"
       ],
       "widgets_values_named": {
-        "clip_name": "minimax-h3\\qwen3vl_32b_minimax_h3_int8_convrot.safetensors",
+        "clip_name": "minimax-h3/qwen3vl_32b_minimax_h3_int8_convrot.safetensors",
         "type": "minimax",
         "device": "default"
       }
@@ -232,10 +232,10 @@
         "Node name for S&R": "VAELoader"
       },
       "widgets_values": [
-        "minimax-h3\\minimax_h3_video_vae_int8_convrot.safetensors"
+        "minimax-h3/minimax_h3_video_vae_int8_convrot.safetensors"
       ],
       "widgets_values_named": {
-        "vae_name": "minimax-h3\\minimax_h3_video_vae_int8_convrot.safetensors"
+        "vae_name": "minimax-h3/minimax_h3_video_vae_int8_convrot.safetensors"
       }
     },
     {
@@ -279,10 +279,10 @@
         "Node name for S&R": "VAELoader"
       },
       "widgets_values": [
-        "minimax-h3\\minimax_h3_audio_vae_fp32.safetensors"
+        "minimax-h3/minimax_h3_audio_vae_fp32.safetensors"
       ],
       "widgets_values_named": {
-        "vae_name": "minimax-h3\\minimax_h3_audio_vae_fp32.safetensors"
+        "vae_name": "minimax-h3/minimax_h3_audio_vae_fp32.safetensors"
       }
     },
     {
@@ -1411,11 +1411,11 @@
         "Node name for S&R": "UNETLoader"
       },
       "widgets_values": [
-        "minimax-h3\\minimax_h3_ref2va_pruned_int8_convrot.safetensors",
+        "minimax-h3/minimax_h3_ref2va_pruned_int8_convrot.safetensors",
         "default"
       ],
       "widgets_values_named": {
-        "unet_name": "minimax-h3\\minimax_h3_ref2va_pruned_int8_convrot.safetensors",
+        "unet_name": "minimax-h3/minimax_h3_ref2va_pruned_int8_convrot.safetensors",
         "weight_dtype": "default"
       },
       "title": "Original H3 for stills"

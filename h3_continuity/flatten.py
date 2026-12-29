@@ -6,6 +6,7 @@
   envelopes, freeze holds, or legacy layers are present."""
 
 import copy
+from dataclasses import dataclass
 import datetime
 import math
 import os
@@ -14,9 +15,185 @@ import tempfile
 
 import torch
 
-from . import latents, media, nodes, patches, stacks, store, takes, timing
+from . import latents, layers, media, nodes, patches, stacks, store, takes, timing
 from . import timeline as rules
 from .timing import FPS, GRID_STEP
+
+
+@dataclass(frozen=True)
+class FlattenContinuity:
+    """Resolved incoming continuity metadata shared by CPU and GPU flatten."""
+
+    out_ctx: int
+    incoming_video_intact: bool
+    incoming_audio_intact: bool
+    carried_from: str | None
+    audio_pin: dict | None
+    overlap_source: str | None
+    overlap_meta: dict | None
+
+
+def resolve_flatten_continuity(
+    base_dir: str | None,
+    base_entry: dict | None,
+    audio_entry: dict | None,
+    trim_in: int,
+    active,
+    *,
+    freeze=None,
+    switch=None,
+    clip_id: str | None = None,
+    out_ctx_override: int | None = None,
+    require_base_latents: bool = False,
+    require_overlap: bool = False,
+) -> FlattenContinuity:
+    """Resolve incoming continuity, carried lineage, audio pin, and overlap eligibility for flatten.
+
+    Used by both CPU instant flatten (passing `out_ctx_override` from its stitched latent tensor) and
+    GPU flatten (`require_base_latents=True, require_overlap=True`).
+    """
+    if not isinstance(base_entry, dict):
+        return FlattenContinuity(0, False, False, None, None, None, None)
+
+    base_ctx = int(base_entry.get("context_frames") or 0)
+    valid_ctx = base_ctx >= patches.GRID_BASE and (base_ctx - patches.GRID_BASE) % GRID_STEP == 0
+    frame0_visual_replaced = any(
+        p.get("kind") in ("ai_chunk", "keyframe_chunk", "take")
+        and int(p.get("in_frame") or 0) == 0
+        and int(p.get("out_frame") or 0) > 0
+        for p, _, _ in (active or ())
+    )
+    switch_breaks_video = False
+    if switch is not None:
+        if any(layers.weight(switch, cut, 0.0) > 0 for cut in switch.get("cuts", [])):
+            switch_breaks_video = True
+        else:
+            shift = (switch.get("align") or {}).get(clip_id) if clip_id else None
+            if shift is not None and (shift.get("x", 0), shift.get("y", 0), shift.get("scale", 1)) != (0, 0, 1):
+                switch_breaks_video = True
+
+    has_latents = bool(base_dir and store.has_segment_latents(base_dir, base_entry))
+    has_overlap = bool(base_dir and store.has_overlap_video(base_dir, base_entry))
+
+    incoming_video_intact = (
+        valid_ctx
+        and int(trim_in or 0) == 0
+        and freeze is None
+        and stacks._patch_origin_frame(base_entry) == 0
+        and not frame0_visual_replaced
+        and not switch_breaks_video
+        and (has_latents if require_base_latents else True)
+        and (has_overlap if require_overlap else True)
+    )
+
+    if out_ctx_override is not None:
+        out_ctx = int(out_ctx_override)
+    else:
+        out_ctx = base_ctx if incoming_video_intact else 0
+
+    frame0_audio_replaced = any(
+        stacks.normalize_audio_mode(p.get("audio_mode")) in ("regenerate", "ai_audio_only", "mute")
+        and int(p.get("in_frame") or 0) == 0
+        and int(p.get("out_frame") or 0) > 0
+        for p, _, _ in (active or ())
+    )
+    switch_breaks_audio = switch is not None and switch.get("sound") not in ("screen", clip_id)
+    eff_audio = audio_entry if isinstance(audio_entry, dict) else base_entry
+    incoming_audio_intact = (
+        out_ctx > 0
+        and bool(eff_audio.get("carried_audio"))
+        and int(eff_audio.get("context_frames") or 0) >= out_ctx
+        and stacks._patch_origin_frame(eff_audio, base_context_frames=base_ctx) == 0
+        and not frame0_audio_replaced
+        and not switch_breaks_audio
+    )
+
+    carried_from = (
+        base_entry.get("carried_from")
+        if (out_ctx > 0 and (incoming_video_intact or out_ctx_override is not None) and base_entry.get("carried_from"))
+        else None
+    )
+    audio_pin = (
+        copy.deepcopy(eff_audio["audio_pin"])
+        if (incoming_audio_intact and eff_audio.get("audio_pin") is not None)
+        else None
+    )
+    overlap_source = None
+    overlap_meta = None
+    if incoming_video_intact and out_ctx > 0 and has_overlap and base_dir:
+        overlap_source = store.overlap_video_path(base_dir, base_entry)
+        raw_ov = (base_entry.get("video") or {}).get("overlap")
+        overlap_meta = copy.deepcopy(raw_ov) if isinstance(raw_ov, dict) else None
+
+    return FlattenContinuity(
+        out_ctx=out_ctx,
+        incoming_video_intact=incoming_video_intact,
+        incoming_audio_intact=incoming_audio_intact,
+        carried_from=carried_from,
+        audio_pin=audio_pin,
+        overlap_source=overlap_source,
+        overlap_meta=overlap_meta,
+    )
+
+
+def slice_audio_latent_window(
+    audio_latent: torch.Tensor,
+    audio_entry: dict,
+    trim_in: int,
+    out_ctx: int,
+    span_frames: int,
+    *,
+    base_context_frames: int = 0,
+    strict: bool = True,
+    clip_label: str = "clip",
+) -> torch.Tensor:
+    """Slice `audio_latent` for a flattened clip starting at `flat_clip_start` (`trim_in` or `-out_ctx`).
+
+    Matches CPU flatten's offset math `audio_ctx + (flat_clip_start - audio_origin)`. When `strict=True`,
+    raises `ValueError` if `audio_latent` does not cover the full span; when `strict=False` (GPU flatten
+    with `17k + 5` grid padding), pads any out-of-range leading/trailing ticks with zeros without shifting
+    the aligned start tick.
+    """
+    audio_ctx = int(audio_entry.get("context_frames") or 0)
+    audio_origin = (
+        0
+        if audio_entry.get("latent_is_full_clip")
+        else stacks._patch_origin_frame(audio_entry, base_context_frames=base_context_frames)
+    )
+    flat_clip_start = int(trim_in) if int(trim_in) > 0 else -int(out_ctx)
+    if strict and audio_origin > 0 and flat_clip_start < audio_origin:
+        raise ValueError(f"H3 Timeline: {clip_label}'s audio_source_take does not cover the flattened span")
+    audio_start_l = audio_ctx + (flat_clip_start - audio_origin)
+    needed_ticks = timing.ticks_for_frames(span_frames)
+    total_ticks = int(audio_latent.shape[-1])
+    if strict:
+        needed_end_ticks = timing.ticks_for_frames(audio_start_l + span_frames)
+        if audio_start_l < 0 or total_ticks < needed_ticks or total_ticks < needed_end_ticks:
+            raise ValueError(f"H3 Timeline: {clip_label}'s audio_source_take does not cover the flattened span")
+        src_tick = max(0, min(timing.ticks_for_frames(audio_start_l), total_ticks - needed_ticks))
+        return audio_latent[:1, ..., src_tick:src_tick + needed_ticks].clone()
+
+    if audio_start_l < 0:
+        pad_left = min(needed_ticks, timing.ticks_for_frames(-audio_start_l))
+        take_ticks = max(0, min(needed_ticks - pad_left, total_ticks))
+        parts = []
+        if pad_left > 0:
+            parts.append(torch.zeros((*audio_latent[:1].shape[:-1], pad_left), dtype=audio_latent.dtype, device=audio_latent.device))
+        if take_ticks > 0:
+            parts.append(audio_latent[:1, ..., :take_ticks].clone())
+        sliced = torch.cat(parts, dim=-1) if parts else torch.zeros((*audio_latent[:1].shape[:-1], 0), dtype=audio_latent.dtype, device=audio_latent.device)
+    else:
+        src_tick = timing.ticks_for_frames(audio_start_l)
+        if src_tick >= total_ticks:
+            sliced = torch.zeros((*audio_latent[:1].shape[:-1], 0), dtype=audio_latent.dtype, device=audio_latent.device)
+        else:
+            sliced = audio_latent[:1, ..., src_tick:src_tick + needed_ticks].clone()
+
+    if sliced.shape[-1] < needed_ticks:
+        sliced = torch.nn.functional.pad(sliced, (0, needed_ticks - sliced.shape[-1]))
+    elif sliced.shape[-1] > needed_ticks:
+        sliced = sliced[..., :needed_ticks]
+    return sliced
 
 
 def _grid_frames_for(visible_frames: int) -> int:
@@ -60,7 +237,10 @@ def _apply_flattened_box_state(timeline, index: int, out_played: int) -> None:
     timeline.exact[index] = exact_flag
 
 
-def build_gpu_flatten_plan(folder: str, timeline, manifest: dict, index: int) -> dict:
+MAX_GPU_FLATTEN_FRAMES = rules.LONG_MAX_FRAMES
+
+
+def build_gpu_flatten_plan(folder: str, timeline, manifest: dict, index: int, *, out_ctx: int | None = None) -> dict:
     """Return a JSON-serializable GPU Flatten plan for ComfyUI `H3C_Timeline` (`render_flatten`)."""
     if not 0 <= index < len(timeline.boxes):
         raise ValueError(f"H3 Timeline: box index {index} is out of range")
@@ -69,13 +249,47 @@ def build_gpu_flatten_plan(folder: str, timeline, manifest: dict, index: int) ->
     if eligibility.blocked:
         raise ValueError(f"H3 Timeline: {eligibility.reason}")
     visible = max(1, rules.visible_frames(timeline, index))
-    grid_frames = _grid_frames_for(visible)
+    if out_ctx is None:
+        trim_in, _, _ = stacks._box_trim(timeline, index)
+        base_pair = stacks._resolve_base_entry(folder, timeline, manifest, index)
+        base_dir, base_entry = base_pair if base_pair is not None else (folder, None)
+        audio_pair = stacks._resolve_audio_base_entry(folder, timeline, manifest, index, base_pair=base_pair)
+        audio_entry = audio_pair[1] if audio_pair is not None else base_entry
+        active = stacks._active_patches(folder, timeline, manifest, index, base_entry) if base_entry is not None else []
+        cont = resolve_flatten_continuity(
+            base_dir,
+            base_entry,
+            audio_entry,
+            trim_in,
+            active,
+            freeze=stacks._box_freeze(timeline, index),
+            switch=stacks._switch(timeline, index, None),
+            clip_id=box.id,
+            require_base_latents=True,
+            require_overlap=True,
+        )
+        ctx = max(0, int(cont.out_ctx))
+    else:
+        ctx = max(0, int(out_ctx))
+    grid_frames = _grid_frames_for(ctx + visible)
+    if grid_frames > MAX_GPU_FLATTEN_FRAMES:
+        span_desc = (
+            f"{visible} visible + {ctx} context frames ({grid_frames} grid frames)"
+            if ctx > 0
+            else f"{visible} visible frames ({grid_frames} grid frames)"
+        )
+        raise ValueError(
+            f"H3 Timeline: clip {index + 1} is {span_desc}, "
+            f"exceeding the GPU Flatten maximum of {MAX_GPU_FLATTEN_FRAMES} frames. "
+            "Trim or split the clip before flattening."
+        )
     return {
         "box": box.id,
         "index": index + 1,
         "mode": "gpu",
         "reason": eligibility.reason,
         "needs_audio_vae": bool(eligibility.needs_audio_vae),
+        "context_frames": ctx,
         "visible_frames": visible,
         "grid_frames": grid_frames,
         "render_flatten": box.id,
@@ -101,9 +315,8 @@ def _build_flattened_waveform(
     stack_wave = stack_wave.float().cpu()
     s_ctx = int(stack_entry.get("context_frames") or 0)
     p0 = timing.sample_at_frame(s_ctx, sr)
-    p1 = timing.sample_at_frame(s_ctx + out_played, sr)
-    played_wave = stack_wave[:, p0:p1]
     want_played = timing.sample_at_frame(out_played, sr)
+    played_wave = stack_wave[:, p0:p0 + want_played]
     if played_wave.shape[1] < want_played:
         played_wave = torch.nn.functional.pad(played_wave, (0, want_played - played_wave.shape[1]))
     elif played_wave.shape[1] > want_played:
@@ -189,27 +402,21 @@ def flatten_instant_cpu(
             if not store.has_segment_latents(audio_dir, audio_entry):
                 raise ValueError(f"H3 Timeline: clip {index + 1}'s audio_source_take is missing its latent file")
             _, override_audio_raw = store.load_segment_latents(audio_dir, audio_entry)
-            audio_ctx = int(audio_entry.get("context_frames") or 0)
-            audio_origin = 0 if audio_entry.get("latent_is_full_clip") else stacks._patch_origin_frame(audio_entry)
             clip_start_l = (base_ctx + trim_in) if trim_in > 0 else 0
             clip_end_l = base_ctx + trim_end
-            flat_clip_start = trim_in if trim_in > 0 else -base_ctx
             flat_span = (clip_end_l - clip_start_l) if has_trim else base_total_l
-            if audio_origin > 0 and flat_clip_start < audio_origin:
-                raise ValueError(f"H3 Timeline: clip {index + 1}'s audio_source_take does not cover the flattened span")
-            audio_start_l = audio_ctx + (flat_clip_start - audio_origin)
-            needed_ticks = timing.ticks_for_frames(flat_span)
-            needed_end_ticks = timing.ticks_for_frames(audio_start_l + flat_span)
-            if (
-                audio_start_l < 0
-                or override_audio_raw.shape[-1] < needed_ticks
-                or override_audio_raw.shape[-1] < needed_end_ticks
-            ):
-                raise ValueError(f"H3 Timeline: clip {index + 1}'s audio_source_take does not cover the flattened span")
-            src_tick = max(0, min(timing.ticks_for_frames(audio_start_l), override_audio_raw.shape[-1] - needed_ticks))
-            sliced_override = override_audio_raw[:1, ..., src_tick:src_tick + needed_ticks].to(
-                device=base_audio.device, dtype=base_audio.dtype
-            )
+            override_out_ctx = 0 if trim_in > 0 else base_ctx
+            sliced_override = slice_audio_latent_window(
+                override_audio_raw,
+                audio_entry,
+                trim_in,
+                override_out_ctx,
+                flat_span,
+                base_context_frames=base_ctx,
+                strict=True,
+                clip_label=f"clip {index + 1}",
+            ).to(device=base_audio.device, dtype=base_audio.dtype)
+            needed_ticks = sliced_override.shape[-1]
             if has_trim:
                 base_audio = base_audio[:1].clone()
                 dest_tick = max(0, min(timing.ticks_for_frames(clip_start_l), base_audio.shape[-1] - needed_ticks))
@@ -361,25 +568,16 @@ def flatten_instant_cpu(
 
         # Stage the copied .mp4, base _overlap.mp4 sidecar (when incoming video is intact), and edge frames
         # BEFORE archiving box.id/patches, so archive_box never moves source files out from under us.
-        frame0_visual_replaced = any(
-            p.get("kind") in ("ai_chunk", "keyframe_chunk", "take")
-            and int(p.get("in_frame") or 0) == 0
-            and int(p.get("out_frame") or 0) > 0
-            for p, _, _ in active
-        )
-        incoming_video_intact = out_ctx > 0 and not frame0_visual_replaced
-        frame0_audio_replaced = any(
-            stacks.normalize_audio_mode(p.get("audio_mode")) in ("regenerate", "ai_audio_only")
-            and int(p.get("in_frame") or 0) == 0
-            and int(p.get("out_frame") or 0) > 0
-            for p, _, _ in active
-        )
-        incoming_audio_intact = (
-            out_ctx > 0
-            and bool(audio_entry.get("carried_audio"))
-            and int(audio_entry.get("context_frames") or 0) >= out_ctx
-            and stacks._patch_origin_frame(audio_entry) == 0
-            and not frame0_audio_replaced
+        cont = resolve_flatten_continuity(
+            base_dir,
+            base_entry,
+            audio_entry,
+            trim_in,
+            active,
+            freeze=stacks._box_freeze(timeline, index),
+            switch=stacks._switch(timeline, index, None),
+            clip_id=box.id,
+            out_ctx_override=out_ctx,
         )
 
         src_mp4 = os.path.join(stack_dir, stack_entry["video"]["file"])
@@ -388,13 +586,11 @@ def flatten_instant_cpu(
         fd, staged_mp4 = tempfile.mkstemp(dir=folder, prefix=".h3c_flatten_", suffix=".tmp.mp4")
         os.close(fd)
         staged_overlap = None
-        src_overlap = None
-        base_overlap_meta = None
-        if incoming_video_intact and store.has_overlap_video(base_dir, base_entry):
-            src_overlap = store.overlap_video_path(base_dir, base_entry)
+        src_overlap = cont.overlap_source
+        base_overlap_meta = cont.overlap_meta
+        if src_overlap is not None:
             ofd, staged_overlap = tempfile.mkstemp(dir=folder, prefix=".h3c_flatten_overlap_", suffix=".tmp.mp4")
             os.close(ofd)
-            base_overlap_meta = (base_entry.get("video") or {}).get("overlap")
         try:
             shutil.copy2(src_mp4, staged_mp4)
             if staged_overlap is not None and src_overlap is not None:
@@ -477,7 +673,7 @@ def flatten_instant_cpu(
                 "stem": new_stem,
                 "frames": out_frames,
                 "context_frames": out_ctx,
-                "carried_audio": bool(out_ctx > 0 and audio_entry.get("carried_audio")),
+                "carried_audio": bool(cont.incoming_audio_intact),
                 "latent_width": width,
                 "latent_height": height,
                 "video": {
@@ -504,10 +700,10 @@ def flatten_instant_cpu(
             }
             if dst_overlap_record is not None:
                 entry["video"]["overlap"] = dst_overlap_record
-            if out_ctx > 0 and base_entry.get("carried_from"):
-                entry["carried_from"] = base_entry["carried_from"]
-            if incoming_audio_intact and audio_entry.get("audio_pin") is not None:
-                entry["audio_pin"] = copy.deepcopy(audio_entry["audio_pin"])
+            if cont.carried_from:
+                entry["carried_from"] = cont.carried_from
+            if cont.audio_pin is not None:
+                entry["audio_pin"] = copy.deepcopy(cont.audio_pin)
             if out_frames > out_ctx + out_played:
                 entry["played"] = out_played
 

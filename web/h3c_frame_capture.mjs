@@ -1,13 +1,13 @@
 // Pro NLE Match-Frame & 1-Click Playhead Continuity Frame Capture ("Grab to Pictures / Cast / Next Clip Guide / Fix Frame").
 // Zero ComfyUI imports: pure DOM + timeline/tracks/shot-preview helpers so it runs cleanly in both browsers and Node tests.
-import * as model from './h3c_timeline_model.mjs?v=0101151551f9';
-import * as tracks from './h3c_tracks.mjs?v=4b50c85b60ed';
-import { addPictures, removePicture } from './h3c_pictures.mjs?v=82d5609be22f';
-import { picturesAt, withLook, withLookPicture, withPin } from './h3c_cast.mjs?v=3abffe77a34e';
-import { applyFrameGuide, frameTargets } from './h3c_shot_preview.mjs?v=0101151551f9';
+import * as model from './h3c_timeline_model.mjs?v=0b030db7a153';
+import * as tracks from './h3c_tracks.mjs?v=2beaad31d4e1';
+import { addPictures, removePicture } from './h3c_pictures.mjs?v=fa1b58b60680';
+import { picturesAt, withLook, withLookPicture, withPin } from './h3c_cast.mjs?v=c4db55cb8207';
+import { applyFrameGuide, frameTargets } from './h3c_shot_preview.mjs?v=0b030db7a153';
 import { acceptSceneAnchor } from './h3c_still_scene.mjs?v=0906bb5de9d7';
-import { decorateIcon, icon } from './h3c_icons.mjs?v=064c7fd982f8';
-import { setText } from './h3c_dom.mjs?v=3674cfc74770';
+import { decorateIcon, icon } from './h3c_icons.mjs?v=e91c97b6efd3';
+import { setText } from './h3c_dom.mjs?v=59dbfd6fe908';
 
 export const STYLE_ID = 'h3c-frame-capture-style';
 const FPS = model.FPS || 24;

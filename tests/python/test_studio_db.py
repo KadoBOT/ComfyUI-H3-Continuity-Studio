@@ -4,6 +4,7 @@ import os
 import sqlite3
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -725,6 +726,486 @@ class StudioDbTest(unittest.TestCase):
             map_keys = [r["project_key"] for r in db.execute("SELECT project_key FROM projects_fts_map").fetchall()]
         self.assertEqual(fts_keys, ["legacy-2"])
         self.assertEqual(map_keys, ["legacy-2"])
+
+    def test_legacy_state_migration_defers_flag_on_lookup_and_glob_errors_then_recovers(self):
+        state_dir = self.root / "h3c_state"
+        state_dir.mkdir(parents=True, exist_ok=True)
+        wf_hash = studio_db.key_hash("workflow", "transient-g1", "workflow")
+        (state_dir / f"{wf_hash}.json").write_text(
+            json.dumps({"revision": 3, "value": {"1/H3C_Story/state": "{}"}}),
+            encoding="utf-8",
+        )
+
+        target = studio_db.db_path()
+        real_path = studio_db._canonical_path(target)
+        studio_db._SCHEMA_READY.discard(real_path)
+        studio_db._MIGRATED_PATHS.discard(real_path)
+
+        def _fail_state(name="system"):
+            if name == "h3c_state":
+                raise RuntimeError("h3c_state unavailable")
+            return str(self.root / name)
+
+        with mock.patch("folder_paths.get_system_user_directory", side_effect=_fail_state):
+            self.assertEqual(studio_db.migrate_h3c_state_if_needed(target), 0)
+
+        conn = studio_db._open_raw(target)
+        try:
+            flag = conn.execute(
+                "SELECT value FROM studio_meta WHERE key = 'h3c_state_migrated_v1'"
+            ).fetchone()
+        finally:
+            conn.close()
+        self.assertIsNone(flag)
+
+        with mock.patch.object(Path, "glob", side_effect=OSError("scandir failed")):
+            self.assertEqual(studio_db.migrate_h3c_state_if_needed(target), 0)
+
+        conn = studio_db._open_raw(target)
+        try:
+            flag = conn.execute(
+                "SELECT value FROM studio_meta WHERE key = 'h3c_state_migrated_v1'"
+            ).fetchone()
+        finally:
+            conn.close()
+        self.assertIsNone(flag)
+
+        # After recovery, migration imports the legacy record and sets the completion flag.
+        self.assertEqual(studio_db.migrate_h3c_state_if_needed(target), 1)
+        self.assertEqual(studio_db.migrate_h3c_state_if_needed(target), 0)
+        self.assertEqual(studio_db.kv_read("workflow", "transient-g1", "workflow")["revision"], 3)
+        conn = studio_db._open_raw(target)
+        try:
+            flag = conn.execute(
+                "SELECT value FROM studio_meta WHERE key = 'h3c_state_migrated_v1'"
+            ).fetchone()
+        finally:
+            conn.close()
+        self.assertIsNotNone(flag)
+        self.assertEqual(flag["value"], "1")
+
+    def test_legacy_agent_migration_defers_flag_on_lookup_and_glob_errors_then_recovers(self):
+        agent_dir = self.root / "h3c_agent" / "projects"
+        agent_dir.mkdir(parents=True, exist_ok=True)
+        agent_hash = hashlib.sha256("transient-agent".encode()).hexdigest()
+        (agent_dir / f"{agent_hash}.json").write_text(
+            json.dumps({"target": {"kind": "native", "graph": "transient-agent"}, "revision": 2}),
+            encoding="utf-8",
+        )
+
+        target = studio_db.db_path()
+        real_path = studio_db._canonical_path(target)
+        studio_db._SCHEMA_READY.discard(real_path)
+        studio_db._MIGRATED_PATHS.discard(real_path)
+
+        def _fail_agent(name="system"):
+            if name == "h3c_agent":
+                raise RuntimeError("h3c_agent unavailable")
+            return str(self.root / name)
+
+        with mock.patch("folder_paths.get_system_user_directory", side_effect=_fail_agent):
+            self.assertEqual(studio_db.migrate_h3c_agent_if_needed(target), 0)
+
+        conn = studio_db._open_raw(target)
+        try:
+            flag = conn.execute(
+                "SELECT value FROM studio_meta WHERE key = 'h3c_agent_migrated_v1'"
+            ).fetchone()
+        finally:
+            conn.close()
+        self.assertIsNone(flag)
+
+        with mock.patch.object(Path, "glob", side_effect=OSError("glob failed")):
+            self.assertEqual(studio_db.migrate_h3c_agent_if_needed(target), 0)
+
+        conn = studio_db._open_raw(target)
+        try:
+            flag = conn.execute(
+                "SELECT value FROM studio_meta WHERE key = 'h3c_agent_migrated_v1'"
+            ).fetchone()
+        finally:
+            conn.close()
+        self.assertIsNone(flag)
+
+        self.assertEqual(studio_db.migrate_h3c_agent_if_needed(target), 1)
+        self.assertEqual(studio_db.migrate_h3c_agent_if_needed(target), 0)
+        self.assertEqual(studio_db.agent_read("transient-agent")["revision"], 2)
+        conn = studio_db._open_raw(target)
+        try:
+            flag = conn.execute(
+                "SELECT value FROM studio_meta WHERE key = 'h3c_agent_migrated_v1'"
+            ).fetchone()
+        finally:
+            conn.close()
+        self.assertIsNotNone(flag)
+        self.assertEqual(flag["value"], "1")
+
+    def test_ensure_initialized_distinguishes_folder_paths_error_from_non_default_path_and_retries(self):
+        default_db = studio_db.db_path()
+        real_default = studio_db._canonical_path(default_db)
+        isolated_db = str(self.root / "isolated" / "studio.sqlite3")
+
+        self.assertIs(studio_db._uses_folder_paths_root(default_db), True)
+        self.assertIs(studio_db._uses_folder_paths_root(isolated_db), False)
+        with mock.patch("folder_paths.get_system_user_directory", side_effect=RuntimeError("boom")):
+            self.assertIsNone(studio_db._uses_folder_paths_root(default_db))
+
+        state_dir = self.root / "h3c_state"
+        state_dir.mkdir(parents=True, exist_ok=True)
+        wf_hash = studio_db.key_hash("workflow", "deferred-init-g1", "workflow")
+        (state_dir / f"{wf_hash}.json").write_text(
+            json.dumps({"revision": 6, "value": {"1/H3C_Story/state": "{}"}}),
+            encoding="utf-8",
+        )
+
+        studio_db._SCHEMA_READY.discard(real_default)
+        studio_db._MIGRATED_PATHS.discard(real_default)
+
+        from h3_continuity import project_store
+
+        with (
+            mock.patch("folder_paths.get_system_user_directory", side_effect=RuntimeError("projects root error")),
+            mock.patch.object(project_store, "migrate_h3c_projects_if_needed") as mock_proj_migrate,
+        ):
+            studio_db._ensure_initialized(default_db, real_default)
+            mock_proj_migrate.assert_not_called()
+
+        self.assertNotIn(real_default, studio_db._MIGRATED_PATHS)
+        self.assertFalse(
+            studio_db._meta_flags_present(
+                default_db,
+                ("h3c_state_migrated_v1", "h3c_agent_migrated_v1", "h3c_projects_migrated_v1"),
+            )
+        )
+
+        # Next call after folder_paths recovers completes migrations and caches real_default.
+        studio_db._ensure_initialized(default_db, real_default)
+        self.assertIn(real_default, studio_db._MIGRATED_PATHS)
+        self.assertTrue(
+            studio_db._meta_flags_present(
+                default_db,
+                ("h3c_state_migrated_v1", "h3c_agent_migrated_v1", "h3c_projects_migrated_v1"),
+            )
+        )
+        self.assertEqual(studio_db.kv_read("workflow", "deferred-init-g1", "workflow")["revision"], 6)
+
+    def test_ensure_initialized_omits_migrated_cache_when_state_migration_defers_then_retries(self):
+        state_dir = self.root / "h3c_state"
+        state_dir.mkdir(parents=True, exist_ok=True)
+        wf_hash = studio_db.key_hash("workflow", "deferred-state-g1", "workflow")
+        (state_dir / f"{wf_hash}.json").write_text(
+            json.dumps({"revision": 9, "value": {"1/H3C_Story/state": "{}"}}),
+            encoding="utf-8",
+        )
+
+        default_db = studio_db.db_path()
+        real_default = studio_db._canonical_path(default_db)
+        studio_db._SCHEMA_READY.discard(real_default)
+        studio_db._MIGRATED_PATHS.discard(real_default)
+
+        def _fail_state_only(name="system"):
+            if name == "h3c_state":
+                raise RuntimeError("h3c_state temporarily offline")
+            return str(self.root / name)
+
+        with mock.patch("folder_paths.get_system_user_directory", side_effect=_fail_state_only):
+            with studio_db.connect(default_db):
+                pass
+
+        self.assertNotIn(real_default, studio_db._MIGRATED_PATHS)
+        self.assertFalse(studio_db._meta_flags_present(default_db, ("h3c_state_migrated_v1",)))
+        self.assertFalse(studio_db._meta_flags_present(default_db, ("h3c_projects_migrated_v1",)))
+
+        # Next connection after h3c_state recovers completes all migrations and caches real_default.
+        with studio_db.connect(default_db):
+            pass
+        self.assertIn(real_default, studio_db._MIGRATED_PATHS)
+        self.assertTrue(
+            studio_db._meta_flags_present(
+                default_db,
+                ("h3c_state_migrated_v1", "h3c_agent_migrated_v1", "h3c_projects_migrated_v1"),
+            )
+        )
+        self.assertEqual(studio_db.kv_read("workflow", "deferred-state-g1", "workflow")["revision"], 9)
+
+    def test_connect_reads_concurrently_without_blocking_on_active_transaction(self):
+        studio_db.setting_set("concurrency_key", {"stage": "before"})
+
+        writer_started = threading.Barrier(2)
+        reader_finished = threading.Barrier(2)
+        events: list[str] = []
+        read_payload: list[dict] = []
+        errors: list[BaseException] = []
+
+        def writer():
+            try:
+                with studio_db.transaction() as db:
+                    db.execute(
+                        "UPDATE studio_settings SET value_json = ? WHERE key = ?",
+                        (json.dumps({"stage": "after"}), "concurrency_key"),
+                    )
+                    events.append("writer_updated")
+                    writer_started.wait(timeout=5)
+                    # Hold the write transaction open until the concurrent reader finishes.
+                    reader_finished.wait(timeout=5)
+                    events.append("writer_committing")
+            except BaseException as exc:
+                errors.append(exc)
+
+        def reader():
+            try:
+                writer_started.wait(timeout=5)
+                with studio_db.connect() as db:
+                    row = db.execute(
+                        "SELECT value_json FROM studio_settings WHERE key = ?",
+                        ("concurrency_key",),
+                    ).fetchone()
+                    read_payload.append(json.loads(row["value_json"]))
+                events.append("reader_finished")
+                reader_finished.wait(timeout=5)
+            except BaseException as exc:
+                errors.append(exc)
+
+        t_writer = threading.Thread(target=writer)
+        t_reader = threading.Thread(target=reader)
+        t_writer.start()
+        t_reader.start()
+        t_writer.join(timeout=10)
+        t_reader.join(timeout=10)
+
+        self.assertFalse(t_writer.is_alive())
+        self.assertFalse(t_reader.is_alive())
+        self.assertEqual(errors, [])
+        self.assertEqual(read_payload, [{"stage": "before"}])
+        self.assertEqual(events, ["writer_updated", "reader_finished", "writer_committing"])
+        self.assertEqual(studio_db.setting_get("concurrency_key"), {"stage": "after"})
+
+    def test_connect_enforces_query_only_read_only_guardrail(self):
+        studio_db.setting_set("guard_key", {"v": 1})
+
+        with studio_db.connect() as db:
+            self.assertEqual(db.execute("PRAGMA query_only").fetchone()[0], 1)
+            with self.assertRaises(sqlite3.OperationalError):
+                db.execute(
+                    "INSERT INTO studio_settings (key, value_json, updated) VALUES (?, ?, ?)",
+                    ("blocked_insert", "{}", 1.0),
+                )
+            with self.assertRaises(sqlite3.OperationalError):
+                db.execute(
+                    "UPDATE studio_settings SET value_json = ? WHERE key = ?",
+                    ('{"v": 2}', "guard_key"),
+                )
+
+        self.assertEqual(studio_db.setting_get("guard_key"), {"v": 1})
+        self.assertIsNone(studio_db.setting_get("blocked_insert"))
+
+    def test_synchronous_normal_under_wal_and_full_fallback_when_wal_unavailable(self):
+        with studio_db.connect() as db:
+            self.assertEqual(db.execute("PRAGMA journal_mode").fetchone()[0].lower(), "wal")
+            self.assertEqual(db.execute("PRAGMA synchronous").fetchone()[0], 1)  # NORMAL
+            self.assertEqual(db.execute("PRAGMA busy_timeout").fetchone()[0], 5000)
+            self.assertEqual(db.execute("PRAGMA foreign_keys").fetchone()[0], 1)
+        with studio_db.transaction() as db:
+            self.assertEqual(db.execute("PRAGMA synchronous").fetchone()[0], 1)  # NORMAL
+
+        # Simulate a filesystem or SQLite build that refuses WAL mode and stays in DELETE mode.
+        fallback_db = str(self.root / "non_wal" / "studio.sqlite3")
+        real_fallback = studio_db._canonical_path(fallback_db)
+        studio_db._SCHEMA_READY.discard(real_fallback)
+        studio_db._MIGRATED_PATHS.discard(real_fallback)
+        studio_db._WAL_PATHS.discard(real_fallback)
+
+        orig_open_raw = studio_db._open_raw
+
+        class _NonWalCursor:
+            def fetchone(self):
+                return ("delete",)
+
+        class _NonWalConnProxy:
+            def __init__(self, inner):
+                self._inner = inner
+
+            def execute(self, sql, *args):
+                if sql.strip().upper() == "PRAGMA JOURNAL_MODE=WAL":
+                    return _NonWalCursor()
+                return self._inner.execute(sql, *args)
+
+            def __getattr__(self, name):
+                return getattr(self._inner, name)
+
+        with mock.patch.object(
+            studio_db,
+            "_open_raw",
+            side_effect=lambda target, **kw: _NonWalConnProxy(orig_open_raw(target, **kw)),
+        ):
+            studio_db._ensure_schema(fallback_db, real_fallback)
+
+        self.assertNotIn(real_fallback, studio_db._WAL_PATHS)
+        with studio_db.connect(fallback_db) as db:
+            self.assertEqual(db.execute("PRAGMA synchronous").fetchone()[0], 2)  # FULL
+        with studio_db.transaction(fallback_db) as db:
+            self.assertEqual(db.execute("PRAGMA synchronous").fetchone()[0], 2)  # FULL
+
+    def test_connect_multi_statement_snapshot_isolation_during_concurrent_commit(self):
+        studio_db.setting_set("snap_a", {"v": 1})
+        studio_db.setting_set("snap_b", {"v": 1})
+
+        first_read_done = threading.Barrier(2)
+        writer_committed = threading.Barrier(2)
+        observed: list[tuple[dict, dict]] = []
+        errors: list[BaseException] = []
+
+        def reader():
+            try:
+                with studio_db.connect() as db:
+                    self.assertTrue(db.in_transaction)
+                    row_a = db.execute(
+                        "SELECT value_json FROM studio_settings WHERE key = ?",
+                        ("snap_a",),
+                    ).fetchone()
+                    first_read_done.wait(timeout=5)
+                    # Wait for writer to commit both rows before executing the second SELECT.
+                    writer_committed.wait(timeout=5)
+                    row_b = db.execute(
+                        "SELECT value_json FROM studio_settings WHERE key = ?",
+                        ("snap_b",),
+                    ).fetchone()
+                    observed.append((json.loads(row_a["value_json"]), json.loads(row_b["value_json"])))
+            except BaseException as exc:
+                errors.append(exc)
+
+        def writer():
+            try:
+                first_read_done.wait(timeout=5)
+                with studio_db.transaction() as db:
+                    db.execute(
+                        "UPDATE studio_settings SET value_json = ? WHERE key = ?",
+                        (json.dumps({"v": 2}), "snap_a"),
+                    )
+                    db.execute(
+                        "UPDATE studio_settings SET value_json = ? WHERE key = ?",
+                        (json.dumps({"v": 2}), "snap_b"),
+                    )
+                writer_committed.wait(timeout=5)
+            except BaseException as exc:
+                errors.append(exc)
+
+        t_reader = threading.Thread(target=reader)
+        t_writer = threading.Thread(target=writer)
+        t_reader.start()
+        t_writer.start()
+        t_reader.join(timeout=10)
+        t_writer.join(timeout=10)
+
+        self.assertFalse(t_reader.is_alive())
+        self.assertFalse(t_writer.is_alive())
+        self.assertEqual(errors, [])
+        self.assertEqual(observed, [({"v": 1}, {"v": 1})])
+        self.assertEqual(studio_db.setting_get("snap_a"), {"v": 2})
+        self.assertEqual(studio_db.setting_get("snap_b"), {"v": 2})
+
+    def test_connect_serializes_with_lock_on_non_wal_fallback_database(self):
+        fallback_db = str(self.root / "non_wal_lock" / "studio.sqlite3")
+        real_fallback = studio_db._canonical_path(fallback_db)
+        studio_db._SCHEMA_READY.discard(real_fallback)
+        studio_db._MIGRATED_PATHS.discard(real_fallback)
+        studio_db._WAL_PATHS.discard(real_fallback)
+
+        orig_open_raw = studio_db._open_raw
+
+        class _NonWalCursor:
+            def fetchone(self):
+                return ("delete",)
+
+        class _NonWalConnProxy:
+            def __init__(self, inner):
+                self._inner = inner
+
+            def execute(self, sql, *args):
+                if sql.strip().upper() == "PRAGMA JOURNAL_MODE=WAL":
+                    return _NonWalCursor()
+                return self._inner.execute(sql, *args)
+
+            def __getattr__(self, name):
+                return getattr(self._inner, name)
+
+        with mock.patch.object(
+            studio_db,
+            "_open_raw",
+            side_effect=lambda target, **kw: _NonWalConnProxy(orig_open_raw(target, **kw)),
+        ):
+            studio_db._ensure_initialized(fallback_db, real_fallback)
+
+        self.assertNotIn(real_fallback, studio_db._WAL_PATHS)
+        with studio_db.transaction(fallback_db) as db:
+            db.execute(
+                "INSERT INTO studio_settings (key, value_json, updated) VALUES (?, ?, ?)",
+                ("non_wal_key", json.dumps({"stage": "before"}), 1.0),
+            )
+
+        writer_locked = threading.Event()
+        reader_started = threading.Event()
+        events: list[str] = []
+        read_payload: list[dict] = []
+        errors: list[BaseException] = []
+
+        def writer():
+            try:
+                with studio_db.transaction(fallback_db) as db:
+                    db.execute(
+                        "UPDATE studio_settings SET value_json = ? WHERE key = ?",
+                        (json.dumps({"stage": "after"}), "non_wal_key"),
+                    )
+                    events.append("writer_updated")
+                    writer_locked.set()
+                    reader_started.wait(timeout=5)
+                    time.sleep(0.05)
+                    events.append("writer_committing")
+            except BaseException as exc:
+                errors.append(exc)
+
+        def reader():
+            try:
+                writer_locked.wait(timeout=5)
+                reader_started.set()
+                with studio_db.connect(fallback_db) as db:
+                    row = db.execute(
+                        "SELECT value_json FROM studio_settings WHERE key = ?",
+                        ("non_wal_key",),
+                    ).fetchone()
+                    read_payload.append(json.loads(row["value_json"]))
+                events.append("reader_finished")
+            except BaseException as exc:
+                errors.append(exc)
+
+        t_writer = threading.Thread(target=writer)
+        t_reader = threading.Thread(target=reader)
+        t_writer.start()
+        t_reader.start()
+        t_writer.join(timeout=10)
+        t_reader.join(timeout=10)
+
+        self.assertFalse(t_writer.is_alive())
+        self.assertFalse(t_reader.is_alive())
+        self.assertEqual(errors, [])
+        self.assertEqual(events, ["writer_updated", "writer_committing", "reader_finished"])
+        self.assertEqual(read_payload, [{"stage": "after"}])
+
+    def test_open_raw_closes_connection_when_pragma_raises(self):
+        fake_conn = mock.MagicMock()
+
+        def _fail_on_sync(sql, *args):
+            if "SYNCHRONOUS" in sql.upper():
+                raise sqlite3.OperationalError("simulated pragma error")
+            return mock.MagicMock()
+
+        fake_conn.execute.side_effect = _fail_on_sync
+
+        with mock.patch("h3_continuity.studio_db.sqlite3.connect", return_value=fake_conn):
+            with self.assertRaises(sqlite3.OperationalError):
+                studio_db._open_raw(studio_db.db_path(), wal=True)
+
+        fake_conn.close.assert_called_once()
 
 
 class SqliteBackedModulesTest(unittest.TestCase):

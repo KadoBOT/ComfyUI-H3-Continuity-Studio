@@ -175,6 +175,51 @@ class TimelineEditTest(unittest.TestCase):
         self.assertIn('audio-through-bridges-1', saved['requires'])
         self.assertIs(next(c for c in saved['audio_clips'] if c['slot'] == slot)['through_bridges'], True)
 
+    def test_upsert_audio_clip_mixing_fields_manage_audio_mix_1_and_validate(self):
+        file_ref = {'filename': 'music.wav', 'subfolder': 'h3_api/audio', 'type': 'input'}
+        added = self.tools.h3_timeline_edit(
+            self.target, {'project': 1, 'snapshot': 1},
+            [TimelineOperation(op='upsert_audio_clip', audio_clip={
+                'file': file_ref, 'start': 0, 'source_start': 0, 'duration': 8,
+                'gain_db': -12, 'fade_in_sec': 0.5, 'fade_out_sec': 1.5, 'muted': False, 'solo': True,
+            })],
+        )
+        saved = json.loads(added['document_json'])['timeline']
+        self.assertIn('audio-mix-1', saved['requires'])
+        clip = saved['audio_clips'][-1]
+        self.assertEqual(clip['gain_db'], -12.0)
+        self.assertEqual(clip['fade_in_sec'], 0.5)
+        self.assertEqual(clip['fade_out_sec'], 1.5)
+        self.assertNotIn('muted', clip)
+        self.assertIs(clip['solo'], True)
+
+        # Resetting mixing fields back to defaults prunes audio-mix-1
+        self.doc['timeline'] = saved
+        reset = self.tools.h3_timeline_edit(
+            self.target, {'project': 2, 'snapshot': 1},
+            [TimelineOperation(op='upsert_audio_clip', audio_slot=clip['slot'], audio_clip={
+                'gain_db': 0, 'fade_in_sec': 0, 'fade_out_sec': 0, 'solo': False,
+            })],
+        )
+        saved_reset = json.loads(reset['document_json'])['timeline']
+        self.assertNotIn('audio-mix-1', saved_reset.get('requires', []))
+
+        # Reject invalid gain_db and excessive fades
+        self.doc['timeline'] = saved_reset
+        with self.assertRaises(StudioError) as ctx_gain:
+            self.tools.h3_timeline_edit(
+                self.target, {'project': 3, 'snapshot': 1},
+                [TimelineOperation(op='upsert_audio_clip', audio_slot=clip['slot'], audio_clip={'gain_db': 30})],
+            )
+        self.assertEqual(ctx_gain.exception.code, 'invalid_arguments')
+
+        with self.assertRaises(StudioError) as ctx_fade:
+            self.tools.h3_timeline_edit(
+                self.target, {'project': 3, 'snapshot': 1},
+                [TimelineOperation(op='upsert_audio_clip', audio_slot=clip['slot'], audio_clip={'fade_in_sec': 5, 'fade_out_sec': 4})],
+            )
+        self.assertEqual(ctx_fade.exception.code, 'invalid_arguments')
+
     def test_set_loop_and_structural_invariants_linear(self):
         # Single-clip timeline: set_loop defaults to last clip (b1) and omits requires flag.
         res1 = self.tools.h3_timeline_edit(
@@ -1319,6 +1364,7 @@ class TimelineEditTest(unittest.TestCase):
                     'continuation_guide': 'auto',
                     'audio_feather': 6,
                     'audio_continuation': 'guide',
+                    'vae_calibrator_strength': 0.5,
                     'video_slices': ['video2', 'video1'],
                 },
             ),
@@ -1330,9 +1376,10 @@ class TimelineEditTest(unittest.TestCase):
         self.assertEqual(tl['continuation_guide'], 'auto')
         self.assertEqual(tl['audio_feather'], 6)
         self.assertEqual(tl['audio_continuation'], 'guide')
+        self.assertEqual(tl['vae_calibrator_strength'], 0.5)
         self.assertEqual(tl['video_slices'], ['video1', 'video2'])
 
-        # Resetting every key to its default pops all 5 keys (sparse JSON invariant)
+        # Resetting every key to its default pops all 6 keys (sparse JSON invariant)
         reset_ops = [
             TimelineOperation(
                 op='set_chain_settings',
@@ -1341,13 +1388,26 @@ class TimelineEditTest(unittest.TestCase):
                     'continuation_guide': True,
                     'audio_feather': 0,
                     'audio_continuation': 'freeze',
+                    'vae_calibrator_strength': 0.0,
                     'video_slices': [],
                 },
             ),
         ]
         self.tools.h3_timeline_edit(self.target, {'project': 2, 'snapshot': 1}, reset_ops)
-        for key in ('context_noise', 'continuation_guide', 'audio_feather', 'audio_continuation', 'video_slices'):
+        for key in ('context_noise', 'continuation_guide', 'audio_feather', 'audio_continuation', 'vae_calibrator_strength', 'video_slices'):
             self.assertNotIn(key, self.doc['timeline'])
+
+        # Also verify setting vae_calibrator_strength=None clears an existing non-zero value sparsely
+        self.tools.h3_timeline_edit(
+            self.target, {'project': 3, 'snapshot': 1},
+            [TimelineOperation(op='set_chain_settings', chain_settings={'vae_calibrator_strength': 1})],
+        )
+        self.assertEqual(self.doc['timeline']['vae_calibrator_strength'], 1.0)
+        self.tools.h3_timeline_edit(
+            self.target, {'project': 4, 'snapshot': 1},
+            [TimelineOperation(op='set_chain_settings', chain_settings={'vae_calibrator_strength': None})],
+        )
+        self.assertNotIn('vae_calibrator_strength', self.doc['timeline'])
 
         bad_chain_ops = [
             TimelineOperation(op='set_chain_settings'),
@@ -1358,12 +1418,18 @@ class TimelineEditTest(unittest.TestCase):
             TimelineOperation(op='set_chain_settings', chain_settings={'audio_feather': 17}),
             TimelineOperation(op='set_chain_settings', chain_settings={'audio_feather': True}),
             TimelineOperation(op='set_chain_settings', chain_settings={'audio_continuation': 'blend'}),
+            TimelineOperation(op='set_chain_settings', chain_settings={'vae_calibrator_strength': -0.1}),
+            TimelineOperation(op='set_chain_settings', chain_settings={'vae_calibrator_strength': 1.05}),
+            TimelineOperation(op='set_chain_settings', chain_settings={'vae_calibrator_strength': True}),
+            TimelineOperation(op='set_chain_settings', chain_settings={'vae_calibrator_strength': '0.5'}),
+            TimelineOperation(op='set_chain_settings', chain_settings={'vae_calibrator_strength': float('nan')}),
+            TimelineOperation(op='set_chain_settings', chain_settings={'vae_calibrator_strength': float('inf')}),
             TimelineOperation(op='set_chain_settings', chain_settings={'video_slices': ['video0']}),
         ]
         for bad_op in bad_chain_ops:
             with self.subTest(bad_op=bad_op.model_dump(exclude_none=True)):
                 with self.assertRaises(StudioError) as err:
-                    self.tools.h3_timeline_edit(self.target, {'project': 3, 'snapshot': 1}, [bad_op])
+                    self.tools.h3_timeline_edit(self.target, {'project': 5, 'snapshot': 1}, [bad_op])
                 self.assertEqual(err.exception.code, 'invalid_arguments')
 
     def test_upsert_and_remove_cut_transition_with_bridge_conflict_and_requires(self):

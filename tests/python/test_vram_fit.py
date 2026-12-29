@@ -112,6 +112,66 @@ class TestVramTelemetry(unittest.TestCase):
         self.assertEqual(result, (17 * GIB, 24 * GIB))
         vbars_mock.assert_called_once_with(0)
 
+    def test_device_normalization_unindexed_cuda_string_and_nonzero_current_device(self):
+        loaded = [
+            _FakeLoadedModel(3 * GIB, dynamic=False, device=torch.device("cuda:0")),
+            _FakeLoadedModel(4 * GIB, dynamic=False, device=torch.device("cuda:1")),
+        ]
+        vbars_mock = mock.Mock(return_value=2 * GIB)
+        fake_aimdo = types.ModuleType("comfy_aimdo")
+        fake_vbar = types.ModuleType("comfy_aimdo.model_vbar")
+        fake_vbar.vbars_analyze = vbars_mock
+        fake_aimdo.model_vbar = fake_vbar
+
+        # Unindexed torch.device("cuda") and "cuda" resolve to cuda:0 when CUDA is unavailable (fallback 0)
+        with (
+            mock.patch.object(model_management, "cpu_mode", return_value=False),
+            mock.patch.object(model_management, "mps_mode", return_value=False),
+            mock.patch.object(model_management, "get_total_memory", return_value=24 * GIB),
+            mock.patch.object(model_management, "get_free_memory", return_value=5 * GIB),
+            mock.patch.object(model_management, "current_loaded_models", loaded),
+            mock.patch.object(memory_management, "aimdo_enabled", True),
+            mock.patch.dict(sys.modules, {"comfy_aimdo": fake_aimdo, "comfy_aimdo.model_vbar": fake_vbar}),
+        ):
+            self.assertEqual(vram_fit.effective_free_vram(torch.device("cuda")), (10 * GIB, 24 * GIB))
+            self.assertEqual(vram_fit.effective_free_vram("cuda"), (10 * GIB, 24 * GIB))
+            self.assertEqual(vbars_mock.call_args_list, [mock.call(0), mock.call(0)])
+
+        # Reverse: cuda:0 matches unindexed torch.device("cuda") in current_loaded_models and comfy_has_loaded_models
+        vbars_mock.reset_mock()
+        vbars_mock.return_value = 0
+        loaded_unindexed = [_FakeLoadedModel(3 * GIB, dynamic=False, device=torch.device("cuda"))]
+        with (
+            mock.patch.object(model_management, "cpu_mode", return_value=False),
+            mock.patch.object(model_management, "mps_mode", return_value=False),
+            mock.patch.object(model_management, "get_total_memory", return_value=24 * GIB),
+            mock.patch.object(model_management, "get_free_memory", return_value=5 * GIB),
+            mock.patch.object(model_management, "current_loaded_models", loaded_unindexed),
+            mock.patch.object(memory_management, "aimdo_enabled", False),
+        ):
+            self.assertEqual(vram_fit.effective_free_vram(torch.device("cuda:0")), (8 * GIB, 24 * GIB))
+            self.assertTrue(vram_fit.comfy_has_loaded_models(torch.device("cuda:0")))
+            self.assertFalse(vram_fit.comfy_has_loaded_models(torch.device("cuda:1")))
+
+        # --cuda-device 1: torch.cuda.is_available()==True and current_device()==1
+        vbars_mock.reset_mock()
+        vbars_mock.return_value = 2 * GIB
+        with (
+            mock.patch.object(torch.cuda, "is_available", return_value=True),
+            mock.patch.object(torch.cuda, "current_device", return_value=1),
+            mock.patch.object(model_management, "cpu_mode", return_value=False),
+            mock.patch.object(model_management, "mps_mode", return_value=False),
+            mock.patch.object(model_management, "get_total_memory", return_value=24 * GIB),
+            mock.patch.object(model_management, "get_free_memory", return_value=5 * GIB),
+            mock.patch.object(model_management, "current_loaded_models", loaded),
+            mock.patch.object(memory_management, "aimdo_enabled", True),
+            mock.patch.dict(sys.modules, {"comfy_aimdo": fake_aimdo, "comfy_aimdo.model_vbar": fake_vbar}),
+        ):
+            # 5 GiB free + 2 GiB Aimdo + 4 GiB cuda:1 model = 11 GiB (skips 3 GiB cuda:0 model)
+            self.assertEqual(vram_fit.effective_free_vram(torch.device("cuda")), (11 * GIB, 24 * GIB))
+            vbars_mock.assert_called_once_with(1)
+            self.assertTrue(vram_fit.comfy_has_loaded_models(torch.device("cuda")))
+
     def test_effective_free_vram_clamps_to_total_and_handles_missing_aimdo_and_cpu_mode(self):
         dev = _FakeDevice("cuda", 0)
         loaded = [_FakeLoadedModel(10 * GIB, dynamic=False, device=dev)]
@@ -242,6 +302,81 @@ class TestVramTelemetry(unittest.TestCase):
             mock.patch.object(model_management, "mps_mode", return_value=False),
         ):
             self.assertFalse(vram_fit.comfy_has_loaded_models())
+
+    def test_comfy_has_loaded_models_fails_closed_and_logs_on_probe_errors(self):
+        dev = _FakeDevice("cuda", 0)
+        fake_aimdo = types.ModuleType("comfy_aimdo")
+        fake_vbar = types.ModuleType("comfy_aimdo.model_vbar")
+        fake_vbar.vbars_analyze = mock.Mock(side_effect=RuntimeError("aimdo probe failed"))
+        fake_aimdo.model_vbar = fake_vbar
+
+        # 1. Aimdo VBAR probe raises -> returns True and logs WARNING
+        with (
+            mock.patch.object(model_management, "cpu_mode", return_value=False),
+            mock.patch.object(model_management, "mps_mode", return_value=False),
+            mock.patch.object(model_management, "get_torch_device", return_value=dev),
+            mock.patch.object(model_management, "current_loaded_models", []),
+            mock.patch.object(memory_management, "aimdo_enabled", True),
+            mock.patch.dict(sys.modules, {"comfy_aimdo": fake_aimdo, "comfy_aimdo.model_vbar": fake_vbar}),
+            self.assertLogs(vram_fit._log, level="WARNING") as logs_aimdo,
+        ):
+            self.assertTrue(vram_fit.comfy_has_loaded_models())
+        self.assertTrue(any("aimdo probe failed" in line for line in logs_aimdo.output))
+
+        # 2. current_loaded_models inspection raises -> returns True and logs WARNING
+        broken_lm = mock.Mock(device=dev, model=_FakePatcher(dynamic=False))
+        broken_lm.model_loaded_memory.side_effect = RuntimeError("loaded memory boom")
+        with (
+            mock.patch.object(model_management, "cpu_mode", return_value=False),
+            mock.patch.object(model_management, "mps_mode", return_value=False),
+            mock.patch.object(model_management, "get_torch_device", return_value=dev),
+            mock.patch.object(model_management, "current_loaded_models", [broken_lm]),
+            mock.patch.object(memory_management, "aimdo_enabled", False),
+            self.assertLogs(vram_fit._log, level="WARNING") as logs_lm,
+        ):
+            self.assertTrue(vram_fit.comfy_has_loaded_models())
+        self.assertTrue(any("loaded memory boom" in line for line in logs_lm.output))
+
+    def test_telemetry_fallbacks_emit_diagnostic_logs(self):
+        dev = _FakeDevice("cuda", 0)
+
+        with (
+            mock.patch.object(model_management, "cpu_mode", return_value=False),
+            mock.patch.object(model_management, "mps_mode", return_value=False),
+            mock.patch.object(model_management, "get_torch_device", return_value=dev),
+            mock.patch.object(model_management, "get_total_memory", side_effect=RuntimeError("nvml error")),
+            self.assertLogs(vram_fit._log, level="WARNING") as logs_eff,
+        ):
+            self.assertIsNone(vram_fit.effective_free_vram())
+        self.assertTrue(any("nvml error" in line for line in logs_eff.output))
+
+        with (
+            mock.patch.object(model_management, "cpu_mode", side_effect=RuntimeError("mode error")),
+            self.assertLogs(vram_fit._log, level="DEBUG") as logs_mode,
+        ):
+            self.assertFalse(vram_fit._is_cpu_or_mps_mode())
+        self.assertTrue(any("mode error" in line for line in logs_mode.output))
+
+        with (
+            mock.patch.object(model_management, "minimum_inference_memory", side_effect=RuntimeError("min mem error")),
+            self.assertLogs(vram_fit._log, level="DEBUG") as logs_min,
+        ):
+            self.assertEqual(vram_fit._minimum_inference_bytes(), vram_fit._DEFAULT_MIN_INFERENCE_BYTES)
+        self.assertTrue(any("min mem error" in line for line in logs_min.output))
+
+        with (
+            mock.patch.object(folder_paths, "get_full_path", side_effect=RuntimeError("folder error")),
+            self.assertLogs(vram_fit._log, level="DEBUG") as logs_path,
+        ):
+            self.assertIsNone(vram_fit._resolve_model_size("a.safetensors", ("diffusion_models",)))
+        self.assertTrue(any("folder error" in line for line in logs_path.output))
+
+        with (
+            mock.patch.object(minimax_image_nodes, "enhancers", side_effect=RuntimeError("enhancer error")),
+            self.assertLogs(vram_fit._log, level="DEBUG") as logs_enh,
+        ):
+            self.assertEqual(vram_fit._minimax_enhancers(), [])
+        self.assertTrue(any("enhancer error" in line for line in logs_enh.output))
 
 
 class TestEstimatePromptVram(unittest.TestCase):

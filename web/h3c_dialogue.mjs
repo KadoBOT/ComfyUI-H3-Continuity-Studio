@@ -1,10 +1,11 @@
 // Dialogue cues: a recording's exact words at its own source times, mirroring h3_continuity/dialogue.py. Boxes speak
 // them as <d> lines, and replacement bridges keep the footage where someone speaks on screen. The pure helpers seed
 // cues from a transcript or a Story and compute the check key; DialoguePanel edits them on the Audio page.
-import * as model from './h3c_timeline_model.mjs?v=0101151551f9';
-import {visibleLength} from './h3c_tracks.mjs?v=4b50c85b60ed';
-import {resolveWindows,coalesceWindows} from './h3c_audio_windows.mjs?v=9d075bc9044f';
-import {setText} from './h3c_dom.mjs?v=3674cfc74770';
+import * as model from './h3c_timeline_model.mjs?v=0b030db7a153';
+import {visibleLength} from './h3c_tracks.mjs?v=2beaad31d4e1';
+import {resolveWindows,coalesceWindows} from './h3c_audio_windows.mjs?v=fc9c8dd8079e';
+import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
+import {ensureThemeStyle} from './h3c_theme.mjs?v=7372258896e8';
 
 export const PORTRAYALS = [['on_screen', 'On screen'], ['voiceover', 'Voiceover'], ['unknown', 'Unknown']];
 const AUDIO_SLOT = /^audio[1-9]\d*$/;
@@ -275,6 +276,7 @@ function labelled(label, control) {
 }
 
 function injectStyle() {
+  ensureThemeStyle();
   if (document.getElementById(STYLE_ID)) return;
   const style = el('style');
   style.id = STYLE_ID;

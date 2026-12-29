@@ -541,6 +541,7 @@ test('Inspector button mounting, interactive <dialog> flow, and single-step undo
   const initial = dinerDoc(false);
   const { editor, history, readDoc } = createEditorWithHistory(initial);
   editor.select(1);
+  editor.setTab('box');
 
   // 1-video clip: quick '+ Cutaway / B-Roll…' button is mounted in videoSettings while videoPicker is hidden.
   assert.equal(editor.regions().videoPicker.hidden, true);

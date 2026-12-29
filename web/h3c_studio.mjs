@@ -1,60 +1,71 @@
-import {decorateIcon, icon} from './h3c_icons.mjs?v=064c7fd982f8';
-import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=fd6e3ad31bdd';
-import {LibraryManager} from './h3c_library_manager.mjs?v=236722f14b42';
-import {rememberDisclosures} from './h3c_switch_section.mjs?v=8c0957cd8920';
+import {decorateIcon, icon, setIconLabel} from './h3c_icons.mjs?v=e91c97b6efd3';
+import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=c792a61384db';
+import {LibraryManager} from './h3c_library_manager.mjs?v=ec5a9b407ad4';
+import {rememberDisclosures} from './h3c_switch_section.mjs?v=3555e2f9c2d9';
 // The Studio: the page's one full-window view of a Timeline. While open it holds the editor's regions, and the linked
 // Story's actions, story and files, in its own layout, and it gives each one back to the place it came from when it
 // closes, opens another Timeline or the Timeline's Story changes. Its Story page edits the Story node's inputs.
-import { estimateRemainingMs, formatDuration, liveBadge, progressText, watchStatus } from './h3c_render_watch.mjs?v=02c72ef66e6b';
-import { isBatchActive, isBatchNotice, isBatchPaused, isBatchPausedOnError, isBatchRecoverable } from './h3c_batch_client.mjs?v=6a3d9fde19aa';
-import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=e62a1c5cc44a';
+import { estimateRemainingMs, formatDuration, liveBadge, progressText, watchStatus } from './h3c_render_watch.mjs?v=e592a2b8749a';
+import { isBatchActive, isBatchNotice, isBatchPaused, isBatchPausedOnError, isBatchRecoverable } from './h3c_batch_client.mjs?v=f49f78d53758';
+import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=75624eaf155b';
 import { templateRow } from './h3c_templates.mjs?v=f06546885f92';
-import { ideaImagesRow } from './h3c_idea_images.mjs?v=fbd2587e5cdb';
-import { formatCastChanges } from './h3c_story_client.mjs?v=3d4cb81d25b3';
-import { addBox, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, removeBridge, soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=0101151551f9';
-import * as tracks from './h3c_tracks.mjs?v=4b50c85b60ed';
+import { ideaImagesRow } from './h3c_idea_images.mjs?v=4b4e31ba783d';
+import { formatCastChanges } from './h3c_story_client.mjs?v=55d9da64a690';
+import { addBox, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, removeBridge, snapFrames, soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=0b030db7a153';
+import * as tracks from './h3c_tracks.mjs?v=2beaad31d4e1';
 
-import { draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=96e9842128cd';
-import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3c_sequence_player.mjs?v=7206547c8e65';
-import {historyShortcut} from './h3c_history.mjs?v=beac86864965';
-import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=3674cfc74770';
+import { draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=98887f05a9aa';
+import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3c_sequence_player.mjs?v=2280d46218d9';
+import { ComparePlayer } from './h3c_compare_player.mjs?v=4953a1a394d9';
+import {historyShortcut} from './h3c_history.mjs?v=1d2e1d039419';
+import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
+import {ensureThemeStyle} from './h3c_theme.mjs?v=7372258896e8';
 import {captureFocusOrigin, focusSurface, restoreFocus} from './h3c_focus.mjs?v=f52e67a0f441';
-import {bindSplitter, bindTablist} from './h3c_a11y.mjs?v=7f4e013f154a';
-import {createModalFocusManager} from './h3c_focus_trap.mjs?v=a396242629cf';
+import {bindActionButton, bindSplitter, bindTablist, createLiveAnnouncer, wireRadioGroup} from './h3c_a11y.mjs?v=86429c164546';
+import {createModalFocusManager, getActiveModalLayers} from './h3c_focus_trap.mjs?v=b350e23a78be';
+import {createConfirmDialog, openConfirmDialog} from './h3c_confirm_dialog.mjs?v=d5cb64f29666';
+import {createAsyncLock, runAsyncAction} from './h3c_async.mjs?v=39940d9948c7';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
-import {StageTransport} from './h3c_transport.mjs?v=d6fe084eea96';
-import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=959e49251c22';
-import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=73695410b006';
-import {ShortcutsModal, auditionIncomingSeam, canAuditionIncomingSeam, handleExtraStudioKey, hasOpenOverlayModal} from './h3c_shortcuts_modal.mjs?v=98ba6ccc3a03';
-import {NleExportModal} from './h3c_nle_export.mjs?v=df11234f6eba';
+import {StageTransport} from './h3c_transport.mjs?v=59f0503b6240';
+import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=c1bdc2edb665';
+import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=e88b75c968e8';
+import {ShortcutsModal, auditionIncomingSeam, canAuditionIncomingSeam, handleExtraStudioKey, hasOpenOverlayModal} from './h3c_shortcuts_modal.mjs?v=dea2c140d20d';
+import {NleExportModal} from './h3c_nle_export.mjs?v=b10d5afba277';
+import {CONTINUOUS_EXPORT_COPY, DATASET_EXPORT_COPY, OPTIONAL_SOCKET_COPY, formatUnwiredSocketGuidance, formatUserError} from './h3c_copy.mjs?v=fd024fecd04d';
+import {scopesMatch} from './h3c_continuous_export_client.mjs?v=707f37861cd5';
+import {buildStarterClipSpec, getStarterTemplate, listStarterTemplates} from './h3c_starter_templates.mjs?v=f94339b1bf7d';
+import {
+  SHORTCUT_MODE_OPTIONS,
+  STUDIO_SHORTCUTS,
+  formatShortcutItemKeys,
+  isEditableTarget,
+  isPlaybackScrubber,
+  loadShortcutPrefs,
+  matchesCharacterShortcut,
+  normalizeShortcutMode,
+  saveShortcutPrefs,
+  shortcutModeAnnouncement,
+  shortcutsButtonLabel,
+  shortcutsDialogNote,
+  shouldNativeSpacePassThrough,
+} from './h3c_shortcuts.mjs?v=3a33352fdbae';
 
-// Strict input-focus guard for NLE keyboard shortcuts (INPUT|TEXTAREA|SELECT or contenteditable).
-export function isEditableTarget(node) {
-  let cur = node;
-  while (cur && typeof cur === 'object') {
-    const tag = String(cur.tagName || '').toUpperCase();
-    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
-    if (cur.isContentEditable === true) return true;
-    const ce = typeof cur.getAttribute === 'function' ? cur.getAttribute('contenteditable') : null;
-    if (ce != null && String(ce).toLowerCase() !== 'false') return true;
-    cur = cur.parentNode;
-  }
-  return false;
-}
+export { STUDIO_SHORTCUTS, isEditableTarget, isPlaybackScrubber, shouldNativeSpacePassThrough };
 
-// Native <Space> should only pass through on links, selects, summaries, checkboxes/radios/switches, or buttons inside dialogs/forms.
-export function shouldNativeSpacePassThrough(node) {
-  if (!node || typeof node !== 'object') return false;
-  const tag = String(node.tagName || '').toUpperCase();
-  if (tag === 'A' || tag === 'SELECT' || tag === 'SUMMARY') return true;
-  if (tag === 'INPUT') return true;
-  if (tag === 'BUTTON') {
-    if (node.closest?.('dialog, form')) return true;
-    return false;
+function findActiveNestedDialog(studio) {
+  const docBody = typeof document !== 'undefined' ? document.body : null;
+  for (const layer of getActiveModalLayers()) {
+    if (!layer || layer === studio?.focusManager) continue;
+    const el = layer.getContainer?.();
+    if (!el || el.hidden || el === studio?.root) continue;
+    if (String(el.tagName ?? '').toUpperCase() !== 'DIALOG') continue;
+    const isOpen = typeof el.open === 'boolean' ? el.open : el.getAttribute?.('open') != null;
+    if (!isOpen) continue;
+    if (docBody && typeof docBody.contains === 'function' && !docBody.contains(el)) continue;
+    if ('isConnected' in el && !el.isConnected) continue;
+    return el;
   }
-  const role = typeof node.getAttribute === 'function' ? node.getAttribute('role') : null;
-  if (role === 'checkbox' || role === 'radio' || role === 'switch' || role === 'link') return true;
-  return false;
+  return null;
 }
 
 const LIBRARY = ['references', 'cast', 'story', 'pictures', 'refmods', 'assets'];
@@ -149,7 +160,8 @@ const CSS = `
 @media(pointer:coarse){.h3cx-studio .h3ct-panel-tabs [role=tab]{min-height:44px}}
 .h3cx-studio .h3ct-panel-tabs{flex:0 0 auto}
 .h3cx-activity.h3cx-empty{display:none}
-:root, .h3cx-studio{--h3c-text-muted:#9ca5b5;--h3c-text-subtle:#8e98ab;--h3c-icon-muted:#8892a4}
+:root, .h3cx-studio{--h3c-text-muted:#9ca5b5;--h3c-text-subtle:#8e98ab;--h3c-icon-muted:#8892a4;--h3c-border-control:#6b768c;--h3c-state-active-border:#5b84c9}
+@media (forced-colors: active){:root, .h3cx-studio{--h3c-border-control:ButtonBorder;--h3c-state-active-border:Highlight}}
 .h3cx-studio{--h3b-bg:#252a33;--h3b-line:#3a414d;--h3b-hover:#2e343f;--h3b-hover-line:#4b5363;--h3b-text:#dfe3ea;--h3b-muted:#aab1bd;--h3b-accent:#3d6bb8;--h3b-accent-line:#5283d6;--h3b-pressed:#2a3a55;--h3b-pressed-line:#5b84c9;--h3c-target-min:24px;--h3c-target-coarse:44px;--h3c-target-gap:4px}
 .h3cx-studio :is(.h3ct-button,.h3cs-button):not([role=tab],.h3ct-target,.h3ct-image-thumbnail,.h3ct-still){display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:28px;padding:3px 10px;
   border:1px solid var(--h3b-line);border-radius:5px;background:var(--h3b-bg);color:var(--h3b-text);font-size:13px;font-weight:500;line-height:1.25;cursor:pointer;filter:none;
@@ -160,13 +172,13 @@ const CSS = `
 .h3cx-studio :is(.h3ct-button,.h3cs-button):disabled{opacity:.45;cursor:default}
 .h3cx-studio :is(.h3ct-button,.h3cs-button):not([role=tab])[aria-pressed=true]{background:var(--h3b-pressed);border-color:var(--h3b-pressed-line);color:#e3edff}
 .h3cx-studio :is(.h3ct-primary,.h3cs-primary):not(:has(>.h3ci-sr)){background:var(--h3b-accent);border-color:var(--h3b-accent-line);color:#fff}
-.h3cx-studio :is(.h3ct-primary,.h3cs-primary):not(:has(>.h3ci-sr)):hover:not(:disabled){background:#4777c6;border-color:#6b97e0}
+.h3cx-studio :is(.h3ct-primary,.h3cs-primary):not(:has(>.h3ci-sr)):hover:not(:disabled){background:var(--h3b-accent-hover,#335ea6);border-color:var(--h3b-accent-hover-line,#6b97e0)}
 .h3cx-studio .h3ci-button svg{width:16px;height:16px;flex:0 0 16px}
 .h3cx-studio .h3ci-button:has(>.h3ci-caption){padding:3px 10px 3px 8px!important}
 .h3cx-studio .h3ci-sr{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 .h3cx-studio .h3ci-button:not([role=tab]):has(>.h3ci-sr){color:var(--h3b-muted);background:transparent;border-color:transparent;border-radius:5px;padding:4px!important}
-.h3cx-studio .h3ci-button:not([role=tab]):has(>.h3ci-sr):hover:not(:disabled){color:#e8ecf2;background:#ffffff12;border-color:transparent}
-.h3cx-studio .h3ci-button:not([role=tab]):has(>.h3ci-sr):is([aria-pressed=true],[aria-expanded=true]){color:#9dbef1;background:#9dbef11a}
+.h3cx-studio .h3ci-button:not([role=tab]):has(>.h3ci-sr):not([aria-pressed=true]):not([aria-expanded=true]):hover:not(:disabled){color:#e8ecf2;background:#ffffff12;border-color:transparent}
+.h3cx-studio .h3ci-button:not([role=tab]):has(>.h3ci-sr):is([aria-pressed=true],[aria-expanded=true]){color:#9dbef1;background:#9dbef11a;border-color:var(--h3c-state-active-border,#5b84c9)}
 .h3cx-studio .h3ci-button.h3ct-primary:has(>.h3ci-sr){color:#8fbcff}
 .h3cx-studio .h3ci-button.h3ct-primary:has(>.h3ci-sr):hover:not(:disabled){color:#c5dcff;background:#3f6fbf33}
 .h3cx-studio .h3ci-button:disabled{opacity:.35}
@@ -188,7 +200,7 @@ const CSS = `
 .h3cx-story-actions{display:flex;align-items:center;flex-wrap:wrap;gap:6px}
 .h3cx-story-progress-row{display:flex;align-items:center;flex-wrap:wrap;gap:8px;font-size:12px}
 .h3cx-story-progress-row>.h3cx-note:empty{display:none}
-.h3cx-story-progress-row progress{width:120px;flex:0 0 120px;accent-color:#5283d6}
+.h3cx-story-progress-row progress{width:120px;flex:0 0 120px;accent-color:var(--h3b-accent)}
 .h3cx-story-cast-summary{display:inline-flex;align-items:center;gap:6px;padding:3px 8px;border-radius:4px;border:1px solid #3f6b56;background:#1a2b23;color:#a8e5c3;font-size:12px}
 .h3cx-story-results{display:flex;flex-direction:column;gap:6px;padding:8px 10px;border:1px solid #343a46;border-radius:6px;background:#181b22;font-size:12px}
 .h3cx-story-results-title{font-weight:600;color:#c9d1dd;font-size:12px}
@@ -198,7 +210,7 @@ const CSS = `
 .h3cx-story-pane{display:flex;flex-direction:column;gap:12px;padding-top:12px;max-width:820px}
 .h3cx-story-section{display:flex;flex-direction:column;gap:8px;padding:12px;border:1px solid #2c313c;border-radius:6px;background:#1a1d24}
 .h3cx-story-section :is(select,input[type="text"],input[type="password"],input[type="number"]){min-height:30px}
-.h3cx-story-section .h3cx-inputs>:is(select,input[type="text"],input[type="password"],input[type="number"]){width:100%;min-width:0;padding:4px 6px;font:inherit;color:inherit;background:var(--comfy-input-bg,#14161a);border:1px solid var(--border-color,#333);border-radius:4px}
+.h3cx-story-section .h3cx-inputs>:is(select,input[type="text"],input[type="password"],input[type="number"]){width:100%;min-width:0;padding:4px 6px;font:inherit;color:inherit;background:var(--comfy-input-bg,#14161a);border:1px solid var(--h3c-border-control,#6b768c);border-radius:4px}
 .h3cx-story-section .h3cx-inputs>.h3ct-button,.h3cx-story-pane>.h3ct-button{align-self:flex-start}
 .h3cx-story-section-head{margin:0;font-size:13px;font-weight:600;color:#dfe3ea}
 .h3cx-story-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:8px;align-items:end}
@@ -218,13 +230,26 @@ const CSS = `
 .h3cx-beat-pill.is-warn{border-color:#9e7830;background:#322814;color:#f0c674}
 .h3cx-beat-actions{display:inline-flex;align-items:center;gap:2px;margin-left:auto;flex-wrap:wrap}
 .h3cx-studio .h3ci-button.h3cx-beat-delete:not([role=tab]):has(>.h3ci-sr):hover:not(:disabled){color:#ffb3b3;background:rgba(201,84,84,.18)}
-.h3cx-beat-card textarea{width:100%;min-height:48px;padding:6px 8px;font:13px/1.45 system-ui,sans-serif;color:inherit;background:#14161a;border:1px solid #343a46;border-radius:4px;resize:vertical}
+.h3cx-beat-card textarea{width:100%;min-height:48px;padding:6px 8px;font:13px/1.45 system-ui,sans-serif;color:inherit;background:#14161a;border:1px solid var(--h3c-border-control,#6b768c);border-radius:4px;resize:vertical}
 .h3cx-beat-cast{display:flex;flex-wrap:wrap;gap:var(--h3c-target-gap,4px)}
 .h3cx-beat-cast .h3ct-button{min-width:var(--h3c-target-min,24px);min-height:var(--h3c-target-min,24px);padding:2px 7px;font-size:11px}
 .h3cx-starter-cta{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;padding:10px 12px;border:1px solid #354764;border-radius:6px;background:#1a2230;color:#d6e5ff;font-size:13px}
 .h3cx-starter-cta-text{flex:1 1 220px;min-width:0}
 .h3cx-starter-cta-actions{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap}
+.h3cx-starter-templates{display:flex;flex-direction:column;gap:6px;margin-top:2px}
+.h3cx-starter-templates-head{font-size:11px;font-weight:600;letter-spacing:.02em;color:#aeb8cc}
+.h3cx-starter-templates-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+@media (max-width:760px){.h3cx-starter-templates-grid{grid-template-columns:1fr}}
+.h3cx-starter-template-card{display:flex;flex-direction:column;align-items:flex-start;gap:4px;padding:9px 10px;border:1px solid #303746;border-radius:6px;background:#171a20;color:#e2e6f0;text-align:left;cursor:pointer;transition:background-color .15s,border-color .15s}
+.h3cx-starter-template-card:hover:not(:disabled){background:#1f242e;border-color:#5373a8}
+.h3cx-starter-template-card:disabled{opacity:.5;cursor:not-allowed}
+.h3cx-starter-template-title{font-size:12px;font-weight:600;color:#e8ecf5}
+.h3cx-starter-template-desc{font-size:11px;line-height:1.4;color:#a7b2c6}
 .h3cx-empty-inspector{display:flex;flex-direction:column;align-items:flex-start;gap:8px}
+.h3cx-empty-inspector-templates{display:flex;flex-direction:column;gap:5px;width:100%;padding-top:6px;border-top:1px solid #2b303b}
+.h3cx-empty-inspector-templates-label{font-size:11px;font-weight:600;color:#aeb8cc}
+.h3cx-empty-inspector-templates-list{display:flex;flex-wrap:wrap;gap:6px}
+.h3cx-template-desc-hint{margin:4px 0 0;font-size:11px;color:#aeb8cc}
 .h3cx-story-pane .h3cs-title{font-size:15px}
 #h3cx-story-pane-outline .h3cs-heading{display:none}
 .h3cx-story-pane .h3cs-part{gap:4px}
@@ -234,7 +259,7 @@ const CSS = `
 .h3cx-story-pane .h3cs-notes{font-size:12px;gap:4px}
 .h3cx-story-pane>.h3cs-library>summary{display:none}
 .h3cx-story-pane>.h3cs-library{display:flex;flex-direction:column;gap:8px}
-.h3cx-story-pane>.h3cs-library select{margin-top:0;max-width:420px;min-height:30px;border:1px solid var(--h3b-line);border-radius:5px}
+.h3cx-story-pane>.h3cs-library select{margin-top:0;max-width:420px;min-height:30px;border:1px solid var(--h3c-border-control,#6b768c);border-radius:5px}
 .h3cx-story-pane>.h3cs-library .h3cs-row{margin-top:0}
 .h3cx-story-page .h3cx-idea-add,.h3cx-story-page .h3cx-field>button{align-self:flex-start}
 .h3cx-page[data-page=assets] > .h3cx-page > details{border:0;padding:0;margin:0 0 16px;background:none}
@@ -267,8 +292,8 @@ const CSS = `
   overflow: hidden; overflow: clip; background: #15171c; color: var(--input-text, #ddd); font: 14px/1.45 system-ui, sans-serif; }
 .h3cx-studio * { box-sizing: border-box; }
 .h3cx-studio[hidden], .h3cx-studio [hidden] { display: none !important; }
-.h3cx-new-project { max-width: min(620px, calc(100vw - 24px)); max-height: calc(100vh - 24px); overflow:auto; padding:20px; background:#1d2027; color:var(--input-text, #ddd); font:14px/1.45 system-ui,sans-serif; border:1px solid #535b6c; }
-.h3cx-new-project::backdrop { background:#0009; }
+.h3cx-new-project { max-width: min(620px, calc(100vw - 24px)); max-height: calc(100vh - 24px); overflow:auto; padding:20px; background:var(--h3c-surface,#1d2027); color:var(--h3c-text,#dfe3ea); font:14px/1.45 system-ui,sans-serif; border:1px solid var(--h3c-border-strong,#414754); border-radius:var(--h3c-dialog-radius,12px); box-shadow:var(--h3c-dialog-shadow,0 20px 60px rgba(0,0,0,.6)); }
+.h3cx-new-project::backdrop { background:var(--h3c-backdrop,rgba(10,14,21,.75)); backdrop-filter:var(--h3c-backdrop-blur,blur(2px)); }
 .h3cx-new-project button { margin-right:8px; margin-top:8px; }
 .h3cx-new-project .h3cx-field { margin:10px 0 6px; }
 .h3cx-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 6px 10px;
@@ -317,7 +342,7 @@ const CSS = `
 .h3cx-studio .h3cx-switch-track .h3ct-button:focus-visible { outline: 2px solid #8fbcff; outline-offset: -2px; }
 .h3cx-studio .h3cx-bridge-view { min-height: 28px; padding: 2px 10px; font-size: 12px; white-space: nowrap; }
 .h3cx-export-status { display:flex; align-items:center; gap:8px; margin:0; overflow-wrap:anywhere; }
-.h3cx-export-status progress { width:80px; flex:0 0 80px; accent-color:#729cdd; }
+.h3cx-export-status progress { width:80px; flex:0 0 80px; accent-color:var(--h3b-accent); }
 .h3cx-export-menu-wrap { position:relative; display:inline-flex; align-items:center; }
 .h3cx-studio .h3cx-export-menu-btn { min-height:28px; padding:2px 10px; font-size:12px; white-space:nowrap; }
 .h3cx-studio .h3cx-export-menu-btn.is-busy { border-color:#5b84c9; color:#e3edff; }
@@ -329,32 +354,37 @@ const CSS = `
   background:transparent; color:#e6eaf2; font-size:12px; white-space:nowrap; }
 .h3cx-studio .h3cx-export-menu-item:hover:not(:disabled) { background:#272d3a; border-color:#3a4457; }
 .h3cx-studio .h3cx-export-menu-item:focus-visible { outline:2px solid #8fbcff; outline-offset:-2px; }
-.h3cx-export-dialog { background:#1d2025; color:#e1e2e9; border:1px solid #424754; border-radius:12px;
-  padding:0; max-width:640px; width:min(640px, 92vw); box-shadow:0 12px 32px rgba(0,0,0,.55); overflow:hidden; }
-.h3cx-export-dialog::backdrop { background:rgba(11,14,19,.75); backdrop-filter:blur(2px); }
+.h3cx-export-dialog { background:var(--h3c-surface,#1d2027); color:var(--h3c-text,#dfe3ea); border:1px solid var(--h3c-border-strong,#414754); border-radius:var(--h3c-dialog-radius,12px);
+  padding:0; max-width:640px; width:min(640px, 92vw); box-shadow:var(--h3c-dialog-shadow,0 20px 60px rgba(0,0,0,.6)); overflow:hidden; }
+.h3cx-export-dialog::backdrop { background:var(--h3c-backdrop,rgba(10,14,21,.75)); backdrop-filter:var(--h3c-backdrop-blur,blur(2px)); }
 .h3cx-export-header { display:flex; align-items:center; justify-content:space-between; gap:12px;
-  padding:14px 20px; border-bottom:1px solid #424754; }
-.h3cx-export-dialog h2, .h3cx-export-dialog h3 { margin:0; font-size:15px; font-weight:600; color:#e1e2e9; }
-.h3cx-export-section h3 { font-size:13px; margin-bottom:10px; }
-.h3cx-export-body { padding:18px 20px; display:flex; flex-direction:column; gap:14px; }
-.h3cx-studio .h3cx-export-close { min-width:28px; min-height:28px; padding:0; border:1px solid transparent;
-  background:transparent; color:#c2c6d6; font-size:16px; line-height:1; border-radius:6px; }
-.h3cx-studio .h3cx-export-close:hover { background:#32353a; color:#e1e2e9; }
+  padding:14px 18px; background:var(--h3c-surface,#1d2027); border-bottom:1px solid var(--h3c-border-strong,#414754); }
+.h3cx-export-dialog h2, .h3cx-export-dialog h3 { margin:0; font-size:16px; font-weight:600; color:var(--h3c-text-strong,#f0f3f8); }
+.h3cx-export-section h3 { font-size:13px; margin-bottom:6px; }
+.h3cx-export-body { padding:16px 18px; display:flex; flex-direction:column; gap:14px; max-height:calc(92vh - 56px); overflow-y:auto; }
+.h3cx-export-section .h3cx-autosave-row.is-disabled { opacity:.55; cursor:not-allowed; }
+.h3cx-export-dialog .h3ct-button.h3cx-export-close,
+.h3cx-studio .h3cx-export-dialog .h3ct-button.h3cx-export-close,
+.h3cx-studio .h3cx-export-close { min-width:30px; min-height:30px; padding:0 6px; border:1px solid transparent;
+  background:transparent; color:var(--h3b-muted,#aab1bd); font-size:18px; line-height:1; border-radius:var(--h3c-control-radius,6px); }
+.h3cx-export-dialog .h3ct-button.h3cx-export-close:hover:not(:disabled),
+.h3cx-studio .h3cx-export-dialog .h3ct-button.h3cx-export-close:hover:not(:disabled),
+.h3cx-studio .h3cx-export-close:hover { background:var(--h3b-hover,#2e343f); border-color:transparent; color:var(--h3c-text-strong,#f0f3f8); }
 .h3cx-export-grid { display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:12px; margin:0; }
 .h3cx-export-field { display:flex; flex-direction:column; gap:4px; font-size:11px; font-weight:500; color:#c2c6d6; }
 .h3cx-export-field-wide { grid-column:1 / -1; }
 .h3cx-export-field.is-disabled { opacity:.55; }
-.h3cx-export-field select, .h3cx-export-field input { height:32px; background:#0b0e13; color:#e1e2e9;
-  border:1px solid #424754; border-radius:6px; padding:0 10px; font-size:12px; }
+.h3cx-export-field select, .h3cx-export-field input { height:32px; background:var(--h3c-surface-recessed,#12151b); color:var(--h3c-text,#dfe3ea);
+  border:1px solid var(--h3c-border-control,#6b768c); border-radius:var(--h3c-control-radius,6px); padding:0 10px; font-size:12px; color-scheme:dark; }
 .h3cx-export-field select:disabled, .h3cx-export-field input:disabled { cursor:not-allowed; color:#8c909f; }
-.h3cx-export-section { border-top:1px solid #424754; padding-top:12px; margin-top:2px; display:flex; flex-direction:column; gap:10px; }
+.h3cx-export-section { border-top:1px solid var(--h3c-border-strong,#414754); padding-top:12px; margin-top:2px; display:flex; flex-direction:column; gap:10px; }
 .h3cx-export-actions { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:8px; align-items:center; padding-top:4px; }
-.h3cx-export-footer { border-top:1px solid #424754; padding-top:12px; display:flex; flex-direction:column; gap:10px; }
+.h3cx-export-footer { border-top:1px solid var(--h3c-border-strong,#414754); padding-top:12px; display:flex; flex-direction:column; gap:10px; }
 .h3cx-export-status-line { margin:0; font-size:12px; color:#c2c6d6; }
 .h3cx-export-status-line.is-error { color:#ffb4ab; }
-.h3cx-export-progress { width:100%; height:6px; accent-color:#4d8eff; border-radius:999px; }
+.h3cx-export-progress { width:100%; height:6px; accent-color:var(--h3b-accent); border-radius:999px; }
 .h3cx-export-results { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px 14px;
-  padding:10px 12px; border-radius:8px; background:#0b0e13; border:1px solid #424754; font-size:12px; }
+  padding:10px 12px; border-radius:8px; background:var(--h3c-surface-recessed,#12151b); border:1px solid var(--h3c-border-strong,#414754); font-size:12px; }
 .h3cx-export-results:empty { display:none; }
 .h3cx-export-results a { color:#adc6ff; text-decoration:none; }
 .h3cx-export-results a:hover { text-decoration:underline; }
@@ -436,8 +466,8 @@ const CSS = `
 .h3cx-check { flex-direction: row; align-items: center; gap: 6px; }
 .h3cx-label, .h3cx-linked, .h3cx-note { color: #aab1bd; }
 .h3cx-linked, .h3cx-note { margin: 0; }
-.h3cx-field textarea, .h3cx-field select, .h3cx-field input[type="number"], .h3cx-field input[type="text"] { padding: 4px 6px; font: inherit; color: inherit;
-  background: var(--comfy-input-bg, #14161a); border: 1px solid var(--border-color, #333); border-radius: 4px; }
+.h3cx-field textarea, .h3cx-field select, .h3cx-field input[type="number"], .h3cx-field input[type="text"], .h3cx-field input[type="password"] { padding: 4px 6px; font: inherit; color: inherit;
+  background: var(--comfy-input-bg, #14161a); border: 1px solid var(--h3c-border-control, #6b768c); border-radius: 4px; }
 .h3cx-field textarea { width: 100%; min-height: 72px; resize: vertical; }
 .h3cx-field input[type="number"] { width: 120px; }
 .h3cx-template { display: flex; flex-direction: column; gap: 4px; }
@@ -469,8 +499,28 @@ const CSS = `
 .h3cx-export-status.is-error { background:#351f23; border-color:#8a454d; color:#ffd8d4; }
 .h3cx-toast-dismiss { margin-left:auto; min-height:22px !important; min-width:22px !important; padding:0 6px !important; background:transparent !important; border-color:transparent !important; color:inherit !important; opacity:.82; }
 .h3cx-toast-dismiss:hover:not(:disabled) { background:#ffffff18 !important; opacity:1; }
+.h3cx-undo-toast { flex:0 0 auto; display:flex; align-items:center; gap:10px; flex-wrap:nowrap; padding:7px 12px; background:rgba(30,32,36,.97); color:#e2e2e8; border:1px solid #424754; font-size:12px; }
+.h3cx-undo-toast[hidden] { display:none !important; }
+.h3cx-undo-toast-text { flex:1 1 auto; min-width:0; color:#e2e2e8; }
+.h3cx-studio .h3cx-undo-toast-action { min-height:24px; padding:2px 8px; border:1px solid transparent; border-radius:4px; background:transparent; color:#adc6ff; font-size:12px; font-weight:600; }
+.h3cx-studio .h3cx-undo-toast-action:hover:not(:disabled) { background:#282a2e; color:#d8e2ff; border-color:#424754; }
+.h3cx-studio .h3cx-undo-toast-action:focus-visible { outline:2px solid #8fbcff; outline-offset:1px; }
+.h3cx-undo-toast-dismiss { margin-left:0; }
+.h3cx-status-toast { flex:0 0 auto; display:flex; align-items:center; gap:10px; flex-wrap:nowrap; padding:7px 12px; background:rgba(22,26,34,.96); color:#dfe6f2; border:1px solid #353e4f; font-size:12px; }
+.h3cx-status-toast[hidden] { display:none !important; }
+.h3cx-status-toast.is-error { background:#351f23; border-color:#8a454d; color:#ffd8d4; }
+.h3cx-status-toast-text { flex:1 1 auto; min-width:0; overflow-wrap:anywhere; }
+.h3cx-status-toast-dismiss { margin-left:0; }
+.h3cx-error-toast { flex:0 0 auto; display:flex; align-items:center; gap:10px; flex-wrap:nowrap; padding:7px 12px; background:#351f23; color:#ffd8d4; border:1px solid #8a454d; font-size:12px; }
+.h3cx-error-toast[hidden] { display:none !important; }
+.h3cx-error-toast-text { flex:1 1 auto; min-width:0; color:#ffd8d4; overflow-wrap:anywhere; }
+.h3cx-error-toast-dismiss { margin-left:0; }
 .h3cx-notice { flex:0 0 auto; padding:0 10px; }
 .h3cx-notice > .h3ct-hint { margin:6px 0; }
+.h3cx-continuous-bar { display:flex; align-items:center; gap:8px; flex-wrap:wrap; padding:4px 10px; font-size:12px; color:#dfe6f2; }
+.h3cx-continuous-bar[hidden] { display:none !important; }
+.h3cx-continuous-note { flex:1 1 180px; min-width:0; padding:0; overflow-wrap:anywhere; }
+.h3cx-continuous-cancel { flex:0 0 auto; min-height:24px; padding:2px 10px; font-size:11px; }
 .h3cx-progress { white-space:normal; font-variant-numeric:tabular-nums; }
 .h3cx-progress-warn { color: #f0b86c; font-weight: 500; }
 .h3cx-progress-bar { position:relative; width:96px; min-width:64px; flex:0 1 96px; height:6px; border-radius:999px; background:#262c38; overflow:hidden; }
@@ -541,6 +591,40 @@ const CSS = `
 .h3cx-history-list button { width:100%; text-align:left; padding:8px; }
 .h3cx-history-list [aria-current="step"] { background:#293e60; border-color:#729cdd; }
 .h3cx-history-list .h3cx-future { opacity:.65; }
+.h3cx-shortcuts { box-sizing:border-box; width:min(780px,calc(100vw - 24px)); max-height:84dvh; overflow:auto; padding:18px 20px;
+  background:#1d2027; color:var(--input-text,#ddd); border:1px solid #535b6c; border-radius:8px; font:14px/1.45 system-ui,sans-serif; }
+.h3cx-shortcuts::backdrop { background:#0009; }
+.h3cx-shortcuts-head { display:flex; justify-content:space-between; align-items:center; gap:12px; margin-bottom:4px; }
+.h3cx-shortcuts-mode { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px 12px;
+  margin:10px 0 8px; padding:10px 12px; border:1px solid #2e3440; border-radius:6px; background:#161920; }
+.h3cx-shortcuts-mode-label { font-size:12px; font-weight:700; letter-spacing:.03em; text-transform:uppercase; color:#9fb3d4; }
+.h3cx-shortcuts-mode-group { display:inline-flex; flex-wrap:wrap; gap:6px; }
+.h3cx-studio .h3cx-shortcuts-mode-group .h3ct-button.h3cx-shortcuts-mode-btn { min-height:30px; padding:4px 10px;
+  border:1px solid #495264; border-radius:5px; background:#252a34; color:#d3d8e2; font:600 12px/1.2 system-ui,sans-serif; cursor:pointer; }
+.h3cx-studio .h3cx-shortcuts-mode-group .h3ct-button.h3cx-shortcuts-mode-btn:hover:not(:disabled) { border-color:#729cdd; color:#eef2f8; }
+.h3cx-studio .h3cx-shortcuts-mode-group .h3ct-button.h3cx-shortcuts-mode-btn[aria-checked="true"],
+.h3cx-studio .h3cx-shortcuts-mode-group .h3ct-button.h3cx-shortcuts-mode-btn[aria-checked="true"]:hover:not(:disabled) {
+  background:#293e60; border-color:#729cdd; color:#eef2f8; }
+.h3cx-shortcuts-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(320px,100%),1fr)); gap:18px 26px; margin-top:14px; }
+.h3cx-shortcuts-section { min-width:0; }
+.h3cx-shortcuts-cat { margin:0 0 8px; padding-bottom:5px; border-bottom:1px solid #2e3440; font-size:12px; font-weight:700;
+  letter-spacing:.04em; text-transform:uppercase; color:#9fb3d4; }
+.h3cx-shortcuts-list { margin:0; padding:0; display:flex; flex-direction:column; gap:8px; }
+.h3cx-shortcuts-row { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:4px 12px; }
+.h3cx-shortcuts-row.is-disabled .h3cx-shortcuts-desc { color:#9aa3b2; }
+.h3cx-shortcuts-keys { display:inline-flex; flex-wrap:wrap; align-items:center; gap:4px; flex:0 1 auto; margin:0; }
+.h3cx-shortcuts-keys kbd { display:inline-flex; align-items:center; justify-content:center; min-width:22px; padding:2px 6px;
+  border:1px solid #535b6c; border-bottom-width:2px; border-radius:4px; background:#2a2f3a; color:#eef2f8;
+  font:600 12px/1.2 ui-monospace,SFMono-Regular,Menlo,monospace; white-space:nowrap; }
+.h3cx-shortcuts-off { display:inline-flex; align-items:center; padding:2px 7px; border:1px dashed #5d677a; border-radius:4px;
+  color:#9aa3b2; font-size:11px; font-weight:600; letter-spacing:.02em; }
+.h3cx-shortcuts-sep, .h3cx-shortcuts-or { font-size:11px; color:#8f98a8; }
+.h3cx-shortcuts-desc { margin:0; flex:1 1 150px; min-width:0; text-align:right; color:#d3d8e2; font-size:13px; overflow-wrap:break-word; }
+@media(max-width:480px) {
+ .h3cx-shortcuts { padding:14px 12px; }
+ .h3cx-shortcuts-row { flex-direction:column; align-items:flex-start; gap:4px; }
+ .h3cx-shortcuts-desc { flex:0 1 auto; width:100%; text-align:left; }
+}
 .h3cx-mobile-nav, .h3cx-mobile-more { display:none; }
 .h3cx-focus-body { flex:1; min-width:0; }
 @media(max-width:1320px) {
@@ -598,6 +682,7 @@ const CSS = `
  .h3cx-track .h3ct-lane > .h3ct-track, .h3cx-track .h3ct-lane > .h3ct-track-editor,
  .h3cx-track .h3ct-lane > .h3ct-playhead-overlay,
  .h3cx-track .h3ct-lane > .h3ct-audio { min-width:var(--h3cx-track-width,480px); }
+ .h3cx-track .h3ct-lane.h3ct-has-audio-head > .h3ct-track { min-width:calc(var(--h3cx-track-width,480px) - var(--h3ct-track-head,68px)); }
  .h3cx-track .h3ct-lane > .h3ct-stack { position:sticky; left:0; width:100%; min-width:0; padding:6px 8px; box-sizing:border-box; }
  .h3cx-track .h3ct-lane > .h3ct-stack .h3ct-stack-rows { margin-left:0!important; width:100%!important; min-width:0; }
  .h3cx-track .h3ct-track { height:68px; touch-action:pan-x pan-y; }
@@ -605,9 +690,12 @@ const CSS = `
  .h3cx-track .h3ct-box, .h3cx-track .h3ct-audio-clip { touch-action:pan-x pan-y; }
  .h3cx-track .h3ct-audio-lane { height:56px; }
  .h3cx-track .h3ct-audio-clip { height:48px; }
+ .h3cx-track .h3ct-independent .h3ct-audio-lane { height:62px; }
+ .h3cx-track .h3ct-independent .h3ct-audio-clip { height:54px; }
  .h3cx-track .h3ct-handle, .h3cx-track .h3ct-audio-handle { width:min(var(--h3c-target-min, 24px), 35%); touch-action:none; }
  .h3cx-studio button:where(:not(.h3ct-bridge-mark):not(.h3ct-marker)), .h3cx-studio select, .h3cx-studio input:not([type="checkbox"]), .h3cx-studio summary, .h3cx-studio a.h3ct-link { min-height:44px; }
  .h3cx-studio button:where(:not(.h3ct-bridge-mark):not(.h3ct-marker)), .h3cx-studio summary { padding:8px 10px; }
+ .h3cx-studio .h3ct-audio-lane-btn { min-width:var(--h3c-target-min,24px); min-height:var(--h3c-target-min,24px); width:var(--h3c-target-min,24px); height:var(--h3c-target-min,24px); padding:0; }
  .h3cx-studio .h3ct-still { min-height:0; padding:0; }
  .h3cx-studio .h3ct-lane .h3ci-button.h3ct-lane-action { min-height:32px; min-width:32px; padding:4px !important; }
  .h3cx-studio .h3cx-track-toolbar { position:relative; flex-wrap:nowrap; overflow-x:auto; overscroll-behavior-x:contain; scrollbar-width:none; gap:4px; margin-bottom:4px; padding-bottom:2px; }
@@ -663,12 +751,34 @@ const CSS = `
 .h3cx-conflict-banner, .h3cx-sync-notice { flex:0 0 auto; display:flex; align-items:center; gap:8px; flex-wrap:wrap;
   padding:6px 12px; font-size:12px; border:1px solid #2c313c; }
 .h3cx-conflict-banner { border-width:0 0 1px 0; background:#3b2629; color:#ffd7d2; border-bottom-color:#6b3940; }
+.h3cx-persistence-banner { flex:0 0 auto; display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap;
+  padding:6px 14px; font-size:12px; background:#2c1216; color:#fecdd3; border-bottom:1px solid #6e242d; }
+.h3cx-persistence-banner-main { display:flex; align-items:center; gap:8px; min-width:0; flex:1 1 240px; }
+.h3cx-persistence-banner-icon { display:inline-flex; align-items:center; flex:0 0 auto; color:#fb7185; }
+.h3cx-persistence-banner-icon svg { width:16px; height:16px; }
+.h3cx-persistence-banner-text { min-width:0; overflow-wrap:anywhere; line-height:1.4; }
+.h3cx-studio .h3cx-persistence-banner .h3ct-button.h3cx-persistence-retry { flex:0 0 auto; min-height:26px; padding:3px 10px; font-size:12px; font-weight:500;
+  background:#e11d48; border-color:#e11d48; color:#fff; }
+.h3cx-studio .h3cx-persistence-banner .h3ct-button.h3cx-persistence-retry:hover:not(:disabled) { background:#be123c; border-color:#be123c; color:#fff; }
+.h3cx-preflight-banner { flex:0 0 auto; display:flex; flex-direction:column; gap:8px; padding:10px 14px; font-size:12px;
+  background:#362226; color:#ffd9d4; border-bottom:1px solid #7a3e47; }
+.h3cx-preflight-banner.is-warn { background:#352c1d; color:#ffe6bc; border-bottom-color:#7c6234; }
+.h3cx-preflight-head { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+.h3cx-preflight-title { font-weight:600; flex:1 1 auto; min-width:0; }
+.h3cx-preflight-actions { display:flex; align-items:center; gap:6px; flex-wrap:wrap; }
+.h3cx-preflight-list { list-style:none; margin:0; padding:0; display:flex; flex-direction:column; gap:6px; max-height:180px; overflow:auto; }
+.h3cx-preflight-item { display:flex; align-items:flex-start; justify-content:space-between; gap:10px; padding:6px 8px;
+  background:rgba(16,18,24,.45); border:1px solid rgba(255,217,212,.16); border-radius:6px; }
+.h3cx-preflight-item-body { display:flex; flex-direction:column; gap:2px; min-width:0; flex:1 1 auto; }
+.h3cx-preflight-node { font-weight:600; color:#fff2f0; }
+.h3cx-preflight-missing { font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:11px; color:#ffb8b0; word-break:break-all; }
+.h3cx-preflight-choices { font-size:11px; color:#d7dfec; word-break:break-word; }
+.h3cx-preflight-jump { flex:0 0 auto; align-self:center; }
 .h3cx-sync-notice { background:rgba(29,43,60,.96); color:#d6e5ff; border-color:#35527a; }
 .h3cx-size-match-banner { margin-bottom:0; background:rgba(28,44,68,.96); }
 .h3cx-sync-notice-text { flex:1 1 auto; min-width:0; }
 .h3cx-sync-notice-dismiss { margin-left:auto; min-width:var(--h3c-target-min, 24px); min-height:var(--h3c-target-min, 24px); padding:2px 6px; }
 .h3cx-autosave-row, .h3cx-ai-check { display:inline-flex; align-items:center; gap:6px; font-size:12px; color:#c9d1dd; cursor:pointer; }
-.h3cx-ai-check input[type="checkbox"] { margin:0; }
 .h3cx-key-meta { display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
 .h3cx-ai-options { display:flex; align-items:flex-end; gap:10px 16px; flex-wrap:wrap; }
 .h3cx-ai-options > .h3cx-ai-check { min-height:30px; }
@@ -693,6 +803,7 @@ const CSS = `
 .h3cx-studio.h3cx-timeline-expanded .h3cx-inspector-toggle,
 .h3cx-studio.h3cx-timeline-expanded .h3cx-minimize-track,
 .h3cx-studio.h3cx-timeline-expanded .h3cx-track-toolbar .h3ct-button.h3cx-mobile-edit-clip,
+.h3cx-studio.h3cx-timeline-expanded .h3cti-bar.is-compact,
 .h3cx-studio.h3cx-timeline-expanded .h3cx-story-quick { display:none; }
 .h3cx-studio.h3cx-timeline-expanded > .h3cx-track { flex:1 1 auto; min-height:0; max-height:none; width:100%; border-top:0; display:flex; flex-direction:column; overflow:hidden; padding:6px 10px 0; }
 .h3cx-studio.h3cx-timeline-expanded > .h3cx-track > :not(.h3cet-root) { flex-shrink:0; }
@@ -701,6 +812,7 @@ const CSS = `
 
 function ensureStyle() {
   ensureFocusStyle();
+  ensureThemeStyle();
   if (document.getElementById(STYLE_ID)) return;
   const style = document.createElement('style');
   style.id = STYLE_ID;
@@ -835,7 +947,12 @@ function syncProgressControls(studio, host, watch, {batch, batchActive, batchPau
   if (studio.retryBatchButton) studio.retryBatchButton.hidden = !batchRecoverable;
   if (studio.continueBatchButton) studio.continueBatchButton.hidden = !batchRecoverable;
   if (studio.dismissBatchButton) studio.dismissBatchButton.hidden = !batchRecoverable;
-  studio.activity?.classList?.toggle?.('is-error', Boolean(batchPausedError || studio._activityOverride?.error));
+  const singleClipFailed = !managed && !batchActive && !batchPaused && !batchRecoverable && !hostBatchActive && Boolean(watch.failure);
+  const canRetryClip = singleClipFailed && (host.canRetrySingleClipFailure ? Boolean(host.canRetrySingleClipFailure()) : true);
+  if (studio.retryClipButton) studio.retryClipButton.hidden = !canRetryClip;
+  if (studio.dismissClipButton) studio.dismissClipButton.hidden = !singleClipFailed;
+  studio.progressEl.classList.toggle('h3cx-progress-warn', Boolean(host.feedNote || host.feedMessage || batchWarn || status.warn || singleClipFailed));
+  studio.activity?.classList?.toggle?.('is-error', Boolean(batchPausedError || singleClipFailed || studio._activityOverride?.error));
   studio._syncStillBatchActivity?.(host, watch);
   studio._syncActivityVisibility?.();
 }
@@ -852,6 +969,12 @@ export class Studio {
     this.inspectorTarget = {kind: 'clip', box: null};
     this.view = null;
     this.sequencePlayer = null;
+    this.comparePlayer = null;
+    this._compareLayout = 'wipe';
+    this._compareWipe = 50;
+    this._compareAudio = 'a';
+    this._compareSwapped = false;
+    this._compareReturnView = null;
     this.bridgeBox = null;
     // The take Play chose on the Box page, {box, bridge, video, label}; Switch flips between it and the take in use.
     this.chosen = null;
@@ -892,8 +1015,10 @@ export class Studio {
     this._userToggledBackend = null;
     this.libraryManager = null;
     this.shuttleSpeed = 0;
+    this.playbackRate = 1;
     this._reverseTimer = null;
     this.layout = this.loadLayout();
+    this.shortcutPrefs = loadShortcutPrefs();
     this.build();
     this.mobileMedia.addEventListener('change', () => this.layoutChanged());
     this.narrowMedia.addEventListener('change', () => this.layoutChanged());
@@ -919,7 +1044,9 @@ export class Studio {
       inertSiblingsOf: () => this.root,
       initialFocus: () => this.root,
     });
-    rememberDisclosures(root);
+    let disclosureStorage = null;
+    try { disclosureStorage = typeof localStorage !== 'undefined' ? localStorage : null; } catch { disclosureStorage = null; }
+    rememberDisclosures(root, disclosureStorage);
     root.addEventListener('keydown', (event) => this.key(event));
     this.shortcutsModal = new ShortcutsModal(this);
     // A button that its own click replaces, such as a take's Use, takes the focus with it to the page, where neither the
@@ -927,7 +1054,8 @@ export class Studio {
     document.addEventListener('keydown', (event) => {
       const overlayOpts = event.key === 'Escape' ? { ignoreNodes: this._studioOwnedModalNodes() } : undefined;
       if (root.hidden || this.shortcutsModal?.isOpen || this.libraryManager?.isOpen || this.datasetExportDialog?.isOpen
-        || document.querySelector?.('dialog.h3cr-lightbox[open]')
+        || document.querySelector?.('dialog.h3cr-lightbox[open], dialog.h3cb-paste-dialog[open]')
+        || findActiveNestedDialog(this)
         || (!this.nleExport?.isOpen && hasOpenOverlayModal(this, event, overlayOpts))
         || (event.target !== document.body && event.target !== document.documentElement)) return;
       if (!this.nleExport?.isOpen) root.focus({preventScroll: true});
@@ -937,7 +1065,7 @@ export class Studio {
     // Selecting an edge also updates the inspector; keep the visible track available to measure and finish the trim.
     root.addEventListener('pointerdown', (event) => {
       if (event.button === 0 && this.mobileMedia.matches && this.mobilePage === 'timeline'
-        && event.target.closest('.h3ct-handle, .h3ct-audio-handle')) this.trimmingPointer = event.pointerId;
+        && event.target.closest('.h3ct-handle, .h3ct-audio-handle, .h3ct-audio-gain-bar, .h3ct-audio-fade-handle')) this.trimmingPointer = event.pointerId;
     }, true);
     for (const name of ['pointerup', 'pointercancel']) root.addEventListener(name, (event) => {
       if (event.pointerId === this.trimmingPointer) this.trimmingPointer = null;
@@ -997,6 +1125,24 @@ export class Studio {
       this.chosen = event.detail ?? null;
       this.setView('chosen', {autoplay: event.detail?.autoplay !== false});
     });
+    root.addEventListener('h3c-compare-take', (event) => {
+      const detail = event.detail ?? null;
+      if (!detail?.video) return;
+      const cur = this.activePlayer();
+      const curMedia = this._mediaOf(cur);
+      const sameBox = curMedia && cur?.kind !== 'sequence'
+        && (curMedia.dataset?.box === detail.box || this.host?.editor?.box?.()?.id === detail.box);
+      this.chosen = detail;
+      this._compareReturnView = this.view === 'compare'
+        ? (this._compareReturnView ?? 'chosen')
+        : (this.view === 'chosen' ? 'chosen' : detail.bridge ? 'bridge' : 'take');
+      if (sameBox && curMedia) {
+        this.resumeAt = {time: curMedia.currentTime || 0, playing: !curMedia.paused};
+      } else {
+        this.resumeAt = {time: 0, playing: Boolean(detail.autoplay)};
+      }
+      this.setView('compare', {autoplay: false});
+    });
     root.addEventListener('h3c-play-candidate', (event) => {
       this.candidate = event.detail ?? null;
       this.setView('candidate', {autoplay: event.detail?.autoplay !== false});
@@ -1006,6 +1152,7 @@ export class Studio {
     root.addEventListener('h3c-transport-play', () => this.togglePlayback());
     root.addEventListener('h3c-transport-step', (event) => this.stepFrames(event.detail?.frames ?? 1));
     root.addEventListener('h3c-transport-shuttle', (event) => this.shuttle(event.detail?.dir ?? 0));
+    root.addEventListener('h3c-transport-rate', (event) => this.setPlaybackRate(event.detail?.rate));
     root.addEventListener('h3c-range-set', (event) => {
       const editor = this.host?.editor;
       if (!editor) return;
@@ -1043,7 +1190,9 @@ export class Studio {
       this.moving = false;
       if (affectsChosen) {
         this.chosen = null;
-        if (this.view === 'chosen') this.view = 'take';
+        if (this.view === 'chosen' || this.view === 'compare') {
+          this.view = event.detail?.bridge ? 'bridge' : 'take';
+        }
       }
       this.refresh();
     });
@@ -1111,6 +1260,20 @@ export class Studio {
     this.dismissBatchButton = button('Dismiss', 'Dismiss this batch warning',
       () => this.host?.dismissBatchNotice?.(), 'h3cx-dismiss-batch');
     this.dismissBatchButton.hidden = true;
+    this.retryClipButton = button('Retry', 'Retry the failed single-clip render', () => (
+      runAsyncAction({ button: this.retryClipButton, busyLabel: 'Retrying…' }, async () => {
+        this.hideErrorNotice();
+        try {
+          await this.host?.retrySingleClipFailure?.();
+        } catch (error) {
+          this._showRecoveryError('Could not retry render', error);
+        }
+      })
+    ), 'h3ct-primary h3cx-retry-clip');
+    this.retryClipButton.hidden = true;
+    this.dismissClipButton = button('Dismiss', 'Dismiss this render error',
+      () => this.host?.dismissSingleClipFailure?.(), 'h3cx-dismiss-clip');
+    this.dismissClipButton.hidden = true;
     this.storyEl = el('div', 'h3cx-story');
     this.actionsSlot = el('span', 'h3cx-slot');
     this.newProjectButton = button('New project', 'Clear the current Timeline for a new project and keep its available sources', () => this.openNewProject());
@@ -1125,6 +1288,13 @@ export class Studio {
     }, 'h3cx-download-video');
     this.nleExport = new NleExportModal(this);
     this.exportNleButton = this.nleExport.button;
+    const shortcutsLabel = shortcutsButtonLabel(this.shortcutMode());
+    this.shortcutsButton = button('Keyboard shortcuts', shortcutsLabel, () => this.toggleShortcutsDialog(), 'h3cx-shortcuts-button');
+    this.shortcutsButton.setAttribute('aria-haspopup', 'dialog');
+    this.commandPaletteButton = button('⌘/', 'Command palette & searchable shortcuts (Ctrl+/)',
+      () => this.openShortcuts(), 'h3cx-shortcuts-trigger');
+    this.commandPaletteButton.setAttribute('aria-label', 'Command palette (Ctrl+/)');
+    this.commandPaletteButton.setAttribute('aria-haspopup', 'dialog');
     this.referencesVisible = innerWidth >= 900;
     this.libraryToggle = button('References', 'Show or hide References sidebar', () => this.setReferencesVisible(!this.referencesVisible), 'h3cx-library-toggle');
     this.libraryToggle.setAttribute('aria-controls', 'h3cx-references');
@@ -1141,19 +1311,16 @@ export class Studio {
     this.paneToggles = el('div', 'h3cx-pane-toggles');
     this.paneToggles.setAttribute('role', 'group');
     this.paneToggles.setAttribute('aria-label', 'Panels');
-    for(const [control,name,label] of [[close,'close','Close the Studio'],[this.undoButton,'undo','Undo'],[this.redoButton,'redo','Redo'],[this.historyButton,'history','History'],[this.newProjectButton,'new','New project'],[this.projectButton,'settings','Project settings'],[this.downloadVideo,'download','Download video'],[this.libraryToggle,'panelLeft','Toggle references sidebar'],[this.timelineToggle,'panelBottom','Toggle timeline dock'],[this.inspectorToggle,'panelRight','Toggle inspector sidebar']])decorateIcon(control,name,label);
+    for(const [control,name,label] of [[close,'close','Close the Studio'],[this.undoButton,'undo','Undo'],[this.redoButton,'redo','Redo'],[this.historyButton,'history','History'],[this.newProjectButton,'new','New project'],[this.projectButton,'settings','Project settings'],[this.downloadVideo,'download','Download video'],[this.shortcutsButton,'help',shortcutsLabel],[this.libraryToggle,'panelLeft','Toggle references sidebar'],[this.timelineToggle,'panelBottom','Toggle timeline dock'],[this.inspectorToggle,'panelRight','Toggle inspector sidebar']])decorateIcon(control,name,label);
     this.projectActions.append(this.undoButton, this.redoButton, this.historyButton,
-      this.newProjectButton, this.projectButton, this.downloadVideo);
-    this.shortcutsButton = button('?', 'Keyboard shortcuts & command palette (? or Ctrl+/)',
-      () => this.openShortcuts(), 'h3cx-shortcuts-trigger');
-    this.shortcutsButton.setAttribute('aria-label', 'Keyboard shortcuts and command palette');
-    this.shortcutsButton.setAttribute('aria-haspopup', 'dialog');
+      this.newProjectButton, this.projectButton, this.shortcutsButton, this.downloadVideo);
     this.paneToggles.append(this.libraryToggle, this.timelineToggle, this.inspectorToggle);
     bar.append(close, this.nameEl, this.workspaceNav, this.summarySlot, this.savedSlot,
-      el('span', 'h3cx-grow'), this.paneToggles, this.projectActions, this.exportNleButton, this.shortcutsButton);
+      el('span', 'h3cx-grow'), this.paneToggles, this.projectActions, this.exportNleButton, this.commandPaletteButton);
     this.bar = bar;
     this.buildHistory();
     this.nleExport.mount(this.root);
+    this.buildShortcutsDialog();
     this.conflictBanner = el('div', 'h3cx-conflict-banner');
     this.conflictBanner.setAttribute('role', 'alert');
     this.conflictBanner.hidden = true;
@@ -1169,6 +1336,87 @@ export class Studio {
       cb?.();
     });
     this.conflictBanner.append(this.conflictText, this.keepSavedBtn, this.loadWorkflowBtn);
+
+    this.persistenceErrorBanner = el('div', 'h3cx-persistence-banner');
+    this.persistenceErrorBanner.setAttribute('role', 'alert');
+    this.persistenceErrorBanner.hidden = true;
+    const persistenceErrorMain = el('div', 'h3cx-persistence-banner-main');
+    this.persistenceErrorIcon = el('span', 'h3cx-persistence-banner-icon');
+    const warnSvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    for (const [k, v] of Object.entries({viewBox: '0 0 24 24', width: '16', height: '16', fill: 'none', stroke: 'currentColor', 'stroke-width': '2', 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true', focusable: 'false'})) {
+      warnSvg.setAttribute(k, v);
+    }
+    const warnPath = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    warnPath.setAttribute('d', 'M12 9v3.5 M12 16h.01 M10.3 4.8L2.9 17.5a2 2 0 0 0 1.7 3h14.8a2 2 0 0 0 1.7-3L13.7 4.8a2 2 0 0 0-3.4 0z');
+    warnSvg.append(warnPath);
+    this.persistenceErrorIcon.append(warnSvg);
+    this.persistenceErrorText = el('span', 'h3cx-persistence-banner-text', '');
+    persistenceErrorMain.append(this.persistenceErrorIcon, this.persistenceErrorText);
+    this.persistenceRetryBtn = button('Retry save', 'Retry persistence operation', () => {
+      const cb = this._persistenceErrorCallback;
+      if (!cb || this.persistenceRetryBtn.disabled) return;
+      this.persistenceRetryBtn.disabled = true;
+      Promise.resolve().then(() => cb()).catch(() => {}).finally(() => {
+        if (this.persistenceRetryBtn) this.persistenceRetryBtn.disabled = false;
+      });
+    }, 'h3cx-persistence-retry');
+    this.persistenceErrorBanner.append(persistenceErrorMain, this.persistenceRetryBtn);
+
+    this.preflightBanner = el('div', 'h3cx-preflight-banner');
+    this.preflightBanner.setAttribute('role', 'alert');
+    this.preflightBanner.hidden = true;
+    const preflightHead = el('div', 'h3cx-preflight-head');
+    this.preflightTitle = el('span', 'h3cx-preflight-title', '');
+    const preflightActions = el('div', 'h3cx-preflight-actions');
+    this._preflightLock = createAsyncLock();
+    const syncPreflightBusy = (busy) => {
+      for (const btn of [this.preflightRetryBtn, this.preflightRefreshBtn, this.preflightProceedBtn]) {
+        if (btn) btn.disabled = busy;
+      }
+    };
+    this._preflightLock.subscribe(syncPreflightBusy);
+    this.preflightRetryBtn = button('Re-check & Render', 'Refresh installed ComfyUI models and retry rendering', () => (
+      runAsyncAction({ button: this.preflightRetryBtn, busyLabel: 'Checking…', lock: this._preflightLock }, async () => {
+        this.hideErrorNotice();
+        try {
+          await this.host?.recheckModelPreflight?.({ retry: true });
+        } catch (error) {
+          this._showRecoveryError('Could not queue render', error);
+        }
+      })
+    ), 'h3ct-primary h3cx-preflight-retry');
+    this.preflightRefreshBtn = button('Refresh models', 'Refresh installed ComfyUI model metadata', () => (
+      runAsyncAction({ button: this.preflightRefreshBtn, busyLabel: 'Checking…', lock: this._preflightLock }, async () => {
+        this.hideErrorNotice();
+        try {
+          await this.host?.recheckModelPreflight?.({ retry: false });
+        } catch (error) {
+          this._showRecoveryError('Could not refresh models', error);
+        }
+      }).finally(() => {
+        if (this.preflightRefreshBtn && this.preflightBanner && !this.preflightBanner.hidden) {
+          setText(this.preflightRefreshBtn, this.preflightBanner.classList.contains('is-warn') ? 'Re-check' : 'Refresh models');
+        }
+      })
+    ), 'h3cx-preflight-refresh');
+    this.preflightProceedBtn = button('Proceed anyway', 'Queue the render without model preflight validation', () => (
+      runAsyncAction({ button: this.preflightProceedBtn, busyLabel: 'Queueing…', lock: this._preflightLock }, async () => {
+        this.hideErrorNotice();
+        try {
+          await this.host?.proceedWithoutModelPreflight?.();
+        } catch (error) {
+          this._showRecoveryError('Could not queue render', error);
+        }
+      })
+    ), 'h3ct-primary h3cx-preflight-proceed');
+    this.preflightProceedBtn.hidden = true;
+    this.preflightDismissBtn = button('Dismiss', 'Dismiss this model preflight notice', () => {
+      this.host?.dismissModelPreflight?.();
+    }, 'h3cx-preflight-dismiss');
+    preflightActions.append(this.preflightRetryBtn, this.preflightRefreshBtn, this.preflightProceedBtn, this.preflightDismissBtn);
+    preflightHead.append(this.preflightTitle, preflightActions);
+    this.preflightList = el('ul', 'h3cx-preflight-list');
+    this.preflightBanner.append(preflightHead, this.preflightList);
 
     this.syncNoticeBanner = el('div', 'h3cx-sync-notice');
     this.syncNoticeBanner.setAttribute('role', 'status');
@@ -1202,6 +1450,90 @@ export class Studio {
       this._resumeSyncNoticeTimer();
     });
 
+    this.undoToast = el('div', 'h3cx-undo-toast');
+    this.undoToast.setAttribute('role', 'status');
+    this.undoToast.setAttribute('aria-live', 'polite');
+    this.undoToast.hidden = true;
+    this.undoToastText = el('span', 'h3cx-undo-toast-text', '');
+    this.undoToastActionBtn = button('Undo', 'Undo the last edit', () => {
+      const cb = this._undoToastOnUndo;
+      this.hideUndoToast();
+      if (typeof cb === 'function') cb();
+      else this.host?.undo?.();
+    }, 'h3cx-undo-toast-action');
+    this.undoToastDismissBtn = button('×', 'Dismiss notification', () => {
+      const cb = this._undoToastOnDismiss;
+      this.hideUndoToast();
+      cb?.();
+    }, 'h3cx-toast-dismiss h3cx-undo-toast-dismiss');
+    this.undoToastDismissBtn.setAttribute('aria-label', 'Dismiss notification');
+    this.undoToast.append(this.undoToastText, this.undoToastActionBtn, this.undoToastDismissBtn);
+    this._undoToastHover = false;
+    this._undoToastFocus = false;
+    this._undoToastTimer = null;
+    this._undoToastAutoMs = 0;
+    this._undoToastOnUndo = null;
+    this._undoToastOnDismiss = null;
+    this.undoToast.addEventListener('pointerenter', () => {
+      this._undoToastHover = true;
+      this._pauseUndoToastTimer();
+    });
+    this.undoToast.addEventListener('focusin', () => {
+      this._undoToastFocus = true;
+      this._pauseUndoToastTimer();
+    });
+    this.undoToast.addEventListener('pointerleave', () => {
+      this._undoToastHover = false;
+      this._resumeUndoToastTimer();
+    });
+    this.undoToast.addEventListener('focusout', (event) => {
+      if (event?.relatedTarget && this.undoToast.contains?.(event.relatedTarget)) return;
+      this._undoToastFocus = false;
+      this._resumeUndoToastTimer();
+    });
+
+    this.statusToast = el('div', 'h3cx-status-toast');
+    this.statusToast.setAttribute('role', 'status');
+    this.statusToast.setAttribute('aria-live', 'polite');
+    this.statusToast.hidden = true;
+    this.statusToastText = el('span', 'h3cx-status-toast-text', '');
+    this.statusToastDismissBtn = button('×', 'Dismiss status notice', () => {
+      this.hideStatusToast();
+    }, 'h3cx-toast-dismiss h3cx-status-toast-dismiss');
+    this.statusToastDismissBtn.setAttribute('aria-label', 'Dismiss status notice');
+    this.statusToast.append(this.statusToastText, this.statusToastDismissBtn);
+    this._statusToastHover = false;
+    this._statusToastFocus = false;
+    this._statusToastTimer = null;
+    this._statusToastAutoMs = 0;
+    this.statusToast.addEventListener('pointerenter', () => {
+      this._statusToastHover = true;
+      this._pauseStatusToastTimer();
+    });
+    this.statusToast.addEventListener('focusin', () => {
+      this._statusToastFocus = true;
+      this._pauseStatusToastTimer();
+    });
+    this.statusToast.addEventListener('pointerleave', () => {
+      this._statusToastHover = false;
+      this._resumeStatusToastTimer();
+    });
+    this.statusToast.addEventListener('focusout', (event) => {
+      if (event?.relatedTarget && this.statusToast.contains?.(event.relatedTarget)) return;
+      this._statusToastFocus = false;
+      this._resumeStatusToastTimer();
+    });
+
+    this.errorToast = el('div', 'h3cx-error-toast');
+    this.errorToast.setAttribute('role', 'alert');
+    this.errorToast.hidden = true;
+    this.errorToastText = el('span', 'h3cx-error-toast-text', '');
+    this.errorToastDismissBtn = button('×', 'Dismiss error notice', () => {
+      this.hideErrorNotice();
+    }, 'h3cx-toast-dismiss h3cx-error-toast-dismiss');
+    this.errorToastDismissBtn.setAttribute('aria-label', 'Dismiss error notice');
+    this.errorToast.append(this.errorToastText, this.errorToastDismissBtn);
+
     const activity = el('div', 'h3cx-activity');
     this.writerCancel = el('span', 'h3cx-slot');
     this.writerMessage = el('span', 'h3cx-writer-message');
@@ -1209,17 +1541,39 @@ export class Studio {
       this._activityOverride?.onStop?.();
     });
     this.activityStopBtn.hidden = true;
-    this.stillBatchRetryBtn = button('Retry', 'Retry the failed still and resume batch generation', () => {
-      const target = this.host?.retryStillBatch ? this.host : this.host?.editor?.host;
-      target?.retryStillBatch?.()?.catch?.(() => {});
-    }, 'h3ct-primary h3cx-still-retry');
+    this._stillBatchLock = createAsyncLock();
+    const syncStillBatchBusy = (busy) => {
+      for (const btn of [this.stillBatchRetryBtn, this.stillBatchSkipBtn, this.stillBatchCancelBtn]) {
+        if (btn) btn.disabled = busy;
+      }
+    };
+    this._stillBatchLock.subscribe(syncStillBatchBusy);
+    this.stillBatchRetryBtn = button('Retry', 'Retry the failed still and resume batch generation', () => (
+      runAsyncAction({ button: this.stillBatchRetryBtn, busyLabel: 'Retrying…', lock: this._stillBatchLock }, async () => {
+        this.hideErrorNotice();
+        const target = this.host?.retryStillBatch ? this.host : this.host?.editor?.host;
+        try {
+          await target?.retryStillBatch?.();
+        } catch (error) {
+          this._showRecoveryError('Could not retry still', error);
+        }
+      })
+    ), 'h3ct-primary h3cx-still-retry');
     this.stillBatchRetryBtn.hidden = true;
-    this.stillBatchSkipBtn = button('Skip', 'Skip the failed still and continue to the next queued still', () => {
-      const target = this.host?.skipStillBatchItem ? this.host : this.host?.editor?.host;
-      target?.skipStillBatchItem?.()?.catch?.(() => {});
-    }, 'h3cx-still-skip');
+    this.stillBatchSkipBtn = button('Skip', 'Skip the failed still and continue to the next queued still', () => (
+      runAsyncAction({ button: this.stillBatchSkipBtn, busyLabel: 'Skipping…', lock: this._stillBatchLock }, async () => {
+        this.hideErrorNotice();
+        const target = this.host?.skipStillBatchItem ? this.host : this.host?.editor?.host;
+        try {
+          await target?.skipStillBatchItem?.();
+        } catch (error) {
+          this._showRecoveryError('Could not skip still', error);
+        }
+      })
+    ), 'h3cx-still-skip');
     this.stillBatchSkipBtn.hidden = true;
     this.stillBatchCancelBtn = button('Cancel', 'Cancel the paused still batch and keep completed candidates', () => {
+      this.hideErrorNotice();
       const target = this.host?.cancelStillBatch ? this.host : this.host?.editor?.host;
       target?.cancelStillBatch?.();
     }, 'h3cx-still-cancel');
@@ -1233,7 +1587,7 @@ export class Studio {
     }, 'h3cx-toast-dismiss h3cx-activity-dismiss');
     this.activityDismissBtn.setAttribute('aria-label', 'Dismiss status notice');
     this.activityDismissBtn.hidden = true;
-    activity.append(this.connectionPill, this.progressEl, this.progressBar, this.stopButton, this.livePipButton, this.pauseButton, this.resumeButton, this.skipStepButton, this.cancelBatchButton, this.retryBatchButton, this.continueBatchButton, this.dismissBatchButton, this.writerCancel, this.writerMessage, this.activityStopBtn, this.stillBatchRetryBtn, this.stillBatchSkipBtn, this.stillBatchCancelBtn, this.activityActionBtn, this.activityDismissBtn);
+    activity.append(this.connectionPill, this.progressEl, this.progressBar, this.stopButton, this.livePipButton, this.pauseButton, this.resumeButton, this.skipStepButton, this.cancelBatchButton, this.retryBatchButton, this.continueBatchButton, this.dismissBatchButton, this.retryClipButton, this.dismissClipButton, this.writerCancel, this.writerMessage, this.activityStopBtn, this.stillBatchRetryBtn, this.stillBatchSkipBtn, this.stillBatchCancelBtn, this.activityActionBtn, this.activityDismissBtn);
     this._activityHover = false;
     this._activityFocus = false;
     activity.addEventListener('pointerenter', () => {
@@ -1269,7 +1623,7 @@ export class Studio {
     this.exportMasterButton.setAttribute('role', 'menuitem');
     this.exportMasterButton.hidden = true;
     this.continuousExportButton = button('Continuous Export',
-      'Stitch native H3 segment latents and decode a seamless MP4 master via ComfyUI VAE',
+      CONTINUOUS_EXPORT_COPY.buttonTooltip,
       () => {
         this.closeExportMenu();
         this.requestContinuousExport();
@@ -1284,10 +1638,26 @@ export class Studio {
       }, 'h3cx-export-dialog-btn h3cx-export-menu-item');
     this.exportDialogButton.setAttribute('role', 'menuitem');
     this.exportDialogButton.hidden = true;
+    this.exportInterchangeButton = button('Export FCPXML / EDL…',
+      'Export editable Final Cut Pro XML (FCPXML 1.11) or CMX 3600 EDL timeline',
+      () => {
+        this.closeExportMenu();
+        this.openExportDialog({focusSection: 'interchange'});
+      }, 'h3cx-export-interchange-btn h3cx-export-menu-item');
+    this.exportInterchangeButton.setAttribute('role', 'menuitem');
+    this.exportInterchangeButton.hidden = true;
+    this.exportSubtitlesButton = button('Export Subtitles (SRT / VTT)…',
+      'Export sequence-aligned SRT or WebVTT sidecar subtitles or burn captions into video',
+      () => {
+        this.closeExportMenu();
+        this.openExportDialog({focusSection: 'subtitles'});
+      }, 'h3cx-export-subtitles-btn h3cx-export-menu-item');
+    this.exportSubtitlesButton.setAttribute('role', 'menuitem');
+    this.exportSubtitlesButton.hidden = true;
     this.exportMenuWrap = el('div', 'h3cx-export-menu-wrap');
     this.exportMenuWrap.hidden = true;
     this.exportMenuButton = button('Export ▾',
-      'Export master MP4, Continuous Export, or delivery presets & audio stems',
+      'Export master MP4, Continuous Export, delivery presets, audio stems, FCPXML / EDL, or SRT / WebVTT subtitles',
       () => this.toggleExportMenu(), 'h3cx-export-menu-btn');
     this.exportMenuButton.setAttribute('aria-haspopup', 'menu');
     this.exportMenuButton.setAttribute('aria-expanded', 'false');
@@ -1304,7 +1674,7 @@ export class Studio {
         return;
       }
       if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
-      const items = [this.exportMasterButton, this.continuousExportButton, this.exportDialogButton]
+      const items = [this.exportMasterButton, this.continuousExportButton, this.exportDialogButton, this.exportInterchangeButton, this.exportSubtitlesButton]
         .filter((item) => item && !item.hidden && !item.disabled);
       if (!items.length) return;
       event.preventDefault();
@@ -1314,7 +1684,7 @@ export class Studio {
         : items[(idx - 1 + items.length) % items.length];
       next?.focus?.();
     });
-    this.exportMenu.append(this.exportMasterButton, this.continuousExportButton, this.exportDialogButton);
+    this.exportMenu.append(this.exportMasterButton, this.continuousExportButton, this.exportDialogButton, this.exportInterchangeButton, this.exportSubtitlesButton);
     this.exportMenuWrap.append(this.exportMenuButton, this.exportMenu);
     this.takeButton = button('Clip take', 'Play the selected clip’s active take', () => this.setView('take'));
     viewTrack.append(this.fullButton, this.takeButton);
@@ -1325,16 +1695,16 @@ export class Studio {
       this.setView('bridge', {autoplay: true});
     }, 'h3cx-bridge-view');
     this.bridgeViewButton.hidden = true;
-    this.switchButton = button('Compare with active take', '', () => this.switchTake());
+    this.switchButton = button('Compare A/B', '', () => this.switchTake());
     this.fullLinks = el('span', 'h3cx-links');
-    this.continuousExportOpen = link('h3cx-continuous-open', 'Open continuous MP4', 'Open continuous latent master in a new tab');
+    this.continuousExportOpen = link('h3cx-continuous-open', 'Open continuous MP4', CONTINUOUS_EXPORT_COPY.openTitle);
     this.continuousExportOpen.target = '_blank';
     this.continuousExportOpen.rel = 'noopener';
     decorateIcon(this.continuousExportOpen, 'promote', 'Open continuous MP4');
-    this.continuousExportOpen.title = 'Open continuous latent master in a new tab';
-    this.continuousExportDownload = link('h3cx-continuous-download', 'Download continuous MP4', 'Download continuous latent master');
+    this.continuousExportOpen.title = CONTINUOUS_EXPORT_COPY.openTitle;
+    this.continuousExportDownload = link('h3cx-continuous-download', 'Download continuous MP4', CONTINUOUS_EXPORT_COPY.downloadTitle);
     decorateIcon(this.continuousExportDownload, 'download', 'Download continuous MP4');
-    this.continuousExportDownload.title = 'Download continuous latent master';
+    this.continuousExportDownload.title = CONTINUOUS_EXPORT_COPY.downloadTitle;
     this.continuousExportLinks = el('span', 'h3cx-links h3cx-continuous-links');
     this.continuousExportLinks.append(this.continuousExportOpen, this.continuousExportDownload);
     this.continuousExportLinks.hidden = true;
@@ -1357,7 +1727,6 @@ export class Studio {
     this.pinMenu.hidden = true;
     views.append(viewTrack, this.bridgeViewButton, this.exportMenuWrap, this.switchButton, this.fullLinks, this.continuousExportLinks, this.takeLinks, this.pinMenu);
     this.exportStatus = el('div', 'h3cx-export-status');
-    this.exportStatus.setAttribute('role', 'status');
     this.exportProgress = el('progress');
     this.exportProgress.setAttribute('aria-label', 'Assembling video');
     this.exportMessage = el('span');
@@ -1369,9 +1738,20 @@ export class Studio {
     this.exportDismissBtn.hidden = true;
     this.exportStatus.append(this.exportProgress, this.exportMessage, this.exportDismissBtn);
     this.exportStatus.hidden = true;
-    this.continuousExportNote = el('div', 'h3cx-notice');
+    this.continuousExportBar = el('div', 'h3cx-notice h3cx-continuous-bar');
+    this.continuousExportBar.hidden = true;
+    this.continuousExportNote = el('div', 'h3cx-continuous-note');
     this.continuousExportNote.setAttribute('role', 'status');
     this.continuousExportNote.hidden = true;
+    this.continuousExportCancelButton = button(
+      'Cancel',
+      'Cancel Continuous Export and reset status',
+      () => this.cancelContinuousExport(),
+      'h3cx-continuous-cancel',
+    );
+    this.continuousExportCancelButton.setAttribute('aria-label', 'Cancel Continuous Export');
+    this.continuousExportCancelButton.hidden = true;
+    this.continuousExportBar.append(this.continuousExportNote, this.continuousExportCancelButton);
     const stage = this.stage = el('div', 'h3cx-stage');
     this.screen = el('div', 'h3cx-screen');
     this.badge = el('span', 'h3cx-badge');
@@ -1433,8 +1813,26 @@ export class Studio {
     this.starterCastBtn.hidden = true;
     starterActions.append(this.starterClipBtn, this.starterSecondClipBtn, this.starterStoryBtn, this.starterCastBtn);
     this.starterCta.append(starterText, starterActions);
+    this.starterTemplatesRow = el('div', 'h3cx-starter-templates');
+    this.starterTemplatesRow.hidden = true;
+    const starterTemplatesHead = el('span', 'h3cx-starter-templates-head', 'Starter templates');
+    const starterTemplatesGrid = el('div', 'h3cx-starter-templates-grid');
+    this.starterTemplateCards = [];
+    for (const tpl of listStarterTemplates()) {
+      const card = el('button', 'h3cx-starter-template-card');
+      card.type = 'button';
+      card.dataset.starterTemplate = tpl.id;
+      card.title = `Start from ${tpl.shortLabel}: ${tpl.description}`;
+      const titleEl = el('span', 'h3cx-starter-template-title', tpl.shortLabel);
+      const descEl = el('span', 'h3cx-starter-template-desc', tpl.description);
+      card.append(titleEl, descEl);
+      card.addEventListener('click', () => this.applyStarterTemplate(tpl.id));
+      this.starterTemplateCards.push(card);
+      starterTemplatesGrid.append(card);
+    }
+    this.starterTemplatesRow.append(starterTemplatesHead, starterTemplatesGrid);
     this.player = player;
-    player.append(views, this.continuousExportNote, stage, this.starterCta, this.hint, this.pinNote, this.soundtrackNote);
+    player.append(views, this.continuousExportBar, stage, this.starterCta, this.starterTemplatesRow, this.hint, this.pinNote, this.soundtrackNote);
 
     this.library = el('aside', 'h3cx-library');
     this.library.id = 'h3cx-references';
@@ -1468,7 +1866,11 @@ export class Studio {
         else this.openFocus(name, {moveFocus: !meta?.viaKeyboard});
       },
     });
-    this.pages.assets.append(el('h2','h3cx-title','Pictures'),this.pages.pictures,el('h2','h3cx-title','RefMods'),this.pages.refmods);
+    this.referencesSocketBanner = this._createSocketSetupBanner('still_image', 'referencesBanner');
+    this.castSocketBanner = this._createSocketSetupBanner('still_image', 'referencesBanner');
+    this.storySocketBanner = this._createSocketSetupBanner('text_generator', 'storyBanner');
+    this.pages.assets.append(this.referencesSocketBanner, el('h2','h3cx-title','Pictures'),this.pages.pictures,el('h2','h3cx-title','RefMods'),this.pages.refmods);
+    this.pages.cast.append(this.castSocketBanner);
     this.libraryHead = el('div', 'h3cx-sidebar-head h3cx-library-head');
     this.libraryCloseBtn = button('', 'Close references sidebar', () => this.setReferencesVisible(false), 'h3cx-sidebar-close h3cx-library-close');
     decorateIcon(this.libraryCloseBtn, 'close', 'Close references');
@@ -1506,7 +1908,7 @@ export class Studio {
     this.continuityEmpty = el('p', 'h3cx-note', 'Write the story to get the continuity sheet, suggested references and notes.');
     this.storyPanes.outline.append(this.outlineEmpty);
     this.storyPanes.continuity.append(this.continuityEmpty);
-    this.pages.story.append(this.storyEl, this.storyTabs, ...Object.values(this.storyPanes));
+    this.pages.story.append(this.storySocketBanner, this.storyEl, this.storyTabs, ...Object.values(this.storyPanes));
     this.setStoryTab('brief');
     this.inspector = el('section', 'h3cx-inspector');
     this.inspector.id = 'h3cx-inspector';
@@ -1529,9 +1931,21 @@ export class Studio {
     this.emptyInspectorStoryBtn = button('Write full story with AI', 'Open the AI Story workspace to generate clips, Cast, and prompts', () => this.openFocus('story'));
     this.emptyInspectorStoryBtn.hidden = true;
     emptyInspectorActions.append(this.emptyInspectorClipBtn, this.emptyInspectorStoryBtn);
+    const emptyInspectorTemplates = el('div', 'h3cx-empty-inspector-templates');
+    const emptyInspectorTemplatesLabel = el('span', 'h3cx-empty-inspector-templates-label', 'Or start from a starter template:');
+    const emptyInspectorTemplatesList = el('div', 'h3cx-empty-inspector-templates-list');
+    this.emptyInspectorTemplateBtns = [];
+    for (const tpl of listStarterTemplates()) {
+      const tplBtn = button(tpl.shortLabel, `Start from ${tpl.shortLabel}: ${tpl.description}`, () => this.applyStarterTemplate(tpl.id));
+      tplBtn.dataset.starterTemplate = tpl.id;
+      this.emptyInspectorTemplateBtns.push(tplBtn);
+      emptyInspectorTemplatesList.append(tplBtn);
+    }
+    emptyInspectorTemplates.append(emptyInspectorTemplatesLabel, emptyInspectorTemplatesList);
     this.emptyInspector.append(
       el('span', null, 'Start with Clip 1 or drop a video file onto the Timeline lane.'),
       emptyInspectorActions,
+      emptyInspectorTemplates,
     );
     this.clipSizeMatchEl = el('div', 'h3cx-size-match-notice');
     this.clipSizeMatchEl.hidden = true;
@@ -1573,9 +1987,10 @@ export class Studio {
     this.projectActionNote.setAttribute('aria-live', 'polite');
     this.projectStill = el('div');
     const notes = el('ul', 'h3cx-project-notes');
-    for (const note of ['Each Clip is one generation box. Project JSON and backend messages keep the existing box names.',
-      'AI Story settings live in Studio (Story → Brief), or wire a ComfyUI Generate Text node directly to H3C_Timeline.text_generator.',
+    for (const note of ['Each Clip is one generated shot on the timeline.',
+      formatUnwiredSocketGuidance('text_generator', 'projectGraphSettings'),
       'Timeline name, width, height, context frames, carry audio and reference image size stay on the H3 Timeline node.']) notes.append(el('li', null, note));
+    this.projectTextGeneratorBanner = this._createSocketSetupBanner('text_generator', 'projectGraphSettings');
     const back = decorateIcon(button('', '', () => this.close()), 'left', 'Back to graph', {text:true});
     back.title = 'Close Studio to edit the node settings';
     this.pages.project.append(
@@ -1583,7 +1998,7 @@ export class Studio {
       section(null, this.projectChain),
       section('Project & Checkpoints', this.autosaveRow, this.projectFiles, this.projectFileNote, this.projectActionNote, this.checkpointList),
       section(null, this.projectStill),
-      section('Graph settings', notes, back));
+      section('Graph settings', notes, this.projectTextGeneratorBanner, back));
     this.focus.append(focusHead, this.focusBody);
     const center = this.center = el('section', 'h3cx-center');
     center.append(player, this.focus);
@@ -1626,10 +2041,12 @@ export class Studio {
     const zoom = el('span', 'h3cx-zoom');
     zoom.setAttribute('role', 'group'); zoom.setAttribute('aria-label', 'Timeline zoom');
     zoom.append(this.zoomOut, this.zoomText, this.zoomIn, this.zoomFit);
-    this.markerButton = button('', 'Add marker (M)', () => {
-      this.markerButton.blur?.();
+    this.markerButton = el('button', 'h3ct-button h3cx-marker-btn');
+    this.markerButton.type = 'button';
+    this.markerButton.title = 'Add marker (M)';
+    bindActionButton(this.markerButton, () => {
       this.addOrEditMarkerAtPlayhead();
-    }, 'h3cx-marker-btn');
+    });
     decorateIcon(this.markerButton, 'marker', 'Add marker (M)');
     this.transport.toolsSlot.append(this.markerButton);
     this.sizeMatchBanner = el('div', 'h3cx-size-match-banner');
@@ -1649,16 +2066,21 @@ export class Studio {
     decorateIcon(this.expandTrackBtn, 'maximize', 'Expand timeline');
     this.expandTrackBtn.dataset.icon = 'maximize';
     this.expandTrackBtn.setAttribute('aria-pressed', 'false');
-    toolbar.append(el('h2', 'h3cx-title', 'Timeline'), toolbarActions, this.mobileEditClipBtn, zoom, this.minimizeTrackBtn, this.expandTrackBtn);
+    this.trackToolbar = toolbar;
+    this.searchSlot = el('span', 'h3cx-slot h3cx-search-slot');
+    toolbar.append(el('h2', 'h3cx-title', 'Timeline'), toolbarActions, this.searchSlot, this.mobileEditClipBtn, zoom, this.minimizeTrackBtn, this.expandTrackBtn);
     this.track.append(toolbar, this.transport.root);
     this._splitters = [];
     main.append(this.splitter('lib', 'v', 'References width'), this.splitter('insp', 'v', 'Inspector width'));
     this.splitTrack = this.splitter('track', 'h', 'Timeline height');
     this.buildLivePip();
     this.toasts = el('div', 'h3cx-toasts');
+    this.toasts.setAttribute('role', 'region');
     this.toasts.setAttribute('aria-label', 'Studio notifications');
-    this.toasts.append(this.syncNoticeBanner, this.sizeMatchBanner, activity, this.exportStatus);
-    root.append(bar, this.conflictBanner, this.notice, main, this.splitTrack, this.track, this.mobileNav, this.toasts, this.livePip);
+    this.toasts.append(this.undoToast, this.statusToast, this.syncNoticeBanner, this.sizeMatchBanner, this.errorToast, activity, this.exportStatus);
+    root.append(bar, this.persistenceErrorBanner, this.conflictBanner, this.preflightBanner, this.notice, main, this.splitTrack, this.track, this.mobileNav, this.toasts, this.livePip);
+    this.announcer = createLiveAnnouncer({container: root});
+    this._lastExportAnnouncement = '';
     this.applyLayout();
     // Ctrl + scroll over the lane zooms about the pointer; plain scroll still pans.
     // Coalesce burst wheel events per animation frame to prevent layout thrashing on fast trackpad/wheel zooms.
@@ -2064,11 +2486,34 @@ export class Studio {
     populateFolderOptions(seedFolders, defaultFolder, initialFolder, {preserveMissing: true});
     folderField.append(folderLabel, folderSelect, newFolderInput);
 
+    const starterField = el('div', 'h3cx-field');
+    const starterSelectId = 'h3cx-new-project-starter';
+    const starterLabel = el('label', 'h3cx-label', 'Starter template');
+    starterLabel.setAttribute('for', starterSelectId);
+    const starterSelect = el('select', 'h3cx-new-project-starter');
+    starterSelect.id = starterSelectId;
+    starterSelect.setAttribute('aria-label', 'Starter sequence template');
+    const blankOpt = el('option', null, 'Blank project (0 clips)');
+    blankOpt.value = '';
+    starterSelect.append(blankOpt);
+    for (const tpl of listStarterTemplates()) {
+      const opt = el('option', null, tpl.shortLabel);
+      opt.value = tpl.id;
+      starterSelect.append(opt);
+    }
+    const starterHint = el('p', 'h3cx-template-desc-hint', 'Start with an empty timeline, or pick an offline multi-clip starter sequence.');
+    starterSelect.addEventListener('change', () => {
+      const chosen = getStarterTemplate(starterSelect.value);
+      setText(starterHint, chosen ? chosen.description : 'Start with an empty timeline, or pick an offline multi-clip starter sequence.');
+    });
+    starterField.append(starterLabel, starterSelect, starterHint);
+
     dialog.append(Object.assign(el('h2', 'h3cx-title', 'New project'), {id:'h3cx-new-project-title'}),
-      el('p', null, "Start a new blank project in this workflow. Timeline clips, Cast, generated Story results and selected references are cleared. Uploaded pictures, RefMods, connected images and audio stay available. Generated files are kept."),
+      el('p', null, "Start a new project in this workflow. Timeline clips, Cast, generated Story results and selected references are cleared. Uploaded pictures, RefMods, connected images and audio stay available. Generated files are kept."),
       el('p', null, 'Unapplied form drafts for the old Timeline are cleared.'),
       titleField,
-      folderField);
+      folderField,
+      starterField);
     const message = el('p', 'h3cx-note');
     message.setAttribute('aria-live', 'polite');
     const cancel = button('Cancel', 'Keep this project open', () => dialog.close());
@@ -2096,6 +2541,7 @@ export class Studio {
           title: titleInput.value.trim(),
           folder: chosenFolder,
           ...(isCreatingFolder ? {createFolder: true} : {}),
+          ...(starterSelect.value ? {starterTemplateId: starterSelect.value} : {}),
         });
         dialog.close();
       } catch (error) {
@@ -2160,6 +2606,108 @@ export class Studio {
     if (this.conflictBanner) this.conflictBanner.hidden = true;
   }
 
+  showPersistenceErrorBanner({
+    message = 'Autosave failed. Your unsaved changes are still in memory.',
+    retryLabel = 'Retry save',
+    onRetry = null,
+    kind = 'save',
+  } = {}) {
+    this._persistenceErrorCallback = typeof onRetry === 'function' ? onRetry : null;
+    if (this.persistenceErrorText) setText(this.persistenceErrorText, message);
+    if (this.persistenceRetryBtn) {
+      setText(this.persistenceRetryBtn, retryLabel);
+      this.persistenceRetryBtn.disabled = false;
+      this.persistenceRetryBtn.hidden = !this._persistenceErrorCallback;
+    }
+    if (this.persistenceErrorBanner) {
+      this.persistenceErrorBanner.dataset.kind = kind;
+      this.persistenceErrorBanner.hidden = false;
+    }
+  }
+
+  hidePersistenceErrorBanner() {
+    this._persistenceErrorCallback = null;
+    if (this.persistenceRetryBtn) this.persistenceRetryBtn.disabled = false;
+    if (this.persistenceErrorBanner) this.persistenceErrorBanner.hidden = true;
+  }
+
+  syncModelPreflight(report = this.host?.modelPreflightState?.() ?? this.host?.modelPreflight ?? null) {
+    if (!this.preflightBanner) return;
+    if (!report || report.ok) {
+      this.preflightBanner.hidden = true;
+      this.preflightBanner.classList.remove('is-warn');
+      if (this.preflightList) this.preflightList.replaceChildren();
+      this._lastPreflightKey = '';
+      return;
+    }
+    const unavailable = Boolean(report.unavailable);
+    const missing = Array.isArray(report.missing) ? report.missing : [];
+    const renderKey = JSON.stringify({
+      unavailable,
+      warning: report.warning || '',
+      missing: missing.map((item) => [item.nodeId, item.nodeTitle, item.inputName, item.missingFile, item.suggestions]),
+    });
+    if (this._lastPreflightKey === renderKey && !this.preflightBanner.hidden) return;
+    this._lastPreflightKey = renderKey;
+    this.preflightBanner.classList.toggle('is-warn', unavailable);
+    this.preflightBanner.hidden = false;
+    if (unavailable) {
+      setText(this.preflightTitle, report.warning || 'Model preflight could not check installed ComfyUI models.');
+      if (this.preflightRetryBtn) this.preflightRetryBtn.hidden = true;
+      if (this.preflightRefreshBtn) {
+        this.preflightRefreshBtn.hidden = false;
+        setText(this.preflightRefreshBtn, 'Re-check');
+      }
+      if (this.preflightProceedBtn) this.preflightProceedBtn.hidden = false;
+      if (this.preflightList) {
+        this.preflightList.hidden = true;
+        this.preflightList.replaceChildren();
+      }
+      this.announcer?.announce(this.preflightTitle.textContent, { politeness: 'assertive' });
+      return;
+    }
+    const count = missing.length;
+    setText(
+      this.preflightTitle,
+      `Render blocked: ${count} missing model ${count === 1 ? 'file' : 'files'} in workflow loader ${count === 1 ? 'node' : 'nodes'}. Select installed models in ComfyUI, then re-check.`,
+    );
+    if (this.preflightRetryBtn) this.preflightRetryBtn.hidden = false;
+    if (this.preflightRefreshBtn) {
+      this.preflightRefreshBtn.hidden = false;
+      setText(this.preflightRefreshBtn, 'Refresh models');
+    }
+    if (this.preflightProceedBtn) this.preflightProceedBtn.hidden = true;
+    if (this.preflightList) {
+      this.preflightList.hidden = false;
+      const items = missing.map((entry) => {
+        const li = el('li', 'h3cx-preflight-item');
+        const body = el('div', 'h3cx-preflight-item-body');
+        const heading = entry.nodeTitle && entry.nodeTitle !== entry.classType
+          ? `${entry.nodeTitle} (${entry.classType} · ${entry.inputName})`
+          : `${entry.classType || entry.nodeTitle} · ${entry.inputName}`;
+        body.append(el('span', 'h3cx-preflight-node', heading));
+        body.append(el('span', 'h3cx-preflight-missing', `Missing: ${entry.missingFile}`));
+        const choicesText = entry.suggestions?.length
+          ? `Compatible installed: ${entry.suggestions.join(', ')}${entry.totalInstalled > entry.suggestions.length ? ` (+${entry.totalInstalled - entry.suggestions.length} more)` : ''}`
+          : 'No compatible models installed in this ComfyUI folder.';
+        body.append(el('span', 'h3cx-preflight-choices', choicesText));
+        const jumpBtn = button('Jump to node', `Select ${entry.nodeTitle || entry.classType} on the ComfyUI canvas`, () => {
+          this.host?.focusWorkflowNode?.(entry.nodeId);
+        }, 'h3cx-preflight-jump');
+        li.append(body, jumpBtn);
+        return li;
+      });
+      this.preflightList.replaceChildren(...items);
+    }
+    this.announcer?.announce(this.preflightTitle.textContent, { politeness: 'assertive' });
+  }
+
+  hideModelPreflightBanner() {
+    this._lastPreflightKey = '';
+    if (this.preflightBanner) this.preflightBanner.hidden = true;
+    if (this.preflightList) this.preflightList.replaceChildren();
+  }
+
   _isSyncNoticeHeld() {
     return Boolean(this._syncNoticeHover || this._syncNoticeFocus
       || this.syncNoticeBanner?.matches?.(':hover')
@@ -2222,6 +2770,115 @@ export class Studio {
     if (this.syncNoticeBanner) this.syncNoticeBanner.hidden = true;
   }
 
+  _isUndoToastHeld() {
+    return Boolean(this._undoToastHover || this._undoToastFocus
+      || this.undoToast?.matches?.(':hover')
+      || (typeof document !== 'undefined' && document.activeElement && this.undoToast?.contains?.(document.activeElement)));
+  }
+
+  _pauseUndoToastTimer() {
+    if (this._undoToastTimer) {
+      clearTimeout(this._undoToastTimer);
+      this._undoToastTimer = null;
+    }
+  }
+
+  _resumeUndoToastTimer() {
+    if (this.undoToast?.hidden || !(this._undoToastAutoMs > 0) || this._isUndoToastHeld()) return;
+    this._pauseUndoToastTimer();
+    const timer = setTimeout(() => {
+      this._undoToastTimer = null;
+      const cb = this._undoToastOnDismiss;
+      this.hideUndoToast();
+      cb?.();
+    }, this._undoToastAutoMs);
+    timer?.unref?.();
+    this._undoToastTimer = timer;
+  }
+
+  showUndoToast(message, {onUndo = null, onDismiss = null, autoHideMs = 6000} = {}) {
+    const text = String(message ?? '').trim();
+    if (!text) {
+      this.hideUndoToast();
+      return;
+    }
+    this._pauseUndoToastTimer();
+    setText(this.undoToastText, text);
+    this._undoToastOnUndo = typeof onUndo === 'function' ? onUndo : null;
+    this._undoToastOnDismiss = typeof onDismiss === 'function' ? onDismiss : null;
+    this._undoToastAutoMs = Number.isFinite(autoHideMs) && autoHideMs > 0 ? autoHideMs : 0;
+    if (this.undoToast) this.undoToast.hidden = false;
+    this._resumeUndoToastTimer();
+    this.announcer?.announce(text, {politeness: 'polite'});
+  }
+
+  hideUndoToast() {
+    this._pauseUndoToastTimer();
+    this._undoToastAutoMs = 0;
+    this._undoToastHover = false;
+    this._undoToastFocus = false;
+    this._undoToastOnUndo = null;
+    this._undoToastOnDismiss = null;
+    if (this.undoToastText) setText(this.undoToastText, '');
+    if (this.undoToast) this.undoToast.hidden = true;
+  }
+
+  _isStatusToastHeld() {
+    return Boolean(this._statusToastHover || this._statusToastFocus
+      || this.statusToast?.matches?.(':hover')
+      || (typeof document !== 'undefined' && document.activeElement && this.statusToast?.contains?.(document.activeElement)));
+  }
+
+  _pauseStatusToastTimer() {
+    if (this._statusToastTimer) {
+      clearTimeout(this._statusToastTimer);
+      this._statusToastTimer = null;
+    }
+  }
+
+  _resumeStatusToastTimer() {
+    if (this.statusToast?.hidden || !(this._statusToastAutoMs > 0) || this._isStatusToastHeld()) return;
+    this._pauseStatusToastTimer();
+    const timer = setTimeout(() => {
+      this._statusToastTimer = null;
+      this.hideStatusToast();
+    }, this._statusToastAutoMs);
+    timer?.unref?.();
+    this._statusToastTimer = timer;
+  }
+
+  showStatusToast(message, {error = false, autoHideMs = 5000} = {}) {
+    const text = String(message ?? '').trim();
+    if (!text) {
+      this.hideStatusToast();
+      return;
+    }
+    this._pauseStatusToastTimer();
+    const isError = Boolean(error);
+    if (this.statusToast) {
+      this.statusToast.setAttribute('role', isError ? 'alert' : 'status');
+      this.statusToast.setAttribute('aria-live', isError ? 'assertive' : 'polite');
+      this.statusToast.classList?.toggle?.('is-error', isError);
+      this.statusToast.hidden = false;
+    }
+    if (this.statusToastText) setText(this.statusToastText, text);
+    this._statusToastAutoMs = (!isError && Number.isFinite(autoHideMs) && autoHideMs > 0) ? autoHideMs : 0;
+    this._resumeStatusToastTimer();
+    this.announcer?.announce(text, {politeness: isError ? 'assertive' : 'polite'});
+  }
+
+  hideStatusToast() {
+    this._pauseStatusToastTimer();
+    this._statusToastAutoMs = 0;
+    this._statusToastHover = false;
+    this._statusToastFocus = false;
+    if (this.statusToastText) setText(this.statusToastText, '');
+    if (this.statusToast) {
+      this.statusToast.classList?.remove?.('is-error');
+      this.statusToast.hidden = true;
+    }
+  }
+
   _isActivityHeld() {
     return Boolean(this._activityHover || this._activityFocus
       || this.activity?.matches?.(':hover')
@@ -2255,6 +2912,9 @@ export class Studio {
     this._activityOverride = {text, onStop, actionLabel, onAction, error: isError};
     setText(this.writerMessage, text);
     this.activityStopBtn.hidden = !hasStop;
+    if (this.stillBatchRetryBtn) this.stillBatchRetryBtn.hidden = true;
+    if (this.stillBatchSkipBtn) this.stillBatchSkipBtn.hidden = true;
+    if (this.stillBatchCancelBtn) this.stillBatchCancelBtn.hidden = true;
     setText(this.activityActionBtn, actionLabel);
     this.activityActionBtn.hidden = !hasAction;
     if (this.activityDismissBtn) this.activityDismissBtn.hidden = !text || hasStop;
@@ -2263,6 +2923,9 @@ export class Studio {
       ? autoHideMs : 0;
     this._syncActivityVisibility();
     this._resumeActivityTimer();
+    if (text) {
+      this.announcer?.announce(text, {politeness: isError ? 'assertive' : 'polite'});
+    }
   }
 
   hideActivity() {
@@ -2281,6 +2944,41 @@ export class Studio {
     if (this.activityDismissBtn) this.activityDismissBtn.hidden = true;
     this.activity?.classList?.remove?.('is-error');
     this._syncActivityVisibility?.();
+  }
+
+  showErrorNotice(message) {
+    const text = String(message ?? '').trim();
+    if (!text) {
+      this.hideErrorNotice();
+      return;
+    }
+    if (this.errorToastText) setText(this.errorToastText, text);
+    if (this.errorToast) this.errorToast.hidden = false;
+    this.announcer?.announce(text, { politeness: 'assertive' });
+  }
+
+  hideErrorNotice() {
+    if (this.errorToastText) setText(this.errorToastText, '');
+    if (this.errorToast) this.errorToast.hidden = true;
+  }
+
+  _showRecoveryError(prefix, error) {
+    const detail = String(error?.message ?? error ?? '').trim() || 'Unknown error';
+    const message = prefix && !detail.toLowerCase().startsWith(prefix.toLowerCase())
+      ? `${prefix}: ${detail}`
+      : detail;
+    if (this.host && typeof this.host.feedMessage === 'string' && this.host.feedMessage) {
+      const feed = this.host.feedMessage.trim();
+      if (feed === message || feed === detail || feed.endsWith(detail)) {
+        try { this.host.feedMessage = null; } catch {}
+        this.refreshProgress?.();
+      }
+    }
+    if (this.errorToast && this.errorToastText) {
+      this.showErrorNotice(message);
+    } else {
+      this.showActivity({ text: message, error: true });
+    }
   }
 
   _syncStillBatchActivity(host, watch = null) {
@@ -2322,10 +3020,13 @@ export class Studio {
           nodeTypeOf,
           includeStatus: !this.connectionPill,
         });
+        const cancel = host?.cancelStillBatch ? () => host.cancelStillBatch()
+          : host?.editor?.host?.cancelStillBatch ? () => host.editor.host.cancelStillBatch()
+          : null;
         const stop = host?.stopStillBatch ? () => host.stopStillBatch()
           : host?.editor?.host?.stopStillBatch ? () => host.editor.host.stopStillBatch()
           : null;
-        this.showActivity({text, onStop: batch.stop ? null : stop});
+        this.showActivity({text, onStop: cancel ?? stop});
         if (this.stillBatchRetryBtn) this.stillBatchRetryBtn.hidden = true;
         if (this.stillBatchSkipBtn) this.stillBatchSkipBtn.hidden = true;
         if (this.stillBatchCancelBtn) this.stillBatchCancelBtn.hidden = true;
@@ -2363,6 +3064,8 @@ export class Studio {
       && (this.retryBatchButton?.hidden ?? true)
       && (this.continueBatchButton?.hidden ?? true)
       && (this.dismissBatchButton?.hidden ?? true)
+      && (this.retryClipButton?.hidden ?? true)
+      && (this.dismissClipButton?.hidden ?? true)
       && (this.activityActionBtn?.hidden ?? true)
       && !this.writerCancel?.textContent;
     this.activity.classList.toggle('h3cx-empty', empty);
@@ -2533,7 +3236,9 @@ export class Studio {
     const host = this.host;
     if (!host) return;
     this.hideConflictBanner();
+    this.hidePersistenceErrorBanner();
     this.hideSyncNotice();
+    this.hideErrorNotice();
     this.hideActivity();
     this._resetLivePip?.();
     this.setScreen();
@@ -2558,6 +3263,7 @@ export class Studio {
     const host = this.host;
     if (!host || this.root.hidden) return;
     this.hideConflictBanner();
+    this.hidePersistenceErrorBanner();
     const activeBoxId = host.editor?.box?.()?.id ?? null;
     if (this.inspectorTarget?.kind === 'clip') {
       this.inspectorTarget = {kind: 'clip', box: activeBoxId};
@@ -2662,95 +3368,140 @@ export class Studio {
     }
   }
 
+  _projectBusyLock() {
+    if (!this._projectLock) {
+      this._projectLock = createAsyncLock();
+      this._projectLock.subscribe(() => this._syncProjectMutationButtons());
+    }
+    return this._projectLock;
+  }
+
+  _syncProjectMutationButtons() {
+    const busy = Boolean(this._projectLock?.busy);
+    for (const btn of this._projectMutationButtons ?? []) {
+      if (btn) btn.disabled = busy;
+    }
+    for (const btn of this._checkpointMutationButtons ?? []) {
+      if (btn) btn.disabled = busy;
+    }
+  }
+
   async refreshProjectActions() {
     const host = this.host;
     if (!host?.projectStore) return;
+    const projectLock = this._projectBusyLock();
     this.projectFiles.replaceChildren();
     const attached = Boolean(host.project || host.editor?.host?.projectAttached === true);
     const libraryBtn = button('Manage library…', 'Browse, search, organize, and switch saved projects (Ctrl/Cmd+K)', () => {
       this.openLibrary();
     }, 'h3ct-primary');
     libraryBtn.hidden = attached;
-    const saveCp = button('Save checkpoint…', 'Save a lightweight JSON checkpoint of this timeline and its active takes', async () => {
+    const saveCp = button('Save checkpoint…', 'Save a lightweight JSON checkpoint of this timeline and its active takes', () => {
+      if (projectLock.busy) return;
       const name = globalThis.prompt?.('Checkpoint name:', host.title?.() || 'Checkpoint');
       if (!name || !name.trim()) return;
-      try {
-        await host.saved.flush();
-        await host.projectStore.saveCheckpoint(name.trim(), host.projectPayload());
-        this.projectActionNote.textContent = `Checkpoint “${name.trim()}” saved.`;
-        await this.refreshCheckpoints();
-      } catch (err) { this.projectActionNote.textContent = err.message; }
-    });
-    const dupBtn = button('Duplicate project', 'Create an independent copy with its own sequence folder', async () => {
-      try {
-        await host.saved.flush();
-        const res = await host.projectStore.duplicate();
-        if (res?.project) {
-          host.applyLoadedProject(res.project);
-          this.projectActionNote.textContent = `Duplicated into “${res.project.title}” (${res.project.sequence}).`;
-          this.refreshProjectTrigger();
-          await this.refreshCheckpoints();
-        }
-      } catch (err) { this.projectActionNote.textContent = err.message; }
-    });
-    const exportBtn = button('Export JSON', 'Download a lightweight JSON archive (metadata, story settings, timeline, Cast)', async () => {
-      try {
-        await host.saved.flush();
-        const archive = await host.projectStore.exportJson();
-        const blob = new Blob([stringifyJSON(archive)], {type: 'application/json'});
-        const url = URL.createObjectURL(blob);
-        const link = Object.assign(document.createElement('a'), {href: url, download: `${host.sequenceName?.() || 'project'}.h3c-project.json`});
-        document.body.append(link); link.click(); link.remove();
-        setTimeout(() => URL.revokeObjectURL(url), 1000);
-        this.projectActionNote.textContent = 'Exported lightweight project JSON.';
-      } catch (err) { this.projectActionNote.textContent = err.message; }
-    });
-    const exportDatasetBtn = button('Export dataset', 'Export rated takes and latents as a training dataset bundle', () => {
-      this.openDatasetExportDialog();
-    });
-    const importBtn = button('Import JSON', 'Import a project JSON archive as a new project', () => {
-      const picker = Object.assign(document.createElement('input'), {type: 'file', accept: '.json,application/json'});
-      picker.onchange = async () => {
-        const file = picker.files?.[0];
-        if (!file) return;
+      return runAsyncAction({button: saveCp, busyLabel: 'Saving…', lock: projectLock}, async () => {
         try {
-          const parsed = parseJSON(await file.text());
-          const res = await host.projectStore.importJson(parsed);
+          await host.saved.flush();
+          await host.projectStore.saveCheckpoint(name.trim(), host.projectPayload());
+          this.projectActionNote.textContent = `Checkpoint “${name.trim()}” saved.`;
+          await this.refreshCheckpoints();
+        } catch (err) { this.projectActionNote.textContent = err?.message ?? String(err); }
+      });
+    });
+    const dupBtn = button('Duplicate project', 'Create an independent copy with its own sequence folder', () => {
+      return runAsyncAction({button: dupBtn, busyLabel: 'Duplicating…', lock: projectLock}, async () => {
+        try {
+          await host.saved.flush();
+          const res = await host.projectStore.duplicate();
           if (res?.project) {
             host.applyLoadedProject(res.project);
-            this.projectActionNote.textContent = `Imported “${res.project.title}”.`;
+            this.projectActionNote.textContent = `Duplicated into “${res.project.title}” (${res.project.sequence}).`;
             this.refreshProjectTrigger();
             await this.refreshCheckpoints();
           }
-        } catch (err) { this.projectActionNote.textContent = err.message; }
+        } catch (err) { this.projectActionNote.textContent = err?.message ?? String(err); }
+      });
+    });
+    const exportBtn = button('Export JSON', 'Download a lightweight JSON archive (metadata, story settings, timeline, Cast)', () => {
+      return runAsyncAction({button: exportBtn, busyLabel: 'Exporting…'}, async () => {
+        try {
+          await host.saved.flush();
+          const archive = await host.projectStore.exportJson();
+          const blob = new Blob([stringifyJSON(archive)], {type: 'application/json'});
+          const url = URL.createObjectURL(blob);
+          const link = Object.assign(document.createElement('a'), {href: url, download: `${host.sequenceName?.() || 'project'}.h3c-project.json`});
+          document.body.append(link); link.click(); link.remove();
+          setTimeout(() => URL.revokeObjectURL(url), 1000);
+          this.projectActionNote.textContent = 'Exported lightweight project JSON.';
+        } catch (err) { this.projectActionNote.textContent = err?.message ?? String(err); }
+      });
+    });
+    const exportDatasetBtn = button('Export dataset', DATASET_EXPORT_COPY.buttonTooltip, () => {
+      this.openDatasetExportDialog();
+    });
+    const importBtn = button('Import JSON', 'Import a project JSON archive as a new project', () => {
+      if (projectLock.busy) return;
+      const picker = Object.assign(document.createElement('input'), {type: 'file', accept: '.json,application/json'});
+      picker.onchange = () => {
+        const file = picker.files?.[0];
+        if (!file) return;
+        return runAsyncAction({button: importBtn, busyLabel: 'Importing…', lock: projectLock}, async () => {
+          try {
+            const parsed = parseJSON(await file.text());
+            const res = await host.projectStore.importJson(parsed);
+            if (res?.project) {
+              host.applyLoadedProject(res.project);
+              this.projectActionNote.textContent = `Imported “${res.project.title}”.`;
+              this.refreshProjectTrigger();
+              await this.refreshCheckpoints();
+            }
+          } catch (err) { this.projectActionNote.textContent = err?.message ?? String(err); }
+        });
       };
       picker.click();
     });
-    const migrateBtn = button('Import legacy stories', 'Read-only import of legacy h3c_state entries', async () => {
-      try {
-        const res = await host.projectStore.migrateLegacy();
-        const count = res?.imported?.length ?? 0;
-        this.projectActionNote.textContent = count ? `Imported ${count} legacy project(s).` : 'No new legacy projects found.';
-        this.refreshProjectTrigger();
-      } catch (err) { this.projectActionNote.textContent = err.message; }
+    const migrateBtn = button('Import legacy stories', 'Read-only import of legacy h3c_state entries', () => {
+      return runAsyncAction({button: migrateBtn, busyLabel: 'Importing…'}, async () => {
+        try {
+          const res = await host.projectStore.migrateLegacy();
+          const count = res?.imported?.length ?? 0;
+          this.projectActionNote.textContent = count ? `Imported ${count} legacy project(s).` : 'No new legacy projects found.';
+          this.refreshProjectTrigger();
+        } catch (err) { this.projectActionNote.textContent = err?.message ?? String(err); }
+      });
     });
     const deleteStoryBtn = button('Delete story', 'Delete the current saved story from Studio (media renders are kept)', async () => {
+      if (projectLock.busy) return;
       if (host.project) return;
       const busy = host.newProjectBusy?.();
       if (busy) { this.projectActionNote.textContent = busy; return; }
       const currentId = host.projectStore.projectId;
       if (!currentId) return;
       const title = host.title?.() || currentId;
-      if (globalThis.confirm && !globalThis.confirm(`Delete saved story “${title}”? Rendered media files on disk are kept.`)) return;
-      try {
-        host.saved?.cancelPending?.();
-        await host.projectStore.deleteProject(currentId);
-        await host.handleCurrentProjectRemoved?.([currentId], 'delete');
-        this.projectActionNote.textContent = `Deleted “${title}”.`;
-        this.refreshProjectTrigger();
-        await this.refreshCheckpoints();
-      } catch (err) { this.projectActionNote.textContent = err.message; }
+      const confirmed = await openConfirmDialog({
+        title: 'Delete saved story?',
+        message: `Delete saved story "${title}"? This removes the story from Studio. Rendered media files on disk are kept.`,
+        confirmLabel: 'Delete story',
+        cancelLabel: 'Cancel',
+        danger: true,
+        container: this.root,
+        fallbackFocus: () => deleteStoryBtn,
+      });
+      if (!confirmed || projectLock.busy) return;
+      return runAsyncAction({button: deleteStoryBtn, busyLabel: 'Deleting…', lock: projectLock}, async () => {
+        try {
+          host.saved?.cancelPending?.();
+          await host.projectStore.deleteProject(currentId);
+          await host.handleCurrentProjectRemoved?.([currentId], 'delete');
+          this.projectActionNote.textContent = `Deleted “${title}”.`;
+          this.refreshProjectTrigger();
+          await this.refreshCheckpoints();
+        } catch (err) { this.projectActionNote.textContent = err?.message ?? String(err); }
+      });
     });
+    this._projectMutationButtons = [saveCp, dupBtn, importBtn, deleteStoryBtn];
+    this._syncProjectMutationButtons();
     this.projectFiles.append(libraryBtn, saveCp, dupBtn, exportBtn, exportDatasetBtn, importBtn, migrateBtn, deleteStoryBtn);
     await this.refreshCheckpoints();
   }
@@ -2787,11 +3538,13 @@ export class Studio {
     const host = this.host;
     const expectedPid = host?.projectStore?.projectId;
     if (!expectedPid) return;
+    const projectLock = this._projectBusyLock();
     try {
       const list = Array.isArray(prefetched)
         ? prefetched
         : ((await host.projectStore.loadProject(expectedPid, {bind: false}))?.checkpoints ?? []);
       if (host !== this.host || host.projectStore?.projectId !== expectedPid) return;
+      const cpButtons = [];
       const renderInto = (container) => {
         container.replaceChildren();
         if (!list.length) {
@@ -2800,11 +3553,11 @@ export class Studio {
         for (const cp of list) {
           const row = el('div', 'h3ct-row');
           row.append(el('span', null, `${cp.name} (${cp.boxes} clips)`));
-          row.append(button('Compare…', 'Inspect differences and cherry-pick clips, prompts, Cast, or Story from this checkpoint', async () => {
+          const compareBtn = button('Compare…', 'Inspect differences and cherry-pick clips, prompts, Cast, or Story from this checkpoint', async () => {
             try {
               const [loaded, {openCheckpointDiffModal}] = await Promise.all([
                 host.projectStore.loadCheckpoint(cp.id),
-                import('./h3c_checkpoint_diff.mjs?v=5738488a29e4'),
+                import('./h3c_checkpoint_diff.mjs?v=355c1d9ee978'),
               ]);
               if (!loaded) throw new Error('Checkpoint not found.');
               openCheckpointDiffModal({
@@ -2816,30 +3569,39 @@ export class Studio {
                 checkpointId: cp.id,
               });
             } catch (err) {
-              if (this.projectActionNote) this.projectActionNote.textContent = err.message;
+              if (this.projectActionNote) this.projectActionNote.textContent = err?.message ?? String(err);
             }
-          }));
-          row.append(button('Restore', 'Restore this checkpoint (auto-saves a safety checkpoint first)', async () => {
-            try {
-              host.saved?.cancelPending?.();
-              const res = await host.projectStore.restoreCheckpoint(cp.id);
-              if (res?.project) host.applyLoadedProject(res.project);
-              this.projectActionNote.textContent = `Restored “${cp.name}” (safety checkpoint saved).`;
-              await this.refreshCheckpoints();
-            } catch (err) { this.projectActionNote.textContent = err.message; }
-          }));
-          row.append(button('Delete', 'Delete this checkpoint', async () => {
-            try {
-              await host.projectStore.deleteCheckpoint(cp.id);
-              await this.refreshCheckpoints();
-            } catch (err) { this.projectActionNote.textContent = err.message; }
-          }));
+          });
+          const restoreBtn = button('Restore', 'Restore this checkpoint (auto-saves a safety checkpoint first)', () => {
+            return runAsyncAction({button: restoreBtn, busyLabel: 'Restoring…', lock: projectLock}, async () => {
+              try {
+                host.saved?.cancelPending?.();
+                const res = await host.projectStore.restoreCheckpoint(cp.id);
+                if (res?.project) host.applyLoadedProject(res.project);
+                this.projectActionNote.textContent = `Restored “${cp.name}” (safety checkpoint saved).`;
+                await this.refreshCheckpoints();
+              } catch (err) { this.projectActionNote.textContent = err?.message ?? String(err); }
+            });
+          });
+          const deleteBtn = button('Delete', 'Delete this checkpoint', () => {
+            return runAsyncAction({button: deleteBtn, busyLabel: 'Deleting…', lock: projectLock}, async () => {
+              try {
+                await host.projectStore.deleteCheckpoint(cp.id);
+                await this.refreshCheckpoints();
+              } catch (err) { this.projectActionNote.textContent = err?.message ?? String(err); }
+            });
+          });
+          compareBtn.disabled = projectLock.busy;
+          restoreBtn.disabled = projectLock.busy;
+          deleteBtn.disabled = projectLock.busy;
+          cpButtons.push(compareBtn, restoreBtn, deleteBtn);
+          row.append(compareBtn, restoreBtn, deleteBtn);
           container.append(row);
         }
         const fileRow = el('div', 'h3ct-row');
         fileRow.append(button('Compare .h3c file…', 'Compare and cherry-pick from a local .h3c or .json snapshot export', async () => {
           try {
-            const {openCheckpointDiffModal, pickAndCompareSnapshotFile} = await import('./h3c_checkpoint_diff.mjs?v=5738488a29e4');
+            const {openCheckpointDiffModal, pickAndCompareSnapshotFile} = await import('./h3c_checkpoint_diff.mjs?v=355c1d9ee978');
             pickAndCompareSnapshotFile({
               onLoaded: ({label, timeline, activeTakes}) => {
                 openCheckpointDiffModal({
@@ -2863,13 +3625,32 @@ export class Studio {
       };
       renderInto(this.checkpointList);
       if (this.storySavedList) renderInto(this.storySavedList);
-    } catch {
-      this.checkpointList.replaceChildren();
+      this._checkpointMutationButtons = cpButtons;
+    } catch (err) {
+      if (host !== this.host || host.projectStore?.projectId !== expectedPid) return;
+      this._checkpointMutationButtons = [];
+      const detail = err?.message ? `: ${err.message}` : '';
+      const message = `Could not load checkpoints${detail}`;
+      const renderErrorInto = (container) => {
+        container.replaceChildren();
+        const row = el('div', 'h3ct-row h3cx-checkpoint-error');
+        const alertEl = el('p', 'h3cx-note', message);
+        alertEl.setAttribute('role', 'alert');
+        const retryBtn = button('Retry', 'Retry loading checkpoints', () => {
+          return runAsyncAction({button: retryBtn, busyLabel: 'Retrying…'}, () => this.refreshCheckpoints());
+        });
+        row.append(alertEl, retryBtn);
+        container.append(row);
+      };
+      renderErrorInto(this.checkpointList);
+      if (this.storySavedList) renderErrorInto(this.storySavedList);
     }
   }
 
   showProjectError(error) {
+    ensureFocusStyle();
     const dialog = this.projectErrorDialog = el('dialog', 'h3cx-new-project');
+    dialog.setAttribute('data-h3c-surface', '');
     dialog.setAttribute('aria-labelledby', 'h3cx-project-error-title');
     const message = el('p', null, error?.message ?? String(error));
     message.setAttribute('role', 'alert');
@@ -2917,7 +3698,11 @@ export class Studio {
       this.pinNoteBox = null;
       this._userToggledBackend = null;
       this.hideConflictBanner();
+      this.hidePersistenceErrorBanner();
       this.hideSyncNotice();
+      this.hideUndoToast();
+      this.hideStatusToast();
+      this.hideErrorNotice();
       this.hideActivity();
       this.borrow();
       if (remembered) this.restoreSnapshot(remembered, {link:false, refreshCast: page == null});
@@ -2928,6 +3713,7 @@ export class Studio {
       this.host.editor.cast?.refresh({link:page == null && remembered ? false : link});
     }
     this.syncSaveStatus();
+    this.host?.saved?.syncErrorBanner?.();
     this.refreshProjectTrigger();
     this.patchInspector?.invalidateStillProbe?.({rerender: false});
     this.refresh();
@@ -2941,7 +3727,8 @@ export class Studio {
   snapshot() {
     const editor = this.host?.editor;
     const active = this.activePlayer();
-    const activeTime = active ? (active.kind === 'sequence' ? active.player.currentTime : active.video.currentTime) : null;
+    const activeMedia = this._mediaOf(active);
+    const activeTime = activeMedia ? activeMedia.currentTime : null;
     return {
       libraryPage:this.libraryPage, focusPage:this.focusPage, inspectorTarget:{...this.inspectorTarget},
       referencesVisible:this.referencesVisible,
@@ -2994,11 +3781,12 @@ export class Studio {
     this.chosen = chosen?.box === box?.id && this.chosenAvailable(chosen) ? chosen : null;
     const candidate = snapshot.candidate;
     this.candidate = candidate?.box === box?.id && this.candidateAvailable(candidate) ? candidate : null;
-    this.view = ['full','take','chosen','bridge','candidate'].includes(snapshot.view) ? snapshot.view : null;
-    if ((this.view === 'chosen' && !this.chosen) || (this.view === 'bridge' && !this.bridgeBox)
+    this.view = ['full','take','chosen','compare','bridge','candidate'].includes(snapshot.view) ? snapshot.view : null;
+    if (((this.view === 'chosen' || this.view === 'compare') && !this.chosen) || (this.view === 'bridge' && !this.bridgeBox)
       || (this.view === 'candidate' && !this.candidate)) this.view = 'take';
     const hasFullPlayable = !editor.fullLink.hidden || this.currentSequencePlaylist().segments.length > 0;
-    const mediaValid = this.view === snapshot.view && (this.view === 'full' ? hasFullPlayable : this.view === 'chosen' ? !!this.chosen
+    const mediaValid = this.view === snapshot.view && (this.view === 'full' ? hasFullPlayable
+      : (this.view === 'chosen' || this.view === 'compare') ? !!this.chosen
       : this.view === 'bridge' ? !!this.bridgeBox : this.view === 'candidate' ? !!this.candidate
       : box?.id === snapshot.selectedBoxId && !!editor.statusOf(box)?.video);
     this.resumeAt = mediaValid && Number.isFinite(snapshot.resumeAt) && snapshot.resumeAt >= 0
@@ -3025,6 +3813,155 @@ export class Studio {
       if (action) { event.preventDefault(); this.host?.[action](); }
     });
     this.root.append(dialog);
+  }
+
+  shortcutMode() {
+    return normalizeShortcutMode(this.shortcutPrefs?.mode);
+  }
+
+  setShortcutMode(mode, { announce = true } = {}) {
+    const prev = this.shortcutMode();
+    const next = normalizeShortcutMode(mode);
+    this.shortcutPrefs = saveShortcutPrefs({ mode: next });
+    this._shortcutsModeRadio?.sync?.(next);
+    this._renderShortcutsDialogContent();
+    if (this.shortcutsButton) {
+      setIconLabel(this.shortcutsButton, shortcutsButtonLabel(next));
+    }
+    if (announce && next !== prev) {
+      this.announcer?.announce?.(shortcutModeAnnouncement(next));
+    }
+    return next;
+  }
+
+  _renderShortcutsDialogContent() {
+    const mode = this.shortcutMode();
+    if (this._shortcutsNote) {
+      setText(this._shortcutsNote, shortcutsDialogNote(mode));
+    }
+    const grid = this._shortcutsGrid;
+    if (!grid) return;
+    const appendKeySeq = (container, seq) => {
+      seq.forEach((keyLabel, index) => {
+        if (index > 0) container.append(el('span', 'h3cx-shortcuts-sep', '+'));
+        container.append(el('kbd', null, keyLabel));
+      });
+    };
+    const sections = [];
+    for (const group of STUDIO_SHORTCUTS) {
+      const section = el('section', 'h3cx-shortcuts-section');
+      section.append(el('h3', 'h3cx-shortcuts-cat', group.category));
+      const list = el('dl', 'h3cx-shortcuts-list');
+      for (const item of group.items) {
+        const formatted = formatShortcutItemKeys(item, mode);
+        const row = el('div', formatted.disabled ? 'h3cx-shortcuts-row is-disabled' : 'h3cx-shortcuts-row');
+        const dt = el('dt', 'h3cx-shortcuts-keys');
+        if (formatted.disabled) {
+          dt.append(el('span', 'h3cx-shortcuts-off', 'Off'));
+        } else {
+          appendKeySeq(dt, formatted.keys);
+          if (formatted.altKeys?.length) {
+            dt.append(el('span', 'h3cx-shortcuts-or', '/'));
+            appendKeySeq(dt, formatted.altKeys);
+          }
+        }
+        const dd = el('dd', 'h3cx-shortcuts-desc', item.description);
+        row.append(dt, dd);
+        list.append(row);
+      }
+      section.append(list);
+      sections.push(section);
+    }
+    grid.replaceChildren(...sections);
+  }
+
+  buildShortcutsDialog() {
+    const dialog = this.shortcutsDialog = el('dialog', 'h3cx-shortcuts');
+    dialog.setAttribute('aria-labelledby', 'h3cx-shortcuts-title');
+    const head = el('div', 'h3cx-shortcuts-head');
+    const title = el('h2', 'h3cx-title', 'Keyboard shortcuts');
+    title.id = 'h3cx-shortcuts-title';
+    const closeBtn = this._shortcutsCloseBtn = button('Close', 'Close keyboard shortcuts', () => this.closeShortcutsDialog());
+    head.append(title, closeBtn);
+
+    const modeBar = el('div', 'h3cx-shortcuts-mode');
+    const modeLabel = el('span', 'h3cx-shortcuts-mode-label', 'Character shortcuts');
+    modeLabel.id = 'h3cx-shortcuts-mode-label';
+    const modeGroup = this._shortcutsModeGroup = el('div', 'h3cx-shortcuts-mode-group');
+    const modeButtons = [];
+    for (const option of SHORTCUT_MODE_OPTIONS) {
+      const modeBtn = button(option.label, option.description, () => this.setShortcutMode(option.id), 'h3cx-shortcuts-mode-btn');
+      modeBtn.dataset.shortcutMode = option.id;
+      modeGroup.append(modeBtn);
+      modeButtons.push({ key: option.id, radio: modeBtn });
+    }
+    this._shortcutsModeRadio = wireRadioGroup({
+      container: modeGroup,
+      items: modeButtons,
+      activeKey: this.shortcutMode(),
+      onSelect: (nextMode) => this.setShortcutMode(nextMode),
+    });
+    modeGroup.setAttribute('aria-labelledby', modeLabel.id);
+    modeBar.append(modeLabel, modeGroup);
+
+    const note = this._shortcutsNote = el('p', 'h3cx-note', shortcutsDialogNote(this.shortcutMode()));
+    const grid = this._shortcutsGrid = el('div', 'h3cx-shortcuts-grid');
+    this._renderShortcutsDialogContent();
+
+    dialog.append(head, modeBar, note, grid);
+    dialog.addEventListener?.('cancel', (event) => {
+      event.preventDefault?.();
+      this.closeShortcutsDialog();
+    });
+    dialog.addEventListener?.('keydown', (event) => {
+      event.stopPropagation?.();
+      if (event.key === 'Escape' || matchesCharacterShortcut(event, 'help', this.shortcutMode())) {
+        event.preventDefault?.();
+        this.closeShortcutsDialog();
+      }
+    });
+    dialog.addEventListener?.('click', (event) => {
+      if (event.target === dialog) this.closeShortcutsDialog();
+    });
+    dialog.addEventListener?.('close', () => {
+      if (this._shortcutsFocus?.isActive?.()) {
+        this._shortcutsFocus.deactivate({ restoreFocus: true });
+      }
+    });
+    this._shortcutsFocus = createModalFocusManager({
+      container: dialog,
+      inertSiblingsOf: dialog,
+      initialFocus: closeBtn,
+      fallbackFocus: () => this.shortcutsButton ?? this.root,
+    });
+    this.root.append(dialog);
+  }
+
+  openShortcutsDialog() {
+    const dialog = this.shortcutsDialog;
+    if (!dialog || dialog.open) return;
+    this._shortcutsModeRadio?.sync?.(this.shortcutMode());
+    this._renderShortcutsDialogContent();
+    const previousFocus = typeof document !== 'undefined' ? document.activeElement ?? null : null;
+    if (typeof dialog.showModal === 'function') dialog.showModal();
+    else dialog.open = true;
+    this._shortcutsFocus?.activate?.({ initialFocus: this._shortcutsCloseBtn, previousFocus });
+  }
+
+  closeShortcutsDialog({ restoreFocus = true } = {}) {
+    const dialog = this.shortcutsDialog;
+    if (!dialog) return;
+    const wasOpen = Boolean(dialog.open);
+    try { dialog.close?.(); } catch {}
+    dialog.open = false;
+    if (wasOpen || this._shortcutsFocus?.isActive?.()) {
+      this._shortcutsFocus?.deactivate?.({ restoreFocus });
+    }
+  }
+
+  toggleShortcutsDialog() {
+    if (this.shortcutsDialog?.open) this.closeShortcutsDialog();
+    else this.openShortcutsDialog();
   }
 
   openHistory() {
@@ -3071,12 +4008,22 @@ export class Studio {
     this.shortcutsModal?.close?.({restoreFocus: false});
     this.libraryManager?.close();
     this.datasetExportDialog?.close?.();
+    this.closeShortcutsDialog({ restoreFocus: false });
+    this.host?.editor?.closeMarkerPopover?.({ restoreFocus: false });
     this.historyDialog.close();
     this.nleExport?.close();
     this.host?.history.endGroup();
     this.hideConflictBanner();
+    this.hidePersistenceErrorBanner();
+    this.hideModelPreflightBanner();
     this.hideSyncNotice();
+    this.hideUndoToast();
+    this.hideStatusToast();
+    this.hideErrorNotice();
     this.hideActivity();
+    this._cancelComparePromotion?.();
+    this.announcer?.clear?.();
+    this._lastExportAnnouncement = '';
     this._clearProgressTick?.();
     this._resetLivePip?.();
     this.trimmingPointer = null;
@@ -3193,7 +4140,7 @@ export class Studio {
     if (this.projectActions.parentNode !== actionParent) {
       actionParent.append(this.projectActions);
       if (!mobile && this.exportNleButton?.parentNode === this.bar) this.bar.append(this.exportNleButton);
-      if (!mobile && this.shortcutsButton?.parentNode === this.bar) this.bar.append(this.shortcutsButton);
+      if (!mobile && this.commandPaletteButton?.parentNode === this.bar) this.bar.append(this.commandPaletteButton);
     }
     for (const [page, control] of Object.entries(this.mobileButtons))
       control.setAttribute('aria-pressed', String(page === (this.mobilePage === 'focus' ? 'more' : this.mobilePage)));
@@ -3455,6 +4402,9 @@ export class Studio {
 
   setView(view, {autoplay = false} = {}) {
     if (this.host?.pendingRenderStatus) this.host.pendingRenderStatus = null;
+    if (this.view === 'compare' && view !== 'compare') {
+      this._cancelComparePromotion?.();
+    }
     if (view !== 'full') {
       this.pendingFullPlay = false;
       this.pendingRegion = null;
@@ -3492,11 +4442,22 @@ export class Studio {
       this._lastExportError = '';
     }
     const suppressed = Boolean(!building && err && err === this._dismissedExportError);
-    setText(this.exportMessage, suppressed ? '' : message);
+    const visibleMessage = suppressed ? '' : message;
+    const isError = Boolean(!building && err && !suppressed);
+    setText(this.exportMessage, visibleMessage);
     this.exportProgress.hidden = !building;
     if (this.exportDismissBtn) this.exportDismissBtn.hidden = building || !err || suppressed;
-    this.exportStatus.classList.toggle('is-error', Boolean(!building && err && !suppressed));
+    this.exportStatus.classList.toggle('is-error', isError);
     this.exportStatus.hidden = !this.exportMessage.textContent;
+    if (visibleMessage) {
+      const announceKey = `${isError ? 'err' : 'info'}:${visibleMessage}`;
+      if (announceKey !== this._lastExportAnnouncement) {
+        this._lastExportAnnouncement = announceKey;
+        this.announcer?.announce(visibleMessage, {politeness: isError ? 'assertive' : 'polite'});
+      }
+    } else {
+      this._lastExportAnnouncement = '';
+    }
   }
 
   openFullView() {
@@ -3568,7 +4529,7 @@ export class Studio {
       };
       document.addEventListener?.('pointerdown', this._onExportMenuOutside, true);
     }
-    const firstItem = [this.exportMasterButton, this.continuousExportButton, this.exportDialogButton]
+    const firstItem = [this.exportMasterButton, this.continuousExportButton, this.exportDialogButton, this.exportInterchangeButton, this.exportSubtitlesButton]
       .find((item) => item && !item.hidden && !item.disabled);
     firstItem?.focus?.();
   }
@@ -3589,99 +4550,126 @@ export class Studio {
   }
 
   closeExportConfirmDialog(result = false) {
-    const resolver = this._resolveExportConfirm;
-    this._resolveExportConfirm = null;
-    const focus = this._exportConfirmFocus;
-    this._exportConfirmFocus = null;
-    const dlg = this.exportConfirmDialog;
+    const closer = this._closeExportConfirm;
+    this._closeExportConfirm = null;
     this.exportConfirmDialog = null;
-    if (dlg) {
-      try { dlg.close?.(); } catch {}
-      dlg.open = false;
-      dlg.remove?.();
-    }
-    focus?.deactivate?.({restoreFocus: true});
-    if (typeof resolver === 'function') resolver(Boolean(result));
+    if (typeof closer === 'function') closer(Boolean(result));
   }
 
   openContinuousExportConfirmDialog(msg, preflight = null) {
     this.closeExportConfirmDialog(false);
-    return new Promise((resolve) => {
-      const dialog = el('dialog', 'h3cx-export-dialog h3cx-confirm-dialog');
-      dialog.setAttribute('role', 'alertdialog');
-      dialog.setAttribute('aria-modal', 'true');
-      const titleId = 'h3cx-cont-confirm-title';
-      const descId = 'h3cx-cont-confirm-desc';
-      dialog.setAttribute('aria-labelledby', titleId);
-      dialog.setAttribute('aria-describedby', descId);
-
-      const header = el('div', 'h3cx-export-header');
-      const title = el('h2', null, 'Continuous Export Warning');
-      title.id = titleId;
-      const closeX = button('×', 'Cancel Continuous Export', () => this.closeExportConfirmDialog(false), 'h3cx-export-close');
-      closeX.setAttribute('aria-label', 'Close modal');
-      header.append(title, closeX);
-
-      const body = el('div', 'h3cx-export-body');
-      const lead = el('p', 'h3cx-confirm-message',
-        'Continuous Export decodes raw saved segment latents directly and will skip the following non-latent edits:');
-      lead.id = descId;
-      body.append(lead);
-
-      const warnings = Array.isArray(preflight?.warnings) ? preflight.warnings : [];
-      if (warnings.length > 0) {
-        const list = el('ul', 'h3cx-confirm-list');
-        for (const item of warnings) list.append(el('li', null, String(item)));
-        body.append(list);
-      } else if (msg) {
-        lead.textContent = msg;
-      }
-
-      const hint = el('p', 'h3cx-confirm-hint',
-        'Flatten clips first or use standard pixel Export master to include those edits. Continue with Continuous Export anyway?');
-      body.append(hint);
-
-      const actions = el('div', 'h3cx-export-actions');
-      const cancelBtn = button('Cancel', 'Cancel Continuous Export', () => this.closeExportConfirmDialog(false));
-      const proceedBtn = button('Proceed', 'Continue with Continuous Export', () => this.closeExportConfirmDialog(true), 'h3ct-primary');
-      actions.append(cancelBtn, proceedBtn);
-      body.append(actions);
-
-      dialog.append(header, body);
-      dialog.addEventListener?.('cancel', (event) => {
-        event.preventDefault?.();
-        this.closeExportConfirmDialog(false);
-      });
-      dialog.addEventListener?.('keydown', (event) => {
-        if (event.key === 'Escape') {
-          event.preventDefault?.();
-          event.stopPropagation?.();
-          this.closeExportConfirmDialog(false);
+    const warnings = Array.isArray(preflight?.warnings) ? preflight.warnings : [];
+    const leadMessage = warnings.length > 0 || !msg
+      ? CONTINUOUS_EXPORT_COPY.warningLead
+      : String(msg);
+    const handle = createConfirmDialog({
+      title: 'Continuous Export Warning',
+      message: leadMessage,
+      warnings,
+      hint: CONTINUOUS_EXPORT_COPY.warningHint,
+      confirmLabel: 'Proceed',
+      cancelLabel: 'Cancel',
+      closeLabel: 'Close modal',
+      danger: false,
+      container: this.root,
+      fallbackFocus: () => this.exportMenuButton ?? this.continuousExportButton ?? this.root,
+      onClose: () => {
+        if (this.exportConfirmDialog === handle.dialog) {
+          this.exportConfirmDialog = null;
+          this._closeExportConfirm = null;
         }
-      });
-      dialog.addEventListener?.('click', (event) => {
-        if (event.target === dialog) this.closeExportConfirmDialog(false);
-      });
-
-      this._resolveExportConfirm = resolve;
-      this.exportConfirmDialog = dialog;
-      const focusManager = createModalFocusManager({
-        container: dialog,
-        inertSiblingsOf: dialog,
-        initialFocus: cancelBtn,
-        fallbackFocus: () => this.exportMenuButton ?? this.continuousExportButton ?? this.root,
-      });
-      this._exportConfirmFocus = focusManager;
-      this.root?.append?.(dialog);
-      if (typeof dialog.showModal === 'function') dialog.showModal();
-      else dialog.open = true;
-      focusManager.activate({initialFocus: cancelBtn});
+      },
     });
+    this.exportConfirmDialog = handle.dialog;
+    this._closeExportConfirm = handle.close;
+    return handle.promise;
+  }
+
+  _continuousExportScope() {
+    const host = this.host;
+    return {
+      projectId: host?.projectId ?? host?.projectStore?.projectId ?? null,
+      sequence: typeof host?.sequenceName === 'function' ? host.sequenceName() : (host?.sequence ?? null),
+    };
+  }
+
+  async cancelContinuousExport() {
+    const client = this.host?.continuousExportClient ?? null;
+    this.closeExportConfirmDialog?.(false);
+    if (client) {
+      this._continuousExportChecking = false;
+      this._continuousExportNotice = null;
+      const snap = await (this.host.cancelContinuousExport?.() ?? client.cancel());
+      this.refresh();
+      return snap;
+    }
+    this._continuousExportChecking = false;
+    this._continuousExportNotice = 'Continuous Export cancelled.';
+    if (this.host && 'continuousExportState' in this.host && this.host.continuousExportState?.busy) {
+      this.host.continuousExportState = {
+        ...this.host.continuousExportState,
+        busy: false,
+        promptId: null,
+        error: null,
+      };
+    }
+    this.refresh();
+    return {phase: 'cancelled', busy: false, notice: this._continuousExportNotice};
   }
 
   async requestContinuousExport() {
     const editor = this.host?.editor;
-    if (!editor || editor.host?.projectAttached === true) return null;
+    if (!editor || editor.host?.projectAttached === true || editor.readOnly?.length) return null;
+    const client = this.host?.continuousExportClient ?? null;
+    if (client) {
+      if (client.busy) return null;
+      const started = client.beginChecking(this._continuousExportScope());
+      if (!started) return null;
+      const {generation, signal} = started;
+      this._continuousExportNotice = null;
+      try {
+        const preflight = await this.host.preflightContinuousExport?.({}, {signal});
+        if (!client.isGenerationCurrent(generation)) return {ok: false, cancelled: true};
+        if (!preflight?.ok) {
+          client.fail(formatUserError(preflight?.error, 'Continuous Export pre-flight check failed.'), generation);
+          return preflight ?? null;
+        }
+        if (!preflight.eligible) {
+          client.fail(formatUserError(preflight.reason, 'This sequence is not eligible for Continuous Export.'), generation);
+          return preflight;
+        }
+        if (Array.isArray(preflight.warnings) && preflight.warnings.length > 0) {
+          const skipped = preflight.warnings.join(', ');
+          const msg = CONTINUOUS_EXPORT_COPY.warningConfirm(skipped);
+          client.beginConfirming(generation);
+          const proceed = typeof this.confirmAction === 'function'
+            ? await this.confirmAction(msg, preflight)
+            : await this.openContinuousExportConfirmDialog(msg, preflight);
+          if (!client.isGenerationCurrent(generation)) return {...preflight, cancelled: true};
+          if (!proceed) {
+            client.finishCancelled(
+              `Continuous Export cancelled (skipped edits: ${skipped}; flatten clips first or use Export master).`,
+              generation,
+            );
+            return {...preflight, cancelled: true};
+          }
+        }
+        const queued = await this.host.queueContinuousExport?.({}, {generation});
+        if (!client.isGenerationCurrent(generation)) return queued ?? {ok: false, cancelled: true};
+        if (queued?.ok === false && !queued.cancelled) {
+          client.fail(formatUserError(queued.error, 'Could not queue Continuous Export.'), generation);
+        }
+        return queued ?? {ok: true, preflight};
+      } catch (error) {
+        if (error?.name === 'AbortError' || !client.isGenerationCurrent(generation)) {
+          return {ok: false, cancelled: true};
+        }
+        const errMsg = formatUserError(error, CONTINUOUS_EXPORT_COPY.defaultError);
+        client.fail(errMsg, generation);
+        return {ok: false, error: errMsg};
+      }
+    }
+
     if (this._continuousExportChecking || this.host?.continuousExportState?.busy) return null;
     this._continuousExportChecking = true;
     this._continuousExportNotice = 'Checking sequence for Continuous Export…';
@@ -3689,18 +4677,16 @@ export class Studio {
     try {
       const preflight = await this.host.preflightContinuousExport?.();
       if (!preflight?.ok) {
-        this._continuousExportNotice = preflight?.error || 'Continuous Export pre-flight check failed.';
+        this._continuousExportNotice = formatUserError(preflight?.error, 'Continuous Export pre-flight check failed.');
         return preflight ?? null;
       }
       if (!preflight.eligible) {
-        this._continuousExportNotice = preflight.reason || 'This sequence is not eligible for Continuous Export.';
+        this._continuousExportNotice = formatUserError(preflight.reason, 'This sequence is not eligible for Continuous Export.');
         return preflight;
       }
       if (Array.isArray(preflight.warnings) && preflight.warnings.length > 0) {
         const skipped = preflight.warnings.join(', ');
-        const msg = `Continuous Export decodes raw saved segment latents directly and will skip: ${skipped}.\n\n`
-          + 'Flatten clips first or use standard pixel Export master to include those edits.\n\n'
-          + 'Continue with Continuous Export anyway?';
+        const msg = CONTINUOUS_EXPORT_COPY.warningConfirm(skipped);
         const proceed = typeof this.confirmAction === 'function'
           ? await this.confirmAction(msg, preflight)
           : await this.openContinuousExportConfirmDialog(msg, preflight);
@@ -3709,15 +4695,15 @@ export class Studio {
           return { ...preflight, cancelled: true };
         }
       }
-      this._continuousExportNotice = 'Queued Continuous Export via ComfyUI VAE…';
+      this._continuousExportNotice = CONTINUOUS_EXPORT_COPY.queuedNotice;
       this.refresh();
       const queued = await this.host.queueContinuousExport?.();
       if (queued?.ok === false) {
-        this._continuousExportNotice = queued.error || 'Could not queue Continuous Export.';
+        this._continuousExportNotice = formatUserError(queued.error, 'Could not queue Continuous Export.');
       }
       return queued ?? { ok: true, preflight };
     } catch (error) {
-      this._continuousExportNotice = error?.message ?? String(error);
+      this._continuousExportNotice = formatUserError(error, CONTINUOUS_EXPORT_COPY.defaultError);
       return { ok: false, error: this._continuousExportNotice };
     } finally {
       this._continuousExportChecking = false;
@@ -3743,7 +4729,7 @@ export class Studio {
     this._exportDialogSync(status);
   }
 
-  openExportDialog() {
+  openExportDialog(options = {}) {
     const host = this.host;
     const editor = host?.editor;
     if (!editor || editor.host?.projectAttached === true) return null;
@@ -3766,6 +4752,20 @@ export class Studio {
       'DNxHR': {id: 'DNxHR', label: 'DNxHR', supports_crf: false, available: true},
       'FFV1': {id: 'FFV1', label: 'FFV1', supports_crf: false, available: true},
     };
+    const defaultInterchangeFormats = {
+      fcpxml: {id: 'fcpxml', label: 'Final Cut Pro XML (FCPXML 1.11)', extension: '.fcpxml', mime_type: 'application/xml', version: '1.11', available: true},
+      edl: {id: 'edl', label: 'CMX 3600 EDL', extension: '.edl', mime_type: 'text/plain', version: 'CMX 3600', available: true},
+    };
+    const defaultLoudnessPresets = {
+      off: {id: 'off', label: 'Off (no normalization)', target_lufs: null},
+      streaming_14: {id: 'streaming_14', label: 'Streaming / YouTube (-14 LUFS)', target_lufs: -14},
+      podcast_16: {id: 'podcast_16', label: 'Podcast / Mobile (-16 LUFS)', target_lufs: -16},
+      broadcast_24: {id: 'broadcast_24', label: 'Broadcast EBU R128 (-24 LUFS)', target_lufs: -24},
+    };
+    const defaultSubtitleFormats = {
+      srt: {id: 'srt', label: 'SubRip (.srt)', extension: '.srt', mime_type: 'application/x-subrip', available: true},
+      vtt: {id: 'vtt', label: 'WebVTT (.vtt)', extension: '.vtt', mime_type: 'text/vtt', available: true},
+    };
     const normalizeById = raw => {
       const map = {};
       if (Array.isArray(raw)) {
@@ -3783,6 +4783,12 @@ export class Studio {
     const profiles = Object.keys(parsedProfiles).length ? parsedProfiles : defaultProfiles;
     const parsedCodecs = normalizeById(caps?.video_codecs);
     const codecs = Object.keys(parsedCodecs).length ? parsedCodecs : defaultCodecs;
+    const parsedInterchangeFormats = normalizeById(caps?.interchange_formats);
+    const interchangeFormats = Object.keys(parsedInterchangeFormats).length ? parsedInterchangeFormats : defaultInterchangeFormats;
+    const parsedLoudnessPresets = normalizeById(caps?.loudness_presets);
+    const loudnessPresets = Object.keys(parsedLoudnessPresets).length ? parsedLoudnessPresets : defaultLoudnessPresets;
+    const parsedSubtitleFormats = normalizeById(caps?.subtitle_formats);
+    const subtitleFormats = Object.keys(parsedSubtitleFormats).length ? parsedSubtitleFormats : defaultSubtitleFormats;
     const resolveCodecKey = raw => {
       if (!raw) return null;
       if (Object.prototype.hasOwnProperty.call(codecs, raw)) return raw;
@@ -3791,6 +4797,7 @@ export class Studio {
     };
 
     const dialog = el('dialog', 'h3cx-export-dialog');
+    dialog.setAttribute('data-h3c-surface', '');
     dialog.setAttribute('aria-modal', 'true');
     dialog.setAttribute('aria-labelledby', 'h3cx-export-modal-title');
     dialog.setAttribute('aria-label', 'Export delivery and audio stems');
@@ -3817,6 +4824,37 @@ export class Studio {
         select.append(opt);
       }
     };
+
+    const resolveMarkedRange = () => {
+      const active = editor?.activeRange?.();
+      if (active && Number.isFinite(active.inFrame) && Number.isFinite(active.outFrame) && active.outFrame > active.inFrame) {
+        return {inFrame: Math.max(0, Math.round(active.inFrame)), outFrame: Math.max(0, Math.round(active.outFrame))};
+      }
+      const rawIn = editor?.rangeIn;
+      const rawOut = editor?.rangeOut;
+      if (Number.isFinite(rawIn) && Number.isFinite(rawOut)) {
+        const a = Math.max(0, Math.round(Math.min(rawIn, rawOut)));
+        const b = Math.max(0, Math.round(Math.max(rawIn, rawOut)));
+        if (b > a) return {inFrame: a, outFrame: b};
+      }
+      return null;
+    };
+    const markedRange = resolveMarkedRange();
+    const scopeSelect = el('select');
+    scopeSelect.setAttribute('data-export-field', 'export_scope');
+    if (markedRange) {
+      scopeSelect.dataset.rangeIn = String(markedRange.inFrame);
+      scopeSelect.dataset.rangeOut = String(markedRange.outFrame);
+    }
+    const rangeFrames = markedRange ? (markedRange.outFrame - markedRange.inFrame) : 0;
+    const rangeOptionLabel = markedRange
+      ? `Marked In/Out range (f${markedRange.inFrame}–f${markedRange.outFrame}, ${rangeFrames}f · ${(rangeFrames / 24).toFixed(2)}s)`
+      : 'Marked In/Out range (mark I/O first)';
+    addOptions(scopeSelect, [
+      ['full', 'Full timeline'],
+      ['range', rangeOptionLabel, !markedRange],
+    ]);
+    scopeSelect.value = 'full';
 
     const profileSelect = el('select');
     profileSelect.setAttribute('data-export-field', 'profile');
@@ -3872,6 +4910,17 @@ export class Studio {
     stemFormatSelect.setAttribute('data-export-field', 'stem_format');
     addOptions(stemFormatSelect, [['wav', '24-bit WAV (.wav)'], ['flac', 'FLAC (.flac)']]);
 
+    const loudnessSelect = el('select');
+    loudnessSelect.setAttribute('data-export-field', 'loudness_preset');
+    addOptions(loudnessSelect, Object.entries(loudnessPresets).map(([key, item]) => [
+      key,
+      item.label || key,
+      false,
+    ]));
+    loudnessSelect.value = Object.prototype.hasOwnProperty.call(loudnessPresets, 'off')
+      ? 'off'
+      : (Object.keys(loudnessPresets)[0] || 'off');
+
     const syncCrfState = () => {
       const key = resolveCodecKey(codecSelect.value);
       const c = key ? codecs[key] : null;
@@ -3897,6 +4946,7 @@ export class Studio {
 
     const videoGrid = el('div', 'h3cx-export-grid');
     videoGrid.append(
+      makeField('Export scope', scopeSelect, 'h3cx-export-field-wide'),
       makeField('Delivery preset', profileSelect),
       makeField('Container', containerSelect),
       makeField('Video codec', codecSelect),
@@ -3914,8 +4964,111 @@ export class Studio {
       makeField('Stem format', stemFormatSelect),
       makeField('Generated gain (dB)', genGainInput),
       makeField('Soundtrack gain (dB)', stGainInput),
+      makeField('Loudness normalization', loudnessSelect, 'h3cx-export-field-wide'),
     );
-    audioSection.append(audioGrid, stemsRow);
+    const loudnessScopeNote = el(
+      'p',
+      'h3cx-note',
+      'Loudness normalization (ITU-R BS.1770-4, -1.0 dBTP 4x true-peak ceiling) applies to the combined mix stem; individual generated and soundtrack stems remain un-normalized for DAW mixing.',
+    );
+    audioSection.append(audioGrid, stemsRow, loudnessScopeNote);
+
+    const interchangeFormatSelect = el('select');
+    interchangeFormatSelect.setAttribute('data-export-field', 'format');
+    addOptions(interchangeFormatSelect, Object.entries(interchangeFormats).map(([key, f]) => [
+      key,
+      f.available === false ? `${f.label || key} (unavailable)` : (f.label || key),
+      f.available === false,
+    ]));
+    const firstAvailableInterchangeKey = Object.entries(interchangeFormats)
+      .find(([, f]) => f.available !== false)?.[0]
+      || Object.keys(interchangeFormats)[0]
+      || 'fcpxml';
+    interchangeFormatSelect.value = firstAvailableInterchangeKey;
+
+    const mediaPathModeSelect = el('select');
+    mediaPathModeSelect.setAttribute('data-export-field', 'media_path_mode');
+    addOptions(mediaPathModeSelect, [
+      ['absolute', 'Absolute paths (local NLE)'],
+      ['relative', 'Relative paths (portable)'],
+    ]);
+    mediaPathModeSelect.value = 'absolute';
+
+    const startTcFramesInput = Object.assign(el('input'), {type: 'number', min: '0', step: '1', value: '0'});
+    startTcFramesInput.setAttribute('data-export-field', 'start_tc_frames');
+
+    const includeStemsCheckbox = Object.assign(el('input'), {type: 'checkbox', checked: false});
+    includeStemsCheckbox.setAttribute('data-export-field', 'include_stems');
+    const includeStemsRow = el('label', 'h3cx-autosave-row');
+    includeStemsRow.append(includeStemsCheckbox, el('span', null, 'Include lossless audio stems (FCPXML only)'));
+
+    const interchangeSection = el('div', 'h3cx-export-section');
+    interchangeSection.append(el('h3', null, 'NLE Timeline Interchange (FCPXML / EDL)'));
+    const interchangeGrid = el('div', 'h3cx-export-grid');
+    interchangeGrid.append(
+      makeField('Interchange format', interchangeFormatSelect, 'h3cx-export-field-wide'),
+      makeField('Media path mode', mediaPathModeSelect),
+      makeField('Start timecode (frames)', startTcFramesInput),
+    );
+    interchangeSection.append(interchangeGrid, includeStemsRow);
+
+    const subtitleFormatSelect = el('select');
+    subtitleFormatSelect.setAttribute('data-export-field', 'subtitle_format');
+    addOptions(subtitleFormatSelect, Object.entries(subtitleFormats).map(([key, f]) => [
+      key,
+      f.available === false ? `${f.label || key} (unavailable)` : (f.label || key),
+      f.available === false,
+    ]));
+    subtitleFormatSelect.value = Object.keys(subtitleFormats)[0] || 'srt';
+
+    const subtitleSourceSelect = el('select');
+    subtitleSourceSelect.setAttribute('data-export-field', 'subtitle_source');
+    addOptions(subtitleSourceSelect, [
+      ['both', 'Dialogue + Timed text'],
+      ['dialogue', 'Dialogue cues only'],
+      ['timed_text', 'Timed text only'],
+    ]);
+    subtitleSourceSelect.value = 'both';
+
+    const subtitleSpeakersCheckbox = Object.assign(el('input'), {type: 'checkbox', checked: false});
+    subtitleSpeakersCheckbox.setAttribute('data-export-field', 'subtitle_include_speakers');
+    const subtitleSpeakersRow = el('label', 'h3cx-autosave-row');
+    subtitleSpeakersRow.append(subtitleSpeakersCheckbox, el('span', null, 'Include speaker labels on dialogue cues'));
+
+    const exportSubtitlesCheckbox = Object.assign(el('input'), {type: 'checkbox', checked: false});
+    exportSubtitlesCheckbox.setAttribute('data-export-field', 'export_subtitles');
+    const exportSubtitlesRow = el('label', 'h3cx-autosave-row');
+    exportSubtitlesRow.append(exportSubtitlesCheckbox, el('span', null, 'Also export subtitle sidecar alongside video'));
+
+    const burnInAvailable = caps?.caption_burn_in !== false;
+    const burnInCaptionsCheckbox = Object.assign(el('input'), {type: 'checkbox', checked: false, disabled: !burnInAvailable});
+    burnInCaptionsCheckbox.setAttribute('data-export-field', 'burn_in_captions');
+    const burnInCaptionsRow = el('label', 'h3cx-autosave-row');
+    burnInCaptionsRow.append(burnInCaptionsCheckbox, el('span', null, 'Burn in open captions onto exported video frames'));
+    if (!burnInAvailable) {
+      const tip = 'Caption burn-in requires Pillow (PIL) on the ComfyUI server.';
+      burnInCaptionsRow.classList.add('is-disabled');
+      burnInCaptionsRow.title = tip;
+      burnInCaptionsCheckbox.title = tip;
+    }
+
+    const subtitleCueNote = el('p', 'h3cx-note h3cx-export-subtitle-note');
+    subtitleCueNote.setAttribute('data-export-subtitle-note', '');
+
+    const subtitlesSection = el('div', 'h3cx-export-section');
+    subtitlesSection.append(el('h3', null, 'Subtitles & Captions (SRT / WebVTT)'));
+    const subtitlesGrid = el('div', 'h3cx-export-grid');
+    subtitlesGrid.append(
+      makeField('Subtitle format', subtitleFormatSelect),
+      makeField('Cue source', subtitleSourceSelect),
+    );
+    subtitlesSection.append(
+      subtitlesGrid,
+      subtitleSpeakersRow,
+      exportSubtitlesRow,
+      burnInCaptionsRow,
+      subtitleCueNote,
+    );
 
     const footer = el('div', 'h3cx-export-footer');
     const statusLine = el('p', 'h3cx-note h3cx-export-status-line');
@@ -3940,6 +5093,33 @@ export class Studio {
       statusLine.classList.toggle('is-error', Boolean(error));
     };
 
+    const renderLoudnessSummary = (loudness) => {
+      if (!loudness || typeof loudness !== 'object') return;
+      const note = el('p', 'h3cx-note h3cx-export-loudness');
+      if (loudness.applied && Number.isFinite(Number(loudness.output_lufs))) {
+        const outStr = `${Number(loudness.output_lufs).toFixed(1)} LUFS`;
+        const inStr = Number.isFinite(Number(loudness.input_lufs))
+          ? `${Number(loudness.input_lufs).toFixed(1)} LUFS`
+          : 'n/a';
+        const gainVal = Number(loudness.gain_db);
+        const gainStr = Number.isFinite(gainVal)
+          ? `${gainVal >= 0 ? '+' : ''}${gainVal.toFixed(1)} dB`
+          : '0.0 dB';
+        const peakPart = Number.isFinite(Number(loudness.peak_dbfs))
+          ? `, peak ${Number(loudness.peak_dbfs).toFixed(1)} dBFS`
+          : '';
+        note.textContent = `Loudness: ${outStr} (input ${inStr}, ${gainStr}${peakPart})`;
+      } else if (loudness.applied === false) {
+        const tgt = Number.isFinite(Number(loudness.target_lufs))
+          ? `${Number(loudness.target_lufs).toFixed(1)} LUFS`
+          : 'target';
+        note.textContent = `Loudness: ${tgt} skipped (silent / below -70 LUFS gate, 0.0 dB)`;
+      } else {
+        return;
+      }
+      resultsBox.append(note);
+    };
+
     const renderDeliveryResults = (dv) => {
       resultsBox.textContent = '';
       if (dv?.file) {
@@ -3952,6 +5132,39 @@ export class Studio {
           if (sa) resultsBox.append(sa);
         }
       }
+      for (const sub of dv?.subtitles || []) {
+        if (sub?.view) {
+          const fmtTag = String(sub.format || 'srt').toUpperCase();
+          const subLink = renderLink(`Subtitles (${fmtTag}): ${sub.file || sub.filename}`, sub.view, sub.file || sub.filename);
+          if (subLink) resultsBox.append(subLink);
+        }
+      }
+      renderLoudnessSummary(dv?.loudness);
+    };
+
+    const resolveSubtitleCueCounts = (status) => {
+      const fromStatus = status?.subtitle_cues;
+      if (fromStatus && typeof fromStatus === 'object') {
+        const dialogueCount = Math.max(0, Number(fromStatus.dialogue) || 0);
+        const timedTextCount = Math.max(0, Number(fromStatus.timed_text) || 0);
+        return {dialogue: dialogueCount, timed_text: timedTextCount, total: dialogueCount + timedTextCount};
+      }
+      const doc = editor?.state ?? editor?.doc ?? editor?.timeline ?? null;
+      if (doc && typeof doc === 'object') {
+        const dialogueCount = Array.isArray(doc.dialogue?.cues) ? doc.dialogue.cues.length : 0;
+        let timedTextCount = 0;
+        if (Array.isArray(doc.text_lanes) && doc.text_lanes.length) {
+          for (const lane of doc.text_lanes) {
+            if (lane?.attachment?.enabled && Array.isArray(lane.attachment.cues)) {
+              timedTextCount += lane.attachment.cues.length;
+            }
+          }
+        } else if (doc.timed_text?.enabled && Array.isArray(doc.timed_text.cues)) {
+          timedTextCount = doc.timed_text.cues.length;
+        }
+        return {dialogue: dialogueCount, timed_text: timedTextCount, total: dialogueCount + timedTextCount};
+      }
+      return {dialogue: 0, timed_text: 0, total: 0};
     };
 
     const collectOptions = () => {
@@ -3963,11 +5176,27 @@ export class Studio {
         audio_routing: routingSelect.value,
         generated_gain_db: Number(genGainInput.value) || 0,
         soundtrack_gain_db: Number(stGainInput.value) || 0,
+        loudness_preset: loudnessSelect.value || 'off',
         export_stems: Boolean(stemsCheckbox.checked),
         stem_format: stemFormatSelect.value,
       };
+      if (exportSubtitlesCheckbox.checked) {
+        opts.export_subtitles = true;
+        opts.subtitle_format = subtitleFormatSelect.value;
+      }
+      if (burnInCaptionsCheckbox.checked) {
+        opts.burn_in_captions = true;
+      }
+      if (exportSubtitlesCheckbox.checked || burnInCaptionsCheckbox.checked) {
+        opts.subtitle_source = subtitleSourceSelect.value;
+        opts.subtitle_include_speakers = Boolean(subtitleSpeakersCheckbox.checked);
+      }
       if (!crfInput.disabled && crfInput.value !== '') {
         opts.crf = Number(crfInput.value);
+      }
+      if (scopeSelect.value === 'range' && markedRange) {
+        opts.in_frame = markedRange.inFrame;
+        opts.out_frame = markedRange.outFrame;
       }
       return opts;
     };
@@ -3975,16 +5204,53 @@ export class Studio {
     let requestActive = false;
     let pendingDelivery = false;
     let hasStemsOnlyResult = false;
+    let hasInterchangeResult = false;
+    let hasSubtitlesResult = false;
     let lastRenderedDeliverySig = '';
+    let latestCueCounts = resolveSubtitleCueCounts(editor.status);
 
     const deliverySignature = (dv) => {
       if (!dv) return '';
       const stems = (dv.stems || []).map((s) => `${s?.role ?? ''}:${s?.file ?? ''}`).join(',');
-      return `${Boolean(dv.building)}|${dv.error || ''}|${dv.file?.filename || ''}|${stems}`;
+      const subs = (dv.subtitles || []).map((s) => `${s?.format ?? ''}:${s?.file ?? s?.filename ?? ''}`).join(',');
+      const lufs = dv.loudness?.output_lufs ?? '';
+      return `${Boolean(dv.building)}|${dv.error || ''}|${dv.file?.filename || ''}|${stems}|${subs}|${lufs}`;
     };
 
     let exportVideoBtn;
     let exportStemsBtn;
+    let exportInterchangeBtn;
+    let exportSubtitlesBtn;
+
+    const isSelectedInterchangeAvailable = () => {
+      const spec = interchangeFormats[interchangeFormatSelect.value];
+      return spec ? spec.available !== false : false;
+    };
+
+    const activeSubtitleCueCount = () => {
+      const src = subtitleSourceSelect.value;
+      if (src === 'dialogue') return latestCueCounts.dialogue;
+      if (src === 'timed_text') return latestCueCounts.timed_text;
+      return latestCueCounts.total;
+    };
+
+    const syncSubtitleState = () => {
+      const count = activeSubtitleCueCount();
+      const src = subtitleSourceSelect.value;
+      if (count <= 0) {
+        const msg = src === 'dialogue'
+          ? 'No bound dialogue cues available for subtitle export.'
+          : src === 'timed_text'
+            ? 'No enabled timed text cues available for subtitle export.'
+            : 'No dialogue or timed text cues available for subtitle export.';
+        setText(subtitleCueNote, msg);
+        subtitleCueNote.classList.add('is-warning');
+      } else {
+        setText(subtitleCueNote, `${count} subtitle cue${count === 1 ? '' : 's'} ready for export.`);
+        subtitleCueNote.classList.remove('is-warning');
+      }
+      updateBusyState();
+    };
 
     const updateBusyState = () => {
       const locked = Boolean(requestActive || pendingDelivery);
@@ -3996,16 +5262,38 @@ export class Studio {
         exportStemsBtn.disabled = locked;
         exportStemsBtn.setAttribute('aria-busy', String(locked));
       }
+      if (exportInterchangeBtn) {
+        exportInterchangeBtn.disabled = locked || !isSelectedInterchangeAvailable();
+        exportInterchangeBtn.setAttribute('aria-busy', String(locked));
+      }
+      if (exportSubtitlesBtn) {
+        exportSubtitlesBtn.disabled = locked || activeSubtitleCueCount() <= 0;
+        exportSubtitlesBtn.setAttribute('aria-busy', String(locked));
+      }
       progressEl.hidden = !locked;
     };
 
+    subtitleSourceSelect.addEventListener('change', syncSubtitleState);
+
+    const syncInterchangeState = () => {
+      const stemsAllowed = interchangeFormatSelect.value === 'fcpxml';
+      includeStemsCheckbox.disabled = !stemsAllowed;
+      includeStemsRow.classList.toggle('is-disabled', !stemsAllowed);
+      updateBusyState();
+    };
+    interchangeFormatSelect.addEventListener('change', syncInterchangeState);
+
     const syncFromStatus = (status, {initial = false} = {}) => {
+      latestCueCounts = resolveSubtitleCueCounts(status);
+      syncSubtitleState();
       if (requestActive) return;
       const dv = status?.delivery_video ?? null;
       const sig = deliverySignature(dv);
       if (dv?.building) {
         pendingDelivery = true;
         hasStemsOnlyResult = false;
+        hasInterchangeResult = false;
+        hasSubtitlesResult = false;
         lastRenderedDeliverySig = sig;
         setStatusText('Encoding delivery video in background…');
         if (dv.file) renderDeliveryResults(dv);
@@ -4023,7 +5311,7 @@ export class Studio {
         return;
       }
       if (dv?.file) {
-        const shouldRender = pendingDelivery || initial || (!hasStemsOnlyResult && sig !== lastRenderedDeliverySig);
+        const shouldRender = pendingDelivery || initial || (!hasStemsOnlyResult && !hasInterchangeResult && !hasSubtitlesResult && sig !== lastRenderedDeliverySig);
         pendingDelivery = false;
         if (shouldRender) {
           lastRenderedDeliverySig = sig;
@@ -4057,6 +5345,7 @@ export class Studio {
       const opts = collectOptions();
       requestActive = true;
       hasStemsOnlyResult = false;
+      hasInterchangeResult = false;
       setStatusText('Starting delivery export…');
       resultsBox.textContent = '';
       updateBusyState();
@@ -4064,7 +5353,7 @@ export class Studio {
         const res = await host.buildVideo?.('master', opts);
         if (!res || res.ok === false) {
           pendingDelivery = false;
-          setStatusText(res?.error || 'Delivery export failed.', {error: true});
+          setStatusText(formatUserError(res?.error, 'Delivery export failed.'), {error: true});
           return;
         }
         const dv = res.delivery_video;
@@ -4076,7 +5365,7 @@ export class Studio {
         } else if (dv?.error) {
           pendingDelivery = false;
           lastRenderedDeliverySig = deliverySignature(dv);
-          setStatusText(dv.error, {error: true});
+          setStatusText(formatUserError(dv.error, 'Delivery export failed.'), {error: true});
         } else if (dv?.file) {
           pendingDelivery = false;
           lastRenderedDeliverySig = deliverySignature(dv);
@@ -4096,7 +5385,7 @@ export class Studio {
         }
       } catch (error) {
         pendingDelivery = false;
-        setStatusText(error?.message || String(error) || 'Delivery export failed.', {error: true});
+        setStatusText(formatUserError(error, 'Delivery export failed.'), {error: true});
       } finally {
         requestActive = false;
         updateBusyState();
@@ -4115,12 +5404,14 @@ export class Studio {
           audio_routing: routingSelect.value,
           generated_gain_db: Number(genGainInput.value) || 0,
           soundtrack_gain_db: Number(stGainInput.value) || 0,
+          loudness_preset: loudnessSelect.value || 'off',
         });
         if (!res || res.ok === false) {
-          setStatusText(res?.error || 'Audio stem export failed.', {error: true});
+          setStatusText(formatUserError(res?.error, 'Audio stem export failed.'), {error: true});
           return;
         }
         hasStemsOnlyResult = true;
+        hasInterchangeResult = false;
         const stems = res.stems || [];
         setStatusText(stems.length ? `Exported ${stems.length} audio stem${stems.length === 1 ? '' : 's'}.` : 'No audio stems available.');
         for (const s of stems) {
@@ -4129,8 +5420,102 @@ export class Studio {
             if (a) resultsBox.append(a);
           }
         }
+        renderLoudnessSummary(res?.loudness);
       } catch (error) {
-        setStatusText(error?.message || String(error) || 'Audio stem export failed.', {error: true});
+        setStatusText(formatUserError(error, 'Audio stem export failed.'), {error: true});
+      } finally {
+        requestActive = false;
+        updateBusyState();
+      }
+    });
+
+    exportInterchangeBtn = button('Export FCPXML / EDL', 'Export editable FCPXML 1.11 or CMX 3600 EDL timeline for NLE round-trip', async () => {
+      if (requestActive || pendingDelivery || !isSelectedInterchangeAvailable()) return;
+      requestActive = true;
+      setStatusText('Exporting NLE timeline interchange…');
+      resultsBox.textContent = '';
+      updateBusyState();
+      try {
+        const fmt = interchangeFormatSelect.value;
+        const includeStems = Boolean(includeStemsCheckbox.checked && fmt === 'fcpxml');
+        const payload = {
+          format: fmt,
+          media_path_mode: mediaPathModeSelect.value,
+          include_stems: includeStems,
+          start_tc_frames: Math.max(0, Math.floor(Number(startTcFramesInput.value) || 0)),
+        };
+        if (includeStems) {
+          payload.stem_format = stemFormatSelect.value;
+          payload.audio_routing = routingSelect.value;
+          payload.generated_gain_db = Number(genGainInput.value) || 0;
+          payload.soundtrack_gain_db = Number(stGainInput.value) || 0;
+        }
+        const res = await host.exportInterchange?.(payload);
+        if (!res || res.ok === false) {
+          setStatusText(formatUserError(res?.error, 'Interchange export failed.'), {error: true});
+          return;
+        }
+        hasInterchangeResult = true;
+        hasStemsOnlyResult = false;
+        hasSubtitlesResult = false;
+        const clipCount = Number(res.clips ?? 0);
+        const trackCount = Number(res.tracks ?? 0);
+        const formatLabel = String(res.format || fmt).toUpperCase();
+        setStatusText(
+          `Exported ${formatLabel}: ${clipCount} clip${clipCount === 1 ? '' : 's'} across ${trackCount} track${trackCount === 1 ? '' : 's'}.`,
+        );
+        if (res.view) {
+          const filename = res.filename || res.view.filename || `timeline.${fmt}`;
+          const a = renderLink(`Download ${filename}`, res.view, filename);
+          if (a) resultsBox.append(a);
+        }
+        footer.scrollIntoView?.({block: 'nearest'});
+      } catch (error) {
+        setStatusText(formatUserError(error, 'Interchange export failed.'), {error: true});
+      } finally {
+        requestActive = false;
+        updateBusyState();
+      }
+    });
+
+    exportSubtitlesBtn = button('Export SRT / VTT', 'Export UTF-8 SRT or WebVTT sidecar subtitles without re-encoding video', async () => {
+      if (requestActive || pendingDelivery || activeSubtitleCueCount() <= 0) return;
+      requestActive = true;
+      setStatusText('Exporting subtitles…');
+      resultsBox.textContent = '';
+      updateBusyState();
+      try {
+        const fmt = subtitleFormatSelect.value;
+        const payload = {
+          format: fmt,
+          source: subtitleSourceSelect.value,
+          include_speakers: Boolean(subtitleSpeakersCheckbox.checked),
+        };
+        if (scopeSelect.value === 'range' && markedRange) {
+          payload.in_frame = markedRange.inFrame;
+          payload.out_frame = markedRange.outFrame;
+        }
+        const res = await host.exportSubtitles?.(payload);
+        if (!res || res.ok === false) {
+          setStatusText(formatUserError(res?.error, 'Subtitle export failed.'), {error: true});
+          return;
+        }
+        hasSubtitlesResult = true;
+        hasStemsOnlyResult = false;
+        hasInterchangeResult = false;
+        const cueCount = Number(res.cues ?? 0);
+        const formatLabel = String(res.format || fmt).toUpperCase();
+        setStatusText(
+          `Exported ${formatLabel}: ${cueCount} cue${cueCount === 1 ? '' : 's'}.`,
+        );
+        if (res.view) {
+          const filename = res.filename || res.view.filename || `subtitles.${fmt}`;
+          const a = renderLink(`Download ${filename}`, res.view, filename);
+          if (a) resultsBox.append(a);
+        }
+        footer.scrollIntoView?.({block: 'nearest'});
+      } catch (error) {
+        setStatusText(formatUserError(error, 'Subtitle export failed.'), {error: true});
       } finally {
         requestActive = false;
         updateBusyState();
@@ -4139,9 +5524,9 @@ export class Studio {
 
     const actions = el('div', 'h3cx-export-actions');
     const closeBtn = button('Close', 'Close export dialog', () => this.closeExportDialog());
-    actions.append(closeBtn, exportStemsBtn, exportVideoBtn);
+    actions.append(closeBtn, exportStemsBtn, exportInterchangeBtn, exportSubtitlesBtn, exportVideoBtn);
 
-    body.append(videoGrid, audioSection, actions, footer);
+    body.append(videoGrid, audioSection, subtitlesSection, interchangeSection, actions, footer);
     dialog.append(header, body);
     dialog.addEventListener?.('cancel', (event) => {
       event.preventDefault?.();
@@ -4161,19 +5546,27 @@ export class Studio {
 
     this.exportDialog = dialog;
     this._exportDialogSync = (status) => syncFromStatus(status);
+    const initialFocusTarget = options?.focusSection === 'interchange'
+      ? interchangeFormatSelect
+      : options?.focusSection === 'subtitles'
+        ? subtitleFormatSelect
+        : profileSelect;
     const focusManager = createModalFocusManager({
       container: dialog,
       inertSiblingsOf: dialog,
-      initialFocus: profileSelect,
+      initialFocus: initialFocusTarget,
       fallbackFocus: () => this.exportMenuButton ?? this.exportDialogButton ?? this.root,
     });
     this._exportDialogFocus = focusManager;
     this.root?.append?.(dialog);
     if (typeof dialog.showModal === 'function') dialog.showModal();
     else dialog.open = true;
+    syncInterchangeState();
     syncFromStatus(editor.status, {initial: true});
     updateBusyState();
-    focusManager.activate({initialFocus: profileSelect});
+    if (options?.focusSection === 'interchange') interchangeSection.scrollIntoView?.({block: 'nearest'});
+    if (options?.focusSection === 'subtitles') subtitlesSection.scrollIntoView?.({block: 'nearest'});
+    focusManager.activate({initialFocus: initialFocusTarget});
     return dialog;
   }
 
@@ -4192,6 +5585,7 @@ export class Studio {
     const managed = host.editor.host.projectAttached === true;
     this.showStory(host);
     this.syncSaveStatus();
+    this.syncModelPreflight?.();
     this.refreshProjectTrigger();
     syncProgressControls(this, host, watch, {batch, batchActive, batchPaused, batchPausedError, batchWarn, managed});
     this.renderNavigation();
@@ -4685,7 +6079,7 @@ export class Studio {
     const regions = this.host.editor.regions();
     this.place(regions.summary, this.summarySlot);
     this.place(this.host.savedBar, this.savedSlot);
-    for (const name of ['add', 'next', 'all']) if (regions[name]) this.place(regions[name], this.actionsSlot);
+    for (const name of ['add', 'next', 'all', 'stillsToggle']) if (regions[name]) this.place(regions[name], this.actionsSlot);
     this._borrowLinkIcon(regions.open, 'promote', 'Open in new tab');
     this._borrowLinkIcon(regions.download, 'download', 'Download');
     this.place(regions.open, this.fullLinks);
@@ -4702,6 +6096,8 @@ export class Studio {
     this.place(regions.stillPrompts, this.actionsSlot);
     if (regions.stillBatch) this.place(regions.stillBatch, this.actionsSlot);
     if(regions.stillInstructions)this.place(regions.stillInstructions,this.projectStill);
+    if (regions.searchBar) this.place(regions.searchBar, this.searchSlot);
+    if (regions.indexDrawer) this.place(regions.indexDrawer, this.track);
     this.place(regions.lane, this.track);
     if (regions.expandedLane) this.place(regions.expandedLane, this.track);
     this.place(regions.laneFooter, this.track);
@@ -4754,6 +6150,7 @@ export class Studio {
     this._resetLivePip?.();
     this.applyTimelineExpanded({forceCompact: true});
     if (this.host?.editor) {
+      this.host.editor.closeMarkerPopover?.({ restoreFocus: false });
       if (this.host.editor.expandedTimeline) this.host.editor.expandedTimeline.onAutoZoomCheck = null;
       this.host.editor.onPlayheadChange = null;
       this.host.editor.setPlayhead?.(null);
@@ -4919,7 +6316,6 @@ export class Studio {
     this._storyBusy = false;
 
     const statusEl = this.storyStatusEl = el('p', 'h3cx-note');
-    statusEl.setAttribute('aria-live', 'polite');
     const progressBar = this.storyProgressBar = el('progress');
     progressBar.setAttribute('aria-label', 'Story generation progress');
     progressBar.hidden = true;
@@ -4928,7 +6324,7 @@ export class Studio {
     const resultsEl = this.storyResultsEl = el('div', 'h3cx-story-results');
     resultsEl.hidden = true;
 
-    const setStatus = (msg, {running = false, current = null, total = null} = {}) => {
+    const setStatus = (msg, {running = false, current = null, total = null, error = false} = {}) => {
       setText(statusEl, msg || '');
       setText(this.writerMessage, msg || '');
       if (running) {
@@ -4944,6 +6340,12 @@ export class Studio {
       }
       this._syncStoryProgressRow();
       this._syncActivityVisibility();
+      if (msg) {
+        this.announcer?.announce(msg, {
+          politeness: error ? 'assertive' : 'polite',
+          dedupe: !error,
+        });
+      }
     };
 
     const readStoryOptions = () => {
@@ -4976,7 +6378,7 @@ export class Studio {
         this.refreshNativeStory();
         this.refresh();
       } catch (err) {
-        setStatus(err?.message ?? String(err), {running: false});
+        setStatus(err?.message ?? String(err), {running: false, error: true});
       } finally {
         this._storyBusy = false;
         syncActionButtons();
@@ -5065,6 +6467,8 @@ export class Studio {
     const cancelBtn = button('Cancel', 'Cancel running story job', () => host.cancelStoryJob?.());
     cancelBtn.hidden = true;
 
+    let checkBtn = null;
+
     const syncActionButtons = () => {
       const locked = Boolean(host.editor.readOnly?.length);
       const busy = Boolean(this._storyBusy);
@@ -5072,6 +6476,7 @@ export class Studio {
       outlineBtn.disabled = locked || busy;
       expandAllBtn.disabled = locked || busy;
       rippleBtn.disabled = locked || busy;
+      if (checkBtn) checkBtn.disabled = locked || busy;
       cancelBtn.hidden = !busy;
       cancelBtn.disabled = !busy;
     };
@@ -5367,6 +6772,20 @@ export class Studio {
     aiBox.append(el('summary', null, 'AI Backend & Settings'));
     const aiBody = el('div', 'h3cx-inputs');
     const backendNote = el('p', 'h3cx-note', 'Loading AI settings…');
+    const backendRevealWrap = el('div', 'h3c-socket-callout-actions');
+    const backendRevealBtn = button(
+      OPTIONAL_SOCKET_COPY.text_generator.revealLabel,
+      OPTIONAL_SOCKET_COPY.text_generator.revealTooltip,
+      () => host.revealOptionalSocket?.('text_generator'),
+      'h3ct-primary h3c-socket-reveal-btn',
+    );
+    backendRevealWrap.append(backendRevealBtn);
+    const syncBackendReveal = () => {
+      const canReveal = typeof host.revealOptionalSocket === 'function' && !host.hasTextGenerator?.();
+      const wantsLocal = backendSelect.value !== 'http' || !urlInput.value.trim();
+      backendRevealWrap.hidden = !(canReveal && wantsLocal);
+    };
+    backendRevealWrap.hidden = true;
     const backendSelect = el('select');
     backendSelect.setAttribute('aria-label', 'AI backend');
     for (const [val, lbl] of [['auto', 'Auto (ComfyUI node if wired, else API)'], ['comfy_node', 'ComfyUI Generate Text node'], ['http', 'OpenAI-compatible API endpoint']]) {
@@ -5458,9 +6877,10 @@ export class Studio {
       backendNote.textContent = chosen === 'http' && !urlInput.value.trim()
         ? 'API endpoint selected — enter URL and model, then click Save AI settings.'
         : `Active backend: ${chosen === 'comfy_node' ? 'ComfyUI Generate Text node' : 'HTTP API endpoint'}`;
+      syncBackendReveal();
     };
 
-    urlInput.addEventListener('input', syncKeyStatus);
+    urlInput.addEventListener('input', () => { syncKeyStatus(); syncBackendReveal(); });
     chunkMediaModeSelect.addEventListener('change', () => {
       setText(chunkMediaRouteCaption, formatMediaRouteCaption(null, chunkMediaModeSelect.value));
     });
@@ -5469,6 +6889,7 @@ export class Studio {
       backendNote.textContent = backendSelect.value === 'http' && !urlInput.value.trim()
         ? 'API endpoint selected — enter URL and model, then click Save AI settings.'
         : `Selected backend: ${backendSelect.value === 'comfy_node' ? 'ComfyUI Generate Text node' : backendSelect.value === 'http' ? 'HTTP API endpoint' : 'Auto'}`;
+      syncBackendReveal();
     });
 
     const saveAiBtn = button('Save AI settings', 'Save Studio AI settings', async () => {
@@ -5500,7 +6921,7 @@ export class Studio {
         backendNote.textContent = 'AI settings saved.';
       } catch (err) { backendNote.textContent = err.message; }
     });
-    aiBody.append(backendNote, backendSelect, urlInput, modelInput, keyInput, keyMeta, aiOptions, chunkMediaField, chunkMediaRouteCaption, saveAiBtn);
+    aiBody.append(backendNote, backendRevealWrap, backendSelect, urlInput, modelInput, keyInput, keyMeta, aiOptions, chunkMediaField, chunkMediaRouteCaption, saveAiBtn);
     aiBox.append(aiBody);
 
     form.append(premiseSection, pacingSection, directionSection, aiBox);
@@ -5511,11 +6932,15 @@ export class Studio {
         project_id: host.projectStore?.projectId || undefined,
         timeline_id: host.node?.id != null ? String(host.node.id) : undefined,
       }).then((res) => applyAiResponse(res))
-        .catch(() => { backendNote.textContent = 'Configure an API URL & model, or wire a Generate Text node to H3C_Timeline.text_generator.'; });
+        .catch(() => {
+          backendNote.textContent = formatUnwiredSocketGuidance('text_generator', 'storyBackendFallback');
+          syncBackendReveal();
+        });
     };
     this._storyAiControls = {
       backendSelect, urlInput, modelInput, keyInput, picturesInput, thinkingSelect,
       chunkMediaModeSelect, chunkMediaRouteCaption, forgetKeyBtn, keyStatus, backendNote,
+      backendRevealWrap, backendRevealBtn, syncBackendReveal,
       templateEl, visualStyleInput, existingModeSelect, autoCastInput,
       syncDurationUI, syncFormatPills, syncActionButtons,
       refreshIdeaImages: () => ideaListeners.forEach((fn) => fn()),
@@ -5535,12 +6960,24 @@ export class Studio {
     notesInput.value = story.continuity_notes;
     notesInput.addEventListener('input', () => this._updateStoryField('continuity_notes', notesInput.value, {typing: true}));
     notesInput.addEventListener('change', () => this._updateStoryField('continuity_notes', notesInput.value));
-    const checkBtn = button('Check rendered clips', 'Run continuity check on rendered clips', async () => {
-      setStatus('Checking rendered clips…', {running: true});
-      try {
-        await host.runCheck(null, (v) => setStatus(v?.progress || 'Checking clips…', {running: true}));
-        setStatus('Continuity check finished.', {running: false});
-      } catch (err) { setStatus(err.message, {running: false}); }
+    checkBtn = button('Check rendered clips', 'Run continuity check on rendered clips', () => {
+      if (this._storyBusy) return;
+      return runAsyncAction({
+        button: checkBtn,
+        busyLabel: 'Checking…',
+        onBusyChange: (active) => {
+          this._storyBusy = active;
+          syncActionButtons();
+        },
+      }, async () => {
+        setStatus('Checking rendered clips…', {running: true});
+        try {
+          await host.runCheck(null, (v) => setStatus(v?.progress || 'Checking clips…', {running: true}));
+          setStatus('Continuity check finished.', {running: false});
+        } catch (err) {
+          setStatus(err?.message ?? String(err), {running: false, error: true});
+        }
+      });
     });
     this.storyContinuityResultsEl = el('div', 'h3cx-story-results');
     this.storyContinuityResultsEl.hidden = true;
@@ -5834,6 +7271,17 @@ export class Studio {
   }
 
   key(event) {
+    const shortcutMode = typeof this.shortcutMode === 'function'
+      ? this.shortcutMode()
+      : normalizeShortcutMode(this.shortcutPrefs?.mode);
+    if (this.shortcutsDialog?.open) {
+      event.stopPropagation();
+      if (event.key === 'Escape' || matchesCharacterShortcut(event, 'help', shortcutMode)) {
+        event.preventDefault();
+        this.closeShortcutsDialog();
+      }
+      return;
+    }
     if (this.shortcutsModal?.isOpen || this.datasetExportDialog?.isOpen) {
       event.stopPropagation();
       return;
@@ -5862,18 +7310,45 @@ export class Studio {
       if (event.key === 'Escape') { event.preventDefault(); this.nleExport.close(); }
       return;
     }
+    const nestedDialogEl = findActiveNestedDialog(this);
+    const openPasteDialog = typeof document !== 'undefined' ? document.querySelector?.('dialog.h3cb-paste-dialog[open]') : null;
+    if (openPasteDialog || nestedDialogEl) {
+      event.stopPropagation();
+      return;
+    }
     const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
-    const editable = isEditableTarget(event.target) || isEditableTarget(activeEl);
+    const targetEditable = isEditableTarget(event.target);
+    const activeEditable = isEditableTarget(activeEl);
+    const targetIsScrubber = isPlaybackScrubber(event.target);
+    const activeIsScrubber = isPlaybackScrubber(activeEl);
+    const editable = targetEditable || activeEditable;
+    const onPlaybackScrubber = (targetIsScrubber || activeIsScrubber)
+      && (!targetEditable || targetIsScrubber)
+      && (!activeEditable || activeIsScrubber);
     const inModal = Boolean(
-      this.historyDialog?.open
+      this.shortcutsDialog?.open
+      || this.historyDialog?.open
       || this.projectErrorDialog?.open
       || this.exportDialog?.open
       || this.exportConfirmDialog?.open
       || this.nleExport?.isOpen
       || this.host?.editor?.stillBatch?.dialog?.open
+      || this.host?.editor?.markerPopover
+      || openPasteDialog
+      || nestedDialogEl
       || hasOpenOverlayModal(this, event),
     );
     const lower = String(event.key ?? '').toLowerCase();
+    if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && lower === 'f') {
+      const onHiddenMobileTab = Boolean(this.mobileMedia?.matches && this.mobilePage !== 'timeline');
+      if (!inModal && !this.focusPage && !onHiddenMobileTab && this.host?.editor?.timelineIndex) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (this.layout?.minimized) this.setTimelineMinimized(false);
+        this.host.editor.timelineIndex.focusSearch({ openDrawer: true });
+        return;
+      }
+    }
     if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && lower === 'k') {
       if (!editable && !inModal && this.host && !this.host.project && this.host.editor?.host?.projectAttached !== true) {
         event.preventDefault();
@@ -5895,7 +7370,9 @@ export class Studio {
       event.preventDefault();
       event.stopPropagation();
       const field = event.target?.closest?.('input, textarea, select, [contenteditable]:not([contenteditable="false"])');
-      if (this.host?.editor?.expandedTimeline?.closePopover?.()) {
+      if (this.host?.editor?.closeMarkerPopover?.({ restoreFocus: true })) {
+        return;
+      } else if (this.host?.editor?.expandedTimeline?.closePopover?.()) {
         return;
       } else if (this.host?.editor?.cast?.activePopover) {
         this.host.editor.cast.closePopover?.({restoreFocus: true});
@@ -5908,10 +7385,22 @@ export class Studio {
       else if (this.host?.editor?.card?.root?.isConnected) this.host.editor.card.hide();
       else if (this.host?.editor?.clipActions?.open) this.host.editor.clipActions.open = false;
       else if (field) {
-        field.blur();
+        if (field.classList?.contains?.('h3cti-search') && (this.host?.editor?.timelineIndex?.query?.trim() || field.value?.trim())) {
+          this.host.editor.timelineIndex.setQuery('', { immediate: true });
+        } else {
+          field.blur();
+          this.root.focus();
+        }
+      } else if (this.host?.editor?.timelineIndex?.isOpen) {
+        this.host.editor.timelineIndex.setOpen(false);
         this.root.focus();
       } else if (this.focusPage) this.backToViewer();
+      else if (
+        this.host?.editor?.selectedIds?.size > 1
+        && !(this.isTimelineExpanded?.() && this.host?.editor?.expandedTimeline?.isCalmDeselected?.())
+      ) this.host.editor.clearSelection?.();
       else if (this.isTimelineExpanded?.()) this.setTimelineExpanded(false);
+      else if (this.view === 'compare') this.exitCompare();
       else if (this.mobileMedia?.matches && this.mobilePage !== 'viewer') this.backToViewer();
       else this.close();
       return;
@@ -5928,18 +7417,54 @@ export class Studio {
       event.stopPropagation();
       return;
     }
+    if ((event.ctrlKey || event.metaKey) && event.shiftKey && !event.altKey && (lower === 'c' || lower === 'v')) {
+      if (!editable && !inModal && this.host?.editor) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (lower === 'c') this.host.editor.copyAttributes?.();
+        else this.host.editor.pasteAttributes?.();
+        return;
+      }
+    }
+
+    if ((!editable || onPlaybackScrubber) && !inModal && !event.defaultPrevented && !event.isComposing && !this.focusPage) {
+      if (!event.ctrlKey && !event.metaKey && !event.altKey
+        && (event.key === ' ' || event.code === 'Space') && !event.shiftKey && !event.repeat
+        && !shouldNativeSpacePassThrough(event.target) && !shouldNativeSpacePassThrough(activeEl)) {
+        event.preventDefault();
+        event.stopPropagation();
+        this.togglePlayback();
+        return;
+      }
+      if (matchesCharacterShortcut(event, 'shuttleBack', shortcutMode)) {
+        event.preventDefault();
+        event.stopPropagation();
+        this.shuttle(-1);
+        return;
+      }
+      if (matchesCharacterShortcut(event, 'shuttleStop', shortcutMode)) {
+        event.preventDefault();
+        event.stopPropagation();
+        this.shuttle(0);
+        return;
+      }
+      if (matchesCharacterShortcut(event, 'shuttleForward', shortcutMode)) {
+        event.preventDefault();
+        event.stopPropagation();
+        this.shuttle(1);
+        return;
+      }
+    }
 
     if (!editable && !inModal && !event.defaultPrevented && !event.isComposing) {
+      if (matchesCharacterShortcut(event, 'help', shortcutMode)) {
+        event.preventDefault();
+        event.stopPropagation();
+        this.toggleShortcutsDialog();
+        return;
+      }
       if (handleExtraStudioKey(this, event, {editable, inModal})) return;
       if (!this.focusPage) {
-        if (!event.ctrlKey && !event.metaKey && !event.altKey
-          && (event.key === ' ' || event.code === 'Space') && !event.shiftKey && !event.repeat
-          && !shouldNativeSpacePassThrough(event.target) && !shouldNativeSpacePassThrough(activeEl)) {
-          event.preventDefault();
-          event.stopPropagation();
-          this.togglePlayback();
-          return;
-        }
         // Alt+X (or macOS Option+X / KeyX) clears active [In, Out] range
         if (event.altKey && !event.ctrlKey && !event.metaKey && (lower === 'x' || event.code === 'KeyX')) {
           event.preventDefault();
@@ -5949,58 +7474,54 @@ export class Studio {
           this.syncTransport?.();
           return;
         }
+        if (matchesCharacterShortcut(event, 'markIn', shortcutMode)) {
+          event.preventDefault();
+          event.stopPropagation();
+          this.host?.editor?.setRangeIn?.(this.currentPlayheadFrame());
+          this.syncRangeLoopPlayback?.();
+          this.syncTransport?.();
+          return;
+        }
+        if (matchesCharacterShortcut(event, 'markOut', shortcutMode)) {
+          event.preventDefault();
+          event.stopPropagation();
+          this.host?.editor?.setRangeOut?.(this.currentPlayheadFrame());
+          this.syncRangeLoopPlayback?.();
+          this.syncTransport?.();
+          return;
+        }
+        if (matchesCharacterShortcut(event, 'split', shortcutMode)) {
+          event.preventDefault();
+          event.stopPropagation();
+          this.splitAtPlayhead();
+          return;
+        }
+        if (matchesCharacterShortcut(event, 'marker', shortcutMode)) {
+          event.preventDefault();
+          event.stopPropagation();
+          this.addOrEditMarkerAtPlayhead();
+          return;
+        }
+        if (matchesCharacterShortcut(event, 'prevMarker', shortcutMode)) {
+          event.preventDefault();
+          event.stopPropagation();
+          this.jumpToMarker(-1);
+          return;
+        }
+        // Alt+M (or macOS Option+M / KeyM) jumps to next marker
+        if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey
+          && (lower === 'm' || (event.code === 'KeyM' && !/^[\x21-\x7e]$/.test(lower))) && !event.repeat) {
+          event.preventDefault();
+          event.stopPropagation();
+          this.jumpToMarker(1);
+          return;
+        }
         if (!event.ctrlKey && !event.metaKey && !event.altKey) {
-          if (lower === 'j' && !event.repeat) {
-            event.preventDefault();
-            event.stopPropagation();
-            this.shuttle(-1);
-            return;
-          }
-          if (lower === 'k' && !event.repeat) {
-            event.preventDefault();
-            event.stopPropagation();
-            this.shuttle(0);
-            return;
-          }
-          if (lower === 'l' && !event.repeat) {
-            event.preventDefault();
-            event.stopPropagation();
-            this.shuttle(1);
-            return;
-          }
           if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
             event.preventDefault();
             event.stopPropagation();
             const dir = event.key === 'ArrowRight' ? 1 : -1;
             this.stepFrames(dir * (event.shiftKey ? 17 : 1));
-            return;
-          }
-          if (lower === 'i' && !event.shiftKey && !event.repeat) {
-            event.preventDefault();
-            event.stopPropagation();
-            this.host?.editor?.setRangeIn?.(this.currentPlayheadFrame());
-            this.syncRangeLoopPlayback?.();
-            this.syncTransport?.();
-            return;
-          }
-          if (lower === 'o' && !event.shiftKey && !event.repeat) {
-            event.preventDefault();
-            event.stopPropagation();
-            this.host?.editor?.setRangeOut?.(this.currentPlayheadFrame());
-            this.syncRangeLoopPlayback?.();
-            this.syncTransport?.();
-            return;
-          }
-          if (lower === 's' && !event.shiftKey && !event.repeat) {
-            event.preventDefault();
-            event.stopPropagation();
-            this.splitAtPlayhead();
-            return;
-          }
-          if (lower === 'm' && !event.shiftKey && !event.repeat) {
-            event.preventDefault();
-            event.stopPropagation();
-            this.addOrEditMarkerAtPlayhead();
             return;
           }
           if ((event.key === 'Delete' || event.key === 'Backspace') && !event.repeat) {
@@ -6046,16 +7567,30 @@ export class Studio {
     return Boolean(root.isConnected);
   }
 
+  _isCompareMounted() {
+    const root = this.comparePlayer?.root;
+    if (!root || !this.screen) return false;
+    if (this.screen.firstElementChild === root) return true;
+    if (typeof this.screen.contains === 'function') return this.screen.contains(root);
+    return Boolean(root.isConnected);
+  }
+
+  _mediaOf(active) {
+    if (!active) return null;
+    return active.kind === 'video' ? active.video : active.player;
+  }
+
   activeVideo() {
-    if (this._isSequenceMounted()) return null;
+    if (this._isSequenceMounted() || this._isCompareMounted()) return null;
     const direct = this.screen?.firstElementChild;
     if (direct?.matches?.('video:not(.h3cx-live)')) return direct;
     const found = this.screen?.querySelector?.('video:not(.h3cx-live)') ?? null;
-    return found && !found.classList?.contains?.('h3csp-video') ? found : null;
+    return found && !found.classList?.contains?.('h3csp-video') && !found.classList?.contains?.('h3ccmp-video') ? found : null;
   }
 
   activePlayer() {
     if (this._isSequenceMounted()) return {kind: 'sequence', player: this.sequencePlayer};
+    if (this._isCompareMounted()) return {kind: 'compare', player: this.comparePlayer};
     const video = this.activeVideo();
     return video ? {kind: 'video', video} : null;
   }
@@ -6069,6 +7604,31 @@ export class Studio {
       if (Number.isFinite(f)) return Math.round(f);
     }
     return 0;
+  }
+
+  _effectivePlaybackRate() {
+    const num = Number(this.playbackRate);
+    if (this.playbackRate == null || this.playbackRate === '' || !Number.isFinite(num)) return 1;
+    return Math.min(4, Math.max(0.25, num));
+  }
+
+  setPlaybackRate(rate) {
+    const next = (rate == null || rate === '' || !Number.isFinite(Number(rate)))
+      ? 1
+      : Math.min(4, Math.max(0.25, Number(rate)));
+    this.playbackRate = next;
+    if ((this.shuttleSpeed ?? 0) < 0) this._stopReverseShuttle();
+    const active = this.activePlayer();
+    const media = this._mediaOf(active);
+    if ((this.shuttleSpeed ?? 0) > 1) {
+      this.shuttleSpeed = media && !media.paused ? 1 : 0;
+    }
+    if (media) {
+      if (active.kind === 'video') media.defaultPlaybackRate = next;
+      media.playbackRate = next;
+    }
+    this.syncTransport?.();
+    return next;
   }
 
   _stopReverseShuttle() {
@@ -6107,16 +7667,17 @@ export class Studio {
       this.syncTransport?.();
       return;
     }
-    const media = active.kind === 'sequence' ? active.player : active.video;
+    const media = this._mediaOf(active);
+    const baseRate = this._effectivePlaybackRate();
     if (wasReverse) {
       media.pause();
-      media.playbackRate = 1;
+      media.playbackRate = baseRate;
       this.shuttleSpeed = 0;
       this.syncTransport?.();
       return;
     }
     if (media.paused) {
-      media.playbackRate = 1;
+      media.playbackRate = baseRate;
       this.shuttleSpeed = 1;
       if (editor?.loopRange && editor.activeRange?.()) {
         this.playActiveRangeLoop();
@@ -6126,7 +7687,7 @@ export class Studio {
     } else {
       this._clearRegionPlayback?.();
       media.pause();
-      media.playbackRate = 1;
+      media.playbackRate = baseRate;
       this.shuttleSpeed = 0;
     }
     this.syncTransport?.();
@@ -6146,13 +7707,13 @@ export class Studio {
     }
     const active = this.activePlayer();
     if (active) {
-      const media = active.kind === 'sequence' ? active.player : active.video;
+      const media = this._mediaOf(active);
       media.pause();
-      media.playbackRate = 1;
+      media.playbackRate = this._effectivePlaybackRate();
       this.shuttleSpeed = 0;
       const maxTime = Number.isFinite(media.duration) && media.duration > 0 ? media.duration : Infinity;
       const nextTime = Math.max(0, Math.min(maxTime, (Number(media.currentTime) || 0) + deltaFrames / FPS));
-      if (active.kind === 'sequence') media.seek(nextTime);
+      if (active.kind === 'sequence' || active.kind === 'compare') media.seek(nextTime);
       else media.currentTime = nextTime;
       this.syncPlayhead(media);
     } else if (this.host?.editor) {
@@ -6165,16 +7726,17 @@ export class Studio {
   }
 
   shuttle(dir) {
+    const baseRate = this._effectivePlaybackRate();
     if (this.isTimelineExpanded?.()) {
       if (dir === 0) {
         this.host?.editor?.expandedTimeline?.stopInlinePlayback?.();
         this._stopReverseShuttle();
         this._clearRegionPlayback?.();
         const active = this.activePlayer();
-        const media = active ? (active.kind === 'sequence' ? active.player : active.video) : null;
+        const media = this._mediaOf(active);
         if (media) {
           media.pause?.();
-          media.playbackRate = 1;
+          media.playbackRate = baseRate;
         }
         this.shuttleSpeed = 0;
         this.syncTransport?.();
@@ -6183,13 +7745,13 @@ export class Studio {
       this.setTimelineExpanded(false);
     }
     const active = this.activePlayer();
-    const media = active ? (active.kind === 'sequence' ? active.player : active.video) : null;
+    const media = this._mediaOf(active);
     this._clearRegionPlayback?.();
     if (dir === 0) {
       this._stopReverseShuttle();
       if (media) {
         media.pause();
-        media.playbackRate = 1;
+        media.playbackRate = baseRate;
       }
       this.shuttleSpeed = 0;
       this.syncTransport?.();
@@ -6202,14 +7764,14 @@ export class Studio {
         this.syncTransport?.();
         return;
       }
-      const next = (this.shuttleSpeed ?? 0) >= 1 ? Math.min(2, this.shuttleSpeed * 2) : 1;
+      const next = (this.shuttleSpeed ?? 0) >= 1 ? Math.min(4, this.shuttleSpeed * 2) : 1;
       this.shuttleSpeed = next;
       media.playbackRate = next;
       media.play?.()?.catch?.(() => {});
       this.syncTransport?.();
       return;
     }
-    // Reverse shuttle (J): browsers do not play negative playbackRate natively, so step cleanly at 1x/2x.
+    // Reverse shuttle (J): browsers do not play negative playbackRate natively, so step cleanly at 1x/2x/4x.
     if (this._reverseTimer != null) {
       clearInterval(this._reverseTimer);
       this._reverseTimer = null;
@@ -6219,18 +7781,18 @@ export class Studio {
       this.syncTransport?.();
       return;
     }
-    const next = (this.shuttleSpeed ?? 0) <= -1 ? Math.max(-2, this.shuttleSpeed * 2) : -1;
+    const next = (this.shuttleSpeed ?? 0) <= -1 ? Math.max(-4, this.shuttleSpeed * 2) : -1;
     this.shuttleSpeed = next;
     const stepReverse = () => {
       const cur = this.activePlayer();
-      const curMedia = cur ? (cur.kind === 'sequence' ? cur.player : cur.video) : null;
+      const curMedia = this._mediaOf(cur);
       if (!curMedia || curMedia !== media) {
         this._stopReverseShuttle();
         this.syncTransport?.();
         return;
       }
       const nextTime = Math.max(0, (Number(curMedia.currentTime) || 0) - 1 / FPS);
-      if (cur.kind === 'sequence') curMedia.seek(nextTime);
+      if (cur.kind === 'sequence' || cur.kind === 'compare') curMedia.seek(nextTime);
       else curMedia.currentTime = nextTime;
       this.syncPlayhead(curMedia);
       if (nextTime <= 0) {
@@ -6239,7 +7801,7 @@ export class Studio {
       }
     };
     media.pause();
-    media.playbackRate = 1;
+    media.playbackRate = baseRate;
     stepReverse();
     if (this.shuttleSpeed < 0 && (media.currentTime || 0) > 0) {
       this._reverseTimer = setInterval(stepReverse, Math.max(16, Math.round(1000 / (FPS * Math.abs(next)))));
@@ -6342,14 +7904,14 @@ export class Studio {
     }
     if (editor.loopRange) return true;
     const active = this.activePlayer();
-    const activeView = active?.kind === 'sequence' ? 'full' : active?.video?.dataset?.view;
+    const activeView = active?.kind === 'sequence' ? 'full' : active?.kind === 'compare' ? 'compare' : active?.video?.dataset?.view;
     const resolvedView = view ?? activeView ?? this.view ?? 'take';
     return this.isAutoLoopView(resolvedView);
   }
 
   syncVideoLoop(target = undefined) {
     const resolved = target === undefined ? this.activePlayer() : target;
-    const media = resolved?.kind === 'sequence' ? resolved.player
+    const media = (resolved?.kind === 'sequence' || resolved?.kind === 'compare') ? resolved.player
       : resolved?.kind === 'video' ? resolved.video
       : resolved;
     if (!media) return;
@@ -6463,11 +8025,38 @@ export class Studio {
     return editor.addOrEditMarkerAt?.(this.currentPlayheadFrame());
   }
 
+  jumpToMarker(direction = 1) {
+    const editor = this.host?.editor;
+    const markers = editor?.state?.markers;
+    if (!Array.isArray(markers) || !markers.length) return null;
+    const current = this.currentPlayheadFrame();
+    const sorted = [...markers].sort((a, b) => a.frame - b.frame);
+    let target = null;
+    if (direction < 0) {
+      for (let i = sorted.length - 1; i >= 0; i -= 1) {
+        if (sorted[i].frame < current) {
+          target = sorted[i];
+          break;
+        }
+      }
+    } else {
+      for (let i = 0; i < sorted.length; i += 1) {
+        if (sorted[i].frame > current) {
+          target = sorted[i];
+          break;
+        }
+      }
+    }
+    if (!target) return null;
+    this.seekTimeline(target.frame);
+    return target;
+  }
+
   syncTransport() {
     if (!this.transport) return;
     const editor = this.host?.editor;
     const active = this.activePlayer();
-    const media = active ? (active.kind === 'sequence' ? active.player : active.video) : null;
+    const media = this._mediaOf(active);
     const editorFrame = editor?.playheadFrame;
     const frame = Number.isFinite(editorFrame) ? editorFrame : (media ? this.timelineFrameOf(media) : 0);
     const inlinePlaying = Boolean(this.isTimelineExpanded?.() && editor?.expandedTimeline?.isInlinePlaying?.());
@@ -6480,6 +8069,7 @@ export class Studio {
       frame: Number.isFinite(frame) ? frame : (editor?.playheadFrame ?? 0),
       playing,
       shuttleSpeed: this.shuttleSpeed ?? 0,
+      playbackRate: this._effectivePlaybackRate(),
       range: editor?.activeRange?.() ?? null,
       rangeIn: editor?.rangeIn ?? null,
       rangeOut: editor?.rangeOut ?? null,
@@ -6488,6 +8078,9 @@ export class Studio {
       hasClip: Boolean(editor?.state?.boxes?.length),
       readOnly: Boolean(editor?.readOnly?.length),
     });
+    if (!playing) {
+      this.transport.updateAudioLevel?.(null);
+    }
   }
 
   // Player
@@ -6650,7 +8243,7 @@ export class Studio {
     if (seen?.box !== box.id || !file || seen.key === key) return;
     const chosen = this.chosen?.box === box.id && !this.chosen.bridge && !this.chosen.patch;
     if (chosen) this.chosen = null;
-    if ((chosen && this.view === 'chosen') || (reopened && this.view === 'full')) {
+    if ((chosen && (this.view === 'chosen' || this.view === 'compare')) || (reopened && this.view === 'full')) {
       this.view = 'take';
       this.resumeAt = null;
     }
@@ -6666,7 +8259,7 @@ export class Studio {
     }
     if (this.chosen && !this.chosenAvailable(this.chosen)) {
       this.chosen = this.resumeAt = null;
-      if (this.view === 'chosen') {
+      if (this.view === 'chosen' || this.view === 'compare') {
         this.view = 'take';
         this.setScreen();
       }
@@ -6678,7 +8271,13 @@ export class Studio {
       || (editor.status != null && !editor.bridgeStatusOf?.(this.bridgeBox)?.video && runningBridge !== this.bridgeBox))) this.view = 'take';
     // A chosen take plays only while its box is selected.
     const chosen = box && this.chosen?.box === box.id ? this.chosen : null;
-    if (this.view === 'chosen' && !chosen) this.view = 'take';
+    if ((this.view === 'chosen' || this.view === 'compare') && !chosen) this.view = 'take';
+    const compareInUseFile = chosen ? this._activeTakeVideoFor(chosen, box) : null;
+    const compareSrcA = compareInUseFile ? this.host.viewUrl(compareInUseFile) : null;
+    const compareSrcB = chosen?.video ? this.host.viewUrl(chosen.video) : null;
+    if (this.view === 'compare' && (!compareSrcA || !compareSrcB)) {
+      this.view = compareSrcB ? 'chosen' : (chosen?.bridge ? 'bridge' : 'take');
+    }
     const entry = this.view === 'bridge' ? editor.bridgeStatusOf?.(this.bridgeBox) : box ? editor.statusOf(box) : null;
     // A clip with several videos plays its stack; a picked video of it plays its own take.
     const layer = this.view === 'bridge' ? null : editor.pickedLayer?.();
@@ -6704,10 +8303,14 @@ export class Studio {
       : previewPending ? 'video so far'
       : buildingMaster ? 'master full video'
       : exportState?.building_quality === 'draft' ? 'fast preview' : 'full video';
-    const contState = this.host?.continuousExportState ?? null;
+    const contScope = this._continuousExportScope();
+    const rawContState = this.host?.continuousExportClient
+      ? this.host.continuousExportClient.snapshotForScope(contScope)
+      : (this.host?.continuousExportState ?? null);
+    const contState = rawContState && scopesMatch(rawContState, contScope) ? rawContState : null;
     const contBusy = Boolean(this._continuousExportChecking || contState?.busy);
     const exportMsg = building ? `${fullUrl && !buildingMaster ? 'Updating' : buildingMaster ? 'Exporting' : 'Building'} the ${exportName}…`
-      : contBusy ? 'Exporting continuous latent master via ComfyUI VAE…'
+      : contBusy ? CONTINUOUS_EXPORT_COPY.exportingNotice
       : exportError;
     this._syncExportToast({building: building || contBusy, exportError, message: exportMsg});
     const view = this.view ?? 'take';
@@ -6761,7 +8364,7 @@ export class Studio {
       this.continuousExportButton.disabled = !showContinuous || contBusy;
       this.continuousExportButton.setAttribute('aria-busy', String(contBusy));
       setText(this.continuousExportButton, contBusy ? 'Exporting continuous…' : 'Continuous Export');
-      this.continuousExportButton.title = 'Stitch native H3 segment latents and decode a seamless MP4 master via ComfyUI VAE';
+      this.continuousExportButton.title = CONTINUOUS_EXPORT_COPY.buttonTooltip;
     }
     if (this.continuousExportLinks) {
       const contFile = contState?.result?.file ?? null;
@@ -6784,19 +8387,49 @@ export class Studio {
     if (this.continuousExportNote) {
       const contNote = contState?.error
         || contState?.result?.info
-        || (contBusy ? '' : (this._continuousExportNotice || ''));
+        || contState?.notice
+        || this._continuousExportNotice
+        || '';
       setText(this.continuousExportNote, contNote);
       this.continuousExportNote.hidden = !contNote;
+    }
+    if (this.continuousExportCancelButton) {
+      const wasFocused = typeof document !== 'undefined' && document.activeElement === this.continuousExportCancelButton;
+      if (!contBusy && wasFocused) {
+        const fallback = (!this.exportMenuButton?.hidden && !this.exportMenuButton?.disabled && this.exportMenuButton)
+          || (!this.continuousExportButton?.hidden && !this.continuousExportButton?.disabled && this.continuousExportButton)
+          || this.root;
+        fallback?.focus?.();
+      }
+      this.continuousExportCancelButton.hidden = !contBusy;
+      this.continuousExportCancelButton.disabled = !contBusy || Boolean(contState?.cancelling);
+      setText(this.continuousExportCancelButton, contState?.cancelling ? 'Cancelling…' : 'Cancel');
+    }
+    if (this.continuousExportBar) {
+      const hasNote = Boolean(this.continuousExportNote && !this.continuousExportNote.hidden);
+      this.continuousExportBar.hidden = !hasNote && !contBusy;
     }
     if (this.exportDialogButton) {
       const showDialogBtn = !attached && Boolean(exportState?.can_build || editor.status?.ok);
       this.exportDialogButton.hidden = !showDialogBtn;
       this.exportDialogButton.disabled = !showDialogBtn;
     }
+    if (this.exportInterchangeButton) {
+      const showInterchangeBtn = !attached && Boolean(exportState?.can_build || editor.status?.ok);
+      this.exportInterchangeButton.hidden = !showInterchangeBtn;
+      this.exportInterchangeButton.disabled = !showInterchangeBtn;
+    }
+    if (this.exportSubtitlesButton) {
+      const showSubtitlesBtn = !attached && Boolean(exportState?.can_build || editor.status?.ok);
+      this.exportSubtitlesButton.hidden = !showSubtitlesBtn;
+      this.exportSubtitlesButton.disabled = !showSubtitlesBtn;
+    }
     const anyExportVisible = Boolean(
       (this.exportMasterButton && !this.exportMasterButton.hidden)
       || (this.continuousExportButton && !this.continuousExportButton.hidden)
-      || (this.exportDialogButton && !this.exportDialogButton.hidden),
+      || (this.exportDialogButton && !this.exportDialogButton.hidden)
+      || (this.exportInterchangeButton && !this.exportInterchangeButton.hidden)
+      || (this.exportSubtitlesButton && !this.exportSubtitlesButton.hidden),
     );
     const deliveryBuilding = Boolean(editor.status?.delivery_video?.building);
     const anyExportBusy = Boolean(masterExportBusy || contBusy || deliveryBuilding);
@@ -6822,13 +8455,15 @@ export class Studio {
       this.bridgeViewButton.setAttribute('aria-pressed', String(view === 'bridge'));
       if (showBridgeBtn) setText(this.bridgeViewButton, `Bridge → Clip ${editor.selected + 1}`);
     }
-    const inUse = chosen?.bridge ? editor.bridgeStatusOf?.(chosen.box) : chosen ? editor.statusOf(box) : null;
-    this.switchButton.hidden = !inUse?.video || !['chosen', chosen.bridge ? 'bridge' : 'take'].includes(view);
-    setText(this.switchButton, view === 'chosen' ? 'Compare with active take' : 'Back to selected take');
-    this.switchButton.title = view === 'chosen' ? 'Play the take in use from the same moment'
-      : 'Play the chosen take from the same moment';
+    const canCompare = Boolean(chosen && compareSrcA && compareSrcB);
+    this.switchButton.hidden = !canCompare || !['chosen', 'compare', chosen.bridge ? 'bridge' : 'take'].includes(view);
+    this.switchButton.setAttribute?.('aria-pressed', String(view === 'compare'));
+    setText(this.switchButton, view === 'compare' ? 'Exit compare' : 'Compare A/B');
+    this.switchButton.title = view === 'compare'
+      ? 'Exit A/B comparison and return to single-take view from the same moment'
+      : 'Compare this take against the active take in split-wipe or side-by-side mode from the same moment';
     this.fullLinks.hidden = view !== 'full' || !fullUrl;
-    this.takeLinks.hidden = view === 'full' || !takeUrl;
+    this.takeLinks.hidden = view === 'full' || view === 'compare' || !takeUrl;
     for (const node of [this.takeOpen, this.takeDownload]) {
       if (takeUrl) node.href = takeUrl;
       else node.removeAttribute('href');
@@ -6870,6 +8505,7 @@ export class Studio {
         && !watch.stopped
         && view !== 'full'
         && view !== 'chosen'
+        && view !== 'compare'
         && view !== 'candidate'
         && this.screen.querySelector('.h3cx-live')
         && (
@@ -6920,6 +8556,14 @@ export class Studio {
         this.pendingRegion = null;
         this.pendingFullPlay = false;
         this.showSequence(playlist, {autoPlay, region});
+      } else if (view === 'compare' && compareSrcA && compareSrcB) {
+        this.showCompare(compareSrcA, compareSrcB, {
+          chosen,
+          boxId: chosen.bridge ? chosen.box : (box?.id ?? chosen.box ?? ''),
+          stacked: !chosen.bridge && !chosen.patch && !layer && !!entry?.stack?.file,
+          canUseB: this._canUseComparedTake(chosen),
+          useBTitle: this._useComparedTakeTitle(chosen),
+        });
       } else if (src) {
         this.showVideo(src, {view, box: view === 'bridge' ? this.bridgeBox : box?.id ?? '', stacked: stacked ? '1' : ''});
       } else {
@@ -6933,7 +8577,8 @@ export class Studio {
       }
       const isDraftFull = view === 'full' && !usingSequence && !partial && !soFar && !!src
         && exportState?.quality === 'draft' && !!exportState?.needs_master;
-      setText(this.badge, view === 'chosen' ? this.chosenLabel(chosen) : view === 'candidate' ? this.candidate.label
+      setText(this.badge, view === 'compare' ? ''
+        : view === 'chosen' ? this.chosenLabel(chosen) : view === 'candidate' ? this.candidate.label
         : view === 'bridge'
         ? `Bridge before clip ${editor.selected + 1}${!entry || entry.status === 'done' ? '' : ' · older take'}`
         : view === 'take' && takeUrl && (layer ? layerEntry : entry)?.status !== 'done'
@@ -6953,6 +8598,7 @@ export class Studio {
       const showStarter = !watch?.running && !takeUrl && !fullUrl && !hasSequence
         && isStarterBlankTimeline(editor?.state, (item) => editor?.statusOf?.(item));
       this.starterCta.hidden = !showStarter;
+      if (this.starterTemplatesRow) this.starterTemplatesRow.hidden = !showStarter;
     }
     this.syncStarterCta();
     this.syncTransport?.();
@@ -6974,12 +8620,134 @@ export class Studio {
     );
   }
 
+  _createSocketSetupBanner(socketName, context) {
+    const copy = OPTIONAL_SOCKET_COPY[socketName] ?? OPTIONAL_SOCKET_COPY.still_image;
+    const callout = el('div', 'h3c-socket-callout');
+    callout.dataset.socket = socketName;
+    callout.hidden = true;
+    const body = el('div', 'h3c-socket-callout-body');
+    const warn = el('span', 'h3c-socket-callout-icon', '⚠');
+    warn.setAttribute('aria-hidden', 'true');
+    const text = el('p', 'h3c-socket-callout-text', formatUnwiredSocketGuidance(socketName, context));
+    body.append(warn, text);
+    const actions = el('div', 'h3c-socket-callout-actions');
+    const revealBtn = button(
+      copy.revealLabel,
+      copy.revealTooltip,
+      () => this.host?.revealOptionalSocket?.(socketName),
+      'h3ct-primary h3c-socket-reveal-btn',
+    );
+    const showAllBtn = button(
+      OPTIONAL_SOCKET_COPY.showAllOptionalLabel,
+      OPTIONAL_SOCKET_COPY.showSocketsTooltip,
+      () => this.host?.revealOptionalSocket?.(socketName, {showAll: true}),
+      'h3c-socket-show-all-btn',
+    );
+    actions.append(revealBtn, showAllBtn);
+    callout.append(body, actions);
+    return callout;
+  }
+
+  syncSocketSetupBanners() {
+    const host = this.host;
+    const canReveal = typeof host?.revealOptionalSocket === 'function';
+    const aiReady = this._hasStarterAi();
+    const hasTextGen = Boolean(host?.hasTextGenerator?.());
+    const hasStillCheck = typeof host?.hasStillImageInput === 'function';
+    const stillWired = hasStillCheck ? Boolean(host.hasStillImageInput()) : true;
+
+    if (this.storySocketBanner) {
+      this.storySocketBanner.hidden = !(canReveal && !aiReady);
+    }
+    if (this.projectTextGeneratorBanner) {
+      this.projectTextGeneratorBanner.hidden = !(canReveal && !hasTextGen);
+    }
+    const prepRoot = host?.editor?.cast?.preparation?.root ?? null;
+    if (this._boundCastPrepRoot !== prepRoot) {
+      if (this._boundCastPrepRoot && this._onCastPrepToggle) {
+        this._boundCastPrepRoot.removeEventListener?.('toggle', this._onCastPrepToggle);
+      }
+      this._boundCastPrepRoot = prepRoot;
+      if (prepRoot) {
+        this._onCastPrepToggle ??= () => this.syncSocketSetupBanners();
+        prepRoot.addEventListener?.('toggle', this._onCastPrepToggle);
+      }
+    }
+    const refPrepOpen = Boolean(prepRoot?.open);
+    if (this.castSocketBanner) {
+      this.castSocketBanner.hidden = !(canReveal && hasStillCheck && !stillWired && !refPrepOpen);
+    }
+    if (this.referencesSocketBanner) {
+      this.referencesSocketBanner.hidden = !(canReveal && hasStillCheck && !stillWired);
+    }
+    this._storyAiControls?.syncBackendReveal?.();
+  }
+
   syncStarterCta() {
     const aiReady = this._hasStarterAi();
     const hasCast = this._hasStarterCastContext();
+    const readOnly = Boolean(this.host?.editor?.readOnly?.length);
     if (this.starterStoryBtn) this.starterStoryBtn.hidden = !aiReady;
     if (this.starterCastBtn) this.starterCastBtn.hidden = !hasCast;
     if (this.emptyInspectorStoryBtn) this.emptyInspectorStoryBtn.hidden = !aiReady;
+    for (const card of this.starterTemplateCards ?? []) card.disabled = readOnly;
+    for (const btn of this.emptyInspectorTemplateBtns ?? []) btn.disabled = readOnly;
+    this.syncSocketSetupBanners();
+  }
+
+  applyStarterTemplate(templateId) {
+    const editor = this.host?.editor;
+    if (!editor || editor.readOnly?.length) return false;
+    if (editor.promptDraftsReady?.() === false) return false;
+    const template = getStarterTemplate(templateId);
+    if (!template) return false;
+    const context = this.host?.context?.() ?? 0;
+    this.host?.undoStep?.();
+    const reuseBlankFirst = editor.state.boxes.length === 1
+      && isStarterBlankTimeline(editor.state, (item) => editor?.statusOf?.(item));
+    const firstIndex = reuseBlankFirst ? 0 : editor.state.boxes.length;
+    const affectedTracks = new Set();
+    for (let i = 0; i < template.clips.length; i++) {
+      const clipDef = template.clips[i];
+      const isCut = i > 0 && Boolean(clipDef.cut);
+      let box;
+      let boxIdx;
+      if (i === 0 && reuseBlankFirst) {
+        boxIdx = 0;
+        box = editor.state.boxes[0];
+        box.cut = false;
+        box.frames = snapFrames(clipDef.frames, true, context);
+      } else {
+        boxIdx = addBox(editor.state, context, clipDef.frames);
+        box = editor.state.boxes[boxIdx];
+        if (isCut) box.cut = true;
+        box.frames = snapFrames(clipDef.frames, boxIdx === 0 || Boolean(box.cut), context);
+      }
+      if (box.track) affectedTracks.add(box.track);
+      const {prompt_spec, prompt} = buildStarterClipSpec(clipDef);
+      box.prompt_spec = prompt_spec;
+      box.prompt = prompt;
+      if ((clipDef.spec?.shot?.dialogue?.length ?? 0) > 0) box.dialogue = 'manual';
+      else delete box.dialogue;
+    }
+    if (tracks.enabled(editor.state)) {
+      if (affectedTracks.size) {
+        for (const trackId of affectedTracks) {
+          tracks.resolveOverlaps(editor.state, { trackId, duration: (_, j) => visibleFrames(editor.state, j) });
+        }
+      } else {
+        tracks.resolveOverlaps(editor.state, { duration: (_, j) => visibleFrames(editor.state, j) });
+      }
+    }
+    editor.selected = firstIndex;
+    editor.selectionAnchor = firstIndex;
+    const firstBox = editor.state.boxes[firstIndex];
+    editor.selectedIds = firstBox ? new Set([firstBox.id]) : new Set();
+    editor.commit?.();
+    this.host?.undoStep?.();
+    this.inspect({ kind: 'clip', box: firstBox?.id ?? null, reveal: true });
+    editor.focusClipPrompt?.();
+    return true;
   }
 
   startWritingClip1() {
@@ -7028,13 +8796,222 @@ export class Studio {
     return number ? `${prefix} · take ${number}` : `${prefix} · ${chosen.label.replace(/^.*?take /i, 'take ')}`;
   }
 
-  // Switch keeps the moment: the other take starts where this one is, playing if this one was.
+  _activeTakeVideoFor(chosen, box = null) {
+    const editor = this.host?.editor;
+    if (!chosen || !editor) return null;
+    if (chosen.patch) {
+      const pList = this.patchInspector?.takesPanel?.list;
+      const patchInUse = pList?.patch === chosen.patch ? pList.found?.patch?.in_use?.video : null;
+      const raw = patchInUse ?? chosen.inUseVideo ?? null;
+      return raw?.file ?? (raw?.filename ? raw : null);
+    }
+    if (chosen.bridge) {
+      const bEntry = editor.bridgeStatusOf?.(chosen.box);
+      const raw = bEntry?.video ?? chosen.inUseVideo ?? null;
+      return raw?.file ?? (raw?.filename ? raw : null);
+    }
+    const targetBox = box && box.id === chosen.box ? box
+      : editor.state?.boxes?.find((item) => item.id === chosen.box) ?? box;
+    const entry = targetBox ? editor.statusOf?.(targetBox) : null;
+    const layer = editor.pickedLayer?.();
+    const layerEntry = layer ? entry?.videos?.find((video) => video.id === layer.id) ?? null : null;
+    const raw = (layer ? layerEntry?.video?.file : null)
+      ?? entry?.stack?.file ?? entry?.video?.file ?? (entry?.video?.filename ? entry.video : null)
+      ?? chosen.inUseVideo ?? null;
+    return raw?.file ?? (raw?.filename ? raw : null);
+  }
+
+  _findComparedTakeRecord(chosen = this.chosen) {
+    const editor = this.host?.editor;
+    if (!chosen || !editor) return null;
+    const panel = chosen.patch ? this.patchInspector?.takesPanel : editor.takes;
+    if (!panel) return null;
+    const section = chosen.patch ? panel.patchSection : (chosen.bridge ? panel.bridgeSection : panel.boxSection);
+    const list = panel.list;
+    const part = chosen.patch
+      ? (list?.box === chosen.box && list?.patch === chosen.patch ? list.found?.patch : null)
+      : (list?.box === chosen.box ? list.found?.[chosen.bridge ? 'bridge' : 'box'] : null);
+    const takes = part?.takes ?? [];
+    const matched = takes.find((item) => (chosen.take && item.folder === chosen.take)
+      || (chosen.created && item.created === chosen.created)
+      || (item.video && chosen.video
+        && item.video.filename === chosen.video.filename
+        && item.video.subfolder === chosen.video.subfolder
+        && item.video.type === chosen.video.type)) ?? null;
+    return matched && section ? {panel, section, take: matched} : null;
+  }
+
+  _canUseComparedTake(chosen = this.chosen) {
+    const editor = this.host?.editor;
+    if (!chosen || !editor) return false;
+    if (editor.readOnly?.length || editor.host?.projectAttached === true) return false;
+    if (editor.stale || editor.status?.ok !== true || editor.status?.unavailable) return false;
+    const found = this._findComparedTakeRecord(chosen);
+    if (found) return Boolean(found.take.usable);
+    return chosen.usable !== false;
+  }
+
+  _useComparedTakeTitle(chosen = this.chosen) {
+    const editor = this.host?.editor;
+    if (editor?.host?.projectAttached === true) return 'Take activation is disabled while a project is attached';
+    if (editor?.readOnly?.length) return 'This Timeline is read-only';
+    if (editor?.stale || editor?.status?.ok !== true || editor?.status?.unavailable) {
+      return 'Wait for the Timeline’s status to catch up before promoting a take';
+    }
+    const found = this._findComparedTakeRecord(chosen);
+    if (found && !found.take.usable) return `Can’t be used: ${found.take.why ?? 'incompatible take'}`;
+    if (chosen?.usable === false) return chosen.unusableReason || 'This take can’t be promoted to active';
+    return 'Promote Take B to be the active take';
+  }
+
+  _notifyCompare(message) {
+    const text = String(message ?? '').trim();
+    if (!text) return;
+    this._lastCompareNotice = text;
+    if (this.syncNoticeBanner) this.showSyncNotice?.(text);
+  }
+
+  _syncCompareUseButton(chosen = this.chosen) {
+    if (!this.comparePlayer || !chosen) return;
+    this.comparePlayer.updateSources({
+      canUseB: this._canUseComparedTake(chosen),
+      useBTitle: this._useComparedTakeTitle(chosen),
+    });
+  }
+
+  async useComparedTake() {
+    const chosen = this.chosen;
+    const editor = this.host?.editor;
+    if (!chosen || !editor) return false;
+    if (this._activePromoteToken != null && this._activePromoteChosen === chosen) return false;
+    if (!this._canUseComparedTake(chosen)) {
+      this._syncCompareUseButton(chosen);
+      this._notifyCompare(this._useComparedTakeTitle(chosen));
+      return false;
+    }
+
+    let found = this._findComparedTakeRecord(chosen);
+    if (!found) {
+      const panel = chosen.patch ? this.patchInspector?.takesPanel : editor.takes;
+      const canHydrate = chosen.patch
+        ? typeof panel?.askPatch === 'function'
+        : typeof panel?.ask === 'function';
+      if (!panel || !canHydrate) {
+        chosen.usable = false;
+        chosen.unusableReason = 'Take list is unavailable for this clip';
+        this._syncCompareUseButton(chosen);
+        this._notifyCompare('Can’t promote Take B: take list is unavailable.');
+        return false;
+      }
+
+      const token = (this._promoteCompareToken ?? 0) + 1;
+      this._promoteCompareToken = token;
+      this._activePromoteToken = token;
+      this._activePromoteChosen = chosen;
+      this.comparePlayer?.setUseBusy?.(true);
+      let fetchError = null;
+      try {
+        if (chosen.patch) await panel.askPatch(chosen.box, chosen.patch, undefined, undefined, {shield: true});
+        else await panel.ask(chosen.box, undefined, undefined, {shield: true});
+      } catch (err) {
+        fetchError = err?.message ?? String(err);
+      } finally {
+        if (this._activePromoteToken === token) {
+          this._activePromoteToken = null;
+          this._activePromoteChosen = null;
+          this.comparePlayer?.setUseBusy?.(false);
+        }
+      }
+
+      if (this.chosen !== chosen
+        || this._promoteCompareToken !== token
+        || this.view !== 'compare'
+        || this.root?.hidden
+        || this.host?.editor !== editor) {
+        return false;
+      }
+      if (fetchError) {
+        this._syncCompareUseButton(chosen);
+        this._notifyCompare(`Couldn’t load takes to promote Take B: ${fetchError}`);
+        return false;
+      }
+      if (editor.readOnly?.length || editor.host?.projectAttached === true
+        || editor.stale || editor.status?.ok !== true || editor.status?.unavailable) {
+        this._syncCompareUseButton(chosen);
+        this._notifyCompare(this._useComparedTakeTitle(chosen));
+        return false;
+      }
+
+      found = this._findComparedTakeRecord(chosen);
+      if (!found) {
+        const list = panel.list;
+        const listMatches = chosen.patch
+          ? list?.box === chosen.box && list?.patch === chosen.patch
+          : list?.box === chosen.box;
+        const listFailed = !listMatches || list?.found?.ok === false || Boolean(list?.found?.busy);
+        if (listFailed) {
+          const reason = list?.found?.error
+            ? `Couldn’t load take list: ${list.found.error}`
+            : 'Take list is still updating — try Use Take B again in a moment.';
+          this._syncCompareUseButton(chosen);
+          this._notifyCompare(reason);
+          return false;
+        }
+        chosen.usable = false;
+        chosen.unusableReason = 'Take B is no longer available on disk';
+        this._syncCompareUseButton(chosen);
+        this._notifyCompare('Can’t promote Take B: this take is no longer available on disk.');
+        return false;
+      }
+    }
+
+    if (!found.take.usable) {
+      const reason = `Can’t be used: ${found.take.why ?? 'incompatible take'}`;
+      chosen.usable = false;
+      chosen.unusableReason = reason;
+      this._syncCompareUseButton(chosen);
+      this._notifyCompare(`Can’t promote Take B: ${found.take.why ?? 'incompatible take'}.`);
+      return false;
+    }
+
+    const {panel, section, take} = found;
+    panel.askUse(section, take);
+    if (section.confirm) {
+      if (!this.chosen?.patch) {
+        this.host?.editor?.setTab?.('takes');
+        this.setInspectorVisible?.(true);
+      }
+    }
+    return true;
+  }
+
+  // Switch enters or exits A/B comparison while keeping the current timestamp and playing state.
   switchTake() {
-    const video = this.activeVideo();
-    this.resumeAt = video ? {time: video.currentTime, playing: !video.paused} : null;
-    if (this.view !== 'chosen') return this.setView('chosen');
-    if (this.chosen.bridge) this.bridgeBox = this.chosen.box;
-    this.setView(this.chosen.bridge ? 'bridge' : 'take');
+    const active = this.activePlayer();
+    const media = this._mediaOf(active);
+    this.resumeAt = media ? {time: media.currentTime || 0, playing: !media.paused} : null;
+    if (this.view === 'compare') {
+      const back = this._compareReturnView === 'chosen' ? 'chosen'
+        : this.chosen?.bridge ? 'bridge' : 'take';
+      if (back === 'bridge' && this.chosen?.box) this.bridgeBox = this.chosen.box;
+      return this.setView(back);
+    }
+    if (!this.chosen) return;
+    this._compareReturnView = this.view === 'chosen' ? 'chosen' : this.chosen.bridge ? 'bridge' : 'take';
+    this.setView('compare');
+  }
+
+  _cancelComparePromotion() {
+    this._promoteCompareToken = (this._promoteCompareToken ?? 0) + 1;
+    this._activePromoteToken = null;
+    this._activePromoteChosen = null;
+    this.comparePlayer?.setUseBusy?.(false);
+  }
+
+  exitCompare() {
+    this._cancelComparePromotion();
+    if (this.view !== 'compare') return;
+    this.switchTake();
   }
 
   // Before a take's files move, the player lets go of its video, which Windows would otherwise keep from moving.
@@ -7066,7 +9043,7 @@ export class Studio {
     if (detail.action === 'delete') {
       if (detail.scope === 'take') return detail.take ? this._chosenMatchesTake(detail.take) : true;
       if (detail.scope === 'other') return sameOwner;
-      if (detail.scope === 'unusable') return true;
+      if (detail.scope === 'unusable' || detail.scope === 'unused') return true;
       if (detail.scope === 'current') return false;
       return true;
     }
@@ -7080,8 +9057,16 @@ export class Studio {
     const active = this.activePlayer();
     if (!active) return false;
     const mutatesSavedOnly = detail.action === 'delete'
-      && ['take', 'other', 'unusable'].includes(detail.scope);
+      && ['take', 'other', 'unusable', 'unused'].includes(detail.scope);
     if (active.kind === 'sequence') return !mutatesSavedOnly;
+    if (active.kind === 'compare') {
+      if (this._takeChangeAffectsChosen(detail)) return true;
+      const sameOwner = this.chosen
+        && (!detail.boxId || detail.boxId === this.chosen.box)
+        && Boolean(this.chosen.bridge) === Boolean(detail.bridge)
+        && (this.chosen.patch ?? null) === (detail.patchId ?? null);
+      return Boolean(sameOwner && !mutatesSavedOnly);
+    }
     const shownView = active.video.dataset?.view || this.view;
     const shownBox = active.video.dataset?.box || null;
     if (shownView === 'full') return !mutatesSavedOnly;
@@ -7117,7 +9102,16 @@ export class Studio {
       if (typeof prevPlayer.destroy === 'function') prevPlayer.destroy();
       else prevPlayer.release?.();
     }
-    if (!keepSequence || this.screen.firstElementChild !== prevPlayer.root) {
+    const prevCompare = this.comparePlayer;
+    const keepCompare = Boolean(prevCompare?.root && nodes.length === 1 && nodes[0] === prevCompare.root);
+    if (prevCompare && !keepCompare) {
+      this.comparePlayer = null;
+      if (typeof prevCompare.destroy === 'function') prevCompare.destroy();
+      else prevCompare.release?.();
+    }
+    const keptExisting = (keepSequence && this.screen.firstElementChild === prevPlayer.root)
+      || (keepCompare && this.screen.firstElementChild === prevCompare.root);
+    if (!keptExisting) {
       for (const video of this.screen.querySelectorAll('video:not(.h3cx-live)')) {
         video.pause();
         video.removeAttribute('src');
@@ -7125,6 +9119,7 @@ export class Studio {
       }
       this.screen.replaceChildren(...nodes);
     }
+    this.transport?.setAudioMeterAvailable?.(Boolean(keepSequence));
     if (!this.host?.editor?.state?.boxes?.length) this.host?.editor?.setPlayhead?.(null);
     this.syncTransport?.();
   }
@@ -7134,7 +9129,8 @@ export class Studio {
   timelineFrameOf(target) {
     const editor = this.host?.editor;
     if (!editor || !target) return null;
-    const media = target?.kind === 'sequence' ? target.player : target?.kind === 'video' ? target.video : target;
+    const media = (target?.kind === 'sequence' || target?.kind === 'compare') ? target.player
+      : target?.kind === 'video' ? target.video : target;
     if (!media) return null;
     if (media === this.sequencePlayer || media?.playlist) {
       const clock = media.playlist?.clock?.length
@@ -7148,9 +9144,9 @@ export class Studio {
       return timelineFrame(clock, time);
     }
     const index = editor.state.boxes.findIndex((box) => box.id === media.dataset?.box);
-    if (index < 0 || !['take', 'chosen', 'bridge'].includes(view)) return null;
+    if (index < 0 || !['take', 'chosen', 'compare', 'bridge'].includes(view)) return null;
     const start = boxStart(editor.state, index);
-    if (view === 'bridge') {
+    if (view === 'bridge' || (view === 'compare' && media.dataset?.bridge === '1')) {
       const bridge = editor.state.bridges?.find((item) => item.before === media.dataset?.box);
       if (bridge?.mode === 'edit' && Number.isFinite(bridge.left)) {
         const span = Math.max(0, (Number(bridge.left) || 0) + (Number(bridge.right) || 0));
@@ -7165,8 +9161,9 @@ export class Studio {
   }
 
   syncPlayhead(target) {
-    const media = target?.kind === 'sequence' ? target.player : target?.kind === 'video' ? target.video : target;
-    const node = media === this.sequencePlayer || media?.root ? media.root : media;
+    const media = (target?.kind === 'sequence' || target?.kind === 'compare') ? target.player
+      : target?.kind === 'video' ? target.video : target;
+    const node = (media === this.sequencePlayer || media === this.comparePlayer || media?.root) ? media.root : media;
     if (!node || this.screen.firstElementChild !== node) return;
     this.host?.editor.setPlayhead?.(this.timelineFrameOf(media));
     if (!this.host?.editor?.onPlayheadChange) this.syncTransport?.();
@@ -7186,6 +9183,21 @@ export class Studio {
       return;
     }
     const active = this.activePlayer();
+    if (active?.kind === 'compare' && active.player?.dataset?.bridge !== '1') {
+      const player = active.player;
+      const index = editor.state.boxes.findIndex((box) => box.id === player.dataset?.box);
+      if (index >= 0) {
+        const start = boxStart(editor.state, index);
+        const box = editor.state.boxes[index];
+        const visible = visibleFrames(editor.state, index);
+        const at = takeVideoSeconds(start, visible, box.trim_in ?? 0, frame, { trimmed: player.dataset?.stacked === '1', fps: FPS });
+        if (at != null) {
+          player.seek(at);
+          this.syncPlayhead(player);
+          return;
+        }
+      }
+    }
     if (active?.kind === 'video' && ['take', 'chosen'].includes(active.video.dataset.view)) {
       const shown = active.video;
       const index = editor.state.boxes.findIndex((box) => box.id === shown.dataset.box);
@@ -7281,13 +9293,19 @@ export class Studio {
         width,
         height,
         loop: this.effectiveLoopPlayback('full'),
+        playbackRate: this._effectivePlaybackRate(),
         onTimeUpdate: () => {
           if (!player._region && this._clearRegionPlayback) this._clearRegionPlayback();
           this.syncPlayhead(player);
         },
+        onAudioLevel: (level) => {
+          this.transport?.updateAudioLevel?.(level);
+        },
         onPlayStateChange: (playing) => {
           if (!playing) {
+            const wasShuttle = (this.shuttleSpeed ?? 0) > 1;
             if ((this.shuttleSpeed ?? 0) > 0) this.shuttleSpeed = 0;
+            if (wasShuttle) player.playbackRate = this._effectivePlaybackRate();
             if (!player._region && this._clearRegionPlayback) this._clearRegionPlayback();
           }
           this.syncTransport?.();
@@ -7295,7 +9313,7 @@ export class Studio {
         onEnded: () => {
           this._stopReverseShuttle?.();
           this.shuttleSpeed = 0;
-          player.playbackRate = 1;
+          player.playbackRate = this._effectivePlaybackRate();
           this.syncTransport?.();
         },
       });
@@ -7316,6 +9334,72 @@ export class Studio {
       if (resume.playing || autoPlay) player.play();
     } else if (autoPlay) {
       player.play();
+    }
+    if (mountedFresh || resume) this.syncPlayhead(player);
+    return player;
+  }
+
+  showCompare(srcA, srcB, {chosen = null, boxId = '', stacked = false, canUseB = true, useBTitle = ''} = {}) {
+    const resume = this.resumeAt;
+    this.resumeAt = null;
+    const labelA = chosen?.inUseLabel || 'A · Active';
+    const labelB = chosen ? `B · ${this.chosenLabel(chosen)}` : 'B · Saved';
+    const dataset = {
+      view: 'compare',
+      box: boxId,
+      bridge: chosen?.bridge ? '1' : '',
+      stacked: stacked ? '1' : '',
+    };
+    let player = this.comparePlayer;
+    let mountedFresh = false;
+    if (!player || this.screen.firstElementChild !== player.root) {
+      player = new ComparePlayer({
+        srcA,
+        srcB,
+        labelA,
+        labelB,
+        layout: this._compareLayout ?? 'wipe',
+        wipe: this._compareWipe ?? 50,
+        audioSource: this._compareAudio ?? 'a',
+        swapped: Boolean(this._compareSwapped),
+        canUseB,
+        useBTitle,
+        dataset,
+        onTimeChange: () => this.syncPlayhead(player),
+        onStateChange: () => {
+          const wasShuttle = (this.shuttleSpeed ?? 0) > 0;
+          if (player.paused && wasShuttle) {
+            this.shuttleSpeed = 0;
+            player.playbackRate = this._effectivePlaybackRate();
+          }
+          this.syncTransport?.();
+        },
+        onUseTakeB: () => this.useComparedTake(),
+        onExit: () => this.exitCompare(),
+        onLayoutChange: (layout) => { this._compareLayout = layout; },
+        onAudioChange: (audio) => { this._compareAudio = audio; },
+        onSwapChange: (swapped) => { this._compareSwapped = swapped; },
+        onWipeChange: (wipe) => { this._compareWipe = wipe; },
+      });
+      this.comparePlayer = player;
+      this.setScreen(player.root);
+      mountedFresh = true;
+    } else {
+      player.updateSources({srcA, srcB, labelA, labelB, canUseB, useBTitle, dataset});
+    }
+    this.syncVideoLoop(player);
+    const preservingForwardShuttle = !mountedFresh && !player.paused && (this.shuttleSpeed ?? 0) >= 1;
+    if (!preservingForwardShuttle) {
+      const hadShuttle = (this.shuttleSpeed ?? 0) !== 0;
+      if (mountedFresh && (this.shuttleSpeed ?? 0) < 0) this._stopReverseShuttle?.();
+      const resetShuttle = (mountedFresh && hadShuttle) || (this.shuttleSpeed ?? 0) > 0;
+      if (resetShuttle) this.shuttleSpeed = 0;
+      player.playbackRate = this._effectivePlaybackRate();
+      if (resetShuttle) this.syncTransport?.();
+    }
+    if (resume) {
+      player.seek(Number.isFinite(resume.time) ? resume.time : 0);
+      if (resume.playing) player.play();
     }
     if (mountedFresh || resume) this.syncPlayhead(player);
     return player;
@@ -7356,8 +9440,11 @@ export class Studio {
       return;
     }
     const video = el('video');
+    const baseRate = this._effectivePlaybackRate();
     video.controls = true;
     video.preload = 'metadata';
+    video.defaultPlaybackRate = baseRate;
+    video.playbackRate = baseRate;
     video.src = src;
     Object.assign(video.dataset, {view: shown.view ?? '', box: shown.box ?? '', stacked: shown.stacked ?? ''});
     this.syncVideoLoop(video);
@@ -7365,13 +9452,15 @@ export class Studio {
     const sync = () => this.syncPlayhead(video);
     for (const type of ['loadedmetadata', 'timeupdate', 'seeking', 'seeked']) video.addEventListener(type, sync);
     video.addEventListener('pause', () => {
+      const wasShuttle = (this.shuttleSpeed ?? 0) > 1;
       if ((this.shuttleSpeed ?? 0) > 0) this.shuttleSpeed = 0;
+      if (wasShuttle) video.playbackRate = this._effectivePlaybackRate();
       this.syncTransport?.();
     });
     video.addEventListener('ended', () => {
       this._stopReverseShuttle?.();
       this.shuttleSpeed = 0;
-      video.playbackRate = 1;
+      video.playbackRate = this._effectivePlaybackRate();
       this.syncTransport?.();
     });
     video.addEventListener('ratechange', () => this.syncTransport?.());

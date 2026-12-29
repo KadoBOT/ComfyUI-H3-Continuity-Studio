@@ -621,7 +621,7 @@ test('All new NLE & palette hotkeys are strictly ignored inside editable fields,
     otherDialog.remove();
   }
 
-  // 3) On Focus pages (e.g. Story), transport hotkeys do not move hidden playhead, while `?` opens Command Palette
+  // 3) On Focus pages (e.g. Story), transport hotkeys do not move hidden playhead, while `Ctrl+/` opens Command Palette
   studio.openFocus('story');
   for (const [key, opts] of hotkeys.slice(0, 9)) {
     const ev = makeKeyEvent(key, studio.root, opts);
@@ -629,7 +629,7 @@ test('All new NLE & palette hotkeys are strictly ignored inside editable fields,
     assert.equal(ev.defaultPrevented, false, `Transport key '${key}' must not fire on Story focus page`);
     assert.equal(editor.playheadFrame, 30);
   }
-  const openPaletteOnStory = makeKeyEvent('?', studio.root, { shiftKey: true, code: 'Slash' });
+  const openPaletteOnStory = makeKeyEvent('/', studio.root, { ctrlKey: true, code: 'Slash' });
   studio.key(openPaletteOnStory);
   assert.equal(openPaletteOnStory.defaultPrevented, true);
   assert.equal(studio.shortcutsModal.isOpen, true);
@@ -657,11 +657,11 @@ test('ShortcutsModal (? / Ctrl+/ / Cmd+/ / header button): capture-phase Escape 
     },
   });
 
-  // 1) Header `?` trigger button is mounted in `studio.bar` outside `studio.projectActions`
-  assert.ok(studio.shortcutsButton, 'Studio header exposes `?` shortcuts button');
-  assert.equal(studio.shortcutsButton.parentNode, studio.bar);
-  assert.equal(studio.projectActions.contains(studio.shortcutsButton), false);
-  studio.shortcutsButton.click();
+  // 1) Header Command Palette trigger button is mounted in `studio.bar` outside `studio.projectActions`
+  assert.ok(studio.commandPaletteButton, 'Studio header exposes command palette button');
+  assert.equal(studio.commandPaletteButton.parentNode, studio.bar);
+  assert.equal(studio.projectActions.contains(studio.commandPaletteButton), false);
+  studio.commandPaletteButton.click();
   assert.equal(studio.shortcutsModal.isOpen, true);
   assert.equal(document.activeElement, studio.shortcutsModal.searchInput);
 
@@ -722,7 +722,7 @@ test('ShortcutsModal (? / Ctrl+/ / Cmd+/ / header button): capture-phase Escape 
   assert.deepEqual(editor.activeRange(), { inFrame: 10, outFrame: 30 }, 'Command palette seam loop preserves [In, Out]');
 
   // 4) ArrowDown / ArrowUp selection + Click-to-execute + Empty-state rendering
-  studio.key(makeKeyEvent('?', studio.root, { shiftKey: true, code: 'Slash' }));
+  studio.key(makeKeyEvent('/', studio.root, { ctrlKey: true, code: 'Slash' }));
   assert.equal(studio.shortcutsModal.isOpen, true);
   const firstActive = studio.shortcutsModal.activeId;
   document.dispatchEvent(makeKeyEvent('ArrowDown', studio.shortcutsModal.searchInput));
@@ -913,15 +913,15 @@ test('Inserted bridge seam loop, exported full_video MP4 seam loop fallback, and
   editor.destroy();
 });
 
-test('Studio mobile -> desktop resize preserves shortcutsButton (?) at the far right end of top bar', async () => {
+test('Studio mobile -> desktop resize preserves commandPaletteButton at the far right end of top bar', async () => {
   const doc = {
     version: 1,
     boxes: [{ id: 'a', frames: 73, cut: true, prompt: 'Clip A.', seed: 1 }],
   };
   const { studio, editor } = await makeStudioHarness(doc);
 
-  // Initial desktop order: [..., projectActions, exportNleButton, shortcutsButton]
-  assert.equal(studio.bar.children.at(-1), studio.shortcutsButton);
+  // Initial desktop order: [..., projectActions, exportNleButton, commandPaletteButton]
+  assert.equal(studio.bar.children.at(-1), studio.commandPaletteButton);
   assert.equal(studio.bar.children.at(-2), studio.exportNleButton);
 
   // Switch to mobile (`projectActions` moves into `mobileMore`), then back to desktop (`bar`)
@@ -933,7 +933,7 @@ test('Studio mobile -> desktop resize preserves shortcutsButton (?) at the far r
   studio.renderMobile();
   assert.equal(studio.projectActions.parentNode, studio.bar);
   assert.equal(studio.bar.children.at(-2), studio.exportNleButton);
-  assert.equal(studio.bar.children.at(-1), studio.shortcutsButton, '? button remains at far right after mobile->desktop resize');
+  assert.equal(studio.bar.children.at(-1), studio.commandPaletteButton, 'command palette button remains at far right after mobile->desktop resize');
 
   studio.giveBack();
   editor.destroy();

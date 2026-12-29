@@ -527,6 +527,489 @@ class FrameExtractionTest(unittest.TestCase):
             self.assertLess(r, 80)
 
 
+class PinnedTakesAndTrimsTest(unittest.TestCase):
+    @staticmethod
+    def _write_safetensors_take(directory, entry):
+        from safetensors.torch import save_file
+        path = os.path.join(directory, entry["stem"] + ".safetensors")
+        save_file({"latent": torch.zeros((1,), dtype=torch.float32)}, path, metadata={"h3c": json.dumps(entry)})
+        return path
+
+    def test_pinned_source_take_resolves_archived_take_and_passes_resolve_pin(self):
+        from h3_continuity import stills, takes
+
+        with tempfile.TemporaryDirectory() as root:
+            seq_name = "seq_pinned"
+            folder = os.path.join(root, seq_name)
+            take_rel = "takes/2026-12-01T10-00-00"
+            take_dir = os.path.join(folder, take_rel)
+            os.makedirs(take_dir, exist_ok=True)
+
+            # Archived earlier take (red)
+            archived_entry = _segment_entry(1, "b1", frames=22, created="2026-12-01T10:00:00", layout="lay_old")
+            self._write_safetensors_take(take_dir, archived_entry)
+            _save_png(os.path.join(take_dir, "seg_0001_last.png"), (220, 20, 20))
+            red_frames = torch.zeros((22, 16, 16, 3), dtype=torch.float32)
+            red_frames[:, :, :, 0] = 1.0
+            media.write_segment_video(os.path.join(take_dir, "seg_0001.mp4"), red_frames, fps=24.0, crf=0)
+
+            # Active newer take in manifest (green)
+            newer_entry = _segment_entry(1, "b1", frames=22, created="2026-12-01T10:05:00", layout="lay_new")
+            self._write_safetensors_take(folder, newer_entry)
+            _save_png(os.path.join(folder, "seg_0001_last.png"), (20, 220, 20))
+            green_frames = torch.zeros((22, 16, 16, 3), dtype=torch.float32)
+            green_frames[:, :, :, 1] = 1.0
+            media.write_segment_video(os.path.join(folder, "seg_0001.mp4"), green_frames, fps=24.0, crf=0)
+
+            manifest = {"name": seq_name, "segments": [newer_entry]}
+            with open(os.path.join(folder, "manifest.json"), "w", encoding="utf-8") as fh:
+                json.dump(manifest, fh)
+
+            doc = document([
+                box("b1", 22, "Clip 1.", cut=True, source_take="2026-12-01T10:00:00"),
+                box("b2", 22, "Clip 2.", cut=True, memory="scene_tail"),
+            ])
+            parsed = rules.parse(json.dumps(doc))
+
+            # 1. Resolves archived take from takes/ with directory-scoped paths and stamps
+            plan = still_continuity.resolve(parsed, 1, {"kind": "first"}, manifest=manifest, folder=folder)
+            self.assertTrue(plan["active"])
+            self.assertEqual(plan["missing"], [])
+            self.assertEqual(len(plan["sources"]), 2)
+            mid_src, close_src = plan["sources"]
+            for src in (mid_src, close_src):
+                self.assertEqual(src["pin"]["created"], "2026-12-01T10:00:00")
+                self.assertEqual(src["video_path"], os.path.join(take_dir, "seg_0001.mp4"))
+                self.assertIsNotNone(src["pin"]["latent_stamp"])
+                self.assertIsNotNone(src["pin"]["pixel_stamp"])
+            self.assertEqual(close_src["file"], os.path.join(take_dir, "seg_0001_last.png"))
+            self.assertTrue(close_src["closing"])
+            self.assertTrue(close_src["pin"]["closing"])
+
+            # Pixel extraction reads archived take (red), not active newer take (green)
+            img = still_continuity.extract_frame_image(close_src, folder)
+            self.assertIsNotNone(img)
+            self.assertEqual(img.getpixel((8, 8)), (220, 20, 20))
+
+            # stills.resolve_pin accepts the archived take pin with original_latent conditioning
+            body = {"name": seq_name, "timeline": json.dumps(doc), "box": "b2"}
+            with mock.patch.object(stills.continuity, "sequences_root", return_value=root):
+                resolved = stills.resolve_pin(body, close_src["pin"])
+            self.assertEqual(resolved["conditioning"], "original_latent")
+            self.assertEqual(os.path.realpath(resolved["folder"]), os.path.realpath(take_dir))
+            self.assertEqual(resolved["entry"]["created"], "2026-12-01T10:00:00")
+
+            # 2. Caller-provided saved_takes is reused without scanning takes/ again
+            preloaded = takes.saved_takes(folder)
+            with mock.patch.object(takes, "saved_takes", side_effect=AssertionError("should not rescan takes/")):
+                plan_cached = still_continuity.resolve(
+                    parsed, 1, {"kind": "first"}, manifest=manifest, folder=folder, saved_takes=preloaded
+                )
+            self.assertEqual(plan_cached["sources"][1]["pin"]["created"], "2026-12-01T10:00:00")
+
+    def test_pinned_source_take_resolves_from_manifest_sections(self):
+        from h3_continuity import stills
+
+        with tempfile.TemporaryDirectory() as root:
+            seq_name = "seq_sections"
+            folder = os.path.join(root, seq_name)
+            os.makedirs(folder, exist_ok=True)
+
+            patch_entry = {
+                "patch": "p1",
+                "box": "b1",
+                "stem": "patch@p1",
+                "frames": 22,
+                "context_frames": 0,
+                "created": "2026-12-01T11:00:00",
+                "video": {"file": "patch@p1.mp4", "fps": 24.0, "width": 16, "height": 16, "frames": 22},
+                "timeline": {"box": "b1", "layout": "lay_p1"},
+            }
+            layer_entry = {
+                "layer": "b1_alt",
+                "stem": "layer@b1_alt",
+                "frames": 22,
+                "context_frames": 0,
+                "created": "2026-12-01T11:30:00",
+                "video": {"file": "layer@b1_alt.mp4", "fps": 24.0, "width": 16, "height": 16, "frames": 22},
+                "timeline": {"box": "b1", "layout": "lay_l1"},
+            }
+            newer_seg = _segment_entry(1, "b1", frames=39, created="2026-12-01T12:00:00", layout="lay_seg")
+            frames_22 = torch.zeros((22, 16, 16, 3), dtype=torch.float32)
+            for entry in (patch_entry, layer_entry):
+                self._write_safetensors_take(folder, entry)
+                media.write_segment_video(os.path.join(folder, entry["video"]["file"]), frames_22, fps=24.0, crf=0)
+
+            manifest = {
+                "name": seq_name,
+                "segments": [newer_seg],
+                "patches": [patch_entry],
+                "layers": [layer_entry],
+            }
+            with open(os.path.join(folder, "manifest.json"), "w", encoding="utf-8") as fh:
+                json.dump(manifest, fh)
+
+            # 1. Active manifest["patches"] take passes still_continuity.resolve, stills.resolve_pin, and explicit_source
+            doc_patch = document([
+                box("b1", 39, "Clip 1.", cut=True, source_take="2026-12-01T11:00:00"),
+                box("b2", 22, "Clip 2.", cut=True, memory="scene_tail"),
+            ])
+            parsed_patch = rules.parse(json.dumps(doc_patch))
+            plan_patch = still_continuity.resolve(parsed_patch, 1, {"kind": "first"}, manifest=manifest, folder=folder)
+            self.assertTrue(plan_patch["active"])
+            self.assertEqual(plan_patch["missing"], [])
+            patch_pin = plan_patch["sources"][-1]["pin"]
+            self.assertEqual(patch_pin["created"], "2026-12-01T11:00:00")
+            self.assertEqual(plan_patch["sources"][-1]["frame"], 21)
+
+            body_patch = {"name": seq_name, "timeline": json.dumps(doc_patch), "box": "b2"}
+            with mock.patch.object(stills.continuity, "sequences_root", return_value=root):
+                resolved_patch = stills.resolve_pin(body_patch, patch_pin)
+            self.assertEqual(resolved_patch["conditioning"], "original_latent")
+            self.assertEqual(resolved_patch["entry"]["created"], "2026-12-01T11:00:00")
+            self.assertEqual(resolved_patch["entry"]["patch"], "p1")
+
+            explicit_plan = still_continuity.resolve(
+                parsed_patch, 1, {"kind": "first"}, manifest=manifest, folder=folder, explicit_source=patch_pin
+            )
+            self.assertTrue(explicit_plan["active"])
+            self.assertEqual(explicit_plan["sources"][0]["pin"]["created"], "2026-12-01T11:00:00")
+
+            # 2. Active manifest["layers"] take pinned via source_take also passes stills.resolve_pin
+            doc_layer = document([
+                box("b1", 39, "Clip 1.", cut=True, source_take="2026-12-01T11:30:00"),
+                box("b2", 22, "Clip 2.", cut=True, memory="scene_tail"),
+            ])
+            parsed_layer = rules.parse(json.dumps(doc_layer))
+            plan_layer = still_continuity.resolve(parsed_layer, 1, {"kind": "first"}, manifest=manifest, folder=folder)
+            layer_pin = plan_layer["sources"][-1]["pin"]
+            self.assertEqual(layer_pin["created"], "2026-12-01T11:30:00")
+
+            body_layer = {"name": seq_name, "timeline": json.dumps(doc_layer), "box": "b2"}
+            with mock.patch.object(stills.continuity, "sequences_root", return_value=root):
+                resolved_layer = stills.resolve_pin(body_layer, layer_pin)
+            self.assertEqual(resolved_layer["conditioning"], "original_latent")
+            self.assertEqual(resolved_layer["entry"]["created"], "2026-12-01T11:30:00")
+            self.assertEqual(resolved_layer["entry"]["layer"], "b1_alt")
+
+    def test_stills_sources_excludes_active_manifest_patches_and_layers(self):
+        from h3_continuity import stills
+
+        with tempfile.TemporaryDirectory() as root:
+            seq_name = "seq_sources_scope"
+            folder = os.path.join(root, seq_name)
+            os.makedirs(folder, exist_ok=True)
+
+            seg_entry = _segment_entry(1, "b1", frames=39, created="2026-12-01T10:00:00", layout="lay_seg")
+            patch_entry = {
+                "patch": "p1",
+                "stem": "patch_0001",
+                "frames": 15,
+                "context_frames": 0,
+                "created": "2026-12-01T11:00:00",
+                "video": {"file": "patch_0001.mp4", "fps": 24.0, "width": 64, "height": 64, "frames": 15},
+                "timeline": {"box": "b1", "layout": "lay_patch"},
+            }
+            layer_entry = {
+                "layer": "b1_alt",
+                "stem": "layer@b1_alt",
+                "frames": 39,
+                "context_frames": 0,
+                "created": "2026-12-01T11:30:00",
+                "video": {"file": "layer@b1_alt.mp4", "fps": 24.0, "width": 64, "height": 64, "frames": 39},
+                "timeline": {"box": "b1", "layout": "lay_layer"},
+            }
+            for entry in (seg_entry, patch_entry, layer_entry):
+                self._write_safetensors_take(folder, entry)
+
+            manifest = {
+                "name": seq_name,
+                "segments": [seg_entry],
+                "patches": [patch_entry],
+                "layers": [layer_entry],
+            }
+            with open(os.path.join(folder, "manifest.json"), "w", encoding="utf-8") as fh:
+                json.dump(manifest, fh)
+
+            doc = document([
+                box("b1", 39, "Clip 1.", cut=True),
+                box("b2", 22, "Clip 2.", cut=False),
+            ])
+            body = {"name": seq_name, "timeline": json.dumps(doc), "box": "b2", "target": {"kind": "first"}}
+            with mock.patch.object(stills.continuity, "sequences_root", return_value=root):
+                res = stills.sources(body)
+            self.assertTrue(res["ok"])
+            self.assertEqual([c["created"] for c in res["choices"]], ["2026-12-01T10:00:00"])
+            self.assertIsNotNone(res["suggested"])
+            self.assertEqual(res["suggested"]["created"], "2026-12-01T10:00:00")
+
+            # Without any segments, active patches/layers alone must not appear as main-box choices or suggested
+            manifest_no_seg = {
+                "name": seq_name,
+                "segments": [],
+                "patches": [patch_entry],
+                "layers": [layer_entry],
+            }
+            with open(os.path.join(folder, "manifest.json"), "w", encoding="utf-8") as fh:
+                json.dump(manifest_no_seg, fh)
+            with mock.patch.object(stills.continuity, "sequences_root", return_value=root):
+                res_empty = stills.sources(body)
+            self.assertTrue(res_empty["ok"])
+            self.assertEqual(res_empty["choices"], [])
+            self.assertIsNone(res_empty["suggested"])
+
+    def test_split_clip_source_take_passes_resolve_pin_and_explicit_pin(self):
+        from h3_continuity import stills
+
+        with tempfile.TemporaryDirectory() as root:
+            seq_name = "seq_split"
+            folder = os.path.join(root, seq_name)
+            os.makedirs(folder, exist_ok=True)
+
+            orig_entry = _segment_entry(1, "b1", frames=39, created="2026-12-01T10:00:00", layout="lay_orig")
+            self._write_safetensors_take(folder, orig_entry)
+            frames = torch.zeros((39, 16, 16, 3), dtype=torch.float32)
+            media.write_segment_video(os.path.join(folder, "seg_0001.mp4"), frames, fps=24.0, crf=0)
+
+            manifest = {"name": seq_name, "segments": [orig_entry]}
+            with open(os.path.join(folder, "manifest.json"), "w", encoding="utf-8") as fh:
+                json.dump(manifest, fh)
+
+            doc = document([
+                box("b1", 39, "Clip 1a.", cut=True, trim_out=15),
+                box("b1_split", 39, "Clip 1b.", cut=True, source_box="b1", source_take="2026-12-01T10:00:00", trim_in=15, trim_out=30),
+                box("b2", 22, "Clip 2.", cut=True, memory="scene_tail"),
+            ])
+            parsed = rules.parse(json.dumps(doc))
+            plan = still_continuity.resolve(parsed, 2, {"kind": "first"}, manifest=manifest, folder=folder)
+            self.assertTrue(plan["active"])
+            self.assertEqual(plan["missing"], [])
+            close_src = plan["sources"][-1]
+            self.assertEqual(close_src["box_id"], "b1_split")
+            self.assertEqual(close_src["frame"], 29)
+            self.assertFalse(close_src["closing"])
+            split_pin = close_src["pin"]
+            self.assertEqual(split_pin["box"], "b1_split")
+            self.assertEqual(split_pin["created"], "2026-12-01T10:00:00")
+
+            # Round-trip stills.resolve_pin accepts the split-clip pin
+            body = {"name": seq_name, "timeline": json.dumps(doc), "box": "b2"}
+            with mock.patch.object(stills.continuity, "sequences_root", return_value=root):
+                resolved = stills.resolve_pin(body, split_pin)
+            self.assertEqual(resolved["conditioning"], "original_latent")
+            self.assertEqual(resolved["entry"]["timeline"]["box"], "b1")
+            self.assertEqual(resolved["entry"]["created"], "2026-12-01T10:00:00")
+
+            # Round-trip explicit_source also accepts the split-clip pin
+            explicit_plan = still_continuity.resolve(
+                parsed, 2, {"kind": "first"}, manifest=manifest, folder=folder, explicit_source=split_pin
+            )
+            self.assertTrue(explicit_plan["active"])
+            self.assertEqual(explicit_plan["sources"][0]["box_id"], "b1_split")
+            self.assertEqual(explicit_plan["sources"][0]["pin"]["created"], "2026-12-01T10:00:00")
+
+            # Without matching source_take on b1_split, foreign-box pins are still rejected
+            doc_unpinned = document([
+                box("b1", 39, "Clip 1a.", cut=True),
+                box("b1_split", 39, "Clip 1b.", cut=True),
+                box("b2", 22, "Clip 2.", cut=True, memory="scene_tail"),
+            ])
+            body_unpinned = {"name": seq_name, "timeline": json.dumps(doc_unpinned), "box": "b2"}
+            with mock.patch.object(stills.continuity, "sequences_root", return_value=root):
+                with self.assertRaises(ValueError):
+                    stills.resolve_pin(body_unpinned, split_pin)
+
+    def test_layers_on_screen_uses_clamped_actual_frame_from_resolved_entry(self):
+        layer_def = {
+            "id": "b1_alt",
+            "prompt": "Alternate camera angle.",
+            "seed": 7,
+            "first": None,
+            "last": None,
+            "previews": [],
+            "memory": "off",
+            "memories": [],
+        }
+        switch_def = {
+            "cuts": [{"at": 30, "to": "b1_alt"}],
+            "fade": 0,
+            "sound": "screen",
+        }
+        b1_box = box("b1", 39, "Main camera.", cut=True)
+        b1_box["layers"] = [layer_def]
+        b1_box["switch"] = switch_def
+        b2_box = box("b2", 22, "Next clip.", cut=True, memory="scene_tail")
+
+        doc = {
+            "version": 1,
+            "requires": ["video-layers-1"],
+            "boxes": [b1_box, b2_box],
+        }
+        parsed = rules.parse(json.dumps(doc))
+
+        # Resolved base entry only has 22 frames (< swap at 30) while layer entry exists -> clamps to 21 -> main clip
+        short_main = _segment_entry(1, "b1", frames=22, created="2026-12-01T10:00:00", layout="lay_short")
+        layer_entry = {
+            "layer": "b1_alt",
+            "stem": "layer@b1_alt",
+            "frames": 39,
+            "context_frames": 0,
+            "created": "2026-12-01T10:01:00",
+            "video": {"file": "layer@b1_alt.mp4", "fps": 24.0, "width": 64, "height": 64, "frames": 39},
+            "timeline": {"box": "b1", "layout": "lay_layer"},
+        }
+        manifest_short = {"name": "seq_layers", "segments": [short_main], "layers": [layer_entry]}
+        plan_short = still_continuity.resolve(parsed, 1, {"kind": "first"}, manifest=manifest_short)
+        self.assertTrue(plan_short["active"])
+        self.assertEqual(plan_short["sources"][-1]["frame"], 21)
+        self.assertEqual(plan_short["sources"][-1]["video_id"], "b1")
+        self.assertNotIn("video_id", plan_short["sources"][-1]["pin"])
+
+        # Full 39-frame main entry without trim -> frame 38 >= 30 -> layer b1_alt is on screen
+        full_main = _segment_entry(1, "b1", frames=39, created="2026-12-01T10:02:00", layout="lay_full")
+        manifest_full = {"name": "seq_layers", "segments": [full_main], "layers": [layer_entry]}
+        plan_full = still_continuity.resolve(parsed, 1, {"kind": "first"}, manifest=manifest_full)
+        self.assertEqual(plan_full["sources"][-1]["frame"], 38)
+        self.assertEqual(plan_full["sources"][-1]["video_id"], "b1_alt")
+        self.assertEqual(plan_full["sources"][-1]["pin"]["video_id"], "b1_alt")
+
+    def test_missing_pinned_source_take_reports_missing_without_fallback(self):
+        with tempfile.TemporaryDirectory() as folder:
+            newer_entry = _segment_entry(1, "b1", frames=39, created="2026-12-01T10:05:00")
+            _save_png(os.path.join(folder, "seg_0001_last.png"), (20, 220, 20))
+            manifest = {"name": "seq1", "segments": [newer_entry]}
+            parsed = parse([
+                box("b1", 39, "Clip 1.", cut=True, source_take="2026-12-01T09:00:00"),
+                box("b2", 39, "Clip 2.", cut=True, memory="scene_tail"),
+            ])
+            plan = still_continuity.resolve(parsed, 1, {"kind": "first"}, manifest=manifest, folder=folder)
+            self.assertTrue(plan["active"])
+            self.assertEqual(plan["sources"], [])
+            self.assertEqual(len(plan["missing"]), 1)
+            self.assertEqual(plan["missing"][0]["box_id"], "b1")
+            self.assertEqual(plan["missing"][0]["reason"], "not_rendered")
+
+    def test_trim_out_suppresses_last_png_and_decodes_trimmed_closing_frame(self):
+        from h3_continuity import stills
+
+        with tempfile.TemporaryDirectory() as folder:
+            # Frames 0..29 blue, frames 30..38 red; _last.png is red (untrimmed tail)
+            frames = torch.zeros((39, 16, 16, 3), dtype=torch.float32)
+            frames[:30, :, :, 2] = 1.0  # blue
+            frames[30:, :, :, 0] = 1.0  # red
+            video_path = os.path.join(folder, "seg_0001.mp4")
+            media.write_segment_video(video_path, frames, fps=24.0, crf=0)
+            _save_png(os.path.join(folder, "seg_0001_last.png"), (220, 20, 20))
+
+            entry = _segment_entry(1, "b1", frames=39)
+            manifest = {"name": "seq1", "segments": [entry]}
+            parsed = parse([
+                box("b1", 39, "Clip 1.", cut=True, trim_out=30),
+                box("b2", 39, "Clip 2.", cut=True, memory="scene_tail"),
+            ])
+            plan = still_continuity.resolve(parsed, 1, {"kind": "first"}, manifest=manifest, folder=folder)
+            self.assertTrue(plan["active"])
+            self.assertEqual(plan["missing"], [])
+            self.assertEqual(len(plan["sources"]), 2)
+            mid_src, close_src = plan["sources"]
+            self.assertEqual(mid_src["frame"], int(30 * 0.40))
+            self.assertFalse(mid_src["closing"])
+            self.assertEqual(close_src["frame"], 29)
+            self.assertFalse(close_src["closing"])
+            self.assertFalse(close_src["pin"]["closing"])
+            self.assertIsNone(close_src["file"])
+            self.assertEqual(close_src["video_path"], video_path)
+
+            # Frame extraction decodes blue frame 29 from mp4 instead of red _last.png
+            img = still_continuity.extract_frame_image(close_src, folder)
+            self.assertIsNotNone(img)
+            r, g, b = img.getpixel((8, 8))
+            self.assertGreater(b, 180)
+            self.assertLess(r, 80)
+
+            # stills._pixel_source_path also skips _last.png because pin["closing"] is False
+            pixel_path, is_last_png = stills._pixel_source_path(folder, entry, close_src["pin"])
+            self.assertFalse(is_last_png)
+            self.assertEqual(os.path.realpath(pixel_path), os.path.realpath(video_path))
+
+            # If .mp4 is absent when trim_out cuts the tail, _last.png alone must NOT be served
+            os.remove(video_path)
+            plan_no_mp4 = still_continuity.resolve(parsed, 1, {"kind": "first"}, manifest=manifest, folder=folder)
+            self.assertEqual(plan_no_mp4["sources"], [])
+            self.assertEqual(len(plan_no_mp4["missing"]), 1)
+            self.assertEqual(plan_no_mp4["missing"][0]["box_id"], "b1")
+
+    def test_trim_in_and_trim_out_clamp_mid_action_establishing_and_selected_frames(self):
+        manifest = {
+            "name": "seq1",
+            "segments": [
+                _segment_entry(1, "b1", frames=39),
+                _segment_entry(2, "b2", frames=39),
+            ],
+        }
+
+        # 1. Both trim_in=10 and trim_out=30 (visible length 20 >= MID_ACTION_MIN_FRAMES=15)
+        parsed_mid = parse([
+            box("b1", 39, "Clip 1.", cut=True, trim_in=10, trim_out=30),
+            box("b2", 39, "Clip 2.", cut=True, memory="scene_tail"),
+        ])
+        plan_mid = still_continuity.resolve(parsed_mid, 1, {"kind": "first"}, manifest=manifest)
+        self.assertEqual([s["frame"] for s in plan_mid["sources"]], [10 + int(20 * 0.40), 29])
+        self.assertFalse(plan_mid["sources"][0]["closing"])
+        self.assertFalse(plan_mid["sources"][1]["closing"])
+
+        # 2. Shortened below MID_ACTION_MIN_FRAMES (visible length 14 < 15) -> closing frame only
+        parsed_short = parse([
+            box("b1", 39, "Clip 1.", cut=True, trim_in=10, trim_out=24),
+            box("b2", 39, "Clip 2.", cut=True, memory="scene_tail"),
+        ])
+        plan_short = still_continuity.resolve(parsed_short, 1, {"kind": "first"}, manifest=manifest)
+        self.assertEqual(len(plan_short["sources"]), 1)
+        self.assertEqual(plan_short["sources"][0]["frame"], 23)
+        self.assertFalse(plan_short["sources"][0]["closing"])
+
+        # 3. trim_in only (tail untrimmed) -> closing stays True, establishing frame 0 clamps to trim_in
+        parsed_head = parse([
+            box("b1", 39, "Lobby wide.", cut=True, trim_in=10),
+            box("b2", 39, "Lobby mid.", cut=True, memory="scene"),
+            box("b3", 39, "Elevator.", cut=True, memory="scene"),
+        ])
+        plan_head = still_continuity.resolve(parsed_head, 2, {"kind": "first"}, manifest=manifest)
+        est = next(s for s in plan_head["sources"] if s["box_id"] == "b1")
+        self.assertEqual(est["frame"], 10)
+        plan_head_b2 = still_continuity.resolve(parsed_head, 1, {"kind": "first"}, manifest=manifest)
+        self.assertEqual([s["frame"] for s in plan_head_b2["sources"]], [10 + int(29 * 0.40), 38])
+        self.assertTrue(plan_head_b2["sources"][1]["closing"])
+
+        # 4. selected memory frames outside [trim_in, trim_end) clamp into visible window
+        parsed_sel = parse([
+            box("b1", 39, "Clip 1.", cut=True, trim_in=10, trim_out=30),
+            box("b2", 39, "Clip 2.", cut=True, memory="selected",
+                memories=[{"box": "b1", "frame": 2, "label": "early detail"}]),
+        ])
+        plan_sel = still_continuity.resolve(parsed_sel, 1, {"kind": "first"}, manifest=manifest)
+        self.assertEqual([s["frame"] for s in plan_sel["sources"]], [29, 10])
+        self.assertFalse(plan_sel["sources"][0]["closing"])
+
+    def test_still_continuity_module_avoids_heavy_top_level_imports(self):
+        import ast
+        path = os.path.join(os.path.dirname(still_continuity.__file__), "still_continuity.py")
+        with open(path, "r", encoding="utf-8") as fh:
+            tree = ast.parse(fh.read(), filename=path)
+        forbidden = {"torch", "av", "comfy_api", "stacks"}
+        top_level_imported = set()
+        for node in tree.body:
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    top_level_imported.add(alias.name.split(".")[0])
+            elif isinstance(node, ast.ImportFrom):
+                if node.module:
+                    top_level_imported.add(node.module.split(".")[0])
+                for alias in node.names:
+                    top_level_imported.add(alias.name.split(".")[0])
+        self.assertEqual(top_level_imported & forbidden, set())
+
+
 class PromptClauseAndApiSummaryTest(unittest.TestCase):
     def test_prompt_clause_variants(self):
         self.assertEqual(still_continuity.prompt_clause({"reason": "cut"}, []), "")
@@ -1046,6 +1529,91 @@ class VisionContinuityTest(unittest.TestCase):
             ))
         self.assertEqual(res, {"facts": "", "conflicting_phrases": []})
         self.assertTrue(any("Unexpected error" in msg for msg in logs.output))
+
+    def test_run_local_textgen_vl_interrupt_and_ownership_loss_guards(self):
+        import comfy.model_management
+        import nodes
+
+        png = _png_bytes((110, 95, 80))
+        model_name = "qwen3.5_9b_int8_convrot.safetensors"
+        events = []
+
+        class _FakePatcher:
+            def detach(self):
+                events.append("patcher_detach")
+
+        class _FakeClip:
+            def __init__(self):
+                self.patcher = _FakePatcher()
+
+        class FakeCLIPLoader:
+            def load_clip(self, clip_name, type, device):
+                events.append(("load", clip_name))
+                return (_FakeClip(),)
+
+        class FakeTextGen:
+            @classmethod
+            def execute(cls, **kwargs):
+                events.append(("exec",))
+                return ('{"continuity_facts": "Fact.", "conflicting_phrases": []}', "")
+
+        # 1. Interrupted before CLIPLoader -> exits early without loading, inference, or global unload
+        pre_interrupted = story_vram.Turn()
+        pre_interrupted.owns_gpu.set()
+        pre_interrupted.interrupted.set()
+        with (
+            mock.patch.dict(nodes.NODE_CLASS_MAPPINGS, {"CLIPLoader": FakeCLIPLoader, "TextGenerateV2": FakeTextGen}),
+            mock.patch.object(comfy.model_management, "unload_all_models", side_effect=lambda: events.append("unload")),
+            mock.patch.object(comfy.model_management, "soft_empty_cache", side_effect=lambda: events.append("cache")),
+        ):
+            out = image_descriptions._run_local_textgen_vl(model_name, [png], "sys", "user", turn=pre_interrupted)
+        self.assertEqual(out, "")
+        self.assertEqual(events, [])
+
+        # 2. Interrupted during CLIPLoader while turn still owns GPU -> skips TextGenerateV2, still unloads cleanly
+        mid_load_turn = story_vram.Turn()
+        mid_load_turn.owns_gpu.set()
+
+        class InterruptingCLIPLoader:
+            def load_clip(self, clip_name, type, device):
+                events.append(("load", clip_name))
+                mid_load_turn.interrupted.set()
+                return (_FakeClip(),)
+
+        with (
+            mock.patch.dict(nodes.NODE_CLASS_MAPPINGS, {"CLIPLoader": InterruptingCLIPLoader, "TextGenerateV2": FakeTextGen}),
+            mock.patch.object(comfy.model_management, "unload_all_models", side_effect=lambda: events.append("unload")),
+            mock.patch.object(comfy.model_management, "soft_empty_cache", side_effect=lambda: events.append("cache")),
+            mock.patch.object(comfy.model_management, "cleanup_ephemeral_models", side_effect=lambda: events.append("ephemeral"), create=True),
+        ):
+            out = image_descriptions._run_local_textgen_vl(model_name, [png], "sys", "user", turn=mid_load_turn)
+        self.assertEqual(out, "")
+        self.assertEqual(events, [("load", model_name), "unload", "cache", "ephemeral"])
+
+        # 3. Ownership lost during TextGenerateV2 -> skips global unload, releases only local clip patcher
+        events.clear()
+        lost_owner_turn = story_vram.Turn()
+        lost_owner_turn.owns_gpu.set()
+
+        class OwnershipLosingTextGen:
+            @classmethod
+            def execute(cls, **kwargs):
+                events.append(("exec",))
+                lost_owner_turn.interrupted.set()
+                lost_owner_turn.owns_gpu.clear()
+                return ('{"continuity_facts": "Late.", "conflicting_phrases": []}', "")
+
+        with (
+            mock.patch.dict(nodes.NODE_CLASS_MAPPINGS, {"CLIPLoader": FakeCLIPLoader, "TextGenerateV2": OwnershipLosingTextGen}),
+            mock.patch.object(comfy.model_management, "unload_all_models", side_effect=lambda: events.append("unload")),
+            mock.patch.object(comfy.model_management, "soft_empty_cache", side_effect=lambda: events.append("cache")),
+            mock.patch.object(comfy.model_management, "cleanup_ephemeral_models", side_effect=lambda: events.append("ephemeral"), create=True),
+            self.assertLogs(image_descriptions._log, level="WARNING") as logs,
+        ):
+            out = image_descriptions._run_local_textgen_vl(model_name, [png], "sys", "user", turn=lost_owner_turn)
+        self.assertIn("Late.", out)
+        self.assertEqual(events, [("load", model_name), ("exec",), "patcher_detach"])
+        self.assertTrue(any("lost GPU ownership" in msg for msg in logs.output))
 
 
 if __name__ == "__main__":

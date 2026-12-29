@@ -170,12 +170,14 @@ def validate_context_frames(value, valid_options, *, node: str = "") -> str | No
     return None
 
 
-def validate_model_file(value, choose_fn, *choose_args) -> str | None:
+def validate_model_file(value, choose_fn, *choose_args, allow_placeholders=()) -> str | None:
     """Validate a model filename using the node's ``choose_fn`` without loading weights."""
     if value is None:
         return None
     if not isinstance(value, str) or not value.strip():
         return "Model file selection must be a non-empty filename."
+    if value in allow_placeholders:
+        return None
     return validate_callable(choose_fn, *choose_args, value)
 
 

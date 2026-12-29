@@ -2,7 +2,9 @@
 // H3 Scene Map node (h3c_scene_map.js) and the Studio's map page both build one and keep the layout themselves.
 import {LEGEND_POSITIONS, PALETTE, addMarker, hitTest, iconNames, parseLayout, serializeLayout, placeCamera} from './h3c_scene_map_model.mjs?v=e7a88f4152e0';
 import {badge, drawLayout} from './h3c_scene_map_draw.mjs?v=993368fe424e';
-import {ensureFocusStyle} from './h3c_dom.mjs?v=3674cfc74770';
+import {ensureFocusStyle} from './h3c_dom.mjs?v=59dbfd6fe908';
+import {ensureThemeStyle} from './h3c_theme.mjs?v=7372258896e8';
+import {formatUserError} from './h3c_copy.mjs?v=fd024fecd04d';
 
 export const HEIGHT = 640;
 const MODES = [['move', 'Move', 'Drag markers, the camera arrow or its aim ring'], ['marker', 'Add marker', 'Click the map to add a marker'],
@@ -109,6 +111,7 @@ export class SceneMapEditor {
   // --- building -------------------------------------------------------------------------------------------------
 
   build() {
+    ensureThemeStyle();
     ensureFocusStyle();
     if (!document.getElementById('h3csm-style')) document.head.append(el('style', {id: 'h3csm-style', textContent: STYLE}));
     const instanceId = ++nextInstanceId;
@@ -373,13 +376,17 @@ export class SceneMapEditor {
     body.append('subfolder', 'maps');
     try {
       const response = await this.api.fetchApi('/upload/image', {method: 'POST', body});
-      if (!response.ok) throw new Error(`${response.status} ${response.statusText}`);
+      if (!response.ok) {
+        const err = new Error(response.statusText || '');
+        err.status = response.status;
+        throw err;
+      }
       const saved = await response.json();
       const name = saved.subfolder ? `${saved.subfolder}/${saved.name}` : saved.name;
       this.chooseImage(name);
       await this.loadImages();
     } catch (error) {
-      this.sourceNote.textContent = `Upload failed: ${error.message}`;
+      this.sourceNote.textContent = `Upload failed: ${formatUserError(error, 'Could not upload the map picture. Please try again.')}`;
     } finally {
       this.fileInput.value = '';
     }

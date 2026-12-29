@@ -95,7 +95,8 @@ class H3C_ContextWindows(io.ComfyNode):
         )
 
     @classmethod
-    def validate_inputs(cls, context_length=None, context_overlap=None, fuse_method=None, min_frames=None, **kwargs):
+    def validate_inputs(cls, context_length=None, context_overlap=None, fuse_method=None,
+                        riflex_extrapolation=None, min_frames=None, **kwargs):
         return validation.first_error(
             validation.validate_int_range(context_length, label="context_length", min_value=22, max_value=1000,
                                           node="H3 Context Windows"),
@@ -104,6 +105,10 @@ class H3C_ContextWindows(io.ComfyNode):
             validation.validate_choice(
                 fuse_method, ("pyramid", "relative", "flat", "overlap-linear"),
                 label="fuse_method", node="H3 Context Windows",
+            ),
+            validation.validate_choice(
+                riflex_extrapolation, riflex.RIFLEX_COMBO_OPTIONS,
+                label="riflex_extrapolation", node="H3 Context Windows",
             ),
             validation.validate_int_range(min_frames, label="min_frames", min_value=0, max_value=10000,
                                           node="H3 Context Windows"),
@@ -256,9 +261,15 @@ class H3C_JoinChain(io.ComfyNode):
         return (manifest_fp, first, last, tuple(stamps))
 
     @classmethod
-    def validate_inputs(cls, name=None, first_segment=None, last_segment=None, **kwargs):
+    def validate_inputs(cls, name=None, first_segment=None, last_segment=None,
+                        refine_mode=None, seam_denoise=None, seam_window_frames=None, **kwargs):
         checks = [
             validation.validate_segment_range(first_segment, last_segment, node="H3 Join Chain"),
+            validation.validate_choice(refine_mode, REFINE_MODES, label="refine_mode", node="H3 Join Chain"),
+            validation.validate_float_range(seam_denoise, label="seam_denoise", min_value=0.05, max_value=1.0,
+                                            node="H3 Join Chain"),
+            validation.validate_choice(seam_window_frames, ("39", "56"), label="seam_window_frames",
+                                       node="H3 Join Chain"),
         ]
         if name is not None:
             if not isinstance(name, str):

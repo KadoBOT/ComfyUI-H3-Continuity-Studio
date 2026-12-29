@@ -1,13 +1,13 @@
-import {OverlapInspector} from './h3c_overlap_inspector.mjs?v=a3f914ff25fe';
-import {hasCheckIssue} from './h3c_check.mjs?v=2c735aad7b78';
-import * as tracks from './h3c_tracks.mjs?v=4b50c85b60ed';
-import * as model from './h3c_timeline_model.mjs?v=0101151551f9';
-import {resolveLoopTargetInfo} from './h3c_shot_preview.mjs?v=0101151551f9';
-import {icon,iconButton} from './h3c_icons.mjs?v=064c7fd982f8';
-import {replaceChanged} from './h3c_dom.mjs?v=3674cfc74770';
-import {attachAccessibleSlider,formatFrameTime,preserveHandleFocus} from './h3c_accessible_handle.mjs?v=73e066f7f5cd';
-import {isVideoFile,hasVideoDragFiles} from './h3c_video_import.mjs?v=73695410b006';
-import {resolveSnap,resolveSnapFrame,isSnapBypass,createPercentTrackAdapter,bindPointerDrag} from './h3c_timeline_interactions.mjs?v=9045fd2b63e1';
+import {OverlapInspector} from './h3c_overlap_inspector.mjs?v=af481823a3d8';
+import {hasCheckIssue} from './h3c_check.mjs?v=40f9c9789fe9';
+import * as tracks from './h3c_tracks.mjs?v=2beaad31d4e1';
+import * as model from './h3c_timeline_model.mjs?v=0b030db7a153';
+import {resolveLoopTargetInfo} from './h3c_shot_preview.mjs?v=0b030db7a153';
+import {icon,iconButton} from './h3c_icons.mjs?v=e91c97b6efd3';
+import {replaceChanged} from './h3c_dom.mjs?v=59dbfd6fe908';
+import {attachAccessibleSlider,formatFrameTime,preserveHandleFocus} from './h3c_accessible_handle.mjs?v=ec4a56eec0b8';
+import {isVideoFile,hasVideoDragFiles} from './h3c_video_import.mjs?v=e88b75c968e8';
+import {resolveSnap,resolveSnapFrame,isSnapBypass,createPercentTrackAdapter,bindPointerDrag} from './h3c_timeline_interactions.mjs?v=d4357cf48e6a';
 const el=(tag,cls,text)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(text!=null)n.textContent=text;return n;};
 // A lane's type as an icon and its number, with the full name for screen readers and as a tooltip.
 function laneLabel(track) {
@@ -91,7 +91,7 @@ const CSS=`
 .h3ct-track-clip:hover{border-color:#749e93;background:#2c463f}
 .h3ct-track-row:nth-child(even) .h3ct-track-clip{background:#473e25;border-color:#847445}
 .h3ct-track-row:nth-child(even) .h3ct-track-clip:hover{border-color:#ad995e;background:#53482b}
-.h3ct-track-clip.selected{outline:2px solid #9dbef1;outline-offset:-2px;border-color:#729cdd}.h3ct-track-clip.multi-selected{outline:2px dashed #9dbef1;outline-offset:-2px}
+.h3ct-track-clip.selected{outline:2px solid #9dbef1;outline-offset:-2px;border-color:#729cdd}.h3ct-track-clip.multi-selected{outline:2px dashed #9dbef1;outline-offset:-2px}.h3ct-track-clip.h3ct-dimmed{opacity:.28;filter:saturate(.45)}
 .h3ct-track-clip.trimmed-left{border-left:2px dotted #9dbef1}.h3ct-track-clip.trimmed-right{border-right:2px dotted #9dbef1}
 .h3ct-track-clip.outdated{border-style:dashed}.h3ct-track-clip.missing{background:#3a2b1c;border-color:#d9a04a;border-style:dashed}.h3ct-track-clip.cut{border-left:3px solid #e6e6e6}.h3ct-track-clip.new-scene{border-left:3px double #f0c674}
 .h3ct-track-body.h3ct-drop-over{outline:2px dashed #729cdd;outline-offset:-2px;background:rgba(114,156,221,.12)}
@@ -169,8 +169,9 @@ export class TrackEditor {
  removeLane(id) {
   if(this.editor.readOnly.length)return;
   const state=this.editor.state,track=state.tracks.find(t=>t.id===id),contents=tracks.trackContents(state,id);
-  if(Object.values(contents).some(Boolean)&&!globalThis.confirm?.(`Delete ${track.name} and its contents? ${contents.clips} video clips, ${contents.audio} audio sources, ${contents.text} text attachments. Media files will be kept.`))return;
-  this.mutate(state=>{const gone=state.boxes.filter(b=>b.track===id).map(b=>b.id);tracks.removeTrack(state,id);model.forgetBoxes(state,gone);});
+  const hadContents=Object.values(contents).some(Boolean);
+  const ok=this.mutate(state=>{const gone=state.boxes.filter(b=>b.track===id).map(b=>b.id);tracks.removeTrack(state,id);model.forgetBoxes(state,gone);});
+  if(ok&&track)this.editor.host?.showUndoToast?.(hadContents?`Deleted ${track.name} and its contents`:`Deleted ${track.name}`);
  }
  addClip() {
   this.mutate(state=>{
@@ -220,6 +221,56 @@ export class TrackEditor {
   });
  }
  duplicate() {
+  this.editor.syncSelectedIds?.();
+  const targetIds=this.editor.selectedIds?.size>1?[...this.editor.selectedIds]:null;
+  if(targetIds){
+   let createdIds=[];
+   const ok=this.mutate(state=>{
+    const targetSet=new Set(targetIds);
+    const chosen=state.boxes
+     .map((b,i)=>({box:b,index:i}))
+     .filter(({box})=>targetSet.has(box.id))
+     .sort((a,b)=>a.box.start-b.box.start||a.index-b.index);
+    if(!chosen.length)return;
+    const context=this.editor.host.context();
+    const byTrack=new Map();
+    for(const item of chosen){
+     const list=byTrack.get(item.box.track)??[];
+     list.push(item.box);
+     byTrack.set(item.box.track,list);
+    }
+    const trackBounds=new Map();
+    for(const [trackId,list] of byTrack.entries()){
+     const minStart=Math.min(...list.map(b=>b.start));
+     const maxEnd=Math.max(...list.map(b=>b.start+tracks.visibleLength(b)));
+     trackBounds.set(trackId,{minStart,maxEnd});
+    }
+    createdIds=[];
+    for(const {box:orig} of chosen){
+     const origIdx=state.boxes.indexOf(orig);
+     const copyIdx=model.duplicateBox(state,origIdx,context);
+     const copy=state.boxes[copyIdx];
+     copy.cut=true;
+     copy.frames=model.playedFrames(copy.frames,copy.exact||copy.imported===true,true);
+     const bounds=trackBounds.get(orig.track);
+     copy.start=bounds.maxEnd+(orig.start-bounds.minStart);
+     const copyLen=tracks.visibleLength(copy);
+     for(const p of tracks.placements(state,(_,i)=>model.visibleFrames(state,i)).filter(p=>p.track===copy.track&&p.id!==copy.id).sort((a,b)=>a.start-b.start)){
+      if(p.end>copy.start&&p.start<copy.start+copyLen)copy.start=p.end;
+     }
+     createdIds.push(copy.id);
+    }
+    return createdIds[0];
+   });
+   if(ok&&createdIds.length){
+    this.editor.selectedIds=new Set(createdIds);
+    this.editor.selectionAnchor=this.editor.selected;
+    this.editor.renderTrack();
+    this.editor.renderPanel();
+    this.editor.inspectClip();
+   }
+   return;
+  }
   this.mutate(state=>{
    const original=state.boxes[this.editor.selected],index=model.duplicateBox(state,this.editor.selected,this.editor.host.context()),copy=state.boxes[index];
    copy.cut=true;
@@ -278,17 +329,28 @@ export class TrackEditor {
    const track=state.tracks?.find(t=>t.id===recording.track);
    // Taking a header out and putting a new one in restyles the whole ComfyUI page, so one that already says the same stays.
    const signature=JSON.stringify([recording.slot,recording.track,track?.name??index,tracks.enabled(state)]);
-   if(lane._trackHeader?.parentNode===lane&&lane._trackSignature===signature)continue;
+   const host=tracks.enabled(state)&&lane._audioHeadTop?lane._audioHeadTop:lane;
+   if(lane._trackHeader?.parentNode===host&&lane._trackSignature===signature)continue;
    lane._trackHeader?.remove();
    const header=el('div','h3ct-lane-header');
    header.append(laneLabel({type:'audio',name:track?.name??`Audio ${index+1}`}));
    const remove=laneAction('trash',`Delete ${track?.name??'audio lane'}`,()=>{
-    if(!globalThis.confirm?.(`Delete this audio lane and its recording? Media files will be kept.`))return;
-    this.mutate(state=>{tracks.enableTracks(state);const clip=state.audio_clips.find(c=>c.slot===recording.slot);if(clip)tracks.removeTrack(state,clip.track);});
+    if(this.editor.readOnly.length)return;
+    const ok=this.mutate(state=>{tracks.enableTracks(state);const clip=state.audio_clips.find(c=>c.slot===recording.slot);if(clip)tracks.removeTrack(state,clip.track);});
+    if(ok)this.editor.host?.showUndoToast?.(`Deleted ${track?.name??'audio lane'}`);
    });
    remove.classList.add('h3ct-lane-delete');header.append(remove);
-   if(!tracks.enabled(state)){header.style.marginLeft='0';header.style.position='absolute';header.style.right='0';}
-   lane._trackHeader=header;lane._trackSignature=signature;lane.prepend(header);
+   if(tracks.enabled(state)&&lane._audioHeadTop){
+    header.classList.add('in-audio-head');
+    lane._audioHeadTop.replaceChildren(header);
+   }else{
+    if(lane._audioHeadTop&&![...(lane._audioHeadTop.children??[])].some(c=>c.classList?.contains('h3ct-audio-lane-slot'))){
+     lane._audioHeadTop.replaceChildren(el('span','h3ct-audio-lane-slot',`@${recording.slot}`));
+    }
+    if(!tracks.enabled(state)){header.style.marginLeft='0';header.style.position='absolute';header.style.right='0';}
+    lane.prepend(header);
+   }
+   lane._trackHeader=header;lane._trackSignature=signature;
   }
  }
  render(span, cache = null) {
@@ -509,7 +571,11 @@ export class TrackEditor {
   }):null;
   item.dataset.boxId=box.id;item.dataset.rendered=isRendered?'1':'0';item.dataset.index=String(index);
   item.dataset.loop=!isLoopClosing?'':loopInfo?.stale?'stale':(loopInfo&&!loopInfo.ready)?'warn':'on';
+  const matchSet=this.editor.timelineIndex?.getMatchSet?.()??null;
+  const isDimmed=Boolean(matchSet&&!matchSet.has(box.id));
+  item.dataset.filterMatch=!matchSet?'':(isDimmed?'0':'1');
   if(status)item.classList.add(status.status);
+  item.classList.toggle('h3ct-dimmed',isDimmed);
   item.classList.toggle('imported',isImported);
   item.classList.toggle('loop-closing',isLoopClosing);
   item.classList.toggle('selected',index===this.editor.selected||inSelection);

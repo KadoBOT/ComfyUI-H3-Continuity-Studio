@@ -2,7 +2,7 @@
 import copy
 import math
 import re
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StrictInt
 
@@ -333,6 +333,7 @@ _CHAIN_SETTINGS_FIELDS = frozenset({
     'continuation_guide',
     'audio_feather',
     'audio_continuation',
+    'vae_calibrator_strength',
     'video_slices',
 })
 _VIDEO_SLOT_RE = re.compile(r'^video([1-9]\d*)$')
@@ -1377,6 +1378,21 @@ def apply_timeline_operations(document: dict[str, Any], operations: list[Timelin
                         tl['audio_continuation'] = 'guide'
                     else:
                         raise StudioError("chain_settings.audio_continuation must be 'freeze' or 'guide'.", code='invalid_arguments')
+                elif key == 'vae_calibrator_strength':
+                    if value is None:
+                        tl.pop('vae_calibrator_strength', None)
+                    elif (type(value) is not bool and isinstance(value, (int, float))
+                          and math.isfinite(float(value)) and 0.0 <= float(value) <= 1.0):
+                        strength = float(value)
+                        if strength == 0.0:
+                            tl.pop('vae_calibrator_strength', None)
+                        else:
+                            tl['vae_calibrator_strength'] = strength
+                    else:
+                        raise StudioError(
+                            'chain_settings.vae_calibrator_strength must be a finite number from 0.0 to 1.0.',
+                            code='invalid_arguments',
+                        )
                 elif key == 'video_slices':
                     if value is None or value == []:
                         tl.pop('video_slices', None)
@@ -1728,9 +1744,13 @@ def apply_timeline_operations(document: dict[str, Any], operations: list[Timelin
                 elif item.audio_slot and 'slot' not in clip:
                     clip['slot'] = item.audio_slot
                 clips.append(clip)
+            # Validate and normalize optional per-clip audio mixing fields (`audio-mix-1`).
+            target_clip = existing if existing is not None else clip
+            _validate_and_normalize_audio_clip_mix(target_clip)
             # A recording that keeps playing while an inserted bridge plays needs a reader that knows the setting.
-            if (existing if existing is not None else clip).get('through_bridges') is True:
+            if target_clip.get('through_bridges') is True:
                 _ensure_requires(tl, 'audio-through-bridges-1')
+            _sync_audio_mix_requires(tl)
             applied.append(f'upsert_audio_clip:{clip_id or slot or "new"}')
 
         elif op == 'remove_audio_clip':
@@ -1744,6 +1764,7 @@ def apply_timeline_operations(document: dict[str, Any], operations: list[Timelin
             if len(remaining) == len(clips):
                 raise StudioError('Matching audio clip not found.', code='invalid_arguments')
             tl['audio_clips'] = remaining
+            _sync_audio_mix_requires(tl)
             applied.append(f'remove_audio_clip:{item.audio_clip_id or item.audio_slot}')
 
         elif op == 'set_scene_map':
@@ -2420,6 +2441,101 @@ def _validate_lora_overrides(raw: Any, label: str) -> list[dict[str, Any]]:
     return result
 
 
+_AUDIO_MIX_FEATURE = 'audio-mix-1'
+_AUDIO_GAIN_MIN_DB = -60.0
+_AUDIO_GAIN_MAX_DB = 24.0
+
+
+def _has_audio_clip_mix(clip: Any) -> bool:
+    if not isinstance(clip, dict):
+        return False
+    gain_db = clip.get('gain_db', 0.0)
+    fade_in = clip.get('fade_in_sec', 0.0)
+    fade_out = clip.get('fade_out_sec', 0.0)
+    return (
+        (isinstance(gain_db, (int, float)) and type(gain_db) is not bool and float(gain_db) != 0.0)
+        or (isinstance(fade_in, (int, float)) and type(fade_in) is not bool and float(fade_in) > 0.0)
+        or (isinstance(fade_out, (int, float)) and type(fade_out) is not bool and float(fade_out) > 0.0)
+        or clip.get('muted') is True
+        or clip.get('solo') is True
+    )
+
+
+def _validate_and_normalize_audio_clip_mix(clip: dict[str, Any]) -> None:
+    if 'gain_db' in clip:
+        raw = clip['gain_db']
+        if raw is None:
+            clip.pop('gain_db', None)
+        else:
+            if type(raw) is bool or not isinstance(raw, (int, float)) or not math.isfinite(float(raw)):
+                raise StudioError('audio_clip.gain_db must be a finite number between -60 and +24 dB.', code='invalid_arguments')
+            val = float(raw)
+            if val < _AUDIO_GAIN_MIN_DB or val > _AUDIO_GAIN_MAX_DB:
+                raise StudioError('audio_clip.gain_db must be between -60 and +24 dB.', code='invalid_arguments')
+            if val == 0.0:
+                clip.pop('gain_db', None)
+            else:
+                clip['gain_db'] = round(val, 3)
+
+    fade_in = 0.0
+    if 'fade_in_sec' in clip:
+        raw = clip['fade_in_sec']
+        if raw is None:
+            clip.pop('fade_in_sec', None)
+        else:
+            if type(raw) is bool or not isinstance(raw, (int, float)) or not math.isfinite(float(raw)) or float(raw) < 0.0:
+                raise StudioError('audio_clip.fade_in_sec must be a nonnegative finite number.', code='invalid_arguments')
+            fade_in = float(raw)
+            if fade_in == 0.0:
+                clip.pop('fade_in_sec', None)
+            else:
+                clip['fade_in_sec'] = round(fade_in, 4)
+
+    fade_out = 0.0
+    if 'fade_out_sec' in clip:
+        raw = clip['fade_out_sec']
+        if raw is None:
+            clip.pop('fade_out_sec', None)
+        else:
+            if type(raw) is bool or not isinstance(raw, (int, float)) or not math.isfinite(float(raw)) or float(raw) < 0.0:
+                raise StudioError('audio_clip.fade_out_sec must be a nonnegative finite number.', code='invalid_arguments')
+            fade_out = float(raw)
+            if fade_out == 0.0:
+                clip.pop('fade_out_sec', None)
+            else:
+                clip['fade_out_sec'] = round(fade_out, 4)
+
+    dur = clip.get('duration')
+    if isinstance(dur, (int, float)) and type(dur) is not bool and math.isfinite(float(dur)) and float(dur) > 0.0:
+        cur_in = float(clip.get('fade_in_sec', 0.0) or 0.0)
+        cur_out = float(clip.get('fade_out_sec', 0.0) or 0.0)
+        if cur_in + cur_out > float(dur) + 1e-6:
+            raise StudioError('audio_clip fade_in_sec + fade_out_sec must not exceed duration.', code='invalid_arguments')
+
+    for flag in ('muted', 'solo'):
+        if flag in clip:
+            raw = clip[flag]
+            if raw is None or raw is False:
+                clip.pop(flag, None)
+            elif raw is True:
+                clip[flag] = True
+            else:
+                raise StudioError(f'audio_clip.{flag} must be a boolean.', code='invalid_arguments')
+
+
+def _sync_audio_mix_requires(tl: dict[str, Any]) -> None:
+    clips = tl.get('audio_clips') or []
+    needed = any(_has_audio_clip_mix(c) for c in clips)
+    if needed:
+        _ensure_requires(tl, _AUDIO_MIX_FEATURE)
+    elif isinstance(tl.get('requires'), list) and _AUDIO_MIX_FEATURE in tl['requires']:
+        remaining = [r for r in tl['requires'] if r != _AUDIO_MIX_FEATURE]
+        if remaining:
+            tl['requires'] = remaining
+        else:
+            tl.pop('requires', None)
+
+
 def _sync_clip_loras_requires(tl: dict[str, Any]) -> None:
     has_any = any(
         isinstance(b, dict) and isinstance(b.get('lora_overrides'), list) and len(b['lora_overrides']) > 0
@@ -2641,7 +2757,10 @@ class TimelineTools(ToolGroup):
         expected_revision: dict[str, StrictInt],
         quality: Literal['draft', 'master'] = 'draft',
         color_match: Literal['off', 'scene_lock', 'seam_grade'] = 'off',
-        loudness_preset: Literal['off', 'streaming_-14lufs', 'broadcast_-23lufs', 'cinema_-27lufs'] = 'off',
+        loudness_preset: Literal[
+            'off', 'streaming_14', 'podcast_16', 'broadcast_24',
+            'streaming_-14lufs', 'broadcast_-23lufs', 'cinema_-27lufs',
+        ] = 'off',
         declick_seams: bool = False,
         balance_clips: bool = False,
         profile: Literal['h264_mp4', 'hevc_mp4', 'prores_422_mov', 'prores_422_hq_mov', 'dnxhr_hq_mov', 'ffv1_mkv'] | None = None,
@@ -2654,10 +2773,18 @@ class TimelineTools(ToolGroup):
         audio_routing: Literal['replace', 'mix', 'generated_only'] | None = None,
         generated_gain_db: float | None = None,
         soundtrack_gain_db: float | None = None,
+        loudness_target_lufs: Annotated[float | None, Field(ge=-36.0, le=-5.0)] = None,
         export_stems: bool = False,
         stem_format: Literal['wav', 'flac'] = 'wav',
+        export_subtitles: bool = False,
+        subtitle_format: Literal['srt', 'vtt', 'both'] = 'srt',
+        subtitle_source: Literal['dialogue', 'timed_text', 'both'] = 'both',
+        subtitle_include_speakers: bool = False,
+        burn_in_captions: bool = False,
+        in_frame: StrictInt | None = None,
+        out_frame: StrictInt | None = None,
     ) -> dict[str, Any]:
-        """Trigger on-demand build of a timeline's draft preview, blended master MP4, or custom mezzanine delivery video (H.264, HEVC, ProRes 422/HQ, DNxHR, FFV1) with optional CIELAB color matching, ITU-R BS.1770-4 loudness mastering, audio bus routing, and lossless stems."""
+        """Trigger on-demand build of a timeline's draft preview, blended master MP4, or custom mezzanine delivery video (H.264, HEVC, ProRes 422/HQ, DNxHR, FFV1) with optional In/Out range bounds, CIELAB color matching, audio bus routing, LUFS loudness mastering/normalization, lossless stems, subtitle sidecars (SRT/VTT), and open caption burn-in."""
         if quality not in ('draft', 'master'):
             raise StudioError("quality must be 'draft' or 'master'.", code='invalid_arguments')
         if color_match not in ('off', 'scene_lock', 'seam_grade'):
@@ -2665,9 +2792,13 @@ class TimelineTools(ToolGroup):
                 "color_match must be 'off', 'scene_lock', or 'seam_grade'.",
                 code='invalid_arguments',
             )
-        if loudness_preset not in ('off', 'streaming_-14lufs', 'broadcast_-23lufs', 'cinema_-27lufs'):
+        valid_loudness = (
+            'off', 'streaming_14', 'podcast_16', 'broadcast_24',
+            'streaming_-14lufs', 'broadcast_-23lufs', 'cinema_-27lufs',
+        )
+        if loudness_preset is not None and loudness_preset not in valid_loudness:
             raise StudioError(
-                "loudness_preset must be 'off', 'streaming_-14lufs', 'broadcast_-23lufs', or 'cinema_-27lufs'.",
+                f"loudness_preset must be one of {', '.join(repr(v) for v in valid_loudness)}.",
                 code='invalid_arguments',
             )
         if not isinstance(declick_seams, bool):
@@ -2677,7 +2808,7 @@ class TimelineTools(ToolGroup):
         extra: dict[str, Any] = {'quality': quality}
         if color_match != 'off':
             extra['color_match'] = color_match
-        if loudness_preset != 'off':
+        if loudness_preset is not None and loudness_preset != 'off':
             extra['loudness_preset'] = loudness_preset
         if declick_seams:
             extra['declick_seams'] = True
@@ -2694,12 +2825,23 @@ class TimelineTools(ToolGroup):
             ('audio_routing', audio_routing),
             ('generated_gain_db', generated_gain_db),
             ('soundtrack_gain_db', soundtrack_gain_db),
+            ('loudness_target_lufs', loudness_target_lufs),
+            ('in_frame', in_frame),
+            ('out_frame', out_frame),
         ):
             if value is not None:
                 extra[key] = value
         if export_stems:
             extra['export_stems'] = True
             extra['stem_format'] = stem_format
+        if export_subtitles:
+            extra['export_subtitles'] = True
+            extra['subtitle_format'] = subtitle_format
+        if burn_in_captions:
+            extra['burn_in_captions'] = True
+        if export_subtitles or burn_in_captions:
+            extra['subtitle_source'] = subtitle_source
+            extra['subtitle_include_speakers'] = subtitle_include_speakers
         if target.kind == 'managed':
             return self.post(
                 managed_project_path(target, '/export'),
@@ -2708,6 +2850,43 @@ class TimelineTools(ToolGroup):
             )
         _, body = self.ctx.domain(target, expected_revision, extra)
         return self.post('/h3c/timeline/video/build', body, timeout=self.client.long_timeout)
+
+    @studio_tool(
+        'h3_export_subtitles',
+        read_only=False,
+        destructive=False,
+        idempotent=True,
+        open_world=False,
+        routes=('POST /h3c/timeline/export/subtitles', 'POST /h3c/api/v1/projects/{project_id}/export'),
+    )
+    def h3_export_subtitles(
+        self,
+        target: Target,
+        expected_revision: dict[str, StrictInt],
+        format: Literal['srt', 'vtt'] = 'srt',
+        source: Literal['dialogue', 'timed_text', 'both'] = 'both',
+        include_speakers: bool = False,
+        in_frame: StrictInt | None = None,
+        out_frame: StrictInt | None = None,
+    ) -> dict[str, Any]:
+        """Export sequence-aligned UTF-8 SRT or WebVTT sidecar subtitles from bound dialogue cues and/or enabled timed text without re-encoding video."""
+        extra: dict[str, Any] = {
+            'format': format,
+            'source': source,
+            'include_speakers': include_speakers,
+        }
+        if in_frame is not None:
+            extra['in_frame'] = in_frame
+        if out_frame is not None:
+            extra['out_frame'] = out_frame
+        if target.kind == 'managed':
+            return self.post(
+                managed_project_path(target, '/export'),
+                {'kind': 'subtitles', 'expected_revision': managed_revision(expected_revision), **extra},
+                timeout=self.client.long_timeout,
+            )
+        _, body = self.ctx.domain(target, expected_revision, extra)
+        return self.post('/h3c/timeline/export/subtitles', body, timeout=self.client.long_timeout)
 
     @studio_tool(
         'h3_export_stems',
@@ -2725,14 +2904,20 @@ class TimelineTools(ToolGroup):
         audio_routing: Literal['replace', 'mix', 'generated_only'] = 'mix',
         generated_gain_db: float = 0.0,
         soundtrack_gain_db: float = 0.0,
+        loudness_preset: Literal['off', 'streaming_14', 'podcast_16', 'broadcast_24'] | None = None,
+        loudness_target_lufs: Annotated[float | None, Field(ge=-36.0, le=-5.0)] = None,
     ) -> dict[str, Any]:
-        """Export standalone lossless 24-bit WAV or FLAC audio stems (generated clip bus, each soundtrack slot, and combined mix)."""
+        """Export standalone lossless 24-bit WAV or FLAC audio stems (generated clip bus, each soundtrack slot, and combined mix) with optional LUFS loudness normalization on the combined mix stem (leaving generated and soundtrack stems un-normalized for DAW mixing)."""
         extra: dict[str, Any] = {
             'stem_format': stem_format,
             'audio_routing': audio_routing,
             'generated_gain_db': generated_gain_db,
             'soundtrack_gain_db': soundtrack_gain_db,
         }
+        if loudness_preset is not None:
+            extra['loudness_preset'] = loudness_preset
+        if loudness_target_lufs is not None:
+            extra['loudness_target_lufs'] = loudness_target_lufs
         if target.kind == 'managed':
             return self.post(
                 managed_project_path(target, '/export'),

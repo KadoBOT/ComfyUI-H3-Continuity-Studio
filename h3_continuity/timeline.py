@@ -64,10 +64,30 @@ JOIN_BRIDGES_FEATURE = "join-bridges-1"
 STRUCTURED_PROMPTS_FEATURE = prompt_spec.FEATURE
 CUT_TRANSITIONS_FEATURE = cut_transitions.FEATURE
 CLIP_LORAS_FEATURE = "clip-loras-1"
+AUDIO_MIX_FEATURE = "audio-mix-1"
+AUDIO_GAIN_MIN_DB = -60.0
+AUDIO_GAIN_MAX_DB = 24.0
 # Reader features a Timeline can name in "requires"; an editor writes them when the file depends on them.
 REQUIRES = ("dialogue-cues-1", "replacement-bridges-1", audio_windows.FEATURE, audio_windows.THROUGH,
             layers.FEATURE, tracks.FEATURE, scene_maps.FEATURE, CLIP_EDITS_FEATURE, IMPORTED_VIDEOS_FEATURE,
-            JOIN_BRIDGES_FEATURE, STRUCTURED_PROMPTS_FEATURE, CUT_TRANSITIONS_FEATURE, CLIP_LORAS_FEATURE)
+            JOIN_BRIDGES_FEATURE, STRUCTURED_PROMPTS_FEATURE, CUT_TRANSITIONS_FEATURE, CLIP_LORAS_FEATURE,
+            AUDIO_MIX_FEATURE)
+
+
+def has_audio_mix(clip):
+    """Whether an audio_clips entry uses any non-default per-clip gain, fade, mute, or solo setting."""
+    if not isinstance(clip, dict):
+        return False
+    gain_db = clip.get("gain_db", 0.0)
+    fade_in = clip.get("fade_in_sec", 0.0)
+    fade_out = clip.get("fade_out_sec", 0.0)
+    return (
+        (isinstance(gain_db, (int, float)) and type(gain_db) is not bool and float(gain_db) != 0.0)
+        or (isinstance(fade_in, (int, float)) and type(fade_in) is not bool and float(fade_in) > 0.0)
+        or (isinstance(fade_out, (int, float)) and type(fade_out) is not bool and float(fade_out) > 0.0)
+        or clip.get("muted") is True
+        or clip.get("solo") is True
+    )
 
 
 _BOX_MUTATION_GEN = 0
@@ -151,6 +171,7 @@ class Timeline:
     context_noise: bool = False
     audio_feather: int = 0
     audio_continuation: str = "freeze"
+    vae_calibrator_strength: float = 0.0
     # Reference video slots each box receives only its own time of, as audio clips are cut by Timeline time.
     video_slices: list = field(default_factory=list)
     # The other videos of the clips that hold several, and their switch plans, by clip id; see layers.py.
@@ -434,6 +455,28 @@ def parse(text):
                 raise _error("audio clip through_bridges must be true or false")
             if clip["through_bridges"] and audio_windows.THROUGH not in requires:
                 raise _error("audio that plays through bridges requires " + audio_windows.THROUGH)
+        if "gain_db" in clip:
+            gain_db = _number(clip["gain_db"], "audio clip gain_db")
+            if gain_db < AUDIO_GAIN_MIN_DB or gain_db > AUDIO_GAIN_MAX_DB:
+                raise _error(f"audio clip gain_db must be between {AUDIO_GAIN_MIN_DB:g} and +{AUDIO_GAIN_MAX_DB:g} dB")
+        fade_in_sec = 0.0
+        if "fade_in_sec" in clip:
+            fade_in_sec = _number(clip["fade_in_sec"], "audio clip fade_in_sec")
+            if fade_in_sec < 0:
+                raise _error("audio clip fade_in_sec must be nonnegative")
+        fade_out_sec = 0.0
+        if "fade_out_sec" in clip:
+            fade_out_sec = _number(clip["fade_out_sec"], "audio clip fade_out_sec")
+            if fade_out_sec < 0:
+                raise _error("audio clip fade_out_sec must be nonnegative")
+        if fade_in_sec + fade_out_sec > float(clip["duration"]) + 1e-6:
+            raise _error("audio clip fade_in_sec + fade_out_sec must not exceed duration")
+        if "muted" in clip and type(clip["muted"]) is not bool:
+            raise _error("audio clip muted must be true or false")
+        if "solo" in clip and type(clip["solo"]) is not bool:
+            raise _error("audio clip solo must be true or false")
+        if has_audio_mix(clip) and AUDIO_MIX_FEATURE not in requires:
+            raise _error("audio clip mixing requires " + AUDIO_MIX_FEATURE)
     parsed.pictures = data.get("pictures", [])
     if not isinstance(parsed.pictures, list):
         raise _error("pictures must be a list")
@@ -522,6 +565,11 @@ def parse(text):
     parsed.audio_continuation = data.get("audio_continuation", "freeze")
     if not isinstance(parsed.audio_continuation, str) or parsed.audio_continuation not in AUDIO_CONTINUATION_MODES:
         raise _error("audio_continuation must be 'freeze' or 'guide'")
+    raw_cal = data.get("vae_calibrator_strength", 0.0)
+    if (type(raw_cal) is bool or not isinstance(raw_cal, (int, float))
+            or not math.isfinite(float(raw_cal)) or not 0.0 <= float(raw_cal) <= 1.0):
+        raise _error("vae_calibrator_strength must be a finite number from 0.0 to 1.0")
+    parsed.vae_calibrator_strength = float(raw_cal)
     parsed.video_slices = data.get("video_slices", [])
     if (not isinstance(parsed.video_slices, list) or len(set(map(str, parsed.video_slices))) != len(parsed.video_slices)
             or any(slot not in VIDEO_SLOTS for slot in parsed.video_slices)):
@@ -1268,7 +1316,11 @@ def _markers(raw):
             raise _error(f"marker {marker_id!r} frame must be a nonnegative whole number")
         label = _text(item.get("label"), f"marker {marker_id!r} label")
         color = _text(item.get("color"), f"marker {marker_id!r} color") or "#4EA1F3"
-        result.append({"id": marker_id, "frame": frame, "label": label, "color": color})
+        notes = _text(item.get("notes"), f"marker {marker_id!r} notes").strip()
+        entry = {"id": marker_id, "frame": frame, "label": label, "color": color}
+        if notes:
+            entry["notes"] = notes
+        result.append(entry)
     return result
 
 
@@ -2644,6 +2696,8 @@ def _layout_payload(timeline, index, context=39, *, round_audio_windows=True):
         value["audio_continuation"] = timeline.audio_continuation
     elif not fresh and timeline.audio_feather:
         value["audio_feather"] = timeline.audio_feather
+    if timeline.vae_calibrator_strength > 0.0:
+        value["vae_calibrator_strength"] = timeline.vae_calibrator_strength
     if timeline.reference_replacements:
         value['reference_replacements'] = timeline.reference_replacements
     dropped = dropped_frames(timeline, index)

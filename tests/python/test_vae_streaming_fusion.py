@@ -440,7 +440,7 @@ class VAEStreamingFusionTest(unittest.TestCase):
             exp_inputs[12:],
             [
                 "vae_streaming", "vae_chunk_frames", "vae_halo_frames", "vae_overlap_frames",
-                "seam_continuity", "container", "audio_format",
+                "seam_continuity", "container", "audio_format", "vae_calibrator_strength",
             ],
         )
 

@@ -1,16 +1,21 @@
-import {ReferenceClient,applyReferenceApproval,applyReferenceApprovals,requiredAssets,preparationOf} from './h3c_reference_preparation.mjs?v=564fc1b3e0af';
+import {ReferenceClient,applyReferenceApproval,applyReferenceApprovals,requiredAssets,preparationOf} from './h3c_reference_preparation.mjs?v=09b7247a63ab';
 // Mounts the H3 Timeline face on H3C_Timeline nodes, edits the Timeline in the Studio, and keeps its status in sync
 // with the server. Browsers may cache the .mjs helpers, so their ?v= tags come from node tools/module_versions.mjs --write.
-import { freshProject } from './h3c_new_project.mjs?v=15f9aba5740b';
+import { freshProject } from './h3c_new_project.mjs?v=e35cc3fbdfcd';
 import { app } from '../../scripts/app.js';
-import {syncImageOutputs,compileImageOutputs} from './h3c_timeline_images.mjs?v=da877568ecb8';
+import {syncImageOutputs,compileImageOutputs} from './h3c_timeline_images.mjs?v=6c5b36e9ad90';
 import { api } from '../../scripts/api.js';
-import { ProjectStoreClient } from './h3c_project_store.mjs?v=6798eb4f041e';
-import { generateProjectId, bindProjectState, switchTimelineProject, createTimelineProject, shouldSyncProjectEvent, syncExternalProjectUpdate, sameExternalProjectState, canonicalJson, createExternalSyncNotifier, isBlankProjectDraft, isMatchableWorkflowSequence, handleCurrentProjectRemoved, resolveUnboundWorkflowProject, flushActiveEdits, resetEditorForProject } from './h3c_project_switch.mjs?v=74d9912f8ad7';
-import { StoryClient } from './h3c_story_client.mjs?v=3d4cb81d25b3';
-import {setText} from './h3c_dom.mjs?v=3674cfc74770';
+import {
+  ProjectStoreClient,
+  bindPersistenceUnloadGuard,
+  formatPersistenceError,
+  isProjectNotFoundError,
+} from './h3c_project_store.mjs?v=ce4abeeb2831';
+import { generateProjectId, bindProjectState, switchTimelineProject, createTimelineProject, shouldSyncProjectEvent, syncExternalProjectUpdate, sameExternalProjectState, canonicalJson, createExternalSyncNotifier, isBlankProjectDraft, isMatchableWorkflowSequence, handleCurrentProjectRemoved, resolveUnboundWorkflowProject, flushActiveEdits, resetEditorForProject } from './h3c_project_switch.mjs?v=e3bf5f286cd8';
+import { StoryClient } from './h3c_story_client.mjs?v=55d9da64a690';
+import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import { showOwnElement } from './h3c_dom_widget.mjs?v=961e6d7f3bb7';
-import { WATCH_EVENTS, estimateRemainingMs, formatDuration, idleWatch, progressText, stageLabel, statusRetryDelay, watchEvent, watchForPrompt, watchStatus } from './h3c_render_watch.mjs?v=02c72ef66e6b';
+import { WATCH_EVENTS, estimateRemainingMs, formatDuration, idleWatch, progressText, stageLabel, statusRetryDelay, watchEvent, watchForPrompt, watchStatus } from './h3c_render_watch.mjs?v=e592a2b8749a';
 import {
   batchProgressText,
   createBatch,
@@ -27,7 +32,7 @@ import {
   pauseBatch as pauseServerBatch,
   resumeBatch as resumeServerBatch,
   stopScopedRuns,
-} from './h3c_batch_client.mjs?v=6a3d9fde19aa';
+} from './h3c_batch_client.mjs?v=f49f78d53758';
 import {
   DEFAULT_AHEAD,
   DirectRunMonitor,
@@ -39,24 +44,34 @@ import {
   lookupRunStates,
   queueAhead,
 } from './h3c_queue_feed.mjs?v=86792eeb3011';
-import { studio } from './h3c_studio.mjs?v=105da61ab8bd';
-import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=1f761946e766';
-import { optionalSocketsExpanded, resolveTriggerWords, setOptionalSocketsExpanded, syncOptionalSockets } from './h3c_timeline_sockets.mjs?v=66def88fd31e';
-import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=00e59c87afe8';
-import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=0101151551f9';
-import {referenceImageFile} from './h3c_reference_sources.mjs?v=b6877e3fc807';
-import { pictureRefs } from './h3c_pictures.mjs?v=82d5609be22f';
-import { voiceRefs } from './h3c_voices.mjs?v=ef9d1b74f424';
+import { ContinuousExportClient, parsePreflightResponse } from './h3c_continuous_export_client.mjs?v=707f37861cd5';
+import { studio } from './h3c_studio.mjs?v=b0730ed06067';
+import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=2fbf923d6071';
+import { optionalSocketsExpanded, resolveTriggerWords, revealOptionalSocket as revealOptionalSocketOnNode, setOptionalSocketsExpanded, syncOptionalSockets } from './h3c_timeline_sockets.mjs?v=8f12e076c7cb';
+import { unwiredSocketError } from './h3c_copy.mjs?v=fd024fecd04d';
+import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=9a1c3daa495b';
+import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=0b030db7a153';
+import {referenceImageFile} from './h3c_reference_sources.mjs?v=14af0344cdaa';
+import { pictureRefs } from './h3c_pictures.mjs?v=fa1b58b60680';
+import { voiceRefs } from './h3c_voices.mjs?v=b4fcf1c40eb2';
 import {captureRecipe,captureTimelineId,captureStillBody,stillTimelineBody,recipeControls,StillClient,isolateVideoPrompt,videoOutputs,hasVideoOutput as compiledVideoOutput,graphWiring} from './h3c_stills.mjs?v=827b2c80533c';
-import {StillBatchClient} from './h3c_still_batch.mjs?v=e62a1c5cc44a';
-import {boundarySnapshot} from './h3c_frame_images.mjs?v=3ef24aefab44';
-import {stillPromptSource,sameStillPromptSource} from './h3c_still_prompt_preparation.mjs?v=b78ea5a4b1e6';
-import { TakesClient, reconcileMissingNote } from './h3c_takes.mjs?v=3d391434424c';
+import {StillBatchClient} from './h3c_still_batch.mjs?v=75624eaf155b';
+import {boundarySnapshot} from './h3c_frame_images.mjs?v=b79cecb9938b';
+import {stillPromptSource,sameStillPromptSource} from './h3c_still_prompt_preparation.mjs?v=6cd6f4691384';
+import { TakesClient, reconcileMissingNote } from './h3c_takes.mjs?v=94b1e4552b29';
 import {ProjectSession, cloneJSON, forkProject, parseJSON, projectErrorMessage, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
-import {registerProjectAssets} from './h3c_project_assets.mjs?v=980377f83e66';
-import {TimelineHistory, activeTakesDiff, dropReceipts, withLiveReceipts} from './h3c_history.mjs?v=beac86864965';
+import {registerProjectAssets} from './h3c_project_assets.mjs?v=2841370b5574';
+import {TimelineHistory, activeTakesDiff, dropReceipts, withLiveReceipts} from './h3c_history.mjs?v=1d2e1d039419';
 import {confirmRegeneration} from './h3c_regeneration.mjs?v=66a6c378db9f';
+import {openConfirmDialog} from './h3c_confirm_dialog.mjs?v=d5cb64f29666';
 import {findClipLoraRouter, compiledClipLoraRouter, wireClipLoraRouterGraph} from './h3c_lora_router.mjs?v=14c83c3c45f9';
+import {
+  createUnavailablePreflight,
+  extractObjectInfoMetadata,
+  fallbackOutputNodeDefinitions,
+  formatPreflightSummary,
+  runModelPreflight,
+} from './h3c_model_preflight.mjs?v=4bf7eebe9098';
 
 const AUTOSAVE_SETTING = 'H3Continuity.Autosave';
 const LEGACY_AUTOSAVE_SETTING = 'H3C.Autosave';
@@ -114,6 +129,8 @@ const STATUS_URL = '/h3c/timeline/status';
 const VIDEO_BUILD_URL = '/h3c/timeline/video/build';
 const CONTINUOUS_EXPORT_PREFLIGHT_URL = '/h3c/timeline/continuous-export/preflight';
 const EXPORT_STEMS_URL = '/h3c/timeline/export/stems';
+const EXPORT_INTERCHANGE_URL = '/h3c/timeline/export/interchange';
+const EXPORT_SUBTITLES_URL = '/h3c/timeline/export/subtitles';
 const IMPORT_VIDEO_URL = '/h3c/timeline/import-video';
 const BIBLE_URL = '/h3c/timeline/bible';
 const CONVERT_PROMPT_URL = '/h3c/prompts/convert';
@@ -313,8 +330,16 @@ export class TimelineHost {
     this._aiSettingsChecked = false;
     this._aiSettingsPromise = null;
     this.activeTakes = null;
+    this._desiredActiveTakes = null;
+    this._desiredVersion = 0;
+    this._reconcileLoop = null;
     this._reconcileTicket = 0;
     this._outputNodeDefinitionsPromise = null;
+    this._objectInfoMetaPromise = null;
+    this._lastObjectInfoMeta = null;
+    this.modelPreflight = null;
+    this._pendingPreflightAction = null;
+    this._lastDirectRender = null;
     this.history = new TimelineHistory({
       read: () => this.historyState(),
       identity: () => `${this.sequenceName()}/${this.node.properties?.h3c_project?.id ?? this.node.properties?.h3c_project_id ?? ''}`,
@@ -397,6 +422,8 @@ export class TimelineHost {
       titleOf: (id) => this.titleOf(id),
       nodeTypeOf: (id) => this.nodeTypeOf(id),
       openStillGenerator: () => this.openStillGenerator(),
+      hasStillImageInput: () => this.hasStillImageInput(),
+      revealOptionalSocket: (socketName, options) => this.revealOptionalSocket(socketName, options),
       hasVideo: () => this.hasVideoOutput(),
       hasClipLoraRouter: () => this.hasClipLoraRouter(),
       wireClipLoraRouter: () => this.wireClipLoraRouter(),
@@ -414,6 +441,14 @@ export class TimelineHost {
       retryFailedBatch: () => this.retryFailedBatch(),
       continueRemainingBatch: () => this.continueRemainingBatch(),
       dismissBatchNotice: () => this.dismissBatchNotice(),
+      retrySingleClipFailure: () => this.retrySingleClipFailure(),
+      dismissSingleClipFailure: () => this.dismissSingleClipFailure(),
+      canRetrySingleClipFailure: () => this.canRetrySingleClipFailure(),
+      modelPreflightState: () => this.modelPreflight,
+      recheckModelPreflight: (opts) => this.recheckModelPreflight(opts),
+      proceedWithoutModelPreflight: () => this.proceedWithoutModelPreflight(),
+      dismissModelPreflight: () => this.dismissModelPreflight(),
+      focusWorkflowNode: (nodeId) => this.focusWorkflowNode(nodeId),
       batchPreflight: (opts) => this.batchPreflight(opts),
       queueSteps: (steps) => this.queueSteps(steps),
       queue: (count, box, bridge, receipt, layer, patch, options) => this.queue(count, box, bridge, receipt, layer, patch, options),
@@ -445,6 +480,22 @@ export class TimelineHost {
       // ComfyUI's Undo history records the graph on clicks and keys, and a Cast edit lands after its click. Unless the
       // edit is recorded when it lands, an Undo right after it also undoes the change before, and Redo loses the edit.
       undoStep: recordStep,
+      undo: () => this.undo(),
+      showUndoToast: (message, options = {}) => {
+        const shown = studio();
+        if (shown.host === this) shown.showUndoToast(message, {onUndo: () => this.undo(), ...options});
+      },
+      showStatusToast: (message, options = {}) => {
+        const shown = studio();
+        if (shown.host === this) {
+          const text = String(message ?? '').trim();
+          if (text) shown.showStatusToast(text, options);
+        }
+      },
+      hideStatusToast: () => {
+        const shown = studio();
+        if (shown.host === this) shown.hideStatusToast();
+      },
       editStory: (edit, onProgress) => this.editStory(edit, onProgress),
       runStoryCast: (opts) => this.runStoryCast(opts),
       cancelStoryJob: () => this.cancelStoryJob(),
@@ -471,6 +522,31 @@ export class TimelineHost {
       readBoundary:(boxId,options)=>this.readBoundary(boxId,options),
       pinGuide:async file=>{const result=await this.stillRequest('/h3c/stills/pin',{file});if(!result.ok)throw Error(result.error??'Cannot verify guide.');return result;},
       writeState:(state,options)=>this.writeStillState(state,options),
+      interruptPrompt:async promptId=>{
+        if(!promptId)return null;
+        try{
+          return await stopScopedRuns({
+            ownPromptIds:[promptId],
+            fetchImpl:this._batchFetch(),
+            directOnly:true,
+          });
+        }catch(error){
+          const msg=`Could not interrupt still: ${error?.message??error}`;
+          const shown=studio();
+          if(shown.host===this&&!shown.root?.hidden&&typeof shown.showErrorNotice==='function'){
+            if(this._stillInterruptFeedMessage&&this.feedMessage===this._stillInterruptFeedMessage){
+              this.feedMessage=null;
+            }
+            this._stillInterruptFeedMessage=null;
+            shown.showErrorNotice(msg);
+          }else{
+            this.feedMessage=msg;
+            this._stillInterruptFeedMessage=msg;
+            this.showProgress();
+          }
+          throw error;
+        }
+      },
       undoStep:recordStep,
       ready:async()=>{
         await this.saved.ready;
@@ -480,6 +556,10 @@ export class TimelineHost {
         }
       },
       onChange:()=>{
+        if(!this.stillBatchClient?.batch&&this._stillInterruptFeedMessage){
+          if(this.feedMessage===this._stillInterruptFeedMessage)this.feedMessage=null;
+          this._stillInterruptFeedMessage=null;
+        }
         this.editor?.stillBatch?.render?.();
         const fi=this.editor?.frameImages;
         if(fi?.boxId&&this.editor?.state?.boxes?.some(box=>box.id===fi.boxId)){
@@ -501,6 +581,20 @@ export class TimelineHost {
         }
       }};
     this.referenceClient=new ReferenceClient(this.referenceHost);
+    this.continuousExportClient = new ContinuousExportClient({
+      getScope: () => ({
+        projectId: this.projectId || null,
+        sequence: this.sequenceName() || null,
+      }),
+      getNodeId: () => String(this.node?.id ?? ''),
+      fetchImpl: (...args) => api.fetchApi(...args),
+      onChange: () => {
+        if (this.removed) return;
+        this.showProgress();
+        const shown = studio();
+        if (shown.host === this) shown.refresh();
+      },
+    });
     const loadRefmods = () => this.loadRefmods().catch(error => { editor.refmodMessage.textContent = error.message; });
     editor.refmodsEl.addEventListener('toggle', () => {
       if (editor.refmodsEl.open && !this.refmodChoices) loadRefmods();
@@ -518,6 +612,8 @@ export class TimelineHost {
       retryFailedBatch: () => this.retryFailedBatch().catch(() => {}),
       continueRemainingBatch: () => this.continueRemainingBatch().catch(() => {}),
       dismissBatchNotice: () => this.dismissBatchNotice(),
+      optionalSockets: () => optionalSocketsExpanded(node),
+      onToggleOptionalSockets: (expanded) => this.setOptionalSockets(expanded),
     });
     this.saved = this.mountProjectPersistence(face.root);
     this.configureProject();
@@ -534,13 +630,10 @@ export class TimelineHost {
     dom.computeLayoutSize = () => ({ minHeight: face.height(), maxHeight: face.height(), minWidth: 0 });
     face.mountWidgets(node, {
       optionalSockets: () => optionalSocketsExpanded(node),
-      onToggleOptionalSockets: (expanded) => {
-        setOptionalSocketsExpanded(node, expanded);
-        this.fit();
-        node.setDirtyCanvas?.(true, true);
-      },
+      onToggleOptionalSockets: (expanded) => this.setOptionalSockets(expanded),
     });
     syncOptionalSockets(node);
+    face.syncOptionalSockets(optionalSocketsExpanded(node));
     for (const name of ['name', ...SETTINGS]) this.chain(findWidget(node, name), () => this.settingChanged(name));
     this.hook('onConfigure', () => {
       try {
@@ -549,7 +642,7 @@ export class TimelineHost {
         this.projectIdWidget = findWidget(node, 'project_id');
         if (this.projectIdWidget) hide(this.projectIdWidget);
         syncOptionalSockets(node);
-        if (face.optionalSocketsWidget) face.optionalSocketsWidget.value = optionalSocketsExpanded(node);
+        face.syncOptionalSockets(optionalSocketsExpanded(node));
         if (!this.project) this.saved.sync?.();
         Promise.resolve(this.saved?.ready).then(() => {
           if (!this.removed) return this.migrateLegacyStoryOnce();
@@ -569,7 +662,10 @@ export class TimelineHost {
       this.controlsRead = null;
       this.connectedCache = null;
       const shown = studio();
-      if (shown.host === this) shown.patchInspector?.invalidateStillProbe?.({rerender: false});
+      if (shown.host === this) {
+        shown.patchInspector?.invalidateStillProbe?.({rerender: false});
+        shown.syncStarterCta?.();
+      }
       editor.render();
       this.editor.markStale();
       this.schedule();
@@ -587,15 +683,7 @@ export class TimelineHost {
       }
       const continuous = message?.h3c_continuous_export?.[0];
       if (continuous) {
-        this.continuousExportState = {
-          busy: false,
-          promptId: null,
-          result: continuous,
-          error: null,
-        };
-        this.showProgress();
-        const shown = studio();
-        if (shown.host === this) shown.refresh();
+        this.continuousExportClient.handleExecuted(continuous);
       }
     });
     this.hook('onRemoved', () => {
@@ -614,6 +702,7 @@ export class TimelineHost {
       this.preflightAbort = null;
       this.referenceClient.stopAfterCurrent();
       this.stillBatchClient?.stopAfterCurrent();
+      this.continuousExportClient?.dispose?.();
       this.feed?.close?.();
       this.directMonitor?.close?.();
       this.removed = true;
@@ -708,6 +797,10 @@ export class TimelineHost {
 
   _batchFetch() {
     return (url, init) => api.fetchApi(url, init);
+  }
+
+  promptPresetFetch(url, init) {
+    return api.fetchApi(url, init);
   }
 
   _resetBatchState() {
@@ -860,6 +953,141 @@ export class TimelineHost {
     this._refreshBatchUi();
   }
 
+  canRetrySingleClipFailure() {
+    if (this.project || this.batchActive() || isBatchPaused(this.serverBatch) || isBatchRecoverable(this.serverBatch)) {
+      return false;
+    }
+    return Boolean(this.watch()?.failure && this._lastDirectRender);
+  }
+
+  dismissSingleClipFailure() {
+    if (this.lastEndedPromptId) this.lastEndedPromptId = null;
+    this.feedMessage = null;
+    this.showProgress();
+  }
+
+  async retrySingleClipFailure() {
+    if (!this.canRetrySingleClipFailure()) return null;
+    const saved = this._lastDirectRender;
+    const prevEndedPromptId = this.lastEndedPromptId;
+    this.feedMessage = null;
+    this.showProgress();
+    try {
+      let result;
+      if (saved.kind === 'steps') {
+        result = await this.queueSteps(cloneJSON(saved.steps));
+      } else {
+        const [count, box, bridge, receipt, layer, patch, options] = saved.args;
+        result = await this.queue(count, box, bridge, receipt, layer, patch, options ? { ...options } : {});
+      }
+      if (this.lastEndedPromptId === prevEndedPromptId) {
+        this.lastEndedPromptId = null;
+      }
+      this.showProgress();
+      return result;
+    } catch (error) {
+      if (this.lastEndedPromptId == null) {
+        this.lastEndedPromptId = prevEndedPromptId;
+      }
+      this.feedMessage = `Could not retry render: ${error?.message ?? error}`;
+      this.showProgress();
+      throw error;
+    }
+  }
+
+  modelPreflightState() {
+    return this.modelPreflight;
+  }
+
+  _setModelPreflight(report, pendingAction = null) {
+    this.modelPreflight = report;
+    this._pendingPreflightAction = report ? pendingAction : null;
+    const shown = studio();
+    if (shown.host === this) {
+      shown.syncModelPreflight?.();
+    }
+    if (report && !report.ok && (shown.host !== this || shown.root?.hidden)) {
+      this.feedMessage = formatPreflightSummary(report);
+    }
+    this.showProgress();
+  }
+
+  dismissModelPreflight() {
+    this.feedMessage = null;
+    this._setModelPreflight(null, null);
+  }
+
+  async recheckModelPreflight({ retry = false } = {}) {
+    const pendingAction = this._pendingPreflightAction;
+    let report;
+    try {
+      const meta = await this.loadObjectInfoMetadata({ force: true });
+      const snapshot = await app.graphToPrompt();
+      const id = captureTimelineId(snapshot, this.node.id, {root: this.node.graph === (app.rootGraph ?? app.graph)});
+      const outputs = videoOutputs(snapshot, id, meta.outputNodes);
+      const prompt = isolateVideoPrompt(snapshot, id, outputs);
+      report = runModelPreflight({
+        promptOutput: prompt.output,
+        workflow: prompt.workflow,
+        objectInfoMeta: meta,
+        titleOf: (nodeId) => this.titleOf(nodeId),
+      });
+    } catch (error) {
+      const unavailable = createUnavailablePreflight(error?.message ?? String(error));
+      this._setModelPreflight(unavailable, pendingAction);
+      return unavailable;
+    }
+    if (!report.ok) {
+      this._setModelPreflight(report, pendingAction);
+      return report;
+    }
+    this.feedMessage = null;
+    this._setModelPreflight(null, null);
+    if (retry && typeof pendingAction === 'function') {
+      try {
+        await pendingAction({ skipPreflight: true });
+      } catch (error) {
+        this.feedMessage = `Could not queue render: ${error?.message ?? error}`;
+        this.showProgress();
+        throw error;
+      }
+    }
+    return report;
+  }
+
+  async proceedWithoutModelPreflight() {
+    const pendingAction = this._pendingPreflightAction;
+    this.feedMessage = null;
+    this._setModelPreflight(null, null);
+    if (typeof pendingAction === 'function') {
+      try {
+        return await pendingAction({ skipIfUnavailable: true });
+      } catch (error) {
+        this.feedMessage = `Could not queue render: ${error?.message ?? error}`;
+        this.showProgress();
+        throw error;
+      }
+    }
+    return null;
+  }
+
+  focusWorkflowNode(nodeId) {
+    const root = app.rootGraph ?? app.graph;
+    const rootId = String(nodeId ?? '').split(':')[0];
+    if (!root || !rootId) return false;
+    const numericId = Number(rootId);
+    const target = (Number.isFinite(numericId) ? root.getNodeById?.(numericId) : null)
+      ?? root.getNodeById?.(rootId)
+      ?? null;
+    if (!target) return false;
+    studio().close();
+    if (app.canvas?.graph !== root) app.canvas?.setGraph?.(root);
+    app.canvas?.deselectAllNodes?.();
+    app.canvas?.selectNode?.(target);
+    app.canvas?.centerOnNode?.(target);
+    return true;
+  }
+
   async retryFailedBatch() {
     if (this.project || this.feeding()) return null;
     const batch = this.serverBatch;
@@ -985,10 +1213,15 @@ export class TimelineHost {
     const bar = document.createElement('div');
     bar.style.cssText = 'font-size:11px;padding:4px 0;display:flex;gap:6px;align-items:center;flex-wrap:wrap';
     const label = document.createElement('span');
+    const retryBtn = document.createElement('button');
+    retryBtn.type = 'button';
+    retryBtn.className = 'h3ct-button h3ct-persistence-retry';
+    retryBtn.textContent = 'Retry save';
+    retryBtn.hidden = true;
     const choices = document.createElement('span');
     choices.className = 'h3ct-conflict-actions';
     choices.hidden = true;
-    bar.append(label, choices);
+    bar.append(label, retryBtn, choices);
     container.append(bar);
     const updateLabel = (status) => {
       setText(label, status);
@@ -998,6 +1231,7 @@ export class TimelineHost {
 
     let mismatchProject = null;
     let conflictMode = 'workflow';
+    let persistenceError = null;
     let loadToken = 0;
     let dirty = false;
     let pollTimer = null;
@@ -1081,6 +1315,72 @@ export class TimelineHost {
       syncNotifier.notify(project);
     };
 
+    const notifyStudioError = () => {
+      const shown = studio();
+      if (shown.host !== this || shown.root.hidden) return;
+      if (persistenceError) {
+        shown.showPersistenceErrorBanner?.({
+          kind: persistenceError.kind,
+          message: persistenceError.message,
+          retryLabel: persistenceError.kind === 'load' ? 'Retry load' : 'Retry save',
+          onRetry: () => (persistenceError?.kind === 'load' ? retryLoad() : retrySave()),
+        });
+      } else {
+        shown.hidePersistenceErrorBanner?.();
+      }
+    };
+
+    const clearPersistenceError = () => {
+      persistenceError = null;
+      retryBtn.hidden = true;
+      retryBtn.disabled = false;
+      const shown = studio();
+      if (shown.host === this) shown.hidePersistenceErrorBanner?.();
+    };
+
+    const setPersistenceError = (kind, error) => {
+      const reason = formatPersistenceError(error);
+      const isLoad = kind === 'load';
+      const message = isLoad
+        ? `Failed to load project: ${reason}.`
+        : `Autosave failed: ${reason}. Your unsaved changes are still in memory.`;
+      const barStatus = isLoad ? `Load failed: ${reason}` : `Save failed: ${reason}`;
+      persistenceError = {kind: isLoad ? 'load' : 'save', message, reason, error};
+      setText(retryBtn, isLoad ? 'Retry load' : 'Retry save');
+      retryBtn.hidden = false;
+      retryBtn.disabled = false;
+      setStatusLabel(barStatus);
+      notifyStudioError();
+    };
+
+    const retrySave = async () => {
+      if (this.removed) return;
+      this.editor?.flushTyping?.();
+      retryBtn.disabled = true;
+      try {
+        await saveNow();
+      } catch (err) {
+        if (!this.removed) setPersistenceError('save', err);
+      } finally {
+        if (persistenceError) retryBtn.disabled = false;
+      }
+    };
+
+    const retryLoad = async () => {
+      if (this.removed) return;
+      retryBtn.disabled = true;
+      try {
+        await handle.sync();
+      } finally {
+        if (persistenceError) retryBtn.disabled = false;
+      }
+    };
+
+    retryBtn.onclick = () => {
+      if (persistenceError?.kind === 'load') retryLoad().catch(() => {});
+      else retrySave().catch(() => {});
+    };
+
     const keepBtn = document.createElement('button');
     keepBtn.type = 'button';
     keepBtn.className = 'h3ct-button h3ct-primary';
@@ -1093,6 +1393,7 @@ export class TimelineHost {
       mismatchProject = null;
       dirty = false;
       choices.hidden = true;
+      clearPersistenceError();
       this.applyLoadedProject(accepted, {preserveSelection: true, resetHistory: true});
       const shown = studio();
       if (shown.host === this) shown.hideConflictBanner();
@@ -1118,7 +1419,10 @@ export class TimelineHost {
           }
         }
         if (!this.projectStore._pendingPayload && !this.projectStore._queuedPayload) dirty = false;
-      }).catch((err) => setStatusLabel(err.message));
+        clearPersistenceError();
+      }).catch((err) => {
+        if (!this.removed) setPersistenceError('save', err);
+      });
     };
     choices.append(keepBtn, loadBtn);
 
@@ -1137,6 +1441,7 @@ export class TimelineHost {
     };
 
     const showConflict = (project, mode = 'workflow') => {
+      clearPersistenceError();
       mismatchProject = project;
       conflictMode = mode;
       const copy = conflictCopy(mode);
@@ -1207,11 +1512,18 @@ export class TimelineHost {
       return (async () => {
         try {
           const loaded = await this.projectStore.loadProject(pid);
-          applyInitialLoadedProject(loaded, token);
-        } catch {
           if (this.removed || token !== loadToken) return;
-          // First time this project_id is opened: not yet persisted on disk.
-          setStatusLabel(this.isAutosaveEnabled() ? '' : AUTOSAVE_OFF);
+          clearPersistenceError();
+          applyInitialLoadedProject(loaded, token);
+        } catch (err) {
+          if (this.removed || token !== loadToken) return;
+          if (isProjectNotFoundError(err)) {
+            // First time this project_id is opened: not yet persisted on disk.
+            clearPersistenceError();
+            setStatusLabel(this.isAutosaveEnabled() ? '' : AUTOSAVE_OFF);
+          } else {
+            setPersistenceError('load', err);
+          }
         }
       })();
     };
@@ -1323,7 +1635,13 @@ export class TimelineHost {
         const revNow = this.node.properties?.h3c_project_revision ?? null;
         this.projectStore.bind(pidNow, typeof revNow === 'number' ? revNow : undefined);
       }
-      const res = await this.projectStore.saveNow(this.projectPayload());
+      let res;
+      try {
+        res = await this.projectStore.saveNow(this.projectPayload());
+      } catch (err) {
+        if (!this.removed) setPersistenceError('save', err);
+        throw err;
+      }
       if (res?.conflict && res.project && sameExternalProjectState(this, res.project)) {
         const appliedId = res.project.id || pidNow;
         this.projectStore.bind(appliedId, res.project.revision, res.project.disk_sig);
@@ -1337,6 +1655,7 @@ export class TimelineHost {
           }
         }
         if (!this.projectStore._pendingPayload && !this.projectStore._queuedPayload) dirty = false;
+        clearPersistenceError();
         setStatusLabel(this.isAutosaveEnabled() ? 'Saved' : AUTOSAVE_OFF);
       } else if (res?.conflict && res.project) {
         showConflict(res.project, 'external');
@@ -1349,12 +1668,17 @@ export class TimelineHost {
           this._pendingFolder = null;
         }
         if (!this.projectStore._pendingPayload && !this.projectStore._queuedPayload) dirty = false;
+        clearPersistenceError();
       }
     };
 
     const onBlur = () => {
       if (!this.isAutosaveEnabled() || this.removed || mismatchProject) return;
-      if (this.projectStore._pendingPayload) saveNow().catch(() => {});
+      if (this.projectStore._pendingPayload) {
+        saveNow().catch((err) => {
+          if (!this.removed) setPersistenceError('save', err);
+        });
+      }
     };
     const onProjectUpdated = (event) => {
       if (this.removed || this.project) return;
@@ -1384,9 +1708,25 @@ export class TimelineHost {
         if (!this.stillTimer) this.recoverStills();
         if (!this.referenceTimer) this.recoverReferences();
         this.syncServerBatch().catch(() => {});
+        this.continuousExportClient?.reconcile?.().catch(() => {});
         schedulePoll();
       }
     };
+    const unloadGuard = bindPersistenceUnloadGuard({
+      target: window,
+      isDirty: () => !this.removed && isLocallyDirty(),
+      hasSaveError: () => !this.removed && persistenceError?.kind === 'save',
+      canFlushKeepalive: () => !this.removed && !mismatchProject && this.isAutosaveEnabled(),
+      onKeepaliveFlush: () => {
+        this.editor?.flushTyping?.();
+        const pidNow = this.ensureProjectId();
+        if (this.projectStore.projectId !== pidNow) {
+          const revNow = this.node.properties?.h3c_project_revision ?? null;
+          this.projectStore.bind(pidNow, typeof revNow === 'number' ? revNow : undefined);
+        }
+        this.projectStore.flushKeepalive?.(this.projectPayload());
+      },
+    });
     document.addEventListener('focusout', onBlur, true);
     api.addEventListener('h3c-project-updated', onProjectUpdated);
     window.addEventListener('focus', onWindowFocus);
@@ -1396,6 +1736,8 @@ export class TimelineHost {
       bar,
       get ready() { return ready; },
       get hasConflict() { return Boolean(mismatchProject); },
+      get hasError() { return Boolean(persistenceError); },
+      get persistenceError() { return persistenceError; },
       get isDirty() { return isLocallyDirty(); },
       hasUnsavedChanges: () => isLocallyDirty(),
       hasPersistedProject,
@@ -1405,6 +1747,8 @@ export class TimelineHost {
       },
       statusText: () => label.textContent,
       syncConflictBanner: () => notifyStudioConflict(),
+      syncErrorBanner: () => notifyStudioError(),
+      clearError: () => clearPersistenceError(),
       syncNoticeBanner: () => {
         if (syncNotifier.activeMessage) showStudioSyncNotice(syncNotifier.activeMessage);
       },
@@ -1425,6 +1769,7 @@ export class TimelineHost {
         mismatchProject = null;
         dirty = false;
         choices.hidden = true;
+        clearPersistenceError();
         const shown = studio();
         if (shown.host === this) shown.hideConflictBanner();
       },
@@ -1432,6 +1777,7 @@ export class TimelineHost {
         mismatchProject = null;
         dirty = false;
         choices.hidden = true;
+        clearPersistenceError();
         setStatusLabel(this.isAutosaveEnabled() ? 'Saved' : AUTOSAVE_OFF);
         const shown = studio();
         if (shown.host === this) shown.hideConflictBanner();
@@ -1489,6 +1835,7 @@ export class TimelineHost {
               }
             }
             if (!this.projectStore._pendingPayload && !this.projectStore._queuedPayload) dirty = false;
+            clearPersistenceError();
             setStatusLabel(this.isAutosaveEnabled() ? 'Saved' : AUTOSAVE_OFF);
           } else if (res?.conflict && res.project) {
             showConflict(res.project, 'external');
@@ -1500,8 +1847,12 @@ export class TimelineHost {
               this._pendingFolder = null;
             }
             if (!this.projectStore._pendingPayload && !this.projectStore._queuedPayload) dirty = false;
+            clearPersistenceError();
           }
-        }).catch(() => {});
+        }).catch((err) => {
+          if (this.removed) return;
+          setPersistenceError('save', err);
+        });
       },
       flush: async ({ifDirty = false, throwOnConflict = true} = {}) => {
         await ready;
@@ -1521,6 +1872,8 @@ export class TimelineHost {
         clearPoll();
         syncNotifier.destroy();
         hideStudioSyncNotice();
+        clearPersistenceError();
+        unloadGuard.destroy();
         syncQueued = false;
         syncQueuedForce = false;
         syncQueuedTargetId = null;
@@ -1627,6 +1980,7 @@ export class TimelineHost {
     }
     if (resetHistory && this.history) {
       this.activeTakes = null;
+      this._desiredActiveTakes = null;
       this.history.projectIdentity = this.history.identity();
       this.history.reset(this.historyState());
       this.history.notify();
@@ -1742,12 +2096,13 @@ export class TimelineHost {
       || Boolean(this.storyJob) || Boolean(this.checkJob) || Boolean(this.editor?.queuing)
       || Boolean(this.editor?.queueBatch) || Boolean(this.submitting) || Boolean(this.feed)
       || (this.directPromptIds?.size ?? 0) > 0
+      || Boolean(this.continuousExportClient?.busy)
       || Boolean(this.referenceClient?.busy) || Boolean(this.stillBatchClient?.busy)
       || Boolean(this.stillClient?.active?.size) || Boolean(this.stillClient?.recovering)
       || Boolean(this.editor?.frameImages?.generating)
       || Boolean(this.editor?.pictures?.busy) || Boolean(this.editor?.cast?.busy)
       || (graph?._nodes ?? []).some((node) => node.h3cTimeline?.storyJob || node.h3cTimeline?.checkJob);
-    return busy ? 'Finish or cancel Story writing/checking, or stop this workflow’s active render, before creating a project.' : null;
+    return busy ? 'Finish or cancel Story writing/checking, or stop this workflow’s active render or Continuous Export, before creating a project.' : null;
   }
 
   async newProject(options = {}) {
@@ -1757,13 +2112,14 @@ export class TimelineHost {
     const cleanTitle = (typeof options === 'string' ? options : String(options?.title ?? '')).trim().slice(0, 120);
     const cleanFolder = (typeof options === 'object' && options ? String(options.folder ?? '') : '').trim() || 'General';
     const createFolder = Boolean(typeof options === 'object' && options && options.createFolder);
+    const starterTemplateId = (typeof options === 'object' && options ? String(options.starterTemplateId ?? '') : '').trim();
     const check = () => {
       const reason = this.newProjectBusy();
       if (reason) throw new Error(reason);
       if ((app.rootGraph ?? app.graph) !== graph || this.removed) throw new Error('The open workflow changed. Open its Studio and try again.');
     };
     check();
-    freshProject(this.widget.value, cleanTitle);
+    freshProject(this.widget.value, cleanTitle, {starterTemplateId});
     if (this.saved?.hasConflict) {
       this.saved?.syncConflictBanner?.();
       throw new Error('Resolve the saved draft conflict before creating a new project.');
@@ -1780,7 +2136,7 @@ export class TimelineHost {
       if (createFolder && cleanFolder && typeof this.libraryRequest === 'function') {
         await this.libraryRequest('/h3c/library/folders', {action: 'create', name: cleanFolder});
       }
-      const fresh = freshProject(this.widget.value, cleanTitle);
+      const fresh = freshProject(this.widget.value, cleanTitle, {starterTemplateId});
       recordStep();
       for (const [index, input] of (this.node?.inputs ?? []).entries()) {
         if (['name', 'timeline'].includes(input.widget?.name ?? input.name) && input.link != null) this.node.disconnectInput(index);
@@ -1814,7 +2170,7 @@ export class TimelineHost {
       this.openStudio('box', {link: false});
       this.node.setDirtyCanvas?.(true, true);
       recordStep();
-      if (cleanTitle) {
+      if (cleanTitle || starterTemplateId) {
         this.saved.changed();
         try { await this.saved.flush({ifDirty: true}); }
         catch (error) { throw new Error(`The Timeline was reset, but is not saved yet: ${error?.message ?? error}`); }
@@ -2284,6 +2640,7 @@ export class TimelineHost {
     shown.cover ??= coverCanvas;
     shown.open(this, page, options);
     this.saved?.syncConflictBanner?.();
+    this.saved?.syncErrorBanner?.();
     this.saved?.syncNoticeBanner?.();
     this.saved?.syncPolling?.();
     const ensureFreshStatus = () => {
@@ -2303,38 +2660,46 @@ export class TimelineHost {
     this.editor.frameImages.refreshControls();
   }
 
-  // Normalized snapshot of active takes for all boxes, bridges, and non-take patches in `state`, or null before initial status.
+  // Normalized snapshot of active takes for all boxes, layers, bridges, and non-take patches in `state`, or null before initial status.
   activeTakesSnapshot(state = this.readState()) {
-    if (!this.activeTakes || typeof this.activeTakes !== 'object') return null;
+    const base = this._desiredActiveTakes ?? this.activeTakes;
+    if (!base || typeof base !== 'object') return null;
+    const lookup = (key) => {
+      const val = Object.hasOwn(base, key) ? base[key] : this.activeTakes?.[key];
+      return typeof val === 'string' && val ? val : null;
+    };
     const snap = {};
     for (const box of state?.boxes ?? []) {
       if (!box?.id) continue;
-      const val = this.activeTakes[box.id];
-      snap[box.id] = typeof val === 'string' && val ? val : null;
+      snap[box.id] = lookup(box.id);
+      for (const layer of box.layers ?? []) {
+        if (!layer?.id) continue;
+        snap[`layer:${layer.id}`] = lookup(`layer:${layer.id}`);
+      }
       for (const patch of box.patches ?? []) {
         if (!patch?.id || patch.kind === 'take') continue;
-        const pKey = `patch:${patch.id}`;
-        const pVal = this.activeTakes[pKey];
-        snap[pKey] = typeof pVal === 'string' && pVal ? pVal : null;
+        snap[`patch:${patch.id}`] = lookup(`patch:${patch.id}`);
       }
     }
     for (const bridge of state?.bridges ?? []) {
       if (!bridge?.before || bridge.mode === 'replace') continue;
-      const bKey = `bridge:${bridge.before}`;
-      const bVal = this.activeTakes[bKey];
-      snap[bKey] = typeof bVal === 'string' && bVal ? bVal : null;
+      snap[`bridge:${bridge.before}`] = lookup(`bridge:${bridge.before}`);
     }
     return snap;
   }
 
   setActiveTake(key, created) {
     if (typeof key !== 'string' || !key) return;
+    const normalized = typeof created === 'string' && created ? created : null;
     if (!this.activeTakes || typeof this.activeTakes !== 'object') this.activeTakes = {};
-    this.activeTakes[key] = typeof created === 'string' && created ? created : null;
+    this.activeTakes[key] = normalized;
+    if (this._desiredActiveTakes && typeof this._desiredActiveTakes === 'object') {
+      this._desiredActiveTakes[key] = normalized;
+    }
   }
 
   syncActiveTakesFromStatus(status) {
-    if (!status?.ok || status.unavailable || this.history?.restoring || (this.takesClient?.pending ?? 0) > 0) return;
+    if (!status?.ok || status.unavailable || this.history?.restoring || (this.takesClient?.pending ?? 0) > 0 || this._reconcileLoop) return;
     const raw = status.active_takes;
     if (!raw || typeof raw !== 'object') return;
     const next = {};
@@ -2350,7 +2715,7 @@ export class TimelineHost {
       let updated = false;
       const merged = {...entry.active_takes};
       for (const [key, val] of Object.entries(snap)) {
-        if ((merged[key] ?? null) === null && val !== null) {
+        if (!Object.hasOwn(merged, key) || (merged[key] ?? null) !== val) {
           merged[key] = val;
           updated = true;
         }
@@ -2379,39 +2744,72 @@ export class TimelineHost {
     }
   }
 
-  async reconcileActiveTakes(diff) {
-    if (!diff || !this.takesClient || this.project) return null;
-    const ticket = ++this._reconcileTicket;
-    const targetNode = this.editor?.root;
-    targetNode?.dispatchEvent?.(new CustomEvent('h3c-takes-changing', {bubbles: true}));
-    let result;
-    try {
-      result = await this.takesClient.send('reconcile', {active_takes: diff});
-    } finally {
-      targetNode?.dispatchEvent?.(new CustomEvent('h3c-takes-changed', {bubbles: true}));
+  _normalizeTakesMap(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    const out = {};
+    for (const [key, val] of Object.entries(raw)) {
+      out[key] = typeof val === 'string' && val ? val : null;
     }
-    if (this.removed || ticket !== this._reconcileTicket) return result;
-    if (result?.ok) {
-      if (result.active_takes && typeof result.active_takes === 'object') {
-        const next = {...(this.activeTakes ?? {})};
-        for (const [key, val] of Object.entries(result.active_takes)) {
-          next[key] = typeof val === 'string' && val ? val : null;
+    return out;
+  }
+
+  reconcileActiveTakes(target) {
+    if (!target || typeof target !== 'object' || !this.takesClient || this.project) return Promise.resolve(null);
+    this._desiredActiveTakes = this._normalizeTakesMap(target);
+    this._desiredVersion = (this._desiredVersion ?? 0) + 1;
+    if (this._reconcileLoop) return this._reconcileLoop;
+    const run = async () => {
+      const targetNode = this.editor?.root;
+      targetNode?.dispatchEvent?.(new CustomEvent('h3c-takes-changing', {bubbles: true}));
+      let lastResult = null;
+      let sentAny = false;
+      try {
+        while (!this.removed) {
+          const passVersion = this._desiredVersion;
+          const diff = activeTakesDiff(this._desiredActiveTakes, this.activeTakes);
+          if (!diff) break;
+          sentAny = true;
+          this._reconcileTicket = (this._reconcileTicket ?? 0) + 1;
+          const result = await this.takesClient.send('reconcile', {active_takes: diff});
+          lastResult = result;
+          if (this.removed) break;
+          if (result?.ok) {
+            const confirmed = (result.active_takes && typeof result.active_takes === 'object') ? result.active_takes : diff;
+            const next = {...(this.activeTakes ?? {})};
+            for (const [key, val] of Object.entries(confirmed)) {
+              next[key] = typeof val === 'string' && val ? val : null;
+            }
+            this.activeTakes = next;
+            if (passVersion === this._desiredVersion) {
+              if (result.missing?.length) {
+                const msg = reconcileMissingNote(this.editor?.state, result.missing);
+                if (msg) this.showUndoTakeNotice(msg, {problem: true});
+              }
+              break;
+            }
+          } else {
+            if (passVersion === this._desiredVersion) {
+              if (!result?.aborted) {
+                const reason = result?.error || 'Could not reconcile takes on disk.';
+                this.showUndoTakeNotice(
+                  result?.busy ? `Restored timeline, but takes on disk were left untouched: ${reason}` : `Restored timeline, but could not reconcile takes on disk: ${reason}`,
+                  {problem: true},
+                );
+              }
+              break;
+            }
+          }
         }
-        this.activeTakes = next;
+      } finally {
+        this._reconcileLoop = null;
+        this._desiredActiveTakes = null;
+        targetNode?.dispatchEvent?.(new CustomEvent('h3c-takes-changed', {bubbles: true}));
       }
-      if (result.missing?.length) {
-        const msg = reconcileMissingNote(this.editor?.state, result.missing);
-        if (msg) this.showUndoTakeNotice(msg, {problem: true});
-      }
-    } else if (!result?.aborted) {
-      const reason = result?.error || 'Could not reconcile takes on disk.';
-      this.showUndoTakeNotice(
-        result?.busy ? `Restored timeline, but takes on disk were left untouched: ${reason}` : `Restored timeline, but could not reconcile takes on disk: ${reason}`,
-        {problem: true},
-      );
-    }
-    await this.refresh?.({force: true});
-    return result;
+      if (!this.removed && sentAny) await this.refresh?.({force: true});
+      return lastResult;
+    };
+    this._reconcileLoop = run();
+    return this._reconcileLoop;
   }
 
   // A Timeline from a newer Studio is kept as written, or undoing back to it would drop what this one doesn't know.
@@ -2437,14 +2835,21 @@ export class TimelineHost {
     this.editor.selectedShot = 1;
     this.editor.load();
     this.node.setDirtyCanvas?.(true, true);
-    const diff = !this.project ? activeTakesDiff(value.active_takes, this.activeTakes) : null;
-    if (diff) this.reconcileActiveTakes(diff);
+    if (!this.project && value.active_takes && typeof value.active_takes === 'object') {
+      if (this._reconcileLoop || activeTakesDiff(value.active_takes, this.activeTakes)) {
+        this.reconcileActiveTakes(value.active_takes);
+      }
+    }
     this.changed();
     recordStep();
   }
 
   jumpHistory(index) { this.history.restore(index); }
-  undo() { this.history.undo(); }
+  undo() {
+    const shown = studio();
+    if (shown.host === this) shown.hideUndoToast?.();
+    this.history.undo();
+  }
   redo() { this.history.redo(); }
 
   // Whether a batch is queued, running, or paused (or a legacy Render is still posting runs).
@@ -2586,6 +2991,45 @@ export class TimelineHost {
     if (input?.link == null) return false;
     const link = linkOf(this.node.graph, input.link);
     return Boolean(link && delivers(this.node.graph, link));
+  }
+
+  hasStillImageInput() {
+    for (const name of ['still_image', 'still_recipe']) {
+      const input = this.node.inputs?.find(slot => slot.name === name);
+      if (input?.link == null) continue;
+      const link = linkOf(this.node.graph, input.link);
+      if (link && delivers(this.node.graph, link)) return true;
+    }
+    return false;
+  }
+
+  setOptionalSockets(expanded) {
+    const next = Boolean(expanded);
+    const result = setOptionalSocketsExpanded(this.node, next);
+    this.face?.syncOptionalSockets?.(optionalSocketsExpanded(this.node));
+    this.fit();
+    this.node.setDirtyCanvas?.(true, true);
+    return result;
+  }
+
+  revealOptionalSocket(socketName, { showAll = false } = {}) {
+    if (!this.node) return false;
+    if (showAll) {
+      this.setOptionalSockets(true);
+    } else {
+      const result = revealOptionalSocketOnNode(this.node, socketName);
+      if (!result?.revealed && !result?.alreadyVisible) return false;
+      this.face?.syncOptionalSockets?.(optionalSocketsExpanded(this.node));
+      this.fit();
+      this.node.setDirtyCanvas?.(true, true);
+    }
+    studio().close();
+    const graph = this.node.graph ?? app.rootGraph ?? app.graph;
+    if (graph && app.canvas?.graph !== graph) app.canvas?.setGraph?.(graph);
+    app.canvas?.deselectAllNodes?.();
+    app.canvas?.selectNode?.(this.node);
+    app.canvas?.centerOnNode?.(this.node);
+    return true;
   }
 
   triggerWordsInfo() {
@@ -2919,7 +3363,7 @@ export class TimelineHost {
   async prepareReference(request) {
     const snapshot=await app.graphToPrompt();
     const id=captureTimelineId(snapshot,this.node.id,{root:this.node.graph===(app.rootGraph??app.graph)});
-    const recipe=captureRecipe(snapshot,id);if(!recipe)throw Error("Connect an image workflow to the Timeline's still_image input before generating references.");
+    const recipe=captureRecipe(snapshot,id);if(!recipe)throw unwiredSocketError('still_image','referenceGeneration');
     const body=captureStillBody(snapshot,id,{...request,request_id:request.request_id??crypto.randomUUID(),recipe});
     if(this.project?.project){body.name=this.project.project.sequence;body.workflow.api[id].inputs.name=body.name;}
     const result=await this.stillRequest('/h3c/reference-assets/prepare',body);
@@ -3051,7 +3495,7 @@ export class TimelineHost {
   async openStillGenerator() {
     const snapshot=await app.graphToPrompt();
     const id=captureTimelineId(snapshot,this.node.id,{root:this.node.graph===(app.rootGraph??app.graph)});
-    const recipe=captureRecipe(snapshot,id);if(!recipe)throw Error("Connect an image workflow to the Timeline's still_image input first.");
+    const recipe=captureRecipe(snapshot,id);if(!recipe)throw unwiredSocketError('still_image','stillGeneratorSettings');
     const root=app.rootGraph??app.graph,rootId=recipe.output[0].split(':')[0];
     const node=root.getNodeById(rootId);if(!node)throw Error('The connected generator is missing.');
     studio().close();if(app.canvas.graph!==root)app.canvas.setGraph(root);
@@ -3150,7 +3594,7 @@ export class TimelineHost {
     const snapshot=await app.graphToPrompt();
     const id=captureTimelineId(snapshot,this.node.id,{root:this.node.graph===(app.rootGraph??app.graph)});
     const recipe=captureRecipe(snapshot,id);
-    if (!recipe) throw new Error("Connect an image workflow to this Timeline's still_image input.");
+    if (!recipe) throw unwiredSocketError('still_image', 'stillPreparation');
     const body=captureStillBody(snapshot,id,{...request,request_id:request.request_id ?? crypto.randomUUID(),recipe});
     if(this.project?.project) {
       body.name=this.project.project.sequence;
@@ -3375,9 +3819,21 @@ export class TimelineHost {
     this.node.setDirtyCanvas?.(true, true);
   }
 
+  _confirmDialogContainer() {
+    const shown = studio();
+    return shown?.host === this && shown?.root?.isConnected ? shown.root : document.body;
+  }
+
   confirmAudioUnlock() {
-    const options={title:'Return to continuous audio?',message:'Box-specific gaps and audio ordering will be removed.'};
-    return app.extensionManager?.dialog?.confirm?.(options) ?? window.confirm(`${options.title}\n\n${options.message}`);
+    const options={title:'Return to continuous audio?',message:'Clip-specific gaps and audio ordering will be removed.'};
+    return app.extensionManager?.dialog?.confirm?.(options) ?? openConfirmDialog({
+      title: options.title,
+      message: options.message,
+      confirmLabel: 'Return to continuous audio',
+      cancelLabel: 'Cancel',
+      danger: true,
+      container: this._confirmDialogContainer(),
+    });
   }
 
   async prepareRegeneration(box, count, rebuild) {
@@ -3402,7 +3858,14 @@ export class TimelineHost {
       return confirmRegeneration({body,box:id,count,rebuild,signal:controller.signal,
         snapshot:()=>stringifyJSON([this.requestBody(),this.project?.project?.revision]),
         request:(url,payload,options)=>this.stillRequest(url,payload,options),
-        confirm:options=>app.extensionManager?.dialog?.confirm?.(options)??window.confirm(`${options.title}\n\n${options.message}`)});
+        confirm:options=>app.extensionManager?.dialog?.confirm?.(options)??openConfirmDialog({
+          title: options.title,
+          message: options.message,
+          confirmLabel: options.confirmLabel ?? 'Regenerate',
+          cancelLabel: options.denyLabel ?? 'Cancel',
+          danger: true,
+          container: this._confirmDialogContainer(),
+        })});
     })();
     this.preflightPromise = run;
     try { return await run; } finally {
@@ -3436,8 +3899,12 @@ export class TimelineHost {
     };
   }
 
-  loadOutputNodeDefinitions() {
-    if (!this._outputNodeDefinitionsPromise) {
+  loadObjectInfoMetadata({ force = false } = {}) {
+    if (force) {
+      this._objectInfoMetaPromise = null;
+      this._outputNodeDefinitionsPromise = null;
+    }
+    if (!this._objectInfoMetaPromise) {
       const promise = (async () => {
         const response = await api.fetchApi('/object_info');
         if (!response || response.ok === false) {
@@ -3447,12 +3914,27 @@ export class TimelineHost {
         if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
           throw new Error('Invalid /object_info response.');
         }
-        return Object.fromEntries(
-          Object.entries(raw)
-            .filter(([, def]) => Boolean(def?.output_node))
-            .map(([classType]) => [classType, {output_node: true}]),
-        );
+        const meta = extractObjectInfoMetadata(raw);
+        this._lastObjectInfoMeta = meta;
+        return meta;
       })().catch((error) => {
+        if (this._objectInfoMetaPromise === promise) {
+          this._objectInfoMetaPromise = null;
+        }
+        this._outputNodeDefinitionsPromise = null;
+        throw error;
+      });
+      this._objectInfoMetaPromise = promise;
+    }
+    return this._objectInfoMetaPromise;
+  }
+
+  loadOutputNodeDefinitions({ force = false } = {}) {
+    if (force) {
+      this._outputNodeDefinitionsPromise = null;
+    }
+    if (!this._outputNodeDefinitionsPromise) {
+      const promise = this.loadObjectInfoMetadata({ force }).then((meta) => meta.outputNodes).catch((error) => {
         if (this._outputNodeDefinitionsPromise === promise) {
           this._outputNodeDefinitionsPromise = null;
         }
@@ -3463,18 +3945,54 @@ export class TimelineHost {
     return this._outputNodeDefinitionsPromise;
   }
 
-  async captureBatchGraph() {
-    const definitions = await this.loadOutputNodeDefinitions();
+  async _prepareValidatedVideoGraph({ pendingAction = null, skipPreflight = false, skipIfUnavailable = false } = {}) {
+    let meta = null;
+    let objectInfoError = null;
+    try {
+      meta = await this.loadObjectInfoMetadata();
+    } catch (error) {
+      objectInfoError = error;
+    }
+    if (objectInfoError && !skipPreflight && !skipIfUnavailable) {
+      this._setModelPreflight(createUnavailablePreflight(objectInfoError?.message ?? String(objectInfoError)), pendingAction);
+      throw Object.assign(
+        objectInfoError instanceof Error ? objectInfoError : new Error(String(objectInfoError)),
+        { preflightBlocked: true },
+      );
+    }
     const snapshot = await app.graphToPrompt();
     const id = captureTimelineId(snapshot, this.node.id, {root: this.node.graph === (app.rootGraph ?? app.graph)});
+    const definitions = meta?.outputNodes
+      ?? this._lastObjectInfoMeta?.outputNodes
+      ?? fallbackOutputNodeDefinitions(snapshot);
     if (!this.project && this.projectStore.projectId) {
       this.projectStore.saveWorkflowSnapshot(snapshot.workflow, snapshot.output).catch(() => {});
     }
     const outputs = videoOutputs(snapshot, id, definitions);
     const prompt = isolateVideoPrompt(snapshot, id, outputs);
+    if (meta && !skipPreflight) {
+      const report = runModelPreflight({
+        promptOutput: prompt.output,
+        workflow: prompt.workflow,
+        objectInfoMeta: meta,
+        titleOf: (nodeId) => this.titleOf(nodeId),
+      });
+      if (!report.ok) {
+        this._setModelPreflight(report, pendingAction);
+        return { blocked: true };
+      }
+    }
+    if (this.modelPreflight) this._setModelPreflight(null, null);
+    return { blocked: false, snapshot, id, definitions, outputs, prompt };
+  }
+
+  async captureBatchGraph({ pendingAction = null, skipPreflight = false, skipIfUnavailable = false } = {}) {
+    const prepared = await this._prepareValidatedVideoGraph({ pendingAction, skipPreflight, skipIfUnavailable });
+    if (prepared.blocked) return { preflightBlocked: true };
+    const { id, outputs, prompt } = prepared;
     const target = prompt.output[id];
     if (typeof target?.inputs?.timeline !== 'string') {
-      throw new Error('The Timeline boxes must be editable here to run a server batch.');
+      throw new Error('The Timeline clips must be editable here to run a server batch.');
     }
     const rawCtx = target.inputs.context_frames;
     let contextFrames = null;
@@ -3500,26 +4018,36 @@ export class TimelineHost {
   async queue(count, box, bridge, receipt, layer = null, patch = null, options = {}) {
     if(this.editor?.promptDraftsReady?.()===false)throw new Error('Finish or discard the unsaved prompt fields before generating.');
     const opts = options ?? {};
+    const skipPreflight = Boolean(opts._skipPreflight);
+    const skipIfUnavailable = Boolean(opts._skipIfUnavailable);
+    const cleanOpts = { ...opts };
+    delete cleanOpts._skipPreflight;
+    delete cleanOpts._skipIfUnavailable;
     const isServerBatch = !this.project
       && count >= 2
       && box == null
       && bridge == null
       && layer == null
       && patch == null
-      && opts.flatten == null;
+      && cleanOpts.flatten == null;
     if (isServerBatch) {
       if (this.feeding()) throw new Error('A batch is already queued, running, or paused. Resume or cancel it first.');
     } else if (this.batchActive()) {
       throw new Error('A server batch is running. Pause it first, or wait for it to finish.');
     }
-    if (this.project && (layer != null || patch != null || opts.flatten != null)) throw new Error("Managed jobs can't render clip videos, patches, or GPU flattens yet. "
+    if (this.project && (layer != null || patch != null || cleanOpts.flatten != null)) throw new Error("Managed jobs can't render clip videos, patches, or GPU flattens yet. "
       + 'Render this Timeline from its node in ComfyUI.');
     this.submitting = true;
     this.requested = box ?? null;
     this.requestedBridge = bridge ?? null;
     this.feedMessage = null;
     this.lastEndedPromptId = null;
-    const one = opts.flatten != null ? 'one flattened clip' : patch != null ? 'one patch' : layer != null ? 'one video' : bridge != null ? 'one bridge' : 'one box';
+    const retryPending = (override = {}) => this.queue(count, box, bridge, receipt, layer, patch, {
+      ...cleanOpts,
+      _skipPreflight: Boolean(override.skipPreflight),
+      _skipIfUnavailable: Boolean(override.skipIfUnavailable),
+    });
+    const one = cleanOpts.flatten != null ? 'one flattened clip' : patch != null ? 'one patch' : layer != null ? 'one video' : bridge != null ? 'one bridge' : 'one clip';
     try {
       if (this.project) return await this.project.render({count: box == null && bridge == null ? 1 : count,
         boxId: box != null ? this.editor.state.boxes[box - 1]?.id : undefined, bridgeId: bridge, receipt});
@@ -3528,7 +4056,12 @@ export class TimelineHost {
         if (!seq) throw new Error('Give this Timeline a sequence name before running a batch.');
         this._dismissBatchNotice();
         await this.saved.flush?.({ifDirty: true});
-        const graph = await this.captureBatchGraph();
+        const graph = await this.captureBatchGraph({
+          pendingAction: retryPending,
+          skipPreflight,
+          skipIfUnavailable,
+        });
+        if (graph?.preflightBlocked) return { preflightBlocked: true };
         const steps = Array.from({length: count}, (_, i) => ({
           kind: 'next',
           label: `Run ${i + 1}`,
@@ -3546,13 +4079,33 @@ export class TimelineHost {
         this._refreshBatchUi();
         return batch;
       }
-      const definitions = await this.loadOutputNodeDefinitions();
-      const post = () => this.postRun(definitions, box, bridge, one, receipt, layer, {
-        patch,
-        flatten: opts.flatten ?? null,
-        seedOverride: opts.seedOverride ?? null,
-        deferFullVideo: Boolean(opts.deferFullVideo),
+      this._lastDirectRender = {
+        kind: 'queue',
+        args: [count, box, bridge, receipt, layer, patch, cleanOpts],
+      };
+      const prepared = await this._prepareValidatedVideoGraph({
+        pendingAction: retryPending,
+        skipPreflight,
+        skipIfUnavailable,
       });
+      if (prepared.blocked) {
+        this.requested = null;
+        this.requestedBridge = null;
+        return { preflightBlocked: true };
+      }
+      const definitions = prepared.definitions;
+      let initialGraph = prepared;
+      const post = () => {
+        const prebuilt = initialGraph;
+        initialGraph = null;
+        return this.postRun(definitions, box, bridge, one, receipt, layer, {
+          patch,
+          flatten: cleanOpts.flatten ?? null,
+          seedOverride: cleanOpts.seedOverride ?? null,
+          deferFullVideo: Boolean(cleanOpts.deferFullVideo),
+          prebuiltGraph: prebuilt,
+        });
+      };
       const ahead = queueAhead(app.ui?.settings?.getSettingValue?.(QUEUE_AHEAD_SETTING));
       if (!ahead || count <= ahead) {
         for (let run = 0; run < count; run++) {
@@ -3593,23 +4146,34 @@ export class TimelineHost {
   }
 
   // Runs an explicit ordered batch on the server (or fast direct /prompt for a single step).
-  async queueSteps(steps) {
+  async queueSteps(steps, options = {}) {
     if (this.editor?.promptDraftsReady?.() === false) throw new Error('Finish or discard the unsaved prompt fields before generating.');
     if (this.feeding()) throw new Error('A batch is already queued, running, or paused. Resume or cancel it first.');
     if (!Array.isArray(steps) || !steps.length) return;
     if (this.project) throw new Error('Managed jobs use queue() directly.');
+    const skipPreflight = Boolean(options?.skipPreflight);
+    const skipIfUnavailable = Boolean(options?.skipIfUnavailable);
     this.submitting = true;
     this.requested = null;
     this.requestedBridge = null;
     this.feedMessage = null;
     this.lastEndedPromptId = null;
     this._dismissBatchNotice();
+    const retryPending = (override = {}) => this.queueSteps(cloneJSON(steps), {
+      skipPreflight: Boolean(override.skipPreflight),
+      skipIfUnavailable: Boolean(override.skipIfUnavailable),
+    });
     try {
       if (steps.length >= 2) {
         const seq = this.sequenceName();
         if (!seq) throw new Error('Give this Timeline a sequence name before running a batch.');
         await this.saved.flush?.({ifDirty: true});
-        const graph = await this.captureBatchGraph();
+        const graph = await this.captureBatchGraph({
+          pendingAction: retryPending,
+          skipPreflight,
+          skipIfUnavailable,
+        });
+        if (graph?.preflightBlocked) return { preflightBlocked: true };
         const batch = await createBatch(this._batchFetch(), {
           sequence: seq,
           project_id: this.projectId || '',
@@ -3622,7 +4186,17 @@ export class TimelineHost {
         this._refreshBatchUi();
         return batch;
       }
-      const definitions = await this.loadOutputNodeDefinitions();
+      this._lastDirectRender = {
+        kind: 'steps',
+        steps: cloneJSON(steps),
+      };
+      const preflight = await this._prepareValidatedVideoGraph({
+        pendingAction: retryPending,
+        skipPreflight,
+        skipIfUnavailable,
+      });
+      if (preflight.blocked) return { preflightBlocked: true };
+      const definitions = preflight.definitions;
       const postStep = async (stepIndex) => {
         const step = steps[stepIndex];
         if (!step) throw Object.assign(new Error(`Batch step ${stepIndex + 1} is missing.`), {status: 400});
@@ -3674,29 +4248,45 @@ export class TimelineHost {
   }
 
   // Posts one run of the Timeline's video outputs to ComfyUI and returns its prompt id.
-  async postRun(definitions, box, bridge, one, receipt, layer = null, { patch = null, flatten = null, continuousExport = null, seedOverride = null, deferFullVideo = false, unfreezeEnding = false } = {}) {
+  async postRun(definitions, box, bridge, one, receipt, layer = null, { patch = null, flatten = null, continuousExport = null, seedOverride = null, deferFullVideo = false, unfreezeEnding = false, prebuiltGraph = null, promptId: requestedPromptId = null } = {}) {
     if(receipt?.editor) await this.saved.flush();
-    const snapshot=await app.graphToPrompt();
-    const id=captureTimelineId(snapshot,this.node.id,{root:this.node.graph===(app.rootGraph??app.graph)});
-    if(!this.project&&this.projectStore.projectId) {
-      this.projectStore.saveWorkflowSnapshot(snapshot.workflow,snapshot.output).catch(()=>{});
+    let id, outputs, prompt;
+    if (prebuiltGraph && !receipt?.editor) {
+      ({ id, outputs, prompt } = prebuiltGraph);
+    } else {
+      const snapshot=await app.graphToPrompt();
+      id=captureTimelineId(snapshot,this.node.id,{root:this.node.graph===(app.rootGraph??app.graph)});
+      if(!this.project&&this.projectStore.projectId) {
+        this.projectStore.saveWorkflowSnapshot(snapshot.workflow,snapshot.output).catch(()=>{});
+      }
+      outputs=videoOutputs(snapshot,id,definitions);
+      prompt=isolateVideoPrompt(snapshot,id,outputs);
     }
-    const outputs=videoOutputs(snapshot,id,definitions),prompt=isolateVideoPrompt(snapshot,id,outputs);
     const target=prompt.output[id];
     const request=buildRunRequest({box,bridge,receipt,layer,patch,flatten,continuousExport,seedOverride,deferFullVideo,unfreezeEnding});
     if(Object.keys(request).length) {
-      if(typeof target.inputs.timeline!=='string') throw new Error(`The Timeline boxes must be editable here to render ${one}.`);
+      if(typeof target.inputs.timeline!=='string') throw new Error(`The Timeline clips must be editable here to render ${one}.`);
       target.inputs.timeline=stringifyJSON({...parseJSON(target.inputs.timeline),...request});
     }
-    const promptId=crypto.randomUUID();
-    const queued=await this.stillRequest('/prompt',{prompt_id:promptId,prompt:prompt.output,
-      partial_execution_targets:outputs,extra_data:{extra_pnginfo:{workflow:prompt.workflow}}});
-    if(queued.error || (queued.node_errors && Object.keys(queued.node_errors).length > 0)) {
-      throw Object.assign(new Error(formatPromptQueueError(queued, (nid) => this.titleOf(nid))), {status: 400});
+    const promptId=requestedPromptId || crypto.randomUUID();
+    this.lastEndedPromptId = null;
+    this.directPromptIds.add(promptId);
+    let queued;
+    try {
+      queued=await this.stillRequest('/prompt',{prompt_id:promptId,prompt:prompt.output,
+        partial_execution_targets:outputs,extra_data:{extra_pnginfo:{workflow:prompt.workflow}}});
+      if(queued.error || (queued.node_errors && Object.keys(queued.node_errors).length > 0)) {
+        throw Object.assign(new Error(formatPromptQueueError(queued, (nid) => this.titleOf(nid))), {status: 400});
+      }
+    } catch (error) {
+      this.directPromptIds.delete(promptId);
+      throw error;
     }
     const assignedId = queued.prompt_id ?? promptId;
-    this.lastEndedPromptId = null;
-    this.directPromptIds.add(assignedId);
+    if (assignedId !== promptId) {
+      this.directPromptIds.delete(promptId);
+      this.directPromptIds.add(assignedId);
+    }
     return assignedId;
   }
 
@@ -3860,53 +4450,67 @@ export class TimelineHost {
     return run;
   }
 
-  async preflightContinuousExport(options = {}) {
+  get continuousExportState() {
+    return this.continuousExportClient?.snapshot?.() ?? null;
+  }
+
+  set continuousExportState(value) {
+    if (!value) this.continuousExportClient?.reset?.();
+  }
+
+  async preflightContinuousExport(options = {}, { signal } = {}) {
     if (this.projectAttached || this.project) {
       return { ok: false, error: 'Continuous Export is only available when the Timeline node is open in ComfyUI.' };
     }
     const { name, timeline } = this.requestBody();
     if (!name) return { ok: false, error: 'Give this Timeline a sequence name before exporting.' };
-    const response = await api.fetchApi(CONTINUOUS_EXPORT_PREFLIGHT_URL, {
+    const fetchOpts = {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: stringifyJSON({ name, timeline, ...options }),
-    });
-    return response.json();
+    };
+    if (signal) fetchOpts.signal = signal;
+    const response = await api.fetchApi(CONTINUOUS_EXPORT_PREFLIGHT_URL, fetchOpts);
+    return parsePreflightResponse(response);
   }
 
-  async queueContinuousExport(options = {}) {
+  async queueContinuousExport(options = {}, { generation = null } = {}) {
     if (this.projectAttached || this.project) {
       throw new Error('Continuous Export is only available when the Timeline node is open in ComfyUI.');
     }
     if (this.batchActive()) {
       throw new Error('A server batch is running. Pause it first, or wait for it to finish.');
     }
-    this.continuousExportState = { busy: true, promptId: null, result: null, error: null };
-    this.showProgress();
-    const shown = studio();
-    if (shown.host === this) shown.refresh();
+    const clientPromptId = crypto.randomUUID();
+    const activeGen = this.continuousExportClient.beginQueuing(clientPromptId, { generation });
+    if (activeGen == null) {
+      return { ok: false, cancelled: true };
+    }
     try {
       const definitions = await this.loadOutputNodeDefinitions();
+      if (!this.continuousExportClient.isGenerationCurrent(activeGen)) {
+        return { ok: false, cancelled: true };
+      }
       const payload = options && Object.keys(options).length ? options : true;
       const promptId = await this.postRun(definitions, null, null, 'continuous latent export', null, null, {
         continuousExport: payload,
+        promptId: clientPromptId,
       });
-      if (this.continuousExportState?.busy) {
-        this.continuousExportState = { ...this.continuousExportState, promptId };
-      }
+      this.continuousExportClient.markRunning(promptId, activeGen);
       return { ok: true, prompt_id: promptId };
     } catch (error) {
-      this.continuousExportState = {
-        busy: false,
-        promptId: null,
-        result: null,
-        error: error?.message ?? String(error),
-      };
-      this.showProgress();
-      const activeStudio = studio();
-      if (activeStudio.host === this) activeStudio.refresh();
+      this.continuousExportClient.fail(error, activeGen);
       throw error;
     }
+  }
+
+  async cancelContinuousExport() {
+    const activePromptId = this.continuousExportClient?.promptId ?? null;
+    const snap = await this.continuousExportClient?.cancel?.();
+    if (activePromptId) {
+      this.directPromptIds?.delete?.(activePromptId);
+    }
+    return snap ?? null;
   }
 
   async buildVideo(quality = 'draft', options = null) {
@@ -3968,6 +4572,40 @@ export class TimelineHost {
       return await response.json();
     } catch (error) {
       return {ok: false, error: `Stem export failed: ${error?.message ?? error}`};
+    }
+  }
+
+  async exportInterchange(options = {}) {
+    if (this.projectAttached || this.project) return {ok: false, error: 'NLE interchange export is unavailable on attached API projects.'};
+    const name = widgetValue(this.node, 'name');
+    if (!name) return {ok: false, error: 'Sequence name is required.'};
+    const body = this.requestBody();
+    try {
+      const response = await api.fetchApi(EXPORT_INTERCHANGE_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: stringifyJSON({...body, ...(options && typeof options === 'object' ? options : {})}),
+      });
+      return await response.json();
+    } catch (error) {
+      return {ok: false, error: `Interchange export failed: ${error?.message ?? error}`};
+    }
+  }
+
+  async exportSubtitles(options = {}) {
+    if (this.projectAttached || this.project) return {ok: false, error: 'Subtitle export is unavailable on attached API projects.'};
+    const name = widgetValue(this.node, 'name');
+    if (!name) return {ok: false, error: 'Sequence name is required.'};
+    const body = this.requestBody();
+    try {
+      const response = await api.fetchApi(EXPORT_SUBTITLES_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: stringifyJSON({...body, ...(options && typeof options === 'object' ? options : {})}),
+      });
+      return await response.json();
+    } catch (error) {
+      return {ok: false, error: `Subtitle export failed: ${error?.message ?? error}`};
     }
   }
 
@@ -4135,7 +4773,7 @@ app.registerExtension({
     id: QUEUE_AHEAD_SETTING,
     category: ['H3 Continuity', 'Timeline', 'Runs kept in the queue'],
     name: 'Runs kept in ComfyUI’s queue while Render all works',
-    tooltip: 'Render all queues the next runs as earlier ones finish and stops at the first failure, so a failing box is not '
+    tooltip: 'Render all queues the next runs as earlier ones finish and stops at the first failure, so a failing clip is not '
       + 'retried down a long queue. Keep this page open while it works. 0 queues every run at once.',
     type: 'number',
     attrs: {min: 0, max: 100, step: 1},
@@ -4189,7 +4827,10 @@ app.registerExtension({
         }
         if (type === 'reconnected') {
           for (const host of mounted) {
-            if (!host.removed && !host.project) host.syncServerBatch().catch(() => {});
+            if (!host.removed && !host.project) {
+              host.syncServerBatch().catch(() => {});
+              host.continuousExportClient?.reconcile?.().catch(() => {});
+            }
           }
         }
         const stream = STREAM_EVENTS.has(type);
@@ -4217,34 +4858,7 @@ app.registerExtension({
               } else if (type !== 'execution_success') {
                 host.pendingRenderStatus = null;
               }
-              const contState = host.continuousExportState;
-              if (contState?.busy && endedPromptId && contState.promptId === endedPromptId) {
-                if (type === 'execution_error') {
-                  const detailMsg = String(event.detail?.exception_message ?? '').trim();
-                  host.continuousExportState = {
-                    busy: false,
-                    promptId: null,
-                    result: null,
-                    error: detailMsg ? `Continuous Export failed: ${detailMsg}` : 'Continuous Export failed.',
-                  };
-                } else if (type === 'execution_interrupted') {
-                  host.continuousExportState = {
-                    busy: false,
-                    promptId: null,
-                    result: null,
-                    error: 'Continuous Export interrupted.',
-                  };
-                } else if (type === 'execution_success') {
-                  host.continuousExportState = {
-                    busy: false,
-                    promptId: null,
-                    result: contState.result ?? null,
-                    error: contState.result ? null : 'Continuous Export finished without output.',
-                  };
-                }
-                const shown = studio();
-                if (shown.host === host) shown.refresh();
-              }
+              host.continuousExportClient?.handleRunEvent?.(type, event.detail, endedPromptId);
               host.requested = host.requestedBridge = host.activeRendering = null;
               host.recoverImageResult(endedPromptId);
               host.schedule(0, {force: true});
@@ -4329,12 +4943,14 @@ app.registerExtension({
         options.push(null, {
           content: expanded ? 'Hide unconnected optional sockets' : 'Show optional sockets',
           callback: () => {
-            setOptionalSocketsExpanded(this, !expanded);
-            if (this.h3cTimeline?.face?.optionalSocketsWidget) {
-              this.h3cTimeline.face.optionalSocketsWidget.value = !expanded;
+            if (typeof this.h3cTimeline?.setOptionalSockets === 'function') {
+              this.h3cTimeline.setOptionalSockets(!expanded);
+            } else {
+              setOptionalSocketsExpanded(this, !expanded);
+              this.h3cTimeline?.face?.syncOptionalSockets?.(!expanded);
+              this.h3cTimeline?.fit?.();
+              this.setDirtyCanvas?.(true, true);
             }
-            this.h3cTimeline?.fit?.();
-            this.setDirtyCanvas?.(true, true);
           },
         });
       }

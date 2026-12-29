@@ -378,6 +378,119 @@ class RecordsReadOnlyAndIndexTest(unittest.TestCase):
         self.assertEqual(len(fetched), 520)
         self.assertEqual(fetched["u-0519"]["idx"], 519)
 
+    def test_put_immutable_blob_records_batching_conflicts_chunking_and_concurrency(self):
+        # Empty input executes zero SQLite queries
+        res_empty, stmts_empty = _trace_sql(self.records, lambda: self.records.put_immutable_blob_records("take", []))
+        self.assertEqual(res_empty, [])
+        self.assertEqual(stmts_empty, [])
+
+        # Intra-batch duplicate ID with conflicting payload raises 409 without touching SQLite
+        conflict_batch = [
+            {"id": "take_dup", "seed": 1},
+            {"id": "take_dup", "seed": 2},
+        ]
+        with self.assertRaises(APIError) as ctx:
+            _trace_sql(self.records, lambda: self.records.put_immutable_blob_records("take", conflict_batch))
+        self.assertEqual(ctx.exception.code, "immutable_conflict")
+        self.assertEqual(ctx.exception.status, 409)
+
+        # Cold batch insert (including identical duplicate) runs 1 BEGIN DEFERRED + 1 BEGIN IMMEDIATE
+        batch = [{"id": f"take_{i:03d}", "seed": i} for i in range(5)]
+        batch_with_dup = batch + [copy.deepcopy(batch[0])]
+        returned, stmts_cold = _trace_sql(
+            self.records, lambda: self.records.put_immutable_blob_records("take", batch_with_dup)
+        )
+        self.assertEqual(returned, batch_with_dup)
+        self.assertEqual(_count_prefix(stmts_cold, "BEGIN DEFERRED"), 1, stmts_cold)
+        self.assertEqual(_count_prefix(stmts_cold, "BEGIN IMMEDIATE"), 1, stmts_cold)
+
+        # Warm batch re-check runs 1 BEGIN DEFERRED and 0 BEGIN IMMEDIATE
+        returned_warm, stmts_warm = _trace_sql(
+            self.records, lambda: self.records.put_immutable_blob_records("take", batch)
+        )
+        self.assertEqual(returned_warm, batch)
+        self.assertEqual(_count_prefix(stmts_warm, "BEGIN DEFERRED"), 1, stmts_warm)
+        self.assertEqual(_count_prefix(stmts_warm, "BEGIN IMMEDIATE"), 0, stmts_warm)
+
+        # Conflict against existing row raises 409 during read_transaction with 0 writes
+        mixed_conflict = [
+            {"id": "take_000", "seed": 999},
+            {"id": "take_new_should_not_persist", "seed": 42},
+        ]
+        stmts_conflict = []
+        orig_connect = self.records._connect
+
+        def traced_connect():
+            db = orig_connect()
+            db.set_trace_callback(stmts_conflict.append)
+            return db
+
+        self.records._connect = traced_connect
+        try:
+            with self.assertRaises(APIError) as ctx_existing:
+                self.records.put_immutable_blob_records("take", mixed_conflict)
+        finally:
+            self.records._connect = orig_connect
+        self.assertEqual(ctx_existing.exception.code, "immutable_conflict")
+        self.assertEqual(ctx_existing.exception.status, 409)
+        self.assertEqual(_count_prefix(stmts_conflict, "BEGIN IMMEDIATE"), 0, stmts_conflict)
+        self.assertEqual(self.records.get_blob_records("take", ["take_new_should_not_persist"]), {})
+
+        # Chunking > 500 records works in 1 write transaction cold and 0 write transactions warm
+        large_batch = [{"id": f"take_bulk_{i:04d}", "seed": i} for i in range(520)]
+        _, stmts_bulk_cold = _trace_sql(
+            self.records, lambda: self.records.put_immutable_blob_records("take", large_batch)
+        )
+        self.assertEqual(_count_prefix(stmts_bulk_cold, "BEGIN IMMEDIATE"), 1, stmts_bulk_cold)
+        _, stmts_bulk_warm = _trace_sql(
+            self.records, lambda: self.records.put_immutable_blob_records("take", large_batch)
+        )
+        self.assertEqual(_count_prefix(stmts_bulk_warm, "BEGIN IMMEDIATE"), 0, stmts_bulk_warm)
+        self.assertEqual(_count_prefix(stmts_bulk_warm, "BEGIN DEFERRED"), 1, stmts_bulk_warm)
+        self.assertEqual(self.records.get_blob_record("take", "take_bulk_0519")["seed"], 519)
+
+        # Concurrent cold batch calls succeed without sqlite3.IntegrityError
+        concurrent_batch = [{"id": f"take_conc_{i:03d}", "seed": i} for i in range(40)]
+        barrier = threading.Barrier(6)
+        errors = []
+
+        def worker():
+            try:
+                barrier.wait(timeout=5.0)
+                self.records.put_immutable_blob_records("take", concurrent_batch)
+            except BaseException as exc:
+                errors.append(exc)
+
+        threads = [threading.Thread(target=worker) for _ in range(6)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=10.0)
+        self.assertEqual(errors, [], f"Unexpected concurrency errors: {errors}")
+        self.assertEqual(len(self.records.get_blob_records("take", [r["id"] for r in concurrent_batch])), 40)
+
+        # Concurrent race conflict: another writer inserts conflicting payload between read_transaction and transaction
+        race_batch = [
+            {"id": "take_race_1", "seed": 1},
+            {"id": "take_race_2", "seed": 2},
+        ]
+        orig_tx = self.records.transaction
+
+        def racing_tx():
+            with orig_tx() as db:
+                db.execute(
+                    "INSERT INTO blobs VALUES (?,?,?)",
+                    ("take", "take_race_1", json.dumps({"id": "take_race_1", "seed": 999})),
+                )
+            return orig_tx()
+
+        with mock.patch.object(self.records, "transaction", side_effect=racing_tx):
+            with self.assertRaises(APIError) as ctx_race:
+                self.records.put_immutable_blob_records("take", race_batch)
+        self.assertEqual(ctx_race.exception.code, "immutable_conflict")
+        self.assertEqual(ctx_race.exception.status, 409)
+        self.assertEqual(self.records.get_blob_records("take", ["take_race_2"]), {})
+
 
 class BatchedCallSitesRegressionTest(unittest.TestCase):
     def setUp(self):
@@ -501,6 +614,259 @@ class BatchedCallSitesRegressionTest(unittest.TestCase):
         self.assertEqual(len(res["bridge"]["takes"]), 1)
         self.assertEqual(res["bridge"]["takes"][0]["video"], {k: v for k, v in art_br1.items() if k != "blob"})
 
+    def _build_list_takes_fixture(self, proj, n_box, n_bridge):
+        import hashlib
+
+        seq_folder = self.output_root / proj["sequence"]
+        saved_entries = []
+        box_takes = []
+        bridge_takes = []
+        for idx in range(n_box + n_bridge):
+            is_box = idx < n_box
+            prefix = "box" if is_box else "bridge"
+            folder_name = f"take_{prefix}_{idx:04d}"
+            stem = f"seg_{idx:04d}" if is_box else f"br_{idx:04d}"
+            vname = f"{stem}.mp4"
+            tdir = seq_folder / folder_name
+            tdir.mkdir(parents=True, exist_ok=True)
+            content = f"video-{prefix}-{idx:04d}".encode()
+            (tdir / (stem + ".safetensors")).write_bytes(b"latent-" + content)
+            (tdir / (stem + "_last.png")).write_bytes(b"png-" + content)
+            (tdir / vname).write_bytes(content)
+            sha = hashlib.sha256(content).hexdigest()
+            if idx % 2 == 0:
+                self.records.put_immutable_blob_record(
+                    "artifact",
+                    {
+                        "id": f"artifact_{idx:04d}",
+                        "project_id": proj["id"],
+                        "sha256": sha,
+                        "kind": prefix,
+                        "blob": f"artifacts/{idx:04d}.mp4",
+                        "download_url": f"/h3c/api/v1/artifacts/artifact_{idx:04d}/download",
+                    },
+                )
+            saved_entries.append({"folder": folder_name, "entry": {"stem": stem, "video": {"file": vname}}})
+            item = {
+                "folder": folder_name,
+                "seed": idx + 1,
+                "created": f"2026-01-01T00:00:{idx % 60:02d}Z",
+                "usable": True,
+                "why": None,
+                "bytes": len(content),
+            }
+            if is_box:
+                box_takes.append(item)
+            else:
+                bridge_takes.append(item)
+
+        listing = {
+            "ok": True,
+            "busy": False,
+            "box": {"in_use": box_takes[0]["folder"] if box_takes else None, "takes": box_takes, "warnings": []},
+            "bridge": (
+                {"in_use": bridge_takes[0]["folder"], "takes": bridge_takes, "warnings": []}
+                if bridge_takes
+                else None
+            ),
+        }
+
+        class FakeSeq:
+            def __init__(self, *args, **kwargs):
+                self.folder = seq_folder
+                self.saved = saved_entries
+
+        return seq_folder, listing, FakeSeq
+
+    def test_list_takes_100_batches_immutable_records_releases_lock_and_matches_fallback(self):
+        body, prepared, profile = _make_project_inputs(0)
+        proj = self.records.create_project(body, prepared, profile, key="create-takes-100")
+        seq_folder, listing, FakeSeq = self._build_list_takes_fixture(proj, n_box=60, n_bridge=40)
+
+        lock_held = [False]
+        lock_state_at_put = []
+        lock_state_at_find = []
+
+        class TrackingLock:
+            def __enter__(self):
+                lock_held[0] = True
+                return self
+
+            def __exit__(self, *args):
+                lock_held[0] = False
+                return False
+
+        orig_batch_put = self.records.put_immutable_blob_records
+        orig_find_artifacts = self.records.find_artifacts
+
+        def tracked_batch_put(*args, **kwargs):
+            lock_state_at_put.append(lock_held[0])
+            return orig_batch_put(*args, **kwargs)
+
+        def tracked_find_artifacts(*args, **kwargs):
+            lock_state_at_find.append(lock_held[0])
+            return orig_find_artifacts(*args, **kwargs)
+
+        fake_nodes = types.SimpleNamespace(sequence_read_lock=lambda _f: TrackingLock())
+        fake_takes = types.SimpleNamespace(
+            ERRORS=(ValueError,), _Sequence=FakeSeq, listing_for_sequence=lambda _s, _b: listing
+        )
+        fake_timeline_node = types.SimpleNamespace(read_request=lambda _b: (None, seq_folder, {}, {}))
+        fake_assets = types.SimpleNamespace(roots={"output": self.output_root}, records=self.records)
+        fake_artifacts = mock.MagicMock()
+        fake_artifacts.get.side_effect = lambda aid: {
+            k: v for k, v in self.records.get_blob_record("artifact", aid).items() if k != "blob"
+        }
+        api = service.TimelineAPI(self.records, mock.MagicMock(), fake_assets, artifacts=fake_artifacts)
+
+        import h3_continuity
+
+        with mock.patch.dict(
+            sys.modules,
+            {
+                "h3_continuity.nodes": fake_nodes,
+                "h3_continuity.takes": fake_takes,
+                "h3_continuity.timeline_node": fake_timeline_node,
+            },
+        ), mock.patch.object(
+            h3_continuity, "nodes", fake_nodes, create=True
+        ), mock.patch.object(
+            h3_continuity, "takes", fake_takes, create=True
+        ), mock.patch.object(
+            h3_continuity, "timeline_node", fake_timeline_node, create=True
+        ):
+            with mock.patch.object(
+                self.records, "put_immutable_blob_records", side_effect=tracked_batch_put
+            ) as spy_put_batch, mock.patch.object(
+                self.records,
+                "put_immutable_blob_record",
+                side_effect=AssertionError("list_takes must use batched put_immutable_blob_records()"),
+            ), mock.patch.object(
+                self.records, "find_artifacts", side_effect=tracked_find_artifacts
+            ):
+                cold_res, cold_stmts = _trace_sql(self.records, lambda: api.list_takes(proj["id"], "b1"))
+                warm_res, warm_stmts = _trace_sql(self.records, lambda: api.list_takes(proj["id"], "b1"))
+
+            self.assertEqual(spy_put_batch.call_count, 2)
+            self.assertLessEqual(_count_prefix(cold_stmts, "BEGIN IMMEDIATE"), 1, cold_stmts)
+            self.assertEqual(_count_prefix(cold_stmts, "BEGIN IMMEDIATE"), 1, cold_stmts)
+            self.assertEqual(_count_prefix(warm_stmts, "BEGIN IMMEDIATE"), 0, warm_stmts)
+            self.assertEqual(lock_state_at_put, [False, False])
+            self.assertEqual(lock_state_at_find, [False, False])
+            self.assertEqual(len(cold_res["box"]["takes"]), 60)
+            self.assertEqual(len(cold_res["bridge"]["takes"]), 40)
+            self.assertEqual(cold_res, warm_res)
+
+            # Compare against minimal fallback records object lacking batched helpers
+            minimal_records = types.SimpleNamespace(
+                get_project=self.records.get_project,
+                put_immutable_blob_record=self.records.put_immutable_blob_record,
+                find_artifact=self.records.find_artifact,
+            )
+            fallback_api = service.TimelineAPI(
+                minimal_records,
+                mock.MagicMock(),
+                types.SimpleNamespace(roots={"output": self.output_root}, records=minimal_records),
+                artifacts=fake_artifacts,
+            )
+            fallback_res = fallback_api.list_takes(proj["id"], "b1")
+            self.assertEqual(cold_res, fallback_res)
+
+    def test_list_takes_concurrent_cold_calls_and_immutable_conflict_and_empty(self):
+        # Empty takes list runs 0 BEGIN IMMEDIATE and skips put_immutable_blob_records
+        body0, prepared0, profile0 = _make_project_inputs(1)
+        proj_empty = self.records.create_project(body0, prepared0, profile0, key="create-takes-empty")
+        seq_empty, listing_empty, FakeSeqEmpty = self._build_list_takes_fixture(proj_empty, n_box=0, n_bridge=0)
+        fake_nodes = types.SimpleNamespace(
+            sequence_read_lock=lambda _f: mock.MagicMock(__enter__=lambda s: None, __exit__=lambda *a: False)
+        )
+        api = service.TimelineAPI(
+            self.records,
+            mock.MagicMock(),
+            types.SimpleNamespace(roots={"output": self.output_root}, records=self.records),
+            artifacts=mock.MagicMock(),
+        )
+        import h3_continuity
+        fake_takes_empty = types.SimpleNamespace(
+            ERRORS=(ValueError,), _Sequence=FakeSeqEmpty, listing_for_sequence=lambda _s, _b: listing_empty
+        )
+        fake_tl_empty = types.SimpleNamespace(read_request=lambda _b: (None, seq_empty, {}, {}))
+        with mock.patch.dict(
+            sys.modules,
+            {
+                "h3_continuity.nodes": fake_nodes,
+                "h3_continuity.takes": fake_takes_empty,
+                "h3_continuity.timeline_node": fake_tl_empty,
+            },
+        ), mock.patch.object(
+            h3_continuity, "nodes", fake_nodes, create=True
+        ), mock.patch.object(
+            h3_continuity, "takes", fake_takes_empty, create=True
+        ), mock.patch.object(
+            h3_continuity, "timeline_node", fake_tl_empty, create=True
+        ), mock.patch.object(
+            self.records,
+            "put_immutable_blob_records",
+            side_effect=AssertionError("empty list_takes must not call put_immutable_blob_records()"),
+        ):
+            empty_res, empty_stmts = _trace_sql(self.records, lambda: api.list_takes(proj_empty["id"], "b1"))
+        self.assertEqual(_count_prefix(empty_stmts, "BEGIN IMMEDIATE"), 0, empty_stmts)
+        self.assertEqual(empty_res["box"]["takes"], [])
+
+        # Concurrent cold list_takes calls succeed without IntegrityError and return identical DTOs
+        body, prepared, profile = _make_project_inputs(2)
+        proj = self.records.create_project(body, prepared, profile, key="create-takes-conc")
+        seq_folder, listing, FakeSeq = self._build_list_takes_fixture(proj, n_box=12, n_bridge=8)
+        barrier = threading.Barrier(4)
+        results = []
+        errors = []
+
+        fake_takes_conc = types.SimpleNamespace(
+            ERRORS=(ValueError,), _Sequence=FakeSeq, listing_for_sequence=lambda _s, _b: listing
+        )
+        fake_tl_conc = types.SimpleNamespace(read_request=lambda _b: (None, seq_folder, {}, {}))
+        with mock.patch.dict(
+            sys.modules,
+            {
+                "h3_continuity.nodes": fake_nodes,
+                "h3_continuity.takes": fake_takes_conc,
+                "h3_continuity.timeline_node": fake_tl_conc,
+            },
+        ), mock.patch.object(
+            h3_continuity, "nodes", fake_nodes, create=True
+        ), mock.patch.object(
+            h3_continuity, "takes", fake_takes_conc, create=True
+        ), mock.patch.object(
+            h3_continuity, "timeline_node", fake_tl_conc, create=True
+        ):
+            def run_list():
+                try:
+                    barrier.wait(timeout=5.0)
+                    results.append(api.list_takes(proj["id"], "b1"))
+                except BaseException as exc:
+                    errors.append(exc)
+
+            threads = [threading.Thread(target=run_list) for _ in range(4)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(timeout=10.0)
+
+            self.assertEqual(errors, [], f"Unexpected concurrent list_takes errors: {errors}")
+            self.assertEqual(len(results), 4)
+            for res in results[1:]:
+                self.assertEqual(res, results[0])
+
+            # Mismatched stored take payload raises APIError("immutable_conflict", ..., status=409)
+            first_take_id = results[0]["box"]["takes"][0]["id"]
+            stored = self.records.get_blob_record("take", first_take_id)
+            stored["seed"] = 999999
+            self.records.put_blob_record("take", stored)
+            with self.assertRaises(APIError) as ctx:
+                api.list_takes(proj["id"], "b1")
+            self.assertEqual(ctx.exception.code, "immutable_conflict")
+            self.assertEqual(ctx.exception.status, 409)
+
     def test_planner_plan_batches_unit_record_reads_and_matches_per_unit_parity(self):
         # Stub ComfyUI-dependent modules only if ComfyUI is not installed in the test environment
         stubbed = {}
@@ -590,6 +956,379 @@ class BatchedCallSitesRegressionTest(unittest.TestCase):
             self.assertEqual(batched_plan, fallback_plan)
             actions = {u["id"]: u["action"] for u in batched_plan["units"]}
             self.assertEqual(actions, {"box:b1": "reuse", "box:b2": "render"})
+
+
+class AssetsForPreIndexPerfTest(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp(prefix="h3c-assets-for-perf-"))
+        (self.root / "output" / "h3_previews").mkdir(parents=True, exist_ok=True)
+        (self.root / "input").mkdir(parents=True, exist_ok=True)
+        self.preview_path = self.root / "output" / "h3_previews" / "staged.png"
+        self.preview_path.write_bytes(b"\x89PNG\r\n\x1a\n" + b"1" * 64)
+        import hashlib
+        self.preview_sha = hashlib.sha256(self.preview_path.read_bytes()).hexdigest()
+        self.preview_file = {"type": "output", "subfolder": "h3_previews", "filename": "staged.png"}
+        self.audio_path = self.root / "input" / "clip.wav"
+        self.audio_path.write_bytes(b"RIFF" + b"0" * 60)
+        self.audio_sha = hashlib.sha256(self.audio_path.read_bytes()).hexdigest()
+        self.audio_file = {"type": "input", "subfolder": "", "filename": "clip.wav"}
+
+    def tearDown(self):
+        shutil.rmtree(self.root, ignore_errors=True)
+
+    def _stub_modules(self):
+        stubbed = {}
+        fake_folder_paths = types.SimpleNamespace(
+            get_output_directory=lambda: str(self.root / "output"),
+            get_input_directory=lambda: str(self.root / "input"),
+            get_temp_directory=lambda: str(self.root / "temp"),
+            get_directory_by_type=lambda kind: str(self.root / kind),
+        )
+        if "folder_paths" not in sys.modules:
+            stubbed["folder_paths"] = fake_folder_paths
+        if "comfy_api" not in sys.modules:
+            fake_video_types = types.SimpleNamespace(
+                set_video_color_properties=lambda *a, **k: None,
+                video_stream_color_space=lambda *a, **k: None,
+            )
+            fake_input_impl = types.SimpleNamespace(video_types=fake_video_types)
+            fake_latest = types.SimpleNamespace(
+                io=mock.MagicMock(),
+                ui=mock.MagicMock(),
+                _input_impl=fake_input_impl,
+            )
+            stubbed["comfy_api"] = types.SimpleNamespace(latest=fake_latest)
+            stubbed["comfy_api.latest"] = fake_latest
+            stubbed["comfy_api.latest._input_impl"] = fake_input_impl
+            stubbed["comfy_api.latest._input_impl.video_types"] = fake_video_types
+            stubbed["h3_continuity.nodes"] = types.SimpleNamespace(
+                SEQUENCE_LOCK=threading.RLock(),
+                sequences_root=lambda: str(self.root / "output"),
+            )
+            stubbed["h3_continuity.timeline_node"] = types.SimpleNamespace()
+        if "server" not in sys.modules:
+            stubbed["server"] = types.SimpleNamespace(PromptServer=types.SimpleNamespace(instance=None))
+        return stubbed, fake_folder_paths
+
+    def _run_with_prepare(self, fn):
+        import h3_continuity
+
+        stubbed, fake_folder_paths = self._stub_modules()
+        before_modules = set(sys.modules)
+        before_pkg_attrs = set(h3_continuity.__dict__)
+        try:
+            with mock.patch.dict(sys.modules, stubbed):
+                from h3_continuity import timeline_prepare
+                with mock.patch.object(timeline_prepare, "folder_paths", fake_folder_paths):
+                    return fn(timeline_prepare)
+        finally:
+            if stubbed:
+                for mod_name in set(sys.modules) - before_modules:
+                    if mod_name.startswith("h3_continuity."):
+                        sys.modules.pop(mod_name, None)
+                for attr in set(h3_continuity.__dict__) - before_pkg_attrs:
+                    delattr(h3_continuity, attr)
+
+    def _asset(self, bindings, *, audio=False):
+        return {
+            "file": dict(self.audio_file if audio else self.preview_file),
+            "sha256": self.audio_sha if audio else self.preview_sha,
+            "bindings": bindings,
+        }
+
+    def test_assets_for_pre_indexed_bindings_parity_and_duplicate_candidates(self):
+        old_file = {"type": "output", "subfolder": "h3_previews", "filename": "old.png"}
+        line = {
+            "version": 1,
+            "audio_clips": [{"slot": "audio1", "start": 0.0, "source_start": 0.0, "duration": 2.0}],
+            "voice_clips": [{"slot": "audio9"}],
+            "plates": [{"id": "plate1", "slot": "image1"}],
+            "boxes": [
+                {
+                    "id": "b1",
+                    "frames": 107,
+                    "prompt": "Opening shot.",
+                    "cut": True,
+                    "previews": [
+                        {"frame": 0, "target": {"kind": "first"}, "images": [{"request_id": "r1", "prompt_id": "p1", "batch_index": 0, "file": dict(old_file)}]},
+                        {"frame": 50, "shot": 2, "images": []},
+                        {"frame": 106, "target": {"kind": "last"}, "images": []},
+                    ],
+                }
+            ],
+            "still_requests": [
+                {
+                    "id": "r1",
+                    "prompt_id": "p1",
+                    "box": "b1",
+                    "frame": 0,
+                    "target": {"kind": "first"},
+                    "images": [{"request_id": "r1", "prompt_id": "p1", "batch_index": 0, "file": dict(old_file)}],
+                }
+            ],
+            "reference_preparation": {
+                "version": 1,
+                "assets": [
+                    {
+                        "key": "ref1",
+                        "category": "cast",
+                        "role": "identity",
+                        "candidates": [
+                            {
+                                "id": "cand1",
+                                "sha256": "a" * 64,
+                                "input_fingerprint": "b" * 64,
+                                "request_id": "r1",
+                                "prompt_id": "p1",
+                                "batch_index": 0,
+                                "file": dict(old_file),
+                            }
+                        ],
+                    }
+                ],
+                "requests": [
+                    {
+                        "id": "r1",
+                        "images": [{"request_id": "r1", "prompt_id": "p1", "batch_index": 0, "file": dict(old_file)}],
+                    }
+                ],
+            },
+        }
+        assets = [
+            self._asset([{"kind": "audio_clip", "slot": "audio1"}, {"kind": "voice_clip", "slot": "audio9"}], audio=True),
+            self._asset([
+                {"kind": "plate", "id": "plate1"},
+                {"kind": "guide", "box": "b1", "target": {"kind": "first"}},
+                {"kind": "guide", "box": "b1", "shot": 2},
+                {"kind": "guide", "box": "b1", "target": {"kind": "last"}},
+                {"kind": "candidate", "request_id": "r1", "prompt_id": "p1", "batch_index": 0},
+            ]),
+        ]
+
+        def run(tp):
+            tp.assets_for(assets, line, {"api": {}}, {}, None, context=39)
+
+            # Non-dict entries in image lists are safely ignored during candidate indexing
+            noisy_line = {
+                "version": 1,
+                "boxes": [
+                    {
+                        "id": "b1",
+                        "frames": 107,
+                        "previews": [
+                            {"frame": 0, "target": {"kind": "first"}, "images": ["not-a-dict", None, {"request_id": "r2", "prompt_id": "p2", "batch_index": 0, "file": dict(old_file)}]},
+                        ],
+                    }
+                ],
+                "still_requests": [{"images": [42, {"request_id": "r2", "prompt_id": "p2", "batch_index": 0, "file": dict(old_file)}]}],
+                "reference_preparation": {
+                    "assets": [{"candidates": [["bad"], {"request_id": "r2", "prompt_id": "p2", "batch_index": 0, "file": dict(old_file)}]}],
+                    "requests": [{"images": ["bad", {"request_id": "r2", "prompt_id": "p2", "batch_index": 0, "file": dict(old_file)}]}],
+                },
+            }
+            tp.assets_for(
+                [self._asset([{"kind": "candidate", "request_id": "r2", "prompt_id": "p2", "batch_index": 0}])],
+                noisy_line,
+                {"api": {}},
+                {},
+                None,
+                context=39,
+            )
+            self.assertEqual(noisy_line["boxes"][0]["previews"][0]["images"][2]["file"], self.preview_file)
+            self.assertEqual(noisy_line["still_requests"][0]["images"][1]["file"], self.preview_file)
+            self.assertEqual(noisy_line["reference_preparation"]["assets"][0]["candidates"][1]["file"], self.preview_file)
+            self.assertEqual(noisy_line["reference_preparation"]["requests"][0]["images"][1]["file"], self.preview_file)
+
+        self._run_with_prepare(run)
+
+        self.assertEqual(line["audio_clips"][0]["file"], self.audio_file)
+        self.assertEqual(line["voice_clips"][0]["file"], self.audio_file)
+        self.assertEqual(line["plates"][0]["image"], self.preview_file)
+        for preview in line["boxes"][0]["previews"]:
+            self.assertEqual(preview["guide"], self.preview_file)
+
+        updated_candidates = [
+            line["boxes"][0]["previews"][0]["images"][0]["file"],
+            line["still_requests"][0]["images"][0]["file"],
+            line["reference_preparation"]["assets"][0]["candidates"][0]["file"],
+            line["reference_preparation"]["requests"][0]["images"][0]["file"],
+        ]
+        for entry in updated_candidates:
+            self.assertEqual(entry, self.preview_file)
+        # Every candidate assignment must be an independent copy
+        self.assertEqual(len({id(entry) for entry in updated_candidates}), 4)
+
+    def test_assets_for_error_messages_for_duplicates_non_lists_and_missing_candidates(self):
+        cases = [
+            (
+                "duplicate_box_id",
+                {"version": 1, "boxes": [{"id": "b1", "previews": []}, {"id": "b1", "previews": []}]},
+                [self._asset([{"kind": "guide", "box": "b1", "target": {"kind": "first"}}])],
+                "selector must identify one unique id: 'b1'",
+            ),
+            (
+                "duplicate_plate_id",
+                {"version": 1, "plates": [{"id": "p1"}, {"id": "p1"}]},
+                [self._asset([{"kind": "plate", "id": "p1"}])],
+                "selector must identify one unique id: 'p1'",
+            ),
+            (
+                "duplicate_audio_slot",
+                {"version": 1, "audio_clips": [{"slot": "audio1"}, {"slot": "audio1"}]},
+                [self._asset([{"kind": "audio_clip", "slot": "audio1"}], audio=True)],
+                "selector must identify one unique slot: 'audio1'",
+            ),
+            (
+                "duplicate_voice_slot",
+                {"version": 1, "voice_clips": [{"slot": "audio9"}, {"slot": "audio9"}]},
+                [self._asset([{"kind": "voice_clip", "slot": "audio9"}], audio=True)],
+                "selector must identify one unique slot: 'audio9'",
+            ),
+            (
+                "non_list_boxes",
+                {"version": 1, "boxes": "not-a-list"},
+                [self._asset([{"kind": "guide", "box": "b1", "target": {"kind": "first"}}])],
+                "selector collection must be a list",
+            ),
+            (
+                "non_list_plates",
+                {"version": 1, "plates": {"id": "p1"}},
+                [self._asset([{"kind": "plate", "id": "p1"}])],
+                "selector collection must be a list",
+            ),
+            (
+                "non_list_audio_clips",
+                {"version": 1, "audio_clips": None},
+                [self._asset([{"kind": "audio_clip", "slot": "audio1"}], audio=True)],
+                "selector collection must be a list",
+            ),
+            (
+                "non_list_voice_clips",
+                {"version": 1, "voice_clips": 42},
+                [self._asset([{"kind": "voice_clip", "slot": "audio9"}], audio=True)],
+                "selector collection must be a list",
+            ),
+            (
+                "missing_candidate",
+                {"version": 1, "boxes": [{"id": "b1", "frames": 107, "previews": []}]},
+                [self._asset([{"kind": "candidate", "request_id": "missing", "prompt_id": "p1", "batch_index": 0}])],
+                "candidate must identify saved preview or receipt metadata",
+            ),
+        ]
+
+        def run(tp):
+            for label, line, assets, expected_msg in cases:
+                with self.subTest(case=label):
+                    with self.assertRaises(tp.Invalid) as raised:
+                        tp.assets_for(assets, copy.deepcopy(line), {"api": {}}, {}, None, context=39)
+                    self.assertEqual(str(raised.exception), expected_msg)
+
+        self._run_with_prepare(run)
+
+    def test_assets_for_last_guide_collapses_to_first_on_single_frame_fresh_box(self):
+        line = {
+            "version": 1,
+            "boxes": [
+                {
+                    "id": "b1",
+                    "frames": 1,
+                    "exact": True,
+                    "prompt": "Single frame box.",
+                    "cut": True,
+                    "previews": [
+                        {"frame": 0, "target": {"kind": "first"}, "images": []},
+                        {"frame": 0, "target": {"kind": "last"}, "images": []},
+                    ],
+                }
+            ],
+        }
+
+        def run(tp):
+            # Binding both first and last on a 1-frame fresh box must collide because last collapses to first
+            dup_assets = [
+                self._asset([
+                    {"kind": "guide", "box": "b1", "target": {"kind": "first"}},
+                    {"kind": "guide", "box": "b1", "target": {"kind": "last"}},
+                ])
+            ]
+            with self.assertRaises(tp.Invalid) as raised:
+                tp.assets_for(dup_assets, copy.deepcopy(line), {"api": {}}, {}, None, context=39)
+            self.assertEqual(str(raised.exception), "duplicate destination write")
+
+            # Binding only last succeeds and updates the last preview target
+            single_line = copy.deepcopy(line)
+            single_assets = [self._asset([{"kind": "guide", "box": "b1", "target": {"kind": "last"}}])]
+            tp.assets_for(single_assets, single_line, {"api": {}}, {}, None, context=39)
+            self.assertEqual(single_line["boxes"][0]["previews"][1]["guide"], self.preview_file)
+
+        self._run_with_prepare(run)
+
+    def test_assets_for_120_boxes_parses_at_most_once_and_scales_linearly(self):
+        import time
+
+        def make_case(n, guide_kind="last"):
+            old_file = {"type": "output", "subfolder": "h3_previews", "filename": "old.png"}
+            boxes = []
+            still_requests = []
+            assets = []
+            for i in range(n):
+                bid = f"b{i + 1}"
+                rid = f"req_{i + 1}"
+                pid = f"prompt_{i + 1}"
+                frame = 106 if guide_kind == "last" else 0
+                boxes.append({
+                    "id": bid,
+                    "frames": 107,
+                    "prompt": f"Clip {i + 1} prompt text.",
+                    "cut": True,
+                    "previews": [
+                        {
+                            "frame": frame,
+                            "target": {"kind": guide_kind},
+                            "images": [{"request_id": rid, "prompt_id": pid, "batch_index": 0, "file": dict(old_file)}],
+                        }
+                    ],
+                })
+                still_requests.append({
+                    "id": rid,
+                    "prompt_id": pid,
+                    "box": bid,
+                    "frame": frame,
+                    "target": {"kind": guide_kind},
+                    "images": [{"request_id": rid, "prompt_id": pid, "batch_index": 0, "file": dict(old_file)}],
+                })
+                assets.append(self._asset([
+                    {"kind": "guide", "box": bid, "target": {"kind": guide_kind}},
+                    {"kind": "candidate", "request_id": rid, "prompt_id": pid, "batch_index": 0},
+                ]))
+            return assets, {"version": 1, "boxes": boxes, "still_requests": still_requests}
+
+        def run(tp):
+            # Warm up lazy imports inside rules.parse so timing reflects steady-state assets_for
+            warm_assets, warm_line = make_case(1, guide_kind="last")
+            tp.assets_for(warm_assets, warm_line, {"api": {}}, {}, None, context=39)
+
+            # 120 boxes with last-frame guides + candidate bindings: at most 1 rules.parse() call
+            assets_120, line_120 = make_case(120, guide_kind="last")
+            with mock.patch.object(tp.rules, "parse", wraps=tp.rules.parse) as spy_parse:
+                t0 = time.perf_counter()
+                tp.assets_for(assets_120, line_120, {"api": {}}, {}, None, context=39)
+                elapsed_ms = (time.perf_counter() - t0) * 1000.0
+
+            self.assertEqual(spy_parse.call_count, 1)
+            self.assertLess(elapsed_ms, 500.0, f"120-box assets_for took {elapsed_ms:.2f} ms (baseline 2220.45 ms)")
+            for i in range(120):
+                self.assertEqual(line_120["boxes"][i]["previews"][0]["guide"], self.preview_file)
+                self.assertEqual(line_120["boxes"][i]["previews"][0]["images"][0]["file"], self.preview_file)
+                self.assertEqual(line_120["still_requests"][i]["images"][0]["file"], self.preview_file)
+
+            # Without any last-frame guide bindings, rules.parse() is not called at all
+            assets_first, line_first = make_case(20, guide_kind="first")
+            with mock.patch.object(tp.rules, "parse", wraps=tp.rules.parse) as spy_parse_first:
+                tp.assets_for(assets_first, line_first, {"api": {}}, {}, None, context=39)
+            self.assertEqual(spy_parse_first.call_count, 0)
+
+        self._run_with_prepare(run)
 
 
 if __name__ == "__main__":

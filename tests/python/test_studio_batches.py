@@ -1631,6 +1631,215 @@ class StudioBatchRunnerTest(unittest.IsolatedAsyncioTestCase):
             await self.runner.create_batch(bad_body)
         self.assertEqual(ctx.exception.status, 400)
 
+    async def test_unrendered_keep_seeds_preserves_randomized_box_and_layer_seeds(self):
+        tl = {
+            "version": 1,
+            "requires": ["video-layers-1"],
+            "prompt": "unrendered keep seeds",
+            "boxes": [
+                {
+                    "id": "b1",
+                    "frames": 73,
+                    "prompt": "c1",
+                    "seed": 777,
+                    "seed_mode": "randomize",
+                    "layers": [
+                        {"id": "l1", "prompt": "alt", "seed": 888, "seed_mode": "randomize"},
+                    ],
+                    "switch": {"start": "b1", "fade": 0, "cuts": [{"at": 36, "to": "l1"}]},
+                },
+                {
+                    "id": "b2",
+                    "frames": 73,
+                    "cut": True,
+                    "prompt": "c2",
+                    "seed": None,
+                    "seed_mode": "randomize",
+                },
+            ],
+        }
+
+        body = _make_batch_body(
+            sequence="seq_unrendered_keep_seeds",
+            mode="unrendered",
+            timeline_doc=tl,
+            steps=[
+                {"kind": "next", "label": "Run 1"},
+                {"kind": "next", "label": "Run 2"},
+                {"kind": "next", "label": "Run 3"},
+            ],
+        )
+        body["keep_seeds"] = True
+
+        # Verify _normalize_create_payload preserves keep_seeds and stamps keep_seed on each next step.
+        normalized = studio_batches._normalize_create_payload(body)
+        self.assertTrue(normalized["keep_seeds"])
+        self.assertTrue(all(s.get("keep_seed") is True for s in normalized["steps"]))
+
+        plans = iter([
+            # create_batch preflight
+            {"ok": True, "steps": [
+                {"kind": "box", "id": "b1", "number": 1, "role": "unrendered"},
+                {"kind": "layer", "id": "l1", "box_id": "b1", "box_number": 1, "role": "unrendered"},
+                {"kind": "box", "id": "b2", "number": 2, "role": "unrendered"},
+            ]},
+            # Step 0 dispatch (randomized box b1)
+            {"ok": True, "steps": [
+                {"kind": "box", "id": "b1", "number": 1, "role": "unrendered"},
+                {"kind": "layer", "id": "l1", "box_id": "b1", "box_number": 1, "role": "unrendered"},
+                {"kind": "box", "id": "b2", "number": 2, "role": "unrendered"},
+            ]},
+            # Step 1 dispatch after pause/resume (randomized layer l1)
+            {"ok": True, "steps": [
+                {"kind": "layer", "id": "l1", "box_id": "b1", "box_number": 1, "role": "unrendered"},
+                {"kind": "box", "id": "b2", "number": 2, "role": "unrendered"},
+            ]},
+            # Step 2 dispatch (randomized box b2 with seed=None -> must still roll a seed)
+            {"ok": True, "steps": [
+                {"kind": "box", "id": "b2", "number": 2, "role": "unrendered"},
+            ]},
+        ])
+        orig_prepare = studio_batches.prepare_batch_step
+        seen_keep_seeds = []
+
+        def spy_prepare(*args, **kwargs):
+            seen_keep_seeds.append(kwargs.get("keep_seeds"))
+            return orig_prepare(*args, **kwargs)
+
+        with (
+            mock.patch("h3_continuity.batch_plan.request", side_effect=lambda _body: next(plans)),
+            mock.patch("h3_continuity.studio_batches.prepare_batch_step", side_effect=spy_prepare),
+        ):
+            batch, created = await self.runner.create_batch(body)
+            self.assertTrue(created)
+            self.assertEqual(batch["state"], "running")
+            self.assertTrue(all(s.get("keep_seed") is True for s in batch["steps"]))
+            # Both preflight and step 0 dispatch saw keep_seeds=True.
+            self.assertEqual(seen_keep_seeds, [True, True])
+
+            row0 = self.server.prompt_queue.queue[0]
+            pid0 = row0[1]
+            tl0 = json.loads(row0[2]["1"]["inputs"]["timeline"])
+            self.assertEqual(tl0.get("render_box"), 1)
+            self.assertEqual(tl0["boxes"][0]["seed"], 777)
+
+            # Request pause after current step, complete step 0, and verify paused state.
+            self.server.prompt_queue.start_prompt(pid0)
+            await self.runner.pause_batch(batch["id"], immediate=False)
+            self.server.prompt_queue.complete_prompt(pid0)
+            self.assertTrue(await self.runner.tick())
+
+            paused = studio_batches.get_batch(batch["id"])
+            self.assertEqual(paused["state"], "paused")
+            self.assertTrue(paused["steps"][0].get("keep_seed"))
+            self.assertTrue(paused["steps"][1].get("keep_seed"))
+            self.assertTrue(paused["steps"][2].get("keep_seed"))
+
+            # Resume via a fresh runner (simulating restart) and verify layer seed is preserved.
+            fresh_runner = studio_batches.StudioBatchRunner(self.server, validator=self.validator)
+            await fresh_runner.resume_batch(batch["id"])
+            self.assertTrue(await fresh_runner.tick())
+
+            row1 = self.server.prompt_queue.queue[0]
+            pid1 = row1[1]
+            tl1 = json.loads(row1[2]["1"]["inputs"]["timeline"])
+            self.assertEqual(tl1.get("render_layer"), "l1")
+            self.assertEqual(tl1["boxes"][0]["layers"][0]["seed"], 888)
+            self.assertEqual(seen_keep_seeds, [True, True, True])
+
+            # Complete step 1 and verify step 2 (seed=None) still rolls a non-None seed.
+            self.server.prompt_queue.start_prompt(pid1)
+            self.server.prompt_queue.complete_prompt(pid1)
+            self.assertTrue(await fresh_runner.tick())
+
+            row2 = self.server.prompt_queue.queue[0]
+            pid2 = row2[1]
+            tl2 = json.loads(row2[2]["1"]["inputs"]["timeline"])
+            self.assertEqual(tl2.get("render_box"), 2)
+            self.assertIsInstance(tl2["boxes"][1]["seed"], int)
+            self.assertEqual(seen_keep_seeds, [True, True, True, True])
+
+            self.server.prompt_queue.start_prompt(pid2)
+            self.server.prompt_queue.complete_prompt(pid2)
+            self.assertTrue(await fresh_runner.tick())
+
+        final = studio_batches.get_batch(batch["id"])
+        self.assertEqual(final["state"], "succeeded")
+        self.assertTrue(all(s.get("keep_seed") is True for s in final["steps"]))
+
+        # With keep_seeds=False, unrendered mode rolls new seeds for randomized clips and layers.
+        body_roll = _make_batch_body(
+            sequence="seq_unrendered_roll_seeds",
+            mode="unrendered",
+            timeline_doc=tl,
+            steps=[
+                {"kind": "next", "label": "Run 1"},
+                {"kind": "next", "label": "Run 2"},
+            ],
+        )
+        body_roll["keep_seeds"] = False
+        roll_plans = iter([
+            {"ok": True, "steps": [
+                {"kind": "box", "id": "b1", "number": 1, "role": "unrendered"},
+                {"kind": "layer", "id": "l1", "box_id": "b1", "box_number": 1, "role": "unrendered"},
+            ]},
+            {"ok": True, "steps": [
+                {"kind": "box", "id": "b1", "number": 1, "role": "unrendered"},
+                {"kind": "layer", "id": "l1", "box_id": "b1", "box_number": 1, "role": "unrendered"},
+            ]},
+            {"ok": True, "steps": [
+                {"kind": "layer", "id": "l1", "box_id": "b1", "box_number": 1, "role": "unrendered"},
+            ]},
+        ])
+        with mock.patch("h3_continuity.batch_plan.request", side_effect=lambda _body: next(roll_plans)):
+            roll_batch, _ = await self.runner.create_batch(body_roll)
+            self.assertFalse(any(s.get("keep_seed") for s in roll_batch["steps"]))
+
+            r0 = self.server.prompt_queue.queue[0]
+            r0_tl = json.loads(r0[2]["1"]["inputs"]["timeline"])
+            self.assertNotEqual(r0_tl["boxes"][0]["seed"], 777)
+
+            self.server.prompt_queue.start_prompt(r0[1])
+            self.server.prompt_queue.complete_prompt(r0[1])
+            self.assertTrue(await self.runner.tick())
+
+            r1 = self.server.prompt_queue.queue[0]
+            r1_tl = json.loads(r1[2]["1"]["inputs"]["timeline"])
+            self.assertNotEqual(r1_tl["boxes"][0]["layers"][0]["seed"], 888)
+
+            self.server.prompt_queue.start_prompt(r1[1])
+            self.server.prompt_queue.complete_prompt(r1[1])
+            self.assertTrue(await self.runner.tick())
+
+        # Per-step keep_seed=True works even when top-level keep_seeds is omitted.
+        body_per_step = _make_batch_body(
+            sequence="seq_unrendered_per_step_keep",
+            mode="unrendered",
+            timeline_doc=tl,
+            steps=[{"kind": "next", "label": "Run 1", "keep_seed": True}],
+        )
+        per_step_plans = iter([
+            {"ok": True, "steps": [{"kind": "box", "id": "b1", "number": 1, "role": "unrendered"}]},
+            {"ok": True, "steps": [{"kind": "box", "id": "b1", "number": 1, "role": "unrendered"}]},
+        ])
+        with mock.patch("h3_continuity.batch_plan.request", side_effect=lambda _body: next(per_step_plans)):
+            ps_batch, _ = await self.runner.create_batch(body_per_step)
+            self.assertTrue(ps_batch["steps"][0].get("keep_seed"))
+            ps_row = self.server.prompt_queue.queue[0]
+            ps_tl = json.loads(ps_row[2]["1"]["inputs"]["timeline"])
+            self.assertEqual(ps_tl["boxes"][0]["seed"], 777)
+
+        # Invalid non-boolean per-step keep_seed on unrendered batch raises 400.
+        bad_step_body = _make_batch_body(
+            sequence="seq_unrendered_bad_step_keep",
+            mode="unrendered",
+            timeline_doc=tl,
+            steps=[{"kind": "next", "label": "Run 1", "keep_seed": "yes"}],
+        )
+        with self.assertRaises(studio_batches.BatchError) as ctx:
+            await self.runner.create_batch(bad_step_body)
+        self.assertEqual(ctx.exception.status, 400)
+
     def test_commit_clip_edits_resolves_tracks_overlap_when_short_trimmed_clip_snaps_up(self):
         from h3_continuity import tracks as track_rules
 
@@ -1677,6 +1886,110 @@ class StudioBatchRunnerTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(studio_batches._tracks_previous_index(saved, 1, adjacent=True), 0)
         self.assertEqual(studio_batches._tracks_following_index(saved, 0), 1)
         self.assertEqual(studio_batches._tracks_following_index(saved, 1), 2)
+
+    def test_prepare_batch_step_rebases_spatial_mask_keyframes_and_matches_js(self):
+        import shutil
+        import subprocess
+        from h3_continuity import patches
+
+        base_file = {"filename": "mask_base.png", "subfolder": "h3_previews", "type": "output"}
+        override_file = {"filename": "mask_override.png", "subfolder": "h3_previews", "type": "output"}
+        orig_mask = {
+            "file": base_file,
+            "feather_px": 8,
+            "dilation_px": 4,
+            "invert": False,
+            "keyframes": [
+                {"frame": 10, "tx": 0, "ty": 0, "sx": 1, "sy": 1, "rot_deg": 0, "file": override_file},
+                {"frame": 25, "tx": 15, "ty": -6, "sx": 1.2, "sy": 0.9, "rot_deg": 12},
+                {"frame": 50, "tx": 40, "ty": -16, "sx": 1.6, "sy": 0.7, "rot_deg": 32},
+            ],
+        }
+        tl = {
+            "version": 1,
+            "prompt": "global",
+            "boxes": [
+                {
+                    "id": "b1",
+                    "frames": 73,
+                    "prompt": "clip 1",
+                    "seed": 42,
+                    "seed_mode": "fixed",
+                    "trim_in": 12,
+                    "trim_out": 47,
+                    "patches": [
+                        {
+                            "id": "p_masked",
+                            "kind": "ai_chunk",
+                            "in_frame": 10,
+                            "out_frame": 55,
+                            "prompt": "masked edit",
+                            "seed": 1,
+                            "spatial_mask": copy.deepcopy(orig_mask),
+                        },
+                        {
+                            "id": "p_plain",
+                            "kind": "ai_chunk",
+                            "in_frame": 15,
+                            "out_frame": 30,
+                            "prompt": "plain edit",
+                            "seed": 2,
+                        },
+                    ],
+                }
+            ],
+        }
+
+        prep = studio_batches.prepare_batch_step(
+            tl,
+            {"kind": "box", "id": "b1", "number": 1},
+            context_frames=39,
+        )
+        rebased_box = prep["timeline"]["boxes"][0]
+        self.assertEqual(rebased_box["frames"], 35)
+        self.assertNotIn("trim_in", rebased_box)
+        self.assertNotIn("trim_out", rebased_box)
+
+        # Must pass Python parse_patches validation (no out-of-bounds spatial_mask keyframes)
+        parsed = patches.parse_patches(rebased_box, rendered_frames=rebased_box["frames"])
+        self.assertEqual(len(parsed), 2)
+        self.assertIsNone(parsed[1]["spatial_mask"])
+
+        rebased_patch = rebased_box["patches"][0]
+        self.assertEqual((rebased_patch["in_frame"], rebased_patch["out_frame"]), (0, 35))
+        rebased_sm = rebased_patch["spatial_mask"]
+        self.assertEqual([kf["frame"] for kf in rebased_sm["keyframes"]], [0, 13, 34])
+
+        # Visual alignment: every frame f in [0, 35) resolves identically to orig_mask at f + 12
+        for f in range(0, 35):
+            exp = patches.resolve_spatial_mask_at_frame(orig_mask, f + 12)
+            act = patches.resolve_spatial_mask_at_frame(rebased_sm, f)
+            self.assertEqual(act["file"], exp["file"])
+            for k in ("tx", "ty", "sx", "sy", "rot_deg"):
+                self.assertAlmostEqual(act[k], exp[k], places=6)
+
+        # Parity with web/h3c_timeline_model.mjs commitClipEditsForRender
+        node = shutil.which("node")
+        if node:
+            repo_root = Path(__file__).resolve().parents[2]
+            js_script = (
+                "import { commitClipEditsForRender } from './web/h3c_timeline_model.mjs';\n"
+                f"const state = {json.dumps(tl)};\n"
+                "commitClipEditsForRender(state, 0, 39);\n"
+                "console.log(JSON.stringify(state.boxes[0]));\n"
+            )
+            proc = subprocess.run(
+                [node, "--input-type=module", "-e", js_script],
+                cwd=str(repo_root),
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            js_box = json.loads(proc.stdout)
+            self.assertEqual(rebased_box["frames"], js_box["frames"])
+            self.assertEqual(rebased_patch["in_frame"], js_box["patches"][0]["in_frame"])
+            self.assertEqual(rebased_patch["out_frame"], js_box["patches"][0]["out_frame"])
+            self.assertEqual(rebased_patch["spatial_mask"], js_box["patches"][0]["spatial_mask"])
 
     def test_merge_step_mutation_box_starts_handles_deleted_and_rightward_moved_boxes(self):
         from h3_continuity import tracks as track_rules
@@ -2909,6 +3222,363 @@ class StudioBatchRunnerTest(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(len(observed_threads), 1)
         self.assertIsNot(observed_threads[0], loop_thread)
+
+    async def test_pre_enqueue_sqlite_error_pauses_batch_without_enqueueing(self):
+        tl = {
+            "version": 1,
+            "prompt": "story",
+            "boxes": [
+                {"id": "b1", "frames": 73, "prompt": "c1", "seed": 11, "seed_mode": "randomize"},
+            ],
+        }
+        body = _make_batch_body(
+            sequence="seq_pre_err",
+            timeline_doc=tl,
+            steps=[{"kind": "box", "id": "b1", "number": 1, "label": "Clip 1"}],
+        )
+        orig_update = studio_batches.update_batch
+        update_calls = 0
+
+        def fail_first_update(batch_id, updates, *, prune_terminal=False):
+            nonlocal update_calls
+            update_calls += 1
+            if update_calls == 1:
+                raise sqlite3.OperationalError("database is locked")
+            return orig_update(batch_id, updates, prune_terminal=prune_terminal)
+
+        start_number = self.server.number
+        with (
+            mock.patch.object(studio_batches, "update_batch", side_effect=fail_first_update),
+            mock.patch("h3_continuity.story_vram.enqueue_release_gate_if_needed") as gate,
+        ):
+            batch, created = await self.runner.create_batch(body)
+
+        self.assertTrue(created)
+        self.assertEqual(self.server.prompt_queue.put_calls, [])
+        self.assertEqual(self.server.prompt_queue.queue, [])
+        self.assertEqual(self.server.number, start_number)
+        gate.assert_not_called()
+
+        stored = studio_batches.get_batch(batch["id"], include_graph=True)
+        self.assertEqual(stored["state"], "paused")
+        self.assertEqual(stored["pause_reason"], "step_failed")
+        self.assertIsNone(stored["current_prompt_id"])
+        self.assertEqual(stored["steps"][0]["state"], "failed")
+        self.assertIsNone(stored["steps"][0]["prompt_id"])
+        self.assertEqual(stored["error"]["code"], "submit_failed")
+        self.assertEqual(json.loads(stored["base_timeline_json"])["boxes"][0]["seed"], 11)
+
+    async def test_post_enqueue_sqlite_error_preserves_prompt_id_and_reconciles_without_duplicates(self):
+        tl = {
+            "version": 1,
+            "prompt": "story",
+            "boxes": [
+                {"id": "b1", "frames": 73, "prompt": "c1", "seed": 11, "seed_mode": "fixed"},
+                {"id": "b2", "frames": 73, "cut": True, "prompt": "c2", "seed": 22, "seed_mode": "fixed"},
+            ],
+        }
+        body = _make_batch_body(
+            sequence="seq_post_err",
+            timeline_doc=tl,
+            steps=[
+                {"kind": "box", "id": "b1", "number": 1, "label": "Clip 1"},
+                {"kind": "box", "id": "b2", "number": 2, "label": "Clip 2"},
+            ],
+        )
+        orig_update = studio_batches.update_batch
+        update_calls = 0
+
+        def fail_second_update(batch_id, updates, *, prune_terminal=False):
+            nonlocal update_calls
+            update_calls += 1
+            if update_calls == 2:
+                raise sqlite3.OperationalError("database is locked")
+            return orig_update(batch_id, updates, prune_terminal=prune_terminal)
+
+        with mock.patch.object(studio_batches, "update_batch", side_effect=fail_second_update):
+            batch, created = await self.runner.create_batch(body)
+
+        self.assertTrue(created)
+        self.assertEqual(len(self.server.prompt_queue.put_calls), 1)
+        pid0 = self.server.prompt_queue.put_calls[0][1]
+
+        stored = studio_batches.get_batch(batch["id"])
+        self.assertIn(stored["state"], studio_batches.RUNNING_STATES)
+        self.assertEqual(stored["current_prompt_id"], pid0)
+        self.assertEqual(stored["steps"][0]["state"], "submitting")
+        self.assertEqual(stored["steps"][0]["prompt_id"], pid0)
+
+        with mock.patch.object(
+            self.runner, "_submit_current_step", wraps=self.runner._submit_current_step
+        ) as submit_spy:
+            # While pending, tick reconciles without re-entering _submit_current_step and
+            # promotes batch state queued -> running and step state submitting -> queued.
+            self.assertFalse(await self.runner.tick())
+            self.assertEqual(submit_spy.call_count, 0)
+            self.assertEqual(len(self.server.prompt_queue.put_calls), 1)
+            pending_reconciled = studio_batches.get_batch(batch["id"])
+            self.assertEqual(pending_reconciled["state"], "running")
+            self.assertEqual(pending_reconciled["steps"][0]["state"], "queued")
+
+            # Once running, step transitions from queued -> running with no duplicate enqueue.
+            self.server.prompt_queue.start_prompt(pid0)
+            self.assertFalse(await self.runner.tick())
+            self.assertEqual(submit_spy.call_count, 0)
+            self.assertEqual(len(self.server.prompt_queue.put_calls), 1)
+            running_state = studio_batches.get_batch(batch["id"])
+            self.assertEqual(running_state["steps"][0]["state"], "running")
+
+            # On completion, step 0 succeeds and step 1 is submitted cleanly.
+            self.server.prompt_queue.complete_prompt(pid0)
+            self.assertTrue(await self.runner.tick())
+            self.assertEqual(submit_spy.call_count, 1)
+            self.assertEqual(len(self.server.prompt_queue.put_calls), 2)
+
+        after = studio_batches.get_batch(batch["id"])
+        self.assertEqual(after["state"], "running")
+        self.assertEqual(after["completed_steps"], 1)
+        self.assertEqual(after["current_index"], 1)
+        self.assertEqual(after["steps"][0]["state"], "succeeded")
+        self.assertEqual(after["steps"][1]["state"], "queued")
+
+    async def test_post_enqueue_sqlite_error_preserves_randomized_seed_timeline_and_project_writeback(self):
+        # 1) Reconciled while pending: promotes submitting -> queued, commits base_timeline_json
+        #    and writes back the randomized seed to the project before Step 1 runs.
+        pid = "proj_rand_post_err"
+        tl = {
+            "version": 1,
+            "prompt": "story",
+            "boxes": [
+                {"id": "b1", "frames": 73, "prompt": "c1", "seed": 11, "seed_mode": "randomize"},
+                {"id": "b2", "frames": 73, "cut": True, "prompt": "c2", "seed": 22, "seed_mode": "fixed"},
+            ],
+        }
+        project_store.save_current(pid, title="Randomize Survival", sequence="seq_rand_post_err", timeline=tl)
+        body = _make_batch_body(
+            sequence="seq_rand_post_err",
+            project_id=pid,
+            timeline_doc=tl,
+            steps=[
+                {"kind": "box", "id": "b1", "number": 1, "label": "Clip 1"},
+                {"kind": "box", "id": "b2", "number": 2, "label": "Clip 2"},
+            ],
+        )
+        orig_update = studio_batches.update_batch
+        update_calls = 0
+
+        def fail_second_update(batch_id, updates, *, prune_terminal=False):
+            nonlocal update_calls
+            update_calls += 1
+            if update_calls == 2:
+                raise sqlite3.OperationalError("database is locked")
+            return orig_update(batch_id, updates, prune_terminal=prune_terminal)
+
+        with mock.patch.object(studio_batches, "update_batch", side_effect=fail_second_update):
+            batch, created = await self.runner.create_batch(body)
+
+        self.assertTrue(created)
+        self.assertEqual(len(self.server.prompt_queue.put_calls), 1)
+        prompt_row0 = self.server.prompt_queue.put_calls[0]
+        pid0 = prompt_row0[1]
+        enqueued_tl0 = json.loads(prompt_row0[2]["1"]["inputs"]["timeline"])
+        rendered_seed0 = enqueued_tl0["boxes"][0]["seed"]
+        self.assertNotEqual(rendered_seed0, 11)
+
+        # Immediately after the post-enqueue SQLite failure, DB still has pre-mutation seed & submitting state.
+        stored = studio_batches.get_batch(batch["id"], include_graph=True)
+        self.assertEqual(stored["state"], "queued")
+        self.assertEqual(stored["steps"][0]["state"], "submitting")
+        self.assertEqual(json.loads(stored["base_timeline_json"])["boxes"][0]["seed"], 11)
+        self.assertEqual(project_store.load_current(pid)["timeline"]["boxes"][0]["seed"], 11)
+
+        # Pending reconciliation flushes stashed base_timeline_json + project write-back and promotes states.
+        self.assertFalse(await self.runner.tick())
+        reconciled = studio_batches.get_batch(batch["id"], include_graph=True)
+        self.assertEqual(reconciled["state"], "running")
+        self.assertEqual(reconciled["steps"][0]["state"], "queued")
+        self.assertEqual(json.loads(reconciled["base_timeline_json"])["boxes"][0]["seed"], rendered_seed0)
+        self.assertEqual(project_store.load_current(pid)["timeline"]["boxes"][0]["seed"], rendered_seed0)
+        self.assertEqual(self.runner._uncommitted_step_mutations, {})
+
+        # Step 0 completes -> Step 1 inherits the committed randomized seed in its enqueued timeline.
+        self.server.prompt_queue.start_prompt(pid0)
+        self.server.prompt_queue.complete_prompt(pid0)
+        self.assertTrue(await self.runner.tick())
+        self.assertEqual(len(self.server.prompt_queue.put_calls), 2)
+        enqueued_tl1 = json.loads(self.server.prompt_queue.put_calls[1][2]["1"]["inputs"]["timeline"])
+        self.assertEqual(enqueued_tl1["boxes"][0]["seed"], rendered_seed0)
+        await self.runner.cancel_batch(batch["id"])
+
+        # 2) Direct submitting -> history(success) (skipping pending/running polls) also flushes mutation.
+        pid2 = "proj_rand_direct"
+        project_store.save_current(pid2, title="Direct History Survival", sequence="seq_rand_direct", timeline=tl)
+        body2 = _make_batch_body(
+            sequence="seq_rand_direct",
+            project_id=pid2,
+            timeline_doc=tl,
+            steps=[
+                {"kind": "box", "id": "b1", "number": 1, "label": "Clip 1"},
+                {"kind": "box", "id": "b2", "number": 2, "label": "Clip 2"},
+            ],
+        )
+        update_calls = 0
+        with mock.patch.object(studio_batches, "update_batch", side_effect=fail_second_update):
+            batch2, _ = await self.runner.create_batch(body2)
+        prompt_row_direct = self.server.prompt_queue.put_calls[-1]
+        pid_direct = prompt_row_direct[1]
+        rendered_seed_direct = json.loads(prompt_row_direct[2]["1"]["inputs"]["timeline"])["boxes"][0]["seed"]
+        self.assertNotEqual(rendered_seed_direct, 11)
+
+        self.server.prompt_queue.start_prompt(pid_direct)
+        self.server.prompt_queue.complete_prompt(pid_direct)
+        self.assertTrue(await self.runner.tick())
+
+        stored2 = studio_batches.get_batch(batch2["id"], include_graph=True)
+        self.assertEqual(json.loads(stored2["base_timeline_json"])["boxes"][0]["seed"], rendered_seed_direct)
+        self.assertEqual(project_store.load_current(pid2)["timeline"]["boxes"][0]["seed"], rendered_seed_direct)
+        enqueued_tl1_direct = json.loads(self.server.prompt_queue.put_calls[-1][2]["1"]["inputs"]["timeline"])
+        self.assertEqual(enqueued_tl1_direct["boxes"][0]["seed"], rendered_seed_direct)
+        self.assertEqual(self.runner._uncommitted_step_mutations, {})
+
+    async def test_prompt_queue_put_failure_after_intent_resolves_via_missing_strike_reconciliation(self):
+        tl = {
+            "version": 1,
+            "prompt": "story",
+            "boxes": [
+                {"id": "b1", "frames": 73, "prompt": "c1", "seed": 11, "seed_mode": "randomize"},
+            ],
+        }
+        body = _make_batch_body(
+            sequence="seq_put_err",
+            timeline_doc=tl,
+            steps=[{"kind": "box", "id": "b1", "number": 1, "label": "Clip 1"}],
+        )
+
+        with mock.patch.object(
+            self.server.prompt_queue, "put", side_effect=RuntimeError("queue unavailable")
+        ):
+            batch, created = await self.runner.create_batch(body)
+
+        self.assertTrue(created)
+        self.assertEqual(self.server.prompt_queue.queue, [])
+        stored = studio_batches.get_batch(batch["id"], include_graph=True)
+        self.assertIn(stored["state"], studio_batches.RUNNING_STATES)
+        self.assertIsNotNone(stored["current_prompt_id"])
+        self.assertEqual(stored["steps"][0]["state"], "submitting")
+        self.assertEqual(stored["steps"][0]["prompt_id"], stored["current_prompt_id"])
+        # Mutated timeline must remain uncommitted when prompt_queue.put fails.
+        self.assertEqual(json.loads(stored["base_timeline_json"])["boxes"][0]["seed"], 11)
+        self.assertEqual(self.runner._uncommitted_step_mutations, {})
+
+        with mock.patch.object(
+            self.runner, "_submit_current_step", wraps=self.runner._submit_current_step
+        ) as submit_spy:
+            # Strike 1: still active, no re-submit.
+            self.assertFalse(await self.runner.tick())
+            self.assertEqual(submit_spy.call_count, 0)
+            self.assertIn(studio_batches.get_batch(batch["id"])["state"], studio_batches.RUNNING_STATES)
+
+            # Strike 2 (_MISSING_STRIKE_LIMIT): transitions cleanly to paused error state.
+            self.assertTrue(await self.runner.tick())
+            self.assertEqual(submit_spy.call_count, 0)
+
+        after = studio_batches.get_batch(batch["id"])
+        self.assertEqual(after["state"], "paused")
+        self.assertEqual(after["pause_reason"], "step_interrupted")
+        self.assertIsNone(after["current_prompt_id"])
+        self.assertEqual(after["error"]["code"], "removed_from_queue")
+        self.assertIn("queue unavailable", after["error"]["message"])
+        self.assertIn("queue unavailable", after["error"].get("submit_error", ""))
+        self.assertEqual(after["steps"][0]["state"], "failed")
+        self.assertIsNone(after["steps"][0]["prompt_id"])
+        self.assertEqual(self.runner._submit_errors, {})
+
+    async def test_startup_recovery_and_resume_reset_submitting_step_to_pending(self):
+        tl = {
+            "version": 1,
+            "prompt": "story",
+            "boxes": [
+                {"id": "b1", "frames": 73, "prompt": "c1", "seed": 1},
+            ],
+        }
+        body = _make_batch_body(
+            sequence="seq_rec_submitting",
+            timeline_doc=tl,
+            steps=[{"kind": "box", "id": "b1", "number": 1, "label": "Clip 1"}],
+        )
+        submitting_row, _ = studio_batches.insert_batch(
+            {
+                "sequence": "seq_rec_submitting",
+                "state": "running",
+                "mode": "steps",
+                "timeline_node": "1",
+                "context_frames": 39,
+                "current_index": 0,
+                "completed_steps": 0,
+                "current_prompt_id": "submitting-pid",
+                "steps": [
+                    {
+                        "index": 0,
+                        "kind": "box",
+                        "id": "b1",
+                        "number": 1,
+                        "label": "Clip 1",
+                        "state": "submitting",
+                        "prompt_id": "submitting-pid",
+                        "error": None,
+                        "defer_full_video": False,
+                    }
+                ],
+                "graph": {"prompt": body["prompt"], "outputs": ["2"], "workflow": {}},
+                "base_timeline": tl,
+            }
+        )
+
+        fresh_runner = studio_batches.StudioBatchRunner(self.server, validator=self.validator)
+        await fresh_runner.recover_on_startup()
+        self.assertEqual(len(self.server.prompt_queue.queue), 0)
+
+        rec = studio_batches.get_batch(submitting_row["id"])
+        self.assertEqual(rec["state"], "paused")
+        self.assertEqual(rec["pause_reason"], "server_restarted")
+        self.assertIsNone(rec["current_prompt_id"])
+        self.assertEqual(rec["steps"][0]["state"], "pending")
+        self.assertIsNone(rec["steps"][0]["prompt_id"])
+        self.assertIsNone(rec["steps"][0]["error"])
+
+        # Defensive check: resume_batch also resets a paused batch's submitting step back to pending.
+        paused_submitting_row, _ = studio_batches.insert_batch(
+            {
+                "sequence": "seq_resume_submitting",
+                "state": "paused",
+                "mode": "steps",
+                "timeline_node": "1",
+                "context_frames": 39,
+                "current_index": 0,
+                "completed_steps": 0,
+                "current_prompt_id": None,
+                "steps": [
+                    {
+                        "index": 0,
+                        "kind": "box",
+                        "id": "b1",
+                        "number": 1,
+                        "label": "Clip 1",
+                        "state": "submitting",
+                        "prompt_id": "stale-pid",
+                        "error": None,
+                        "defer_full_video": False,
+                    }
+                ],
+                "graph": {"prompt": body["prompt"], "outputs": ["2"], "workflow": {}},
+                "base_timeline": tl,
+            }
+        )
+        resumed = await self.runner.resume_batch(paused_submitting_row["id"])
+        self.assertEqual(resumed["state"], "queued")
+        self.assertEqual(resumed["steps"][0]["state"], "pending")
+        self.assertIsNone(resumed["steps"][0]["prompt_id"])
+        self.assertIsNone(resumed["steps"][0]["error"])
 
 
 if __name__ == "__main__":

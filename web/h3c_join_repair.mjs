@@ -1,14 +1,14 @@
 // Deterministic Join Disconnection Classifier & 1-Click Non-Destructive Repair Assistant for CheckPanel.
 // Plain DOM without ComfyUI imports; prepares exact undo-safe timeline state and focuses the target editor/inspector
 // without ever auto-queuing GPU renders.
-import * as model from './h3c_timeline_model.mjs?v=0101151551f9';
-import * as tracks from './h3c_tracks.mjs?v=4b50c85b60ed';
+import * as model from './h3c_timeline_model.mjs?v=0b030db7a153';
+import * as tracks from './h3c_tracks.mjs?v=2beaad31d4e1';
 import {
   compilePromptSpec,
   createEmptyPromptSpec,
   normalizePromptSpec,
-} from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
-import {setText} from './h3c_dom.mjs?v=3674cfc74770';
+} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
+import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 
 const STYLE_ID = 'h3jr-style';
 const CSS = `

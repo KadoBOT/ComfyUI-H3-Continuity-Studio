@@ -20,7 +20,7 @@ import folder_paths
 import numpy as np
 from PIL import Image
 
-from . import box_checks, check_frames, cut_transitions, export_seams, llm, media, seam_checks, store, story_backend, story_bible, story_keys, timing
+from . import box_checks, check_frames, cut_transitions, export_seams, llm, media, seam_checks, store, story_backend, story_bible, story_keys, story_vram, timing
 from . import studio_pictures, reference_replacements
 from . import h3_prompt_schema as prompt_schema
 from . import nodes as continuity
@@ -356,6 +356,7 @@ def request(ctx, index, picks, frames, previous):
     number = index + 1
     raw = ctx.raw[index]
     ids = [box.id for box in ctx.timeline.boxes]
+    scope = story_bible.track_scope(ctx.timeline)
     known = {item["id"]: item for item in (ctx.bible or {}).get("entities", [])}
     schedule = raw.get("schedule") or {"entities": [], "place": None}
     cast = [known[item] for item in dict.fromkeys(schedule["entities"]) if item in known and known[item]["kind"] != "place"]
@@ -363,10 +364,10 @@ def request(ctx, index, picks, frames, previous):
     lines, pictures = [f"Check box {number} of {len(ids)}."], []
     if cast or place:
         lines.append("The bible's words for what the box shows:")
-        lines += [f"- {item['id']}, {item['name']} ({item['kind']}): {story_bible.wording(item, ids, index)}"
+        lines += [f"- {item['id']}, {item['name']} ({item['kind']}): {story_bible.wording(item, ids, index, scope=scope)}"
                   for item in cast]
         if place:
-            lines.append(f"- Place {place['id']}, {place['name']}: {story_bible.wording(place, ids, index)}")
+            lines.append(f"- Place {place['id']}, {place['name']}: {story_bible.wording(place, ids, index, scope=scope)}")
     prev_index = rules.previous_index(ctx.timeline, index)
     kind = story_bible.join_kind(raw) if prev_index is not None else None
     if kind:
@@ -384,7 +385,7 @@ def request(ctx, index, picks, frames, previous):
                 lines.append(f"Box {prev_index + 1} ended: {ending}.")
     for item in [*cast, *filter(None, [place])]:
         prefix = "Place " if item is place else ""
-        for slot in story_bible.pictures_at(item, ids, index):
+        for slot in story_bible.pictures_at(item, ids, index, scope=scope):
             url = _picture(ctx, slot)
             if url:
                 pic_item = {"label": f"{prefix}{item['id']}, {item['name']} ({slot})", "url": url}
@@ -1013,6 +1014,8 @@ async def _check(job, tally):
     ids = [box.id for box in ctx.timeline.boxes]
     firsts = {}
     for position, box_id in enumerate(ctx.boxes, 1):
+        if story_vram.is_turn_interrupted(getattr(job, "turn", None)):
+            raise story_vram.TurnInterruptedError()
         index = ids.index(box_id)
         what = "Checking" if ctx.vision_model else "Measuring drift for"
         job.report(f"{what} box {index + 1} ({position} of {len(ctx.boxes)})...")
@@ -1088,6 +1091,9 @@ async def run(jobs, job):
         await _check(job, tally)
         vision = bool(ctx.vision_model)
         outcome = {"state": "done", "progress": summary(tally, vision), "result": dict(tally, vision=vision)}
+    except story_vram.TurnInterruptedError:
+        job.stopped = True
+        outcome = {"state": "failed", "error": ENDED}
     except asyncio.CancelledError:
         asyncio.current_task().uncancel()
         outcome = {"state": "failed", "error": ENDED} if job.stopped else {"state": "cancelled", "progress": CANCELLED}

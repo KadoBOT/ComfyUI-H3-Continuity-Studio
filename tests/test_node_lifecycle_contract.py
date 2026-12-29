@@ -9,6 +9,7 @@ ComfyUI/torch installed by installing lightweight in-memory stubs when external 
 """
 
 import asyncio
+import inspect
 import json
 import math
 import os
@@ -364,7 +365,41 @@ def _install_comfy_stubs_if_needed() -> None:
 
 
 EXPECTED_DEPRECATED = frozenset({"H3C_Sequence", "H3C_Continue", "H3C_Story"})
-LINKED_ONLY_OR_SHIM = frozenset({"H3C_ContinuationModel", "H3C_ClipLoraRouter", "H3C_Story"})
+LINKED_ONLY_OR_SHIM = frozenset({"H3C_Story"})
+RUNTIME_ONLY_DEFAULTS = frozenset({"H3C_ChunkMediaSource"})
+SCALAR_WIDGET_KINDS = frozenset({"INT", "FLOAT", "COMBO"})
+
+
+def _schema_defaults(schema) -> dict:
+    """Build a kwargs dict of static schema defaults for both _Port stubs and real comfy_api.latest.io inputs."""
+    defaults = {}
+    for inp in schema.inputs:
+        default = getattr(inp, "default", None)
+        if default is not None:
+            defaults[inp.id] = default
+        else:
+            options = getattr(inp, "options", None)
+            if isinstance(options, (list, tuple)) and options:
+                defaults[inp.id] = options[0]
+    return defaults
+
+
+def _schema_input_kind(inp) -> str | None:
+    """Return the normalized ComfyUI input type name for both _Port stubs and real comfy_api.latest.io inputs."""
+    for attr in ("kind", "io_type"):
+        val = getattr(inp, attr, None)
+        if isinstance(val, str) and val:
+            return val.upper()
+        if hasattr(val, "value") and isinstance(val.value, str) and val.value:
+            return val.value.upper()
+    get_io_type = getattr(inp, "get_io_type", None)
+    if callable(get_io_type):
+        val = get_io_type()
+        if isinstance(val, str) and val:
+            return val.upper()
+        if hasattr(val, "value") and isinstance(val.value, str) and val.value:
+            return val.value.upper()
+    return None
 
 MINIMAX_FILES = {
     "diffusion_models": ["minimax_h3_image_pruned_w4a8.safetensors"],
@@ -404,6 +439,10 @@ class SharedValidationHelperTest(unittest.TestCase):
         self.assertIsNone(validation.validate_segment_range(1, 0))
         self.assertIsNone(validation.validate_segment_range(2, 5))
         self.assertIsNotNone(validation.validate_segment_range(5, 2))
+        choose_stub = mock.Mock(side_effect=lambda component, name: name if name == "ok.safetensors" else (_ for _ in ()).throw(ValueError("missing")))
+        self.assertIsNone(validation.validate_model_file("(none installed)", choose_stub, "vae", allow_placeholders=("(none installed)",)))
+        self.assertIsNotNone(validation.validate_model_file("unknown.safetensors", choose_stub, "vae", allow_placeholders=("(none installed)",)))
+        self.assertIsNotNone(validation.validate_model_file("   ", choose_stub, "vae", allow_placeholders=("(none installed)",)))
 
 
 class NodeLifecycleContractTest(unittest.TestCase):
@@ -496,11 +535,142 @@ class NodeLifecycleContractTest(unittest.TestCase):
         self.assertTrue(math.isnan(core_nodes.H3C_Sequence.fingerprint_inputs(None, -1)))
         self.assertTrue(math.isnan(core_nodes.H3C_Sequence.fingerprint_inputs("../bad", -1)))
 
-        # H3C_SceneMap (returns JSON string when image is missing, or NaN on unserializable input)
+        # H3C_SceneMap (returns NaN when image is omitted, deterministic JSON string when image is explicit,
+        # or NaN on unserializable input)
+        sm_omitted = scene_map.H3C_SceneMap.fingerprint_inputs(layout="{}", megapixels=1.0)
+        self.assertTrue(math.isnan(sm_omitted))
+        sm_empty = scene_map.H3C_SceneMap.fingerprint_inputs(image="", layout="{}", megapixels=1.0)
+        self.assertIsInstance(sm_empty, str)
+        self.assertEqual(json.loads(sm_empty), ["", None, "{}", 1.0])
+        self.assertEqual(
+            sm_empty,
+            scene_map.H3C_SceneMap.fingerprint_inputs(image="", layout="{}", megapixels=1.0, _extra_kwarg="x"),
+        )
         sm_res = scene_map.H3C_SceneMap.fingerprint_inputs(image="missing.png", layout="{", megapixels=1.0)
         self.assertIsInstance(sm_res, str)
         sm_nan = scene_map.H3C_SceneMap.fingerprint_inputs(image="", layout=object(), megapixels=1.0)
         self.assertTrue(math.isnan(sm_nan))
+
+        # Omitted linked inputs must return NaN across disk-reading nodes
+        self.assertTrue(math.isnan(timeline_node.H3C_Timeline.fingerprint_inputs(name="valid_seq")))
+        self.assertTrue(math.isnan(timeline_node.H3C_Timeline.fingerprint_inputs(timeline="{}")))
+        self.assertTrue(math.isnan(core_nodes.H3C_Sequence.fingerprint_inputs(name="valid_seq")))
+        self.assertTrue(math.isnan(core_nodes.H3C_Sequence.fingerprint_inputs(continue_from=-1)))
+        self.assertTrue(math.isnan(timeline_images.H3C_TimelineImage.fingerprint_inputs(picture=1)))
+        self.assertTrue(math.isnan(timeline_images.H3C_TimelineImage.fingerprint_inputs(timeline="{}")))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            seq_dir = os.path.join(tmp, "demo")
+            os.makedirs(seq_dir, exist_ok=True)
+            with open(os.path.join(seq_dir, "clip.mp4"), "wb") as handle:
+                handle.write(b"0")
+            with mock.patch("h3_continuity.nodes.sequences_root", return_value=tmp):
+                self.assertTrue(math.isnan(
+                    chunk_media_nodes.H3C_ChunkMediaSource.fingerprint_inputs(
+                        video_file="clip.mp4", start_frame=0, end_frame=24, audio_file="",
+                    )
+                ))
+                self.assertTrue(math.isnan(
+                    chunk_media_nodes.H3C_ChunkMediaSource.fingerprint_inputs(
+                        sequence="demo", start_frame=0, end_frame=24, audio_file="",
+                    )
+                ))
+                self.assertTrue(math.isnan(
+                    chunk_media_nodes.H3C_ChunkMediaSource.fingerprint_inputs(
+                        sequence="demo", video_file="clip.mp4", start_frame=0, end_frame=24, audio_file=None,
+                    )
+                ))
+                omitted_audio_fp = chunk_media_nodes.H3C_ChunkMediaSource.fingerprint_inputs(
+                    sequence="demo", video_file="clip.mp4", start_frame=0, end_frame=24,
+                )
+                literal_fp = chunk_media_nodes.H3C_ChunkMediaSource.fingerprint_inputs(
+                    sequence="demo", video_file="clip.mp4", start_frame=0, end_frame=24, audio_file="",
+                )
+                self.assertIsInstance(omitted_audio_fp, tuple)
+                self.assertEqual(omitted_audio_fp, literal_fp)
+                self.assertEqual(
+                    literal_fp,
+                    chunk_media_nodes.H3C_ChunkMediaSource.fingerprint_inputs(
+                        sequence="demo", video_file="clip.mp4", start_frame=0, end_frame=24, audio_file="",
+                        _extra_kwarg="x",
+                    ),
+                )
+
+    def test_all_lifecycle_hooks_accept_optional_subsets_and_extra_kwargs(self):
+        fingerprinted_nodes = []
+        lazy_nodes = []
+        with mock.patch("h3_continuity.conditioning._core", side_effect=ImportError("missing")):
+            for node_cls in self.node_classes:
+                name = node_cls.__name__
+                schema = node_cls.define_schema()
+                schema_input_ids = [inp.id for inp in schema.inputs]
+
+                if "fingerprint_inputs" in node_cls.__dict__:
+                    fingerprinted_nodes.append(name)
+                    with self.subTest(node=name, hook="fingerprint_inputs"):
+                        sig = inspect.signature(node_cls.fingerprint_inputs)
+                        has_var_kw = any(
+                            p.kind is inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+                        )
+                        self.assertTrue(
+                            has_var_kw,
+                            f"{name}.fingerprint_inputs must accept **kwargs",
+                        )
+                        required = [
+                            p.name
+                            for p in sig.parameters.values()
+                            if p.kind not in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD)
+                            and p.default is inspect.Parameter.empty
+                        ]
+                        self.assertEqual(
+                            required,
+                            [],
+                            f"{name}.fingerprint_inputs must not have required parameters: {required}",
+                        )
+                        node_cls.fingerprint_inputs()
+                        node_cls.fingerprint_inputs(_extra_kwarg="x")
+                        subset_names = {
+                            p.name
+                            for p in sig.parameters.values()
+                            if p.kind not in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD)
+                        } | set(schema_input_ids)
+                        for param_name in sorted(subset_names):
+                            node_cls.fingerprint_inputs(**{param_name: None})
+
+                if "check_lazy_status" in node_cls.__dict__:
+                    lazy_nodes.append(name)
+                    with self.subTest(node=name, hook="check_lazy_status"):
+                        sig = inspect.signature(node_cls.check_lazy_status)
+                        has_var_kw = any(
+                            p.kind is inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+                        )
+                        self.assertTrue(
+                            has_var_kw,
+                            f"{name}.check_lazy_status must accept **kwargs",
+                        )
+                        required = [
+                            p.name
+                            for p in sig.parameters.values()
+                            if p.kind not in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD)
+                            and p.default is inspect.Parameter.empty
+                        ]
+                        self.assertEqual(
+                            required,
+                            [],
+                            f"{name}.check_lazy_status must not have required parameters: {required}",
+                        )
+                        self.assertIsInstance(node_cls.check_lazy_status(), list)
+                        self.assertIsInstance(node_cls.check_lazy_status(_extra_kwarg="x"), list)
+                        subset_names = {
+                            p.name
+                            for p in sig.parameters.values()
+                            if p.kind not in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD)
+                        } | set(schema_input_ids)
+                        for param_name in sorted(subset_names):
+                            self.assertIsInstance(node_cls.check_lazy_status(**{param_name: None}), list)
+
+        self.assertGreaterEqual(len(fingerprinted_nodes), 12)
+        self.assertGreaterEqual(len(lazy_nodes), 5)
 
     def test_all_input_accepting_nodes_implement_validate_inputs_and_skip_omitted_linked_inputs(self):
         for node_cls in self.node_classes:
@@ -509,7 +679,69 @@ class NodeLifecycleContractTest(unittest.TestCase):
                 continue
             with self.subTest(node=name):
                 self.assertIn("validate_inputs", node_cls.__dict__, f"{name} must implement validate_inputs")
+                sig = inspect.signature(node_cls.validate_inputs)
+                has_var_kw = any(
+                    p.kind is inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+                )
+                self.assertTrue(
+                    has_var_kw,
+                    f"{name}.validate_inputs must accept **kwargs",
+                )
                 self.assertIs(node_cls.validate_inputs(), True, f"{name}.validate_inputs() must accept omitted/linked inputs")
+                self.assertIs(
+                    node_cls.validate_inputs(_extra_kwarg="x"),
+                    True,
+                    f"{name}.validate_inputs(_extra_kwarg='x') must accept extra kwargs",
+                )
+                schema = node_cls.define_schema()
+                params = set(sig.parameters)
+                missing = [
+                    inp.id
+                    for inp in schema.inputs
+                    if _schema_input_kind(inp) in SCALAR_WIDGET_KINDS and inp.id not in params
+                ]
+                self.assertEqual(
+                    missing,
+                    [],
+                    f"{name}.validate_inputs is missing INT/FLOAT/COMBO schema parameters: {missing}",
+                )
+
+    def test_all_lazy_valid_nodes_pass_validate_inputs_with_schema_defaults(self):
+        self.assertTrue(RUNTIME_ONLY_DEFAULTS.issubset(self.by_name))
+        with mock.patch("folder_paths.get_filename_list", lambda folder: []):
+            for node_cls in self.node_classes:
+                name = node_cls.__name__
+                if name in LINKED_ONLY_OR_SHIM:
+                    continue
+                schema = node_cls.define_schema()
+                defaults = _schema_defaults(schema)
+                with self.subTest(node=name, state="defaults"):
+                    if name in RUNTIME_ONLY_DEFAULTS:
+                        self._assert_invalid(node_cls, **defaults)
+                    else:
+                        self._assert_valid(node_cls, **defaults)
+
+        # Explicitly verify both still nodes with MISSING placeholders and with installed models.
+        still_cases = (
+            (ph3_image_nodes.H3C_PH3ImageStill, ph3_image_nodes.MISSING, PH3_FILES),
+            (minimax_image_nodes.H3C_MiniMaxH3ImageStill, minimax_image_nodes.MISSING, MINIMAX_FILES),
+        )
+        for node_cls, missing_placeholder, installed_files in still_cases:
+            with self.subTest(node=node_cls.__name__, state="missing_models"):
+                with mock.patch("folder_paths.get_filename_list", lambda folder: []):
+                    defaults = _schema_defaults(node_cls.define_schema())
+                    self.assertEqual(defaults["prompt"], "")
+                    for key in ("diffusion_model", "text_encoder", "vae"):
+                        self.assertEqual(defaults[key], missing_placeholder)
+                    self._assert_valid(node_cls, **defaults)
+
+            with self.subTest(node=node_cls.__name__, state="installed_models"):
+                with mock.patch("folder_paths.get_filename_list", lambda folder, files=installed_files: files.get(folder, [])):
+                    defaults = _schema_defaults(node_cls.define_schema())
+                    self.assertEqual(defaults["prompt"], "")
+                    for key in ("diffusion_model", "text_encoder", "vae"):
+                        self.assertNotEqual(defaults[key], missing_placeholder)
+                    self._assert_valid(node_cls, **defaults)
 
     def _assert_valid(self, node_cls, **kwargs):
         result = node_cls.validate_inputs(**kwargs)
@@ -534,13 +766,52 @@ class NodeLifecycleContractTest(unittest.TestCase):
                 prompt_enhancer="off",
             )
             self._assert_valid(minimax_image_nodes.H3C_MiniMaxH3ImageStill, **valid)
+            self._assert_valid(minimax_image_nodes.H3C_MiniMaxH3ImageStill, **{**valid, "prompt": ""})
+            self._assert_valid(minimax_image_nodes.H3C_MiniMaxH3ImageStill, **{**valid, "prompt": "   "})
+            self._assert_valid(
+                minimax_image_nodes.H3C_MiniMaxH3ImageStill,
+                **{
+                    **valid,
+                    "diffusion_model": minimax_image_nodes.MISSING,
+                    "text_encoder": minimax_image_nodes.MISSING,
+                    "vae": minimax_image_nodes.MISSING,
+                    "prompt": "",
+                },
+            )
             self._assert_valid(minimax_image_nodes.H3C_MiniMaxH3ImageStill, **{**valid, "prompt_enhancer": "auto"})
             self._assert_valid(minimax_image_nodes.H3C_MiniMaxH3ImageStill, **{**valid, "width": 1000, "height": 500, "megapixels": 4.0})
             self._assert_invalid(minimax_image_nodes.H3C_MiniMaxH3ImageStill, **{**valid, "diffusion_model": "missing.safetensors"})
             self._assert_invalid(minimax_image_nodes.H3C_MiniMaxH3ImageStill, **{**valid, "width": 1000})
-            self._assert_invalid(minimax_image_nodes.H3C_MiniMaxH3ImageStill, **{**valid, "prompt": "   "})
+            self._assert_invalid(minimax_image_nodes.H3C_MiniMaxH3ImageStill, **{**valid, "prompt": 123})
             self._assert_invalid(minimax_image_nodes.H3C_MiniMaxH3ImageStill, **{**valid, "megapixels": -1.0})
             self._assert_invalid(minimax_image_nodes.H3C_MiniMaxH3ImageStill, **{**valid, "prompt_enhancer": "missing_qwen.safetensors"})
+
+            # Direct execute() still rejects empty/whitespace prompts and MISSING models before building a graph.
+            with mock.patch("nodes.NODE_CLASS_MAPPINGS", {"MiniMaxH3ImageConditioning": object}), \
+                 mock.patch.object(minimax_image_nodes, "GraphBuilder", side_effect=AssertionError("must not build graph")):
+                for bad_prompt in ("", "   "):
+                    with self.assertRaisesRegex(ValueError, "MiniMax H3 Image needs a prompt"):
+                        minimax_image_nodes.H3C_MiniMaxH3ImageStill.execute(
+                            diffusion_model=valid["diffusion_model"],
+                            text_encoder=valid["text_encoder"],
+                            vae=valid["vae"],
+                            prompt=bad_prompt,
+                            instruction="",
+                            seed=42,
+                            width=2048,
+                            height=2048,
+                        )
+                with self.assertRaisesRegex(ValueError, "is not installed"):
+                    minimax_image_nodes.H3C_MiniMaxH3ImageStill.execute(
+                        diffusion_model=minimax_image_nodes.MISSING,
+                        text_encoder=valid["text_encoder"],
+                        vae=valid["vae"],
+                        prompt="A sunlit studio.",
+                        instruction="",
+                        seed=42,
+                        width=2048,
+                        height=2048,
+                    )
 
         self._assert_valid(minimax_image_nodes.H3C_MiniMaxPromptCaption, text='{"expanded_caption": "ok"}')
         self._assert_invalid(minimax_image_nodes.H3C_MiniMaxPromptCaption, text="   ")
@@ -559,15 +830,54 @@ class NodeLifecycleContractTest(unittest.TestCase):
                 studio_resolution="8 MP",
             )
             self._assert_valid(ph3_image_nodes.H3C_PH3ImageStill, **valid)
+            self._assert_valid(ph3_image_nodes.H3C_PH3ImageStill, **{**valid, "prompt": ""})
+            self._assert_valid(ph3_image_nodes.H3C_PH3ImageStill, **{**valid, "prompt": "   "})
+            self._assert_valid(
+                ph3_image_nodes.H3C_PH3ImageStill,
+                **{
+                    **valid,
+                    "diffusion_model": ph3_image_nodes.MISSING,
+                    "text_encoder": ph3_image_nodes.MISSING,
+                    "vae": ph3_image_nodes.MISSING,
+                    "prompt": "",
+                },
+            )
             self._assert_invalid(ph3_image_nodes.H3C_PH3ImageStill, **{**valid, "vae": "wrong_vae.safetensors"})
             self._assert_invalid(ph3_image_nodes.H3C_PH3ImageStill, **{**valid, "height": 1000})
-            self._assert_invalid(ph3_image_nodes.H3C_PH3ImageStill, **{**valid, "prompt": ""})
+            self._assert_invalid(ph3_image_nodes.H3C_PH3ImageStill, **{**valid, "prompt": 123})
             self._assert_invalid(ph3_image_nodes.H3C_PH3ImageStill, **{**valid, "prompt_upsampler": "missing.safetensors"})
             self._assert_invalid(ph3_image_nodes.H3C_PH3ImageStill, **{**valid, "studio_resolution": "99 MP"})
             self._assert_invalid(
                 ph3_image_nodes.H3C_PH3ImageStill,
                 **{**valid, "prompt_upsampler": PH3_FILES["text_encoders"][1], "images": {"image_1": object()}},
             )
+
+            # Direct execute() still rejects empty/whitespace prompts and MISSING models before building a graph.
+            with mock.patch("nodes.NODE_CLASS_MAPPINGS", {"PH3ImageConditioning": object, "MiniMaxH3SigmaShift": object}), \
+                 mock.patch.object(ph3_image_nodes, "build", side_effect=AssertionError("must not build graph")):
+                for bad_prompt in ("", "   "):
+                    with self.assertRaisesRegex(ValueError, "P-H3-Image needs a prompt"):
+                        ph3_image_nodes.H3C_PH3ImageStill.execute(
+                            diffusion_model=valid["diffusion_model"],
+                            text_encoder=valid["text_encoder"],
+                            vae=valid["vae"],
+                            prompt=bad_prompt,
+                            instruction="",
+                            seed=1,
+                            width=3872,
+                            height=2176,
+                        )
+                with self.assertRaisesRegex(ValueError, "P-H3-Image diffusion model is missing"):
+                    ph3_image_nodes.H3C_PH3ImageStill.execute(
+                        diffusion_model=ph3_image_nodes.MISSING,
+                        text_encoder=valid["text_encoder"],
+                        vae=valid["vae"],
+                        prompt="A quiet street.",
+                        instruction="",
+                        seed=1,
+                        width=3872,
+                        height=2176,
+                    )
 
         self._assert_valid(ph3_image_nodes.H3C_PH3StillSize, width=1024, height=576, resolution="8 MP")
         self._assert_invalid(ph3_image_nodes.H3C_PH3StillSize, width=1000, height=576, resolution="8 MP")
@@ -659,6 +969,18 @@ class NodeLifecycleContractTest(unittest.TestCase):
         self._assert_invalid(core_nodes.H3C_Continue, context_frames="7")
         self._assert_invalid(core_nodes.H3C_Continue, audio_continuation="invalid")
 
+        for router_cls in (core_nodes.H3C_ContinuationModel, core_nodes.H3C_ClipLoraRouter):
+            self._assert_valid(router_cls)
+            self._assert_valid(router_cls, seam_lora_strength=0.0, seam_lora_scoped=False)
+            self._assert_valid(router_cls, seam_lora_strength=1.25, seam_lora_scoped=True)
+            self._assert_valid(router_cls, seam_lora_strength=2.0, seam_lora_scoped=None)
+            self._assert_invalid(router_cls, seam_lora_strength=-0.1)
+            self._assert_invalid(router_cls, seam_lora_strength=2.1)
+            self._assert_invalid(router_cls, seam_lora_strength=float("nan"))
+            self._assert_invalid(router_cls, seam_lora_strength=True)
+            self._assert_invalid(router_cls, seam_lora_scoped="yes")
+            self._assert_invalid(router_cls, seam_lora_scoped=1)
+
         self._assert_valid(core_nodes.H3C_SigmasTail, tail_steps=3, strength=0.5)
         self._assert_invalid(core_nodes.H3C_SigmasTail, tail_steps=0)
         self._assert_invalid(core_nodes.H3C_SigmasTail, strength=5.0)
@@ -697,13 +1019,18 @@ class NodeLifecycleContractTest(unittest.TestCase):
         self._assert_valid(
             protection.H3C_ContinuityProtection,
             strength=0.7, mode="full", attention_balance=1.0, attention_blocks="31-33, 47",
-            feature_guard=0.55, tail_noise_aug=0.0, on_context_windows="auto",
+            feature_guard=0.55, tail_noise_aug=0.0, seam_adapter_strength=0.5, on_context_windows="auto",
         )
+        self._assert_valid(protection.H3C_ContinuityProtection, seam_adapter_strength=0.0)
+        self._assert_valid(protection.H3C_ContinuityProtection, seam_adapter_strength=1.0)
         self._assert_valid(protection.H3C_ContinuityProtection, on_context_windows="error")
         self._assert_invalid(protection.H3C_ContinuityProtection, strength=2.0)
         self._assert_invalid(protection.H3C_ContinuityProtection, mode="invalid")
         self._assert_invalid(protection.H3C_ContinuityProtection, attention_blocks="not-a-block")
         self._assert_invalid(protection.H3C_ContinuityProtection, tail_noise_aug=0.9)
+        self._assert_invalid(protection.H3C_ContinuityProtection, seam_adapter_strength=-0.1)
+        self._assert_invalid(protection.H3C_ContinuityProtection, seam_adapter_strength=1.1)
+        self._assert_invalid(protection.H3C_ContinuityProtection, seam_adapter_strength=float("nan"))
         self._assert_invalid(protection.H3C_ContinuityProtection, on_context_windows="ignore")
 
         # SceneMap
@@ -717,20 +1044,58 @@ class NodeLifecycleContractTest(unittest.TestCase):
             continuous_decode.H3C_ExportContinuousLatent,
             name="timeline", crf=16, codec="H.264", audio_normalize="raw",
             first_segment=1, last_segment=0, output_suffix="_continuous",
-            audio_core_ticks=256, audio_halo_ticks=40,
+            audio_core_ticks=256, audio_halo_ticks=40, container="auto", audio_format="auto",
+            vae_calibrator_strength=0.5,
         )
+        self._assert_valid(continuous_decode.H3C_ExportContinuousLatent, vae_calibrator_strength=0.0)
+        self._assert_valid(continuous_decode.H3C_ExportContinuousLatent, vae_calibrator_strength=1.0)
+        self._assert_valid(
+            continuous_decode.H3C_ExportContinuousLatent,
+            codec="ProRes 422", container="mov", audio_format="pcm_s24le",
+        )
+        self._assert_valid(
+            continuous_decode.H3C_ExportContinuousLatent,
+            codec="FFV1", container="auto", audio_format="flac",
+        )
+        # Linked codec (None) must not be falsely matched against default H.264 container rules.
+        self._assert_valid(continuous_decode.H3C_ExportContinuousLatent, container="mov")
+        self._assert_valid(continuous_decode.H3C_ExportContinuousLatent, container="mkv", audio_format="flac")
+        # Linked container (None) must not falsely reject an audio_format valid in another container.
+        self._assert_valid(continuous_decode.H3C_ExportContinuousLatent, codec="H.264", audio_format="flac")
         self._assert_invalid(continuous_decode.H3C_ExportContinuousLatent, name="../bad")
         self._assert_invalid(continuous_decode.H3C_ExportContinuousLatent, crf=99)
         self._assert_invalid(continuous_decode.H3C_ExportContinuousLatent, output_suffix="_full")
         self._assert_invalid(continuous_decode.H3C_ExportContinuousLatent, first_segment=3, last_segment=1)
+        self._assert_invalid(continuous_decode.H3C_ExportContinuousLatent, container="avi")
+        self._assert_invalid(continuous_decode.H3C_ExportContinuousLatent, audio_format="mp3")
+        self._assert_invalid(continuous_decode.H3C_ExportContinuousLatent, codec="ProRes 422", container="mp4")
+        self._assert_invalid(continuous_decode.H3C_ExportContinuousLatent, codec="H.264", container="mp4", audio_format="flac")
+        self._assert_invalid(continuous_decode.H3C_ExportContinuousLatent, codec="H.264", container="auto", audio_format="flac")
+        self._assert_invalid(continuous_decode.H3C_ExportContinuousLatent, container="mp4", audio_format="flac")
+        self._assert_invalid(continuous_decode.H3C_ExportContinuousLatent, vae_calibrator_strength=-0.05)
+        self._assert_invalid(continuous_decode.H3C_ExportContinuousLatent, vae_calibrator_strength=1.2)
+        self._assert_invalid(continuous_decode.H3C_ExportContinuousLatent, vae_calibrator_strength=float("inf"))
+        self._assert_invalid(continuous_decode.H3C_ExportContinuousLatent, vae_calibrator_strength=float("nan"))
+        self._assert_invalid(continuous_decode.H3C_ExportContinuousLatent, vae_calibrator_strength=True)
+        with mock.patch("h3_continuity.delivery.probe_capabilities", side_effect=AssertionError("must not probe FFmpeg")):
+            self._assert_valid(
+                continuous_decode.H3C_ExportContinuousLatent,
+                codec="DNxHR", container="mov", audio_format="pcm_s24le",
+            )
 
         self._assert_valid(
             continuous_decode.H3C_ContextAVDecode,
             audio_normalize="raw", halo_ticks=40, core_ticks=256, video_output="full_clip",
+            vae_calibrator_strength=0.5,
         )
+        self._assert_valid(continuous_decode.H3C_ContextAVDecode, vae_calibrator_strength=0.0)
+        self._assert_valid(continuous_decode.H3C_ContextAVDecode, vae_calibrator_strength=1.0)
         self._assert_invalid(continuous_decode.H3C_ContextAVDecode, audio_normalize="loud")
         self._assert_invalid(continuous_decode.H3C_ContextAVDecode, halo_ticks=999)
         self._assert_invalid(continuous_decode.H3C_ContextAVDecode, video_output="half")
+        self._assert_invalid(continuous_decode.H3C_ContextAVDecode, vae_calibrator_strength=-0.05)
+        self._assert_invalid(continuous_decode.H3C_ContextAVDecode, vae_calibrator_strength=1.2)
+        self._assert_invalid(continuous_decode.H3C_ContextAVDecode, vae_calibrator_strength=float("inf"))
 
 
 if __name__ == "__main__":

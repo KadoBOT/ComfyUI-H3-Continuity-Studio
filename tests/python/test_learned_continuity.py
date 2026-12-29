@@ -682,6 +682,10 @@ class LearnedContinuityTests(unittest.TestCase):
         }
 
         with tempfile.TemporaryDirectory() as tmp:
+            import copy
+            from dataclasses import replace
+            from h3_continuity import protection, store, timing
+
             seq_ref = nodes.SequenceRef("seq_rc1", tmp, 1, None, None, None)
             fresh_seg = nodes.SegmentPlan(seq_ref, 0, 0, 56, (8, 10), None, None)
             pos_val = "pos_cond_stub"
@@ -707,7 +711,28 @@ class LearnedContinuityTests(unittest.TestCase):
             key_post, _ = disk_cache.describe_key(_DynPrompt(graph), "9660", "first_pass", key_values, post_exec_list)
             self.assertEqual(key_lazy, key_post)
 
-            # 3. Clip 2 active continuation (protection_source ready, enabled=True): MUST raise Uncacheable for live receipt!
+            # 3. Clip 2 active continuation with a real saved root anchor seg_0001 on disk:
+            #    MUST resolve through unevaluated active 9858:2 and match post-execution key identically!
+            root_tokens = timing.tokens_for_frames(56)
+            root_video = torch.randn(1, 24, root_tokens, 8, 10) * 0.3 + 0.1
+            root_audio = torch.randn(1, 32, 2, timing.ticks_for_frames(56)) * 0.2
+            root_entry = {
+                "index": 1,
+                "stem": "seg_0001",
+                "frames": 56,
+                "context_frames": 0,
+                "carried_audio": False,
+                "latent_width": 160,
+                "latent_height": 128,
+                "video": None,
+                "audio_sample_rate": None,
+                "description": "root",
+                "created": "2026-12-29T00:00:01",
+                "timeline": {"box": "b1", "layout": "v1"},
+            }
+            store.save_segment(tmp, root_entry, root_video, root_audio, None)
+            store.write_manifest(tmp, {"segments": [root_entry]})
+
             cont_seg = nodes.SegmentPlan(
                 seq_ref,
                 39,
@@ -716,20 +741,135 @@ class LearnedContinuityTests(unittest.TestCase):
                 (8, 10),
                 torch.zeros(1, 24, 12, 8, 10),
                 torch.zeros(1, 32, 2, 65),
-                protection_source={"status": "ready", "source": {"index": 1, "stem": "seg_0001"}},
+                protection_source={
+                    "status": "ready",
+                    "mode": "continuation",
+                    "same_shot": True,
+                    "source": copy.deepcopy(root_entry),
+                    "context_noise": False,
+                    "capstone_suppressed": "guide",
+                },
+            )
+            owned_cont = replace(
+                cont_seg,
+                timeline=copy.deepcopy(cont_seg.timeline),
+                protection_source=copy.deepcopy(protection.effective_protection_source(cont_seg)),
             )
             cont_lazy_list = SimpleNamespace(
                 output_cache=_OutputCache({"1672": (pos_val, lat_val, seed_val, cont_seg)})
             )
+            cont_post_list = SimpleNamespace(
+                output_cache=_OutputCache(
+                    {
+                        "1672": (pos_val, lat_val, seed_val, cont_seg),
+                        "9858": ("model_stub", lat_val, owned_cont, "prepared"),
+                    }
+                )
+            )
+            key_cont_lazy, _ = disk_cache.describe_key(_DynPrompt(graph), "9660", "first_pass", key_values, cont_lazy_list)
+            key_cont_post, _ = disk_cache.describe_key(_DynPrompt(graph), "9660", "first_pass", key_values, cont_post_list)
+            self.assertEqual(len(key_cont_lazy), 64)
+            self.assertEqual(key_cont_lazy, key_cont_post)
+
+            # Changing any active #9858 parameter invalidates Clip 2's cache key.
+            for field_name, new_val in (
+                ("mode", "full"),
+                ("strength", 0.45),
+                ("feature_guard", 0.20),
+                ("tail_noise_aug", 0.06),
+                ("seam_adapter_strength", 0.30),
+                ("attention_balance", 2.0),
+                ("attention_blocks", "31-33"),
+            ):
+                g_mod = copy.deepcopy(graph)
+                g_mod["9858"]["inputs"][field_name] = new_val
+                key_mod, _ = disk_cache.describe_key(_DynPrompt(g_mod), "9660", "first_pass", key_values, cont_lazy_list)
+                self.assertNotEqual(key_cont_lazy, key_mod, f"Expected key change for 9858.{field_name}={new_val!r}")
+
+            # Clip 3 active cut_memory anchored to seg_0001 also matches lazy == post identically.
+            cut_seg = nodes.SegmentPlan(
+                seq_ref,
+                0,
+                0,
+                56,
+                (8, 10),
+                None,
+                None,
+                protection_source={
+                    "status": "ready",
+                    "mode": "cut_memory",
+                    "same_shot": False,
+                    "source": copy.deepcopy(root_entry),
+                    "context_noise": False,
+                    "capstone_suppressed": "Cut memory clip: anchor statistical protection active.",
+                },
+            )
+            owned_cut = replace(
+                cut_seg,
+                timeline=copy.deepcopy(cut_seg.timeline),
+                protection_source=copy.deepcopy(protection.effective_protection_source(cut_seg)),
+            )
+            key_cut_lazy, _ = disk_cache.describe_key(
+                _DynPrompt(graph), "9660", "first_pass", key_values,
+                SimpleNamespace(output_cache=_OutputCache({"1672": (pos_val, lat_val, seed_val, cut_seg)})),
+            )
+            key_cut_post, _ = disk_cache.describe_key(
+                _DynPrompt(graph), "9660", "first_pass", key_values,
+                SimpleNamespace(output_cache=_OutputCache({
+                    "1672": (pos_val, lat_val, seed_val, cut_seg),
+                    "9858": ("model_stub", lat_val, owned_cut, "prepared"),
+                })),
+            )
+            self.assertEqual(key_cut_lazy, key_cut_post)
+            self.assertNotEqual(key_cut_lazy, key_cont_lazy)
+
+            # Dynamic unevaluated link on a #9858 protection input raises Uncacheable.
+            g_dyn = copy.deepcopy(graph)
+            g_dyn["dyn"] = {"class_type": "FloatInput", "inputs": {"value": 0.7}}
+            g_dyn["9858"]["inputs"]["strength"] = ["dyn", 0]
+            with self.assertRaises(disk_cache.Uncacheable):
+                disk_cache.describe_key(_DynPrompt(g_dyn), "9660", "first_pass", key_values, cont_lazy_list)
+
+            # Pre-evaluated link from a key-source ancestor (cfg feeding both 1672 and 9858) resolves cleanly.
+            g_anc = copy.deepcopy(graph)
+            g_anc["cfg"] = {"class_type": "TestSettings", "inputs": {"strength": 0.70}}
+            g_anc["1672"]["inputs"]["width"] = ["cfg", 0]
+            g_anc["9858"]["inputs"]["strength"] = ["cfg", 0]
+            anc_lazy = SimpleNamespace(
+                output_cache=_OutputCache({"cfg": (0.70,), "1672": (pos_val, lat_val, seed_val, cont_seg)})
+            )
+            anc_post = SimpleNamespace(
+                output_cache=_OutputCache({
+                    "cfg": (0.70,),
+                    "1672": (pos_val, lat_val, seed_val, cont_seg),
+                    "9858": ("model_stub", lat_val, owned_cont, "prepared"),
+                })
+            )
+            key_anc_lazy, _ = disk_cache.describe_key(_DynPrompt(g_anc), "9660", "first_pass", key_values, anc_lazy)
+            key_anc_post, _ = disk_cache.describe_key(_DynPrompt(g_anc), "9660", "first_pass", key_values, anc_post)
+            self.assertEqual(key_anc_lazy, key_anc_post)
+
+            # Re-rendering root anchor seg_0001 on disk invalidates Clip 2's cache key.
+            store.save_segment(tmp, root_entry, root_video + 0.5, root_audio, None)
+            lat_path = store._latent_path(tmp, root_entry)
+            st = os.stat(lat_path)
+            os.utime(lat_path, ns=(st.st_atime_ns, st.st_mtime_ns + 5_000_000))
+            key_after_root_rerender, _ = disk_cache.describe_key(
+                _DynPrompt(graph), "9660", "first_pass", key_values, cont_lazy_list
+            )
+            self.assertNotEqual(key_cont_lazy, key_after_root_rerender)
+
+            # Missing root anchor on disk raises Uncacheable so live #9858 surfaces the error.
+            os.remove(lat_path)
             with self.assertRaises(disk_cache.Uncacheable):
                 disk_cache.describe_key(_DynPrompt(graph), "9660", "first_pass", key_values, cont_lazy_list)
 
             # 4. Clip 2 when H3C_ContinuityProtection is explicitly disabled (enabled=False): resolves cleanly!
-            import copy
             graph_off = copy.deepcopy(graph)
             graph_off["9858"]["inputs"]["enabled"] = False
             key_off, _ = disk_cache.describe_key(_DynPrompt(graph_off), "9660", "first_pass", key_values, cont_lazy_list)
             self.assertTrue(len(key_off) == 64)
+            self.assertNotEqual(key_off, key_cont_lazy)
 
     def test_seam_scoped_lora_pauses_malloc_graph_fast_paths_fresh_clips_and_supports_chunked_qkv(self) -> None:
         """Regression for aimdo malloc_graph lifetime, fresh-clip hook fast-path, BlockSparseAttention 4096-row

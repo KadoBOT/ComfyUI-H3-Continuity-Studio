@@ -241,6 +241,43 @@ def weight_fingerprint(filename, folders=WEIGHT_FOLDERS):
     return weight_fingerprint_for_path(path)
 
 
+def bundled_weight_fingerprint(
+    tag: str,
+    path_or_fn,
+    filename_or_fn,
+    strength=0.0,
+    *,
+    enabled=True,
+):
+    """Return a deterministic off-sentinel when inactive, stamp the bundled weight when active/linked, or NaN on invalid input."""
+    from . import continuity_resolution
+
+    def _compute():
+        if enabled is not None and not continuity_resolution.is_link(enabled):
+            if not isinstance(enabled, bool):
+                raise TypeError("enabled must be a boolean")
+            if not enabled:
+                return (tag, "off")
+        if strength is None or continuity_resolution.is_link(strength):
+            resolved_path = path_or_fn() if callable(path_or_fn) else path_or_fn
+            resolved_name = filename_or_fn() if callable(filename_or_fn) else filename_or_fn
+            fp = weight_fingerprint_for_path(resolved_path)
+            return (tag, resolved_name, fp)
+        if isinstance(strength, bool):
+            raise TypeError("strength must be a number")
+        val = float(strength)
+        if not math.isfinite(val):
+            return float("nan")
+        if val <= 0.0:
+            return (tag, "off")
+        resolved_path = path_or_fn() if callable(path_or_fn) else path_or_fn
+        resolved_name = filename_or_fn() if callable(filename_or_fn) else filename_or_fn
+        fp = weight_fingerprint_for_path(resolved_path)
+        return (tag, resolved_name, fp)
+
+    return validation.safe_fingerprint(_compute)
+
+
 def _combine_lora_fingerprints(lora_items, single_value=False):
     fps = []
     seen = set()
@@ -298,6 +335,14 @@ def _ancestors(dynprompt, start):
     return seen
 
 
+_SEGMENT_UNAVAILABLE = object()
+
+
+def _protection_module():
+    import importlib
+    return importlib.import_module(f"{__package__}.protection")
+
+
 class GraphHasher:
     """Hashes the graph above a link. `keys` maps (source id, slot) to the key name it stands for; `outputs(id)`
     returns a node's outputs from this run, or None."""
@@ -330,49 +375,168 @@ class GraphHasher:
 
     def _resolve_segment(self, segment_link):
         """Resolve an `H3C_SEGMENT` link from evaluated `outputs`, transparently traversing unevaluated
-        pass-through `H3C_ContinuityProtection` (`slot == 2`) nodes during `check_lazy_status`."""
+        `H3C_ContinuityProtection` (`slot == 2`) nodes during `check_lazy_status`.
+
+        Returns ``_SEGMENT_UNAVAILABLE`` when the output is not yet evaluated or cannot be traversed.
+        """
         seen = set()
         cur = segment_link
-        require_passthrough = False
         while is_link(cur):
             src_id, slot = str(cur[0]), int(cur[1])
             if (src_id, slot) in seen:
-                return None
+                return _SEGMENT_UNAVAILABLE
             seen.add((src_id, slot))
             values = self.outputs(src_id)
             if values is not None and 0 <= slot < len(values):
                 segment = values[slot]
                 if isinstance(segment, (tuple, list)) and len(segment) == 1:
                     segment = segment[0]
-                if require_passthrough:
-                    from .protection import passthrough_reason
-                    if not passthrough_reason(segment):
-                        return None
                 return segment
             if not self.dynprompt.has_node(src_id):
-                return None
+                return _SEGMENT_UNAVAILABLE
             src_node = self.dynprompt.get_node(src_id)
             if src_node.get("class_type") == "H3C_ContinuityProtection" and slot == 2:
                 src_inputs = src_node.get("inputs") or {}
-                if is_link(src_inputs.get("enabled")):
-                    return None
-                if src_inputs.get("enabled", True) is not False:
-                    require_passthrough = True
+                enabled_in = src_inputs.get("enabled")
+                if is_link(enabled_in) and str(enabled_in[0]) not in self.ran:
+                    return _SEGMENT_UNAVAILABLE
                 cur = src_inputs.get("segment")
                 continue
-            return None
-        return None
+            return _SEGMENT_UNAVAILABLE
+        return _SEGMENT_UNAVAILABLE
+
+    def _resolve_scalar_input(self, inputs, name, default=None, *, label="node"):
+        """Resolve a literal or pre-evaluated (key-ancestor) link input value; raise Uncacheable otherwise."""
+        if name not in inputs:
+            return default
+        raw = inputs[name]
+        if not is_link(raw):
+            return default if raw is None else raw
+        src_id, slot = str(raw[0]), int(raw[1])
+        if src_id not in self.ran:
+            raise Uncacheable(f"{label} dynamic link input '{name}' cannot be pre-hashed")
+        values = self.outputs(src_id)
+        if values is None or not (0 <= slot < len(values)):
+            raise Uncacheable(f"{label} dynamic link input '{name}' is not available")
+        val = values[slot]
+        if isinstance(val, (tuple, list)) and len(val) == 1:
+            val = val[0]
+        return default if val is None else val
 
     def _resolve_segment_input(self, node_id, inputs):
         segment_link = inputs.get("segment")
         if not is_link(segment_link):
             raise Uncacheable(f"{self.label(node_id)} requires a linked segment output")
         segment = self._resolve_segment(segment_link)
-        if segment is None:
+        if segment is _SEGMENT_UNAVAILABLE:
             raise Uncacheable(f"{self.label(node_id)} segment output is not available")
-        if not hasattr(segment, "carried_video"):
+        if segment is None or not hasattr(segment, "carried_video"):
             raise Uncacheable(f"{self.label(node_id)} segment is missing carried_video")
         return segment
+
+    def _resolve_ran_inputs(self, inputs, keys):
+        resolved_values = {}
+        for key in keys:
+            raw = inputs.get(key)
+            if is_link(raw) and str(raw[0]) in self.ran:
+                src_values = self.outputs(str(raw[0]))
+                src_slot = int(raw[1])
+                if src_values is not None and 0 <= src_slot < len(src_values):
+                    val = src_values[src_slot]
+                    if isinstance(val, (tuple, list)) and len(val) == 1:
+                        val = val[0]
+                    resolved_values[key] = val
+        return resolved_values
+
+    def _resolve_protection_context_windows(self, start_node_id, start_inputs, segment, policy):
+        """Determine whether upstream Context Windows affect an active H3C_ContinuityProtection node."""
+        from . import continuity_resolution
+        protection = _protection_module()
+        cur_link = start_inputs.get("model")
+        seen = {str(start_node_id)}
+        has_windowed_work = continuity_resolution.segment_has_windowed_protection_work(segment)
+        while is_link(cur_link):
+            nid, slot = str(cur_link[0]), int(cur_link[1])
+            if nid in seen:
+                break
+            seen.add(nid)
+            if nid in self.ran:
+                values = self.outputs(nid)
+                if values is not None and 0 <= slot < len(values):
+                    model_obj = values[slot]
+                    if isinstance(model_obj, (tuple, list)) and len(model_obj) == 1:
+                        model_obj = model_obj[0]
+                    opts = getattr(model_obj, "model_options", None)
+                    if isinstance(opts, dict):
+                        if opts.get("context_handler") is not None:
+                            if policy == "error":
+                                raise Uncacheable("continuity protection rejects Context Windows when on_context_windows='error'")
+                            fits_one, _, _ = protection._context_windows_fit(model_obj, segment)
+                            if fits_one:
+                                return "stripped_single_window"
+                            return "windowed_multi_window" if has_windowed_work else "passthrough_multi_window"
+                        return "none"
+            if not self.dynprompt.has_node(nid):
+                break
+            node = self.dynprompt.get_node(nid)
+            ctype = node.get("class_type", "")
+            ninputs = node.get("inputs", {})
+            if ctype == "H3C_ContextWindows":
+                seg_link = ninputs.get("segment")
+                has_segment = is_link(seg_link)
+                cw_frames = None
+                if has_segment:
+                    cw_seg = self._resolve_segment(seg_link)
+                    if cw_seg is _SEGMENT_UNAVAILABLE:
+                        raise Uncacheable("context windows segment output is not available")
+                    cw_frames = getattr(cw_seg, "frames", None)
+                c_len = self._resolve_scalar_input(
+                    ninputs, "context_length", continuity_resolution.DEFAULT_CONTEXT_WINDOW_FRAMES,
+                    label="context windows",
+                )
+                c_ov = self._resolve_scalar_input(
+                    ninputs, "context_overlap", continuity_resolution.DEFAULT_CONTEXT_WINDOW_OVERLAP,
+                    label="context windows",
+                )
+                min_f = self._resolve_scalar_input(ninputs, "min_frames", 0, label="context windows")
+                cw_settings = continuity_resolution.active_context_windows_settings(
+                    ninputs,
+                    cw_frames,
+                    has_segment=has_segment,
+                    resolved_values={
+                        "context_length": c_len,
+                        "context_overlap": c_ov,
+                        "min_frames": min_f,
+                    },
+                )
+                if cw_settings is None:
+                    cur_link = ninputs.get("model")
+                    continue
+                if policy == "error":
+                    raise Uncacheable("continuity protection rejects Context Windows when on_context_windows='error'")
+                length, overlap = cw_settings
+                fits_one, _, _ = continuity_resolution.context_windows_fit(
+                    getattr(segment, "frames", None), length, overlap
+                )
+                if fits_one:
+                    return "stripped_single_window"
+                return "windowed_multi_window" if has_windowed_work else "passthrough_multi_window"
+            if ctype == "H3C_ContinuityProtection":
+                break
+            if ctype in ("MiniMaxH3ContextWindows", "MiniMaxH3ContextWindowsNode") or "ContextWindows" in ctype:
+                raise Uncacheable(f"upstream {ctype} requires live Context Windows resolution")
+            if ctype in continuity_resolution.MODEL_BRANCH_NODES:
+                try:
+                    branch_seg = self._resolve_segment_input(nid, ninputs)
+                except Uncacheable:
+                    break
+                active_key = continuity_resolution.active_model_input(
+                    ninputs, branch_seg.carried_video is not None
+                )
+                cur_link = ninputs.get(active_key)
+                continue
+            cur_link = ninputs.get("model")
+        return "none"
 
     def node(self, node_id):
         if node_id in self.memo:
@@ -383,22 +547,80 @@ class GraphHasher:
         class_type = node.get("class_type", "")
         inputs = node.get("inputs", {})
         resolved = None
-        from . import continuity_resolution
-        if class_type == 'H3C_ContinuityProtection':
-            passed = inputs.get('enabled', True) is False
-            segment_link = inputs.get('segment')
-            if not passed and is_link(segment_link):
-                segment = self._resolve_segment(segment_link)
-                if segment is not None:
-                    from .protection import passthrough_reason
-                    passed = bool(passthrough_reason(segment))
-            if not passed:
-                raise Uncacheable('continuity protection requires a live sampling receipt')
-            # A disabled/fresh protection node returns model/latent unchanged; its segment is not sampled.
-            inputs = continuity_resolution.filter_protection_passthrough_inputs(inputs)
         scene_lora_desc = None
         extra_desc = None
-        if class_type == 'H3C_SceneMemoryLoRA':
+        skip_is_changed = False
+        from . import continuity_resolution
+        if class_type == 'H3C_ContinuityProtection':
+            protection = _protection_module()
+            enabled_val = self._resolve_scalar_input(inputs, "enabled", True, label="continuity protection")
+            if not isinstance(enabled_val, bool):
+                raise Uncacheable("continuity protection enabled input must be boolean")
+            skip_is_changed = True
+            if enabled_val is False:
+                # A disabled protection node returns model/latent unchanged; its segment is not sampled.
+                inputs = continuity_resolution.filter_protection_passthrough_inputs(inputs)
+            else:
+                segment_link = inputs.get('segment')
+                if not is_link(segment_link):
+                    raise Uncacheable(f"{self.label(node_id)} requires a linked segment output")
+                segment = self._resolve_segment(segment_link)
+                if segment is _SEGMENT_UNAVAILABLE or segment is None:
+                    raise Uncacheable(f"{self.label(node_id)} segment output is not available")
+                if protection.passthrough_reason(segment):
+                    # A fresh/passthrough protection node returns model/latent unchanged; ignore protection-only widgets.
+                    inputs = continuity_resolution.filter_protection_passthrough_inputs(inputs)
+                else:
+                    cw_policies = getattr(protection, "CONTEXT_WINDOWS_POLICIES", ("auto", "error"))
+                    policy = self._resolve_scalar_input(
+                        inputs, "on_context_windows", "auto", label="continuity protection"
+                    )
+                    if policy not in cw_policies:
+                        raise Uncacheable(f"continuity protection unsupported on_context_windows policy {policy!r}")
+                    cw_state = self._resolve_protection_context_windows(node_id, inputs, segment, policy)
+                    if cw_state == "passthrough_multi_window":
+                        inputs = continuity_resolution.filter_protection_passthrough_inputs(inputs)
+                    else:
+                        if not hasattr(protection, "cache_descriptor"):
+                            raise Uncacheable("continuity protection cache descriptor is unavailable")
+                        strength = self._resolve_scalar_input(
+                            inputs, "strength", protection.DEFAULT_STRENGTH, label="continuity protection"
+                        )
+                        prot_mode = self._resolve_scalar_input(
+                            inputs, "mode", "full", label="continuity protection"
+                        )
+                        attn_bal = self._resolve_scalar_input(
+                            inputs, "attention_balance", 1.0, label="continuity protection"
+                        )
+                        attn_blk = self._resolve_scalar_input(
+                            inputs, "attention_blocks", protection.LIGHTING_BLOCKS, label="continuity protection"
+                        )
+                        feat_grd = self._resolve_scalar_input(
+                            inputs, "feature_guard", protection.DEFAULT_FEATURE_GUARD, label="continuity protection"
+                        )
+                        tail_aug = self._resolve_scalar_input(
+                            inputs, "tail_noise_aug", protection.DEFAULT_TAIL_NOISE_AUG, label="continuity protection"
+                        )
+                        seam_str = self._resolve_scalar_input(
+                            inputs, "seam_adapter_strength", 0.0, label="continuity protection"
+                        )
+                        try:
+                            extra_desc = protection.cache_descriptor(
+                                segment,
+                                strength=strength,
+                                mode=str(prot_mode),
+                                attention_balance=attn_bal,
+                                attention_blocks=str(attn_blk),
+                                feature_guard=feat_grd,
+                                tail_noise_aug=tail_aug,
+                                seam_adapter_strength=seam_str,
+                                on_context_windows=policy,
+                                context_windows_state=cw_state,
+                            )
+                        except (TypeError, ValueError, OSError) as err:
+                            raise Uncacheable(f"continuity protection uncacheable: {err}") from None
+                        inputs = continuity_resolution.filter_protection_active_inputs(inputs)
+        elif class_type == 'H3C_SceneMemoryLoRA':
             from . import scene_lora
             enabled_flag = inputs.get('enabled', True) is not False
             strength_val = inputs.get('strength', scene_lora.DEFAULT_STRENGTH)
@@ -408,7 +630,7 @@ class GraphHasher:
             segment_link = inputs.get('segment')
             if enabled_flag and float(strength_val) != 0.0 and is_link(segment_link):
                 segment = self._resolve_segment(segment_link)
-                if segment is None:
+                if segment is _SEGMENT_UNAVAILABLE or segment is None:
                     raise Uncacheable('scene memory LoRA requires evaluated Timeline segment')
             if enabled_flag:
                 try:
@@ -477,6 +699,7 @@ class GraphHasher:
                       if key not in ('segment', 'vae', 'enable_vae_calibrator', 'calibrator_weights',
                                      'calibrator_blend', 'enable_seam_lora', 'lora_weights',
                                      'seam_lora_strength', 'seam_scoped')}
+            skip_is_changed = True
         elif class_type == 'H3C_SeamLatentPolish':
             from . import learned_continuity
             for dyn_k in ('enable_seam_adapter', 'adapter_weights', 'seam_adapter_strength',
@@ -488,7 +711,7 @@ class GraphHasher:
             segment_link = inputs.get('segment')
             if is_link(segment_link):
                 segment = self._resolve_segment(segment_link)
-                if segment is None:
+                if segment is _SEGMENT_UNAVAILABLE or segment is None:
                     raise Uncacheable('seam latent polish requires evaluated Timeline segment')
             try:
                 extra_desc = learned_continuity.seam_polish_cache_descriptor(
@@ -507,12 +730,44 @@ class GraphHasher:
                       if key not in ('segment', 'enable_seam_adapter', 'adapter_weights', 'seam_adapter_strength',
                                      'enable_phase_deflicker', 'deflicker_strength',
                                      'enable_audio_stabilizer', 'audio_stabilizer_strength')}
+            skip_is_changed = True
+        elif class_type == "H3C_ContextWindows":
+            segment_link = inputs.get("segment")
+            resolved_values = self._resolve_ran_inputs(
+                inputs, ("context_length", "context_overlap", "min_frames")
+            )
+            if is_link(segment_link):
+                segment = self._resolve_segment(segment_link)
+                if segment is _SEGMENT_UNAVAILABLE:
+                    raise Uncacheable(f"{self.label(node_id)} segment output is not available")
+                segment_frames = getattr(segment, "frames", None)
+            else:
+                segment_frames = None
+            inputs = continuity_resolution.resolve_context_windows(
+                inputs,
+                segment_frames,
+                resolved_values=resolved_values,
+            )
+        elif class_type == "H3C_SigmasTail":
+            segment_link = inputs.get("segment")
+            if is_link(segment_link):
+                segment = self._resolve_segment_input(node_id, inputs)
+                continues = segment.carried_video is not None
+            else:
+                continues = True
+            sigmas_resolved = self._resolve_ran_inputs(inputs, ("strength", "tail_steps"))
+            resolved_inputs = continuity_resolution.resolve_sigmas_tail(
+                inputs,
+                continues,
+                resolved_values=sigmas_resolved,
+            )
+            if resolved_inputs is None:
+                raise Uncacheable(f"{self.label(node_id)} strength or tail_steps is not available")
+            inputs = resolved_inputs
         h = hashlib.sha256(b"class" + class_type.encode())
         if scene_lora_desc is not None:
             h.update(b"scene_lora" + _literal(scene_lora_desc).encode())
-        if extra_desc is not None:
-            h.update(b"extra_desc" + _literal(extra_desc).encode())
-        if _has_fingerprint(node_class(class_type)):
+        if not skip_is_changed and _has_fingerprint(node_class(class_type)):
             changed = node.get("is_changed")
             if changed is None or _is_nan(changed):
                 raise Uncacheable(f"{self.label(node_id)} can change from run to run, so its result can't be "
@@ -566,6 +821,8 @@ class GraphHasher:
                     for item in resolved.clip_lora_overrides
                 ]
                 h.update(f"\0__clip_lora_overrides__={_literal(clip_overrides_payload)}".encode())
+        if extra_desc is not None:
+            h.update(b"extra_desc" + _literal(extra_desc).encode())
         self.memo[node_id] = h.hexdigest()
         return self.memo[node_id]
 
@@ -609,7 +866,19 @@ def _pack(value, tensors):
     if isinstance(value, dict):
         if not all(isinstance(key, str) for key in value):
             raise Uncacheable("the result has a dictionary with non-text keys")
-        return {"dict": {key: _pack(item, tensors) for key, item in value.items()}}
+        from . import protection
+        has_receipt = protection.RECEIPT_KEY in value
+        if has_receipt and "samples" not in value:
+            raise Uncacheable("continuity protection receipt has no latent samples")
+        packed_dict = {}
+        for key, item in value.items():
+            if key == protection.RECEIPT_KEY:
+                packed_dict[key] = {
+                    "protection_receipt": protection.serialize_receipt(item, value["samples"]),
+                }
+            else:
+                packed_dict[key] = _pack(item, tensors)
+        return {"dict": packed_dict}
     if isinstance(value, (list, tuple)):
         return {"list" if isinstance(value, list) else "tuple": [_pack(item, tensors) for item in value]}
     if value is None or isinstance(value, (bool, int, float, str)):
@@ -623,8 +892,22 @@ def _unpack(spec, reader):
     if "nested" in spec:
         from comfy.nested_tensor import NestedTensor
         return NestedTensor([_unpack(item, reader) for item in spec["nested"]])
+    if "protection_receipt" in spec:
+        from . import protection
+        return protection.deserialize_receipt(spec["protection_receipt"])
     if "dict" in spec:
-        return {key: _unpack(item, reader) for key, item in spec["dict"].items()}
+        out = {key: _unpack(item, reader) for key, item in spec["dict"].items()}
+        from . import protection
+        if protection.RECEIPT_KEY in out:
+            rec = out[protection.RECEIPT_KEY]
+            if (
+                "samples" not in out
+                or not isinstance(rec, protection.ProtectionReceipt)
+                or not rec.complete
+                or content_digest(out["samples"]) not in rec.accepted
+            ):
+                raise ValueError("cached protection receipt does not match cached latent samples")
+        return out
     if "list" in spec:
         return [_unpack(item, reader) for item in spec["list"]]
     if "tuple" in spec:
@@ -773,6 +1056,15 @@ def _validate_spec(spec, available_keys):
         items = spec["dict"]
         if not isinstance(items, dict) or not all(isinstance(k, str) for k in items):
             raise ValueError("invalid dict spec")
+        protection = _protection_module()
+        if protection.RECEIPT_KEY in items:
+            receipt_item = items[protection.RECEIPT_KEY]
+            if (
+                "samples" not in items
+                or not isinstance(receipt_item, dict)
+                or "protection_receipt" not in receipt_item
+            ):
+                raise ValueError("invalid protection receipt dict spec")
         for item in items.values():
             _validate_spec(item, available_keys)
         return
@@ -791,6 +1083,10 @@ def _validate_spec(spec, available_keys):
             _validate_spec(item, available_keys)
         return
     if "value" in spec:
+        return
+    if "protection_receipt" in spec:
+        from . import protection
+        protection.deserialize_receipt(spec["protection_receipt"])
         return
     raise ValueError("unknown disk cache spec entry")
 
@@ -1195,9 +1491,12 @@ class H3C_DiskCache(io.ComfyNode):
 
     @classmethod
     def _key(cls, namespace, values):
-        if not NAMESPACE.match(namespace or ""):
+        if not isinstance(namespace, str) or not NAMESPACE.match(namespace):
             raise ValueError("H3 Disk Cache: namespace must be 1-64 letters, digits, _ or -")
-        return describe_key(cls.hidden.dynprompt, cls.hidden.unique_id, namespace, values, cls.hidden.execution_list)
+        hidden = getattr(cls, "hidden", None)
+        if hidden is None or getattr(hidden, "dynprompt", None) is None:
+            raise Uncacheable("missing prompt graph context")
+        return describe_key(hidden.dynprompt, hidden.unique_id, namespace, values, hidden.execution_list)
 
     @classmethod
     def validate_inputs(cls, mode=None, namespace=None, **kwargs):
@@ -1216,7 +1515,7 @@ class H3C_DiskCache(io.ComfyNode):
         values = _unwrap(keys, lazy=True)
         if any(isinstance(value, ExecutionBlocker) for value in values.values()):
             return []
-        if mode != "use":
+        if mode != "use" or not isinstance(namespace, str):
             return ["result"]
         try:
             key, _ = cls._key(namespace, values)

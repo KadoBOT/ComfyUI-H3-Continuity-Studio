@@ -211,6 +211,25 @@ window.ready = true;
 </html>'''
 
 
+WIZARD_FIXTURE = r'''<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>H3 Continuity Studio — Feature Wizard Contrast Audit</title>
+  <link rel="stylesheet" href="/guide/assets/wizard/wizard.css">
+  <style>
+    body { margin: 0; padding: 16px; background: #ffffff; color: #141821; font: 14px system-ui, -apple-system, Segoe UI, Roboto, sans-serif; }
+    [data-md-color-scheme="slate"] body, body[data-md-color-scheme="slate"] { background: #11141a; color: #e8ecf4; }
+  </style>
+</head>
+<body>
+  <div id="h3-wizard-root"></div>
+  <script type="module" src="/guide/assets/wizard/wizard.js"></script>
+</body>
+</html>'''
+
+
 CONTRAST_HELPER_JS = r'''() => {
   function parseColor(str) {
     if (!str || str === 'transparent') return [0, 0, 0, 0];
@@ -284,6 +303,40 @@ CONTRAST_HELPER_JS = r'''() => {
       bg: toHex(bg),
       opacity: Number(op.toFixed(3)),
       ratio: Number(cr.toFixed(2)),
+    };
+  };
+  window.__measureBorderContrast = (selector, { index = 0, visibleOnly = true } = {}) => {
+    let nodes = [...document.querySelectorAll(selector)];
+    if (visibleOnly) {
+      nodes = nodes.filter((n) => {
+        const r = n.getBoundingClientRect();
+        const s = getComputedStyle(n);
+        return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none';
+      });
+    }
+    const el = nodes[index];
+    if (!el) return { found: false, selector };
+    const style = getComputedStyle(el);
+    const borderWidth = parseFloat(style.borderTopWidth || '0');
+    const rawBorder = parseColor(style.borderTopColor);
+    const op = effectiveOpacity(el);
+    const outerBg = el.parentElement ? effectiveBg(el.parentElement) : [21, 23, 28, 1];
+    const innerBg = effectiveBg(el);
+    const borderColor = blend([rawBorder[0], rawBorder[1], rawBorder[2], rawBorder[3] * op], outerBg);
+    const outerRatio = ratio(borderColor, outerBg);
+    const innerRatio = ratio(borderColor, innerBg);
+    return {
+      found: true,
+      selector,
+      count: nodes.length,
+      borderWidth,
+      fg: toHex(borderColor),
+      bg: toHex(outerBg),
+      innerBg: toHex(innerBg),
+      opacity: Number(op.toFixed(3)),
+      outerRatio: Number(outerRatio.toFixed(2)),
+      innerRatio: Number(innerRatio.toFixed(2)),
+      ratio: Number(Math.min(outerRatio, innerRatio).toFixed(2)),
     };
   };
   return true;
@@ -371,6 +424,8 @@ def main():
             path = unquote(urlparse(request.request.url).path)
             if path == '/fixture':
                 return request.fulfill(body=FIXTURE, content_type='text/html')
+            if path == '/wizard-fixture':
+                return request.fulfill(body=WIZARD_FIXTURE, content_type='text/html')
             if path == '/scripts/app.js':
                 return request.fulfill(body='export const app=window.fixtureApp;', content_type='text/javascript')
             if path == '/scripts/api.js':
@@ -380,7 +435,14 @@ def main():
                 )
             target = (ROOT / path.lstrip('/')).resolve()
             if ROOT in target.parents and target.is_file():
-                ctype = 'text/javascript' if target.suffix in ('.js', '.mjs') else 'application/octet-stream'
+                ctype_map = {
+                    '.js': 'text/javascript; charset=utf-8',
+                    '.mjs': 'text/javascript; charset=utf-8',
+                    '.css': 'text/css; charset=utf-8',
+                    '.json': 'application/json; charset=utf-8',
+                    '.svg': 'image/svg+xml',
+                }
+                ctype = ctype_map.get(target.suffix, 'application/octet-stream')
                 return request.fulfill(body=target.read_bytes(), content_type=ctype)
             return request.abort()
 
@@ -394,7 +456,15 @@ def main():
           const rootStyle = getComputedStyle(document.documentElement);
           const studioEl = document.querySelector('.h3cx-studio');
           const studioStyle = studioEl ? getComputedStyle(studioEl) : null;
-          const keys = ['--h3c-text-muted', '--h3c-text-subtle', '--h3c-icon-muted'];
+          const keys = [
+            '--h3c-text-muted',
+            '--h3c-text-subtle',
+            '--h3c-icon-muted',
+            '--h3c-placeholder',
+            '--h3c-action-muted',
+            '--h3c-border-control',
+            '--h3c-state-active-border',
+          ];
           return {
             root: Object.fromEntries(keys.map(k => [k, rootStyle.getPropertyValue(k).trim().toLowerCase()])),
             studio: studioStyle ? Object.fromEntries(keys.map(k => [k, studioStyle.getPropertyValue(k).trim().toLowerCase()])) : null,
@@ -405,15 +475,74 @@ def main():
             '--h3c-text-muted': '#9ca5b5',
             '--h3c-text-subtle': '#8e98ab',
             '--h3c-icon-muted': '#8892a4',
+            '--h3c-placeholder': '#9ca5b5',
+            '--h3c-action-muted': '#939cab',
+            '--h3c-border-control': '#6b768c',
+            '--h3c-state-active-border': '#5b84c9',
         }
         assert tokens['root'] == expected_tokens, f':root tokens mismatch: {tokens["root"]}'
         assert tokens['studio'] == expected_tokens, f'.h3cx-studio tokens mismatch: {tokens["studio"]}'
 
+        # 1b. Verify non-text contrast (>= 3.0:1) on pressed icon-only pane toggles and transport rate select
+        page.evaluate('''() => {
+          studio.setLibraryVisible?.(true);
+          studio.setTimelineVisible?.(true);
+          studio.setInspectorVisible?.(true);
+          studio.refresh?.();
+        }''')
+        page.wait_for_timeout(120)
+        for toggle_key, toggle_sel in [
+            ('nontext_library_toggle_pressed', '.h3cx-studio .h3cx-library-toggle[aria-pressed="true"]'),
+            ('nontext_timeline_toggle_pressed', '.h3cx-studio .h3cx-timeline-toggle[aria-pressed="true"]'),
+            ('nontext_inspector_toggle_pressed', '.h3cx-studio .h3cx-inspector-toggle[aria-pressed="true"]'),
+        ]:
+            m = page.evaluate(f"() => window.__measureBorderContrast({json.dumps(toggle_sel)})")
+            assert m.get('borderWidth', 0) >= 1, f'{toggle_key} missing visible border: {m}'
+            assert_contrast(report, toggle_key, m, 3.0)
+
+        # Hovering a pressed icon-only toggle must preserve its active border contrast (>= 3.0:1)
+        page.locator('.h3cx-studio .h3cx-library-toggle[aria-pressed="true"]').first.hover()
+        page.wait_for_timeout(160)
+        m_toggle_hover = page.evaluate("() => window.__measureBorderContrast('.h3cx-studio .h3cx-library-toggle[aria-pressed=\"true\"]')")
+        assert m_toggle_hover.get('borderWidth', 0) >= 1, f'nontext_library_toggle_pressed_hover missing border: {m_toggle_hover}'
+        assert_contrast(report, 'nontext_library_toggle_pressed_hover', m_toggle_hover, 3.0)
+
+        m_rate = page.evaluate("() => window.__measureBorderContrast('.h3cx-studio .h3c-transport .h3c-tr-rate')")
+        assert m_rate.get('borderWidth', 0) >= 1, f'nontext_transport_rate_select missing border: {m_rate}'
+        assert_contrast(report, 'nontext_transport_rate_select', m_rate, 3.0)
+
+        # Hovering .h3c-tr-rate must keep border contrast >= 3.0:1
+        page.locator('.h3cx-studio .h3c-transport .h3c-tr-rate').first.hover()
+        page.wait_for_timeout(160)
+        m_rate_hover = page.evaluate("() => window.__measureBorderContrast('.h3cx-studio .h3c-transport .h3c-tr-rate')")
+        assert m_rate_hover.get('borderWidth', 0) >= 1, f'nontext_transport_rate_select_hover missing border: {m_rate_hover}'
+        assert_contrast(report, 'nontext_transport_rate_select_hover', m_rate_hover, 3.0)
+        page.mouse.move(0, 0)
+
         # 2. View: studio_viewer_prompt (unselected empty tab, hovered empty tab, selected empty tab)
-        page.locator('.h3cx-inspector [role=tab]').filter(has_text='Prompt').first.click()
+        page.locator('.h3cx-inspector [role=tab]').filter(has_text='Clip').first.click()
+        page.wait_for_timeout(120)
+        structure_btn = page.locator('.h3cx-inspector .h3ct-structure-btn').first
+        if structure_btn.is_visible():
+            structure_btn.click()
+            page.wait_for_timeout(120)
         page.wait_for_selector('.h3pf-tabs .empty > .h3ci-caption')
         page.evaluate('document.activeElement?.blur()')
         page.wait_for_timeout(150)
+
+        # Non-text contrast on Clip tab inputs and pressed prompt-mode toggle
+        for key, sel in [
+            ('nontext_prompt_mode_pressed', '.h3ct-prompt-tabs .h3ct-prompt-mode .h3ci-button[aria-pressed="true"]'),
+            ('nontext_h3ct_text', '.h3cx-inspector .h3ct-text'),
+            ('nontext_h3ct_number', '.h3cx-inspector .h3ct-number'),
+            ('nontext_h3ct_note', '.h3cx-inspector .h3ct-note'),
+        ]:
+            m = page.evaluate(f"() => window.__measureBorderContrast({json.dumps(sel)})")
+            if m.get('found'):
+                assert m.get('borderWidth', 0) >= 1, f'{key} missing border: {m}'
+                assert_contrast(report, key, m, 3.0)
+        assert 'nontext_prompt_mode_pressed' in report['computed'], 'Expected pressed prompt-mode button in Clip inspector'
+        assert 'nontext_h3ct_text' in report['computed'], 'Expected .h3ct-text input in Clip inspector'
 
         violations = run_axe_contrast(page, axe_source, 'studio_viewer_prompt')
         report['axe_violations']['studio_viewer_prompt'] = violations
@@ -456,7 +585,7 @@ def main():
         )
 
         # 3. View: studio_viewer_shots
-        page.locator('.h3cx-inspector [role=tab]').filter(has_text='Shots').first.click()
+        page.locator('.h3cx-inspector [role=tab]').filter(has_text='Still shots').first.click()
         page.wait_for_timeout(120)
         v_shots = run_axe_contrast(page, axe_source, 'studio_viewer_shots')
         report['axe_violations']['studio_viewer_shots'] = v_shots
@@ -507,12 +636,46 @@ def main():
             page.wait_for_timeout(120)
             page.screenshot(path=str(screenshot_dir / '02-studio-viewer-takes.png'), animations='disabled')
 
-        # 5. Other Studio views: Settings, Story, Cast, References
-        page.locator('.h3cx-inspector [role=tab]').filter(has_text='Settings').first.click()
+        # 5. Other Studio views: Continuity, Story, Cast, References
+        page.locator('.h3cx-inspector [role=tab]').filter(has_text='Continuity').first.click()
         page.wait_for_timeout(120)
         v_settings = run_axe_contrast(page, axe_source, 'studio_viewer_settings')
         report['axe_violations']['studio_viewer_settings'] = v_settings
         assert not v_settings, f'axe-core color-contrast violations in studio_viewer_settings: {json.dumps(v_settings, indent=2)}'
+
+        # Verify .h3ct-select border contrast in Continuity tab (excluding borderless generate-pill count select)
+        m_h3ct_select = page.evaluate("() => window.__measureBorderContrast('.h3cx-inspector .h3ct-select:not(.h3ctk-count)')")
+        assert m_h3ct_select.get('found') and m_h3ct_select.get('borderWidth', 0) >= 1, f'Missing bordered .h3ct-select in Continuity tab: {m_h3ct_select}'
+        assert_contrast(report, 'nontext_h3ct_select', m_h3ct_select, 3.0)
+
+        # Verify :focus-visible outline remains unobstructed (>= 2px) on updated Studio input and pressed toggle
+        for focus_label, focus_sel in [
+            ('Studio select', '.h3cx-inspector .h3ct-select:not(.h3ctk-count)'),
+            ('pressed pane toggle', '.h3cx-studio .h3cx-library-toggle[aria-pressed="true"]'),
+        ]:
+            page.locator(focus_sel).first.focus()
+            page.keyboard.press('Tab')
+            page.keyboard.press('Shift+Tab')
+            focus_info = page.evaluate('''() => {
+              const el = document.activeElement;
+              if (!el) return null;
+              const s = getComputedStyle(el);
+              return { tag: el.tagName, cls: el.className, pressed: el.getAttribute('aria-pressed'), outlineStyle: s.outlineStyle, outlineWidth: parseFloat(s.outlineWidth || '0') };
+            }''')
+            assert focus_info and focus_info['outlineStyle'] != 'none' and focus_info['outlineWidth'] >= 2, (
+                f'Expected visible >=2px :focus-visible outline on {focus_label}: {focus_info}'
+            )
+
+        # Verify compact timeline dark input placeholders (.h3ct-text, .h3ct-number, .h3ct-note)
+        for ph_key, ph_sel in [
+            ('placeholder_h3ct_text', '.h3cx-studio .h3ct-text[placeholder]'),
+            ('placeholder_h3ct_number', '.h3cx-studio .h3ct-number[placeholder]'),
+            ('placeholder_h3ct_note', '.h3cx-studio .h3ct-note[placeholder]'),
+        ]:
+            m = page.evaluate(f"() => window.__measureContrast({json.dumps(ph_sel)}, {{ pseudo: '::placeholder' }})")
+            if m.get('found'):
+                assert_contrast(report, ph_key, m, 4.5)
+                assert m['fg'] == '#9ca5b5' and m['opacity'] == 1.0, f'{ph_key} mismatch: {m}'
 
         for nav_name, key in (('Story', 'studio_story'), ('Cast', 'studio_cast'), ('References', 'studio_references')):
             page.get_by_role('tab', name=nav_name, exact=True).click()
@@ -520,6 +683,13 @@ def main():
             v_nav = run_axe_contrast(page, axe_source, key)
             report['axe_violations'][key] = v_nav
             assert not v_nav, f'axe-core color-contrast violations in {key}: {json.dumps(v_nav, indent=2)}'
+            if nav_name == 'Story':
+                m_story_field = page.evaluate(
+                    "() => window.__measureBorderContrast('.h3cx-field textarea, .h3cx-field select, .h3cx-field input[type=\"text\"], .h3cx-field input[type=\"number\"]')"
+                )
+                if m_story_field.get('found'):
+                    assert m_story_field.get('borderWidth', 0) >= 1, f'nontext_story_field missing border: {m_story_field}'
+                    assert_contrast(report, 'nontext_story_field', m_story_field, 3.0)
 
         page.evaluate('studio.setPage("viewer"); studio.backToViewer?.()')
         page.wait_for_timeout(120)
@@ -570,13 +740,33 @@ def main():
                 4.5,
             )
 
+        m_exp_mode = page.evaluate("() => window.__measureBorderContrast('.h3cet-root .h3cet-prompt-mode')")
+        assert m_exp_mode.get('found') and m_exp_mode.get('borderWidth', 0) >= 1, f'Missing bordered .h3cet-prompt-mode in Expanded Timeline: {m_exp_mode}'
+        assert_contrast(report, 'nontext_expanded_prompt_mode', m_exp_mode, 3.0)
+
         if screenshot_dir:
             page.screenshot(path=str(screenshot_dir / '03-studio-expanded-timeline.png'), animations='disabled')
+
+        # Verify .h3cet-pop-input placeholder inside Expanded Timeline
+        page.evaluate('''() => {
+          const root = document.querySelector('.h3cet-root');
+          if (root && !root.querySelector('.h3cet-pop-input')) {
+            const inp = document.createElement('input');
+            inp.className = 'h3cet-pop-input';
+            inp.placeholder = 'Seed';
+            inp.dataset.h3cAuditProbe = '1';
+            root.append(inp);
+          }
+        }''')
+        pop_ph = page.evaluate("() => window.__measureContrast('.h3cet-root .h3cet-pop-input', { pseudo: '::placeholder' })")
+        assert_contrast(report, 'placeholder_h3cet_pop_input', pop_ph, 4.5)
+        assert pop_ph['fg'] == '#9ca5b5' and pop_ph['opacity'] == 1.0, f'placeholder_h3cet_pop_input mismatch: {pop_ph}'
+        page.evaluate("() => document.querySelectorAll('[data-h3c-audit-probe]').forEach(n => n.remove())")
 
         page.evaluate('studio.setTimelineExpanded(false)')
         page.wait_for_timeout(120)
 
-        # 7. View: studio_library_manager (.h3cl-pin in default, hover, and focused row states)
+        # 7. View: studio_library_manager (folder + flat mode, resting actions, placeholders, danger button, pin)
         page.evaluate('studio.openLibrary()')
         page.wait_for_selector('.h3cl-dialog[open]')
         page.wait_for_timeout(150)
@@ -586,14 +776,58 @@ def main():
         page.wait_for_selector('.h3cl-row .h3cl-pin[aria-pressed="false"]')
         page.wait_for_timeout(150)
 
-        v_lib = run_axe_contrast(
-            page,
-            axe_source,
-            'studio_library_manager',
-            exclude=['.h3cl-row:not([data-focused="true"]) .h3cl-actions'],
+        # Unfocus rows so resting .h3cl-actions are audited directly by axe-core (no exclusions)
+        page.evaluate('''() => {
+          document.querySelectorAll('.h3cl-row').forEach(r => r.removeAttribute('data-focused'));
+          document.activeElement?.blur();
+        }''')
+        page.mouse.move(0, 0)
+        page.wait_for_timeout(140)
+
+        v_lib_folder = run_axe_contrast(page, axe_source, 'studio_library_manager_folder')
+        report['axe_violations']['studio_library_manager_folder'] = v_lib_folder
+        assert not v_lib_folder, f'axe-core color-contrast violations in studio_library_manager (folder): {json.dumps(v_lib_folder, indent=2)}'
+
+        # Verify resting .h3cl-actions .h3cl-btn-quiet contrast (>= 4.5:1, opacity 1)
+        assert_contrast(
+            report,
+            'library_action_quiet_rest',
+            page.evaluate("() => window.__measureContrast('.h3cl-row:not([data-focused=\"true\"]) .h3cl-actions .h3cl-btn-quiet')"),
+            4.5,
         )
-        report['axe_violations']['studio_library_manager'] = v_lib
-        assert not v_lib, f'axe-core color-contrast violations in studio_library_manager: {json.dumps(v_lib, indent=2)}'
+        assert report['computed']['library_action_quiet_rest']['opacity'] == 1.0, (
+            f'Expected opacity 1 on resting .h3cl-actions .h3cl-btn-quiet: {report["computed"]["library_action_quiet_rest"]}'
+        )
+
+        # Verify .h3cl-search placeholder resolves to #9ca5b5 at opacity 1
+        search_ph = page.evaluate("() => window.__measureContrast('.h3cl-dialog .h3cl-search', { pseudo: '::placeholder' })")
+        assert_contrast(report, 'placeholder_h3cl_search', search_ph, 4.5)
+        assert search_ph['fg'] == '#9ca5b5' and search_ph['opacity'] == 1.0, f'placeholder_h3cl_search mismatch: {search_ph}'
+
+        # Verify .h3cl-btn-danger at rest (#b83b3b, 5.63:1) and on hover (#a33232, 6.86:1)
+        page.evaluate('''() => {
+          const dlg = document.querySelector('.h3cl-dialog');
+          const btn = document.createElement('button');
+          btn.className = 'h3cl-btn h3cl-btn-danger';
+          btn.textContent = 'Delete permanently';
+          btn.dataset.h3cAuditProbe = '1';
+          dlg.append(btn);
+        }''')
+        assert_contrast(
+            report,
+            'library_btn_danger_rest',
+            page.evaluate("() => window.__measureContrast('.h3cl-dialog .h3cl-btn-danger[data-h3c-audit-probe]')"),
+            5.5,
+        )
+        page.locator('.h3cl-dialog .h3cl-btn-danger[data-h3c-audit-probe]').hover()
+        page.wait_for_timeout(120)
+        assert_contrast(
+            report,
+            'library_btn_danger_hover',
+            page.evaluate("() => window.__measureContrast('.h3cl-dialog .h3cl-btn-danger[data-h3c-audit-probe]:hover')"),
+            6.5,
+        )
+        page.evaluate("() => document.querySelectorAll('[data-h3c-audit-probe]').forEach(n => n.remove())")
 
         assert_contrast(
             report,
@@ -610,6 +844,12 @@ def main():
           if (unpinnedRow) unpinnedRow.setAttribute('data-focused', 'true');
         }''')
         page.wait_for_timeout(140)
+        assert_contrast(
+            report,
+            'library_action_quiet_focused_row',
+            page.evaluate("() => window.__measureContrast('.h3cl-row[data-focused=\"true\"] .h3cl-actions .h3cl-btn-quiet')"),
+            10.0,
+        )
         assert_contrast(
             report,
             'library_pin_focused_row',
@@ -634,6 +874,166 @@ def main():
             page.mouse.move(0, 0)
             page.wait_for_timeout(120)
             page.screenshot(path=str(screenshot_dir / '04-studio-library-manager.png'), animations='disabled')
+
+        # Verify .h3cl-folder-input and .h3cl-rename-input placeholders resolve to #9ca5b5 at opacity 1
+        page.locator('.h3cl-dialog button').filter(has_text='+ Folder').first.click()
+        page.wait_for_selector('.h3cl-folder-input')
+        folder_ph = page.evaluate("() => window.__measureContrast('.h3cl-dialog .h3cl-folder-input', { pseudo: '::placeholder' })")
+        assert_contrast(report, 'placeholder_h3cl_folder_input', folder_ph, 4.5)
+        assert folder_ph['fg'] == '#9ca5b5' and folder_ph['opacity'] == 1.0, f'placeholder_h3cl_folder_input mismatch: {folder_ph}'
+        page.locator('.h3cl-banner-folder button').filter(has_text='Cancel').first.click()
+        page.wait_for_timeout(100)
+
+        page.locator('.h3cl-row .h3cl-actions button').filter(has_text='Rename').first.click()
+        page.wait_for_selector('.h3cl-rename-input', state='attached')
+        rename_ph = page.evaluate('''() => {
+          const inp = document.querySelector('.h3cl-dialog .h3cl-rename-input');
+          if (!inp) return { found: false };
+          const prev = inp.getAttribute('placeholder');
+          if (prev == null) inp.setAttribute('placeholder', 'Project name');
+          const m = window.__measureContrast('.h3cl-dialog .h3cl-rename-input', { pseudo: '::placeholder' });
+          if (prev == null) inp.removeAttribute('placeholder');
+          return m;
+        }''')
+        assert_contrast(report, 'placeholder_h3cl_rename_input', rename_ph, 4.5)
+        assert rename_ph['fg'] == '#9ca5b5' and rename_ph['opacity'] == 1.0, f'placeholder_h3cl_rename_input mismatch: {rename_ph}'
+        page.keyboard.press('Escape')
+        page.wait_for_timeout(100)
+
+        # Switch to flat mode via search query and run axe-core on resting actions
+        page.locator('.h3cl-dialog .h3cl-search').fill('a')
+        page.wait_for_selector('.h3cl-list > .h3cl-row .h3cl-actions .h3cl-btn-quiet')
+        page.evaluate('document.querySelectorAll(".h3cl-row").forEach(r => r.removeAttribute("data-focused")); document.activeElement?.blur();')
+        page.mouse.move(0, 0)
+        page.wait_for_timeout(140)
+        v_lib_flat = run_axe_contrast(page, axe_source, 'studio_library_manager_flat')
+        report['axe_violations']['studio_library_manager_flat'] = v_lib_flat
+        assert not v_lib_flat, f'axe-core color-contrast violations in studio_library_manager (flat): {json.dumps(v_lib_flat, indent=2)}'
+
+        # 8. View: Dataset Export Dialog (.h3cd-field input::placeholder and .h3cd-btn-primary:hover)
+        page.evaluate('''async () => {
+          const { DatasetExportDialog } = await import('/web/h3c_dataset_export_dialog.mjs');
+          window.__exportDialog = new DatasetExportDialog();
+          window.__exportDialog.open({ mode: 'project', label: 'The overpass', onExport: async () => ({ ok: true }) });
+        }''')
+        page.wait_for_selector('.h3cd-dialog[open]')
+        page.wait_for_timeout(140)
+        v_export = run_axe_contrast(page, axe_source, 'dataset_export_dialog')
+        report['axe_violations']['dataset_export_dialog'] = v_export
+        assert not v_export, f'axe-core color-contrast violations in dataset_export_dialog: {json.dumps(v_export, indent=2)}'
+
+        export_ph = page.evaluate("() => window.__measureContrast('.h3cd-dialog .h3cd-field input[placeholder]', { pseudo: '::placeholder' })")
+        assert_contrast(report, 'placeholder_h3cd_field_input', export_ph, 4.5)
+        assert export_ph['fg'] == '#9ca5b5' and export_ph['opacity'] == 1.0, f'placeholder_h3cd_field_input mismatch: {export_ph}'
+
+        page.locator('.h3cd-dialog .h3cd-btn-primary').hover()
+        page.wait_for_timeout(120)
+        assert_contrast(
+            report,
+            'dataset_export_primary_hover',
+            page.evaluate("() => window.__measureContrast('.h3cd-dialog .h3cd-btn-primary:hover:not(:disabled)')"),
+            5.5,
+        )
+        if screenshot_dir:
+            page.screenshot(path=str(screenshot_dir / '05-dataset-export-dialog.png'), animations='disabled')
+        page.evaluate('window.__exportDialog?.close?.()')
+        page.wait_for_timeout(100)
+
+        # 9. View: Still Batch Dialog (.h3csb-badge.disabled >= 6.0:1 and zero axe violations)
+        page.evaluate('''async () => {
+          await import('/web/h3c_still_batch.mjs');
+          const dlg = document.createElement('dialog');
+          dlg.className = 'h3csb-dialog';
+          dlg.dataset.h3cAuditProbe = '1';
+          dlg.innerHTML = '<div class="h3csb-head"><h2>Generate stills</h2></div>'
+            + '<div class="h3csb-list"><div class="h3csb-row"><div class="h3csb-row-main"><div class="h3csb-row-title">Clip 2 · Last</div></div>'
+            + '<div class="h3csb-badges"><span class="h3csb-badge disabled">Disabled</span></div></div></div>';
+          document.body.append(dlg);
+          dlg.showModal();
+        }''')
+        page.wait_for_selector('.h3csb-dialog[open]')
+        page.wait_for_timeout(120)
+        v_sb = run_axe_contrast(page, axe_source, 'still_batch_dialog')
+        report['axe_violations']['still_batch_dialog'] = v_sb
+        assert not v_sb, f'axe-core color-contrast violations in still_batch_dialog: {json.dumps(v_sb, indent=2)}'
+        assert_contrast(
+            report,
+            'still_batch_badge_disabled',
+            page.evaluate("() => window.__measureContrast('.h3csb-dialog .h3csb-badge.disabled')"),
+            6.0,
+        )
+        if screenshot_dir:
+            page.screenshot(path=str(screenshot_dir / '06-still-batch-dialog.png'), animations='disabled')
+        page.evaluate("() => document.querySelectorAll('[data-h3c-audit-probe]').forEach(n => { n.close?.(); n.remove(); })")
+
+        # 10. Verify forced-colors: active media override maps tokens to system colors on both :root and .h3cx-studio
+        page.emulate_media(forced_colors='active')
+        page.wait_for_timeout(80)
+        forced_tokens = page.evaluate('''() => {
+          const rs = getComputedStyle(document.documentElement);
+          const studioEl = document.querySelector('.h3cx-studio');
+          const ss = studioEl ? getComputedStyle(studioEl) : null;
+          return {
+            placeholder: rs.getPropertyValue('--h3c-placeholder').trim(),
+            actionMuted: rs.getPropertyValue('--h3c-action-muted').trim(),
+            rootBorderControl: rs.getPropertyValue('--h3c-border-control').trim(),
+            rootStateActiveBorder: rs.getPropertyValue('--h3c-state-active-border').trim(),
+            studioBorderControl: ss ? ss.getPropertyValue('--h3c-border-control').trim() : '',
+            studioStateActiveBorder: ss ? ss.getPropertyValue('--h3c-state-active-border').trim() : '',
+          };
+        }''')
+        report['forced_colors_tokens'] = forced_tokens
+        assert forced_tokens['placeholder'].lower() == 'graytext', f'forced-colors --h3c-placeholder mismatch: {forced_tokens}'
+        assert forced_tokens['actionMuted'].lower() == 'buttontext', f'forced-colors --h3c-action-muted mismatch: {forced_tokens}'
+        assert forced_tokens['rootBorderControl'].lower() == 'buttonborder', f'forced-colors :root --h3c-border-control mismatch: {forced_tokens}'
+        assert forced_tokens['rootStateActiveBorder'].lower() == 'highlight', f'forced-colors :root --h3c-state-active-border mismatch: {forced_tokens}'
+        assert forced_tokens['studioBorderControl'].lower() == 'buttonborder', f'forced-colors .h3cx-studio --h3c-border-control mismatch: {forced_tokens}'
+        assert forced_tokens['studioStateActiveBorder'].lower() == 'highlight', f'forced-colors .h3cx-studio --h3c-state-active-border mismatch: {forced_tokens}'
+        page.emulate_media(forced_colors='none')
+
+        # 11. View: Feature Wizard inputs (.h3w-input, .h3w-select) in light and slate themes (>= 3.0:1 border contrast)
+        page.goto('https://h3c.test/wizard-fixture')
+        page.wait_for_selector('#h3-wizard-root .h3w-topbar')
+        page.evaluate(CONTRAST_HELPER_JS)
+
+        for scheme in ('light', 'slate'):
+            page.evaluate(f'''() => {{
+              if ({json.dumps(scheme)} === 'slate') {{
+                document.documentElement.setAttribute('data-md-color-scheme', 'slate');
+              }} else {{
+                document.documentElement.removeAttribute('data-md-color-scheme');
+              }}
+            }}''')
+            page.wait_for_timeout(80)
+
+            # Nodes tab: node search input
+            page.locator('#h3-wizard-root #h3w-tab-nodes').click()
+            page.wait_for_selector('#h3-wizard-root .h3w-input')
+            page.wait_for_timeout(80)
+            nodes_inputs = page.evaluate('''() => {
+              const els = [...document.querySelectorAll('#h3-wizard-root .h3w-input, #h3-wizard-root .h3w-select')];
+              return els.map((_, idx) => window.__measureBorderContrast('#h3-wizard-root .h3w-input, #h3-wizard-root .h3w-select', { index: idx }));
+            }''')
+            assert len(nodes_inputs) >= 1, f'Expected >= 1 Feature Wizard input on Nodes tab ({scheme})'
+            for idx, m in enumerate(nodes_inputs):
+                assert m.get('borderWidth', 0) >= 1, f'Wizard {scheme} nodes input {idx} missing border: {m}'
+                assert_contrast(report, f'nontext_wizard_{scheme}_nodes_input_{idx}', m, 3.0)
+
+            # MCP tab: Studio URL, Checkout path, Workspace root, Tool search / selects
+            page.locator('#h3-wizard-root #h3w-tab-mcp').click()
+            page.wait_for_selector('#h3-wizard-root .h3w-input')
+            page.wait_for_timeout(80)
+            mcp_inputs = page.evaluate('''() => {
+              const els = [...document.querySelectorAll('#h3-wizard-root .h3w-input, #h3-wizard-root .h3w-select')];
+              return els.map((_, idx) => window.__measureBorderContrast('#h3-wizard-root .h3w-input, #h3-wizard-root .h3w-select', { index: idx }));
+            }''')
+            assert len(mcp_inputs) >= 4, f'Expected >= 4 Feature Wizard inputs on MCP tab ({scheme}), got {len(mcp_inputs)}'
+            for idx, m in enumerate(mcp_inputs):
+                assert m.get('borderWidth', 0) >= 1, f'Wizard {scheme} mcp input {idx} missing border: {m}'
+                assert_contrast(report, f'nontext_wizard_{scheme}_mcp_input_{idx}', m, 3.0)
+
+            if screenshot_dir:
+                page.screenshot(path=str(screenshot_dir / f'07-feature-wizard-mcp-{scheme}.png'), animations='disabled')
 
         browser.close()
 

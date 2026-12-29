@@ -8,11 +8,12 @@ from __future__ import annotations
 
 import copy
 import json
+import math
 import os
 import re
 import threading
 from dataclasses import dataclass
-from typing import Callable, Iterator
+from typing import Any, Callable, Iterator
 
 import av
 import numpy as np
@@ -22,7 +23,7 @@ import comfy.model_management
 from comfy_api.latest import io, ui
 from comfy_api.latest._input_impl.video_types import set_video_color_properties
 
-from . import audio_halo, cut_transitions, latents, media, store, timeline as rules, timing, vae_streaming_fusion, validation
+from . import audio_halo, continuity_resolution, cut_transitions, disk_cache, latents, media, store, timeline as rules, timing, vae_streaming_fusion, validation, vram_fit
 from .interrupt import check_interrupted
 from .nodes import CATEGORY, SegmentType, sequence_read_lock, sequences_root
 
@@ -149,8 +150,8 @@ def _iter_temporal_stream(
     chunk_tokens = int(fsm.tokens_chunk_size)
     overlap_tokens = int(fsm.token_overlap)
     probe_t = min(z_len, chunk_tokens + overlap_tokens)
-    if hasattr(vae, "prepare_decode"):
-        vae.prepare_decode((1, int(z.shape[1]), probe_t, int(z.shape[3]), int(z.shape[4])))
+    chunk_shape = (1, int(z.shape[1]), probe_t, int(z.shape[3]), int(z.shape[4]))
+    _prepare_vae_decode(vae, chunk_shape, dtype)
 
     latents_mean = fsm.latents_mean.view(1, -1, 1, 1, 1).to(device=device, dtype=dtype)
     latents_std = fsm.latents_std.view(1, -1, 1, 1, 1).to(device=device, dtype=dtype)
@@ -232,7 +233,7 @@ def _iter_noncausal_stream(
     vae,
     fsm,
     z: torch.Tensor,
-    est_vram: int,
+    est_vram: int | None,
     *,
     check_cancel: Callable[[], None] | None = None,
 ) -> Iterator[torch.Tensor]:
@@ -241,8 +242,7 @@ def _iter_noncausal_stream(
         check_cancel()
     device = getattr(vae, "device", z.device)
     dtype = getattr(vae, "vae_dtype", z.dtype)
-    if hasattr(vae, "prepare_decode"):
-        vae.prepare_decode(tuple(z.shape), memory_required=est_vram)
+    _prepare_vae_decode(vae, tuple(z.shape), dtype, memory_required=est_vram)
 
     latents_mean = fsm.latents_mean.view(1, -1, 1, 1, 1).to(device=device, dtype=dtype)
     latents_std = fsm.latents_std.view(1, -1, 1, 1, 1).to(device=device, dtype=dtype)
@@ -310,9 +310,7 @@ def _iter_noncausal_windowed(
             is_first = w_idx == 0
             is_last = w_idx == len(windows) - 1
             sub = z[:1, :, a:b]
-            if hasattr(vae, "prepare_decode"):
-                est = int(vae.memory_used_decode(sub.shape, dtype)) if hasattr(vae, "memory_used_decode") else None
-                vae.prepare_decode(tuple(sub.shape), memory_required=est)
+            _prepare_vae_decode(vae, tuple(sub.shape), dtype)
             sub_denorm = sub.to(device=device, dtype=dtype) * latents_std + latents_mean
 
             # Stream blocks immediately with a 2-block sliding queue so CPU RAM stays O(1) (~2 blocks).
@@ -440,6 +438,163 @@ def _iter_generic_vae_chunked(
             t0 += step_tokens
 
 
+_DEFAULT_FREE_VRAM_BYTES = 16 * 1024**3
+
+
+def _coerce_nonneg_bytes(value) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if not math.isfinite(value):
+        return None
+    try:
+        num = int(value)
+    except (ValueError, OverflowError):
+        return None
+    return num if num >= 0 else None
+
+
+def _coerce_positive_bytes(value) -> int | None:
+    num = _coerce_nonneg_bytes(value)
+    return num if num is not None and num > 0 else None
+
+
+def _vae_vram_deduction_bytes(vae, device) -> int:
+    """Return `(vae_in_reclaimable + vae_still_to_load)` bytes to deduct from `effective_free_vram`.
+
+    - `vae_in_reclaimable`: bytes of `vae.patcher` that `vram_fit._comfy_reclaimable_bytes` actually added
+      (`lm.model_loaded_memory()` on `device` when not `is_dynamic()`, or `loaded_size()` when Aimdo VBARs
+      are enabled for a dynamic patcher). Untracked or non-Aimdo `is_dynamic()` patchers are excluded by
+      `_comfy_reclaimable_bytes`, so they contribute 0 and are not double-subtracted.
+    - `vae_still_to_load`: `max(0, model_size - loaded_size)` for VAE weights not yet resident on `device`
+      that `load_models_gpu` will allocate in addition to decode activations.
+    """
+    patcher = getattr(vae, "patcher", None)
+    if patcher is None:
+        return 0
+
+    if device is None:
+        try:
+            device = vram_fit._resolve_gpu_device(comfy.model_management, None)
+        except Exception:
+            device = None
+    else:
+        device = vram_fit.normalize_device(device)
+
+    is_dynamic = False
+    is_dyn_fn = getattr(patcher, "is_dynamic", None)
+    if callable(is_dyn_fn):
+        try:
+            is_dynamic = bool(is_dyn_fn())
+        except Exception:
+            is_dynamic = False
+
+    aimdo_enabled = False
+    if is_dynamic:
+        try:
+            import comfy.memory_management as memory_management
+
+            aimdo_enabled = bool(getattr(memory_management, "aimdo_enabled", False))
+        except Exception:
+            aimdo_enabled = False
+
+    clm_loaded = 0
+    try:
+        for lm in list(getattr(comfy.model_management, "current_loaded_models", None) or ()):
+            if not vram_fit.devices_match(device, getattr(lm, "device", None)):
+                continue
+            if getattr(lm, "model", None) is not patcher:
+                continue
+            mem = _coerce_positive_bytes(lm.model_loaded_memory())
+            if mem is not None:
+                clm_loaded += mem
+    except Exception:
+        clm_loaded = 0
+
+    loaded_on_device: int | None = None
+    loaded_size_fn = getattr(patcher, "loaded_size", None)
+    if callable(loaded_size_fn):
+        if vram_fit.devices_match(device, getattr(patcher, "load_device", None)):
+            try:
+                loaded_on_device = _coerce_nonneg_bytes(loaded_size_fn())
+            except Exception:
+                loaded_on_device = None
+        else:
+            loaded_on_device = 0
+
+    effective_loaded = loaded_on_device if loaded_on_device is not None else clm_loaded
+
+    if not is_dynamic:
+        vae_in_reclaimable = clm_loaded
+    elif aimdo_enabled:
+        vae_in_reclaimable = effective_loaded
+    else:
+        vae_in_reclaimable = 0
+
+    model_size = 0
+    model_size_fn = getattr(patcher, "model_size", None)
+    if callable(model_size_fn):
+        try:
+            ms = _coerce_positive_bytes(model_size_fn())
+            if ms is not None:
+                model_size = ms
+        except Exception:
+            model_size = 0
+
+    vae_still_to_load = max(0, model_size - effective_loaded)
+    return vae_in_reclaimable + vae_still_to_load
+
+
+def _prepare_vae_decode(
+    vae,
+    shape: tuple[int, ...],
+    dtype,
+    *,
+    memory_required: int | None = None,
+) -> None:
+    """Load/prepare `vae` on GPU for decoding `shape`, falling back to `load_models_gpu` when needed."""
+    est: int | None
+    if memory_required is not None:
+        est = int(memory_required)
+    else:
+        mem_fn = getattr(vae, "memory_used_decode", None)
+        est = int(mem_fn(shape, dtype)) if callable(mem_fn) else None
+
+    prepare = getattr(vae, "prepare_decode", None)
+    if callable(prepare):
+        prepare(shape, memory_required=est)
+        return
+
+    patcher = getattr(vae, "patcher", None)
+    if patcher is None:
+        return
+    load_models_gpu = getattr(comfy.model_management, "load_models_gpu", None)
+    if callable(load_models_gpu):
+        load_models_gpu([patcher], memory_required=max(0, int(est)) if est is not None else 0)
+
+
+def _get_free_vram_bytes(device, *, vae=None) -> int:
+    """Query reclaimable-aware free VRAM in bytes, reserving VAE weight headroom and falling back cleanly."""
+    try:
+        eff_info = vram_fit.effective_free_vram(device)
+    except Exception:
+        eff_info = None
+    if isinstance(eff_info, (tuple, list)) and len(eff_info) >= 1:
+        eff_bytes = _coerce_positive_bytes(eff_info[0])
+        if eff_bytes is not None:
+            vae_deduction = _vae_vram_deduction_bytes(vae, device) if vae is not None else 0
+            return max(1, eff_bytes - vae_deduction)
+
+    get_free_memory = getattr(comfy.model_management, "get_free_memory", None)
+    if not callable(get_free_memory):
+        return _DEFAULT_FREE_VRAM_BYTES
+    try:
+        free = get_free_memory(device)
+    except Exception:
+        return _DEFAULT_FREE_VRAM_BYTES
+    free_bytes = _coerce_positive_bytes(free)
+    return free_bytes if free_bytes is not None else _DEFAULT_FREE_VRAM_BYTES
+
+
 def iter_video_vae_chunks(
     vae,
     video_latent: torch.Tensor,
@@ -516,23 +671,17 @@ def iter_video_vae_chunks(
         device = getattr(vae, "device", z.device)
         dtype = getattr(vae, "vae_dtype", z.dtype)
         block = int(getattr(fsm.decoder, "block", 5))
-        probe_shape = (1, int(z.shape[1]), min(int(z.shape[2]), block), int(z.shape[3]), int(z.shape[4]))
-        if hasattr(vae, "prepare_decode"):
-            vae.prepare_decode(probe_shape)
-        free_vram = (
-            int(vae.patcher.get_free_memory(device))
-            if hasattr(vae, "patcher") and hasattr(vae.patcher, "get_free_memory")
-            else 16 * 1024**3
-        )
-        est = int(vae.memory_used_decode(z.shape, dtype)) if hasattr(vae, "memory_used_decode") else 0
-        if est < int(0.85 * free_vram) or int(z.shape[2]) <= 4 * block:
+        free_vram = _get_free_vram_bytes(device, vae=vae)
+        mem_fn = getattr(vae, "memory_used_decode", None)
+        est: int | None = int(mem_fn(z.shape, dtype)) if callable(mem_fn) else None
+        if est is None or est < int(0.85 * free_vram) or int(z.shape[2]) <= 4 * block:
             return "noncausal_stream", _iter_noncausal_stream(vae, fsm, z, est, check_cancel=check_cancel)
         # Choose largest block-aligned super-window W_blocks >= 4 fitting inside 0.70 * free_vram
         budget = int(0.70 * free_vram)
         max_blocks = max(4, (int(z.shape[2]) - 1) // block)
         w_blocks = 4
         for cand in range(4, max_blocks + 1):
-            cand_est = int(vae.memory_used_decode((1, int(z.shape[1]), cand * block, int(z.shape[3]), int(z.shape[4])), dtype))
+            cand_est = int(mem_fn((1, int(z.shape[1]), cand * block, int(z.shape[3]), int(z.shape[4])), dtype))
             if cand_est < budget:
                 w_blocks = cand
             else:
@@ -1043,6 +1192,67 @@ def preflight_continuous_export(
     }
 
 
+_CALIBRATE_WINDOW_TOKENS = 25  # Phase-aligned multiple of 5 tokens (H3 5-token cycle)
+_CALIBRATE_HALO_TOKENS = 1     # Matches 3-tap temporal Conv3d radius in H3LatentRoundtripCalibrator
+
+
+def _calibrate_scene_video_windowed(
+    scene_video: torch.Tensor,
+    calibrator: Any,
+    *,
+    strength: float,
+    vae: Any = None,
+    window_tokens: int = _CALIBRATE_WINDOW_TOKENS,
+    halo_tokens: int = _CALIBRATE_HALO_TOKENS,
+    check_cancel: Callable[[], None] | None = None,
+) -> torch.Tensor:
+    """Calibrate stitched `scene_video` in bounded phase-aligned token windows to preserve O(1) RAM streaming."""
+    squeeze_4d = scene_video.ndim == 4
+    z5 = scene_video.unsqueeze(0) if squeeze_4d else scene_video
+    t_total = int(z5.shape[2])
+    if t_total <= 0 or float(strength) <= 0.0:
+        return scene_video
+
+    step = max(5, int(window_tokens))
+    step = ((step + 4) // 5) * 5
+    halo = max(0, int(halo_tokens))
+    target_device = getattr(vae, "device", None)
+    if target_device is None:
+        target_device = z5.device
+
+    chunks = []
+    with torch.no_grad():
+        for start in range(0, t_total, step):
+            if check_cancel is not None:
+                check_cancel()
+            end = min(t_total, start + step)
+            pad_left = min(halo, start)
+            pad_right = min(halo, t_total - end)
+            win_start = start - pad_left
+            win_end = end + pad_right
+
+            window = z5[:, :, win_start:win_end]
+            if target_device is not None and window.device != target_device:
+                window = window.to(device=target_device)
+            calibrated = calibrator(
+                window,
+                abs_offset=win_start,
+                strength=strength,
+                preserve_prefix_tokens=0,
+            )
+            keep_end = (win_end - win_start) - pad_right
+            core = calibrated[:, :, pad_left:keep_end]
+            if core.device != z5.device or core.dtype != z5.dtype:
+                core = core.to(device=z5.device, dtype=z5.dtype)
+            elif hasattr(core, "cpu"):
+                core = core.cpu()
+            chunks.append(core)
+            del window, calibrated
+
+    out = chunks[0] if len(chunks) == 1 else torch.cat(chunks, dim=2)
+    return out.squeeze(0) if squeeze_4d else out
+
+
 def export_continuous_latent(
     folder: str,
     name: str,
@@ -1069,9 +1279,20 @@ def export_continuous_latent(
     audio_format: str | None = None,
     audio_bitrate: int | None = None,
     timeline: str | dict | rules.Timeline | None = None,
+    vae_calibrator_strength: float = 0.0,
     check_cancel: Callable[[], None] | None = None,
 ) -> tuple[str, str]:
     """Stream scene-partitioned stitched H3 latents directly to a PyAV container in bounded RAM/VRAM."""
+    if (isinstance(vae_calibrator_strength, bool)
+            or not isinstance(vae_calibrator_strength, (int, float))
+            or not math.isfinite(float(vae_calibrator_strength))
+            or not 0.0 <= float(vae_calibrator_strength) <= 1.0):
+        raise ValueError(
+            f"H3 Export Continuous Latent: vae_calibrator_strength must be a finite number from 0.0 to 1.0, got {vae_calibrator_strength!r}."
+        )
+    cal_strength = float(vae_calibrator_strength)
+    while vae is not None and type(vae).__name__ == "CalibratedVAEWrapper" and hasattr(vae, "_vae"):
+        vae = vae._vae
     norm_profile = _normalize_auto(profile)
     norm_codec = _normalize_auto(codec)
     if norm_codec is None and norm_profile is None:
@@ -1165,6 +1386,13 @@ def export_continuous_latent(
     decoder_modes: list[str] = []
     scene_waves: list[torch.Tensor] = []
     loop_extra_tail: torch.Tensor | None = None
+    calibrator = None
+    if cal_strength > 0.0:
+        import sys as _sys
+        lc_mod = _sys.modules.get("h3_continuity.learned_continuity")
+        if lc_mod is None:
+            from . import learned_continuity as lc_mod
+        _, calibrator = lc_mod.load_vae_roundtrip_calibrator()
 
     try:
         with av.open(tmp_path, mode="w") as container_out:
@@ -1283,6 +1511,15 @@ def export_continuous_latent(
                     scene_waves.append(fitted)
                     del raw_wave
                 del scene_audio
+
+                if calibrator is not None:
+                    scene_video = _calibrate_scene_video_windowed(
+                        scene_video,
+                        calibrator,
+                        strength=cal_strength,
+                        vae=vae,
+                        check_cancel=check_cancel,
+                    )
 
                 dec_mode, chunk_iter = iter_video_vae_chunks(
                     vae,
@@ -1494,6 +1731,10 @@ class H3C_ExportContinuousLatent(io.ComfyNode):
                                tooltip="Output container format (auto chooses default container for the selected codec)."),
                 io.Combo.Input("audio_format", options=["auto", *media.AUDIO_FORMATS.keys()], default="auto", optional=True, advanced=True,
                                tooltip="Audio stream codec (auto chooses default audio format for the container)."),
+                io.Float.Input("vae_calibrator_strength", default=0.0, min=0.0, max=1.0, step=0.05,
+                               optional=True, advanced=True,
+                               tooltip="Opt-in bundled H3LatentRoundtripCalibrator pre-decode video latent calibration "
+                                       "(0 = off, default export output unchanged)."),
             ],
             outputs=[
                 io.String.Output(display_name="video_path"),
@@ -1508,6 +1749,7 @@ class H3C_ExportContinuousLatent(io.ComfyNode):
         first_segment=1,
         last_segment=0,
         output_suffix="_continuous",
+        vae_calibrator_strength=0.0,
         **kwargs,
     ):
         if (
@@ -1515,11 +1757,16 @@ class H3C_ExportContinuousLatent(io.ComfyNode):
             or first_segment is None
             or last_segment is None
             or output_suffix is None
+            or vae_calibrator_strength is None
             or isinstance(first_segment, bool)
             or isinstance(last_segment, bool)
+            or isinstance(vae_calibrator_strength, bool)
         ):
             return float("nan")
         try:
+            cal_strength = float(vae_calibrator_strength)
+            if not math.isfinite(cal_strength):
+                return float("nan")
             folder = store.sequence_dir(sequences_root(), name)
             safe_suffix = _sanitize_suffix(output_suffix)
             manifest_fp = store.manifest_fingerprint(folder)
@@ -1541,7 +1788,7 @@ class H3C_ExportContinuousLatent(io.ComfyNode):
                 stamps.append((idx, *store.latent_stamp(folder, entry)))
         except (AttributeError, KeyError, OSError, TypeError, ValueError):
             return float("nan")
-        return (manifest_fp, first, last, tuple(stamps), safe_suffix)
+        return (manifest_fp, first, last, tuple(stamps), safe_suffix, cal_strength)
 
     @classmethod
     def validate_inputs(
@@ -1555,6 +1802,14 @@ class H3C_ExportContinuousLatent(io.ComfyNode):
         output_suffix=None,
         audio_core_ticks=None,
         audio_halo_ticks=None,
+        vae_streaming=None,
+        vae_chunk_frames=None,
+        vae_halo_frames=None,
+        vae_overlap_frames=None,
+        seam_continuity=None,
+        container=None,
+        audio_format=None,
+        vae_calibrator_strength=None,
         **kwargs,
     ):
         checks = [
@@ -1569,6 +1824,24 @@ class H3C_ExportContinuousLatent(io.ComfyNode):
                                           node="H3 Export Continuous Latent"),
             validation.validate_int_range(audio_halo_ticks, label="audio_halo_ticks", min_value=0, max_value=128,
                                           node="H3 Export Continuous Latent"),
+            validation.validate_choice(vae_streaming, vae_streaming_fusion.VAE_STREAMING_MODES,
+                                       label="vae_streaming", node="H3 Export Continuous Latent"),
+            validation.validate_int_range(vae_chunk_frames, label="vae_chunk_frames", min_value=22, max_value=515,
+                                          node="H3 Export Continuous Latent"),
+            validation.validate_int_range(vae_halo_frames, label="vae_halo_frames", min_value=0, max_value=102,
+                                          node="H3 Export Continuous Latent"),
+            validation.validate_int_range(vae_overlap_frames, label="vae_overlap_frames", min_value=0, max_value=102,
+                                          node="H3 Export Continuous Latent"),
+            validation.validate_float_range(seam_continuity, label="seam_continuity", min_value=0.0, max_value=1.0,
+                                            node="H3 Export Continuous Latent"),
+            validation.validate_choice(container, ("auto", *media.CONTAINERS.keys()), label="container",
+                                       node="H3 Export Continuous Latent"),
+            validation.validate_choice(audio_format, ("auto", *media.AUDIO_FORMATS.keys()), label="audio_format",
+                                       node="H3 Export Continuous Latent"),
+            validation.validate_float_range(
+                vae_calibrator_strength, label="vae_calibrator_strength", min_value=0.0, max_value=1.0,
+                node="H3 Export Continuous Latent",
+            ),
         ]
         if name is not None:
             if not isinstance(name, str):
@@ -1580,6 +1853,33 @@ class H3C_ExportContinuousLatent(io.ComfyNode):
                 checks.append("H3 Export Continuous Latent: output_suffix must be a string.")
             else:
                 checks.append(validation.validate_callable(_sanitize_suffix, output_suffix))
+        if validation.first_error(*checks) is True:
+            norm_container = _normalize_auto(container)
+            norm_audio_format = _normalize_auto(audio_format)
+            if codec is not None and container is not None:
+                checks.append(
+                    validation.validate_callable(
+                        media.resolve_delivery_spec,
+                        {
+                            "codec": codec,
+                            "container": norm_container,
+                            "audio_format": norm_audio_format,
+                        },
+                        check_available=False,
+                    )
+                )
+            elif codec is None and norm_container is not None and norm_audio_format is not None:
+                checks.append(
+                    validation.validate_callable(
+                        media.resolve_delivery_spec,
+                        {
+                            "codec": media.CONTAINERS[norm_container]["video_codecs"][0],
+                            "container": norm_container,
+                            "audio_format": norm_audio_format,
+                        },
+                        check_available=False,
+                    )
+                )
         return validation.first_error(*checks)
 
     @classmethod
@@ -1604,6 +1904,7 @@ class H3C_ExportContinuousLatent(io.ComfyNode):
         vae_halo_frames=vae_streaming_fusion.DEFAULT_VAE_HALO_FRAMES,
         vae_overlap_frames=vae_streaming_fusion.DEFAULT_VAE_OVERLAP_FRAMES,
         seam_continuity=vae_streaming_fusion.DEFAULT_SEAM_CONTINUITY,
+        vae_calibrator_strength=0.0,
     ) -> io.NodeOutput:
         folder = store.sequence_dir(sequences_root(), name)
         seq_name = os.path.basename(folder)
@@ -1628,6 +1929,7 @@ class H3C_ExportContinuousLatent(io.ComfyNode):
             vae_halo_frames=vae_halo_frames,
             vae_overlap_frames=vae_overlap_frames,
             seam_continuity=seam_continuity,
+            vae_calibrator_strength=vae_calibrator_strength,
             check_cancel=check_interrupted,
         )
         return io.NodeOutput(video_path, info, ui=ui.PreviewText(info))
@@ -1684,8 +1986,11 @@ def decode_context_av(
     cal_strength = float(vae_calibrator_strength or 0.0)
     calibrator = None
     if cal_strength > 0.0:
-        from . import learned_continuity
-        _, calibrator = learned_continuity.load_vae_roundtrip_calibrator()
+        import sys as _sys
+        lc_mod = _sys.modules.get("h3_continuity.learned_continuity")
+        if lc_mod is None:
+            from . import learned_continuity as lc_mod
+        _, calibrator = lc_mod.load_vae_roundtrip_calibrator()
 
     def _calibrate_video(z: torch.Tensor) -> torch.Tensor:
         if calibrator is None:
@@ -1966,6 +2271,11 @@ class H3C_ContextAVDecode(io.ComfyNode):
         halo_ticks=None,
         core_ticks=None,
         video_output=None,
+        vae_streaming=None,
+        vae_chunk_frames=None,
+        vae_halo_frames=None,
+        vae_overlap_frames=None,
+        vae_calibrator_strength=None,
         **kwargs,
     ):
         return validation.first_error(
@@ -1981,6 +2291,29 @@ class H3C_ContextAVDecode(io.ComfyNode):
                 video_output, CONTEXT_VIDEO_OUTPUT_MODES, label="video_output",
                 node="H3 Context AV Decode",
             ),
+            validation.validate_choice(
+                vae_streaming, vae_streaming_fusion.VAE_STREAMING_MODES, label="vae_streaming",
+                node="H3 Context AV Decode",
+            ),
+            validation.validate_int_range(vae_chunk_frames, label="vae_chunk_frames", min_value=22, max_value=515,
+                                          node="H3 Context AV Decode"),
+            validation.validate_int_range(vae_halo_frames, label="vae_halo_frames", min_value=0, max_value=102,
+                                          node="H3 Context AV Decode"),
+            validation.validate_int_range(vae_overlap_frames, label="vae_overlap_frames", min_value=0, max_value=102,
+                                          node="H3 Context AV Decode"),
+            validation.validate_float_range(
+                vae_calibrator_strength, label="vae_calibrator_strength", min_value=0.0, max_value=1.0,
+                node="H3 Context AV Decode",
+            ),
+        )
+
+    @classmethod
+    def fingerprint_inputs(cls, vae_calibrator_strength=0.0, **kwargs):
+        return disk_cache.bundled_weight_fingerprint(
+            "vae_calibrator",
+            continuity_resolution.vae_calibrator_path,
+            continuity_resolution.vae_calibrator_filename,
+            vae_calibrator_strength,
         )
 
     @classmethod

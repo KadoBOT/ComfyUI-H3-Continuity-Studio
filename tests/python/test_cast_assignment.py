@@ -281,3 +281,454 @@ class CastPureRegistryTest(unittest.TestCase):
         wins_new_empty = cast_memory.windows(parsed, 3)
         self.assertEqual(wins_new_empty, [])
 
+
+class CastTrackScopingAndPropsTest(unittest.TestCase):
+    def test_props_receive_cast_memory_windows_unless_picture_mentioned(self):
+        import json
+        from h3_continuity import cast_memory, timeline as rules
+
+        doc = {
+            'version': 1,
+            'prompt': '',
+            'bible': {
+                'entities': [
+                    {
+                        'id': 'e1', 'kind': 'prop', 'name': 'Brass Compass',
+                        'pictures': ['image1'], 'description': 'An antique brass compass',
+                        'looks': [],
+                        'pins': [{'box': 'a', 'frame': 14}],
+                    },
+                    {
+                        'id': 'e2', 'kind': 'prop', 'name': 'Lantern',
+                        'pictures': [], 'description': 'A rusted storm lantern',
+                        'looks': [],
+                    },
+                ],
+            },
+            'boxes': [
+                {
+                    'id': 'a', 'frames': 48, 'exact': True, 'seed': 1,
+                    'prompt': 'Opening table with compass and lantern.',
+                    'schedule': {'entities': ['e1', 'e2'], 'place': None},
+                },
+                {
+                    'id': 'b', 'frames': 48, 'exact': True, 'seed': 2, 'cut': True, 'memory': 'cast',
+                    'prompt': 'Close-up on the table.',
+                    'cast': {'<Subject 1>': 'e1'},
+                    'schedule': {'entities': ['e1', 'e2'], 'place': None},
+                },
+                {
+                    'id': 'c', 'frames': 48, 'exact': True, 'seed': 3, 'cut': True, 'memory': 'cast',
+                    'prompt': 'Holding @image1 near the lantern.',
+                    'schedule': {'entities': ['e1', 'e2'], 'place': None},
+                },
+            ],
+        }
+        parsed = rules.parse(json.dumps(doc))
+        # Box b: e1 uses its pin (box a, frame 14); e2 has no pin so uses box a's near-end (48 - 5 = 43).
+        self.assertEqual(
+            cast_memory.windows(parsed, 1),
+            [(0, 14, 'showing <Subject 1>'), (0, 43, 'showing Lantern')],
+        )
+        # Box c mentions @image1 (e1's active picture), so e1 is suppressed while e2 pulls its most recent clip (box b).
+        self.assertEqual(
+            cast_memory.windows(parsed, 2),
+            [(1, 43, 'showing Lantern')],
+        )
+
+    def test_characters_prioritized_over_props_within_max_windows_budget(self):
+        import json
+        from h3_continuity import cast_memory, timeline as rules
+
+        doc = {
+            'version': 1,
+            'prompt': '',
+            'bible': {
+                'entities': [
+                    {'id': 'e1', 'kind': 'prop', 'name': 'Compass', 'pictures': [], 'description': 'Compass', 'looks': [],
+                     'pins': [{'box': 'a', 'frame': 5}]},
+                    {'id': 'e2', 'kind': 'prop', 'name': 'Lantern', 'pictures': [], 'description': 'Lantern', 'looks': [],
+                     'pins': [{'box': 'a', 'frame': 10}]},
+                    {'id': 'e3', 'kind': 'character', 'name': 'Mara', 'pictures': [], 'description': 'Mara', 'looks': [],
+                     'pins': [{'box': 'a', 'frame': 15}]},
+                    {'id': 'e4', 'kind': 'character', 'name': 'Jon', 'pictures': [], 'description': 'Jon', 'looks': [],
+                     'pins': [{'box': 'a', 'frame': 20}]},
+                ],
+            },
+            'boxes': [
+                {
+                    'id': 'a', 'frames': 48, 'exact': True, 'seed': 1, 'prompt': 'Scene setup.',
+                    'schedule': {'entities': ['e1', 'e2', 'e3', 'e4'], 'place': None},
+                },
+                {
+                    'id': 'b', 'frames': 48, 'exact': True, 'seed': 2, 'cut': True, 'memory': 'cast',
+                    # Props listed BEFORE characters in schedule.entities to verify character-first priority.
+                    'prompt': 'Cut to everyone.',
+                    'schedule': {'entities': ['e1', 'e2', 'e3', 'e4'], 'place': None},
+                },
+            ],
+        }
+        parsed = rules.parse(json.dumps(doc))
+        wins = cast_memory.windows(parsed, 1)
+        self.assertEqual(len(wins), cast_memory.MAX_WINDOWS)
+        # Same-scene cut prioritizes characters (Mara, Jon) over props while reserving slot 3 for the pre-cut moment.
+        self.assertEqual(
+            wins,
+            [
+                (0, 15, 'showing Mara'),
+                (0, 20, 'showing Jon'),
+                (0, 43, 'the moment before this cut'),
+            ],
+        )
+        # On a new_scene cut (no pre-cut moment slot), characters fill first and the first prop fills slot 3.
+        doc_new = {
+            **doc,
+            'boxes': [
+                doc['boxes'][0],
+                {**doc['boxes'][1], 'new_scene': True},
+            ],
+        }
+        wins_new = cast_memory.windows(rules.parse(json.dumps(doc_new)), 1)
+        self.assertEqual(len(wins_new), cast_memory.MAX_WINDOWS)
+        self.assertEqual(
+            wins_new,
+            [
+                (0, 15, 'showing Mara'),
+                (0, 20, 'showing Jon'),
+                (0, 5, 'showing Compass'),
+            ],
+        )
+
+    def test_multi_track_looks_pictures_and_pins_isolated_across_backend_callers(self):
+        import json
+        from types import SimpleNamespace
+        from h3_continuity import cast_memory, stills, still_prompt_preparation, story_check, timeline as rules, tracks
+
+        doc = {
+            'version': 1,
+            'requires': [tracks.FEATURE],
+            'tracks': [
+                {'id': 'v1', 'type': 'video', 'name': 'Video 1'},
+                {'id': 'v2', 'type': 'video', 'name': 'Video 2'},
+            ],
+            'prompt': '',
+            'bible': {
+                'entities': [
+                    {
+                        'id': 'e1', 'kind': 'character', 'name': 'Mara',
+                        'pictures': ['image1'], 'description': 'Mara in a blue coat',
+                        'looks': [
+                            {'from': 'v2_a', 'description': 'Mara in a green dress', 'pictures': ['image2']},
+                            {'from': 'v1_b', 'description': 'Mara in a red coat', 'pictures': ['image3']},
+                        ],
+                        'pins': [
+                            {'box': 'v1_a', 'frame': 11},
+                            {'box': 'v2_a', 'frame': 22},
+                        ],
+                    },
+                    {
+                        'id': 'e2', 'kind': 'prop', 'name': 'Compass',
+                        'pictures': ['image4'], 'description': 'Brass compass',
+                        'looks': [
+                            {'from': 'v2_a', 'description': 'Broken compass', 'pictures': ['image5']},
+                        ],
+                        'pins': [
+                            {'box': 'v1_a', 'frame': 7},
+                            {'box': 'v2_a', 'frame': 19},
+                        ],
+                    },
+                ],
+            },
+            'boxes': [
+                # v2_a is at flat index 0 (earlier array index) and starts at frame 0 on v2
+                {
+                    'id': 'v2_a', 'track': 'v2', 'start': 0, 'frames': 48, 'exact': True, 'seed': 1, 'cut': True,
+                    'prompt': 'Track 2 opening.',
+                    'schedule': {'entities': ['e1', 'e2'], 'place': None},
+                },
+                # v1_a is at flat index 1 on v1 (start=0)
+                {
+                    'id': 'v1_a', 'track': 'v1', 'start': 0, 'frames': 48, 'exact': True, 'seed': 2, 'cut': True,
+                    'prompt': 'Track 1 opening.',
+                    'schedule': {'entities': ['e1', 'e2'], 'place': None},
+                },
+                # v1_mid is at flat index 2 on v1 (start=48): must ignore v2_a look/pictures/pins!
+                {
+                    'id': 'v1_mid', 'track': 'v1', 'start': 48, 'frames': 48, 'exact': True, 'seed': 3, 'cut': True, 'memory': 'cast',
+                    'prompt': 'Track 1 middle cut.',
+                    'schedule': {'entities': ['e1', 'e2'], 'place': None},
+                },
+                # v1_b is at flat index 3 on v1 (start=96): activates v1_b look (red coat, image3)
+                {
+                    'id': 'v1_b', 'track': 'v1', 'start': 96, 'frames': 48, 'exact': True, 'seed': 4, 'cut': True, 'memory': 'cast',
+                    'prompt': 'Track 1 finale.',
+                    'schedule': {'entities': ['e1', 'e2'], 'place': None},
+                },
+                # v2_b is at flat index 4 on v2 (start=48): must keep v2_a look (green dress, image2) and v2_a pins, ignoring v1_b!
+                {
+                    'id': 'v2_b', 'track': 'v2', 'start': 48, 'frames': 48, 'exact': True, 'seed': 5, 'cut': True, 'memory': 'cast',
+                    'prompt': 'Track 2 continuation cut.',
+                    'schedule': {'entities': ['e1', 'e2'], 'place': None},
+                },
+            ],
+        }
+        parsed = rules.parse(json.dumps(doc))
+
+        # 1. story_bible.status in_force agrees per track:
+        #    e1: v2_a -> look 1, v1_a -> 0, v1_mid -> 0, v1_b -> look 2, v2_b -> look 1
+        #    e2: v2_a -> look 1, v1_a -> 0, v1_mid -> 0, v1_b -> 0, v2_b -> look 1
+        status = story_bible.status(doc)
+        self.assertEqual(status['in_force']['e1'], [1, 0, 0, 2, 1])
+        self.assertEqual(status['in_force']['e2'], [1, 0, 0, 0, 1])
+
+        # 2. story_bible.assign on v1_mid uses blue coat + @image1 (NOT v2_a's green dress / @image2)
+        assigned_v1 = story_bible.assign(doc, 'v1_mid', 'e1')
+        self.assertIn('blue coat', assigned_v1['prompts']['v1_mid'])
+        self.assertIn('@image1', assigned_v1['prompts']['v1_mid'])
+        self.assertNotIn('green dress', assigned_v1['prompts']['v1_mid'])
+        # story_bible.assign on v2_b uses green dress + @image2 (NOT v1_b's red coat / @image3)
+        assigned_v2 = story_bible.assign(doc, 'v2_b', 'e1')
+        self.assertIn('green dress', assigned_v2['prompts']['v2_b'])
+        self.assertIn('@image2', assigned_v2['prompts']['v2_b'])
+        self.assertNotIn('red coat', assigned_v2['prompts']['v2_b'])
+
+        # 3. cast_memory.windows isolates pins and pre-cut tail per track:
+        #    v1_mid (index 2) gets v1_a (index 1) pins for e1 (frame 11) and e2 (frame 7) plus v1_a's pre-cut tail, ignoring v2_a (index 0)
+        self.assertEqual(
+            cast_memory.windows(parsed, 2),
+            [(1, 11, 'showing Mara'), (1, 7, 'showing Compass'), (1, 43, 'the moment before this cut')],
+        )
+        #    v2_b (index 4) gets v2_a (index 0) pins for e1 (frame 22) and e2 (frame 19) plus v2_a's pre-cut tail, ignoring v1_a/v1_b
+        self.assertEqual(
+            cast_memory.windows(parsed, 4),
+            [(0, 22, 'showing Mara'), (0, 19, 'showing Compass'), (0, 43, 'the moment before this cut')],
+        )
+
+        # 4. story_check.request resolves track-scoped wording and pictures
+        ctx = SimpleNamespace(timeline=parsed, raw=doc['boxes'], bible=doc['bible'], pictures={})
+        messages_v1, _, _, _ = story_check.request(ctx, 2, [], [], None)
+        self.assertIn('Mara in a blue coat', messages_v1[1]['content'])
+        self.assertNotIn('green dress', messages_v1[1]['content'])
+        messages_v2, _, _, _ = story_check.request(ctx, 4, [], [], None)
+        self.assertIn('Mara in a green dress', messages_v2[1]['content'])
+        self.assertNotIn('red coat', messages_v2[1]['content'])
+
+        # 5. stills._frame_reference_scope resolves track-scoped pictures
+        body_v1 = {'timeline': json.dumps(doc), 'prompt': 'Wide shot of @image2.', 'target': {'kind': 'first'}}
+        _, entities_v1 = stills._frame_reference_scope(body_v1, parsed, 2, 0, 39)
+        self.assertNotIn('e1', entities_v1)
+        body_v1_own = {'timeline': json.dumps(doc), 'prompt': 'Wide shot of @image1.', 'target': {'kind': 'first'}}
+        _, entities_v1_own = stills._frame_reference_scope(body_v1_own, parsed, 2, 0, 39)
+        self.assertIn('e1', entities_v1_own)
+
+        # 6. still_prompt_preparation._context resolves track-scoped wording and pictures
+        prep_v1 = still_prompt_preparation._context(
+            doc, parsed, 2, {'kind': 'first'}, 39, [{'number': 1, 'text': 'Track 1 middle cut.'}], '', {1: 0}
+        )
+        e1_v1 = next(item for item in prep_v1['entities'] if item['id'] == 'e1')
+        self.assertEqual(e1_v1['description'], 'Mara in a blue coat')
+        self.assertEqual(e1_v1['pictures'], ['image1'])
+
+        prep_v2 = still_prompt_preparation._context(
+            doc, parsed, 4, {'kind': 'first'}, 39, [{'number': 1, 'text': 'Track 2 continuation cut.'}], '', {1: 0}
+        )
+        e1_v2 = next(item for item in prep_v2['entities'] if item['id'] == 'e1')
+        self.assertEqual(e1_v2['description'], 'Mara in a green dress')
+        self.assertEqual(e1_v2['pictures'], ['image2'])
+
+    def test_multi_track_out_of_order_array_uses_box_start_chronology(self):
+        import json
+        from h3_continuity import cast_memory, timeline as rules, tracks
+
+        # Box 0 is on v2 at start=200 (ensures start=None does not compare against box 0's start=200!).
+        # On v1, the chronologically LATER clip (start=96) is at array index 1,
+        # the middle clip (start=48) is at array index 2, and the EARLIEST clip (start=0) is at array index 3.
+        doc = {
+            'version': 1,
+            'requires': [tracks.FEATURE],
+            'tracks': [
+                {'id': 'v1', 'type': 'video', 'name': 'Video 1'},
+                {'id': 'v2', 'type': 'video', 'name': 'Video 2'},
+            ],
+            'prompt': '',
+            'bible': {
+                'entities': [
+                    {
+                        'id': 'e1', 'kind': 'character', 'name': 'Mara',
+                        'pictures': ['image1'], 'description': 'Mara default',
+                        'looks': [
+                            {'from': 'v1_early', 'description': 'Mara early look', 'pictures': ['image2']},
+                            {'from': 'v1_mid', 'description': 'Mara mid look', 'pictures': ['image3']},
+                        ],
+                        'pins': [
+                            {'box': 'v1_early', 'frame': 9},
+                            {'box': 'v1_mid', 'frame': 15},
+                            {'box': 'v1_mid', 'frame': 21},
+                        ],
+                    },
+                    {
+                        'id': 'e2', 'kind': 'prop', 'name': 'Key',
+                        'pictures': [], 'description': 'Silver key',
+                        'looks': [],
+                    },
+                    {
+                        'id': 'e3', 'kind': 'place', 'name': 'Harbor',
+                        'pictures': [], 'description': 'Foggy harbor',
+                        'looks': [],
+                    },
+                ],
+            },
+            'boxes': [
+                {
+                    'id': 'v2_late', 'track': 'v2', 'start': 200, 'frames': 48, 'exact': True, 'seed': 1, 'cut': True,
+                    'prompt': 'Track 2 far later.',
+                    'schedule': {'entities': ['e1'], 'place': 'e3'},
+                },
+                {
+                    'id': 'v1_late', 'track': 'v1', 'start': 96, 'frames': 48, 'exact': True, 'seed': 2, 'cut': True, 'memory': 'cast',
+                    'prompt': 'Track 1 chronologically third.',
+                    'schedule': {'entities': ['e1', 'e2'], 'place': 'e3'},
+                },
+                {
+                    'id': 'v1_mid', 'track': 'v1', 'start': 48, 'frames': 48, 'exact': True, 'seed': 3, 'cut': True, 'memory': 'cast',
+                    'prompt': 'Track 1 chronologically second.',
+                    'schedule': {'entities': ['e1'], 'place': 'e3'},
+                },
+                {
+                    'id': 'v1_early', 'track': 'v1', 'start': 0, 'frames': 48, 'exact': True, 'seed': 4, 'cut': True, 'memory': 'cast',
+                    'prompt': 'Track 1 chronologically first.',
+                    'schedule': {'entities': ['e1', 'e2'], 'place': 'e3'},
+                },
+            ],
+        }
+        parsed = rules.parse(json.dumps(doc))
+
+        # Active looks by box_start chronology:
+        # v2_late (index 0) -> 0; v1_late (index 1, start=96) -> 2 (v1_mid);
+        # v1_mid (index 2, start=48) -> 2 (v1_mid); v1_early (index 3, start=0) -> 1 (v1_early)
+        self.assertEqual(story_bible.status(doc)['in_force']['e1'], [0, 2, 2, 1])
+
+        # v1_late (index 1, start=96):
+        # - e1 has active look from v1_mid (index 2, start=48); picks later pin on v1_mid (frame 21) by pin list order
+        # - e2 has no active look (start=None, must NOT compare against box 0 start=200!); finds earliest v1_early (index 3, frame 43)
+        # - e3 place (start=None) finds latest earlier v1_mid (index 2, frame 43)
+        self.assertEqual(
+            cast_memory.windows(parsed, 1),
+            [
+                (2, 21, 'showing Mara'),
+                (3, 43, 'showing Key'),
+                (2, 43, 'showing Harbor'),
+            ],
+        )
+
+    def test_reference_assets_and_story_writer_scope_looks_by_track(self):
+        import json
+        from h3_continuity import reference_assets, story_writer, timeline as rules
+
+        doc = {
+            'version': 1,
+            'requires': ['timeline-tracks-1'],
+            'tracks': [
+                {'id': 'v1', 'type': 'video', 'name': 'Video 1'},
+                {'id': 'v2', 'type': 'video', 'name': 'Video 2'},
+            ],
+            'prompt': '',
+            'bible': {
+                'entities': [
+                    {
+                        'id': 'e1', 'kind': 'character', 'name': 'Mara',
+                        'pictures': ['image1'], 'description': 'Mara base coat',
+                        'looks': [
+                            {'from': 'v2_look', 'description': 'Mara track 2 disguise', 'pictures': ['image2']},
+                            {'from': 'v1_early', 'description': 'Mara track 1 early', 'pictures': ['image3']},
+                        ],
+                    },
+                ],
+            },
+            'boxes': [
+                {
+                    'id': 'v2_look', 'track': 'v2', 'start': 0, 'frames': 48, 'exact': True, 'seed': 1, 'cut': True,
+                    'prompt': 'Track 2 disguise.',
+                    'schedule': {'entities': ['e1'], 'place': None},
+                },
+                {
+                    'id': 'v1_late', 'track': 'v1', 'start': 48, 'frames': 48, 'exact': True, 'seed': 2, 'cut': True,
+                    'prompt': 'Track 1 later clip.',
+                    'schedule': {'entities': ['e1'], 'place': None},
+                },
+                {
+                    'id': 'v1_early', 'track': 'v1', 'start': 0, 'frames': 48, 'exact': True, 'seed': 3, 'cut': True,
+                    'prompt': 'Track 1 earlier clip.',
+                    'schedule': {'entities': ['e1'], 'place': None},
+                },
+            ],
+            'reference_preparation': {
+                'version': 1,
+                'assets': [
+                    {
+                        'key': 'entity:e1:look:v2_look',
+                        'category': 'cast',
+                        'role': 'appearance',
+                        'approved': {'candidate_id': 'cand_v2', 'revision': 1},
+                        'slot': 'image2',
+                        'candidates': [{
+                            'id': 'cand_v2',
+                            'file': {'filename': 'v2.png', 'subfolder': 'h3_previews', 'type': 'output'},
+                            'sha256': 'a' * 64,
+                            'input_fingerprint': 'b' * 64,
+                        }],
+                    },
+                    {
+                        'key': 'entity:e1:look:v1_early',
+                        'category': 'cast',
+                        'role': 'appearance',
+                        'approved': {'candidate_id': 'cand_v1', 'revision': 1},
+                        'slot': 'image3',
+                        'candidates': [{
+                            'id': 'cand_v1',
+                            'file': {'filename': 'v1.png', 'subfolder': 'h3_previews', 'type': 'output'},
+                            'sha256': 'c' * 64,
+                            'input_fingerprint': 'd' * 64,
+                        }],
+                    },
+                ],
+            },
+        }
+        parsed = rules.parse(json.dumps(doc))
+
+        # reference_assets.catalog must assign v1_late and v1_early to look:v1_early, never look:v2_look
+        rows = {row['key']: row for row in reference_assets.catalog(doc)}
+        self.assertEqual(rows['entity:e1:look:v2_look']['clips'], ['v2_look'])
+        self.assertEqual(rows['entity:e1:look:v1_early']['clips'], ['v1_late', 'v1_early'])
+
+        # reference_assets.native_prompt must not leak Track 2 approved look (@image2) into Track 1 (v1_late)
+        v1_late_prompt = reference_assets.native_prompt(parsed, 1)
+        self.assertIn('@image3', v1_late_prompt)
+        self.assertNotIn('@image2', v1_late_prompt)
+        v2_prompt = reference_assets.native_prompt(parsed, 0)
+        self.assertIn('@image2', v2_prompt)
+        self.assertNotIn('@image3', v2_prompt)
+
+        # story_writer._entity_look_for_box & _format_cast_block must respect track + chronological box.start
+        scope = story_bible.track_scope(doc)
+        entity = doc['bible']['entities'][0]
+        self.assertEqual(
+            story_writer._entity_look_for_box(entity, doc['boxes'], 1, scope=scope),
+            ('Mara track 1 early', ['image3']),
+        )
+        cast_block = story_writer._format_cast_block(doc, box_index=1)
+        self.assertIn('Mara track 1 early', cast_block)
+        self.assertIn('@image3', cast_block)
+        self.assertNotIn('Mara track 2 disguise', cast_block)
+        self.assertNotIn('@image2', cast_block)
+
+        # track_scope must handle boxes with "frames": None without raising TypeError
+        null_frames_doc = json.loads(json.dumps(doc))
+        null_frames_doc['boxes'][0]['frames'] = None
+        self.assertEqual(
+            story_bible.track_scope(null_frames_doc),
+            {'track': ['v2', 'v1', 'v1'], 'start': [0, 48, 0]},
+        )
+
+
+

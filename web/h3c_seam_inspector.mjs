@@ -1,10 +1,10 @@
 // Client-side Seam A/B Frame Inspector: pure RGBA continuity metrics, 4 comparison modes
 // (Split-Wipe, 50/50 Onion-Skin, Pixel-Diff Heatmap, Side-by-Side), boundary frame resolution
 // across clips, bridges, and multi-track overlap switches, and quick seam loop / bridge actions.
-import * as model from './h3c_timeline_model.mjs?v=0101151551f9';
-import * as tracks from './h3c_tracks.mjs?v=4b50c85b60ed';
-import { exportedVideo, joinRegion, videoClock, videoSeconds } from './h3c_partial_video.mjs?v=96e9842128cd';
-import { decorateIcon, icon } from './h3c_icons.mjs?v=064c7fd982f8';
+import * as model from './h3c_timeline_model.mjs?v=0b030db7a153';
+import * as tracks from './h3c_tracks.mjs?v=2beaad31d4e1';
+import { exportedVideo, joinRegion, videoClock, videoSeconds } from './h3c_partial_video.mjs?v=98887f05a9aa';
+import { decorateIcon, icon } from './h3c_icons.mjs?v=e91c97b6efd3';
 
 const STYLE_ID = 'h3csi-style';
 
@@ -84,7 +84,7 @@ const CSS = `
 .h3csi-controls { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .h3csi-control-field { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: #b7c2d4;
   font-variant-numeric: tabular-nums; }
-.h3csi-range { width: 130px; accent-color: #6ea5ff; cursor: pointer; }
+.h3csi-range { width: 130px; accent-color: var(--h3c-accent); cursor: pointer; }
 .h3csi-stage-wrap { position: relative; flex: 1 1 auto; min-height: 280px; background: #0c0e13;
   display: flex; align-items: center; justify-content: center; overflow: hidden; padding: 10px 14px; user-select: none; }
 .h3csi-canvas-box { position: relative; display: inline-flex; align-items: center; justify-content: center;

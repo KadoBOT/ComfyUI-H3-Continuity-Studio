@@ -1,7 +1,7 @@
 // The Box page's continuity check: Check, what the last check of the box's render found, Retake, and 1-Click Join Repair.
 // Plain DOM without ComfyUI imports; the editor's host starts a check through the linked Story.
-import {replaceChanged, setText} from './h3c_dom.mjs?v=3674cfc74770';
-import {JoinRepairAssistant} from './h3c_join_repair.mjs?v=25fa9ccdf64c';
+import {replaceChanged, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
+import {JoinRepairAssistant} from './h3c_join_repair.mjs?v=9564afcd2753';
 
 const STYLE_ID = 'h3ck-style';
 const CSS = `
@@ -192,7 +192,7 @@ export function checkState(check, numberOf = () => null) {
   else if (!anyIssue && Array.isArray(check.problems) && !check.problems.length) lines.push('No problems found.');
   if (words) {
     const number = numberOf(check.drift.box);
-    lines.push(`Drift: ${words} than ${number == null ? "the scene's first box" : `box ${number}`}.`);
+    lines.push(`Drift: ${words} than ${number == null ? "the scene's first clip" : `clip ${number}`}.`);
   }
   for (const hold of holds) {
     const where = hold.join ? 'at the join' : `at ${(hold.start_ms / 1000).toFixed(1)} s`;
@@ -204,7 +204,7 @@ export function checkState(check, numberOf = () => null) {
   return {state, lines, continuityWarnings: activeWarnings, resolvedWarnings, retake: anyIssue};
 }
 
-import {ContinuitySheetModal} from './h3c_continuity_sheet.mjs?v=4a9f64d70e2c';
+import {ContinuitySheetModal} from './h3c_continuity_sheet.mjs?v=9c93c76a11e1';
 
 export class CheckPanel {
   // editor: the Timeline editor, whose host.runStoryCheck / host.check starts a check and throws why it can't.
@@ -271,7 +271,7 @@ export class CheckPanel {
     const run = editor.host?.runStoryCheck ?? editor.host?.check;
     if (typeof run !== 'function') return 'Continuity check is unavailable on this host.';
     if (this.checking || editor.host?.storyBusy?.()) return 'Wait for the current Story job to finish.';
-    if (editor.queuing) return 'Wait until the box is queued.';
+    if (editor.queuing) return 'Wait until the clip is queued.';
     if (editor.stale) return STALE;
     return '';
   }

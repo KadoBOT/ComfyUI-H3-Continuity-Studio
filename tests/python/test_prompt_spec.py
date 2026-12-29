@@ -570,6 +570,111 @@ process.stdout.write(JSON.stringify({
         self.assertEqual(warnings, js_res["leaky"])
         self.assertEqual(prompt_spec.lint_prompt_spec(clean), js_res["clean"])
 
+    def test_format_prompt_spec_path_python_js_parity(self):
+        spec = prompt_spec.create_empty_prompt_spec(advanced=True)
+        spec["subject_definitions"] = [
+            {"target": "<Subject 1>", "description": "Nadia", "sources": []},
+            {"target": "", "description": "Unnamed subject", "sources": []},
+        ]
+        spec["retention_analysis"] = [
+            {"target": "<Subject 1>", "shots": [1], "scope": "", "relationship": "fully_preserved", "detail": "keep coat"},
+            {"target": "", "shots": [1], "scope": "", "relationship": "fully_preserved", "detail": "no target"},
+        ]
+
+        cases = [
+            # Empty / null / non-string fallbacks
+            ("", spec, "Prompt"),
+            (None, spec, "Prompt"),
+            # Top-level labels
+            ("style", spec, "Clip style"),
+            ("summary", spec, "Summary"),
+            ("overall_soundscape", spec, "Soundscape"),
+            ("non_diegetic_music", spec, "Background music"),
+            # Subject definitions: in-bounds, empty target, out-of-bounds, null spec
+            ("subject_definitions[0].description", spec, "Subjects & references · <Subject 1> description"),
+            ("subject_definitions[1].description", spec, "Subjects & references · Subject 2 description"),
+            ("subject_definitions[5].description", spec, "Subjects & references · Subject 6 description"),
+            ("subject_definitions[0].description", None, "Subjects & references · Subject 1 description"),
+            # Retention analysis: in-bounds, empty target, out-of-bounds, null spec
+            ("retention_analysis[0].detail", spec, "Reference retention · <Subject 1> details"),
+            ("retention_analysis[1].detail", spec, "Reference retention · Entry 2 details"),
+            ("retention_analysis[4].detail", spec, "Reference retention · Entry 5 details"),
+            ("retention_analysis[0].detail", None, "Reference retention · Entry 1 details"),
+            # Shot basic & detail fields across categories
+            ("shots[0].style", spec, "Shot 1 · Style"),
+            ("shots[0].scene_sound", spec, "Shot 1 · Scene sound"),
+            ("shots[0].composition.shot_size", spec, "Shot 1 · Shot size"),
+            ("shots[0].composition.framing", spec, "Shot 1 · Composition"),
+            ("shots[0].camera_chain.position", spec, "Shot 1 · Camera position"),
+            ("shots[0].camera_chain.movement", spec, "Shot 1 · Camera movement"),
+            ("shots[0].camera_chain.direction", spec, "Shot 1 · Camera direction"),
+            ("shots[0].camera_chain.secondary_movement", spec, "Shot 1 · Secondary movement"),
+            ("shots[0].camera_chain.secondary_direction", spec, "Shot 1 · Secondary direction"),
+            ("shots[0].camera_chain.speed", spec, "Shot 1 · Camera speed"),
+            ("shots[0].camera_chain.amplitude", spec, "Shot 1 · Camera amplitude"),
+            ("shots[0].camera_chain.subject_followed", spec, "Shot 1 · Camera subject"),
+            ("shots[0].camera_chain.focus", spec, "Shot 1 · Focus"),
+            ("shots[0].camera_chain.depth_of_field", spec, "Shot 1 · Depth of field"),
+            ("shots[0].subject_state.summary", spec, "Shot 1 · Subject / Scene"),
+            ("shots[0].subject_state.gaze", spec, "Shot 1 · Gaze"),
+            ("shots[0].subject_state.expression", spec, "Shot 1 · Expression"),
+            ("shots[0].subject_state.breathing", spec, "Shot 1 · Breathing"),
+            ("shots[0].subject_state.posture", spec, "Shot 1 · Posture"),
+            ("shots[0].subject_state.hands", spec, "Shot 1 · Hands"),
+            ("shots[0].action_chain.initial_state", spec, "Shot 1 · Initial state"),
+            ("shots[0].action_chain.trigger", spec, "Shot 1 · Trigger"),
+            ("shots[0].action_chain.primary_action", spec, "Shot 1 · Main Action"),
+            ("shots[0].action_chain.additional_actions[0]", spec, "Shot 1 · Action 2"),
+            ("shots[1].action_chain.additional_actions[2]", spec, "Shot 2 · Action 4"),
+            ("shots[0].action_chain.displacement", spec, "Shot 1 · Displacement / momentum"),
+            ("shots[0].action_chain.contact_or_reaction", spec, "Shot 1 · Contact or reaction"),
+            ("shots[0].action_chain.final_state", spec, "Shot 1 · Final state"),
+            ("shots[0].environment_feedback.physical_response", spec, "Shot 1 · Physical response"),
+            # Effects: .effect vs trigger / motion / response
+            ("shots[0].environment_feedback.effects[0].effect", spec, "Shot 1 · Effect 1"),
+            ("shots[0].environment_feedback.effects[0].trigger", spec, "Shot 1 · Effect 1 trigger"),
+            ("shots[0].environment_feedback.effects[1].motion", spec, "Shot 1 · Effect 2 motion"),
+            ("shots[1].environment_feedback.effects[0].response", spec, "Shot 2 · Effect 1 response"),
+            # Lighting & continuity
+            ("shots[0].lighting.lighting", spec, "Shot 1 · Lighting"),
+            ("shots[0].lighting.light_direction", spec, "Shot 1 · Light direction"),
+            ("shots[0].lighting.colour_contrast", spec, "Shot 1 · Colour and contrast"),
+            ("shots[0].lighting.reflections", spec, "Shot 1 · Reflections"),
+            ("shots[0].lighting.atmosphere", spec, "Shot 1 · Atmosphere"),
+            ("shots[0].lighting.materials", spec, "Shot 1 · Materials"),
+            ("shots[0].continuity.continuity", spec, "Shot 1 · Continuity"),
+            ("shots[0].continuity.recovery", spec, "Shot 1 · Recovery"),
+            # Dialogue: identity / delivery / text
+            ("shots[0].dialogue[0].identity", spec, "Shot 1 · Dialogue 1 speaker"),
+            ("shots[0].dialogue[0].delivery", spec, "Shot 1 · Dialogue 1 delivery"),
+            ("shots[1].dialogue[2].text", spec, "Shot 2 · Dialogue 3 words"),
+            # Unknown shot subfield & unknown top-level path
+            ("shots[2].future_field.nested", spec, "Shot 3"),
+            ("unknown_top_level.path", spec, "unknown_top_level.path"),
+        ]
+
+        py_results = [prompt_spec.format_prompt_spec_path(p, s) for p, s, _ in cases]
+        expected = [exp for _, _, exp in cases]
+        self.assertEqual(py_results, expected)
+
+        script = """
+import fs from 'node:fs';
+import { formatPromptSpecPath } from './web/h3c_prompt_spec.mjs';
+const inputs = JSON.parse(fs.readFileSync(0, 'utf8'));
+process.stdout.write(JSON.stringify(inputs.map(([p, s]) => formatPromptSpecPath(p, s))));
+"""
+        proc = subprocess.run(
+            ["node", "--input-type=module", "-e", script],
+            input=json.dumps([[p, s] for p, s, _ in cases]),
+            cwd=str(ROOT),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=True,
+        )
+        js_results = json.loads(proc.stdout)
+        self.assertEqual(py_results, js_results)
+
 
 if __name__ == "__main__":
     unittest.main()

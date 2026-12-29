@@ -5925,6 +5925,16 @@
             "name": "seam_continuity"
           },
           "link": null
+        },
+        {
+          "localized_name": "vae_calibrator_strength",
+          "name": "vae_calibrator_strength",
+          "type": "FLOAT",
+          "widget": {
+            "name": "vae_calibrator_strength"
+          },
+          "link": null,
+          "shape": 7
         }
       ],
       "outputs": [
@@ -5961,7 +5971,8 @@
         17,
         0.0,
         "auto",
-        "auto"
+        "auto",
+        0.0
       ],
       "widgets_values_named": {
         "name": "lantern_harbor_demo",
@@ -5980,7 +5991,8 @@
         "vae_overlap_frames": 17,
         "seam_continuity": 0.0,
         "container": "auto",
-        "audio_format": "auto"
+        "audio_format": "auto",
+        "vae_calibrator_strength": 0.0
       }
     },
     {

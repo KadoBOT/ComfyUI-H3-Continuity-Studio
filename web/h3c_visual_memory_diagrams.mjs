@@ -1,8 +1,8 @@
 // Visual Memory mini SVG schematics, drag-to-connect picker, and SVG pill sizing helpers.
 // Zero ComfyUI dependencies; compatible with both real browsers and tests/web/fake_dom.mjs.
 
-import * as tracks from './h3c_tracks.mjs?v=4b50c85b60ed';
-import { createModalFocusManager } from './h3c_focus_trap.mjs?v=a396242629cf';
+import * as tracks from './h3c_tracks.mjs?v=2beaad31d4e1';
+import { createModalFocusManager } from './h3c_focus_trap.mjs?v=b350e23a78be';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const STYLE_ID = 'h3c-mem-diagrams-style';
@@ -735,18 +735,36 @@ function resolveCastContext(state, earlierBox, laterBox) {
   };
 }
 
+function isEarlierClip(state, earlierIdx, laterIdx, ti = null) {
+  const boxes = Array.isArray(state?.boxes) ? state.boxes : [];
+  if (
+    !Number.isInteger(earlierIdx) || !Number.isInteger(laterIdx)
+    || earlierIdx < 0 || laterIdx < 0
+    || earlierIdx >= boxes.length || laterIdx >= boxes.length
+    || earlierIdx === laterIdx
+  ) {
+    return false;
+  }
+  if (tracks.enabled(state)) {
+    const index = ti ?? tracks.buildIndex(state);
+    const earlierP = index.placements[earlierIdx];
+    const laterP = index.placements[laterIdx];
+    if (earlierP && laterP) {
+      if (earlierP.track === laterP.track) return earlierP.start < laterP.start;
+      return earlierIdx < laterIdx;
+    }
+  }
+  return earlierIdx < laterIdx;
+}
+
 /**
  * Pure function returning ordered visual memory mode options for linking
  * `earlierIdx` (source clip) -> `laterIdx` (target clip).
  */
 export function applicableMemoryModes(state, earlierIdx, laterIdx) {
   const boxes = Array.isArray(state?.boxes) ? state.boxes : [];
-  if (
-    !Number.isInteger(earlierIdx) || !Number.isInteger(laterIdx)
-    || earlierIdx < 0 || laterIdx < 0
-    || earlierIdx >= boxes.length || laterIdx >= boxes.length
-    || earlierIdx >= laterIdx
-  ) {
+  const ti = tracks.enabled(state) ? tracks.buildIndex(state) : null;
+  if (!isEarlierClip(state, earlierIdx, laterIdx, ti)) {
     return [];
   }
 
@@ -817,6 +835,8 @@ export function applicableMemoryModes(state, earlierIdx, laterIdx) {
     castDetail = 'No Cast bible yet — falls back to scene until Cast entries are added.';
   }
 
+  const castApplicable = sameTrack;
+  const castReason = 'Same track only';
   const castEntry = {
     id: 'cast',
     mode: 'cast',
@@ -824,11 +844,11 @@ export function applicableMemoryModes(state, earlierIdx, laterIdx) {
     shortTitle: castDef.shortTitle,
     accent: castDef.accent,
     summary: castDef.summary,
-    applicable: true,
-    disabled: false,
-    recommended: recommendedId === 'cast',
-    reason: '',
-    detail: castDetail,
+    applicable: castApplicable,
+    disabled: !castApplicable,
+    recommended: castApplicable && recommendedId === 'cast',
+    reason: castApplicable ? '' : castReason,
+    detail: castApplicable ? castDetail : castReason,
     sharedEntities: castCtx.sharedEntities,
     availableEntities: castCtx.availableEntities,
   };
@@ -899,13 +919,8 @@ export function applyMemoryConnection(
   { earlierIdx, laterIdx, mode, frame = null, label = '', pinEntityId = null } = {},
 ) {
   const boxes = Array.isArray(state?.boxes) ? state.boxes : [];
-  if (
-    !Number.isInteger(earlierIdx) || !Number.isInteger(laterIdx)
-    || earlierIdx < 0 || laterIdx < 0
-    || earlierIdx >= boxes.length || laterIdx >= boxes.length
-    || earlierIdx >= laterIdx
-  ) {
-    throw new RangeError('applyMemoryConnection requires 0 <= earlierIdx < laterIdx < state.boxes.length');
+  if (!isEarlierClip(state, earlierIdx, laterIdx)) {
+    throw new RangeError('applyMemoryConnection requires earlierIdx to precede laterIdx within state.boxes');
   }
   if (!MEMORY_MODE_MAP[mode]) {
     throw new Error(`Unknown visual memory mode: ${mode}`);

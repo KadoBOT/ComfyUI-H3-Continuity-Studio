@@ -1,8 +1,8 @@
 // Live On-Set Cast & Continuity Presence Pillbar + Same-Scene Teleport Linter.
 // Pure continuity diff/lint engine + undo-safe quick-fix mutators + compact UI pillbar.
-import * as model from './h3c_timeline_model.mjs?v=0101151551f9';
-import * as tracks from './h3c_tracks.mjs?v=4b50c85b60ed';
-import { picturesAt, scheduleFor } from './h3c_cast.mjs?v=3abffe77a34e';
+import * as model from './h3c_timeline_model.mjs?v=0b030db7a153';
+import * as tracks from './h3c_tracks.mjs?v=2beaad31d4e1';
+import { picturesAt, scheduleFor } from './h3c_cast.mjs?v=c4db55cb8207';
 import { readPromptFields } from './h3c_prompt_fields.mjs?v=943fd306aba3';
 import {
   FEATURE as STRUCTURED_PROMPTS_FEATURE,
@@ -10,9 +10,9 @@ import {
   compilePromptSpec,
   createEmptyPromptSpec,
   normalizePromptSpec,
-} from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
+} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 
-const STYLE_ID = 'h3cp-style';
+const STYLE_ID = 'h3c-presence-style';
 const CSS = `
 .h3cp-mount { margin: 0 0 8px; min-width: 0; }
 .h3cp-mount[hidden] { display: none !important; }

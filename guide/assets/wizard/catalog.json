@@ -4,9 +4,9 @@
     "path": "examples/h3c_reference_all_nodes_studio.json",
     "github_url": "https://github.com/KadoBOT/ComfyUI-H3-Continuity-Studio/blob/main/examples/h3c_reference_all_nodes_studio.json",
     "text_gen_example": "examples/h3c_timeline_generate_text_editing.json",
-    "memory_demo_example": "examples/memory_demo.json",
-    "title": "All-28-Nodes Reference Studio Workflow",
-    "summary": "Clean left-to-right ComfyUI graph containing all 28 H3C_* nodes (including Colab-trained H3C_LearnedContinuity & H3C_SeamLatentPolish and H3C_SceneMemoryLoRA), ModelPreviewOverrideKJ TinyVAE live preview (taeh3_full.safetensors), H3FaceAtlas* FaceRefiner pass, H3C_DiskCache 1st-pass preservation, and TextGenerateV2 AI Story wiring."
+    "memory_demo_example": "examples/projects/memory_demo.json",
+    "title": "All-29-Nodes Reference Studio Workflow",
+    "summary": "Clean left-to-right ComfyUI graph containing all 29 H3C_* nodes (including Colab-trained H3C_LearnedContinuity & H3C_SeamLatentPolish and H3C_SceneMemoryLoRA), ModelPreviewOverrideKJ TinyVAE live preview (taeh3_full.safetensors), H3FaceAtlas* FaceRefiner pass, H3C_DiskCache 1st-pass preservation, and TextGenerateV2 AI Story wiring."
   },
   "stages": [
     {
@@ -1057,7 +1057,7 @@
         "H3C_SaveSegment (latent)"
       ],
       "when_to_use": "Use whenever you iterate on 2nd-pass FaceRefiner, upscalers, RIFE interpolation, or color grading without re-running the base H3 diffusion pass.",
-      "when_to_skip": "Protected continuations and visual chunk patches bypass disk cache automatically; set mode='off' if you never re-run 2nd pass.",
+      "when_to_skip": "Set mode='off' if you never re-run 2nd pass; active protection settings and root anchors automatically invalidate stale entries.",
       "guide_url": "../reference/nodes/#h3-disk-cache",
       "is_deprecated": false,
       "is_dev_only": false,
@@ -1069,7 +1069,7 @@
       "module": "h3_continuity/protection.py",
       "stage": "continuity",
       "role": "Phase-aware latent & DiT feature guard preventing darkening, color burn, and halos",
-      "description": "Sampler-level protection against darkening, color burn, saturation creep and edge halos across continuations and visual-memory cuts. Connect model to the guider, latent to the sampler and the returned segment to Save Segment. Turn off old Context noise. Protected sampling bypasses disk cache. No Context Windows.",
+      "description": "Sampler-level protection against darkening, color burn, saturation creep and edge halos across continuations and visual-memory cuts. Connect model to the guider, latent to the sampler and the returned segment to Save Segment. Turn off old Context noise. Compatible with H3 Disk Cache. Coordinates with Context Windows on mixed-length timelines.",
       "inputs": [
         {
           "name": "model",
@@ -1171,7 +1171,7 @@
             "auto",
             "error"
           ],
-          "note": "Policy when incoming model carries Context Windows: 'auto' (default) strips unused context windows on single-window clips so full protection runs and passes through with a warning on multi-window clips; 'error' raises ValueError."
+          "note": "Policy when Context Windows are attached (upstream or downstream): 'auto' (default) strips unused context windows on single-window clips so full protection runs and switches to windowed protection (feature_guard, tail_noise_aug, seam_adapter, exact restoration) on multi-window clips (or passes through with a warning on multi-window cut-memory clips with no regions to restore); 'error' raises ValueError."
         }
       ],
       "outputs": [
@@ -1214,7 +1214,7 @@
         "H3C_SaveSegment (segment)"
       ],
       "when_to_use": "Recommended for multi-clip continuations, same-scene visual-memory cuts, and visual chunk patches. Wire returned segment into H3C_SaveSegment.",
-      "when_to_skip": "Compatible with H3C_ContextWindows on mixed-length timelines: under on_context_windows='auto' (default), short continuing clips strip unused window handlers and stay fully protected while multi-window clips pass through cleanly with a warning. Skip only if you intentionally disable continuity protection.",
+      "when_to_skip": "Compatible with H3C_ContextWindows (and native MiniMaxH3ContextWindows) in either wiring order: under on_context_windows='auto' (default), single-window clips strip unused window handlers so full protection runs, multi-window continuing clips run windowed protection (window-aware feature_guard, tail_noise_aug, seam_adapter, exact restoration), and multi-window cut-memory clips without carried/ending/spatial-mask regions pass through cleanly with a warning (preserving disk cache). Skip only if you intentionally disable continuity protection.",
       "guide_url": "../reference/nodes/#h3-continuity-protection",
       "is_deprecated": false,
       "is_dev_only": false,
@@ -4644,6 +4644,84 @@
         "media_path_mode"
       ],
       "description": "Export an editable NLE timeline interchange file (FCPXML 1.11 or CMX 3600 EDL) with multi-track, transition, and J/L audio split parity without re-encoding video."
+    },
+    {
+      "name": "h3_export_subtitles",
+      "category": "timeline",
+      "category_label": "Timeline & render",
+      "routes": [
+        "POST /h3c/timeline/export/subtitles",
+        "POST /h3c/api/v1/projects/{project_id}/export"
+      ],
+      "read_only": false,
+      "destructive": false,
+      "idempotent": true,
+      "open_world": false,
+      "parameters": [
+        "target",
+        "expected_revision",
+        "format",
+        "source",
+        "include_speakers",
+        "in_frame",
+        "out_frame"
+      ],
+      "description": "Export sequence-aligned UTF-8 SRT or WebVTT sidecar subtitles from bound dialogue cues and/or enabled timed text without re-encoding video."
+    },
+    {
+      "name": "h3_list_prompt_presets",
+      "category": "story",
+      "category_label": "Story & prompt AI",
+      "routes": [
+        "GET /h3c/prompt-presets"
+      ],
+      "read_only": true,
+      "destructive": false,
+      "idempotent": true,
+      "open_world": false,
+      "parameters": [
+        "q",
+        "category",
+        "scope"
+      ],
+      "description": "List workspace-saved and built-in read-only prompt presets with optional search, category, and scope filters."
+    },
+    {
+      "name": "h3_save_prompt_preset",
+      "category": "story",
+      "category_label": "Story & prompt AI",
+      "routes": [
+        "POST /h3c/prompt-presets",
+        "PUT /h3c/prompt-presets/{id}"
+      ],
+      "read_only": false,
+      "destructive": false,
+      "idempotent": false,
+      "open_world": false,
+      "parameters": [
+        "title",
+        "fields",
+        "category",
+        "description",
+        "preset_id"
+      ],
+      "description": "Create a new workspace prompt preset or update an existing workspace preset with partial prompt_spec shot fields (style, composition, camera_chain, lighting)."
+    },
+    {
+      "name": "h3_delete_prompt_preset",
+      "category": "story",
+      "category_label": "Story & prompt AI",
+      "routes": [
+        "DELETE /h3c/prompt-presets/{id}"
+      ],
+      "read_only": false,
+      "destructive": true,
+      "idempotent": false,
+      "open_world": false,
+      "parameters": [
+        "preset_id"
+      ],
+      "description": "Delete a user-created workspace prompt preset by id (built-in presets are read-only and cannot be deleted)."
     }
   ],
   "coverage": {
@@ -5104,7 +5182,7 @@
         "source": "docs/research/2026-11-08-mcp-capability-audit.md"
       }
     },
-    "route_count": 113
+    "route_count": 119
   },
   "guided": {
     "goals": [
@@ -5173,7 +5251,7 @@
           "join_mode": "Continue (cut=false) inside scenes; Cut + scene_tail at angle changes",
           "memory_mode": "scene_tail (latest 5f) or scene; protection anchors back to scene root",
           "protection": "enabled=true, mode='full', strength=0.70, feature_guard=0.55",
-          "cache_mode": "Bypassed automatically on protected continuations; use H3C_ExportContinuousLatent for O(1)-RAM master decode"
+          "cache_mode": "Compatible with H3C_DiskCache on protected continuations and cuts; use H3C_ExportContinuousLatent for O(1)-RAM master decode"
         },
         "tools": [
           "h3_timeline_edit",

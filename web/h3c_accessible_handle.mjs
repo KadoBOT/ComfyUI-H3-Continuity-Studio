@@ -21,8 +21,12 @@ const CSS = `
 .h3ct-fade-handle:focus-visible,
 .h3ct-playhead-handle:focus-visible,
 .h3cet-edge-handle:focus-visible,
+.h3cet-range-handle:focus-visible,
+.h3cet-ruler-edge:focus-visible,
 .h3cet-audio-handle:focus-visible,
-.h3ct-audio-handle:focus-visible {
+.h3ct-audio-handle:focus-visible,
+.h3ct-audio-gain-bar:focus-visible,
+.h3ct-audio-fade-handle:focus-visible {
   outline: 2px solid #ffd166 !important;
   outline-offset: 1px;
   z-index: 20 !important;
@@ -31,11 +35,15 @@ const CSS = `
 .h3ct-handle:focus-visible,
 .h3ct-seam-handle:focus-visible,
 .h3cet-edge-handle:focus-visible,
+.h3cet-range-handle:focus-visible,
+.h3cet-ruler-edge:focus-visible,
 .h3cet-audio-handle:focus-visible,
 .h3ct-audio-handle:focus-visible {
   background: rgba(255, 209, 102, 0.45) !important;
 }
 .h3cet-edge-handle:focus-visible::after,
+.h3cet-range-handle:focus-visible::after,
+.h3cet-ruler-edge:focus-visible::after,
 .h3cet-audio-handle:focus-visible::after,
 .h3ct-track-clip .h3ct-handle:focus-visible::after {
   opacity: 1 !important;
@@ -149,6 +157,18 @@ export const HANDLE_HINTS = {
     id: 'h3c-handle-hint-audio',
     text: 'Use Left or Right Arrow to trim audio edge by 1 frame, Shift with Arrow or Page Up and Page Down for 10 frames, Home or End for bounds, or click for single-pointer stepper buttons.',
   },
+  audioGain: {
+    id: 'h3c-handle-hint-audio-gain',
+    text: 'Use Up or Right Arrow to raise clip gain by 1 dB, Down or Left Arrow to lower by 1 dB, Shift with Arrow or Page Up and Page Down for 6 dB, Home or End for bounds, or click for single-pointer stepper buttons.',
+  },
+  audioFade: {
+    id: 'h3c-handle-hint-audio-fade',
+    text: 'Use Left or Right Arrow to adjust clip fade by 0.1 s, Shift with Arrow or Page Up and Page Down for 1.0 s, Home or End for bounds, or click for single-pointer stepper buttons.',
+  },
+  range: {
+    id: 'h3c-handle-hint-range',
+    text: 'Use Left or Right Arrow to move the range bound by 1 frame, Shift with Arrow or Page Up and Page Down for 10 frames, Home or End for bounds, or click for single-pointer stepper buttons.',
+  },
 };
 
 export function formatFrameTime(frames, fps = 24) {
@@ -221,12 +241,13 @@ export function syncAccessibleSlider(element, {
   describedBy = null,
   disabled = false,
   handleKey = null,
+  orientation = 'horizontal',
 } = {}) {
   if (!element) return;
   element.setAttribute('role', 'slider');
   element.tabIndex = 0;
   element.setAttribute('tabindex', '0');
-  element.setAttribute('aria-orientation', 'horizontal');
+  element.setAttribute('aria-orientation', orientation === 'vertical' ? 'vertical' : 'horizontal');
   if (label != null) element.setAttribute('aria-label', String(label));
   if (min != null && Number.isFinite(Number(min))) element.setAttribute('aria-valuemin', String(Math.round(Number(min))));
   if (max != null && Number.isFinite(Number(max))) element.setAttribute('aria-valuemax', String(Math.round(Number(max))));
@@ -317,6 +338,7 @@ function refreshActiveStepper() {
     describedBy: config.describedById ?? null,
     disabled,
     handleKey: config.handleKey ?? handle.dataset?.handleKey ?? null,
+    orientation: config.orientation ?? 'horizontal',
   });
   if (valueEl) valueEl.textContent = text;
   const atMin = disabled || val <= min;
@@ -469,6 +491,7 @@ export function attachAccessibleSlider(element, config = {}) {
     describedBy: describedById,
     disabled: Boolean(fullConfig.isDisabled?.()),
     handleKey: fullConfig.handleKey ?? element.dataset?.handleKey ?? null,
+    orientation: fullConfig.orientation ?? 'horizontal',
   });
 
   element._h3cSliderConfig = fullConfig;
@@ -540,7 +563,7 @@ export function attachAccessibleSlider(element, config = {}) {
       }
       return;
     }
-    if (!['ArrowLeft', 'ArrowRight', 'PageUp', 'PageDown', 'Home', 'End'].includes(key)) return;
+    if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End'].includes(key)) return;
     event.preventDefault();
     event.stopPropagation();
     if (fullConfig.isDisabled?.()) return;
@@ -564,7 +587,7 @@ export function attachAccessibleSlider(element, config = {}) {
         if (curVal !== curMax) fullConfig.onStep(curMax - curVal, { source: 'keyboard', key });
       }
     } else {
-      const dir = (key === 'ArrowRight' || key === 'PageUp') ? 1 : -1;
+      const dir = (key === 'ArrowRight' || key === 'ArrowUp' || key === 'PageUp') ? 1 : -1;
       const isPage = key === 'PageUp' || key === 'PageDown';
       if (event.shiftKey && typeof fullConfig.onShiftStep === 'function') {
         const slideDelta = dir * (isPage ? coarse : fine);
@@ -593,6 +616,7 @@ export function attachAccessibleSlider(element, config = {}) {
       describedBy: describedById,
       disabled: Boolean(fullConfig.isDisabled?.()),
       handleKey: fullConfig.handleKey ?? element.dataset?.handleKey ?? null,
+      orientation: fullConfig.orientation ?? 'horizontal',
     });
     const curStepper = stepperStore().activeStepper;
     if (curStepper && curStepper.handleKey === (fullConfig.handleKey ?? element.dataset?.handleKey)) {

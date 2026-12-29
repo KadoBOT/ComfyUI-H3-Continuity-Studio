@@ -103,7 +103,7 @@ class McpSequenceMasteringTest(unittest.TestCase):
     def test_mcp_server_schema_exposes_typed_enums_on_existing_build_tool(self) -> None:
         server = create_server(self.client)
         tools = anyio.run(server.list_tools)
-        self.assertEqual(len(tools), 70)
+        self.assertEqual(len(tools), 74)
         build_tool = next(t for t in tools if t.name == "h3_timeline_build_video")
         schema = getattr(build_tool, "input_schema", None) or getattr(build_tool, "inputSchema")
         props = schema["properties"]
@@ -112,7 +112,15 @@ class McpSequenceMasteringTest(unittest.TestCase):
         self.assertEqual(props["loudness_preset"]["default"], "off")
         self.assertEqual(
             set(props["loudness_preset"]["enum"]),
-            {"off", "streaming_-14lufs", "broadcast_-23lufs", "cinema_-27lufs"},
+            {
+                "off",
+                "streaming_14",
+                "podcast_16",
+                "broadcast_24",
+                "streaming_-14lufs",
+                "broadcast_-23lufs",
+                "cinema_-27lufs",
+            },
         )
         self.assertEqual(props["declick_seams"]["default"], False)
         self.assertEqual(props["balance_clips"]["default"], False)

@@ -1,7 +1,8 @@
-import {decorateIcon} from './h3c_icons.mjs?v=064c7fd982f8';
-import {setText} from './h3c_dom.mjs?v=3674cfc74770';
-import {shotTiming} from './h3c_prompt_shots.mjs?v=18fb29103b77';
-import {lookAt} from './h3c_timeline_model.mjs?v=0101151551f9';
+import {decorateIcon} from './h3c_icons.mjs?v=e91c97b6efd3';
+import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
+import {shotTiming} from './h3c_prompt_shots.mjs?v=3e47be85391b';
+import {lookAt} from './h3c_timeline_model.mjs?v=0b030db7a153';
+import * as tracks from './h3c_tracks.mjs?v=2beaad31d4e1';
 
 export const ACTIVE_ASSIST_MESSAGE = 'Finish, discard, or cancel the active AI suggestion first.';
 export const LEAVE_ASSIST_MESSAGE = 'Accept, discard, or cancel the active AI suggestion before leaving this clip.';
@@ -365,10 +366,11 @@ export class FieldAssistController {
     const entities = Array.isArray(state?.bible?.entities) ? state.bible.entities : [];
     if (entities.length && box) {
       const byId = new Map(entities.filter((e) => e && typeof e === 'object').map((e) => [e.id, e]));
+      const ti = tracks.enabled(state) ? tracks.buildIndex(state) : null;
       const castList = [];
       const seenIds = new Set();
       const addEntity = (entity, label = '') => {
-        const lookIdx = lookAt(entity, state.boxes, selected);
+        const lookIdx = lookAt(entity, state.boxes, selected, null, ti);
         const look = lookIdx > 0 ? (entity.looks?.[lookIdx - 1]?.description ?? '') : '';
         castList.push({
           label,

@@ -1,15 +1,31 @@
-import * as tracks from './h3c_tracks.mjs?v=4b50c85b60ed';
-import * as model from './h3c_timeline_model.mjs?v=0101151551f9';
-import { importWhisper, validateTimedText, setTextSync, textClock, projectTimedText } from './h3c_timed_text.mjs?v=e96d17f73309';
-import { TranscriptPanel } from './h3c_transcript_panel.mjs?v=c710c8ecab1e';
+import * as tracks from './h3c_tracks.mjs?v=2beaad31d4e1';
+import * as model from './h3c_timeline_model.mjs?v=0b030db7a153';
+import { importWhisper, validateTimedText, setTextSync, textClock, projectTimedText } from './h3c_timed_text.mjs?v=7223b7426560';
+import { TranscriptPanel } from './h3c_transcript_panel.mjs?v=cf0977a8ddb8';
 import { loadAudio, loaded, beatTimes, drawWave } from './h3c_waveform.mjs?v=162256e10b5b';
-import {captureWindows,resolveWindows,unlockWindows,lockEligibility,sourceOrigin,outputWindows,equivalentWindows,timelineAudioParts} from './h3c_audio_windows.mjs?v=9d075bc9044f';
-import {replaceChanged, setText} from './h3c_dom.mjs?v=3674cfc74770';
-import {attachAccessibleSlider, formatFrameTime, preserveHandleFocus} from './h3c_accessible_handle.mjs?v=73e066f7f5cd';
-import {freeAudioSlot} from './h3c_voices.mjs?v=ef9d1b74f424';
-import {BeatEditControls} from './h3c_beat_edit.mjs?v=8c35fe896e78';
-import {markCommittedNumberInput} from './h3c_history.mjs?v=beac86864965';
-import {resolveSnap, isSnapBypass, createPercentTrackAdapter, bindPointerDrag} from './h3c_timeline_interactions.mjs?v=9045fd2b63e1';
+import {captureWindows,resolveWindows,unlockWindows,lockEligibility,sourceOrigin,outputWindows,equivalentWindows,timelineAudioParts} from './h3c_audio_windows.mjs?v=fc9c8dd8079e';
+import {replaceChanged, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
+import {bindSelectableGroup} from './h3c_a11y.mjs?v=86429c164546';
+import {attachAccessibleSlider, formatFrameTime, preserveHandleFocus} from './h3c_accessible_handle.mjs?v=ec4a56eec0b8';
+import {freeAudioSlot} from './h3c_voices.mjs?v=b4fcf1c40eb2';
+import {BeatEditControls} from './h3c_beat_edit.mjs?v=a537795fb0ee';
+import {markCommittedNumberInput} from './h3c_history.mjs?v=1d2e1d039419';
+import {resolveSnap, isSnapBypass, createPercentTrackAdapter, bindPointerDrag} from './h3c_timeline_interactions.mjs?v=d4357cf48e6a';
+import {
+  gainDbToPercent,
+  percentToGainDb,
+  applyAudioLaneMixClasses,
+  createAudioLaneControls,
+  attachAudioMixOverlay,
+  startAudioMixDrag,
+  syncAudioMixInspectorInput,
+  toggleAudioClipMute,
+  toggleAudioClipSolo,
+  nudgeAudioClipGain,
+  nudgeAudioClipFade,
+} from './h3c_audio_mix_overlay.mjs?v=ae80afbf357c';
+
+export {gainDbToPercent, percentToGainDb};
 
 const node = (tag, cls, text) => {
   const item = document.createElement(tag);
@@ -280,7 +296,7 @@ export class AudioLanes {
       else unlockWindows(clip);
       applied=signature();
       await this.commitUndoStep();
-      this.message.textContent=enabled?'Audio ranges now follow their boxes.':'Continuous audio placement restored.';
+      this.message.textContent=enabled?'Audio ranges now follow their clips.':'Continuous audio placement restored.';
       return true;
     } catch(error) {
       if(applied && this.editor.state===state && signature()===applied) {
@@ -437,7 +453,8 @@ export class AudioLanes {
     const laneHost = this.editor?.laneEl;
     const independent = Boolean(
       laneHost?.classList?.contains?.('h3ct-independent')
-      || (this.editor?.state && tracks.enabled(this.editor.state)),
+      || laneHost?.classList?.contains?.('h3ct-has-audio-head')
+      || (this.editor?.state && (tracks.enabled(this.editor.state) || (this.editor.state.audio_clips?.length ?? 0) > 0)),
     );
     const lanesWidth = this.lanes.getBoundingClientRect?.().width ?? 0;
     const audioLane = [...(this.lanes.children ?? [])].find(
@@ -490,7 +507,7 @@ export class AudioLanes {
       const reference = refs.find(ref => ref.name === clip.slot);
       return [reference?.replaced, reference?.title, this.sourceUrl(clip)];
     }), model.audioBoxSpans(this.editor.state), this.span, laneWidth, this.editor.state.disabled_refs,
-    globalThis.devicePixelRatio]);
+    tracks.enabled(this.editor.state), globalThis.devicePixelRatio]);
     if (this.lanesState === this.editor.state && this.lanesKey === key) return;
     this.lanesState = this.editor.state; this.lanesKey = key;
     if (this.header.parentNode === this.lanes) this.lanes.after(this.header);
@@ -500,29 +517,52 @@ export class AudioLanes {
     if (!this.clips.length) {
       this.lanes.append(this.header);
     }
+    const anySolo = this.clips.some(c => c.solo === true);
+    const isReadOnly = (this.editor.readOnly?.length ?? 0) > 0 || this.editor.promptDraftsReady?.() === false;
     for (const recording of this.clips) {
       const clip=recording;
       const reference = this.editor.host.connected().audios.find(ref => ref.name === clip.slot);
       const title = reference?.replaced ? reference.title || 'Replacement unavailable' : clip.title || 'Audio';
       const lane = node('div', 'h3ct-audio-lane');
+      lane.dataset.audioSlot = clip.slot;
+      applyAudioLaneMixClasses(lane, { muted: recording.muted === true, solo: recording.solo === true, anySolo });
       lane.setAttribute('aria-label', `Audio lane @${clip.slot}`);
+      const laneHead = node('div', 'h3ct-audio-lane-head');
+      laneHead.dataset.audioSlot = clip.slot;
+      applyAudioLaneMixClasses(laneHead, { muted: recording.muted === true, solo: recording.solo === true, anySolo });
+      const headTop = node('div', 'h3ct-audio-lane-head-top');
+      headTop.append(node('span', 'h3ct-audio-lane-slot', `@${clip.slot}`));
+      const { controls: laneControls } = createAudioLaneControls({
+        slot: clip.slot,
+        muted: recording.muted === true,
+        solo: recording.solo === true,
+        disabled: isReadOnly,
+        handleKeyPrefix: 'audio',
+        onToggleMute: (slot) => this.toggleLaneMute(slot),
+        onToggleSolo: (slot) => this.toggleLaneSolo(slot),
+      });
+      laneHead.append(headTop, laneControls);
+      lane._audioHead = laneHead;
+      lane._audioHeadTop = headTop;
       const video = node('div', 'h3ct-audio-video');
       video.style.width = `${100 * model.totalFrames(this.editor.state) / this.span}%`;
-      lane.append(video);
+      lane.append(laneHead, video);
       const spans=model.audioBoxSpans(this.editor.state),windows=resolveWindows(recording,spans);
       if(recording.box_windows)for(const [index,span] of spans.entries()) {
         const window=windows.find(w=>w.box===span.id);
         const gaps=window?[[span.start,window.start],[window.start+window.duration,span.start+span.duration]]:[[span.start,span.start+span.duration]];
         for(const [first,last] of gaps)if(last>first) {
-          const gap=button(`Silence · Box ${index+1}`,()=>this.selectAudio(recording.slot,span.id));gap.className='h3ct-audio-gap';
+          const gap=button(`Silence · Clip ${index+1}`,()=>this.selectAudio(recording.slot,span.id));gap.className='h3ct-audio-gap';
           gap.style.left=`${100*first*model.FPS/this.span}%`;gap.style.width=`${100*(last-first)*model.FPS/this.span}%`;
-          gap.title=`Box ${index+1} · no assigned audio in this region`;gap.setAttribute('aria-label',`@${recording.slot}, box ${index+1}: no assigned audio`);lane.append(gap);
+          gap.title=`Clip ${index+1} · no assigned audio in this region`;gap.setAttribute('aria-label',`@${recording.slot}, clip ${index+1}: no assigned audio`);lane.append(gap);
         }
       }
-      for(const clip of recording.box_windows?windows.map(window=>({...recording,...window})):[recording]) {
+      const segments = recording.box_windows ? windows.map(window=>({...recording,...window})) : [recording];
+      for(let segIdx = 0; segIdx < segments.length; segIdx += 1) {
+      const clip = segments[segIdx];
       const item = node('div', 'h3ct-audio-clip');
       item.dataset.audioSlot = clip.slot;
-      item.dataset.handleKey = clip.box ? `audio-clip-${clip.slot}-${clip.box}` : `audio-clip-${clip.slot}`;
+      const audioHandleKey = clip.box ? `audio-clip-${clip.slot}-${clip.box}` : `audio-clip-${clip.slot}`;
       item.classList.toggle('box-bound',!!recording.box_windows);
       if(clip.box)item.dataset.box=clip.box;
       const clipStart = Number.isFinite(Number(clip.start)) ? Number(clip.start) : 0;
@@ -531,10 +571,21 @@ export class AudioLanes {
       item.style.left = `${100 * clipStart * model.FPS / this.span}%`;
       item.style.width = `${100 * clipDuration * model.FPS / this.span}%`;
       item.classList.toggle('disabled', !model.referenceEnabled(this.editor.state, clip.slot));
-      item.tabIndex = 0; item.setAttribute('role', 'button');
       const inFullVideo = clip.in_full_video === true && !!clip.file;
-      item.setAttribute('aria-label', `Edit @${clip.slot} audio clip${inFullVideo ? ', in the full video' : ''}`);
-      item.title = `${title} · ${clipDuration.toFixed(3)} s · original speed\n`+(recording.box_windows?`Box ${this.editor.state.boxes.findIndex(b=>b.id===clip.box)+1} · source ${clipSourceStart.toFixed(3)}–${(clipSourceStart+clipDuration).toFixed(3)} s · follows box`:'Drag to move · edges trim · Shift-drag selects a different source window')
+      const selectBtn = node('button', 'h3ct-audio-select');
+      selectBtn.type = 'button';
+      selectBtn.dataset.audioSlot = clip.slot;
+      selectBtn.dataset.handleKey = audioHandleKey;
+      if (clip.box) selectBtn.dataset.box = clip.box;
+      bindSelectableGroup({
+        container: item,
+        selectButton: selectBtn,
+        label: `Audio clip @${clip.slot}${inFullVideo ? ', in the full video' : ''}`,
+        buttonLabel: `Edit @${clip.slot} audio clip${inFullVideo ? ', in the full video' : ''}`,
+        selected: this.selected === clip.slot,
+      });
+      item.append(selectBtn);
+      item.title = `${title} · ${clipDuration.toFixed(3)} s · original speed\n`+(recording.box_windows?`Clip ${this.editor.state.boxes.findIndex(b=>b.id===clip.box)+1} · source ${clipSourceStart.toFixed(3)}–${(clipSourceStart+clipDuration).toFixed(3)} s · follows clip`:'Drag to move · edges trim · Shift-drag selects a different source window')
         + (inFullVideo ? '\nIn the full video' : '');
       const url = reference?.replaced ? null : this.sourceUrl(clip);
       let pending = null;
@@ -571,7 +622,29 @@ export class AudioLanes {
         item.append(svg);
         if (pending) pending.fallback = svg;
       }
-      item.append(node('span', 'h3ct-audio-label', `@${clip.slot} · ${title} · ${clipDuration.toFixed(2)} s${reference?.replaced ? ' · Replaced source' : ''}${clip.locked === true && clip.file ? ' · locked' : ''}`));
+      const mixHandlePrefix = clip.box
+        ? `audio-${clip.box}`
+        : (segments.length > 1 ? `audio-${segIdx}` : 'audio');
+      const mixOverlay = attachAudioMixOverlay({
+        clipEl: item,
+        recording,
+        clipDuration,
+        handleKeyPrefix: mixHandlePrefix,
+        isDisabled: () => (this.editor.readOnly?.length ?? 0) > 0 || this.editor.promptDraftsReady?.() === false,
+        getClip: (s) => this.clips.find(c => c.slot === s),
+        getFallbackWidth: (dur) => ((this.laneTrackWidth() || 800) * dur * model.FPS) / Math.max(1, Number(this.span) || 1),
+        dragTarget: this.root,
+        listenerTarget: this.root,
+        onSelect: (s) => this.selectAudio(s),
+        onSyncInput: (s, key, value) => this._syncInspectorMixInput(s, key, value),
+        onCommit: () => this.commitUndoStep(),
+        onNudgeGain: (s, deltaDb) => this.nudgeAudioGain(s, deltaDb),
+        onNudgeFade: (s, field, deltaSec, maxDuration) => this.nudgeAudioFade(s, field, deltaSec, maxDuration),
+      });
+      item.append(mixOverlay.svg);
+      const gainText = mixOverlay.gainDb !== 0 ? ` · ${mixOverlay.gainDb > 0 ? '+' : ''}${mixOverlay.gainDb.toFixed(1)} dB` : '';
+      item.append(node('span', 'h3ct-audio-label', `@${clip.slot} · ${title} · ${clipDuration.toFixed(2)} s${gainText}${reference?.replaced ? ' · Replaced source' : ''}${clip.locked === true && clip.file ? ' · locked' : ''}`));
+      item.append(mixOverlay.gainBar, mixOverlay.fadeInHandle, mixOverlay.fadeOutHandle);
       for (const edge of recording.box_windows || model.audioSourceDuration(clip) === null ? [] : ['left', 'right']) {
         const slot = clip.slot;
         const handle = node('div', `h3ct-audio-handle ${edge}`);
@@ -613,26 +686,30 @@ export class AudioLanes {
         });
         item.append(handle);
       }
-      item.addEventListener('pointerdown', event => this.drag(event, clip, event.shiftKey ? 'source' : 'move', item));
-      item.addEventListener('click', () => this.selectAudio(clip.slot,clip.box??null));
-      item.addEventListener('keydown', event => {
+      item.addEventListener('pointerdown', event => {
+        if (event.target?.closest?.('.h3ct-audio-handle, .h3ct-audio-gain-bar, .h3ct-audio-fade-handle')) return;
+        this.drag(event, clip, event.shiftKey ? 'source' : 'move', item);
+      });
+      selectBtn.addEventListener('click', (event) => {
+        event.stopPropagation();
+        if (item._suppressNextAudioClick) return;
+        this.selectAudio(clip.slot, clip.box ?? null);
+      });
+      item.addEventListener('click', (event) => {
+        if (item._suppressNextAudioClick || event.target?.closest?.('button, .h3ct-audio-handle, .h3ct-audio-gain-bar, .h3ct-audio-fade-handle')) return;
+        this.selectAudio(clip.slot, clip.box ?? null);
+      });
+      selectBtn.addEventListener('keydown', event => {
         if (event.defaultPrevented) return;
-        if (event.target && event.target !== item && event.target.getAttribute?.('role') === 'slider') {
-          if (event.key === 'Delete' || event.key === 'Backspace') {
-            event.preventDefault();
-            event.stopPropagation();
-          }
-          return;
-        }
-        if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); item.click(); return; }
+        if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); this.selectAudio(clip.slot, clip.box ?? null); return; }
         if ((event.key === 'Delete' || event.key === 'Backspace') && !event.ctrlKey && !event.metaKey && !event.altKey && !event.repeat) {
           event.preventDefault();
           event.stopPropagation();
           if ((this.editor.readOnly?.length ?? 0) > 0 || this.editor.promptDraftsReady?.() === false) return;
-          const prevBars = this.lanes.querySelectorAll?.('.h3ct-audio-clip') ?? [];
-          const prevIndex = Math.max(0, [...prevBars].indexOf(item));
+          const prevBtns = this.lanes.querySelectorAll?.('.h3ct-audio-select') ?? [];
+          const prevIndex = Math.max(0, [...prevBtns].indexOf(selectBtn));
           if (!removeAudioClip(this.editor, clip.slot, this)) return;
-          const remaining = [...(this.lanes.querySelectorAll?.('.h3ct-audio-clip') ?? [])];
+          const remaining = [...(this.lanes.querySelectorAll?.('.h3ct-audio-select') ?? [])];
           const nextFocus = remaining[Math.min(prevIndex, remaining.length - 1)] ?? null;
           if (nextFocus) {
             nextFocus.focus?.({ preventScroll: true });
@@ -652,6 +729,14 @@ export class AudioLanes {
           this.commitUndoStep();
         }
       });
+      item.addEventListener('keydown', event => {
+        if (event.target?.getAttribute?.('role') === 'slider') {
+          if (event.key === 'Delete' || event.key === 'Backspace') {
+            event.preventDefault();
+            event.stopPropagation();
+          }
+        }
+      });
       lane.append(item);
       }
       this.lanes.append(lane);
@@ -668,8 +753,54 @@ export class AudioLanes {
     if (next.start === live.start && next.duration === live.duration && next.source_start === live.source_start) return;
     this.editor.host?.undoStep?.();
     Object.assign(live, next);
+    if (!Object.hasOwn(next, 'fade_in_sec')) delete live.fade_in_sec;
+    if (!Object.hasOwn(next, 'fade_out_sec')) delete live.fade_out_sec;
     this.editor.commit();
     this.editor.host?.undoStep?.();
+  }
+
+  toggleLaneMute(slot) {
+    toggleAudioClipMute(this.editor, slot, { onCommit: () => this.commitUndoStep() });
+  }
+
+  toggleLaneSolo(slot) {
+    toggleAudioClipSolo(this.editor, slot, { onCommit: () => this.commitUndoStep() });
+  }
+
+  nudgeAudioGain(slot, deltaDb) {
+    nudgeAudioClipGain(this.editor, slot, deltaDb, { onCommit: () => this.commitUndoStep() });
+  }
+
+  nudgeAudioFade(slot, field, deltaSec, maxDuration) {
+    nudgeAudioClipFade(this.editor, slot, field, deltaSec, { onCommit: () => this.commitUndoStep(), maxDuration });
+  }
+
+  _syncInspectorMixInput(slot, key, value) {
+    if (this.settingsClip?.slot === slot && this.settings) {
+      const inputs = this.settings.querySelectorAll?.(`[data-mix-input="${key}"]`) ?? [];
+      for (const input of inputs) {
+        input.value = String(Number(Number(value).toFixed(4)));
+      }
+      return;
+    }
+    syncAudioMixInspectorInput(this.editor, slot, key, value);
+  }
+
+  dragMix(event, clip, kind, clipEl, clipDuration) {
+    return startAudioMixDrag({
+      event,
+      clip,
+      kind,
+      clipEl,
+      clipDuration,
+      isDisabled: () => (this.editor?.readOnly?.length ?? 0) > 0 || this.editor?.promptDraftsReady?.() === false,
+      getFallbackWidth: (dur) => ((this.laneTrackWidth() || 800) * dur * model.FPS) / Math.max(1, Number(this.span) || 1),
+      target: this.root,
+      listenerTarget: this.root,
+      onSelect: (s) => this.selectAudio(s),
+      onSyncInput: (s, key, value) => this._syncInspectorMixInput(s, key, value),
+      onCommit: () => this.commitUndoStep(),
+    });
   }
 
   drag(event, clip, mode, itemEl = null) {
@@ -794,7 +925,7 @@ export class AudioLanes {
     if (this.settingsKey === signature && this.settingsClip === clip) return;
     this.settingsState = this.editor.state;
     this.settingsKey = signature; this.settingsClip = clip;
-    this.settings.replaceChildren(node('summary', null, clip?.box_windows?'Audio settings · audio ranges follow boxes':'Audio settings · move clips and trim their edges above the clips'));
+    this.settings.replaceChildren(node('summary', null, clip?.box_windows?'Audio settings · audio ranges follow clips':'Audio settings · move clips and trim their edges above the clips'));
     this.settings.hidden = !this.clips.length;
     if (!clip) return;
     const sourceDuration = model.audioSourceDuration(clip);
@@ -811,7 +942,7 @@ export class AudioLanes {
       clip.start = 0; clip.duration = Math.min(duration, clip.source_duration - clip.source_start);
       this.commitUndoStep();
     });
-    fit.disabled=!!clip.box_windows || sourceDuration === null;fit.title=clip.box_windows?'Unlock audio from boxes before fitting the recording.':'';
+    fit.disabled=!!clip.box_windows || sourceDuration === null;fit.title=clip.box_windows?'Unlock audio from clips before fitting the recording.':'';
     if (sourceDuration === null && file && !reference?.replaced && this.editor.host.audioInfo)
       row.append(button('Read source duration', () => this.recoverSourceDuration(clip, file)));
     row.append(choose,fit, button('Remove audio', () => {
@@ -839,11 +970,11 @@ export class AudioLanes {
       lock.append(locked); row.append(lock);
     } else row.append(node('span', 'h3ct-hint', 'Upload this audio’s file to play it in the full video.'));
     this.settings.append(row);
-    const bound=node('label','h3ct-field','Lock audio to boxes'),toggle=node('input');
-    toggle.type='checkbox';toggle.checked=!!clip.box_windows;toggle.setAttribute('aria-label','Lock audio to boxes');
+    const bound=node('label','h3ct-field','Lock audio to clips'),toggle=node('input');
+    toggle.type='checkbox';toggle.checked=!!clip.box_windows;toggle.setAttribute('aria-label','Lock audio to clips');
     const eligibility=clip.box_windows?{ok:true,conflicts:[]}:lockEligibility(this.editor.state,clip);
     toggle.disabled=this.boxLockBusy || !eligibility.ok;
-    bound.title=eligibility.conflicts.join(' ') || 'Keep each box’s current source audio through length, order and insertion edits.';
+    bound.title=eligibility.conflicts.join(' ') || 'Keep each clip’s current source audio through length, order and insertion edits.';
     toggle.addEventListener('change',async()=>{await this.setBoxLock(toggle.checked);this.renderSettings();});
     bound.append(toggle);this.settings.append(bound);
     if(!eligibility.ok)this.settings.append(node('div','h3ct-hint',eligibility.conflicts.join(' ')));
@@ -881,7 +1012,12 @@ export class AudioLanes {
           return;
         }
         if (key === 'source_start') { clip.source_start = Math.min(value, Math.max(0, clip.source_duration - clip.duration)); }
-        else if (key === 'duration') clip.duration = Math.min(value, clip.source_duration - clip.source_start);
+        else if (key === 'duration') {
+          clip.duration = Math.min(value, clip.source_duration - clip.source_start);
+          if ((Number(clip.fade_in_sec) || 0) + (Number(clip.fade_out_sec) || 0) > clip.duration + 1e-9) {
+            model.setAudioClipMix(clip, { fade_in_sec: clip.fade_in_sec ?? 0, fade_out_sec: clip.fade_out_sec ?? 0 });
+          }
+        }
         else clip.start = value;
         input.value = String(Number(Number(clip[key]).toFixed(6)));
         this.commitUndoStep();
@@ -895,6 +1031,69 @@ export class AudioLanes {
     }
     layer.value = clip.layer ?? 'music'; layer.addEventListener('change', () => { clip.layer = layer.value; this.commitUndoStep(); });
     timing.append(layer); this.settings.append(timing);
+    const mixRow = node('div', 'h3ct-row h3ct-audio-mix-row');
+    const isReadOnly = (this.editor.readOnly?.length ?? 0) > 0 || this.editor.promptDraftsReady?.() === false;
+    const clipDur = Number.isFinite(Number(clip.duration)) && Number(clip.duration) > 0 ? Number(clip.duration) : 0;
+    const mixSpecs = [
+      ['gain_db', 'Gain (dB)', model.AUDIO_GAIN_MIN_DB, model.AUDIO_GAIN_MAX_DB, '0.5', Number.isFinite(Number(clip.gain_db)) ? Number(clip.gain_db) : 0],
+      ['fade_in_sec', 'Fade in (s)', 0, Math.max(0, clipDur - (Number(clip.fade_out_sec) || 0)), '0.05', Number.isFinite(Number(clip.fade_in_sec)) && Number(clip.fade_in_sec) > 0 ? Number(clip.fade_in_sec) : 0],
+      ['fade_out_sec', 'Fade out (s)', 0, Math.max(0, clipDur - (Number(clip.fade_in_sec) || 0)), '0.05', Number.isFinite(Number(clip.fade_out_sec)) && Number(clip.fade_out_sec) > 0 ? Number(clip.fade_out_sec) : 0],
+    ];
+    for (const [key, label, min, max, step, currentVal] of mixSpecs) {
+      const field = node('label', 'h3ct-field', label);
+      const input = node('input', 'h3ct-number');
+      input.type = 'number';
+      input.min = String(min);
+      input.max = String(Number(max.toFixed(4)));
+      input.step = step;
+      input.value = String(Number(currentVal.toFixed(4)));
+      input.dataset.mixInput = key;
+      input.setAttribute('aria-label', label);
+      input.disabled = isReadOnly;
+      markCommittedNumberInput(input);
+      input.addEventListener('change', () => {
+        if (isReadOnly) return;
+        const raw = Number(input.value);
+        if (!Number.isFinite(raw)) {
+          input.value = String(Number((Number(clip[key]) || 0).toFixed(4)));
+          markCommittedNumberInput(input);
+          return;
+        }
+        model.setAudioClipMix(clip, { [key]: raw });
+        const applied = Number.isFinite(Number(clip[key])) ? Number(clip[key]) : 0;
+        input.value = String(Number(applied.toFixed(4)));
+        this.commitUndoStep();
+        markCommittedNumberInput(input);
+      });
+      field.append(input);
+      mixRow.append(field);
+    }
+    const muteField = node('label', 'h3ct-field', 'Mute');
+    const muteInput = node('input');
+    muteInput.type = 'checkbox';
+    muteInput.checked = clip.muted === true;
+    muteInput.disabled = isReadOnly;
+    muteInput.setAttribute('aria-label', 'Mute clip');
+    muteInput.addEventListener('change', () => {
+      if (isReadOnly) return;
+      model.setAudioClipMix(clip, { muted: muteInput.checked });
+      this.commitUndoStep();
+    });
+    muteField.append(muteInput);
+    const soloField = node('label', 'h3ct-field', 'Solo');
+    const soloInput = node('input');
+    soloInput.type = 'checkbox';
+    soloInput.checked = clip.solo === true;
+    soloInput.disabled = isReadOnly;
+    soloInput.setAttribute('aria-label', 'Solo clip');
+    soloInput.addEventListener('change', () => {
+      if (isReadOnly) return;
+      model.setAudioClipMix(clip, { solo: soloInput.checked });
+      this.commitUndoStep();
+    });
+    soloField.append(soloInput);
+    mixRow.append(muteField, soloField);
+    this.settings.append(mixRow);
     const description = node('textarea', 'h3ct-text'); description.rows = 2;
     description.setAttribute('aria-label', `Audio description for @${clip.slot}`);
     description.placeholder = `Describe @${clip.slot} for H3 Story: instruments, mood, rhythm, ambience or voice. Story Text descriptions can override this.`;
@@ -904,7 +1103,7 @@ export class AudioLanes {
     this.renderPlayer(file, clip);
     const video = model.totalFrames(this.editor.state) / model.FPS;
     this.settings.append(node('div', 'h3ct-hint', (reference?.replaced ? 'Replaced source · current clip timing preserved. ' : (sourceDuration === null ? 'Source duration unavailable; source trimming is disabled until the audio file can be read. ' : `${sourceDuration.toFixed(3)} s source · original playback speed. `))
-      + (clip.box_windows?'Audio ranges follow their boxes. Unlock before moving or trimming this recording. ':'Shift-drag the clip to change its source window. ')
+      + (clip.box_windows?'Audio ranges follow their clips. Unlock before moving or trimming this recording. ':'Shift-drag the clip to change its source window. ')
       + (clip.start > 0 || clip.start + clip.duration < video ? 'Uncovered time uses silence in this reference.' : '')));
   }
 

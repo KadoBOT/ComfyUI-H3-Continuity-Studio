@@ -1,10 +1,13 @@
 // Shared Studio training dataset & multi-project corpus export dialog (<dialog class="h3cd-dialog">).
 // Used by both Studio's Project panel (single project) and the Library Manager (multi-project & folder corpora).
-import {ensureFocusStyle} from './h3c_dom.mjs?v=3674cfc74770';
-import {createModalFocusManager} from './h3c_focus_trap.mjs?v=a396242629cf';
+import {ensureFocusStyle} from './h3c_dom.mjs?v=59dbfd6fe908';
+import {ensureThemeStyle} from './h3c_theme.mjs?v=7372258896e8';
+import {createLiveAnnouncer} from './h3c_a11y.mjs?v=86429c164546';
+import {openAccessibleModalDialog} from './h3c_focus_trap.mjs?v=b350e23a78be';
+import {DATASET_EXPORT_COPY, formatUserError} from './h3c_copy.mjs?v=fd024fecd04d';
 
 let nextDatasetDialogId = 0;
-const STYLE_ID = 'h3cd-style';
+const STYLE_ID = 'h3c-dataset-export-dialog-style';
 
 const CSS = `
 .h3cd-dialog:not([open]) { display: none; }
@@ -13,26 +16,29 @@ const CSS = `
   width: min(560px, calc(100vw - 32px)); max-width: calc(100vw - 32px);
   max-height: 86dvh;
   display: flex; flex-direction: column; overflow: hidden;
-  background: #1d2027; color: #dfe3ea;
-  border: 1px solid #2c313c; border-radius: 8px;
+  background: var(--h3c-surface, #1d2027); color: var(--h3c-text, #dfe3ea);
+  border: 1px solid var(--h3c-border-strong, #414754); border-radius: var(--h3c-dialog-radius, 12px);
   font: 14px/1.45 system-ui, sans-serif;
-  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.6);
+  box-shadow: var(--h3c-dialog-shadow, 0 20px 60px rgba(0, 0, 0, 0.6));
   z-index: 1700;
 }
-.h3cd-dialog::backdrop { background: rgba(8, 10, 14, 0.68); }
+.h3cd-dialog::backdrop {
+  background: var(--h3c-backdrop, rgba(10, 14, 21, 0.75));
+  backdrop-filter: var(--h3c-backdrop-blur, blur(2px));
+}
 .h3cd-dialog * { box-sizing: border-box; }
 .h3cd-dialog [hidden] { display: none !important; }
 
 .h3cd-head {
   flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between; gap: 10px;
-  padding: 12px 16px; background: #1d2027; border-bottom: 1px solid #2c313c;
+  padding: 14px 18px; background: var(--h3c-surface, #1d2027); border-bottom: 1px solid var(--h3c-border-strong, #414754);
 }
 .h3cd-title-wrap { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
-.h3cd-title { margin: 0; font-size: 16px; font-weight: 600; color: #f0f3f8; }
-.h3cd-subtitle { font-size: 12px; color: #aab1bd; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.h3cd-title { margin: 0; font-size: 16px; font-weight: 600; color: var(--h3c-text-strong, #f0f3f8); }
+.h3cd-subtitle { font-size: 12px; color: var(--h3b-muted, #aab1bd); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .h3cd-body {
-  flex: 1 1 auto; overflow-y: auto; padding: 14px 16px;
+  flex: 1 1 auto; overflow-y: auto; padding: 16px 18px;
   display: flex; flex-direction: column; gap: 12px;
 }
 .h3cd-grid {
@@ -45,18 +51,20 @@ const CSS = `
 .h3cd-field input[type="text"],
 .h3cd-field input[type="number"],
 .h3cd-field select {
-  width: 100%; min-height: 32px; padding: 6px 8px;
-  background: #15171c; color: #dfe3ea;
-  border: 1px solid #2c313c; border-radius: 6px; font: 13px/1.3 system-ui, sans-serif;
+  width: 100%; min-height: 32px; padding: 6px 10px;
+  background: var(--h3c-surface-recessed, #12151b); color: var(--h3c-text, #dfe3ea);
+  border: 1px solid var(--h3c-border-strong, #414754); border-radius: var(--h3c-control-radius, 6px);
+  font: 13px/1.3 system-ui, sans-serif; color-scheme: dark;
 }
 .h3cd-checks {
   display: flex; flex-direction: column; gap: 6px;
-  padding: 8px 10px; background: #15171c; border: 1px solid #2c313c; border-radius: 6px;
+  padding: 10px 12px; background: var(--h3c-surface-recessed, #12151b);
+  border: 1px solid var(--h3c-border-strong, #414754); border-radius: var(--h3c-control-radius, 6px);
 }
 .h3cd-check {
-  display: flex; align-items: center; gap: 8px; font-size: 13px; color: #dfe3ea; cursor: pointer;
+  display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--h3c-text, #dfe3ea); cursor: pointer;
 }
-.h3cd-check input[type="checkbox"] { width: 15px; height: 15px; accent-color: #4d88ff; }
+.h3cd-check input[type="checkbox"] { width: 15px; height: 15px; accent-color: var(--h3b-accent); }
 
 .h3cd-section-title {
   margin: 4px 0 0; font-size: 12px; font-weight: 600; text-transform: uppercase;
@@ -79,21 +87,24 @@ const CSS = `
 
 .h3cd-foot {
   flex: 0 0 auto; display: flex; align-items: center; justify-content: flex-end; gap: 8px;
-  padding: 10px 16px; background: #1d2027; border-top: 1px solid #2c313c;
+  padding: 12px 18px; background: var(--h3c-surface-low, #181c23); border-top: 1px solid var(--h3c-border-strong, #414754);
 }
 .h3cd-btn {
-  min-height: 32px; padding: 6px 12px; border-radius: 6px; cursor: pointer;
-  border: 1px solid #343a47; background: #262a33; color: #dfe3ea; font: 13px/1.2 system-ui, sans-serif;
+  min-height: 32px; padding: 6px 12px; border-radius: var(--h3c-control-radius, 6px); cursor: pointer;
+  border: 1px solid var(--h3b-line, #3a414d); background: var(--h3b-bg, #252a33); color: var(--h3b-text, #dfe3ea);
+  font: 500 13px/1.2 system-ui, sans-serif;
 }
-.h3cd-btn:hover:not(:disabled) { background: #303643; }
+.h3cd-btn:hover:not(:disabled) { background: var(--h3b-hover, #2e343f); border-color: var(--h3b-hover-line, #4b5363); }
 .h3cd-btn:disabled { opacity: 0.55; cursor: default; }
 .h3cd-btn-primary {
-  background: #2f6fe4; border-color: #4d88ff; color: #ffffff; font-weight: 600;
+  background: var(--h3b-accent, #3d6bb8); border-color: var(--h3b-accent-line, #5283d6); color: #ffffff; font-weight: 600;
 }
-.h3cd-btn-primary:hover:not(:disabled) { background: #3d7cf0; }
+.h3cd-btn-primary:hover:not(:disabled) { background: var(--h3b-accent-hover, #335ea6); border-color: var(--h3b-accent-hover-line, #6b97e0); }
 .h3cd-btn-close {
   min-width: 30px; min-height: 30px; padding: 0; font-size: 18px; line-height: 1;
+  border-color: transparent; background: transparent; color: var(--h3b-muted, #aab1bd);
 }
+.h3cd-btn-close:hover:not(:disabled) { background: var(--h3b-hover, #2e343f); border-color: transparent; color: var(--h3c-text-strong, #f0f3f8); }
 
 @media (max-width: 520px) {
   .h3cd-grid { grid-template-columns: 1fr; }
@@ -109,6 +120,7 @@ function el(tag, className, text) {
 
 function ensureStyles() {
   ensureFocusStyle();
+  ensureThemeStyle();
   if (typeof document === 'undefined' || !document.head) return;
   if (document.getElementById?.(STYLE_ID)) return;
   const style = document.createElement('style');
@@ -137,6 +149,7 @@ export class DatasetExportDialog {
   constructor() {
     this.dialog = null;
     this.focusManager = null;
+    this.announcer = null;
     this.isOpen = false;
     this._exporting = false;
     this._idPrefix = `h3cd-${++nextDatasetDialogId}`;
@@ -158,6 +171,7 @@ export class DatasetExportDialog {
     const isCorpus = mode === 'corpus' || mode === 'folder';
     const titleId = `${this._idPrefix}-title`;
     const dialog = el('dialog', 'h3cd-dialog');
+    dialog.setAttribute('data-h3c-surface', '');
     dialog.setAttribute('aria-modal', 'true');
     dialog.setAttribute('aria-labelledby', titleId);
     dialog.dataset.mode = mode;
@@ -185,7 +199,7 @@ export class DatasetExportDialog {
 
     const outputInput = Object.assign(el('input'), {
       type: 'text',
-      placeholder: isCorpus ? 'Optional folder name under h3_datasets/ (auto-named if blank)' : 'Optional folder name under h3_datasets/',
+      placeholder: isCorpus ? DATASET_EXPORT_COPY.outputDirPlaceholderCorpus : DATASET_EXPORT_COPY.outputDirPlaceholderProject,
     });
     outputInput.setAttribute('data-dataset-field', 'output_dir');
 
@@ -208,8 +222,8 @@ export class DatasetExportDialog {
     const linkModeSelect = el('select');
     linkModeSelect.setAttribute('data-dataset-field', 'link_mode');
     for (const [val, text] of [
-      ['hardlink', 'Hardlink (fast, copy fallback)'],
-      ['copy', 'Copy files'],
+      ['hardlink', DATASET_EXPORT_COPY.linkFastOption],
+      ['copy', DATASET_EXPORT_COPY.copyOption],
     ]) {
       const opt = el('option', null, text);
       opt.value = val;
@@ -224,9 +238,9 @@ export class DatasetExportDialog {
     excTagsInput.setAttribute('data-dataset-field', 'excluded_tags');
 
     grid.append(
-      makeField('Output directory (under output/h3_datasets)', outputInput, true),
+      makeField(DATASET_EXPORT_COPY.outputDirLabel, outputInput, true),
       makeField('Minimum rating', ratingSelect),
-      makeField('File link mode', linkModeSelect),
+      makeField(DATASET_EXPORT_COPY.fileLinkModeLabel, linkModeSelect),
       makeField('Required tags (comma-separated)', reqTagsInput),
       makeField('Excluded tags (comma-separated)', excTagsInput),
     );
@@ -241,11 +255,11 @@ export class DatasetExportDialog {
     };
 
     const checks = el('div', 'h3cd-checks');
-    const activeOnly = makeCheck('active_only', 'Active timeline segments only (skip archived takes)', false);
-    const continuationOnly = makeCheck('continuation_only', 'Continuation segments only (carried_from / context frames)', false);
-    const includeVideo = makeCheck('include_video', 'Include played .mp4 video clips', true);
-    const includeOverlap = makeCheck('include_overlap', 'Include _overlap.mp4 seam sidecars', true);
-    const overwrite = makeCheck('overwrite', 'Overwrite existing non-empty output directory', false);
+    const activeOnly = makeCheck('active_only', DATASET_EXPORT_COPY.activeOnlyLabel, false);
+    const continuationOnly = makeCheck('continuation_only', DATASET_EXPORT_COPY.continuationOnlyLabel, false);
+    const includeVideo = makeCheck('include_video', DATASET_EXPORT_COPY.includeVideoLabel, true);
+    const includeOverlap = makeCheck('include_overlap', DATASET_EXPORT_COPY.includeOverlapLabel, true);
+    const overwrite = makeCheck('overwrite', DATASET_EXPORT_COPY.overwriteLabel, false);
     checks.append(activeOnly.wrap, continuationOnly.wrap, includeVideo.wrap, includeOverlap.wrap, overwrite.wrap);
     body.append(checks);
 
@@ -277,8 +291,6 @@ export class DatasetExportDialog {
     body.append(splitSection);
 
     const resultBox = el('div', 'h3cd-result');
-    resultBox.setAttribute('role', 'status');
-    resultBox.setAttribute('aria-live', 'polite');
     resultBox.hidden = true;
     body.append(resultBox);
 
@@ -329,8 +341,9 @@ export class DatasetExportDialog {
         const dest = res?.output_dir ?? '';
         resultBox.hidden = false;
         resultBox.removeAttribute('data-error');
+        const summaryText = `Exported ${exported} ${exported === 1 ? 'sample' : 'samples'} (${skipped} skipped).`;
         resultBox.append(
-          el('div', null, `Exported ${exported} ${exported === 1 ? 'sample' : 'samples'} (${skipped} skipped).`),
+          el('div', null, summaryText),
         );
         if (dest) {
           resultBox.append(el('div', 'h3cd-result-path', dest));
@@ -343,11 +356,14 @@ export class DatasetExportDialog {
           const splitText = `Splits — Train: ${trainSeqs.length} seq (${trainCount} samples)${trainSeqs.length ? ` [${trainSeqs.join(', ')}]` : ''} · Test: ${testSeqs.length} seq (${testCount} samples)${testSeqs.length ? ` [${testSeqs.join(', ')}]` : ''}`;
           resultBox.append(el('div', 'h3cd-result-splits', splitText));
         }
+        this.announcer?.announce(summaryText, {politeness: 'polite'});
         onSuccess?.(res);
       } catch (err) {
+        const errorText = formatUserError(err, DATASET_EXPORT_COPY.defaultError);
         resultBox.hidden = false;
         resultBox.setAttribute('data-error', 'true');
-        resultBox.append(el('div', null, err?.message || String(err)));
+        resultBox.append(el('div', null, errorText));
+        this.announcer?.announce(errorText, {politeness: 'assertive'});
       } finally {
         this._exporting = false;
         exportBtn.disabled = false;
@@ -358,57 +374,52 @@ export class DatasetExportDialog {
     exportBtn.addEventListener('click', runExport);
     foot.append(cancelBtn, exportBtn);
     dialog.append(head, body, foot);
-
-    dialog.addEventListener('keydown', (event) => {
-      event.stopPropagation();
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        this.close();
-      }
-    });
-    dialog.addEventListener('click', (event) => {
-      if (event.target === dialog) this.close();
-    });
+    this.announcer = createLiveAnnouncer({container: dialog});
 
     this._onClose = onClose;
     this.dialog = dialog;
     this.isOpen = true;
-    document.body?.append(dialog);
-    if (typeof dialog.showModal === 'function') {
-      dialog.showModal();
-    } else {
-      dialog.open = true;
-      dialog.setAttribute('open', '');
-    }
-    this.focusManager = createModalFocusManager({
-      container: dialog,
-      fallbackFocus: () => outputInput,
+    this._dialogController = openAccessibleModalDialog(dialog, {
+      mount: typeof document !== 'undefined' ? document.body : null,
+      initialFocus: outputInput,
+      stopKeydownPropagation: true,
+      removeOnClose: true,
+      onClose: () => this._finishClose(),
     });
-    this.focusManager.activate({initialFocus: outputInput});
+    this.focusManager = this._dialogController.focusManager;
     return dialog;
+  }
+
+  _finishClose() {
+    if (!this.dialog) return;
+    const onClose = this._onClose;
+    this.dialog = null;
+    this._onClose = null;
+    this._dialogController = null;
+    this.focusManager = null;
+    this.isOpen = false;
+    this._exporting = false;
+    this.announcer?.destroy?.();
+    this.announcer = null;
+    onClose?.();
   }
 
   close() {
     if (!this.dialog) return;
-    const dialog = this.dialog;
-    const onClose = this._onClose;
-    this.dialog = null;
-    this._onClose = null;
-    this.isOpen = false;
-    this._exporting = false;
-    try {
-      this.focusManager?.deactivate?.();
-    } catch {
-      // ignore focus restoration errors in detached DOMs
+    const controller = this._dialogController;
+    this._dialogController = null;
+    if (controller) {
+      controller.close({restoreFocus: true});
+    } else {
+      const dialog = this.dialog;
+      try {
+        if (typeof dialog.close === 'function' && dialog.open) dialog.close();
+      } catch {
+        dialog.open = false;
+      }
+      dialog.remove?.();
+      this._finishClose();
     }
-    this.focusManager = null;
-    try {
-      if (typeof dialog.close === 'function' && dialog.open) dialog.close();
-    } catch {
-      dialog.open = false;
-    }
-    dialog.remove?.();
-    onClose?.();
   }
 
   destroy() {

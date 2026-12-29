@@ -4,6 +4,7 @@ import copy
 import datetime
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -18,7 +19,7 @@ import torch
 import folder_paths
 from comfy_api.latest import io, ui
 
-from . import atomic_io, audio_tracks, bridges, latents, media, run_record, store, timing, validation
+from . import atomic_io, audio_tracks, bridges, continuity_resolution, disk_cache, latents, media, run_record, store, timing, validation
 from .interrupt import check_interrupted
 
 CATEGORY = "H3 Continuity"
@@ -162,6 +163,7 @@ UNSAVED = (
     "stack_stem",
     "stack_video",
     "patch_ids",
+    "flatten_meta",
     "loop_trim",
     "unfreeze_ending",
 )
@@ -358,8 +360,8 @@ class H3C_Sequence(io.ComfyNode):
         )
 
     @classmethod
-    def fingerprint_inputs(cls, name, continue_from, freenoise_window=0, **kwargs):
-        if not isinstance(name, str):
+    def fingerprint_inputs(cls, name=None, continue_from=None, freenoise_window=0, **kwargs):
+        if not isinstance(name, str) or continue_from is None:
             return float("nan")
         fn_win = int(freenoise_window or 0)
         return validation.safe_fingerprint(
@@ -460,13 +462,18 @@ class H3C_Continue(io.ComfyNode):
         )
 
     @classmethod
-    def validate_inputs(cls, context_frames=None, audio_context_frames=None, audio_continuation=None, **kwargs):
+    def validate_inputs(cls, context_frames=None, audio_context_frames=None, audio_continuation=None,
+                        soft_prefix_sigma=None, soft_prefix_tail_tokens=None, **kwargs):
         return validation.first_error(
             validation.validate_context_frames(context_frames, timing.CONTEXT_OPTIONS, node="H3 Continue"),
             validation.validate_int_range(audio_context_frames, label="audio_context_frames", min_value=0,
                                           node="H3 Continue"),
             validation.validate_choice(audio_continuation, ("freeze", "guide"), label="audio_continuation",
                                        node="H3 Continue"),
+            validation.validate_float_range(soft_prefix_sigma, label="soft_prefix_sigma", min_value=0.0, max_value=0.08,
+                                            node="H3 Continue"),
+            validation.validate_int_range(soft_prefix_tail_tokens, label="soft_prefix_tail_tokens", min_value=1,
+                                          max_value=16, node="H3 Continue"),
         )
 
     @classmethod
@@ -495,6 +502,149 @@ class H3C_Continue(io.ComfyNode):
             tail_n = plan.soft_prefix.effective_tail_tokens
             info += f" Soft-prefix micro-uncertainty {plan.soft_prefix.sigma:.3f} on last {tail_n} prefix {_plural(tail_n, 'token')}."
         return io.NodeOutput(out, positive, negative, plan, info)
+
+
+_UNSET = object()
+_CLIP_STRENGTH_INPUTS = ("strength_clip", "clip_weight", "clip_str")
+
+
+def _seam_lora_fingerprint(seam_lora_strength=0.0):
+    """Return a deterministic off-sentinel when seam_lora_strength <= 0, or stamp the bundled seam LoRA file."""
+    return disk_cache.bundled_weight_fingerprint(
+        "seam_lora",
+        continuity_resolution.seam_lora_path,
+        continuity_resolution.seam_lora_filename,
+        seam_lora_strength,
+    )
+
+
+def _is_lora_stack_link_key(key: str) -> bool:
+    if not isinstance(key, str):
+        return False
+    low = key.lower()
+    return "stack" in low and ("lora" in low or low in ("stack", "prev_stack", "optional_stack"))
+
+
+def _extract_static_lora_names_from_inputs(inputs: dict, class_type: str | None) -> tuple[bool, list[str]]:
+    """Extract LoRA filenames from a statically inspected node's inputs.
+
+    Returns `(recognized, names)` where `recognized` is True if the node declares at least one
+    recognized LoRA input slot (even if currently set to None/Off).
+    """
+    names: list[str] = []
+    seen: set[str] = set()
+
+    def _add(raw_name):
+        if isinstance(raw_name, str):
+            cleaned = raw_name.strip()
+            if cleaned and cleaned != "None" and cleaned not in seen:
+                seen.add(cleaned)
+                names.append(cleaned)
+
+    for lora in run_record._loras(inputs, class_type):
+        _add(lora.get("name"))
+
+    recognized = False
+    for key, value in inputs.items():
+        if continuity_resolution.is_link(value):
+            continue
+        match = run_record._LORA_INPUT.fullmatch(key) if isinstance(key, str) else None
+        is_lora_key = run_record._is_lora_input(key) and not _is_lora_stack_link_key(key)
+        if match:
+            recognized = True
+            if isinstance(value, str) and inputs.get("switch" + (match.group(1) or "")) != "Off":
+                suffix = match.group(1) or ""
+                clip_strength = next(
+                    (inputs[ck + suffix] for ck in _CLIP_STRENGTH_INPUTS if ck + suffix in inputs),
+                    None,
+                )
+                clip_num = run_record._number(clip_strength)
+                if clip_num is not None and clip_num != 0.0:
+                    _add(value)
+        elif is_lora_key and isinstance(value, (dict, list, tuple, str)):
+            recognized = True
+            if isinstance(value, dict) and isinstance(value.get("__value__"), (list, tuple)):
+                rows = value["__value__"]
+            elif isinstance(value, (list, tuple)):
+                rows = value
+            elif isinstance(value, dict):
+                rows = [value]
+            else:
+                rows = ()
+            for row in rows:
+                if isinstance(row, dict):
+                    if any(not row.get(flag, True) or row.get(flag) == "Off" for flag in run_record._LORA_SWITCH_KEYS):
+                        continue
+                    clip_strength = next((row[ck] for ck in _CLIP_STRENGTH_INPUTS if ck in row), None)
+                    clip_num = run_record._number(clip_strength)
+                    if clip_num is not None and clip_num != 0.0:
+                        raw_name = next(
+                            (row[nk] for nk in run_record._LORA_NAME_KEYS if isinstance(row.get(nk), str)),
+                            None,
+                        )
+                        _add(raw_name)
+                elif isinstance(row, (list, tuple)) and len(row) >= 3 and isinstance(row[0], str):
+                    clip_num = run_record._number(row[2])
+                    if clip_num is not None and clip_num != 0.0:
+                        _add(row[0])
+    return recognized, names
+
+
+def _resolve_static_lora_stack_names(dynprompt, start_node_id: str) -> list[str] | None:
+    """Statically resolve LoRA filenames from an upstream `LORA_STACK` chain in `dynprompt`.
+
+    Returns an ordered deduplicated list of LoRA filenames, or `None` if any upstream node in
+    the stack chain cannot be statically resolved.
+    """
+    visited: set[str] = set()
+    stack = [str(start_node_id)]
+    names: list[str] = []
+    seen_names: set[str] = set()
+
+    while stack:
+        nid = stack.pop()
+        if nid in visited:
+            return None
+        visited.add(nid)
+        if not dynprompt.has_node(nid):
+            return None
+        node = dynprompt.get_node(nid)
+        if not isinstance(node, dict):
+            return None
+        inputs = node.get("inputs")
+        if not isinstance(inputs, dict):
+            return None
+
+        chained_links: list[str] = []
+        for key, value in inputs.items():
+            if continuity_resolution.is_link(value):
+                if _is_lora_stack_link_key(key):
+                    chained_links.append(str(value[0]))
+                else:
+                    return None
+
+        recognized, node_names = _extract_static_lora_names_from_inputs(inputs, node.get("class_type"))
+        if not recognized and not chained_links:
+            return None
+        for name in node_names:
+            if name not in seen_names:
+                seen_names.add(name)
+                names.append(name)
+        for linked_id in reversed(chained_links):
+            stack.append(linked_id)
+
+    return names
+
+
+def _lookup_dynprompt_node(dynprompt, unique_id):
+    if dynprompt is None or unique_id is None:
+        return None
+    str_id = str(unique_id)
+    if dynprompt.has_node(str_id):
+        return dynprompt.get_node(str_id)
+    if unique_id != str_id and dynprompt.has_node(unique_id):
+        return dynprompt.get_node(unique_id)
+    return None
 
 
 class H3C_ContinuationModel(io.ComfyNode):
@@ -541,6 +691,43 @@ class H3C_ContinuationModel(io.ComfyNode):
             ],
             outputs=[io.Model.Output(display_name="model")],
         )
+
+    @classmethod
+    def validate_inputs(cls, stg_scale=None, stg_mode=None, stg_start=None, stg_end=None,
+                        seam_lora_strength=None, seam_lora_scoped=None, **kwargs):
+        from . import continuity_stg
+        scoped_err = (
+            f"H3 Continuation Model: seam_lora_scoped must be a boolean; got {seam_lora_scoped!r}."
+            if seam_lora_scoped is not None and not isinstance(seam_lora_scoped, bool)
+            else None
+        )
+        return validation.first_error(
+            validation.validate_float_range(
+                stg_scale, label="stg_scale", min_value=0.0, max_value=5.0,
+                node="H3 Continuation Model",
+            ),
+            validation.validate_choice(
+                stg_mode, continuity_stg.STG_MODES, label="stg_mode",
+                node="H3 Continuation Model",
+            ),
+            validation.validate_float_range(
+                stg_start, label="stg_start", min_value=0.0, max_value=1.0,
+                node="H3 Continuation Model",
+            ),
+            validation.validate_float_range(
+                stg_end, label="stg_end", min_value=0.0, max_value=1.0,
+                node="H3 Continuation Model",
+            ),
+            validation.validate_float_range(
+                seam_lora_strength, label="seam_lora_strength", min_value=0.0, max_value=2.0,
+                node="H3 Continuation Model",
+            ),
+            scoped_err,
+        )
+
+    @classmethod
+    def fingerprint_inputs(cls, seam_lora_strength=0.0, **kwargs):
+        return _seam_lora_fingerprint(seam_lora_strength)
 
     @classmethod
     def execute(
@@ -750,7 +937,75 @@ class H3C_ClipLoraRouter(io.ComfyNode):
                 io.Model.Output(display_name="model"),
                 io.Clip.Output(display_name="clip"),
             ],
+            hidden=[io.Hidden.dynprompt, io.Hidden.unique_id],
         )
+
+    @classmethod
+    def validate_inputs(cls, seam_lora_strength=None, seam_lora_scoped=None, **kwargs):
+        scoped_err = (
+            f"H3 Clip LoRA Router: seam_lora_scoped must be a boolean; got {seam_lora_scoped!r}."
+            if seam_lora_scoped is not None and not isinstance(seam_lora_scoped, bool)
+            else None
+        )
+        return validation.first_error(
+            validation.validate_float_range(
+                seam_lora_strength, label="seam_lora_strength", min_value=0.0, max_value=2.0,
+                node="H3 Clip LoRA Router",
+            ),
+            scoped_err,
+        )
+
+    @classmethod
+    def fingerprint_inputs(cls, lora_stack=_UNSET, seam_lora_strength=0.0, **kwargs):
+        def _compute():
+            seam_stamp = _seam_lora_fingerprint(seam_lora_strength)
+            if isinstance(seam_stamp, float) and math.isnan(seam_stamp):
+                return float("nan")
+
+            hidden = getattr(cls, "hidden", None)
+            dynprompt = kwargs.get("dynprompt") if kwargs.get("dynprompt") is not None else getattr(hidden, "dynprompt", None)
+            unique_id = kwargs.get("unique_id") if kwargs.get("unique_id") is not None else getattr(hidden, "unique_id", None)
+            node = _lookup_dynprompt_node(dynprompt, unique_id)
+
+            lora_names: list[str] = []
+            if node is not None and isinstance(node.get("inputs"), dict):
+                stack_input = node["inputs"].get("lora_stack")
+                if stack_input is None:
+                    lora_names = []
+                elif continuity_resolution.is_link(stack_input):
+                    resolved = _resolve_static_lora_stack_names(dynprompt, str(stack_input[0]))
+                    if resolved is None:
+                        return float("nan")
+                    lora_names = resolved
+                elif isinstance(stack_input, (list, tuple)):
+                    seen: set[str] = set()
+                    for name, _sm, _sc in _iter_router_loras(lora_stack=stack_input):
+                        if name not in seen:
+                            seen.add(name)
+                            lora_names.append(name)
+                else:
+                    return float("nan")
+            else:
+                if lora_stack is _UNSET:
+                    lora_names = []
+                elif lora_stack is None or continuity_resolution.is_link(lora_stack):
+                    return float("nan")
+                elif isinstance(lora_stack, (list, tuple)):
+                    seen = set()
+                    for name, _sm, _sc in _iter_router_loras(lora_stack=lora_stack):
+                        if name not in seen:
+                            seen.add(name)
+                            lora_names.append(name)
+                else:
+                    return float("nan")
+
+            stack_stamps = tuple(
+                (name, disk_cache.weight_fingerprint(name, ("loras",)))
+                for name in lora_names
+            )
+            return (seam_stamp, stack_stamps)
+
+        return validation.safe_fingerprint(_compute)
 
     @classmethod
     def execute(cls, model, segment, clip=None, continuation_model=None, lora_stack=None,
@@ -863,8 +1118,9 @@ class H3C_SaveSegment(io.ComfyNode):
         )
 
     @classmethod
-    def check_lazy_status(cls, segment, latent, fps, write_full_video, crf, images=_UNCONNECTED, audio=_UNCONNECTED,
-                          description="", color_space="sRGB", codec="H.264", guide_frames=_UNCONNECTED):
+    def check_lazy_status(cls, segment=None, latent=None, fps=None, write_full_video=None, crf=None,
+                          images=_UNCONNECTED, audio=_UNCONNECTED, description="", color_space="sRGB",
+                          codec="H.264", guide_frames=_UNCONNECTED, **kwargs):
         """Request only connected, unevaluated lazy inputs required by this run.
 
         ComfyUI passes `None` for connected-but-unevaluated lazy inputs and omits unconnected optional inputs.
@@ -1670,50 +1926,53 @@ class H3C_SaveSegment(io.ComfyNode):
             if segment.box_order is not None:
                 store.align(manifest, segment.box_order)
 
-            # Stage waveform and video copy BEFORE archiving box_id/patches so returning base_entry never moves
-            # source files out from under us or leaves manifest desynced on error.
+            # Stage waveform, video copy, and base _overlap.mp4 BEFORE archiving box_id/patches so returning
+            # base_entry never moves source files out from under us or leaves manifest desynced on error.
+            flatten_meta = record.get("flatten_meta") if isinstance(record.get("flatten_meta"), dict) else {}
+            out_ctx = int(flatten_meta.get("context_frames", segment.context_frames) or 0)
+            out_played = int(record.get("played") or max(1, frames - out_ctx))
             stack_stem = record.get("stack_stem")
             stack_video = record.get("stack_video")
+            stack_dir = flatten_meta.get("stack_dir") or folder
+            audio_dir = flatten_meta.get("audio_dir") or folder
+            audio_entry = flatten_meta.get("audio_entry") if isinstance(flatten_meta.get("audio_entry"), dict) else {}
             if waveform is None and stack_stem:
                 stack_stub = {"stem": stack_stem}
-                if store.has_segment_latents(folder, stack_stub):
-                    from . import takes
-                    raw_wave = store.load_waveform(folder, stack_stub)
-                    stack_meta = takes.read_entry(os.path.join(folder, stack_stem + ".safetensors")) or {}
-                    sample_rate = stack_meta.get("audio_sample_rate")
-                    if raw_wave is not None and sample_rate:
-                        if int(stack_meta.get("context_frames") or 0) > 0:
-                            s_ctx = int(stack_meta["context_frames"])
-                            vis = int(record.get("played") or store.played_frames(stack_meta))
-                            p0 = timing.sample_at_frame(s_ctx, int(sample_rate))
-                            want = timing.sample_at_frame(vis, int(sample_rate))
-                            raw_wave = raw_wave[:, p0:p0 + want]
-                            if raw_wave.shape[1] < want:
-                                raw_wave = torch.nn.functional.pad(raw_wave, (0, want - raw_wave.shape[1]))
-                        waveform = raw_wave
+                if store.has_segment_latents(stack_dir, stack_stub):
+                    from . import flatten as flatten_mod, takes
+                    stack_meta = takes.read_entry(os.path.join(stack_dir, stack_stem + ".safetensors")) or {}
+                    stack_meta = {**stack_meta, "stem": stack_stem}
+                    built_wave, built_sr = flatten_mod._build_flattened_waveform(
+                        folder, stack_dir, stack_meta, audio_dir, audio_entry, out_ctx, out_played
+                    )
+                    if built_wave is not None and built_sr:
+                        waveform, sample_rate = built_wave, built_sr
 
             staged_mp4 = None
+            staged_overlap = None
             staged_first_rgb = None
             staged_last_rgb = None
-            if images is None and isinstance(stack_video, dict) and stack_video.get("file"):
-                src_mp4 = os.path.join(folder, stack_video["file"])
-                if not os.path.isfile(src_mp4):
-                    raise ValueError(f"H3 Save Segment: flattened stack video {stack_video['file']!r} is missing")
-                fd, staged_mp4 = tempfile.mkstemp(dir=folder, prefix=".h3c_flatten_", suffix=".tmp.mp4")
-                os.close(fd)
-                try:
+            overlap_src = flatten_meta.get("overlap_source")
+            overlap_meta = flatten_meta.get("overlap_meta")
+            try:
+                if images is None and isinstance(stack_video, dict) and stack_video.get("file"):
+                    src_mp4 = os.path.join(stack_dir, stack_video["file"])
+                    if not os.path.isfile(src_mp4):
+                        raise ValueError(f"H3 Save Segment: flattened stack video {stack_video['file']!r} is missing")
+                    fd, staged_mp4 = tempfile.mkstemp(dir=folder, prefix=".h3c_flatten_", suffix=".tmp.mp4")
+                    os.close(fd)
                     shutil.copy2(src_mp4, staged_mp4)
                     frame_total = int(stack_video.get("frames") or record.get("played") or frames)
                     last_idx = max(0, frame_total - 1)
                     edge_frames = media.read_frames(staged_mp4, [0, last_idx])
                     staged_first_rgb = edge_frames[0]
                     staged_last_rgb = edge_frames[last_idx]
-                except BaseException:
-                    if os.path.exists(staged_mp4):
-                        os.remove(staged_mp4)
-                    raise
 
-            try:
+                if out_ctx > 0 and isinstance(overlap_src, str) and os.path.isfile(overlap_src):
+                    ofd, staged_overlap = tempfile.mkstemp(dir=folder, prefix=".h3c_flatten_overlap_", suffix=".tmp.mp4")
+                    os.close(ofd)
+                    shutil.copy2(overlap_src, staged_overlap)
+
                 archived = store.archive_box(folder, manifest, box_id, now)
                 patch_ids = set(record.get("patch_ids") or [])
                 if patch_ids and manifest.get("patches"):
@@ -1734,8 +1993,8 @@ class H3C_SaveSegment(io.ComfyNode):
                     "index": sequence.index,
                     "stem": new_stem,
                     "frames": frames,
-                    "context_frames": 0,
-                    "carried_audio": False,
+                    "context_frames": out_ctx,
+                    "carried_audio": bool(out_ctx > 0 and flatten_meta.get("carried_audio")),
                     "latent_width": width,
                     "latent_height": height,
                     "video": None,
@@ -1744,6 +2003,10 @@ class H3C_SaveSegment(io.ComfyNode):
                     "created": created,
                     "timeline": {key: value for key, value in record.items() if key not in UNSAVED},
                 }
+                if out_ctx > 0 and flatten_meta.get("carried_from"):
+                    entry["carried_from"] = flatten_meta["carried_from"]
+                if out_ctx > 0 and flatten_meta.get("audio_pin") is not None:
+                    entry["audio_pin"] = copy.deepcopy(flatten_meta["audio_pin"])
                 if "played" in record and record["played"] is not None:
                     entry["played"] = int(record["played"])
 
@@ -1757,7 +2020,22 @@ class H3C_SaveSegment(io.ComfyNode):
                     staged_mp4 = None
                     store.save_first_frame(folder, entry, torch.from_numpy(staged_first_rgb.astype("float32") / 255.0))
                     store.save_last_frame(folder, entry, torch.from_numpy(staged_last_rgb.astype("float32") / 255.0))
-                    entry["video"] = {**stack_video, "file": dst_file}
+                    entry["video"] = {k: v for k, v in stack_video.items() if k != "overlap"} | {"file": dst_file}
+
+                if staged_overlap is not None and isinstance(entry.get("video"), dict):
+                    dst_overlap_file = new_stem + store.OVERLAP_SUFFIX
+                    dst_overlap_path = os.path.join(folder, dst_overlap_file)
+                    os.replace(staged_overlap, dst_overlap_path)
+                    staged_overlap = None
+                    if isinstance(overlap_meta, dict):
+                        entry["video"]["overlap"] = {**overlap_meta, "file": dst_overlap_file}
+                    else:
+                        entry["video"]["overlap"] = {
+                            "file": dst_overlap_file,
+                            "fps": entry["video"].get("fps") or timing.FPS,
+                            "color_space": entry["video"].get("color_space") or "sRGB",
+                            "codec": entry["video"].get("codec") or "H.264",
+                        }
 
                 store.save_segment(folder, entry, video, audio_latent, waveform)
                 manifest["segments"].append(entry)
@@ -1766,6 +2044,8 @@ class H3C_SaveSegment(io.ComfyNode):
             finally:
                 if staged_mp4 and os.path.exists(staged_mp4):
                     os.remove(staged_mp4)
+                if staged_overlap and os.path.exists(staged_overlap):
+                    os.remove(staged_overlap)
 
             played = store.played_frames(entry)
             info = (f"Flattened clip {sequence.index} of '{sequence.name}' into native segment {new_stem}: "
@@ -2070,6 +2350,116 @@ def ordered_parts(manifest, spliced=(), replaced=(), *, timeline=None, loop_trim
     return parts
 
 
+def _slice_parts_to_range(parts, in_frame, out_frame):
+    """Slice a list of `(entry, first, count, inserted[, label])` parts to `[in_frame, out_frame)`."""
+    total_frames = sum(part[2] for part in parts)
+    if out_frame > total_frames:
+        raise ValueError(
+            f"Export range out_frame ({out_frame}) exceeds timeline length ({total_frames} frames)."
+        )
+    sliced = []
+    cursor = 0
+    for part in parts:
+        entry, first, count, inserted = part[:4]
+        label = part[4] if len(part) > 4 else f"segment {entry['index'] if isinstance(entry, dict) and 'index' in entry else '?'}"
+        part_end = cursor + count
+        lo = max(in_frame, cursor)
+        hi = min(out_frame, part_end)
+        if hi > lo:
+            if entry is None or not entry.get("video"):
+                raise ValueError(
+                    f"Cannot export range [{in_frame}, {out_frame}): {label} has no saved frames."
+                )
+            sliced.append((entry, first + (lo - cursor), hi - lo, inserted))
+        cursor = part_end
+    if not sliced:
+        raise ValueError(f"Export range [{in_frame}, {out_frame}) contains no frames.")
+    return sliced
+
+
+def _leading_movie_frames(parts, in_frame):
+    """Count non-inserted Timeline movie frames strictly preceding `in_frame` in `parts`."""
+    movie = 0
+    cursor = 0
+    for part in parts:
+        count, inserted = part[2], part[3]
+        part_end = cursor + count
+        if cursor >= in_frame:
+            break
+        if not inserted:
+            movie += min(in_frame, part_end) - cursor
+        cursor = part_end
+    return movie
+
+
+def _virtual_parts_for_range(manifest, spliced, replaced, *, timeline=None, layout_spliced=None):
+    """Build full-timeline virtual parts for range slicing, preserving earlier inserting-bridge durations."""
+    spliced_for_layout = spliced if layout_spliced is None else layout_spliced
+    if timeline is None:
+        return ordered_parts(manifest, spliced_for_layout, replaced, timeline=None, loop_trim=False)
+    from . import timeline as rules
+
+    segments = manifest["segments"]
+    by_box = {(entry.get("timeline") or {}).get("box"): entry for entry in segments}
+    by_index = {entry["index"]: entry for entry in segments if "index" in entry}
+    inserting = [entry for entry in spliced_for_layout if (entry.get("timeline") or {}).get("mode", "insert") != "edit"]
+    editing = [entry for entry in spliced if (entry.get("timeline") or {}).get("mode") == "edit"]
+    leading = {entry["box"]: entry for entry in inserting}
+    all_replacing = [*editing, *replaced]
+    candidates = {entry["box"]: entry for entry in all_replacing}
+    box_indices = {box.id: idx for idx, box in enumerate(timeline.boxes)}
+    cuts = {}
+    for candidate in all_replacing:
+        after_idx = box_indices.get(candidate["box"])
+        if after_idx is None:
+            continue
+        before_idx = rules.previous_index(timeline, after_idx)
+        if before_idx is None:
+            label = candidate.get("candidate") or candidate.get("box")
+            raise ValueError(f"H3 Timeline: replacement {label} has no saved boxes on both sides")
+        record = candidate["timeline"]
+        cuts[after_idx] = (record["right"], cuts.get(after_idx, (0, 0))[1])
+        cuts[before_idx] = (cuts.get(before_idx, (0, 0))[0], record["left"])
+    ti_list = getattr(timeline, "trim_in", None) or []
+    to_list = getattr(timeline, "trim_out", None) or []
+    virtual_parts = []
+    for b_idx, box in enumerate(timeline.boxes):
+        box_id = box.id
+        entry = by_box.get(box_id) or by_index.get(b_idx + 1)
+        if box_id in leading:
+            virtual_parts.append((leading[box_id], 0, store.played_frames(leading[box_id]), True, f"bridge before {box_id}"))
+        if box_id in candidates:
+            virtual_parts.append((candidates[box_id], 0, store.played_frames(candidates[box_id]), False, f"bridge before {box_id}"))
+        start, end = cuts.get(b_idx, (0, 0))
+        if entry is not None:
+            total_played = store.played_frames(entry)
+            trim_in = 0
+            trim_end = total_played
+            if "stack" not in entry:
+                if b_idx < len(ti_list) and ti_list[b_idx]:
+                    trim_in = int(ti_list[b_idx])
+                if b_idx < len(to_list) and to_list[b_idx] is not None:
+                    trim_end = min(total_played, int(to_list[b_idx]))
+            first = trim_in + start
+            count = (trim_end - trim_in) - start - end
+            if count < 1:
+                raise ValueError(f"H3 Timeline: replacements leave no frame of segment {entry['index']}")
+            virtual_parts.append((entry, first, count, False, f"clip {b_idx + 1} ({box_id})"))
+        else:
+            vis = max(0, rules.visible_frames(timeline, b_idx) - start - end)
+            if vis > 0:
+                virtual_parts.append((None, 0, vis, False, f"clip {b_idx + 1} ({box_id})"))
+    return virtual_parts
+
+
+def _ordered_parts_for_range(manifest, spliced, replaced, in_frame, out_frame, *, timeline=None, layout_spliced=None):
+    """Build ordered video/audio parts sliced to `[in_frame, out_frame)`, allowing unrendered boxes outside the range."""
+    virtual_parts = _virtual_parts_for_range(
+        manifest, spliced, replaced, timeline=timeline, layout_spliced=layout_spliced
+    )
+    return _slice_parts_to_range(virtual_parts, in_frame, out_frame)
+
+
 def _entry_trim_bounds(entry, box_id, timeline=None, box_indices=None):
     """(base_in, visible_frames) for `entry` in its clip's local frame coordinates."""
     if "stack" in entry:
@@ -2126,7 +2516,7 @@ def audio_parts(manifest, ordered, *, timeline=None):
     return result
 
 
-def _soundtrack_audio(folder, soundtrack, parts, ordered, *, loop_wrap=False):
+def _soundtrack_audio(folder, soundtrack, parts, ordered, *, loop_wrap=False, movie_offset=0):
     """The `soundtrack` clips over `ordered`'s `audio_parts`, with each inserted bridge's own audio over the bridge: a
     bridge pushes the clips, so the box after it starts with the sound it has on the Timeline."""
     heard = []
@@ -2135,11 +2525,11 @@ def _soundtrack_audio(folder, soundtrack, parts, ordered, *, loop_wrap=False):
             part = {**part, "own": media.entry_audio_window(entry, first, count, store.load_waveform(folder, entry),
                                                             entry["audio_sample_rate"])}
         heard.append(part)
-    return audio_tracks.soundtrack_audio(soundtrack, heard, loop_wrap=loop_wrap)
+    return audio_tracks.soundtrack_audio(soundtrack, heard, loop_wrap=loop_wrap, movie_offset=movie_offset)
 
 
 def _assemble_routed_audio(folder, soundtrack, parts_for_soundtrack, ordered, *, loop_wrap=False, manifest=None,
-                           timeline=None, delivery=None):
+                           timeline=None, delivery=None, movie_offset=0, loudness_report=None):
     """Assemble final audio according to `delivery['audio_routing']` (`replace`, `mix`, `generated_only`),
     returning `(final_audio, generated_audio, soundtrack_slot_audios)`."""
     spec = delivery or {}
@@ -2158,9 +2548,11 @@ def _assemble_routed_audio(folder, soundtrack, parts_for_soundtrack, ordered, *,
     slot_audios = {}
     if need_st:
         parts = parts_for_soundtrack if parts_for_soundtrack is not None else audio_parts(manifest, ordered, timeline=timeline)
-        st_audio = _soundtrack_audio(folder, soundtrack, parts, ordered, loop_wrap=loop_wrap)
+        st_audio = _soundtrack_audio(folder, soundtrack, parts, ordered, loop_wrap=loop_wrap, movie_offset=movie_offset)
         if need_stems:
-            slot_audios = audio_tracks.soundtrack_slot_audios(soundtrack, parts, loop_wrap=loop_wrap)
+            slot_audios = audio_tracks.soundtrack_slot_audios(
+                soundtrack, parts, loop_wrap=loop_wrap, movie_offset=movie_offset
+            )
     final_audio = media.mix_audio_buses(
         gen_audio,
         st_audio,
@@ -2168,6 +2560,9 @@ def _assemble_routed_audio(folder, soundtrack, parts_for_soundtrack, ordered, *,
         generated_gain_db=gen_gain,
         soundtrack_gain_db=st_gain,
         clip_protect=clip_protect,
+        loudness_target_lufs=spec.get("loudness_target_lufs"),
+        loudness_preset=spec.get("loudness_preset", "off"),
+        loudness_report=loudness_report,
     )
     return final_audio, gen_audio, slot_audios
 
@@ -2349,7 +2744,7 @@ def write_previews(folder, manifest, candidate, crf, spliced=(), soundtrack=()):
 def rebuild_full_video(folder, name, manifest, crf, spliced=(), soundtrack=(), *, managed_owner=None, replaced=(),
                        background=False, kind="full", restack=None, blend_seams=None, preset=None, loop_trim=False,
                        timeline=None, mastering=None, color_match=None, loudness_preset=None, declick_seams=None,
-                       balance_clips=None, delivery=None, check_cancel=None):
+                       balance_clips=None, delivery=None, check_cancel=None, layout_spliced=None):
     """Joins the saved segments, each `spliced` bridge before the segment of its box and each `replaced` candidate in
     place of the frames it covers. With `soundtrack` clips (`audio_tracks.marked`), it routes audio according to
     `delivery['audio_routing']` (`replace`, `mix`, or `generated_only`).
@@ -2410,12 +2805,12 @@ def rebuild_full_video(folder, name, manifest, crf, spliced=(), soundtrack=(), *
             plan, note = _plan_full_video(folder, name, manifest, effective_crf, spliced, soundtrack, replaced,
                                           defer_audio=True, blend_seams=blend_seams, preset=preset,
                                           loop_trim=effective_loop_trim, timeline=timeline, mastering=mastering_opts,
-                                          delivery=spec)
+                                          delivery=spec, layout_spliced=layout_spliced)
         else:
             plan, note = _plan_full_video(folder, name, manifest, effective_crf, spliced, soundtrack, replaced,
                                           blend_seams=blend_seams, preset=preset,
                                           loop_trim=effective_loop_trim, timeline=timeline, mastering=mastering_opts,
-                                          delivery=spec)
+                                          delivery=spec, layout_spliced=layout_spliced)
         if plan is not None:
             plan["kind"] = kind if spec.get("is_default_mp4", True) else "delivery"
             plan["restack"] = restack
@@ -2512,17 +2907,30 @@ def _notify(name):
 
 
 def _plan_full_video(folder, name, manifest, crf, spliced, soundtrack, replaced, *, defer_audio=False,
-                     blend_seams=True, preset="medium", loop_trim=False, timeline=None, mastering=None, delivery=None):
+                     blend_seams=True, preset="medium", loop_trim=False, timeline=None, mastering=None, delivery=None,
+                     layout_spliced=None):
     """(what to encode, None), or (None, why the full video can't be built). Holds no files open."""
-    from . import sequence_mastering
+    from . import sequence_mastering, subtitles as _subtitles
     mastering_opts = sequence_mastering.normalize_options(mastering)
+    active_bridge_ids = {
+        e["box"]
+        for e in (layout_spliced if layout_spliced is not None else spliced)
+        if isinstance(e, dict) and e.get("box")
+    }
     spec = delivery or media.resolve_delivery_spec(None, default_crf=crf, check_available=False)
+    spec = _subtitles.attach_subtitle_digest(spec, timeline, active_bridges=active_bridge_ids)
     dkey = media.delivery_fingerprint_key(spec)
+    in_frame = spec.get("in_frame")
+    out_frame = spec.get("out_frame")
+    has_range = in_frame is not None and out_frame is not None
+    if has_range:
+        loop_trim = False
     segments = manifest["segments"]
-    if not segments:
+    if not segments and not (has_range and spliced):
         return None, "Full video not rebuilt: no segments are saved."
-    if [e["index"] for e in segments] != list(range(1, len(segments) + 1)):
-        return None, "Full video not rebuilt: generate the missing earlier boxes first."
+    if not (has_range and timeline is not None):
+        if [e["index"] for e in segments] != list(range(1, len(segments) + 1)):
+            return None, "Full video not rebuilt: generate the missing earlier boxes first."
     missing = [str(e["index"]) for e in segments if not e.get("video")]
     if missing:
         return None, (f"Full video not rebuilt: {_plural(len(missing), 'segment')} {', '.join(missing)} "
@@ -2543,7 +2951,15 @@ def _plan_full_video(folder, name, manifest, crf, spliced, soundtrack, replaced,
                                                             blend_seams=True, loop_trim=loop_trim,
                                                             cut_transitions=ct_fp, delivery_key=dkey))
     try:
-        ordered = ordered_parts(manifest, spliced, replaced, timeline=timeline, loop_trim=loop_trim)
+        if has_range:
+            virtual_parts = _virtual_parts_for_range(
+                manifest, spliced, replaced, timeline=timeline, layout_spliced=layout_spliced
+            )
+            ordered = _slice_parts_to_range(virtual_parts, in_frame, out_frame)
+            movie_offset = _leading_movie_frames(virtual_parts, in_frame)
+        else:
+            ordered = ordered_parts(manifest, spliced, replaced, timeline=timeline, loop_trim=loop_trim)
+            movie_offset = 0
     except ValueError as error:
         return None, _not_rebuilt(error)
     raw_seams = _video_seams(folder, ordered)
@@ -2553,6 +2969,7 @@ def _plan_full_video(folder, name, manifest, crf, spliced, soundtrack, replaced,
     deferred_audio = None
     gen_audio = None
     slot_audios = {}
+    loudness_report = {}
     if defer_audio:
         audio = None
         deferred_audio = (
@@ -2561,6 +2978,7 @@ def _plan_full_video(folder, name, manifest, crf, spliced, soundtrack, replaced,
             copy.deepcopy(ordered),
             copy.deepcopy(manifest),
             timeline,
+            movie_offset,
         )
     else:
         try:
@@ -2573,6 +2991,8 @@ def _plan_full_video(folder, name, manifest, crf, spliced, soundtrack, replaced,
                 manifest=manifest,
                 timeline=timeline,
                 delivery=spec,
+                movie_offset=movie_offset,
+                loudness_report=loudness_report,
             )
         except ValueError as error:
             return None, _not_rebuilt(error)
@@ -2600,6 +3020,7 @@ def _plan_full_video(folder, name, manifest, crf, spliced, soundtrack, replaced,
         transitions=raw_transitions if has_active_transitions else None,
     )
     return {"folder": folder, "name": name, "manifest": manifest, "segments": copy.deepcopy(segments),
+            "segment_indices": [seg["index"] for seg in segments] if has_range else None,
             "bridges": [copy.deepcopy(entry) for entry in [*spliced, *replaced]], "sources": sources,
             "fingerprint": fingerprint, "master_fingerprint": master_fingerprint,
             "build_fingerprint": sequence_mastering.cache_tag(fingerprint, mastering_opts),
@@ -2607,13 +3028,14 @@ def _plan_full_video(folder, name, manifest, crf, spliced, soundtrack, replaced,
             "has_soundtrack": bool(soundtrack), "ordered": copy.deepcopy(ordered), "timeline": timeline,
             "blend_seams": blend_seams, "preset": preset, "has_active_seams": has_active_seams,
             "has_active_transitions": has_active_transitions, "cut_transitions": ct_fp,
-            "loop_trim": bool(loop_trim), "delivery": spec,
+            "loop_trim": bool(loop_trim), "delivery": spec, "timeline": timeline,
+            "active_bridges": active_bridge_ids,
             "windows": _video_windows(folder, ordered),
             "seam_boundaries": seam_boundaries,
             "seams": raw_seams if blend_seams else None,
             "transitions": raw_transitions if has_active_transitions else None,
             "audio": audio, "_generated_audio": gen_audio, "_slot_audios": slot_audios,
-            "_deferred_audio": deferred_audio,
+            "_deferred_audio": deferred_audio, "_loudness_report": loudness_report,
             "crf": crf, "heard": audio_tracks.named(soundtrack) if soundtrack else ""}, ""
 
 
@@ -2623,6 +3045,17 @@ def _kept_manifest_stems(manifest):
     for record in (manifest or {}).values():
         if isinstance(record, dict):
             for item in record.get("stems") or ():
+                if isinstance(item, dict) and item.get("file"):
+                    kept.add(item["file"])
+    return kept
+
+
+def _kept_manifest_subtitles(manifest):
+    """Return the set of paired subtitle sidecar filenames referenced by manifest video records."""
+    kept = set()
+    for record in (manifest or {}).values():
+        if isinstance(record, dict):
+            for item in record.get("subtitles") or ():
                 if isinstance(item, dict) and item.get("file"):
                     kept.add(item["file"])
     return kept
@@ -2638,6 +3071,22 @@ def _prune_video_stem_files(folder, name, keep_files=()):
         return
     for file in entries:
         if file not in keep and file.endswith((".wav", ".flac")) and pattern.match(file):
+            try:
+                os.remove(os.path.join(folder, file))
+            except OSError:
+                pass
+
+
+def _prune_video_subtitle_files(folder, name, keep_files=()):
+    """Remove superseded paired `{name}_{fp8}.srt`/`.vtt` files not in `keep_files`."""
+    pattern = re.compile(rf"^{re.escape(name)}_[0-9a-f]{{8}}\.(?:srt|vtt)$")
+    keep = set(keep_files)
+    try:
+        entries = os.listdir(folder)
+    except OSError:
+        return
+    for file in entries:
+        if file not in keep and pattern.match(file):
             try:
                 os.remove(os.path.join(folder, file))
             except OSError:
@@ -2677,11 +3126,13 @@ def _finish_full_video(plan):
     audio = plan["audio"]
     gen_audio = plan.get("_generated_audio")
     slot_audios = plan.get("_slot_audios") or {}
+    loudness_report = dict(plan.get("_loudness_report") or {})
     deferred = plan.get("_deferred_audio")
     if audio is None and deferred is not None:
         soundtrack, parts_for_soundtrack, ordered = deferred[:3]
         deferred_manifest = deferred[3] if len(deferred) > 3 else plan.get("manifest")
         deferred_timeline = deferred[4] if len(deferred) > 4 else None
+        deferred_movie_offset = deferred[5] if len(deferred) > 5 else 0
         try:
             audio, gen_audio, slot_audios = _assemble_routed_audio(
                 folder,
@@ -2692,6 +3143,8 @@ def _finish_full_video(plan):
                 manifest=deferred_manifest,
                 timeline=deferred_timeline,
                 delivery=spec,
+                movie_offset=deferred_movie_offset,
+                loudness_report=loudness_report,
             )
         except ValueError as error:
             return _not_rebuilt(error)
@@ -2707,6 +3160,15 @@ def _finish_full_video(plan):
                 seam_samples=seam_samples,
                 clip_spans=clip_spans,
             )
+    from . import subtitles as _subtitles
+    caption_renderer = (
+        _subtitles.make_burn_in_renderer(
+            plan.get("timeline"),
+            spec,
+            active_bridges=plan.get("active_bridges"),
+        )
+        if spec.get("burn_in_captions") else None
+    )
     stems = []
     if spec.get("export_stems"):
         stems = media.export_audio_stems(
@@ -2739,12 +3201,23 @@ def _finish_full_video(plan):
         kwargs["window_scenes"] = plan.get("window_scenes")
     if transitions and any(item is not None for item in transitions):
         kwargs["transitions"] = transitions
+    if caption_renderer is not None:
+        kwargs["caption_burn_in"] = caption_renderer
     if plan.get("check_cancel") is not None:
         kwargs["check_cancel"] = plan["check_cancel"]
     written, note = media.build_full_video(os.path.join(folder, f"{name}{suffix}"), plan["windows"], audio,
                                            plan["crf"], **kwargs)
     if written is None:
         return note
+    subtitles_out = []
+    if spec.get("export_subtitles") and plan.get("timeline") is not None:
+        subtitles_out = _subtitles.export_delivery_subtitles(
+            folder,
+            f"{name}_{plan['fingerprint'][:8]}",
+            plan["timeline"],
+            spec,
+            active_bridges=plan.get("active_bridges"),
+        )
     promoted = (kind == "draft" and spec.get("is_default_mp4", True) and report.get("copy") is True
                 and not plan.get("has_active_seams") and not plan.get("has_active_transitions")
                 and plan.get("master_fingerprint") is not None)
@@ -2754,22 +3227,30 @@ def _finish_full_video(plan):
     discarded_written = False
     record = None
     kept_stems = set()
+    kept_subtitles = set()
     with sequence_lock(folder):
         latest = store.load_manifest(folder)
         restack = plan.get("restack")
         view = restack(folder, latest, plan["crf"], make=False) if restack is not None else latest
-        joined = [entry for entry in view["segments"] if 1 <= entry["index"] <= len(plan["segments"])]
+        plan_indices = plan.get("segment_indices")
+        if plan_indices is not None:
+            index_set = set(plan_indices)
+            joined = [entry for entry in view["segments"] if entry["index"] in index_set]
+        else:
+            joined = [entry for entry in view["segments"] if 1 <= entry["index"] <= len(plan["segments"])]
         if (joined != plan["segments"] or store.full_video_fingerprint(
                 folder, {**view, "segments": joined}, plan["bridges"], plan["sources"],
                 blend_seams=verify_blend, loop_trim=loop_trim, cut_transitions=ct_fp, delivery_key=dkey) != expected_fp):
             discarded_written = True
             kept_stems = _kept_manifest_stems(latest)
+            kept_subtitles = _kept_manifest_subtitles(latest)
         elif kind == "draft" and store.current_full_video(
                 folder, {**view, "segments": joined}, plan["bridges"], plan["sources"],
                 key="full_video", blend_seams=True, loop_trim=loop_trim,
                 mastering=mastering_opts, cut_transitions=ct_fp) is not None:
             discarded_written = True
             kept_stems = _kept_manifest_stems(latest)
+            kept_subtitles = _kept_manifest_subtitles(latest)
             existing = latest["full_video"]["file"]
             try:
                 os.remove(written)
@@ -2777,6 +3258,12 @@ def _finish_full_video(plan):
                 pass
             for s in stems:
                 if isinstance(s, dict) and s.get("file") and s["file"] not in kept_stems:
+                    try:
+                        os.remove(os.path.join(folder, s["file"]))
+                    except OSError:
+                        pass
+            for s in subtitles_out:
+                if isinstance(s, dict) and s.get("file") and s["file"] not in kept_subtitles:
                     try:
                         os.remove(os.path.join(folder, s["file"]))
                     except OSError:
@@ -2797,8 +3284,12 @@ def _finish_full_video(plan):
                 record["boxes"] = len(plan["segments"])
             if not spec.get("is_default_mp4", True):
                 record["delivery"] = {k: v for k, v in spec.items() if k != "is_default_mp4"}
+            if loudness_report:
+                record["loudness"] = dict(loudness_report)
             if stems:
                 record["stems"] = [{k: v for k, v in s.items() if k != "path"} for s in stems]
+            if subtitles_out:
+                record["subtitles"] = [{k: v for k, v in s.items() if k != "path"} for s in subtitles_out]
             latest[key] = record
             pruned_superseded_master = False
             if key == "full_video":
@@ -2812,6 +3303,7 @@ def _finish_full_video(plan):
             store.write_manifest(folder, latest)
             plan["manifest"][key] = record
             kept_stems = _kept_manifest_stems(latest)
+            kept_subtitles = _kept_manifest_subtitles(latest)
     if discarded_written:
         try:
             os.remove(written)
@@ -2819,6 +3311,12 @@ def _finish_full_video(plan):
             pass
         for s in stems:
             if isinstance(s, dict) and s.get("file") and s["file"] not in kept_stems:
+                try:
+                    os.remove(os.path.join(folder, s["file"]))
+                except OSError:
+                    pass
+        for s in subtitles_out:
+            if isinstance(s, dict) and s.get("file") and s["file"] not in kept_subtitles:
                 try:
                     os.remove(os.path.join(folder, s["file"]))
                 except OSError:
@@ -2831,6 +3329,7 @@ def _finish_full_video(plan):
     elif pruned_superseded_master:
         _prune_video_files(folder, name, VIDEO_KINDS["full"][1], keep_file=None)
     _prune_video_stem_files(folder, name, keep_files=kept_stems)
+    _prune_video_subtitle_files(folder, name, keep_files=kept_subtitles)
     seam_boundaries = plan.get("seam_boundaries") or []
     if seam_boundaries:
         from . import export_seams

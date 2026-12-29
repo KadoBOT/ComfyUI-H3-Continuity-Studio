@@ -1,9 +1,9 @@
 // Studio pictures: files uploaded into the Timeline itself, in slots numbered after the node's 16 wired inputs,
 // with no last slot. Every picture list shows them through the host's connected(), and the node loads them with
 // ComfyUI's Load Image.
-import * as model from './h3c_timeline_model.mjs?v=0101151551f9';
-import { openImageLightbox } from './h3c_reference_pictures.mjs?v=d816e48a5865';
-import { decorateIcon, icon } from './h3c_icons.mjs?v=064c7fd982f8';
+import * as model from './h3c_timeline_model.mjs?v=0b030db7a153';
+import { openImageLightbox } from './h3c_reference_pictures.mjs?v=f0a33354b276';
+import { decorateIcon, icon } from './h3c_icons.mjs?v=e91c97b6efd3';
 
 const FIRST_SLOT = 17;
 const STYLE_ID = 'h3cq-style';
@@ -129,8 +129,8 @@ export function usedBy(state, slot) {
     || model.mentions(box.prompt).some((item) => item.name === slot) ? [index + 1] : []);
   if (!numbers.length) return '';
   const last = numbers.at(-1);
-  const boxes = numbers.length === 1 ? `Box ${last}` : numbers.length === 2 ? `Box ${numbers[0]} and box ${last}`
-    : `Boxes ${numbers.slice(0, -1).join(', ')} and ${last}`;
+  const boxes = numbers.length === 1 ? `Clip ${last}` : numbers.length === 2 ? `Clip ${numbers[0]} and clip ${last}`
+    : `Clips ${numbers.slice(0, -1).join(', ')} and ${last}`;
   return `${boxes} used @${slot}.`;
 }
 
@@ -274,7 +274,7 @@ export class PicturesPanel {
     const actions = el('div', 'h3ct-row');
     actions.append(add, this.input);
     const hint = el('p', this.problem ? 'h3ct-hint problem' : 'h3ct-hint',
-      this.note || 'Pictures saved in the Timeline work like connected ones, in any box.');
+      this.note || 'Pictures saved in the Timeline work like connected ones, in any clip.');
     hint.setAttribute('role', 'status');
     this.root.append(actions, hint);
     const refs = new Map(this.editor.host.connected().images.map((ref) => [ref.name, ref]));

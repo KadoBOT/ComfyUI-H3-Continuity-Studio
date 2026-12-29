@@ -1,16 +1,17 @@
 // The Box page's takes: the take in use and the saved takes of the selected box, then of the bridge before it, with
 // Play, Use and Delete, Delete other takes and Delete unusable takes in this sequence. Plain DOM without ComfyUI
 // imports; the editor's host sends the requests, and Play asks the Studio to show the take.
-import * as model from './h3c_timeline_model.mjs?v=0101151551f9';
+import * as model from './h3c_timeline_model.mjs?v=0b030db7a153';
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=e208a8947e2d';
-import {drawsSame, ensureFocusStyle, setText} from './h3c_dom.mjs?v=3674cfc74770';
-import {decorateIcon} from './h3c_icons.mjs?v=064c7fd982f8';
-import {applyTakeBoxPatch} from './h3c_video_import.mjs?v=73695410b006';
-import {canCompareTakes, openTakeCompare} from './h3c_take_compare.mjs?v=b0baa5f9bf20';
+import {drawsSame, ensureFocusStyle, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
+import {decorateIcon} from './h3c_icons.mjs?v=e91c97b6efd3';
+import {applyTakeBoxPatch} from './h3c_video_import.mjs?v=e88b75c968e8';
+import {canCompareTakes, openTakeCompare} from './h3c_take_compare.mjs?v=98d084078b53';
 
 export const MAX_TAKES = 6;
 const TAKES_URLS = {list: '/h3c/timeline/takes', use: '/h3c/timeline/takes/use', clear: '/h3c/timeline/takes/clear',
   reconcile: '/h3c/timeline/takes/reconcile', delete: '/h3c/timeline/takes/delete', rate: '/h3c/timeline/takes/rate'};
+const MUTATING_ACTIONS = new Set(['use', 'clear', 'delete', 'reconcile']);
 const STYLE_ID = 'h3ctk-style';
 const CSS = `
 .h3ctk-root { display: flex; flex-direction: column; gap: 7px; padding: 8px; min-width: 0;
@@ -152,7 +153,7 @@ function size(bytes) {
 export function fromText(carriedFrom, number, inUse) {
   const beforeNumber = Number.isInteger(inUse?.number) && inUse.number >= 1 ? inUse.number : (number >= 2 ? number - 1 : 0);
   if (!carriedFrom || beforeNumber < 1) return '';
-  return `from box ${beforeNumber}’s take of ${when(carriedFrom)}${inUse?.created === carriedFrom ? ' (in use)' : ''}`;
+  return `from clip ${beforeNumber}’s take of ${when(carriedFrom)}${inUse?.created === carriedFrom ? ' (in use)' : ''}`;
 }
 
 // "★★★★☆ · keeper", "tag: keeper" or '' for a take's rating (0-5) and tag.
@@ -205,8 +206,8 @@ export function followNote(state, followed) {
   const parts = (followed ?? []).flatMap((item) => {
     const number = state.boxes.findIndex((box) => box.id === (item.bridge ?? item.box)) + 1;
     if (!number) return [];
-    return [item.bridge != null ? `the take of the bridge before box ${number} rendered ${when(item.created)}`
-      : `box ${number}’s take rendered ${when(item.created)}`];
+    return [item.bridge != null ? `the take of the bridge before clip ${number} rendered ${when(item.created)}`
+      : `clip ${number}’s take rendered ${when(item.created)}`];
   });
   if (!parts.length) return '';
   return `Put back ${parts.length === 1 ? parts[0] : `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}`}.`;
@@ -218,14 +219,20 @@ export function reconcileMissingNote(state, missing) {
   if (!items.length) return '';
   const boxes = state?.boxes ?? [];
   const describe = (item) => {
-    const kind = item?.kind ?? (String(item?.key ?? '').startsWith('bridge:') ? 'bridge'
-      : String(item?.key ?? '').startsWith('patch:') ? 'patch' : 'box');
-    const id = item?.id ?? String(item?.key ?? '').replace(/^(bridge|patch|layer):/, '');
+    const rawKey = String(item?.key ?? '');
+    const kind = item?.kind ?? (rawKey.startsWith('bridge:') ? 'bridge'
+      : rawKey.startsWith('patch:') ? 'patch'
+      : rawKey.startsWith('layer:') ? 'layer' : 'box');
+    const id = item?.id ?? rawKey.replace(/^(bridge|patch|layer):/, '');
     const created = typeof item?.created === 'string' && item.created ? item.created : '';
     const stamp = created ? `${when(created)} (${created})` : 'unknown take';
     if (kind === 'bridge') {
       const idx = boxes.findIndex((box) => box.id === id);
       return `${idx >= 0 ? `bridge before clip ${idx + 1}` : `bridge ${id}`} take ${stamp}`;
+    }
+    if (kind === 'layer') {
+      const idx = boxes.findIndex((box) => (box?.layers ?? []).some((layer) => layer?.id === id));
+      return `${idx >= 0 ? `clip ${idx + 1} layer ${id}` : `layer ${id}`} take ${stamp}`;
     }
     if (kind === 'patch') return `patch ${id} take ${stamp}`;
     const idx = boxes.findIndex((box) => box.id === id);
@@ -246,6 +253,7 @@ export class TakesClient {
     this.pending = 0;
     this.inFlight = new Set();
     this.listInFlight = new Map();
+    this.mutationQueue = Promise.resolve();
   }
 
   statusBody(body) {
@@ -262,8 +270,16 @@ export class TakesClient {
   async send(action, body, {signal} = {}) {
     if (signal?.aborted) return {ok: false, aborted: true, error: 'Takes request cancelled.'};
     if (action === 'list') return this.sendList(body, signal);
+    const serialize = MUTATING_ACTIONS.has(action);
     this.pending += 1;
+    let release = null;
+    const previous = serialize ? this.mutationQueue : null;
+    if (serialize) {
+      this.mutationQueue = new Promise((resolve) => { release = resolve; });
+    }
     try {
+      if (previous) await previous;
+      if (signal?.aborted) return {ok: false, aborted: true, error: 'Takes request cancelled.'};
       await Promise.allSettled([...this.inFlight]);
       if (signal?.aborted) return {ok: false, aborted: true, error: 'Takes request cancelled.'};
       return await (signal ? this.post(TAKES_URLS[action], body, {signal}) : this.post(TAKES_URLS[action], body));
@@ -272,6 +288,7 @@ export class TakesClient {
       return {ok: false, error: `Takes unavailable: ${error?.message ?? error}`};
     } finally {
       this.pending -= 1;
+      release?.();
     }
   }
 
@@ -340,8 +357,9 @@ class Section {
     this.actions = el('div', 'h3ctk-head h3ctk-actions');
     this.actions.append(this.otherButton);
     if (this.kind === 'box') {
+      this.unusedButton = button('Delete unused takes in this sequence', '', () => panel.remove(this, {scope: 'unused'}));
       this.unusableButton = button('Delete unusable takes in this sequence', '', () => panel.remove(this, {scope: 'unusable'}));
-      this.actions.append(this.unusableButton);
+      this.actions.append(this.unusedButton, this.unusableButton);
     }
     this.confirmEl = el('div', 'h3ctk-confirm');
     this.askEl = el('span', 'h3ctk-ask');
@@ -360,7 +378,8 @@ class Section {
   // part: the list's {in_use, takes} for this section, {error} when the list failed, or null. off: why Use and the
   // deletes are off, or ''.
   show(part, off) {
-    this.root.hidden = !part || (!part.error && !part.in_use && !part.takes?.length && !this.note);
+    const showSequenceActions = this.kind === 'box' && this.panel.editor.host.projectAttached !== true;
+    this.root.hidden = !part || (!part.error && !part.in_use && !part.takes?.length && !this.note && !showSequenceActions);
     if (this.root.hidden) return;
     setText(this.titleEl, this.patch ? 'Patch takes' : this.bridge ? 'Bridge takes' : 'Clip takes');
     const canCmp = canCompareTakes(this, part);
@@ -412,7 +431,15 @@ class Section {
       if (details) inUseNodes.push(details);
     }
     this.inUseEl.hidden = !inUse;
-    const rows = (part.takes ?? []).map((take) => this.row(take, off, part.before, canCmp));
+    const boxId = this.panel.list?.box ?? this.panel.editor.box()?.id ?? null;
+    const boxObj = boxId ? this.panel.editor.state?.boxes?.find((b) => b.id === boxId) : this.panel.editor.box?.();
+    const fallbackInUse = this.bridge
+      ? (boxId ? this.panel.editor.bridgeStatusOf?.(boxId)?.video : null)
+      : this.patch ? null : (boxObj ? this.panel.editor.statusOf?.(boxObj)?.video : null);
+    const rawInUseVideo = inUse?.video ?? fallbackInUse ?? null;
+    this.inUseTake = inUse ?? null;
+    this.inUseVideo = rawInUseVideo?.file ?? (rawInUseVideo?.filename ? rawInUseVideo : null);
+    const rows = (part.takes ?? []).map((take) => this.row(take, off, part.before, Boolean(this.inUseVideo)));
     // The rows' listeners hold the list's takes; while it is the same list, equal markup keeps them.
     if (part !== this.drawnPart || !drawsSame(this.inUseEl, inUseNodes)) this.inUseEl.replaceChildren(...inUseNodes);
     let shown = [...this.rowsEl.children].filter((node) => node !== this.confirmEl);
@@ -429,8 +456,13 @@ class Section {
     const beside = [...above.parentNode.children];
     if (beside[beside.indexOf(above) + 1] !== this.confirmEl) above.after(this.confirmEl);
     this.actions.hidden = !!part.error || this.panel.editor.host.projectAttached === true;
+    this.otherButton.hidden = this.kind === 'box' && !part.in_use && !(part.takes?.length > 0);
     this.otherButton.disabled = !!off;
-    this.otherButton.title = off || `Delete every saved take of this ${this.patch ? 'patch' : this.bridge ? 'bridge' : 'box'}, keeping the take in use`;
+    this.otherButton.title = off || `Delete every saved take of this ${this.patch ? 'patch' : this.bridge ? 'bridge' : 'clip'}, keeping the take in use`;
+    if (this.unusedButton) {
+      this.unusedButton.disabled = !!off;
+      this.unusedButton.title = off || 'Delete every archived take in this sequence, keeping active and protected takes';
+    }
     if (this.unusableButton) {
       this.unusableButton.disabled = !!off;
       this.unusableButton.title = off || 'Delete every saved take in this sequence that can’t be used';
@@ -446,7 +478,7 @@ class Section {
     this.noteEl.hidden = !note;
   }
 
-  row(take, off, before = null, canCmp = false) {
+  row(take, off, before = null, hasInUse = false) {
     const panel = this.panel;
     const row = el('div', 'h3ctk-row');
     const why = el('span', 'h3ctk-why', take.usable ? 'Can be used' : `Can’t be used: ${take.why}`);
@@ -454,8 +486,15 @@ class Section {
     const play = withIcon(button('Play', take.video ? 'Play this take in the player' : 'This take has no video',
       () => panel.play(this, take)), 'play', 'Play', {text: true});
     play.disabled = !take.video;
-    const compare = canCmp && take.video ? withIcon(button('Compare', 'Compare this take against Take A',
-      () => openTakeCompare(this, {takeB: take}), 'h3ctk-compare-row'), 'viewer', 'Compare', {text: true}) : null;
+    const compare = withIcon(button(
+      'Compare',
+      !take.video ? 'This take has no video'
+        : !hasInUse ? 'No active take to compare against'
+        : 'Compare this take against the active take in split-wipe or side-by-side mode',
+      () => panel.compare(this, take),
+      'h3ctk-compare',
+    ), 'panelLeft', 'Compare', {text: true});
+    compare.disabled = !take.video || !hasInUse;
     let addToComp = null;
     if (this.kind === 'box') {
       addToComp = withIcon(button(
@@ -489,7 +528,7 @@ class Section {
     if (panel.editor.host.projectAttached !== true) top.append(this.marks(take));
     const bottom = el('div', 'h3ctk-card-bottom');
     const cardActions = el('div', 'h3ctk-card-actions');
-    cardActions.append(play, ...(compare ? [compare] : []), ...(addToComp ? [addToComp] : []), use, remove);
+    cardActions.append(play, compare, ...(addToComp ? [addToComp] : []), use, remove);
     bottom.append(why, cardActions);
     row.append(top, bottom);
     const details = generationLine(take.generation);
@@ -540,6 +579,7 @@ export class TakesPanel {
     this.asked = null;
     this.list = null;
     this.loadingBox = null;
+    this._listAbortShielded = false;
     this.shownBox = null;
     this.patchTarget = null;
     this.shownPatch = null;
@@ -579,13 +619,13 @@ export class TakesPanel {
       return;
     }
     const active = editor.activeTab === 'takes' || editor.activeTab === 'box';
-    if (!active && this.listAbort) {
+    if (!active && this.listAbort && !this._listAbortShielded) {
       this.listAbort.abort();
       this.listAbort = null;
       this.asked = null;
     }
     const status = editor.stale ? null : editor.status;
-    if (active && status?.ok === true && !status.unavailable) {
+    if (active && !this._listAbortShielded && status?.ok === true && !status.unavailable) {
       const key = this.statusKey(box.id, status);
       if (this.asked?.box !== box.id || this.asked?.key !== key) {
         this.ask(box.id, status, key);
@@ -600,7 +640,7 @@ export class TakesPanel {
     const editor = this.editor;
     this.patchTarget = boxId && patchId ? {boxId, patchId} : null;
     if (typeof editor.host.takes !== 'function' || !this.patchTarget) {
-      if (this.listAbort) {
+      if (this.listAbort && !this._listAbortShielded) {
         this.listAbort.abort();
         this.listAbort = null;
         this.asked = null;
@@ -609,7 +649,7 @@ export class TakesPanel {
       return;
     }
     const status = editor.stale ? null : editor.status;
-    if (status?.ok === true && !status.unavailable) {
+    if (!this._listAbortShielded && status?.ok === true && !status.unavailable) {
       const key = this.statusKey(boxId, status);
       if (this.asked?.box !== boxId || this.asked?.patch !== patchId || this.asked?.key !== key) {
         this.askPatch(boxId, patchId, status, key);
@@ -618,9 +658,10 @@ export class TakesPanel {
     this.showPatch();
   }
 
-  async ask(boxId, status = this.editor.status, key = status?.ok && !status.unavailable ? this.statusKey(boxId, status) : null) {
+  async ask(boxId, status = this.editor.status, key = status?.ok && !status.unavailable ? this.statusKey(boxId, status) : null, {shield = false} = {}) {
     this.listAbort?.abort();
     const controller = this.listAbort = new AbortController();
+    this._listAbortShielded = Boolean(shield);
     const ticket = ++this.ticket;
     this.asked = {status, box: boxId, key};
     this.loadingBox = boxId;
@@ -629,7 +670,10 @@ export class TakesPanel {
     try {
       found = await this.editor.host.takes('list', {box: boxId}, {signal: controller.signal});
     } finally {
-      if (this.listAbort === controller) this.listAbort = null;
+      if (this.listAbort === controller) {
+        this.listAbort = null;
+        this._listAbortShielded = false;
+      }
       if (ticket === this.ticket) {
         this.loadingBox = null;
         this.editor.syncTakesEmpty?.();
@@ -641,9 +685,10 @@ export class TakesPanel {
     this.root.dispatchEvent(new CustomEvent('h3c-takes-listed', {bubbles:true}));
   }
 
-  async askPatch(boxId, patchId, status = this.editor.status, key = status?.ok && !status.unavailable ? this.statusKey(boxId, status) : null) {
+  async askPatch(boxId, patchId, status = this.editor.status, key = status?.ok && !status.unavailable ? this.statusKey(boxId, status) : null, {shield = false} = {}) {
     this.listAbort?.abort();
     const controller = this.listAbort = new AbortController();
+    this._listAbortShielded = Boolean(shield);
     const ticket = ++this.ticket;
     this.asked = {status, box: boxId, patch: patchId, key};
     this.loadingBox = `${boxId}:${patchId}`;
@@ -651,7 +696,10 @@ export class TakesPanel {
     try {
       found = await this.editor.host.takes('list', {box: boxId, patch: patchId}, {signal: controller.signal});
     } finally {
-      if (this.listAbort === controller) this.listAbort = null;
+      if (this.listAbort === controller) {
+        this.listAbort = null;
+        this._listAbortShielded = false;
+      }
       if (ticket === this.ticket) this.loadingBox = null;
     }
     if (ticket !== this.ticket || controller.signal.aborted || found?.aborted) return;
@@ -723,15 +771,50 @@ export class TakesPanel {
     const idx = this.editor.state.boxes.findIndex((b) => b.id === boxId);
     const number = (idx >= 0 ? idx : this.editor.selected) + 1;
     const label = section.patch
-      ? `Box ${number} · patch ${this.list.patch} · take rendered ${when(take.created)} · ${seedText(take.seed)}`
+      ? `Clip ${number} · patch ${this.list.patch} · take rendered ${when(take.created)} · ${seedText(take.seed)}`
       : take.imported
-        ? `Box ${number} · ${importedLabel(take)} · ${when(take.created)}`
-        : `${section.bridge ? `Bridge before box ${number}` : `Box ${number}`} · take rendered ${when(take.created)}`
+        ? `Clip ${number} · ${importedLabel(take)} · ${when(take.created)}`
+        : `${section.bridge ? `Bridge before clip ${number}` : `Clip ${number}`} · take rendered ${when(take.created)}`
           + ` · ${seedText(take.seed)}`;
     section.root.dispatchEvent(new CustomEvent('h3c-play-take', {bubbles: true,
       detail: {box: boxId, bridge: section.bridge, ...(section.patch ? {patch: this.list.patch} : {}),
         take: take.folder ?? null, created: take.created ?? null,
         video: take.video, label, autoplay: true}}));
+  }
+
+  compare(section, take) {
+    if (!take?.video) return;
+    const boxId = this.list?.box ?? this.editor.box()?.id ?? null;
+    const idx = this.editor.state.boxes.findIndex((b) => b.id === boxId);
+    const number = (idx >= 0 ? idx : this.editor.selected) + 1;
+    const label = section.patch
+      ? `Clip ${number} · patch ${this.list.patch} · take rendered ${when(take.created)} · ${seedText(take.seed)}`
+      : take.imported
+        ? `Clip ${number} · ${importedLabel(take)} · ${when(take.created)}`
+        : `${section.bridge ? `Bridge before clip ${number}` : `Clip ${number}`} · take rendered ${when(take.created)}`
+          + ` · ${seedText(take.seed)}`;
+    const inUseTake = section.inUseTake ?? null;
+    const inUseLabel = inUseTake
+      ? (inUseTake.imported ? `A · Active (${importedLabel(inUseTake)})`
+        : `A · Active · ${seedText(inUseTake.seed)}`)
+      : 'A · Active';
+    section.root.dispatchEvent(new CustomEvent('h3c-compare-take', {
+      bubbles: true,
+      detail: {
+        box: boxId,
+        bridge: Boolean(section.bridge),
+        ...(section.patch ? {patch: this.list.patch} : {}),
+        take: take.folder ?? null,
+        created: take.created ?? null,
+        seed: take.seed,
+        usable: Boolean(take.usable),
+        video: take.video,
+        inUseVideo: section.inUseVideo ?? null,
+        label,
+        inUseLabel,
+        autoplay: false,
+      },
+    }));
   }
 
   // Adds a saved clip take as a non-destructive `kind: 'take'` patch over the active [In, Out] range (or the full clip)
@@ -840,7 +923,7 @@ export class TakesPanel {
       editor.commit();
       editor.host.undoStep?.();
       const number = editor.state.boxes.findIndex((box) => box.id === boxId) + 1;
-      const who = section.patch ? `Patch ${patchId}` : section.bridge ? `The bridge before box ${number}` : `Box ${number}`;
+      const who = section.patch ? `Patch ${patchId}` : section.bridge ? `The bridge before clip ${number}` : `Clip ${number}`;
       const what = take.imported
         ? `the imported video${take.source_name ? ` (${take.source_name})` : ''}`
         : `the take rendered ${when(take.created)}`;
@@ -928,6 +1011,8 @@ export class TakesPanel {
     const found = await this.editor.host.takes('delete', {...body, apply: false});
     if (!found?.ok) return this.setNote(section, boxId, found?.error ?? 'Takes unavailable.', true, patchId);
     const protectedCount = Number(found.protected_by_checkpoints) || 0;
+    const backendProtectedNote = typeof found.protected_note === 'string' && found.protected_note.trim()
+      ? found.protected_note.trim() : '';
     const protectedNote = protectedCount > 0
       ? ` (${protectedCount} ${protectedCount === 1 ? 'take' : 'takes'} protected by checkpoints)` : '';
     if (!found.count) {
@@ -937,11 +1022,17 @@ export class TakesPanel {
           false, patchId);
       }
       return this.setNote(section, boxId,
-        request.scope === 'current' ? 'No current take to delete.' : `No takes to delete${protectedNote}.`,
+        request.scope === 'current'
+          ? 'No current take to delete.'
+          : backendProtectedNote
+            ? `No takes to delete. ${backendProtectedNote}`
+            : `No takes to delete${protectedNote}.`,
         false, patchId);
     }
-    const keptNote = protectedCount > 0
-      ? ` ${protectedCount} ${protectedCount === 1 ? 'take' : 'takes'} protected by checkpoints will be kept.` : '';
+    const keptNote = backendProtectedNote
+      ? ` ${backendProtectedNote}`
+      : protectedCount > 0
+        ? ` ${protectedCount} ${protectedCount === 1 ? 'take' : 'takes'} protected by checkpoints will be kept.` : '';
     const askText = request.scope === 'current'
       ? `Delete current take (${size(found.bytes)})? This can’t be undone.`
       : `Delete ${counted(found)}? This can’t be undone.${keptNote}`;
@@ -969,9 +1060,14 @@ export class TakesPanel {
         }
       }
       const protectedCount = Number(found.protected_by_checkpoints) || 0;
+      const backendProtectedNote = typeof found.protected_note === 'string' && found.protected_note.trim()
+        ? found.protected_note.trim() : '';
       const protectedNote = protectedCount > 0
         ? ` (${protectedCount} ${protectedCount === 1 ? 'take' : 'takes'} protected by checkpoints kept)` : '';
-      return this.setNote(section, boxId, `Deleted ${counted(found)}${protectedNote}.`, false, patchId);
+      const msg = backendProtectedNote
+        ? `Deleted ${counted(found)}. ${backendProtectedNote}`
+        : `Deleted ${counted(found)}${protectedNote}.`;
+      return this.setNote(section, boxId, msg, false, patchId);
     });
     if (section.patch) {
       if (this.patchTarget?.boxId === boxId && this.patchTarget?.patchId === patchId) this.askPatch(boxId, patchId);

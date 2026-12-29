@@ -1,10 +1,11 @@
-import {icon,iconButton} from './h3c_icons.mjs?v=064c7fd982f8';
-import {openImageLightbox} from './h3c_reference_pictures.mjs?v=d816e48a5865';
+import {icon,iconButton} from './h3c_icons.mjs?v=e91c97b6efd3';
+import {openImageLightbox} from './h3c_reference_pictures.mjs?v=f0a33354b276';
 import {SHEET_LAYOUT_CHOICES,sheetLayoutPicture} from './h3c_sheet_layouts.mjs?v=0db8977322c8';
 import {stringifyJSON,seedValue} from './h3c_project.mjs?v=e208a8947e2d';
 import {ImageJobClient} from './h3c_image_jobs.mjs?v=23d3e1bb0ccf';
-import {setAccessibleLabel} from './h3c_dom.mjs?v=3674cfc74770';
-import {bindTablist} from './h3c_a11y.mjs?v=7f4e013f154a';
+import {setAccessibleLabel} from './h3c_dom.mjs?v=59dbfd6fe908';
+import {bindTablist,wireRadioGroup} from './h3c_a11y.mjs?v=86429c164546';
+import {OPTIONAL_SOCKET_COPY, missingSocketFromError} from './h3c_copy.mjs?v=fd024fecd04d';
 
 let nextRefPrepId = 0;
 export const REFERENCE_CATEGORIES = ['cast','locations','props'];
@@ -422,9 +423,9 @@ export class ReferencePreparationPanel {
     for(const part of parts) {
       const item=element('div','h3cr-part'),head=element('div','h3cr-part-head'),send=element('button','h3cr-prepare');
       send.type='button';send.setAttribute('role','switch');send.setAttribute('aria-checked',String(part.enabled));send.disabled=readonly;
-      send.setAttribute('aria-label','Send '+part.label.toLowerCase()+' with '+row.name);
       send.addEventListener('click',()=>edit(part.id,{enabled:!part.enabled}));
       send.append(element('span','h3cr-track'),element('span',null,part.label+(part.where==='before'?' (before the description)':' (after the description)')));
+      setAccessibleLabel(send,{description:'Send '+part.label.toLowerCase()+' with '+row.name});
       head.append(send);
       if(part.edited)head.append(element('span','h3cr-status','edited'));
       item.append(head);
@@ -433,15 +434,25 @@ export class ReferencePreparationPanel {
       const custom=part.choice==='custom';
       // A character sheet follows one of the layouts below; the pictures only show where the studies sit.
       if(part.choices) {
-        const group=element('div','h3cr-layouts');group.setAttribute('role','radiogroup');group.setAttribute('aria-label','Sheet layout for '+row.name);
+        const group=element('div','h3cr-layouts');
+        const layoutItems=[];
         for(const choice of SHEET_LAYOUT_CHOICES.filter(c=>part.choices.includes(c.id))) {
           const pick=element('button','h3cr-layout');pick.type='button';pick.setAttribute('role','radio');pick.setAttribute('aria-checked',String(part.choice===choice.id));
           pick.setAttribute('aria-label',choice.label);pick.disabled=readonly||!part.enabled;pick.dataset.layout=choice.id;
+          pick.dataset.focus=`${row.key}:part:${part.id}:layout:${choice.id}`;
           const picture=element('img');picture.src=sheetLayoutPicture(choice.id);picture.alt='';picture.draggable=false;
           pick.append(picture,element('span',null,choice.label));
           pick.addEventListener('click',()=>{if(part.choice!==choice.id)edit(part.id,{choice:choice.id,text:null});});
           group.append(pick);
+          layoutItems.push({key:choice.id,radio:pick});
         }
+        wireRadioGroup({
+          container:group,
+          items:layoutItems,
+          activeKey:part.choice,
+          label:'Sheet layout for '+row.name,
+          onSelect:(choiceId)=>{if(part.choice!==choiceId)edit(part.id,{choice:choiceId,text:null});},
+        });
         item.append(group);
       }
       const text=element('textarea','h3ct-text');text.rows=part.id==='layout'?(custom?8:14):3;text.value=this.drafts.get(row.key+':'+part.id)??part.text;
@@ -490,7 +501,7 @@ export class ReferencePreparationPanel {
   // Why Generate is off while no pixel generator has been confirmed: the generator's own error, not yet read, or none connected.
   generatorNote() {
     return this.controlsError?'The connected image generator could not be read: '+this.controlsError
-      :this.capability===false?'Connect a pixel image recipe to generate references.':'Reading the connected image generator…';
+      :this.capability===false?'Connect a pixel image recipe to generate references. still_image is hidden by default on the Timeline node — reveal it to connect an image workflow.':'Reading the connected image generator…';
   }
   render() {
     const focus=this.body.contains(document.activeElement)?document.activeElement:null,focusKey=focus?.dataset.focus;
@@ -532,8 +543,11 @@ export class ReferencePreparationPanel {
     const tabEntries=[];
     for(const [category,label] of categories){
       const count=category==='all'?this.rows.length:this.rows.filter(row=>row.category===category).length;
-      const tab=action('',()=>this.setFilter(category));tab.setAttribute('aria-label',label);
-      tab.append(element('span',null,label),element('span','h3cr-tab-count',String(count)));
+      const tab=action('',()=>this.setFilter(category));
+      const badge=element('span','h3cr-tab-count',String(count));
+      badge.setAttribute('aria-hidden','true');
+      tab.append(element('span',null,label),badge);
+      setAccessibleLabel(tab,{description:`${count} ${count===1?'reference':'references'}`});
       tabEntries.push({key:category,tab});
       tabs.append(tab);
     }
@@ -553,9 +567,33 @@ export class ReferencePreparationPanel {
     }
     toolbar.append(generate,approveAll,autoApprove,settings,stop,addObject);
     const parts=[filters,toolbar];
-    if(this.capability===false||this.controlsError)parts.push(element('p','h3cr-note',this.generatorNote()+' You can still upload images.'));
+    const canReveal=typeof this.host?.revealOptionalSocket==='function';
+    if(this.capability===false||this.controlsError){
+      const callout=element('div','h3c-socket-callout');
+      const body=element('div','h3c-socket-callout-body');
+      const warn=element('span','h3c-socket-callout-icon','⚠');warn.setAttribute('aria-hidden','true');
+      body.append(warn,element('p','h3c-socket-callout-text h3cr-note',this.generatorNote()+' You can still upload images.'));
+      callout.append(body);
+      if(canReveal&&this.capability===false){
+        const actions=element('div','h3c-socket-callout-actions');
+        const revealBtn=action(OPTIONAL_SOCKET_COPY.still_image.revealLabel,()=>this.host.revealOptionalSocket('still_image'));
+        revealBtn.classList.add('h3ct-primary','h3c-socket-reveal-btn');
+        revealBtn.title=OPTIONAL_SOCKET_COPY.still_image.revealTooltip;
+        actions.append(revealBtn);
+        callout.append(actions);
+      }
+      parts.push(callout);
+    }
     const batch=this.host.referenceBatch?.();if(batch){const progress=element('progress');progress.max=batch.keys.length;progress.value=batch.completed;progress.setAttribute('aria-label','Reference preparation progress');parts.push(progress,element('p','h3cr-note',`Preparing ${batch.current??'references'}: ${batch.completed} of ${batch.keys.length}${batch.stop?' (stopping after this image)':''}`));}
-    if(this.message){const note=element('p','h3cr-note',this.message);note.setAttribute('role','status');parts.push(note);}
+    if(this.message){
+      const note=element('p','h3cr-note',this.message);note.setAttribute('role','status');parts.push(note);
+      if(canReveal&&missingSocketFromError(this.message)==='still_image'&&this.capability!==false){
+        const revealBtn=action(OPTIONAL_SOCKET_COPY.still_image.revealLabel,()=>this.host.revealOptionalSocket('still_image'));
+        revealBtn.classList.add('h3ct-primary','h3c-socket-reveal-btn');
+        revealBtn.title=OPTIONAL_SOCKET_COPY.still_image.revealTooltip;
+        parts.push(revealBtn);
+      }
+    }
     if(this.showObject)parts.push(this.objectForm());
     const workspace=element('div','h3cr-workspace');workspace.classList.toggle('h3cr-mobile-detail',this.mobileDetail);
     this._categoryTabs=bindTablist({
@@ -595,11 +633,11 @@ export class ReferencePreparationPanel {
     for(const row of selected?[selected]:[]) {
       const card=element('section','h3cr-asset');card.dataset.asset=row.key;
       const title=element('div','h3cr-title'),include=element('input');include.type='checkbox';include.checked=row.included!==false;
-      include.disabled=readonly;include.setAttribute('aria-label','Include '+row.name+' in batch');include.addEventListener('change',()=>this.editRow(row,{included:include.checked}));
-      const inclusion=element('label','h3cr-include');inclusion.append(include,element('span',null,'Include in batch'));title.append(element('strong',null,row.name),element('span','h3cr-status',statusLabel(row)),inclusion);card.append(title);
+      include.disabled=readonly;include.addEventListener('change',()=>this.editRow(row,{included:include.checked}));
+      const inclusion=element('label','h3cr-include');inclusion.append(include,element('span',null,'Include in batch'));setAccessibleLabel(include,{description:'Include '+row.name+' in batch'});title.append(element('strong',null,row.name),element('span','h3cr-status',statusLabel(row)),inclusion);card.append(title);
       const used=element('div','h3cr-used');used.append(element('span',null,'Used in'));for(const id of row.clips??[]){const index=state.boxes.findIndex(b=>b.id===id);if(index<0)continue;const link=action(`Clip ${index+1}`,()=>{this.editor.select?.(index);this.editor.inspectClip?.();this.root.dispatchEvent(new CustomEvent('h3c-show-page',{bubbles:true,detail:{page:'box'}}));});used.append(link);}card.append(used);
-      const prompt=element('textarea','h3ct-text');prompt.rows=4;prompt.value=this.drafts.get(row.key)??row.prompt??'';prompt.disabled=readonly;prompt.setAttribute('aria-label',row.name+' image prompt');prompt.dataset.focus=row.key+':prompt';
-      prompt.addEventListener('input',()=>this.drafts.set(row.key,prompt.value));prompt.addEventListener('change',()=>this.editRow(row,{prompt:prompt.value}));const description=element('label','h3cr-note','Visual description');description.htmlFor=`h3cr-prompt-${row.key}`;prompt.id=description.htmlFor;card.append(description,prompt);
+      const prompt=element('textarea','h3ct-text');prompt.rows=4;prompt.value=this.drafts.get(row.key)??row.prompt??'';prompt.disabled=readonly;prompt.dataset.focus=row.key+':prompt';
+      prompt.addEventListener('input',()=>this.drafts.set(row.key,prompt.value));prompt.addEventListener('change',()=>this.editRow(row,{prompt:prompt.value}));const description=element('label','h3cr-note','Visual description');description.htmlFor=`h3cr-prompt-${row.key}`;prompt.id=description.htmlFor;card.append(description,prompt);setAccessibleLabel(prompt,{description:row.name+' image prompt'});
       const fields=element('div','h3cr-actions');
       const seed=element('input','h3ct-text');seed.type='text';seed.inputMode='numeric';seed.placeholder='Seed: native generator';seed.value=row.seed==null?'':String(row.seed);seed.setAttribute('aria-label',row.name+' seed');seed.dataset.focus=row.key+':seed';
       seed.addEventListener('change',()=>{const value=seed.value===''?undefined:seedValue(seed.value);if(seed.value!==''&&value===undefined){this.message='Image seed must be an unsigned 64-bit integer.';this.render();return;}this.editRow(row,{seed:value});});

@@ -41,6 +41,7 @@ class DeliveryToolsTest(unittest.TestCase):
         self.host.routes[('POST', '/h3c/timeline/video/build')] = lambda req: (200, {'ok': True, 'echo': json.loads(req['body'])})
         self.host.routes[('POST', '/h3c/timeline/export/stems')] = lambda req: (200, {'ok': True, 'echo': json.loads(req['body'])})
         self.host.routes[('POST', '/h3c/timeline/export/interchange')] = lambda req: (200, {'ok': True, 'echo': json.loads(req['body'])})
+        self.host.routes[('POST', '/h3c/timeline/export/subtitles')] = lambda req: (200, {'ok': True, 'echo': json.loads(req['body'])})
         self.host.routes[('POST', '/h3c/api/v1/projects/proj-123/export')] = lambda req: (200, {'api_version': 1, 'echo': json.loads(req['body'])})
 
     def test_build_video_native_default_and_mezzanine_options(self):
@@ -81,6 +82,29 @@ class DeliveryToolsTest(unittest.TestCase):
         with self.assertRaises(StudioError) as ctx:
             self.tools.h3_timeline_build_video(self.managed_target, {'revision': 3}, quality='master')
         self.assertEqual(ctx.exception.code, 'revision_conflict')
+
+    def test_build_video_forwards_in_out_range_native_and_managed(self):
+        native_res = self.tools.h3_timeline_build_video(
+            self.native_target,
+            self.native_rev,
+            quality='master',
+            in_frame=12,
+            out_frame=60,
+        )
+        self.assertEqual(native_res['echo']['in_frame'], 12)
+        self.assertEqual(native_res['echo']['out_frame'], 60)
+
+        managed_res = self.tools.h3_timeline_build_video(
+            self.managed_target,
+            self.managed_rev,
+            quality='master',
+            profile='prores_422_mov',
+            in_frame=24,
+            out_frame=72,
+        )
+        self.assertEqual(managed_res['echo']['kind'], 'video')
+        self.assertEqual(managed_res['echo']['in_frame'], 24)
+        self.assertEqual(managed_res['echo']['out_frame'], 72)
 
     def test_export_stems_native_and_managed(self):
         native_res = self.tools.h3_export_stems(
@@ -126,6 +150,99 @@ class DeliveryToolsTest(unittest.TestCase):
         self.assertEqual(managed_res['echo']['expected_revision'], 3)
         self.assertEqual(managed_res['echo']['format'], 'edl')
         self.assertEqual(managed_res['echo']['start_tc_frames'], 86400)
+
+    def test_build_video_and_export_stems_forward_loudness_options(self):
+        native_video = self.tools.h3_timeline_build_video(
+            self.native_target,
+            self.native_rev,
+            quality='master',
+            loudness_preset='streaming_14',
+        )
+        self.assertEqual(native_video['echo']['loudness_preset'], 'streaming_14')
+        self.assertNotIn('loudness_target_lufs', native_video['echo'])
+
+        managed_video = self.tools.h3_timeline_build_video(
+            self.managed_target,
+            self.managed_rev,
+            quality='master',
+            loudness_preset='broadcast_24',
+            loudness_target_lufs=-23.0,
+        )
+        self.assertEqual(managed_video['echo']['kind'], 'video')
+        self.assertEqual(managed_video['echo']['loudness_preset'], 'broadcast_24')
+        self.assertEqual(managed_video['echo']['loudness_target_lufs'], -23.0)
+
+        native_stems = self.tools.h3_export_stems(
+            self.native_target,
+            self.native_rev,
+            stem_format='flac',
+            loudness_preset='podcast_16',
+        )
+        self.assertEqual(native_stems['echo']['loudness_preset'], 'podcast_16')
+
+        managed_stems = self.tools.h3_export_stems(
+            self.managed_target,
+            self.managed_rev,
+            stem_format='wav',
+            loudness_target_lufs=-18.0,
+        )
+        self.assertEqual(managed_stems['echo']['kind'], 'stems')
+        self.assertEqual(managed_stems['echo']['loudness_target_lufs'], -18.0)
+
+    def test_export_subtitles_and_video_burn_in_native_and_managed(self):
+        native_sub = self.tools.h3_export_subtitles(
+            self.native_target,
+            self.native_rev,
+            format='vtt',
+            source='dialogue',
+            include_speakers=True,
+            in_frame=24,
+            out_frame=96,
+        )
+        self.assertEqual(native_sub['echo']['format'], 'vtt')
+        self.assertEqual(native_sub['echo']['source'], 'dialogue')
+        self.assertTrue(native_sub['echo']['include_speakers'])
+        self.assertEqual(native_sub['echo']['in_frame'], 24)
+        self.assertEqual(native_sub['echo']['out_frame'], 96)
+
+        managed_sub = self.tools.h3_export_subtitles(
+            self.managed_target,
+            self.managed_rev,
+            format='srt',
+            source='timed_text',
+        )
+        self.assertEqual(managed_sub['echo']['kind'], 'subtitles')
+        self.assertEqual(managed_sub['echo']['expected_revision'], 3)
+        self.assertEqual(managed_sub['echo']['format'], 'srt')
+        self.assertEqual(managed_sub['echo']['source'], 'timed_text')
+
+        native_vid = self.tools.h3_timeline_build_video(
+            self.native_target,
+            self.native_rev,
+            quality='master',
+            export_subtitles=True,
+            subtitle_format='both',
+            subtitle_source='both',
+            subtitle_include_speakers=True,
+            burn_in_captions=True,
+        )
+        self.assertTrue(native_vid['echo']['export_subtitles'])
+        self.assertEqual(native_vid['echo']['subtitle_format'], 'both')
+        self.assertEqual(native_vid['echo']['subtitle_source'], 'both')
+        self.assertTrue(native_vid['echo']['subtitle_include_speakers'])
+        self.assertTrue(native_vid['echo']['burn_in_captions'])
+
+        managed_vid = self.tools.h3_timeline_build_video(
+            self.managed_target,
+            self.managed_rev,
+            quality='master',
+            burn_in_captions=True,
+            subtitle_source='dialogue',
+        )
+        self.assertEqual(managed_vid['echo']['kind'], 'video')
+        self.assertTrue(managed_vid['echo']['burn_in_captions'])
+        self.assertEqual(managed_vid['echo']['subtitle_source'], 'dialogue')
+        self.assertNotIn('export_subtitles', managed_vid['echo'])
 
 
 if __name__ == '__main__':

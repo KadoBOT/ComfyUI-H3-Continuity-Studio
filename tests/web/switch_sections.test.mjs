@@ -51,6 +51,7 @@ test('the length switch is the exact-length boolean', () => {
 
 test('visual memory has no Off choice: the switch is off, and on starts as Same scene without a bible', () => {
   const editor = panel();
+  editor.setTab('box');
   assert.equal(on(editor, 'Visual memory'), true);
   assert.equal(findAll(editor.memoryEl, (node) => node.tagName === 'OPTION' && node.value === 'off').length, 0);
   heading(editor, 'Visual memory').click();
@@ -62,6 +63,7 @@ test('visual memory has no Off choice: the switch is off, and on starts as Same 
 
 test('turning First & last frame off clears both, and on brings them back', () => {
   const editor = panel();
+  editor.setTab('box');
   assert.equal(on(editor, 'First & last frame'), true);
   heading(editor, 'First & last frame').click();
   assert.equal(saved(editor).boxes[0].first, '');
@@ -72,6 +74,7 @@ test('turning First & last frame off clears both, and on brings them back', () =
 
 test('First & last frame switched on with nothing kept stays on while empty', () => {
   const editor = panel(doc({first: ''}));
+  editor.setTab('box');
   assert.equal(on(editor, 'First & last frame'), false);
   heading(editor, 'First & last frame').click();
   assert.equal(on(editor, 'First & last frame'), true);
@@ -90,22 +93,32 @@ test('the Cut switch is the join: hidden on the first clip, Continue off and Cut
   assert.equal(heading(editor, 'Cut').children[2].textContent, 'Continues clip 1');
 });
 
-test('Multiple videos is on with other videos, and off keeps only the main video after a confirmation', () => {
+test('Multiple videos is on with other videos, and off keeps only the main video immediately with an Undo toast', () => {
   const state = doc();
   Object.assign(state.boxes[0], {frames: 90, layers: [LAYER], switch: {cuts: [{at: 27, to: 'b2v1'}], fade: 6, sound: 'screen'}});
   state.boxes[0].id = 'b2x';
   state.requires = ['video-layers-1'];
   state.boxes[1].cut = true;
   const editor = panel(state);
+  editor.setTab('box');
+  const toasts = [];
+  let undoSteps = 0;
+  editor.host.undoStep = () => { undoSteps += 1; };
+  editor.host.showUndoToast = (msg) => { toasts.push(msg); };
   assert.equal(on(editor, 'Multiple videos'), true);
-  globalThis.confirm = () => false;
-  heading(editor, 'Multiple videos').click();
-  assert.equal(saved(editor).boxes[0].layers.length, 1, 'a dismissed confirmation keeps the videos');
-  globalThis.confirm = () => true;
-  heading(editor, 'Multiple videos').click();
+  let confirmCalled = false;
+  globalThis.confirm = () => { confirmCalled = true; return false; };
+  try {
+    heading(editor, 'Multiple videos').click();
+  } finally {
+    delete globalThis.confirm;
+  }
+  assert.equal(confirmCalled, false, 'toggleVideos(false) must not invoke globalThis.confirm');
   assert.equal(saved(editor).boxes[0].layers, undefined);
   assert.equal(on(editor, 'Multiple videos'), false);
-  delete globalThis.confirm;
+  assert.equal(undoSteps, 2, 'toggleVideos(false) must bracket commit with undoStep()');
+  assert.equal(toasts.length, 1);
+  assert.match(toasts[0], /Removed 1 other video from clip 1/);
 });
 
 test('the continuity check switch follows the render and cannot be pressed', () => {
@@ -152,39 +165,43 @@ test('Settings has one unified FLF2VA + cached RefMods switch that converts REF2
     {name: 'image3', kind: 'image', title: 'Opening'},
     {name: 'image4', kind: 'image', title: 'Character'},
   ]);
-  const flfButtons = findAll(editor.tabPanels.box, (node) => /FLF2VA/i.test(node.textContent ?? '')
+  editor.setTab('box');
+  const FLF_LABEL = 'First & Last Frame + Cached References';
+  const flfButtons = findAll(editor.tabPanels.box, (node) => /First & Last Frame \+ Cached References/i.test(node.textContent ?? '')
     && (node.tagName === 'BUTTON' || node.getAttribute?.('role') === 'switch'));
-  assert.equal(flfButtons.length, 1, 'Settings must contain only one FLF2VA control');
-  const sw = heading(editor, 'FLF2VA + cached RefMods');
-  assert.equal(on(editor, 'FLF2VA + cached RefMods'), false);
+  assert.equal(flfButtons.length, 1, 'Settings must contain only one First & Last Frame control');
+  const sw = heading(editor, FLF_LABEL);
+  assert.equal(on(editor, FLF_LABEL), false);
   assert.equal(sw.disabled, false);
-  assert.equal(sw.children[2].textContent, 'Convert from REF2VA');
+  assert.equal(sw.children[2].textContent, 'Switch to First & Last Frame');
   assert.equal(editor.refmodProblemEl.hidden, true);
 
   sw.click();
   const afterOn = saved(editor);
   assert.equal(afterOn.boxes[0].flf_refmods, true);
   assert.deepEqual(afterOn.boxes[0].previews[0].target, {kind: 'first'}, 'turning on adopts free endpoint guides');
-  assert.equal(on(editor, 'FLF2VA + cached RefMods'), true);
+  assert.equal(on(editor, FLF_LABEL), true);
   assert.equal(sw.children[2].textContent, 'Active');
   assert.equal(editor.refmodFramesInput.checked, true);
 
   sw.click();
   assert.equal(saved(editor).boxes[0].flf_refmods, undefined);
-  assert.equal(on(editor, 'FLF2VA + cached RefMods'), false);
+  assert.equal(on(editor, FLF_LABEL), false);
   assert.equal(editor.refmodFramesInput.checked, false);
 
   // Toggling via the native ComfyUI node widget backing input uses the same path and syncs the switch.
   editor.refmodFramesInput.checked = true;
   editor.refmodFramesInput.fire('change');
   assert.equal(saved(editor).boxes[0].flf_refmods, true);
-  assert.equal(on(editor, 'FLF2VA + cached RefMods'), true);
+  assert.equal(on(editor, FLF_LABEL), true);
 });
 
 test('FLF2VA + cached RefMods switch disables with inline reason when REF2VA cannot convert, but stays switchable off if already on', () => {
+  const FLF_LABEL = 'First & Last Frame + Cached References';
   const editor = panel(doc({first: '', prompt: '@image3 walks.'}));
-  const sw = heading(editor, 'FLF2VA + cached RefMods');
-  assert.equal(on(editor, 'FLF2VA + cached RefMods'), false);
+  editor.setTab('box');
+  const sw = heading(editor, FLF_LABEL);
+  assert.equal(on(editor, FLF_LABEL), false);
   assert.equal(sw.disabled, true);
   assert.equal(sw.children[2].textContent, 'Unavailable');
   assert.equal(editor.refmodProblemEl.hidden, false);
@@ -193,25 +210,27 @@ test('FLF2VA + cached RefMods switch disables with inline reason when REF2VA can
   // If flf_refmods was already enabled before the clip became blocked, the switch stays enabled so it can be turned off.
   editor.state.boxes[0].flf_refmods = true;
   editor.renderPanel();
-  assert.equal(on(editor, 'FLF2VA + cached RefMods'), true);
+  assert.equal(on(editor, FLF_LABEL), true);
   assert.equal(sw.disabled, false);
-  assert.equal(sw.children[2].textContent, 'Still REF2VA');
+  assert.equal(sw.children[2].textContent, 'Still Reference-guided');
   assert.equal(editor.refmodProblemEl.hidden, false);
   sw.click();
   assert.equal(saved(editor).boxes[0].flf_refmods, undefined);
-  assert.equal(on(editor, 'FLF2VA + cached RefMods'), false);
+  assert.equal(on(editor, FLF_LABEL), false);
 });
 
 test('FLF2VA + cached RefMods is enabled on continuing clips without First frame and hidden on alternate video layers', () => {
+  const FLF_LABEL = 'First & Last Frame + Cached References';
   const state = doc();
   state.boxes[1].cut = false;
   state.boxes[1].prompt = '@image3 looks around.';
   const editor = panel(state);
+  editor.setTab('box');
   editor.select(1);
-  const sw = heading(editor, 'FLF2VA + cached RefMods');
+  const sw = heading(editor, FLF_LABEL);
   assert.equal(editor.refmodSection.hidden, false);
   assert.equal(sw.disabled, false);
-  assert.equal(sw.children[2].textContent, 'Convert from REF2VA');
+  assert.equal(sw.children[2].textContent, 'Switch to First & Last Frame');
   sw.click();
   assert.equal(saved(editor).boxes[1].flf_refmods, true);
 
@@ -221,6 +240,7 @@ test('FLF2VA + cached RefMods is enabled on continuing clips without First frame
   layered.boxes[0].id = 'b2x';
   layered.requires = ['video-layers-1'];
   const layerEd = panel(layered);
+  layerEd.setTab('box');
   assert.equal(layerEd.refmodSection.hidden, false);
   layerEd.pick('b2v1');
   assert.equal(layerEd.refmodSection.hidden, true);

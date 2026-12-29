@@ -14,10 +14,10 @@ export function validateWindows(clip, boxes, origin) {
   if (stable(saved.source) !== stable(origin) || stable(saved.placement) !== stable(placement(clip))) {
     throw Error('Unlock audio windows before changing the source or placement.');
   }
-  if (!saved.by_box || typeof saved.by_box !== 'object' || Array.isArray(saved.by_box)) throw Error('Audio windows need a box mapping.');
+  if (!saved.by_box || typeof saved.by_box !== 'object' || Array.isArray(saved.by_box)) throw Error('Audio windows need a clip mapping.');
   const ids = new Set(boxes.map(box => box.id));
   for (const [id, window] of Object.entries(saved.by_box)) {
-    if (!ids.has(id) || !window || typeof window !== 'object') throw Error('Audio window refers to an unknown box.');
+    if (!ids.has(id) || !window || typeof window !== 'object') throw Error('Audio window refers to an unknown clip.');
     for (const key of ['offset', 'source_start', 'duration']) {
       if (typeof window[key] !== 'number' || !Number.isFinite(window[key]) || window[key] < 0 || (key === 'duration' && window[key] === 0)) {
         throw Error('Audio windows need finite nonnegative times and positive durations.');
@@ -51,16 +51,23 @@ export function resolveWindows(clip, boxes) {
 export function boxWindows(clip, boxes) {
   const byBox = Object.hasOwn(clip, 'box_windows') ? clip.box_windows?.by_box : captureWindows(clip, boxes, null).by_box;
   if (!byBox || typeof byBox !== 'object' || Array.isArray(byBox)) return [];
-  const result = boxes.flatMap(box => {
+  const result = [];
+  for (let i = 0; i < boxes.length; i++) {
+    const box = boxes[i];
     const window = Object.hasOwn(byBox, box.id) ? byBox[box.id] : null;
-    if (!window) return [];
-    const duration = Math.min(window.duration, box.duration-window.offset);
-    return duration > 0 ? [{box:box.id, ...window, start:box.start+window.offset, duration}] : [];
-  });
+    if (!window) continue;
+    const duration = Math.min(window.duration, box.duration - window.offset);
+    if (duration > 0) result.push({box: box.id, ...window, start: box.start + window.offset, duration});
+  }
   if (clip.through_bridges === true && result.length) {
-    const inserted = new Map(boxes.map(box => [box.id, box.inserted ?? 0]));
-    const began = inserted.get(result.reduce((first, window) => window.start < first.start ? window : first).box);
-    for (const window of result) window.source_start += inserted.get(window.box) - began;
+    const inserted = new Map();
+    for (let i = 0; i < boxes.length; i++) inserted.set(boxes[i].id, boxes[i].inserted ?? 0);
+    let first = result[0];
+    for (let i = 1; i < result.length; i++) {
+      if (result[i].start < first.start) first = result[i];
+    }
+    const began = inserted.get(first.box);
+    for (let i = 0; i < result.length; i++) result[i].source_start += inserted.get(result[i].box) - began;
   }
   return result;
 }
@@ -127,27 +134,94 @@ export function outputWindows(clip, windows, parts) {
     }
     return result;
   }
-  const result=[],empty=[];let output=0;
-  for(const part of parts) {
-    let cursor=0;
-    for(const cover of part.coverage) {
-      const first=cover.first/24,last=(cover.first+cover.frames)/24;
-      for(const window of windows) {
-        if(window.box!==cover.box)continue;
-        const left=Math.max(first,window.offset),right=Math.min(last,window.offset+window.duration);
-        if(right>left)result.push({box:window.box,offset:left,start:output+cursor/24+left-first,source_start:window.source_start+left-window.offset,duration:right-left});
-      }
-      cursor+=cover.frames;
+  const windowsByBox = new Map();
+  for (const window of windows) {
+    let list = windowsByBox.get(window.box);
+    if (!list) {
+      list = [];
+      windowsByBox.set(window.box, list);
     }
-    if(!part.coverage.length && part.frames)empty.push([output,part.frames/24]);
-    output+=part.frames/24;
+    list.push(window);
   }
-  if(clip.through_bridges===true) {
-    for(const [start,duration] of empty) {
-      const after=result.find(w=>Math.abs(w.start-start-duration)<1e-9);
-      if(after && result.some(w=>Math.abs(w.start+w.duration-start)<1e-9))result.push({box:null,offset:0,start,source_start:after.source_start-duration,duration});
+  const result = [], empty = []; let output = 0;
+  for (const part of parts) {
+    let cursor = 0;
+    for (const cover of part.coverage) {
+      const first = cover.first / 24, last = (cover.first + cover.frames) / 24;
+      const boxWindowsList = windowsByBox.get(cover.box);
+      if (boxWindowsList) {
+        for (const window of boxWindowsList) {
+          const left = Math.max(first, window.offset), right = Math.min(last, window.offset + window.duration);
+          if (right > left) result.push({box: window.box, offset: left, start: output + cursor / 24 + left - first, source_start: window.source_start + left - window.offset, duration: right - left});
+        }
+      }
+      cursor += cover.frames;
     }
-    result.sort((a,b)=>a.start-b.start);
+    if (!part.coverage.length && part.frames) empty.push([output, part.frames / 24]);
+    output += part.frames / 24;
+  }
+  if (clip.through_bridges === true) {
+    if (empty.length && result.length) {
+      let startSorted = true, endSorted = true;
+      for (let i = 1; i < result.length; i++) {
+        if (result[i].start < result[i - 1].start) startSorted = false;
+        if (result[i].start + result[i].duration < result[i - 1].start + result[i - 1].duration) endSorted = false;
+      }
+      const byStart = startSorted
+        ? null
+        : result.map((w, idx) => ({w, idx})).sort((a, b) => a.w.start - b.w.start || a.idx - b.idx);
+      const byEnd = endSorted
+        ? null
+        : result.map(w => w.start + w.duration).sort((a, b) => a - b);
+      const len = result.length;
+      let startPtr = 0, endPtr = 0;
+      const added = [];
+      for (const [start, duration] of empty) {
+        const targetAfter = start + duration;
+        let after = null;
+        if (startSorted) {
+          while (startPtr < len && result[startPtr].start <= targetAfter - 2e-9) startPtr++;
+          for (let k = startPtr; k < len && result[k].start < targetAfter + 2e-9; k++) {
+            if (Math.abs(result[k].start - start - duration) < 1e-9) {
+              after = result[k];
+              break;
+            }
+          }
+        } else {
+          while (startPtr < len && byStart[startPtr].w.start <= targetAfter - 2e-9) startPtr++;
+          let afterIdx = Infinity;
+          for (let k = startPtr; k < len && byStart[k].w.start < targetAfter + 2e-9; k++) {
+            const item = byStart[k];
+            if (Math.abs(item.w.start - start - duration) < 1e-9 && item.idx < afterIdx) {
+              after = item.w;
+              afterIdx = item.idx;
+            }
+          }
+        }
+        if (!after) continue;
+        let hasBefore = false;
+        if (endSorted) {
+          while (endPtr < len && result[endPtr].start + result[endPtr].duration <= start - 2e-9) endPtr++;
+          for (let k = endPtr; k < len && result[k].start + result[k].duration < start + 2e-9; k++) {
+            if (Math.abs(result[k].start + result[k].duration - start) < 1e-9) {
+              hasBefore = true;
+              break;
+            }
+          }
+        } else {
+          while (endPtr < len && byEnd[endPtr] <= start - 2e-9) endPtr++;
+          for (let k = endPtr; k < len && byEnd[k] < start + 2e-9; k++) {
+            if (Math.abs(byEnd[k] - start) < 1e-9) {
+              hasBefore = true;
+              break;
+            }
+          }
+        }
+        if (hasBefore) added.push({box: null, offset: 0, start, source_start: after.source_start - duration, duration});
+      }
+      if (added.length) result.push(...added);
+    }
+    result.sort((a, b) => a.start - b.start);
   }
   return result;
 }
@@ -166,12 +240,22 @@ function visibleBoxFrames(box) {
 }
 
 export function timelineAudioParts(state) {
-  return state.boxes.flatMap((box,index)=>{
-    const bridge=index>0 && box.cut ? (state.bridges??[]).find(b=>b.before===box.id && b.mode!=='replace' && b.mode!=='edit' && b.bypass!==true) : null;
+  const bridgeByBefore = new Map();
+  for (const b of state.bridges ?? []) {
+    if (b && b.mode !== 'replace' && b.mode !== 'edit' && b.bypass !== true && !bridgeByBefore.has(b.before)) {
+      bridgeByBefore.set(b.before, b);
+    }
+  }
+  const parts = [];
+  for (let index = 0; index < state.boxes.length; index++) {
+    const box = state.boxes[index];
+    const bridge = index > 0 && box.cut ? (bridgeByBefore.get(box.id) ?? null) : null;
     const vis = visibleBoxFrames(box);
     const tIn = Number.isInteger(box.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
-    return [...(bridge?[{frames:bridge.frames,coverage:[]}]:[]),{frames:vis,coverage:[{box:box.id,first:tIn,frames:vis}]}];
-  });
+    if (bridge) parts.push({frames: bridge.frames, coverage: []});
+    parts.push({frames: vis, coverage: [{box: box.id, first: tIn, frames: vis}]});
+  }
+  return parts;
 }
 
 export function sourceOrigin(state, clip) {
@@ -200,7 +284,7 @@ export function audioSourceLocked(state, slot) {
 }
 
 export function lockEligibility(state, clip) {
-  if(!state.boxes.length)return {ok:false,conflicts:['Add boxes before locking their audio ranges.']};
+  if(!state.boxes.length)return {ok:false,conflicts:['Add clips before locking their audio ranges.']};
   const parts=timelineAudioParts(state);let start=0,inserted=0;
   const boxes=state.boxes.map((box,index)=>{
     if(index>0 && box.cut)inserted+=(state.bridges??[]).find(b=>b.before===box.id && b.mode!=='replace')?.frames??0;
@@ -216,11 +300,11 @@ export function lockEligibility(state, clip) {
     resolvedSlot=replacement.source;
   }
   if(!replacedByFile && (state.refmods??[]).some(ref=>ref.slot===resolvedSlot && (ref.strength??1)>0)) {
-    conflicts.push('Box-bound audio cannot use an aliased audio RefMod; restore or switch its source before locking.');
+    conflicts.push('Clip-locked audio cannot use an aliased audio RefMod; restore or switch its source before locking.');
   }
   if(clip.in_full_video && !equivalentWindows(outputWindows(clip,resolveWindows(clip,boxes),parts),outputWindows(candidate,resolveWindows(candidate,boxes),parts))) {
     for(let index=1;index<state.boxes.length;index++)if((state.bridges??[]).some(b=>b.before===state.boxes[index].id && b.mode!=='replace' && b.mode!=='edit' && b.bypass!==true)) {
-      conflicts.push(`Resolve the inserted bridge before box ${index+1} before locking: locking would change this soundtrack's playback.`);
+      conflicts.push(`Resolve the inserted bridge before clip ${index+1} before locking: locking would change this soundtrack's playback.`);
     }
   }
   return {ok:!conflicts.length,conflicts};
