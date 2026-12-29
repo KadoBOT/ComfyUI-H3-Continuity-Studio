@@ -901,7 +901,10 @@ class NodeLifecycleContractTest(unittest.TestCase):
             name="timeline", crf=16, codec="H.264", audio_normalize="raw",
             first_segment=1, last_segment=0, output_suffix="_continuous",
             audio_core_ticks=256, audio_halo_ticks=40, container="auto", audio_format="auto",
+            vae_calibrator_strength=0.5,
         )
+        self._assert_valid(continuous_decode.H3C_ExportContinuousLatent, vae_calibrator_strength=0.0)
+        self._assert_valid(continuous_decode.H3C_ExportContinuousLatent, vae_calibrator_strength=1.0)
         self._assert_valid(
             continuous_decode.H3C_ExportContinuousLatent,
             codec="ProRes 422", container="mov", audio_format="pcm_s24le",
@@ -925,6 +928,11 @@ class NodeLifecycleContractTest(unittest.TestCase):
         self._assert_invalid(continuous_decode.H3C_ExportContinuousLatent, codec="H.264", container="mp4", audio_format="flac")
         self._assert_invalid(continuous_decode.H3C_ExportContinuousLatent, codec="H.264", container="auto", audio_format="flac")
         self._assert_invalid(continuous_decode.H3C_ExportContinuousLatent, container="mp4", audio_format="flac")
+        self._assert_invalid(continuous_decode.H3C_ExportContinuousLatent, vae_calibrator_strength=-0.05)
+        self._assert_invalid(continuous_decode.H3C_ExportContinuousLatent, vae_calibrator_strength=1.2)
+        self._assert_invalid(continuous_decode.H3C_ExportContinuousLatent, vae_calibrator_strength=float("inf"))
+        self._assert_invalid(continuous_decode.H3C_ExportContinuousLatent, vae_calibrator_strength=float("nan"))
+        self._assert_invalid(continuous_decode.H3C_ExportContinuousLatent, vae_calibrator_strength=True)
         with mock.patch("h3_continuity.delivery.probe_capabilities", side_effect=AssertionError("must not probe FFmpeg")):
             self._assert_valid(
                 continuous_decode.H3C_ExportContinuousLatent,
