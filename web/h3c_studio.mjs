@@ -33,7 +33,7 @@ import {StageAnnotationsOverlay} from './h3c_stage_annotations.mjs?v=b6797c5e03d
 import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=2ef2ff03450b';
 import {CONTINUOUS_EXPORT_COPY, DATASET_EXPORT_COPY, OPTIONAL_SOCKET_COPY, formatUnwiredSocketGuidance, formatUserError} from './h3c_copy.mjs?v=fd024fecd04d';
 import {scopesMatch} from './h3c_continuous_export_client.mjs?v=b80a051ff4b3';
-import {buildStarterClipSpec, getStarterTemplate, listStarterTemplates} from './h3c_starter_templates.mjs?v=da67462d3fff';
+import {buildStarterClipSpec, getStarterTemplate, listStarterTemplates} from './h3c_starter_templates.mjs?v=ec9dde17cdfa';
 import {
   SHORTCUT_MODE_OPTIONS,
   STUDIO_SHORTCUTS,
@@ -240,15 +240,14 @@ const CSS = `
 .h3cx-starter-templates-head{font-size:11px;font-weight:600;letter-spacing:.02em;color:#aeb8cc}
 .h3cx-starter-templates-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
 @media (max-width:760px){.h3cx-starter-templates-grid{grid-template-columns:1fr}}
-.h3cx-starter-template-card{display:flex;flex-direction:column;align-items:flex-start;gap:4px;padding:9px 10px;border:1px solid #303746;border-radius:6px;background:#171a20;color:#e2e6f0;text-align:left;cursor:pointer;transition:background-color .15s,border-color .15s}
+.h3cx-starter-template-card{display:flex;flex-direction:column;justify-content:space-between;align-items:flex-start;gap:4px;padding:10px 11px;border:1px solid #303746;border-radius:6px;background:#171a20;color:#e2e6f0;text-align:left;cursor:pointer;transition:background-color .15s,border-color .15s}
 .h3cx-starter-template-card:hover:not(:disabled){background:#1f242e;border-color:#5373a8}
 .h3cx-starter-template-card:disabled{opacity:.5;cursor:not-allowed}
+.h3cx-starter-template-body{display:flex;flex-direction:column;gap:4px}
 .h3cx-starter-template-title{font-size:12px;font-weight:600;color:#e8ecf5}
 .h3cx-starter-template-desc{font-size:11px;line-height:1.4;color:#a7b2c6}
-.h3cx-empty-inspector{display:flex;flex-direction:column;align-items:flex-start;gap:8px}
-.h3cx-empty-inspector-templates{display:flex;flex-direction:column;gap:5px;width:100%;padding-top:6px;border-top:1px solid #2b303b}
-.h3cx-empty-inspector-templates-label{font-size:11px;font-weight:600;color:#aeb8cc}
-.h3cx-empty-inspector-templates-list{display:flex;flex-wrap:wrap;gap:6px}
+.h3cx-starter-template-meta{width:100%;margin-top:6px;padding-top:6px;border-top:1px solid #262c38;font-size:10.5px;line-height:1.35;color:#8e99ad}
+.h3cx-empty-inspector{display:flex;flex-direction:column;align-items:flex-start;gap:10px;padding:12px;border:1px solid #2b303b;border-radius:6px;background:#191d28;color:#a7b2c6;font-size:12px;line-height:1.5}
 .h3cx-template-desc-hint{margin:4px 0 0;font-size:11px;color:#aeb8cc}
 .h3cx-story-pane .h3cs-title{font-size:15px}
 #h3cx-story-pane-outline .h3cs-heading{display:none}
@@ -741,6 +740,8 @@ const CSS = `
  .h3cx-focus-head { padding:8px 12px; }
  .h3cx-focus-body { padding:12px; scroll-padding:12px; }
  .h3cx-studio .h3cx-track, .h3cx-track, .h3cx-split-h { display:none; }
+ .h3cx-studio:not([data-mobile-page="timeline"]) > .h3cti-host.is-compact { display:none !important; }
+ .h3cx-studio[data-mobile-page="timeline"] > .h3cti-host.is-compact { left:8px; right:8px; width:auto; max-width:none; bottom:calc(64px + env(safe-area-inset-bottom)); --h3cti-drawer-max-h:min(420px, calc(var(--h3cx-viewport-height, 100dvh) - 136px), calc(var(--h3cx-viewport-height, 100dvh) * 0.52)); }
  .h3cx-studio[data-mobile-page="timeline"] .h3cx-main { display:none; }
  .h3cx-studio[data-mobile-page="timeline"] .h3cx-track { display:flex; flex-direction:column; flex:1; min-height:0; max-height:none; padding:6px 8px; overflow-y:auto; }
  .h3cx-studio[data-mobile-page="timeline"] .h3cx-track > .h3ct-lane { flex:1 0 auto; min-height:220px; }
@@ -859,7 +860,8 @@ const CSS = `
  .h3cx-studio[data-mobile-page="timeline"] .h3cx-track > .h3ct-lane { min-height:170px; }
 }
 .h3cx-studio.h3cx-timeline-hidden > .h3cx-track,
-.h3cx-studio.h3cx-timeline-hidden > .h3cx-split-h { display:none !important; }
+.h3cx-studio.h3cx-timeline-hidden > .h3cx-split-h,
+.h3cx-studio.h3cx-timeline-hidden > .h3cti-host.is-compact { display:none !important; }
 .h3cx-studio.h3cx-timeline-expanded .h3cx-main,
 .h3cx-studio.h3cx-timeline-expanded .h3cx-split-h,
 .h3cx-studio.h3cx-timeline-expanded .h3cx-pane-toggles,
@@ -1094,6 +1096,7 @@ export class Studio {
     window.visualViewport?.addEventListener('scroll', () => this.resizeViewport());
     window.addEventListener?.('resize', () => {
       this.syncSplitters();
+      this.positionCompactIndexDrawer();
       if (this._livePipPos && this.livePip && !this.livePip.hidden) {
         this._applyLivePipPosition(this._livePipPos.left, this._livePipPos.top);
       }
@@ -1939,6 +1942,7 @@ export class Studio {
     const starterActions = el('span', 'h3cx-starter-cta-actions');
     this.starterClipBtn = button('Start writing Clip 1', 'Create or select Clip 1 and focus its prompt', () => this.startWritingClip1(), 'h3ct-primary');
     this.starterSecondClipBtn = button('+ Add second clip', 'Ensure Clip 1 exists and append a continuing Clip 2', () => this.addSecondClip());
+    this.starterSecondClipBtn.hidden = true;
     this.starterStoryBtn = button('Write full story with AI', 'Open the AI Story workspace to generate clips, Cast, and prompts', () => this.openFocus('story'));
     this.starterStoryBtn.hidden = true;
     this.starterCastBtn = button('Open Cast', 'Open the Cast workspace to build characters, places, and visual style', () => this.openFocus('cast'));
@@ -1954,10 +1958,18 @@ export class Studio {
       const card = el('button', 'h3cx-starter-template-card');
       card.type = 'button';
       card.dataset.starterTemplate = tpl.id;
-      card.title = `Start from ${tpl.shortLabel}: ${tpl.description}`;
+      card.title = tpl.joinSummary
+        ? `Start from ${tpl.shortLabel}: ${tpl.description} (${tpl.joinSummary})`
+        : `Start from ${tpl.shortLabel}: ${tpl.description}`;
+      const bodyEl = el('span', 'h3cx-starter-template-body');
       const titleEl = el('span', 'h3cx-starter-template-title', tpl.shortLabel);
       const descEl = el('span', 'h3cx-starter-template-desc', tpl.description);
-      card.append(titleEl, descEl);
+      bodyEl.append(titleEl, descEl);
+      card.append(bodyEl);
+      if (tpl.joinSummary) {
+        const metaEl = el('span', 'h3cx-starter-template-meta', tpl.joinSummary);
+        card.append(metaEl);
+      }
       card.addEventListener('click', () => this.applyStarterTemplate(tpl.id));
       this.starterTemplateCards.push(card);
       starterTemplatesGrid.append(card);
@@ -2098,26 +2110,11 @@ export class Studio {
     });
     this.clipPromptButton.setAttribute('aria-label', 'Inspect selected clip prompt');
     this.emptyInspector = el('div', 'h3cx-note h3cx-empty-inspector');
-    const emptyInspectorActions = el('span', 'h3cx-starter-cta-actions');
-    this.emptyInspectorClipBtn = button('+ Add Clip 1', 'Create Clip 1 and open its prompt in the Clip Inspector', () => this.startWritingClip1(), 'h3ct-primary');
-    this.emptyInspectorStoryBtn = button('Write full story with AI', 'Open the AI Story workspace to generate clips, Cast, and prompts', () => this.openFocus('story'));
-    this.emptyInspectorStoryBtn.hidden = true;
-    emptyInspectorActions.append(this.emptyInspectorClipBtn, this.emptyInspectorStoryBtn);
-    const emptyInspectorTemplates = el('div', 'h3cx-empty-inspector-templates');
-    const emptyInspectorTemplatesLabel = el('span', 'h3cx-empty-inspector-templates-label', 'Or start from a starter template:');
-    const emptyInspectorTemplatesList = el('div', 'h3cx-empty-inspector-templates-list');
-    this.emptyInspectorTemplateBtns = [];
-    for (const tpl of listStarterTemplates()) {
-      const tplBtn = button(tpl.shortLabel, `Start from ${tpl.shortLabel}: ${tpl.description}`, () => this.applyStarterTemplate(tpl.id));
-      tplBtn.dataset.starterTemplate = tpl.id;
-      this.emptyInspectorTemplateBtns.push(tplBtn);
-      emptyInspectorTemplatesList.append(tplBtn);
-    }
-    emptyInspectorTemplates.append(emptyInspectorTemplatesLabel, emptyInspectorTemplatesList);
+    this.emptyInspectorClipBtn = button('+ Add Clip 1', 'Create Clip 1 and open its prompt in the Clip Inspector', () => this.startWritingClip1(), 'h3ct-primary h3cx-empty-inspector-mobile-action');
+    this.emptyInspectorClipBtn.hidden = !Boolean(this.mobileMedia?.matches);
     this.emptyInspector.append(
-      el('span', null, 'Start with Clip 1 or drop a video file onto the Timeline lane.'),
-      emptyInspectorActions,
-      emptyInspectorTemplates,
+      el('span', null, 'Select a clip on the Timeline or choose a starter sequence in the Viewer to edit prompts, timing, and joins.'),
+      this.emptyInspectorClipBtn,
     );
     this.clipSizeMatchEl = el('div', 'h3cx-size-match-notice');
     this.clipSizeMatchEl.hidden = true;
@@ -2174,7 +2171,7 @@ export class Studio {
     this.focus.append(focusHead, this.focusBody);
     const center = this.center = el('section', 'h3cx-center');
     center.append(player, this.focus);
-    const main = el('div', 'h3cx-main');
+    const main = this.main = el('div', 'h3cx-main');
     main.append(this.library, center, this.inspector);
     this.mobileMore = el('section', 'h3cx-mobile-more');
     this.mobileMore.setAttribute('aria-label', 'More Studio tools');
@@ -2282,7 +2279,11 @@ export class Studio {
     this.page = 'box';
     this.setReferencesVisible(this.referencesVisible);
     this.setInspectorVisible(this.inspectorVisible);
-    if (typeof ResizeObserver === 'function') new ResizeObserver(() => this.trackResized()).observe(this.track);
+    if (typeof ResizeObserver === 'function') {
+      const trackObserver = new ResizeObserver(() => this.trackResized());
+      trackObserver.observe(this.track);
+      if (this.main) trackObserver.observe(this.main);
+    }
     this._onStageMaskPreviewResize = () => {
       if (this.stageMaskPreview && !this.stageMaskPreview.hidden) {
         this._alignStageMaskPreview(this._stageMaskTargetVideo());
@@ -2379,6 +2380,7 @@ export class Studio {
     this.applyTimelineMinimized();
     this.syncZoomControls();
     this.applyLaneView();
+    this.positionCompactIndexDrawer();
   }
 
   setTimelineMinimized(on) {
@@ -2410,6 +2412,7 @@ export class Studio {
       this.timelineToggle.setAttribute('aria-expanded', String(!effective));
       this.timelineToggle.setAttribute('aria-pressed', String(!effective));
     }
+    this.positionCompactIndexDrawer();
   }
 
   setTimelineExpanded(on) {
@@ -2712,14 +2715,18 @@ export class Studio {
     blankOpt.value = '';
     starterSelect.append(blankOpt);
     for (const tpl of listStarterTemplates()) {
-      const opt = el('option', null, tpl.shortLabel);
+      const optLabel = tpl.joinLabel ? `${tpl.shortLabel} — ${tpl.joinLabel}` : tpl.shortLabel;
+      const opt = el('option', null, optLabel);
       opt.value = tpl.id;
       starterSelect.append(opt);
     }
     const starterHint = el('p', 'h3cx-template-desc-hint', 'Start with an empty timeline, or pick an offline multi-clip starter sequence.');
     starterSelect.addEventListener('change', () => {
       const chosen = getStarterTemplate(starterSelect.value);
-      setText(starterHint, chosen ? chosen.description : 'Start with an empty timeline, or pick an offline multi-clip starter sequence.');
+      const text = chosen
+        ? (chosen.joinSummary ? `${chosen.description} ${chosen.joinSummary}.` : chosen.description)
+        : 'Start with an empty timeline, or pick an offline multi-clip starter sequence.';
+      setText(starterHint, text);
     });
     starterField.append(starterLabel, starterSelect, starterHint);
 
@@ -4344,6 +4351,9 @@ export class Studio {
   renderMobile() {
     if (!this.mobileNav) return;
     const mobile = this.mobileMedia.matches;
+    if (this.emptyInspectorClipBtn) {
+      this.emptyInspectorClipBtn.hidden = !mobile;
+    }
     this.root.dataset.mobilePage = this.mobilePage;
     this.mobileMore.hidden = !mobile || this.mobilePage !== 'more';
     this._syncActivityVisibility();
@@ -4365,6 +4375,7 @@ export class Studio {
     this.resizeViewport();
     this.applyTimelineExpanded();
     this.applyTimelineMinimized();
+    this.positionCompactIndexDrawer();
   }
 
   resizeViewport() {
@@ -6808,7 +6819,7 @@ export class Studio {
     if (regions.stillBatch) this.place(regions.stillBatch, this.actionsSlot);
     if(regions.stillInstructions)this.place(regions.stillInstructions,this.projectStill);
     if (regions.searchBar) this.place(regions.searchBar, this.searchSlot);
-    if (regions.indexDrawer) this.place(regions.indexDrawer, this.track);
+    if (regions.indexDrawer) this.place(regions.indexDrawer, this.root);
     this.place(regions.lane, this.track);
     if (regions.expandedLane) this.place(regions.expandedLane, this.track);
     this.place(regions.laneFooter, this.track);
@@ -6841,6 +6852,10 @@ export class Studio {
       this.syncTransport?.();
       this.syncStageMaskPreview?.();
     };
+    if (this.host.editor.timelineIndex) {
+      this.host.editor.timelineIndex.onDrawerLayoutChange = () => this.positionCompactIndexDrawer();
+    }
+    this.positionCompactIndexDrawer();
     if (!this.isTimelineExpanded()) this.host.editor.renderTrack();
     if (this.host.editor.playheadFrame == null && this.host.editor.state?.boxes?.length > 0) {
       this.host.editor.setPlayhead(0);
@@ -6867,6 +6882,13 @@ export class Studio {
     this.applyTimelineExpanded({forceCompact: true});
     if (this.host?.editor) {
       this.host.editor.closeMarkerPopover?.({ restoreFocus: false });
+      const compactIndexHost = this.host.editor.timelineIndex?.compactDrawerHost;
+      if (compactIndexHost?.style) {
+        compactIndexHost.style.removeProperty('left');
+        compactIndexHost.style.removeProperty('bottom');
+        compactIndexHost.style.removeProperty('--h3cti-max-h');
+      }
+      if (this.host.editor.timelineIndex) this.host.editor.timelineIndex.onDrawerLayoutChange = null;
       if (this.host.editor.expandedTimeline) this.host.editor.expandedTimeline.onAutoZoomCheck = null;
       this.host.editor.onPlayheadChange = null;
       this.host.editor.setPlayhead?.(null);
@@ -6901,7 +6923,33 @@ export class Studio {
     editor?.renderPanelInfo?.();
   }
 
+  positionCompactIndexDrawer() {
+    const index = this.host?.editor?.timelineIndex;
+    const host = index?.compactDrawerHost;
+    if (!host || host.parentNode !== this.root) return;
+    if (this.mobileMedia?.matches || this.isTimelineExpanded?.() || this.isTimelineMinimized?.() || !index.isOpen || host.hidden) {
+      host.style.removeProperty('left');
+      host.style.removeProperty('bottom');
+      host.style.removeProperty('--h3cti-max-h');
+      return;
+    }
+    const rootRect = this.root.getBoundingClientRect?.();
+    const trackRect = this.track?.getBoundingClientRect?.();
+    if (!rootRect || !trackRect || !rootRect.width || !rootRect.height || !trackRect.height) return;
+    const gap = 8;
+    const barBottom = this.bar?.getBoundingClientRect?.()?.bottom ?? rootRect.top;
+    const mainTop = !this.main?.hidden ? this.main?.getBoundingClientRect?.()?.top : null;
+    const topBound = Number.isFinite(mainTop) ? Math.max(barBottom, mainTop) : barBottom;
+    const bottomOffset = Math.max(gap, Math.round(rootRect.bottom - trackRect.top + gap));
+    const availAbove = Math.max(0, Math.floor(trackRect.top - topBound - gap * 2));
+    const maxH = Math.min(420, Math.floor(rootRect.height * 0.52), availAbove);
+    host.style.removeProperty('left');
+    host.style.bottom = `${bottomOffset}px`;
+    host.style.setProperty('--h3cti-max-h', `${maxH}px`);
+  }
+
   trackResized() {
+    this.positionCompactIndexDrawer();
     const width = this.track.clientWidth;
     if (!this.host || !width || width === this.trackWidth) return;
     this.trackWidth = width;
@@ -8254,9 +8302,16 @@ export class Studio {
           field.blur();
           this.root.focus();
         }
-      } else if (this.host?.editor?.timelineIndex?.isOpen) {
-        this.host.editor.timelineIndex.setOpen(false);
-        this.root.focus();
+      } else if (
+        this.host?.editor?.timelineIndex?.isOpen
+        && !this.isTimelineMinimized?.()
+        && (!this.mobileMedia?.matches || this.mobilePage === 'timeline')
+      ) {
+        const index = this.host.editor.timelineIndex;
+        const active = document.activeElement;
+        const focusInDrawer = Boolean(active && index.drawerEl?.contains?.(active));
+        index.setOpen(false);
+        if (!focusInDrawer) this.root.focus();
       } else if (this.focusPage) this.backToViewer();
       else if (
         this.host?.editor?.selectedIds?.size > 1
@@ -10326,11 +10381,20 @@ export class Studio {
     const aiReady = this._hasStarterAi();
     const hasCast = this._hasStarterCastContext();
     const readOnly = Boolean(this.host?.editor?.readOnly?.length);
+    const boxCount = this.host?.editor?.state?.boxes?.length ?? 0;
+    const mobile = Boolean(this.mobileMedia?.matches);
+    if (this.starterClipBtn) this.starterClipBtn.disabled = readOnly;
+    if (this.starterSecondClipBtn) {
+      this.starterSecondClipBtn.hidden = boxCount === 0;
+      this.starterSecondClipBtn.disabled = readOnly;
+    }
     if (this.starterStoryBtn) this.starterStoryBtn.hidden = !aiReady;
     if (this.starterCastBtn) this.starterCastBtn.hidden = !hasCast;
-    if (this.emptyInspectorStoryBtn) this.emptyInspectorStoryBtn.hidden = !aiReady;
+    if (this.emptyInspectorClipBtn) {
+      this.emptyInspectorClipBtn.hidden = !mobile;
+      this.emptyInspectorClipBtn.disabled = readOnly;
+    }
     for (const card of this.starterTemplateCards ?? []) card.disabled = readOnly;
-    for (const btn of this.emptyInspectorTemplateBtns ?? []) btn.disabled = readOnly;
     this.syncSocketSetupBanners();
   }
 
@@ -10354,7 +10418,7 @@ export class Studio {
       if (i === 0 && reuseBlankFirst) {
         boxIdx = 0;
         box = editor.state.boxes[0];
-        box.cut = false;
+        box.cut = tracks.enabled(editor.state);
         box.frames = snapFrames(clipDef.frames, true, context);
       } else {
         boxIdx = addBox(editor.state, context, clipDef.frames);
@@ -10382,6 +10446,11 @@ export class Studio {
     editor.selectionAnchor = firstIndex;
     const firstBox = editor.state.boxes[firstIndex];
     editor.selectedIds = firstBox ? new Set([firstBox.id]) : new Set();
+    if (firstBox) {
+      if ('rawPrompt' in editor) editor.rawPrompt = false;
+      if (editor._lastPromptVideoId === firstBox.id) editor._lastPromptVideoId = null;
+      if (editor.promptEl && editor.activePromptEl === editor.promptEl) editor.activePromptEl = null;
+    }
     editor.commit?.();
     this.host?.undoStep?.();
     this.inspect({ kind: 'clip', box: firstBox?.id ?? null, reveal: true });
@@ -10391,7 +10460,7 @@ export class Studio {
 
   startWritingClip1() {
     const editor = this.host?.editor;
-    if (!editor) return;
+    if (!editor || editor.readOnly?.length) return;
     if ((editor.state?.boxes?.length ?? 0) === 0) {
       editor.addBox();
     } else if (editor.selected !== 0 && typeof editor.select === 'function') {
@@ -10404,7 +10473,7 @@ export class Studio {
 
   addSecondClip() {
     const editor = this.host?.editor;
-    if (!editor) return;
+    if (!editor || editor.readOnly?.length) return;
     if ((editor.state?.boxes?.length ?? 0) === 0) {
       editor.addBox();
     }
@@ -10415,6 +10484,7 @@ export class Studio {
     }
     const boxId = editor.box()?.id ?? editor.state?.boxes?.[1]?.id ?? null;
     this.inspect({ kind: 'clip', box: boxId, reveal: true });
+    editor.focusClipPrompt?.();
   }
 
   chosenLabel(chosen) {
