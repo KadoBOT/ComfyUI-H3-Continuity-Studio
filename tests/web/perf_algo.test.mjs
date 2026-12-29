@@ -700,3 +700,293 @@ test('TimelineEditor gates FrameImages.open by activeTab, activates lazily, avoi
   assert.equal(editor.queueBatch, false);
   assert.equal(editor.boxRenderButton.disabled, false);
 });
+
+test('slotNumber matches regex digit extraction across edge cases', () => {
+  const regexSlotNumber = (name) => Number(name.replace(/\D/g, ''));
+  const samples = [
+    'image1',
+    'image12',
+    'image100',
+    'audio1',
+    'audio30',
+    'video1',
+    'video_audio3',
+    'video_audio14',
+    'image0',
+    'image007',
+    '',
+    'abc',
+    '123',
+    'a1b2c3',
+    'image10_foo',
+    '12abc34',
+  ];
+  for (const name of samples) {
+    assert.equal(model.slotNumber(name), regexSlotNumber(name), `slotNumber(${JSON.stringify(name)})`);
+  }
+});
+
+test('referenceTags preserves exact tag ordering without mutating inputs or duplicate sorting', () => {
+  const images = ['image10', 'image2', 'image4', 'image1', 'image5', 'image3'];
+  const audios = ['audio12', 'audio2', 'audio1', 'audio3'];
+  const videos = ['video2', 'video1'];
+  const videoAudios = ['video_audio2', 'video_audio1'];
+  const refmods = [
+    {slot: 'image4', kind: 'image', strength: 1},
+    {slot: 'image5', kind: 'video', strength: 1},
+    {slot: 'image3', kind: 'image', strength: 1}, // overridden by plate -> raw Picture
+    {slot: 'image2', kind: 'image', strength: 0}, // disabled refmod -> raw Picture
+    {slot: 'audio2', kind: 'audio', strength: 1},
+  ];
+  const plates = {image3: {id: 'p3', slot: 'image3'}};
+  const snap = {
+    images: [...images],
+    audios: [...audios],
+    videos: [...videos],
+    videoAudios: [...videoAudios],
+  };
+
+  let sortCalls = 0;
+  const origSort = Array.prototype.sort;
+  Array.prototype.sort = function (...args) {
+    sortCalls += 1;
+    return origSort.apply(this, args);
+  };
+  let tags;
+  try {
+    tags = model.referenceTags(images, audios, refmods, plates, videos, videoAudios);
+  } finally {
+    Array.prototype.sort = origSort;
+  }
+
+  assert.deepEqual(tags, [
+    {name: 'image1', tag: '<Picture 1>'},
+    {name: 'image2', tag: '<Picture 2>'},
+    {name: 'image3', tag: '<Picture 3>'},
+    {name: 'image10', tag: '<Picture 4>'},
+    {name: 'video1', tag: '<Video 1>'},
+    {name: 'video2', tag: '<Video 2>'},
+    {name: 'video_audio1', tag: '<Audio 1>'},
+    {name: 'video_audio2', tag: '<Audio 2>'},
+    {name: 'audio1', tag: '<Audio 3>'},
+    {name: 'audio3', tag: '<Audio 4>'},
+    {name: 'audio12', tag: '<Audio 5>'},
+    {name: 'image4', tag: '<Picture 5>'},
+    {name: 'image5', tag: '<Video 3>'},
+    {name: 'audio2', tag: '<Audio 6>'},
+  ]);
+  assert.deepEqual(images, snap.images, 'images must not be mutated');
+  assert.deepEqual(audios, snap.audios, 'audios must not be mutated');
+  assert.deepEqual(videos, snap.videos, 'videos must not be mutated');
+  assert.deepEqual(videoAudios, snap.videoAudios, 'videoAudios must not be mutated');
+  assert.equal(sortCalls, 4, 'referenceTags must sort each non-trivial slot list at most once (images, audios, videos, videoAudios)');
+});
+
+test('activeAudioClips binary-search window index matches non-indexed path on unsorted overlapping windows without linear scans', () => {
+  const state = model.parseState(JSON.stringify({
+    version: 1,
+    prompt: '',
+    tracks: [
+      {id: 'v1', type: 'video', name: 'Video 1'},
+      {id: 'v2', type: 'video', name: 'Video 2'},
+    ],
+    boxes: [
+      {id: 'b1', track: 'v1', start: 0, frames: 240, cut: true, prompt: 'a'},     // [0, 10s)
+      {id: 'b2', track: 'v1', start: 240, frames: 72, cut: false, prompt: 'b'},   // [10, 13s)
+      {id: 'b3', track: 'v2', start: 48, frames: 48, cut: true, prompt: 'c'},     // [2, 4s) — out of start order vs b2!
+      {id: 'b4', track: 'v1', start: 312, frames: 72, cut: false, prompt: 'd'},   // [13, 16s)
+      {id: 'b5', track: 'v2', start: 192, frames: 72, cut: true, prompt: 'e'},    // [8, 11s)
+      {id: 'b6', track: 'v1', start: 408, frames: 72, cut: true, prompt: 'f'},    // [17, 20s)
+    ],
+    audio_clips: [
+      {
+        slot: 'audio1',
+        file: {filename: 'overlap.wav', subfolder: '', type: 'input'},
+        start: 0,
+        source_start: 0,
+        duration: 20,
+        source_duration: 20,
+        box_windows: {
+          by_box: {
+            // Long window [0, 9.5) followed by shorter overlapping window [2, 3.5) and later window [10, 11.5)
+            b1: {offset: 0, duration: 9.5, source_start: 0},
+            b3: {offset: 0, duration: 1.5, source_start: 2},
+            b5: {offset: 2, duration: 1.5, source_start: 8},
+          },
+        },
+      },
+      {
+        slot: 'audio2',
+        file: {filename: 'boundary.wav', subfolder: '', type: 'input'},
+        start: 0,
+        source_start: 0,
+        duration: 20,
+        source_duration: 20,
+        box_windows: {
+          by_box: {
+            // Ends exactly at 10.0s (touches b2 start at 10.0s: zero-context false, carried-context true)
+            b1: {offset: 8, duration: 2, source_start: 0},
+            // Starts exactly at 16.0s (touches b4 end at 16.0s: false)
+            b6: {offset: 0, duration: 1, source_start: 2},
+          },
+        },
+      },
+      {
+        slot: 'audio3',
+        file: {filename: 'empty.wav', subfolder: '', type: 'input'},
+        start: 0,
+        source_start: 0,
+        duration: 5,
+        source_duration: 5,
+        box_windows: {by_box: {}},
+      },
+      {
+        slot: 'audio4',
+        file: {filename: 'unlocked.wav', subfolder: '', type: 'input'},
+        start: 10,
+        source_start: 0,
+        duration: 4,
+        source_duration: 4,
+      },
+    ],
+  }));
+
+  const renderIndex = model.buildAudioIndex(state);
+  for (const ctx of [0, 39]) {
+    for (let i = 0; i < state.boxes.length; i++) {
+      assert.deepEqual(
+        model.activeAudioClips(state, i, ctx, renderIndex),
+        model.activeAudioClips(state, i, ctx),
+        `activeAudioClips parity failed at box ${i} ctx=${ctx}`,
+      );
+    }
+  }
+
+  // Verify cached clipWindows entry is sorted by start with prefixMaxEnd
+  const overlapClip = state.audio_clips[0];
+  const entry = renderIndex.clipWindows.get(overlapClip);
+  assert.ok(entry && Array.isArray(entry.sorted) && Array.isArray(entry.prefixMaxEnd));
+  assert.equal(entry.sorted.length, 3);
+  for (let i = 1; i < entry.sorted.length; i++) {
+    assert.ok(entry.sorted[i].start >= entry.sorted[i - 1].start, 'sorted windows must be non-decreasing by start');
+    assert.ok(entry.prefixMaxEnd[i] >= entry.prefixMaxEnd[i - 1], 'prefixMaxEnd must be non-decreasing');
+  }
+  // At index 1 (window [2, 3.5)), prefixMaxEnd must carry 9.5 from window 0 ([0, 9.5))
+  assert.equal(entry.prefixMaxEnd[1], 9.5);
+
+  // Verify no linear Array.prototype.some scan occurs on cached window lookups
+  let someCallsOnWindows = 0;
+  const origSome = Array.prototype.some;
+  Array.prototype.some = function (...args) {
+    if (this.length && this[0] && typeof this[0] === 'object' && 'duration' in this[0] && 'start' in this[0]) {
+      someCallsOnWindows += 1;
+    }
+    return origSome.apply(this, args);
+  };
+  try {
+    for (let i = 0; i < state.boxes.length; i++) {
+      model.activeAudioClips(state, i, 39, renderIndex);
+    }
+  } finally {
+    Array.prototype.some = origSome;
+  }
+  assert.equal(someCallsOnWindows, 0, 'indexed activeAudioClips must use binary search instead of windows.some(...)');
+});
+
+test('multi-track dropConflictBlocker, carryConflictBlocker, and describeBox match non-indexed paths without duplicate sorts', () => {
+  const state = model.parseState(JSON.stringify({
+    version: 1,
+    prompt: 'Cinematic.',
+    tracks: [
+      {id: 'v1', type: 'video', name: 'Video 1'},
+      {id: 'v2', type: 'video', name: 'Video 2'},
+    ],
+    boxes: [
+      // v1: exact clip dropping generated frames followed by a continuing clip -> drop_conflict
+      {id: 'b1', track: 'v1', start: 0, frames: 60, exact: true, cut: true, prompt: 'REF2VA @image4 @image2 @image1 @audio2 @audio1'},
+      {id: 'b2', track: 'v1', start: 60, frames: 68, cut: false, prompt: 'Continue @image1 @image5 @video1 @video_audio1'},
+      // v1: short fresh clip followed by a continuing clip -> carry_conflict
+      {id: 'b3', track: 'v1', start: 128, frames: 22, cut: true, prompt: 'Short cut @image1', first: 'image1', flf_refmods: true},
+      {id: 'b4', track: 'v1', start: 150, frames: 68, cut: false, prompt: 'Continue after short @image2'},
+      // v2: continuing clip with no adjacent predecessor -> carry_conflict (no predecessor)
+      {id: 'b5', track: 'v2', start: 12, frames: 73, cut: false, prompt: 'Orphan continue @image1'},
+      // v2: T2VA clip
+      {id: 'b6', track: 'v2', start: 85, frames: 73, cut: true, prompt: 'Pure text clip.'},
+    ],
+    refmods: [
+      {slot: 'image4', name: 'hero', member: -1, kind: 'image', strength: 1},
+      {slot: 'image5', name: 'motion', member: -1, kind: 'video', strength: 1},
+    ],
+    audio_clips: [
+      {
+        slot: 'audio1',
+        file: {filename: 'a1.wav', subfolder: '', type: 'input'},
+        start: 0,
+        source_start: 0,
+        duration: 10,
+        source_duration: 10,
+        box_windows: {by_box: {b1: {offset: 0, duration: 2, source_start: 0}, b4: {offset: 0, duration: 2, source_start: 2}}},
+      },
+      {
+        slot: 'audio2',
+        file: {filename: 'a2.wav', subfolder: '', type: 'input'},
+        start: 0,
+        source_start: 0,
+        duration: 10,
+        source_duration: 10,
+      },
+    ],
+  }));
+
+  const connected = {
+    images: new Set(['image1', 'image2']),
+    audios: new Set(['audio1', 'audio2']),
+    videos: new Set(['video1']),
+    video_audios: new Set(['video_audio1']),
+    problems: new Map(),
+    conflicts: new Set(),
+  };
+
+  const renderIndex = model.buildAudioIndex(state);
+  const ti = renderIndex.trackIndex;
+
+  // Verify blockers actually trigger on the expected clips and match with/without trackIndex
+  assert.equal(model.dropConflictBlocker(state, 0, 39, ti)?.code, 'drop_conflict');
+  assert.equal(model.dropConflictBlocker(state, 1, 39, ti)?.code, 'drop_conflict');
+  assert.equal(model.carryConflictBlocker(state, 3, 39, ti)?.code, 'carry_conflict');
+  assert.equal(model.carryConflictBlocker(state, 4, 39, ti)?.code, 'carry_conflict');
+
+  for (let i = 0; i < state.boxes.length; i++) {
+    assert.deepEqual(model.dropConflictBlocker(state, i, 39, ti), model.dropConflictBlocker(state, i, 39));
+    assert.deepEqual(model.dropConflictBlocker(state, i, 39, renderIndex), model.dropConflictBlocker(state, i, 39));
+    assert.equal(model.dropConflict(state, i, 39, ti), model.dropConflict(state, i, 39));
+    assert.deepEqual(model.carryConflictBlocker(state, i, 39, ti), model.carryConflictBlocker(state, i, 39));
+    assert.deepEqual(model.carryConflictBlocker(state, i, 39, renderIndex), model.carryConflictBlocker(state, i, 39));
+    assert.equal(model.carryConflict(state, i, 39, ti), model.carryConflict(state, i, 39));
+    for (const ctx of [0, 39]) {
+      assert.deepEqual(
+        model.describeBox(state, i, connected, ctx, renderIndex),
+        model.describeBox(state, i, connected, ctx),
+        `describeBox parity failed at box ${i} ctx=${ctx}`,
+      );
+    }
+  }
+
+  // Verify REF2VA describeBox does not duplicate-sort slot arrays (at most 1 sort for images + 1 for audios)
+  let slotSortCalls = 0;
+  const origSort = Array.prototype.sort;
+  Array.prototype.sort = function (...args) {
+    if (this.length > 1 && typeof this[0] === 'string' && /^(?:image|audio|video)/.test(this[0])) {
+      slotSortCalls += 1;
+    }
+    return origSort.apply(this, args);
+  };
+  try {
+    const desc = model.describeBox(state, 0, connected, 39, renderIndex);
+    assert.equal(desc.mode, 'REF2VA');
+  } finally {
+    Array.prototype.sort = origSort;
+  }
+  assert.equal(slotSortCalls, 2, 'REF2VA describeBox must sort images and audios once each, with no redundant pre-sorts');
+});
+
