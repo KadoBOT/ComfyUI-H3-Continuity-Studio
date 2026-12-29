@@ -1,12 +1,12 @@
 // Instant client-side sequential full-video player (<= 2 concurrent <video> elements + synced soundtrack <audio>).
 // Zero ComfyUI imports: pure DOM + timeline model so it runs cleanly in both browsers and Node tests.
-import {FPS, visibleFrames, isLoopTrimActive} from './h3c_timeline_model.mjs?v=0b030db7a153';
+import {FPS, visibleFrames, isLoopTrimActive} from './h3c_timeline_model.mjs?v=37e9f2a32c46';
 import * as tracks from './h3c_tracks.mjs?v=2beaad31d4e1';
 import {timelineAudioParts, resolveWindows, outputWindows, coalesceWindows} from './h3c_audio_windows.mjs?v=fc9c8dd8079e';
 import {icon} from './h3c_icons.mjs?v=e91c97b6efd3';
 import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {bindActionButton, syncToggleButton} from './h3c_a11y.mjs?v=86429c164546';
-import {closeSequencePlayerFrameCapture, openSequencePlayerFrameCapture, registerSequencePlayer} from './h3c_frame_capture.mjs?v=83e9ddfff9f1';
+import {closeSequencePlayerFrameCapture, openSequencePlayerFrameCapture, registerSequencePlayer} from './h3c_frame_capture.mjs?v=d29f87feab64';
 
 const STYLE_ID = 'h3csp-style';
 const PRELOAD_REMAINING_SEC = 2.5;

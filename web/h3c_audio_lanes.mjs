@@ -1,16 +1,16 @@
 import * as tracks from './h3c_tracks.mjs?v=2beaad31d4e1';
-import * as model from './h3c_timeline_model.mjs?v=0b030db7a153';
-import { importWhisper, validateTimedText, setTextSync, textClock, projectTimedText } from './h3c_timed_text.mjs?v=7223b7426560';
-import { TranscriptPanel } from './h3c_transcript_panel.mjs?v=cf0977a8ddb8';
+import * as model from './h3c_timeline_model.mjs?v=37e9f2a32c46';
+import { importWhisper, validateTimedText, setTextSync, textClock, projectTimedText } from './h3c_timed_text.mjs?v=c3a920878865';
+import { TranscriptPanel } from './h3c_transcript_panel.mjs?v=388af3052287';
 import { loadAudio, loaded, beatTimes, drawWave } from './h3c_waveform.mjs?v=162256e10b5b';
 import {captureWindows,resolveWindows,unlockWindows,lockEligibility,sourceOrigin,outputWindows,equivalentWindows,timelineAudioParts} from './h3c_audio_windows.mjs?v=fc9c8dd8079e';
 import {replaceChanged, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {bindSelectableGroup} from './h3c_a11y.mjs?v=86429c164546';
 import {attachAccessibleSlider, formatFrameTime, preserveHandleFocus} from './h3c_accessible_handle.mjs?v=ec4a56eec0b8';
-import {freeAudioSlot} from './h3c_voices.mjs?v=b4fcf1c40eb2';
-import {BeatEditControls} from './h3c_beat_edit.mjs?v=a537795fb0ee';
+import {freeAudioSlot} from './h3c_voices.mjs?v=f401066d632d';
+import {BeatEditControls} from './h3c_beat_edit.mjs?v=000bea68f018';
 import {markCommittedNumberInput} from './h3c_history.mjs?v=1d2e1d039419';
-import {resolveSnap, isSnapBypass, createPercentTrackAdapter, bindPointerDrag} from './h3c_timeline_interactions.mjs?v=d4357cf48e6a';
+import {resolveSnap, isSnapBypass, createPercentTrackAdapter, bindPointerDrag} from './h3c_timeline_interactions.mjs?v=d0cf74f55968';
 import {
   gainDbToPercent,
   percentToGainDb,
@@ -23,7 +23,7 @@ import {
   toggleAudioClipSolo,
   nudgeAudioClipGain,
   nudgeAudioClipFade,
-} from './h3c_audio_mix_overlay.mjs?v=ae80afbf357c';
+} from './h3c_audio_mix_overlay.mjs?v=0679a5b7671d';
 
 export {gainDbToPercent, percentToGainDb};
 

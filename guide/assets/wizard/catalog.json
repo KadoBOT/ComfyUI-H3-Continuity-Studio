@@ -3163,9 +3163,74 @@
     {
       "id": "jobs",
       "label": "Jobs"
+    },
+    {
+      "id": "presets",
+      "label": "Prompt Presets"
     }
   ],
   "tools": [
+    {
+      "name": "h3_abandon_job",
+      "category": "jobs",
+      "category_label": "Jobs",
+      "routes": [
+        "POST /h3c/api/v1/jobs/{job_id}/abandon"
+      ],
+      "read_only": false,
+      "destructive": true,
+      "idempotent": true,
+      "open_world": false,
+      "parameters": [
+        "job",
+        "reason",
+        "confirm_prompt_id"
+      ],
+      "description": "Human-attested close of a held managed job. Requires explicit reason and matching held prompt id."
+    },
+    {
+      "name": "h3_batch_jobs",
+      "category": "jobs",
+      "category_label": "Jobs",
+      "routes": [
+        "GET /h3c/timeline/batches",
+        "GET /h3c/timeline/batches/{id}",
+        "POST /h3c/timeline/batches/{id}/pause",
+        "POST /h3c/timeline/batches/{id}/resume",
+        "POST /h3c/timeline/batches/{id}/cancel"
+      ],
+      "read_only": false,
+      "destructive": false,
+      "idempotent": true,
+      "open_world": false,
+      "parameters": [
+        "action",
+        "batch_id",
+        "sequence",
+        "immediate",
+        "include_finished",
+        "skip_failed"
+      ],
+      "description": "List, inspect, pause (graceful after current clip or immediate=True), resume, or cancel server-side Studio batch renders without requiring a target or local receipt."
+    },
+    {
+      "name": "h3_cancel_job",
+      "category": "jobs",
+      "category_label": "Jobs",
+      "routes": [
+        "POST /h3c/api/v1/jobs/{job_id}/cancel",
+        "POST /h3c/story/cancel",
+        "POST /h3c/timeline/batches/{id}/cancel"
+      ],
+      "read_only": false,
+      "destructive": false,
+      "idempotent": true,
+      "open_world": false,
+      "parameters": [
+        "job"
+      ],
+      "description": "Request scoped cancellation of a managed, Story, or server batch job. Never clears the global ComfyUI queue."
+    },
     {
       "name": "h3_capabilities",
       "category": "host",
@@ -3183,20 +3248,322 @@
       "description": "Inspect host readiness, managed profiles, capability coverage, and configured LLM key hosts."
     },
     {
-      "name": "h3_read_guidance",
-      "category": "host",
-      "category_label": "Host & discovery",
+      "name": "h3_checkpoints",
+      "category": "projects",
+      "category_label": "Projects & checkpoints",
       "routes": [
-        "GET /h3c/agent/resource"
+        "POST /h3c/projects/{id}/checkpoints",
+        "POST /h3c/projects/{id}/checkpoints/{cid}/restore",
+        "DELETE /h3c/projects/{id}/checkpoints/{cid}"
+      ],
+      "read_only": false,
+      "destructive": true,
+      "idempotent": false,
+      "open_world": false,
+      "parameters": [
+        "action",
+        "project_id",
+        "name",
+        "checkpoint_id",
+        "target",
+        "expected_revision"
+      ],
+      "description": "Save, atomically restore in-place (auto-saving a 'Before restore' safety checkpoint), or delete a checkpoint."
+    },
+    {
+      "name": "h3_create_project",
+      "category": "projects",
+      "category_label": "Projects & checkpoints",
+      "routes": [
+        "POST /h3c/api/v1/projects"
+      ],
+      "read_only": false,
+      "destructive": false,
+      "idempotent": true,
+      "open_world": false,
+      "parameters": [
+        "document_json",
+        "request_key"
+      ],
+      "description": "Create a managed project with a ready profile and durable idempotency request_key."
+    },
+    {
+      "name": "h3_delete_prompt_preset",
+      "category": "presets",
+      "category_label": "Prompt Presets",
+      "routes": [
+        "DELETE /h3c/prompt-presets/{id}"
+      ],
+      "read_only": false,
+      "destructive": true,
+      "idempotent": false,
+      "open_world": false,
+      "parameters": [
+        "preset_id"
+      ],
+      "description": "Delete a user-created workspace prompt preset by id (built-in presets are read-only and cannot be deleted)."
+    },
+    {
+      "name": "h3_download_media",
+      "category": "media",
+      "category_label": "Media & visual review",
+      "routes": [
+        "GET /h3c/api/v1/artifacts/{artifact_id}",
+        "GET /h3c/api/v1/artifacts/{artifact_id}/download",
+        "GET /h3c/api/v1/assets/{asset_id}",
+        "GET /view"
+      ],
+      "read_only": false,
+      "destructive": false,
+      "idempotent": true,
+      "open_world": false,
+      "parameters": [
+        "destination",
+        "artifact_id",
+        "asset_id",
+        "filename",
+        "subfolder",
+        "file_type"
+      ],
+      "description": "Download a managed artifact (hash/size verified), managed asset, or native ComfyUI /view file into an allowed local path."
+    },
+    {
+      "name": "h3_export_dataset",
+      "category": "projects",
+      "category_label": "Projects & checkpoints",
+      "routes": [
+        "POST /h3c/projects/{id}/export-dataset",
+        "POST /h3c/datasets/export"
+      ],
+      "read_only": false,
+      "destructive": true,
+      "idempotent": false,
+      "open_world": false,
+      "parameters": [
+        "project_id",
+        "output_dir",
+        "min_rating",
+        "required_tags",
+        "excluded_tags",
+        "active_only",
+        "continuation_only",
+        "include_kinds",
+        "include_partial_patches",
+        "include_video",
+        "include_overlap",
+        "link_mode",
+        "overwrite",
+        "project_ids",
+        "folder",
+        "test_fraction",
+        "split_seed"
+      ],
+      "description": "Export a curated training dataset bundle (latents, prompts, lineage, overlap clips) from rated project takes."
+    },
+    {
+      "name": "h3_export_interchange",
+      "category": "timeline",
+      "category_label": "Timeline & render",
+      "routes": [
+        "POST /h3c/timeline/export/interchange",
+        "POST /h3c/api/v1/projects/{project_id}/export"
+      ],
+      "read_only": false,
+      "destructive": false,
+      "idempotent": true,
+      "open_world": false,
+      "parameters": [
+        "target",
+        "expected_revision",
+        "format",
+        "output_fps",
+        "include_stems",
+        "start_tc_frames",
+        "media_path_mode"
+      ],
+      "description": "Export an editable NLE timeline interchange file (FCPXML 1.11 or CMX 3600 EDL) with multi-track, transition, and J/L audio split parity without re-encoding video."
+    },
+    {
+      "name": "h3_export_stems",
+      "category": "timeline",
+      "category_label": "Timeline & render",
+      "routes": [
+        "POST /h3c/timeline/export/stems",
+        "POST /h3c/api/v1/projects/{project_id}/export"
+      ],
+      "read_only": false,
+      "destructive": false,
+      "idempotent": true,
+      "open_world": false,
+      "parameters": [
+        "target",
+        "expected_revision",
+        "stem_format",
+        "audio_routing",
+        "generated_gain_db",
+        "soundtrack_gain_db",
+        "loudness_preset",
+        "loudness_target_lufs"
+      ],
+      "description": "Export standalone lossless 24-bit WAV or FLAC audio stems (generated, soundtrack slots, and combined mix) without re-encoding video."
+    },
+    {
+      "name": "h3_export_subtitles",
+      "category": "timeline",
+      "category_label": "Timeline & render",
+      "routes": [
+        "POST /h3c/timeline/export/subtitles",
+        "POST /h3c/api/v1/projects/{project_id}/export"
+      ],
+      "read_only": false,
+      "destructive": false,
+      "idempotent": true,
+      "open_world": false,
+      "parameters": [
+        "target",
+        "expected_revision",
+        "format",
+        "source",
+        "include_speakers",
+        "in_frame",
+        "out_frame"
+      ],
+      "description": "Export sequence-aligned UTF-8 SRT or WebVTT sidecar subtitles from bound dialogue cues and/or enabled timed text without re-encoding video."
+    },
+    {
+      "name": "h3_export_workflow",
+      "category": "projects",
+      "category_label": "Projects & checkpoints",
+      "routes": [
+        "GET /h3c/api/v1/projects/{project_id}/workflow"
       ],
       "read_only": true,
       "destructive": false,
       "idempotent": true,
       "open_world": false,
       "parameters": [
-        "uri"
+        "target",
+        "mode"
       ],
-      "description": "Read current host skill or documentation guidance by URI (e.g. skill://..., h3c://docs/MCP.md)."
+      "description": "Export an editable managed workflow JSON string (`fork` isolates native edits; `attached` shares state)."
+    },
+    {
+      "name": "h3_extract_frame",
+      "category": "media",
+      "category_label": "Media & visual review",
+      "routes": [
+        "POST /h3c/patches/extract-frame"
+      ],
+      "read_only": false,
+      "destructive": false,
+      "idempotent": true,
+      "open_world": false,
+      "parameters": [
+        "target",
+        "expected_revision",
+        "box",
+        "frame"
+      ],
+      "description": "Extract a clip-local 24fps frame from a native clip's active take as a reusable PNG image descriptor."
+    },
+    {
+      "name": "h3_get_project",
+      "category": "projects",
+      "category_label": "Projects & checkpoints",
+      "routes": [
+        "GET /h3c/api/v1/projects/{project_id}",
+        "POST /h3c/agent/projects/read",
+        "GET /h3c/projects/{id}"
+      ],
+      "read_only": true,
+      "destructive": false,
+      "idempotent": true,
+      "open_world": false,
+      "parameters": [
+        "target",
+        "include_checkpoints"
+      ],
+      "description": "Read saved authored document_json (preserves uint64 seeds), revision, readiness, and native checkpoints."
+    },
+    {
+      "name": "h3_image_description_read",
+      "category": "stills",
+      "category_label": "Stills, references & scene maps",
+      "routes": [
+        "POST /h3c/images/description"
+      ],
+      "read_only": true,
+      "destructive": false,
+      "idempotent": true,
+      "open_world": false,
+      "parameters": [
+        "action",
+        "file",
+        "source",
+        "slot",
+        "provider"
+      ],
+      "description": "Read or resolve cached image descriptions without mutating cache or running regeneration."
+    },
+    {
+      "name": "h3_image_description_update",
+      "category": "stills",
+      "category_label": "Stills, references & scene maps",
+      "routes": [
+        "POST /h3c/images/description"
+      ],
+      "read_only": false,
+      "destructive": false,
+      "idempotent": false,
+      "open_world": true,
+      "parameters": [
+        "action",
+        "file",
+        "source",
+        "slot",
+        "description",
+        "provider"
+      ],
+      "description": "Generate, regenerate, edit, clear, or clear_all cached image descriptions."
+    },
+    {
+      "name": "h3_import_video",
+      "category": "media",
+      "category_label": "Media & visual review",
+      "routes": [
+        "POST /h3c/timeline/import-video"
+      ],
+      "read_only": false,
+      "destructive": false,
+      "idempotent": false,
+      "open_world": false,
+      "parameters": [
+        "path",
+        "target",
+        "expected_revision",
+        "box_id",
+        "seed",
+        "filename",
+        "add_to_timeline",
+        "relink"
+      ],
+      "description": "Stream-ingest a local external video onto a native sequence (CPU-only), optionally adding/relinking the clip on the timeline."
+    },
+    {
+      "name": "h3_inspect_audio",
+      "category": "host",
+      "category_label": "Host & discovery",
+      "routes": [
+        "POST /h3c/audio/info"
+      ],
+      "read_only": true,
+      "destructive": false,
+      "idempotent": true,
+      "open_world": false,
+      "parameters": [
+        "file"
+      ],
+      "description": "Inspect sample rate, duration, and channels of a host audio file descriptor."
     },
     {
       "name": "h3_inspect_nodes",
@@ -3220,34 +3587,126 @@
       "description": "Inspect ComfyUI node schemas safely with filtering and pagination. Pass `node` for one full schema."
     },
     {
-      "name": "h3_list_refmods",
-      "category": "host",
-      "category_label": "Host & discovery",
+      "name": "h3_job_status",
+      "category": "jobs",
+      "category_label": "Jobs",
       "routes": [
-        "GET /h3c/refmods"
-      ],
-      "read_only": true,
-      "destructive": false,
-      "idempotent": true,
-      "open_world": false,
-      "parameters": [],
-      "description": "List installed H3 RefMod entries available on the Studio host."
-    },
-    {
-      "name": "h3_inspect_audio",
-      "category": "host",
-      "category_label": "Host & discovery",
-      "routes": [
-        "POST /h3c/audio/info"
+        "GET /h3c/api/v1/jobs/{job_id}",
+        "GET /h3c/story/job",
+        "GET /h3c/timeline/batches/{id}",
+        "POST /h3c/stills/result",
+        "POST /h3c/reference-assets/result",
+        "GET /history/{id}",
+        "GET /queue"
       ],
       "read_only": true,
       "destructive": false,
       "idempotent": true,
       "open_world": false,
       "parameters": [
-        "file"
+        "job",
+        "wait_seconds",
+        "include_history"
       ],
-      "description": "Inspect sample rate, duration, and channels of a host audio file descriptor."
+      "description": "Poll job status once (or wait up to 60s with MCP progress notifications). Server batch handles (`kind='batch'`) poll `/h3c/timeline/batches/{id}` directly without a local receipt and stop waiting once paused or terminal. Never submits new work."
+    },
+    {
+      "name": "h3_library_folders",
+      "category": "library",
+      "category_label": "Library Manager",
+      "routes": [
+        "POST /h3c/library/folders"
+      ],
+      "read_only": false,
+      "destructive": true,
+      "idempotent": false,
+      "open_world": false,
+      "parameters": [
+        "action",
+        "name",
+        "new_name",
+        "move_to"
+      ],
+      "description": "Create, rename, or delete a Library Manager folder ('General' is protected; delete moves projects to move_to or 'General')."
+    },
+    {
+      "name": "h3_library_lifecycle",
+      "category": "library",
+      "category_label": "Library Manager",
+      "routes": [
+        "POST /h3c/library/projects/{id}/trash",
+        "POST /h3c/library/projects/{id}/restore",
+        "POST /h3c/library/projects/{id}/duplicate",
+        "POST /h3c/library/projects/{id}/delete",
+        "POST /h3c/library/bulk"
+      ],
+      "read_only": false,
+      "destructive": true,
+      "idempotent": false,
+      "open_world": false,
+      "parameters": [
+        "action",
+        "project_ids",
+        "folder",
+        "delete_media"
+      ],
+      "description": "Perform single or bulk Library lifecycle actions (archive, unarchive, trash, restore, duplicate, delete, move)."
+    },
+    {
+      "name": "h3_library_search",
+      "category": "library",
+      "category_label": "Library Manager",
+      "routes": [
+        "GET /h3c/library/projects"
+      ],
+      "read_only": true,
+      "destructive": false,
+      "idempotent": true,
+      "open_world": false,
+      "parameters": [
+        "q",
+        "view",
+        "folder",
+        "sort",
+        "direction",
+        "include_projects",
+        "compute_total"
+      ],
+      "description": "Search and filter saved projects in the Studio Library Manager (FTS query, view, folder, sort, or folder/count summary with include_projects=False)."
+    },
+    {
+      "name": "h3_library_update_meta",
+      "category": "library",
+      "category_label": "Library Manager",
+      "routes": [
+        "POST /h3c/library/projects/{id}/meta"
+      ],
+      "read_only": false,
+      "destructive": false,
+      "idempotent": true,
+      "open_world": false,
+      "parameters": [
+        "project_id",
+        "title",
+        "folder",
+        "pinned",
+        "archived"
+      ],
+      "description": "Update Library metadata (title, non-empty folder, pinned, archived) for a project."
+    },
+    {
+      "name": "h3_list_loras",
+      "category": "host",
+      "category_label": "Host & discovery",
+      "routes": [
+        "GET /h3c/loras"
+      ],
+      "read_only": true,
+      "destructive": false,
+      "idempotent": true,
+      "open_world": false,
+      "parameters": [],
+      "description": "List installed LoRA files available for per-clip overrides on H3C_ClipLoraRouter and H3C_Timeline."
     },
     {
       "name": "h3_list_projects",
@@ -3272,95 +3731,58 @@
       "description": "List saved native or managed projects with pagination, or resolve a native project by sequence name."
     },
     {
-      "name": "h3_get_project",
-      "category": "projects",
-      "category_label": "Projects & checkpoints",
+      "name": "h3_list_prompt_presets",
+      "category": "presets",
+      "category_label": "Prompt Presets",
       "routes": [
-        "GET /h3c/api/v1/projects/{project_id}",
-        "POST /h3c/agent/projects/read",
-        "GET /h3c/projects/{id}"
+        "GET /h3c/prompt-presets"
       ],
       "read_only": true,
       "destructive": false,
       "idempotent": true,
       "open_world": false,
       "parameters": [
-        "target",
-        "include_checkpoints"
+        "q",
+        "category",
+        "scope"
       ],
-      "description": "Read saved authored document_json (preserves uint64 seeds), revision, readiness, and native checkpoints."
+      "description": "List workspace-saved and built-in read-only prompt presets with optional search, category, and scope filters."
     },
     {
-      "name": "h3_create_project",
-      "category": "projects",
-      "category_label": "Projects & checkpoints",
+      "name": "h3_list_refmods",
+      "category": "host",
+      "category_label": "Host & discovery",
       "routes": [
-        "POST /h3c/api/v1/projects"
+        "GET /h3c/refmods"
       ],
-      "read_only": false,
+      "read_only": true,
       "destructive": false,
       "idempotent": true,
       "open_world": false,
-      "parameters": [
-        "document_json",
-        "request_key"
-      ],
-      "description": "Create a managed project with a ready profile and durable idempotency request_key."
+      "parameters": [],
+      "description": "List installed H3 RefMod entries available on the Studio host."
     },
     {
-      "name": "h3_save_project",
-      "category": "projects",
-      "category_label": "Projects & checkpoints",
+      "name": "h3_plan_video",
+      "category": "timeline",
+      "category_label": "Timeline & render",
       "routes": [
-        "PUT /h3c/api/v1/projects/{project_id}",
-        "POST /h3c/agent/projects/save"
+        "POST /h3c/api/v1/projects/{project_id}/plan",
+        "POST /h3c/timeline/prepare",
+        "POST /h3c/timeline/regeneration",
+        "POST /h3c/timeline/batch-plan"
       ],
-      "read_only": false,
+      "read_only": true,
       "destructive": false,
       "idempotent": true,
       "open_world": false,
       "parameters": [
         "target",
         "expected_revision",
-        "document_json",
-        "folder"
+        "selection",
+        "server_batch"
       ],
-      "description": "Replace saved authored data under its current revision (native targets accept optional non-empty folder). Conflicts require rereading; no automatic merge."
-    },
-    {
-      "name": "h3_register_workflow",
-      "category": "projects",
-      "category_label": "Projects & checkpoints",
-      "routes": [
-        "POST /h3c/agent/projects/register"
-      ],
-      "read_only": false,
-      "destructive": false,
-      "idempotent": true,
-      "open_world": false,
-      "parameters": [
-        "target",
-        "workflow_json",
-        "expected_revision"
-      ],
-      "description": "Register an explicit native {ui, api} workflow snapshot; existing saved targets require their revision."
-    },
-    {
-      "name": "h3_export_workflow",
-      "category": "projects",
-      "category_label": "Projects & checkpoints",
-      "routes": [
-        "GET /h3c/api/v1/projects/{project_id}/workflow"
-      ],
-      "read_only": true,
-      "destructive": false,
-      "idempotent": true,
-      "open_world": false,
-      "parameters": [
-        "target",
-        "mode"
-      ],
-      "description": "Export an editable managed workflow JSON string (`fork` isolates native edits; `attached` shares state)."
+      "description": "Inspect render dependencies, reuse, and continuity preflight without queueing work. Supports boxes, bridges, layers, patches, flatten, include_outdated (native kind=\"all\"), rerender and keep_seeds (native kind=\"all\" batch re-render preserving current seeds for 2nd-pass caching), unfreeze_ending (native kind=\"boxes\"), and server_batch (native kind=\"all\" via /h3c/timeline/batch-plan)."
     },
     {
       "name": "h3_project_export_json",
@@ -3377,32 +3799,6 @@
         "project_id"
       ],
       "description": "Export a lightweight native project JSON archive (metadata, timeline, bible, story_settings; zero media)."
-    },
-    {
-      "name": "h3_export_dataset",
-      "category": "projects",
-      "category_label": "Projects & checkpoints",
-      "routes": [
-        "POST /h3c/projects/{id}/export-dataset"
-      ],
-      "read_only": false,
-      "destructive": true,
-      "idempotent": false,
-      "open_world": false,
-      "parameters": [
-        "project_id",
-        "output_dir",
-        "min_rating",
-        "required_tags",
-        "excluded_tags",
-        "active_only",
-        "continuation_only",
-        "include_video",
-        "include_overlap",
-        "link_mode",
-        "overwrite"
-      ],
-      "description": "Export a curated training dataset bundle (latents, prompts, lineage, overlap clips) from rated project takes."
     },
     {
       "name": "h3_project_import_json",
@@ -3445,189 +3841,204 @@
       "description": "Duplicate a native project (and its sequence folder) or permanently delete a native project."
     },
     {
-      "name": "h3_checkpoints",
+      "name": "h3_prompt_assist",
+      "category": "story",
+      "category_label": "Story & Prompt AI",
+      "routes": [
+        "POST /h3c/prompt/field-assist",
+        "POST /h3c/prompt/block-assist"
+      ],
+      "read_only": false,
+      "destructive": false,
+      "idempotent": false,
+      "open_world": true,
+      "parameters": [
+        "kind",
+        "mode",
+        "style",
+        "field_key",
+        "field_path",
+        "current_value",
+        "block_key",
+        "scope",
+        "shot_number",
+        "current_fields",
+        "prompt_spec",
+        "feedback",
+        "context",
+        "target",
+        "expected_revision",
+        "box_id"
+      ],
+      "description": "AI-generate or enhance one prompt field (/h3c/prompt/field-assist) or whole block (/h3c/prompt/block-assist), forwarding optional `prompt_spec` and `field_path` (auto-hydrated from target `box_id` when omitted)."
+    },
+    {
+      "name": "h3_prompt_convert",
+      "category": "story",
+      "category_label": "Story & Prompt AI",
+      "routes": [
+        "POST /h3c/prompts/convert"
+      ],
+      "read_only": true,
+      "destructive": false,
+      "idempotent": true,
+      "open_world": true,
+      "parameters": [
+        "mode",
+        "prompt",
+        "target",
+        "expected_revision",
+        "box_id",
+        "layer_id",
+        "advanced",
+        "tags",
+        "carry_ms"
+      ],
+      "description": "Convert a raw H3 prompt or saved clip/layer into structured `prompt_spec` v1 JSON via `/h3c/prompts/convert` (`deterministic` instant parser or `ai` prose decomposition; read-only preview — save via `h3_timeline_edit` `set_prompt_spec`)."
+    },
+    {
+      "name": "h3_prompt_fields",
+      "category": "story",
+      "category_label": "Story & Prompt AI",
+      "routes": [
+        "POST /h3c/prompts/fields"
+      ],
+      "read_only": true,
+      "destructive": false,
+      "idempotent": true,
+      "open_world": false,
+      "parameters": [
+        "prompt",
+        "prompt_spec",
+        "target",
+        "expected_revision",
+        "box",
+        "layer",
+        "tags"
+      ],
+      "description": "Inspect and lint a raw H3 prompt, structured `prompt_spec` v1 JSON, or saved `target` + `box` (returns `{mode, prompt_spec, compiled_prompt, warnings, sections, summary}`, linting `non_camera_field_camera_leak`, `summary_camera_leak`, `camera_height_clash`, `camera_axis_clash`, `dof_focus_clash`, `static_camera_motion_clash`, `unbound_subject_ref`, and `unsolicited_screen_fx`)."
+    },
+    {
+      "name": "h3_read_guidance",
+      "category": "host",
+      "category_label": "Host & discovery",
+      "routes": [
+        "GET /h3c/agent/resource"
+      ],
+      "read_only": true,
+      "destructive": false,
+      "idempotent": true,
+      "open_world": false,
+      "parameters": [
+        "uri"
+      ],
+      "description": "Read current host skill or documentation guidance by URI (e.g. skill://..., h3c://docs/MCP.md)."
+    },
+    {
+      "name": "h3_references_approve",
+      "category": "stills",
+      "category_label": "Stills, references & scene maps",
+      "routes": [
+        "POST /h3c/reference-assets/approve"
+      ],
+      "read_only": false,
+      "destructive": false,
+      "idempotent": true,
+      "open_world": false,
+      "parameters": [
+        "target",
+        "expected_revision",
+        "asset_key",
+        "candidate_id",
+        "approval_revision",
+        "approvals"
+      ],
+      "description": "Approve one or a batch of generated Cast/reference candidates; returns proposed timeline for explicit save."
+    },
+    {
+      "name": "h3_references_catalog",
+      "category": "stills",
+      "category_label": "Stills, references & scene maps",
+      "routes": [
+        "POST /h3c/reference-assets/catalog"
+      ],
+      "read_only": true,
+      "destructive": false,
+      "idempotent": true,
+      "open_world": false,
+      "parameters": [
+        "target",
+        "expected_revision"
+      ],
+      "description": "Enumerate Cast and appearance reference preparation requirements for a native timeline."
+    },
+    {
+      "name": "h3_references_generate",
+      "category": "stills",
+      "category_label": "Stills, references & scene maps",
+      "routes": [
+        "POST /h3c/reference-assets/prepare",
+        "POST /prompt"
+      ],
+      "read_only": false,
+      "destructive": false,
+      "idempotent": true,
+      "open_world": false,
+      "parameters": [
+        "target",
+        "expected_revision",
+        "request_key",
+        "asset_key",
+        "input_fingerprint",
+        "prompt",
+        "recipe",
+        "seed",
+        "size",
+        "options"
+      ],
+      "description": "Prepare and submit one Cast/appearance reference candidate job under a durable request_key."
+    },
+    {
+      "name": "h3_references_prepare",
+      "category": "stills",
+      "category_label": "Stills, references & scene maps",
+      "routes": [
+        "POST /h3c/reference-assets/prepare"
+      ],
+      "read_only": true,
+      "destructive": false,
+      "idempotent": true,
+      "open_world": false,
+      "parameters": [
+        "target",
+        "expected_revision",
+        "asset_key",
+        "input_fingerprint",
+        "prompt",
+        "recipe",
+        "seed",
+        "size",
+        "options"
+      ],
+      "description": "Prepare a Cast/appearance reference generation graph without queueing."
+    },
+    {
+      "name": "h3_register_workflow",
       "category": "projects",
       "category_label": "Projects & checkpoints",
       "routes": [
-        "POST /h3c/projects/{id}/checkpoints",
-        "POST /h3c/projects/{id}/checkpoints/{cid}/restore",
-        "DELETE /h3c/projects/{id}/checkpoints/{cid}"
+        "POST /h3c/agent/projects/register"
       ],
       "read_only": false,
-      "destructive": true,
-      "idempotent": false,
+      "destructive": false,
+      "idempotent": true,
       "open_world": false,
       "parameters": [
-        "action",
-        "project_id",
-        "name",
-        "checkpoint_id",
         "target",
+        "workflow_json",
         "expected_revision"
       ],
-      "description": "Save, atomically restore in-place (auto-saving a 'Before restore' safety checkpoint), or delete a checkpoint."
-    },
-    {
-      "name": "h3_library_search",
-      "category": "library",
-      "category_label": "Library Manager",
-      "routes": [
-        "GET /h3c/library/projects"
-      ],
-      "read_only": true,
-      "destructive": false,
-      "idempotent": true,
-      "open_world": false,
-      "parameters": [
-        "q",
-        "view",
-        "folder",
-        "sort",
-        "direction",
-        "include_projects"
-      ],
-      "description": "Search and filter saved projects in the Studio Library Manager (FTS query, view, folder, sort, or folder/count summary with include_projects=False)."
-    },
-    {
-      "name": "h3_library_update_meta",
-      "category": "library",
-      "category_label": "Library Manager",
-      "routes": [
-        "POST /h3c/library/projects/{id}/meta"
-      ],
-      "read_only": false,
-      "destructive": false,
-      "idempotent": true,
-      "open_world": false,
-      "parameters": [
-        "project_id",
-        "title",
-        "folder",
-        "pinned",
-        "archived"
-      ],
-      "description": "Update Library metadata (title, non-empty folder, pinned, archived) for a project."
-    },
-    {
-      "name": "h3_library_lifecycle",
-      "category": "library",
-      "category_label": "Library Manager",
-      "routes": [
-        "POST /h3c/library/projects/{id}/trash",
-        "POST /h3c/library/projects/{id}/restore",
-        "POST /h3c/library/projects/{id}/duplicate",
-        "POST /h3c/library/projects/{id}/delete",
-        "POST /h3c/library/bulk"
-      ],
-      "read_only": false,
-      "destructive": true,
-      "idempotent": false,
-      "open_world": false,
-      "parameters": [
-        "action",
-        "project_ids",
-        "folder",
-        "delete_media"
-      ],
-      "description": "Perform single or bulk Library lifecycle actions (archive, unarchive, trash, restore, duplicate, delete, move)."
-    },
-    {
-      "name": "h3_library_folders",
-      "category": "library",
-      "category_label": "Library Manager",
-      "routes": [
-        "POST /h3c/library/folders"
-      ],
-      "read_only": false,
-      "destructive": true,
-      "idempotent": false,
-      "open_world": false,
-      "parameters": [
-        "action",
-        "name",
-        "new_name",
-        "move_to"
-      ],
-      "description": "Create, rename, or delete a Library Manager folder ('General' is protected; delete moves projects to move_to or 'General')."
-    },
-    {
-      "name": "h3_timeline_status",
-      "category": "timeline",
-      "category_label": "Timeline & render",
-      "routes": [
-        "POST /h3c/timeline/status",
-        "GET /h3c/api/v1/projects/{project_id}"
-      ],
-      "read_only": true,
-      "destructive": false,
-      "idempotent": true,
-      "open_world": false,
-      "parameters": [
-        "target",
-        "expected_revision"
-      ],
-      "description": "Inspect box/bridge/layer render status and media descriptors (consistent shape for managed and native)."
-    },
-    {
-      "name": "h3_timeline_regeneration",
-      "category": "timeline",
-      "category_label": "Timeline & render",
-      "routes": [
-        "POST /h3c/timeline/regeneration"
-      ],
-      "read_only": true,
-      "destructive": false,
-      "idempotent": true,
-      "open_world": false,
-      "parameters": [
-        "target",
-        "expected_revision",
-        "box"
-      ],
-      "description": "Preflight continuity/overlap rebuild impact for regenerating one native box (returns rebuild receipt)."
-    },
-    {
-      "name": "h3_timeline_edit",
-      "category": "timeline",
-      "category_label": "Timeline & render",
-      "routes": [
-        "POST /h3c/agent/projects/read",
-        "POST /h3c/agent/projects/save",
-        "GET /h3c/api/v1/projects/{project_id}",
-        "PUT /h3c/api/v1/projects/{project_id}"
-      ],
-      "read_only": false,
-      "destructive": false,
-      "idempotent": false,
-      "open_world": false,
-      "parameters": [
-        "target",
-        "expected_revision",
-        "operations"
-      ],
-      "description": "Revision-checked, uint64-safe NLE, Structured Prompt JSON (prompt_spec), Join Bridges, Cast/Bible & Story editor: boxes, seamless loop, long-chain settings (set_chain_settings), trims, splits, freezes, patches, markers, layers, bridges (insert/flf2va/edit with 1- or 2-axis bridge_camera including optional secondary_movement_id/secondary_variant_id/secondary_movement/secondary_direction), prompt_spec (set/patch/detach incl. shots[].camera_chain secondary_* — default for new/advanced-mode clips; keep all camera/framing/lens/focus/bokeh strictly inside shots[].composition + shots[].camera_chain), audio, scene maps, Cast entities/style/links/schedules, and timeline.story. Native saves surface `prompt_warnings` whenever structured clips have lint warnings."
-    },
-    {
-      "name": "h3_plan_video",
-      "category": "timeline",
-      "category_label": "Timeline & render",
-      "routes": [
-        "POST /h3c/api/v1/projects/{project_id}/plan",
-        "POST /h3c/timeline/prepare",
-        "POST /h3c/timeline/regeneration",
-        "POST /h3c/timeline/batch-plan"
-      ],
-      "read_only": true,
-      "destructive": false,
-      "idempotent": true,
-      "open_world": false,
-      "parameters": [
-        "target",
-        "expected_revision",
-        "selection",
-        "server_batch"
-      ],
-      "description": "Inspect render dependencies, reuse, and continuity preflight without queueing work. Supports boxes, bridges, layers, patches, flatten, include_outdated (native kind=\"all\"), rerender and keep_seeds (native kind=\"all\" batch re-render preserving current seeds for 2nd-pass caching), unfreeze_ending (native kind=\"boxes\"), and server_batch (native kind=\"all\" via /h3c/timeline/batch-plan)."
+      "description": "Register an explicit native {ui, api} workflow snapshot; existing saved targets require their revision."
     },
     {
       "name": "h3_render_video",
@@ -3656,11 +4067,29 @@
       "description": "Submit approved video render work under a permanent request_key. Supports layers, patches, flatten, rebuild_continuity, defer_full_video, include_outdated (native kind=\"all\"), rerender and keep_seeds (native kind=\"all\" batch re-render preserving current seeds for 2nd-pass caching), unfreeze_ending (native kind=\"boxes\"), takes_count, and server_batch (native kind=\"all\", takes_count=1 via POST /h3c/timeline/batches returning JobHandle(kind='batch'))."
     },
     {
-      "name": "h3_timeline_build_video",
-      "category": "timeline",
-      "category_label": "Timeline & render",
+      "name": "h3_resume_job",
+      "category": "jobs",
+      "category_label": "Jobs",
       "routes": [
-        "POST /h3c/timeline/video/build"
+        "POST /h3c/api/v1/jobs/{job_id}/resume",
+        "POST /h3c/timeline/batches/{id}/resume"
+      ],
+      "read_only": false,
+      "destructive": false,
+      "idempotent": true,
+      "open_world": false,
+      "parameters": [
+        "job"
+      ],
+      "description": "Resume a paused server batch job or reconcile retained evidence for a held job without rerunning failed or uncertain work."
+    },
+    {
+      "name": "h3_save_project",
+      "category": "projects",
+      "category_label": "Projects & checkpoints",
+      "routes": [
+        "PUT /h3c/api/v1/projects/{project_id}",
+        "POST /h3c/agent/projects/save"
       ],
       "read_only": false,
       "destructive": false,
@@ -3669,218 +4098,54 @@
       "parameters": [
         "target",
         "expected_revision",
-        "quality"
+        "document_json",
+        "folder"
       ],
-      "description": "Trigger on-demand build of a native timeline's draft preview or final blended master full video."
+      "description": "Replace saved authored data under its current revision (native targets accept optional non-empty folder). Conflicts require rereading; no automatic merge."
     },
     {
-      "name": "h3_timeline_flatten",
-      "category": "timeline",
-      "category_label": "Timeline & render",
+      "name": "h3_save_prompt_preset",
+      "category": "presets",
+      "category_label": "Prompt Presets",
       "routes": [
-        "POST /h3c/timeline/flatten",
-        "POST /prompt"
+        "POST /h3c/prompt-presets",
+        "PUT /h3c/prompt-presets/{id}"
       ],
       "read_only": false,
       "destructive": false,
       "idempotent": false,
       "open_world": false,
       "parameters": [
-        "target",
-        "expected_revision",
-        "box",
-        "dry_run",
-        "submit_gpu",
-        "request_key",
-        "defer_full_video"
+        "title",
+        "fields",
+        "category",
+        "description",
+        "preset_id"
       ],
-      "description": "Flatten a clip's non-destructive comp/layers into a take (Tier 1 instant CPU stitch or Tier 2 GPU render_flatten job)."
+      "description": "Create a new workspace prompt preset or update an existing workspace preset with partial prompt_spec shot fields (style, composition, camera_chain, lighting)."
     },
     {
-      "name": "h3_timeline_export_nle",
-      "category": "timeline",
-      "category_label": "Timeline & render",
+      "name": "h3_scene_map_images",
+      "category": "stills",
+      "category_label": "Stills, references & scene maps",
       "routes": [
-        "POST /h3c/timeline/export-nle"
-      ],
-      "read_only": false,
-      "destructive": false,
-      "idempotent": true,
-      "open_world": false,
-      "parameters": [
-        "target",
-        "expected_revision",
-        "format",
-        "include_media",
-        "output_path"
-      ],
-      "description": "Export a native or managed timeline into FCPXML 1.10 (.fcpxml), OpenTimelineIO Timeline.1 (.otio), CMX 3600 EDL (.edl), or a self-contained portable NLE bundle (.zip), optionally saving to an allowed local output_path."
-    },
-    {
-      "name": "h3_upload_media",
-      "category": "media",
-      "category_label": "Media & visual review",
-      "routes": [
-        "POST /h3c/api/v1/assets",
-        "POST /h3c/stills/import",
-        "POST /upload/image"
-      ],
-      "read_only": false,
-      "destructive": false,
-      "idempotent": false,
-      "open_world": false,
-      "parameters": [
-        "path",
-        "kind",
-        "scope",
-        "subfolder",
-        "overwrite"
-      ],
-      "description": "Upload local media bytes to managed Timeline API assets, native still importer, or ComfyUI /upload/image."
-    },
-    {
-      "name": "h3_import_video",
-      "category": "media",
-      "category_label": "Media & visual review",
-      "routes": [
-        "POST /h3c/timeline/import-video"
-      ],
-      "read_only": false,
-      "destructive": false,
-      "idempotent": false,
-      "open_world": false,
-      "parameters": [
-        "path",
-        "target",
-        "expected_revision",
-        "box_id",
-        "seed",
-        "filename",
-        "add_to_timeline",
-        "relink"
-      ],
-      "description": "Stream-ingest a local external video onto a native sequence (CPU-only), optionally adding/relinking the clip on the timeline."
-    },
-    {
-      "name": "h3_extract_frame",
-      "category": "media",
-      "category_label": "Media & visual review",
-      "routes": [
-        "POST /h3c/patches/extract-frame"
-      ],
-      "read_only": false,
-      "destructive": false,
-      "idempotent": true,
-      "open_world": false,
-      "parameters": [
-        "target",
-        "expected_revision",
-        "box",
-        "frame"
-      ],
-      "description": "Extract a clip-local 24fps frame from a native clip's active take as a reusable PNG image descriptor."
-    },
-    {
-      "name": "h3_download_media",
-      "category": "media",
-      "category_label": "Media & visual review",
-      "routes": [
-        "GET /h3c/api/v1/artifacts/{artifact_id}",
-        "GET /h3c/api/v1/artifacts/{artifact_id}/download",
-        "GET /h3c/api/v1/assets/{asset_id}",
-        "GET /view"
-      ],
-      "read_only": false,
-      "destructive": false,
-      "idempotent": true,
-      "open_world": false,
-      "parameters": [
-        "destination",
-        "artifact_id",
-        "asset_id",
-        "filename",
-        "subfolder",
-        "file_type"
-      ],
-      "description": "Download a managed artifact (hash/size verified), managed asset, or native ComfyUI /view file into an allowed local path."
-    },
-    {
-      "name": "h3_view_image",
-      "category": "media",
-      "category_label": "Media & visual review",
-      "routes": [
-        "GET /view",
-        "GET /h3c/refmods/thumbnail",
-        "GET /h3c/api/v1/artifacts/{artifact_id}",
-        "GET /h3c/api/v1/artifacts/{artifact_id}/download",
-        "GET /h3c/api/v1/assets/{asset_id}"
+        "GET /h3c/scene-map/images"
       ],
       "read_only": true,
       "destructive": false,
       "idempotent": true,
       "open_world": false,
-      "parameters": [
-        "filename",
-        "subfolder",
-        "file_type",
-        "refmod_name",
-        "artifact_id",
-        "asset_id"
-      ],
-      "description": "Fetch an image from ComfyUI /view, RefMod thumbnail, or managed asset/artifact and return MCP ImageContent + metadata."
+      "parameters": [],
+      "description": "List available ComfyUI input images usable as Scene Map backdrops/sprites."
     },
     {
-      "name": "h3_takes_list",
-      "category": "takes",
-      "category_label": "Takes",
+      "name": "h3_scene_map_preview",
+      "category": "stills",
+      "category_label": "Stills, references & scene maps",
       "routes": [
-        "GET /h3c/api/v1/projects/{project_id}/takes",
-        "POST /h3c/timeline/takes"
+        "POST /h3c/scene-map/preview"
       ],
       "read_only": true,
-      "destructive": false,
-      "idempotent": true,
-      "open_world": false,
-      "parameters": [
-        "target",
-        "box",
-        "patch",
-        "expected_revision"
-      ],
-      "description": "List saved takes and active take compatibility for a box, bridge, or patch."
-    },
-    {
-      "name": "h3_takes_use",
-      "category": "takes",
-      "category_label": "Takes",
-      "routes": [
-        "POST /h3c/api/v1/projects/{project_id}/takes/use",
-        "POST /h3c/timeline/takes/use"
-      ],
-      "read_only": false,
-      "destructive": false,
-      "idempotent": true,
-      "open_world": false,
-      "parameters": [
-        "target",
-        "expected_revision",
-        "box",
-        "take",
-        "take_id",
-        "kind",
-        "bridge",
-        "patch"
-      ],
-      "description": "Switch the active take for a box, bridge, or patch under the current project revision."
-    },
-    {
-      "name": "h3_takes_clear",
-      "category": "takes",
-      "category_label": "Takes",
-      "routes": [
-        "POST /h3c/timeline/takes/clear"
-      ],
-      "read_only": false,
       "destructive": false,
       "idempotent": true,
       "open_world": false,
@@ -3889,14 +4154,32 @@
         "expected_revision",
         "box"
       ],
-      "description": "Archive the active take of a native box into takes/ and vacate the clip so a fresh render can start."
+      "description": "Preview resolved video and still Scene Map layout parts and prompt cues for one native box."
     },
     {
-      "name": "h3_takes_rate",
-      "category": "takes",
-      "category_label": "Takes",
+      "name": "h3_still_prompt_instructions",
+      "category": "stills",
+      "category_label": "Stills, references & scene maps",
       "routes": [
-        "POST /h3c/timeline/takes/rate"
+        "POST /h3c/still-prompts/instructions"
+      ],
+      "read_only": true,
+      "destructive": false,
+      "idempotent": true,
+      "open_world": false,
+      "parameters": [
+        "target",
+        "expected_revision"
+      ],
+      "description": "Read installed still-generator prompt conversion instructions for a native project."
+    },
+    {
+      "name": "h3_stills_generate",
+      "category": "stills",
+      "category_label": "Stills, references & scene maps",
+      "routes": [
+        "POST /h3c/stills/prepare",
+        "POST /prompt"
       ],
       "read_only": false,
       "destructive": false,
@@ -3905,86 +4188,187 @@
       "parameters": [
         "target",
         "expected_revision",
-        "created",
-        "rating",
-        "tag"
-      ],
-      "description": "Rate (0..5) and optionally tag a listed native render using its immutable `created` timestamp."
-    },
-    {
-      "name": "h3_takes_delete",
-      "category": "takes",
-      "category_label": "Takes",
-      "routes": [
-        "POST /h3c/timeline/takes/delete"
-      ],
-      "read_only": false,
-      "destructive": true,
-      "idempotent": false,
-      "open_world": false,
-      "parameters": [
-        "target",
-        "expected_revision",
-        "scope",
-        "dry_run",
-        "take",
+        "request_key",
         "box",
-        "bridge",
-        "patch"
+        "recipe",
+        "frame_target",
+        "seed",
+        "size",
+        "source",
+        "continuity",
+        "vl_summary",
+        "options"
       ],
-      "description": "Preview (dry_run=True default) or delete native takes (scope: take|other|unusable|current), skipping checkpoint-referenced takes."
+      "description": "Prepare and submit one owned still candidate job under a durable request_key. Poll via h3_job_status; save explicitly."
     },
     {
-      "name": "h3_story_templates",
-      "category": "story",
-      "category_label": "Story & Prompt AI",
+      "name": "h3_stills_generate_batch",
+      "category": "stills",
+      "category_label": "Stills, references & scene maps",
       "routes": [
-        "GET /h3c/story/templates"
-      ],
-      "read_only": true,
-      "destructive": false,
-      "idempotent": true,
-      "open_world": false,
-      "parameters": [],
-      "description": "List installed Story Writer templates on the Studio host."
-    },
-    {
-      "name": "h3_story_settings_get",
-      "category": "story",
-      "category_label": "Story & Prompt AI",
-      "routes": [
-        "GET /h3c/story/settings"
-      ],
-      "read_only": true,
-      "destructive": false,
-      "idempotent": true,
-      "open_world": false,
-      "parameters": [
-        "target"
-      ],
-      "description": "Read unified AI backend settings, saved key hosts, active backend, and detected text_generator."
-    },
-    {
-      "name": "h3_story_settings_update",
-      "category": "story",
-      "category_label": "Story & Prompt AI",
-      "routes": [
-        "POST /h3c/story/settings"
+        "POST /h3c/stills/prepare-batch",
+        "POST /h3c/stills/prepare",
+        "POST /prompt"
       ],
       "read_only": false,
       "destructive": false,
       "idempotent": true,
       "open_world": false,
       "parameters": [
-        "base_url",
-        "model",
-        "pictures",
-        "thinking",
-        "preferred_backend",
-        "chunk_media_mode",
-        "target"
+        "target",
+        "expected_revision",
+        "request_key",
+        "recipe",
+        "scope",
+        "targets",
+        "box_ids",
+        "kinds",
+        "size",
+        "continuity",
+        "dry_run"
       ],
-      "description": "Update unified AI writer backend settings (base_url, model, pictures, thinking effort, preferred_backend, chunk_media_mode)."
+      "description": "Plan (dry_run=true) or batch-submit owned still candidate jobs chronologically under deterministic child request keys, skipping disabled continuous and loop-to-start Last frames."
+    },
+    {
+      "name": "h3_stills_pin",
+      "category": "stills",
+      "category_label": "Stills, references & scene maps",
+      "routes": [
+        "POST /h3c/stills/pin"
+      ],
+      "read_only": false,
+      "destructive": false,
+      "idempotent": true,
+      "open_world": false,
+      "parameters": [
+        "file"
+      ],
+      "description": "Pin a host image file descriptor and return its verified content hash."
+    },
+    {
+      "name": "h3_stills_prepare",
+      "category": "stills",
+      "category_label": "Stills, references & scene maps",
+      "routes": [
+        "POST /h3c/stills/prepare"
+      ],
+      "read_only": true,
+      "destructive": false,
+      "idempotent": true,
+      "open_world": false,
+      "parameters": [
+        "target",
+        "expected_revision",
+        "box",
+        "recipe",
+        "frame_target",
+        "seed",
+        "size",
+        "source",
+        "continuity",
+        "vl_summary",
+        "options"
+      ],
+      "description": "Prepare a native still generation graph without queueing (uses the selected clip's saved prompt)."
+    },
+    {
+      "name": "h3_stills_sources",
+      "category": "stills",
+      "category_label": "Stills, references & scene maps",
+      "routes": [
+        "POST /h3c/stills/sources"
+      ],
+      "read_only": true,
+      "destructive": false,
+      "idempotent": true,
+      "open_world": false,
+      "parameters": [
+        "target",
+        "expected_revision",
+        "box",
+        "frame_target"
+      ],
+      "description": "List eligible saved frame sources for generating a still guide on a native box."
+    },
+    {
+      "name": "h3_story_bible_status",
+      "category": "story",
+      "category_label": "Story & Prompt AI",
+      "routes": [
+        "POST /h3c/timeline/bible"
+      ],
+      "read_only": true,
+      "destructive": false,
+      "idempotent": true,
+      "open_world": false,
+      "parameters": [
+        "target",
+        "expected_revision"
+      ],
+      "description": "Inspect the Cast Entity Registry (bible) status for a saved native timeline."
+    },
+    {
+      "name": "h3_story_bible_update",
+      "category": "story",
+      "category_label": "Story & Prompt AI",
+      "routes": [
+        "POST /h3c/timeline/bible"
+      ],
+      "read_only": false,
+      "destructive": false,
+      "idempotent": true,
+      "open_world": false,
+      "parameters": [
+        "action",
+        "target",
+        "expected_revision",
+        "bible",
+        "links",
+        "box",
+        "entity"
+      ],
+      "description": "Validate/apply Cast registry updates (`apply` returns delta `{ok, bible, casts}` with optional `links`: `{box_id: {label: entity_id | None | \"new\"}}`) or insert one Cast `<Subject N>` into a clip (`assign` returns delta `{ok, prompts, prompt_specs, casts, schedules, subject, changed}`). Neither persists automatically; splice deltas via `h3_save_project`, or use `h3_timeline_edit` (`upsert_cast_entity`, `remove_cast_entity`, `set_bible_style`, `set_box_cast`, `set_box_schedule`) for direct persisted Cast edits."
+    },
+    {
+      "name": "h3_story_draft",
+      "category": "story",
+      "category_label": "Story & Prompt AI",
+      "routes": [
+        "POST /h3c/story/chunk-edit",
+        "POST /h3c/story/bridge-draft"
+      ],
+      "read_only": false,
+      "destructive": false,
+      "idempotent": false,
+      "open_world": true,
+      "parameters": [
+        "kind",
+        "target",
+        "expected_revision",
+        "instruction",
+        "box_id",
+        "patch_id",
+        "patch_kind",
+        "history",
+        "in_frame",
+        "out_frame",
+        "exit_mode",
+        "audio_mode",
+        "loosen_ref",
+        "current_prompt",
+        "context_frames",
+        "chunk_media_mode",
+        "visual_boxes",
+        "before_box_id",
+        "after_box_id",
+        "bridge_frames",
+        "bridge_mode",
+        "left_frames",
+        "right_frames",
+        "camera",
+        "seam_mode"
+      ],
+      "description": "Draft a synchronous AI chunk-edit patch prompt (/h3c/story/chunk-edit) or Join Bridge prompt (/h3c/story/bridge-draft for insert, flf2va, or edit bridges)."
     },
     {
       "name": "h3_story_run",
@@ -4030,449 +4414,283 @@
         "boxes",
         "instructions",
         "source",
+        "visual_boxes",
+        "chunk_media_mode",
         "options"
       ],
       "description": "Start an async native Story/Cast/continuity job (`outline`, `expand`, `ripple`, `write`, `cast`, `check`, `still_prompts`). For `write`/`expand`/`ripple`, passing `advanced=True` emits structured `prompt_spec` v1 JSON with camera/framing/lens/focus/bokeh isolated inside `composition` + `camera_chain`. For `outline`/`write`, `replace_existing` is tri-state: omitted/`None` (`auto`) adapts unrendered clip structure to `total_seconds`/`clip_count` while preserving rendered clips, `True` replaces unrendered clips, and `False` keeps existing clip structure. Poll via `h3_job_status`; save proposals explicitly."
     },
     {
-      "name": "h3_story_draft",
+      "name": "h3_story_settings_get",
       "category": "story",
       "category_label": "Story & Prompt AI",
       "routes": [
-        "POST /h3c/story/chunk-edit",
-        "POST /h3c/story/bridge-draft"
+        "GET /h3c/story/settings"
+      ],
+      "read_only": true,
+      "destructive": false,
+      "idempotent": true,
+      "open_world": false,
+      "parameters": [
+        "target"
+      ],
+      "description": "Read unified AI backend settings, saved key hosts, active backend, and detected text_generator."
+    },
+    {
+      "name": "h3_story_settings_update",
+      "category": "story",
+      "category_label": "Story & Prompt AI",
+      "routes": [
+        "POST /h3c/story/settings"
       ],
       "read_only": false,
       "destructive": false,
-      "idempotent": false,
-      "open_world": true,
+      "idempotent": true,
+      "open_world": false,
       "parameters": [
-        "kind",
-        "target",
-        "expected_revision",
-        "instruction",
-        "box_id",
-        "patch_id",
-        "patch_kind",
-        "history",
-        "in_frame",
-        "out_frame",
-        "exit_mode",
-        "audio_mode",
-        "loosen_ref",
-        "current_prompt",
-        "context_frames",
+        "base_url",
+        "model",
+        "pictures",
+        "thinking",
+        "preferred_backend",
         "chunk_media_mode",
-        "before_box_id",
-        "after_box_id",
-        "bridge_frames",
-        "bridge_mode",
-        "left_frames",
-        "right_frames",
-        "camera",
-        "seam_mode"
+        "target"
       ],
-      "description": "Draft a synchronous AI chunk-edit patch prompt (/h3c/story/chunk-edit) or Join Bridge prompt (/h3c/story/bridge-draft for insert, flf2va, or edit bridges)."
+      "description": "Update unified AI writer backend settings (base_url, model, pictures, thinking effort, preferred_backend, chunk_media_mode)."
     },
     {
-      "name": "h3_story_bible_status",
+      "name": "h3_story_templates",
       "category": "story",
       "category_label": "Story & Prompt AI",
       "routes": [
-        "POST /h3c/timeline/bible"
-      ],
-      "read_only": true,
-      "destructive": false,
-      "idempotent": true,
-      "open_world": false,
-      "parameters": [
-        "target",
-        "expected_revision"
-      ],
-      "description": "Inspect the Cast Entity Registry (bible) status for a saved native timeline."
-    },
-    {
-      "name": "h3_story_bible_update",
-      "category": "story",
-      "category_label": "Story & Prompt AI",
-      "routes": [
-        "POST /h3c/timeline/bible"
-      ],
-      "read_only": false,
-      "destructive": false,
-      "idempotent": true,
-      "open_world": false,
-      "parameters": [
-        "action",
-        "target",
-        "expected_revision",
-        "bible",
-        "links",
-        "box",
-        "entity"
-      ],
-      "description": "Validate/apply Cast registry updates (`apply` returns delta `{ok, bible, casts}` with optional `links`: `{box_id: {label: entity_id | None | \"new\"}}`) or insert one Cast `<Subject N>` into a clip (`assign` returns delta `{ok, prompts, prompt_specs, casts, schedules, subject, changed}`). Neither persists automatically; splice deltas via `h3_save_project`, or use `h3_timeline_edit` (`upsert_cast_entity`, `remove_cast_entity`, `set_bible_style`, `set_box_cast`, `set_box_schedule`) for direct persisted Cast edits."
-    },
-    {
-      "name": "h3_prompt_fields",
-      "category": "story",
-      "category_label": "Story & Prompt AI",
-      "routes": [
-        "POST /h3c/prompts/fields"
-      ],
-      "read_only": true,
-      "destructive": false,
-      "idempotent": true,
-      "open_world": false,
-      "parameters": [
-        "prompt",
-        "prompt_spec",
-        "target",
-        "expected_revision",
-        "box",
-        "layer",
-        "tags"
-      ],
-      "description": "Inspect and lint a raw H3 prompt, structured `prompt_spec` v1 JSON, or saved `target` + `box` (returns `{mode, prompt_spec, compiled_prompt, warnings, sections, summary}`, linting `non_camera_field_camera_leak`, `summary_camera_leak`, `camera_height_clash`, `camera_axis_clash`, `dof_focus_clash`, `static_camera_motion_clash`, `unbound_subject_ref`, and `unsolicited_screen_fx`)."
-    },
-    {
-      "name": "h3_prompt_convert",
-      "category": "story",
-      "category_label": "Story & Prompt AI",
-      "routes": [
-        "POST /h3c/prompts/convert"
-      ],
-      "read_only": true,
-      "destructive": false,
-      "idempotent": true,
-      "open_world": true,
-      "parameters": [
-        "mode",
-        "prompt",
-        "target",
-        "expected_revision",
-        "box_id",
-        "layer_id",
-        "advanced",
-        "tags",
-        "carry_ms"
-      ],
-      "description": "Convert a raw H3 prompt or saved clip/layer into structured `prompt_spec` v1 JSON via `/h3c/prompts/convert` (`deterministic` instant parser or `ai` prose decomposition; read-only preview — save via `h3_timeline_edit` `set_prompt_spec`)."
-    },
-    {
-      "name": "h3_prompt_assist",
-      "category": "story",
-      "category_label": "Story & Prompt AI",
-      "routes": [
-        "POST /h3c/prompt/field-assist",
-        "POST /h3c/prompt/block-assist"
-      ],
-      "read_only": false,
-      "destructive": false,
-      "idempotent": false,
-      "open_world": true,
-      "parameters": [
-        "kind",
-        "mode",
-        "style",
-        "field_key",
-        "field_path",
-        "current_value",
-        "block_key",
-        "scope",
-        "shot_number",
-        "current_fields",
-        "prompt_spec",
-        "feedback",
-        "context",
-        "target",
-        "expected_revision",
-        "box_id"
-      ],
-      "description": "AI-generate or enhance one prompt field (/h3c/prompt/field-assist) or whole block (/h3c/prompt/block-assist), forwarding optional `prompt_spec` and `field_path` (auto-hydrated from target `box_id` when omitted)."
-    },
-    {
-      "name": "h3_stills_sources",
-      "category": "stills",
-      "category_label": "Stills, references & scene maps",
-      "routes": [
-        "POST /h3c/stills/sources"
-      ],
-      "read_only": true,
-      "destructive": false,
-      "idempotent": true,
-      "open_world": false,
-      "parameters": [
-        "target",
-        "expected_revision",
-        "box",
-        "frame_target"
-      ],
-      "description": "List eligible saved frame sources for generating a still guide on a native box."
-    },
-    {
-      "name": "h3_stills_pin",
-      "category": "stills",
-      "category_label": "Stills, references & scene maps",
-      "routes": [
-        "POST /h3c/stills/pin"
-      ],
-      "read_only": false,
-      "destructive": false,
-      "idempotent": true,
-      "open_world": false,
-      "parameters": [
-        "file"
-      ],
-      "description": "Pin a host image file descriptor and return its verified content hash."
-    },
-    {
-      "name": "h3_stills_prepare",
-      "category": "stills",
-      "category_label": "Stills, references & scene maps",
-      "routes": [
-        "POST /h3c/stills/prepare"
-      ],
-      "read_only": true,
-      "destructive": false,
-      "idempotent": true,
-      "open_world": false,
-      "parameters": [
-        "target",
-        "expected_revision",
-        "box",
-        "recipe",
-        "frame_target",
-        "seed",
-        "size",
-        "source",
-        "continuity",
-        "vl_summary",
-        "options"
-      ],
-      "description": "Prepare a native still generation graph without queueing (uses the selected clip's saved prompt)."
-    },
-    {
-      "name": "h3_stills_generate",
-      "category": "stills",
-      "category_label": "Stills, references & scene maps",
-      "routes": [
-        "POST /h3c/stills/prepare",
-        "POST /prompt"
-      ],
-      "read_only": false,
-      "destructive": false,
-      "idempotent": true,
-      "open_world": false,
-      "parameters": [
-        "target",
-        "expected_revision",
-        "request_key",
-        "box",
-        "recipe",
-        "frame_target",
-        "seed",
-        "size",
-        "source",
-        "continuity",
-        "vl_summary",
-        "options"
-      ],
-      "description": "Prepare and submit one owned still candidate job under a durable request_key. Poll via h3_job_status; save explicitly."
-    },
-    {
-      "name": "h3_stills_generate_batch",
-      "category": "stills",
-      "category_label": "Stills, references & scene maps",
-      "routes": [
-        "POST /h3c/stills/prepare",
-        "POST /prompt"
-      ],
-      "read_only": false,
-      "destructive": false,
-      "idempotent": true,
-      "open_world": false,
-      "parameters": [
-        "target",
-        "expected_revision",
-        "request_key",
-        "recipe",
-        "scope",
-        "targets",
-        "box_ids",
-        "kinds",
-        "size",
-        "continuity",
-        "dry_run"
-      ],
-      "description": "Plan (dry_run=true) or batch-submit owned still candidate jobs chronologically under deterministic child request keys, skipping disabled continuous and loop-to-start Last frames."
-    },
-    {
-      "name": "h3_references_catalog",
-      "category": "stills",
-      "category_label": "Stills, references & scene maps",
-      "routes": [
-        "POST /h3c/reference-assets/catalog"
-      ],
-      "read_only": true,
-      "destructive": false,
-      "idempotent": true,
-      "open_world": false,
-      "parameters": [
-        "target",
-        "expected_revision"
-      ],
-      "description": "Enumerate Cast and appearance reference preparation requirements for a native timeline."
-    },
-    {
-      "name": "h3_references_prepare",
-      "category": "stills",
-      "category_label": "Stills, references & scene maps",
-      "routes": [
-        "POST /h3c/reference-assets/prepare"
-      ],
-      "read_only": true,
-      "destructive": false,
-      "idempotent": true,
-      "open_world": false,
-      "parameters": [
-        "target",
-        "expected_revision",
-        "asset_key",
-        "input_fingerprint",
-        "prompt",
-        "recipe",
-        "seed",
-        "size",
-        "options"
-      ],
-      "description": "Prepare a Cast/appearance reference generation graph without queueing."
-    },
-    {
-      "name": "h3_references_generate",
-      "category": "stills",
-      "category_label": "Stills, references & scene maps",
-      "routes": [
-        "POST /h3c/reference-assets/prepare",
-        "POST /prompt"
-      ],
-      "read_only": false,
-      "destructive": false,
-      "idempotent": true,
-      "open_world": false,
-      "parameters": [
-        "target",
-        "expected_revision",
-        "request_key",
-        "asset_key",
-        "input_fingerprint",
-        "prompt",
-        "recipe",
-        "seed",
-        "size",
-        "options"
-      ],
-      "description": "Prepare and submit one Cast/appearance reference candidate job under a durable request_key."
-    },
-    {
-      "name": "h3_references_approve",
-      "category": "stills",
-      "category_label": "Stills, references & scene maps",
-      "routes": [
-        "POST /h3c/reference-assets/approve"
-      ],
-      "read_only": false,
-      "destructive": false,
-      "idempotent": true,
-      "open_world": false,
-      "parameters": [
-        "target",
-        "expected_revision",
-        "asset_key",
-        "candidate_id",
-        "approval_revision",
-        "approvals"
-      ],
-      "description": "Approve one or a batch of generated Cast/reference candidates; returns proposed timeline for explicit save."
-    },
-    {
-      "name": "h3_still_prompt_instructions",
-      "category": "stills",
-      "category_label": "Stills, references & scene maps",
-      "routes": [
-        "POST /h3c/still-prompts/instructions"
-      ],
-      "read_only": true,
-      "destructive": false,
-      "idempotent": true,
-      "open_world": false,
-      "parameters": [
-        "target",
-        "expected_revision"
-      ],
-      "description": "Read installed still-generator prompt conversion instructions for a native project."
-    },
-    {
-      "name": "h3_image_description_read",
-      "category": "stills",
-      "category_label": "Stills, references & scene maps",
-      "routes": [
-        "POST /h3c/images/description"
-      ],
-      "read_only": true,
-      "destructive": false,
-      "idempotent": true,
-      "open_world": false,
-      "parameters": [
-        "action",
-        "file",
-        "source",
-        "slot",
-        "provider"
-      ],
-      "description": "Read or resolve cached image descriptions without mutating cache or running regeneration."
-    },
-    {
-      "name": "h3_image_description_update",
-      "category": "stills",
-      "category_label": "Stills, references & scene maps",
-      "routes": [
-        "POST /h3c/images/description"
-      ],
-      "read_only": false,
-      "destructive": false,
-      "idempotent": false,
-      "open_world": true,
-      "parameters": [
-        "action",
-        "file",
-        "source",
-        "slot",
-        "description",
-        "provider"
-      ],
-      "description": "Generate, regenerate, edit, clear, or clear_all cached image descriptions."
-    },
-    {
-      "name": "h3_scene_map_images",
-      "category": "stills",
-      "category_label": "Stills, references & scene maps",
-      "routes": [
-        "GET /h3c/scene-map/images"
+        "GET /h3c/story/templates"
       ],
       "read_only": true,
       "destructive": false,
       "idempotent": true,
       "open_world": false,
       "parameters": [],
-      "description": "List available ComfyUI input images usable as Scene Map backdrops/sprites."
+      "description": "List installed Story Writer templates on the Studio host."
     },
     {
-      "name": "h3_scene_map_preview",
-      "category": "stills",
-      "category_label": "Stills, references & scene maps",
+      "name": "h3_takes_clear",
+      "category": "takes",
+      "category_label": "Takes",
       "routes": [
-        "POST /h3c/scene-map/preview"
+        "POST /h3c/timeline/takes/clear"
+      ],
+      "read_only": false,
+      "destructive": false,
+      "idempotent": true,
+      "open_world": false,
+      "parameters": [
+        "target",
+        "expected_revision",
+        "box"
+      ],
+      "description": "Archive the active take of a native box into takes/ and vacate the clip so a fresh render can start."
+    },
+    {
+      "name": "h3_takes_delete",
+      "category": "takes",
+      "category_label": "Takes",
+      "routes": [
+        "POST /h3c/timeline/takes/delete"
+      ],
+      "read_only": false,
+      "destructive": true,
+      "idempotent": false,
+      "open_world": false,
+      "parameters": [
+        "target",
+        "expected_revision",
+        "scope",
+        "dry_run",
+        "take",
+        "box",
+        "bridge",
+        "patch"
+      ],
+      "description": "Preview (dry_run=True default) or delete native takes (scope: take|other|unusable|current), skipping checkpoint-referenced takes."
+    },
+    {
+      "name": "h3_takes_list",
+      "category": "takes",
+      "category_label": "Takes",
+      "routes": [
+        "GET /h3c/api/v1/projects/{project_id}/takes",
+        "POST /h3c/timeline/takes"
+      ],
+      "read_only": true,
+      "destructive": false,
+      "idempotent": true,
+      "open_world": false,
+      "parameters": [
+        "target",
+        "box",
+        "patch",
+        "expected_revision"
+      ],
+      "description": "List saved takes and active take compatibility for a box, bridge, or patch."
+    },
+    {
+      "name": "h3_takes_rate",
+      "category": "takes",
+      "category_label": "Takes",
+      "routes": [
+        "POST /h3c/timeline/takes/rate"
+      ],
+      "read_only": false,
+      "destructive": false,
+      "idempotent": true,
+      "open_world": false,
+      "parameters": [
+        "target",
+        "expected_revision",
+        "created",
+        "rating",
+        "tag"
+      ],
+      "description": "Rate (0..5) and optionally tag a listed native render using its immutable `created` timestamp."
+    },
+    {
+      "name": "h3_takes_use",
+      "category": "takes",
+      "category_label": "Takes",
+      "routes": [
+        "POST /h3c/api/v1/projects/{project_id}/takes/use",
+        "POST /h3c/timeline/takes/use"
+      ],
+      "read_only": false,
+      "destructive": false,
+      "idempotent": true,
+      "open_world": false,
+      "parameters": [
+        "target",
+        "expected_revision",
+        "box",
+        "take",
+        "take_id",
+        "kind",
+        "bridge",
+        "patch"
+      ],
+      "description": "Switch the active take for a box, bridge, or patch under the current project revision."
+    },
+    {
+      "name": "h3_timeline_build_video",
+      "category": "timeline",
+      "category_label": "Timeline & render",
+      "routes": [
+        "POST /h3c/timeline/video/build",
+        "POST /h3c/api/v1/projects/{project_id}/export"
+      ],
+      "read_only": false,
+      "destructive": false,
+      "idempotent": true,
+      "open_world": false,
+      "parameters": [
+        "target",
+        "expected_revision",
+        "quality",
+        "color_match",
+        "loudness_preset",
+        "declick_seams",
+        "balance_clips",
+        "profile",
+        "container",
+        "video_codec",
+        "crf",
+        "video_bitrate",
+        "audio_format",
+        "audio_bitrate",
+        "audio_routing",
+        "generated_gain_db",
+        "soundtrack_gain_db",
+        "loudness_target_lufs",
+        "export_stems",
+        "stem_format",
+        "export_subtitles",
+        "subtitle_format",
+        "subtitle_source",
+        "subtitle_include_speakers",
+        "burn_in_captions",
+        "in_frame",
+        "out_frame"
+      ],
+      "description": "Trigger on-demand build of a native timeline's draft preview or final blended master full video."
+    },
+    {
+      "name": "h3_timeline_edit",
+      "category": "timeline",
+      "category_label": "Timeline & render",
+      "routes": [
+        "POST /h3c/agent/projects/read",
+        "POST /h3c/agent/projects/save",
+        "POST /h3c/patches/mask-from-boxes",
+        "GET /h3c/api/v1/projects/{project_id}",
+        "PUT /h3c/api/v1/projects/{project_id}"
+      ],
+      "read_only": false,
+      "destructive": false,
+      "idempotent": false,
+      "open_world": false,
+      "parameters": [
+        "target",
+        "expected_revision",
+        "operations"
+      ],
+      "description": "Revision-checked, uint64-safe NLE, Structured Prompt JSON (prompt_spec), Join Bridges, Cast/Bible & Story editor: boxes, seamless loop, long-chain settings (set_chain_settings), trims, splits, freezes, patches, markers, layers, bridges (insert/flf2va/edit with 1- or 2-axis bridge_camera including optional secondary_movement_id/secondary_variant_id/secondary_movement/secondary_direction), prompt_spec (set/patch/detach incl. shots[].camera_chain secondary_* — default for new/advanced-mode clips; keep all camera/framing/lens/focus/bokeh strictly inside shots[].composition + shots[].camera_chain), audio, scene maps, Cast entities/style/links/schedules, and timeline.story. Native saves surface `prompt_warnings` whenever structured clips have lint warnings."
+    },
+    {
+      "name": "h3_timeline_export_nle",
+      "category": "timeline",
+      "category_label": "Timeline & render",
+      "routes": [
+        "POST /h3c/timeline/export-nle"
+      ],
+      "read_only": false,
+      "destructive": false,
+      "idempotent": true,
+      "open_world": false,
+      "parameters": [
+        "target",
+        "expected_revision",
+        "format",
+        "include_media",
+        "output_path"
+      ],
+      "description": "Export a native or managed timeline into FCPXML 1.10 (.fcpxml), OpenTimelineIO Timeline.1 (.otio), CMX 3600 EDL (.edl), or a self-contained portable NLE bundle (.zip), optionally saving to an allowed local output_path."
+    },
+    {
+      "name": "h3_timeline_flatten",
+      "category": "timeline",
+      "category_label": "Timeline & render",
+      "routes": [
+        "POST /h3c/timeline/flatten",
+        "POST /prompt"
+      ],
+      "read_only": false,
+      "destructive": false,
+      "idempotent": false,
+      "open_world": false,
+      "parameters": [
+        "target",
+        "expected_revision",
+        "box",
+        "dry_run",
+        "submit_gpu",
+        "request_key",
+        "defer_full_video"
+      ],
+      "description": "Flatten a clip's non-destructive comp/layers into a take (Tier 1 instant CPU stitch or Tier 2 GPU render_flatten job)."
+    },
+    {
+      "name": "h3_timeline_regeneration",
+      "category": "timeline",
+      "category_label": "Timeline & render",
+      "routes": [
+        "POST /h3c/timeline/regeneration"
       ],
       "read_only": true,
       "destructive": false,
@@ -4483,245 +4701,73 @@
         "expected_revision",
         "box"
       ],
-      "description": "Preview resolved video and still Scene Map layout parts and prompt cues for one native box."
+      "description": "Preflight continuity/overlap rebuild impact for regenerating one native box (returns rebuild receipt)."
     },
     {
-      "name": "h3_job_status",
-      "category": "jobs",
-      "category_label": "Jobs",
+      "name": "h3_timeline_status",
+      "category": "timeline",
+      "category_label": "Timeline & render",
       "routes": [
-        "GET /h3c/api/v1/jobs/{job_id}",
-        "GET /h3c/story/job",
-        "GET /h3c/timeline/batches/{id}",
-        "POST /h3c/stills/result",
-        "POST /h3c/reference-assets/result",
-        "GET /history/{id}",
-        "GET /queue"
+        "POST /h3c/timeline/status",
+        "GET /h3c/api/v1/projects/{project_id}"
       ],
       "read_only": true,
       "destructive": false,
       "idempotent": true,
       "open_world": false,
       "parameters": [
-        "job",
-        "wait_seconds",
-        "include_history"
-      ],
-      "description": "Poll job status once (or wait up to 60s with MCP progress notifications). Server batch handles (`kind='batch'`) poll `/h3c/timeline/batches/{id}` directly without a local receipt and stop waiting once paused or terminal. Never submits new work."
-    },
-    {
-      "name": "h3_cancel_job",
-      "category": "jobs",
-      "category_label": "Jobs",
-      "routes": [
-        "POST /h3c/api/v1/jobs/{job_id}/cancel",
-        "POST /h3c/story/cancel",
-        "POST /h3c/timeline/batches/{id}/cancel"
-      ],
-      "read_only": false,
-      "destructive": false,
-      "idempotent": true,
-      "open_world": false,
-      "parameters": [
-        "job"
-      ],
-      "description": "Request scoped cancellation of a managed, Story, or server batch job. Never clears the global ComfyUI queue."
-    },
-    {
-      "name": "h3_resume_job",
-      "category": "jobs",
-      "category_label": "Jobs",
-      "routes": [
-        "POST /h3c/api/v1/jobs/{job_id}/resume",
-        "POST /h3c/timeline/batches/{id}/resume"
-      ],
-      "read_only": false,
-      "destructive": false,
-      "idempotent": true,
-      "open_world": false,
-      "parameters": [
-        "job"
-      ],
-      "description": "Resume a paused server batch job or reconcile retained evidence for a held job without rerunning failed or uncertain work."
-    },
-    {
-      "name": "h3_batch_jobs",
-      "category": "jobs",
-      "category_label": "Jobs",
-      "routes": [
-        "GET /h3c/timeline/batches",
-        "GET /h3c/timeline/batches/{id}",
-        "POST /h3c/timeline/batches/{id}/pause",
-        "POST /h3c/timeline/batches/{id}/resume",
-        "POST /h3c/timeline/batches/{id}/cancel"
-      ],
-      "read_only": false,
-      "destructive": false,
-      "idempotent": true,
-      "open_world": false,
-      "parameters": [
-        "action",
-        "batch_id",
-        "sequence",
-        "immediate",
-        "include_finished"
-      ],
-      "description": "List, inspect, pause (graceful after current clip or immediate=True), resume, or cancel server-side Studio batch renders without requiring a target or local receipt."
-    },
-    {
-      "name": "h3_abandon_job",
-      "category": "jobs",
-      "category_label": "Jobs",
-      "routes": [
-        "POST /h3c/api/v1/jobs/{job_id}/abandon"
-      ],
-      "read_only": false,
-      "destructive": true,
-      "idempotent": true,
-      "open_world": false,
-      "parameters": [
-        "job",
-        "reason",
-        "confirm_prompt_id"
-      ],
-      "description": "Human-attested close of a held managed job. Requires explicit reason and matching held prompt id."
-    },
-    {
-      "name": "h3_list_loras",
-      "category": "host",
-      "category_label": "Host & discovery",
-      "routes": [
-        "GET /h3c/loras"
-      ],
-      "read_only": true,
-      "destructive": false,
-      "idempotent": true,
-      "open_world": false,
-      "parameters": [],
-      "description": "List installed LoRA files available for per-clip overrides on H3C_ClipLoraRouter and H3C_Timeline."
-    },
-    {
-      "name": "h3_export_stems",
-      "category": "timeline",
-      "category_label": "Timeline & render",
-      "routes": [
-        "POST /h3c/timeline/export/stems",
-        "POST /h3c/api/v1/projects/{project_id}/export"
-      ],
-      "read_only": false,
-      "destructive": false,
-      "idempotent": true,
-      "open_world": false,
-      "parameters": [
         "target",
-        "expected_revision",
-        "stem_format",
-        "audio_routing",
-        "generated_gain_db",
-        "soundtrack_gain_db",
-        "audio_clip_protection"
+        "expected_revision"
       ],
-      "description": "Export standalone lossless 24-bit WAV or FLAC audio stems (generated, soundtrack slots, and combined mix) without re-encoding video."
+      "description": "Inspect box/bridge/layer render status and media descriptors (consistent shape for managed and native)."
     },
     {
-      "name": "h3_export_interchange",
-      "category": "timeline",
-      "category_label": "Timeline & render",
+      "name": "h3_upload_media",
+      "category": "media",
+      "category_label": "Media & visual review",
       "routes": [
-        "POST /h3c/timeline/export/interchange",
-        "POST /h3c/api/v1/projects/{project_id}/export"
-      ],
-      "read_only": false,
-      "destructive": false,
-      "idempotent": true,
-      "open_world": false,
-      "parameters": [
-        "target",
-        "expected_revision",
-        "format",
-        "include_audio_stems",
-        "stem_format",
-        "media_path_mode"
-      ],
-      "description": "Export an editable NLE timeline interchange file (FCPXML 1.11 or CMX 3600 EDL) with multi-track, transition, and J/L audio split parity without re-encoding video."
-    },
-    {
-      "name": "h3_export_subtitles",
-      "category": "timeline",
-      "category_label": "Timeline & render",
-      "routes": [
-        "POST /h3c/timeline/export/subtitles",
-        "POST /h3c/api/v1/projects/{project_id}/export"
-      ],
-      "read_only": false,
-      "destructive": false,
-      "idempotent": true,
-      "open_world": false,
-      "parameters": [
-        "target",
-        "expected_revision",
-        "format",
-        "source",
-        "include_speakers",
-        "in_frame",
-        "out_frame"
-      ],
-      "description": "Export sequence-aligned UTF-8 SRT or WebVTT sidecar subtitles from bound dialogue cues and/or enabled timed text without re-encoding video."
-    },
-    {
-      "name": "h3_list_prompt_presets",
-      "category": "story",
-      "category_label": "Story & prompt AI",
-      "routes": [
-        "GET /h3c/prompt-presets"
-      ],
-      "read_only": true,
-      "destructive": false,
-      "idempotent": true,
-      "open_world": false,
-      "parameters": [
-        "q",
-        "category",
-        "scope"
-      ],
-      "description": "List workspace-saved and built-in read-only prompt presets with optional search, category, and scope filters."
-    },
-    {
-      "name": "h3_save_prompt_preset",
-      "category": "story",
-      "category_label": "Story & prompt AI",
-      "routes": [
-        "POST /h3c/prompt-presets",
-        "PUT /h3c/prompt-presets/{id}"
+        "POST /h3c/api/v1/assets",
+        "POST /h3c/stills/import",
+        "POST /h3c/patches/mask-upload",
+        "POST /upload/image"
       ],
       "read_only": false,
       "destructive": false,
       "idempotent": false,
       "open_world": false,
       "parameters": [
-        "title",
-        "fields",
-        "category",
-        "description",
-        "preset_id"
+        "path",
+        "kind",
+        "scope",
+        "subfolder",
+        "overwrite"
       ],
-      "description": "Create a new workspace prompt preset or update an existing workspace preset with partial prompt_spec shot fields (style, composition, camera_chain, lighting)."
+      "description": "Upload local media bytes to managed Timeline API assets, native still importer, or ComfyUI /upload/image."
     },
     {
-      "name": "h3_delete_prompt_preset",
-      "category": "story",
-      "category_label": "Story & prompt AI",
+      "name": "h3_view_image",
+      "category": "media",
+      "category_label": "Media & visual review",
       "routes": [
-        "DELETE /h3c/prompt-presets/{id}"
+        "GET /view",
+        "GET /h3c/refmods/thumbnail",
+        "GET /h3c/api/v1/artifacts/{artifact_id}",
+        "GET /h3c/api/v1/artifacts/{artifact_id}/download",
+        "GET /h3c/api/v1/assets/{asset_id}"
       ],
-      "read_only": false,
-      "destructive": true,
-      "idempotent": false,
+      "read_only": true,
+      "destructive": false,
+      "idempotent": true,
       "open_world": false,
       "parameters": [
-        "preset_id"
+        "filename",
+        "subfolder",
+        "file_type",
+        "refmod_name",
+        "artifact_id",
+        "asset_id"
       ],
-      "description": "Delete a user-created workspace prompt preset by id (built-in presets are read-only and cannot be deleted)."
+      "description": "Fetch an image from ComfyUI /view, RefMod thumbnail, or managed asset/artifact and return MCP ImageContent + metadata."
     }
   ],
   "coverage": {
@@ -4867,6 +4913,17 @@
           "h3_timeline_status"
         ],
         "source": "guide/output/full-video-and-projects.md"
+      },
+      "in_out_range_export": {
+        "exposure": "tools",
+        "skills": [
+          "h3-continuity-api",
+          "h3-continuity-video"
+        ],
+        "tools": [
+          "h3_timeline_build_video"
+        ],
+        "source": "guide/automation/mcp.md"
       },
       "seamless_loop_video": {
         "exposure": "tools",
@@ -5153,9 +5210,35 @@
         "tools": [
           "h3_timeline_build_video",
           "h3_export_stems",
-          "h3_export_interchange"
+          "h3_export_interchange",
+          "h3_export_subtitles"
         ],
         "source": "docs/TIMELINE-FULL-VIDEO.md"
+      },
+      "audio_clip_mixing": {
+        "exposure": "tools",
+        "skills": [
+          "h3-continuity-sound",
+          "h3-continuity-api"
+        ],
+        "tools": [
+          "h3_timeline_edit",
+          "h3_timeline_build_video",
+          "h3_export_stems"
+        ],
+        "source": "docs/MCP.md"
+      },
+      "prompt_presets": {
+        "exposure": "tools",
+        "skills": [
+          "h3-continuity-story"
+        ],
+        "tools": [
+          "h3_list_prompt_presets",
+          "h3_save_prompt_preset",
+          "h3_delete_prompt_preset"
+        ],
+        "source": "docs/MCP.md"
       },
       "layout_playback": {
         "exposure": "browser",
@@ -5182,7 +5265,7 @@
         "source": "docs/research/2026-11-08-mcp-capability-audit.md"
       }
     },
-    "route_count": 119
+    "route_count": 120
   },
   "guided": {
     "goals": [
@@ -5651,7 +5734,7 @@
         "id": "mcp_api",
         "name": "Headless MCP / HTTP API",
         "best_for": "AI agents, scripted batch pipelines, automated story/prompt authoring, and CI checks",
-        "layout": "66 typed h3_* stdio MCP tools and Timeline API v1 endpoints operating directly on Studio projects",
+        "layout": "74 typed h3_* stdio MCP tools and Timeline API v1 endpoints operating directly on Studio projects",
         "prompts": "Structured prompt_spec v1 JSON via h3_prompt_fields, h3_prompt_convert, and h3_prompt_assist",
         "bridges_layers": "Full timeline & bridge schema edits via h3_timeline_edit + h3_story_draft",
         "audio_text": "Upload/inspect audio, timed_text, audio_windows, and pin_target_audio via h3_upload_media & h3_timeline_edit",

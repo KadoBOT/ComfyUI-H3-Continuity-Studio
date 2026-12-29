@@ -679,6 +679,16 @@
           },
           "link": null,
           "shape": 7
+        },
+        {
+          "localized_name": "annotations_json",
+          "name": "annotations_json",
+          "type": "STRING",
+          "widget": {
+            "name": "annotations_json"
+          },
+          "link": null,
+          "shape": 7
         }
       ],
       "outputs": [
@@ -709,7 +719,8 @@
         24,
         "",
         24,
-        0.0
+        0.0,
+        ""
       ],
       "widgets_values_named": {
         "sequence": "lantern_harbor_demo",
@@ -718,7 +729,8 @@
         "end_frame": 24,
         "audio_file": "",
         "fps": 24,
-        "max_audio_seconds": 0.0
+        "max_audio_seconds": 0.0,
+        "annotations_json": ""
       }
     },
     {

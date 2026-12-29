@@ -390,6 +390,12 @@
         "h3_extract_frame"
       ]
     },
+    "POST /h3c/patches/mask-from-boxes": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_timeline_edit"
+      ]
+    },
     "POST /h3c/patches/mask-upload": {
       "status": "mcp_covered",
       "tools": [

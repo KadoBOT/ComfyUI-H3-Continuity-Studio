@@ -1,7 +1,7 @@
 // Timeline Continuity Health Badges & Scene Exposure/Drift Sparklines.
 // Pure continuity health scoring, scene trajectory math, and crisp SVG/DOM HUD builders
 // over existing `/h3c/timeline/status` telemetry (`check` + `seam_warnings`).
-import * as model from './h3c_timeline_model.mjs?v=0b030db7a153';
+import * as model from './h3c_timeline_model.mjs?v=37e9f2a32c46';
 import * as tracks from './h3c_tracks.mjs?v=2beaad31d4e1';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';

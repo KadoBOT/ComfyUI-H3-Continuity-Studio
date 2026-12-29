@@ -95,6 +95,22 @@ Routes fresh vs. continuing models like `H3C_ContinuationModel` and applies an o
 | `lora_stack` | Optional base `LORA_STACK` applied before per-clip overrides. |
 | `seam_lora_strength`, `seam_lora_scoped` | Optional advanced inputs for the bundled H3 seam-continuity LoRA on continuing clips (`0.0` = off). |
 
+## H3 Clip LoRA Router
+
+Routes fresh vs. continuing models like **H3 Continuation Model** (`H3C_ClipLoraRouter`) and applies an optional base `LORA_STACK` followed by the active clip's per-box LoRA overrides without mutating the shared base model.
+
+| Input | Type | Notes |
+| --- | --- | --- |
+| `model` | MODEL | The model for boxes that start fresh or cut. |
+| `segment` | H3C_SEGMENT | From H3 Timeline or H3 Continue. |
+| `clip` | CLIP, optional | Optional CLIP model for LoRAs that specify `strength_clip`. |
+| `continuation_model` | MODEL, optional | The model for continuing boxes. Unconnected: every box uses `model`. |
+| `lora_stack` | LORA_STACK, optional | Optional base LoRA stack applied before per-clip overrides. |
+| `seam_lora_strength` | float, advanced | Opt-in bundled H3 seam-continuity LoRA strength on continuing boxes (`0`–`2`, default `0.0`). |
+| `seam_lora_scoped` | bool, advanced | When `seam_lora_strength > 0`, apply via quantized-safe seam-window-scoped FP32 sidecar hooks instead of global `ModelPatcher` weight patching. |
+
+Outputs: `model` (`MODEL`), `clip` (`CLIP`).
+
 ## H3 Continuity Protection
 
 Optional sampling protection (`H3C_ContinuityProtection`) against progressive darkening, warm/green color burn, contrast/saturation creep, shadow crush, and edge halos across continuing chains, same-scene visual-memory cuts, and visual chunk patches (`Veda Sparse Attention` and native dense attention). Feed the chosen sampling `model`, Timeline `latent` and Timeline `segment`; outputs, in order, are `model` (0), `latent` (1), `segment` (2), and explanatory `info` (3). Send the model to the guider, latent to the sampler and **returned segment to Save Segment**. `enabled` defaults on; disabling it returns the original inputs. Existing workflows keep their current behavior until this node is added.

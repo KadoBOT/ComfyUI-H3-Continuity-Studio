@@ -2,8 +2,8 @@
 // Pure DOM + timeline model helpers with capture-phase dialog keyboard isolation so `Escape` never closes Studio underneath.
 import { setText } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { icon } from './h3c_icons.mjs?v=e91c97b6efd3';
-import { exportedVideo, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=98887f05a9aa';
-import { FPS, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=0b030db7a153';
+import { exportedVideo, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=95bed6dd754e';
+import { FPS, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=37e9f2a32c46';
 import * as tracks from './h3c_tracks.mjs?v=2beaad31d4e1';
 
 const STYLE_ID = 'h3c-shortcuts-modal-style';

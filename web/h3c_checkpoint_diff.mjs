@@ -2,7 +2,7 @@
 // Visual Diff + Selective Cherry-Pick Restore <dialog> inspector.
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {compilePromptSpec, validatePromptSpec} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
-import {OWN_FEATURES, defaultStoryMeta, normalize, parseState, serialize, unknownFeatures} from './h3c_timeline_model.mjs?v=0b030db7a153';
+import {OWN_FEATURES, defaultStoryMeta, normalize, parseState, serialize, unknownFeatures} from './h3c_timeline_model.mjs?v=37e9f2a32c46';
 
 export const STYLE_ID = 'h3c-checkpoint-diff-style';
 export const FPS = 24;
