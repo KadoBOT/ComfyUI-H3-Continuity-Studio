@@ -4,6 +4,7 @@ import contextlib
 import hashlib
 import io
 import json
+import math
 import os
 import shutil
 import sys
@@ -546,6 +547,167 @@ class GateEvaluatorTest(unittest.TestCase):
         self.assertFalse(res_no_base["passed"])
         self.assertIn("baseline", res_no_base["failures"][0].lower())
 
+    def test_fail_closed_on_non_finite_limits_and_json_safe_output(self):
+        base_rep = benchmark.evaluate_sequence(self.full_base_dir, every=8)
+        cand_rep = benchmark.evaluate_sequence(self.full_cand_dir, every=8)
+
+        for bad_val in (float("inf"), float("-inf"), float("nan"), True, False, 10**400):
+            res = benchmark.evaluate_gates(
+                cand_rep,
+                {"max_delta_e": bad_val},
+                baseline=base_rep,
+                regression_thresholds={"max_mean_delta_e": bad_val},
+                allow_missing=True,
+            )
+            self.assertFalse(res["passed"])
+            self.assertEqual(len(res["failures"]), 2)
+            for reason in res["failures"]:
+                self.assertIn("finite", reason.lower())
+            for chk in res["checks"]:
+                self.assertFalse(chk["passed"])
+                self.assertIsNone(chk["limit"])
+                self.assertIn("finite", chk["reason"].lower())
+            # Must be strictly JSON-serializable without NaN/Infinity tokens.
+            dumped = json.dumps(res, allow_nan=False)
+            self.assertIn('"passed": false', dumped)
+            md = benchmark.format_markdown({**cand_rep, "gates": res})
+            self.assertIn("## Gates (FAILED)", md)
+
+    def test_parse_gate_arguments_rejects_non_finite_bool_and_overflow_cli_flags(self):
+        import argparse
+
+        parser = argparse.ArgumentParser()
+        benchmark.add_gate_arguments(parser)
+
+        self.assertEqual(len(benchmark._CLI_GATE_FLAGS), 20)
+        for flag, dest, _help in benchmark._CLI_GATE_FLAGS:
+            for argv in ([flag, "inf"], [f"{flag}=-inf"], [flag, "nan"]):
+                args = parser.parse_args(argv)
+                with self.assertRaises(ValueError, msg=f"Expected ValueError for {argv}") as ctx:
+                    benchmark.parse_gate_arguments(args)
+                self.assertIn("finite", str(ctx.exception).lower())
+
+            for bad_bool in (True, False):
+                ns = argparse.Namespace(**{dest: bad_bool})
+                with self.assertRaises(ValueError, msg=f"Expected ValueError for {flag}={bad_bool!r}") as ctx:
+                    benchmark.parse_gate_arguments(ns)
+                self.assertIn("numeric", str(ctx.exception).lower())
+
+            ns_overflow = argparse.Namespace(**{dest: 10**400})
+            with self.assertRaises(ValueError, msg=f"Expected ValueError for {flag}=10**400") as ctx:
+                benchmark.parse_gate_arguments(ns_overflow)
+            self.assertIn("finite", str(ctx.exception).lower())
+
+        # Direct _finite_float checks
+        for bad in (None, True, False, 10**400, float("inf"), float("-inf"), float("nan"), "bad"):
+            self.assertIsNone(benchmark._finite_float(bad))
+        self.assertEqual(benchmark._finite_float(0.0), 0.0)
+        self.assertEqual(benchmark._finite_float("2.5"), 2.5)
+
+    def test_fail_closed_on_non_finite_metric_values_even_with_allow_missing(self):
+        base_ok = {
+            "summary": {"max_delta_e76": 4.0, "mean_delta_e76": 2.0},
+            "plugins": {"ssim": {"status": "ok", "mean_score": 0.9}},
+        }
+        cand_ok = {
+            "summary": {"max_delta_e76": 3.0, "mean_delta_e76": 1.5},
+            "plugins": {"ssim": {"status": "ok", "mean_score": 0.95}},
+        }
+
+        for bad_metric in (float("nan"), float("inf"), float("-inf"), True, False, "corrupt", 10**400):
+            bad_summary_rep = {
+                "summary": {"max_delta_e76": bad_metric, "mean_delta_e76": bad_metric},
+                "plugins": {"ssim": {"status": "ok", "mean_score": bad_metric}},
+            }
+            # Absolute gates on corrupted summary & plugin must fail closed even under allow_missing=True.
+            res_abs = benchmark.evaluate_gates(
+                bad_summary_rep,
+                {"max_delta_e": 10.0, "min_ssim": 0.5},
+                allow_missing=True,
+            )
+            self.assertFalse(res_abs["passed"], f"Expected fail closed for {bad_metric!r}")
+            self.assertEqual(len(res_abs["failures"]), 2)
+            for chk in res_abs["checks"]:
+                self.assertFalse(chk["passed"])
+                self.assertNotIn("skipped", chk)
+                self.assertIsNone(chk["actual"])
+            json.dumps(res_abs, allow_nan=False)
+
+            # Baseline-relative gates must fail closed when candidate OR baseline has corrupted metrics.
+            res_cand_bad = benchmark.evaluate_gates(
+                bad_summary_rep,
+                {"max_delta:mean_delta_e76": 1.0},
+                baseline=base_ok,
+                regression_thresholds={"max_delta_e": 0.5, "min_ssim": 0.05},
+                allow_missing=True,
+            )
+            self.assertFalse(res_cand_bad["passed"], f"Expected candidate fail closed for {bad_metric!r}")
+            self.assertEqual(len(res_cand_bad["failures"]), 3)
+            self.assertTrue(all(not c["passed"] and "skipped" not in c for c in res_cand_bad["checks"]))
+            json.dumps(res_cand_bad, allow_nan=False)
+
+            res_base_bad = benchmark.evaluate_gates(
+                cand_ok,
+                {"max_delta:mean_delta_e76": 1.0},
+                baseline=bad_summary_rep,
+                regression_thresholds={"max_delta_e": 0.5, "min_ssim": 0.05},
+                allow_missing=True,
+            )
+            self.assertFalse(res_base_bad["passed"], f"Expected baseline fail closed for {bad_metric!r}")
+            self.assertEqual(len(res_base_bad["failures"]), 3)
+            self.assertTrue(all(not c["passed"] and "skipped" not in c for c in res_base_bad["checks"]))
+            json.dumps(res_base_bad, allow_nan=False)
+
+    def test_fail_closed_on_negative_regression_limits_while_keeping_zero_valid(self):
+        base_rep = {
+            "summary": {"max_delta_e76": 5.0},
+            "plugins": {"ssim": {"status": "ok", "mean_score": 0.85}},
+        }
+        cand_same = {
+            "summary": {"max_delta_e76": 5.0},
+            "plugins": {"ssim": {"status": "ok", "mean_score": 0.85}},
+        }
+        cand_worse = {
+            "summary": {"max_delta_e76": 5.2},
+            "plugins": {"ssim": {"status": "ok", "mean_score": 0.80}},
+        }
+
+        # Negative regression limits fail closed even with allow_missing=True.
+        res_neg = benchmark.evaluate_gates(
+            cand_same,
+            {"max_regression:max_delta_e76": -0.5},
+            baseline=base_rep,
+            regression_thresholds={"max_delta_e": -0.5, "min_ssim": -0.1},
+            allow_missing=True,
+        )
+        self.assertFalse(res_neg["passed"])
+        self.assertEqual(len(res_neg["failures"]), 3)
+        for reason in res_neg["failures"]:
+            self.assertIn(">= 0", reason)
+            self.assertIn("max_delta:", reason)
+            self.assertIn("min_delta:", reason)
+
+        # 0.0 regression limit remains valid (zero allowed regression).
+        res_zero_pass = benchmark.evaluate_gates(
+            cand_same,
+            None,
+            baseline=base_rep,
+            regression_thresholds={"max_delta_e": 0.0, "min_ssim": 0.0},
+        )
+        self.assertTrue(res_zero_pass["passed"], res_zero_pass["failures"])
+        for chk in res_zero_pass["checks"]:
+            self.assertEqual(chk["limit"], 0.0)
+            self.assertFalse(math.copysign(1.0, chk["limit"]) < 0.0)
+
+        res_zero_fail = benchmark.evaluate_gates(
+            cand_worse,
+            None,
+            baseline=base_rep,
+            regression_thresholds={"max_delta_e": 0.0, "min_ssim": 0.0},
+        )
+        self.assertFalse(res_zero_fail["passed"])
+        self.assertEqual(len(res_zero_fail["failures"]), 2)
+
 
 class MeasureCLITest(unittest.TestCase):
     def setUp(self):
@@ -632,6 +794,15 @@ class MeasureCLITest(unittest.TestCase):
             ])
         self.assertEqual(rc_allow, 0)
         self.assertTrue(json.loads(buf_allow.getvalue())["gates"]["passed"])
+
+    def test_measure_cli_rejects_non_finite_gate_flags(self):
+        for gate_argv in (["--max-delta-e", "inf"], ["--max-delta-e=-inf"], ["--max-delta-e", "nan"]):
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                with self.assertRaises(SystemExit) as ctx:
+                    measure_cli.main([str(self.cand_dir), *gate_argv])
+            self.assertEqual(ctx.exception.code, 2)
+            self.assertIn("finite", err.getvalue().lower())
 
 
 class SmokeBenchmarkIntegrationTest(unittest.TestCase):
@@ -873,6 +1044,332 @@ class SmokeBenchmarkIntegrationTest(unittest.TestCase):
         self.assertNotIn("benchmark", summary["arms"]["base"])
         self.assertNotIn("report", summary)
         self.assertFalse((out / "report.md").exists())
+
+    def test_smoke_gate_scope_all_evaluates_absolute_only_on_baseline_and_both_on_candidates(self):
+        root = self.tmp / "output_all_reg"
+        out = self.tmp / "smoke_out_all_reg"
+
+        def render(server, graph, scene, project, cap):
+            folder = root / "h3_sequences" / project
+            drift = 4 if project.endswith("base") else 3
+            _build_sequence_fixture(folder, name=project, include_artifacts=False, drift_step=drift)
+            (folder / "full.mp4").write_bytes(project.encode())
+            yield {
+                "seconds": 1.0,
+                "status": "success",
+                "info": [],
+                "timeline": [{"next": None, "full_video": {"filename": "full.mp4", "subfolder": f"h3_sequences/{project}", "type": "output"}}],
+            }
+
+        spec = {"scene": self.scene, "arms": {"base": {}, "cand": {}}}
+        summary = smoke.run(
+            spec,
+            self.graph,
+            "s2",
+            out,
+            root,
+            server="http://x",
+            cap=60,
+            render=render,
+            probe=lambda path: {"duration": 3.0, "frames": 72, "audio": False},
+            compose=lambda clips, labels, path: Path(path).write_bytes(b"sbs"),
+            thresholds={"max_delta_e": 15.0, "max_delta:mean_delta_e76": 1.0},
+            regression_thresholds={"max_delta_e": 1.0},
+            baseline_arm="base",
+            gate_scope="all",
+        )
+        self.assertTrue(summary["gates"]["passed"], summary["gates"])
+        self.assertEqual(summary["gates"]["gated_arms"], ["base", "cand"])
+        base_gate = summary["gates"]["arms"]["base"]
+        cand_gate = summary["gates"]["arms"]["cand"]
+        self.assertTrue(base_gate["passed"])
+        self.assertEqual(base_gate["failures"], [])
+        self.assertFalse(any("requires a baseline report" in f for f in base_gate["failures"]))
+        # Baseline evaluates absolute gate and marks baseline-relative gates as skipped
+        base_abs_checks = [c for c in base_gate["checks"] if not c.get("skipped")]
+        base_skipped_checks = [c for c in base_gate["checks"] if c.get("skipped")]
+        self.assertEqual([c["gate"] for c in base_abs_checks], ["max_delta_e"])
+        self.assertEqual(len(base_skipped_checks), 2)
+        self.assertTrue(base_gate.get("notes"))
+        # Candidate evaluates all 3 gates (absolute + delta + regression)
+        self.assertTrue(cand_gate["passed"])
+        self.assertEqual(len(cand_gate["checks"]), 3)
+        self.assertFalse(any(c.get("skipped") for c in cand_gate["checks"]))
+
+    def test_smoke_multi_arm_only_relative_gates_records_passing_skipped_baseline_entry(self):
+        root = self.tmp / "output_base_rel_only"
+        out = self.tmp / "smoke_out_base_rel_only"
+
+        def render(server, graph, scene, project, cap):
+            folder = root / "h3_sequences" / project
+            _build_sequence_fixture(folder, name=project, include_artifacts=False, drift_step=4)
+            (folder / "full.mp4").write_bytes(project.encode())
+            yield {
+                "seconds": 1.0,
+                "status": "success",
+                "info": [],
+                "timeline": [{"next": None, "full_video": {"filename": "full.mp4", "subfolder": f"h3_sequences/{project}", "type": "output"}}],
+            }
+
+        spec = {"scene": self.scene, "arms": {"base": {}, "cand": {}}}
+        summary = smoke.run(
+            spec,
+            self.graph,
+            "s2",
+            out,
+            root,
+            server="http://x",
+            cap=60,
+            render=render,
+            probe=lambda path: {"duration": 3.0, "frames": 72, "audio": False},
+            compose=lambda clips, labels, path: Path(path).write_bytes(b"sbs"),
+            thresholds={"max_delta:mean_delta_e76": 1.0},
+            regression_thresholds={"max_delta_e": 1.0},
+            baseline_arm="base",
+            gate_scope="all",
+        )
+        self.assertTrue(summary["gates"]["passed"], summary["gates"])
+        base_gate = summary["gates"]["arms"]["base"]
+        cand_gate = summary["gates"]["arms"]["cand"]
+        self.assertTrue(base_gate["passed"])
+        self.assertEqual(base_gate["failures"], [])
+        self.assertEqual(len(base_gate["checks"]), 2)
+        self.assertTrue(all(c.get("skipped") and c.get("passed") for c in base_gate["checks"]))
+        self.assertEqual(len(base_gate.get("notes") or []), 2)
+        self.assertTrue(cand_gate["passed"])
+        self.assertEqual(len(cand_gate["checks"]), 2)
+        self.assertFalse(any(c.get("skipped") for c in cand_gate["checks"]))
+
+    def test_smoke_baseline_only_relative_gating_fails_closed(self):
+        root = self.tmp / "output_base_only_fail"
+        out = self.tmp / "smoke_out_base_only_fail"
+
+        def make_render(out_root):
+            def render(server, graph, scene, project, cap):
+                folder = out_root / "h3_sequences" / project
+                _build_sequence_fixture(folder, name=project, include_artifacts=False, drift_step=4)
+                (folder / "full.mp4").write_bytes(project.encode())
+                yield {
+                    "seconds": 1.0,
+                    "status": "success",
+                    "info": [],
+                    "timeline": [{"next": None, "full_video": {"filename": "full.mp4", "subfolder": f"h3_sequences/{project}", "type": "output"}}],
+                }
+            return render
+
+        spec = {"scene": self.scene, "arms": {"base": {}, "cand": {}}}
+        # Case 1: explicit --gate-arm base with only relative/regression gates
+        summary_explicit = smoke.run(
+            spec,
+            self.graph,
+            "s2",
+            out / "explicit",
+            root / "explicit",
+            server="http://x",
+            cap=60,
+            render=make_render(root / "explicit"),
+            probe=lambda path: {"duration": 3.0, "frames": 72, "audio": False},
+            compose=lambda clips, labels, path: Path(path).write_bytes(b"sbs"),
+            thresholds={"max_delta:mean_delta_e76": 1.0},
+            regression_thresholds={"max_delta_e": 1.0},
+            baseline_arm="base",
+            gate_arms=["base"],
+        )
+        self.assertFalse(summary_explicit["gates"]["passed"])
+        self.assertTrue(summary_explicit["gates"].get("failures"))
+        self.assertIn("non-baseline", summary_explicit["gates"]["failures"][0])
+
+        # Case 2: single-arm render (--arm base --baseline-arm base --regression-gate ...)
+        summary_single = smoke.run(
+            spec,
+            self.graph,
+            "s2",
+            out / "single",
+            root / "single",
+            server="http://x",
+            cap=60,
+            arms=["base"],
+            render=make_render(root / "single"),
+            probe=lambda path: {"duration": 3.0, "frames": 72, "audio": False},
+            compose=lambda clips, labels, path: Path(path).write_bytes(b"sbs"),
+            regression_thresholds={"max_delta_e": 1.0},
+            baseline_arm="base",
+        )
+        self.assertFalse(summary_single["gates"]["passed"])
+        self.assertTrue(summary_single["gates"].get("failures"))
+        self.assertIn("non-baseline", summary_single["gates"]["failures"][0])
+
+    def test_smoke_unknown_relative_and_regression_gate_keys_fail_closed_on_baseline(self):
+        root = self.tmp / "output_typo_rel"
+        out = self.tmp / "smoke_out_typo_rel"
+
+        def render(server, graph, scene, project, cap):
+            folder = root / "h3_sequences" / project
+            _build_sequence_fixture(folder, name=project, include_artifacts=False, drift_step=4)
+            (folder / "full.mp4").write_bytes(project.encode())
+            yield {
+                "seconds": 1.0,
+                "status": "success",
+                "info": [],
+                "timeline": [{"next": None, "full_video": {"filename": "full.mp4", "subfolder": f"h3_sequences/{project}", "type": "output"}}],
+            }
+
+        spec = {"scene": self.scene, "arms": {"base": {}, "cand": {}}}
+        summary = smoke.run(
+            spec,
+            self.graph,
+            "s2",
+            out,
+            root,
+            server="http://x",
+            cap=60,
+            render=render,
+            probe=lambda path: {"duration": 3.0, "frames": 72, "audio": False},
+            compose=lambda clips, labels, path: Path(path).write_bytes(b"sbs"),
+            thresholds={"max_delta_e": 15.0, "max_delta:mean_deltae": 1.0},
+            regression_thresholds={"max_deltae": 1.0},
+            baseline_arm="base",
+            gate_scope="all",
+        )
+        self.assertFalse(summary["gates"]["passed"])
+        base_gate = summary["gates"]["arms"]["base"]
+        self.assertFalse(base_gate["passed"])
+        self.assertTrue(any("Unknown gate threshold key" in f for f in base_gate["failures"]))
+        self.assertEqual(
+            len([c for c in base_gate["checks"] if not c["passed"]]),
+            2,
+        )
+
+    def test_smoke_baseline_arm_rejects_negative_regression_and_non_finite_or_bool_limits(self):
+        root = self.tmp / "output_base_hardening"
+        out = self.tmp / "smoke_out_base_hardening"
+
+        def make_render(out_root):
+            def render(server, graph, scene, project, cap):
+                folder = out_root / "h3_sequences" / project
+                _build_sequence_fixture(folder, name=project, include_artifacts=False, drift_step=4)
+                (folder / "full.mp4").write_bytes(project.encode())
+                yield {
+                    "seconds": 1.0,
+                    "status": "success",
+                    "info": [],
+                    "timeline": [{"next": None, "full_video": {"filename": "full.mp4", "subfolder": f"h3_sequences/{project}", "type": "output"}}],
+                }
+            return render
+
+        spec = {"scene": self.scene, "arms": {"base": {}, "cand": {}}}
+
+        # 1. Negative regression limits fail closed on BOTH baseline and candidate arms under gate_scope="all".
+        summary_neg = smoke.run(
+            spec,
+            self.graph,
+            "s2",
+            out / "neg",
+            root / "neg",
+            server="http://x",
+            cap=60,
+            render=make_render(root / "neg"),
+            probe=lambda path: {"duration": 3.0, "frames": 72, "audio": False},
+            compose=lambda clips, labels, path: Path(path).write_bytes(b"sbs"),
+            thresholds={"max_delta_e": 15.0, "max_regression:mean_delta_e76": -0.5},
+            regression_thresholds={"max_delta_e": -1.0},
+            baseline_arm="base",
+            gate_scope="all",
+        )
+        self.assertFalse(summary_neg["gates"]["passed"])
+        for arm_name in ("base", "cand"):
+            arm_gate = summary_neg["gates"]["arms"][arm_name]
+            self.assertFalse(arm_gate["passed"], f"Expected {arm_name} to fail on negative regression limits")
+            failed_checks = [c for c in arm_gate["checks"] if not c["passed"]]
+            self.assertEqual(len(failed_checks), 2, arm_gate)
+            for chk in failed_checks:
+                self.assertNotIn("skipped", chk)
+                self.assertIn(">= 0", chk["reason"])
+            # Regression label normalized from absolute spec ("Regression Max ΔE76")
+            reg_chk = next(c for c in failed_checks if c["gate"] == "regression:max_delta_e")
+            self.assertTrue(reg_chk["label"].startswith("Regression "), reg_chk)
+        json.dumps(summary_neg, allow_nan=False)
+
+        # 2. Non-finite, bool, and non-numeric programmatic limits fail closed on baseline & candidate without crashing
+        #    and keep summary.json strictly JSON-safe (no NaN/Infinity tokens).
+        for idx, bad_val in enumerate((float("nan"), float("inf"), float("-inf"), True, False, "not-a-number")):
+            case_out = out / f"bad_{idx}"
+            case_root = root / f"bad_{idx}"
+            summary_bad = smoke.run(
+                spec,
+                self.graph,
+                "s2",
+                case_out,
+                case_root,
+                server="http://x",
+                cap=60,
+                render=make_render(case_root),
+                probe=lambda path: {"duration": 3.0, "frames": 72, "audio": False},
+                compose=lambda clips, labels, path: Path(path).write_bytes(b"sbs"),
+                thresholds={"max_delta:mean_delta_e76": bad_val},
+                regression_thresholds={"max_delta_e": bad_val},
+                baseline_arm="base",
+                gate_scope="all",
+            )
+            self.assertFalse(summary_bad["gates"]["passed"], f"Expected fail closed for {bad_val!r}")
+            for arm_name in ("base", "cand"):
+                arm_gate = summary_bad["gates"]["arms"][arm_name]
+                self.assertFalse(arm_gate["passed"], f"Expected {arm_name} fail closed for {bad_val!r}")
+                self.assertEqual(len(arm_gate["checks"]), 2)
+                for chk in arm_gate["checks"]:
+                    self.assertFalse(chk["passed"])
+                    self.assertIsNone(chk["limit"])
+                    self.assertNotIn("skipped", chk)
+                    self.assertIn("finite", chk["reason"].lower())
+            # Strictly JSON-safe (no NaN/Infinity emitted into summary or summary.json)
+            json.dumps(summary_bad, allow_nan=False)
+            raw_json = (case_out / "summary.json").read_text(encoding="utf-8")
+            self.assertNotIn("NaN", raw_json)
+            self.assertNotIn("Infinity", raw_json)
+
+    def test_smoke_run_measure_false_with_gates_fails_closed(self):
+        root = self.tmp / "output_nm_gates"
+        out = self.tmp / "smoke_out_nm_gates"
+
+        def render(server, graph, scene, project, cap):
+            folder = root / "h3_sequences" / project
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / "full.mp4").write_bytes(project.encode())
+            yield {
+                "seconds": 1.0,
+                "status": "success",
+                "info": [],
+                "timeline": [{"next": None, "full_video": {"filename": "full.mp4", "subfolder": f"h3_sequences/{project}", "type": "output"}}],
+            }
+
+        spec = {"scene": self.scene, "arms": {"base": {}, "alt": {}}}
+        summary = smoke.run(
+            spec,
+            self.graph,
+            "s2",
+            out,
+            root,
+            server="http://x",
+            cap=60,
+            render=render,
+            probe=lambda path: {"duration": 3.0, "frames": 72, "audio": False},
+            compose=lambda clips, labels, path: Path(path).write_bytes(b"sbs"),
+            measure=False,
+            thresholds={"max_delta_e": 5.0},
+        )
+        self.assertIn("gates", summary)
+        self.assertFalse(summary["gates"]["passed"])
+        self.assertTrue(summary["gates"].get("failures"))
+        self.assertIn("measure=False", summary["gates"]["failures"][0])
+
+        # CLI main() rejects --no-measure paired with --regression-gate as well
+        spec_path = self.tmp / "s2_nm.json"
+        spec_path.write_text(json.dumps(spec), encoding="utf-8")
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as ctx:
+            smoke.main(["--spec", str(spec_path), "--no-measure", "--regression-gate", "max_delta_e=1.0"])
+        self.assertNotEqual(ctx.exception.code, 0)
+        self.assertIn("--no-measure", err.getvalue())
 
 
 if __name__ == "__main__":
