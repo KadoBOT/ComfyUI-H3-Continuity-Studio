@@ -100,14 +100,31 @@ const NATIVE_SPACE_ROLES = new Set([
   'link',
 ]);
 
+function defaultStorage() {
+  try {
+    return typeof localStorage !== 'undefined' ? localStorage : null;
+  } catch {
+    return null;
+  }
+}
+
+function hasClass(node, className) {
+  if (!node || typeof node !== 'object') return false;
+  const cl = node.classList;
+  if (cl && typeof cl.contains === 'function' && cl.contains(className)) return true;
+  const raw = typeof node.className === 'string' ? node.className : '';
+  return raw ? new RegExp(`(?:^|\\s)${className}(?:\\s|$)`).test(raw) : false;
+}
+
 export function normalizeShortcutMode(mode) {
   return SHORTCUT_MODES.includes(mode) ? mode : 'single';
 }
 
-export function loadShortcutPrefs(storage = typeof localStorage !== 'undefined' ? localStorage : null) {
+export function loadShortcutPrefs(storage = undefined) {
   let saved = null;
   try {
-    const raw = storage?.getItem?.(SHORTCUTS_PREFS_KEY);
+    const targetStorage = storage === undefined ? defaultStorage() : storage;
+    const raw = targetStorage?.getItem?.(SHORTCUTS_PREFS_KEY);
     saved = raw ? JSON.parse(raw) : null;
   } catch {
     saved = null;
@@ -117,10 +134,11 @@ export function loadShortcutPrefs(storage = typeof localStorage !== 'undefined' 
   };
 }
 
-export function saveShortcutPrefs(prefs, storage = typeof localStorage !== 'undefined' ? localStorage : null) {
+export function saveShortcutPrefs(prefs, storage = undefined) {
   const normalized = { mode: normalizeShortcutMode(prefs?.mode) };
   try {
-    storage?.setItem?.(SHORTCUTS_PREFS_KEY, JSON.stringify(normalized));
+    const targetStorage = storage === undefined ? defaultStorage() : storage;
+    targetStorage?.setItem?.(SHORTCUTS_PREFS_KEY, JSON.stringify(normalized));
   } catch {
     /* storage may be unavailable */
   }
@@ -141,23 +159,40 @@ export function isEditableTarget(node) {
   return false;
 }
 
-function isTimelineClipContainer(node) {
+// Targeted playback-scrubber guard: matches ONLY playback range scrubbers
+// (.h3csp-scrubber, .h3ccmp-scrubber, [data-playback-scrubber]) so Space and J/K/L
+// stay responsive after scrubbing while non-scrubber range sliders remain strictly protected.
+export function isPlaybackScrubber(node) {
   if (!node || typeof node !== 'object') return false;
   const tag = String(node.tagName || '').toUpperCase();
-  if (tag !== 'DIV') return false;
-  const cl = node.classList;
-  if (cl && typeof cl.contains === 'function') {
-    if (cl.contains('h3ct-track-clip') || cl.contains('h3ct-box')) return true;
+  if (tag !== 'INPUT') return false;
+  const type = String(node.type ?? node.getAttribute?.('type') ?? '').toLowerCase();
+  if (type !== 'range') return false;
+  if (hasClass(node, 'h3csp-scrubber') || hasClass(node, 'h3ccmp-scrubber')) return true;
+  if (typeof node.hasAttribute === 'function' && node.hasAttribute('data-playback-scrubber')) return true;
+  if (typeof node.getAttribute === 'function' && node.getAttribute('data-playback-scrubber') != null) return true;
+  if (node.dataset && Object.prototype.hasOwnProperty.call(node.dataset, 'playbackScrubber')) return true;
+  return false;
+}
+
+function isTimelineClipFocusTarget(node) {
+  if (!node || typeof node !== 'object') return false;
+  const tag = String(node.tagName || '').toUpperCase();
+  if (tag === 'DIV') {
+    return hasClass(node, 'h3ct-track-clip') || hasClass(node, 'h3ct-box');
   }
-  const className = typeof node.className === 'string' ? node.className : '';
-  return /\b(?:h3ct-track-clip|h3ct-box)\b/.test(className);
+  if (tag === 'BUTTON') {
+    return hasClass(node, 'h3ct-box-select') || hasClass(node, 'h3cet-clip-select');
+  }
+  return false;
 }
 
 // Native <Space> passes through on buttons, links, inputs, selects, summaries, and interactive ARIA widgets,
-// while timeline clip <div> containers keep Space-to-play behavior.
+// while timeline clip focus targets (.h3ct-track-clip, .h3ct-box, .h3ct-box-select, .h3cet-clip-select)
+// and playback range scrubbers keep Space-to-play behavior.
 export function shouldNativeSpacePassThrough(node) {
   if (!node || typeof node !== 'object') return false;
-  if (isTimelineClipContainer(node)) return false;
+  if (isTimelineClipFocusTarget(node) || isPlaybackScrubber(node)) return false;
   const tag = String(node.tagName || '').toUpperCase();
   if (tag === 'BUTTON' || tag === 'A' || tag === 'SELECT' || tag === 'SUMMARY' || tag === 'INPUT') return true;
   const role = typeof node.getAttribute === 'function' ? String(node.getAttribute('role') || '').trim().toLowerCase() : '';
@@ -182,7 +217,9 @@ export function matchesCharacterShortcut(event, actionOrKey, mode = 'single') {
     if (!event.altKey || !event.shiftKey) return false;
     if (lower === spec.key) return true;
     if (spec.altKeyChar && lower === spec.altKeyChar) return true;
-    if (spec.code && event.code === spec.code) return true;
+    // Restrict event.code fallback to non-ASCII / composed / dead event.key values
+    // (e.g. macOS Option+Shift symbols) so non-QWERTY layouts (Dvorak/Colemak/AZERTY) never misfire.
+    if (spec.code && event.code === spec.code && !/^[a-z0-9?/]$/i.test(lower)) return true;
     return false;
   }
 

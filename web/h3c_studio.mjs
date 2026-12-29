@@ -36,6 +36,7 @@ import {
   STUDIO_SHORTCUTS,
   formatShortcutItemKeys,
   isEditableTarget,
+  isPlaybackScrubber,
   loadShortcutPrefs,
   matchesCharacterShortcut,
   normalizeShortcutMode,
@@ -44,9 +45,9 @@ import {
   shortcutsButtonLabel,
   shortcutsDialogNote,
   shouldNativeSpacePassThrough,
-} from './h3c_shortcuts.mjs?v=6f5defe6d912';
+} from './h3c_shortcuts.mjs?v=b5ac62f2c311';
 
-export { STUDIO_SHORTCUTS, isEditableTarget, shouldNativeSpacePassThrough };
+export { STUDIO_SHORTCUTS, isEditableTarget, isPlaybackScrubber, shouldNativeSpacePassThrough };
 
 function findActiveNestedDialog(studio) {
   const docBody = typeof document !== 'undefined' ? document.body : null;
@@ -581,12 +582,12 @@ const CSS = `
   letter-spacing:.04em; text-transform:uppercase; color:#9fb3d4; }
 .h3cx-shortcuts-list { margin:0; padding:0; display:flex; flex-direction:column; gap:8px; }
 .h3cx-shortcuts-row { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:4px 12px; }
-.h3cx-shortcuts-row.is-disabled { opacity:.65; }
+.h3cx-shortcuts-row.is-disabled .h3cx-shortcuts-desc { color:#9aa3b2; }
 .h3cx-shortcuts-keys { display:inline-flex; flex-wrap:wrap; align-items:center; gap:4px; flex:0 1 auto; margin:0; }
 .h3cx-shortcuts-keys kbd { display:inline-flex; align-items:center; justify-content:center; min-width:22px; padding:2px 6px;
   border:1px solid #535b6c; border-bottom-width:2px; border-radius:4px; background:#2a2f3a; color:#eef2f8;
   font:600 12px/1.2 ui-monospace,SFMono-Regular,Menlo,monospace; white-space:nowrap; }
-.h3cx-shortcuts-off { display:inline-flex; align-items:center; padding:2px 7px; border:1px dashed #535b6c; border-radius:4px;
+.h3cx-shortcuts-off { display:inline-flex; align-items:center; padding:2px 7px; border:1px dashed #5d677a; border-radius:4px;
   color:#9aa3b2; font-size:11px; font-weight:600; letter-spacing:.02em; }
 .h3cx-shortcuts-sep, .h3cx-shortcuts-or { font-size:11px; color:#8f98a8; }
 .h3cx-shortcuts-desc { margin:0; flex:1 1 150px; min-width:0; text-align:right; color:#d3d8e2; font-size:13px; overflow-wrap:break-word; }
@@ -1002,7 +1003,9 @@ export class Studio {
       inertSiblingsOf: () => this.root,
       initialFocus: () => this.root,
     });
-    rememberDisclosures(root);
+    let disclosureStorage = null;
+    try { disclosureStorage = typeof localStorage !== 'undefined' ? localStorage : null; } catch { disclosureStorage = null; }
+    rememberDisclosures(root, disclosureStorage);
     root.addEventListener('keydown', (event) => this.key(event));
     // A button that its own click replaces, such as a take's Use, takes the focus with it to the page, where neither the
     // Studio nor ComfyUI hears keys, so while the Studio is open the page's keys come to it.
@@ -3531,9 +3534,9 @@ export class Studio {
       container: modeGroup,
       items: modeButtons,
       activeKey: this.shortcutMode(),
-      label: 'Character shortcut mode',
       onSelect: (nextMode) => this.setShortcutMode(nextMode),
     });
+    modeGroup.setAttribute('aria-labelledby', modeLabel.id);
     modeBar.append(modeLabel, modeGroup);
 
     const note = this._shortcutsNote = el('p', 'h3cx-note', shortcutsDialogNote(this.shortcutMode()));
@@ -6630,7 +6633,14 @@ export class Studio {
       return;
     }
     const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
-    const editable = isEditableTarget(event.target) || isEditableTarget(activeEl);
+    const targetEditable = isEditableTarget(event.target);
+    const activeEditable = isEditableTarget(activeEl);
+    const targetIsScrubber = isPlaybackScrubber(event.target);
+    const activeIsScrubber = isPlaybackScrubber(activeEl);
+    const editable = targetEditable || activeEditable;
+    const onPlaybackScrubber = (targetIsScrubber || activeIsScrubber)
+      && (!targetEditable || targetIsScrubber)
+      && (!activeEditable || activeIsScrubber);
     const inModal = Boolean(this.shortcutsDialog?.open || this.historyDialog?.open || this.projectErrorDialog?.open || this.exportDialog?.open || this.exportConfirmDialog?.open || this.host?.editor?.stillBatch?.dialog?.open || openPasteDialog || nestedDialogEl);
     const lower = String(event.key ?? '').toLowerCase();
     if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && lower === 'k') {
@@ -6690,6 +6700,35 @@ export class Studio {
       }
     }
 
+    if ((!editable || onPlaybackScrubber) && !inModal && !event.defaultPrevented && !event.isComposing && !this.focusPage) {
+      if (!event.ctrlKey && !event.metaKey && !event.altKey
+        && (event.key === ' ' || event.code === 'Space') && !event.shiftKey && !event.repeat
+        && !shouldNativeSpacePassThrough(event.target) && !shouldNativeSpacePassThrough(activeEl)) {
+        event.preventDefault();
+        event.stopPropagation();
+        this.togglePlayback();
+        return;
+      }
+      if (matchesCharacterShortcut(event, 'shuttleBack', shortcutMode)) {
+        event.preventDefault();
+        event.stopPropagation();
+        this.shuttle(-1);
+        return;
+      }
+      if (matchesCharacterShortcut(event, 'shuttleStop', shortcutMode)) {
+        event.preventDefault();
+        event.stopPropagation();
+        this.shuttle(0);
+        return;
+      }
+      if (matchesCharacterShortcut(event, 'shuttleForward', shortcutMode)) {
+        event.preventDefault();
+        event.stopPropagation();
+        this.shuttle(1);
+        return;
+      }
+    }
+
     if (!editable && !inModal && !event.defaultPrevented && !event.isComposing) {
       if (matchesCharacterShortcut(event, 'help', shortcutMode)) {
         event.preventDefault();
@@ -6698,14 +6737,6 @@ export class Studio {
         return;
       }
       if (!this.focusPage) {
-        if (!event.ctrlKey && !event.metaKey && !event.altKey
-          && (event.key === ' ' || event.code === 'Space') && !event.shiftKey && !event.repeat
-          && !shouldNativeSpacePassThrough(event.target) && !shouldNativeSpacePassThrough(activeEl)) {
-          event.preventDefault();
-          event.stopPropagation();
-          this.togglePlayback();
-          return;
-        }
         // Alt+X (or macOS Option+X / KeyX) clears active [In, Out] range
         if (event.altKey && !event.ctrlKey && !event.metaKey && (lower === 'x' || event.code === 'KeyX')) {
           event.preventDefault();
@@ -6713,24 +6744,6 @@ export class Studio {
           this.host?.editor?.clearRange?.();
           this.syncRangeLoopPlayback?.();
           this.syncTransport?.();
-          return;
-        }
-        if (matchesCharacterShortcut(event, 'shuttleBack', shortcutMode)) {
-          event.preventDefault();
-          event.stopPropagation();
-          this.shuttle(-1);
-          return;
-        }
-        if (matchesCharacterShortcut(event, 'shuttleStop', shortcutMode)) {
-          event.preventDefault();
-          event.stopPropagation();
-          this.shuttle(0);
-          return;
-        }
-        if (matchesCharacterShortcut(event, 'shuttleForward', shortcutMode)) {
-          event.preventDefault();
-          event.stopPropagation();
-          this.shuttle(1);
           return;
         }
         if (matchesCharacterShortcut(event, 'markIn', shortcutMode)) {

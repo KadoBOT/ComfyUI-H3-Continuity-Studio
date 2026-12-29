@@ -2772,17 +2772,18 @@ test('StageTransport playback speed selector (0.25x..4x) emits h3c-transport-rat
   }
 });
 
-test('h3c_shortcuts shared module: persistence, character matcher (incl. macOS event.code), and shouldNativeSpacePassThrough', async () => {
+test('h3c_shortcuts shared module: persistence, character matcher (incl. macOS event.code & non-QWERTY guard), playback scrubbers, and shouldNativeSpacePassThrough', async () => {
   const {
     SHORTCUTS_PREFS_KEY,
     loadShortcutPrefs,
     saveShortcutPrefs,
     matchesCharacterShortcut,
+    isPlaybackScrubber,
     shouldNativeSpacePassThrough,
     formatShortcutItemKeys,
   } = await import('../../web/h3c_shortcuts.mjs');
 
-  // 1) Persistence under h3cx-shortcuts-prefs with safe fallback on malformed/missing storage
+  // 1) Persistence under h3cx-shortcuts-prefs with safe fallback on malformed/missing/throwing storage
   const map = new Map();
   const fakeStorage = {
     getItem: (k) => (map.has(k) ? map.get(k) : null),
@@ -2803,7 +2804,25 @@ test('h3c_shortcuts shared module: persistence, character matcher (incl. macOS e
   assert.deepEqual(loadShortcutPrefs(throwingStorage), { mode: 'single' });
   assert.deepEqual(saveShortcutPrefs({ mode: 'off' }, throwingStorage), { mode: 'off' });
 
-  // 2) matchesCharacterShortcut across single, modifier (with macOS event.code), and off
+  // Throwing globalThis.localStorage getter (strict privacy mode / sandboxed iframe SecurityError)
+  const origLocalStorageDesc = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  try {
+    Object.defineProperty(globalThis, 'localStorage', {
+      configurable: true,
+      get() {
+        const err = new Error('Access is denied for this document.');
+        err.name = 'SecurityError';
+        throw err;
+      },
+    });
+    assert.deepEqual(loadShortcutPrefs(), { mode: 'single' }, 'loadShortcutPrefs() must not throw when localStorage getter throws SecurityError');
+    assert.deepEqual(saveShortcutPrefs({ mode: 'off' }), { mode: 'off' }, 'saveShortcutPrefs() must not throw when localStorage getter throws SecurityError');
+  } finally {
+    if (origLocalStorageDesc) Object.defineProperty(globalThis, 'localStorage', origLocalStorageDesc);
+    else delete globalThis.localStorage;
+  }
+
+  // 2) matchesCharacterShortcut across single, modifier (macOS event.code + non-QWERTY safety), and off
   assert.equal(matchesCharacterShortcut({ key: 's', code: 'KeyS' }, 'split', 'single'), true);
   assert.equal(matchesCharacterShortcut({ key: 's', code: 'KeyS', altKey: true, shiftKey: true }, 'split', 'single'), false);
   assert.equal(matchesCharacterShortcut({ key: 's', code: 'KeyS' }, 'split', 'modifier'), false);
@@ -2812,6 +2831,29 @@ test('h3c_shortcuts shared module: persistence, character matcher (incl. macOS e
   assert.equal(matchesCharacterShortcut({ key: 'Í', code: 'KeyS', altKey: true, shiftKey: true }, 'split', 'modifier'), true);
   // macOS Option+Shift+/ emits '¿' in event.key, matched via event.code === 'Slash'
   assert.equal(matchesCharacterShortcut({ key: '¿', code: 'Slash', altKey: true, shiftKey: true }, 'help', 'modifier'), true);
+  // Dead key still uses event.code fallback
+  assert.equal(matchesCharacterShortcut({ key: 'Dead', code: 'KeyI', altKey: true, shiftKey: true }, 'markIn', 'modifier'), true);
+  // Non-QWERTY layouts (Dvorak/Colemak/AZERTY): ASCII event.key must NOT fall back to physical event.code
+  assert.equal(
+    matchesCharacterShortcut({ key: 'R', code: 'KeyO', altKey: true, shiftKey: true }, 'markOut', 'modifier'),
+    false,
+    'Dvorak Alt+Shift+R (code KeyO) must not misfire markOut',
+  );
+  assert.equal(
+    matchesCharacterShortcut({ key: 'R', code: 'KeyS', altKey: true, shiftKey: true }, 'split', 'modifier'),
+    false,
+    'Colemak Alt+Shift+R (code KeyS) must not misfire split',
+  );
+  assert.equal(
+    matchesCharacterShortcut({ key: 'O', code: 'KeyS', altKey: true, shiftKey: true }, 'markOut', 'modifier'),
+    true,
+    'Dvorak Alt+Shift+O (code KeyS) matches markOut by event.key',
+  );
+  assert.equal(
+    matchesCharacterShortcut({ key: 'O', code: 'KeyS', altKey: true, shiftKey: true }, 'split', 'modifier'),
+    false,
+    'Dvorak Alt+Shift+O (code KeyS) must not misfire split',
+  );
   assert.equal(matchesCharacterShortcut({ key: '?', code: 'Slash', shiftKey: true }, 'help', 'modifier'), false);
   assert.equal(matchesCharacterShortcut({ key: '?', code: 'Slash', shiftKey: true }, 'help', 'off'), false);
   assert.equal(matchesCharacterShortcut({ key: 's', code: 'KeyS', altKey: true, shiftKey: true }, 'split', 'off'), false);
@@ -2835,7 +2877,7 @@ test('h3c_shortcuts shared module: persistence, character matcher (incl. macOS e
   });
 
   // 4) shouldNativeSpacePassThrough covers all <button> elements and interactive ARIA roles,
-  // while preserving Space-to-play on timeline clip <div> containers
+  // while preserving Space-to-play on timeline clip focus targets and playback scrubbers
   const btnOutsideDialog = document.createElement('button');
   assert.equal(shouldNativeSpacePassThrough(btnOutsideDialog), true, 'toolbar <button> passes Space through');
   for (const role of ['button', 'tab', 'menuitem', 'menuitemcheckbox', 'menuitemradio', 'option', 'checkbox', 'radio', 'switch', 'link']) {
@@ -2850,8 +2892,32 @@ test('h3c_shortcuts shared module: persistence, character matcher (incl. macOS e
   const legacyClip = document.createElement('div');
   legacyClip.className = 'h3ct-box';
   assert.equal(shouldNativeSpacePassThrough(legacyClip), false, 'legacy .h3ct-box <div> keeps Space-to-play');
+  const compactSelectBtn = document.createElement('button');
+  compactSelectBtn.type = 'button';
+  compactSelectBtn.className = 'h3ct-box-select';
+  assert.equal(shouldNativeSpacePassThrough(compactSelectBtn), false, 'Compact Timeline .h3ct-box-select <button> keeps Space-to-play');
+  const expandedSelectBtn = document.createElement('button');
+  expandedSelectBtn.type = 'button';
+  expandedSelectBtn.className = 'h3cet-clip-select';
+  assert.equal(shouldNativeSpacePassThrough(expandedSelectBtn), false, 'Expanded Timeline .h3cet-clip-select <button> keeps Space-to-play');
   const plainDiv = document.createElement('div');
   assert.equal(shouldNativeSpacePassThrough(plainDiv), false, 'plain container <div> keeps Space-to-play');
+
+  // 5) Targeted playback-scrubber support: ONLY playback scrubbers are exempted, non-scrubber range sliders stay protected
+  const seqScrubber = Object.assign(document.createElement('input'), { type: 'range', className: 'h3csp-scrubber' });
+  const cmpScrubber = Object.assign(document.createElement('input'), { type: 'range', className: 'h3ccmp-scrubber' });
+  const dataScrubber = Object.assign(document.createElement('input'), { type: 'range' });
+  dataScrubber.setAttribute('data-playback-scrubber', '');
+  const splitSlider = Object.assign(document.createElement('input'), { type: 'range', className: 'h3cb-split-slider' });
+  const textWithClass = Object.assign(document.createElement('input'), { type: 'text', className: 'h3csp-scrubber' });
+
+  for (const scrubber of [seqScrubber, cmpScrubber, dataScrubber]) {
+    assert.equal(isPlaybackScrubber(scrubber), true, `${scrubber.className || 'data-playback-scrubber'} is recognized as playback scrubber`);
+    assert.equal(shouldNativeSpacePassThrough(scrubber), false, `${scrubber.className || 'data-playback-scrubber'} allows Space-to-play`);
+  }
+  assert.equal(isPlaybackScrubber(splitSlider), false, 'non-scrubber range slider is NOT a playback scrubber');
+  assert.equal(shouldNativeSpacePassThrough(splitSlider), true, 'non-scrubber range slider keeps native Space pass-through');
+  assert.equal(isPlaybackScrubber(textWithClass), false, 'non-range input is never a playback scrubber');
 });
 
 test('WCAG 2.1.4 & 2.1.1: shortcut mode toggle (Off / Require Alt+Shift) gates all 8 character keys, persists, announces, updates badges/labels, and Space activates toolbar buttons', async () => {
@@ -3065,9 +3131,169 @@ test('WCAG 2.1.4 & 2.1.1: shortcut mode toggle (Off / Require Alt+Shift) gates a
       assert.equal(spaceEv.defaultPrevented, false, `Space must pass through on focused ${btn.className || btn.textContent}`);
       assert.equal(video.paused, true, 'Space on focused toolbar <button> must NOT call togglePlayback()');
     }
+
+    // 6) Mode radiogroup uses aria-labelledby pointing to h3cx-shortcuts-mode-label
+    assert.equal(studio._shortcutsModeGroup.getAttribute('aria-labelledby'), 'h3cx-shortcuts-mode-label');
+    assert.equal(studio._shortcutsModeGroup.getAttribute('aria-label'), null);
   } finally {
     if (prevLocalStorage === undefined) delete globalThis.localStorage;
     else globalThis.localStorage = prevLocalStorage;
+    studio.giveBack();
+    editor.destroy();
+  }
+});
+
+test('Studio shortcut edge cases: throwing localStorage getter, Compact Timeline .h3ct-box-select Space-to-play, and playback scrubber vs non-scrubber range sliders', async () => {
+  // 1) new Studio() must not crash when globalThis.localStorage getter throws SecurityError
+  const origLocalStorageDesc = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  try {
+    Object.defineProperty(globalThis, 'localStorage', {
+      configurable: true,
+      get() {
+        const err = new Error('The operation is insecure.');
+        err.name = 'SecurityError';
+        throw err;
+      },
+    });
+    const { studio: restrictedStudio, editor: restrictedEditor } = await makeStudioHarness({
+      version: 1,
+      boxes: [{ id: 'a', frames: 48, exact: true, cut: true, prompt: 'Clip.', seed: 1 }],
+    });
+    try {
+      assert.equal(restrictedStudio.shortcutMode(), 'single');
+      assert.equal(restrictedStudio.setShortcutMode('off'), 'off');
+    } finally {
+      restrictedStudio.giveBack();
+      restrictedEditor.destroy();
+    }
+  } finally {
+    if (origLocalStorageDesc) Object.defineProperty(globalThis, 'localStorage', origLocalStorageDesc);
+    else delete globalThis.localStorage;
+  }
+
+  // 2) Compact Timeline real focusable .h3ct-box-select <button> keeps Space-to-play,
+  //    and playback scrubbers allow Space + J/K/L while blocking Delete/S/I/O/M/?
+  const doc = {
+    version: 1,
+    boxes: [
+      { id: 'a', frames: 96, exact: true, cut: true, prompt: 'First clip.', seed: 1 },
+      { id: 'b', frames: 48, exact: true, cut: true, prompt: 'Second clip.', seed: 2 },
+    ],
+  };
+  const { studio, editor } = await makeStudioHarness(doc, {
+    status: {
+      ok: true,
+      message: 'Ready',
+      boxes: [
+        { id: 'a', status: 'done', video: { file: { filename: 'a.mp4', v: '1' } } },
+        { id: 'b', status: 'done', video: { file: { filename: 'b.mp4', v: '2' } } },
+      ],
+    },
+  });
+
+  try {
+    studio.setShortcutMode('single', { announce: false });
+    editor.renderTrack();
+    const compactSelectBtn = findAll(editor.trackEl, (n) => n.tagName === 'BUTTON' && n.classList?.contains?.('h3ct-box-select'))[0];
+    assert.ok(compactSelectBtn, 'Compact Timeline renders real focusable <button class="h3ct-box-select">');
+
+    const video = studio.activeVideo();
+    video.paused = true;
+    video.currentTime = 2.0;
+    studio.syncPlayhead(48);
+
+    // Space on focused .h3ct-box-select toggles playback
+    document.activeElement = compactSelectBtn;
+    const clipSpace = makeKeyEvent(' ', compactSelectBtn);
+    studio.key(clipSpace);
+    assert.equal(clipSpace.defaultPrevented, true, 'Space on focused .h3ct-box-select prevents default');
+    assert.equal(video.paused, false, 'Space on focused .h3ct-box-select starts playback');
+    studio.togglePlayback();
+    assert.equal(video.paused, true);
+
+    // Playback scrubbers (.h3csp-scrubber, .h3ccmp-scrubber, [data-playback-scrubber]) allow Space and J/K/L
+    const seqScrubber = Object.assign(document.createElement('input'), { type: 'range', className: 'h3csp-scrubber' });
+    const cmpScrubber = Object.assign(document.createElement('input'), { type: 'range', className: 'h3ccmp-scrubber' });
+    const dataScrubber = Object.assign(document.createElement('input'), { type: 'range' });
+    dataScrubber.setAttribute('data-playback-scrubber', '');
+
+    for (const scrubber of [seqScrubber, cmpScrubber, dataScrubber]) {
+      video.paused = true;
+      document.activeElement = scrubber;
+
+      // Space toggles playback
+      const sp = makeKeyEvent(' ', scrubber);
+      studio.key(sp);
+      assert.equal(sp.defaultPrevented, true, `Space works on ${scrubber.className || 'data-playback-scrubber'}`);
+      assert.equal(video.paused, false);
+      studio.togglePlayback();
+
+      // L / K / J shuttle work on playback scrubber
+      const lEv = makeKeyEvent('l', scrubber, { code: 'KeyL' });
+      studio.key(lEv);
+      assert.equal(lEv.defaultPrevented, true);
+      assert.equal(studio.shuttleSpeed, 1);
+      const kEv = makeKeyEvent('k', scrubber, { code: 'KeyK' });
+      studio.key(kEv);
+      assert.equal(kEv.defaultPrevented, true);
+      assert.equal(studio.shuttleSpeed, 0);
+      const jEv = makeKeyEvent('j', scrubber, { code: 'KeyJ' });
+      studio.key(jEv);
+      assert.equal(jEv.defaultPrevented, true);
+      assert.equal(studio.shuttleSpeed, -1);
+      studio.shuttle(0);
+
+      // Delete, Backspace, S, I, O, M, ? remain strictly blocked on playback scrubber
+      const boxCountBefore = editor.state.boxes.length;
+      for (const [k, code] of [['Delete', 'Delete'], ['Backspace', 'Backspace'], ['s', 'KeyS'], ['i', 'KeyI'], ['o', 'KeyO'], ['m', 'KeyM'], ['?', 'Slash']]) {
+        const blockedEv = makeKeyEvent(k, scrubber, { code });
+        studio.key(blockedEv);
+        assert.equal(blockedEv.defaultPrevented, false, `'${k}' must stay blocked on playback scrubber`);
+      }
+      assert.equal(editor.state.boxes.length, boxCountBefore, 'Delete/S on scrubber must not delete or split clips');
+      assert.equal(studio.shortcutsDialog.open, false);
+    }
+
+    // In 'off' mode, J/K/L on playback scrubber are blocked while Space still works
+    studio.setShortcutMode('off', { announce: false });
+    document.activeElement = seqScrubber;
+    const jInOff = makeKeyEvent('j', seqScrubber, { code: 'KeyJ' });
+    studio.key(jInOff);
+    assert.equal(jInOff.defaultPrevented, false, 'J on scrubber respects Off mode');
+    assert.equal(studio.shuttleSpeed, 0);
+    video.paused = true;
+    const spInOff = makeKeyEvent(' ', seqScrubber);
+    studio.key(spInOff);
+    assert.equal(spInOff.defaultPrevented, true, 'Space on scrubber still works in Off mode');
+    assert.equal(video.paused, false);
+    studio.togglePlayback();
+
+    // Non-scrubber range sliders (e.g. BridgePanel.splitSlider, PatchInspector duck-gain, VisualMemoryDiagrams pinned-frame)
+    // remain strictly protected from Space, J/K/L, and Delete/Backspace
+    studio.setShortcutMode('single', { announce: false });
+    const nonScrubberSliders = [
+      Object.assign(document.createElement('input'), { type: 'range', className: 'h3cb-split-slider' }),
+      Object.assign(document.createElement('input'), { type: 'range', className: 'h3cp-duck-gain' }),
+      Object.assign(document.createElement('input'), { type: 'range', className: 'h3cv-pin-frame' }),
+    ];
+    for (const slider of nonScrubberSliders) {
+      video.paused = true;
+      document.activeElement = slider;
+      const boxCountBefore = editor.state.boxes.length;
+      for (const [k, code] of [[' ', 'Space'], ['j', 'KeyJ'], ['k', 'KeyK'], ['l', 'KeyL'], ['Delete', 'Delete'], ['Backspace', 'Backspace']]) {
+        const ev = makeKeyEvent(k, slider, { code });
+        studio.key(ev);
+        assert.equal(ev.defaultPrevented, false, `'${k}' must stay blocked on non-scrubber range slider ${slider.className}`);
+      }
+      assert.equal(video.paused, true, `Space must not toggle playback on ${slider.className}`);
+      assert.equal(studio.shuttleSpeed, 0, `J/K/L must not shuttle on ${slider.className}`);
+      assert.equal(editor.state.boxes.length, boxCountBefore, `Delete/Backspace must not delete clip on ${slider.className}`);
+    }
+
+    // 3) Disabled shortcut row CSS does not use whole-row opacity:.65 (WCAG 1.4.3 contrast >= 4.5:1 on "Off" badge)
+    const studioSrc = readWeb('h3c_studio.mjs');
+    assert.doesNotMatch(studioSrc, /\.h3cx-shortcuts-row\.is-disabled\s*\{\s*opacity\s*:/, 'disabled shortcut rows must not dim the whole row with opacity');
+  } finally {
     studio.giveBack();
     editor.destroy();
   }
