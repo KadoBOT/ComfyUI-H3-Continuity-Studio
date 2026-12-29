@@ -1133,10 +1133,16 @@ function collectTextCues(state) {
 }
 
 const STYLE_ID = 'h3cet-style';
+const COMPACT_BAR_WIDTH = 1260;
+const COMPACT_BAR_TAKES_WIDTH = 1400;
 const CSS = `
 .h3cet-root { position: relative; display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; min-width: 0; overflow: hidden; background: #10131a; color: #e2e6ef; font-size: 12px; contain: layout style; }
 .h3cet-root[hidden], .h3cet-root [hidden] { display: none !important; }
 .h3cet-bar { display: flex; align-items: center; gap: 8px; padding: 5px 10px; min-height: 36px; background: #171b24; border-bottom: 1px solid #282e3c; flex-shrink: 0; overflow-x: auto; }
+.h3cet-bar > .h3cti-bar { flex: 0 1 auto; min-width: auto; }
+.h3cet-bar > .h3cti-bar .h3cti-search-wrap { min-width: 84px; }
+.h3cet-bar > .h3cti-bar .h3cti-count,
+.h3cet-bar > .h3cti-bar .h3cti-toggle { flex-shrink: 0; }
 .h3cet-group { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; }
 .h3cet-lbl { font-size: 11px; color: var(--h3c-text-muted, #9ca5b5); white-space: nowrap; }
 .h3cet-seg { display: inline-flex; align-items: center; background: #0f1219; border: 1px solid #2e3444; border-radius: 6px; padding: 2px; gap: 2px; }
@@ -1152,6 +1158,7 @@ const CSS = `
 .h3cet-root .h3cet-btn.is-danger { background: #331e20; border-color: #7c4240; color: #ffb3ad; }
 .h3cet-root .h3cet-btn.is-danger:hover:not(:disabled) { background: #472527; border-color: #a95a54; }
 .h3cet-root .h3cet-btn.is-primary { background: #2b456d; border-color: #5e89cc; color: #f2f7ff; }
+.h3cet-root .h3cet-btn.is-open { border-color: var(--h3c-state-active-border, #5e89cc); background: #25344f; color: #eef5ff; }
 .h3cet-root .h3cet-btn.is-icon { padding: 3px 5px; }
 .h3cet-stepper { display: inline-flex; align-items: center; background: #1b202a; border: 1px solid #343b4c; border-radius: 5px; overflow: hidden; }
 .h3cet-root .h3cet-stepper button { display: inline-flex; align-items: center; justify-content: center; min-width: var(--h3c-target-min, 24px); min-height: var(--h3c-target-min, 24px); box-sizing: border-box; border: none; background: transparent; color: #d0d7e5; padding: 3px 6px; cursor: pointer; font-size: 11px; line-height: 1.2; }
@@ -1598,9 +1605,14 @@ const CSS = `
 .h3cet-menu-head { padding: 2px 8px 1px; font-size: 10px; font-weight: 600; color: #8b93a1; letter-spacing: 0.02em; }
 .h3cet-menu-head:not(:first-child) { margin-top: 2px; padding-top: 3px; border-top: 1px solid #2d3444; }
 .h3cet-root .h3cet-menu-row { display: flex; align-items: center; gap: 7px; width: 100%; padding: 3px 8px; border: 0; border-radius: 6px; background: transparent; color: #dfe3ea; font-family: inherit; font-size: 11.5px; line-height: 1.2; font-weight: 600; text-align: left; cursor: pointer; }
-.h3cet-root .h3cet-menu-row:hover { background: #2d3444; color: #fff; }
+.h3cet-root .h3cet-ctx-more-menu .h3cet-menu-row { min-height: var(--h3c-target-min, 24px); box-sizing: border-box; }
+.h3cet-root .h3cet-menu-row:hover:not(:disabled) { background: #2d3444; color: #fff; }
+.h3cet-root .h3cet-menu-row:disabled { opacity: 0.45; cursor: default; }
 .h3cet-root .h3cet-menu-row.is-empty { color: #8b93a1; font-weight: 400; }
 .h3cet-root .h3cet-menu-row.is-active { background: #24334b; color: #eef5ff; }
+.h3cet-root .h3cet-menu-row.is-danger { color: #ffb3ad; }
+.h3cet-root .h3cet-menu-row.is-danger:hover:not(:disabled) { background: #472527; color: #ffd9d7; }
+.h3cet-ctx-more-sep { height: 1px; background: #2d3444; margin: 3px 4px; }
 .h3cet-menu-check { width: 13px; text-align: center; font-size: 11px; color: #9dbef1; flex-shrink: 0; }
 .h3cet-sec-dot { width: 6px; height: 6px; border-radius: 50%; background: #45b8a8; display: inline-block; flex-shrink: 0; }
 .h3cet-menu-note { margin-left: auto; font-size: 10.5px; font-weight: 400; color: #7e8798; }
@@ -1665,6 +1677,7 @@ const CSS = `
 .h3cet-pin-row { display: flex; align-items: center; gap: 6px; padding: 4px 7px; border-radius: 6px; background: #18231a; border: 1px solid rgba(142,224,104,0.32); font-size: 11.5px; color: #d5f6c6; }
 .h3cet-popover { position: absolute; z-index: 55; min-width: 230px; max-width: 310px; max-height: calc(100% - 16px); overflow-y: auto; box-sizing: border-box; background: #1d212a; border: 1px solid #4b5363; border-radius: 10px; padding: 8px; box-shadow: 0 16px 40px -8px rgba(0,0,0,0.75); display: flex; flex-direction: column; gap: 6px; }
 .h3cet-popover.h3cet-sec-menu { min-width: 216px; padding: 4px; gap: 1px; }
+.h3cet-popover.h3cet-ctx-more-menu { min-width: 184px; }
 .h3cet-popover.h3cet-mem-menu { min-width: 310px; max-width: min(360px, calc(100% - 16px)); }
 .h3cet-mem-menu .h3cet-pop-list { max-height: 360px; }
 .h3cet-pop-title { font-size: 11.5px; font-weight: 600; color: #e6ecf7; padding: 0 2px; }
@@ -1931,6 +1944,8 @@ export class ExpandedTimeline {
     this._lastVpWidth = 0;
     this._lastVpHeight = 0;
     this._lastSpanCount = 0;
+    this._lastCompactBar = false;
+    this._ctxMoreMenuItems = null;
     this.onAutoZoomCheck = null;
 
     this.root = el('div', 'h3cet-root');
@@ -2170,7 +2185,7 @@ export class ExpandedTimeline {
         return;
       }
       if (this._activePopover?.el && !this._activePopover.el.contains(event.target)) {
-        this.closePopover();
+        this._closeSubPopover({ restoreFocus: false });
         return;
       }
       if (this._composerEl && !this._composerEl.contains(event.target)
@@ -2457,6 +2472,9 @@ export class ExpandedTimeline {
     if (w > 0) this._lastVpWidth = w;
     const h = this.root.clientHeight || this.viewportEl.clientHeight || 0;
     if (h > 0) this._lastVpHeight = h;
+    if (this.editor?.state && this._isCompactControlBar() !== this._lastCompactBar) {
+      this._renderControlBar(this.editor.state, this._activeClipIndex(), this._activeBox());
+    }
     if (this._spans) {
       this.render({ zoomOnly: true });
     } else {
@@ -3470,13 +3488,11 @@ export class ExpandedTimeline {
 
     this._ctxDupBtn = el('button', 'h3cet-btn', 'Duplicate');
     this._ctxDupBtn.type = 'button';
+    this._ctxDupBtn.dataset.action = 'duplicate';
+    this._ctxDupBtn.title = 'Duplicate selected clip(s)';
     this._ctxDupBtn.addEventListener('click', (e) => {
       e.stopPropagation();
-      if (guardEdit()) return;
-      editor.duplicate();
-      if (this._composerTarget?.kind === 'clip' && editor.box?.()) {
-        this.openClipComposer(editor.selected, null, this._promptNodes.get(editor.box().id)?.cell ?? this._ctxEditBtn, { preserveMore: true });
-      }
+      this._triggerDuplicate(guardEdit);
     });
 
     this._ctxCopyAttrsBtn = el('button', 'h3cet-btn', 'Copy Attrs');
@@ -3510,7 +3526,29 @@ export class ExpandedTimeline {
 
     this._ctxDelBtn = el('button', 'h3cet-btn is-danger', 'Delete');
     this._ctxDelBtn.type = 'button';
+    this._ctxDelBtn.dataset.action = 'delete';
+    this._ctxDelBtn.title = 'Delete selected clip(s)';
     this._ctxDelBtn.addEventListener('click', (e) => { e.stopPropagation(); if (!guardEdit()) editor.remove(); });
+
+    this._ctxMoreBtn = el('button', 'h3cet-btn h3cet-ctx-more');
+    this._ctxMoreBtn.type = 'button';
+    this._ctxMoreBtn.dataset.action = 'ctx-more';
+    this._ctxMoreBtn.setAttribute('aria-haspopup', 'menu');
+    this._ctxMoreBtn.setAttribute('aria-expanded', 'false');
+    this._ctxMoreBtn.title = 'More clip actions';
+    this._ctxMoreBtn.append(el('span', null, 'More'), icon('chevron'));
+    this._ctxMoreBtn.hidden = true;
+    this._ctxMoreBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this._openCtxMoreMenu();
+    });
+    this._ctxMoreBtn.addEventListener('keydown', (e) => {
+      if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+      e.preventDefault?.();
+      e.stopPropagation?.();
+      if (this._activePopover?.key === 'ctx-more') return;
+      this._openCtxMoreMenu({ focus: e.key === 'ArrowUp' ? 'last' : 'first' });
+    });
 
     this._ctxDeselBtn = el('button', 'h3cet-btn', 'Deselect');
     this._ctxDeselBtn.type = 'button';
@@ -3545,9 +3583,148 @@ export class ExpandedTimeline {
       this._ctxPasteAttrsBtn,
       this._ctxRenderSelBtn,
       this._ctxDelBtn,
+      this._ctxMoreBtn,
       this._ctxDeselBtn,
       this._ctxAddClipBtn,
     );
+  }
+
+  _triggerDuplicate(guardEdit) {
+    const editor = this.editor;
+    if (guardEdit()) return;
+    editor.duplicate();
+    if (this._composerTarget?.kind === 'clip' && editor.box?.()) {
+      this.openClipComposer(editor.selected, null, this._promptNodes.get(editor.box().id)?.cell ?? this._ctxEditBtn, { preserveMore: true });
+    }
+  }
+
+  _hasVisibleTakes(activeBox = this._activeBox(), hasSel = Boolean(activeBox && this._activeClipIndex() != null)) {
+    if (!hasSel || !activeBox) return false;
+    const layer = this.editor?.pickedLayer?.() ?? null;
+    return !layer && this._clipTakes(activeBox).length > 1;
+  }
+
+  _isCompactControlBar(hasTakes = this._hasVisibleTakes()) {
+    const w = this.controlBar?.clientWidth || this.root?.clientWidth || this._lastVpWidth || 0;
+    const threshold = hasTakes ? COMPACT_BAR_TAKES_WIDTH : COMPACT_BAR_WIDTH;
+    return w > 0 && w < threshold;
+  }
+
+  _secondaryBarSpecs() {
+    const editor = this.editor;
+    const guardEdit = () => Boolean(editor.readOnly?.length || editor.promptDraftsReady?.() === false);
+    return [
+      {
+        btn: this._ctxCopyAttrsBtn,
+        danger: false,
+        run: () => {
+          this._closeSubPopover({ restoreFocus: true });
+          editor.copyAttributes?.();
+        },
+      },
+      {
+        btn: this._ctxPasteAttrsBtn,
+        danger: false,
+        run: () => {
+          this._closeSubPopover({ restoreFocus: true });
+          if (guardEdit()) return;
+          editor.pasteAttributes?.({ opener: this._ctxMoreBtn });
+        },
+      },
+      {
+        btn: this._ctxRenderSelBtn,
+        danger: false,
+        run: () => {
+          this._closeSubPopover({ restoreFocus: true });
+          if (guardEdit()) return;
+          editor.queueSelected?.();
+        },
+      },
+      {
+        btn: this._ctxDupBtn,
+        danger: false,
+        sepBefore: true,
+        run: () => {
+          this._closeSubPopover({ restoreFocus: true });
+          this._triggerDuplicate(guardEdit);
+        },
+      },
+      {
+        btn: this._ctxDelBtn,
+        danger: true,
+        run: () => {
+          this._closeSubPopover({ restoreFocus: true });
+          if (!guardEdit()) editor.remove();
+        },
+      },
+    ];
+  }
+
+  _syncCtxMoreMenu() {
+    if (!this._ctxMoreMenuItems || this._activePopover?.key !== 'ctx-more') return;
+    for (const { item, btn } of this._ctxMoreMenuItems) {
+      setText(item, btn.textContent ?? '');
+      item.disabled = Boolean(btn.disabled);
+      item.title = btn.title ?? '';
+      if (btn.dataset?.action) item.dataset.action = btn.dataset.action;
+    }
+  }
+
+  _openCtxMoreMenu({ focus = 'first' } = {}) {
+    const specs = this._secondaryBarSpecs();
+    const menuItems = [];
+    const pairs = [];
+    this._openAnchoredPopover('ctx-more', this._ctxMoreBtn, (pop) => {
+      for (const spec of specs) {
+        if (spec.sepBefore) {
+          const sep = el('div', 'h3cet-ctx-more-sep');
+          sep.setAttribute('role', 'separator');
+          pop.append(sep);
+        }
+        const row = el('button', `h3cet-menu-row${spec.danger ? ' is-danger' : ''}`);
+        row.type = 'button';
+        row.setAttribute('role', 'menuitem');
+        setText(row, spec.btn.textContent ?? '');
+        row.disabled = Boolean(spec.btn.disabled);
+        row.title = spec.btn.title ?? '';
+        if (spec.btn.dataset?.action) row.dataset.action = spec.btn.dataset.action;
+        row.addEventListener('click', (e) => {
+          e.stopPropagation();
+          if (row.disabled) return;
+          spec.run();
+        });
+        menuItems.push(row);
+        pairs.push({ item: row, btn: spec.btn });
+        pop.append(row);
+      }
+      this._ctxMoreMenuItems = pairs;
+    }, {
+      className: 'h3cet-sec-menu h3cet-ctx-more-menu',
+      align: 'right',
+      role: 'menu',
+      ariaLabel: 'More clip actions',
+      onMount: (pop) => {
+        const enabled = menuItems.filter((item) => !item.disabled && !item.hidden);
+        const initialFocus = focus === 'last'
+          ? (enabled[enabled.length - 1] ?? null)
+          : (enabled[0] ?? null);
+        const handle = bindMenuPopover({
+          menu: pop,
+          trigger: this._ctxMoreBtn,
+          items: menuItems,
+          itemRole: 'menuitem',
+          label: 'More clip actions',
+          initialFocus,
+          onClose: ({ restoreFocus } = {}) => this._closeSubPopover({ restoreFocus }),
+        });
+        return {
+          destroy: (opts) => {
+            this._ctxMoreMenuItems = null;
+            handle.destroy(opts);
+          },
+        };
+      },
+    });
   }
 
   _renderControlBar(state, selIdx, activeBox) {
@@ -3560,15 +3737,38 @@ export class ExpandedTimeline {
     const editor = this.editor;
     const readOnly = (editor.readOnly?.length ?? 0) > 0;
     const hasSel = Boolean(activeBox && selIdx != null);
+    const layer = hasSel ? (editor.pickedLayer?.() ?? null) : null;
+    const takes = (hasSel && !layer) ? this._clipTakes(activeBox) : [];
+    const hasTakes = takes.length > 1;
+    const compact = this._isCompactControlBar(hasTakes);
+    this._lastCompactBar = compact;
+    this.controlBar.classList.toggle('is-compact', compact);
     let bannerVisible = false;
 
-    for (const node of [this._ctxClipTag, this._ctxEditBtn, this._ctxMoveGroup, this._ctxAddVidBtn, this._ctxDupBtn, this._ctxCopyAttrsBtn, this._ctxPasteAttrsBtn, this._ctxRenderSelBtn, this._ctxDelBtn, this._ctxDeselBtn]) {
+    const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+    const secondaryInlineBtns = [
+      this._ctxDupBtn,
+      this._ctxCopyAttrsBtn,
+      this._ctxPasteAttrsBtn,
+      this._ctxRenderSelBtn,
+      this._ctxDelBtn,
+    ];
+    const focusOnSecondaryInline = Boolean(activeEl && secondaryInlineBtns.includes(activeEl));
+    const focusOnMoreBtn = Boolean(activeEl && activeEl === this._ctxMoreBtn);
+    const focusInMorePopover = Boolean(
+      activeEl && this._activePopover?.key === 'ctx-more' && this._activePopover.el?.contains?.(activeEl),
+    );
+
+    for (const node of [this._ctxClipTag, this._ctxEditBtn, this._ctxMoveGroup, this._ctxAddVidBtn, this._ctxDeselBtn]) {
       node.hidden = !hasSel;
     }
+    for (const node of secondaryInlineBtns) {
+      node.hidden = !hasSel || compact;
+    }
+    this._ctxMoreBtn.hidden = !hasSel || !compact;
     this._ctxTakeGroup.hidden = true;
 
     if (hasSel) {
-      const layer = editor.pickedLayer?.() ?? null;
       const selIds = editor.selectedIds ?? new Set();
       const selIndices = state.boxes.map((b, i) => (selIds.has(b.id) ? i : -1)).filter((i) => i >= 0);
       const multiCount = selIndices.length > 1 ? selIndices.length : 0;
@@ -3590,8 +3790,7 @@ export class ExpandedTimeline {
       this._ctxRenderSelBtn.disabled = readOnly || draftsBlocked || Boolean(editor.batchBusy) || Boolean(editor.queuing)
         || Boolean(editor.host?.feeding?.()) || editor.host?.hasVideo?.() === false;
 
-      const takes = !layer ? this._clipTakes(activeBox) : [];
-      if (takes.length > 1) {
+      if (hasTakes) {
         const viewIdx = this._previewTake?.boxId === activeBox.id
           ? Math.max(0, Math.min(takes.length - 1, this._previewTake.index))
           : 0;
@@ -3617,6 +3816,25 @@ export class ExpandedTimeline {
     }
 
     this._ctxAddClipBtn.disabled = readOnly;
+
+    if (this._activePopover?.key === 'ctx-more') {
+      if (!hasSel || !compact) {
+        this._closeSubPopover({ restoreFocus: false });
+      } else {
+        this._syncCtxMoreMenu();
+      }
+    }
+
+    if ((focusInMorePopover && (!hasSel || !compact)) || (focusOnMoreBtn && this._ctxMoreBtn.hidden)) {
+      const nextFocus = [this._ctxCopyAttrsBtn, this._ctxEditBtn, this._ctxAddClipBtn]
+        .find((btn) => btn && !btn.hidden && !btn.disabled);
+      nextFocus?.focus?.();
+    } else if (focusOnSecondaryInline && activeEl.hidden) {
+      const nextFocus = [this._ctxMoreBtn, this._ctxEditBtn, this._ctxAddClipBtn]
+        .find((btn) => btn && !btn.hidden && !btn.disabled);
+      nextFocus?.focus?.();
+    }
+
     this.takeBanner.hidden = !bannerVisible;
     if (!bannerVisible && this.takeBanner.childNodes.length) this.takeBanner.replaceChildren();
   }
@@ -9481,7 +9699,7 @@ export class ExpandedTimeline {
 
   _positionPopover(pop, anchorEl, { preferUp = false, align = 'center' } = {}) {
     const rRoot = this.root.getBoundingClientRect?.() ?? { left: 0, top: 0, width: 0, height: 0 };
-    const rAnchor = anchorEl.getBoundingClientRect?.() ?? { left: 100, top: 100, bottom: 120, width: 60 };
+    const rAnchor = anchorEl.getBoundingClientRect?.() ?? { left: 100, right: 160, top: 100, bottom: 120, width: 60 };
     const rPop = pop.getBoundingClientRect?.();
     const popW = (rPop && rPop.width > 0) ? rPop.width : 270;
     const popH = (rPop && rPop.height > 0) ? rPop.height : 200;
@@ -9490,9 +9708,12 @@ export class ExpandedTimeline {
     const effH = typeof window !== 'undefined' && window.innerHeight > 0
       ? Math.min(rootH, Math.max(140, window.innerHeight - rRoot.top))
       : rootH;
+    const anchorRight = Number.isFinite(rAnchor.right) ? rAnchor.right : (rAnchor.left + (rAnchor.width ?? 0));
     const rawLeft = align === 'left'
       ? (rAnchor.left - rRoot.left)
-      : (rAnchor.left - rRoot.left + rAnchor.width / 2 - popW / 2);
+      : align === 'right'
+        ? (anchorRight - rRoot.left - popW)
+        : (rAnchor.left - rRoot.left + rAnchor.width / 2 - popW / 2);
     const left = Math.max(8, Math.min(Math.max(8, rootW - popW - 8), rawLeft));
     const maxTop = Math.max(8, effH - popH - (effH > popH + 56 ? 38 : 8));
     const belowTop = rAnchor.bottom - rRoot.top + 6;

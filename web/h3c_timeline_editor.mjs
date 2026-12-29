@@ -35,7 +35,7 @@ import { attachAccessibleSlider, formatFrameTime, formatTimecode, preserveHandle
 import { formatCastChanges } from './h3c_story_client.mjs?v=04c9216e258e';
 import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=2ef2ff03450b';
 import { openBatchRenderDialog } from './h3c_batch_render.mjs?v=ac5559011353';
-import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=ec26b0ca447c';
+import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=5ec695c1b027';
 import { TimelineIndex } from './h3c_timeline_index.mjs?v=839f039df25a';
 import { bindPointerDrag, isSnapBypass, resolveSnap, resolveSnapFrame } from './h3c_timeline_interactions.mjs?v=55989c89deeb';
 import { normalizeVisualBoxes } from './h3c_stage_annotations.mjs?v=b6797c5e03d0';
@@ -91,7 +91,7 @@ import {
   extractClipAttributes,
   openPasteAttributesDialog,
   selectedBoxIndices,
-} from './h3c_bulk_inspector.mjs?v=7fad3925eaa2';
+} from './h3c_bulk_inspector.mjs?v=a05c307a3b85';
 
 export { MAX_TAKES, H3_MODE_LABELS, describeH3Mode };
 
@@ -1101,6 +1101,7 @@ export class TimelineEditor {
     this.host = host;
     this.card = new MentionCard();
     this.state = model.parseState(host.read());
+    this.editRevision = 0;
     this.replacements = new ReferenceReplacements(this);
     this.selected = 0;
     this.selectionAnchor = 0;
@@ -2441,6 +2442,7 @@ export class TimelineEditor {
       this.host.write(text, typing);
       return true;
     }
+    this.editRevision=(this.editRevision??0)+1;
     this.state = model.parseState(this.host.read());
     syncTargets(this.state, this.host.context());
     this.selected = Math.min(this.selected, Math.max(0, this.state.boxes.length - 1));
@@ -2771,6 +2773,7 @@ export class TimelineEditor {
       try {
         tracks.validate(this.state, (_, i) => model.visibleFrames(this.state, i));
       } catch (error) {
+        this.editRevision = (this.editRevision ?? 0) + 1;
         this._switchReconcileNotice = '';
         this.followNote = error?.message ?? String(error);
         this.renderHint();
@@ -3177,7 +3180,9 @@ export class TimelineEditor {
     const attrs = extractClipAttributes(this.state, this.selected);
     if (!attrs) return null;
     this.attributeClipboard = attrs;
-    this.bulkInspector?.setNotice(`Copied attributes from Clip ${this.selected + 1}.`, false);
+    const message = `Copied attributes from Clip ${this.selected + 1}.`;
+    this.bulkInspector?.setNotice(message, false);
+    this.host?.showStatusToast?.(message);
     if (this.selectedIds.size > 1) this.bulkInspector?.render();
     if (this.expandedTimeline?.active) this.expandedTimeline.render();
     return attrs;
@@ -3185,7 +3190,12 @@ export class TimelineEditor {
 
   async pasteAttributes({ groups = null, skipDialog = false, opener = null } = {}) {
     if (this.readOnly.length || this.promptDraftsReady?.() === false) return false;
-    if (!this.attributeClipboard) return false;
+    if (!this.attributeClipboard) {
+      const emptyMsg = 'Copy attributes from a clip first (Ctrl/Cmd+Shift+C).';
+      this.bulkInspector?.setNotice(emptyMsg, false);
+      this.host?.showStatusToast?.(emptyMsg);
+      return false;
+    }
     this.syncSelectedIds();
     const indices = selectedBoxIndices(this.state, this.selectedIds);
     if (!indices.length) return false;
@@ -3202,15 +3212,35 @@ export class TimelineEditor {
     }
     if (!chosenGroups?.length) return false;
     let notes = [];
+    let appliedCount = 0;
     const changed = this.applyBulkMutation((targetIndices) => {
+      appliedCount = targetIndices.length;
       const res = applyPasteAttributes(this.state, targetIndices, this.attributeClipboard, chosenGroups, this.host.context());
       notes = res.notes ?? [];
       return res.changed;
     });
+    const count = appliedCount || indices.length;
+    const summary = `Pasted attributes onto ${count} clip${count === 1 ? '' : 's'}.`;
+    if (changed) {
+      const hadNotes = notes.length > 0;
+      this.host?.showUndoToast?.(summary, {
+        onUndo: () => {
+          if (hadNotes) this.host?.hideStatusToast?.();
+          this.bulkInspector?.clearNotice?.();
+          this.host?.undo?.();
+        },
+      });
+    }
     if (notes.length) {
-      this.bulkInspector?.setNotice(notes.join(' '), true);
+      const noteText = notes.join(' ');
+      this.bulkInspector?.setNotice(noteText, true);
+      this.host?.showStatusToast?.(noteText, { error: true });
     } else if (changed) {
-      this.bulkInspector?.setNotice(`Pasted attributes onto ${indices.length} clip${indices.length === 1 ? '' : 's'}.`, false);
+      this.bulkInspector?.setNotice(summary, false);
+    } else {
+      const noopMsg = 'No attributes changed.';
+      this.bulkInspector?.setNotice(noopMsg, false);
+      this.host?.showStatusToast?.(noopMsg);
     }
     if (this.selectedIds.size > 1) this.bulkInspector?.render();
     return changed;
