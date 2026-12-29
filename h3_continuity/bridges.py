@@ -644,18 +644,20 @@ def _is_edited_side(folder, timeline, manifest, index, base_entry):
     return False
 
 
-def edge_digest(folder, timeline, index, entry, side, manifest, *, window=EDGE_WINDOW):
+def edge_digest(folder, timeline, index, entry, side, manifest, *, window=EDGE_WINDOW, take_index=None):
     """Digest of clip `index`'s bridge-facing edge (`side` is `"before"` or `"after"`): backing take identity,
     visible frame span, freeze/source_take, layers, and any active patches touching the edge."""
     if side not in ("before", "after"):
         raise ValueError(f"bridge edge_digest side must be 'before' or 'after', got {side!r}")
     from . import layers as layers_mod, stacks
+    if take_index is None and folder:
+        take_index = stacks.TakeIndex(folder)
     has_pinned = (
         stacks._box_source_take(timeline, index) is not None
         or stacks._box_freeze(timeline, index) is not None
     )
     if has_pinned or entry is None:
-        resolved = stacks._resolve_base_entry(folder, timeline, manifest, index)
+        resolved = stacks._resolve_base_entry(folder, timeline, manifest, index, take_index=take_index)
     else:
         resolved = (folder, entry)
     base_dir, base_entry = resolved if resolved is not None else (folder, None)
@@ -680,7 +682,7 @@ def edge_digest(folder, timeline, index, entry, side, manifest, *, window=EDGE_W
             st = os.stat(vpath)
             base_video_stamp = [base_entry["video"]["file"], st.st_size, st.st_mtime_ns]
     active = (
-        stacks._active_patches(folder, timeline, manifest, index, base_entry)
+        stacks._active_patches(folder, timeline, manifest, index, base_entry, take_index=take_index)
         if (manifest is not None and base_entry is not None)
         else []
     )
@@ -688,18 +690,7 @@ def edge_digest(folder, timeline, index, entry, side, manifest, *, window=EDGE_W
     for p, _pdir, p_entry in active:
         if p["out_frame"] <= edge_start or p["in_frame"] >= edge_end:
             continue
-        edge_patches.append({
-            "id": p.get("id"),
-            "kind": p.get("kind"),
-            "in_frame": p["in_frame"],
-            "out_frame": p["out_frame"],
-            "fade_in": int(p.get("fade_in") or 0),
-            "fade_out": int(p.get("fade_out") or 0),
-            "audio_mode": stacks.normalize_audio_mode(p.get("audio_mode")),
-            "gain_db": p.get("gain_db"),
-            "source_take": p.get("source_take"),
-            "created": (p_entry or {}).get("created"),
-        })
+        edge_patches.append(stacks.patch_digest_record(p, p_entry))
     clip_id = timeline.boxes[index].id
     layer_info = None
     if clip_id in timeline.layers and timeline.layers[clip_id]:
@@ -717,7 +708,8 @@ def edge_digest(folder, timeline, index, entry, side, manifest, *, window=EDGE_W
                 ),
             })
         layer_info = {"switch": sw, "takes": layer_takes}
-    return rules._digest({
+    audio_source_take = stacks._box_audio_source_take(timeline, index)
+    payload = {
         "side": side,
         "box": clip_id,
         "base_created": (base_entry or {}).get("created"),
@@ -732,7 +724,42 @@ def edge_digest(folder, timeline, index, entry, side, manifest, *, window=EDGE_W
         "freeze": stacks._box_freeze(timeline, index),
         "patches": edge_patches,
         "layers": layer_info,
-    })
+    }
+    if audio_source_take is not None:
+        audio_pair = stacks._resolve_audio_base_entry(
+            folder,
+            timeline,
+            manifest,
+            index,
+            base_pair=(base_dir, base_entry) if base_entry is not None else None,
+            take_index=take_index,
+        )
+        audio_dir, audio_entry = audio_pair if audio_pair is not None else (folder, None)
+        audio_lat_stamp = None
+        if audio_entry is not None:
+            try:
+                audio_lat_stamp = store.latent_stamp(audio_dir, audio_entry)
+            except OSError:
+                audio_lat_stamp = None
+        audio_video_stamp = None
+        if (
+            audio_lat_stamp is None
+            and audio_entry is not None
+            and isinstance(audio_entry.get("video"), dict)
+            and audio_entry["video"].get("file")
+        ):
+            avpath = os.path.join(audio_dir, audio_entry["video"]["file"])
+            if os.path.isfile(avpath):
+                ast = os.stat(avpath)
+                audio_video_stamp = [audio_entry["video"]["file"], ast.st_size, ast.st_mtime_ns]
+        payload["audio_source_take"] = audio_source_take
+        payload["audio_base"] = {
+            "created": (audio_entry or {}).get("created"),
+            "stem": (audio_entry or {}).get("stem"),
+            "latent": audio_lat_stamp,
+            "video": audio_video_stamp,
+        }
+    return rules._digest(payload)
 
 
 def key(timeline, bridge, known, *, folder=None, manifest=None, pin_target_audio=False):
