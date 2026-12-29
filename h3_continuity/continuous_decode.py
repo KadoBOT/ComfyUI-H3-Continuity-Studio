@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import copy
 import json
+import math
 import os
 import re
 import threading
@@ -22,7 +23,7 @@ import comfy.model_management
 from comfy_api.latest import io, ui
 from comfy_api.latest._input_impl.video_types import set_video_color_properties
 
-from . import audio_halo, cut_transitions, latents, media, store, timeline as rules, timing, validation
+from . import audio_halo, cut_transitions, latents, media, store, timeline as rules, timing, validation, vram_fit
 from .interrupt import check_interrupted
 from .nodes import CATEGORY, SegmentType, sequence_read_lock, sequences_root
 
@@ -149,8 +150,8 @@ def _iter_temporal_stream(
     chunk_tokens = int(fsm.tokens_chunk_size)
     overlap_tokens = int(fsm.token_overlap)
     probe_t = min(z_len, chunk_tokens + overlap_tokens)
-    if hasattr(vae, "prepare_decode"):
-        vae.prepare_decode((1, int(z.shape[1]), probe_t, int(z.shape[3]), int(z.shape[4])))
+    chunk_shape = (1, int(z.shape[1]), probe_t, int(z.shape[3]), int(z.shape[4]))
+    _prepare_vae_decode(vae, chunk_shape, dtype)
 
     latents_mean = fsm.latents_mean.view(1, -1, 1, 1, 1).to(device=device, dtype=dtype)
     latents_std = fsm.latents_std.view(1, -1, 1, 1, 1).to(device=device, dtype=dtype)
@@ -241,8 +242,7 @@ def _iter_noncausal_stream(
         check_cancel()
     device = getattr(vae, "device", z.device)
     dtype = getattr(vae, "vae_dtype", z.dtype)
-    if hasattr(vae, "prepare_decode"):
-        vae.prepare_decode(tuple(z.shape), memory_required=est_vram)
+    _prepare_vae_decode(vae, tuple(z.shape), dtype, memory_required=est_vram)
 
     latents_mean = fsm.latents_mean.view(1, -1, 1, 1, 1).to(device=device, dtype=dtype)
     latents_std = fsm.latents_std.view(1, -1, 1, 1, 1).to(device=device, dtype=dtype)
@@ -310,9 +310,7 @@ def _iter_noncausal_windowed(
             is_first = w_idx == 0
             is_last = w_idx == len(windows) - 1
             sub = z[:1, :, a:b]
-            if hasattr(vae, "prepare_decode"):
-                est = int(vae.memory_used_decode(sub.shape, dtype)) if hasattr(vae, "memory_used_decode") else None
-                vae.prepare_decode(tuple(sub.shape), memory_required=est)
+            _prepare_vae_decode(vae, tuple(sub.shape), dtype)
             sub_denorm = sub.to(device=device, dtype=dtype) * latents_std + latents_mean
 
             # Stream blocks immediately with a 2-block sliding queue so CPU RAM stays O(1) (~2 blocks).
@@ -395,8 +393,91 @@ def _iter_generic_vae_chunked(
 _DEFAULT_FREE_VRAM_BYTES = 16 * 1024**3
 
 
-def _get_free_vram_bytes(device) -> int:
-    """Query free VRAM in bytes via comfy.model_management, falling back to 16 GiB on CPU/MPS/error."""
+def _coerce_positive_bytes(value) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if not math.isfinite(value):
+        return None
+    try:
+        num = int(value)
+    except (ValueError, OverflowError):
+        return None
+    return num if num > 0 else None
+
+
+def _vae_loaded_vram_bytes(vae, device) -> int:
+    """Return VRAM bytes already occupied by `vae.patcher` on `device`."""
+    patcher = getattr(vae, "patcher", None)
+    if patcher is None:
+        return 0
+    total = 0
+    try:
+        for lm in list(getattr(comfy.model_management, "current_loaded_models", None) or ()):
+            lm_dev = getattr(lm, "device", None)
+            if device is not None and lm_dev is not None and lm_dev != device:
+                continue
+            if getattr(lm, "model", None) is not patcher:
+                continue
+            mem = _coerce_positive_bytes(lm.model_loaded_memory())
+            if mem is not None:
+                total += mem
+    except Exception:
+        total = 0
+    if total > 0:
+        return total
+    loaded_size = getattr(patcher, "loaded_size", None)
+    if callable(loaded_size):
+        load_dev = getattr(patcher, "load_device", None)
+        if device is None or load_dev is None or load_dev == device:
+            try:
+                mem = _coerce_positive_bytes(loaded_size())
+                if mem is not None:
+                    return mem
+            except Exception:
+                pass
+    return 0
+
+
+def _prepare_vae_decode(
+    vae,
+    shape: tuple[int, ...],
+    dtype,
+    *,
+    memory_required: int | None = None,
+) -> None:
+    """Load/prepare `vae` on GPU for decoding `shape`, falling back to `load_models_gpu` when needed."""
+    est: int | None
+    if memory_required is not None:
+        est = int(memory_required)
+    else:
+        mem_fn = getattr(vae, "memory_used_decode", None)
+        est = int(mem_fn(shape, dtype)) if callable(mem_fn) else None
+
+    prepare = getattr(vae, "prepare_decode", None)
+    if callable(prepare):
+        prepare(shape, memory_required=est)
+        return
+
+    patcher = getattr(vae, "patcher", None)
+    if patcher is None:
+        return
+    load_models_gpu = getattr(comfy.model_management, "load_models_gpu", None)
+    if callable(load_models_gpu):
+        load_models_gpu([patcher], memory_required=max(0, int(est)) if est is not None else 0)
+
+
+def _get_free_vram_bytes(device, *, vae=None) -> int:
+    """Query reclaimable-aware free VRAM in bytes, excluding resident VAE weights and falling back cleanly."""
+    try:
+        eff_info = vram_fit.effective_free_vram(device)
+    except Exception:
+        eff_info = None
+    if isinstance(eff_info, (tuple, list)) and len(eff_info) >= 1:
+        eff_bytes = _coerce_positive_bytes(eff_info[0])
+        if eff_bytes is not None:
+            vae_loaded = _vae_loaded_vram_bytes(vae, device) if vae is not None else 0
+            return max(1, eff_bytes - vae_loaded)
+
     get_free_memory = getattr(comfy.model_management, "get_free_memory", None)
     if not callable(get_free_memory):
         return _DEFAULT_FREE_VRAM_BYTES
@@ -404,13 +485,8 @@ def _get_free_vram_bytes(device) -> int:
         free = get_free_memory(device)
     except Exception:
         return _DEFAULT_FREE_VRAM_BYTES
-    if isinstance(free, bool) or not isinstance(free, (int, float)):
-        return _DEFAULT_FREE_VRAM_BYTES
-    try:
-        free_bytes = int(free)
-    except (ValueError, OverflowError):
-        return _DEFAULT_FREE_VRAM_BYTES
-    return free_bytes if free_bytes > 0 else _DEFAULT_FREE_VRAM_BYTES
+    free_bytes = _coerce_positive_bytes(free)
+    return free_bytes if free_bytes is not None else _DEFAULT_FREE_VRAM_BYTES
 
 
 def iter_video_vae_chunks(
@@ -447,10 +523,7 @@ def iter_video_vae_chunks(
         device = getattr(vae, "device", z.device)
         dtype = getattr(vae, "vae_dtype", z.dtype)
         block = int(getattr(fsm.decoder, "block", 5))
-        probe_shape = (1, int(z.shape[1]), min(int(z.shape[2]), block), int(z.shape[3]), int(z.shape[4]))
-        if hasattr(vae, "prepare_decode"):
-            vae.prepare_decode(probe_shape)
-        free_vram = _get_free_vram_bytes(device)
+        free_vram = _get_free_vram_bytes(device, vae=vae)
         est = int(vae.memory_used_decode(z.shape, dtype)) if hasattr(vae, "memory_used_decode") else 0
         if est < int(0.85 * free_vram) or int(z.shape[2]) <= 4 * block:
             return "noncausal_stream", _iter_noncausal_stream(vae, fsm, z, est, check_cancel=check_cancel)
