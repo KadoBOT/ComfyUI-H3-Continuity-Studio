@@ -658,12 +658,14 @@ process.stdout.write(JSON.stringify({
         self.assertEqual(py_results, expected)
 
         script = """
+import fs from 'node:fs';
 import { formatPromptSpecPath } from './web/h3c_prompt_spec.mjs';
-const inputs = JSON.parse(process.argv[1]);
+const inputs = JSON.parse(fs.readFileSync(0, 'utf8'));
 process.stdout.write(JSON.stringify(inputs.map(([p, s]) => formatPromptSpecPath(p, s))));
 """
         proc = subprocess.run(
-            ["node", "--input-type=module", "-e", script, json.dumps([[p, s] for p, s, _ in cases])],
+            ["node", "--input-type=module", "-e", script],
+            input=json.dumps([[p, s] for p, s, _ in cases]),
             cwd=str(ROOT),
             capture_output=True,
             text=True,

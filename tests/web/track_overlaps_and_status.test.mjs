@@ -539,6 +539,7 @@ function validatePythonTracks(doc) {
       encoding: 'utf8',
     });
     if (res.error && res.error.code === 'ENOENT') continue;
+    if (process.platform === 'win32' && res.status === 9009) continue;
     assert.equal(res.status, 0, `Python tracks.validate_data failed: ${res.stderr || res.stdout}`);
     return;
   }

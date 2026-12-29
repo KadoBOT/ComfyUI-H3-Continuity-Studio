@@ -593,7 +593,19 @@ class BinaryLatentSpatialMaskTests(unittest.TestCase):
             "target": {"kind": "patch_frame", "patch": "p1", "frame": 10},
             "_patch_mask_ref": mask_ref,
         }
-        prepared = image_recipe.prepare(recipe, workflow, body, [])
+        nodes_mod = sys.modules.get("nodes")
+        if nodes_mod is not None and hasattr(nodes_mod, "NODE_CLASS_MAPPINGS"):
+            class _FakeInpaintNode:
+                @classmethod
+                def INPUT_TYPES(cls):
+                    return {
+                        "required": {"prompt": ("STRING",), "seed": ("INT",), "width": ("INT",), "height": ("INT",)},
+                        "optional": {"image_1": ("IMAGE",), "mask": ("MASK",)},
+                    }
+            with mock.patch.dict(nodes_mod.NODE_CLASS_MAPPINGS, {"CustomInpaintGenerator": _FakeInpaintNode}):
+                prepared = image_recipe.prepare(recipe, workflow, body, [])
+        else:
+            prepared = image_recipe.prepare(recipe, workflow, body, [])
         self.assertTrue(prepared["ok"])
         graph = prepared["prompt"]
         self.assertIn("h3c_still_mask_source", graph)

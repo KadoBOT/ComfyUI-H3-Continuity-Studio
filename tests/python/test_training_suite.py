@@ -5005,7 +5005,7 @@ class EvaluateRecipeAndBenchmarkModesTests(unittest.TestCase):
                     cur += 1 if (t_tok % 5 == 0) else 4
                     t_tok += 1
                 pooled = train_eval.pool_decoded_frames_to_tokens(px01, t_tok)
-                z_out = torch.zeros((b, 24, t_tok, hp // 16, wp // 16), dtype=torch.float32)
+                z_out = torch.zeros((b, 24, t_tok, hp // 16, wp // 16), dtype=torch.float32, device=px01.device)
                 z_out[:, :3] = (pooled * 2.0 - 1.0) * 0.95
                 return z_out
 

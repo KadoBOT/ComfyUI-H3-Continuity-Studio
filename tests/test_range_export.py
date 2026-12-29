@@ -953,10 +953,17 @@ class RequestVideoBuildAndServiceForwardingTest(unittest.TestCase):
                 marked=lambda p, ref: [box_clip],
                 clip_spans_on_output=at_funcs["clip_spans_on_output"],
             )
-            sys.modules["h3_continuity.timeline_api"] = types.ModuleType("h3_continuity.timeline_api")
-            sys.modules["h3_continuity.timeline_api.service"] = types.SimpleNamespace(
-                authorize_sequence=lambda *a, **kw: None
+            _p_tapi = mock.patch.dict(
+                sys.modules,
+                {
+                    "h3_continuity.timeline_api": types.ModuleType("h3_continuity.timeline_api"),
+                    "h3_continuity.timeline_api.service": types.SimpleNamespace(
+                        authorize_sequence=lambda *a, **kw: None
+                    ),
+                },
             )
+            _p_tapi.start()
+            self.addCleanup(_p_tapi.stop)
 
             delivery_mod = sys.modules.get("h3_continuity.delivery", delivery)
             orig_export_stems = delivery_mod.export_audio_stems
@@ -1093,10 +1100,17 @@ class RequestVideoBuildAndServiceForwardingTest(unittest.TestCase):
                     }
 
                 nle_ic.export_interchange = _fake_export_ic
-                sys.modules["h3_continuity.timeline_api"] = types.ModuleType("h3_continuity.timeline_api")
-                sys.modules["h3_continuity.timeline_api.service"] = types.SimpleNamespace(
-                    authorize_sequence=lambda *a, **kw: None
+                _p_tapi = mock.patch.dict(
+                    sys.modules,
+                    {
+                        "h3_continuity.timeline_api": types.ModuleType("h3_continuity.timeline_api"),
+                        "h3_continuity.timeline_api.service": types.SimpleNamespace(
+                            authorize_sequence=lambda *a, **kw: None
+                        ),
+                    },
                 )
+                _p_tapi.start()
+                self.addCleanup(_p_tapi.stop)
                 ns = {
                     "os": os,
                     "copy": _copy,
@@ -1207,10 +1221,17 @@ class RequestVideoBuildAndServiceForwardingTest(unittest.TestCase):
                     assemble_calls.append(dict(kw))
                     return (object(), object(), [])
 
-                sys.modules["h3_continuity.timeline_api"] = types.ModuleType("h3_continuity.timeline_api")
-                sys.modules["h3_continuity.timeline_api.service"] = types.SimpleNamespace(
-                    authorize_sequence=lambda *a, **kw: None
+                _p_tapi = mock.patch.dict(
+                    sys.modules,
+                    {
+                        "h3_continuity.timeline_api": types.ModuleType("h3_continuity.timeline_api"),
+                        "h3_continuity.timeline_api.service": types.SimpleNamespace(
+                            authorize_sequence=lambda *a, **kw: None
+                        ),
+                    },
                 )
+                _p_tapi.start()
+                self.addCleanup(_p_tapi.stop)
                 track_ns = {
                     "tracks": tracks,
                     "rules": timeline,
@@ -1330,10 +1351,17 @@ class RequestVideoBuildAndServiceForwardingTest(unittest.TestCase):
                 def __exit__(self, *a): return False
 
             _load_module("h3_continuity.nle_interchange", "h3_continuity/nle_interchange.py")
-            sys.modules["h3_continuity.timeline_api"] = types.ModuleType("h3_continuity.timeline_api")
-            sys.modules["h3_continuity.timeline_api.service"] = types.SimpleNamespace(
-                authorize_sequence=lambda *a, **kw: None
+            _p_tapi = mock.patch.dict(
+                sys.modules,
+                {
+                    "h3_continuity.timeline_api": types.ModuleType("h3_continuity.timeline_api"),
+                    "h3_continuity.timeline_api.service": types.SimpleNamespace(
+                        authorize_sequence=lambda *a, **kw: None
+                    ),
+                },
             )
+            _p_tapi.start()
+            self.addCleanup(_p_tapi.stop)
 
             def _fake_substitute(fld, p, mf, cnt, crf=16, **kw):
                 substitute_calls.append(dict(kw))

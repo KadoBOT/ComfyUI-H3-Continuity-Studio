@@ -14,7 +14,9 @@ import av
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
-def _load_module(name, rel_path):
+def _load_module(name, rel_path, *, reuse=False):
+    if reuse and name in sys.modules:
+        return sys.modules[name]
     spec = importlib.util.spec_from_file_location(name, REPO_ROOT / rel_path)
     mod = importlib.util.module_from_spec(spec)
     sys.modules[name] = mod
@@ -47,10 +49,10 @@ if "h3_continuity.layers" not in sys.modules:
     _ref_assets.validate = lambda *a, **kw: None
     sys.modules["h3_continuity.reference_assets"] = _ref_assets
 
-delivery = _load_module("h3_continuity.delivery", "h3_continuity/delivery.py")
-timing = _load_module("h3_continuity.timing", "h3_continuity/timing.py")
-timeline = _load_module("h3_continuity.timeline", "h3_continuity/timeline.py")
-tracks = _load_module("h3_continuity.tracks", "h3_continuity/tracks.py")
+delivery = _load_module("h3_continuity.delivery", "h3_continuity/delivery.py", reuse=True)
+timing = _load_module("h3_continuity.timing", "h3_continuity/timing.py", reuse=True)
+timeline = _load_module("h3_continuity.timeline", "h3_continuity/timeline.py", reuse=True)
+tracks = _load_module("h3_continuity.tracks", "h3_continuity/tracks.py", reuse=True)
 
 
 def _encode_synthetic_video(path, *, container_name, video_codec_key, audio_format_key, width=256, height=144, fps=24, num_frames=12):
@@ -322,19 +324,63 @@ class RealPyAVEncodingAndStemsTest(unittest.TestCase):
 
 
 class ArtifactsMultiFormatTest(unittest.TestCase):
-    def _make_artifacts(self, tmp):
+    def _make_artifacts(self, tmp, *, owner=None):
         import types
+        saved = {}
+        saved_attrs = {}
+
+        def _sync_parent(name, mod):
+            if "." not in name:
+                return
+            parent_name, attr = name.rsplit(".", 1)
+            parent = sys.modules.get(parent_name)
+            if parent is not None:
+                if (parent_name, attr) not in saved_attrs:
+                    saved_attrs[(parent_name, attr)] = getattr(parent, attr, _MISSING)
+                setattr(parent, attr, mod)
+
+        def _set_if_missing(name, factory):
+            if name in sys.modules:
+                return sys.modules[name]
+            saved[name] = None
+            mod = factory()
+            sys.modules[name] = mod
+            _sync_parent(name, mod)
+            return mod
+
+        def _restore():
+            for name, prev in saved.items():
+                if prev is None:
+                    sys.modules.pop(name, None)
+                else:
+                    sys.modules[name] = prev
+            for (parent_name, attr), prev in saved_attrs.items():
+                parent = sys.modules.get(parent_name)
+                if parent is None:
+                    continue
+                if prev is _MISSING:
+                    if hasattr(parent, attr):
+                        delattr(parent, attr)
+                else:
+                    setattr(parent, attr, prev)
+
+        _MISSING = object()
+        (owner or self).addCleanup(_restore)
+
         # Stub nodes/audio_tracks/store to avoid importing torch when loading artifacts.py
         for mod_name in ("h3_continuity.audio_tracks", "h3_continuity.nodes", "h3_continuity.store"):
-            if mod_name not in sys.modules:
-                sys.modules[mod_name] = types.ModuleType(mod_name)
-        if "h3_continuity.timeline_api" not in sys.modules:
+            _set_if_missing(mod_name, lambda n=mod_name: types.ModuleType(n))
+
+        def _mk_tpkg():
             tpkg = types.ModuleType("h3_continuity.timeline_api")
             tpkg.__path__ = [str(REPO_ROOT / "h3_continuity/timeline_api")]
-            sys.modules["h3_continuity.timeline_api"] = tpkg
-        if "h3_continuity.timeline_api.contracts" not in sys.modules:
+            return tpkg
+
+        _set_if_missing("h3_continuity.timeline_api", _mk_tpkg)
+
+        def _mk_contracts():
             import hashlib
-            contracts = types.ModuleType("h3_continuity.timeline_api.contracts")
+            c = types.ModuleType("h3_continuity.timeline_api.contracts")
 
             class APIError(Exception):
                 def __init__(self, code, message, status=400, **details):
@@ -344,19 +390,25 @@ class ArtifactsMultiFormatTest(unittest.TestCase):
             def digest(value):
                 return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()[:16]
 
-            contracts.APIError = APIError
-            contracts.digest = digest
-            contracts.canonical = lambda value: json.dumps(value, sort_keys=True, separators=(",", ":"))
-            sys.modules["h3_continuity.timeline_api.contracts"] = contracts
-        else:
-            contracts = sys.modules["h3_continuity.timeline_api.contracts"]
-        assets = _load_module("h3_continuity.timeline_api.assets", "h3_continuity/timeline_api/assets.py")
-        if "h3_continuity.timeline_api.planning" not in sys.modules:
+            c.APIError = APIError
+            c.digest = digest
+            c.canonical = lambda value: json.dumps(value, sort_keys=True, separators=(",", ":"))
+            return c
+
+        contracts = _set_if_missing("h3_continuity.timeline_api.contracts", _mk_contracts)
+        _set_if_missing("h3_continuity.timeline_api.assets", lambda: _load_module("h3_continuity.timeline_api.assets", "h3_continuity/timeline_api/assets.py", reuse=True))
+
+        def _mk_planning():
             pl = types.ModuleType("h3_continuity.timeline_api.planning")
             pl.media_units = lambda *a, **kw: []
             pl.native_status = lambda *a, **kw: {}
-            sys.modules["h3_continuity.timeline_api.planning"] = pl
-        artifacts_mod = _load_module("h3_continuity.timeline_api.artifacts", "h3_continuity/timeline_api/artifacts.py")
+            return pl
+
+        _set_if_missing("h3_continuity.timeline_api.planning", _mk_planning)
+        artifacts_mod = _set_if_missing(
+            "h3_continuity.timeline_api.artifacts",
+            lambda: _load_module("h3_continuity.timeline_api.artifacts", "h3_continuity/timeline_api/artifacts.py", reuse=True),
+        )
 
         class FakeRecords:
             def __init__(self, root):
@@ -448,19 +500,29 @@ class ArtifactsMultiFormatTest(unittest.TestCase):
                 contracts.schemas = lambda: {}
             if not hasattr(contracts, "validate"):
                 contracts.validate = lambda _name, body: body
-            if "h3_continuity.timeline_api.records" not in sys.modules:
-                rec_mod = types.ModuleType("h3_continuity.timeline_api.records")
-                rec_mod.Records = object
-                sys.modules["h3_continuity.timeline_api.records"] = rec_mod
-            if "h3_continuity.timeline_api.profiles" not in sys.modules:
-                prof_mod = types.ModuleType("h3_continuity.timeline_api.profiles")
-                prof_mod.Profiles = object
-                sys.modules["h3_continuity.timeline_api.profiles"] = prof_mod
-            if "h3_continuity.timeline_api.jobs" not in sys.modules:
-                jobs_mod = types.ModuleType("h3_continuity.timeline_api.jobs")
-                jobs_mod.Jobs = object
-                sys.modules["h3_continuity.timeline_api.jobs"] = jobs_mod
-            service_mod = _load_module("h3_continuity.timeline_api.service", "h3_continuity/timeline_api/service.py")
+            stubbed = []
+            for mod_name, cls_name in (
+                ("h3_continuity.timeline_api.records", "Records"),
+                ("h3_continuity.timeline_api.profiles", "Profiles"),
+                ("h3_continuity.timeline_api.jobs", "Jobs"),
+            ):
+                if mod_name not in sys.modules:
+                    m = types.ModuleType(mod_name)
+                    setattr(m, cls_name, object)
+                    sys.modules[mod_name] = m
+                    stubbed.append(mod_name)
+            if "h3_continuity.timeline_api.service" not in sys.modules:
+                stubbed.append("h3_continuity.timeline_api.service")
+            if stubbed:
+                def _cleanup_stubs():
+                    tpkg = sys.modules.get("h3_continuity.timeline_api")
+                    for name in stubbed:
+                        sys.modules.pop(name, None)
+                        attr = name.rsplit(".", 1)[-1]
+                        if tpkg is not None and hasattr(tpkg, attr):
+                            delattr(tpkg, attr)
+                self.addCleanup(_cleanup_stubs)
+            service_mod = _load_module("h3_continuity.timeline_api.service", "h3_continuity/timeline_api/service.py", reuse=True)
 
             class StubRecords:
                 def get_project(self, project_id):
@@ -506,18 +568,40 @@ class TenBitSdrPrecisionTest(unittest.TestCase):
         import types
 
         saved = {}
+        saved_attrs = {}
+        _missing = object()
+
+        def _sync_parent(name, mod):
+            if "." in name:
+                parent_name, attr = name.rsplit(".", 1)
+                parent = sys.modules.get(parent_name)
+                if parent is not None:
+                    if (parent_name, attr) not in saved_attrs:
+                        saved_attrs[(parent_name, attr)] = getattr(parent, attr, _missing)
+                    setattr(parent, attr, mod)
 
         def _set_mod(name, mod):
             if name not in saved:
                 saved[name] = sys.modules.get(name)
             sys.modules[name] = mod
+            _sync_parent(name, mod)
 
         def _load_saved(name, rel_path):
             if name not in saved:
                 saved[name] = sys.modules.get(name)
-            return _load_module(name, rel_path)
+            mod = _load_module(name, rel_path)
+            _sync_parent(name, mod)
+            return mod
 
         def _restore():
+            for (parent_name, attr), prev in saved_attrs.items():
+                parent = sys.modules.get(parent_name)
+                if parent is not None:
+                    if prev is _missing:
+                        if hasattr(parent, attr):
+                            delattr(parent, attr)
+                    else:
+                        setattr(parent, attr, prev)
             for name, prev in saved.items():
                 if prev is None:
                     sys.modules.pop(name, None)
@@ -584,7 +668,11 @@ class TenBitSdrPrecisionTest(unittest.TestCase):
         media_mod = _load_saved("h3_continuity.media", "h3_continuity/media.py")
         color_mod = _load_saved("h3_continuity.color", "h3_continuity/color.py")
 
-        if "h3_continuity.nodes" not in sys.modules or not hasattr(sys.modules["h3_continuity.nodes"], "sequence_read_lock"):
+        if (
+            "h3_continuity.nodes" not in sys.modules
+            or not hasattr(sys.modules["h3_continuity.nodes"], "sequence_read_lock")
+            or not hasattr(sys.modules["h3_continuity.nodes"], "CATEGORY")
+        ):
             nodes_stub = types.ModuleType("h3_continuity.nodes")
             nodes_stub.CATEGORY = "H3 Continuity"
             nodes_stub.SegmentType = types.SimpleNamespace(Input=lambda *a, **kw: None, Output=lambda *a, **kw: None)
@@ -931,7 +1019,17 @@ class StemPipelineAndCleanupTest(unittest.TestCase):
         from unittest import mock
 
         fq_name = mod_name if "." in mod_name else f"h3_continuity.{mod_name}"
+        saved_attrs = {}
+        _missing = object()
         with mock.patch.dict(sys.modules, stubs, clear=False):
+            for sname, smod in stubs.items():
+                if "." in sname:
+                    parent_name, attr = sname.rsplit(".", 1)
+                    parent = sys.modules.get(parent_name)
+                    if parent is not None:
+                        if (parent_name, attr) not in saved_attrs:
+                            saved_attrs[(parent_name, attr)] = getattr(parent, attr, _missing)
+                        setattr(parent, attr, smod)
             spec = importlib.util.spec_from_file_location(fq_name, REPO_ROOT / rel_path)
             mod = importlib.util.module_from_spec(spec)
             mod.__package__ = "h3_continuity"
@@ -940,6 +1038,14 @@ class StemPipelineAndCleanupTest(unittest.TestCase):
                 spec.loader.exec_module(mod)
             finally:
                 sys.modules.pop(fq_name, None)
+                for (parent_name, attr), prev in saved_attrs.items():
+                    parent = sys.modules.get(parent_name)
+                    if parent is not None:
+                        if prev is _missing:
+                            if hasattr(parent, attr):
+                                delattr(parent, attr)
+                        else:
+                            setattr(parent, attr, prev)
             return mod
 
     def _base_stubs(self):
@@ -1177,11 +1283,14 @@ class StemPipelineAndCleanupTest(unittest.TestCase):
             "dialogue", "disk_cache", "frame_extraction", "imported_videos", "interrupt", "latents", "media", "nodes",
             "partial_video", "patches", "reference_replacements", "refmods", "regeneration", "replacement",
             "replacement_candidates", "run_record", "shot_preview", "stacks", "stills", "store", "studio_pictures",
-            "track_output", "validation", "visual_memory", "voice_clips",
+            "track_output", "trajectory_carry", "validation", "visual_memory", "voice_clips",
         )
+        always_stub = {
+            "audio_tracks", "bridges", "nodes", "replacement_candidates", "stacks", "store", "track_output",
+        }
         for sub in sub_names:
             fq = f"h3_continuity.{sub}"
-            if fq not in sys.modules:
+            if sub in always_stub or fq not in sys.modules:
                 stubs[fq] = types.ModuleType(fq)
         if "h3_continuity.interrupt" in stubs:
             stubs["h3_continuity.interrupt"].check_interrupted = lambda: None
@@ -1250,7 +1359,6 @@ class StemPipelineAndCleanupTest(unittest.TestCase):
             tn.read_request = lambda _b: (mt_parsed, folder, {}, 5)
             tn.stacks.has_clip_edits = lambda *a, **kw: False
             tn.replacement_states = lambda *a, **kw: ([], [], "")
-            tn.rules.is_loop_trim_active = lambda _p: False
 
             mt_calls = []
 
@@ -1265,7 +1373,10 @@ class StemPipelineAndCleanupTest(unittest.TestCase):
             Path(folder, "demo_seq_a1b2c3d4_stem_mix.wav").write_bytes(b"keep-video-stem")
             Path(folder, "demo_seq_tracks_a1b2c3d4_stem_mix.wav").write_bytes(b"keep-track-stem")
 
-            with mock.patch.dict(sys.modules, {"h3_continuity.timeline_api.service": service_stub}):
+            with (
+                mock.patch.dict(sys.modules, {"h3_continuity.timeline_api.service": service_stub}),
+                mock.patch.object(tn.rules, "is_loop_trim_active", lambda _p: False),
+            ):
                 res_wav = tn.request_export_stems({"name": "demo_seq", "stem_format": "wav"})
                 self.assertTrue(res_wav["ok"], res_wav)
                 self.assertEqual(res_wav["format"], "wav")
@@ -1354,13 +1465,33 @@ class ManagedExportWorkflowTest(unittest.TestCase):
         import types
 
         saved = {}
+        saved_attrs = {}
+        _missing = object()
+
+        def _sync_parent(name, mod):
+            if "." in name:
+                parent_name, attr = name.rsplit(".", 1)
+                parent = sys.modules.get(parent_name)
+                if parent is not None:
+                    if (parent_name, attr) not in saved_attrs:
+                        saved_attrs[(parent_name, attr)] = getattr(parent, attr, _missing)
+                    setattr(parent, attr, mod)
 
         def _set_mod(name, mod):
             if name not in saved:
                 saved[name] = sys.modules.get(name)
             sys.modules[name] = mod
+            _sync_parent(name, mod)
 
         def _restore():
+            for (parent_name, attr), prev in saved_attrs.items():
+                parent = sys.modules.get(parent_name)
+                if parent is not None:
+                    if prev is _missing:
+                        if hasattr(parent, attr):
+                            delattr(parent, attr)
+                    else:
+                        setattr(parent, attr, prev)
             for name, prev in saved.items():
                 if prev is None:
                     sys.modules.pop(name, None)
@@ -1369,7 +1500,7 @@ class ManagedExportWorkflowTest(unittest.TestCase):
 
         self.addCleanup(_restore)
 
-        arts, out_root, APIError = ArtifactsMultiFormatTest()._make_artifacts(tmp)
+        arts, out_root, APIError = ArtifactsMultiFormatTest()._make_artifacts(tmp, owner=self)
         seq_dir = out_root / "h3_sequences" / project["sequence"]
         seq_dir.mkdir(parents=True, exist_ok=True)
 
@@ -1404,6 +1535,7 @@ class ManagedExportWorkflowTest(unittest.TestCase):
         manifest_box = {"data": manifest_data}
         store_mod.sequence_dir = lambda root, name: os.path.join(root, name)
         store_mod.load_manifest = lambda folder: manifest_box["data"]
+        store_mod.validate_name = lambda name: name
 
         def _full_video_fingerprint(folder, manifest, bridges=(), soundtrack_sources=(), *, blend_seams=True,
                                     loop_trim=False, cut_transitions=(), delivery_key=None):
@@ -1488,7 +1620,14 @@ class ManagedExportWorkflowTest(unittest.TestCase):
             tn_mod.expected_video_export = expected_export_fn
         _set_mod("h3_continuity.timeline_node", tn_mod)
 
-        service_mod = _load_module("h3_continuity.timeline_api.service", "h3_continuity/timeline_api/service.py")
+        def _load_saved(name, rel_path):
+            if name not in saved:
+                saved[name] = sys.modules.get(name)
+            mod = _load_module(name, rel_path)
+            _sync_parent(name, mod)
+            return mod
+
+        service_mod = _load_saved("h3_continuity.timeline_api.service", "h3_continuity/timeline_api/service.py")
 
         class StubRecords:
             def get_project(self, project_id):
@@ -1586,7 +1725,7 @@ class ManagedExportWorkflowTest(unittest.TestCase):
                 api.export_project("proj_1", {"kind": "video", "expected_revision": 2, "quality": "master", "profile": "prores_422_hq_mov"})
             self.assertEqual(ctx.exception.status, 422)
             self.assertEqual(ctx.exception.code, "export_failed")
-            self.assertIn("ProRes encoder failed", ctx.exception.message)
+            self.assertIn("ProRes encoder failed", getattr(ctx.exception, "message", str(ctx.exception)))
 
             # 2. Background delivery build still running after wait timeout -> 422 export_failed
             fv_states["delivery"] = {"building": True, "fingerprint": custom_fp, "error": None}
@@ -1594,7 +1733,7 @@ class ManagedExportWorkflowTest(unittest.TestCase):
                 api.export_project("proj_1", {"kind": "video", "expected_revision": 2, "quality": "master", "profile": "prores_422_hq_mov"})
             self.assertEqual(ctx.exception.status, 422)
             self.assertEqual(ctx.exception.code, "export_failed")
-            self.assertIn("timed out", ctx.exception.message)
+            self.assertIn("timed out", getattr(ctx.exception, "message", str(ctx.exception)))
 
             # 3. Stale delivery_video with mismatched fingerprint -> 422 export_failed, no fallback
             fv_states["delivery"] = {"building": False, "fingerprint": None, "error": None}
@@ -1626,7 +1765,7 @@ class ManagedExportWorkflowTest(unittest.TestCase):
                 tr_api.export_project("proj_1", {"kind": "video", "expected_revision": 2, "quality": "master", "profile": "prores_422_hq_mov"})
             self.assertEqual(ctx.exception.status, 422)
             self.assertEqual(ctx.exception.code, "export_failed")
-            self.assertIn("Track encode failed", ctx.exception.message)
+            self.assertIn("Track encode failed", getattr(ctx.exception, "message", str(ctx.exception)))
 
     def test_export_project_verifies_non_24fps_and_edited_timelines(self):
         with tempfile.TemporaryDirectory() as tmp:

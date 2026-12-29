@@ -327,11 +327,22 @@ class PluginRegistryTest(unittest.TestCase):
         benchmark.register_metric("custom_luma_ratio", custom_luma_ratio, description="Test custom plugin")
         self.assertIn("custom_luma_ratio", benchmark.list_metrics())
 
-        report = benchmark.evaluate_sequence(
-            self.seq_dir,
-            every=8,
-            plugins=["custom_luma_ratio", "ssim", "lpips", "face_similarity", "nonexistent_metric"],
-        )
+        from unittest import mock
+
+        real_import = __import__
+
+        def _block_optional_plugins(name, globals=None, locals=None, fromlist=(), level=0):
+            top = str(name).split(".")[0]
+            if top in ("skimage", "torchmetrics", "lpips", "insightface", "facenet_pytorch"):
+                raise ImportError(f"Simulated missing optional dependency: {name}")
+            return real_import(name, globals, locals, fromlist, level)
+
+        with mock.patch("builtins.__import__", side_effect=_block_optional_plugins):
+            report = benchmark.evaluate_sequence(
+                self.seq_dir,
+                every=8,
+                plugins=["custom_luma_ratio", "ssim", "lpips", "face_similarity", "nonexistent_metric"],
+            )
         self.assertEqual(report["plugins"]["custom_luma_ratio"]["status"], "ok")
         self.assertIsNotNone(report["plugins"]["custom_luma_ratio"]["mean_score"])
 

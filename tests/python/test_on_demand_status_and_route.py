@@ -155,8 +155,8 @@ class OnDemandStatusAndRouteTest(unittest.TestCase):
 
         orig_build = media.build_full_video
 
-        def fake_mismatch(path, videos, audio, crf, size=None, temporary=None, *, seams=None, preset="medium", report=None):
-            written, note = orig_build(path, videos, audio, crf, size=size, temporary=temporary, seams=seams, preset=preset)
+        def fake_mismatch(path, videos, audio, crf, size=None, temporary=None, *, seams=None, preset="medium", report=None, **extra):
+            written, note = orig_build(path, videos, audio, crf, size=size, temporary=temporary, seams=seams, preset=preset, **extra)
             if isinstance(report, dict):
                 report["copy"] = False
                 report["blended_seams"] = 0

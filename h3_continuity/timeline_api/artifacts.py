@@ -176,7 +176,7 @@ class Artifacts:
             raise APIError("media_invalid", "Saved timeline interchange file is malformed or unreadable.", status=422) from None
 
     def _inspect(self, path, project, descriptor, expected_frames):
-        ext = Path(descriptor["filename"]).suffix.lower()
+        ext = Path(descriptor.get("filename") or Path(path).name).suffix.lower()
         if ext in VIDEO_ARTIFACT_EXTENSIONS:
             return self._inspect_video(path, project, descriptor, expected_frames, ext)
         if ext in AUDIO_ARTIFACT_EXTENSIONS:

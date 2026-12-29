@@ -680,7 +680,7 @@ class JoinChainLockTest(unittest.TestCase):
             events.append(("load_manifest", folder))
             return {"segments": []}
 
-        def fake_chain_latent(folder, manifest, first, last):
+        def fake_chain_latent(folder, manifest, first, last, **_kwargs):
             events.append(("chain_latent", folder))
             return {"samples": "ok"}, "joined"
 
@@ -870,7 +870,7 @@ class RoutesExecutorLifecycleTest(unittest.IsolatedAsyncioTestCase):
 
         import server
 
-        with mock.patch.object(server.PromptServer, "instance", instance), \
+        with mock.patch.object(server.PromptServer, "instance", instance, create=True), \
                 mock.patch.object(routes, "_SEQUENCE_EXECUTOR", seq_exec), \
                 mock.patch.object(routes, "_FAST_EXECUTOR", fast_exec), \
                 mock.patch.object(routes.studio_batches, "get_runner", return_value=fake_runner), \

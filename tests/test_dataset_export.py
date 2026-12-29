@@ -449,6 +449,8 @@ class DatasetExportTest(unittest.TestCase):
             get_output_directory=lambda: self.tmp.name,
         )
 
+        import h3_continuity
+
         with mock.patch.dict(
             sys.modules,
             {
@@ -457,6 +459,12 @@ class DatasetExportTest(unittest.TestCase):
                 "h3_continuity.nodes": fake_nodes,
                 "h3_continuity.store": fake_store,
             },
+        ), mock.patch.object(
+            h3_continuity, "project_store", fake_project_store, create=True
+        ), mock.patch.object(
+            h3_continuity, "nodes", fake_nodes, create=True
+        ), mock.patch.object(
+            h3_continuity, "store", fake_store, create=True
         ):
             res = dataset_export.export_project_dataset(
                 "proj_demo",
@@ -1158,6 +1166,7 @@ class DatasetExportTest(unittest.TestCase):
             list_projects=lambda **kwargs: {"projects": [{"id": "proj_z"}, {"id": "proj_a"}]},
         )
 
+        h3_pkg = sys.modules["h3_continuity"]
         with mock.patch.dict(
             sys.modules,
             {
@@ -1167,7 +1176,10 @@ class DatasetExportTest(unittest.TestCase):
                 "h3_continuity.store": fake_store,
                 "h3_continuity.library_service": fake_library_service,
             },
-        ):
+        ), mock.patch.object(h3_pkg, "project_store", fake_project_store, create=True), \
+            mock.patch.object(h3_pkg, "nodes", fake_nodes, create=True), \
+            mock.patch.object(h3_pkg, "store", fake_store, create=True), \
+            mock.patch.object(h3_pkg, "library_service", fake_library_service, create=True):
             # Pass project_ids in reverse sequence order to verify sorted lock acquisition and determinism
             res1 = dataset_export.export_corpus_dataset(
                 project_ids=["proj_z", "proj_demo", "proj_a"],
@@ -1481,6 +1493,8 @@ class DatasetExportTest(unittest.TestCase):
         export_result: dict = {}
         export_errors: list[BaseException] = []
 
+        import h3_continuity
+
         def run_export():
             try:
                 with mock.patch.dict(
@@ -1491,6 +1505,12 @@ class DatasetExportTest(unittest.TestCase):
                         "h3_continuity.nodes": fake_nodes,
                         "h3_continuity.store": fake_store,
                     },
+                ), mock.patch.object(
+                    h3_continuity, "project_store", fake_project_store, create=True
+                ), mock.patch.object(
+                    h3_continuity, "nodes", fake_nodes, create=True
+                ), mock.patch.object(
+                    h3_continuity, "store", fake_store, create=True
                 ), mock.patch.object(dataset_export.shutil, "copy2", side_effect=slowed_copy2):
                     export_result["res"] = dataset_export.export_project_dataset(
                         "proj_demo",
@@ -1600,6 +1620,9 @@ class DatasetExportTest(unittest.TestCase):
         result_box: dict = {}
         errors: list[BaseException] = []
 
+        import h3_continuity
+        fake_lib_svc = types.SimpleNamespace()
+
         def run_corpus():
             try:
                 with mock.patch.dict(
@@ -1609,8 +1632,16 @@ class DatasetExportTest(unittest.TestCase):
                         "h3_continuity.project_store": fake_project_store,
                         "h3_continuity.nodes": fake_nodes,
                         "h3_continuity.store": fake_store,
-                        "h3_continuity.library_service": types.SimpleNamespace(),
+                        "h3_continuity.library_service": fake_lib_svc,
                     },
+                ), mock.patch.object(
+                    h3_continuity, "project_store", fake_project_store, create=True
+                ), mock.patch.object(
+                    h3_continuity, "nodes", fake_nodes, create=True
+                ), mock.patch.object(
+                    h3_continuity, "store", fake_store, create=True
+                ), mock.patch.object(
+                    h3_continuity, "library_service", fake_lib_svc, create=True
                 ), mock.patch.object(dataset_export.shutil, "copy2", side_effect=slowed_copy2):
                     result_box["res"] = dataset_export.export_corpus_dataset(
                         project_ids=["proj_z", "proj_demo", "proj_a"],
@@ -2304,15 +2335,22 @@ class DatasetExportTest(unittest.TestCase):
             list_projects=lambda **kwargs: {"projects": folder_listings.get(kwargs.get("folder"), [])},
         )
 
-        with mock.patch.dict(
-            sys.modules,
-            {
-                "folder_paths": fake_folder_paths,
-                "h3_continuity.project_store": fake_project_store,
-                "h3_continuity.nodes": fake_nodes,
-                "h3_continuity.store": fake_store,
-                "h3_continuity.library_service": fake_library_service,
-            },
+        pkg = sys.modules["h3_continuity"]
+        with (
+            mock.patch.dict(
+                sys.modules,
+                {
+                    "folder_paths": fake_folder_paths,
+                    "h3_continuity.project_store": fake_project_store,
+                    "h3_continuity.nodes": fake_nodes,
+                    "h3_continuity.store": fake_store,
+                    "h3_continuity.library_service": fake_library_service,
+                },
+            ),
+            mock.patch.object(pkg, "project_store", fake_project_store, create=True),
+            mock.patch.object(pkg, "nodes", fake_nodes, create=True),
+            mock.patch.object(pkg, "store", fake_store, create=True),
+            mock.patch.object(pkg, "library_service", fake_library_service, create=True),
         ):
             res = dataset_export.export_corpus_dataset(
                 folder="General",
@@ -2627,15 +2665,22 @@ class DatasetExportTest(unittest.TestCase):
             list_projects=lambda **kwargs: {"projects": [{"id": "proj_ok"}, {"id": "proj_draft"}]},
         )
 
-        with mock.patch.dict(
-            sys.modules,
-            {
-                "folder_paths": fake_folder_paths,
-                "h3_continuity.project_store": fake_project_store,
-                "h3_continuity.nodes": fake_nodes,
-                "h3_continuity.store": fake_store,
-                "h3_continuity.library_service": fake_library_service,
-            },
+        pkg = sys.modules["h3_continuity"]
+        with (
+            mock.patch.dict(
+                sys.modules,
+                {
+                    "folder_paths": fake_folder_paths,
+                    "h3_continuity.project_store": fake_project_store,
+                    "h3_continuity.nodes": fake_nodes,
+                    "h3_continuity.store": fake_store,
+                    "h3_continuity.library_service": fake_library_service,
+                },
+            ),
+            mock.patch.object(pkg, "project_store", fake_project_store, create=True),
+            mock.patch.object(pkg, "nodes", fake_nodes, create=True),
+            mock.patch.object(pkg, "store", fake_store, create=True),
+            mock.patch.object(pkg, "library_service", fake_library_service, create=True),
         ):
             res = dataset_export.export_corpus_dataset(
                 folder="General",

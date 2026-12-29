@@ -430,7 +430,7 @@ def boundaries_from_ordered_parts(ordered, *, timeline=None, transitions=None):
             curr_idx = None
             if box_id in box_by_id:
                 curr_idx, box_obj = box_by_id[box_id]
-                same_scene = not (bool(box_obj.cut) and bool(box_obj.new_scene))
+                same_scene = not (bool(getattr(box_obj, "cut", False)) and bool(getattr(box_obj, "new_scene", False)))
                 continuous = not rules.is_fresh(timeline, curr_idx)
             elif tl_meta.get("cut") and tl_meta.get("new_scene"):
                 same_scene = False
@@ -472,7 +472,7 @@ def boundaries_from_track_rows(rows, row_out_counts, parsed, *, out_fps=None, tr
             cidx = box_index[curr_id]
             pidx = box_index[prev_id]
             box_obj = parsed.boxes[cidx]
-            same_scene = not (bool(box_obj.cut) and bool(box_obj.new_scene))
+            same_scene = not (bool(getattr(box_obj, "cut", False)) and bool(getattr(box_obj, "new_scene", False)))
             continuous = (rules.previous_index(parsed, cidx) == pidx) and not rules.is_fresh(parsed, cidx)
             tr = (tr_by_box or {}).get(curr_id)
             tr_type = (tr.get("type") or None) if cut_transitions.is_visual_active(tr) else None

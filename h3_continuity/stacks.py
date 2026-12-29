@@ -135,15 +135,21 @@ class TakeIndex:
         self.folder = folder
         self._cancelled = cancelled
         self._by_created: dict | None = None
+        self._saved: list | None = None
+
+    def saved_items(self) -> list:
+        if self._saved is None:
+            from . import takes
+            kwargs = {"cancelled": self._cancelled} if self._cancelled is not None else {}
+            self._saved = takes.saved_takes(self.folder, **kwargs)
+        return self._saved
 
     def find(self, created_id: str | None) -> tuple[str, dict] | None:
         if not created_id or not self.folder:
             return None
         if self._by_created is None:
-            from . import takes
             by_created: dict = {}
-            kwargs = {"cancelled": self._cancelled} if self._cancelled is not None else {}
-            for item in takes.saved_takes(self.folder, **kwargs):
+            for item in self.saved_items():
                 entry = item.get("entry") if isinstance(item, dict) else None
                 if not isinstance(entry, dict):
                     continue

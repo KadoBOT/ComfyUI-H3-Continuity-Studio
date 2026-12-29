@@ -302,7 +302,9 @@ class ClipLoraRouterLogicTest(unittest.TestCase):
             "comfy.sd": env["comfy.sd"],
             "comfy.nested_tensor": env["comfy.nested_tensor"],
         }
+        h3_pkg = sys.modules.get("h3_continuity")
         saved_nodes = sys.modules.pop("h3_continuity.nodes", None)
+        saved_nodes_attr = getattr(h3_pkg, "nodes", None) if h3_pkg is not None else None
         try:
             with mock.patch.dict(sys.modules, patch_modules):
                 import h3_continuity.nodes as nodes_mod
@@ -312,6 +314,11 @@ class ClipLoraRouterLogicTest(unittest.TestCase):
                 sys.modules["h3_continuity.nodes"] = saved_nodes
             else:
                 sys.modules.pop("h3_continuity.nodes", None)
+            if h3_pkg is not None:
+                if saved_nodes_attr is not None:
+                    h3_pkg.nodes = saved_nodes_attr
+                elif hasattr(h3_pkg, "nodes"):
+                    delattr(h3_pkg, "nodes")
 
     def test_apply_clip_loras_order_continuation_and_non_mutation(self):
         env = _make_fake_comfy_modules({
@@ -758,7 +765,8 @@ class ClipLoraRouterLogicTest(unittest.TestCase):
         )
         stack = [("stack_a.safetensors", 0.9, 0.2)]
 
-        with mock.patch.dict(sys.modules, patch_mods):
+        with mock.patch.dict(sys.modules, patch_mods), \
+             mock.patch.object(sys.modules["h3_continuity"], "learned_continuity", fake_lc, create=True):
             # 1. Fresh segment with seam_lora_strength > 0 -> untouched, seam LoRA NOT called.
             out_fresh = nodes_mod.H3C_ClipLoraRouter.execute(
                 base_model, fresh_seg, clip=base_clip, continuation_model=cont_model,

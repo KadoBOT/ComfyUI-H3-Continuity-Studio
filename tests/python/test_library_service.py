@@ -43,6 +43,7 @@ class LibraryServiceTest(unittest.TestCase):
         mock.patch("folder_paths.get_user_directory", return_value=str(self.root / "user")).start()
         mock.patch("folder_paths.get_output_directory", return_value=str(self.root / "output")).start()
         mock.patch.object(nodes, "sequences_root", return_value=str(self.seq_root)).start()
+        mock.patch.object(project_store, "_native_workflow_sequences", return_value=(set(), None)).start()
         mock.patch("h3_continuity.takes.busy", return_value=False).start()
         mock.patch("h3_continuity.timeline_api.service.authorize_sequence", return_value=None).start()
 

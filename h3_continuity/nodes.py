@@ -2020,6 +2020,42 @@ def guide_frame(frames, entry):
     return frames[front + played - 1 if played is not None else entry["frames"] - 1]
 
 
+def _write_staged_video(dst_path, *, prefix, writer):
+    """Stage an encoded video into a temp file, fsync it, and commit atomically.
+
+    Falls back to an in-place overwrite only when `os.replace` raises `PermissionError` (e.g., Windows when a
+    browser viewer holds an open read handle on an existing bridge video without delete sharing).
+    """
+    dst_abs = os.path.abspath(dst_path)
+    parent = os.path.dirname(dst_abs) or "."
+    os.makedirs(parent, exist_ok=True)
+    fd, tmp_path = tempfile.mkstemp(dir=parent, prefix=prefix, suffix=".tmp.mp4")
+    os.close(fd)
+    try:
+        result = writer(tmp_path)
+        atomic_io.fsync_path(tmp_path)
+        try:
+            atomic_io.replace_with_retry(tmp_path, dst_abs)
+            tmp_path = None
+        except PermissionError:
+            with open(tmp_path, "rb") as src, open(dst_abs, "wb") as dst:
+                shutil.copyfileobj(src, dst)
+                dst.flush()
+                try:
+                    os.fsync(dst.fileno())
+                except OSError:
+                    pass
+            os.remove(tmp_path)
+            tmp_path = None
+        return result
+    finally:
+        if tmp_path is not None and os.path.exists(tmp_path):
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
+
+
 def _write_video(folder, entry, images, fps, crf, waveform, sample_rate, notes, color_space="sRGB", codec="H.264",
                  run=None, check_cancel=None):
     """Writes the video of the entry's new frames, without the carried ones, its last frame, and (for continuing
@@ -2056,10 +2092,15 @@ def _write_video(folder, entry, images, fps, crf, waveform, sample_rate, notes, 
         segment_audio = (waveform[:, timing.sample_at_frame(front, sample_rate):end_sample], sample_rate)
     file = entry["stem"] + ".mp4"
     video_path = os.path.join(folder, file)
-    with atomic_io.atomic_write_path(video_path, prefix=f".{entry['stem']}.", suffix=".tmp.mp4") as tmp_video:
-        encoded = media.write_segment_video(tmp_video, new_images, fps, crf, segment_audio,
-                                            color_space=color_space, codec=codec, metadata=run and run.metadata,
-                                            check_cancel=check_cancel)
+    encoded = _write_staged_video(
+        video_path,
+        prefix=f".{entry['stem']}.",
+        writer=lambda tmp_video: media.write_segment_video(
+            tmp_video, new_images, fps, crf, segment_audio,
+            color_space=color_space, codec=codec, metadata=run and run.metadata,
+            check_cancel=check_cancel,
+        ),
+    )
     if run is not None and run.generation is not None:
         entry["generation"] = run.generation
     overlap_record = None
@@ -2070,9 +2111,14 @@ def _write_video(folder, entry, images, fps, crf, waveform, sample_rate, notes, 
             overlap_file = entry["stem"] + store.OVERLAP_SUFFIX
             overlap_path = os.path.join(folder, overlap_file)
             try:
-                with atomic_io.atomic_write_path(overlap_path, prefix=f".{entry['stem']}_overlap.", suffix=".tmp.mp4") as overlap_tmp:
-                    media.write_segment_video(overlap_tmp, overlap_images, fps, min(int(crf), 10), None,
-                                              color_space=color_space, codec=codec, check_cancel=check_cancel)
+                _write_staged_video(
+                    overlap_path,
+                    prefix=f".{entry['stem']}_overlap.",
+                    writer=lambda overlap_tmp: media.write_segment_video(
+                        overlap_tmp, overlap_images, fps, min(int(crf), 10), None,
+                        color_space=color_space, codec=codec, check_cancel=check_cancel,
+                    ),
+                )
             except BaseException:
                 if os.path.exists(video_path):
                     try:

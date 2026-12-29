@@ -2,6 +2,30 @@
 
 All notable changes to H3 Continuity Studio are recorded here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## [3.0.3] - 2026-12-29
+
+> Non-Destructive Clip Retiming & Bulk Editing (`#489`, `#491`, `#498`, `#499`), Range Stems & NLE Interchange Exports (`#492`, `#494`, `#496`), Grab Frame & Live Stage Mask Keyframes (`#447`, `#497`), Studio UI/Dialog Unification, Capability Gating & SQLite Recovery (`#503`–`#506`, `#508`–`#515`), Dataset Export & Continuity Training Pipeline Hardening (`#476`–`#488`, `#490`, `#493`, `#495`), and Ending-Freeze Revert (`#516`). *Released from `main` without `release/v3.1.0-rc.1` pre-release changes.*
+
+### Added
+
+- **Non-Destructive Speed & Reverse Clip Retiming (`clip-edits-1`) (#499).** Adds constant speed (`0.25×`–`4×`), reverse playback, and pitch-preservation controls across the Timeline model, inspector, sequence player, Python assembly/audio pipeline, and MCP `h3_timeline_edit` (`set_clip_retime`).
+- **Non-Destructive Bulk Edit Engine & Marker Ripple Reconciler (#491, #498).** Adds atomic multi-clip bulk editing with track-aware joins (`web/h3c_bulk_inspector.mjs`) and automatic marker ripple/bounds reconciliation across splits, trims, retiming, freeze holds, and bulk bakes.
+- **Range-Scoped Stems, Bridge-Projected NLE Interchange & HDR Caption Luminance (#488, #492, #496).** Adds `in_frame`/`out_frame` range export and `loudness_preset` forwarding for stems and NLE interchange (`fcpxml`, `edl`), unified bridge-projected interchange with live stack resolution, and HDR PQ/HLG luminance mapping for burned-in subtitles.
+- **Viewer Grab Frame (`Shift+G`) & Live Stage Keyframe Mask Preview (#447, #497).** Adds one-click Grab Frame capture (`Shift+G`) to Viewer transport saving into project pictures, exact contain-box projection, live Stage keyframe mask previews, and keyframe file overrides.
+- **Dataset Export Dry-Run, Lineage Closure & Training Pipeline Checkpoints (#485, #486, #487).** Adds dry-run corpus dataset export with post-filter splits and folder skip reporting, automatic lineage parent closure with context-only role, and in-loop DiT LoRA safetensors checkpointing, resume flags, and fail-closed regression gates.
+- **Starter Onboarding Templates & Shared Prompt Presets Bar (#505, #509).** Consolidates empty-state onboarding in the Stage with concrete continuing templates and mounts one shared prompt presets bar above both Sections and Raw prompt modes.
+
+### Changed
+
+- **Unified `.h3c-dialog` Shell, Live Capability Gating & Slots Sidebar (#503, #508, #511, #512, #513).** Migrates Studio modals and feature panels onto shared `--h3c-*`/`--h3b-*` tokens and `h3c_focus_trap.mjs` with automated lint guardrails, gates unwired panels/controls behind live capabilities with a portaled `+ Tools` menu, unifies reference workflows under the References tab with the renamed Slots sidebar, floats the compact Edit Index above the timeline dock, and pins the shortcuts modal header.
+- **Centralized SQLite Error Classification, Normalized UI Errors & Shared Async Helpers (#504, #506, #510, #514, #515).** Classifies SQLite lock/storage errors in `studio_db` with HTTP `503` + `Retry-After` client recovery, adds modal-wide async locks and retry actions across Library Manager and secondary editors, normalizes UI error boundaries (keeping New Project errors inline), and centralizes copy with terminology guardrails.
+- **Training, Calibration & MCP Contract Parity (#476–#484, #495).** Preserves `ridge_lambda` and dynamic `encode_01` token drop on calibrator save/load, enforces fail-closed packaging and CLI/finite-float gates, unifies DiT loader/eval kernels and dual-branch seam loss with dynamic `window_tokens`, centralizes bundled weight resolution and LoRA consumer discovery, preserves per-record corpus splits/metadata, and closes MCP contract parity gaps with offline parity tests.
+
+### Fixed
+
+- **Audio Clip Protection, Split Metadata, GPU Flatten Cap & Batch Serialization (#489, #490, #493, #494, #516).** Defers clip limiting to bus mastering with unsliced fade spans, preserves split metadata and fixes start-of-clip freeze seams, unifies GPU flatten cap on 991 frames and fixes fallback spatial mask origin, forwards batch chain settings and serializes draft builds in `StudioBatchRunner`, and reverts `#507` (`#516`).
+- **Windows File-Lock Save Fallback, HDR `libx265` Guard, Take Index Reuse & ComfyUI Host Test Fixture Parity (`h3_continuity/nodes.py`, `h3_continuity/media.py`, `h3_continuity/takes.py`, `h3_continuity/timeline_api/artifacts.py`, `h3_continuity/export_seams.py`, `tests/`).** Adds staged-video `PermissionError` in-place fallback when a viewer holds a read handle on Windows, disables AVX2 CTU-64 assembly in `libx265` on sub-64px 10-bit HDR buffers to prevent Windows heap corruption, reuses `TakeIndex.saved_items()` in `takes._Sequence.saved`, falls back to path basename when artifact descriptors omit `filename`, guards missing `cut`/`new_scene` attributes in `export_seams`, and aligns host test fixtures/module isolation for full ComfyUI Python and Windows runs.
+
 ## [3.0.2] - 2026-12-29
 
 > Inline Expanded Timeline Playback Rate & `J`/`K`/`L` Shuttle (`#421`), Ending-Freeze Skip for Already-Outdated Continuing Followers (`#507`), and ComfyUI Host Test Fixture Parity. *Released from `main` without `release/v3.1.0-rc.1` pre-release changes.*

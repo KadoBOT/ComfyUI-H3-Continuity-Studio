@@ -241,7 +241,11 @@ class _Sequence:
     @property
     def saved(self):
         if self._saved is None:
-            self._saved = saved_takes(self.folder, cancelled=self._cancelled)
+            self._saved = (
+                self.take_index.saved_items()
+                if getattr(self, "take_index", None) is not None
+                else saved_takes(self.folder, cancelled=self._cancelled)
+            )
             by_target = {}
             for take in self._saved:
                 by_target.setdefault(_target(take["entry"]), []).append(take)

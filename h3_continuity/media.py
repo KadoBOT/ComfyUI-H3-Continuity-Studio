@@ -216,6 +216,9 @@ def _add_video_stream(container, fps, width, height, crf, color_space="sRGB", co
         x265_params = "log-level=error:bframes=0"
         if threads is not None:
             x265_params += f":pools={max(1, int(threads))}"
+        if min(width, height) < 64 and color_space in ("HDR", "HDR PQ"):
+            # libx265 10-bit AVX2 CTU-64 plane-copy kernels overrun sub-64px buffers on Windows.
+            x265_params += ":asm=0"
         options["x265-params"] = x265_params
     stream.options = options
     # decode order must equal presentation order so segments can be joined by packet copy

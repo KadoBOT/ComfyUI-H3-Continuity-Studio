@@ -174,7 +174,7 @@ class CutTransitionsSchemaTests(unittest.TestCase):
         # Active bridge + active visual cut transition -> error
         conflict = _two_clip_timeline(
             requires=[cut_transitions.FEATURE, "join-bridges-1"],
-            bridges=[{"before": "b2", "mode": "edit", "left_frames": 10, "right_frames": 10, "prompt": "pan"}],
+            bridges=[{"before": "b2", "mode": "edit", "left": 10, "right": 10, "prompt": "pan"}],
             cut_transitions=[{"before": "b2", "type": "cross_dissolve", "frames": 12}],
         )
         with self.assertRaisesRegex(ValueError, "conflicts with an active AI bridge"):
@@ -187,8 +187,8 @@ class CutTransitionsSchemaTests(unittest.TestCase):
                 {
                     "before": "b2",
                     "mode": "edit",
-                    "left_frames": 10,
-                    "right_frames": 10,
+                    "left": 10,
+                    "right": 10,
                     "prompt": "pan",
                     "bypass": True,
                 }
@@ -201,7 +201,7 @@ class CutTransitionsSchemaTests(unittest.TestCase):
         # Active bridge + bypassed visual cut transition -> allowed
         bypassed_tr = _two_clip_timeline(
             requires=[cut_transitions.FEATURE, "join-bridges-1"],
-            bridges=[{"before": "b2", "mode": "edit", "left_frames": 10, "right_frames": 10, "prompt": "pan"}],
+            bridges=[{"before": "b2", "mode": "edit", "left": 10, "right": 10, "prompt": "pan"}],
             cut_transitions=[{"before": "b2", "type": "cross_dissolve", "frames": 12, "bypass": True}],
         )
         parsed2 = _parse_cut_transitions_compat(bypassed_tr)
@@ -211,7 +211,7 @@ class CutTransitionsSchemaTests(unittest.TestCase):
         # with saved timelines and Web UI parity (audio assembly silently ignores cut_audio across active bridges)
         audio_only = _two_clip_timeline(
             requires=[cut_transitions.FEATURE, "join-bridges-1"],
-            bridges=[{"before": "b2", "mode": "edit", "left_frames": 10, "right_frames": 10, "prompt": "pan"}],
+            bridges=[{"before": "b2", "mode": "edit", "left": 10, "right": 10, "prompt": "pan"}],
             cut_transitions=[
                 {"before": "b2", "type": "none", "frames": 0, "audio_offset": -12, "audio_crossfade": 6}
             ],

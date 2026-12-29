@@ -149,7 +149,7 @@ class StoryBackendTest(unittest.TestCase):
         self.assertTrue(tg_input.rawLink)
         self.assertTrue(tg_input.lazy)
         self.assertIn("MiniMax H3", tg_input.tooltip or "")
-        self.assertIn("layer 50", tg_input.tooltip or "")
+        self.assertIn("Generate Text", tg_input.tooltip or "")
 
         # Verify execute() accepts text_generator so ComfyUI never raises TypeError when wired.
         sig = inspect.signature(timeline_node.H3C_Timeline.execute)

@@ -387,7 +387,7 @@ class BundledWorkflowProtectionTest(unittest.TestCase):
             from h3_continuity import protection
             wv = cp.get("widgets_values")
             self.assertIsInstance(wv, list, f"{rel}: widgets_values must be a list")
-            self.assertEqual(len(wv), 7, f"{rel}: widgets_values must cover all 7 protection widgets")
+            self.assertEqual(len(wv), 9, f"{rel}: widgets_values must cover all 9 protection widgets")
             self.assertIs(wv[0], True, rel)
             self.assertAlmostEqual(wv[1], protection.DEFAULT_STRENGTH, places=5, msg=rel)
             self.assertEqual(wv[2], "full", rel)

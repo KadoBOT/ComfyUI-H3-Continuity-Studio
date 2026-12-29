@@ -680,16 +680,31 @@ class DeliveryCapabilitiesAndTimelineAPIInterchangeTests(unittest.TestCase):
         records_root.mkdir(parents=True, exist_ok=True)
 
         saved = {}
+        saved_attrs = {}
+        _MISSING = object()
+
+        def _sync_parent(name, mod):
+            if "." not in name:
+                return
+            parent_name, attr = name.rsplit(".", 1)
+            parent = sys.modules.get(parent_name)
+            if parent is not None:
+                if (parent_name, attr) not in saved_attrs:
+                    saved_attrs[(parent_name, attr)] = getattr(parent, attr, _MISSING)
+                setattr(parent, attr, mod)
 
         def _set_mod(name, mod):
             if name not in saved:
                 saved[name] = sys.modules.get(name)
             sys.modules[name] = mod
+            _sync_parent(name, mod)
 
         def _load_saved(name, rel_path):
             if name not in saved:
                 saved[name] = sys.modules.get(name)
-            return _load_module(name, rel_path)
+            mod = _load_module(name, rel_path)
+            _sync_parent(name, mod)
+            return mod
 
         def _restore():
             for name, prev in saved.items():
@@ -697,6 +712,15 @@ class DeliveryCapabilitiesAndTimelineAPIInterchangeTests(unittest.TestCase):
                     sys.modules.pop(name, None)
                 else:
                     sys.modules[name] = prev
+            for (parent_name, attr), prev in saved_attrs.items():
+                parent = sys.modules.get(parent_name)
+                if parent is None:
+                    continue
+                if prev is _MISSING:
+                    if hasattr(parent, attr):
+                        delattr(parent, attr)
+                else:
+                    setattr(parent, attr, prev)
 
         self.addCleanup(_restore)
 
@@ -710,27 +734,32 @@ class DeliveryCapabilitiesAndTimelineAPIInterchangeTests(unittest.TestCase):
             if full not in sys.modules:
                 _set_mod(full, types.ModuleType(full))
 
-        contracts = types.ModuleType("h3_continuity.timeline_api.contracts")
+        if "h3_continuity.timeline_api.contracts" in sys.modules:
+            contracts = sys.modules["h3_continuity.timeline_api.contracts"]
+            APIError = contracts.APIError
+        else:
+            contracts = types.ModuleType("h3_continuity.timeline_api.contracts")
 
-        class APIError(Exception):
-            def __init__(self, code, message, *, status=400, path=None, details=None):
-                super().__init__(message)
-                self.code, self.message, self.status, self.path, self.details = code, message, status, path, details or {}
+            class APIError(Exception):
+                def __init__(self, code, message, *, status=400, path=None, details=None):
+                    super().__init__(message)
+                    self.code, self.message, self.status, self.path, self.details = code, message, status, path, details or {}
 
-        contracts.APIError = APIError
-        contracts.API_VERSION = 1
-        contracts.LIMITS = {}
-        contracts.SCHEMAS = {}
-        contracts.schemas = lambda: {}
-        contracts.validate = lambda _name, body: body
-        contracts.canonical = lambda obj: json.dumps(obj, sort_keys=True, separators=(",", ":"))
-        contracts.digest = lambda obj: __import__("hashlib").sha256(contracts.canonical(obj).encode()).hexdigest()[:24]
-        _set_mod("h3_continuity.timeline_api.contracts", contracts)
+            contracts.APIError = APIError
+            contracts.API_VERSION = 1
+            contracts.LIMITS = {}
+            contracts.SCHEMAS = {}
+            contracts.schemas = lambda: {}
+            contracts.validate = lambda _name, body: body
+            contracts.canonical = lambda obj: json.dumps(obj, sort_keys=True, separators=(",", ":"))
+            contracts.digest = lambda obj: __import__("hashlib").sha256(contracts.canonical(obj).encode()).hexdigest()[:24]
+            _set_mod("h3_continuity.timeline_api.contracts", contracts)
 
-        planning = types.ModuleType("h3_continuity.timeline_api.planning")
-        planning.media_units = lambda *a, **kw: []
-        planning.native_status = lambda *a, **kw: {}
-        _set_mod("h3_continuity.timeline_api.planning", planning)
+        if "h3_continuity.timeline_api.planning" not in sys.modules:
+            planning = types.ModuleType("h3_continuity.timeline_api.planning")
+            planning.media_units = lambda *a, **kw: []
+            planning.native_status = lambda *a, **kw: {}
+            _set_mod("h3_continuity.timeline_api.planning", planning)
 
         _load_saved("h3_continuity.timeline_api.assets", "h3_continuity/timeline_api/assets.py")
         artifacts_mod = _load_saved("h3_continuity.timeline_api.artifacts", "h3_continuity/timeline_api/artifacts.py")
@@ -747,11 +776,11 @@ class DeliveryCapabilitiesAndTimelineAPIInterchangeTests(unittest.TestCase):
                 return self._blobs[(kind, ident)]
 
         arts = artifacts_mod.Artifacts(MemRecords(records_root), out_root)
-        return arts, out_root, APIError, artifacts_mod
+        return arts, out_root, APIError, artifacts_mod, _set_mod, _load_saved
 
     def test_timeline_api_export_interchange_fcpxml_and_edl_artifacts(self):
         with tempfile.TemporaryDirectory() as td:
-            arts, out_root, APIError, artifacts_mod = self._make_artifacts(td)
+            arts, out_root, APIError, artifacts_mod, _set_mod, _load_saved = self._make_artifacts(td)
             self.assertIn(".fcpxml", artifacts_mod.SUPPORTED_ARTIFACT_EXTENSIONS)
             self.assertIn(".edl", artifacts_mod.SUPPORTED_ARTIFACT_EXTENSIONS)
             self.assertEqual(artifacts_mod.ARTIFACT_MEDIA_TYPES[".fcpxml"], "application/xml")
@@ -779,7 +808,18 @@ class DeliveryCapabilitiesAndTimelineAPIInterchangeTests(unittest.TestCase):
                     "view": {"filename": res["filename"], "subfolder": "h3_sequences/demo", "type": "output"},
                 }
 
+            _SENTINEL = object()
+            prev_req_ic = getattr(tl_node, "request_export_interchange", _SENTINEL)
             tl_node.request_export_interchange = _req_interchange
+
+            def _restore_req_ic():
+                if prev_req_ic is _SENTINEL:
+                    if hasattr(tl_node, "request_export_interchange"):
+                        delattr(tl_node, "request_export_interchange")
+                else:
+                    tl_node.request_export_interchange = prev_req_ic
+
+            self.addCleanup(_restore_req_ic)
 
             for mod_name, cls_name in (
                 ("h3_continuity.timeline_api.records", "Records"),
@@ -789,9 +829,9 @@ class DeliveryCapabilitiesAndTimelineAPIInterchangeTests(unittest.TestCase):
                 if mod_name not in sys.modules:
                     m = types.ModuleType(mod_name)
                     setattr(m, cls_name, object)
-                    sys.modules[mod_name] = m
+                    _set_mod(mod_name, m)
 
-            service_mod = _load_module("h3_continuity.timeline_api.service", "h3_continuity/timeline_api/service.py")
+            service_mod = _load_saved("h3_continuity.timeline_api.service", "h3_continuity/timeline_api/service.py")
 
             project = {
                 "id": "proj_ic",
@@ -1051,8 +1091,8 @@ class InterchangeRangeExportTests(unittest.TestCase):
 
     def test_timeline_api_forwards_range_and_loudness_preset_for_stems_and_interchange(self):
         with tempfile.TemporaryDirectory() as td:
-            arts, out_root, _APIError, _artifacts_mod = DeliveryCapabilitiesAndTimelineAPIInterchangeTests._make_artifacts(
-                DeliveryCapabilitiesAndTimelineAPIInterchangeTests(), td
+            arts, out_root, _APIError, _artifacts_mod, _set_mod, _load_saved = (
+                DeliveryCapabilitiesAndTimelineAPIInterchangeTests._make_artifacts(self, td)
             )
             seq_dir = out_root / "h3_sequences" / "demo"
             seq_dir.mkdir(parents=True, exist_ok=True)
@@ -1104,10 +1144,26 @@ class InterchangeRangeExportTests(unittest.TestCase):
                     ],
                 }
 
+            _SENTINEL = object()
+            prev_req_ic = getattr(tl_node, "request_export_interchange", _SENTINEL)
+            prev_req_st = getattr(tl_node, "request_export_stems", _SENTINEL)
             tl_node.request_export_interchange = _req_interchange
             tl_node.request_export_stems = _req_stems
 
-            service_mod = _load_module("h3_continuity.timeline_api.service", "h3_continuity/timeline_api/service.py")
+            def _restore_tl_node_hooks():
+                for attr, prev in (
+                    ("request_export_interchange", prev_req_ic),
+                    ("request_export_stems", prev_req_st),
+                ):
+                    if prev is _SENTINEL:
+                        if hasattr(tl_node, attr):
+                            delattr(tl_node, attr)
+                    else:
+                        setattr(tl_node, attr, prev)
+
+            self.addCleanup(_restore_tl_node_hooks)
+
+            service_mod = _load_saved("h3_continuity.timeline_api.service", "h3_continuity/timeline_api/service.py")
             project = {
                 "id": "proj_rng",
                 "sequence": "demo",

@@ -583,6 +583,8 @@ class BatchedCallSitesRegressionTest(unittest.TestCase):
         fake_takes = types.SimpleNamespace(ERRORS=(ValueError,), _Sequence=FakeSeq, listing_for_sequence=lambda _s, _b: listing)
         fake_timeline_node = types.SimpleNamespace(read_request=lambda _b: (None, seq_folder, {}, {}))
 
+        import h3_continuity
+
         with mock.patch.dict(
             sys.modules,
             {
@@ -590,6 +592,12 @@ class BatchedCallSitesRegressionTest(unittest.TestCase):
                 "h3_continuity.takes": fake_takes,
                 "h3_continuity.timeline_node": fake_timeline_node,
             },
+        ), mock.patch.object(
+            h3_continuity, "nodes", fake_nodes, create=True
+        ), mock.patch.object(
+            h3_continuity, "takes", fake_takes, create=True
+        ), mock.patch.object(
+            h3_continuity, "timeline_node", fake_timeline_node, create=True
         ), mock.patch.object(
             self.records, "find_artifacts", wraps=self.records.find_artifacts
         ) as spy_find_artifacts, mock.patch.object(
@@ -711,6 +719,8 @@ class BatchedCallSitesRegressionTest(unittest.TestCase):
         }
         api = service.TimelineAPI(self.records, mock.MagicMock(), fake_assets, artifacts=fake_artifacts)
 
+        import h3_continuity
+
         with mock.patch.dict(
             sys.modules,
             {
@@ -718,6 +728,12 @@ class BatchedCallSitesRegressionTest(unittest.TestCase):
                 "h3_continuity.takes": fake_takes,
                 "h3_continuity.timeline_node": fake_timeline_node,
             },
+        ), mock.patch.object(
+            h3_continuity, "nodes", fake_nodes, create=True
+        ), mock.patch.object(
+            h3_continuity, "takes", fake_takes, create=True
+        ), mock.patch.object(
+            h3_continuity, "timeline_node", fake_timeline_node, create=True
         ):
             with mock.patch.object(
                 self.records, "put_immutable_blob_records", side_effect=tracked_batch_put
@@ -770,15 +786,24 @@ class BatchedCallSitesRegressionTest(unittest.TestCase):
             types.SimpleNamespace(roots={"output": self.output_root}, records=self.records),
             artifacts=mock.MagicMock(),
         )
+        import h3_continuity
+        fake_takes_empty = types.SimpleNamespace(
+            ERRORS=(ValueError,), _Sequence=FakeSeqEmpty, listing_for_sequence=lambda _s, _b: listing_empty
+        )
+        fake_tl_empty = types.SimpleNamespace(read_request=lambda _b: (None, seq_empty, {}, {}))
         with mock.patch.dict(
             sys.modules,
             {
                 "h3_continuity.nodes": fake_nodes,
-                "h3_continuity.takes": types.SimpleNamespace(
-                    ERRORS=(ValueError,), _Sequence=FakeSeqEmpty, listing_for_sequence=lambda _s, _b: listing_empty
-                ),
-                "h3_continuity.timeline_node": types.SimpleNamespace(read_request=lambda _b: (None, seq_empty, {}, {})),
+                "h3_continuity.takes": fake_takes_empty,
+                "h3_continuity.timeline_node": fake_tl_empty,
             },
+        ), mock.patch.object(
+            h3_continuity, "nodes", fake_nodes, create=True
+        ), mock.patch.object(
+            h3_continuity, "takes", fake_takes_empty, create=True
+        ), mock.patch.object(
+            h3_continuity, "timeline_node", fake_tl_empty, create=True
         ), mock.patch.object(
             self.records,
             "put_immutable_blob_records",
@@ -796,15 +821,23 @@ class BatchedCallSitesRegressionTest(unittest.TestCase):
         results = []
         errors = []
 
+        fake_takes_conc = types.SimpleNamespace(
+            ERRORS=(ValueError,), _Sequence=FakeSeq, listing_for_sequence=lambda _s, _b: listing
+        )
+        fake_tl_conc = types.SimpleNamespace(read_request=lambda _b: (None, seq_folder, {}, {}))
         with mock.patch.dict(
             sys.modules,
             {
                 "h3_continuity.nodes": fake_nodes,
-                "h3_continuity.takes": types.SimpleNamespace(
-                    ERRORS=(ValueError,), _Sequence=FakeSeq, listing_for_sequence=lambda _s, _b: listing
-                ),
-                "h3_continuity.timeline_node": types.SimpleNamespace(read_request=lambda _b: (None, seq_folder, {}, {})),
+                "h3_continuity.takes": fake_takes_conc,
+                "h3_continuity.timeline_node": fake_tl_conc,
             },
+        ), mock.patch.object(
+            h3_continuity, "nodes", fake_nodes, create=True
+        ), mock.patch.object(
+            h3_continuity, "takes", fake_takes_conc, create=True
+        ), mock.patch.object(
+            h3_continuity, "timeline_node", fake_tl_conc, create=True
         ):
             def run_list():
                 try:

@@ -72,18 +72,40 @@ class TrackOutputParityTests(unittest.TestCase):
             self.skipTest(f"av and numpy required for track_output tests: {exc}")
 
         saved = {}
+        saved_attrs = {}
+        _missing = object()
+
+        def _sync_parent(name, mod):
+            if "." in name:
+                parent_name, attr = name.rsplit(".", 1)
+                parent = sys.modules.get(parent_name)
+                if parent is not None:
+                    if (parent_name, attr) not in saved_attrs:
+                        saved_attrs[(parent_name, attr)] = getattr(parent, attr, _missing)
+                    setattr(parent, attr, mod)
 
         def _set_mod(name, mod):
             if name not in saved:
                 saved[name] = sys.modules.get(name)
             sys.modules[name] = mod
+            _sync_parent(name, mod)
 
         def _load_saved(name, rel_path):
             if name not in saved:
                 saved[name] = sys.modules.get(name)
-            return _load_module(name, rel_path)
+            mod = _load_module(name, rel_path)
+            _sync_parent(name, mod)
+            return mod
 
         def _restore():
+            for (parent_name, attr), prev in saved_attrs.items():
+                parent = sys.modules.get(parent_name)
+                if parent is not None:
+                    if prev is _missing:
+                        if hasattr(parent, attr):
+                            delattr(parent, attr)
+                    else:
+                        setattr(parent, attr, prev)
             for name, prev in saved.items():
                 if prev is None:
                     sys.modules.pop(name, None)

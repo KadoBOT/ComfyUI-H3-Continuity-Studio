@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import importlib
 import json
 import sqlite3
@@ -673,7 +674,13 @@ class StudioDbErrorClassificationTest(unittest.TestCase):
             fake_agent_projects = types.ModuleType("h3_continuity.agent_api.projects")
             for fn_name in ("list_projects", "read", "save", "register", "context"):
                 setattr(fake_agent_projects, fn_name, mock.MagicMock())
-            with mock.patch.dict(sys.modules, {"h3_continuity.agent_api.projects": fake_agent_projects}):
+            agent_pkg = sys.modules.get("h3_continuity.agent_api")
+            with (
+                mock.patch.dict(sys.modules, {"h3_continuity.agent_api.projects": fake_agent_projects}),
+                mock.patch.object(agent_pkg, "projects", fake_agent_projects, create=True)
+                if agent_pkg is not None
+                else contextlib.nullcontext(),
+            ):
                 self.agent_routes.register(fake_instance)
 
             agent_cases = [
