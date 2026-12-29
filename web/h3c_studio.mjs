@@ -7,15 +7,15 @@ import {rememberDisclosures} from './h3c_switch_section.mjs?v=04e3bb4043b7';
 // closes, opens another Timeline or the Timeline's Story changes. Its Story page edits the Story node's inputs.
 import { estimateRemainingMs, formatDuration, liveBadge, progressText, watchStatus } from './h3c_render_watch.mjs?v=e592a2b8749a';
 import { isBatchActive, isBatchNotice, isBatchPaused, isBatchPausedOnError, isBatchRecoverable } from './h3c_batch_client.mjs?v=f49f78d53758';
-import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=5087294bece0';
+import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=d5d5f4570e65';
 import { templateRow } from './h3c_templates.mjs?v=f06546885f92';
 import { ideaImagesRow } from './h3c_idea_images.mjs?v=4b4e31ba783d';
 import { formatCastChanges } from './h3c_story_client.mjs?v=55d9da64a690';
-import { addBox, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, removeBridge, snapFrames, soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=c579bc7e4b07';
+import { addBox, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, removeBridge, snapFrames, soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=16bcb09753e5';
 import * as tracks from './h3c_tracks.mjs?v=2beaad31d4e1';
 
-import { draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=eb7b336d0590';
-import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3c_sequence_player.mjs?v=ddd7e1ef75dc';
+import { draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=190e8b83a744';
+import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3c_sequence_player.mjs?v=e554e2f15a1e';
 import { ComparePlayer } from './h3c_compare_player.mjs?v=4953a1a394d9';
 import {historyShortcut} from './h3c_history.mjs?v=1d2e1d039419';
 import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
@@ -27,11 +27,11 @@ import {createConfirmDialog, openConfirmDialog} from './h3c_confirm_dialog.mjs?v
 import {createAsyncLock, runAsyncAction} from './h3c_async.mjs?v=39940d9948c7';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {StageTransport} from './h3c_transport.mjs?v=2e3302ed25a4';
-import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=e07a62ad825e';
-import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=4442a683ee0d';
+import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=b32dff78b68d';
+import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=da7021fdeb04';
 import {CONTINUOUS_EXPORT_COPY, DATASET_EXPORT_COPY, OPTIONAL_SOCKET_COPY, formatUnwiredSocketGuidance, formatUserError} from './h3c_copy.mjs?v=fd024fecd04d';
 import {scopesMatch} from './h3c_continuous_export_client.mjs?v=b80a051ff4b3';
-import {buildStarterClipSpec, getStarterTemplate, listStarterTemplates} from './h3c_starter_templates.mjs?v=cdcb08c1ce31';
+import {buildStarterClipSpec, getStarterTemplate, listStarterTemplates} from './h3c_starter_templates.mjs?v=ded012440ae8';
 import {
   SHORTCUT_MODE_OPTIONS,
   STUDIO_SHORTCUTS,
@@ -5881,7 +5881,7 @@ export class Studio {
     const regions = this.host.editor.regions();
     this.place(regions.summary, this.summarySlot);
     this.place(this.host.savedBar, this.savedSlot);
-    for (const name of ['add', 'next', 'all', 'stillsToggle']) if (regions[name]) this.place(regions[name], this.actionsSlot);
+    for (const name of ['add', 'next', 'all', 'stillsToggle', 'rippleMarkersToggle']) if (regions[name]) this.place(regions[name], this.actionsSlot);
     this._borrowLinkIcon(regions.open, 'promote', 'Open in new tab');
     this._borrowLinkIcon(regions.download, 'download', 'Download');
     this.place(regions.open, this.fullLinks);
@@ -7790,8 +7790,12 @@ export class Studio {
     const editor = this.host?.editor;
     const markers = editor?.state?.markers;
     if (!Array.isArray(markers) || !markers.length) return null;
+    const maxFrame = Math.max(0, totalFrames(editor.state) - 1);
+    const clampFrame = (frame) => Math.max(0, Math.min(maxFrame, Math.round(Number(frame) || 0)));
     const current = this.currentPlayheadFrame();
-    const sorted = [...markers].sort((a, b) => a.frame - b.frame);
+    const sorted = markers
+      .map((marker) => ({ marker, frame: clampFrame(marker.frame) }))
+      .sort((a, b) => a.frame - b.frame);
     let target = null;
     if (direction < 0) {
       for (let i = sorted.length - 1; i >= 0; i -= 1) {
@@ -7810,7 +7814,7 @@ export class Studio {
     }
     if (!target) return null;
     this.seekTimeline(target.frame);
-    return target;
+    return target.marker;
   }
 
   syncTransport() {
