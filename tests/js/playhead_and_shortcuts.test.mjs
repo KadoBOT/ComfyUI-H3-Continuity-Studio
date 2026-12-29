@@ -4026,6 +4026,165 @@ test('Grab Frame transport action: enables without In/Out range, supports access
     studio.setShortcutMode('single', { announce: false });
     assert.match(grabBtn.title, /\(Shift\+G to download PNG\)$/, 'single shortcutMode restores Shift+G in grab button tooltip');
     assert.match(studio.grabFrameDownloadItem.title, /\(Shift\+G\)$/, 'single shortcutMode restores Shift+G in Download PNG tooltip');
+
+    // 10) Frame-targeting fixes: Expanded Timeline stale hidden Viewer <video>, trimmed final clip end, and baked full_video bridges
+    {
+      const savedView = studio.view;
+      const savedBoxes = editor.state.boxes;
+      const savedBridges = editor.state.bridges;
+      const savedVideoClock = editor.videoClock;
+      const savedStatus = editor.status;
+      const savedIsClipRendered = editor.isClipRendered;
+      const savedBridgeStatusOf = editor.bridgeStatusOf;
+      const savedVideoBox = video.dataset.box;
+      const savedVideoView = video.dataset.view;
+      const savedVideoTime = video.currentTime;
+      const savedPlayhead = editor.playheadFrame;
+      try {
+        // 10a) Expanded Timeline: hidden Viewer <video> is never captured, scrubbing to unrendered clip disables Grab Frame,
+        // and scrubbing to another rendered clip extracts that clip even if hidden Viewer was on a different clip/view.
+        editor.state.boxes = [
+          { id: 'a', frames: 48, exact: true },
+          { id: 'b', frames: 48, exact: true },
+        ];
+        editor.state.bridges = [];
+        editor.videoClock = null;
+        studio.view = 'take';
+        studio.showVideo('/view?filename=take_a.mp4', { view: 'take', box: 'a' });
+        const expVideo = studio.activeVideo();
+        expVideo.readyState = 4;
+        expVideo.videoWidth = 640;
+        expVideo.videoHeight = 360;
+        editor.isClipRendered = (idx) => idx === 0;
+        assert.equal(studio._activeCaptureVideo(), expVideo, 'before expanding, Viewer <video> is capturable');
+        studio.root.classList.add('h3cx-timeline-expanded');
+
+        // Hidden Viewer <video> must not be returned by _activeCaptureVideo() when Expanded Timeline is active
+        assert.equal(studio._activeCaptureVideo(), null, 'Expanded Timeline must not capture hidden Viewer <video>');
+
+        // Scrubbing onto unrendered clip 2 disables Grab Frame instead of capturing stale clip 1 video
+        editor.playheadFrame = 60;
+        studio.syncTransport();
+        assert.equal(studio._resolveClipGrabTarget(), null, 'Expanded Timeline on unrendered clip has no clip grab target');
+        assert.equal(studio._canGrabFrame(), false, 'Expanded Timeline on unrendered clip disables Grab Frame');
+        assert.equal(grabBtn.disabled, true, 'Grab Frame button disabled on unrendered clip in Expanded Timeline');
+        const unrenderedRes = await studio.grabCurrentFrame({ mode: 'download' });
+        assert.equal(unrenderedRes, null, 'Expanded Timeline on unrendered clip must not grab stale hidden video');
+
+        // Scrubbing onto rendered clip 2 while hidden Viewer was still on clip 1 / compare view extracts clip 2
+        editor.isClipRendered = () => true;
+        studio.view = 'compare';
+        editor.playheadFrame = 60;
+        studio.syncTransport();
+        assert.equal(studio._canGrabFrame(), true, 'Expanded Timeline on rendered clip 2 enables Grab Frame');
+        const expTarget = studio._resolveClipGrabTarget();
+        assert.equal(expTarget?.box?.id, 'b', 'Expanded Timeline resolves scrubbed clip 2 regardless of hidden Viewer clip/view');
+        assert.equal(expTarget?.frame, 12, 'Expanded Timeline resolves exact clip-local frame on clip 2');
+        const beforeExpExtracts = extractedPayloads.length;
+        const expRes = await studio.grabCurrentFrame({ mode: 'download' });
+        assert.ok(expRes?.filename, 'Expanded Timeline extracts rendered clip 2 via extractPatchFrame');
+        assert.equal(extractedPayloads.length, beforeExpExtracts + 1);
+        assert.equal(extractedPayloads.at(-1).box, 'b');
+        assert.equal(extractedPayloads.at(-1).frame, 12);
+
+        studio.root.classList.remove('h3cx-timeline-expanded');
+
+        // 10b) Trimmed final clip end (globalFrame === last.end) clamps to trim_out - 1 instead of trimmed-out frame trim_out
+        editor.state.boxes = [
+          { id: 'a', frames: 48, exact: true },
+          { id: 'b', frames: 48, exact: true, trim_in: 4, trim_out: 20 },
+        ];
+        studio.view = 'full';
+        studio.showVideo('/view?filename=full.mp4', { view: 'full' });
+        const fullVideo = studio.activeVideo();
+        fullVideo.readyState = 4;
+        fullVideo.videoWidth = 640;
+        fullVideo.videoHeight = 360;
+        // Clip 1 visible = 48 ([0, 48)), Clip 2 visible = 20 - 4 = 16 ([48, 64)), so last.end = 64
+        editor.playheadFrame = 64;
+        const trimmedEndTarget = studio._resolveClipGrabTarget();
+        assert.equal(trimmedEndTarget?.box?.id, 'b', 'last.end resolves final trimmed clip');
+        assert.equal(trimmedEndTarget?.frame, 19, 'last.end clamps to trim_out - 1 (19) instead of trimmed-out frame 20');
+
+        // 10c) Baked full_video MP4 paused during an insert bridge (moves === 0) falls back to canvas capture
+        editor.state.boxes = [
+          { id: 'a', frames: 48, exact: true },
+          { id: 'b', frames: 48, exact: true },
+        ];
+        editor.state.bridges = [{ before: 'b', mode: 'insert', frames: 24 }];
+        editor.videoClock = [
+          [0, 48, 0, 1],
+          [48, 24, 48, 0],
+          [72, 48, 48, 1],
+        ];
+        fullVideo.currentTime = 56 / 24; // inside insert bridge [48, 72)
+        editor.playheadFrame = 48; // timeline holds at clip 2 start during insert bridge
+        assert.equal(studio._resolveClipGrabTarget(), null, 'baked full_video paused inside insert bridge (moves === 0) must not extract next clip base frame');
+        const beforeInsertExtracts = extractedPayloads.length;
+        const insertRes = await studio.grabCurrentFrame({ mode: 'download' });
+        assert.equal(insertRes?.source, 'canvas', 'baked full_video paused in insert bridge falls back to canvas capture');
+        assert.equal(extractedPayloads.length, beforeInsertExtracts, 'insert bridge grab must not call extractPatchFrame');
+
+        // Once video advances past the insert bridge into clip 2, clip extraction resumes
+        fullVideo.currentTime = 74 / 24; // video frame 74 -> clip 2 frame 2
+        editor.playheadFrame = 50;
+        const afterInsertTarget = studio._resolveClipGrabTarget();
+        assert.equal(afterInsertTarget?.box?.id, 'b', 'baked full_video past insert bridge resolves clip 2');
+        assert.equal(afterInsertTarget?.frame, 2, 'baked full_video past insert bridge resolves clip 2 frame 2');
+
+        // 10d) Baked full_video MP4 paused during an active edit bridge overlap window falls back to canvas capture
+        editor.videoClock = null;
+        editor.state.bridges = [{ before: 'b', mode: 'edit', left: 8, right: 8 }];
+        editor.status = {
+          ...(savedStatus || {}),
+          bridges: [{ box: 'b', status: 'done', video: { filename: 'edit_bridge_b.mp4' } }],
+        };
+        editor.bridgeStatusOf = (id) => editor.status.bridges.find((entry) => entry.box === id) ?? null;
+
+        // Overlap window is [48 - 8, 48 + 8) = [40, 56)
+        editor.playheadFrame = 44;
+        fullVideo.currentTime = 44 / 24;
+        assert.equal(studio._resolveClipGrabTarget(), null, 'baked full_video inside edit bridge left overlap falls back to canvas');
+        editor.playheadFrame = 50;
+        fullVideo.currentTime = 50 / 24;
+        assert.equal(studio._resolveClipGrabTarget(), null, 'baked full_video inside edit bridge right overlap falls back to canvas');
+        const beforeEditExtracts = extractedPayloads.length;
+        const editBridgeRes = await studio.grabCurrentFrame({ mode: 'download' });
+        assert.equal(editBridgeRes?.source, 'canvas', 'baked full_video paused in edit bridge falls back to canvas capture');
+        assert.equal(extractedPayloads.length, beforeEditExtracts, 'edit bridge grab must not call extractPatchFrame');
+
+        // Outside edit bridge window, clip extraction works normally
+        editor.playheadFrame = 39;
+        fullVideo.currentTime = 39 / 24;
+        assert.equal(studio._resolveClipGrabTarget()?.box?.id, 'a');
+        assert.equal(studio._resolveClipGrabTarget()?.frame, 39);
+        editor.playheadFrame = 56;
+        fullVideo.currentTime = 56 / 24;
+        assert.equal(studio._resolveClipGrabTarget()?.box?.id, 'b');
+        assert.equal(studio._resolveClipGrabTarget()?.frame, 8);
+
+        // Pending or bypassed edit bridge does not block clip extraction
+        editor.state.bridges = [{ before: 'b', mode: 'edit', left: 8, right: 8, bypass: true }];
+        editor.playheadFrame = 50;
+        assert.equal(studio._resolveClipGrabTarget()?.box?.id, 'b', 'bypassed edit bridge does not block clip extraction');
+        editor.state.bridges = [{ before: 'b', mode: 'edit', left: 8, right: 8 }];
+        editor.status.bridges = [{ box: 'b', status: 'pending', video: null }];
+        assert.equal(studio._resolveClipGrabTarget()?.box?.id, 'b', 'unrendered edit bridge does not block clip extraction');
+      } finally {
+        studio.root.classList.remove('h3cx-timeline-expanded');
+        studio.view = savedView;
+        editor.state.boxes = savedBoxes;
+        editor.state.bridges = savedBridges;
+        editor.videoClock = savedVideoClock;
+        editor.status = savedStatus;
+        editor.isClipRendered = savedIsClipRendered;
+        editor.bridgeStatusOf = savedBridgeStatusOf;
+        video.dataset.box = savedVideoBox;
+        video.dataset.view = savedVideoView;
+        video.currentTime = savedVideoTime;
+        editor.playheadFrame = savedPlayhead;
+      }
+    }
   } finally {
     globalThis.setTimeout = origSetTimeout;
     document.createElement = origCreateElement;

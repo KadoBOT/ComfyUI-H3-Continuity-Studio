@@ -8795,6 +8795,7 @@ export class Studio {
   }
 
   _activeCaptureVideo() {
+    if (this.isTimelineExpanded?.()) return null;
     if (this._isSequenceMounted()) {
       if (this._isSequenceOnGap()) return null;
       const video = this.sequencePlayer?._activeSlot?.() ?? null;
@@ -8811,20 +8812,90 @@ export class Studio {
     return this._isVideoReadyForCapture(video) ? video : null;
   }
 
+  _isBakedFullVideoOnBridge(editor, activeVideo, globalFrame, span, duration) {
+    const state = editor?.state;
+    const boxes = state?.boxes;
+    if (!boxes?.length) return false;
+    const hasStatusSource = typeof editor.bridgeStatusOf === 'function' || Array.isArray(editor.status?.bridges);
+    const bridgeStatusOf = (boxId) => editor.bridgeStatusOf?.(boxId)
+      ?? (Array.isArray(editor.status?.bridges)
+        ? editor.status.bridges.find((entry) => entry && entry.box === boxId) ?? null
+        : null);
+    const isBridgeActive = (br) => {
+      if (!br || !br.before || br.bypass === true) return false;
+      if (!hasStatusSource) return true;
+      const st = bridgeStatusOf(br.before);
+      const hasVideo = Boolean(st?.video?.file || st?.video?.filename || st?.video);
+      return Boolean(st && st.status === 'done' && st.edge_stale !== true && hasVideo);
+    };
+
+    if (activeVideo) {
+      let clock = Array.isArray(editor.videoClock) && editor.videoClock.length ? editor.videoClock : null;
+      if (!clock && state.bridges?.length) {
+        const activeBridges = state.bridges.filter(isBridgeActive);
+        const effectiveState = activeBridges.length === state.bridges.length
+          ? state
+          : { ...state, bridges: activeBridges };
+        clock = videoClock(effectiveState, duration);
+      }
+      if (Array.isArray(clock) && clock.length) {
+        const videoFrame = Math.max(0, (Number(activeVideo.currentTime) || 0) * FPS);
+        let matched = false;
+        for (const [videoStart, frames, , moves] of clock) {
+          if (videoFrame < videoStart + frames) {
+            matched = true;
+            if (!moves) return true;
+            break;
+          }
+        }
+        if (!matched) {
+          const lastRow = clock[clock.length - 1];
+          if (lastRow && !lastRow[3]) return true;
+        }
+      }
+    }
+
+    const bridges = Array.isArray(state.bridges) ? state.bridges : [];
+    if (!bridges.length) return false;
+    const effectiveGlobal = (span && globalFrame === span.end && span.end > span.start)
+      ? span.end - 1
+      : globalFrame;
+    for (const br of bridges) {
+      if (!br || br.mode !== 'edit' || !isBridgeActive(br)) continue;
+      const targetIdx = boxes.findIndex((b) => b.id === br.before);
+      if (targetIdx < 0) continue;
+      const prevIdx = tracks.previousIndex(state, targetIdx, true);
+      if (prevIdx == null) continue;
+      const brStatus = bridgeStatusOf(br.before);
+      const left = Math.max(0, Math.round(Number(br.left ?? brStatus?.left) || 0));
+      const right = Math.max(0, Math.round(Number(br.right ?? brStatus?.right) || 0));
+      if (left + right <= 0) continue;
+      const seamFrame = tracks.startFrame(state, br.before, duration);
+      if (effectiveGlobal >= seamFrame - left && effectiveGlobal < seamFrame + right) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   _resolveClipGrabTarget() {
-    if (this._isCompareMounted()) return null;
+    const expanded = Boolean(this.isTimelineExpanded?.());
     const view = this.view ?? 'take';
-    if (view !== 'full' && view !== 'take') return null;
-    if (view === 'full' && this._isSequenceOnGap()) return null;
     const editor = this.host?.editor;
     const boxes = editor?.state?.boxes;
     if (!boxes?.length) return null;
-    const activeVideo = this._isSequenceMounted() ? null : this.activeVideo();
-    if (activeVideo?.dataset?.view && !['full', 'take'].includes(activeVideo.dataset.view)) {
-      return null;
+    const seqMounted = !expanded && this._isSequenceMounted();
+    const activeVideo = (expanded || seqMounted) ? null : this.activeVideo();
+    if (!expanded) {
+      if (this._isCompareMounted()) return null;
+      if (view !== 'full' && view !== 'take') return null;
+      if (view === 'full' && this._isSequenceOnGap()) return null;
+      if (activeVideo?.dataset?.view && !['full', 'take'].includes(activeVideo.dataset.view)) {
+        return null;
+      }
+      if (activeVideo?.dataset?.stacked === '1') return null;
+      if (view === 'take' && editor.pickedLayer?.()) return null;
     }
-    if (activeVideo?.dataset?.stacked === '1') return null;
-    if (view === 'take' && editor.pickedLayer?.()) return null;
     const globalFrame = this.currentPlayheadFrame();
     if (!Number.isFinite(globalFrame)) return null;
     const duration = (item, i) => visibleFrames(editor.state, i);
@@ -8836,13 +8907,17 @@ export class Studio {
       if (last && globalFrame === last.end) span = last;
     }
     if (!span?.id) return null;
-    if (this._isSequenceMounted()) {
-      const seg = this.sequencePlayer?.playlist?.segments?.[this.sequencePlayer._activeIndex];
-      if (!seg || seg.kind !== 'box' || seg.boxId !== span.id) return null;
-    }
-    if (view === 'take') {
-      const displayedBoxId = activeVideo?.dataset?.box || boxes[editor.selected]?.id || null;
-      if (displayedBoxId && span.id !== displayedBoxId) return null;
+    if (!expanded) {
+      if (seqMounted) {
+        const seg = this.sequencePlayer?.playlist?.segments?.[this.sequencePlayer._activeIndex];
+        if (!seg || seg.kind !== 'box' || seg.boxId !== span.id) return null;
+      } else if (view === 'full' && this._isBakedFullVideoOnBridge(editor, activeVideo, globalFrame, span, duration)) {
+        return null;
+      }
+      if (view === 'take') {
+        const displayedBoxId = activeVideo?.dataset?.box || boxes[editor.selected]?.id || null;
+        if (displayedBoxId && span.id !== displayedBoxId) return null;
+      }
     }
     const boxIndex = boxes.findIndex((b) => b.id === span.id);
     if (boxIndex < 0 || !editor.isClipRendered?.(boxIndex)) return null;
@@ -8851,8 +8926,13 @@ export class Studio {
     const clipStart = tracks.startFrame(editor.state, box.id, duration);
     const trimIn = Number.isInteger(box.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
     const played = Math.max(1, renderedFrames(editor.state, boxIndex));
+    const trimOut = Number.isInteger(box.trim_out) && box.trim_out > 0
+      ? Math.min(played, box.trim_out)
+      : played;
+    const maxLocal = Math.max(0, trimOut - 1);
+    const minLocal = Math.min(trimIn, maxLocal);
     const rawLocal = trimIn + Math.round(globalFrame - clipStart);
-    const frame = Math.max(0, Math.min(played - 1, rawLocal));
+    const frame = Math.max(minLocal, Math.min(maxLocal, rawLocal));
     return { boxIndex, box, frame, clipNum: boxIndex + 1 };
   }
 
