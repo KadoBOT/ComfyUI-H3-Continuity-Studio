@@ -5,6 +5,7 @@ import {badge, drawLayout} from './h3c_scene_map_draw.mjs?v=7143aaa9f4a0';
 import {ensureFocusStyle} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=7372258896e8';
 import {formatUserError} from './h3c_copy.mjs?v=fd024fecd04d';
+import {createAsyncResource, renderAsyncStatus, runAsyncAction} from './h3c_async.mjs?v=1029c6edd4d5';
 
 export const HEIGHT = 640;
 const MODES = [['move', 'Move', 'Drag markers, the camera arrow or its aim ring'], ['marker', 'Add marker', 'Click the map to add a marker'],
@@ -54,6 +55,8 @@ const STYLE = `
 .h3csm-coord{width:56px}
 .h3csm-sr{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
 .h3csm-hint{color:#9aa3b2;font-size:11px}
+.h3csm-image-status{display:inline-flex;flex-wrap:wrap;align-items:center;gap:6px;color:#f3b0a8;font-size:11px}
+.h3csm-image-status[hidden]{display:none}
 .h3csm-notice{color:#e8c872;font-size:11px}
 .h3csm-notice:empty{display:none}
 .h3csm select.h3csm-image{max-width:260px}
@@ -119,11 +122,29 @@ export class SceneMapEditor {
     this.imageSelect.addEventListener('change', () => this.chooseImage(this.imageSelect.value));
     this.fileInput = el('input', {type: 'file', accept: 'image/*', hidden: true});
     this.fileInput.addEventListener('change', () => this.upload(this.fileInput.files?.[0]));
-    const upload = el('button', {type: 'button', textContent: 'Upload…', title: 'Upload a map picture to the input folder'});
-    upload.addEventListener('click', () => this.fileInput.click());
+    this.uploadButton = el('button', {type: 'button', textContent: 'Upload…', title: 'Upload a map picture to the input folder'});
+    this.uploadButton.addEventListener('click', () => {
+      if (!this.uploadButton.disabled && !this.fileInput.disabled) this.fileInput.click();
+    });
     this.sourceNote = el('span', {className: 'h3csm-hint'});
+    this.imageStatus = el('span', {className: 'h3csm-image-status', hidden: true});
+    this.imagesResource = createAsyncResource({
+      isAvailable: () => Boolean(this.api?.fetchApi),
+      unavailableError: 'Could not reach the ComfyUI server. Check that ComfyUI is running and try again.',
+      fallbackError: 'Could not load map pictures from the input folder.',
+      load: async () => {
+        const response = await this.api.fetchApi('/h3c/scene-map/images');
+        if (response?.ok === false || (typeof response?.status === 'number' && response.status >= 400)) {
+          const err = new Error(response.statusText || `HTTP ${response.status}`);
+          err.status = response.status;
+          throw err;
+        }
+        const payload = await response.json();
+        return Array.isArray(payload?.images) ? payload.images : [];
+      },
+    });
     const pictureRow = el('div', {className: 'h3csm-row'},
-      el('label', {className: 'h3csm-inline-label'}, 'Map', this.imageSelect), upload, this.fileInput, this.sourceNote);
+      el('label', {className: 'h3csm-inline-label'}, 'Map', this.imageSelect), this.uploadButton, this.fileInput, this.sourceNote, this.imageStatus);
 
     this.modeButtons = MODES.map(([mode, text, title]) => {
       const button = el('button', {type: 'button', className: 'h3csm-mode', textContent: text, title});
@@ -346,14 +367,29 @@ export class SceneMapEditor {
     return this.api.apiURL(`/view?filename=${encodeURIComponent(name)}&type=${file.type}&subfolder=${encodeURIComponent(subfolder)}`);
   }
 
-  async loadImages() {
-    let images = [];
-    try { images = (await (await this.api.fetchApi('/h3c/scene-map/images')).json()).images ?? []; } catch { images = []; }
+  async loadImages({force = true} = {}) {
+    const result = await this.imagesResource.load(undefined, {force});
     const current = this.image;
+    if (this.imagesResource.status === 'error') {
+      const preserved = current ? [el('option', {value: current, textContent: current})] : [];
+      this.imageSelect.replaceChildren(
+        el('option', {value: '', textContent: '(could not load pictures)'}),
+        ...preserved,
+      );
+      this.imageSelect.value = current;
+      renderAsyncStatus(this.imageStatus, {
+        resource: this.imagesResource,
+        showRetry: true,
+        onRetry: () => this.loadImages({force: true}),
+      });
+      return;
+    }
+    const images = Array.isArray(result) ? [...result] : [];
     if (current && !images.includes(current)) images.unshift(current);
     this.imageSelect.replaceChildren(el('option', {value: '', textContent: images.length ? '(choose a picture)' : '(no pictures in input)'}),
       ...images.map(name => el('option', {value: name, textContent: name})));
     this.imageSelect.value = current;
+    renderAsyncStatus(this.imageStatus, {message: ''});
   }
 
   // Shows a picture without reporting it back.
@@ -370,26 +406,37 @@ export class SceneMapEditor {
 
   async upload(file) {
     if (!file) return;
-    const body = new FormData();
-    body.append('image', file);
-    body.append('type', 'input');
-    body.append('subfolder', 'maps');
-    try {
-      const response = await this.api.fetchApi('/upload/image', {method: 'POST', body});
-      if (!response.ok) {
-        const err = new Error(response.statusText || '');
-        err.status = response.status;
-        throw err;
+    return runAsyncAction({
+      button: this.uploadButton,
+      busyLabel: 'Uploading…',
+      onBusyChange: (busy) => {
+        this.fileInput.disabled = busy;
+      },
+    }, async () => {
+      const body = new FormData();
+      body.append('image', file);
+      body.append('type', 'input');
+      body.append('subfolder', 'maps');
+      this.sourceNote.setAttribute?.('role', 'status');
+      this.sourceNote.textContent = 'Uploading map picture…';
+      try {
+        const response = await this.api.fetchApi('/upload/image', {method: 'POST', body});
+        if (response?.ok === false || (typeof response?.status === 'number' && response.status >= 400)) {
+          const err = new Error(response.statusText || '');
+          err.status = response.status;
+          throw err;
+        }
+        const saved = await response.json();
+        const name = saved.subfolder ? `${saved.subfolder}/${saved.name}` : saved.name;
+        this.chooseImage(name);
+        await this.loadImages({force: true});
+      } catch (error) {
+        this.sourceNote.setAttribute?.('role', 'status');
+        this.sourceNote.textContent = `Upload failed: ${formatUserError(error, 'Could not upload the map picture. Please try again.')}`;
+      } finally {
+        this.fileInput.value = '';
       }
-      const saved = await response.json();
-      const name = saved.subfolder ? `${saved.subfolder}/${saved.name}` : saved.name;
-      this.chooseImage(name);
-      await this.loadImages();
-    } catch (error) {
-      this.sourceNote.textContent = `Upload failed: ${formatUserError(error, 'Could not upload the map picture. Please try again.')}`;
-    } finally {
-      this.fileInput.value = '';
-    }
+    });
   }
 
   loadPicture() {

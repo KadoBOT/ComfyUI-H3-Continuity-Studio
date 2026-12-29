@@ -11,6 +11,7 @@ import {setAccessibleLabel,setText,syncChildren} from './h3c_dom.mjs?v=59dbfd6fe
 import {bindTablist} from './h3c_a11y.mjs?v=86429c164546';
 import {formatTriggerWordsNotice} from './h3c_timeline_sockets.mjs?v=8f12e076c7cb';
 import {PROMPT_MODE_LABELS, formatUserError} from './h3c_copy.mjs?v=fd024fecd04d';
+import {createAsyncResource, renderAsyncStatus, runAsyncAction} from './h3c_async.mjs?v=1029c6edd4d5';
 import {
   BUILTIN_PROMPT_PRESETS,
   PRESET_CATEGORIES,
@@ -150,6 +151,15 @@ export class PromptFormPanel {
     this._presets=BUILTIN_PROMPT_PRESETS.map(p=>({...p,fields:{...p.fields}}));
     this._presetsLoaded=false;this._presetsLoading=false;this._presetsOpen=false;this._presetsMode='browse';
     this._presetsScope='all';this._presetsQuery='';this._presetsError='';this._lastPresetTitle='';
+    this._deletingPresetIds=new Set();
+    this._presetsResource=createAsyncResource({
+      isAvailable:()=>Boolean(this._presetFetch()),
+      fallbackError:'Could not load workspace presets.',
+      load:async ()=>{
+        const fetchImpl=this._presetFetch();
+        return fetchPromptPresets(fetchImpl);
+      },
+    });
   }
   _isStructured(video=this.editor.video?.()) {
     return Boolean(video?.prompt_spec&&typeof video.prompt_spec==='object');
@@ -528,20 +538,26 @@ export class PromptFormPanel {
     if(this._presetsLoaded&&!force)return;
     const fetchImpl=this._presetFetch();
     if(!fetchImpl){
+      this._presetsResource.reset();
       this._presetsLoaded=true;
+      this._presetsLoading=false;
       this._renderPresetsPopover();
       return;
     }
     this._presetsLoading=true;
+    this._presetsError='';
+    this._renderPresetsPopover();
     try {
-      const data=await fetchPromptPresets(fetchImpl);
-      if(Array.isArray(data?.presets)) {
-        this._presets=data.presets;
+      const data=await this._presetsResource.load(undefined,{force:true});
+      if(this._presetsResource.status==='error') {
+        this._presetsError=this._presetsResource.errorMessage||'Could not load workspace presets.';
+      } else {
+        if(Array.isArray(data?.presets)) {
+          this._presets=data.presets;
+        }
+        this._presetsLoaded=true;
+        this._presetsError='';
       }
-      this._presetsLoaded=true;
-      this._presetsError='';
-    } catch (err) {
-      this._presetsError=formatUserError(err,'Could not load workspace presets.');
     } finally {
       this._presetsLoading=false;
       this._renderPresetsPopover();
@@ -716,8 +732,8 @@ export class PromptFormPanel {
         bar.saveStatus.hidden=true;
       }
     }
-    this._renderPresetsPopover();
     this._refreshPresets({force:mode==='browse'});
+    this._renderPresetsPopover();
     if(mode==='save') this._shell?.presetsBar?.titleInput?.focus?.();
     else this._shell?.presetsBar?.searchInput?.focus?.();
   }
@@ -741,8 +757,17 @@ export class PromptFormPanel {
     bar.browseWrap.hidden=isSave;
     bar.saveForm.hidden=!isSave;
     bar.confirmSaveBtn.disabled=readOnly;
-    setText(bar.statusEl,this._presetsError);
-    bar.statusEl.hidden=!this._presetsError;
+    if(!isSave&&this._presetsLoading) {
+      renderAsyncStatus(bar.statusEl,{message:'Loading presets…',showRetry:false});
+    } else if(this._presetsError) {
+      renderAsyncStatus(bar.statusEl,{
+        message:this._presetsError,
+        showRetry:this._presetsResource.status==='error',
+        onRetry:()=>this._refreshPresets({force:true}),
+      });
+    } else {
+      renderAsyncStatus(bar.statusEl,{message:''});
+    }
 
     for(const [scopeKey,tabBtn] of bar.scopeBtns.entries()) {
       tabBtn.setAttribute('aria-pressed',scopeKey===this._presetsScope?'true':'false');
@@ -754,13 +779,22 @@ export class PromptFormPanel {
     if(!bar)return;
     const readOnly=Boolean(this.editor?.readOnly?.length);
     const items=filterPresets(this._presets,{q:this._presetsQuery,scope:this._presetsScope});
+    const deletingIds=[...this._deletingPresetIds].sort();
     const sig=JSON.stringify([
       readOnly,
+      Boolean(this._presetsLoading),
+      deletingIds,
       items.map(p=>[p.id,p.title,p.description??'',Boolean(p.builtin),p.updated??0,p.fields??null,presetFieldBadges(p.fields)]),
     ]);
     if(sig===this._presetsListSig&&(bar.listEl.childNodes?.length??0)>0)return;
     this._presetsListSig=sig;
     bar.listEl.replaceChildren();
+    if(this._presetsLoading&&!items.length) {
+      const loadingEl=el('p','h3pf-preset-empty h3pf-preset-loading','Loading presets…');
+      loadingEl.setAttribute('role','status');
+      bar.listEl.append(loadingEl);
+      return;
+    }
     if(!items.length) {
       bar.listEl.append(el('p','h3pf-preset-empty','No matching presets.'));
       return;
@@ -783,8 +817,10 @@ export class PromptFormPanel {
       actions.append(applyBtn);
 
       if(!preset.builtin) {
-        const delBtn=button('Delete',()=>this._handleDeletePreset(livePreset()));
-        delBtn.disabled=readOnly;
+        const deleting=this._deletingPresetIds.has(presetId);
+        const delBtn=button(deleting?'Deleting…':'Delete',()=>this._handleDeletePreset(livePreset(),delBtn));
+        delBtn.disabled=readOnly||deleting;
+        if(deleting)delBtn.setAttribute('aria-busy','true');
         delBtn.title=readOnly?'Timeline is read-only':`Delete workspace preset "${preset.title}"`;
         actions.append(delBtn);
       }
@@ -865,20 +901,24 @@ export class PromptFormPanel {
       bar.confirmSaveBtn.disabled=Boolean(this.editor?.readOnly?.length);
     }
   }
-  async _handleDeletePreset(preset) {
-    if(!preset||preset.builtin||this.editor.readOnly?.length)return false;
-    try {
-      await deletePromptPreset(this._presetFetch(),preset.id);
-      this._presets=this._presets.filter(p=>p.id!==preset.id);
-      if(this._lastPresetTitle===preset.title)this._lastPresetTitle='';
-      this._presetsError='';
-      this._renderPresetsPopover();
-      return true;
-    } catch (err) {
-      this._presetsError=formatUserError(err,'Could not delete prompt preset.');
-      this._renderPresetsPopover();
-      return false;
-    }
+  async _handleDeletePreset(preset,buttonEl=null) {
+    if(!preset||preset.builtin||this.editor.readOnly?.length||this._deletingPresetIds.has(preset.id))return false;
+    return runAsyncAction({button:buttonEl,busyLabel:'Deleting…'},async ()=>{
+      this._deletingPresetIds.add(preset.id);
+      try {
+        await deletePromptPreset(this._presetFetch(),preset.id);
+        this._presets=this._presets.filter(p=>p.id!==preset.id);
+        if(this._lastPresetTitle===preset.title)this._lastPresetTitle='';
+        this._presetsError='';
+        return true;
+      } catch (err) {
+        this._presetsError=formatUserError(err,'Could not delete prompt preset.');
+        return false;
+      } finally {
+        this._deletingPresetIds.delete(preset.id);
+        this._renderPresetsPopover();
+      }
+    });
   }
   syncTriggerWords() {
     if(!this._shell)return false;

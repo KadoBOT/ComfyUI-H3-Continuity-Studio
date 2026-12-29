@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {createAsyncLock, runAsyncAction} from '../../web/h3c_async.mjs';
+import {createAsyncLock, createAsyncResource, renderAsyncStatus, runAsyncAction} from '../../web/h3c_async.mjs';
 
 function makeButton(label, {ariaLabel = null} = {}) {
   const attrs = new Map();
@@ -173,4 +173,170 @@ test('runAsyncAction coordinates mutually exclusive buttons via shared lock', as
     callsB += 1;
   });
   assert.equal(callsB, 1);
+});
+
+test('createAsyncResource manages idle/loading/ready/error states, generation checks, no error caching, and retry()', async () => {
+  const states = [];
+  const firstGate = deferred();
+  const secondGate = deferred();
+  let attempt = 0;
+
+  const resource = createAsyncResource({
+    fallbackError: 'Could not load item.',
+    onStateChange: (snap) => states.push(`${snap.status}:${snap.key ?? ''}:${snap.pendingKey ?? ''}`),
+    load: async (params) => {
+      attempt += 1;
+      if (attempt === 1) {
+        await firstGate.promise;
+        return {id: params.id, value: 'stale'};
+      }
+      if (attempt === 2) {
+        await secondGate.promise;
+        const err = new Error('Internal Server Error');
+        err.status = 500;
+        throw err;
+      }
+      return {id: params.id, value: 'fresh'};
+    },
+  });
+
+  assert.equal(resource.status, 'idle');
+  assert.equal(resource.hasLoadedKey('k1'), false);
+
+  // Start request 1, then supersede with request 2 before request 1 settles
+  const p1 = resource.load({id: 1}, {key: 'k1'});
+  assert.equal(resource.status, 'loading');
+  assert.equal(resource.isPendingKey('k1'), true);
+
+  const p2 = resource.load({id: 2}, {key: 'k2'});
+  assert.equal(resource.isPendingKey('k2'), true);
+
+  // Stale response from request 1 is ignored
+  firstGate.resolve();
+  assert.equal(await p1, undefined);
+  assert.equal(resource.status, 'loading');
+  assert.equal(resource.data, null);
+
+  // Request 2 fails -> error is formatted and NOT cached under k2
+  secondGate.resolve();
+  assert.equal(await p2, undefined);
+  assert.equal(resource.status, 'error');
+  assert.equal(resource.pendingKey, null);
+  assert.equal(resource.hasLoadedKey('k2'), false);
+  assert.equal(resource.failedKey, 'k2');
+  assert.match(resource.errorMessage, /internal error/i);
+
+  // Explicit retry() re-runs last request and recovers
+  const recovered = await resource.retry();
+  assert.deepEqual(recovered, {id: 2, value: 'fresh'});
+  assert.equal(resource.status, 'ready');
+  assert.equal(resource.hasLoadedKey('k2'), true);
+  assert.equal(resource.failedKey, null);
+  assert.equal(resource.errorMessage, '');
+
+  // Cached hit for valid loaded key k2 does not re-invoke load()
+  const cached = await resource.load({id: 2}, {key: 'k2'});
+  assert.deepEqual(cached, {id: 2, value: 'fresh'});
+  assert.equal(attempt, 3);
+  assert.ok(states.includes('loading::k1'));
+  assert.ok(states.includes('ready:k2:'));
+});
+
+test('createAsyncResource clears pending state when dependency is unavailable', async () => {
+  let available = false;
+  let calls = 0;
+  const resource = createAsyncResource({
+    isAvailable: () => available,
+    unavailableError: 'Server unavailable.',
+    load: async () => {
+      calls += 1;
+      return 'ok';
+    },
+  });
+
+  const res = await resource.load(undefined, {key: 'k1'});
+  assert.equal(res, undefined);
+  assert.equal(calls, 0);
+  assert.equal(resource.status, 'error');
+  assert.equal(resource.pendingKey, null);
+  assert.equal(resource.hasLoadedKey('k1'), false);
+  assert.equal(resource.errorMessage, 'Server unavailable.');
+
+  // Once dependency becomes available, retry() succeeds
+  available = true;
+  const retried = await resource.retry();
+  assert.equal(retried, 'ok');
+  assert.equal(calls, 1);
+  assert.equal(resource.status, 'ready');
+  assert.equal(resource.hasLoadedKey('k1'), true);
+});
+
+test('renderAsyncStatus sets role="status", formats errors, and wires a guarded Retry button', async () => {
+  const prevDoc = globalThis.document;
+  const makeNode = (tag) => {
+    const attrs = new Map();
+    const listeners = new Map();
+    const node = {
+      tagName: tag.toUpperCase(),
+      className: '',
+      textContent: '',
+      hidden: false,
+      disabled: false,
+      type: '',
+      childNodes: [],
+      setAttribute(k, v) { attrs.set(k, String(v)); },
+      getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
+      removeAttribute(k) { attrs.delete(k); },
+      addEventListener(type, fn) {
+        if (!listeners.has(type)) listeners.set(type, []);
+        listeners.get(type).push(fn);
+      },
+      replaceChildren(...children) { this.childNodes = children; },
+      click() {
+        if (this.disabled) return;
+        for (const fn of listeners.get('click') ?? []) fn({type: 'click'});
+      },
+    };
+    return node;
+  };
+  globalThis.document = {createElement: makeNode, body: makeNode('body'), activeElement: null};
+
+  try {
+    const container = makeNode('div');
+    const retryGate = deferred();
+    let retries = 0;
+    const {textEl, retryButton} = renderAsyncStatus(container, {
+      error: new TypeError('Failed to fetch'),
+      onRetry: async () => {
+        retries += 1;
+        await retryGate.promise;
+      },
+    });
+
+    assert.equal(container.getAttribute('role'), 'status');
+    assert.equal(container.hidden, false);
+    assert.match(textEl.textContent, /Could not reach the ComfyUI server/);
+    assert.ok(retryButton);
+    assert.equal(retryButton.textContent, 'Retry');
+
+    // Double-clicking Retry only triggers one retry call while in flight
+    retryButton.click();
+    retryButton.click();
+    assert.equal(retries, 1);
+    assert.equal(retryButton.disabled, true);
+    assert.equal(retryButton.getAttribute('aria-busy'), 'true');
+    assert.equal(retryButton.textContent, 'Retrying…');
+
+    retryGate.resolve();
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(retryButton.disabled, false);
+    assert.equal(retryButton.textContent, 'Retry');
+
+    // Clearing status hides the container
+    renderAsyncStatus(container, {message: ''});
+    assert.equal(container.hidden, true);
+    assert.equal(container.childNodes.length, 0);
+  } finally {
+    globalThis.document = prevDoc;
+  }
 });

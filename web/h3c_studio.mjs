@@ -24,7 +24,7 @@ import {captureFocusOrigin, focusSurface, restoreFocus} from './h3c_focus.mjs?v=
 import {bindActionButton, bindSplitter, bindTablist, createLiveAnnouncer, wireRadioGroup} from './h3c_a11y.mjs?v=86429c164546';
 import {createModalFocusManager, getActiveModalLayers} from './h3c_focus_trap.mjs?v=b350e23a78be';
 import {createConfirmDialog, openConfirmDialog} from './h3c_confirm_dialog.mjs?v=d5cb64f29666';
-import {createAsyncLock, runAsyncAction} from './h3c_async.mjs?v=39940d9948c7';
+import {createAsyncLock, createAsyncResource, renderAsyncStatus, runAsyncAction} from './h3c_async.mjs?v=1029c6edd4d5';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {StageTransport} from './h3c_transport.mjs?v=0ed64068cda1';
 import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=f5da1f4cb9df';
@@ -7238,6 +7238,10 @@ export class Studio {
     aiBox.append(el('summary', null, 'AI Backend & Settings'));
     const aiBody = el('div', 'h3cx-inputs');
     const backendNote = el('p', 'h3cx-note', 'Loading AI settings…');
+    backendNote.setAttribute('role', 'status');
+    const setBackendStatus = (options) => renderAsyncStatus(backendNote, {hiddenWhenEmpty: false, ...options});
+    const dirtyAiFields = new Set();
+    const aiSettingsLock = createAsyncLock();
     const backendRevealWrap = el('div', 'h3c-socket-callout-actions');
     const backendRevealBtn = button(
       OPTIONAL_SOCKET_COPY.text_generator.revealLabel,
@@ -7276,7 +7280,11 @@ export class Studio {
       setText(keyStatus, hasKey ? (currentHost ? `API key saved for ${currentHost}` : 'API key saved') : 'No API key saved');
       forgetKeyBtn.hidden = !hasKey;
     };
-    const forgetKeyBtn = button('Forget key', 'Remove the saved API key for this host', async () => {
+    const forgetKeyBtn = button('Forget key', 'Remove the saved API key for this host', () => runAsyncAction({
+      button: forgetKeyBtn,
+      busyLabel: 'Forgetting…',
+      lock: aiSettingsLock,
+    }, async () => {
       const baseUrl = urlInput.value.trim() || (settingsHost ? `https://${settingsHost}` : '');
       if (!baseUrl || !host.storyClient?.saveApiKey) return;
       try {
@@ -7287,9 +7295,11 @@ export class Studio {
         settingsHasKey = false;
         keyInput.value = '';
         syncKeyStatus();
-        backendNote.textContent = removedHost ? `Forgot API key for ${removedHost}.` : 'API key forgotten.';
-      } catch (err) { backendNote.textContent = err.message; }
-    });
+        setBackendStatus({message: removedHost ? `Forgot API key for ${removedHost}.` : 'API key forgotten.', showRetry: false});
+      } catch (err) {
+        setBackendStatus({error: err, fallbackError: 'Could not remove the saved API key.', showRetry: false});
+      }
+    }));
     forgetKeyBtn.hidden = true;
     const keyMeta = el('div', 'h3cx-key-meta');
     keyMeta.append(keyStatus, forgetKeyBtn);
@@ -7324,14 +7334,16 @@ export class Studio {
       const s = res.settings;
       host.setAiHttpReady?.(Boolean(s.base_url?.trim() && s.model?.trim()));
       this.syncStarterCta();
-      backendSelect.value = this._userToggledBackend ?? (s.preferred_backend || 'auto');
-      if (document.activeElement !== urlInput) urlInput.value = s.base_url || '';
-      if (document.activeElement !== modelInput) modelInput.value = s.model || '';
+      if (!dirtyAiFields.has('preferred_backend')) {
+        backendSelect.value = this._userToggledBackend ?? (s.preferred_backend || 'auto');
+      }
+      if (!dirtyAiFields.has('base_url') && document.activeElement !== urlInput) urlInput.value = s.base_url || '';
+      if (!dirtyAiFields.has('model') && document.activeElement !== modelInput) modelInput.value = s.model || '';
       const pictures = s.pictures ?? s.send_pictures;
-      picturesInput.checked = pictures !== false;
-      if (document.activeElement !== thinkingSelect) thinkingSelect.value = normalizeThinkingEffort(s.thinking);
+      if (!dirtyAiFields.has('pictures')) picturesInput.checked = pictures !== false;
+      if (!dirtyAiFields.has('thinking') && document.activeElement !== thinkingSelect) thinkingSelect.value = normalizeThinkingEffort(s.thinking);
       const savedMode = CHUNK_MEDIA_MODES.some(([id]) => id === s.chunk_media_mode) ? s.chunk_media_mode : 'auto';
-      if (document.activeElement !== chunkMediaModeSelect) chunkMediaModeSelect.value = savedMode;
+      if (!dirtyAiFields.has('chunk_media_mode') && document.activeElement !== chunkMediaModeSelect) chunkMediaModeSelect.value = savedMode;
       const route = res.chunk_media_route ?? res.media_route ?? null;
       setText(chunkMediaRouteCaption, formatMediaRouteCaption(route, chunkMediaModeSelect.value));
       this.patchInspector?.syncDefaultMediaMode?.(savedMode, route);
@@ -7340,73 +7352,160 @@ export class Studio {
       settingsHost = typeof res.host === 'string' && res.host ? res.host : this._hostFromUrl(s.base_url);
       settingsHasKey = Boolean(res.has_key);
       syncKeyStatus();
-      const chosen = this._userToggledBackend ?? res.active_backend ?? backendSelect.value;
-      backendNote.textContent = chosen === 'http' && !urlInput.value.trim()
-        ? 'API endpoint selected — enter URL and model, then click Save AI settings.'
-        : `Active backend: ${chosen === 'comfy_node' ? 'ComfyUI Generate Text node' : 'HTTP API endpoint'}`;
+      const chosen = dirtyAiFields.has('preferred_backend')
+        ? backendSelect.value
+        : (this._userToggledBackend ?? res.active_backend ?? backendSelect.value);
+      setBackendStatus({
+        message: chosen === 'http' && !urlInput.value.trim()
+          ? 'API endpoint selected — enter URL and model, then click Save AI settings.'
+          : `Active backend: ${chosen === 'comfy_node' ? 'ComfyUI Generate Text node' : 'HTTP API endpoint'}`,
+        showRetry: false,
+      });
       syncBackendReveal();
     };
 
-    urlInput.addEventListener('input', () => { syncKeyStatus(); syncBackendReveal(); });
+    urlInput.addEventListener('input', () => { dirtyAiFields.add('base_url'); syncKeyStatus(); syncBackendReveal(); });
+    urlInput.addEventListener('change', () => { dirtyAiFields.add('base_url'); syncKeyStatus(); syncBackendReveal(); });
+    modelInput.addEventListener('input', () => { dirtyAiFields.add('model'); });
+    modelInput.addEventListener('change', () => { dirtyAiFields.add('model'); });
+    picturesInput.addEventListener('change', () => { dirtyAiFields.add('pictures'); });
+    thinkingSelect.addEventListener('change', () => { dirtyAiFields.add('thinking'); });
     chunkMediaModeSelect.addEventListener('change', () => {
+      dirtyAiFields.add('chunk_media_mode');
       setText(chunkMediaRouteCaption, formatMediaRouteCaption(null, chunkMediaModeSelect.value));
     });
     backendSelect.addEventListener('change', () => {
+      dirtyAiFields.add('preferred_backend');
       this._userToggledBackend = backendSelect.value;
-      backendNote.textContent = backendSelect.value === 'http' && !urlInput.value.trim()
-        ? 'API endpoint selected — enter URL and model, then click Save AI settings.'
-        : `Selected backend: ${backendSelect.value === 'comfy_node' ? 'ComfyUI Generate Text node' : backendSelect.value === 'http' ? 'HTTP API endpoint' : 'Auto'}`;
+      setBackendStatus({
+        message: backendSelect.value === 'http' && !urlInput.value.trim()
+          ? 'API endpoint selected — enter URL and model, then click Save AI settings.'
+          : `Selected backend: ${backendSelect.value === 'comfy_node' ? 'ComfyUI Generate Text node' : backendSelect.value === 'http' ? 'HTTP API endpoint' : 'Auto'}`,
+        showRetry: false,
+      });
       syncBackendReveal();
     });
 
-    const saveAiBtn = button('Save AI settings', 'Save Studio AI settings', async () => {
+    const saveAiBtn = button('Save AI settings', 'Save Studio AI settings', () => runAsyncAction({
+      button: saveAiBtn,
+      busyLabel: 'Saving…',
+      lock: aiSettingsLock,
+    }, async () => {
+      const payload = {
+        preferred_backend: backendSelect.value,
+        base_url: urlInput.value.trim(),
+        model: modelInput.value.trim(),
+        pictures: !!picturesInput.checked,
+        thinking: thinkingSelect.value,
+        chunk_media_mode: chunkMediaModeSelect.value,
+      };
+      let saved;
       try {
-        const saved = await host.storyClient.saveSettings({
-          preferred_backend: backendSelect.value,
-          base_url: urlInput.value.trim(),
-          model: modelInput.value.trim(),
-          pictures: !!picturesInput.checked,
-          thinking: thinkingSelect.value,
-          chunk_media_mode: chunkMediaModeSelect.value,
-        });
-        if (keyInput.value.trim() && urlInput.value.trim()) {
-          const keyRes = await host.storyClient.saveApiKey(urlInput.value.trim(), keyInput.value.trim());
-          keyInput.value = '';
-          if (Array.isArray(keyRes?.hosts)) savedHosts = [...keyRes.hosts];
-        }
-        if (host.storyClient?.loadSettings) {
-          const fresh = await host.storyClient.loadSettings({
-            project_id: host.projectStore?.projectId || undefined,
-            timeline_id: host.node?.id != null ? String(host.node.id) : undefined,
-          }).catch(() => saved);
-          applyAiResponse(fresh);
+        saved = await host.storyClient.saveSettings(payload);
+      } catch (err) {
+        setBackendStatus({error: err, fallbackError: 'Could not save AI settings.', showRetry: false});
+        return;
+      }
+
+      dirtyAiFields.clear();
+      this._userToggledBackend = null;
+      const reconcileSaved = (response) => {
+        if (response?.settings) {
+          applyAiResponse(response);
+          aiSettingsResource.setData(response);
         } else {
-          host.setAiHttpReady?.(Boolean((saved?.settings?.base_url ?? urlInput.value).trim() && (saved?.settings?.model ?? modelInput.value).trim()));
+          host.setAiHttpReady?.(Boolean(payload.base_url && payload.model));
           this.syncStarterCta();
           syncKeyStatus();
         }
-        backendNote.textContent = 'AI settings saved.';
-      } catch (err) { backendNote.textContent = err.message; }
-    });
+      };
+
+      const trimmedKey = keyInput.value.trim();
+      if (trimmedKey && payload.base_url) {
+        try {
+          const keyRes = await host.storyClient.saveApiKey(payload.base_url, trimmedKey);
+          keyInput.value = '';
+          if (Array.isArray(keyRes?.hosts)) savedHosts = [...keyRes.hosts];
+        } catch (keyErr) {
+          if (host.storyClient?.loadSettings) {
+            const fresh = await host.storyClient.loadSettings({
+              project_id: host.projectStore?.projectId || undefined,
+              timeline_id: host.node?.id != null ? String(host.node.id) : undefined,
+            }).catch(() => saved);
+            reconcileSaved(fresh);
+          } else {
+            reconcileSaved(saved);
+          }
+          setBackendStatus({
+            message: `AI settings saved, but the API key could not be saved: ${formatUserError(keyErr, 'Please try again.')}`,
+            showRetry: false,
+          });
+          return;
+        }
+      }
+
+      if (host.storyClient?.loadSettings) {
+        const fresh = await host.storyClient.loadSettings({
+          project_id: host.projectStore?.projectId || undefined,
+          timeline_id: host.node?.id != null ? String(host.node.id) : undefined,
+        }).catch(() => saved);
+        reconcileSaved(fresh);
+      } else {
+        reconcileSaved(saved);
+      }
+      setBackendStatus({message: 'AI settings saved.', showRetry: false});
+    }));
     aiBody.append(backendNote, backendRevealWrap, backendSelect, urlInput, modelInput, keyInput, keyMeta, aiOptions, chunkMediaField, chunkMediaRouteCaption, saveAiBtn);
     aiBox.append(aiBody);
 
     form.append(premiseSection, pacingSection, directionSection, aiBox);
     this.storyPage.replaceChildren(form);
 
-    const reloadAiSettings = () => {
-      host.storyClient?.loadSettings?.({
+    const aiSettingsResource = createAsyncResource({
+      isAvailable: () => typeof host.storyClient?.loadSettings === 'function',
+      fallbackError: 'Could not load AI settings.',
+      load: async () => host.storyClient?.loadSettings?.({
         project_id: host.projectStore?.projectId || undefined,
         timeline_id: host.node?.id != null ? String(host.node.id) : undefined,
-      }).then((res) => applyAiResponse(res))
-        .catch(() => {
-          backendNote.textContent = formatUnwiredSocketGuidance('text_generator', 'storyBackendFallback');
-          syncBackendReveal();
+      }),
+    });
+
+    const reloadAiSettings = ({force = false} = {}) => {
+      if (typeof host.storyClient?.loadSettings !== 'function') {
+        aiSettingsResource.reset();
+        setBackendStatus({
+          message: formatUnwiredSocketGuidance('text_generator', 'storyBackendFallback'),
+          showRetry: false,
         });
+        syncBackendReveal();
+        return Promise.resolve(undefined);
+      }
+      setBackendStatus({message: 'Loading AI settings…', showRetry: false});
+      return aiSettingsResource.load(undefined, {force: true}).then((res) => {
+        if (host !== this.host) return undefined;
+        if (aiSettingsResource.status === 'error') {
+          setBackendStatus({
+            prefix: 'Could not load AI settings: ',
+            resource: aiSettingsResource,
+            showRetry: true,
+            onRetry: () => reloadAiSettings({force}),
+          });
+          syncBackendReveal();
+          return undefined;
+        }
+        if (res) {
+          if (force) {
+            dirtyAiFields.clear();
+            this._userToggledBackend = null;
+          }
+          applyAiResponse(res);
+        }
+        return res;
+      });
     };
     this._storyAiControls = {
       backendSelect, urlInput, modelInput, keyInput, picturesInput, thinkingSelect,
-      chunkMediaModeSelect, chunkMediaRouteCaption, forgetKeyBtn, keyStatus, backendNote,
+      chunkMediaModeSelect, chunkMediaRouteCaption, forgetKeyBtn, saveAiBtn, keyStatus, backendNote,
       backendRevealWrap, backendRevealBtn, syncBackendReveal,
       templateEl, visualStyleInput, existingModeSelect, autoCastInput,
       syncDurationUI, syncFormatPills, syncActionButtons,
@@ -7414,6 +7513,7 @@ export class Studio {
       readStoryOptions,
       runAction,
       reload: reloadAiSettings,
+      aiSettingsResource,
     };
     reloadAiSettings();
 
