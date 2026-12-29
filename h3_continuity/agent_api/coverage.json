@@ -286,7 +286,8 @@
       "tools": [
         "h3_timeline_build_video",
         "h3_export_stems",
-        "h3_export_interchange"
+        "h3_export_interchange",
+        "h3_export_subtitles"
       ]
     },
     "POST /h3c/api/v1/projects/{project_id}/jobs": {
@@ -512,6 +513,13 @@
         "h3_stills_prepare"
       ]
     },
+    "POST /h3c/stills/prepare-batch": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_stills_generate_batch"
+      ],
+      "reason": "Batch still preparation endpoint used by h3_stills_generate_batch to prepare multiple storyboard stills in one request."
+    },
     "POST /h3c/stills/result": {
       "status": "mcp_covered",
       "tools": [
@@ -686,6 +694,12 @@
       "status": "mcp_covered",
       "tools": [
         "h3_export_stems"
+      ]
+    },
+    "POST /h3c/timeline/export/subtitles": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_export_subtitles"
       ]
     },
     "POST /h3c/timeline/takes/delete": {
@@ -1153,7 +1167,8 @@
       "tools": [
         "h3_timeline_build_video",
         "h3_export_stems",
-        "h3_export_interchange"
+        "h3_export_interchange",
+        "h3_export_subtitles"
       ],
       "source": "docs/TIMELINE-FULL-VIDEO.md"
     },
