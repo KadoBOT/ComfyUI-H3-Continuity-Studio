@@ -145,13 +145,9 @@ def _source_hashes(document, row, slots, body, *, parsed=None):
     return {slot:hashes.get(slot) for slot in slots}
 
 
-def _look_from(entity, position, index):
-    chosen, start = None, -1
-    for look in entity['looks']:
-        at = position.get(look['from'])
-        if at is not None and start < at <= index:
-            chosen, start = look['from'], at
-    return chosen
+def _look_from(entity, ids, index, *, position=None, scope=None):
+    look = story_bible.look_at(entity, ids, index, position=position, scope=scope)
+    return entity['looks'][look - 1]['from'] if look else None
 
 
 def catalog(document, body=None, *, parsed=None):
@@ -160,6 +156,7 @@ def catalog(document, body=None, *, parsed=None):
     boxes = document.get('boxes', [])
     ids = [box['id'] for box in boxes]
     position = {box_id: idx for idx, box_id in enumerate(ids)}
+    scope = story_bible.track_scope(document)
     entities = story_bible.entities(document['bible']) if document.get('bible') else []
     disabled = set(document.get('disabled_refs', []))
     box_used = []
@@ -171,7 +168,7 @@ def catalog(document, body=None, *, parsed=None):
         category = {'character':'cast', 'place':'locations', 'prop':'props'}[entity['kind']]
         eid = entity['id']
         visible = [i for i, used in enumerate(box_used) if eid in used]
-        look_starts = {i: _look_from(entity, position, i) for i in visible}
+        look_starts = {i: _look_from(entity, ids, i, position=position, scope=scope) for i in visible}
         versions = [(None, entity), *[(look['from'],look) for look in entity['looks']]]
         for start,version in versions:
             key = 'entity:' + eid + (':look:' + start if start else '')
@@ -605,6 +602,7 @@ def _native_prompt_map(parsed):
     disabled = set(parsed.disabled_refs)
     ids = [box.id for box in parsed.boxes]
     position = {box_id: idx for idx, box_id in enumerate(ids)}
+    scope = story_bible.track_scope(parsed)
     entities = story_bible.entities(parsed.bible) if parsed.bible else []
     box_used = []
     for i, box in enumerate(parsed.boxes):
@@ -629,7 +627,7 @@ def _native_prompt_map(parsed):
         category = {'character': 'cast', 'place': 'locations', 'prop': 'props'}[entity['kind']]
         eid = entity['id']
         visible = [i for i, used in enumerate(box_used) if eid in used]
-        look_starts = {i: _look_from(entity, position, i) for i in visible}
+        look_starts = {i: _look_from(entity, ids, i, position=position, scope=scope) for i in visible}
         versions = [(None, entity), *[(look['from'], look) for look in entity['looks']]]
         for start, _ in versions:
             key = 'entity:' + eid + (':look:' + start if start else '')

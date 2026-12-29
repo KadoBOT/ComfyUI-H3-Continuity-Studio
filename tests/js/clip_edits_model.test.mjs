@@ -501,19 +501,26 @@ test('promotePatchToClip splits host clip cleanly into before/middle/after stand
   tracks.validate(state);
 });
 
-test('markers CRUD maintains sorted order and clip-edits-1 feature requirement', () => {
+test('markers CRUD maintains sorted order, optional notes, and clip-edits-1 feature requirement', () => {
   const state = model.parseState(makeDoc([{ id: 'a', frames: 124, cut: true, prompt: 'A', seed: 1 }]));
-  const m2 = model.addMarker(state, 96, 'End beat');
+  const m2 = model.addMarker(state, 96, 'End beat', model.DEFAULT_MARKER_COLOR, '  Hold lighting  ');
   const m1 = model.addMarker(state, 24, 'Intro', '#F0C674');
   assert.deepEqual(state.markers.map((m) => m.frame), [24, 96]);
   assert.equal(m2.color, '#4EA1F3');
+  assert.equal(m2.notes, 'Hold lighting');
+  assert.equal('notes' in m1, false, 'empty notes omitted for backward compatibility');
   assert.ok(model.requiredFeatures(state).includes('clip-edits-1'));
 
-  model.updateMarker(state, m1.id, { frame: 110, label: 'Moved' });
-  assert.deepEqual(state.markers.map((m) => [m.id, m.frame, m.label]), [
-    [m2.id, 96, 'End beat'],
-    [m1.id, 110, 'Moved'],
+  model.updateMarker(state, m1.id, { frame: 110, label: 'Moved', notes: 'Cue music swell' });
+  model.updateMarker(state, m2.id, { notes: '   ' });
+  assert.deepEqual(state.markers.map((m) => [m.id, m.frame, m.label, m.notes ?? null]), [
+    [m2.id, 96, 'End beat', null],
+    [m1.id, 110, 'Moved', 'Cue music swell'],
   ]);
+  assert.equal('notes' in m2, false, 'clearing notes removes the key');
+
+  const roundTripped = model.parseState(model.serialize(state));
+  assert.deepEqual(roundTripped.markers, state.markers);
 
   assert.equal(model.removeMarker(state, m1.id), true);
   assert.equal(model.removeMarker(state, m2.id), true);

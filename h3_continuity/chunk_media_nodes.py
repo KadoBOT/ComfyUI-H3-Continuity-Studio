@@ -14,6 +14,7 @@ from safetensors import safe_open
 from . import media, nodes as continuity, store, timing, validation
 
 DEFAULT_AUDIO_SAMPLE_RATE = 32000
+_UNSET = object()
 
 
 def validate_relative_media_path(rel_path: str, *, label: str = "file") -> str:
@@ -171,20 +172,23 @@ class H3C_ChunkMediaSource(io.ComfyNode):
     @classmethod
     def fingerprint_inputs(
         cls,
-        sequence,
-        video_file,
-        start_frame,
-        end_frame,
-        audio_file="",
-        fps=timing.FPS,
-        max_audio_seconds=0.0,
+        sequence=None,
+        video_file=None,
+        start_frame=None,
+        end_frame=None,
+        audio_file=_UNSET,
+        fps=None,
+        max_audio_seconds=None,
+        **kwargs,
     ):
+        if sequence is None or video_file is None or audio_file is None:
+            return float("nan")
         try:
             video_path = resolve_sequence_media_path(sequence, video_file, label="video_file")
             video_stat = os.stat(video_path)
             video_stamp = (video_stat.st_mtime_ns, video_stat.st_size)
             audio_stamp = None
-            raw_audio = "" if audio_file is None else str(audio_file)
+            raw_audio = "" if audio_file is _UNSET else str(audio_file)
             if raw_audio.strip():
                 audio_path = resolve_sequence_media_path(sequence, raw_audio, label="audio_file")
                 audio_stat = os.stat(audio_path)
