@@ -964,6 +964,192 @@ class ProtectionSpatialMaskPerfTests(unittest.TestCase):
         ).masked_select(frozen_b2)
         self.assertTrue(torch.equal(res_b2.tensors[0][:, :, ctx_tok:total_tok].masked_select(frozen_b2), expected_b2))
 
+    def test_sample_finally_clears_spatial_device_caches_on_return_and_exception(self):
+        import types
+        import torch
+        import comfy.model_base
+        import comfy.patcher_extension as pe
+        import comfy.sampler_helpers
+        import comfy.utils
+        from comfy.nested_tensor import NestedTensor
+
+        torch.manual_seed(67)
+        ctx_tok, gen_tok, h, w = 1, 6, 4, 4
+        total_tok = ctx_tok + gen_tok
+        frames = timing.frames_for_tokens(total_tok)
+        ticks = timing.ticks_for_frames(frames)
+
+        class _FakeFormat:
+            def process_in(self, t):
+                return t * 0.5 + 0.1
+
+            def process_out(self, t):
+                return (t - 0.1) * 2.0
+
+        class _FakeCore(comfy.model_base.MiniMaxH3):
+            def __init__(self):
+                if isinstance(self, torch.nn.Module):
+                    torch.nn.Module.__init__(self)
+                self.latent_format = _FakeFormat()
+                self.diffusion_model = types.SimpleNamespace(blocks=[])
+
+            def _denoise_mask_values(self, denoise_mask, latent_shapes):
+                return {}
+
+            def audio_scale(self):
+                return 1.0
+
+            def process_latent_out(self, t):
+                return t
+
+        class _FakePatcher:
+            def __init__(self, core, options=None):
+                self.model = core
+                self.model_options = dict(options or {})
+                self.evaluate_fn = None
+                self.post_cfg_fn = None
+
+            def clone(self):
+                return _FakePatcher(self.model, copy.deepcopy(self.model_options))
+
+            def set_model_unet_function_wrapper(self, fn):
+                self.evaluate_fn = fn
+
+            def set_model_sampler_post_cfg_function(self, fn, disable_cfg1_optimization=False):
+                self.post_cfg_fn = fn
+
+        class _FakeSegment:
+            def __init__(self):
+                self.frames = frames
+                self.latent_size = (h, w)
+                self.ending_video = None
+                self.carried_audio = None
+                self.ending_audio = None
+                self.protection_source = {"same_shot": True, "has_spatial_mask": True}
+                self.timeline = {"has_spatial_mask": True}
+
+        video = torch.randn((1, 24, total_tok, h, w), dtype=torch.float32)
+        audio = torch.randn((1, 32, 2, ticks), dtype=torch.float32)
+        video_mask = torch.zeros((1, 1, total_tok, h, w), dtype=torch.float32)
+        video_mask[:, :, ctx_tok:, :, w // 2 :] = 1.0
+        audio_mask = torch.ones((1, 1, 1, ticks), dtype=torch.float32)
+        prepared = {
+            "samples": NestedTensor((video, audio)),
+            "noise_mask": NestedTensor((video_mask, audio_mask)),
+        }
+        originals = video[:, :, :ctx_tok].clone()
+        capstone = torch.randn((1, 24, 6, h, w), dtype=torch.float32) * 0.4 + 0.2
+        descriptor = {"method": protection.METHOD, "source_stamp": [1, 2]}
+        core = _FakeCore()
+        base_model = _FakePatcher(core)
+        seg = _FakeSegment()
+
+        captured_sample = {}
+        orig_add_wrapper = pe.add_wrapper_with_key
+
+        def spy_add_wrapper(wrapper_type, key, wrapper, model_options, is_model_options=False):
+            if wrapper_type == pe.WrappersMP.OUTER_SAMPLE and key == protection.METHOD:
+                captured_sample["fn"] = wrapper
+            return orig_add_wrapper(wrapper_type, key, wrapper, model_options, is_model_options=is_model_options)
+
+        with mock.patch.object(pe, "add_wrapper_with_key", side_effect=spy_add_wrapper):
+            patched, receipt = protection.patch_model(
+                base_model,
+                prepared,
+                seg,
+                originals,
+                capstone,
+                descriptor,
+                strength=0.7,
+                mode="photometric",
+            )
+
+        sample_fn = captured_sample["fn"]
+        expected_samples, expected_shapes = comfy.utils.pack_latents(prepared["samples"].tensors)
+        expected_mask = comfy.utils.pack_latents([
+            comfy.sampler_helpers.prepare_mask(mask, shape, torch.device("cpu"))
+            for mask, shape in zip(prepared["noise_mask"].tensors, expected_shapes)
+        ])[0].float()
+        sigmas = torch.tensor([1.0, 0.5, 0.0], dtype=torch.float32)
+
+        mask_caches = []
+        base_caches = []
+        seen_base_internals = set()
+        orig_mask_on_dev = protection._spatial_mask_on_device
+        orig_base_on_dev = protection._spatial_base_on_device
+
+        def spy_mask_on_dev(spatial_mask, ctx_tok, gen_end, target, cache):
+            if cache is not None and cache not in mask_caches:
+                mask_caches.append(cache)
+            return orig_mask_on_dev(spatial_mask, ctx_tok, gen_end, target, cache)
+
+        def spy_base_on_dev(spatial_base, ctx_tok, gen_end, target, core_arg, *, internal=False, cache=None):
+            if cache is not None and cache not in base_caches:
+                base_caches.append(cache)
+            seen_base_internals.add(bool(internal))
+            return orig_base_on_dev(
+                spatial_base, ctx_tok, gen_end, target, core_arg, internal=internal, cache=cache
+            )
+
+        def make_executor(*, should_raise=False):
+            def _exec(noise, latent_image, sampler, sigmas_arg, denoise_mask, callback, disable_pbar, seed, latent_shapes=None):
+                patched.evaluate_fn(
+                    lambda inp, ts, **c: inp,
+                    {
+                        "input": latent_image,
+                        "timestep": torch.tensor([1.0]),
+                        "c": {"latent_shapes": latent_shapes, "transformer_options": {}},
+                    },
+                )
+                patched.post_cfg_fn({"denoised": latent_image, "sigma": torch.tensor([1.0]), "model": core})
+                callback(0, latent_image, latent_image, 2)
+                self.assertEqual(len(mask_caches), 1)
+                self.assertEqual(len(base_caches), 1)
+                self.assertGreater(len(mask_caches[0]), 0)
+                self.assertGreater(len(base_caches[0]), 0)
+                if should_raise:
+                    raise RuntimeError("simulated sampler failure")
+                return latent_image.clone()
+
+            _exec.class_obj = types.SimpleNamespace(model_options={})
+            return _exec
+
+        with mock.patch.object(protection, "_current_source"), \
+             mock.patch.object(protection, "_spatial_mask_on_device", side_effect=spy_mask_on_dev), \
+             mock.patch.object(protection, "_spatial_base_on_device", side_effect=spy_base_on_dev):
+            # 1. Normal return must clear both spatial device caches in finally:.
+            out = sample_fn(
+                make_executor(should_raise=False),
+                torch.zeros_like(expected_samples),
+                expected_samples,
+                None,
+                sigmas,
+                denoise_mask=expected_mask,
+                seed=7,
+                latent_shapes=expected_shapes,
+            )
+            self.assertIsNotNone(out)
+            self.assertTrue(receipt.complete)
+            self.assertEqual(seen_base_internals, {True, False})
+            self.assertEqual(mask_caches[0], {})
+            self.assertEqual(base_caches[0], {})
+
+            # 2. Exception during sampling must also clear both spatial device caches in finally:.
+            with self.assertRaisesRegex(RuntimeError, "simulated sampler failure"):
+                sample_fn(
+                    make_executor(should_raise=True),
+                    torch.zeros_like(expected_samples),
+                    expected_samples,
+                    None,
+                    sigmas,
+                    denoise_mask=expected_mask,
+                    seed=7,
+                    latent_shapes=expected_shapes,
+                )
+            self.assertFalse(receipt.complete)
+            self.assertEqual(mask_caches[0], {})
+            self.assertEqual(base_caches[0], {})
+
 
 if __name__ == "__main__":
     unittest.main()

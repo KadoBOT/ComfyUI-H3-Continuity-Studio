@@ -1790,6 +1790,8 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
             dev_stats_cache.clear()
             dev_tail_cache.clear()
             dev_end_cache.clear()
+            dev_spatial_mask_cache.clear()
+            dev_spatial_base_cache.clear()
             receipt.lock.release()
 
     if clean_prefix_cpu is not None:
