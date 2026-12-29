@@ -333,6 +333,40 @@ def assets_for(assets, line, workflow, inputs, ui, context=39):
         if not isinstance(asset.get("bindings"), list) or not asset["bindings"]:
             fail(path + ".bindings", "must contain at least one explicit destination")
     destinations = set()
+    collection_indexes = {}
+
+    def indexed_unique(collection_name, key, value, path):
+        cache_key = (collection_name, key)
+        if cache_key not in collection_indexes:
+            items = line.get(collection_name, [])
+            if not isinstance(items, list):
+                collection_indexes[cache_key] = None
+            else:
+                by_key = {}
+                unhashable = []
+                for idx, item in enumerate(items):
+                    if not isinstance(item, dict):
+                        continue
+                    item_key = item.get(key)
+                    try:
+                        by_key.setdefault(item_key, []).append((idx, item))
+                    except TypeError:
+                        unhashable.append((idx, item))
+                collection_indexes[cache_key] = (by_key, unhashable)
+        index_entry = collection_indexes[cache_key]
+        if index_entry is None:
+            fail(path, "selector collection must be a list")
+        by_key, unhashable = index_entry
+        try:
+            matches = by_key.get(value, ())
+        except TypeError:
+            matches = [entry for entry in unhashable if entry[1].get(key) == value]
+        if len(matches) != 1:
+            fail(path, f"selector must identify one unique {key}: {value!r}")
+        return matches[0]
+
+    parsed_line = None
+    candidate_index = None
     for i, asset in enumerate(assets):
         file = asset["file"]
         for j, binding in enumerate(asset["bindings"]):
@@ -355,15 +389,16 @@ def assets_for(assets, line, workflow, inputs, ui, context=39):
                 target, key, identity = node["inputs"], field, (kind, source, field)
                 value = "/".join(part for part in (file["subfolder"], file["filename"]) if part) + f" [{file['type']}]"
             elif kind in ("audio_clip", "voice_clip"):
-                target = unique(line.get("audio_clips" if kind == "audio_clip" else "voice_clips", []), "slot", binding.get("slot"), path)
+                collection = "audio_clips" if kind == "audio_clip" else "voice_clips"
+                _, target = indexed_unique(collection, "slot", binding.get("slot"), path)
                 key, identity, value = "file", (kind, binding.get("slot")), copy.deepcopy(file)
             elif kind == "plate":
                 checked(path, rules.preview_file, file)
-                target = unique(line.get("plates", []), "id", binding.get("id"), path)
+                _, target = indexed_unique("plates", "id", binding.get("id"), path)
                 key, identity, value = "image", (kind, binding.get("id")), copy.deepcopy(file)
             elif kind == "guide":
                 checked(path, rules.preview_file, file)
-                box = unique(line.get("boxes", []), "id", binding.get("box"), path)
+                box_index, box = indexed_unique("boxes", "id", binding.get("box"), path)
                 if 'target' in binding:
                     if 'shot' in binding:
                         fail(path, 'guide binding must choose target or legacy shot')
@@ -380,9 +415,9 @@ def assets_for(assets, line, workflow, inputs, ui, context=39):
                     target = unique(box.get("previews", []), "shot", binding["shot"], path)
                     selected = {'kind': 'first'} if binding['shot'] == 1 else {'kind': 'shot', 'shot': binding['shot']}
                 if selected['kind'] == 'last':
-                    index = line['boxes'].index(box)
-                    parsed = checked(path, rules.parse, compact(line))
-                    frames, carried = checked(path, rules.box_length, parsed, index, context)
+                    if parsed_line is None:
+                        parsed_line = checked(path, rules.parse, compact(line))
+                    frames, carried = checked(path, rules.box_length, parsed_line, box_index, context)
                     if frames - (0 if carried else 1) == 0:
                         selected = {'kind': 'first'}
                 key, identity, value = "guide", (kind, binding.get("box"), compact(selected)), copy.deepcopy(file)
@@ -395,14 +430,28 @@ def assets_for(assets, line, workflow, inputs, ui, context=39):
                 if identity in destinations:
                     fail(path, 'duplicate destination write')
                 destinations.add(identity)
-                images = [image for box in line.get('boxes', []) for preview in box.get('previews', [])
-                          for image in preview.get('images', [])]
-                images += [image for receipt in line.get('still_requests', []) for image in receipt.get('images', [])]
-                preparation = line.get('reference_preparation') or {}
-                images += [image for asset in preparation.get('assets', []) for image in asset.get('candidates', [])]
-                images += [image for receipt in preparation.get('requests', []) for image in receipt.get('images', [])]
-                matches = [image for image in images if isinstance(image, dict) and all(
-                    image.get(field) == binding[field] for field in ('request_id', 'prompt_id', 'batch_index'))]
+                if candidate_index is None:
+                    candidate_index = {}
+                    preparation = line.get('reference_preparation') or {}
+                    image_groups = (
+                        (image for box in line.get('boxes', []) for preview in box.get('previews', [])
+                         for image in preview.get('images', [])),
+                        (image for receipt in line.get('still_requests', []) for image in receipt.get('images', [])),
+                        (image for ref_asset in preparation.get('assets', []) for image in ref_asset.get('candidates', [])),
+                        (image for receipt in preparation.get('requests', []) for image in receipt.get('images', [])),
+                    )
+                    for group in image_groups:
+                        for image in group:
+                            if not isinstance(image, dict):
+                                continue
+                            req_id = image.get('request_id')
+                            prompt_id = image.get('prompt_id')
+                            batch_index = image.get('batch_index')
+                            if (isinstance(req_id, str) and req_id
+                                    and isinstance(prompt_id, str) and prompt_id
+                                    and isinstance(batch_index, (int, float))):
+                                candidate_index.setdefault((req_id, prompt_id, batch_index), []).append(image)
+                matches = candidate_index.get((binding['request_id'], binding['prompt_id'], binding['batch_index']))
                 if not matches:
                     fail(path, 'candidate must identify saved preview or receipt metadata')
                 for image in matches:
