@@ -157,6 +157,7 @@ test('Visual memory inspector surfaces box@frame sources, continuation posture w
   };
   const editor = makeEditor(model.doc);
   editor.select(2);
+  editor.setTab('box');
   const sourcesHint = findAll(editor.memoryEl, (node) => node.classList?.contains?.('h3ct-memory-sources'))[0];
   assert.ok(sourcesHint);
   assert.match(sourcesHint.textContent, /b001@0/);
