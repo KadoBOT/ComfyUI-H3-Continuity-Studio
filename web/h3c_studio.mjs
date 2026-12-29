@@ -7,7 +7,7 @@ import {rememberDisclosures} from './h3c_switch_section.mjs?v=04e3bb4043b7';
 // closes, opens another Timeline or the Timeline's Story changes. Its Story page edits the Story node's inputs.
 import { estimateRemainingMs, formatDuration, liveBadge, progressText, watchStatus } from './h3c_render_watch.mjs?v=e592a2b8749a';
 import { isBatchActive, isBatchNotice, isBatchPaused, isBatchPausedOnError, isBatchRecoverable } from './h3c_batch_client.mjs?v=f49f78d53758';
-import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=284e0da16735';
+import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=e1006644319d';
 import { templateRow } from './h3c_templates.mjs?v=f06546885f92';
 import { ideaImagesRow } from './h3c_idea_images.mjs?v=b10b65eca288';
 import { formatCastChanges } from './h3c_story_client.mjs?v=55d9da64a690';
@@ -551,6 +551,10 @@ const CSS = `
 .h3cx-studio .h3cx-undo-toast-action:hover:not(:disabled) { background:#282a2e; color:#d8e2ff; border-color:#424754; }
 .h3cx-studio .h3cx-undo-toast-action:focus-visible { outline:2px solid #8fbcff; outline-offset:1px; }
 .h3cx-undo-toast-dismiss { margin-left:0; }
+.h3cx-error-toast { flex:0 0 auto; display:flex; align-items:center; gap:10px; flex-wrap:nowrap; padding:7px 12px; background:#351f23; color:#ffd8d4; border:1px solid #8a454d; font-size:12px; }
+.h3cx-error-toast[hidden] { display:none !important; }
+.h3cx-error-toast-text { flex:1 1 auto; min-width:0; color:#ffd8d4; overflow-wrap:anywhere; }
+.h3cx-error-toast-dismiss { margin-left:0; }
 .h3cx-notice { flex:0 0 auto; padding:0 10px; }
 .h3cx-notice > .h3ct-hint { margin:6px 0; }
 .h3cx-continuous-bar { display:flex; align-items:center; gap:8px; flex-wrap:wrap; padding:4px 10px; font-size:12px; color:#dfe6f2; }
@@ -1267,8 +1271,16 @@ export class Studio {
     this.dismissBatchButton = button('Dismiss', 'Dismiss this batch warning',
       () => this.host?.dismissBatchNotice?.(), 'h3cx-dismiss-batch');
     this.dismissBatchButton.hidden = true;
-    this.retryClipButton = button('Retry', 'Retry the failed single-clip render',
-      () => this.host?.retrySingleClipFailure?.()?.catch?.(() => {}), 'h3ct-primary h3cx-retry-clip');
+    this.retryClipButton = button('Retry', 'Retry the failed single-clip render', () => (
+      runAsyncAction({ button: this.retryClipButton, busyLabel: 'Retrying…' }, async () => {
+        this.hideErrorNotice();
+        try {
+          await this.host?.retrySingleClipFailure?.();
+        } catch (error) {
+          this._showRecoveryError('Could not retry render', error);
+        }
+      })
+    ), 'h3ct-primary h3cx-retry-clip');
     this.retryClipButton.hidden = true;
     this.dismissClipButton = button('Dismiss', 'Dismiss this render error',
       () => this.host?.dismissSingleClipFailure?.(), 'h3cx-dismiss-clip');
@@ -1367,16 +1379,22 @@ export class Studio {
     this._preflightLock.subscribe(syncPreflightBusy);
     this.preflightRetryBtn = button('Re-check & Render', 'Refresh installed ComfyUI models and retry rendering', () => (
       runAsyncAction({ button: this.preflightRetryBtn, busyLabel: 'Checking…', lock: this._preflightLock }, async () => {
+        this.hideErrorNotice();
         try {
           await this.host?.recheckModelPreflight?.({ retry: true });
-        } catch {}
+        } catch (error) {
+          this._showRecoveryError('Could not queue render', error);
+        }
       })
     ), 'h3ct-primary h3cx-preflight-retry');
     this.preflightRefreshBtn = button('Refresh models', 'Refresh installed ComfyUI model metadata', () => (
       runAsyncAction({ button: this.preflightRefreshBtn, busyLabel: 'Checking…', lock: this._preflightLock }, async () => {
+        this.hideErrorNotice();
         try {
           await this.host?.recheckModelPreflight?.({ retry: false });
-        } catch {}
+        } catch (error) {
+          this._showRecoveryError('Could not refresh models', error);
+        }
       }).finally(() => {
         if (this.preflightRefreshBtn && this.preflightBanner && !this.preflightBanner.hidden) {
           setText(this.preflightRefreshBtn, this.preflightBanner.classList.contains('is-warn') ? 'Re-check' : 'Refresh models');
@@ -1385,9 +1403,12 @@ export class Studio {
     ), 'h3cx-preflight-refresh');
     this.preflightProceedBtn = button('Proceed anyway', 'Queue the render without model preflight validation', () => (
       runAsyncAction({ button: this.preflightProceedBtn, busyLabel: 'Queueing…', lock: this._preflightLock }, async () => {
+        this.hideErrorNotice();
         try {
           await this.host?.proceedWithoutModelPreflight?.();
-        } catch {}
+        } catch (error) {
+          this._showRecoveryError('Could not queue render', error);
+        }
       })
     ), 'h3ct-primary h3cx-preflight-proceed');
     this.preflightProceedBtn.hidden = true;
@@ -1473,6 +1494,16 @@ export class Studio {
       this._resumeUndoToastTimer();
     });
 
+    this.errorToast = el('div', 'h3cx-error-toast');
+    this.errorToast.setAttribute('role', 'alert');
+    this.errorToast.hidden = true;
+    this.errorToastText = el('span', 'h3cx-error-toast-text', '');
+    this.errorToastDismissBtn = button('×', 'Dismiss error notice', () => {
+      this.hideErrorNotice();
+    }, 'h3cx-toast-dismiss h3cx-error-toast-dismiss');
+    this.errorToastDismissBtn.setAttribute('aria-label', 'Dismiss error notice');
+    this.errorToast.append(this.errorToastText, this.errorToastDismissBtn);
+
     const activity = el('div', 'h3cx-activity');
     this.writerCancel = el('span', 'h3cx-slot');
     this.writerMessage = el('span', 'h3cx-writer-message');
@@ -1480,17 +1511,39 @@ export class Studio {
       this._activityOverride?.onStop?.();
     });
     this.activityStopBtn.hidden = true;
-    this.stillBatchRetryBtn = button('Retry', 'Retry the failed still and resume batch generation', () => {
-      const target = this.host?.retryStillBatch ? this.host : this.host?.editor?.host;
-      target?.retryStillBatch?.()?.catch?.(() => {});
-    }, 'h3ct-primary h3cx-still-retry');
+    this._stillBatchLock = createAsyncLock();
+    const syncStillBatchBusy = (busy) => {
+      for (const btn of [this.stillBatchRetryBtn, this.stillBatchSkipBtn, this.stillBatchCancelBtn]) {
+        if (btn) btn.disabled = busy;
+      }
+    };
+    this._stillBatchLock.subscribe(syncStillBatchBusy);
+    this.stillBatchRetryBtn = button('Retry', 'Retry the failed still and resume batch generation', () => (
+      runAsyncAction({ button: this.stillBatchRetryBtn, busyLabel: 'Retrying…', lock: this._stillBatchLock }, async () => {
+        this.hideErrorNotice();
+        const target = this.host?.retryStillBatch ? this.host : this.host?.editor?.host;
+        try {
+          await target?.retryStillBatch?.();
+        } catch (error) {
+          this._showRecoveryError('Could not retry still', error);
+        }
+      })
+    ), 'h3ct-primary h3cx-still-retry');
     this.stillBatchRetryBtn.hidden = true;
-    this.stillBatchSkipBtn = button('Skip', 'Skip the failed still and continue to the next queued still', () => {
-      const target = this.host?.skipStillBatchItem ? this.host : this.host?.editor?.host;
-      target?.skipStillBatchItem?.()?.catch?.(() => {});
-    }, 'h3cx-still-skip');
+    this.stillBatchSkipBtn = button('Skip', 'Skip the failed still and continue to the next queued still', () => (
+      runAsyncAction({ button: this.stillBatchSkipBtn, busyLabel: 'Skipping…', lock: this._stillBatchLock }, async () => {
+        this.hideErrorNotice();
+        const target = this.host?.skipStillBatchItem ? this.host : this.host?.editor?.host;
+        try {
+          await target?.skipStillBatchItem?.();
+        } catch (error) {
+          this._showRecoveryError('Could not skip still', error);
+        }
+      })
+    ), 'h3cx-still-skip');
     this.stillBatchSkipBtn.hidden = true;
     this.stillBatchCancelBtn = button('Cancel', 'Cancel the paused still batch and keep completed candidates', () => {
+      this.hideErrorNotice();
       const target = this.host?.cancelStillBatch ? this.host : this.host?.editor?.host;
       target?.cancelStillBatch?.();
     }, 'h3cx-still-cancel');
@@ -1952,7 +2005,7 @@ export class Studio {
     this.toasts = el('div', 'h3cx-toasts');
     this.toasts.setAttribute('role', 'region');
     this.toasts.setAttribute('aria-label', 'Studio notifications');
-    this.toasts.append(this.undoToast, this.syncNoticeBanner, this.sizeMatchBanner, activity, this.exportStatus);
+    this.toasts.append(this.undoToast, this.syncNoticeBanner, this.sizeMatchBanner, this.errorToast, activity, this.exportStatus);
     root.append(bar, this.persistenceErrorBanner, this.conflictBanner, this.preflightBanner, this.notice, main, this.splitTrack, this.track, this.mobileNav, this.toasts, this.livePip);
     this.announcer = createLiveAnnouncer({container: root});
     this._lastExportAnnouncement = '';
@@ -2706,6 +2759,9 @@ export class Studio {
     this._activityOverride = {text, onStop, actionLabel, onAction, error: isError};
     setText(this.writerMessage, text);
     this.activityStopBtn.hidden = !hasStop;
+    if (this.stillBatchRetryBtn) this.stillBatchRetryBtn.hidden = true;
+    if (this.stillBatchSkipBtn) this.stillBatchSkipBtn.hidden = true;
+    if (this.stillBatchCancelBtn) this.stillBatchCancelBtn.hidden = true;
     setText(this.activityActionBtn, actionLabel);
     this.activityActionBtn.hidden = !hasAction;
     if (this.activityDismissBtn) this.activityDismissBtn.hidden = !text || hasStop;
@@ -2735,6 +2791,41 @@ export class Studio {
     if (this.activityDismissBtn) this.activityDismissBtn.hidden = true;
     this.activity?.classList?.remove?.('is-error');
     this._syncActivityVisibility?.();
+  }
+
+  showErrorNotice(message) {
+    const text = String(message ?? '').trim();
+    if (!text) {
+      this.hideErrorNotice();
+      return;
+    }
+    if (this.errorToastText) setText(this.errorToastText, text);
+    if (this.errorToast) this.errorToast.hidden = false;
+    this.announcer?.announce(text, { politeness: 'assertive' });
+  }
+
+  hideErrorNotice() {
+    if (this.errorToastText) setText(this.errorToastText, '');
+    if (this.errorToast) this.errorToast.hidden = true;
+  }
+
+  _showRecoveryError(prefix, error) {
+    const detail = String(error?.message ?? error ?? '').trim() || 'Unknown error';
+    const message = prefix && !detail.toLowerCase().startsWith(prefix.toLowerCase())
+      ? `${prefix}: ${detail}`
+      : detail;
+    if (this.host && typeof this.host.feedMessage === 'string' && this.host.feedMessage) {
+      const feed = this.host.feedMessage.trim();
+      if (feed === message || feed === detail || feed.endsWith(detail)) {
+        try { this.host.feedMessage = null; } catch {}
+        this.refreshProgress?.();
+      }
+    }
+    if (this.errorToast && this.errorToastText) {
+      this.showErrorNotice(message);
+    } else {
+      this.showActivity({ text: message, error: true });
+    }
   }
 
   _syncStillBatchActivity(host, watch = null) {
@@ -2776,10 +2867,13 @@ export class Studio {
           nodeTypeOf,
           includeStatus: !this.connectionPill,
         });
+        const cancel = host?.cancelStillBatch ? () => host.cancelStillBatch()
+          : host?.editor?.host?.cancelStillBatch ? () => host.editor.host.cancelStillBatch()
+          : null;
         const stop = host?.stopStillBatch ? () => host.stopStillBatch()
           : host?.editor?.host?.stopStillBatch ? () => host.editor.host.stopStillBatch()
           : null;
-        this.showActivity({text, onStop: batch.stop ? null : stop});
+        this.showActivity({text, onStop: cancel ?? stop});
         if (this.stillBatchRetryBtn) this.stillBatchRetryBtn.hidden = true;
         if (this.stillBatchSkipBtn) this.stillBatchSkipBtn.hidden = true;
         if (this.stillBatchCancelBtn) this.stillBatchCancelBtn.hidden = true;
@@ -2983,6 +3077,7 @@ export class Studio {
     this.hideConflictBanner();
     this.hidePersistenceErrorBanner();
     this.hideSyncNotice();
+    this.hideErrorNotice();
     this.hideActivity();
     this._resetLivePip?.();
     this.setScreen();
@@ -3401,6 +3496,7 @@ export class Studio {
       this.hideConflictBanner();
       this.hidePersistenceErrorBanner();
       this.hideSyncNotice();
+      this.hideErrorNotice();
       this.hideActivity();
       this.borrow();
       if (remembered) this.restoreSnapshot(remembered, {link:false, refreshCast: page == null});
@@ -3651,6 +3747,7 @@ export class Studio {
     this.hidePersistenceErrorBanner();
     this.hideModelPreflightBanner();
     this.hideSyncNotice();
+    this.hideErrorNotice();
     this.hideActivity();
     this.announcer?.clear?.();
     this._lastExportAnnouncement = '';
