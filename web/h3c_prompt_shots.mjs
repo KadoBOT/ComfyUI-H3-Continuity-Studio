@@ -1,8 +1,8 @@
 import {promptSections,replacePromptRanges} from './h3c_prompt_sections.mjs?v=1f35473e5668';
 import {withoutDialogue,readPromptFields,writePromptField} from './h3c_prompt_fields.mjs?v=943fd306aba3';
-import {FPS,isFresh,visibleFrames} from './h3c_timeline_model.mjs?v=0c9411b835d6';
-import {layerView} from './h3c_layers.mjs?v=0c9411b835d6';
-import {acceptedGuideFrames,frameTargets} from './h3c_shot_preview.mjs?v=0c9411b835d6';
+import {FPS,isFresh,visibleFrames} from './h3c_timeline_model.mjs?v=bf2ff3d82452';
+import {layerView} from './h3c_layers.mjs?v=bf2ff3d82452';
+import {acceptedGuideFrames,frameTargets} from './h3c_shot_preview.mjs?v=bf2ff3d82452';
 import {compilePromptSpec,createEmptyPromptSpec,normalizePromptSpec} from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
 
 export const promptClock=ms=>{
