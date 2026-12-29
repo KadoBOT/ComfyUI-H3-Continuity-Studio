@@ -84,3 +84,110 @@ test('a mention or final newline that comes or goes redraws the highlights', () 
   assert.deepEqual(shown(marks), ['Look at']);
   assert.deepEqual(marks.marks, []);
 });
+
+test('CSS enforces overflow clipping and border-box sizing, and COPIED syncs boxSizing', (t) => {
+  const frames = [];
+  globalThis.requestAnimationFrame = (callback) => { frames.push(callback); return frames.length; };
+  globalThis.getComputedStyle = () => ({
+    backgroundColor: 'rgb(10, 12, 16)',
+    boxSizing: 'border-box',
+    paddingRight: '32px',
+  });
+  t.after(() => { delete globalThis.requestAnimationFrame; delete globalThis.getComputedStyle; });
+
+  const area = document.createElement('textarea');
+  Object.assign(area, { value: 'See @image1', isConnected: true });
+  const marks = new MentionLayer(area, { live: () => new Set(['image1']), onHover() {}, onLeave() {} });
+  marks.render();
+  frames.shift()();
+
+  const styleEl = document.getElementById('h3cm-style');
+  assert.ok(styleEl);
+  assert.doesNotMatch(styleEl.textContent, /\.h3cm-wrap\s*\{[^}]*overflow:\s*hidden/);
+  assert.match(styleEl.textContent, /\.h3cm-wrap\s*\{[^}]*box-sizing:\s*border-box/);
+  assert.match(styleEl.textContent, /\.h3cm-layer\s*\{[^}]*overflow:\s*hidden/);
+  assert.match(styleEl.textContent, /\.h3cm-layer\s*\{[^}]*box-sizing:\s*border-box/);
+  assert.equal(marks.layer.style.boxSizing, 'border-box');
+  assert.equal(marks.layer.style.paddingRight, '32px');
+});
+
+test('hidden or zero-dimension textareas defer style capture until visible and resync on class/visibility changes', (t) => {
+  const frames = [];
+  let styleReads = 0;
+  let rect = { width: 0, height: 0 };
+  let paddingRight = '6px';
+  const resizeCallbacks = [];
+  const mutationCallbacks = [];
+
+  globalThis.requestAnimationFrame = (callback) => { frames.push(callback); return frames.length; };
+  globalThis.getComputedStyle = () => {
+    styleReads += 1;
+    return {
+      backgroundColor: 'rgb(20, 24, 30)',
+      boxSizing: 'border-box',
+      paddingRight,
+    };
+  };
+  globalThis.ResizeObserver = class {
+    constructor(cb) { this.cb = cb; resizeCallbacks.push(cb); }
+    observe() {}
+    disconnect() {}
+  };
+  globalThis.MutationObserver = class {
+    constructor(cb) { this.cb = cb; mutationCallbacks.push(cb); }
+    observe() {}
+    disconnect() {}
+  };
+  t.after(() => {
+    delete globalThis.requestAnimationFrame;
+    delete globalThis.getComputedStyle;
+    delete globalThis.ResizeObserver;
+    delete globalThis.MutationObserver;
+  });
+
+  const container = document.createElement('div');
+  container.hidden = true;
+  const inputWrap = document.createElement('div');
+  const area = document.createElement('textarea');
+  Object.assign(area, { value: 'Check @image1', isConnected: true });
+  area.getBoundingClientRect = () => rect;
+
+  const marks = new MentionLayer(area, { live: () => new Set(['image1']), onHover() {}, onLeave() {} });
+  inputWrap.append(marks.root);
+  container.append(inputWrap);
+
+  // Initial render while hidden: must not read computed styles or lock painted = true
+  marks.render();
+  frames.shift()();
+  assert.equal(styleReads, 0);
+  assert.equal(marks.painted, false);
+
+  // Unhide container but keep 0x0 layout: still must not lock painted = true
+  container.hidden = false;
+  marks.render();
+  frames.shift()();
+  assert.equal(styleReads, 0);
+  assert.equal(marks.painted, false);
+
+  // Become visible with real dimensions via ResizeObserver: captures styles and sets painted = true
+  rect = { width: 320, height: 96 };
+  resizeCallbacks.forEach((cb) => cb());
+  assert.equal(styleReads, 1);
+  assert.equal(marks.painted, true);
+  assert.equal(marks.layer.style.paddingRight, '6px');
+  assert.equal(marks.layer.style.boxSizing, 'border-box');
+
+  // Wrapper class change (e.g. FieldAssist adding .h3fa-has-trigger) triggers style refresh
+  paddingRight = '32px';
+  mutationCallbacks.forEach((cb) => cb());
+  assert.equal(frames.length, 1);
+  frames.shift()();
+  assert.equal(styleReads, 2);
+  assert.equal(marks.layer.style.paddingRight, '32px');
+
+  // Explicit resync() refreshes styles immediately when visible
+  paddingRight = '40px';
+  marks.resync();
+  assert.equal(styleReads, 3);
+  assert.equal(marks.layer.style.paddingRight, '40px');
+});
