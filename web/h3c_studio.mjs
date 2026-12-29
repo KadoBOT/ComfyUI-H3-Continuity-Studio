@@ -581,7 +581,7 @@ const CSS = `
 .h3cx-history-list button { width:100%; text-align:left; padding:8px; }
 .h3cx-history-list [aria-current="step"] { background:#293e60; border-color:#729cdd; }
 .h3cx-history-list .h3cx-future { opacity:.65; }
-.h3cx-shortcuts { width:min(780px,calc(100vw - 24px)); max-height:84dvh; overflow:auto; padding:18px 20px;
+.h3cx-shortcuts { box-sizing:border-box; width:min(780px,calc(100vw - 24px)); max-height:84dvh; overflow:auto; padding:18px 20px;
   background:#1d2027; color:var(--input-text,#ddd); border:1px solid #535b6c; border-radius:8px; font:14px/1.45 system-ui,sans-serif; }
 .h3cx-shortcuts::backdrop { background:#0009; }
 .h3cx-shortcuts-head { display:flex; justify-content:space-between; align-items:center; gap:12px; margin-bottom:4px; }
@@ -595,7 +595,7 @@ const CSS = `
 .h3cx-studio .h3cx-shortcuts-mode-group .h3ct-button.h3cx-shortcuts-mode-btn[aria-checked="true"],
 .h3cx-studio .h3cx-shortcuts-mode-group .h3ct-button.h3cx-shortcuts-mode-btn[aria-checked="true"]:hover:not(:disabled) {
   background:#293e60; border-color:#729cdd; color:#eef2f8; }
-.h3cx-shortcuts-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(320px,1fr)); gap:18px 26px; margin-top:14px; }
+.h3cx-shortcuts-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(320px,100%),1fr)); gap:18px 26px; margin-top:14px; }
 .h3cx-shortcuts-section { min-width:0; }
 .h3cx-shortcuts-cat { margin:0 0 8px; padding-bottom:5px; border-bottom:1px solid #2e3440; font-size:12px; font-weight:700;
   letter-spacing:.04em; text-transform:uppercase; color:#9fb3d4; }
@@ -610,6 +610,11 @@ const CSS = `
   color:#9aa3b2; font-size:11px; font-weight:600; letter-spacing:.02em; }
 .h3cx-shortcuts-sep, .h3cx-shortcuts-or { font-size:11px; color:#8f98a8; }
 .h3cx-shortcuts-desc { margin:0; flex:1 1 150px; min-width:0; text-align:right; color:#d3d8e2; font-size:13px; overflow-wrap:break-word; }
+@media(max-width:480px) {
+ .h3cx-shortcuts { padding:14px 12px; }
+ .h3cx-shortcuts-row { flex-direction:column; align-items:flex-start; gap:4px; }
+ .h3cx-shortcuts-desc { flex:0 1 auto; width:100%; text-align:left; }
+}
 .h3cx-mobile-nav, .h3cx-mobile-more { display:none; }
 .h3cx-focus-body { flex:1; min-width:0; }
 @media(max-width:1320px) {
