@@ -920,7 +920,7 @@
         "H3C_SaveSegment (latent)"
       ],
       "when_to_use": "Use whenever you iterate on 2nd-pass FaceRefiner, upscalers, RIFE interpolation, or color grading without re-running the base H3 diffusion pass.",
-      "when_to_skip": "Protected continuations and visual chunk patches bypass disk cache automatically; set mode='off' if you never re-run 2nd pass.",
+      "when_to_skip": "Set mode='off' if you never re-run 2nd pass; active protection settings and root anchors automatically invalidate stale entries.",
       "guide_url": "../reference/nodes/#h3-disk-cache",
       "is_deprecated": false,
       "is_dev_only": false,
@@ -932,7 +932,7 @@
       "module": "h3_continuity/protection.py",
       "stage": "continuity",
       "role": "Phase-aware latent & DiT feature guard preventing darkening, color burn, and halos",
-      "description": "Sampler-level protection against darkening, color burn, saturation creep and edge halos across continuations and visual-memory cuts. Connect model to the guider, latent to the sampler and the returned segment to Save Segment. Turn off old Context noise. Protected sampling bypasses disk cache. Coordinates with Context Windows on mixed-length timelines.",
+      "description": "Sampler-level protection against darkening, color burn, saturation creep and edge halos across continuations and visual-memory cuts. Connect model to the guider, latent to the sampler and the returned segment to Save Segment. Turn off old Context noise. Compatible with H3 Disk Cache. Coordinates with Context Windows on mixed-length timelines.",
       "inputs": [
         {
           "name": "model",
@@ -4481,7 +4481,7 @@
           "join_mode": "Continue (cut=false) inside scenes; Cut + scene_tail at angle changes",
           "memory_mode": "scene_tail (latest 5f) or scene; protection anchors back to scene root",
           "protection": "enabled=true, mode='full', strength=0.70, feature_guard=0.55",
-          "cache_mode": "Bypassed automatically on protected continuations; use H3C_ExportContinuousLatent for O(1)-RAM master decode"
+          "cache_mode": "Compatible with H3C_DiskCache on protected continuations and cuts; use H3C_ExportContinuousLatent for O(1)-RAM master decode"
         },
         "tools": [
           "h3_timeline_edit",
