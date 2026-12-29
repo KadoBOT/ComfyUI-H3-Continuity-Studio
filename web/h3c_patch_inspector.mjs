@@ -2513,11 +2513,23 @@ export class PatchInspector {
   }
 
   _syncMaskSaveOverlayBtn() {
-    if (!this._maskSaveOverlayBtn) return;
-    setText(
-      this._maskSaveOverlayBtn,
-      Number.isInteger(this._maskSaveTargetFrame) ? `Save mask (f${this._maskSaveTargetFrame})` : 'Save mask',
-    );
+    const label = Number.isInteger(this._maskSaveTargetFrame)
+      ? `Save mask (f${this._maskSaveTargetFrame})`
+      : 'Save mask';
+    if (this._maskSaveOverlayBtn) setText(this._maskSaveOverlayBtn, label);
+    if (this.maskSaveBtn) setText(this.maskSaveBtn, label);
+  }
+
+  _snapshotMaskCanvas() {
+    const src = this._maskCanvasEl;
+    if (!src || !src.width || !src.height || typeof document === 'undefined') return null;
+    const snap = document.createElement('canvas');
+    snap.width = src.width;
+    snap.height = src.height;
+    const ctx2d = typeof snap.getContext === 'function' ? snap.getContext('2d') : null;
+    if (!ctx2d || typeof ctx2d.drawImage !== 'function') return null;
+    ctx2d.drawImage(src, 0, 0);
+    return snap;
   }
 
   openMaskEditor({keyframeFrame = null} = {}) {
@@ -2610,6 +2622,8 @@ export class PatchInspector {
       const reqKey = `${ctx.box.id}:${ctx.patch.id}`;
       this._boxMaskDirtyKeys.delete(reqKey);
       this._selectedMaskKeyframeFrames.delete(reqKey);
+      this._maskSaveTargetFrame = null;
+      this._syncMaskSaveOverlayBtn();
       this._maskNotes.set(reqKey, {text: 'Spatial mask cleared.', problem: false});
       this._update({spatial_mask: null, lock_to_boxes: false});
     } else if (ctx) {
@@ -2726,10 +2740,25 @@ export class PatchInspector {
         this._maskDirty = false;
         if (!isKeyframeOverride) {
           this._maskBaseBbox = nextMask?.bbox ? [...nextMask.bbox] : null;
-        } else if (fromCanvas) {
-          this._maskBaseTransform = null;
         }
-        if (!fromCanvas) {
+        if (isKeyframeOverride && fromCanvas) {
+          this._maskLoadTicket += 1;
+          const snapshot = this._maskOpen ? this._snapshotMaskCanvas() : null;
+          this._maskStrokes = [];
+          this._maskBaseTransform = null;
+          if (snapshot) {
+            this._maskBaseImage = snapshot;
+            this._maskBaseFileKey = this._maskFileKey(uploaded);
+            this._redrawMaskCanvas();
+          } else {
+            this._maskBaseImage = null;
+            this._maskBaseFileKey = null;
+            if (this._maskOpen && live && nextMask) {
+              this._loadExistingMaskBase(live, nextMask, {keyframeFrame});
+              this._redrawMaskCanvas();
+            }
+          }
+        } else if (!fromCanvas) {
           this._maskStrokes = [];
           this._maskBaseImage = null;
           this._maskBaseFileKey = null;

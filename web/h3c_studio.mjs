@@ -28,7 +28,7 @@ import {createConfirmDialog, openConfirmDialog} from './h3c_confirm_dialog.mjs?v
 import {createAsyncLock, runAsyncAction} from './h3c_async.mjs?v=39940d9948c7';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {StageTransport} from './h3c_transport.mjs?v=d9f67bd82390';
-import {CHUNK_MEDIA_MODES, PatchInspector, drawMaskWithAffineTransform, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=97ad585a970d';
+import {CHUNK_MEDIA_MODES, PatchInspector, drawMaskWithAffineTransform, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=102e3ee4f718';
 import {StageAnnotationsOverlay} from './h3c_stage_annotations.mjs?v=b6797c5e03d0';
 import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=2ef2ff03450b';
 import {CONTINUOUS_EXPORT_COPY, DATASET_EXPORT_COPY, OPTIONAL_SOCKET_COPY, formatUnwiredSocketGuidance, formatUserError} from './h3c_copy.mjs?v=fd024fecd04d';
@@ -2235,6 +2235,18 @@ export class Studio {
     this.setReferencesVisible(this.referencesVisible);
     this.setInspectorVisible(this.inspectorVisible);
     if (typeof ResizeObserver === 'function') new ResizeObserver(() => this.trackResized()).observe(this.track);
+    this._onStageMaskPreviewResize = () => {
+      if (this.stageMaskPreview && !this.stageMaskPreview.hidden) {
+        this._alignStageMaskPreview(this._stageMaskTargetVideo());
+      }
+    };
+    if (typeof ResizeObserver === 'function' && this.stage) {
+      this._stageMaskResizeObserver = new ResizeObserver(this._onStageMaskPreviewResize);
+      this._stageMaskResizeObserver.observe(this.stage);
+    }
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('resize', this._onStageMaskPreviewResize);
+    }
     this.renderNavigation();
   }
 
@@ -10580,12 +10592,27 @@ export class Studio {
     return true;
   }
 
-  _alignStageMaskPreview(stageVideo) {
+  _clearStageMaskPreviewRect() {
     const canvas = this.stageMaskPreview;
     if (!canvas?.style) return;
-    const refEl = this._isSequenceMounted?.()
-      ? (this.sequencePlayer?._stage ?? this.sequencePlayer?.root?.querySelector?.('.h3csp-stage') ?? stageVideo)
-      : stageVideo;
+    canvas.style.left = '';
+    canvas.style.top = '';
+    canvas.style.right = '';
+    canvas.style.bottom = '';
+    canvas.style.width = '';
+    canvas.style.height = '';
+  }
+
+  _alignStageMaskPreview(stageVideo = null) {
+    const canvas = this.stageMaskPreview;
+    if (!canvas?.style) return;
+    if (!this._isSequenceMounted?.()) {
+      this._clearStageMaskPreviewRect();
+      return;
+    }
+    const refEl = this.sequencePlayer?._stage
+      ?? this.sequencePlayer?.root?.querySelector?.('.h3csp-stage')
+      ?? stageVideo;
     const stageRect = this.stage?.getBoundingClientRect?.();
     const refRect = refEl?.getBoundingClientRect?.();
     if (
@@ -10593,19 +10620,16 @@ export class Studio {
       && stageRect.width > 0 && stageRect.height > 0
       && refRect.width > 0 && refRect.height > 0
     ) {
-      canvas.style.left = `${refRect.left - stageRect.left}px`;
-      canvas.style.top = `${refRect.top - stageRect.top}px`;
+      const borderLeft = Number(this.stage?.clientLeft) || 0;
+      const borderTop = Number(this.stage?.clientTop) || 0;
+      canvas.style.left = `${refRect.left - stageRect.left - borderLeft}px`;
+      canvas.style.top = `${refRect.top - stageRect.top - borderTop}px`;
       canvas.style.right = 'auto';
       canvas.style.bottom = 'auto';
       canvas.style.width = `${refRect.width}px`;
       canvas.style.height = `${refRect.height}px`;
     } else {
-      canvas.style.left = '';
-      canvas.style.top = '';
-      canvas.style.right = '';
-      canvas.style.bottom = '';
-      canvas.style.width = '';
-      canvas.style.height = '';
+      this._clearStageMaskPreviewRect();
     }
   }
 
@@ -10747,8 +10771,8 @@ export class Studio {
     const img = new globalThis.Image();
     img.crossOrigin = 'anonymous';
     img.onload = () => {
-      this._setStageMaskCache(fileKey, img);
       if (ticket !== this._stageMaskLoadTicket) return;
+      this._setStageMaskCache(fileKey, img);
       if (!this._canShowStageMaskPreview()) {
         this._hideStageMaskPreview();
         return;

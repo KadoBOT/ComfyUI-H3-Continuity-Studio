@@ -2201,6 +2201,321 @@ test('Studio Stage mask preview enforces trimmed clip bounds, raw take localFram
   }
 });
 
+test('continuing to paint, re-save, transform, or clear after saving a painted keyframe override rebases cleanly without snapping or double-drawing', async () => {
+  setupDomWithCanvas();
+  const { PatchInspector } = await import('../../web/h3c_patch_inspector.mjs');
+
+  const stageEl = document.createElement('div');
+  stageEl.classList.add('h3cx-stage');
+  const video = document.createElement('video');
+  video.videoWidth = 640;
+  video.videoHeight = 360;
+  stageEl.append(video);
+  document.body.append(stageEl);
+
+  const patch = {
+    id: 'p_kf_rebase',
+    kind: 'ai_chunk',
+    in_frame: 0,
+    out_frame: 40,
+    prompt: 'Keyframe paint rebase test',
+    audio_mode: 'keep_original',
+    bypass: false,
+    spatial_mask: {
+      file: { filename: 'base_mask.png', subfolder: 'h3_previews', type: 'output' },
+      feather_px: 8,
+      invert: false,
+      keyframes: [
+        { frame: 15, tx: 24, ty: -12, sx: 1.3, sy: 0.9, rot_deg: 20 },
+      ],
+    },
+  };
+  const clip = { id: 'b1', frames: 60, patches: [patch] };
+  const state = { version: 1, prompt: '', boxes: [clip], settings: { width: 640, height: 360 } };
+
+  let uploadCount = 0;
+  const editor = {
+    state,
+    status: {},
+    readOnly: [],
+    playheadFrame: 15,
+    host: {
+      viewUrl: (f) => `/view?filename=${f.filename}`,
+      connected: () => true,
+      context: () => 39,
+      runningBox: () => null,
+      uploadPatchMask: async () => {
+        uploadCount += 1;
+        return { filename: `painted_kf_${uploadCount}.png`, subfolder: 'h3_previews', type: 'output' };
+      },
+    },
+    commit: () => {},
+    sync: () => {},
+    _isPatchStale: () => false,
+  };
+  const studio = {
+    stage: stageEl,
+    editor,
+    currentPlayheadFrame: () => 15,
+    seekClipLocalFrame: () => {},
+    setForceBaseTake: () => {},
+    syncStageMaskPreview: () => {},
+    refresh: () => {},
+  };
+
+  const inspector = new PatchInspector({ editor, studio });
+  document.body.append(inspector.root);
+  inspector.show('b1', 'p_kf_rebase');
+
+  // Open keyframe paint for f15: both overlay and inspector Save buttons show target frame
+  inspector.paintMaskKeyframe(15);
+  assert.equal(inspector._maskOpen, true);
+  assert.equal(inspector._maskSaveOverlayBtn.textContent, 'Save mask (f15)');
+  assert.equal(inspector.maskSaveBtn.textContent, 'Save mask (f15)');
+  const initialBaseImg = inspector._maskBaseImage;
+  assert.ok(initialBaseImg, 'base image loaded');
+  assert.equal(inspector._maskBaseTransform?.tx, 24);
+
+  // First stroke + first save
+  inspector.applyMaskRectPercent(10, 10, 20, 20);
+  assert.equal(inspector._maskStrokes.length, 1);
+  const firstUpload = await inspector.saveSpatialMask();
+  assert.equal(firstUpload.filename, 'painted_kf_1.png');
+  assert.equal(clip.patches[0].spatial_mask.keyframes[0].file.filename, 'painted_kf_1.png');
+  assert.equal(clip.patches[0].spatial_mask.keyframes[0].tx, 0);
+  assert.equal(clip.patches[0].spatial_mask.keyframes[0].rot_deg, 0);
+  assert.equal(inspector._maskOpen, true, 'editor remains open after save');
+  assert.equal(inspector._maskStrokes.length, 0, 'baked strokes are cleared after save');
+  assert.equal(inspector._maskBaseTransform, null, 'base transform reset to identity after save');
+  assert.notEqual(inspector._maskBaseImage, initialBaseImg, 'base image rebased onto baked snapshot, not old base_mask.png');
+  assert.equal(inspector._maskBaseFileKey, 'output:h3_previews:painted_kf_1.png');
+
+  // Second stroke while editor remains open: draws baked snapshot with identity transform + only the 1 new stroke
+  const snap1 = inspector._maskBaseImage;
+  inspector._maskCanvasEl._ops.length = 0;
+  inspector.applyMaskRectPercent(50, 50, 15, 15);
+  assert.equal(inspector._maskStrokes.length, 1);
+  const drawCallsAfterSecondStroke = inspector._maskCanvasEl._ops.filter((op) => op[0] === 'drawImage');
+  assert.equal(drawCallsAfterSecondStroke.length, 1);
+  assert.equal(drawCallsAfterSecondStroke[0][1], snap1, 'second stroke draws baked snapshot, not untransformed base_mask.png');
+  assert.equal(
+    inspector._maskCanvasEl._ops.filter((op) => op[0] === 'rotate').length,
+    0,
+    'baked snapshot is drawn at identity without snapping back or rotating',
+  );
+
+  // Second save rebases onto a new snapshot for painted_kf_2.png
+  const secondUpload = await inspector.saveSpatialMask();
+  assert.equal(secondUpload.filename, 'painted_kf_2.png');
+  assert.equal(clip.patches[0].spatial_mask.keyframes[0].file.filename, 'painted_kf_2.png');
+  assert.equal(inspector._maskStrokes.length, 0);
+  assert.equal(inspector._maskBaseFileKey, 'output:h3_previews:painted_kf_2.png');
+  const snap2 = inspector._maskBaseImage;
+  assert.notEqual(snap2, snap1);
+
+  // Adjusting tx while editor is still open transforms snap2 directly with 0 stale strokes
+  inspector._maskCanvasEl._ops.length = 0;
+  inspector.maskKfTxInput.value = '18';
+  inspector.maskKfTxInput.dispatchEvent({ type: 'change', target: inspector.maskKfTxInput });
+  assert.equal(clip.patches[0].spatial_mask.keyframes[0].tx, 18);
+  assert.equal(inspector._maskStrokes.length, 0, 'no stale strokes double-drawn under transformed override');
+  assert.equal(inspector._maskBaseImage, snap2, 'keeps baked snapshot without blanking');
+  assert.equal(inspector._maskBaseTransform?.tx, 18);
+  const drawAfterTx = inspector._maskCanvasEl._ops.filter((op) => op[0] === 'drawImage');
+  assert.equal(drawAfterTx.length, 1);
+  assert.equal(drawAfterTx[0][1], snap2);
+  const translates = inspector._maskCanvasEl._ops.filter((op) => op[0] === 'translate');
+  assert.ok(translates.some((op) => op[1] === 320 + 18 && op[2] === 180), 'applies updated tx=18 around center');
+
+  // Clearing spatial mask mid-keyframe-paint resets _maskSaveTargetFrame and both Save button labels
+  inspector.clearSpatialMask({ commit: true });
+  assert.equal(inspector._maskSaveTargetFrame, null);
+  assert.equal(inspector._maskSaveOverlayBtn.textContent, 'Save mask');
+  assert.equal(inspector.maskSaveBtn.textContent, 'Save mask');
+});
+
+test('Studio Stage mask preview stays responsive on single-video takes, re-aligns on stage/window resize for SequencePlayer, and ignores stale cache loads', async () => {
+  setupDomWithCanvas();
+  const origMatchMedia = globalThis.matchMedia;
+  const origMutationObserver = globalThis.MutationObserver;
+  const origResizeObserver = globalThis.ResizeObserver;
+  const origInnerWidth = globalThis.innerWidth;
+  const origInnerHeight = globalThis.innerHeight;
+  const origAddEventListener = globalThis.addEventListener;
+  const origRemoveEventListener = globalThis.removeEventListener;
+  const resizeCallbacks = [];
+  const windowListeners = new Map();
+  globalThis.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
+  globalThis.MutationObserver = class { observe() {} disconnect() {} };
+  globalThis.ResizeObserver = class {
+    constructor(cb) { this._cb = cb; }
+    observe(target) { resizeCallbacks.push({ target, cb: this._cb }); }
+    disconnect() {}
+  };
+  globalThis.addEventListener = (type, fn) => {
+    if (!windowListeners.has(type)) windowListeners.set(type, new Set());
+    windowListeners.get(type).add(fn);
+  };
+  globalThis.removeEventListener = (type, fn) => {
+    windowListeners.get(type)?.delete(fn);
+  };
+  globalThis.innerWidth = 1280;
+  globalThis.innerHeight = 800;
+  const { Studio } = await import('../../web/h3c_studio.mjs');
+
+  const origImage = globalThis.Image;
+  const pendingImages = [];
+  let deferImages = false;
+  globalThis.Image = class TrackedImage {
+    set src(v) {
+      this._src = v;
+      if (deferImages) pendingImages.push(this);
+      else this.onload?.();
+    }
+    get src() { return this._src; }
+  };
+
+  try {
+    const patch = {
+      id: 'p1',
+      kind: 'ai_chunk',
+      in_frame: 0,
+      out_frame: 40,
+      prompt: 'Resize alignment test',
+      audio_mode: 'keep_original',
+      bypass: false,
+      spatial_mask: {
+        file: { filename: 'resize_mask.png', subfolder: 'h3_previews', type: 'output' },
+        feather_px: 4,
+        invert: false,
+      },
+    };
+    const clip = { id: 'b1', frames: 60, patches: [patch] };
+    const state = { version: 1, prompt: '', boxes: [clip], settings: { width: 640, height: 360 } };
+    const editor = {
+      state,
+      status: {},
+      statusOf: () => ({}),
+      readOnly: [],
+      selected: 0,
+      playheadFrame: 10,
+      box: () => clip,
+      setLaneView: () => {},
+      renderTrack: () => {},
+      renderHint: () => {},
+      renderPanelInfo: () => {},
+      flushHiddenViews: () => {},
+      regions: () => ({}),
+      host: {
+        viewUrl: (f) => `/view?filename=${f.filename}`,
+        timelineSize: () => [640, 360],
+        connected: () => true,
+        context: () => 39,
+        runningBox: () => null,
+      },
+      commit: () => {},
+      sync: () => {},
+    };
+
+    const studio = new Studio();
+    studio.root.hidden = false;
+    studio.host = {
+      editor,
+      title: () => 'Test Project',
+      viewUrl: editor.host.viewUrl,
+      timelineSize: editor.host.timelineSize,
+      watch: () => ({ running: false, preview: null }),
+    };
+    studio.inspectorTarget = { kind: 'patch', boxId: 'b1', patchId: 'p1' };
+
+    // 1. SequencePlayer alignment subtracts stage clientLeft/clientTop border offsets and re-aligns on stage/window resize
+    const seqRoot = document.createElement('div');
+    seqRoot.className = 'h3csp-root';
+    const seqStage = document.createElement('div');
+    seqStage.className = 'h3csp-stage';
+    const slot0 = document.createElement('video');
+    slot0.className = 'h3csp-video h3csp-active';
+    slot0.videoWidth = 640;
+    slot0.videoHeight = 360;
+    seqStage.append(slot0);
+    seqRoot.append(seqStage);
+
+    let stageRect = { left: 10, top: 20, width: 802, height: 502 };
+    let seqStageRect = { left: 11, top: 21, width: 800, height: 460 };
+    studio.stage.clientLeft = 1;
+    studio.stage.clientTop = 1;
+    studio.stage.getBoundingClientRect = () => stageRect;
+    seqStage.getBoundingClientRect = () => seqStageRect;
+    studio.sequencePlayer = { root: seqRoot, _stage: seqStage, _activeSlot: () => slot0 };
+    studio.screen.replaceChildren(seqRoot);
+    studio.view = 'full';
+    studio.syncStageMaskPreview();
+
+    assert.equal(studio.stageMaskPreview.hidden, false);
+    assert.equal(studio.stageMaskPreview.style.left, '0px', 'subtracts 1px stage clientLeft border');
+    assert.equal(studio.stageMaskPreview.style.top, '0px', 'subtracts 1px stage clientTop border');
+    assert.equal(studio.stageMaskPreview.style.width, '800px');
+    assert.equal(studio.stageMaskPreview.style.height, '460px');
+
+    // Simulate splitter / sidebar resize -> ResizeObserver fires on studio.stage
+    stageRect = { left: 10, top: 20, width: 602, height: 422 };
+    seqStageRect = { left: 11, top: 21, width: 600, height: 380 };
+    const stageObs = resizeCallbacks.find((entry) => entry.target === studio.stage);
+    assert.ok(stageObs, 'ResizeObserver observes studio.stage');
+    stageObs.cb();
+    assert.equal(studio.stageMaskPreview.style.left, '0px');
+    assert.equal(studio.stageMaskPreview.style.top, '0px');
+    assert.equal(studio.stageMaskPreview.style.width, '600px', 're-aligned width on stage ResizeObserver');
+    assert.equal(studio.stageMaskPreview.style.height, '380px', 're-aligned height on stage ResizeObserver');
+
+    // Simulate window resize fallback
+    stageRect = { left: 10, top: 20, width: 1002, height: 602 };
+    seqStageRect = { left: 11, top: 21, width: 1000, height: 560 };
+    for (const fn of windowListeners.get('resize') ?? []) fn();
+    assert.equal(studio.stageMaskPreview.style.width, '1000px', 're-aligned width on window resize');
+    assert.equal(studio.stageMaskPreview.style.height, '560px', 're-aligned height on window resize');
+
+    // 2. Switching to single-video take clears inline geometry so CSS inset:0; width:100%; height:100% stays responsive
+    studio.sequencePlayer = null;
+    const rawVideo = document.createElement('video');
+    rawVideo.videoWidth = 640;
+    rawVideo.videoHeight = 360;
+    rawVideo.dataset.view = 'take';
+    rawVideo.dataset.box = 'b1';
+    rawVideo.currentTime = 10 / 24;
+    studio.view = 'take';
+    studio.screen.replaceChildren(rawVideo);
+    studio.syncStageMaskPreview();
+    assert.equal(studio.stageMaskPreview.hidden, false);
+    assert.equal(studio.stageMaskPreview.style.left, '');
+    assert.equal(studio.stageMaskPreview.style.top, '');
+    assert.equal(studio.stageMaskPreview.style.right, '');
+    assert.equal(studio.stageMaskPreview.style.bottom, '');
+    assert.equal(studio.stageMaskPreview.style.width, '');
+    assert.equal(studio.stageMaskPreview.style.height, '');
+
+    // 3. Stale img.onload after giveBack() does NOT re-populate _stageMaskImageCache
+    studio._stageMaskImageCache.clear();
+    deferImages = true;
+    studio.syncStageMaskPreview();
+    assert.equal(pendingImages.length, 1);
+    const staleImg = pendingImages.pop();
+    studio.giveBack();
+    assert.equal(studio._stageMaskImageCache.size, 0);
+    staleImg.onload?.();
+    assert.equal(studio._stageMaskImageCache.size, 0, 'stale img.onload must not cache after giveBack');
+  } finally {
+    globalThis.Image = origImage;
+    globalThis.matchMedia = origMatchMedia;
+    globalThis.MutationObserver = origMutationObserver;
+    globalThis.ResizeObserver = origResizeObserver;
+    globalThis.innerWidth = origInnerWidth;
+    globalThis.innerHeight = origInnerHeight;
+    globalThis.addEventListener = origAddEventListener;
+    globalThis.removeEventListener = origRemoveEventListener;
+  }
+});
+
 
 
 
