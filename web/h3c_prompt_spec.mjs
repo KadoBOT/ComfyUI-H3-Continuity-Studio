@@ -1306,6 +1306,102 @@ function iterNonCameraStrings(spec) {
   return out;
 }
 
+const TOP_LEVEL_PATH_LABELS = {
+  style: 'Clip style',
+  summary: 'Summary',
+  overall_soundscape: 'Soundscape',
+  non_diegetic_music: 'Background music',
+};
+
+const SHOT_PATH_LABELS = {
+  style: 'Style',
+  scene_sound: 'Scene sound',
+  'composition.shot_size': 'Shot size',
+  'composition.framing': 'Composition',
+  'camera_chain.position': 'Camera position',
+  'camera_chain.movement': 'Camera movement',
+  'camera_chain.direction': 'Camera direction',
+  'camera_chain.secondary_movement': 'Secondary movement',
+  'camera_chain.secondary_direction': 'Secondary direction',
+  'camera_chain.speed': 'Camera speed',
+  'camera_chain.amplitude': 'Camera amplitude',
+  'camera_chain.subject_followed': 'Camera subject',
+  'camera_chain.focus': 'Focus',
+  'camera_chain.depth_of_field': 'Depth of field',
+  'subject_state.summary': 'Subject / Scene',
+  'subject_state.gaze': 'Gaze',
+  'subject_state.expression': 'Expression',
+  'subject_state.breathing': 'Breathing',
+  'subject_state.posture': 'Posture',
+  'subject_state.hands': 'Hands',
+  'action_chain.initial_state': 'Initial state',
+  'action_chain.trigger': 'Trigger',
+  'action_chain.primary_action': 'Main Action',
+  'action_chain.displacement': 'Displacement / momentum',
+  'action_chain.contact_or_reaction': 'Contact or reaction',
+  'action_chain.final_state': 'Final state',
+  'environment_feedback.physical_response': 'Physical response',
+  'lighting.lighting': 'Lighting',
+  'lighting.light_direction': 'Light direction',
+  'lighting.colour_contrast': 'Colour and contrast',
+  'lighting.reflections': 'Reflections',
+  'lighting.atmosphere': 'Atmosphere',
+  'lighting.materials': 'Materials',
+  'continuity.continuity': 'Continuity',
+  'continuity.recovery': 'Recovery',
+};
+
+export function formatPromptSpecPath(path, spec = null) {
+  if (!path || typeof path !== 'string') return 'Prompt';
+  if (Object.hasOwn(TOP_LEVEL_PATH_LABELS, path)) return TOP_LEVEL_PATH_LABELS[path];
+
+  const subMatch = /^subject_definitions\[(\d+)\]\.description$/.exec(path);
+  if (subMatch) {
+    const idx = Number(subMatch[1]);
+    const target = spec?.subject_definitions?.[idx]?.target;
+    return target
+      ? `Subjects & references · ${target} description`
+      : `Subjects & references · Subject ${idx + 1} description`;
+  }
+
+  const retMatch = /^retention_analysis\[(\d+)\]\.detail$/.exec(path);
+  if (retMatch) {
+    const idx = Number(retMatch[1]);
+    const target = spec?.retention_analysis?.[idx]?.target;
+    return target
+      ? `Reference retention · ${target} details`
+      : `Reference retention · Entry ${idx + 1} details`;
+  }
+
+  const shotMatch = /^shots\[(\d+)\]\.(.+)$/.exec(path);
+  if (shotMatch) {
+    const shotNum = Number(shotMatch[1]) + 1;
+    const rest = shotMatch[2];
+    if (Object.hasOwn(SHOT_PATH_LABELS, rest)) {
+      return `Shot ${shotNum} · ${SHOT_PATH_LABELS[rest]}`;
+    }
+    const extraAct = /^action_chain\.additional_actions\[(\d+)\]$/.exec(rest);
+    if (extraAct) {
+      return `Shot ${shotNum} · Action ${Number(extraAct[1]) + 2}`;
+    }
+    const effMatch = /^environment_feedback\.effects\[(\d+)\]\.(trigger|effect|motion|response)$/.exec(rest);
+    if (effMatch) {
+      const effNum = Number(effMatch[1]) + 1;
+      const suffix = effMatch[2] === 'effect' ? `Effect ${effNum}` : `Effect ${effNum} ${effMatch[2]}`;
+      return `Shot ${shotNum} · ${suffix}`;
+    }
+    const dlgMatch = /^dialogue\[(\d+)\]\.(identity|delivery|text)$/.exec(rest);
+    if (dlgMatch) {
+      const dlgNum = Number(dlgMatch[1]) + 1;
+      const part = dlgMatch[2] === 'identity' ? 'speaker' : dlgMatch[2] === 'text' ? 'words' : 'delivery';
+      return `Shot ${shotNum} · Dialogue ${dlgNum} ${part}`;
+    }
+    return `Shot ${shotNum}`;
+  }
+
+  return path;
+}
+
 export function lintPromptSpec(spec, { allowedContext = '', sharedPrompt = '' } = {}) {
   const norm = normalizePromptSpec(spec);
   const warnings = [];
@@ -1413,6 +1509,7 @@ export function lintPromptSpec(spec, { allowedContext = '', sharedPrompt = '' } 
       const key = `${path}::${token}`;
       if (allowedFx.has(token) || seenFx.has(key)) continue;
       seenFx.add(key);
+      const label = formatPromptSpecPath(path, norm);
       warnings.push({
         code: 'unsolicited_screen_fx',
         severity: 'warning',
@@ -1420,7 +1517,7 @@ export function lintPromptSpec(spec, { allowedContext = '', sharedPrompt = '' } 
         path,
         token,
         match: matched,
-        message: `Unsolicited screen-FX trigger '${matched}' (${token}) at ${path}; under CFG=1 this can introduce spontaneous vignette, grain, crackle, or overlays.`,
+        message: `${label} — Avoid '${matched}' here so the render stays clean without unintended vignette, grain, or overlays.`,
       });
     }
   }
@@ -1439,13 +1536,14 @@ export function lintPromptSpec(spec, { allowedContext = '', sharedPrompt = '' } 
       const key = `${path}::${tag}`;
       if (!definedSubjects.has(tag) && !seenUnbound.has(key)) {
         seenUnbound.add(key);
+        const label = formatPromptSpecPath(path, norm);
         warnings.push({
           code: 'unbound_subject_ref',
           severity: 'warning',
           shot: shotNum,
           path,
           subject: tag,
-          message: `${tag} referenced at ${path} is not defined in subject_definitions or shared timeline prompt.`,
+          message: `${label} — ${tag} is not defined yet. Add it in Subjects & references or the shared timeline prompt.`,
         });
       }
     }
@@ -1458,13 +1556,14 @@ export function lintPromptSpec(spec, { allowedContext = '', sharedPrompt = '' } 
     if (!m) continue;
     seenCameraLeak.add(path);
     const matched = m[0];
+    const label = formatPromptSpecPath(path, norm);
     warnings.push({
       code: 'non_camera_field_camera_leak',
       severity: 'warning',
       shot: shotNum,
       path,
       match: matched,
-      message: `Non-camera field ${path} contains camera/framing/lens phrasing ('${matched}'); move camera, lens, and focus wording into composition or camera_chain so camera edits never contradict this field.`,
+      message: `${label} — Move camera or lens wording ('${matched}') to Camera so camera edits stay consistent.`,
     });
   }
 

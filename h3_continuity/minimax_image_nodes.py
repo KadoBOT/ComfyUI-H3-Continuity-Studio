@@ -116,15 +116,16 @@ class H3C_MiniMaxH3ImageStill(io.ComfyNode):
                         seed=None, width=None, height=None, images=None, lora_stack=None, megapixels=None,
                         prompt_enhancer=None, **kwargs):
         checks = [
-            validation.validate_model_file(diffusion_model, choose, 'diffusion_model'),
-            validation.validate_model_file(text_encoder, choose, 'text_encoder'),
-            validation.validate_model_file(vae, choose, 'vae'),
-            validation.validate_non_empty_text(prompt, label='prompt', node='MiniMax H3 Image'),
+            validation.validate_model_file(diffusion_model, choose, 'diffusion_model', allow_placeholders=(MISSING,)),
+            validation.validate_model_file(text_encoder, choose, 'text_encoder', allow_placeholders=(MISSING,)),
+            validation.validate_model_file(vae, choose, 'vae', allow_placeholders=(MISSING,)),
             validation.validate_int_range(seed, label='seed', min_value=0, max_value=0xffffffffffffffff,
                                           node='MiniMax H3 Image'),
             validation.validate_float_range(megapixels, label='megapixels', min_value=0.0, max_value=MAX_MEGAPIXELS,
                                             node='MiniMax H3 Image'),
         ]
+        if prompt is not None and not isinstance(prompt, str):
+            checks.append('MiniMax H3 Image: prompt must be a string.')
         if megapixels is not None and not isinstance(megapixels, bool) and isinstance(megapixels, (int, float)) and megapixels > 0:
             if width is not None and height is not None:
                 checks.append(validation.validate_callable(size_at, width, height, megapixels))
