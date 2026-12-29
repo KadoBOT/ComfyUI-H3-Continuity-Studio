@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
-from . import atomic_io, cut_transitions, tracks
+from . import atomic_io, audio_windows, cut_transitions, tracks
 from .timing import FPS
 
 INTERCHANGE_FORMATS: dict[str, dict[str, Any]] = {
@@ -192,7 +192,19 @@ def _manifest_entries(manifest: dict[str, Any]) -> tuple[dict[str, dict[str, Any
             continue
         bid = _box_of(entry)
         if bid:
-            seg_map[bid] = entry
+            prev = seg_map.get(bid)
+            if prev is None:
+                seg_map[bid] = entry
+            else:
+                prev_is_stack = bool(prev.get("stack"))
+                cur_is_stack = bool(entry.get("stack"))
+                if cur_is_stack and not prev_is_stack:
+                    seg_map[bid] = entry
+                elif cur_is_stack == prev_is_stack:
+                    prev_idx = prev.get("index")
+                    cur_idx = entry.get("index")
+                    if isinstance(cur_idx, int) and (not isinstance(prev_idx, int) or cur_idx < prev_idx):
+                        seg_map[bid] = entry
         seg_map[f"__idx_{idx}"] = entry
     bridge_map: dict[str, dict[str, Any]] = {}
     for entry in manifest.get("bridges") or ():
@@ -326,6 +338,391 @@ def _active_bridges_list(parsed: Any, active_bridges: set[str] | None) -> list[d
     return result
 
 
+class _BridgeProjector:
+    """Unified timeline-clock -> output-clock mapper accounting for inserted bridges."""
+
+    def __init__(self, inserted_events: list[dict[str, Any]], raw_end: int) -> None:
+        events = sorted(
+            (e for e in inserted_events if int(e.get("frames") or 0) > 0),
+            key=lambda e: int(e["at"]),
+        )
+        spans: list[dict[str, Any]] = []
+        frame = 0
+        output = 0
+        for ev in events:
+            at = max(0, int(ev["at"]))
+            dur = int(ev["frames"])
+            if at > frame:
+                spans.append({
+                    "start": frame,
+                    "end": at,
+                    "outputStart": output,
+                    "outputEnd": output + (at - frame),
+                    "bridgeId": None,
+                })
+                output += at - frame
+                frame = at
+            spans.append({
+                "start": at,
+                "end": at,
+                "outputStart": output,
+                "outputEnd": output + dur,
+                "bridgeId": ev["id"],
+            })
+            output += dur
+        end = max(frame, int(raw_end or 0))
+        if end > frame:
+            spans.append({
+                "start": frame,
+                "end": end,
+                "outputStart": output,
+                "outputEnd": output + (end - frame),
+                "bridgeId": None,
+            })
+            output += end - frame
+        self.spans = spans
+        self.raw_end = end
+        self.output_end = output
+
+    def to_output(self, frame: int) -> int:
+        f = int(frame)
+        return f + sum(
+            s["outputEnd"] - s["outputStart"]
+            for s in self.spans
+            if s["bridgeId"] is not None and s["start"] <= f
+        )
+
+    def split_interval(
+        self,
+        tl_start: int,
+        tl_end: int,
+        *,
+        through_bridges: bool = False,
+    ) -> list[tuple[int, int, int]]:
+        """Project `[tl_start, tl_end)` onto output clock as `(out_start, seg_tl_start, seg_tl_end)` pieces.
+
+        When `through_bridges` is True, returns a single continuous output span from the first covered
+        content piece's output start to the last covered content piece's output end (bridging across any
+        inserted bridges that lie strictly inside the covered range), encoded as
+        `(out_start, first_seg_tl_start, first_seg_tl_start + (out_end - out_start))`.
+        """
+        s_in = int(tl_start)
+        e_in = int(tl_end)
+        if e_in <= s_in:
+            return []
+        pieces: list[tuple[int, int, int]] = []
+        for span in self.spans:
+            if span["bridgeId"] is not None:
+                continue
+            seg_s = max(s_in, span["start"])
+            seg_e = min(e_in, span["end"])
+            if seg_e > seg_s:
+                out_s = span["outputStart"] + (seg_s - span["start"])
+                pieces.append((out_s, seg_s, seg_e))
+        if not pieces:
+            return []
+        if through_bridges:
+            first_out, first_tl, _ = pieces[0]
+            last_out, last_tl_s, last_tl_e = pieces[-1]
+            total_out_dur = (last_out + (last_tl_e - last_tl_s)) - first_out
+            return [(first_out, first_tl, first_tl + total_out_dur)]
+        return pieces
+
+
+def _finite_float(val: Any, default: float = 0.0) -> float:
+    if isinstance(val, (int, float)) and type(val) is not bool:
+        f = float(val)
+        if math.isfinite(f):
+            return f
+    return default
+
+
+def _is_soundtrack_audible(clip: dict[str, Any], clips: list[dict[str, Any]]) -> bool:
+    """Whether `clip` is audible given per-clip `muted` and timeline-wide `solo` flags."""
+    if clip.get("muted") is True:
+        return False
+    any_solo = any(isinstance(c, dict) and c.get("solo") is True for c in clips)
+    if any_solo and clip.get("solo") is not True:
+        return False
+    return True
+
+
+def _clamp_audio_fades(fade_in_sec: float, fade_out_sec: float, duration_sec: float) -> tuple[float, float]:
+    """Clamp non-negative fade durations proportionally so `fade_in + fade_out <= duration`."""
+    dur = max(0.0, float(duration_sec or 0.0))
+    fin = max(0.0, float(fade_in_sec or 0.0))
+    fout = max(0.0, float(fade_out_sec or 0.0))
+    total = fin + fout
+    if dur <= 0.0:
+        return 0.0, 0.0
+    if total > dur and total > 0.0:
+        scale = dur / total
+        fin *= scale
+        fout *= scale
+    return fin, fout
+
+
+def _format_db(db: float) -> str:
+    clamped = max(-60.0, min(24.0, float(db)))
+    if abs(clamped) < 1e-9:
+        return "0dB"
+    return f"{round(clamped, 4):g}dB"
+
+
+def _coalesce_audio_segments(segments: list[tuple[int, int, int]]) -> list[tuple[int, int, int]]:
+    """Merge adjacent output- and source-continuous `(out_start, src_start, duration)` tuples."""
+    merged: list[tuple[int, int, int]] = []
+    for out_s, src_s, dur in sorted(segments, key=lambda item: item[0]):
+        if dur <= 0:
+            continue
+        if (
+            merged
+            and merged[-1][0] + merged[-1][2] == out_s
+            and merged[-1][1] + merged[-1][2] == src_s
+        ):
+            prev_out, prev_src, prev_dur = merged[-1]
+            merged[-1] = (prev_out, prev_src, prev_dur + dur)
+        else:
+            merged.append((out_s, src_s, dur))
+    return merged
+
+
+def _piece_fade_keyframes(
+    seg_start_sec: float,
+    seg_end_sec: float,
+    span_start_sec: float,
+    span_end_sec: float,
+    gain_db: float,
+    fin_sec: float,
+    fout_sec: float,
+    clip_src_start_f: int,
+    clip_dur_f: int,
+    fps: float,
+) -> list[tuple[int, str]]:
+    """Compute clip-local `(frame, dB_str)` keyframes for a piece intersecting clamped `[span_start, span_end]` fades."""
+    if clip_dur_f <= 0 or seg_end_sec <= seg_start_sec:
+        return []
+    fade_in_end = span_start_sec + fin_sec
+    fade_out_start = span_end_sec - fout_sec
+    hits_in = fin_sec > 1e-9 and seg_start_sec < fade_in_end - 1e-9
+    hits_out = fout_sec > 1e-9 and seg_end_sec > fade_out_start + 1e-9
+    if not hits_in and not hits_out:
+        return []
+
+    def _eval_db(t: float) -> str:
+        ramp_in = min(1.0, max(0.0, (t - span_start_sec) / fin_sec)) if fin_sec > 1e-9 else 1.0
+        ramp_out = min(1.0, max(0.0, (span_end_sec - t) / fout_sec)) if fout_sec > 1e-9 else 1.0
+        env = ramp_in * ramp_out
+        if env <= 1e-9:
+            return "-96dB"
+        db = gain_db + 20.0 * math.log10(env)
+        if db <= -96.0:
+            return "-96dB"
+        clamped = min(24.0, db)
+        if abs(clamped) < 1e-9:
+            return "0dB"
+        return f"{round(clamped, 4):g}dB"
+
+    def _to_frame(t: float) -> int:
+        rel_f = round((t - seg_start_sec) * fps)
+        return clip_src_start_f + min(clip_dur_f, max(0, rel_f))
+
+    points: list[float] = []
+    if hits_in:
+        points.append(seg_start_sec)
+        points.append(min(seg_end_sec, fade_in_end))
+    if hits_out:
+        points.append(max(seg_start_sec, fade_out_start))
+        points.append(seg_end_sec)
+
+    kfs: list[tuple[int, str]] = []
+    for t in points:
+        kf_f = _to_frame(t)
+        kf_db = _eval_db(t)
+        if kfs and kfs[-1][0] == kf_f:
+            kfs[-1] = (kf_f, kf_db)
+        else:
+            kfs.append((kf_f, kf_db))
+    if len(kfs) < 2:
+        return []
+    return kfs
+
+
+def _coalesce_coverage_parts(parts: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Coalesce adjacent inserted-bridge parts into maximal runs so `through_bridges` bridges contiguous inserts."""
+    merged: list[dict[str, Any]] = []
+    for part in parts:
+        frames = int(part.get("frames") or 0)
+        if frames <= 0:
+            continue
+        is_ins = bool(part.get("inserted")) and not part.get("coverage")
+        if is_ins and merged and bool(merged[-1].get("inserted")) and not merged[-1].get("coverage"):
+            merged[-1] = {**merged[-1], "frames": merged[-1]["frames"] + frames}
+        else:
+            merged.append({"frames": frames, "coverage": list(part.get("coverage") or ()), "inserted": is_ins})
+    return merged
+
+
+def _build_multitrack_coverage_parts(
+    parsed: Any,
+    box_assets: dict[str, dict[str, Any]],
+    projector: _BridgeProjector,
+) -> list[dict[str, Any]]:
+    """Build non-overlapping output coverage parts matching `track_output.py`'s active owning box per span."""
+    priority = {t["id"]: i for i, t in enumerate(getattr(parsed, "tracks", None) or ())}
+    placements = list((getattr(parsed, "placements", None) or {}).values())
+    switches_by_box: dict[str, list[dict[str, Any]]] = {}
+    for sw in getattr(parsed, "overlap_switches", None) or ():
+        if isinstance(sw, dict) and sw.get("from") and sw.get("to"):
+            switches_by_box.setdefault(sw["from"], []).append(sw)
+            switches_by_box.setdefault(sw["to"], []).append(sw)
+
+    parts: list[dict[str, Any]] = []
+    for span in projector.spans:
+        if span["bridgeId"] is not None:
+            dur = span["outputEnd"] - span["outputStart"]
+            if dur > 0:
+                parts.append({"frames": dur, "coverage": [], "inserted": True})
+            continue
+        s_start, s_end = span["start"], span["end"]
+        if s_end <= s_start:
+            continue
+        cuts: set[int] = {s_start, s_end}
+        for p in placements:
+            if p["end"] <= s_start or p["start"] >= s_end:
+                continue
+            if s_start < p["start"] < s_end:
+                cuts.add(p["start"])
+            if s_start < p["end"] < s_end:
+                cuts.add(p["end"])
+        for sw in getattr(parsed, "overlap_switches", None) or ():
+            if not isinstance(sw, dict):
+                continue
+            sw_at = int(sw.get("at") or 0)
+            sw_fade = int(sw.get("fade") or 0)
+            if sw_fade > 0:
+                fade_end = sw_at - (sw_fade // 2) + sw_fade
+                if s_start < fade_end < s_end:
+                    cuts.add(fade_end)
+            elif s_start < sw_at < s_end:
+                cuts.add(sw_at)
+
+        points = sorted(cuts)
+        for seg_start, seg_end in zip(points, points[1:]):
+            cnt = seg_end - seg_start
+            if cnt <= 0:
+                continue
+            active = sorted(
+                (p for p in placements if p["start"] <= seg_start < p["end"]),
+                key=lambda p: priority.get(p["track"], 0),
+            )
+            if not active:
+                parts.append({"frames": cnt, "coverage": [], "inserted": False})
+                continue
+            active_by_id = {p["id"]: p for p in active}
+            top = active[-1]
+            owner_id = top["id"]
+            for sw in switches_by_box.get(top["id"], ()):
+                if sw["from"] in active_by_id and sw["to"] in active_by_id:
+                    sw_at = int(sw.get("at") or 0)
+                    sw_fade = int(sw.get("fade") or 0)
+                    switch_point = (sw_at - (sw_fade // 2) + sw_fade) if sw_fade > 0 else sw_at
+                    owner_id = sw["to"] if seg_start >= switch_point else sw["from"]
+                    break
+            owner_p = active_by_id[owner_id]
+            ba = box_assets.get(owner_id)
+            if ba is None:
+                parts.append({"frames": cnt, "coverage": [], "inserted": False})
+                continue
+            first = ba["audio_trim_in"] + (seg_start - owner_p["start"])
+            parts.append({
+                "frames": cnt,
+                "coverage": [{"box": owner_id, "first": first, "frames": cnt}],
+                "inserted": False,
+            })
+    return parts
+
+
+def _project_soundtrack_segments(
+    sc: dict[str, Any],
+    projector: _BridgeProjector,
+    coverage_parts: list[dict[str, Any]] | None = None,
+) -> list[tuple[int, int, int]]:
+    """Project a soundtrack clip (with optional `windows` and `through_bridges`) into output `(out_start, src_start, dur)` pieces."""
+    through = sc.get("through_bridges") is True
+    raw_windows = sc.get("windows")
+    if isinstance(raw_windows, list) and raw_windows:
+        has_box_offsets = (
+            coverage_parts is not None
+            and any(isinstance(w, dict) and w.get("box") is not None and "offset" in w for w in raw_windows)
+        )
+        if has_box_offsets:
+            coalesced_parts = _coalesce_coverage_parts(coverage_parts)
+            out_wins = audio_windows.on_output(sc, raw_windows, coalesced_parts)
+            projected_cov: list[tuple[int, int, int]] = []
+            for win in out_wins:
+                w_start = _finite_float(win.get("start"), 0.0)
+                w_dur = _finite_float(win.get("duration"), 0.0)
+                w_src = _finite_float(win.get("source_start"), 0.0)
+                out_s = max(0, round(w_start * float(FPS)))
+                out_e = max(out_s, round((w_start + w_dur) * float(FPS)))
+                dur_f = out_e - out_s
+                if dur_f <= 0:
+                    continue
+                src_s = max(0, round(w_src * float(FPS)))
+                projected_cov.append((out_s, src_s, dur_f))
+            return _coalesce_audio_segments(projected_cov)
+
+        projected: list[tuple[int, int, int]] = []
+        for win in raw_windows:
+            if not isinstance(win, dict):
+                continue
+            w_start_f = max(0, round(_finite_float(win.get("start"), 0.0) * float(FPS)))
+            w_src_f = max(0, round(_finite_float(win.get("source_start"), 0.0) * float(FPS)))
+            w_dur_f = max(0, round(_finite_float(win.get("duration"), 0.0) * float(FPS)))
+            if w_dur_f <= 0:
+                continue
+            for out_s, seg_tl_s, seg_tl_e in projector.split_interval(w_start_f, w_start_f + w_dur_f):
+                projected.append((out_s, w_src_f + (seg_tl_s - w_start_f), seg_tl_e - seg_tl_s))
+        if through and projected:
+            bridge_runs: list[tuple[int, int]] = []
+            for span in projector.spans:
+                if span["bridgeId"] is None:
+                    continue
+                b_s, b_e = span["outputStart"], span["outputEnd"]
+                if b_e <= b_s:
+                    continue
+                if bridge_runs and bridge_runs[-1][1] == b_s:
+                    bridge_runs[-1] = (bridge_runs[-1][0], b_e)
+                else:
+                    bridge_runs.append((b_s, b_e))
+            for b_start, b_end in bridge_runs:
+                b_dur = b_end - b_start
+                after = next((seg for seg in projected if seg[0] == b_end), None)
+                before = next((seg for seg in projected if seg[0] + seg[2] == b_start), None)
+                if after is not None and before is not None:
+                    projected.append((b_start, max(0, after[1] - b_dur), b_dur))
+        return _coalesce_audio_segments(projected)
+
+    sc_start_sec = _finite_float(sc.get("start"), 0.0)
+    sc_src_start_sec = _finite_float(sc.get("source_start"), 0.0)
+    sc_dur_val = sc.get("duration")
+    sc_dur_sec = (
+        _finite_float(sc_dur_val, projector.raw_end / float(FPS))
+        if sc_dur_val is not None
+        else (projector.raw_end / float(FPS))
+    )
+    sc_start_f = max(0, round(sc_start_sec * float(FPS)))
+    sc_src_f = max(0, round(sc_src_start_sec * float(FPS)))
+    sc_dur_f = max(1, round(sc_dur_sec * float(FPS)))
+    pieces = projector.split_interval(sc_start_f, sc_start_f + sc_dur_f, through_bridges=through)
+    return [
+        (out_s, sc_src_f + (seg_tl_s - sc_start_f), seg_tl_e - seg_tl_s)
+        for out_s, seg_tl_s, seg_tl_e in pieces
+        if seg_tl_e > seg_tl_s
+    ]
+
+
 def _collect_interchange_model(
     folder: str,
     name: str,
@@ -392,11 +789,24 @@ def _collect_interchange_model(
                 f"H3 Interchange: clip {box.id!r} (box {idx + 1}) has no rendered video in the sequence manifest."
             )
         media_path = _validate_media_file(folder, entry["video"].get("file"), f"clip {box.id!r}")
-        played = _entry_played_frames(entry) or int(getattr(box, "frames", 0) or 0)
-        ti, trimmed_src, vis, speed, reverse, pitch = _trim_bounds(
-            parsed, idx, int(getattr(box, "frames", played) or played)
-        )
-        full_src_frames = max(played, ti + trimmed_src)
+        played = _entry_played_frames(entry)
+        if entry.get("stack"):
+            ti = 0
+            audio_trim_in = int(entry.get("trim_in") or 0)
+            _, _, fallback_vis, _, _, _ = _trim_bounds(parsed, idx, int(getattr(box, "frames", 0) or 0))
+            vis = played if played > 0 else fallback_vis
+            trimmed_src = vis
+            speed = 1.0
+            reverse = False
+            pitch = True
+            full_src_frames = max(1, vis)
+        else:
+            played = played or int(getattr(box, "frames", 0) or 0)
+            ti, trimmed_src, vis, speed, reverse, pitch = _trim_bounds(
+                parsed, idx, int(getattr(box, "frames", played) or played)
+            )
+            audio_trim_in = ti
+            full_src_frames = max(played, ti + trimmed_src)
         has_audio = bool(entry.get("audio_sample_rate"))
         clip_name = getattr(box, "name", None) or getattr(box, "label", None) or f"Clip {idx + 1} ({box.id})"
         aid = register_asset(
@@ -414,6 +824,7 @@ def _collect_interchange_model(
             "path": media_path,
             "trim_in": ti,
             "source_duration": trimmed_src,
+            "audio_trim_in": audio_trim_in,
             "visible_frames": vis,
             "source_frames": full_src_frames,
             "speed": speed,
@@ -481,6 +892,20 @@ def _collect_interchange_model(
     overlap_switches_out: list[dict[str, Any]] = []
 
     if not is_multitrack:
+        # Build unified bridge projector for single-track timeline
+        st_tl_cursor = 0
+        st_inserted_events: list[dict[str, Any]] = []
+        for box in boxes:
+            br_info = bridge_assets.get(box.id)
+            if br_info and br_info["mode"] in ("insert", "flf2va"):
+                st_inserted_events.append({
+                    "at": st_tl_cursor,
+                    "frames": br_info["frames"],
+                    "id": box.id,
+                })
+            st_tl_cursor += box_assets[box.id]["visible_frames"]
+        projector = _BridgeProjector(st_inserted_events, st_tl_cursor)
+
         # Single-track sequential timeline
         cursor = 0
         # Precompute zero-time edit/replace bridge trims on adjacent boxes
@@ -598,10 +1023,60 @@ def _collect_interchange_model(
             spine_items.append(item)
             cursor += dur_tl
         total_tl_frames = cursor
+
+        coverage_parts: list[dict[str, Any]] = []
+        for item in spine_items:
+            dur = int(item["duration"])
+            if item["kind"] == "bridge":
+                br_info = bridge_assets.get(item["box_id"])
+                if br_info and br_info["mode"] in ("insert", "flf2va"):
+                    coverage_parts.append({"frames": dur, "coverage": [], "inserted": True})
+                elif br_info and br_info["mode"] in ("edit", "replace"):
+                    after_id = item["box_id"]
+                    after_idx = box_index_by_id.get(after_id, 0)
+                    cov: list[dict[str, Any]] = []
+                    if after_idx > 0 and br_info["left"] > 0:
+                        prev_id = boxes[after_idx - 1].id
+                        prev_ba = box_assets[prev_id]
+                        cov.append({
+                            "box": prev_id,
+                            "first": prev_ba["audio_trim_in"] + prev_ba["visible_frames"] - br_info["left"],
+                            "frames": br_info["left"],
+                        })
+                    if br_info["right"] > 0:
+                        after_ba = box_assets[after_id]
+                        cov.append({
+                            "box": after_id,
+                            "first": after_ba["audio_trim_in"],
+                            "frames": br_info["right"],
+                        })
+                    coverage_parts.append({"frames": dur, "coverage": cov, "inserted": False})
+                else:
+                    coverage_parts.append({"frames": dur, "coverage": [], "inserted": False})
+            elif item["kind"] == "clip":
+                bid = item["box_id"]
+                ba = box_assets[bid]
+                first = ba["audio_trim_in"] + edit_left_trim.get(bid, 0)
+                coverage_parts.append({
+                    "frames": dur,
+                    "coverage": [{"box": bid, "first": first, "frames": dur}],
+                    "inserted": False,
+                })
+            else:
+                coverage_parts.append({"frames": dur, "coverage": [], "inserted": False})
     else:
         # Multi-track timeline
         doc = mt_doc
-        spans = tracks.output_spans(doc)
+        mt_inserted_events: list[dict[str, Any]] = []
+        for bid, br_info in bridge_assets.items():
+            if br_info["mode"] in ("insert", "flf2va") and bid in parsed.placements:
+                mt_inserted_events.append({
+                    "at": parsed.placements[bid]["start"],
+                    "frames": br_info["frames"],
+                    "id": bid,
+                })
+        projector = _BridgeProjector(mt_inserted_events, tracks.duration_frames(doc))
+        spans = projector.spans
         video_tracks = [t for t in parsed.tracks if t.get("type") == "video"]
         if not video_tracks:
             raise ValueError("H3 Interchange: multi-track timeline has no video tracks.")
@@ -610,7 +1085,7 @@ def _collect_interchange_model(
 
         # Helper to map timeline frame -> output frame (accounting for inserted bridges)
         def tl_to_out(frame: int) -> int:
-            return tracks.output_frame(doc, frame)
+            return projector.to_output(frame)
 
         # Precompute zero-time edit/replace bridge trims and windows per track
         mt_edit_left_trim: dict[str, int] = {}
@@ -795,7 +1270,7 @@ def _collect_interchange_model(
                 "lane": 0,
             })
 
-        # Connected clips on higher video tracks (lane >= 1)
+        # Connected clips on higher video tracks (lane >= 1), split across inserted bridge spans
         for p in sorted(parsed.placements.values(), key=lambda x: (track_lane.get(x["track"], 0), x["start"])):
             lane = track_lane.get(p["track"], 0)
             if lane == 0:
@@ -805,53 +1280,55 @@ def _collect_interchange_model(
             if eff_end <= eff_start:
                 continue
             ba = box_assets[p["id"]]
-            out_s = tl_to_out(eff_start)
-            dur_tl = eff_end - eff_start
-            speed = ba["speed"]
-            seg_rel = eff_start - p["start"]
-            src_start = ba["trim_in"] + (math.floor(seg_rel * speed + 0.5) if speed != 1.0 else seg_rel)
-            full_span = eff_start == p["start"] and eff_end == p["end"]
-            src_dur = ba["source_duration"] if full_span else max(1, math.floor(dur_tl * speed + 0.5))
-            connected_video.append({
-                "kind": "clip",
-                "id": p["id"],
-                "box_id": p["id"],
-                "asset_id": ba["asset_id"],
-                "name": ba["name"],
-                "path": ba["path"],
-                "timeline_start": out_s,
-                "duration": dur_tl,
-                "source_start": src_start,
-                "source_duration": src_dur,
-                "source_frames": ba["source_frames"],
-                "speed": speed,
-                "reverse": ba["reverse"],
-                "audio_pitch_preserve": ba["audio_pitch_preserve"],
-                "has_audio": ba["has_audio"],
-                "lane": lane,
-                "track_id": p["track"],
-            })
+            for out_s, seg_start, seg_end in projector.split_interval(eff_start, eff_end):
+                dur_tl = seg_end - seg_start
+                speed = ba["speed"]
+                seg_rel = seg_start - p["start"]
+                src_start = ba["trim_in"] + (math.floor(seg_rel * speed + 0.5) if speed != 1.0 else seg_rel)
+                full_span = seg_start == p["start"] and seg_end == p["end"]
+                src_dur = ba["source_duration"] if full_span else max(1, math.floor(dur_tl * speed + 0.5))
+                connected_video.append({
+                    "kind": "clip",
+                    "id": p["id"],
+                    "box_id": p["id"],
+                    "asset_id": ba["asset_id"],
+                    "name": ba["name"],
+                    "path": ba["path"],
+                    "timeline_start": out_s,
+                    "duration": dur_tl,
+                    "source_start": src_start,
+                    "source_duration": src_dur,
+                    "source_frames": ba["source_frames"],
+                    "speed": speed,
+                    "reverse": ba["reverse"],
+                    "audio_pitch_preserve": ba["audio_pitch_preserve"],
+                    "has_audio": ba["has_audio"],
+                    "lane": lane,
+                    "track_id": p["track"],
+                })
         for zb in sorted(mt_zero_time_bridges, key=lambda x: (track_lane.get(x["track"], 0), x["start"])):
             lane = track_lane.get(zb["track"], 0)
             if lane == 0 or zb["end"] <= zb["start"]:
                 continue
             br_info = zb["info"]
             bid = zb["bid"]
-            connected_video.append({
-                "kind": "bridge",
-                "id": f"bridge:{bid}",
-                "box_id": bid,
-                "asset_id": br_info["asset_id"],
-                "name": br_info["name"],
-                "path": br_info["path"],
-                "timeline_start": tl_to_out(zb["start"]),
-                "duration": zb["end"] - zb["start"],
-                "source_start": 0,
-                "source_frames": br_info["frames"],
-                "has_audio": br_info["has_audio"],
-                "lane": lane,
-                "track_id": zb["track"],
-            })
+            for out_s, seg_start, seg_end in projector.split_interval(zb["start"], zb["end"]):
+                dur_tl = seg_end - seg_start
+                connected_video.append({
+                    "kind": "bridge",
+                    "id": f"bridge:{bid}",
+                    "box_id": bid,
+                    "asset_id": br_info["asset_id"],
+                    "name": br_info["name"],
+                    "path": br_info["path"],
+                    "timeline_start": out_s,
+                    "duration": dur_tl,
+                    "source_start": seg_start - zb["start"],
+                    "source_frames": br_info["frames"],
+                    "has_audio": br_info["has_audio"],
+                    "lane": lane,
+                    "track_id": zb["track"],
+                })
         connected_video.sort(key=lambda x: (x["lane"], x["timeline_start"]))
 
         # Overlap switches metadata
@@ -867,45 +1344,61 @@ def _collect_interchange_model(
                 "fade": int(sw.get("fade") or 0),
                 "sound": sw.get("sound", "screen"),
             })
+        coverage_parts = _build_multitrack_coverage_parts(parsed, box_assets, projector)
 
     # Soundtrack audio clips and optional stems on negative audio lanes
     connected_audio: list[dict[str, Any]] = []
     audio_lane_cursor = -1
 
     # Explicit soundtrack clips passed by caller (already resolved to file paths)
-    for sc in soundtrack_clips or ():
+    sc_list = list(soundtrack_clips or ())
+    for sc in sc_list:
         sc_path = sc.get("path")
         if not sc_path:
             continue
         resolved_sc = _validate_media_file(
             folder, sc_path, f"soundtrack slot {sc.get('slot', 'audio')!r}", allow_external=True
         )
-        sc_start_sec = float(sc.get("start") or 0.0)
-        sc_src_start_sec = float(sc.get("source_start") or 0.0)
-        sc_dur_sec = float(sc.get("duration") or (total_tl_frames / float(FPS)))
-        sc_start_frames = max(0, round(sc_start_sec * float(FPS)))
-        sc_src_frames = max(0, round(sc_src_start_sec * float(FPS)))
-        sc_dur_frames = max(1, round(sc_dur_sec * float(FPS)))
+        projected_segs = _project_soundtrack_segments(sc, projector, coverage_parts)
+        if not projected_segs:
+            continue
         slot_name = str(sc.get("slot") or f"audio{abs(audio_lane_cursor)}")
+        max_src_end = max(src_s + dur for _, src_s, dur in projected_segs)
         aid = register_asset(
             f"soundtrack:{slot_name}:{resolved_sc}",
             resolved_sc,
             f"Soundtrack ({slot_name})",
-            sc_src_frames + sc_dur_frames,
+            max(1, max_src_end),
             has_video=False,
             has_audio=True,
             audio_sample_rate=int(sc.get("sample_rate") or 48000),
         )
-        connected_audio.append({
-            "asset_id": aid,
-            "name": f"Soundtrack ({slot_name})",
-            "role": str(sc.get("role") or "music"),
-            "lane": audio_lane_cursor,
-            "timeline_start": sc_start_frames,
-            "source_start": sc_src_frames,
-            "duration": sc_dur_frames,
-            "path": resolved_sc,
-        })
+        audible = _is_soundtrack_audible(sc, sc_list)
+        gain_db = max(-60.0, min(24.0, _finite_float(sc.get("gain_db"), 0.0)))
+        span_start_sec = projected_segs[0][0] / float(FPS)
+        span_end_sec = (projected_segs[-1][0] + projected_segs[-1][2]) / float(FPS)
+        clamped_fin, clamped_fout = _clamp_audio_fades(
+            max(0.0, _finite_float(sc.get("fade_in_sec"), 0.0)),
+            max(0.0, _finite_float(sc.get("fade_out_sec"), 0.0)),
+            max(0.0, span_end_sec - span_start_sec),
+        )
+        for out_s, src_s, dur_f in projected_segs:
+            connected_audio.append({
+                "asset_id": aid,
+                "name": f"Soundtrack ({slot_name})",
+                "role": str(sc.get("role") or "music"),
+                "lane": audio_lane_cursor,
+                "timeline_start": out_s,
+                "source_start": src_s,
+                "duration": dur_f,
+                "path": resolved_sc,
+                "audible": audible,
+                "gain_db": gain_db,
+                "fade_in_sec": clamped_fin,
+                "fade_out_sec": clamped_fout,
+                "span_start_sec": span_start_sec,
+                "span_end_sec": span_end_sec,
+            })
         audio_lane_cursor -= 1
 
     # Optional exported stems
@@ -915,7 +1408,11 @@ def _collect_interchange_model(
             continue
         resolved_st = _validate_media_file(folder, st_path, f"audio stem {st.get('role', 'mix')!r}")
         role = str(st.get("role") or "dialogue")
-        fcpxml_role = "dialogue" if role == "generated" else ("music" if role.startswith("audio") else "effects")
+        fcpxml_role = (
+            "dialogue"
+            if role == "generated"
+            else ("music" if role.startswith(("soundtrack_", "audio")) else "effects")
+        )
         aid = register_asset(
             f"stem:{role}:{resolved_st}",
             resolved_st,
@@ -947,7 +1444,7 @@ def _collect_interchange_model(
             continue
         entry: dict[str, Any] = {
             "id": str(mk.get("id") or ""),
-            "frame": frame,
+            "frame": projector.to_output(frame),
             "label": str(mk.get("label") or ""),
             "color": str(mk.get("color") or "#4EA1F3"),
         }
@@ -1222,11 +1719,49 @@ def build_fcpxml(
                 "duration": rational_time(child_dur, fps),
             }
             if kind_tag == "audio":
-                c_attrs["role"] = child["role"]
+                c_attrs["audioRole"] = child["role"]
+                if child.get("audible") is False:
+                    c_attrs["enabled"] = "0"
             elif child.get("has_audio"):
                 c_attrs["audioRole"] = "dialogue"
             child_el = ET.SubElement(el, "asset-clip", c_attrs)
-            if kind_tag == "video":
+            if kind_tag == "audio":
+                gain_db = _finite_float(child.get("gain_db"), 0.0)
+                seg_start_sec = child["timeline_start"] / float(FPS)
+                seg_end_sec = (child["timeline_start"] + child["duration"]) / float(FPS)
+                span_start_sec = _finite_float(child.get("span_start_sec"), seg_start_sec)
+                span_end_sec = _finite_float(child.get("span_end_sec"), seg_end_sec)
+                fin_sec, fout_sec = _clamp_audio_fades(
+                    _finite_float(child.get("fade_in_sec"), 0.0),
+                    _finite_float(child.get("fade_out_sec"), 0.0),
+                    max(0.0, span_end_sec - span_start_sec),
+                )
+                kfs = _piece_fade_keyframes(
+                    seg_start_sec,
+                    seg_end_sec,
+                    span_start_sec,
+                    span_end_sec,
+                    gain_db,
+                    fin_sec,
+                    fout_sec,
+                    child_src_start,
+                    child_dur,
+                    fps,
+                )
+                has_gain = abs(gain_db) > 1e-9
+                if has_gain or kfs:
+                    gain_str = _format_db(gain_db)
+                    vol_el = ET.SubElement(child_el, "adjust-volume", {"amount": gain_str})
+                    if kfs:
+                        param = ET.SubElement(vol_el, "param", {"name": "amount"})
+                        kf_anim = ET.SubElement(param, "keyframeAnimation")
+                        for kf_time, kf_val in kfs:
+                            ET.SubElement(
+                                kf_anim,
+                                "keyframe",
+                                {"time": rational_time(kf_time, fps), "value": kf_val},
+                            )
+            elif kind_tag == "video":
                 c_speed = float(child.get("speed", 1.0) or 1.0)
                 c_reverse = bool(child.get("reverse", False))
                 if c_speed != 1.0 or c_reverse:
@@ -1239,7 +1774,35 @@ def build_fcpxml(
                     else:
                         ET.SubElement(tm, "timept", {"time": "0s", "value": rational_time(child_src_start, fps), "interp": "linear"})
                         ET.SubElement(tm, "timept", {"time": rational_time(child_dur, fps), "value": rational_time(c_src_end, fps), "interp": "linear"})
-                for sw in switches_by_clip.get(child.get("box_id", ""), ()):
+                covering_switches = sorted(
+                    (
+                        sw
+                        for sw in switches_by_clip.get(child.get("box_id", ""), ())
+                        if child["timeline_start"] <= sw["at"] < child["timeline_start"] + child["duration"]
+                    ),
+                    key=lambda sw: sw["at"],
+                )
+                blend_kfs: list[tuple[int, str]] = []
+                for sw in covering_switches:
+                    if sw["fade"] > 0:
+                        sw_rel = _scale_frames(
+                            child["source_start"] + (sw["at"] - child["timeline_start"]), fps
+                        )
+                        fade_start = max(0, sw_rel - _scale_frames(sw["fade"] // 2, fps))
+                        fade_end = fade_start + max(1, _scale_frames(sw["fade"], fps))
+                        blend_kfs.append((fade_start, "0"))
+                        blend_kfs.append((fade_end, "1"))
+                if blend_kfs:
+                    blend_el = ET.SubElement(child_el, "adjust-blend", {"amount": "1.0"})
+                    param = ET.SubElement(blend_el, "param", {"name": "Opacity"})
+                    kf_anim = ET.SubElement(param, "keyframeAnimation")
+                    for kf_time, kf_val in blend_kfs:
+                        ET.SubElement(
+                            kf_anim,
+                            "keyframe",
+                            {"time": rational_time(kf_time, fps), "value": kf_val},
+                        )
+                for sw in covering_switches:
                     sw_rel = _scale_frames(
                         child["source_start"] + (sw["at"] - child["timeline_start"]), fps
                     )
@@ -1252,17 +1815,11 @@ def build_fcpxml(
                             "value": f"Overlap Switch: {sw['from']} -> {sw['to']} (fade={sw['fade']}f, sound={sw['sound']})",
                         },
                     )
-                    if sw["fade"] > 0:
-                        blend_el = ET.SubElement(child_el, "adjust-blend", {"amount": "1.0"})
-                        param = ET.SubElement(blend_el, "param", {"name": "Opacity"})
-                        kf_anim = ET.SubElement(param, "keyframeAnimation")
-                        fade_start = max(0, sw_rel - _scale_frames(sw["fade"] // 2, fps))
-                        fade_end = fade_start + max(1, _scale_frames(sw["fade"], fps))
-                        ET.SubElement(kf_anim, "keyframe", {"time": rational_time(fade_start, fps), "value": "0"})
-                        ET.SubElement(kf_anim, "keyframe", {"time": rational_time(fade_end, fps), "value": "1"})
 
         # Attach overlap switch markers if this spine clip is targeted (after connected clips per DTD)
         for sw in switches_by_clip.get(item.get("box_id", ""), ()):
+            if not (item["timeline_start"] <= sw["at"] < item["timeline_start"] + item["duration"]):
+                continue
             sw_rel = _scale_frames(item.get("source_start", 0) + (sw["at"] - item["timeline_start"]), fps)
             ET.SubElement(
                 el,
@@ -1423,20 +1980,24 @@ def build_edl(
         tr = tr_by_before.get(item.get("box_id", "")) if item["kind"] == "clip" else None
         has_prev_clip = idx > 0 and model["spine"][idx - 1]["kind"] == "clip"
 
+        is_dissolve = False
         if tr is not None and has_prev_clip:
-            dissolve_dur = max(1, min(999, _scale_frames(tr["frames"], fps)))
             left_f = _scale_frames(tr["left"], fps)
-            # CMX 3600 dissolve: incoming clip transitions over `dissolve_dur` frames
-            d_rec_in = max(tc_base, rec_in_f - left_f)
-            d_src_in = max(0, src_in_f - left_f)
-            event_rec_in_f = d_rec_in
-            lines.append(
-                f"{event_num:03d}  {reel:<8s} V     D    {dissolve_dur:03d} "
-                f"{frames_to_timecode(d_src_in, fps)} {frames_to_timecode(src_out_f, fps)} "
-                f"{frames_to_timecode(d_rec_in, fps)} {frames_to_timecode(rec_out_f, fps)}"
-            )
-            dissolve_count += 1
-        else:
+            actual_left = min(left_f, src_in_f, max(0, rec_in_f - tc_base))
+            d_rec_in = rec_in_f - actual_left
+            d_src_in = src_in_f - actual_left
+            raw_dissolve = min(999, _scale_frames(tr["frames"], fps))
+            dissolve_dur = min(raw_dissolve, max(0, rec_out_f - d_rec_in))
+            if dissolve_dur > 0:
+                is_dissolve = True
+                event_rec_in_f = d_rec_in
+                lines.append(
+                    f"{event_num:03d}  {reel:<8s} V     D    {dissolve_dur:03d} "
+                    f"{frames_to_timecode(d_src_in, fps)} {frames_to_timecode(src_out_f, fps)} "
+                    f"{frames_to_timecode(d_rec_in, fps)} {frames_to_timecode(rec_out_f, fps)}"
+                )
+                dissolve_count += 1
+        if not is_dissolve:
             event_rec_in_f = rec_in_f
             lines.append(
                 f"{event_num:03d}  {reel:<8s} V     C        "
@@ -1456,7 +2017,7 @@ def build_edl(
             else os.path.abspath(item["path"])
         )
         lines.append(f"* SOURCE FILE: {Path(media_ref).as_posix()}")
-        if tr is not None and has_prev_clip:
+        if is_dissolve:
             note = tr["type"]
             if tr["type"] == "wipe":
                 note = f"wipe ({tr.get('direction', 'left')})"

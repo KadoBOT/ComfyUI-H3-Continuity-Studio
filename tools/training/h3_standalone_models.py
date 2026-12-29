@@ -9,6 +9,7 @@ clean Colab H100 / G4 runtime without requiring a full ComfyUI installation.
 from __future__ import annotations
 
 import math
+from pathlib import Path
 from typing import Any
 
 import torch
@@ -657,18 +658,22 @@ class StandaloneMiniMaxH3VideoVAE(nn.Module):
     def encode_01(self, x01: torch.Tensor) -> torch.Tensor:
         """Encode float pixels ``[B, 3, F, H, W]`` in ``[0, 1]`` -> normalized H3 latent ``[B, 24, T_lat, H/16, W/16]``."""
         dev = self.quant_conv.weight.device
-        if x01.shape[2] == 1:
+        total_frames = int(x01.shape[2])
+        if total_frames == 1:
             mom = self._encode_moments_tiled(self._normalize_pixels_01(x01.to(dev)))[:, :, -1:]
         else:
             z_list = []
-            n_clips = math.ceil(x01.shape[2] / self.clip_length)
+            n_clips = math.ceil(total_frames / self.clip_length)
             for i in range(n_clips):
                 clip_x = x01[:, :, i * self.clip_length : (i + 1) * self.clip_length].to(dev)
                 if clip_x.shape[2] < self.clip_length:
                     pad_f = clip_x[:, :, -1:].repeat(1, 1, self.clip_length - clip_x.shape[2], 1, 1)
                     clip_x = torch.cat([clip_x, pad_f], dim=2)
                 z_list.append(self._encode_moments_tiled(self._normalize_pixels_01(clip_x)))
-            mom = torch.cat(z_list, dim=2)[:, :, : -self.token_drop]
+            mom = torch.cat(z_list, dim=2)
+            drop_tokens = (n_clips * self.clip_length - total_frames) // self.vae_ratio_t
+            if drop_tokens > 0:
+                mom = mom[:, :, :-drop_tokens]
 
         mean = torch.chunk(mom.float(), 2, dim=1)[0]
         lm = self.latents_mean.float().view(1, -1, 1, 1, 1).to(dev)
@@ -1144,3 +1149,32 @@ class StandaloneMiniMaxH3DiT(nn.Module):
         v_pred_rows = self.final_layer(h, t_emb, video_final_seg)
         v_pred = unpatchify_video(v_pred_rows, lat_t, lat_h // 2, lat_w // 2, c=24, patch_size=self.patch_size)
         return v_pred * denoise_mask.float()
+
+
+def precision_to_torch_dtype(precision: str) -> torch.dtype:
+    """Map a ``RuntimePlan.precision`` string to the corresponding PyTorch dtype."""
+    return {"bf16": torch.bfloat16, "fp16": torch.float16, "fp32": torch.float32}[precision]
+
+
+def load_dit_from_runtime_plan(
+    ckpt_path: str | Path,
+    plan: Any,
+    *,
+    grad_from_block: int = 20,
+    use_checkpointing: bool | None = None,
+) -> StandaloneMiniMaxH3DiT:
+    """Load ``StandaloneMiniMaxH3DiT`` applying ``RuntimePlan`` precision, FP8 streaming, and CPU offload."""
+    cpu_offload_before_block = max(0, 50 - int(plan.gpu_resident_suffix_blocks))
+    dit = StandaloneMiniMaxH3DiT.from_safetensors(
+        str(ckpt_path),
+        device=torch.device(plan.device),
+        grad_from_block=int(grad_from_block),
+        compute_dtype=precision_to_torch_dtype(plan.precision),
+        fp8_frozen_blocks=bool(plan.block_streaming),
+        cpu_offload_before_block=cpu_offload_before_block,
+    )
+    dit.grad_from_block = int(grad_from_block)
+    dit.use_checkpointing = (
+        bool(plan.activation_checkpointing) if use_checkpointing is None else bool(use_checkpointing)
+    )
+    return dit
