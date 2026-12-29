@@ -1,4 +1,5 @@
 """Saved native project access backed by project_store (current.json + workflow_snapshot.json)."""
+import base64
 import copy
 import hashlib
 import json
@@ -34,9 +35,9 @@ def _target(target):
 
 def _node_widgets(ui):
     for node in ui.get('nodes', []):
-        if node.get('type') not in ('H3C_Timeline', 'H3C_Story'):
+        if not isinstance(node, dict) or node.get('type') not in ('H3C_Timeline', 'H3C_Story'):
             continue
-        ports = [port for port in node.get('inputs', []) if port.get('widget')]
+        ports = [port for port in node.get('inputs', []) if isinstance(port, dict) and port.get('widget')]
         values = node.get('widgets_values', [])
         for index, port in enumerate(ports):
             if index < len(values):
@@ -98,26 +99,73 @@ def _wiring(ui):
     return value
 
 
+def _index_ui_graph(ui):
+    """Build O(1) link and primitive-node lookup maps once per workflow UI."""
+    links_by_id = {}
+    for row in ui.get('links', []):
+        if isinstance(row, list) and len(row) == 6:
+            link_id = row[0]
+            try:
+                if link_id in links_by_id:
+                    links_by_id[link_id] = None
+                else:
+                    links_by_id[link_id] = row
+            except TypeError:
+                continue
+    primitives_by_id = {}
+    for node in ui.get('nodes', []):
+        if isinstance(node, dict) and node.get('type') in PRIMITIVES and 'id' in node:
+            node_id = str(node['id'])
+            if node_id in primitives_by_id:
+                primitives_by_id[node_id] = None
+            else:
+                primitives_by_id[node_id] = node
+    return links_by_id, primitives_by_id
+
+
+def _primitive_widget_overrides(ui, ui_index=None):
+    """Resolve linked Primitive scalar values without mutating or copying workflow UI."""
+    links_by_id, primitives_by_id = ui_index if ui_index is not None else _index_ui_graph(ui)
+    overrides = {}
+    for node in ui.get('nodes', []):
+        if not isinstance(node, dict) or node.get('type') not in ('H3C_Timeline', 'H3C_Story'):
+            continue
+        ports = [port for port in node.get('inputs', []) if isinstance(port, dict) and port.get('widget')]
+        values = node.get('widgets_values', [])
+        limit = min(len(ports), len(values))
+        for index in range(limit):
+            port = ports[index]
+            pointer = port.get('link')
+            if pointer is None:
+                continue
+            try:
+                link = links_by_id.get(pointer)
+            except TypeError:
+                continue
+            if link is None or link[2] != 0:
+                continue
+            source = primitives_by_id.get(str(link[1]))
+            if source is None or not source.get('widgets_values'):
+                continue
+            controls = [p for p in source.get('inputs', []) if isinstance(p, dict) and p.get('widget')]
+            selected = next((i for i, p in enumerate(controls) if p['widget']['name'] == 'value'), 0)
+            name = port['widget']['name']
+            overrides[f"{node['id']}/{node['type']}/{name}"] = source['widgets_values'][selected]
+    return overrides
+
+
 def _effective_controls(ui):
     """Read supported connected UI scalars without executing or compiling a graph."""
     ui = copy.deepcopy(ui)
+    overrides = _primitive_widget_overrides(ui)
+    if not overrides:
+        return ui
     for node, index, name in _node_widgets(ui):
-        ports = [port for port in node.get('inputs', []) if port.get('widget')]
-        pointer = ports[index].get('link')
-        if pointer is None:
-            continue
-        links = [row for row in ui['links'] if isinstance(row, list) and len(row) == 6 and row[0] == pointer]
-        if len(links) != 1 or links[0][2] != 0:
-            continue
-        sources = [source for source in ui['nodes'] if str(source['id']) == str(links[0][1]) and source.get('type') in PRIMITIVES]
-        if len(sources) != 1 or not sources[0].get('widgets_values'):
-            continue
-        source = sources[0]
-        controls = [port for port in source.get('inputs', []) if port.get('widget')]
-        selected = next((i for i, port in enumerate(controls) if port['widget']['name'] == 'value'), 0)
-        node['widgets_values'][index] = source['widgets_values'][selected]
-        if 'widgets_values_named' in node:
-            node['widgets_values_named'][name] = node['widgets_values'][index]
+        key = f"{node['id']}/{node['type']}/{name}"
+        if key in overrides:
+            node['widgets_values'][index] = overrides[key]
+            if 'widgets_values_named' in node:
+                node['widgets_values_named'][name] = overrides[key]
     return ui
 
 
@@ -127,34 +175,54 @@ def _guard_sequence(name):
     return store.validate_name(name) if name else None
 
 
-def _guard(target, ui):
+def _guard(target, ui, widget_overrides=None):
     if not isinstance(ui, dict) or not isinstance(ui.get('nodes'), list) or not isinstance(ui.get('links'), list):
         raise APIError('invalid_workflow', 'Workflow must be a valid ComfyUI graph object.')
-    matches = [n for n in ui['nodes'] if str(n.get('id')) == target['timeline_node'] and n.get('type') == 'H3C_Timeline']
+    tid = target['timeline_node']
+    matches = [n for n in ui['nodes'] if isinstance(n, dict) and str(n.get('id')) == tid and n.get('type') == 'H3C_Timeline']
     if len(matches) != 1:
         raise APIError('invalid_target', 'Timeline node is missing or ambiguous in this saved workflow.')
-    if matches[0].get('properties', {}).get('h3c_project', {}).get('mode') == 'attached':
+    node = matches[0]
+    if node.get('properties', {}).get('h3c_project', {}).get('mode') == 'attached':
         raise APIError('managed_target', 'Use the managed project API for this attached workflow.', status=409)
-    fields = _fields(ui)
-    name = fields.get((target['timeline_node'], 'name'), '')
+    name_key = f'{tid}/H3C_Timeline/name'
+    if widget_overrides is not None and name_key in widget_overrides:
+        name = widget_overrides[name_key]
+    else:
+        name = ''
+        ports = [port for port in node.get('inputs', []) if isinstance(port, dict) and port.get('widget')]
+        values = node.get('widgets_values', [])
+        for index, port in enumerate(ports):
+            if index < len(values) and port['widget']['name'] == 'name':
+                name = values[index]
     return _guard_sequence(name)
 
 
-def _apply_current_to_ui(target, ui, current):
+def _current_widget_overrides(target, ui, current, widgets=None):
     if ui is None or current is None:
-        return copy.deepcopy(ui) if ui is not None else None
+        return {}
     tid = target['timeline_node']
     changes = {}
-    widgets = _widgets(ui)
+    widgets = widgets if widgets is not None else _widgets(ui)
     tl_key = f'{tid}/H3C_Timeline/timeline'
-    if tl_key in widgets and isinstance(current.get('timeline'), dict):
-        changes[tl_key] = _json(current['timeline'])
+    if tl_key in widgets:
+        if isinstance(current.get('timeline_json'), str):
+            changes[tl_key] = current['timeline_json'] or '{}'
+        elif isinstance(current.get('timeline'), dict):
+            changes[tl_key] = _json(current['timeline'])
     name_key = f'{tid}/H3C_Timeline/name'
     if name_key in widgets and current.get('sequence'):
         changes[name_key] = current['sequence']
     pid_key = f'{tid}/H3C_Timeline/project_id'
     if pid_key in widgets:
         changes[pid_key] = target['project_id']
+    return changes
+
+
+def _apply_current_to_ui(target, ui, current):
+    if ui is None or current is None:
+        return copy.deepcopy(ui) if ui is not None else None
+    changes = _current_widget_overrides(target, ui, current)
     return _overlay(ui, changes) if changes else copy.deepcopy(ui)
 
 
@@ -204,29 +272,43 @@ def _binding(api, identity, name):
         name = 'value'
 
 
-def _execution(snapshot, ui):
+def _execution(snapshot, ui, *, materialize=True, widget_overrides=None):
     if not isinstance(snapshot, dict) or not snapshot.get('workflow_api') or not isinstance(snapshot.get('workflow_ui'), dict):
         return None, 'This saved project needs an execution snapshot; render/save in Studio or register an API export.'
     if snapshot.get('execution_error'):
         return None, snapshot['execution_error']
     if ui is None:
         return None, 'This saved project needs an execution snapshot; render/save in Studio or register an API export.'
-    if _wiring(ui) != _wiring(snapshot['workflow_ui']):
+    snapshot_ui = snapshot['workflow_ui']
+    if ui is not snapshot_ui and _wiring(ui) != _wiring(snapshot_ui):
         return None, 'Workflow wiring changed; capture a fresh execution snapshot.'
     if ui.get('definitions', {}).get('subgraphs'):
         return None, 'Subgraphs require an explicitly supported execution snapshot; use root-level H3 nodes.'
-    api = copy.deepcopy(snapshot['workflow_api'])
-    before = _widgets(snapshot['workflow_ui'])
+    api = copy.deepcopy(snapshot['workflow_api']) if materialize else snapshot['workflow_api']
+    overrides = widget_overrides or {}
     try:
-        for key, (node, index, name) in _widgets(ui).items():
-            if key not in before:
-                raise ValueError('Widget bindings changed')
-            old_node, old_index, _ = before[key]
-            value = node['widgets_values'][index]
-            if value == old_node['widgets_values'][old_index]:
-                continue
-            identity, port = _binding(api, str(node['id']), name)
-            api[identity]['inputs'][port] = value
+        if ui is snapshot_ui:
+            for node, index, name in _node_widgets(ui):
+                key = f"{node['id']}/{node['type']}/{name}"
+                old_value = node['widgets_values'][index]
+                value = overrides[key] if key in overrides else old_value
+                if value == old_value:
+                    continue
+                identity, port = _binding(api, str(node['id']), name)
+                if materialize:
+                    api[identity]['inputs'][port] = value
+        else:
+            before = _widgets(snapshot_ui)
+            for key, (node, index, name) in _widgets(ui).items():
+                if key not in before:
+                    raise ValueError('Widget bindings changed')
+                old_node, old_index, _ = before[key]
+                value = overrides[key] if key in overrides else node['widgets_values'][index]
+                if value == old_node['widgets_values'][old_index]:
+                    continue
+                identity, port = _binding(api, str(node['id']), name)
+                if materialize:
+                    api[identity]['inputs'][port] = value
     except (ValueError, KeyError, TypeError) as error:
         return None, f'Execution snapshot needs recapture: {error}'
     return api, None
@@ -565,6 +647,8 @@ def context(target, expected_revision, operation):
             outputs=outputs,
             fields=fields_map,
         )
+    from .. import image_descriptions
+    result['has_continuity_vision'] = bool(image_descriptions.has_continuity_vision(result['workflow']))
     if operation == 'video_plan':
         from ..timeline_node import request_status
         result['assets'] = _text_audio_assets(document['timeline'], api, tid)
@@ -609,17 +693,69 @@ def _text_audio_assets(line, api, timeline_node):
     return [dict(file=file, sha256=checksum, bindings=[binding])]
 
 
-def _fetch_saved_project_rows():
-    with studio_db.connect() as db:
-        return db.execute(
-            """
+_CURSOR_PREFIX = 'k1_'
+_MAX_CURSOR_LENGTH = 1024
+
+
+def _encode_cursor(project_id, timeline_node):
+    raw = json.dumps([project_id, timeline_node], ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+    token = base64.urlsafe_b64encode(raw).decode('ascii').rstrip('=')
+    return _CURSOR_PREFIX + token
+
+
+def _parse_cursor(cursor):
+    if cursor is None or cursor == '':
+        return 'keyset', None, None
+    if isinstance(cursor, str):
+        if len(cursor) > _MAX_CURSOR_LENGTH:
+            raise APIError('invalid_request', 'Invalid native project cursor.')
+        if cursor.startswith(_CURSOR_PREFIX):
+            token = cursor[len(_CURSOR_PREFIX):]
+            if not token or '=' in token:
+                raise APIError('invalid_request', 'Invalid native project cursor.')
+            try:
+                padded = token + '=' * ((-len(token)) % 4)
+                decoded = json.loads(
+                    base64.b64decode(padded.encode('ascii'), altchars=b'-_', validate=True).decode('utf-8')
+                )
+            except (ValueError, UnicodeDecodeError) as error:
+                raise APIError('invalid_request', 'Invalid native project cursor.') from error
+            if (not isinstance(decoded, list) or len(decoded) != 2
+                    or not isinstance(decoded[0], str) or not decoded[0]
+                    or not isinstance(decoded[1], str) or not decoded[1]):
+                raise APIError('invalid_request', 'Invalid native project cursor.')
+            return 'keyset', decoded[0], decoded[1]
+        if cursor.isascii() and cursor.isdigit():
+            offset = int(cursor)
+            if offset == 0:
+                return 'keyset', None, None
+            return 'offset', offset, None
+        raise APIError('invalid_request', 'Invalid native project cursor.')
+    if type(cursor) is int and cursor >= 0:
+        if cursor == 0:
+            return 'keyset', None, None
+        return 'offset', cursor, None
+    raise APIError('invalid_request', 'Invalid native project cursor.')
+
+
+def _fetch_saved_project_rows(after_id=None, *, inclusive=False, batch_size=50):
+    base_select = """
             SELECT p.id, p.title, p.sequence, p.revision, p.box_count,
                    p.timeline_json, p.workflow_snapshot_json,
                    (SELECT COUNT(*) FROM project_checkpoints c WHERE c.project_id = p.id) AS checkpoints
             FROM projects p
             WHERE p.revision > 0
-            ORDER BY p.id ASC
             """
+    with studio_db.connect() as db:
+        if after_id is None:
+            return db.execute(
+                base_select + "ORDER BY p.id ASC LIMIT ?",
+                (batch_size,),
+            ).fetchall()
+        comparator = ">=" if inclusive else ">"
+        return db.execute(
+            base_select + f"AND p.id {comparator} ? ORDER BY p.id ASC LIMIT ?",
+            (after_id, batch_size),
         ).fetchall()
 
 
@@ -631,14 +767,6 @@ def _parse_workflow_snapshot(raw_snapshot):
     except ValueError:
         return None
     return parsed if isinstance(parsed, dict) else None
-
-
-def _parse_timeline_json(raw_timeline):
-    try:
-        parsed = json.loads(raw_timeline or '{}')
-    except ValueError:
-        return {}
-    return parsed if isinstance(parsed, dict) else {}
 
 
 def _discover_timeline_nodes(snapshot):
@@ -659,16 +787,30 @@ def _discover_timeline_nodes(snapshot):
     return timeline_nodes
 
 
-def _summarize_target(target, project_revision, sequence, snapshot, current):
+def _prepare_ui_readiness_context(ui_raw):
+    if not isinstance(ui_raw.get('nodes'), list) or not isinstance(ui_raw.get('links'), list):
+        raise APIError('invalid_workflow', 'Workflow must be a valid ComfyUI graph object.')
+    try:
+        widgets = _widgets(ui_raw)
+        primitive_overrides = _primitive_widget_overrides(ui_raw)
+    except (KeyError, TypeError, AttributeError, IndexError) as error:
+        raise APIError('invalid_workflow', 'Workflow must be a valid ComfyUI graph object.') from error
+    return widgets, primitive_overrides
+
+
+def _summarize_target(target, project_revision, sequence, snapshot, current, *, ui_context=None):
     target = _target(target)
     if isinstance(snapshot, dict) and isinstance(snapshot.get('workflow_ui'), dict):
         ui_raw = snapshot['workflow_ui']
-        if not isinstance(ui_raw.get('nodes'), list) or not isinstance(ui_raw.get('links'), list):
-            raise APIError('invalid_workflow', 'Workflow must be a valid ComfyUI graph object.')
-        ui = _apply_current_to_ui(target, ui_raw, current)
-        ui = _effective_controls(ui)
-        _guard(target, ui)
-        api, _ = _execution(snapshot, ui)
+        if ui_context is None:
+            widgets, primitive_overrides = _prepare_ui_readiness_context(ui_raw)
+        else:
+            widgets, primitive_overrides = ui_context
+        overrides = _current_widget_overrides(target, ui_raw, current, widgets=widgets) if current is not None else {}
+        if primitive_overrides:
+            overrides.update(primitive_overrides)
+        _guard(target, ui_raw, widget_overrides=overrides)
+        api, _ = _execution(snapshot, ui_raw, materialize=False, widget_overrides=overrides)
         execution_ready = api is not None
     else:
         _guard_sequence(sequence)
@@ -683,64 +825,117 @@ def _summarize_target(target, project_revision, sequence, snapshot, current):
 def list_projects(cursor=None, limit=50):
     if type(limit) is not int or not 1 <= limit <= 100:
         raise APIError('invalid_request', 'Native page size must be 1..100.')
-    offset = int(cursor or 0)
-    if offset < 0:
-        raise APIError('invalid_request', 'Invalid native project cursor.')
+    mode, cursor_a, cursor_b = _parse_cursor(cursor)
 
-    db_rows = _fetch_saved_project_rows()
-    target_count = offset + limit + 1
+    after_pid = cursor_a if mode == 'keyset' else None
+    after_tnode = cursor_b if mode == 'keyset' else None
+    skip_remaining = cursor_a if mode == 'offset' else 0
+    needed = limit + 1
+
     rows = []
+    fetch_after_id = after_pid
+    inclusive = after_pid is not None
 
-    for row in db_rows:
-        if len(rows) >= target_count:
+    while len(rows) < needed:
+        if mode == 'offset' and skip_remaining > 0:
+            batch_size = min(max(skip_remaining + (needed - len(rows)), 8), 100)
+        else:
+            extra = 1 if inclusive else 0
+            batch_size = max((needed - len(rows)) + extra, 8)
+        db_rows = _fetch_saved_project_rows(
+            after_id=fetch_after_id,
+            inclusive=inclusive,
+            batch_size=batch_size,
+        )
+        if not db_rows:
             break
-        pid = row['id']
-        title = row['title'] or 'Untitled project'
-        sequence = row['sequence'] or ''
-        project_revision = int(row['revision'])
-        boxes = int(row['box_count'])
-        checkpoints = int(row['checkpoints'])
 
-        raw_snapshot = row['workflow_snapshot_json']
-        snapshot = _parse_workflow_snapshot(raw_snapshot) if raw_snapshot else None
-        timeline_nodes = _discover_timeline_nodes(snapshot)
-
-        current = None
-        if isinstance(snapshot, dict) and isinstance(snapshot.get('workflow_ui'), dict):
-            current = {
-                'sequence': sequence,
-                'timeline': _parse_timeline_json(row['timeline_json']),
-                'revision': project_revision,
-            }
-
-        for tnode in timeline_nodes:
-            target = {'kind': 'native', 'project_id': pid, 'timeline_node': tnode}
-            try:
-                revision, execution_ready = _summarize_target(
-                    target, project_revision, sequence, snapshot, current
-                )
-            except APIError as error:
-                if error.code != 'managed_target':
-                    logging.warning(
-                        "Skipping unreadable native project %s (timeline node %s): %s",
-                        pid,
-                        tnode,
-                        error,
-                    )
-                continue
-            rows.append({
-                'target': target,
-                'revision': revision,
-                'execution_ready': execution_ready,
-                'title': title,
-                'sequence': sequence,
-                'boxes': boxes,
-                'checkpoints': checkpoints,
-            })
-            if len(rows) >= target_count:
+        for row in db_rows:
+            if len(rows) >= needed:
                 break
+            pid = row['id']
+            title = row['title'] or 'Untitled project'
+            sequence = row['sequence'] or ''
+            project_revision = int(row['revision'])
+            boxes = int(row['box_count'])
+            checkpoints = int(row['checkpoints'])
 
+            raw_snapshot = row['workflow_snapshot_json']
+            snapshot = _parse_workflow_snapshot(raw_snapshot) if raw_snapshot else None
+            timeline_nodes = _discover_timeline_nodes(snapshot)
+
+            if after_pid is not None and pid == after_pid:
+                timeline_nodes = [tnode for tnode in timeline_nodes if tnode > after_tnode]
+                if not timeline_nodes:
+                    continue
+
+            current = None
+            ui_context = None
+            if isinstance(snapshot, dict) and isinstance(snapshot.get('workflow_ui'), dict):
+                current = {
+                    'sequence': sequence,
+                    'timeline_json': row['timeline_json'] or '{}',
+                    'revision': project_revision,
+                }
+                ui_raw = snapshot['workflow_ui']
+                if isinstance(ui_raw.get('nodes'), list) and isinstance(ui_raw.get('links'), list):
+                    try:
+                        ui_context = _prepare_ui_readiness_context(ui_raw)
+                    except APIError as error:
+                        logging.warning(
+                            "Skipping unreadable native project %s: %s",
+                            pid,
+                            error,
+                        )
+                        continue
+
+            for tnode in timeline_nodes:
+                target = {'kind': 'native', 'project_id': pid, 'timeline_node': tnode}
+                try:
+                    revision, execution_ready = _summarize_target(
+                        target,
+                        project_revision,
+                        sequence,
+                        snapshot,
+                        current,
+                        ui_context=ui_context,
+                    )
+                except APIError as error:
+                    if error.code != 'managed_target':
+                        logging.warning(
+                            "Skipping unreadable native project %s (timeline node %s): %s",
+                            pid,
+                            tnode,
+                            error,
+                        )
+                    continue
+                if skip_remaining > 0:
+                    skip_remaining -= 1
+                    continue
+                rows.append({
+                    'target': target,
+                    'revision': revision,
+                    'execution_ready': execution_ready,
+                    'title': title,
+                    'sequence': sequence,
+                    'boxes': boxes,
+                    'checkpoints': checkpoints,
+                })
+                if len(rows) >= needed:
+                    break
+
+        if len(db_rows) < batch_size:
+            break
+        fetch_after_id = db_rows[-1]['id']
+        inclusive = False
+
+    page = rows[:limit]
+    has_more = len(rows) > limit
+    next_cursor = None
+    if has_more and page:
+        last_target = page[-1]['target']
+        next_cursor = _encode_cursor(last_target['project_id'], last_target['timeline_node'])
     return dict(
-        projects=rows[offset:offset + limit],
-        next_cursor=str(offset + limit) if len(rows) > offset + limit else None,
+        projects=page,
+        next_cursor=next_cursor,
     )
