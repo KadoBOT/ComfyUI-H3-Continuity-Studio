@@ -1032,6 +1032,97 @@ def run_mobile_and_narrow_regression(browser):
     assert not errs, f'640->mobile->desktop page errors: {errs}'
     page.close()
 
+    # 4. Compact desktop (1024x768): Expanded .h3cet-bar stays single-row with 0px overflow, + Clip is unclipped,
+    # primary controls stay visible, and secondary bulk actions open and work from the More overflow popover.
+    page = browser.new_page(viewport={'width': 1024, 'height': 768}, device_scale_factor=1)
+    page.set_default_timeout(10000)
+    errs, console_errs = [], []
+    page.on('pageerror', lambda e: errs.append(str(e)))
+    page.on('console', lambda m: console_errs.append(m.text) if m.type == 'error' else None)
+    attach_routes(page)
+    page.goto('https://h3c.test/fixture')
+    page.wait_for_function('window.ready === true')
+    page.evaluate('() => window.mountStudio({ openInspector: false })')
+    page.evaluate(settle_fn)
+    page.locator('.h3cx-expand-track').click()
+    page.evaluate(settle_fn)
+    page.wait_for_timeout(150)
+
+    compact_bar = page.evaluate("""() => {
+      const bar = document.querySelector('.h3cet-bar');
+      const addBtn = [...document.querySelectorAll('.h3cet-ctx button')].find((b) => b.textContent.trim() === '+ Clip');
+      const moreBtn = document.querySelector('.h3cet-ctx button[data-action="ctx-more"]');
+      const editBtn = document.querySelector('.h3cet-ctx button[data-action="open-composer"]');
+      const moveLeft = document.querySelector('.h3cet-ctx button[data-action="move-left"]');
+      const addVid = [...document.querySelectorAll('.h3cet-ctx button')].find((b) => b.textContent.trim() === '+ Video');
+      const desel = [...document.querySelectorAll('.h3cet-ctx button')].find((b) => b.textContent.trim() === 'Deselect');
+      const clipTag = document.querySelector('.h3cet-ctx .h3cet-clip-tag');
+      const vis = (el) => Boolean(el && !el.hidden && getComputedStyle(el).display !== 'none' && el.getBoundingClientRect().width > 0);
+      const secondaryInlineVis = ['copy-attributes', 'paste-attributes', 'render-selected', 'duplicate', 'delete']
+        .some((a) => vis(document.querySelector(`.h3cet-ctx button[data-action="${a}"]`)));
+      const br = bar?.getBoundingClientRect();
+      const ar = addBtn?.getBoundingClientRect();
+      return {
+        ox: document.documentElement.scrollWidth - window.innerWidth,
+        barOvf: bar ? bar.scrollWidth - bar.clientWidth : -1,
+        barHeight: br ? Math.round(br.height) : -1,
+        addClipLeft: ar ? ar.left : -1,
+        addClipRight: ar ? ar.right : -1,
+        addClipInViewport: Boolean(ar && ar.left >= 0 && ar.right <= window.innerWidth),
+        primaryVis: vis(clipTag) && vis(editBtn) && vis(moveLeft) && vis(addVid) && vis(desel) && vis(addBtn),
+        moreVis: vis(moreBtn),
+        secondaryInlineVis,
+      };
+    }""")
+    assert compact_bar['ox'] == 0, f'1024x768 document overflow: {compact_bar}'
+    assert compact_bar['barOvf'] == 0, f'1024x768 .h3cet-bar overflowed: {compact_bar}'
+    assert compact_bar['barHeight'] <= 48, f'1024x768 .h3cet-bar wrapped to multiple rows: {compact_bar}'
+    assert compact_bar['addClipInViewport'], f'1024x768 + Clip clipped outside viewport: {compact_bar}'
+    assert compact_bar['primaryVis'] and compact_bar['moreVis'] and not compact_bar['secondaryInlineVis'], f'1024x768 toolbar layout mismatch: {compact_bar}'
+
+    # Open More menu, verify all 5 secondary actions and Escape focus restoration
+    more_btn = page.locator('.h3cet-ctx button[data-action="ctx-more"]')
+    more_btn.click()
+    page.evaluate(settle_fn)
+    menu = page.locator('.h3cet-popover.h3cet-ctx-more-menu')
+    assert menu.is_visible(), '1024x768 More popover did not open'
+    menu_actions = page.evaluate("""() => [...document.querySelectorAll('.h3cet-ctx-more-menu button[role="menuitem"]')].map((b) => ({
+      action: b.dataset.action,
+      text: b.textContent.trim(),
+      disabled: b.disabled,
+    }))""")
+    assert [m['action'] for m in menu_actions] == ['copy-attributes', 'paste-attributes', 'render-selected', 'duplicate', 'delete'], f'Unexpected More menu items: {menu_actions}'
+    assert menu_actions[0]['disabled'] is False and menu_actions[1]['disabled'] is True, f'Expected Copy enabled and Paste disabled before copy: {menu_actions}'
+
+    # Escape closes popover and restores focus to More trigger
+    page.keyboard.press('Escape')
+    page.evaluate(settle_fn)
+    assert menu.count() == 0, 'Escape did not close More popover'
+    assert page.evaluate('document.activeElement?.dataset?.action') == 'ctx-more', 'Escape did not restore focus to More button'
+
+    # Copy Attrs via More menu enables Paste Attrs on next open
+    more_btn.click()
+    page.evaluate(settle_fn)
+    page.locator('.h3cet-ctx-more-menu button[data-action="copy-attributes"]').click()
+    page.evaluate(settle_fn)
+    more_btn.click()
+    page.evaluate(settle_fn)
+    assert page.locator('.h3cet-ctx-more-menu button[data-action="paste-attributes"]').is_enabled(), 'Paste Attrs should be enabled after Copy Attrs'
+
+    # Duplicate and Delete via More menu work end-to-end
+    before_count = page.evaluate('editor.state.boxes.length')
+    page.locator('.h3cet-ctx-more-menu button[data-action="duplicate"]').click()
+    page.evaluate(settle_fn)
+    assert page.evaluate('editor.state.boxes.length') == before_count + 1, 'Duplicate from More menu failed'
+    more_btn.click()
+    page.evaluate(settle_fn)
+    page.locator('.h3cet-ctx-more-menu button[data-action="delete"]').click()
+    page.evaluate(settle_fn)
+    assert page.evaluate('editor.state.boxes.length') == before_count, 'Delete from More menu failed'
+
+    assert not errs and not console_errs, f'1024x768 errors: {errs} {console_errs}'
+    page.close()
+
 
 def run_viewer_bridges_and_p1_regressions(browser):
     page = browser.new_page(viewport={'width': 1440, 'height': 900}, device_scale_factor=1)

@@ -491,6 +491,54 @@ test('expanded timeline _renderControlBar() exposes Copy Attrs, Paste Attrs, and
   assert.equal(et._ctxPasteAttrsBtn.disabled, false);
 });
 
+test('expanded timeline _renderControlBar() collapses secondary actions into More menu below 1180px and keeps state synchronized', () => {
+  const { editor } = makeHistoryEditor(makeFiveClipDoc());
+  const et = editor.expandedTimeline;
+  et.active = true;
+  et.controlBar.clientWidth = 1004;
+  editor.setSelectedIds(['b2', 'b3']);
+  et._renderControlBar(editor.state, 1, editor.state.boxes[1]);
+
+  // Primary controls stay visible; secondary inline buttons hide; More trigger shows
+  assert.equal(et._ctxEditBtn.hidden, false);
+  assert.equal(et._ctxAddVidBtn.hidden, false);
+  assert.equal(et._ctxDeselBtn.hidden, false);
+  assert.equal(et._ctxAddClipBtn.hidden, false);
+  assert.equal(et._ctxMoreBtn.hidden, false);
+  assert.equal(et._ctxCopyAttrsBtn.hidden, true);
+  assert.equal(et._ctxPasteAttrsBtn.hidden, true);
+  assert.equal(et._ctxRenderSelBtn.hidden, true);
+  assert.equal(et._ctxDupBtn.hidden, true);
+  assert.equal(et._ctxDelBtn.hidden, true);
+
+  // Open More menu and verify synchronized labels, disabled state, tooltips, and data-action
+  et._openCtxMoreMenu();
+  const pop = et._activePopover?.el;
+  assert.ok(pop);
+  const items = findAll(pop, (n) => n.tagName === 'BUTTON' && n.getAttribute('role') === 'menuitem');
+  assert.deepEqual(items.map((b) => b.dataset.action), ['copy-attributes', 'paste-attributes', 'render-selected', 'duplicate', 'delete']);
+  assert.equal(items[1].disabled, true);
+  assert.equal(items[1].title, et._ctxPasteAttrsBtn.title);
+  assert.equal(items[3].textContent, 'Duplicate (2)');
+  assert.equal(items[4].textContent, 'Delete (2)');
+
+  // State change while menu is open stays synchronized
+  editor.copyAttributes();
+  et._renderControlBar(editor.state, 1, editor.state.boxes[1]);
+  assert.equal(items[1].disabled, false);
+
+  // Widening above 1180px restores inline buttons, hides More, and closes overflow menu
+  et.controlBar.clientWidth = 1280;
+  et._renderControlBar(editor.state, 1, editor.state.boxes[1]);
+  assert.equal(et._ctxMoreBtn.hidden, true);
+  assert.equal(et._ctxCopyAttrsBtn.hidden, false);
+  assert.equal(et._ctxPasteAttrsBtn.hidden, false);
+  assert.equal(et._ctxRenderSelBtn.hidden, false);
+  assert.equal(et._ctxDupBtn.hidden, false);
+  assert.equal(et._ctxDelBtn.hidden, false);
+  assert.equal(et._activePopover, null);
+});
+
 test('openPasteAttributesDialog traps Tab focus, marks siblings inert, stops keydown propagation, and blocks Studio.key() leaks', async () => {
   const { editor } = makeHistoryEditor(makeFiveClipDoc());
   const bgSibling = document.createElement('div');

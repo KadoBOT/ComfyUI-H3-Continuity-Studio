@@ -73,6 +73,13 @@ const CSS = `
 .h3c-tr-range-clear:focus-visible { outline: 2px solid #8fbcff; outline-offset: 1px; }
 .h3c-tr-edit-chunk { font-weight: 600; }
 @media (max-width: 899px) {
+  .h3cx-studio .h3c-transport, .h3c-transport {
+    flex-wrap: nowrap; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none;
+  }
+  .h3cx-studio .h3c-transport .h3c-tr-group, .h3c-transport .h3c-tr-group,
+  .h3cx-studio .h3c-transport .h3c-tr-extra, .h3c-transport .h3c-tr-extra {
+    flex-wrap: nowrap; flex: 0 0 auto;
+  }
   .h3c-tr-group + .h3c-tr-group { padding-left: 0; border-left: 0; }
   .h3c-tr-actions { margin-left: 0; }
   .h3c-tr-sep { display: none; }
