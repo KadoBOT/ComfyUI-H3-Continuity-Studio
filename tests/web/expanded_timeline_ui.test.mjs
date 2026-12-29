@@ -1414,15 +1414,22 @@ test('Review regressions: multi-track real drops, legacy raw Dialogue section, a
   assert.equal(vidDropCalls.length, 1);
   assert.ok(vidDropCalls[0].opts?.trackId, 'Video drop on + Video lane in tracks mode creates and targets a new video trackId');
 
+  const waitUntil = async (pred, timeoutMs = 2000) => {
+    const deadline = Date.now() + timeoutMs;
+    while (!pred() && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 5));
+    }
+  };
+
   const audioCountBefore = editor.state.audio_clips.length;
   dropOn('audio', { name: 'track2.wav', type: 'audio/wav' });
-  await new Promise((r) => setTimeout(r, 20));
+  await waitUntil(() => !editor.audioLanes.busy && !editor.audioLanes.addButton.disabled);
   assert.equal(editor.audioLanes.message.textContent, '', 'Real AudioLanes drop in tracks mode succeeds without track error');
   assert.equal(editor.state.audio_clips.length, audioCountBefore + 1);
 
   const whisperBytes = new TextEncoder().encode(JSON.stringify({ segments: [{ start: 0, end: 1.5, text: 'Hello' }] })).buffer;
   dropOn('text', { name: 'sub.json', type: 'application/json', arrayBuffer: async () => whisperBytes });
-  await new Promise((r) => setTimeout(r, 20));
+  await waitUntil(() => !editor.audioLanes.textButton.disabled);
   assert.equal(editor.audioLanes.textMessage.textContent, '', 'Real Text drop in tracks mode succeeds without missing-track error');
   assert.equal(editor.state.text_lanes?.length, 1);
 
