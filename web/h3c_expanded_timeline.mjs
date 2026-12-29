@@ -2420,6 +2420,10 @@ export class ExpandedTimeline {
 
   setActive(on, { render = true } = {}) {
     const next = Boolean(on);
+    const changed = this.active !== next;
+    if (changed || !next) {
+      this.editor?.closeMarkerPopover?.({ restoreFocus: false });
+    }
     if (!next) {
       this._endScrub?.();
       this._endDrag?.();
@@ -2442,7 +2446,6 @@ export class ExpandedTimeline {
       this._closeSubPopover();
       this.closeComposer();
     }
-    const changed = this.active !== next;
     this.active = next;
     this.root.hidden = !next;
     if (next) {
@@ -3834,7 +3837,7 @@ export class ExpandedTimeline {
         e.preventDefault();
         e.stopPropagation();
         const live = (this.editor?.state?.markers ?? []).find((m) => m.id === markerId);
-        if (live) this.editor?.addOrEditMarkerAt?.(live.frame, { anchorEl: pin });
+        if (live) this.editor?.openMarkerPopover?.(live.id, { anchorEl: pin });
       });
       markerNodes.push(pin);
     }

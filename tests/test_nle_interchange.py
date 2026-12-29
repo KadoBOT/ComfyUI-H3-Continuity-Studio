@@ -522,25 +522,30 @@ class CMX3600EDLTests(unittest.TestCase):
             parsed, manifest = _single_track_fixture(tmp)
             # Spine timeline spans: b1=[0,36) src_start=6, b2=[36,72) src_start=12, bridge=[72,96), b3=[96,144)
             parsed.markers = [
+                {"id": "m0", "frame": 0, "label": "Start beat", "color": "#4EA1F3"},
+                {"id": "m0b", "frame": 0, "label": "   ", "color": "#B294BB"},
                 {"id": "m1", "frame": 10, "label": "Intro beat", "color": "#4EA1F3"},
                 {"id": "m2", "frame": 50, "label": "VFX Cue", "color": "#E0605A", "notes": "Check sparks\nline 2"},
                 {"id": "m3", "frame": 999, "label": "Past end", "color": "#52C48A", "notes": "Clamped to tail"},
             ]
 
             xml_text, xml_stats = nle_interchange.build_fcpxml(str(tmp), "markers_demo", parsed, manifest)
-            self.assertEqual(xml_stats["markers"], 3)
+            self.assertEqual(xml_stats["markers"], 5)
             root = ET.fromstring(xml_text.split("<!DOCTYPE fcpxml>\n", 1)[1])
             spine = root.find(".//spine")
             spine_clips = [c for c in list(spine) if c.tag in ("asset-clip", "gap")]
             self.assertEqual(len(spine_clips), 4)
 
-            # b1 (index 0): frame 10 -> parent-relative start = 6 + (10 - 0) = 16f
+            # b1 (index 0): frames 0, 0, 10 -> parent-relative starts 6f, 6f, 16f
             m_b1 = spine_clips[0].findall("marker")
-            self.assertEqual(len(m_b1), 1)
-            self.assertEqual(m_b1[0].attrib["value"], "Intro beat")
-            self.assertEqual(m_b1[0].attrib["start"], nle_interchange.rational_time(16, 24))
-            self.assertEqual(m_b1[0].attrib["duration"], nle_interchange.rational_time(1, 24))
-            self.assertNotIn("note", m_b1[0].attrib)
+            self.assertEqual(len(m_b1), 3)
+            self.assertEqual(m_b1[0].attrib["value"], "Start beat")
+            self.assertEqual(m_b1[0].attrib["start"], nle_interchange.rational_time(6, 24))
+            self.assertEqual(m_b1[1].attrib["value"], "m0b", "whitespace-only label must fall back to marker id")
+            self.assertEqual(m_b1[2].attrib["value"], "Intro beat")
+            self.assertEqual(m_b1[2].attrib["start"], nle_interchange.rational_time(16, 24))
+            self.assertEqual(m_b1[2].attrib["duration"], nle_interchange.rational_time(1, 24))
+            self.assertNotIn("note", m_b1[2].attrib)
 
             # b2 (index 1): frame 50 -> parent-relative start = 12 + (50 - 36) = 26f
             m_b2 = spine_clips[1].findall("marker")
@@ -556,14 +561,21 @@ class CMX3600EDLTests(unittest.TestCase):
             self.assertEqual(m_b3[0].attrib["start"], nle_interchange.rational_time(47, 24))
             self.assertEqual(m_b3[0].attrib["note"], "Clamped to tail")
 
-            # EDL Resolve-compatible marker comments on each covering spine event
+            # EDL: only first marker sitting at event rec_in gets Resolve |C:|M:|D:1;
+            # colliding rec_in markers and mid-clip / clamped markers get exact timestamped comments.
             edl_text, edl_stats = nle_interchange.build_edl(str(tmp), "markers_demo", parsed, manifest)
-            self.assertEqual(edl_stats["markers"], 3)
-            self.assertIn("* |C:ResolveColorBlue |M:Intro beat |D:1", edl_text)
-            self.assertIn("* Check sparks line 2 |C:ResolveColorRed |M:VFX Cue |D:1", edl_text)
-            self.assertIn("* Clamped to tail |C:ResolveColorGreen |M:Past end |D:1", edl_text)
+            self.assertEqual(edl_stats["markers"], 5)
+            self.assertIn("* |C:ResolveColorBlue |M:Start beat |D:1", edl_text)
+            self.assertIn("* COMMENT: MARKER 00:00:00:00 [ResolveColorPink] m0b", edl_text)
+            self.assertIn("* COMMENT: MARKER 00:00:00:10 [ResolveColorBlue] Intro beat", edl_text)
+            self.assertIn("* COMMENT: MARKER 00:00:02:02 [ResolveColorRed] VFX Cue — Check sparks line 2", edl_text)
+            self.assertIn("* COMMENT: MARKER 00:00:05:23 [ResolveColorGreen] Past end — Clamped to tail", edl_text)
+            # Mid-clip markers must NOT be emitted as Resolve |C:|M:|D:1 (which would shift them to event rec_in)
+            self.assertNotIn("|M:Intro beat", edl_text)
+            self.assertNotIn("|M:VFX Cue", edl_text)
+            self.assertNotIn("|M:Past end", edl_text)
 
-    def test_fcpxml_user_markers_coexist_with_overlap_switch_markers(self):
+    def test_fcpxml_user_markers_coexist_with_overlap_switch_markers_and_obey_dtd_order(self):
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)
             parsed, manifest, _audio_f = _multitrack_fixture(tmp)
@@ -577,6 +589,52 @@ class CMX3600EDLTests(unittest.TestCase):
             values = [m.attrib.get("value", "") for m in all_markers]
             self.assertTrue(any(v == "Director note" for v in values), "user marker must be emitted")
             self.assertTrue(any("Overlap Switch:" in v for v in values), "overlap switch marker must remain intact")
+
+            # FCPXML 1.11 DTD: connected clips (<asset-clip lane="...">) must precede <marker> children
+            spine = root.find(".//spine")
+            checked_combined = False
+            for spine_el in list(spine):
+                if spine_el.tag not in ("asset-clip", "gap"):
+                    continue
+                children = list(spine_el)
+                connected_indices = [i for i, ch in enumerate(children) if ch.tag == "asset-clip"]
+                marker_indices = [i for i, ch in enumerate(children) if ch.tag == "marker"]
+                if connected_indices and marker_indices:
+                    checked_combined = True
+                    self.assertLess(
+                        max(connected_indices),
+                        min(marker_indices),
+                        f"FCPXML 1.11 DTD requires connected clips to precede markers on <{spine_el.tag}>: "
+                        f"{[ch.tag for ch in children]}",
+                    )
+            self.assertTrue(checked_combined, "fixture must exercise a spine element with both connected clips and markers")
+
+    def test_empty_spine_reports_zero_emitted_markers(self):
+        with tempfile.TemporaryDirectory() as td:
+            empty_model = {
+                "name": "empty_spine",
+                "fps": 24.0,
+                "width": 1280,
+                "height": 720,
+                "assets": [],
+                "spine": [],
+                "connected_video": [],
+                "connected_audio": [],
+                "transitions": [],
+                "overlap_switches": [],
+                "markers": [{"id": "m1", "frame": 0, "label": "Orphan", "color": "#4EA1F3"}],
+                "track_count": 1,
+                "total_tl_frames": 0,
+            }
+            orig_collect = nle_interchange._collect_interchange_model
+            nle_interchange._collect_interchange_model = lambda *a, **kw: empty_model
+            try:
+                _xml_text, xml_stats = nle_interchange.build_fcpxml(td, "empty_spine", None, {})
+                _edl_text, edl_stats = nle_interchange.build_edl(td, "empty_spine", None, {})
+            finally:
+                nle_interchange._collect_interchange_model = orig_collect
+            self.assertEqual(xml_stats["markers"], 0)
+            self.assertEqual(edl_stats["markers"], 0)
 
 
 class DeliveryCapabilitiesAndTimelineAPIInterchangeTests(unittest.TestCase):

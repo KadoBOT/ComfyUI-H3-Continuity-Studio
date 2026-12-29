@@ -951,14 +951,29 @@ def _resolve_marker_color(hex_color: str | None) -> str:
     return best_name
 
 
+def _edl_marker_label(marker: dict[str, Any]) -> str:
+    raw = str(marker.get("label") or "").strip() or str(marker.get("id") or "").strip() or "Marker"
+    return re.sub(r"[\r\n]+", " ", raw).replace("|", "/").strip() or "Marker"
+
+
 def _edl_marker_comment(marker: dict[str, Any]) -> str:
     """Format a single-line DaVinci Resolve-compatible CMX 3600 EDL marker comment."""
     color = _resolve_marker_color(marker.get("color"))
-    label = re.sub(r"[\r\n]+", " ", str(marker.get("label") or marker.get("id") or "Marker")).replace("|", "/").strip()
+    label = _edl_marker_label(marker)
     notes = re.sub(r"[\r\n]+", " ", str(marker.get("notes") or "")).replace("|", "/").strip()
     if notes:
         return f"* {notes} |C:{color} |M:{label} |D:1"
     return f"* |C:{color} |M:{label} |D:1"
+
+
+def _edl_timestamped_marker_comment(marker: dict[str, Any], tc: str) -> str:
+    """Format an explicit timestamped CMX 3600 comment for mid-clip or colliding markers."""
+    color = _resolve_marker_color(marker.get("color"))
+    label = _edl_marker_label(marker)
+    notes = re.sub(r"[\r\n]+", " ", str(marker.get("notes") or "")).replace("|", "/").strip()
+    if notes:
+        return f"* COMMENT: MARKER {tc} [{color}] {label} — {notes}"
+    return f"* COMMENT: MARKER {tc} [{color}] {label}"
 
 
 def _find_anchor_index(spine: list[dict[str, Any]], timeline_start: int) -> int:
@@ -1077,6 +1092,7 @@ def build_fcpxml(
             aidx = _find_anchor_index(model["spine"], mk["frame"])
             markers_by_anchor.setdefault(aidx, []).append(mk)
 
+    emitted_markers = 0
     for idx, item in enumerate(model["spine"]):
         out_offset = _scale_frames(item["timeline_start"], fps)
         out_dur = _scale_frames(item["duration"], fps)
@@ -1120,34 +1136,8 @@ def build_fcpxml(
                 note_el = ET.SubElement(el, "note")
                 note_el.text = f"audio_crossfade={axf}f"
 
-        # Attach overlap switch markers if this spine clip is targeted
-        for sw in switches_by_clip.get(item.get("box_id", ""), ()):
-            sw_rel = _scale_frames(item.get("source_start", 0) + (sw["at"] - item["timeline_start"]), fps)
-            ET.SubElement(
-                el,
-                "marker",
-                {
-                    "start": rational_time(max(0, sw_rel), fps),
-                    "duration": rational_time(max(1, _scale_frames(sw["fade"] or 1, fps)), fps),
-                    "value": f"Overlap Switch: {sw['from']} -> {sw['to']} (fade={sw['fade']}f, sound={sw['sound']})",
-                },
-            )
-
-        # Attach user timeline markers anchored to this spine element
-        for mk in markers_by_anchor.get(idx, ()):
-            max_tl = item["timeline_start"] + max(0, item["duration"] - 1)
-            clamped_tl = min(max(mk["frame"], item["timeline_start"]), max_tl)
-            mk_rel = _scale_frames(item.get("source_start", 0) + (clamped_tl - item["timeline_start"]), fps)
-            mk_attrs = {
-                "start": rational_time(max(0, mk_rel), fps),
-                "duration": rational_time(max(1, _scale_frames(1, fps)), fps),
-                "value": mk["label"] or mk["id"] or "Marker",
-            }
-            if mk.get("notes"):
-                mk_attrs["note"] = mk["notes"]
-            ET.SubElement(el, "marker", mk_attrs)
-
-        # Attach connected clips anchored to this spine element
+        # Attach connected clips anchored to this spine element BEFORE <marker> children
+        # (FCPXML 1.11 DTD requires connected clips to precede marker elements).
         for kind_tag, child in connected_by_anchor.get(idx, ()):
             # FCPXML 1.11 parent-relative offset: parent.start + (child.timeline_start - parent.timeline_start)
             parent_rel_tl = item.get("source_start", 0) + (child["timeline_start"] - item["timeline_start"])
@@ -1189,6 +1179,35 @@ def build_fcpxml(
                         fade_end = fade_start + max(1, _scale_frames(sw["fade"], fps))
                         ET.SubElement(kf_anim, "keyframe", {"time": rational_time(fade_start, fps), "value": "0"})
                         ET.SubElement(kf_anim, "keyframe", {"time": rational_time(fade_end, fps), "value": "1"})
+
+        # Attach overlap switch markers if this spine clip is targeted (after connected clips per DTD)
+        for sw in switches_by_clip.get(item.get("box_id", ""), ()):
+            sw_rel = _scale_frames(item.get("source_start", 0) + (sw["at"] - item["timeline_start"]), fps)
+            ET.SubElement(
+                el,
+                "marker",
+                {
+                    "start": rational_time(max(0, sw_rel), fps),
+                    "duration": rational_time(max(1, _scale_frames(sw["fade"] or 1, fps)), fps),
+                    "value": f"Overlap Switch: {sw['from']} -> {sw['to']} (fade={sw['fade']}f, sound={sw['sound']})",
+                },
+            )
+
+        # Attach user timeline markers anchored to this spine element (after connected clips per DTD)
+        for mk in markers_by_anchor.get(idx, ()):
+            max_tl = item["timeline_start"] + max(0, item["duration"] - 1)
+            clamped_tl = min(max(mk["frame"], item["timeline_start"]), max_tl)
+            mk_rel = _scale_frames(item.get("source_start", 0) + (clamped_tl - item["timeline_start"]), fps)
+            mk_label = str(mk.get("label") or "").strip() or str(mk.get("id") or "").strip() or "Marker"
+            mk_attrs = {
+                "start": rational_time(max(0, mk_rel), fps),
+                "duration": rational_time(max(1, _scale_frames(1, fps)), fps),
+                "value": mk_label,
+            }
+            if mk.get("notes"):
+                mk_attrs["note"] = mk["notes"]
+            ET.SubElement(el, "marker", mk_attrs)
+            emitted_markers += 1
 
         # Emit visual cut transition element immediately after this spine clip
         tr = tr_after.get(idx)
@@ -1232,7 +1251,7 @@ def build_fcpxml(
         "tracks": model["track_count"],
         "transitions": len(model["transitions"]),
         "audio_clips": len(model["connected_audio"]),
-        "markers": len(model["markers"]),
+        "markers": emitted_markers,
         "duration_frames": total_out_frames,
     }
     return xml_text, stats
@@ -1281,6 +1300,21 @@ def build_edl(
     event_num = 1
     dissolve_count = 0
     clip_count = 0
+    emitted_markers = 0
+
+    def _append_event_markers(item_idx: int, spine_item: dict[str, Any], event_rec_in_f: int) -> None:
+        nonlocal emitted_markers
+        resolve_emitted = False
+        max_tl = spine_item["timeline_start"] + max(0, spine_item["duration"] - 1)
+        for mk in markers_by_anchor.get(item_idx, ()):
+            clamped_tl = min(max(mk["frame"], spine_item["timeline_start"]), max_tl)
+            mk_rec_f = tc_base + _scale_frames(clamped_tl, fps)
+            if mk_rec_f == event_rec_in_f and not resolve_emitted:
+                lines.append(_edl_marker_comment(mk))
+                resolve_emitted = True
+            else:
+                lines.append(_edl_timestamped_marker_comment(mk, frames_to_timecode(mk_rec_f, fps)))
+            emitted_markers += 1
 
     for idx, item in enumerate(model["spine"]):
         rec_in_f = tc_base + _scale_frames(item["timeline_start"], fps)
@@ -1295,8 +1329,7 @@ def build_edl(
                 f"{frames_to_timecode(0, fps)} {frames_to_timecode(dur_f, fps)} "
                 f"{frames_to_timecode(rec_in_f, fps)} {frames_to_timecode(rec_out_f, fps)}"
             )
-            for mk in markers_by_anchor.get(idx, ()):
-                lines.append(_edl_marker_comment(mk))
+            _append_event_markers(idx, item, rec_in_f)
             lines.append("")
             event_num += 1
             continue
@@ -1312,6 +1345,7 @@ def build_edl(
             # CMX 3600 dissolve: incoming clip transitions over `dissolve_dur` frames
             d_rec_in = max(tc_base, rec_in_f - left_f)
             d_src_in = max(0, src_in_f - left_f)
+            event_rec_in_f = d_rec_in
             lines.append(
                 f"{event_num:03d}  {reel:<8s} V     D    {dissolve_dur:03d} "
                 f"{frames_to_timecode(d_src_in, fps)} {frames_to_timecode(src_out_f, fps)} "
@@ -1319,6 +1353,7 @@ def build_edl(
             )
             dissolve_count += 1
         else:
+            event_rec_in_f = rec_in_f
             lines.append(
                 f"{event_num:03d}  {reel:<8s} V     C        "
                 f"{frames_to_timecode(src_in_f, fps)} {frames_to_timecode(src_out_f, fps)} "
@@ -1337,8 +1372,7 @@ def build_edl(
             if tr["type"] == "wipe":
                 note = f"wipe ({tr.get('direction', 'left')})"
             lines.append(f"* COMMENT: TRANSITION {note} {tr['frames']}f")
-        for mk in markers_by_anchor.get(idx, ()):
-            lines.append(_edl_marker_comment(mk))
+        _append_event_markers(idx, item, event_rec_in_f)
         lines.append("")
         event_num += 1
 
@@ -1352,7 +1386,7 @@ def build_edl(
         "clips": clip_count,
         "tracks": 1,
         "transitions": dissolve_count,
-        "markers": len(model["markers"]),
+        "markers": emitted_markers,
         "duration_frames": _scale_frames(model["total_tl_frames"], fps),
     }
     return edl_text, stats

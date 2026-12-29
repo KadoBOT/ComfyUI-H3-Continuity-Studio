@@ -34,7 +34,7 @@ import { attachAccessibleSlider, formatFrameTime, formatTimecode, preserveHandle
 import { formatCastChanges } from './h3c_story_client.mjs?v=55d9da64a690';
 import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=1960ca56f878';
 import { openBatchRenderDialog } from './h3c_batch_render.mjs?v=e0cfc0ce1f34';
-import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=58143a076f03';
+import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=f737d6419f9b';
 import { bindPointerDrag, isSnapBypass, resolveSnap, resolveSnapFrame } from './h3c_timeline_interactions.mjs?v=8da0974d0eaf';
 import { markCommittedNumberInput } from './h3c_history.mjs?v=b15ea56fe9b4';
 import { formatTriggerWordsNotice } from './h3c_timeline_sockets.mjs?v=66def88fd31e';
@@ -3842,8 +3842,50 @@ export class TimelineEditor {
     }
     active.el?.remove?.();
     this.markerPopover = null;
-    if (restoreFocus && active.restoreFocusEl?.isConnected && typeof active.restoreFocusEl.focus === 'function') {
-      active.restoreFocusEl.focus();
+    if (restoreFocus) {
+      const isFocusable = (node) => {
+        if (!node || node.isConnected === false || typeof node.focus !== 'function') return false;
+        if (node.disabled || node.hidden) return false;
+        const tag = String(node.tagName || '').toUpperCase();
+        if (tag === 'BUTTON' || tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA' || tag === 'A' || tag === 'SUMMARY') {
+          return true;
+        }
+        const tabAttr = typeof node.getAttribute === 'function' ? node.getAttribute('tabindex') : null;
+        if (tabAttr != null && tabAttr !== '') return true;
+        if (typeof node.tabIndex === 'number' && node.tabIndex >= 0) return true;
+        const isRealDom = typeof globalThis.HTMLElement === 'function' && node instanceof globalThis.HTMLElement;
+        return !isRealDom && typeof node.tabIndex === 'number' && node.tabIndex === -1;
+      };
+      const markerLayer = (active.inExpanded && this.expandedTimeline?.active)
+        ? this.expandedTimeline?.rulerMarkerLayer
+        : (this.rulerBody ?? this.rulerEl);
+      let livePin = null;
+      for (const child of markerLayer?.children ?? []) {
+        if (child?.dataset?.markerId === active.markerId) {
+          livePin = child;
+          break;
+        }
+      }
+      const prevEl = active.previousActiveEl && active.previousActiveEl !== (typeof document !== 'undefined' ? document.body : null)
+        ? active.previousActiveEl
+        : null;
+      const candidates = [
+        livePin,
+        active.restoreFocusEl,
+        prevEl,
+        active.container,
+        this.laneEl?.closest?.('.h3cx-studio, .h3cs'),
+        this.root,
+      ];
+      let restored = false;
+      for (const target of candidates) {
+        if (isFocusable(target)) {
+          target.focus();
+          restored = true;
+          break;
+        }
+      }
+      if (!restored && hadFocus) activeEl?.blur?.();
     } else if (hadFocus) {
       activeEl?.blur?.();
     }
@@ -3854,6 +3896,10 @@ export class TimelineEditor {
     if (this.readOnly.length) return null;
     const marker = (this.state.markers ?? []).find((m) => m.id === markerId);
     if (!marker) return null;
+    const rawActive = typeof document !== 'undefined' ? document.activeElement : null;
+    const previousActiveEl = (this.markerPopover?.el?.contains?.(rawActive) || rawActive === this.markerPopover?.el)
+      ? (this.markerPopover.previousActiveEl ?? null)
+      : rawActive;
     this.closeMarkerPopover();
 
     const inExpanded = Boolean(this.expandedTimeline?.active && this.expandedTimeline?.root);
@@ -3968,7 +4014,7 @@ export class TimelineEditor {
 
     const remove = () => {
       this.removeMarkerById(marker.id);
-      this.closeMarkerPopover({ restoreFocus: false });
+      this.closeMarkerPopover({ restoreFocus: true });
     };
 
     saveBtn.addEventListener('click', save);
@@ -4002,16 +4048,22 @@ export class TimelineEditor {
     const cRect = container.getBoundingClientRect?.();
     const aRect = resolvedAnchor?.getBoundingClientRect?.();
     if (cRect && aRect && cRect.width > 0) {
+      const scrollLeft = Number(container.scrollLeft) || 0;
+      const scrollTop = Number(container.scrollTop) || 0;
       const popWidth = 264;
       const popRect = pop.getBoundingClientRect?.();
       const popHeight = (popRect && popRect.height > 0) ? popRect.height : 240;
-      const rawLeft = (aRect.left - cRect.left) + (aRect.width / 2) - (popWidth / 2);
-      const left = Math.max(8, Math.min(Math.max(8, cRect.width - popWidth - 8), rawLeft));
-      const belowTop = (aRect.bottom - cRect.top) + 6;
-      const aboveTop = (aRect.top - cRect.top) - popHeight - 6;
-      const top = (cRect.height > 0 && belowTop + popHeight > cRect.height - 8 && aboveTop >= 8)
+      const rawLeft = (aRect.left - cRect.left) + scrollLeft + (aRect.width / 2) - (popWidth / 2);
+      const minLeft = scrollLeft + 8;
+      const maxLeft = Math.max(minLeft, scrollLeft + cRect.width - popWidth - 8);
+      const left = Math.max(minLeft, Math.min(maxLeft, rawLeft));
+      const belowTop = (aRect.bottom - cRect.top) + scrollTop + 6;
+      const aboveTop = (aRect.top - cRect.top) + scrollTop - popHeight - 6;
+      const minTop = scrollTop + 8;
+      const maxBottom = scrollTop + cRect.height - 8;
+      const top = (cRect.height > 0 && belowTop + popHeight > maxBottom && aboveTop >= minTop)
         ? aboveTop
-        : Math.max(8, belowTop);
+        : Math.max(minTop, belowTop);
       pop.style.left = `${Math.round(left)}px`;
       pop.style.top = `${Math.round(top)}px`;
     } else {
@@ -4032,6 +4084,8 @@ export class TimelineEditor {
     this.markerPopover = {
       el: pop,
       markerId: marker.id,
+      inExpanded,
+      container,
       labelInput,
       notesInput,
       swatches,
@@ -4040,6 +4094,7 @@ export class TimelineEditor {
       closeBtn,
       onOutsidePointerDown,
       restoreFocusEl: resolvedAnchor,
+      previousActiveEl,
     };
     labelInput.focus?.();
     labelInput.select?.();
@@ -7462,7 +7517,7 @@ export class TimelineEditor {
         event.stopPropagation();
         const id = pin.dataset.markerId;
         const current = (this.state.markers ?? []).find((m) => m.id === id);
-        if (current) this.addOrEditMarkerAt(current.frame, { anchorEl: pin });
+        if (current) this.openMarkerPopover(current.id, { anchorEl: pin });
       });
       items.push(pin);
     }
