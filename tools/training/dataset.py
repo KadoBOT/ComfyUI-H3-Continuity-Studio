@@ -206,6 +206,25 @@ def _resolve_bundle_latent_path(bundle_dir: Path, rec: dict[str, Any], samples_d
     return candidate if candidate.is_file() else None
 
 
+def _clean_label(value: Any) -> str | None:
+    if value is None:
+        return None
+    text = str(value).strip()
+    return text or None
+
+
+def _normalize_split_label(value: Any, *, seq_name: str) -> str | None:
+    cleaned = _clean_label(value)
+    if cleaned is None:
+        return None
+    lowered = cleaned.lower()
+    if lowered not in ("train", "test"):
+        raise ValueError(
+            f"Invalid split {value!r} for sequence {seq_name!r}; expected 'train' or 'test'."
+        )
+    return lowered
+
+
 def _load_h3c_bundles(
     bundle_dirs: list[Path],
     *,
@@ -220,104 +239,186 @@ def _load_h3c_bundles(
     import torch
     from safetensors import safe_open
 
-    bundle_specs: list[tuple[Path, dict[str, Any], str]] = []
+    parsed_records: list[tuple[Path, str, dict[str, Any], dict[str, Any], str]] = []
+    exported_splits: dict[str, str] = {}
+    all_sequence_names: set[str] = set()
+    bundle_count = 0
+
     for bdir in bundle_dirs:
         meta = json.loads((bdir / H3C_METADATA_FILENAME).read_text(encoding="utf-8"))
+        bundle_count += 1
         proj = meta.get("project") if isinstance(meta.get("project"), dict) else {}
-        seq_name = str(proj.get("sequence") or proj.get("title") or bdir.name).strip() or bdir.name
-        bundle_specs.append((bdir, meta, seq_name))
-
-    splits = assign_sequence_splits(
-        [seq_name for _, _, seq_name in bundle_specs],
-        held_out_sequences=held_out_sequences,
-        test_fraction=test_fraction,
-        seed=split_seed,
-    )
-
-    clips: list[dict[str, Any]] = []
-    continuation_pairs: list[dict[str, Any]] = []
-    loaded_by_seq: dict[str, list[dict[str, Any]]] = {}
-
-    for bdir, meta, seq_name in bundle_specs:
-        split_label = splits.get(seq_name, "train")
+        bundle_default_seq = (
+            _clean_label(proj.get("sequence"))
+            or _clean_label(proj.get("title"))
+            or bdir.name
+        )
         manifest_name = str(meta.get("manifest_file") or H3C_MANIFEST_FILENAME)
         samples_dir = str(meta.get("samples_dir") or H3C_SAMPLES_DIRNAME)
         manifest_path = bdir / manifest_name
         if not manifest_path.is_file():
             continue
 
-        records: list[dict[str, Any]] = []
+        meta_splits_obj = meta.get("splits") if isinstance(meta.get("splits"), dict) else {}
+        meta_seq_splits = (
+            meta_splits_obj.get("sequence_splits")
+            if isinstance(meta_splits_obj.get("sequence_splits"), dict)
+            else {}
+        )
+
         for raw_line in manifest_path.read_text(encoding="utf-8").splitlines():
             line = raw_line.strip()
             if not line:
                 continue
             rec = json.loads(line)
-            if isinstance(rec, dict):
-                records.append(rec)
-
-        if max_per_sequence is not None:
-            records = records[: int(max_per_sequence)]
-
-        seq_samples = loaded_by_seq.setdefault(seq_name, [])
-        for rec in records:
-            st_path = _resolve_bundle_latent_path(bdir, rec, samples_dir)
-            if st_path is None:
+            if not isinstance(rec, dict):
                 continue
-            with safe_open(str(st_path), framework="pt", device="cpu") as f:
-                if "video" not in f.keys():
-                    continue
-                v = f.get_tensor("video")[:1].to(torch.float16).contiguous()
 
-            v_crop, t_tok, lh, lw, y0, x0, ch, cw = _crop_video_latent(
-                v, crop_h=crop_h, crop_w=crop_w, max_tokens=max_tokens
-            )
-            ctx_frames = int(rec.get("context_frames") or 0)
-            idx_val = int(rec["index"]) if rec.get("index") is not None else 0
-            sample_id = str(rec.get("sample_id") or rec.get("stem") or f"seg_{idx_val:04d}")
-            created = rec.get("created") if isinstance(rec.get("created"), str) and rec.get("created") else None
-            carried_from = (
-                rec.get("carried_from") if isinstance(rec.get("carried_from"), str) and rec.get("carried_from") else None
-            )
-            rating = int(rec.get("rating") or 0)
-            tag = str(rec.get("tag") or "")
-            source = str(rec.get("source") or "active")
-            prompt = str(rec.get("prompt") or "")
-            prompt_spec = rec.get("prompt_spec") if isinstance(rec.get("prompt_spec"), dict) else None
+            seq_name = _clean_label(rec.get("sequence")) or bundle_default_seq
+            all_sequence_names.add(seq_name)
 
-            clip_rec = {
-                "seq": seq_name,
-                "bundle": bdir.name,
-                "split": split_label,
+            rec_split = _normalize_split_label(rec.get("split"), seq_name=seq_name)
+            meta_split = _normalize_split_label(meta_seq_splits.get(seq_name), seq_name=seq_name)
+            if rec_split is not None and meta_split is not None and rec_split != meta_split:
+                raise ValueError(
+                    f"Conflicting exported splits for sequence {seq_name!r} in bundle {bdir.name!r}: "
+                    f"manifest record has {rec_split!r} but dataset.json has {meta_split!r}."
+                )
+            exported_split = rec_split if rec_split is not None else meta_split
+            if exported_split is not None:
+                prev_split = exported_splits.get(seq_name)
+                if prev_split is not None and prev_split != exported_split:
+                    raise ValueError(
+                        f"Conflicting exported splits for sequence {seq_name!r}: "
+                        f"saw both {prev_split!r} and {exported_split!r}."
+                    )
+                exported_splits[seq_name] = exported_split
+
+            parsed_records.append((bdir, samples_dir, proj, rec, seq_name))
+
+    sorted_sequences = sorted(all_sequence_names)
+    explicit_held_out = {
+        cleaned for name in (held_out_sequences or ()) if (cleaned := _clean_label(name)) is not None
+    }
+    matched_explicit = [s for s in sorted_sequences if s in explicit_held_out]
+
+    if matched_explicit:
+        splits = assign_sequence_splits(
+            sorted_sequences,
+            held_out_sequences=explicit_held_out,
+            test_fraction=test_fraction,
+            seed=split_seed,
+        )
+        split_source = "held_out_sequences"
+    elif exported_splits:
+        unassigned = [s for s in sorted_sequences if s not in exported_splits]
+        if unassigned:
+            fallback_splits = assign_sequence_splits(
+                unassigned,
+                held_out_sequences=None,
+                test_fraction=test_fraction,
+                seed=split_seed,
+            )
+            splits = {s: exported_splits.get(s, fallback_splits[s]) for s in sorted_sequences}
+            split_source = "exported+assigned"
+        else:
+            splits = {s: exported_splits[s] for s in sorted_sequences}
+            split_source = "exported"
+    else:
+        splits = assign_sequence_splits(
+            sorted_sequences,
+            held_out_sequences=None,
+            test_fraction=test_fraction,
+            seed=split_seed,
+        )
+        split_source = "assigned"
+
+    per_seq_limit = max(0, int(max_per_sequence)) if max_per_sequence is not None else None
+    clips: list[dict[str, Any]] = []
+    continuation_pairs: list[dict[str, Any]] = []
+    loaded_by_seq: dict[str, list[dict[str, Any]]] = {}
+
+    for bdir, samples_dir, proj, rec, seq_name in parsed_records:
+        seq_samples = loaded_by_seq.setdefault(seq_name, [])
+        if per_seq_limit is not None and len(seq_samples) >= per_seq_limit:
+            continue
+
+        st_path = _resolve_bundle_latent_path(bdir, rec, samples_dir)
+        if st_path is None:
+            continue
+        with safe_open(str(st_path), framework="pt", device="cpu") as f:
+            if "video" not in f.keys():
+                continue
+            v = f.get_tensor("video")[:1].to(torch.float16).contiguous()
+
+        split_label = splits.get(seq_name, "train")
+        v_crop, t_tok, lh, lw, y0, x0, ch, cw = _crop_video_latent(
+            v, crop_h=crop_h, crop_w=crop_w, max_tokens=max_tokens
+        )
+        ctx_frames = int(rec.get("context_frames") or 0)
+        idx_val = int(rec["index"]) if rec.get("index") is not None else 0
+        sample_id = str(rec.get("sample_id") or rec.get("stem") or f"seg_{idx_val:04d}")
+        created = rec.get("created") if isinstance(rec.get("created"), str) and rec.get("created") else None
+        carried_from = (
+            rec.get("carried_from") if isinstance(rec.get("carried_from"), str) and rec.get("carried_from") else None
+        )
+        rating = int(rec.get("rating") or 0)
+        tag = str(rec.get("tag") or "")
+        source = str(rec.get("source") or "active")
+        prompt = str(rec.get("prompt") or "")
+        prompt_spec = rec.get("prompt_spec") if isinstance(rec.get("prompt_spec"), dict) else None
+        kind = str(rec["kind"]) if rec.get("kind") is not None else None
+        latent_is_full_clip = (
+            bool(rec["latent_is_full_clip"]) if rec.get("latent_is_full_clip") is not None else None
+        )
+        played = int(rec["played"]) if rec.get("played") is not None else None
+        if "project_id" in rec:
+            project_id = rec.get("project_id")
+        else:
+            project_id = proj.get("id") if isinstance(proj, dict) else None
+
+        clip_rec: dict[str, Any] = {
+            "seq": seq_name,
+            "bundle": bdir.name,
+            "split": split_label,
+            "sample_id": sample_id,
+            "index": idx_val,
+            "stem": str(rec.get("stem") or sample_id),
+            "frames": int(rec.get("frames") or 0),
+            "context_frames": ctx_frames,
+            "full_shape": (1, 24, t_tok, lh, lw),
+            "video": v_crop,
+            "rating": rating,
+            "tag": tag,
+            "source": source,
+            "kind": kind,
+            "latent_is_full_clip": latent_is_full_clip,
+            "played": played,
+            "project_id": project_id,
+            "prompt": prompt,
+            "prompt_spec": prompt_spec,
+            "created": created,
+            "carried_from": carried_from,
+        }
+        for key, val in rec.items():
+            if isinstance(key, str) and key.startswith("trim_"):
+                clip_rec[key] = val
+
+        clips.append(clip_rec)
+        seq_samples.append(
+            {
                 "sample_id": sample_id,
                 "index": idx_val,
-                "stem": str(rec.get("stem") or sample_id),
-                "frames": int(rec.get("frames") or 0),
                 "context_frames": ctx_frames,
-                "full_shape": (1, 24, t_tok, lh, lw),
-                "video": v_crop,
-                "rating": rating,
-                "tag": tag,
-                "source": source,
-                "prompt": prompt,
-                "prompt_spec": prompt_spec,
                 "created": created,
                 "carried_from": carried_from,
+                "rating": rating,
+                "crop_box": (y0, x0, ch, cw),
+                "video_full": v,
             }
-            clips.append(clip_rec)
-            seq_samples.append(
-                {
-                    "sample_id": sample_id,
-                    "index": idx_val,
-                    "context_frames": ctx_frames,
-                    "created": created,
-                    "carried_from": carried_from,
-                    "rating": rating,
-                    "crop_box": (y0, x0, ch, cw),
-                    "video_full": v,
-                }
-            )
+        )
 
-    # Pass 2: Build lineage-verified continuation_pairs per sequence
+    # Pass 2: Build lineage-verified continuation_pairs per resolved sequence
     for seq_name, seq_samples in loaded_by_seq.items():
         split_label = splits.get(seq_name, "train")
         by_created: dict[str, dict[str, Any]] = {
@@ -342,12 +443,17 @@ def _load_h3c_bundles(
 
     train_seqs = sorted({c["seq"] for c in clips if c["split"] == "train"})
     test_seqs = sorted({c["seq"] for c in clips if c["split"] == "test"})
+    overlap = sorted(set(train_seqs) & set(test_seqs))
+    if overlap:
+        raise ValueError(
+            f"Resolved dataset splits have sequence overlap between train and test: {overlap}."
+        )
     return {
         "clips": clips,
         "continuation_pairs": continuation_pairs,
         "meta": {
             "dataset_format": H3C_DATASET_FORMAT,
-            "bundle_count": len(bundle_specs),
+            "bundle_count": bundle_count,
             "num_clips": len(clips),
             "num_train_clips": sum(1 for c in clips if c["split"] == "train"),
             "num_test_clips": sum(1 for c in clips if c["split"] == "test"),
@@ -357,6 +463,7 @@ def _load_h3c_bundles(
             "held_out_test_sequences": test_seqs,
             "split_assignments": dict(splits),
             "split_seed": int(split_seed),
+            "split_source": split_source,
         },
     }
 
@@ -376,8 +483,13 @@ def _load_raw_sequences(
     from safetensors import safe_open
 
     seq_entries = discover_sequences(root, max_per_sequence=max_per_sequence)
+    seq_names = [name for name, _ in seq_entries]
+    explicit_held_out = {
+        cleaned for name in (held_out_sequences or ()) if (cleaned := _clean_label(name)) is not None
+    }
+    split_source = "held_out_sequences" if any(name in explicit_held_out for name in seq_names) else "assigned"
     splits = assign_sequence_splits(
-        [name for name, _ in seq_entries],
+        seq_names,
         held_out_sequences=held_out_sequences,
         test_fraction=test_fraction,
         seed=split_seed,
@@ -500,6 +612,7 @@ def _load_raw_sequences(
             "held_out_test_sequences": test_seqs,
             "split_assignments": dict(splits),
             "split_seed": int(split_seed),
+            "split_source": split_source,
         },
     }
 
@@ -554,6 +667,7 @@ def build_dataset_bundle(
                 if seq:
                     assignments[str(seq)] = str(c.get("split", "train"))
             meta["split_assignments"] = assignments
+        meta.setdefault("split_source", "bundle")
         bundle["meta"] = meta
         return bundle
 
