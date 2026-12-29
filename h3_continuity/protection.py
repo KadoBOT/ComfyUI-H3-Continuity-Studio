@@ -639,26 +639,35 @@ def _compute_per_token_rgb_mid(x_sub, spatial_mask=None):
 
 def _compute_per_token_rgb_photometric_targets(x_sub, spatial_mask):
     """Compute per-token trimmed [p20, p80] rgb_mid ([T, 3]) and y_p15 ([T]) strictly inside `spatial_mask`."""
+    t_len = int(x_sub.shape[2])
+    if t_len == 0:
+        return (
+            torch.zeros((0, 3), device=x_sub.device, dtype=torch.float32),
+            torch.zeros((0,), device=x_sub.device, dtype=torch.float32),
+        )
     a = _H3_LATENT_RGB_FACTORS.to(device=x_sub.device, dtype=torch.float32)
     bias = _H3_LATENT_RGB_BIAS.to(device=x_sub.device, dtype=torch.float32)
-    t_len = int(x_sub.shape[2])
     tok_flat = x_sub.float().permute(2, 0, 3, 4, 1).reshape(t_len, -1, 24)
     rgb = tok_flat @ a + bias  # [T, N_tok, 3]
     y = 0.299 * rgb[..., 0] + 0.587 * rgb[..., 1] + 0.114 * rgb[..., 2]  # [T, N_tok]
     m_tok = _spatial_bool_mask(spatial_mask, x_sub).permute(2, 0, 3, 4, 1).reshape(t_len, -1)
+    tok_count = m_tok.sum(dim=-1, keepdim=True).to(dtype=torch.float32)  # [T, 1]
+    tok_has_active = tok_count > 0  # [T, 1]
+    rgb_clean = rgb.masked_fill(~m_tok.unsqueeze(-1), 0.0)
+    y_masked = y.masked_fill(~m_tok, float('nan'))
     q = torch.tensor([0.15, 0.20, 0.80], device=y.device, dtype=torch.float32)
-    rgb_mid = torch.zeros((t_len, 3), device=x_sub.device, dtype=torch.float32)
-    y_p15 = torch.zeros((t_len,), device=x_sub.device, dtype=torch.float32)
-    for k in range(t_len):
-        mk = m_tok[k]
-        if not bool(mk.any()):
-            continue
-        yk = y[k, mk]
-        rk = rgb[k, mk]
-        qsk = torch.quantile(yk, q)
-        y_p15[k] = qsk[0]
-        mid_k = (yk >= qsk[1] - 1e-6) & (yk <= qsk[2] + 1e-6)
-        rgb_mid[k] = rk[mid_k].mean(dim=0) if bool(mid_k.any()) else rk.mean(dim=0)
+    qs = torch.nanquantile(y_masked, q, dim=-1)  # [3, T]
+    y_p15 = torch.where(
+        tok_has_active.squeeze(-1),
+        qs[0],
+        torch.zeros((t_len,), device=x_sub.device, dtype=torch.float32),
+    )
+    mid_mask = m_tok & (y >= qs[1].unsqueeze(-1) - 1e-6) & (y <= qs[2].unsqueeze(-1) + 1e-6)  # [T, N_tok]
+    mid_count = mid_mask.sum(dim=-1, keepdim=True)  # [T, 1]
+    mid_rgb = (rgb_clean * mid_mask.unsqueeze(-1)).sum(dim=1) / mid_count.clamp_min(1)  # [T, 3]
+    fallback_rgb = rgb_clean.sum(dim=1) / tok_count.clamp_min(1.0)  # [T, 3]
+    rgb_mid = torch.where(mid_count > 0, mid_rgb, fallback_rgb)
+    rgb_mid = torch.where(tok_has_active, rgb_mid, torch.zeros_like(rgb_mid))
     return rgb_mid, y_p15
 
 
@@ -1676,12 +1685,12 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
     same_shot = bool((segment.protection_source or {}).get('same_shot', True))
     dev_stats_cache = {}
     dev_spatial_stats_cache = {}
-    dev_spatial_edit_base_cache = {}
+    dev_spatial_base_cache = {}
     dev_spatial_photo_cache = {}
     dev_tail_cache = {}
     dev_end_cache = {}
     dev_spatial_mask_cache = {}
-    dev_spatial_base_cache = {}
+    dev_spatial_restore_base_cache = {}
     ref_cache = {}
     noise_cache = {}
     use_post_cfg = hasattr(m, 'set_model_sampler_post_cfg_function')
@@ -1730,11 +1739,11 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
             if spatial_anc_stats is not None:
                 dev_st = _stats_on_device(spatial_anc_stats, video_x0.device, dev_spatial_stats_cache)
                 dev_key = str(video_x0.device)
-                if dev_key not in dev_spatial_edit_base_cache:
-                    dev_spatial_edit_base_cache[dev_key] = spatial_base_edit_in.to(
+                if dev_key not in dev_spatial_base_cache:
+                    dev_spatial_base_cache[dev_key] = spatial_base_edit_in.to(
                         device=video_x0.device, dtype=torch.float32
                     )
-                dev_spatial_base = dev_spatial_edit_base_cache[dev_key]
+                dev_spatial_base = dev_spatial_base_cache[dev_key]
                 if photometric and spatial_photo_targets is not None:
                     if dev_key not in dev_spatial_photo_cache:
                         dev_spatial_photo_cache[dev_key] = {
@@ -1861,12 +1870,12 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
         noise_cache.clear()
         dev_stats_cache.clear()
         dev_spatial_stats_cache.clear()
-        dev_spatial_edit_base_cache.clear()
+        dev_spatial_base_cache.clear()
         dev_spatial_photo_cache.clear()
         dev_tail_cache.clear()
         dev_end_cache.clear()
         dev_spatial_mask_cache.clear()
-        dev_spatial_base_cache.clear()
+        dev_spatial_restore_base_cache.clear()
         last_restored = None
         try:
             if getattr(executor.class_obj, 'model_options', {}).get('context_handler') is not None:
@@ -1895,7 +1904,7 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
                     x0, latent_shapes, segment, originals, core, internal=True,
                     spatial_mask=spatial_video_mask, spatial_base=spatial_base_video,
                     spatial_mask_cache=dev_spatial_mask_cache,
-                    spatial_base_cache=dev_spatial_base_cache,
+                    spatial_base_cache=dev_spatial_restore_base_cache,
                 )
                 last_restored = restored
                 if callback:
@@ -1907,7 +1916,7 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
                 result, latent_shapes, segment, originals, core,
                 spatial_mask=spatial_video_mask, spatial_base=spatial_base_video,
                 spatial_mask_cache=dev_spatial_mask_cache,
-                spatial_base_cache=dev_spatial_base_cache,
+                spatial_base_cache=dev_spatial_restore_base_cache,
             )
             if seam_adapter_strength > 0.0 and originals is not None:
                 from comfy.nested_tensor import NestedTensor
@@ -1930,7 +1939,7 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
                         )
                         base_slice = _spatial_base_on_device(
                             spatial_base_video, ctx_tok, gen_end, vid_s, core,
-                            internal=False, cache=dev_spatial_base_cache,
+                            internal=False, cache=dev_spatial_restore_base_cache,
                         )
                         vid_s[:, :, ctx_tok:gen_end] = torch.where(
                             edit_mask, vid_s[:, :, ctx_tok:gen_end], base_slice
@@ -1971,12 +1980,12 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
             noise_cache.clear()
             dev_stats_cache.clear()
             dev_spatial_stats_cache.clear()
-            dev_spatial_edit_base_cache.clear()
+            dev_spatial_base_cache.clear()
             dev_spatial_photo_cache.clear()
             dev_tail_cache.clear()
             dev_end_cache.clear()
             dev_spatial_mask_cache.clear()
-            dev_spatial_base_cache.clear()
+            dev_spatial_restore_base_cache.clear()
             receipt.lock.release()
 
     if clean_prefix_cpu is not None:

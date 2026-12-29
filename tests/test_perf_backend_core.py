@@ -722,6 +722,33 @@ def _ref_apply_rgb_photometric_anchor(
     return out.to(dtype=x_sub.dtype)
 
 
+def _ref_compute_per_token_rgb_photometric_targets(x_sub, spatial_mask):
+    """Reference per-token loop implementation of _compute_per_token_rgb_photometric_targets."""
+    import torch
+
+    a = protection._H3_LATENT_RGB_FACTORS.to(device=x_sub.device, dtype=torch.float32)
+    bias = protection._H3_LATENT_RGB_BIAS.to(device=x_sub.device, dtype=torch.float32)
+    t_len = int(x_sub.shape[2])
+    tok_flat = x_sub.float().permute(2, 0, 3, 4, 1).reshape(t_len, -1, 24)
+    rgb = tok_flat @ a + bias
+    y = 0.299 * rgb[..., 0] + 0.587 * rgb[..., 1] + 0.114 * rgb[..., 2]
+    m_tok = protection._spatial_bool_mask(spatial_mask, x_sub).permute(2, 0, 3, 4, 1).reshape(t_len, -1)
+    q = torch.tensor([0.15, 0.20, 0.80], device=y.device, dtype=torch.float32)
+    rgb_mid = torch.zeros((t_len, 3), device=x_sub.device, dtype=torch.float32)
+    y_p15 = torch.zeros((t_len,), device=x_sub.device, dtype=torch.float32)
+    for k in range(t_len):
+        mk = m_tok[k]
+        if not bool(mk.any()):
+            continue
+        yk = y[k, mk]
+        rk = rgb[k, mk]
+        qsk = torch.quantile(yk, q)
+        y_p15[k] = qsk[0]
+        mid_k = (yk >= qsk[1] - 1e-6) & (yk <= qsk[2] + 1e-6)
+        rgb_mid[k] = rk[mid_k].mean(dim=0) if bool(mid_k.any()) else rk.mean(dim=0)
+    return rgb_mid, y_p15
+
+
 class ProtectionSpatialMaskPerfTests(unittest.TestCase):
     def _build_masks(self, t_len, h, w):
         import torch
@@ -761,6 +788,58 @@ class ProtectionSpatialMaskPerfTests(unittest.TestCase):
                             self.assertTrue(bool(torch.isfinite(act_mid).all()))
                             self.assertTrue(torch.allclose(act_mid, ref_mid, atol=1e-5, rtol=1e-5))
                             self.assertAlmostEqual(act_std, ref_std, places=5)
+
+    def test_compute_per_token_rgb_photometric_targets_matches_reference_and_uses_nanquantile(self):
+        import torch
+
+        torch.manual_seed(23)
+        t_len, h, w = 8, 6, 6
+        masks = self._build_masks(t_len, h, w)
+        t1_mask = torch.zeros((1, 1, 1, h, w), dtype=torch.float32)
+        t1_mask[:, :, :, :, w // 2 :] = 1.0
+        masks["t1_broadcast"] = t1_mask
+
+        for batch in (1, 2):
+            for dtype in (torch.float32, torch.bfloat16):
+                x_sub = (torch.randn(batch, 24, t_len, h, w) * 1.1 - 0.2).to(dtype)
+                for name, mask in masks.items():
+                    for as_bool in (False, True):
+                        m = mask > 0.5 if as_bool else mask
+                        with self.subTest(batch=batch, dtype=dtype, mask=name, as_bool=as_bool):
+                            ref_mid, ref_y15 = _ref_compute_per_token_rgb_photometric_targets(x_sub, m)
+                            act_mid, act_y15 = protection._compute_per_token_rgb_photometric_targets(x_sub, m)
+                            self.assertTrue(bool(torch.isfinite(act_mid).all()))
+                            self.assertTrue(bool(torch.isfinite(act_y15).all()))
+                            self.assertTrue(torch.allclose(act_mid, ref_mid, atol=1e-5, rtol=1e-5))
+                            self.assertTrue(torch.allclose(act_y15, ref_y15, atol=1e-5, rtol=1e-5))
+
+        # Inactive NaNs must not leak into active outputs, and T=0 returns empty tensors cleanly.
+        x_nan = torch.randn(1, 24, 4, h, w, dtype=torch.float32)
+        partial_4 = masks["partial"][:, :, :4]
+        x_nan = torch.where(partial_4 > 0.5, x_nan, torch.full_like(x_nan, float("nan")))
+        act_mid_nan, act_y15_nan = protection._compute_per_token_rgb_photometric_targets(x_nan, partial_4)
+        self.assertTrue(bool(torch.isfinite(act_mid_nan).all()))
+        self.assertTrue(bool(torch.isfinite(act_y15_nan).all()))
+
+        empty_mid, empty_y15 = protection._compute_per_token_rgb_photometric_targets(
+            torch.zeros((1, 24, 0, h, w), dtype=torch.float32),
+            torch.zeros((1, 1, 0, h, w), dtype=torch.float32),
+        )
+        self.assertEqual(tuple(empty_mid.shape), (0, 3))
+        self.assertEqual(tuple(empty_y15.shape), (0,))
+
+        # Verify zero torch.quantile calls and O(1) torch.nanquantile calls across 36 tokens.
+        x_long = torch.randn(1, 24, 36, 8, 8, dtype=torch.float32)
+        m_long = torch.zeros((1, 1, 36, 8, 8), dtype=torch.float32)
+        m_long[:, :, 1:, :, 4:] = 1.0
+        orig_q = torch.quantile
+        orig_nq = torch.nanquantile
+        with mock.patch.object(torch, "quantile", wraps=orig_q) as q_spy, \
+             mock.patch.object(torch, "nanquantile", wraps=orig_nq) as nq_spy:
+            targets = protection._compute_phase_rgb_photometric_targets(x_long, m_long, abs_offset=1)
+        self.assertEqual(set(targets.keys()), {0, 1})
+        self.assertEqual(q_spy.call_count, 0)
+        self.assertEqual(nq_spy.call_count, 2)
 
     def test_apply_rgb_photometric_anchor_matches_reference_loop(self):
         import torch
