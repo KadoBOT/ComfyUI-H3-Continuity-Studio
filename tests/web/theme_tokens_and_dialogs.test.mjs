@@ -40,6 +40,8 @@ test('ensureThemeStyle injects #h3c-theme-style idempotently with :root tokens a
     '--h3c-surface-recessed',
     '--h3c-border',
     '--h3c-border-strong',
+    '--h3c-border-control',
+    '--h3c-state-active-border',
     '--h3c-dialog-radius',
     '--h3c-dialog-shadow',
     '--h3c-backdrop',
