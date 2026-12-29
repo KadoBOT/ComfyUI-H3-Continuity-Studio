@@ -271,12 +271,24 @@ class DeliveryToolsTest(unittest.TestCase):
             self.native_rev,
             format='fcpxml',
             include_stems=True,
+            stem_format='flac',
+            audio_routing='mix',
+            generated_gain_db=-1.5,
+            soundtrack_gain_db=-3.0,
+            audio_clip_protection=False,
             loudness_preset='streaming_14',
+            loudness_target_lufs=-15.5,
             in_frame=12,
             out_frame=48,
         )
         self.assertEqual(native_ic['echo']['include_stems'], True)
+        self.assertEqual(native_ic['echo']['stem_format'], 'flac')
+        self.assertEqual(native_ic['echo']['audio_routing'], 'mix')
+        self.assertEqual(native_ic['echo']['generated_gain_db'], -1.5)
+        self.assertEqual(native_ic['echo']['soundtrack_gain_db'], -3.0)
+        self.assertIs(native_ic['echo']['audio_clip_protection'], False)
         self.assertEqual(native_ic['echo']['loudness_preset'], 'streaming_14')
+        self.assertEqual(native_ic['echo']['loudness_target_lufs'], -15.5)
         self.assertEqual(native_ic['echo']['in_frame'], 12)
         self.assertEqual(native_ic['echo']['out_frame'], 48)
 
@@ -285,7 +297,13 @@ class DeliveryToolsTest(unittest.TestCase):
             self.managed_rev,
             format='edl',
             include_stems=False,
+            stem_format='flac',
+            audio_routing='replace',
+            generated_gain_db=-2.0,
+            soundtrack_gain_db=-4.0,
+            audio_clip_protection=True,
             loudness_preset='streaming_14',
+            loudness_target_lufs=-16.0,
             in_frame=24,
             out_frame=72,
         )
@@ -293,7 +311,16 @@ class DeliveryToolsTest(unittest.TestCase):
         self.assertEqual(managed_ic['echo']['format'], 'edl')
         self.assertEqual(managed_ic['echo']['in_frame'], 24)
         self.assertEqual(managed_ic['echo']['out_frame'], 72)
-        self.assertNotIn('loudness_preset', managed_ic['echo'])
+        for omitted in (
+            'stem_format',
+            'audio_routing',
+            'generated_gain_db',
+            'soundtrack_gain_db',
+            'audio_clip_protection',
+            'loudness_preset',
+            'loudness_target_lufs',
+        ):
+            self.assertNotIn(omitted, managed_ic['echo'])
 
 
 if __name__ == '__main__':

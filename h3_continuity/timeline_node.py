@@ -3479,13 +3479,30 @@ def request_export_interchange(body, *, managed_owner=None, cancelled=None):
             soundtrack = audio_tracks.marked(parsed, manifest.get('reference_audio'))
         _check_cancelled(cancelled)
         count = len(parsed.boxes)
+        has_range = in_frame is not None and out_frame is not None
+        range_boxes = None
+        if has_range:
+            total_frames, range_boxes, _range_spliced, _range_replaced = _range_scope(
+                parsed, manifest, spliced, [], in_frame, out_frame
+            )
+            if out_frame > total_frames:
+                return {
+                    "ok": False,
+                    "error": f"H3 Interchange: export range out_frame ({out_frame}) exceeds timeline length ({total_frames} frames).",
+                }
         take_index = stacks.TakeIndex(folder, cancelled=cancelled)
-        waiting = stacks.waiting(folder, parsed, manifest, count)
+        waiting = (
+            stacks.waiting(folder, parsed, manifest, count, indices=range_boxes)
+            if has_range
+            else stacks.waiting(folder, parsed, manifest, count)
+        )
         if waiting:
             return {"ok": False, "error": " ".join(waiting)}
         layers_map = getattr(parsed, "layers", None) or {}
         stacked_indices = set()
-        for i, box in enumerate(parsed.boxes):
+        candidate_indices = range_boxes if has_range else range(count)
+        for i in candidate_indices:
+            box = parsed.boxes[i]
             if (
                 bool(layers_map.get(box.id))
                 or stacks._box_freeze(parsed, i) is not None
@@ -3511,18 +3528,18 @@ def request_export_interchange(body, *, managed_owner=None, cancelled=None):
                 orig_to[i] if (i in stacked_indices and i < len(orig_to)) else None
                 for i in range(count)
             ]
-            manifest, waiting = stacks.substitute(
+            manifest, sub_waiting = stacks.substitute(
                 folder,
                 stack_parsed,
                 manifest,
                 count,
                 FULL_VIDEO_CRF,
-                partial=False,
+                partial=has_range,
                 make=True,
                 take_index=take_index,
             )
-            if waiting:
-                return {"ok": False, "error": " ".join(waiting)}
+            if not has_range and sub_waiting:
+                return {"ok": False, "error": " ".join(sub_waiting)}
             _check_cancelled(cancelled)
         soundtrack_clips = []
         for sc in soundtrack or ():
@@ -3541,17 +3558,34 @@ def request_export_interchange(body, *, managed_owner=None, cancelled=None):
                     if key in sc:
                         sc_entry[key] = sc[key]
                 soundtrack_clips.append(sc_entry)
+        placed_manifest = {**manifest, "segments": store.placed(manifest, count)}
+        active_bridge_ids = {e["box"] for e in spliced} if spliced else set()
         stems_list = None
         if body.get("include_stems") and fmt == "fcpxml":
+            # Validate range/media readiness before writing or pruning any audio stem files on disk
+            nle_interchange._collect_interchange_model(
+                folder,
+                name,
+                parsed,
+                placed_manifest,
+                output_fps=body.get("output_fps"),
+                width=known.get("width"),
+                height=known.get("height"),
+                active_bridges=active_bridge_ids,
+                soundtrack_clips=soundtrack_clips,
+                stems=None,
+                media_path_mode=media_path_mode,
+                in_frame=in_frame,
+                out_frame=out_frame,
+            )
             stem_body = {k: v for k, v in body.items() if k not in ("in_frame", "out_frame")}
-            if in_frame is not None and out_frame is not None:
+            if has_range:
                 stem_body["in_frame"] = in_frame
                 stem_body["out_frame"] = out_frame
             stem_res = request_export_stems(stem_body, managed_owner=managed_owner, cancelled=cancelled)
             if not stem_res.get("ok"):
                 return {"ok": False, "error": stem_res.get("error", "Stem export failed.")}
             stems_list = stem_res.get("stems") or []
-        placed_manifest = {**manifest, "segments": store.placed(manifest, count)}
         result = nle_interchange.export_interchange(
             folder,
             name,
@@ -3561,7 +3595,7 @@ def request_export_interchange(body, *, managed_owner=None, cancelled=None):
             output_fps=body.get("output_fps"),
             width=known.get("width"),
             height=known.get("height"),
-            active_bridges={e["box"] for e in spliced} if spliced else set(),
+            active_bridges=active_bridge_ids,
             soundtrack_clips=soundtrack_clips,
             stems=stems_list,
             start_tc_frames=int(body.get("start_tc_frames") or 0),

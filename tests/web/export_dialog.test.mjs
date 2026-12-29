@@ -1364,3 +1364,64 @@ test('Studio Export dialog updates subtitlesScopeNote dynamically across range a
   assert.match(fullSubScopeNote.textContent, /Active export scope: Full timeline\./);
   fullCase.studio.closeExportDialog();
 });
+
+test('Studio Export dialog surfaces range readiness warning and gates buttons on Audio Stems and NLE Interchange tabs', async () => {
+  const {studio, editor, calls} = makeExportStudio({
+    ok: true,
+    subtitle_cues: {dialogue: 1, timed_text: 0, total: 1},
+    delivery_capabilities: {
+      interchange_formats: [
+        {id: 'fcpxml', label: 'FCPXML 1.11 (.fcpxml)', extension: '.fcpxml', available: true},
+      ],
+    },
+  });
+  editor.state = {version: 1, boxes: [{id: 'a', frames: 48}, {id: 'b', frames: 48}]};
+  editor.statusOf = (box) => (
+    box.id === 'b'
+      ? {status: 'empty'}
+      : {status: 'done', video: {file: {filename: `${box.id}.mp4`}}}
+  );
+  // Marked range covers unrendered clip b (f24–f72)
+  editor.rangeIn = 24;
+  editor.rangeOut = 72;
+
+  const dialog = studio.openExportDialog({focusSection: 'stems'});
+  const warning = findAll(dialog, n => n.getAttribute?.('data-export-warning') === 'unrendered-range')[0];
+  const exportVideoBtn = findAll(dialog, n => n.tagName === 'BUTTON' && n.textContent === 'Export video')[0];
+  const exportStemsBtn = findAll(dialog, n => n.tagName === 'BUTTON' && n.textContent === 'Export stems only')[0];
+  const exportInterchangeBtn = findAll(dialog, n => n.tagName === 'BUTTON' && n.textContent === 'Export FCPXML / EDL')[0];
+  const stemsTabBtn = findAll(dialog, n => n.getAttribute?.('role') === 'tab' && /Audio Stems/i.test(n.textContent))[0];
+  const icTabBtn = findAll(dialog, n => n.getAttribute?.('role') === 'tab' && /NLE Interchange/i.test(n.textContent))[0];
+  const subTabBtn = findAll(dialog, n => n.getAttribute?.('role') === 'tab' && /Subtitles/i.test(n.textContent))[0];
+  const click = (btn) => btn.dispatchEvent({type: 'click', preventDefault() {}, stopPropagation() {}});
+
+  // Audio Stems tab: warning visible, stems & interchange & video buttons gated
+  assert.equal(warning.hidden, false);
+  assert.match(warning.textContent, /not rendered yet/i);
+  assert.equal(exportVideoBtn.disabled, true);
+  assert.equal(exportStemsBtn.disabled, true);
+  assert.equal(exportInterchangeBtn.disabled, true);
+  assert.match(exportStemsBtn.title, /Render/i);
+  assert.match(exportInterchangeBtn.title, /Render/i);
+
+  // Clicking gated buttons does not invoke host export handlers
+  click(exportStemsBtn);
+  click(exportInterchangeBtn);
+  await new Promise(r => setTimeout(r, 0));
+  assert.equal(calls.exportStems.length, 0);
+  assert.equal(calls.exportInterchange.length, 0);
+
+  // NLE Interchange tab: warning remains visible and button remains disabled
+  click(icTabBtn);
+  assert.equal(warning.hidden, false);
+  assert.equal(exportInterchangeBtn.disabled, true);
+
+  // Subtitles tab: video clip readiness warning hides on Subtitles tab
+  click(subTabBtn);
+  assert.equal(warning.hidden, true);
+
+  // Switching back to Audio Stems tab restores warning visibility
+  click(stemsTabBtn);
+  assert.equal(warning.hidden, false);
+  studio.closeExportDialog();
+});

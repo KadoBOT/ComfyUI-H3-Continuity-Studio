@@ -1153,6 +1153,274 @@ class InterchangeRangeExportTests(unittest.TestCase):
             self.assertEqual(captured["stems"][0]["in_frame"], 12)
             self.assertEqual(captured["stems"][0]["out_frame"], 60)
 
+    def test_range_clamps_jl_audio_splits_and_crossfade(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            f1 = _touch_media(tmp, "jl1.mp4")
+            f2 = _touch_media(tmp, "jl2.mp4")
+
+            def _make_pair(ao: int, axf: int):
+                parsed = types.SimpleNamespace(
+                    boxes=[
+                        types.SimpleNamespace(id="a", frames=24, name="Clip A"),
+                        types.SimpleNamespace(id="b", frames=36, name="Clip B"),
+                    ],
+                    tracks=None,
+                    placements={},
+                    all_bridges=[],
+                    bridges=[],
+                    overlap_switches=[],
+                    cut_transitions=[
+                        {"before": "b", "type": "cut", "frames": 0, "audio_offset": ao, "audio_crossfade": axf}
+                    ],
+                    trim_in=[0, 12],  # Clip B has 12f handle so J-cut can pull audio earlier
+                    trim_out=[24, 36],  # Clip A = 24f [0..24), Clip B = 24f [24..48)
+                    audio_clips=[],
+                )
+                manifest = {
+                    "segments": [
+                        {"timeline": {"box": "a"}, "frames": 24, "video": {"file": f1, "fps": 24, "width": 1280, "height": 720}, "audio_sample_rate": 48000},
+                        {"timeline": {"box": "b"}, "frames": 36, "video": {"file": f2, "fps": 24, "width": 1280, "height": 720}, "audio_sample_rate": 48000},
+                    ],
+                    "bridges": [],
+                }
+                return parsed, manifest
+
+            # 1. J-cut (-12f) with Clip A lead-trimmed to 5f: range [19, 48) -> A=[0..5), B=[5..29)
+            j_parsed, j_manifest = _make_pair(-12, 8)
+            j_xml, j_stats = nle_interchange.build_fcpxml(
+                str(tmp), "j_clamp", j_parsed, j_manifest, in_frame=19, out_frame=48
+            )
+            self.assertEqual(j_stats["duration_frames"], 29)
+            j_root = ET.fromstring(j_xml.split("<!DOCTYPE fcpxml>\n", 1)[1])
+            j_clips = j_root.find("./library/event/project/sequence/spine").findall("asset-clip")
+            self.assertEqual(len(j_clips), 2)
+            ja, jb = j_clips
+            # Clip A is fully eclipsed: no spurious 1f audioDuration blip, muted with -96dB
+            self.assertNotIn("audioStart", ja.attrib)
+            self.assertNotIn("audioDuration", ja.attrib)
+            ja_vol = ja.find("adjust-volume")
+            self.assertIsNotNone(ja_vol)
+            self.assertEqual(ja_vol.attrib["amount"], "-96dB")
+            # Clip B audio_offset_in clamped to -5f: start=12f, audioStart=7f (timeline 5-5=0s, never negative!)
+            self.assertEqual(jb.attrib["start"], "1200/2400s")
+            self.assertEqual(jb.attrib["audioStart"], "700/2400s")
+            self.assertEqual(jb.attrib["audioDuration"], "2900/2400s")
+            self.assertEqual(jb.find("note").text, "audio_crossfade=5f")
+
+            # 2. L-cut (+12f) with Clip B trail-trimmed to 5f: range [0, 29) -> A=[0..24), B=[24..29)
+            l_parsed, l_manifest = _make_pair(12, 8)
+            l_xml, l_stats = nle_interchange.build_fcpxml(
+                str(tmp), "l_clamp", l_parsed, l_manifest, in_frame=0, out_frame=29
+            )
+            self.assertEqual(l_stats["duration_frames"], 29)
+            l_root = ET.fromstring(l_xml.split("<!DOCTYPE fcpxml>\n", 1)[1])
+            l_clips = l_root.find("./library/event/project/sequence/spine").findall("asset-clip")
+            la, lb = l_clips
+            # Clip A audio_offset_out clamped to +5f: audioDuration=29f (ends at sequence end, never past!)
+            self.assertEqual(la.attrib["audioStart"], "0s")
+            self.assertEqual(la.attrib["audioDuration"], "2900/2400s")
+            # Clip B is fully eclipsed: no out-of-range audioStart/audioDuration blip, muted with -96dB
+            self.assertNotIn("audioStart", lb.attrib)
+            self.assertNotIn("audioDuration", lb.attrib)
+            lb_vol = lb.find("adjust-volume")
+            self.assertIsNotNone(lb_vol)
+            self.assertEqual(lb_vol.attrib["amount"], "-96dB")
+            self.assertEqual(lb.find("note").text, "audio_crossfade=5f")
+
+    def test_partial_range_succeeds_with_unrendered_clips_and_bridges_outside_range(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            f1 = _touch_media(tmp, "p1.mp4")
+            f2 = _touch_media(tmp, "p2.mp4")
+            parsed = types.SimpleNamespace(
+                boxes=[
+                    types.SimpleNamespace(id="b1", frames=24, name="Rendered 1"),
+                    types.SimpleNamespace(id="b2", frames=24, name="Rendered 2"),
+                    types.SimpleNamespace(id="b3", frames=24, name="Unrendered 3"),
+                ],
+                tracks=None,
+                placements={},
+                all_bridges=[{"before": "b3", "mode": "insert", "frames": 12, "bypass": False}],
+                bridges=[{"before": "b3", "mode": "insert", "frames": 12, "bypass": False}],
+                overlap_switches=[],
+                cut_transitions=[],
+                trim_in=[0, 0, 0],
+                trim_out=[None, None, None],
+                audio_clips=[],
+            )
+            # b3 and bridge before b3 have NO rendered video in manifest
+            manifest = {
+                "segments": [
+                    {"timeline": {"box": "b1"}, "frames": 24, "video": {"file": f1, "fps": 24, "width": 1280, "height": 720}},
+                    {"timeline": {"box": "b2"}, "frames": 24, "video": {"file": f2, "fps": 24, "width": 1280, "height": 720}},
+                ],
+                "bridges": [],
+            }
+            # Out-of-range soundtrack file does not exist on disk
+            soundtrack_clips = [
+                {"slot": "audio1", "path": str(tmp / "missing_late.wav"), "start": 2.5, "source_start": 0.0, "duration": 1.0}
+            ]
+            xml_text, stats = nle_interchange.build_fcpxml(
+                str(tmp),
+                "partial_ok",
+                parsed,
+                manifest,
+                soundtrack_clips=soundtrack_clips,
+                in_frame=0,
+                out_frame=40,
+            )
+            self.assertEqual(stats["clips"], 2)
+            self.assertEqual(stats["duration_frames"], 40)
+            root = ET.fromstring(xml_text.split("<!DOCTYPE fcpxml>\n", 1)[1])
+            assets = root.findall("./resources/asset")
+            self.assertEqual(len(assets), 2)
+
+            # Range intersecting unrendered bridge/clip MUST still fail
+            with self.assertRaises(ValueError):
+                nle_interchange.build_fcpxml(
+                    str(tmp), "partial_fail", parsed, manifest, in_frame=36, out_frame=60
+                )
+
+    def test_range_soundtrack_piece_fade_keyframes_under_range_trimming(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            parsed, manifest, _ = _multitrack_fixture(tmp)
+            a1 = _touch_media(tmp, "fade_st.wav")
+            # Soundtrack spans [0, 96) (4.0s) with 1.0s fade-in and 1.0s fade-out, gain_db=-2.0
+            soundtrack_clips = [
+                {
+                    "slot": "audio1",
+                    "path": str(tmp / a1),
+                    "start": 0.0,
+                    "source_start": 0.0,
+                    "duration": 4.0,
+                    "gain_db": -2.0,
+                    "fade_in_sec": 1.0,
+                    "fade_out_sec": 1.0,
+                }
+            ]
+            # Range [12, 84) trims 0.5s from leading fade-in and 0.5s from trailing fade-out
+            xml_text, stats = nle_interchange.build_fcpxml(
+                str(tmp),
+                "fade_range",
+                parsed,
+                manifest,
+                soundtrack_clips=soundtrack_clips,
+                in_frame=12,
+                out_frame=84,
+            )
+            self.assertEqual(stats["duration_frames"], 72)
+            root = ET.fromstring(xml_text.split("<!DOCTYPE fcpxml>\n", 1)[1])
+            st_clip = root.find(".//asset-clip[@lane='-1']")
+            self.assertIsNotNone(st_clip)
+            self.assertEqual(st_clip.attrib["start"], "1200/2400s")
+            self.assertEqual(st_clip.attrib["duration"], "7200/2400s")
+            kfs = st_clip.findall("./adjust-volume/param[@name='amount']/keyframeAnimation/keyframe")
+            self.assertEqual(len(kfs), 4)
+            # At trimmed start (source 12f), halfway through 1s fade-in -> intermediate gain (~ -8.02dB = -2 + 20*log10(0.5))
+            self.assertEqual(kfs[0].attrib["time"], "1200/2400s")
+            self.assertNotEqual(kfs[0].attrib["value"], "-96dB")
+            self.assertNotEqual(kfs[0].attrib["value"], "-2dB")
+            # Fade-in completes at source 24f (0.5s into sliced clip) -> full gain -2dB
+            self.assertEqual(kfs[1].attrib["time"], "2400/2400s")
+            self.assertEqual(kfs[1].attrib["value"], "-2dB")
+            # Fade-out begins at source 72f (2.5s into sliced clip) -> full gain -2dB
+            self.assertEqual(kfs[2].attrib["time"], "7200/2400s")
+            self.assertEqual(kfs[2].attrib["value"], "-2dB")
+            # Trimmed end at source 84f -> halfway through 1s fade-out (intermediate gain, not -96dB)
+            self.assertEqual(kfs[3].attrib["time"], "8400/2400s")
+            self.assertNotEqual(kfs[3].attrib["value"], "-96dB")
+            self.assertNotEqual(kfs[3].attrib["value"], "-2dB")
+
+    def test_range_mid_bridge_slicing_inserted_and_zero_time_edit(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            # 1. Mid-inserted-bridge slicing on _single_track_fixture:
+            # b1 [0, 36), b2 [36, 72), inserted bridge b3 [72, 96) (24f), b3 [96, 144)
+            parsed, manifest = _single_track_fixture(tmp)
+            xml_ins, stats_ins = nle_interchange.build_fcpxml(
+                str(tmp), "mid_ins", parsed, manifest, in_frame=80, out_frame=110
+            )
+            self.assertEqual(stats_ins["duration_frames"], 30)
+            root_ins = ET.fromstring(xml_ins.split("<!DOCTYPE fcpxml>\n", 1)[1])
+            clips_ins = root_ins.find("./library/event/project/sequence/spine").findall("asset-clip")
+            self.assertEqual(len(clips_ins), 2)
+            # Bridge sliced from [80, 96): source_start=8f, duration=16f, offset=0s
+            self.assertEqual(clips_ins[0].attrib["offset"], "0s")
+            self.assertEqual(clips_ins[0].attrib["start"], "800/2400s")
+            self.assertEqual(clips_ins[0].attrib["duration"], "1600/2400s")
+            # b3 sliced from [96, 110): source_start=0s, duration=14f, offset=16f
+            self.assertEqual(clips_ins[1].attrib["offset"], "1600/2400s")
+            self.assertEqual(clips_ins[1].attrib["start"], "0s")
+            self.assertEqual(clips_ins[1].attrib["duration"], "1400/2400s")
+
+            # 2. Mid-zero-time-edit-bridge slicing:
+            # b1 (24f) + zero-time edit bridge (left=12, right=12 -> [12, 36)) + b2 (24f)
+            f1 = _touch_media(tmp, "eb1.mp4")
+            f2 = _touch_media(tmp, "eb2.mp4")
+            fb = _touch_media(tmp, "ebr.mp4")
+            edit_parsed = types.SimpleNamespace(
+                boxes=[
+                    types.SimpleNamespace(id="b1", frames=24, name="B1"),
+                    types.SimpleNamespace(id="b2", frames=24, name="B2"),
+                ],
+                tracks=None,
+                placements={},
+                all_bridges=[{"before": "b2", "mode": "edit", "left": 12, "right": 12, "frames": 24, "bypass": False}],
+                bridges=[{"before": "b2", "mode": "edit", "left": 12, "right": 12, "frames": 24, "bypass": False}],
+                overlap_switches=[],
+                cut_transitions=[],
+                trim_in=[0, 0],
+                trim_out=[None, None],
+                audio_clips=[],
+            )
+            edit_manifest = {
+                "segments": [
+                    {"timeline": {"box": "b1"}, "frames": 24, "video": {"file": f1, "fps": 24, "width": 1280, "height": 720}},
+                    {"timeline": {"box": "b2"}, "frames": 24, "video": {"file": f2, "fps": 24, "width": 1280, "height": 720}},
+                ],
+                "bridges": [
+                    {"box": "b2", "frames": 24, "video": {"file": fb, "fps": 24, "width": 1280, "height": 720}},
+                ],
+            }
+            # Spine: b1 [0, 12), edit-bridge [12, 36), b2 [36, 48) (src_start=12)
+            # Slice [18, 42) -> edit-bridge [0, 18) with src_start=6, b2 [18, 24) with src_start=12
+            xml_ed, stats_ed = nle_interchange.build_fcpxml(
+                str(tmp), "mid_edit", edit_parsed, edit_manifest, in_frame=18, out_frame=42
+            )
+            self.assertEqual(stats_ed["duration_frames"], 24)
+            root_ed = ET.fromstring(xml_ed.split("<!DOCTYPE fcpxml>\n", 1)[1])
+            clips_ed = root_ed.find("./library/event/project/sequence/spine").findall("asset-clip")
+            self.assertEqual(len(clips_ed), 2)
+            self.assertEqual(clips_ed[0].attrib["offset"], "0s")
+            self.assertEqual(clips_ed[0].attrib["start"], "600/2400s")
+            self.assertEqual(clips_ed[0].attrib["duration"], "1800/2400s")
+            self.assertEqual(clips_ed[1].attrib["offset"], "1800/2400s")
+            self.assertEqual(clips_ed[1].attrib["start"], "1200/2400s")
+            self.assertEqual(clips_ed[1].attrib["duration"], "600/2400s")
+
+    def test_range_full_bounds_zero_to_total_matches_unbounded_export(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            parsed, manifest = _single_track_fixture(tmp)
+            parsed.markers = [{"id": "m1", "frame": 12, "label": "M1"}, {"id": "m2", "frame": 100, "label": "M2"}]
+            full_xml, full_stats = nle_interchange.build_fcpxml(str(tmp), "eq_demo", parsed, manifest)
+            total = full_stats["duration_frames"]
+            range_xml, range_stats = nle_interchange.build_fcpxml(
+                str(tmp), "eq_demo", parsed, manifest, in_frame=0, out_frame=total
+            )
+            self.assertEqual(range_stats["duration_frames"], full_stats["duration_frames"])
+            self.assertEqual(range_stats["clips"], full_stats["clips"])
+            self.assertEqual(range_stats["transitions"], full_stats["transitions"])
+            self.assertEqual(range_stats["markers"], full_stats["markers"])
+            full_spine = ET.fromstring(full_xml.split("<!DOCTYPE fcpxml>\n", 1)[1]).find("./library/event/project/sequence/spine")
+            range_spine = ET.fromstring(range_xml.split("<!DOCTYPE fcpxml>\n", 1)[1]).find("./library/event/project/sequence/spine")
+            self.assertEqual(
+                [(c.tag, c.attrib.get("offset"), c.attrib.get("start"), c.attrib.get("duration")) for c in full_spine],
+                [(c.tag, c.attrib.get("offset"), c.attrib.get("start"), c.attrib.get("duration")) for c in range_spine],
+            )
+
 
 class BridgeProjectionMixAndStacksTests(unittest.TestCase):
     @staticmethod
