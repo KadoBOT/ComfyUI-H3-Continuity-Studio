@@ -871,6 +871,150 @@ class LearnedContinuityTests(unittest.TestCase):
                 f"Expected optimized 80-step runtime ({after_elapsed:.4f}s) < baseline ({before_elapsed:.4f}s)",
             )
 
+    def test_vae_calibrator_bundle_preserves_custom_ridge_lambda_and_legacy_bundles(self) -> None:
+        from safetensors import safe_open
+
+        custom_lambda = 0.25
+        projector = lc.PhasePhotometricProjector(hidden_dim=16, ridge_lambda=custom_lambda)
+        calibrator = lc.H3LatentRoundtripCalibrator(hidden_channels=16)
+        torch.manual_seed(42)
+        with torch.no_grad():
+            projector.rgb_factors.add_(torch.randn_like(projector.rgb_factors) * 0.05)
+        projector.refresh_pinv()
+
+        expected_pinv = lc.compute_ridge_pinv(projector.rgb_factors.detach(), ridge_lambda=custom_lambda)
+        default_pinv = lc.compute_ridge_pinv(projector.rgb_factors.detach(), ridge_lambda=lc.PHOTO_RIDGE_LAMBDA)
+        self.assertTrue(torch.allclose(projector.rgb_pinv, expected_pinv, atol=1e-6))
+        self.assertFalse(torch.allclose(expected_pinv, default_pinv, atol=1e-4))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle_path = Path(tmp) / "custom_ridge.safetensors"
+            lc.save_vae_calibrator_bundle(projector, calibrator, bundle_path)
+
+            with safe_open(str(bundle_path), framework="pt", device="cpu") as fh:
+                meta = fh.metadata() or {}
+            self.assertEqual(meta.get("ridge_lambda"), str(custom_lambda))
+
+            reloaded_proj, _ = lc.load_vae_roundtrip_calibrator(bundle_path, use_cache=False)
+            self.assertAlmostEqual(reloaded_proj.ridge_lambda, custom_lambda, places=6)
+            self.assertTrue(torch.allclose(reloaded_proj.rgb_pinv, expected_pinv, atol=1e-6))
+
+            # Subsequent zero-argument refresh_pinv() must retain the loaded ridge_lambda.
+            reloaded_proj.refresh_pinv()
+            self.assertTrue(torch.allclose(reloaded_proj.rgb_pinv, expected_pinv, atol=1e-6))
+
+            # Legacy bundle without ridge_lambda metadata must preserve stored rgb_pinv and default ridge_lambda.
+            legacy_lambda = 0.4
+            legacy_pinv = lc.compute_ridge_pinv(projector.rgb_factors.detach(), ridge_lambda=legacy_lambda)
+            legacy_tensors: dict[str, torch.Tensor] = {}
+            for k, v in projector.state_dict().items():
+                legacy_tensors[f"photometric.{k}"] = (
+                    legacy_pinv.detach().float().cpu().contiguous()
+                    if k == "rgb_pinv"
+                    else v.detach().float().cpu().contiguous()
+                )
+            for k, v in calibrator.state_dict().items():
+                legacy_tensors[f"calibrator.{k}"] = v.detach().float().cpu().contiguous()
+
+            legacy_path = Path(tmp) / "legacy_no_ridge_meta.safetensors"
+            save_file(legacy_tensors, str(legacy_path), metadata={})
+
+            legacy_proj, _ = lc.load_vae_roundtrip_calibrator(legacy_path, use_cache=False)
+            self.assertAlmostEqual(legacy_proj.ridge_lambda, lc.PHOTO_RIDGE_LAMBDA, places=6)
+            self.assertTrue(torch.allclose(legacy_proj.rgb_pinv, legacy_pinv, atol=1e-6))
+
+            # Caller metadata must not contradict the projector's serialized ridge_lambda.
+            conflict_path = Path(tmp) / "conflict_meta.safetensors"
+            lc.save_vae_calibrator_bundle(
+                projector,
+                calibrator,
+                conflict_path,
+                metadata={"ridge_lambda": "999.0", "custom_tag": "keep"},
+            )
+            with safe_open(str(conflict_path), framework="pt", device="cpu") as fh:
+                conflict_meta = fh.metadata() or {}
+            self.assertEqual(conflict_meta.get("ridge_lambda"), str(custom_lambda))
+            self.assertEqual(conflict_meta.get("custom_tag"), "keep")
+
+            # refresh_pinv(new_lambda) persists across save/load and subsequent zero-arg refresh_pinv().
+            updated_lambda = 0.5
+            projector.refresh_pinv(updated_lambda)
+            updated_pinv = lc.compute_ridge_pinv(projector.rgb_factors.detach(), ridge_lambda=updated_lambda)
+            self.assertAlmostEqual(projector.ridge_lambda, updated_lambda, places=6)
+            self.assertTrue(torch.allclose(projector.rgb_pinv, updated_pinv, atol=1e-6))
+            updated_path = Path(tmp) / "updated_ridge.safetensors"
+            lc.save_vae_calibrator_bundle(projector, calibrator, updated_path)
+            reloaded_updated, _ = lc.load_vae_roundtrip_calibrator(updated_path, use_cache=False)
+            self.assertAlmostEqual(reloaded_updated.ridge_lambda, updated_lambda, places=6)
+            self.assertTrue(torch.allclose(reloaded_updated.rgb_pinv, updated_pinv, atol=1e-6))
+            reloaded_updated.refresh_pinv()
+            self.assertTrue(torch.allclose(reloaded_updated.rgb_pinv, updated_pinv, atol=1e-6))
+
+            # Real bundle with photometric.rgb_pinv stripped: both with custom metadata and without.
+            stripped_tensors = {k: v for k, v in legacy_tensors.items() if k != "photometric.rgb_pinv"}
+            stripped_custom_path = Path(tmp) / "stripped_custom.safetensors"
+            save_file(stripped_tensors, str(stripped_custom_path), metadata={"ridge_lambda": str(custom_lambda)})
+            stripped_custom_proj, _ = lc.load_vae_roundtrip_calibrator(stripped_custom_path, use_cache=False)
+            self.assertAlmostEqual(stripped_custom_proj.ridge_lambda, custom_lambda, places=6)
+            self.assertTrue(torch.allclose(stripped_custom_proj.rgb_pinv, expected_pinv, atol=1e-6))
+
+            stripped_default_path = Path(tmp) / "stripped_default.safetensors"
+            save_file(stripped_tensors, str(stripped_default_path), metadata={})
+            stripped_default_proj, _ = lc.load_vae_roundtrip_calibrator(stripped_default_path, use_cache=False)
+            self.assertAlmostEqual(stripped_default_proj.ridge_lambda, lc.PHOTO_RIDGE_LAMBDA, places=6)
+            self.assertTrue(torch.allclose(stripped_default_proj.rgb_pinv, default_pinv, atol=1e-6))
+
+            # strict=True must still reject missing non-rgb_pinv keys.
+            broken_tensors = {k: v for k, v in stripped_tensors.items() if k != "photometric.rgb_bias"}
+            broken_path = Path(tmp) / "broken_missing_bias.safetensors"
+            save_file(broken_tensors, str(broken_path), metadata={})
+            with self.assertRaises(RuntimeError):
+                lc.load_vae_roundtrip_calibrator(broken_path, use_cache=False)
+
+            # Metadata edge cases: "0" is accepted; invalid values fall back to PHOTO_RIDGE_LAMBDA.
+            zero_path = Path(tmp) / "meta_zero.safetensors"
+            save_file(stripped_tensors, str(zero_path), metadata={"ridge_lambda": "0"})
+            zero_proj, _ = lc.load_vae_roundtrip_calibrator(zero_path, use_cache=False)
+            self.assertEqual(zero_proj.ridge_lambda, 0.0)
+            self.assertEqual(math.copysign(1.0, zero_proj.ridge_lambda), 1.0)
+            zero_pinv = lc.compute_ridge_pinv(projector.rgb_factors.detach(), ridge_lambda=0.0)
+            self.assertTrue(torch.allclose(zero_proj.rgb_pinv, zero_pinv, atol=1e-5))
+
+            for bad_meta_val in ("-0.1", "nan", "inf", "bad"):
+                bad_path = Path(tmp) / f"meta_{bad_meta_val}.safetensors"
+                save_file(legacy_tensors, str(bad_path), metadata={"ridge_lambda": bad_meta_val})
+                bad_proj, _ = lc.load_vae_roundtrip_calibrator(bad_path, use_cache=False)
+                self.assertAlmostEqual(bad_proj.ridge_lambda, lc.PHOTO_RIDGE_LAMBDA, places=6)
+                self.assertTrue(torch.allclose(bad_proj.rgb_pinv, legacy_pinv, atol=1e-6))
+
+    def test_phase_photometric_projector_ridge_lambda_validation(self) -> None:
+        # -0.0 normalizes to +0.0 in both __init__ and refresh_pinv.
+        proj_neg_zero = lc.PhasePhotometricProjector(hidden_dim=16, ridge_lambda=-0.0)
+        self.assertEqual(proj_neg_zero.ridge_lambda, 0.0)
+        self.assertEqual(math.copysign(1.0, proj_neg_zero.ridge_lambda), 1.0)
+
+        proj = lc.PhasePhotometricProjector(hidden_dim=16, ridge_lambda=0.1)
+        proj.refresh_pinv(-0.0)
+        self.assertEqual(proj.ridge_lambda, 0.0)
+        self.assertEqual(math.copysign(1.0, proj.ridge_lambda), 1.0)
+
+        # Negative, NaN, inf, and non-numeric values are rejected in __init__ and refresh_pinv.
+        for bad_val in (-0.1, float("nan"), float("inf"), float("-inf"), "bad"):
+            with self.assertRaises(ValueError):
+                lc.PhasePhotometricProjector(hidden_dim=16, ridge_lambda=bad_val)  # type: ignore[arg-type]
+
+        proj.refresh_pinv(0.2)
+        for bad_val in (-0.1, float("nan"), float("inf"), float("-inf"), "bad"):
+            with self.assertRaises(ValueError):
+                proj.refresh_pinv(bad_val)  # type: ignore[arg-type]
+            self.assertAlmostEqual(proj.ridge_lambda, 0.2, places=6)
+
+        # If compute_ridge_pinv fails, self.ridge_lambda must not be mutated.
+        with mock.patch.object(lc, "compute_ridge_pinv", side_effect=RuntimeError("boom")):
+            with self.assertRaises(RuntimeError):
+                proj.refresh_pinv(0.75)
+        self.assertAlmostEqual(proj.ridge_lambda, 0.2, places=6)
+
 
 if __name__ == "__main__":
     unittest.main()
