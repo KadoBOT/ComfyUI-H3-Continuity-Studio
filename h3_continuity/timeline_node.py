@@ -4235,7 +4235,9 @@ class H3C_Timeline(io.ComfyNode):
             latent = latents.pin_target_audio(latent, effective_audios[next_index][pin_slot], audio_vae, node="H3 Timeline")
             box.notes.append(f"Target audio pinned from {pin_slot} (audio_noise_mask = 0.0).")
         from . import protection
-        segment.protection_source = protection.source_info(parsed, next_index, by_index, is_done, guides, ending, folder=folder)
+        segment.protection_source = protection.source_info(
+            parsed, next_index, by_index, is_done, guides, ending, folder=folder, manifest=manifest
+        )
         segment.box_order = [item.id for item in parsed.boxes]
         has_edits = any(stacks.has_clip_edits(parsed, i) for i in range(len(parsed.boxes)))
         segment.restack = stacks.restacker(parsed, len(parsed.boxes)) if parsed.layers or parsed.tracks is not None or has_edits else None

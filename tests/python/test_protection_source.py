@@ -561,6 +561,206 @@ class ProtectionSourceTest(unittest.TestCase):
         inf2_unrendered = protection.source_info(doc, 2, {1: imp0}, lambda i, e: True, (), 0, folder=self.folder)
         self.assertEqual(inf2_unrendered['status'], 'skip')
 
+    def test_imported_root_chain_fallback_after_selected_memory_and_cross_track(self):
+        imp0 = dict(index=1, stem='seg_0001', created='imp0', frames=72, context_frames=0,
+                    imported=True, has_latents=False, timeline=dict(box='imp0', imported=True))
+        cut1 = dict(index=2, stem='seg_0002', created='cut1', frames=90, context_frames=0,
+                    latent_width=64, latent_height=64, timeline=dict(box='cut1', layout='l1'))
+        nat2 = dict(index=3, stem='seg_0003', created='nat2', frames=90, context_frames=39, played=51,
+                    latent_width=64, latent_height=64, timeline=dict(box='nat2', layout='l2'))
+        for e in (cut1, nat2):
+            store.save_segment(self.folder, e, self.video, torch.zeros(1, 32, 2, 150), None)
+        entries = {1: imp0, 2: cut1, 3: nat2}
+        store.write_manifest(self.folder, dict(version=1, name='test', segments=list(entries.values())))
+
+        # Same-track: imp0 -> cut1 (memory='selected' -> imp0) -> nat2 (continues cut1).
+        doc_sel = parsed([
+            dict(id='imp0', frames=72, exact=True, cut=True, imported=True, import_name='clip.mp4'),
+            dict(id='cut1', frames=90, prompt='Selected cut', seed=1, cut=True, new_scene=False,
+                 memory='selected', memories=[dict(box='imp0', frame=0)]),
+            dict(id='nat2', frames=51, prompt='Continue cut1', seed=2),
+        ], requires=['imported-videos-1'])
+        self.assertEqual(
+            protection.source_info(doc_sel, 1, entries, lambda i, e: True, (), 0, folder=self.folder)['status'],
+            'skip',
+        )
+        inf_sel = protection.source_info(doc_sel, 2, entries, lambda i, e: True, (), 0, folder=self.folder)
+        self.assertEqual((inf_sel['status'], inf_sel['mode'], inf_sel['same_shot'], inf_sel['source']['timeline']['box']),
+                         ('ready', 'continuation', True, 'cut1'))
+
+        # Cross-track: imp0 on v1, cut1 (memory='selected' -> imp0) and nat2 on v2.
+        doc_xt = parsed([
+            dict(id='imp0', track='v1', start=0, frames=72, exact=True, cut=True, imported=True, import_name='clip.mp4'),
+            dict(id='cut1', track='v2', start=72, frames=90, exact=True, prompt='Cross-track cut', seed=1,
+                 cut=True, new_scene=False, memory='selected', memories=[dict(box='imp0', frame=0)]),
+            dict(id='nat2', track='v2', start=162, frames=51, exact=True, prompt='Continue v2', seed=2),
+        ], requires=['imported-videos-1', 'timeline-tracks-1'], tracks=[
+            dict(id='v1', type='video', name='One'), dict(id='v2', type='video', name='Two'),
+        ])
+        inf_xt = protection.source_info(doc_xt, 2, entries, lambda i, e: True, (), 0, folder=self.folder)
+        self.assertEqual((inf_xt['status'], inf_xt['mode'], inf_xt['same_shot'], inf_xt['source']['timeline']['box']),
+                         ('ready', 'continuation', True, 'cut1'))
+
+    def test_load_anchors_short_trimmed_span_suppresses_capstone_and_bounds_by_video_tokens(self):
+        # 27 tokens (0..26) with distinct per-token values so slot indices are unambiguous.
+        v_tok = torch.arange(27, dtype=torch.float32).view(1, 1, 27, 1, 1).expand(1, 24, 27, 4, 4).clone()
+        e_ctx = dict(index=1, stem='seg_0001', created='ctx1', frames=90, context_frames=39, played=51,
+                     latent_width=64, latent_height=64, timeline=dict(box='a', layout='l1'))
+        store.save_segment(self.folder, e_ctx, v_tok, torch.zeros(1, 32, 2, 150), None)
+        entries = {1: e_ctx, 2: entry(2, 'b')}
+        store.write_manifest(self.folder, dict(version=1, name='test', segments=list(entries.values())))
+
+        # Untrimmed with src_ctx=39 uses front_slot = 5 * ceil(39/17) = 15 (continuous with trim).
+        doc_u = parsed([
+            dict(id='a', frames=51, prompt='Root with ctx', seed=1),
+            dict(id='b', frames=85, prompt='Continue', seed=2),
+        ])
+        front_u, back_u, _ = protection.load_anchors(self.segment(self.info(doc_u, 1, entries)))
+        self.assertTrue(torch.equal(front_u, v_tok[:, :, 15:16]))
+        self.assertTrue(torch.equal(back_u, v_tok[:, :, 25:26]))
+
+        # Trimming 1 frame off tail (trim_out=50) keeps the exact same front_slot=15 (no discontinuous jump).
+        doc_t50 = parsed([
+            dict(id='a', frames=51, prompt='Root with ctx', seed=1, trim_in=0, trim_out=50),
+            dict(id='b', frames=85, prompt='Continue', seed=2),
+        ], requires=['clip-edits-1'])
+        front_50, back_50, _ = protection.load_anchors(self.segment(self.info(doc_t50, 1, entries)))
+        self.assertTrue(torch.equal(front_50, v_tok[:, :, 15:16]))
+        self.assertTrue(torch.equal(back_50, v_tok[:, :, 25:26]))
+
+        # Short trimmed span [39, 49) has no 17k grid slot: suppresses back and picks in-span front (slot 12).
+        doc_short_ctx = parsed([
+            dict(id='a', frames=51, prompt='Root with ctx', seed=1, trim_in=0, trim_out=10),
+            dict(id='b', frames=85, prompt='Continue', seed=2),
+        ], requires=['clip-edits-1'])
+        front_sc, back_sc, desc_sc = protection.load_anchors(self.segment(self.info(doc_short_ctx, 1, entries)))
+        self.assertIsNone(back_sc)
+        self.assertTrue(desc_sc['capstone_suppressed'])
+        self.assertTrue(torch.equal(front_sc, v_tok[:, :, 12:13]))
+
+        # Short trimmed span [2, 16) with src_ctx=0 has no 17k grid slot: suppresses back and picks in-span front (slot 2).
+        e_fresh = dict(index=1, stem='seg_0001', created='fresh1', frames=90, context_frames=0, played=90,
+                       latent_width=64, latent_height=64, timeline=dict(box='a', layout='l1'))
+        store.save_segment(self.folder, e_fresh, v_tok, torch.zeros(1, 32, 2, 150), None)
+        entries_fresh = {1: e_fresh, 2: entry(2, 'b')}
+        store.write_manifest(self.folder, dict(version=1, name='test', segments=list(entries_fresh.values())))
+        doc_short = parsed([
+            dict(id='a', frames=90, prompt='Fresh root', seed=1, trim_in=2, trim_out=16),
+            dict(id='b', frames=85, prompt='Continue', seed=2),
+        ], requires=['clip-edits-1'])
+        front_s, back_s, desc_s = protection.load_anchors(self.segment(self.info(doc_short, 1, entries_fresh)))
+        self.assertIsNone(back_s)
+        self.assertTrue(desc_s['capstone_suppressed'])
+        self.assertTrue(torch.equal(front_s, v_tok[:, :, 2:3]))
+
+        # Stale metadata frames=209 larger than actual 27 video_tokens on disk is safely bounded to slot 25.
+        e_over = dict(index=1, stem='seg_0001', created='over1', frames=209, context_frames=0, played=209,
+                      latent_width=64, latent_height=64, timeline=dict(box='a', layout='l1'))
+        store.save_segment(self.folder, e_over, v_tok, torch.zeros(1, 32, 2, 150), None)
+        entries_over = {1: e_over, 2: entry(2, 'b')}
+        store.write_manifest(self.folder, dict(version=1, name='test', segments=list(entries_over.values())))
+        doc_over = parsed([
+            dict(id='a', frames=209, prompt='Fresh root', seed=1, trim_in=0, trim_out=190),
+            dict(id='b', frames=85, prompt='Continue', seed=2),
+        ], requires=['clip-edits-1'])
+        info_over = self.info(doc_over, 1, entries_over)
+        _, back_over, _ = protection.load_anchors(self.segment(info_over))
+        self.assertTrue(torch.equal(back_over, v_tok[:, :, 25:26]))
+
+    def test_current_source_uses_validated_source_dir_and_handles_created_timestamp_collisions(self):
+        import datetime
+        t_same = '2026-11-30T03:00:00'
+        t_active = '2026-11-30T03:05:00'
+        v_first = torch.full((1, 24, 27, 4, 4), 2.0, dtype=torch.float32)
+        v_second = torch.full((1, 24, 27, 4, 4), 7.0, dtype=torch.float32)
+        v_active = torch.full((1, 24, 27, 4, 4), 9.0, dtype=torch.float32)
+
+        # Archive two distinct takes with the EXACT same 1-second `created` timestamp.
+        e_first = dict(index=1, stem='seg_0001', created=t_same, frames=90, context_frames=0,
+                       latent_width=64, latent_height=64, timeline=dict(box='a', layout='layout_first'))
+        store.save_segment(self.folder, e_first, v_first, torch.zeros(1, 32, 2, 150), None)
+        now = datetime.datetime(2026, 11, 30, 3, 0, 0)
+        rel_first = store.move_take(self.folder, 'seg_0001', now)
+
+        e_second = dict(index=1, stem='seg_0001', created=t_same, frames=90, context_frames=0,
+                        latent_width=64, latent_height=64, timeline=dict(box='a', layout='layout_second'))
+        store.save_segment(self.folder, e_second, v_second, torch.zeros(1, 32, 2, 150), None)
+        rel_second = store.move_take(self.folder, 'seg_0001', now)
+
+        e_active = dict(index=1, stem='seg_0001', created=t_active, frames=90, context_frames=0,
+                        latent_width=64, latent_height=64, timeline=dict(box='a', layout='layout_active'))
+        store.save_segment(self.folder, e_active, v_active, torch.zeros(1, 32, 2, 150), None)
+        entries = {1: e_active, 2: entry(2, 'b')}
+        store.write_manifest(self.folder, dict(
+            version=1, name='test', segments=list(entries.values()),
+            takes=[
+                dict(index=1, archived=now.isoformat(timespec='seconds'), folder=rel_first),
+                dict(index=1, archived=now.isoformat(timespec='seconds'), folder=rel_second),
+            ],
+        ))
+
+        # Segment targeting e_first with source_dir resolves directly to rel_first despite rel_second sorting newer.
+        info_first = dict(
+            status='ready', mode='continuation', same_shot=True, source=dict(e_first),
+            context_noise=False, capstone_suppressed='',
+            source_dir=str(Path(self.folder) / rel_first),
+        )
+        front_1, _, _ = protection.load_anchors(self.segment(info_first))
+        self.assertTrue(torch.equal(front_1, v_first[:, :, :1]))
+
+        # Even without source_dir, _current_source matches _identity across all takes sharing `created`.
+        info_no_hint = dict(info_first)
+        info_no_hint.pop('source_dir')
+        front_2, _, _ = protection.load_anchors(self.segment(info_no_hint))
+        self.assertTrue(torch.equal(front_2, v_first[:, :, :1]))
+
+        # A forged source_dir outside <folder>/takes is rejected (never reads external directory).
+        with tempfile.TemporaryDirectory() as external_dir:
+            e_ext = dict(index=1, stem='seg_0001', created='ext_only', frames=90, context_frames=0,
+                         latent_width=64, latent_height=64, timeline=dict(box='a', layout='layout_ext'))
+            store.save_segment(external_dir, e_ext, v_first, torch.zeros(1, 32, 2, 150), None)
+            info_ext = dict(
+                status='ready', mode='continuation', same_shot=True, source=dict(e_ext),
+                context_noise=False, capstone_suppressed='', source_dir=external_dir,
+            )
+            with self.assertRaisesRegex(ValueError, 'source take changed'):
+                protection.load_anchors(self.segment(info_ext))
+
+    def test_visible_trim_guards_patch_origin_frame_and_source_info_reuses_manifest_and_take_index(self):
+        import datetime
+        from h3_continuity import stacks
+        # Partial-clip patch entry with patch_origin_frame > 0 bypasses clip-local trim clamping.
+        patch_src = dict(index=1, stem='seg_0001', created='p1', frames=56, context_frames=0,
+                         patch_origin_frame=17, latent_width=64, latent_height=64, timeline=dict(box='a'))
+        seg = self.segment(dict(status='ready', source=patch_src, trim_in=10, trim_end=40, base_frames=90))
+        self.assertEqual(protection._visible_trim(seg, patch_src), (False, False, 0, 56, 0, 56))
+
+        # source_info reuses passed manifest and TakeIndex without calling store.load_manifest.
+        t1 = '2026-11-30T04:00:00'
+        e1_old = dict(index=1, stem='seg_0001', created=t1, frames=90, context_frames=0,
+                      latent_width=64, latent_height=64, timeline=dict(box='a', layout='l_old'))
+        store.save_segment(self.folder, e1_old, self.video, torch.zeros(1, 32, 2, 150), None)
+        now = datetime.datetime(2026, 11, 30, 4, 1, 0)
+        rel = store.move_take(self.folder, 'seg_0001', now)
+        e1_new = entry(1, 'a')
+        store.save_segment(self.folder, e1_new, self.video, torch.zeros(1, 32, 2, 150), None)
+        entries = {1: e1_new, 2: entry(2, 'b')}
+        manifest = dict(version=1, name='test', segments=list(entries.values()),
+                        takes=[dict(index=1, archived=now.isoformat(timespec='seconds'), folder=rel)])
+        store.write_manifest(self.folder, manifest)
+        doc = parsed([
+            dict(id='a', frames=90, prompt='Room', seed=1, source_take=t1),
+            dict(id='b', frames=85, prompt='Continue', seed=2),
+        ], requires=['clip-edits-1'])
+        take_index = stacks.TakeIndex(self.folder)
+        with mock.patch.object(store, 'load_manifest', side_effect=AssertionError('should reuse manifest')):
+            info = protection.source_info(
+                doc, 1, entries, lambda i, e: False, (), 0,
+                folder=self.folder, manifest=manifest, take_index=take_index,
+            )
+        self.assertEqual(info['status'], 'ready')
+        self.assertEqual(info['source']['created'], t1)
+
 
 if __name__ == '__main__':
     unittest.main()

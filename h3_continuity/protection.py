@@ -265,7 +265,7 @@ def _entry_is_imported(parsed, box_index, source, *, pinned=False):
     return (not pinned) and timeline.is_imported(parsed, box_index)
 
 
-def _resolve_box_source(parsed, box_index, entries, folder, manifest_holder):
+def _resolve_box_source(parsed, box_index, entries, folder, manifest_holder, take_index=None):
     """Resolve `(source, src_dir, is_imported, is_pinned)` for `box_index`."""
     from . import stacks
     pinned = stacks._box_source_take(parsed, box_index)
@@ -276,7 +276,7 @@ def _resolve_box_source(parsed, box_index, entries, folder, manifest_holder):
                 if folder is not None
                 else {'segments': list(entries.values())}
             )
-        resolved = stacks._find_take_by_created(folder, manifest_holder[0], pinned)
+        resolved = stacks._find_take_by_created(folder, manifest_holder[0], pinned, take_index=take_index)
         if resolved is None:
             return None, folder, False, True
         src_dir, source = resolved
@@ -285,41 +285,58 @@ def _resolve_box_source(parsed, box_index, entries, folder, manifest_holder):
     return source, folder, _entry_is_imported(parsed, box_index, source, pinned=False), False
 
 
-def _fallback_native_root(parsed, root, index, entries, is_done, is_cut, folder, manifest_holder):
-    """Scan forward from an imported/latentless `root` along its same-scene track segment to pick
-    the earliest rendered native clip strictly before `index`, or None if none exists."""
-    indices = timeline.track_indices(parsed, root)
-    if root not in indices:
+def _valid_fallback_candidate(parsed, cand, entries, is_done, is_cut, folder, manifest_holder, take_index=None):
+    source, src_dir, is_imported, is_pinned = _resolve_box_source(
+        parsed, cand, entries, folder, manifest_holder, take_index=take_index
+    )
+    if source is None or is_imported:
         return None
-    root_pos = indices.index(root)
-    index_start = timeline.box_start(parsed, index) if parsed.tracks is not None else index
-    for cand in indices[root_pos + 1:]:
-        if cand == index:
-            break
-        cand_pos = timeline.box_start(parsed, cand) if parsed.tracks is not None else cand
-        if cand_pos >= index_start:
-            break
-        cand_box = parsed.boxes[cand]
-        if ((cand_box.cut and cand_box.new_scene)
-                or _is_appearance_reset(cand_box)
-                or _selected_memory_target(parsed, cand) is not None):
-            break
-        source, src_dir, is_imported, is_pinned = _resolve_box_source(
-            parsed, cand, entries, folder, manifest_holder
-        )
-        if source is None or is_imported:
-            continue
-        if not is_pinned and store.box_of(source) != cand_box.id:
-            continue
-        if not is_pinned and not is_cut and not is_done(cand, source):
-            continue
-        if src_dir is not None and not store.has_segment_latents(src_dir, source):
-            continue
-        return cand, source, src_dir
+    if not is_pinned and store.box_of(source) != parsed.boxes[cand].id:
+        return None
+    if not is_pinned and not is_cut and not is_done(cand, source):
+        return None
+    if src_dir is not None and not store.has_segment_latents(src_dir, source):
+        return None
+    return cand, source, src_dir
+
+
+def _fallback_native_root(parsed, root, index, chain, entries, is_done, is_cut, folder, manifest_holder,
+                          take_index=None):
+    """Scan forward from an imported/latentless `root` along its same-scene track segment to pick
+    the earliest rendered native clip strictly before `index`, falling back to `index`'s own
+    continuation chain (`chain[:-1]`) when no candidate is found on `root`'s track."""
+    indices = timeline.track_indices(parsed, root)
+    if root in indices:
+        root_pos = indices.index(root)
+        index_start = timeline.box_start(parsed, index) if parsed.tracks is not None else index
+        for cand in indices[root_pos + 1:]:
+            if cand == index:
+                break
+            cand_pos = timeline.box_start(parsed, cand) if parsed.tracks is not None else cand
+            if cand_pos >= index_start:
+                break
+            cand_box = parsed.boxes[cand]
+            if ((cand_box.cut and cand_box.new_scene)
+                    or _is_appearance_reset(cand_box)
+                    or _selected_memory_target(parsed, cand) is not None):
+                break
+            found = _valid_fallback_candidate(
+                parsed, cand, entries, is_done, is_cut, folder, manifest_holder, take_index=take_index
+            )
+            if found is not None:
+                return found
+    if not is_cut and len(chain) >= 2:
+        chain_start = chain.index(root) + 1 if root in chain else 0
+        for cand in chain[chain_start:-1]:
+            found = _valid_fallback_candidate(
+                parsed, cand, entries, is_done, is_cut, folder, manifest_holder, take_index=take_index
+            )
+            if found is not None:
+                return found
     return None
 
 
-def source_info(parsed, index, entries, is_done, guides, ending, *, folder=None):
+def source_info(parsed, index, entries, is_done, guides, ending, *, folder=None, manifest=None, take_index=None):
     """Defer optional source failures: ordinary Timeline graphs need no protection anchor."""
     from . import stacks
     if _is_appearance_reset(parsed.boxes[index]):
@@ -329,9 +346,9 @@ def source_info(parsed, index, entries, is_done, guides, ending, *, folder=None)
     root = _resolve_root(parsed, index)
     if root is None:
         return dict(status='skip', reason='Fresh clip or track gap: no carried chain.')
-    manifest_holder = [None]
+    manifest_holder = [manifest]
     source, src_dir, is_imported, is_pinned = _resolve_box_source(
-        parsed, root, entries, folder, manifest_holder
+        parsed, root, entries, folder, manifest_holder, take_index=take_index
     )
     if is_pinned:
         if source is None or (not is_imported and src_dir is not None and not store.has_segment_latents(src_dir, source)):
@@ -343,7 +360,9 @@ def source_info(parsed, index, entries, is_done, guides, ending, *, folder=None)
                 or (is_cut and folder is not None and not store.has_segment_latents(folder, source)))):
             return dict(status='error', reason='The chain source needs rendering before protection can run.')
     if is_imported or (src_dir is not None and not store.has_segment_latents(src_dir, source)):
-        fallback = _fallback_native_root(parsed, root, index, entries, is_done, is_cut, folder, manifest_holder)
+        fallback = _fallback_native_root(
+            parsed, root, index, chain, entries, is_done, is_cut, folder, manifest_holder, take_index=take_index
+        )
         if fallback is None:
             return dict(status='skip', reason='Imported clip root has no native H3 latents; protection skipped.')
         root, source, src_dir = fallback
@@ -405,21 +424,59 @@ def _identity(entry):
                                            'latent_width', 'latent_height', 'timeline')}
 
 
+def _is_valid_source_dir(folder, candidate):
+    """Allow only `folder` itself or a subdirectory strictly inside `<folder>/takes`."""
+    if not isinstance(candidate, str) or not candidate or not folder:
+        return False
+    try:
+        root_real = os.path.realpath(folder)
+        cand_real = os.path.realpath(candidate)
+        if cand_real == root_real:
+            return True
+        takes_real = os.path.realpath(os.path.join(folder, 'takes'))
+        return os.path.commonpath([takes_real, cand_real]) == takes_real and cand_real != takes_real
+    except ValueError:
+        return False
+
+
 def _current_source(segment, descriptor=None):
     info = segment.protection_source or {}
     if info.get('status') != 'ready':
         raise ValueError(f"{WHO}: source unavailable. {info.get('reason', 'Use a native Timeline segment.')}")
     expected = info['source']
+    expected_id = _identity(expected)
     folder = segment.sequence.folder
-    manifest = store.load_manifest(folder)
     src_dir = folder
-    current = next((e for e in manifest['segments'] if store.box_of(e) == store.box_of(expected)), None)
-    if (current is None or _identity(current) != _identity(expected)) and expected.get('created'):
-        from . import stacks
-        found = stacks._find_take_by_created(folder, manifest, expected.get('created'))
-        if found is not None and _identity(found[1]) == _identity(expected):
-            src_dir, current = found
-    if current is None or _identity(current) != _identity(expected):
+    current = None
+    hinted_dir = info.get('source_dir')
+    if _is_valid_source_dir(folder, hinted_dir) and os.path.realpath(hinted_dir) != os.path.realpath(folder):
+        if isinstance(expected.get('stem'), str) and expected['stem']:
+            from . import takes
+            hinted_entry = takes.read_entry(store._latent_path(hinted_dir, expected))
+            if hinted_entry is not None and _identity(hinted_entry) == expected_id:
+                src_dir, current = hinted_dir, hinted_entry
+    if current is None:
+        manifest = store.load_manifest(folder)
+        candidate = next((e for e in manifest['segments'] if store.box_of(e) == store.box_of(expected)), None)
+        if candidate is not None and _identity(candidate) == expected_id:
+            src_dir, current = folder, candidate
+        elif expected.get('created'):
+            created = expected.get('created')
+            for section in ('segments', 'patches', 'layers'):
+                for entry in manifest.get(section) or []:
+                    if isinstance(entry, dict) and entry.get('created') == created and _identity(entry) == expected_id:
+                        src_dir, current = folder, entry
+                        break
+                if current is not None:
+                    break
+            if current is None:
+                from . import takes
+                for item in takes.saved_takes(folder):
+                    entry = item.get('entry') if isinstance(item, dict) else None
+                    if isinstance(entry, dict) and entry.get('created') == created and _identity(entry) == expected_id:
+                        src_dir, current = os.path.join(folder, item['folder']), entry
+                        break
+    if current is None or _identity(current) != expected_id:
         raise ValueError(f'{WHO}: source take changed; prepare the Timeline again.')
     if (current.get('latent_height'), current.get('latent_width')) != tuple(d * 16 for d in segment.latent_size):
         raise ValueError(f'{WHO}: source resolution differs; render the chain at the same resolution.')
@@ -434,9 +491,10 @@ def _current_source(segment, descriptor=None):
 
 def _visible_trim(segment, source):
     """Return `(has_trim_meta, is_trimmed, trim_in, trim_end, vis_start, vis_end)` in clip-local frames."""
+    from . import stacks
     info = getattr(segment, 'protection_source', None) or {}
     played = store.played_frames(source)
-    if 'trim_in' not in info and 'trim_end' not in info:
+    if ('trim_in' not in info and 'trim_end' not in info) or stacks._patch_origin_frame(source) > 0:
         return False, False, 0, played, 0, played
     trim_in = max(0, int(info.get('trim_in') or 0))
     base_frames = int(info['base_frames']) if info.get('base_frames') is not None else played
@@ -454,21 +512,38 @@ def load_anchors(segment):
     src_ctx = int(source.get('context_frames', 0) or 0)
     played = store.played_frames(source)
     has_trim_meta, is_trimmed, trim_in, trim_end, vis_start, vis_end = _visible_trim(segment, source)
+    total_tok = store.video_tokens(folder, source)
+    max_k = max(0, (total_tok - 1) // 5)
+    reason = segment.protection_source['capstone_suppressed']
     if is_trimmed:
         seg_start = src_ctx + vis_start
         seg_end = src_ctx + vis_end
-        max_k = max(0, (int(source.get('frames', src_ctx + played)) - 1) // 17)
         k_end = min(max_k, max(0, (seg_end - 1) // 17))
-        k_start = min(k_end, -(-seg_start // 17))
-        front_slot = 5 * k_start
-        cap_slot = 5 * k_end
+        if 17 * k_end < seg_start:
+            front_slot = next(
+                (t for t in range(total_tok)
+                 if timing.frames_for_tokens(t) >= seg_start and timing.frames_for_tokens(t) < seg_end),
+                None,
+            )
+            if front_slot is None:
+                front_slot = next(
+                    (t for t in range(total_tok) if timing.frames_for_tokens(t + 1) > seg_start),
+                    max(0, total_tok - 1),
+                )
+            cap_slot = None
+            reason = reason or 'Trimmed root span has no aligned capstone frame.'
+        else:
+            k_start = min(k_end, -(-seg_start // 17))
+            front_slot = 5 * k_start
+            cap_slot = 5 * k_end
     else:
         delivered = src_ctx + played
-        front_slot = 0
-        cap_slot = 5 * ((delivered - 1) // 17)
+        k_end = min(max_k, max(0, (delivered - 1) // 17))
+        k_start = min(k_end, -(-src_ctx // 17)) if src_ctx > 0 else 0
+        front_slot = 5 * k_start
+        cap_slot = 5 * k_end
     front = store.load_video_window(folder, source, front_slot, 1)
-    reason = segment.protection_source['capstone_suppressed']
-    back = None if reason else store.load_video_window(folder, source, cap_slot, 1)
+    back = None if (reason or cap_slot is None) else store.load_video_window(folder, source, cap_slot, 1)
     shape = (1, 24, 1, *segment.latent_size)
     if any(tuple(v.shape) != shape or not v.is_floating_point() for v in (front, back) if v is not None):
         raise ValueError(f'{WHO}: source does not contain a compatible H3 video anchor.')
