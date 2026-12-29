@@ -1,11 +1,12 @@
 // Dialogue cues: a recording's exact words at its own source times, mirroring h3_continuity/dialogue.py. Boxes speak
 // them as <d> lines, and replacement bridges keep the footage where someone speaks on screen. The pure helpers seed
 // cues from a transcript or a Story and compute the check key; DialoguePanel edits them on the Audio page.
-import * as model from './h3c_timeline_model.mjs?v=0194171aef99';
+import * as model from './h3c_timeline_model.mjs?v=37006c82e5e7';
 import {visibleLength} from './h3c_tracks.mjs?v=2beaad31d4e1';
 import {resolveWindows,coalesceWindows} from './h3c_audio_windows.mjs?v=fc9c8dd8079e';
 import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=7372258896e8';
+import {DIALOGUE_CUE_COPY} from './h3c_copy.mjs?v=4419ce22c22f';
 
 export const PORTRAYALS = [['on_screen', 'On screen'], ['voiceover', 'Voiceover'], ['unknown', 'Unknown']];
 const AUDIO_SLOT = /^audio[1-9]\d*$/;
@@ -233,16 +234,12 @@ const span = (sequence) => `${sequence[0].toFixed(2)}–${sequence[1].toFixed(2)
 
 // The server's view of a cue (an item of status.dialogue.cues), in a sentence.
 export function cueStatusLine(item) {
-  if (!item) return "Waiting for the Timeline's status.";
-  if (item.state === 'changed') {
-    return `@${item.slot} has a different file than this cue was written for: play it, fix the words and times, then `
-      + 'tick Checked to bind the cue to it, or remove the cue.';
-  }
-  if (item.state === 'missing') return `@${item.slot} isn't in the Timeline or is turned off, so no box speaks this cue.`;
+  if (!item) return DIALOGUE_CUE_COPY.waitingForStatus;
+  if (item.state === 'changed') return DIALOGUE_CUE_COPY.changed(item.slot);
+  if (item.state === 'missing') return DIALOGUE_CUE_COPY.missing(item.slot);
   const checked = item.aligned ? 'Checked' : 'Not checked';
-  if (!item.placed) return `${checked} · outside the clip window, so no box speaks it.`;
-  return `${checked} · plays ${span(item.sequence)} in the video`
-    + (item.cut ? ' · cut by the clip window: extend the clip or edit the words.' : '.');
+  if (!item.placed) return DIALOGUE_CUE_COPY.outsideWindow(checked);
+  return DIALOGUE_CUE_COPY.playsInVideo(checked, span(item.sequence), Boolean(item.cut));
 }
 
 const STYLE_ID = 'h3cd-style';

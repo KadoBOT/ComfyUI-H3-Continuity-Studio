@@ -5,25 +5,31 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 
 import {
+  BRIDGE_COPY,
+  BRIDGE_MODE_BADGES,
   BRIDGE_MODE_LABELS,
+  CACHED_REF_COPY,
   CAMERA_BADGE_LABELS,
+  CHAIN_GUIDE_COPY,
   CONTINUOUS_EXPORT_COPY,
   DATASET_EXPORT_COPY,
+  DIALOGUE_CUE_COPY,
   FLATTEN_COPY,
   FLATTEN_MODE_LABELS,
   FLF_REFMODS_COPY,
   H3_MODE_LABELS,
   PROMPT_MODE_LABELS,
+  describeBridgeBadge,
   describeBridgeMode,
   describeH3Mode,
   formatCameraBadge,
   formatUserError,
   sanitizeUserCopy,
-} from '../../web/h3c_copy.mjs?v=fd024fecd04d';
+} from '../../web/h3c_copy.mjs?v=4419ce22c22f';
 import {
   H3_MODE_LABELS as EDITOR_H3_MODE_LABELS,
   describeH3Mode as editorDescribeH3Mode,
-} from '../../web/h3c_timeline_editor.mjs?v=98fc147453bb';
+} from '../../web/h3c_timeline_editor.mjs?v=2b0926371190';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const readWeb = (name) => fs.readFileSync(path.join(ROOT, 'web', name), 'utf8');
@@ -40,7 +46,25 @@ test('h3c_copy exports plain labels and timeline_editor re-exports H3_MODE_LABEL
   });
   assert.equal(describeBridgeMode('edit'), BRIDGE_MODE_LABELS.edit);
   assert.equal(describeBridgeMode('flf2va'), BRIDGE_MODE_LABELS.flf2va);
+  assert.equal(describeBridgeMode('insert'), BRIDGE_MODE_LABELS.insert);
+  assert.equal(describeBridgeBadge('flf2va'), BRIDGE_MODE_BADGES.flf2va);
+  assert.equal(describeBridgeBadge('insert'), BRIDGE_MODE_BADGES.insert);
+  assert.doesNotMatch(BRIDGE_COPY.modeSelectTooltip, /FLF2VA|Latent Insert/);
+  assert.doesNotMatch(BRIDGE_COPY.migrateTooltip, /FLF2VA/);
+  assert.doesNotMatch(BRIDGE_COPY.bridgeBelow('flf2va'), /FLF2VA/);
+  assert.doesNotMatch(BRIDGE_COPY.bridgeBeforeClip('flf2va', 2), /FLF2VA/);
+  assert.doesNotMatch(BRIDGE_COPY.flfInsertedSummary(37), /FLF2VA/);
+  assert.doesNotMatch(BRIDGE_COPY.flfInsertedState(37), /FLF2VA/);
   assert.equal(PROMPT_MODE_LABELS.structured, 'Structured Prompt');
+  assert.equal(PROMPT_MODE_LABELS.singleField, 'Single prompt');
+  assert.doesNotMatch(PROMPT_MODE_LABELS.singleField, /\bbox\b/i);
+  assert.doesNotMatch(CACHED_REF_COPY.sectionTitle(2), /RefMod/i);
+  assert.doesNotMatch(CACHED_REF_COPY.rawVideoBlocked('@video1'), /RefMod|REF2VA|FLF2VA/);
+  assert.doesNotMatch(CACHED_REF_COPY.stillReferenceGuidedFallback, /RefMod|REF2VA|FLF2VA/);
+  assert.doesNotMatch(CHAIN_GUIDE_COPY.autoOption, /Ref2VA/i);
+  assert.doesNotMatch(CHAIN_GUIDE_COPY.fieldTooltip, /Ref2VA/i);
+  assert.doesNotMatch(DIALOGUE_CUE_COPY.missing('audio1'), /\bbox\b/i);
+  assert.doesNotMatch(DIALOGUE_CUE_COPY.outsideWindow('Checked'), /\bbox\b/i);
   assert.equal(FLATTEN_MODE_LABELS.instant, 'Instant flatten');
   assert.equal(FLATTEN_MODE_LABELS.gpu, 'Full GPU flatten');
   assert.doesNotMatch(FLF_REFMODS_COPY.label, /FLF2VA|RefMods/);
@@ -101,6 +125,9 @@ test('formatUserError maps raw HTTP errors, HTML pages, network failures, and le
 
   assert.equal(formatUserError(null, 'Custom fallback.'), 'Custom fallback.');
   assert.equal(sanitizeUserCopy('box_windows stays intact while Box 1 becomes Clip 1'), 'box_windows stays intact while Clip 1 becomes Clip 1');
+  assert.equal(sanitizeUserCopy('H3 Timeline: invalid box_id "bad"'), 'H3 Timeline: invalid clip ID "bad"');
+  assert.equal(sanitizeUserCopy('from_box_id is required.'), 'starting clip ID is required.');
+  assert.doesNotMatch(formatUserError(new Error('from_box_id is required for box_id lookup.')), /\b(?:from_)?box_id\b/);
 });
 
 test('targeted UI modules contain no banned internal jargon or raw schema labels', () => {
@@ -108,8 +135,13 @@ test('targeted UI modules contain no banned internal jargon or raw schema labels
     /Structured JSON/i,
     /GPU\s+(?:Audio\s+)?VAE\s+flatten/i,
     /FLF2VA \+ cached RefMods/,
+    /FLF2VA Insert/,
+    /Latent Insert/,
+    /Keep RefMods on FLF/,
     /Still REF2VA/,
     /Convert from REF2VA/,
+    /\bRef2VA\b/,
+    /\bRefMods?\b/,
     /raw saved segment latents/i,
     /continuous latent master/i,
     /via ComfyUI VAE/i,
@@ -123,7 +155,11 @@ test('targeted UI modules contain no banned internal jargon or raw schema labels
     'h3c_copy.mjs',
     'h3c_dataset_export_dialog.mjs',
     'h3c_timeline_editor.mjs',
+    'h3c_expanded_timeline.mjs',
     'h3c_timeline_face.mjs',
+    'h3c_timeline_model.mjs',
+    'h3c_chain_settings.mjs',
+    'h3c_dialogue.mjs',
     'h3c_prompt_form.mjs',
     'h3c_camera_picker.mjs',
     'h3c_studio.mjs',
@@ -135,17 +171,51 @@ test('targeted UI modules contain no banned internal jargon or raw schema labels
     const codeOnly = readWeb(file)
       .split('\n')
       .filter((line) => !/^\s*(?:\/\/|\/\*|\*)/.test(line))
-      .join('\n');
+      .join('\n')
+      // Preserve the exact H3 engine mode map key used by H3_MODE_LABELS / describeH3Mode.
+      .replaceAll("'FLF2VA + RefMods'", "''");
     for (const pattern of banned) {
       assert.doesNotMatch(codeOnly, pattern, `${file} must not contain banned user-facing term ${pattern}`);
     }
   }
 });
 
+test('covered frontend modules do not expose user-facing box_id or from_box_id strings', () => {
+  const files = [
+    'h3c_expanded_timeline.mjs',
+    'h3c_bridges.mjs',
+    'h3c_timeline_editor.mjs',
+    'h3c_chain_settings.mjs',
+    'h3c_timeline_model.mjs',
+    'h3c_dialogue.mjs',
+  ];
+  const stringLiteralRx = /(['"`])((?:\\.|(?!\1)[^\\])*)\1/g;
+  const boxIdRx = /\b(?:from_)?box_id\b/;
+  const allowedProtocolTokens = new Set(['box_id', 'from_box_id', 'before_box_id', 'after_box_id']);
+  const violations = [];
+  for (const file of files) {
+    const lines = readWeb(file).split('\n');
+    lines.forEach((rawLine, idx) => {
+      const trimmed = rawLine.trim();
+      if (trimmed.startsWith('//') || trimmed.startsWith('*') || trimmed.startsWith('/*')) return;
+      for (const match of rawLine.matchAll(stringLiteralRx)) {
+        const rawContent = match[2];
+        if (!boxIdRx.test(rawContent)) continue;
+        if (allowedProtocolTokens.has(rawContent.trim())) continue;
+        violations.push(`${file}:${idx + 1}: ${rawContent}`);
+      }
+    });
+  }
+  assert.deepEqual(violations, [], `Found user-facing box_id strings:\n${violations.join('\n')}`);
+});
+
 test('targeted timeline, bridge, audio, picture, check, take, and render modules have no user-facing Box wording', () => {
   const files = [
     'h3c_timeline_model.mjs',
+    'h3c_expanded_timeline.mjs',
     'h3c_bridges.mjs',
+    'h3c_chain_settings.mjs',
+    'h3c_dialogue.mjs',
     'h3c_audio_windows.mjs',
     'h3c_audio_lanes.mjs',
     'h3c_pictures.mjs',
@@ -206,7 +276,7 @@ test('targeted timeline, bridge, audio, picture, check, take, and render modules
         const content = quote === '`' ? stripInterpolations(rawContent) : rawContent;
         if (!boxWordRx.test(content)) continue;
         if (allowedTechnicalTokens.has(content.trim())) continue;
-        if (/^box\s*$|^box:/.test(content.trim())) continue;
+        if (/^box\s*$|^box:|^\{"boxes":\[/.test(content.trim())) continue;
         violations.push(`${file}:${idx + 1}: ${rawContent}`);
       }
     });

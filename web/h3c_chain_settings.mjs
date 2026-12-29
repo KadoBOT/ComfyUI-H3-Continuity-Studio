@@ -1,6 +1,8 @@
 // Timeline-wide settings for long continuing chains: the Timeline keys context_noise, continuation_guide,
 // audio_feather, audio_continuation, vae_calibrator_strength and video_slices, as h3_continuity/timeline.py reads them.
 // A default is never written.
+import {CHAIN_GUIDE_COPY} from './h3c_copy.mjs?v=4419ce22c22f';
+
 const MAX_FEATHER = 16;
 const slotNumber = (slot) => Number(slot.slice('video'.length));
 
@@ -43,9 +45,9 @@ export class ChainSettings {
     this.root = el('details', 'h3ct-advanced');
     this.noiseInput = checkbox((on) => this.set('context_noise', on || undefined));
     this.guideInput = select([
-      ['on', 'On'],
-      ['auto', 'Auto (moving Ref2VA exits unguided)'],
-      ['off', 'Off'],
+      ['on', CHAIN_GUIDE_COPY.onOption],
+      ['auto', CHAIN_GUIDE_COPY.autoOption],
+      ['off', CHAIN_GUIDE_COPY.offOption],
     ], (mode) => this.set('continuation_guide', mode === 'auto' ? 'auto' : mode === 'off' ? false : undefined));
     this.audioContinuationInput = select([
       ['freeze', 'Freeze carried audio (default)'],
@@ -75,8 +77,7 @@ export class ChainSettings {
         + 'graph renders them again.'),
       field('Context noise', 'Adds fading noise to the frames each continuing clip carries, so fine texture builds up '
         + 'less ("burn") over a long chain. About 10% slower per continuing clip.', this.noiseInput),
-      field('Guide from the last frame', "Guides a continuing clip's first new frame with the previous clip's last "
-        + 'frame so the opening frame keeps sharp contrast and pose. On is recommended; Auto skips moving Ref2VA exits.',
+      field('Guide from the last frame', CHAIN_GUIDE_COPY.fieldTooltip,
       this.guideInput),
       field('Audio continuation', 'Freeze keeps carried audio locked in the latent (default). Guide leaves target '
         + 'audio free and conditions via H3 native cond_audio so external @audio refs or voices do not fight a frozen prefix.',

@@ -186,7 +186,7 @@ test('cue status lines read the server summary', () => {
   assert.equal(dialogue.cueStatusLine({state: 'bound', placed: true, cut: true, aligned: false, sequence: [4, 4.5]}),
     'Not checked · plays 4.00–4.50 s in the video · cut by the clip window: extend the clip or edit the words.');
   assert.equal(dialogue.cueStatusLine({state: 'bound', placed: false, aligned: false}),
-    'Not checked · outside the clip window, so no box speaks it.');
+    'Not checked · outside the clip window, so no clip speaks it.');
   assert.match(dialogue.cueStatusLine({state: 'changed', placed: false, aligned: false, slot: 'audio1'}),
     /@audio1 has a different file/);
   assert.match(dialogue.cueStatusLine({state: 'missing', placed: false, aligned: false, slot: 'audio2'}), /@audio2/);

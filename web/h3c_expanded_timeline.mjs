@@ -1,11 +1,11 @@
 // Pure model, routing helpers, and high-performance Full-Screen Expanded Timeline + Floating Composer.
 // Zero DOM dependencies in exported pure helpers; projects strictly existing Timeline schema fields.
-import * as model from './h3c_timeline_model.mjs?v=0194171aef99';
+import * as model from './h3c_timeline_model.mjs?v=37006c82e5e7';
 import * as tracks from './h3c_tracks.mjs?v=2beaad31d4e1';
-import { continueAfterStack, onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=0194171aef99';
-import { CUT_TRANSITION_TYPE_OPTIONS, WIPE_DIRECTION_OPTIONS, bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=9b7c5f36a950';
+import { continueAfterStack, onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=37006c82e5e7';
+import { CUT_TRANSITION_TYPE_OPTIONS, WIPE_DIRECTION_OPTIONS, bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=b0cc453cbb1d';
 import { outputWindows, resolveWindows, timelineAudioParts } from './h3c_audio_windows.mjs?v=fc9c8dd8079e';
-import { removeAudioClip } from './h3c_audio_lanes.mjs?v=e5d1a414c34f';
+import { removeAudioClip } from './h3c_audio_lanes.mjs?v=92a6d4b2c47b';
 import {
   applyAudioLaneMixClasses,
   attachAudioMixOverlay,
@@ -16,22 +16,23 @@ import {
   syncAudioMixInspectorInput,
   toggleAudioClipMute,
   toggleAudioClipSolo,
-} from './h3c_audio_mix_overlay.mjs?v=24a2ac09f8a3';
+} from './h3c_audio_mix_overlay.mjs?v=d72cdd79979a';
 import { compilePromptSpec, createEmptyPromptSpec, normalizePromptSpec, rawToPromptSpec } from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import { readPromptFields } from './h3c_prompt_fields.mjs?v=943fd306aba3';
-import { shotTiming } from './h3c_prompt_shots.mjs?v=19224f62e769';
-import { CAMERA_CUE_KEYS as PICKER_CAMERA_KEYS, computeCameraCuePatch, summarizeShotCamera } from './h3c_camera_picker.mjs?v=0c194af629be';
+import { shotTiming } from './h3c_prompt_shots.mjs?v=1659bbca0ef3';
+import { CAMERA_CUE_KEYS as PICKER_CAMERA_KEYS, computeCameraCuePatch, summarizeShotCamera } from './h3c_camera_picker.mjs?v=54e616c27b24';
 import CAMERA_CATALOG from './h3c_camera_catalog.mjs?v=4490ff3449e4';
-import { picturesAt, scheduleFor, scheduleWithout } from './h3c_cast.mjs?v=132e398b1467';
+import { picturesAt, scheduleFor, scheduleWithout } from './h3c_cast.mjs?v=9f6ba64ff3e4';
 import { ensureFocusStyle, replaceChanged, setAccessibleLabel, setText, showImages } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { attachAccessibleSlider, formatFrameTime, preserveHandleFocus } from './h3c_accessible_handle.mjs?v=ec4a56eec0b8';
 import { createModalFocusManager } from './h3c_focus_trap.mjs?v=b350e23a78be';
 import { icon } from './h3c_icons.mjs?v=e91c97b6efd3';
 import { bindMenuPopover, bindSelectableGroup } from './h3c_a11y.mjs?v=86429c164546';
-import { adoptEndpointGuides } from './h3c_shot_preview.mjs?v=0194171aef99';
+import { adoptEndpointGuides } from './h3c_shot_preview.mjs?v=37006c82e5e7';
 import { loadAudio, loaded } from './h3c_waveform.mjs?v=162256e10b5b';
-import { hasVideoDragFiles, isVideoFile } from './h3c_video_import.mjs?v=2ef2ff03450b';
-import { markCommittedNumberInput } from './h3c_history.mjs?v=1d2e1d039419';
+import { hasVideoDragFiles, isVideoFile } from './h3c_video_import.mjs?v=e46c1a1fc6c4';
+import { markCommittedNumberInput } from './h3c_history.mjs?v=ca73a0981793';
+import { BRIDGE_COPY, FLF_REFMODS_COPY, PROMPT_MODE_LABELS, describeBridgeBadge } from './h3c_copy.mjs?v=4419ce22c22f';
 import {
   MEMORY_MODES,
   MEMORY_MODE_MAP,
@@ -47,8 +48,8 @@ import {
   isSnapBypass,
   createPixelTrackAdapter,
   bindPointerDrag,
-} from './h3c_timeline_interactions.mjs?v=55989c89deeb';
-import { placeClip } from './h3c_track_editor.mjs?v=cb954fca6cd0';
+} from './h3c_timeline_interactions.mjs?v=214a47d8c68f';
+import { placeClip } from './h3c_track_editor.mjs?v=0c103fed376b';
 
 function scheduleScrubRaf(cb) {
   if (typeof globalThis.requestAnimationFrame === 'function') {
@@ -4711,7 +4712,7 @@ export class ExpandedTimeline {
               const targetBox = it.box;
               const meta = JOIN_META[it.joinKind] ?? JOIN_META.cut;
               const br = it.bridge ?? null;
-              const brModeLbl = br ? (br.bypass ? 'Bridge bypassed below' : `${br.mode === 'edit' ? 'Edit' : (br.mode === 'flf2va' ? 'FLF2VA' : 'Insert')} bridge below`) : '';
+              const brModeLbl = br ? (br.bypass ? BRIDGE_COPY.bypassedBelow : BRIDGE_COPY.bridgeBelow(br.mode)) : '';
               const cutTr = model.cutTransitionOf(state, it.index);
               const cutTrLabel = model.cutTransitionBadgeLabel(cutTr);
               const cutTrProb = cutTr ? model.cutTransitionProblem(state, it.index) : '';
@@ -4813,7 +4814,7 @@ export class ExpandedTimeline {
             const targetBox = state.boxes[joinTargetIdx];
             const meta = JOIN_META[seamKind] ?? JOIN_META.cut;
             const br = it.kind === 'bridge' ? it.bridge : (it.kind === 'clip' ? it.bridge : null);
-            const brModeLbl = br ? (br.bypass ? 'Bridge bypassed below' : `${br.mode === 'edit' ? 'Edit' : (br.mode === 'flf2va' ? 'FLF2VA' : 'Insert')} bridge below`) : '';
+            const brModeLbl = br ? (br.bypass ? BRIDGE_COPY.bypassedBelow : BRIDGE_COPY.bridgeBelow(br.mode)) : '';
             const cutTr = model.cutTransitionOf(state, joinTargetIdx);
             const cutTrLabel = model.cutTransitionBadgeLabel(cutTr);
             const cutTrProb = cutTr ? model.cutTransitionProblem(state, joinTargetIdx) : '';
@@ -5024,7 +5025,7 @@ export class ExpandedTimeline {
       const brStatus = editor.bridgeStatusOf?.(p.before) ?? null;
       const brProblem = model.bridgeProblem(state, p.boxIndex) ?? '';
       const brStName = p.isBypassed ? 'pending' : (brStatus?.edge_stale ? 'outdated' : (brStatus?.status ?? 'pending'));
-      const modeBadge = p.isBypassed ? 'Off' : (p.isEdit ? 'Edit' : (p.mode === 'flf2va' ? 'FLF' : 'INS'));
+      const modeBadge = p.isBypassed ? 'Off' : describeBridgeBadge(p.mode);
       const camLbl = formatBridgeCamera(br.camera) || (String(br.prompt ?? '').trim().slice(0, 36) || 'Bridge');
 
       const tick = el('div', 'h3cet-bridge-seam-tick');
@@ -5044,7 +5045,7 @@ export class ExpandedTimeline {
         buttonLabel: `Select Bridge before Clip ${p.boxIndex + 1}`,
         selected: false,
       });
-      card.title = `${p.isEdit ? 'Zero-time Edit' : (p.mode === 'flf2va' ? 'FLF2VA' : 'Insert')} bridge before Clip ${p.boxIndex + 1}${p.isBypassed ? ' (Bypassed)' : ''}`;
+      card.title = BRIDGE_COPY.bridgeBeforeClip(p.mode, p.boxIndex + 1, p.isBypassed);
 
       const head = el('div', 'h3cet-bridge-head');
       const headLeft = el('span', 'h3cet-group');
@@ -6030,7 +6031,7 @@ export class ExpandedTimeline {
 
         const preview = el('div', 'h3cet-p-preview');
         const foot = el('div', 'h3cet-p-foot');
-        const meta = el('span', 'h3cet-p-foot-meta', `${model.seconds(it.frames)} s · ${it.mode === 'flf2va' ? 'FLF' : 'INS'}`);
+        const meta = el('span', 'h3cet-p-foot-meta', `${model.seconds(it.frames)} s · ${describeBridgeBadge(it.mode)}`);
         foot.append(meta);
         cell.append(head, preview, foot);
         setAccessibleLabel(cell, { description: `Edit Bridge before Clip ${it.boxIndex + 1} prompt` });
@@ -7226,12 +7227,12 @@ export class ExpandedTimeline {
     }
 
     const headRight = el('div', 'h3cet-comp-head-right');
-    const secToggle = el('button', 'h3cet-link', this._composerSections ? 'One box' : 'Sections');
+    const secToggle = el('button', 'h3cet-link', this._composerSections ? PROMPT_MODE_LABELS.singleField : 'Sections');
     secToggle.type = 'button';
     secToggle.dataset.action = 'toggle-sections';
     secToggle.setAttribute('aria-pressed', String(this._composerSections));
     secToggle.title = this._composerSections
-      ? 'Switch back to a single prompt box'
+      ? PROMPT_MODE_LABELS.singleFieldTooltip
       : 'Write subjects, shots and sound in separate fields';
     secToggle.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -8713,8 +8714,8 @@ export class ExpandedTimeline {
       flfLbl.title = blocked
         ? conversion.reason
         : on
-          ? 'Turn off FLF2VA + cached RefMods.'
-          : 'Keep RefMods on FLF: First/Last frames become start and end frames, mentioned images become cached RefMods, and audio stays an audio reference.';
+          ? FLF_REFMODS_COPY.turnOffTooltip
+          : FLF_REFMODS_COPY.turnOnFromRefTooltip;
       flfIn.addEventListener('change', () => {
         if (readOnly || editor.promptDraftsReady?.() === false) return;
         const next = Boolean(flfIn.checked);
@@ -8740,11 +8741,12 @@ export class ExpandedTimeline {
           editor.host?.undoStep?.();
         }
       });
-      const flfText = on
-        ? (info.mode === 'FLF2VA' ? 'Keep RefMods on FLF (Active)' : ref2va ? 'Keep RefMods on FLF (Still REF2VA)' : 'Keep RefMods on FLF (Waiting for First frame)')
+      const flfState = on
+        ? (info.mode === 'FLF2VA' ? FLF_REFMODS_COPY.activeState : ref2va ? FLF_REFMODS_COPY.stillReferenceGuidedState : FLF_REFMODS_COPY.waitingForFirstState)
         : blocked
-          ? (ref2va ? 'Keep RefMods on FLF (Unavailable)' : 'Keep RefMods on FLF (Needs First frame)')
-          : 'Keep RefMods on FLF';
+          ? (ref2va ? FLF_REFMODS_COPY.unavailableState : FLF_REFMODS_COPY.needsFirstState)
+          : '';
+      const flfText = flfState ? `${FLF_REFMODS_COPY.label} (${flfState})` : FLF_REFMODS_COPY.label;
       flfLbl.append(flfIn, el('span', null, flfText));
       flfWrap.append(flfLbl);
       if (blocked && (on || ref2va || conversion.reason)) {

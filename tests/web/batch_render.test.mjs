@@ -1232,7 +1232,7 @@ test('test_prepare_batch_step_rejects_mid_batch_ineligible_box_and_layer_without
         commit: () => { commits += 1; },
         nextSeed: () => 9999,
       }),
-      (err) => err.status === 400 && /b2/.test(err.message) && /eligible/i.test(err.message),
+      (err) => err.status === 400 && /Clip 2/.test(err.message) && !/\bb2\b/.test(err.message) && /eligible/i.test(err.message),
       `layer step must reject ${label} parent with status 400`,
     );
     assert.deepEqual(state, before, `layer step must leave ${label} parent clip unmodified`);

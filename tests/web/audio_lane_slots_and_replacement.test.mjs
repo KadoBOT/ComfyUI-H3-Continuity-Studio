@@ -244,7 +244,7 @@ test('box-bound audio lane rejects active audio RefMod replacement', () => {
 
   assert.throws(
     () => model.setReferenceReplacement(editor.state, 'audio4', {source: 'audio1'}, pools),
-    /RefMod/i,
+    /cached audio reference/i,
   );
 
   const dialog = new ReferenceReplacements(editor);
@@ -400,7 +400,7 @@ test('describeBox reports accurate conflict wording for audio clips, audio RefMo
   }));
   assert.deepEqual(
     model.describeBox(audioRefmodState, 0, {...audioConflictMap, conflicts: new Set(['audio1'])}, 0).problems,
-    ['@audio1 has both an audio input and a RefMod.'],
+    ['@audio1 has both an audio input and a cached reference.'],
   );
 
   // 3. Visual RefMod colliding with wired image input vs Studio picture.
@@ -420,8 +420,8 @@ test('describeBox reports accurate conflict wording for audio clips, audio RefMo
     conflicts: new Set(['image1', 'image17']),
   };
   assert.deepEqual(model.describeBox(imgRefmodState, 0, imgConnected, 0).problems, [
-    '@image1 has both an image input and a RefMod.',
-    '@image17 has both a Studio picture and a RefMod.',
+    '@image1 has both an image input and a cached reference.',
+    '@image17 has both a Studio picture and a cached reference.',
   ]);
 
   // 4. TimelineEditor.connectedSets preserves specific conflict strings in a Map.

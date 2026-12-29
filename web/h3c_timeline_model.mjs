@@ -5,11 +5,12 @@ import {reconcileSceneAnchors} from './h3c_still_scene.mjs?v=0906bb5de9d7';
 // decide how a box runs. Mirrors h3_continuity/timeline.py.
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=e208a8947e2d';
 import {imageDescriptionPrompt, imageDescriptionSource} from './h3c_image_descriptions.mjs?v=5f858b2b6a5a';
-import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=0194171aef99';
+import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=37006c82e5e7';
 import {AUDIO_WINDOWS_FEATURE, THROUGH_BRIDGES_FEATURE, pruneWindows, resolveWindows, splitWindows, audioSourceLocked, sourceOrigin} from './h3c_audio_windows.mjs?v=fc9c8dd8079e';
-import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=0194171aef99';
+import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=37006c82e5e7';
 import {FEATURE as STRUCTURED_PROMPTS_TOKEN, normalizePromptSpec, compilePromptSpec, canCombineMovements} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import {normalizeVisualBoxes, rebaseVisualBoxesForRange} from './h3c_stage_annotations.mjs?v=b6797c5e03d0';
+import {CACHED_REF_COPY} from './h3c_copy.mjs?v=4419ce22c22f';
 export const FPS = 24;
 export const AUDIO_TICKS_PER_SECOND = 40;
 export const MAX_FRAMES = 362;
@@ -3417,7 +3418,7 @@ export function referencePools(state, pools, viewUrl) {
       const source = resolve(replacement.source,[...path,name]);
       return {...source,name,originalTitle:original.get(name)?.title,replaced:true,replacementSource:replacement.source};
     }
-    if(referenceMediaType(state,name)==='refmod_video')return {name,problem:'Replace a video RefMod with a matching video RefMod.'};
+    if(referenceMediaType(state,name)==='refmod_video')return {name,problem:CACHED_REF_COPY.videoRefReplaceProblem};
     if (!replacement.file?.filename) return {name,problem:`@${name} has an invalid replacement file.`};
     const file = replacement.file;
     return {name,title:file.filename,file:file.filename,mediaFile:file,
@@ -3548,7 +3549,7 @@ function boxBoundRefmodProblem(state, replacements) {
   if (!bound.length) return;
   const active = new Set(effectiveRefmods({...state, reference_replacements: replacements}).map(ref => ref.slot));
   if (bound.some(clip => active.has(clip.slot))) {
-    throw new Error('Clip-locked audio cannot use an aliased audio RefMod; unlock it first.');
+    throw new Error(CACHED_REF_COPY.lockedAudioAliasProblem);
   }
 }
 
@@ -4014,12 +4015,12 @@ export function describeBox(state, index, connected, context, renderIndex = null
     if (detail) return detail;
     if (referenceType(name) === 'audio') {
       return mods.has(name)
-        ? `@${name} has both an audio input and a RefMod.`
+        ? CACHED_REF_COPY.audioInputConflict(name)
         : `@${name} has both a connected audio input and an uploaded audio clip.`;
     }
     return slotNumber(name) > 16
-      ? `@${name} has both a Studio picture and a RefMod.`
-      : `@${name} has both an image input and a RefMod.`;
+      ? CACHED_REF_COPY.studioPictureConflict(name)
+      : CACHED_REF_COPY.imageInputConflict(name);
   };
   for (const item of found) {
     if (connected.problems?.has(item.name)) problems.push(connected.problems.get(item.name));
@@ -4041,7 +4042,7 @@ export function describeBox(state, index, connected, context, renderIndex = null
   }
   for (const [what, name] of [['First frame', first], ['Last frame', last]]) {
     if (name && !connected.images.has(name)) problems.push(`${what} ${name} is not connected.`);
-    if (mods.has(name)) problems.push(`${what} needs an image input, not a RefMod.`);
+    if (mods.has(name)) problems.push(CACHED_REF_COPY.endpointNeedsImage(what));
   }
   let mode;
   let tags = [];
@@ -4186,11 +4187,11 @@ export function flfConversion(state, index, connected, context, renderIndex = nu
   const list = names => [...new Set(names)].map(name => `@${name}`).join(', ');
   const reasons = [];
   const videos = found.filter(item => item.kind === 'video' || item.kind === 'video_audio').map(item => item.name);
-  if (videos.length) reasons.push(`${list(videos)}: raw video can't be converted to a RefMod here. Make a video RefMod with RefForge, assign it on the RefMods page and mention that slot instead.`);
+  if (videos.length) reasons.push(CACHED_REF_COPY.rawVideoBlocked(list(videos)));
   const box = state.boxes[index];
   if (isFresh(state, index, ti) && !(box.first && referenceEnabled(state, box.first)) && !acceptedGuideFrames(state, index, context, ti).includes(0))
     reasons.push('A fresh clip needs a First frame: choose one under First & last frame or accept a First guide.');
-  return {ok: false, reason: reasons.join(' ') || 'This clip still runs as REF2VA with FLF2VA + cached RefMods on.'};
+  return {ok: false, reason: reasons.join(' ') || CACHED_REF_COPY.stillReferenceGuidedFallback};
 }
 
 export function seconds(frames) {
