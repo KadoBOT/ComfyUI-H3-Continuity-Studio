@@ -442,6 +442,10 @@ export class LibraryManager {
     this._tabCloseTimer = null;
     this._pendingMenuDetach = null;
     this._outsideMenuListener = null;
+    this._menuFocusInListener = null;
+    this._menuPointerReleaseListener = null;
+    this._deferMenuCloseForRowPress = false;
+    this._rowPressReleaseTimer = null;
     this.moveOpenId = null;
     this.pendingMoveId = null;
     this.folderEditor = null; // { mode: 'create' | 'rename', oldName?: string, moveProjectId?: string, moveProjectIds?: string[] }
@@ -502,6 +506,7 @@ export class LibraryManager {
     searchInput.placeholder = 'Search projects…';
     searchInput.setAttribute('aria-label', 'Search projects');
     searchInput.addEventListener('input', () => {
+      this._closeMenu({restoreFocus: false});
       const prevEmpty = !this.query.trim();
       this.query = searchInput.value;
       const nowEmpty = !this.query.trim();
@@ -623,6 +628,7 @@ export class LibraryManager {
     }
     sortSelect.value = this.sort;
     sortSelect.addEventListener('change', () => {
+      this._closeMenu({restoreFocus: false});
       const match = SORTS.find(([key]) => key === sortSelect.value) ?? SORTS[0];
       this.sort = match[0];
       this.dir = match[1];
@@ -682,38 +688,121 @@ export class LibraryManager {
     return Boolean(this.renamingId || this.confirmState || this.folderEditor || this.menuOpenId || this.moveOpenId);
   }
 
-  _unbindMenuOutsideClick() {
-    if (!this._outsideMenuListener || !this.dialog) return;
-    this.dialog.removeEventListener('pointerdown', this._outsideMenuListener, true);
-    this.dialog.removeEventListener('click', this._outsideMenuListener, true);
-    this._outsideMenuListener = null;
+  _clearRowPressDeferral() {
+    this._deferMenuCloseForRowPress = false;
+    if (this._rowPressReleaseTimer != null) {
+      clearTimeout(this._rowPressReleaseTimer);
+      this._rowPressReleaseTimer = null;
+    }
   }
 
-  _bindMenuOutsideClick() {
-    this._unbindMenuOutsideClick();
+  _isFocusInActiveMenu() {
+    const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+    const activeMenu = this._activeMenuContext?.menu ?? null;
+    return Boolean(activeEl && activeMenu && (activeEl === activeMenu || activeMenu.contains?.(activeEl)));
+  }
+
+  _unbindMenuDismissListeners() {
+    this._clearRowPressDeferral();
+    if (this.dialog) {
+      if (this._outsideMenuListener) {
+        this.dialog.removeEventListener('pointerdown', this._outsideMenuListener, true);
+        this.dialog.removeEventListener('click', this._outsideMenuListener, true);
+      }
+      if (this._menuFocusInListener) {
+        this.dialog.removeEventListener('focusin', this._menuFocusInListener, true);
+      }
+      if (this._menuPointerReleaseListener) {
+        this.dialog.removeEventListener('pointerup', this._menuPointerReleaseListener, true);
+        this.dialog.removeEventListener('pointercancel', this._menuPointerReleaseListener, true);
+      }
+    }
+    if (this._menuPointerReleaseListener && typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+      document.removeEventListener('pointerup', this._menuPointerReleaseListener, true);
+      document.removeEventListener('pointercancel', this._menuPointerReleaseListener, true);
+    }
+    this._outsideMenuListener = null;
+    this._menuFocusInListener = null;
+    this._menuPointerReleaseListener = null;
+  }
+
+  _bindMenuDismissListeners() {
+    this._unbindMenuDismissListeners();
     if (!this.dialog) return;
+
+    const normalizeTarget = (raw) => (raw?.nodeType === 3 ? raw.parentNode : raw);
+    const isInsideMenuOrTrigger = (ctx, target) => {
+      if (!target) return false;
+      if (ctx.menu && (target === ctx.menu || ctx.menu.contains?.(target))) return true;
+      if (ctx.trigger && (target === ctx.trigger || ctx.trigger.contains?.(target))) return true;
+      return false;
+    };
+
     const onOutside = (event) => {
       const ctx = this._activeMenuContext;
       if (!ctx) {
-        this._unbindMenuOutsideClick();
+        this._unbindMenuDismissListeners();
         return;
       }
-      const rawTarget = event?.target ?? null;
-      const target = rawTarget?.nodeType === 3 ? rawTarget.parentNode : rawTarget;
-      if (target) {
-        if (ctx.menu && (target === ctx.menu || ctx.menu.contains?.(target))) return;
-        if (ctx.trigger && (target === ctx.trigger || ctx.trigger.contains?.(target))) return;
-        if (target.closest?.('.h3cl-menu') || target.closest?.('.h3cl-more-btn')) return;
+      const target = normalizeTarget(event?.target ?? null);
+      if (isInsideMenuOrTrigger(ctx, target)) return;
+
+      if (event?.type === 'pointerdown' && target && ctx.row && (target === ctx.row || ctx.row.contains?.(target))) {
+        this._deferMenuCloseForRowPress = true;
+        return;
       }
+
+      this._clearRowPressDeferral();
       this._closeMenu({restoreFocus: false, reason: 'outside'});
     };
+
+    const onFocusIn = (event) => {
+      const ctx = this._activeMenuContext;
+      if (!ctx) {
+        this._unbindMenuDismissListeners();
+        return;
+      }
+      if (this._deferMenuCloseForRowPress) return;
+      const target = normalizeTarget(event?.target ?? null);
+      if (isInsideMenuOrTrigger(ctx, target)) return;
+      this._closeMenu({restoreFocus: false, reason: 'focusout'});
+    };
+
+    const onPointerRelease = (event) => {
+      if (!this._deferMenuCloseForRowPress) return;
+      if (event?.type === 'pointercancel') {
+        this._clearRowPressDeferral();
+        if (this._activeMenuContext) {
+          this._closeMenu({restoreFocus: false, reason: 'outside'});
+        }
+        return;
+      }
+      if (this._rowPressReleaseTimer != null) return;
+      this._rowPressReleaseTimer = setTimeout(() => {
+        this._rowPressReleaseTimer = null;
+        this._deferMenuCloseForRowPress = false;
+        if (this._activeMenuContext) {
+          this._closeMenu({restoreFocus: false, reason: 'outside'});
+        }
+      }, 0);
+    };
+
     this._outsideMenuListener = onOutside;
+    this._menuFocusInListener = onFocusIn;
+    this._menuPointerReleaseListener = onPointerRelease;
     this.dialog.addEventListener('pointerdown', onOutside, true);
     this.dialog.addEventListener('click', onOutside, true);
+    this.dialog.addEventListener('focusin', onFocusIn, true);
+    this.dialog.addEventListener('pointerup', onPointerRelease, true);
+    this.dialog.addEventListener('pointercancel', onPointerRelease, true);
+    if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+      document.addEventListener('pointerup', onPointerRelease, true);
+      document.addEventListener('pointercancel', onPointerRelease, true);
+    }
   }
 
   _destroyActiveMenu({restoreFocus = false} = {}) {
-    this._unbindMenuOutsideClick();
+    this._unbindMenuDismissListeners();
     if (this._tabCloseTimer != null) {
       clearTimeout(this._tabCloseTimer);
       this._tabCloseTimer = null;
@@ -741,7 +830,7 @@ export class LibraryManager {
     this.menuOpenId = null;
 
     if (reason === 'tab') {
-      this._unbindMenuOutsideClick();
+      this._unbindMenuDismissListeners();
       if (this._tabCloseTimer != null) {
         clearTimeout(this._tabCloseTimer);
         this._tabCloseTimer = null;
@@ -767,7 +856,11 @@ export class LibraryManager {
       return;
     }
 
-    const triggerConnected = Boolean(ctx?.trigger && ctx.trigger.isConnected !== false);
+    const triggerConnected = Boolean(
+      ctx?.trigger
+      && ctx.trigger.isConnected !== false
+      && (!this.dialog || this.dialog.contains?.(ctx.trigger)),
+    );
     this._destroyActiveMenu({restoreFocus: Boolean(restoreFocus && triggerConnected)});
     if (restoreFocus && !triggerConnected && closedProjectId) {
       this._findMoreButton(closedProjectId)?.focus?.();
@@ -795,13 +888,12 @@ export class LibraryManager {
       const hadMove = Boolean(this.moveOpenId);
       const closedMenuId = this.menuOpenId;
       const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
-      const activeMenu = this._activeMenuContext?.menu ?? null;
       const shouldRestoreFocus = Boolean(
         hadMenu && (
           !activeEl
           || activeEl === this.dialog
           || (typeof document !== 'undefined' && activeEl === document.body)
-          || (activeMenu && (activeEl === activeMenu || activeMenu.contains?.(activeEl)))
+          || this._isFocusInActiveMenu()
         ),
       );
       this.moveOpenId = null;
@@ -1012,6 +1104,7 @@ export class LibraryManager {
 
   openFolderEditor(mode, oldName = '', moveProjectId = null, moveProjectIds = null) {
     if (mode === 'rename' && oldName === this.defaultFolder) return;
+    this._closeMenu({restoreFocus: false});
     this.folderEditor = {mode, oldName, moveProjectId, moveProjectIds};
     this.confirmState = null;
     this.renderConfirmBar();
@@ -1089,6 +1182,7 @@ export class LibraryManager {
 
   openConfirm(state) {
     if (state?.kind === 'delete-folder' && state.folder === this.defaultFolder) return;
+    this._closeMenu({restoreFocus: false});
     this.confirmState = state;
     this.folderEditor = null;
     this.renderFolderBar();
@@ -1692,7 +1786,7 @@ export class LibraryManager {
           label: `More actions for ${title}`,
           onClose: ({restoreFocus, reason} = {}) => this._closeMenu({restoreFocus, reason}),
         });
-        this._bindMenuOutsideClick();
+        this._bindMenuDismissListeners();
       }
     }
 
@@ -1860,7 +1954,7 @@ export class LibraryManager {
   }
 
   async setArchived(id, archived) {
-    this._closeMenu({restoreFocus: false});
+    this._closeMenu({restoreFocus: this._isFocusInActiveMenu()});
     try {
       await this.postMeta(id, {archived});
       this.adapter.onMutated?.();
@@ -1871,7 +1965,7 @@ export class LibraryManager {
   }
 
   async duplicateProject(id) {
-    this._closeMenu({restoreFocus: false});
+    this._closeMenu({restoreFocus: this._isFocusInActiveMenu()});
     try {
       await this.post(`/h3c/library/projects/${encodeURIComponent(id)}/duplicate`, {});
       this.adapter.onMutated?.();
@@ -1882,7 +1976,7 @@ export class LibraryManager {
   }
 
   async trashProject(id) {
-    this._closeMenu({restoreFocus: false});
+    this._closeMenu({restoreFocus: this._isFocusInActiveMenu()});
     const currentId = this.adapter.currentId?.() ?? null;
     try {
       await this.post(`/h3c/library/projects/${encodeURIComponent(id)}/trash`, {});
