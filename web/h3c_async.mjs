@@ -164,6 +164,7 @@ export function createAsyncResource(options = {}) {
   let pendingKey = null;
   let failedKey = null;
   let generation = 0;
+  let destroyed = false;
   let inFlightPromise = null;
   let lastRequest = {params: undefined, key: null, fallbackError: defaultFallbackError, loadFn: null};
   const listeners = new Set();
@@ -176,12 +177,14 @@ export function createAsyncResource(options = {}) {
     key: loadedKey,
     pendingKey,
     failedKey,
+    generation,
     loading: status === 'loading',
     ready: status === 'ready',
     hasError: status === 'error',
   });
 
   const notify = () => {
+    if (destroyed) return;
     const snap = snapshot();
     if (typeof onStateChange === 'function') {
       try {
@@ -224,8 +227,17 @@ export function createAsyncResource(options = {}) {
     get failedKey() {
       return failedKey;
     },
+    get generation() {
+      return generation;
+    },
     get loading() {
       return status === 'loading';
+    },
+    get destroyed() {
+      return destroyed;
+    },
+    isCurrent(gen) {
+      return !destroyed && gen === generation;
     },
     hasLoadedKey(key) {
       return status === 'ready' && loadedKey === key;
@@ -234,11 +246,28 @@ export function createAsyncResource(options = {}) {
       return status === 'loading' && pendingKey === key;
     },
     subscribe(listener) {
-      if (typeof listener !== 'function') return () => {};
+      if (destroyed || typeof listener !== 'function') return () => {};
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
+    invalidate() {
+      generation += 1;
+      inFlightPromise = null;
+      pendingKey = null;
+      if (status === 'loading') {
+        status = loadedKey != null ? 'ready' : 'idle';
+      }
+    },
+    destroy() {
+      destroyed = true;
+      generation += 1;
+      inFlightPromise = null;
+      pendingKey = null;
+      listeners.clear();
+      lastRequest = {params: undefined, key: null, fallbackError: defaultFallbackError, loadFn: null};
+    },
     setData(value, {key = loadedKey} = {}) {
+      if (destroyed) return value;
       generation += 1;
       inFlightPromise = null;
       status = 'ready';
@@ -252,6 +281,7 @@ export function createAsyncResource(options = {}) {
       return value;
     },
     reset({clearData = false} = {}) {
+      if (destroyed) return;
       generation += 1;
       inFlightPromise = null;
       status = 'idle';
@@ -264,6 +294,7 @@ export function createAsyncResource(options = {}) {
       notify();
     },
     async load(params, opts = {}) {
+      if (destroyed) return undefined;
       const {
         key = null,
         force = false,
@@ -312,9 +343,9 @@ export function createAsyncResource(options = {}) {
           const result = await loadFn(params, {
             key,
             generation: gen,
-            isCurrent: () => gen === generation,
+            isCurrent: () => !destroyed && gen === generation,
           });
-          if (gen !== generation) return undefined;
+          if (destroyed || gen !== generation) return undefined;
           status = 'ready';
           data = result;
           loadedKey = key ?? null;
@@ -326,7 +357,7 @@ export function createAsyncResource(options = {}) {
           notify();
           return result;
         } catch (err) {
-          if (gen !== generation) return undefined;
+          if (destroyed || gen !== generation) return undefined;
           status = 'error';
           pendingKey = null;
           failedKey = key ?? null;
@@ -344,6 +375,7 @@ export function createAsyncResource(options = {}) {
       return run;
     },
     async retry(opts = {}) {
+      if (destroyed) return undefined;
       return controller.load(lastRequest.params, {
         key: lastRequest.key,
         fallbackError: lastRequest.fallbackError,
@@ -357,9 +389,12 @@ export function createAsyncResource(options = {}) {
   return controller;
 }
 
+const statusStateMap = new WeakMap();
+
 /**
- * Render an accessible inline async status message (with role="status") and optional
- * guarded Retry button wired to an async resource controller or callback.
+ * Render an accessible inline async status message (with live-region role on the text node,
+ * kept separate from the optional guarded Retry button) and update existing DOM nodes in place
+ * so keyboard focus on the Retry button is preserved across re-renders and repeat failures.
  */
 export function renderAsyncStatus(container, options = {}) {
   if (!container) return {textEl: null, retryButton: null};
@@ -378,8 +413,6 @@ export function renderAsyncStatus(container, options = {}) {
     hiddenWhenEmpty = true,
   } = options ?? {};
 
-  if (role) container.setAttribute?.('role', role);
-
   let text = String(message ?? '').trim();
   if (!text && error != null && error !== '') {
     const formatted = formatUserError(error, fallbackError);
@@ -396,36 +429,118 @@ export function renderAsyncStatus(container, options = {}) {
     retryHandler && (showRetry === true || (showRetry === null && (error != null || resource?.status === 'error'))),
   );
 
+  const doc = typeof document !== 'undefined' ? document : null;
+  if (!doc || typeof doc.createElement !== 'function' || typeof container.replaceChildren !== 'function') {
+    if (role) container.setAttribute?.('role', role);
+    if (!text && !shouldShowRetry) {
+      container.textContent = '';
+      if (hiddenWhenEmpty) container.hidden = true;
+      return {textEl: null, retryButton: null};
+    }
+    container.hidden = false;
+    container.textContent = text;
+    return {textEl: null, retryButton: null};
+  }
+
+  // Keep the live-region role strictly on the text node, separate from the Retry button.
+  container.removeAttribute?.('role');
+
+  let state = statusStateMap.get(container);
+  if (!state) {
+    state = {
+      textEl: null,
+      retryButton: null,
+      retryHandler: null,
+      busyLabel,
+      retryVisible: false,
+      retryInitiatedWithFocus: false,
+    };
+    statusStateMap.set(container, state);
+  }
+
+  const hasChild = (node) => (
+    node != null
+    && (Array.isArray(container.childNodes) ? container.childNodes.includes(node) : node.parentNode === container)
+  );
+
   if (!text && !shouldShowRetry) {
-    if (typeof container.replaceChildren === 'function') container.replaceChildren();
-    else container.textContent = '';
+    state.retryVisible = false;
+    if ((container.childNodes?.length ?? 0) > 0) {
+      container.replaceChildren();
+    }
     if (hiddenWhenEmpty) container.hidden = true;
     return {textEl: null, retryButton: null};
   }
 
   container.hidden = false;
 
-  const doc = typeof document !== 'undefined' ? document : null;
-  if (!doc || typeof doc.createElement !== 'function' || typeof container.replaceChildren !== 'function') {
-    container.textContent = text;
-    return {textEl: null, retryButton: null};
+  if (!state.textEl) {
+    state.textEl = doc.createElement('span');
+    state.textEl.className = 'h3c-async-status-text';
   }
-
-  const textEl = doc.createElement('span');
-  textEl.className = 'h3c-async-status-text';
-  textEl.textContent = text;
+  const textEl = state.textEl;
+  if (role) textEl.setAttribute?.('role', role);
+  else textEl.removeAttribute?.('role');
+  if (textEl.textContent !== text) textEl.textContent = text;
 
   if (!shouldShowRetry) {
-    container.replaceChildren(textEl);
+    state.retryVisible = false;
+    if (!hasChild(textEl) || hasChild(state.retryButton) || (container.childNodes?.length ?? 0) !== 1) {
+      container.replaceChildren(textEl);
+    }
     return {textEl, retryButton: null};
   }
 
-  const retryButton = doc.createElement('button');
-  retryButton.type = 'button';
-  retryButton.className = retryButtonClass;
-  retryButton.textContent = retryLabel;
-  retryButton.addEventListener('click', () => runAsyncAction({button: retryButton, busyLabel}, retryHandler));
+  state.retryHandler = retryHandler;
+  state.busyLabel = busyLabel;
 
-  container.replaceChildren(textEl, ' ', retryButton);
+  if (!state.retryButton) {
+    const retryButton = doc.createElement('button');
+    retryButton.type = 'button';
+    retryButton.addEventListener('click', async () => {
+      const currentDoc = typeof document !== 'undefined' ? document : null;
+      const wasFocused = Boolean(currentDoc && currentDoc.activeElement === retryButton);
+      state.retryInitiatedWithFocus = wasFocused;
+      try {
+        await runAsyncAction({button: retryButton, busyLabel: state.busyLabel}, () => state.retryHandler?.());
+      } finally {
+        const shouldRestore = state.retryInitiatedWithFocus;
+        state.retryInitiatedWithFocus = false;
+        if (
+          shouldRestore
+          && state.retryVisible
+          && hasChild(retryButton)
+          && !retryButton.disabled
+          && retryButton.isConnected !== false
+          && currentDoc
+          && (currentDoc.activeElement == null || currentDoc.activeElement === currentDoc.body)
+        ) {
+          retryButton.focus?.();
+        }
+      }
+    });
+    state.retryButton = retryButton;
+  }
+
+  const retryButton = state.retryButton;
+  const wasRetryFocused = Boolean(doc.activeElement === retryButton);
+  if (retryButton.className !== retryButtonClass) retryButton.className = retryButtonClass;
+  if (!activeButtons.has(retryButton) && retryButton.textContent !== retryLabel) {
+    retryButton.textContent = retryLabel;
+  }
+  state.retryVisible = true;
+
+  if (!hasChild(textEl) || !hasChild(retryButton)) {
+    container.replaceChildren(textEl, ' ', retryButton);
+    if (
+      (wasRetryFocused || state.retryInitiatedWithFocus)
+      && !retryButton.disabled
+      && retryButton.isConnected !== false
+      && (doc.activeElement == null || doc.activeElement === doc.body)
+    ) {
+      retryButton.focus?.();
+    }
+  }
+
   return {textEl, retryButton};
 }

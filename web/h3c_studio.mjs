@@ -25,7 +25,7 @@ import {captureFocusOrigin, focusSurface, restoreFocus} from './h3c_focus.mjs?v=
 import {bindActionButton, bindMenuPopover, bindSplitter, bindTablist, createLiveAnnouncer, wireRadioGroup} from './h3c_a11y.mjs?v=86429c164546';
 import {createModalFocusManager, getActiveModalLayers} from './h3c_focus_trap.mjs?v=b350e23a78be';
 import {createConfirmDialog, openConfirmDialog} from './h3c_confirm_dialog.mjs?v=d5cb64f29666';
-import {createAsyncLock, createAsyncResource, renderAsyncStatus, runAsyncAction} from './h3c_async.mjs?v=1029c6edd4d5';
+import {createAsyncLock, createAsyncResource, renderAsyncStatus, runAsyncAction} from './h3c_async.mjs?v=9ef6072a2be3';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {StageTransport} from './h3c_transport.mjs?v=d9f67bd82390';
 import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=f5da1f4cb9df';
@@ -3389,7 +3389,7 @@ export class Studio {
     this._grabFrameBusy = false;
     this._userToggledBackend = null;
     this.inspectorTarget = {kind: 'clip', box: host.editor?.box?.()?.id ?? null};
-    this._storyAiControls?.reload?.();
+    this._storyAiControls?.reload?.({force: true});
     this.refreshProjectTrigger();
     this.refreshNativeStory({checkpoints: false});
     this.refreshCheckpoints();
@@ -6878,6 +6878,8 @@ export class Studio {
     this.returnStory();
     this.story = host;
     if (!host) return;
+    const storySession = (this._storySession = (this._storySession ?? 0) + 1);
+    const isActiveStory = () => host === this.host && this._storySession === storySession;
     this._lastStoryResult = null;
     this._storyBusy = false;
 
@@ -7338,7 +7340,6 @@ export class Studio {
     aiBox.append(el('summary', null, 'AI Backend & Settings'));
     const aiBody = el('div', 'h3cx-inputs');
     const backendNote = el('p', 'h3cx-note', 'Loading AI settings…');
-    backendNote.setAttribute('role', 'status');
     const setBackendStatus = (options) => renderAsyncStatus(backendNote, {hiddenWhenEmpty: false, ...options});
     const dirtyAiFields = new Set();
     const aiSettingsLock = createAsyncLock();
@@ -7389,6 +7390,8 @@ export class Studio {
       if (!baseUrl || !host.storyClient?.saveApiKey) return;
       try {
         const res = await host.storyClient.saveApiKey(baseUrl, '');
+        if (!isActiveStory()) return;
+        aiSettingsResource.invalidate();
         const removedHost = this._hostFromUrl(baseUrl) || settingsHost;
         if (Array.isArray(res?.hosts)) savedHosts = [...res.hosts];
         else if (removedHost) savedHosts = savedHosts.filter((h) => h !== removedHost);
@@ -7397,7 +7400,9 @@ export class Studio {
         syncKeyStatus();
         setBackendStatus({message: removedHost ? `Forgot API key for ${removedHost}.` : 'API key forgotten.', showRetry: false});
       } catch (err) {
-        setBackendStatus({error: err, fallbackError: 'Could not remove the saved API key.', showRetry: false});
+        if (!isActiveStory()) return;
+        aiSettingsResource.invalidate();
+        setBackendStatus({error: err, fallbackError: 'Could not remove the saved API key.', showRetry: false, role: 'alert'});
       }
     }));
     forgetKeyBtn.hidden = true;
@@ -7430,7 +7435,7 @@ export class Studio {
     const chunkMediaRouteCaption = el('p', 'h3cx-note h3cx-chunk-media-route', formatMediaRouteCaption(null, 'auto'));
 
     const applyAiResponse = (res) => {
-      if (host !== this.host || !res?.settings) return;
+      if (!isActiveStory() || !res?.settings) return;
       const s = res.settings;
       host.setAiHttpReady?.(Boolean(s.base_url?.trim() && s.model?.trim()));
       this.syncStarterCta();
@@ -7499,17 +7504,30 @@ export class Studio {
         thinking: thinkingSelect.value,
         chunk_media_mode: chunkMediaModeSelect.value,
       };
+      aiSettingsResource.invalidate();
       let saved;
       try {
         saved = await host.storyClient.saveSettings(payload);
       } catch (err) {
-        setBackendStatus({error: err, fallbackError: 'Could not save AI settings.', showRetry: false});
+        if (!isActiveStory()) return;
+        aiSettingsResource.invalidate();
+        setBackendStatus({error: err, fallbackError: 'Could not save AI settings.', showRetry: false, role: 'alert'});
         return;
       }
+      if (!isActiveStory()) return;
 
-      dirtyAiFields.clear();
-      this._userToggledBackend = null;
+      if (backendSelect.value === payload.preferred_backend) {
+        dirtyAiFields.delete('preferred_backend');
+        if (this._userToggledBackend === payload.preferred_backend) this._userToggledBackend = null;
+      }
+      if (urlInput.value.trim() === payload.base_url) dirtyAiFields.delete('base_url');
+      if (modelInput.value.trim() === payload.model) dirtyAiFields.delete('model');
+      if (!!picturesInput.checked === payload.pictures) dirtyAiFields.delete('pictures');
+      if (thinkingSelect.value === payload.thinking) dirtyAiFields.delete('thinking');
+      if (chunkMediaModeSelect.value === payload.chunk_media_mode) dirtyAiFields.delete('chunk_media_mode');
+
       const reconcileSaved = (response) => {
+        if (!isActiveStory()) return;
         if (response?.settings) {
           applyAiResponse(response);
           aiSettingsResource.setData(response);
@@ -7520,25 +7538,43 @@ export class Studio {
         }
       };
 
+      let fallbackSaved = saved;
       const trimmedKey = keyInput.value.trim();
       if (trimmedKey && payload.base_url) {
         try {
           const keyRes = await host.storyClient.saveApiKey(payload.base_url, trimmedKey);
+          if (!isActiveStory()) return;
           keyInput.value = '';
-          if (Array.isArray(keyRes?.hosts)) savedHosts = [...keyRes.hosts];
+          const savedHost = this._hostFromUrl(payload.base_url);
+          const mergedHosts = Array.isArray(keyRes?.hosts)
+            ? [...keyRes.hosts]
+            : [...new Set([...savedHosts, ...(savedHost ? [savedHost] : [])])];
+          savedHosts = mergedHosts;
+          settingsHasKey = true;
+          if (fallbackSaved && typeof fallbackSaved === 'object') {
+            fallbackSaved = {
+              ...fallbackSaved,
+              hosts: mergedHosts,
+              host: fallbackSaved.host || savedHost,
+              has_key: true,
+            };
+          }
         } catch (keyErr) {
+          if (!isActiveStory()) return;
           if (host.storyClient?.loadSettings) {
             const fresh = await host.storyClient.loadSettings({
               project_id: host.projectStore?.projectId || undefined,
               timeline_id: host.node?.id != null ? String(host.node.id) : undefined,
-            }).catch(() => saved);
+            }).catch(() => fallbackSaved);
+            if (!isActiveStory()) return;
             reconcileSaved(fresh);
           } else {
-            reconcileSaved(saved);
+            reconcileSaved(fallbackSaved);
           }
           setBackendStatus({
             message: `AI settings saved, but the API key could not be saved: ${formatUserError(keyErr, 'Please try again.')}`,
             showRetry: false,
+            role: 'alert',
           });
           return;
         }
@@ -7548,10 +7584,11 @@ export class Studio {
         const fresh = await host.storyClient.loadSettings({
           project_id: host.projectStore?.projectId || undefined,
           timeline_id: host.node?.id != null ? String(host.node.id) : undefined,
-        }).catch(() => saved);
+        }).catch(() => fallbackSaved);
+        if (!isActiveStory()) return;
         reconcileSaved(fresh);
       } else {
-        reconcileSaved(saved);
+        reconcileSaved(fallbackSaved);
       }
       setBackendStatus({message: 'AI settings saved.', showRetry: false});
     }));
@@ -7571,6 +7608,7 @@ export class Studio {
     });
 
     const reloadAiSettings = ({force = false} = {}) => {
+      if (!isActiveStory()) return Promise.resolve(undefined);
       if (typeof host.storyClient?.loadSettings !== 'function') {
         aiSettingsResource.reset();
         setBackendStatus({
@@ -7581,8 +7619,10 @@ export class Studio {
         return Promise.resolve(undefined);
       }
       setBackendStatus({message: 'Loading AI settings…', showRetry: false});
-      return aiSettingsResource.load(undefined, {force: true}).then((res) => {
-        if (host !== this.host) return undefined;
+      const pending = aiSettingsResource.load(undefined, {force: true});
+      const reqGen = aiSettingsResource.generation;
+      return pending.then((res) => {
+        if (!isActiveStory() || !aiSettingsResource.isCurrent(reqGen)) return undefined;
         if (aiSettingsResource.status === 'error') {
           setBackendStatus({
             prefix: 'Could not load AI settings: ',
@@ -7875,6 +7915,8 @@ export class Studio {
   }
 
   returnStory() {
+    this._storySession = (this._storySession ?? 0) + 1;
+    this._storyAiControls?.aiSettingsResource?.destroy?.();
     this.storyEl.replaceChildren();
     this.storyPage.replaceChildren();
     this.storyOutlineList = null;

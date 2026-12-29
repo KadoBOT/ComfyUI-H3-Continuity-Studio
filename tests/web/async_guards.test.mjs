@@ -597,7 +597,8 @@ test('Story AI Settings distinguishes HTTP/network load errors with Retry, prese
 
   const controls = studio._storyAiControls;
   assert.equal(loadCalls, 1);
-  assert.equal(controls.backendNote.getAttribute('role'), 'status');
+  assert.equal(controls.backendNote.getAttribute('role'), null);
+  assert.equal(controls.backendNote.querySelector('.h3c-async-status-text')?.getAttribute('role'), 'status');
   // Must NOT show unwired text_generator socket guidance on HTTP 500
   assert.doesNotMatch(controls.backendNote.textContent, /text_generator/i);
   assert.match(controls.backendNote.textContent, /Could not load AI settings/i);
@@ -744,7 +745,8 @@ test('SceneMapSection clears pending when !api, checks response.ok without cachi
     assert.equal(section.pending, null);
     assert.equal(section.previewResource.hasLoadedKey(key), false);
     assert.equal(section.previewStatus.hidden, false);
-    assert.equal(section.previewStatus.getAttribute('role'), 'status');
+    assert.equal(section.previewStatus.getAttribute('role'), null);
+    assert.equal(section.previewStatus.querySelector('.h3c-async-status-text')?.getAttribute('role'), 'status');
     assert.ok(buttonNamed(section.previewStatus, 'Retry'));
 
     // 2. HTTP 500: checks response.ok before calling response.json() and does not cache error
@@ -829,7 +831,8 @@ test('SceneMapEditor surfaces image-list fetch errors with Retry instead of empt
     assert.notEqual(editor.imageSelect.options[0].textContent, '(no pictures in input)');
     assert.equal(editor.imageSelect.options[0].textContent, '(could not load pictures)');
     assert.equal(editor.imageStatus.hidden, false);
-    assert.equal(editor.imageStatus.getAttribute('role'), 'status');
+    assert.equal(editor.imageStatus.getAttribute('role'), null);
+    assert.equal(editor.imageStatus.querySelector('.h3c-async-status-text')?.getAttribute('role'), 'status');
     const retryBtn = buttonNamed(editor.imageStatus, 'Retry');
     assert.ok(retryBtn);
 
@@ -949,7 +952,8 @@ test('Prompt Presets shows loading state instead of empty flash, renders Retry o
   assert.doesNotMatch(bar.listEl.textContent, /No matching presets\./);
   assert.match(bar.listEl.textContent, /Loading presets…/);
   assert.equal(bar.statusEl.hidden, false);
-  assert.equal(bar.statusEl.getAttribute('role'), 'status');
+  assert.equal(bar.statusEl.getAttribute('role'), null);
+  assert.equal(bar.statusEl.querySelector('.h3c-async-status-text')?.getAttribute('role'), 'status');
   assert.match(bar.statusEl.textContent, /Loading presets…/);
 
   // Initial fetch fails -> status bar renders Retry button
@@ -989,4 +993,424 @@ test('Prompt Presets shows loading state instead of empty flash, renders Retry o
 
   assert.equal(deleteCalls, 1);
   assert.doesNotMatch(bar.listEl.textContent, /Warm Lobby/);
+});
+
+test('SceneMapEditor ignores stale overlapping loadImages() responses, respects destroy(), and uses role="alert" on upload errors', async () => {
+  const prevImage = globalThis.Image;
+  const prevFormData = globalThis.FormData;
+  const canvasCtx = new Proxy(function () {}, {get: (_t, k) => k === 'measureText' ? () => ({width: 10}) : canvasCtx, apply: () => canvasCtx});
+  const proto = Object.getPrototypeOf(document.createElement('canvas'));
+  const prevGetContext = proto.getContext;
+  proto.getContext = () => canvasCtx;
+  globalThis.Image = class { set src(v) { this._src = v; } };
+  globalThis.FormData = class { append() {} };
+
+  try {
+    const req1 = deferred();
+    const req2 = deferred();
+    const req3 = deferred();
+    let imageCall = 0;
+
+    const api = {
+      apiURL: (p) => p,
+      fetchApi: async (url) => {
+        if (url === '/h3c/scene-map/images') {
+          imageCall += 1;
+          if (imageCall === 1) {
+            await req1.promise;
+            return {ok: true, status: 200, json: async () => ({images: ['maps/stale.png']})};
+          }
+          if (imageCall === 2) {
+            await req2.promise;
+            return {ok: true, status: 200, json: async () => ({images: ['maps/fresh.png']})};
+          }
+          await req3.promise;
+          return {ok: true, status: 200, json: async () => ({images: ['maps/after-destroy.png']})};
+        }
+        if (url === '/upload/image') {
+          return {ok: false, status: 500, statusText: 'Internal Server Error'};
+        }
+        throw new Error(`unexpected ${url}`);
+      },
+    };
+
+    const editor = new SceneMapEditor({
+      api,
+      layout: {width: 1600, height: 900, markers: [], camera: null},
+      onLayout: () => {},
+      onImage: () => {},
+    });
+    // Request #1 started in constructor; supersede with Request #2
+    const p2 = editor.loadImages({force: true});
+    req2.resolve();
+    await p2;
+    assert.deepEqual(editor.imageSelect.options.map((o) => o.value), ['', 'maps/fresh.png']);
+
+    // Stale Request #1 resolves after Request #2 -> must NOT wipe dropdown to "(no pictures in input)"
+    req1.resolve();
+    await flush();
+    await flush();
+    assert.deepEqual(editor.imageSelect.options.map((o) => o.value), ['', 'maps/fresh.png']);
+    assert.notEqual(editor.imageSelect.options[0].textContent, '(no pictures in input)');
+
+    // Upload error sets role="alert" on sourceNote
+    await editor.upload({name: 'bad.png'});
+    assert.equal(editor.sourceNote.getAttribute('role'), 'alert');
+    assert.match(editor.sourceNote.textContent, /Upload failed:/);
+
+    // destroy() cancels in-flight loadImages() and ignores subsequent upload()
+    const p3 = editor.loadImages({force: true});
+    editor.destroy();
+    req3.resolve();
+    await p3;
+    await flush();
+    assert.deepEqual(editor.imageSelect.options.map((o) => o.value), ['', 'maps/fresh.png']);
+    assert.equal(await editor.upload({name: 'ignored.png'}), undefined);
+  } finally {
+    proto.getContext = prevGetContext;
+    globalThis.Image = prevImage;
+    globalThis.FormData = prevFormData;
+  }
+});
+
+test('Story AI Settings resets dirty fields on project switch, preserves mid-save edits, reconciles API key fallback, invalidates stale reloads, and cancels on returnStory()', async () => {
+  const studio = new Studio();
+  let loadGate = null;
+  let loadShouldFail = false;
+  let saveGate = null;
+  let saveShouldFail = false;
+  let currentProject = 'projA';
+
+  const projectSettings = {
+    projA: {preferred_backend: 'http', base_url: 'http://proj-a.local/v1', model: 'model-a', pictures: true, thinking: 'low', chunk_media_mode: 'auto'},
+    projB: {preferred_backend: 'comfy_node', base_url: 'http://proj-b.local/v1', model: 'model-b', pictures: false, thinking: 'high', chunk_media_mode: 'text_only'},
+  };
+
+  const editor = new TimelineEditor({
+    read: () => JSON.stringify({version: 1, prompt: '', story: {title: 'Test', premise: 'P'}, boxes: [{id: 'b1', frames: 107, prompt: 'S1', seed: 1, cut: true}]}),
+    write: () => {},
+    sequenceName: () => 'demo',
+    context: () => 39,
+    hasVideo: () => true,
+    hasAudio: () => false,
+    hasImage: () => false,
+    hasCamera: () => false,
+    hasLoras: () => false,
+    connected: () => ({refmods: [], images: [], audios: []}),
+    queue: async () => {},
+    refresh: () => {},
+  });
+
+  const host = {
+    editor,
+    node: {id: 1},
+    project: null,
+    title: () => 'Test',
+    sequenceName: () => 'demo',
+    storyClient: {
+      loadSettings: async () => {
+        if (loadGate) {
+          const g = loadGate;
+          loadGate = null;
+          await g.promise;
+        }
+        if (loadShouldFail) throw new Error('load failed');
+        return {
+          ok: true,
+          settings: {...projectSettings[currentProject]},
+          active_backend: projectSettings[currentProject].preferred_backend,
+          host: `${currentProject}.local`,
+          hosts: [],
+          has_key: false,
+        };
+      },
+      saveSettings: async (payload) => {
+        if (saveGate) {
+          const g = saveGate;
+          saveGate = null;
+          await g.promise;
+        }
+        if (saveShouldFail) throw new Error('save failed');
+        Object.assign(projectSettings[currentProject], payload);
+        return {
+          ok: true,
+          settings: {...projectSettings[currentProject]},
+          active_backend: payload.preferred_backend,
+          host: 'saved.local',
+          hosts: [],
+          has_key: false,
+        };
+      },
+      saveApiKey: async (_url, key) => ({ok: true, hosts: key ? ['saved.local'] : []}),
+      getTemplates: async () => ({templates: [], examples: []}),
+    },
+    projectStore: {
+      get projectId() { return currentProject; },
+      loadProject: async () => ({checkpoints: []}),
+    },
+  };
+
+  studio.host = host;
+  studio.showStory(host);
+  await flush();
+  await flush();
+  const controls = studio._storyAiControls;
+  assert.equal(controls.modelInput.value, 'model-a');
+
+  // 1. Project switch forces reload and discards dirty fields from Project A
+  controls.modelInput.value = 'unsaved-edit-from-a';
+  controls.modelInput.fire('input');
+  controls.backendSelect.value = 'http';
+  controls.backendSelect.fire('change');
+  currentProject = 'projB';
+  studio.root.hidden = false;
+  studio.refresh = () => {};
+  studio.onProjectSwitched();
+  await flush();
+  await flush();
+  assert.equal(controls.modelInput.value, 'model-b', 'dirty Project A fields must not leak onto Project B');
+  assert.equal(controls.backendSelect.value, 'comfy_node');
+  assert.equal(studio._userToggledBackend, null);
+
+  // 2. Mid-save edits are preserved while unchanged fields clear; API key fallback reconciles when follow-up loadSettings fails
+  controls.urlInput.value = 'http://saved.local/v1';
+  controls.urlInput.fire('input');
+  controls.modelInput.value = 'v1-model';
+  controls.modelInput.fire('input');
+  controls.keyInput.value = 'sk-new-key';
+  const pendingSave = deferred();
+  saveGate = pendingSave;
+  loadShouldFail = true;
+  controls.saveAiBtn.click();
+  await flush();
+  // User edits model mid-save
+  controls.modelInput.value = 'v2-mid-save-edit';
+  controls.modelInput.fire('input');
+  pendingSave.resolve();
+  await flush();
+  await flush();
+  await flush();
+  assert.equal(controls.modelInput.value, 'v2-mid-save-edit', 'mid-save edit must survive saveSettings reconciliation');
+  assert.match(controls.keyStatus.textContent, /API key saved for saved\.local/, 'API key fallback must not revert to No API key saved');
+  assert.equal(controls.forgetKeyBtn.hidden, false);
+  assert.match(controls.backendNote.textContent, /AI settings saved\./);
+
+  // 3. Failed save sets role="alert" and invalidates in-flight reloadAiSettings()
+  loadShouldFail = false;
+  const staleReload = deferred();
+  loadGate = staleReload;
+  const reloadPromise = controls.reload();
+  saveShouldFail = true;
+  controls.saveAiBtn.click();
+  await flush();
+  await flush();
+  assert.equal(controls.backendNote.querySelector('.h3c-async-status-text')?.getAttribute('role'), 'alert');
+  staleReload.resolve();
+  await reloadPromise;
+  await flush();
+  assert.match(controls.backendNote.textContent, /save failed|Could not save AI settings/i, 'stale reload must not clobber failed save');
+
+  // 4. returnStory() + same-host reopen cancels prior session's in-flight reload
+  saveShouldFail = false;
+  const oldSessionGate = deferred();
+  loadGate = oldSessionGate;
+  const oldReload = controls.reload();
+  studio.returnStory();
+  studio.showStory(host);
+  await flush();
+  await flush();
+  const newControls = studio._storyAiControls;
+  oldSessionGate.resolve();
+  await oldReload;
+  await flush();
+  assert.notEqual(newControls, controls);
+  assert.equal(controls.aiSettingsResource.destroyed, true);
+});
+
+test('SceneMapSection cancels timer on disable, preserves newer pending key on stale settle, parses HTTP 400 JSON error, and destroys from TimelineEditor.destroy()', async () => {
+  const prevImage = globalThis.Image;
+  const canvasCtx = new Proxy(function () {}, {get: (_t, k) => k === 'measureText' ? () => ({width: 10}) : canvasCtx, apply: () => canvasCtx});
+  const proto = Object.getPrototypeOf(document.createElement('canvas'));
+  const prevGetContext = proto.getContext;
+  proto.getContext = () => canvasCtx;
+  globalThis.Image = class { set src(v) { this._src = v; } };
+
+  try {
+    let boxOn = true;
+    let promptVal = 'Shot 1';
+    const state = {
+      version: 1,
+      prompt: '',
+      boxes: [{
+        id: 'b1',
+        frames: 107,
+        prompt: promptVal,
+        seed: 1,
+        cut: true,
+        scene_map: {on: true, markers: [], opening: {markers: {}}, end: {markers: {}}},
+      }],
+    };
+    const gateA = deferred();
+    let mode = 'gate-a';
+    const host = {
+      read: () => JSON.stringify({...state, boxes: [{...state.boxes[0], prompt: promptVal, scene_map: {...state.boxes[0].scene_map, on: boxOn}}]}),
+      api: {
+        apiURL: (p) => p,
+        fetchApi: async () => {
+          if (mode === 'gate-a') {
+            await gateA.promise;
+            return {ok: true, status: 200, json: async () => ({ok: true, video: {mode: 'ref2va', parts: {definition: 'Map A'}}, stills: {}})};
+          }
+          if (mode === 'http-400-json') {
+            return {
+              ok: false,
+              status: 400,
+              statusText: 'Bad Request',
+              headers: {get: (k) => (k.toLowerCase() === 'content-type' ? 'application/json; charset=utf-8' : null)},
+              json: async () => ({ok: false, error: 'Clip b1 has invalid coordinates.'}),
+            };
+          }
+          return {ok: true, status: 200, json: async () => ({ok: true, video: {mode: 'ref2va', parts: {definition: 'Map B'}}, stills: {}})};
+        },
+      },
+    };
+    const fakeEditor = {
+      state,
+      selected: 0,
+      readOnly: [],
+      host,
+      box: () => state.boxes[0],
+      commit: () => {},
+    };
+
+    const section = new SceneMapSection(fakeEditor);
+    const keyA = `b1\n${host.read()}`;
+    const pA = section.fetchPreview(keyA, 'b1', {immediate: true});
+
+    // While Key A is in flight, timeline changes to Key B (debounced)
+    promptVal = 'Shot 1 edited';
+    const keyB = `b1\n${host.read()}`;
+    section.fetchPreview(keyB, 'b1');
+    assert.equal(section.pending, keyB);
+
+    // Key A settles while Key B's debounce timer is pending -> must NOT clear section.pending for Key B
+    gateA.resolve();
+    await pA;
+    assert.equal(section.pending, keyB, 'settling Key A must not clear pending Key B');
+
+    // Disabling Scene map cancels pending debounce timer and clears pending
+    boxOn = false;
+    state.boxes[0].scene_map.on = false;
+    section.render();
+    assert.equal(section.timer, null);
+    assert.equal(section.pending, null);
+
+    // HTTP 400 with application/json surfaces server JSON error message
+    boxOn = true;
+    state.boxes[0].scene_map.on = true;
+    mode = 'http-400-json';
+    await section.fetchPreview(keyB, 'b1', {immediate: true});
+    assert.match(section.previewStatus.textContent, /Clip b1 has invalid coordinates\./);
+
+    // TimelineEditor.destroy() destroys its SceneMapSection
+    const realEditor = new TimelineEditor({
+      read: () => JSON.stringify({version: 1, prompt: '', boxes: [{id: 'b1', frames: 107, prompt: 'S', seed: 1, cut: true}]}),
+      write: () => {},
+      sequenceName: () => 'demo',
+      context: () => 39,
+      hasVideo: () => true,
+      hasAudio: () => false,
+      hasImage: () => false,
+      hasCamera: () => false,
+      hasLoras: () => false,
+      connected: () => ({refmods: [], images: [], audios: []}),
+      queue: async () => {},
+      refresh: () => {},
+    });
+    realEditor.destroy();
+    assert.equal(realEditor.sceneMap.destroyed, true);
+    assert.equal(realEditor.sceneMap.previewResource.destroyed, true);
+  } finally {
+    proto.getContext = prevGetContext;
+    globalThis.Image = prevImage;
+  }
+});
+
+test('PromptFormPanel deduplicates loading live regions, guards save button during background render, hides browse error in save mode, separates delete errors, and resets on destroy()', async () => {
+  const fetchGate = deferred();
+  const saveGate = deferred();
+  let getShouldFail = true;
+  const workspacePreset = {id: 'ws:1', title: 'Warm', category: 'look', builtin: false, fields: {style: 'Warm'}};
+
+  const fakeFetch = async (_url, init = {}) => {
+    const method = (init.method || 'GET').toUpperCase();
+    if (method === 'GET') {
+      await fetchGate.promise;
+      if (getShouldFail) return {ok: false, status: 500, json: async () => ({ok: false, error: 'Load boom'})};
+      return {ok: true, status: 200, json: async () => ({ok: true, presets: [workspacePreset]})};
+    }
+    if (method === 'POST') {
+      await saveGate.promise;
+      return {ok: true, status: 200, json: async () => ({ok: true, preset: workspacePreset})};
+    }
+    if (method === 'DELETE') {
+      return {ok: false, status: 500, json: async () => ({ok: false, error: 'Delete boom'})};
+    }
+    throw new Error(`unexpected ${method}`);
+  };
+
+  const clip = {id: 'b1', frames: 107, prompt: 'Warm tungsten light.', seed: 1, cut: true, prompt_spec: {version: 1, style: 'Warm tungsten', shots: [{index: 1, main_action: 'Walks'}]}};
+  const editor = {
+    state: {version: 1, prompt: '', boxes: [clip]},
+    selected: 0,
+    readOnly: [],
+    video: () => clip,
+    box: () => clip,
+    host: {promptPresetFetch: fakeFetch, context: () => 39, tags: () => [], connected: () => ({refmods: [], images: [], audios: []})},
+    commit: () => {},
+    typed: () => {},
+  };
+
+  const form = new PromptFormPanel(editor);
+  form.render();
+  const bar = form._shell.presetsBar;
+  form._presetsScope = 'workspace';
+  form._openPresetsPopover('browse');
+
+  // 1. Only ONE role="status" live region inside popover while loading
+  const statusRegions = findAll(bar.popover, (n) => n.getAttribute?.('role') === 'status' && !n.hidden && n.textContent.includes('Loading presets'));
+  assert.equal(statusRegions.length, 1, 'Loading presets… must only have one live region');
+
+  // Let initial GET fail -> browse error with Retry
+  fetchGate.resolve();
+  await flush();
+  await flush();
+  assert.ok(buttonNamed(bar.statusEl, 'Retry'));
+
+  // 2. Switching to Save mode hides browse error in bar.statusEl
+  form._presetsMode = 'save';
+  form._renderPresetsPopover();
+  assert.equal(bar.statusEl.hidden, true, 'browse error must not appear in save mode');
+
+  // 3. Background _renderPresetsPopover() while _handleSavePreset() is in flight must NOT re-enable confirmSaveBtn
+  bar.titleInput.value = 'My Look';
+  const savePromise = form._handleSavePreset();
+  assert.equal(bar.confirmSaveBtn.disabled, true);
+  form._renderPresetsPopover();
+  assert.equal(bar.confirmSaveBtn.disabled, true, 'background re-render must keep confirmSaveBtn disabled during save');
+  saveGate.resolve();
+  await savePromise;
+
+  // 4. Delete error while _presetsResource.status === 'error' renders role="alert" WITHOUT a load Retry button
+  assert.equal(form._presetsResource.status, 'error');
+  await form._handleDeletePreset(workspacePreset);
+  assert.equal(bar.statusEl.hidden, false);
+  assert.equal(bar.statusEl.querySelector('.h3c-async-status-text')?.getAttribute('role'), 'alert');
+  assert.throws(() => buttonNamed(bar.statusEl, 'Retry'), /no Retry button/);
+
+  // 5. destroy() resets _presetsResource and _presetsLoading
+  form._presetsLoading = true;
+  form.destroy();
+  assert.equal(form._presetsLoading, false);
+  assert.equal(form._presetsResource.status, 'idle');
 });

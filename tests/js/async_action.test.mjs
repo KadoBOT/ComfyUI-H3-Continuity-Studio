@@ -313,7 +313,8 @@ test('renderAsyncStatus sets role="status", formats errors, and wires a guarded 
       },
     });
 
-    assert.equal(container.getAttribute('role'), 'status');
+    assert.equal(container.getAttribute('role'), null);
+    assert.equal(textEl.getAttribute('role'), 'status');
     assert.equal(container.hidden, false);
     assert.match(textEl.textContent, /Could not reach the ComfyUI server/);
     assert.ok(retryButton);
@@ -336,6 +337,148 @@ test('renderAsyncStatus sets role="status", formats errors, and wires a guarded 
     renderAsyncStatus(container, {message: ''});
     assert.equal(container.hidden, true);
     assert.equal(container.childNodes.length, 0);
+  } finally {
+    globalThis.document = prevDoc;
+  }
+});
+
+test('createAsyncResource exposes generation/isCurrent, invalidate(), and silent destroy()', async () => {
+  const notifications = [];
+  const gate1 = deferred();
+  const gate2 = deferred();
+  let calls = 0;
+
+  const resource = createAsyncResource({
+    onStateChange: (snap) => notifications.push(`${snap.status}:${snap.generation}`),
+    load: async (id) => {
+      calls += 1;
+      if (calls === 1) {
+        await gate1.promise;
+        return {id, v: 1};
+      }
+      await gate2.promise;
+      return {id, v: 2};
+    },
+  });
+
+  const p1 = resource.load('a', {key: 'a'});
+  const g1 = resource.generation;
+  assert.equal(resource.isCurrent(g1), true);
+
+  // invalidate() bumps generation without notifying and cancels in-flight p1
+  const countBeforeInvalidate = notifications.length;
+  resource.invalidate();
+  assert.equal(notifications.length, countBeforeInvalidate);
+  assert.equal(resource.isCurrent(g1), false);
+
+  gate1.resolve();
+  assert.equal(await p1, undefined);
+  assert.equal(notifications.length, countBeforeInvalidate);
+  assert.equal(resource.data, null);
+
+  // Start a second load, then silently destroy() before it settles
+  const p2 = resource.load('b', {key: 'b'});
+  const g2 = resource.generation;
+  const subEvents = [];
+  resource.subscribe((snap) => subEvents.push(snap.status));
+  const countBeforeDestroy = notifications.length;
+
+  resource.destroy();
+  assert.equal(resource.destroyed, true);
+  assert.equal(resource.isCurrent(g2), false);
+  assert.equal(notifications.length, countBeforeDestroy, 'destroy() must be silent');
+  assert.equal(subEvents.length, 0);
+
+  gate2.resolve();
+  assert.equal(await p2, undefined);
+  assert.equal(notifications.length, countBeforeDestroy);
+  assert.equal(subEvents.length, 0);
+
+  // Subsequent load() and retry() after destroy() are no-ops
+  assert.equal(await resource.load('c', {key: 'c'}), undefined);
+  assert.equal(await resource.retry(), undefined);
+  assert.equal(calls, 2);
+});
+
+test('renderAsyncStatus patches nodes in place, preserves Retry focus on re-renders and repeat failures, and supports role="alert"', async () => {
+  const prevDoc = globalThis.document;
+  const makeNode = (tag) => {
+    const attrs = new Map();
+    const listeners = new Map();
+    const node = {
+      tagName: tag.toUpperCase(),
+      className: '',
+      textContent: '',
+      hidden: false,
+      disabled: false,
+      isConnected: true,
+      type: '',
+      childNodes: [],
+      replaceCount: 0,
+      focusCalls: 0,
+      setAttribute(k, v) { attrs.set(k, String(v)); },
+      getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
+      removeAttribute(k) { attrs.delete(k); },
+      addEventListener(type, fn) {
+        if (!listeners.has(type)) listeners.set(type, []);
+        listeners.get(type).push(fn);
+      },
+      replaceChildren(...children) {
+        this.replaceCount += 1;
+        this.childNodes = children;
+      },
+      focus() {
+        this.focusCalls += 1;
+        globalThis.document.activeElement = this;
+      },
+      click() {
+        if (this.disabled) return;
+        for (const fn of listeners.get('click') ?? []) fn({type: 'click'});
+      },
+    };
+    return node;
+  };
+  const body = makeNode('body');
+  globalThis.document = {createElement: makeNode, body, activeElement: body};
+
+  try {
+    const container = makeNode('div');
+    let retryGate = null;
+    const onRetry = async () => {
+      // Simulate consumer showing loading state (detaching Retry) then failing again
+      renderAsyncStatus(container, {message: 'Loading…', showRetry: false});
+      globalThis.document.activeElement = body;
+      await retryGate.promise;
+      renderAsyncStatus(container, {message: 'Still failing.', showRetry: true, onRetry});
+    };
+
+    const first = renderAsyncStatus(container, {message: 'Failed once.', showRetry: true, onRetry});
+    assert.equal(container.replaceCount, 1);
+    first.retryButton.focus();
+    assert.equal(globalThis.document.activeElement, first.retryButton);
+
+    // Unrelated re-render with unchanged/updated error updates in place without detaching Retry
+    const second = renderAsyncStatus(container, {message: 'Failed once.', showRetry: true, onRetry});
+    assert.equal(second.textEl, first.textEl);
+    assert.equal(second.retryButton, first.retryButton);
+    assert.equal(container.replaceCount, 1, 'unrelated re-render must not call replaceChildren');
+    assert.equal(globalThis.document.activeElement, first.retryButton);
+
+    // Clicking focused Retry -> loading -> repeat failure restores focus to the Retry button
+    retryGate = deferred();
+    first.retryButton.click();
+    assert.equal(first.retryButton.disabled, true);
+    retryGate.resolve();
+    await new Promise((r) => setTimeout(r, 0));
+    await new Promise((r) => setTimeout(r, 0));
+
+    assert.equal(first.retryButton.disabled, false);
+    assert.equal(globalThis.document.activeElement, first.retryButton, 'focus must return to Retry button after repeat failure');
+
+    // role="alert" is placed on textEl only, not container
+    const alertRes = renderAsyncStatus(container, {message: 'Save failed.', showRetry: false, role: 'alert'});
+    assert.equal(container.getAttribute('role'), null);
+    assert.equal(alertRes.textEl.getAttribute('role'), 'alert');
   } finally {
     globalThis.document = prevDoc;
   }

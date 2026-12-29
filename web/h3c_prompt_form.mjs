@@ -11,7 +11,7 @@ import {setAccessibleLabel,setText,syncChildren} from './h3c_dom.mjs?v=59dbfd6fe
 import {bindTablist} from './h3c_a11y.mjs?v=86429c164546';
 import {formatTriggerWordsNotice} from './h3c_timeline_sockets.mjs?v=8f12e076c7cb';
 import {PROMPT_MODE_LABELS, formatUserError} from './h3c_copy.mjs?v=fd024fecd04d';
-import {createAsyncResource, renderAsyncStatus, runAsyncAction} from './h3c_async.mjs?v=1029c6edd4d5';
+import {createAsyncResource, renderAsyncStatus, runAsyncAction} from './h3c_async.mjs?v=9ef6072a2be3';
 import {
   BUILTIN_PROMPT_PRESETS,
   PRESET_CATEGORIES,
@@ -152,6 +152,8 @@ export class PromptFormPanel {
     this._presetsLoaded=false;this._presetsLoading=false;this._presetsOpen=false;this._presetsMode='browse';
     this._presetsScope='all';this._presetsQuery='';this._presetsError='';this._lastPresetTitle='';
     this._deletingPresetIds=new Set();
+    this._presetsErrorKind=null;
+    this._savingPreset=false;
     this._presetsResource=createAsyncResource({
       isAvailable:()=>Boolean(this._presetFetch()),
       fallbackError:'Could not load workspace presets.',
@@ -384,8 +386,8 @@ export class PromptFormPanel {
     this.message='Finish or discard the unsaved field before leaving this clip.';this.render();return false;
   }
   discardDrafts(message=''){this.cameraPicker?.close?.();this.assist.reset();this.drafts.clear();this.newRows=[];this.newShot=false;this.message=message;this.render();}
-  destroy(){this._unbindPresetsOutsideClick?.();this._presetsOpen=false;this._presetsListSig='';this._tabsResizeObserver?.disconnect?.();this._tabsResizeObserver=null;this._sectionTabs?.destroy?.();this._sectionTabs=null;this._sectionTabsKey=null;this._resetPanel();this._shell=null;}
-  dispose(){this.cameraPicker?.destroy?.();this.cameraPicker=null;this.assist.dispose();this.destroy();}
+  destroy(){this._unbindPresetsOutsideClick?.();this._presetsOpen=false;this._presetsLoading=false;this._presetsError='';this._presetsErrorKind=null;this._savingPreset=false;this._presetsResource?.reset?.();this._presetsListSig='';this._tabsResizeObserver?.disconnect?.();this._tabsResizeObserver=null;this._sectionTabs?.destroy?.();this._sectionTabs=null;this._sectionTabsKey=null;this._resetPanel();this._shell=null;}
+  dispose(){this.cameraPicker?.destroy?.();this.cameraPicker=null;this.assist.dispose();this.destroy();this._presetsResource?.destroy?.();}
   _resetPanel(){
     for(const mark of this.marks)mark.destroy();
     this.marks=[];
@@ -541,26 +543,36 @@ export class PromptFormPanel {
       this._presetsResource.reset();
       this._presetsLoaded=true;
       this._presetsLoading=false;
+      this._presetsError='';
+      this._presetsErrorKind=null;
       this._renderPresetsPopover();
       return;
     }
     this._presetsLoading=true;
     this._presetsError='';
+    this._presetsErrorKind=null;
     this._renderPresetsPopover();
+    const pending=this._presetsResource.load(undefined,{force:true});
+    const reqGen=this._presetsResource.generation;
     try {
-      const data=await this._presetsResource.load(undefined,{force:true});
+      const data=await pending;
+      if(!this._presetsResource.isCurrent(reqGen))return;
       if(this._presetsResource.status==='error') {
         this._presetsError=this._presetsResource.errorMessage||'Could not load workspace presets.';
+        this._presetsErrorKind='load';
       } else {
         if(Array.isArray(data?.presets)) {
           this._presets=data.presets;
         }
         this._presetsLoaded=true;
         this._presetsError='';
+        this._presetsErrorKind=null;
       }
     } finally {
-      this._presetsLoading=false;
-      this._renderPresetsPopover();
+      if(this._presetsResource.isCurrent(reqGen)) {
+        this._presetsLoading=false;
+        this._renderPresetsPopover();
+      }
     }
   }
   _buildPresetsBar() {
@@ -683,7 +695,6 @@ export class PromptFormPanel {
     saveForm.append(titleLabel,catLabel,descLabel,checksWrap,saveStatus,saveActions);
 
     const statusEl=el('p','h3pf-preset-status','');
-    statusEl.setAttribute('role','status');
     statusEl.hidden=true;
 
     popover.append(browseWrap,saveForm,statusEl);
@@ -715,6 +726,7 @@ export class PromptFormPanel {
     this._presetsOpen=true;
     this._presetsMode=mode;
     this._presetsError='';
+    this._presetsErrorKind=null;
     this._bindPresetsOutsideClick();
     if(mode==='save') {
       const bar=this._shell?.presetsBar;
@@ -728,6 +740,7 @@ export class PromptFormPanel {
         for(const [gKey,chk] of bar.groupChecks.entries()) {
           chk.checked=hasAny?Boolean(extracted[gKey]):true;
         }
+        bar.saveStatus.setAttribute('role','status');
         setText(bar.saveStatus,'');
         bar.saveStatus.hidden=true;
       }
@@ -740,6 +753,7 @@ export class PromptFormPanel {
   _closePresetsPopover() {
     this._presetsOpen=false;
     this._presetsError='';
+    this._presetsErrorKind=null;
     this._unbindPresetsOutsideClick();
     this._renderPresetsPopover();
   }
@@ -756,14 +770,16 @@ export class PromptFormPanel {
     const isSave=this._presetsMode==='save'&&!readOnly;
     bar.browseWrap.hidden=isSave;
     bar.saveForm.hidden=!isSave;
-    bar.confirmSaveBtn.disabled=readOnly;
+    bar.confirmSaveBtn.disabled=readOnly||Boolean(this._savingPreset);
     if(!isSave&&this._presetsLoading) {
       renderAsyncStatus(bar.statusEl,{message:'Loading presets…',showRetry:false});
-    } else if(this._presetsError) {
+    } else if(!isSave&&this._presetsError) {
+      const isLoadError=this._presetsErrorKind==='load'&&this._presetsResource.status==='error';
       renderAsyncStatus(bar.statusEl,{
         message:this._presetsError,
-        showRetry:this._presetsResource.status==='error',
-        onRetry:()=>this._refreshPresets({force:true}),
+        showRetry:isLoadError,
+        role:this._presetsErrorKind==='delete'?'alert':'status',
+        onRetry:isLoadError?()=>this._refreshPresets({force:true}):null,
       });
     } else {
       renderAsyncStatus(bar.statusEl,{message:''});
@@ -791,7 +807,7 @@ export class PromptFormPanel {
     bar.listEl.replaceChildren();
     if(this._presetsLoading&&!items.length) {
       const loadingEl=el('p','h3pf-preset-empty h3pf-preset-loading','Loading presets…');
-      loadingEl.setAttribute('role','status');
+      loadingEl.setAttribute('aria-hidden','true');
       bar.listEl.append(loadingEl);
       return;
     }
@@ -853,6 +869,7 @@ export class PromptFormPanel {
       this._lastPresetTitle=preset.title||'';
       this._presetsOpen=false;
       this._presetsError='';
+      this._presetsErrorKind=null;
       this._unbindPresetsOutsideClick();
       this.render();
     }
@@ -861,9 +878,10 @@ export class PromptFormPanel {
   async _handleSavePreset() {
     const bar=this._shell?.presetsBar;
     const video=this.editor.video?.();
-    if(!bar||!video||this.editor.readOnly?.length)return false;
+    if(!bar||!video||this.editor.readOnly?.length||this._savingPreset)return false;
     const title=bar.titleInput.value.trim();
     if(!title) {
+      bar.saveStatus.setAttribute('role','alert');
       setText(bar.saveStatus,'Enter a preset name.');
       bar.saveStatus.hidden=false;
       bar.titleInput.focus?.();
@@ -872,13 +890,17 @@ export class PromptFormPanel {
     const include=[...bar.groupChecks.entries()].filter(([,chk])=>chk.checked).map(([k])=>k);
     const fields=extractPresetFieldsFromClip(video,{shotIndex:0,tags:this.tags(),include});
     if(!Object.keys(fields).length) {
+      bar.saveStatus.setAttribute('role','alert');
       setText(bar.saveStatus,'Fill in at least one selected Style, Lighting, Camera, or Framing field on this clip first.');
       bar.saveStatus.hidden=false;
       return false;
     }
     const category=bar.catSelect.value||'look';
     const description=bar.descInput.value.trim();
+    this._savingPreset=true;
     bar.confirmSaveBtn.disabled=true;
+    bar.confirmSaveBtn.setAttribute?.('aria-busy','true');
+    bar.saveStatus.setAttribute('role','status');
     setText(bar.saveStatus,'');
     bar.saveStatus.hidden=true;
     try {
@@ -891,13 +913,17 @@ export class PromptFormPanel {
       this._presetsMode='browse';
       this._presetsScope='all';
       this._presetsError='';
+      this._presetsErrorKind=null;
       this._renderPresetsPopover();
       return true;
     } catch (err) {
+      bar.saveStatus.setAttribute('role','alert');
       setText(bar.saveStatus,formatUserError(err,'Could not save prompt preset.'));
       bar.saveStatus.hidden=false;
       return false;
     } finally {
+      this._savingPreset=false;
+      bar.confirmSaveBtn.removeAttribute?.('aria-busy');
       bar.confirmSaveBtn.disabled=Boolean(this.editor?.readOnly?.length);
     }
   }
@@ -910,9 +936,11 @@ export class PromptFormPanel {
         this._presets=this._presets.filter(p=>p.id!==preset.id);
         if(this._lastPresetTitle===preset.title)this._lastPresetTitle='';
         this._presetsError='';
+        this._presetsErrorKind=null;
         return true;
       } catch (err) {
         this._presetsError=formatUserError(err,'Could not delete prompt preset.');
+        this._presetsErrorKind='delete';
         return false;
       } finally {
         this._deletingPresetIds.delete(preset.id);

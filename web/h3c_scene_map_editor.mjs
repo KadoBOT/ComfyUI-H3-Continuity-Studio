@@ -5,7 +5,7 @@ import {badge, drawLayout} from './h3c_scene_map_draw.mjs?v=7143aaa9f4a0';
 import {ensureFocusStyle} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=7372258896e8';
 import {formatUserError} from './h3c_copy.mjs?v=fd024fecd04d';
-import {createAsyncResource, renderAsyncStatus, runAsyncAction} from './h3c_async.mjs?v=1029c6edd4d5';
+import {createAsyncResource, renderAsyncStatus, runAsyncAction} from './h3c_async.mjs?v=9ef6072a2be3';
 
 export const HEIGHT = 640;
 const MODES = [['move', 'Move', 'Drag markers, the camera arrow or its aim ring'], ['marker', 'Add marker', 'Click the map to add a marker'],
@@ -368,7 +368,11 @@ export class SceneMapEditor {
   }
 
   async loadImages({force = true} = {}) {
-    const result = await this.imagesResource.load(undefined, {force});
+    if (this.destroyed) return undefined;
+    const pending = this.imagesResource.load(undefined, {force});
+    const reqGen = this.imagesResource.generation;
+    const result = await pending;
+    if (this.destroyed || !this.imagesResource.isCurrent(reqGen)) return undefined;
     const current = this.image;
     if (this.imagesResource.status === 'error') {
       const preserved = current ? [el('option', {value: current, textContent: current})] : [];
@@ -382,7 +386,7 @@ export class SceneMapEditor {
         showRetry: true,
         onRetry: () => this.loadImages({force: true}),
       });
-      return;
+      return undefined;
     }
     const images = Array.isArray(result) ? [...result] : [];
     if (current && !images.includes(current)) images.unshift(current);
@@ -390,6 +394,7 @@ export class SceneMapEditor {
       ...images.map(name => el('option', {value: name, textContent: name})));
     this.imageSelect.value = current;
     renderAsyncStatus(this.imageStatus, {message: ''});
+    return images;
   }
 
   // Shows a picture without reporting it back.
@@ -405,14 +410,15 @@ export class SceneMapEditor {
   }
 
   async upload(file) {
-    if (!file) return;
+    if (!file || this.destroyed) return undefined;
     return runAsyncAction({
       button: this.uploadButton,
       busyLabel: 'Uploading…',
       onBusyChange: (busy) => {
-        this.fileInput.disabled = busy;
+        if (!this.destroyed) this.fileInput.disabled = busy;
       },
     }, async () => {
+      if (this.destroyed) return;
       const body = new FormData();
       body.append('image', file);
       body.append('type', 'input');
@@ -421,17 +427,20 @@ export class SceneMapEditor {
       this.sourceNote.textContent = 'Uploading map picture…';
       try {
         const response = await this.api.fetchApi('/upload/image', {method: 'POST', body});
+        if (this.destroyed) return;
         if (response?.ok === false || (typeof response?.status === 'number' && response.status >= 400)) {
           const err = new Error(response.statusText || '');
           err.status = response.status;
           throw err;
         }
         const saved = await response.json();
+        if (this.destroyed) return;
         const name = saved.subfolder ? `${saved.subfolder}/${saved.name}` : saved.name;
         this.chooseImage(name);
         await this.loadImages({force: true});
       } catch (error) {
-        this.sourceNote.setAttribute?.('role', 'status');
+        if (this.destroyed) return;
+        this.sourceNote.setAttribute?.('role', 'alert');
         this.sourceNote.textContent = `Upload failed: ${formatUserError(error, 'Could not upload the map picture. Please try again.')}`;
       } finally {
         this.fileInput.value = '';
@@ -458,7 +467,7 @@ export class SceneMapEditor {
     if (!url) return;
     const picture = new Image();
     picture.onload = () => {
-      if (this.pictureUrl !== url) return;
+      if (this.destroyed || this.pictureUrl !== url) return;
       this.picture = picture;
       // The Studio describes the camera from these before the node runs, so keep them with the layout.
       const width = file.width ?? picture.naturalWidth, height = file.height ?? picture.naturalHeight;
@@ -822,6 +831,7 @@ export class SceneMapEditor {
 
   destroy() {
     this.destroyed = true;
+    this.imagesResource?.destroy?.();
     this.cancelScheduledDraw();
     this.observer?.disconnect();
   }
