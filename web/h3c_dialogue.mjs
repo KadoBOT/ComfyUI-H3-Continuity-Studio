@@ -5,7 +5,7 @@ import * as model from './h3c_timeline_model.mjs?v=9130e14dff74';
 import {visibleLength} from './h3c_tracks.mjs?v=4b50c85b60ed';
 import {resolveWindows,coalesceWindows} from './h3c_audio_windows.mjs?v=767f832d1666';
 import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
-import {ensureThemeStyle} from './h3c_theme.mjs?v=eeb671e712ec';
+import {ensureThemeStyle} from './h3c_theme.mjs?v=159031126cfa';
 
 export const PORTRAYALS = [['on_screen', 'On screen'], ['voiceover', 'Voiceover'], ['unknown', 'Unknown']];
 const AUDIO_SLOT = /^audio[1-9]\d*$/;
