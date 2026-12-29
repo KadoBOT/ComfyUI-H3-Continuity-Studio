@@ -339,8 +339,8 @@ class H3C_Sequence(io.ComfyNode):
         )
 
     @classmethod
-    def fingerprint_inputs(cls, name, continue_from, **kwargs):
-        if not isinstance(name, str):
+    def fingerprint_inputs(cls, name=None, continue_from=None, **kwargs):
+        if not isinstance(name, str) or continue_from is None:
             return float("nan")
         return validation.safe_fingerprint(
             lambda: f"{store.manifest_fingerprint(store.sequence_dir(sequences_root(), name))}:{continue_from}"
@@ -466,18 +466,12 @@ _CLIP_STRENGTH_INPUTS = ("strength_clip", "clip_weight", "clip_str")
 
 def _seam_lora_fingerprint(seam_lora_strength=0.0):
     """Return a deterministic off-sentinel when seam_lora_strength <= 0, or stamp the bundled seam LoRA file."""
-    if seam_lora_strength is None or continuity_resolution.is_link(seam_lora_strength):
-        fp = disk_cache.weight_fingerprint_for_path(continuity_resolution.seam_lora_path())
-        return ("seam_lora", continuity_resolution.seam_lora_filename(), fp)
-    if isinstance(seam_lora_strength, bool):
-        raise TypeError("seam_lora_strength must be a number")
-    strength = float(seam_lora_strength)
-    if not math.isfinite(strength):
-        return float("nan")
-    if strength <= 0.0:
-        return ("seam_lora", "off")
-    fp = disk_cache.weight_fingerprint_for_path(continuity_resolution.seam_lora_path())
-    return ("seam_lora", continuity_resolution.seam_lora_filename(), fp)
+    return disk_cache.bundled_weight_fingerprint(
+        "seam_lora",
+        continuity_resolution.seam_lora_path,
+        continuity_resolution.seam_lora_filename,
+        seam_lora_strength,
+    )
 
 
 def _is_lora_stack_link_key(key: str) -> bool:
@@ -651,7 +645,7 @@ class H3C_ContinuationModel(io.ComfyNode):
 
     @classmethod
     def fingerprint_inputs(cls, seam_lora_strength=0.0, **kwargs):
-        return validation.safe_fingerprint(_seam_lora_fingerprint, seam_lora_strength)
+        return _seam_lora_fingerprint(seam_lora_strength)
 
     @classmethod
     def execute(cls, model, segment, continuation_model=None,
@@ -1017,8 +1011,9 @@ class H3C_SaveSegment(io.ComfyNode):
         )
 
     @classmethod
-    def check_lazy_status(cls, segment, latent, fps, write_full_video, crf, images=_UNCONNECTED, audio=_UNCONNECTED,
-                          description="", color_space="sRGB", codec="H.264", guide_frames=_UNCONNECTED):
+    def check_lazy_status(cls, segment=None, latent=None, fps=None, write_full_video=None, crf=None,
+                          images=_UNCONNECTED, audio=_UNCONNECTED, description="", color_space="sRGB",
+                          codec="H.264", guide_frames=_UNCONNECTED, **kwargs):
         """Request only connected, unevaluated lazy inputs required by this run.
 
         ComfyUI passes `None` for connected-but-unevaluated lazy inputs and omits unconnected optional inputs.

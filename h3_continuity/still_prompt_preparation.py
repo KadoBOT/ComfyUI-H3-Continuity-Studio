@@ -549,6 +549,7 @@ def _context(document, parsed, index, target, context, shots, style, frames):
     shot = dict(number=selected['number'], text=_visual(selected['text']), start_frame=frames.get(chosen, 0),
                 end_frame=min(later) if later else played - (0 if carried else 1))
     ids = [item['id'] for item in document['boxes']]
+    scope = story_bible.track_scope(parsed)
     bible = document.get('bible') or {'entities': []}
     labels = set(re.findall(r'<Subject [1-9]\d*>', shot['text']))
     definitions = {label: text for label, (_, _, text) in story_bible.subject_lines(box['prompt']).items() if label in labels}
@@ -559,7 +560,8 @@ def _context(document, parsed, index, target, context, shots, style, frames):
     selected_ids.update(entity['id'] for entity in bible.get('entities', []) if entity.get('name', '') and
                         re.search(r'\b' + re.escape(entity['name']) + r'\b', shot['text'], re.I))
     entities = [dict(id=entity['id'], kind=entity['kind'], name=entity['name'],
-                     description=story_bible.wording(entity, ids, index), pictures=story_bible.pictures_at(entity, ids, index))
+                     description=story_bible.wording(entity, ids, index, scope=scope),
+                     pictures=story_bible.pictures_at(entity, ids, index, scope=scope))
                 for entity in bible.get('entities', []) if entity['id'] in selected_ids]
     visual = '\n'.join([document.get('prompt', ''), style, shot['text'], *definitions.values(),
                         *(entity['description'] for entity in entities)])

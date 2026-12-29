@@ -20,7 +20,7 @@ import aiohttp
 import folder_paths
 from PIL import Image, ImageOps
 
-from . import llm, project_store, story_backend, story_keys, studio_db
+from . import llm, project_store, story_backend, story_keys, story_vram, studio_db
 
 _log = logging.getLogger(__name__)
 
@@ -302,7 +302,7 @@ async def handle(body):
             if current_source != source:
                 text = ""
                 raise ValueError("The image changed while it was being described; try again.")
-        except (llm.ChatError, ValueError, OSError) as error:
+        except (llm.ChatError, story_vram.TurnInterruptedError, ValueError, OSError) as error:
             notes.append(f"Could not describe the image: {error}")
         finally:
             if temp_copy and os.path.exists(temp_copy):
@@ -376,10 +376,11 @@ async def gpu_turn(candidates, free_vram):
     from . import story_vram
     local = free_vram and any(story_vram.on_this_pc(url) for url, _, _, _ in candidates)
     comfy, identity = story_vram.Comfy(), "description-" + secrets.token_urlsafe(12)
+    turn = None
     try:
         if local:
-            await story_vram.take_turn(comfy, identity, lambda message: None)
-        yield local
+            turn = await story_vram.take_turn(comfy, identity, lambda message: None)
+        yield local, turn
     finally:
         if local:
             story_vram.end_turn(comfy, identity)
@@ -876,7 +877,9 @@ async def describe_continuity(
     """Extract structured camera-invariant continuity facts + conflicting preamble phrases from ready sources.
 
     Tries external `H3C_Story` vision providers first, then falls back to local ComfyUI `TextGenerateV2`
-    with an installed `qwen3.5_*` VL model. Always returns `{'facts': str, 'conflicting_phrases': list[str]}`.
+    with an installed `qwen3.5_*` VL model. Returns `{'facts': str, 'conflicting_phrases': list[str]}`
+    except when the active `H3C_StoryTurn` is interrupted, in which case `story_vram.TurnInterruptedError`
+    propagates immediately without trying fallbacks.
     """
     if not sources or not has_continuity_vision(workflow):
         return _empty_continuity()
@@ -977,7 +980,7 @@ async def describe_continuity(
                     )
                     candidates = []
 
-        from . import story_vram, story_writer
+        from . import story_writer
 
         async with GENERATING:
             if story_writer.WRITER_JOBS.busy():
@@ -994,21 +997,36 @@ async def describe_continuity(
                     {'label': f'<Picture {i}>', 'url': await asyncio.to_thread(_bytes_picture_url, raw)}
                     for i, raw in enumerate(png_list, 1)
                 ]
-                async with gpu_turn(candidates, free_vram) as local:
+                async with gpu_turn(candidates, free_vram) as turn_info:
+                    if isinstance(turn_info, tuple):
+                        local, turn = turn_info
+                    else:
+                        local, turn = bool(turn_info), None
                     for url, model, key, thinking in candidates:
+                        if story_vram.is_turn_interrupted(turn):
+                            raise story_vram.TurnInterruptedError()
                         is_local_candidate = bool(local and story_vram.on_this_pc(url))
-                        if is_local_candidate:
-                            host = story_keys.host_of(url).lower()
-                            resident = story_vram.get_resident()
-                            if resident is not None and (resident.host != host or resident.model != model):
-                                await story_vram.release_if_needed(
-                                    force=True,
-                                    reason="switching local vision model",
-                                )
-                            story_vram.enter_active_local_ai()
-                        reply, reached = '', True
+                        entered_active = False
+                        clear_gen = story_vram.resident_clear_generation()
+                        reply, reached = '', False
                         try:
-                            reply = await llm.complete(
+                            if is_local_candidate:
+                                host = story_keys.host_of(url).lower()
+                                resident = story_vram.get_resident()
+                                if resident is not None and (resident.host != host or resident.model != model):
+                                    await story_vram.release_if_needed(
+                                        force=True,
+                                        reason="switching local vision model",
+                                    )
+                                    if story_vram.is_turn_interrupted(turn):
+                                        raise story_vram.TurnInterruptedError()
+                                clear_gen = story_vram.resident_clear_generation()
+                                story_vram.enter_active_local_ai()
+                                entered_active = True
+                            if story_vram.is_turn_interrupted(turn):
+                                raise story_vram.TurnInterruptedError()
+                            reached = True
+                            coro = llm.complete(
                                 url,
                                 model,
                                 [
@@ -1022,14 +1040,23 @@ async def describe_continuity(
                                 key=key,
                                 thinking=thinking,
                             )
+                            if is_local_candidate:
+                                reply = await story_vram.run_with_turn(turn, coro)
+                            else:
+                                reply = await coro
                         except (llm.ChatError, ValueError, OSError) as error:
                             if isinstance(error, llm.ChatError) and (error.refuses_pictures or not error.reached):
                                 reached = False
+                            elif not isinstance(error, llm.ChatError):
+                                reached = False
+                            if is_local_candidate and story_vram.is_turn_interrupted(turn):
+                                raise story_vram.TurnInterruptedError() from None
                         finally:
                             if is_local_candidate:
                                 if reached:
-                                    story_vram.mark_resident(url, model, key)
-                                story_vram.exit_active_local_ai()
+                                    story_vram.mark_resident_if_unreleased(url, model, key, clear_gen=clear_gen)
+                                if entered_active:
+                                    story_vram.exit_active_local_ai()
                         parsed = _parse_continuity_reply(reply, scope=scope)
                         if parsed['facts'] or parsed['conflicting_phrases']:
                             encoded = _cache_result(parsed)
@@ -1095,6 +1122,8 @@ async def describe_continuity(
                     return parsed
 
         return _empty_continuity()
+    except story_vram.TurnInterruptedError:
+        raise
     except Exception:
         _log.exception("Unexpected error during continuity image description.")
         return _empty_continuity()
