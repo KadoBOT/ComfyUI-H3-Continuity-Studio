@@ -1428,13 +1428,29 @@ def _resolve_chain_settings(
             continue
         raw_val = inputs[key]
         if raw_val is None:
+            if key == "audio_context_frames":
+                settings["audio_context_frames"] = None
             continue
         try:
             resolved, _ = timeline_prepare.scalar(raw_val, prompt, "settings." + key)
-        except ValueError:
+        except (ValueError, TypeError, KeyError, AttributeError):
+            if key == "audio_context_frames":
+                settings["audio_context_frames"] = None
             continue
-        if resolved is not None:
-            settings[key] = resolved
+        if resolved is None:
+            if key == "audio_context_frames":
+                settings["audio_context_frames"] = None
+            continue
+        settings[key] = resolved
+
+    if "audio_context_frames" in settings and settings["audio_context_frames"] is not None:
+        acf = settings["audio_context_frames"]
+        if isinstance(acf, str) and acf.strip().isdigit():
+            acf = int(acf.strip())
+        if _is_int(acf) and acf >= 0:
+            settings["audio_context_frames"] = acf
+        else:
+            settings["audio_context_frames"] = None
 
     if "context_frames" in settings:
         ctx = settings["context_frames"]
@@ -1980,18 +1996,37 @@ class StudioBatchRunner:
             )
 
     def _cancel_draft_task(self, sequence: str) -> asyncio.Task | None:
-        """Signal cancellation on any active draft build task for `sequence` and remove it from tracking."""
+        """Signal cancellation on any active draft build task for `sequence`.
+
+        Leaves active entries in `self._draft_tasks` until `task.done()` so concurrent
+        `resume_batch`, `create_batch`, `_schedule_draft_video_build`, or `close()`
+        calls still observe and await the in-flight worker thread.
+        """
         if not sequence:
             return None
-        entry = self._draft_tasks.pop(sequence, None)
+        entry = self._draft_tasks.get(sequence)
         if entry is None:
             return None
         task, cancel_event = entry
         cancel_event.set()
         if task.done():
+            self._draft_tasks.pop(sequence, None)
             return None
         task.cancel()
         return task
+
+    @staticmethod
+    async def _await_draft_task_shielded(task: asyncio.Task) -> None:
+        """Await `task` via `asyncio.shield` until it finishes without forwarding cancellation."""
+        while not task.done():
+            try:
+                await asyncio.shield(task)
+            except asyncio.CancelledError:
+                if task.done():
+                    break
+                raise
+            except Exception:
+                break
 
     def _schedule_draft_video_build(
         self,
@@ -2050,12 +2085,21 @@ class StudioBatchRunner:
         prev_task: asyncio.Task | None = None,
     ) -> None:
         """Run timeline_node.request_video_build(quality='draft') outside runner and sequence locks."""
+        from . import takes, timeline_node
+
         try:
-            if prev_task is not None and not prev_task.done():
-                try:
-                    await prev_task
-                except (asyncio.CancelledError, Exception):
-                    pass
+            if prev_task is not None:
+                cur_task = asyncio.current_task()
+                while not prev_task.done():
+                    try:
+                        await asyncio.shield(prev_task)
+                    except asyncio.CancelledError:
+                        if not prev_task.done() or (cur_task is not None and cur_task.cancelling() > 0):
+                            cancel_event.set()
+                        if prev_task.done():
+                            break
+                    except Exception:
+                        break
             if self._closing or cancel_event.is_set():
                 return
             timeline_doc = base_timeline
@@ -2082,28 +2126,37 @@ class StudioBatchRunner:
                 "settings": dict(settings),
                 "quality": "draft",
             }
-            from . import timeline_node
 
             thread_future = asyncio.ensure_future(
                 asyncio.to_thread(
                     timeline_node.request_video_build,
                     body,
-                    cancelled=cancel_event.is_set,
+                    cancelled=cancel_event,
                 )
             )
-            try:
-                result = await asyncio.shield(thread_future)
-            except asyncio.CancelledError:
-                cancel_event.set()
-                await asyncio.gather(thread_future, return_exceptions=True)
-                raise
+            cancelled_exc: asyncio.CancelledError | None = None
+            while not thread_future.done():
+                try:
+                    await asyncio.shield(thread_future)
+                except asyncio.CancelledError as exc:
+                    cancel_event.set()
+                    cancelled_exc = exc
+                except Exception:
+                    if cancelled_exc is not None:
+                        break
+                    raise
+            if cancelled_exc is not None:
+                if not thread_future.cancelled():
+                    thread_future.exception()
+                raise cancelled_exc
+            result = thread_future.result()
             if isinstance(result, dict) and not result.get("ok"):
                 logger.debug(
                     "studio_batches: background draft video build for %r returned error: %s",
                     sequence,
                     result.get("error"),
                 )
-        except asyncio.CancelledError:
+        except (asyncio.CancelledError, takes.RequestCancelled):
             cancel_event.set()
             return
         except Exception:
@@ -2583,16 +2636,21 @@ class StudioBatchRunner:
                 await task
             except asyncio.CancelledError:
                 pass
-        draft_entries = list(self._draft_tasks.values())
-        self._draft_tasks.clear()
-        bg_tasks: list[asyncio.Task] = []
-        for bg, cancel_event in draft_entries:
-            cancel_event.set()
-            if not bg.done():
-                bg.cancel()
-                bg_tasks.append(bg)
-        if bg_tasks:
-            await asyncio.gather(*bg_tasks, return_exceptions=True)
+        while True:
+            draft_entries = list(self._draft_tasks.items())
+            bg_tasks: list[asyncio.Task] = []
+            for seq, entry in draft_entries:
+                bg, cancel_event = entry
+                cancel_event.set()
+                if bg.done():
+                    if self._draft_tasks.get(seq) is entry:
+                        self._draft_tasks.pop(seq, None)
+                else:
+                    bg.cancel()
+                    bg_tasks.append(bg)
+            if not bg_tasks:
+                break
+            await asyncio.gather(*(asyncio.shield(bg) for bg in bg_tasks), return_exceptions=True)
 
     async def recover_on_startup(self) -> list[dict[str, Any]]:
         """Pause all unfinished running/queued batches on boot without submitting any prompts."""
@@ -2707,6 +2765,14 @@ class StudioBatchRunner:
             timeline_node=normalized["timeline_node"],
             prepared=prepared0,
         )
+
+        # Cancel and await any in-flight draft build for this sequence outside self._lock
+        # before inserting and queuing GPU work for the new batch.
+        while True:
+            draft_to_await = self._cancel_draft_task(normalized["sequence"])
+            if draft_to_await is None:
+                break
+            await self._await_draft_task_shielded(draft_to_await)
 
         record = {
             "id": batch_id,
@@ -3046,7 +3112,7 @@ class StudioBatchRunner:
                     self._emit_updated(summary, step_completed=False)
                     self._wake.set()
                     return summary
-            await asyncio.gather(draft_to_await, return_exceptions=True)
+            await self._await_draft_task_shielded(draft_to_await)
 
     async def cancel_batch(self, batch_id: str) -> dict[str, Any]:
         async with self._lock:
@@ -3156,6 +3222,11 @@ class StudioBatchRunner:
                 )
                 self._clear_batch_runtime_state(batch_id)
                 self._emit_updated(summary, step_completed=False)
+                completed_steps = int(summary.get("completed_steps") or 0)
+                if completed_steps > 0:
+                    full_batch = await self._load_full_batch(active)
+                    if full_batch is not None:
+                        self._schedule_draft_video_build(full_batch, completed_steps=completed_steps)
                 return True, True
 
             nxt = await asyncio.to_thread(get_batch, batch_id, include_graph=True)
@@ -3439,6 +3510,7 @@ class StudioBatchRunner:
                     if stashed is not None:
                         await self._write_back_step_mutation(full_batch, stashed[1])
                     self._emit_updated(summary, step_completed=True)
+                    self._schedule_draft_video_build(full_batch, completed_steps=completed_steps)
                     return True
 
                 advance_updates: dict[str, Any] = {
@@ -3495,6 +3567,7 @@ class StudioBatchRunner:
                 },
             )
             self._emit_updated(summary, step_completed=False)
+            self._schedule_draft_video_build(full_batch)
             return True
 
         if full_batch["cancel_requested"]:
@@ -3579,6 +3652,7 @@ class StudioBatchRunner:
                 },
             )
             self._emit_updated(summary, step_completed=False)
+            self._schedule_draft_video_build(batch)
             return True
 
         if batch["cancel_requested"]:
@@ -3710,6 +3784,7 @@ class StudioBatchRunner:
                     )
                     self._clear_batch_runtime_state(batch_id)
                     self._emit_updated(summary, step_completed=False)
+                    self._schedule_draft_video_build(batch)
                     return True
 
                 if skipped_box_ids:
