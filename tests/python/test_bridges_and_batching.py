@@ -1175,6 +1175,204 @@ class FixRound1RegressionsTest(unittest.TestCase):
             self.assertEqual(vae_fb.encode_calls, 1)
             self.assertTrue(torch.allclose(edge_v_fb, torch.full_like(edge_v_fb, 0.88)))
 
+    def test_spatial_mask_edge_patch_skips_fast_path_2_and_invalidates_edge_digest(self):
+        from PIL import Image
+        import folder_paths
+
+        seg_a = _write_segment(
+            self.folder, "seg_001", coded(90, 0, SIZE), 0.1,
+            created="2026-11-30T01:00:00", index=1, box_id="a", seed_offset=1.0,
+        )
+        seg_b = _write_segment(
+            self.folder, "seg_002", coded(90, 1, SIZE), 0.2,
+            created="2026-11-30T01:01:00", index=2, box_id="b", seed_offset=2.0,
+        )
+        p_before_entry = _write_segment(
+            self.folder,
+            nodes.patch_stem("p_before"),
+            coded(90, 2, SIZE),
+            0.4,
+            created="2026-11-30T01:06:00",
+            box_id="a",
+            patch_id="p_before",
+            base_take=seg_a["created"],
+            seed_offset=9.0,
+        )
+        p_after_entry = _write_segment(
+            self.folder,
+            nodes.patch_stem("p_after"),
+            coded(90, 2, SIZE),
+            0.45,
+            created="2026-11-30T01:07:00",
+            box_id="b",
+            patch_id="p_after",
+            base_take=seg_b["created"],
+            seed_offset=10.0,
+        )
+        manifest = {
+            "version": 1,
+            "segments": [seg_a, seg_b],
+            "bridges": [],
+            "patches": [p_before_entry, p_after_entry],
+        }
+        store.write_manifest(self.folder, manifest)
+
+        mask_out = os.path.join(self.folder, "_mask_out")
+        mask_dir = os.path.join(mask_out, "h3_previews")
+        os.makedirs(mask_dir, exist_ok=True)
+        base_mask_path = os.path.join(mask_dir, "edge_mask_base.png")
+        kf_mask_path = os.path.join(mask_dir, "edge_mask_kf.png")
+        Image.new("L", (SIZE, SIZE), 255).save(base_mask_path)
+        Image.new("L", (SIZE, SIZE), 128).save(kf_mask_path)
+        base_file = {"filename": "edge_mask_base.png", "subfolder": "h3_previews", "type": "output"}
+        kf_file = {"filename": "edge_mask_kf.png", "subfolder": "h3_previews", "type": "output"}
+
+        sm_before = {
+            "file": base_file,
+            "feather_px": 4,
+            "dilation_px": 2,
+            "invert": False,
+            "keyframes": [
+                {"frame": 51, "tx": 0, "ty": 0, "sx": 1, "sy": 1, "rot_deg": 0, "file": kf_file},
+            ],
+        }
+        sm_after = {
+            "file": base_file,
+            "feather_px": 4,
+            "dilation_px": 2,
+            "invert": False,
+            "keyframes": [
+                {"frame": 10, "tx": 0, "ty": 0, "sx": 1, "sy": 1, "rot_deg": 0, "file": kf_file},
+            ],
+        }
+        patch_before_unmasked = {
+            "id": "p_before",
+            "kind": "ai_chunk",
+            "in_frame": 34,
+            "out_frame": 90,
+            "fade_in": 0,
+            "fade_out": 0,
+            "audio_mode": "keep_original",
+            "prompt": "Brighter sky.",
+        }
+        patch_after_unmasked = {
+            "id": "p_after",
+            "kind": "ai_chunk",
+            "in_frame": 0,
+            "out_frame": 51,
+            "fade_in": 0,
+            "fade_out": 0,
+            "audio_mode": "keep_original",
+            "prompt": "Brighter intro.",
+        }
+
+        with mock.patch.object(folder_paths, "get_directory_by_type", side_effect=lambda t: mask_out), \
+                mock.patch.object(folder_paths, "get_output_directory", return_value=mask_out):
+            # 1. Both "before" and "after" edges with ai_chunk and keyframe_chunk spatial_mask skip Fast Path 2
+            for kind in ("ai_chunk", "keyframe_chunk"):
+                p_b = {**patch_before_unmasked, "kind": kind, "spatial_mask": copy.deepcopy(sm_before)}
+                p_a = {**patch_after_unmasked, "kind": kind, "spatial_mask": copy.deepcopy(sm_after)}
+                if kind == "keyframe_chunk":
+                    p_b["guide_frame"] = 51
+                    p_a["guide_frame"] = 10
+                tl = rules.parse(json.dumps(document(
+                    [
+                        box("a", 90, "First.", cut=True, patches=[p_b]),
+                        box("b", 90, "Second.", cut=True, patches=[p_a]),
+                    ],
+                    bridges=[{"before": "b", "frames": 29, "seed": 55, "prompt": "Bridge."}],
+                    requires=[patches.FEATURE],
+                )))
+                for idx, side in ((0, "before"), (1, "after")):
+                    with self.assertRaisesRegex(
+                        ValueError,
+                        f"connect vae to extract off-grid or composited bridge edge from clip {idx + 1}",
+                    ):
+                        timeline_node._resolve_bridge_edge(
+                            self.folder, tl, manifest, idx, 39, side, SIZE, SIZE, True, None, None
+                        )
+                    vae = FakeVideoVAE(fill=0.73)
+                    with mock.patch.object(stacks, "ensure_clip_stack", wraps=stacks.ensure_clip_stack) as spy_stack:
+                        edge_v, _, used_edited = timeline_node._resolve_bridge_edge(
+                            self.folder, tl, manifest, idx, 39, side, SIZE, SIZE, True, vae, None
+                        )
+                    self.assertEqual(spy_stack.call_count, 1)
+                    self.assertEqual(vae.encode_calls, 1)
+                    self.assertTrue(used_edited)
+                    self.assertTrue(torch.allclose(edge_v, torch.full_like(edge_v, 0.73)))
+
+            # 2. bridges.edge_digest preserves exact legacy digest when spatial_mask is None
+            tl_unmasked = rules.parse(json.dumps(document(
+                [
+                    box("a", 90, "First.", cut=True, patches=[patch_before_unmasked]),
+                    box("b", 90, "Second.", cut=True),
+                ],
+                bridges=[{"before": "b", "frames": 29, "seed": 55, "prompt": "Bridge."}],
+                requires=[patches.FEATURE],
+            )))
+            d_unmasked = bridges.edge_digest(self.folder, tl_unmasked, 0, seg_a, "before", manifest)
+            legacy_payload = {
+                "side": "before",
+                "box": "a",
+                "base_created": seg_a["created"],
+                "base_stem": seg_a["stem"],
+                "base_latent": store.latent_stamp(self.folder, seg_a),
+                "base_video": None,
+                "trim_in": 0,
+                "trim_end": 90,
+                "base_frames": 90,
+                "visible": 90,
+                "freeze": None,
+                "source_take": None,
+                "patches": [{
+                    "id": "p_before",
+                    "kind": "ai_chunk",
+                    "in_frame": 34,
+                    "out_frame": 90,
+                    "fade_in": 0,
+                    "fade_out": 0,
+                    "audio_mode": "keep_original",
+                    "gain_db": None,
+                    "source_take": None,
+                    "created": p_before_entry["created"],
+                }],
+                "layers": None,
+            }
+            self.assertEqual(d_unmasked, rules._digest(legacy_payload))
+
+            # 3. Editing mask settings or overwriting base/keyframe PNG files invalidates bridges.edge_digest
+            def _edge_digest_for(sm):
+                tl_m = rules.parse(json.dumps(document(
+                    [
+                        box("a", 90, "First.", cut=True, patches=[{**patch_before_unmasked, "spatial_mask": sm}]),
+                        box("b", 90, "Second.", cut=True),
+                    ],
+                    bridges=[{"before": "b", "frames": 29, "seed": 55, "prompt": "Bridge."}],
+                    requires=[patches.FEATURE],
+                )))
+                return bridges.edge_digest(self.folder, tl_m, 0, seg_a, "before", manifest)
+
+            d_masked = _edge_digest_for(copy.deepcopy(sm_before))
+            self.assertNotEqual(d_masked, d_unmasked)
+            self.assertNotEqual(_edge_digest_for({**copy.deepcopy(sm_before), "feather_px": 10}), d_masked)
+            self.assertNotEqual(_edge_digest_for({**copy.deepcopy(sm_before), "dilation_px": 6}), d_masked)
+            self.assertNotEqual(_edge_digest_for({**copy.deepcopy(sm_before), "invert": True}), d_masked)
+            sm_kf_changed = copy.deepcopy(sm_before)
+            sm_kf_changed["keyframes"][0]["tx"] = 8.0
+            self.assertNotEqual(_edge_digest_for(sm_kf_changed), d_masked)
+
+            st_before = os.stat(base_mask_path)
+            Image.new("L", (SIZE, SIZE), 64).save(base_mask_path)
+            os.utime(base_mask_path, ns=(st_before.st_atime_ns, st_before.st_mtime_ns + 1_000_000_000))
+            d_after_base_png = _edge_digest_for(copy.deepcopy(sm_before))
+            self.assertNotEqual(d_after_base_png, d_masked)
+
+            st_kf_before = os.stat(kf_mask_path)
+            Image.new("L", (SIZE, SIZE), 32).save(kf_mask_path)
+            os.utime(kf_mask_path, ns=(st_kf_before.st_atime_ns, st_kf_before.st_mtime_ns + 1_000_000_000))
+            d_after_kf_png = _edge_digest_for(copy.deepcopy(sm_before))
+            self.assertNotEqual(d_after_kf_png, d_after_base_png)
+
 
 if __name__ == "__main__":
     unittest.main()
