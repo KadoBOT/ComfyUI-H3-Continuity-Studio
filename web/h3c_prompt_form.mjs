@@ -11,19 +11,6 @@ import {setAccessibleLabel,setText,syncChildren} from './h3c_dom.mjs?v=59dbfd6fe
 import {bindTablist} from './h3c_a11y.mjs?v=86429c164546';
 import {formatTriggerWordsNotice} from './h3c_timeline_sockets.mjs?v=8f12e076c7cb';
 import {PROMPT_MODE_LABELS, formatUserError} from './h3c_copy.mjs?v=fd024fecd04d';
-import {createAsyncResource, renderAsyncStatus, runAsyncAction} from './h3c_async.mjs?v=9ef6072a2be3';
-import {
-  BUILTIN_PROMPT_PRESETS,
-  PRESET_CATEGORIES,
-  applyPresetToLegacyPrompt,
-  applyPresetToSpec,
-  deletePromptPreset,
-  extractPresetFieldsFromClip,
-  fetchPromptPresets,
-  filterPresets,
-  presetFieldBadges,
-  savePromptPreset,
-} from './h3c_prompt_presets.mjs?v=0ba9bc7cd86a';
 
 let nextPromptFormId = 0;
 const el=(tag,cls,text)=>{const node=document.createElement(tag);if(cls)node.className=cls;if(text!==undefined)node.textContent=text;return node;};
@@ -108,34 +95,6 @@ const style=()=>{
 .h3pf-warn-pill:hover{background:rgba(240,180,90,.22);border-color:rgba(240,180,90,.75)}
 .h3pf-chain-link{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:8px;padding:6px 8px;border:1px dashed #343c4c;border-radius:5px;font-size:12px;color:#aeb9cc}
 .h3pf-chain-link>span{margin-right:auto}
-.h3pf-presets-bar{position:relative;display:flex;align-items:center;gap:6px;margin:0 0 8px;min-width:0}
-.h3pf-presets-trigger{flex:1 1 auto;min-width:0;display:inline-flex;align-items:center;justify-content:space-between;gap:6px;padding:5px 9px;border:1px solid #3c4b66;border-radius:6px;background:#181c23;color:#e2e8f4;font-size:12px;font-weight:500;cursor:pointer;text-align:left}
-.h3pf-presets-trigger:hover{background:#212733;border-color:#5b7bb0}
-.h3pf-presets-trigger[aria-expanded=true]{border-color:#6ca0ff;background:#1f2735}
-.h3pf-presets-trigger-label{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.h3pf-presets-save-btn{flex:none;white-space:nowrap}
-.h3pf-presets-popover{position:absolute;left:0;right:0;top:calc(100% + 4px);z-index:40;display:flex;flex-direction:column;gap:8px;padding:10px;border:1px solid #3c4352;border-radius:8px;background:#1e222b;box-shadow:0 12px 28px rgba(0,0,0,.55)}
-.h3pf-presets-search{width:100%;box-sizing:border-box;padding:6px 9px;border:1px solid #343b4a;border-radius:6px;background:#11141a;color:#e4e8f2;font-size:12px}
-.h3pf-presets-search:focus{outline:none;border-color:#6ca0ff}
-.h3pf-presets-tabs{display:flex;align-items:center;gap:4px;padding-bottom:6px;border-bottom:1px solid #2d3340}
-.h3pf-presets-tab{padding:3px 9px;border:1px solid transparent;border-radius:5px;background:transparent;color:#a7b2c6;font-size:11px;font-weight:500;cursor:pointer}
-.h3pf-presets-tab:hover{color:#e2e8f4;background:#272d3a}
-.h3pf-presets-tab[aria-pressed=true]{background:#4d8eff;color:#051d47;font-weight:600}
-.h3pf-presets-list{display:flex;flex-direction:column;gap:5px;max-height:220px;overflow-y:auto}
-.h3pf-preset-row{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 8px;border:1px solid #2e3442;border-radius:6px;background:#171b22}
-.h3pf-preset-row:hover{border-color:#444f66}
-.h3pf-preset-info{min-width:0;flex:1 1 auto;display:flex;flex-direction:column;gap:3px}
-.h3pf-preset-title{font-size:12px;font-weight:600;color:#e5eaf5;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.h3pf-preset-badge{display:inline-flex;align-items:center;align-self:flex-start;padding:1px 6px;border-radius:4px;border:1px solid #353c4c;background:#12151b;color:#aeb8cc;font-size:10px;font-weight:500}
-.h3pf-preset-actions{display:inline-flex;align-items:center;gap:4px;flex:none}
-.h3pf-preset-empty{margin:4px 0;font-size:12px;color:#9ba6b8}
-.h3pf-preset-save-form{display:flex;flex-direction:column;gap:7px}
-.h3pf-preset-save-form label{display:flex;flex-direction:column;gap:3px;font-size:11px;color:#b8c2d4}
-.h3pf-preset-save-form input[type=text],.h3pf-preset-save-form select{width:100%;box-sizing:border-box;padding:5px 8px;border:1px solid #343b4a;border-radius:5px;background:#11141a;color:#e4e8f2;font-size:12px}
-.h3pf-preset-checks{display:flex;flex-wrap:wrap;gap:8px}
-.h3pf-preset-checks label{flex-direction:row;align-items:center;gap:4px;font-size:11px;color:#d0d8e8;cursor:pointer}
-.h3pf-preset-save-actions{display:flex;align-items:center;justify-content:flex-end;gap:6px;margin-top:2px}
-.h3pf-preset-status{margin:0;font-size:11px;color:#f3b0a8}
 `;document.head.append(node);
 };
 
@@ -148,20 +107,6 @@ export class PromptFormPanel {
     this.cameraPicker=null;this._pickerCtx=null;this._tabsScrollLeft=0;this._tabsResizeObserver=null;this._suppressAcFocusKey=null;
     this._conversionNotice=null;this._warningsEl=null;this._warningsSig='';
     this._shell=null;this._panelKey=null;this._pooling=false;this._lastCues=[];this._currentKeys=[];
-    this._presets=BUILTIN_PROMPT_PRESETS.map(p=>({...p,fields:{...p.fields}}));
-    this._presetsLoaded=false;this._presetsLoading=false;this._presetsOpen=false;this._presetsMode='browse';
-    this._presetsScope='all';this._presetsQuery='';this._presetsError='';this._lastPresetTitle='';
-    this._deletingPresetIds=new Set();
-    this._presetsErrorKind=null;
-    this._savingPreset=false;
-    this._presetsResource=createAsyncResource({
-      isAvailable:()=>Boolean(this._presetFetch()),
-      fallbackError:'Could not load workspace presets.',
-      load:async ()=>{
-        const fetchImpl=this._presetFetch();
-        return fetchPromptPresets(fetchImpl);
-      },
-    });
   }
   _isStructured(video=this.editor.video?.()) {
     return Boolean(video?.prompt_spec&&typeof video.prompt_spec==='object');
@@ -386,8 +331,8 @@ export class PromptFormPanel {
     this.message='Finish or discard the unsaved field before leaving this clip.';this.render();return false;
   }
   discardDrafts(message=''){this.cameraPicker?.close?.();this.assist.reset();this.drafts.clear();this.newRows=[];this.newShot=false;this.message=message;this.render();}
-  destroy(){this._unbindPresetsOutsideClick?.();this._presetsOpen=false;this._presetsLoading=false;this._presetsError='';this._presetsErrorKind=null;this._savingPreset=false;this._presetsResource?.reset?.();this._presetsListSig='';this._tabsResizeObserver?.disconnect?.();this._tabsResizeObserver=null;this._sectionTabs?.destroy?.();this._sectionTabs=null;this._sectionTabsKey=null;this._resetPanel();this._shell=null;}
-  dispose(){this.cameraPicker?.destroy?.();this.cameraPicker=null;this.assist.dispose();this.destroy();this._presetsResource?.destroy?.();}
+  destroy(){this._tabsResizeObserver?.disconnect?.();this._tabsResizeObserver=null;this._sectionTabs?.destroy?.();this._sectionTabs=null;this._sectionTabsKey=null;this._resetPanel();this._shell=null;}
+  dispose(){this.cameraPicker?.destroy?.();this.cameraPicker=null;this.assist.dispose();this.destroy();}
   _resetPanel(){
     for(const mark of this.marks)mark.destroy();
     this.marks=[];
@@ -458,12 +403,11 @@ export class PromptFormPanel {
       }
     },{passive:false});
     tabsWrap.append(prevTabs,tabs,nextTabs);
-    // In the fieldset's legend so a read-only Timeline, which disables the fieldset, can still browse sections, presets, and details.
+    // In the fieldset's legend so a read-only Timeline, which disables the fieldset, can still browse sections and details.
     const legend=el('legend');
-    const presetsBar=this._buildPresetsBar();
     const advanced=new SwitchSection('Advanced',{onToggle:on=>this.toggleAdvanced(on,this._lastCues)});
     advanced.body.hidden=true;advanced.head.dataset.key='Advanced';
-    legend.append(presetsBar.root,advanced.root,tabsWrap);
+    legend.append(advanced.root,tabsWrap);
 
     const triggerNotice=el('div','h3pf-trigger-notice');
     triggerNotice.setAttribute('role','note');
@@ -526,427 +470,14 @@ export class PromptFormPanel {
       this._tabsResizeObserver.observe(tabs);
     }
     this._shell={
-      legend,presetsBar,advanced,tabsWrap,tabs,prevTabs,nextTabs,syncTabScroll,tabPool:new Map(),
+      legend,advanced,tabsWrap,tabs,prevTabs,nextTabs,syncTabScroll,tabPool:new Map(),
       triggerNotice,triggerLead,triggerSource,triggerTokensPrefix,triggerTokens,triggerTokensSuffix,triggerTail,triggerSig:'',
       legacyBanner,convertBtn,aiBtn,noticeEl,noticeText,advPeekEl,panel,
     };
     return this._shell;
   }
-  _presetFetch() {
-    return this.editor?.host?.promptPresetFetch ?? null;
-  }
-  async _refreshPresets({force=false}={}) {
-    if(this._presetsLoading)return;
-    if(this._presetsLoaded&&!force)return;
-    const fetchImpl=this._presetFetch();
-    if(!fetchImpl){
-      this._presetsResource.reset();
-      this._presetsLoaded=true;
-      this._presetsLoading=false;
-      this._presetsError='';
-      this._presetsErrorKind=null;
-      this._renderPresetsPopover();
-      return;
-    }
-    this._presetsLoading=true;
-    this._presetsError='';
-    this._presetsErrorKind=null;
-    this._renderPresetsPopover();
-    const pending=this._presetsResource.load(undefined,{force:true});
-    const reqGen=this._presetsResource.generation;
-    try {
-      const data=await pending;
-      if(!this._presetsResource.isCurrent(reqGen))return;
-      if(this._presetsResource.status==='error') {
-        this._presetsError=this._presetsResource.errorMessage||'Could not load workspace presets.';
-        this._presetsErrorKind='load';
-      } else {
-        if(Array.isArray(data?.presets)) {
-          this._presets=data.presets;
-        }
-        this._presetsLoaded=true;
-        this._presetsError='';
-        this._presetsErrorKind=null;
-      }
-    } finally {
-      if(this._presetsResource.isCurrent(reqGen)) {
-        this._presetsLoading=false;
-        this._renderPresetsPopover();
-      }
-    }
-  }
-  _buildPresetsBar() {
-    const root=el('div','h3pf-presets-bar');
-    const trigger=el('button','h3pf-presets-trigger');
-    trigger.type='button';
-    trigger.setAttribute('aria-haspopup','dialog');
-    trigger.setAttribute('aria-expanded','false');
-    const triggerLabel=el('span','h3pf-presets-trigger-label','Presets');
-    const triggerChevron=el('span','h3pf-presets-chevron','▾');
-    triggerChevron.setAttribute('aria-hidden','true');
-    trigger.append(triggerLabel,triggerChevron);
-    trigger.addEventListener('click',()=>{
-      if(this._presetsOpen&&this._presetsMode==='browse') {
-        this._closePresetsPopover();
-      } else {
-        this._openPresetsPopover('browse');
-      }
-    });
-
-    const saveBtn=button('Save as preset',()=>{
-      if(this.editor?.readOnly?.length)return;
-      if(this._presetsOpen&&this._presetsMode==='save') {
-        this._closePresetsPopover();
-      } else {
-        this._openPresetsPopover('save');
-      }
-    });
-    saveBtn.classList.add('h3pf-presets-save-btn');
-    saveBtn.title='Save active style, lighting, framing, and camera settings as a reusable workspace preset';
-
-    const popover=el('div','h3pf-presets-popover');
-    popover.setAttribute('role','dialog');
-    popover.setAttribute('aria-label','Prompt presets');
-    popover.hidden=true;
-    root.addEventListener('keydown',event=>{
-      if(this._presetsOpen&&event.key==='Escape'){
-        event.preventDefault?.();
-        event.stopPropagation?.();
-        this._closePresetsPopover();
-        trigger.focus?.();
-      }
-    });
-
-    const browseWrap=el('div','h3pf-presets-browse');
-    const searchInput=el('input','h3pf-presets-search');
-    searchInput.type='text';
-    searchInput.placeholder='Search presets...';
-    searchInput.setAttribute('aria-label','Search presets');
-    searchInput.addEventListener('input',()=>{
-      this._presetsQuery=searchInput.value;
-      this._renderPresetsList();
-    });
-
-    const scopeTabs=el('div','h3pf-presets-tabs');
-    const scopeBtns=new Map();
-    for(const [scopeKey,scopeLabel] of [['all','All'],['workspace','Workspace'],['builtin','Built-in']]) {
-      const tabBtn=el('button','h3pf-presets-tab',scopeLabel);
-      tabBtn.type='button';
-      tabBtn.dataset.scope=scopeKey;
-      tabBtn.setAttribute('aria-pressed',scopeKey==='all'?'true':'false');
-      tabBtn.addEventListener('click',()=>{
-        this._presetsScope=scopeKey;
-        this._renderPresetsPopover();
-      });
-      scopeBtns.set(scopeKey,tabBtn);
-      scopeTabs.append(tabBtn);
-    }
-
-    const listEl=el('div','h3pf-presets-list');
-    browseWrap.append(searchInput,scopeTabs,listEl);
-
-    const saveForm=el('div','h3pf-preset-save-form');
-    saveForm.hidden=true;
-    const titleLabel=el('label',null,'Preset name');
-    const titleInput=el('input');
-    titleInput.type='text';
-    titleInput.placeholder='e.g. Warm Golden Hour';
-    titleInput.setAttribute('aria-label','Preset name');
-    titleLabel.append(titleInput);
-
-    const catLabel=el('label',null,'Category');
-    const catSelect=el('select');
-    catSelect.setAttribute('aria-label','Preset category');
-    for(const cat of PRESET_CATEGORIES) {
-      const opt=el('option',null,cat.label);
-      opt.value=cat.value;
-      catSelect.append(opt);
-    }
-    catLabel.append(catSelect);
-
-    const descLabel=el('label',null,'Description (optional)');
-    const descInput=el('input');
-    descInput.type='text';
-    descInput.placeholder='Short note about this look';
-    descInput.setAttribute('aria-label','Preset description');
-    descLabel.append(descInput);
-
-    const checksWrap=el('div','h3pf-preset-checks');
-    const groupChecks=new Map();
-    for(const [gKey,gLabel] of [['style','Style'],['lighting','Lighting'],['camera_chain','Camera'],['composition','Framing']]) {
-      const lbl=el('label');
-      const chk=el('input');
-      chk.type='checkbox';
-      chk.checked=true;
-      lbl.append(chk,el('span',null,gLabel));
-      groupChecks.set(gKey,chk);
-      checksWrap.append(lbl);
-    }
-
-    const saveStatus=el('p','h3pf-preset-status','');
-    saveStatus.setAttribute('role','status');
-    saveStatus.hidden=true;
-
-    const saveActions=el('div','h3pf-preset-save-actions');
-    const cancelSaveBtn=button('Cancel',()=>this._closePresetsPopover());
-    const confirmSaveBtn=button('Save preset',()=>this._handleSavePreset());
-    confirmSaveBtn.classList.add('h3ct-primary');
-    saveActions.append(cancelSaveBtn,confirmSaveBtn);
-    saveForm.append(titleLabel,catLabel,descLabel,checksWrap,saveStatus,saveActions);
-
-    const statusEl=el('p','h3pf-preset-status','');
-    statusEl.hidden=true;
-
-    popover.append(browseWrap,saveForm,statusEl);
-    root.append(trigger,saveBtn,popover);
-    return {
-      root,trigger,triggerLabel,saveBtn,popover,browseWrap,searchInput,scopeBtns,listEl,
-      saveForm,titleInput,catSelect,descInput,groupChecks,saveStatus,confirmSaveBtn,cancelSaveBtn,statusEl,
-    };
-  }
-  _bindPresetsOutsideClick() {
-    if(this._presetsOutsideHandler||typeof document==='undefined'||typeof document.addEventListener!=='function')return;
-    this._presetsOutsideHandler=(event)=>{
-      if(!this._presetsOpen)return;
-      const bar=this._shell?.presetsBar;
-      if(!bar?.root)return;
-      if(typeof bar.root.contains==='function'&&bar.root.contains(event?.target))return;
-      this._closePresetsPopover();
-    };
-    document.addEventListener('pointerdown',this._presetsOutsideHandler,true);
-  }
-  _unbindPresetsOutsideClick() {
-    if(!this._presetsOutsideHandler)return;
-    if(typeof document!=='undefined'&&typeof document.removeEventListener==='function') {
-      document.removeEventListener('pointerdown',this._presetsOutsideHandler,true);
-    }
-    this._presetsOutsideHandler=null;
-  }
-  _openPresetsPopover(mode='browse') {
-    this._presetsOpen=true;
-    this._presetsMode=mode;
-    this._presetsError='';
-    this._presetsErrorKind=null;
-    this._bindPresetsOutsideClick();
-    if(mode==='save') {
-      const bar=this._shell?.presetsBar;
-      const video=this.editor.video?.();
-      const extracted=extractPresetFieldsFromClip(video,{shotIndex:0,tags:this.tags()});
-      if(bar) {
-        bar.titleInput.value='';
-        bar.descInput.value='';
-        bar.catSelect.value='look';
-        const hasAny=Object.keys(extracted).length>0;
-        for(const [gKey,chk] of bar.groupChecks.entries()) {
-          chk.checked=hasAny?Boolean(extracted[gKey]):true;
-        }
-        bar.saveStatus.setAttribute('role','status');
-        setText(bar.saveStatus,'');
-        bar.saveStatus.hidden=true;
-      }
-    }
-    this._refreshPresets({force:mode==='browse'});
-    this._renderPresetsPopover();
-    if(mode==='save') this._shell?.presetsBar?.titleInput?.focus?.();
-    else this._shell?.presetsBar?.searchInput?.focus?.();
-  }
-  _closePresetsPopover() {
-    this._presetsOpen=false;
-    this._presetsError='';
-    this._presetsErrorKind=null;
-    this._unbindPresetsOutsideClick();
-    this._renderPresetsPopover();
-  }
-  _renderPresetsPopover() {
-    const bar=this._shell?.presetsBar;
-    if(!bar)return;
-    const readOnly=Boolean(this.editor?.readOnly?.length);
-    setText(bar.triggerLabel,this._lastPresetTitle?`Presets: ${this._lastPresetTitle}`:'Presets');
-    bar.trigger.setAttribute('aria-expanded',String(this._presetsOpen));
-    bar.saveBtn.disabled=readOnly;
-    bar.popover.hidden=!this._presetsOpen;
-    if(!this._presetsOpen)return;
-
-    const isSave=this._presetsMode==='save'&&!readOnly;
-    bar.browseWrap.hidden=isSave;
-    bar.saveForm.hidden=!isSave;
-    bar.confirmSaveBtn.disabled=readOnly||Boolean(this._savingPreset);
-    if(!isSave&&this._presetsLoading) {
-      renderAsyncStatus(bar.statusEl,{message:'Loading presets…',showRetry:false});
-    } else if(!isSave&&this._presetsError) {
-      const isLoadError=this._presetsErrorKind==='load'&&this._presetsResource.status==='error';
-      renderAsyncStatus(bar.statusEl,{
-        message:this._presetsError,
-        showRetry:isLoadError,
-        role:this._presetsErrorKind==='delete'?'alert':'status',
-        onRetry:isLoadError?()=>this._refreshPresets({force:true}):null,
-      });
-    } else {
-      renderAsyncStatus(bar.statusEl,{message:''});
-    }
-
-    for(const [scopeKey,tabBtn] of bar.scopeBtns.entries()) {
-      tabBtn.setAttribute('aria-pressed',scopeKey===this._presetsScope?'true':'false');
-    }
-    if(!isSave)this._renderPresetsList();
-  }
-  _renderPresetsList() {
-    const bar=this._shell?.presetsBar;
-    if(!bar)return;
-    const readOnly=Boolean(this.editor?.readOnly?.length);
-    const items=filterPresets(this._presets,{q:this._presetsQuery,scope:this._presetsScope});
-    const deletingIds=[...this._deletingPresetIds].sort();
-    const sig=JSON.stringify([
-      readOnly,
-      Boolean(this._presetsLoading),
-      deletingIds,
-      items.map(p=>[p.id,p.title,p.description??'',Boolean(p.builtin),p.updated??0,p.fields??null,presetFieldBadges(p.fields)]),
-    ]);
-    if(sig===this._presetsListSig&&(bar.listEl.childNodes?.length??0)>0)return;
-    this._presetsListSig=sig;
-    bar.listEl.replaceChildren();
-    if(this._presetsLoading&&!items.length) {
-      const loadingEl=el('p','h3pf-preset-empty h3pf-preset-loading','Loading presets…');
-      loadingEl.setAttribute('aria-hidden','true');
-      bar.listEl.append(loadingEl);
-      return;
-    }
-    if(!items.length) {
-      bar.listEl.append(el('p','h3pf-preset-empty','No matching presets.'));
-      return;
-    }
-    for(const preset of items) {
-      const row=el('div','h3pf-preset-row');
-      row.dataset.presetId=preset.id;
-      const info=el('div','h3pf-preset-info');
-      const titleEl=el('span','h3pf-preset-title',preset.title);
-      if(preset.description)titleEl.title=preset.description;
-      const badgeEl=el('span','h3pf-preset-badge',presetFieldBadges(preset.fields));
-      info.append(titleEl,badgeEl);
-
-      const presetId=preset.id;
-      const livePreset=()=>this._presets.find(p=>p.id===presetId)||preset;
-      const actions=el('div','h3pf-preset-actions');
-      const applyBtn=button('Apply',()=>this.applyPreset(livePreset()));
-      applyBtn.disabled=readOnly;
-      applyBtn.title=readOnly?'Timeline is read-only':`Apply "${preset.title}" look fields to this clip`;
-      actions.append(applyBtn);
-
-      if(!preset.builtin) {
-        const deleting=this._deletingPresetIds.has(presetId);
-        const delBtn=button(deleting?'Deleting…':'Delete',()=>this._handleDeletePreset(livePreset(),delBtn));
-        delBtn.disabled=readOnly||deleting;
-        if(deleting)delBtn.setAttribute('aria-busy','true');
-        delBtn.title=readOnly?'Timeline is read-only':`Delete workspace preset "${preset.title}"`;
-        actions.append(delBtn);
-      }
-      row.append(info,actions);
-      bar.listEl.append(row);
-    }
-  }
-  applyPreset(preset,{shotIndex=0}={}) {
-    const video=this.editor.video?.();
-    if(!video||this.editor.readOnly?.length||!preset)return false;
-    if(!this.canLeave())return false;
-    let ok=false;
-    if(this._usesSpecMode(video)) {
-      const nextSpec=applyPresetToSpec(this._currentSpec(video),preset,{shotIndex});
-      ok=this._commitSpec(nextSpec,{structural:true})!==false;
-    } else {
-      const source=String(video.prompt??'');
-      const nextText=applyPresetToLegacyPrompt(source,preset,{shot:shotIndex+1,tags:this.tags()});
-      if(typeof this.editor.applyPrompt==='function') {
-        ok=this.editor.applyPrompt(source,nextText,{structural:true})!==false;
-      } else {
-        video.prompt=nextText;
-        this.editor.host?.undoStep?.();
-        this.editor.commit?.();
-        this.editor.host?.undoStep?.();
-        ok=true;
-      }
-    }
-    if(ok) {
-      this._lastPresetTitle=preset.title||'';
-      this._presetsOpen=false;
-      this._presetsError='';
-      this._presetsErrorKind=null;
-      this._unbindPresetsOutsideClick();
-      this.render();
-    }
-    return ok;
-  }
-  async _handleSavePreset() {
-    const bar=this._shell?.presetsBar;
-    const video=this.editor.video?.();
-    if(!bar||!video||this.editor.readOnly?.length||this._savingPreset)return false;
-    const title=bar.titleInput.value.trim();
-    if(!title) {
-      bar.saveStatus.setAttribute('role','alert');
-      setText(bar.saveStatus,'Enter a preset name.');
-      bar.saveStatus.hidden=false;
-      bar.titleInput.focus?.();
-      return false;
-    }
-    const include=[...bar.groupChecks.entries()].filter(([,chk])=>chk.checked).map(([k])=>k);
-    const fields=extractPresetFieldsFromClip(video,{shotIndex:0,tags:this.tags(),include});
-    if(!Object.keys(fields).length) {
-      bar.saveStatus.setAttribute('role','alert');
-      setText(bar.saveStatus,'Fill in at least one selected Style, Lighting, Camera, or Framing field on this clip first.');
-      bar.saveStatus.hidden=false;
-      return false;
-    }
-    const category=bar.catSelect.value||'look';
-    const description=bar.descInput.value.trim();
-    this._savingPreset=true;
-    bar.confirmSaveBtn.disabled=true;
-    bar.confirmSaveBtn.setAttribute?.('aria-busy','true');
-    bar.saveStatus.setAttribute('role','status');
-    setText(bar.saveStatus,'');
-    bar.saveStatus.hidden=true;
-    try {
-      const data=await savePromptPreset(this._presetFetch(),{title,category,description,fields});
-      const saved=data?.preset;
-      if(saved) {
-        this._presets=[saved,...this._presets.filter(p=>p.id!==saved.id)];
-        this._lastPresetTitle=saved.title;
-      }
-      this._presetsMode='browse';
-      this._presetsScope='all';
-      this._presetsError='';
-      this._presetsErrorKind=null;
-      this._renderPresetsPopover();
-      return true;
-    } catch (err) {
-      bar.saveStatus.setAttribute('role','alert');
-      setText(bar.saveStatus,formatUserError(err,'Could not save prompt preset.'));
-      bar.saveStatus.hidden=false;
-      return false;
-    } finally {
-      this._savingPreset=false;
-      bar.confirmSaveBtn.removeAttribute?.('aria-busy');
-      bar.confirmSaveBtn.disabled=Boolean(this.editor?.readOnly?.length);
-    }
-  }
-  async _handleDeletePreset(preset,buttonEl=null) {
-    if(!preset||preset.builtin||this.editor.readOnly?.length||this._deletingPresetIds.has(preset.id))return false;
-    return runAsyncAction({button:buttonEl,busyLabel:'Deleting…'},async ()=>{
-      this._deletingPresetIds.add(preset.id);
-      try {
-        await deletePromptPreset(this._presetFetch(),preset.id);
-        this._presets=this._presets.filter(p=>p.id!==preset.id);
-        if(this._lastPresetTitle===preset.title)this._lastPresetTitle='';
-        this._presetsError='';
-        this._presetsErrorKind=null;
-        return true;
-      } catch (err) {
-        this._presetsError=formatUserError(err,'Could not delete prompt preset.');
-        this._presetsErrorKind='delete';
-        return false;
-      } finally {
-        this._deletingPresetIds.delete(preset.id);
-        this._renderPresetsPopover();
-      }
-    });
+  applyPreset(preset,opts) {
+    return this.editor?.promptPresetsBar?.applyPreset?.(preset,opts)??false;
   }
   syncTriggerWords() {
     if(!this._shell)return false;
@@ -3094,11 +2625,6 @@ export class PromptFormPanel {
   render() {
     const video=this.editor.video?.();
     if(!video){this.destroy();this.cameraPicker?.close?.();this.assist.reset();return;}
-    if(this._presetsVideoId!==undefined&&this._presetsVideoId!==video.id) {
-      this._lastPresetTitle='';
-      if(this._presetsOpen)this._closePresetsPopover();
-    }
-    this._presetsVideoId=video.id;
     if(this.cameraPicker?.isOpen?.()&&(video.id!==this._pickerCtx?.videoId||this.editor.readOnly?.length)){this.cameraPicker.close();}
     if(!this._aiStatusRequested&&this.editor.host?.refreshTextAiStatus&&!this.editor.host?.aiSettingsChecked?.()){
       this._aiStatusRequested=true;this.editor.host.refreshTextAiStatus();
@@ -3201,7 +2727,6 @@ export class PromptFormPanel {
 
     this._syncWarningsBar(specMode&&this._isStructured(video)?spec:null);
     this.syncTriggerWords();
-    this._renderPresetsPopover();
     setText(this.note,this.message);
     const hasDrafts=this.hasDrafts();
     this.discardButton.hidden=!hasDrafts;

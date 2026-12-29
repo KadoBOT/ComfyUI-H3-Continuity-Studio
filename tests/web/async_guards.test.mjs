@@ -116,7 +116,7 @@ const {TimelineEditor} = await import('../../web/h3c_timeline_editor.mjs');
 const {ExpandedTimeline} = await import('../../web/h3c_expanded_timeline.mjs');
 const {SceneMapSection} = await import('../../web/h3c_scene_map_panel.mjs');
 const {SceneMapEditor} = await import('../../web/h3c_scene_map_editor.mjs');
-const {PromptFormPanel} = await import('../../web/h3c_prompt_form.mjs');
+const {PromptPresetsBar} = await import('../../web/h3c_prompt_presets_bar.mjs');
 
 test('Project panel buttons guard double-clicks and coordinate mutually exclusive mutations via shared lock', async () => {
   const studio = Object.create(Studio.prototype);
@@ -938,17 +938,17 @@ test('Prompt Presets shows loading state instead of empty flash, renders Retry o
     typed: () => {},
   };
 
-  const form = new PromptFormPanel(editor);
-  form.render();
-  const bar = form._shell.presetsBar;
+  const presetsBar = new PromptPresetsBar(editor);
+  presetsBar.render();
+  const bar = presetsBar.els;
 
   // Switch to workspace scope (empty before fetch) and open popover
-  form._presetsScope = 'workspace';
-  form._openPresetsPopover('browse');
+  presetsBar._scope = 'workspace';
+  presetsBar.open('browse');
 
   // While initial fetch is in flight: must show loading state and NOT flash "No matching presets."
   assert.equal(getCalls, 1);
-  assert.equal(form._presetsLoading, true);
+  assert.equal(presetsBar._loading, true);
   assert.doesNotMatch(bar.listEl.textContent, /No matching presets\./);
   assert.match(bar.listEl.textContent, /Loading presets…/);
   assert.equal(bar.statusEl.hidden, false);
@@ -961,7 +961,7 @@ test('Prompt Presets shows loading state instead of empty flash, renders Retry o
   await flush();
   await flush();
 
-  assert.equal(form._presetsLoading, false);
+  assert.equal(presetsBar._loading, false);
   assert.equal(bar.statusEl.hidden, false);
   const retryBtn = buttonNamed(bar.statusEl, 'Retry');
   assert.ok(retryBtn, 'Presets status bar should render a Retry button on fetch failure');
@@ -1336,7 +1336,7 @@ test('SceneMapSection cancels timer on disable, preserves newer pending key on s
   }
 });
 
-test('PromptFormPanel deduplicates loading live regions, guards save button during background render, hides browse error in save mode, separates delete errors, and resets on destroy()', async () => {
+test('PromptPresetsBar deduplicates loading live regions, guards save button during background render, hides browse error in save mode, separates delete errors, and resets on destroy()', async () => {
   const fetchGate = deferred();
   const saveGate = deferred();
   let getShouldFail = true;
@@ -1371,11 +1371,11 @@ test('PromptFormPanel deduplicates loading live regions, guards save button duri
     typed: () => {},
   };
 
-  const form = new PromptFormPanel(editor);
-  form.render();
-  const bar = form._shell.presetsBar;
-  form._presetsScope = 'workspace';
-  form._openPresetsPopover('browse');
+  const presetsBar = new PromptPresetsBar(editor);
+  presetsBar.render();
+  const bar = presetsBar.els;
+  presetsBar._scope = 'workspace';
+  presetsBar.open('browse');
 
   // 1. Only ONE role="status" live region inside popover while loading
   const statusRegions = findAll(bar.popover, (n) => n.getAttribute?.('role') === 'status' && !n.hidden && n.textContent.includes('Loading presets'));
@@ -1388,29 +1388,30 @@ test('PromptFormPanel deduplicates loading live regions, guards save button duri
   assert.ok(buttonNamed(bar.statusEl, 'Retry'));
 
   // 2. Switching to Save mode hides browse error in bar.statusEl
-  form._presetsMode = 'save';
-  form._renderPresetsPopover();
+  presetsBar._mode = 'save';
+  presetsBar._renderPopover();
   assert.equal(bar.statusEl.hidden, true, 'browse error must not appear in save mode');
 
-  // 3. Background _renderPresetsPopover() while _handleSavePreset() is in flight must NOT re-enable confirmSaveBtn
+  // 3. Background _renderPopover() while savePreset() is in flight must NOT re-enable confirmSaveBtn
   bar.titleInput.value = 'My Look';
-  const savePromise = form._handleSavePreset();
+  const savePromise = presetsBar.savePreset();
   assert.equal(bar.confirmSaveBtn.disabled, true);
-  form._renderPresetsPopover();
+  presetsBar._renderPopover();
   assert.equal(bar.confirmSaveBtn.disabled, true, 'background re-render must keep confirmSaveBtn disabled during save');
   saveGate.resolve();
   await savePromise;
 
   // 4. Delete error while _presetsResource.status === 'error' renders role="alert" WITHOUT a load Retry button
-  assert.equal(form._presetsResource.status, 'error');
-  await form._handleDeletePreset(workspacePreset);
+  assert.equal(presetsBar._presetsResource.status, 'error');
+  await presetsBar.deletePreset(workspacePreset);
   assert.equal(bar.statusEl.hidden, false);
   assert.equal(bar.statusEl.querySelector('.h3c-async-status-text')?.getAttribute('role'), 'alert');
   assert.throws(() => buttonNamed(bar.statusEl, 'Retry'), /no Retry button/);
 
-  // 5. destroy() resets _presetsResource and _presetsLoading
-  form._presetsLoading = true;
-  form.destroy();
-  assert.equal(form._presetsLoading, false);
-  assert.equal(form._presetsResource.status, 'idle');
+  // 5. destroy() resets _presetsResource and _loading
+  presetsBar._loading = true;
+  presetsBar.destroy();
+  assert.equal(presetsBar._loading, false);
+  assert.equal(presetsBar._presetsResource.status, 'idle');
+  assert.equal(presetsBar._presetsResource.destroyed, true);
 });
