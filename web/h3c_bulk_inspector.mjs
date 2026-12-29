@@ -5,7 +5,7 @@ import * as videoLayers from './h3c_layers.mjs?v=c579bc7e4b07';
 import * as tracks from './h3c_tracks.mjs?v=2beaad31d4e1';
 import { setText, syncChildren, ensureFocusStyle } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { ensureThemeStyle } from './h3c_theme.mjs?v=d91a967528b4';
-import { createModalFocusManager } from './h3c_focus_trap.mjs?v=a396242629cf';
+import { createModalFocusManager } from './h3c_focus_trap.mjs?v=b350e23a78be';
 import { FLF_REFMODS_COPY } from './h3c_copy.mjs?v=fd024fecd04d';
 
 const STYLE_ID = 'h3ct-bulk-style';

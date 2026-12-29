@@ -4,11 +4,12 @@ import * as tracks from './h3c_tracks.mjs?v=2beaad31d4e1';
 import {frameTargets, endpointGuide, endpointReference, applyFrameGuide} from './h3c_shot_preview.mjs?v=c579bc7e4b07';
 import {preparedStillPrompt} from './h3c_still_prompt_preparation.mjs?v=6cd6f4691384';
 import {acceptSceneAnchor} from './h3c_still_scene.mjs?v=0906bb5de9d7';
-import {preparationOf, requiredAssets} from './h3c_reference_preparation.mjs?v=014ff4935234';
+import {preparationOf, requiredAssets} from './h3c_reference_preparation.mjs?v=09b7247a63ab';
 import {decorateIcon, setIconLabel} from './h3c_icons.mjs?v=e91c97b6efd3';
 import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=d91a967528b4';
 import {createLiveAnnouncer} from './h3c_a11y.mjs?v=86429c164546';
+import {openAccessibleModalDialog} from './h3c_focus_trap.mjs?v=b350e23a78be';
 import {stageLabel, formatDuration, estimateRemainingMs, watchStatus} from './h3c_render_watch.mjs?v=e592a2b8749a';
 import {OPTIONAL_SOCKET_COPY, missingSocketFromError, unwiredSocketError} from './h3c_copy.mjs?v=fd024fecd04d';
 
@@ -399,8 +400,10 @@ export class StillBatchClient {
     writeState,
     undoStep,
     ready,
+    interruptPrompt = null,
     onChange = () => {},
     pollMs = 3000,
+    maxMissingReceiptPolls = 3,
   }) {
     Object.assign(this, {
       readState,
@@ -416,8 +419,10 @@ export class StillBatchClient {
       writeState,
       undoStep,
       ready,
+      interruptPrompt,
       onChange,
       pollMs,
+      maxMissingReceiptPolls: Math.max(1, Number.isFinite(Number(maxMissingReceiptPolls)) ? Math.floor(Number(maxMissingReceiptPolls)) : 3),
     });
     this.batch = null;
     this.lastOutcome = null;
@@ -445,12 +450,39 @@ export class StillBatchClient {
     }
   }
 
+  _requestInterrupt(batch, promptId) {
+    if (!batch || !promptId) return;
+    if (typeof this.interruptPrompt === 'function') {
+      batch._interruptingPromptIds ??= new Set();
+      if (!batch._interruptingPromptIds.has(promptId)) {
+        batch._interruptingPromptIds.add(promptId);
+        Promise.resolve()
+          .then(() => this.interruptPrompt(promptId))
+          .catch(() => {})
+          .finally(() => {
+            batch._interruptingPromptIds?.delete(promptId);
+            if (this.batch === batch && batch.currentPromptId === promptId) {
+              this.notifySettled(promptId);
+            }
+          });
+      }
+    } else {
+      this.notifySettled(promptId);
+    }
+  }
+
   cancel() {
     if (!this.batch) return this.lastOutcome;
     if (this.batch.state === 'paused') {
       return this._finish(this.batch, 'cancelled');
     }
-    this.stopAfterCurrent();
+    const batch = this.batch;
+    const promptId = batch.currentPromptId;
+    batch.stop = true;
+    if (promptId) {
+      this._requestInterrupt(batch, promptId);
+    }
+    this.onChange();
     return null;
   }
 
@@ -784,7 +816,7 @@ export class StillBatchClient {
       try {
         receipt = await this.generateStill(request);
       } catch (err) {
-        if (ctx !== this.context?.() || this.batch !== batch) {
+        if (ctx !== this.context?.() || this.batch !== batch || batch.stop) {
           outcomeState = 'stopped';
           break;
         }
@@ -796,9 +828,17 @@ export class StillBatchClient {
       }
       batch.currentPromptId = receipt?.prompt_id ?? null;
       this.onChange();
+      if (batch.stop && batch.currentPromptId && receipt && !TERMINAL_STATES.has(receipt.state)) {
+        this._requestInterrupt(batch, batch.currentPromptId);
+      }
 
+      let missingReceiptPolls = 0;
       while (receipt && !TERMINAL_STATES.has(receipt.state)) {
         if (receipt.state === 'unknown') {
+          if (batch.stop) {
+            outcomeState = 'stopped';
+            break;
+          }
           return this._pause(
             batch,
             item,
@@ -819,9 +859,30 @@ export class StillBatchClient {
         const latest = (this.readState().still_requests ?? []).find(
           (row) => row.prompt_id === receipt.prompt_id && (!receipt.request_id || row.request_id === receipt.request_id),
         );
-        if (latest) receipt = latest;
+        if (latest) {
+          receipt = latest;
+          missingReceiptPolls = 0;
+        } else {
+          missingReceiptPolls += 1;
+          if (missingReceiptPolls >= this.maxMissingReceiptPolls) {
+            if (batch.stop) {
+              outcomeState = 'stopped';
+              break;
+            }
+            return this._pause(
+              batch,
+              item,
+              'missing_receipt',
+              `${item.label} receipt disappeared before completion. Check ComfyUI history or retry this still.`,
+            );
+          }
+        }
       }
       if (ctx !== this.context?.() || this.batch !== batch) {
+        outcomeState = 'stopped';
+        break;
+      }
+      if (outcomeState === 'stopped' || (batch.stop && receipt?.state !== 'complete')) {
         outcomeState = 'stopped';
         break;
       }
@@ -950,18 +1011,6 @@ export class StillBatchControl {
     const dialog = this.dialog = el('dialog', 'h3csb-dialog');
     dialog.setAttribute('data-h3c-surface', '');
     dialog.setAttribute('aria-label', 'Batch generate stills');
-    dialog.addEventListener('keydown', (event) => {
-      event.stopPropagation();
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        this.close();
-      }
-    });
-    dialog.addEventListener('cancel', (event) => {
-      event.preventDefault();
-      event.stopPropagation();
-      this.close();
-    });
 
     const head = el('div', 'h3csb-head');
     this.closeTopButton = el('button', 'h3ct-button', 'Close');
@@ -1137,25 +1186,40 @@ export class StillBatchControl {
   open() {
     if (!this.host?.startStillBatch) return;
     ensureStyle();
-    if (!this.dialog.parentNode) {
-      const mount = (typeof document !== 'undefined' ? document.body : null) ?? this.root;
-      mount.append(this.dialog);
-    }
+    const mount = (typeof document !== 'undefined' ? document.body : null) ?? this.root;
     this.customSelection = false;
     this.selectedKeys = null;
     this.message = '';
     this.error = false;
     this.missingSocket = null;
-    this.dialog.showModal?.();
-    this.dialog.open = true;
     this.renderDialog();
+    if (!this._dialogController?.isOpen()) {
+      this._dialogController = openAccessibleModalDialog(this.dialog, {
+        mount,
+        initialFocus: () => this.closeTopButton,
+        fallbackFocus: () => this.button ?? this.root,
+        stopKeydownPropagation: true,
+        onClose: () => {
+          this._dialogController = null;
+          this._cleanupDialogState();
+        },
+      });
+    }
   }
 
-  close() {
+  _cleanupDialogState() {
     this.dialogAnnouncer?.clear?.();
     this._lastProgressAlert = '';
     this._lastDialogStatus = '';
-    if (this.dialog.open) {
+  }
+
+  close() {
+    this._cleanupDialogState();
+    const controller = this._dialogController;
+    this._dialogController = null;
+    if (controller) {
+      controller.close({restoreFocus: true});
+    } else if (this.dialog.open) {
       this.dialog.close?.();
       this.dialog.open = false;
     }

@@ -2,6 +2,7 @@
 import { decorateIcon, icon } from './h3c_icons.mjs?v=e91c97b6efd3';
 import { ensureFocusStyle, setAccessibleLabel } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { wireRadioGroup } from './h3c_a11y.mjs?v=86429c164546';
+import { openAccessibleModalDialog } from './h3c_focus_trap.mjs?v=b350e23a78be';
 
 const STYLE_ID = 'h3cp-style';
 const CSS = `
@@ -150,28 +151,22 @@ export function openImageLightbox({
   dialog.setAttribute('aria-label', title ? `${title} preview` : 'Image preview');
 
   let finished = false;
-  let shouldRestoreFocus = true;
+  let controller = null;
 
   const finish = () => {
     if (finished) return;
     finished = true;
-    dialog.remove?.();
     if (activeLightbox?.dialog === dialog) activeLightbox = null;
     onClose?.();
-    if (shouldRestoreFocus && opener && opener.isConnected !== false) {
-      opener.focus?.({ preventScroll: true });
-    }
   };
 
   const dismiss = ({ restoreFocus = true } = {}) => {
-    if (!restoreFocus) shouldRestoreFocus = false;
-    try {
-      if (typeof dialog.close === 'function') dialog.close();
-      else dialog.open = false;
-    } catch {
-      dialog.open = false;
+    if (controller) {
+      controller.close({ restoreFocus });
+    } else {
+      dialog.remove?.();
+      finish();
     }
-    finish();
   };
 
   const shell = el('div', 'h3cr-lightbox-shell');
@@ -216,33 +211,18 @@ export function openImageLightbox({
   shell.append(head, stage);
   dialog.append(shell);
 
-  dialog.addEventListener('click', (event) => {
-    if (event.target === dialog) dismiss();
-  });
-  dialog.addEventListener('keydown', (event) => {
-    event.stopPropagation?.();
-    if (event.key === 'Escape') {
-      event.preventDefault?.();
-      dismiss();
-    }
-  });
-  dialog.addEventListener('cancel', (event) => {
-    event.preventDefault?.();
-    event.stopPropagation?.();
-    dismiss();
-  });
-  dialog.addEventListener('close', () => finish());
-
-  const host = document.body ?? mount ?? document.head;
-  host.append(dialog);
+  const host = (typeof document !== 'undefined' ? document.body : null) ?? mount ?? (typeof document !== 'undefined' ? document.head : null);
   activeLightbox = { dialog, dismiss };
 
-  if (typeof dialog.showModal === 'function') {
-    try { dialog.showModal(); } catch { dialog.open = true; }
-  } else {
-    dialog.open = true;
-  }
-  closeBtn.focus?.({ preventScroll: true });
+  controller = openAccessibleModalDialog(dialog, {
+    mount: host,
+    previousFocus: opener,
+    initialFocus: closeBtn,
+    fallbackFocus: () => mount ?? (typeof document !== 'undefined' ? document.body : null),
+    stopKeydownPropagation: true,
+    removeOnClose: true,
+    onClose: () => finish(),
+  });
   return dialog;
 }
 
