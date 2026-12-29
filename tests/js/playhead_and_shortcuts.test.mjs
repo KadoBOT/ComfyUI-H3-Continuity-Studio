@@ -3437,11 +3437,34 @@ test('Grab Frame transport action: enables without In/Out range, supports access
       studio._onGrabFrameMenuOutside({ target: studio.root });
       assert.equal(studio.grabFrameMenu.hidden, true, 'pointerdown outside trigger and menu closes menu');
 
-      // Transport scroll dismisses open menu
+      // Transport scroll and timeline dock (.h3cx-track) vertical scroll dismiss open menu
       studio.openGrabFrameMenu();
       assert.equal(studio.grabFrameMenu.hidden, false);
       tr.root.dispatchEvent({ type: 'scroll' });
       assert.equal(studio.grabFrameMenu.hidden, true, '.h3c-transport scroll dismisses open menu');
+
+      const trackScrollListeners = new Set();
+      const origTrackAdd = studio.track.addEventListener.bind(studio.track);
+      const origTrackRemove = studio.track.removeEventListener.bind(studio.track);
+      studio.track.addEventListener = (type, fn, opts) => {
+        if (type === 'scroll') trackScrollListeners.add(fn);
+        return origTrackAdd(type, fn, opts);
+      };
+      studio.track.removeEventListener = (type, fn, opts) => {
+        if (type === 'scroll') trackScrollListeners.delete(fn);
+        return origTrackRemove(type, fn, opts);
+      };
+      try {
+        studio.openGrabFrameMenu();
+        assert.equal(studio.grabFrameMenu.hidden, false);
+        assert.equal(trackScrollListeners.size, 1, 'openGrabFrameMenu attaches passive scroll listener on .h3cx-track');
+        studio.track.dispatchEvent({ type: 'scroll' });
+        assert.equal(studio.grabFrameMenu.hidden, true, '.h3cx-track vertical scroll dismisses open menu');
+        assert.equal(trackScrollListeners.size, 0, 'closeGrabFrameMenu cleans up .h3cx-track scroll listener');
+      } finally {
+        studio.track.addEventListener = origTrackAdd;
+        studio.track.removeEventListener = origTrackRemove;
+      }
 
       // Window resize dismisses open menu and removes listener on close
       const origWinAdd = globalThis.window?.addEventListener;
@@ -3465,11 +3488,40 @@ test('Grab Frame transport action: enables without In/Out range, supports access
         }
       }
 
-      // applyTimelineMinimized dismisses open menu
+      // No-op studio.refresh() / applyTimelineMinimized() keeps open menu open; real minimize/expand/mobile-page transitions dismiss it
       studio.openGrabFrameMenu();
       assert.equal(studio.grabFrameMenu.hidden, false);
       studio.applyTimelineMinimized();
-      assert.equal(studio.grabFrameMenu.hidden, true, 'applyTimelineMinimized dismisses open menu');
+      assert.equal(studio.grabFrameMenu.hidden, false, 'no-op applyTimelineMinimized keeps open menu open');
+      studio.refresh();
+      assert.equal(studio.grabFrameMenu.hidden, false, 'routine no-op studio.refresh() keeps open Grab Frame menu open');
+
+      studio.layout.minimized = true;
+      studio.applyTimelineMinimized();
+      assert.equal(studio.grabFrameMenu.hidden, true, 'actual minimize transition dismisses open menu');
+      studio.layout.minimized = false;
+      studio.applyTimelineMinimized();
+
+      // Direct applyTimelineExpanded() transition dismisses open menu (while no-op keeps it open)
+      studio.openGrabFrameMenu();
+      studio.applyTimelineExpanded();
+      assert.equal(studio.grabFrameMenu.hidden, false, 'no-op applyTimelineExpanded keeps open menu open');
+      studio.layout.expanded = true;
+      studio.applyTimelineExpanded();
+      assert.equal(studio.grabFrameMenu.hidden, true, 'direct applyTimelineExpanded entering expanded mode dismisses open menu');
+      studio.openGrabFrameMenu();
+      studio.layout.expanded = false;
+      studio.applyTimelineExpanded();
+      assert.equal(studio.grabFrameMenu.hidden, true, 'direct applyTimelineExpanded exiting expanded mode dismisses open menu');
+
+      // Mobile page change dismisses open menu (while no-op same page keeps it open)
+      const prevMobilePage = studio.mobilePage;
+      studio.openGrabFrameMenu();
+      studio.setMobilePage(prevMobilePage);
+      assert.equal(studio.grabFrameMenu.hidden, false, 'no-op setMobilePage keeps open menu open');
+      studio.setMobilePage(prevMobilePage === 'clip' ? 'viewer' : 'clip');
+      assert.equal(studio.grabFrameMenu.hidden, true, 'setMobilePage change dismisses open menu');
+      studio.setMobilePage(prevMobilePage);
     } finally {
       grabBtn.getBoundingClientRect = origTriggerRect;
       studio.grabFrameMenu.getBoundingClientRect = origMenuRect;
@@ -3592,6 +3644,8 @@ test('Grab Frame transport action: enables without In/Out range, supports access
 
     // Download PNG via extractPatchFrame with trim_in (playhead=15, trim_in=10 => frame=25)
     // Verify _announceGrabStatus routes to statusToast and preserves active showActivity() banner
+    editor.setPlayhead(15);
+    studio.seekTimeline(15);
     studio.showActivity({ text: 'Still Batch running (2/5)…', onStop: () => {} });
     const dlFile = await studio.grabCurrentFrame({ mode: 'download' });
     assert.equal(dlFile.filename, 'grab_a_f25.png');
@@ -3898,7 +3952,7 @@ test('Grab Frame transport action: enables without In/Out range, supports access
     studio.root.hidden = false;
     studio.syncTransport();
 
-    // 8b) onProjectSwitched on the same host cancels in-flight grab and closes grabFrameMenu
+    // 8b) onProjectSwitched on the same host cancels in-flight grab, closes grabFrameMenu, and clears statusToast
     studio.openGrabFrameMenu();
     assert.equal(studio.grabFrameMenu.hidden, false);
     let resolveSwitch;
@@ -3906,13 +3960,18 @@ test('Grab Frame transport action: enables without In/Out range, supports access
     const picsBeforeSwitch = editor.state.pictures.length;
     const switchGrab = studio.grabCurrentFrame({ mode: 'stills' });
     assert.equal(studio._grabFrameBusy, true);
+    assert.equal(studio.statusToast.hidden, false, 'in-flight Save to Stills shows persistent statusToast');
+    assert.match(studio.statusToastText.textContent, /Saving frame to Stills/);
     studio.onProjectSwitched();
     assert.equal(studio.grabFrameMenu.hidden, true, 'onProjectSwitched must close grabFrameMenu');
     assert.equal(studio._grabFrameBusy, false, 'onProjectSwitched resets busy flag');
+    assert.equal(studio.statusToast.hidden, true, 'onProjectSwitched must hide in-flight statusToast');
+    assert.equal(studio.statusToastText.textContent, '', 'onProjectSwitched clears statusToast text');
     resolveSwitch({ ok: true, file: { filename: 'switched.png', subfolder: 'h3_previews', type: 'output' } });
     const switchResult = await switchGrab;
     assert.equal(switchResult, null, 'in-flight grab must bail cleanly when onProjectSwitched fires on same host');
     assert.equal(editor.state.pictures.length, picsBeforeSwitch, 'cancelled grab after project switch must not mutate new project state.pictures');
+    assert.equal(studio.statusToast.hidden, true, 'cancelled grab resolution must not re-show statusToast');
 
     // 8c) Re-checking editor.readOnly after await prevents writing to state.pictures if timeline becomes read-only mid-grab
     let resolveRo;

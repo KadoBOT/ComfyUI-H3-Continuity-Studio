@@ -2301,10 +2301,11 @@ export class Studio {
 
   applyTimelineMinimized() {
     if (!this.track || !this.root) return;
-    if (this.grabFrameMenu && !this.grabFrameMenu.hidden) {
+    const wasEffective = this.root.classList.contains('h3cx-timeline-hidden');
+    const effective = Boolean(this.layout?.minimized && !this.isTimelineExpanded() && !this.mobileMedia?.matches);
+    if ((effective || effective !== wasEffective) && this.grabFrameMenu && !this.grabFrameMenu.hidden) {
       this.closeGrabFrameMenu({ restoreFocus: false });
     }
-    const effective = Boolean(this.layout?.minimized && !this.isTimelineExpanded() && !this.mobileMedia?.matches);
     this.root.classList.toggle('h3cx-timeline-hidden', effective);
     this.track.hidden = effective;
     if (this.splitTrack) this.splitTrack.hidden = effective;
@@ -2350,6 +2351,9 @@ export class Studio {
     try {
       const wasEffective = this.root.classList.contains('h3cx-timeline-expanded');
       const effective = !forceCompact && Boolean(this.layout?.expanded && !this.focusPage && !this.mobileMedia?.matches);
+      if (effective !== wasEffective && this.grabFrameMenu && !this.grabFrameMenu.hidden) {
+        this.closeGrabFrameMenu({ restoreFocus: false });
+      }
       if (!effective && this._wheelZoomRaf && typeof cancelAnimationFrame === 'function') {
         cancelAnimationFrame(this._wheelZoomRaf);
         this._wheelZoomRaf = 0;
@@ -3339,6 +3343,7 @@ export class Studio {
     this.hidePersistenceErrorBanner();
     this.hideSyncNotice();
     this.hideErrorNotice();
+    this.hideStatusToast();
     this.hideActivity();
     this._resetLivePip?.();
     this.setScreen();
@@ -4151,7 +4156,12 @@ export class Studio {
   setMobilePage(page) {
     if (!['viewer','clip','references','timeline','more','focus'].includes(page)) return;
     const prevPage = this.mobilePage;
-    if (page !== this.mobilePage) this.focusedField = null;
+    if (page !== this.mobilePage) {
+      this.focusedField = null;
+      if (this.grabFrameMenu && !this.grabFrameMenu.hidden) {
+        this.closeGrabFrameMenu({ restoreFocus: false });
+      }
+    }
     if (this.mobileMedia?.matches && page === 'clip' && prevPage !== 'clip' && !this.inspector?.contains?.(document.activeElement)) {
       this._mobileDrawerReturnEl = captureFocusOrigin(document.activeElement) ?? this._mobileDrawerReturnEl ?? null;
     }
@@ -8735,6 +8745,7 @@ export class Studio {
     if (!this._onGrabFrameMenuDismiss) {
       this._onGrabFrameMenuDismiss = () => this.closeGrabFrameMenu({ restoreFocus: false });
       this.transport?.root?.addEventListener?.('scroll', this._onGrabFrameMenuDismiss, { passive: true });
+      this.track?.addEventListener?.('scroll', this._onGrabFrameMenuDismiss, { passive: true });
       globalThis.window?.addEventListener?.('resize', this._onGrabFrameMenuDismiss);
     }
   }
@@ -8746,6 +8757,7 @@ export class Studio {
     }
     if (this._onGrabFrameMenuDismiss) {
       this.transport?.root?.removeEventListener?.('scroll', this._onGrabFrameMenuDismiss);
+      this.track?.removeEventListener?.('scroll', this._onGrabFrameMenuDismiss);
       globalThis.window?.removeEventListener?.('resize', this._onGrabFrameMenuDismiss);
       this._onGrabFrameMenuDismiss = null;
     }
