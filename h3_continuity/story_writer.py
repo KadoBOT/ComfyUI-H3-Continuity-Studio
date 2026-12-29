@@ -36,6 +36,7 @@ from . import (
     story_templates,
     story_vram,
     timeline as rules,
+    visual_boxes as visual_boxes_mod,
 )
 from .prompt_guidance import SELF_CONTAINED
 from .timing import FPS
@@ -3743,9 +3744,185 @@ def _advanced_field_count(parsed_clip: dict | None) -> int:
     return _advanced_cue_count(parsed_clip.get("prompt") or "")
 
 
-def _needs_clip_retry(parsed_clip: dict | None, *, advanced: bool) -> str | None:
+def _prompt_spec_has_leaked_box_reference(spec: dict | None) -> bool:
+    if not isinstance(spec, dict):
+        return False
+    for item in spec.get("subject_definitions") or ():
+        if isinstance(item, dict) and visual_boxes_mod.has_leaked_box_reference(item.get("description") or ""):
+            return True
+    for key in ("summary", "style", "overall_soundscape", "non_diegetic_music"):
+        if visual_boxes_mod.has_leaked_box_reference(spec.get(key) or ""):
+            return True
+    for align in spec.get("alignment") or ():
+        if visual_boxes_mod.has_leaked_box_reference(align or ""):
+            return True
+    for ret in spec.get("retention_analysis") or ():
+        if isinstance(ret, dict) and (
+            visual_boxes_mod.has_leaked_box_reference(ret.get("detail") or "")
+            or visual_boxes_mod.has_leaked_box_reference(ret.get("scope") or "")
+        ):
+            return True
+    for shot in spec.get("shots") or ():
+        if not isinstance(shot, dict):
+            continue
+        if visual_boxes_mod.has_leaked_box_reference(shot.get("style") or ""):
+            return True
+        if visual_boxes_mod.has_leaked_box_reference(shot.get("scene_sound") or ""):
+            return True
+        for grp in ("composition", "subject_state", "camera_chain", "lighting", "continuity"):
+            obj = shot.get(grp)
+            if isinstance(obj, dict):
+                for k, v in obj.items():
+                    if k not in ("framing_id", "movement_id", "variant_id") and isinstance(v, str):
+                        if visual_boxes_mod.has_leaked_box_reference(v):
+                            return True
+        act = shot.get("action_chain")
+        if isinstance(act, dict):
+            for k in ("initial_state", "trigger", "primary_action", "displacement", "contact_or_reaction", "final_state"):
+                if visual_boxes_mod.has_leaked_box_reference(act.get(k) or ""):
+                    return True
+            for a in act.get("additional_actions") or ():
+                if visual_boxes_mod.has_leaked_box_reference(a or ""):
+                    return True
+        env = shot.get("environment_feedback")
+        if isinstance(env, dict):
+            if visual_boxes_mod.has_leaked_box_reference(env.get("physical_response") or ""):
+                return True
+            for eff in env.get("effects") or ():
+                if isinstance(eff, dict):
+                    for k in ("trigger", "effect", "motion", "response"):
+                        if visual_boxes_mod.has_leaked_box_reference(eff.get(k) or ""):
+                            return True
+        for dlg in shot.get("dialogue") or ():
+            if isinstance(dlg, dict):
+                for k in ("identity", "delivery", "text"):
+                    if visual_boxes_mod.has_leaked_box_reference(dlg.get(k) or ""):
+                        return True
+    return False
+
+
+def _strip_leaked_boxes_from_prompt_spec(spec: dict) -> tuple[dict, bool]:
+    """Strip leaked Stage box references from every text field in a `prompt_spec` v1 dict."""
+    working = prompt_spec.normalize_prompt_spec(spec)
+    changed = False
+
+    def _strip(text: str) -> str:
+        nonlocal changed
+        if not isinstance(text, str) or not text:
+            return text if isinstance(text, str) else ""
+        if visual_boxes_mod.has_leaked_box_reference(text):
+            cleaned = visual_boxes_mod.strip_leaked_box_references(text)
+            if cleaned != text:
+                changed = True
+            return cleaned
+        return text
+
+    for item in working["subject_definitions"]:
+        item["description"] = _strip(item.get("description") or "")
+    for key in ("summary", "style", "overall_soundscape", "non_diegetic_music"):
+        working[key] = _strip(working.get(key) or "")
+    working["alignment"] = [v for v in (_strip(a) for a in working.get("alignment") or ()) if v]
+    for ret in working["retention_analysis"]:
+        ret["detail"] = _strip(ret.get("detail") or "")
+        ret["scope"] = _strip(ret.get("scope") or "")
+    for shot in working["shots"]:
+        shot["style"] = _strip(shot.get("style") or "")
+        shot["scene_sound"] = _strip(shot.get("scene_sound") or "")
+        for grp in ("composition", "subject_state", "camera_chain", "lighting", "continuity"):
+            obj = shot.get(grp) or {}
+            for k, v in list(obj.items()):
+                if k in ("framing_id", "movement_id", "variant_id"):
+                    continue
+                if isinstance(v, str):
+                    obj[k] = _strip(v)
+        act = shot.get("action_chain") or {}
+        for k in ("initial_state", "trigger", "primary_action", "displacement", "contact_or_reaction", "final_state"):
+            act[k] = _strip(act.get(k) or "")
+        act["additional_actions"] = [v for v in (_strip(a) for a in act.get("additional_actions") or ()) if v]
+        env = shot.get("environment_feedback") or {}
+        env["physical_response"] = _strip(env.get("physical_response") or "")
+        for eff in env.get("effects") or ():
+            for k in ("trigger", "effect", "motion", "response"):
+                eff[k] = _strip(eff.get(k) or "")
+        for dlg in shot.get("dialogue") or ():
+            for k in ("identity", "delivery", "text"):
+                dlg[k] = _strip(dlg.get(k) or "")
+    return prompt_spec.normalize_prompt_spec(working), changed
+
+
+def _clip_has_leaked_box_reference(parsed_clip: dict | None) -> bool:
+    if not isinstance(parsed_clip, dict):
+        return False
+    if visual_boxes_mod.has_leaked_box_reference(parsed_clip.get("prompt") or ""):
+        return True
+    if _prompt_spec_has_leaked_box_reference(parsed_clip.get("prompt_spec")):
+        return True
+    return False
+
+
+def _shift_visual_boxes_for_chunk_media(
+    validated_boxes: list[dict],
+    *,
+    frame_offset: int,
+    start_frame: int,
+    end_frame: int,
+) -> list[dict]:
+    if not validated_boxes:
+        return []
+    if frame_offset == 0 and start_frame == 0 and all(
+        kf["frame"] < end_frame for box in validated_boxes for kf in box["keyframes"]
+    ):
+        return copy.deepcopy(validated_boxes)
+    if frame_offset == 0 and all(
+        start_frame <= kf["frame"] < end_frame for box in validated_boxes for kf in box["keyframes"]
+    ):
+        return copy.deepcopy(validated_boxes)
+    shifted = []
+    for box in validated_boxes:
+        kfs = []
+        seen_frames: set[int] = set()
+        for kf in box["keyframes"]:
+            f = max(start_frame, min(end_frame - 1, kf["frame"] - frame_offset))
+            if f in seen_frames:
+                continue
+            seen_frames.add(f)
+            kfs.append({
+                "frame": f,
+                "bbox": copy.deepcopy(kf.get("bbox")),
+                "visible": bool(kf.get("visible", True)),
+            })
+        if not any(kf["visible"] for kf in kfs):
+            first_vis = next((kf for kf in box["keyframes"] if kf.get("visible", True) and kf.get("bbox")), None)
+            if first_vis is not None:
+                kfs = [{
+                    "frame": max(start_frame, min(end_frame - 1, first_vis["frame"] - frame_offset)),
+                    "bbox": copy.deepcopy(first_vis["bbox"]),
+                    "visible": True,
+                }]
+        shifted.append({
+            "id": box["id"],
+            "intent": box["intent"],
+            "note": box["note"],
+            "keyframes": kfs,
+        })
+    return shifted
+
+
+def _needs_clip_retry(
+    parsed_clip: dict | None,
+    *,
+    advanced: bool,
+    check_leaked_boxes: bool = False,
+) -> str | None:
     if parsed_clip is None:
         return "Your previous reply was not valid JSON."
+    if check_leaked_boxes and _clip_has_leaked_box_reference(parsed_clip):
+        return (
+            "Your previous reply leaked Stage annotation box labels or coordinates (such as 'Box #1', "
+            "'bounding box', or '[x=...]'). MiniMax H3 NEVER sees the drawn boxes. Rewrite the complete "
+            "structured JSON clip replacing every box reference with natural scene-position and "
+            "cinematography descriptions."
+        )
     if not advanced:
         return None
     cues = _advanced_field_count(parsed_clip)
@@ -3772,6 +3949,8 @@ async def expand_clip(
     update_premise: bool = False,
     update_cast: bool = True,
     advanced: bool = False,
+    visual_boxes=None,
+    chunk_media_mode: str | None = None,
 ) -> dict:
     """Expand or revise a single clip into a complete, renderable MiniMax H3 prompt using live preceding track clips."""
     working = copy.deepcopy(timeline_dict if isinstance(timeline_dict, dict) else {"version": 1, "prompt": "", "boxes": []})
@@ -3784,8 +3963,55 @@ async def expand_clip(
 
     box = boxes[idx]
     notes = []
+    parsed = _parse_timeline_safe(working)
+
+    if chunk_media_mode is not None and str(chunk_media_mode).strip() != "":
+        story_backend._normalize_chunk_media_mode(chunk_media_mode)
+
+    validated_boxes: list[dict] = []
+    chunk_media: dict | None = None
+    req_mode: str | None = None
+    pre_route: dict | None = None
+
+    if visual_boxes is not None:
+        if isinstance(visual_boxes, list) and not visual_boxes:
+            validated_boxes = []
+        else:
+            def _resolve_active_media_sync():
+                with nodes.SEQUENCE_LOCK:
+                    seq_name, seq_folder, manifest = _resolve_sequence_folder(backend_ctx)
+                    cm, t_in, t_end, f_offset = _resolve_clip_active_display_media(
+                        seq_name, seq_folder, parsed, working, manifest, idx
+                    )
+                req, pre = _resolve_effective_media_route(
+                    backend_ctx,
+                    chunk_media_mode,
+                    has_chunk_media=cm is not None,
+                )
+                return cm, t_in, t_end, f_offset, req, pre
+
+            chunk_media, trim_in, trim_end, frame_offset, req_mode, pre_route = await asyncio.to_thread(
+                _resolve_active_media_sync
+            )
+            validated_boxes = visual_boxes_mod.validate_visual_boxes(
+                visual_boxes,
+                min_frame=trim_in,
+                max_frame=trim_end,
+                label="visual_boxes",
+            )
+            if chunk_media is not None and validated_boxes:
+                chunk_media["visual_boxes"] = _shift_visual_boxes_for_chunk_media(
+                    validated_boxes,
+                    frame_offset=frame_offset,
+                    start_frame=chunk_media["start_frame"],
+                    end_frame=chunk_media["end_frame"],
+                )
+
+    has_visual_boxes = bool(validated_boxes)
     clean_instruction = str(instruction or "").strip()
-    effective_force = bool(force or clean_instruction)
+    if not clean_instruction and any(b.get("note") for b in validated_boxes):
+        clean_instruction = "Apply the visual feedback indicated in the drawn boxes."
+    effective_force = bool(force or clean_instruction or has_visual_boxes)
     if not effective_force and box.get("prompt_origin") == "manual" and str(box.get("prompt") or "").strip():
         notes.append(f"Skipped clip {box_id} because its prompt was manually edited (pass force=True to overwrite).")
         return {
@@ -3810,7 +4036,6 @@ async def expand_clip(
         job.report(f"Revising clip {idx + 1}..." if clean_instruction else f"Writing clip {idx + 1}...", stage="expand", current=1, total=1)
 
     story = _story_meta(working)
-    parsed = _parse_timeline_safe(working)
     order = _track_order(working, idx, parsed=parsed)
     pos = order.index(idx) if idx in order else idx
 
@@ -3894,6 +4119,20 @@ async def expand_clip(
         system_parts.append(
             "Also return an updated 'premise' string reflecting the revised story direction so the Story Premise "
             "stays aligned with the user's change."
+        )
+    if has_visual_boxes:
+        system_parts.append(
+            "Visual feedback boxes (`#1`, `#2`, ...) drawn on the attached clip media are director annotations ONLY. "
+            "NEVER mention box numbers, 'Box #1', 'box 2', 'bounding box', 'red box', 'green box', or normalized "
+            "`[x=..., y=...]` coordinates anywhere in `prompt_spec`, `shots`, `summary`, `subject_definitions`, or "
+            "`prompt`. Always describe target regions in natural cinematography and scene-position terms."
+        )
+        system_parts.append(
+            "Foreground-clone Cast unbinding: When visual feedback flags an unwanted close or midground duplicate of a "
+            "character who is intended to appear only as a distant silhouette or background figure, omit that "
+            "character's close-up `@imageN` reference from `subject_definitions[*].sources` (or omit them from "
+            "`subject_definitions` and `cast`, describing only the small distant silhouette in `shots` without "
+            "close-readable facial or wardrobe detail) so MiniMax H3 does not spawn a second foreground clone."
         )
     if story["format"].strip():
         system_parts.append(f"Creative format / style guidance: {story['format'].strip()}")
@@ -4005,6 +4244,12 @@ async def expand_clip(
         clip_lines.append(f"Last frame reference: @{box['last']}")
     user_parts.append("\n".join(clip_lines))
 
+    if has_visual_boxes:
+        box_fps = int(chunk_media["fps"]) if isinstance(chunk_media, dict) and chunk_media.get("fps") else FPS
+        box_block = visual_boxes_mod.format_visual_boxes_prompt_block(validated_boxes, fps=box_fps)
+        if box_block:
+            user_parts.append(box_block)
+
     if next_idx is not None:
         next_box = boxes[next_idx]
         next_transition = (
@@ -4042,6 +4287,7 @@ async def expand_clip(
 
     min_max_length = ADVANCED_CLIP_MIN_MAX_LENGTH if advanced else STRUCTURED_CLIP_MIN_MAX_LENGTH
     user = "\n\n".join(user_parts)
+    media_route = {} if has_visual_boxes else None
     first_reply = await _call_backend(
         system,
         user,
@@ -4050,6 +4296,9 @@ async def expand_clip(
         response_format=response_format,
         min_max_length=min_max_length,
         seed_offset=0,
+        chunk_media=chunk_media,
+        chunk_media_mode=req_mode if has_visual_boxes else None,
+        media_route_out=media_route,
     )
     has_keyframe_anchor = bool(box.get("first") or box.get("last"))
     parsed_clip = _parse_clip_reply(
@@ -4061,7 +4310,11 @@ async def expand_clip(
     )
     used_prose_fallback = False
 
-    retry_reason = _needs_clip_retry(parsed_clip, advanced=advanced)
+    retry_reason = _needs_clip_retry(
+        parsed_clip,
+        advanced=advanced,
+        check_leaked_boxes=has_visual_boxes,
+    )
     if retry_reason is not None:
         retry_user = (
             user
@@ -4075,6 +4328,9 @@ async def expand_clip(
             response_format=response_format,
             min_max_length=min_max_length,
             seed_offset=1,
+            chunk_media=chunk_media,
+            chunk_media_mode=req_mode if has_visual_boxes else None,
+            media_route_out=media_route,
         )
         second_clip = _parse_clip_reply(
             retry_reply,
@@ -4083,10 +4339,13 @@ async def expand_clip(
             beat=beat_text,
             has_keyframe_anchor=has_keyframe_anchor,
         )
+
+        def _clip_rank(clip: dict) -> tuple:
+            clean = (not _clip_has_leaked_box_reference(clip)) if has_visual_boxes else True
+            return (clean, clip["structured"], _advanced_field_count(clip))
+
         if second_clip is not None and (
-            parsed_clip is None
-            or (second_clip["structured"], _advanced_field_count(second_clip))
-            >= (parsed_clip["structured"], _advanced_field_count(parsed_clip))
+            parsed_clip is None or _clip_rank(second_clip) >= _clip_rank(parsed_clip)
         ):
             parsed_clip = second_clip
         if parsed_clip is None:
@@ -4118,8 +4377,13 @@ async def expand_clip(
 
     allowed, shared = _allowed_slots(working, box, backend_ctx)
     sound_note = _sanitize_mentions(parsed_clip["sound_note"], allowed, shared, notes=[]) if parsed_clip["sound_note"] else ""
+    if has_visual_boxes and sound_note and visual_boxes_mod.has_leaked_box_reference(sound_note):
+        sound_note = visual_boxes_mod.strip_leaked_box_references(sound_note)
     effective_beat = parsed_clip.get("beat") or beat_text
+    if has_visual_boxes and effective_beat and visual_boxes_mod.has_leaked_box_reference(effective_beat):
+        effective_beat = visual_boxes_mod.strip_leaked_box_references(effective_beat)
     final_spec = None
+    stripped_box_leak = False
 
     if isinstance(parsed_clip.get("prompt_spec"), dict) and not used_prose_fallback:
         spec = _sanitize_prompt_spec_mentions(parsed_clip["prompt_spec"], allowed, shared, notes=notes)
@@ -4137,11 +4401,19 @@ async def expand_clip(
             beat=effective_beat,
             has_keyframe_anchor=has_keyframe_anchor,
         )
+        if has_visual_boxes:
+            spec, stripped_box_leak = _strip_leaked_boxes_from_prompt_spec(spec)
         final_spec = prompt_spec.validate_prompt_spec(spec)
         final_prompt = prompt_spec.compile_prompt_spec(final_spec)
+        if has_visual_boxes and visual_boxes_mod.has_leaked_box_reference(final_prompt):
+            final_prompt = visual_boxes_mod.strip_leaked_box_references(final_prompt)
+            stripped_box_leak = True
         box["prompt_spec"] = final_spec
     else:
         prompt_text = _sanitize_mentions(parsed_clip["prompt"], allowed, shared, notes=notes)
+        if has_visual_boxes and visual_boxes_mod.has_leaked_box_reference(prompt_text):
+            prompt_text = visual_boxes_mod.strip_leaked_box_references(prompt_text)
+            stripped_box_leak = True
         final_prompt, cast_map, schedule = _apply_cast_bindings(
             working,
             box,
@@ -4159,17 +4431,25 @@ async def expand_clip(
             beat=effective_beat,
             has_keyframe_anchor=has_keyframe_anchor,
         )
+        if has_visual_boxes and visual_boxes_mod.has_leaked_box_reference(final_prompt):
+            final_prompt = visual_boxes_mod.strip_leaked_box_references(final_prompt)
+            stripped_box_leak = True
         box.pop("prompt_spec", None)
+
+    if stripped_box_leak:
+        notes.append("Stripped residual Stage box reference(s) from the generated clip prompt.")
 
     _sync_structured_requires(working)
 
     ending_summary = parsed_clip["ending_summary"]
+    if has_visual_boxes and ending_summary and visual_boxes_mod.has_leaked_box_reference(ending_summary):
+        ending_summary = visual_boxes_mod.strip_leaked_box_references(ending_summary)
     box["prompt"] = final_prompt
     box["ending_summary"] = ending_summary
     box["story_outdated"] = False
     box["prompt_origin"] = "ai"
     if clean_instruction and parsed_clip.get("beat"):
-        box["beat"] = parsed_clip["beat"]
+        box["beat"] = effective_beat
     if update_premise and parsed_clip.get("premise"):
         story["premise"] = parsed_clip["premise"]
         working["story"] = story
@@ -4198,6 +4478,11 @@ async def expand_clip(
     }
     if final_spec is not None:
         result_payload["prompt_spec"] = final_spec
+    if has_visual_boxes:
+        final_media_route = dict(media_route) if media_route else dict(pre_route or {})
+        if chunk_media is None and pre_route is not None:
+            final_media_route = dict(pre_route)
+        result_payload["media_route"] = final_media_route
     return result_payload
 
 
@@ -4978,6 +5263,73 @@ def _resolve_clip_base_entry(
     return (folder, fallback) if fallback is not None else None
 
 
+def _resolve_clip_active_display_media(
+    seq_name: str | None,
+    seq_folder: str | None,
+    parsed,
+    working: dict,
+    manifest: dict | None,
+    idx: int,
+) -> tuple[dict | None, int, int, int]:
+    """Resolve active displayed media `(chunk_media, trim_in, trim_end, frame_offset)` for clip `idx`.
+
+    Prefers the active stacked composite video (`stack@<box_id>.mp4`) when `stacks` has a current
+    or buildable composite for `box_id`, and falls back to `_resolve_clip_base_entry`.
+    Returns `(None, trim_in, trim_end, 0)` when the clip has no rendered video on disk.
+    """
+    base_resolved = _resolve_clip_base_entry(seq_folder, parsed, working, manifest, idx)
+    base_entry = base_resolved[1] if base_resolved is not None else None
+    trim_in, trim_end, _base_frames, freeze = _box_trim_bounds(parsed, working, idx, base_entry)
+    if not seq_name or not seq_folder or base_resolved is None:
+        return None, trim_in, trim_end, 0
+
+    base_dir, main_entry = base_resolved
+    stack_entry = None
+    if parsed is not None and 0 <= idx < len(parsed.boxes):
+        active = stacks._active_patches(seq_folder, parsed, manifest, idx, main_entry)
+        has_visual_patches = any(
+            p.get("kind") in ("ai_chunk", "keyframe_chunk", "take") and pe is not None
+            for p, _, pe in active
+        )
+        clip_id = parsed.boxes[idx].id
+        has_layers = clip_id in parsed.layers and bool(stacks._takes(seq_folder, parsed, manifest, clip_id)[0])
+        if freeze is None or has_visual_patches or has_layers:
+            stack_entry = stacks._compose_clip(
+                seq_folder, parsed, manifest, idx, main_entry, base_dir, 16, True, make=False
+            )
+            if stack_entry is None and (has_visual_patches or has_layers):
+                try:
+                    built = stacks.ensure_clip_stack(seq_folder, parsed, manifest, idx, crf=16, partial=True)
+                except av.error.FFmpegError:
+                    built = None
+                if isinstance(built, dict) and built.get("stack") == clip_id:
+                    stack_entry = built
+
+    if stack_entry is not None:
+        vis = max(1, int(stack_entry.get("played") or stack_entry.get("frames") or max(1, trim_end - trim_in)))
+        cm = _build_chunk_media_spec(seq_name, seq_folder, (seq_folder, stack_entry), 0, vis)
+        if cm is not None:
+            return cm, trim_in, trim_end, trim_in
+
+    if isinstance(freeze, dict) and freeze.get("source_frame") is not None:
+        sf = max(0, int(freeze["source_frame"]))
+        cm = _build_chunk_media_spec(seq_name, seq_folder, base_resolved, sf, sf + 1)
+        return cm, trim_in, trim_end, 0
+
+    video = main_entry.get("video") if isinstance(main_entry.get("video"), dict) else {}
+    v_frames = video.get("frames")
+    v_fps = float(video.get("fps") or FPS)
+    max_24 = (
+        max(1, round(int(v_frames) * FPS / v_fps))
+        if type(v_frames) is int and v_frames > 0
+        else trim_end
+    )
+    range_start = max(0, min(trim_in, max_24 - 1))
+    range_end = max(range_start + 1, min(trim_end, max_24))
+    cm = _build_chunk_media_spec(seq_name, seq_folder, base_resolved, range_start, range_end)
+    return cm, range_start, range_end, 0
+
+
 def _relative_sequence_path(seq_folder: str, directory: str, filename: str) -> str | None:
     if not seq_folder or not directory or not filename:
         return None
@@ -5411,6 +5763,7 @@ async def draft_chunk_edit(
     current_prompt: str | None = None,
     context_frames: int = 39,
     chunk_media_mode: str | None = None,
+    visual_boxes=None,
     backend_ctx=None,
 ) -> dict:
     """Multi-turn AI Assist for editing a `[in_frame, out_frame)` chunk patch. Never queues GPU video generation."""
@@ -5485,9 +5838,30 @@ async def draft_chunk_edit(
             raise ValueError("history must be a list of conversation turns.")
         eff_history = history
 
+    if is_audio_patch:
+        if visual_boxes is not None and visual_boxes != []:
+            raise ValueError("visual_boxes are not supported on audio_patch.")
+        validated_boxes: list[dict] = []
+    else:
+        raw_boxes = patch.get("visual_boxes") if (visual_boxes is None and patch is not None) else visual_boxes
+        validated_boxes = (
+            visual_boxes_mod.validate_visual_boxes(
+                raw_boxes,
+                min_frame=eff_in,
+                max_frame=eff_out,
+                label="visual_boxes",
+            )
+            if raw_boxes is not None
+            else []
+        )
+
+    has_visual_boxes = bool(validated_boxes)
+    has_box_notes = any(bool(b.get("note")) for b in validated_boxes)
     clean_instruction = str(instruction or "").strip()
-    if not clean_instruction and not eff_history:
+    if not clean_instruction and not eff_history and not has_box_notes:
         raise ValueError("instruction is required.")
+    if not clean_instruction and not eff_history and has_box_notes:
+        clean_instruction = "Apply the visual feedback indicated in the drawn boxes."
 
     parsed = _parse_timeline_safe(working)
 
@@ -5497,6 +5871,8 @@ async def draft_chunk_edit(
             base_res = _resolve_clip_base_entry(seq_folder, parsed, working, manifest, idx)
             base_ent = base_res[1] if base_res is not None else None
             cm = _build_chunk_media_spec(seq_name, seq_folder, base_res, eff_in, eff_out)
+            if cm is not None and validated_boxes:
+                cm["visual_boxes"] = copy.deepcopy(validated_boxes)
         req, pre = _resolve_effective_media_route(
             backend_ctx,
             chunk_media_mode,
@@ -5579,6 +5955,15 @@ async def draft_chunk_edit(
             "Write natural visual prose in `prompt`, wrap any spoken dialogue in `<d>[Language] spoken words</d>`, "
             "and put a brief 1-sentence explanation of your edit and mode choices in `note`.",
         ]
+        if has_visual_boxes:
+            system_parts.append(
+                "Visual feedback boxes (`#1`, `#2`, ...) drawn on the attached chunk media are director annotations "
+                "ONLY. NEVER mention box numbers, 'Box #1', 'box 2', 'bounding box', 'red box', 'green box', or "
+                "normalized `[x=..., y=...]` coordinates in `prompt`. Always describe target regions in natural "
+                "scene-position terms. When removing an unwanted object inside a red Change box, you may recommend in "
+                "`note` (and set `loosen_ref: true`) locking pixels outside Change boxes and dropping `@chunk` so "
+                "`<Video 1>` does not re-draw the removed object."
+            )
     if story["format"].strip():
         system_parts.append(f"Creative format / style guidance: {story['format'].strip()}")
     if story["rules"].strip():
@@ -5634,6 +6019,12 @@ async def draft_chunk_edit(
         clip_lines.append(f"Current patch draft prompt:\n{eff_prompt}")
     user_parts.append("\n".join(clip_lines))
 
+    if has_visual_boxes:
+        box_fps = int(chunk_media["fps"]) if isinstance(chunk_media, dict) and chunk_media.get("fps") else FPS
+        box_block = visual_boxes_mod.format_visual_boxes_prompt_block(validated_boxes, fps=box_fps)
+        if box_block:
+            user_parts.append(box_block)
+
     history_block = _format_chunk_history(eff_history)
     if history_block:
         user_parts.append(history_block)
@@ -5663,9 +6054,22 @@ async def draft_chunk_edit(
         default_loosen_ref=default_loosen_ref,
     )
     used_prose_fallback = False
+    leaked_first = bool(
+        has_visual_boxes
+        and parsed_edit is not None
+        and visual_boxes_mod.has_leaked_box_reference(parsed_edit["prompt"])
+    )
 
-    if parsed_edit is None:
-        retry_user = user + f"\n\nPlease reply with ONLY a valid JSON object: {json_example}."
+    if parsed_edit is None or leaked_first:
+        if leaked_first:
+            retry_user = (
+                user
+                + "\n\nYour previous reply leaked Stage annotation box labels or coordinates (such as 'Box #1', "
+                "'bounding box', or '[x=...]'). MiniMax H3 NEVER sees the drawn boxes. Rewrite the JSON replacing "
+                f"every box reference with natural scene-position descriptions: {json_example}."
+            )
+        else:
+            retry_user = user + f"\n\nPlease reply with ONLY a valid JSON object: {json_example}."
         retry_reply = await _call_backend(
             system,
             retry_user,
@@ -5677,13 +6081,15 @@ async def draft_chunk_edit(
             chunk_media_mode=req_mode,
             media_route_out=media_route,
         )
-        parsed_edit = _parse_chunk_edit_reply(
+        second_edit = _parse_chunk_edit_reply(
             retry_reply,
             default_exit_mode=default_exit_mode,
             default_audio_mode=default_audio_mode,
             default_loosen_ref=default_loosen_ref,
         )
-        if parsed_edit is None:
+        if second_edit is not None:
+            parsed_edit = second_edit
+        elif parsed_edit is None:
             prose = _clean_prose(retry_reply) or _clean_prose(first_reply)
             if not prose or (prose.lstrip().startswith(("{", "[")) and isinstance(_extract_json(prose), (dict, list))):
                 raise ValueError(f"Model returned an unusable chunk edit reply for clip {clean_box_id}.")
@@ -5696,6 +6102,9 @@ async def draft_chunk_edit(
                 "note": "Model returned plain prose after retry; accepted directly as patch prompt.",
             }
 
+    if has_visual_boxes and visual_boxes_mod.has_leaked_box_reference(parsed_edit["prompt"]):
+        parsed_edit["prompt"] = visual_boxes_mod.strip_leaked_box_references(parsed_edit["prompt"])
+
     allowed, shared = _allowed_slots(working, box, backend_ctx)
     sanitize_notes = []
     max_ext_videos = rules.MAX_REF_VIDEOS if parsed_edit["loosen_ref"] else (rules.MAX_REF_VIDEOS - 1)
@@ -5706,6 +6115,8 @@ async def draft_chunk_edit(
         notes=sanitize_notes,
         max_videos=max_ext_videos,
     )
+    if has_visual_boxes and visual_boxes_mod.has_leaked_box_reference(final_prompt):
+        final_prompt = visual_boxes_mod.strip_leaked_box_references(final_prompt)
     note_parts = [parsed_edit["note"]] if parsed_edit["note"] else []
     note_parts.extend(sanitize_notes)
     final_note = " ".join(part for part in note_parts if part).strip()
@@ -6323,6 +6734,17 @@ class WriterJobs:
             update_premise = bool(body.get("update_premise", False))
             update_cast = bool(True if body.get("update_cast") is None else body.get("update_cast"))
             advanced = bool(body.get("advanced", False))
+            raw_visual_boxes = body.get("visual_boxes")
+            if raw_visual_boxes is not None:
+                if not isinstance(raw_visual_boxes, list):
+                    raise ValueError("visual_boxes must be a list")
+                if raw_visual_boxes:
+                    visual_boxes_mod.validate_visual_boxes(raw_visual_boxes, min_frame=0, label="visual_boxes")
+            raw_chunk_media_mode = body.get("chunk_media_mode")
+            if raw_chunk_media_mode is not None and str(raw_chunk_media_mode).strip() != "":
+                chunk_media_mode = story_backend._normalize_chunk_media_mode(raw_chunk_media_mode)
+            else:
+                chunk_media_mode = None
         except (ValueError, TypeError) as err:
             return {"ok": False, "error": str(err)}
         project_id = str(body.get("project_id") or "").strip()
@@ -6338,6 +6760,8 @@ class WriterJobs:
                 update_premise=update_premise,
                 update_cast=update_cast,
                 advanced=advanced,
+                visual_boxes=raw_visual_boxes,
+                chunk_media_mode=chunk_media_mode,
             ),
             request_id=body.get("request_id"),
             client=str(body.get("client") or ""),
