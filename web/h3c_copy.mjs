@@ -115,6 +115,77 @@ export const CONTINUOUS_EXPORT_COPY = Object.freeze({
   defaultError: 'Continuous Export failed. Try again or check the ComfyUI console for details.',
 });
 
+export const OPTIONAL_SOCKET_COPY = Object.freeze({
+  showSocketsLabel: 'Show sockets',
+  hideSocketsLabel: 'Hide sockets',
+  showSocketsTooltip: 'Show unconnected optional sockets on this H3C_Timeline node',
+  hideSocketsTooltip: 'Hide unconnected optional sockets on this H3C_Timeline node',
+  showAllOptionalLabel: 'Show all optional sockets',
+  still_image: Object.freeze({
+    socket: 'still_image',
+    revealLabel: 'Reveal still_image on node',
+    revealTooltip: 'Close Studio, expose the hidden still_image socket on H3C_Timeline, and center the canvas on it',
+    default:
+      'still_image is hidden by default on the Timeline node. Reveal the socket and connect an image workflow.',
+    referenceGeneration:
+      'still_image is hidden by default on the Timeline node. Reveal the socket and connect an image workflow before generating references.',
+    stillGeneratorSettings:
+      'still_image is hidden by default on the Timeline node. Reveal the socket and connect an image workflow first.',
+    stillBatch:
+      'still_image is hidden by default on the Timeline node. Reveal the socket and connect an image workflow before generating stills.',
+    stillPreparation:
+      'still_image is hidden by default on the Timeline node. Reveal the socket and connect an image workflow to prepare stills.',
+    fixWithAi:
+      'still_image is hidden by default on the Timeline node. Reveal the socket and connect an image workflow to use Fix with AI.',
+    fixWithAiPixelRequired:
+      'Fix with AI requires a pixel image generator (such as MiniMax H3 Image Still or a connected still_image workflow). Reveal still_image on the Timeline node to connect one.',
+    referencesBanner:
+      'still_image is hidden by default on the Timeline node. Reveal the socket and connect an image workflow to generate stills or references, or upload images manually.',
+  }),
+  text_generator: Object.freeze({
+    socket: 'text_generator',
+    revealLabel: 'Reveal text_generator on node',
+    revealTooltip: 'Close Studio, expose the hidden text_generator socket on H3C_Timeline, and center the canvas on it',
+    default:
+      'text_generator is hidden by default on the Timeline node. Reveal the socket and wire a ComfyUI Generate Text node.',
+    projectGraphSettings:
+      'AI Story settings live in Studio (Story → Brief). To wire a local ComfyUI Generate Text node, reveal the hidden text_generator socket on H3C_Timeline.',
+    storyBackendFallback:
+      'Configure an API URL & model, or reveal the hidden text_generator socket on H3C_Timeline to wire a ComfyUI Generate Text node.',
+    storyBanner:
+      'text_generator is hidden by default on the Timeline node. Configure an API endpoint in AI Backend & Settings or reveal text_generator on the node to wire a local ComfyUI Generate Text node.',
+  }),
+});
+
+export function formatUnwiredSocketGuidance(socketName, context = 'default') {
+  const key = String(socketName ?? '').trim();
+  const entry = OPTIONAL_SOCKET_COPY[key];
+  if (!entry || typeof entry !== 'object') {
+    const safeName = key || 'optional';
+    return `${safeName} is hidden by default on the Timeline node. Click "Show sockets" on H3C_Timeline to reveal it.`;
+  }
+  const msg = entry[context] ?? entry.default;
+  return typeof msg === 'string' ? msg : entry.default;
+}
+
+export function unwiredSocketError(socketName, context = 'default') {
+  const err = new Error(formatUnwiredSocketGuidance(socketName, context));
+  err.h3cMissingSocket = String(socketName ?? '').trim();
+  return err;
+}
+
+export function missingSocketFromError(error) {
+  if (!error) return null;
+  if (typeof error === 'object' && typeof error.h3cMissingSocket === 'string' && error.h3cMissingSocket) {
+    return error.h3cMissingSocket;
+  }
+  const text = typeof error === 'string' ? error : String(error.message ?? error.error ?? '');
+  if (!text) return null;
+  if (/\bstill_image\b/.test(text)) return 'still_image';
+  if (/\btext_generator\b/.test(text)) return 'text_generator';
+  return null;
+}
+
 export const CAMERA_BADGE_LABELS = Object.freeze({
   EWS: 'Extreme Wide Shot',
   WS: 'Wide Shot',

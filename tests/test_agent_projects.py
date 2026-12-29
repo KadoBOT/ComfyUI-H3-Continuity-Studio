@@ -109,6 +109,7 @@ class NativeProjectsTest(unittest.TestCase):
         self.assertEqual(json.loads(context['workflow']['api']['2']['inputs']['timeline'])['boxes'][0]['prompt'], 'Changed')
         self.assertEqual(context['workflow']['ui']['id'], 'graph-a')
         self.assertEqual(context['outputs'], ['9'])
+        self.assertIsInstance(context['has_continuity_vision'], bool)
         self.assertEqual(project_store.load_current('proj-a')['timeline']['boxes'][0]['prompt'], 'Changed')
 
     def test_sequence_edit_round_trips_with_snapshot_and_rejects_managed_prefix(self):
