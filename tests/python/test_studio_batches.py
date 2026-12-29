@@ -2282,7 +2282,9 @@ class StudioBatchRunnerTest(unittest.IsolatedAsyncioTestCase):
 
             self.assertTrue(await self.runner.tick())
             if self.runner._draft_tasks:
-                await asyncio.gather(*(t for t, _ in list(self.runner._draft_tasks.values())))
+                await asyncio.gather(
+                    *(t for entries in list(self.runner._draft_tasks.values()) for t, _ in list(entries))
+                )
 
             paused = studio_batches.get_batch(batch["id"], include_graph=True)
             self.assertEqual(paused["state"], "paused")
@@ -2398,7 +2400,9 @@ class StudioBatchRunnerTest(unittest.IsolatedAsyncioTestCase):
             cancelled_zero = await self.runner.cancel_batch(b_zero["id"])
             self.assertEqual(cancelled_zero["state"], "cancelled")
             if self.runner._draft_tasks:
-                await asyncio.gather(*(t for t, _ in list(self.runner._draft_tasks.values())))
+                await asyncio.gather(
+                    *(t for entries in list(self.runner._draft_tasks.values()) for t, _ in list(entries))
+                )
             self.assertEqual(build_calls, [])
 
             # Complete Step 0, then cancel during Step 1 -> terminal cancelled + background draft video build.
@@ -2411,7 +2415,9 @@ class StudioBatchRunnerTest(unittest.IsolatedAsyncioTestCase):
             cancelled_one = await self.runner.cancel_batch(b_one["id"])
             self.assertEqual(cancelled_one["state"], "cancelled")
             if self.runner._draft_tasks:
-                await asyncio.gather(*(t for t, _ in list(self.runner._draft_tasks.values())))
+                await asyncio.gather(
+                    *(t for entries in list(self.runner._draft_tasks.values()) for t, _ in list(entries))
+                )
             self.assertEqual(len(build_calls), 1)
             self.assertEqual(build_calls[0]["name"], "seq_c1")
             self.assertEqual(build_calls[0]["quality"], "draft")
@@ -3633,7 +3639,9 @@ class StudioBatchRunnerTest(unittest.IsolatedAsyncioTestCase):
                 }
             )
             if self.runner._draft_tasks:
-                await asyncio.gather(*(t for t, _ in list(self.runner._draft_tasks.values())))
+                await asyncio.gather(
+                    *(t for entries in list(self.runner._draft_tasks.values()) for t, _ in list(entries))
+                )
 
             self.assertEqual(len(build_calls), 1)
             self.assertEqual(build_calls[0]["name"], "seq_chain_settings")
@@ -3669,7 +3677,9 @@ class StudioBatchRunnerTest(unittest.IsolatedAsyncioTestCase):
                 }
             )
             if self.runner._draft_tasks:
-                await asyncio.gather(*(t for t, _ in list(self.runner._draft_tasks.values())))
+                await asyncio.gather(
+                    *(t for entries in list(self.runner._draft_tasks.values()) for t, _ in list(entries))
+                )
             self.assertEqual(len(build_calls), 1)
             self.assertEqual(build_calls[0]["settings"], {"context_frames": 39})
 
@@ -3703,12 +3713,21 @@ class StudioBatchRunnerTest(unittest.IsolatedAsyncioTestCase):
                 (-4, None),
                 (1.5, None),
                 ("bad", None),
+                ("²", None),
                 (None, None),
             ]:
                 g = {"prompt": {"1": {"class_type": "H3C_Timeline", "inputs": {"audio_context_frames": raw_acf}}}}
                 res = studio_batches._resolve_chain_settings(g, "1")
                 self.assertIn("audio_context_frames", res)
                 self.assertEqual(res["audio_context_frames"], expected_acf, msg=f"raw_acf={raw_acf!r}")
+
+            # Unicode superscripts in context_frames / fallback_context_frames fall back cleanly without ValueError.
+            res_unicode_ctx = studio_batches._resolve_chain_settings(
+                {"prompt": {"1": {"class_type": "H3C_Timeline", "inputs": {"context_frames": "²"}}}},
+                "1",
+                fallback_context_frames="³",
+            )
+            self.assertEqual(res_unicode_ctx["context_frames"], 39)
 
             # Non-ValueError exceptions from timeline_prepare.scalar are caught cleanly.
             for err_cls in (KeyError, TypeError, AttributeError):
@@ -3768,7 +3787,9 @@ class StudioBatchRunnerTest(unittest.IsolatedAsyncioTestCase):
                 }
             )
             if self.runner._draft_tasks:
-                await asyncio.gather(*(t for t, _ in list(self.runner._draft_tasks.values())))
+                await asyncio.gather(
+                    *(t for entries in list(self.runner._draft_tasks.values()) for t, _ in list(entries))
+                )
             self.assertEqual(len(seen_events), 1)
             self.assertFalse(seen_events[0].is_set())
 
@@ -3786,9 +3807,9 @@ class StudioBatchRunnerTest(unittest.IsolatedAsyncioTestCase):
                 }
             )
             self.assertTrue(await asyncio.to_thread(started.wait, 2.0))
-            task = self.runner._cancel_draft_task("seq_real_cancel")
-            self.assertIsNotNone(task)
-            await self.runner._await_draft_task_shielded(task)
+            tasks = self.runner._cancel_draft_tasks("seq_real_cancel")
+            self.assertTrue(tasks)
+            await self.runner._await_draft_tasks_shielded(tasks)
             self.assertTrue(raised_cancelled.is_set())
             self.assertNotIn("seq_real_cancel", self.runner._draft_tasks)
 
@@ -3835,7 +3856,9 @@ class StudioBatchRunnerTest(unittest.IsolatedAsyncioTestCase):
             )
             self.assertTrue(await self.runner.tick())
             if self.runner._draft_tasks:
-                await asyncio.gather(*(t for t, _ in list(self.runner._draft_tasks.values())))
+                await asyncio.gather(
+                    *(t for entries in list(self.runner._draft_tasks.values()) for t, _ in list(entries))
+                )
             build_calls.clear()
 
             # Skipping the final step marks batch succeeded and schedules a draft build because completed_steps == 1.
@@ -3843,7 +3866,9 @@ class StudioBatchRunnerTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(finished["state"], "succeeded")
             self.assertEqual(finished["completed_steps"], 1)
             if self.runner._draft_tasks:
-                await asyncio.gather(*(t for t, _ in list(self.runner._draft_tasks.values())))
+                await asyncio.gather(
+                    *(t for entries in list(self.runner._draft_tasks.values()) for t, _ in list(entries))
+                )
 
             self.assertEqual(len(build_calls), 1)
             self.assertEqual(build_calls[0]["name"], "seq_skip_final")
@@ -3886,7 +3911,9 @@ class StudioBatchRunnerTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(paused1["state"], "paused")
             self.assertEqual(paused1["completed_steps"], 1)
             if self.runner._draft_tasks:
-                await asyncio.gather(*(t for t, _ in list(self.runner._draft_tasks.values())))
+                await asyncio.gather(
+                    *(t for entries in list(self.runner._draft_tasks.values()) for t, _ in list(entries))
+                )
             self.assertEqual(len(build_calls), 1)
             self.assertEqual(build_calls[0]["name"], "seq_pause_pd")
             self.assertEqual(build_calls[0]["settings"]["audio_context_frames"], 17)
@@ -3898,7 +3925,9 @@ class StudioBatchRunnerTest(unittest.IsolatedAsyncioTestCase):
             paused_idle = await self.runner.pause_batch(b1["id"])
             self.assertEqual(paused_idle["state"], "paused")
             if self.runner._draft_tasks:
-                await asyncio.gather(*(t for t, _ in list(self.runner._draft_tasks.values())))
+                await asyncio.gather(
+                    *(t for entries in list(self.runner._draft_tasks.values()) for t, _ in list(entries))
+                )
             self.assertEqual(len(build_calls), 1)
             self.assertEqual(build_calls[0]["name"], "seq_pause_pd")
 
@@ -3916,7 +3945,9 @@ class StudioBatchRunnerTest(unittest.IsolatedAsyncioTestCase):
             paused2 = studio_batches.get_batch(b2["id"])
             self.assertEqual(paused2["state"], "paused")
             if self.runner._draft_tasks:
-                await asyncio.gather(*(t for t, _ in list(self.runner._draft_tasks.values())))
+                await asyncio.gather(
+                    *(t for entries in list(self.runner._draft_tasks.values()) for t, _ in list(entries))
+                )
             self.assertEqual(len(build_calls), 1)
             self.assertEqual(build_calls[0]["name"], "seq_tick_pd")
             self.assertEqual(build_calls[0]["settings"]["pin_target_audio"], True)
@@ -3928,7 +3959,9 @@ class StudioBatchRunnerTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(paused3["state"], "paused")
             self.assertEqual(paused3["completed_steps"], 0)
             if self.runner._draft_tasks:
-                await asyncio.gather(*(t for t, _ in list(self.runner._draft_tasks.values())))
+                await asyncio.gather(
+                    *(t for entries in list(self.runner._draft_tasks.values()) for t, _ in list(entries))
+                )
             self.assertEqual(build_calls, [])
 
     async def test_resume_batch_cancels_and_awaits_active_draft_build_outside_lock(self):
@@ -4022,7 +4055,7 @@ class StudioBatchRunnerTest(unittest.IsolatedAsyncioTestCase):
                     }
                 )
             self.assertEqual(set(runner._draft_tasks.keys()), {"seq_close_a", "seq_close_b"})
-            tasks = [t for t, _ in runner._draft_tasks.values()]
+            tasks = [t for entries in runner._draft_tasks.values() for t, _ in entries]
             self.assertTrue(await asyncio.to_thread(started_a.wait, 2.0))
             self.assertTrue(await asyncio.to_thread(started_b.wait, 2.0))
 
@@ -4096,7 +4129,9 @@ class StudioBatchRunnerTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(events_log, ["start:t1"])
             t1_release.set()
             if self.runner._draft_tasks:
-                await asyncio.gather(*(t for t, _ in list(self.runner._draft_tasks.values())))
+                await asyncio.gather(
+                    *(t for entries in list(self.runner._draft_tasks.values()) for t, _ in list(entries))
+                )
             self.assertEqual(max_concurrent, 1)
             self.assertEqual(events_log, ["start:t1", "end:t1", "start:t3", "end:t3"])
             self.assertNotIn("seq_t123", self.runner._draft_tasks)
@@ -4201,7 +4236,7 @@ class StudioBatchRunnerTest(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(studio_batches.BatchError):
                 await self.runner.create_batch(bad_body)
             self.assertIn("seq_create_cancel", self.runner._draft_tasks)
-            self.assertFalse(self.runner._draft_tasks["seq_create_cancel"][1].is_set())
+            self.assertTrue(all(not ev.is_set() for _, ev in self.runner._draft_tasks["seq_create_cancel"]))
 
             # Valid create_batch cancels and awaits the active draft build before inserting/starting the batch.
             good_body = _make_batch_body(sequence="seq_create_cancel", timeline_doc=tl, steps=steps)
@@ -4250,7 +4285,9 @@ class StudioBatchRunnerTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(paused1["state"], "paused")
             self.assertEqual(paused1["completed_steps"], 1)
             if self.runner._draft_tasks:
-                await asyncio.gather(*(t for t, _ in list(self.runner._draft_tasks.values())))
+                await asyncio.gather(
+                    *(t for entries in list(self.runner._draft_tasks.values()) for t, _ in list(entries))
+                )
             self.assertEqual(len(build_calls), 1)
             self.assertEqual(build_calls[0]["name"], "seq_graceful_pause")
             self.assertEqual(build_calls[0]["settings"]["trigger_words"], "graceful_tok")
@@ -4279,7 +4316,9 @@ class StudioBatchRunnerTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(paused2["state"], "paused")
             self.assertEqual(paused2["pause_reason"], "user_paused")
             if self.runner._draft_tasks:
-                await asyncio.gather(*(t for t, _ in list(self.runner._draft_tasks.values())))
+                await asyncio.gather(
+                    *(t for entries in list(self.runner._draft_tasks.values()) for t, _ in list(entries))
+                )
             self.assertEqual(len(build_calls), 1)
             self.assertEqual(build_calls[0]["name"], "seq_immediate_pause")
             self.assertEqual(build_calls[0]["settings"]["trigger_words"], "imm_tok")
@@ -4296,7 +4335,9 @@ class StudioBatchRunnerTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(paused3["state"], "paused")
             self.assertEqual(paused3["pause_reason"], "user_paused")
             if self.runner._draft_tasks:
-                await asyncio.gather(*(t for t, _ in list(self.runner._draft_tasks.values())))
+                await asyncio.gather(
+                    *(t for entries in list(self.runner._draft_tasks.values()) for t, _ in list(entries))
+                )
             self.assertEqual(len(build_calls), 1)
             self.assertEqual(build_calls[0]["name"], "seq_immediate_pause")
 
@@ -4310,7 +4351,9 @@ class StudioBatchRunnerTest(unittest.IsolatedAsyncioTestCase):
             paused4 = studio_batches.get_batch(b2["id"])
             self.assertEqual(paused4["state"], "paused")
             if self.runner._draft_tasks:
-                await asyncio.gather(*(t for t, _ in list(self.runner._draft_tasks.values())))
+                await asyncio.gather(
+                    *(t for entries in list(self.runner._draft_tasks.values()) for t, _ in list(entries))
+                )
             self.assertEqual(len(build_calls), 1)
             self.assertEqual(build_calls[0]["name"], "seq_immediate_pause")
 
@@ -4346,10 +4389,150 @@ class StudioBatchRunnerTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(done_unr["state"], "succeeded")
                 self.assertEqual(done_unr["completed_steps"], 1)
                 if self.runner._draft_tasks:
-                    await asyncio.gather(*(t for t, _ in list(self.runner._draft_tasks.values())))
+                    await asyncio.gather(
+                        *(t for entries in list(self.runner._draft_tasks.values()) for t, _ in list(entries))
+                    )
                 self.assertEqual(len(build_calls), 1)
                 self.assertEqual(build_calls[0]["name"], "seq_unrendered_early")
                 self.assertEqual(build_calls[0]["settings"]["trigger_words"], "unr_tok")
+
+    async def test_same_tick_unstarted_draft_cancellation_does_not_orphan_active_worker(self):
+        tl = {
+            "version": 1,
+            "prompt": "story",
+            "boxes": [
+                {"id": "b1", "frames": 73, "prompt": "c1", "seed": 1},
+                {"id": "b2", "frames": 73, "cut": True, "prompt": "c2", "seed": 2},
+            ],
+        }
+        steps = [
+            {"kind": "box", "id": "b1", "number": 1, "label": "Clip 1"},
+            {"kind": "box", "id": "b2", "number": 2, "label": "Clip 2"},
+        ]
+
+        t1_started = threading.Event()
+        t1_release = threading.Event()
+        t1_exited = threading.Event()
+        events_log = []
+        active_builds = 0
+        max_concurrent = 0
+        lock = threading.Lock()
+
+        def tracked_build(req_body, *, cancelled=None):
+            nonlocal active_builds, max_concurrent
+            self.assertIsInstance(cancelled, threading.Event)
+            tag = req_body["settings"].get("trigger_words", "")
+            with lock:
+                active_builds += 1
+                max_concurrent = max(max_concurrent, active_builds)
+                events_log.append(f"start:{tag}")
+            try:
+                if tag == "t1":
+                    t1_started.set()
+                    t1_release.wait(2.0)
+                    t1_exited.set()
+                return {"ok": True}
+            finally:
+                with lock:
+                    events_log.append(f"end:{tag}")
+                    active_builds -= 1
+
+        def _batch_dict(seq: str, tag: str) -> dict:
+            return {
+                "id": f"batch-same-tick-{tag}",
+                "sequence": seq,
+                "project_id": "",
+                "timeline_node": "1",
+                "context_frames": 39,
+                "completed_steps": 1,
+                "graph_json": json.dumps({"prompt": {"1": {"class_type": "H3C_Timeline", "inputs": {"trigger_words": tag}}}}),
+                "base_timeline_json": json.dumps(tl),
+            }
+
+        def _reset_state() -> None:
+            nonlocal active_builds, max_concurrent
+            t1_started.clear()
+            t1_release.clear()
+            t1_exited.clear()
+            events_log.clear()
+            active_builds = 0
+            max_concurrent = 0
+
+        with mock.patch("h3_continuity.timeline_node.request_video_build", side_effect=tracked_build):
+            # 1) Same-tick T1 -> T2 -> T3 (no yield between scheduling T2 and T3).
+            _reset_state()
+            self.runner._schedule_draft_video_build(_batch_dict("seq_same_t123", "t1"))
+            self.assertTrue(await asyncio.to_thread(t1_started.wait, 2.0))
+            self.runner._schedule_draft_video_build(_batch_dict("seq_same_t123", "t2"))
+            self.runner._schedule_draft_video_build(_batch_dict("seq_same_t123", "t3"))
+            await asyncio.sleep(0.05)
+            self.assertEqual(events_log, ["start:t1"], "T3 started concurrently while T1 was still active")
+            t1_release.set()
+            if self.runner._draft_tasks:
+                await asyncio.gather(
+                    *(t for entries in list(self.runner._draft_tasks.values()) for t, _ in list(entries)),
+                    return_exceptions=True,
+                )
+            self.assertEqual(max_concurrent, 1)
+            self.assertEqual(events_log, ["start:t1", "end:t1", "start:t3", "end:t3"])
+            self.assertNotIn("seq_same_t123", self.runner._draft_tasks)
+
+            # 2) Same-tick T1 -> T2 -> close() (no yield between scheduling T2 and close()).
+            _reset_state()
+            runner_close = studio_batches.StudioBatchRunner(self.server, validator=self.validator)
+            runner_close._schedule_draft_video_build(_batch_dict("seq_same_close", "t1"))
+            self.assertTrue(await asyncio.to_thread(t1_started.wait, 2.0))
+            runner_close._schedule_draft_video_build(_batch_dict("seq_same_close", "t2"))
+            close_task = asyncio.create_task(runner_close.close())
+            await asyncio.sleep(0.05)
+            self.assertFalse(close_task.done(), "close() returned while T1 worker thread was still running")
+            t1_release.set()
+            await close_task
+            self.assertTrue(t1_exited.is_set())
+            self.assertEqual(events_log, ["start:t1", "end:t1"])
+            self.assertEqual(runner_close._draft_tasks, {})
+
+            # 3) Same-tick T1 -> T2 -> resume_batch() (no yield between scheduling T2 and resume_batch()).
+            _reset_state()
+            runner_resume = studio_batches.StudioBatchRunner(self.server, validator=self.validator)
+            body_r = _make_batch_body(sequence="seq_same_resume", timeline_doc=tl, steps=steps)
+            body_r["prompt"]["1"]["inputs"]["trigger_words"] = "t1"
+            b_r, _ = await runner_resume.create_batch(body_r)
+            pid_r0 = b_r["current_prompt_id"]
+            self.server.prompt_queue.start_prompt(pid_r0)
+            self.server.prompt_queue.complete_prompt(pid_r0)
+            self.assertTrue(await runner_resume.tick())
+            paused_r = await runner_resume.pause_batch(b_r["id"])
+            self.assertEqual(paused_r["state"], "paused")
+            self.assertTrue(await asyncio.to_thread(t1_started.wait, 2.0))
+            runner_resume._schedule_draft_video_build(_batch_dict("seq_same_resume", "t2"))
+            resume_task = asyncio.create_task(runner_resume.resume_batch(b_r["id"]))
+            await asyncio.sleep(0.05)
+            self.assertFalse(resume_task.done(), "resume_batch() returned while T1 worker thread was still running")
+            t1_release.set()
+            resumed_r = await resume_task
+            self.assertEqual(resumed_r["state"], "queued")
+            self.assertTrue(t1_exited.is_set())
+            self.assertEqual(events_log, ["start:t1", "end:t1"])
+            self.assertEqual(runner_resume._draft_tasks, {})
+            await runner_resume.close()
+
+            # 4) Same-tick T1 -> T2 -> create_batch() (no yield between scheduling T2 and create_batch()).
+            _reset_state()
+            self.runner._schedule_draft_video_build(_batch_dict("seq_same_create", "t1"))
+            self.assertTrue(await asyncio.to_thread(t1_started.wait, 2.0))
+            good_body = _make_batch_body(sequence="seq_same_create", timeline_doc=tl, steps=steps[:1])
+            self.runner._schedule_draft_video_build(_batch_dict("seq_same_create", "t2"))
+            create_task = asyncio.create_task(self.runner.create_batch(good_body))
+            await asyncio.sleep(0.05)
+            self.assertFalse(create_task.done(), "create_batch() returned while T1 worker thread was still running")
+            t1_release.set()
+            created_c, is_new = await create_task
+            self.assertTrue(is_new)
+            self.assertEqual(created_c["sequence"], "seq_same_create")
+            self.assertTrue(t1_exited.is_set())
+            self.assertEqual(events_log, ["start:t1", "end:t1"])
+            self.assertNotIn("seq_same_create", self.runner._draft_tasks)
 
 
 if __name__ == "__main__":
