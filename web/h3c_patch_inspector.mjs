@@ -8,6 +8,7 @@ import * as tracks from './h3c_tracks.mjs?v=2beaad31d4e1';
 import {MAX_TAKES, TakesPanel} from './h3c_takes.mjs?v=356b597402ba';
 import {parseJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {ensureFocusStyle, setAccessibleLabel, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
+import {captureFocusOrigin, restoreFocus} from './h3c_focus.mjs?v=f52e67a0f441';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=7372258896e8';
 import {createModalFocusManager, getActiveModalLayers} from './h3c_focus_trap.mjs?v=b350e23a78be';
 import {markCommittedNumberInput} from './h3c_history.mjs?v=9e5c04d887e8';
@@ -2300,15 +2301,29 @@ export class PatchInspector {
     return matched;
   }
 
+  _findMaskKeyframeChip(frame) {
+    if (frame == null || !this.maskKfListEl?.childNodes) return null;
+    const frameStr = String(frame);
+    for (const chip of this.maskKfListEl.childNodes) {
+      if (chip?.nodeType === 1 && chip.dataset?.maskKeyframeFrame === frameStr) return chip;
+    }
+    return null;
+  }
+
   addMaskKeyframe(preferredFrame = null) {
     const ctx = this._resolve();
     if (!ctx || ctx.readOnly || this._maskBusy || !ctx.patch.spatial_mask) return null;
+    const focusOrigin = captureFocusOrigin();
     const reqKey = `${ctx.box.id}:${ctx.patch.id}`;
     const playhead = preferredFrame != null ? preferredFrame : clipLocalPlayhead(this, ctx.editor, ctx.boxIndex);
     const nextFrame = nextAvailableMaskKeyframeFrame(ctx.patch, playhead);
     if (nextFrame == null) {
       this._maskNotes.set(reqKey, {text: 'Every frame in this patch already has a mask keyframe.', problem: true});
       this.render();
+      if (focusOrigin === this.maskKfAddBtn && this.maskKfAddBtn.disabled) {
+        const activeFrame = this._activeMaskKeyframe(ctx.box.id, ctx.patch)?.frame;
+        restoreFocus(this._findMaskKeyframeChip(activeFrame), this.maskKfRemoveBtn);
+      }
       return null;
     }
     const existingKfs = maskKeyframesOf(ctx.patch);
@@ -2333,6 +2348,9 @@ export class PatchInspector {
     const updated = this._update({
       spatial_mask: {...ctx.patch.spatial_mask, keyframes: nextKeyframes},
     });
+    if (updated && focusOrigin === this.maskKfAddBtn && this.maskKfAddBtn.disabled) {
+      restoreFocus(this._findMaskKeyframeChip(nextFrame), this.maskKfRemoveBtn);
+    }
     return updated ? nextFrame : null;
   }
 
@@ -2341,23 +2359,30 @@ export class PatchInspector {
     if (!ctx || ctx.readOnly || this._maskBusy || !ctx.patch.spatial_mask) return null;
     const keyframes = maskKeyframesOf(ctx.patch);
     if (!keyframes.length) return null;
+    const focusOrigin = captureFocusOrigin();
     const reqKey = `${ctx.box.id}:${ctx.patch.id}`;
     const targetFrame = Number.isInteger(frame) ? frame : this._activeMaskKeyframe(ctx.box.id, ctx.patch)?.frame;
     const idx = keyframes.findIndex((kf) => kf.frame === targetFrame);
     if (idx < 0) return null;
     const nextKeyframes = keyframes.filter((kf) => kf.frame !== targetFrame);
     this._maskNotes.delete(reqKey);
+    let updated;
     if (!nextKeyframes.length) {
       this._selectedMaskKeyframeFrames.delete(reqKey);
       const nextMask = {...ctx.patch.spatial_mask};
       delete nextMask.keyframes;
-      return this._update({spatial_mask: nextMask});
+      updated = this._update({spatial_mask: nextMask});
+    } else {
+      const nextSelected = nextKeyframes[Math.min(idx, nextKeyframes.length - 1)].frame;
+      this._selectedMaskKeyframeFrames.set(reqKey, nextSelected);
+      updated = this._update({
+        spatial_mask: {...ctx.patch.spatial_mask, keyframes: nextKeyframes},
+      });
     }
-    const nextSelected = nextKeyframes[Math.min(idx, nextKeyframes.length - 1)].frame;
-    this._selectedMaskKeyframeFrames.set(reqKey, nextSelected);
-    return this._update({
-      spatial_mask: {...ctx.patch.spatial_mask, keyframes: nextKeyframes},
-    });
+    if (updated && focusOrigin === this.maskKfRemoveBtn && this.maskKfRemoveBtn.disabled) {
+      restoreFocus(this.maskKfAddBtn);
+    }
+    return updated;
   }
 
   _updateMaskKeyframeField(field, rawValue, inputEl = null) {
@@ -3366,11 +3391,17 @@ export class PatchInspector {
 
       const maskKfs = existingMask ? maskKeyframesOf(patch) : [];
       const activeMaskKf = existingMask ? this._activeMaskKeyframe(box.id, patch) : null;
-      const maskKfListKey = `${box.id}:${patch.id}:${activeMaskKf?.frame ?? 'none'}:${maskControlsDisabled ? 1 : 0}:${maskKfs.map((kf) => `${kf.frame}:${kf.file?.filename ? 1 : 0}`).join(',')}`;
+      const maskKfListKey = `${box.id}:${patch.id}:${maskKfs.map((kf) => `${kf.frame}:${kf.file?.filename ? 1 : 0}`).join(',')}`;
+      let focusedInsideMaskKfList = false;
+      let focusedMaskKfFrame = null;
       if (this._maskKfListKey !== maskKfListKey) {
+        const focusOrigin = captureFocusOrigin();
+        if (focusOrigin && this.maskKfListEl.contains?.(focusOrigin)) {
+          focusedInsideMaskKfList = true;
+          focusedMaskKfFrame = focusOrigin.dataset?.maskKeyframeFrame ?? null;
+        }
         this._maskKfListKey = maskKfListKey;
         this.maskKfListEl.replaceChildren(...maskKfs.map((kf) => {
-          const isSelected = activeMaskKf?.frame === kf.frame;
           const hasFile = Boolean(kf.file?.filename);
           const chip = button(
             `f${kf.frame}`,
@@ -3381,15 +3412,25 @@ export class PatchInspector {
             `h3cp-kf-anchor-chip${hasFile ? ' has-image' : ''}`,
           );
           chip.dataset.maskKeyframeFrame = String(kf.frame);
-          chip.setAttribute('aria-pressed', String(isSelected));
-          chip.disabled = maskControlsDisabled;
           return chip;
         }));
+      }
+      const activeFrameStr = activeMaskKf != null ? String(activeMaskKf.frame) : null;
+      for (const chip of this.maskKfListEl.childNodes) {
+        if (!chip || chip.nodeType !== 1) continue;
+        const isSelected = activeFrameStr != null && chip.dataset?.maskKeyframeFrame === activeFrameStr;
+        chip.setAttribute('aria-pressed', String(isSelected));
+        chip.disabled = maskControlsDisabled;
       }
       this.maskKfListEl.hidden = maskKfs.length === 0;
       const canAddMaskKf = Boolean(existingMask) && nextAvailableMaskKeyframeFrame(patch) != null;
       this.maskKfAddBtn.disabled = maskControlsDisabled || !canAddMaskKf;
       this.maskKfRemoveBtn.disabled = maskControlsDisabled || !activeMaskKf;
+      if (focusedInsideMaskKfList) {
+        const matchingChip = focusedMaskKfFrame != null ? this._findMaskKeyframeChip(focusedMaskKfFrame) : null;
+        const activeChip = activeMaskKf != null ? this._findMaskKeyframeChip(activeMaskKf.frame) : null;
+        restoreFocus(matchingChip ?? activeChip, this.maskKfAddBtn);
+      }
 
       const renderedMaskKfKey = `${box.id}:${patch.id}:${activeMaskKf ? activeMaskKf.frame : 'none'}`;
       const maskKfSwitched = this._renderedMaskKfKey !== renderedMaskKfKey;
