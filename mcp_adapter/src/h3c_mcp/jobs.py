@@ -801,7 +801,7 @@ class NativeJobs:
         prepared = self.prepare(target, revision, selection)
         return self.submit_video(target, revision, selection, prepared['plan_sha256'], request_key)
 
-    def _build_submission(self, key, request_hash, target, kind, graph, ui, outputs, metadata=None, identity=None, result_receipt=None):
+    def _submit_locked(self, key, request_hash, target, kind, graph, ui, outputs, metadata=None, identity=None, result_receipt=None):
         identity = identity or str(uuid.uuid4())
         provenance = dict(request_id=identity, graph_sha256=digest(graph), target=target.wire())
         body = dict(prompt_id=identity, prompt=graph, client_id='h3c-mcp', partial_execution_targets=outputs,
@@ -813,27 +813,15 @@ class NativeJobs:
         )
         if result_receipt is not None:
             record['result_receipt'] = result_receipt
-        return body, record
-
-    def _submit_locked(self, key, request_hash, target, kind, graph, ui, outputs, metadata=None, identity=None, result_receipt=None, *, sync=True, submission=None, out_record=None):
-        if submission is not None:
-            body, record = submission
-        else:
-            body, record = self._build_submission(
-                key, request_hash, target, kind, graph, ui, outputs,
-                metadata=metadata, identity=identity, result_receipt=result_receipt,
-            )
-        self.store.write(key, record, sync=sync)
+        self.store.write(key, record)
         try:
             reply = self._post('/prompt', body)
-            if reply.get('prompt_id') != record['id']:
+            if reply.get('prompt_id') != identity:
                 raise StudioError('Host acknowledgement did not match the retained prompt id.')
             record['state'] = 'accepted'
         except StudioError as error:
             record.update(state='needs_reconciliation', delivery_error=error.result())
-        self.store.write(key, record, sync=sync)
-        if out_record is not None:
-            out_record[key] = record
+        self.store.write(key, record)
         return self._result(record)
 
     def _result(self, record, *, include_history=False):
@@ -1241,64 +1229,27 @@ class NativeJobs:
                     for (entry_idx, _, _), prepared in zip(chunk, prepared_list):
                         prepared_entries[entry_idx][3] = _validate_prepared_still(prepared)
 
-        # Phase 2: Write + fsync a single batch WAL of all planned submitting records before queueing any /prompt,
-        # then submit chronologically and fsync the finalized batch WAL once on completion.
+        # Phase 2: Claim per-key receipts and submit prepared graphs chronologically with durable per-item writes.
         jobs = []
         ui_workflow = context['workflow']['ui']
-        submissions = {}
-        journal_records = {}
         for item, req_hash, request_id, prepared in prepared_entries:
-            if prepared is None:
-                continue
-            receipt = dict(request_id=request_id, prompt_id=prepared['prompt_id'], provenance=prepared['provenance'])
-            metadata = {**receipt, 'collector': 'h3c_still_output'}
-            body_rec = self._build_submission(
-                item['request_key'], req_hash, target, 'still', prepared['prompt'],
-                ui_workflow, prepared['outputs'], metadata={'h3c_still': metadata},
-                identity=prepared['prompt_id'], result_receipt=receipt,
-            )
-            submissions[item['request_key']] = body_rec
-            journal_records[item['request_key']] = body_rec[1]
-
-        if journal_records:
-            self.store.write_batch_journal(request_key, journal_records)
-
-        submitted_any = False
-        try:
-            for item, req_hash, request_id, prepared in prepared_entries:
-                with self.store.claim(item['request_key'], req_hash) as record:
-                    if record is not None:
-                        own_sub = submissions.get(item['request_key'])
-                        if own_sub is None or record.get('id') != own_sub[1]['id'] or record.get('state') != 'submitting':
-                            jobs.append(self._result(record))
-                            if own_sub is not None:
-                                journal_records[item['request_key']] = record
-                            continue
-                    submission = submissions.get(item['request_key'])
-                    if submission is None:
-                        if prepared is None:
-                            request_id = str(uuid.uuid4())
-                            body = {**base_body, **item['args'], 'request_id': request_id}
-                            prepared = _validate_prepared_still(
-                                self._post('/h3c/stills/prepare', body, timeout=self.client.long_timeout)
-                            )
-                        receipt = dict(request_id=request_id, prompt_id=prepared['prompt_id'], provenance=prepared['provenance'])
-                        metadata = {**receipt, 'collector': 'h3c_still_output'}
-                        submission = self._build_submission(
-                            item['request_key'], req_hash, target, 'still', prepared['prompt'],
-                            ui_workflow, prepared['outputs'], metadata={'h3c_still': metadata},
-                            identity=prepared['prompt_id'], result_receipt=receipt,
-                        )
-                        journal_records[item['request_key']] = submission[1]
-                    submitted_any = True
-                    jobs.append(self._submit_locked(
-                        item['request_key'], req_hash, target, 'still', prepared['prompt'],
-                        ui_workflow, prepared['outputs'], submission=submission,
-                        sync=False, out_record=journal_records,
-                    ))
-        finally:
-            if submitted_any and journal_records:
-                self.store.write_batch_journal(request_key, journal_records)
+            with self.store.claim(item['request_key'], req_hash) as record:
+                if record is not None:
+                    jobs.append(self._result(record))
+                    continue
+                if prepared is None:
+                    request_id = str(uuid.uuid4())
+                    body = {**base_body, **item['args'], 'request_id': request_id}
+                    prepared = _validate_prepared_still(
+                        self._post('/h3c/stills/prepare', body, timeout=self.client.long_timeout)
+                    )
+                receipt = dict(request_id=request_id, prompt_id=prepared['prompt_id'], provenance=prepared['provenance'])
+                metadata = {**receipt, 'collector': 'h3c_still_output'}
+                jobs.append(self._submit_locked(
+                    item['request_key'], req_hash, target, 'still', prepared['prompt'],
+                    ui_workflow, prepared['outputs'], metadata={'h3c_still': metadata},
+                    identity=prepared['prompt_id'], result_receipt=receipt,
+                ))
 
         return {
             'dry_run': False,

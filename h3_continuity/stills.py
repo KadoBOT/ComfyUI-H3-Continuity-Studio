@@ -1005,6 +1005,7 @@ def validate_batch_context(body):
             if not raw_prompt.strip():
                 raise ValueError('Enter a frame image prompt or a clip video prompt before generating candidates.')
             _target_frame(parsed, index, target, context)
+            reference_assets.require_ready(document, parsed.boxes[index].id, item_body, parsed=parsed, rows=ref_catalog_rows)
             recipe = item_body.get('recipe')
             if not isinstance(recipe, dict):
                 raise ValueError('H3 still recipe must be a JSON object')
