@@ -169,7 +169,13 @@ def _entries(manifest):
 def fingerprint(folder, parsed, manifest, mode, crf=16, quality='master', *, active_bridges=None, delivery=None):
     stamps = []
     include_overlap = (quality != 'draft')
-    for entry in [*manifest['segments'], *manifest.get('layers', []), *manifest.get('patches', []), *manifest.get('bridges', [])]:
+    entries = [*manifest['segments'], *manifest.get('layers', []), *manifest.get('patches', []), *manifest.get('bridges', [])]
+    for i, box in enumerate(parsed.boxes):
+        if (parsed.layers and parsed.layers.get(box.id)) or stacks.has_clip_edits(parsed, i):
+            stack_entry = stacks.saved(folder, box.id)
+            if stack_entry is not None:
+                entries.append(stack_entry)
+    for entry in entries:
         video = entry.get('video') or {}
         files = [video.get('file')]
         if include_overlap:
@@ -195,7 +201,8 @@ def fingerprint(folder, parsed, manifest, mode, crf=16, quality='master', *, act
                    stamps=stamps, soundtrack=audio_tracks.soundtrack_sources(soundtrack), mode=mode, crf=crf)
     if any(stacks.has_clip_edits(parsed, i) for i in range(len(parsed.boxes))):
         payload['clip_edits'] = dict(trim_in=parsed.trim_in, trim_out=parsed.trim_out,
-                                     source_take=parsed.source_take, freeze=parsed.freeze, patches=parsed.patches)
+                                     source_take=parsed.source_take, audio_source_take=parsed.audio_source_take,
+                                     freeze=parsed.freeze, patches=parsed.patches)
     if quality != 'master':
         payload['quality'] = quality
     if soundtrack and parsed.bridges:

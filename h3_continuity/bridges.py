@@ -717,7 +717,8 @@ def edge_digest(folder, timeline, index, entry, side, manifest, *, window=EDGE_W
                 ),
             })
         layer_info = {"switch": sw, "takes": layer_takes}
-    return rules._digest({
+    audio_source_take = stacks._box_audio_source_take(timeline, index)
+    payload = {
         "side": side,
         "box": clip_id,
         "base_created": (base_entry or {}).get("created"),
@@ -732,7 +733,41 @@ def edge_digest(folder, timeline, index, entry, side, manifest, *, window=EDGE_W
         "freeze": stacks._box_freeze(timeline, index),
         "patches": edge_patches,
         "layers": layer_info,
-    })
+    }
+    if audio_source_take is not None:
+        audio_pair = stacks._resolve_audio_base_entry(
+            folder,
+            timeline,
+            manifest,
+            index,
+            base_pair=(base_dir, base_entry) if base_entry is not None else None,
+        )
+        audio_dir, audio_entry = audio_pair if audio_pair is not None else (folder, None)
+        audio_lat_stamp = None
+        if audio_entry is not None:
+            try:
+                audio_lat_stamp = store.latent_stamp(audio_dir, audio_entry)
+            except OSError:
+                audio_lat_stamp = None
+        audio_video_stamp = None
+        if (
+            audio_lat_stamp is None
+            and audio_entry is not None
+            and isinstance(audio_entry.get("video"), dict)
+            and audio_entry["video"].get("file")
+        ):
+            avpath = os.path.join(audio_dir, audio_entry["video"]["file"])
+            if os.path.isfile(avpath):
+                ast = os.stat(avpath)
+                audio_video_stamp = [audio_entry["video"]["file"], ast.st_size, ast.st_mtime_ns]
+        payload["audio_source_take"] = audio_source_take
+        payload["audio_base"] = {
+            "created": (audio_entry or {}).get("created"),
+            "stem": (audio_entry or {}).get("stem"),
+            "latent": audio_lat_stamp,
+            "video": audio_video_stamp,
+        }
+    return rules._digest(payload)
 
 
 def key(timeline, bridge, known, *, folder=None, manifest=None, pin_target_audio=False):
