@@ -1110,13 +1110,6 @@ def evaluate_artifact_sequence(
         allow_missing=bool(allow_missing),
     )
 
-    def _json_safe_limits(mapping: dict[str, Any]) -> dict[str, float | str]:
-        safe: dict[str, float | str] = {}
-        for k, v in mapping.items():
-            fval = benchmark._finite_float(v)
-            safe[str(k)] = fval if fval is not None else str(v)
-        return safe
-
     result: dict[str, Any] = {
         "sequence": str(sequence_dir),
         "every": int(every),
@@ -1130,9 +1123,9 @@ def evaluate_artifact_sequence(
     if comparison is not None:
         result["comparison"] = comparison
     if active_thresholds:
-        result["thresholds"] = _json_safe_limits(active_thresholds)
+        result["thresholds"] = benchmark.sanitize_gate_limits(active_thresholds)
     if active_regression_thresholds:
-        result["regression_thresholds"] = _json_safe_limits(active_regression_thresholds)
+        result["regression_thresholds"] = benchmark.sanitize_gate_limits(active_regression_thresholds)
     return result
 
 
@@ -1218,6 +1211,16 @@ def evaluate_artifact(
     vae_checkpoint: str | Path | None = None,
 ) -> dict[str, Any]:
     """Run CPU invariants plus optional held-out dataset evaluation and sequence benchmark."""
+    has_thresholds = any(v is not None for v in (thresholds or {}).values())
+    has_regression_thresholds = any(v is not None for v in (regression_thresholds or {}).values())
+    if sequence_dir is None:
+        if baseline_dir is not None:
+            raise ValueError("baseline_dir requires sequence_dir to be provided.")
+        if has_thresholds or has_regression_thresholds or allow_missing:
+            raise ValueError(
+                "thresholds, regression_thresholds, and allow_missing require sequence_dir to be provided."
+            )
+
     report = evaluate_artifact_cpu_invariants(recipe_path, artifact_path)
     dataset_report: dict[str, Any] | None = None
     benchmark_report: dict[str, Any] | None = None
@@ -1262,7 +1265,7 @@ def evaluate_artifact(
 
 
 def build_parser() -> argparse.ArgumentParser:
-    from h3_continuity import benchmark
+    from h3_continuity import benchmark_gates
 
     parser = argparse.ArgumentParser(description="Evaluate a trained H3 continuity weight artifact.")
     parser.add_argument("--config", required=True, help="Path to YAML recipe in configs/training/")
@@ -1285,17 +1288,17 @@ def build_parser() -> argparse.ArgumentParser:
     seq_group.add_argument("--baseline", help="Optional baseline sequence folder for delta comparison (requires --sequence)")
     seq_group.add_argument("--every", type=int, default=8, help="Frame sampling stride for sequence benchmark (default: 8)")
     seq_group.add_argument("--plugin", action="append", help="Optional benchmark metric plugin(s): ssim, lpips, face_similarity, all")
-    benchmark.add_gate_arguments(seq_group)
+    benchmark_gates.add_gate_arguments(seq_group)
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
-    from h3_continuity import benchmark
+    from h3_continuity import benchmark_gates
 
     parser = build_parser()
     args = parser.parse_args(argv)
     try:
-        thresholds, regression_thresholds, allow_missing = benchmark.parse_gate_arguments(args)
+        thresholds, regression_thresholds, allow_missing = benchmark_gates.parse_gate_arguments(args)
     except ValueError as exc:
         parser.error(str(exc))
 

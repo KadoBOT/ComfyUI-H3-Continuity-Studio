@@ -2404,13 +2404,64 @@ class EvaluateRecipeAndBenchmarkModesTests(unittest.TestCase):
             self.assertIn("benchmark_max_delta_e76", recorded_metrics)
 
     def test_evaluate_cli_exposes_all_shared_benchmark_gate_flags(self) -> None:
-        from h3_continuity import benchmark
+        from h3_continuity import benchmark_gates
 
         help_text = train_eval.build_parser().format_help()
-        for flag, _dest, _help in benchmark._CLI_GATE_FLAGS:
+        for flag, _dest, _help in benchmark_gates._CLI_GATE_FLAGS:
             self.assertIn(flag, help_text)
         for extra_flag in ("--gate", "--regression-gate", "--allow-missing-metrics"):
             self.assertIn(extra_flag, help_text)
+
+    def test_evaluate_build_parser_and_cpu_main_succeed_when_pyav_blocked(self) -> None:
+        import contextlib
+        import io
+        from h3_continuity import benchmark_gates
+
+        cfg = str(CONFIGS_DIR / "seam_continuity_lora.yaml")
+        art = str(WEIGHTS_DIR / "h3_seam_continuity_lora_v1.safetensors")
+
+        blocked = {
+            "av": None,
+            "h3_continuity.benchmark": None,
+            "h3_continuity.media": None,
+            "h3_continuity.check_frames": None,
+        }
+        with mock.patch.dict(sys.modules, blocked):
+            parser = train_eval.build_parser()
+            help_text = parser.format_help()
+            for flag, _dest, _help in benchmark_gates._CLI_GATE_FLAGS:
+                self.assertIn(flag, help_text)
+
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = train_eval.main(["--config", cfg, "--artifact", art])
+            self.assertEqual(rc, 0)
+            payload = json.loads(buf.getvalue())
+            self.assertTrue(payload["passed"])
+
+    def test_evaluate_artifact_rejects_sequence_options_without_sequence_dir(self) -> None:
+        cfg = CONFIGS_DIR / "seam_continuity_lora.yaml"
+        art = WEIGHTS_DIR / "h3_seam_continuity_lora_v1.safetensors"
+
+        for kwargs in (
+            {"baseline_dir": Path("/tmp/nonexistent-baseline")},
+            {"thresholds": {"max_delta_e": 5.0}},
+            {"thresholds": {"max_delta_e": 0.0}},
+            {"regression_thresholds": {"max_delta_e": 0.5}},
+            {"allow_missing": True},
+        ):
+            with self.assertRaises(ValueError, msg=f"Expected ValueError for {kwargs}"):
+                train_eval.evaluate_artifact(cfg, art, **kwargs)
+
+        # Empty thresholds / default allow_missing=False without sequence_dir remain valid.
+        ok_report = train_eval.evaluate_artifact(
+            cfg,
+            art,
+            thresholds={},
+            regression_thresholds={},
+            allow_missing=False,
+        )
+        self.assertTrue(ok_report["passed"])
 
     def test_evaluate_cli_regression_delta_allow_missing_and_non_finite_validation(self) -> None:
         import contextlib
@@ -2460,6 +2511,21 @@ class EvaluateRecipeAndBenchmarkModesTests(unittest.TestCase):
             reg_fail_report = json.loads(reg_fail_out.read_text(encoding="utf-8"))
             self.assertFalse(reg_fail_report["passed"])
             self.assertFalse(reg_fail_report["sequence_benchmark"]["gates"]["passed"])
+
+            # 2b. Negative --regression-gate limit fails closed instead of flipping sign via abs().
+            reg_neg_out = tmp_dir / "reg_neg.json"
+            with contextlib.redirect_stdout(io.StringIO()):
+                rc_reg_neg = training_cli.main([
+                    "evaluate", "--config", cfg, "--artifact", art,
+                    "--sequence", str(cand_dir), "--baseline", str(base_dir),
+                    "--every", "2",
+                    "--regression-gate", "max_delta_e=-0.5",
+                    "--output", str(reg_neg_out),
+                ])
+            self.assertEqual(rc_reg_neg, 1)
+            reg_neg_report = json.loads(reg_neg_out.read_text(encoding="utf-8"))
+            self.assertFalse(reg_neg_report["passed"])
+            self.assertIn(">= 0", reg_neg_report["sequence_benchmark"]["gates"]["failures"][0])
 
             # 3. Baseline-relative --gate max_delta:... fails closed without --baseline.
             no_base_out = tmp_dir / "no_base.json"
@@ -2537,6 +2603,20 @@ class EvaluateRecipeAndBenchmarkModesTests(unittest.TestCase):
                         ])
                 self.assertEqual(ctx.exception.code, 2, f"Expected exit code 2 for {gate_argv}")
                 self.assertIn("finite", err.getvalue().lower())
+
+            # 7. Programmatic evaluate_artifact_sequence() with non-finite/bool/overflow limits
+            #    fails closed and produces strictly JSON-serializable output (allow_nan=False).
+            for bad_limit in (float("inf"), float("-inf"), float("nan"), True, 10**400):
+                seq_res = train_eval.evaluate_artifact_sequence(
+                    cand_dir,
+                    baseline_dir=base_dir,
+                    every=2,
+                    thresholds={"max_delta_e": bad_limit},
+                    regression_thresholds={"max_mean_delta_e": bad_limit},
+                )
+                self.assertFalse(seq_res["gates"]["passed"])
+                dumped = json.dumps(seq_res, allow_nan=False)
+                self.assertIn('"passed": false', dumped)
 
     def test_package_empty_metrics_warning_and_strict_mode(self) -> None:
         recipe = train_cfg.load_recipe(CONFIGS_DIR / "seam_continuity_lora.yaml")

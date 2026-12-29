@@ -4,6 +4,7 @@ import contextlib
 import hashlib
 import io
 import json
+import math
 import os
 import shutil
 import sys
@@ -550,7 +551,7 @@ class GateEvaluatorTest(unittest.TestCase):
         base_rep = benchmark.evaluate_sequence(self.full_base_dir, every=8)
         cand_rep = benchmark.evaluate_sequence(self.full_cand_dir, every=8)
 
-        for bad_val in (float("inf"), float("-inf"), float("nan")):
+        for bad_val in (float("inf"), float("-inf"), float("nan"), True, False, 10**400):
             res = benchmark.evaluate_gates(
                 cand_rep,
                 {"max_delta_e": bad_val},
@@ -572,18 +573,140 @@ class GateEvaluatorTest(unittest.TestCase):
             md = benchmark.format_markdown({**cand_rep, "gates": res})
             self.assertIn("## Gates (FAILED)", md)
 
-    def test_parse_gate_arguments_rejects_non_finite_cli_flags(self):
+    def test_parse_gate_arguments_rejects_non_finite_bool_and_overflow_cli_flags(self):
         import argparse
 
         parser = argparse.ArgumentParser()
         benchmark.add_gate_arguments(parser)
 
-        for flag in ("--max-delta-e", "--min-ssim", "--max-chroma-step"):
+        self.assertEqual(len(benchmark._CLI_GATE_FLAGS), 20)
+        for flag, dest, _help in benchmark._CLI_GATE_FLAGS:
             for argv in ([flag, "inf"], [f"{flag}=-inf"], [flag, "nan"]):
                 args = parser.parse_args(argv)
-                with self.assertRaises(ValueError) as ctx:
+                with self.assertRaises(ValueError, msg=f"Expected ValueError for {argv}") as ctx:
                     benchmark.parse_gate_arguments(args)
                 self.assertIn("finite", str(ctx.exception).lower())
+
+            for bad_bool in (True, False):
+                ns = argparse.Namespace(**{dest: bad_bool})
+                with self.assertRaises(ValueError, msg=f"Expected ValueError for {flag}={bad_bool!r}") as ctx:
+                    benchmark.parse_gate_arguments(ns)
+                self.assertIn("numeric", str(ctx.exception).lower())
+
+            ns_overflow = argparse.Namespace(**{dest: 10**400})
+            with self.assertRaises(ValueError, msg=f"Expected ValueError for {flag}=10**400") as ctx:
+                benchmark.parse_gate_arguments(ns_overflow)
+            self.assertIn("finite", str(ctx.exception).lower())
+
+        # Direct _finite_float checks
+        for bad in (None, True, False, 10**400, float("inf"), float("-inf"), float("nan"), "bad"):
+            self.assertIsNone(benchmark._finite_float(bad))
+        self.assertEqual(benchmark._finite_float(0.0), 0.0)
+        self.assertEqual(benchmark._finite_float("2.5"), 2.5)
+
+    def test_fail_closed_on_non_finite_metric_values_even_with_allow_missing(self):
+        base_ok = {
+            "summary": {"max_delta_e76": 4.0, "mean_delta_e76": 2.0},
+            "plugins": {"ssim": {"status": "ok", "mean_score": 0.9}},
+        }
+        cand_ok = {
+            "summary": {"max_delta_e76": 3.0, "mean_delta_e76": 1.5},
+            "plugins": {"ssim": {"status": "ok", "mean_score": 0.95}},
+        }
+
+        for bad_metric in (float("nan"), float("inf"), float("-inf"), True, False, "corrupt", 10**400):
+            bad_summary_rep = {
+                "summary": {"max_delta_e76": bad_metric, "mean_delta_e76": bad_metric},
+                "plugins": {"ssim": {"status": "ok", "mean_score": bad_metric}},
+            }
+            # Absolute gates on corrupted summary & plugin must fail closed even under allow_missing=True.
+            res_abs = benchmark.evaluate_gates(
+                bad_summary_rep,
+                {"max_delta_e": 10.0, "min_ssim": 0.5},
+                allow_missing=True,
+            )
+            self.assertFalse(res_abs["passed"], f"Expected fail closed for {bad_metric!r}")
+            self.assertEqual(len(res_abs["failures"]), 2)
+            for chk in res_abs["checks"]:
+                self.assertFalse(chk["passed"])
+                self.assertNotIn("skipped", chk)
+                self.assertIsNone(chk["actual"])
+            json.dumps(res_abs, allow_nan=False)
+
+            # Baseline-relative gates must fail closed when candidate OR baseline has corrupted metrics.
+            res_cand_bad = benchmark.evaluate_gates(
+                bad_summary_rep,
+                {"max_delta:mean_delta_e76": 1.0},
+                baseline=base_ok,
+                regression_thresholds={"max_delta_e": 0.5, "min_ssim": 0.05},
+                allow_missing=True,
+            )
+            self.assertFalse(res_cand_bad["passed"], f"Expected candidate fail closed for {bad_metric!r}")
+            self.assertEqual(len(res_cand_bad["failures"]), 3)
+            self.assertTrue(all(not c["passed"] and "skipped" not in c for c in res_cand_bad["checks"]))
+            json.dumps(res_cand_bad, allow_nan=False)
+
+            res_base_bad = benchmark.evaluate_gates(
+                cand_ok,
+                {"max_delta:mean_delta_e76": 1.0},
+                baseline=bad_summary_rep,
+                regression_thresholds={"max_delta_e": 0.5, "min_ssim": 0.05},
+                allow_missing=True,
+            )
+            self.assertFalse(res_base_bad["passed"], f"Expected baseline fail closed for {bad_metric!r}")
+            self.assertEqual(len(res_base_bad["failures"]), 3)
+            self.assertTrue(all(not c["passed"] and "skipped" not in c for c in res_base_bad["checks"]))
+            json.dumps(res_base_bad, allow_nan=False)
+
+    def test_fail_closed_on_negative_regression_limits_while_keeping_zero_valid(self):
+        base_rep = {
+            "summary": {"max_delta_e76": 5.0},
+            "plugins": {"ssim": {"status": "ok", "mean_score": 0.85}},
+        }
+        cand_same = {
+            "summary": {"max_delta_e76": 5.0},
+            "plugins": {"ssim": {"status": "ok", "mean_score": 0.85}},
+        }
+        cand_worse = {
+            "summary": {"max_delta_e76": 5.2},
+            "plugins": {"ssim": {"status": "ok", "mean_score": 0.80}},
+        }
+
+        # Negative regression limits fail closed even with allow_missing=True.
+        res_neg = benchmark.evaluate_gates(
+            cand_same,
+            {"max_regression:max_delta_e76": -0.5},
+            baseline=base_rep,
+            regression_thresholds={"max_delta_e": -0.5, "min_ssim": -0.1},
+            allow_missing=True,
+        )
+        self.assertFalse(res_neg["passed"])
+        self.assertEqual(len(res_neg["failures"]), 3)
+        for reason in res_neg["failures"]:
+            self.assertIn(">= 0", reason)
+            self.assertIn("max_delta:", reason)
+            self.assertIn("min_delta:", reason)
+
+        # 0.0 regression limit remains valid (zero allowed regression).
+        res_zero_pass = benchmark.evaluate_gates(
+            cand_same,
+            None,
+            baseline=base_rep,
+            regression_thresholds={"max_delta_e": 0.0, "min_ssim": 0.0},
+        )
+        self.assertTrue(res_zero_pass["passed"], res_zero_pass["failures"])
+        for chk in res_zero_pass["checks"]:
+            self.assertEqual(chk["limit"], 0.0)
+            self.assertFalse(math.copysign(1.0, chk["limit"]) < 0.0)
+
+        res_zero_fail = benchmark.evaluate_gates(
+            cand_worse,
+            None,
+            baseline=base_rep,
+            regression_thresholds={"max_delta_e": 0.0, "min_ssim": 0.0},
+        )
+        self.assertFalse(res_zero_fail["passed"])
+        self.assertEqual(len(res_zero_fail["failures"]), 2)
 
 
 class MeasureCLITest(unittest.TestCase):

@@ -20,6 +20,14 @@ from typing import Any, Callable
 import numpy as np
 
 from . import check_frames, media, timing
+from .benchmark_gates import (
+    _CLI_GATE_FLAGS,
+    _finite_float,
+    _parse_kv_gates,
+    add_gate_arguments,
+    parse_gate_arguments,
+    sanitize_gate_limits,
+)
 
 try:
     from . import seam_checks
@@ -537,16 +545,6 @@ def _round_or_none(value: float | None, digits: int = 4) -> float | None:
     if value is None or not math.isfinite(float(value)):
         return None
     return round(float(value), digits)
-
-
-def _finite_float(value: Any) -> float | None:
-    if value is None or isinstance(value, bool):
-        return None
-    try:
-        out = float(value)
-    except (TypeError, ValueError):
-        return None
-    return out if math.isfinite(out) else None
 
 
 def _summarize_segments(segments: list[dict[str, Any]], slopes: dict[str, float | None]) -> dict[str, Any]:
@@ -1068,17 +1066,32 @@ def _resolve_gate_spec(key: str) -> tuple[str, str, str, str, str] | None:
     return None
 
 
-def _extract_metric_value(report: dict[str, Any] | None, source: str, field: str) -> float | None:
+def _extract_metric_value(report: dict[str, Any] | None, source: str, field: str) -> tuple[float | None, str, Any]:
+    """Return `(finite_value, state, raw_value)` where `state` is `'ok'`, `'missing'`, or `'invalid'`."""
     if not isinstance(report, dict):
-        return None
+        return None, "missing", None
     if source == "summary":
-        return _finite_float((report.get("summary") or {}).get(field))
+        summary = report.get("summary")
+        if not isinstance(summary, dict) or field not in summary or summary.get(field) is None:
+            return None, "missing", None
+        raw = summary.get(field)
+        val = _finite_float(raw)
+        if val is None:
+            return None, "invalid", raw
+        return val, "ok", raw
     if source == "plugin":
-        entry = (report.get("plugins") or {}).get(field)
+        plugins = report.get("plugins")
+        entry = plugins.get(field) if isinstance(plugins, dict) else None
         if not isinstance(entry, dict) or entry.get("status") != "ok":
-            return None
-        return _finite_float(entry.get("mean_score"))
-    return None
+            return None, "missing", None
+        if "mean_score" not in entry or entry.get("mean_score") is None:
+            return None, "missing", None
+        raw = entry.get("mean_score")
+        val = _finite_float(raw)
+        if val is None:
+            return None, "invalid", raw
+        return val, "ok", raw
+    return None, "missing", None
 
 
 def evaluate_gates(
@@ -1160,9 +1173,39 @@ def evaluate_gates(
             continue
 
         mode, source, field, op, label = spec
-        cand_val = _extract_metric_value(report, source, field)
+        if mode == "regression" and limit < 0.0:
+            reason = (
+                f"Regression gate limit for {gate_key!r} must be >= 0 "
+                f"(got {limit!r}); use max_delta: or min_delta: for signed deltas."
+            )
+            checks.append({
+                "gate": gate_key,
+                "label": label,
+                "op": op,
+                "limit": limit,
+                "actual": None,
+                "passed": False,
+                "reason": reason,
+            })
+            failures.append(reason)
+            continue
+
+        cand_val, cand_state, cand_raw = _extract_metric_value(report, source, field)
 
         if mode == "absolute":
+            if cand_state == "invalid":
+                reason = f"{label} has invalid non-finite or non-numeric value {cand_raw!r}."
+                checks.append({
+                    "gate": gate_key,
+                    "label": label,
+                    "op": op,
+                    "limit": limit,
+                    "actual": None,
+                    "passed": False,
+                    "reason": reason,
+                })
+                failures.append(reason)
+                continue
             if cand_val is None:
                 if allow_missing:
                     checks.append({
@@ -1222,7 +1265,27 @@ def evaluate_gates(
             failures.append(reason)
             continue
 
-        base_val = _extract_metric_value(baseline, source, field)
+        base_val, base_state, base_raw = _extract_metric_value(baseline, source, field)
+        if cand_state == "invalid" or base_state == "invalid":
+            invalid_parts = []
+            if cand_state == "invalid":
+                invalid_parts.append(f"candidate ({cand_raw!r})")
+            if base_state == "invalid":
+                invalid_parts.append(f"baseline ({base_raw!r})")
+            reason = f"{label} has invalid non-finite or non-numeric value in {' and '.join(invalid_parts)}."
+            checks.append({
+                "gate": gate_key,
+                "label": label,
+                "op": op,
+                "limit": limit,
+                "actual": None,
+                "candidate": cand_val,
+                "baseline": base_val,
+                "passed": False,
+                "reason": reason,
+            })
+            failures.append(reason)
+            continue
         if cand_val is None or base_val is None:
             missing_side = (
                 "candidate and baseline"
@@ -1260,7 +1323,7 @@ def evaluate_gates(
 
         delta = round(cand_val - base_val, 6)
         if mode == "regression":
-            effective_limit = -abs(limit) if op == ">=" else abs(limit)
+            effective_limit = (-limit if limit > 0.0 else 0.0) if op == ">=" else limit
         else:
             effective_limit = limit
 
@@ -1286,94 +1349,6 @@ def evaluate_gates(
         checks.append(check_rec)
 
     return {"passed": not failures, "checks": checks, "failures": failures}
-
-
-def _parse_kv_gates(items: list[str] | None) -> dict[str, float]:
-    parsed: dict[str, float] = {}
-    for raw in items or []:
-        text = str(raw).strip()
-        if "=" not in text:
-            raise ValueError(f"Expected KEY=VALUE for gate specification, got {raw!r}.")
-        k, v = text.split("=", 1)
-        k = k.strip()
-        if not k:
-            raise ValueError(f"Gate key must be non-empty in {raw!r}.")
-        try:
-            val = float(v.strip())
-        except ValueError as exc:
-            raise ValueError(f"Gate value for {k!r} must be numeric, got {v!r}.") from exc
-        if not math.isfinite(val):
-            raise ValueError(f"Gate value for {k!r} must be finite, got {v!r}.")
-        parsed[k] = val
-    return parsed
-
-
-_CLI_GATE_FLAGS: tuple[tuple[str, str, str], ...] = (
-    ("--max-delta-e", "max_delta_e", "threshold gate: max ΔE76"),
-    ("--max-mean-delta-e", "max_mean_delta_e", "threshold gate: mean ΔE76"),
-    ("--max-crackle", "max_crackle", "threshold gate: mean crackle"),
-    ("--max-crush16", "max_crush16", "threshold gate: mean crush16 fraction (0..1)"),
-    ("--max-seam-luma-step", "max_seam_luma_step", "threshold gate: max |seam L* step|"),
-    ("--max-overlap-mad", "max_overlap_mad", "threshold gate: max latent overlap MAD"),
-    ("--max-boundary-frame-mae", "max_boundary_frame_mae", "threshold gate: max boundary frame MAE"),
-    ("--max-chroma-step", "max_chroma_step", "threshold gate: max chroma step Δa*b*"),
-    ("--max-wb-shift", "max_wb_shift", "threshold gate: max white-balance shift"),
-    ("--max-audio-rms-step-db", "max_audio_rms_step_db", "threshold gate: max audio |RMS step| (dB)"),
-    ("--max-audio-sample-jump", "max_audio_sample_jump", "threshold gate: max audio sample jump"),
-    ("--max-audio-overlap-lag-ms", "max_audio_overlap_lag_ms", "threshold gate: max audio |overlap lag| (ms)"),
-    ("--min-audio-overlap-correlation", "min_audio_overlap_correlation", "threshold gate: min audio overlap correlation"),
-    ("--max-phase-mean-delta", "max_phase_mean_delta", "threshold gate: max latent phase mean delta"),
-    ("--max-phase-spread-delta", "max_phase_spread_delta", "threshold gate: max latent phase spread delta"),
-    ("--max-motion-speed-ratio", "max_motion_speed_ratio", "threshold gate: max motion speed ratio"),
-    ("--min-motion-speed-ratio", "min_motion_speed_ratio", "threshold gate: min motion speed ratio"),
-    ("--min-ssim", "min_ssim", "threshold gate: min SSIM plugin mean score"),
-    ("--max-lpips", "max_lpips", "threshold gate: max LPIPS plugin mean score"),
-    ("--min-face-similarity", "min_face_similarity", "threshold gate: min face_similarity plugin mean score"),
-)
-
-
-def add_gate_arguments(parser: Any) -> None:
-    """Register shared threshold, plugin, and regression gate CLI flags on an ArgumentParser."""
-    for flag, dest, help_text in _CLI_GATE_FLAGS:
-        parser.add_argument(flag, dest=dest, type=float, default=None, help=help_text)
-    parser.add_argument(
-        "--gate",
-        action="append",
-        dest="extra_gates",
-        metavar="KEY=VALUE",
-        help="Additional gate threshold (e.g. min_plugin:custom=0.8, max_delta:mean_delta_e76=1.0)",
-    )
-    parser.add_argument(
-        "--regression-gate",
-        action="append",
-        dest="regression_gates",
-        metavar="KEY=VALUE",
-        help="Baseline-relative max allowed regression (e.g. max_delta_e=1.0, plugin:ssim=0.05)",
-    )
-    parser.add_argument(
-        "--allow-missing-metrics",
-        action="store_true",
-        help="Opt in to skip missing optional metrics instead of failing closed",
-    )
-
-
-def parse_gate_arguments(args: Any) -> tuple[dict[str, float], dict[str, float], bool]:
-    """Extract `(thresholds, regression_thresholds, allow_missing)` from parsed CLI args."""
-    thresholds: dict[str, float] = {}
-    for flag, dest, _help in _CLI_GATE_FLAGS:
-        val = getattr(args, dest, None)
-        if val is not None:
-            try:
-                fval = float(val)
-            except (TypeError, ValueError) as exc:
-                raise ValueError(f"Gate value for {flag!r} must be numeric, got {val!r}.") from exc
-            if not math.isfinite(fval):
-                raise ValueError(f"Gate value for {flag!r} must be finite, got {val!r}.")
-            thresholds[dest] = fval
-    thresholds.update(_parse_kv_gates(getattr(args, "extra_gates", None)))
-    regression_thresholds = _parse_kv_gates(getattr(args, "regression_gates", None))
-    allow_missing = bool(getattr(args, "allow_missing_metrics", False))
-    return thresholds, regression_thresholds, allow_missing
 
 
 # ---------------------------------------------------------------------------
