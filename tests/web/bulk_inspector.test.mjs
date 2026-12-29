@@ -586,6 +586,52 @@ test('expanded timeline _renderControlBar() migrates focus across compact/wide a
   assert.equal(document.activeElement, et._ctxAddClipBtn);
 });
 
+test('expanded timeline raises compact-bar threshold when the Takes stepper is visible so 1280px collapses cleanly', () => {
+  const { editor } = makeHistoryEditor(makeFiveClipDoc());
+  const et = editor.expandedTimeline;
+  et.active = true;
+  editor.takes = {
+    list: {
+      box: 'b2',
+      found: {
+        ok: true,
+        box: {
+          in_use: { seed: 101, created: '2026-01-01T00:00:00Z' },
+          takes: [{ folder: 't2', seed: 202, usable: true }],
+          warnings: [],
+        },
+      },
+    },
+  };
+
+  // At 1260px bar width (~1280px viewport) with Takes stepper visible, secondary actions collapse into More
+  et.controlBar.clientWidth = 1260;
+  et._renderControlBar(editor.state, 1, editor.state.boxes[1]);
+  assert.equal(et._ctxTakeGroup.hidden, false);
+  assert.equal(et._ctxMoreBtn.hidden, false);
+  assert.equal(et._ctxCopyAttrsBtn.hidden, true);
+  assert.equal(et._ctxDelBtn.hidden, true);
+
+  // Widening to 1420px bar width (~1440px viewport) keeps Takes stepper and inline secondary actions visible
+  et.controlBar.clientWidth = 1420;
+  et._renderControlBar(editor.state, 1, editor.state.boxes[1]);
+  assert.equal(et._ctxTakeGroup.hidden, false);
+  assert.equal(et._ctxMoreBtn.hidden, true);
+  assert.equal(et._ctxCopyAttrsBtn.hidden, false);
+  assert.equal(et._ctxDelBtn.hidden, false);
+
+  // At 1260px bar width, switching to a clip without takes expands inline buttons and migrates focus from More
+  et.controlBar.clientWidth = 1260;
+  et._renderControlBar(editor.state, 1, editor.state.boxes[1]);
+  et._ctxMoreBtn.focus();
+  assert.equal(document.activeElement, et._ctxMoreBtn);
+  et._renderControlBar(editor.state, 0, editor.state.boxes[0]);
+  assert.equal(et._ctxTakeGroup.hidden, true);
+  assert.equal(et._ctxMoreBtn.hidden, true);
+  assert.equal(et._ctxCopyAttrsBtn.hidden, false);
+  assert.equal(document.activeElement, et._ctxCopyAttrsBtn);
+});
+
 test('expanded timeline More menu handles aria-expanded, toggle click, ArrowDown/ArrowUp/Escape, outside click, right align, and Render Selected focus', () => {
   const { editor } = makeHistoryEditor(makeFiveClipDoc());
   const et = editor.expandedTimeline;

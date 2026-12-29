@@ -1134,6 +1134,7 @@ function collectTextCues(state) {
 
 const STYLE_ID = 'h3cet-style';
 const COMPACT_BAR_WIDTH = 1260;
+const COMPACT_BAR_TAKES_WIDTH = 1400;
 const CSS = `
 .h3cet-root { position: relative; display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; min-width: 0; overflow: hidden; background: #10131a; color: #e2e6ef; font-size: 12px; contain: layout style; }
 .h3cet-root[hidden], .h3cet-root [hidden] { display: none !important; }
@@ -1603,7 +1604,8 @@ const CSS = `
 .h3cet-sec-adv[aria-checked="true"] .h3cet-sec-adv-track::after { transform: translateX(11px); background: #eaf2ff; }
 .h3cet-menu-head { padding: 2px 8px 1px; font-size: 10px; font-weight: 600; color: #8b93a1; letter-spacing: 0.02em; }
 .h3cet-menu-head:not(:first-child) { margin-top: 2px; padding-top: 3px; border-top: 1px solid #2d3444; }
-.h3cet-root .h3cet-menu-row { display: flex; align-items: center; gap: 7px; width: 100%; min-height: var(--h3c-target-min, 24px); box-sizing: border-box; padding: 3px 8px; border: 0; border-radius: 6px; background: transparent; color: #dfe3ea; font-family: inherit; font-size: 11.5px; line-height: 1.2; font-weight: 600; text-align: left; cursor: pointer; }
+.h3cet-root .h3cet-menu-row { display: flex; align-items: center; gap: 7px; width: 100%; padding: 3px 8px; border: 0; border-radius: 6px; background: transparent; color: #dfe3ea; font-family: inherit; font-size: 11.5px; line-height: 1.2; font-weight: 600; text-align: left; cursor: pointer; }
+.h3cet-root .h3cet-ctx-more-menu .h3cet-menu-row { min-height: var(--h3c-target-min, 24px); box-sizing: border-box; }
 .h3cet-root .h3cet-menu-row:hover:not(:disabled) { background: #2d3444; color: #fff; }
 .h3cet-root .h3cet-menu-row:disabled { opacity: 0.45; cursor: default; }
 .h3cet-root .h3cet-menu-row.is-empty { color: #8b93a1; font-weight: 400; }
@@ -3596,9 +3598,16 @@ export class ExpandedTimeline {
     }
   }
 
-  _isCompactControlBar() {
+  _hasVisibleTakes(activeBox = this._activeBox(), hasSel = Boolean(activeBox && this._activeClipIndex() != null)) {
+    if (!hasSel || !activeBox) return false;
+    const layer = this.editor?.pickedLayer?.() ?? null;
+    return !layer && this._clipTakes(activeBox).length > 1;
+  }
+
+  _isCompactControlBar(hasTakes = this._hasVisibleTakes()) {
     const w = this.controlBar?.clientWidth || this.root?.clientWidth || this._lastVpWidth || 0;
-    return w > 0 && w < COMPACT_BAR_WIDTH;
+    const threshold = hasTakes ? COMPACT_BAR_TAKES_WIDTH : COMPACT_BAR_WIDTH;
+    return w > 0 && w < threshold;
   }
 
   _secondaryBarSpecs() {
@@ -3728,7 +3737,10 @@ export class ExpandedTimeline {
     const editor = this.editor;
     const readOnly = (editor.readOnly?.length ?? 0) > 0;
     const hasSel = Boolean(activeBox && selIdx != null);
-    const compact = this._isCompactControlBar();
+    const layer = hasSel ? (editor.pickedLayer?.() ?? null) : null;
+    const takes = (hasSel && !layer) ? this._clipTakes(activeBox) : [];
+    const hasTakes = takes.length > 1;
+    const compact = this._isCompactControlBar(hasTakes);
     this._lastCompactBar = compact;
     this.controlBar.classList.toggle('is-compact', compact);
     let bannerVisible = false;
@@ -3757,7 +3769,6 @@ export class ExpandedTimeline {
     this._ctxTakeGroup.hidden = true;
 
     if (hasSel) {
-      const layer = editor.pickedLayer?.() ?? null;
       const selIds = editor.selectedIds ?? new Set();
       const selIndices = state.boxes.map((b, i) => (selIds.has(b.id) ? i : -1)).filter((i) => i >= 0);
       const multiCount = selIndices.length > 1 ? selIndices.length : 0;
@@ -3779,8 +3790,7 @@ export class ExpandedTimeline {
       this._ctxRenderSelBtn.disabled = readOnly || draftsBlocked || Boolean(editor.batchBusy) || Boolean(editor.queuing)
         || Boolean(editor.host?.feeding?.()) || editor.host?.hasVideo?.() === false;
 
-      const takes = !layer ? this._clipTakes(activeBox) : [];
-      if (takes.length > 1) {
+      if (hasTakes) {
         const viewIdx = this._previewTake?.boxId === activeBox.id
           ? Math.max(0, Math.min(takes.length - 1, this._previewTake.index))
           : 0;

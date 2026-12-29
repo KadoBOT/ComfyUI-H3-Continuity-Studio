@@ -1153,6 +1153,44 @@ def run_mobile_and_narrow_regression(browser):
                 assert m['barOvf'] == 0, f'{vw}x{vh} {sel_mode} bar overflowed: {m}'
                 assert m['addClipInViewport'], f'{vw}x{vh} {sel_mode} + Clip clipped: {m}'
 
+    # With Takes stepper visible on Clip 1, 1280x800 collapses secondary actions into More so + Clip is never clipped,
+    # while 1440x900 keeps Takes stepper and all inline actions on one row with 0px overflow.
+    page.evaluate("""() => {
+      editor.takes.list = {
+        box: editor.state.boxes[0].id,
+        found: {
+          ok: true,
+          box: {
+            in_use: { seed: 101, created: '2026-01-01T00:00:00Z' },
+            takes: [
+              { folder: 't2', seed: 999, usable: true, video: { filename: 'c1.mp4' }, thumb: { filename: 'c1.png' } },
+              { folder: 't3', seed: 888, usable: true, video: { filename: 'c1.mp4' }, thumb: { filename: 'c1.png' } },
+            ],
+            warnings: [],
+          },
+        },
+      };
+      editor.takes.asked = { box: editor.state.boxes[0].id, signature: '' };
+      editor.select(0);
+      editor.expandedTimeline.render();
+    }""")
+    for vw, vh, expect_compact in [(1280, 800, True), (1440, 900, False)]:
+        page.set_viewport_size({'width': vw, 'height': vh})
+        page.evaluate(settle_fn)
+        page.wait_for_timeout(120)
+        m = page.evaluate(measure_bar_js)
+        take_vis = page.evaluate('() => { const g = document.querySelector(\'.h3cet-stepper[aria-label="Clip takes"]\'); return Boolean(g && !g.hidden && g.getBoundingClientRect().width > 0); }')
+        assert take_vis, f'{vw}x{vh} takes stepper should be visible'
+        assert m['ox'] == 0, f'{vw}x{vh} takes document overflowed: {m}'
+        assert m['barOvf'] == 0, f'{vw}x{vh} takes bar overflowed: {m}'
+        assert m['barHeight'] <= 48, f'{vw}x{vh} takes bar wrapped: {m}'
+        assert m['addClipInViewport'], f'{vw}x{vh} takes + Clip clipped: {m}'
+        assert m['togOvf'] <= 0, f'{vw}x{vh} takes .h3cti-toggle overflowed: {m}'
+        assert m['togRight'] <= m['ctxLeft'] + 0.5, f'{vw}x{vh} takes .h3cti-toggle overlapped .h3cet-ctx: {m}'
+        assert m['moreVis'] is expect_compact and m['secondaryInlineVis'] is (not expect_compact), (
+            f'{vw}x{vh} takes compact={expect_compact} mismatch: {m}'
+        )
+
     assert not errs and not console_errs, f'1024/1200/1280 errors: {errs} {console_errs}'
     page.close()
 
