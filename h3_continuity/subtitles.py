@@ -185,7 +185,13 @@ def format_vtt_timestamp(ms: int) -> str:
     return f"{hours:02d}:{minutes:02d}:{seconds:02d}.{millis:03d}"
 
 
-def _resolve_placements(timeline: Any, placements: Any) -> Any:
+def _resolve_placements(
+    timeline: Any,
+    placements: Any,
+    *,
+    audio_boxes: list[dict[str, Any]] | None = None,
+    active_bridges: Any = None,
+) -> Any:
     if placements is not None:
         return placements
     audio_clips = getattr(timeline, "audio_clips", None) or ()
@@ -195,33 +201,109 @@ def _resolve_placements(timeline: Any, placements: Any) -> Any:
     )
     if not needs_placements:
         return None
+    if active_bridges is not None and audio_boxes is not None:
+        disabled = set(getattr(timeline, "disabled_refs", None) or ())
+        return [
+            dict(window, slot=clip["slot"])
+            for clip in audio_clips
+            if isinstance(clip, dict) and clip.get("slot") not in disabled
+            for window in audio_windows.resolve(clip, audio_boxes)
+        ]
     try:
         from . import timeline as rules
         return rules.resolved_audio(timeline)
     except Exception:
+        if audio_boxes is not None:
+            disabled = set(getattr(timeline, "disabled_refs", None) or ())
+            return [
+                dict(window, slot=clip["slot"])
+                for clip in audio_clips
+                if isinstance(clip, dict) and clip.get("slot") not in disabled
+                for window in audio_windows.resolve(clip, audio_boxes)
+            ]
         return None
 
 
+def _box_trim_in_frames(timeline: Any, idx: int | None, box: Any) -> int:
+    trim_list = getattr(timeline, "trim_in", None)
+    if idx is not None and isinstance(trim_list, (list, tuple)) and idx < len(trim_list):
+        return max(0, int(trim_list[idx] or 0))
+    if isinstance(box, dict):
+        return max(0, int(box.get("trim_in", 0) or 0))
+    if box is not None:
+        return max(0, int(getattr(box, "trim_in", 0) or 0))
+    return 0
+
+
+def _box_trim_out_frames(timeline: Any, idx: int | None, box: Any) -> int | None:
+    trim_list = getattr(timeline, "trim_out", None)
+    if idx is not None and isinstance(trim_list, (list, tuple)) and idx < len(trim_list):
+        val = trim_list[idx]
+        return None if val is None else max(0, int(val))
+    if isinstance(box, dict):
+        val = box.get("trim_out")
+        return None if val is None else max(0, int(val))
+    if box is not None:
+        val = getattr(box, "trim_out", None)
+        return None if val is None else max(0, int(val))
+    return None
+
+
+def _box_played_frames(timeline: Any, idx: int | None, box: Any, rules: Any, *, default: int = 0) -> int:
+    if rules is not None and idx is not None and box is not None and not isinstance(box, dict):
+        try:
+            return max(0, int(rules.played_frames(timeline, idx)))
+        except Exception:
+            pass
+    if isinstance(box, dict):
+        val = int(box.get("frames", 0) or 0)
+        return max(0, val) if val > 0 else max(0, int(default))
+    if box is not None:
+        val = int(getattr(box, "frames", 0) or 0)
+        return max(0, val) if val > 0 else max(0, int(default))
+    return max(0, int(default))
+
+
 def _box_placements(timeline: Any) -> list[dict[str, Any]]:
-    """Return Timeline-frame box placements `[{'id', 'start', 'end'}]` in pure Python."""
-    if getattr(timeline, "tracks", None) is not None and getattr(timeline, "placements", None):
-        return [
-            {"id": p["id"], "start": int(p["start"]), "end": int(p["end"])}
-            for p in timeline.placements.values()
-        ]
-    boxes = getattr(timeline, "boxes", None) or ()
-    if not boxes:
-        return []
+    """Return Timeline-frame box placements with track, trim_in, base_start, and played frames."""
     rules = None
     try:
         from . import timeline as _rules
         rules = _rules
     except ImportError:
         pass
+    boxes = getattr(timeline, "boxes", None) or ()
+    if getattr(timeline, "tracks", None) is not None and getattr(timeline, "placements", None):
+        box_by_id: dict[str, tuple[int, Any]] = {}
+        for idx, box in enumerate(boxes):
+            bid = box["id"] if isinstance(box, dict) else getattr(box, "id", f"box_{idx}")
+            box_by_id[bid] = (idx, box)
+        result: list[dict[str, Any]] = []
+        for p in timeline.placements.values():
+            bid = p["id"]
+            start = int(p["start"])
+            end = int(p["end"])
+            idx, box = box_by_id.get(bid, (None, None))
+            trim_in = _box_trim_in_frames(timeline, idx, box)
+            played = _box_played_frames(timeline, idx, box, rules, default=trim_in + max(0, end - start))
+            result.append({
+                "id": bid,
+                "track": p.get("track"),
+                "start": start,
+                "end": end,
+                "trim_in": trim_in,
+                "base_start": start - trim_in,
+                "played": played,
+            })
+        return result
+    if not boxes:
+        return []
     cursor = 0
-    result: list[dict[str, Any]] = []
+    result = []
     for idx, box in enumerate(boxes):
         bid = box["id"] if isinstance(box, dict) else getattr(box, "id", f"box_{idx}")
+        trim_in = _box_trim_in_frames(timeline, idx, box)
+        played = _box_played_frames(timeline, idx, box, rules)
         vis = None
         if rules is not None and not isinstance(box, dict):
             try:
@@ -229,11 +311,18 @@ def _box_placements(timeline: Any) -> list[dict[str, Any]]:
             except Exception:
                 vis = None
         if vis is None:
-            frames = int(box.get("frames", 0) if isinstance(box, dict) else getattr(box, "frames", 0))
-            trim_in = int(box.get("trim_in", 0) if isinstance(box, dict) else getattr(box, "trim_in", 0) or 0)
-            trim_out = int(box.get("trim_out", 0) if isinstance(box, dict) else getattr(box, "trim_out", 0) or 0)
-            vis = max(0, frames - trim_in - trim_out)
-        result.append({"id": bid, "start": cursor, "end": cursor + vis})
+            trim_out = _box_trim_out_frames(timeline, idx, box)
+            end_frame = played if trim_out is None else min(played, trim_out)
+            vis = max(0, end_frame - trim_in)
+        result.append({
+            "id": bid,
+            "track": None,
+            "start": cursor,
+            "end": cursor + vis,
+            "trim_in": trim_in,
+            "base_start": cursor,
+            "played": played,
+        })
         cursor += vis
     return result
 
@@ -310,8 +399,38 @@ def _output_spans(timeline: Any, *, active_bridges: Any = None) -> list[dict[str
     return result
 
 
-def _output_parts(box_placements: list[dict[str, Any]], spans: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Build ordered output parts (`{frames, coverage, inserted}`) for `audio_windows.on_output`."""
+def _output_parts(
+    timeline: Any,
+    box_placements: list[dict[str, Any]],
+    spans: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Build ordered output parts (`{frames, coverage, inserted}`) for `audio_windows.on_output`.
+
+    Emits at most one winning top-track (or active overlap-switch) box owner per interval `[a, b)`
+    so `sum(c["frames"] for c in part["coverage"]) == part["frames"]` matches `track_output.py`.
+    """
+    track_list = getattr(timeline, "tracks", None) or ()
+    priority = {
+        t["id"]: i
+        for i, t in enumerate(track_list)
+        if isinstance(t, dict) and t.get("id")
+    }
+    ranked_placements = [
+        ((priority.get(p.get("track"), -1), idx), p)
+        for idx, p in enumerate(box_placements)
+        if p["end"] > p["start"]
+    ]
+    overlap_switches = getattr(timeline, "overlap_switches", None) or ()
+    switches_by_box: dict[str, list[dict[str, Any]]] = {}
+    for sw in overlap_switches:
+        if not isinstance(sw, dict):
+            continue
+        sw_from, sw_to = sw.get("from"), sw.get("to")
+        if sw_from and sw_to:
+            switches_by_box.setdefault(sw_from, []).append(sw)
+            if sw_to != sw_from:
+                switches_by_box.setdefault(sw_to, []).append(sw)
+
     parts: list[dict[str, Any]] = []
     for span in spans:
         if span.get("bridgeId"):
@@ -323,19 +442,41 @@ def _output_parts(box_placements: list[dict[str, Any]], spans: list[dict[str, An
         if s1 <= s0:
             continue
         cuts = {s0, s1}
-        for p in box_placements:
+        for _, p in ranked_placements:
             if p["start"] < s1 and p["end"] > s0:
                 cuts.add(max(s0, p["start"]))
                 cuts.add(min(s1, p["end"]))
+        for sw in overlap_switches:
+            if isinstance(sw, dict) and isinstance(sw.get("at"), int):
+                at = sw["at"]
+                if s0 < at < s1:
+                    cuts.add(at)
         ordered_cuts = sorted(cuts)
         for a, b in zip(ordered_cuts, ordered_cuts[1:]):
             if b <= a:
                 continue
-            cov = [
-                {"box": p["id"], "first": a - p["start"], "frames": b - a}
-                for p in box_placements
+            active = [
+                (rank, p)
+                for rank, p in ranked_placements
                 if p["start"] < b and p["end"] > a
             ]
+            if not active:
+                parts.append({"frames": b - a, "coverage": [], "inserted": False})
+                continue
+            top = max(active, key=lambda item: item[0])[1]
+            active_by_id = {p["id"]: p for _, p in active}
+            winner = top
+            for sw in switches_by_box.get(top["id"], ()):
+                sw_a = active_by_id.get(sw.get("from"))
+                sw_b = active_by_id.get(sw.get("to"))
+                if sw_a is not None and sw_b is not None:
+                    winner = sw_b if a >= int(sw["at"]) else sw_a
+                    break
+            cov = [{
+                "box": winner["id"],
+                "first": winner.get("trim_in", 0) + (a - winner["start"]),
+                "frames": b - a,
+            }]
             parts.append({"frames": b - a, "coverage": cov, "inserted": False})
     return parts
 
@@ -353,10 +494,12 @@ def _audio_box_spans_from_spans(
     result: list[dict[str, Any]] = []
     for p in box_placements:
         inserted_frames = sum(frames for at, frames in bridge_events if at <= p["start"])
+        base_start_frames = p.get("base_start", p["start"])
+        played = p.get("played", p["end"] - p["start"])
         item: dict[str, Any] = {
             "id": p["id"],
-            "start": p["start"] / float(FPS),
-            "duration": (p["end"] - p["start"]) / float(FPS),
+            "start": base_start_frames / float(FPS),
+            "duration": played / float(FPS),
         }
         if inserted_frames:
             item["inserted"] = inserted_frames / float(FPS)
@@ -512,9 +655,10 @@ def _projected_dialogue(
     spans: list[dict[str, Any]] | None = None,
     parts: list[dict[str, Any]] | None = None,
     audio_boxes: list[dict[str, Any]] | None = None,
+    active_bridges: Any = None,
 ) -> list[dict[str, Any]]:
     has_inserted = bool(spans and any(s.get("bridgeId") for s in spans))
-    if not has_inserted:
+    if not has_inserted and active_bridges is None:
         try:
             return dialogue.projected(timeline)
         except ImportError:
@@ -536,11 +680,14 @@ def _projected_dialogue(
                 "segments": [],
             })
             continue
-        if has_inserted and parts is not None and audio_boxes is not None and (
+        if audio_boxes is not None and (
             "box_windows" in clip or clip.get("through_bridges") is True
         ):
             resolved = audio_windows.resolve(clip, audio_boxes)
-            out_windows = audio_windows.coalesce(audio_windows.on_output(clip, resolved, parts))
+            if has_inserted and parts is not None:
+                out_windows = audio_windows.coalesce(audio_windows.on_output(clip, resolved, parts))
+            else:
+                out_windows = audio_windows.coalesce(resolved)
             places = [where for win in out_windows if (where := dialogue.placed(cue, win)) is not None]
             for where in places or [None]:
                 result.append({
@@ -623,12 +770,18 @@ def collect_cues(
     box_placements = _box_placements(timeline)
     spans = _output_spans(timeline, active_bridges=active_bridges)
     has_inserted = any(s.get("bridgeId") for s in spans)
-    parts = _output_parts(box_placements, spans) if has_inserted else None
-    audio_boxes = _audio_box_spans_from_spans(box_placements, spans) if has_inserted else None
+    parts = _output_parts(timeline, box_placements, spans) if has_inserted else None
+    audio_boxes = _audio_box_spans_from_spans(box_placements, spans) if box_placements else None
     raw: list[dict[str, Any]] = []
 
     if src in ("dialogue", "both"):
-        for item in _projected_dialogue(timeline, spans=spans, parts=parts, audio_boxes=audio_boxes):
+        for item in _projected_dialogue(
+            timeline,
+            spans=spans,
+            parts=parts,
+            audio_boxes=audio_boxes,
+            active_bridges=active_bridges,
+        ):
             if not item.get("placed") or not item.get("sequence"):
                 continue
             start, end = float(item["sequence"][0]), float(item["sequence"][1])
@@ -649,7 +802,12 @@ def collect_cues(
             })
 
     if src in ("timed_text", "both"):
-        resolved_placements = _resolve_placements(timeline, placements)
+        resolved_placements = _resolve_placements(
+            timeline,
+            placements,
+            audio_boxes=audio_boxes,
+            active_bridges=active_bridges,
+        )
         audio_clips = getattr(timeline, "audio_clips", None) or ()
         text_lanes = getattr(timeline, "text_lanes", None) or ()
         if text_lanes:

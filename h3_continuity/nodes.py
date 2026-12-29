@@ -2951,6 +2951,14 @@ def _finish_full_video(plan):
         except ValueError as error:
             return _not_rebuilt(error)
     from . import subtitles as _subtitles
+    caption_renderer = (
+        _subtitles.make_burn_in_renderer(
+            plan.get("timeline"),
+            spec,
+            active_bridges=plan.get("active_bridges"),
+        )
+        if spec.get("burn_in_captions") else None
+    )
     stems = []
     if spec.get("export_stems"):
         stems = media.export_audio_stems(
@@ -2961,14 +2969,6 @@ def _finish_full_video(plan):
             mixed=audio,
             stem_format=spec.get("stem_format", "wav"),
         )
-    caption_renderer = (
-        _subtitles.make_burn_in_renderer(
-            plan.get("timeline"),
-            spec,
-            active_bridges=plan.get("active_bridges"),
-        )
-        if spec.get("burn_in_captions") else None
-    )
     temporary = os.path.join(folder, f"{name}{suffix.removesuffix(ext)}.{threading.get_ident()}.tmp{ext}")
     seams = plan.get("seams")
     transitions = plan.get("transitions")

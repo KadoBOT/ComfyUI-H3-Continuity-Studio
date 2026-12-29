@@ -4,6 +4,7 @@ import os
 import sys
 import tempfile
 import types
+from types import SimpleNamespace
 import unittest
 from fractions import Fraction
 from unittest import mock
@@ -655,6 +656,270 @@ class CaptionBurnInRenderTest(unittest.TestCase):
             self.assertLess(int(decoded[2][height // 2 :, :, :].max()), 110)
             # Frame 16 (t = 16/24 = 0.667s) has burned-in white caption text in lower half (max > 200)
             self.assertGreater(int(decoded[16][height // 2 :, :, :].max()), 200)
+
+    def test_multitrack_overlapping_cutaway_and_overlap_switch_with_insert_bridge(self):
+        from h3_continuity import subtitles
+
+        rec_file = {"type": "input", "subfolder": "", "filename": "vo.wav"}
+        # V1: b1 [0, 96) (4s), b3 [96, 144) (2s); V2 (top track): b2 [24, 48) (1s cutaway over b1).
+        # Active insert bridge of 24 frames (1s) before b3 at frame 96.
+        timeline = SimpleNamespace(
+            tracks=[
+                {"id": "v1", "type": "video", "name": "V1"},
+                {"id": "v2", "type": "video", "name": "V2"},
+            ],
+            placements={
+                "b1": {"id": "b1", "track": "v1", "start": 0, "end": 96},
+                "b2": {"id": "b2", "track": "v2", "start": 24, "end": 48},
+                "b3": {"id": "b3", "track": "v1", "start": 96, "end": 144},
+            },
+            boxes=[
+                SimpleNamespace(id="b1", frames=96),
+                SimpleNamespace(id="b2", frames=24),
+                SimpleNamespace(id="b3", frames=48),
+            ],
+            trim_in=[0, 0, 0],
+            trim_out=[None, None, None],
+            all_bridges=[{"before": "b3", "mode": "insert", "frames": 24, "bypass": False}],
+            bridges=[{"before": "b3", "mode": "insert", "frames": 24, "bypass": False}],
+            overlap_switches=[],
+            audio_clips=[
+                {
+                    "slot": "audio1",
+                    "file": rec_file,
+                    "start": 0.0,
+                    "source_start": 0.0,
+                    "duration": 7.0,
+                    "through_bridges": True,
+                }
+            ],
+            disabled_refs=set(),
+            reference_replacements={},
+            dialogue={
+                "version": 1,
+                "cues": [
+                    {
+                        "id": "d_cutaway",
+                        "recording": {"slot": "audio1", "file": rec_file},
+                        "start": 1.25,
+                        "end": 1.75,
+                        "text": "During V2 cutaway",
+                        "speaker": "",
+                        "portrayal": "voiceover",
+                    },
+                    {
+                        "id": "d_after_cutaway",
+                        "recording": {"slot": "audio1", "file": rec_file},
+                        "start": 2.5,
+                        "end": 3.0,
+                        "text": "Back on V1",
+                        "speaker": "",
+                        "portrayal": "voiceover",
+                    },
+                    {
+                        "id": "d_after_bridge",
+                        "recording": {"slot": "audio1", "file": rec_file},
+                        "start": 5.25,
+                        "end": 5.75,
+                        "text": "After insert bridge",
+                        "speaker": "",
+                        "portrayal": "voiceover",
+                    },
+                ],
+                "observed": [],
+            },
+            timed_text=None,
+            text_lanes=[],
+        )
+
+        # Verify _output_parts emits a single winning owner per interval (sum(cov.frames) == part.frames).
+        bp = subtitles._box_placements(timeline)
+        spans = subtitles._output_spans(timeline, active_bridges={"b3"})
+        parts = subtitles._output_parts(timeline, bp, spans)
+        for part in parts:
+            if part["coverage"]:
+                self.assertEqual(len(part["coverage"]), 1)
+                self.assertEqual(sum(c["frames"] for c in part["coverage"]), part["frames"])
+        owners = [(p["coverage"][0]["box"] if p["coverage"] else None, p["frames"], p["inserted"]) for p in parts]
+        self.assertEqual(
+            owners,
+            [
+                ("b1", 24, False),
+                ("b2", 24, False),
+                ("b1", 48, False),
+                (None, 24, True),
+                ("b3", 48, False),
+            ],
+        )
+
+        # Cues must align to exact output timestamps without being shifted late by the V1/V2 overlap.
+        cues = subtitles.collect_cues(timeline, source="dialogue", active_bridges={"b3"})
+        by_id = {c["id"]: c for c in cues}
+        self.assertEqual((by_id["d_cutaway"]["start_ms"], by_id["d_cutaway"]["end_ms"]), (1250, 1750))
+        self.assertEqual((by_id["d_after_cutaway"]["start_ms"], by_id["d_after_cutaway"]["end_ms"]), (2500, 3000))
+        self.assertEqual((by_id["d_after_bridge"]["start_ms"], by_id["d_after_bridge"]["end_ms"]), (5250, 5750))
+
+        # With an overlap_switch switching from b1 to b2 at frame 36, b1 owns [24, 36) and b2 owns [36, 48).
+        timeline.overlap_switches = [
+            {"id": "sw1", "from": "b1", "to": "b2", "at": 36, "fade": 0, "sound": "screen"}
+        ]
+        parts_sw = subtitles._output_parts(timeline, bp, spans)
+        owners_sw = [(p["coverage"][0]["box"] if p["coverage"] else None, p["frames"]) for p in parts_sw]
+        self.assertEqual(
+            owners_sw,
+            [("b1", 24), ("b1", 12), ("b2", 12), ("b1", 48), (None, 24), ("b3", 48)],
+        )
+
+    def test_trimmed_box_windows_offsets_with_insert_bridge(self):
+        from h3_continuity import subtitles
+
+        rec_file = {"type": "input", "subfolder": "", "filename": "trimmed.wav"}
+        # Tracks mode: b1 has played=72f (3.0s) with trim_in=24f (1.0s) => visible [24, 72) (2.0s), base_start=0.0s.
+        # b2 has played=48f (2.0s) at [72, 120), with a 24f (1.0s) active insert bridge before b2.
+        # Note: output starts at timeline frame 0, so [0, 24) is gap (1.0s), [24, 72) is b1 (2.0s),
+        # [72, 96) output is bridge (1.0s), [96, 144) output is b2 (2.0s).
+        timeline = SimpleNamespace(
+            tracks=[{"id": "v1", "type": "video", "name": "V1"}],
+            placements={
+                "b1": {"id": "b1", "track": "v1", "start": 24, "end": 72},
+                "b2": {"id": "b2", "track": "v1", "start": 72, "end": 120},
+            },
+            boxes=[
+                SimpleNamespace(id="b1", frames=72),
+                SimpleNamespace(id="b2", frames=48),
+            ],
+            trim_in=[24, 0],
+            trim_out=[None, None],
+            all_bridges=[{"before": "b2", "mode": "insert", "frames": 24, "bypass": False}],
+            bridges=[{"before": "b2", "mode": "insert", "frames": 24, "bypass": False}],
+            overlap_switches=[],
+            audio_clips=[
+                {
+                    "slot": "audio1",
+                    "file": rec_file,
+                    "start": 0.0,
+                    "source_start": 0.0,
+                    "duration": 5.0,
+                    "box_windows": {
+                        "version": 1,
+                        "source": rec_file,
+                        "placement": {"start": 0.0, "source_start": 0.0, "duration": 5.0},
+                        "by_box": {
+                            # offset is relative to b1's base_start (0.0s); visible part starts at offset=1.0s
+                            "b1": {"offset": 1.0, "source_start": 1.0, "duration": 2.0},
+                            "b2": {"offset": 0.0, "source_start": 3.0, "duration": 2.0},
+                        },
+                    },
+                }
+            ],
+            disabled_refs=set(),
+            reference_replacements={},
+            dialogue={
+                "version": 1,
+                "cues": [
+                    {
+                        "id": "d_b1",
+                        "recording": {"slot": "audio1", "file": rec_file},
+                        "start": 1.5,
+                        "end": 2.0,
+                        "text": "Inside trimmed b1",
+                        "speaker": "",
+                        "portrayal": "on_screen",
+                    },
+                    {
+                        "id": "d_b2",
+                        "recording": {"slot": "audio1", "file": rec_file},
+                        "start": 3.5,
+                        "end": 4.0,
+                        "text": "Inside b2 after bridge",
+                        "speaker": "",
+                        "portrayal": "on_screen",
+                    },
+                ],
+                "observed": [],
+            },
+            timed_text=None,
+            text_lanes=[],
+        )
+
+        cues = subtitles.collect_cues(timeline, source="dialogue", active_bridges={"b2"})
+        by_id = {c["id"]: c for c in cues}
+        # [0, 24) is 1.0s leading gap; b1 plays at output [1.0, 3.0) with first=trim_in=24f (1.0s).
+        # Source 1.5..2.0 is 0.5s into visible b1 => output 1.5..2.0s (NOT shifted by trim_in to 2.5..3.0s).
+        self.assertEqual((by_id["d_b1"]["start_ms"], by_id["d_b1"]["end_ms"]), (1500, 2000))
+        # Bridge plays at output [3.0, 4.0); b2 plays at output [4.0, 6.0) with source 3.0..5.0.
+        # Source 3.5..4.0 is 0.5s into b2 => output 4.5..5.0s.
+        self.assertEqual((by_id["d_b2"]["start_ms"], by_id["d_b2"]["end_ms"]), (4500, 5000))
+
+    def test_unrendered_bridge_active_bridges_empty_does_not_shift_through_bridges(self):
+        from h3_continuity import subtitles
+
+        rec_file = {"type": "input", "subfolder": "", "filename": "through.wav"}
+        timeline = SimpleNamespace(
+            tracks=None,
+            placements=None,
+            boxes=[
+                SimpleNamespace(id="b1", frames=48),
+                SimpleNamespace(id="b2", frames=48),
+            ],
+            trim_in=[0, 0],
+            trim_out=[None, None],
+            all_bridges=[{"before": "b2", "mode": "insert", "frames": 24, "bypass": False}],
+            bridges=[{"before": "b2", "mode": "insert", "frames": 24, "bypass": False}],
+            overlap_switches=[],
+            audio_clips=[
+                {
+                    "slot": "audio1",
+                    "file": rec_file,
+                    "start": 0.0,
+                    "source_start": 0.0,
+                    "duration": 5.0,
+                    "through_bridges": True,
+                }
+            ],
+            disabled_refs=set(),
+            reference_replacements={},
+            dialogue={
+                "version": 1,
+                "cues": [
+                    {
+                        "id": "d_b2",
+                        "recording": {"slot": "audio1", "file": rec_file},
+                        "start": 2.5,
+                        "end": 3.0,
+                        "text": "Spoken on box 2",
+                        "speaker": "",
+                        "portrayal": "voiceover",
+                    }
+                ],
+                "observed": [],
+            },
+            timed_text={
+                "enabled": True,
+                "sync_audio": True,
+                "audio_slot": "audio1",
+                "cues": [
+                    {"id": "t_b2", "start": 2.5, "end": 3.0, "text": "Synced timed text"},
+                ],
+            },
+            text_lanes=[],
+        )
+
+        # Unrendered bridge (active_bridges=set()): neither dialogue nor synced timed_text should shift.
+        cues_unrendered = subtitles.collect_cues(timeline, source="both", active_bridges=set())
+        by_id_unrendered = {c["id"]: c for c in cues_unrendered}
+        self.assertEqual((by_id_unrendered["d_b2"]["start_ms"], by_id_unrendered["d_b2"]["end_ms"]), (2500, 3000))
+        self.assertEqual((by_id_unrendered["t_b2"]["start_ms"], by_id_unrendered["t_b2"]["end_ms"]), (2500, 3000))
+
+        # Now test a cue that lies after the bridge on box 2 (source 3.5..4.0):
+        # With active_bridges=set(), b2 hears source 2.0..4.0 at timeline 2.0..4.0 => cue is at 3.5..4.0s.
+        # With active_bridges={"b2"}, b2 hears source 3.0..5.0 at output 3.0..5.0 => cue is ALSO at 3.5..4.0s,
+        # while a non-through-bridges cue at source 2.5..3.0 shifts from 2.5..3.0s to 3.5..4.0s!
+        timeline.audio_clips[0]["through_bridges"] = False
+        spec = {"export_subtitles": True, "subtitle_format": "srt", "subtitle_source": "both"}
+        spec_unrendered = subtitles.attach_subtitle_digest(spec, timeline, active_bridges=set())
+        spec_rendered = subtitles.attach_subtitle_digest(spec, timeline, active_bridges={"b2"})
+        self.assertNotEqual(spec_unrendered["subtitle_digest"], spec_rendered["subtitle_digest"])
 
 
 if __name__ == "__main__":

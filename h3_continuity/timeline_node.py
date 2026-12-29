@@ -3075,7 +3075,6 @@ def request_video_build(body, *, managed_owner=None, cancelled=None):
         delivery_spec = _delivery.resolve_delivery_spec(body, default_crf=FULL_VIDEO_CRF, check_available=True)
         _check_cancelled(cancelled)
         parsed, folder, known, context = read_request(body)
-        delivery_spec = _subtitles.attach_subtitle_digest(delivery_spec, parsed)
         from .timeline_api.service import authorize_sequence
         authorize_sequence(body.get("name"), managed_owner, "full_video")
     except (AttributeError, OverflowError, TypeError, ValueError, OSError) as error:
@@ -3169,9 +3168,12 @@ def request_video_build(body, *, managed_owner=None, cancelled=None):
 
         # sequence_lock is released BEFORE any CPU compositing (stacks.substitute make=True) or background export spawn.
         _check_cancelled(cancelled)
+        active_bridge_ids = {e["box"] for e in spliced if isinstance(e, dict) and e.get("box")}
+        delivery_spec = _subtitles.attach_subtitle_digest(
+            delivery_spec, parsed, active_bridges=active_bridge_ids
+        )
         sync_error = ""
         if track_mode:
-            active_bridge_ids = {e['box'] for e in spliced}
             mode = 'full' if (has_range or (complete and not waiting)) else ('partial' if parsed.video_slices else 'so_far')
             build_q = quality if mode == 'full' else 'draft'
             if mode == 'full' and build_q == 'draft' and is_default_mp4:
@@ -3480,13 +3482,24 @@ def request_export_subtitles(body, *, managed_owner=None, cancelled=None):
         in_frame = body.get("in_frame")
         out_frame = body.get("out_frame")
         _check_cancelled(cancelled)
-        parsed, folder, _known, _context = read_request(body)
+        parsed, folder, known, context = read_request(body)
         from .timeline_api.service import authorize_sequence
         authorize_sequence(body.get("name"), managed_owner, "full_video")
     except (AttributeError, OverflowError, TypeError, ValueError, OSError) as error:
         return {"ok": False, "error": str(error)}
     name = os.path.basename(folder)
+    pin_audio = bool(known.get("pin_target_audio"))
+    bridge_known = bridges.settings(known.get("width"), known.get("height"), context,
+                                    known.get("carry_audio"), audio_context_frames=known.get('audio_context_frames', 0),
+                                    trigger_words=known.get("trigger_words"))
     try:
+        with continuity.sequence_read_lock(folder):
+            _check_cancelled(cancelled)
+            manifest = copy.deepcopy(store.load_manifest(folder))
+            store.align(manifest, [box.id for box in parsed.boxes])
+            keys = bridges.splice(parsed, bridge_known, folder=folder, manifest=manifest, pin_target_audio=pin_audio)
+            spliced = bridges.spliced(folder, manifest, keys, timeline=parsed) if keys else []
+        active_bridge_ids = {e["box"] for e in spliced if isinstance(e, dict) and e.get("box")}
         _check_cancelled(cancelled)
         os.makedirs(folder, exist_ok=True)
         result = _subtitles.export_subtitles(
@@ -3498,6 +3511,7 @@ def request_export_subtitles(body, *, managed_owner=None, cancelled=None):
             include_speakers=include_speakers,
             in_frame=in_frame,
             out_frame=out_frame,
+            active_bridges=active_bridge_ids,
         )
         return {
             "ok": True,
