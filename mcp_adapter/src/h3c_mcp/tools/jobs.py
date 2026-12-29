@@ -116,6 +116,11 @@ class JobTools(ToolGroup):
     )
     def h3_resume_job(self, job: JobHandle, skip_failed: bool = False) -> dict[str, Any]:
         """Resume a paused server batch job (retrying or with skip_failed=True skipping a failed/interrupted step) or reconcile retained evidence for a held job without rerunning failed or uncertain work."""
+        if skip_failed and job.kind != 'batch':
+            raise StudioError(
+                'skip_failed=True is only supported for batch job handles (kind="batch").',
+                code='invalid_arguments',
+            )
         if job.kind != 'managed':
             return self.native_jobs.resume(job, skip_failed=skip_failed)
         return self.post(PREFIX + '/jobs/' + quote(job.id, safe='') + '/resume', {})

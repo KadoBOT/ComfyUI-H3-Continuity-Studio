@@ -972,6 +972,11 @@ class NativeJobs:
         if handle.kind == 'batch':
             payload = {'skip_failed': True} if skip_failed else {}
             return self._post('/h3c/timeline/batches/' + quote(handle.id, safe='') + '/resume', payload)
+        if skip_failed:
+            raise StudioError(
+                'skip_failed=True is only supported for batch job handles (kind="batch").',
+                code='invalid_arguments',
+            )
         return self.status(handle)
 
     def start_still(self, target, revision, args, key, reference=False):

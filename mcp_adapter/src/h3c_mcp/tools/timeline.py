@@ -416,7 +416,33 @@ def _is_finite_number(value: Any) -> bool:
     return not isinstance(value, bool) and isinstance(value, (int, float)) and math.isfinite(float(value))
 
 
-def _box_base_frames(box: dict[str, Any]) -> int | None:
+def _snap_frames(raw_len: int, fresh: bool) -> int:
+    offset = 5 if fresh else 0
+    return 17 * max(1, round((raw_len - offset) / 17)) + offset
+
+
+def _box_is_fresh_with_candidate(
+    tl: dict[str, Any],
+    index: int | None,
+    candidate: dict[str, Any],
+    *,
+    replacing: bool = True,
+) -> bool:
+    if bool(candidate.get('cut')):
+        return True
+    boxes = list(tl.get('boxes') or [])
+    if replacing and index is not None and 0 <= index < len(boxes):
+        boxes[index] = candidate
+        probe_idx = index
+    else:
+        insert_at = index if index is not None and 0 <= index <= len(boxes) else len(boxes)
+        boxes.insert(insert_at, candidate)
+        probe_idx = insert_at
+    probe_tl = {**tl, 'boxes': boxes}
+    return _is_fresh(probe_tl, probe_idx)
+
+
+def _box_base_frames(box: dict[str, Any], *, fresh: bool | None = None) -> int | None:
     freeze = box.get('freeze')
     if isinstance(freeze, dict):
         freeze_frames = freeze.get('frames', 24)
@@ -424,11 +450,18 @@ def _box_base_frames(box: dict[str, Any]) -> int | None:
             return freeze_frames
     raw_frames = box.get('frames')
     if _is_finite_number(raw_frames) and float(raw_frames) > 0:
-        return round(float(raw_frames))
-    raw_seconds = box.get('seconds')
-    if _is_finite_number(raw_seconds) and float(raw_seconds) > 0:
-        return round(float(raw_seconds) * 24)
-    return None
+        raw_len = round(float(raw_frames))
+    else:
+        raw_seconds = box.get('seconds')
+        if _is_finite_number(raw_seconds) and float(raw_seconds) > 0:
+            raw_len = round(float(raw_seconds) * 24)
+        else:
+            return None
+    if bool(box.get('exact')) or bool(box.get('imported')):
+        return raw_len
+    if fresh is not None:
+        return _snap_frames(raw_len, fresh)
+    return raw_len
 
 
 def _validate_spatial_mask_file(file_desc: Any, label: str = 'spatial_mask.file') -> None:
@@ -617,6 +650,7 @@ def _validate_patch_guides(
                 raw_prompt = entry.get('retouch_prompt')
                 if raw_prompt is not None and not isinstance(raw_prompt, str):
                     raise StudioError(f'keyframe_guides[{idx}].retouch_prompt must be text.', code='invalid_arguments')
+            return
         raw_image = patch.get('keyframe_image')
         if raw_image is None:
             raw_image = patch.get('guide_image')
@@ -642,7 +676,13 @@ def _validate_patch_guides(
         _validate_keyframe_image(raw_image, 'keyframe_image')
 
 
-def _validate_patch_object(patch: Any, *, limit: int | None = None, require_bounds: bool = True) -> None:
+def _validate_patch_object(
+    patch: Any,
+    *,
+    limit: int | None = None,
+    require_bounds: bool = True,
+    skip_spatial_mask: bool = False,
+) -> None:
     if not isinstance(patch, dict):
         raise StudioError('Patch must be a JSON object.', code='invalid_arguments')
     patch_id = patch.get('id')
@@ -666,12 +706,12 @@ def _validate_patch_object(patch: Any, *, limit: int | None = None, require_boun
     else:
         in_frame = None
         out_frame = None
-    if 'spatial_mask' in patch:
+    if not skip_spatial_mask and 'spatial_mask' in patch:
         _validate_patch_spatial_mask(kind, patch.get('spatial_mask'), in_frame=in_frame, out_frame=out_frame, limit=limit)
     _validate_patch_guides(patch, in_frame=in_frame, out_frame=out_frame)
 
 
-def _validate_box_freeze_and_trims(box: dict[str, Any], label: str) -> None:
+def _validate_box_freeze_and_trims(box: dict[str, Any], label: str, *, fresh: bool | None = None) -> None:
     freeze = box.get('freeze')
     if freeze is not None:
         if not isinstance(freeze, dict):
@@ -683,10 +723,10 @@ def _validate_box_freeze_and_trims(box: dict[str, Any], label: str) -> None:
         if type(source_frame) is not int or source_frame < 0:
             raise StudioError(f'{label} freeze source_frame must be a non-negative integer.', code='invalid_arguments')
         freeze_frames = freeze.get('frames', 24)
-        if freeze_frames is not None and (type(freeze_frames) is not int or freeze_frames < 1):
+        if type(freeze_frames) is not int or freeze_frames < 1:
             raise StudioError(f'{label} freeze frames must be a positive integer.', code='invalid_arguments')
 
-    base_frames = _box_base_frames(box)
+    base_frames = _box_base_frames(box, fresh=fresh)
     trim_in = box.get('trim_in')
     if trim_in is not None:
         if type(trim_in) is not int or trim_in < 0:
@@ -1438,10 +1478,11 @@ def apply_timeline_operations(
                     candidate.pop('loop_to_start', None)
                 elif requested_loop is True:
                     candidate['loop_to_start'] = True
-                _validate_box_freeze_and_trims(candidate, f'box:{box_id}')
+                candidate_fresh = _box_is_fresh_with_candidate(tl, existing_idx, candidate, replacing=True)
+                _validate_box_freeze_and_trims(candidate, f'box:{box_id}', fresh=candidate_fresh)
                 if 'patches' in payload and payload['patches'] is not None:
                     seen_patch_ids: set[str] = set()
-                    box_limit = _box_base_frames(candidate)
+                    box_limit = _box_base_frames(candidate, fresh=candidate_fresh)
                     for patch_item in candidate['patches']:
                         _validate_patch_object(patch_item, limit=box_limit, require_bounds=True)
                         pid = patch_item['id']
@@ -1466,10 +1507,12 @@ def apply_timeline_operations(
                         payload['lora_overrides'] = _validate_lora_overrides(payload['lora_overrides'], f'box:{box_id}')
                 if requested_loop is True:
                     payload['loop_to_start'] = True
-                _validate_box_freeze_and_trims(payload, f'box:{box_id}')
+                insert_idx = item.index if item.index is not None else item.box_index
+                candidate_fresh = _box_is_fresh_with_candidate(tl, insert_idx, payload, replacing=False)
+                _validate_box_freeze_and_trims(payload, f'box:{box_id}', fresh=candidate_fresh)
                 if 'patches' in payload and payload['patches'] is not None:
                     seen_patch_ids: set[str] = set()
-                    box_limit = _box_base_frames(payload)
+                    box_limit = _box_base_frames(payload, fresh=candidate_fresh)
                     for patch_item in payload['patches']:
                         _validate_patch_object(patch_item, limit=box_limit, require_bounds=True)
                         pid = patch_item['id']
@@ -1478,7 +1521,6 @@ def apply_timeline_operations(
                         seen_patch_ids.add(pid)
                     _validate_box_patch_channels(payload)
                     patch_touched_box_ids.add(box_id)
-                insert_idx = item.index if item.index is not None else item.box_index
                 if insert_idx is not None and 0 <= insert_idx <= len(boxes):
                     boxes.insert(insert_idx, payload)
                     target_idx = insert_idx
@@ -1501,14 +1543,39 @@ def apply_timeline_operations(
             tl['boxes'].pop(idx)
             for key in [k for k in box_mask_compile_targets if k[0] == item.box_id]:
                 box_mask_compile_targets.pop(key, None)
+            box_idx_by_id = {
+                b['id']: i
+                for i, b in enumerate(tl['boxes'])
+                if isinstance(b, dict) and isinstance(b.get('id'), str)
+            }
             if isinstance(tl.get('bridges'), list):
-                tl['bridges'] = [b for b in tl['bridges'] if not (isinstance(b, dict) and b.get('before') == item.box_id)]
+                kept_bridges = []
+                for br in tl['bridges']:
+                    if not isinstance(br, dict):
+                        kept_bridges.append(br)
+                        continue
+                    before_id = br.get('before')
+                    b_idx = box_idx_by_id.get(before_id) if isinstance(before_id, str) else None
+                    if b_idx is not None and _previous_index(tl, b_idx, adjacent=True) is not None:
+                        kept_bridges.append(br)
+                tl['bridges'] = kept_bridges
             if isinstance(tl.get('cut_transitions'), list):
-                tl['cut_transitions'] = [
-                    tr for tr in tl['cut_transitions']
-                    if not (isinstance(tr, dict) and tr.get('before') == item.box_id)
-                ]
+                kept_transitions = []
+                for tr in tl['cut_transitions']:
+                    if not isinstance(tr, dict):
+                        kept_transitions.append(tr)
+                        continue
+                    before_id = tr.get('before')
+                    b_idx = box_idx_by_id.get(before_id) if isinstance(before_id, str) else None
+                    if (
+                        b_idx is not None
+                        and _previous_index(tl, b_idx, adjacent=True) is not None
+                        and _is_fresh(tl, b_idx)
+                    ):
+                        kept_transitions.append(tr)
+                tl['cut_transitions'] = kept_transitions
             _cleanup_loop_flags(tl)
+            _sync_join_bridges_requires(tl)
             _sync_structured_prompts_requires(tl)
             _sync_cut_transitions_requires(tl)
             _sync_clip_loras_requires(tl)
@@ -1517,17 +1584,21 @@ def apply_timeline_operations(
         elif op == 'trim_box':
             if not item.box_id:
                 raise StudioError('trim_box requires box_id.', code='invalid_arguments')
-            _, box = _find_box(tl, item.box_id)
+            idx, box = _find_box(tl, item.box_id)
+            candidate = copy.deepcopy(box)
             if item.trim_in is not None:
                 if item.trim_in < 0:
                     raise StudioError('trim_in must be >= 0.', code='invalid_arguments')
-                box['trim_in'] = item.trim_in
+                candidate['trim_in'] = item.trim_in
             if item.clear_trim_out:
-                box.pop('trim_out', None)
+                candidate.pop('trim_out', None)
             elif item.trim_out is not None:
-                if item.trim_out <= (box.get('trim_in') or 0):
+                if item.trim_out <= (candidate.get('trim_in') or 0):
                     raise StudioError('trim_out must exceed trim_in.', code='invalid_arguments')
-                box['trim_out'] = item.trim_out
+                candidate['trim_out'] = item.trim_out
+            _validate_box_freeze_and_trims(candidate, f'box:{item.box_id}', fresh=_is_fresh(tl, idx))
+            box.clear()
+            box.update(candidate)
             _cleanup_loop_flags(tl)
             _ensure_requires(tl, 'clip-edits-1')
             applied.append(f'trim_box:{item.box_id}')
@@ -1573,12 +1644,17 @@ def apply_timeline_operations(
         elif op == 'freeze_frame':
             if not item.box_id:
                 raise StudioError('freeze_frame requires box_id.', code='invalid_arguments')
-            _, box = _find_box(tl, item.box_id)
+            idx, box = _find_box(tl, item.box_id)
+            candidate = copy.deepcopy(box)
             if item.freeze is None:
-                box.pop('freeze', None)
+                candidate.pop('freeze', None)
             else:
-                box['freeze'] = copy.deepcopy(item.freeze)
-                box.pop('loop_to_start', None)
+                candidate['freeze'] = copy.deepcopy(item.freeze)
+                candidate.pop('loop_to_start', None)
+            _validate_box_freeze_and_trims(candidate, f'box:{item.box_id}', fresh=_is_fresh(tl, idx))
+            box.clear()
+            box.update(candidate)
+            if item.freeze is not None:
                 _ensure_requires(tl, 'clip-edits-1')
             _cleanup_loop_flags(tl)
             applied.append(f'freeze_frame:{item.box_id}')
@@ -1586,11 +1662,11 @@ def apply_timeline_operations(
         elif op == 'add_patch':
             if not item.box_id or not isinstance(item.patch, dict) or not item.patch.get('id'):
                 raise StudioError('add_patch requires box_id and patch object with id.', code='invalid_arguments')
-            _, box = _find_box(tl, item.box_id)
+            idx, box = _find_box(tl, item.box_id)
             patch = copy.deepcopy(item.patch)
             _normalize_seed_in_dict(patch)
             explicit_nonnull_mask = 'spatial_mask' in patch and patch.get('spatial_mask') is not None
-            _validate_patch_object(patch, limit=_box_base_frames(box), require_bounds=True)
+            _validate_patch_object(patch, limit=_box_base_frames(box, fresh=_is_fresh(tl, idx)), require_bounds=True)
             _validate_patch_visual_boxes_and_lock(patch.get('kind'), patch, box=box)
             patches = box.setdefault('patches', [])
             if any(isinstance(p, dict) and p.get('id') == patch['id'] for p in patches):
@@ -1606,7 +1682,7 @@ def apply_timeline_operations(
             pid = item.patch_id or (item.patch or {}).get('id')
             if not item.box_id or not pid or not isinstance(item.patch, dict):
                 raise StudioError('update_patch requires box_id, patch_id, and patch fields.', code='invalid_arguments')
-            _, box = _find_box(tl, item.box_id)
+            idx, box = _find_box(tl, item.box_id)
             patches = box.get('patches') or []
             target_patch = next((p for p in patches if isinstance(p, dict) and p.get('id') == pid), None)
             if target_patch is None:
@@ -1621,23 +1697,33 @@ def apply_timeline_operations(
             candidate.update(updates)
             if explicit_nonnull_mask and 'lock_to_boxes' not in updates and was_box_locked:
                 candidate['lock_to_boxes'] = False
-            _validate_patch_object(candidate, limit=_box_base_frames(box), require_bounds=False)
-            _validate_patch_visual_boxes_and_lock(next_kind, candidate, box=box, updates=updates)
             if was_box_locked and updates.get('lock_to_boxes') is False and not explicit_mask_in_updates:
                 candidate['spatial_mask'] = None
-            target_patch.clear()
-            target_patch.update(candidate)
-            if target_patch.get('lock_to_boxes') is True:
-                if explicit_nonnull_mask:
-                    box_mask_compile_targets.pop((item.box_id, pid), None)
-                elif (
+            will_recompile = (
+                candidate.get('lock_to_boxes') is True
+                and not explicit_nonnull_mask
+                and (
                     not was_box_locked
                     or 'visual_boxes' in updates
                     or 'in_frame' in updates
                     or 'out_frame' in updates
                     or updates.get('lock_to_boxes') is True
-                    or target_patch.get('spatial_mask') is None
-                ):
+                    or candidate.get('spatial_mask') is None
+                )
+            )
+            _validate_patch_object(
+                candidate,
+                limit=_box_base_frames(box, fresh=_is_fresh(tl, idx)),
+                require_bounds=False,
+                skip_spatial_mask=will_recompile,
+            )
+            _validate_patch_visual_boxes_and_lock(next_kind, candidate, box=box, updates=updates)
+            target_patch.clear()
+            target_patch.update(candidate)
+            if target_patch.get('lock_to_boxes') is True:
+                if explicit_nonnull_mask:
+                    box_mask_compile_targets.pop((item.box_id, pid), None)
+                elif will_recompile:
                     box_mask_compile_targets[(item.box_id, pid)] = (box, target_patch)
             else:
                 box_mask_compile_targets.pop((item.box_id, pid), None)
@@ -2434,7 +2520,7 @@ def apply_timeline_operations(
         raw_h = doc_settings.get('height')
         mask_width = raw_w if type(raw_w) is int and raw_w > 0 else _DEFAULT_MASK_WIDTH
         mask_height = raw_h if type(raw_h) is int and raw_h > 0 else _DEFAULT_MASK_HEIGHT
-        for (_, _), (box, patch) in box_mask_compile_targets.items():
+        for (compile_box_id, _), (box, patch) in box_mask_compile_targets.items():
             if patch.get('lock_to_boxes') is not True:
                 continue
             boxes_list = patch.get('visual_boxes')
@@ -2470,7 +2556,21 @@ def apply_timeline_operations(
                     'Host /h3c/patches/mask-from-boxes response did not include spatial_mask.',
                     code='invalid_response',
                 )
-            _validate_patch_spatial_mask(patch.get('kind'), compiled)
+            compile_box_idx = next(
+                (i for i, b in enumerate(tl.get('boxes') or []) if isinstance(b, dict) and b.get('id') == compile_box_id),
+                None,
+            )
+            compile_limit = _box_base_frames(
+                box,
+                fresh=_is_fresh(tl, compile_box_idx) if compile_box_idx is not None else None,
+            )
+            _validate_patch_spatial_mask(
+                patch.get('kind'),
+                compiled,
+                in_frame=in_f,
+                out_frame=out_f,
+                limit=compile_limit,
+            )
             patch['spatial_mask'] = compiled
 
     return applied

@@ -184,6 +184,21 @@ class ExportAndJobContractParityTest(unittest.TestCase):
         self.assertTrue(res_skip['ok'])
         self.assertEqual(captured[-1], {'skip_failed': True})
 
+    def test_resume_job_rejects_skip_failed_on_non_batch_handles(self):
+        called: list[str] = []
+        self.host.routes[('POST', '/h3c/api/v1/jobs/m-1/resume')] = lambda _req: (called.append('managed') or (200, {'ok': True}))
+
+        for handle in (
+            JobHandle(kind='managed', id='m-1'),
+            JobHandle(kind='story', id='s-1', request_key='req-s1'),
+            JobHandle(kind='video', id='v-1', request_key='req-v1'),
+        ):
+            with self.assertRaises(StudioError) as ctx:
+                self.tools.h3_resume_job(handle, skip_failed=True)
+            self.assertEqual(ctx.exception.code, 'invalid_arguments')
+            self.assertIn('skip_failed', str(ctx.exception))
+        self.assertEqual(called, [])
+
 
 class TimelineEditContractParityTest(unittest.TestCase):
     def setUp(self):
@@ -340,7 +355,7 @@ class TimelineEditContractParityTest(unittest.TestCase):
         saved_patch = json.loads(res['document_json'])['timeline']['boxes'][0]['patches'][0]
         self.assertEqual(len(saved_patch['keyframe_guides']), 2)
 
-        # Invalid keyframe_guides on add_patch / update_patch
+        # Invalid keyframe_guides on update_patch
         bad_guide_updates = [
             ({'keyframe_guides': 'bad'}, 'keyframe_guides'),
             ({'keyframe_guides': [{'frame': 9}]}, 'within [10, 40)'),
@@ -348,10 +363,6 @@ class TimelineEditContractParityTest(unittest.TestCase):
             ({'keyframe_guides': [{'frame': 12}, {'frame': 12}]}, 'duplicate frame'),
             ({'keyframe_guides': [{'frame': 12, 'retouch_prompt': 123}]}, 'retouch_prompt'),
             ({'keyframe_guides': [{'frame': 12, 'image': {'filename': '../bad.png', 'type': 'input'}}]}, 'image'),
-            ({'guide_frame': 40}, 'guide_frame'),
-            ({'guide_frame': False}, 'guide_frame'),
-            ({'retouch_prompt': ['not', 'text']}, 'retouch_prompt'),
-            ({'keyframe_image': {'filename': 'bad.jpg', 'subfolder': 'h3_previews', 'type': 'output'}}, 'keyframe_image'),
         ]
         for patch_update, expected_msg in bad_guide_updates:
             self._assert_rejected_before_save(
@@ -359,19 +370,197 @@ class TimelineEditContractParityTest(unittest.TestCase):
                 expected_msg,
             )
 
+        # Moving a saved keyframe_chunk patch (with stale persisted legacy guide_frame) via keyframe_guides succeeds
+        self.doc['timeline']['boxes'][0]['patches'][0]['guide_frame'] = 10
+        self.doc['timeline']['boxes'][0]['patches'][0]['keyframe_image'] = good_img
+        self.doc['timeline']['boxes'][0]['patches'][0]['retouch_prompt'] = 'Old prompt'
+        moved = self.tools.h3_timeline_edit(
+            self.target,
+            copy.deepcopy(self.rev),
+            [
+                TimelineOperation(
+                    op='update_patch',
+                    box_id='b1',
+                    patch_id='p_kf',
+                    patch={
+                        'in_frame': 40,
+                        'out_frame': 70,
+                        'keyframe_guides': [{'frame': 45, 'image': good_img, 'retouch_prompt': 'Moved'}],
+                    },
+                )
+            ],
+        )
+        moved_patch = json.loads(moved['document_json'])['timeline']['boxes'][0]['patches'][0]
+        self.assertEqual((moved_patch['in_frame'], moved_patch['out_frame']), (40, 70))
+        self.assertEqual(moved_patch['keyframe_guides'][0]['frame'], 45)
+
+        # Legacy-only keyframe_chunk patch (no keyframe_guides) still validates legacy guide fields
+        self.tools.h3_timeline_edit(
+            self.target,
+            copy.deepcopy(self.rev),
+            [
+                TimelineOperation(
+                    op='add_patch',
+                    box_id='b1',
+                    patch={
+                        'id': 'p_legacy',
+                        'kind': 'keyframe_chunk',
+                        'in_frame': 0,
+                        'out_frame': 30,
+                        'guide_frame': 10,
+                        'keyframe_image': good_img,
+                        'retouch_prompt': 'Legacy retouch',
+                    },
+                )
+            ],
+        )
+        for legacy_update, expected_msg in (
+            ({'guide_frame': 30}, 'guide_frame'),
+            ({'guide_frame': False}, 'guide_frame'),
+            ({'retouch_prompt': ['not', 'text']}, 'retouch_prompt'),
+            ({'keyframe_image': {'filename': 'bad.jpg', 'subfolder': 'h3_previews', 'type': 'output'}}, 'keyframe_image'),
+        ):
+            self._assert_rejected_before_save(
+                [TimelineOperation(op='update_patch', box_id='b1', patch_id='p_legacy', patch=legacy_update)],
+                expected_msg,
+            )
+
+    def test_update_patch_unlock_and_box_lock_recompile_ignore_stale_spatial_mask(self):
+        old_mask = {
+            'file': {'filename': 'old_mask.png', 'subfolder': 'h3_previews', 'type': 'output'},
+            'feather_px': 8,
+            'keyframes': [{'frame': 0}, {'frame': 29}],
+        }
+        old_boxes = [
+            {
+                'id': 1,
+                'label': 'Subject',
+                'intent': 'change',
+                'keyframes': [{'frame': 0, 'bbox': [0.1, 0.1, 0.3, 0.3]}],
+            }
+        ]
+        self.doc['timeline']['boxes'][0]['patches'] = [
+            {
+                'id': 'p_lock',
+                'kind': 'ai_chunk',
+                'in_frame': 0,
+                'out_frame': 30,
+                'lock_to_boxes': True,
+                'visual_boxes': copy.deepcopy(old_boxes),
+                'spatial_mask': copy.deepcopy(old_mask),
+            }
+        ]
+
+        # 1. Moving [0, 30) -> [30, 60) with lock_to_boxes=True skips stale mask and validates recompiled mask
+        compile_calls: list[dict] = []
+
+        def compile_mask_ok(req):
+            body = json.loads(req['body'])
+            compile_calls.append(body)
+            return 200, {
+                'ok': True,
+                'spatial_mask': {
+                    'file': {'filename': 'compiled_30_60.png', 'subfolder': 'h3_previews', 'type': 'output'},
+                    'feather_px': body.get('feather_px', 8),
+                    'keyframes': [{'frame': body['in_frame']}, {'frame': body['out_frame'] - 1}],
+                },
+            }
+
+        self.host.routes[('POST', '/h3c/patches/mask-from-boxes')] = compile_mask_ok
+        moved_boxes = [
+            {
+                'id': 1,
+                'label': 'Subject',
+                'intent': 'change',
+                'keyframes': [{'frame': 30, 'bbox': [0.2, 0.2, 0.3, 0.3]}],
+            }
+        ]
+        res_recompile = self.tools.h3_timeline_edit(
+            self.target,
+            copy.deepcopy(self.rev),
+            [
+                TimelineOperation(
+                    op='update_patch',
+                    box_id='b1',
+                    patch_id='p_lock',
+                    patch={
+                        'in_frame': 30,
+                        'out_frame': 60,
+                        'lock_to_boxes': True,
+                        'visual_boxes': moved_boxes,
+                    },
+                )
+            ],
+        )
+        self.assertEqual(len(compile_calls), 1)
+        self.assertEqual((compile_calls[0]['in_frame'], compile_calls[0]['out_frame']), (30, 60))
+        recompiled_patch = json.loads(res_recompile['document_json'])['timeline']['boxes'][0]['patches'][0]
+        self.assertEqual(recompiled_patch['spatial_mask']['file']['filename'], 'compiled_30_60.png')
+
+        # 2. If recompiled mask has keyframes outside (in_frame, out_frame), it is rejected before save
+        self.host.routes[('POST', '/h3c/patches/mask-from-boxes')] = lambda _req: (
+            200,
+            {
+                'ok': True,
+                'spatial_mask': {
+                    'file': {'filename': 'bad_compiled.png', 'subfolder': 'h3_previews', 'type': 'output'},
+                    'keyframes': [{'frame': 5}],
+                },
+            },
+        )
+        self._assert_rejected_before_save(
+            [
+                TimelineOperation(
+                    op='update_patch',
+                    box_id='b1',
+                    patch_id='p_lock',
+                    patch={
+                        'in_frame': 30,
+                        'out_frame': 60,
+                        'lock_to_boxes': True,
+                        'visual_boxes': moved_boxes,
+                    },
+                )
+            ],
+            'within [30, 60)',
+        )
+
+        # 3. Moving [30, 60) -> [60, 85) with lock_to_boxes=False clears stale spatial_mask before validation
+        res_unlock = self.tools.h3_timeline_edit(
+            self.target,
+            copy.deepcopy(self.rev),
+            [
+                TimelineOperation(
+                    op='update_patch',
+                    box_id='b1',
+                    patch_id='p_lock',
+                    patch={'in_frame': 60, 'out_frame': 85, 'lock_to_boxes': False, 'visual_boxes': None},
+                )
+            ],
+        )
+        unlocked_patch = json.loads(res_unlock['document_json'])['timeline']['boxes'][0]['patches'][0]
+        self.assertIs(unlocked_patch['lock_to_boxes'], False)
+        self.assertIsNone(unlocked_patch['spatial_mask'])
+
     def test_upsert_box_validates_clip_edits_and_sets_requires(self):
         good_mask_file = {'filename': 'mask_ok.png', 'subfolder': 'h3_previews', 'type': 'output'}
 
         # Invalid patches, trims, freeze via upsert_box fail before saving
+        # Note: cut=True (fresh) with frames=60 snaps down to 56 (17*3+5);
+        # continuing (cut=False) with frames=60 snaps up to 68 (17*4).
         invalid_boxes = [
-            ({'frames': 60, 'trim_in': -1}, 'trim_in'),
-            ({'frames': 60, 'trim_in': 60}, 'trim_in'),
-            ({'frames': 60, 'trim_in': 20, 'trim_out': 20}, 'trim_out'),
-            ({'frames': 60, 'trim_out': 61}, 'trim_out'),
+            ({'frames': 60, 'cut': True, 'trim_in': -1}, 'trim_in'),
+            ({'frames': 60, 'cut': True, 'trim_in': 56}, 'trim_in'),
+            ({'frames': 60, 'cut': True, 'trim_in': 20, 'trim_out': 20}, 'trim_out'),
+            ({'frames': 60, 'cut': True, 'trim_out': 57}, 'trim_out'),
+            ({'frames': 60, 'trim_out': 69}, 'trim_out'),
+            ({'frames': 60, 'cut': True, 'exact': True, 'trim_out': 61}, 'trim_out'),
+            ({'frames': 60, 'cut': True, 'imported': True, 'trim_out': 61}, 'trim_out'),
             ({'frames': 60, 'freeze': 'not-a-dict'}, 'freeze'),
             ({'frames': 60, 'freeze': {'source_take': '', 'source_frame': 0}}, 'source_take'),
             ({'frames': 60, 'freeze': {'source_take': 't1', 'source_frame': -1}}, 'source_frame'),
             ({'frames': 60, 'freeze': {'source_take': 't1', 'source_frame': 0, 'frames': 0}}, 'freeze frames'),
+            ({'frames': 60, 'freeze': {'source_take': 't1', 'source_frame': 0, 'frames': None}}, 'freeze frames'),
             (
                 {
                     'frames': 60,
@@ -419,6 +608,27 @@ class TimelineEditContractParityTest(unittest.TestCase):
                 expected_msg,
             )
 
+        # H3 grid snapping: snap-up acceptance (48 fresh -> 56, 72 fresh -> 73, 120 fresh -> 124),
+        # continuing snap-up (60 -> 68), and exact/imported pass-through (60 fresh -> 60).
+        for idx, valid_box in enumerate(
+            [
+                {'frames': 48, 'cut': True, 'trim_out': 56, 'patches': [{'id': 'p_up48', 'kind': 'ai_chunk', 'in_frame': 40, 'out_frame': 56}]},
+                {'frames': 72, 'cut': True, 'trim_out': 73},
+                {'frames': 120, 'cut': True, 'trim_out': 124},
+                {'frames': 60, 'trim_out': 68},
+                {'frames': 60, 'cut': True, 'exact': True, 'trim_out': 60},
+                {'frames': 60, 'cut': True, 'imported': True, 'trim_out': 60},
+            ],
+            1,
+        ):
+            res = self.tools.h3_timeline_edit(
+                self.target,
+                copy.deepcopy(self.rev),
+                [TimelineOperation(op='upsert_box', box_id=f'b_snap_{idx}', box=valid_box)],
+            )
+            saved_tl = json.loads(res['document_json'])['timeline']
+            self.assertIn('clip-edits-1', saved_tl.get('requires', []))
+
         # Valid clip-edit fields via upsert_box add clip-edits-1 to timeline.requires
         for idx, extra_fields in enumerate(
             [
@@ -436,6 +646,45 @@ class TimelineEditContractParityTest(unittest.TestCase):
             )
             saved_tl = json.loads(res['document_json'])['timeline']
             self.assertIn('clip-edits-1', saved_tl.get('requires', []))
+
+    def test_trim_box_and_freeze_frame_validate_against_grid_and_backend_rules(self):
+        # b2 has frames=60, cut=True -> fresh grid snap down to 56
+        self._assert_rejected_before_save(
+            [TimelineOperation(op='trim_box', box_id='b2', trim_out=57)],
+            'trim_out',
+        )
+        self._assert_rejected_before_save(
+            [TimelineOperation(op='trim_box', box_id='b2', trim_in=56)],
+            'trim_in',
+        )
+        res_trim = self.tools.h3_timeline_edit(
+            self.target,
+            copy.deepcopy(self.rev),
+            [TimelineOperation(op='trim_box', box_id='b2', trim_in=4, trim_out=56)],
+        )
+        b2_saved = json.loads(res_trim['document_json'])['timeline']['boxes'][1]
+        self.assertEqual((b2_saved['trim_in'], b2_saved['trim_out']), (4, 56))
+
+        # freeze_frame rejects freeze.frames=None and other invalid freeze payloads
+        for bad_freeze, expected_msg in (
+            ({'source_take': '', 'source_frame': 0}, 'source_take'),
+            ({'source_take': 't1', 'source_frame': -1}, 'source_frame'),
+            ({'source_take': 't1', 'source_frame': 0, 'frames': None}, 'freeze frames'),
+            ({'source_take': 't1', 'source_frame': 0, 'frames': 0}, 'freeze frames'),
+            ({'source_take': 't1', 'source_frame': 0, 'frames': True}, 'freeze frames'),
+        ):
+            self._assert_rejected_before_save(
+                [TimelineOperation(op='freeze_frame', box_id='b1', freeze=bad_freeze)],
+                expected_msg,
+            )
+
+        res_freeze = self.tools.h3_timeline_edit(
+            self.target,
+            copy.deepcopy(self.rev),
+            [TimelineOperation(op='freeze_frame', box_id='b1', freeze={'source_take': 't1', 'source_frame': 0, 'frames': 24})],
+        )
+        b1_saved = json.loads(res_freeze['document_json'])['timeline']['boxes'][0]
+        self.assertEqual(b1_saved['freeze']['frames'], 24)
 
     def test_delete_box_prunes_cut_transitions_and_syncs_requires(self):
         # Add a cut transition before b2 and a LoRA override on b2
@@ -471,6 +720,40 @@ class TimelineEditContractParityTest(unittest.TestCase):
         self.assertNotIn('cut_transitions', tl2)
         self.assertNotIn('cut-transitions-1', tl2.get('requires', []))
         self.assertNotIn('clip-loras-1', tl2.get('requires', []))
+
+    def test_delete_predecessor_box_prunes_orphaned_cut_transition_and_bridge(self):
+        # Set up a cut transition on b2, then delete b1 (the predecessor)
+        res1 = self.tools.h3_timeline_edit(
+            self.target,
+            copy.deepcopy(self.rev),
+            [
+                TimelineOperation(
+                    op='upsert_cut_transition',
+                    box_id='b2',
+                    transition_type='cross_dissolve',
+                    transition_frames=12,
+                ),
+            ],
+        )
+        tl1 = json.loads(res1['document_json'])['timeline']
+        self.assertEqual(len(tl1.get('cut_transitions', [])), 1)
+        self.assertIn('cut-transitions-1', tl1.get('requires', []))
+
+        # Also add a bridge with join-bridges-1 targeting b2 to verify bridge pruning + requires sync
+        self.doc['timeline']['bridges'] = [{'before': 'b2', 'mode': 'flf2va', 'frames': 24, 'prompt': 'Join'}]
+        self.doc['timeline'].setdefault('requires', []).append('join-bridges-1')
+
+        res2 = self.tools.h3_timeline_edit(
+            self.target,
+            copy.deepcopy(self.rev),
+            [TimelineOperation(op='delete_box', box_id='b1')],
+        )
+        tl2 = json.loads(res2['document_json'])['timeline']
+        self.assertEqual([b['id'] for b in tl2['boxes']], ['b2'])
+        self.assertNotIn('cut_transitions', tl2)
+        self.assertEqual(tl2.get('bridges', []), [])
+        self.assertNotIn('cut-transitions-1', tl2.get('requires', []))
+        self.assertNotIn('join-bridges-1', tl2.get('requires', []))
 
     def test_add_marker_validates_non_negative_integer_frame(self):
         for bad_marker in (
