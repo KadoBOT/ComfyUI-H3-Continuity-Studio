@@ -1117,12 +1117,6 @@ def _spatial_mismatch(
     return False
 
 
-def _gpu_flatten_grid_frames(total_frames: int) -> int:
-    if total_frames <= GRID_BASE:
-        return GRID_BASE
-    return GRID_BASE + GRID_STEP * math.ceil((total_frames - GRID_BASE) / GRID_STEP)
-
-
 def check_flatten_eligibility(
     timeline,
     box_index: int,
@@ -1135,33 +1129,56 @@ def check_flatten_eligibility(
     if res.mode != "gpu" or res.blocked:
         return res
 
-    from . import stacks, store, timeline as rules
+    from . import flatten, stacks, timeline as rules
 
     visible = max(1, rules.visible_frames(timeline, box_index))
-    trim_in = timeline.trim_in[box_index] if box_index < len(getattr(timeline, "trim_in", [])) else 0
-    freeze = timeline.freeze[box_index] if box_index < len(getattr(timeline, "freeze", [])) else None
-    out_ctx = 0
-    if int(trim_in or 0) == 0 and freeze is None:
-        resolved_base = stacks._resolve_base_entry(folder, timeline, manifest, box_index, take_index=take_index)
-        base_dir, base_entry = resolved_base if resolved_base is not None else (None, None)
-        base_ctx = int(base_entry.get("context_frames") or 0) if isinstance(base_entry, dict) else 0
-        if (
-            base_ctx >= GRID_BASE
-            and (base_ctx - GRID_BASE) % GRID_STEP == 0
-            and stacks._patch_origin_frame(base_entry) == 0
-            and (
-                not folder
-                or (
-                    bool(base_dir)
-                    and store.has_segment_latents(base_dir, base_entry)
-                    and store.has_overlap_video(base_dir, base_entry)
-                )
+    trim_in = int(timeline.trim_in[box_index] or 0) if box_index < len(getattr(timeline, "trim_in", []) or []) else 0
+    freeze = stacks._box_freeze(timeline, box_index)
+    resolved_base = stacks._resolve_base_entry(folder, timeline, manifest, box_index, take_index=take_index)
+    base_dir, base_entry = resolved_base if resolved_base is not None else (None, None)
+    resolved_audio = stacks._resolve_audio_base_entry(
+        folder, timeline, manifest, box_index, base_pair=resolved_base, take_index=take_index
+    )
+    audio_entry = resolved_audio[1] if resolved_audio is not None else base_entry
+    if base_entry is not None:
+        if folder:
+            active = stacks._active_patches(
+                folder, timeline, manifest, box_index, base_entry, take_index=take_index
             )
-        ):
-            out_ctx = base_ctx
+        else:
+            active_base_created = base_entry.get("created")
+            active = []
+            for patch in stacks._box_patches(timeline, box_index):
+                if patch.get("bypass"):
+                    continue
+                kind = patch.get("kind")
+                audio_mode = stacks.normalize_audio_mode(patch.get("audio_mode"))
+                if kind == "audio_patch" and audio_mode in ("mute", "duck"):
+                    active.append((patch, None, None))
+                    continue
+                resolved_patch = stacks._resolve_patch_entry(folder, manifest, patch, take_index=take_index)
+                p_dir, p_entry = resolved_patch if resolved_patch is not None else (None, None)
+                if is_stale_ai_patch(patch, p_entry, active_base_created):
+                    continue
+                active.append((patch, p_dir, p_entry))
+    else:
+        active = []
 
-    max_gpu_frames = rules.LONG_MAX_FRAMES
-    grid_frames = _gpu_flatten_grid_frames(out_ctx + visible)
+    cont = flatten.resolve_flatten_continuity(
+        base_dir,
+        base_entry,
+        audio_entry,
+        trim_in,
+        active,
+        freeze=freeze,
+        switch=stacks._switch(timeline, box_index, None),
+        clip_id=timeline.boxes[box_index].id,
+        require_base_latents=bool(folder),
+        require_overlap=bool(folder),
+    )
+    out_ctx = max(0, int(cont.out_ctx))
+    max_gpu_frames = flatten.MAX_GPU_FLATTEN_FRAMES
+    grid_frames = flatten._grid_frames_for(out_ctx + visible)
     if grid_frames > max_gpu_frames:
         span_desc = (
             f"{visible} visible + {out_ctx} context frames ({grid_frames} grid frames)"

@@ -1054,6 +1054,266 @@ class ChunkedEncodeTests(unittest.TestCase):
         self.assertEqual(dry_resp["mode"], "gpu")
         self.assertIn("991", dry_resp["reason"])
 
+    def test_flatten_eligibility_does_not_falsely_block_frame0_replaced_960f_clip(self):
+        from h3_continuity import patches
+
+        # 960f clip with base_ctx=39 (999 -> 1008 grid frames > 991) whose frame 0 is replaced by an active
+        # visual patch (with fade_out so it routes to GPU flatten) has out_ctx == 0 -> 960 -> 974 <= 991,
+        # so it must NOT be falsely blocked.
+        tl_f0 = rules.parse(
+            json.dumps(
+                {
+                    "version": 1,
+                    "boxes": [
+                        {
+                            "id": "clip1",
+                            "frames": 960,
+                            "prompt": "Long continuing",
+                            "cut": False,
+                            "exact": True,
+                            "patches": [
+                                {
+                                    "id": "p_f0",
+                                    "kind": "ai_chunk",
+                                    "in_frame": 0,
+                                    "out_frame": 50,
+                                    "fade_out": 5,
+                                    "audio_mode": "keep_original",
+                                }
+                            ],
+                        }
+                    ],
+                }
+            )
+        )
+        base_entry = {
+            "index": 1,
+            "stem": "seg_0001",
+            "frames": 1008,
+            "played": 960,
+            "context_frames": 39,
+            "created": "2026-01-01T00:00:00",
+            "video": {"file": "seg_0001.mp4", "frames": 960, "fps": 24, "width": 64, "height": 48},
+            "timeline": {"box": "clip1"},
+        }
+        patch_entry = {
+            "patch": "p_f0",
+            "stem": "patch_p_f0",
+            "frames": 56,
+            "context_frames": 0,
+            "base_take": "2026-01-01T00:00:00",
+            "video": {"file": "patch_p_f0.mp4", "frames": 50, "fps": 24, "width": 64, "height": 48},
+        }
+        manifest = {
+            "version": 1,
+            "name": "seq_f0_960",
+            "segments": [base_entry],
+            "patches": [patch_entry],
+            "takes": [],
+        }
+
+        # 1) Folder-less eligibility check: frame 0 replaced -> out_ctx == 0 -> NOT blocked.
+        elig_mem = patches.check_flatten_eligibility(tl_f0, 0, "", manifest)
+        self.assertEqual(elig_mem.mode, "gpu")
+        self.assertFalse(elig_mem.blocked)
+
+        # 2) Real-folder eligibility + build_gpu_flatten_plan with base latents, overlap video, and patch video on disk.
+        base_v = torch.zeros((1, 24, timing.tokens_for_frames(39), 3, 4), dtype=torch.float32)
+        base_a = torch.zeros((1, 32, 2, timing.ticks_for_frames(39)), dtype=torch.float32)
+        store.save_segment(self.root, base_entry, base_v, base_a, None)
+        _write_test_mp4(os.path.join(self.root, "seg_0001_overlap.mp4"), 64, 48, frames=5, fps=24)
+        base_entry["video"]["overlap"] = {"file": "seg_0001_overlap.mp4", "fps": 24}
+        _write_test_mp4(os.path.join(self.root, "patch_p_f0.mp4"), 64, 48, frames=5, fps=24)
+        store.save_segment(self.root, patch_entry, base_v, base_a, None)
+
+        elig_disk = patches.check_flatten_eligibility(tl_f0, 0, self.root, manifest)
+        self.assertEqual(elig_disk.mode, "gpu")
+        self.assertFalse(elig_disk.blocked)
+
+        plan = flatten.build_gpu_flatten_plan(self.root, tl_f0, manifest, 0)
+        self.assertEqual(plan["context_frames"], 0)
+        self.assertEqual(plan["visible_frames"], 960)
+        self.assertEqual(plan["grid_frames"], 974)
+
+        # 3) Switch cutting away at frame 0 also breaks incoming video (out_ctx == 0 -> NOT blocked).
+        tl_sw = rules.parse(
+            json.dumps(
+                {
+                    "version": 1,
+                    "boxes": [{"id": "clip1", "frames": 960, "prompt": "Switch cut", "cut": False, "exact": True}],
+                }
+            )
+        )
+        tl_sw.layers = {"clip1": [{"id": "layer1"}]}
+        tl_sw.switches = {"clip1": {"sound": "screen", "fade": 0, "cuts": [{"at": 0, "to": "layer1"}]}}
+        elig_sw = patches.check_flatten_eligibility(tl_sw, 0, self.root, manifest)
+        self.assertEqual(elig_sw.mode, "gpu")
+        self.assertFalse(elig_sw.blocked)
+
+        # 4) Contrast: mid-clip fade patch [200, 250) leaves frame 0 intact -> out_ctx == 39 -> 999 (1008 grid) -> BLOCKED.
+        tl_mid = rules.parse(
+            json.dumps(
+                {
+                    "version": 1,
+                    "boxes": [
+                        {
+                            "id": "clip1",
+                            "frames": 960,
+                            "prompt": "Mid patch",
+                            "cut": False,
+                            "exact": True,
+                            "patches": [
+                                {
+                                    "id": "p_mid",
+                                    "kind": "ai_chunk",
+                                    "in_frame": 200,
+                                    "out_frame": 250,
+                                    "fade_out": 5,
+                                    "audio_mode": "keep_original",
+                                }
+                            ],
+                        }
+                    ],
+                }
+            )
+        )
+        mid_entry = {**patch_entry, "patch": "p_mid"}
+        manifest_mid = {**manifest, "patches": [mid_entry]}
+        elig_mid = patches.check_flatten_eligibility(tl_mid, 0, self.root, manifest_mid)
+        self.assertEqual(elig_mid.mode, "gpu")
+        self.assertTrue(elig_mid.blocked)
+        self.assertIn("991", elig_mid.reason)
+
+    def test_timeline_node_flatten_with_out_ctx_passes_prefix_frames_and_restores_context_latents(self):
+        from h3_continuity import stacks, timeline_node
+
+        out_ctx = 39
+        visible = 60
+        grid_frames = flatten._grid_frames_for(out_ctx + visible)  # 99 -> 107
+        ctx_tokens = timing.tokens_for_frames(out_ctx)
+        ctx_ticks = timing.ticks_for_frames(out_ctx)
+
+        # Predecessor clip video so _load_gpu_flatten_context_frames loads 39 tail frames.
+        pred_mp4 = os.path.join(self.root, "seg_0001.mp4")
+        _write_test_mp4(pred_mp4, 64, 48, frames=45, fps=24)
+        pred_entry = {
+            "index": 1,
+            "stem": "seg_0001",
+            "frames": 45,
+            "played": 45,
+            "context_frames": 0,
+            "created": "2026-01-01T00:00:00",
+            "video": {"file": "seg_0001.mp4", "frames": 45, "fps": 24, "width": 64, "height": 48},
+            "timeline": {"box": "clip1"},
+        }
+
+        # Continuing clip2 base entry with intact context_frames=39, overlap video, latents, and waveform.
+        base_entry = {
+            "index": 2,
+            "stem": "seg_0002",
+            "frames": grid_frames,
+            "played": visible,
+            "context_frames": out_ctx,
+            "carried_audio": True,
+            "carried_from": "2026-01-01T00:00:00",
+            "audio_sample_rate": 32000,
+            "created": "2026-01-01T00:01:00",
+            "video": {
+                "file": "seg_0002.mp4",
+                "frames": visible,
+                "fps": 24,
+                "width": 64,
+                "height": 48,
+                "overlap": {"file": "seg_0002_overlap.mp4", "fps": 24},
+            },
+            "timeline": {"box": "clip2"},
+        }
+        _write_test_mp4(os.path.join(self.root, "seg_0002.mp4"), 64, 48, frames=visible, fps=24)
+        _write_test_mp4(os.path.join(self.root, "seg_0002_overlap.mp4"), 64, 48, frames=out_ctx, fps=24)
+        base_video_sentinel = torch.full((1, 24, timing.tokens_for_frames(grid_frames), 3, 4), 3.25, dtype=torch.float32)
+        base_audio_sentinel = torch.full((1, 32, 2, timing.ticks_for_frames(grid_frames)), -2.5, dtype=torch.float32)
+        base_wave = torch.full((2, timing.sample_at_frame(out_ctx + visible, 32000)), 0.4, dtype=torch.float32)
+        store.save_segment(self.root, base_entry, base_video_sentinel, base_audio_sentinel, base_wave)
+
+        # Composited stack video + waveform for clip2.
+        stack_mp4 = os.path.join(self.root, "stack@clip2.mp4")
+        _write_test_mp4(stack_mp4, 64, 48, frames=visible, fps=24)
+        stack_entry = {
+            "index": 2,
+            "stem": "stack@clip2",
+            "frames": visible,
+            "played": visible,
+            "context_frames": 0,
+            "audio_sample_rate": 32000,
+            "video": {"file": "stack@clip2.mp4", "frames": visible, "fps": 24, "width": 64, "height": 48},
+        }
+        from safetensors.torch import save_file as st_save_file
+
+        stack_wave = torch.full((2, timing.sample_at_frame(visible, 32000)), 0.15, dtype=torch.float32)
+        st_save_file({"waveform": stack_wave}, os.path.join(self.root, f"{stack_entry['stem']}.safetensors"))
+
+        tl_doc = {
+            "version": 1,
+            "boxes": [
+                {"id": "clip1", "frames": 45, "prompt": "Pred", "cut": True, "exact": True, "seed": 1},
+                {"id": "clip2", "frames": visible, "prompt": "Cont", "cut": False, "exact": True, "seed": 2},
+            ],
+        }
+        parsed = rules.parse(json.dumps(tl_doc))
+        parsed.layers = {"clip2": [{"id": "layer1"}]}
+        manifest = {"version": 1, "name": "seq_ctx_flat", "segments": [pred_entry, base_entry], "patches": [], "takes": []}
+
+        vae = _FiniteRFCausalVideoVAE()
+        audio_vae = _FiniteRFAudioVAE()
+
+        with mock.patch.object(stacks, "ensure_clip_stack", return_value=stack_entry), \
+             mock.patch.object(chunked_encode, "encode_video_file", wraps=chunked_encode.encode_video_file) as spy_v, \
+             mock.patch.object(chunked_encode, "encode_audio_chunked", wraps=chunked_encode.encode_audio_chunked) as spy_a, \
+             mock.patch.object(flatten, "_build_flattened_waveform", wraps=flatten._build_flattened_waveform) as spy_w:
+            out = timeline_node.H3C_Timeline.flatten(
+                1,
+                parsed,
+                "seq_ctx_flat",
+                self.root,
+                manifest,
+                64,
+                48,
+                39,
+                True,
+                768,
+                0,
+                None,
+                vae,
+                audio_vae,
+                None,
+            )
+
+            self.assertEqual(spy_v.call_count, 1)
+            prefix_arg = spy_v.call_args.kwargs["prefix_frames"]
+            self.assertIsNotNone(prefix_arg)
+            self.assertEqual(tuple(prefix_arg.shape), (out_ctx, 48, 64, 3))
+            self.assertEqual(spy_v.call_args.kwargs["grid_frames"], grid_frames)
+            self.assertEqual(spy_v.call_args.kwargs["frame_count"], visible)
+
+            self.assertEqual(spy_w.call_count, 1)
+            self.assertEqual(spy_a.call_count, 1)
+            passed_wave = spy_a.call_args.args[1]
+            self.assertEqual(int(passed_wave.shape[1]), timing.sample_at_frame(out_ctx + visible, 32000))
+            self.assertEqual(spy_a.call_args.args[3], grid_frames)
+
+            latent_dict = out[2]
+            segment = out[3]
+            v_lat, a_lat = latent_dict["samples"].tensors
+            self.assertEqual(tuple(v_lat.shape), (1, 24, timing.tokens_for_frames(grid_frames), 3, 4))
+            self.assertEqual(tuple(a_lat.shape), (1, 32, 2, timing.ticks_for_frames(grid_frames)))
+            # Context prefix latents must be restored verbatim from base_entry.
+            self.assertTrue(torch.allclose(v_lat[:, :, :ctx_tokens], base_video_sentinel[:, :, :ctx_tokens], atol=1e-6))
+            self.assertFalse(torch.allclose(v_lat[:, :, ctx_tokens:], base_video_sentinel[:, :, ctx_tokens:], atol=1e-3))
+            self.assertTrue(torch.allclose(a_lat[..., :ctx_ticks], base_audio_sentinel[..., :ctx_ticks], atol=1e-6))
+            self.assertEqual(segment.context_frames, out_ctx)
+            self.assertEqual(segment.timeline["flatten_meta"]["context_frames"], out_ctx)
+            self.assertTrue(segment.timeline["flatten_meta"]["carried_audio"])
+
 
 if __name__ == "__main__":
     unittest.main()
