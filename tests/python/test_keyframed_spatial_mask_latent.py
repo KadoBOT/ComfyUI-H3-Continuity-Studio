@@ -128,6 +128,7 @@ if "comfy_execution" not in sys.modules:
     _cx.__path__ = []
     _gu = types.ModuleType("comfy_execution.graph_utils")
     _gu.ExecutionBlocker = type("ExecutionBlocker", (), {"__init__": lambda self, *a, **kw: None})
+    _gu.is_link = lambda value: isinstance(value, list) and len(value) == 2
     _cx.graph_utils = _gu
     sys.modules["comfy_execution"] = _cx
     sys.modules["comfy_execution.graph_utils"] = _gu
