@@ -326,6 +326,7 @@ class CalibratedVAETimelineAndExportTests(unittest.TestCase):
             mod_patches = {"h3_continuity.learned_continuity": stub_lc, **self._make_stub_timeline_api_service()}
             with (
                 mock.patch.dict(sys.modules, mod_patches),
+                mock.patch.object(sys.modules["h3_continuity"], "learned_continuity", stub_lc, create=True),
                 mock.patch.object(timeline_node.continuity, "sequences_root", return_value=tmp),
                 mock.patch.object(continuous_decode, "export_continuous_latent", side_effect=fake_export),
             ):
@@ -433,6 +434,7 @@ class CalibratedVAETimelineAndExportTests(unittest.TestCase):
             mod_patches = {"h3_continuity.learned_continuity": stub_lc, **self._make_stub_timeline_api_service()}
             with (
                 mock.patch.dict(sys.modules, mod_patches),
+                mock.patch.object(sys.modules["h3_continuity"], "learned_continuity", stub_lc, create=True),
                 mock.patch.object(timeline_node.continuity, "sequences_root", return_value=tmp),
                 mock.patch.object(timeline_node, "saved_manifest", return_value={"segments": [prev_entry]}),
                 mock.patch.object(timeline_node.reference_replacements, "media", side_effect=lambda _p, imgs, auds, _l: (imgs, auds)),
@@ -484,6 +486,7 @@ class CalibratedVAETimelineAndExportTests(unittest.TestCase):
             mod_patches = {"h3_continuity.learned_continuity": stub_lc, **self._make_stub_timeline_api_service()}
             with (
                 mock.patch.dict(sys.modules, mod_patches),
+                mock.patch.object(sys.modules["h3_continuity"], "learned_continuity", stub_lc, create=True),
                 mock.patch.object(timeline_node.continuity, "sequences_root", return_value=tmp),
                 mock.patch.object(timeline_node, "saved_manifest", return_value={"segments": []}),
                 mock.patch.object(timeline_node.H3C_Timeline, "flatten", side_effect=fake_flatten),
@@ -803,6 +806,7 @@ class CalibratedVAETimelineAndExportTests(unittest.TestCase):
 
             with (
                 mock.patch.dict(sys.modules, {"h3_continuity.learned_continuity": stub_lc}),
+                mock.patch.object(sys.modules["h3_continuity"], "learned_continuity", stub_lc, create=True),
                 mock.patch.object(continuous_decode.torch, "no_grad", side_effect=nullcontext, create=True)
                 if not _HAS_REAL_TORCH else nullcontext(),
                 mock.patch.object(continuous_decode.store, "load_manifest", return_value={"segments": [entry]}),
