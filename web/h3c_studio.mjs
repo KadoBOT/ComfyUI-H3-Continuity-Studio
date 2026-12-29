@@ -5888,15 +5888,12 @@ export class Studio {
     );
     const stemsRow = el('label', 'h3cx-autosave-row');
     stemsRow.append(stemsCheckbox, el('span', null, 'Also export lossless audio stems (uses Audio Stems routing, gains, and format)'));
-    videoPanel.append(scopeField, rangeWarning, videoGrid, stemsRow);
+    videoPanel.append(scopeField, videoGrid, stemsRow);
 
     const stemsPanel = el('div', 'h3cx-export-panel');
     stemsPanel.dataset.exportPanel = 'stems';
-    const stemsScopeNote = el(
-      'p',
-      'h3cx-export-scope-note',
-      'Standalone lossless audio stems always export the full timeline. Audio routing, gains, and stem format here also apply to Video Delivery and FCPXML stem exports, and loudness normalization applies to Video Delivery and the combined mix stem.',
-    );
+    const stemsScopeNote = el('p', 'h3cx-export-scope-note');
+    stemsScopeNote.setAttribute('data-export-stems-scope-note', '');
     const audioGrid = el('div', 'h3cx-export-grid');
     audioGrid.append(
       makeField('Audio routing', routingSelect),
@@ -5943,7 +5940,8 @@ export class Studio {
 
     const interchangePanel = el('div', 'h3cx-export-panel');
     interchangePanel.dataset.exportPanel = 'interchange';
-    const interchangeScopeNote = el('p', 'h3cx-export-scope-note', 'NLE interchange exports (FCPXML / EDL) always cover the full timeline.');
+    const interchangeScopeNote = el('p', 'h3cx-export-scope-note');
+    interchangeScopeNote.setAttribute('data-export-interchange-scope-note', '');
     const interchangeGrid = el('div', 'h3cx-export-grid');
     interchangeGrid.append(
       makeField('Interchange format', interchangeFormatSelect, 'h3cx-export-field-wide'),
@@ -5999,16 +5997,24 @@ export class Studio {
     subtitlesPanel.dataset.exportPanel = 'subtitles';
     const subtitlesScopeNote = el('p', 'h3cx-export-scope-note');
     subtitlesScopeNote.setAttribute('data-export-subtitle-scope-note', '');
-    const syncSubtitlesScopeNote = () => {
+    const syncScopeNotes = () => {
       const scopeSummary = scopeSelect.value === 'range' && markedRange
         ? `Active export scope (set on Video Delivery): Marked In/Out range (f${markedRange.inFrame}–f${markedRange.outFrame}) — switch to Video Delivery to export the full timeline.`
         : 'Active export scope: Full timeline.';
+      setText(
+        stemsScopeNote,
+        `${scopeSummary} Audio routing, gains, and stem format here also apply to Video Delivery and FCPXML stem exports, and loudness normalization applies to Video Delivery and the combined mix stem.`,
+      );
+      setText(
+        interchangeScopeNote,
+        `${scopeSummary} NLE interchange exports (FCPXML / EDL) use this scope (including bundled FCPXML audio stems).`,
+      );
       setText(
         subtitlesScopeNote,
         `${scopeSummary} Sidecar and caption burn-in options below also apply to Video Delivery exports.`,
       );
     };
-    syncSubtitlesScopeNote();
+    syncScopeNotes();
     const subtitlesGrid = el('div', 'h3cx-export-grid');
     subtitlesGrid.append(
       makeField('Subtitle format', subtitleFormatSelect),
@@ -6135,7 +6141,7 @@ export class Studio {
       const state = tabState[activeTab] || {text: '', error: false, links: [], loudness: null};
       let displayText = state.text;
       let displayError = state.error;
-      if (activeTab === 'video' && !displayText) {
+      if ((activeTab === 'video' || activeTab === 'stems' || activeTab === 'interchange') && !displayText) {
         if (!readiness.statusLoaded) {
           displayText = 'Waiting for timeline status…';
           displayError = false;
@@ -6295,20 +6301,27 @@ export class Studio {
     const updateBusyState = () => {
       const locked = Boolean(requestActive || pendingDelivery);
       const exportBlocked = isExportBlocked();
+      const blockedTitle = exportBlocked ? buildReadinessMessages().title : '';
       if (exportVideoBtn) {
         exportVideoBtn.disabled = locked || exportBlocked;
         exportVideoBtn.setAttribute('aria-busy', String(locked));
         exportVideoBtn.title = exportBlocked
-          ? buildReadinessMessages().title
+          ? blockedTitle
           : 'Build and download the selected delivery format';
       }
       if (exportStemsBtn) {
-        exportStemsBtn.disabled = locked;
+        exportStemsBtn.disabled = locked || exportBlocked;
         exportStemsBtn.setAttribute('aria-busy', String(locked));
+        exportStemsBtn.title = exportBlocked
+          ? blockedTitle
+          : 'Export standalone 24-bit WAV or FLAC audio stems';
       }
       if (exportInterchangeBtn) {
-        exportInterchangeBtn.disabled = locked || !isSelectedInterchangeAvailable();
+        exportInterchangeBtn.disabled = locked || exportBlocked || !isSelectedInterchangeAvailable();
         exportInterchangeBtn.setAttribute('aria-busy', String(locked));
+        exportInterchangeBtn.title = exportBlocked
+          ? blockedTitle
+          : 'Export editable FCPXML 1.11 or CMX 3600 EDL timeline for NLE round-trip';
       }
       if (exportSubtitlesBtn) {
         exportSubtitlesBtn.disabled = locked || activeSubtitleCueCount() <= 0;
@@ -6317,21 +6330,26 @@ export class Studio {
       progressEl.hidden = !locked;
     };
 
+    const syncRangeWarningVisibility = () => {
+      const blocked = isExportBlocked();
+      const showWarning = blocked && activeTab !== 'subtitles';
+      rangeWarning.hidden = !showWarning;
+      if (showWarning) {
+        setText(rangeWarningText, buildReadinessMessages().warning);
+      } else {
+        setText(rangeWarningText, '');
+      }
+    };
+
     const updateRangeReadiness = (statusOverride = undefined) => {
       readiness = evaluateExportReadiness(scopeSelect.value, statusOverride);
       if (fullOptionEl) {
         setText(fullOptionEl, formatFullOptionLabel(readiness.totalOutputFrames));
       }
-      syncSubtitlesScopeNote();
-      const blocked = isExportBlocked();
-      rangeWarning.hidden = !blocked;
-      if (blocked) {
-        setText(rangeWarningText, buildReadinessMessages().warning);
-      } else {
-        setText(rangeWarningText, '');
-      }
+      syncScopeNotes();
+      syncRangeWarningVisibility();
       updateBusyState();
-      if (activeTab === 'video') renderFooterForActiveTab();
+      if (activeTab === 'video' || activeTab === 'stems' || activeTab === 'interchange') renderFooterForActiveTab();
     };
     scopeSelect.addEventListener('change', () => updateRangeReadiness());
     subtitleSourceSelect.addEventListener('change', syncSubtitleState);
@@ -6467,20 +6485,25 @@ export class Studio {
     }, 'h3ct-primary');
 
     exportStemsBtn = button('Export stems only', 'Export standalone 24-bit WAV or FLAC audio stems', async () => {
-      if (requestActive || pendingDelivery) return;
+      if (requestActive || pendingDelivery || isExportBlocked()) return;
       if (activeTab !== 'stems') setActiveTab('stems');
       requestActive = true;
       progressEl.setAttribute('aria-label', 'Exporting lossless audio stems');
       setTabStatus('stems', 'Exporting lossless audio stems…', {error: false, links: []});
       updateBusyState();
       try {
-        const res = await host.exportStems?.({
+        const payload = {
           stem_format: stemFormatSelect.value,
           audio_routing: routingSelect.value,
           generated_gain_db: Number(genGainInput.value) || 0,
           soundtrack_gain_db: Number(stGainInput.value) || 0,
           loudness_preset: loudnessSelect.value || 'off',
-        });
+        };
+        if (scopeSelect.value === 'range' && markedRange) {
+          payload.in_frame = markedRange.inFrame;
+          payload.out_frame = markedRange.outFrame;
+        }
+        const res = await host.exportStems?.(payload);
         if (!res || res.ok === false) {
           setTabStatus('stems', formatUserError(res?.error, 'Audio stem export failed.'), {error: true});
           return;
@@ -6503,7 +6526,7 @@ export class Studio {
     }, 'h3ct-primary');
 
     exportInterchangeBtn = button('Export FCPXML / EDL', 'Export editable FCPXML 1.11 or CMX 3600 EDL timeline for NLE round-trip', async () => {
-      if (requestActive || pendingDelivery || !isSelectedInterchangeAvailable()) return;
+      if (requestActive || pendingDelivery || isExportBlocked() || !isSelectedInterchangeAvailable()) return;
       if (activeTab !== 'interchange') setActiveTab('interchange');
       requestActive = true;
       progressEl.setAttribute('aria-label', 'Exporting NLE timeline interchange');
@@ -6523,6 +6546,11 @@ export class Studio {
           payload.audio_routing = routingSelect.value;
           payload.generated_gain_db = Number(genGainInput.value) || 0;
           payload.soundtrack_gain_db = Number(stGainInput.value) || 0;
+          payload.loudness_preset = loudnessSelect.value || 'off';
+        }
+        if (scopeSelect.value === 'range' && markedRange) {
+          payload.in_frame = markedRange.inFrame;
+          payload.out_frame = markedRange.outFrame;
         }
         const res = await host.exportInterchange?.(payload);
         if (!res || res.ok === false) {
@@ -6599,7 +6627,7 @@ export class Studio {
     footerRow.append(statusLine, actions);
     footer.append(progressEl, resultsBox, footerRow);
 
-    body.append(videoPanel, stemsPanel, interchangePanel, subtitlesPanel);
+    body.append(rangeWarning, videoPanel, stemsPanel, interchangePanel, subtitlesPanel);
     dialog.append(header, tabBar, body, footer);
 
     const panelsByKey = {
@@ -6626,6 +6654,7 @@ export class Studio {
         btnEl.hidden = key !== activeTab;
       }
       tablistController?.sync(activeTab);
+      syncRangeWarningVisibility();
       renderFooterForActiveTab();
     };
 

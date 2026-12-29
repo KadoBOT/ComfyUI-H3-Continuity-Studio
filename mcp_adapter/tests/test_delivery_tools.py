@@ -244,6 +244,84 @@ class DeliveryToolsTest(unittest.TestCase):
         self.assertEqual(managed_vid['echo']['subtitle_source'], 'dialogue')
         self.assertNotIn('export_subtitles', managed_vid['echo'])
 
+    def test_export_stems_and_interchange_forward_range_and_loudness_preset(self):
+        native_stems = self.tools.h3_export_stems(
+            self.native_target,
+            self.native_rev,
+            stem_format='wav',
+            in_frame=12,
+            out_frame=48,
+        )
+        self.assertEqual(native_stems['echo']['in_frame'], 12)
+        self.assertEqual(native_stems['echo']['out_frame'], 48)
+
+        managed_stems = self.tools.h3_export_stems(
+            self.managed_target,
+            self.managed_rev,
+            stem_format='flac',
+            in_frame=24,
+            out_frame=72,
+        )
+        self.assertEqual(managed_stems['echo']['kind'], 'stems')
+        self.assertEqual(managed_stems['echo']['in_frame'], 24)
+        self.assertEqual(managed_stems['echo']['out_frame'], 72)
+
+        native_ic = self.tools.h3_export_interchange(
+            self.native_target,
+            self.native_rev,
+            format='fcpxml',
+            include_stems=True,
+            stem_format='flac',
+            audio_routing='mix',
+            generated_gain_db=-1.5,
+            soundtrack_gain_db=-3.0,
+            audio_clip_protection=False,
+            loudness_preset='streaming_14',
+            loudness_target_lufs=-15.5,
+            in_frame=12,
+            out_frame=48,
+        )
+        self.assertEqual(native_ic['echo']['include_stems'], True)
+        self.assertEqual(native_ic['echo']['stem_format'], 'flac')
+        self.assertEqual(native_ic['echo']['audio_routing'], 'mix')
+        self.assertEqual(native_ic['echo']['generated_gain_db'], -1.5)
+        self.assertEqual(native_ic['echo']['soundtrack_gain_db'], -3.0)
+        self.assertIs(native_ic['echo']['audio_clip_protection'], False)
+        self.assertEqual(native_ic['echo']['loudness_preset'], 'streaming_14')
+        self.assertEqual(native_ic['echo']['loudness_target_lufs'], -15.5)
+        self.assertEqual(native_ic['echo']['in_frame'], 12)
+        self.assertEqual(native_ic['echo']['out_frame'], 48)
+
+        managed_ic = self.tools.h3_export_interchange(
+            self.managed_target,
+            self.managed_rev,
+            format='edl',
+            include_stems=False,
+            stem_format='flac',
+            audio_routing='replace',
+            generated_gain_db=-2.0,
+            soundtrack_gain_db=-4.0,
+            audio_clip_protection=True,
+            loudness_preset='streaming_14',
+            loudness_target_lufs=-16.0,
+            in_frame=24,
+            out_frame=72,
+        )
+        self.assertEqual(managed_ic['echo']['kind'], 'interchange')
+        self.assertEqual(managed_ic['echo']['format'], 'edl')
+        self.assertEqual(managed_ic['echo']['in_frame'], 24)
+        self.assertEqual(managed_ic['echo']['out_frame'], 72)
+        for omitted in (
+            'stem_format',
+            'audio_routing',
+            'generated_gain_db',
+            'soundtrack_gain_db',
+            'audio_clip_protection',
+            'loudness_preset',
+            'loudness_target_lufs',
+        ):
+            self.assertNotIn(omitted, managed_ic['echo'])
+
 
 if __name__ == '__main__':
     unittest.main()
