@@ -6,6 +6,7 @@ import sqlite3
 import sys
 import tempfile
 import threading
+import time
 import types
 import unittest
 from pathlib import Path
@@ -2254,7 +2255,7 @@ class StudioBatchRunnerTest(unittest.IsolatedAsyncioTestCase):
         build_calls = []
         lock_states = []
 
-        def fake_video_build(req_body):
+        def fake_video_build(req_body, *, cancelled=None):
             lock_states.append(self.runner._lock.locked())
             build_calls.append(copy.deepcopy(req_body))
             return {"ok": True}
@@ -2280,8 +2281,8 @@ class StudioBatchRunnerTest(unittest.IsolatedAsyncioTestCase):
             )
 
             self.assertTrue(await self.runner.tick())
-            if self.runner._bg_tasks:
-                await asyncio.gather(*list(self.runner._bg_tasks))
+            if self.runner._draft_tasks:
+                await asyncio.gather(*(t for t, _ in list(self.runner._draft_tasks.values())))
 
             paused = studio_batches.get_batch(batch["id"], include_graph=True)
             self.assertEqual(paused["state"], "paused")
@@ -2387,7 +2388,7 @@ class StudioBatchRunnerTest(unittest.IsolatedAsyncioTestCase):
         ]
         build_calls = []
 
-        def fake_video_build(req_body):
+        def fake_video_build(req_body, *, cancelled=None):
             build_calls.append(copy.deepcopy(req_body))
             return {"ok": True}
 
@@ -2396,8 +2397,8 @@ class StudioBatchRunnerTest(unittest.IsolatedAsyncioTestCase):
             b_zero, _ = await self.runner.create_batch(_make_batch_body(sequence="seq_c0", timeline_doc=tl, steps=steps))
             cancelled_zero = await self.runner.cancel_batch(b_zero["id"])
             self.assertEqual(cancelled_zero["state"], "cancelled")
-            if self.runner._bg_tasks:
-                await asyncio.gather(*list(self.runner._bg_tasks))
+            if self.runner._draft_tasks:
+                await asyncio.gather(*(t for t, _ in list(self.runner._draft_tasks.values())))
             self.assertEqual(build_calls, [])
 
             # Complete Step 0, then cancel during Step 1 -> terminal cancelled + background draft video build.
@@ -2409,8 +2410,8 @@ class StudioBatchRunnerTest(unittest.IsolatedAsyncioTestCase):
 
             cancelled_one = await self.runner.cancel_batch(b_one["id"])
             self.assertEqual(cancelled_one["state"], "cancelled")
-            if self.runner._bg_tasks:
-                await asyncio.gather(*list(self.runner._bg_tasks))
+            if self.runner._draft_tasks:
+                await asyncio.gather(*(t for t, _ in list(self.runner._draft_tasks.values())))
             self.assertEqual(len(build_calls), 1)
             self.assertEqual(build_calls[0]["name"], "seq_c1")
             self.assertEqual(build_calls[0]["quality"], "draft")
@@ -3579,6 +3580,335 @@ class StudioBatchRunnerTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(resumed["steps"][0]["state"], "pending")
         self.assertIsNone(resumed["steps"][0]["prompt_id"])
         self.assertIsNone(resumed["steps"][0]["error"])
+
+    async def test_draft_video_build_forwards_all_chain_settings_and_legacy_fallback(self):
+        tl = {
+            "version": 1,
+            "prompt": "story",
+            "boxes": [{"id": "b1", "frames": 73, "prompt": "c1", "seed": 1}],
+        }
+        graph = {
+            "prompt": {
+                "1": {
+                    "class_type": "H3C_Timeline",
+                    "inputs": {
+                        "name": "seq_chain_settings",
+                        "width": 1024,
+                        "height": ["10", 0],
+                        "context_frames": 22,
+                        "carry_audio": False,
+                        "ref_image_size": "max",
+                        "audio_context_frames": 12,
+                        "pin_target_audio": ["11", 0],
+                        "trigger_words": ["12", 0],
+                        "timeline": json.dumps(tl),
+                    },
+                },
+                "10": {"class_type": "PrimitiveInt", "inputs": {"value": 576}},
+                "11": {"class_type": "PrimitiveBoolean", "inputs": {"value": True}},
+                "12": {"class_type": "PrimitiveString", "inputs": {"value": "hero_tok, studio_lit"}},
+            },
+            "outputs": ["2"],
+            "workflow": {"nodes": []},
+        }
+        build_calls = []
+        cancelled_callbacks = []
+
+        def fake_video_build(req_body, *, cancelled=None):
+            build_calls.append(copy.deepcopy(req_body))
+            cancelled_callbacks.append(cancelled)
+            return {"ok": True}
+
+        with mock.patch("h3_continuity.timeline_node.request_video_build", side_effect=fake_video_build):
+            self.runner._schedule_draft_video_build(
+                {
+                    "id": "batch-full-settings",
+                    "sequence": "seq_chain_settings",
+                    "project_id": "",
+                    "timeline_node": "1",
+                    "context_frames": 39,
+                    "completed_steps": 1,
+                    "graph_json": json.dumps(graph),
+                    "base_timeline_json": json.dumps(tl),
+                }
+            )
+            if self.runner._draft_tasks:
+                await asyncio.gather(*(t for t, _ in list(self.runner._draft_tasks.values())))
+
+            self.assertEqual(len(build_calls), 1)
+            self.assertEqual(build_calls[0]["name"], "seq_chain_settings")
+            self.assertEqual(build_calls[0]["quality"], "draft")
+            self.assertEqual(
+                build_calls[0]["settings"],
+                {
+                    "width": 1024,
+                    "height": 576,
+                    "context_frames": 22,
+                    "carry_audio": False,
+                    "ref_image_size": "max",
+                    "audio_context_frames": 12,
+                    "pin_target_audio": True,
+                    "trigger_words": "hero_tok, studio_lit",
+                },
+            )
+            self.assertTrue(callable(cancelled_callbacks[0]))
+            self.assertFalse(cancelled_callbacks[0]())
+
+            # Legacy batch record with no resolvable settings in graph_json falls back to context_frames=39.
+            build_calls.clear()
+            self.runner._schedule_draft_video_build(
+                {
+                    "id": "batch-legacy",
+                    "sequence": "seq_legacy",
+                    "project_id": "",
+                    "timeline_node": "1",
+                    "context_frames": None,
+                    "completed_steps": 1,
+                    "graph_json": "{}",
+                    "base_timeline_json": json.dumps(tl),
+                }
+            )
+            if self.runner._draft_tasks:
+                await asyncio.gather(*(t for t, _ in list(self.runner._draft_tasks.values())))
+            self.assertEqual(len(build_calls), 1)
+            self.assertEqual(build_calls[0]["settings"], {"context_frames": 39})
+
+    async def test_skip_failed_on_final_step_schedules_draft_build_when_completed_steps_positive(self):
+        tl = {
+            "version": 1,
+            "prompt": "story",
+            "boxes": [
+                {"id": "b1", "frames": 73, "prompt": "c1", "seed": 1},
+                {"id": "b2", "frames": 73, "cut": True, "prompt": "c2", "seed": 2},
+            ],
+        }
+        steps = [
+            {"kind": "box", "id": "b1", "number": 1, "label": "Clip 1"},
+            {"kind": "box", "id": "b2", "number": 2, "label": "Clip 2"},
+        ]
+        body = _make_batch_body(sequence="seq_skip_final", timeline_doc=tl, steps=steps)
+        body["prompt"]["1"]["inputs"]["width"] = 1024
+        body["prompt"]["1"]["inputs"]["pin_target_audio"] = True
+        body["prompt"]["1"]["inputs"]["trigger_words"] = "neon_tok"
+
+        build_calls = []
+
+        def fake_video_build(req_body, *, cancelled=None):
+            build_calls.append(copy.deepcopy(req_body))
+            return {"ok": True}
+
+        with mock.patch("h3_continuity.timeline_node.request_video_build", side_effect=fake_video_build):
+            batch, _ = await self.runner.create_batch(body)
+            pid0 = batch["current_prompt_id"]
+            self.server.prompt_queue.start_prompt(pid0)
+            self.server.prompt_queue.complete_prompt(pid0)
+            self.assertTrue(await self.runner.tick())
+
+            # Fail final step (Step 1) -> pauses and runs pause-triggered draft build.
+            step1_batch = studio_batches.get_batch(batch["id"])
+            pid1 = step1_batch["current_prompt_id"]
+            self.server.prompt_queue.start_prompt(pid1)
+            self.server.prompt_queue.complete_prompt(
+                pid1,
+                status_str="error",
+                completed=False,
+                messages=[["execution_error", {"exception_message": "Final clip failed"}]],
+            )
+            self.assertTrue(await self.runner.tick())
+            if self.runner._draft_tasks:
+                await asyncio.gather(*(t for t, _ in list(self.runner._draft_tasks.values())))
+            build_calls.clear()
+
+            # Skipping the final step marks batch succeeded and schedules a draft build because completed_steps == 1.
+            finished = await self.runner.resume_batch(batch["id"], skip_failed=True)
+            self.assertEqual(finished["state"], "succeeded")
+            self.assertEqual(finished["completed_steps"], 1)
+            if self.runner._draft_tasks:
+                await asyncio.gather(*(t for t, _ in list(self.runner._draft_tasks.values())))
+
+            self.assertEqual(len(build_calls), 1)
+            self.assertEqual(build_calls[0]["name"], "seq_skip_final")
+            self.assertEqual(build_calls[0]["quality"], "draft")
+            self.assertEqual(build_calls[0]["settings"]["width"], 1024)
+            self.assertEqual(build_calls[0]["settings"]["pin_target_audio"], True)
+            self.assertEqual(build_calls[0]["settings"]["trigger_words"], "neon_tok")
+
+    async def test_pause_batch_and_tick_running_pending_delete_schedule_draft_build(self):
+        tl = {
+            "version": 1,
+            "prompt": "story",
+            "boxes": [
+                {"id": "b1", "frames": 73, "prompt": "c1", "seed": 1},
+                {"id": "b2", "frames": 73, "cut": True, "prompt": "c2", "seed": 2},
+            ],
+        }
+        steps = [
+            {"kind": "box", "id": "b1", "number": 1, "label": "Clip 1"},
+            {"kind": "box", "id": "b2", "number": 2, "label": "Clip 2"},
+        ]
+        build_calls = []
+
+        def fake_video_build(req_body, *, cancelled=None):
+            build_calls.append(copy.deepcopy(req_body))
+            return {"ok": True}
+
+        with mock.patch("h3_continuity.timeline_node.request_video_build", side_effect=fake_video_build):
+            # 1) pause_batch pending-delete with completed_steps == 1 -> schedules draft build with full settings.
+            body1 = _make_batch_body(sequence="seq_pause_pd", timeline_doc=tl, steps=steps)
+            body1["prompt"]["1"]["inputs"]["audio_context_frames"] = 17
+            body1["prompt"]["1"]["inputs"]["trigger_words"] = "pause_tok"
+            b1, _ = await self.runner.create_batch(body1)
+            pid0 = b1["current_prompt_id"]
+            self.server.prompt_queue.start_prompt(pid0)
+            self.server.prompt_queue.complete_prompt(pid0)
+            self.assertTrue(await self.runner.tick())
+            # Step 1 is now pending in prompt_queue.
+            paused1 = await self.runner.pause_batch(b1["id"])
+            self.assertEqual(paused1["state"], "paused")
+            self.assertEqual(paused1["completed_steps"], 1)
+            if self.runner._draft_tasks:
+                await asyncio.gather(*(t for t, _ in list(self.runner._draft_tasks.values())))
+            self.assertEqual(len(build_calls), 1)
+            self.assertEqual(build_calls[0]["name"], "seq_pause_pd")
+            self.assertEqual(build_calls[0]["settings"]["audio_context_frames"], 17)
+            self.assertEqual(build_calls[0]["settings"]["trigger_words"], "pause_tok")
+
+            # 2) pause_batch idle (running with no current_prompt_id) and completed_steps == 1 -> schedules draft build.
+            build_calls.clear()
+            studio_batches.update_batch(b1["id"], {"state": "running", "current_prompt_id": None})
+            paused_idle = await self.runner.pause_batch(b1["id"])
+            self.assertEqual(paused_idle["state"], "paused")
+            if self.runner._draft_tasks:
+                await asyncio.gather(*(t for t, _ in list(self.runner._draft_tasks.values())))
+            self.assertEqual(len(build_calls), 1)
+            self.assertEqual(build_calls[0]["name"], "seq_pause_pd")
+
+            # 3) _tick_running pending-delete with pause_requested=True and completed_steps == 1 -> schedules draft build.
+            build_calls.clear()
+            body2 = _make_batch_body(sequence="seq_tick_pd", timeline_doc=tl, steps=steps)
+            body2["prompt"]["1"]["inputs"]["pin_target_audio"] = True
+            b2, _ = await self.runner.create_batch(body2)
+            pid2_0 = b2["current_prompt_id"]
+            self.server.prompt_queue.start_prompt(pid2_0)
+            self.server.prompt_queue.complete_prompt(pid2_0)
+            self.assertTrue(await self.runner.tick())
+            studio_batches.update_batch(b2["id"], {"pause_requested": True})
+            self.assertTrue(await self.runner.tick())
+            paused2 = studio_batches.get_batch(b2["id"])
+            self.assertEqual(paused2["state"], "paused")
+            if self.runner._draft_tasks:
+                await asyncio.gather(*(t for t, _ in list(self.runner._draft_tasks.values())))
+            self.assertEqual(len(build_calls), 1)
+            self.assertEqual(build_calls[0]["name"], "seq_tick_pd")
+            self.assertEqual(build_calls[0]["settings"]["pin_target_audio"], True)
+
+            # 4) Pending-delete pause with completed_steps == 0 -> does NOT schedule draft build.
+            build_calls.clear()
+            b3, _ = await self.runner.create_batch(_make_batch_body(sequence="seq_pause_zero", timeline_doc=tl, steps=steps))
+            paused3 = await self.runner.pause_batch(b3["id"])
+            self.assertEqual(paused3["state"], "paused")
+            self.assertEqual(paused3["completed_steps"], 0)
+            if self.runner._draft_tasks:
+                await asyncio.gather(*(t for t, _ in list(self.runner._draft_tasks.values())))
+            self.assertEqual(build_calls, [])
+
+    async def test_resume_batch_cancels_and_awaits_active_draft_build_outside_lock(self):
+        tl = {
+            "version": 1,
+            "prompt": "story",
+            "boxes": [
+                {"id": "b1", "frames": 73, "prompt": "c1", "seed": 1},
+                {"id": "b2", "frames": 73, "cut": True, "prompt": "c2", "seed": 2},
+            ],
+        }
+        steps = [
+            {"kind": "box", "id": "b1", "number": 1, "label": "Clip 1"},
+            {"kind": "box", "id": "b2", "number": 2, "label": "Clip 2"},
+        ]
+        body = _make_batch_body(sequence="seq_resume_cancel", timeline_doc=tl, steps=steps)
+
+        started = threading.Event()
+        observed_cancelled = []
+        observed_lock_during_cancel = []
+        exited = threading.Event()
+
+        def blocking_video_build(req_body, *, cancelled=None):
+            started.set()
+            deadline = time.monotonic() + 5.0
+            while not (callable(cancelled) and cancelled()) and time.monotonic() < deadline:
+                time.sleep(0.01)
+            observed_cancelled.append(bool(callable(cancelled) and cancelled()))
+            observed_lock_during_cancel.append(self.runner._lock.locked())
+            exited.set()
+            return {"ok": False, "error": "cancelled"}
+
+        with mock.patch("h3_continuity.timeline_node.request_video_build", side_effect=blocking_video_build):
+            batch, _ = await self.runner.create_batch(body)
+            pid0 = batch["current_prompt_id"]
+            self.server.prompt_queue.start_prompt(pid0)
+            self.server.prompt_queue.complete_prompt(pid0)
+            self.assertTrue(await self.runner.tick())
+
+            # Pause pending Step 1 -> starts background draft build for seq_resume_cancel.
+            paused = await self.runner.pause_batch(batch["id"])
+            self.assertEqual(paused["state"], "paused")
+            self.assertIn("seq_resume_cancel", self.runner._draft_tasks)
+            self.assertTrue(await asyncio.to_thread(started.wait, 2.0))
+
+            # Resume while draft build is active -> cancels, releases lock while awaiting, and finishes before returning.
+            resumed = await self.runner.resume_batch(batch["id"])
+            self.assertEqual(resumed["state"], "queued")
+            self.assertTrue(exited.is_set())
+            self.assertEqual(observed_cancelled, [True])
+            self.assertEqual(observed_lock_during_cancel, [False])
+            self.assertNotIn("seq_resume_cancel", self.runner._draft_tasks)
+
+    async def test_close_cancels_and_awaits_all_tracked_draft_tasks_cleanly(self):
+        tl = {
+            "version": 1,
+            "prompt": "story",
+            "boxes": [{"id": "b1", "frames": 73, "prompt": "c1", "seed": 1}],
+        }
+        started_a = threading.Event()
+        started_b = threading.Event()
+        cancelled_seqs = []
+
+        def blocking_video_build(req_body, *, cancelled=None):
+            if req_body["name"] == "seq_close_a":
+                started_a.set()
+            else:
+                started_b.set()
+            deadline = time.monotonic() + 5.0
+            while not (callable(cancelled) and cancelled()) and time.monotonic() < deadline:
+                time.sleep(0.01)
+            if callable(cancelled) and cancelled():
+                cancelled_seqs.append(req_body["name"])
+            return {"ok": False, "error": "cancelled"}
+
+        runner = studio_batches.StudioBatchRunner(self.server, validator=self.validator)
+        with mock.patch("h3_continuity.timeline_node.request_video_build", side_effect=blocking_video_build):
+            for seq in ("seq_close_a", "seq_close_b"):
+                runner._schedule_draft_video_build(
+                    {
+                        "id": f"batch-{seq}",
+                        "sequence": seq,
+                        "project_id": "",
+                        "timeline_node": "1",
+                        "context_frames": 39,
+                        "completed_steps": 1,
+                        "graph_json": "{}",
+                        "base_timeline_json": json.dumps(tl),
+                    }
+                )
+            self.assertEqual(set(runner._draft_tasks.keys()), {"seq_close_a", "seq_close_b"})
+            tasks = [t for t, _ in runner._draft_tasks.values()]
+            self.assertTrue(await asyncio.to_thread(started_a.wait, 2.0))
+            self.assertTrue(await asyncio.to_thread(started_b.wait, 2.0))
+
+            await runner.close()
+            self.assertEqual(runner._draft_tasks, {})
+            self.assertTrue(all(t.done() for t in tasks))
+            self.assertEqual(set(cancelled_seqs), {"seq_close_a", "seq_close_b"})
 
 
 if __name__ == "__main__":
