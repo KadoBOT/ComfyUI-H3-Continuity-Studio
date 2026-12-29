@@ -1,7 +1,7 @@
 // Multi-clip bulk inspector, attribute clipboard, and Paste Attributes modal.
 // Zero ComfyUI imports so Node DOM tests run directly with tests/web/fake_dom.mjs.
-import * as model from './h3c_timeline_model.mjs?v=c579bc7e4b07';
-import * as videoLayers from './h3c_layers.mjs?v=c579bc7e4b07';
+import * as model from './h3c_timeline_model.mjs?v=c0dab322ee65';
+import * as videoLayers from './h3c_layers.mjs?v=c0dab322ee65';
 import * as tracks from './h3c_tracks.mjs?v=2beaad31d4e1';
 import { setText, syncChildren, ensureFocusStyle } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { ensureThemeStyle } from './h3c_theme.mjs?v=7372258896e8';
@@ -239,20 +239,64 @@ export function extractClipAttributes(state, index) {
   };
 }
 
+function hasTrimEdits(state, index) {
+  const box = state?.boxes?.[index];
+  if (!box) return false;
+  const rendered = model.renderedFrames(state, index);
+  const hasTrimIn = Number.isInteger(box.trim_in) && box.trim_in > 0;
+  const hasTrimOut = Number.isInteger(box.trim_out) && box.trim_out < rendered;
+  return hasTrimIn || hasTrimOut;
+}
+
+function hasProtectedClipEdits(state, index) {
+  const box = state?.boxes?.[index];
+  if (!box) return false;
+  if (typeof box.source_take === 'string' && box.source_take.trim()) return true;
+  if (typeof box.audio_source_take === 'string' && box.audio_source_take.trim()) return true;
+  if (typeof box.source_box === 'string' && box.source_box.trim()) return true;
+  return hasTrimEdits(state, index);
+}
+
+function isEditableFreezeClip(state, index) {
+  const box = state?.boxes?.[index];
+  return Boolean(box && !model.isImported(state, index) && box.freeze && !hasTrimEdits(state, index));
+}
+
+function formatLengthSkipNotice({ skippedImported = 0, skippedFreeze = 0, skippedProtected = 0, kind = 'length' }) {
+  const msgs = [];
+  const label = kind === 'exact' ? 'exact-length edit' : (kind === 'paste' ? 'length' : 'length edit');
+  if (skippedImported > 0) {
+    msgs.push(`Skipped ${skippedImported} imported clip${skippedImported === 1 ? '' : 's'} for ${label}.`);
+  }
+  if (skippedFreeze > 0) {
+    msgs.push(`Skipped ${skippedFreeze} freeze-frame clip${skippedFreeze === 1 ? '' : 's'} for exact length.`);
+  }
+  if (skippedProtected > 0) {
+    msgs.push(`Skipped ${skippedProtected} trimmed/take-pinned clip${skippedProtected === 1 ? '' : 's'} to preserve non-destructive edits.`);
+  }
+  return msgs;
+}
+
 export function summarizeBulkSelection(state, indices) {
   const valid = (indices ?? []).filter((idx) => idx >= 0 && idx < (state?.boxes?.length ?? 0));
   const nonImported = valid.filter((idx) => !model.isImported(state, idx));
   const importedCount = valid.length - nonImported.length;
-  const joinEligible = valid.filter((idx) => idx > 0);
-  const includesFirstClip = valid.includes(0);
+  const freezeCount = nonImported.filter((idx) => Boolean(state.boxes[idx]?.freeze)).length;
+  const framesEligible = nonImported.filter((idx) => isEditableFreezeClip(state, idx) || (!state.boxes[idx]?.freeze && !hasProtectedClipEdits(state, idx)));
+  const exactEligible = nonImported.filter((idx) => !state.boxes[idx]?.freeze && !hasProtectedClipEdits(state, idx));
+  const protectedLengthCount = nonImported.length - framesEligible.length;
+  const duration = (_, i) => model.visibleFrames(state, i);
+  const joinEligible = valid.filter((idx) => tracks.previousIndex(state, idx, true, duration) !== null);
+  const trackStartCount = valid.length - joinEligible.length;
+  const includesFirstClip = trackStartCount > 0;
   const loraEligible = valid.filter((idx) => {
     const b = state.boxes[idx];
     return !model.isImported(state, idx) && !b.freeze;
   });
   const loraIneligibleCount = valid.length - loraEligible.length;
 
-  const framesSummary = commonOrMixed(nonImported.map((idx) => model.visibleFrames(state, idx)));
-  const exactSummary = commonOrMixed(nonImported.map((idx) => Boolean(state.boxes[idx].exact)));
+  const framesSummary = commonOrMixed(framesEligible.map((idx) => model.visibleFrames(state, idx)));
+  const exactSummary = commonOrMixed(exactEligible.map((idx) => Boolean(state.boxes[idx].exact)));
   const joinSummary = commonOrMixed(joinEligible.map((idx) => model.joinKind(state.boxes[idx])));
   const seedModeSummary = commonOrMixed(valid.map((idx) => (state.boxes[idx].seed_mode === 'randomize' ? 'randomize' : 'fixed')));
   const memorySummary = commonOrMixed(valid.map((idx) => state.boxes[idx].memory ?? 'off'));
@@ -267,7 +311,12 @@ export function summarizeBulkSelection(state, indices) {
     indices: valid,
     nonImported,
     importedCount,
+    freezeCount,
+    framesEligible,
+    exactEligible,
+    protectedLengthCount,
     joinEligible,
+    trackStartCount,
     includesFirstClip,
     loraEligible,
     loraIneligibleCount,
@@ -294,61 +343,105 @@ function finalizeMultiTrackIfNeeded(state, context) {
 
 export function applyBulkFrames(state, indices, rawFrames, context) {
   const num = Number(rawFrames);
-  if (!Number.isFinite(num) || num <= 0) return { changed: false, skippedImported: 0 };
+  if (!Number.isFinite(num) || num <= 0) {
+    return { changed: false, skippedImported: 0, skippedProtected: 0, updatedFreeze: 0 };
+  }
   let changed = false;
   let skippedImported = 0;
+  let skippedProtected = 0;
+  let updatedFreeze = 0;
+  const isTracks = tracks.enabled(state);
+  const duration = (_, i) => model.visibleFrames(state, i);
   for (const idx of indices) {
-    if (!state.boxes[idx]) continue;
+    const box = state.boxes[idx];
+    if (!box) continue;
     if (model.isImported(state, idx)) {
       skippedImported += 1;
       continue;
     }
-    const prev = state.boxes[idx].frames;
+    if (box.freeze) {
+      if (hasTrimEdits(state, idx)) {
+        skippedProtected += 1;
+        continue;
+      }
+      const nextHold = Math.max(1, Math.round(num));
+      const prevHold = box.freeze.frames;
+      const prevVisible = isTracks ? model.visibleFrames(state, idx) : 0;
+      if (nextHold !== prevHold) {
+        box.freeze.frames = nextHold;
+        changed = true;
+        updatedFreeze += 1;
+        if (isTracks && model.visibleFrames(state, idx) > prevVisible) {
+          tracks.resolveOverlaps(state, { trackId: box.track, duration });
+        }
+      }
+      continue;
+    }
+    if (hasProtectedClipEdits(state, idx)) {
+      skippedProtected += 1;
+      continue;
+    }
+    const prev = box.frames;
     model.setFrames(state, idx, num, context);
     if (state.boxes[idx].frames !== prev) changed = true;
   }
   if (changed) finalizeMultiTrackIfNeeded(state, context);
-  return { changed, skippedImported };
+  return { changed, skippedImported, skippedProtected, updatedFreeze };
 }
 
 export function applyBulkExact(state, indices, exact, context) {
   const flag = Boolean(exact);
   let changed = false;
   let skippedImported = 0;
+  let skippedFreeze = 0;
+  let skippedProtected = 0;
   for (const idx of indices) {
-    if (!state.boxes[idx]) continue;
+    const box = state.boxes[idx];
+    if (!box) continue;
     if (model.isImported(state, idx)) {
       skippedImported += 1;
       continue;
     }
-    const prev = Boolean(state.boxes[idx].exact);
-    const prevFrames = state.boxes[idx].frames;
+    if (box.freeze) {
+      skippedFreeze += 1;
+      continue;
+    }
+    if (hasProtectedClipEdits(state, idx)) {
+      skippedProtected += 1;
+      continue;
+    }
+    const prev = Boolean(box.exact);
+    const prevFrames = box.frames;
     model.setExact(state, idx, flag, context);
     if (Boolean(state.boxes[idx].exact) !== prev || state.boxes[idx].frames !== prevFrames) changed = true;
   }
   if (changed) finalizeMultiTrackIfNeeded(state, context);
-  return { changed, skippedImported };
+  return { changed, skippedImported, skippedFreeze, skippedProtected };
 }
 
 export function applyBulkJoin(state, indices, kind, context, { note } = {}) {
-  if (!model.JOINS.includes(kind)) return { changed: false, skippedFirst: false, blockedStack: [] };
+  if (!model.JOINS.includes(kind)) {
+    return { changed: false, skippedFirst: false, skippedTrackStartCount: 0, blockedStack: [] };
+  }
   let changed = false;
-  let skippedFirst = false;
+  let skippedTrackStartCount = 0;
   const blockedStack = [];
   const wantsContinue = kind === 'continue' || kind === 'transition';
+  const duration = (_, i) => model.visibleFrames(state, i);
 
   for (const idx of indices) {
     const box = state.boxes[idx];
     if (!box) continue;
-    if (idx === 0) {
-      skippedFirst = true;
+    const prevIdx = tracks.previousIndex(state, idx, true, duration);
+    if (prevIdx === null) {
+      skippedTrackStartCount += 1;
       continue;
     }
     if (wantsContinue) {
       // Check continuity stacking through videoLayers.continueAfterStack before switching to Continue.
       const trial = model.parseState(model.serialize(state));
       model.setJoin(trial, idx, kind, note !== undefined ? note : (trial.boxes[idx].join?.note ?? ''), context);
-      const stackProblem = videoLayers.continueAfterStack(trial, idx - 1);
+      const stackProblem = videoLayers.continueAfterStack(trial, prevIdx);
       if (stackProblem) {
         blockedStack.push({ index: idx, message: stackProblem });
         continue;
@@ -361,7 +454,7 @@ export function applyBulkJoin(state, indices, kind, context, { note } = {}) {
     if (model.joinKind(box) !== prevKind || (box.join?.note ?? '') !== prevNote) changed = true;
   }
   if (changed) finalizeMultiTrackIfNeeded(state, context);
-  return { changed, skippedFirst, blockedStack };
+  return { changed, skippedFirst: skippedTrackStartCount > 0, skippedTrackStartCount, blockedStack };
 }
 
 export function applyBulkSeedMode(state, indices, mode) {
@@ -444,22 +537,33 @@ export function applyPasteAttributes(state, indices, clipboard, selectedGroups, 
   let changed = false;
   const notes = [];
 
+  if (groups.has('join')) {
+    const joinRes = applyBulkJoin(state, indices, clipboard.joinKind, context, { note: clipboard.joinNote });
+    if (joinRes.changed) changed = true;
+    if (joinRes.skippedFirst) {
+      if (tracks.enabled(state)) {
+        const n = joinRes.skippedTrackStartCount;
+        notes.push(`Skipped ${n} track-start clip${n === 1 ? '' : 's'} for cut/join.`);
+      } else {
+        notes.push('Skipped Clip 1 for cut/join.');
+      }
+    }
+    if (joinRes.blockedStack.length) {
+      notes.push(`Kept ${joinRes.blockedStack.length} clip${joinRes.blockedStack.length === 1 ? '' : 's'} as Cut after a multi-video stack.`);
+    }
+  }
   if (groups.has('length')) {
     const exactRes = applyBulkExact(state, indices, clipboard.exact, context);
     const framesRes = applyBulkFrames(state, indices, clipboard.frames, context);
     if (exactRes.changed || framesRes.changed) changed = true;
-    const skipped = Math.max(exactRes.skippedImported, framesRes.skippedImported);
-    if (skipped > 0) {
-      notes.push(`Skipped ${skipped} imported clip${skipped === 1 ? '' : 's'} for length.`);
-    }
-  }
-  if (groups.has('join')) {
-    const joinRes = applyBulkJoin(state, indices, clipboard.joinKind, context, { note: clipboard.joinNote });
-    if (joinRes.changed) changed = true;
-    if (joinRes.skippedFirst) notes.push('Skipped Clip 1 for cut/join.');
-    if (joinRes.blockedStack.length) {
-      notes.push(`Kept ${joinRes.blockedStack.length} clip${joinRes.blockedStack.length === 1 ? '' : 's'} as Cut after a multi-video stack.`);
-    }
+    const skippedImported = Math.max(exactRes.skippedImported, framesRes.skippedImported);
+    const skippedProtected = Math.max(exactRes.skippedProtected, framesRes.skippedProtected);
+    notes.push(...formatLengthSkipNotice({
+      skippedImported,
+      skippedFreeze: exactRes.skippedFreeze,
+      skippedProtected,
+      kind: 'paste',
+    }));
   }
   if (groups.has('seed_mode')) {
     const seedRes = applyBulkSeedMode(state, indices, clipboard.seed_mode);
@@ -714,11 +818,13 @@ export class BulkInspector {
       if (this.framesInput.value.trim() === '') return;
       this.editor.applyBulkMutation((indices) => {
         const res = applyBulkFrames(this.editor.state, indices, this.framesInput.value, this.editor.host.context());
-        if (res.skippedImported > 0) {
-          this.setNotice(`Skipped ${res.skippedImported} imported clip${res.skippedImported === 1 ? '' : 's'} for length edit.`, true);
-        } else {
-          this.clearNotice();
-        }
+        const msgs = formatLengthSkipNotice({
+          skippedImported: res.skippedImported,
+          skippedProtected: res.skippedProtected,
+          kind: 'length',
+        });
+        if (msgs.length) this.setNotice(msgs.join(' '), true);
+        else this.clearNotice();
         return res.changed;
       });
     });
@@ -732,11 +838,14 @@ export class BulkInspector {
       if (this._isBlocked()) return;
       this.editor.applyBulkMutation((indices) => {
         const res = applyBulkExact(this.editor.state, indices, this.exactInput.checked, this.editor.host.context());
-        if (res.skippedImported > 0) {
-          this.setNotice(`Skipped ${res.skippedImported} imported clip${res.skippedImported === 1 ? '' : 's'} for exact-length edit.`, true);
-        } else {
-          this.clearNotice();
-        }
+        const msgs = formatLengthSkipNotice({
+          skippedImported: res.skippedImported,
+          skippedFreeze: res.skippedFreeze,
+          skippedProtected: res.skippedProtected,
+          kind: 'exact',
+        });
+        if (msgs.length) this.setNotice(msgs.join(' '), true);
+        else this.clearNotice();
         return res.changed;
       });
     });
@@ -769,7 +878,14 @@ export class BulkInspector {
       this.editor.applyBulkMutation((indices) => {
         const res = applyBulkJoin(this.editor.state, indices, chosen, this.editor.host.context());
         const msgs = [];
-        if (res.skippedFirst) msgs.push('Skipped Clip 1 (no predecessor).');
+        if (res.skippedFirst) {
+          if (tracks.enabled(this.editor.state)) {
+            const n = res.skippedTrackStartCount;
+            msgs.push(`Skipped ${n} track-start clip${n === 1 ? '' : 's'} (no adjacent predecessor).`);
+          } else {
+            msgs.push('Skipped Clip 1 (no predecessor).');
+          }
+        }
         if (res.blockedStack.length) {
           msgs.push(`Kept ${res.blockedStack.length} clip${res.blockedStack.length === 1 ? '' : 's'} as Cut after a multi-video stack.`);
         }
@@ -1056,10 +1172,15 @@ export class BulkInspector {
 
     // Length & exact length
     const allImported = summary.nonImported.length === 0;
-    this.framesInput.disabled = blocked || allImported;
+    const noFramesEligible = summary.framesEligible.length === 0;
+    const noExactEligible = summary.exactEligible.length === 0;
+    this.framesInput.disabled = blocked || noFramesEligible;
     if (allImported) {
       this.framesInput.value = '';
       this.framesInput.placeholder = 'Imported';
+    } else if (noFramesEligible) {
+      this.framesInput.value = '';
+      this.framesInput.placeholder = 'Protected';
     } else if (summary.frames.mixed) {
       this.framesInput.value = '';
       this.framesInput.placeholder = 'Mixed';
@@ -1067,15 +1188,30 @@ export class BulkInspector {
       this.framesInput.placeholder = '';
       this.framesInput.value = String(summary.frames.value ?? '');
     }
-    this.exactInput.disabled = blocked || allImported;
-    this.exactInput.indeterminate = !allImported && summary.exact.mixed;
-    this.exactInput.checked = !allImported && !summary.exact.mixed && Boolean(summary.exact.value);
+    this.exactInput.disabled = blocked || noExactEligible;
+    this.exactInput.indeterminate = !noExactEligible && summary.exact.mixed;
+    this.exactInput.checked = !noExactEligible && !summary.exact.mixed && Boolean(summary.exact.value);
+    const lengthHints = [];
     if (summary.importedCount > 0) {
-      this.importedHint.hidden = false;
-      setText(this.importedHint,
+      lengthHints.push(
         allImported
           ? 'All selected clips are imported; length cannot be changed.'
-          : `${summary.importedCount} imported clip${summary.importedCount === 1 ? '' : 's'} will be skipped for length edits.`);
+          : `${summary.importedCount} imported clip${summary.importedCount === 1 ? '' : 's'} will be skipped for length edits.`,
+      );
+    }
+    if (summary.protectedLengthCount > 0) {
+      lengthHints.push(
+        `${summary.protectedLengthCount} trimmed/take-pinned clip${summary.protectedLengthCount === 1 ? '' : 's'} will be skipped for length edits to preserve non-destructive edits.`,
+      );
+    }
+    if (summary.freezeCount > 0) {
+      lengthHints.push(
+        `${summary.freezeCount} freeze-frame clip${summary.freezeCount === 1 ? '' : 's'} will update hold duration only (exact length skipped).`,
+      );
+    }
+    if (lengthHints.length) {
+      this.importedHint.hidden = false;
+      setText(this.importedHint, lengthHints.join(' '));
     } else {
       this.importedHint.hidden = true;
     }
@@ -1091,7 +1227,12 @@ export class BulkInspector {
     this.joinSelect.value = summary.joinKind.mixed ? MIXED_SENTINEL : (summary.joinKind.value ?? 'continue');
     if (summary.includesFirstClip) {
       this.firstClipHint.hidden = false;
-      setText(this.firstClipHint, 'Clip 1 has no predecessor and will be skipped for cut/join edits.');
+      setText(
+        this.firstClipHint,
+        tracks.enabled(editor.state)
+          ? `${summary.trackStartCount} track-start clip${summary.trackStartCount === 1 ? '' : 's'} without an adjacent predecessor will be skipped for cut/join edits.`
+          : 'Clip 1 has no predecessor and will be skipped for cut/join edits.',
+      );
     } else {
       this.firstClipHint.hidden = true;
     }

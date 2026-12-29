@@ -707,3 +707,231 @@ test('clearing bulk selection moves focus out of hidden bulk panel into single-c
   assert.equal(editor.bulkInspector.root.hidden, true);
   assert.equal(document.activeElement, outsideBtn);
 });
+
+test('applyBulkFrames updates freeze-frame hold duration in place and reconciles multi-track overlaps when growing or shrinking', () => {
+  const doc = {
+    version: 1,
+    prompt: '',
+    requires: ['timeline-tracks-1', 'clip-edits-1'],
+    tracks: [
+      { id: 'v1', type: 'video', name: 'Video 1' },
+      { id: 'v2', type: 'video', name: 'Video 2' },
+    ],
+    boxes: [
+      {
+        id: 'b1',
+        track: 'v1',
+        start: 0,
+        frames: 24,
+        exact: true,
+        cut: true,
+        prompt: 'freeze hold',
+        seed: 1,
+        source_box: 'orig1',
+        freeze: { source_take: 'take_a', source_frame: 7, frames: 24 },
+      },
+      { id: 'b2', track: 'v1', start: 24, frames: 73, cut: true, prompt: 'after freeze', seed: 2 },
+      { id: 'b3', track: 'v2', start: 0, frames: 73, cut: true, prompt: 'overlay', seed: 3 },
+    ],
+    overlap_switches: [
+      { id: 'sw1', from: 'b1', to: 'b3', at: 20, fade: 2, sound: 'screen' },
+    ],
+  };
+  const { editor, history } = makeHistoryEditor(doc);
+  editor.setSelectedIds(['b1', 'b2']);
+
+  // Grow freeze hold from 24 to 48 frames (and b2 snaps to 56 on 17k+5 fresh grid).
+  editor.bulkInspector.framesInput.value = '48';
+  editor.bulkInspector.framesInput.fire('change');
+  assert.deepEqual(editor.state.boxes[0].freeze, { source_take: 'take_a', source_frame: 7, frames: 48 });
+  assert.equal(editor.state.boxes[0].source_box, 'orig1');
+  assert.equal(editor.state.boxes[1].start, 48); // pushed right to avoid overlap on v1
+  assert.equal(editor.state.boxes[1].frames, 56); // fresh 17*3 + 5 = 56
+
+  // Shrink freeze hold to 12 frames -> overlap switch at frame 20 must be clamped inside [0, 12].
+  editor.setSelectedIds(['b1', 'b2']);
+  editor.bulkInspector.framesInput.value = '12';
+  editor.bulkInspector.framesInput.fire('change');
+  assert.deepEqual(editor.state.boxes[0].freeze, { source_take: 'take_a', source_frame: 7, frames: 12 });
+  assert.ok(editor.state.overlap_switches[0].at < 12);
+
+  // Single Undo restores previous 48-frame freeze state; second Undo restores original 24-frame state.
+  assert.equal(history.undo(), true);
+  assert.equal(editor.state.boxes[0].freeze.frames, 48);
+  assert.equal(history.undo(), true);
+  assert.equal(editor.state.boxes[0].freeze.frames, 24);
+  assert.equal(editor.state.boxes[1].start, 24);
+});
+
+test('applyBulkFrames and applyBulkExact protect non-destructive clip-edits-1 fields and skip freeze on exact toggles', () => {
+  const doc = {
+    version: 1,
+    prompt: '',
+    requires: ['clip-edits-1'],
+    boxes: [
+      { id: 'b1', frames: 73, cut: true, prompt: 'standard', seed: 1 },
+      { id: 'b2', frames: 68, cut: false, prompt: 'trimmed', seed: 2, trim_in: 4, trim_out: 60 },
+      { id: 'b3', frames: 68, cut: false, prompt: 'pinned video', seed: 3, source_take: 'take_v1' },
+      { id: 'b4', frames: 68, cut: false, prompt: 'pinned audio', seed: 4, audio_source_take: 'take_a1' },
+      { id: 'b5', frames: 68, cut: false, prompt: 'split child', seed: 5, source_box: 'b1' },
+      { id: 'b6', frames: 24, exact: true, cut: true, prompt: 'freeze', seed: 6, source_box: 'b1', freeze: { source_take: 'take_f', source_frame: 3, frames: 24 } },
+    ],
+  };
+  const { editor, history } = makeHistoryEditor(doc);
+  editor.setSelectedIds(['b1', 'b2', 'b3', 'b4', 'b5', 'b6']);
+
+  // Selection hint reports protected clips and freeze clip.
+  assert.equal(editor.bulkInspector.importedHint.hidden, false);
+  assert.match(editor.bulkInspector.importedHint.textContent, /4 trimmed\/take-pinned clips/);
+  assert.match(editor.bulkInspector.importedHint.textContent, /1 freeze-frame clip/);
+
+  // Bulk frame edit updates b1 (standard) and b6 (freeze.frames), while preserving b2-b5 intact.
+  editor.bulkInspector.framesInput.value = '100';
+  editor.bulkInspector.framesInput.fire('change');
+  assert.equal(editor.state.boxes[0].frames, 107); // fresh 17*6 + 5
+  assert.equal(editor.state.boxes[1].frames, 68);
+  assert.equal(editor.state.boxes[1].trim_in, 4);
+  assert.equal(editor.state.boxes[1].trim_out, 60);
+  assert.equal(editor.state.boxes[2].frames, 68);
+  assert.equal(editor.state.boxes[2].source_take, 'take_v1');
+  assert.equal(editor.state.boxes[3].frames, 68);
+  assert.equal(editor.state.boxes[3].audio_source_take, 'take_a1');
+  assert.equal(editor.state.boxes[4].frames, 68);
+  assert.equal(editor.state.boxes[4].source_box, 'b1');
+  assert.deepEqual(editor.state.boxes[5].freeze, { source_take: 'take_f', source_frame: 3, frames: 100 });
+  assert.match(editor.bulkInspector.noticeEl.textContent, /Skipped 4 trimmed\/take-pinned clips/);
+
+  // Bulk exact edit updates b1 only, skipping freeze b6 and protected b2-b5.
+  editor.bulkInspector.exactInput.checked = true;
+  editor.bulkInspector.exactInput.fire('change');
+  assert.equal(Boolean(editor.state.boxes[0].exact), true);
+  assert.equal(Boolean(editor.state.boxes[1].exact), false);
+  assert.equal(editor.state.boxes[1].trim_in, 4);
+  assert.equal(editor.state.boxes[2].source_take, 'take_v1');
+  assert.equal(editor.state.boxes[3].audio_source_take, 'take_a1');
+  assert.equal(editor.state.boxes[4].source_box, 'b1');
+  assert.deepEqual(editor.state.boxes[5].freeze, { source_take: 'take_f', source_frame: 3, frames: 100 });
+  assert.match(editor.bulkInspector.noticeEl.textContent, /Skipped 1 freeze-frame clip/);
+  assert.match(editor.bulkInspector.noticeEl.textContent, /Skipped 4 trimmed\/take-pinned clips/);
+
+  // Undo restores both steps cleanly.
+  assert.equal(history.undo(), true);
+  assert.equal(Boolean(editor.state.boxes[0].exact), false);
+  assert.equal(history.undo(), true);
+  assert.equal(editor.state.boxes[0].frames, 73);
+  assert.equal(editor.state.boxes[5].freeze.frames, 24);
+});
+
+test('applyBulkMutation gates commit and undoStep strictly on serialized state diff', () => {
+  const { editor, history, calls } = makeHistoryEditor(makeFiveClipDoc());
+  editor.setSelectedIds(['b2', 'b3']);
+  const initialIndex = history.index;
+  const initialWrites = calls.writes;
+  const initialUndoSteps = calls.undoStep;
+
+  // No-op mutator returning true must NOT commit or add an undo entry.
+  const noOpResult = editor.applyBulkMutation(() => true);
+  assert.equal(noOpResult, false);
+  assert.equal(history.index, initialIndex);
+  assert.equal(calls.writes, initialWrites);
+  assert.equal(calls.undoStep, initialUndoSteps);
+
+  // Real mutation returning false MUST still commit and create exactly one undo entry.
+  const beforeSerialized = model.serialize(editor.state);
+  const mutatedResult = editor.applyBulkMutation((indices) => {
+    editor.state.boxes[indices[0]].memory = 'scene_tail';
+    return false;
+  });
+  assert.equal(mutatedResult, true);
+  assert.equal(history.index, initialIndex + 1);
+  assert.equal(calls.writes, initialWrites + 1);
+  assert.equal(editor.state.boxes[1].memory, 'scene_tail');
+
+  // Single Undo restores exact pre-edit state.
+  assert.equal(history.undo(), true);
+  assert.equal(model.serialize(editor.state), beforeSerialized);
+  assert.equal(editor.state.boxes[1].memory, 'scene');
+});
+
+test('applyPasteAttributes applies join before length so pasting fresh 362-frame cut onto continuing clip preserves 362 frames', async () => {
+  const doc = {
+    version: 1,
+    prompt: '',
+    boxes: [
+      { id: 'b1', frames: 362, cut: true, prompt: 'fresh max', seed: 1 },
+      { id: 'b2', frames: 68, cut: false, prompt: 'continuing', seed: 2 },
+    ],
+  };
+  const { editor, history } = makeHistoryEditor(doc);
+
+  // Copy from fresh cut clip b1 (362 frames) and paste join + length onto continuing clip b2.
+  editor.select(0);
+  editor.copyAttributes();
+  editor.setSelectedIds(['b2']);
+  const changed = await editor.pasteAttributes({ groups: ['length', 'join'], skipDialog: true });
+  assert.equal(changed, true);
+  assert.equal(editor.state.boxes[1].cut, true);
+  assert.equal(editor.state.boxes[1].frames, 362); // NOT clamped to 362 - 22 = 340!
+
+  // Single Undo restores b2 to continuing 68 frames.
+  assert.equal(history.undo(), true);
+  assert.equal(editor.state.boxes[1].cut, false);
+  assert.equal(editor.state.boxes[1].frames, 68);
+});
+
+test('multi-track summarizeBulkSelection and applyBulkJoin skip every track-start clip and check track predecessor for continueAfterStack', () => {
+  // Interleaved array order across Video 1 and Video 2:
+  // idx 0: v1_a (v1 start 0..73, stacked with layer)
+  // idx 1: v2_a (v2 start 0..73, NOT stacked) -- track-start clip on v2!
+  // idx 2: v1_b (v1 start 73..146, cut: true) -- predecessor on v1 is idx 0 (stacked), NOT idx 1!
+  // idx 3: v2_b (v2 start 73..146, cut: true) -- predecessor on v2 is idx 1 (not stacked), NOT idx 2!
+  const doc = {
+    version: 1,
+    prompt: '',
+    requires: ['timeline-tracks-1', 'video-layers-1'],
+    tracks: [
+      { id: 'v1', type: 'video', name: 'Video 1' },
+      { id: 'v2', type: 'video', name: 'Video 2' },
+    ],
+    boxes: [
+      {
+        id: 'v1_a',
+        track: 'v1',
+        start: 0,
+        frames: 73,
+        cut: true,
+        prompt: 'v1 stacked',
+        seed: 1,
+        layers: [{ id: 'l1', prompt: 'alt', seed: 11 }],
+        switch: { cuts: [{ at: 24, to: 'l1' }], fade: 0, sound: 'screen' },
+      },
+      { id: 'v2_a', track: 'v2', start: 0, frames: 73, cut: true, prompt: 'v2 start', seed: 2 },
+      { id: 'v1_b', track: 'v1', start: 73, frames: 73, cut: true, prompt: 'v1 second', seed: 3 },
+      { id: 'v2_b', track: 'v2', start: 73, frames: 73, cut: true, prompt: 'v2 second', seed: 4 },
+    ],
+  };
+
+  const { editor } = makeHistoryEditor(doc);
+  const summary = summarizeBulkSelection(editor.state, [0, 1, 2, 3]);
+  assert.deepEqual(summary.joinEligible, [2, 3]);
+  assert.equal(summary.trackStartCount, 2);
+  assert.equal(summary.includesFirstClip, true);
+
+  editor.setSelectedIds(['v1_a', 'v2_a', 'v1_b', 'v2_b']);
+  assert.equal(editor.bulkInspector.firstClipHint.hidden, false);
+  assert.match(editor.bulkInspector.firstClipHint.textContent, /2 track-start clips/);
+
+  editor.bulkInspector.joinSelect.value = 'continue';
+  editor.bulkInspector.joinSelect.fire('change');
+
+  // Track starts v1_a (idx 0) and v2_a (idx 1) stay Cut.
+  assert.equal(editor.state.boxes[0].cut, true);
+  assert.equal(editor.state.boxes[1].cut, true);
+  // v1_b (idx 2) is blocked because its v1 predecessor v1_a (idx 0) is a multi-video stack!
+  assert.equal(editor.state.boxes[2].cut, true);
+  // v2_b (idx 3) is allowed to Continue because its v2 predecessor v2_a (idx 1) is NOT stacked!
+  assert.equal(editor.state.boxes[3].cut, false);
+  assert.match(editor.bulkInspector.noticeEl.textContent, /Skipped 2 track-start clips/);
+  assert.match(editor.bulkInspector.noticeEl.textContent, /multi-video stack/);
+});
+
