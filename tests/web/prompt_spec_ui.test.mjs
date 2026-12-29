@@ -97,6 +97,7 @@ function makeEditorHarness({
     rawButton: document.createElement('button'),
     promptEl: document.createElement('textarea'),
     promptMarks: { root: document.createElement('div'), render() {}, destroy() {} },
+    rawPromptEl: document.createElement('div'),
     video() { return this.state.boxes[this.selected]; },
     box() { return this.video(); },
     pickedLayer: () => null,
@@ -112,6 +113,7 @@ function makeEditorHarness({
   });
   Object.defineProperty(editor, 'readOnly', { value: [], configurable: true });
   editor.promptMarks.root.append(editor.promptEl);
+  editor.rawPromptEl.append(editor.promptMarks.root);
   editor.promptEl.addEventListener('input', () => {
     if (editor.video()?.prompt_spec) return;
     editor.video().prompt = editor.promptEl.value;
@@ -384,13 +386,14 @@ test('test_raw_preview_displays_carry_shifted_clock_while_persisting_local_start
   assert.equal(h.editor.promptEl.readOnly, true);
   assert.match(h.editor.promptEl.value, /\[Shot 2\] At 00:03\.000, the camera cuts to a new shot\./);
   assert.equal(h.stored().boxes[1].prompt_spec.shots[1].start_ms, 2500, 'Disk start_ms must stay clip-local');
-  assert.ok(buttonNamed(h.editor.promptMarks.root, 'Copy'));
-  assert.ok(buttonNamed(h.editor.promptMarks.root, 'Edit in Sections'));
-  const detachBtn = buttonNamed(h.editor.promptMarks.root, 'Detach to raw text');
+  assert.ok(buttonNamed(h.editor.rawPromptEl, 'Copy'));
+  assert.ok(buttonNamed(h.editor.rawPromptEl, 'Edit in Sections'));
+  const detachBtn = buttonNamed(h.editor.rawPromptEl, 'Detach to raw text');
   assert.ok(detachBtn);
+  assert.equal(findAll(h.editor.promptMarks.root, (el) => el.className === 'h3ct-raw-banner').length, 0);
 
   // Edit in Sections jumps back to Sections
-  buttonNamed(h.editor.promptMarks.root, 'Edit in Sections').click();
+  buttonNamed(h.editor.rawPromptEl, 'Edit in Sections').click();
   assert.equal(h.editor.rawPrompt, false);
 
   // Detach unlocks Raw text editing, keeps compiled prose, and removes structured-prompts-1 without confirm()
@@ -399,7 +402,7 @@ test('test_raw_preview_displays_carry_shifted_clock_while_persisting_local_start
   let detachConfirmCalled = false;
   globalThis.confirm = () => { detachConfirmCalled = true; return false; };
   try {
-    buttonNamed(h.editor.promptMarks.root, 'Detach to raw text').click();
+    buttonNamed(h.editor.rawPromptEl, 'Detach to raw text').click();
   } finally {
     delete globalThis.confirm;
   }
