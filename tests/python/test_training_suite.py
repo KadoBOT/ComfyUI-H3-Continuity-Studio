@@ -2542,7 +2542,7 @@ class EvaluateRecipeAndBenchmarkModesTests(unittest.TestCase):
 
 class DiTLoRACheckpointResumeAndRegressionGateTests(unittest.TestCase):
     @staticmethod
-    def _make_tiny_dit(target_blocks: list[int]):
+    def _make_tiny_dit(target_blocks: list[int], device: str | torch.device | None = None):
         import torch.nn as nn
 
         class _TinyAttn(nn.Module):
@@ -2571,7 +2571,10 @@ class DiTLoRACheckpointResumeAndRegressionGateTests(unittest.TestCase):
                 return x.permute(0, 4, 1, 2, 3)
 
         torch.manual_seed(1234)
-        return _TinyDiT(target_blocks)
+        model = _TinyDiT(target_blocks)
+        if device is not None:
+            model = model.to(device)
+        return model
 
     @staticmethod
     def _make_fast_dit_recipe(steps: int = 4, *, checkpoint_every: int = 1, eval_every: int = 2) -> train_cfg.TrainingRecipe:
@@ -2949,13 +2952,14 @@ class DiTLoRACheckpointResumeAndRegressionGateTests(unittest.TestCase):
             with (
                 contextlib.redirect_stdout(io.StringIO()),
                 contextlib.redirect_stderr(io.StringIO()),
+                mock.patch.object(train_cfg, "detect_gpu_info", return_value=train_cfg.GPUInfo(cuda_available=False)),
                 mock.patch.object(train_mod, "_download_checkpoint", return_value="fake.safetensors"),
                 mock.patch.object(train_mod, "_check_dit_lora_regression", side_effect=_scripted_check_best),
                 mock.patch.object(train_pkg, "package_artifact", return_value={"ok": True}) as mock_pkg_best,
                 mock.patch.object(
                     h3m.StandaloneMiniMaxH3DiT,
                     "from_safetensors",
-                    side_effect=lambda *a, **kw: self._make_tiny_dit(target_blocks),
+                    side_effect=lambda *a, **kw: self._make_tiny_dit(target_blocks, device=kw.get("device")),
                 ),
             ):
                 rc_best = training_cli.main(
@@ -2995,13 +2999,14 @@ class DiTLoRACheckpointResumeAndRegressionGateTests(unittest.TestCase):
             with (
                 contextlib.redirect_stdout(io.StringIO()),
                 contextlib.redirect_stderr(io.StringIO()),
+                mock.patch.object(train_cfg, "detect_gpu_info", return_value=train_cfg.GPUInfo(cuda_available=False)),
                 mock.patch.object(train_mod, "_download_checkpoint", return_value="fake.safetensors"),
                 mock.patch.object(train_mod, "_check_dit_lora_regression", side_effect=_scripted_check_always_regress),
                 mock.patch.object(train_pkg, "package_artifact", return_value={"ok": True}) as mock_pkg_blocked,
                 mock.patch.object(
                     h3m.StandaloneMiniMaxH3DiT,
                     "from_safetensors",
-                    side_effect=lambda *a, **kw: self._make_tiny_dit(target_blocks),
+                    side_effect=lambda *a, **kw: self._make_tiny_dit(target_blocks, device=kw.get("device")),
                 ),
             ):
                 rc_reg = training_cli.main(
@@ -3032,13 +3037,14 @@ class DiTLoRACheckpointResumeAndRegressionGateTests(unittest.TestCase):
             with (
                 contextlib.redirect_stdout(io.StringIO()),
                 contextlib.redirect_stderr(io.StringIO()),
+                mock.patch.object(train_cfg, "detect_gpu_info", return_value=train_cfg.GPUInfo(cuda_available=False)),
                 mock.patch.object(train_mod, "_download_checkpoint", return_value="fake.safetensors"),
                 mock.patch.object(train_mod, "_check_dit_lora_regression", side_effect=_scripted_check_always_regress),
                 mock.patch.object(train_pkg, "package_artifact", return_value={"ok": True}) as mock_pkg_override,
                 mock.patch.object(
                     h3m.StandaloneMiniMaxH3DiT,
                     "from_safetensors",
-                    side_effect=lambda *a, **kw: self._make_tiny_dit(target_blocks),
+                    side_effect=lambda *a, **kw: self._make_tiny_dit(target_blocks, device=kw.get("device")),
                 ),
             ):
                 rc_override = training_cli.main(
@@ -3063,6 +3069,433 @@ class DiTLoRACheckpointResumeAndRegressionGateTests(unittest.TestCase):
             self.assertTrue(res_override["regression_gate"]["overridden"])
             self.assertFalse(res_override["regression_gate"]["blocked_packaging"])
             self.assertEqual(len(res_override["regression_gate"]["reasons"]), 3)
+
+    def test_fresh_rerun_clears_stale_checkpoints_and_pruning_ignores_orphans_and_future_steps(self) -> None:
+        import contextlib
+        import io
+        from tools.training import h3_standalone_models as h3m
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            # 1) Direct pruning behavior: orphan files and steps > current_step are removed
+            prune_dir = tmp_dir / "prune_only"
+            prune_dir.mkdir(parents=True, exist_ok=True)
+            for s in (8, 16, 48, 64):
+                (prune_dir / f"step_{s:04d}.safetensors").write_bytes(b"w")
+                (prune_dir / f"step_{s:04d}.state.pt").write_bytes(b"s")
+            (prune_dir / "step_0099.safetensors").write_bytes(b"orphan")
+            (prune_dir / "best.safetensors").write_bytes(b"best")
+
+            kept = train_mod._prune_step_checkpoints(prune_dir, keep_recent=2, current_step=16)
+            self.assertEqual(kept, [8, 16])
+            self.assertFalse((prune_dir / "step_0048.safetensors").exists())
+            self.assertFalse((prune_dir / "step_0064.state.pt").exists())
+            self.assertFalse((prune_dir / "step_0099.safetensors").exists())
+            self.assertTrue((prune_dir / "step_0008.safetensors").is_file())
+            self.assertTrue((prune_dir / "step_0016.state.pt").is_file())
+            self.assertTrue((prune_dir / "best.safetensors").is_file())
+
+            # 2) Fresh re-run in an existing output_dir clears stale step_0048/0064/best.safetensors/latest.json
+            ds_path = self._make_small_dataset_pt(tmp_dir / "ds.pt")
+            recipe = self._make_fast_dit_recipe(steps=2, checkpoint_every=1, eval_every=2)
+            plan = train_cfg.resolve_runtime_plan(recipe, gpu_info=train_cfg.GPUInfo(cuda_available=False))
+            target_blocks = [int(b) for b in recipe.model["target_blocks"]]
+
+            out_dir = tmp_dir / "existing_out"
+            ckpt_dir = out_dir / "checkpoints"
+            ckpt_dir.mkdir(parents=True, exist_ok=True)
+            for s in (48, 64):
+                (ckpt_dir / f"step_{s:04d}.safetensors").write_bytes(b"stale_w")
+                (ckpt_dir / f"step_{s:04d}.state.pt").write_bytes(b"stale_s")
+            (ckpt_dir / "step_0099.safetensors").write_bytes(b"orphan")
+            (ckpt_dir / "best.safetensors").write_bytes(b"stale_best")
+            (ckpt_dir / "latest.json").write_text('{"step": 64}\n', encoding="utf-8")
+
+            orig_check = train_mod._check_dit_lora_regression
+
+            def _always_regress(before, after):
+                for k in train_mod.DIT_LORA_REGRESSION_METRICS:
+                    after[k] = float(before[k]) + 0.5
+                return orig_check(before, after)
+
+            with (
+                contextlib.redirect_stderr(io.StringIO()),
+                mock.patch.object(train_mod, "_download_checkpoint", return_value="fake.safetensors"),
+                mock.patch.object(train_mod, "_check_dit_lora_regression", side_effect=_always_regress),
+                mock.patch.object(
+                    h3m.StandaloneMiniMaxH3DiT,
+                    "from_safetensors",
+                    side_effect=lambda *a, **kw: self._make_tiny_dit(target_blocks, device=kw.get("device")),
+                ),
+            ):
+                _, metrics = train_mod.train_dit_lora(
+                    recipe,
+                    plan,
+                    ds_path,
+                    out_dir,
+                    checkpoint_every=1,
+                    eval_every=2,
+                )
+
+            summary = metrics["_checkpoint_summary"]
+            self.assertEqual(summary["saved_steps"], [1, 2])
+            self.assertIsNone(summary["best_step"])
+            self.assertIsNone(summary["best_checkpoint"])
+            self.assertFalse((ckpt_dir / "best.safetensors").exists())
+            self.assertFalse((ckpt_dir / "step_0048.safetensors").exists())
+            self.assertFalse((ckpt_dir / "step_0064.safetensors").exists())
+            latest_meta = json.loads((ckpt_dir / "latest.json").read_text(encoding="utf-8"))
+            self.assertEqual(latest_meta["step"], 2)
+            self.assertTrue((ckpt_dir / latest_meta["weights"]).is_file())
+            self.assertTrue((ckpt_dir / latest_meta["state"]).is_file())
+
+    def test_non_finite_validation_metrics_fail_closed_and_emit_strict_json(self) -> None:
+        import contextlib
+        import io
+        import math
+        import yaml
+        from tools.training import h3_standalone_models as h3m
+
+        # 1) Unit checks for partial NaN, full NaN, and -inf
+        before = {
+            "val_post_seam_x0_mse": 1.0,
+            "val_cross_seam_velocity_l1": 1.0,
+            "val_rf_velocity_mse": 1.0,
+        }
+        partial_nan = {
+            "val_post_seam_x0_mse": float("nan"),
+            "val_cross_seam_velocity_l1": 0.5,
+            "val_rf_velocity_mse": 0.5,
+        }
+        passed, reasons, score = train_mod._check_dit_lora_regression(before, partial_nan)
+        self.assertFalse(passed)
+        self.assertFalse(math.isfinite(score))
+        self.assertTrue(any("non-finite" in r for r in reasons))
+
+        full_nan = {k: float("nan") for k in before}
+        passed_full, reasons_full, score_full = train_mod._check_dit_lora_regression(before, full_nan)
+        self.assertFalse(passed_full)
+        self.assertFalse(math.isfinite(score_full))
+        self.assertEqual(len(reasons_full), 3)
+
+        neg_inf = {
+            "val_post_seam_x0_mse": float("-inf"),
+            "val_cross_seam_velocity_l1": 0.5,
+            "val_rf_velocity_mse": 0.5,
+        }
+        passed_inf, reasons_inf, score_inf = train_mod._check_dit_lora_regression(before, neg_inf)
+        self.assertFalse(passed_inf)
+        self.assertFalse(math.isfinite(score_inf))
+        self.assertTrue(any("non-finite" in r for r in reasons_inf))
+
+        # 2) End-to-end CLI run where validation produces NaN -> no best.safetensors, gate fails, strict JSON valid
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            ds_path = self._make_small_dataset_pt(tmp_dir / "ds.pt")
+            raw_cfg = yaml.safe_load((CONFIGS_DIR / "seam_continuity_lora.yaml").read_text(encoding="utf-8"))
+            raw_cfg["training"]["steps"] = 2
+            raw_cfg["training"]["steps_16gb"] = 2
+            raw_cfg["training"]["checkpoint_every"] = 1
+            raw_cfg["evaluation"] = {
+                "eval_sigmas": [0.5],
+                "max_eval_windows": 2,
+                "max_eval_windows_16gb": 2,
+                "eval_every": 1,
+            }
+            cfg_path = tmp_dir / "nan_lora.yaml"
+            cfg_path.write_text(yaml.safe_dump(raw_cfg), encoding="utf-8")
+            target_blocks = [int(b) for b in raw_cfg["model"]["target_blocks"]]
+            out_nan = tmp_dir / "out_nan"
+
+            orig_check = train_mod._check_dit_lora_regression
+
+            def _inject_nan(b, a):
+                a["val_post_seam_x0_mse"] = float("nan")
+                a["val_cross_seam_velocity_l1"] = max(0.0, float(b["val_cross_seam_velocity_l1"]) - 0.1)
+                a["val_rf_velocity_mse"] = max(0.0, float(b["val_rf_velocity_mse"]) - 0.1)
+                return orig_check(b, a)
+
+            with (
+                contextlib.redirect_stdout(io.StringIO()),
+                contextlib.redirect_stderr(io.StringIO()),
+                mock.patch.object(train_cfg, "detect_gpu_info", return_value=train_cfg.GPUInfo(cuda_available=False)),
+                mock.patch.object(train_mod, "_download_checkpoint", return_value="fake.safetensors"),
+                mock.patch.object(train_mod, "_check_dit_lora_regression", side_effect=_inject_nan),
+                mock.patch.object(train_pkg, "package_artifact", return_value={"ok": True}) as mock_pkg,
+                mock.patch.object(
+                    h3m.StandaloneMiniMaxH3DiT,
+                    "from_safetensors",
+                    side_effect=lambda *a, **kw: self._make_tiny_dit(target_blocks, device=kw.get("device")),
+                ),
+            ):
+                rc = training_cli.main(
+                    [
+                        "train",
+                        "--config",
+                        str(cfg_path),
+                        "--dataset",
+                        str(ds_path),
+                        "--output-dir",
+                        str(out_nan),
+                        "--package",
+                    ]
+                )
+
+            self.assertNotEqual(rc, 0)
+            mock_pkg.assert_not_called()
+            self.assertFalse((out_nan / "checkpoints" / "best.safetensors").exists())
+
+            def _reject_constants(tok: str) -> None:
+                raise ValueError(f"Non-standard JSON constant emitted: {tok}")
+
+            raw_json = (out_nan / "seam_continuity_lora_results.json").read_text(encoding="utf-8")
+            parsed = json.loads(raw_json, parse_constant=_reject_constants)
+            self.assertIsNone(parsed["selected_best_step"])
+            self.assertFalse(parsed["regression_gate"]["passed"])
+            self.assertTrue(any("non-finite" in r for r in parsed["regression_gate"]["reasons"]))
+            self.assertIsNone(parsed["metrics"]["val_post_seam_x0_mse_after"])
+            for entry in parsed["checkpoints"]["eval_history"]:
+                self.assertIsNone(entry["score"])
+                self.assertFalse(entry["passed_regression_gate"])
+
+    def test_cross_dir_resume_best_metadata_verification_and_schedule_guards(self) -> None:
+        import contextlib
+        import io
+        from tools.training import h3_standalone_models as h3m
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            ds_path = self._make_small_dataset_pt(tmp_dir / "ds.pt")
+            recipe_2 = self._make_fast_dit_recipe(steps=2, checkpoint_every=2, eval_every=2)
+            plan = train_cfg.resolve_runtime_plan(recipe_2, gpu_info=train_cfg.GPUInfo(cuda_available=False))
+            target_blocks = [int(b) for b in recipe_2.model["target_blocks"]]
+
+            orig_check = train_mod._check_dit_lora_regression
+
+            def _improve_all(b, a):
+                for k in train_mod.DIT_LORA_REGRESSION_METRICS:
+                    a[k] = max(0.0, float(b[k]) - 0.1)
+                return orig_check(b, a)
+
+            def _regress_all(b, a):
+                for k in train_mod.DIT_LORA_REGRESSION_METRICS:
+                    a[k] = float(b[k]) + 0.5
+                return orig_check(b, a)
+
+            # Produce a 2-step run in dir_a with a valid best.safetensors at step 2
+            dir_a = tmp_dir / "dir_a"
+            with (
+                contextlib.redirect_stderr(io.StringIO()),
+                mock.patch.object(train_mod, "_download_checkpoint", return_value="fake.safetensors"),
+                mock.patch.object(train_mod, "_check_dit_lora_regression", side_effect=_improve_all),
+                mock.patch.object(
+                    h3m.StandaloneMiniMaxH3DiT,
+                    "from_safetensors",
+                    side_effect=lambda *a, **kw: self._make_tiny_dit(target_blocks, device=kw.get("device")),
+                ),
+            ):
+                train_mod.train_dit_lora(recipe_2, plan, ds_path, dir_a, checkpoint_every=2, eval_every=2)
+
+            src_state = dir_a / "checkpoints" / "step_0002.state.pt"
+            src_best = dir_a / "checkpoints" / "best.safetensors"
+            self.assertTrue(src_state.is_file())
+            self.assertTrue(src_best.is_file())
+
+            # 1) Cross-directory resume into dir_b with total_steps=4 (realigns T_max=4) and regressed steps 3..4
+            dir_b = tmp_dir / "dir_b"
+            recipe_4 = self._make_fast_dit_recipe(steps=4, checkpoint_every=2, eval_every=2)
+            with (
+                contextlib.redirect_stderr(io.StringIO()),
+                mock.patch.object(train_mod, "_download_checkpoint", return_value="fake.safetensors"),
+                mock.patch.object(train_mod, "_check_dit_lora_regression", side_effect=_regress_all),
+                mock.patch.object(
+                    h3m.StandaloneMiniMaxH3DiT,
+                    "from_safetensors",
+                    side_effect=lambda *a, **kw: self._make_tiny_dit(target_blocks, device=kw.get("device")),
+                ),
+            ):
+                out_b, metrics_b = train_mod.train_dit_lora(
+                    recipe_4,
+                    plan,
+                    ds_path,
+                    dir_b,
+                    checkpoint_every=2,
+                    eval_every=2,
+                    resume=str(src_state),
+                )
+
+            self.assertTrue((dir_b / "checkpoints" / "best.safetensors").is_file())
+            self.assertEqual((dir_b / "checkpoints" / "best.safetensors").read_bytes(), src_best.read_bytes())
+            self.assertEqual(out_b.read_bytes(), src_best.read_bytes())
+            self.assertEqual(metrics_b["_checkpoint_summary"]["best_step"], 2)
+            self.assertEqual(metrics_b["_checkpoint_summary"]["exported_source"], "best")
+            st4 = torch.load(str(dir_b / "checkpoints" / "step_0004.state.pt"), map_location="cpu", weights_only=True)
+            self.assertEqual(st4["scheduler_state_dict"]["T_max"], 4)
+
+            # 2) Resuming with resumed_step == total_steps executes 0 steps and populates saved_steps from disk
+            stderr_eq = io.StringIO()
+            with (
+                contextlib.redirect_stderr(stderr_eq),
+                mock.patch.object(train_mod, "_download_checkpoint", return_value="fake.safetensors"),
+                mock.patch.object(
+                    h3m.StandaloneMiniMaxH3DiT,
+                    "from_safetensors",
+                    side_effect=lambda *a, **kw: self._make_tiny_dit(target_blocks, device=kw.get("device")),
+                ),
+            ):
+                _, metrics_eq = train_mod.train_dit_lora(
+                    recipe_2,
+                    plan,
+                    ds_path,
+                    dir_a,
+                    checkpoint_every=2,
+                    eval_every=2,
+                    resume="latest",
+                )
+            self.assertEqual(metrics_eq["_checkpoint_summary"]["saved_steps"], [2])
+            self.assertEqual(metrics_eq["_checkpoint_summary"]["resumed_step"], 2)
+            self.assertEqual(metrics_eq["_checkpoint_summary"]["completed_step"], 2)
+            self.assertNotIn("[dit_lora] step ", stderr_eq.getvalue())
+
+            # 3) Resuming with resumed_step > total_steps raises ValueError
+            recipe_1 = self._make_fast_dit_recipe(steps=1, checkpoint_every=1, eval_every=1)
+            with (
+                contextlib.redirect_stderr(io.StringIO()),
+                mock.patch.object(train_mod, "_download_checkpoint", return_value="fake.safetensors"),
+                mock.patch.object(
+                    h3m.StandaloneMiniMaxH3DiT,
+                    "from_safetensors",
+                    side_effect=lambda *a, **kw: self._make_tiny_dit(target_blocks, device=kw.get("device")),
+                ),
+            ):
+                with self.assertRaisesRegex(ValueError, "Cannot resume checkpoint at step 2"):
+                    train_mod.train_dit_lora(recipe_1, plan, ds_path, dir_a, resume="latest")
+
+            # 4) Mismatched best.safetensors metadata clears restored best_step and removes stale file
+            dir_c = tmp_dir / "dir_c"
+            save_file({"dummy": torch.zeros(1)}, str(src_best), metadata={"recipe": "wrong_recipe", "best_step": "2"})
+            with (
+                contextlib.redirect_stderr(io.StringIO()),
+                mock.patch.object(train_mod, "_download_checkpoint", return_value="fake.safetensors"),
+                mock.patch.object(train_mod, "_check_dit_lora_regression", side_effect=_regress_all),
+                mock.patch.object(
+                    h3m.StandaloneMiniMaxH3DiT,
+                    "from_safetensors",
+                    side_effect=lambda *a, **kw: self._make_tiny_dit(target_blocks, device=kw.get("device")),
+                ),
+            ):
+                _, metrics_c = train_mod.train_dit_lora(
+                    recipe_4,
+                    plan,
+                    ds_path,
+                    dir_c,
+                    checkpoint_every=2,
+                    eval_every=2,
+                    resume=str(src_state),
+                )
+            self.assertIsNone(metrics_c["_checkpoint_summary"]["best_step"])
+            self.assertIsNone(metrics_c["_checkpoint_summary"]["best_checkpoint"])
+            self.assertEqual(metrics_c["_checkpoint_summary"]["exported_source"], "final")
+            self.assertFalse((dir_c / "checkpoints" / "best.safetensors").exists())
+
+            # 5) Changed eval geometry on resume discards prior best_step/best_metrics
+            dir_d = tmp_dir / "dir_d"
+            recipe_geom = self._make_fast_dit_recipe(steps=4, checkpoint_every=2, eval_every=2)
+            recipe_geom.evaluation["eval_sigmas"] = [0.25, 0.75]
+            with (
+                contextlib.redirect_stderr(io.StringIO()),
+                mock.patch.object(train_mod, "_download_checkpoint", return_value="fake.safetensors"),
+                mock.patch.object(train_mod, "_check_dit_lora_regression", side_effect=_regress_all),
+                mock.patch.object(
+                    h3m.StandaloneMiniMaxH3DiT,
+                    "from_safetensors",
+                    side_effect=lambda *a, **kw: self._make_tiny_dit(target_blocks, device=kw.get("device")),
+                ),
+            ):
+                _, metrics_d = train_mod.train_dit_lora(
+                    recipe_geom,
+                    plan,
+                    ds_path,
+                    dir_d,
+                    checkpoint_every=2,
+                    eval_every=2,
+                    resume=str(dir_b / "checkpoints" / "step_0004.state.pt"),
+                )
+            self.assertIsNone(metrics_d["_checkpoint_summary"]["best_step"])
+            self.assertEqual(metrics_d["_checkpoint_summary"]["exported_source"], "final")
+
+    def test_empty_validation_split_fails_gate_with_explicit_reason(self) -> None:
+        import contextlib
+        import io
+        import yaml
+        from tools.training import h3_standalone_models as h3m
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            torch.manual_seed(99)
+            ds_empty_val = tmp_dir / "ds_empty_val.pt"
+            torch.save(
+                {
+                    "clips": [
+                        {"seq": "seq_a", "split": "train", "video": torch.randn(1, 24, 15, 12, 12), "rating": 5},
+                    ],
+                    "continuation_pairs": [],
+                    "meta": {"dataset_format": "pt"},
+                },
+                str(ds_empty_val),
+            )
+            raw_cfg = yaml.safe_load((CONFIGS_DIR / "seam_continuity_lora.yaml").read_text(encoding="utf-8"))
+            raw_cfg["training"]["steps"] = 2
+            raw_cfg["training"]["steps_16gb"] = 2
+            raw_cfg["training"]["checkpoint_every"] = 2
+            raw_cfg["evaluation"] = {
+                "eval_sigmas": [0.5],
+                "max_eval_windows": 2,
+                "max_eval_windows_16gb": 2,
+                "eval_every": 2,
+            }
+            cfg_path = tmp_dir / "empty_val_lora.yaml"
+            cfg_path.write_text(yaml.safe_dump(raw_cfg), encoding="utf-8")
+            target_blocks = [int(b) for b in raw_cfg["model"]["target_blocks"]]
+            out_empty = tmp_dir / "out_empty_val"
+
+            with (
+                contextlib.redirect_stdout(io.StringIO()),
+                contextlib.redirect_stderr(io.StringIO()),
+                mock.patch.object(train_cfg, "detect_gpu_info", return_value=train_cfg.GPUInfo(cuda_available=False)),
+                mock.patch.object(train_mod, "_download_checkpoint", return_value="fake.safetensors"),
+                mock.patch.object(train_pkg, "package_artifact", return_value={"ok": True}) as mock_pkg,
+                mock.patch.object(
+                    h3m.StandaloneMiniMaxH3DiT,
+                    "from_safetensors",
+                    side_effect=lambda *a, **kw: self._make_tiny_dit(target_blocks, device=kw.get("device")),
+                ),
+            ):
+                rc = training_cli.main(
+                    [
+                        "train",
+                        "--config",
+                        str(cfg_path),
+                        "--dataset",
+                        str(ds_empty_val),
+                        "--output-dir",
+                        str(out_empty),
+                        "--package",
+                    ]
+                )
+
+            self.assertNotEqual(rc, 0)
+            mock_pkg.assert_not_called()
+            res = json.loads((out_empty / "seam_continuity_lora_results.json").read_text(encoding="utf-8"))
+            self.assertEqual(res["metrics"]["val_eval_windows"], 0)
+            self.assertIsNone(res["metrics"]["val_rf_velocity_mse_before"])
+            self.assertIsNone(res["metrics"]["val_rf_velocity_mse_after"])
+            self.assertFalse(res["regression_gate"]["passed"])
+            self.assertTrue(res["regression_gate"]["blocked_packaging"])
+            self.assertEqual(
+                res["regression_gate"]["reasons"],
+                ["no held-out validation windows available to evaluate"],
+            )
 
 
 if __name__ == "__main__":
