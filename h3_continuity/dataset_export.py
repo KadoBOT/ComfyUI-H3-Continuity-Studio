@@ -457,16 +457,17 @@ def _validate_destination(
         if seq_common in (real_seq, resolved):
             raise ValueError("output_dir cannot be inside or enclose the source sequence folder.")
 
-    if not dry_run and os.path.exists(resolved):
+    if os.path.exists(resolved):
         if not os.path.isdir(resolved):
             raise ValueError(f"Destination exists and is not a directory: {resolved!r}")
-        with os.scandir(resolved) as it:
-            has_entries = any(True for _ in it)
-        if has_entries and not overwrite:
-            raise ValueError(
-                f"Destination directory {resolved!r} already exists and is not empty; "
-                "enable overwrite to replace it."
-            )
+        if not dry_run:
+            with os.scandir(resolved) as it:
+                has_entries = any(True for _ in it)
+            if has_entries and not overwrite:
+                raise ValueError(
+                    f"Destination directory {resolved!r} already exists and is not empty; "
+                    "enable overwrite to replace it."
+                )
     return resolved
 
 
@@ -1131,6 +1132,8 @@ def export_sequence_dataset(
                 timeline=timeline,
                 filters=filters,
                 pin_manager=pin_manager,
+                project_id=proj_meta.get("id"),
+                sequence_name=proj_meta.get("sequence"),
             )
 
         # Phase 2: Stage pinned files, write manifests with fsync, and commit unlocked.
@@ -1196,20 +1199,32 @@ def export_sequence_dataset(
         if staging_dir and os.path.exists(staging_dir):
             shutil.rmtree(staging_dir, ignore_errors=True)
 
+    seq_name = proj_meta.get("sequence") or manifest.get("name") or os.path.basename(sequence_folder)
+    project_summary = {
+        "id": proj_meta.get("id"),
+        "title": proj_meta.get("title") or manifest.get("name") or os.path.basename(sequence_folder),
+        "sequence": seq_name,
+        "revision": proj_meta.get("revision"),
+        "split": None,
+        "sample_count": len(records),
+        "skipped_count": len(skipped),
+    }
     return {
         "ok": True,
         "dry_run": False,
         "format": DATASET_FORMAT,
         "version": DATASET_VERSION,
         "project_id": proj_meta.get("id"),
-        "sequence": proj_meta.get("sequence") or manifest.get("name") or os.path.basename(sequence_folder),
+        "sequence": seq_name,
+        "projects": [project_summary],
+        "skipped_projects": [],
+        "splits": None,
         "output_dir": destination,
         "manifest_path": os.path.join(destination, MANIFEST_FILENAME),
         "metadata_path": os.path.join(destination, METADATA_FILENAME),
         "sample_count": len(records),
         "skipped_count": len(skipped),
         "skipped": skipped,
-        "skipped_projects": [],
         "filters": public_filters,
     }
 

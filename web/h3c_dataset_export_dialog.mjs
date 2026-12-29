@@ -199,6 +199,12 @@ const TAKE_KIND_LABELS = Object.freeze({
   bridge: 'Bridges',
   patch: 'Patches',
 });
+const TAKE_KIND_SINGULAR_LABELS = Object.freeze({
+  box: 'Clip',
+  layer: 'Layer',
+  bridge: 'Bridge',
+  patch: 'Patch',
+});
 const TAKE_KINDS_TITLE = 'Take kinds to include';
 const INCLUDE_PARTIAL_PATCHES_LABEL = 'Include partial-window patches (requires Patches)';
 const NO_KINDS_SELECTED_ERROR = 'Select at least one take kind to preview or export.';
@@ -224,6 +230,12 @@ const SKIPPED_PROJECT_REASON_LABELS = Object.freeze({
   missing_sequence_folder: 'Sequence folder missing',
   project_not_found: 'Project not found',
 });
+
+function formatTakeKind(kind) {
+  const key = String(kind ?? '').trim();
+  if (!key) return 'Unknown';
+  return TAKE_KIND_SINGULAR_LABELS[key] ?? key;
+}
 
 function formatSkipReason(reason) {
   const key = String(reason ?? '').trim();
@@ -486,9 +498,9 @@ export class DatasetExportDialog {
         const list = el('ul', 'h3cd-skip-list');
         for (const item of skippedEntries) {
           const stem = item?.stem || item?.source_folder || item?.created || 'unknown';
-          const kind = item?.kind || 'unknown';
+          const kind = formatTakeKind(item?.kind);
           const seq = item?.sequence ? ` · ${item.sequence}` : '';
-          const reason = item?.reason || 'unknown';
+          const reason = formatSkipReason(item?.reason);
           list.append(el('li', null, `${stem} [${kind}]${seq} — ${reason}`));
         }
         details.append(list);
@@ -551,6 +563,7 @@ export class DatasetExportDialog {
 
       try {
         const res = await onExport(payload);
+        if (this.dialog !== dialog) return;
         const isPreview = dryRun || Boolean(res?.dry_run);
         const exported = res?.sample_count ?? 0;
         const skipped = res?.skipped_count ?? 0;
@@ -586,6 +599,7 @@ export class DatasetExportDialog {
           onSuccess?.(res);
         }
       } catch (err) {
+        if (this.dialog !== dialog) return;
         const errorText = formatUserError(err, DATASET_EXPORT_COPY.defaultError);
         resultBox.hidden = false;
         resultBox.removeAttribute('data-preview');
@@ -593,6 +607,7 @@ export class DatasetExportDialog {
         resultBox.append(el('div', null, errorText));
         this.announcer?.announce(errorText, {politeness: 'assertive'});
       } finally {
+        if (this.dialog !== dialog) return;
         this._exporting = false;
         previewBtn.disabled = false;
         exportBtn.disabled = false;

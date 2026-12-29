@@ -230,8 +230,8 @@ test('DatasetExportDialog exposes include_kinds, dependent include_partial_patch
 
   const details = findAll(resultBox, (n) => n.tagName === 'DETAILS')[0];
   assert.ok(details, 'Expandable skip details element is rendered');
-  assert.match(details.textContent, /seg_0001 \[box\] · seq_a — rating_below_min/);
-  assert.match(details.textContent, /seg_0002 \[bridge\] · seq_b — excluded_kind/);
+  assert.match(details.textContent, /seg_0001 \[Clip\] · seq_a — Below minimum rating/);
+  assert.match(details.textContent, /seg_0002 \[Bridge\] · seq_b — Excluded take kind/);
 
   // Unchecking patch disables & unchecks partial patches
   kindBox('patch').checked = false;
@@ -249,6 +249,100 @@ test('DatasetExportDialog exposes include_kinds, dependent include_partial_patch
   assert.equal(resultBox.getAttribute('data-error'), 'true');
   assert.match(resultBox.textContent, /Select at least one take kind/);
 
+  dialogCtrl.destroy();
+});
+
+test('DatasetExportDialog ignores stale request settlements after close and reopen', async () => {
+  const defer = () => {
+    let resolve;
+    let reject;
+    const promise = new Promise((res, rej) => { resolve = res; reject = rej; });
+    return {promise, resolve, reject};
+  };
+
+  const dialogCtrl = new DatasetExportDialog();
+  const req1 = defer();
+  let success1 = 0;
+  const dialog1 = dialogCtrl.open({
+    mode: 'project',
+    label: 'Project 1',
+    onExport: () => req1.promise,
+    onSuccess: () => { success1 += 1; },
+  });
+
+  const submit1 = findAll(dialog1, (n) => n.getAttribute?.('data-dataset-action') === 'submit')[0];
+  submit1.click();
+  assert.equal(dialogCtrl._exporting, true);
+
+  // Close and reopen the reused controller while request #1 is still in flight.
+  dialogCtrl.close();
+  const req2 = defer();
+  let success2 = 0;
+  const dialog2 = dialogCtrl.open({
+    mode: 'project',
+    label: 'Project 2',
+    onExport: () => req2.promise,
+    onSuccess: () => { success2 += 1; },
+  });
+  const announcements = [];
+  const origAnnounce = dialogCtrl.announcer.announce.bind(dialogCtrl.announcer);
+  dialogCtrl.announcer.announce = (msg, opts) => {
+    announcements.push({msg, opts});
+    return origAnnounce(msg, opts);
+  };
+
+  const submit2 = findAll(dialog2, (n) => n.getAttribute?.('data-dataset-action') === 'submit')[0];
+  submit2.click();
+  assert.equal(dialogCtrl._exporting, true);
+
+  // Settling request #1 must not announce into dialog2, invoke success1, or reset _exporting.
+  req1.resolve({ok: true, sample_count: 9, skipped_count: 0, output_dir: '/out/stale'});
+  await flush();
+  const resultBox2 = dialog2.querySelector('.h3cd-result');
+  assert.equal(dialogCtrl._exporting, true, 'Stale resolution must not clear _exporting for active request #2');
+  assert.equal(resultBox2.hidden, true, 'Stale resolution must not populate dialog #2 resultBox');
+  assert.equal(announcements.length, 0, 'Stale resolution must not announce into dialog #2 live region');
+  assert.equal(success1, 0, 'Stale resolution must not invoke onSuccess after close');
+
+  // Settling request #2 completes normally on dialog #2.
+  req2.resolve({ok: true, sample_count: 2, skipped_count: 1, output_dir: '/out/fresh'});
+  await flush();
+  assert.equal(dialogCtrl._exporting, false);
+  assert.equal(resultBox2.hidden, false);
+  assert.match(resultBox2.textContent, /Exported 2 samples \(1 skipped\)/);
+  assert.equal(announcements.length, 1);
+  assert.equal(success2, 1);
+
+  // Also verify stale rejection after close/reopen is ignored while a new request is in flight.
+  const req3 = defer();
+  const dialog3 = dialogCtrl.open({
+    mode: 'project',
+    label: 'Project 3',
+    onExport: () => req3.promise,
+  });
+  findAll(dialog3, (n) => n.getAttribute?.('data-dataset-action') === 'submit')[0].click();
+  dialogCtrl.close();
+
+  const req4 = defer();
+  const dialog4 = dialogCtrl.open({
+    mode: 'project',
+    label: 'Project 4',
+    onExport: () => req4.promise,
+  });
+  const announcements4 = [];
+  dialogCtrl.announcer.announce = (msg, opts) => announcements4.push({msg, opts});
+  findAll(dialog4, (n) => n.getAttribute?.('data-dataset-action') === 'submit')[0].click();
+
+  req3.reject(new Error('Stale boom'));
+  await flush();
+  const resultBox4 = dialog4.querySelector('.h3cd-result');
+  assert.equal(dialogCtrl._exporting, true, 'Stale rejection must not clear _exporting for active request #4');
+  assert.equal(resultBox4.hidden, true);
+  assert.equal(announcements4.length, 0);
+
+  req4.resolve({ok: true, dry_run: true, sample_count: 1, skipped_count: 0});
+  await flush();
+  assert.equal(dialogCtrl._exporting, false);
   dialogCtrl.destroy();
 });
 
