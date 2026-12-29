@@ -92,7 +92,7 @@ export const DATASET_EXPORT_COPY = Object.freeze({
   linkFastOption: 'Link files (fast, copies if needed)',
   copyOption: 'Copy files',
   activeOnlyLabel: 'Active timeline clips only (skip archived takes)',
-  continuationOnlyLabel: 'Continuation clips only (clips that continue an earlier clip)',
+  continuationOnlyLabel: 'Continuation clips only (includes parent clips for seam pairs)',
   includeVideoLabel: 'Include played MP4 video clips',
   includeOverlapLabel: 'Include seam overlap clips',
   overwriteLabel: 'Overwrite existing non-empty export folder',
@@ -153,7 +153,7 @@ export const OPTIONAL_SOCKET_COPY = Object.freeze({
     storyBackendFallback:
       'Configure an API URL & model, or reveal the hidden text_generator socket on H3C_Timeline to wire a ComfyUI Generate Text node.',
     storyBanner:
-      'text_generator is hidden by default on the Timeline node. Configure an API endpoint in AI Backend & Settings or reveal text_generator on the node to wire a local ComfyUI Generate Text node.',
+      'text_generator is hidden by default on the Timeline node. Configure an External AI service in AI Provider & Settings or reveal text_generator on the node to wire a local ComfyUI Generate Text node.',
   }),
 });
 
@@ -242,7 +242,7 @@ const HTTP_STATUS_MESSAGES = Object.freeze({
   400: 'The request was rejected because some settings are invalid. Check your inputs and try again.',
   401: 'Authentication is required to complete this action.',
   403: 'Permission was denied for this action.',
-  404: 'The requested item or endpoint could not be found on the ComfyUI server.',
+  404: 'The requested item could not be found on the ComfyUI server.',
   409: 'This action conflicts with an active render or another change. Wait a moment and try again.',
   413: 'The uploaded file or request is too large for the server.',
   422: 'The server could not process the request with the current settings.',
@@ -262,17 +262,32 @@ export function sanitizeUserCopy(text) {
   out = out.replace(/(?<![a-zA-Z0-9_])boxes(?![a-zA-Z0-9_])/g, 'clips');
   out = out.replace(/(?<![a-zA-Z0-9_])Box(?![a-zA-Z0-9_])/g, 'Clip');
   out = out.replace(/(?<![a-zA-Z0-9_])box(?![a-zA-Z0-9_])/g, 'clip');
+  // Replace leaked transport/backend jargon with plain creator language.
+  out = out.replace(/\brequires a live Studio backend\b/gi, 'requires a running ComfyUI server');
+  out = out.replace(/\blive Studio backend\b/gi, 'running ComfyUI server');
+  out = out.replace(/\bendpoint is unavailable\b/gi, 'is unavailable right now');
   return out;
 }
+
+const RAW_HTTP_REASON_PHRASES = '(?:Bad Request|Unauthorized|Payment Required|Forbidden|Not Found|Method Not Allowed|Not Acceptable|Proxy Authentication Required|Request Timeout|Conflict|Gone|Length Required|Precondition Failed|Payload Too Large|Request Entity Too Large|Content Too Large|URI Too Long|Unsupported Media Type|Range Not Satisfiable|Expectation Failed|Unprocessable (?:Entity|Content)|Locked|Failed Dependency|Too Early|Upgrade Required|Precondition Required|Too Many Requests|Request Header Fields Too Large|Unavailable For Legal Reasons|Internal Server Error|Server Error|Not Implemented|Bad Gateway|Service Unavailable|Gateway Timeout|HTTP Version Not Supported|Insufficient Storage|Loop Detected|Not Extended|Network Authentication Required|Unknown Error|Error)';
+const RAW_HTTP_STATUS_LINE_RE = new RegExp(`^(?:HTTP\\s*)?[45]\\d{2}(?:\\s*[:\\-–—]?\\s*${RAW_HTTP_REASON_PHRASES})?\\.?$`, 'i');
+const RAW_HTTP_REASON_ONLY_RE = new RegExp(`^${RAW_HTTP_REASON_PHRASES}\\.?$`, 'i');
 
 function extractStatusCode(error, rawMessage) {
   if (error && typeof error === 'object') {
     const status = Number(error.status ?? error.statusCode);
     if (Number.isInteger(status) && status >= 400 && status <= 599) return status;
   }
-  const match = String(rawMessage ?? '').match(/\b(?:HTTP\s+)?([45]\d{2})\b/i);
-  if (match) {
-    const parsed = Number(match[1]);
+  const text = String(rawMessage ?? '');
+  const explicit = text.match(/\b(?:HTTP|Server\s+error)\s+(\d{3})\b/i);
+  if (explicit) {
+    const parsed = Number(explicit[1]);
+    if (Number.isInteger(parsed) && parsed >= 400 && parsed <= 599) return parsed;
+    return null;
+  }
+  const bare = text.match(/\b([45]\d{2})\b/);
+  if (bare) {
+    const parsed = Number(bare[1]);
     if (Number.isInteger(parsed)) return parsed;
   }
   return null;
@@ -281,9 +296,12 @@ function extractStatusCode(error, rawMessage) {
 function isRawHttpOrTransportMessage(text) {
   if (!text) return true;
   if (/^<!doctype\b|^<html\b/i.test(text)) return true;
-  if (/^(?:HTTP\s*)?[45]\d{2}(?:\s*[:\-–—]?\s*[A-Za-z][A-Za-z\s-]*)?\.?$/i.test(text)) return true;
-  if (/^(?:Internal Server Error|Bad Gateway|Service Unavailable|Gateway Timeout|Bad Request|Not Found|Unauthorized|Forbidden|Conflict|Unprocessable Entity|Too Many Requests)\.?$/i.test(text)) return true;
-  if (/^[^:]+failed\s*\(\s*HTTP\s+[45]\d{2}\s*\)\.?$/i.test(text)) return true;
+  if (RAW_HTTP_STATUS_LINE_RE.test(text)) return true;
+  if (/^Server\s+error\s+[45]\d{2}\.?$/i.test(text)) return true;
+  if (/^(?:Queue|History)\s+lookup\s+HTTP\s+(?:[45]\d{2}|error)\.?$/i.test(text)) return true;
+  if (/\b(?:non-JSON\s+data|invalid\s+JSON)\s*\(\s*HTTP\s+(?:\d{3}|error)\s*\)/i.test(text)) return true;
+  if (RAW_HTTP_REASON_ONLY_RE.test(text)) return true;
+  if (/^(?:(?:continuous\s+export\s+)?(?:preflight(?:\s+request)?|request|upload|download|(?:queue\s+|history\s+)?lookup))\s+failed\s*\(\s*HTTP\s+(?:[45]\d{2}|error)\s*\)\.?$/i.test(text)) return true;
   if (/^\[object\s+[^\]]+\]$/i.test(text)) return true;
   return false;
 }
@@ -292,39 +310,167 @@ export function formatUserError(error, fallback = 'Something went wrong. Please 
   const safeFallback = sanitizeUserCopy(fallback) || 'Something went wrong. Please try again.';
   if (error == null || error === '') return safeFallback;
 
+  if (typeof error === 'object' && error.isNetworkError === true) {
+    return 'Could not reach the ComfyUI server. Check that ComfyUI is running and try again.';
+  }
+
   let raw = '';
   if (typeof error === 'string') {
     raw = error;
   } else if (typeof error === 'object') {
-    raw = String(error.message ?? error.error ?? '');
+    raw = String(error.message ?? error.error ?? error.reason ?? '');
   } else {
     raw = String(error);
   }
   raw = raw.replace(/\s+/g, ' ').trim();
+  raw = raw.replace(/^(?:Error:\s*)+/i, '').trim();
 
-  if (/^(?:TypeError:\s*)?(?:Failed to fetch|NetworkError\b|Load failed\b)/i.test(raw)) {
+  if (/^(?:TypeError:\s*)?(?:Failed to fetch|NetworkError\b|Load failed\b|Network\s+error(?:\s*\([^)]*\))?\.?$)/i.test(raw)) {
     return 'Could not reach the ComfyUI server. Check that ComfyUI is running and try again.';
   }
 
+  if (/^requires a live Studio backend\.?$/i.test(raw)) {
+    return 'This action requires a running ComfyUI server. Check that ComfyUI is running and try again.';
+  }
+
+  const endpointUnavailable = raw.match(/^(?:(.+?)\s+)?endpoint\s+is\s+unavailable\.?$/i);
+  if (endpointUnavailable) {
+    const subject = sanitizeUserCopy(endpointUnavailable[1] || '');
+    return subject
+      ? `${subject} is unavailable right now. Check that ComfyUI is running and try again.`
+      : 'This action is unavailable right now. Check that ComfyUI is running and try again.';
+  }
+
   const status = extractStatusCode(error, raw);
-  if (isRawHttpOrTransportMessage(raw)) {
+  const statusFallback = () => {
     if (status && HTTP_STATUS_MESSAGES[status]) return HTTP_STATUS_MESSAGES[status];
     if (status && status >= 500) return HTTP_STATUS_MESSAGES[500];
     if (status && status >= 400) return HTTP_STATUS_MESSAGES[400];
     return safeFallback;
+  };
+
+  if (isRawHttpOrTransportMessage(raw)) {
+    if (/\b(?:non-JSON\s+data|invalid\s+JSON)\b/i.test(raw)) {
+      return (status && HTTP_STATUS_MESSAGES[status]) || HTTP_STATUS_MESSAGES[502];
+    }
+    return statusFallback();
   }
 
-  // Strip trailing "(HTTP 500)" or leading "HTTP 500:" wrappers while keeping domain details.
-  let cleaned = raw
-    .replace(/\s*\(\s*HTTP\s+[45]\d{2}\s*\)(?=[.!?]?\s*$)/i, '')
-    .replace(/^HTTP\s+[45]\d{2}\s*[:\-–—]\s*/i, '')
-    .trim();
+  // Unwrap "Server error 500 (detail)" or "HTTP 400 (detail)" while preserving actionable detail.
+  let cleaned = raw;
+  const wrappedStatus = cleaned.match(/^(?:Server\s+error|HTTP)\s+[45]\d{2}\s*\((.+)\)\.?$/i);
+  if (wrappedStatus) {
+    cleaned = wrappedStatus[1].trim();
+  } else {
+    // Handle "<Prefix> failed (HTTP 500): <detail>" where detail may be HTML or raw HTTP text.
+    const prefixedHttp = cleaned.match(/^([^:]+?)\s*\(\s*HTTP\s+(?:[45]\d{2}|error)\s*\)\s*:\s*(.+)$/i);
+    if (prefixedHttp) {
+      const prefix = prefixedHttp[1].trim();
+      const detail = prefixedHttp[2].trim();
+      if (!detail || isRawHttpOrTransportMessage(detail)) {
+        return statusFallback();
+      }
+      cleaned = `${prefix}: ${detail}`;
+    } else {
+      // Strip trailing "(HTTP 500)" or leading "HTTP 500:" / "Server error 500:" wrappers while keeping domain details.
+      cleaned = cleaned
+        .replace(/\s*\(\s*HTTP\s+(?:[45]\d{2}|error)\s*\)(?=[.!?]?\s*$)/i, '')
+        .replace(/^(?:HTTP|Server\s+error)\s+[45]\d{2}\s*[:\-–—]\s*/i, '')
+        .trim();
+    }
+  }
 
   if (!cleaned || isRawHttpOrTransportMessage(cleaned)) {
-    if (status && HTTP_STATUS_MESSAGES[status]) return HTTP_STATUS_MESSAGES[status];
-    return safeFallback;
+    return statusFallback();
   }
 
   cleaned = sanitizeUserCopy(cleaned);
   return cleaned || safeFallback;
 }
+
+export function parseRetryAfterMs(response, {maxMs = 5000} = {}) {
+  const raw = response?.headers?.get?.('Retry-After') ?? response?.headers?.get?.('retry-after');
+  const trimmed = String(raw ?? '').trim();
+  if (!trimmed) return undefined;
+  const sec = Number(trimmed);
+  if (!Number.isFinite(sec) || sec < 0) return undefined;
+  return Math.min(Math.round(sec * 1000), maxMs);
+}
+
+export async function readJsonResponseSafe(response, {parseJSON = JSON.parse} = {}) {
+  let rawText = '';
+  if (typeof response?.text === 'function') {
+    try {
+      rawText = await response.text();
+    } catch {
+      rawText = '';
+    }
+    if (rawText) {
+      try {
+        return {data: parseJSON(rawText), rawText};
+      } catch {
+        return {data: null, rawText};
+      }
+    }
+    return {data: null, rawText: ''};
+  }
+  if (typeof response?.json === 'function') {
+    try {
+      return {data: await response.json(), rawText: ''};
+    } catch {
+      return {data: null, rawText: ''};
+    }
+  }
+  return {data: null, rawText: ''};
+}
+
+export function buildHttpError(
+  response,
+  {data = null, rawText = '', fallback = 'Something went wrong. Please try again.'} = {},
+) {
+  const status = Number(response?.status) || 0;
+  const structuredMsg = data && typeof data === 'object' && typeof data.error === 'string'
+    ? data.error.trim()
+    : '';
+  // Never pass raw non-JSON server body text (e.g. HTML or aiohttp 500 plain-text dumps)
+  // straight through as user copy; fall back to plain-language HTTP status copy instead.
+  const message = structuredMsg
+    ? formatUserError({status, message: structuredMsg}, fallback)
+    : formatUserError({status, message: ''}, fallback);
+  const error = new Error(message);
+  error.status = status;
+  error.isNetworkError = false;
+  error.error_code = data && typeof data === 'object' && typeof data.error_code === 'string' && data.error_code
+    ? data.error_code
+    : null;
+  error.retryable = data && typeof data === 'object' && typeof data.retryable === 'boolean'
+    ? data.retryable
+    : (status === 503 && error.error_code === 'storage_busy');
+  const retryAfterMs = parseRetryAfterMs(response);
+  if (retryAfterMs !== undefined) {
+    error.retryAfterMs = retryAfterMs;
+  }
+  return error;
+}
+
+export async function sendLibraryRequest(
+  fetchApi,
+  path,
+  body,
+  {
+    parseJSON = JSON.parse,
+    stringifyJSON = JSON.stringify,
+    fallback = 'The library request failed. Please try again.',
+  } = {},
+) {
+  const init = body === undefined
+    ? {method: 'GET'}
+    : {method: 'POST', headers: {'Content-Type': 'application/json'}, body: stringifyJSON(body)};
+  const response = await fetchApi(path, init);
+  const {data, rawText} = await readJsonResponseSafe(response, {parseJSON});
+  if (!response?.ok || data?.ok === false) {
+    throw buildHttpError(response, {data, rawText, fallback});
+  }
+  return data ?? {ok: true};
+}
+

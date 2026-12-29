@@ -2884,6 +2884,7 @@
         "excluded_tags",
         "active_only",
         "continuation_only",
+        "include_lineage_parents",
         "include_kinds",
         "include_partial_patches",
         "include_video",
