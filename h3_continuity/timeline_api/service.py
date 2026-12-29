@@ -341,6 +341,7 @@ class TimelineAPI:
             if not listing.get("ok"): raise APIError("invalid_selection","Native takes cannot be listed for this box.",status=409)
             saved_by_folder = {take["folder"]: take for take in sequence.saved}
             result = {"api_version":1,"project_id":project_id,"revision":project["revision"],"busy":bool(project["lease"]) or listing["busy"],"box":None,"bridge":None}
+            pending_takes = []
             pending_videos = []
             for kind in ("box","bridge"):
                 group = listing.get(kind)
@@ -353,27 +354,34 @@ class TimelineAPI:
                     except (OSError,KeyError,TypeError): continue
                     identity = {"project_id":project_id,"box_id":box_id,"kind":kind,"folder":item["folder"],"proof":proof}
                     identifier = "take_"+digest(identity)
-                    self.records.put_immutable_blob_record("take",{**identity,"id":identifier,"seed":item["seed"],"created":item["created"]})
+                    pending_takes.append({**identity,"id":identifier,"seed":item["seed"],"created":item["created"]})
                     entry_dto = {key:copy.deepcopy(item[key]) for key in ("seed","created","usable","why","bytes")}
                     entry_dto["id"] = identifier
                     items.append(entry_dto)
                     if self.artifacts:
                         pending_videos.append((entry_dto, proof["files"][native["entry"]["video"]["file"]]))
                 result[kind] = {"in_use":group["in_use"],"takes":items,"warnings":group.get("warnings",[])}
-            if self.artifacts and pending_videos:
-                batch_finder = getattr(self.records, "find_artifacts", None)
-                if callable(batch_finder):
-                    artifacts_by_sha = batch_finder(project_id, [sha for _, sha in pending_videos])
-                    for entry_dto, video_sha in pending_videos:
-                        artifact = artifacts_by_sha.get(video_sha)
-                        if artifact:
-                            entry_dto["video"] = {key: copy.deepcopy(value) for key, value in artifact.items() if key != "blob"}
-                else:
-                    for entry_dto, video_sha in pending_videos:
-                        artifact = self.records.find_artifact(project_id, video_sha)
-                        if artifact:
-                            entry_dto["video"] = self.artifacts.get(artifact["id"])
-            return result
+        if pending_takes:
+            batch_put = getattr(self.records, "put_immutable_blob_records", None)
+            if callable(batch_put):
+                batch_put("take", pending_takes)
+            else:
+                for take_record in pending_takes:
+                    self.records.put_immutable_blob_record("take", take_record)
+        if self.artifacts and pending_videos:
+            batch_finder = getattr(self.records, "find_artifacts", None)
+            if callable(batch_finder):
+                artifacts_by_sha = batch_finder(project_id, [sha for _, sha in pending_videos])
+                for entry_dto, video_sha in pending_videos:
+                    artifact = artifacts_by_sha.get(video_sha)
+                    if artifact:
+                        entry_dto["video"] = {key: copy.deepcopy(value) for key, value in artifact.items() if key != "blob"}
+            else:
+                for entry_dto, video_sha in pending_videos:
+                    artifact = self.records.find_artifact(project_id, video_sha)
+                    if artifact:
+                        entry_dto["video"] = self.artifacts.get(artifact["id"])
+        return result
 
     def _take_fault(self, point):
         """Crash-window seam; ownership persists until native state reconciles."""
