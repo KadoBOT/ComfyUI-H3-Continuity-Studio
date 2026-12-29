@@ -20,6 +20,10 @@ const CAMERA_KEYS = [
   'amplitude', 'subject_followed', 'secondary_movement_id', 'secondary_variant_id',
   'secondary_movement', 'secondary_direction', 'focus', 'depth_of_field',
 ];
+const CAMERA_MOTION_RESET_KEYS = [
+  'movement_id', 'variant_id', 'movement', 'direction', 'speed', 'amplitude',
+  'secondary_movement_id', 'secondary_variant_id', 'secondary_movement', 'secondary_direction',
+];
 const LIGHTING_KEYS = [
   'lighting', 'light_direction', 'colour_contrast', 'reflections', 'atmosphere', 'materials',
 ];
@@ -98,7 +102,7 @@ export const BUILTIN_PROMPT_PRESETS = Object.freeze([
     description: 'High-contrast nocturnal look with side key lighting and wet surface reflections.',
     builtin: true,
     fields: Object.freeze({
-      style: 'Vintage film (stylized FX)',
+      style: 'Neo-noir live-action cinematography, deep shadows, crisp nocturnal detail',
       lighting: Object.freeze({
         lighting: 'Side light',
         colour_contrast: 'High contrast cool shadows and warm neon accents',
@@ -253,8 +257,8 @@ export function extractPresetFieldsFromClip(video, {shotIndex = 0, tags = [], in
   return normalizePresetFields(raw);
 }
 
-// Merge ONLY the keys defined in `preset.fields` into `spec.shots[shotIndex]`.
-// Never overwrites subject_state, action_chain, or dialogue unless explicitly present in `preset.fields`.
+// Merge ONLY the look keys defined in `preset.fields` into `spec.shots[shotIndex]`.
+// Never overwrites subject_state, action_chain, or dialogue.
 export function applyPresetToSpec(spec, preset, {shotIndex = 0} = {}) {
   const base = spec && typeof spec === 'object' ? normalizePromptSpec(spec) : createEmptyPromptSpec();
   const fields = preset?.fields && typeof preset.fields === 'object' ? preset.fields : {};
@@ -263,15 +267,29 @@ export function applyPresetToSpec(spec, preset, {shotIndex = 0} = {}) {
   if (!shot) return base;
 
   if (typeof fields.style === 'string' && fields.style.trim()) {
-    shot.style = fields.style.trim();
+    const nextStyle = fields.style.trim();
+    shot.style = nextStyle;
+    base.style = base.shots.length <= 1 ? nextStyle : '';
   }
   if (fields.composition && typeof fields.composition === 'object') {
+    const overridesFraming = Boolean(cleanStr(fields.composition.shot_size) || cleanStr(fields.composition.framing));
+    if (overridesFraming && !cleanStr(fields.composition.framing_id)) {
+      shot.composition.framing_id = '';
+    }
     for (const key of COMPOSITION_KEYS) {
       const val = cleanStr(fields.composition[key]);
       if (val) shot.composition[key] = val;
     }
   }
   if (fields.camera_chain && typeof fields.camera_chain === 'object') {
+    const overridesPrimaryMotion = Boolean(
+      cleanStr(fields.camera_chain.movement) || cleanStr(fields.camera_chain.movement_id),
+    );
+    if (overridesPrimaryMotion) {
+      for (const key of CAMERA_MOTION_RESET_KEYS) {
+        shot.camera_chain[key] = '';
+      }
+    }
     for (const key of CAMERA_KEYS) {
       const val = cleanStr(fields.camera_chain[key]);
       if (val) shot.camera_chain[key] = val;
@@ -282,20 +300,6 @@ export function applyPresetToSpec(spec, preset, {shotIndex = 0} = {}) {
       const val = cleanStr(fields.lighting[key]);
       if (val) shot.lighting[key] = val;
     }
-  }
-  // Respect explicit narrative overrides ONLY if explicitly provided in the preset payload.
-  if (fields.subject_state && typeof fields.subject_state === 'object') {
-    for (const [key, val] of Object.entries(fields.subject_state)) {
-      if (key in shot.subject_state && cleanStr(val)) shot.subject_state[key] = cleanStr(val);
-    }
-  }
-  if (fields.action_chain && typeof fields.action_chain === 'object') {
-    for (const [key, val] of Object.entries(fields.action_chain)) {
-      if (key in shot.action_chain && typeof val === 'string' && val.trim()) shot.action_chain[key] = val.trim();
-    }
-  }
-  if (Array.isArray(fields.dialogue)) {
-    shot.dialogue = fields.dialogue.map(item => ({...item}));
   }
   return normalizePromptSpec(base);
 }
@@ -353,6 +357,14 @@ export function applyPresetToLegacyPrompt(rawPrompt, preset, {shot = 1, tags = [
   return next;
 }
 
+async function parseJsonSafe(response) {
+  try {
+    return await response.json();
+  } catch {
+    return null;
+  }
+}
+
 export async function fetchPromptPresets(fetchImpl, {q = '', category = '', scope = 'all'} = {}) {
   if (typeof fetchImpl !== 'function') {
     return {
@@ -367,7 +379,7 @@ export async function fetchPromptPresets(fetchImpl, {q = '', category = '', scop
   if (scope && scope !== 'all') params.set('scope', scope);
   const url = params.toString() ? `${PROMPT_PRESETS_URL}?${params}` : PROMPT_PRESETS_URL;
   const response = await fetchImpl(url, {method: 'GET'});
-  const data = await response.json();
+  const data = await parseJsonSafe(response);
   if (!response.ok || data?.ok === false) {
     throw new Error(data?.error || 'Could not load prompt presets.');
   }
@@ -390,7 +402,7 @@ export async function savePromptPreset(fetchImpl, payload) {
       fields: payload.fields,
     }),
   });
-  const data = await response.json();
+  const data = await parseJsonSafe(response);
   if (!response.ok || data?.ok === false) {
     throw new Error(data?.error || 'Could not save prompt preset.');
   }
@@ -404,7 +416,7 @@ export async function deletePromptPreset(fetchImpl, presetId) {
   const response = await fetchImpl(`${PROMPT_PRESETS_URL}/${encodeURIComponent(String(presetId))}`, {
     method: 'DELETE',
   });
-  const data = await response.json();
+  const data = await parseJsonSafe(response);
   if (!response.ok || data?.ok === false) {
     throw new Error(data?.error || 'Could not delete prompt preset.');
   }

@@ -46,8 +46,8 @@ class PresetTools(ToolGroup):
         self,
         title: str,
         fields: dict[str, Any],
-        category: str = 'look',
-        description: str = '',
+        category: str | None = None,
+        description: str | None = None,
         preset_id: str | None = None,
     ) -> dict[str, Any]:
         """Create a new workspace prompt preset (when preset_id is omitted) or update an existing workspace preset with partial prompt_spec shot fields (style, composition, camera_chain, lighting)."""
@@ -56,13 +56,20 @@ class PresetTools(ToolGroup):
             raise StudioError('title must be a non-empty string.', code='invalid_arguments')
         if not isinstance(fields, dict) or not fields:
             raise StudioError('fields must be a non-empty object of partial prompt_spec shot fields.', code='invalid_arguments')
+        is_update = preset_id is not None and bool(preset_id.strip())
         body: dict[str, Any] = {
             'title': clean_title,
-            'category': (category or 'look').strip() or 'look',
-            'description': (description or '').strip(),
             'fields': fields,
         }
-        if preset_id is not None and preset_id.strip():
+        if category is not None:
+            body['category'] = category.strip() or 'look'
+        elif not is_update:
+            body['category'] = 'look'
+        if description is not None:
+            body['description'] = description.strip()
+        elif not is_update:
+            body['description'] = ''
+        if is_update:
             pid = preset_id.strip()
             return self.client.json(
                 '/h3c/prompt-presets/' + quote(pid, safe=''),
@@ -75,7 +82,7 @@ class PresetTools(ToolGroup):
         'h3_delete_prompt_preset',
         read_only=False,
         destructive=True,
-        idempotent=True,
+        idempotent=False,
         open_world=False,
         routes=('DELETE /h3c/prompt-presets/{id}',),
     )

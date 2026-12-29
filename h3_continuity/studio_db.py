@@ -1517,6 +1517,90 @@ def prompt_preset_get(preset_id: str, *, path: str | None = None) -> dict[str, A
         return _prompt_preset_row(row) if row is not None else None
 
 
+def prompt_preset_insert(
+    preset_id: str,
+    *,
+    title: str,
+    category: str,
+    description: str,
+    fields: dict[str, Any],
+    created: float | None = None,
+    updated: float | None = None,
+    path: str | None = None,
+) -> dict[str, Any]:
+    now = time.time()
+    ts_updated = float(now if updated is None else updated)
+    ts_created = float(ts_updated if created is None else created)
+    encoded = _encode_json(fields)
+    try:
+        with transaction(path) as db:
+            db.execute(
+                """
+                INSERT INTO prompt_presets (id, title, category, description, fields_json, created, updated)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (preset_id, title, category, description, encoded, ts_created, ts_updated),
+            )
+    except sqlite3.IntegrityError as exc:
+        raise FileExistsError(f"Prompt preset already exists: {preset_id}") from exc
+    return {
+        "id": preset_id,
+        "title": title,
+        "category": category,
+        "description": description,
+        "fields": json.loads(encoded),
+        "builtin": False,
+        "created": ts_created,
+        "updated": ts_updated,
+    }
+
+
+def prompt_preset_update(
+    preset_id: str,
+    updater,
+    *,
+    updated: float | None = None,
+    path: str | None = None,
+) -> dict[str, Any]:
+    ts_updated = float(time.time() if updated is None else updated)
+    with transaction(path) as db:
+        row = db.execute(
+            """
+            SELECT id, title, category, description, fields_json, created, updated
+            FROM prompt_presets
+            WHERE id = ?
+            """,
+            (preset_id,),
+        ).fetchone()
+        if row is None:
+            raise LookupError(f"Prompt preset not found: {preset_id}")
+        existing = _prompt_preset_row(row)
+        merged = updater(existing)
+        title = merged["title"]
+        category = merged["category"]
+        description = merged["description"]
+        encoded = _encode_json(merged["fields"])
+        ts_created = float(existing["created"])
+        db.execute(
+            """
+            UPDATE prompt_presets
+            SET title = ?, category = ?, description = ?, fields_json = ?, updated = ?
+            WHERE id = ?
+            """,
+            (title, category, description, encoded, ts_updated, preset_id),
+        )
+    return {
+        "id": preset_id,
+        "title": title,
+        "category": category,
+        "description": description,
+        "fields": json.loads(encoded),
+        "builtin": False,
+        "created": ts_created,
+        "updated": ts_updated,
+    }
+
+
 def prompt_preset_upsert(
     preset_id: str,
     *,

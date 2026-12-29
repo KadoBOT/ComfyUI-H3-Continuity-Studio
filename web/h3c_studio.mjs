@@ -11,7 +11,7 @@ import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_bat
 import { templateRow } from './h3c_templates.mjs?v=f06546885f92';
 import { ideaImagesRow } from './h3c_idea_images.mjs?v=b10b65eca288';
 import { formatCastChanges } from './h3c_story_client.mjs?v=55d9da64a690';
-import { addBox, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, removeBridge, soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=0c9411b835d6';
+import { addBox, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, removeBridge, snapFrames, soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=0c9411b835d6';
 import * as tracks from './h3c_tracks.mjs?v=4b50c85b60ed';
 
 import { draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=11a534247514';
@@ -31,7 +31,7 @@ import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_
 import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=c7068307791d';
 import {CONTINUOUS_EXPORT_COPY, DATASET_EXPORT_COPY, formatUserError} from './h3c_copy.mjs?v=b1a75346ebe4';
 import {scopesMatch} from './h3c_continuous_export_client.mjs?v=b80a051ff4b3';
-import {buildStarterClipSpec, getStarterTemplate, listStarterTemplates} from './h3c_starter_templates.mjs?v=9fbad8853ab4';
+import {buildStarterClipSpec, getStarterTemplate, listStarterTemplates} from './h3c_starter_templates.mjs?v=fba7a50e4da9';
 
 function findActiveNestedDialog(studio) {
   const docBody = typeof document !== 'undefined' ? document.body : null;
@@ -7905,21 +7905,38 @@ export class Studio {
     const reuseBlankFirst = editor.state.boxes.length === 1
       && isStarterBlankTimeline(editor.state, (item) => editor?.statusOf?.(item));
     const firstIndex = reuseBlankFirst ? 0 : editor.state.boxes.length;
+    const affectedTracks = new Set();
     for (let i = 0; i < template.clips.length; i++) {
       const clipDef = template.clips[i];
+      const isCut = i > 0 && Boolean(clipDef.cut);
       let box;
+      let boxIdx;
       if (i === 0 && reuseBlankFirst) {
+        boxIdx = 0;
         box = editor.state.boxes[0];
-        box.frames = clipDef.frames;
         box.cut = false;
+        box.frames = snapFrames(clipDef.frames, true, context);
       } else {
-        const idx = addBox(editor.state, context, clipDef.frames);
-        box = editor.state.boxes[idx];
+        boxIdx = addBox(editor.state, context, clipDef.frames);
+        box = editor.state.boxes[boxIdx];
+        if (isCut) box.cut = true;
+        box.frames = snapFrames(clipDef.frames, boxIdx === 0 || Boolean(box.cut), context);
       }
+      if (box.track) affectedTracks.add(box.track);
       const {prompt_spec, prompt} = buildStarterClipSpec(clipDef);
       box.prompt_spec = prompt_spec;
       box.prompt = prompt;
-      if (i > 0 && clipDef.cut) box.cut = true;
+      if ((clipDef.spec?.shot?.dialogue?.length ?? 0) > 0) box.dialogue = 'manual';
+      else delete box.dialogue;
+    }
+    if (tracks.enabled(editor.state)) {
+      if (affectedTracks.size) {
+        for (const trackId of affectedTracks) {
+          tracks.resolveOverlaps(editor.state, { trackId, duration: (_, j) => visibleFrames(editor.state, j) });
+        }
+      } else {
+        tracks.resolveOverlaps(editor.state, { duration: (_, j) => visibleFrames(editor.state, j) });
+      }
     }
     editor.selected = firstIndex;
     editor.selectionAnchor = firstIndex;

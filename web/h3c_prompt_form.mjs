@@ -22,7 +22,7 @@ import {
   filterPresets,
   presetFieldBadges,
   savePromptPreset,
-} from './h3c_prompt_presets.mjs?v=6fe3ec54458b';
+} from './h3c_prompt_presets.mjs?v=2f4dedebae07';
 
 let nextPromptFormId = 0;
 const el=(tag,cls,text)=>{const node=document.createElement(tag);if(cls)node.className=cls;if(text!==undefined)node.textContent=text;return node;};
@@ -360,7 +360,7 @@ export class PromptFormPanel {
     this.message='Finish or discard the unsaved field before leaving this clip.';this.render();return false;
   }
   discardDrafts(message=''){this.cameraPicker?.close?.();this.assist.reset();this.drafts.clear();this.newRows=[];this.newShot=false;this.message=message;this.render();}
-  destroy(){this._tabsResizeObserver?.disconnect?.();this._tabsResizeObserver=null;this._sectionTabs?.destroy?.();this._sectionTabs=null;this._sectionTabsKey=null;this._resetPanel();this._shell=null;}
+  destroy(){this._unbindPresetsOutsideClick?.();this._presetsOpen=false;this._presetsListSig='';this._tabsResizeObserver?.disconnect?.();this._tabsResizeObserver=null;this._sectionTabs?.destroy?.();this._sectionTabs=null;this._sectionTabsKey=null;this._resetPanel();this._shell=null;}
   dispose(){this.cameraPicker?.destroy?.();this.cameraPicker=null;this.assist.dispose();this.destroy();}
   _resetPanel(){
     for(const mark of this.marks)mark.destroy();
@@ -652,10 +652,29 @@ export class PromptFormPanel {
       saveForm,titleInput,catSelect,descInput,groupChecks,saveStatus,confirmSaveBtn,cancelSaveBtn,statusEl,
     };
   }
+  _bindPresetsOutsideClick() {
+    if(this._presetsOutsideHandler||typeof document==='undefined'||typeof document.addEventListener!=='function')return;
+    this._presetsOutsideHandler=(event)=>{
+      if(!this._presetsOpen)return;
+      const bar=this._shell?.presetsBar;
+      if(!bar?.root)return;
+      if(typeof bar.root.contains==='function'&&bar.root.contains(event?.target))return;
+      this._closePresetsPopover();
+    };
+    document.addEventListener('pointerdown',this._presetsOutsideHandler,true);
+  }
+  _unbindPresetsOutsideClick() {
+    if(!this._presetsOutsideHandler)return;
+    if(typeof document!=='undefined'&&typeof document.removeEventListener==='function') {
+      document.removeEventListener('pointerdown',this._presetsOutsideHandler,true);
+    }
+    this._presetsOutsideHandler=null;
+  }
   _openPresetsPopover(mode='browse') {
     this._presetsOpen=true;
     this._presetsMode=mode;
     this._presetsError='';
+    this._bindPresetsOutsideClick();
     if(mode==='save') {
       const bar=this._shell?.presetsBar;
       const video=this.editor.video?.();
@@ -673,13 +692,14 @@ export class PromptFormPanel {
       }
     }
     this._renderPresetsPopover();
-    this._refreshPresets();
+    this._refreshPresets({force:mode==='browse'});
     if(mode==='save') this._shell?.presetsBar?.titleInput?.focus?.();
     else this._shell?.presetsBar?.searchInput?.focus?.();
   }
   _closePresetsPopover() {
     this._presetsOpen=false;
     this._presetsError='';
+    this._unbindPresetsOutsideClick();
     this._renderPresetsPopover();
   }
   _renderPresetsPopover() {
@@ -709,6 +729,12 @@ export class PromptFormPanel {
     if(!bar)return;
     const readOnly=Boolean(this.editor?.readOnly?.length);
     const items=filterPresets(this._presets,{q:this._presetsQuery,scope:this._presetsScope});
+    const sig=JSON.stringify([
+      readOnly,
+      items.map(p=>[p.id,p.title,p.description??'',Boolean(p.builtin),presetFieldBadges(p.fields)]),
+    ]);
+    if(sig===this._presetsListSig&&(bar.listEl.childNodes?.length??0)>0)return;
+    this._presetsListSig=sig;
     bar.listEl.replaceChildren();
     if(!items.length) {
       bar.listEl.append(el('p','h3pf-preset-empty','No matching presets.'));
@@ -2892,6 +2918,11 @@ export class PromptFormPanel {
   render() {
     const video=this.editor.video?.();
     if(!video){this.destroy();this.cameraPicker?.close?.();this.assist.reset();return;}
+    if(this._presetsVideoId!==undefined&&this._presetsVideoId!==video.id) {
+      this._lastPresetTitle='';
+      if(this._presetsOpen)this._closePresetsPopover();
+    }
+    this._presetsVideoId=video.id;
     if(this.cameraPicker?.isOpen?.()&&(video.id!==this._pickerCtx?.videoId||this.editor.readOnly?.length)){this.cameraPicker.close();}
     if(!this._aiStatusRequested&&this.editor.host?.refreshTextAiStatus&&!this.editor.host?.aiSettingsChecked?.()){
       this._aiStatusRequested=true;this.editor.host.refreshTextAiStatus();

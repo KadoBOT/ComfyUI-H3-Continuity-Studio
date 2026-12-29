@@ -48,6 +48,7 @@ class DomainTest(unittest.TestCase):
         self.assertEqual(len(defs), 72)
         self.assertTrue(defs['h3_list_prompt_presets'].annotations.read_only_hint)
         self.assertTrue(defs['h3_delete_prompt_preset'].annotations.destructive_hint)
+        self.assertFalse(defs['h3_delete_prompt_preset'].annotations.idempotent_hint)
         self.assertTrue(defs['h3_list_loras'].annotations.read_only_hint)
         self.assertTrue(defs['h3_job_status'].annotations.read_only_hint)
         self.assertFalse(defs['h3_job_status'].annotations.destructive_hint)
@@ -616,6 +617,9 @@ class DomainTest(unittest.TestCase):
         )
         self.assertEqual(updated['preset']['title'], 'Warm Cinema v2')
         self.assertEqual(self.host.requests[-1]['method'], 'PUT')
+        put_body = json.loads(self.host.requests[-1]['body'])
+        self.assertNotIn('category', put_body)
+        self.assertNotIn('description', put_body)
 
         self.route('DELETE', '/h3c/prompt-presets/preset_1', {'ok': True, 'deleted': True, 'id': 'preset_1'})
         deleted = self.tools.h3_delete_prompt_preset('preset_1')

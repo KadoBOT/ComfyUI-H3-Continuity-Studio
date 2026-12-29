@@ -12,7 +12,7 @@ import re
 from typing import Any
 import uuid
 
-from . import studio_db
+from . import prompt_spec, studio_db
 
 BUILTIN_PREFIX = "builtin:"
 MAX_TITLE = 120
@@ -131,7 +131,7 @@ BUILTIN_PRESETS: tuple[dict[str, Any], ...] = (
         "description": "High-contrast nocturnal look with side key lighting and wet surface reflections.",
         "builtin": True,
         "fields": {
-            "style": "Vintage film (stylized FX)",
+            "style": "Neo-noir live-action cinematography, deep shadows, crisp nocturnal detail",
             "lighting": {
                 "lighting": "Side light",
                 "colour_contrast": "High contrast cool shadows and warm neon accents",
@@ -215,6 +215,16 @@ def normalize_preset_fields(fields: Any) -> dict[str, Any]:
             out["composition"] = comp
     if "camera_chain" in fields:
         cam = _normalize_subdict(fields.get("camera_chain"), ALLOWED_CAMERA_KEYS, "camera_chain")
+        if "speed" in cam:
+            cam["speed"] = cam["speed"].lower()
+            if cam["speed"] not in prompt_spec.SPEED_ENUM:
+                allowed = ", ".join(v for v in prompt_spec.SPEED_ENUM if v)
+                raise ValueError(f"fields.camera_chain.speed must be one of: {allowed}.")
+        if "amplitude" in cam:
+            cam["amplitude"] = cam["amplitude"].lower()
+            if cam["amplitude"] not in prompt_spec.AMPLITUDE_ENUM:
+                allowed = ", ".join(v for v in prompt_spec.AMPLITUDE_ENUM if v)
+                raise ValueError(f"fields.camera_chain.amplitude must be one of: {allowed}.")
         if cam:
             out["camera_chain"] = cam
     if "lighting" in fields:
@@ -332,7 +342,7 @@ def create_preset(
         pid = _validate_workspace_id(preset_id)
     else:
         pid = f"preset_{uuid.uuid4().hex[:12]}"
-    preset = studio_db.prompt_preset_upsert(
+    preset = studio_db.prompt_preset_insert(
         pid,
         title=clean_title,
         category=clean_category,
@@ -353,22 +363,20 @@ def update_preset(
     path: str | None = None,
 ) -> dict[str, Any]:
     pid = _validate_workspace_id(preset_id)
-    existing = studio_db.prompt_preset_get(pid, path=path)
-    if existing is None:
-        raise LookupError(f"Prompt preset not found: {pid}")
-    clean_title = existing["title"] if title is None else _normalize_title(title)
-    clean_category = existing["category"] if category is None else _normalize_category(category)
-    clean_description = existing["description"] if description is None else _normalize_description(description)
-    clean_fields = existing["fields"] if fields is None else normalize_preset_fields(fields)
-    preset = studio_db.prompt_preset_upsert(
-        pid,
-        title=clean_title,
-        category=clean_category,
-        description=clean_description,
-        fields=clean_fields,
-        created=existing["created"],
-        path=path,
-    )
+    next_title = None if title is None else _normalize_title(title)
+    next_category = None if category is None else _normalize_category(category)
+    next_description = None if description is None else _normalize_description(description)
+    next_fields = None if fields is None else normalize_preset_fields(fields)
+
+    def _merge(existing: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "title": existing["title"] if next_title is None else next_title,
+            "category": existing["category"] if next_category is None else next_category,
+            "description": existing["description"] if next_description is None else next_description,
+            "fields": existing["fields"] if next_fields is None else next_fields,
+        }
+
+    preset = studio_db.prompt_preset_update(pid, _merge, path=path)
     return {"ok": True, "preset": preset}
 
 

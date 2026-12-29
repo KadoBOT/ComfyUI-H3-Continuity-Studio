@@ -1974,7 +1974,9 @@ async def prompt_presets_list(request):
 
 async def prompt_presets_create(request):
     try:
-        body = await _object(request) or {}
+        body = await _object(request)
+        if body is None:
+            return web.json_response({"ok": False, "error": "Request body must be a JSON object."}, status=400)
         result = await _run(
             _FAST_EXECUTOR,
             lambda: prompt_presets.create_preset(
@@ -1986,6 +1988,8 @@ async def prompt_presets_create(request):
             ),
         )
         return web.json_response(result, status=201)
+    except FileExistsError as error:
+        return web.json_response({"ok": False, "error": str(error)}, status=409)
     except (ValueError, TypeError, KeyError, OSError) as error:
         return web.json_response({"ok": False, "error": str(error)}, status=400)
 
@@ -1993,7 +1997,9 @@ async def prompt_presets_create(request):
 async def prompt_presets_update(request):
     try:
         preset_id = request.match_info.get("id", "")
-        body = await _object(request) or {}
+        body = await _object(request)
+        if body is None:
+            return web.json_response({"ok": False, "error": "Request body must be a JSON object."}, status=400)
         result = await _run(
             _FAST_EXECUTOR,
             lambda: prompt_presets.update_preset(

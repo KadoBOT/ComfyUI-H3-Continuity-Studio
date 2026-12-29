@@ -7,10 +7,11 @@ import {
   applyPresetToLegacyPrompt,
   applyPresetToSpec,
   extractPresetFieldsFromClip,
+  fetchPromptPresets,
   filterPresets,
   presetFieldBadges,
 } from '../../web/h3c_prompt_presets.mjs';
-import {compilePromptSpec, createEmptyPromptSpec} from '../../web/h3c_prompt_spec.mjs';
+import {compilePromptSpec, createEmptyPromptSpec, lintPromptSpec} from '../../web/h3c_prompt_spec.mjs';
 import {PromptFormPanel} from '../../web/h3c_prompt_form.mjs';
 
 function makeStructuredSpec() {
@@ -209,4 +210,104 @@ test('PromptFormPanel saves, persists across reload, applies with single undo, d
     const deleted = await reloaded._handleDeletePreset(found);
     assert.equal(deleted, true);
     assert.equal(db.length, 0);
+});
+
+test('applyPresetToSpec resets stale camera motion, framing_id, and clip-level style cleanly without lint clashes', () => {
+  const spec = makeStructuredSpec();
+  spec.style = 'Live-action';
+  spec.shots[0].style = 'Live-action';
+  spec.shots[0].composition.framing_id = 'framing-wide';
+  spec.shots[0].camera_chain.movement_id = 'move-orbit-360';
+  spec.shots[0].camera_chain.variant_id = 'orbit-cw';
+  spec.shots[0].camera_chain.movement = 'Orbit';
+  spec.shots[0].camera_chain.direction = 'clockwise';
+  spec.shots[0].camera_chain.speed = 'fast';
+  spec.shots[0].camera_chain.amplitude = 'large';
+  spec.shots[0].camera_chain.secondary_movement_id = 'move-push-pull';
+  spec.shots[0].camera_chain.secondary_movement = 'Pull out';
+
+  const lockedDialogue = BUILTIN_PROMPT_PRESETS.find(p => p.id === 'builtin:locked-dialogue-frame');
+  const afterLocked = applyPresetToSpec(spec, lockedDialogue);
+  assert.equal(afterLocked.shots[0].camera_chain.movement, 'Static');
+  assert.equal(afterLocked.shots[0].camera_chain.variant_id, '');
+  assert.equal(afterLocked.shots[0].camera_chain.direction, '');
+  assert.equal(afterLocked.shots[0].camera_chain.speed, '');
+  assert.equal(afterLocked.shots[0].camera_chain.amplitude, '');
+  assert.equal(afterLocked.shots[0].camera_chain.secondary_movement, '');
+  assert.equal(afterLocked.shots[0].composition.framing_id, '');
+  assert.deepEqual(lintPromptSpec(afterLocked), []);
+
+  const goldenHour = BUILTIN_PROMPT_PRESETS.find(p => p.id === 'builtin:warm-golden-hour');
+  const afterGolden = applyPresetToSpec(spec, goldenHour);
+  assert.equal(afterGolden.shots[0].camera_chain.movement, 'Push in');
+  assert.equal(afterGolden.shots[0].camera_chain.secondary_movement, '');
+  assert.equal(afterGolden.style, goldenHour.fields.style);
+  assert.equal(afterGolden.shots[0].style, goldenHour.fields.style);
+  assert.deepEqual(lintPromptSpec(afterGolden), []);
+});
+
+test('fetchPromptPresets handles non-JSON error responses gracefully', async () => {
+  const badFetch = async () => ({
+    ok: false,
+    json: async () => { throw new SyntaxError('Unexpected token <'); },
+  });
+  await assert.rejects(
+    () => fetchPromptPresets(badFetch),
+    /Could not load prompt presets\./,
+  );
+});
+
+test('PromptFormPanel preserves list DOM on unchanged render, closes popover on clip switch, and refreshes on browse open', async () => {
+  installDom();
+  let fetchCount = 0;
+  const db = [];
+  const mockFetch = async () => {
+    fetchCount++;
+    return {ok: true, json: async () => ({ok: true, presets: [...db, ...BUILTIN_PROMPT_PRESETS]})};
+  };
+  const clip1Spec = makeStructuredSpec();
+  const clip1 = {id: 'b1', frames: 90, prompt_spec: clip1Spec, prompt: compilePromptSpec(clip1Spec)};
+  const clip2Spec = makeStructuredSpec();
+  const clip2 = {id: 'b2', frames: 90, prompt_spec: clip2Spec, prompt: compilePromptSpec(clip2Spec)};
+  let activeVideo = clip1;
+  const editor = {
+    readOnly: [],
+    selected: 0,
+    state: {prompt: '', boxes: [clip1, clip2]},
+    video: () => activeVideo,
+    tags: () => [],
+    pickedInfo: () => ({tags: []}),
+    host: {promptPresetFetch: mockFetch, context: () => 39, undoStep: () => {}},
+    applyPromptSpec: (nextSpec) => {
+      activeVideo.prompt_spec = nextSpec;
+      activeVideo.prompt = compilePromptSpec(nextSpec);
+      return true;
+    },
+    commit: () => {},
+    typed: () => {},
+  };
+
+  const form = new PromptFormPanel(editor);
+  form.render();
+  form._openPresetsPopover('browse');
+  await new Promise(r => setTimeout(r, 0));
+  assert.equal(fetchCount, 1);
+  const firstRowBefore = form._shell.presetsBar.listEl.childNodes[0];
+
+  // Re-rendering without list changes must not rebuild listEl rows
+  form.render();
+  assert.equal(form._shell.presetsBar.listEl.childNodes[0], firstRowBefore);
+
+  // Applying a preset sets _lastPresetTitle, switching clips clears it and closes popover
+  form.applyPreset(BUILTIN_PROMPT_PRESETS[0]);
+  assert.equal(form._lastPresetTitle, BUILTIN_PROMPT_PRESETS[0].title);
+  form._openPresetsPopover('browse');
+  await new Promise(r => setTimeout(r, 0));
+  assert.equal(fetchCount, 2, 'Opening browse mode should re-fetch presets');
+
+  activeVideo = clip2;
+  form.render();
+  assert.equal(form._presetsOpen, false);
+  assert.equal(form._lastPresetTitle, '');
+  assert.equal(form._shell.presetsBar.popover.hidden, true);
 });

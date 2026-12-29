@@ -7,6 +7,7 @@ import {
   createEmptyPromptSpec,
   normalizePromptSpec,
 } from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
+import {newSeed} from './h3c_timeline_model.mjs?v=0c9411b835d6';
 
 export const STARTER_TEMPLATES = Object.freeze([
   Object.freeze({
@@ -331,7 +332,7 @@ export function buildStarterClipSpec(clipDef) {
   return {prompt_spec: normalized, prompt};
 }
 
-export function buildStarterTimelineBoxes(templateId, {seedBase = 1001} = {}) {
+export function buildStarterTimelineBoxes(templateId, {seedBase = newSeed()} = {}) {
   const template = getStarterTemplate(templateId);
   if (!template) return null;
   return {
@@ -347,6 +348,7 @@ export function buildStarterTimelineBoxes(templateId, {seedBase = 1001} = {}) {
         seed: seedBase + idx,
       };
       if (idx > 0 && clip.cut) box.cut = true;
+      if ((clip.spec?.shot?.dialogue?.length ?? 0) > 0) box.dialogue = 'manual';
       return box;
     }),
   };
