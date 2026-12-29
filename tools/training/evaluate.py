@@ -214,6 +214,12 @@ def select_calibrator_strength(
                 for h_i in range(1, max_hop + 1):
                     z_cal = z_e if cand == 0.0 else calibrator(z_e)
                     px_out = vae.decode_01(z_cal)
+                    if px_out.shape[2] != px_r.shape[2]:
+                        raise ValueError(
+                            f"VAE round-trip frame count mismatch in select_calibrator_strength "
+                            f"(strength={cand}, hop={h_i}): decoded {px_out.shape[2]} frames "
+                            f"vs reference {px_r.shape[2]} frames (latent tokens={z_cal.shape[2]})."
+                        )
                     if h_i in hops_set:
                         mv = compute_video_metrics(px_out, px_r)
                         hop_psnrs.append(mv["psnr_db"])
@@ -295,6 +301,12 @@ def evaluate_vae_calibrator(
             z_enc = z1_ref.clone()
             for hop in range(1, hop_max + 1):
                 px_out = vae.decode_01(calibrator(z_enc))
+                if px_out.shape[2] != px_ref.shape[2]:
+                    raise ValueError(
+                        f"VAE round-trip frame count mismatch in evaluate_vae_calibrator "
+                        f"(hop={hop}): decoded {px_out.shape[2]} frames "
+                        f"vs reference {px_ref.shape[2]} frames (latent tokens={z_enc.shape[2]})."
+                    )
                 z_next_enc = vae.encode_01(px_out).float()
                 if hop in hop_rows:
                     m = compute_video_metrics(px_out, px_ref)
