@@ -482,6 +482,7 @@ class BinaryLatentSpatialMaskTests(unittest.TestCase):
 
         self.assertEqual(spy_proj.call_count, 1)
         self.assertEqual(spy_proj.call_args.kwargs["start_clip_frame"], 0)
+        self.assertEqual(out_fb.args[3].context_frames, 0)
         out_fb_vm, _ = out_fb.args[2]["noise_mask"].tensors
         self.assertTrue(set(out_fb_vm.unique().tolist()).issubset({0.0, 1.0}))
         # With start_clip_frame=0, frame 33 (tx=+32px -> latent x=2) is active in the edit span;
@@ -489,7 +490,7 @@ class BinaryLatentSpatialMaskTests(unittest.TestCase):
         self.assertEqual(float(out_fb_vm[0, 0, :, 1, 2].max()), 1.0)
 
         # 2. Native continuing clip with saved latents (base_is_imported=False):
-        #    start_clip_frame remains window.output_start_l - base_ctx.
+        #    start_clip_frame remains window.output_start_l - base_ctx and context_frames remains base_ctx.
         native_total = base_ctx + played_frames
         nat_tokens = timing.tokens_for_frames(native_total)
         nat_ticks = timing.ticks_for_frames(native_total)
@@ -517,7 +518,7 @@ class BinaryLatentSpatialMaskTests(unittest.TestCase):
                 wraps=latents.project_spatial_mask_to_latent,
             ) as spy_proj_native,
         ):
-            timeline_node.H3C_Timeline._render_ai_chunk_patch(
+            out_native = timeline_node.H3C_Timeline._render_ai_chunk_patch(
                 1,
                 patch,
                 parsed,
@@ -538,6 +539,7 @@ class BinaryLatentSpatialMaskTests(unittest.TestCase):
 
         self.assertEqual(spy_proj_native.call_count, 1)
         self.assertEqual(spy_proj_native.call_args.kwargs["start_clip_frame"], native_win.output_start_l - base_ctx)
+        self.assertEqual(out_native.args[3].context_frames, base_ctx)
 
     def test_still_workflow_mask_binding_wires_h3c_mask_nodes(self):
         w, h = 64, 64
