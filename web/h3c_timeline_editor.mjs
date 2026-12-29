@@ -37,7 +37,7 @@ import { formatCastChanges } from './h3c_story_client.mjs?v=55d9da64a690';
 import { createContinuityBadge, evaluateTimelineContinuity, openClipContinuityPanel } from './h3c_continuity_badges.mjs?v=57df51cd304d';
 import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=e88b75c968e8';
 import { openBatchRenderDialog } from './h3c_batch_render.mjs?v=09241e028277';
-import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=3e37c8acd677';
+import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=0681c76153ce';
 import { applyCutawayRecipe, cutawayBlockedReason, openCutawayAssistantDialog } from './h3c_cutaway_assistant.mjs?v=2d8b6ff70df2';
 import { TimelineIndex } from './h3c_timeline_index.mjs?v=a851f7ff7634';
 import { bindPointerDrag, isSnapBypass, resolveSnap, resolveSnapFrame } from './h3c_timeline_interactions.mjs?v=d4357cf48e6a';
@@ -1052,6 +1052,7 @@ export class TimelineEditor {
     this.host = host;
     this.card = new MentionCard();
     this.state = model.parseState(host.read());
+    this.editRevision = 0;
     this.replacements = new ReferenceReplacements(this);
     this.selected = 0;
     this.selectionAnchor = 0;
@@ -2333,6 +2334,7 @@ export class TimelineEditor {
       this.host.write(text, typing);
       return true;
     }
+    this.editRevision=(this.editRevision??0)+1;
     this.state = model.parseState(this.host.read());
     syncTargets(this.state, this.host.context());
     this.selected = Math.min(this.selected, Math.max(0, this.state.boxes.length - 1));
@@ -2659,6 +2661,7 @@ export class TimelineEditor {
       try {
         tracks.validate(this.state, (_, i) => model.visibleFrames(this.state, i));
       } catch (error) {
+        this.editRevision = (this.editRevision ?? 0) + 1;
         this._switchReconcileNotice = '';
         this.followNote = error?.message ?? String(error);
         this.renderHint();

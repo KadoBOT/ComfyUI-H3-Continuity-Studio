@@ -524,6 +524,7 @@ test('P (Audition Incoming Seam Loop) loops [cut - 1.5s, cut + 1.5s] in Sequence
   // 5) Short clips (< 1.5s on either side) clamp cleanly to [0, totalDuration]
   editor.state.boxes[0].frames = 24; // 1.0s
   editor.state.boxes[1].frames = 18; // 0.75s -> totalDuration = 1.75s, cut at 1.0s
+  studio.invalidateSequencePlaylist();
   const clamped = shortcutsMod.computeIncomingSeamRegion(studio, 1);
   assert.equal(clamped.start, 0);
   assert.equal(clamped.end, 1.75);
