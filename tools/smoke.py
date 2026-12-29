@@ -37,39 +37,114 @@ import side_by_side  # noqa: E402
 DEFAULT_GRAPH = ROOT / "examples" / "prefixstream_scenes" / "smoke" / "graphs" / "canonical_h3_api.json"
 
 
-def extract_weight_references(spec):
-    """Return sorted unique ``.safetensors`` filenames referenced across all expanded arms."""
-    found = set()
+_MODEL_LOADER_CLASSES = ("UNETLoader", "CheckpointLoaderSimple", "CheckpointLoader", "DiffusionModelLoader")
+_BASE_CHECKPOINT_LOADER_CLASSES = _MODEL_LOADER_CLASSES + (
+    "VAELoader",
+    "CLIPLoader",
+    "DualCLIPLoader",
+    "TripleCLIPLoader",
+    "CLIPVisionLoader",
+)
+_BASE_CHECKPOINT_ROLES = ("model_loader", "checkpoint", "clip", "video_vae", "audio_vae")
+_BASE_CHECKPOINT_INPUT_KEYS = (
+    "unet_name",
+    "ckpt_name",
+    "vae_name",
+    "clip_name",
+    "clip_name1",
+    "clip_name2",
+    "clip_name3",
+)
+_BASELINE_RELATIVE_PREFIXES = ("max_delta:", "min_delta:", "max_regression:")
 
-    def _add_weight(value):
+
+def _is_base_checkpoint_input_key(key):
+    return key in _BASE_CHECKPOINT_INPUT_KEYS or (isinstance(key, str) and key.startswith("clip_name"))
+
+
+def _selector_targets_base_checkpoint_loader(selector):
+    if isinstance(selector, str):
+        if not selector.startswith("$select:"):
+            return False
+        try:
+            selector = _parse_selector_string(selector)
+        except GraphPatchError:
+            return False
+    if not isinstance(selector, dict):
+        return False
+    if selector.get("role") in _BASE_CHECKPOINT_ROLES:
+        return True
+    class_type = selector.get("class_type")
+    if isinstance(class_type, str):
+        return class_type in _BASE_CHECKPOINT_LOADER_CLASSES
+    if isinstance(class_type, (list, tuple, set)) and class_type:
+        return all(ct in _BASE_CHECKPOINT_LOADER_CLASSES for ct in class_type)
+    return False
+
+
+def extract_typed_weight_references(spec, *, arms=None):
+    """Return sorted unique ``.safetensors`` filenames partitioned into ``managed`` and ``base_checkpoint``."""
+    managed = set()
+    base_checkpoint = set()
+    selected_arms = set(arms) if arms else None
+
+    def _add_weight(value, *, is_base_checkpoint=False):
         if isinstance(value, str) and value.endswith(".safetensors"):
-            found.add(Path(value).name)
+            target = base_checkpoint if is_base_checkpoint else managed
+            target.add(Path(value).name)
 
-    for arm in expand_arms(spec).values():
+    for arm_name, arm in expand_arms(spec).items():
+        if selected_arms is not None and arm_name not in selected_arms:
+            continue
         if not isinstance(arm, dict):
             continue
-        for node in (arm.get("graph") or {}).values():
+        for node_key, node in (arm.get("graph") or {}).items():
             if not isinstance(node, dict):
                 continue
             inputs = node.get("inputs")
             if isinstance(inputs, dict):
-                for value in inputs.values():
-                    _add_weight(value)
+                node_is_loader = (
+                    node.get("class_type") in _BASE_CHECKPOINT_LOADER_CLASSES
+                    or _selector_targets_base_checkpoint_loader(node_key)
+                )
+                for inp_name, value in inputs.items():
+                    is_base = (
+                        inp_name != "lora_name"
+                        and (node_is_loader or _is_base_checkpoint_input_key(inp_name))
+                    )
+                    _add_weight(value, is_base_checkpoint=is_base)
         for op in arm.get("graph_patches") or ():
             if not isinstance(op, dict):
                 continue
             inputs = op.get("inputs")
             if isinstance(inputs, dict):
-                for value in inputs.values():
-                    _add_weight(value)
+                op_is_loader = (
+                    op.get("class_type") in _BASE_CHECKPOINT_LOADER_CLASSES
+                    or _selector_targets_base_checkpoint_loader(op.get("select"))
+                )
+                for inp_name, value in inputs.items():
+                    is_base = (
+                        inp_name != "lora_name"
+                        and (op_is_loader or _is_base_checkpoint_input_key(inp_name))
+                    )
+                    _add_weight(value, is_base_checkpoint=is_base)
         for field in ("checkpoint", "unet"):
-            _add_weight(arm.get(field))
+            _add_weight(arm.get(field), is_base_checkpoint=True)
         lora = arm.get("lora")
         if isinstance(lora, str):
-            _add_weight(lora)
+            _add_weight(lora, is_base_checkpoint=False)
         elif isinstance(lora, dict):
-            _add_weight(lora.get("lora_name"))
-    return sorted(found)
+            _add_weight(lora.get("lora_name"), is_base_checkpoint=False)
+    return {
+        "managed": sorted(managed),
+        "base_checkpoint": sorted(base_checkpoint),
+    }
+
+
+def extract_weight_references(spec, *, arms=None):
+    """Return sorted unique ``.safetensors`` filenames referenced across expanded arms."""
+    typed = extract_typed_weight_references(spec, arms=arms)
+    return sorted(set(typed["managed"]) | set(typed["base_checkpoint"]))
 
 
 _SHA256_HEX_RE = re.compile(r"^[0-9a-fA-F]{64}$")
@@ -90,86 +165,126 @@ def _find_local_external_weight(filename, *, manifest_path, external_dir=None):
     return None
 
 
-def validate_spec_weights(spec, *, manifest_path=MANIFEST_PATH, root=ROOT, external_dir=None):
-    """Verify every ``.safetensors`` referenced by ``spec`` exists in ``manifest.json`` with a valid recipe."""
-    refs = extract_weight_references(spec)
-    if not refs:
+def validate_spec_weights(
+    spec, *, manifest_path=MANIFEST_PATH, root=ROOT, external_dir=None, allow_unpublished=False, arms=None
+):
+    """Verify managed ``.safetensors`` weights against ``manifest.json`` and report base checkpoints."""
+    typed = extract_typed_weight_references(spec, arms=arms)
+    managed_refs = typed["managed"]
+    base_refs = typed["base_checkpoint"]
+    if not managed_refs and not base_refs:
         return {"ok": True, "weights": []}
-    mpath = Path(manifest_path)
-    if not mpath.is_file():
-        raise FileNotFoundError(f"Weight manifest not found: {mpath}")
-    manifest = json.loads(mpath.read_text(encoding="utf-8"))
-    artifacts = manifest.get("artifacts") or {}
-    root_path = Path(root)
+
     checked = []
-    for filename in refs:
-        entry = artifacts.get(filename)
-        if not entry:
-            raise ValueError(f"Smoke spec references weight {filename!r} not listed in {mpath}")
-        recipe_rel = entry.get("recipe")
-        if not recipe_rel or not (root_path / recipe_rel).is_file():
-            raise FileNotFoundError(f"Manifest entry for {filename!r} points to missing recipe {recipe_rel!r}")
-        storage = entry.get("storage")
-        if storage == "bundled":
-            wpath = mpath.parent / filename
-            if not wpath.is_file():
-                raise FileNotFoundError(f"Bundled weight {filename!r} missing at {wpath}")
-            actual_sha = hashlib.sha256(wpath.read_bytes()).hexdigest()
-            if actual_sha != entry.get("sha256"):
-                raise ValueError(f"SHA-256 mismatch for bundled weight {filename!r}")
-            checked.append({
-                "filename": filename,
-                "recipe": recipe_rel,
-                "storage": storage,
-                "status": "verified",
-            })
-        elif storage == "external":
-            ext_status = entry.get("external_status") or "unpublished"
-            expected_sha = entry.get("sha256")
-            expected_size = entry.get("size_bytes")
-            download_url = entry.get("download_url")
-            if ext_status == "published":
-                if not isinstance(expected_size, int) or isinstance(expected_size, bool) or expected_size <= 0:
-                    raise ValueError(f"Published external weight {filename!r} has invalid size_bytes: {expected_size!r}")
-                if not isinstance(expected_sha, str) or not _SHA256_HEX_RE.match(expected_sha):
-                    raise ValueError(f"Published external weight {filename!r} has invalid sha256: {expected_sha!r}")
-                if not isinstance(download_url, str) or not download_url.strip():
-                    raise ValueError(f"Published external weight {filename!r} is missing download_url")
-            local_path = _find_local_external_weight(filename, manifest_path=mpath, external_dir=external_dir)
-            local_verified = False
-            if local_path is not None and isinstance(expected_sha, str) and expected_sha:
-                actual_sha = hashlib.sha256(local_path.read_bytes()).hexdigest()
-                if actual_sha.lower() != expected_sha.lower():
+    errors = []
+    all_ok = True
+
+    if managed_refs:
+        mpath = Path(manifest_path)
+        if not mpath.is_file():
+            raise FileNotFoundError(f"Weight manifest not found: {mpath}")
+        manifest = json.loads(mpath.read_text(encoding="utf-8"))
+        artifacts = manifest.get("artifacts") or {}
+        root_path = Path(root)
+        for filename in managed_refs:
+            entry = artifacts.get(filename)
+            if not entry:
+                raise ValueError(f"Smoke spec references weight {filename!r} not listed in {mpath}")
+            recipe_rel = entry.get("recipe")
+            if not recipe_rel or not (root_path / recipe_rel).is_file():
+                raise FileNotFoundError(f"Manifest entry for {filename!r} points to missing recipe {recipe_rel!r}")
+            storage = entry.get("storage")
+            if storage == "bundled":
+                wpath = mpath.parent / filename
+                if not wpath.is_file():
+                    raise FileNotFoundError(f"Bundled weight {filename!r} missing at {wpath}")
+                actual_sha = hashlib.sha256(wpath.read_bytes()).hexdigest()
+                if actual_sha != entry.get("sha256"):
+                    raise ValueError(f"SHA-256 mismatch for bundled weight {filename!r}")
+                checked.append({
+                    "filename": filename,
+                    "recipe": recipe_rel,
+                    "storage": storage,
+                    "status": "verified",
+                })
+            elif storage == "external":
+                ext_status = entry.get("external_status") or "unpublished"
+                if ext_status not in ("published", "unpublished"):
                     raise ValueError(
-                        f"SHA-256 mismatch for local external weight {filename!r}: "
-                        f"expected {expected_sha}, got {actual_sha}"
+                        f"Unknown external_status {ext_status!r} for external weight {filename!r} in {mpath}"
                     )
-                if expected_size is not None and local_path.stat().st_size != int(expected_size):
-                    raise ValueError(
-                        f"Size mismatch for local external weight {filename!r}: "
-                        f"expected {expected_size}, got {local_path.stat().st_size}"
+                expected_sha = entry.get("sha256")
+                expected_size = entry.get("size_bytes")
+                download_url = entry.get("download_url")
+                if ext_status == "published":
+                    if not isinstance(expected_size, int) or isinstance(expected_size, bool) or expected_size <= 0:
+                        raise ValueError(f"Published external weight {filename!r} has invalid size_bytes: {expected_size!r}")
+                    if not isinstance(expected_sha, str) or not _SHA256_HEX_RE.match(expected_sha):
+                        raise ValueError(f"Published external weight {filename!r} has invalid sha256: {expected_sha!r}")
+                    if not isinstance(download_url, str) or not download_url.strip():
+                        raise ValueError(f"Published external weight {filename!r} is missing download_url")
+                local_path = _find_local_external_weight(filename, manifest_path=mpath, external_dir=external_dir)
+                local_verified = False
+                if local_path is not None:
+                    if isinstance(expected_sha, str) and expected_sha:
+                        actual_sha = hashlib.sha256(local_path.read_bytes()).hexdigest()
+                        if actual_sha.lower() != expected_sha.lower():
+                            raise ValueError(
+                                f"SHA-256 mismatch for local external weight {filename!r}: "
+                                f"expected {expected_sha}, got {actual_sha}"
+                            )
+                        if expected_size is not None and local_path.stat().st_size != int(expected_size):
+                            raise ValueError(
+                                f"Size mismatch for local external weight {filename!r}: "
+                                f"expected {expected_size}, got {local_path.stat().st_size}"
+                            )
+                        local_verified = True
+                    elif local_path.stat().st_size <= 0:
+                        raise ValueError(f"Local external weight {filename!r} is empty at {local_path}")
+                item = {
+                    "filename": filename,
+                    "recipe": recipe_rel,
+                    "storage": storage,
+                    "external_status": ext_status,
+                    "local_verified": local_verified,
+                }
+                if download_url:
+                    item["download_url"] = download_url
+                if local_path is not None:
+                    item["local_path"] = str(local_path)
+                if ext_status == "unpublished" and local_path is None:
+                    remediation = (
+                        f"External weight {filename!r} is unpublished and was not found locally. "
+                        f"Train or package it from {recipe_rel} and pass --external-dir <dir> "
+                        "(or pass --allow-unpublished-external for metadata-only checks)."
                     )
-                local_verified = True
-            item = {
-                "filename": filename,
-                "recipe": recipe_rel,
-                "storage": storage,
-                "external_status": ext_status,
-                "local_verified": local_verified,
-            }
-            if download_url:
-                item["download_url"] = download_url
-            if local_path is not None:
-                item["local_path"] = str(local_path)
-            checked.append(item)
-        else:
-            checked.append({"filename": filename, "recipe": recipe_rel, "storage": storage})
-    return {"ok": True, "weights": checked}
+                    item["remediation"] = remediation
+                    if allow_unpublished:
+                        item["status"] = "unpublished_allowed"
+                    else:
+                        item["status"] = "missing_unpublished"
+                        all_ok = False
+                        errors.append(remediation)
+                checked.append(item)
+            else:
+                raise ValueError(f"Unknown storage {storage!r} for weight {filename!r} in {mpath}")
+
+    for filename in base_refs:
+        checked.append({
+            "filename": filename,
+            "kind": "base_checkpoint",
+            "storage": "base_checkpoint",
+            "status": "base_checkpoint",
+        })
+
+    report = {"ok": all_ok, "weights": checked}
+    if errors:
+        report["errors"] = errors
+    return report
 
 
 _GUIDER_CLASSES = ("BasicGuider", "CFGGuider", "DualCFGGuider")
 _SCHEDULER_CLASSES = ("BasicScheduler", "KarrasScheduler", "AlignYourStepsScheduler")
-_MODEL_LOADER_CLASSES = ("UNETLoader", "CheckpointLoaderSimple", "CheckpointLoader", "DiffusionModelLoader")
 _LORA_CLASSES = ("LoraLoaderModelOnly", "LoraLoader")
 
 
@@ -780,6 +895,105 @@ def _fallback_arms_markdown(arm_reports, scenario=None, arm_meta=None):
     return "\n".join(lines) + "\n"
 
 
+def _partition_thresholds(thresholds):
+    """Split gate thresholds into absolute keys and baseline-relative keys."""
+    absolute = {}
+    baseline_relative = {}
+    for key, value in thresholds.items():
+        if str(key).strip().startswith(_BASELINE_RELATIVE_PREFIXES):
+            baseline_relative[key] = value
+        else:
+            absolute[key] = value
+    return absolute, baseline_relative
+
+
+def _baseline_skipped_checks(bench, rel_thresholds, active_regressions, arm_name):
+    checks = []
+    failures = []
+    notes = []
+
+    gate_items = []
+    for key, raw_limit in rel_thresholds.items():
+        gate_key = str(key)
+        gate_items.append((gate_key, raw_limit, bench._resolve_gate_spec(gate_key), False))
+    for key, raw_limit in active_regressions.items():
+        raw_key = str(key)
+        gate_key = (
+            raw_key
+            if raw_key.strip().startswith(_BASELINE_RELATIVE_PREFIXES)
+            else f"regression:{key}"
+        )
+        spec = bench._resolve_gate_spec(raw_key)
+        if spec is None:
+            target = bench._resolve_metric_target(raw_key)
+            if target is not None:
+                src, field, label, higher = target
+                op = ">=" if higher else "<="
+                spec = ("regression", src, field, op, f"Regression {label}")
+        elif spec[0] == "absolute":
+            _mode, src, field, op, label = spec
+            spec = ("regression", src, field, op, f"Regression {label}")
+        gate_items.append((gate_key, raw_limit, spec, True))
+
+    for gate_key, raw_limit, spec, is_regression_arg in gate_items:
+        limit = bench._finite_float(raw_limit)
+        if limit is None:
+            label = spec[4] if spec is not None else gate_key
+            reason = f"Gate limit for {gate_key!r} must be a finite number, got {raw_limit!r}."
+            checks.append({
+                "gate": gate_key,
+                "label": label,
+                "limit": None,
+                "actual": None,
+                "passed": False,
+                "reason": reason,
+            })
+            failures.append(reason)
+            continue
+        if spec is None:
+            reason = f"Unknown gate threshold key: {gate_key!r}"
+            checks.append({
+                "gate": gate_key,
+                "label": gate_key,
+                "limit": limit,
+                "actual": None,
+                "passed": False,
+                "reason": reason,
+            })
+            failures.append(reason)
+            continue
+        mode, _source, _field, op, label = spec
+        if mode == "regression" and limit < 0.0:
+            reason = (
+                f"Regression gate limit for {gate_key!r} must be >= 0 "
+                f"(got {limit!r}); use max_delta: or min_delta: for signed deltas."
+            )
+            checks.append({
+                "gate": gate_key,
+                "label": label,
+                "op": op,
+                "limit": limit,
+                "actual": None,
+                "passed": False,
+                "reason": reason,
+            })
+            failures.append(reason)
+            continue
+        kind = "regression gate" if is_regression_arg else "gate"
+        reason = f"Baseline-relative {kind} {gate_key!r} is skipped on baseline arm {arm_name!r}."
+        checks.append({
+            "gate": gate_key,
+            "label": label,
+            "limit": limit,
+            "actual": None,
+            "passed": True,
+            "skipped": True,
+            "reason": reason,
+        })
+        notes.append(reason)
+    return checks, failures, notes
+
+
 def _evaluate_arm(seq_folder, default_folder, evaluate, plugins):
     if evaluate is not None:
         target = seq_folder or default_folder
@@ -878,8 +1092,8 @@ def run(spec, graph, scenario, out, output_root, server, cap, arms=None,
 
     active_thresholds = {k: v for k, v in (thresholds or {}).items() if v is not None}
     active_regressions = {k: v for k, v in (regression_thresholds or {}).items() if v is not None}
-    if measure and (active_thresholds or active_regressions):
-        bench = _load_benchmark_module()
+    gates_configured = bool(active_thresholds or active_regressions or (not measure and gate_arms))
+    if gates_configured:
         if gate_arms:
             gated_arms = list(dict.fromkeys(gate_arms))
             effective_scope = "explicit"
@@ -898,62 +1112,113 @@ def run(spec, graph, scenario, out, output_root, server, cap, arms=None,
         per_arm_gates = {}
         top_failures = []
         all_passed = True
+        bench = None
 
-        if bench is None:
+        if not measure:
             all_passed = False
-            top_failures.append("Benchmark module is unavailable; cannot evaluate configured gates.")
-        else:
-            if baseline_arm is not None and baseline_arm not in summary["arms"]:
-                all_passed = False
-                top_failures.append(f"Configured baseline arm {baseline_arm!r} was not rendered.")
-            baseline_report = (
-                summary["arms"][resolved_baseline].get("benchmark")
-                if resolved_baseline is not None and resolved_baseline in summary["arms"]
-                else None
+            top_failures.append(
+                "Cannot evaluate configured gates when measurement is disabled (measure=False)."
             )
-            if not gated_arms:
+        else:
+            bench = _load_benchmark_module()
+            if bench is None:
                 all_passed = False
-                top_failures.append("No gated arms were evaluated.")
-            for name in gated_arms:
-                if name not in summary["arms"]:
-                    per_arm_gates[name] = {
-                        "passed": False,
-                        "checks": [],
-                        "failures": [f"Configured gated arm {name!r} was not rendered."],
-                    }
+                top_failures.append("Benchmark module is unavailable; cannot evaluate configured gates.")
+            else:
+                if baseline_arm is not None and baseline_arm not in summary["arms"]:
                     all_passed = False
-                    continue
-                arm = summary["arms"][name]
-                if arm.get("benchmark") is None:
-                    per_arm_gates[name] = {
-                        "passed": False,
-                        "checks": [],
-                        "failures": [f"Arm {name!r} has no benchmark report (render failed or benchmark error)."],
-                    }
-                    all_passed = False
-                    continue
-                arm_baseline = baseline_report if name != resolved_baseline else None
-                res = bench.evaluate_gates(
-                    arm["benchmark"],
-                    active_thresholds,
-                    baseline=arm_baseline,
-                    regression_thresholds=active_regressions,
-                    allow_missing=allow_missing_metrics,
+                    top_failures.append(f"Configured baseline arm {baseline_arm!r} was not rendered.")
+                baseline_report = (
+                    summary["arms"][resolved_baseline].get("benchmark")
+                    if resolved_baseline is not None and resolved_baseline in summary["arms"]
+                    else None
                 )
-                per_arm_gates[name] = res
-                if not res["passed"]:
+                if not gated_arms:
                     all_passed = False
+                    top_failures.append("No gated arms were evaluated.")
+                abs_thresholds, rel_thresholds = _partition_thresholds(active_thresholds)
+                if (rel_thresholds or active_regressions) and gated_arms and not any(
+                    n != resolved_baseline for n in gated_arms
+                ):
+                    all_passed = False
+                    top_failures.append(
+                        "Baseline-relative or regression gates require at least one non-baseline gated arm to evaluate."
+                    )
+                for name in gated_arms:
+                    if name not in summary["arms"]:
+                        per_arm_gates[name] = {
+                            "passed": False,
+                            "checks": [],
+                            "failures": [f"Configured gated arm {name!r} was not rendered."],
+                        }
+                        all_passed = False
+                        continue
+                    arm = summary["arms"][name]
+                    if arm.get("benchmark") is None:
+                        per_arm_gates[name] = {
+                            "passed": False,
+                            "checks": [],
+                            "failures": [f"Arm {name!r} has no benchmark report (render failed or benchmark error)."],
+                        }
+                        all_passed = False
+                        continue
+                    if name == resolved_baseline:
+                        rel_checks, rel_failures, rel_notes = _baseline_skipped_checks(
+                            bench, rel_thresholds, active_regressions, name
+                        )
+                        if abs_thresholds:
+                            res = bench.evaluate_gates(
+                                arm["benchmark"],
+                                abs_thresholds,
+                                baseline=None,
+                                regression_thresholds=None,
+                                allow_missing=allow_missing_metrics,
+                            )
+                            if rel_checks:
+                                res["checks"] = list(res.get("checks") or []) + rel_checks
+                            if rel_failures:
+                                res["failures"] = list(res.get("failures") or []) + rel_failures
+                                res["passed"] = False
+                            if rel_notes:
+                                res["notes"] = rel_notes
+                        else:
+                            res = {
+                                "passed": not rel_failures,
+                                "checks": rel_checks,
+                                "failures": rel_failures,
+                            }
+                            if rel_notes:
+                                res["notes"] = rel_notes
+                    else:
+                        res = bench.evaluate_gates(
+                            arm["benchmark"],
+                            active_thresholds,
+                            baseline=baseline_report,
+                            regression_thresholds=active_regressions,
+                            allow_missing=allow_missing_metrics,
+                        )
+                    per_arm_gates[name] = res
+                    if not res["passed"]:
+                        all_passed = False
 
+        sanitize = getattr(bench, "sanitize_gate_limits", None)
+        if sanitize is None:
+            try:
+                from h3_continuity.benchmark_gates import sanitize_gate_limits as sanitize
+            except ImportError:
+                sanitize = None
         gates_payload = {
             "passed": all_passed,
             "baseline_arm": resolved_baseline,
             "gate_scope": effective_scope,
             "gated_arms": gated_arms,
-            "thresholds": active_thresholds,
+            "thresholds": sanitize(active_thresholds) if sanitize is not None else active_thresholds,
             "arms": per_arm_gates,
         }
         if active_regressions:
-            gates_payload["regression_thresholds"] = active_regressions
+            gates_payload["regression_thresholds"] = (
+                sanitize(active_regressions) if sanitize is not None else active_regressions
+            )
         if top_failures:
             gates_payload["failures"] = top_failures
         summary["gates"] = gates_payload
@@ -984,6 +1249,8 @@ def main(argv=None):
                         help="Validate referenced .safetensors weights against manifest and configs/training/ then exit")
     parser.add_argument("--external-dir", default=None,
                         help="Optional local directory containing external .safetensors weights to verify")
+    parser.add_argument("--allow-unpublished-external", action="store_true",
+                        help="Allow unpublished external weights without local files (for metadata-only CI checks)")
     parser.add_argument("--no-measure", action="store_true", help="skip temporal stability benchmarking and report.md")
     parser.add_argument("--plugin", action="append", help="optional benchmark metric plugin(s): ssim, lpips, face_similarity, all")
     bench = _load_benchmark_module()
@@ -999,19 +1266,6 @@ def main(argv=None):
         parser.add_argument("--allow-missing-metrics", action="store_true",
                             help="opt in to skip missing optional metrics instead of failing closed")
     args = parser.parse_args(argv)
-    spec_path = Path(args.spec)
-    spec = json.loads(spec_path.read_text(encoding="utf-8"))
-    weight_report = validate_spec_weights(spec, external_dir=args.external_dir)
-    if args.check_weights:
-        print(json.dumps({"spec": str(spec_path), **weight_report}, indent=2))
-        return
-    if not args.graph:
-        parser.error("--graph is required unless --check-weights is set")
-    if not args.output:
-        parser.error("--output (or COMFY_ROOT) is required unless --check-weights is set")
-    scenario = spec_path.stem.split("_")[0]
-    graph = json.loads(Path(args.graph).read_text(encoding="utf-8"))
-    out = args.out or ROOT / ".tmp" / "smoke" / spec_path.stem
     if bench is not None:
         try:
             thresholds, regression_thresholds, allow_missing = bench.parse_gate_arguments(args)
@@ -1028,6 +1282,31 @@ def main(argv=None):
         }
         regression_thresholds = {}
         allow_missing = bool(args.allow_missing_metrics)
+    has_thresholds = any(v is not None for v in (thresholds or {}).values())
+    has_regressions = any(v is not None for v in (regression_thresholds or {}).values())
+    if args.no_measure and (has_thresholds or has_regressions or args.gate_arm):
+        parser.error("--no-measure cannot be combined with gate thresholds, regression gates, or --gate-arm")
+    spec_path = Path(args.spec)
+    spec = json.loads(spec_path.read_text(encoding="utf-8"))
+    weight_report = validate_spec_weights(
+        spec,
+        external_dir=args.external_dir,
+        allow_unpublished=args.allow_unpublished_external,
+        arms=args.arm,
+    )
+    if args.check_weights:
+        print(json.dumps({"spec": str(spec_path), **weight_report}, indent=2))
+        return 0 if weight_report["ok"] else 1
+    if not weight_report["ok"]:
+        print(json.dumps({"spec": str(spec_path), **weight_report}, indent=2), file=sys.stderr)
+        return 1
+    if not args.graph:
+        parser.error("--graph is required unless --check-weights is set")
+    if not args.output:
+        parser.error("--output (or COMFY_ROOT) is required unless --check-weights is set")
+    scenario = spec_path.stem.split("_")[0]
+    graph = json.loads(Path(args.graph).read_text(encoding="utf-8"))
+    out = args.out or ROOT / ".tmp" / "smoke" / spec_path.stem
     summary = run(
         spec, graph, scenario, out, args.output, args.server, args.cap, args.arm,
         measure=not args.no_measure, plugins=args.plugin, thresholds=thresholds,
