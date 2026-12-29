@@ -688,18 +688,7 @@ def edge_digest(folder, timeline, index, entry, side, manifest, *, window=EDGE_W
     for p, _pdir, p_entry in active:
         if p["out_frame"] <= edge_start or p["in_frame"] >= edge_end:
             continue
-        edge_patches.append({
-            "id": p.get("id"),
-            "kind": p.get("kind"),
-            "in_frame": p["in_frame"],
-            "out_frame": p["out_frame"],
-            "fade_in": int(p.get("fade_in") or 0),
-            "fade_out": int(p.get("fade_out") or 0),
-            "audio_mode": stacks.normalize_audio_mode(p.get("audio_mode")),
-            "gain_db": p.get("gain_db"),
-            "source_take": p.get("source_take"),
-            "created": (p_entry or {}).get("created"),
-        })
+        edge_patches.append(stacks.patch_digest_record(p, p_entry))
     clip_id = timeline.boxes[index].id
     layer_info = None
     if clip_id in timeline.layers and timeline.layers[clip_id]:
