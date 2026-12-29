@@ -546,8 +546,12 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
                     }
         if include_cached_videos and video_export is not None:
             status["video_export"] = video_export
-        from . import delivery as _delivery
+        from . import delivery as _delivery, subtitles as _subtitles
         status["delivery_capabilities"] = _delivery.probe_capabilities()
+        status["subtitle_cues"] = _subtitles.count_cues(
+            parsed,
+            active_bridges={e["box"] for e in spliced if isinstance(e, dict) and e.get("box")},
+        )
         delivery_rec = manifest.get("track_delivery" if track_mode else "delivery_video")
         delivery_state = continuity.full_video_state(folder, "delivery")
         if track_mode and not delivery_state.get("building"):
@@ -570,6 +574,11 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
                 delivery_payload["stems"] = [
                     {**s, "view": _view(name, s["file"], delivery_rec.get("sources", ""))}
                     for s in (delivery_rec.get("stems") or [])
+                    if isinstance(s, dict) and s.get("file") and os.path.isfile(os.path.join(folder, s["file"]))
+                ]
+                delivery_payload["subtitles"] = [
+                    {**s, "view": _view(name, s["file"], delivery_rec.get("sources", ""))}
+                    for s in (delivery_rec.get("subtitles") or [])
                     if isinstance(s, dict) and s.get("file") and os.path.isfile(os.path.join(folder, s["file"]))
                 ]
             status["delivery_video"] = delivery_payload
@@ -3029,8 +3038,12 @@ def expected_video_export(body, manifest, delivery_spec):
     soundtrack = audio_tracks.marked(parsed, manifest.get("reference_audio"))
     sources = audio_tracks.soundtrack_sources(soundtrack)
     loop_trim = False if has_range else rules.is_loop_trim_active(parsed)
-    from . import cut_transitions as ct
+    from . import cut_transitions as ct, subtitles as _subtitles
     ct_fp = ct.fingerprint_payload(getattr(parsed, "cut_transitions", None))
+    active_bridge_ids = {e["box"] for e in spliced if isinstance(e, dict) and e.get("box")}
+    delivery_spec = _subtitles.attach_subtitle_digest(
+        delivery_spec, parsed, active_bridges=active_bridge_ids
+    )
     dkey = media.delivery_fingerprint_key(delivery_spec)
     if not is_default_mp4:
         fp = store.full_video_fingerprint(
@@ -3061,7 +3074,7 @@ def request_video_build(body, *, managed_owner=None, cancelled=None):
     if quality not in ("draft", "master"):
         return {"ok": False, "error": "H3 Timeline: quality must be 'draft' or 'master'"}
     try:
-        from . import delivery as _delivery
+        from . import delivery as _delivery, subtitles as _subtitles
         delivery_spec = _delivery.resolve_delivery_spec(body, default_crf=FULL_VIDEO_CRF, check_available=True)
         _check_cancelled(cancelled)
         parsed, folder, known, context = read_request(body)
@@ -3158,9 +3171,12 @@ def request_video_build(body, *, managed_owner=None, cancelled=None):
 
         # sequence_lock is released BEFORE any CPU compositing (stacks.substitute make=True) or background export spawn.
         _check_cancelled(cancelled)
+        active_bridge_ids = {e["box"] for e in spliced if isinstance(e, dict) and e.get("box")}
+        delivery_spec = _subtitles.attach_subtitle_digest(
+            delivery_spec, parsed, active_bridges=active_bridge_ids
+        )
         sync_error = ""
         if track_mode:
-            active_bridge_ids = {e['box'] for e in spliced}
             mode = 'full' if (has_range or (complete and not waiting)) else ('partial' if parsed.video_slices else 'so_far')
             build_q = quality if mode == 'full' else 'draft'
             if mode == 'full' and build_q == 'draft' and is_default_mp4:
@@ -3229,6 +3245,7 @@ def request_video_build(body, *, managed_owner=None, cancelled=None):
 
         if sync_error:
             return {"ok": False, "error": sync_error}
+        _invalidate_disk_bytes_cache(folder)
         with continuity.sequence_read_lock(folder):
             _check_cancelled(cancelled)
             latest_manifest = store.load_manifest(folder)
@@ -3244,6 +3261,14 @@ def request_video_build(body, *, managed_owner=None, cancelled=None):
         return _finish_status_timed_text(status, parsed, context)
     except (AttributeError, OverflowError, TypeError, ValueError, OSError) as error:
         return {"ok": False, "error": str(error)}
+
+
+def _invalidate_disk_bytes_cache(folder):
+    try:
+        from . import library_service
+        library_service.invalidate_disk_bytes_cache(folder)
+    except Exception:
+        pass
 
 
 def _prune_standalone_stems(folder, name, keep_files=()):
@@ -3363,6 +3388,7 @@ def request_export_stems(body, *, managed_owner=None, cancelled=None):
         )
         written_files = {s["file"] for s in stems if isinstance(s, dict) and s.get("file")}
         _prune_standalone_stems(folder, name, keep_files=written_files)
+        _invalidate_disk_bytes_cache(folder)
         items = [
             {
                 **{k: v for k, v in s.items() if k != "path"},
@@ -3439,6 +3465,7 @@ def request_export_interchange(body, *, managed_owner=None, cancelled=None):
             start_tc_frames=int(body.get("start_tc_frames") or 0),
             media_path_mode=media_path_mode,
         )
+        _invalidate_disk_bytes_cache(folder)
         return {
             "ok": True,
             "format": result["format"],
@@ -3452,6 +3479,67 @@ def request_export_interchange(body, *, managed_owner=None, cancelled=None):
             "transitions": result["transitions"],
             "size": result["size"],
             "view": _view(name, result["filename"], str(result["size"])),
+        }
+    except (AttributeError, OverflowError, TypeError, ValueError, OSError) as error:
+        return {"ok": False, "error": str(error)}
+
+
+def request_export_subtitles(body, *, managed_owner=None, cancelled=None):
+    """Export sequence-aligned SRT or WebVTT sidecar subtitles without re-encoding video."""
+    if not isinstance(body, dict):
+        return {"ok": False, "error": "H3 Timeline: the subtitle export request must be a JSON object"}
+    try:
+        from . import subtitles as _subtitles
+        fmt = _subtitles.normalize_format(body.get("format"))
+        source = _subtitles.normalize_source(body.get("source"))
+        include_speakers = bool(body.get("include_speakers", False))
+        in_frame = body.get("in_frame")
+        out_frame = body.get("out_frame")
+        _check_cancelled(cancelled)
+        parsed, folder, known, context = read_request(body)
+        from .timeline_api.service import authorize_sequence
+        authorize_sequence(body.get("name"), managed_owner, "full_video")
+    except (AttributeError, OverflowError, TypeError, ValueError, OSError) as error:
+        return {"ok": False, "error": str(error)}
+    name = os.path.basename(folder)
+    pin_audio = bool(known.get("pin_target_audio"))
+    bridge_known = bridges.settings(known.get("width"), known.get("height"), context,
+                                    known.get("carry_audio"), audio_context_frames=known.get('audio_context_frames', 0),
+                                    trigger_words=known.get("trigger_words"))
+    try:
+        with continuity.sequence_read_lock(folder):
+            _check_cancelled(cancelled)
+            manifest = copy.deepcopy(store.load_manifest(folder))
+            store.align(manifest, [box.id for box in parsed.boxes])
+            keys = bridges.splice(parsed, bridge_known, folder=folder, manifest=manifest, pin_target_audio=pin_audio)
+            spliced = bridges.spliced(folder, manifest, keys, timeline=parsed) if keys else []
+        active_bridge_ids = {e["box"] for e in spliced if isinstance(e, dict) and e.get("box")}
+        _check_cancelled(cancelled)
+        os.makedirs(folder, exist_ok=True)
+        result = _subtitles.export_subtitles(
+            folder,
+            name,
+            parsed,
+            fmt=fmt,
+            source=source,
+            include_speakers=include_speakers,
+            in_frame=in_frame,
+            out_frame=out_frame,
+            active_bridges=active_bridge_ids,
+        )
+        return {
+            "ok": True,
+            "format": result["format"],
+            "source": result["source"],
+            "filename": result["filename"],
+            "extension": result["extension"],
+            "mime_type": result["mime_type"],
+            "cues": result["cues"],
+            "size": result["size"],
+            "include_speakers": result["include_speakers"],
+            "in_frame": result["in_frame"],
+            "out_frame": result["out_frame"],
+            "view": _view(name, result["filename"], result["digest"]),
         }
     except (AttributeError, OverflowError, TypeError, ValueError, OSError) as error:
         return {"ok": False, "error": str(error)}
@@ -5586,12 +5674,9 @@ class H3C_Timeline(io.ComfyNode):
         """GPU Flatten (Tier 2): encode clip `index`'s composited `stack@<clip_id>.mp4` + waveform through Video VAE
         and Audio VAE into real H3 latents with all-zero noise_mask and lazy video/audio skip flags."""
         import copy
-        from fractions import Fraction
-        import av
-        import numpy as np
         import torch
         import comfy.nested_tensor
-        from . import color as color_mod, flatten as flatten_mod, media as media_mod
+        from . import chunked_encode, flatten as flatten_mod
 
         box = parsed.boxes[index]
         plan = flatten_mod.build_gpu_flatten_plan(folder, parsed, manifest, index)
@@ -5660,42 +5745,19 @@ class H3C_Timeline(io.ComfyNode):
         grid_frames = flatten_mod._grid_frames_for(out_ctx + visible)
 
         video_path = os.path.join(stack_dir, stack_entry["video"]["file"])
-        _, _, _, _, src_rate, src_space = media_mod._signature(video_path)
-        src_count = media_mod._source_frames(video_path, 0, None)
-        picks, _ = media_mod._picks(0, src_count, src_rate, Fraction(timing.FPS), Fraction(0))
-        if not picks:
-            raise ValueError(f"H3 Timeline: {os.path.basename(video_path)} has no frames to flatten")
-        picks = (picks + picks[-1:] * visible)[:visible]
-
-        decoded = []
-        position, last_rgb = 0, None
-        with av.open(video_path) as container:
-            for number, frame in enumerate(container.decode(video=0)):
-                if position >= len(picks):
-                    break
-                if number < picks[position]:
-                    continue
-                last_rgb = media_mod._frame_to_rgb(frame, src_space, "sRGB", width, height, color_mod)
-                while position < len(picks) and picks[position] == number:
-                    decoded.append(last_rgb)
-                    position += 1
-        while position < len(picks) and last_rgb is not None:
-            decoded.append(last_rgb)
-            position += 1
-        frames_t = torch.from_numpy(np.stack(decoded, axis=0)).float()
-        if ctx_frames_t is not None:
-            frames_t = torch.cat([ctx_frames_t, frames_t], dim=0)
-        padded = media_mod.fit_frame_count(frames_t, grid_frames)
-        video_latent = vae.encode(padded)
-        if video_latent.ndim == 4:
-            video_latent = video_latent.unsqueeze(0)
-        video_latent = video_latent[:1]
-        expected_tokens = timing.tokens_for_frames(grid_frames)
-        if video_latent.ndim != 5 or video_latent.shape[1] != 24 or video_latent.shape[2] != expected_tokens:
-            raise ValueError(
-                f"H3 Timeline: VAE encoded flattened clip as {tuple(video_latent.shape)}, "
-                f"expected (1, 24, {expected_tokens}, H/16, W/16)"
-            )
+        video_latent, _ = chunked_encode.encode_video_file(
+            video_path,
+            start_frame=0,
+            frame_count=visible,
+            grid_frames=grid_frames,
+            width=width,
+            height=height,
+            vae=vae,
+            prefix_frames=ctx_frames_t,
+            return_frames=False,
+            check_cancel=check_interrupted,
+            error_context="flattened clip",
+        )
         if (
             out_ctx > 0
             and base_video is not None
@@ -5714,26 +5776,18 @@ class H3C_Timeline(io.ComfyNode):
             if plan["needs_audio_vae"]:
                 if audio_vae is None:
                     raise ValueError("H3 Timeline: connect audio_vae to GPU-flatten composited audio")
-                vae_sr = int(getattr(audio_vae, "audio_sample_rate", 32000))
                 wave, wave_sr = flatten_mod._build_flattened_waveform(
                     folder, stack_dir, stack_entry, audio_dir, audio_entry or {}, out_ctx, visible
                 )
                 if wave is None or not wave_sr:
                     wave, wave_sr = stack_wave.float().cpu(), int(stack_sr)
-                if int(wave_sr) != vae_sr:
-                    import comfy.audio
-                    wave = comfy.audio.resample(wave, int(wave_sr), vae_sr)
-                wave = wave[:2] if wave.shape[0] >= 2 else wave.repeat(2, 1)
-                want_samples = timing.sample_at_frame(grid_frames, vae_sr)
-                if wave.shape[1] < want_samples:
-                    wave = torch.nn.functional.pad(wave, (0, want_samples - wave.shape[1]))
-                elif wave.shape[1] > want_samples:
-                    wave = wave[:, :want_samples]
-                audio_latent = audio_vae.encode(wave.unsqueeze(0).movedim(1, -1))[:1]
-                if audio_latent.shape[-1] < expected_ticks:
-                    audio_latent = torch.nn.functional.pad(audio_latent, (0, expected_ticks - audio_latent.shape[-1]))
-                elif audio_latent.shape[-1] > expected_ticks:
-                    audio_latent = audio_latent[..., :expected_ticks]
+                audio_latent = chunked_encode.encode_audio_chunked(
+                    audio_vae,
+                    wave,
+                    int(wave_sr),
+                    grid_frames,
+                    check_cancel=check_interrupted,
+                )
                 if (
                     out_ctx > 0
                     and incoming_audio_intact
