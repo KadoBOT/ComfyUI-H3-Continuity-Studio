@@ -456,7 +456,7 @@ class ImportedVideosIntegrationTests(unittest.TestCase):
         self.assertEqual(tl_120.import_name[0], "")
         self.assertEqual(tl_120.patches[0], [])
 
-        # 600f imported clip exceeds 362f H3 cap -> blocked with clear message.
+        # 600f imported clip (363..991 grid frames) is eligible for GPU Flatten on a standard 362f timeline.
         manifest_600 = {
             "name": "seq_600",
             "segments": [{**imp_entry, "frames": 600, "played": 600}],
@@ -476,31 +476,63 @@ class ImportedVideosIntegrationTests(unittest.TestCase):
                 }
             ],
         }))
+        self.assertEqual(tl_600.max_frames, 362)
         elig_600 = patches.check_flatten_eligibility(tl_600, 0, "", manifest_600)
-        self.assertTrue(elig_600.blocked)
+        self.assertFalse(elig_600.blocked)
         self.assertEqual(elig_600.mode, "gpu")
-        self.assertIn("362", elig_600.reason)
-        self.assertTrue("split" in elig_600.reason.lower() or "trim" in elig_600.reason.lower())
+        plan_600 = flatten.build_gpu_flatten_plan("", tl_600, manifest_600, 0)
+        self.assertEqual(plan_600["mode"], "gpu")
+        self.assertEqual(plan_600["visible_frames"], 600)
+        self.assertEqual(plan_600["grid_frames"], 600)
 
-        # Trimming the 600f clip down to 200 visible frames (<= 362) unblocks Tier 2 GPU flatten.
-        tl_600_trimmed = rules.parse(json.dumps({
+        # 1200f imported clip exceeds the unified 991-frame GPU Flatten cap -> blocked with clear message.
+        manifest_1200 = {
+            "name": "seq_1200",
+            "segments": [{**imp_entry, "frames": 1200, "played": 1200}],
+        }
+        tl_1200 = rules.parse(json.dumps({
+            "version": 1,
+            "requires": ["imported-videos-1"],
+            "boxes": [
+                {
+                    "id": "imp1",
+                    "frames": 1200,
+                    "exact": True,
+                    "cut": True,
+                    "imported": True,
+                    "import_name": "very_long.mov",
+                    "prompt": "",
+                }
+            ],
+        }))
+        elig_1200 = patches.check_flatten_eligibility(tl_1200, 0, "", manifest_1200)
+        self.assertTrue(elig_1200.blocked)
+        self.assertEqual(elig_1200.mode, "gpu")
+        self.assertIn("991", elig_1200.reason)
+        self.assertTrue("split" in elig_1200.reason.lower() or "trim" in elig_1200.reason.lower())
+        with self.assertRaises(ValueError) as ctx_1200:
+            flatten.build_gpu_flatten_plan("", tl_1200, manifest_1200, 0)
+        self.assertIn("991", str(ctx_1200.exception))
+
+        # Trimming the 1200f clip down to 600 visible frames (<= 991) unblocks Tier 2 GPU flatten.
+        tl_1200_trimmed = rules.parse(json.dumps({
             "version": 1,
             "requires": ["imported-videos-1", "clip-edits-1"],
             "boxes": [
                 {
                     "id": "imp1",
-                    "frames": 600,
+                    "frames": 1200,
                     "exact": True,
                     "cut": True,
                     "imported": True,
-                    "import_name": "long.mov",
+                    "import_name": "very_long.mov",
                     "prompt": "",
                     "trim_in": 100,
-                    "trim_out": 300,
+                    "trim_out": 700,
                 }
             ],
         }))
-        elig_trimmed = patches.check_flatten_eligibility(tl_600_trimmed, 0, "", manifest_600)
+        elig_trimmed = patches.check_flatten_eligibility(tl_1200_trimmed, 0, "", manifest_1200)
         self.assertFalse(elig_trimmed.blocked)
         self.assertEqual(elig_trimmed.mode, "gpu")
 

@@ -522,6 +522,9 @@ class M2FixStillFrameTests(unittest.TestCase):
             def get(self, path):
                 return lambda fn: fn
 
+            def put(self, path):
+                return lambda fn: fn
+
             def delete(self, path):
                 return lambda fn: fn
 
