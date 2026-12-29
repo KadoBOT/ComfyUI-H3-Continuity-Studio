@@ -1,16 +1,16 @@
-import {ReferenceClient,applyReferenceApproval,applyReferenceApprovals,requiredAssets,preparationOf} from './h3c_reference_preparation.mjs?v=3d7694e09ca5';
+import {ReferenceClient,applyReferenceApproval,applyReferenceApprovals,requiredAssets,preparationOf} from './h3c_reference_preparation.mjs?v=8cc3a0ac892c';
 // Mounts the H3 Timeline face on H3C_Timeline nodes, edits the Timeline in the Studio, and keeps its status in sync
 // with the server. Browsers may cache the .mjs helpers, so their ?v= tags come from node tools/module_versions.mjs --write.
-import { freshProject } from './h3c_new_project.mjs?v=1d63104bae92';
+import { freshProject } from './h3c_new_project.mjs?v=9caac542b2af';
 import { app } from '../../scripts/app.js';
-import {syncImageOutputs,compileImageOutputs} from './h3c_timeline_images.mjs?v=4074e13667b8';
+import {syncImageOutputs,compileImageOutputs} from './h3c_timeline_images.mjs?v=3d43629efda7';
 import { api } from '../../scripts/api.js';
 import {
   ProjectStoreClient,
   bindPersistenceUnloadGuard,
   formatPersistenceError,
   isProjectNotFoundError,
-} from './h3c_project_store.mjs?v=b6732e6e94ab';
+} from './h3c_project_store.mjs?v=7d254d7b0e4e';
 import { generateProjectId, bindProjectState, switchTimelineProject, createTimelineProject, shouldSyncProjectEvent, syncExternalProjectUpdate, sameExternalProjectState, canonicalJson, createExternalSyncNotifier, isBlankProjectDraft, isMatchableWorkflowSequence, handleCurrentProjectRemoved, resolveUnboundWorkflowProject, flushActiveEdits, resetEditorForProject } from './h3c_project_switch.mjs?v=e3bf5f286cd8';
 import { StoryClient } from './h3c_story_client.mjs?v=04c9216e258e';
 import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
@@ -32,26 +32,26 @@ import {
   pauseBatch as pauseServerBatch,
   resumeBatch as resumeServerBatch,
   stopScopedRuns,
-} from './h3c_batch_client.mjs?v=f49f78d53758';
+} from './h3c_batch_client.mjs?v=bf81bdbac91e';
 import { DEFAULT_AHEAD, QueueFeed, feedNote, lookupRunState, lookupRunStates, queueAhead } from './h3c_queue_feed.mjs?v=e716477f6f11';
 import { ContinuousExportClient, parsePreflightResponse } from './h3c_continuous_export_client.mjs?v=b80a051ff4b3';
-import { studio } from './h3c_studio.mjs?v=11cf6788bc8e';
-import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=a99323f938c9';
+import { studio } from './h3c_studio.mjs?v=b5909520e5a1';
+import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=b67dc2463ba1';
 import { optionalSocketsExpanded, resolveTriggerWords, revealOptionalSocket as revealOptionalSocketOnNode, setOptionalSocketsExpanded, syncOptionalSockets } from './h3c_timeline_sockets.mjs?v=710043208cf0';
-import { unwiredSocketError } from './h3c_copy.mjs?v=fd024fecd04d';
-import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=13d17b8e46d6';
-import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=de16d7bd1bcb';
-import {referenceImageFile} from './h3c_reference_sources.mjs?v=f4e95b0ca235';
-import { pictureRefs } from './h3c_pictures.mjs?v=f003bd5cbff8';
-import { voiceRefs } from './h3c_voices.mjs?v=da6cc4d3a969';
+import { formatUserError, sendLibraryRequest, unwiredSocketError } from './h3c_copy.mjs?v=241e5d5ec826';
+import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=9c2a42ce0fc2';
+import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=2c73e7095394';
+import {referenceImageFile} from './h3c_reference_sources.mjs?v=ecd41c2bb2e6';
+import { pictureRefs } from './h3c_pictures.mjs?v=94dd5e8efce2';
+import { voiceRefs } from './h3c_voices.mjs?v=e050236f6a84';
 import {captureRecipe,captureTimelineId,captureStillBody,stillTimelineBody,recipeControls,StillClient,isolateVideoPrompt,videoOutputs,hasVideoOutput as compiledVideoOutput,graphWiring} from './h3c_stills.mjs?v=827b2c80533c';
-import {StillBatchClient} from './h3c_still_batch.mjs?v=18f6d5de9a99';
-import {boundarySnapshot} from './h3c_frame_images.mjs?v=60485dec4ba1';
+import {StillBatchClient} from './h3c_still_batch.mjs?v=3faaea0d0aa4';
+import {boundarySnapshot} from './h3c_frame_images.mjs?v=c4081bb8b9bc';
 import {stillPromptSource,sameStillPromptSource} from './h3c_still_prompt_preparation.mjs?v=6f6bd1871633';
-import { TakesClient, reconcileMissingNote } from './h3c_takes.mjs?v=dd9085f5be11';
+import { TakesClient, reconcileMissingNote } from './h3c_takes.mjs?v=4def6c75a53f';
 import {ProjectSession, cloneJSON, forkProject, parseJSON, projectErrorMessage, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
-import {registerProjectAssets} from './h3c_project_assets.mjs?v=4b6dc576772a';
-import {TimelineHistory, activeTakesDiff, dropReceipts, withLiveReceipts} from './h3c_history.mjs?v=3046854160a6';
+import {registerProjectAssets} from './h3c_project_assets.mjs?v=61c29d668218';
+import {TimelineHistory, activeTakesDiff, dropReceipts, withLiveReceipts} from './h3c_history.mjs?v=3f481134f879';
 import {confirmRegeneration} from './h3c_regeneration.mjs?v=66a6c378db9f';
 import {openConfirmDialog} from './h3c_confirm_dialog.mjs?v=231117165f68';
 import {findClipLoraRouter, compiledClipLoraRouter, wireClipLoraRouterGraph} from './h3c_lora_router.mjs?v=14c83c3c45f9';
@@ -512,7 +512,7 @@ export class TimelineHost {
             directOnly:true,
           });
         }catch(error){
-          const msg=`Could not interrupt still: ${error?.message??error}`;
+          const msg=`Could not interrupt still: ${formatUserError(error, 'Try again.')}`;
           const shown=studio();
           if(shown.host===this&&!shown.root?.hidden&&typeof shown.showErrorNotice==='function'){
             if(this._stillInterruptFeedMessage&&this.feedMessage===this._stillInterruptFeedMessage){
@@ -864,7 +864,7 @@ export class TimelineHost {
       this._refreshBatchUi();
       return updated;
     } catch (error) {
-      this.feedMessage = `Could not pause batch: ${error?.message ?? error}`;
+      this.feedMessage = `Could not pause batch: ${formatUserError(error, 'Try again.')}`;
       this.showProgress();
       this.syncServerBatch().catch(() => {});
       throw error;
@@ -882,7 +882,7 @@ export class TimelineHost {
       this._refreshBatchUi();
       return updated;
     } catch (error) {
-      this.feedMessage = `Could not ${skipFailed ? 'skip failed step' : 'resume batch'}: ${error?.message ?? error}`;
+      this.feedMessage = `Could not ${skipFailed ? 'skip failed step' : 'resume batch'}: ${formatUserError(error, 'Try again.')}`;
       this.showProgress();
       this.syncServerBatch().catch(() => {});
       throw error;
@@ -931,7 +931,7 @@ export class TimelineHost {
       if (this.lastEndedPromptId == null) {
         this.lastEndedPromptId = prevEndedPromptId;
       }
-      this.feedMessage = `Could not retry render: ${error?.message ?? error}`;
+      this.feedMessage = `Could not retry render: ${formatUserError(error, 'Try again.')}`;
       this.showProgress();
       throw error;
     }
@@ -975,7 +975,7 @@ export class TimelineHost {
         titleOf: (nodeId) => this.titleOf(nodeId),
       });
     } catch (error) {
-      const unavailable = createUnavailablePreflight(error?.message ?? String(error));
+      const unavailable = createUnavailablePreflight(formatUserError(error, 'Could not run model preflight check.'));
       this._setModelPreflight(unavailable, pendingAction);
       return unavailable;
     }
@@ -989,7 +989,7 @@ export class TimelineHost {
       try {
         await pendingAction({ skipPreflight: true });
       } catch (error) {
-        this.feedMessage = `Could not queue render: ${error?.message ?? error}`;
+        this.feedMessage = `Could not queue render: ${formatUserError(error, 'Try again.')}`;
         this.showProgress();
         throw error;
       }
@@ -1005,7 +1005,7 @@ export class TimelineHost {
       try {
         return await pendingAction({ skipIfUnavailable: true });
       } catch (error) {
-        this.feedMessage = `Could not queue render: ${error?.message ?? error}`;
+        this.feedMessage = `Could not queue render: ${formatUserError(error, 'Try again.')}`;
         this.showProgress();
         throw error;
       }
@@ -1053,7 +1053,7 @@ export class TimelineHost {
       await this.editor.queue();
       return this.serverBatch;
     } catch (error) {
-      this.feedMessage = `Could not retry batch: ${error?.message ?? error}`;
+      this.feedMessage = `Could not retry batch: ${formatUserError(error, 'Try again.')}`;
       this.showProgress();
       throw error;
     }
@@ -1066,7 +1066,7 @@ export class TimelineHost {
       await this.editor.queue();
       return this.serverBatch;
     } catch (error) {
-      this.feedMessage = `Could not continue batch: ${error?.message ?? error}`;
+      this.feedMessage = `Could not continue batch: ${formatUserError(error, 'Try again.')}`;
       this.showProgress();
       throw error;
     }
@@ -1281,7 +1281,8 @@ export class TimelineHost {
     };
 
     const setPersistenceError = (kind, error) => {
-      const reason = formatPersistenceError(error);
+      const rawReason = formatPersistenceError(error);
+      const reason = formatUserError(error, formatUserError(rawReason)).replace(/\.+$/, '');
       const isLoad = kind === 'load';
       const message = isLoad
         ? `Failed to load project: ${reason}.`
@@ -1848,21 +1849,7 @@ export class TimelineHost {
   }
 
   async libraryRequest(path, body) {
-    const init = body === undefined
-      ? {method: 'GET'}
-      : {method: 'POST', headers: {'Content-Type': 'application/json'}, body: stringifyJSON(body)};
-    const response = await api.fetchApi(path, init);
-    const raw = typeof response.text === 'function' ? await response.text() : '';
-    let data = null;
-    if (raw) {
-      try { data = parseJSON(raw); } catch { data = null; }
-    } else if (typeof response.json === 'function') {
-      data = await response.json();
-    }
-    if (!response.ok) {
-      throw new Error(data?.error || raw || `HTTP ${response.status}`);
-    }
-    return data ?? {ok: true};
+    return sendLibraryRequest(api.fetchApi.bind(api), path, body, {parseJSON, stringifyJSON});
   }
 
   async handleCurrentProjectRemoved(ids, action) {
@@ -2115,7 +2102,13 @@ export class TimelineHost {
       if (cleanTitle || starterTemplateId) {
         this.saved.changed();
         try { await this.saved.flush({ifDirty: true}); }
-        catch (error) { throw new Error(`The Timeline was reset, but is not saved yet: ${error?.message ?? error}`); }
+        catch (error) {
+          const detail = formatUserError(error, 'Could not save the new project yet.');
+          const postResetError = new Error(`The Timeline was reset, but is not saved yet: ${detail}`);
+          postResetError.postResetSaveFailure = true;
+          postResetError.cause = error;
+          throw postResetError;
+        }
       } else {
         this._projectStatus?.(this.isAutosaveEnabled() ? '' : AUTOSAVE_OFF);
       }
@@ -2566,9 +2559,10 @@ export class TimelineHost {
         directOnly,
       });
     } catch (error) {
+      const detail = formatUserError(error, 'Try again.');
       this.feedMessage = cancellingBatch
-        ? `Could not cancel batch: ${error?.message ?? error}`
-        : `Could not stop render: ${error?.message ?? error}`;
+        ? `Could not cancel batch: ${detail}`
+        : `Could not stop render: ${detail}`;
       this.showProgress();
       if (cancellingBatch) this.syncServerBatch().catch(() => {});
       throw error;
@@ -4376,7 +4370,7 @@ export class TimelineHost {
         return status;
       } catch (error) {
         if (controller.signal.aborted || error?.name === 'AbortError') return null;
-        show({ ok: false, error: `Status unavailable: ${error?.message ?? error}` });
+        show({ ok: false, error: `Status unavailable: ${formatUserError(error, 'Try again.')}` });
         const retryDelay = entry.request === this.request && !this.removed ? statusRetryDelay(this.statusRetries) : null;
         if (retryDelay != null) {
           this.statusRetries += 1;
@@ -4495,7 +4489,7 @@ export class TimelineHost {
       }
       return status;
     } catch (error) {
-      const message = `Video build failed: ${error?.message ?? error}`;
+      const message = `Video build failed: ${formatUserError(error, 'Try again.')}`;
       if (!this.removed && request === this.request && unchanged()) {
         const current = this.editor.status;
         if (current?.ok) {
@@ -4520,7 +4514,7 @@ export class TimelineHost {
       });
       return await response.json();
     } catch (error) {
-      return {ok: false, error: `Stem export failed: ${error?.message ?? error}`};
+      return {ok: false, error: `Stem export failed: ${formatUserError(error, 'Try again.')}`};
     }
   }
 
@@ -4537,7 +4531,7 @@ export class TimelineHost {
       });
       return await response.json();
     } catch (error) {
-      return {ok: false, error: `Interchange export failed: ${error?.message ?? error}`};
+      return {ok: false, error: `Interchange export failed: ${formatUserError(error, 'Try again.')}`};
     }
   }
 
@@ -4554,7 +4548,7 @@ export class TimelineHost {
       });
       return await response.json();
     } catch (error) {
-      return {ok: false, error: `Subtitle export failed: ${error?.message ?? error}`};
+      return {ok: false, error: `Subtitle export failed: ${formatUserError(error, 'Try again.')}`};
     }
   }
 
@@ -4923,7 +4917,7 @@ app.registerExtension({
             const box = document.createElement('div');
             box.className = 'h3ct-face';
             box.style.cssText = 'padding:6px 8px;color:#ff8a80;font:12px/1.4 system-ui,sans-serif;';
-            box.textContent = `Timeline failed to initialize (workflow loaded safely): ${error?.message ?? error}`;
+            box.textContent = `Timeline failed to initialize (workflow loaded safely): ${formatUserError(error)}`;
             const fallback = this.addDOMWidget('h3c_timeline_error', 'custom', box, {serialize: false, hideOnZoom: false});
             if (fallback) {
               fallback.serialize = false;

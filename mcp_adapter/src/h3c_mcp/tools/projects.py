@@ -197,6 +197,7 @@ class ProjectTools(ToolGroup):
         excluded_tags: list[str] | None = None,
         active_only: bool = False,
         continuation_only: bool = False,
+        include_lineage_parents: bool = True,
         include_kinds: list[Literal['box', 'bridge', 'layer', 'patch']] | None = None,
         include_partial_patches: bool = False,
         include_video: bool = True,
@@ -209,7 +210,7 @@ class ProjectTools(ToolGroup):
         test_fraction: Annotated[float, Field(ge=0.0, le=0.5)] = 0.25,
         split_seed: int = 42,
     ) -> dict[str, Any]:
-        """Export a curated training dataset bundle for one project (`project_id`) or a multi-project corpus (`project_ids` or `folder`). Set `dry_run=True` to preview counts, splits, and skip reasons without writing files."""
+        """Export a curated training dataset bundle for one project (`project_id`) or a multi-project corpus (`project_ids` or `folder`). Automatically includes missing immediate `carried_from` parent clips as context-only `lineage_parent` records when `include_lineage_parents=True` (default). Set `dry_run=True` to preview counts, splits, and skip reasons without writing files."""
         provided = sum(
             1 for flag in (project_id is not None, project_ids is not None, folder is not None) if flag
         )
@@ -222,6 +223,7 @@ class ProjectTools(ToolGroup):
             'min_rating': min_rating,
             'active_only': active_only,
             'continuation_only': continuation_only,
+            'include_lineage_parents': include_lineage_parents,
             'include_partial_patches': include_partial_patches,
             'include_video': include_video,
             'include_overlap': include_overlap,

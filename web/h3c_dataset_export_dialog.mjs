@@ -4,7 +4,7 @@ import {ensureFocusStyle} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=ef6afd558258';
 import {createLiveAnnouncer} from './h3c_a11y.mjs?v=86429c164546';
 import {openAccessibleModalDialog} from './h3c_focus_trap.mjs?v=b350e23a78be';
-import {DATASET_EXPORT_COPY, formatUserError} from './h3c_copy.mjs?v=fd024fecd04d';
+import {DATASET_EXPORT_COPY, formatUserError} from './h3c_copy.mjs?v=241e5d5ec826';
 
 let nextDatasetDialogId = 0;
 const STYLE_ID = 'h3c-dataset-export-dialog-style';
@@ -102,6 +102,8 @@ const CSS = `
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px;
   word-break: break-all; color: #f0f3f8;
 }
+.h3cd-result-pairs { font-size: 12px; color: inherit; }
+.h3cd-result-pairs[data-has-orphans="true"] { color: #f8e2b5; }
 .h3cd-result-splits { font-size: 12px; color: #c5ccd8; }
 .h3cd-skipped-projects {
   margin-top: 2px; padding: 8px 10px; border-radius: 5px; font-size: 12px;
@@ -567,6 +569,9 @@ export class DatasetExportDialog {
         const isPreview = dryRun || Boolean(res?.dry_run);
         const exported = res?.sample_count ?? 0;
         const skipped = res?.skipped_count ?? 0;
+        const lineageParents = Number(res?.lineage_parent_count ?? 0);
+        const verifiedPairs = Number(res?.verified_pair_count ?? 0);
+        const orphaned = Number(res?.orphaned_continuation_count ?? 0);
         const dest = res?.output_dir ?? '';
         resultBox.hidden = false;
         resultBox.removeAttribute('data-error');
@@ -582,6 +587,24 @@ export class DatasetExportDialog {
         resultBox.append(
           el('div', null, summaryText),
         );
+        const hasPairCounts =
+          res?.verified_pair_count !== undefined
+          || res?.lineage_parent_count !== undefined
+          || res?.orphaned_continuation_count !== undefined;
+        let pairSummaryText = '';
+        if (hasPairCounts && (verifiedPairs > 0 || lineageParents > 0 || orphaned > 0)) {
+          const parts = [`${verifiedPairs} verified ${verifiedPairs === 1 ? 'pair' : 'pairs'}`];
+          if (lineageParents > 0) {
+            parts.push(`${lineageParents} parent ${lineageParents === 1 ? 'clip' : 'clips'} included for pairs`);
+          }
+          if (orphaned > 0) {
+            parts.push(`${orphaned} ${orphaned === 1 ? 'continuation' : 'continuations'} missing parent clip`);
+          }
+          pairSummaryText = `${parts.join(' · ')}.`;
+          const pairsEl = el('div', 'h3cd-result-pairs', pairSummaryText);
+          if (orphaned > 0) pairsEl.setAttribute('data-has-orphans', 'true');
+          resultBox.append(pairsEl);
+        }
         if (dest) {
           resultBox.append(el('div', 'h3cd-result-path', isPreview ? `Target folder: ${dest}` : dest));
         }
@@ -594,7 +617,10 @@ export class DatasetExportDialog {
           resultBox.append(el('div', 'h3cd-result-splits', splitText));
         }
         renderSkipDiagnostics(res);
-        this.announcer?.announce(summaryText, {politeness: 'polite'});
+        this.announcer?.announce(
+          pairSummaryText ? `${summaryText} ${pairSummaryText}` : summaryText,
+          {politeness: 'polite'},
+        );
         if (!isPreview) {
           onSuccess?.(res);
         }

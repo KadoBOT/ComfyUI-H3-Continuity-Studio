@@ -7,12 +7,12 @@ Open the **Story** tab in Studio's centre workspace (`Brief | Outline | Continui
 
 ## Choose an AI source
 
-Inside **Story → Brief → AI Backend & Settings**, pick **Auto** (prefers a wired ComfyUI node, otherwise falls back to the HTTP endpoint), **ComfyUI Generate Text node**, or **OpenAI-compatible API endpoint**:
+Inside **Story → Brief → AI Provider & Settings**, pick **Auto** (prefers a wired ComfyUI node, otherwise falls back to the external AI service), **ComfyUI Generate Text node**, or **External AI service**:
 
 | Source | How it works |
 | --- | --- |
 | **ComfyUI Generate Text node** *(default when wired)* | Connect ComfyUI's native **Generate Text** (`TextGenerateV2`, legacy `TextGenerate`, or any `STRING`-output LLM node) directly to `H3C_Timeline.text_generator` — zero `H3C_Story` node needed. See the ready-to-run workflow `examples/h3c_timeline_generate_text_editing.json`. |
-| **OpenAI-compatible API endpoint** | Calls any OpenAI-compatible `/v1` endpoint (such as LM Studio, Ollama, or a cloud provider) with your configured **API URL**, **Model**, **Send pictures**, and **Thinking** effort (**Off**, **Minimal**, **Low**, **Medium**, **High**, **XHigh**, **Max**) options. **API keys** are stored per host on the ComfyUI server, never inside workflows. |
+| **External AI service** | Calls any OpenAI-compatible `/v1` endpoint (such as LM Studio, Ollama, or a cloud provider) with your configured **API URL**, **Model**, **Send pictures**, and **Thinking** effort (**Off**, **Minimal**, **Low**, **Medium**, **High**, **XHigh**, **Max**) options. **API keys** are stored per host on the ComfyUI server, never inside workflows. |
 
 !!! warning "MiniMax H3's CLIP cannot generate text"
     MiniMax H3's CLIP is truncated at layer 50 and has no language-model head, so it cannot generate text. When using **ComfyUI Generate Text node**, load a separate generative CLIP (such as **Qwen 3.5**, **Gemma 4**, or **Qwen3-VL**) into `CLIPLoader` and connect it to **Generate Text**, then wire **Generate Text** to `H3C_Timeline.text_generator`. Because `text_generator` is lazy, video renders never trigger text generation.
@@ -25,7 +25,7 @@ When you use **AI Assist** on a marked `[In, Out]` chunk, **Revise clip with AI*
 - **Gemma 4** *(non-31B)*: sends video + audio (`videos.video1` and `audios.audio1`, 30 s audio cap), burning any drawn Stage visual boxes onto video frames.
 - **Qwen3-VL**, **Gemma 4 31B**, unknown CLIP, API LLM nodes, or **HTTP endpoint**: extracts PNG keyframes (prioritizing user-authored box keyframes plus boundary context and burning `#N` labels) so vision models never silently drop unsupported video/audio sockets. Explicitly choosing **Video** or **Video+Audio** on an HTTP endpoint sends a compact 8 fps silent H.264 MP4 and falls back automatically to annotated PNG keyframes if the server rejects `video_url` payloads.
 
-Set **Chunk AI media mode** (**Auto**, **Video+Audio**, **Video**, or **Keyframes**) in **AI Backend & Settings** (or override per patch in the Patch Inspector's **Vision input** selector, or per clip inside **Revise clip with AI**). See [Standalone `Generate Text` and multimodal AI Assist](../build/video-editing.md#standalone-generate-text-and-multimodal-ai-assist) and [Unblocked Insertion Bridges and AI Draft Bridge](../build/video-editing.md#unblocked-insertion-bridges-and-ai-draft-bridge).
+Set **Chunk AI media mode** (**Auto**, **Video+Audio**, **Video**, or **Keyframes**) in **AI Provider & Settings** (or override per patch in the Patch Inspector's **Vision input** selector, or per clip inside **Revise clip with AI**). See [Standalone `Generate Text` and multimodal AI Assist](../build/video-editing.md#standalone-generate-text-and-multimodal-ai-assist) and [Unblocked Insertion Bridges and AI Draft Bridge](../build/video-editing.md#unblocked-insertion-bridges-and-ai-draft-bridge).
 
 ## Write a full story or plan an outline
 

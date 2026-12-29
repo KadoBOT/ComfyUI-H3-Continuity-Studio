@@ -5,8 +5,9 @@ import {ensureFocusStyle} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=ef6afd558258';
 import {bindMenuPopover, bindTablist} from './h3c_a11y.mjs?v=86429c164546';
 import {createModalFocusManager, openAccessibleModalDialog} from './h3c_focus_trap.mjs?v=b350e23a78be';
-import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=34ce26e1fe9b';
-import {createAsyncLock, runAsyncAction} from './h3c_async.mjs?v=9ef6072a2be3';
+import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=fd0fa3ab38e1';
+import {formatUserError} from './h3c_copy.mjs?v=241e5d5ec826';
+import {createAsyncLock, runAsyncAction} from './h3c_async.mjs?v=5b1654c7de19';
 
 let nextLibraryId = 0;
 
@@ -1081,7 +1082,7 @@ export class LibraryManager {
         if (this.isOpen) this.close();
       } catch (error) {
         if (this._destroyed || sessionSeq !== this._sessionSeq) return;
-        this.showStatus(error?.message ?? String(error), true, {
+        this.showStatus(error, true, {
           onRetry: () => this.createProject(null, folder),
         });
       }
@@ -1113,8 +1114,11 @@ export class LibraryManager {
 
   showStatus(message, isError = false, options = null) {
     const onRetry = typeof options === 'function' ? options : (options?.onRetry ?? null);
-    this.statusMessage = message || '';
+    const fallback = (options && typeof options === 'object' && options.fallback) || undefined;
     this.statusIsError = Boolean(isError);
+    this.statusMessage = message
+      ? (this.statusIsError ? formatUserError(message, fallback) : String(message))
+      : '';
     this._statusIsLoadError = Boolean(isError && options && typeof options === 'object' && options.isLoadError);
     this.statusBanner.hidden = !this.statusMessage;
     this.statusBanner.classList.toggle('h3cl-banner-error', this.statusIsError);
@@ -1294,7 +1298,7 @@ export class LibraryManager {
           }
         } catch (error) {
           if (this._destroyed || sessionSeq !== this._sessionSeq) return;
-          this.showStatus(error?.message ?? String(error), true);
+          this.showStatus(error, true);
         }
       });
     };
@@ -1398,7 +1402,7 @@ export class LibraryManager {
             succeeded = true;
           } catch (error) {
             if (this._destroyed || sessionSeq !== this._sessionSeq) return;
-            this.showStatus(error?.message ?? String(error), true);
+            this.showStatus(error, true);
           }
         });
       });
@@ -1587,9 +1591,9 @@ export class LibraryManager {
       if (!this._destroyed && seq === this.requestSeq && sessionSeq === this._sessionSeq) {
         this.loading = false;
         this.folderLoading = null;
-        const message = error?.message ?? String(error);
+        const message = formatUserError(error, 'Could not load projects.');
         this.loadError = message;
-        this.showStatus(message, true, {onRetry: () => this.refresh(), isLoadError: true});
+        this.showStatus(error, true, {onRetry: () => this.refresh(), isLoadError: true, fallback: 'Could not load projects.'});
         this.renderList();
       }
       return null;
@@ -1604,7 +1608,7 @@ export class LibraryManager {
   _renderInlineError(message) {
     const wrap = el('div', 'h3cl-empty h3cl-empty-error');
     wrap.setAttribute('role', 'alert');
-    wrap.append(el('div', 'h3cl-empty-error-msg', message || 'Could not load projects.'));
+    wrap.append(el('div', 'h3cl-empty-error-msg', formatUserError(message, 'Could not load projects.')));
     const retryBtn = makeButton('Retry', 'h3cl-btn h3cl-retry-btn', async () => {
       const shouldRestoreFocus = typeof document !== 'undefined' && document.activeElement === retryBtn;
       const sessionSeq = this._sessionSeq;
@@ -2167,7 +2171,7 @@ export class LibraryManager {
         if (this.isOpen) this.close();
       } catch (error) {
         if (this._destroyed || sessionSeq !== this._sessionSeq) return;
-        this.showStatus(error?.message ?? String(error), true, {
+        this.showStatus(error, true, {
           onRetry: () => {
             const current = this.projects.find((p) => p.id === project.id);
             if (!current || this.view === 'trash' || current.trashed_at != null || !this.canOpen()) {
@@ -2197,7 +2201,7 @@ export class LibraryManager {
         project.pinned = !nextPinned;
         if (this._destroyed || sessionSeq !== this._sessionSeq) return;
         this.renderList();
-        this.showStatus(error?.message ?? String(error), true);
+        this.showStatus(error, true);
       }
     });
   }
@@ -2228,7 +2232,7 @@ export class LibraryManager {
         if (this._destroyed || sessionSeq !== this._sessionSeq) return;
         this.renamingId = null;
         this.renderList();
-        this.showStatus(error?.message ?? String(error), true);
+        this.showStatus(error, true);
       }
     });
   }
@@ -2244,7 +2248,7 @@ export class LibraryManager {
         await this.refresh();
       } catch (error) {
         if (this._destroyed || sessionSeq !== this._sessionSeq) return;
-        this.showStatus(error?.message ?? String(error), true);
+        this.showStatus(error, true);
       }
     });
   }
@@ -2272,7 +2276,7 @@ export class LibraryManager {
         succeeded = true;
       } catch (error) {
         if (this._destroyed || sessionSeq !== this._sessionSeq) return;
-        this.showStatus(error?.message ?? String(error), true);
+        this.showStatus(error, true);
       }
     });
     if (
@@ -2310,7 +2314,7 @@ export class LibraryManager {
         succeeded = true;
       } catch (error) {
         if (this._destroyed || sessionSeq !== this._sessionSeq) return;
-        this.showStatus(error?.message ?? String(error), true);
+        this.showStatus(error, true);
       }
     });
     if (
@@ -2354,7 +2358,7 @@ export class LibraryManager {
         succeeded = true;
       } catch (error) {
         if (this._destroyed || sessionSeq !== this._sessionSeq) return;
-        this.showStatus(error?.message ?? String(error), true);
+        this.showStatus(error, true);
       }
     });
     if (
@@ -2381,7 +2385,7 @@ export class LibraryManager {
         await this.refresh();
       } catch (error) {
         if (this._destroyed || sessionSeq !== this._sessionSeq) return;
-        this.showStatus(error?.message ?? String(error), true);
+        this.showStatus(error, true);
       }
     });
   }
@@ -2404,7 +2408,7 @@ export class LibraryManager {
         await this.refresh();
       } catch (error) {
         if (this._destroyed || sessionSeq !== this._sessionSeq) return;
-        this.showStatus(error?.message ?? String(error), true);
+        this.showStatus(error, true);
       }
     };
     if (!useLock && !button) return run();
@@ -2452,7 +2456,7 @@ export class LibraryManager {
         await this.refresh();
       } catch (error) {
         if (this._destroyed || sessionSeq !== this._sessionSeq) return;
-        this.showStatus(error?.message ?? String(error), true);
+        this.showStatus(error, true);
       }
     };
     if (!useLock && !button) return run();
