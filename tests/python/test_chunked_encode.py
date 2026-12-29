@@ -588,8 +588,23 @@ class ChunkedEncodeTests(unittest.TestCase):
         self.assertEqual(flatten.MAX_GPU_FLATTEN_FRAMES, rules.LONG_MAX_FRAMES)
         self.assertEqual(flatten.MAX_GPU_FLATTEN_FRAMES, 991)
 
-        tl_ok = SimpleNamespace(boxes=[SimpleNamespace(id="clip_ok")])
-        tl_over = SimpleNamespace(boxes=[SimpleNamespace(id="clip_over")])
+        def _make_tl(clip_id: str, frames: int):
+            return SimpleNamespace(
+                boxes=[SimpleNamespace(id=clip_id, frames=frames)],
+                exact=[True],
+                imported=[False],
+                freeze=[None],
+                trim_in=[0],
+                trim_out=[None],
+                source_take=[None],
+                audio_source_take=[None],
+                patches=[[]],
+                switches={},
+                cuts=[True],
+            )
+
+        tl_ok = _make_tl("clip_ok", 991)
+        tl_over = _make_tl("clip_over", 992)
         elig = SimpleNamespace(blocked=False, mode="gpu", reason="fade present", needs_audio_vae=True)
 
         with mock.patch.object(flatten.patches, "check_flatten_eligibility", return_value=elig):

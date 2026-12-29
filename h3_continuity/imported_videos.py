@@ -1062,6 +1062,7 @@ def resolve_audio_patch_latents(
     in_frame: int,
     out_frame: int,
     max_frames: int,
+    carry_audio: bool = True,
 ):
     """Resolve `(run_video, run_audio, AudioPatchWindow, from_cache)` for an Arm D `ai_audio_only` patch on an imported clip."""
     from . import patches
@@ -1076,10 +1077,12 @@ def resolve_audio_patch_latents(
             video, audio, grid_frames = cached
             from_cache = True
         else:
+            has_audio = bool(base_entry.get("audio_sample_rate")) and store.load_waveform(base_dir, base_entry) is not None
             video, audio, grid_frames = encode_clip_window(
-                base_dir, base_entry, 0, played, width, height, vae, audio_vae, carry_audio=True,
+                base_dir, base_entry, 0, played, width, height, vae, audio_vae, carry_audio=bool(carry_audio),
             )
-            save_cached_latents(seq_folder, base_entry, width, height, video, audio, grid_frames)
+            if not has_audio or carry_audio:
+                save_cached_latents(seq_folder, base_entry, width, height, video, audio, grid_frames)
             from_cache = False
 
         win = patches.compute_audio_tick_window(
@@ -1118,6 +1121,6 @@ def resolve_audio_patch_latents(
             raise
     video, audio, _ = encode_clip_window(
         base_dir, base_entry, win.output_start_l, win.run_frames, width, height, vae, audio_vae,
-        carry_audio=True,
+        carry_audio=bool(carry_audio),
     )
     return video, audio, win, False
