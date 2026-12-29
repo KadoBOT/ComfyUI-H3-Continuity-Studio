@@ -1,6 +1,6 @@
 import {decorateIcon,icon,setIconLabel} from './h3c_icons.mjs?v=e91c97b6efd3';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=7372258896e8';
-import {TrackEditor} from './h3c_track_editor.mjs?v=f0781a25ac10';
+import {TrackEditor} from './h3c_track_editor.mjs?v=c0c48b629a59';
 import {Pins, SwitchSection} from './h3c_switch_section.mjs?v=04e3bb4043b7';
 import {SceneMapSection} from './h3c_scene_map_panel.mjs?v=4bce5f253f32';
 import * as tracks from './h3c_tracks.mjs?v=2beaad31d4e1';
@@ -27,14 +27,16 @@ import { BridgePanel, CutTransitionPanel, bridgeLine } from './h3c_bridges.mjs?v
 import { DialoguePanel } from './h3c_dialogue.mjs?v=8c679635d48f';
 import { ChainSettings } from './h3c_chain_settings.mjs?v=e72e3cb1aedd';
 import { exportedVideo, joinRegion, videoClock, videoSeconds } from './h3c_partial_video.mjs?v=eb7b336d0590';
-import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=b75d2772d6b0';
+import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=356b597402ba';
 import { drawsSame, replaceChanged, setAccessibleLabel, setText, showImages, syncChildren } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { bindSelectableGroup } from './h3c_a11y.mjs?v=86429c164546';
+import { focusSurface } from './h3c_focus.mjs?v=f52e67a0f441';
 import { attachAccessibleSlider, formatFrameTime, formatTimecode, preserveHandleFocus, syncAccessibleSlider } from './h3c_accessible_handle.mjs?v=ec4a56eec0b8';
 import { formatCastChanges } from './h3c_story_client.mjs?v=55d9da64a690';
 import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=4442a683ee0d';
 import { openBatchRenderDialog } from './h3c_batch_render.mjs?v=ac5559011353';
-import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=0d2a9723b7f8';
+import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=3fc8ce0be918';
+import { TimelineIndex } from './h3c_timeline_index.mjs?v=6af825e06025';
 import { bindPointerDrag, isSnapBypass, resolveSnap, resolveSnapFrame } from './h3c_timeline_interactions.mjs?v=64e0da60bcee';
 import { markCommittedNumberInput } from './h3c_history.mjs?v=1d2e1d039419';
 import { formatTriggerWordsNotice } from './h3c_timeline_sockets.mjs?v=8f12e076c7cb';
@@ -52,7 +54,7 @@ import {
   extractClipAttributes,
   openPasteAttributesDialog,
   selectedBoxIndices,
-} from './h3c_bulk_inspector.mjs?v=15ece6d2c40b';
+} from './h3c_bulk_inspector.mjs?v=7cb007f5240f';
 
 export { MAX_TAKES, H3_MODE_LABELS, describeH3Mode };
 
@@ -485,6 +487,7 @@ const CSS = `
 .h3ct-box.problem { border-color: #e0605a; box-shadow: inset 0 0 0 1px #e0605a; }
 .h3ct-box.warning:not(.problem) { border-color: #d9a04a; }
 .h3ct-box.selected { z-index: 2; outline: 2px solid #7aa2f7; outline-offset: 1px; }
+.h3ct-box.h3ct-dimmed { opacity: 0.28; filter: saturate(0.45); }
 .h3ct-box.multi-selected { z-index: 2; outline: 2px dashed #9dbef1; outline-offset: 1px; }
 .h3ct-box.trimmed-left { border-left: 2px dotted #9dbef1; }
 .h3ct-box.trimmed-right { border-right: 2px dotted #9dbef1; }
@@ -1085,6 +1088,14 @@ export class TimelineEditor {
     this.root.addEventListener('pointerdown', (event) => event.stopPropagation());
     this.root.addEventListener('keydown', (event) => {
       const mod = Boolean(event.ctrlKey || event.metaKey);
+      if (mod && !event.shiftKey && !event.altKey && String(event.key ?? '').toLowerCase() === 'f') {
+        if (this.timelineIndex) {
+          event.preventDefault();
+          event.stopPropagation();
+          this.timelineIndex.focusSearch({ openDrawer: true });
+          return;
+        }
+      }
       if (mod && event.shiftKey && !event.altKey) {
         const key = String(event.key ?? '').toLowerCase();
         const tag = String(event.target?.tagName ?? '').toUpperCase();
@@ -1096,6 +1107,12 @@ export class TimelineEditor {
           else this.pasteAttributes();
           return;
         }
+      }
+      if (event.key === 'Escape' && event.target?.classList?.contains?.('h3cti-search')) {
+        event.preventDefault();
+        event.stopPropagation();
+        event.target.blur?.();
+        return;
       }
       if (!event.ctrlKey && !event.metaKey && !event.altKey) event.stopPropagation();
     });
@@ -1136,7 +1153,8 @@ export class TimelineEditor {
       this.renderStills();
     }, 'h3ct-stills-toggle');
     this.stillsToggleButton.setAttribute('aria-pressed', 'false');
-    head.append(this.summaryEl, el('span', 'h3ct-grow'), this.fullLink, this.fullDownloadLink, this.addButton,
+    this.timelineIndex = new TimelineIndex(this);
+    head.append(this.summaryEl, el('span', 'h3ct-grow'), this.timelineIndex.compactBar, this.fullLink, this.fullDownloadLink, this.addButton,
       this.renderNextButton, this.renderButton, this.stillsToggleButton);
     this.pins = new Pins();
     // What a switch turned off cleared, by pin key, so turning it back on brings it back.
@@ -1805,7 +1823,7 @@ export class TimelineEditor {
     this.castEl = this.cast.root;
     this.expandedTimeline = new ExpandedTimeline(this);
     this.markerPopover = null;
-    this.root.append(head, this.importVideoInput, this.readOnlyEl, this.seamBannerEl, this.feedbackEl, this.referencesEl, this.pictures.root, this.refmodsEl, this.chain.root, this.castEl, this.frameImages.preparation.root, this.stillBatch.root, lane, this.trackEditor.footer, this.hintEl,
+    this.root.append(head, this.importVideoInput, this.readOnlyEl, this.seamBannerEl, this.feedbackEl, this.referencesEl, this.pictures.root, this.refmodsEl, this.chain.root, this.castEl, this.frameImages.preparation.root, this.stillBatch.root, this.timelineIndex.compactDrawerHost, lane, this.trackEditor.footer, this.hintEl,
       this.panelEl);
     this.renderRefmods();
   }
@@ -2058,6 +2076,7 @@ export class TimelineEditor {
     this.card.hide();
     this.cast.destroy();
     this.bridges?.destroy?.();
+    this.timelineIndex?.destroy?.();
     this.expandedTimeline?.destroy?.();
   }
 
@@ -2184,7 +2203,7 @@ export class TimelineEditor {
 
   // The parts the Studio places in its own layout.
   regions() {
-    return {summary: this.summaryEl, add: this.addButton, next: this.renderNextButton, all: this.renderButton, stillsToggle: this.stillsToggleButton,
+    return {summary: this.summaryEl, searchBar: this.timelineIndex?.compactBar ?? null, indexDrawer: this.timelineIndex?.compactDrawerHost ?? null, add: this.addButton, next: this.renderNextButton, all: this.renderButton, stillsToggle: this.stillsToggleButton,
       open: this.fullLink, download: this.fullDownloadLink, feedback: this.feedbackEl, references: this.referencesEl,
       pictures: this.pictures.root, refmods: this.refmodsEl, lane: this.laneEl, expandedLane: this.expandedTimeline.root, laneFooter:this.trackEditor.footer, hint: this.hintEl, readOnly: this.readOnlyEl, seamBanner: this.seamBannerEl, panel: this.panelEl,
       cast: this.castEl, sharedPrompt: this.sharedRoot, clipTakes: this.takes.root, videoPicker: this.videoPickerEl,
@@ -2796,6 +2815,7 @@ export class TimelineEditor {
       if (!this.expandedTimeline?.active) this.renderHead();
       if (this.expandedTimeline?.active) this._castDirty = true;
       else this.cast.render();
+      this.timelineIndex?.render?.({ skipRecompute: true });
     }, { selectionOnly: true });
     this.inspectClip();
   }
@@ -2851,6 +2871,7 @@ export class TimelineEditor {
       if (!this.expandedTimeline?.active) this.renderHead();
       if (this.expandedTimeline?.active) this._castDirty = true;
       else this.cast.render();
+      this.timelineIndex?.render?.({ skipRecompute: true });
     }, { selectionOnly: true });
     this.inspectClip();
   }
@@ -2877,8 +2898,81 @@ export class TimelineEditor {
       if (!this.expandedTimeline?.active) this.renderHead();
       if (this.expandedTimeline?.active) this._castDirty = true;
       else this.cast.render();
+      this.timelineIndex?.render?.({ skipRecompute: true });
     }, { selectionOnly: true });
     this.inspectClip();
+  }
+
+  applyFilterDimming() {
+    const matchSet = this.timelineIndex?.getMatchSet?.() ?? null;
+    for (const item of this.trackEl?.children ?? []) {
+      if (!item.classList?.contains?.('h3ct-box')) continue;
+      const boxId = item.dataset?.boxId ?? '';
+      const dimmed = Boolean(matchSet && boxId && !matchSet.has(boxId));
+      item.classList.toggle('h3ct-dimmed', dimmed);
+      item.dataset.filterMatch = !matchSet ? '' : (dimmed ? '0' : '1');
+    }
+    for (const row of this.trackEditor?.rows?.children ?? []) {
+      for (const child of row.children ?? []) {
+        if (!child.classList?.contains?.('h3ct-track-body')) continue;
+        for (const item of child.children ?? []) {
+          if (!item.classList?.contains?.('h3ct-track-clip')) continue;
+          const boxId = item.dataset?.boxId ?? '';
+          const dimmed = Boolean(matchSet && boxId && !matchSet.has(boxId));
+          item.classList.toggle('h3ct-dimmed', dimmed);
+          item.dataset.filterMatch = !matchSet ? '' : (dimmed ? '0' : '1');
+        }
+      }
+    }
+    this.expandedTimeline?.applyFilterDimming?.();
+  }
+
+  scrollCompactToFrame(frame) {
+    const lane = this.laneEl;
+    if (!lane) return;
+    const span = Math.max(1, this.span ?? this.defaultSpan());
+    const frac = Math.max(0, Math.min(1, (Number(frame) || 0) / span));
+    const scrollW = lane.scrollWidth || 0;
+    const clientW = lane.clientWidth || 0;
+    if (scrollW > clientW && clientW > 0) {
+      lane.scrollLeft = Math.max(0, Math.round(frac * scrollW - clientW * 0.5));
+    }
+  }
+
+  jumpToClip(index) {
+    const box = this.state?.boxes?.[index];
+    if (!box) return;
+    this.select(index);
+    const renderIndex = model.buildAudioIndex(this.state);
+    const startFrame = renderIndex.trackIndex?.startById?.get(box.id) ?? 0;
+    this.seekPlayheadTo(startFrame);
+    if (this.expandedTimeline?.active) {
+      this.expandedTimeline.scrollToClip?.(box.id);
+    } else {
+      this.scrollCompactToFrame(startFrame);
+      let item = [...(this.trackEl?.children ?? [])].find((n) => n.classList?.contains?.('h3ct-box') && n.dataset?.boxId === box.id) ?? null;
+      if (!item) {
+        for (const row of this.trackEditor?.rows?.children ?? []) {
+          for (const child of row.children ?? []) {
+            if (!child.classList?.contains?.('h3ct-track-body')) continue;
+            const found = [...(child.children ?? [])].find((n) => n.classList?.contains?.('h3ct-track-clip') && n.dataset?.boxId === box.id);
+            if (found) { item = found; break; }
+          }
+          if (item) break;
+        }
+      }
+      item?.scrollIntoView?.({ inline: 'center', block: 'nearest' });
+    }
+  }
+
+  jumpToMarker(frame) {
+    const target = Math.max(0, Math.round(Number(frame) || 0));
+    this.seekPlayheadTo(target);
+    if (this.expandedTimeline?.active) {
+      this.expandedTimeline.scrollToFrame?.(target);
+    } else {
+      this.scrollCompactToFrame(target);
+    }
   }
 
   addBox() {
@@ -6099,6 +6193,7 @@ export class TimelineEditor {
     const starts = [];
     const ends = [];
     const described = new Array(this.state.boxes.length);
+    const matchSet = this.timelineIndex?.getMatchSet?.() ?? null;
     this.state.boxes.forEach((box, index) => {
       start = trackIndex.startById.get(box.id) ?? 0;
       const visible = tracks.visibleLength(box);
@@ -6134,11 +6229,15 @@ export class TimelineEditor {
         buttonLabel: `Select Clip ${index + 1}`,
         selected: isSelected,
       });
+      item.dataset.boxId = box.id;
       item.dataset.rendered = isRendered ? '1' : '0';
       item.dataset.imported = isImported ? '1' : '0';
       item.dataset.status = status?.status ?? '';
       item.dataset.loop = !isLoopClosing ? '' : loopInfo?.stale ? 'stale' : (loopInfo && !loopInfo.ready) ? 'warn' : 'on';
+      const isDimmed = Boolean(matchSet && !matchSet.has(box.id));
+      item.dataset.filterMatch = !matchSet ? '' : (isDimmed ? '0' : '1');
       if (status) item.classList.add(status.status);
+      item.classList.toggle('h3ct-dimmed', isDimmed);
       item.classList.toggle('imported', isImported);
       item.classList.toggle('loop-closing', isLoopClosing);
       item.classList.toggle('selected', isSelected);
@@ -6490,6 +6589,7 @@ export class TimelineEditor {
         node.dataset?.bypass ?? '',
         node.dataset?.dropSlot ?? '',
         node.dataset?.tailStart ?? '',
+        node.dataset?.filterMatch ?? '',
       ].join('|'));
     });
     const cache = {connected: connectedObj, connectedSets: connected, renderIndex, described};
@@ -6505,6 +6605,8 @@ export class TimelineEditor {
     if (this.playheadFrame != null) this.schedulePlayheadBoundsSync();
     this.dialogue.render();
     this.chain.render();
+    this.timelineIndex?.render?.({ renderIndex, described });
+    this.applyFilterDimming();
     if (this.expandedTimeline?.active) this.expandedTimeline.render();
   }
 
@@ -7671,6 +7773,11 @@ export class TimelineEditor {
     if (sharedChanged) this.sharedEl.value = this.state.prompt;
     if (sharedChanged || sharedBorrowed) this.sharedMarks.render();
     const isBulk = Boolean(box) && this.selectedIds.size > 1;
+    const bulkRoot = this.bulkInspector?.root ?? null;
+    const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+    const restoreFocusFromBulk = Boolean(
+      !isBulk && box && bulkRoot && !bulkRoot.hidden && activeEl && bulkRoot.contains?.(activeEl),
+    );
     if (this.bulkInspector) this.bulkInspector.root.hidden = !isBulk;
     if (this._panelHeadEl) this._panelHeadEl.hidden = isBulk;
     if (this.panelTabsEl) this.panelTabsEl.hidden = isBulk;
@@ -7686,6 +7793,9 @@ export class TimelineEditor {
     }
     this.setTab(this.activeTab, { flush: false });
     this._markAllTabsDirty();
+    if (restoreFocusFromBulk) {
+      focusSurface(this.panelEl, {preferred: this.tabButtons?.[this.activeTab] ?? null});
+    }
     this.renderVideoPicker();
     if (!box) {
       if (this.expandedTimeline?.active) this.expandedTimeline.render();
