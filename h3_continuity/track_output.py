@@ -629,7 +629,13 @@ def _assemble_rows_audio(folder, parsed, manifest, entries, rows, *, loop_trim=F
         loudness_report=loudness_report,
     )
     slot_audios = (
-        audio_tracks.soundtrack_slot_audios(soundtrack, coverage, loop_wrap=loop_trim, movie_offset=movie_offset)
+        audio_tracks.soundtrack_slot_audios(
+            soundtrack,
+            coverage,
+            loop_wrap=loop_trim,
+            movie_offset=movie_offset,
+            clip_protect=bool(spec.get('audio_clip_protection', True)),
+        )
         if (soundtrack and spec.get('export_stems'))
         else {}
     )

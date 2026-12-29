@@ -954,13 +954,14 @@ def _scale_and_clip_protect(
 ) -> Any:
     """Apply dB gain and optional soft-knee clip protection using vectorized fast paths when available."""
     gain = _db_to_linear(gain_db)
+    is_unity = abs(gain - 1.0) <= 1e-12
     if _is_torch_tensor(waveform):
         t = waveform.detach().float().cpu()
         if t.ndim == 3 and t.shape[0] == 1:
             t = t.squeeze(0)
         if t.ndim == 1:
             t = t.unsqueeze(0)
-        scaled = t * gain
+        scaled = t if is_unity else (t * gain)
         if clip_protect:
             scaled = _apply_clip_protection_tensor(scaled, threshold=threshold, ceiling=ceiling)
         return scaled
@@ -971,12 +972,12 @@ def _scale_and_clip_protect(
             arr = arr[0]
         if arr.ndim == 1:
             arr = arr[np.newaxis, :]
-        scaled = arr * np.float32(gain)
+        scaled = arr if is_unity else (arr * np.float32(gain))
         if clip_protect:
             scaled = _apply_clip_protection_numpy(scaled, threshold=threshold, ceiling=ceiling)
         return scaled
     channels, was_torch = _to_channel_lists(waveform)
-    scaled = [[s * gain for s in ch] for ch in channels]
+    scaled = channels if is_unity else [[s * gain for s in ch] for ch in channels]
     if clip_protect:
         scaled = _apply_clip_protection(scaled, threshold=threshold, ceiling=ceiling)
     return _from_channel_lists(scaled, as_torch=was_torch)
@@ -1744,18 +1745,18 @@ def mix_audio_buses(
     if mode == "generated_only":
         if generated is None:
             return None
-        if generated_gain_db == 0.0:
+        if generated_gain_db == 0.0 and not effective_clip_protect:
             return _finalize(generated)
         return _finalize((_scale_and_clip_protect(generated[0], generated_gain_db, clip_protect=effective_clip_protect), int(generated[1])))
 
     if mode == "replace":
         if soundtrack is not None:
-            if soundtrack_gain_db == 0.0:
+            if soundtrack_gain_db == 0.0 and not effective_clip_protect:
                 return _finalize(soundtrack)
             return _finalize((_scale_and_clip_protect(soundtrack[0], soundtrack_gain_db, clip_protect=effective_clip_protect), int(soundtrack[1])))
         if generated is None:
             return None
-        if generated_gain_db == 0.0:
+        if generated_gain_db == 0.0 and not effective_clip_protect:
             return _finalize(generated)
         return _finalize((_scale_and_clip_protect(generated[0], generated_gain_db, clip_protect=effective_clip_protect), int(generated[1])))
 
@@ -1820,7 +1821,7 @@ def mix_audio_buses(
         if s.shape[-1] < length:
             s = torch.nn.functional.pad(s, (0, length - s.shape[-1]))
         mixed = g * _db_to_linear(generated_gain_db) + s * _db_to_linear(soundtrack_gain_db)
-        if clip_protect and loudness_target_lufs is None:
+        if effective_clip_protect:
             mixed = _apply_clip_protection_tensor(mixed)
         return _finalize((mixed, target_sr))
 
@@ -1858,7 +1859,7 @@ def mix_audio_buses(
         if s.shape[-1] < length:
             s = np.pad(s, ((0, 0), (0, length - s.shape[-1])))
         mixed = g * np.float32(_db_to_linear(generated_gain_db)) + s * np.float32(_db_to_linear(soundtrack_gain_db))
-        if clip_protect and loudness_target_lufs is None:
+        if effective_clip_protect:
             mixed = _apply_clip_protection_numpy(mixed)
         return _finalize((mixed, target_sr))
 
@@ -1886,7 +1887,7 @@ def mix_audio_buses(
             for i in range(length)
         ]
         mixed_ch.append(out_c)
-    if clip_protect and loudness_target_lufs is None:
+    if effective_clip_protect:
         mixed_ch = _apply_clip_protection(mixed_ch)
     return _finalize((_from_channel_lists(mixed_ch, as_torch=(was_torch_g or was_torch_s)), target_sr))
 

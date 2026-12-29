@@ -637,6 +637,16 @@ class RequestVideoBuildAndServiceForwardingTest(unittest.TestCase):
         self.assertEqual(len(stem_calls), 1)
         self.assertEqual(audio_calls[0][2]["movie_offset"], 36)
         self.assertEqual(stem_calls[0][2]["movie_offset"], 36)
+        self.assertIs(stem_calls[0][2]["clip_protect"], True)
+        funcs["_assemble_rows_audio"](
+            "/tmp",
+            parsed,
+            {"segments": []},
+            {},
+            rows,
+            spec={"in_frame": 48, "out_frame": 72, "audio_routing": "replace", "export_stems": True, "audio_clip_protection": False},
+        )
+        self.assertIs(stem_calls[1][2]["clip_protect"], False)
         windows = audio_windows.on_output(
             st_clip,
             audio_windows.resolve(st_clip, []),

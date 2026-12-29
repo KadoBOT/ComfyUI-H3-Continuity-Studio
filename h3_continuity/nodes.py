@@ -2389,7 +2389,7 @@ def _assemble_routed_audio(folder, soundtrack, parts_for_soundtrack, ordered, *,
         st_audio = _soundtrack_audio(folder, soundtrack, parts, ordered, loop_wrap=loop_wrap, movie_offset=movie_offset)
         if need_stems:
             slot_audios = audio_tracks.soundtrack_slot_audios(
-                soundtrack, parts, loop_wrap=loop_wrap, movie_offset=movie_offset
+                soundtrack, parts, loop_wrap=loop_wrap, movie_offset=movie_offset, clip_protect=clip_protect
             )
     final_audio = media.mix_audio_buses(
         gen_audio,
