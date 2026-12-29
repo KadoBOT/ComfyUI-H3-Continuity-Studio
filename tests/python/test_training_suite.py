@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import pickle
+import random
 import shutil
 import subprocess
 import sys
@@ -14,6 +16,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 import torch
+import yaml
 from safetensors.torch import save_file
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -1668,10 +1671,54 @@ class SharedCalibrationAndEvaluationTests(unittest.TestCase):
                 )
 
         # End-to-end train_seam_adapter succeeds for window_tokens=4, 6, and 10 (including clamping when T=14)
+        # with both split="train" clips and split="train" continuation pairs so real-pair clamping and mixed
+        # batches are exercised end-to-end.
         base_recipe = train_cfg.load_recipe(CONFIGS_DIR / "seam_transition_adapter.yaml")
         with tempfile.TemporaryDirectory() as tmp:
-            ds_path = self._make_dataset_bundle(Path(tmp) / "ds14.pt", num_train=2, num_test=2, tokens=14, num_pairs=2)
+            ds_path = Path(tmp) / "ds14_mixed.pt"
+            torch.manual_seed(321)
+            torch.save(
+                {
+                    "clips": [
+                        {"seq": f"train_seq_{i}", "split": "train", "video": torch.randn(1, 24, 14, 4, 4)}
+                        for i in range(2)
+                    ]
+                    + [
+                        {"seq": f"test_seq_{i}", "split": "test", "video": torch.randn(1, 24, 14, 4, 4)}
+                        for i in range(2)
+                    ],
+                    "continuation_pairs": [
+                        {
+                            "seq": "train_pair_0",
+                            "split": "train",
+                            "ctx_tok": 7,
+                            "lineage_verified": True,
+                            "prev_tail": torch.randn(1, 24, 12, 4, 4),
+                            "curr_window": torch.randn(1, 24, 14, 4, 4),
+                        },
+                        {
+                            "seq": "train_pair_1",
+                            "split": "train",
+                            "ctx_tok": 10,
+                            "lineage_verified": True,
+                            "prev_tail": torch.randn(1, 24, 12, 4, 4),
+                            "curr_window": torch.randn(1, 24, 14, 4, 4),
+                        },
+                        {
+                            "seq": "test_pair_0",
+                            "split": "test",
+                            "ctx_tok": 7,
+                            "lineage_verified": True,
+                            "prev_tail": torch.randn(1, 24, 12, 4, 4),
+                            "curr_window": torch.randn(1, 24, 14, 4, 4),
+                        },
+                    ],
+                    "meta": {},
+                },
+                str(ds_path),
+            )
             for win_tok in (4, 6, 10):
+                random.seed(42 + win_tok)
                 recipe_w = train_cfg.TrainingRecipe(
                     schema_version=base_recipe.schema_version,
                     name=base_recipe.name,
@@ -1682,7 +1729,7 @@ class SharedCalibrationAndEvaluationTests(unittest.TestCase):
                     dataset=dict(base_recipe.dataset),
                     runtime=dict(base_recipe.runtime),
                     model={"window_tokens": win_tok, "rank_channels": 16},
-                    training={"steps": 2, "batch_size": 2, "continuation_pair_prob": 0.5},
+                    training={"steps": 4, "batch_size": 4, "continuation_pair_prob": 0.5},
                     evaluation={"max_eval_clips": 1, "max_real_pairs": 1},
                 )
                 plan_w = train_cfg.resolve_runtime_plan(recipe_w, gpu_info=train_cfg.GPUInfo(cuda_available=False))
@@ -1699,6 +1746,174 @@ class SharedCalibrationAndEvaluationTests(unittest.TestCase):
                     )
                 self.assertTrue(out_p.is_file())
                 self.assertEqual(metrics_w["max_carry_err"], 0.0)
+                self.assertEqual(metrics_w["train_continuation_pairs"], 2)
+                self.assertGreater(metrics_w["continuation_pair_samples_used"], 0)
+                self.assertLess(metrics_w["continuation_pair_samples_used"], 4 * 4)
+
+    def test_seam_adapter_boundary_validation_rejects_invalid_window_and_ctok(self) -> None:
+        from h3_continuity.learned_continuity import H3SeamTransitionAdapter, PhasePhotometricProjector
+        from tools.training import train as train_mod
+
+        raw_recipe = yaml.safe_load((CONFIGS_DIR / "seam_transition_adapter.yaml").read_text(encoding="utf-8"))
+        for bad_win in (0, -2):
+            bad_cfg = copy.deepcopy(raw_recipe)
+            bad_cfg["model"]["window_tokens"] = bad_win
+            with self.assertRaises(ValueError):
+                train_cfg.parse_recipe_dict(bad_cfg)
+
+        for bad_rank in (0, -4):
+            bad_cfg = copy.deepcopy(raw_recipe)
+            bad_cfg["model"]["rank_channels"] = bad_rank
+            with self.assertRaises(ValueError):
+                train_cfg.parse_recipe_dict(bad_cfg)
+
+        base_recipe = train_cfg.load_recipe(CONFIGS_DIR / "seam_transition_adapter.yaml")
+        plan = train_cfg.resolve_runtime_plan(base_recipe, gpu_info=train_cfg.GPUInfo(cuda_available=False))
+        with tempfile.TemporaryDirectory() as tmp:
+            ds_path = self._make_dataset_bundle(Path(tmp) / "ds.pt", num_train=1, num_test=1, tokens=14, num_pairs=0)
+            for bad_model in ({"window_tokens": 0, "rank_channels": 16}, {"window_tokens": 6, "rank_channels": 0}):
+                bad_recipe = train_cfg.TrainingRecipe(
+                    schema_version=base_recipe.schema_version,
+                    name=base_recipe.name,
+                    description=base_recipe.description,
+                    kind=base_recipe.kind,
+                    artifact=dict(base_recipe.artifact),
+                    base_checkpoints=dict(base_recipe.base_checkpoints),
+                    dataset=dict(base_recipe.dataset),
+                    runtime=dict(base_recipe.runtime),
+                    model=bad_model,
+                    training=dict(base_recipe.training),
+                    evaluation=dict(base_recipe.evaluation),
+                )
+                with self.assertRaises(ValueError):
+                    train_mod.train_seam_adapter(bad_recipe, plan, ds_path, Path(tmp) / "out_bad")
+
+        projector = PhasePhotometricProjector(hidden_dim=16).eval()
+        adapter = H3SeamTransitionAdapter(window_tokens=6, rank_channels=16)
+        z = torch.randn(1, 24, 10, 4, 4)
+
+        class _BadWindowAdapter(torch.nn.Module):
+            def __init__(self, window_tokens: int) -> None:
+                super().__init__()
+                self.window_tokens = window_tokens
+
+            def forward(self, video_latent: torch.Tensor, ctx_tok: int) -> torch.Tensor:
+                return video_latent
+
+        # c_tok < 2 and win_hi <= c_tok (c_tok >= T) and window_tokens <= 0 must all raise ValueError
+        for bad_c_tok in (0, 1, 10, 12):
+            with self.assertRaises(ValueError):
+                train_mod._compute_seam_clean_clip_loss(
+                    adapter, projector, z, z, bad_c_tok, velocity_weight=0.65, photometric_weight=0.45, identity_weight=0.25
+                )
+            with self.assertRaises(ValueError):
+                train_mod._compute_seam_real_pair_loss(
+                    adapter, projector, z, bad_c_tok, velocity_weight=0.60, luma_weight=0.50, anchor_weight=0.35
+                )
+
+        bad_win_adapter = _BadWindowAdapter(window_tokens=0)
+        with self.assertRaises(ValueError):
+            train_mod._compute_seam_clean_clip_loss(
+                bad_win_adapter, projector, z, z, 5, velocity_weight=0.65, photometric_weight=0.45, identity_weight=0.25
+            )
+        with self.assertRaises(ValueError):
+            train_mod._compute_seam_real_pair_loss(
+                bad_win_adapter, projector, z, 5, velocity_weight=0.60, luma_weight=0.50, anchor_weight=0.35
+            )
+
+    def test_seam_real_pair_velocity_loss_respects_h3_temporal_grid_and_phase0(self) -> None:
+        from h3_continuity.learned_continuity import PhasePhotometricProjector, _frame_center_time
+        from tools.training import train as train_mod
+
+        class _IdentityAdapter(torch.nn.Module):
+            def __init__(self, window_tokens: int) -> None:
+                super().__init__()
+                self.window_tokens = window_tokens
+
+            def forward(self, video_latent: torch.Tensor, ctx_tok: int) -> torch.Tensor:
+                return video_latent
+
+        projector = PhasePhotometricProjector(hidden_dim=16).eval()
+        adapter = _IdentityAdapter(window_tokens=6)
+
+        # Build a sequence with exact constant per-frame velocity in H3 frame-center time on [0..14].
+        # Because rgb_factors is shared across phases at init, constant latent per-frame velocity
+        # produces constant projected sRGB velocity across the (1, 4, 4, 4, 4) grid (2.5f vs 4.0f steps).
+        t_len = 15
+        c_tok = 7  # c_tok - 2 = 5 (Phase-0), c_tok + 3 = 10 (Phase-0)
+        times = torch.tensor([_frame_center_time(t) for t in range(t_len)], dtype=torch.float32).view(1, 1, t_len, 1, 1)
+        z_linear = torch.full((1, 24, t_len, 4, 4), 0.05, dtype=torch.float32) + 0.002 * times
+
+        loss_linear = train_mod._compute_seam_real_pair_loss(
+            adapter, projector, z_linear, c_tok, velocity_weight=1.0, luma_weight=0.0, anchor_weight=0.0
+        )
+        self.assertAlmostEqual(float(loss_linear.item()), 0.0, places=5)
+
+        # Now add a large Phase-0 latent shift in the 21-D nullspace of projector.rgb_factors[0] at t=5 and t=10.
+        # Because Phase-0-straddling triples are excluded from raw latent accel and projected RGB is invariant
+        # to the nullspace shift, l_real_vel must stay ~0.0.
+        w0 = projector.rgb_factors[0].detach().float()  # [24, 3]
+        _, _, vh = torch.linalg.svd(w0.T, full_matrices=True)
+        null_vec = vh[3].view(1, 24, 1, 1, 1)  # orthogonal to all 3 RGB columns
+        z_phase0_shifted = z_linear.clone()
+        z_phase0_shifted[:, :, 5:6] = z_phase0_shifted[:, :, 5:6] + 2.0 * null_vec
+        z_phase0_shifted[:, :, 10:11] = z_phase0_shifted[:, :, 10:11] - 2.0 * null_vec
+
+        loss_shifted = train_mod._compute_seam_real_pair_loss(
+            adapter, projector, z_phase0_shifted, c_tok, velocity_weight=1.0, luma_weight=0.0, anchor_weight=0.0
+        )
+        self.assertAlmostEqual(float(loss_shifted.item()), 0.0, places=5)
+
+    def test_evaluate_seam_adapter_decode_window_scales_with_window_tokens(self) -> None:
+        from h3_continuity.learned_continuity import H3SeamTransitionAdapter
+
+        class _RecordingVAE(_MockVideoVAE):
+            def __init__(self) -> None:
+                super().__init__()
+                self.decoded_lengths: list[int] = []
+
+            def decode_01(self, z: torch.Tensor) -> torch.Tensor:
+                self.decoded_lengths.append(int(z.shape[2]))
+                return super().decode_01(z)
+
+        torch.manual_seed(55)
+        z_t17 = [torch.randn(1, 24, 17, 4, 4)]
+        z_t14 = [torch.randn(1, 24, 14, 4, 4)]
+
+        for win_tok, clips, expected_len in (
+            (4, z_t17, 12),   # max(12, 7 + 4) = 12
+            (6, z_t17, 13),   # max(12, 7 + 6) = 13
+            (10, z_t17, 17),  # max(12, 7 + 10) = 17
+            (10, z_t14, 14),  # min(14, 17) = 14 (clamped)
+        ):
+            vae = _RecordingVAE()
+            adapter = H3SeamTransitionAdapter(window_tokens=win_tok, rank_channels=16)
+            metrics = train_eval.evaluate_seam_adapter(
+                adapter, vae, clips, cont_pairs=[], max_eval_clips=1, max_real_pairs=0, device="cpu"
+            )
+            self.assertEqual(vae.decoded_lengths, [expected_len, expected_len, expected_len])
+            self.assertIsNotNone(metrics["perturbed_seam_psnr_db_after"])
+
+        # Verify edits strictly beyond token 11 (e.g. token 12..15) affect perturbed_seam_psnr_db_after for window_tokens=10
+        class _TailEditAdapter(torch.nn.Module):
+            def __init__(self, window_tokens: int, delta: float) -> None:
+                super().__init__()
+                self.window_tokens = window_tokens
+                self.delta = delta
+                self._dummy = torch.nn.Parameter(torch.zeros(1))
+
+            def forward(self, z: torch.Tensor, c_tok: int) -> torch.Tensor:
+                out = z.clone()
+                out[:, :, 12 : c_tok + self.window_tokens] = out[:, :, 12 : c_tok + self.window_tokens] + self.delta
+                return out
+
+        m_zero = train_eval.evaluate_seam_adapter(
+            _TailEditAdapter(10, 0.0), _MockVideoVAE(), z_t17, cont_pairs=[], max_eval_clips=1, max_real_pairs=0, device="cpu"
+        )
+        m_tail = train_eval.evaluate_seam_adapter(
+            _TailEditAdapter(10, 0.5), _MockVideoVAE(), z_t17, cont_pairs=[], max_eval_clips=1, max_real_pairs=0, device="cpu"
+        )
+        self.assertNotEqual(m_zero["perturbed_seam_psnr_db_after"], m_tail["perturbed_seam_psnr_db_after"])
 
     def test_seam_adapter_real_pair_loss_smooths_boundary_step_with_zero_carry_err(self) -> None:
         from h3_continuity.learned_continuity import H3SeamTransitionAdapter, PhasePhotometricProjector
