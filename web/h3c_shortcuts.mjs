@@ -66,6 +66,8 @@ export const STUDIO_SHORTCUTS = Object.freeze([
       Object.freeze({ keys: Object.freeze(['Alt', 'X']), description: 'Clear marked In / Out range' }),
       Object.freeze({ keys: Object.freeze(['S']), characterKey: true, action: 'split', description: 'Split clip at playhead' }),
       Object.freeze({ keys: Object.freeze(['M']), characterKey: true, action: 'marker', description: 'Add or edit marker at playhead' }),
+      Object.freeze({ keys: Object.freeze(['Shift', 'M']), description: 'Jump to previous marker' }),
+      Object.freeze({ keys: Object.freeze(['Alt', 'M']), description: 'Jump to next marker' }),
       Object.freeze({ keys: Object.freeze(['Delete']), altKeys: Object.freeze(['Backspace']), description: 'Ripple delete selected clip, bridge, or patch' }),
       Object.freeze({ keys: Object.freeze(['Shift', 'Delete']), altKeys: Object.freeze(['Shift', 'Backspace']), description: 'Lift delete selected clip (leave gap)' }),
     ]),
