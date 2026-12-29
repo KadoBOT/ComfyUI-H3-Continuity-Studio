@@ -399,8 +399,10 @@ export class StillBatchClient {
     writeState,
     undoStep,
     ready,
+    interruptPrompt = null,
     onChange = () => {},
     pollMs = 3000,
+    maxMissingReceiptPolls = 3,
   }) {
     Object.assign(this, {
       readState,
@@ -416,8 +418,10 @@ export class StillBatchClient {
       writeState,
       undoStep,
       ready,
+      interruptPrompt,
       onChange,
       pollMs,
+      maxMissingReceiptPolls: Math.max(1, Number.isFinite(Number(maxMissingReceiptPolls)) ? Math.floor(Number(maxMissingReceiptPolls)) : 3),
     });
     this.batch = null;
     this.lastOutcome = null;
@@ -445,12 +449,39 @@ export class StillBatchClient {
     }
   }
 
+  _requestInterrupt(batch, promptId) {
+    if (!batch || !promptId) return;
+    if (typeof this.interruptPrompt === 'function') {
+      batch._interruptingPromptIds ??= new Set();
+      if (!batch._interruptingPromptIds.has(promptId)) {
+        batch._interruptingPromptIds.add(promptId);
+        Promise.resolve()
+          .then(() => this.interruptPrompt(promptId))
+          .catch(() => {})
+          .finally(() => {
+            batch._interruptingPromptIds?.delete(promptId);
+            if (this.batch === batch && batch.currentPromptId === promptId) {
+              this.notifySettled(promptId);
+            }
+          });
+      }
+    } else {
+      this.notifySettled(promptId);
+    }
+  }
+
   cancel() {
     if (!this.batch) return this.lastOutcome;
     if (this.batch.state === 'paused') {
       return this._finish(this.batch, 'cancelled');
     }
-    this.stopAfterCurrent();
+    const batch = this.batch;
+    const promptId = batch.currentPromptId;
+    batch.stop = true;
+    if (promptId) {
+      this._requestInterrupt(batch, promptId);
+    }
+    this.onChange();
     return null;
   }
 
@@ -784,7 +815,7 @@ export class StillBatchClient {
       try {
         receipt = await this.generateStill(request);
       } catch (err) {
-        if (ctx !== this.context?.() || this.batch !== batch) {
+        if (ctx !== this.context?.() || this.batch !== batch || batch.stop) {
           outcomeState = 'stopped';
           break;
         }
@@ -796,9 +827,17 @@ export class StillBatchClient {
       }
       batch.currentPromptId = receipt?.prompt_id ?? null;
       this.onChange();
+      if (batch.stop && batch.currentPromptId && receipt && !TERMINAL_STATES.has(receipt.state)) {
+        this._requestInterrupt(batch, batch.currentPromptId);
+      }
 
+      let missingReceiptPolls = 0;
       while (receipt && !TERMINAL_STATES.has(receipt.state)) {
         if (receipt.state === 'unknown') {
+          if (batch.stop) {
+            outcomeState = 'stopped';
+            break;
+          }
           return this._pause(
             batch,
             item,
@@ -819,9 +858,30 @@ export class StillBatchClient {
         const latest = (this.readState().still_requests ?? []).find(
           (row) => row.prompt_id === receipt.prompt_id && (!receipt.request_id || row.request_id === receipt.request_id),
         );
-        if (latest) receipt = latest;
+        if (latest) {
+          receipt = latest;
+          missingReceiptPolls = 0;
+        } else {
+          missingReceiptPolls += 1;
+          if (missingReceiptPolls >= this.maxMissingReceiptPolls) {
+            if (batch.stop) {
+              outcomeState = 'stopped';
+              break;
+            }
+            return this._pause(
+              batch,
+              item,
+              'missing_receipt',
+              `${item.label} receipt disappeared before completion. Check ComfyUI history or retry this still.`,
+            );
+          }
+        }
       }
       if (ctx !== this.context?.() || this.batch !== batch) {
+        outcomeState = 'stopped';
+        break;
+      }
+      if (outcomeState === 'stopped' || (batch.stop && receipt?.state !== 'complete')) {
         outcomeState = 'stopped';
         break;
       }
