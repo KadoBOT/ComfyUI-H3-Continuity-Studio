@@ -45,7 +45,7 @@ class DomainTest(unittest.TestCase):
 
     def test_registry_exposes_all_tools_annotations_and_routes(self):
         defs = get_tool_definitions()
-        self.assertEqual(len(defs), 72)
+        self.assertEqual(len(defs), 73)
         self.assertTrue(defs['h3_list_prompt_presets'].annotations.read_only_hint)
         self.assertTrue(defs['h3_delete_prompt_preset'].annotations.destructive_hint)
         self.assertFalse(defs['h3_delete_prompt_preset'].annotations.idempotent_hint)
