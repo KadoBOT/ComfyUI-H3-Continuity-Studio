@@ -180,7 +180,7 @@ Safety annotations: `RO` (read-only), `WRITE` (mutating, non-destructive), `DEST
 - **Routes**: `POST /h3c/agent/projects/read`, `POST /h3c/agent/projects/save`, `GET /h3c/api/v1/projects/{project_id}`, `PUT /h3c/api/v1/projects/{project_id}`
 - **Behavior**: Revision-checked, `uint64`-seed-safe NLE, Structured Prompt JSON (`prompt_spec`), Join Bridges, Cut Transitions / J-L Audio Split Edits, Cast/Bible, Story, and settings editor that preserves unknown metadata, automatically manages required `timeline.requires` feature flags (`clip-edits-1`, `video-layers-1`, `scene-map-1`, `join-bridges-1`, `cut-transitions-1`, `structured-prompts-1`, `audio-mix-1`), and surfaces `prompt_warnings` on native saves whenever structured boxes/layers trigger lint warnings. Author new or advanced-mode clips as `prompt_spec` v1 via `set_prompt_spec`/`patch_prompt_spec` (keeping ALL camera/framing/lens/focus/bokeh wording strictly inside `shots[].composition` and `shots[].camera_chain`). Supported `operations[].op` values:
   - `set_settings` (`settings`, including `pin_target_audio` and Timeline node settings)
-  - `set_chain_settings` (`chain_settings`, sparse Timeline-level long-chain keys: `context_noise`, `continuation_guide` [`true | false | "auto"`], `audio_feather` [`0..16`], `audio_continuation` [`"freeze" | "guide"`], `video_slices` [`["video1", ...]`]; setting a default or `null` omits the key)
+  - `set_chain_settings` (`chain_settings`, sparse Timeline-level long-chain keys: `context_noise`, `continuation_guide` [`true | false | "auto"`], `audio_feather` [`0..16`], `audio_continuation` [`"freeze" | "guide"`], `vae_calibrator_strength` [`0.0..1.0`, default `0.0`], `video_slices` [`["video1", ...]`]; setting a default or `null` omits the key)
   - `set_loop` (`loop` boolean, optional `box_id` or `box_index` defaulting to the last clip — sets/clears `loop_to_start` on the last clip only, rejecting non-last, imported, freeze-frame, or multi-layer last clips, and omitting `loop_to_start` when `false`)
   - `upsert_box` (`box_id`, `box` including optional last-clip `loop_to_start` and optional `prompt_spec`, `seed?`, `index?`), `delete_box` (`box_id`) — automatically strips `loop_to_start` from any box that ceases to be the last clip; rejects a conflicting raw `prompt` write onto an existing `prompt_spec`-backed box with `400 invalid_arguments` unless `prompt_spec` is updated or detached (exact-match compiled `prompt` passes idempotently)
   - `trim_box` (`box_id`, `trim_in?`, `trim_out?`, `clear_trim_out?`)
@@ -502,12 +502,12 @@ Safety annotations: `RO` (read-only), `WRITE` (mutating, non-destructive), `DEST
 
 #### `h3_save_prompt_preset`
 - **Safety**: `WRITE`
-- **Parameters**: `title`, `fields` (object of partial `prompt_spec` shot fields: `style`, `composition`, `camera_chain`, `lighting`), `category` (default `"look"`), `description` (default `""`), `preset_id?` (omit to create a new preset; pass an existing workspace id to update)
+- **Parameters**: `title`, `fields` (object of partial `prompt_spec` shot fields: `style`, `composition`, `camera_chain`, `lighting`), `category?` (default `"look"` on create; omit on `PUT` updates to preserve existing), `description?` (default `""` on create; omit on `PUT` updates to preserve existing), `preset_id?` (omit to create a new preset; pass an existing workspace id to update)
 - **Routes**: `POST /h3c/prompt-presets`, `PUT /h3c/prompt-presets/{id}`
 - **Behavior**: Creates or updates a workspace-persisted prompt preset in `studio.sqlite3`. Rejects empty titles, unsupported field groups, and edits to read-only `builtin:` presets.
 
 #### `h3_delete_prompt_preset`
-- **Safety**: `DESTRUCTIVE`, `IDEM`
+- **Safety**: `DESTRUCTIVE`
 - **Parameters**: `preset_id`
 - **Routes**: `DELETE /h3c/prompt-presets/{id}`
 - **Behavior**: Permanently deletes a user-created workspace prompt preset by id. Rejects attempts to delete read-only `builtin:` presets.

@@ -1,10 +1,10 @@
 import {readPromptFields,writePromptField,SECTION_TITLES,RETENTION_VISUAL,RETENTION_AUDIO,SUMMARY_TASKS,SHOT_FIELDS} from './h3c_prompt_fields.mjs?v=943fd306aba3';
 import {promptSections,promptShots,replacePromptRanges} from './h3c_prompt_sections.mjs?v=1f35473e5668';
 import {SwitchSection} from './h3c_switch_section.mjs?v=04e3bb4043b7';
-import {MentionLayer} from './h3c_mentions.mjs?v=f5b38e3142d3';
-import {shotTiming,editPromptShot} from './h3c_prompt_shots.mjs?v=189737319685';
+import {MentionLayer} from './h3c_mentions.mjs?v=287c7da474d0';
+import {shotTiming,editPromptShot} from './h3c_prompt_shots.mjs?v=b3dfdff32b17';
 import {decorateIcon,icon,iconButton} from './h3c_icons.mjs?v=e91c97b6efd3';
-import {FieldAssistController,LEAVE_ASSIST_MESSAGE} from './h3c_field_assist.mjs?v=dad3001b2f86';
+import {FieldAssistController,LEAVE_ASSIST_MESSAGE} from './h3c_field_assist.mjs?v=c2d3fdefcec1';
 import {CAMERA_CUE_KEYS,CameraPickerModal,recommendCameraSubjects,summarizeShotCamera} from './h3c_camera_picker.mjs?v=939390983770';
 import {compilePromptSpec,createEmptyPromptSpec,lintPromptSpec,normalizePromptSpec} from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
 import {setAccessibleLabel,setText,syncChildren} from './h3c_dom.mjs?v=59dbfd6fe908';
@@ -731,7 +731,7 @@ export class PromptFormPanel {
     const items=filterPresets(this._presets,{q:this._presetsQuery,scope:this._presetsScope});
     const sig=JSON.stringify([
       readOnly,
-      items.map(p=>[p.id,p.title,p.description??'',Boolean(p.builtin),presetFieldBadges(p.fields)]),
+      items.map(p=>[p.id,p.title,p.description??'',Boolean(p.builtin),p.updated??0,p.fields??null,presetFieldBadges(p.fields)]),
     ]);
     if(sig===this._presetsListSig&&(bar.listEl.childNodes?.length??0)>0)return;
     this._presetsListSig=sig;
@@ -749,14 +749,16 @@ export class PromptFormPanel {
       const badgeEl=el('span','h3pf-preset-badge',presetFieldBadges(preset.fields));
       info.append(titleEl,badgeEl);
 
+      const presetId=preset.id;
+      const livePreset=()=>this._presets.find(p=>p.id===presetId)||preset;
       const actions=el('div','h3pf-preset-actions');
-      const applyBtn=button('Apply',()=>this.applyPreset(preset));
+      const applyBtn=button('Apply',()=>this.applyPreset(livePreset()));
       applyBtn.disabled=readOnly;
       applyBtn.title=readOnly?'Timeline is read-only':`Apply "${preset.title}" look fields to this clip`;
       actions.append(applyBtn);
 
       if(!preset.builtin) {
-        const delBtn=button('Delete',()=>this._handleDeletePreset(preset));
+        const delBtn=button('Delete',()=>this._handleDeletePreset(livePreset()));
         delBtn.disabled=readOnly;
         delBtn.title=readOnly?'Timeline is read-only':`Delete workspace preset "${preset.title}"`;
         actions.append(delBtn);
@@ -790,6 +792,7 @@ export class PromptFormPanel {
       this._lastPresetTitle=preset.title||'';
       this._presetsOpen=false;
       this._presetsError='';
+      this._unbindPresetsOutsideClick();
       this.render();
     }
     return ok;

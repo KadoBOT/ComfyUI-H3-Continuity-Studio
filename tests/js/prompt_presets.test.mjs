@@ -311,3 +311,91 @@ test('PromptFormPanel preserves list DOM on unchanged render, closes popover on 
   assert.equal(form._lastPresetTitle, '');
   assert.equal(form._shell.presetsBar.popover.hidden, true);
 });
+
+test('PromptFormPanel applies updated preset fields when title and badges are unchanged and unbinds outside-click listener on apply', async () => {
+  installDom();
+  let removedOutsideClick = 0;
+  const origAdd = globalThis.document.addEventListener;
+  const origRemove = globalThis.document.removeEventListener;
+  globalThis.document.addEventListener = () => {};
+  globalThis.document.removeEventListener = (type) => {
+    if (type === 'pointerdown') removedOutsideClick++;
+  };
+  try {
+    const db = [
+      {
+        id: 'preset-ws-1',
+        title: 'Studio Look',
+        description: 'House look',
+        category: 'look',
+        builtin: false,
+        updated: 100,
+        fields: {
+          style: 'Initial 35mm look',
+          lighting: {lighting: 'Warm amber key'},
+        },
+      },
+    ];
+    const mockFetch = async () => ({
+      ok: true,
+      json: async () => ({
+        ok: true,
+        presets: db.map(p => structuredClone(p)),
+      }),
+    });
+    const spec = makeStructuredSpec();
+    const clip = {id: 'b1', frames: 90, prompt_spec: spec, prompt: compilePromptSpec(spec)};
+    const editor = {
+      readOnly: [],
+      selected: 0,
+      state: {prompt: '', boxes: [clip]},
+      video: () => clip,
+      tags: () => [],
+      pickedInfo: () => ({tags: []}),
+      host: {promptPresetFetch: mockFetch, context: () => 39, undoStep: () => {}},
+      applyPromptSpec: (nextSpec) => {
+        clip.prompt_spec = nextSpec;
+        clip.prompt = compilePromptSpec(nextSpec);
+        return true;
+      },
+      commit: () => {},
+      typed: () => {},
+    };
+
+    const form = new PromptFormPanel(editor);
+    form.render();
+    form._openPresetsPopover('browse');
+    await new Promise(r => setTimeout(r, 0));
+
+    // Click Apply on initial version -> applies initial fields and unbinds outside-click listener
+    const findApplyBtn = () => {
+      const row = form._shell.presetsBar.listEl.childNodes.find(r => r.dataset?.presetId === 'preset-ws-1');
+      assert.ok(row, 'Workspace preset row should be rendered');
+      const actions = row.childNodes[1];
+      return actions.childNodes[0];
+    };
+    findApplyBtn().click();
+    assert.equal(clip.prompt_spec.shots[0].style, 'Initial 35mm look');
+    assert.equal(clip.prompt_spec.shots[0].lighting.lighting, 'Warm amber key');
+    assert.equal(form._presetsOutsideHandler, null, 'applyPreset should clear outside-click listener');
+    assert.equal(removedOutsideClick, 1, 'applyPreset should unbind pointerdown listener');
+
+    // Backend/MCP edits preset fields without changing title, description, or badge groups
+    db[0].fields = {
+      style: 'Updated 65mm tungsten look',
+      lighting: {lighting: 'Cool cyan rim'},
+    };
+    db[0].updated = 200;
+
+    form._openPresetsPopover('browse');
+    await new Promise(r => setTimeout(r, 0));
+    findApplyBtn().click();
+    assert.equal(clip.prompt_spec.shots[0].style, 'Updated 65mm tungsten look');
+    assert.equal(clip.prompt_spec.shots[0].lighting.lighting, 'Cool cyan rim');
+    assert.equal(form._presetsOutsideHandler, null);
+    assert.equal(removedOutsideClick, 2);
+  } finally {
+    globalThis.document.addEventListener = origAdd;
+    globalThis.document.removeEventListener = origRemove;
+  }
+});
