@@ -63,7 +63,7 @@ if (!document.body) {
   document.body = document.createElement('body');
 }
 
-const {LibraryManager, formatRelativeTime, selectDuplicateExtras} = await import('../../web/h3c_library_manager.mjs');
+const {LibraryManager, formatDiskBytes, formatRelativeTime, selectDuplicateExtras} = await import('../../web/h3c_library_manager.mjs');
 
 const NOW = 1_760_000_000_000;
 const ts = (secondsAgo) => Math.floor((NOW / 1000) - secondsAgo);
@@ -1579,6 +1579,125 @@ test('overflow menu closes on outside click without stealing focus and cleans up
   assert.equal(h.manager._activeMenuHandle, null);
   assert.equal(prevRowForView.querySelector('.h3cl-menu'), null, 'setView detaches menu immediately');
   await flush();
+
+  h.manager.destroy();
+});
+
+test('formatDiskBytes formats byte sizes cleanly across units', () => {
+  assert.equal(formatDiskBytes(0), '0 B');
+  assert.equal(formatDiskBytes(512), '512 B');
+  assert.equal(formatDiskBytes(4096), '4 KB');
+  assert.equal(formatDiskBytes(15 * 1024 * 1024), '15.0 MB');
+  assert.equal(formatDiskBytes(2.5 * 1024 ** 3), '2.5 GB');
+  assert.equal(formatDiskBytes(-1), '');
+  assert.equal(formatDiskBytes(null), '');
+});
+
+test('Library Manager hides storage total on cold null total_disk_bytes, hydrates via deduplicated compute_total=1, and supports Size sort', async () => {
+  const sizedProjects = sampleProjects().map((p, idx) => ({
+    ...p,
+    disk_bytes: [50 * 1024 * 1024, 250 * 1024 * 1024, 250 * 1024 * 1024, 2048][idx],
+  }));
+  const totalBytes = 300 * 1024 * 1024 + 2048;
+  let warm = false;
+  let resolveWarmup = null;
+  let warmupCount = 0;
+
+  const h = createHarness({
+    projects: sizedProjects,
+    request: async (path) => {
+      if (path.startsWith('/h3c/library/projects?')) {
+        const qs = new URLSearchParams(path.split('?')[1] ?? '');
+        const includeProjects = !['0', 'false', 'no'].includes((qs.get('include_projects') ?? '1').toLowerCase());
+        const computeTotal = ['1', 'true', 'yes'].includes((qs.get('compute_total') ?? '0').toLowerCase());
+        if (computeTotal) {
+          warmupCount += 1;
+          return new Promise((resolve) => {
+            resolveWarmup = () => {
+              warm = true;
+              resolve({
+                ok: true,
+                projects: [],
+                folders: [
+                  {name: 'General', count: 2, total: 2},
+                  {name: 'Album', count: 1, total: 1},
+                  {name: 'Shorts', count: 1, total: 1},
+                ],
+                counts: {active: 4, pinned: 1, archived: 0, trash: 0, duplicates: 2, empty: 0, all: 4},
+                default_folder: 'General',
+                total_disk_bytes: totalBytes,
+              });
+            };
+          });
+        }
+        const folderFilter = (qs.get('folder') ?? '').trim();
+        let list = includeProjects ? [...sizedProjects] : [];
+        if (folderFilter) list = list.filter((p) => p.folder === folderFilter);
+        if (qs.get('sort') === 'size') {
+          const mul = qs.get('dir') === 'asc' ? 1 : -1;
+          list.sort((a, b) => mul * ((a.disk_bytes ?? 0) - (b.disk_bytes ?? 0)));
+        }
+        return {
+          ok: true,
+          projects: list,
+          folders: [
+            {name: 'General', count: 2, total: 2},
+            {name: 'Album', count: 1, total: 1},
+            {name: 'Shorts', count: 1, total: 1},
+          ],
+          counts: {active: 4, pinned: 1, archived: 0, trash: 0, duplicates: 2, empty: 0, all: 4},
+          default_folder: 'General',
+          total_disk_bytes: warm ? totalBytes : null,
+        };
+      }
+      return undefined;
+    },
+  });
+
+  await h.manager.open();
+  await flush();
+  // On cold cache (total_disk_bytes: null), badge stays hidden initially while background compute_total=1 runs.
+  assert.equal(h.manager.storageTotalEl.hidden, true);
+  assert.equal(h.manager.storageTotalEl.textContent, '');
+  assert.equal(warmupCount, 1);
+  assert.ok(h.calls.some((c) => c.path === '/h3c/library/projects?include_projects=0&compute_total=1'));
+
+  // Sort select includes the Size option and sends sort=size&dir=desc.
+  const sortOptions = [...h.manager.sortSelect.children].map((opt) => ({value: opt.value, text: opt.textContent}));
+  assert.ok(sortOptions.some((o) => o.value === 'size' && o.text === 'Size'));
+
+  // Expanding a folder while compute_total=1 is still in flight must NOT fire a duplicate warm-up request.
+  folderSummaryByName(h.manager.dialog, 'General').click();
+  await flush();
+  assert.equal(warmupCount, 1);
+  assert.equal(h.manager.storageTotalEl.hidden, true);
+  const sizeSpans = findAll(h.manager.dialog, (n) => n.classList.contains('h3cl-size'));
+  assert.equal(sizeSpans.length, 2);
+  assert.equal(sizeSpans[0].textContent, '250.0 MB');
+
+  // Once the background compute_total=1 resolves, storageTotalEl hydrates.
+  resolveWarmup();
+  await flush();
+  assert.equal(h.manager.storageTotalEl.hidden, false);
+  assert.equal(h.manager.storageTotalEl.textContent, 'Storage: 300.0 MB');
+
+  h.manager.sortSelect.value = 'size';
+  h.manager.sortSelect.fire('change');
+  await flush();
+  assert.match(h.calls.at(-1).path, /sort=size&dir=desc/);
+
+  // Closing while a warm-up is in flight discards the stale resolution.
+  warm = false;
+  resolveWarmup = null;
+  await h.manager.refresh();
+  await flush();
+  assert.equal(warmupCount, 2);
+  assert.equal(h.manager.storageTotalEl.hidden, true);
+  h.manager.close();
+  resolveWarmup();
+  await flush();
+  assert.equal(h.manager.storageTotalEl.hidden, true);
+  assert.equal(h.manager.storageTotalEl.textContent, '');
 
   h.manager.destroy();
 });

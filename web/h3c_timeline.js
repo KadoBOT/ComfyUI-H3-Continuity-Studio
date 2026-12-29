@@ -1,4 +1,4 @@
-import {ReferenceClient,applyReferenceApproval,applyReferenceApprovals,requiredAssets,preparationOf} from './h3c_reference_preparation.mjs?v=6cfd2974bdc7';
+import {ReferenceClient,applyReferenceApproval,applyReferenceApprovals,requiredAssets,preparationOf} from './h3c_reference_preparation.mjs?v=09b7247a63ab';
 // Mounts the H3 Timeline face on H3C_Timeline nodes, edits the Timeline in the Studio, and keeps its status in sync
 // with the server. Browsers may cache the .mjs helpers, so their ?v= tags come from node tools/module_versions.mjs --write.
 import { freshProject } from './h3c_new_project.mjs?v=15f9aba5740b';
@@ -32,27 +32,28 @@ import {
   pauseBatch as pauseServerBatch,
   resumeBatch as resumeServerBatch,
   stopScopedRuns,
-} from './h3c_batch_client.mjs?v=8826ea740e21';
+} from './h3c_batch_client.mjs?v=f49f78d53758';
 import { DEFAULT_AHEAD, QueueFeed, feedNote, lookupRunState, lookupRunStates, queueAhead } from './h3c_queue_feed.mjs?v=e716477f6f11';
 import { ContinuousExportClient, parsePreflightResponse } from './h3c_continuous_export_client.mjs?v=b80a051ff4b3';
-import { studio } from './h3c_studio.mjs?v=82bff6b732af';
-import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=5f7e3e2f7aa8';
-import { optionalSocketsExpanded, resolveTriggerWords, setOptionalSocketsExpanded, syncOptionalSockets } from './h3c_timeline_sockets.mjs?v=66def88fd31e';
-import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=9aa6f5f0932a';
+import { studio } from './h3c_studio.mjs?v=b0cbee33c726';
+import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=70f1a6794a1a';
+import { optionalSocketsExpanded, resolveTriggerWords, revealOptionalSocket as revealOptionalSocketOnNode, setOptionalSocketsExpanded, syncOptionalSockets } from './h3c_timeline_sockets.mjs?v=8f12e076c7cb';
+import { unwiredSocketError } from './h3c_copy.mjs?v=fd024fecd04d';
+import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=1aada3e55c65';
 import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=c579bc7e4b07';
 import {referenceImageFile} from './h3c_reference_sources.mjs?v=f0c84847cc71';
-import { pictureRefs } from './h3c_pictures.mjs?v=8c481e90be70';
+import { pictureRefs } from './h3c_pictures.mjs?v=d355eb606224';
 import { voiceRefs } from './h3c_voices.mjs?v=1c2412f64164';
 import {captureRecipe,captureTimelineId,captureStillBody,stillTimelineBody,recipeControls,StillClient,isolateVideoPrompt,videoOutputs,hasVideoOutput as compiledVideoOutput,graphWiring} from './h3c_stills.mjs?v=827b2c80533c';
-import {StillBatchClient} from './h3c_still_batch.mjs?v=d3c441a42246';
-import {boundarySnapshot} from './h3c_frame_images.mjs?v=26b591eb2286';
+import {StillBatchClient} from './h3c_still_batch.mjs?v=55556a0d8337';
+import {boundarySnapshot} from './h3c_frame_images.mjs?v=65c5b0c4b97d';
 import {stillPromptSource,sameStillPromptSource} from './h3c_still_prompt_preparation.mjs?v=6cd6f4691384';
-import { TakesClient, reconcileMissingNote } from './h3c_takes.mjs?v=082ed6e47107';
+import { TakesClient, reconcileMissingNote } from './h3c_takes.mjs?v=b75d2772d6b0';
 import {ProjectSession, cloneJSON, forkProject, parseJSON, projectErrorMessage, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {registerProjectAssets} from './h3c_project_assets.mjs?v=85cbc1f035df';
-import {TimelineHistory, activeTakesDiff, dropReceipts, withLiveReceipts} from './h3c_history.mjs?v=b15ea56fe9b4';
+import {TimelineHistory, activeTakesDiff, dropReceipts, withLiveReceipts} from './h3c_history.mjs?v=1d2e1d039419';
 import {confirmRegeneration} from './h3c_regeneration.mjs?v=66a6c378db9f';
-import {openConfirmDialog} from './h3c_confirm_dialog.mjs?v=ea154c443b1e';
+import {openConfirmDialog} from './h3c_confirm_dialog.mjs?v=d5cb64f29666';
 import {findClipLoraRouter, compiledClipLoraRouter, wireClipLoraRouterGraph} from './h3c_lora_router.mjs?v=14c83c3c45f9';
 import {
   createUnavailablePreflight,
@@ -400,6 +401,8 @@ export class TimelineHost {
       titleOf: (id) => this.titleOf(id),
       nodeTypeOf: (id) => this.nodeTypeOf(id),
       openStillGenerator: () => this.openStillGenerator(),
+      hasStillImageInput: () => this.hasStillImageInput(),
+      revealOptionalSocket: (socketName, options) => this.revealOptionalSocket(socketName, options),
       hasVideo: () => this.hasVideoOutput(),
       hasClipLoraRouter: () => this.hasClipLoraRouter(),
       wireClipLoraRouter: () => this.wireClipLoraRouter(),
@@ -487,6 +490,31 @@ export class TimelineHost {
       readBoundary:(boxId,options)=>this.readBoundary(boxId,options),
       pinGuide:async file=>{const result=await this.stillRequest('/h3c/stills/pin',{file});if(!result.ok)throw Error(result.error??'Cannot verify guide.');return result;},
       writeState:(state,options)=>this.writeStillState(state,options),
+      interruptPrompt:async promptId=>{
+        if(!promptId)return null;
+        try{
+          return await stopScopedRuns({
+            ownPromptIds:[promptId],
+            fetchImpl:this._batchFetch(),
+            directOnly:true,
+          });
+        }catch(error){
+          const msg=`Could not interrupt still: ${error?.message??error}`;
+          const shown=studio();
+          if(shown.host===this&&!shown.root?.hidden&&typeof shown.showErrorNotice==='function'){
+            if(this._stillInterruptFeedMessage&&this.feedMessage===this._stillInterruptFeedMessage){
+              this.feedMessage=null;
+            }
+            this._stillInterruptFeedMessage=null;
+            shown.showErrorNotice(msg);
+          }else{
+            this.feedMessage=msg;
+            this._stillInterruptFeedMessage=msg;
+            this.showProgress();
+          }
+          throw error;
+        }
+      },
       undoStep:recordStep,
       ready:async()=>{
         await this.saved.ready;
@@ -496,6 +524,10 @@ export class TimelineHost {
         }
       },
       onChange:()=>{
+        if(!this.stillBatchClient?.batch&&this._stillInterruptFeedMessage){
+          if(this.feedMessage===this._stillInterruptFeedMessage)this.feedMessage=null;
+          this._stillInterruptFeedMessage=null;
+        }
         this.editor?.stillBatch?.render?.();
         const fi=this.editor?.frameImages;
         if(fi?.boxId&&this.editor?.state?.boxes?.some(box=>box.id===fi.boxId)){
@@ -548,6 +580,8 @@ export class TimelineHost {
       retryFailedBatch: () => this.retryFailedBatch().catch(() => {}),
       continueRemainingBatch: () => this.continueRemainingBatch().catch(() => {}),
       dismissBatchNotice: () => this.dismissBatchNotice(),
+      optionalSockets: () => optionalSocketsExpanded(node),
+      onToggleOptionalSockets: (expanded) => this.setOptionalSockets(expanded),
     });
     this.saved = this.mountProjectPersistence(face.root);
     this.configureProject();
@@ -564,13 +598,10 @@ export class TimelineHost {
     dom.computeLayoutSize = () => ({ minHeight: face.height(), maxHeight: face.height(), minWidth: 0 });
     face.mountWidgets(node, {
       optionalSockets: () => optionalSocketsExpanded(node),
-      onToggleOptionalSockets: (expanded) => {
-        setOptionalSocketsExpanded(node, expanded);
-        this.fit();
-        node.setDirtyCanvas?.(true, true);
-      },
+      onToggleOptionalSockets: (expanded) => this.setOptionalSockets(expanded),
     });
     syncOptionalSockets(node);
+    face.syncOptionalSockets(optionalSocketsExpanded(node));
     for (const name of ['name', ...SETTINGS]) this.chain(findWidget(node, name), () => this.settingChanged(name));
     this.hook('onConfigure', () => {
       try {
@@ -579,7 +610,7 @@ export class TimelineHost {
         this.projectIdWidget = findWidget(node, 'project_id');
         if (this.projectIdWidget) hide(this.projectIdWidget);
         syncOptionalSockets(node);
-        if (face.optionalSocketsWidget) face.optionalSocketsWidget.value = optionalSocketsExpanded(node);
+        face.syncOptionalSockets(optionalSocketsExpanded(node));
         if (!this.project) this.saved.sync?.();
         Promise.resolve(this.saved?.ready).then(() => {
           if (!this.removed) return this.migrateLegacyStoryOnce();
@@ -599,7 +630,10 @@ export class TimelineHost {
       this.controlsRead = null;
       this.connectedCache = null;
       const shown = studio();
-      if (shown.host === this) shown.patchInspector?.invalidateStillProbe?.({rerender: false});
+      if (shown.host === this) {
+        shown.patchInspector?.invalidateStillProbe?.({rerender: false});
+        shown.syncStarterCta?.();
+      }
       editor.render();
       this.editor.markStale();
       this.schedule();
@@ -860,14 +894,30 @@ export class TimelineHost {
   async retrySingleClipFailure() {
     if (!this.canRetrySingleClipFailure()) return null;
     const saved = this._lastDirectRender;
-    this.lastEndedPromptId = null;
+    const prevEndedPromptId = this.lastEndedPromptId;
     this.feedMessage = null;
     this.showProgress();
-    if (saved.kind === 'steps') {
-      return this.queueSteps(cloneJSON(saved.steps));
+    try {
+      let result;
+      if (saved.kind === 'steps') {
+        result = await this.queueSteps(cloneJSON(saved.steps));
+      } else {
+        const [count, box, bridge, receipt, layer, patch, options] = saved.args;
+        result = await this.queue(count, box, bridge, receipt, layer, patch, options ? { ...options } : {});
+      }
+      if (this.lastEndedPromptId === prevEndedPromptId) {
+        this.lastEndedPromptId = null;
+      }
+      this.showProgress();
+      return result;
+    } catch (error) {
+      if (this.lastEndedPromptId == null) {
+        this.lastEndedPromptId = prevEndedPromptId;
+      }
+      this.feedMessage = `Could not retry render: ${error?.message ?? error}`;
+      this.showProgress();
+      throw error;
     }
-    const [count, box, bridge, receipt, layer, patch, options] = saved.args;
-    return this.queue(count, box, bridge, receipt, layer, patch, options ? { ...options } : {});
   }
 
   modelPreflightState() {
@@ -894,33 +944,40 @@ export class TimelineHost {
 
   async recheckModelPreflight({ retry = false } = {}) {
     const pendingAction = this._pendingPreflightAction;
+    let report;
     try {
       const meta = await this.loadObjectInfoMetadata({ force: true });
       const snapshot = await app.graphToPrompt();
       const id = captureTimelineId(snapshot, this.node.id, {root: this.node.graph === (app.rootGraph ?? app.graph)});
       const outputs = videoOutputs(snapshot, id, meta.outputNodes);
       const prompt = isolateVideoPrompt(snapshot, id, outputs);
-      const report = runModelPreflight({
+      report = runModelPreflight({
         promptOutput: prompt.output,
         workflow: prompt.workflow,
         objectInfoMeta: meta,
         titleOf: (nodeId) => this.titleOf(nodeId),
       });
-      if (!report.ok) {
-        this._setModelPreflight(report, pendingAction);
-        return report;
-      }
-      this.feedMessage = null;
-      this._setModelPreflight(null, null);
-      if (retry && typeof pendingAction === 'function') {
-        await pendingAction({ skipPreflight: true });
-      }
-      return report;
     } catch (error) {
-      const report = createUnavailablePreflight(error?.message ?? String(error));
+      const unavailable = createUnavailablePreflight(error?.message ?? String(error));
+      this._setModelPreflight(unavailable, pendingAction);
+      return unavailable;
+    }
+    if (!report.ok) {
       this._setModelPreflight(report, pendingAction);
       return report;
     }
+    this.feedMessage = null;
+    this._setModelPreflight(null, null);
+    if (retry && typeof pendingAction === 'function') {
+      try {
+        await pendingAction({ skipPreflight: true });
+      } catch (error) {
+        this.feedMessage = `Could not queue render: ${error?.message ?? error}`;
+        this.showProgress();
+        throw error;
+      }
+    }
+    return report;
   }
 
   async proceedWithoutModelPreflight() {
@@ -928,7 +985,13 @@ export class TimelineHost {
     this.feedMessage = null;
     this._setModelPreflight(null, null);
     if (typeof pendingAction === 'function') {
-      return pendingAction({ skipIfUnavailable: true });
+      try {
+        return await pendingAction({ skipIfUnavailable: true });
+      } catch (error) {
+        this.feedMessage = `Could not queue render: ${error?.message ?? error}`;
+        this.showProgress();
+        throw error;
+      }
     }
     return null;
   }
@@ -2853,6 +2916,45 @@ export class TimelineHost {
     return Boolean(link && delivers(this.node.graph, link));
   }
 
+  hasStillImageInput() {
+    for (const name of ['still_image', 'still_recipe']) {
+      const input = this.node.inputs?.find(slot => slot.name === name);
+      if (input?.link == null) continue;
+      const link = linkOf(this.node.graph, input.link);
+      if (link && delivers(this.node.graph, link)) return true;
+    }
+    return false;
+  }
+
+  setOptionalSockets(expanded) {
+    const next = Boolean(expanded);
+    const result = setOptionalSocketsExpanded(this.node, next);
+    this.face?.syncOptionalSockets?.(optionalSocketsExpanded(this.node));
+    this.fit();
+    this.node.setDirtyCanvas?.(true, true);
+    return result;
+  }
+
+  revealOptionalSocket(socketName, { showAll = false } = {}) {
+    if (!this.node) return false;
+    if (showAll) {
+      this.setOptionalSockets(true);
+    } else {
+      const result = revealOptionalSocketOnNode(this.node, socketName);
+      if (!result?.revealed && !result?.alreadyVisible) return false;
+      this.face?.syncOptionalSockets?.(optionalSocketsExpanded(this.node));
+      this.fit();
+      this.node.setDirtyCanvas?.(true, true);
+    }
+    studio().close();
+    const graph = this.node.graph ?? app.rootGraph ?? app.graph;
+    if (graph && app.canvas?.graph !== graph) app.canvas?.setGraph?.(graph);
+    app.canvas?.deselectAllNodes?.();
+    app.canvas?.selectNode?.(this.node);
+    app.canvas?.centerOnNode?.(this.node);
+    return true;
+  }
+
   triggerWordsInfo() {
     return resolveTriggerWords(this.node, {
       status: this.editor?.status ?? null,
@@ -3175,7 +3277,7 @@ export class TimelineHost {
   async prepareReference(request) {
     const snapshot=await app.graphToPrompt();
     const id=captureTimelineId(snapshot,this.node.id,{root:this.node.graph===(app.rootGraph??app.graph)});
-    const recipe=captureRecipe(snapshot,id);if(!recipe)throw Error("Connect an image workflow to the Timeline's still_image input before generating references.");
+    const recipe=captureRecipe(snapshot,id);if(!recipe)throw unwiredSocketError('still_image','referenceGeneration');
     const body=captureStillBody(snapshot,id,{...request,request_id:request.request_id??crypto.randomUUID(),recipe});
     if(this.project?.project){body.name=this.project.project.sequence;body.workflow.api[id].inputs.name=body.name;}
     const result=await this.stillRequest('/h3c/reference-assets/prepare',body);
@@ -3307,7 +3409,7 @@ export class TimelineHost {
   async openStillGenerator() {
     const snapshot=await app.graphToPrompt();
     const id=captureTimelineId(snapshot,this.node.id,{root:this.node.graph===(app.rootGraph??app.graph)});
-    const recipe=captureRecipe(snapshot,id);if(!recipe)throw Error("Connect an image workflow to the Timeline's still_image input first.");
+    const recipe=captureRecipe(snapshot,id);if(!recipe)throw unwiredSocketError('still_image','stillGeneratorSettings');
     const root=app.rootGraph??app.graph,rootId=recipe.output[0].split(':')[0];
     const node=root.getNodeById(rootId);if(!node)throw Error('The connected generator is missing.');
     studio().close();if(app.canvas.graph!==root)app.canvas.setGraph(root);
@@ -3406,7 +3508,7 @@ export class TimelineHost {
     const snapshot=await app.graphToPrompt();
     const id=captureTimelineId(snapshot,this.node.id,{root:this.node.graph===(app.rootGraph??app.graph)});
     const recipe=captureRecipe(snapshot,id);
-    if (!recipe) throw new Error("Connect an image workflow to this Timeline's still_image input.");
+    if (!recipe) throw unwiredSocketError('still_image', 'stillPreparation');
     const body=captureStillBody(snapshot,id,{...request,request_id:request.request_id ?? crypto.randomUUID(),recipe});
     if(this.project?.project) {
       body.name=this.project.project.sequence;
@@ -4721,12 +4823,14 @@ app.registerExtension({
         options.push(null, {
           content: expanded ? 'Hide unconnected optional sockets' : 'Show optional sockets',
           callback: () => {
-            setOptionalSocketsExpanded(this, !expanded);
-            if (this.h3cTimeline?.face?.optionalSocketsWidget) {
-              this.h3cTimeline.face.optionalSocketsWidget.value = !expanded;
+            if (typeof this.h3cTimeline?.setOptionalSockets === 'function') {
+              this.h3cTimeline.setOptionalSockets(!expanded);
+            } else {
+              setOptionalSocketsExpanded(this, !expanded);
+              this.h3cTimeline?.face?.syncOptionalSockets?.(!expanded);
+              this.h3cTimeline?.fit?.();
+              this.setDirtyCanvas?.(true, true);
             }
-            this.h3cTimeline?.fit?.();
-            this.setDirtyCanvas?.(true, true);
           },
         });
       }

@@ -23,7 +23,7 @@ import comfy.model_management
 from comfy_api.latest import io, ui
 from comfy_api.latest._input_impl.video_types import set_video_color_properties
 
-from . import audio_halo, continuity_resolution, cut_transitions, disk_cache, latents, media, store, timeline as rules, timing, validation
+from . import audio_halo, continuity_resolution, cut_transitions, disk_cache, latents, media, store, timeline as rules, timing, validation, vram_fit
 from .interrupt import check_interrupted
 from .nodes import CATEGORY, SegmentType, sequence_read_lock, sequences_root
 
@@ -150,8 +150,8 @@ def _iter_temporal_stream(
     chunk_tokens = int(fsm.tokens_chunk_size)
     overlap_tokens = int(fsm.token_overlap)
     probe_t = min(z_len, chunk_tokens + overlap_tokens)
-    if hasattr(vae, "prepare_decode"):
-        vae.prepare_decode((1, int(z.shape[1]), probe_t, int(z.shape[3]), int(z.shape[4])))
+    chunk_shape = (1, int(z.shape[1]), probe_t, int(z.shape[3]), int(z.shape[4]))
+    _prepare_vae_decode(vae, chunk_shape, dtype)
 
     latents_mean = fsm.latents_mean.view(1, -1, 1, 1, 1).to(device=device, dtype=dtype)
     latents_std = fsm.latents_std.view(1, -1, 1, 1, 1).to(device=device, dtype=dtype)
@@ -233,7 +233,7 @@ def _iter_noncausal_stream(
     vae,
     fsm,
     z: torch.Tensor,
-    est_vram: int,
+    est_vram: int | None,
     *,
     check_cancel: Callable[[], None] | None = None,
 ) -> Iterator[torch.Tensor]:
@@ -242,8 +242,7 @@ def _iter_noncausal_stream(
         check_cancel()
     device = getattr(vae, "device", z.device)
     dtype = getattr(vae, "vae_dtype", z.dtype)
-    if hasattr(vae, "prepare_decode"):
-        vae.prepare_decode(tuple(z.shape), memory_required=est_vram)
+    _prepare_vae_decode(vae, tuple(z.shape), dtype, memory_required=est_vram)
 
     latents_mean = fsm.latents_mean.view(1, -1, 1, 1, 1).to(device=device, dtype=dtype)
     latents_std = fsm.latents_std.view(1, -1, 1, 1, 1).to(device=device, dtype=dtype)
@@ -311,9 +310,7 @@ def _iter_noncausal_windowed(
             is_first = w_idx == 0
             is_last = w_idx == len(windows) - 1
             sub = z[:1, :, a:b]
-            if hasattr(vae, "prepare_decode"):
-                est = int(vae.memory_used_decode(sub.shape, dtype)) if hasattr(vae, "memory_used_decode") else None
-                vae.prepare_decode(tuple(sub.shape), memory_required=est)
+            _prepare_vae_decode(vae, tuple(sub.shape), dtype)
             sub_denorm = sub.to(device=device, dtype=dtype) * latents_std + latents_mean
 
             # Stream blocks immediately with a 2-block sliding queue so CPU RAM stays O(1) (~2 blocks).
@@ -396,8 +393,149 @@ def _iter_generic_vae_chunked(
 _DEFAULT_FREE_VRAM_BYTES = 16 * 1024**3
 
 
-def _get_free_vram_bytes(device) -> int:
-    """Query free VRAM in bytes via comfy.model_management, falling back to 16 GiB on CPU/MPS/error."""
+def _coerce_nonneg_bytes(value) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if not math.isfinite(value):
+        return None
+    try:
+        num = int(value)
+    except (ValueError, OverflowError):
+        return None
+    return num if num >= 0 else None
+
+
+def _coerce_positive_bytes(value) -> int | None:
+    num = _coerce_nonneg_bytes(value)
+    return num if num is not None and num > 0 else None
+
+
+def _vae_vram_deduction_bytes(vae, device) -> int:
+    """Return `(vae_in_reclaimable + vae_still_to_load)` bytes to deduct from `effective_free_vram`.
+
+    - `vae_in_reclaimable`: bytes of `vae.patcher` that `vram_fit._comfy_reclaimable_bytes` actually added
+      (`lm.model_loaded_memory()` on `device` when not `is_dynamic()`, or `loaded_size()` when Aimdo VBARs
+      are enabled for a dynamic patcher). Untracked or non-Aimdo `is_dynamic()` patchers are excluded by
+      `_comfy_reclaimable_bytes`, so they contribute 0 and are not double-subtracted.
+    - `vae_still_to_load`: `max(0, model_size - loaded_size)` for VAE weights not yet resident on `device`
+      that `load_models_gpu` will allocate in addition to decode activations.
+    """
+    patcher = getattr(vae, "patcher", None)
+    if patcher is None:
+        return 0
+
+    if device is None:
+        try:
+            device = vram_fit._resolve_gpu_device(comfy.model_management, None)
+        except Exception:
+            device = None
+    else:
+        device = vram_fit.normalize_device(device)
+
+    is_dynamic = False
+    is_dyn_fn = getattr(patcher, "is_dynamic", None)
+    if callable(is_dyn_fn):
+        try:
+            is_dynamic = bool(is_dyn_fn())
+        except Exception:
+            is_dynamic = False
+
+    aimdo_enabled = False
+    if is_dynamic:
+        try:
+            import comfy.memory_management as memory_management
+
+            aimdo_enabled = bool(getattr(memory_management, "aimdo_enabled", False))
+        except Exception:
+            aimdo_enabled = False
+
+    clm_loaded = 0
+    try:
+        for lm in list(getattr(comfy.model_management, "current_loaded_models", None) or ()):
+            if not vram_fit.devices_match(device, getattr(lm, "device", None)):
+                continue
+            if getattr(lm, "model", None) is not patcher:
+                continue
+            mem = _coerce_positive_bytes(lm.model_loaded_memory())
+            if mem is not None:
+                clm_loaded += mem
+    except Exception:
+        clm_loaded = 0
+
+    loaded_on_device: int | None = None
+    loaded_size_fn = getattr(patcher, "loaded_size", None)
+    if callable(loaded_size_fn):
+        if vram_fit.devices_match(device, getattr(patcher, "load_device", None)):
+            try:
+                loaded_on_device = _coerce_nonneg_bytes(loaded_size_fn())
+            except Exception:
+                loaded_on_device = None
+        else:
+            loaded_on_device = 0
+
+    effective_loaded = loaded_on_device if loaded_on_device is not None else clm_loaded
+
+    if not is_dynamic:
+        vae_in_reclaimable = clm_loaded
+    elif aimdo_enabled:
+        vae_in_reclaimable = effective_loaded
+    else:
+        vae_in_reclaimable = 0
+
+    model_size = 0
+    model_size_fn = getattr(patcher, "model_size", None)
+    if callable(model_size_fn):
+        try:
+            ms = _coerce_positive_bytes(model_size_fn())
+            if ms is not None:
+                model_size = ms
+        except Exception:
+            model_size = 0
+
+    vae_still_to_load = max(0, model_size - effective_loaded)
+    return vae_in_reclaimable + vae_still_to_load
+
+
+def _prepare_vae_decode(
+    vae,
+    shape: tuple[int, ...],
+    dtype,
+    *,
+    memory_required: int | None = None,
+) -> None:
+    """Load/prepare `vae` on GPU for decoding `shape`, falling back to `load_models_gpu` when needed."""
+    est: int | None
+    if memory_required is not None:
+        est = int(memory_required)
+    else:
+        mem_fn = getattr(vae, "memory_used_decode", None)
+        est = int(mem_fn(shape, dtype)) if callable(mem_fn) else None
+
+    prepare = getattr(vae, "prepare_decode", None)
+    if callable(prepare):
+        prepare(shape, memory_required=est)
+        return
+
+    patcher = getattr(vae, "patcher", None)
+    if patcher is None:
+        return
+    load_models_gpu = getattr(comfy.model_management, "load_models_gpu", None)
+    if callable(load_models_gpu):
+        load_models_gpu([patcher], memory_required=max(0, int(est)) if est is not None else 0)
+
+
+def _get_free_vram_bytes(device, *, vae=None) -> int:
+    """Query reclaimable-aware free VRAM in bytes, reserving VAE weight headroom and falling back cleanly."""
+    try:
+        eff_info = vram_fit.effective_free_vram(device)
+    except Exception:
+        eff_info = None
+    if isinstance(eff_info, (tuple, list)) and len(eff_info) >= 1:
+        eff_bytes = _coerce_positive_bytes(eff_info[0])
+        if eff_bytes is not None:
+            vae_deduction = _vae_vram_deduction_bytes(vae, device) if vae is not None else 0
+            return max(1, eff_bytes - vae_deduction)
+
     get_free_memory = getattr(comfy.model_management, "get_free_memory", None)
     if not callable(get_free_memory):
         return _DEFAULT_FREE_VRAM_BYTES
@@ -405,13 +543,8 @@ def _get_free_vram_bytes(device) -> int:
         free = get_free_memory(device)
     except Exception:
         return _DEFAULT_FREE_VRAM_BYTES
-    if isinstance(free, bool) or not isinstance(free, (int, float)):
-        return _DEFAULT_FREE_VRAM_BYTES
-    try:
-        free_bytes = int(free)
-    except (ValueError, OverflowError):
-        return _DEFAULT_FREE_VRAM_BYTES
-    return free_bytes if free_bytes > 0 else _DEFAULT_FREE_VRAM_BYTES
+    free_bytes = _coerce_positive_bytes(free)
+    return free_bytes if free_bytes is not None else _DEFAULT_FREE_VRAM_BYTES
 
 
 def iter_video_vae_chunks(
@@ -448,19 +581,17 @@ def iter_video_vae_chunks(
         device = getattr(vae, "device", z.device)
         dtype = getattr(vae, "vae_dtype", z.dtype)
         block = int(getattr(fsm.decoder, "block", 5))
-        probe_shape = (1, int(z.shape[1]), min(int(z.shape[2]), block), int(z.shape[3]), int(z.shape[4]))
-        if hasattr(vae, "prepare_decode"):
-            vae.prepare_decode(probe_shape)
-        free_vram = _get_free_vram_bytes(device)
-        est = int(vae.memory_used_decode(z.shape, dtype)) if hasattr(vae, "memory_used_decode") else 0
-        if est < int(0.85 * free_vram) or int(z.shape[2]) <= 4 * block:
+        free_vram = _get_free_vram_bytes(device, vae=vae)
+        mem_fn = getattr(vae, "memory_used_decode", None)
+        est: int | None = int(mem_fn(z.shape, dtype)) if callable(mem_fn) else None
+        if est is None or est < int(0.85 * free_vram) or int(z.shape[2]) <= 4 * block:
             return "noncausal_stream", _iter_noncausal_stream(vae, fsm, z, est, check_cancel=check_cancel)
         # Choose largest block-aligned super-window W_blocks >= 4 fitting inside 0.70 * free_vram
         budget = int(0.70 * free_vram)
         max_blocks = max(4, (int(z.shape[2]) - 1) // block)
         w_blocks = 4
         for cand in range(4, max_blocks + 1):
-            cand_est = int(vae.memory_used_decode((1, int(z.shape[1]), cand * block, int(z.shape[3]), int(z.shape[4])), dtype))
+            cand_est = int(mem_fn((1, int(z.shape[1]), cand * block, int(z.shape[3]), int(z.shape[4])), dtype))
             if cand_est < budget:
                 w_blocks = cand
             else:
