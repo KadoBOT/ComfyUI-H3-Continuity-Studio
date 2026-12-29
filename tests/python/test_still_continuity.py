@@ -692,6 +692,72 @@ class PinnedTakesAndTrimsTest(unittest.TestCase):
             self.assertEqual(resolved_layer["entry"]["created"], "2026-12-01T11:30:00")
             self.assertEqual(resolved_layer["entry"]["layer"], "b1_alt")
 
+    def test_stills_sources_excludes_active_manifest_patches_and_layers(self):
+        from h3_continuity import stills
+
+        with tempfile.TemporaryDirectory() as root:
+            seq_name = "seq_sources_scope"
+            folder = os.path.join(root, seq_name)
+            os.makedirs(folder, exist_ok=True)
+
+            seg_entry = _segment_entry(1, "b1", frames=39, created="2026-12-01T10:00:00", layout="lay_seg")
+            patch_entry = {
+                "patch": "p1",
+                "stem": "patch_0001",
+                "frames": 15,
+                "context_frames": 0,
+                "created": "2026-12-01T11:00:00",
+                "video": {"file": "patch_0001.mp4", "fps": 24.0, "width": 64, "height": 64, "frames": 15},
+                "timeline": {"box": "b1", "layout": "lay_patch"},
+            }
+            layer_entry = {
+                "layer": "b1_alt",
+                "stem": "layer@b1_alt",
+                "frames": 39,
+                "context_frames": 0,
+                "created": "2026-12-01T11:30:00",
+                "video": {"file": "layer@b1_alt.mp4", "fps": 24.0, "width": 64, "height": 64, "frames": 39},
+                "timeline": {"box": "b1", "layout": "lay_layer"},
+            }
+            for entry in (seg_entry, patch_entry, layer_entry):
+                self._write_safetensors_take(folder, entry)
+
+            manifest = {
+                "name": seq_name,
+                "segments": [seg_entry],
+                "patches": [patch_entry],
+                "layers": [layer_entry],
+            }
+            with open(os.path.join(folder, "manifest.json"), "w", encoding="utf-8") as fh:
+                json.dump(manifest, fh)
+
+            doc = document([
+                box("b1", 39, "Clip 1.", cut=True),
+                box("b2", 22, "Clip 2.", cut=False),
+            ])
+            body = {"name": seq_name, "timeline": json.dumps(doc), "box": "b2", "target": {"kind": "first"}}
+            with mock.patch.object(stills.continuity, "sequences_root", return_value=root):
+                res = stills.sources(body)
+            self.assertTrue(res["ok"])
+            self.assertEqual([c["created"] for c in res["choices"]], ["2026-12-01T10:00:00"])
+            self.assertIsNotNone(res["suggested"])
+            self.assertEqual(res["suggested"]["created"], "2026-12-01T10:00:00")
+
+            # Without any segments, active patches/layers alone must not appear as main-box choices or suggested
+            manifest_no_seg = {
+                "name": seq_name,
+                "segments": [],
+                "patches": [patch_entry],
+                "layers": [layer_entry],
+            }
+            with open(os.path.join(folder, "manifest.json"), "w", encoding="utf-8") as fh:
+                json.dump(manifest_no_seg, fh)
+            with mock.patch.object(stills.continuity, "sequences_root", return_value=root):
+                res_empty = stills.sources(body)
+            self.assertTrue(res_empty["ok"])
+            self.assertEqual(res_empty["choices"], [])
+            self.assertIsNone(res_empty["suggested"])
+
     def test_split_clip_source_take_passes_resolve_pin_and_explicit_pin(self):
         from h3_continuity import stills
 

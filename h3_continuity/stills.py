@@ -289,7 +289,7 @@ def _stamp(folder, entry, pixels=False):
     return [stat.st_mtime_ns, stat.st_size]
 
 
-def _entries(folder, *, manifest=None, saved=None):
+def _entries(folder, *, manifest=None, saved=None, sections=('segments',)):
     real_folder = os.path.realpath(folder)
     manifest_path = os.path.join(real_folder, store.MANIFEST)
     try:
@@ -300,7 +300,7 @@ def _entries(folder, *, manifest=None, saved=None):
         _contained(real_folder, store.MANIFEST)
     if manifest is None:
         manifest = store.load_manifest(real_folder)
-    for section in ('segments', 'patches', 'layers'):
+    for section in sections:
         for entry in manifest.get(section, []) or ():
             if isinstance(entry, dict):
                 yield real_folder, entry
@@ -456,7 +456,8 @@ def resolve_pin(body, pin):
             else None
         )
         allow_pinned_take = bool(pinned_source) and pin.get('created') == pinned_source
-        matched = [(directory, entry) for directory, entry in _entries(folder)
+        sections = ('segments', 'patches', 'layers') if allow_pinned_take else ('segments',)
+        matched = [(directory, entry) for directory, entry in _entries(folder, sections=sections)
                    if (allow_pinned_take or ((entry.get('timeline') or {}).get('box') or entry.get('box')) == pin.get('box'))
                    and entry.get('created') == pin.get('created')
                    and (entry.get('timeline') or {}).get('layout') == pin.get('layout')
