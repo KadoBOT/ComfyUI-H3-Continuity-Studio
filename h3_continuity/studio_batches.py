@@ -16,7 +16,7 @@ import uuid
 from typing import Any, Callable
 
 from . import batch_plan, interrupt, nodes as continuity
-from . import project_store, store, story_vram, studio_db, timeline as rules, tracks
+from . import patches, project_store, store, story_vram, studio_db, timeline as rules, tracks
 
 logger = logging.getLogger(__name__)
 
@@ -735,6 +735,8 @@ def _rebase_after_length_change(box: dict[str, Any], t_in: int, new_frames: int,
                     copied["guide_frame"] = gf
                 else:
                     copied.pop("guide_frame", None)
+            if isinstance(copied.get("spatial_mask"), dict):
+                patches.rebase_spatial_mask_keyframes(copied, in_f + t_in, out_f + t_in, t_in)
             kept_patches.append(copied)
         if kept_patches:
             box["patches"] = kept_patches
