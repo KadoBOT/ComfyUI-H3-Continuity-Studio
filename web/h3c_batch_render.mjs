@@ -4,7 +4,7 @@
 import { createLiveAnnouncer } from './h3c_a11y.mjs?v=86429c164546';
 import {ensureFocusStyle} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {openAccessibleModalDialog} from './h3c_focus_trap.mjs?v=b350e23a78be';
-import {ensureThemeStyle} from './h3c_theme.mjs?v=dde3d261d16c';
+import {ensureThemeStyle} from './h3c_theme.mjs?v=7372258896e8';
 
 const STYLE_ID = 'h3cb-batch-style';
 const AUTO_LAYER_STATUSES = new Set(['pending', 'waiting', 'next']);
