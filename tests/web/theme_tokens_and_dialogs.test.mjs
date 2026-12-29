@@ -168,3 +168,59 @@ test('no hardcoded blue accent-color hex literals remain across web/', () => {
   }
   assert.deepEqual(violations, [], `Found hardcoded blue accent-color values:\n${violations.join('\n')}`);
 });
+
+test('Paste Attributes dialog uses shared .h3c-dialog shell classes and --h3c-* tokens with zero hardcoded hex colors', async () => {
+  resetHead();
+  const baseCreate = document.createElement;
+  document.createElement = (tag) => {
+    const node = baseCreate(tag);
+    node.showModal ??= function () { this.open = true; this.setAttribute('open', ''); };
+    node.close ??= function () { this.open = false; this.removeAttribute('open'); };
+    node.focus ??= function () { document.activeElement = this; };
+    node.querySelectorAll ??= () => [];
+    node.querySelector ??= () => null;
+    node.style.setProperty ??= (k, v) => { node.style[k] = v; };
+    node.style.removeProperty ??= (k) => { delete node.style[k]; };
+    return node;
+  };
+  document.body = document.createElement('body');
+  document.documentElement = document.createElement('html');
+
+  // Inspect .h3cb-paste-* rules in web/h3c_bulk_inspector.mjs for zero hardcoded hex literals
+  const bulkSrc = readWeb('h3c_bulk_inspector.mjs');
+  const pasteCssStart = bulkSrc.indexOf('.h3cb-paste-dialog');
+  assert.ok(pasteCssStart > 0, 'Expected .h3cb-paste-dialog CSS block in h3c_bulk_inspector.mjs');
+  const pasteCssEnd = bulkSrc.indexOf('`;', pasteCssStart);
+  const pasteCss = bulkSrc.slice(pasteCssStart, pasteCssEnd);
+  assert.doesNotMatch(pasteCss, /#[0-9a-fA-F]{3,8}\b/, 'Paste Attributes dialog CSS must not contain hardcoded hex colors');
+  assert.match(pasteCss, /var\(--h3c-border\)/);
+  assert.match(pasteCss, /var\(--h3c-surface-low\)/);
+  assert.match(pasteCss, /var\(--h3c-bg\)/);
+  assert.match(pasteCss, /var\(--h3c-text\)/);
+
+  // Open dialog and verify shared .h3c-dialog shell classes
+  const {openPasteAttributesDialog} = await import('../../web/h3c_bulk_inspector.mjs');
+  const promise = openPasteAttributesDialog({
+    clipboard: {sourceId: 'b1', sourceNumber: 1, frames: 73, exact: false, joinKind: 'cut', seed_mode: 'fixed', memory: 'off', flf_refmods: false, lora_overrides: []},
+    targetCount: 2,
+    mount: document.body,
+  });
+  const dialog = document.body.children.find((n) => n.tagName === 'DIALOG' && n.classList.contains('h3cb-paste-dialog'));
+  assert.ok(dialog);
+  assert.equal(dialog.classList.contains('h3c-dialog'), true);
+  assert.equal(dialog.getAttribute('data-h3c-surface'), '');
+  assert.ok(dialog.children.some((n) => n.classList?.contains('h3c-dialog-head')));
+  assert.ok(dialog.children.some((n) => n.classList?.contains('h3c-dialog-body')));
+  const foot = dialog.children.find((n) => n.classList?.contains('h3c-dialog-foot'));
+  assert.ok(foot);
+  const footBtns = foot.children.filter((n) => n.tagName === 'BUTTON');
+  assert.equal(footBtns.length, 2);
+  assert.equal(footBtns[0].classList.contains('h3c-btn'), true);
+  assert.equal(footBtns[1].classList.contains('h3c-btn'), true);
+  assert.equal(footBtns[1].classList.contains('h3c-btn-primary'), true);
+
+  footBtns[0].click();
+  const res = await promise;
+  assert.equal(res.action, 'cancel');
+});
+

@@ -52,7 +52,7 @@ import {
   extractClipAttributes,
   openPasteAttributesDialog,
   selectedBoxIndices,
-} from './h3c_bulk_inspector.mjs?v=6e779ecc287f';
+} from './h3c_bulk_inspector.mjs?v=db1fb38acec1';
 
 export { MAX_TAKES, H3_MODE_LABELS, describeH3Mode };
 
@@ -2845,7 +2845,9 @@ export class TimelineEditor {
     const attrs = extractClipAttributes(this.state, this.selected);
     if (!attrs) return null;
     this.attributeClipboard = attrs;
-    this.bulkInspector?.setNotice(`Copied attributes from Clip ${this.selected + 1}.`, false);
+    const message = `Copied attributes from Clip ${this.selected + 1}.`;
+    this.bulkInspector?.setNotice(message, false);
+    this.host?.showStatusToast?.(message);
     if (this.selectedIds.size > 1) this.bulkInspector?.render();
     if (this.expandedTimeline?.active) this.expandedTimeline.render();
     return attrs;
@@ -2853,7 +2855,12 @@ export class TimelineEditor {
 
   async pasteAttributes({ groups = null, skipDialog = false, opener = null } = {}) {
     if (this.readOnly.length || this.promptDraftsReady?.() === false) return false;
-    if (!this.attributeClipboard) return false;
+    if (!this.attributeClipboard) {
+      const emptyMsg = 'Copy attributes from a clip first (Ctrl/Cmd+Shift+C).';
+      this.bulkInspector?.setNotice(emptyMsg, false);
+      this.host?.showStatusToast?.(emptyMsg);
+      return false;
+    }
     this.syncSelectedIds();
     const indices = selectedBoxIndices(this.state, this.selectedIds);
     if (!indices.length) return false;
@@ -2875,10 +2882,16 @@ export class TimelineEditor {
       notes = res.notes ?? [];
       return res.changed;
     });
+    const summary = `Pasted attributes onto ${indices.length} clip${indices.length === 1 ? '' : 's'}.`;
+    if (changed) {
+      this.host?.showUndoToast?.(summary);
+    }
     if (notes.length) {
-      this.bulkInspector?.setNotice(notes.join(' '), true);
+      const noteText = notes.join(' ');
+      this.bulkInspector?.setNotice(noteText, true);
+      this.host?.showStatusToast?.(noteText, { error: true });
     } else if (changed) {
-      this.bulkInspector?.setNotice(`Pasted attributes onto ${indices.length} clip${indices.length === 1 ? '' : 's'}.`, false);
+      this.bulkInspector?.setNotice(summary, false);
     }
     if (this.selectedIds.size > 1) this.bulkInspector?.render();
     return changed;

@@ -104,6 +104,8 @@ export const STUDIO_SHORTCUTS = Object.freeze([
       Object.freeze({ keys: Object.freeze(['Alt', 'X']), description: 'Clear marked In / Out range' }),
       Object.freeze({ keys: Object.freeze(['S']), description: 'Split clip at playhead' }),
       Object.freeze({ keys: Object.freeze(['M']), description: 'Add or edit marker at playhead' }),
+      Object.freeze({ keys: Object.freeze(['Ctrl/Cmd', 'Shift', 'C']), description: 'Copy attributes from selected clip' }),
+      Object.freeze({ keys: Object.freeze(['Ctrl/Cmd', 'Shift', 'V']), description: 'Paste attributes onto selected clip(s)' }),
       Object.freeze({ keys: Object.freeze(['Delete']), altKeys: Object.freeze(['Backspace']), description: 'Ripple delete selected clip, bridge, or patch' }),
       Object.freeze({ keys: Object.freeze(['Shift', 'Delete']), altKeys: Object.freeze(['Shift', 'Backspace']), description: 'Lift delete selected clip (leave gap)' }),
     ]),
@@ -114,7 +116,7 @@ export const STUDIO_SHORTCUTS = Object.freeze([
       Object.freeze({ keys: Object.freeze(['Ctrl/Cmd', 'Z']), description: 'Undo last Timeline edit' }),
       Object.freeze({ keys: Object.freeze(['Ctrl/Cmd', 'Shift', 'Z']), altKeys: Object.freeze(['Ctrl/Cmd', 'Y']), description: 'Redo undone edit' }),
       Object.freeze({ keys: Object.freeze(['Ctrl/Cmd', 'K']), description: 'Open project library' }),
-      Object.freeze({ keys: Object.freeze(['Esc']), description: 'Dismiss modal or popover, leave field, exit view, or close Studio' }),
+      Object.freeze({ keys: Object.freeze(['Esc']), description: 'Dismiss modal or popover, leave field, clear multi-selection, exit view, or close Studio' }),
     ]),
   }),
   Object.freeze({
@@ -2641,6 +2643,7 @@ export class Studio {
     this._undoToastAutoMs = Number.isFinite(autoHideMs) && autoHideMs > 0 ? autoHideMs : 0;
     if (this.undoToast) this.undoToast.hidden = false;
     this._resumeUndoToastTimer();
+    this.announcer?.announce(text, {politeness: 'polite'});
   }
 
   hideUndoToast() {
@@ -6648,6 +6651,7 @@ export class Studio {
         field.blur();
         this.root.focus();
       } else if (this.focusPage) this.backToViewer();
+      else if (this.host?.editor?.selectedIds?.size > 1) this.host.editor.clearSelection?.();
       else if (this.isTimelineExpanded?.()) this.setTimelineExpanded(false);
       else if (this.view === 'compare') this.exitCompare();
       else if (this.mobileMedia?.matches && this.mobilePage !== 'viewer') this.backToViewer();

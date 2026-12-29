@@ -764,3 +764,107 @@ test('addBox and trackEditor.addClip reveal a closed inspector while select keep
 
   editor.destroy();
 });
+
+test('Escape clears multi-selection before exiting Expanded Timeline or closing Studio, while preserving popover/field precedence and shortcut docs', async () => {
+  setupStudioDom();
+  const {TimelineEditor} = await import('../../web/h3c_timeline_editor.mjs');
+  const {STUDIO_SHORTCUTS} = await import('../../web/h3c_studio.mjs');
+
+  let stored = JSON.stringify({
+    version: 1,
+    prompt: '',
+    boxes: [
+      {id: 'b1', frames: 73, cut: true, prompt: 'Clip 1', seed: 1},
+      {id: 'b2', frames: 68, cut: false, prompt: 'Clip 2', seed: 2},
+      {id: 'b3', frames: 68, cut: false, prompt: 'Clip 3', seed: 3},
+    ],
+  });
+  const host = {
+    read: () => stored,
+    write: (text) => { stored = text; },
+    context: () => 39,
+    settings: () => ({width: 512, height: 512, context_frames: 39}),
+    connected: () => ({images: [], audios: [], videos: [], video_audios: []}),
+    viewUrl: (f) => `/view?filename=${f?.filename ?? ''}`,
+    watch: () => ({running: false}),
+    runningBox: () => null,
+    title: () => 'Test',
+    titleOf: (id) => id,
+    changed() {},
+    story: () => null,
+    node: {id: 1, widgets: [], inputs: []},
+    hasVideo: () => true,
+    sequenceName: () => 'test',
+  };
+  const editor = new TimelineEditor(host);
+  host.editor = editor;
+  document.body.append(editor.root);
+  const studio = new Studio();
+  studio.open(host);
+
+  let closeCount = 0;
+  const origClose = studio.close.bind(studio);
+  studio.close = () => { closeCount += 1; };
+  const esc = (target = studio.root) => ({key: 'Escape', target, preventDefault() {}, stopPropagation() {}});
+
+  // 1. Compact view: Escape with 2+ clips selected clears selection and keeps Studio open; next Escape closes Studio
+  editor.setSelectedIds(['b1', 'b2', 'b3']);
+  assert.equal(editor.selectedIds.size, 3);
+  studio.key(esc());
+  assert.equal(editor.selectedIds.size, 1);
+  assert.equal(closeCount, 0);
+
+  studio.key(esc());
+  assert.equal(closeCount, 1);
+
+  // 2. Expanded Timeline: Escape clears multi-selection first, second Escape exits Expanded Timeline, third closes Studio
+  studio.setTimelineExpanded(true);
+  editor.setSelectedIds(['b1', 'b2']);
+  assert.equal(studio.isTimelineExpanded(), true);
+  assert.equal(editor.selectedIds.size, 2);
+
+  studio.key(esc());
+  assert.equal(editor.selectedIds.size, 1);
+  assert.equal(studio.isTimelineExpanded(), true);
+  assert.equal(closeCount, 1);
+
+  studio.key(esc());
+  assert.equal(studio.isTimelineExpanded(), false);
+  assert.equal(closeCount, 1);
+
+  studio.key(esc());
+  assert.equal(closeCount, 2);
+
+  // 3. Precedence: focused input blurs before clearing multi-selection
+  editor.setSelectedIds(['b1', 'b2']);
+  const input = document.createElement('input');
+  let blurred = false;
+  input.blur = () => { blurred = true; };
+  studio.key(esc(input));
+  assert.equal(blurred, true);
+  assert.equal(editor.selectedIds.size, 2, 'Escape inside focused input blurs field without clearing multi-selection');
+
+  // 4. STUDIO_SHORTCUTS includes Ctrl/Cmd+Shift+C, Ctrl/Cmd+Shift+V under Editing and Marking, and updated Esc copy
+  const editingGroup = STUDIO_SHORTCUTS.find((g) => g.category === 'Editing and Marking');
+  assert.ok(editingGroup);
+  assert.ok(
+    editingGroup.items.some((item) => item.keys.join('+') === 'Ctrl/Cmd+Shift+C' && /copy attributes/i.test(item.description)),
+    'Editing and Marking includes Ctrl/Cmd+Shift+C for Copy Attributes',
+  );
+  assert.ok(
+    editingGroup.items.some((item) => item.keys.join('+') === 'Ctrl/Cmd+Shift+V' && /paste attributes/i.test(item.description)),
+    'Editing and Marking includes Ctrl/Cmd+Shift+V for Paste Attributes',
+  );
+  const workspaceGroup = STUDIO_SHORTCUTS.find((g) => g.category === 'History and Workspace');
+  const escItem = workspaceGroup?.items.find((item) => item.keys.includes('Esc'));
+  assert.match(escItem?.description ?? '', /clear multi-selection/i);
+
+  // Rendered shortcuts dialog reflects the updated entries
+  assert.match(studio.shortcutsDialog.textContent, /Copy attributes/i);
+  assert.match(studio.shortcutsDialog.textContent, /Paste attributes/i);
+  assert.match(studio.shortcutsDialog.textContent, /clear multi-selection/i);
+
+  studio.close = origClose;
+  editor.destroy();
+});
+
