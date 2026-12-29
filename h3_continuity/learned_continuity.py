@@ -970,6 +970,13 @@ def load_vae_roundtrip_calibrator(
     return projector, calibrator
 
 
+def unwrap_calibrated_vae(vae: Any) -> Any:
+    """Return the underlying raw Video VAE if ``vae`` is a ``CalibratedVAEWrapper``."""
+    while isinstance(vae, CalibratedVAEWrapper):
+        vae = vae._vae
+    return vae
+
+
 def wrap_vae_with_calibrator(
     vae: Any,
     *,
@@ -978,8 +985,20 @@ def wrap_vae_with_calibrator(
     path: str | Path | None = None,
 ) -> CalibratedVAEWrapper:
     """Wrap any ComfyUI Video VAE with the Colab-trained round-trip inverse calibrator."""
+    req_strength = float(strength)
+    req_offset = int(abs_offset)
+    if isinstance(vae, CalibratedVAEWrapper):
+        if (
+            path is None
+            and vae.strength == req_strength
+            and vae.abs_offset == req_offset
+        ):
+            return vae
+        base_vae = unwrap_calibrated_vae(vae)
+    else:
+        base_vae = vae
     _, calibrator = load_vae_roundtrip_calibrator(path=path)
-    return CalibratedVAEWrapper(vae, calibrator, strength=strength, abs_offset=abs_offset)
+    return CalibratedVAEWrapper(base_vae, calibrator, strength=req_strength, abs_offset=req_offset)
 
 
 def save_seam_transition_adapter(

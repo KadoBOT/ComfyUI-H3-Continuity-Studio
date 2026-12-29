@@ -167,6 +167,13 @@ class OnDemandTest(unittest.TestCase):
             self.assertTrue(execute(video, ["3"]))
         self.assertEqual(RAN, ["timeline"])
 
+    def test_a_timeline_video_run_validates_with_default_empty_prompt_and_no_p_h3_image_files(self):
+        video = {**prompt_with(prompt="", vae=ph3.MISSING, diffusion_model=ph3.MISSING, text_encoder=ph3.MISSING),
+                 "3": {"class_type": "PH3TestTimeline", "inputs": {"still_recipe": ["1", 1]}}}
+        with mock.patch.dict(FILES, {"diffusion_models": [], "text_encoders": [], "vae": []}):
+            self.assertTrue(execute(video, ["3"]))
+        self.assertEqual(RAN, ["timeline"])
+
 
 if __name__ == "__main__":
     unittest.main()
