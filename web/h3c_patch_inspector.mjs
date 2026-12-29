@@ -5,12 +5,13 @@
 import {decorateIcon, icon, setIconLabel} from './h3c_icons.mjs?v=e91c97b6efd3';
 import * as model from './h3c_timeline_model.mjs?v=c579bc7e4b07';
 import * as tracks from './h3c_tracks.mjs?v=2beaad31d4e1';
-import {MAX_TAKES, TakesPanel} from './h3c_takes.mjs?v=082ed6e47107';
+import {MAX_TAKES, TakesPanel} from './h3c_takes.mjs?v=b75d2772d6b0';
 import {parseJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {ensureFocusStyle, setAccessibleLabel, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {captureFocusOrigin, restoreFocus} from './h3c_focus.mjs?v=f52e67a0f441';
-import {createModalFocusManager, getActiveModalLayers} from './h3c_focus_trap.mjs?v=a396242629cf';
-import {markCommittedNumberInput} from './h3c_history.mjs?v=b15ea56fe9b4';
+import {createModalFocusManager, getActiveModalLayers} from './h3c_focus_trap.mjs?v=b350e23a78be';
+import {markCommittedNumberInput} from './h3c_history.mjs?v=1d2e1d039419';
+import {OPTIONAL_SOCKET_COPY, formatUnwiredSocketGuidance, missingSocketFromError} from './h3c_copy.mjs?v=fd024fecd04d';
 
 const STYLE_ID = 'h3c-patch-inspector-style';
 const CSS = `
@@ -983,14 +984,14 @@ export class PatchInspector {
   }
 
   _stillGeneratorStatus(editor, boxId, patchId) {
-    const noGenMsg = 'Connect a pixel still image generator (e.g. MiniMax H3 Image Still or still_image workflow) to use Fix with AI.';
+    const noGenMsg = formatUnwiredSocketGuidance('still_image', 'fixWithAi');
     const host = editor?.host;
-    if (!host) return {available: false, reason: noGenMsg, label: ''};
+    if (!host) return {available: false, reason: noGenMsg, label: '', missingSocket: 'still_image'};
     const hasGenerate = typeof host.generateStill === 'function' || typeof host.stillClient?.generate === 'function';
     if (typeof host.stillControls !== 'function') {
       return hasGenerate
-        ? {available: true, reason: '', label: 'Image generator'}
-        : {available: false, reason: noGenMsg, label: ''};
+        ? {available: true, reason: '', label: 'Image generator', missingSocket: null}
+        : {available: false, reason: noGenMsg, label: '', missingSocket: 'still_image'};
     }
     const probeKey = `${boxId}:${patchId}`;
     if (this._stillProbeKey !== probeKey) {
@@ -1001,13 +1002,14 @@ export class PatchInspector {
         if (ticket !== this._stillProbeTicket) return;
         const isPixels = Boolean(controls && controls.adapter === 'pixels');
         this._stillGeneratorState = isPixels && hasGenerate
-          ? {available: true, reason: '', label: controls.label || 'Image generator'}
+          ? {available: true, reason: '', label: controls.label || 'Image generator', missingSocket: null}
           : {
               available: false,
               reason: controls && controls.adapter !== 'pixels'
-                ? 'Fix with AI requires a pixel image generator (such as MiniMax H3 Image Still or a connected still_image workflow).'
+                ? formatUnwiredSocketGuidance('still_image', 'fixWithAiPixelRequired')
                 : noGenMsg,
               label: '',
+              missingSocket: 'still_image',
             };
         if (this.target) this.render();
       }).catch((error) => {
@@ -1016,13 +1018,14 @@ export class PatchInspector {
           available: false,
           reason: error?.message || noGenMsg,
           label: '',
+          missingSocket: missingSocketFromError(error),
         };
         if (this.target) this.render();
       });
     }
     if (this._stillGeneratorState) return this._stillGeneratorState;
-    if (!hasGenerate) return {available: false, reason: noGenMsg, label: ''};
-    return {available: false, reason: 'Checking connected still image generator…', label: ''};
+    if (!hasGenerate) return {available: false, reason: noGenMsg, label: '', missingSocket: 'still_image'};
+    return {available: false, reason: 'Checking connected still image generator…', label: '', missingSocket: null};
   }
 
   _activeGuide(boxId, patch) {
@@ -1265,8 +1268,9 @@ export class PatchInspector {
       || typeof ctx.editor.host?.stillClient?.generate === 'function';
     if (!hasGenerate) {
       this._kfNotes.set(noteKey, {
-        text: 'Connect a pixel still image generator (e.g. MiniMax H3 Image Still or still_image workflow) to use Fix with AI.',
+        text: formatUnwiredSocketGuidance('still_image', 'fixWithAi'),
         problem: true,
+        missingSocket: 'still_image',
       });
       this.render();
       return null;
@@ -3804,11 +3808,39 @@ PatchInspector.registerKindSection('keyframe_chunk', {
 
       controlsRow.append(fixBtn, uploadBtn, downloadBtn, fileInput);
 
-      const genHintEl = el('p', 'h3cp-note h3cp-kf-gen-hint');
-      genHintEl.hidden = true;
+      const genCalloutEl = el('div', 'h3c-socket-callout is-stacked h3cp-kf-gen-callout');
+      genCalloutEl.hidden = true;
+      const genCalloutBody = el('div', 'h3c-socket-callout-body');
+      const genCalloutIcon = el('span', 'h3c-socket-callout-icon', '⚠');
+      genCalloutIcon.setAttribute('aria-hidden', 'true');
+      const genHintEl = el('p', 'h3c-socket-callout-text h3cp-kf-gen-hint');
+      genCalloutBody.append(genCalloutIcon, genHintEl);
+      const genCalloutActions = el('div', 'h3c-socket-callout-actions');
+      const revealSocketBtn = button(
+        OPTIONAL_SOCKET_COPY.still_image.revealLabel,
+        OPTIONAL_SOCKET_COPY.still_image.revealTooltip,
+        () => nodes.ctx.editor.host?.revealOptionalSocket?.('still_image'),
+        'h3ct-primary h3c-socket-reveal-btn',
+      );
+      const showAllSocketsBtn = button(
+        OPTIONAL_SOCKET_COPY.showAllOptionalLabel,
+        OPTIONAL_SOCKET_COPY.showSocketsTooltip,
+        () => nodes.ctx.editor.host?.revealOptionalSocket?.('still_image', {showAll: true}),
+        'h3c-socket-show-all-btn',
+      );
+      genCalloutActions.append(revealSocketBtn, showAllSocketsBtn);
+      genCalloutEl.append(genCalloutBody, genCalloutActions);
+
       const statusNoteEl = el('p', 'h3cp-note');
       statusNoteEl.setAttribute('role', 'status');
       statusNoteEl.hidden = true;
+      const statusRevealBtn = button(
+        OPTIONAL_SOCKET_COPY.still_image.revealLabel,
+        OPTIONAL_SOCKET_COPY.still_image.revealTooltip,
+        () => nodes.ctx.editor.host?.revealOptionalSocket?.('still_image'),
+        'h3ct-primary h3c-socket-reveal-btn',
+      );
+      statusRevealBtn.hidden = true;
 
       nodes = {
         ctx: renderCtx,
@@ -3830,8 +3862,13 @@ PatchInspector.registerKindSection('keyframe_chunk', {
         fixBtn,
         fileInput,
         uploadBtn,
+        genCalloutEl,
+        genCalloutActions,
+        revealSocketBtn,
+        showAllSocketsBtn,
         genHintEl,
         statusNoteEl,
+        statusRevealBtn,
       };
 
       guideInput.addEventListener('change', () => {
@@ -3877,7 +3914,7 @@ PatchInspector.registerKindSection('keyframe_chunk', {
         fileInput.value = '';
       });
 
-      card.append(stepHeading, anchorsWrap, head, thumbSlot, promptField, controlsRow, genHintEl, statusNoteEl);
+      card.append(stepHeading, anchorsWrap, head, thumbSlot, promptField, controlsRow, genCalloutEl, statusNoteEl, statusRevealBtn);
       container.replaceChildren(card);
       container._h3cpNodes = nodes;
     }
@@ -3954,8 +3991,13 @@ PatchInspector.registerKindSection('keyframe_chunk', {
     nodes.uploadBtn.disabled = readOnly || inspector._kfBusy || !activeGuide;
 
     const showGenHint = Boolean(!genStatus.available && genStatus.reason);
+    const canRevealStill = typeof editor?.host?.revealOptionalSocket === 'function';
+    const showGenReveal = Boolean(showGenHint && genStatus.missingSocket && canRevealStill);
     setText(nodes.genHintEl, showGenHint ? genStatus.reason : '');
-    nodes.genHintEl.hidden = !showGenHint;
+    nodes.genCalloutEl.hidden = !showGenHint;
+    nodes.genCalloutActions.hidden = !showGenReveal;
+    nodes.revealSocketBtn.hidden = !showGenReveal;
+    nodes.showAllSocketsBtn.hidden = !showGenReveal;
 
     // 4. Live status note (supersedes queued _kfNotes when async receipt transitions to complete/failed/cancelled)
     let statusText = '';
@@ -4004,5 +4046,9 @@ PatchInspector.registerKindSection('keyframe_chunk', {
     setText(nodes.statusNoteEl, statusText);
     nodes.statusNoteEl.classList.toggle('problem', statusProblem);
     nodes.statusNoteEl.hidden = !statusText;
+    const statusMissingSocket = statusProblem
+      ? (kfNote?.missingSocket || missingSocketFromError(statusText))
+      : null;
+    nodes.statusRevealBtn.hidden = !(statusMissingSocket && canRevealStill && !showGenReveal);
   },
 });
