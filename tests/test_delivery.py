@@ -1729,6 +1729,307 @@ class ManagedExportWorkflowTest(unittest.TestCase):
         self.assertIn("clip_protect=bool(spec.get('audio_clip_protection', True))", track_src)
 
 
+class LoudnessNormalizationTest(unittest.TestCase):
+    def _stereo_sine(self, amplitude, *, freq=1000.0, sr=48000, duration_sec=1.2):
+        n = int(round(sr * duration_sec))
+        ch = [amplitude * math.sin(2.0 * math.pi * freq * i / sr) for i in range(n)]
+        return [ch, list(ch)]
+
+    def test_probe_capabilities_and_resolve_loudness_presets(self):
+        caps = delivery.probe_capabilities()
+        preset_ids = [p["id"] for p in caps["loudness_presets"]]
+        self.assertEqual(preset_ids, ["off", "streaming_14", "podcast_16", "broadcast_24"])
+
+        default_spec = delivery.resolve_delivery_spec({"quality": "master"}, check_available=False)
+        self.assertTrue(default_spec["is_default_mp4"])
+        self.assertEqual(default_spec["loudness_preset"], "off")
+        self.assertIsNone(default_spec["loudness_target_lufs"])
+        self.assertIsNone(delivery.delivery_fingerprint_key(default_spec))
+
+        for preset, expected_lufs in (("streaming_14", -14.0), ("podcast_16", -16.0), ("broadcast_24", -24.0)):
+            spec = delivery.resolve_delivery_spec({"loudness_preset": preset}, check_available=False)
+            self.assertFalse(spec["is_default_mp4"])
+            self.assertEqual(spec["loudness_preset"], preset)
+            self.assertEqual(spec["loudness_target_lufs"], expected_lufs)
+            fp_key = delivery.delivery_fingerprint_key(spec)
+            self.assertEqual(fp_key["loudness_preset"], preset)
+            self.assertEqual(fp_key["loudness_target_lufs"], expected_lufs)
+
+        custom = delivery.resolve_delivery_spec({"loudness_target_lufs": -18.5}, check_available=False)
+        self.assertEqual(custom["loudness_preset"], "custom")
+        self.assertEqual(custom["loudness_target_lufs"], -18.5)
+
+        with self.assertRaises(ValueError):
+            delivery.resolve_delivery_spec({"loudness_preset": "unknown_preset"}, check_available=False)
+        with self.assertRaises(ValueError):
+            delivery.resolve_delivery_spec({"loudness_target_lufs": -2.0}, check_available=False)
+
+    def test_lufs_normalization_hits_targets_within_1lu_and_stays_in_bounds(self):
+        sr = 48000
+        # Quiet stereo 1 kHz sine (~ -27 LUFS input)
+        wave = self._stereo_sine(0.05, freq=1000.0, sr=sr, duration_sec=1.2)
+        for preset, target in (("streaming_14", -14.0), ("podcast_16", -16.0), ("broadcast_24", -24.0)):
+            report = {}
+            out, out_sr = delivery.mix_audio_buses(
+                (wave, sr),
+                None,
+                mode="generated_only",
+                loudness_target_lufs=target,
+                loudness_preset=preset,
+                loudness_report=report,
+            )
+            self.assertEqual(out_sr, sr)
+            self.assertTrue(report["applied"])
+            self.assertEqual(report["preset"], preset)
+            self.assertEqual(report["target_lufs"], target)
+            measured = delivery.measure_integrated_lufs(out, sr)
+            self.assertIsNotNone(measured)
+            self.assertLessEqual(abs(measured - target), 1.0, f"{preset}: measured {measured} vs target {target}")
+            self.assertLessEqual(abs(report["output_lufs"] - target), 1.0)
+            peak = max(abs(s) for ch in out for s in ch)
+            self.assertLessEqual(peak, 1.0)
+
+    def test_lufs_normalization_numpy_path_and_true_peak_ceiling(self):
+        np = delivery._get_numpy()
+        if np is None:
+            self.skipTest("numpy not installed")
+        sr = 48000
+        n = int(sr * 1.2)
+        t = np.arange(n, dtype=np.float32) / float(sr)
+        # Mix a quiet body with a sharp high-crest transient to exercise -1.0 dBTP limiting
+        sig = (0.04 * np.sin(2.0 * np.pi * 1000.0 * t)).astype(np.float32)
+        sig[10000:10020] = 0.85
+        arr = np.stack([sig, sig], axis=0)
+        report = {}
+        out, _ = delivery.mix_audio_buses(
+            (arr, sr),
+            None,
+            mode="generated_only",
+            loudness_target_lufs=-14.0,
+            loudness_preset="streaming_14",
+            loudness_report=report,
+        )
+        self.assertIsInstance(out, np.ndarray)
+        self.assertTrue(report["applied"])
+        self.assertLessEqual(float(np.max(np.abs(out))), 1.0)
+        self.assertLessEqual(float(np.max(np.abs(out))), delivery.LOUDNESS_TRUE_PEAK_CEILING + 1e-4)
+        self.assertLessEqual(abs(report["output_lufs"] - (-14.0)), 1.0)
+
+    def test_lufs_normalization_skips_silent_audio_with_zero_boost(self):
+        sr = 48000
+        silent = [[0.0] * sr, [0.0] * sr]
+        report = {}
+        out, _ = delivery.mix_audio_buses(
+            (silent, sr),
+            None,
+            mode="generated_only",
+            loudness_target_lufs=-14.0,
+            loudness_preset="streaming_14",
+            loudness_report=report,
+        )
+        self.assertFalse(report["applied"])
+        self.assertEqual(report["gain_db"], 0.0)
+        self.assertEqual(report.get("skipped_reason"), "below_gate")
+        self.assertEqual(max(abs(s) for ch in out for s in ch), 0.0)
+
+        # Near-silent noise floor below -70 LUFS also receives zero boost
+        tiny = [[1e-5] * sr, [1e-5] * sr]
+        report2 = {}
+        out2, _ = delivery.mix_audio_buses(
+            (tiny, sr),
+            None,
+            mode="generated_only",
+            loudness_target_lufs=-14.0,
+            loudness_preset="streaming_14",
+            loudness_report=report2,
+        )
+        self.assertFalse(report2["applied"])
+        self.assertEqual(report2["gain_db"], 0.0)
+        self.assertAlmostEqual(max(abs(s) for ch in out2 for s in ch), 1e-5, places=8)
+
+    def test_bs1770_997hz_calibration_and_sample_rates(self):
+        # ITU-R BS.1770-4 calibration: 997 Hz 0 dBFS sine -> 0.00 LUFS stereo, -3.01 LUFS mono at 48 kHz.
+        sr = 48000
+        stereo = self._stereo_sine(1.0, freq=997.0, sr=sr, duration_sec=1.5)
+        mono = [stereo[0]]
+        stereo_lufs = delivery.measure_integrated_lufs(stereo, sr)
+        mono_lufs = delivery.measure_integrated_lufs(mono, sr)
+        self.assertIsNotNone(stereo_lufs)
+        self.assertIsNotNone(mono_lufs)
+        self.assertAlmostEqual(stereo_lufs, 0.0, delta=0.05)
+        self.assertAlmostEqual(mono_lufs, -3.0103, delta=0.05)
+
+        # Verify multi-rate consistency (44.1 kHz, 24 kHz, 16 kHz)
+        for rate in (44100, 24000, 16000):
+            s_wave = self._stereo_sine(0.5, freq=997.0, sr=rate, duration_sec=1.2)
+            lufs = delivery.measure_integrated_lufs(s_wave, rate)
+            self.assertIsNotNone(lufs, f"rate={rate}")
+            # -6.02 dBFS stereo 997 Hz sine -> ~ -6.02 LUFS
+            self.assertAlmostEqual(lufs, -6.0206, delta=0.15, msg=f"rate={rate}")
+
+    def test_short_clip_below_400ms_and_mono_normalization(self):
+        sr = 48000
+        # 200 ms mono clip (< 400 ms BS.1770 block)
+        n = int(sr * 0.2)
+        mono = [[0.08 * math.sin(2.0 * math.pi * 997.0 * i / sr) for i in range(n)]]
+        lufs = delivery.measure_integrated_lufs(mono, sr)
+        self.assertIsNotNone(lufs)
+        norm, report = delivery.normalize_audio_loudness(mono, sr, -16.0, preset="podcast_16")
+        self.assertTrue(report["applied"])
+        self.assertEqual(len(norm), 1)
+        self.assertEqual(len(norm[0]), n)
+        self.assertAlmostEqual(report["output_lufs"], -16.0, delta=0.5)
+
+    def test_intersample_true_peak_4x_detection_and_limiting(self):
+        sr = 48000
+        n = int(sr * 1.0)
+        # fs/4 (12 kHz) sine shifted by pi/4: sample peak is 0.7071 * amp (-3.01 dB below true peak!)
+        amp = 1.25  # sample peak ~0.884 (-1.07 dBFS), true peak 1.25 (+1.94 dBTP)
+        ch = [amp * math.sin(2.0 * math.pi * (sr / 4.0) * i / sr + math.pi / 4.0) for i in range(n)]
+        wave = [ch, list(ch)]
+        sp = delivery._waveform_peak_linear(wave)
+        tp = delivery.measure_true_peak_linear(wave, sr)
+        self.assertLess(sp, 0.90)
+        self.assertGreater(tp, 1.15, "4x oversampled true peak must detect inter-sample overshoot")
+
+        # Quiet 997 Hz body with a short fs/4 pi/4 inter-sample burst whose sample peak is < -1 dBFS
+        # but whose 4x true peak exceeds -1 dBTP once gained toward -14 LUFS.
+        body = [0.08 * math.sin(2.0 * math.pi * 997.0 * i / sr) for i in range(n)]
+        for i in range(4000, 5000):
+            body[i] = 0.70 * math.sin(2.0 * math.pi * (sr / 4.0) * i / sr + math.pi / 4.0)
+        burst_wave = [body, list(body)]
+        norm, report = delivery.normalize_audio_loudness(burst_wave, sr, -14.0, preset="streaming_14")
+        self.assertTrue(report["applied"])
+        self.assertTrue(report["peak_limited"])
+        tp_after = delivery.measure_true_peak_linear(norm, sr)
+        self.assertLessEqual(tp_after, delivery.LOUDNESS_TRUE_PEAK_CEILING + 1e-3)
+        self.assertLessEqual(report["true_peak_dbtp"], delivery.LOUDNESS_TRUE_PEAK_DBTP + 0.05)
+
+    def test_gain_only_fast_path_skips_redundant_remeasurement(self):
+        from unittest import mock
+
+        sr = 48000
+        wave = self._stereo_sine(0.05, freq=997.0, sr=sr, duration_sec=1.0)
+        orig_measure = delivery.measure_integrated_lufs
+        calls = 0
+
+        def counting_measure(w, rate):
+            nonlocal calls
+            calls += 1
+            return orig_measure(w, rate)
+
+        with mock.patch.object(delivery, "measure_integrated_lufs", side_effect=counting_measure):
+            norm, report = delivery.normalize_audio_loudness(wave, sr, -24.0, preset="broadcast_24")
+        self.assertEqual(calls, 1, "Gain-only path strictly below true-peak ceiling should measure LUFS only once")
+        self.assertFalse(report["peak_limited"])
+        self.assertAlmostEqual(report["output_lufs"], -24.0, delta=0.05)
+        self.assertAlmostEqual(orig_measure(norm, sr), -24.0, delta=0.05)
+
+    def test_no_double_soft_clipping_in_generated_only_and_replace_modes(self):
+        sr = 48000
+        # Hot input with positive bus gain that would soft-clip if clip_protect ran before LUFS normalization
+        wave = self._stereo_sine(0.8, freq=997.0, sr=sr, duration_sec=1.0)
+        for mode in ("generated_only", "replace"):
+            report = {}
+            out, _ = delivery.mix_audio_buses(
+                (wave, sr) if mode == "generated_only" else None,
+                (wave, sr) if mode == "replace" else None,
+                mode=mode,
+                generated_gain_db=6.0 if mode == "generated_only" else 0.0,
+                soundtrack_gain_db=6.0 if mode == "replace" else 0.0,
+                clip_protect=True,
+                loudness_target_lufs=-24.0,
+                loudness_preset="broadcast_24",
+                loudness_report=report,
+            )
+            self.assertTrue(report["applied"])
+            self.assertFalse(report["peak_limited"])
+            # Output should be pure sine at -24 LUFS (no prior tanh distortion), so peak ~ 0.089
+            self.assertAlmostEqual(report["output_lufs"], -24.0, delta=0.05)
+            self.assertLess(delivery._waveform_peak_linear(out), 0.15)
+
+    def test_3d_batch_waveform_squeeze_in_to_channel_lists_and_lufs(self):
+        sr = 48000
+        stereo = self._stereo_sine(0.1, freq=997.0, sr=sr, duration_sec=0.5)
+        batch_list = [stereo]  # [1, 2, S]
+        chs, _ = delivery._to_channel_lists(batch_list)
+        self.assertEqual(len(chs), 2)
+        self.assertEqual(len(chs[0]), len(stereo[0]))
+        lufs_2d = delivery.measure_integrated_lufs(stereo, sr)
+        lufs_3d = delivery.measure_integrated_lufs(batch_list, sr)
+        self.assertAlmostEqual(lufs_2d, lufs_3d, places=4)
+
+        np = delivery._get_numpy()
+        if np is not None:
+            arr_3d = np.asarray(batch_list, dtype=np.float32)
+            chs_np, _ = delivery._to_channel_lists(arr_3d)
+            self.assertEqual(len(chs_np), 2)
+            norm, rep = delivery.normalize_audio_loudness(arr_3d, sr, -16.0, preset="podcast_16")
+            self.assertEqual(norm.ndim, 2)
+            self.assertAlmostEqual(rep["output_lufs"], -16.0, delta=0.1)
+
+        try:
+            import torch
+        except ImportError:
+            return
+        t_2d = torch.tensor(stereo, dtype=torch.float32)
+        t_3d = t_2d.unsqueeze(0)  # [1, 2, S]
+        chs_t, was_t = delivery._to_channel_lists(t_3d)
+        self.assertTrue(was_t)
+        self.assertEqual(len(chs_t), 2)
+        norm_t, rep_t = delivery.normalize_audio_loudness(t_3d, sr, -16.0, preset="podcast_16")
+        self.assertTrue(isinstance(norm_t, torch.Tensor))
+        self.assertEqual(norm_t.ndim, 2)
+        self.assertAlmostEqual(rep_t["output_lufs"], -16.0, delta=0.1)
+
+        # mode="mix" must also squeeze 3D [1, C, S] tensors
+        mixed_t, _ = delivery.mix_audio_buses((t_3d, sr), (t_3d, sr), mode="mix")
+        self.assertTrue(isinstance(mixed_t, torch.Tensor))
+        self.assertEqual(mixed_t.ndim, 2)
+        self.assertEqual(mixed_t.shape[0], 2)
+
+    def test_true_peak_limiter_zero_latency_onset_alignment_and_short_clip_preservation(self):
+        # Verify :latency=1 eliminates the +5 ms alimiter delay across sample rates
+        # and preserves sub-5 ms hot clips instead of zeroing them.
+        for sr in (16000, 24000, 44100, 48000, 96000):
+            n = int(sr * 0.5)
+            onset = int(sr * 0.1)
+            ch = [0.0] * n
+            for i in range(onset, min(n, onset + int(sr * 0.05))):
+                ch[i] = 1.4 * math.sin(2.0 * math.pi * 1000.0 * (i - onset) / sr)
+            wave = [ch, list(ch)]
+            limited, tp_after = delivery._apply_true_peak_limiter(wave, sr, delivery.LOUDNESS_TRUE_PEAK_CEILING)
+            self.assertEqual(len(limited[0]), n)
+            self.assertLessEqual(tp_after, delivery.LOUDNESS_TRUE_PEAK_CEILING + 1e-3)
+            # Find first sample exceeding 0.05 amplitude; onset shift must be <= 2 samples
+            first_idx = next((idx for idx, s in enumerate(limited[0]) if abs(s) > 0.05), None)
+            self.assertIsNotNone(first_idx, f"sr={sr}: limited waveform unexpectedly silent")
+            self.assertLessEqual(abs(first_idx - onset), 2, f"sr={sr}: onset shifted from {onset} to {first_idx}")
+
+        # Sub-5 ms hot clip (3 ms at 48 kHz = 144 samples) must be preserved, not zeroed
+        sr = 48000
+        short_n = int(sr * 0.003)
+        short_ch = [1.5 * math.sin(2.0 * math.pi * 1000.0 * i / sr) for i in range(short_n)]
+        short_wave = [short_ch, list(short_ch)]
+        short_lim, short_tp = delivery._apply_true_peak_limiter(short_wave, sr, delivery.LOUDNESS_TRUE_PEAK_CEILING)
+        self.assertEqual(len(short_lim[0]), short_n)
+        self.assertGreater(delivery._waveform_peak_linear(short_lim), 0.3, "Sub-5 ms hot clip must not be zeroed")
+        self.assertLessEqual(short_tp, delivery.LOUDNESS_TRUE_PEAK_CEILING + 1e-3)
+
+    def test_3d_batch_mix_audio_buses_numpy_mode_mix(self):
+        np = delivery._get_numpy()
+        if np is None:
+            self.skipTest("numpy not installed")
+        sr = 48000
+        stereo = self._stereo_sine(0.1, freq=997.0, sr=sr, duration_sec=0.2)
+        arr_3d = np.asarray([stereo], dtype=np.float32)  # [1, 2, S]
+        mixed, out_sr = delivery.mix_audio_buses((arr_3d, sr), (arr_3d, sr), mode="mix")
+        self.assertEqual(out_sr, sr)
+        self.assertIsInstance(mixed, np.ndarray)
+        self.assertEqual(mixed.ndim, 2)
+        self.assertEqual(mixed.shape[0], 2)
+
+
 class NonTrackVideoDeliveryTest(unittest.TestCase):
     """Regression tests invoking real timeline_node.expected_video_export and request_video_build."""
 

@@ -1,4 +1,5 @@
 // Shared controls; the linked Timeline owns the saved reference selection.
+import { setAccessibleLabel } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { decorateIcon, icon } from './h3c_icons.mjs?v=e91c97b6efd3';
 import { ensureThemeStyle } from './h3c_theme.mjs?v=5d148575dc93';
 
@@ -90,7 +91,6 @@ export function fillReferenceSwitches(root, refs, disabled, changed, {replace, r
     card.title = `@${ref.name} · ${ref.refmod ? 'RefMod · ' : ''}${ref.title || ref.name}`;
     const media = element('div'); media.className = 'h3cr-media';
     const preview = element('button'); preview.type = 'button'; preview.className = 'h3cr-preview';
-    preview.setAttribute('aria-label', `Preview reference ${ref.name}`);
     preview.addEventListener('click', () => showPreview?.(ref));
     const kindText = ref.refmod ? 'RefMod' : ref.name.startsWith('video_audio') ? 'Video soundtrack'
       : ref.name.startsWith('video') ? 'Video' : ref.name.startsWith('audio') ? 'Audio' : 'Image';
@@ -105,8 +105,9 @@ export function fillReferenceSwitches(root, refs, disabled, changed, {replace, r
     input.addEventListener('change', () => changed([ref.name], input.checked));
     const slot = element('span', `@${ref.name}`); slot.className = 'h3cr-slot';
     preview.append(kind, slot);
+    setAccessibleLabel(preview, { description: `Preview reference ${ref.name}` });
     if (ref.preview) {
-      const image = element('img'); image.alt = `Reference @${ref.name}`;
+      const image = element('img'); image.alt = '';
       image.addEventListener('load', () => kind.remove(), {once: true});
       preview.prepend(image);
       image.src = ref.preview;
