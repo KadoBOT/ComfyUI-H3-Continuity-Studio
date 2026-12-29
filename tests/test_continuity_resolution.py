@@ -656,6 +656,215 @@ class ContinuityResolutionGraphHasherTest(unittest.TestCase):
                 disk_cache.weight_fingerprint_for_path(style_file),
             )
 
+    def test_context_windows_segment_hashing_skip_windowed_and_edge_cases(self):
+        def graph(
+            *,
+            model_tag="base-a",
+            context_length=124,
+            context_overlap=39,
+            fuse_method="pyramid",
+            freenoise=True,
+            split_conds_to_windows=False,
+            link_segment=True,
+            min_frames=0,
+        ):
+            win_inputs = {
+                "model": ["m", 0],
+                "context_length": context_length,
+                "context_overlap": context_overlap,
+                "fuse_method": fuse_method,
+                "freenoise": freenoise,
+                "split_conds_to_windows": split_conds_to_windows,
+            }
+            if link_segment:
+                win_inputs["segment"] = ["tl", 3]
+            if min_frames is not None:
+                win_inputs["min_frames"] = min_frames
+            return {
+                "m": {"class_type": "UNETLoader", "inputs": {"unet_name": model_tag}},
+                "tl": {"class_type": "H3C_Timeline", "inputs": {}},
+                "win": {"class_type": "H3C_ContextWindows", "inputs": win_inputs},
+            }
+
+        seg_short = types.SimpleNamespace(frames=124)
+        seg_long = types.SimpleNamespace(frames=209)
+
+        # Short clip (fits in 1 window): skips windowing and ignores unused window settings.
+        h_short = self._hash_node(graph(), "win", {"tl": (None, None, None, [seg_short])})
+        h_short_changed = self._hash_node(
+            graph(
+                context_length=141,
+                context_overlap=22,
+                fuse_method="flat",
+                freenoise=False,
+                split_conds_to_windows=True,
+                min_frames=200,
+            ),
+            "win",
+            {"tl": (None, None, None, [seg_short])},
+        )
+        self.assertEqual(h_short, h_short_changed)
+
+        # Changing model invalidates skipped hash.
+        h_short_other_model = self._hash_node(
+            graph(model_tag="base-b"), "win", {"tl": (None, None, None, [seg_short])}
+        )
+        self.assertNotEqual(h_short, h_short_other_model)
+
+        # Long clip (needs >1 window): runs windowing, differs from skipped, drops min_frames.
+        h_long = self._hash_node(graph(), "win", {"tl": (None, None, None, [seg_long])})
+        self.assertNotEqual(h_short, h_long)
+        self.assertEqual(
+            h_long,
+            self._hash_node(graph(min_frames=100), "win", {"tl": (None, None, None, [seg_long])}),
+        )
+        self.assertEqual(
+            h_long,
+            self._hash_node(graph(min_frames=None), "win", {"tl": (None, None, None, [seg_long])}),
+        )
+
+        # Editing active window settings invalidates windowed clips.
+        for kwargs in (
+            {"context_length": 141},
+            {"context_overlap": 22},
+            {"fuse_method": "flat"},
+            {"freenoise": False},
+            {"split_conds_to_windows": True},
+        ):
+            self.assertNotEqual(
+                h_long,
+                self._hash_node(graph(**kwargs), "win", {"tl": (None, None, None, [seg_long])}),
+            )
+
+        # min_frames threshold boundary: frames <= min_frames skips, frames > min_frames windows.
+        self.assertEqual(
+            h_short,
+            self._hash_node(graph(min_frames=209), "win", {"tl": (None, None, None, [seg_long])}),
+        )
+        self.assertEqual(
+            h_long,
+            self._hash_node(graph(min_frames=208), "win", {"tl": (None, None, None, [seg_long])}),
+        )
+
+        # Non-integer, boolean, missing, or non-positive segment.frames behaves as active windowing.
+        for bad_seg in (
+            None,
+            object(),
+            types.SimpleNamespace(frames=None),
+            types.SimpleNamespace(frames=True),
+            types.SimpleNamespace(frames=False),
+            types.SimpleNamespace(frames=0),
+            types.SimpleNamespace(frames=-17),
+            types.SimpleNamespace(frames="124"),
+        ):
+            self.assertEqual(
+                h_long,
+                self._hash_node(graph(), "win", {"tl": (None, None, None, [bad_seg])}),
+            )
+
+        # Unlinked segment preserves existing raw input hashing (including min_frames when present).
+        h_unlinked_0 = self._hash_node(graph(link_segment=False, min_frames=0), "win")
+        h_unlinked_100 = self._hash_node(graph(link_segment=False, min_frames=100), "win")
+        self.assertNotEqual(h_unlinked_0, h_unlinked_100)
+
+        # Unavailable segment output raises Uncacheable.
+        with self.assertRaises(disk_cache.Uncacheable):
+            self._hash_node(graph(), "win", {})
+        with self.assertRaises(disk_cache.Uncacheable):
+            self._hash_node(graph(), "win", {"tl": (None, None, None)})
+
+    def test_context_windows_linked_numeric_inputs(self):
+        seg_short = types.SimpleNamespace(frames=124)
+        seg_long = types.SimpleNamespace(frames=209)
+
+        # Upstream settings node in self.ran (feeds tl): runtime values resolve from self.outputs().
+        ran_graph = {
+            "cfg": {"class_type": "TestSettings", "inputs": {"v": 1}},
+            "m": {"class_type": "UNETLoader", "inputs": {"unet_name": "base.safetensors"}},
+            "tl": {"class_type": "H3C_Timeline", "inputs": {"width": ["cfg", 0]}},
+            "win": {
+                "class_type": "H3C_ContextWindows",
+                "inputs": {
+                    "model": ["m", 0],
+                    "context_length": ["cfg", 0],
+                    "context_overlap": ["cfg", 1],
+                    "fuse_method": "pyramid",
+                    "freenoise": True,
+                    "split_conds_to_windows": False,
+                    "segment": ["tl", 3],
+                    "min_frames": ["cfg", 2],
+                },
+            },
+        }
+        literal_skip_graph = {
+            "m": {"class_type": "UNETLoader", "inputs": {"unet_name": "base.safetensors"}},
+            "tl": {"class_type": "H3C_Timeline", "inputs": {}},
+            "win": {
+                "class_type": "H3C_ContextWindows",
+                "inputs": {
+                    "model": ["m", 0],
+                    "context_length": 124,
+                    "context_overlap": 39,
+                    "fuse_method": "pyramid",
+                    "freenoise": True,
+                    "split_conds_to_windows": False,
+                    "segment": ["tl", 3],
+                    "min_frames": 0,
+                },
+            },
+        }
+        h_literal_skip = self._hash_node(literal_skip_graph, "win", {"tl": (None, None, None, [seg_short])})
+        h_ran_short_skip = self._hash_node(
+            ran_graph, "win", {"cfg": (124, 39, 0), "tl": (None, None, None, [seg_short])}
+        )
+        h_ran_long_thresh_skip = self._hash_node(
+            ran_graph, "win", {"cfg": (124, 39, 250), "tl": (None, None, None, [seg_long])}
+        )
+        h_ran_long_active = self._hash_node(
+            ran_graph, "win", {"cfg": (124, 39, 0), "tl": (None, None, None, [seg_long])}
+        )
+        self.assertEqual(h_literal_skip, h_ran_short_skip)
+        self.assertEqual(h_literal_skip, h_ran_long_thresh_skip)
+        self.assertNotEqual(h_literal_skip, h_ran_long_active)
+
+        # Standalone linked numeric node NOT in self.ran: drops segment, keeps remaining inputs + frames.
+        def standalone_graph(val=124):
+            return {
+                "len_node": {"class_type": "IntLiteral", "inputs": {"value": val}},
+                "m": {"class_type": "UNETLoader", "inputs": {"unet_name": "base.safetensors"}},
+                "tl": {"class_type": "H3C_Timeline", "inputs": {}},
+                "win": {
+                    "class_type": "H3C_ContextWindows",
+                    "inputs": {
+                        "model": ["m", 0],
+                        "context_length": ["len_node", 0],
+                        "context_overlap": 39,
+                        "fuse_method": "pyramid",
+                        "freenoise": True,
+                        "split_conds_to_windows": False,
+                        "segment": ["tl", 3],
+                        "min_frames": 0,
+                    },
+                },
+            }
+
+        h_unran_short = self._hash_node(
+            standalone_graph(124), "win", {"tl": (None, None, None, [seg_short])}
+        )
+        h_unran_long = self._hash_node(
+            standalone_graph(124), "win", {"tl": (None, None, None, [seg_long])}
+        )
+        h_unran_changed_node = self._hash_node(
+            standalone_graph(141), "win", {"tl": (None, None, None, [seg_short])}
+        )
+        # Consistent between check_lazy_status (no len_node output) and execute (len_node output present).
+        h_unran_with_late_output = self._hash_node(
+            standalone_graph(124), "win", {"tl": (None, None, None, [seg_short]), "len_node": (124,)}
+        )
+        self.assertNotEqual(h_unran_short, h_unran_long)
+        self.assertNotEqual(h_unran_short, h_unran_changed_node)
+        self.assertEqual(h_unran_short, h_unran_with_late_output)
+
 
 class ContinuitySchemaDriftAstTest(unittest.TestCase):
     def test_every_continuity_node_schema_input_is_classified(self):
@@ -663,6 +872,7 @@ class ContinuitySchemaDriftAstTest(unittest.TestCase):
             "H3C_ContinuationModel": ROOT / "h3_continuity" / "nodes.py",
             "H3C_ClipLoraRouter": ROOT / "h3_continuity" / "nodes.py",
             "H3C_ContinuityProtection": ROOT / "h3_continuity" / "protection.py",
+            "H3C_ContextWindows": ROOT / "h3_continuity" / "windows.py",
         }
         for node_id, source_file in targets.items():
             schema_inputs = set(_extract_define_schema_inputs(source_file, node_id))
