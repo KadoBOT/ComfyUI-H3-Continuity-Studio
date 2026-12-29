@@ -1401,19 +1401,56 @@ test('overflow menu binds role=menu/menuitem, roving tabIndex, arrow/Home/End na
   assert.equal(row2().querySelector('.h3cl-menu'), null);
   assert.equal(document.activeElement, moreBtn2(), 'dismissSubState restores focus to .h3cl-more-btn');
 
-  // Tab defers re-render by a tick and does not steal focus back to .h3cl-more-btn
+  // Tab to next row's control and Shift+Tab to .h3cl-more-btn close the menu in place without rebuilding listEl
   moreBtn2().click();
-  const tabMenu = row2().querySelector('.h3cl-menu');
+  const row3 = () => findAll(h.manager.dialog, (n) => n.dataset.id === 'p3')[0];
+  const p2RowForTab = row2();
+  const p2MoreForTab = moreBtn2();
+  const p3CheckForTab = row3().querySelector('.h3cl-check');
+  const tabMenu = p2RowForTab.querySelector('.h3cl-menu');
   const tabItem = tabMenu.querySelectorAll('[role="menuitem"]')[0];
   const tabEv = keyEvent('Tab', {target: tabItem});
   tabItem.dispatchEvent(tabEv);
   assert.equal(tabEv.prevented, false, 'Tab must allow browser focus advancement');
   assert.equal(h.manager.menuOpenId, null);
-  // Simulate browser advancing focus to another control before deferred re-render runs
-  h.manager.searchInput.focus();
+  // Simulate browser advancing focus to the next row's checkbox before the deferred detach tick runs
+  p3CheckForTab.focus();
   await new Promise((resolve) => setTimeout(resolve, 10));
-  assert.equal(row2().querySelector('.h3cl-menu'), null, 'deferred re-render detaches menu after Tab');
-  assert.equal(document.activeElement, h.manager.searchInput, 'Tab close does not restore focus to trigger');
+  assert.equal(p2RowForTab.querySelector('.h3cl-menu'), null, 'deferred detach removes menu after Tab');
+  assert.equal(p2RowForTab.dataset.menuOpen, undefined, 'Tab close clears row data-menu-open');
+  assert.equal(p2MoreForTab.getAttribute('aria-expanded'), 'false');
+  assert.equal(h.manager.listEl.contains(p3CheckForTab), true, 'next row checkbox remains connected in listEl');
+  assert.equal(row3().querySelector('.h3cl-check'), p3CheckForTab, 'listEl was not rebuilt on Tab close');
+  assert.equal(document.activeElement, p3CheckForTab, 'Tab focus stays on next row checkbox');
+
+  // Shift+Tab to .h3cl-more-btn also keeps the trigger connected and focused (and dynamic toggle still works)
+  p2MoreForTab.click();
+  const p2RowForShiftTab = row2();
+  const p2MoreForShiftTab = moreBtn2();
+  const shiftTabItem = p2RowForShiftTab.querySelectorAll('[role="menuitem"]')[0];
+  const shiftTabEv = keyEvent('Tab', {target: shiftTabItem, shiftKey: true});
+  shiftTabItem.dispatchEvent(shiftTabEv);
+  assert.equal(shiftTabEv.prevented, false, 'Shift+Tab must allow browser focus retreat');
+  p2MoreForShiftTab.focus();
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(p2RowForShiftTab.querySelector('.h3cl-menu'), null, 'deferred detach removes menu after Shift+Tab');
+  assert.equal(p2RowForShiftTab.dataset.menuOpen, undefined);
+  assert.equal(p2MoreForShiftTab.getAttribute('aria-expanded'), 'false');
+  assert.equal(h.manager.listEl.contains(p2MoreForShiftTab), true, '.h3cl-more-btn remains connected in listEl');
+  assert.equal(moreBtn2(), p2MoreForShiftTab, 'listEl was not rebuilt on Shift+Tab close');
+  assert.equal(document.activeElement, p2MoreForShiftTab, 'Shift+Tab focus stays on .h3cl-more-btn');
+
+  // Dynamic toggle on the same trigger after in-place close reopens and closes cleanly
+  p2MoreForShiftTab.click();
+  assert.equal(h.manager.menuOpenId, 'p2', 'clicking same trigger after in-place close reopens menu');
+  const reopenedMoreBtn = moreBtn2();
+  reopenedMoreBtn.click();
+  assert.equal(h.manager.menuOpenId, null, 'clicking trigger while open closes menu in place');
+  assert.equal(reopenedMoreBtn.getAttribute('aria-expanded'), 'false');
+  assert.equal(document.activeElement, reopenedMoreBtn);
+  reopenedMoreBtn.click();
+  assert.equal(h.manager.menuOpenId, 'p2', 'clicking same trigger again reopens menu');
+  h.manager._closeMenu({restoreFocus: false});
 
   // Missing project row during dismissSubState skips focusing without throwing
   moreBtn2().click();
@@ -1428,6 +1465,120 @@ test('overflow menu binds role=menu/menuitem, roving tabIndex, arrow/Home/End na
   assert.ok(h.manager._activeMenuHandle);
   h.manager.close();
   assert.equal(h.manager._activeMenuHandle, null);
+
+  h.manager.destroy();
+});
+
+test('overflow menu closes on outside click without stealing focus and cleans up on async/state-clearing paths', async () => {
+  let failMutation = false;
+  let pendingResolve = null;
+  const h = createHarness({
+    request: async (path) => {
+      if (path.endsWith('/duplicate') || path.endsWith('/meta') || path.endsWith('/trash')) {
+        if (failMutation) throw new Error('Simulated network failure');
+        if (pendingResolve === 'hold') {
+          await new Promise((resolve) => { pendingResolve = resolve; });
+        }
+        return {ok: true};
+      }
+      return undefined;
+    },
+  });
+  await h.manager.open();
+  folderSummaryByName(h.manager.dialog, 'General').click();
+  await flush();
+
+  const row2 = () => findAll(h.manager.dialog, (n) => n.dataset.id === 'p2')[0];
+  const moreBtn2 = () => row2().querySelector('.h3cl-more-btn');
+
+  // Outside pointerdown on searchInput closes menu in place without stealing focus
+  moreBtn2().click();
+  const triggerBeforeOutside = moreBtn2();
+  assert.ok(row2().querySelector('.h3cl-menu'));
+  h.manager.searchInput.focus();
+  h.manager.searchInput.dispatchEvent({type: 'pointerdown', bubbles: true, target: h.manager.searchInput});
+  assert.equal(h.manager.menuOpenId, null);
+  assert.equal(h.manager._activeMenuHandle, null);
+  assert.equal(row2().querySelector('.h3cl-menu'), null, 'outside pointerdown detaches .h3cl-menu');
+  assert.equal(row2().dataset.menuOpen, undefined);
+  assert.equal(triggerBeforeOutside.getAttribute('aria-expanded'), 'false');
+  assert.equal(document.activeElement, h.manager.searchInput, 'outside click keeps focus on searchInput');
+
+  // Subsequent Escape in searchInput closes dialog instead of stealing focus back to .h3cl-more-btn
+  const escFromSearch = keyEvent('Escape', {target: h.manager.searchInput});
+  h.manager.dialog.dispatchEvent(escFromSearch);
+  assert.equal(h.manager.isOpen, false, 'Escape after outside-click dismissal closes dialog');
+  assert.notEqual(document.activeElement, triggerBeforeOutside);
+
+  // Reopen and verify dismissSubState() does NOT steal focus when focus is in searchInput,
+  // but DOES restore focus when focus is lost to document.body
+  await h.manager.open();
+  folderSummaryByName(h.manager.dialog, 'General').click();
+  await flush();
+  moreBtn2().click();
+  h.manager.searchInput.focus();
+  h.manager.dismissSubState();
+  assert.equal(h.manager.menuOpenId, null);
+  assert.equal(row2().querySelector('.h3cl-menu'), null);
+  assert.equal(document.activeElement, h.manager.searchInput, 'dismissSubState does not steal focus from searchInput');
+
+  moreBtn2().click();
+  document.activeElement = document.body;
+  h.manager.dismissSubState();
+  assert.equal(document.activeElement, moreBtn2(), 'dismissSubState restores focus to .h3cl-more-btn when focus is on body');
+
+  // Async action paths detach menu immediately even during slow or failing requests
+  moreBtn2().click();
+  pendingResolve = 'hold';
+  const dupPromise = h.manager.duplicateProject('p2');
+  assert.equal(h.manager.menuOpenId, null);
+  assert.equal(h.manager._activeMenuHandle, null);
+  assert.equal(row2().querySelector('.h3cl-menu'), null, 'duplicateProject detaches menu before request resolves');
+  assert.equal(moreBtn2().getAttribute('aria-expanded'), 'false');
+  pendingResolve();
+  pendingResolve = null;
+  await dupPromise;
+  await flush();
+
+  failMutation = true;
+  moreBtn2().click();
+  await h.manager.setArchived('p2', true);
+  assert.equal(h.manager._activeMenuHandle, null);
+  assert.equal(row2().querySelector('.h3cl-menu'), null, 'setArchived keeps menu detached on request failure');
+  assert.equal(moreBtn2().getAttribute('aria-expanded'), 'false');
+
+  moreBtn2().click();
+  await h.manager.trashProject('p2');
+  assert.equal(h.manager._activeMenuHandle, null);
+  assert.equal(row2().querySelector('.h3cl-menu'), null, 'trashProject keeps menu detached on request failure');
+  assert.equal(moreBtn2().getAttribute('aria-expanded'), 'false');
+  failMutation = false;
+
+  // State-clearing paths (folderSelect change and setView) immediately detach menu and destroy handle
+  moreBtn2().click();
+  assert.ok(h.manager._activeMenuHandle);
+  const prevRowForFolder = row2();
+  h.manager.folderSelect.value = 'Album';
+  h.manager.folderSelect.fire('change');
+  assert.equal(h.manager.menuOpenId, null);
+  assert.equal(h.manager._activeMenuHandle, null);
+  assert.equal(prevRowForFolder.querySelector('.h3cl-menu'), null, 'folderSelect change detaches menu immediately');
+  await flush();
+
+  h.manager.folderSelect.value = '';
+  h.manager.folderSelect.fire('change');
+  await flush();
+  folderSummaryByName(h.manager.dialog, 'General').click();
+  await flush();
+
+  moreBtn2().click();
+  const prevRowForView = row2();
+  assert.ok(h.manager._activeMenuHandle);
+  h.manager.setView('archived');
+  assert.equal(h.manager.menuOpenId, null);
+  assert.equal(h.manager._activeMenuHandle, null);
+  assert.equal(prevRowForView.querySelector('.h3cl-menu'), null, 'setView detaches menu immediately');
+  await flush();
 
   h.manager.destroy();
 });

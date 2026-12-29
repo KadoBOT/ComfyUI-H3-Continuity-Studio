@@ -419,7 +419,10 @@ export class LibraryManager {
     this.renamingId = null;
     this.menuOpenId = null;
     this._activeMenuHandle = null;
+    this._activeMenuContext = null;
     this._tabCloseTimer = null;
+    this._pendingMenuDetach = null;
+    this._outsideMenuListener = null;
     this.moveOpenId = null;
     this.pendingMoveId = null;
     this.folderEditor = null; // { mode: 'create' | 'rename', oldName?: string, moveProjectId?: string, moveProjectIds?: string[] }
@@ -561,6 +564,7 @@ export class LibraryManager {
     const folderSelect = this.folderSelect = el('select', 'h3cl-select h3cl-folder-select');
     folderSelect.setAttribute('aria-label', 'Filter by folder');
     folderSelect.addEventListener('change', () => {
+      this._closeMenu({restoreFocus: false});
       this.folder = folderSelect.value;
       this.folderEditor = null;
       if (this.isFolderFirstMode()) {
@@ -568,7 +572,6 @@ export class LibraryManager {
         this.selected.clear();
         this.focusedIndex = 0;
         this.renamingId = null;
-        this.menuOpenId = null;
         this.moveOpenId = null;
         this.projects = [];
         this.folderLoading = this.expandedFolder;
@@ -666,31 +669,95 @@ export class LibraryManager {
     return Boolean(this.renamingId || this.confirmState || this.folderEditor || this.menuOpenId || this.moveOpenId);
   }
 
+  _unbindMenuOutsideClick() {
+    if (!this._outsideMenuListener || !this.dialog) return;
+    this.dialog.removeEventListener('pointerdown', this._outsideMenuListener, true);
+    this.dialog.removeEventListener('click', this._outsideMenuListener, true);
+    this._outsideMenuListener = null;
+  }
+
+  _bindMenuOutsideClick() {
+    this._unbindMenuOutsideClick();
+    if (!this.dialog) return;
+    const onOutside = (event) => {
+      const ctx = this._activeMenuContext;
+      if (!ctx) {
+        this._unbindMenuOutsideClick();
+        return;
+      }
+      const rawTarget = event?.target ?? null;
+      const target = rawTarget?.nodeType === 3 ? rawTarget.parentNode : rawTarget;
+      if (target) {
+        if (ctx.menu && (target === ctx.menu || ctx.menu.contains?.(target))) return;
+        if (ctx.trigger && (target === ctx.trigger || ctx.trigger.contains?.(target))) return;
+        if (target.closest?.('.h3cl-menu') || target.closest?.('.h3cl-more-btn')) return;
+      }
+      this._closeMenu({restoreFocus: false, reason: 'outside'});
+    };
+    this._outsideMenuListener = onOutside;
+    this.dialog.addEventListener('pointerdown', onOutside, true);
+    this.dialog.addEventListener('click', onOutside, true);
+  }
+
   _destroyActiveMenu({restoreFocus = false} = {}) {
+    this._unbindMenuOutsideClick();
     if (this._tabCloseTimer != null) {
       clearTimeout(this._tabCloseTimer);
       this._tabCloseTimer = null;
     }
+    const pendingDetach = this._pendingMenuDetach;
+    this._pendingMenuDetach = null;
+    pendingDetach?.();
+
     const handle = this._activeMenuHandle;
+    const ctx = this._activeMenuContext;
     this._activeMenuHandle = null;
+    this._activeMenuContext = null;
+
+    if (ctx?.menu) ctx.menu.remove?.();
+    if (ctx?.row && this.moveOpenId !== ctx.projectId) {
+      delete ctx.row.dataset.menuOpen;
+    }
     handle?.destroy?.({restoreFocus});
   }
 
   _closeMenu({restoreFocus = false, reason = null} = {}) {
-    const closedProjectId = this.menuOpenId;
+    const closedProjectId = this.menuOpenId ?? this._activeMenuContext?.projectId ?? null;
+    const ctx = this._activeMenuContext;
+    const handle = this._activeMenuHandle;
     this.menuOpenId = null;
-    this._destroyActiveMenu({restoreFocus: false});
-    const rerender = () => {
-      this._tabCloseTimer = null;
-      this.renderList();
-      if (restoreFocus && closedProjectId) {
-        this._findMoreButton(closedProjectId)?.focus?.();
-      }
-    };
+
     if (reason === 'tab') {
-      this._tabCloseTimer = setTimeout(rerender, 0);
-    } else {
-      rerender();
+      this._unbindMenuOutsideClick();
+      if (this._tabCloseTimer != null) {
+        clearTimeout(this._tabCloseTimer);
+        this._tabCloseTimer = null;
+      }
+      const prevPending = this._pendingMenuDetach;
+      this._pendingMenuDetach = null;
+      prevPending?.();
+
+      this._activeMenuHandle = null;
+      this._activeMenuContext = null;
+      handle?.destroy?.({restoreFocus: false});
+
+      const detachInPlace = () => {
+        this._tabCloseTimer = null;
+        this._pendingMenuDetach = null;
+        if (ctx?.menu) ctx.menu.remove?.();
+        if (ctx?.row && this.moveOpenId !== closedProjectId) {
+          delete ctx.row.dataset.menuOpen;
+        }
+      };
+      this._pendingMenuDetach = detachInPlace;
+      this._tabCloseTimer = setTimeout(detachInPlace, 0);
+      return;
+    }
+
+    const triggerConnected = Boolean(ctx?.trigger && ctx.trigger.isConnected !== false);
+    this._destroyActiveMenu({restoreFocus: Boolean(restoreFocus && triggerConnected)});
+    if (restoreFocus && !triggerConnected && closedProjectId) {
+      this._findMoreButton(closedProjectId)?.focus?.();
     }
   }
 
@@ -711,13 +778,28 @@ export class LibraryManager {
       return;
     }
     if (this.menuOpenId || this.moveOpenId) {
+      const hadMenu = Boolean(this.menuOpenId);
+      const hadMove = Boolean(this.moveOpenId);
       const closedMenuId = this.menuOpenId;
-      this.menuOpenId = null;
+      const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+      const activeMenu = this._activeMenuContext?.menu ?? null;
+      const shouldRestoreFocus = Boolean(
+        hadMenu && (
+          !activeEl
+          || activeEl === this.dialog
+          || (typeof document !== 'undefined' && activeEl === document.body)
+          || (activeMenu && (activeEl === activeMenu || activeMenu.contains?.(activeEl)))
+        ),
+      );
       this.moveOpenId = null;
-      this._destroyActiveMenu({restoreFocus: false});
-      this.renderList();
-      if (closedMenuId) {
-        this._findMoreButton(closedMenuId)?.focus?.();
+      if (hadMenu) {
+        this._closeMenu({restoreFocus: shouldRestoreFocus, reason: 'dismiss'});
+      }
+      if (hadMove) {
+        this.renderList();
+        if (shouldRestoreFocus && closedMenuId) {
+          this._findMoreButton(closedMenuId)?.focus?.();
+        }
       }
     }
   }
@@ -729,8 +811,7 @@ export class LibraryManager {
     this.folderLoading = null;
     this.projects = [];
     this.renamingId = null;
-    this.menuOpenId = null;
-    this._destroyActiveMenu({restoreFocus: false});
+    this._closeMenu({restoreFocus: false});
     this.moveOpenId = null;
     this.folderEditor = null;
     this.confirmState = null;
@@ -753,8 +834,7 @@ export class LibraryManager {
     clearTimeout(this.searchTimer);
     this.searchTimer = null;
     this.renamingId = null;
-    this.menuOpenId = null;
-    this._destroyActiveMenu({restoreFocus: false});
+    this._closeMenu({restoreFocus: false});
     this.moveOpenId = null;
     this.folderEditor = null;
     this.confirmState = null;
@@ -788,7 +868,7 @@ export class LibraryManager {
     this.selected.clear();
     this.focusedIndex = 0;
     this.renamingId = null;
-    this.menuOpenId = null;
+    this._closeMenu({restoreFocus: false});
     this.moveOpenId = null;
     this.confirmState = null;
     this.renderConfirmBar();
@@ -1068,7 +1148,7 @@ export class LibraryManager {
       this.selected.clear();
       this.focusedIndex = 0;
       this.renamingId = null;
-      this.menuOpenId = null;
+      this._closeMenu({restoreFocus: false});
       this.moveOpenId = null;
       this.requestSeq += 1;
       this.renderFolders();
@@ -1085,7 +1165,7 @@ export class LibraryManager {
     this.selected.clear();
     this.focusedIndex = 0;
     this.renamingId = null;
-    this.menuOpenId = null;
+    this._closeMenu({restoreFocus: false});
     this.moveOpenId = null;
     this.renderFolders();
     this.renderBulkBar();
@@ -1456,7 +1536,7 @@ export class LibraryManager {
       actions.append(
         makeButton('Rename', 'h3cl-btn h3cl-btn-quiet', () => {
           this.renamingId = project.id;
-          this.menuOpenId = null;
+          this._closeMenu({restoreFocus: false});
           this.moveOpenId = null;
           this.renderList();
         }),
@@ -1493,14 +1573,14 @@ export class LibraryManager {
         actions.append(
           makeButton('Move', 'h3cl-btn h3cl-btn-quiet', () => {
             this.moveOpenId = project.id;
-            this.menuOpenId = null;
+            this._closeMenu({restoreFocus: false});
             this.renderList();
           }),
         );
       }
 
       const moreBtn = makeButton('', 'h3cl-btn h3cl-btn-quiet h3cl-more-btn', () => {
-        if (isMenuOpen) {
+        if (this.menuOpenId === project.id) {
           this._closeMenu({restoreFocus: true, reason: 'toggle'});
         } else {
           this.menuOpenId = project.id;
@@ -1522,6 +1602,7 @@ export class LibraryManager {
         ];
         menu.append(...items);
         actions.append(menu);
+        this._activeMenuContext = {menu, row, trigger: moreBtn, projectId: project.id};
         this._activeMenuHandle = bindMenuPopover({
           menu,
           trigger: moreBtn,
@@ -1530,6 +1611,7 @@ export class LibraryManager {
           label: `More actions for ${title}`,
           onClose: ({restoreFocus, reason} = {}) => this._closeMenu({restoreFocus, reason}),
         });
+        this._bindMenuOutsideClick();
       }
     }
 
@@ -1697,7 +1779,7 @@ export class LibraryManager {
   }
 
   async setArchived(id, archived) {
-    this.menuOpenId = null;
+    this._closeMenu({restoreFocus: false});
     try {
       await this.postMeta(id, {archived});
       this.adapter.onMutated?.();
@@ -1708,7 +1790,7 @@ export class LibraryManager {
   }
 
   async duplicateProject(id) {
-    this.menuOpenId = null;
+    this._closeMenu({restoreFocus: false});
     try {
       await this.post(`/h3c/library/projects/${encodeURIComponent(id)}/duplicate`, {});
       this.adapter.onMutated?.();
@@ -1719,7 +1801,7 @@ export class LibraryManager {
   }
 
   async trashProject(id) {
-    this.menuOpenId = null;
+    this._closeMenu({restoreFocus: false});
     const currentId = this.adapter.currentId?.() ?? null;
     try {
       await this.post(`/h3c/library/projects/${encodeURIComponent(id)}/trash`, {});
@@ -1841,7 +1923,7 @@ export class LibraryManager {
       if (!focused || this.view === 'trash' || focused.trashed_at != null) return;
       event.preventDefault();
       this.renamingId = focused.id;
-      this.menuOpenId = null;
+      this._closeMenu({restoreFocus: false});
       this.moveOpenId = null;
       this.renderList();
       return;
