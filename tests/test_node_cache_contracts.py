@@ -7,10 +7,11 @@ Verifies:
   and `H3C_DiskCache` compute deterministic fingerprints that invalidate on disk mutations or
   `mode="refresh"`, remain stable when unchanged (including Run 1 -> Run 2 continuous export),
   and return `float("nan")` on linked, unparseable, or missing inputs.
-- `H3C_StoryTurn` and `H3C_ReleaseLocalAI` declare `not_idempotent=True`, while
-  `H3C_ContinuityProtection` remains upstream-driven (preserving sampler cache on `enabled=False`,
-  passthrough segments, and downstream-only re-runs) and `H3C_DiskCache.check_lazy_status` keeps
-  lazy sampler gating intact.
+- `H3C_StoryTurn` and `H3C_ReleaseLocalAI` declare `not_idempotent=True`,
+  `H3C_ContinuityProtection` and `H3C_ContextAVDecode` fingerprint their bundled weights while
+  `GraphHasher` preserves passthrough sampling cache hits on `H3C_ContinuityProtection`
+  (`enabled=False`, fresh, bridge, replacement, or layer segments), and
+  `H3C_DiskCache.check_lazy_status` keeps lazy sampler gating intact.
 - Non-NaN fingerprints are compatible with `GraphHasher` (`disk_cache._is_nan` and `disk_cache._literal`).
 """
 
@@ -1112,6 +1113,78 @@ class NodeFingerprintAndNotIdempotentBehaviorTest(unittest.TestCase):
             self.assertTrue(math.isnan(H3C_ContinuityProtection.fingerprint_inputs(enabled=True, seam_adapter_strength="bad")))
             self.assertTrue(math.isnan(H3C_ContinuityProtection.fingerprint_inputs(enabled="bad", seam_adapter_strength=0.5)))
 
+    def test_graph_hasher_ignores_is_changed_on_passthrough_continuity_protection(self):
+        H3C_ContinuityProtection = self.protection.H3C_ContinuityProtection
+
+        class _DynPrompt:
+            def __init__(self, nodes_map):
+                self._nodes = nodes_map
+
+            def has_node(self, node_id):
+                return node_id in self._nodes
+
+            def get_node(self, node_id):
+                return self._nodes[node_id]
+
+        def _make_graph(*, enabled=True, seam_adapter_strength=0.0, is_changed="OMIT"):
+            protect_node = {
+                "class_type": "H3C_ContinuityProtection",
+                "inputs": {
+                    "model": ["model", 0],
+                    "latent": ["tl", 1],
+                    "segment": ["tl", 3],
+                    "enabled": enabled,
+                    "strength": 0.70,
+                    "mode": "full",
+                    "feature_guard": 0.0,
+                    "tail_noise_aug": 0.0,
+                    "seam_adapter_strength": seam_adapter_strength,
+                },
+            }
+            if is_changed != "OMIT":
+                protect_node["is_changed"] = is_changed
+            return _DynPrompt({
+                "model": {"class_type": "TestModel", "inputs": {}},
+                "tl": {"class_type": "TestTimeline", "inputs": {}},
+                "protect": protect_node,
+            })
+
+        fresh_segment = types.SimpleNamespace(carried_video=None, context_frames=0, timeline={}, protection_source=None)
+        bridge_segment = types.SimpleNamespace(carried_video="carried", context_frames=4, timeline={"bridge": "b"}, protection_source=None)
+
+        def _hash_protect(dynprompt, segment):
+            def _outputs(nid):
+                if nid == "tl":
+                    return (None, None, None, [segment])
+                return None
+
+            hasher = self.disk_cache.GraphHasher(dynprompt, {("tl", 1): "key0"}, _outputs)
+            return hasher.node("protect")
+
+        with mock.patch.object(
+            self.disk_cache,
+            "node_class",
+            side_effect=lambda name: H3C_ContinuityProtection if name == "H3C_ContinuityProtection" else None,
+        ):
+            # 1. Fresh passthrough: varying seam_adapter_strength and is_changed (or omitting is_changed) hashes identically.
+            h_fresh_off = _hash_protect(_make_graph(enabled=True, seam_adapter_strength=0.0, is_changed=("seam_adapter", "off")), fresh_segment)
+            h_fresh_on = _hash_protect(_make_graph(enabled=True, seam_adapter_strength=0.5, is_changed=("seam_adapter", "f.safetensors", "abc123")), fresh_segment)
+            h_fresh_missing = _hash_protect(_make_graph(enabled=True, seam_adapter_strength=0.5, is_changed="OMIT"), fresh_segment)
+            self.assertEqual(h_fresh_off, h_fresh_on)
+            self.assertEqual(h_fresh_off, h_fresh_missing)
+
+            # 2. Disabled passthrough: ignores is_changed (even if missing or NaN).
+            h_disabled_off = _hash_protect(_make_graph(enabled=False, seam_adapter_strength=0.0, is_changed=("seam_adapter", "off")), bridge_segment)
+            h_disabled_nan = _hash_protect(_make_graph(enabled=False, seam_adapter_strength=0.8, is_changed=float("nan")), bridge_segment)
+            h_disabled_missing = _hash_protect(_make_graph(enabled=False, seam_adapter_strength=0.8, is_changed="OMIT"), bridge_segment)
+            self.assertEqual(h_disabled_off, h_disabled_nan)
+            self.assertEqual(h_disabled_off, h_disabled_missing)
+
+            # 3. Bridge passthrough: ignores is_changed.
+            h_bridge_a = _hash_protect(_make_graph(enabled=True, seam_adapter_strength=0.0, is_changed=("seam_adapter", "off")), bridge_segment)
+            h_bridge_b = _hash_protect(_make_graph(enabled=True, seam_adapter_strength=0.7, is_changed=("seam_adapter", "f.safetensors", "def456")), bridge_segment)
+            self.assertEqual(h_bridge_a, h_bridge_b)
+
     def test_context_av_decode_fingerprint_tracks_vae_calibrator_and_stays_stable_when_off(self):
         H3C_ContextAVDecode = self.continuous_decode.H3C_ContextAVDecode
         self.assertFalse(getattr(H3C_ContextAVDecode.define_schema(), "not_idempotent", False))
@@ -1310,10 +1383,22 @@ class NodeFingerprintAndNotIdempotentBehaviorTest(unittest.TestCase):
             self.assertEqual(lora_2["lora.w"].payload, b"lora-v2-retrained")
             self.assertEqual(len(load_calls), 9)
 
+            # Same-size atomic os.replace preserving st_mtime_ns still invalidates via st_ino / st_ctime_ns
+            orig_st = os.stat(lora_file)
+            replacement_tmp = weights_dir / "lora_replacement.tmp"
+            replacement_tmp.write_bytes(b"lora-v3-samesize!")
+            self.assertEqual(os.path.getsize(replacement_tmp), orig_st.st_size)
+            os.utime(replacement_tmp, ns=(orig_st.st_atime_ns, orig_st.st_mtime_ns))
+            os.replace(replacement_tmp, lora_file)
+            lora_2b = lc.load_seam_continuity_lora_tensors()
+            self.assertIsNot(lora_2b, lora_2)
+            self.assertEqual(lora_2b["lora.w"].payload, b"lora-v3-samesize!")
+            self.assertEqual(len(load_calls), 10)
+
             lc.clear_weight_caches()
             lora_3 = lc.load_seam_continuity_lora_tensors()
-            self.assertIsNot(lora_3, lora_2)
-            self.assertEqual(len(load_calls), 10)
+            self.assertIsNot(lora_3, lora_2b)
+            self.assertEqual(len(load_calls), 11)
 
 
 if __name__ == "__main__":

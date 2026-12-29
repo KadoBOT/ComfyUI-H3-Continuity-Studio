@@ -892,20 +892,20 @@ class H3SeamTransitionAdapter(nn.Module):
 
 _CACHE_LOCK = threading.Lock()
 _CACHED_CALIBRATOR_PAIR: tuple[PhasePhotometricProjector, H3LatentRoundtripCalibrator] | None = None
-_CACHED_CALIBRATOR_KEY: tuple[str, int | None, int | None] | None = None
+_CACHED_CALIBRATOR_KEY: tuple[str, int | None, int | None, int | None, int | None] | None = None
 _CACHED_SEAM_ADAPTER: H3SeamTransitionAdapter | None = None
-_CACHED_SEAM_ADAPTER_KEY: tuple[str, int | None, int | None] | None = None
+_CACHED_SEAM_ADAPTER_KEY: tuple[str, int | None, int | None, int | None, int | None] | None = None
 _CACHED_SEAM_LORA: dict[str, torch.Tensor] | None = None
-_CACHED_SEAM_LORA_KEY: tuple[str, int | None, int | None] | None = None
+_CACHED_SEAM_LORA_KEY: tuple[str, int | None, int | None, int | None, int | None] | None = None
 
 
-def _weight_cache_key(path: Path) -> tuple[str, int | None, int | None]:
+def _weight_cache_key(path: Path) -> tuple[str, int | None, int | None, int | None, int | None]:
     """Build a cache key from resolved path and stat metadata, falling back for virtual/mocked paths."""
     try:
         st = os.stat(path)
-        return (os.path.realpath(path), st.st_mtime_ns, st.st_size)
+        return (os.path.realpath(path), st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino)
     except OSError:
-        return (str(path), None, None)
+        return (str(path), None, None, None, None)
 
 
 def clear_weight_caches() -> None:

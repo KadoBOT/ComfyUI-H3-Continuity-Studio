@@ -389,6 +389,7 @@ class GraphHasher:
         class_type = node.get("class_type", "")
         inputs = node.get("inputs", {})
         resolved = None
+        skip_is_changed = False
         from . import continuity_resolution
         if class_type == 'H3C_ContinuityProtection':
             passed = inputs.get('enabled', True) is False
@@ -405,6 +406,7 @@ class GraphHasher:
                 raise Uncacheable('continuity protection requires a live sampling receipt')
             # A disabled/fresh protection node returns model/latent unchanged; its segment is not sampled.
             inputs = continuity_resolution.filter_protection_passthrough_inputs(inputs)
+            skip_is_changed = True
         elif class_type == "H3C_ContinuationModel":
             segment = self._resolve_segment_input(node_id, inputs)
             continues = segment.carried_video is not None
@@ -454,7 +456,7 @@ class GraphHasher:
                     resolved_values=resolved_values,
                 )
         h = hashlib.sha256(b"class" + class_type.encode())
-        if _has_fingerprint(node_class(class_type)):
+        if not skip_is_changed and _has_fingerprint(node_class(class_type)):
             changed = node.get("is_changed")
             if changed is None or _is_nan(changed):
                 raise Uncacheable(f"{self.label(node_id)} can change from run to run, so its result can't be "

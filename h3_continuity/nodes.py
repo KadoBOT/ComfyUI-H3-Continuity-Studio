@@ -644,7 +644,7 @@ class H3C_ContinuationModel(io.ComfyNode):
 
     @classmethod
     def fingerprint_inputs(cls, seam_lora_strength=0.0, **kwargs):
-        return validation.safe_fingerprint(_seam_lora_fingerprint, seam_lora_strength)
+        return _seam_lora_fingerprint(seam_lora_strength)
 
     @classmethod
     def execute(cls, model, segment, continuation_model=None,
