@@ -9,6 +9,7 @@ clean Colab H100 / G4 runtime without requiring a full ComfyUI installation.
 from __future__ import annotations
 
 import math
+from pathlib import Path
 from typing import Any
 
 import torch
@@ -1148,3 +1149,32 @@ class StandaloneMiniMaxH3DiT(nn.Module):
         v_pred_rows = self.final_layer(h, t_emb, video_final_seg)
         v_pred = unpatchify_video(v_pred_rows, lat_t, lat_h // 2, lat_w // 2, c=24, patch_size=self.patch_size)
         return v_pred * denoise_mask.float()
+
+
+def precision_to_torch_dtype(precision: str) -> torch.dtype:
+    """Map a ``RuntimePlan.precision`` string to the corresponding PyTorch dtype."""
+    return {"bf16": torch.bfloat16, "fp16": torch.float16, "fp32": torch.float32}[precision]
+
+
+def load_dit_from_runtime_plan(
+    ckpt_path: str | Path,
+    plan: Any,
+    *,
+    grad_from_block: int = 20,
+    use_checkpointing: bool | None = None,
+) -> StandaloneMiniMaxH3DiT:
+    """Load ``StandaloneMiniMaxH3DiT`` applying ``RuntimePlan`` precision, FP8 streaming, and CPU offload."""
+    cpu_offload_before_block = max(0, 50 - int(plan.gpu_resident_suffix_blocks))
+    dit = StandaloneMiniMaxH3DiT.from_safetensors(
+        str(ckpt_path),
+        device=torch.device(plan.device),
+        grad_from_block=int(grad_from_block),
+        compute_dtype=precision_to_torch_dtype(plan.precision),
+        fp8_frozen_blocks=bool(plan.block_streaming),
+        cpu_offload_before_block=cpu_offload_before_block,
+    )
+    dit.grad_from_block = int(grad_from_block)
+    dit.use_checkpointing = (
+        bool(plan.activation_checkpointing) if use_checkpointing is None else bool(use_checkpointing)
+    )
+    return dit

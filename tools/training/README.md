@@ -43,10 +43,24 @@ On 16 GB GPUs (e.g., Tesla T4 or RTX 4060 Ti / 4080), `resolve_runtime_plan()` a
 ### 3. Train, Evaluate, and Package
 
 ```bash
-# Train from YAML recipe
+# Train from YAML recipe (with periodic checkpoints and validation snapshots)
 python -m tools.training train \
   --config configs/training/seam_continuity_lora.yaml \
-  --dataset .tmp/h3_dataset.pt
+  --dataset .tmp/h3_dataset.pt \
+  --checkpoint-every 16 \
+  --eval-every 16
+
+# Resume an interrupted DiT LoRA run from the latest saved checkpoint
+python -m tools.training train \
+  --config configs/training/antiburn_universal_lora.yaml \
+  --dataset .tmp/h3_dataset.pt \
+  --resume latest
+
+# Train and package with automatic validation regression gating (pass --allow-regression to override)
+python -m tools.training train \
+  --config configs/training/seam_continuity_lora.yaml \
+  --dataset .tmp/h3_dataset.pt \
+  --package
 
 # Evaluate CPU invariants & key structure (default fast mode)
 python -m tools.training evaluate \
@@ -78,10 +92,13 @@ python -m tools.training package \
   --require-metrics \
   --copy-bundled
 
-# Verify manifest & smoke spec weight mappings
+# Verify manifest & smoke spec weight mappings (metadata-only on fresh checkouts without external LoRA files)
 python -m tools.training verify-manifest
-python tools/smoke.py --check-weights --spec examples/prefixstream_scenes/smoke/s1_antiburn03.json
-python tools/smoke.py --check-weights --spec examples/prefixstream_scenes/smoke/s1_phase2.json
+python tools/smoke.py --check-weights --allow-unpublished-external --spec examples/prefixstream_scenes/smoke/s1_antiburn03.json
+python tools/smoke.py --check-weights --allow-unpublished-external --spec examples/prefixstream_scenes/smoke/s1_phase2.json
+
+# Or strictly verify local external weights against manifest metadata
+python tools/smoke.py --check-weights --external-dir /path/to/ComfyUI/models/loras --spec examples/prefixstream_scenes/smoke/s1_antiburn03.json
 ```
 
 ## Storage Policy for Bundled vs. External Weights
