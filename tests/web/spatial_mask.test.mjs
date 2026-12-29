@@ -1304,5 +1304,171 @@ test('PatchInspector Dilation px input and inline Mask keyframes controls add, e
   assert.equal(inspector.maskKfRemoveBtn.disabled, true);
 });
 
+test('PatchInspector updates mask keyframe chips in place and restores focus across list edits', async () => {
+  setupDomWithCanvas();
+  const { PatchInspector } = await import('../../web/h3c_patch_inspector.mjs');
+
+  const stageEl = document.createElement('div');
+  document.body.append(stageEl);
+
+  const maskedPatch = {
+    id: 'p_kf_focus',
+    kind: 'ai_chunk',
+    in_frame: 10,
+    out_frame: 40,
+    prompt: 'Keyframe focus test',
+    audio_mode: 'keep_original',
+    bypass: false,
+    spatial_mask: {
+      file: { filename: 'lantern_mask.png', subfolder: 'h3_previews', type: 'output' },
+      feather_px: 4,
+      invert: false,
+    },
+  };
+  const shortPatch = {
+    id: 'p_short',
+    kind: 'ai_chunk',
+    in_frame: 40,
+    out_frame: 42,
+    prompt: 'Two-frame patch',
+    audio_mode: 'keep_original',
+    bypass: false,
+    spatial_mask: {
+      file: { filename: 'short_mask.png', subfolder: 'h3_previews', type: 'output' },
+      feather_px: 0,
+      invert: false,
+    },
+  };
+  const clip = { id: 'b1', frames: 60, patches: [maskedPatch, shortPatch] };
+  const state = { version: 1, prompt: '', boxes: [clip], settings: { width: 640, height: 360 } };
+
+  let playheadFrame = 10;
+  const editor = {
+    state,
+    status: {},
+    readOnly: [],
+    get playheadFrame() { return playheadFrame; },
+    host: {
+      viewUrl: (file) => `/view?filename=${file.filename}`,
+      connected: () => true,
+      context: () => 39,
+      runningBox: () => null,
+    },
+    commit: () => {},
+    sync: () => {},
+    _isPatchStale: () => false,
+  };
+  const studio = {
+    stage: stageEl,
+    editor,
+    currentPlayheadFrame: () => playheadFrame,
+    refresh: () => {},
+  };
+
+  const inspector = new PatchInspector({ editor, studio });
+  document.body.append(inspector.root);
+  inspector.show('b1', 'p_kf_focus');
+
+  // Seed two keyframes: f10 and f25
+  playheadFrame = 10;
+  inspector.maskKfAddBtn.click();
+  playheadFrame = 25;
+  inspector.maskKfAddBtn.click();
+  const chipsBefore = [...inspector.maskKfListEl.childNodes];
+  assert.deepEqual(chipsBefore.map((c) => c.textContent), ['f10', 'f25']);
+  assert.equal(chipsBefore[0].getAttribute('aria-pressed'), 'false');
+  assert.equal(chipsBefore[1].getAttribute('aria-pressed'), 'true');
+
+  // 1. Switching keyframes updates aria-pressed in place without detaching or dropping focus
+  chipsBefore[0].focus();
+  assert.equal(document.activeElement, chipsBefore[0]);
+  chipsBefore[0].click();
+  const chipsAfterSwitch = [...inspector.maskKfListEl.childNodes];
+  assert.equal(chipsAfterSwitch[0], chipsBefore[0]);
+  assert.equal(chipsAfterSwitch[1], chipsBefore[1]);
+  assert.equal(chipsAfterSwitch[0].getAttribute('aria-pressed'), 'true');
+  assert.equal(chipsAfterSwitch[1].getAttribute('aria-pressed'), 'false');
+  assert.equal(document.activeElement, chipsBefore[0]);
+  assert.equal(document.activeElement.isConnected, true);
+
+  // 2. Toggling read-only mode updates chip disabled state in place without rebuilding chips
+  editor.readOnly = ['future-feature'];
+  inspector.render();
+  const chipsReadOnly = [...inspector.maskKfListEl.childNodes];
+  assert.equal(chipsReadOnly[0], chipsBefore[0]);
+  assert.equal(chipsReadOnly[1], chipsBefore[1]);
+  assert.equal(chipsReadOnly[0].disabled, true);
+  assert.equal(chipsReadOnly[1].disabled, true);
+  editor.readOnly = [];
+  inspector.render();
+  assert.equal([...inspector.maskKfListEl.childNodes][0], chipsBefore[0]);
+  assert.equal(chipsBefore[0].disabled, false);
+
+  // 3. Structural rebuild while a chip is focused restores focus to the matching frame chip
+  chipsBefore[0].focus();
+  clip.patches[0].spatial_mask.keyframes[0].file = {
+    filename: 'override_10.png',
+    subfolder: 'h3_previews',
+    type: 'output',
+  };
+  inspector.render();
+  const chipsRebuilt = [...inspector.maskKfListEl.childNodes];
+  assert.notEqual(chipsRebuilt[0], chipsBefore[0]);
+  assert.equal(document.activeElement, chipsRebuilt[0]);
+  assert.equal(document.activeElement.isConnected, true);
+  assert.equal(document.activeElement.dataset.maskKeyframeFrame, '10');
+
+  // 4. Editing maskKfFrameInput rebuilds the chip list without stealing focus from the input
+  inspector.maskKfFrameInput.focus();
+  inspector.maskKfFrameInput.value = '30';
+  inspector.maskKfFrameInput.dispatchEvent({ type: 'change', target: inspector.maskKfFrameInput });
+  assert.deepEqual(clip.patches[0].spatial_mask.keyframes.map((k) => k.frame), [25, 30]);
+  assert.equal(document.activeElement, inspector.maskKfFrameInput);
+
+  // 5. Rendering when focus is elsewhere never moves focus into the keyframe strip
+  inspector.maskDilationInput.focus();
+  inspector.render();
+  assert.equal(document.activeElement, inspector.maskDilationInput);
+
+  // 6. Removing a focused chip restores focus to the next active chip, then to + Add keyframe when empty
+  const chipsBeforeRemove = [...inspector.maskKfListEl.childNodes];
+  chipsBeforeRemove[1].focus(); // f30 (active)
+  inspector.removeMaskKeyframe(30);
+  const chipsOneLeft = [...inspector.maskKfListEl.childNodes];
+  assert.equal(chipsOneLeft.length, 1);
+  assert.equal(document.activeElement, chipsOneLeft[0]);
+  assert.equal(document.activeElement.dataset.maskKeyframeFrame, '25');
+  assert.equal(document.activeElement.isConnected, true);
+
+  inspector.removeMaskKeyframe(25);
+  assert.equal(inspector.maskKfListEl.childNodes.length, 0);
+  assert.equal(document.activeElement, inspector.maskKfAddBtn);
+  assert.equal(document.activeElement.isConnected, true);
+
+  // 7. Clicking Remove while focused on Remove restores focus to + Add keyframe when last keyframe is deleted
+  playheadFrame = 15;
+  inspector.maskKfAddBtn.click();
+  inspector.maskKfRemoveBtn.focus();
+  inspector.maskKfRemoveBtn.click();
+  assert.equal(inspector.maskKfRemoveBtn.disabled, true);
+  assert.equal(document.activeElement, inspector.maskKfAddBtn);
+
+  // 8. Clicking + Add keyframe when every patch frame becomes filled restores focus to the new active chip
+  inspector.show('b1', 'p_short');
+  playheadFrame = 40;
+  inspector.maskKfAddBtn.focus();
+  inspector.maskKfAddBtn.click();
+  assert.equal(inspector.maskKfAddBtn.disabled, false);
+  assert.equal(document.activeElement, inspector.maskKfAddBtn);
+
+  playheadFrame = 41;
+  inspector.maskKfAddBtn.click();
+  assert.equal(inspector.maskKfAddBtn.disabled, true);
+  const shortChips = [...inspector.maskKfListEl.childNodes];
+  assert.deepEqual(shortChips.map((c) => c.textContent), ['f40', 'f41']);
+  assert.equal(document.activeElement, shortChips[1]);
+  assert.equal(document.activeElement.isConnected, true);
+});
+
 
 
