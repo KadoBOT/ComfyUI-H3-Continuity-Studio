@@ -1,25 +1,25 @@
 // Pure model, routing helpers, and high-performance Full-Screen Expanded Timeline + Floating Composer.
 // Zero DOM dependencies in exported pure helpers; projects strictly existing Timeline schema fields.
-import * as model from './h3c_timeline_model.mjs?v=af74e40351b4';
+import * as model from './h3c_timeline_model.mjs?v=c579bc7e4b07';
 import * as tracks from './h3c_tracks.mjs?v=2beaad31d4e1';
-import { continueAfterStack, onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=af74e40351b4';
-import { CUT_TRANSITION_TYPE_OPTIONS, WIPE_DIRECTION_OPTIONS, bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=cb035f0b85b5';
+import { continueAfterStack, onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=c579bc7e4b07';
+import { CUT_TRANSITION_TYPE_OPTIONS, WIPE_DIRECTION_OPTIONS, bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=137ec2b108fa';
 import { outputWindows, resolveWindows, timelineAudioParts } from './h3c_audio_windows.mjs?v=fc9c8dd8079e';
-import { removeAudioClip } from './h3c_audio_lanes.mjs?v=7aa56c9bb6ef';
-import { compilePromptSpec, createEmptyPromptSpec, normalizePromptSpec, rawToPromptSpec } from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
+import { removeAudioClip } from './h3c_audio_lanes.mjs?v=baf6ea2bb2c5';
+import { compilePromptSpec, createEmptyPromptSpec, normalizePromptSpec, rawToPromptSpec } from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import { readPromptFields } from './h3c_prompt_fields.mjs?v=943fd306aba3';
-import { shotTiming } from './h3c_prompt_shots.mjs?v=42a484b5d749';
-import { CAMERA_CUE_KEYS as PICKER_CAMERA_KEYS, computeCameraCuePatch, summarizeShotCamera } from './h3c_camera_picker.mjs?v=939390983770';
+import { shotTiming } from './h3c_prompt_shots.mjs?v=ad277aefac92';
+import { CAMERA_CUE_KEYS as PICKER_CAMERA_KEYS, computeCameraCuePatch, summarizeShotCamera } from './h3c_camera_picker.mjs?v=8c94ec85c815';
 import CAMERA_CATALOG from './h3c_camera_catalog.mjs?v=4490ff3449e4';
-import { picturesAt, scheduleFor, scheduleWithout } from './h3c_cast.mjs?v=07f0e018955d';
+import { picturesAt, scheduleFor, scheduleWithout } from './h3c_cast.mjs?v=9eb63e309ac4';
 import { ensureFocusStyle, replaceChanged, setAccessibleLabel, setText, showImages } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { attachAccessibleSlider, formatFrameTime, preserveHandleFocus } from './h3c_accessible_handle.mjs?v=0c0a3f43526f';
 import { createModalFocusManager } from './h3c_focus_trap.mjs?v=a396242629cf';
 import { icon } from './h3c_icons.mjs?v=e91c97b6efd3';
 import { bindMenuPopover, bindSelectableGroup } from './h3c_a11y.mjs?v=86429c164546';
-import { adoptEndpointGuides } from './h3c_shot_preview.mjs?v=af74e40351b4';
+import { adoptEndpointGuides } from './h3c_shot_preview.mjs?v=c579bc7e4b07';
 import { loadAudio, loaded } from './h3c_waveform.mjs?v=162256e10b5b';
-import { hasVideoDragFiles, isVideoFile } from './h3c_video_import.mjs?v=b78af4c6a7fa';
+import { hasVideoDragFiles, isVideoFile } from './h3c_video_import.mjs?v=4442a683ee0d';
 import { markCommittedNumberInput } from './h3c_history.mjs?v=b15ea56fe9b4';
 import {
   MEMORY_MODES,
@@ -36,8 +36,8 @@ import {
   isSnapBypass,
   createPixelTrackAdapter,
   bindPointerDrag,
-} from './h3c_timeline_interactions.mjs?v=958475250b6f';
-import { placeClip } from './h3c_track_editor.mjs?v=a7a261aa5601';
+} from './h3c_timeline_interactions.mjs?v=64e0da60bcee';
+import { placeClip } from './h3c_track_editor.mjs?v=02078aff9826';
 
 function scheduleScrubRaf(cb) {
   if (typeof globalThis.requestAnimationFrame === 'function') {
@@ -2423,6 +2423,10 @@ export class ExpandedTimeline {
 
   setActive(on, { render = true } = {}) {
     const next = Boolean(on);
+    const changed = this.active !== next;
+    if (changed || !next) {
+      this.editor?.closeMarkerPopover?.({ restoreFocus: false });
+    }
     if (!next) {
       this._endScrub?.();
       this._endDrag?.();
@@ -2445,7 +2449,6 @@ export class ExpandedTimeline {
       this._closeSubPopover();
       this.closeComposer();
     }
-    const changed = this.active !== next;
     this.active = next;
     this.root.hidden = !next;
     if (next) {
@@ -3815,7 +3818,8 @@ export class ExpandedTimeline {
       pin.dataset.markerId = marker.id;
       pin.dataset.frame = String(marker.frame);
       pin.setAttribute('aria-label', `Marker ${marker.label || marker.id} at frame ${marker.frame}`);
-      pin.title = `${marker.label || 'Marker'} · f${marker.frame} (${model.seconds(marker.frame)} s) — click to seek, double-click to edit, Alt+click to delete`;
+      const notesSuffix = marker.notes ? `\n${marker.notes}` : '';
+      pin.title = `${marker.label || 'Marker'} · f${marker.frame} (${model.seconds(marker.frame)} s) — click to seek, double-click to edit, Alt+click to delete${notesSuffix}`;
       pin.style.left = `${this._baseFrameToTrackX(marker.frame)}px`;
       pin.style.setProperty?.('--h3cet-marker-color', marker.color || model.DEFAULT_MARKER_COLOR);
       const markerId = marker.id;
@@ -3836,7 +3840,7 @@ export class ExpandedTimeline {
         e.preventDefault();
         e.stopPropagation();
         const live = (this.editor?.state?.markers ?? []).find((m) => m.id === markerId);
-        if (live) this.editor?.addOrEditMarkerAt?.(live.frame);
+        if (live) this.editor?.openMarkerPopover?.(live.id, { anchorEl: pin });
       });
       markerNodes.push(pin);
     }

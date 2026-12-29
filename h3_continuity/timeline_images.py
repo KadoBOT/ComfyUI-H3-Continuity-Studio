@@ -80,7 +80,22 @@ class H3C_TimelineImage(io.ComfyNode):
         )
 
     @classmethod
-    def check_lazy_status(cls, picture, timeline, box=1, frame=0, images=None, vae=False, context_frames=39):
+    def check_lazy_status(
+        cls,
+        picture=None,
+        timeline=None,
+        box=None,
+        frame=None,
+        images=None,
+        vae=False,
+        context_frames=None,
+        **kwargs,
+    ):
+        if picture is None or timeline is None:
+            return []
+        box = 1 if box is None else box
+        frame = 0 if frame is None else frame
+        context_frames = 39 if context_frames is None else context_frames
         name, ref, file = source(timeline, picture, box, frame, context_frames, images)
         if file is not None or name is None:
             return []
@@ -90,7 +105,7 @@ class H3C_TimelineImage(io.ComfyNode):
         return [value[1]] if value is not None and value[0] is None else []
 
     @classmethod
-    def fingerprint_inputs(cls, picture, timeline, box=1, frame=0, context_frames=39, **kwargs):
+    def fingerprint_inputs(cls, picture=None, timeline=None, box=None, frame=None, context_frames=None, **kwargs):
         if None in (picture, timeline, box, frame, context_frames):
             return float('nan')
 
