@@ -374,8 +374,22 @@ test('migrated dialogs and five feature panels call ensureThemeStyle(), consume 
   }
 });
 
-test('Confirm dialog injects #h3c-theme-style and renders unified .h3c-dialog shell with .h3c-dialog-foot', async () => {
+test('Confirm dialog injects #h3c-theme-style, captures opener focus before showModal(), and renders unified .h3c-dialog shell with plain .h3c-btn* footer buttons', async () => {
   installDialogDom();
+  const baseCreate = document.createElement;
+  document.createElement = (tag) => {
+    const node = baseCreate(tag);
+    if (String(tag).toLowerCase() === 'dialog') {
+      // Simulate real browser showModal() shifting focus into the dialog before focusManager.activate()
+      node.showModal = function () {
+        this.open = true;
+        this.setAttribute('open', '');
+        const firstBtn = findDescendants(this, (n) => n.tagName === 'BUTTON')[0];
+        if (firstBtn) document.activeElement = firstBtn;
+      };
+    }
+    return node;
+  };
   const opener = document.createElement('button');
   document.body.append(opener);
   opener.focus();
@@ -386,7 +400,7 @@ test('Confirm dialog injects #h3c-theme-style and renders unified .h3c-dialog sh
     message: 'This action cannot be undone.',
     confirmLabel: 'Delete',
     danger: true,
-    mount: document.body,
+    container: document.body,
   });
 
   assert.ok(document.getElementById(THEME_STYLE_ID), 'openConfirmDialog must inject #h3c-theme-style');
@@ -404,23 +418,30 @@ test('Confirm dialog injects #h3c-theme-style and renders unified .h3c-dialog sh
   const footBtns = foot.children.filter((n) => n.tagName === 'BUTTON');
   assert.equal(footBtns.length, 2);
   assert.equal(footBtns[0].classList.contains('h3c-btn'), true);
+  assert.equal(footBtns[0].classList.contains('h3ct-button'), false, 'Confirm cancel button must not carry .h3ct-button');
   assert.equal(footBtns[1].classList.contains('h3c-btn'), true);
   assert.equal(footBtns[1].classList.contains('h3c-btn-danger'), true);
+  assert.equal(footBtns[1].classList.contains('h3cx-confirm-danger'), true);
+  assert.equal(footBtns[1].classList.contains('h3ct-button'), false, 'Confirm danger button must not carry .h3ct-button');
+  assert.equal(footBtns[1].classList.contains('h3ct-primary'), false, 'Confirm button must not carry .h3ct-primary');
 
   footBtns[0].click();
   assert.equal(await pending, false);
-  assert.equal(document.activeElement, opener);
+  assert.equal(document.activeElement, opener, 'Confirm dialog must restore focus to opener captured before showModal()');
 });
 
-test('StillBatchControl dialog uses .h3c-dialog shell with single header close button and no redundant footer Close button', async () => {
+test('StillBatchControl dialog uses .h3c-dialog shell with single header close button, no redundant footer Close button, and plain .h3c-btn* footer buttons', async () => {
   installDialogDom();
   const {StillBatchControl} = await import('../../web/h3c_still_batch.mjs');
   const control = new StillBatchControl({
-    getState: () => ({version: 1, boxes: []}),
-    getConnected: () => ({images: []}),
-    getClient: () => null,
-    getSceneContext: () => ({}),
-    onApplyFrame: () => {},
+    state: {version: 1, boxes: [{id: 'b1', prompt: 'Opening shot', frames: 73}]},
+    selected: 0,
+    status: null,
+    host: {
+      connected: () => ({images: []}),
+      context: () => 39,
+      referenceContext: () => ({}),
+    },
   });
 
   const dialog = control.dialog;
@@ -440,14 +461,22 @@ test('StillBatchControl dialog uses .h3c-dialog shell with single header close b
     'StillBatch footer must not contain a redundant Close button',
   );
   assert.ok(footBtns.some((b) => b.classList.contains('h3c-btn-primary')));
+  for (const btn of footBtns) {
+    assert.equal(btn.classList.contains('h3c-btn'), true, `StillBatch footer button "${btn.textContent}" must have .h3c-btn`);
+    assert.equal(btn.classList.contains('h3ct-button'), false, `StillBatch footer button "${btn.textContent}" must not carry .h3ct-button`);
+    assert.equal(btn.classList.contains('h3ct-primary'), false, `StillBatch footer button "${btn.textContent}" must not carry .h3ct-primary`);
+  }
 });
 
-test('Studio New Project, History, and Shortcuts dialogs use .h3c-dialog shell and restore focus on close', async () => {
+test('Studio New Project, Project Error, History, and Shortcuts dialogs use .h3c-dialog shell, plain .h3c-btn* footers, and proper focus/controller lifecycle', async () => {
   installDialogDom();
   const {Studio} = await import('../../web/h3c_studio.mjs');
+  const {getActiveModalLayers} = await import('../../web/h3c_focus_trap.mjs');
 
   const fakeStudio = Object.create(Studio.prototype);
   fakeStudio.root = document.createElement('div');
+  const siblingEl = document.createElement('div');
+  fakeStudio.root.append(siblingEl);
   document.body.append(fakeStudio.root);
   fakeStudio.projectId = 'proj-1';
   fakeStudio.projectName = 'Demo';
@@ -472,6 +501,8 @@ test('Studio New Project, History, and Shortcuts dialogs use .h3c-dialog shell a
   assert.equal(findDescendants(fakeStudio.shortcutsDialog, (n) => n.classList?.contains('h3c-dialog-close')).length, 1);
   assert.ok(fakeStudio.shortcutsDialog.children.some((n) => n.classList?.contains('h3c-dialog-head')));
   assert.ok(fakeStudio.shortcutsDialog.children.some((n) => n.classList?.contains('h3c-dialog-body')));
+  const shortcutsTitle = findDescendants(fakeStudio.shortcutsDialog, (n) => n.classList?.contains('h3c-dialog-title'))[0];
+  assert.ok(shortcutsTitle && !shortcutsTitle.classList.contains('h3cx-title'));
   fakeStudio.closeShortcutsDialog();
   assert.equal(document.activeElement, shortcutsOpener);
 
@@ -486,6 +517,8 @@ test('Studio New Project, History, and Shortcuts dialogs use .h3c-dialog shell a
   assert.equal(findDescendants(fakeStudio.historyDialog, (n) => n.classList?.contains('h3c-dialog-close')).length, 1);
   assert.ok(fakeStudio.historyDialog.children.some((n) => n.classList?.contains('h3c-dialog-head')));
   assert.ok(fakeStudio.historyDialog.children.some((n) => n.classList?.contains('h3c-dialog-body')));
+  const historyTitle = findDescendants(fakeStudio.historyDialog, (n) => n.classList?.contains('h3c-dialog-title'))[0];
+  assert.ok(historyTitle && !historyTitle.classList.contains('h3cx-title'));
   assert.ok(fakeStudio._historyController, 'History dialog must open via openAccessibleModalDialog');
   fakeStudio.closeHistory();
   assert.equal(document.activeElement, historyOpener);
@@ -502,13 +535,67 @@ test('Studio New Project, History, and Shortcuts dialogs use .h3c-dialog shell a
   assert.equal(findDescendants(newProjDialog, (n) => n.classList?.contains('h3c-dialog-close')).length, 1);
   assert.ok(newProjDialog.children.some((n) => n.classList?.contains('h3c-dialog-head')));
   assert.ok(newProjDialog.children.some((n) => n.classList?.contains('h3c-dialog-body')));
+  const npTitle = findDescendants(newProjDialog, (n) => n.classList?.contains('h3c-dialog-title'))[0];
+  assert.ok(npTitle && !npTitle.classList.contains('h3cx-title'));
   const npFoot = newProjDialog.children.find((n) => n.classList?.contains('h3c-dialog-foot'));
   assert.ok(npFoot, 'New Project dialog must have .h3c-dialog-foot');
   const npBtns = npFoot.children.filter((n) => n.tagName === 'BUTTON');
   assert.equal(npBtns[0].classList.contains('h3c-btn'), true);
+  assert.equal(npBtns[0].classList.contains('h3ct-button'), false, 'New Project cancel button must not carry .h3ct-button');
+  assert.equal(npBtns[1].classList.contains('h3c-btn'), true);
   assert.equal(npBtns[1].classList.contains('h3c-btn-primary'), true);
+  assert.equal(npBtns[1].classList.contains('h3ct-button'), false, 'New Project create button must not carry .h3ct-button');
+  assert.equal(npBtns[1].classList.contains('h3ct-primary'), false, 'New Project create button must not carry .h3ct-primary');
   npBtns[0].click();
   assert.equal(document.activeElement, newProjOpener);
+
+  // Studio.key() Escape routes through _newProjectController.close() and clears inert siblings + focus layer
+  newProjOpener.focus();
+  fakeStudio.openNewProject();
+  assert.equal(siblingEl.inert, true);
+  assert.ok(fakeStudio._newProjectController);
+  fakeStudio.key({key: 'Escape', preventDefault() {}, stopPropagation() {}});
+  assert.equal(fakeStudio._newProjectController, null);
+  assert.equal(siblingEl.inert, false);
+  assert.equal(document.activeElement, newProjOpener);
+
+  // Studio.close() tears down _newProjectController without leaking inert siblings or focus layers
+  fakeStudio.openNewProject();
+  assert.equal(siblingEl.inert, true);
+  const layersBeforeClose = getActiveModalLayers().length;
+  assert.ok(layersBeforeClose >= 1);
+  fakeStudio.closeStageOverlays = () => {};
+  fakeStudio.hideConflictBanner = () => {};
+  fakeStudio.hidePersistenceErrorBanner = () => {};
+  fakeStudio.hideModelPreflightBanner = () => {};
+  fakeStudio.hideSyncNotice = () => {};
+  fakeStudio.hideUndoToast = () => {};
+  fakeStudio.hideStatusToast = () => {};
+  fakeStudio.hideErrorNotice = () => {};
+  fakeStudio.hideActivity = () => {};
+  fakeStudio.closeExportDialog = () => {};
+  fakeStudio.closeExportConfirmDialog = () => {};
+  fakeStudio.closeContinuousExportDialog = () => {};
+  fakeStudio.stopLivePip = () => {};
+  fakeStudio.setFocusPage = () => {};
+  fakeStudio.root.hidden = false;
+  try { fakeStudio.close(); } catch {}
+  assert.equal(fakeStudio._newProjectController, null);
+  assert.equal(siblingEl.inert, false);
+  assert.equal(getActiveModalLayers().length, layersBeforeClose - 1);
+
+  // Project Error dialog footer button must not carry .h3ct-button
+  fakeStudio.showProjectError(new Error('Disk full'));
+  const errDialog = document.body.children.find((n) => n.tagName === 'DIALOG' && n.classList.contains('h3cx-new-project'));
+  assert.ok(errDialog);
+  const errTitle = findDescendants(errDialog, (n) => n.classList?.contains('h3c-dialog-title'))[0];
+  assert.ok(errTitle && !errTitle.classList.contains('h3cx-title'));
+  const errFoot = errDialog.children.find((n) => n.classList?.contains('h3c-dialog-foot'));
+  const errBtn = errFoot.children.find((n) => n.tagName === 'BUTTON');
+  assert.equal(errBtn.classList.contains('h3c-btn'), true);
+  assert.equal(errBtn.classList.contains('h3c-btn-primary'), true);
+  assert.equal(errBtn.classList.contains('h3ct-button'), false, 'Project Error button must not carry .h3ct-button');
+  errDialog.dispatchEvent({type: 'keydown', key: 'Escape', preventDefault() {}, stopPropagation() {}});
 });
 
 

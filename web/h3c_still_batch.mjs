@@ -18,7 +18,7 @@ const STYLE_ID = 'h3c-still-batch-style';
 const CSS = `
 .h3ct-still-batch{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap}
 .h3ct-still-batch>.h3ct-hint{margin:0;font-size:12px}
-.h3c-dialog.h3csb-dialog{width:min(640px,calc(100vw - 24px));max-width:calc(100vw - 24px);max-height:85dvh;font:13px/1.45 system-ui,sans-serif}
+.h3c-dialog.h3csb-dialog[open]{width:min(640px,calc(100vw - 24px));max-width:calc(100vw - 24px);max-height:85dvh;font:13px/1.45 system-ui,sans-serif}
 .h3csb-body{gap:10px}
 .h3csb-scopes{display:flex;flex-wrap:wrap;gap:4px;padding:2px;border-radius:7px;background:var(--h3c-surface-recessed);border:1px solid var(--h3c-border);width:fit-content;max-width:100%}
 .h3csb-scopes button{display:inline-flex;align-items:center;gap:6px;min-height:28px;padding:3px 10px;border:0;border-radius:5px;
@@ -1123,23 +1123,23 @@ export class StillBatchControl {
 
     const foot = el('div', 'h3c-dialog-foot h3csb-foot');
     this.footNoteEl = el('span', 'h3csb-foot-note');
-    this.dialogStopButton = el('button', 'h3c-btn h3ct-button', 'Stop after current');
+    this.dialogStopButton = el('button', 'h3c-btn', 'Stop after current');
     this.dialogStopButton.type = 'button';
     this.dialogStopButton.hidden = true;
     this.dialogStopButton.addEventListener('click', () => this.stop());
-    this.dialogCancelButton = el('button', 'h3c-btn h3ct-button', 'Cancel');
+    this.dialogCancelButton = el('button', 'h3c-btn', 'Cancel');
     this.dialogCancelButton.type = 'button';
     this.dialogCancelButton.hidden = true;
     this.dialogCancelButton.addEventListener('click', () => this.cancel());
-    this.dialogSkipButton = el('button', 'h3c-btn h3ct-button', 'Skip');
+    this.dialogSkipButton = el('button', 'h3c-btn', 'Skip');
     this.dialogSkipButton.type = 'button';
     this.dialogSkipButton.hidden = true;
     this.dialogSkipButton.addEventListener('click', () => this.skip());
-    this.dialogRetryButton = el('button', 'h3c-btn h3c-btn-primary h3ct-button h3ct-primary', 'Retry');
+    this.dialogRetryButton = el('button', 'h3c-btn h3c-btn-primary', 'Retry');
     this.dialogRetryButton.type = 'button';
     this.dialogRetryButton.hidden = true;
     this.dialogRetryButton.addEventListener('click', () => this.retry());
-    this.runButton = el('button', 'h3c-btn h3c-btn-primary h3ct-button h3ct-primary', 'Generate stills');
+    this.runButton = el('button', 'h3c-btn h3c-btn-primary', 'Generate stills');
     this.runButton.type = 'button';
     this.runButton.addEventListener('click', () => this.start());
     foot.append(

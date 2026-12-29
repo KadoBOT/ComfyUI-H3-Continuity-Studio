@@ -7,7 +7,7 @@ import {rememberDisclosures} from './h3c_switch_section.mjs?v=04e3bb4043b7';
 // closes, opens another Timeline or the Timeline's Story changes. Its Story page edits the Story node's inputs.
 import { estimateRemainingMs, formatDuration, liveBadge, progressText, watchStatus } from './h3c_render_watch.mjs?v=e592a2b8749a';
 import { isBatchActive, isBatchNotice, isBatchPaused, isBatchPausedOnError, isBatchRecoverable } from './h3c_batch_client.mjs?v=f49f78d53758';
-import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=efe82b7653a0';
+import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=55c28f80353b';
 import { templateRow } from './h3c_templates.mjs?v=f06546885f92';
 import { ideaImagesRow } from './h3c_idea_images.mjs?v=347534960276';
 import { formatCastChanges } from './h3c_story_client.mjs?v=04c9216e258e';
@@ -24,7 +24,7 @@ import {ensureThemeStyle} from './h3c_theme.mjs?v=ef6afd558258';
 import {captureFocusOrigin, focusSurface, restoreFocus} from './h3c_focus.mjs?v=f52e67a0f441';
 import {bindActionButton, bindMenuPopover, bindSplitter, bindTablist, createLiveAnnouncer, wireRadioGroup} from './h3c_a11y.mjs?v=86429c164546';
 import {createModalFocusManager, getActiveModalLayers, openAccessibleModalDialog} from './h3c_focus_trap.mjs?v=b350e23a78be';
-import {createConfirmDialog, openConfirmDialog} from './h3c_confirm_dialog.mjs?v=c028e814ce6d';
+import {createConfirmDialog, openConfirmDialog} from './h3c_confirm_dialog.mjs?v=231117165f68';
 import {createAsyncLock, runAsyncAction} from './h3c_async.mjs?v=39940d9948c7';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {StageTransport} from './h3c_transport.mjs?v=d9f67bd82390';
@@ -291,7 +291,7 @@ const CSS = `
   overflow: hidden; overflow: clip; background: #15171c; color: var(--input-text, #ddd); font: 14px/1.45 system-ui, sans-serif; }
 .h3cx-studio * { box-sizing: border-box; }
 .h3cx-studio[hidden], .h3cx-studio [hidden] { display: none !important; }
-.h3c-dialog.h3cx-new-project { width: min(620px, calc(100vw - 24px)); max-width: min(620px, calc(100vw - 24px)); max-height: calc(100dvh - 24px); }
+.h3c-dialog.h3cx-new-project[open] { width: min(620px, calc(100vw - 24px)); max-width: min(620px, calc(100vw - 24px)); max-height: calc(100dvh - 24px); }
 .h3cx-new-project .h3cx-field { margin: 4px 0; }
 .h3cx-new-project .h3c-dialog-body p { margin: 0; }
 .h3cx-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 6px 10px;
@@ -421,10 +421,6 @@ const CSS = `
 .h3cx-export-results:empty { display:none; }
 .h3cx-export-results a { color:#adc6ff; text-decoration:none; }
 .h3cx-export-results a:hover { text-decoration:underline; }
-.h3cx-confirm-dialog { max-width:480px; width:min(480px, 92vw); }
-.h3cx-confirm-message { margin:0; font-size:13px; line-height:1.45; color:#e1e2e9; }
-.h3cx-confirm-list { margin:0; padding-left:18px; display:flex; flex-direction:column; gap:4px; font-size:12px; color:#ffb786; }
-.h3cx-confirm-hint { margin:0; font-size:12px; line-height:1.45; color:#c2c6d6; }
 .h3cx-links { display: inline-flex; flex-wrap:wrap; align-items:center; min-width:0; max-width:100%; gap: 2px; margin-left: auto; }
 .h3cx-links.h3cx-pin-menu { margin-left: 4px; gap: var(--h3c-target-gap, 4px); padding: 2px 4px; border-radius: 6px; background: #1a1c22; border: 1px solid #2c313c; }
 .h3cx-links.h3cx-pin-menu .h3ct-button { min-width: var(--h3c-target-min, 24px); min-height: var(--h3c-target-min, 24px); padding: 2px 8px; font-size: 12px; }
@@ -616,12 +612,12 @@ const CSS = `
 .h3cx-inspector .h3ct-panel { min-width:0; }
 .h3cx-inspector input, .h3cx-inspector select, .h3cx-inspector textarea { max-width:100%; }
 .h3cx-project-actions { display:flex; flex-wrap:nowrap; flex-shrink:0; gap:3px; }
-.h3c-dialog.h3cx-history { width:min(520px,calc(100vw - 24px)); max-height:80dvh; }
+.h3c-dialog.h3cx-history[open] { width:min(520px,calc(100vw - 24px)); max-height:80dvh; }
 .h3cx-history-list { display:flex; flex-direction:column; gap:4px; margin:0; padding:0; list-style:none; }
 .h3cx-history-list button { width:100%; text-align:left; padding:8px; }
 .h3cx-history-list [aria-current="step"] { background:var(--h3b-pressed,#2a3a55); border-color:var(--h3b-pressed-line,#5b84c9); }
 .h3cx-history-list .h3cx-future { opacity:.65; }
-.h3c-dialog.h3cx-shortcuts { width:min(920px,calc(100vw - 24px)); max-height:88dvh; }
+.h3c-dialog.h3cx-shortcuts[open] { width:min(920px,calc(100vw - 24px)); max-height:88dvh; }
 .h3c-dialog-head.h3cx-shortcuts-header { display:block; flex:0 0 auto; padding:14px 18px 10px; border-bottom:1px solid var(--h3c-border,#2c313c); background:var(--h3c-surface,#1d2027); }
 .h3cx-shortcuts-header .h3cx-note { margin:0; font-size:12px; }
 .h3cx-shortcuts-head { display:flex; justify-content:space-between; align-items:center; gap:12px; margin-bottom:2px; }
@@ -671,7 +667,7 @@ const CSS = `
  .h3cx-shortcuts-desc { text-align:left; }
 }
 @media(max-height:500px) {
- .h3c-dialog.h3cx-shortcuts { max-height:calc(100dvh - 16px); }
+ .h3c-dialog.h3cx-shortcuts[open] { max-height:calc(100dvh - 16px); }
  .h3c-dialog-head.h3cx-shortcuts-header { padding:8px 14px 6px; }
  .h3cx-shortcuts-head { margin-bottom:0; }
  .h3cx-shortcuts-mode { margin:4px 0 4px; padding:4px 8px; gap:4px 8px; }
@@ -770,7 +766,6 @@ const CSS = `
  .h3cx-studio input, .h3cx-studio select, .h3cx-studio textarea { font-size:16px; min-width:0; max-width:100%; }
  .h3cx-studio .h3ct-field { flex-wrap:wrap; }
  .h3cx-studio textarea { scroll-margin:12px; }
- .h3cx-new-project { max-height:calc(100dvh - 24px); padding:16px; }
  .h3cx-new-project button, .h3cx-new-project input, .h3cx-new-project select { min-height:44px; font-size:16px; max-width:100%; }
  .h3cx-mobile-nav { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); flex:0 0 auto; gap:2px; padding:6px 4px calc(6px + env(safe-area-inset-bottom)); background:#1d2027; border-top:1px solid #343a46; }
  .h3cx-mobile-nav button { padding:10px 2px; font-size:12px; border-color:transparent; background:transparent; }
@@ -2596,7 +2591,7 @@ export class Studio {
       else dialog.close?.();
     };
     const head = el('div', 'h3c-dialog-head');
-    const titleEl = Object.assign(el('h2', 'h3c-dialog-title h3cx-title', 'New project'), {id: 'h3cx-new-project-title'});
+    const titleEl = Object.assign(el('h2', 'h3c-dialog-title', 'New project'), {id: 'h3cx-new-project-title'});
     const closeX = el('button', 'h3c-dialog-close', '×');
     closeX.type = 'button';
     closeX.title = 'Close';
@@ -2694,7 +2689,10 @@ export class Studio {
       starterField,
       message,
     );
-    const cancel = button('Cancel', 'Keep this project open', () => closeDialog(), 'h3c-btn');
+    const cancel = el('button', 'h3c-btn', 'Cancel');
+    cancel.type = 'button';
+    cancel.title = 'Keep this project open';
+    cancel.addEventListener('click', () => closeDialog());
     const reason = host.newProjectBusy?.();
     folderSelect.addEventListener('change', () => {
       const isNew = folderSelect.value === '__new__';
@@ -2727,7 +2725,10 @@ export class Studio {
         this.showProjectError(error);
       }
     };
-    const create = button('Create project', 'Reset this Timeline inside the current workflow', submit, 'h3c-btn h3c-btn-primary h3ct-primary');
+    const create = el('button', 'h3c-btn h3c-btn-primary', 'Create project');
+    create.type = 'button';
+    create.title = 'Reset this Timeline inside the current workflow';
+    create.addEventListener('click', submit);
     message.textContent = reason ?? '';
     create.disabled = !!reason;
     const submitOnEnter = (event) => {
@@ -3807,7 +3808,7 @@ export class Studio {
     dialog.setAttribute('aria-labelledby', 'h3cx-project-error-title');
     let controller = null;
     const head = el('div', 'h3c-dialog-head');
-    const titleEl = Object.assign(el('h2', 'h3c-dialog-title h3cx-title', 'New project failed'), {id: 'h3cx-project-error-title'});
+    const titleEl = Object.assign(el('h2', 'h3c-dialog-title', 'New project failed'), {id: 'h3cx-project-error-title'});
     const closeX = el('button', 'h3c-dialog-close', '×');
     closeX.type = 'button';
     closeX.title = 'Close';
@@ -3819,7 +3820,10 @@ export class Studio {
     message.setAttribute('role', 'alert');
     body.append(message);
     const foot = el('div', 'h3c-dialog-foot');
-    const backBtn = button('Back to graph', 'Dismiss the error and return to ComfyUI’s workflow tabs', () => { this.close(); controller?.close(); }, 'h3c-btn h3c-btn-primary');
+    const backBtn = el('button', 'h3c-btn h3c-btn-primary', 'Back to graph');
+    backBtn.type = 'button';
+    backBtn.title = 'Dismiss the error and return to ComfyUI’s workflow tabs';
+    backBtn.addEventListener('click', () => { this.close(); controller?.close(); });
     foot.append(backBtn);
     dialog.append(head, body, foot);
     controller = openAccessibleModalDialog(dialog, {
@@ -3827,6 +3831,7 @@ export class Studio {
       initialFocus: backBtn,
       removeOnClose: true,
       restoreFocus: false,
+      stopKeydownPropagation: true,
       onClose: () => {
         if (this.projectErrorDialog === dialog) this.projectErrorDialog = null;
         (this.root.hidden ? document.querySelector('canvas') : this.root)?.focus?.();
@@ -3977,7 +3982,7 @@ export class Studio {
     closeBtn.title = 'Close history';
     closeBtn.setAttribute('aria-label', 'Close history');
     closeBtn.addEventListener('click', () => this.closeHistory());
-    head.append(el('h2', 'h3c-dialog-title h3cx-title', 'History'), closeBtn);
+    head.append(el('h2', 'h3c-dialog-title', 'History'), closeBtn);
     const body = el('div', 'h3c-dialog-body');
     this.historyList = el('ol', 'h3cx-history-list');
     body.append(
@@ -4062,7 +4067,7 @@ export class Studio {
     dialog.setAttribute('data-h3c-surface', '');
     dialog.setAttribute('aria-labelledby', 'h3cx-shortcuts-title');
     const head = el('div', 'h3cx-shortcuts-head');
-    const title = el('h2', 'h3c-dialog-title h3cx-title', 'Keyboard shortcuts');
+    const title = el('h2', 'h3c-dialog-title', 'Keyboard shortcuts');
     title.id = 'h3cx-shortcuts-title';
     const closeBtn = this._shortcutsCloseBtn = el('button', 'h3c-dialog-close', '×');
     closeBtn.type = 'button';
@@ -4219,6 +4224,7 @@ export class Studio {
     this.closeShortcutsDialog({ restoreFocus: false });
     this.host?.editor?.closeMarkerPopover?.({ restoreFocus: false });
     this.closeHistory({ restoreFocus: false });
+    this._newProjectController?.close({ restoreFocus: false });
     this.host?.history.endGroup();
     this.hideConflictBanner();
     this.hidePersistenceErrorBanner();
@@ -7970,7 +7976,11 @@ export class Studio {
     }
     if (this.newProjectDialog?.open) {
       event.stopPropagation();
-      if (event.key === 'Escape') { event.preventDefault(); this.newProjectDialog.close(); }
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        if (this._newProjectController) this._newProjectController.close();
+        else this.newProjectDialog.close();
+      }
       return;
     }
     const nestedDialogEl = findActiveNestedDialog(this);

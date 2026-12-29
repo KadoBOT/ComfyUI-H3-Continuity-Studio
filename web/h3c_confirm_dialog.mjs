@@ -1,12 +1,12 @@
 // Shared dark-themed accessible confirmation modal (<dialog>) for Studio and ComfyUI graph fallbacks.
 // Zero-dependency ES module compatible with browsers and node --test fake_dom.
 
-import {createModalFocusManager} from './h3c_focus_trap.mjs?v=b350e23a78be';
+import {openAccessibleModalDialog} from './h3c_focus_trap.mjs?v=b350e23a78be';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=ef6afd558258';
 
 const STYLE_ID = 'h3c-confirm-dialog-style';
 const CONFIRM_DIALOG_CSS = `
-.h3c-dialog.h3cx-confirm-dialog {
+.h3c-dialog.h3cx-confirm-dialog[open] {
   max-width: 480px;
   width: min(480px, calc(100vw - 32px));
 }
@@ -30,15 +30,6 @@ const CONFIRM_DIALOG_CSS = `
   font-size: 12px;
   line-height: 1.45;
   color: var(--h3c-text-muted);
-}
-.h3cx-confirm-dialog .h3cx-confirm-btn.h3cx-confirm-danger {
-  background: var(--h3c-danger);
-  border-color: var(--h3c-danger-border);
-  color: var(--h3c-text-on-accent);
-}
-.h3cx-confirm-dialog .h3cx-confirm-btn.h3cx-confirm-danger:hover:not(:disabled) {
-  background: var(--h3c-danger-hover);
-  border-color: var(--h3c-danger-hover-border);
 }
 `;
 
@@ -104,18 +95,27 @@ export function createConfirmDialog({
 
   let settled = false;
   let resolvePromise = null;
-  let focusManager = null;
+  let dialogController = null;
+  let pendingResult = false;
+
+  const settle = (result) => {
+    if (settled) return;
+    settled = true;
+    onClose?.(Boolean(result));
+    resolvePromise?.(Boolean(result));
+  };
 
   const close = (result = false) => {
     if (settled) return;
-    settled = true;
-    try { dialog.close?.(); } catch {}
-    dialog.open = false;
-    dialog.remove?.();
-    focusManager?.deactivate?.({restoreFocus: true});
-    focusManager = null;
-    onClose?.(Boolean(result));
-    resolvePromise?.(Boolean(result));
+    pendingResult = Boolean(result);
+    if (dialogController) {
+      dialogController.close({restoreFocus: true, reason: pendingResult ? 'confirm' : 'cancel'});
+    } else {
+      try { dialog.close?.(); } catch {}
+      dialog.open = false;
+      dialog.remove?.();
+    }
+    settle(pendingResult);
   };
 
   const header = makeEl('div', 'h3c-dialog-head h3cx-export-header');
@@ -154,46 +154,30 @@ export function createConfirmDialog({
   }
 
   const actions = makeEl('div', 'h3c-dialog-foot h3cx-export-actions');
-  const cancelBtn = makeBtn(cancelLabel, cancelLabel, () => close(false), 'h3c-btn h3ct-button h3cx-confirm-btn');
+  const cancelBtn = makeBtn(cancelLabel, cancelLabel, () => close(false), 'h3c-btn h3cx-confirm-btn');
   const confirmTone = danger
-    ? 'h3c-btn h3c-btn-danger h3ct-button h3cx-confirm-btn h3cx-confirm-danger'
-    : 'h3c-btn h3c-btn-primary h3ct-button h3cx-confirm-btn h3ct-primary';
+    ? 'h3c-btn h3c-btn-danger h3cx-confirm-btn h3cx-confirm-danger'
+    : 'h3c-btn h3c-btn-primary h3cx-confirm-btn';
   const confirmBtn = makeBtn(confirmLabel, confirmLabel, () => close(true), confirmTone);
   actions.append(cancelBtn, confirmBtn);
 
   dialog.append(header, body, actions);
 
-  dialog.addEventListener?.('cancel', (event) => {
-    event.preventDefault?.();
-    close(false);
-  });
-  dialog.addEventListener?.('keydown', (event) => {
-    if (event.key === 'Escape') {
-      event.preventDefault?.();
-      event.stopPropagation?.();
-      close(false);
-    }
-  });
-  dialog.addEventListener?.('click', (event) => {
-    if (event.target === dialog) close(false);
-  });
-
   const hostEl = container ?? (typeof document !== 'undefined' ? document.body : null);
-  focusManager = createModalFocusManager({
-    container: dialog,
-    inertSiblingsOf: dialog,
-    initialFocus: cancelBtn,
-    fallbackFocus: fallbackFocus ?? (() => hostEl),
-  });
-
   const promise = new Promise((resolve) => {
     resolvePromise = resolve;
   });
 
-  hostEl?.append?.(dialog);
-  if (typeof dialog.showModal === 'function') dialog.showModal();
-  else dialog.open = true;
-  focusManager.activate({initialFocus: cancelBtn});
+  dialogController = openAccessibleModalDialog(dialog, {
+    mount: hostEl,
+    initialFocus: cancelBtn,
+    fallbackFocus: fallbackFocus ?? (() => hostEl),
+    removeOnClose: true,
+    stopKeydownPropagation: true,
+    onClose: () => {
+      settle(pendingResult);
+    },
+  });
 
   return {promise, dialog, close};
 }
