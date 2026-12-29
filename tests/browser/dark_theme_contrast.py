@@ -152,6 +152,7 @@ const host = {
   hasVideo: () => true,
   queue: async () => {},
   generationHistory: async () => ({ ok: true, generations: [] }),
+  hasStillImageInput: () => true,
   prepareStillPrompts: async () => null,
   takes: async (op) => {
     if (op === 'list') return structuredClone(SAMPLE_TAKES);
@@ -485,12 +486,12 @@ def main():
 
         # 1b. Verify non-text contrast (>= 3.0:1) on pressed icon-only pane toggles and transport rate select
         page.evaluate('''() => {
-          studio.setLibraryVisible?.(true);
+          studio.setReferencesVisible?.(true, { user: true });
           studio.setTimelineVisible?.(true);
           studio.setInspectorVisible?.(true);
           studio.refresh?.();
         }''')
-        page.wait_for_timeout(120)
+        page.wait_for_timeout(250)
         for toggle_key, toggle_sel in [
             ('nontext_library_toggle_pressed', '.h3cx-studio .h3cx-library-toggle[aria-pressed="true"]'),
             ('nontext_timeline_toggle_pressed', '.h3cx-studio .h3cx-timeline-toggle[aria-pressed="true"]'),
@@ -941,13 +942,18 @@ def main():
 
         # 9. View: Still Batch Dialog (.h3csb-badge.disabled >= 6.0:1 and zero axe violations)
         page.evaluate('''async () => {
+          const { ensureThemeStyle } = await import('/web/h3c_theme.mjs');
+          ensureThemeStyle();
           await import('/web/h3c_still_batch.mjs');
           const dlg = document.createElement('dialog');
-          dlg.className = 'h3csb-dialog';
+          dlg.className = 'h3c-dialog h3csb-dialog';
+          dlg.setAttribute('data-h3c-surface', '');
           dlg.dataset.h3cAuditProbe = '1';
-          dlg.innerHTML = '<div class="h3csb-head"><h2>Generate stills</h2></div>'
-            + '<div class="h3csb-list"><div class="h3csb-row"><div class="h3csb-row-main"><div class="h3csb-row-title">Clip 2 · Last</div></div>'
-            + '<div class="h3csb-badges"><span class="h3csb-badge disabled">Disabled</span></div></div></div>';
+          dlg.innerHTML = '<div class="h3c-dialog-head h3csb-head"><h2 class="h3c-dialog-title">Batch generate stills</h2>'
+            + '<button type="button" class="h3c-dialog-close" aria-label="Close">×</button></div>'
+            + '<div class="h3c-dialog-body h3csb-body"><div class="h3csb-list"><div class="h3csb-row">'
+            + '<div class="h3csb-row-main"><div class="h3csb-row-title">Clip 2 · Last</div></div>'
+            + '<div class="h3csb-badges"><span class="h3csb-badge disabled">Disabled</span></div></div></div></div>';
           document.body.append(dlg);
           dlg.showModal();
         }''')
@@ -965,6 +971,50 @@ def main():
         if screenshot_dir:
             page.screenshot(path=str(screenshot_dir / '06-still-batch-dialog.png'), animations='disabled')
         page.evaluate("() => document.querySelectorAll('[data-h3c-audit-probe]').forEach(n => { n.close?.(); n.remove(); })")
+
+        # 9b. View: Starter + Tools button and menu badge border/text contrast (>= 3.0:1 border, >= 4.5:1 text)
+        page.evaluate('''() => {
+          const prevStill = window.editor.host.hasStillImageInput;
+          const prevStory = window.editor.state.story;
+          const prevBible = window.editor.state.bible;
+          const prevBeats = window.editor.state.boxes.map((b) => b.beat);
+          window.__restoreToolsProbe = () => {
+            window.editor.host.hasStillImageInput = prevStill;
+            window.editor.state.story = prevStory;
+            window.editor.state.bible = prevBible;
+            window.editor.state.boxes.forEach((b, i) => { b.beat = prevBeats[i]; });
+            window.studio.closeToolsMenu?.();
+            window.studio.refresh();
+          };
+          window.editor.host.hasStillImageInput = () => false;
+          delete window.editor.state.story;
+          delete window.editor.state.bible;
+          window.editor.state.boxes.forEach((b) => { delete b.beat; });
+          window.studio.refresh();
+          window.studio.openToolsMenu();
+        }''')
+        page.wait_for_selector('.h3cx-tools-btn')
+        page.wait_for_timeout(80)
+        assert_contrast(
+            report,
+            'nontext_tools_btn_border',
+            page.evaluate("() => window.__measureBorderContrast('.h3cx-tools-btn')"),
+            3.0,
+        )
+        assert_contrast(
+            report,
+            'nontext_tools_badge_border',
+            page.evaluate("() => window.__measureBorderContrast('.h3cx-tools-item-badge')"),
+            3.0,
+        )
+        assert_contrast(
+            report,
+            'tools_badge_text',
+            page.evaluate("() => window.__measureContrast('.h3cx-tools-item-badge')"),
+            4.5,
+        )
+        page.evaluate('window.__restoreToolsProbe?.(); delete window.__restoreToolsProbe;')
+        page.wait_for_timeout(80)
 
         # 10. Verify forced-colors: active media override maps tokens to system colors on both :root and .h3cx-studio
         page.emulate_media(forced_colors='active')

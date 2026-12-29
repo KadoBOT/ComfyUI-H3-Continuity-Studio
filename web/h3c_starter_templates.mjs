@@ -7,7 +7,7 @@ import {
   createEmptyPromptSpec,
   normalizePromptSpec,
 } from './h3c_prompt_spec.mjs?v=14ec68931b6a';
-import {newSeed} from './h3c_timeline_model.mjs?v=37e9f2a32c46';
+import {newSeed} from './h3c_timeline_model.mjs?v=f6af5268073f';
 
 export const STARTER_TEMPLATES = Object.freeze([
   Object.freeze({
@@ -16,23 +16,25 @@ export const STARTER_TEMPLATES = Object.freeze([
     shortLabel: 'B-roll Sequence (3 clips)',
     clipCount: 3,
     icon: 'film',
-    description: 'Establishing wide, detail insert, and atmospheric pan.',
+    description: 'Harbor wide, continuing pan, and detail cutaway.',
+    joinLabel: 'Clip 2 continues · Clip 3 cuts',
+    joinSummary: 'Clip 2 continues · Clip 3 cuts · Ready to render',
     clips: Object.freeze([
       Object.freeze({
-        label: 'Establishing wide',
+        label: 'Harbor wide',
         frames: 90,
         cut: false,
         spec: Object.freeze({
-          summary: 'Wide establishing shot introducing the location and mood.',
+          summary: 'Quiet wooden harbor pier at twilight with warm amber paper lanterns.',
           style: 'Live-action',
           shot: Object.freeze({
             style: 'Live-action',
             composition: Object.freeze({
               shot_size: 'Wide shot',
-              framing: 'Balanced wide establishing frame showing the full environment',
+              framing: 'Balanced wide establishing frame down a weathered wooden pier toward the dark bay',
             }),
             action_chain: Object.freeze({
-              primary_action: '[Describe your main location, subject, and gentle ambient motion]',
+              primary_action: 'Warm amber paper lanterns strung between weathered pilings sway gently in the evening breeze while golden reflections ripple across the dark harbor water',
             }),
             camera_chain: Object.freeze({
               movement_id: 'move-push-pull',
@@ -40,57 +42,28 @@ export const STARTER_TEMPLATES = Object.freeze([
               speed: 'slow',
             }),
             lighting: Object.freeze({
-              lighting: 'Natural daylight',
-              atmosphere: 'Subtle ambient depth',
+              lighting: 'Warm amber lanterns against deep twilight indigo sky',
+              atmosphere: 'Soft coastal mist and calm twilight depth',
             }),
-            scene_sound: 'Soft natural room tone and distant environmental ambience.',
+            scene_sound: 'Soft lapping water against wooden posts, faint pier creaks, and a distant harbor bell.',
           }),
         }),
       }),
       Object.freeze({
-        label: 'Detail insert',
-        frames: 73,
-        cut: true,
+        label: 'Continuing pan',
+        frames: 85,
+        cut: false,
         spec: Object.freeze({
-          summary: 'Tactile detail insert highlighting a key object or small action.',
-          style: 'Live-action',
-          shot: Object.freeze({
-            style: 'Live-action',
-            composition: Object.freeze({
-              shot_size: 'Close-up',
-              framing: 'Tight detail insert centered on the focal object',
-            }),
-            action_chain: Object.freeze({
-              primary_action: '[Describe the tactile texture, hands, or small focal movement]',
-            }),
-            camera_chain: Object.freeze({
-              movement_id: 'move-static',
-              movement: 'Static',
-              depth_of_field: 'Shallow depth of field',
-            }),
-            lighting: Object.freeze({
-              lighting: 'Natural daylight',
-              materials: 'Crisp surface texture and fine detail',
-            }),
-            scene_sound: 'Clear intimate foley matching the detail action.',
-          }),
-        }),
-      }),
-      Object.freeze({
-        label: 'Atmospheric pan',
-        frames: 90,
-        cut: true,
-        spec: Object.freeze({
-          summary: 'Closing atmospheric pan settling on the environment.',
+          summary: 'A small wooden rowboat drifts beneath the swaying amber lanterns toward the open bay.',
           style: 'Live-action',
           shot: Object.freeze({
             style: 'Live-action',
             composition: Object.freeze({
               shot_size: 'Medium wide shot',
-              framing: 'Clean horizon line with foreground depth',
+              framing: 'Continuing eye-level view along the lantern-lit pier rail opening onto the dark bay',
             }),
             action_chain: Object.freeze({
-              primary_action: '[Describe the closing environmental beat or subject settling into place]',
+              primary_action: 'Continuing smoothly along the same wooden harbor pier at twilight, a small wooden rowboat drifts beneath the swaying amber lanterns and glides out toward the open bay, leaving shimmering golden ripples across the water',
             }),
             camera_chain: Object.freeze({
               movement_id: 'move-pan',
@@ -98,10 +71,39 @@ export const STARTER_TEMPLATES = Object.freeze([
               speed: 'slow',
             }),
             lighting: Object.freeze({
-              lighting: 'Warm golden hour key',
-              atmosphere: 'Warm atmospheric glow',
+              lighting: 'Warm amber lanterns against deep twilight indigo sky',
+              atmosphere: 'Consistent twilight glow reflecting over dark rippling water',
             }),
-            scene_sound: 'Gentle ambient bed fading smoothly.',
+            scene_sound: 'Soft rhythmic oar splashes, gentle lapping water, and distant coastal breeze.',
+          }),
+        }),
+      }),
+      Object.freeze({
+        label: 'Detail cutaway',
+        frames: 73,
+        cut: true,
+        spec: Object.freeze({
+          summary: 'Weathered coiled hemp mooring rope and a brass cleat on the pier piling.',
+          style: 'Live-action',
+          shot: Object.freeze({
+            style: 'Live-action',
+            composition: Object.freeze({
+              shot_size: 'Close-up',
+              framing: 'Tight detail cutaway centered on coiled hemp mooring rope looped over a weathered brass cleat',
+            }),
+            action_chain: Object.freeze({
+              primary_action: 'Heavy braided hemp rope shifts slightly as the moored boat tugs gently in the tide while amber lantern reflections shimmer on the dark water behind the piling',
+            }),
+            camera_chain: Object.freeze({
+              movement_id: 'move-static',
+              movement: 'Static',
+              depth_of_field: 'Shallow depth of field',
+            }),
+            lighting: Object.freeze({
+              lighting: 'Warm amber lantern rim light in cool twilight',
+              materials: 'Crisp braided hemp fibers, damp weathered timber, and patinated brass',
+            }),
+            scene_sound: 'Intimate creak of taut mooring rope and soft water lapping beneath the deck.',
           }),
         }),
       }),
@@ -113,83 +115,85 @@ export const STARTER_TEMPLATES = Object.freeze([
     shortLabel: 'Product Showcase (3 clips)',
     clipCount: 3,
     icon: 'image',
-    description: 'Hero reveal, macro texture pass, and studio turntable.',
+    description: 'Studio hero reveal, continuing push-in, and orbit.',
+    joinLabel: 'Clip 2 & 3 continue',
+    joinSummary: 'Clip 2 & 3 continue · Ready to render',
     clips: Object.freeze([
       Object.freeze({
         label: 'Hero reveal',
         frames: 90,
         cut: false,
         spec: Object.freeze({
-          summary: 'Clean studio hero reveal introducing the product silhouette.',
+          summary: 'Matte black ceramic pour-over coffee kettle resting on a warm travertine plinth.',
           style: 'Modern digital',
           shot: Object.freeze({
             style: 'Modern digital',
             composition: Object.freeze({
               shot_size: 'Medium close-up',
-              framing: 'Centered hero composition on a seamless studio sweep',
+              framing: 'Centered hero composition on a warm travertine stone plinth against a seamless charcoal studio sweep',
             }),
             action_chain: Object.freeze({
-              primary_action: '[Describe your product resting on the studio surface as light glides across it]',
+              primary_action: 'A matte black ceramic pour-over coffee kettle with a slender gooseneck spout and brushed brass handle rests centered on the travertine plinth as a soft studio key light glides smoothly across its curved silhouette',
             }),
             camera_chain: Object.freeze({
               movement_id: 'move-push-pull',
               movement: 'Push in',
               speed: 'slow',
-              depth_of_field: 'Crisp focus on the product with clean background separation',
+              depth_of_field: 'Crisp focus on the kettle with clean background separation',
             }),
             lighting: Object.freeze({
               lighting: 'Soft even key',
-              reflections: 'Controlled studio softbox highlights',
+              reflections: 'Controlled studio softbox highlights along the matte ceramic glaze',
             }),
             scene_sound: 'Minimal clean studio ambience.',
           }),
         }),
       }),
       Object.freeze({
-        label: 'Macro texture pass',
-        frames: 73,
-        cut: true,
+        label: 'Continuing push-in',
+        frames: 85,
+        cut: false,
         spec: Object.freeze({
-          summary: 'Detailed texture pass highlighting the product finish and craftsmanship.',
+          summary: 'Fine matte stoneware glaze and brushed brass handle details on the coffee kettle.',
           style: 'Modern digital',
           shot: Object.freeze({
             style: 'Modern digital',
             composition: Object.freeze({
-              shot_size: 'Extreme close-up',
-              framing: 'Macro detail framing across the key material edge',
+              shot_size: 'Close-up',
+              framing: 'Tight continuing push-in across the matte black ceramic body and brushed brass handle edge',
             }),
             action_chain: Object.freeze({
-              primary_action: '[Describe the key material, logo, stitching, or brushed finish detail]',
+              primary_action: 'Continuing smoothly closer onto the matte black ceramic kettle on the travertine plinth, fine stoneware micro-texture and warm specular reflections travel slowly across the brushed brass handle and precision lid seam',
             }),
             camera_chain: Object.freeze({
-              movement_id: 'move-side-track',
-              movement: 'Truck right',
+              movement_id: 'move-push-pull',
+              movement: 'Push in',
               speed: 'slow',
-              depth_of_field: 'Ultra-shallow macro depth of field',
+              depth_of_field: 'Shallow studio depth of field keeping the brass handle razor sharp',
             }),
             lighting: Object.freeze({
-              lighting: 'Side light',
-              materials: 'Detailed specular sheen and fine micro-texture',
+              lighting: 'Soft directional side light',
+              materials: 'Fine matte stoneware glaze, brushed brass sheen, and porous travertine edge',
             }),
-            scene_sound: 'Subtle crisp tactile sound accent.',
+            scene_sound: 'Quiet clean studio room tone.',
           }),
         }),
       }),
       Object.freeze({
-        label: 'Studio turntable',
-        frames: 90,
-        cut: true,
+        label: 'Studio orbit',
+        frames: 85,
+        cut: false,
         spec: Object.freeze({
-          summary: 'Full studio showcase presenting the complete product profile.',
+          summary: 'Full three-quarter profile of the matte ceramic coffee kettle against the studio backdrop.',
           style: 'Modern digital',
           shot: Object.freeze({
             style: 'Modern digital',
             composition: Object.freeze({
               shot_size: 'Medium shot',
-              framing: 'Three-quarter hero angle with generous negative space',
+              framing: 'Three-quarter hero angle with balanced negative space around the travertine plinth',
             }),
             action_chain: Object.freeze({
-              primary_action: '[Describe the product presented cleanly as the camera completes a hero showcase]',
+              primary_action: 'Continuing seamlessly around the matte black ceramic kettle on the travertine plinth, soft key light glides across the graceful gooseneck spout and clean rim-lit profile against the charcoal backdrop',
             }),
             camera_chain: Object.freeze({
               movement_id: 'move-orbit-360',
@@ -212,89 +216,92 @@ export const STARTER_TEMPLATES = Object.freeze([
     shortLabel: 'Two-Shot Dialogue (2 clips)',
     clipCount: 2,
     icon: 'story',
-    description: 'Over-the-shoulder A/B reverse with matched eyeline.',
+    description: 'Cafe table opener with a continuing reaction beat.',
+    joinLabel: 'Clip 2 continues',
+    joinSummary: 'Clip 2 continues · Ready to render',
     clips: Object.freeze([
       Object.freeze({
-        label: 'Speaker A (OTS)',
+        label: 'Cafe opener',
         frames: 107,
         cut: false,
         spec: Object.freeze({
-          summary: 'Speaker A delivering the opening line in conversation.',
+          summary: 'Elena delivers the opening line across a quiet sunlit cafe table.',
           style: 'Live-action',
           shot: Object.freeze({
             style: 'Live-action',
             composition: Object.freeze({
-              shot_size: 'Medium close-up',
-              framing: 'Over-the-shoulder framing favoring Speaker A on screen right',
+              shot_size: 'Medium shot',
+              framing: 'Intimate two-shot across a worn wooden cafe table beside a rain-streaked window, favoring Elena on screen left with Marcus seated opposite on screen right',
             }),
             subject_state: Object.freeze({
-              summary: '[Speaker A — appearance and expression]',
-              gaze: 'Looking slightly off-camera left toward Speaker B',
+              summary: 'Elena, a woman in her early thirties wearing an olive wool coat with dark hair tucked behind one ear, expression calm and focused',
+              gaze: 'Looking steadily across the table toward Marcus',
             }),
             action_chain: Object.freeze({
-              primary_action: '[Speaker A speaks naturally with subtle head and hand gestures]',
+              primary_action: 'Elena rests her fingertips beside a white ceramic espresso cup and paper envelope on the wooden cafe table, leaning slightly forward as she speaks to Marcus while soft rain beads down the window glass behind them',
             }),
             camera_chain: Object.freeze({
               movement_id: 'move-static',
               movement: 'Static',
-              depth_of_field: 'Shallow depth of field with foreground shoulder softly blurred',
+              depth_of_field: 'Shallow depth of field softening the rainy street beyond the window',
             }),
             lighting: Object.freeze({
-              lighting: 'Warm tungsten',
-              light_direction: 'Soft motivated key from side window',
+              lighting: 'Warm tungsten cafe lamps balanced with cool overcast window light',
+              light_direction: 'Soft motivated key from the side cafe window',
             }),
             dialogue: Object.freeze([
               Object.freeze({
                 speakers: ['S1'],
-                identity: 'Speaker A',
+                identity: 'Elena',
                 language: 'English',
-                text: 'Replace this line with Speaker A’s opening dialogue.',
+                text: 'The ferry leaves in twenty minutes, and we still have the envelope.',
                 delivery: 'calmly',
               }),
             ]),
-            scene_sound: 'Quiet interior room tone.',
+            scene_sound: 'Quiet cafe interior room tone, faint clink of distant porcelain, and soft rain on glass.',
           }),
         }),
       }),
       Object.freeze({
-        label: 'Speaker B (Reverse)',
-        frames: 107,
-        cut: true,
+        label: 'Continuing reaction',
+        frames: 102,
+        cut: false,
         spec: Object.freeze({
-          summary: 'Speaker B listening and delivering the response.',
+          summary: 'Marcus reacts thoughtfully across the same cafe table and responds warmly.',
           style: 'Live-action',
           shot: Object.freeze({
             style: 'Live-action',
             composition: Object.freeze({
               shot_size: 'Medium close-up',
-              framing: 'Matched reverse over-the-shoulder framing favoring Speaker B on screen left',
+              framing: 'Continuing gentle drift across the wooden cafe table settling on Marcus on screen right with Elena’s shoulder softly framed in the left foreground',
             }),
             subject_state: Object.freeze({
-              summary: '[Speaker B — appearance and reaction]',
-              gaze: 'Matched eyeline looking slightly off-camera right toward Speaker A',
+              summary: 'Marcus, a man in his thirties in a charcoal knit sweater and wire-rimmed glasses, expression thoughtful and reassuring',
+              gaze: 'Meeting Elena’s eyeline steadily across the cafe table',
             }),
             action_chain: Object.freeze({
-              primary_action: '[Speaker B reacts thoughtfully and replies]',
+              primary_action: 'Continuing smoothly across the same sunlit cafe table, Marcus sets his small metal spoon gently onto his saucer, glances down at the envelope for a beat, then looks back up to Elena with a reassuring nod as he replies',
             }),
             camera_chain: Object.freeze({
-              movement_id: 'move-static',
-              movement: 'Static',
-              depth_of_field: 'Shallow depth of field matching the previous shot',
+              movement_id: 'move-side-track',
+              movement: 'Truck right',
+              speed: 'slow',
+              depth_of_field: 'Shallow depth of field matching the opening framing',
             }),
             lighting: Object.freeze({
-              lighting: 'Warm tungsten',
-              light_direction: 'Matched motivated key light',
+              lighting: 'Warm tungsten cafe lamps balanced with cool overcast window light',
+              light_direction: 'Matched motivated key light from the side window',
             }),
             dialogue: Object.freeze([
               Object.freeze({
                 speakers: ['S2'],
-                identity: 'Speaker B',
+                identity: 'Marcus',
                 language: 'English',
-                text: 'Replace this line with Speaker B’s response.',
+                text: 'Then let’s finish our coffee and walk down to the dock together.',
                 delivery: 'warmly',
               }),
             ]),
-            scene_sound: 'Consistent quiet interior room tone.',
+            scene_sound: 'Consistent quiet cafe room tone, soft clink of a spoon on porcelain, and light rain outside.',
           }),
         }),
       }),
@@ -346,8 +353,8 @@ export function buildStarterTimelineBoxes(templateId, {seedBase = newSeed()} = {
         prompt,
         prompt_spec,
         seed: seedBase + idx,
+        cut: idx > 0 ? Boolean(clip.cut) : false,
       };
-      if (idx > 0 && clip.cut) box.cut = true;
       if ((clip.spec?.shot?.dialogue?.length ?? 0) > 0) box.dialogue = 'manual';
       return box;
     }),

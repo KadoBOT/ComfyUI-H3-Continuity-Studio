@@ -1,13 +1,13 @@
-import {OverlapInspector} from './h3c_overlap_inspector.mjs?v=3ae4e05af73c';
-import {hasCheckIssue} from './h3c_check.mjs?v=e528422cc3dd';
-import * as tracks from './h3c_tracks.mjs?v=2beaad31d4e1';
-import * as model from './h3c_timeline_model.mjs?v=37e9f2a32c46';
-import {resolveLoopTargetInfo} from './h3c_shot_preview.mjs?v=37e9f2a32c46';
+import {OverlapInspector} from './h3c_overlap_inspector.mjs?v=8147f43a55b7';
+import {hasCheckIssue} from './h3c_check.mjs?v=109eede33e0a';
+import * as tracks from './h3c_tracks.mjs?v=12ff6c1e738c';
+import * as model from './h3c_timeline_model.mjs?v=f6af5268073f';
+import {resolveLoopTargetInfo} from './h3c_shot_preview.mjs?v=f6af5268073f';
 import {icon,iconButton} from './h3c_icons.mjs?v=e91c97b6efd3';
 import {replaceChanged} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {attachAccessibleSlider,formatFrameTime,preserveHandleFocus} from './h3c_accessible_handle.mjs?v=ec4a56eec0b8';
-import {isVideoFile,hasVideoDragFiles} from './h3c_video_import.mjs?v=c156027e5874';
-import {resolveSnap,resolveSnapFrame,isSnapBypass,createPercentTrackAdapter,bindPointerDrag} from './h3c_timeline_interactions.mjs?v=d0cf74f55968';
+import {isVideoFile,hasVideoDragFiles} from './h3c_video_import.mjs?v=5bbd62d9e3d4';
+import {resolveSnap,resolveSnapFrame,isSnapBypass,createPercentTrackAdapter,bindPointerDrag} from './h3c_timeline_interactions.mjs?v=e9392f1fa1d8';
 const el=(tag,cls,text)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(text!=null)n.textContent=text;return n;};
 // A lane's type as an icon and its number, with the full name for screen readers and as a tooltip.
 function laneLabel(track) {
@@ -150,11 +150,15 @@ export class TrackEditor {
   this.overlap=new OverlapInspector(editor);this.root.append(this.rows,this.overlap.root);
   if(!document.getElementById('h3ct-track-editor-style')){const style=el('style');style.id='h3ct-track-editor-style';style.textContent=CSS;document.head.append(style);}
  }
- mutate(operation) {
+ mutate(operation, {reconcileMarkers=true}={}) {
   if(this.editor.promptDraftsReady?.()===false)return false;
   if(this.editor.readOnly.length)return false;
   const state=structuredClone(this.editor.state),id=this.editor.box()?.id,bridged=bridgeEnds(state);
-  try{const selected=operation(state);tracks.reconcileOverlapSwitches(state,{duration:(_,i)=>model.visibleFrames(state,i)});tracks.validate(state,(_,i)=>model.visibleFrames(state,i));model.clearNonLastLoop(state);
+  const ripple=this.editor.rippleMarkers!==false;
+  model.setMarkerRipple(state,ripple);
+  const beforeMarkers=reconcileMarkers&&state.markers?.length?model.snapshotClipPlacements(state):null;
+  try{const selected=model.withSuppressedMarkerReconcile(state,()=>operation(state));tracks.reconcileOverlapSwitches(state,{duration:(_,i)=>model.visibleFrames(state,i)});tracks.validate(state,(_,i)=>model.visibleFrames(state,i));model.clearNonLastLoop(state);
+   if(beforeMarkers)model.reconcileMarkers(state,beforeMarkers,{ripple});
    const kept=new Set(model.keptBridges(state).map(b=>b.before));
    if(bridged.some(({before,after})=>[before,after].every(x=>state.boxes.some(b=>b.id===x))&&!kept.has(after)))throw Error('That would separate a clip from its insertion bridge. Remove the bridge first.');const notice=tracks.formatSwitchReconcileNotice(tracks.consumeReconcileSummary(state));this.editor.host.undoStep?.();this.editor.state=state;this.editor.selected=Math.max(0,state.boxes.findIndex(b=>b.id===(selected??id)));this.editor.commit();this.editor.host.undoStep?.();this.message.textContent=notice;return true;}
   catch(error){this.message.textContent=error.message;return false;}
@@ -740,7 +744,10 @@ export class TrackEditor {
   const rendered=model.renderedFrames(this.editor.state,index);
   const initIn=Number.isInteger(box.trim_in)&&box.trim_in>0?box.trim_in:0;
   const initOut=Number.isInteger(box.trim_out)?Math.min(rendered,box.trim_out):rendered;
-  const initStart=box.start,initEnd=initStart+(initOut-initIn);
+  const initVis=model.visibleFrames(this.editor.state,index);
+  const initStart=box.start,initEnd=initStart+initVis;
+  const spd=box.freeze?1:model.clipSpeed(box);
+  const rev=box.freeze?false:model.clipReverse(box);
   const rect=body.getBoundingClientRect();
   const adapter=createPercentTrackAdapter({span:this.span,widthPx:rect.width});
   const origLeft=item.style.left,origWidth=item.style.width;
@@ -761,9 +768,15 @@ export class TrackEditor {
      edge:edge==='left'?'start':'end',
     });
     if(snapped.guide!==null)delta=edge==='left'?(snapped.start-initStart):(snapped.end-initEnd);
+    const srcDelta=spd===1?delta:Math.round(delta*spd);
+    const trimArgs=rev
+     ?(edge==='left'?{trim_out:initOut-srcDelta}:{trim_in:initIn-srcDelta})
+     :(edge==='left'?{trim_in:initIn+srcDelta}:{trim_out:initOut+srcDelta});
     const trial=structuredClone(this.editor.state);
-    const res=model.trimClip(trial,index,edge==='left'?{trim_in:initIn+delta}:{trim_out:initOut+delta});
-    pendingTrim=edge==='left'?{trim_in:res.trim_in}:{trim_out:res.trim_out};
+    const res=model.trimClip(trial,index,trimArgs);
+    pendingTrim=rev
+     ?(edge==='left'?{trim_out:res.trim_out}:{trim_in:res.trim_in})
+     :(edge==='left'?{trim_in:res.trim_in}:{trim_out:res.trim_out});
     const tBox=trial.boxes[index];
     adapter.applyGeometry(item,{start:tBox.start,frames:res.visible});
     mutatedStyle=true;
@@ -772,7 +785,7 @@ export class TrackEditor {
    },
    onEnd:()=>{
     guide.remove();
-    const changed=pendingTrim&&(edge==='left'?pendingTrim.trim_in!==initIn:pendingTrim.trim_out!==initOut);
+    const changed=pendingTrim&&((pendingTrim.trim_in!==undefined&&pendingTrim.trim_in!==initIn)||(pendingTrim.trim_out!==undefined&&pendingTrim.trim_out!==initOut));
     let committed=false;
     if(changed)committed=this.mutate(state=>{model.trimClip(state,index,pendingTrim);return box.id;});
     if(mutatedStyle&&!committed){restore();this.render(this.span);}
@@ -820,7 +833,7 @@ export class TrackEditor {
    onEnd:(_e,{dragged})=>{
     if(!dragged)return;
     cleanupUi();
-    if(pendingDelta)this.mutate(state=>{model.slipClip(state,index,pendingDelta);return box.id;});
+    if(pendingDelta)this.mutate(state=>{model.slipClip(state,index,pendingDelta);return box.id;},{reconcileMarkers:false});
    },
    onCancel:()=>{
     cleanupUi();

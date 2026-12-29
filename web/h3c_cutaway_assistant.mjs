@@ -1,6 +1,8 @@
 // Motivated Cutaway, Reaction & B-Roll Seam-Cover Layer Assistant (pure JS, zero GPU).
 // 1-to-1 mirror of h3_continuity/cutaway_broll.py plus native <dialog> assistant UI.
 // No ComfyUI imports so Node tests run directly with tests/web/fake_dom.mjs.
+import { ensureThemeStyle } from './h3c_theme.mjs?v=ef6afd558258';
+import { createModalFocusManager } from './h3c_focus_trap.mjs?v=b350e23a78be';
 
 export const STYLE_ID = 'h3c-cutaway-assistant-style';
 export const LAYERS_FEATURE = 'video-layers-1';
@@ -2053,6 +2055,7 @@ const CSS = `
 `;
 
 function ensureStyle() {
+  ensureThemeStyle();
   if (typeof document === 'undefined' || !document.head || document.getElementById(STYLE_ID)) return;
   const style = document.createElement('style');
   style.id = STYLE_ID;
@@ -2110,7 +2113,7 @@ export function openCutawayAssistantDialog({
   let selectAfterAdd = true;
 
   const restoreFocus = typeof document !== 'undefined' ? document.activeElement : null;
-  const dialog = domEl('dialog', 'h3cca-dialog');
+  const dialog = domEl('dialog', 'h3c-dialog h3cca-dialog');
   const titleId = `h3cca-title-${++dialogCounter}`;
   dialog.setAttribute('aria-labelledby', titleId);
 
@@ -2455,6 +2458,11 @@ export function openCutawayAssistantDialog({
 
   return new Promise((resolve) => {
     let settled = false;
+    const focusManager = createModalFocusManager({
+      container: dialog,
+      initialFocus: () => (applyBtn.disabled ? cancelBtn : applyBtn),
+      restoreFocus: false,
+    });
     const winTarget = globalThis.window ?? null;
     const docTarget = typeof document !== 'undefined' ? document : null;
 
@@ -2511,6 +2519,7 @@ export function openCutawayAssistantDialog({
     function finish(result) {
       if (settled) return;
       settled = true;
+      focusManager.deactivate({ restoreFocus: false });
       winTarget?.removeEventListener?.('keydown', onWindowCaptureKeyDown, true);
       if (docTarget && docTarget !== winTarget) {
         docTarget.removeEventListener?.('keydown', onWindowCaptureKeyDown, true);
@@ -2587,6 +2596,7 @@ export function openCutawayAssistantDialog({
     mount?.append?.(dialog);
     if (typeof dialog.showModal === 'function') dialog.showModal();
     else dialog.open = true;
+    focusManager.activate({ focus: false });
     (applyBtn.disabled ? cancelBtn : applyBtn).focus?.();
   });
 }

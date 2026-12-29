@@ -87,14 +87,23 @@ def _box_visible_frames(box):
     if not isinstance(box, dict):
         return 0
     freeze = box.get('freeze')
-    if isinstance(freeze, dict) and type(freeze.get('frames')) is int:
+    is_freeze = isinstance(freeze, dict) and type(freeze.get('frames')) is int
+    if is_freeze:
         rendered = freeze['frames']
     else:
         raw = box.get('frames')
         rendered = raw if type(raw) is int else 0
     trim_in = box.get('trim_in') if type(box.get('trim_in')) is int and box.get('trim_in', 0) > 0 else 0
     trim_out = min(rendered, box['trim_out']) if type(box.get('trim_out')) is int else rendered
-    return max(0, trim_out - trim_in)
+    trimmed = max(0, trim_out - trim_in)
+    if is_freeze or trimmed <= 0:
+        return trimmed
+    raw_speed = box.get('speed')
+    if type(raw_speed) is not bool and isinstance(raw_speed, (int, float)):
+        speed = float(raw_speed)
+        if math.isfinite(speed) and 0.25 <= speed <= 4.0 and speed != 1.0:
+            return max(1, math.floor(trimmed / speed + 0.5))
+    return trimmed
 
 
 def _tracks_enabled(timeline):
@@ -968,9 +977,15 @@ class NativeJobs:
         raise StudioError('This host has no safely scoped native cancellation API; use Studio to stop the identified prompt.',
                           code='scoped_cancellation_unavailable')
 
-    def resume(self, handle):
+    def resume(self, handle, *, skip_failed: bool = False):
         if handle.kind == 'batch':
-            return self._post('/h3c/timeline/batches/' + quote(handle.id, safe='') + '/resume', {})
+            payload = {'skip_failed': True} if skip_failed else {}
+            return self._post('/h3c/timeline/batches/' + quote(handle.id, safe='') + '/resume', payload)
+        if skip_failed:
+            raise StudioError(
+                'skip_failed=True is only supported for batch job handles (kind="batch").',
+                code='invalid_arguments',
+            )
         return self.status(handle)
 
     def start_still(self, target, revision, args, key, reference=False):

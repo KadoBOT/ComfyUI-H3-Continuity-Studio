@@ -1,4 +1,5 @@
 // Mirrors audio_windows.py; source ownership never depends on current box order.
+import { CACHED_REF_COPY } from './h3c_copy.mjs?v=d89bc6b31170';
 export const AUDIO_WINDOWS_FEATURE = 'box-audio-windows-1';
 // A clip with "through_bridges" keeps running while an inserted bridge plays, as audio_windows.THROUGH names it.
 export const THROUGH_BRIDGES_FEATURE = 'audio-through-bridges-1';
@@ -233,10 +234,16 @@ export function equivalentWindows(left,right) {
 
 function visibleBoxFrames(box) {
   if (!box) return 0;
-  const rendered = box.freeze && Number.isInteger(box.freeze.frames) ? box.freeze.frames : (Number(box.frames) || 0);
+  const isFreeze = Boolean(box.freeze && Number.isInteger(box.freeze.frames));
+  const rendered = isFreeze ? box.freeze.frames : (Number(box.frames) || 0);
   const trimIn = Number.isInteger(box.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
   const trimOut = Number.isInteger(box.trim_out) ? Math.min(rendered, box.trim_out) : rendered;
-  return Math.max(0, trimOut - trimIn);
+  const trimmed = Math.max(0, trimOut - trimIn);
+  if (trimmed <= 0 || isFreeze) return trimmed;
+  const spd = typeof box.speed === 'number' && Number.isFinite(box.speed) && box.speed >= 0.25 && box.speed <= 4.0
+    ? box.speed
+    : 1.0;
+  return spd === 1.0 ? trimmed : Math.max(1, Math.floor(trimmed / spd + 0.5));
 }
 
 export function timelineAudioParts(state) {
@@ -300,7 +307,7 @@ export function lockEligibility(state, clip) {
     resolvedSlot=replacement.source;
   }
   if(!replacedByFile && (state.refmods??[]).some(ref=>ref.slot===resolvedSlot && (ref.strength??1)>0)) {
-    conflicts.push('Clip-locked audio cannot use an aliased audio RefMod; restore or switch its source before locking.');
+    conflicts.push(CACHED_REF_COPY.lockedAudioAliasConflict);
   }
   if(clip.in_full_video && !equivalentWindows(outputWindows(clip,resolveWindows(clip,boxes),parts),outputWindows(candidate,resolveWindows(candidate,boxes),parts))) {
     for(let index=1;index<state.boxes.length;index++)if((state.bridges??[]).some(b=>b.before===state.boxes[index].id && b.mode!=='replace' && b.mode!=='edit' && b.bypass!==true)) {

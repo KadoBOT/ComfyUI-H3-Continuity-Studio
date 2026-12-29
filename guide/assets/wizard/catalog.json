@@ -3347,12 +3347,14 @@
         "excluded_tags",
         "active_only",
         "continuation_only",
+        "include_lineage_parents",
         "include_kinds",
         "include_partial_patches",
         "include_video",
         "include_overlap",
         "link_mode",
         "overwrite",
+        "dry_run",
         "project_ids",
         "folder",
         "test_fraction",
@@ -3379,9 +3381,18 @@
         "output_fps",
         "include_stems",
         "start_tc_frames",
-        "media_path_mode"
+        "media_path_mode",
+        "in_frame",
+        "out_frame",
+        "stem_format",
+        "audio_routing",
+        "generated_gain_db",
+        "soundtrack_gain_db",
+        "audio_clip_protection",
+        "loudness_preset",
+        "loudness_target_lufs"
       ],
-      "description": "Export an editable NLE timeline interchange file (FCPXML 1.11 or CMX 3600 EDL) with multi-track, transition, and J/L audio split parity without re-encoding video."
+      "description": "Export the active Timeline as an NLE interchange file (FCPXML 1.11 or CMX 3600 EDL) with optional In/Out range slicing, bundled stems, and timecode offsets."
     },
     {
       "name": "h3_export_stems",
@@ -3402,10 +3413,13 @@
         "audio_routing",
         "generated_gain_db",
         "soundtrack_gain_db",
+        "audio_clip_protection",
         "loudness_preset",
-        "loudness_target_lufs"
+        "loudness_target_lufs",
+        "in_frame",
+        "out_frame"
       ],
-      "description": "Export standalone lossless 24-bit WAV or FLAC audio stems (generated, soundtrack slots, and combined mix) without re-encoding video."
+      "description": "Export separate audio stems (generated audio and soundtrack lanes) with optional In/Out range slicing, routing, gain, clip protection, and LUFS loudness normalization options."
     },
     {
       "name": "h3_export_subtitles",
@@ -4918,10 +4932,14 @@
         "exposure": "tools",
         "skills": [
           "h3-continuity-api",
+          "h3-continuity-sound",
           "h3-continuity-video"
         ],
         "tools": [
-          "h3_timeline_build_video"
+          "h3_timeline_build_video",
+          "h3_export_stems",
+          "h3_export_interchange",
+          "h3_export_subtitles"
         ],
         "source": "guide/automation/mcp.md"
       },

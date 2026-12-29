@@ -1414,15 +1414,22 @@ test('Review regressions: multi-track real drops, legacy raw Dialogue section, a
   assert.equal(vidDropCalls.length, 1);
   assert.ok(vidDropCalls[0].opts?.trackId, 'Video drop on + Video lane in tracks mode creates and targets a new video trackId');
 
+  const waitUntil = async (pred, timeoutMs = 2000) => {
+    const deadline = Date.now() + timeoutMs;
+    while (!pred() && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 5));
+    }
+  };
+
   const audioCountBefore = editor.state.audio_clips.length;
   dropOn('audio', { name: 'track2.wav', type: 'audio/wav' });
-  await new Promise((r) => setTimeout(r, 20));
+  await waitUntil(() => !editor.audioLanes.busy && !editor.audioLanes.addButton.disabled);
   assert.equal(editor.audioLanes.message.textContent, '', 'Real AudioLanes drop in tracks mode succeeds without track error');
   assert.equal(editor.state.audio_clips.length, audioCountBefore + 1);
 
   const whisperBytes = new TextEncoder().encode(JSON.stringify({ segments: [{ start: 0, end: 1.5, text: 'Hello' }] })).buffer;
   dropOn('text', { name: 'sub.json', type: 'application/json', arrayBuffer: async () => whisperBytes });
-  await new Promise((r) => setTimeout(r, 20));
+  await waitUntil(() => !editor.audioLanes.textButton.disabled);
   assert.equal(editor.audioLanes.textMessage.textContent, '', 'Real Text drop in tracks mode succeeds without missing-track error');
   assert.equal(editor.state.text_lanes?.length, 1);
 
@@ -1525,6 +1532,21 @@ test('Live denoising preview (clips, inserting & edit bridges, video/mp4, Stop -
 
   // 3. Live denoising preview: pre-step-1 (url: null), step JPEG (DOM reuse), video/mp4 mime, Stop -> h3c-stop-render, clear
   et.openBridgeComposer('c3');
+  const compTitle = findAll(et._composerEl, (n) => n.classList?.contains('h3cet-comp-title'))[0];
+  assert.ok(compTitle, 'Bridge Composer renders title header');
+  assert.doesNotMatch(compTitle.textContent, /\bFLF2VA\b/, 'Bridge Composer header must not render raw FLF2VA token');
+  assert.match(compTitle.textContent, /Bridge before Clip 3 · (?:First-to-Last Insert|In-Place Replace \(0s\)|Continuation Insert)/);
+  const brCardC3 = findAll(et.bridgesGrid, (n) => n.dataset?.bridgeBefore === 'c3')[0];
+  assert.ok(brCardC3, 'Bridge card before c3 exists');
+  const brModeSpan = findAll(brCardC3, (n) => n.classList?.contains('h3cet-bridge-tag'))[0]?.childNodes?.[1];
+  assert.ok(brModeSpan?.title && !/\bFLF2VA\b/.test(brModeSpan.title), 'Bridge card mode badge has plain-language title tooltip');
+  const brSelectBtn = findAll(brCardC3, (n) => n.classList?.contains('h3cet-bridge-select'))[0];
+  assert.match(brSelectBtn?.getAttribute('aria-label') || '', /Select (?:First-to-Last Insert|In-Place Replace \(0s\)|Continuation Insert) bridge before Clip 3/);
+  const brPromptMeta = findAll(et.promptGrid, (n) => n.dataset?.promptBridge === 'c3')[0];
+  const brPromptMetaSpan = brPromptMeta ? findAll(brPromptMeta, (n) => n.classList?.contains('h3cet-p-foot-meta'))[0] : null;
+  if (brPromptMetaSpan) {
+    assert.ok(brPromptMetaSpan.title && !/\bFLF2VA\b/.test(brPromptMetaSpan.title), 'Compact bridge prompt meta has plain-language title tooltip');
+  }
   et.setLivePreview({ kind: 'bridge', id: 'c3', url: null, label: 'Rendering bridge before clip 3…', canStop: true });
   assert.equal(et.liveBanner.hidden, false, 'Live banner visible even before step 1 (url: null)');
   assert.ok(et._liveBannerMsg.textContent.includes('Rendering bridge'));

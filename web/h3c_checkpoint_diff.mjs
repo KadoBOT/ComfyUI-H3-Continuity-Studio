@@ -1,8 +1,10 @@
 // 1:1 pure ES module mirror of h3_continuity/checkpoint_diff.py plus the Studio Checkpoint & Snapshot
 // Visual Diff + Selective Cherry-Pick Restore <dialog> inspector.
+import {ensureThemeStyle} from './h3c_theme.mjs?v=ef6afd558258';
+import {getFocusableElements} from './h3c_focus_trap.mjs?v=b350e23a78be';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {compilePromptSpec, validatePromptSpec} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
-import {OWN_FEATURES, defaultStoryMeta, normalize, parseState, serialize, unknownFeatures} from './h3c_timeline_model.mjs?v=37e9f2a32c46';
+import {OWN_FEATURES, defaultStoryMeta, normalize, parseState, serialize, unknownFeatures} from './h3c_timeline_model.mjs?v=f6af5268073f';
 
 export const STYLE_ID = 'h3c-checkpoint-diff-style';
 export const FPS = 24;
@@ -2481,6 +2483,7 @@ const MODAL_CSS = `
 `;
 
 function ensureModalStyle() {
+  ensureThemeStyle();
   if (typeof document === 'undefined' || !document.head) return;
   if (document.getElementById(STYLE_ID)) return;
   const style = document.createElement('style');
@@ -2619,6 +2622,23 @@ export class CheckpointDiffInspector {
         if (!this.busy) this.close();
         return;
       }
+      if (event.key === 'Tab' && this.dialog) {
+        const focusables = getFocusableElements(this.dialog);
+        if (focusables.length > 0) {
+          const first = focusables[0];
+          const last = focusables.at(-1);
+          const active = typeof document !== 'undefined' ? document.activeElement : null;
+          const inDialog = Boolean(active && this.dialog.contains?.(active));
+          if (event.shiftKey && (!inDialog || active === first || active === this.dialog)) {
+            event.preventDefault?.();
+            last?.focus?.({preventScroll: true});
+          } else if (!event.shiftKey && (!inDialog || active === last || active === this.dialog)) {
+            event.preventDefault?.();
+            first?.focus?.({preventScroll: true});
+          }
+        }
+        return;
+      }
       const insideDialog = Boolean(event.target && this.dialog?.contains?.(event.target));
       if (!insideDialog && BACKGROUND_BLOCK_KEYS.has(event.key)) {
         event.preventDefault?.();
@@ -2629,7 +2649,8 @@ export class CheckpointDiffInspector {
   }
 
   _buildDom() {
-    const dialog = this.dialog = domEl('dialog', 'h3ccd-dialog');
+    const dialog = this.dialog = domEl('dialog', 'h3c-dialog h3ccd-dialog');
+    dialog.setAttribute('aria-modal', 'true');
     dialog.setAttribute('aria-label', `Compare with ${this.snapshotLabel}`);
     dialog.addEventListener('close', () => {
       this._detachWindowKeys();

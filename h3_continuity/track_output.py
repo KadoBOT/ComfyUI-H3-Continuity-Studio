@@ -373,7 +373,10 @@ def fingerprint(folder, parsed, manifest, mode, crf=16, quality='master', *, act
         payload['clip_edits'] = dict(trim_in=parsed.trim_in, trim_out=parsed.trim_out,
                                      source_take=parsed.source_take,
                                      audio_source_take=getattr(parsed, 'audio_source_take', ()),
-                                     freeze=parsed.freeze, patches=parsed.patches)
+                                     freeze=parsed.freeze, patches=parsed.patches,
+                                     speed=getattr(parsed, 'speed', ()),
+                                     reverse=getattr(parsed, 'reverse', ()),
+                                     audio_pitch_preserve=getattr(parsed, 'audio_pitch_preserve', ()))
     if quality != 'master':
         payload['quality'] = quality
     if soundtrack and parsed.bridges:
@@ -494,7 +497,7 @@ def _prepare_rows(folder, name, parsed, manifest, crf, mode='full', *, active_br
 
 
 def _assemble_rows_audio(folder, parsed, manifest, entries, rows, *, loop_trim=False, spec=None, source=None,
-                         box_index=None, tr_by_box=None, loudness_report=None):
+                         box_index=None, tr_by_box=None, loudness_report=None, view=None, active_bridges=None):
     """Assemble multi-track generated, soundtrack, routed mix, and per-slot stem audio without decoding video frames."""
     spec = spec or {}
     if box_index is None:
@@ -573,50 +576,67 @@ def _assemble_rows_audio(folder, parsed, manifest, entries, rows, *, loop_trim=F
     out_frame = spec.get('out_frame')
     has_range = in_frame is not None and out_frame is not None
     movie_offset = 0
+    clip_spans = None
     if soundtrack:
         doc = tracks.document(parsed)
         inserting_bridges = {s['bridgeId'] for s in tracks.output_spans(doc) if s['bridgeId']}
         if has_range:
             movie_offset = tracks.timeline_frame(doc, in_frame)['frame']
         priority = {t['id']: i for i, t in enumerate(parsed.tracks)}
-        for row, own in zip(rows, own_sound):
-            cnt = row['outputEnd'] - row['outputStart']
-            is_inserting = row['bridgeId'] in inserting_bridges
-            if is_inserting:
-                cov = []
-            elif row['bridgeId']:
-                owner_id = row['sound'] if row['sound'] in parsed.placements else None
-                if owner_id is None:
-                    active_p = sorted(
-                        (pl for pl in parsed.placements.values() if pl['start'] <= row['start'] < pl['end']),
-                        key=lambda pl: priority[pl['track']],
-                    )
-                    owner_id = active_p[-1]['id'] if active_p else None
-                owner_p = parsed.placements.get(owner_id) if owner_id else None
-                if owner_p is not None:
-                    owner_entry = entries.get(owner_id) or {}
-                    owner_trim = int(owner_entry.get('trim_in') or 0) if 'stack' in owner_entry else _trim_offset(parsed, entries, owner_id)
-                    cov = [dict(box=owner_id, first=owner_trim + row['start'] - owner_p['start'], frames=cnt)]
-                else:
+
+        def _rows_to_coverage(row_list, own_list=None):
+            cov_parts = []
+            for idx_r, row in enumerate(row_list):
+                own = own_list[idx_r] if own_list is not None else None
+                cnt = row['outputEnd'] - row['outputStart']
+                is_inserting = row['bridgeId'] in inserting_bridges
+                if is_inserting:
                     cov = []
-            else:
-                cov = [
-                    dict(
-                        box=s['id'],
-                        first=s['first'] + (int((entries.get(s['id']) or {}).get('trim_in') or 0)
-                                            if 'stack' in (entries.get(s['id']) or {}) else 0),
-                        frames=cnt,
-                    )
-                    for s in row['sources'][:1]
-                ]
-            entry_cov = dict(frames=cnt, coverage=cov, inserted=is_inserting)
-            if is_inserting and own:
-                entry_cov['own'] = own
-            coverage.append(entry_cov)
-        if spec.get('audio_routing', 'replace') != 'generated_only':
-            soundtrack_sound = audio_tracks.soundtrack_audio(
-                soundtrack, coverage, loop_wrap=loop_trim, movie_offset=movie_offset
+                elif row['bridgeId']:
+                    owner_id = row['sound'] if row['sound'] in parsed.placements else None
+                    if owner_id is None:
+                        active_p = sorted(
+                            (pl for pl in parsed.placements.values() if pl['start'] <= row['start'] < pl['end']),
+                            key=lambda pl: priority[pl['track']],
+                        )
+                        owner_id = active_p[-1]['id'] if active_p else None
+                    owner_p = parsed.placements.get(owner_id) if owner_id else None
+                    if owner_p is not None:
+                        owner_entry = entries.get(owner_id) or {}
+                        owner_trim = int(owner_entry.get('trim_in') or 0) if 'stack' in owner_entry else _trim_offset(parsed, entries, owner_id)
+                        cov = [dict(box=owner_id, first=owner_trim + row['start'] - owner_p['start'], frames=cnt)]
+                    else:
+                        cov = []
+                else:
+                    cov = [
+                        dict(
+                            box=s['id'],
+                            first=s['first'] + (int((entries.get(s['id']) or {}).get('trim_in') or 0)
+                                                if 'stack' in (entries.get(s['id']) or {}) else 0),
+                            frames=cnt,
+                        )
+                        for s in row['sources'][:1]
+                    ]
+                entry_cov = dict(frames=cnt, coverage=cov, inserted=is_inserting)
+                if is_inserting and own:
+                    entry_cov['own'] = own
+                cov_parts.append(entry_cov)
+            return cov_parts
+
+        coverage = _rows_to_coverage(rows, own_sound)
+        if hasattr(audio_tracks, 'clip_spans_on_output'):
+            full_row_list = edit_list(
+                parsed, view if view is not None else manifest, loop_trim=loop_trim, active_bridges=active_bridges
             )
+            full_cov = _rows_to_coverage(full_row_list)
+            clip_spans = audio_tracks.clip_spans_on_output(
+                soundtrack, full_cov, output_offset_sec=float(in_frame) / 24.0 if has_range else 0.0
+            )
+        if spec.get('audio_routing', 'replace') != 'generated_only':
+            st_kwargs = dict(loop_wrap=loop_trim, movie_offset=movie_offset)
+            if clip_spans is not None:
+                st_kwargs['clip_spans'] = clip_spans
+            soundtrack_sound = audio_tracks.soundtrack_audio(soundtrack, coverage, **st_kwargs)
     sound = media.mix_audio_buses(
         generated_sound,
         soundtrack_sound,
@@ -628,8 +648,15 @@ def _assemble_rows_audio(folder, parsed, manifest, entries, rows, *, loop_trim=F
         loudness_preset=spec.get('loudness_preset', 'off'),
         loudness_report=loudness_report,
     )
+    slot_kwargs = dict(
+        loop_wrap=loop_trim,
+        movie_offset=movie_offset,
+        clip_protect=bool(spec.get('audio_clip_protection', True)),
+    )
+    if clip_spans is not None:
+        slot_kwargs['clip_spans'] = clip_spans
     slot_audios = (
-        audio_tracks.soundtrack_slot_audios(soundtrack, coverage, loop_wrap=loop_trim, movie_offset=movie_offset)
+        audio_tracks.soundtrack_slot_audios(soundtrack, coverage, **slot_kwargs)
         if (soundtrack and spec.get('export_stems'))
         else {}
     )
@@ -655,6 +682,8 @@ def assemble_audio(folder, name, parsed, manifest, crf, mode='full', *, active_b
         spec=spec,
         source=manifest.get('source'),
         loudness_report=loudness_report,
+        view=view,
+        active_bridges=active_bridges,
     )
 
 
@@ -761,6 +790,8 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
         box_index=box_index,
         tr_by_box=tr_by_box,
         loudness_report=loudness_report,
+        view=view,
+        active_bridges=active_bridges,
     )
     if sound is not None and sequence_mastering.is_audio_active(opts):
         has_soundtrack = bool(audio_tracks.marked(parsed, manifest.get('reference_audio')))
@@ -836,7 +867,7 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
             def _emit_rgb(rgb_arr):
                 nonlocal encoded_frames
                 if caption_renderer is not None:
-                    rgb_arr = caption_renderer.apply(rgb_arr, encoded_frames / out_rate_float)
+                    rgb_arr = caption_renderer.apply(rgb_arr, encoded_frames / out_rate_float, target_space=target_space)
                 container.mux(video.encode(media._rgb_to_frame(rgb_arr, video, target_space, hdr)))
                 encoded_frames += 1
             decay_box_id = None

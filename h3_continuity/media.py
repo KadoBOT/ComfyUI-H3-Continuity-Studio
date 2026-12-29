@@ -1423,7 +1423,7 @@ def build_full_video(path, videos, audio, crf, size=None, temporary=None, *, sea
             def _encode_rgb_frame(rgb_arr):
                 nonlocal encoded
                 if has_burn_in:
-                    rgb_arr = caption_burn_in.apply(rgb_arr, encoded / rate_float)
+                    rgb_arr = caption_burn_in.apply(rgb_arr, encoded / rate_float, target_space=space)
                 out_frame = _rgb_to_frame(rgb_arr, video_stream, space, hdr)
                 out_frame.pts, out_frame.time_base = encoded, 1 / rate
                 encoded += 1
@@ -1570,7 +1570,7 @@ def build_full_video(path, videos, audio, crf, size=None, temporary=None, *, sea
                                         position += 1
                                         continue
                                     if needs_caption:
-                                        rgb = caption_burn_in.apply(rgb, encoded / rate_float)
+                                        rgb = caption_burn_in.apply(rgb, encoded / rate_float, target_space=space)
                                     out = _rgb_to_frame(rgb, video_stream, space, hdr)
                                 else:
                                     if base_frame is None:

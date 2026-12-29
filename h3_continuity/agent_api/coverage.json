@@ -915,10 +915,14 @@
       "exposure": "tools",
       "skills": [
         "h3-continuity-api",
+        "h3-continuity-sound",
         "h3-continuity-video"
       ],
       "tools": [
-        "h3_timeline_build_video"
+        "h3_timeline_build_video",
+        "h3_export_stems",
+        "h3_export_interchange",
+        "h3_export_subtitles"
       ],
       "source": "guide/automation/mcp.md"
     },
@@ -1194,6 +1198,18 @@
       "tools": [
         "h3_list_loras",
         "h3_timeline_edit"
+      ],
+      "source": "docs/MCP.md"
+    },
+    "clip_retiming": {
+      "exposure": "tools",
+      "skills": [
+        "h3-continuity-editing"
+      ],
+      "tools": [
+        "h3_timeline_edit",
+        "h3_timeline_build_video",
+        "h3_export_interchange"
       ],
       "source": "docs/MCP.md"
     },

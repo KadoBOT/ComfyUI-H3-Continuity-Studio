@@ -510,7 +510,7 @@ class ImportedVideosRouteStatusTests(unittest.TestCase):
                         _MockMultipartField("video", b"1234", filename="a.mp4", chunk_size=2),
                     ]
                 ),
-                "invalid box_id",
+                "invalid clip ID",
             ),
             (
                 "empty_video",

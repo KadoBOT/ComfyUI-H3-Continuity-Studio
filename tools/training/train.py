@@ -15,13 +15,23 @@ import math
 import os
 import platform
 import random
+import re
+import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 from typing import Any
 
-from tools.training.config import RuntimePlan, TrainingRecipe, load_recipe, resolve_runtime_plan, split_checkpoint_spec
+from tools.training.config import (
+    RuntimePlan,
+    TrainingRecipe,
+    is_low_vram_plan,
+    load_recipe,
+    resolve_runtime_plan,
+    split_checkpoint_spec,
+)
 
 
 def seed_everything(seed: int = 42) -> None:
@@ -147,8 +157,22 @@ def _load_dataset_splits(
     train_pairs = [dict(p) for p in cont_pairs if p.get("split", "train") == "train"]
     test_pairs = [dict(p) for p in cont_pairs if p.get("split") == "test"]
 
+    train_seq_set = {str(c["seq"]) for c in train_clips if c.get("seq")}
+    test_seq_set = {str(c["seq"]) for c in test_clips if c.get("seq")}
+    overlap = sorted(train_seq_set & test_seq_set)
+    if overlap:
+        raise ValueError(
+            f"Dataset {dataset_path} has sequence overlap between train and test splits: {overlap}."
+        )
+
+    unique_sequences = sorted(train_seq_set | test_seq_set)
     split_mode = "sequence"
     if not test_clips and len(train_clips) >= 2:
+        if len(unique_sequences) > 1:
+            raise ValueError(
+                f"Dataset {dataset_path} contains {len(unique_sequences)} unique sequences "
+                f"({unique_sequences}) but zero test clips; refusing clip_fallback to prevent sequence leakage."
+            )
         split_mode = "clip_fallback"
         split_at = max(1, int(len(train_clips) * 0.75))
         test_clips = train_clips[split_at:]
@@ -182,14 +206,15 @@ def _load_dataset_splits(
         "split_assignments": dict(meta.get("split_assignments") or {}),
         "split_seed": int(meta.get("split_seed", ds_cfg.get("split_seed", 42))),
         "split_mode": split_mode,
+        "split_source": str(meta.get("split_source") or "bundle"),
     }
     return train_clips, test_clips, train_pairs, test_pairs, dataset_summary
 
 
 def _precision_to_torch_dtype(precision: str):
-    import torch
+    from tools.training.h3_standalone_models import precision_to_torch_dtype
 
-    return {"bf16": torch.bfloat16, "fp16": torch.float16, "fp32": torch.float32}[precision]
+    return precision_to_torch_dtype(precision)
 
 
 def train_vae_calibrator(
@@ -205,6 +230,7 @@ def train_vae_calibrator(
     from h3_continuity.learned_continuity import (
         LATENT_CHANNELS,
         NUM_PHASES,
+        PHOTO_RIDGE_LAMBDA,
         H3LatentRoundtripCalibrator,
         PhasePhotometricProjector,
         save_vae_calibrator_bundle,
@@ -245,7 +271,11 @@ def train_vae_calibrator(
         gt_srgb = pool_decoded_frames_to_tokens(vae.decode_01(z_gpu), int(z_gpu.shape[2]))
         test_pairs.append((z_gpu.detach(), gt_srgb.detach()))
 
-    projector = PhasePhotometricProjector(hidden_dim=int(mdl.get("projector_hidden_dim", 48))).to(device)
+    ridge_lambda = float(mdl.get("ridge_lambda", PHOTO_RIDGE_LAMBDA))
+    projector = PhasePhotometricProjector(
+        hidden_dim=int(mdl.get("projector_hidden_dim", 48)),
+        ridge_lambda=ridge_lambda,
+    ).to(device)
     with torch.no_grad():
         for p in range(NUM_PHASES):
             xs_list, ys_list = [], []
@@ -264,7 +294,7 @@ def train_vae_calibrator(
             sol = torch.linalg.solve(x_aug.T @ x_aug + reg * (x_all.shape[0] / 1000.0), x_aug.T @ y_all)
             projector.rgb_factors.data[p].copy_(sol[:LATENT_CHANNELS])
             projector.rgb_bias.data[p].copy_(sol[LATENT_CHANNELS])
-        projector.refresh_pinv(ridge_lambda=float(mdl.get("ridge_lambda", 0.015)))
+        projector.refresh_pinv(ridge_lambda=ridge_lambda)
 
     a1_steps = int(tr.get("stage_a1_steps", 400))
     opt = torch.optim.AdamW(projector.parameters(), lr=float(tr.get("stage_a1_lr", 3e-3)), weight_decay=1e-4)
@@ -286,7 +316,7 @@ def train_vae_calibrator(
         torch.nn.utils.clip_grad_norm_(projector.parameters(), 1.0)
         opt.step()
         sched.step()
-    projector.refresh_pinv(ridge_lambda=float(mdl.get("ridge_lambda", 0.015)))
+    projector.refresh_pinv(ridge_lambda=ridge_lambda)
     projector.eval()
     a1_eval = evaluate_photometric_pairs(projector, test_pairs, device)
 
@@ -419,6 +449,7 @@ def train_vae_calibrator(
             "vae_checkpoint": recipe.base_checkpoints["vae"],
             "version": str(recipe.artifact.get("version", "v1")),
             "calibrated_strength": str(sweep["calibrated_strength"]),
+            "ridge_lambda": str(ridge_lambda),
         },
     )
     metrics = {
@@ -427,6 +458,161 @@ def train_vae_calibrator(
         "_dataset_summary": dataset_summary,
     }
     return out_path, metrics
+
+
+def _seam_loss_win_hi(total_tokens: int, c_tok: int, window_tokens: int) -> int:
+    return min(int(total_tokens), int(c_tok) + int(window_tokens))
+
+
+def _validate_seam_loss_window(total_tokens: int, c_tok: int, window_tokens: int) -> int:
+    c_tok_i = int(c_tok)
+    win_tok_i = int(window_tokens)
+    t_total_i = int(total_tokens)
+    if c_tok_i < 2:
+        raise ValueError(f"Seam loss requires c_tok >= 2, got {c_tok_i}")
+    if win_tok_i < 1:
+        raise ValueError(f"Seam loss requires adapter.window_tokens >= 1, got {win_tok_i}")
+    win_hi = _seam_loss_win_hi(t_total_i, c_tok_i, win_tok_i)
+    if win_hi <= c_tok_i:
+        raise ValueError(
+            f"Seam loss requires win_hi > c_tok (got c_tok={c_tok_i}, total_tokens={t_total_i}, "
+            f"window_tokens={win_tok_i}, win_hi={win_hi})"
+        )
+    return win_hi
+
+
+def _compute_seam_clean_clip_loss(
+    adapter: Any,
+    projector: Any,
+    z_true: Any,
+    z_corrupt: Any,
+    c_tok: int,
+    *,
+    velocity_weight: float,
+    photometric_weight: float,
+    identity_weight: float,
+) -> Any:
+    import torch
+    import torch.nn.functional as F
+
+    c_tok_i = int(c_tok)
+    win_hi = _validate_seam_loss_window(int(z_true.shape[2]), c_tok_i, int(adapter.window_tokens))
+    z_fixed = adapter(z_corrupt, c_tok_i)
+    post_fix = z_fixed[:, :, c_tok_i:win_hi]
+    sub_fix = torch.cat([z_corrupt[:, :, c_tok_i - 1 : c_tok_i].detach(), post_fix], dim=2)
+    sub_true = z_true[:, :, c_tok_i - 1 : win_hi]
+    l_rec = F.l1_loss(post_fix, sub_true[:, :, 1:]) + 0.5 * F.mse_loss(post_fix, sub_true[:, :, 1:])
+    l_vel = F.l1_loss(sub_fix[:, :, 1:] - sub_fix[:, :, :-1], sub_true[:, :, 1:] - sub_true[:, :, :-1])
+    rgb_fix = projector.project_srgb01(sub_fix, abs_offset=c_tok_i - 1, linear_only=True)
+    rgb_true = projector.project_srgb01(sub_true, abs_offset=c_tok_i - 1, linear_only=True)
+    l_rgb = F.l1_loss(rgb_fix, rgb_true) + F.l1_loss(
+        rgb_fix[:, :, 1:] - rgb_fix[:, :, :-1],
+        rgb_true[:, :, 1:] - rgb_true[:, :, :-1],
+    )
+    loss = l_rec + float(velocity_weight) * l_vel + float(photometric_weight) * l_rgb
+    if float(identity_weight) > 0.0:
+        l_id = float(identity_weight) * F.mse_loss(
+            adapter(z_true, c_tok_i)[:, :, c_tok_i:win_hi],
+            z_true[:, :, c_tok_i:win_hi],
+        )
+        loss = loss + l_id
+    return loss
+
+
+def _compute_seam_real_pair_loss(
+    adapter: Any,
+    projector: Any,
+    z_pair: Any,
+    c_tok: int,
+    *,
+    velocity_weight: float,
+    luma_weight: float,
+    anchor_weight: float,
+) -> Any:
+    import torch
+    import torch.nn.functional as F
+
+    from h3_continuity.learned_continuity import NUM_PHASES, _frame_center_time
+
+    c_tok_i = int(c_tok)
+    win_hi = _validate_seam_loss_window(int(z_pair.shape[2]), c_tok_i, int(adapter.window_tokens))
+    z_fixed = adapter(z_pair, c_tok_i)
+    post_fix = z_fixed[:, :, c_tok_i:win_hi]
+    post_in = z_pair[:, :, c_tok_i:win_hi].detach()
+    win_len = int(post_fix.shape[2])
+
+    # Extended sequence [c_tok - 2 : win_hi] with carried prefix detached (zero prefix gradient).
+    prefix_ext = z_pair[:, :, c_tok_i - 2 : c_tok_i].detach()
+    sub_ext = torch.cat([prefix_ext, post_fix], dim=2)
+    rgb_ext = projector.project_srgb01(sub_ext, abs_offset=c_tok_i - 2, linear_only=True)
+    rgb_fix = rgb_ext[:, :, 1:]
+
+    # 1. H3 frame-center dt-normalized temporal acceleration across [c_tok - 2 : win_hi]:
+    #    - Phase-normalized projected sRGB acceleration covers all steps (including Phase-0 boundaries).
+    #    - Raw latent acceleration is computed only on triples that do not straddle Phase-0 (t % 5 == 0)
+    #      so Phase-0's distinct 1-frame latent manifold is never pushed toward Phases 1..4.
+    dts = [
+        max(1.0, _frame_center_time(c_tok_i - 1 + i) - _frame_center_time(c_tok_i - 2 + i))
+        for i in range(win_len + 1)
+    ]
+    dt_t = torch.tensor(dts, device=z_pair.device, dtype=torch.float32).view(1, 1, win_len + 1, 1, 1)
+
+    rgb_vel = (rgb_ext[:, :, 1:] - rgb_ext[:, :, :-1]) / dt_t
+    rgb_accel = rgb_vel[:, :, 1:] - rgb_vel[:, :, :-1]
+    l_rgb_vel = rgb_accel.abs().mean() + 0.5 * rgb_accel[:, :, :1].abs().mean()
+
+    lat_vel = (sub_ext[:, :, 1:] - sub_ext[:, :, :-1]) / dt_t
+    lat_accel = lat_vel[:, :, 1:] - lat_vel[:, :, :-1]
+    non_p0 = [
+        0.0 if any((c_tok_i - 2 + j + d) % NUM_PHASES == 0 for d in (0, 1, 2)) else 1.0
+        for j in range(win_len)
+    ]
+    valid_triples = float(sum(non_p0))
+    if valid_triples > 0.0:
+        non_p0_mask = torch.tensor(non_p0, device=z_pair.device, dtype=torch.float32).view(1, 1, win_len, 1, 1)
+        denom = valid_triples * float(
+            lat_accel.shape[0] * lat_accel.shape[1] * lat_accel.shape[3] * lat_accel.shape[4]
+        )
+        l_lat_vel = (lat_accel.abs() * non_p0_mask).sum() / denom
+        if non_p0[0] > 0.0:
+            l_lat_vel = l_lat_vel + 0.5 * lat_accel[:, :, :1].abs().mean()
+    else:
+        l_lat_vel = torch.zeros((), device=z_pair.device, dtype=torch.float32)
+    l_real_vel = l_rgb_vel + l_lat_vel
+
+    # 2. Projected sRGB luminance step across c_tok - 1 into [c_tok : win_hi]
+    luma_fix = 0.2126 * rgb_fix[:, 0] + 0.7152 * rgb_fix[:, 1] + 0.0722 * rgb_fix[:, 2]
+    luma_mean = luma_fix.mean(dim=(-2, -1))
+    l_real_luma = (
+        (luma_mean[:, 1] - luma_mean[:, 0]).abs().mean()
+        + (luma_mean[:, 1:] - luma_mean[:, :-1]).abs().mean()
+        + 0.5 * (luma_fix[:, 1:] - luma_fix[:, :-1]).abs().mean()
+    )
+
+    # 3. Content-anchor regularizer: preserve spatial detail and anchor window tail to input
+    l_spatial = torch.zeros((), device=z_pair.device, dtype=torch.float32)
+    if int(post_fix.shape[4]) > 1:
+        l_spatial = l_spatial + F.l1_loss(
+            post_fix[:, :, :, :, 1:] - post_fix[:, :, :, :, :-1],
+            post_in[:, :, :, :, 1:] - post_in[:, :, :, :, :-1],
+        )
+    if int(post_fix.shape[3]) > 1:
+        l_spatial = l_spatial + F.l1_loss(
+            post_fix[:, :, :, 1:, :] - post_fix[:, :, :, :-1, :],
+            post_in[:, :, :, 1:, :] - post_in[:, :, :, :-1, :],
+        )
+    if win_len > 1:
+        tail_w = torch.linspace(0.0, 1.0, win_len, device=z_pair.device, dtype=torch.float32).view(1, 1, win_len, 1, 1)
+    else:
+        tail_w = torch.ones((1, 1, 1, 1, 1), device=z_pair.device, dtype=torch.float32)
+    l_tail = ((post_fix - post_in).abs() * tail_w).mean()
+    l_real_anchor = l_tail + 0.5 * l_spatial
+
+    return (
+        float(velocity_weight) * l_real_vel
+        + float(luma_weight) * l_real_luma
+        + float(anchor_weight) * l_real_anchor
+    )
 
 
 def train_seam_adapter(
@@ -438,7 +624,6 @@ def train_seam_adapter(
     calibrator_path: str | Path | None = None,
 ) -> tuple[Path, dict[str, Any]]:
     import torch
-    import torch.nn.functional as F
 
     from h3_continuity.learned_continuity import (
         H3SeamTransitionAdapter,
@@ -447,6 +632,14 @@ def train_seam_adapter(
     )
     from tools.training.evaluate import evaluate_seam_adapter, simulate_continuation_seam_artifact
     from tools.training.h3_standalone_models import StandaloneMiniMaxH3VideoVAE
+
+    mdl = recipe.model
+    window_tokens = int(mdl.get("window_tokens", 6))
+    rank_channels = int(mdl.get("rank_channels", 32))
+    if window_tokens < 1:
+        raise ValueError(f"train_seam_adapter requires model.window_tokens >= 1, got {window_tokens}")
+    if rank_channels < 1:
+        raise ValueError(f"train_seam_adapter requires model.rank_channels >= 1, got {rank_channels}")
 
     device = torch.device(plan.device)
     train_clips, test_clips, train_pairs, test_pairs, dataset_summary = _load_dataset_splits(dataset_path, recipe=recipe)
@@ -485,14 +678,13 @@ def train_seam_adapter(
     projector, _ = load_vae_roundtrip_calibrator(path=calibrator_path)
     projector = projector.to(device).eval()
 
-    mdl = recipe.model
     tr = recipe.training
     ev = recipe.evaluation
     t0 = time.time()
 
     adapter = H3SeamTransitionAdapter(
-        window_tokens=int(mdl.get("window_tokens", 6)),
-        rank_channels=int(mdl.get("rank_channels", 32)),
+        window_tokens=window_tokens,
+        rank_channels=rank_channels,
     ).to(device)
 
     clip_weights, clip_weighted = _compute_sample_weights(train_long, tr)
@@ -506,42 +698,54 @@ def train_seam_adapter(
     opt = torch.optim.AdamW(adapter.parameters(), lr=float(tr.get("learning_rate", 3e-3)), weight_decay=float(tr.get("weight_decay", 2e-4)))
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=steps, eta_min=float(tr.get("min_learning_rate", 5e-5)))
 
+    w_vel = float(tr.get("velocity_loss_weight", 0.65))
+    w_photo = float(tr.get("photometric_loss_weight", 0.45))
+    w_id = float(tr.get("identity_loss_weight", 0.25))
+    w_real_vel = float(tr.get("real_pair_velocity_loss_weight", 0.60))
+    w_real_luma = float(tr.get("real_pair_luma_loss_weight", 0.50))
+    w_real_anchor = float(tr.get("real_pair_anchor_loss_weight", 0.35))
+
     pair_samples_used = 0
     for _ in range(1, steps + 1):
         opt.zero_grad()
-        batch_items: list[tuple[torch.Tensor, int]] = []
+        batch_items: list[tuple[torch.Tensor, int, bool]] = []
         for _ in range(effective_batch):
             use_pair = bool(verified_train_pairs) and (not train_long or random.random() < pair_prob)
             if use_pair:
                 p_item = _sample_one(verified_train_pairs, pair_weights, pair_weighted)
-                batch_items.append((p_item["video"], int(p_item["ctx_tok"])))
+                batch_items.append((p_item["video"], int(p_item["ctx_tok"]), True))
                 pair_samples_used += 1
             else:
                 c_item = _sample_one(train_long, clip_weights, clip_weighted)
                 z_clip = c_item["video"]
                 c_tok = 7 if int(z_clip.shape[2]) < 17 else random.choice((7, 12))
-                batch_items.append((z_clip, c_tok))
+                batch_items.append((z_clip, c_tok, False))
 
         loss = torch.zeros((), device=device)
-        for z_true, c_tok in batch_items:
-            z_corrupt = simulate_continuation_seam_artifact(z_true, c_tok)
-
-            z_fixed = adapter(z_corrupt, c_tok)
-            win_hi = min(int(z_true.shape[2]), c_tok + 7)
-            sub_fix = z_fixed[:, :, c_tok - 1 : win_hi]
-            sub_true = z_true[:, :, c_tok - 1 : win_hi]
-            l_rec = F.l1_loss(sub_fix[:, :, 1:], sub_true[:, :, 1:]) + 0.5 * F.mse_loss(sub_fix[:, :, 1:], sub_true[:, :, 1:])
-            l_vel = F.l1_loss(sub_fix[:, :, 1:] - sub_fix[:, :, :-1], sub_true[:, :, 1:] - sub_true[:, :, :-1])
-            rgb_fix = projector.project_srgb01(sub_fix, abs_offset=c_tok - 1, linear_only=True)
-            rgb_true = projector.project_srgb01(sub_true, abs_offset=c_tok - 1, linear_only=True)
-            l_rgb = F.l1_loss(rgb_fix, rgb_true) + F.l1_loss(rgb_fix[:, :, 1:] - rgb_fix[:, :, :-1], rgb_true[:, :, 1:] - rgb_true[:, :, :-1])
-            l_id = float(tr.get("identity_loss_weight", 0.25)) * F.mse_loss(adapter(z_true, c_tok)[:, :, c_tok:win_hi], z_true[:, :, c_tok:win_hi])
-            loss = loss + (
-                l_rec
-                + float(tr.get("velocity_loss_weight", 0.65)) * l_vel
-                + float(tr.get("photometric_loss_weight", 0.45)) * l_rgb
-                + l_id
-            ) / len(batch_items)
+        for z_item, c_tok, is_real_pair in batch_items:
+            if is_real_pair:
+                item_loss = _compute_seam_real_pair_loss(
+                    adapter,
+                    projector,
+                    z_item,
+                    c_tok,
+                    velocity_weight=w_real_vel,
+                    luma_weight=w_real_luma,
+                    anchor_weight=w_real_anchor,
+                )
+            else:
+                z_corrupt = simulate_continuation_seam_artifact(z_item, c_tok)
+                item_loss = _compute_seam_clean_clip_loss(
+                    adapter,
+                    projector,
+                    z_item,
+                    z_corrupt,
+                    c_tok,
+                    velocity_weight=w_vel,
+                    photometric_weight=w_photo,
+                    identity_weight=w_id,
+                )
+            loss = loss + item_loss / len(batch_items)
         loss.backward()
         torch.nn.utils.clip_grad_norm_(adapter.parameters(), float(tr.get("grad_clip_norm", 1.0)))
         opt.step()
@@ -602,11 +806,9 @@ def _prep_dit_windows(
 
 
 def _valid_ctx_tokens(t_len: int, ctx_choices: tuple[int, ...]) -> list[int]:
-    valid = [int(c) for c in ctx_choices if 1 <= int(c) < int(t_len)]
-    if valid:
-        return valid
-    fallback = min(int(c) for c in ctx_choices) if ctx_choices else 7
-    return [max(1, min(fallback, int(t_len) - 1))]
+    from tools.training.evaluate import valid_dit_ctx_tokens
+
+    return valid_dit_ctx_tokens(t_len, ctx_choices)
 
 
 def _compute_seam_token_weights(
@@ -636,6 +838,515 @@ def _compute_dit_hf_overshoot_loss(pred_post: Any, target_post: Any) -> Any:
     return F.relu(gx_h - gx_t).mean() + F.relu(gy_h - gy_t).mean()
 
 
+DIT_LORA_REGRESSION_METRICS = (
+    "val_post_seam_x0_mse",
+    "val_cross_seam_velocity_l1",
+    "val_rf_velocity_mse",
+)
+CHECKPOINT_STEP_RE = re.compile(r"^step_(\d+)\.(safetensors|state\.pt)$")
+CHECKPOINT_RETENTION_WINDOW = 2
+
+
+def _format_eta(seconds: float) -> str:
+    secs = max(0, int(round(seconds)))
+    mins, rem = divmod(secs, 60)
+    hours, mins = divmod(mins, 60)
+    if hours > 0:
+        return f"{hours}h{mins:02d}m{rem:02d}s"
+    if mins > 0:
+        return f"{mins}m{rem:02d}s"
+    return f"{rem}s"
+
+
+def _atomic_write_file(path: Path, write_fn: Any) -> None:
+    """Write ``path`` atomically via a same-directory temp file and ``os.replace``."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(dir=str(path.parent), prefix=f".{path.name}.", suffix=".tmp")
+    os.close(fd)
+    tmp_path = Path(tmp_name)
+    try:
+        write_fn(tmp_path)
+        os.replace(str(tmp_path), str(path))
+    except BaseException:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+
+def _atomic_write_text(path: Path, text: str) -> None:
+    def _writer(tmp_path: Path) -> None:
+        with tmp_path.open("w", encoding="utf-8") as fh:
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+
+    _atomic_write_file(path, _writer)
+
+
+def _atomic_save_safetensors(tensors: dict[str, Any], path: Path, metadata: dict[str, str] | None = None) -> None:
+    from safetensors.torch import save_file
+
+    def _writer(tmp_path: Path) -> None:
+        save_file(tensors, str(tmp_path), metadata=metadata)
+
+    _atomic_write_file(path, _writer)
+
+
+def _atomic_torch_save(payload: dict[str, Any], path: Path) -> None:
+    import torch
+
+    def _writer(tmp_path: Path) -> None:
+        torch.save(payload, str(tmp_path))
+
+    _atomic_write_file(path, _writer)
+
+
+def _atomic_copy_file(src: Path, dst: Path) -> None:
+    def _writer(tmp_path: Path) -> None:
+        shutil.copyfile(str(src), str(tmp_path))
+
+    _atomic_write_file(dst, _writer)
+
+
+def _capture_rng_state() -> dict[str, Any]:
+    """Capture Python, NumPy, and PyTorch RNG states using only weights_only-safe primitives and tensors."""
+    import numpy as np
+    import torch
+
+    py_state = random.getstate()
+    np_state = np.random.get_state()
+    rng: dict[str, Any] = {
+        "python": (int(py_state[0]), [int(x) for x in py_state[1]], py_state[2]),
+        "numpy": {
+            "bit_generator": str(np_state[0]),
+            "keys": [int(x) for x in np_state[1].tolist()],
+            "pos": int(np_state[2]),
+            "has_gauss": int(np_state[3]),
+            "cached_gaussian": float(np_state[4]),
+        },
+        "torch_cpu": torch.get_rng_state().clone(),
+    }
+    if torch.cuda.is_available():
+        rng["torch_cuda"] = [s.clone() for s in torch.cuda.get_rng_state_all()]
+    return rng
+
+
+def _restore_rng_state(rng: dict[str, Any]) -> None:
+    """Restore Python, NumPy, and PyTorch RNG states captured by ``_capture_rng_state``."""
+    import numpy as np
+    import torch
+
+    if not isinstance(rng, dict):
+        return
+    py_state = rng.get("python")
+    if isinstance(py_state, (list, tuple)) and len(py_state) == 3:
+        random.setstate((int(py_state[0]), tuple(int(x) for x in py_state[1]), py_state[2]))
+    np_state = rng.get("numpy")
+    if isinstance(np_state, dict) and "keys" in np_state:
+        np.random.set_state(
+            (
+                str(np_state["bit_generator"]),
+                np.array(np_state["keys"], dtype=np.uint32),
+                int(np_state["pos"]),
+                int(np_state["has_gauss"]),
+                float(np_state["cached_gaussian"]),
+            )
+        )
+    torch_cpu = rng.get("torch_cpu")
+    if torch_cpu is not None:
+        torch.set_rng_state(torch_cpu.to(device="cpu", dtype=torch.uint8))
+    torch_cuda = rng.get("torch_cuda")
+    if torch_cuda is not None and torch.cuda.is_available():
+        cuda_states = [s.to(device="cpu", dtype=torch.uint8) for s in torch_cuda]
+        if len(cuda_states) == torch.cuda.device_count():
+            torch.cuda.set_rng_state_all(cuda_states)
+
+
+def _sanitize_json_value(obj: Any) -> Any:
+    """Convert non-finite floats (NaN/Inf) to ``None`` recursively for strict RFC 8259 JSON."""
+    if isinstance(obj, float):
+        return obj if math.isfinite(obj) else None
+    if isinstance(obj, dict):
+        return {k: _sanitize_json_value(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_sanitize_json_value(v) for v in obj]
+    return obj
+
+
+def _check_dit_lora_regression(
+    before: dict[str, float | None],
+    after: dict[str, float | None],
+) -> tuple[bool, list[str], float]:
+    """Compare DiT LoRA validation metrics against baseline (all lower-is-better).
+
+    Returns ``(passed, reasons, normalized_score)`` where ``passed`` is True iff all
+    tracked metrics are finite, none regressed above baseline, and at least one metric
+    strictly improved.
+    """
+    reasons: list[str] = []
+    ratios: list[float] = []
+    improved_any = False
+    compared = 0
+    non_finite_seen = False
+
+    for key in DIT_LORA_REGRESSION_METRICS:
+        if key not in before or key not in after:
+            continue
+        b_raw = before[key]
+        a_raw = after[key]
+        b_val = float("nan") if b_raw is None else float(b_raw)
+        a_val = float("nan") if a_raw is None else float(a_raw)
+        compared += 1
+        if not math.isfinite(b_val) or not math.isfinite(a_val):
+            non_finite_seen = True
+            reasons.append(f"{key} non-finite: after={a_val}, before={b_val}")
+            continue
+        if a_val > b_val:
+            reasons.append(f"{key} regressed: after={a_val:.5f} > before={b_val:.5f} (delta={a_val - b_val:+.5f})")
+        elif a_val < b_val:
+            improved_any = True
+        denom = abs(b_val)
+        ratios.append((a_val / denom) if denom > 1e-8 else a_val)
+
+    if compared > 0 and not reasons and not improved_any:
+        reasons.append("no validation metric improved over baseline")
+
+    if non_finite_seen or not ratios:
+        score = float("inf")
+    else:
+        score = float(sum(ratios) / len(ratios))
+        if not math.isfinite(score):
+            score = float("inf")
+    return (len(reasons) == 0), reasons, score
+
+
+def evaluate_regression_gate(
+    metrics: dict[str, Any],
+    *,
+    allow_regression: bool = False,
+    packaging_requested: bool = False,
+) -> dict[str, Any]:
+    """Evaluate pre-packaging regression gate from flat ``*_before``/``*_after`` metrics."""
+    val_eval_windows = metrics.get("val_eval_windows")
+    if val_eval_windows is not None and int(val_eval_windows) <= 0:
+        reasons = ["no held-out validation windows available to evaluate"]
+        overridden = bool(allow_regression)
+        blocked_packaging = bool(packaging_requested and not allow_regression)
+        return {
+            "checked": True,
+            "passed": False,
+            "allow_regression": bool(allow_regression),
+            "overridden": overridden,
+            "blocked_packaging": blocked_packaging,
+            "reasons": reasons,
+        }
+
+    before: dict[str, float] = {}
+    after: dict[str, float] = {}
+    for key in DIT_LORA_REGRESSION_METRICS:
+        b_key = f"{key}_before"
+        a_key = f"{key}_after"
+        if b_key in metrics and a_key in metrics:
+            b_raw = metrics[b_key]
+            a_raw = metrics[a_key]
+            before[key] = float("nan") if b_raw is None else float(b_raw)
+            after[key] = float("nan") if a_raw is None else float(a_raw)
+
+    if not before:
+        return {
+            "checked": False,
+            "passed": True,
+            "allow_regression": bool(allow_regression),
+            "overridden": False,
+            "blocked_packaging": False,
+            "reasons": [],
+        }
+
+    passed, reasons, _ = _check_dit_lora_regression(before, after)
+    overridden = bool(not passed and allow_regression)
+    blocked_packaging = bool(packaging_requested and not passed and not allow_regression)
+    return {
+        "checked": True,
+        "passed": bool(passed),
+        "allow_regression": bool(allow_regression),
+        "overridden": overridden,
+        "blocked_packaging": blocked_packaging,
+        "reasons": reasons,
+    }
+
+
+def _list_complete_step_checkpoints(checkpoints_dir: Path) -> list[int]:
+    """Return sorted step numbers that have both ``step_NNNN.safetensors`` and ``step_NNNN.state.pt``."""
+    if not checkpoints_dir.is_dir():
+        return []
+    by_step: dict[int, set[str]] = {}
+    for entry in checkpoints_dir.iterdir():
+        m = CHECKPOINT_STEP_RE.match(entry.name)
+        if m:
+            by_step.setdefault(int(m.group(1)), set()).add(m.group(2))
+    return sorted(step for step, exts in by_step.items() if {"safetensors", "state.pt"}.issubset(exts))
+
+
+def _clear_stale_checkpoints_dir(checkpoints_dir: Path) -> None:
+    """Remove stale step checkpoints, ``latest.json``, and ``best.safetensors`` on a fresh run."""
+    if not checkpoints_dir.is_dir():
+        return
+    for entry in checkpoints_dir.iterdir():
+        if entry.name in ("latest.json", "best.safetensors") or CHECKPOINT_STEP_RE.match(entry.name):
+            try:
+                entry.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
+def _verify_best_checkpoint_metadata(path: Path, *, expected_recipe: str, expected_best_step: int) -> bool:
+    """Verify ``best.safetensors`` header metadata matches the active recipe and recorded ``best_step``."""
+    if not path.is_file():
+        return False
+    try:
+        from safetensors import safe_open
+
+        with safe_open(str(path), framework="pt", device="cpu") as fh:
+            meta = fh.metadata() or {}
+        return meta.get("recipe") == str(expected_recipe) and meta.get("best_step") == str(int(expected_best_step))
+    except Exception:
+        return False
+
+
+def _prune_step_checkpoints(
+    checkpoints_dir: Path,
+    keep_recent: int = CHECKPOINT_RETENTION_WINDOW,
+    *,
+    current_step: int | None = None,
+) -> list[int]:
+    """Retain only the ``keep_recent`` most recent complete step checkpoints while preserving ``best.safetensors``.
+
+    Orphan half-written step files (missing either ``.safetensors`` or ``.state.pt``) and any
+    checkpoint with step ``> current_step`` are removed so they cannot consume retention slots
+    or delete newly saved checkpoints on re-runs or earlier-step resumes.
+    """
+    step_files: dict[int, dict[str, Path]] = {}
+    if checkpoints_dir.is_dir():
+        for entry in checkpoints_dir.iterdir():
+            m = CHECKPOINT_STEP_RE.match(entry.name)
+            if m:
+                step_num = int(m.group(1))
+                step_files.setdefault(step_num, {})[m.group(2)] = entry
+
+    eligible_complete: list[int] = []
+    for step_num in sorted(step_files.keys()):
+        files = step_files[step_num]
+        is_complete = "safetensors" in files and "state.pt" in files
+        is_future = current_step is not None and step_num > int(current_step)
+        if is_complete and not is_future:
+            eligible_complete.append(step_num)
+
+    limit = max(1, int(keep_recent))
+    keep_set = set(eligible_complete[-limit:])
+    if current_step is not None and int(current_step) in eligible_complete:
+        keep_set.add(int(current_step))
+        while len(keep_set) > limit:
+            oldest = min(s for s in keep_set if s != int(current_step))
+            keep_set.remove(oldest)
+
+    for step_num, files in step_files.items():
+        if step_num not in keep_set:
+            for p in files.values():
+                try:
+                    p.unlink(missing_ok=True)
+                except OSError:
+                    pass
+    return sorted(keep_set)
+
+
+def _save_dit_lora_checkpoint(
+    checkpoints_dir: Path,
+    *,
+    recipe: TrainingRecipe,
+    plan: RuntimePlan,
+    target_blocks: list[int],
+    target_projs: list[str],
+    rank: int,
+    alpha: float,
+    step: int,
+    total_steps: int,
+    pair_samples_used: int,
+    lora_modules: dict[tuple[int, str], Any],
+    opt: Any,
+    sched: Any,
+    best_step: int | None,
+    best_metrics: dict[str, float | None] | None,
+    best_score: float | None,
+    eval_history: list[dict[str, Any]],
+    eval_geometry: dict[str, Any] | None = None,
+) -> tuple[Path, Path, list[int]]:
+    from tools.training.package import format_comfyui_lora_state_dict
+
+    checkpoints_dir.mkdir(parents=True, exist_ok=True)
+    stem = f"step_{int(step):04d}"
+    weights_path = checkpoints_dir / f"{stem}.safetensors"
+    state_path = checkpoints_dir / f"{stem}.state.pt"
+
+    lora_sd = format_comfyui_lora_state_dict(
+        {k: (m.lora_down.weight, m.lora_up.weight, m.alpha) for k, m in lora_modules.items()},
+        dtype="float32",
+    )
+    metadata = {
+        "architecture": str(recipe.model.get("architecture", "MiniMaxH3Model")),
+        "recipe": recipe.name,
+        "rank": str(rank),
+        "blocks": ",".join(map(str, target_blocks)),
+        "step": str(step),
+        "total_steps": str(total_steps),
+        "environment": plan.environment,
+    }
+    _atomic_save_safetensors(lora_sd, weights_path, metadata=metadata)
+
+    state_payload: dict[str, Any] = {
+        "format": "h3_dit_lora_checkpoint_v1",
+        "recipe_name": recipe.name,
+        "target_blocks": [int(b) for b in target_blocks],
+        "target_projections": [str(p) for p in target_projs],
+        "lora_rank": int(rank),
+        "lora_alpha": float(alpha),
+        "step": int(step),
+        "total_steps": int(total_steps),
+        "pair_samples_used": int(pair_samples_used),
+        "optimizer_state_dict": opt.state_dict(),
+        "scheduler_state_dict": sched.state_dict(),
+        "rng_state": _capture_rng_state(),
+        "best_step": int(best_step) if best_step is not None else None,
+        "best_metrics": dict(best_metrics) if best_metrics is not None else None,
+        "best_score": float(best_score) if (best_score is not None and math.isfinite(float(best_score))) else None,
+        "eval_history": list(eval_history),
+        "eval_geometry": dict(eval_geometry) if eval_geometry is not None else None,
+        "weights_file": weights_path.name,
+    }
+    _atomic_torch_save(state_payload, state_path)
+
+    latest_payload = {
+        "step": int(step),
+        "weights": weights_path.name,
+        "state": state_path.name,
+    }
+    _atomic_write_text(checkpoints_dir / "latest.json", json.dumps(latest_payload, indent=2) + "\n")
+    kept_steps = _prune_step_checkpoints(
+        checkpoints_dir,
+        keep_recent=CHECKPOINT_RETENTION_WINDOW,
+        current_step=int(step),
+    )
+    return weights_path, state_path, kept_steps
+
+
+def _resolve_resume_checkpoint(resume_arg: str, checkpoints_dir: Path) -> tuple[Path, Path]:
+    """Resolve ``--resume`` ('latest', directory, .state.pt, or .safetensors) to ``(weights_path, state_path)``."""
+    raw = str(resume_arg).strip()
+    if not raw:
+        raise ValueError("--resume value must be non-empty")
+
+    def _latest_in_dir(cdir: Path) -> tuple[Path, Path]:
+        latest_json = cdir / "latest.json"
+        if latest_json.is_file():
+            try:
+                meta = json.loads(latest_json.read_text(encoding="utf-8"))
+                w_path = cdir / str(meta["weights"])
+                s_path = cdir / str(meta["state"])
+                if w_path.is_file() and s_path.is_file():
+                    return w_path, s_path
+            except Exception:
+                pass
+        if not cdir.is_dir():
+            raise FileNotFoundError(f"No checkpoints directory found at {cdir}")
+        complete: list[tuple[int, Path, Path]] = []
+        for entry in cdir.iterdir():
+            m = CHECKPOINT_STEP_RE.match(entry.name)
+            if m and m.group(2) == "state.pt":
+                step_num = int(m.group(1))
+                w_cand = cdir / f"step_{m.group(1)}.safetensors"
+                if w_cand.is_file():
+                    complete.append((step_num, w_cand, entry))
+        if not complete:
+            raise FileNotFoundError(f"No complete resumable checkpoints found in {cdir}")
+        complete.sort(key=lambda item: item[0])
+        _, w_path, s_path = complete[-1]
+        return w_path, s_path
+
+    if raw == "latest":
+        return _latest_in_dir(checkpoints_dir)
+
+    p = Path(raw)
+    if p.is_dir():
+        return _latest_in_dir(p)
+    if p.name.endswith(".state.pt"):
+        if not p.is_file():
+            raise FileNotFoundError(f"Resume checkpoint state file not found: {p}")
+        w_path = p.with_name(p.name[: -len(".state.pt")] + ".safetensors")
+        if not w_path.is_file():
+            raise FileNotFoundError(f"Matching LoRA weights file not found for {p}: expected {w_path}")
+        return w_path, p
+    if p.suffix == ".safetensors":
+        if not p.is_file():
+            raise FileNotFoundError(f"Resume checkpoint weights file not found: {p}")
+        s_path = p.with_name(p.stem + ".state.pt")
+        if not s_path.is_file():
+            raise FileNotFoundError(f"Matching checkpoint state file not found for {p}: expected {s_path}")
+        return p, s_path
+    raise ValueError(
+        f"Unsupported --resume path {resume_arg!r}: expected 'latest', a checkpoints directory, "
+        "a '.state.pt' file, or a '.safetensors' checkpoint file."
+    )
+
+
+def _load_dit_lora_checkpoint(
+    weights_path: Path,
+    state_path: Path,
+    *,
+    recipe: TrainingRecipe,
+    target_blocks: list[int],
+    target_projs: list[str],
+    rank: int,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Safely load and validate a DiT LoRA checkpoint using ``weights_only=True``."""
+    import torch
+    from safetensors.torch import load_file
+
+    from tools.training.package import validate_comfyui_lora_keys
+
+    state = torch.load(str(state_path), map_location="cpu", weights_only=True)
+    if not isinstance(state, dict) or state.get("format") != "h3_dit_lora_checkpoint_v1":
+        raise ValueError(f"Invalid or unsupported DiT LoRA checkpoint state file: {state_path}")
+
+    ckpt_recipe = str(state.get("recipe_name") or "")
+    if ckpt_recipe != recipe.name:
+        raise ValueError(
+            f"Checkpoint recipe mismatch: checkpoint has recipe={ckpt_recipe!r}, current recipe is {recipe.name!r}"
+        )
+    ckpt_blocks = [int(b) for b in (state.get("target_blocks") or [])]
+    if ckpt_blocks != [int(b) for b in target_blocks]:
+        raise ValueError(
+            f"Checkpoint target_blocks mismatch: checkpoint has {ckpt_blocks}, recipe has {list(target_blocks)}"
+        )
+    ckpt_projs = [str(p) for p in (state.get("target_projections") or [])]
+    if ckpt_projs != [str(p) for p in target_projs]:
+        raise ValueError(
+            f"Checkpoint target_projections mismatch: checkpoint has {ckpt_projs}, recipe has {list(target_projs)}"
+        )
+    ckpt_rank = int(state.get("lora_rank", 0))
+    if ckpt_rank != int(rank):
+        raise ValueError(f"Checkpoint lora_rank mismatch: checkpoint has {ckpt_rank}, recipe has {rank}")
+
+    lora_sd = load_file(str(weights_path), device="cpu")
+    validate_comfyui_lora_keys(
+        lora_sd,
+        expected_blocks=target_blocks,
+        expected_projections=target_projs,
+        expected_rank=rank,
+    )
+    return lora_sd, state
+
+
 def train_dit_lora(
     recipe: TrainingRecipe,
     plan: RuntimePlan,
@@ -643,15 +1354,21 @@ def train_dit_lora(
     out_dir: Path,
     *,
     calibrator_path: str | Path | None = None,
+    checkpoint_every: int | None = None,
+    eval_every: int | None = None,
+    resume: str | None = None,
 ) -> tuple[Path, dict[str, Any]]:
-    import numpy as np
     import torch
     import torch.nn as nn
     import torch.nn.functional as F
-    from safetensors.torch import save_file
 
     from h3_continuity.learned_continuity import load_vae_roundtrip_calibrator
-    from tools.training.h3_standalone_models import StandaloneMiniMaxH3DiT
+    from tools.training.evaluate import (
+        DIT_LORA_EULER_METRIC_KEYS,
+        evaluate_dit_lora_windows,
+        prepare_dit_eval_items,
+    )
+    from tools.training.h3_standalone_models import load_dit_from_runtime_plan
     from tools.training.package import format_comfyui_lora_state_dict
 
     class _LoRALinearSidecar(nn.Module):
@@ -697,18 +1414,7 @@ def train_dit_lora(
     rank = int(mdl["lora_rank"])
     alpha = float(mdl.get("lora_alpha", rank))
     grad_from_block = min(target_blocks)
-    cpu_offload_before_block = max(0, 50 - int(plan.gpu_resident_suffix_blocks))
-
-    dit = StandaloneMiniMaxH3DiT.from_safetensors(
-        dit_ckpt,
-        device=device,
-        grad_from_block=grad_from_block,
-        compute_dtype=_precision_to_torch_dtype(plan.precision),
-        fp8_frozen_blocks=bool(plan.block_streaming),
-        cpu_offload_before_block=cpu_offload_before_block,
-    )
-    dit.grad_from_block = grad_from_block
-    dit.use_checkpointing = bool(plan.activation_checkpointing)
+    dit = load_dit_from_runtime_plan(dit_ckpt, plan, grad_from_block=grad_from_block)
 
     lora_modules: dict[tuple[int, str], _LoRALinearSidecar] = {}
     trainable_params: list[nn.Parameter] = []
@@ -761,7 +1467,6 @@ def train_dit_lora(
         return out_pairs
 
     train_wins = _prep_windows(train_clips)
-    test_wins = _prep_windows(test_clips)
     verified_train_pairs = _prep_pairs(train_pairs)
     verified_test_pairs = _prep_pairs(test_pairs)
     if not train_wins and not verified_train_pairs:
@@ -775,84 +1480,51 @@ def train_dit_lora(
     ctx_choices = tuple(int(c) for c in tr.get("ctx_tokens", (7, 12)))
     sigmas_eval = tuple(float(s) for s in ev.get("eval_sigmas", (0.30, 0.55, 0.75)))
     euler_sigmas = tuple(float(s) for s in ev.get("euler_sigmas", ()))
-    max_eval = int(ev.get("max_eval_windows_16gb", 6) if plan.vram_gb <= 16.5 else ev.get("max_eval_windows", 8))
+    use_16gb_cap = is_low_vram_plan(plan)
+    max_eval = int(ev.get("max_eval_windows_16gb", 6) if use_16gb_cap else ev.get("max_eval_windows", 8))
 
-    eval_items: list[tuple[torch.Tensor, int | None]] = [(w["video"], None) for w in test_wins[:max_eval]]
-    if not eval_items:
-        eval_items = [(p["video"], int(p["ctx_tok"])) for p in verified_test_pairs[:max_eval]]
+    eval_items = prepare_dit_eval_items(
+        [c["video"] for c in test_clips],
+        test_pairs,
+        spatial_tile_cap=plan.spatial_tile_cap,
+        max_tokens=max_tokens,
+        seam_span_tokens=seam_span_cfg,
+        max_eval_windows=max_eval,
+    )
+    val_eval_windows = len(eval_items)
+    eval_geometry: dict[str, Any] = {
+        "spatial_tile_cap": [int(h_cap), int(w_cap)],
+        "max_tokens": int(max_tokens),
+        "max_eval_windows": int(max_eval),
+        "val_eval_windows": int(val_eval_windows),
+        "eval_sigmas": [float(s) for s in sigmas_eval],
+        "euler_sigmas": [float(s) for s in euler_sigmas],
+        "ctx_tokens": [int(c) for c in ctx_choices],
+    }
 
-    def _eval(enable_lora: bool) -> dict[str, float]:
+    def _eval(enable_lora: bool) -> dict[str, float | None]:
         for m in lora_modules.values():
             m.enabled = enable_lora
-        rf_losses, x0_mses, vel_errs = [], [], []
-        euler_x0_mses, euler_vel_errs, euler_hf_ratios = [], [], []
-        with torch.no_grad():
-            for wi, (z0_cpu, explicit_c_eval) in enumerate(eval_items):
-                z0 = z0_cpu.to(device)
-                t_len = int(z0.shape[2])
-                eval_ctx_list = (
-                    [explicit_c_eval]
-                    if explicit_c_eval is not None and 1 <= explicit_c_eval < t_len
-                    else _valid_ctx_tokens(t_len, ctx_choices)
-                )
-                for c_eval in eval_ctx_list:
-                    eval_span = min(4, t_len - c_eval)
-                    if eval_span <= 0:
-                        continue
-                    mask = torch.ones((1, 1, t_len, z0.shape[3], z0.shape[4]), device=device)
-                    mask[:, :, :c_eval] = 0.0
-                    for sv in sigmas_eval:
-                        gen = torch.Generator(device="cpu").manual_seed(1000 + wi * 31 + c_eval * 7 + int(sv * 100))
-                        eps = torch.randn(z0.shape, generator=gen, dtype=torch.float32).to(device)
-                        z_noisy = z0.clone()
-                        z_noisy[:, :, c_eval:] = (1.0 - sv) * z0[:, :, c_eval:] + sv * eps[:, :, c_eval:]
-                        v_pred = dit.forward_video_continuation(z_noisy, sv, mask)
-                        v_target = (eps - z0) * mask
-                        rf_losses.append(float(((v_pred[:, :, c_eval:] - v_target[:, :, c_eval:]) ** 2).mean().item()))
-                        x0_hat = z_noisy - sv * v_pred
-                        x0_hat[:, :, :c_eval] = z0[:, :, :c_eval]
-                        x0_mses.append(
-                            float(F.mse_loss(x0_hat[:, :, c_eval : c_eval + eval_span], z0[:, :, c_eval : c_eval + eval_span]).item())
-                        )
-                        vel_pred = x0_hat[:, :, c_eval : c_eval + eval_span] - x0_hat[:, :, c_eval - 1 : c_eval + eval_span - 1]
-                        vel_true = z0[:, :, c_eval : c_eval + eval_span] - z0[:, :, c_eval - 1 : c_eval + eval_span - 1]
-                        vel_errs.append(float(F.l1_loss(vel_pred, vel_true).item()))
-
-                    if len(euler_sigmas) >= 2:
-                        s0 = euler_sigmas[0]
-                        gen_e = torch.Generator(device="cpu").manual_seed(2000 + wi * 31 + c_eval * 7)
-                        eps_e = torch.randn(z0.shape, generator=gen_e, dtype=torch.float32).to(device)
-                        z_roll = z0.clone()
-                        z_roll[:, :, c_eval:] = (1.0 - s0) * z0[:, :, c_eval:] + s0 * eps_e[:, :, c_eval:]
-                        for s_cur, s_next in zip(euler_sigmas[:-1], euler_sigmas[1:]):
-                            v_pred = dit.forward_video_continuation(z_roll, s_cur, mask)
-                            z_roll[:, :, c_eval:] = z_roll[:, :, c_eval:] + (s_next - s_cur) * v_pred[:, :, c_eval:]
-                            z_roll[:, :, :c_eval] = z0[:, :, :c_eval]
-                        euler_x0_mses.append(float(F.mse_loss(z_roll[:, :, c_eval:], z0[:, :, c_eval:]).item()))
-                        e_vel_pred = z_roll[:, :, c_eval : c_eval + eval_span] - z_roll[:, :, c_eval - 1 : c_eval + eval_span - 1]
-                        e_vel_true = z0[:, :, c_eval : c_eval + eval_span] - z0[:, :, c_eval - 1 : c_eval + eval_span - 1]
-                        euler_vel_errs.append(float(F.l1_loss(e_vel_pred, e_vel_true).item()))
-                        gx_p = (z_roll[:, :, c_eval:, :, 1:] - z_roll[:, :, c_eval:, :, :-1]).abs().mean()
-                        gy_p = (z_roll[:, :, c_eval:, 1:, :] - z_roll[:, :, c_eval:, :-1, :]).abs().mean()
-                        gx_r = (z0[:, :, c_eval:, :, 1:] - z0[:, :, c_eval:, :, :-1]).abs().mean()
-                        gy_r = (z0[:, :, c_eval:, 1:, :] - z0[:, :, c_eval:, :-1, :]).abs().mean()
-                        euler_hf_ratios.append(float(((gx_p + gy_p) / (gx_r + gy_r).clamp_min(1e-8)).item()))
-        out: dict[str, float] = {
-            "val_rf_velocity_mse": round(float(np.mean(rf_losses)), 5) if rf_losses else 0.0,
-            "val_post_seam_x0_mse": round(float(np.mean(x0_mses)), 5) if x0_mses else 0.0,
-            "val_cross_seam_velocity_l1": round(float(np.mean(vel_errs)), 5) if vel_errs else 0.0,
-        }
-        if euler_x0_mses:
-            out["val_euler_x0_mse"] = round(float(np.mean(euler_x0_mses)), 5)
-            out["val_euler_cross_seam_velocity_l1"] = round(float(np.mean(euler_vel_errs)), 5)
-            out["val_euler_hf_grad_ratio"] = round(float(np.mean(euler_hf_ratios)), 5)
-        return out
+        if not eval_items:
+            return {
+                "val_rf_velocity_mse": None,
+                "val_post_seam_x0_mse": None,
+                "val_cross_seam_velocity_l1": None,
+            }
+        return evaluate_dit_lora_windows(
+            dit,
+            eval_items,
+            ctx_choices=ctx_choices,
+            eval_sigmas=sigmas_eval,
+            euler_sigmas=euler_sigmas,
+            device=device,
+        )
 
     before = _eval(enable_lora=False)
     for m in lora_modules.values():
         m.enabled = True
 
-    total_steps = int(tr.get("steps_16gb", 56) if plan.vram_gb <= 16.5 else tr.get("steps", 72))
+    total_steps = int(tr.get("steps_16gb", 56) if use_16gb_cap else tr.get("steps", 72))
     opt = torch.optim.AdamW(
         trainable_params,
         lr=float(tr.get("learning_rate", 1.6e-4)),
@@ -871,8 +1543,228 @@ def train_dit_lora(
     w_hf = float(tr.get("hf_overshoot_weight", 0.0))
     seam_w = float(tr.get("seam_token_weight", 2.0))
 
+    resolved_ckpt_every = int(
+        checkpoint_every if checkpoint_every is not None else tr.get("checkpoint_every", 16)
+    )
+    resolved_eval_every = int(
+        eval_every if eval_every is not None else ev.get("eval_every", 16)
+    )
+    if resolved_ckpt_every < 0:
+        raise ValueError(f"checkpoint_every must be >= 0, got {resolved_ckpt_every}")
+    if resolved_eval_every < 0:
+        raise ValueError(f"eval_every must be >= 0, got {resolved_eval_every}")
+
+    checkpoints_dir = out_dir / "checkpoints"
+    best_ckpt_path = checkpoints_dir / "best.safetensors"
+
+    lora_export_metadata = {
+        "architecture": str(mdl.get("architecture", "MiniMaxH3Model")),
+        "recipe": recipe.name,
+        "rank": str(rank),
+        "blocks": ",".join(map(str, target_blocks)),
+        "objective": str(tr.get("objective", "")),
+        "environment": plan.environment,
+    }
+    export_dtype = str(mdl.get("export_dtype", "float16"))
+
     pair_samples_used = 0
-    for _ in range(1, total_steps + 1):
+    start_step = 1
+    resumed_from: str | None = None
+    resumed_step: int | None = None
+    best_step: int | None = None
+    best_metrics: dict[str, float | None] | None = None
+    best_score: float | None = None
+    eval_history: list[dict[str, Any]] = []
+    saved_steps: list[int] = []
+    eval_geom_matches = True
+
+    if resume is None:
+        _clear_stale_checkpoints_dir(checkpoints_dir)
+    else:
+        w_path, s_path = _resolve_resume_checkpoint(resume, checkpoints_dir)
+        loaded_lora_sd, ckpt_state = _load_dit_lora_checkpoint(
+            w_path,
+            s_path,
+            recipe=recipe,
+            target_blocks=target_blocks,
+            target_projs=target_projs,
+            rank=rank,
+        )
+        resumed_step = int(ckpt_state.get("step", 0))
+        if resumed_step > total_steps:
+            raise ValueError(
+                f"Cannot resume checkpoint at step {resumed_step} because total_steps={total_steps} is smaller "
+                "(checkpoint is ahead of the active schedule; increase steps or match the original GPU tier)."
+            )
+        with torch.no_grad():
+            for (b_idx, proj_name), mod in lora_modules.items():
+                prefix = f"diffusion_model.blocks.{int(b_idx)}.attn.{proj_name}"
+                mod.lora_down.weight.copy_(
+                    loaded_lora_sd[f"{prefix}.lora_down.weight"].to(device=device, dtype=mod.lora_down.weight.dtype)
+                )
+                mod.lora_up.weight.copy_(
+                    loaded_lora_sd[f"{prefix}.lora_up.weight"].to(device=device, dtype=mod.lora_up.weight.dtype)
+                )
+        opt.load_state_dict(ckpt_state["optimizer_state_dict"])
+        sched.load_state_dict(ckpt_state["scheduler_state_dict"])
+        if int(getattr(sched, "T_max", total_steps)) != total_steps:
+            sched.T_max = int(total_steps)
+            last_epoch = int(getattr(sched, "last_epoch", resumed_step))
+            eta_min = float(getattr(sched, "eta_min", 0.0))
+            t_max = max(1, int(sched.T_max))
+            realigned_lrs: list[float] = []
+            for group, base_lr in zip(opt.param_groups, sched.base_lrs):
+                lr = eta_min + (float(base_lr) - eta_min) * (1.0 + math.cos(math.pi * last_epoch / t_max)) / 2.0
+                group["lr"] = lr
+                realigned_lrs.append(lr)
+            sched._last_lr = realigned_lrs
+        pair_samples_used = int(ckpt_state.get("pair_samples_used", 0))
+        start_step = resumed_step + 1
+        resumed_from = str(s_path)
+        if isinstance(ckpt_state.get("eval_history"), list):
+            eval_history = [
+                entry
+                for entry in ckpt_state["eval_history"]
+                if isinstance(entry, dict) and int(entry.get("step", 0)) <= resumed_step
+            ]
+        ckpt_eval_geom = ckpt_state.get("eval_geometry")
+        if isinstance(ckpt_eval_geom, dict) and ckpt_eval_geom != eval_geometry:
+            eval_geom_matches = False
+            print(
+                f"[dit_lora] warning: eval geometry changed on resume "
+                f"(checkpoint={ckpt_eval_geom} != current={eval_geometry}); "
+                "discarding prior best checkpoint metrics",
+                file=sys.stderr,
+                flush=True,
+            )
+        cand_best = w_path.parent / "best.safetensors"
+        ckpt_best_step = ckpt_state.get("best_step")
+        ckpt_best_metrics = ckpt_state.get("best_metrics")
+        ckpt_best_score = ckpt_state.get("best_score")
+        best_restored = False
+        if (
+            eval_geom_matches
+            and ckpt_best_step is not None
+            and isinstance(ckpt_best_metrics, dict)
+            and ckpt_best_score is not None
+            and math.isfinite(float(ckpt_best_score))
+            and _verify_best_checkpoint_metadata(
+                cand_best,
+                expected_recipe=recipe.name,
+                expected_best_step=int(ckpt_best_step),
+            )
+        ):
+            if cand_best.resolve() != best_ckpt_path.resolve():
+                _atomic_copy_file(cand_best, best_ckpt_path)
+            best_step = int(ckpt_best_step)
+            best_metrics = dict(ckpt_best_metrics)
+            best_score = float(ckpt_best_score)
+            best_restored = True
+        if not best_restored:
+            best_step = None
+            best_metrics = None
+            best_score = None
+            try:
+                best_ckpt_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+        saved_steps = _list_complete_step_checkpoints(checkpoints_dir)
+        _restore_rng_state(ckpt_state.get("rng_state") or {})
+        print(
+            f"[dit_lora] resumed from {s_path} at step {resumed_step}/{total_steps} "
+            f"(continuing from step {start_step})",
+            file=sys.stderr,
+            flush=True,
+        )
+
+    def _eval_with_export_dtype(lora_sd: dict[str, torch.Tensor]) -> dict[str, float | None]:
+        saved_weights: list[tuple[Any, torch.Tensor, torch.Tensor]] = []
+        with torch.no_grad():
+            for (b_idx, proj_name), mod in lora_modules.items():
+                prefix = f"diffusion_model.blocks.{int(b_idx)}.attn.{proj_name}"
+                saved_weights.append((mod, mod.lora_down.weight.detach().clone(), mod.lora_up.weight.detach().clone()))
+                mod.lora_down.weight.copy_(
+                    lora_sd[f"{prefix}.lora_down.weight"].to(device=device, dtype=mod.lora_down.weight.dtype)
+                )
+                mod.lora_up.weight.copy_(
+                    lora_sd[f"{prefix}.lora_up.weight"].to(device=device, dtype=mod.lora_up.weight.dtype)
+                )
+        try:
+            return _eval(enable_lora=True)
+        finally:
+            with torch.no_grad():
+                for mod, orig_down, orig_up in saved_weights:
+                    mod.lora_down.weight.copy_(orig_down)
+                    mod.lora_up.weight.copy_(orig_up)
+
+    def _run_validation_snapshot(step_num: int) -> dict[str, float | None]:
+        nonlocal best_step, best_metrics, best_score
+        snap_sd = format_comfyui_lora_state_dict(
+            {k: (m.lora_down.weight, m.lora_up.weight, m.alpha) for k, m in lora_modules.items()},
+            dtype=export_dtype,
+        )
+        val_metrics = _eval_with_export_dtype(snap_sd)
+        for m in lora_modules.values():
+            m.enabled = True
+        if val_eval_windows <= 0:
+            passed = False
+            reasons = ["no held-out validation windows available to evaluate"]
+            score = float("inf")
+        else:
+            passed, reasons, score = _check_dit_lora_regression(before, val_metrics)
+        is_new_best = False
+        if (
+            passed
+            and math.isfinite(score)
+            and (best_score is None or not math.isfinite(best_score) or score < best_score)
+        ):
+            best_score = score
+            best_step = int(step_num)
+            best_metrics = dict(val_metrics)
+            _atomic_save_safetensors(
+                snap_sd,
+                best_ckpt_path,
+                metadata={**lora_export_metadata, "best_step": str(step_num)},
+            )
+            is_new_best = True
+        eval_history.append(
+            {
+                "step": int(step_num),
+                "metrics": _sanitize_json_value(dict(val_metrics)),
+                "passed_regression_gate": bool(passed),
+                "reasons": list(reasons),
+                "score": round(score, 6) if math.isfinite(score) else None,
+                "is_best": bool(is_new_best),
+            }
+        )
+        status_tag = (
+            "NO_VAL"
+            if val_eval_windows <= 0
+            else ("NEW_BEST" if is_new_best else ("OK" if passed else "REGRESSED"))
+        )
+
+        def _fmt_metric(v: float | None) -> str:
+            return "n/a" if v is None else f"{v:.5f}"
+
+        print(
+            f"[dit_lora] eval step {step_num}/{total_steps} [{status_tag}] "
+            f"x0_mse={_fmt_metric(val_metrics.get('val_post_seam_x0_mse'))} "
+            f"vel_l1={_fmt_metric(val_metrics.get('val_cross_seam_velocity_l1'))} "
+            f"rf_mse={_fmt_metric(val_metrics.get('val_rf_velocity_mse'))}",
+            file=sys.stderr,
+            flush=True,
+        )
+        return val_metrics
+
+    last_eval_step = int(eval_history[-1]["step"]) if (eval_history and eval_geom_matches) else 0
+    final_eval: dict[str, float | None] | None = (
+        dict(eval_history[-1]["metrics"]) if (eval_history and eval_geom_matches and last_eval_step == total_steps) else None
+    )
+    steps_done_this_run = 0
+    run_step_elapsed = 0.0
+
+    for step in range(start_step, total_steps + 1):
+        step_t0 = time.monotonic()
         opt.zero_grad()
         use_pair = bool(verified_train_pairs) and (not train_wins or random.random() < pair_prob)
         if use_pair:
@@ -912,36 +1804,94 @@ def train_dit_lora(
         l_photo = F.l1_loss(rgb_hat[:, :, 1:] - rgb_hat[:, :, :-1], rgb_true[:, :, 1:] - rgb_true[:, :, :-1])
 
         loss = l_rf + w_vel * l_vel + w_photo * l_photo
+        l_hf_val: float | None = None
         if w_hf > 0.0:
-            loss = loss + w_hf * _compute_dit_hf_overshoot_loss(x0_hat[:, :, c_tok:], z0[:, :, c_tok:])
+            l_hf = _compute_dit_hf_overshoot_loss(x0_hat[:, :, c_tok:], z0[:, :, c_tok:])
+            loss = loss + w_hf * l_hf
+            l_hf_val = float(l_hf.item())
 
+        step_lr = float(opt.param_groups[0]["lr"])
         loss.backward()
         torch.nn.utils.clip_grad_norm_(trainable_params, float(tr.get("grad_clip_norm", 1.0)))
         opt.step()
         sched.step()
 
-    after = _eval(enable_lora=True)
+        step_dt = max(0.0, time.monotonic() - step_t0)
+        steps_done_this_run += 1
+        run_step_elapsed += step_dt
+        avg_step_sec = run_step_elapsed / steps_done_this_run
+        eta_sec = avg_step_sec * max(0, total_steps - step)
+        hf_part = f" hf={l_hf_val:.5f}" if l_hf_val is not None else ""
+        print(
+            f"[dit_lora] step {step}/{total_steps} "
+            f"loss={float(loss.item()):.5f} rf={float(l_rf.item()):.5f} "
+            f"vel={float(l_vel.item()):.5f} photo={float(l_photo.item()):.5f}{hf_part} "
+            f"lr={step_lr:.2e} dt={step_dt:.2f}s eta={_format_eta(eta_sec)}",
+            file=sys.stderr,
+            flush=True,
+        )
 
-    lora_sd = format_comfyui_lora_state_dict(
-        {k: (m.lora_down.weight, m.lora_up.weight, m.alpha) for k, m in lora_modules.items()},
-        dtype=str(mdl.get("export_dtype", "float16")),
-    )
+        if resolved_eval_every > 0 and step % resolved_eval_every == 0:
+            final_eval = _run_validation_snapshot(step)
+            last_eval_step = step
+
+        if resolved_ckpt_every > 0 and step % resolved_ckpt_every == 0:
+            _, _, saved_steps = _save_dit_lora_checkpoint(
+                checkpoints_dir,
+                recipe=recipe,
+                plan=plan,
+                target_blocks=target_blocks,
+                target_projs=target_projs,
+                rank=rank,
+                alpha=alpha,
+                step=step,
+                total_steps=total_steps,
+                pair_samples_used=pair_samples_used,
+                lora_modules=lora_modules,
+                opt=opt,
+                sched=sched,
+                best_step=best_step,
+                best_metrics=best_metrics,
+                best_score=best_score,
+                eval_history=eval_history,
+                eval_geometry=eval_geometry,
+            )
+
+    if last_eval_step != total_steps or final_eval is None:
+        final_eval = _run_validation_snapshot(total_steps)
+        last_eval_step = total_steps
     out_path = out_dir / recipe.artifact_filename
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    save_file(
-        lora_sd,
-        str(out_path),
-        metadata={
-            "architecture": str(mdl.get("architecture", "MiniMaxH3Model")),
-            "recipe": recipe.name,
-            "rank": str(rank),
-            "blocks": ",".join(map(str, target_blocks)),
-            "objective": str(tr.get("objective", "")),
-            "environment": plan.environment,
-        },
-    )
+    if best_step is not None and best_metrics is not None and best_ckpt_path.is_file():
+        _atomic_copy_file(best_ckpt_path, out_path)
+        after = dict(best_metrics)
+        exported_source = "best"
+    else:
+        lora_sd = format_comfyui_lora_state_dict(
+            {k: (m.lora_down.weight, m.lora_up.weight, m.alpha) for k, m in lora_modules.items()},
+            dtype=export_dtype,
+        )
+        _atomic_save_safetensors(lora_sd, out_path, metadata=lora_export_metadata)
+        after = dict(final_eval)
+        exported_source = "final"
+
+    checkpoint_summary = {
+        "checkpoints_dir": str(checkpoints_dir),
+        "checkpoint_every": resolved_ckpt_every,
+        "eval_every": resolved_eval_every,
+        "resumed_from": resumed_from,
+        "resumed_step": resumed_step,
+        "completed_step": total_steps,
+        "total_steps": total_steps,
+        "saved_steps": saved_steps,
+        "best_step": best_step,
+        "best_checkpoint": str(best_ckpt_path) if (best_step is not None and best_ckpt_path.is_file()) else None,
+        "exported_source": exported_source,
+        "eval_history": eval_history,
+    }
     metrics = {
         "elapsed_sec": round(time.time() - t0, 2),
+        "val_eval_windows": int(val_eval_windows),
         "val_rf_velocity_mse_before": before["val_rf_velocity_mse"],
         "val_rf_velocity_mse_after": after["val_rf_velocity_mse"],
         "val_post_seam_x0_mse_before": before["val_post_seam_x0_mse"],
@@ -953,8 +1903,9 @@ def train_dit_lora(
         "continuation_pair_samples_used": pair_samples_used,
         "rating_weighting_enabled": rating_weighting_enabled,
         "_dataset_summary": dataset_summary,
+        "_checkpoint_summary": checkpoint_summary,
     }
-    for euler_key in ("val_euler_x0_mse", "val_euler_cross_seam_velocity_l1", "val_euler_hf_grad_ratio"):
+    for euler_key in DIT_LORA_EULER_METRIC_KEYS:
         if euler_key in before and euler_key in after:
             metrics[f"{euler_key}_before"] = before[euler_key]
             metrics[f"{euler_key}_after"] = after[euler_key]
@@ -979,6 +1930,28 @@ def build_parser() -> argparse.ArgumentParser:
         action=argparse.BooleanOptionalAction,
         default=None,
         help="Override runtime.block_streaming (--block-streaming / --no-block-streaming)",
+    )
+    parser.add_argument(
+        "--checkpoint-every",
+        type=int,
+        default=None,
+        help="Save resumable DiT LoRA checkpoint every N steps (0 disables; overrides training.checkpoint_every)",
+    )
+    parser.add_argument(
+        "--eval-every",
+        type=int,
+        default=None,
+        help="Run DiT LoRA validation snapshot every N steps (0 disables mid-loop eval; overrides evaluation.eval_every)",
+    )
+    parser.add_argument(
+        "--resume",
+        default=None,
+        help="Resume DiT LoRA training from 'latest' or an explicit checkpoint path under <output_dir>/checkpoints/",
+    )
+    parser.add_argument(
+        "--allow-regression",
+        action="store_true",
+        help="Allow packaging even if post-training validation metrics regress relative to baseline",
     )
     parser.add_argument("--dry-run", action="store_true", help="Resolve config and runtime plan without training")
     parser.add_argument("--package", action="store_true", help="Package output artifact into weights manifest after training")
@@ -1017,6 +1990,9 @@ def main(argv: list[str] | None = None) -> int:
     if not args.dataset:
         raise SystemExit("--dataset is required unless --dry-run is set.")
 
+    if args.resume and recipe.kind != "dit_lora":
+        raise SystemExit(f"--resume is only supported for dit_lora recipes, got kind={recipe.kind!r}.")
+
     seed_everything(plan.seed)
     out_dir = Path(plan.output_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -1038,28 +2014,62 @@ def main(argv: list[str] | None = None) -> int:
             args.dataset,
             out_dir,
             calibrator_path=args.calibrator_path,
+            checkpoint_every=args.checkpoint_every,
+            eval_every=args.eval_every,
+            resume=args.resume,
         )
     else:
         raise ValueError(f"Unsupported recipe kind: {recipe.kind}")
 
     dataset_summary = metrics.pop("_dataset_summary", None)
+    checkpoint_summary = metrics.pop("_checkpoint_summary", None)
+    allow_regression = bool(args.allow_regression or recipe.evaluation.get("allow_regression", False))
+    regression_gate = evaluate_regression_gate(
+        metrics,
+        allow_regression=allow_regression,
+        packaging_requested=bool(args.package),
+    )
+
     results_path = out_dir / f"{recipe.name}_results.json"
-    results = {
-        "recipe": recipe.name,
-        "artifact": str(out_path),
-        "dataset": dataset_summary,
-        "runtime_plan": dataclasses.asdict(plan),
-        "hardware": collect_hardware_telemetry(),
-        "metrics": metrics,
-    }
-    results_path.write_text(json.dumps(results, indent=2) + "\n", encoding="utf-8")
+    results = _sanitize_json_value(
+        {
+            "recipe": recipe.name,
+            "artifact": str(out_path),
+            "dataset": dataset_summary,
+            "runtime_plan": dataclasses.asdict(plan),
+            "hardware": collect_hardware_telemetry(),
+            "metrics": metrics,
+            "checkpoints": checkpoint_summary,
+            "selected_best_step": checkpoint_summary["best_step"] if isinstance(checkpoint_summary, dict) else None,
+            "regression_gate": regression_gate,
+        }
+    )
+    _atomic_write_text(results_path, json.dumps(results, indent=2, allow_nan=False) + "\n")
+
+    if regression_gate["checked"] and not regression_gate["passed"]:
+        reason_text = "; ".join(regression_gate["reasons"])
+        if args.package and not allow_regression:
+            print(
+                f"Error: validation regression detected for {recipe.name!r}; refusing to package {out_path}: "
+                f"{reason_text}. Pass --allow-regression to override.",
+                file=sys.stderr,
+                flush=True,
+            )
+            print(json.dumps(results, indent=2, allow_nan=False))
+            return 1
+        print(
+            f"Warning: validation regression detected for {recipe.name!r}: {reason_text}"
+            + (" (--allow-regression override active)." if allow_regression else "."),
+            file=sys.stderr,
+            flush=True,
+        )
 
     if args.package:
         from tools.training.package import package_artifact
 
-        package_artifact(recipe, out_path, metrics=metrics, copy_to_weights_dir=(recipe.storage == "bundled"))
+        package_artifact(recipe, out_path, metrics=results["metrics"], copy_to_weights_dir=(recipe.storage == "bundled"))
 
-    print(json.dumps(results, indent=2))
+    print(json.dumps(results, indent=2, allow_nan=False))
     return 0
 
 

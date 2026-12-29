@@ -13,6 +13,7 @@ artifact:
   comfyui_loader: LoraLoaderModelOnly
   compatible_nodes:
     - H3C_ContinuationModel
+    - H3C_ClipLoraRouter
 
 base_checkpoints:
   dit: Comfy-Org/MiniMax-H3:diffusion_models/minimax_h3_ref2va_pruned_bf16.safetensors
@@ -60,9 +61,11 @@ training:
   velocity_loss_weight: 0.35
   photometric_loss_weight: 0.25
   hf_overshoot_weight: 0.0
+  checkpoint_every: 16
 
 evaluation:
   eval_sigmas: [0.30, 0.55, 0.75]
   euler_sigmas: [0.75, 0.50, 0.25, 0.0]
   max_eval_windows: 8
   max_eval_windows_16gb: 6
+  eval_every: 16

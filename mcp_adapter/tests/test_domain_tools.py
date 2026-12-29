@@ -158,9 +158,13 @@ class DomainTest(unittest.TestCase):
         self.assertEqual(captured_dataset_body['required_tags'], ['keeper'])
         self.assertEqual(captured_dataset_body['excluded_tags'], ['blurry'])
         self.assertTrue(captured_dataset_body['continuation_only'])
+        self.assertTrue(captured_dataset_body['include_lineage_parents'])
         self.assertEqual(captured_dataset_body['include_kinds'], ['box', 'layer', 'patch'])
         self.assertTrue(captured_dataset_body['include_partial_patches'])
         self.assertEqual(captured_dataset_body['link_mode'], 'hardlink')
+
+        self.tools.h3_export_dataset('p1', continuation_only=True, include_lineage_parents=False)
+        self.assertFalse(captured_dataset_body['include_lineage_parents'])
         with self.assertRaises(StudioError):
             self.tools.h3_export_dataset('   ')
         with self.assertRaises(StudioError):
@@ -207,10 +211,16 @@ class DomainTest(unittest.TestCase):
         self.assertEqual(captured_corpus_bodies[0]['test_fraction'], 0.3)
         self.assertEqual(captured_corpus_bodies[0]['split_seed'], 7)
 
-        folder_ds = self.tools.h3_export_dataset(folder='Curated', min_rating=3)
+        folder_ds = self.tools.h3_export_dataset(folder='Curated', min_rating=3, dry_run=True)
         self.assertTrue(folder_ds['ok'])
         self.assertEqual(captured_corpus_bodies[1]['folder'], 'Curated')
         self.assertEqual(captured_corpus_bodies[1]['min_rating'], 3)
+        self.assertTrue(captured_corpus_bodies[1]['dry_run'])
+        self.assertFalse(captured_corpus_bodies[0]['dry_run'])
+        self.assertFalse(captured_dataset_body['dry_run'])
+
+        self.tools.h3_export_dataset('p1', dry_run=True)
+        self.assertTrue(captured_dataset_body['dry_run'])
 
         self.route('POST', '/h3c/projects/import', {'project': {'id': 'p3', 'title': 'Imp'}})
         imported = self.tools.h3_project_import_json(exported['archive_json'])

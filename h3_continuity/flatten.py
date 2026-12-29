@@ -41,6 +41,7 @@ def resolve_flatten_continuity(
     active,
     *,
     freeze=None,
+    retimed: bool = False,
     switch=None,
     clip_id: str | None = None,
     out_ctx_override: int | None = None,
@@ -79,6 +80,7 @@ def resolve_flatten_continuity(
         valid_ctx
         and int(trim_in or 0) == 0
         and freeze is None
+        and not retimed
         and stacks._patch_origin_frame(base_entry) == 0
         and not frame0_visual_replaced
         and not switch_breaks_video
@@ -203,9 +205,11 @@ def _grid_frames_for(visible_frames: int) -> int:
     return patches.GRID_BASE + GRID_STEP * math.ceil((visible_frames - patches.GRID_BASE) / GRID_STEP)
 
 
-def _apply_flattened_box_state(timeline, index: int, out_played: int) -> None:
+def _apply_flattened_box_state(timeline, index: int, out_played: int, *, out_ctx: int = 0) -> None:
     """Clear clip-edits and legacy layers on `timeline` box `index` and update its flattened length/exact flag."""
     was_tail_trimmed = rules.is_loop_tail_trimmed(timeline, index)
+    was_retimed = stacks._is_retimed(timeline, index)
+    was_imported = rules.is_imported(timeline, index)
     if index < len(getattr(timeline, "patches", [])):
         timeline.patches[index] = []
     if index < len(getattr(timeline, "trim_in", [])):
@@ -220,6 +224,12 @@ def _apply_flattened_box_state(timeline, index: int, out_played: int) -> None:
         timeline.source_box[index] = None
     if index < len(getattr(timeline, "freeze", [])):
         timeline.freeze[index] = None
+    if index < len(getattr(timeline, "speed", [])):
+        timeline.speed[index] = rules.DEFAULT_CLIP_SPEED
+    if index < len(getattr(timeline, "reverse", [])):
+        timeline.reverse[index] = False
+    if index < len(getattr(timeline, "audio_pitch_preserve", [])):
+        timeline.audio_pitch_preserve[index] = True
     if index < len(getattr(timeline, "imported", [])):
         timeline.imported[index] = False
     if index < len(getattr(timeline, "import_name", [])):
@@ -228,13 +238,21 @@ def _apply_flattened_box_state(timeline, index: int, out_played: int) -> None:
     timeline.layers.pop(box.id, None)
     timeline.switches.pop(box.id, None)
     box.frames = int(out_played)
-    if box.loop_to_start and (was_tail_trimmed or (len(timeline.boxes) == 1 and box.frames < 2)):
+    if was_imported and not box.cut and int(out_ctx) == 0:
+        box.cut = True
+    if box.loop_to_start and (was_tail_trimmed or was_retimed or (len(timeline.boxes) == 1 and box.frames < 2)):
         box.loop_to_start = False
     fresh = rules.is_fresh(timeline, index)
     exact_flag = box.frames != rules.snap_frames(box.frames, fresh)
     if len(timeline.exact) < len(timeline.boxes):
         timeline.exact.extend([False] * (len(timeline.boxes) - len(timeline.exact)))
     timeline.exact[index] = exact_flag
+    cur_max = getattr(timeline, "max_frames", rules.MAX_FRAMES)
+    required = _grid_frames_for(max(0, int(out_ctx)) + box.frames)
+    if required > cur_max:
+        timeline.max_frames = min(rules.LONG_MAX_FRAMES, max(cur_max, required))
+    if hasattr(timeline, "clear_cache"):
+        timeline.clear_cache()
 
 
 MAX_GPU_FLATTEN_FRAMES = rules.LONG_MAX_FRAMES
@@ -263,6 +281,7 @@ def build_gpu_flatten_plan(folder: str, timeline, manifest: dict, index: int, *,
             trim_in,
             active,
             freeze=stacks._box_freeze(timeline, index),
+            retimed=stacks._is_retimed(timeline, index),
             switch=stacks._switch(timeline, index, None),
             clip_id=box.id,
             require_base_latents=True,
@@ -575,6 +594,7 @@ def flatten_instant_cpu(
             trim_in,
             active,
             freeze=stacks._box_freeze(timeline, index),
+            retimed=stacks._is_retimed(timeline, index),
             switch=stacks._switch(timeline, index, None),
             clip_id=box.id,
             out_ctx_override=out_ctx,
@@ -650,7 +670,7 @@ def flatten_instant_cpu(
             else:
                 eff_context = 39
             parsed_after = copy.deepcopy(timeline)
-            _apply_flattened_box_state(parsed_after, index, out_played)
+            _apply_flattened_box_state(parsed_after, index, out_played, out_ctx=out_ctx)
             fresh_after = rules.is_fresh(parsed_after, index)
             slots_after = rules.box_slots(parsed_after, index, eff_context)
             flat_layout = rules.layout_key(parsed_after, index, eff_context)
@@ -725,7 +745,7 @@ def flatten_instant_cpu(
                 os.remove(staged_overlap)
 
     # Clear non-destructive edits and update length/exact on the parsed timeline object so callers observe the flattened state.
-    _apply_flattened_box_state(timeline, index, out_played)
+    _apply_flattened_box_state(timeline, index, out_played, out_ctx=out_ctx)
 
     return {
         "ok": True,

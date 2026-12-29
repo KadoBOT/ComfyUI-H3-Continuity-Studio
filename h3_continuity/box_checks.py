@@ -299,6 +299,7 @@ def stale_continuation_problem(folder, parsed, index, entry, entries_by_index, *
                 has_layers = bool(prev_box in parsed.layers and parsed.layers[prev_box])
                 start_l = int(previous.get("context_frames") or 0) + trim_end - context
                 if (not has_tail_p and not has_layers and stacks._box_freeze(parsed, prev_idx) is None
+                        and not stacks._is_retimed(parsed, prev_idx)
                         and start_l >= 0 and start_l % timing.GRID_STEP == 0):
                     prev_start_tok = (start_l // timing.GRID_STEP) * 5
                 else:

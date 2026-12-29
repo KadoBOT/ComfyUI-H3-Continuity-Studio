@@ -1,7 +1,8 @@
 // Shared controls; the linked Timeline owns the saved reference selection.
 import { setAccessibleLabel } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { decorateIcon, icon } from './h3c_icons.mjs?v=e91c97b6efd3';
-import { ensureThemeStyle } from './h3c_theme.mjs?v=7372258896e8';
+import { ensureThemeStyle } from './h3c_theme.mjs?v=ef6afd558258';
+import { CACHED_REF_COPY } from './h3c_copy.mjs?v=d89bc6b31170';
 
 const CSS = `
 .h3cr-switches { min-width:0; padding:8px; border:1px solid var(--border-color,#343a46); border-radius:6px; }
@@ -58,7 +59,7 @@ const CSS = `
 }
 `;
 
-export function fillReferenceSwitches(root, refs, disabled, changed, {replace, restore, preview: showPreview, clearDescriptions, replacementProblem} = {}) {
+export function fillReferenceSwitches(root, refs, disabled, changed, {replace, restore, preview: showPreview, clearDescriptions, replacementProblem, revealReferences} = {}) {
   const element = (tag, text) => { const node = document.createElement(tag); if (text) node.textContent = text; return node; };
   ensureThemeStyle();
   if (!document.getElementById?.('h3cr-style')) {
@@ -74,7 +75,20 @@ export function fillReferenceSwitches(root, refs, disabled, changed, {replace, r
   }
   if (!unique.length) {
     const hint = element('p', 'Connect references to the linked Timeline to enable or disable them here.');
-    hint.className = 'h3cr-hint'; root.append(hint); return;
+    hint.className = 'h3cr-hint';
+    root.append(hint);
+    if (typeof revealReferences === 'function') {
+      const actions = element('div');
+      actions.className = 'h3cr-actions';
+      const revealBtn = element('button', 'Reveal references socket');
+      revealBtn.type = 'button';
+      revealBtn.className = 'h3ct-button h3cr-reveal-socket';
+      revealBtn.title = 'Close Studio, expose the hidden images socket on H3C_Timeline, and center the canvas on it';
+      revealBtn.addEventListener('click', () => revealReferences());
+      actions.append(revealBtn);
+      root.append(actions);
+    }
+    return;
   }
   const groups = {};
   for (const name of ['enabled', 'disabled']) {
@@ -88,11 +102,11 @@ export function fillReferenceSwitches(root, refs, disabled, changed, {replace, r
   }
   for (const ref of unique) {
     const card = element('div'); card.className = 'h3cr-card'; card.dataset.name = ref.name;
-    card.title = `@${ref.name} · ${ref.refmod ? 'RefMod · ' : ''}${ref.title || ref.name}`;
+    card.title = `@${ref.name} · ${ref.refmod ? `${CACHED_REF_COPY.cardTitlePrefix} · ` : ''}${ref.title || ref.name}`;
     const media = element('div'); media.className = 'h3cr-media';
     const preview = element('button'); preview.type = 'button'; preview.className = 'h3cr-preview';
     preview.addEventListener('click', () => showPreview?.(ref));
-    const kindText = ref.refmod ? 'RefMod' : ref.name.startsWith('video_audio') ? 'Video soundtrack'
+    const kindText = ref.refmod ? CACHED_REF_COPY.cardKindLabel : ref.name.startsWith('video_audio') ? 'Video soundtrack'
       : ref.name.startsWith('video') ? 'Video' : ref.name.startsWith('audio') ? 'Audio' : 'Image';
     const kindGlyph = ref.name.startsWith('audio') || ref.name.startsWith('video_audio') ? 'audio'
       : ref.name.startsWith('video') ? 'play' : 'image';

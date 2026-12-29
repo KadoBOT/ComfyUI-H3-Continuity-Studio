@@ -1,14 +1,14 @@
 // Descript-style Interactive Transcript & Paper-Edit Panel for H3 Continuity Studio.
 // Pure client-side DOM over existing `timed_text` / `text_lanes`, `TimelineEditor`, and `h3c_timed_text.mjs`.
-import * as model from './h3c_timeline_model.mjs?v=37e9f2a32c46';
-import * as tracks from './h3c_tracks.mjs?v=2beaad31d4e1';
+import * as model from './h3c_timeline_model.mjs?v=f6af5268073f';
+import * as tracks from './h3c_tracks.mjs?v=12ff6c1e738c';
 import {
   conformTimedText,
   formatSrt,
   formatVtt,
   textClock,
   validateTimedText,
-} from './h3c_timed_text.mjs?v=c3a920878865';
+} from './h3c_timed_text.mjs?v=acd905fbb1e5';
 import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 
 const STYLE_ID = 'h3c-transcript-panel-style';

@@ -1,6 +1,8 @@
 // Zero-GPU AI Rough-Cut Pacing Analyzer, Dead-Air / Frozen-Seam Trim Advisor & 1-Click Undoable Tighten Engine.
 // Pure rules aligned 1:1 with `h3_continuity/pacing_rough_cut.py`; zero top-level DOM side effects.
-import * as model from './h3c_timeline_model.mjs?v=37e9f2a32c46';
+import { ensureThemeStyle } from './h3c_theme.mjs?v=ef6afd558258';
+import { createModalFocusManager } from './h3c_focus_trap.mjs?v=b350e23a78be';
+import * as model from './h3c_timeline_model.mjs?v=f6af5268073f';
 import { icon } from './h3c_icons.mjs?v=e91c97b6efd3';
 
 export const STYLE_ID = 'h3c-rough-cut-advisor-style';
@@ -1767,6 +1769,7 @@ function svgEl(tag, attrs = {}) {
 }
 
 function ensureStyle() {
+  ensureThemeStyle();
   if (typeof document === 'undefined' || !document.head) return;
   if (document.getElementById?.(STYLE_ID)) return;
   const style = el('style');
@@ -1969,7 +1972,7 @@ export function openRoughCutAdvisorModal({
 
   const restoreFocus = opener ?? (typeof document !== 'undefined' ? document.activeElement : null);
   const titleId = `h3crc-title-${++dialogSeq}`;
-  const dialog = el('dialog', 'h3crc-dialog');
+  const dialog = el('dialog', 'h3c-dialog h3crc-dialog');
   dialog.setAttribute('aria-labelledby', titleId);
   dialog.setAttribute('closedby', 'any');
   dialog.tabIndex = -1;
@@ -2349,6 +2352,11 @@ export function openRoughCutAdvisorModal({
 
   return new Promise((resolve) => {
     let settled = false;
+    const focusManager = createModalFocusManager({
+      container: dialog,
+      initialFocus: () => (applyBtn.disabled ? cancelBtn : applyBtn),
+      restoreFocus: false,
+    });
     const winTarget = typeof globalThis.window !== 'undefined' && globalThis.window && globalThis.window !== document
       ? globalThis.window
       : null;
@@ -2357,6 +2365,7 @@ export function openRoughCutAdvisorModal({
     const finish = (result) => {
       if (settled) return;
       settled = true;
+      focusManager.deactivate({ restoreFocus: false });
       stopInlineAudition();
       winTarget?.removeEventListener?.('keydown', onCaptureKeyDown, true);
       docTarget?.removeEventListener?.('keydown', onCaptureKeyDown, true);
@@ -2487,6 +2496,7 @@ export function openRoughCutAdvisorModal({
     } else {
       dialog.open = true;
     }
+    focusManager.activate({ focus: false });
     onOpen?.(() => finish({ action: 'cancel' }));
     (applyBtn.disabled ? cancelBtn : applyBtn).focus?.();
   });

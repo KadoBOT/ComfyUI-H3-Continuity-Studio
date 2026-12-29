@@ -67,6 +67,12 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Export continuing segments only (requires carried_from or context_frames > 0).",
     )
     parser.add_argument(
+        "--include-lineage-parents",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Automatically include missing immediate carried_from parent clips as context-only records for continuation pairs (default: enabled).",
+    )
+    parser.add_argument(
         "--include-kind",
         dest="include_kinds",
         action="append",
@@ -88,6 +94,11 @@ def _build_parser() -> argparse.ArgumentParser:
         help="How to place media/latent files in the bundle (default: hardlink with copy fallback).",
     )
     parser.add_argument("--overwrite", action="store_true", help="Replace an existing non-empty destination directory.")
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Preview matched counts, splits, and skip reasons without writing any files.",
+    )
     parser.add_argument(
         "--test-fraction",
         type=float,
@@ -132,12 +143,14 @@ def main(argv: list[str] | None = None) -> int:
                     excluded_tags=args.excluded_tags,
                     active_only=args.active_only,
                     continuation_only=args.continuation_only,
+                    include_lineage_parents=args.include_lineage_parents,
                     include_kinds=args.include_kinds,
                     include_partial_patches=args.include_partial_patches,
                     include_video=not args.no_video,
                     include_overlap=not args.no_overlap,
                     link_mode=args.link_mode,
                     overwrite=args.overwrite,
+                    dry_run=args.dry_run,
                 )
             else:
                 result = dataset_export.export_corpus_dataset(
@@ -150,17 +163,19 @@ def main(argv: list[str] | None = None) -> int:
                     excluded_tags=args.excluded_tags,
                     active_only=args.active_only,
                     continuation_only=args.continuation_only,
+                    include_lineage_parents=args.include_lineage_parents,
                     include_kinds=args.include_kinds,
                     include_partial_patches=args.include_partial_patches,
                     include_video=not args.no_video,
                     include_overlap=not args.no_overlap,
                     link_mode=args.link_mode,
                     overwrite=args.overwrite,
+                    dry_run=args.dry_run,
                     test_fraction=args.test_fraction,
                     split_seed=args.split_seed,
                 )
         else:
-            if not args.output_dir:
+            if not args.output_dir and not args.dry_run:
                 raise ValueError("--output is required when using --sequence-dir.")
             seq_dirs = list(args.sequence_dirs or [])
             if len(seq_dirs) == 1:
@@ -199,12 +214,14 @@ def main(argv: list[str] | None = None) -> int:
                     excluded_tags=args.excluded_tags,
                     active_only=args.active_only,
                     continuation_only=args.continuation_only,
+                    include_lineage_parents=args.include_lineage_parents,
                     include_kinds=args.include_kinds,
                     include_partial_patches=args.include_partial_patches,
                     include_video=not args.no_video,
                     include_overlap=not args.no_overlap,
                     link_mode=args.link_mode,
                     overwrite=args.overwrite,
+                    dry_run=args.dry_run,
                 )
             else:
                 if args.project_json or args.timeline_json:
@@ -219,12 +236,14 @@ def main(argv: list[str] | None = None) -> int:
                     excluded_tags=args.excluded_tags,
                     active_only=args.active_only,
                     continuation_only=args.continuation_only,
+                    include_lineage_parents=args.include_lineage_parents,
                     include_kinds=args.include_kinds,
                     include_partial_patches=args.include_partial_patches,
                     include_video=not args.no_video,
                     include_overlap=not args.no_overlap,
                     link_mode=args.link_mode,
                     overwrite=args.overwrite,
+                    dry_run=args.dry_run,
                     test_fraction=args.test_fraction,
                     split_seed=args.split_seed,
                 )

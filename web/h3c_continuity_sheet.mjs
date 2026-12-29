@@ -1,10 +1,12 @@
 // Multi-scene visual continuity contact sheet, pinned scene-root drift comparison rail,
 // and self-contained printable HTML/PDF storyboard & continuity audit report.
 // Plain DOM without ComfyUI imports or innerHTML so Node tests run directly with fake_dom.mjs.
-import * as model from './h3c_timeline_model.mjs?v=37e9f2a32c46';
-import * as tracks from './h3c_tracks.mjs?v=2beaad31d4e1';
+import { ensureThemeStyle } from './h3c_theme.mjs?v=ef6afd558258';
+import { createModalFocusManager } from './h3c_focus_trap.mjs?v=b350e23a78be';
+import * as model from './h3c_timeline_model.mjs?v=f6af5268073f';
+import * as tracks from './h3c_tracks.mjs?v=12ff6c1e738c';
 import { promptSections, promptShots } from './h3c_prompt_sections.mjs?v=1f35473e5668';
-import { endpointGuide, endpointReference } from './h3c_shot_preview.mjs?v=37e9f2a32c46';
+import { endpointGuide, endpointReference } from './h3c_shot_preview.mjs?v=f6af5268073f';
 
 export const STYLE_ID = 'h3c-continuity-sheet-style';
 export const FILTER_MODES = ['all', 'flagged', 'current_scene'];
@@ -282,6 +284,7 @@ function el(tag, className, text) {
 }
 
 export function injectContinuitySheetStyle() {
+  ensureThemeStyle();
   if (typeof document === 'undefined' || !document.head) return;
   if (document.getElementById?.(STYLE_ID)) return;
   const style = el('style');
@@ -1390,7 +1393,9 @@ function handleGlobalCaptureKeydown(event) {
   }
 }
 
-function ensureGlobalCaptureGuards(extraTargets = []) {
+function attachCaptureGuards(extraTargets = []) {
+  const attached = [];
+  const seen = new Set();
   const candidates = [];
   if (typeof window !== 'undefined' && typeof window?.addEventListener === 'function') {
     candidates.push(window);
@@ -1402,14 +1407,20 @@ function ensureGlobalCaptureGuards(extraTargets = []) {
     if (target && typeof target.addEventListener === 'function') candidates.push(target);
   }
   for (const target of candidates) {
-    if (boundCaptureTargets.has(target)) continue;
-    boundCaptureTargets.add(target);
+    if (seen.has(target)) continue;
+    seen.add(target);
     target.addEventListener('keydown', handleGlobalCaptureKeydown, true);
+    attached.push(target);
   }
+  return attached;
 }
 
-// Bind module-load capture guards immediately so we register on window/document ahead of Studio singleton creation.
-ensureGlobalCaptureGuards();
+function detachCaptureGuards(targets) {
+  if (!Array.isArray(targets)) return;
+  for (const target of targets) {
+    target?.removeEventListener?.('keydown', handleGlobalCaptureKeydown, true);
+  }
+}
 
 function buildThumbDom(thumb, altText, { compact = false } = {}) {
   const box = el('div', 'h3ccs-thumb-box');
@@ -1446,8 +1457,8 @@ export class ContinuitySheetModal {
     this.opener = null;
     this.lastModel = null;
     this.dialog = null;
-
-    ensureGlobalCaptureGuards();
+    this._captureTargets = [];
+    this._focusManager = null;
   }
 
   _ensureDialog() {
@@ -1456,7 +1467,7 @@ export class ContinuitySheetModal {
 
     dialogSeq += 1;
     const titleId = `h3ccs-title-${dialogSeq}`;
-    const dialog = el('dialog', 'h3ccs-dialog');
+    const dialog = el('dialog', 'h3c-dialog h3ccs-dialog');
     dialog.tabIndex = -1;
     dialog.setAttribute('aria-modal', 'true');
     dialog.setAttribute('aria-labelledby', titleId);
@@ -1579,7 +1590,8 @@ export class ContinuitySheetModal {
     activeOpenSheet = this;
 
     const studioRoot = this.editor?.root?.closest?.('.h3cx-studio') ?? null;
-    ensureGlobalCaptureGuards(studioRoot ? [studioRoot] : []);
+    detachCaptureGuards(this._captureTargets);
+    this._captureTargets = attachCaptureGuards(studioRoot ? [studioRoot] : []);
 
     const mountTarget = (typeof document !== 'undefined' && document.body)
       ?? studioRoot
@@ -1603,6 +1615,14 @@ export class ContinuitySheetModal {
       dialog.open = true;
     }
     dialog.setAttribute('open', '');
+    if (!this._focusManager) {
+      this._focusManager = createModalFocusManager({
+        container: () => this.dialog,
+        initialFocus: () => this.closeBtn,
+        restoreFocus: false,
+      });
+    }
+    this._focusManager.activate({ container: dialog, initialFocus: this.closeBtn, focus: false });
     this.closeBtn?.focus?.({ preventScroll: true });
     return dialog;
   }
@@ -1611,6 +1631,9 @@ export class ContinuitySheetModal {
     const wasOpen = this.isOpen || Boolean(this.dialog?.open);
     this.isOpen = false;
     if (activeOpenSheet === this) activeOpenSheet = null;
+    detachCaptureGuards(this._captureTargets);
+    this._captureTargets = [];
+    this._focusManager?.deactivate({ restoreFocus: false });
 
     if (this.dialog) {
       this.dialog.removeAttribute?.('open');

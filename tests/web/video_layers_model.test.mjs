@@ -194,6 +194,27 @@ test('continueAfterStack names the follower', () => {
   assert.equal(layers.continueAfterStack(s, 1), '');
 });
 
+test('continueAfterStack resolves adjacent same-track follower in multi-track timelines', () => {
+  const s = model.parseState(JSON.stringify({
+    version: 1,
+    requires: ['timeline-tracks-1', 'video-layers-1'],
+    tracks: [
+      { id: 'v1', type: 'video', name: 'Video 1' },
+      { id: 'v2', type: 'video', name: 'Video 2' },
+    ],
+    boxes: [
+      { ...shot02().boxes[0], id: 'v1_a', track: 'v1', start: 0, frames: 90, cut: true },
+      { id: 'v2_a', track: 'v2', start: 0, frames: 90, prompt: '', seed: 1, cut: true, first: '', last: '' },
+      { id: 'v1_b', track: 'v1', start: 90, frames: 68, prompt: '', seed: 2, cut: false, first: '', last: '' },
+    ],
+  }));
+  assert.equal(layers.continueAfterStack(s, 0),
+    'Clip 3 continues from clip 1. With several videos in clip 1, clip 3 must start with a Cut. Change it?');
+  // Leaving a gap on v1 breaks adjacency so v1_b is no longer a continuing follower.
+  s.boxes[2].start = 100;
+  assert.equal(layers.continueAfterStack(s, 0), '');
+});
+
 test('duplicate gives the copy new layer ids and a Cut', () => {
   const s = model.parseState(JSON.stringify(shot02()));
   s.boxes[0].switch.sound = 'b2v1';

@@ -11,6 +11,7 @@ import math
 import os
 import secrets
 import sys
+import threading
 import time
 import uuid
 from typing import Any, Callable
@@ -571,7 +572,8 @@ def _max_frames(state: dict[str, Any]) -> int:
 
 def _visible_length_raw(box: dict[str, Any]) -> int:
     freeze = box.get("freeze")
-    if isinstance(freeze, dict) and _is_int(freeze.get("frames")):
+    is_freeze = isinstance(freeze, dict) and _is_int(freeze.get("frames"))
+    if is_freeze:
         rendered = freeze["frames"]
     else:
         raw_frames = box.get("frames")
@@ -580,7 +582,15 @@ def _visible_length_raw(box: dict[str, Any]) -> int:
     t_in = trim_in if _is_int(trim_in) and trim_in > 0 else 0
     trim_out = box.get("trim_out")
     t_out = min(rendered, trim_out) if _is_int(trim_out) else rendered
-    return max(0, t_out - t_in)
+    trimmed = max(0, t_out - t_in)
+    if is_freeze or trimmed <= 0:
+        return trimmed
+    speed = box.get("speed")
+    if _is_finite_number(speed) and rules.MIN_CLIP_SPEED <= float(speed) <= rules.MAX_CLIP_SPEED:
+        spd = float(speed)
+        if abs(spd - rules.DEFAULT_CLIP_SPEED) > 1e-6:
+            return rules.retimed_frames(trimmed, spd)
+    return trimmed
 
 
 def _tracks_previous_index(state: dict[str, Any], index: int, *, adjacent: bool = True) -> int | None:
@@ -692,6 +702,13 @@ def _has_renderable_clip_edits(state: dict[str, Any], index: int) -> bool:
     audio_source_take = box.get("audio_source_take")
     if isinstance(audio_source_take, str) and audio_source_take.strip():
         return True
+    speed = box.get("speed")
+    if _is_finite_number(speed) and abs(float(speed) - rules.DEFAULT_CLIP_SPEED) > 1e-6:
+        return True
+    if box.get("reverse") is True:
+        return True
+    if box.get("audio_pitch_preserve") is False:
+        return True
     rendered = _rendered_frames(state, index)
     trim_in = box.get("trim_in")
     trim_out = box.get("trim_out")
@@ -791,11 +808,24 @@ def _commit_clip_edits_for_render(state: dict[str, Any], index: int, context: in
     trim_out = box.get("trim_out")
     t_in = trim_in if _is_int(trim_in) and trim_in > 0 else 0
     t_out = min(rendered, trim_out) if _is_int(trim_out) else rendered
-    visible = max(1, t_out - t_in)
+    trimmed = max(1, t_out - t_in)
+    is_freeze = bool(box.get("freeze"))
+    raw_speed = box.get("speed")
+    speed = (
+        float(raw_speed)
+        if (not is_freeze and _is_finite_number(raw_speed) and rules.MIN_CLIP_SPEED <= float(raw_speed) <= rules.MAX_CLIP_SPEED)
+        else rules.DEFAULT_CLIP_SPEED
+    )
+    is_retimed = (not is_freeze) and (
+        abs(speed - rules.DEFAULT_CLIP_SPEED) > 1e-6
+        or box.get("reverse") is True
+        or box.get("audio_pitch_preserve") is False
+    )
+    visible = max(1, trimmed if is_freeze else rules.retimed_frames(trimmed, speed))
     fresh = _is_fresh(state, index)
     most = _max_frames(state)
     was_imported = box.get("imported") is True
-    was_trimmed = t_in > 0 or t_out < rendered or bool(box.get("freeze"))
+    was_trimmed = t_in > 0 or t_out < rendered or is_freeze or is_retimed
     following = _tracks_following_index(state, index)
     has_continuing_follower = following is not None and not _is_fresh(state, following)
 
@@ -815,7 +845,19 @@ def _commit_clip_edits_for_render(state: dict[str, Any], index: int, context: in
         box.pop("exact", None)
 
     box["frames"] = next_frames
-    for key in ("trim_in", "trim_out", "source_take", "audio_source_take", "source_box", "freeze", "imported", "import_name"):
+    for key in (
+        "trim_in",
+        "trim_out",
+        "source_take",
+        "audio_source_take",
+        "source_box",
+        "freeze",
+        "imported",
+        "import_name",
+        "speed",
+        "reverse",
+        "audio_pitch_preserve",
+    ):
         box.pop(key, None)
     if was_trimmed or next_frames != rendered:
         _rebase_after_length_change(box, t_in, next_frames, fresh)
@@ -927,7 +969,19 @@ def prepare_batch_step(
                 set_fields["exact"] = box["exact"]
             else:
                 delete_fields.append("exact")
-            for key in ("trim_in", "trim_out", "source_take", "audio_source_take", "source_box", "freeze", "imported", "import_name"):
+            for key in (
+                "trim_in",
+                "trim_out",
+                "source_take",
+                "audio_source_take",
+                "source_box",
+                "freeze",
+                "imported",
+                "import_name",
+                "speed",
+                "reverse",
+                "audio_pitch_preserve",
+            ):
                 delete_fields.append(key)
             for key in ("patches", "previews", "plate_changes"):
                 if key in before_box and box.get(key) != before_box.get(key):
@@ -1208,6 +1262,7 @@ _SETTING_KEYS = (
     "ref_image_size",
     "audio_context_frames",
     "pin_target_audio",
+    "trigger_words",
 )
 
 
@@ -1401,6 +1456,77 @@ def _resolve_context_frames(prompt: dict[str, Any], timeline_node: str) -> int:
     if _is_int(resolved) and resolved >= 0:
         return resolved
     return 39
+
+
+def _resolve_chain_settings(
+    graph_json: Any,
+    timeline_node: str,
+    *,
+    fallback_context_frames: Any = None,
+) -> dict[str, Any]:
+    """Resolve persisted H3C_Timeline chain settings from graph_json using timeline_prepare.scalar."""
+    from . import timeline_prepare
+
+    graph = _decode_json(graph_json, {})
+    prompt = graph.get("prompt") if isinstance(graph, dict) else None
+    if not isinstance(prompt, dict):
+        prompt = {}
+    node_entry = prompt.get(str(timeline_node)) if timeline_node else None
+    raw_inputs = node_entry.get("inputs") if isinstance(node_entry, dict) else None
+    inputs = raw_inputs if isinstance(raw_inputs, dict) else {}
+
+    settings: dict[str, Any] = {}
+    for key in _SETTING_KEYS:
+        if key not in inputs:
+            continue
+        raw_val = inputs[key]
+        if raw_val is None:
+            if key == "audio_context_frames":
+                settings["audio_context_frames"] = None
+            continue
+        try:
+            resolved, _ = timeline_prepare.scalar(raw_val, prompt, "settings." + key)
+        except (ValueError, TypeError, KeyError, AttributeError):
+            if key == "audio_context_frames":
+                settings["audio_context_frames"] = None
+            continue
+        if resolved is None:
+            if key == "audio_context_frames":
+                settings["audio_context_frames"] = None
+            continue
+        settings[key] = resolved
+
+    if "audio_context_frames" in settings and settings["audio_context_frames"] is not None:
+        acf = settings["audio_context_frames"]
+        if isinstance(acf, str):
+            acf_s = acf.strip()
+            if acf_s.isascii() and acf_s.isdigit():
+                acf = int(acf_s)
+        if _is_int(acf) and acf >= 0:
+            settings["audio_context_frames"] = acf
+        else:
+            settings["audio_context_frames"] = None
+
+    if "context_frames" in settings:
+        ctx = settings["context_frames"]
+        if isinstance(ctx, str):
+            ctx_s = ctx.strip()
+            if ctx_s.isascii() and ctx_s.isdigit():
+                ctx = int(ctx_s)
+        if _is_int(ctx) and ctx >= 0:
+            settings["context_frames"] = ctx
+        else:
+            settings.pop("context_frames", None)
+
+    if "context_frames" not in settings:
+        fallback_ctx = fallback_context_frames
+        if isinstance(fallback_ctx, str):
+            fallback_s = fallback_ctx.strip()
+            if fallback_s.isascii() and fallback_s.isdigit():
+                fallback_ctx = int(fallback_s)
+        settings["context_frames"] = fallback_ctx if _is_int(fallback_ctx) and fallback_ctx >= 0 else 39
+
+    return settings
 
 
 def _normalize_create_payload(body: dict[str, Any]) -> dict[str, Any]:
@@ -1890,7 +2016,7 @@ class StudioBatchRunner:
             tuple[str, int, str], tuple[dict[str, Any], dict[str, Any] | None]
         ] = {}
         self._submit_errors: dict[tuple[str, int, str], str] = {}
-        self._bg_tasks: set[asyncio.Task] = set()
+        self._draft_tasks: dict[str, set[tuple[asyncio.Task, threading.Event]]] = {}
 
     def _drop_uncommitted_mutations(self, batch_id: str) -> None:
         for key in [k for k in self._uncommitted_step_mutations if k[0] == batch_id]:
@@ -1928,6 +2054,47 @@ class StudioBatchRunner:
                 batch["sequence"],
             )
 
+    def _cancel_draft_tasks(self, sequence: str) -> list[asyncio.Task]:
+        """Signal cancellation on all active draft build tasks for `sequence`.
+
+        Leaves active entries in `self._draft_tasks` until each `task.done()`
+        completes so concurrent `resume_batch`, `create_batch`,
+        `_schedule_draft_video_build`, or `close()` calls still observe and
+        await every in-flight worker thread even if an unstarted successor task
+        is cancelled before its first event-loop step.
+        """
+        if not sequence:
+            return []
+        entries = self._draft_tasks.get(sequence)
+        if not entries:
+            return []
+        active: list[asyncio.Task] = []
+        for entry in list(entries):
+            task, cancel_event = entry
+            cancel_event.set()
+            if task.done():
+                entries.discard(entry)
+            else:
+                task.cancel()
+                active.append(task)
+        if not entries:
+            self._draft_tasks.pop(sequence, None)
+        return active
+
+    @staticmethod
+    async def _await_draft_tasks_shielded(tasks: list[asyncio.Task]) -> None:
+        """Await all `tasks` via `asyncio.shield` until done without forwarding cancellation."""
+        for task in tasks:
+            while not task.done():
+                try:
+                    await asyncio.shield(task)
+                except asyncio.CancelledError:
+                    if task.done():
+                        break
+                    raise
+                except Exception:
+                    break
+
     def _schedule_draft_video_build(
         self,
         batch: dict[str, Any],
@@ -1943,23 +2110,39 @@ class StudioBatchRunner:
             return
         base_timeline = _decode_json(batch.get("base_timeline_json"), None)
         project_id = str(batch.get("project_id") or "").strip()
-        raw_ctx = batch.get("context_frames")
-        context_frames = int(raw_ctx) if raw_ctx is not None else 39
+        settings = _resolve_chain_settings(
+            batch.get("graph_json"),
+            str(batch.get("timeline_node") or ""),
+            fallback_context_frames=batch.get("context_frames"),
+        )
         try:
             loop = asyncio.get_running_loop()
         except RuntimeError:
             return
+        prev_tasks = self._cancel_draft_tasks(sequence)
+        cancel_event = threading.Event()
         task = loop.create_task(
             self._run_draft_video_build(
                 sequence=sequence,
                 project_id=project_id,
                 base_timeline=copy.deepcopy(base_timeline) if isinstance(base_timeline, dict) else None,
-                context_frames=context_frames,
+                settings=settings,
+                cancel_event=cancel_event,
+                prev_tasks=prev_tasks,
             ),
             name=f"h3c-draft-video-{batch.get('id', 'batch')}",
         )
-        self._bg_tasks.add(task)
-        task.add_done_callback(self._bg_tasks.discard)
+        entry = (task, cancel_event)
+        self._draft_tasks.setdefault(sequence, set()).add(entry)
+
+        def _cleanup(_done_task: asyncio.Task) -> None:
+            entries = self._draft_tasks.get(sequence)
+            if entries is not None:
+                entries.discard(entry)
+                if not entries:
+                    self._draft_tasks.pop(sequence, None)
+
+        task.add_done_callback(_cleanup)
 
     async def _run_draft_video_build(
         self,
@@ -1967,16 +2150,33 @@ class StudioBatchRunner:
         sequence: str,
         project_id: str,
         base_timeline: dict[str, Any] | None,
-        context_frames: int,
+        settings: dict[str, Any],
+        cancel_event: threading.Event,
+        prev_tasks: list[asyncio.Task] | None = None,
     ) -> None:
         """Run timeline_node.request_video_build(quality='draft') outside runner and sequence locks."""
+        from . import takes, timeline_node
+
         try:
-            if self._closing:
+            if prev_tasks:
+                cur_task = asyncio.current_task()
+                for prev_task in prev_tasks:
+                    while not prev_task.done():
+                        try:
+                            await asyncio.shield(prev_task)
+                        except asyncio.CancelledError:
+                            if not prev_task.done() or (cur_task is not None and cur_task.cancelling() > 0):
+                                cancel_event.set()
+                            if prev_task.done():
+                                break
+                        except Exception:
+                            break
+            if self._closing or cancel_event.is_set():
                 return
             timeline_doc = base_timeline
             if project_id:
                 latest = await asyncio.to_thread(project_store.load_current, project_id)
-                if self._closing:
+                if self._closing or cancel_event.is_set():
                     return
                 if (
                     latest is not None
@@ -1984,23 +2184,52 @@ class StudioBatchRunner:
                     and isinstance(latest.get("timeline"), dict)
                 ):
                     timeline_doc = latest["timeline"]
-            if self._closing or not isinstance(timeline_doc, dict) or not timeline_doc.get("boxes"):
+            if (
+                self._closing
+                or cancel_event.is_set()
+                or not isinstance(timeline_doc, dict)
+                or not timeline_doc.get("boxes")
+            ):
                 return
             body = {
                 "name": sequence,
                 "timeline": _encode_json(timeline_doc),
-                "settings": {"context_frames": context_frames},
+                "settings": dict(settings),
                 "quality": "draft",
             }
-            from . import timeline_node
 
-            result = await asyncio.to_thread(timeline_node.request_video_build, body)
+            thread_future = asyncio.ensure_future(
+                asyncio.to_thread(
+                    timeline_node.request_video_build,
+                    body,
+                    cancelled=cancel_event,
+                )
+            )
+            cancelled_exc: asyncio.CancelledError | None = None
+            while not thread_future.done():
+                try:
+                    await asyncio.shield(thread_future)
+                except asyncio.CancelledError as exc:
+                    cancel_event.set()
+                    cancelled_exc = exc
+                except Exception:
+                    if cancelled_exc is not None:
+                        break
+                    raise
+            if cancelled_exc is not None:
+                if not thread_future.cancelled():
+                    thread_future.exception()
+                raise cancelled_exc
+            result = thread_future.result()
             if isinstance(result, dict) and not result.get("ok"):
                 logger.debug(
                     "studio_batches: background draft video build for %r returned error: %s",
                     sequence,
                     result.get("error"),
                 )
+        except (asyncio.CancelledError, takes.RequestCancelled):
+            cancel_event.set()
+            return
         except Exception:
             logger.debug(
                 "studio_batches: background draft video build failed for %r",
@@ -2478,11 +2707,22 @@ class StudioBatchRunner:
                 await task
             except asyncio.CancelledError:
                 pass
-        bg_tasks = [bg for bg in list(self._bg_tasks) if not bg.done()]
-        for bg in bg_tasks:
-            bg.cancel()
-        if bg_tasks:
-            await asyncio.gather(*bg_tasks, return_exceptions=True)
+        while True:
+            bg_tasks: list[asyncio.Task] = []
+            for seq, entries in list(self._draft_tasks.items()):
+                for entry in list(entries):
+                    bg, cancel_event = entry
+                    cancel_event.set()
+                    if bg.done():
+                        entries.discard(entry)
+                    else:
+                        bg.cancel()
+                        bg_tasks.append(bg)
+                if not entries:
+                    self._draft_tasks.pop(seq, None)
+            if not bg_tasks:
+                break
+            await asyncio.gather(*(asyncio.shield(bg) for bg in bg_tasks), return_exceptions=True)
 
     async def recover_on_startup(self) -> list[dict[str, Any]]:
         """Pause all unfinished running/queued batches on boot without submitting any prompts."""
@@ -2598,6 +2838,14 @@ class StudioBatchRunner:
             prepared=prepared0,
         )
 
+        # Cancel and await any in-flight draft build for this sequence outside self._lock
+        # before inserting and queuing GPU work for the new batch.
+        while True:
+            drafts_to_await = self._cancel_draft_tasks(normalized["sequence"])
+            if not drafts_to_await:
+                break
+            await self._await_draft_tasks_shielded(drafts_to_await)
+
         record = {
             "id": batch_id,
             "sequence": normalized["sequence"],
@@ -2684,6 +2932,10 @@ class StudioBatchRunner:
                 )
                 self._clear_batch_runtime_state(batch_id)
                 self._emit_updated(summary, step_completed=False)
+                if int(batch.get("completed_steps") or 0) > 0:
+                    full_batch = await self._load_full_batch(batch)
+                    if full_batch is not None:
+                        self._schedule_draft_video_build(full_batch)
                 self._wake.set()
                 return summary
 
@@ -2702,6 +2954,10 @@ class StudioBatchRunner:
                 )
                 self._clear_batch_runtime_state(batch_id)
                 self._emit_updated(summary, step_completed=False)
+                if int(batch.get("completed_steps") or 0) > 0:
+                    full_batch = await self._load_full_batch(batch)
+                    if full_batch is not None:
+                        self._schedule_draft_video_build(full_batch)
                 self._wake.set()
                 return summary
 
@@ -2731,6 +2987,10 @@ class StudioBatchRunner:
                     )
                     self._clear_batch_runtime_state(batch_id)
                     self._emit_updated(summary, step_completed=False)
+                    if int(batch.get("completed_steps") or 0) > 0:
+                        full_batch = await self._load_full_batch(batch)
+                        if full_batch is not None:
+                            self._schedule_draft_video_build(full_batch)
                     self._wake.set()
                     return summary
 
@@ -2742,81 +3002,56 @@ class StudioBatchRunner:
             return summary
 
     async def resume_batch(self, batch_id: str, *, skip_failed: bool = False) -> dict[str, Any]:
-        async with self._lock:
-            batch = await asyncio.to_thread(get_batch, batch_id, include_graph=True)
-            if batch is None:
-                raise BatchError("batch_not_found", f"Batch {batch_id!r} not found.", status=404)
-            if batch["state"] != "paused":
-                raise BatchError(
-                    "batch_not_paused",
-                    f"Batch {batch_id!r} cannot be resumed from state {batch['state']!r}.",
-                    status=409,
-                )
-
-            base_timeline = _decode_json(batch["base_timeline_json"], {})
-            project_id = batch.get("project_id") or ""
-            if project_id:
-                latest = await asyncio.to_thread(project_store.load_current, project_id)
-                if (
-                    latest is not None
-                    and (latest.get("sequence") or "") == batch["sequence"]
-                    and isinstance(latest.get("timeline"), dict)
-                ):
-                    base_timeline = copy.deepcopy(latest["timeline"])
-
-            steps = copy.deepcopy(batch["steps"])
-            idx = int(batch["current_index"])
-            total = int(batch["total_steps"])
-
-            if skip_failed:
-                step_failed = (
-                    0 <= idx < len(steps)
-                    and (
-                        steps[idx].get("state") == "failed"
-                        or batch.get("pause_reason") in ("step_failed", "step_interrupted")
-                    )
-                )
-                if not step_failed:
+        while True:
+            draft_to_await: asyncio.Task | None = None
+            async with self._lock:
+                batch = await asyncio.to_thread(get_batch, batch_id, include_graph=True)
+                if batch is None:
+                    raise BatchError("batch_not_found", f"Batch {batch_id!r} not found.", status=404)
+                if batch["state"] != "paused":
                     raise BatchError(
-                        "step_not_failed",
-                        f"Batch {batch_id!r} has no failed or interrupted step to skip.",
+                        "batch_not_paused",
+                        f"Batch {batch_id!r} cannot be resumed from state {batch['state']!r}.",
                         status=409,
                     )
-                failed_step = steps[idx]
-                failed_kind = failed_step.get("resolved_kind") or failed_step.get("kind")
-                failed_id = failed_step.get("id")
-                remaining_slots = max(0, min(total, len(steps)) - (idx + 1))
-                if failed_kind == "box" and isinstance(failed_id, str) and failed_id and remaining_slots > 0:
-                    graph = _decode_json(batch.get("graph_json"), {})
-                    plan_for_skip: dict[str, Any] | None = None
-                    if batch["mode"] == "unrendered":
-                        plan_for_skip = await asyncio.to_thread(
-                            self._request_batch_plan,
-                            graph,
-                            base_timeline,
-                            batch["sequence"],
-                            batch["timeline_node"],
-                            int(batch["context_frames"]),
-                            selected_outdated=[],
+
+                base_timeline = _decode_json(batch["base_timeline_json"], {})
+                project_id = batch.get("project_id") or ""
+                if project_id:
+                    latest = await asyncio.to_thread(project_store.load_current, project_id)
+                    if (
+                        latest is not None
+                        and (latest.get("sequence") or "") == batch["sequence"]
+                        and isinstance(latest.get("timeline"), dict)
+                    ):
+                        base_timeline = copy.deepcopy(latest["timeline"])
+
+                steps = copy.deepcopy(batch["steps"])
+                idx = int(batch["current_index"])
+                total = int(batch["total_steps"])
+
+                if skip_failed:
+                    step_failed = (
+                        0 <= idx < len(steps)
+                        and (
+                            steps[idx].get("state") == "failed"
+                            or batch.get("pause_reason") in ("step_failed", "step_interrupted")
                         )
-                        skipped_keys = {
-                            (s.get("resolved_kind") or s.get("kind"), s.get("id"))
-                            for s in steps[:idx]
-                            if isinstance(s, dict) and s.get("state") == "skipped" and s.get("id") is not None
-                        }
-                        skipped_keys.add((failed_kind, failed_id))
-                        raw_unrendered = [
-                            s
-                            for s in (plan_for_skip.get("steps") or [])
-                            if isinstance(s, dict) and s.get("role") == "unrendered"
-                        ]
-                        candidates = [
-                            item
-                            for item in raw_unrendered
-                            if (item.get("kind"), item.get("id")) not in skipped_keys
-                        ][:remaining_slots]
-                    else:
-                        try:
+                    )
+                    if not step_failed:
+                        raise BatchError(
+                            "step_not_failed",
+                            f"Batch {batch_id!r} has no failed or interrupted step to skip.",
+                            status=409,
+                        )
+                    failed_step = steps[idx]
+                    failed_kind = failed_step.get("resolved_kind") or failed_step.get("kind")
+                    failed_id = failed_step.get("id")
+                    remaining_slots = max(0, min(total, len(steps)) - (idx + 1))
+                    if failed_kind == "box" and isinstance(failed_id, str) and failed_id and remaining_slots > 0:
+                        graph = _decode_json(batch.get("graph_json"), {})
+                        plan_for_skip: dict[str, Any] | None = None
+                        if batch["mode"] == "unrendered":
                             plan_for_skip = await asyncio.to_thread(
                                 self._request_batch_plan,
                                 graph,
@@ -2826,99 +3061,130 @@ class StudioBatchRunner:
                                 int(batch["context_frames"]),
                                 selected_outdated=[],
                             )
-                        except BatchError:
-                            plan_for_skip = None
-                        candidates = [
-                            s
-                            for s in steps[idx + 1 : min(total, len(steps))]
-                            if isinstance(s, dict) and s.get("state") not in ("succeeded", "skipped")
-                        ]
-                    blocked = _find_dependent_steps(
-                        {failed_id},
-                        candidates,
-                        base_timeline,
-                        plan_for_skip,
-                    )
-                    if blocked:
-                        names = ", ".join(item["label"] for item in blocked)
-                        failed_label = str(failed_step.get("label") or f"Clip {failed_step.get('number') or failed_id}")
-                        raise BatchError(
-                            "skip_blocked_by_dependents",
-                            f"Cannot skip {failed_label}: remaining steps depend on it ({names}).",
-                            status=409,
-                            details={
-                                "blocked_steps": blocked,
-                                "failed_step": {
-                                    "kind": failed_kind,
-                                    "id": failed_id,
-                                    "label": failed_label,
-                                },
-                            },
+                            skipped_keys = {
+                                (s.get("resolved_kind") or s.get("kind"), s.get("id"))
+                                for s in steps[:idx]
+                                if isinstance(s, dict) and s.get("state") == "skipped" and s.get("id") is not None
+                            }
+                            skipped_keys.add((failed_kind, failed_id))
+                            raw_unrendered = [
+                                s
+                                for s in (plan_for_skip.get("steps") or [])
+                                if isinstance(s, dict) and s.get("role") == "unrendered"
+                            ]
+                            candidates = [
+                                item
+                                for item in raw_unrendered
+                                if (item.get("kind"), item.get("id")) not in skipped_keys
+                            ][:remaining_slots]
+                        else:
+                            try:
+                                plan_for_skip = await asyncio.to_thread(
+                                    self._request_batch_plan,
+                                    graph,
+                                    base_timeline,
+                                    batch["sequence"],
+                                    batch["timeline_node"],
+                                    int(batch["context_frames"]),
+                                    selected_outdated=[],
+                                )
+                            except BatchError:
+                                plan_for_skip = None
+                            candidates = [
+                                s
+                                for s in steps[idx + 1 : min(total, len(steps))]
+                                if isinstance(s, dict) and s.get("state") not in ("succeeded", "skipped")
+                            ]
+                        blocked = _find_dependent_steps(
+                            {failed_id},
+                            candidates,
+                            base_timeline,
+                            plan_for_skip,
                         )
+                        if blocked:
+                            names = ", ".join(item["label"] for item in blocked)
+                            failed_label = str(failed_step.get("label") or f"Clip {failed_step.get('number') or failed_id}")
+                            raise BatchError(
+                                "skip_blocked_by_dependents",
+                                f"Cannot skip {failed_label}: remaining steps depend on it ({names}).",
+                                status=409,
+                                details={
+                                    "blocked_steps": blocked,
+                                    "failed_step": {
+                                        "kind": failed_kind,
+                                        "id": failed_id,
+                                        "label": failed_label,
+                                    },
+                                },
+                            )
 
-                steps[idx]["state"] = "skipped"
-                steps[idx]["prompt_id"] = None
-                idx += 1
-                if idx >= total or idx >= len(steps):
+                    steps[idx]["state"] = "skipped"
+                    steps[idx]["prompt_id"] = None
+                    idx += 1
+                    if idx >= total or idx >= len(steps):
+                        summary = await asyncio.to_thread(
+                            update_batch,
+                            batch_id,
+                            {
+                                "state": "succeeded",
+                                "current_index": idx,
+                                "current_prompt_id": None,
+                                "pause_requested": False,
+                                "cancel_requested": False,
+                                "pause_reason": "",
+                                "error": None,
+                                "steps": steps,
+                            },
+                            prune_terminal=True,
+                        )
+                        self._clear_batch_runtime_state(batch_id)
+                        self._emit_updated(summary, step_completed=False)
+                        self._schedule_draft_video_build(batch)
+                        self._wake.set()
+                        return summary
+                elif 0 <= idx < len(steps) and steps[idx].get("state") in ("failed", "cancelled", "submitting"):
+                    steps[idx]["state"] = "pending"
+                    steps[idx]["prompt_id"] = None
+                    steps[idx]["error"] = None
+
+                if batch["mode"] == "steps":
+                    if 0 <= idx < len(steps):
+                        try:
+                            prepare_batch_step(
+                                base_timeline,
+                                steps[idx],
+                                context_frames=int(batch["context_frames"]),
+                            )
+                        except BatchError as err:
+                            raise BatchError(
+                                "step_unavailable",
+                                str(err),
+                                status=409,
+                                details=err.details,
+                            ) from err
+
+                drafts_to_await = self._cancel_draft_tasks(str(batch.get("sequence") or "").strip())
+                if not drafts_to_await:
                     summary = await asyncio.to_thread(
                         update_batch,
                         batch_id,
                         {
-                            "state": "succeeded",
+                            "state": "queued",
                             "current_index": idx,
-                            "current_prompt_id": None,
                             "pause_requested": False,
                             "cancel_requested": False,
                             "pause_reason": "",
+                            "current_prompt_id": None,
                             "error": None,
                             "steps": steps,
+                            "base_timeline_json": _encode_json(base_timeline),
                         },
-                        prune_terminal=True,
                     )
                     self._clear_batch_runtime_state(batch_id)
                     self._emit_updated(summary, step_completed=False)
                     self._wake.set()
                     return summary
-            elif 0 <= idx < len(steps) and steps[idx].get("state") in ("failed", "cancelled", "submitting"):
-                steps[idx]["state"] = "pending"
-                steps[idx]["prompt_id"] = None
-                steps[idx]["error"] = None
-
-            if batch["mode"] == "steps":
-                if 0 <= idx < len(steps):
-                    try:
-                        prepare_batch_step(
-                            base_timeline,
-                            steps[idx],
-                            context_frames=int(batch["context_frames"]),
-                        )
-                    except BatchError as err:
-                        raise BatchError(
-                            "step_unavailable",
-                            str(err),
-                            status=409,
-                            details=err.details,
-                        ) from err
-
-            summary = await asyncio.to_thread(
-                update_batch,
-                batch_id,
-                {
-                    "state": "queued",
-                    "current_index": idx,
-                    "pause_requested": False,
-                    "cancel_requested": False,
-                    "pause_reason": "",
-                    "current_prompt_id": None,
-                    "error": None,
-                    "steps": steps,
-                    "base_timeline_json": _encode_json(base_timeline),
-                },
-            )
-            self._clear_batch_runtime_state(batch_id)
-            self._emit_updated(summary, step_completed=False)
-            self._wake.set()
-            return summary
+            await self._await_draft_tasks_shielded(drafts_to_await)
 
     async def cancel_batch(self, batch_id: str) -> dict[str, Any]:
         async with self._lock:
@@ -3028,6 +3294,11 @@ class StudioBatchRunner:
                 )
                 self._clear_batch_runtime_state(batch_id)
                 self._emit_updated(summary, step_completed=False)
+                completed_steps = int(summary.get("completed_steps") or 0)
+                if completed_steps > 0:
+                    full_batch = await self._load_full_batch(active)
+                    if full_batch is not None:
+                        self._schedule_draft_video_build(full_batch, completed_steps=completed_steps)
                 return True, True
 
             nxt = await asyncio.to_thread(get_batch, batch_id, include_graph=True)
@@ -3108,6 +3379,7 @@ class StudioBatchRunner:
                     )
                     self._clear_batch_runtime_state(batch_id)
                     self._emit_updated(summary, step_completed=False)
+                    self._schedule_draft_video_build(full_batch)
                     return True
                 return False
 
@@ -3310,6 +3582,7 @@ class StudioBatchRunner:
                     if stashed is not None:
                         await self._write_back_step_mutation(full_batch, stashed[1])
                     self._emit_updated(summary, step_completed=True)
+                    self._schedule_draft_video_build(full_batch, completed_steps=completed_steps)
                     return True
 
                 advance_updates: dict[str, Any] = {
@@ -3366,6 +3639,7 @@ class StudioBatchRunner:
                 },
             )
             self._emit_updated(summary, step_completed=False)
+            self._schedule_draft_video_build(full_batch)
             return True
 
         if full_batch["cancel_requested"]:
@@ -3450,6 +3724,7 @@ class StudioBatchRunner:
                 },
             )
             self._emit_updated(summary, step_completed=False)
+            self._schedule_draft_video_build(batch)
             return True
 
         if batch["cancel_requested"]:
@@ -3581,6 +3856,7 @@ class StudioBatchRunner:
                     )
                     self._clear_batch_runtime_state(batch_id)
                     self._emit_updated(summary, step_completed=False)
+                    self._schedule_draft_video_build(batch)
                     return True
 
                 if skipped_box_ids:

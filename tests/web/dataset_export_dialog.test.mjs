@@ -124,6 +124,8 @@ test('DatasetExportDialog collects options, displays split summary on success, a
     excluded_tags: ['blurry'],
     active_only: false,
     continuation_only: true,
+    include_kinds: ['box', 'layer'],
+    include_partial_patches: false,
     include_video: false,
     include_overlap: true,
     link_mode: 'hardlink',
@@ -139,6 +141,32 @@ test('DatasetExportDialog collects options, displays split summary on success, a
   assert.match(resultBox.textContent, /Train: 1 seq \(3 samples\) \[seq_a\]/);
   assert.match(resultBox.textContent, /Test: 1 seq \(2 samples\) \[seq_b\]/);
 
+  // Pair & orphan summary rendering
+  const pairDialogCtrl = new DatasetExportDialog();
+  const pairDialog = pairDialogCtrl.open({
+    mode: 'project',
+    label: 'Demo',
+    onExport: async () => ({
+      ok: true,
+      sample_count: 8,
+      skipped_count: 1,
+      lineage_parent_count: 4,
+      verified_pair_count: 4,
+      orphaned_continuation_count: 1,
+      output_dir: '/out/h3_datasets/pairs',
+    }),
+  });
+  findAll(pairDialog, (n) => n.getAttribute?.('data-dataset-action') === 'submit')[0].click();
+  await flush();
+  const pairResultBox = pairDialog.querySelector('.h3cd-result');
+  const pairLine = findAll(pairResultBox, (n) => n.className === 'h3cd-result-pairs')[0];
+  assert.ok(pairLine);
+  assert.equal(pairLine.getAttribute('data-has-orphans'), 'true');
+  assert.match(pairResultBox.textContent, /4 verified pairs/);
+  assert.match(pairResultBox.textContent, /4 parent clips included for pairs/);
+  assert.match(pairResultBox.textContent, /1 continuation missing parent clip/);
+  pairDialogCtrl.destroy();
+
   // Error case stays open and displays error banner
   field('output_dir').value = 'fail_me';
   submitBtn.click();
@@ -147,6 +175,200 @@ test('DatasetExportDialog collects options, displays split summary on success, a
   assert.equal(resultBox.getAttribute('data-error'), 'true');
   assert.match(resultBox.textContent, /Destination exists/);
 
+  dialogCtrl.destroy();
+});
+
+test('DatasetExportDialog exposes include_kinds, dependent include_partial_patches, Preview dry_run, and skip diagnostics', async () => {
+  const calls = [];
+  let successCalls = 0;
+  const dialogCtrl = new DatasetExportDialog();
+  const dialog = dialogCtrl.open({
+    mode: 'folder',
+    label: 'Folder: General',
+    onExport: async (payload) => {
+      calls.push(payload);
+      return {
+        ok: true,
+        dry_run: Boolean(payload.dry_run),
+        sample_count: 4,
+        skipped_count: 3,
+        output_dir: '/out/h3_datasets/corpus_General',
+        splits: {
+          train_sequences: ['seq_a', 'seq_b'],
+          test_sequences: ['seq_c'],
+          counts: {train: 3, test: 1},
+        },
+        skipped_projects: [
+          {id: 'proj_draft', title: 'Unrendered Draft', sequence: null, reason: 'no_sequence'},
+          {id: 'proj_imp', title: 'Imported Plan', sequence: 'plan_seq', reason: 'missing_sequence_folder'},
+        ],
+        skipped: [
+          {stem: 'seg_0001', kind: 'box', sequence: 'seq_a', reason: 'rating_below_min'},
+          {stem: 'seg_0002', kind: 'bridge', sequence: 'seq_b', reason: 'excluded_kind'},
+          {stem: 'seg_0003', kind: 'box', sequence: 'seq_c', reason: 'rating_below_min'},
+        ],
+      };
+    },
+    onSuccess: () => { successCalls += 1; },
+  });
+
+  const kindBox = (k) => findAll(dialog, (n) => n.getAttribute?.('data-dataset-kind') === k)[0];
+  const partialCheck = findAll(dialog, (n) => n.getAttribute?.('data-dataset-field') === 'include_partial_patches')[0];
+
+  // Defaults: box & layer checked; bridge & patch unchecked; partial patches disabled
+  assert.equal(kindBox('box').checked, true);
+  assert.equal(kindBox('layer').checked, true);
+  assert.equal(kindBox('bridge').checked, false);
+  assert.equal(kindBox('patch').checked, false);
+  assert.equal(partialCheck.disabled, true);
+
+  // Enabling patch enables include_partial_patches; unchecking patch disables & resets it
+  kindBox('patch').checked = true;
+  kindBox('patch').fire('change');
+  assert.equal(partialCheck.disabled, false);
+  partialCheck.checked = true;
+
+  kindBox('bridge').checked = true;
+
+  const previewBtn = findAll(dialog, (n) => n.getAttribute?.('data-dataset-action') === 'preview')[0];
+  assert.ok(previewBtn, 'Preview button is rendered');
+  previewBtn.click();
+  await flush();
+
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].dry_run, true);
+  assert.deepEqual(calls[0].include_kinds, ['box', 'layer', 'bridge', 'patch']);
+  assert.equal(calls[0].include_partial_patches, true);
+  assert.equal(successCalls, 0, 'Preview must not invoke onSuccess');
+
+  const resultBox = dialog.querySelector('.h3cd-result');
+  assert.equal(resultBox.hidden, false);
+  assert.equal(resultBox.getAttribute('data-preview'), 'true');
+  assert.match(resultBox.textContent, /Preview: 4 samples would be exported \(3 skipped\)/);
+  assert.match(resultBox.textContent, /Skipped 2 unrendered projects/);
+  assert.match(resultBox.textContent, /Unrendered Draft — No rendered sequence/);
+  assert.match(resultBox.textContent, /Imported Plan \(plan_seq\) — Sequence folder missing/);
+
+  const chips = findAll(resultBox, (n) => n.classList?.contains?.('h3cd-skip-chip'));
+  assert.equal(chips.length, 2);
+  assert.match(chips[0].textContent, /Below minimum rating: 2/);
+  assert.match(chips[1].textContent, /Excluded take kind: 1/);
+
+  const details = findAll(resultBox, (n) => n.tagName === 'DETAILS')[0];
+  assert.ok(details, 'Expandable skip details element is rendered');
+  assert.match(details.textContent, /seg_0001 \[Clip\] · seq_a — Below minimum rating/);
+  assert.match(details.textContent, /seg_0002 \[Bridge\] · seq_b — Excluded take kind/);
+
+  // Unchecking patch disables & unchecks partial patches
+  kindBox('patch').checked = false;
+  kindBox('patch').fire('change');
+  assert.equal(partialCheck.disabled, true);
+  assert.equal(partialCheck.checked, false);
+
+  // Unchecking all kinds shows inline error without calling onExport
+  kindBox('box').checked = false;
+  kindBox('layer').checked = false;
+  kindBox('bridge').checked = false;
+  previewBtn.click();
+  await flush();
+  assert.equal(calls.length, 1);
+  assert.equal(resultBox.getAttribute('data-error'), 'true');
+  assert.match(resultBox.textContent, /Select at least one take kind/);
+
+  dialogCtrl.destroy();
+});
+
+test('DatasetExportDialog ignores stale request settlements after close and reopen', async () => {
+  const defer = () => {
+    let resolve;
+    let reject;
+    const promise = new Promise((res, rej) => { resolve = res; reject = rej; });
+    return {promise, resolve, reject};
+  };
+
+  const dialogCtrl = new DatasetExportDialog();
+  const req1 = defer();
+  let success1 = 0;
+  const dialog1 = dialogCtrl.open({
+    mode: 'project',
+    label: 'Project 1',
+    onExport: () => req1.promise,
+    onSuccess: () => { success1 += 1; },
+  });
+
+  const submit1 = findAll(dialog1, (n) => n.getAttribute?.('data-dataset-action') === 'submit')[0];
+  submit1.click();
+  assert.equal(dialogCtrl._exporting, true);
+
+  // Close and reopen the reused controller while request #1 is still in flight.
+  dialogCtrl.close();
+  const req2 = defer();
+  let success2 = 0;
+  const dialog2 = dialogCtrl.open({
+    mode: 'project',
+    label: 'Project 2',
+    onExport: () => req2.promise,
+    onSuccess: () => { success2 += 1; },
+  });
+  const announcements = [];
+  const origAnnounce = dialogCtrl.announcer.announce.bind(dialogCtrl.announcer);
+  dialogCtrl.announcer.announce = (msg, opts) => {
+    announcements.push({msg, opts});
+    return origAnnounce(msg, opts);
+  };
+
+  const submit2 = findAll(dialog2, (n) => n.getAttribute?.('data-dataset-action') === 'submit')[0];
+  submit2.click();
+  assert.equal(dialogCtrl._exporting, true);
+
+  // Settling request #1 must not announce into dialog2, invoke success1, or reset _exporting.
+  req1.resolve({ok: true, sample_count: 9, skipped_count: 0, output_dir: '/out/stale'});
+  await flush();
+  const resultBox2 = dialog2.querySelector('.h3cd-result');
+  assert.equal(dialogCtrl._exporting, true, 'Stale resolution must not clear _exporting for active request #2');
+  assert.equal(resultBox2.hidden, true, 'Stale resolution must not populate dialog #2 resultBox');
+  assert.equal(announcements.length, 0, 'Stale resolution must not announce into dialog #2 live region');
+  assert.equal(success1, 0, 'Stale resolution must not invoke onSuccess after close');
+
+  // Settling request #2 completes normally on dialog #2.
+  req2.resolve({ok: true, sample_count: 2, skipped_count: 1, output_dir: '/out/fresh'});
+  await flush();
+  assert.equal(dialogCtrl._exporting, false);
+  assert.equal(resultBox2.hidden, false);
+  assert.match(resultBox2.textContent, /Exported 2 samples \(1 skipped\)/);
+  assert.equal(announcements.length, 1);
+  assert.equal(success2, 1);
+
+  // Also verify stale rejection after close/reopen is ignored while a new request is in flight.
+  const req3 = defer();
+  const dialog3 = dialogCtrl.open({
+    mode: 'project',
+    label: 'Project 3',
+    onExport: () => req3.promise,
+  });
+  findAll(dialog3, (n) => n.getAttribute?.('data-dataset-action') === 'submit')[0].click();
+  dialogCtrl.close();
+
+  const req4 = defer();
+  const dialog4 = dialogCtrl.open({
+    mode: 'project',
+    label: 'Project 4',
+    onExport: () => req4.promise,
+  });
+  const announcements4 = [];
+  dialogCtrl.announcer.announce = (msg, opts) => announcements4.push({msg, opts});
+  findAll(dialog4, (n) => n.getAttribute?.('data-dataset-action') === 'submit')[0].click();
+
+  req3.reject(new Error('Stale boom'));
+  await flush();
+  const resultBox4 = dialog4.querySelector('.h3cd-result');
+  assert.equal(dialogCtrl._exporting, true, 'Stale rejection must not clear _exporting for active request #4');
+  assert.equal(resultBox4.hidden, true);
+  assert.equal(announcements4.length, 0);
+
+  req4.resolve({ok: true, dry_run: true, sample_count: 1, skipped_count: 0});
+  await flush();
+  assert.equal(dialogCtrl._exporting, false);
   dialogCtrl.destroy();
 });
 

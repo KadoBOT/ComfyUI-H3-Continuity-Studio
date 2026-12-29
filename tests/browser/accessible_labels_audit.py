@@ -66,6 +66,7 @@ window.referenceRows = [
   }
 ];
 host.referenceContext = () => 'fixture';
+host.hasStillImageInput = () => true;
 host.stillControls = async () => ({ adapter: 'pixels', width: 1024, height: 1024 });
 host.openStillGenerator = async () => {};
 host.referenceCatalog = async () => window.referenceRows.map(
@@ -167,7 +168,7 @@ def main() -> None:
         page.goto("https://h3c.test/fixture")
         page.wait_for_function("window.ready === true")
         page.evaluate("showStudio()")
-        page.get_by_role("tab", name="Cast", exact=True).click()
+        page.get_by_role("tab", name="References", exact=True).click()
         page.wait_for_function("editor.cast.preparation.rows.length === 2")
 
         panel = page.locator(".h3cr-preparation")

@@ -12,7 +12,7 @@ import threading
 from safetensors import safe_open
 from safetensors.torch import save_file
 
-from . import atomic_io, audio_tracks, media, sequence_mastering, store, timing
+from . import atomic_io, audio_tracks, delivery, media, sequence_mastering, store, timing
 from . import timeline as rules
 from .nodes import _notify, _prune_video_files, sequence_lock
 
@@ -173,13 +173,14 @@ def wait(folder, timeout=None):
         thread.join(timeout)
 
 
-def _build_audio(folder, parsed, source, found, soundtrack):
+def _build_audio(folder, parsed, source, found, soundtrack, *, clip_protect=True):
     if soundtrack:
-        return audio_tracks.soundtrack_audio(
+        wave, rate = audio_tracks.soundtrack_audio(
             soundtrack,
             [dict(frames=count, coverage=[dict(box=parsed.boxes[index].id, first=0, frames=count)])
              for index, (_, _, count) in enumerate(found)],
         )
+        return delivery._scale_and_clip_protect(wave, 0.0, clip_protect=clip_protect), rate
     heard, pieces = _source_audio(folder, source), []
     idx = 0
     while idx < len(found):
@@ -207,7 +208,14 @@ def _build_audio(folder, parsed, source, found, soundtrack):
 def _encode_partial(folder, name, parsed, source, found, rendered_count, fingerprint, soundtrack, crf,
                     *, blend_seams=True, preset="medium", temporary=None, mastering=None):
     opts = sequence_mastering.normalize_options(mastering)
-    audio = _build_audio(folder, parsed, source, found, soundtrack)
+    audio = _build_audio(
+        folder,
+        parsed,
+        source,
+        found,
+        soundtrack,
+        clip_protect=not sequence_mastering.is_audio_active(opts),
+    )
     if audio is not None and sequence_mastering.is_audio_active(opts):
         seam_samples, clip_spans = sequence_mastering.audio_layout_for_partial(
             found, audio[1], timeline=parsed, has_soundtrack=bool(soundtrack)

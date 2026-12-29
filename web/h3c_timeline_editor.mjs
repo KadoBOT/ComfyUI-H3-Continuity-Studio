@@ -1,47 +1,49 @@
 import {decorateIcon,icon,setIconLabel} from './h3c_icons.mjs?v=e91c97b6efd3';
-import {ensureThemeStyle} from './h3c_theme.mjs?v=7372258896e8';
-import {TrackEditor} from './h3c_track_editor.mjs?v=1e12340b0382';
+import {ensureThemeStyle} from './h3c_theme.mjs?v=ef6afd558258';
+import {TrackEditor} from './h3c_track_editor.mjs?v=0401fef08ac6';
 import {Pins, SwitchSection} from './h3c_switch_section.mjs?v=3555e2f9c2d9';
-import {SceneMapSection} from './h3c_scene_map_panel.mjs?v=095db5f2f35a';
-import * as tracks from './h3c_tracks.mjs?v=2beaad31d4e1';
+import {SceneMapSection} from './h3c_scene_map_panel.mjs?v=64c77bf83ed3';
+import * as tracks from './h3c_tracks.mjs?v=12ff6c1e738c';
 // The H3 Timeline editor: a track of boxes, the selected box and the shared prompt.
 // Plain DOM without ComfyUI imports; the host object connects it to the node.
-import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=69bdcc275fa5';
+import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=57ada225adb0';
 import { promptSections, promptShots, writePromptSections } from './h3c_prompt_sections.mjs?v=1f35473e5668';
-import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=0a525f628d85';
+import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=24162eda0099';
+import {PromptPresetsBar} from './h3c_prompt_presets_bar.mjs?v=2a27baf76f14';
 import {compilePromptSpec, normalizePromptSpec, rawToPromptSpec} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
-import * as model from './h3c_timeline_model.mjs?v=37e9f2a32c46';
-import * as videoLayers from './h3c_layers.mjs?v=37e9f2a32c46';
-import { AudioLanes } from './h3c_audio_lanes.mjs?v=ab8b4a9edad1';
-import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides, resolveLoopTargetInfo } from './h3c_shot_preview.mjs?v=37e9f2a32c46';
-import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=e73422dd4103';
-import {StillBatchControl} from './h3c_still_batch.mjs?v=cb391ecf7bd4';
-import { splitBox, splitTiming } from './h3c_shot_split.mjs?v=657747aff8b4';
-import { fillReferenceSwitches } from './h3c_reference_switches.mjs?v=f8306515bc8a';
-import { ReferenceReplacements } from './h3c_reference_replacements.mjs?v=fff14dd612d3';
-import { fillPicturePicker, mentionedReferences, referenceChip } from './h3c_reference_pictures.mjs?v=f0a33354b276';
-import { CastPage } from './h3c_cast.mjs?v=271eddcbc1bd';
-import { PicturesPanel, highestSlot } from './h3c_pictures.mjs?v=af8a0f480a61';
-import { CheckPanel, hasCheckIssue } from './h3c_check.mjs?v=e528422cc3dd';
-import { BridgePanel, CutTransitionPanel, bridgeLine } from './h3c_bridges.mjs?v=dc3d3b057ddb';
-import { canInspectSeam } from './h3c_seam_inspector.mjs?v=650e451474ef';
-import { DialoguePanel } from './h3c_dialogue.mjs?v=715534c61cc4';
-import { ChainSettings } from './h3c_chain_settings.mjs?v=e72e3cb1aedd';
-import { exportedVideo, joinRegion, videoClock, videoSeconds } from './h3c_partial_video.mjs?v=95bed6dd754e';
-import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=a8c6011c9d2f';
+import * as model from './h3c_timeline_model.mjs?v=f6af5268073f';
+import * as videoLayers from './h3c_layers.mjs?v=f6af5268073f';
+import { AudioLanes } from './h3c_audio_lanes.mjs?v=ff06c69fbed3';
+import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides, resolveLoopTargetInfo } from './h3c_shot_preview.mjs?v=f6af5268073f';
+import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=6aa156ba2e82';
+import {StillBatchControl} from './h3c_still_batch.mjs?v=9a626114c236';
+import { splitBox, splitTiming } from './h3c_shot_split.mjs?v=66441866c3f1';
+import { fillReferenceSwitches } from './h3c_reference_switches.mjs?v=24c7af10bcfc';
+import { ReferenceReplacements } from './h3c_reference_replacements.mjs?v=61c60aa0b23d';
+import { fillPicturePicker, mentionedReferences, referenceChip } from './h3c_reference_pictures.mjs?v=9d9d8af6de3c';
+import { CastPage } from './h3c_cast.mjs?v=b7c1fe58f5d8';
+import { PicturesPanel, highestSlot } from './h3c_pictures.mjs?v=a91c1a596175';
+import { CheckPanel, hasCheckIssue } from './h3c_check.mjs?v=109eede33e0a';
+import { BridgePanel, CutTransitionPanel, bridgeLine } from './h3c_bridges.mjs?v=86326a1dfc67';
+import { canInspectSeam } from './h3c_seam_inspector.mjs?v=e054829aeb6d';
+import { DialoguePanel } from './h3c_dialogue.mjs?v=6a7c1bd74efe';
+import { ChainSettings } from './h3c_chain_settings.mjs?v=63b54bef884d';
+import { exportedVideo, joinRegion, videoClock, videoSeconds } from './h3c_partial_video.mjs?v=70badd8f9320';
+import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=103104366590';
 import { drawsSame, replaceChanged, setAccessibleLabel, setText, showImages, syncChildren } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { bindSelectableGroup } from './h3c_a11y.mjs?v=86429c164546';
-import { focusSurface } from './h3c_focus.mjs?v=f52e67a0f441';
+import { focusSurface } from './h3c_focus.mjs?v=6ff91d818c20';
 import { attachAccessibleSlider, formatFrameTime, formatTimecode, preserveHandleFocus, syncAccessibleSlider } from './h3c_accessible_handle.mjs?v=ec4a56eec0b8';
 import { formatCastChanges } from './h3c_story_client.mjs?v=04c9216e258e';
-import { createContinuityBadge, evaluateTimelineContinuity, openClipContinuityPanel } from './h3c_continuity_badges.mjs?v=26cc2f1f9b4c';
-import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=c156027e5874';
-import { openBatchRenderDialog } from './h3c_batch_render.mjs?v=09241e028277';
-import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=8b1040f80a8e';
-import { applyCutawayRecipe, cutawayBlockedReason, openCutawayAssistantDialog } from './h3c_cutaway_assistant.mjs?v=2d8b6ff70df2';
-import { TimelineIndex } from './h3c_timeline_index.mjs?v=87f33dc574c4';
-import { bindPointerDrag, isSnapBypass, resolveSnap, resolveSnapFrame } from './h3c_timeline_interactions.mjs?v=d0cf74f55968';
+import { createContinuityBadge, evaluateTimelineContinuity, openClipContinuityPanel } from './h3c_continuity_badges.mjs?v=0e36057d5f43';
+import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=5bbd62d9e3d4';
+import { openBatchRenderDialog } from './h3c_batch_render.mjs?v=b966c64a181f';
+import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=247ea8f0f32e';
+import { applyCutawayRecipe, cutawayBlockedReason, openCutawayAssistantDialog } from './h3c_cutaway_assistant.mjs?v=476195b90b0e';
+import { TimelineIndex } from './h3c_timeline_index.mjs?v=4e765d007e41';
+import { bindPointerDrag, isSnapBypass, resolveSnap, resolveSnapFrame } from './h3c_timeline_interactions.mjs?v=e9392f1fa1d8';
 import { normalizeVisualBoxes } from './h3c_stage_annotations.mjs?v=b6797c5e03d0';
+import { formatTriggerWordsNotice, hasActiveStillJob, hasStillData, hasStillImageCapability } from './h3c_timeline_sockets.mjs?v=710043208cf0';
 
 const REVISE_MEDIA_MODES = [
   ['auto', 'Auto'],
@@ -78,23 +80,25 @@ function clipRenderStamp(entry) {
   if (!active || (!active.filename && !active.download_url)) return '';
   return `${stackFile ? 'stack' : 'base'}:${active.download_url ?? active.filename ?? ''}:${active.subfolder ?? ''}:${active.v ?? ''}:${entry?.created ?? ''}:${entry?.take ?? ''}`;
 }
-import { markCommittedNumberInput } from './h3c_history.mjs?v=1d2e1d039419';
-import { formatTriggerWordsNotice } from './h3c_timeline_sockets.mjs?v=8f12e076c7cb';
+import { markCommittedNumberInput } from './h3c_history.mjs?v=947754f746b9';
 import {
+  BRIDGE_COPY,
+  CACHED_REF_COPY,
   FLATTEN_COPY,
   FLF_REFMODS_COPY,
   H3_MODE_LABELS,
   PROMPT_MODE_LABELS,
+  describeBridgeMode,
   describeH3Mode,
   formatUserError,
-} from './h3c_copy.mjs?v=fd024fecd04d';
+} from './h3c_copy.mjs?v=d89bc6b31170';
 import {
   BulkInspector,
   applyPasteAttributes,
   extractClipAttributes,
   openPasteAttributesDialog,
   selectedBoxIndices,
-} from './h3c_bulk_inspector.mjs?v=cc7dd6978bdf';
+} from './h3c_bulk_inspector.mjs?v=a18d9dfa9b24';
 
 export { MAX_TAKES, H3_MODE_LABELS, describeH3Mode };
 
@@ -187,11 +191,12 @@ export function prepareBatchStep({state, step, context = 39, undoStep = null, co
   if (step.kind === 'box') {
     const idx = state.boxes.findIndex((item) => item.id === step.id);
     if (idx < 0) {
-      throw batchStepError(`Clip ${step.number ?? step.id} (${step.id}) was removed before it could be rendered.`);
+      const clipLabel = step.number != null ? `Clip ${step.number}` : 'This clip';
+      throw batchStepError(`${clipLabel} was removed before it could be rendered.`);
     }
     const box = state.boxes[idx];
     if (!isBatchEligible(box)) {
-      throw batchStepError(`Clip ${step.number ?? idx + 1} (${step.id}) is no longer eligible for batch rendering.`);
+      throw batchStepError(`Clip ${step.number ?? idx + 1} is no longer eligible for batch rendering.`);
     }
     const hasEdits = model.hasRenderableClipEdits(state, idx);
     const editBackup = hasEdits ? structuredClone(box) : null;
@@ -226,20 +231,21 @@ export function prepareBatchStep({state, step, context = 39, undoStep = null, co
         commit?.();
       }
     };
-    return {boxNum: idx + 1, displayBox: idx + 1, bridgeId: null, layerId: null, label: 'one box', changed, editBackup, restore};
+    return {boxNum: idx + 1, displayBox: idx + 1, bridgeId: null, layerId: null, label: 'one clip', changed, editBackup, restore};
   }
   if (step.kind === 'layer') {
     const idx = state.boxes.findIndex((item) => item.id === step.box_id);
     if (idx < 0) {
-      throw batchStepError(`Clip ${step.box_number ?? step.box_id} (${step.box_id}) was removed before video ${step.label ?? step.id} could be rendered.`);
+      const clipLabel = step.box_number != null ? `Clip ${step.box_number}` : 'This clip';
+      throw batchStepError(`${clipLabel} was removed before video ${step.label ?? step.id} could be rendered.`);
     }
     const box = state.boxes[idx];
     if (!isBatchEligible(box)) {
-      throw batchStepError(`Clip ${step.box_number ?? idx + 1} (${step.box_id}) is no longer eligible for batch rendering video ${step.label ?? step.id}.`);
+      throw batchStepError(`Clip ${step.box_number ?? idx + 1} is no longer eligible for batch rendering video ${step.label ?? step.id}.`);
     }
     const layer = (box.layers ?? []).find((item) => item.id === step.id);
     if (!layer) {
-      throw batchStepError(`Video ${step.label ?? step.id} (${step.id}) was removed from Clip ${idx + 1} before it could be rendered.`);
+      throw batchStepError(`Video ${step.label ?? 'layer'} was removed from Clip ${idx + 1} before it could be rendered.`);
     }
     const seedMode = layer.seed_mode ?? box.seed_mode ?? 'fixed';
     const hadSeedProp = Object.hasOwn(layer, 'seed');
@@ -266,7 +272,8 @@ export function prepareBatchStep({state, step, context = 39, undoStep = null, co
   if (step.kind === 'bridge') {
     const bridge = model.keptBridges(state).find((item) => item.before === step.id && item.bypass !== true);
     if (!bridge) {
-      throw batchStepError(`Bridge before Clip ${step.number ?? step.id} (${step.id}) was removed or bypassed before it could be rendered.`);
+      const bridgeLabel = step.number != null ? `Bridge before Clip ${step.number}` : 'This bridge';
+      throw batchStepError(`${bridgeLabel} was removed or bypassed before it could be rendered.`);
     }
     return {boxNum: null, displayBox: null, bridgeId: step.id, layerId: null, label: 'one bridge', changed: false, editBackup: null, restore: () => {}};
   }
@@ -551,6 +558,14 @@ const CSS = `
 .h3ct-loop-badge { display: inline-flex; align-items: center; margin-left: 3px; padding: 0 5px; border-radius: 999px;
   background: rgba(24,52,70,.88); border: 1px solid #5292b8; color: #cdeeff; font-size: 10px; font-weight: 600; line-height: 14px; }
 .h3ct-loop-badge.warn, .h3ct-loop-badge.stale { background: #4a3216; border-color: #d9a04a; color: #f6e3bf; }
+.h3ct-retime-badge { display: inline-flex; align-items: center; margin-left: 3px; padding: 0 5px; border-radius: 999px;
+  background: rgba(54,36,78,.92); border: 1px solid #9b74e8; color: #e5d8ff; font-size: 10px; font-weight: 600; line-height: 14px; }
+.h3ct-retime-body { display: flex; flex-direction: column; gap: 6px; }
+.h3ct-retime-speed-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.h3ct-retime-speed-row select { flex: 1 1 auto; min-width: 0; }
+.h3ct-retime-speed-row input.h3ct-number { width: 72px; flex: 0 0 72px; }
+.h3ct-retime-checks { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.h3ct-retime-check { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: #cfd6e3; cursor: pointer; }
 .h3ct-loop-body { display: flex; flex-direction: column; gap: 8px; }
 .h3ct-loop-card { display: grid; grid-template-columns: 88px minmax(0, 1fr); gap: 8px; align-items: center; padding: 6px;
   border: 1px solid #343a46; border-radius: 6px; background: #14171d; }
@@ -572,9 +587,11 @@ const CSS = `
 .h3ct-lora-body { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 .h3ct-lora-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 6px 8px;
   border: 1px solid #343a46; border-radius: 6px; background: #14171d; min-width: 0; }
+.h3ct-lora-row.is-missing { border-color: #8a6d3b; }
 .h3ct-lora-select { flex: 1 1 160px; min-width: 120px; max-width: 100%; height: 28px; padding: 2px 6px;
   font: inherit; color: #e3e7ee; background: var(--comfy-input-bg, #101218);
   border: 1px solid var(--border-color, #3a414d); border-radius: 4px; }
+.h3ct-lora-select.is-missing { border-color: #c78d3c; color: #f6ddb0; }
 .h3ct-lora-field { display: inline-flex; align-items: center; gap: 5px; flex: 0 0 auto; font-size: 11px; color: #aab1bd; }
 .h3ct-lora-field-label { font-size: 11px; font-weight: 500; color: #aab1bd; white-space: nowrap; }
 .h3ct-lora-strength { width: 66px; height: 28px; padding: 2px 6px; font: inherit; font-variant-numeric: tabular-nums;
@@ -759,6 +776,7 @@ const CSS = `
 .h3ct-more-tools > summary { font-size: 12px; font-weight: 500; color: #9aa3b2; cursor: pointer; padding: 3px 0; }
 .h3ct-more-tools-body { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 4px 0 2px; }
 .h3ct-stills-toggle[aria-pressed="true"] { border-color: #5b8fe8; background: #22324d; color: #e3edff; }
+.h3ct-ripple-markers-toggle[aria-pressed="true"] { border-color: #5b8fe8; background: #22324d; color: #e3edff; }
 .h3ct-refmod-problem { margin: 0 0 8px 34px; }
 .h3ct-refmod-problem[hidden] { display: none; }
 .h3ct-panel { display: flex; flex-direction: column; gap: 6px; padding: 6px; background: rgba(0,0,0,.18);
@@ -1104,6 +1122,8 @@ export class TimelineEditor {
     this.host = host;
     this.card = new MentionCard();
     this.state = model.parseState(host.read());
+    this.rippleMarkers = true;
+    model.setMarkerRipple(this.state, this.rippleMarkers);
     this.editRevision = 0;
     this.replacements = new ReferenceReplacements(this);
     this.selected = 0;
@@ -1209,9 +1229,17 @@ export class TimelineEditor {
       this.renderStills();
     }, 'h3ct-stills-toggle');
     this.stillsToggleButton.setAttribute('aria-pressed', 'false');
+    this.rippleMarkersButton = button(
+      'Ripple markers',
+      'Keep timeline markers aligned with clips during edits (turn off to lock markers to absolute time)',
+      () => this.setRippleMarkers(!this.rippleMarkers),
+      'h3ct-ripple-markers-toggle',
+    );
+    this.rippleMarkersButton.dataset.action = 'toggle-ripple-markers';
+    this.rippleMarkersButton.setAttribute('aria-pressed', String(this.rippleMarkers !== false));
     this.timelineIndex = new TimelineIndex(this);
     head.append(this.summaryEl, el('span', 'h3ct-grow'), this.timelineIndex.compactBar, this.fullLink, this.fullDownloadLink, this.addButton,
-      this.renderNextButton, this.renderButton, this.stillsToggleButton);
+      this.renderNextButton, this.renderButton, this.stillsToggleButton, this.rippleMarkersButton);
     this.pins = new Pins();
     // What a switch turned off cleared, by pin key, so turning it back on brings it back.
     this.stash = new Map();
@@ -1382,8 +1410,11 @@ export class TimelineEditor {
       decorateIcon(tab,{prompt:'prompt',box:'settings',takes:'takes',still:'shots'}[key],label,{text:true});
       tab.addEventListener('keydown',event=>{
         if(!['ArrowLeft','ArrowRight','Home','End'].includes(event.key))return;
-        event.preventDefault();const keys=['prompt','box','takes','still'],at=keys.indexOf(key);
-        const next=event.key==='Home'?0:event.key==='End'?keys.length-1:(at+(event.key==='ArrowRight'?1:-1)+keys.length)%keys.length;
+        const keys=['prompt','box','takes','still'].filter((k)=>this.tabButtons[k]&&!this.tabButtons[k].hidden&&!this.tabButtons[k].disabled);
+        if(!keys.length)return;
+        event.preventDefault();
+        const at=keys.indexOf(key),base=at>=0?at:0;
+        const next=event.key==='Home'?0:event.key==='End'?keys.length-1:(base+(event.key==='ArrowRight'?1:-1)+keys.length)%keys.length;
         this.tabButtons[keys[next]].click();this.tabButtons[keys[next]].focus();
       });
       this.panelTabsEl.append(tab);
@@ -1443,6 +1474,7 @@ export class TimelineEditor {
     promptMode.setAttribute('aria-label', 'Clip prompt view');
     promptMode.append(this.sectionsButton, this.rawButton);
     promptTabs.append(el('span', 'h3ct-label', 'Clip prompt'), this.structurePromptButton, promptMode);
+    this.promptPresetsBar = new PromptPresetsBar(this);
     this.promptRefsEl = el('div', 'h3cp-strip');
     this.promptRefsEl.setAttribute('aria-label', 'References in this prompt');
     this.structureEl = el('div', 'h3ct-structure');
@@ -1611,6 +1643,84 @@ export class TimelineEditor {
       model.setExact(this.state, this.selected, on, this.host.context());
       this.commit();
     }, this.framesField, this.lengthGridBadge);
+
+    this.retimeSpeedSelect = el('select', 'h3ct-select');
+    this.retimeSpeedSelect.setAttribute('aria-label', 'Clip speed preset');
+    for (const preset of model.CLIP_SPEED_PRESETS) {
+      const opt = el('option', null, `${preset}×`);
+      opt.value = String(preset);
+      this.retimeSpeedSelect.append(opt);
+    }
+    const customOpt = el('option', null, 'Custom');
+    customOpt.value = 'custom';
+    this.retimeSpeedSelect.append(customOpt);
+    this.retimeSpeedInput = el('input', 'h3ct-number');
+    this.retimeSpeedInput.type = 'number';
+    this.retimeSpeedInput.min = String(model.MIN_CLIP_SPEED);
+    this.retimeSpeedInput.max = String(model.MAX_CLIP_SPEED);
+    this.retimeSpeedInput.step = '0.05';
+    this.retimeSpeedInput.setAttribute('aria-label', 'Clip speed multiplier');
+    this.retimeSpeedInput.title = 'Constant clip speed (0.25× to 4×). Separate from preview transport shuttling.';
+    this.retimeReverseInput = el('input');
+    this.retimeReverseInput.type = 'checkbox';
+    this.retimeReverseInput.setAttribute('aria-label', 'Reverse clip playback');
+    const retimeReverseLabel = el('label', 'h3ct-retime-check');
+    retimeReverseLabel.title = 'Play this clip backward (non-destructive CPU stack rebuild)';
+    retimeReverseLabel.append(this.retimeReverseInput, el('span', null, 'Reverse'));
+    this.retimePitchInput = el('input');
+    this.retimePitchInput.type = 'checkbox';
+    this.retimePitchInput.checked = true;
+    this.retimePitchInput.setAttribute('aria-label', 'Preserve audio pitch');
+    const retimePitchLabel = el('label', 'h3ct-retime-check');
+    retimePitchLabel.title = 'Keep original audio pitch with FFmpeg atempo (uncheck for varispeed pitch shift)';
+    retimePitchLabel.append(this.retimePitchInput, el('span', null, 'Preserve pitch'));
+    const applyClipRetime = (patch) => {
+      if (this.readOnly.length) return;
+      const res = model.setClipRetime(this.state, this.selected, patch);
+      if (res) this.commit();
+    };
+    this.retimeSpeedSelect.addEventListener('change', () => {
+      if (this.retimeSpeedSelect.value === 'custom') {
+        this.retimeSpeedInput.focus?.();
+        return;
+      }
+      applyClipRetime({ speed: Number(this.retimeSpeedSelect.value) });
+    });
+    this.retimeSpeedInput.addEventListener('change', () => {
+      const val = Number(this.retimeSpeedInput.value);
+      if (!Number.isFinite(val)) return;
+      applyClipRetime({ speed: val });
+    });
+    this.retimeReverseInput.addEventListener('change', () => {
+      applyClipRetime({ reverse: this.retimeReverseInput.checked });
+    });
+    this.retimePitchInput.addEventListener('change', () => {
+      applyClipRetime({ audio_pitch_preserve: this.retimePitchInput.checked });
+    });
+    const retimeSpeedRow = el('div', 'h3ct-retime-speed-row');
+    retimeSpeedRow.append(this.retimeSpeedSelect, this.retimeSpeedInput);
+    const retimeChecksRow = el('div', 'h3ct-retime-checks');
+    retimeChecksRow.append(retimeReverseLabel, retimePitchLabel);
+    const retimeBody = el('div', 'h3ct-retime-body');
+    retimeBody.append(field('Speed', retimeSpeedRow), retimeChecksRow);
+    this._retimeOptIn = new Set();
+    this.retimeSettings = section('Speed & reverse', (on) => {
+      const box = this.box();
+      if (!box) return;
+      if (!on) {
+        this._retimeOptIn.delete(box.id);
+        applyClipRetime({ reset: true });
+      } else {
+        this._retimeOptIn.add(box.id);
+        this.retimeSettings.set(true, {
+          disabled: false,
+          state: model.isClipRetimed(box) ? model.formatRetimeBadge(box) : '1×',
+        });
+        this.retimeSpeedSelect.focus?.();
+      }
+    }, retimeBody);
+    this.retimeSettings.root.dataset.retimeSection = '1';
+    this.retimeSettings.titleEl.title = 'Non-destructive constant speed (0.25×–4×) and reverse on CPU without re-running H3.';
     this.seedSettings = section('Fixed seed', (on) => {
       if (on) { delete this.box().seed_mode; this.video().seed = 42; }
       else this.box().seed_mode = 'randomize';
@@ -1817,6 +1927,7 @@ export class TimelineEditor {
     this.coreStrip.append(
       this.joinSettings.root,
       this.lengthSettings.root,
+      this.retimeSettings.root,
       this.seedSettings.root,
     );
     this.coreSettingsGroup = this.coreStrip;
@@ -1832,7 +1943,7 @@ export class TimelineEditor {
     const moreToolsBody = el('div', 'h3ct-more-tools-body');
     moreToolsBody.append(this.addBeatButton);
     this.moreToolsDetails.append(el('summary', null, '+ More tools'), moreToolsBody);
-    this.tabPanels.prompt.append(this.coreStrip, this.beatWrap, promptTabs, this.promptRefsEl, this.structureEl, this.rawPromptEl, this.reviseDetails, shared, this.moreToolsDetails);
+    this.tabPanels.prompt.append(this.coreStrip, this.beatWrap, promptTabs, this.promptPresetsBar.root, this.promptRefsEl, this.structureEl, this.rawPromptEl, this.reviseDetails, shared, this.moreToolsDetails);
     this.effectivePromptEl = el('details');
     this.promptReferencesDetails = disclosure('References mentioned in this clip', this.tabPanels.references);
     const flushRefsDisclosure = (forceOpen = false) => {
@@ -1857,6 +1968,7 @@ export class TimelineEditor {
     this.loraRouterNotice = '';
     this._loraRowPool = [];
     this._loraErrorEl = el('p', 'h3ct-hint problem');
+    this._loraMissingEl = el('p', 'h3ct-hint problem h3ct-lora-missing-warning');
     this._loraNoticeEl = el('p', 'h3ct-hint');
     this._loraAddWrap = el('div', 'h3ct-lora-actions');
     this._loraAddBtn = button('+ Add LoRA', 'Add a LoRA override to this clip', () => this.addClipLoraOverride());
@@ -1939,7 +2051,7 @@ export class TimelineEditor {
     this.bulkInspector = new BulkInspector(this);
     this.panelEl.append(this.bulkInspector.root, panelHead, this.importMetaEl, this.videoPickerEl, this.panelTabsEl, this.tabButtons.references,
       ...['prompt', 'box', 'takes', 'still'].map(key => this.tabPanels[key]));
-    this.setTab(this.activeTab, { flush: false });
+    this.setTab(this.activeTab, { flush: false, optIn: false });
 
     this.refmodsEl = el('details', 'h3ct-advanced');
     this.referencesEl = el('details', 'h3ct-advanced');
@@ -1948,7 +2060,7 @@ export class TimelineEditor {
     this.castEl = this.cast.root;
     this.expandedTimeline = new ExpandedTimeline(this);
     this.markerPopover = null;
-    this.root.append(head, this.importVideoInput, this.readOnlyEl, this.seamBannerEl, this.feedbackEl, this.referencesEl, this.pictures.root, this.refmodsEl, this.chain.root, this.castEl, this.frameImages.preparation.root, this.stillBatch.root, this.timelineIndex.compactDrawerHost, lane, this.trackEditor.footer, this.hintEl,
+    this.root.append(head, this.importVideoInput, this.readOnlyEl, this.seamBannerEl, this.feedbackEl, this.referencesEl, ...(this.cast?.preparation?.root ? [this.cast.preparation.root] : []), this.pictures.root, this.refmodsEl, this.chain.root, this.castEl, this.frameImages.preparation.root, this.stillBatch.root, this.timelineIndex.compactDrawerHost, lane, this.trackEditor.footer, this.hintEl,
       this.panelEl);
     this.renderRefmods();
   }
@@ -1994,10 +2106,30 @@ export class TimelineEditor {
     return needsTab;
   }
 
-  setTab(key, {activate = true, flush = true} = {}) {
+  syncInspectorTabCapabilities() {
+    if (!this.tabButtons?.still) return;
+    const showStill = hasStillImageCapability(this.host)
+      || hasActiveStillJob(this.host)
+      || hasStillData(this.state)
+      || Boolean(this._stillTabOptIn);
+    this.tabButtons.still.hidden = !showStill;
+    if (!showStill && this.activeTab === 'still') {
+      this.setTab('prompt', { activate: false, flush: false, optIn: false });
+    }
+  }
+
+  setTab(key, {activate = true, flush = true, optIn = true} = {}) {
     if (key === 'references') { key = 'prompt'; this.promptReferencesDetails.open = true; }
     if (!this.tabButtons[key]) return;
     const wasStill = this.activeTab === 'still';
+    if (key === 'still') {
+      if (optIn) {
+        this._stillTabOptIn = true;
+        if (this.tabButtons.still) this.tabButtons.still.hidden = false;
+      }
+    } else if (this._stillTabOptIn) {
+      this._stillTabOptIn = false;
+    }
     this.activeTab = key;
     for (const name of ['prompt', 'box', 'takes', 'still']) {
       const selected = name === key, tab = this.tabButtons[name];
@@ -2005,6 +2137,8 @@ export class TimelineEditor {
       tab.tabIndex = selected?0:-1;
       this.tabPanels[name].hidden = !selected;
     }
+    if (key !== 'still' && wasStill) this.syncInspectorTabCapabilities();
+    if (key !== 'prompt') this.promptPresetsBar?.close?.();
     let flushedTab = false;
     if (flush && this.box() && !this.expandedTimeline?.active) {
       flushedTab = this.flushActiveTab();
@@ -2193,6 +2327,7 @@ export class TimelineEditor {
     this.cancelPlayheadBoundsSync();
     if (this.promptForm?.dispose) this.promptForm.dispose();
     else this.promptForm?.destroy?.();
+    this.promptPresetsBar?.destroy?.();
     clearTimeout(this.typingTimer);
     this.frameImages.destroy();
     this.stillBatch?.destroy?.();
@@ -2200,6 +2335,7 @@ export class TimelineEditor {
     for (const marks of [...this.sectionMarks, this.promptMarks, this.sharedMarks]) marks.destroy();
     this.card.hide();
     this.cast.destroy();
+    this.sceneMap?.destroy?.();
     this.bridges?.destroy?.();
     this.timelineIndex?.destroy?.();
     this.expandedTimeline?.destroy?.();
@@ -2328,9 +2464,9 @@ export class TimelineEditor {
 
   // The parts the Studio places in its own layout.
   regions() {
-    return {summary: this.summaryEl, searchBar: this.timelineIndex?.compactBar ?? null, indexDrawer: this.timelineIndex?.compactDrawerHost ?? null, add: this.addButton, next: this.renderNextButton, all: this.renderButton, stillsToggle: this.stillsToggleButton,
+    return {summary: this.summaryEl, searchBar: this.timelineIndex?.compactBar ?? null, indexDrawer: this.timelineIndex?.compactDrawerHost ?? null, add: this.addButton, next: this.renderNextButton, all: this.renderButton, stillsToggle: this.stillsToggleButton, rippleMarkersToggle: this.rippleMarkersButton,
       open: this.fullLink, download: this.fullDownloadLink, feedback: this.feedbackEl, references: this.referencesEl,
-      pictures: this.pictures.root, refmods: this.refmodsEl, lane: this.laneEl, expandedLane: this.expandedTimeline.root, laneFooter:this.trackEditor.footer, hint: this.hintEl, readOnly: this.readOnlyEl, seamBanner: this.seamBannerEl, panel: this.panelEl,
+      pictures: this.pictures.root, refmods: this.refmodsEl, referencePreparation: this.cast?.preparation?.root ?? null, lane: this.laneEl, expandedLane: this.expandedTimeline.root, laneFooter:this.trackEditor.footer, hint: this.hintEl, readOnly: this.readOnlyEl, seamBanner: this.seamBannerEl, panel: this.panelEl,
       cast: this.castEl, sharedPrompt: this.sharedRoot, clipTakes: this.takes.root, videoPicker: this.videoPickerEl,
       bridgeTakes: this.takes.bridgeRoot, continuity: this.checks.root, bridgeSettings: this.bridges.root,
       overlapSettings:this.trackEditor.overlap.root, audioSettings: this.audioLanes.settings, dialogueSettings: this.dialogue.root, timedTextSettings: this.audioLanes.textSettings,
@@ -2359,7 +2495,8 @@ export class TimelineEditor {
     this.selectedIds = new Set([boxId]);
     this.selectedShot = target?.shot ?? 1;
     this.picked = null;
-    if (this.tabButtons) this.setTab('still', {activate: false, flush: false});
+    this._stillTabOptIn = true;
+    if (this.tabButtons) this.setTab('still', {activate: false, flush: false, optIn: true});
     this.frameImages?.open(boxId, target, {active: this.tabButtons ? true : (this.frameImages.isTabActive?.() ?? true)});
     this.renderTrack?.();
     try { this._skipFrameImagesOpen = true; this.renderPanel?.(); } finally { this._skipFrameImagesOpen = false; }
@@ -2405,9 +2542,15 @@ export class TimelineEditor {
 
   load() {
     this.editRevision=(this.editRevision??0)+1;
+    const nextCtx = this.host?.referenceContext?.() ?? null;
+    if (this._loadedContext !== undefined && this._loadedContext !== nextCtx) {
+      this._stillTabOptIn = false;
+    }
+    this._loadedContext = nextCtx;
     if(this.promptForm?.hasDrafts())this.promptForm.discardDrafts('Unsaved fields were discarded because the project or history changed.');
     this.replacements.close();
     this.state = model.parseState(this.host.read());
+    model.setMarkerRipple(this.state, this.rippleMarkers !== false);
     syncTargets(this.state,this.host.context());
     // Endpoints adopted and Cast ids made e1-style are written back at once, before any status is read from the text.
     if (!this.readOnly.length && [this.adoptEndpoints(), model.renumberEntities(this.state)].some(Boolean)) this.save(model.serialize(this.state));
@@ -2452,6 +2595,7 @@ export class TimelineEditor {
     }
     this.editRevision=(this.editRevision??0)+1;
     this.state = model.parseState(this.host.read());
+    model.setMarkerRipple(this.state, this.rippleMarkers !== false);
     syncTargets(this.state, this.host.context());
     this.selected = Math.min(this.selected, Math.max(0, this.state.boxes.length - 1));
     this.render();
@@ -2531,7 +2675,7 @@ export class TimelineEditor {
   commit(renderPanel = true) {
     clearTimeout(this.typingTimer);
     this.typingTimer = null;
-    if (!this.writeState()) return;
+    if (!this.writeState()) return false;
     this.stale = true;
     this.followNote = this._switchReconcileNotice || '';
     this._switchReconcileNotice = '';
@@ -2545,6 +2689,7 @@ export class TimelineEditor {
     this.host.changed();
     if (this.expandedTimeline?.active) this._castChangedDirty = true;
     else this.cast.changed();
+    return true;
   }
 
   promptCarryMs() {
@@ -2556,9 +2701,10 @@ export class TimelineEditor {
   }
 
   applyPrompt(source,next,{structural=false}={}) {
-    if(this.readOnly.length||this.video()?.prompt!==source)return false;
+    const video=this.video?.();
+    if(this.readOnly.length||!video||(video.prompt??'')!==source)return false;
     if(next===source)return true;
-    this.video().prompt=next;
+    video.prompt=next;
     if(this.promptEl)this.promptEl.value=next;
     if(structural){this.host.undoStep?.();this.commit();this.host.undoStep?.();}else this.typed();
     return true;
@@ -3099,8 +3245,21 @@ export class TimelineEditor {
     }
   }
 
+  setRippleMarkers(enabled) {
+    this.rippleMarkers = Boolean(enabled);
+    model.setMarkerRipple(this.state, this.rippleMarkers);
+    this._syncRippleMarkersButtons();
+    return this.rippleMarkers;
+  }
+
+  _syncRippleMarkersButtons() {
+    const pressed = String(this.rippleMarkers !== false);
+    this.rippleMarkersButton?.setAttribute?.('aria-pressed', pressed);
+  }
+
   jumpToMarker(frame) {
-    const target = Math.max(0, Math.round(Number(frame) || 0));
+    const maxFrame = Math.max(0, model.totalFrames(this.state) - 1);
+    const target = Math.max(0, Math.min(maxFrame, Math.round(Number(frame) || 0)));
     this.seekPlayheadTo(target);
     if (this.expandedTimeline?.active) {
       this.expandedTimeline.scrollToFrame?.(target);
@@ -3135,9 +3294,13 @@ export class TimelineEditor {
       const order = step < 0 ? indices : [...indices].reverse();
       for (const idx of order) model.moveBox(trial, idx, step, context);
       const stacked = trial.boxes.findIndex((box, index) => videoLayers.continueAfterStack(trial, index));
+      const beforeMarkers = this.state.markers?.length ? model.snapshotClipPlacements(this.state) : null;
       this.host.undoStep?.();
-      for (const idx of order) model.moveBox(this.state, idx, step, context);
-      if (stacked >= 0) this.state.boxes[stacked + 1].cut = true;
+      model.withSuppressedMarkerReconcile(this.state, () => {
+        for (const idx of order) model.moveBox(this.state, idx, step, context);
+        if (stacked >= 0) this.state.boxes[stacked + 1].cut = true;
+      });
+      if (beforeMarkers) model.reconcileMarkers(this.state, beforeMarkers, { ripple: this.rippleMarkers !== false });
       this.selected = Math.max(0, Math.min(this.state.boxes.length - 1, this.selected + step));
       this.selectionAnchor = this.selected;
       this.commit();
@@ -3169,13 +3332,29 @@ export class TimelineEditor {
 
   applyBulkMutation(mutator) {
     if (this.readOnly.length || this.promptDraftsReady?.() === false) return false;
+    this.flushTyping?.();
     this.syncSelectedIds();
     const indices = selectedBoxIndices(this.state, this.selectedIds);
     if (!indices.length) return false;
-    this.host.undoStep?.();
-    const changed = Boolean(mutator(indices));
+    const before = model.serialize(this.state);
+    try {
+      mutator(indices);
+    } catch {
+      this.state = model.parseState(before);
+      this.syncSelectedIds();
+      this.renderPanel();
+      return false;
+    }
+    const after = model.serialize(this.state);
+    const changed = after !== before;
     if (changed) {
-      this.commit();
+      this.host.undoStep?.();
+      if (this.commit() === false) {
+        this.state = model.parseState(before);
+        this.syncSelectedIds();
+        this.renderPanel();
+        return false;
+      }
       this.host.undoStep?.();
     } else {
       this.renderPanel();
@@ -3261,6 +3440,7 @@ export class TimelineEditor {
     const indices = selectedBoxIndices(this.state, this.selectedIds);
     if (indices.length > 1) {
       const context = this.host.context();
+      const beforeMarkers = this.state.markers?.length ? model.snapshotClipPlacements(this.state) : null;
       const snapshots = indices.map((idx) => structuredClone(this.state.boxes[idx]));
       const insertAt = indices[indices.length - 1] + 1;
       const newIds = [];
@@ -3294,6 +3474,7 @@ export class TimelineEditor {
         newIds.push(copy.id);
       }
       model.normalize(this.state, context);
+      if (beforeMarkers) model.reconcileMarkers(this.state, beforeMarkers, { ripple: this.rippleMarkers !== false });
       this.selected = insertAt;
       this.selectionAnchor = insertAt;
       this.selectedIds = new Set(newIds);
@@ -3458,10 +3639,7 @@ export class TimelineEditor {
     }
     if (!hit) return null;
     const box = this.state.boxes[hit.index];
-    const tIn = Number.isInteger(box.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
-    const rendered = model.renderedFrames(this.state, hit.index);
-    const tOut = Number.isInteger(box.trim_out) ? Math.min(rendered, box.trim_out) : rendered;
-    const localFrame = Math.max(tIn, Math.min(tOut, tIn + (f - hit.start)));
+    const localFrame = model.timelineOffsetToSourceFrame(this.state, hit.index, f - hit.start);
     return { index: hit.index, box, start: hit.start, end: hit.end, localFrame };
   }
 
@@ -3537,6 +3715,7 @@ export class TimelineEditor {
       this.host.undoStep?.();
       const res = model.insertFreezeFrame(this.state, target.index, target.localFrame, activeTake, frames, {
         patchCreatedById: patchMap,
+        context: this.host.context?.(),
       });
       this.selected = res.freezeIndex;
       this.selectionAnchor = res.freezeIndex;
@@ -3795,8 +3974,9 @@ export class TimelineEditor {
       return { routed: 'patch', boxIndex: cls.boxIndex, boxId: box.id, patchId: existing.id, existing: true };
     }
     const clipStart = tracks.startFrame(this.state, box.id, (item, i) => model.visibleFrames(this.state, i));
-    const tIn = Number.isInteger(box.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
-    const localPlayhead = Number.isFinite(playheadFrame) ? tIn + Math.round(playheadFrame - clipStart) : cls.localIn;
+    const localPlayhead = Number.isFinite(playheadFrame)
+      ? model.timelineOffsetToSourceFrame(this.state, cls.boxIndex, Math.round(playheadFrame - clipStart))
+      : cls.localIn;
     const guideFrame = Math.max(cls.localIn, Math.min(cls.localOut - 1, localPlayhead));
     const win = this.snappedWindowForRange(cls);
     try {
@@ -3913,94 +4093,124 @@ export class TimelineEditor {
     if (status?.flatten && (status.flatten.mode === 'instant' || status.flatten.mode === 'gpu')) {
       return status.flatten;
     }
-    if (box.layers?.length) {
-      return { mode: 'gpu', reason: FLATTEN_COPY.legacyLayers, needs_audio_vae: true };
-    }
-    if (box.freeze) {
-      return { mode: 'gpu', reason: FLATTEN_COPY.freezeFrame, needs_audio_vae: true };
-    }
     const rendered = model.renderedFrames(this.state, index);
-    const ctx = model.isFresh(this.state, index) ? 0 : (this.host.context?.() ?? 39);
+    const ctx = model.isFresh(this.state, index) ? 0 : (this.host?.context?.() ?? 39);
     const savedTotalL = ctx + rendered + model.droppedFrames(this.state, index);
-    const active = (box.patches ?? []).filter((p) => !p.bypass && !this.isPatchStale(box, p));
-    const unrendered = active.filter((p) => {
-      if (!model.isAiPatch(p)) return false;
-      const pStatus = this.patchStatusOf(box, p.id);
-      if (pStatus) return pStatus.status === 'pending';
-      return Boolean(status && !p.source_take);
-    });
-    if (unrendered.length) {
-      return {
-        mode: 'gpu',
-        blocked: true,
-        reason: FLATTEN_COPY.unrenderedPatches(unrendered.length),
-        needs_audio_vae: true,
-      };
-    }
-    if (active.some((p) => model.isCpuAudioPatch(p) || p.gain_db != null)) {
-      return { mode: 'gpu', reason: FLATTEN_COPY.audioEnvelope, needs_audio_vae: true };
-    }
     const trimIn = Number.isInteger(box.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
     const trimOut = Number.isInteger(box.trim_out) ? Math.min(rendered, box.trim_out) : rendered;
     const hasTrim = trimIn > 0 || trimOut < rendered;
-    const clipStartL = trimIn > 0 ? (ctx + trimIn) : 0;
-    const clipEndL = ctx + trimOut;
-    if (hasTrim) {
-      const spanL = clipEndL - clipStartL;
-      if (clipStartL % model.GRID !== 0 || spanL < model.GRID_BASE || (spanL - model.GRID_BASE) % model.GRID !== 0) {
-        return { mode: 'gpu', reason: FLATTEN_COPY.offGridTrim, needs_audio_vae: true };
+
+    const evaluateCore = () => {
+      if (box.layers?.length) {
+        return { mode: 'gpu', reason: FLATTEN_COPY.legacyLayers, needs_audio_vae: true };
       }
-    }
-    if (active.some((p) => (p.fade_in ?? 0) > 0 || (p.fade_out ?? 0) > 0)) {
-      const needsAudio = hasTrim || active.some((p) => p.audio_mode === 'regenerate' || p.audio_mode === 'ai_audio_only');
-      return { mode: 'gpu', reason: FLATTEN_COPY.patchFade, needs_audio_vae: needsAudio };
-    }
-    if (active.some((p) => (p.kind === 'ai_chunk' || p.kind === 'keyframe_chunk') && p.spatial_mask != null)) {
-      const needsAudio = hasTrim || active.some((p) => p.audio_mode === 'regenerate' || p.audio_mode === 'ai_audio_only');
-      return { mode: 'gpu', reason: FLATTEN_COPY.spatialMask, needs_audio_vae: needsAudio };
-    }
-    const isFullClipAiPatch = (p) => {
-      if (!model.isAiPatch(p)) return false;
-      const pStatus = this.patchStatusOf(box, p.id);
-      const winMeta = pStatus?.patch_window ?? pStatus?.audio_window ?? pStatus?.window;
-      return (winMeta && typeof winMeta === 'object' && 'is_full_clip' in winMeta)
-        ? Boolean(winMeta.is_full_clip)
-        : Number.isInteger(pStatus?.frames) ? pStatus.frames >= savedTotalL
-        : savedTotalL <= model.MAX_FRAMES;
-    };
-    let fullVideoPatchId = null;
-    let fullAudioPatchId = null;
-    if (!hasTrim) {
-      const videoActive = active.filter((p) => model.patchChannels(p).video);
-      const audioActive = active.filter((p) => model.patchChannels(p).audio);
-      if (videoActive.length === 1 && (videoActive[0].kind === 'ai_chunk' || videoActive[0].kind === 'keyframe_chunk') && isFullClipAiPatch(videoActive[0])) {
-        fullVideoPatchId = videoActive[0].id;
+      if (box.freeze) {
+        return { mode: 'gpu', reason: FLATTEN_COPY.freezeFrame, needs_audio_vae: true };
       }
-      if (audioActive.length === 1 && isFullClipAiPatch(audioActive[0])) {
-        fullAudioPatchId = audioActive[0].id;
+      if (model.isClipRetimed(box)) {
+        return { mode: 'gpu', reason: 'Retimed or reversed clips need a full flatten render.', needs_audio_vae: true };
       }
-      if (active.length && active.every((p) => {
+      const active = (box.patches ?? []).filter((p) => !p.bypass && !this.isPatchStale(box, p));
+      const unrendered = active.filter((p) => {
+        if (!model.isAiPatch(p)) return false;
+        const pStatus = this.patchStatusOf(box, p.id);
+        if (pStatus) return pStatus.status === 'pending';
+        return Boolean(status && !p.source_take);
+      });
+      if (unrendered.length) {
+        return {
+          mode: 'gpu',
+          blocked: true,
+          reason: FLATTEN_COPY.unrenderedPatches(unrendered.length),
+          needs_audio_vae: true,
+        };
+      }
+      if (active.some((p) => model.isCpuAudioPatch(p) || p.gain_db != null)) {
+        return { mode: 'gpu', reason: FLATTEN_COPY.audioEnvelope, needs_audio_vae: true };
+      }
+      if (box.imported === true) {
+        return { mode: 'gpu', reason: 'Imported clip requires a full GPU flatten.', needs_audio_vae: true };
+      }
+      const clipStartL = trimIn > 0 ? (ctx + trimIn) : 0;
+      const clipEndL = ctx + trimOut;
+      if (hasTrim) {
+        const spanL = clipEndL - clipStartL;
+        if (clipStartL % model.GRID !== 0 || spanL < model.GRID_BASE || (spanL - model.GRID_BASE) % model.GRID !== 0) {
+          return { mode: 'gpu', reason: FLATTEN_COPY.offGridTrim, needs_audio_vae: true };
+        }
+      }
+      if (active.some((p) => (p.fade_in ?? 0) > 0 || (p.fade_out ?? 0) > 0)) {
+        const needsAudio = hasTrim || active.some((p) => p.audio_mode === 'regenerate' || p.audio_mode === 'ai_audio_only');
+        return { mode: 'gpu', reason: FLATTEN_COPY.patchFade, needs_audio_vae: needsAudio };
+      }
+      if (active.some((p) => (p.kind === 'ai_chunk' || p.kind === 'keyframe_chunk') && p.spatial_mask != null)) {
+        const needsAudio = hasTrim || active.some((p) => p.audio_mode === 'regenerate' || p.audio_mode === 'ai_audio_only');
+        return { mode: 'gpu', reason: FLATTEN_COPY.spatialMask, needs_audio_vae: needsAudio };
+      }
+      const isFullClipAiPatch = (p) => {
+        if (!model.isAiPatch(p)) return false;
+        const pStatus = this.patchStatusOf(box, p.id);
+        const winMeta = pStatus?.patch_window ?? pStatus?.audio_window ?? pStatus?.window;
+        return (winMeta && typeof winMeta === 'object' && 'is_full_clip' in winMeta)
+          ? Boolean(winMeta.is_full_clip)
+          : Number.isInteger(pStatus?.frames) ? pStatus.frames >= savedTotalL
+          : savedTotalL <= model.MAX_FRAMES;
+      };
+      let fullVideoPatchId = null;
+      let fullAudioPatchId = null;
+      if (!hasTrim) {
+        const videoActive = active.filter((p) => model.patchChannels(p).video);
+        const audioActive = active.filter((p) => model.patchChannels(p).audio);
+        if (videoActive.length === 1 && (videoActive[0].kind === 'ai_chunk' || videoActive[0].kind === 'keyframe_chunk') && isFullClipAiPatch(videoActive[0])) {
+          fullVideoPatchId = videoActive[0].id;
+        }
+        if (audioActive.length === 1 && isFullClipAiPatch(audioActive[0])) {
+          fullAudioPatchId = audioActive[0].id;
+        }
+        if (active.length && active.every((p) => {
+          const ch = model.patchChannels(p);
+          return (!ch.video || p.id === fullVideoPatchId) && (!ch.audio || p.id === fullAudioPatchId);
+        })) {
+          return { mode: 'instant', reason: FLATTEN_COPY.fullClipInstant, needs_audio_vae: false };
+        }
+      }
+      const clipEndOnGrid = (clipEndL - clipStartL) >= model.GRID_BASE
+        && (clipEndL - clipStartL - model.GRID_BASE) % model.GRID === 0;
+      for (let patchIdx = 0; patchIdx < active.length; patchIdx += 1) {
+        const p = active[patchIdx];
         const ch = model.patchChannels(p);
-        return (!ch.video || p.id === fullVideoPatchId) && (!ch.audio || p.id === fullAudioPatchId);
-      })) {
-        return { mode: 'instant', reason: FLATTEN_COPY.fullClipInstant, needs_audio_vae: false };
+        if ((!ch.video || p.id === fullVideoPatchId) && (!ch.audio || p.id === fullAudioPatchId)) continue;
+        const startL = ctx + p.in_frame;
+        const endL = ctx + p.out_frame;
+        const endOk = endL % model.GRID === 0 || endL === savedTotalL || (endL === clipEndL && clipEndOnGrid);
+        if (startL % model.GRID !== 0 || !endOk) {
+          const needsAudio = hasTrim || p.audio_mode === 'regenerate' || p.audio_mode === 'ai_audio_only';
+          return { mode: 'gpu', reason: FLATTEN_COPY.offGridPatch(patchIdx + 1), needs_audio_vae: needsAudio };
+        }
       }
+      return { mode: 'instant', reason: FLATTEN_COPY.allOnGridInstant, needs_audio_vae: false };
+    };
+
+    const res = evaluateCore();
+    if (res.mode !== 'gpu' || res.blocked) return res;
+    const visible = Math.max(1, model.visibleFrames(this.state, index));
+    const outCtx = (box.imported === true || box.freeze || trimIn > 0 || model.isClipRetimed(box) || model.isFresh(this.state, index)) ? 0 : ctx;
+    const span = outCtx + visible;
+    const gridFrames = span <= model.GRID_BASE
+      ? model.GRID_BASE
+      : model.GRID_BASE + model.GRID * Math.ceil((span - model.GRID_BASE) / model.GRID);
+    if (gridFrames > 991) {
+      const spanDesc = outCtx > 0
+        ? `${visible} visible + ${outCtx} context frames (${gridFrames} grid frames)`
+        : `${visible} visible frames (${gridFrames} grid frames)`;
+      return {
+        mode: 'gpu',
+        blocked: true,
+        reason: `Clip ${index + 1} is ${spanDesc}, exceeding the full GPU flatten maximum of 991 frames. Trim or split the clip before flattening.`,
+        needs_audio_vae: Boolean(res.needs_audio_vae),
+      };
     }
-    const clipEndOnGrid = (clipEndL - clipStartL) >= model.GRID_BASE
-      && (clipEndL - clipStartL - model.GRID_BASE) % model.GRID === 0;
-    for (let patchIdx = 0; patchIdx < active.length; patchIdx += 1) {
-      const p = active[patchIdx];
-      const ch = model.patchChannels(p);
-      if ((!ch.video || p.id === fullVideoPatchId) && (!ch.audio || p.id === fullAudioPatchId)) continue;
-      const startL = ctx + p.in_frame;
-      const endL = ctx + p.out_frame;
-      const endOk = endL % model.GRID === 0 || endL === savedTotalL || (endL === clipEndL && clipEndOnGrid);
-      if (startL % model.GRID !== 0 || !endOk) {
-        const needsAudio = hasTrim || p.audio_mode === 'regenerate' || p.audio_mode === 'ai_audio_only';
-        return { mode: 'gpu', reason: FLATTEN_COPY.offGridPatch(patchIdx + 1), needs_audio_vae: needsAudio };
-      }
-    }
-    return { mode: 'instant', reason: FLATTEN_COPY.allOnGridInstant, needs_audio_vae: false };
+    return res;
   }
 
   async queueFlatten(boxId) {
@@ -4012,20 +4222,40 @@ export class TimelineEditor {
     if (index < 0) return false;
     const box = this.state.boxes[index];
     const prevVisible = tracks.enabled(this.state) ? model.visibleFrames(this.state, index) : 0;
+    const wasImported = box.imported === true;
     this.host.undoStep?.();
     delete box.patches;
     delete box.trim_in;
     delete box.trim_out;
     delete box.source_take;
+    delete box.audio_source_take;
     delete box.source_box;
     delete box.freeze;
+    delete box.speed;
+    delete box.reverse;
+    delete box.audio_pitch_preserve;
     delete box.layers;
     delete box.switch;
+    delete box.imported;
+    delete box.import_name;
+    if (wasImported && !box.cut) {
+      box.cut = true;
+    }
     if (Number.isInteger(frames) && frames > 0) {
       box.frames = frames;
       const fresh = model.isFresh(this.state, index);
       if (frames !== model.playedFrames(frames, false, fresh)) box.exact = true;
       else delete box.exact;
+    }
+    const curFrames = Number.isInteger(box.frames) && box.frames > 0 ? box.frames : 0;
+    if (curFrames > 0) {
+      const gridFrames = curFrames <= model.GRID_BASE
+        ? model.GRID_BASE
+        : model.GRID_BASE + model.GRID * Math.ceil((curFrames - model.GRID_BASE) / model.GRID);
+      const curMax = model.maxFrames(this.state);
+      if (gridFrames > curMax) {
+        this.state.max_frames = Math.min(991, Math.max(curMax, gridFrames));
+      }
     }
     if (tracks.enabled(this.state) && model.visibleFrames(this.state, index) > prevVisible) {
       tracks.resolveOverlaps(this.state, { trackId: box.track, duration: (_, i) => model.visibleFrames(this.state, i) });
@@ -4102,7 +4332,7 @@ export class TimelineEditor {
         });
         res = await resp.json();
       } else {
-        throw new Error('Flatten endpoint is unavailable.');
+        throw new Error('Clip flattening is unavailable right now. Check that ComfyUI is running and try again.');
       }
       if (!res?.ok) {
         this.followNote = res?.error || 'Could not flatten clip.';
@@ -4879,7 +5109,7 @@ export class TimelineEditor {
         return;
       }
     } catch (error) {
-      this.setStatus({ ok: false, error: `Could not prepare batch render: ${error?.message ?? error}` });
+      this.setStatus({ ok: false, error: `Could not prepare batch render: ${formatUserError(error, 'Try again.')}` });
       return;
     } finally {
       this.batchBusy = false;
@@ -5897,13 +6127,14 @@ export class TimelineEditor {
     const opened = root.open;
     const refs = this.state.refmods ?? [];
     const choices = this.host.refmodChoices?.() ?? [];
-    root.replaceChildren(el('summary', null, `RefMods${refs.length ? ` (${refs.length})` : ''}`));
+    root.replaceChildren(el('summary', null, CACHED_REF_COPY.sectionTitle(refs.length)));
     root.open = opened;
     const connected = this.host.connected();
     fillReferenceSwitches(this.referencesEl, this.referenceOptions(), this.state.disabled_refs ?? [],
       (names, enabled) => this.setReferencesEnabled(names, enabled), {
         replace:ref=>this.replacements.open(ref.name),restore:ref=>this.replacements.restore(ref.name),preview:ref=>this.replacements.preview(ref),
         clearDescriptions:this.host.describeImage?()=>this.replacements.clearAll():undefined,
+        revealReferences:typeof this.host.revealOptionalSocket==='function'?()=>this.host.revealOptionalSocket('images'):undefined,
       });
     const occupied = new Set([...connected.images, ...connected.audios].filter(ref => !ref.refmod).map(ref => ref.name));
     const images = Math.max(99, highestSlot(this.state) + 1);
@@ -5911,7 +6142,7 @@ export class TimelineEditor {
     const freeSlot = kind => availableSlots(kind).find(slot => !occupied.has(slot) && !refs.some(ref => ref.slot === slot));
     const changed = () => { this.commit(); this.renderRefmods(); };
     const actions = el('div', 'h3ct-row');
-    const add = button('+ RefMod', 'Assign a saved RefMod to an unused reference slot', () => {
+    const add = button(CACHED_REF_COPY.addButtonLabel, CACHED_REF_COPY.addButtonTooltip, () => {
       const choice = choices.find(item => freeSlot(item.kind));
       if (!choice) return;
       this.state.refmods ??= [];
@@ -5920,19 +6151,19 @@ export class TimelineEditor {
       changed();
     });
     add.disabled = !choices.some(item => freeSlot(item.kind));
-    decorateIcon(add, 'plus', 'Add RefMod', {text: true}).title = 'Assign a saved RefMod to an unused reference slot';
+    decorateIcon(add, 'plus', CACHED_REF_COPY.addButtonActionLabel, {text: true}).title = CACHED_REF_COPY.addButtonTooltip;
     const refresh = decorateIcon(button('', '', async () => {
       try { await this.host.refreshRefmods?.(); }
       catch (error) { this.refmodMessage.textContent = formatUserError(error, 'Could not load saved references.'); }
     }), 'history', 'Refresh library', {text: true});
-    refresh.title = 'Read saved RefMods and descriptions';
+    refresh.title = CACHED_REF_COPY.refreshTooltip;
     actions.append(add, refresh);
-    this.refmodMessage = el('p', 'h3ct-hint', 'Assign RefMods to unconnected slots. Story reads their saved descriptions automatically.');
+    this.refmodMessage = el('p', 'h3ct-hint', CACHED_REF_COPY.sectionHint);
     root.append(actions, this.refmodMessage);
     for (const ref of refs) {
       const card = el('div', 'h3ct-refmod');
       const row = el('div', 'h3ct-refmod-controls');
-      const slot = el('select', 'h3ct-select'); slot.setAttribute('aria-label', 'RefMod slot');
+      const slot = el('select', 'h3ct-select'); slot.setAttribute('aria-label', CACHED_REF_COPY.slotAriaLabel);
       for (const name of availableSlots(ref.kind)) {
         const item = option(name, `@${name}`);
         item.disabled = name !== ref.slot && (occupied.has(name) || refs.some(other => other.slot === name));
@@ -5940,7 +6171,7 @@ export class TimelineEditor {
       }
       slot.value = ref.slot;
       slot.addEventListener('change', () => { ref.slot = slot.value; changed(); });
-      const select = el('select', 'h3ct-select'); select.setAttribute('aria-label', `RefMod for @${ref.slot}`);
+      const select = el('select', 'h3ct-select'); select.setAttribute('aria-label', CACHED_REF_COPY.selectAriaLabel(ref.slot));
       const key = item => JSON.stringify([item.name, item.member ?? -1]);
       let choice = choices.find(item => key(item) === key(ref));
       for (const item of choices) select.append(option(key(item), `${item.name}${item.member >= 0 ? ` · ${item.title}` : ''} (${item.kind})`));
@@ -5963,7 +6194,7 @@ export class TimelineEditor {
         ref.strength = Number(strength.value); changed();
         markCommittedNumberInput(strength);
       });
-      row.append(slot, select, field('Strength', strength), button('Remove', `Remove RefMod @${ref.slot}`, () => {
+      row.append(slot, select, field('Strength', strength), button('Remove', CACHED_REF_COPY.removeTooltip(ref.slot), () => {
         this.state.refmods = refs.filter(item => item !== ref); changed();
       }));
       const description = el('textarea', 'h3ct-text'); description.rows = 2;
@@ -5973,7 +6204,7 @@ export class TimelineEditor {
       description.addEventListener('change', () => { ref.description = description.value; this.commit(false); });
       card.append(row, description);
       const source = [...connected.images, ...connected.audios].find(item => item.name === ref.slot && item.refmod);
-      this.thumbnail(card, source?.preview, `RefMod @${ref.slot}`);
+      this.thumbnail(card, source?.preview, CACHED_REF_COPY.thumbnailAlt(ref.slot));
       if (occupied.has(ref.slot)) card.append(el('p', 'h3ct-hint problem', `@${ref.slot} also has an input. Disconnect it or choose another slot.`));
       root.append(card);
     }
@@ -6202,11 +6433,11 @@ export class TimelineEditor {
       const what = mode === 'edit'
         ? `replaces ${bridge.left}f + ${bridge.right}f in place across the cut (0s duration change)`
         : mode === 'flf2va'
-          ? `inserts ${bridge.frames}f FLF2VA frames across the cut`
+          ? BRIDGE_COPY.flfInsertedSummary(bridge.frames)
           : mode === 'replace'
             ? `replaces ${bridge.left + bridge.right} frames across the cut, keeping the Timeline's time`
             : `${bridge.frames} frames, outside the Timeline's time`;
-      mark.title = `Bridge before clip ${index + 1} (${mode}${bypassed ? ' · bypassed' : ''}): ${what}\n${line.text}`;
+      mark.title = `Bridge before clip ${index + 1} (${describeBridgeMode(mode)}${bypassed ? ' · bypassed' : ''}): ${what}\n${line.text}`;
       mark.style.left = percent(cutFrame / span);
       mark.addEventListener('pointerdown', (event) => event.stopPropagation());
       mark.addEventListener('click', (event) => {
@@ -6444,6 +6675,19 @@ export class TimelineEditor {
         label.append(badge);
       }
       this.drawContinuityBadge(label, index, visible, span, stillsWidth, continuityReports);
+      const retimeBadgeText = model.formatRetimeBadge(box);
+      if (retimeBadgeText) {
+        const retimeBadge = el('span', 'h3ct-retime-badge', retimeBadgeText);
+        const spd = model.clipSpeed(box);
+        const rev = model.clipReverse(box);
+        const pitch = model.clipAudioPitchPreserve(box);
+        retimeBadge.title = [
+          spd !== 1 ? `Speed ${Number(spd.toFixed(2))}×` : '',
+          rev ? 'Reversed' : '',
+          spd !== 1 ? (pitch ? 'Pitch preserved' : 'Varispeed pitch') : '',
+        ].filter(Boolean).join(' · ');
+        label.append(retimeBadge);
+      }
       item.append(label);
       if (isMissing && !this.readOnly.length && typeof this.host.importVideo === 'function') {
         const relink = button('Relink video', 'Upload a replacement video for this missing imported clip', () => {
@@ -7267,18 +7511,16 @@ export class TimelineEditor {
   addVideo() {
     const index = this.selected;
     if (this.addVideoBlocked(index) || this.readOnly.length) return;
-    const switchedContinue = Boolean(videoLayers.continueAfterStack(this.state, index, true));
+    const follower = tracks.followingIndex(this.state, index, (_, i) => model.visibleFrames(this.state, i));
+    const switchedContinue = follower !== null && Boolean(videoLayers.continueAfterStack(this.state, index, true));
     this.host.undoStep?.();
-    if (switchedContinue) {
-      const following = tracks.followingIndex(this.state, index, (_, i) => model.visibleFrames(this.state, i));
-      if (following !== null) this.state.boxes[following].cut = true;
-    }
+    if (switchedContinue) this.state.boxes[follower].cut = true;
     delete this.state.boxes[index].loop_to_start;
     this.picked = videoLayers.addVideo(this.state, index);
     this.commit();
     this.host.undoStep?.();
     if (switchedContinue) {
-      this.host.showUndoToast?.(`Added video to clip ${index + 1} and switched clip ${index + 2} to Cut`);
+      this.host.showUndoToast?.(`Added video to clip ${index + 1} and switched clip ${follower + 1} to Cut`);
     }
   }
 
@@ -7548,6 +7790,10 @@ export class TimelineEditor {
     }
 
     const choices = this.loraChoices ?? [];
+    const choicesLoaded = Array.isArray(this.loraChoices) && !this.loraLoading;
+    const normalizeLoraName = (name) => String(name ?? '').replaceAll('\\', '/');
+    const normalizedChoices = new Set(choices.map(normalizeLoraName));
+    const missingNames = [];
     const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
     for (let i = 0; i < overrides.length; i++) {
       const entry = overrides[i];
@@ -7563,8 +7809,17 @@ export class TimelineEditor {
       item.select.disabled = locked;
       item.select.setAttribute('aria-label', `LoRA ${i + 1}`);
       const names = [...choices];
-      if (entry.name && !names.includes(entry.name)) names.unshift(entry.name);
-      const optSig = `${this.loraLoading ? 'L' : 'R'}:${names.join('\0')}`;
+      const normalizedEntryName = entry.name ? normalizeLoraName(entry.name) : '';
+      const isMissing = Boolean(choicesLoaded && entry.name && !normalizedChoices.has(normalizedEntryName));
+      if (entry.name && !names.includes(entry.name)) {
+        const equivIdx = names.findIndex((c) => normalizeLoraName(c) === normalizedEntryName);
+        if (equivIdx >= 0) names[equivIdx] = entry.name;
+        else names.unshift(entry.name);
+      }
+      if (isMissing && !missingNames.includes(entry.name)) missingNames.push(entry.name);
+      item.row.classList.toggle('is-missing', isMissing);
+      item.select.classList.toggle('is-missing', isMissing);
+      const optSig = `${this.loraLoading ? 'L' : (choicesLoaded ? 'R' : 'U')}:${isMissing ? entry.name : ''}:${names.join('\0')}`;
       if (item.optSig !== optSig) {
         item.optSig = optSig;
         const opts = [];
@@ -7574,7 +7829,8 @@ export class TimelineEditor {
           opts.push(opt);
         } else {
           for (const name of names) {
-            const opt = el('option', null, name);
+            const label = isMissing && name === entry.name ? `${name} (missing)` : name;
+            const opt = el('option', null, label);
             opt.value = name;
             opts.push(opt);
           }
@@ -7600,6 +7856,14 @@ export class TimelineEditor {
       bodyChildren.push(item.row);
     }
 
+    if (missingNames.length) {
+      setText(
+        this._loraMissingEl,
+        `Missing LoRA file${missingNames.length === 1 ? '' : 's'} in models/loras: ${missingNames.join(', ')}. Saved name${missingNames.length === 1 ? ' is' : 's are'} preserved until you choose another LoRA or remove it.`,
+      );
+      bodyChildren.push(this._loraMissingEl);
+    }
+
     this._loraAddBtn.disabled = locked || this.loraLoading;
     bodyChildren.push(this._loraAddWrap);
 
@@ -7609,7 +7873,7 @@ export class TimelineEditor {
       setText(this._loraWarningTitle, 'H3 Clip LoRA Router not connected');
       setText(
         this._loraWarningDetail,
-        'Per-clip LoRAs will not apply during render and will be omitted from saved take metadata until a router is wired.',
+        'Model-weight per-clip LoRAs require H3 Clip LoRA Router to apply during render and record in take metadata. CLIP-strength LoRAs still apply and record in take metadata when H3C_Timeline has a connected clip input.',
       );
       const canWire = typeof this.host?.wireClipLoraRouter === 'function';
       this._loraWarningActions.hidden = !canWire;
@@ -7791,7 +8055,7 @@ export class TimelineEditor {
     if (bridge) {
       if (bridge.bypass === true) stateText = 'Bypassed';
       else if (model.isEditBridge(bridge)) stateText = `${bridge.left + bridge.right}f replaced (0s)`;
-      else if (model.isFlf2vaBridge(bridge)) stateText = `${bridge.frames}f FLF2VA inserted`;
+      else if (model.isFlf2vaBridge(bridge)) stateText = BRIDGE_COPY.flfInsertedState(bridge.frames);
       else if (model.isReplacement(bridge)) stateText = 'Replacing around the cut';
       else stateText = `${bridge.frames} frames inserted`;
     }
@@ -7872,15 +8136,17 @@ export class TimelineEditor {
       edge.title = `Out f${this.rangeOut}`;
       items.push(edge);
     }
+    const maxMarkerFrame = Math.max(0, model.totalFrames(this.state) - 1);
     for (const marker of this.state.markers ?? []) {
+      const clampedFrame = Math.max(0, Math.min(maxMarkerFrame, Math.round(Number(marker.frame) || 0)));
       const pin = el('button', 'h3ct-marker');
       pin.type = 'button';
       pin.dataset.markerId = marker.id;
-      pin.dataset.frame = String(marker.frame);
-      pin.setAttribute('aria-label', `Marker ${marker.label || marker.id} at frame ${marker.frame}`);
+      pin.dataset.frame = String(clampedFrame);
+      pin.setAttribute('aria-label', `Marker ${marker.label || marker.id} at frame ${clampedFrame}`);
       const notesSuffix = marker.notes ? `\n${marker.notes}` : '';
-      pin.title = `${marker.label || 'Marker'} · f${marker.frame} (${model.seconds(marker.frame)} s) — click to seek, drag to move, double-click to edit, Alt+click to delete${notesSuffix}`;
-      pin.style.left = percent(marker.frame / span);
+      pin.title = `${marker.label || 'Marker'} · f${clampedFrame} (${model.seconds(clampedFrame)} s) — click to seek, drag to move, double-click to edit, Alt+click to delete${notesSuffix}`;
+      pin.style.left = percent(clampedFrame / span);
       const markerColor = marker.color || model.DEFAULT_MARKER_COLOR;
       if (typeof pin.style?.setProperty === 'function') pin.style.setProperty('--h3ct-marker-color', markerColor);
       else pin.style['--h3ct-marker-color'] = markerColor;
@@ -7899,7 +8165,9 @@ export class TimelineEditor {
           this.removeMarkerById(id);
           return;
         }
-        this.rulerEl.dispatchEvent(new CustomEvent('h3c-seek', { bubbles: true, detail: { frame: current.frame } }));
+        const limit = Math.max(0, model.totalFrames(this.state) - 1);
+        const targetFrame = Math.max(0, Math.min(limit, Math.round(Number(current.frame) || 0)));
+        this.rulerEl.dispatchEvent(new CustomEvent('h3c-seek', { bubbles: true, detail: { frame: targetFrame } }));
       });
       pin.addEventListener('dblclick', (event) => {
         event.preventDefault();
@@ -7917,6 +8185,7 @@ export class TimelineEditor {
   renderPanel() {
     const box = this.box();
     if (this.expandedTimeline?.active) {
+      this.promptPresetsBar?.close?.();
       this._panelDirty = true;
       if (this.sharedEl && this.sharedEl.value !== this.state.prompt) {
         this.sharedEl.value = this.state.prompt;
@@ -7959,6 +8228,7 @@ export class TimelineEditor {
     if (this._panelHeadEl) this._panelHeadEl.hidden = isBulk;
     if (this.panelTabsEl) this.panelTabsEl.hidden = isBulk;
     if (isBulk) {
+      this.promptPresetsBar?.close?.();
       this.importMetaEl.hidden = true;
       this.videoPickerEl.hidden = true;
       for (const key of ['prompt', 'still', 'takes', 'box']) {
@@ -7968,13 +8238,15 @@ export class TimelineEditor {
       if (this.expandedTimeline?.active) this.expandedTimeline.render();
       return;
     }
-    this.setTab(this.activeTab, { flush: false });
+    this.syncInspectorTabCapabilities();
+    this.setTab(this.activeTab, { flush: false, optIn: false });
     this._markAllTabsDirty();
     if (restoreFocusFromBulk) {
       focusSurface(this.panelEl, {preferred: this.tabButtons?.[this.activeTab] ?? null});
     }
     this.renderVideoPicker();
     if (!box) {
+      this.promptPresetsBar?.close?.();
       if (this.expandedTimeline?.active) this.expandedTimeline.render();
       return;
     }
@@ -8036,14 +8308,21 @@ export class TimelineEditor {
     if (this.lengthGridBadge) {
       setText(this.lengthGridBadge, isImportedBox ? 'imported' : box.freeze ? 'freeze' : `24 fps · ${gridLabel}`);
     }
+    const isFreezeBox = Boolean(box.freeze);
+    const curSpeed = model.clipSpeed(box);
+    const curReverse = model.clipReverse(box);
+    const curPitch = model.clipAudioPitchPreserve(box);
+    const retimed = model.isClipRetimed(box);
     this.lengthSettings.set(!!box.exact || isImportedBox, {disabled: locked || isImportedBox,
       state: isImportedBox
         ? (isTrimmedLen ? `${visibleLen} frames (trimmed from ${renderedLen}) · imported` : `${visibleLen} frames · imported`)
         : box.freeze
           ? `${visibleLen} frames · freeze`
-          : isTrimmedLen
-            ? `${visibleLen} frames (trimmed from ${renderedLen})`
-            : box.exact ? `${box.frames} frames` : `${box.frames}f · ${model.seconds(box.frames)} s · ${gridLabel}`});
+          : retimed
+            ? `${visibleLen}f (${model.formatRetimeBadge(box)} of ${renderedLen}f)`
+            : isTrimmedLen
+              ? `${visibleLen} frames (trimmed from ${renderedLen})`
+              : box.exact ? `${box.frames} frames` : `${box.frames}f · ${model.seconds(box.frames)} s · ${gridLabel}`});
     this.framesInput.max = String(isImportedBox
       ? model.IMPORTED_MAX_FRAMES
       : model.limits(isFreshBox, this.host.context(), model.maxFrames(this.state)).max);
@@ -8051,9 +8330,30 @@ export class TimelineEditor {
     this.framesInput.disabled = locked || isImportedBox;
     this.framesInput.title = isImportedBox
       ? 'Imported video duration is fixed; drag the clip edges on the Timeline to trim non-destructively.'
-      : '';
-    this.framesInput.value = String(visibleLen);
+      : retimed
+        ? `Source clip length (${renderedLen}f rendered; plays as ${visibleLen}f at ${model.formatRetimeBadge(box)}).`
+        : '';
+    this.framesInput.value = String(!isImportedBox && !isFreezeBox && retimed ? renderedLen : visibleLen);
     this.framesInput.dataset.h3cCommittedValue = this.framesInput.value;
+    const retimeDisabled = locked || isFreezeBox;
+    const matchedPreset = model.CLIP_SPEED_PRESETS.find((p) => Math.abs(p - curSpeed) < 1e-6);
+    this.retimeSpeedSelect.value = matchedPreset !== undefined ? String(matchedPreset) : 'custom';
+    this.retimeSpeedSelect.disabled = retimeDisabled;
+    this.retimeSpeedInput.value = String(Number(curSpeed.toFixed(2)));
+    this.retimeSpeedInput.disabled = retimeDisabled;
+    this.retimeReverseInput.checked = curReverse;
+    this.retimeReverseInput.disabled = retimeDisabled;
+    this.retimePitchInput.checked = curPitch;
+    this.retimePitchInput.disabled = retimeDisabled || curSpeed === model.DEFAULT_CLIP_SPEED;
+    const retimeOpen = !isFreezeBox && (retimed || this._retimeOptIn?.has(box.id));
+    this.retimeSettings.set(retimeOpen, {
+      disabled: retimeDisabled,
+      state: isFreezeBox
+        ? 'Unavailable on freeze clips'
+        : retimed
+          ? `${model.formatRetimeBadge(box)}${curSpeed !== 1 && !curPitch ? ' · varispeed' : ''}`
+          : '1×',
+    });
     this.seedInput.setCustomValidity('');
     this.seedInput.value = video.seed ?? '';
     this.seedInput.disabled = locked;
@@ -9060,6 +9360,7 @@ export class TimelineEditor {
     else this.promptMarks.root.hidden = structured;
     this.promptEl.readOnly = hasSpec || Boolean(this.readOnly.length);
     this._syncRawBanner(box, structured);
+    this.promptPresetsBar?.render();
     if (!structured) {
       const source = hasSpec
         ? compilePromptSpec(box.prompt_spec, { carryMs: this.promptCarryMs() })
@@ -9416,10 +9717,22 @@ export class TimelineEditor {
       || box.last
       || (box.layers ?? []).some((l) => Boolean(l.previews?.length || l.first || l.last)),
     ));
-    const showStills = Boolean(this.state.boxes.length) && (this.stillsManual !== null ? this.stillsManual : hasStills);
-    this.stillsEl.hidden = !showStills;
+    this._hasStillsStripData = hasStills;
+    this.syncStillsToggle();
+    this.syncInspectorTabCapabilities();
+  }
+
+  syncStillsToggle() {
+    const hasBoxes = Boolean(this.state?.boxes?.length);
+    const hasStills = Boolean(this._hasStillsStripData);
+    const stillCapable = hasStillImageCapability(this.host)
+      || hasActiveStillJob(this.host)
+      || hasStills
+      || hasStillData(this.state);
+    const showStills = hasBoxes && (this.stillsManual !== null ? this.stillsManual : hasStills);
+    if (this.stillsEl) this.stillsEl.hidden = !showStills;
     if (this.stillsToggleButton) {
-      this.stillsToggleButton.hidden = !this.state.boxes.length;
+      this.stillsToggleButton.hidden = !hasBoxes || !(stillCapable || showStills);
       this.stillsToggleButton.setAttribute('aria-pressed', String(showStills));
     }
   }
@@ -9622,6 +9935,7 @@ export class TimelineEditor {
   }
 
   renderPanelInfo(cache = null, { dirtyOthers = true } = {}) {
+    this.syncInspectorTabCapabilities();
     const box = this.box();
     if (!box) return;
     this._syncTriggerWordsNotice();

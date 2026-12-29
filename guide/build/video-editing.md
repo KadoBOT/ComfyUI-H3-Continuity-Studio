@@ -2,7 +2,7 @@
 
 Once a clip is rendered, you do not have to re-render the whole clip—or rebuild every continuing clip after it—to fix a short mistake, adjust timing, quiet a stray sound, or comp the best moments from multiple takes. Studio provides non-destructive trimming, splitting, branching, freezing, take comping, and surgical `[In, Out]` visual, audio, and keyframe patches directly on the Timeline.
 
-Projects that use trims, splits, freeze frames, patches, or timeline markers record the `clip-edits-1` feature flag so older versions of H3 Continuity open them read-only rather than dropping edits on save.
+Projects that use trims, splits, freeze frames, speed/reverse retiming, patches, or timeline markers record the `clip-edits-1` feature flag so older versions of H3 Continuity open them read-only rather than dropping edits on save.
 
 !!! tip "Editing existing or external videos"
     All of the non-destructive editing, `[In, Out]` AI patching, audio patching, and bridge tools on this page also work on external AI clips and real camera footage—see [Importing external videos](import-videos.md).
@@ -50,6 +50,7 @@ Every structural edit below runs without copying MP4 or `.safetensors` files and
 - **Razor Split (++s++):** Splits a rendered clip at the playhead. The left half keeps the native manifest segment and trims `trim_out`; the right half becomes an independent clip referencing the original immutable take via `source_take` (`cut: true`) with zero file duplication. Patches wholly before or after the split stay with their half, and a patch straddling the split crops cleanly across both halves. Re-rendering the right half later turns it into its own native segment; ++ctrl+z++ restores the single clip.
 - **Branch clip (Branch from frame):** Click **Branch clip** in the transport bar while parked inside a rendered clip. Studio trims the clip's `trim_out` to the playhead (snapping to a zero-VAE carry boundary when needed) and inserts a fresh continuing clip (`Continue`) anchored directly to the kept prefix—no re-render of the original clip and no flattening required.
 - **Freeze frame:** Click **Freeze frame** at the playhead to split (if mid-clip) and insert a lightweight 1-second (`24f`, trimmable) CPU hold clip repeating that exact frame, with zero GPU render.
+- **Speed & reverse (`speed` / `reverse` / `audio_pitch_preserve`):** Open **Speed & reverse** in the clip inspector to slow down (`0.25×`–`0.75×`), speed up (`1.25×`–`4×`), or reverse a clip non-destructively on CPU without re-rendering H3 latents. Keep **Preserve pitch** enabled for pitch-locked `atempo` time-stretching, or turn it off for tape-style varispeed (automatically disabled at `1×` and unavailable on freeze clips). Retimed clips show a pill badge on the Timeline (e.g., `0.5×`, `↺ 2×`) and export natively as `<timeMap>` in FCPXML 1.11 and `M2` motion statements in CMX 3600 EDL.
 
 ### Reversible soft seam warnings
 
@@ -111,7 +112,7 @@ When you ask **AI Assist** to inspect a marked chunk, Studio inspects the upstre
 | **Gemma 4** *(non-31B)* | **Video+Audio** | Chunk video (`videos.video1`) and aligned audio (`audios.audio1`, capped at 30 s). |
 | **Qwen3-VL**, **Gemma 4 31B**, unknown CLIP, API LLM nodes, or HTTP endpoint | **Keyframes** | Evenly sampled PNG keyframes (including exact boundary frames) so vision models always see the chunk cleanly. |
 
-You can override the default in **Story → Brief → AI Backend & Settings → Chunk AI media mode** or per patch in **AI Assist → Vision input** (**Auto**, **Video+Audio**, **Video**, or **Keyframes**). A live caption under the selector shows which route was resolved.
+You can override the default in **Story → Brief → AI Provider & Settings → Chunk AI media mode** or per patch in **AI Assist → Vision input** (**Auto**, **Video+Audio**, **Video**, or **Keyframes**). A live caption under the selector shows which route was resolved.
 
 ### Multi-turn AI Assist
 
@@ -198,6 +199,6 @@ Insertion bridges no longer require an unedited, grid-exact clip on either side:
 - **Works across edited clips:** You can insert a bridge between trimmed (`trim_in`/`trim_out`), razor-split (`source_take`), exact-length (dropped-frame), outdated (`kept`), patched, or stacked clips as long as each side has at least **5 visible frames** (and no [locked recording](../sound/dialogue.md#lock-a-recording) forbids adding time).
 - **Automatic edge extraction:** On-grid intact edges slice latents directly with zero VAE re-encode; off-grid or faded/composited edges decode and encode the edge automatically through `H3C_Timeline.vae` (and `H3C_Timeline.audio_vae` when `carry_audio` is on).
 - **Edge-stale indicators:** Bridges track fingerprints of both adjacent edges (`before_edge_digest`, `after_edge_digest`). If you trim or patch an edge next to a rendered bridge, the Bridge panel shows an **Edge stale · re-render** badge so you know when to update it.
-- **AI Draft Bridge:** Inside **Settings → Bridge**, click **AI Draft Bridge** to have your wired `Generate Text` node (or HTTP AI backend) inspect both clips' boundary frames and prompts (across **Latent Insert**, **FLF2VA Insert**, and **In-Place Replace (0s)** modes) and propose a transition prompt. Like chunk AI Assist, it never auto-renders.
+- **AI Draft Bridge:** Inside **Settings → Bridge**, click **AI Draft Bridge** to have your wired `Generate Text` node (or HTTP AI backend) inspect both clips' boundary frames and prompts (across **Continuation Insert**, **First-to-Last Insert**, and **In-Place Replace (0s)** modes) and propose a transition prompt. Like chunk AI Assist, it never auto-renders.
 
 For zero-time cut transitions that keep total duration and locked audio intact, use **In-Place Replace (0s)** (`mode: "edit"`); legacy `mode: "replace"` bridges remain disabled—see [Joins and bridges](../continuity/joins-and-bridges.md#replacement-bridges).

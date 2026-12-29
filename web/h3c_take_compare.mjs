@@ -2,8 +2,10 @@
 // Modes: Side-by-Side (2-up), Interactive Split-Wipe (draggable vertical curtain), and Rapid A/B Flip (Tab / toggle),
 // with optional Continuity Lead-In Audition ("Pre-roll last 1.0s of Clip N-1"), Audio Solo A / B / Mute, synchronous
 // 1-frame stepping (',' / '.'), inline star rating, 1-click Use Take B, and Send Range [In, Out] to Comp.
-import * as model from './h3c_timeline_model.mjs?v=37e9f2a32c46';
-import * as tracks from './h3c_tracks.mjs?v=2beaad31d4e1';
+import {ensureThemeStyle} from './h3c_theme.mjs?v=ef6afd558258';
+import {createModalFocusManager} from './h3c_focus_trap.mjs?v=b350e23a78be';
+import * as model from './h3c_timeline_model.mjs?v=f6af5268073f';
+import * as tracks from './h3c_tracks.mjs?v=12ff6c1e738c';
 import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {decorateIcon} from './h3c_icons.mjs?v=e91c97b6efd3';
 import {seedValue} from './h3c_project.mjs?v=e208a8947e2d';
@@ -250,6 +252,7 @@ const CSS = `
 `;
 
 export function injectTakeCompareStyle() {
+  ensureThemeStyle();
   if (typeof document === 'undefined' || !document.head || document.getElementById?.(STYLE_ID)) return;
   const style = document.createElement('style');
   style.id = STYLE_ID;
@@ -886,7 +889,12 @@ export class TakeCompareModal {
   }
 
   _build() {
-    const dialog = this.dialog = el('dialog', 'h3ctcmp-dialog');
+    const dialog = this.dialog = el('dialog', 'h3c-dialog h3ctcmp-dialog');
+    this._focusManager = createModalFocusManager({
+      container: () => this.dialog,
+      initialFocus: () => this.playBtn,
+      restoreFocus: false,
+    });
     dialog.setAttribute('aria-label', this._headerTitle());
 
     // 1. Header
@@ -1344,6 +1352,7 @@ export class TakeCompareModal {
     } else {
       this.dialog.open = true;
     }
+    this._focusManager?.activate({focus: false});
     this.playBtn.focus?.({preventScroll: true});
     return this;
   }
@@ -1351,6 +1360,7 @@ export class TakeCompareModal {
   close({restoreFocus = true, fromDialogEvent = false} = {}) {
     if (this._closed) return;
     this._closed = true;
+    this._focusManager?.deactivate({restoreFocus: false});
     this._stopRaf();
     this.playing = false;
     if (typeof document !== 'undefined') {

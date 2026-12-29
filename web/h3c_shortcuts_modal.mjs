@@ -1,10 +1,12 @@
 // NLE Pro Shuttle, Cut-Jump, Incoming Seam-Loop (`P`), and Searchable Keyboard Shortcuts & Command Palette (`?` / `Ctrl+/`).
 // Pure DOM + timeline model helpers with capture-phase dialog keyboard isolation so `Escape` never closes Studio underneath.
+import { ensureThemeStyle } from './h3c_theme.mjs?v=ef6afd558258';
+import { createModalFocusManager } from './h3c_focus_trap.mjs?v=b350e23a78be';
 import { setText } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { icon } from './h3c_icons.mjs?v=e91c97b6efd3';
-import { exportedVideo, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=95bed6dd754e';
-import { FPS, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=37e9f2a32c46';
-import * as tracks from './h3c_tracks.mjs?v=2beaad31d4e1';
+import { exportedVideo, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=70badd8f9320';
+import { FPS, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=f6af5268073f';
+import * as tracks from './h3c_tracks.mjs?v=12ff6c1e738c';
 
 const STYLE_ID = 'h3c-shortcuts-modal-style';
 export const DEFAULT_SEAM_LOOP_LEAD_SEC = 1.5;
@@ -217,6 +219,7 @@ const CSS = `
 `;
 
 function injectStyle() {
+  ensureThemeStyle();
   if (typeof document === 'undefined' || !document.head || document.getElementById(STYLE_ID)) return;
   const style = document.createElement('style');
   style.id = STYLE_ID;
@@ -1506,7 +1509,12 @@ export class ShortcutsModal {
     this._returnFocus = null;
     this._seenEvents = new WeakSet();
 
-    const dialog = this.dialog = el('dialog', 'h3c-shortcuts-dialog');
+    const dialog = this.dialog = el('dialog', 'h3c-dialog h3c-shortcuts-dialog');
+    this._focusManager = createModalFocusManager({
+      container: () => this.dialog,
+      initialFocus: () => this.searchInput,
+      restoreFocus: false,
+    });
     dialog.tabIndex = -1;
     dialog.setAttribute('role', 'dialog');
     dialog.setAttribute('aria-modal', 'true');
@@ -1625,6 +1633,7 @@ export class ShortcutsModal {
 
     // Re-ensure capture listeners on current globalThis/document in case test harness swapped globals after construction.
     this._attachGlobalCaptureListeners();
+    this._focusManager?.activate({ focus: false });
 
     this.render({ resetSelection: true });
     this.searchInput.focus?.({ preventScroll: true });
@@ -1633,6 +1642,7 @@ export class ShortcutsModal {
   close({ restoreFocus = true } = {}) {
     if (!this.isOpen) return;
     this.isOpen = false;
+    this._focusManager?.deactivate({ restoreFocus: false });
     this._detachGlobalCaptureListeners();
 
     if (typeof this.dialog.close === 'function' && this.dialog.open) {

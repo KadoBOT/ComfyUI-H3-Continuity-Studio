@@ -1,13 +1,14 @@
 // The Box page's Join Bridge panel into the selected cut clip: unified support for In-Place Replace (0s) (`edit`),
 // FLF2VA Insert (`flf2va`), and Latent Insert (`insert`), plus read-only migration for legacy `replace` records.
 // Plain DOM without ComfyUI imports; the editor's host queues the run, and Play asks the Studio to show a take or join.
-import * as model from './h3c_timeline_model.mjs?v=37e9f2a32c46';
-import * as tracks from './h3c_tracks.mjs?v=2beaad31d4e1';
+import * as model from './h3c_timeline_model.mjs?v=f6af5268073f';
+import * as tracks from './h3c_tracks.mjs?v=12ff6c1e738c';
 import {decorateIcon} from './h3c_icons.mjs?v=e91c97b6efd3';
-import {CameraPickerModal} from './h3c_camera_picker.mjs?v=0c194af629be';
-import {SeamInspectorModal, canInspectSeam} from './h3c_seam_inspector.mjs?v=650e451474ef';
+import {CameraPickerModal} from './h3c_camera_picker.mjs?v=c7d76f48b833';
+import {SeamInspectorModal, canInspectSeam} from './h3c_seam_inspector.mjs?v=e054829aeb6d';
 import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
-import {markCommittedNumberInput} from './h3c_history.mjs?v=1d2e1d039419';
+import {markCommittedNumberInput} from './h3c_history.mjs?v=947754f746b9';
+import {BRIDGE_COPY, BRIDGE_MODE_LABELS} from './h3c_copy.mjs?v=d89bc6b31170';
 
 const STYLE_ID = 'h3cb-style';
 const CSS = `
@@ -229,7 +230,7 @@ function hasEditedBox(state, index) {
   const rendered = model.playedFrames(box.frames, box.exact, model.isFresh(state, index));
   if (Number.isInteger(box.trim_in) && box.trim_in > 0) return true;
   if (Number.isInteger(box.trim_out) && box.trim_out < rendered) return true;
-  if (box.source_take || box.freeze) return true;
+  if (box.source_take || box.freeze || model.isClipRetimed(box)) return true;
   if ((box.patches ?? []).some((patch) => !patch?.bypass)) return true;
   if (box.layers?.length) return true;
   return model.droppedFrames(state, index) > 0;
@@ -293,9 +294,9 @@ export class BridgePanel {
     this._lengthMode = null;
 
     // Empty-state creation buttons
-    this.editButton = button('In-Place Replace (0s)', '', () => this.add('edit'));
-    this.flf2vaButton = button('FLF2VA Insert', '', () => this.add('flf2va'));
-    this.insertButton = button('Latent Insert', '', () => this.add('insert'));
+    this.editButton = button(BRIDGE_MODE_LABELS.edit, '', () => this.add('edit'));
+    this.flf2vaButton = button(BRIDGE_MODE_LABELS.flf2va, '', () => this.add('flf2va'));
+    this.insertButton = button(BRIDGE_MODE_LABELS.insert, '', () => this.add('insert'));
     this.replaceButton = button('Replace around the cut', '', () => this.add('replace'));
     this.fieldInspectSeamButton = button('Inspect A/B seam', '', () => this.openSeamInspector());
     this.field = el('div', 'h3ct-field');
@@ -314,10 +315,10 @@ export class BridgePanel {
     this.modeSelect = el('select', 'h3ct-select');
     this.modeSelect.setAttribute('aria-label', 'Bridge mode');
     for (const [value, label] of [
-      ['edit', 'In-Place Replace (0s)'],
-      ['flf2va', 'FLF2VA Insert'],
-      ['insert', 'Latent Insert'],
-      ['replace', 'Legacy replacement'],
+      ['edit', BRIDGE_MODE_LABELS.edit],
+      ['flf2va', BRIDGE_MODE_LABELS.flf2va],
+      ['insert', BRIDGE_MODE_LABELS.insert],
+      ['replace', BRIDGE_MODE_LABELS.replace],
     ]) {
       const option = el('option', null, label);
       option.value = value;
@@ -353,8 +354,8 @@ export class BridgePanel {
     this.migrationEl = el('div', 'h3cb-migration');
     this.migrationEl.hidden = true;
     const migrateBtn = button(
-      'Switch to In-Place Replace (0s)',
-      'Convert this disabled legacy replacement bridge into an active zero-time FLF2VA in-place bridge',
+      `Switch to ${BRIDGE_MODE_LABELS.edit}`,
+      BRIDGE_COPY.migrateTooltip,
       () => {
         model.setBridgeMode(editor.state, editor.selected, 'edit');
         editor.commit();
@@ -362,7 +363,7 @@ export class BridgePanel {
       'h3ct-primary',
     );
     this.migrationEl.append(
-      el('span', null, 'Legacy replacement bridge (unavailable) — switch to In-Place Replace (0s) or remove.'),
+      el('span', null, BRIDGE_COPY.migrateNotice),
       migrateBtn,
     );
 
@@ -1025,8 +1026,7 @@ export class BridgePanel {
         opt.disabled = false;
       }
     }
-    this.modeSelect.title = locked ? LOCKED
-      : 'In-Place Replace (0s) keeps total duration unchanged; FLF2VA Insert and Latent Insert add frames at the cut';
+    this.modeSelect.title = locked ? LOCKED : BRIDGE_COPY.modeSelectTooltip;
 
     // Migration banner for disabled legacy `replace`
     this.migrationEl.hidden = !(replacing && !!this.unavailable());

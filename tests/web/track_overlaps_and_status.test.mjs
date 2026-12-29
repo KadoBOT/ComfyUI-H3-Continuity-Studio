@@ -414,6 +414,80 @@ test('clearFlattenedClipEdits resolves overlap if flattened frames exceed prior 
   }
 });
 
+test('clearFlattenedClipEdits clears imported metadata, sets cut=true, and promotes max_frames up to 991', () => {
+  const ed = makeEditor({
+    version: 1,
+    boxes: [
+      { id: 'b1', frames: 56, cut: true, prompt: 'Lead' },
+      {
+        id: 'b2',
+        frames: 600,
+        cut: false,
+        exact: true,
+        imported: true,
+        import_name: 'long_600f.mp4',
+        audio_source_take: 'take_1',
+        prompt: '',
+      },
+    ],
+  });
+  try {
+    assert.equal(model.maxFrames(ed.state), 362);
+    ed.clearFlattenedClipEdits('b2', { frames: 600 });
+    const b2 = ed.state.boxes[1];
+    assert.equal(b2.imported, undefined);
+    assert.equal(b2.import_name, undefined);
+    assert.equal(b2.audio_source_take, undefined);
+    assert.equal(b2.cut, true);
+    assert.equal(b2.frames, 600);
+    assert.equal(b2.exact, undefined); // 600 is on fresh 17k+5 grid (17*35+5)
+    assert.equal(ed.state.max_frames, 600);
+
+    // Off-grid 500f clip rounds up to 515 on 17k+5 grid if max_frames is below it, and never exceeds 991.
+    const ed500 = makeEditor({
+      version: 1,
+      boxes: [{ id: 'b1', frames: 500, cut: true, exact: true, imported: true, import_name: '500f.mp4', prompt: '' }],
+    });
+    try {
+      ed500.clearFlattenedClipEdits('b1', { frames: 500 });
+      assert.equal(ed500.state.max_frames, 515);
+      assert.equal(ed500.state.boxes[0].exact, true);
+    } finally {
+      ed500.destroy();
+    }
+  } finally {
+    ed.destroy();
+  }
+});
+
+test('flattenEligibilityOf mirrors imported GPU routing and 991-frame cap when status is stale or absent', () => {
+  const ed = makeEditor({
+    version: 1,
+    boxes: [
+      { id: 'imp600', frames: 600, cut: true, exact: true, imported: true, import_name: '600f.mp4', prompt: '' },
+      { id: 'imp1200', frames: 1200, cut: true, exact: true, imported: true, import_name: '1200f.mp4', prompt: '' },
+      { id: 'impTrimmed', frames: 1200, trim_out: 600, cut: true, exact: true, imported: true, import_name: '1200f.mp4', prompt: '' },
+    ],
+  });
+  try {
+    ed.stale = true;
+    const elig600 = ed.flattenEligibilityOf(0);
+    assert.equal(elig600.mode, 'gpu');
+    assert.notEqual(elig600.blocked, true);
+
+    const elig1200 = ed.flattenEligibilityOf(1);
+    assert.equal(elig1200.mode, 'gpu');
+    assert.equal(elig1200.blocked, true);
+    assert.match(elig1200.reason, /991/);
+
+    const eligTrimmed = ed.flattenEligibilityOf(2);
+    assert.equal(eligTrimmed.mode, 'gpu');
+    assert.notEqual(eligTrimmed.blocked, true);
+  } finally {
+    ed.destroy();
+  }
+});
+
 test('ExpandedTimeline end-cap + Cut applies join to the live tracks state without overlap, and errors stay visible in hintEl', () => {
   const ed = makeEditor(tracksTimeline([
     { id: 'b1', track: 'v1', start: 0, frames: 107, cut: true, prompt: 'One' },

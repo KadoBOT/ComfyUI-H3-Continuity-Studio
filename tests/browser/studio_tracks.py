@@ -4,7 +4,8 @@ from urllib.parse import urlparse,unquote
 from playwright.sync_api import sync_playwright
 import os,json
 ROOT=Path.cwd().resolve()
-from studio_fixture import FIXTURE
+from studio_fixture import FIXTURE as BASE
+FIXTURE=BASE.replace('host.prepareStillPrompts=async()=>null;','host.hasStillImageInput=()=>true;host.prepareStillPrompts=async()=>null;')
 with sync_playwright() as p:
  executable=os.environ.get('PLAYWRIGHT_CHROMIUM_EXECUTABLE') or 'C:/Program Files/Google/Chrome/Application/chrome.exe'
  browser=p.chromium.launch(executable_path=executable,headless=True,args=['--disable-gpu'])
@@ -21,7 +22,7 @@ with sync_playwright() as p:
  # Navigation and toolbars keep names while rendering SVG controls.
  page.get_by_role('tab',name='References',exact=True).click()
  assert page.locator('.h3cx-focus').get_by_text('Pictures',exact=True).count()>0
- assert page.locator('.h3cx-focus').get_by_text('RefMods',exact=True).count()>0
+ assert page.locator('.h3cx-focus').get_by_text('Cached references',exact=True).count()>0
  page.evaluate("studio.setPage('refmods')")
  assert page.get_by_role('tab',name='References',exact=True).get_attribute('aria-selected')=='true'
  page.get_by_role('tab',name='References',exact=True).press('Home')

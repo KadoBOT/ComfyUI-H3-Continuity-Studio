@@ -38,7 +38,7 @@ def _snap_frames_within(frames: int, fresh: bool, context: int, limit: int) -> i
 
 
 def _simulate_post_commit_parsed(parsed, index: int, context: int):
-    """Return a cloned Timeline with non-destructive trim_in/trim_out baked onto box `index`.
+    """Return a cloned Timeline with non-destructive trim_in/trim_out/retiming baked onto box `index`.
 
     Mirrors web/h3c_timeline_model.mjs commitClipEditsForRender() so regeneration._reason
     evaluates the clip's post-commit frame count before the UI mutates any clip edits.
@@ -46,14 +46,20 @@ def _simulate_post_commit_parsed(parsed, index: int, context: int):
     rendered = rules.played_frames(parsed, index)
     ti_list = getattr(parsed, "trim_in", None) or []
     to_list = getattr(parsed, "trim_out", None) or []
+    speed_list = getattr(parsed, "speed", None) or []
+    rev_list = getattr(parsed, "reverse", None) or []
+    pitch_list = getattr(parsed, "audio_pitch_preserve", None) or []
     raw_in = ti_list[index] if index < len(ti_list) else 0
     raw_out = to_list[index] if index < len(to_list) else None
     t_in = int(raw_in) if raw_in and int(raw_in) > 0 else 0
     t_out = min(rendered, int(raw_out)) if raw_out is not None else rendered
-    if t_in == 0 and t_out >= rendered:
+    cur_speed = float(speed_list[index]) if index < len(speed_list) else rules.DEFAULT_CLIP_SPEED
+    cur_rev = bool(rev_list[index]) if index < len(rev_list) else False
+    is_retimed = abs(cur_speed - rules.DEFAULT_CLIP_SPEED) > 1e-6 or cur_rev
+    if t_in == 0 and t_out >= rendered and not is_retimed:
         return parsed
 
-    visible = max(1, t_out - t_in)
+    visible = max(1, rules.visible_frames(parsed, index))
     fresh = rules.is_fresh(parsed, index)
     most = parsed.max_frames
     low, high = rules.frame_limits(fresh, context, most)
@@ -93,6 +99,18 @@ def _simulate_post_commit_parsed(parsed, index: int, context: int):
         new_trim_out = list(to_list)
         new_trim_out[index] = None
         updated.trim_out = new_trim_out
+    if index < len(speed_list):
+        new_speed = list(speed_list)
+        new_speed[index] = rules.DEFAULT_CLIP_SPEED
+        updated.speed = new_speed
+    if index < len(rev_list):
+        new_rev = list(rev_list)
+        new_rev[index] = False
+        updated.reverse = new_rev
+    if index < len(pitch_list):
+        new_pitch = list(pitch_list)
+        new_pitch[index] = True
+        updated.audio_pitch_preserve = new_pitch
     return updated
 
 

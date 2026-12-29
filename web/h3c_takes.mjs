@@ -1,12 +1,13 @@
 // The Box page's takes: the take in use and the saved takes of the selected box, then of the bridge before it, with
 // Play, Use and Delete, Delete other takes and Delete unusable takes in this sequence. Plain DOM without ComfyUI
 // imports; the editor's host sends the requests, and Play asks the Studio to show the take.
-import * as model from './h3c_timeline_model.mjs?v=37e9f2a32c46';
+import * as model from './h3c_timeline_model.mjs?v=f6af5268073f';
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=e208a8947e2d';
 import {drawsSame, ensureFocusStyle, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {decorateIcon} from './h3c_icons.mjs?v=e91c97b6efd3';
-import {applyTakeBoxPatch} from './h3c_video_import.mjs?v=c156027e5874';
-import {canCompareTakes, openTakeCompare} from './h3c_take_compare.mjs?v=b710020db7b6';
+import {applyTakeBoxPatch} from './h3c_video_import.mjs?v=5bbd62d9e3d4';
+import {canCompareTakes, openTakeCompare} from './h3c_take_compare.mjs?v=fc9001bf2da8';
+import {formatUserError} from './h3c_copy.mjs?v=d89bc6b31170';
 
 export const MAX_TAKES = 6;
 const TAKES_URLS = {list: '/h3c/timeline/takes', use: '/h3c/timeline/takes/use', clear: '/h3c/timeline/takes/clear',
@@ -285,7 +286,7 @@ export class TakesClient {
       return await (signal ? this.post(TAKES_URLS[action], body, {signal}) : this.post(TAKES_URLS[action], body));
     } catch (error) {
       if (signal?.aborted || error?.name === 'AbortError') return {ok: false, aborted: true, error: 'Takes request cancelled.'};
-      return {ok: false, error: `Takes unavailable: ${error?.message ?? error}`};
+      return {ok: false, error: `Takes unavailable: ${formatUserError(error, 'Try again.')}`};
     } finally {
       this.pending -= 1;
       release?.();
@@ -304,7 +305,7 @@ export class TakesClient {
           if (controller.signal.aborted || error?.name === 'AbortError') {
             return {ok: false, aborted: true, error: 'Takes request cancelled.'};
           }
-          return {ok: false, error: `Takes unavailable: ${error?.message ?? error}`};
+          return {ok: false, error: `Takes unavailable: ${formatUserError(error, 'Try again.')}`};
         })
         .finally(() => {
           if (this.listInFlight.get(key) === entry) this.listInFlight.delete(key);
@@ -755,14 +756,15 @@ export class TakesPanel {
   }
 
   setNote(section, boxId, text, problem = false, patchId = null) {
+    const displayText = problem ? formatUserError(text, 'Takes unavailable.') : text;
     if (section.patch) {
       if (this.patchTarget?.boxId !== boxId || (patchId && this.patchTarget?.patchId !== patchId)) return;
-      section.note = {text, problem};
+      section.note = {text: displayText, problem};
       this.showPatch();
       return;
     }
     if (this.editor.box()?.id !== boxId) return;
-    section.note = {text, problem};
+    section.note = {text: displayText, problem};
     this.show();
   }
 
@@ -855,7 +857,7 @@ export class TakesPanel {
       this.setNote(section, boxId, `Added take rendered ${when(take.created)} to comp (f${inFrame}–f${outFrame}).`);
       return patchId;
     } catch (error) {
-      this.setNote(section, boxId, error?.message ?? String(error), true);
+      this.setNote(section, boxId, formatUserError(error, 'Could not add take to comp.'), true);
       return null;
     }
   }
