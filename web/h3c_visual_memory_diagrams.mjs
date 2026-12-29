@@ -2,7 +2,7 @@
 // Zero ComfyUI dependencies; compatible with both real browsers and tests/web/fake_dom.mjs.
 
 import * as tracks from './h3c_tracks.mjs?v=4b50c85b60ed';
-import { createModalFocusManager } from './h3c_focus_trap.mjs?v=a396242629cf';
+import { createModalFocusManager } from './h3c_focus_trap.mjs?v=0a2369c81983';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const STYLE_ID = 'h3c-mem-diagrams-style';

@@ -4,8 +4,8 @@ import {icon} from './h3c_icons.mjs?v=e91c97b6efd3';
 import {ensureFocusStyle} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=eeb671e712ec';
 import {bindTablist} from './h3c_a11y.mjs?v=86429c164546';
-import {createModalFocusManager} from './h3c_focus_trap.mjs?v=a396242629cf';
-import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=ce020774815f';
+import {createModalFocusManager, openAccessibleModalDialog} from './h3c_focus_trap.mjs?v=0a2369c81983';
+import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=e9df22cb3b9f';
 
 let nextLibraryId = 0;
 
@@ -467,15 +467,6 @@ export class LibraryManager {
     const dialog = this.dialog = el('dialog', 'h3cl-dialog');
     dialog.setAttribute('aria-label', 'Project library');
     dialog.addEventListener('keydown', (event) => this.onKeydown(event));
-    dialog.addEventListener('cancel', (event) => {
-      if (this.hasSubState()) {
-        event.preventDefault();
-        this.dismissSubState();
-      }
-    });
-    dialog.addEventListener('click', (event) => {
-      if (event.target === dialog) this.close();
-    });
 
     // Header: search + New project + Close
     const head = el('div', 'h3cl-head');
@@ -704,15 +695,31 @@ export class LibraryManager {
     this.renderFolderBar();
     this.renderConfirmBar();
     this.renderBulkBar();
-    if (!this.dialog.open) {
-      if (typeof this.dialog.showModal === 'function') this.dialog.showModal();
-      else this.dialog.open = true;
+    if (!this._dialogController?.isOpen()) {
+      this._dialogController = openAccessibleModalDialog(this.dialog, {
+        mount: this.mount,
+        initialFocus: () => this.searchInput,
+        fallbackFocus: () => this.mount,
+        beforeCancel: ({reason}) => {
+          if ((reason === 'escape' || reason === 'cancel') && this.hasSubState()) {
+            this.dismissSubState();
+            return false;
+          }
+          if (reason === 'backdrop') this._cleanupState();
+          return true;
+        },
+        onClose: () => {
+          this._dialogController = null;
+          this._cleanupState();
+        },
+      });
+    } else {
+      this.searchInput.focus?.();
     }
-    this.searchInput.focus?.();
     return this.refresh();
   }
 
-  close() {
+  _cleanupState() {
     this.datasetExportDialog?.close?.();
     clearTimeout(this.searchTimer);
     this.searchTimer = null;
@@ -722,15 +729,15 @@ export class LibraryManager {
     this.folderEditor = null;
     this.confirmState = null;
     this.confirmFocus?.deactivate({restoreFocus: false});
-    const active = typeof document !== 'undefined' ? document.activeElement : null;
-    if (active && typeof active.blur === 'function') {
-      let cur = active;
-      while (cur) {
-        if (cur === this.dialog) { active.blur(); break; }
-        cur = cur.parentNode;
-      }
-    }
-    if (this.dialog.open) {
+  }
+
+  close() {
+    this._cleanupState();
+    const controller = this._dialogController;
+    this._dialogController = null;
+    if (controller) {
+      controller.close({restoreFocus: true});
+    } else if (this.dialog.open) {
       if (typeof this.dialog.close === 'function') this.dialog.close();
       else this.dialog.open = false;
     }
@@ -1737,12 +1744,7 @@ export class LibraryManager {
   onKeydown(event) {
     event.stopPropagation();
     const target = event.target;
-    if (event.key === 'Escape') {
-      event.preventDefault();
-      if (this.hasSubState()) this.dismissSubState();
-      else this.close();
-      return;
-    }
+    if (event.key === 'Escape') return;
 
     // Do not hijack navigation keys while editing inputs or operating native selects/text controls.
     if (target?.classList?.contains('h3cl-rename-input') || target?.classList?.contains('h3cl-folder-input')) {

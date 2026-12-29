@@ -4,11 +4,12 @@ import * as tracks from './h3c_tracks.mjs?v=4b50c85b60ed';
 import {frameTargets, endpointGuide, endpointReference, applyFrameGuide} from './h3c_shot_preview.mjs?v=0c9411b835d6';
 import {preparedStillPrompt} from './h3c_still_prompt_preparation.mjs?v=6cd6f4691384';
 import {acceptSceneAnchor} from './h3c_still_scene.mjs?v=0906bb5de9d7';
-import {preparationOf, requiredAssets} from './h3c_reference_preparation.mjs?v=6cfd2974bdc7';
+import {preparationOf, requiredAssets} from './h3c_reference_preparation.mjs?v=68601d01a26b';
 import {decorateIcon, setIconLabel} from './h3c_icons.mjs?v=e91c97b6efd3';
 import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=eeb671e712ec';
 import {createLiveAnnouncer} from './h3c_a11y.mjs?v=86429c164546';
+import {openAccessibleModalDialog} from './h3c_focus_trap.mjs?v=0a2369c81983';
 import {stageLabel, formatDuration, estimateRemainingMs, watchStatus} from './h3c_render_watch.mjs?v=e592a2b8749a';
 
 const TERMINAL_STATES = new Set(['complete', 'failed', 'cancelled']);
@@ -949,18 +950,6 @@ export class StillBatchControl {
     const dialog = this.dialog = el('dialog', 'h3csb-dialog');
     dialog.setAttribute('data-h3c-surface', '');
     dialog.setAttribute('aria-label', 'Batch generate stills');
-    dialog.addEventListener('keydown', (event) => {
-      event.stopPropagation();
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        this.close();
-      }
-    });
-    dialog.addEventListener('cancel', (event) => {
-      event.preventDefault();
-      event.stopPropagation();
-      this.close();
-    });
 
     const head = el('div', 'h3csb-head');
     this.closeTopButton = el('button', 'h3ct-button', 'Close');
@@ -1111,24 +1100,39 @@ export class StillBatchControl {
   open() {
     if (!this.host?.startStillBatch) return;
     ensureStyle();
-    if (!this.dialog.parentNode) {
-      const mount = (typeof document !== 'undefined' ? document.body : null) ?? this.root;
-      mount.append(this.dialog);
-    }
+    const mount = (typeof document !== 'undefined' ? document.body : null) ?? this.root;
     this.customSelection = false;
     this.selectedKeys = null;
     this.message = '';
     this.error = false;
-    this.dialog.showModal?.();
-    this.dialog.open = true;
     this.renderDialog();
+    if (!this._dialogController?.isOpen()) {
+      this._dialogController = openAccessibleModalDialog(this.dialog, {
+        mount,
+        initialFocus: () => this.closeTopButton,
+        fallbackFocus: () => this.button ?? this.root,
+        stopKeydownPropagation: true,
+        onClose: () => {
+          this._dialogController = null;
+          this._cleanupDialogState();
+        },
+      });
+    }
   }
 
-  close() {
+  _cleanupDialogState() {
     this.dialogAnnouncer?.clear?.();
     this._lastProgressAlert = '';
     this._lastDialogStatus = '';
-    if (this.dialog.open) {
+  }
+
+  close() {
+    this._cleanupDialogState();
+    const controller = this._dialogController;
+    this._dialogController = null;
+    if (controller) {
+      controller.close({restoreFocus: true});
+    } else if (this.dialog.open) {
       this.dialog.close?.();
       this.dialog.open = false;
     }

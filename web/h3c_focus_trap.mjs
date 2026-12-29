@@ -417,3 +417,178 @@ export function createModalFocusManager(baseOptions = {}) {
 
   return layer;
 }
+
+/**
+ * Opens a native `<dialog>` with consistent modal accessibility:
+ * - Captures `previousFocus` BEFORE `dialog.showModal()` so browser focus shifts do not overwrite the opener.
+ * - Ensures `aria-modal="true"` and `data-h3c-surface=""` are present and mounts the dialog if disconnected.
+ * - Opens via `showModal()` when available, falling back to `dialog.open = true` + `open` attribute.
+ * - Activates `createModalFocusManager` with Tab wrapping, focusin re-containment, sibling `inert`, and focus restoration.
+ * - Wires `keydown` (Escape), `cancel`, optional backdrop `click`, and `close` events with idempotent cleanup.
+ */
+export function openAccessibleModalDialog(dialog, options = {}) {
+  if (!dialog) {
+    return {
+      dialog: null,
+      focusManager: null,
+      isOpen: () => false,
+      getPreviousFocus: () => null,
+      close: () => false,
+    };
+  }
+
+  const explicitPrev = 'previousFocus' in options && options.previousFocus != null
+    ? resolveNode(options.previousFocus)
+    : null;
+  const capturedPreviousFocus = explicitPrev
+    ?? (typeof document !== 'undefined' ? document.activeElement ?? null : null);
+
+  if (options.setAriaModal !== false) {
+    dialog.setAttribute?.('aria-modal', 'true');
+  }
+  if (options.setSurface !== false && dialog.getAttribute?.('data-h3c-surface') == null) {
+    dialog.setAttribute?.('data-h3c-surface', '');
+  }
+
+  const mountTarget = resolveNode(options.mount);
+  const connected = 'isConnected' in dialog ? Boolean(dialog.isConnected) : Boolean(dialog.parentNode);
+  if (mountTarget && !connected && dialog.parentNode !== mountTarget) {
+    mountTarget.append?.(dialog);
+  }
+
+  if (!dialog.open) {
+    if (typeof dialog.showModal === 'function') {
+      try {
+        dialog.showModal();
+      } catch {
+        dialog.open = true;
+        dialog.setAttribute?.('open', '');
+      }
+    } else {
+      dialog.open = true;
+      dialog.setAttribute?.('open', '');
+    }
+    if (!dialog.open) dialog.open = true;
+  }
+
+  const focusManager = createModalFocusManager({
+    container: dialog,
+    inertSiblingsOf: options.inertSiblingsOf === undefined ? dialog : options.inertSiblingsOf,
+    initialFocus: options.initialFocus,
+    fallbackFocus: options.fallbackFocus,
+    inertExempt: options.inertExempt,
+    preventScroll: options.preventScroll,
+    setAriaModal: options.setAriaModal,
+    clearAriaModalOnDeactivate: options.clearAriaModalOnDeactivate,
+    restoreFocus: options.restoreFocus,
+  });
+
+  focusManager.activate({
+    previousFocus: capturedPreviousFocus,
+    initialFocus: options.initialFocus,
+    focus: options.focus,
+  });
+
+  let closed = false;
+  const closeOnBackdrop = options.closeOnBackdrop !== false;
+  const stopKeydownPropagation = Boolean(options.stopKeydownPropagation);
+
+  const detach = () => {
+    dialog.removeEventListener?.('keydown', onKeyDown);
+    dialog.removeEventListener?.('cancel', onCancel);
+    if (closeOnBackdrop) dialog.removeEventListener?.('click', onBackdropClick);
+    dialog.removeEventListener?.('close', onNativeClose);
+  };
+
+  const close = ({ restoreFocus, reason = 'programmatic' } = {}) => {
+    if (closed) return false;
+    closed = true;
+    detach();
+
+    if (dialog.open || dialog.getAttribute?.('open') != null) {
+      try {
+        if (typeof dialog.close === 'function') dialog.close();
+        else dialog.open = false;
+      } catch {
+        dialog.open = false;
+      }
+      if (dialog.open) dialog.open = false;
+      dialog.removeAttribute?.('open');
+    }
+
+    if (options.removeOnClose) {
+      dialog.remove?.();
+    }
+
+    try {
+      focusManager.deactivate(restoreFocus === undefined ? undefined : { restoreFocus: Boolean(restoreFocus) });
+    } catch {
+      // Ignore focus restoration errors in detached DOMs.
+    }
+
+    options.onClose?.({ reason, restoreFocus: restoreFocus !== false });
+    return true;
+  };
+
+  const requestDismiss = (reason, event) => {
+    if (closed) return false;
+    if (typeof options.canDismiss === 'function' && options.canDismiss({ reason, event }) === false) {
+      return false;
+    }
+    if (typeof options.beforeCancel === 'function' && options.beforeCancel({ reason, event }) === false) {
+      return false;
+    }
+    return close({ restoreFocus: true, reason });
+  };
+
+  const onKeyDown = (event) => {
+    if (!event) return;
+    if (stopKeydownPropagation) event.stopPropagation?.();
+    if (event.key !== 'Escape' || event.defaultPrevented) return;
+    event.preventDefault?.();
+    event.stopPropagation?.();
+    requestDismiss('escape', event);
+  };
+
+  const onCancel = (event) => {
+    event?.preventDefault?.();
+    event?.stopPropagation?.();
+    requestDismiss('cancel', event);
+  };
+
+  const onBackdropClick = (event) => {
+    if (!event || event.target !== dialog) return;
+    if (
+      typeof event.clientX === 'number'
+      && typeof event.clientY === 'number'
+      && typeof dialog.getBoundingClientRect === 'function'
+    ) {
+      const r = dialog.getBoundingClientRect();
+      if (r && r.width > 0 && r.height > 0) {
+        const inside = event.clientY >= r.top && event.clientY <= r.top + r.height
+          && event.clientX >= r.left && event.clientX <= r.left + r.width;
+        if (inside) return;
+      }
+    }
+    requestDismiss('backdrop', event);
+  };
+
+  const onNativeClose = () => {
+    if (closed || dialog.open) return;
+    close({ restoreFocus: true, reason: 'close' });
+  };
+
+  dialog.addEventListener?.('keydown', onKeyDown);
+  dialog.addEventListener?.('cancel', onCancel);
+  if (closeOnBackdrop) dialog.addEventListener?.('click', onBackdropClick);
+  dialog.addEventListener?.('close', onNativeClose);
+
+  return {
+    dialog,
+    focusManager,
+    isOpen: () => !closed && Boolean(dialog.open),
+    getPreviousFocus: () => capturedPreviousFocus,
+    close,
+  };
+}
+
