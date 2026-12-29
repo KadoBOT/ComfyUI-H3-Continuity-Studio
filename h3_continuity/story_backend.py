@@ -15,7 +15,7 @@ from typing import Literal
 import folder_paths
 from PIL import Image
 
-from . import chunk_media_nodes, llm, media, project_store, store, story_inputs, story_keys, story_vram, studio_db, studio_pictures, timeline as rules, timing, vram_fit
+from . import chunk_media_nodes, llm, media, project_store, store, story_inputs, story_keys, story_vram, studio_db, studio_pictures, timeline as rules, timing, visual_boxes, vram_fit
 
 AI_SETTINGS_FILE = "_ai_settings.json"
 AI_SETTINGS_KEY = "ai_settings"
@@ -32,6 +32,10 @@ _QWEN3_VL_RE = re.compile(r"qwen[-_]?3[-_]?vl", re.IGNORECASE)
 _QWEN35_RE = re.compile(r"qwen[-_]?3(?:\.[58](?![0-9])|[58](?![0-9b]))", re.IGNORECASE)
 _GEMMA4_RE = re.compile(r"gemma[-_]?4(?![0-9])", re.IGNORECASE)
 _GEMMA4_31B_RE = re.compile(r"(?:^|[^0-9])31b(?:$|[^a-z0-9])", re.IGNORECASE)
+_DATA_VIDEO_MP4_URL_RE = re.compile(
+    r"\Adata:video/mp4;base64,[A-Za-z0-9+/]+={0,2}\Z",
+    re.IGNORECASE,
+)
 SYSTEM_PROMPT_CLASSES = frozenset({
     "TextGenerateV2",
     "TextGenerate",
@@ -515,6 +519,17 @@ def _parse_chunk_media(chunk_media: dict) -> dict:
     if isinstance(raw_count, bool):
         raw_count = DEFAULT_CHUNK_KEYFRAMES
     keyframe_count = max(2, min(MAX_CHUNK_KEYFRAMES, int(raw_count or DEFAULT_CHUNK_KEYFRAMES)))
+    raw_boxes = chunk_media.get("visual_boxes")
+    validated_boxes = (
+        visual_boxes.validate_visual_boxes(
+            raw_boxes,
+            min_frame=start_frame,
+            max_frame=end_frame,
+            label="chunk_media.visual_boxes",
+        )
+        if raw_boxes is not None
+        else []
+    )
     return {
         "sequence": sequence,
         "video_file": video_file,
@@ -523,6 +538,7 @@ def _parse_chunk_media(chunk_media: dict) -> dict:
         "end_frame": end_frame,
         "fps": fps,
         "keyframe_count": keyframe_count,
+        "visual_boxes": validated_boxes,
     }
 
 
@@ -536,18 +552,62 @@ def _keyframe_indices(start_frame: int, end_frame: int, count: int = DEFAULT_CHU
     return list(dict.fromkeys(raw))
 
 
+def _annotated_keyframe_indices(
+    start_frame: int,
+    end_frame: int,
+    boxes: list[dict],
+    *,
+    keyframe_count: int = DEFAULT_CHUNK_KEYFRAMES,
+    max_frames: int | None = None,
+) -> list[int]:
+    """Choose authored visible keyframe frames inside `[start_frame, end_frame)` (supplementing boundaries if < 2)."""
+    cap = MAX_TEXTGEN_IMAGES
+    if max_frames is not None:
+        cap = max(1, min(cap, int(max_frames)))
+    authored = sorted({
+        kf["frame"]
+        for box in boxes
+        for kf in box.get("keyframes") or ()
+        if kf.get("visible", True) and start_frame <= kf["frame"] < end_frame
+    })
+    if not authored:
+        return [start_frame] if cap <= 1 else _keyframe_indices(start_frame, end_frame, min(keyframe_count, cap))
+    if cap == 1:
+        return [authored[0]]
+    if len(authored) >= 2:
+        if len(authored) <= cap:
+            return authored
+        last = len(authored) - 1
+        return list(dict.fromkeys(authored[round(i * last / (cap - 1))] for i in range(cap)))
+    # Fewer than 2 authored frames: include start/end boundary context alongside the authored frame.
+    candidates = sorted({start_frame, authored[0], end_frame - 1})
+    if len(candidates) <= cap:
+        return candidates
+    # cap == 2 and authored[0] sits strictly inside (start_frame, end_frame - 1)
+    return sorted({start_frame, authored[0]})
+
+
 def sample_chunk_keyframes(
     chunk_media: dict,
     *,
     as_data_urls: bool = False,
     max_frames: int | None = None,
 ) -> list[dict]:
-    """Extract evenly spaced PNG keyframes (always including `start_frame` and `end_frame - 1` when >= 2) via pure PyAV."""
+    """Extract evenly spaced (or box-authored) PNG keyframes via pure PyAV, burning `visual_boxes` when present."""
     spec = _parse_chunk_media(chunk_media)
     video_path = chunk_media_nodes.resolve_sequence_media_path(
         spec["sequence"], spec["video_file"], label="video_file"
     )
-    if max_frames is not None and int(max_frames) <= 1:
+    boxes = spec.get("visual_boxes") or []
+    if boxes:
+        frame_indices = _annotated_keyframe_indices(
+            spec["start_frame"],
+            spec["end_frame"],
+            boxes,
+            keyframe_count=spec["keyframe_count"],
+            max_frames=max_frames,
+        )
+    elif max_frames is not None and int(max_frames) <= 1:
         frame_indices = [spec["start_frame"]]
     else:
         desired = spec["keyframe_count"]
@@ -562,10 +622,17 @@ def sample_chunk_keyframes(
     )
     decoded = media.read_frames(video_path, video_indices)
 
+    box_digest = ""
+    if boxes:
+        canonical_boxes = json.dumps(boxes, sort_keys=True, separators=(",", ":"))
+        box_digest = hashlib.sha256(canonical_boxes.encode("utf-8")).hexdigest()[:12]
+
     items = []
     if as_data_urls:
         for timeline_idx, video_idx in zip(frame_indices, video_indices):
             img = Image.fromarray(decoded[video_idx], mode="RGB")
+            if boxes:
+                img = visual_boxes.render_boxes_on_pil_image(img, boxes, timeline_idx)
             img.thumbnail((llm.PICTURE_SIDE, llm.PICTURE_SIDE))
             buf = stdlib_io.BytesIO()
             img.save(buf, format="PNG")
@@ -582,11 +649,17 @@ def sample_chunk_keyframes(
     os.makedirs(cache_dir, exist_ok=True)
     for timeline_idx, video_idx in zip(frame_indices, video_indices):
         img = Image.fromarray(decoded[video_idx], mode="RGB")
+        if boxes:
+            img = visual_boxes.render_boxes_on_pil_image(img, boxes, timeline_idx)
         buf = stdlib_io.BytesIO()
         img.save(buf, format="PNG")
         png_bytes = buf.getvalue()
         digest = hashlib.sha256(png_bytes).hexdigest()
-        filename = f"kf_{digest[:24]}_f{timeline_idx}.png"
+        filename = (
+            f"kf_{digest[:24]}_f{timeline_idx}_b{box_digest}.png"
+            if box_digest
+            else f"kf_{digest[:24]}_f{timeline_idx}.png"
+        )
         dest = os.path.join(cache_dir, filename)
         if not os.path.isfile(dest):
             tmp_path = f"{dest}.{secrets.token_hex(4)}.tmp"
@@ -606,6 +679,83 @@ def sample_chunk_keyframes(
             "frame": timeline_idx,
         })
     return items
+
+
+def _encode_chunk_video_data_url(
+    chunk_media: dict,
+    *,
+    fps: int = 8,
+    max_side: int = llm.PICTURE_SIDE,
+) -> str:
+    """Encode a silent H.264 MP4 `data:video/mp4;base64,...` via PyAV with `visual_boxes` burned when present."""
+    import av
+    import numpy as np
+
+    spec = _parse_chunk_media(chunk_media)
+    video_path = chunk_media_nodes.resolve_sequence_media_path(
+        spec["sequence"], spec["video_file"], label="video_file"
+    )
+    start = spec["start_frame"]
+    end = spec["end_frame"]
+    span = end - start
+    out_fps = max(1, min(timing.FPS, int(fps or 8)))
+    n_out = max(1, int(round(span * out_fps / float(timing.FPS))))
+    if span <= 1:
+        timeline_frames = [start]
+    elif n_out >= span:
+        timeline_frames = list(range(start, end))
+    elif n_out == 1:
+        timeline_frames = [start]
+    else:
+        timeline_frames = list(dict.fromkeys(
+            start + round(i * (span - 1) / (n_out - 1)) for i in range(n_out)
+        ))
+
+    src_fps = spec["fps"]
+    video_indices = (
+        timeline_frames
+        if src_fps == timing.FPS
+        else [round(f * src_fps / timing.FPS) for f in timeline_frames]
+    )
+    decoded = media.read_frames(video_path, video_indices)
+    first_arr = decoded[video_indices[0]]
+    src_h, src_w = int(first_arr.shape[0]), int(first_arr.shape[1])
+
+    out_w, out_h = src_w, src_h
+    limit = int(max_side or llm.PICTURE_SIDE)
+    if limit > 0 and max(src_w, src_h) > limit:
+        scale = limit / float(max(src_w, src_h))
+        out_w = max(2, int(round(src_w * scale)))
+        out_h = max(2, int(round(src_h * scale)))
+    out_w = max(2, out_w - (out_w % 2))
+    out_h = max(2, out_h - (out_h % 2))
+
+    boxes = spec.get("visual_boxes") or []
+    buf = stdlib_io.BytesIO()
+    with av.open(buf, mode="w", format="mp4") as container:
+        stream = container.add_stream("libx264", rate=out_fps)
+        cctx = getattr(stream, "codec_context", stream)
+        cctx.width = out_w
+        cctx.height = out_h
+        cctx.pix_fmt = "yuv420p"
+        cctx.options = {"crf": "23", "preset": "veryfast"}
+        cctx.max_b_frames = 0
+        for idx, (timeline_idx, video_idx) in enumerate(zip(timeline_frames, video_indices)):
+            arr = decoded[video_idx]
+            if boxes or arr.shape[1] != out_w or arr.shape[0] != out_h:
+                img = Image.fromarray(arr, mode="RGB")
+                if boxes:
+                    img = visual_boxes.render_boxes_on_pil_image(img, boxes, timeline_idx)
+                if img.size != (out_w, out_h):
+                    img = img.resize((out_w, out_h), Image.Resampling.LANCZOS)
+                arr = np.asarray(img.convert("RGB"), dtype=np.uint8)
+            frame = av.VideoFrame.from_ndarray(np.ascontiguousarray(arr), format="rgb24")
+            frame.pts = idx
+            for packet in stream.encode(frame):
+                container.mux(packet)
+        for packet in stream.encode(None):
+            container.mux(packet)
+    return "data:video/mp4;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
 
 
 def _file_descriptor_for_path(path_str: str) -> dict | None:
@@ -837,6 +987,10 @@ def build_comfy_prompt(
                 "audio_file": chunk_spec["audio_file"] if route_mode == "video_audio" else "",
                 "fps": chunk_spec["fps"],
             }
+            if chunk_spec.get("visual_boxes"):
+                node_inputs["annotations_json"] = json.dumps(
+                    chunk_spec["visual_boxes"], separators=(",", ":")
+                )
             if route_mode == "video_audio":
                 node_inputs["max_audio_seconds"] = GEMMA4_MAX_AUDIO_SECONDS
                 duration_s = (chunk_spec["end_frame"] - chunk_spec["start_frame"]) / float(timing.FPS)
@@ -861,14 +1015,18 @@ def build_comfy_prompt(
                     or _to_still_image_source(item) is not None
                     for item in effective_images
                 )
-                if has_caller_image:
+                has_visual_boxes = bool(chunk_spec.get("visual_boxes"))
+                if has_caller_image and not has_visual_boxes:
                     resolved_route["mode"] = "none"
                     resolved_route["reason"] = (
                         f"{class_type} single image slot occupied by caller image · 0 chunk keyframes sent"
                     )
                 else:
                     keyframes = sample_chunk_keyframes(chunk_spec, as_data_urls=False, max_frames=1)
-                    effective_images.extend(keyframes)
+                    if has_visual_boxes:
+                        effective_images = list(keyframes) + effective_images
+                    else:
+                        effective_images.extend(keyframes)
                     if "sending keyframes" in resolved_route["reason"]:
                         resolved_route["reason"] = resolved_route["reason"].replace(
                             "sending keyframes",
@@ -960,6 +1118,9 @@ async def _prepare_http_pictures(images, job=None) -> list[dict]:
         url = image.get("url")
         if isinstance(url, str) and url.strip():
             cleaned_url = url.strip()
+            if image.get("kind") == "video" and _DATA_VIDEO_MP4_URL_RE.match(cleaned_url):
+                items.append({"kind": "video", "label": label, "url": cleaned_url})
+                continue
             if rules.is_valid_data_image_url(cleaned_url):
                 items.append({"label": label, "url": cleaned_url})
                 continue
@@ -1226,19 +1387,41 @@ async def generate_text(
         )
         return texts["text_generator"]
 
-    http_images = list(images or ()) if effective_settings.get("pictures", True) else []
+    base_http_images = list(images or ()) if effective_settings.get("pictures", True) else []
+    http_images = list(base_http_images)
     http_settings = effective_settings
     resolved_route = {
         "mode": "keyframes",
         "reason": "HTTP vision backend · sending keyframes",
         "clip_name": "",
     }
+    attempted_http_video = False
     if chunk_media is not None:
-        keyframe_items = await asyncio.to_thread(sample_chunk_keyframes, chunk_media, as_data_urls=True)
-        http_images.extend(keyframe_items)
-        resolved_route["reason"] = f"HTTP vision backend · sending {len(keyframe_items)} keyframes"
         if not http_settings.get("pictures", True):
             http_settings = {**http_settings, "pictures": True}
+        if effective_chunk_mode in ("video", "video_audio"):
+            chunk_spec = _parse_chunk_media(chunk_media)
+            video_url = await asyncio.to_thread(_encode_chunk_video_data_url, chunk_spec)
+            video_label = (
+                f"Chunk video frames {chunk_spec['start_frame']}-{chunk_spec['end_frame'] - 1} "
+                f"({chunk_spec['start_frame'] / timing.FPS:.2f}s-{chunk_spec['end_frame'] / timing.FPS:.2f}s, "
+                "silent 8fps)"
+            )
+            http_images.append({"kind": "video", "label": video_label, "url": video_url})
+            resolved_route = {
+                "mode": "video",
+                "reason": (
+                    "HTTP vision backend · sending silent 8fps video (audio omitted on HTTP video_url)"
+                    if effective_chunk_mode == "video_audio"
+                    else "HTTP vision backend · sending silent 8fps video"
+                ),
+                "clip_name": "",
+            }
+            attempted_http_video = True
+        else:
+            keyframe_items = await asyncio.to_thread(sample_chunk_keyframes, chunk_media, as_data_urls=True)
+            http_images.extend(keyframe_items)
+            resolved_route["reason"] = f"HTTP vision backend · sending {len(keyframe_items)} keyframes"
     if isinstance(media_route_out, dict):
         media_route_out.clear()
         media_route_out.update(resolved_route)
@@ -1248,13 +1431,45 @@ async def generate_text(
         except AttributeError:
             pass
 
-    return await _generate_via_http(
-        system,
-        user,
-        http_images,
-        effective_settings=http_settings,
-        comfy=comfy,
-        job=job,
-        response_format=response_format,
-        require_vision=require_vision,
-    )
+    try:
+        return await _generate_via_http(
+            system,
+            user,
+            http_images,
+            effective_settings=http_settings,
+            comfy=comfy,
+            job=job,
+            response_format=response_format,
+            require_vision=require_vision,
+        )
+    except llm.ChatError as error:
+        if not (attempted_http_video and error.refuses_video and chunk_media is not None):
+            raise
+        keyframe_items = await asyncio.to_thread(sample_chunk_keyframes, chunk_media, as_data_urls=True)
+        fallback_images = list(base_http_images) + keyframe_items
+        resolved_route = {
+            "mode": "keyframes",
+            "reason": (
+                f"HTTP vision backend · video_url rejected; fallback to keyframes "
+                f"({len(keyframe_items)} frames)"
+            ),
+            "clip_name": "",
+        }
+        if isinstance(media_route_out, dict):
+            media_route_out.clear()
+            media_route_out.update(resolved_route)
+        if job is not None:
+            try:
+                setattr(job, "media_route", dict(resolved_route))
+            except AttributeError:
+                pass
+        return await _generate_via_http(
+            system,
+            user,
+            fallback_images,
+            effective_settings=http_settings,
+            comfy=comfy,
+            job=job,
+            response_format=response_format,
+            require_vision=require_vision,
+        )

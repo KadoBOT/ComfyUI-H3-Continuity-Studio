@@ -42,6 +42,7 @@ from . import (
     studio_batches,
     takes,
     timeline_prepare as preparation,
+    visual_boxes,
 )
 from .timeline_api.contracts import APIError
 
@@ -198,6 +199,7 @@ BLOCK_ASSIST_ROUTE = "/h3c/prompt/block-assist"
 CONVERT_PROMPT_ROUTE = "/h3c/prompts/convert"
 PROMPT_PRESETS_ROUTE = "/h3c/prompt-presets"
 PROMPT_PRESET_ITEM_ROUTE = "/h3c/prompt-presets/{id}"
+MASK_FROM_BOXES_ROUTE = "/h3c/patches/mask-from-boxes"
 
 
 async def prompt_field_view(request):
@@ -776,6 +778,35 @@ async def patch_mask_upload(request):
         file = await _run(_SEQUENCE_EXECUTOR, stills.import_mask, data)
         return web.json_response({"ok": True, "file": file})
     except (ValueError, OSError) as error:
+        return web.json_response({"ok": False, "error": str(error)}, status=400)
+
+
+async def patch_mask_from_boxes(request):
+    body = await _object(request)
+    if body is None:
+        return web.json_response(
+            {"ok": False, "error": "H3 Timeline: mask compilation requires a JSON object"},
+            status=400,
+        )
+    try:
+        feather_px = 16.0 if body.get("feather_px") is None else body.get("feather_px")
+        invert = False if body.get("invert") is None else body.get("invert")
+        spatial_mask = await _run(
+            _SEQUENCE_EXECUTOR,
+            functools.partial(
+                visual_boxes.compile_visual_boxes_to_spatial_mask,
+                body.get("visual_boxes"),
+                width=body.get("width"),
+                height=body.get("height"),
+                in_frame=body.get("in_frame"),
+                out_frame=body.get("out_frame"),
+                feather_px=feather_px,
+                invert=invert,
+                save_png_fn=stills.import_mask,
+            ),
+        )
+        return web.json_response({"ok": True, "spatial_mask": spatial_mask})
+    except (ValueError, TypeError, OSError) as error:
         return web.json_response({"ok": False, "error": str(error)}, status=400)
 
 
@@ -1369,6 +1400,7 @@ async def story_chunk_edit(request):
             current_prompt=body.get("current_prompt"),
             context_frames=context_frames,
             chunk_media_mode=body.get("chunk_media_mode"),
+            visual_boxes=body.get("visual_boxes"),
             backend_ctx=backend_ctx,
         )
         return web.json_response(result)
@@ -2147,6 +2179,7 @@ def register():
     routes.post('/h3c/reference-assets/result')(reference_result)
     routes.post("/h3c/patches/extract-frame")(patch_extract_frame)
     routes.post("/h3c/patches/mask-upload")(patch_mask_upload)
+    routes.post(MASK_FROM_BOXES_ROUTE)(patch_mask_from_boxes)
     routes.post("/h3c/stills/import")(still_import)
     routes.post("/h3c/stills/pin")(still_pin)
     routes.post("/h3c/stills/sources")(still_sources)

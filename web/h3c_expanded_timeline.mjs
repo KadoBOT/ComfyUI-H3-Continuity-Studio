@@ -1,11 +1,11 @@
 // Pure model, routing helpers, and high-performance Full-Screen Expanded Timeline + Floating Composer.
 // Zero DOM dependencies in exported pure helpers; projects strictly existing Timeline schema fields.
-import * as model from './h3c_timeline_model.mjs?v=c579bc7e4b07';
+import * as model from './h3c_timeline_model.mjs?v=0194171aef99';
 import * as tracks from './h3c_tracks.mjs?v=2beaad31d4e1';
-import { continueAfterStack, onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=c579bc7e4b07';
-import { CUT_TRANSITION_TYPE_OPTIONS, WIPE_DIRECTION_OPTIONS, bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=2a87137dbb61';
+import { continueAfterStack, onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=0194171aef99';
+import { CUT_TRANSITION_TYPE_OPTIONS, WIPE_DIRECTION_OPTIONS, bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=f4a2541090e5';
 import { outputWindows, resolveWindows, timelineAudioParts } from './h3c_audio_windows.mjs?v=fc9c8dd8079e';
-import { removeAudioClip } from './h3c_audio_lanes.mjs?v=72da760ebe1b';
+import { removeAudioClip } from './h3c_audio_lanes.mjs?v=897db45900bb';
 import {
   applyAudioLaneMixClasses,
   attachAudioMixOverlay,
@@ -16,21 +16,21 @@ import {
   syncAudioMixInspectorInput,
   toggleAudioClipMute,
   toggleAudioClipSolo,
-} from './h3c_audio_mix_overlay.mjs?v=1dd520284445';
+} from './h3c_audio_mix_overlay.mjs?v=24a2ac09f8a3';
 import { compilePromptSpec, createEmptyPromptSpec, normalizePromptSpec, rawToPromptSpec } from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import { readPromptFields } from './h3c_prompt_fields.mjs?v=943fd306aba3';
-import { shotTiming } from './h3c_prompt_shots.mjs?v=ad277aefac92';
+import { shotTiming } from './h3c_prompt_shots.mjs?v=19224f62e769';
 import { CAMERA_CUE_KEYS as PICKER_CAMERA_KEYS, computeCameraCuePatch, summarizeShotCamera } from './h3c_camera_picker.mjs?v=5bc091f25397';
 import CAMERA_CATALOG from './h3c_camera_catalog.mjs?v=4490ff3449e4';
-import { picturesAt, scheduleFor, scheduleWithout } from './h3c_cast.mjs?v=283a9213939e';
+import { picturesAt, scheduleFor, scheduleWithout } from './h3c_cast.mjs?v=dd8b6e87bc73';
 import { ensureFocusStyle, replaceChanged, setAccessibleLabel, setText, showImages } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { attachAccessibleSlider, formatFrameTime, preserveHandleFocus } from './h3c_accessible_handle.mjs?v=ec4a56eec0b8';
 import { createModalFocusManager } from './h3c_focus_trap.mjs?v=b350e23a78be';
 import { icon } from './h3c_icons.mjs?v=e91c97b6efd3';
 import { bindMenuPopover, bindSelectableGroup } from './h3c_a11y.mjs?v=86429c164546';
-import { adoptEndpointGuides } from './h3c_shot_preview.mjs?v=c579bc7e4b07';
+import { adoptEndpointGuides } from './h3c_shot_preview.mjs?v=0194171aef99';
 import { loadAudio, loaded } from './h3c_waveform.mjs?v=162256e10b5b';
-import { hasVideoDragFiles, isVideoFile } from './h3c_video_import.mjs?v=4442a683ee0d';
+import { hasVideoDragFiles, isVideoFile } from './h3c_video_import.mjs?v=2ef2ff03450b';
 import { markCommittedNumberInput } from './h3c_history.mjs?v=9e5c04d887e8';
 import {
   MEMORY_MODES,
@@ -47,8 +47,8 @@ import {
   isSnapBypass,
   createPixelTrackAdapter,
   bindPointerDrag,
-} from './h3c_timeline_interactions.mjs?v=64e0da60bcee';
-import { placeClip } from './h3c_track_editor.mjs?v=c0c48b629a59';
+} from './h3c_timeline_interactions.mjs?v=55989c89deeb';
+import { placeClip } from './h3c_track_editor.mjs?v=cb954fca6cd0';
 
 function scheduleScrubRaf(cb) {
   if (typeof globalThis.requestAnimationFrame === 'function') {
@@ -1907,6 +1907,7 @@ export class ExpandedTimeline {
     this._composerDraggedPos = null;
 
     // Inline card video playback state
+    this.playbackRate = 1;
     this._playingBoxId = null;
     this._playingKey = null;
     this._playingLayerId = null;
@@ -2610,6 +2611,11 @@ export class ExpandedTimeline {
 
   stopInlinePlayback() {
     this._stopInlineVideo();
+    const compVid = this._composerPreviewVideo();
+    if (compVid && compVid.paused === false) {
+      try { compVid.pause?.(); } catch { /* ignore */ }
+      this.editor?.onPlayheadChange?.(this._playheadFrame);
+    }
   }
 
   syncQueuingState() {
@@ -7013,6 +7019,7 @@ export class ExpandedTimeline {
   }
 
   openBridgeComposer(beforeBoxId, boxIndex, anchorEl = null) {
+    this._selectedBridgeBefore = beforeBoxId;
     this._composerTarget = { kind: 'bridge', before: beforeBoxId, boxIndex };
     this._composerAnchor = anchorEl ?? this._promptNodes.get(`bridge:${beforeBoxId}`)?.cell ?? null;
     this._composerDraggedPos = null;
@@ -7024,12 +7031,14 @@ export class ExpandedTimeline {
     this._endComposerDrag?.();
     if (!this._composerEl && !this._composerTarget) return false;
     this._closeSubPopover();
+    const wasCompPlaying = this._pauseComposerPreviewVideo();
     this._composerEl?.remove?.();
     this._composerEl = null;
     this._composerFocus?.deactivate?.({ restoreFocus: shouldRestore });
     this._composerTarget = null;
     this._composerAnchor = null;
     this._composerDraggedPos = null;
+    if (wasCompPlaying) this.editor?.onPlayheadChange?.(this._playheadFrame);
     if (this.active && this.editor?.state) {
       this._renderControlBar(this.editor.state, this._activeClipIndex(), this._activeBox());
     }
@@ -7430,7 +7439,9 @@ export class ExpandedTimeline {
       body.append(this._buildMoreDrawer(state, box, idx, layer, layerId, video, summary, clipRefs, connected, renderIndex, readOnly));
     }
 
+    const wasCompPlaying = this._pauseComposerPreviewVideo();
     panel.replaceChildren(head, body);
+    if (wasCompPlaying) this.editor?.onPlayheadChange?.(this._playheadFrame);
     if (savedScrollTop > 0) body.scrollTop = savedScrollTop;
     showImages(panel);
     this._syncLivePreviewDom();
@@ -9050,8 +9061,16 @@ export class ExpandedTimeline {
       vid.controls = true;
       vid.playsInline = true;
       vid.preload = 'metadata';
+      this._applyVideoPlaybackRate(vid);
       vid.src = videoUrl;
       vid.dataset.bridgePreviewVideo = before;
+      const syncCompTransport = () => this.editor?.onPlayheadChange?.(this._playheadFrame);
+      vid.addEventListener('play', () => {
+        this._stopInlineVideo();
+        syncCompTransport();
+      });
+      vid.addEventListener('pause', syncCompTransport);
+      vid.addEventListener('ended', syncCompTransport);
       body.append(vid);
     }
 
@@ -9143,7 +9162,9 @@ export class ExpandedTimeline {
     chips.append(bypassBtn, rmBtn, el('span', 'h3cet-grow'), genBtn);
     body.append(chips);
 
+    const wasCompPlaying = this._pauseComposerPreviewVideo();
     panel.replaceChildren(head, body);
+    if (wasCompPlaying) this.editor?.onPlayheadChange?.(this._playheadFrame);
     this._syncLivePreviewDom();
   }
 
@@ -10344,8 +10365,48 @@ export class ExpandedTimeline {
 
   // ==================== INLINE PLAYBACK & TRANSPORT ====================
 
+  _effectivePlaybackRate() {
+    const num = Number(this.playbackRate);
+    if (this.playbackRate == null || this.playbackRate === '' || !Number.isFinite(num)) return 1;
+    return Math.min(4, Math.max(0.25, num));
+  }
+
+  _applyVideoPlaybackRate(vid, rate = this._effectivePlaybackRate()) {
+    if (!vid) return;
+    try {
+      vid.defaultPlaybackRate = rate;
+      vid.playbackRate = rate;
+    } catch { /* ignore */ }
+  }
+
+  _composerPreviewVideo(before = null) {
+    if (!this._composerEl?.querySelector) return null;
+    const sel = before ? `[data-bridge-preview-video="${before}"]` : '[data-bridge-preview-video]';
+    return this._composerEl.querySelector(sel) ?? null;
+  }
+
+  _pauseComposerPreviewVideo() {
+    const compVid = this._composerPreviewVideo();
+    if (!compVid) return false;
+    const wasPlaying = compVid.paused === false && !compVid.ended;
+    try { compVid.pause?.(); } catch { /* ignore */ }
+    return wasPlaying;
+  }
+
+  setPlaybackRate(rate) {
+    const next = (rate == null || rate === '' || !Number.isFinite(Number(rate)))
+      ? 1
+      : Math.min(4, Math.max(0.25, Number(rate)));
+    this.playbackRate = next;
+    this._applyVideoPlaybackRate(this._inlineVideoEl, next);
+    this._applyVideoPlaybackRate(this._composerPreviewVideo(), next);
+    return next;
+  }
+
   isInlinePlaying() {
-    return Boolean((this._playingBoxId || this._playingKey) && this._inlineVideoEl);
+    if ((this._playingBoxId || this._playingKey) && this._inlineVideoEl) return true;
+    const compVid = this._composerPreviewVideo();
+    return Boolean(compVid && compVid.paused === false && !compVid.ended);
   }
 
   hasAnyPlayableClip() {
@@ -10392,7 +10453,7 @@ export class ExpandedTimeline {
 
   toggleSelectedPlayback() {
     if (this.isInlinePlaying()) {
-      this._stopInlineVideo();
+      this.stopInlinePlayback();
       return true;
     }
     if (!this._spans) return false;
@@ -10405,10 +10466,12 @@ export class ExpandedTimeline {
         this._playBridge(brSpan, brEntry.card, brEntry.thumb);
         return true;
       }
-      const compVid = this._composerEl?.querySelector?.(`[data-bridge-preview-video="${before}"]`);
+      const compVid = this._composerPreviewVideo(before);
       if (compVid) {
-        if (compVid.paused) compVid.play?.()?.catch?.(() => {});
-        else compVid.pause?.();
+        if (compVid.paused !== false) {
+          this._applyVideoPlaybackRate(compVid);
+          compVid.play?.()?.catch?.(() => {});
+        } else compVid.pause?.();
         return true;
       }
       if (brSt?.video?.file) {
@@ -10438,7 +10501,7 @@ export class ExpandedTimeline {
 
   togglePlaybackAtPlayhead() {
     if (this.isInlinePlaying()) {
-      this._stopInlineVideo();
+      this.stopInlinePlayback();
       return true;
     }
     if (!this._spans?.items?.length) return false;
@@ -10471,6 +10534,52 @@ export class ExpandedTimeline {
     return true;
   }
 
+  startInlinePlayback() {
+    if ((this._playingBoxId || this._playingKey) && this._inlineVideoEl) return this._inlineVideoEl;
+    const openCompVid = this._composerPreviewVideo();
+    if (openCompVid && openCompVid.paused === false && !openCompVid.ended) return openCompVid;
+    if (!this._spans) return null;
+    if (this._selectedBridgeBefore) {
+      const before = this._selectedBridgeBefore;
+      const brEntry = this._bridgeNodes.get(before) ?? null;
+      const brSpan = this._spans.bridgeSpans?.[before] ?? brEntry?.descriptor ?? null;
+      const brSt = this.editor?.bridgeStatusOf?.(before) ?? null;
+      if (brSpan && brEntry && brSt?.video?.file) {
+        this._playBridge(brSpan, brEntry.card, brEntry.thumb);
+        return this._inlineVideoEl;
+      }
+      const compVid = this._composerPreviewVideo(before);
+      if (compVid) {
+        if (compVid.paused !== false) {
+          this._applyVideoPlaybackRate(compVid);
+          compVid.play?.()?.catch?.(() => {});
+        }
+        return compVid;
+      }
+    }
+    const idx = this._activeClipIndex();
+    if (idx != null) {
+      const box = this.editor?.state?.boxes?.[idx];
+      const spanItem = box ? this._spans.boxSpans[box.id] : null;
+      const entry = box ? this._videoNodes.get(box.id) : null;
+      if (box && spanItem && entry) {
+        const pickedLayerId = this.editor?.picked ?? null;
+        if (pickedLayerId && this.editor?.videoStatusOf?.(box, pickedLayerId)?.video?.file) {
+          this._playClip(spanItem, entry.card, entry.thumb, pickedLayerId);
+          return this._inlineVideoEl;
+        }
+        if (this.editor?.statusOf?.(box)?.video?.file) {
+          this._playClip(spanItem, entry.card, entry.thumb);
+          return this._inlineVideoEl;
+        }
+      }
+    }
+    if (this.togglePlaybackAtPlayhead()) {
+      return this._inlineVideoEl;
+    }
+    return null;
+  }
+
   _playBridge(spanItem, cardEl = null, thumbEl = null) {
     const editor = this.editor;
     if (!editor || !spanItem) return;
@@ -10492,6 +10601,7 @@ export class ExpandedTimeline {
       return;
     }
     this._stopInlineVideo();
+    if (this._pauseComposerPreviewVideo()) editor.onPlayheadChange?.(this._playheadFrame);
 
     if (videoFile && thumb && typeof editor.host?.viewUrl === 'function') {
       const vid = el('video');
@@ -10500,6 +10610,7 @@ export class ExpandedTimeline {
       vid.loop = true;
       vid.playsInline = true;
       vid.preload = 'auto';
+      this._applyVideoPlaybackRate(vid);
       vid.style.position = 'absolute';
       vid.style.inset = '0';
       vid.style.zIndex = '2';
@@ -10550,6 +10661,7 @@ export class ExpandedTimeline {
       return;
     }
     this._stopInlineVideo();
+    if (this._pauseComposerPreviewVideo()) editor.onPlayheadChange?.(this._playheadFrame);
 
     if (videoFile && thumb && typeof editor.host?.viewUrl === 'function') {
       const renderedTotal = model.renderedFrames(editor.state, spanItem.index);
@@ -10565,6 +10677,7 @@ export class ExpandedTimeline {
       vid.loop = !isTrimmed;
       vid.playsInline = true;
       vid.preload = 'auto';
+      this._applyVideoPlaybackRate(vid);
       vid.style.position = 'absolute';
       vid.style.inset = '0';
       vid.style.zIndex = '2';
