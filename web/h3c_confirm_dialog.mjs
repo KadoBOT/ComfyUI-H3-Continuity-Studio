@@ -1,70 +1,20 @@
 // Shared dark-themed accessible confirmation modal (<dialog>) for Studio and ComfyUI graph fallbacks.
 // Zero-dependency ES module compatible with browsers and node --test fake_dom.
 
-import {createModalFocusManager} from './h3c_focus_trap.mjs?v=b350e23a78be';
+import {openAccessibleModalDialog} from './h3c_focus_trap.mjs?v=b350e23a78be';
+import {ensureThemeStyle} from './h3c_theme.mjs?v=ef6afd558258';
 
 const STYLE_ID = 'h3c-confirm-dialog-style';
 const CONFIRM_DIALOG_CSS = `
-.h3cx-export-dialog.h3cx-confirm-dialog {
-  background: #1d2025;
-  color: #e1e2e9;
-  border: 1px solid #424754;
-  border-radius: 12px;
-  padding: 0;
+.h3c-dialog.h3cx-confirm-dialog[open] {
   max-width: 480px;
-  width: min(480px, 92vw);
-  box-shadow: 0 12px 32px rgba(0, 0, 0, .55);
-  overflow: hidden;
-  font-family: Inter, system-ui, -apple-system, sans-serif;
-}
-.h3cx-export-dialog.h3cx-confirm-dialog::backdrop {
-  background: rgba(11, 14, 19, .75);
-  backdrop-filter: blur(2px);
-}
-.h3cx-confirm-dialog .h3cx-export-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 14px 20px;
-  border-bottom: 1px solid #424754;
-}
-.h3cx-confirm-dialog h2 {
-  margin: 0;
-  font-size: 15px;
-  font-weight: 600;
-  color: #e1e2e9;
-}
-.h3cx-confirm-dialog .h3cx-export-close {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 28px;
-  min-height: 28px;
-  padding: 0;
-  border: 1px solid transparent;
-  background: transparent;
-  color: #c2c6d6;
-  font-size: 16px;
-  line-height: 1;
-  border-radius: 6px;
-  cursor: pointer;
-}
-.h3cx-confirm-dialog .h3cx-export-close:hover {
-  background: #32353a;
-  color: #e1e2e9;
-}
-.h3cx-confirm-dialog .h3cx-export-body {
-  padding: 18px 20px;
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
+  width: min(480px, calc(100vw - 32px));
 }
 .h3cx-confirm-dialog .h3cx-confirm-message {
   margin: 0;
   font-size: 13px;
   line-height: 1.5;
-  color: #c2c6d6;
+  color: var(--h3c-text);
 }
 .h3cx-confirm-dialog .h3cx-confirm-list {
   margin: 0;
@@ -73,66 +23,20 @@ const CONFIRM_DIALOG_CSS = `
   flex-direction: column;
   gap: 4px;
   font-size: 12px;
-  color: #ffb786;
+  color: var(--h3c-warning-accent);
 }
 .h3cx-confirm-dialog .h3cx-confirm-hint {
   margin: 0;
   font-size: 12px;
   line-height: 1.45;
-  color: #c2c6d6;
-}
-.h3cx-confirm-dialog .h3cx-export-actions {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  gap: 8px;
-  align-items: center;
-  padding-top: 6px;
-}
-.h3cx-confirm-dialog .h3cx-confirm-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-height: 32px;
-  padding: 0 14px;
-  border-radius: 6px;
-  border: 1px solid #424754;
-  background: #282a2e;
-  color: #e2e2e8;
-  font-size: 12px;
-  font-weight: 500;
-  cursor: pointer;
-}
-.h3cx-confirm-dialog .h3cx-confirm-btn:hover:not(:disabled) {
-  background: #37393e;
-}
-.h3cx-confirm-dialog .h3cx-confirm-btn:focus-visible,
-.h3cx-confirm-dialog .h3cx-export-close:focus-visible {
-  outline: 2px solid #8fbcff;
-  outline-offset: 1px;
-}
-.h3cx-confirm-dialog .h3cx-confirm-btn.h3ct-primary {
-  background: #2b5cb8;
-  border-color: #4d8eff;
-  color: #f3f7ff;
-}
-.h3cx-confirm-dialog .h3cx-confirm-btn.h3ct-primary:hover:not(:disabled) {
-  background: #366bd0;
-}
-.h3cx-confirm-dialog .h3cx-confirm-btn.h3cx-confirm-danger {
-  background: #b82330;
-  border-color: #d6404d;
-  color: #fff;
-}
-.h3cx-confirm-dialog .h3cx-confirm-btn.h3cx-confirm-danger:hover:not(:disabled) {
-  background: #9c1b27;
-  border-color: #c2303e;
+  color: var(--h3c-text-muted);
 }
 `;
 
 let nextDialogId = 0;
 
 function ensureConfirmDialogStyle() {
+  ensureThemeStyle();
   if (typeof document === 'undefined' || !document.head) return;
   if (document.getElementById?.(STYLE_ID)) return;
   const style = document.createElement('style');
@@ -182,7 +86,8 @@ export function createConfirmDialog({
   const titleId = `h3cx-confirm-title-${uid}`;
   const descId = `h3cx-confirm-desc-${uid}`;
 
-  const dialog = makeEl('dialog', 'h3cx-export-dialog h3cx-confirm-dialog');
+  const dialog = makeEl('dialog', 'h3c-dialog h3cx-export-dialog h3cx-confirm-dialog');
+  dialog.setAttribute('data-h3c-surface', '');
   dialog.setAttribute('role', 'alertdialog');
   dialog.setAttribute('aria-modal', 'true');
   dialog.setAttribute('aria-labelledby', titleId);
@@ -190,28 +95,37 @@ export function createConfirmDialog({
 
   let settled = false;
   let resolvePromise = null;
-  let focusManager = null;
+  let dialogController = null;
+  let pendingResult = false;
 
-  const close = (result = false) => {
+  const settle = (result) => {
     if (settled) return;
     settled = true;
-    try { dialog.close?.(); } catch {}
-    dialog.open = false;
-    dialog.remove?.();
-    focusManager?.deactivate?.({restoreFocus: true});
-    focusManager = null;
     onClose?.(Boolean(result));
     resolvePromise?.(Boolean(result));
   };
 
-  const header = makeEl('div', 'h3cx-export-header');
-  const heading = makeEl('h2', null, String(title));
+  const close = (result = false) => {
+    if (settled) return;
+    pendingResult = Boolean(result);
+    if (dialogController) {
+      dialogController.close({restoreFocus: true, reason: pendingResult ? 'confirm' : 'cancel'});
+    } else {
+      try { dialog.close?.(); } catch {}
+      dialog.open = false;
+      dialog.remove?.();
+    }
+    settle(pendingResult);
+  };
+
+  const header = makeEl('div', 'h3c-dialog-head h3cx-export-header');
+  const heading = makeEl('h2', 'h3c-dialog-title', String(title));
   heading.id = titleId;
-  const closeX = makeBtn('×', cancelLabel, () => close(false), 'h3cx-export-close');
+  const closeX = makeBtn('×', cancelLabel, () => close(false), 'h3c-dialog-close h3cx-export-close');
   closeX.setAttribute('aria-label', closeLabel);
   header.append(heading, closeX);
 
-  const body = makeEl('div', 'h3cx-export-body');
+  const body = makeEl('div', 'h3c-dialog-body h3cx-export-body');
   const descWrap = makeEl('div', 'h3cx-confirm-desc');
   descWrap.id = descId;
 
@@ -239,46 +153,31 @@ export function createConfirmDialog({
     body.append(makeEl('p', 'h3cx-confirm-hint', String(hint)));
   }
 
-  const actions = makeEl('div', 'h3cx-export-actions');
-  const cancelBtn = makeBtn(cancelLabel, cancelLabel, () => close(false), 'h3ct-button h3cx-confirm-btn');
-  const confirmTone = danger ? 'h3ct-button h3cx-confirm-btn h3cx-confirm-danger' : 'h3ct-button h3cx-confirm-btn h3ct-primary';
+  const actions = makeEl('div', 'h3c-dialog-foot h3cx-export-actions');
+  const cancelBtn = makeBtn(cancelLabel, cancelLabel, () => close(false), 'h3c-btn h3cx-confirm-btn');
+  const confirmTone = danger
+    ? 'h3c-btn h3c-btn-danger h3cx-confirm-btn h3cx-confirm-danger'
+    : 'h3c-btn h3c-btn-primary h3cx-confirm-btn';
   const confirmBtn = makeBtn(confirmLabel, confirmLabel, () => close(true), confirmTone);
   actions.append(cancelBtn, confirmBtn);
-  body.append(actions);
 
-  dialog.append(header, body);
-
-  dialog.addEventListener?.('cancel', (event) => {
-    event.preventDefault?.();
-    close(false);
-  });
-  dialog.addEventListener?.('keydown', (event) => {
-    if (event.key === 'Escape') {
-      event.preventDefault?.();
-      event.stopPropagation?.();
-      close(false);
-    }
-  });
-  dialog.addEventListener?.('click', (event) => {
-    if (event.target === dialog) close(false);
-  });
+  dialog.append(header, body, actions);
 
   const hostEl = container ?? (typeof document !== 'undefined' ? document.body : null);
-  focusManager = createModalFocusManager({
-    container: dialog,
-    inertSiblingsOf: dialog,
-    initialFocus: cancelBtn,
-    fallbackFocus: fallbackFocus ?? (() => hostEl),
-  });
-
   const promise = new Promise((resolve) => {
     resolvePromise = resolve;
   });
 
-  hostEl?.append?.(dialog);
-  if (typeof dialog.showModal === 'function') dialog.showModal();
-  else dialog.open = true;
-  focusManager.activate({initialFocus: cancelBtn});
+  dialogController = openAccessibleModalDialog(dialog, {
+    mount: hostEl,
+    initialFocus: cancelBtn,
+    fallbackFocus: fallbackFocus ?? (() => hostEl),
+    removeOnClose: true,
+    stopKeydownPropagation: true,
+    onClose: () => {
+      settle(pendingResult);
+    },
+  });
 
   return {promise, dialog, close};
 }
