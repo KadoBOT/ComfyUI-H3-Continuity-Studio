@@ -51,6 +51,12 @@
         "h3_checkpoints"
       ]
     },
+    "DELETE /h3c/prompt-presets/{id}": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_delete_prompt_preset"
+      ]
+    },
     "GET /h3c/agent/catalog": {
       "status": "mcp_covered",
       "tools": [
@@ -157,6 +163,12 @@
       "tools": [
         "h3_get_project",
         "h3_render_video"
+      ]
+    },
+    "GET /h3c/prompt-presets": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_list_prompt_presets"
       ]
     },
     "GET /h3c/projects/{id}/export": {
@@ -286,7 +298,8 @@
       "tools": [
         "h3_timeline_build_video",
         "h3_export_stems",
-        "h3_export_interchange"
+        "h3_export_interchange",
+        "h3_export_subtitles"
       ]
     },
     "POST /h3c/api/v1/projects/{project_id}/jobs": {
@@ -435,6 +448,12 @@
       "status": "mcp_covered",
       "tools": [
         "h3_prompt_assist"
+      ]
+    },
+    "POST /h3c/prompt-presets": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_save_prompt_preset"
       ]
     },
     "POST /h3c/prompts/convert": {
@@ -695,6 +714,12 @@
         "h3_export_stems"
       ]
     },
+    "POST /h3c/timeline/export/subtitles": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_export_subtitles"
+      ]
+    },
     "POST /h3c/timeline/takes/delete": {
       "status": "mcp_covered",
       "tools": [
@@ -729,6 +754,12 @@
       "tools": [
         "h3_save_project",
         "h3_timeline_edit"
+      ]
+    },
+    "PUT /h3c/prompt-presets/{id}": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_save_prompt_preset"
       ]
     }
   },
@@ -1160,7 +1191,8 @@
       "tools": [
         "h3_timeline_build_video",
         "h3_export_stems",
-        "h3_export_interchange"
+        "h3_export_interchange",
+        "h3_export_subtitles"
       ],
       "source": "docs/TIMELINE-FULL-VIDEO.md"
     },
@@ -1174,6 +1206,18 @@
         "h3_timeline_edit",
         "h3_timeline_build_video",
         "h3_export_stems"
+      ],
+      "source": "docs/MCP.md"
+    },
+    "prompt_presets": {
+      "exposure": "tools",
+      "skills": [
+        "h3-continuity-story"
+      ],
+      "tools": [
+        "h3_list_prompt_presets",
+        "h3_save_prompt_preset",
+        "h3_delete_prompt_preset"
       ],
       "source": "docs/MCP.md"
     },
