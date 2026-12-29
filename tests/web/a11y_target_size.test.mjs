@@ -74,3 +74,21 @@ test('Timeline handles and markers keep 24px outer hit boxes without clip-path o
   assert.match(tl, /\.h3ct-tile-relink\s*\{[^}]*min-width:\s*var\(--h3c-target-min,\s*24px\)[^}]*min-height:\s*var\(--h3c-target-min,\s*24px\)/i);
   assert.doesNotMatch(tl, /\.h3ct-tile-relink\s*\{[^}]*!important/i);
 });
+
+test('Audio mix Mute/Solo, gain bar, and fade handles meet 24px minimum target size in Compact and Expanded Timelines', () => {
+  const tl = readWeb('h3c_timeline_editor.mjs');
+  const expanded = readWeb('h3c_expanded_timeline.mjs');
+
+  for (const [label, css] of [['Compact Timeline', tl], ['Expanded Timeline', expanded]]) {
+    assert.match(css, /\.h3ct-audio-lane-btn\s*\{[^}]*width:\s*var\(--h3c-target-min,\s*24px\)[^}]*height:\s*var\(--h3c-target-min,\s*24px\)/i, `${label} Mute/Solo >= 24x24px`);
+    assert.match(css, /\.h3ct-audio-gain-bar\s*\{[^}]*height:\s*var\(--h3c-target-min,\s*24px\)/i, `${label} gain bar >= 24px tall`);
+    assert.match(css, /\.h3ct-audio-gain-bar::after\s*\{[^}]*height:\s*2px/i, `${label} gain bar visual line stays 2px`);
+    assert.match(css, /\.h3ct-audio-fade-handle\s*\{[^}]*width:\s*var\(--h3c-target-min,\s*24px\)[^}]*height:\s*var\(--h3c-target-min,\s*24px\)/i, `${label} fade handles >= 24x24px`);
+    assert.match(css, /\.h3ct-audio-fade-handle::after\s*\{[^}]*width:\s*8px[^}]*height:\s*8px/i, `${label} fade handles keep compact 8x8px visual indicator`);
+  }
+
+  assert.match(tl, /\.h3ct-audio-lane\s*\{[^}]*height:\s*48px/i);
+  assert.match(tl, /\.h3ct-audio-lane-head\s*\{[^}]*position:\s*sticky[^}]*left:\s*0/i);
+  assert.match(expanded, /\.h3cet-audio-lane\s*\{[^}]*height:\s*48px/i);
+  assert.match(expanded, /\.h3cet-audio-lane-head\s*\{[^}]*height:\s*48px/i);
+});

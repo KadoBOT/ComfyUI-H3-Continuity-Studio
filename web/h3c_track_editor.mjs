@@ -329,7 +329,8 @@ export class TrackEditor {
    const track=state.tracks?.find(t=>t.id===recording.track);
    // Taking a header out and putting a new one in restyles the whole ComfyUI page, so one that already says the same stays.
    const signature=JSON.stringify([recording.slot,recording.track,track?.name??index,tracks.enabled(state)]);
-   if(lane._trackHeader?.parentNode===lane&&lane._trackSignature===signature)continue;
+   const host=tracks.enabled(state)&&lane._audioHeadTop?lane._audioHeadTop:lane;
+   if(lane._trackHeader?.parentNode===host&&lane._trackSignature===signature)continue;
    lane._trackHeader?.remove();
    const header=el('div','h3ct-lane-header');
    header.append(laneLabel({type:'audio',name:track?.name??`Audio ${index+1}`}));
@@ -339,8 +340,14 @@ export class TrackEditor {
     if(ok)this.editor.host?.showUndoToast?.(`Deleted ${track?.name??'audio lane'}`);
    });
    remove.classList.add('h3ct-lane-delete');header.append(remove);
-   if(!tracks.enabled(state)){header.style.marginLeft='0';header.style.position='absolute';header.style.right='0';}
-   lane._trackHeader=header;lane._trackSignature=signature;lane.prepend(header);
+   if(tracks.enabled(state)&&lane._audioHeadTop){
+    header.classList.add('in-audio-head');
+    lane._audioHeadTop.replaceChildren(header);
+   }else{
+    if(!tracks.enabled(state)){header.style.marginLeft='0';header.style.position='absolute';header.style.right='0';}
+    lane.prepend(header);
+   }
+   lane._trackHeader=header;lane._trackSignature=signature;
   }
  }
  render(span, cache = null) {

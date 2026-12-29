@@ -372,3 +372,133 @@ test('SequencePlayer falls back to HTMLAudioElement attenuation when Web Audio i
     if (prevWebkit !== undefined) globalThis.webkitAudioContext = prevWebkit;
   }
 });
+
+// ============================================================================
+// 4. ExpandedTimeline audio mix parity, sticky rail Mute/Solo & Escape cancel
+// ============================================================================
+
+test('ExpandedTimeline renders shared audio mix overlay, sticky rail Mute/Solo, keyboard nudge, drag, Escape cancel, and inspector sync', async () => {
+  globalThis.window ??= globalThis;
+  const winListeners = new Map();
+  const prevWinAdd = globalThis.window.addEventListener;
+  const prevWinRemove = globalThis.window.removeEventListener;
+  const prevWinDispatch = globalThis.window.dispatchEvent;
+  globalThis.window.addEventListener = (type, fn) => {
+    if (!winListeners.has(type)) winListeners.set(type, new Set());
+    winListeners.get(type).add(fn);
+  };
+  globalThis.window.removeEventListener = (type, fn) => {
+    winListeners.get(type)?.delete(fn);
+  };
+  globalThis.window.dispatchEvent = (evt) => {
+    for (const fn of [...(winListeners.get(evt.type) ?? [])]) fn(evt);
+    return true;
+  };
+  globalThis.innerWidth ??= 1440;
+  globalThis.innerHeight ??= 900;
+  globalThis.localStorage ??= { getItem: () => null, setItem() {} };
+  globalThis.matchMedia ??= () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
+
+  try {
+    const { ExpandedTimeline } = await import('../../web/h3c_expanded_timeline.mjs');
+    const { editor, lanes, state } = makeEditor();
+    editor.audioLanes = lanes;
+    lanes.selected = 'audio4';
+    lanes.renderSettings();
+
+    let expanded = null;
+    const baseCommit = editor.commit.bind(editor);
+    editor.commit = () => {
+      baseCommit();
+      if (expanded?.active) expanded.render();
+    };
+    editor.host.audioInfo = async () => ({ duration: 20 });
+
+    expanded = new ExpandedTimeline(editor);
+    editor.expandedTimeline = expanded;
+    expanded.active = true;
+    expanded.render();
+
+    // 1) Sticky left rail contains per-lane headers with Mute and Solo buttons
+    const railHeads = all(expanded.audioRail).filter((n) => n.classList?.contains('h3cet-audio-lane-head'));
+    assert.equal(railHeads.length, 2, 'renders one sticky rail header per audio lane');
+    const mute4 = all(expanded.audioRail).find((n) => n.classList?.contains('h3ct-audio-mute') && n.dataset.audioSlot === 'audio4');
+    const solo5 = all(expanded.audioRail).find((n) => n.classList?.contains('h3ct-audio-solo') && n.dataset.audioSlot === 'audio5');
+    assert.ok(mute4 && solo5, 'Mute and Solo buttons rendered inside sticky audioRail');
+    assert.equal(mute4.getAttribute('aria-pressed'), 'false');
+    assert.equal(solo5.getAttribute('aria-pressed'), 'false');
+
+    // 2) Audio clips contain shared mix SVG, gain bar, and fade handles
+    const clip4El = all(expanded.audioTrack).find((n) => n.classList?.contains('h3cet-audio-clip') && n.dataset.audioSlot === 'audio4');
+    assert.ok(clip4El?._mixOverlay?.gainCurve, 'Expanded Timeline clip has shared SVG mix overlay');
+    const gainBar = all(clip4El).find((n) => n.dataset?.mixHandle === 'gain');
+    const fadeIn = all(clip4El).find((n) => n.dataset?.mixHandle === 'fade-in');
+    const fadeOut = all(clip4El).find((n) => n.dataset?.mixHandle === 'fade-out');
+    assert.ok(gainBar && fadeIn && fadeOut, 'Expanded Timeline clip renders gain bar and fade handles');
+    assert.equal(gainBar.getAttribute('role'), 'slider');
+    assert.equal(fadeIn.getAttribute('role'), 'slider');
+    assert.equal(fadeOut.getAttribute('role'), 'slider');
+
+    // 3) Clicking Mute/Solo updates state, applies is-muted / is-solo / is-dimmed, and commits single undo step
+    const prevKey = expanded._audioStructKey;
+    mute4.fire('click', { stopPropagation() {} });
+    assert.equal(state.audio_clips[0].muted, true);
+    assert.notEqual(expanded._audioStructKey, prevKey, '_audioStructKey updates when muted changes');
+    assert.equal(editor.commits, 1);
+    assert.equal(editor.undoSteps, 2);
+    const lane4AfterMute = all(expanded.audioTrack).find((n) => n.classList?.contains('h3cet-audio-lane') && n.dataset.audioSlot === 'audio4');
+    assert.equal(lane4AfterMute.classList.contains('is-muted'), true);
+
+    const solo5Live = all(expanded.audioRail).find((n) => n.classList?.contains('h3ct-audio-solo') && n.dataset.audioSlot === 'audio5');
+    solo5Live.fire('click', { stopPropagation() {} });
+    assert.equal(state.audio_clips[1].solo, true);
+    const lane4AfterSolo = all(expanded.audioTrack).find((n) => n.classList?.contains('h3cet-audio-lane') && n.dataset.audioSlot === 'audio4');
+    const lane5AfterSolo = all(expanded.audioTrack).find((n) => n.classList?.contains('h3cet-audio-lane') && n.dataset.audioSlot === 'audio5');
+    assert.equal(lane4AfterSolo.classList.contains('is-dimmed'), true);
+    assert.equal(lane5AfterSolo.classList.contains('is-solo'), true);
+    assert.equal(lane5AfterSolo.classList.contains('is-dimmed'), false);
+
+    // 4) Keyboard nudging on gain bar & fade-in updates state, redraws, and syncs inspector
+    const gainBarLive = all(expanded.audioTrack).find((n) => n.dataset?.mixHandle === 'gain' && n.dataset.audioSlot === 'audio4');
+    gainBarLive.dispatchEvent({ type: 'keydown', key: 'ArrowDown', shiftKey: true, preventDefault() {}, stopPropagation() {} });
+    assert.equal(state.audio_clips[0].gain_db, -6);
+    const gainInput = all(lanes.settings).find((n) => n.getAttribute('aria-label') === 'Gain (dB)');
+    assert.equal(Number(gainInput.value), -6);
+
+    const fadeInLive = all(expanded.audioTrack).find((n) => n.dataset?.mixHandle === 'fade-in' && n.dataset.audioSlot === 'audio4');
+    fadeInLive.dispatchEvent({ type: 'keydown', key: 'ArrowRight', shiftKey: true, preventDefault() {}, stopPropagation() {} });
+    assert.equal(state.audio_clips[0].fade_in_sec, 1);
+    const fadeInInput = all(lanes.settings).find((n) => n.getAttribute('aria-label') === 'Fade in (s)');
+    assert.equal(Number(fadeInInput.value), 1);
+
+    // 5) Pointer drag updates live, Escape cancels without committing, pointerup commits single undo step
+    const clip4Live = all(expanded.audioTrack).find((n) => n.classList?.contains('h3cet-audio-clip') && n.dataset.audioSlot === 'audio4');
+    clip4Live.getBoundingClientRect = () => ({ left: 0, top: 0, width: 400, height: 42 });
+    const gainBarForDrag = all(clip4Live).find((n) => n.dataset?.mixHandle === 'gain');
+    const commitsBeforeDrag = editor.commits;
+    const undoBeforeDrag = editor.undoSteps;
+
+    // Escape cancel test
+    gainBarForDrag.dispatchEvent({ type: 'pointerdown', button: 0, pointerId: 11, clientX: 60, clientY: 12, preventDefault() {}, stopPropagation() {} });
+    globalThis.window.dispatchEvent({ type: 'pointermove', pointerId: 11, clientX: 60, clientY: 18, preventDefault() {} });
+    assert.equal(Number(all(lanes.settings).find((n) => n.getAttribute('aria-label') === 'Gain (dB)').value), -18);
+    globalThis.window.dispatchEvent({ type: 'keydown', key: 'Escape', preventDefault() {}, stopPropagation() {} });
+    assert.equal(state.audio_clips[0].gain_db, -6, 'Escape restores original gain_db');
+    assert.equal(Number(all(lanes.settings).find((n) => n.getAttribute('aria-label') === 'Gain (dB)').value), -6);
+    assert.equal(editor.commits, commitsBeforeDrag, 'Escape does not commit');
+
+    // Commit drag test
+    gainBarForDrag.dispatchEvent({ type: 'pointerdown', button: 0, pointerId: 12, clientX: 60, clientY: 12, preventDefault() {}, stopPropagation() {} });
+    globalThis.window.dispatchEvent({ type: 'pointermove', pointerId: 12, clientX: 60, clientY: 18, preventDefault() {} });
+    globalThis.window.dispatchEvent({ type: 'pointerup', pointerId: 12, clientX: 60, clientY: 18 });
+    assert.equal(state.audio_clips[0].gain_db, -18);
+    assert.equal(editor.commits, commitsBeforeDrag + 1);
+    assert.equal(editor.undoSteps, undoBeforeDrag + 2);
+
+    expanded.destroy();
+  } finally {
+    globalThis.window.addEventListener = prevWinAdd;
+    globalThis.window.removeEventListener = prevWinRemove;
+    globalThis.window.dispatchEvent = prevWinDispatch;
+  }
+});
