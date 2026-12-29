@@ -1,12 +1,13 @@
 // The Studio's scene map: the clip panel's Scene map section and the map page in the centre. Edits go through
 // h3c_scene_maps.mjs, so a clip that continues another keeps sharing its map; the timeline editor commits them.
 import * as maps from './h3c_scene_maps.mjs?v=76c8011cfa24';
-import {SceneMapEditor, el, inputFile} from './h3c_scene_map_editor.mjs?v=ea7a61b22576';
+import {SceneMapEditor, el, inputFile} from './h3c_scene_map_editor.mjs?v=1c747e2e6ba3';
 import {drawLayout} from './h3c_scene_map_draw.mjs?v=7143aaa9f4a0';
 import {parseLayout} from './h3c_scene_map_model.mjs?v=e7a88f4152e0';
 import {SwitchSection} from './h3c_switch_section.mjs?v=04e3bb4043b7';
 import {bindActionButton, bindTablist} from './h3c_a11y.mjs?v=86429c164546';
 import {focusSurface} from './h3c_focus.mjs?v=f52e67a0f441';
+import {createAsyncResource, renderAsyncStatus} from './h3c_async.mjs?v=9ef6072a2be3';
 
 let nextSceneMapPageId = 0;
 
@@ -18,6 +19,8 @@ const STYLE_ID = 'h3csm-panel-style';
 const STYLE = `
 .h3csm-preview{width:100%;aspect-ratio:16/9;display:block;background:#14161b;border:1px solid #2c313c;border-radius:5px}
 .h3csm-prompt pre{margin:4px 0 0;white-space:pre-wrap;font:11px/1.4 ui-monospace,monospace;color:#c6cbd4}
+.h3csm-prompt-status{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:4px 0 0;font-size:11px;color:#f3b0a8}
+.h3csm-prompt-status[hidden]{display:none}
 .h3csm-page{height:100%;min-height:560px;gap:8px}
 .h3csm-page-head{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
 .h3csm-tabs{display:inline-flex;align-items:center;gap:2px;padding:2px;border-radius:7px;background:#14171d;border:1px solid #2e3440;width:fit-content}
@@ -115,7 +118,10 @@ export class SceneMapSection {
   constructor(editor) {
     injectStyle();
     this.editor = editor;
+    this.destroyed = false;
     this.preview = null;
+    this.timer = null;
+    this.pending = null;
     this.block = new SwitchSection('Scene map', {onToggle: on => {
       if (editor.readOnly.length) return;
       if (on) maps.enable(editor.state, editor.selected);
@@ -145,19 +151,91 @@ export class SceneMapSection {
     this.shotNote = el('p', {className: 'h3ct-hint', textContent: 'The map applies to the first shot only.'});
     this.stillNote = el('p', {className: 'h3ct-hint', textContent: 'Only the MiniMax still recipe uses the map.'});
     this.promptEl = el('pre');
-    this.promptDetails = el('details', {className: 'h3csm-prompt'}, el('summary', {textContent: 'Added to the prompt'}), this.promptEl);
+    this.previewStatus = el('div', {className: 'h3csm-prompt-status', hidden: true});
+    this.promptDetails = el('details', {className: 'h3csm-prompt'}, el('summary', {textContent: 'Added to the prompt'}), this.promptEl, this.previewStatus);
+    this.previewResource = createAsyncResource({
+      isAvailable: () => Boolean(this.editor.host.api?.fetchApi),
+      unavailableError: 'Could not reach the ComfyUI server. Check that ComfyUI is running and try again.',
+      fallbackError: 'Could not load the scene map preview.',
+      load: async ({text, boxId}) => {
+        const api = this.editor.host.api;
+        const response = await api.fetchApi(PREVIEW_URL, {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({timeline: text, box: boxId}),
+        });
+        if (response?.status === 404 || response?.status === 405) {
+          throw new Error('Restart ComfyUI, then refresh this page, to see what the map adds.');
+        }
+        if (response?.ok === false || (typeof response?.status === 'number' && response.status >= 400)) {
+          const contentType = response?.headers?.get?.('content-type') ?? '';
+          let serverError = '';
+          if (typeof contentType === 'string' && contentType.toLowerCase().includes('application/json') && typeof response.json === 'function') {
+            try {
+              const body = await response.json();
+              if (typeof body?.error === 'string' && body.error.trim()) serverError = body.error.trim();
+            } catch {
+              // Fall back to statusText / HTTP status if JSON error body is malformed.
+            }
+          }
+          const err = new Error(serverError || response.statusText || `HTTP ${response.status}`);
+          err.status = response.status;
+          throw err;
+        }
+        const result = await response.json();
+        if (result?.ok) return result;
+        throw new Error(result?.error ?? `The preview failed (${response?.status ?? 'error'}).`);
+      },
+      onStateChange: (snap) => {
+        if (this.destroyed) return;
+        if (snap.status === 'ready') {
+          if (this.pending === snap.key) this.pending = null;
+          this.preview = {key: snap.key, value: snap.data, error: ''};
+        } else if (snap.status === 'error') {
+          if (this.pending === snap.failedKey) this.pending = null;
+          if (this.preview?.key === snap.failedKey) this.preview = null;
+        } else if (snap.status === 'idle') {
+          if (this.pending === snap.pendingKey || snap.pendingKey === null) this.pending = null;
+        }
+        this.render();
+      },
+    });
     this.block.body.append(this.canvas, this.editButton, this.sendField, this.sendNote, this.shotNote, this.stillNote, this.promptDetails);
   }
 
+  cancelPendingPreview() {
+    clearTimeout(this.timer);
+    this.timer = null;
+    this.pending = null;
+    this.previewResource?.invalidate?.();
+  }
+
+  destroy() {
+    this.destroyed = true;
+    clearTimeout(this.timer);
+    this.timer = null;
+    this.pending = null;
+    this.previewResource?.destroy?.();
+    this.picture = null;
+    this.adapterLoading = null;
+  }
+
   render() {
+    if (this.destroyed) return;
     const editor = this.editor, box = editor.box(), index = editor.selected, locked = editor.readOnly.length > 0;
     this.root.hidden = !box;
-    if (!box) return;
+    if (!box) {
+      this.cancelPendingPreview();
+      return;
+    }
     const key = `${box.id}\n${editor.host.read?.() ?? ''}`;
-    const preview = this.preview?.key === key ? this.preview.value : null;
+    const preview = this.previewResource.hasLoadedKey(key) ? this.previewResource.data : null;
     const info = panelState(editor.state, index, preview);
     this.block.set(info.on, {disabled: locked, state: info.on && info.linkedTo ? `Continues clip ${info.linkedTo}` : ''});
-    if (!info.on) return;
+    if (!info.on) {
+      this.cancelPendingPreview();
+      return;
+    }
     this.drawPreview();
     this.editButton.disabled = false;
     this.sendField.hidden = !info.sendVisible;
@@ -168,42 +246,53 @@ export class SceneMapSection {
     this.shotNote.hidden = !info.multiShot;
     this.loadAdapter(box.id);
     this.stillNote.hidden = this.adapter?.box !== box.id || this.adapter.value === 'pixels';
-    this.promptEl.textContent = preview ? promptText(preview) : this.preview?.error ?? 'Checking…';
-    if (this.preview?.key !== key && this.pending !== key) this.fetchPreview(key, box.id);
+    if (preview) {
+      this.promptEl.hidden = false;
+      this.promptEl.textContent = promptText(preview);
+      renderAsyncStatus(this.previewStatus, {message: ''});
+    } else if (this.previewResource.status === 'error' && this.previewResource.failedKey === key) {
+      this.promptEl.hidden = true;
+      this.promptEl.textContent = '';
+      renderAsyncStatus(this.previewStatus, {
+        resource: this.previewResource,
+        showRetry: true,
+        onRetry: () => this.fetchPreview(key, box.id, {immediate: true}),
+      });
+    } else {
+      this.promptEl.hidden = false;
+      this.promptEl.textContent = 'Checking…';
+      renderAsyncStatus(this.previewStatus, {message: ''});
+    }
+    if (!this.previewResource.hasLoadedKey(key) && this.pending !== key && this.previewResource.failedKey !== key) {
+      this.fetchPreview(key, box.id);
+    }
   }
 
-  fetchPreview(key, boxId) {
+  fetchPreview(key, boxId, {immediate = false} = {}) {
+    if (this.destroyed) return undefined;
     this.pending = key;
     clearTimeout(this.timer);
-    this.timer = setTimeout(async () => {
-      const api = this.editor.host.api, text = key.slice(key.indexOf('\n') + 1);
-      if (!api) return;
-      let value = null, error = '';
-      try {
-        const response = await api.fetchApi(PREVIEW_URL, {method: 'POST', headers: {'Content-Type': 'application/json'},
-          body: JSON.stringify({timeline: text, box: boxId})});
-        if (response.status === 404 || response.status === 405) error = 'Restart ComfyUI, then refresh this page, to see what the map adds.';
-        else {
-          const result = await response.json();
-          if (result.ok) value = result;
-          else error = result.error ?? `The preview failed (${response.status}).`;
-        }
-      } catch (failure) {
-        error = `The preview failed: ${failure.message}`;
+    this.timer = null;
+    const run = () => {
+      this.timer = null;
+      if (this.destroyed) return undefined;
+      const text = key.slice(key.indexOf('\n') + 1);
+      if (!this.editor.host.api && this.pending === key) {
+        this.pending = null;
       }
-      if (this.pending !== key) return;
-      this.pending = null;
-      this.preview = {key, value, error};
-      if (!value) this.preview.value = null;
-      this.render();
-    }, 300);
+      return this.previewResource.load({text, boxId}, {key, force: immediate});
+    };
+    if (immediate) return run();
+    this.timer = setTimeout(run, 300);
+    return undefined;
   }
 
   async loadAdapter(boxId) {
-    if (this.adapter?.box === boxId || this.adapterLoading === boxId || !this.editor.host.stillControls) return;
+    if (this.destroyed || this.adapter?.box === boxId || this.adapterLoading === boxId || !this.editor.host.stillControls) return;
     this.adapterLoading = boxId;
     let value = null;
     try { value = (await this.editor.host.stillControls())?.adapter ?? null; } catch { value = null; }
+    if (this.destroyed) return;
     this.adapterLoading = null;
     this.adapter = {box: boxId, value};
     if (this.editor.box()?.id === boxId) this.render();
@@ -231,7 +320,7 @@ export class SceneMapSection {
       if (url && this.picture?.url !== url) {
         const image = new Image();
         this.picture = {url, image};
-        image.onload = () => { if (this.picture?.url === url) this.drawPreview(); };
+        image.onload = () => { if (!this.destroyed && this.picture?.url === url) this.drawPreview(); };
         image.src = url;
       }
     }
