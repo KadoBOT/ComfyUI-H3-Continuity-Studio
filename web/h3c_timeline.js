@@ -35,11 +35,11 @@ import {
 } from './h3c_batch_client.mjs?v=f49f78d53758';
 import { DEFAULT_AHEAD, QueueFeed, feedNote, lookupRunState, lookupRunStates, queueAhead } from './h3c_queue_feed.mjs?v=e716477f6f11';
 import { ContinuousExportClient, parsePreflightResponse } from './h3c_continuous_export_client.mjs?v=b80a051ff4b3';
-import { studio } from './h3c_studio.mjs?v=a0fed4114419';
+import { studio } from './h3c_studio.mjs?v=82b924366122';
 import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=d2bf78b57610';
 import { optionalSocketsExpanded, resolveTriggerWords, revealOptionalSocket as revealOptionalSocketOnNode, setOptionalSocketsExpanded, syncOptionalSockets } from './h3c_timeline_sockets.mjs?v=8f12e076c7cb';
 import { unwiredSocketError } from './h3c_copy.mjs?v=fd024fecd04d';
-import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=6c00bcd9c5f1';
+import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=377606794a8e';
 import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=a9749476488a';
 import {referenceImageFile} from './h3c_reference_sources.mjs?v=8c6e149f9ba3';
 import { pictureRefs } from './h3c_pictures.mjs?v=058c9f6f2370';
@@ -464,6 +464,17 @@ export class TimelineHost {
       showUndoToast: (message, options = {}) => {
         const shown = studio();
         if (shown.host === this) shown.showUndoToast(message, {onUndo: () => this.undo(), ...options});
+      },
+      showStatusToast: (message, options = {}) => {
+        const shown = studio();
+        if (shown.host === this) {
+          const text = String(message ?? '').trim();
+          if (text) shown.showStatusToast(text, options);
+        }
+      },
+      hideStatusToast: () => {
+        const shown = studio();
+        if (shown.host === this) shown.hideStatusToast();
       },
       editStory: (edit, onProgress) => this.editStory(edit, onProgress),
       runStoryCast: (opts) => this.runStoryCast(opts),
