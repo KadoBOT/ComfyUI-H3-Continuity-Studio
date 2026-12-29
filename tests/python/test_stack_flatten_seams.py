@@ -883,7 +883,10 @@ class GpuFlattenContinuityAndAudioOffsetTests(unittest.TestCase):
             timeline=json.dumps({**tl_doc, "render_flatten": "b"}),
         )
         self.assertEqual(fake_avae.calls, 1)
-        self.assertEqual(fake_avae.last_samples, timing.sample_at_frame(56, RATE))
+        self.assertEqual(
+            fake_avae.last_samples,
+            timing.ticks_for_frames(56) * (RATE // timing.AUDIO_TICKS_PER_SECOND),
+        )
         nodes.H3C_SaveSegment.execute(out.args[3], out.args[2], 24.0, True, 16)
         nodes.wait_full_video(self.folder, 15)
 

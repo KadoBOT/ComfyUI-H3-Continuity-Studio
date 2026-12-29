@@ -5,12 +5,12 @@ import {MentionLayer} from './h3c_mentions.mjs?v=cc8a9617de97';
 import {shotTiming,editPromptShot} from './h3c_prompt_shots.mjs?v=ad277aefac92';
 import {decorateIcon,icon,iconButton} from './h3c_icons.mjs?v=e91c97b6efd3';
 import {FieldAssistController,LEAVE_ASSIST_MESSAGE} from './h3c_field_assist.mjs?v=5ce6b68c21f0';
-import {CAMERA_CUE_KEYS,CameraPickerModal,recommendCameraSubjects,summarizeShotCamera} from './h3c_camera_picker.mjs?v=8c94ec85c815';
+import {CAMERA_CUE_KEYS,CameraPickerModal,recommendCameraSubjects,summarizeShotCamera} from './h3c_camera_picker.mjs?v=b7b29357d711';
 import {compilePromptSpec,createEmptyPromptSpec,lintPromptSpec,normalizePromptSpec} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import {setAccessibleLabel,setText,syncChildren} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {bindTablist} from './h3c_a11y.mjs?v=86429c164546';
-import {formatTriggerWordsNotice} from './h3c_timeline_sockets.mjs?v=66def88fd31e';
-import {PROMPT_MODE_LABELS, formatUserError} from './h3c_copy.mjs?v=b1a75346ebe4';
+import {formatTriggerWordsNotice} from './h3c_timeline_sockets.mjs?v=8f12e076c7cb';
+import {PROMPT_MODE_LABELS, formatUserError} from './h3c_copy.mjs?v=fd024fecd04d';
 
 let nextPromptFormId = 0;
 const el=(tag,cls,text)=>{const node=document.createElement(tag);if(cls)node.className=cls;if(text!==undefined)node.textContent=text;return node;};
