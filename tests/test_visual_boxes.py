@@ -270,6 +270,94 @@ class VisualBoxesTests(unittest.TestCase):
         patches.rebase_visual_boxes(patch_copy2, 20, 60, shift=20)
         self.assertEqual(patch_copy2["visual_boxes"][0]["keyframes"][0]["frame"], 0)
 
+        # Clearing lock_to_boxes when zero "change" boxes survive (visual_boxes -> None) preserves spatial_mask
+        mask_stub = {"file": {"filename": "mask_a.png", "subfolder": "h3_previews", "type": "output"}, "feather_px": 16, "invert": False}
+        patch_none_survive = {
+            "id": "p_none",
+            "visual_boxes": copy.deepcopy(hidden_only),
+            "lock_to_boxes": True,
+            "spatial_mask": copy.deepcopy(mask_stub),
+        }
+        patches.rebase_visual_boxes(patch_none_survive, 20, 60)
+        self.assertIsNone(patch_none_survive["visual_boxes"])
+        self.assertFalse(patch_none_survive["lock_to_boxes"])
+        self.assertEqual(patch_none_survive["spatial_mask"], mask_stub)
+
+        # Clearing lock_to_boxes when only "keep" boxes survive preserves visual_boxes (keep) and spatial_mask
+        keep_survives = [
+            copy.deepcopy(hidden_only[0]),
+            _box(2, intent="keep", keyframes=[{"frame": 30, "bbox": [0.5, 0.5, 0.2, 0.2], "visible": True}]),
+        ]
+        patch_keep_only = {
+            "id": "p_keep",
+            "visual_boxes": keep_survives,
+            "lock_to_boxes": True,
+            "spatial_mask": copy.deepcopy(mask_stub),
+        }
+        patches.rebase_visual_boxes(patch_keep_only, 20, 60)
+        self.assertEqual([b["id"] for b in patch_keep_only["visual_boxes"]], [2])
+        self.assertEqual(patch_keep_only["visual_boxes"][0]["intent"], "keep")
+        self.assertFalse(patch_keep_only["lock_to_boxes"])
+        self.assertEqual(patch_keep_only["spatial_mask"], mask_stub)
+
+        # When a "change" box survives, lock_to_boxes stays True
+        patch_change_survives = {
+            "id": "p_change",
+            "visual_boxes": copy.deepcopy(single),
+            "lock_to_boxes": True,
+            "spatial_mask": copy.deepcopy(mask_stub),
+        }
+        patches.rebase_visual_boxes(patch_change_survives, 20, 60)
+        self.assertTrue(patch_change_survives["lock_to_boxes"])
+
+    def test_boundary_sliver_bbox_clamps_strictly_within_unit_bounds(self):
+        # Within 1e-4 tolerance: x=0.99005, w=0.01 -> x+w=1.00005; must clamp x so x+w <= 1.0 strictly
+        sliver = [
+            _box(
+                1,
+                intent="change",
+                note="edge sliver",
+                keyframes=[{"frame": 10, "bbox": [0.99005, 0.99005, 0.01, 0.01], "visible": True}],
+            )
+        ]
+        validated = visual_boxes.validate_visual_boxes(sliver, min_frame=0, max_frame=50)
+        bx, by, bw, bh = validated[0]["keyframes"][0]["bbox"]
+        self.assertGreaterEqual(bx, 0.0)
+        self.assertGreaterEqual(by, 0.0)
+        self.assertGreaterEqual(bw, visual_boxes.MIN_BOX_SIZE)
+        self.assertGreaterEqual(bh, visual_boxes.MIN_BOX_SIZE)
+        self.assertLessEqual(bx + bw, 1.0)
+        self.assertLessEqual(by + bh, 1.0)
+
+        # _union_bbox also guarantees strict [0, 1] closure even on raw sliver coordinates
+        ubx, uby, ubw, ubh = visual_boxes._union_bbox(sliver)
+        self.assertLessEqual(ubx + ubw, 1.0)
+        self.assertLessEqual(uby + ubh, 1.0)
+
+        # Compiling to spatial_mask passes patches.parse_patches' strict 1e-6 bbox validator
+        compiled = visual_boxes.compile_visual_boxes_to_spatial_mask(
+            sliver,
+            width=160,
+            height=90,
+            in_frame=0,
+            out_frame=50,
+            save_png_fn=lambda _b: {"filename": "sliver.png", "subfolder": "h3_previews", "type": "output"},
+        )
+        cbx, cby, cbw, cbh = compiled["bbox"]
+        self.assertLessEqual(cbx + cbw, 1.0)
+        self.assertLessEqual(cby + cbh, 1.0)
+        parsed = patches.parse_patches({
+            "frames": 50,
+            "patches": [{
+                "id": "p_sliver",
+                "kind": "ai_chunk",
+                "in_frame": 0,
+                "out_frame": 50,
+                "spatial_mask": compiled,
+            }],
+        })
+        self.assertIsNotNone(parsed[0]["spatial_mask"])
+
     def test_render_boxes_clamps_edge_badges_and_preserves_source(self):
         boxes = [
             _box(

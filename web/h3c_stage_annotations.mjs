@@ -289,8 +289,14 @@ function validateBbox(rawBbox, { strict = false, label = 'bbox' } = {}) {
     if (strict) throw new Error(`${label} extent exceeds normalized [0, 1] bounds`);
     return null;
   }
-  if (x + w > 1) w = Math.max(MIN_BOX_SIZE, 1 - x);
-  if (y + h > 1) h = Math.max(MIN_BOX_SIZE, 1 - y);
+  if (x + w > 1) {
+    w = Math.max(MIN_BOX_SIZE, 1 - x);
+    if (x + w > 1) x = Math.max(0, Math.min(x, 1 - w));
+  }
+  if (y + h > 1) {
+    h = Math.max(MIN_BOX_SIZE, 1 - y);
+    if (y + h > 1) y = Math.max(0, Math.min(y, 1 - h));
+  }
   return [x, y, w, h];
 }
 

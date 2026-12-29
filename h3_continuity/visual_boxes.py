@@ -111,8 +111,12 @@ def _validate_bbox(raw_bbox, label: str) -> list[float]:
         raise ValueError(f"{label} extent exceeds normalized [0, 1] bounds")
     if x + w > 1.0:
         w = max(MIN_BOX_SIZE, 1.0 - x)
+        if x + w > 1.0:
+            x = max(0.0, min(x, 1.0 - w))
     if y + h > 1.0:
         h = max(MIN_BOX_SIZE, 1.0 - y)
+        if y + h > 1.0:
+            y = max(0.0, min(y, 1.0 - h))
     return [x, y, w, h]
 
 
@@ -566,6 +570,10 @@ def _union_bbox(change_boxes: list[dict]) -> list[float]:
                 max_y = max(max_y, min(1.0, y + h))
     w = max(MIN_BOX_SIZE, min(1.0 - min_x, max_x - min_x))
     h = max(MIN_BOX_SIZE, min(1.0 - min_y, max_y - min_y))
+    if min_x + w > 1.0:
+        min_x = max(0.0, min(min_x, 1.0 - w))
+    if min_y + h > 1.0:
+        min_y = max(0.0, min(min_y, 1.0 - h))
     return [min_x, min_y, w, h]
 
 

@@ -786,9 +786,15 @@ def rebase_visual_boxes(patch_copy: dict, keep_in: int, keep_out: int, shift: in
         return
     if not _is_int(keep_in) or not _is_int(keep_out) or keep_out <= keep_in:
         return
-    patch_copy["visual_boxes"] = visual_boxes.rebase_visual_boxes_for_range(
+    rebased = visual_boxes.rebase_visual_boxes_for_range(
         raw_boxes, keep_in, keep_out, shift=shift
     )
+    patch_copy["visual_boxes"] = rebased
+    has_change = isinstance(rebased, list) and any(
+        isinstance(b, dict) and b.get("intent") == "change" for b in rebased
+    )
+    if not has_change and patch_copy.get("lock_to_boxes"):
+        patch_copy["lock_to_boxes"] = False
 
 
 def parse_patches(raw_box: dict, *, rendered_frames: int | None = None) -> list[dict]:

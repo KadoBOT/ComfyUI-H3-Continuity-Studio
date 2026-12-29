@@ -138,6 +138,20 @@ test('test_normalize_and_evaluate_visual_boxes_parity', async () => {
   ], { strict: true }));
 
   // Non-strict clamps note to 200 chars and skips out-of-range/invalid items cleanly
+  const sliverNorm = normalizeVisualBoxes([
+    {
+      id: 1,
+      intent: 'change',
+      note: 'edge sliver',
+      keyframes: [{ frame: 10, bbox: [0.99005, 0.99005, 0.01, 0.01], visible: true }],
+    },
+  ], { minFrame: 0, maxFrame: 100, strict: true });
+  const [sx, sy, sw, sh] = sliverNorm[0].keyframes[0].bbox;
+  assert.ok(sx >= 0 && sy >= 0);
+  assert.ok(sw >= MIN_BOX_SIZE && sh >= MIN_BOX_SIZE);
+  assert.ok(sx + sw <= 1, `expected x+w <= 1, got ${sx + sw}`);
+  assert.ok(sy + sh <= 1, `expected y+h <= 1, got ${sy + sh}`);
+
   const lenient = normalizeVisualBoxes([
     {
       id: 1,
@@ -429,6 +443,85 @@ test('test_split_and_trim_rebase_visual_boxes', async () => {
   assert.equal(audioPatch.kind, 'audio_patch');
   assert.equal(audioPatch.visual_boxes, null);
   assert.equal(audioPatch.lock_to_boxes, false);
+
+  // Split/trim rebase clears lock_to_boxes when zero "change" boxes survive (either null or keep-only) while preserving spatial_mask
+  const maskStub = {
+    file: { filename: 'box_mask.png', subfolder: 'h3_previews', type: 'output' },
+    feather_px: 16,
+    invert: false,
+  };
+  const splitKeepOnlyState = model.parseState(JSON.stringify({
+    version: 1,
+    prompt: 'Split lock clear test.',
+    boxes: [{
+      id: 'b1',
+      frames: 100,
+      source_take: 'BASE_T1',
+      patches: [{
+        id: 'p1',
+        kind: 'ai_chunk',
+        in_frame: 10,
+        out_frame: 90,
+        lock_to_boxes: true,
+        spatial_mask: maskStub,
+        visual_boxes: [
+          {
+            id: 1,
+            intent: 'change',
+            note: 'hidden after f40',
+            keyframes: [
+              { frame: 20, bbox: [0.1, 0.2, 0.2, 0.3], visible: true },
+              { frame: 40, bbox: null, visible: false },
+            ],
+          },
+          {
+            id: 2,
+            intent: 'keep',
+            note: 'persists across split',
+            keyframes: [{ frame: 20, bbox: [0.6, 0.3, 0.2, 0.3], visible: true }],
+          },
+        ],
+      }],
+    }],
+  }));
+  model.splitClipAt(splitKeepOnlyState, 0, 50, 'BASE_T1');
+  const leftSplit = splitKeepOnlyState.boxes[0].patches[0];
+  const rightSplit = splitKeepOnlyState.boxes[1].patches[0];
+  assert.equal(leftSplit.lock_to_boxes, true);
+  assert.deepEqual(rightSplit.visual_boxes.map((b) => b.id), [2]);
+  assert.equal(rightSplit.lock_to_boxes, false);
+  assert.equal(rightSplit.spatial_mask?.file?.filename, 'box_mask.png');
+
+  // Trimming span so ALL boxes drop clears lock_to_boxes while preserving spatial_mask
+  const trimDropAllState = model.parseState(JSON.stringify({
+    version: 1,
+    prompt: 'Trim lock clear test.',
+    boxes: [{
+      id: 'b1',
+      frames: 100,
+      patches: [{
+        id: 'p1',
+        kind: 'ai_chunk',
+        in_frame: 10,
+        out_frame: 90,
+        lock_to_boxes: true,
+        spatial_mask: maskStub,
+        visual_boxes: [{
+          id: 1,
+          intent: 'change',
+          note: 'hidden after f30',
+          keyframes: [
+            { frame: 15, bbox: [0.1, 0.2, 0.2, 0.3], visible: true },
+            { frame: 30, bbox: null, visible: false },
+          ],
+        }],
+      }],
+    }],
+  }));
+  const trimmedDropAll = model.updatePatch(trimDropAllState, 0, 'p1', { in_frame: 40, out_frame: 80 });
+  assert.equal(trimmedDropAll.visual_boxes, null);
+  assert.equal(trimmedDropAll.lock_to_boxes, false);
+  assert.equal(trimmedDropAll.spatial_mask?.file?.filename, 'box_mask.png');
 });
 
 test('test_overlay_note_input_is_xss_safe_and_enforces_200_chars', async () => {

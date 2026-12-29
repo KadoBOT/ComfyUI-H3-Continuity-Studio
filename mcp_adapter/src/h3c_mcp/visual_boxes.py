@@ -42,8 +42,12 @@ def _validate_bbox(raw_bbox: Any, label: str) -> list[float]:
         raise StudioError(f'{label} extent exceeds normalized [0, 1] bounds.', code='invalid_arguments')
     if x + w > 1.0:
         w = max(MIN_BOX_SIZE, 1.0 - x)
+        if x + w > 1.0:
+            x = max(0.0, min(x, 1.0 - w))
     if y + h > 1.0:
         h = max(MIN_BOX_SIZE, 1.0 - y)
+        if y + h > 1.0:
+            y = max(0.0, min(y, 1.0 - h))
     return [x, y, w, h]
 
 

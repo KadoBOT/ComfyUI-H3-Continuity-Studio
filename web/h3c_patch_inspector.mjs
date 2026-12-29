@@ -3,16 +3,16 @@
 // Exposes clean extension registries (`registerAudioMode`, `registerKindSection`) so Milestone 2 cleanly plugs in
 // audio-only modes (`mute`, `duck`, `ai_audio_only`) and `keyframe_chunk` without rewriting the inspector shell.
 import {decorateIcon, icon, setIconLabel} from './h3c_icons.mjs?v=e91c97b6efd3';
-import * as model from './h3c_timeline_model.mjs?v=737e1f505bd3';
+import * as model from './h3c_timeline_model.mjs?v=0194171aef99';
 import * as tracks from './h3c_tracks.mjs?v=2beaad31d4e1';
-import {MAX_TAKES, TakesPanel} from './h3c_takes.mjs?v=9c608112a8c6';
+import {MAX_TAKES, TakesPanel} from './h3c_takes.mjs?v=4eb6876b40ea';
 import {parseJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {ensureFocusStyle, setAccessibleLabel, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=7372258896e8';
 import {createModalFocusManager, getActiveModalLayers} from './h3c_focus_trap.mjs?v=b350e23a78be';
 import {markCommittedNumberInput} from './h3c_history.mjs?v=1d2e1d039419';
 import {OPTIONAL_SOCKET_COPY, formatUnwiredSocketGuidance, missingSocketFromError} from './h3c_copy.mjs?v=fd024fecd04d';
-import {computeVideoContentRect, normalizeVisualBoxes} from './h3c_stage_annotations.mjs?v=875f4285dbec';
+import {computeVideoContentRect, normalizeVisualBoxes} from './h3c_stage_annotations.mjs?v=b6797c5e03d0';
 
 const STYLE_ID = 'h3c-patch-inspector-style';
 const CSS = `

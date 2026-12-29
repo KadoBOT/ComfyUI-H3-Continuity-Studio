@@ -1200,6 +1200,8 @@ def apply_timeline_operations(
                 raise StudioError('delete_box requires box_id.', code='invalid_arguments')
             idx, _ = _find_box(tl, item.box_id)
             tl['boxes'].pop(idx)
+            for key in [k for k in box_mask_compile_targets if k[0] == item.box_id]:
+                box_mask_compile_targets.pop(key, None)
             if isinstance(tl.get('bridges'), list):
                 tl['bridges'] = [b for b in tl['bridges'] if not (isinstance(b, dict) and b.get('before') == item.box_id)]
             _cleanup_loop_flags(tl)

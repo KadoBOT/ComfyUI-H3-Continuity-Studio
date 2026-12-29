@@ -350,11 +350,14 @@ test('test_revise_clip_boxes_transient_state_and_payload', async () => {
 
   const { studio, editor, calls } = await makeStudioHarness(doc, { status: statusV1 });
 
-  // Clip 1 is rendered -> Draw boxes on Stage is enabled
+  // Clip 1 is rendered -> Draw boxes on Stage is enabled, but Vision input stays disabled until a box is drawn
   editor.select(0);
   studio.refresh();
   assert.ok(editor.reviseDrawBoxesBtn, 'TimelineEditor must expose reviseDrawBoxesBtn');
   assert.equal(editor.reviseDrawBoxesBtn.disabled, false);
+  assert.ok(editor.reviseMediaModeSelect, 'Revise clip with AI must expose Vision input select');
+  assert.equal(editor.reviseMediaModeSelect.disabled, true, 'Vision input must be disabled when zero boxes are drawn');
+  assert.match(editor.reviseMediaModeSelect.title, /box/i);
   assert.ok(editor._reviseBoxesByClip instanceof Map, 'TimelineEditor must store transient _reviseBoxesByClip Map');
 
   // Open Draw boxes on Stage -> mounts StageAnnotationsOverlay in Studio.stage
@@ -381,8 +384,10 @@ test('test_revise_clip_boxes_transient_state_and_payload', async () => {
   assert.equal(editor.reviseBoxesBadgeEl.hidden, false);
   assert.equal(editor.reviseBoxesBadgeEl.textContent, 'Boxes (1)');
 
-  // Select Vision input mode = keyframes
+  // Select Vision input mode = keyframes (now enabled because a box is drawn)
   assert.ok(editor.reviseMediaModeSelect, 'Revise clip with AI must expose Vision input select');
+  assert.equal(editor.reviseMediaModeSelect.disabled, false, 'Vision input must be enabled once at least one box is drawn');
+  assert.doesNotMatch(editor.reviseMediaModeSelect.title, /at least one/i);
   editor.reviseMediaModeSelect.value = 'keyframes';
   editor.reviseMediaModeSelect.dispatchEvent({ type: 'change', target: editor.reviseMediaModeSelect });
 
@@ -416,11 +421,13 @@ test('test_revise_clip_boxes_transient_state_and_payload', async () => {
   studio.refresh();
   assert.equal(editor.getReviseBoxes('c1').length, 0);
   assert.equal(editor.reviseBoxesBadgeEl.hidden, true);
+  assert.equal(editor.reviseMediaModeSelect.disabled, true, 'Vision input must re-disable after boxes are cleared');
 
-  // On unrendered clip c2, Draw boxes on Stage is disabled
+  // On unrendered clip c2, Draw boxes on Stage and Vision input are both disabled
   editor.select(1);
   studio.refresh();
   assert.equal(editor.reviseDrawBoxesBtn.disabled, true);
+  assert.equal(editor.reviseMediaModeSelect.disabled, true);
 });
 
 test('test_patch_inspector_lock_to_boxes_compiles_and_unlocks_cleanly', async () => {

@@ -823,6 +823,74 @@ class VisualBoxesRoutesTest(unittest.TestCase):
 
         asyncio.run(run_chunk_route())
 
+    def test_expand_clip_trimmed_and_patched_aligns_prompt_and_keyframe_labels(self):
+        seg_entry = self._write_rendered_base_segment(frames=56)
+        self._add_rendered_patch_to_manifest(seg_entry, frames=56)
+        tl = self._base_timeline(
+            trim_in=10,
+            trim_out=40,
+            patches_list=[
+                {
+                    "id": "p_vis",
+                    "kind": "ai_chunk",
+                    "in_frame": 10,
+                    "out_frame": 40,
+                    "exit_mode": "keep_ending",
+                    "audio_mode": "keep_original",
+                    "ref_mode": "video_ref",
+                    "prompt": "Magenta glow on wet road.",
+                    "fade_in": 0,
+                    "fade_out": 0,
+                    "bypass": False,
+                }
+            ],
+        )
+        vboxes = [
+            {
+                "id": 1,
+                "intent": "change",
+                "note": "remove foreground reflection",
+                "keyframes": [
+                    {"frame": 16, "bbox": [0.15, 0.20, 0.25, 0.40], "visible": True},
+                    {"frame": 28, "bbox": [0.20, 0.20, 0.25, 0.40], "visible": True},
+                ],
+            }
+        ]
+        seen_calls = []
+
+        async def fake_generate_text(system, user, images=(), **kwargs):
+            seen_calls.append({"system": system, "user": user, "kwargs": kwargs})
+            return _structured_clip_reply("Wet asphalt stays clean without the foreground reflection.")
+
+        with mock.patch.object(story_backend, "generate_text", side_effect=fake_generate_text):
+            asyncio.run(
+                story_writer.expand_clip(
+                    tl,
+                    "b1",
+                    instruction="",
+                    visual_boxes=vboxes,
+                    chunk_media_mode="keyframes",
+                    backend_ctx={"sequence": self.seq_name},
+                )
+            )
+
+        self.assertEqual(len(seen_calls), 1)
+        cm = seen_calls[0]["kwargs"].get("chunk_media")
+        self.assertIsNotNone(cm)
+        self.assertEqual(cm["video_file"], f"{stacks.stem('b1')}.mp4")
+        self.assertEqual(cm["start_frame"], 0)
+        self.assertEqual(cm["end_frame"], 30)
+
+        sampled = story_backend.sample_chunk_keyframes(cm, as_data_urls=False)
+        sampled_frames = [item["frame"] for item in sampled]
+        self.assertEqual(sampled_frames, [6, 18])
+
+        user_prompt = seen_calls[0]["user"]
+        self.assertIn("f6 (0.25s)", user_prompt)
+        self.assertIn("f18 (0.75s)", user_prompt)
+        self.assertNotIn("f16 (", user_prompt)
+        self.assertNotIn("f28 (", user_prompt)
+
 
 if __name__ == "__main__":
     unittest.main()

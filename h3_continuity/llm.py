@@ -286,7 +286,7 @@ async def complete(base_url, model, messages, key=None, pictures=True, timeout=R
     refuses_video = (
         400 <= status < 500
         and sent_video
-        and (status == 415 or bool(VIDEO_WORDS.search(video_error_text)))
+        and (status == 415 or bool(VIDEO_WORDS.search(text)))
     )
     refuses_thinking = status in (400, 422) and "reasoning_effort" in body and bool(THINKING_WORDS.search(provider))
     refuses_stream = status in (400, 422) and stream and bool(STREAM_WORDS.search(provider))

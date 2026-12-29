@@ -397,6 +397,56 @@ class VisualBoxesMcpTests(unittest.TestCase):
         self.assertEqual(len(mask_calls), 2)
         self.assertEqual(p3['spatial_mask']['file']['filename'], 'mask_explicit.png')
 
+    def test_delete_box_evicts_pending_box_mask_compile_targets_and_sliver_clamps(self):
+        from h3c_mcp.visual_boxes import MIN_BOX_SIZE, validate_visual_boxes
+
+        # Boundary-sliver bbox strictly closes within [0, 1]
+        sliver = validate_visual_boxes([{
+            'id': 1,
+            'intent': 'change',
+            'note': 'sliver',
+            'keyframes': [{'frame': 5, 'bbox': [0.99005, 0.99005, 0.01, 0.01], 'visible': True}],
+        }])
+        sx, sy, sw, sh = sliver[0]['keyframes'][0]['bbox']
+        self.assertGreaterEqual(sx, 0.0)
+        self.assertGreaterEqual(sy, 0.0)
+        self.assertGreaterEqual(sw, MIN_BOX_SIZE)
+        self.assertGreaterEqual(sh, MIN_BOX_SIZE)
+        self.assertLessEqual(sx + sw, 1.0)
+        self.assertLessEqual(sy + sh, 1.0)
+
+        # Compound [add_patch(..., lock_to_boxes=True), delete_box(box_id)] must NOT call /h3c/patches/mask-from-boxes
+        mask_calls = []
+
+        def mask_from_boxes(request):
+            mask_calls.append(json.loads(request['body']))
+            return 200, {'ok': True, 'spatial_mask': {'file': {'filename': 'orphan.png', 'subfolder': '', 'type': 'output'}}}
+
+        self.host.routes[('POST', '/h3c/patches/mask-from-boxes')] = mask_from_boxes
+
+        res = self.tools.h3_timeline_edit(
+            self.target,
+            copy.deepcopy(self.rev),
+            [
+                TimelineOperation(
+                    op='add_patch',
+                    box_id='b1',
+                    patch={
+                        'id': 'p_orphan',
+                        'kind': 'ai_chunk',
+                        'in_frame': 0,
+                        'out_frame': 30,
+                        'visual_boxes': [_change_box(1, frame=10)],
+                        'lock_to_boxes': True,
+                    },
+                ),
+                TimelineOperation(op='delete_box', box_id='b1'),
+            ],
+        )
+        saved = json.loads(res['document_json'])
+        self.assertEqual(saved['timeline']['boxes'], [])
+        self.assertEqual(mask_calls, [])
+
 
 if __name__ == '__main__':
     unittest.main()

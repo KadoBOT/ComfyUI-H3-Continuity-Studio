@@ -1172,9 +1172,32 @@ class ChunkMediaRoutingTests(unittest.TestCase):
                         reply_format={"type": "json_object"},
                     )
                 )
-        self.assertTrue(err_ctx.exception.refuses_video)
+        self.assertEqual(err_ctx.exception.refuses_video, True)
         self.assertFalse(err_ctx.exception.refuses_pictures)
         self.assertFalse(err_ctx.exception.refuses_format)
+
+        # 4b. Verbose HTTP 400 where avformat/video_url appears past 200-char sanitization limit
+        verbose_err = json.dumps({
+            "error": {
+                "message": ("Request validation failed: " + ("x" * 260) + " Failed to load avformat-61.dll for video_url input")
+            }
+        }).encode()
+        with mock.patch("h3_continuity.llm.story_keys.outbound_connector", return_value=_FakeConnectorCtx()), \
+             mock.patch("h3_continuity.llm.aiohttp.ClientSession", return_value=_FakeSession(verbose_err)):
+            with self.assertRaises(llm.ChatError) as verbose_ctx:
+                asyncio.run(
+                    llm.complete(
+                        "https://api.example.com/v1",
+                        "qwen3.8",
+                        [{"role": "user", "content": "hi", "pictures": [{"kind": "video", "label": "Clip", "url": video_data_url}]}],
+                        pictures=True,
+                        reply_format={"type": "json_object"},
+                    )
+                )
+        self.assertTrue(verbose_ctx.exception.refuses_video)
+        self.assertFalse(verbose_ctx.exception.refuses_pictures)
+        self.assertFalse(verbose_ctx.exception.refuses_format)
+        self.assertLessEqual(len(verbose_ctx.exception.reason), llm.MAX_PROVIDER_ERROR_CHARS + 3)
 
         # 5. generate_text on HTTP with chunk_media_mode="video" tries video_url then falls back once to PNG keyframes
         http_settings = {

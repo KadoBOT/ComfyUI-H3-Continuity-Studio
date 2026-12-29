@@ -4246,7 +4246,12 @@ async def expand_clip(
 
     if has_visual_boxes:
         box_fps = int(chunk_media["fps"]) if isinstance(chunk_media, dict) and chunk_media.get("fps") else FPS
-        box_block = visual_boxes_mod.format_visual_boxes_prompt_block(validated_boxes, fps=box_fps)
+        prompt_boxes = (
+            chunk_media["visual_boxes"]
+            if isinstance(chunk_media, dict) and chunk_media.get("visual_boxes")
+            else validated_boxes
+        )
+        box_block = visual_boxes_mod.format_visual_boxes_prompt_block(prompt_boxes, fps=box_fps)
         if box_block:
             user_parts.append(box_block)
 
@@ -6021,7 +6026,12 @@ async def draft_chunk_edit(
 
     if has_visual_boxes:
         box_fps = int(chunk_media["fps"]) if isinstance(chunk_media, dict) and chunk_media.get("fps") else FPS
-        box_block = visual_boxes_mod.format_visual_boxes_prompt_block(validated_boxes, fps=box_fps)
+        prompt_boxes = (
+            chunk_media["visual_boxes"]
+            if isinstance(chunk_media, dict) and chunk_media.get("visual_boxes")
+            else validated_boxes
+        )
+        box_block = visual_boxes_mod.format_visual_boxes_prompt_block(prompt_boxes, fps=box_fps)
         if box_block:
             user_parts.append(box_block)
 
