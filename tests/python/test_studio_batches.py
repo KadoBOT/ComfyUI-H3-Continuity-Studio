@@ -3311,12 +3311,16 @@ class StudioBatchRunnerTest(unittest.IsolatedAsyncioTestCase):
         with mock.patch.object(
             self.runner, "_submit_current_step", wraps=self.runner._submit_current_step
         ) as submit_spy:
-            # While pending, tick reconciles without re-entering _submit_current_step.
+            # While pending, tick reconciles without re-entering _submit_current_step and
+            # promotes batch state queued -> running and step state submitting -> queued.
             self.assertFalse(await self.runner.tick())
             self.assertEqual(submit_spy.call_count, 0)
             self.assertEqual(len(self.server.prompt_queue.put_calls), 1)
+            pending_reconciled = studio_batches.get_batch(batch["id"])
+            self.assertEqual(pending_reconciled["state"], "running")
+            self.assertEqual(pending_reconciled["steps"][0]["state"], "queued")
 
-            # Once running, step transitions from submitting -> running with no duplicate enqueue.
+            # Once running, step transitions from queued -> running with no duplicate enqueue.
             self.server.prompt_queue.start_prompt(pid0)
             self.assertFalse(await self.runner.tick())
             self.assertEqual(submit_spy.call_count, 0)
@@ -3336,6 +3340,105 @@ class StudioBatchRunnerTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(after["current_index"], 1)
         self.assertEqual(after["steps"][0]["state"], "succeeded")
         self.assertEqual(after["steps"][1]["state"], "queued")
+
+    async def test_post_enqueue_sqlite_error_preserves_randomized_seed_timeline_and_project_writeback(self):
+        # 1) Reconciled while pending: promotes submitting -> queued, commits base_timeline_json
+        #    and writes back the randomized seed to the project before Step 1 runs.
+        pid = "proj_rand_post_err"
+        tl = {
+            "version": 1,
+            "prompt": "story",
+            "boxes": [
+                {"id": "b1", "frames": 73, "prompt": "c1", "seed": 11, "seed_mode": "randomize"},
+                {"id": "b2", "frames": 73, "cut": True, "prompt": "c2", "seed": 22, "seed_mode": "fixed"},
+            ],
+        }
+        project_store.save_current(pid, title="Randomize Survival", sequence="seq_rand_post_err", timeline=tl)
+        body = _make_batch_body(
+            sequence="seq_rand_post_err",
+            project_id=pid,
+            timeline_doc=tl,
+            steps=[
+                {"kind": "box", "id": "b1", "number": 1, "label": "Clip 1"},
+                {"kind": "box", "id": "b2", "number": 2, "label": "Clip 2"},
+            ],
+        )
+        orig_update = studio_batches.update_batch
+        update_calls = 0
+
+        def fail_second_update(batch_id, updates, *, prune_terminal=False):
+            nonlocal update_calls
+            update_calls += 1
+            if update_calls == 2:
+                raise sqlite3.OperationalError("database is locked")
+            return orig_update(batch_id, updates, prune_terminal=prune_terminal)
+
+        with mock.patch.object(studio_batches, "update_batch", side_effect=fail_second_update):
+            batch, created = await self.runner.create_batch(body)
+
+        self.assertTrue(created)
+        self.assertEqual(len(self.server.prompt_queue.put_calls), 1)
+        prompt_row0 = self.server.prompt_queue.put_calls[0]
+        pid0 = prompt_row0[1]
+        enqueued_tl0 = json.loads(prompt_row0[2]["1"]["inputs"]["timeline"])
+        rendered_seed0 = enqueued_tl0["boxes"][0]["seed"]
+        self.assertNotEqual(rendered_seed0, 11)
+
+        # Immediately after the post-enqueue SQLite failure, DB still has pre-mutation seed & submitting state.
+        stored = studio_batches.get_batch(batch["id"], include_graph=True)
+        self.assertEqual(stored["state"], "queued")
+        self.assertEqual(stored["steps"][0]["state"], "submitting")
+        self.assertEqual(json.loads(stored["base_timeline_json"])["boxes"][0]["seed"], 11)
+        self.assertEqual(project_store.load_current(pid)["timeline"]["boxes"][0]["seed"], 11)
+
+        # Pending reconciliation flushes stashed base_timeline_json + project write-back and promotes states.
+        self.assertFalse(await self.runner.tick())
+        reconciled = studio_batches.get_batch(batch["id"], include_graph=True)
+        self.assertEqual(reconciled["state"], "running")
+        self.assertEqual(reconciled["steps"][0]["state"], "queued")
+        self.assertEqual(json.loads(reconciled["base_timeline_json"])["boxes"][0]["seed"], rendered_seed0)
+        self.assertEqual(project_store.load_current(pid)["timeline"]["boxes"][0]["seed"], rendered_seed0)
+        self.assertEqual(self.runner._uncommitted_step_mutations, {})
+
+        # Step 0 completes -> Step 1 inherits the committed randomized seed in its enqueued timeline.
+        self.server.prompt_queue.start_prompt(pid0)
+        self.server.prompt_queue.complete_prompt(pid0)
+        self.assertTrue(await self.runner.tick())
+        self.assertEqual(len(self.server.prompt_queue.put_calls), 2)
+        enqueued_tl1 = json.loads(self.server.prompt_queue.put_calls[1][2]["1"]["inputs"]["timeline"])
+        self.assertEqual(enqueued_tl1["boxes"][0]["seed"], rendered_seed0)
+        await self.runner.cancel_batch(batch["id"])
+
+        # 2) Direct submitting -> history(success) (skipping pending/running polls) also flushes mutation.
+        pid2 = "proj_rand_direct"
+        project_store.save_current(pid2, title="Direct History Survival", sequence="seq_rand_direct", timeline=tl)
+        body2 = _make_batch_body(
+            sequence="seq_rand_direct",
+            project_id=pid2,
+            timeline_doc=tl,
+            steps=[
+                {"kind": "box", "id": "b1", "number": 1, "label": "Clip 1"},
+                {"kind": "box", "id": "b2", "number": 2, "label": "Clip 2"},
+            ],
+        )
+        update_calls = 0
+        with mock.patch.object(studio_batches, "update_batch", side_effect=fail_second_update):
+            batch2, _ = await self.runner.create_batch(body2)
+        prompt_row_direct = self.server.prompt_queue.put_calls[-1]
+        pid_direct = prompt_row_direct[1]
+        rendered_seed_direct = json.loads(prompt_row_direct[2]["1"]["inputs"]["timeline"])["boxes"][0]["seed"]
+        self.assertNotEqual(rendered_seed_direct, 11)
+
+        self.server.prompt_queue.start_prompt(pid_direct)
+        self.server.prompt_queue.complete_prompt(pid_direct)
+        self.assertTrue(await self.runner.tick())
+
+        stored2 = studio_batches.get_batch(batch2["id"], include_graph=True)
+        self.assertEqual(json.loads(stored2["base_timeline_json"])["boxes"][0]["seed"], rendered_seed_direct)
+        self.assertEqual(project_store.load_current(pid2)["timeline"]["boxes"][0]["seed"], rendered_seed_direct)
+        enqueued_tl1_direct = json.loads(self.server.prompt_queue.put_calls[-1][2]["1"]["inputs"]["timeline"])
+        self.assertEqual(enqueued_tl1_direct["boxes"][0]["seed"], rendered_seed_direct)
+        self.assertEqual(self.runner._uncommitted_step_mutations, {})
 
     async def test_prompt_queue_put_failure_after_intent_resolves_via_missing_strike_reconciliation(self):
         tl = {
@@ -3365,6 +3468,7 @@ class StudioBatchRunnerTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(stored["steps"][0]["prompt_id"], stored["current_prompt_id"])
         # Mutated timeline must remain uncommitted when prompt_queue.put fails.
         self.assertEqual(json.loads(stored["base_timeline_json"])["boxes"][0]["seed"], 11)
+        self.assertEqual(self.runner._uncommitted_step_mutations, {})
 
         with mock.patch.object(
             self.runner, "_submit_current_step", wraps=self.runner._submit_current_step
@@ -3383,10 +3487,13 @@ class StudioBatchRunnerTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(after["pause_reason"], "step_interrupted")
         self.assertIsNone(after["current_prompt_id"])
         self.assertEqual(after["error"]["code"], "removed_from_queue")
+        self.assertIn("queue unavailable", after["error"]["message"])
+        self.assertIn("queue unavailable", after["error"].get("submit_error", ""))
         self.assertEqual(after["steps"][0]["state"], "failed")
         self.assertIsNone(after["steps"][0]["prompt_id"])
+        self.assertEqual(self.runner._submit_errors, {})
 
-    async def test_startup_recovery_resets_submitting_step_to_pending(self):
+    async def test_startup_recovery_and_resume_reset_submitting_step_to_pending(self):
         tl = {
             "version": 1,
             "prompt": "story",
@@ -3438,6 +3545,40 @@ class StudioBatchRunnerTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(rec["steps"][0]["state"], "pending")
         self.assertIsNone(rec["steps"][0]["prompt_id"])
         self.assertIsNone(rec["steps"][0]["error"])
+
+        # Defensive check: resume_batch also resets a paused batch's submitting step back to pending.
+        paused_submitting_row, _ = studio_batches.insert_batch(
+            {
+                "sequence": "seq_resume_submitting",
+                "state": "paused",
+                "mode": "steps",
+                "timeline_node": "1",
+                "context_frames": 39,
+                "current_index": 0,
+                "completed_steps": 0,
+                "current_prompt_id": None,
+                "steps": [
+                    {
+                        "index": 0,
+                        "kind": "box",
+                        "id": "b1",
+                        "number": 1,
+                        "label": "Clip 1",
+                        "state": "submitting",
+                        "prompt_id": "stale-pid",
+                        "error": None,
+                        "defer_full_video": False,
+                    }
+                ],
+                "graph": {"prompt": body["prompt"], "outputs": ["2"], "workflow": {}},
+                "base_timeline": tl,
+            }
+        )
+        resumed = await self.runner.resume_batch(paused_submitting_row["id"])
+        self.assertEqual(resumed["state"], "queued")
+        self.assertEqual(resumed["steps"][0]["state"], "pending")
+        self.assertIsNone(resumed["steps"][0]["prompt_id"])
+        self.assertIsNone(resumed["steps"][0]["error"])
 
 
 if __name__ == "__main__":
