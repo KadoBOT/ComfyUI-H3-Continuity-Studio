@@ -23,6 +23,7 @@ from PIL import Image
 
 from h3_continuity import (
     image_descriptions,
+    protection,
     reference_assets,
     refmods,
     scene_maps,
@@ -32,6 +33,7 @@ from h3_continuity import (
     story_bible,
     takes,
     timeline as rules,
+    timing,
 )
 
 
@@ -623,6 +625,344 @@ class RefmodsCacheTests(unittest.TestCase):
                 self.assertEqual(parsed2.refmods[0]["title"], "Hero v2")
                 self.assertEqual(calls, 2)
                 self.assertEqual(parsed2._cache, {})
+
+
+def _ref_compute_per_token_rgb_mid(x_sub, spatial_mask):
+    """Reference per-token loop implementation of _compute_per_token_rgb_mid."""
+    import torch
+
+    a = protection._H3_LATENT_RGB_FACTORS.to(device=x_sub.device, dtype=torch.float32)
+    bias = protection._H3_LATENT_RGB_BIAS.to(device=x_sub.device, dtype=torch.float32)
+    t_len = int(x_sub.shape[2])
+    tok_flat = x_sub.float().permute(2, 0, 3, 4, 1).reshape(t_len, -1, 24)
+    rgb = tok_flat @ a + bias
+    m_tok = protection._spatial_bool_mask(spatial_mask, x_sub).permute(2, 0, 3, 4, 1).reshape(t_len, -1)
+    m_all = m_tok.reshape(-1)
+    if not bool(m_all.any()):
+        return torch.zeros((t_len, 3), device=x_sub.device, dtype=torch.float32), 0.0
+    rgb_std = float(rgb.reshape(-1, 3)[m_all].std(dim=0, unbiased=False).mean().item())
+    y = 0.299 * rgb[..., 0] + 0.587 * rgb[..., 1] + 0.114 * rgb[..., 2]
+    q = torch.tensor([0.20, 0.80], device=y.device, dtype=torch.float32)
+    rgb_mid = torch.zeros((t_len, 3), device=x_sub.device, dtype=torch.float32)
+    for k in range(t_len):
+        mk = m_tok[k]
+        if not bool(mk.any()):
+            continue
+        yk = y[k, mk]
+        rk = rgb[k, mk]
+        qsk = torch.quantile(yk, q)
+        mid_k = (yk >= qsk[0] - 1e-6) & (yk <= qsk[1] + 1e-6)
+        rgb_mid[k] = rk[mid_k].mean(dim=0) if bool(mid_k.any()) else rk.mean(dim=0)
+    return rgb_mid, rgb_std
+
+
+def _ref_apply_rgb_photometric_anchor(
+    x_sub, root_mid, root_y_p15, alpha, *, ramp_sub=None, shadow_alpha=protection.PHOTO_SHADOW_ALPHA, spatial_mask=None
+):
+    """Reference per-token loop implementation of _apply_rgb_photometric_anchor."""
+    import torch
+
+    t_len = int(x_sub.shape[2])
+    m_sp = protection._spatial_bool_mask(spatial_mask, x_sub)
+    if not bool(m_sp.any()):
+        return x_sub
+    m_f = m_sp.to(dtype=torch.float32)
+    curr_mid, rgb_std = _ref_compute_per_token_rgb_mid(x_sub, m_sp)
+    if rgb_std < protection.PHOTO_MIN_RGB_STD:
+        return x_sub
+    tok_has_active = m_sp.permute(2, 0, 1, 3, 4).reshape(t_len, -1).any(dim=-1)
+    target_mid = root_mid.to(device=x_sub.device, dtype=torch.float32)
+    d_rgb = target_mid - curr_mid
+    norm_d = d_rgb.norm(dim=-1)
+    gate = ((protection.PHOTO_GATE_ZERO - norm_d) / max(1e-5, protection.PHOTO_GATE_ZERO - protection.PHOTO_GATE_FULL)).clamp(0.0, 1.0)
+    gate = torch.where(tok_has_active, gate, torch.zeros_like(gate))
+    if bool((gate <= 0.0).all()):
+        return x_sub
+    eff_alpha = float(alpha) * gate
+    pinv = protection._H3_RGB_RIDGE_PINV.to(device=x_sub.device, dtype=torch.float32)
+    out = x_sub.float()
+    active_shift = tok_has_active & (norm_d >= 1e-4) & (eff_alpha > 1e-5)
+    if bool(active_shift.any()):
+        d_clamped = torch.where(
+            active_shift.unsqueeze(-1),
+            d_rgb.clamp(-protection.PHOTO_MAX_RGB_STEP, protection.PHOTO_MAX_RGB_STEP) * eff_alpha.unsqueeze(-1),
+            torch.zeros_like(d_rgb),
+        )
+        dz = (d_clamped @ pinv).transpose(0, 1).view(1, 24, t_len, 1, 1)
+        step_dz = (dz * ramp_sub if ramp_sub is not None else dz) * m_f
+        out = out + step_dz
+    if root_y_p15 is not None and shadow_alpha > 1e-4 and bool((gate > protection.PHOTO_SHADOW_MIN_GATE).any()):
+        a = protection._H3_LATENT_RGB_FACTORS.to(device=out.device, dtype=torch.float32)
+        bias = protection._H3_LATENT_RGB_BIAS.to(device=out.device, dtype=torch.float32)
+        rgb_map = torch.einsum("bcthw,cd->bdthw", out, a) + bias.view(1, 3, 1, 1, 1)
+        y_map = 0.299 * rgb_map[:, 0:1] + 0.587 * rgb_map[:, 1:2] + 0.114 * rgb_map[:, 2:3]
+        y_tok = y_map.permute(2, 0, 1, 3, 4).reshape(t_len, -1)
+        m_tok = m_sp.permute(2, 0, 1, 3, 4).reshape(t_len, -1)
+        post_y_p15 = torch.zeros(t_len, device=out.device, dtype=torch.float32)
+        for k in range(t_len):
+            mk = m_tok[k]
+            if bool(mk.any()):
+                post_y_p15[k] = torch.quantile(y_tok[k, mk], 0.15)
+        r_y15 = root_y_p15.to(device=out.device, dtype=torch.float32).flatten()
+        r_y15 = r_y15.expand(t_len) if r_y15.numel() == 1 else r_y15[:t_len]
+        crush = (r_y15 - post_y_p15 - protection.PHOTO_SHADOW_MARGIN).clamp_min(0.0)
+        active_shadow = tok_has_active & (gate > protection.PHOTO_SHADOW_MIN_GATE) & (crush > 0.0)
+        if bool(active_shadow.any()):
+            dy = torch.where(
+                active_shadow,
+                (crush * float(shadow_alpha) * gate).clamp(max=protection.PHOTO_SHADOW_MAX_DY),
+                torch.zeros_like(crush),
+            )
+            denom = (protection.PHOTO_SHADOW_Y_MID - post_y_p15).clamp_min(0.50).view(1, 1, t_len, 1, 1)
+            w_dark = ((protection.PHOTO_SHADOW_Y_MID - y_map) / denom).clamp(0.0, 1.0)
+            dz_gray = (dy.unsqueeze(-1).expand(-1, 3) @ pinv).transpose(0, 1).view(1, 24, t_len, 1, 1)
+            delta_dark = dz_gray * w_dark
+            step_dark = (delta_dark * ramp_sub if ramp_sub is not None else delta_dark) * m_f
+            out = out + step_dark
+    return out.to(dtype=x_sub.dtype)
+
+
+class ProtectionSpatialMaskPerfTests(unittest.TestCase):
+    def _build_masks(self, t_len, h, w):
+        import torch
+
+        masks = {
+            "full": torch.ones((1, 1, t_len, h, w), dtype=torch.float32),
+            "partial": torch.zeros((1, 1, t_len, h, w), dtype=torch.float32),
+            "single_pixel": torch.zeros((1, 1, t_len, h, w), dtype=torch.float32),
+            "empty_tokens": torch.zeros((1, 1, t_len, h, w), dtype=torch.float32),
+            "all_empty": torch.zeros((1, 1, t_len, h, w), dtype=torch.float32),
+        }
+        masks["partial"][:, :, :, :, w // 2 :] = 1.0
+        masks["single_pixel"][:, :, :, 0, 0] = 1.0
+        # Mix empty tokens (0, 3), single-pixel token (1), partial tokens (2..4), full tokens (5..)
+        masks["empty_tokens"][:, :, 1, 2, 3] = 1.0
+        masks["empty_tokens"][:, :, 2, :, w // 2 :] = 1.0
+        masks["empty_tokens"][:, :, 4, : h // 2, : w // 2] = 1.0
+        if t_len > 5:
+            masks["empty_tokens"][:, :, 5:] = 1.0
+        return masks
+
+    def test_compute_per_token_rgb_mid_matches_reference_loop(self):
+        import torch
+
+        torch.manual_seed(17)
+        t_len, h, w = 8, 6, 6
+        masks = self._build_masks(t_len, h, w)
+        for batch in (1, 2):
+            for dtype in (torch.float32, torch.bfloat16):
+                x_sub = (torch.randn(batch, 24, t_len, h, w) * 1.1 - 0.2).to(dtype)
+                for name, mask in masks.items():
+                    for as_bool in (False, True):
+                        m = mask > 0.5 if as_bool else mask
+                        with self.subTest(batch=batch, dtype=dtype, mask=name, as_bool=as_bool):
+                            ref_mid, ref_std = _ref_compute_per_token_rgb_mid(x_sub, m)
+                            act_mid, act_std = protection._compute_per_token_rgb_mid(x_sub, spatial_mask=m)
+                            self.assertTrue(bool(torch.isfinite(act_mid).all()))
+                            self.assertTrue(torch.allclose(act_mid, ref_mid, atol=1e-5, rtol=1e-5))
+                            self.assertAlmostEqual(act_std, ref_std, places=5)
+
+    def test_apply_rgb_photometric_anchor_matches_reference_loop(self):
+        import torch
+
+        torch.manual_seed(29)
+        t_len, h, w = 8, 6, 6
+        masks = self._build_masks(t_len, h, w)
+        ramp = torch.linspace(0.4, 1.0, t_len, dtype=torch.float32).view(1, 1, t_len, 1, 1)
+        for batch in (1, 2):
+            for dtype in (torch.float32, torch.bfloat16):
+                x_sub = (torch.randn(batch, 24, t_len, h, w) * 0.9 - 0.3).to(dtype)
+                # Anchor midtone within gate window and shadow floor above post_y_p15 so both passes trigger.
+                base_mid, _ = _ref_compute_per_token_rgb_mid(x_sub, masks["full"])
+                root_mid = base_mid + 0.08
+                root_y_p15 = torch.full((t_len,), 0.40, dtype=torch.float32)
+                for name, mask in masks.items():
+                    for use_ramp in (False, True):
+                        with self.subTest(batch=batch, dtype=dtype, mask=name, use_ramp=use_ramp):
+                            r = ramp if use_ramp else None
+                            ref = _ref_apply_rgb_photometric_anchor(
+                                x_sub, root_mid, root_y_p15, alpha=0.8, ramp_sub=r, spatial_mask=mask
+                            )
+                            act = protection._apply_rgb_photometric_anchor(
+                                x_sub, root_mid, root_y_p15, alpha=0.8, ramp_sub=r, spatial_mask=mask
+                            )
+                            self.assertEqual(act.dtype, dtype)
+                            self.assertTrue(bool(torch.isfinite(act).all()))
+                            tol = 2e-2 if dtype == torch.bfloat16 else 1e-5
+                            self.assertTrue(torch.allclose(act, ref, atol=tol, rtol=tol))
+                            frozen = (mask < 0.5).expand_as(act)
+                            if bool(frozen.any()):
+                                self.assertTrue(torch.equal(act.masked_select(frozen), x_sub.masked_select(frozen)))
+
+    def test_masked_photometric_avoids_per_token_quantile_loops(self):
+        import torch
+
+        torch.manual_seed(41)
+        t_len, h, w = 36, 8, 8
+        anchor = torch.randn(1, 24, 15, h, w) * 0.4 + 0.3
+        tail = torch.randn(1, 24, 12, h, w) * 0.4 + 0.25
+        stats = protection.compute_phase_stats(anchor, abs_offset=0)
+        tail_stats = protection.compute_carried_tail_stats(tail)
+        gen = torch.randn(1, 24, t_len, h, w) * 0.9 - 0.4
+        mask = torch.zeros((1, 1, t_len, h, w), dtype=torch.float32)
+        mask[:, :, 1:, :, w // 2 :] = 1.0  # token 0 empty, tokens 1..35 active
+        mask_cache = {}
+        steps = 6
+
+        orig_q = torch.quantile
+        orig_nq = torch.nanquantile
+        with mock.patch.object(torch, "quantile", wraps=orig_q) as q_spy, \
+             mock.patch.object(torch, "nanquantile", wraps=orig_nq) as nq_spy:
+            for _ in range(steps):
+                dev_mask = protection._spatial_mask_on_device(mask, 0, t_len, gen, mask_cache)
+                out = protection._stabilize_video(
+                    gen,
+                    stats,
+                    abs_offset=1,
+                    strength=0.85,
+                    mean_strength=0.85,
+                    match_mean=False,
+                    photometric=True,
+                    tail_stats=tail_stats,
+                    same_shot=True,
+                    seam_feather=protection.SEAM_FEATHER_TOKENS,
+                    seam_ramp=protection.SEAM_RAMP_TOKENS,
+                    local_mean=True,
+                    phase1_std_headroom=protection.PHASE1_STD_HEADROOM,
+                    spatial_mask=dev_mask,
+                    spatial_mask_verified=True,
+                )
+                self.assertTrue(bool(torch.isfinite(out).all()))
+
+        self.assertEqual(q_spy.call_count, 0)
+        # At most 2 phases * 2 batched nanquantile calls (midtone + shadow-floor) per step.
+        self.assertGreaterEqual(nq_spy.call_count, 2 * steps)
+        self.assertLessEqual(nq_spy.call_count, 4 * steps)
+
+    def test_spatial_device_caches_avoid_per_step_transfers_and_isolate_scales_and_batches(self):
+        import torch
+        from comfy.nested_tensor import NestedTensor
+
+        torch.manual_seed(53)
+        ctx_tok, gen_tok, h, w = 1, 36, 8, 8
+        total_tok = ctx_tok + gen_tok
+        frames = timing.frames_for_tokens(total_tok)
+
+        class _FakeFormat:
+            def __init__(self):
+                self.calls = 0
+
+            def process_in(self, t):
+                self.calls += 1
+                return t * 0.5 + 0.25
+
+        class _FakeCore:
+            def __init__(self):
+                self.latent_format = _FakeFormat()
+
+            def audio_scale(self):
+                return 1.0
+
+        class _FakeSegment:
+            def __init__(self):
+                self.frames = frames
+                self.latent_size = (h, w)
+                self.ending_video = None
+                self.carried_audio = None
+                self.ending_audio = None
+
+        core = _FakeCore()
+        seg = _FakeSegment()
+        spatial_mask = torch.zeros((1, 1, total_tok, h, w), dtype=torch.float32)
+        spatial_mask[:, :, ctx_tok:, :, w // 2 :] = 1.0
+        # Keep spatial_base in float32 while target video is bfloat16 so .to() would be triggered on every cache miss.
+        spatial_base = torch.randn((1, 24, total_tok, h, w), dtype=torch.float32)
+        originals = spatial_base[:, :, :ctx_tok]
+
+        video_b1 = torch.randn((1, 24, total_tok, h, w), dtype=torch.bfloat16)
+        audio_b1 = torch.randn((1, 32, 2, timing.ticks_for_frames(frames)), dtype=torch.bfloat16)
+        shapes_b1 = [video_b1.shape, audio_b1.shape]
+        val_b1 = NestedTensor((video_b1, audio_b1))
+
+        mask_cache = {}
+        base_cache = {}
+        to_calls = 0
+        orig_to = torch.Tensor.to
+        tracked_ptrs = {spatial_mask.data_ptr(), spatial_base.data_ptr()}
+
+        def spy_to(tensor, *args, **kwargs):
+            nonlocal to_calls
+            if tensor.data_ptr() in tracked_ptrs:
+                to_calls += 1
+            return orig_to(tensor, *args, **kwargs)
+
+        with mock.patch.object(torch.Tensor, "to", spy_to):
+            # 10 repeated internal=True steps (mirrors restored_callback across denoising steps).
+            for _ in range(10):
+                res_int = protection._restored(
+                    val_b1,
+                    shapes_b1,
+                    seg,
+                    originals,
+                    core,
+                    internal=True,
+                    spatial_mask=spatial_mask,
+                    spatial_base=spatial_base,
+                    spatial_mask_cache=mask_cache,
+                    spatial_base_cache=base_cache,
+                )
+            # Final internal=False restore (mirrors post-sampler _restored).
+            res_ext = protection._restored(
+                val_b1,
+                shapes_b1,
+                seg,
+                originals,
+                core,
+                internal=False,
+                spatial_mask=spatial_mask,
+                spatial_base=spatial_base,
+                spatial_mask_cache=mask_cache,
+                spatial_base_cache=base_cache,
+            )
+            # Batch-expanded video (B=2) reusing the same caches.
+            video_b2 = torch.randn((2, 24, total_tok, h, w), dtype=torch.bfloat16)
+            audio_b2 = torch.randn((2, 32, 2, timing.ticks_for_frames(frames)), dtype=torch.bfloat16)
+            res_b2 = protection._restored(
+                NestedTensor((video_b2, audio_b2)),
+                [video_b2.shape, audio_b2.shape],
+                seg,
+                originals,
+                core,
+                internal=True,
+                spatial_mask=spatial_mask,
+                spatial_base=spatial_base,
+                spatial_mask_cache=mask_cache,
+                spatial_base_cache=base_cache,
+            )
+
+        # process_in ran once for spatial_base internal=True (plus once per call for originals, which is 11 times total).
+        # Specifically verify spatial_base_cache holds separate entries for internal=True and internal=False.
+        self.assertEqual(len(base_cache), 2)
+        self.assertIn((str(video_b1.device), torch.bfloat16, True, ctx_tok, total_tok), base_cache)
+        self.assertIn((str(video_b1.device), torch.bfloat16, False, ctx_tok, total_tok), base_cache)
+        # spatial_mask (already on CPU) needed 0 .to() calls; spatial_base internal=False needed 1 .to() (float32->bfloat16).
+        # (internal=True produced a new tensor via process_in before .to(), so tracked_ptrs only sees originals/spatial_base).
+        self.assertLessEqual(to_calls, 2)
+
+        # Verify internal=True vs internal=False did NOT mix latent scales on frozen pixels.
+        frozen_edit = (spatial_mask[:, :, ctx_tok:total_tok] < 0.5).expand_as(video_b1[:, :, ctx_tok:total_tok])
+        expected_int = (spatial_base[:, :, ctx_tok:total_tok] * 0.5 + 0.25).to(torch.bfloat16).masked_select(frozen_edit)
+        expected_ext = spatial_base[:, :, ctx_tok:total_tok].to(torch.bfloat16).masked_select(frozen_edit)
+        self.assertTrue(torch.equal(res_int.tensors[0][:, :, ctx_tok:total_tok].masked_select(frozen_edit), expected_int))
+        self.assertTrue(torch.equal(res_ext.tensors[0][:, :, ctx_tok:total_tok].masked_select(frozen_edit), expected_ext))
+        self.assertFalse(torch.equal(expected_int, expected_ext))
+
+        # Verify batch=2 expansion preserved frozen pixels for both batch elements.
+        frozen_b2 = (spatial_mask[:, :, ctx_tok:total_tok] < 0.5).expand_as(video_b2[:, :, ctx_tok:total_tok])
+        expected_b2 = (spatial_base[:, :, ctx_tok:total_tok] * 0.5 + 0.25).to(torch.bfloat16).expand_as(
+            video_b2[:, :, ctx_tok:total_tok]
+        ).masked_select(frozen_b2)
+        self.assertTrue(torch.equal(res_b2.tensors[0][:, :, ctx_tok:total_tok].masked_select(frozen_b2), expected_b2))
 
 
 if __name__ == "__main__":

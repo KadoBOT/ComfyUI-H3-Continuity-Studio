@@ -541,7 +541,10 @@ def _flat_mask_from_smooth(smooth):
 
 def _spatial_bool_mask(spatial_mask, target):
     """Normalize binary 5D spatial mask to boolean [B, 1, T, H, W] matching `target`."""
-    m = spatial_mask.to(device=target.device) > 0.5
+    if spatial_mask.dtype == torch.bool:
+        m = spatial_mask if spatial_mask.device == target.device else spatial_mask.to(device=target.device)
+    else:
+        m = (spatial_mask if spatial_mask.device == target.device else spatial_mask.to(device=target.device)) > 0.5
     if m.shape[1] > 1:
         m = m.any(dim=1, keepdim=True)
     if m.shape[0] == 1 and target.shape[0] > 1:
@@ -586,22 +589,32 @@ def _compute_per_token_rgb_mid(x_sub, spatial_mask=None):
     rgb = tok_flat @ a + bias  # [T, N_tok, 3]
     if spatial_mask is not None:
         m_tok = _spatial_bool_mask(spatial_mask, x_sub).permute(2, 0, 3, 4, 1).reshape(t_len, -1)
-        m_all = m_tok.reshape(-1)
-        if not bool(m_all.any()):
-            return torch.zeros((t_len, 3), device=x_sub.device, dtype=torch.float32), 0.0
-        rgb_std = float(rgb.reshape(-1, 3)[m_all].std(dim=0, unbiased=False).mean().item())
+        m_f = m_tok.to(dtype=torch.float32)  # [T, N_tok]
+        m_f3 = m_f.unsqueeze(-1)  # [T, N_tok, 1]
+        tok_count = m_f.sum(dim=-1, keepdim=True)  # [T, 1]
+        tok_has_active = tok_count > 0  # [T, 1]
+        total_count = tok_count.sum()
+        safe_total = total_count.clamp_min(1.0)
+        rgb_clean = rgb.masked_fill(~m_tok.unsqueeze(-1), 0.0)
+        rgb_mean = rgb_clean.sum(dim=(0, 1)) / safe_total  # [3]
+        rgb_diff = (rgb_clean - rgb_mean) * m_f3
+        rgb_var = (rgb_diff * rgb_diff).sum(dim=(0, 1)) / safe_total  # [3]
+        rgb_std_t = torch.where(
+            total_count > 0,
+            torch.sqrt(rgb_var.clamp_min(0.0)).mean(),
+            torch.zeros((), device=x_sub.device, dtype=torch.float32),
+        )
+        rgb_std = float(rgb_std_t.item())
         y = 0.299 * rgb[..., 0] + 0.587 * rgb[..., 1] + 0.114 * rgb[..., 2]  # [T, N_tok]
+        y_masked = y.masked_fill(~m_tok, float('nan'))
         q = torch.tensor([0.20, 0.80], device=y.device, dtype=torch.float32)
-        rgb_mid = torch.zeros((t_len, 3), device=x_sub.device, dtype=torch.float32)
-        for k in range(t_len):
-            mk = m_tok[k]
-            if not bool(mk.any()):
-                continue
-            yk = y[k, mk]
-            rk = rgb[k, mk]
-            qsk = torch.quantile(yk, q)
-            mid_k = (yk >= qsk[0] - 1e-6) & (yk <= qsk[1] + 1e-6)
-            rgb_mid[k] = rk[mid_k].mean(dim=0) if bool(mid_k.any()) else rk.mean(dim=0)
+        qs = torch.nanquantile(y_masked, q, dim=-1)  # [2, T]
+        mid_mask = m_tok & (y >= qs[0].unsqueeze(-1) - 1e-6) & (y <= qs[1].unsqueeze(-1) + 1e-6)  # [T, N_tok]
+        mid_count = mid_mask.sum(dim=-1, keepdim=True)  # [T, 1]
+        mid_rgb = (rgb_clean * mid_mask.unsqueeze(-1)).sum(dim=1) / mid_count.clamp_min(1)  # [T, 3]
+        fallback_rgb = rgb_clean.sum(dim=1) / tok_count.clamp_min(1.0)  # [T, 3]
+        rgb_mid = torch.where(mid_count > 0, mid_rgb, fallback_rgb)
+        rgb_mid = torch.where(tok_has_active, rgb_mid, torch.zeros_like(rgb_mid))
         return rgb_mid, rgb_std
     rgb_std = float(rgb.reshape(-1, 3).std(dim=0, unbiased=False).mean().item())
     y = 0.299 * rgb[..., 0] + 0.587 * rgb[..., 1] + 0.114 * rgb[..., 2]  # [T, N_tok]
@@ -615,7 +628,8 @@ def _compute_per_token_rgb_mid(x_sub, spatial_mask=None):
 
 
 def _apply_rgb_photometric_anchor(x_sub, root_mid, root_y_p15, alpha, *,
-                                  ramp_sub=None, shadow_alpha=PHOTO_SHADOW_ALPHA, spatial_mask=None):
+                                  ramp_sub=None, shadow_alpha=PHOTO_SHADOW_ALPHA, spatial_mask=None,
+                                  spatial_mask_verified=False):
     """Anchor 3D linear RGB subspace ([-1, +1]) to trimmed [p20, p80] midtone and post-lift y_p15 shadow floor.
 
     Uses the Tikhonov ridge pseudoinverse so all 21 orthogonal geometry/texture/motion channels remain
@@ -627,7 +641,7 @@ def _apply_rgb_photometric_anchor(x_sub, root_mid, root_y_p15, alpha, *,
         return x_sub
     t_len = int(x_sub.shape[2])
     m_sp = _spatial_bool_mask(spatial_mask, x_sub) if spatial_mask is not None else None
-    if m_sp is not None and not bool(m_sp.any()):
+    if m_sp is not None and not spatial_mask_verified and not bool(m_sp.any()):
         return x_sub
     m_f = m_sp.to(dtype=torch.float32) if m_sp is not None else None
     per_token = root_mid.ndim == 2 and int(root_mid.shape[0]) == t_len and int(root_mid.shape[1]) == 3
@@ -672,11 +686,9 @@ def _apply_rgb_photometric_anchor(x_sub, root_mid, root_y_p15, alpha, *,
             if m_sp is not None:
                 y_tok = y_map.permute(2, 0, 1, 3, 4).reshape(t_len, -1)
                 m_tok = m_sp.permute(2, 0, 1, 3, 4).reshape(t_len, -1)
-                post_y_p15 = torch.zeros(t_len, device=out.device, dtype=torch.float32)
-                for k in range(t_len):
-                    mk = m_tok[k]
-                    if bool(mk.any()):
-                        post_y_p15[k] = torch.quantile(y_tok[k, mk], 0.15)
+                y_masked = y_tok.masked_fill(~m_tok, float('nan'))
+                post_y_p15 = torch.nanquantile(y_masked, 0.15, dim=-1)
+                post_y_p15 = torch.where(tok_has_active, post_y_p15, torch.zeros_like(post_y_p15))
             else:
                 post_y_p15 = torch.quantile(
                     y_map.permute(2, 0, 1, 3, 4).reshape(t_len, -1), 0.15, dim=-1
@@ -852,6 +864,52 @@ def _stats_on_device(stats, device, cache):
     return cache[key]
 
 
+def _spatial_mask_on_device(spatial_mask, ctx_tok, gen_end, target, cache):
+    """Cache sliced boolean spatial mask [B, 1, T_edit, H, W] on `target.device`."""
+    if spatial_mask is None:
+        return None
+    base_key = (str(target.device), int(ctx_tok), int(gen_end))
+    base_mask = cache.get(base_key)
+    if base_mask is None:
+        sl = spatial_mask[:, :, ctx_tok:gen_end]
+        if sl.dtype == torch.bool:
+            base_mask = sl if sl.device == target.device else sl.to(device=target.device)
+        else:
+            base_mask = (sl if sl.device == target.device else sl.to(device=target.device)) > 0.5
+        if base_mask.shape[1] > 1:
+            base_mask = base_mask.any(dim=1, keepdim=True)
+        cache[base_key] = base_mask
+    if base_mask.shape[0] == 1 and target.shape[0] > 1:
+        exp_key = (str(target.device), int(ctx_tok), int(gen_end), int(target.shape[0]))
+        cached = cache.get(exp_key)
+        if cached is None:
+            cached = base_mask.expand(target.shape[0], -1, -1, -1, -1)
+            cache[exp_key] = cached
+        return cached
+    return base_mask
+
+
+def _spatial_base_on_device(spatial_base, ctx_tok, gen_end, target, core, *, internal=False, cache=None):
+    """Cache sliced & optionally process_in-converted spatial base latent per device, dtype, and scale."""
+    if spatial_base is None:
+        return None
+    key = (str(target.device), target.dtype, bool(internal), int(ctx_tok), int(gen_end))
+    base = cache.get(key) if cache is not None else None
+    if base is None:
+        sl = spatial_base[:, :, ctx_tok:gen_end]
+        if internal:
+            sl = core.latent_format.process_in(sl)
+        base = sl if (sl.device == target.device and sl.dtype == target.dtype) else sl.to(
+            device=target.device, dtype=target.dtype
+        )
+        if cache is not None:
+            cache[key] = base
+    target_shape = target[:, :, ctx_tok:gen_end].shape
+    if base.shape != target_shape:
+        return base.expand(target_shape)
+    return base
+
+
 def _smooth_temporal_mean(tok_mean):
     """3-tap [0.25, 0.50, 0.25] replicate-padded temporal smoothing on [B, C, T, 1, 1] token means."""
     if tok_mean.shape[2] <= 1:
@@ -886,7 +944,7 @@ def _stabilize_video(video, stats, *, abs_offset=0, strength=1.0, match_mean=Tru
                      mean_strength=None, tail_stats=None, end_stats=None, same_shot=True,
                      seam_feather=0, end_feather=0, seam_ramp=0, end_ramp=0,
                      local_mean=False, phase1_std_headroom=1.0, photometric=False,
-                     spatial_mask=None):
+                     spatial_mask=None, spatial_mask_verified=False):
     """Phase-aware per-channel upper-clamped std, seam-feathered mean/photometric anchor, and dual-scale HF damping."""
     orig_dtype = video.dtype
     z = video.float()
@@ -897,10 +955,8 @@ def _stabilize_video(video, stats, *, abs_offset=0, strength=1.0, match_mean=Tru
         return video
     active = None
     if spatial_mask is not None:
-        active = spatial_mask.to(device=z.device) > 0.5
-        if active.shape[0] == 1 and z.shape[0] > 1:
-            active = active.expand(z.shape[0], -1, -1, -1, -1)
-        if not bool(active.any()):
+        active = _spatial_bool_mask(spatial_mask, z)
+        if not spatial_mask_verified and not bool(active.any()):
             return video
     p0 = [k for k in range(t) if (abs_offset + k) % 5 == 0]
     p1 = [k for k in range(t) if (abs_offset + k) % 5 != 0]
@@ -1121,7 +1177,8 @@ def _stabilize_video(video, stats, *, abs_offset=0, strength=1.0, match_mean=Tru
                 photo_ramp = detail_ramp
             phase_out = _apply_rgb_photometric_anchor(
                 phase_out, t_mid, t_y15, alpha=mean_w, ramp_sub=photo_ramp,
-                shadow_alpha=PHOTO_SHADOW_ALPHA * min(1.0, mean_w), spatial_mask=cur_active)
+                shadow_alpha=PHOTO_SHADOW_ALPHA * min(1.0, mean_w), spatial_mask=cur_active,
+                spatial_mask_verified=(cur_active is not None))
 
         out[:, :, idx] = torch.where(cur_active, phase_out, cur) if cur_active is not None else phase_out
 
@@ -1313,7 +1370,8 @@ def _streams(value, shapes):
 
 
 def _restored(value, shapes, segment, originals, core, *, internal=False,
-              spatial_mask=None, spatial_base=None):
+              spatial_mask=None, spatial_base=None,
+              spatial_mask_cache=None, spatial_base_cache=None):
     from comfy.nested_tensor import NestedTensor
     from comfy.utils import pack_latents
     parts = _streams(value, shapes)
@@ -1337,8 +1395,14 @@ def _restored(value, shapes, segment, originals, core, *, internal=False,
         end_tok = segment.ending_video.shape[2] if segment.ending_video is not None else 0
         gen_end = video.shape[2] - end_tok
         if ctx_tok < gen_end:
-            edit_mask = spatial_mask[:, :, ctx_tok:gen_end].to(device=video.device) > 0.5
-            base_slice = converted(spatial_base[:, :, ctx_tok:gen_end], video).expand_as(video[:, :, ctx_tok:gen_end])
+            if spatial_mask_cache is not None:
+                edit_mask = _spatial_mask_on_device(spatial_mask, ctx_tok, gen_end, video, spatial_mask_cache)
+            else:
+                edit_mask = _spatial_bool_mask(spatial_mask[:, :, ctx_tok:gen_end], video)
+            base_slice = _spatial_base_on_device(
+                spatial_base, ctx_tok, gen_end, video, core,
+                internal=internal, cache=spatial_base_cache,
+            )
             video[:, :, ctx_tok:gen_end] = torch.where(edit_mask, video[:, :, ctx_tok:gen_end], base_slice)
     if segment.carried_audio is not None:
         start = segment.carried_audio_start
@@ -1467,6 +1531,8 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
     dev_stats_cache = {}
     dev_tail_cache = {}
     dev_end_cache = {}
+    dev_spatial_mask_cache = {}
+    dev_spatial_base_cache = {}
     ref_cache = {}
     noise_cache = {}
     use_post_cfg = hasattr(m, 'set_model_sampler_post_cfg_function')
@@ -1507,7 +1573,9 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
         gen_end = video_x0.shape[2] - end_tok
         if ctx_tok < gen_end:
             edit_spatial_mask = (
-                spatial_video_mask[:, :, ctx_tok:gen_end] if spatial_video_mask is not None else None
+                _spatial_mask_on_device(
+                    spatial_video_mask, ctx_tok, gen_end, video_x0, dev_spatial_mask_cache
+                ) if spatial_video_mask is not None else None
             )
             dev_st = _stats_on_device(anc_stats, video_x0.device, dev_stats_cache)
             dev_tail = _stats_on_device(tail_stats, video_x0.device, dev_tail_cache) if tail_stats is not None else None
@@ -1522,6 +1590,7 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
                 end_ramp=SEAM_RAMP_TOKENS if end_tok > 0 else 0,
                 local_mean=True, phase1_std_headroom=PHASE1_STD_HEADROOM,
                 photometric=photometric, spatial_mask=edit_spatial_mask,
+                spatial_mask_verified=(edit_spatial_mask is not None),
             )
             parts = ([video_x0[:, :, :ctx_tok]] if ctx_tok > 0 else []) + [gen] + (
                 [video_x0[:, :, gen_end:]] if end_tok > 0 else [])
@@ -1616,6 +1685,8 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
         dev_stats_cache.clear()
         dev_tail_cache.clear()
         dev_end_cache.clear()
+        dev_spatial_mask_cache.clear()
+        dev_spatial_base_cache.clear()
         last_restored = None
         try:
             if getattr(executor.class_obj, 'model_options', {}).get('context_handler') is not None:
@@ -1643,6 +1714,8 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
                 restored = _restored(
                     x0, latent_shapes, segment, originals, core, internal=True,
                     spatial_mask=spatial_video_mask, spatial_base=spatial_base_video,
+                    spatial_mask_cache=dev_spatial_mask_cache,
+                    spatial_base_cache=dev_spatial_base_cache,
                 )
                 last_restored = restored
                 if callback:
@@ -1653,6 +1726,8 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
             result = _restored(
                 result, latent_shapes, segment, originals, core,
                 spatial_mask=spatial_video_mask, spatial_base=spatial_base_video,
+                spatial_mask_cache=dev_spatial_mask_cache,
+                spatial_base_cache=dev_spatial_base_cache,
             )
             if seam_adapter_strength > 0.0 and originals is not None:
                 from comfy.nested_tensor import NestedTensor
@@ -1670,9 +1745,12 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
                     ctx_tok = int(originals.shape[2])
                     gen_end = vid_s.shape[2] - end_tok
                     if ctx_tok < gen_end:
-                        edit_mask = spatial_video_mask[:, :, ctx_tok:gen_end].to(device=vid_s.device) > 0.5
-                        base_slice = spatial_base_video[:, :, ctx_tok:gen_end].to(vid_s).expand_as(
-                            vid_s[:, :, ctx_tok:gen_end]
+                        edit_mask = _spatial_mask_on_device(
+                            spatial_video_mask, ctx_tok, gen_end, vid_s, dev_spatial_mask_cache
+                        )
+                        base_slice = _spatial_base_on_device(
+                            spatial_base_video, ctx_tok, gen_end, vid_s, core,
+                            internal=False, cache=dev_spatial_base_cache,
                         )
                         vid_s[:, :, ctx_tok:gen_end] = torch.where(
                             edit_mask, vid_s[:, :, ctx_tok:gen_end], base_slice
