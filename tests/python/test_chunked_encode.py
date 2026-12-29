@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import atexit
 import contextlib
+import copy
 import json
 import math
 import os
@@ -740,6 +741,139 @@ class ChunkedEncodeTests(unittest.TestCase):
             v_lat, a_lat = latent_dict["samples"].tensors
             self.assertEqual(tuple(v_lat.shape), (1, 24, timing.tokens_for_frames(73), 3, 4))
             self.assertEqual(tuple(a_lat.shape), (1, 32, 2, timing.ticks_for_frames(73)))
+
+    def test_timeline_flatten_encodes_600f_imported_clip_on_standard_timeline(self):
+        from h3_continuity import stacks, timeline_node
+
+        mp4 = os.path.join(self.root, "stack@imp600.mp4")
+        _write_test_mp4(mp4, 64, 48, frames=600, fps=24)
+        wave = torch.full((2, timing.sample_at_frame(600, 32000)), 0.15, dtype=torch.float32)
+
+        tl_doc = {
+            "version": 1,
+            "requires": ["imported-videos-1"],
+            "audio_clips": [{"slot": "audio1", "start": 0, "source_start": 0, "duration": 120, "layer": "music"}],
+            "boxes": [
+                {
+                    "id": "lead",
+                    "frames": 56,
+                    "prompt": "Lead clip",
+                    "cut": True,
+                    "seed": 11,
+                },
+                {
+                    "id": "imp600",
+                    "frames": 600,
+                    "prompt": "",
+                    "cut": False,
+                    "exact": True,
+                    "imported": True,
+                    "import_name": "long_600f.mp4",
+                    "seed": 42,
+                },
+            ],
+        }
+        parsed = rules.parse(json.dumps(tl_doc))
+        self.assertEqual(parsed.max_frames, 362)
+        base_entry = {
+            "index": 2,
+            "stem": "seg_0002",
+            "created": "2026-12-01T00:00:00",
+            "frames": 600,
+            "played": 600,
+            "context_frames": 0,
+            "imported": True,
+            "audio_sample_rate": 32000,
+            "video": {"file": "stack@imp600.mp4", "frames": 600, "fps": 24, "width": 64, "height": 48},
+        }
+        manifest = {"version": 1, "name": "seq_imp_600", "segments": [base_entry], "patches": [], "takes": []}
+        stack_entry = {
+            "index": 2,
+            "stem": "stack@imp600",
+            "frames": 600,
+            "played": 600,
+            "context_frames": 0,
+            "audio_sample_rate": 32000,
+            "video": {"file": "stack@imp600.mp4", "frames": 600, "fps": 24, "width": 64, "height": 48},
+        }
+        vae = _FiniteRFNonCausalVideoVAE()
+        audio_vae = _FiniteRFAudioVAE()
+
+        with mock.patch.object(stacks, "ensure_clip_stack", return_value=stack_entry), \
+             mock.patch.object(store, "load_waveform", return_value=wave), \
+             mock.patch.object(chunked_encode, "encode_video_file", wraps=chunked_encode.encode_video_file) as spy_v, \
+             mock.patch.object(chunked_encode, "encode_audio_chunked", wraps=chunked_encode.encode_audio_chunked) as spy_a:
+            out = timeline_node.H3C_Timeline.flatten(
+                1,
+                parsed,
+                "seq_imp_600",
+                self.root,
+                manifest,
+                64,
+                48,
+                39,
+                True,
+                768,
+                0,
+                None,
+                vae,
+                audio_vae,
+                None,
+            )
+            self.assertEqual(spy_v.call_count, 1)
+            self.assertEqual(spy_a.call_count, 1)
+            self.assertEqual(spy_v.call_args.kwargs["frame_count"], 600)
+            self.assertEqual(spy_v.call_args.kwargs["grid_frames"], 600)
+            latent_dict = out[2]
+            segment = out[3]
+            v_lat, a_lat = latent_dict["samples"].tensors
+            self.assertEqual(tuple(v_lat.shape), (1, 24, timing.tokens_for_frames(600), 3, 4))
+            self.assertEqual(tuple(a_lat.shape), (1, 32, 2, timing.ticks_for_frames(600)))
+
+            # Verify post-flatten state promotes max_frames, marks cut=True, and passes box_problem cleanly.
+            parsed_after = copy.deepcopy(parsed)
+            flatten._apply_flattened_box_state(parsed_after, 1, 600, out_ctx=segment.context_frames)
+            self.assertEqual(parsed_after.max_frames, 600)
+            self.assertFalse(rules.is_imported(parsed_after, 1))
+            self.assertTrue(parsed_after.boxes[1].cut)
+            self.assertTrue(rules.is_fresh(parsed_after, 1))
+
+            flat_entry = {
+                "index": 2,
+                "stem": "seg_0002_flat",
+                "created": "2026-12-01T00:01:00",
+                "frames": segment.frames,
+                "played": 600,
+                "context_frames": segment.context_frames,
+                "carried_audio": False,
+                "latent_width": 64,
+                "latent_height": 48,
+                "audio_sample_rate": 32000,
+                "video": {"file": "stack@imp600.mp4", "frames": 600, "fps": 24, "width": 64, "height": 48},
+                "timeline": segment.timeline,
+            }
+            store.save_segment(self.root, flat_entry, v_lat, a_lat, wave)
+            known = {
+                "width": 64,
+                "height": 48,
+                "context_frames": 39,
+                "carry_audio": True,
+                "ref_image_size": 768,
+                "audio_context_frames": 0,
+                "trigger_words": "",
+            }
+            problem = timeline_node.box_problem(
+                parsed_after,
+                1,
+                flat_entry,
+                self.root,
+                {2: flat_entry},
+                known,
+                39,
+                set(),
+                manifest={"version": 1, "name": "seq_imp_600", "segments": [flat_entry], "patches": [], "takes": []},
+            )
+            self.assertIsNone(problem)
 
     def test_nonzero_start_frame_streaming_matches_single_pass_without_fit_frame_count(self):
         mp4 = os.path.join(self.root, "window_130f.mp4")
