@@ -2890,6 +2890,7 @@
         "include_overlap",
         "link_mode",
         "overwrite",
+        "dry_run",
         "project_ids",
         "folder",
         "test_fraction",
