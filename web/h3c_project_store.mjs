@@ -3,8 +3,11 @@
 // cross-project generation guards, and non-blocking revision mismatch checks.
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {canonicalJson} from './h3c_project_switch.mjs?v=e3bf5f286cd8';
+import {formatUserError} from './h3c_copy.mjs?v=89b70b2908cd';
 
 const MAX_ERROR_REASON_LEN = 160;
+const DEFAULT_SAVE_RETRY_DELAYS_MS = Object.freeze([250, 750]);
+const DEFAULT_MAX_RETRY_DELAY_MS = 1500;
 
 function sanitizeErrorText(raw) {
   const text = String(raw ?? '')
@@ -37,6 +40,9 @@ export function formatPersistenceError(error) {
   }
 
   if (status >= 500) {
+    if (typeof error.error_code === 'string' && error.error_code.startsWith('storage_') && rawMessage) {
+      return rawMessage;
+    }
     if (!rawMessage || rawMessage === `HTTP ${status}` || rawMessage === `Server error ${status}`) {
       return `Server error ${status}`;
     }
@@ -96,11 +102,21 @@ export class ProjectStoreClient {
     debounceMs = 400,
     onStatus = () => {},
     clientId = null,
+    saveRetryDelaysMs = DEFAULT_SAVE_RETRY_DELAYS_MS,
+    maxRetryDelayMs = null,
   } = {}) {
     this._fetch = fetchImpl;
     this._baseUrl = baseUrl.replace(/\/+$/, '');
     this._debounceMs = debounceMs;
     this._onStatus = onStatus;
+    this._saveRetryDelaysMs = Array.isArray(saveRetryDelaysMs)
+      ? saveRetryDelaysMs.map((ms) => Math.max(0, Number(ms) || 0))
+      : [...DEFAULT_SAVE_RETRY_DELAYS_MS];
+    this._maxRetryDelayMs = typeof maxRetryDelayMs === 'number' && maxRetryDelayMs >= 0
+      ? maxRetryDelayMs
+      : (saveRetryDelaysMs === DEFAULT_SAVE_RETRY_DELAYS_MS
+        ? DEFAULT_MAX_RETRY_DELAY_MS
+        : Math.max(0, ...this._saveRetryDelaysMs));
     this.clientId = clientId || (globalThis.crypto?.randomUUID?.()
       ?? `h3c_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`);
     this.projectId = null;
@@ -111,6 +127,8 @@ export class ProjectStoreClient {
     this._saveGen = 0;
     this._saveEpoch = 0;
     this._timer = null;
+    this._retryTimer = null;
+    this._retryCancel = null;
     this._pendingPayload = null;
     this._pendingResolvers = [];
     this._inFlightSave = false;
@@ -127,6 +145,15 @@ export class ProjectStoreClient {
     if (this._timer !== null) {
       clearTimeout(this._timer);
       this._timer = null;
+    }
+    if (this._retryTimer !== null) {
+      clearTimeout(this._retryTimer);
+      this._retryTimer = null;
+    }
+    if (this._retryCancel !== null) {
+      const cancel = this._retryCancel;
+      this._retryCancel = null;
+      cancel();
     }
   }
 
@@ -221,10 +248,25 @@ export class ProjectStoreClient {
       data = await response.json();
     }
     if (!response.ok && !(allowConflict && response.status === 409)) {
-      const detail = sanitizeErrorText(data?.error || rawText) || `HTTP ${response.status}`;
+      const structuredError = data && typeof data === 'object' && typeof data.error === 'string'
+        ? sanitizeErrorText(data.error)
+        : '';
+      const detail = structuredError
+        || formatUserError({status: response.status, message: ''}, `HTTP ${response.status}`);
       const error = new Error(detail);
       error.status = response.status;
       error.isNetworkError = false;
+      error.error_code = data && typeof data === 'object' && typeof data.error_code === 'string' && data.error_code
+        ? data.error_code
+        : null;
+      error.retryable = data && typeof data === 'object' && typeof data.retryable === 'boolean'
+        ? data.retryable
+        : (response.status === 503 && error.error_code === 'storage_busy');
+      const retryAfterRaw = response.headers?.get?.('Retry-After') ?? response.headers?.get?.('retry-after');
+      const retryAfterSec = retryAfterRaw != null && retryAfterRaw !== '' ? Number(retryAfterRaw) : NaN;
+      if (Number.isFinite(retryAfterSec) && retryAfterSec >= 0) {
+        error.retryAfterMs = Math.min(Math.round(retryAfterSec * 1000), 5000);
+      }
       throw error;
     }
     return data;
@@ -435,6 +477,31 @@ export class ProjectStoreClient {
     return true;
   }
 
+  _sleepForRetry(ms) {
+    return new Promise((resolve) => {
+      let settled = false;
+      const finish = (completed) => {
+        if (settled) return;
+        settled = true;
+        this._retryTimer = null;
+        this._retryCancel = null;
+        resolve(completed);
+      };
+      this._retryCancel = () => finish(false);
+      this._retryTimer = setTimeout(() => finish(true), ms);
+    });
+  }
+
+  _canRetrySaveError(error, attempt) {
+    return Boolean(
+      error
+      && !error.isNetworkError
+      && error.status === 503
+      && error.retryable === true
+      && attempt < this._saveRetryDelaysMs.length,
+    );
+  }
+
   async _executeSave(pid, gen, saveEpoch, envelope, extraWaiters = []) {
     this._inFlightSave = true;
     this._saveGen += 1;
@@ -448,71 +515,88 @@ export class ProjectStoreClient {
     delete body.force;
 
     this._onStatus('Saving…');
-    try {
-      const result = await this._request(`/${encodeURIComponent(pid)}/save`, {
-        method: 'POST',
-        body,
-        allowConflict: true,
-      });
-      if (this._isCurrentSave(pid, gen, saveEpoch)) {
-        if (result?.conflict && result.project && this._matchesProject(body, result.project)) {
-          if (typeof result.project.revision === 'number') this.revision = result.project.revision;
-          else if (typeof result.revision === 'number') this.revision = result.revision;
-          if (typeof result.project.disk_sig === 'string' && result.project.disk_sig) this.diskSig = result.project.disk_sig;
-          else if (typeof result.disk_sig === 'string' && result.disk_sig) this.diskSig = result.disk_sig;
-          this.lastLoaded = result.project;
-          this._onStatus('Saved');
-          this._advanceCapturedRevisions(saveEpoch);
-          const absorbed = {
-            ...result,
-            revision: this.revision,
-            updated: result.project.updated ?? result.updated,
-            ...(this.diskSig ? {disk_sig: this.diskSig} : {}),
-            conflict: false,
-            deduped: true,
-          };
-          extraWaiters.forEach(w => w.resolve(absorbed));
-          this._drainQueuedSave(pid, gen, saveEpoch);
-          return absorbed;
+    let attempt = 0;
+    while (true) {
+      try {
+        const result = await this._request(`/${encodeURIComponent(pid)}/save`, {
+          method: 'POST',
+          body,
+          allowConflict: true,
+        });
+        if (this._isCurrentSave(pid, gen, saveEpoch)) {
+          if (result?.conflict && result.project && this._matchesProject(body, result.project)) {
+            if (typeof result.project.revision === 'number') this.revision = result.project.revision;
+            else if (typeof result.revision === 'number') this.revision = result.revision;
+            if (typeof result.project.disk_sig === 'string' && result.project.disk_sig) this.diskSig = result.project.disk_sig;
+            else if (typeof result.disk_sig === 'string' && result.disk_sig) this.diskSig = result.disk_sig;
+            this.lastLoaded = result.project;
+            this._onStatus('Saved');
+            this._advanceCapturedRevisions(saveEpoch);
+            const absorbed = {
+              ...result,
+              revision: this.revision,
+              updated: result.project.updated ?? result.updated,
+              ...(this.diskSig ? {disk_sig: this.diskSig} : {}),
+              conflict: false,
+              deduped: true,
+            };
+            extraWaiters.forEach(w => w.resolve(absorbed));
+            this._drainQueuedSave(pid, gen, saveEpoch);
+            return absorbed;
+          }
+          if (result?.conflict) {
+            this._onStatus('Conflict');
+            const queuedWaiters = this._queuedResolvers;
+            this._queuedPayload = null;
+            this._queuedResolvers = [];
+            this._inFlightSave = false;
+            extraWaiters.forEach(w => w.resolve(result));
+            queuedWaiters.forEach(w => w.resolve(result));
+            return result;
+          } else {
+            if (typeof result?.revision === 'number') this.revision = result.revision;
+            if (typeof result?.disk_sig === 'string' && result.disk_sig) this.diskSig = result.disk_sig;
+            this.lastLoaded = {
+              ...(this.lastLoaded || {}),
+              id: pid,
+              title: body.title ?? this.lastLoaded?.title,
+              sequence: body.sequence ?? this.lastLoaded?.sequence,
+              timeline: body.timeline ?? this.lastLoaded?.timeline,
+              ...(body.story_settings !== undefined ? {story_settings: body.story_settings} : {}),
+              revision: this.revision,
+              updated: result?.updated ?? this.lastLoaded?.updated,
+              ...(this.diskSig ? {disk_sig: this.diskSig} : {}),
+            };
+            this._onStatus('Saved');
+            this._advanceCapturedRevisions(saveEpoch);
+          }
         }
-        if (result?.conflict) {
-          this._onStatus('Conflict');
-          const queuedWaiters = this._queuedResolvers;
-          this._queuedPayload = null;
-          this._queuedResolvers = [];
-          this._inFlightSave = false;
-          extraWaiters.forEach(w => w.resolve(result));
-          queuedWaiters.forEach(w => w.resolve(result));
-          return result;
-        } else {
-          if (typeof result?.revision === 'number') this.revision = result.revision;
-          if (typeof result?.disk_sig === 'string' && result.disk_sig) this.diskSig = result.disk_sig;
-          this.lastLoaded = {
-            ...(this.lastLoaded || {}),
-            id: pid,
-            title: body.title ?? this.lastLoaded?.title,
-            sequence: body.sequence ?? this.lastLoaded?.sequence,
-            timeline: body.timeline ?? this.lastLoaded?.timeline,
-            ...(body.story_settings !== undefined ? {story_settings: body.story_settings} : {}),
-            revision: this.revision,
-            updated: result?.updated ?? this.lastLoaded?.updated,
-            ...(this.diskSig ? {disk_sig: this.diskSig} : {}),
-          };
-          this._onStatus('Saved');
-          this._advanceCapturedRevisions(saveEpoch);
+        extraWaiters.forEach(w => w.resolve(result));
+        this._drainQueuedSave(pid, gen, saveEpoch);
+        return result;
+      } catch (error) {
+        if (this._isCurrentSave(pid, gen, saveEpoch) && this._canRetrySaveError(error, attempt)) {
+          const baseDelay = this._saveRetryDelaysMs[attempt];
+          const delayMs = typeof error.retryAfterMs === 'number'
+            ? Math.min(Math.max(baseDelay, error.retryAfterMs), this._maxRetryDelayMs)
+            : baseDelay;
+          attempt += 1;
+          const completed = await this._sleepForRetry(delayMs);
+          if (!completed || !this._isCurrentSave(pid, gen, saveEpoch)) {
+            const cancelled = {cancelled: true};
+            extraWaiters.forEach(w => w.resolve(cancelled));
+            return cancelled;
+          }
+          continue;
         }
+        if (this._isCurrentSave(pid, gen, saveEpoch)) {
+          const reason = formatPersistenceError(error);
+          this._onStatus(`Save failed: ${reason}`, {kind: 'save-error', error, reason});
+        }
+        extraWaiters.forEach(w => w.reject(error));
+        this._drainQueuedSave(pid, gen, saveEpoch);
+        throw error;
       }
-      extraWaiters.forEach(w => w.resolve(result));
-      this._drainQueuedSave(pid, gen, saveEpoch);
-      return result;
-    } catch (error) {
-      if (this._isCurrentSave(pid, gen, saveEpoch)) {
-        const reason = formatPersistenceError(error);
-        this._onStatus(`Save failed: ${reason}`, {kind: 'save-error', error, reason});
-      }
-      extraWaiters.forEach(w => w.reject(error));
-      this._drainQueuedSave(pid, gen, saveEpoch);
-      throw error;
     }
   }
 
@@ -677,7 +761,19 @@ export class ProjectStoreClient {
         data = await response.json();
       }
       if (!response.ok) {
-        throw new Error(data?.error || rawText || `HTTP ${response.status}`);
+        const structuredError = data && typeof data === 'object' && typeof data.error === 'string'
+          ? sanitizeErrorText(data.error)
+          : '';
+        const detail = structuredError
+          || formatUserError({status: response.status, message: ''}, `HTTP ${response.status}`);
+        const error = new Error(detail);
+        error.status = response.status;
+        error.isNetworkError = false;
+        error.error_code = data && typeof data === 'object' && typeof data.error_code === 'string' && data.error_code
+          ? data.error_code
+          : null;
+        error.retryable = Boolean(data?.retryable);
+        throw error;
       }
       return data;
     }

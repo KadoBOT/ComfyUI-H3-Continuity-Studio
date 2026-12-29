@@ -1256,3 +1256,131 @@ test('test_bindPersistenceUnloadGuard_beforeunload_pagehide_and_destroy_cleanup'
   assert.equal(afterDestroyEvent.prevented, false);
 });
 
+test('test_executeSave_retries_transient_503_storage_busy_and_settles_on_saved', async () => {
+  const statuses = [];
+  let attempt = 0;
+  const fetchImpl = async () => {
+    attempt += 1;
+    if (attempt === 1) {
+      return {
+        ok: false,
+        status: 503,
+        headers: new Headers({'Retry-After': '1'}),
+        text: async () => JSON.stringify({
+          ok: false,
+          error: 'Studio storage is temporarily busy. Please try again in a moment.',
+          error_code: 'storage_busy',
+          retryable: true,
+        }),
+      };
+    }
+    return {
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify({id: 'proj-retry', revision: 3, updated: 300}),
+    };
+  };
+
+  const client = new ProjectStoreClient({
+    fetchImpl,
+    saveRetryDelaysMs: [5, 10],
+    onStatus: (status) => statuses.push(status),
+  });
+  client.bind('proj-retry', 2);
+
+  const result = await client.saveNow({title: 'Recovered', sequence: 'seq_r', timeline: {boxes: []}});
+  assert.equal(attempt, 2);
+  assert.equal(result.revision, 3);
+  assert.equal(client.revision, 3);
+  assert.equal(statuses.at(-1), 'Saved');
+  assert.ok(!statuses.some((s) => s.startsWith('Save failed')), 'transient 503 recovery must not emit Save failed');
+  client.dispose();
+});
+
+test('test_executeSave_does_not_retry_non_retryable_500_and_attaches_storage_metadata', async () => {
+  const statuses = [];
+  let attempts = 0;
+  const fetchImpl = async () => {
+    attempts += 1;
+    return {
+      ok: false,
+      status: 500,
+      text: async () => JSON.stringify({
+        ok: false,
+        error: 'Studio storage could not be saved because the disk is full. Free up disk space and try again.',
+        error_code: 'storage_full',
+        retryable: false,
+      }),
+    };
+  };
+
+  const client = new ProjectStoreClient({
+    fetchImpl,
+    saveRetryDelaysMs: [5, 10],
+    onStatus: (status) => statuses.push(status),
+  });
+  client.bind('proj-full', 1);
+
+  await assert.rejects(
+    () => client.saveNow({title: 'Draft', sequence: 'seq_f', timeline: {boxes: []}}),
+    (err) => {
+      assert.equal(err.status, 500);
+      assert.equal(err.error_code, 'storage_full');
+      assert.equal(err.retryable, false);
+      assert.match(err.message, /disk is full/i);
+      return true;
+    },
+  );
+
+  assert.equal(attempts, 1, 'non-retryable HTTP 500 must stop immediately without retrying');
+  assert.match(statuses.at(-1), /Save failed: Studio storage could not be saved because the disk is full/);
+  client.dispose();
+});
+
+test('test_request_sanitizes_non_json_500_and_cancels_retry_on_project_switch', async () => {
+  const raw500Client = new ProjectStoreClient({
+    fetchImpl: async () => ({
+      ok: false,
+      status: 500,
+      text: async () => '500 Internal Server Error\n\nServer got itself in trouble\nsqlite3.OperationalError: disk full',
+    }),
+  });
+  await assert.rejects(
+    () => raw500Client.loadProject('proj-raw'),
+    (err) => {
+      assert.equal(err.status, 500);
+      assert.equal(err.retryable, false);
+      assert.doesNotMatch(err.message, /Server got itself in trouble|sqlite3/i);
+      assert.match(err.message, /internal error/i);
+      return true;
+    },
+  );
+
+  let attempts = 0;
+  const switchClient = new ProjectStoreClient({
+    saveRetryDelaysMs: [40, 80],
+    fetchImpl: async () => {
+      attempts += 1;
+      return {
+        ok: false,
+        status: 503,
+        text: async () => JSON.stringify({
+          ok: false,
+          error: 'Studio storage is temporarily busy. Please try again in a moment.',
+          error_code: 'storage_busy',
+          retryable: true,
+        }),
+      };
+    },
+  });
+  switchClient.bind('proj-A', 1);
+  const savePromise = switchClient.saveNow({title: 'A', sequence: 'sa', timeline: {boxes: []}});
+  await new Promise((r) => setTimeout(r, 10));
+  switchClient.bind('proj-B', 5);
+  const res = await savePromise;
+  assert.equal(res.cancelled, true);
+  assert.equal(attempts, 1, 'switching project during retry backoff must cancel subsequent attempts');
+  switchClient.dispose();
+});
+
+

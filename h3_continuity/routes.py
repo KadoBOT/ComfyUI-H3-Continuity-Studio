@@ -6,8 +6,10 @@ import functools
 import hashlib
 import inspect
 import json
+import logging
 import os
 import re
+import sqlite3
 import tempfile
 import threading
 import weakref
@@ -40,11 +42,45 @@ from . import (
     story_vram,
     story_writer,
     studio_batches,
+    studio_db,
     takes,
     timeline_prepare as preparation,
     visual_boxes,
 )
 from .timeline_api.contracts import APIError
+
+logger = logging.getLogger(__name__)
+
+
+def _storage_error_response(error: Exception, *, route: str = "") -> web.Response:
+    classified = (
+        error
+        if isinstance(error, studio_db.StudioStorageError)
+        else studio_db.classify_sqlite_error(error)
+    )
+    if classified.retryable:
+        logger.warning(
+            "Studio storage busy on %s (%s): %s",
+            route or "route",
+            classified.code,
+            classified.detail or repr(error),
+        )
+    else:
+        logger.exception(
+            "Studio storage error on %s (%s): %s",
+            route or "route",
+            classified.code,
+            classified.detail or repr(error),
+        )
+    headers = {}
+    if classified.retryable:
+        retry_after = classified.retry_after if classified.retry_after is not None else 1
+        headers["Retry-After"] = str(retry_after)
+    return web.json_response(
+        classified.to_payload(),
+        status=classified.status,
+        headers=headers or None,
+    )
 
 # Dedicated bounded executors isolate heavy sequence operations from fast routes and ComfyUI's default pool.
 _SEQUENCE_EXECUTOR = ThreadPoolExecutor(max_workers=6, thread_name_prefix="h3c-seq")
@@ -1690,6 +1726,8 @@ async def projects_list(request):
             matching = await _run(_FAST_EXECUTOR, project_store.list_projects_by_sequence, seq)
             return web.json_response({"projects": matching, "project_id": matched_id})
         return web.json_response({"projects": await _run(_FAST_EXECUTOR, project_store.list_projects)})
+    except (studio_db.StudioStorageError, sqlite3.Error) as error:
+        return _storage_error_response(error, route="projects_list")
     except (ValueError, OSError) as error:
         return web.json_response({"error": str(error)}, status=400)
 
@@ -1699,6 +1737,8 @@ async def project_by_sequence(request):
         seq = request.match_info["sequence"]
         matched_id = await _run(_FAST_EXECUTOR, project_store.find_project_by_sequence, seq)
         return web.json_response({"ok": True, "sequence": seq, "project_id": matched_id})
+    except (studio_db.StudioStorageError, sqlite3.Error) as error:
+        return _storage_error_response(error, route="project_by_sequence")
     except (ValueError, OSError) as error:
         return web.json_response({"ok": False, "error": str(error)}, status=400)
 
@@ -1721,6 +1761,8 @@ async def project_load(request):
         if snapshot is not None:
             payload["workflow_snapshot"] = snapshot
         return web.json_response(payload)
+    except (studio_db.StudioStorageError, sqlite3.Error) as error:
+        return _storage_error_response(error, route="project_load")
     except (ValueError, OSError, KeyError) as error:
         return web.json_response({"error": str(error)}, status=400)
 
@@ -1748,6 +1790,8 @@ async def project_save(request):
             folder=body.get("folder"),
         )
         return web.json_response(result, status=409 if result.get("conflict") else 200)
+    except (studio_db.StudioStorageError, sqlite3.Error) as error:
+        return _storage_error_response(error, route="project_save")
     except (ValueError, OSError, KeyError, TypeError) as error:
         return web.json_response({"error": str(error)}, status=400)
 
@@ -1766,6 +1810,8 @@ async def project_snapshot(request):
             body.get("workflow_api"),
         )
         return web.json_response(result)
+    except (studio_db.StudioStorageError, sqlite3.Error) as error:
+        return _storage_error_response(error, route="project_snapshot")
     except (ValueError, OSError, KeyError, TypeError) as error:
         return web.json_response({"error": str(error)}, status=400)
 
@@ -1794,6 +1840,8 @@ async def project_checkpoint_save(request):
             sequence=sequence,
         )
         return web.json_response({"checkpoint": checkpoint})
+    except (studio_db.StudioStorageError, sqlite3.Error) as error:
+        return _storage_error_response(error, route="project_checkpoint_save")
     except (ValueError, OSError, KeyError, TypeError) as error:
         return web.json_response({"error": str(error)}, status=400)
 
@@ -1811,6 +1859,8 @@ async def project_checkpoint_restore(request):
             client_id=str(body.get("client_id") or ""),
         )
         return web.json_response(result)
+    except (studio_db.StudioStorageError, sqlite3.Error) as error:
+        return _storage_error_response(error, route="project_checkpoint_restore")
     except (ValueError, OSError, KeyError, TypeError) as error:
         return web.json_response({"error": str(error)}, status=400)
 
@@ -1821,6 +1871,8 @@ async def project_checkpoint_delete(request):
         cid = request.match_info["cid"]
         result = await _run(_FAST_EXECUTOR, project_store.delete_checkpoint, pid, cid)
         return web.json_response(result)
+    except (studio_db.StudioStorageError, sqlite3.Error) as error:
+        return _storage_error_response(error, route="project_checkpoint_delete")
     except (ValueError, OSError, KeyError, TypeError) as error:
         return web.json_response({"error": str(error)}, status=400)
 
@@ -1831,6 +1883,8 @@ async def project_duplicate(request):
         body = await _object(request) or {}
         project = await _run(_FAST_EXECUTOR, project_store.duplicate_project, pid, body.get("title"))
         return web.json_response({"project": project})
+    except (studio_db.StudioStorageError, sqlite3.Error) as error:
+        return _storage_error_response(error, route="project_duplicate")
     except (ValueError, OSError, KeyError, TypeError) as error:
         return web.json_response({"error": str(error)}, status=400)
 
@@ -1847,6 +1901,8 @@ async def project_delete(request):
         executor = _SEQUENCE_EXECUTOR if delete_media else _FAST_EXECUTOR
         result = await _run(executor, project_store.delete_project, pid, delete_media=delete_media)
         return web.json_response(result)
+    except (studio_db.StudioStorageError, sqlite3.Error) as error:
+        return _storage_error_response(error, route="project_delete")
     except (ValueError, OSError, KeyError, TypeError, APIError) as error:
         return web.json_response({"error": str(error)}, status=400)
 
@@ -1856,6 +1912,8 @@ async def project_export(request):
         pid = request.match_info["id"]
         archive = await _run(_FAST_EXECUTOR, project_store.export_json, pid)
         return web.json_response(archive)
+    except (studio_db.StudioStorageError, sqlite3.Error) as error:
+        return _storage_error_response(error, route="project_export")
     except (ValueError, OSError, KeyError, TypeError) as error:
         return web.json_response({"error": str(error)}, status=400)
 
@@ -1884,6 +1942,8 @@ async def project_export_dataset(request):
             overwrite=body.get("overwrite", False),
         )
         return web.json_response(result)
+    except (studio_db.StudioStorageError, sqlite3.Error) as error:
+        return _storage_error_response(error, route="project_export_dataset")
     except (ValueError, OSError, KeyError, TypeError, APIError) as error:
         return web.json_response({"error": str(error)}, status=400)
 
@@ -1914,6 +1974,8 @@ async def datasets_export(request):
             split_seed=body.get("split_seed", 42),
         )
         return web.json_response(result)
+    except (studio_db.StudioStorageError, sqlite3.Error) as error:
+        return _storage_error_response(error, route="datasets_export")
     except (ValueError, OSError, KeyError, TypeError, APIError) as error:
         return web.json_response({"error": str(error)}, status=400)
 
@@ -1930,6 +1992,8 @@ async def project_import(request):
             folder=body.get("folder"),
         )
         return web.json_response({"project": project})
+    except (studio_db.StudioStorageError, sqlite3.Error) as error:
+        return _storage_error_response(error, route="project_import")
     except (ValueError, OSError, KeyError, TypeError) as error:
         return web.json_response({"error": str(error)}, status=400)
 
@@ -1938,6 +2002,8 @@ async def projects_migrate_legacy(request):
     try:
         imported = await _run(_FAST_EXECUTOR, project_store.import_legacy_h3c_state)
         return web.json_response({"imported": imported})
+    except (studio_db.StudioStorageError, sqlite3.Error) as error:
+        return _storage_error_response(error, route="projects_migrate_legacy")
     except (ValueError, OSError, KeyError, TypeError) as error:
         return web.json_response({"error": str(error)}, status=400)
 
@@ -1960,6 +2026,8 @@ async def library_projects_list(request):
             compute_total=compute_total,
         )
         return web.json_response(result)
+    except (studio_db.StudioStorageError, sqlite3.Error) as error:
+        return _storage_error_response(error, route="library_projects_list")
     except (ValueError, OSError, KeyError, TypeError, APIError) as error:
         return web.json_response({"ok": False, "error": str(error)}, status=400)
 
@@ -1977,6 +2045,8 @@ async def library_project_meta(request):
             kwargs["client_id"] = client_id
         result = await _run(_FAST_EXECUTOR, library_service.update_meta, project_id, **kwargs)
         return web.json_response(result)
+    except (studio_db.StudioStorageError, sqlite3.Error) as error:
+        return _storage_error_response(error, route="library_project_meta")
     except (ValueError, OSError, KeyError, TypeError, APIError) as error:
         return web.json_response({"ok": False, "error": str(error)}, status=400)
 
@@ -1986,6 +2056,8 @@ async def library_project_trash(request):
         project_id = request.match_info["id"]
         result = await _run(_FAST_EXECUTOR, library_service.trash_project, project_id)
         return web.json_response(result)
+    except (studio_db.StudioStorageError, sqlite3.Error) as error:
+        return _storage_error_response(error, route="library_project_trash")
     except (ValueError, OSError, KeyError, TypeError, APIError) as error:
         return web.json_response({"ok": False, "error": str(error)}, status=400)
 
@@ -1995,6 +2067,8 @@ async def library_project_restore(request):
         project_id = request.match_info["id"]
         result = await _run(_FAST_EXECUTOR, library_service.restore_project, project_id)
         return web.json_response(result)
+    except (studio_db.StudioStorageError, sqlite3.Error) as error:
+        return _storage_error_response(error, route="library_project_restore")
     except (ValueError, OSError, KeyError, TypeError, APIError) as error:
         return web.json_response({"ok": False, "error": str(error)}, status=400)
 
@@ -2012,6 +2086,8 @@ async def library_project_delete(request):
             delete_media=delete_media,
         )
         return web.json_response(result)
+    except (studio_db.StudioStorageError, sqlite3.Error) as error:
+        return _storage_error_response(error, route="library_project_delete")
     except (ValueError, OSError, KeyError, TypeError, APIError) as error:
         return web.json_response({"ok": False, "error": str(error)}, status=400)
 
@@ -2021,6 +2097,8 @@ async def library_project_duplicate(request):
         project_id = request.match_info["id"]
         result = await _run(_FAST_EXECUTOR, library_service.duplicate_project, project_id)
         return web.json_response(result)
+    except (studio_db.StudioStorageError, sqlite3.Error) as error:
+        return _storage_error_response(error, route="library_project_duplicate")
     except (ValueError, OSError, KeyError, TypeError, APIError) as error:
         return web.json_response({"ok": False, "error": str(error)}, status=400)
 
@@ -2040,6 +2118,8 @@ async def library_bulk_action(request):
             delete_media=delete_media,
         )
         return web.json_response(result)
+    except (studio_db.StudioStorageError, sqlite3.Error) as error:
+        return _storage_error_response(error, route="library_bulk_action")
     except (ValueError, OSError, KeyError, TypeError, APIError) as error:
         return web.json_response({"ok": False, "error": str(error)}, status=400)
 
@@ -2056,6 +2136,8 @@ async def library_folders_manage(request):
             body.get("move_to", ""),
         )
         return web.json_response(result)
+    except (studio_db.StudioStorageError, sqlite3.Error) as error:
+        return _storage_error_response(error, route="library_folders_manage")
     except (ValueError, OSError, KeyError, TypeError, APIError) as error:
         return web.json_response({"ok": False, "error": str(error)}, status=400)
 
@@ -2070,6 +2152,8 @@ async def prompt_presets_list(request):
             lambda: prompt_presets.list_presets(q=q, category=category, scope=scope),
         )
         return web.json_response(result)
+    except (studio_db.StudioStorageError, sqlite3.Error) as error:
+        return _storage_error_response(error, route="prompt_presets_list")
     except (ValueError, TypeError, OSError) as error:
         return web.json_response({"ok": False, "error": str(error)}, status=400)
 
@@ -2090,6 +2174,8 @@ async def prompt_presets_create(request):
             ),
         )
         return web.json_response(result, status=201)
+    except (studio_db.StudioStorageError, sqlite3.Error) as error:
+        return _storage_error_response(error, route="prompt_presets_create")
     except FileExistsError as error:
         return web.json_response({"ok": False, "error": str(error)}, status=409)
     except (ValueError, TypeError, KeyError, OSError) as error:
@@ -2113,6 +2199,8 @@ async def prompt_presets_update(request):
             ),
         )
         return web.json_response(result)
+    except (studio_db.StudioStorageError, sqlite3.Error) as error:
+        return _storage_error_response(error, route="prompt_presets_update")
     except LookupError as error:
         return web.json_response({"ok": False, "error": str(error)}, status=404)
     except (ValueError, TypeError, KeyError, OSError) as error:
@@ -2124,6 +2212,8 @@ async def prompt_presets_delete(request):
         preset_id = request.match_info.get("id", "")
         result = await _run(_FAST_EXECUTOR, lambda: prompt_presets.delete_preset(preset_id))
         return web.json_response(result)
+    except (studio_db.StudioStorageError, sqlite3.Error) as error:
+        return _storage_error_response(error, route="prompt_presets_delete")
     except LookupError as error:
         return web.json_response({"ok": False, "error": str(error)}, status=404)
     except (ValueError, TypeError, OSError) as error:

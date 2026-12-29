@@ -328,3 +328,65 @@ export function formatUserError(error, fallback = 'Something went wrong. Please 
   cleaned = sanitizeUserCopy(cleaned);
   return cleaned || safeFallback;
 }
+
+export function buildHttpError(
+  response,
+  {data = null, rawText = '', fallback = 'Something went wrong. Please try again.'} = {},
+) {
+  const status = Number(response?.status) || 0;
+  const structuredMsg = data && typeof data === 'object' && typeof data.error === 'string'
+    ? data.error.trim()
+    : '';
+  // Never pass raw non-JSON server body text (e.g. HTML or aiohttp 500 plain-text dumps)
+  // straight through as user copy; fall back to plain-language HTTP status copy instead.
+  const message = structuredMsg
+    ? formatUserError({status, message: structuredMsg}, fallback)
+    : formatUserError({status, message: ''}, fallback);
+  const error = new Error(message);
+  error.status = status;
+  error.isNetworkError = false;
+  error.error_code = data && typeof data === 'object' && typeof data.error_code === 'string' && data.error_code
+    ? data.error_code
+    : null;
+  error.retryable = data && typeof data === 'object' && typeof data.retryable === 'boolean'
+    ? data.retryable
+    : (status === 503 && error.error_code === 'storage_busy');
+  const retryAfterRaw = response?.headers?.get?.('Retry-After') ?? response?.headers?.get?.('retry-after');
+  const retryAfterSec = retryAfterRaw != null && retryAfterRaw !== '' ? Number(retryAfterRaw) : NaN;
+  if (Number.isFinite(retryAfterSec) && retryAfterSec >= 0) {
+    error.retryAfterMs = Math.min(Math.round(retryAfterSec * 1000), 5000);
+  }
+  if (!structuredMsg && rawText && !error.status) {
+    // Keep message sanitized via fallback when status is absent.
+    error.message = formatUserError({status: 0, message: ''}, fallback);
+  }
+  return error;
+}
+
+export async function sendLibraryRequest(
+  fetchApi,
+  path,
+  body,
+  {
+    parseJSON = JSON.parse,
+    stringifyJSON = JSON.stringify,
+    fallback = 'The library request failed. Please try again.',
+  } = {},
+) {
+  const init = body === undefined
+    ? {method: 'GET'}
+    : {method: 'POST', headers: {'Content-Type': 'application/json'}, body: stringifyJSON(body)};
+  const response = await fetchApi(path, init);
+  const raw = typeof response?.text === 'function' ? await response.text() : '';
+  let data = null;
+  if (raw) {
+    try { data = parseJSON(raw); } catch { data = null; }
+  } else if (typeof response?.json === 'function') {
+    try { data = await response.json(); } catch { data = null; }
+  }
+  if (!response?.ok || data?.ok === false) {
+    throw buildHttpError(response, {data, rawText: raw, fallback});
+  }
+  return data ?? {ok: true};
+}
+

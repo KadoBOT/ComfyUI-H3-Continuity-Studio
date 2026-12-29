@@ -35,6 +35,136 @@ _SCHEMA_READY: set[str] = set()
 _MIGRATED_PATHS: set[str] = set()
 _WAL_PATHS: set[str] = set()
 
+
+class StudioStorageError(RuntimeError):
+    """Typed storage error classified from sqlite3.Error at the studio_db boundary."""
+
+    def __init__(
+        self,
+        code: str,
+        message: str,
+        *,
+        status: int = 500,
+        retryable: bool = False,
+        retry_after: int | None = None,
+        detail: str = "",
+    ) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+        self.status = status
+        self.retryable = retryable
+        self.retry_after = retry_after
+        self.detail = detail
+
+    def to_payload(self) -> dict[str, Any]:
+        return {
+            "ok": False,
+            "error": self.message,
+            "error_code": self.code,
+            "retryable": self.retryable,
+        }
+
+
+def classify_sqlite_error(exc: BaseException) -> StudioStorageError:
+    """Classify a sqlite3.Error into a typed StudioStorageError with safe user copy."""
+    if isinstance(exc, StudioStorageError):
+        return exc
+    detail = f"{type(exc).__name__}: {exc}"
+    text = str(exc).lower()
+    err_name = str(getattr(exc, "sqlite_errorname", "") or "").upper()
+    err_code = getattr(exc, "sqlite_errorcode", None)
+    primary_code = (err_code & 0xFF) if isinstance(err_code, int) else None
+
+    if (
+        err_name.startswith("SQLITE_BUSY")
+        or err_name.startswith("SQLITE_LOCKED")
+        or primary_code in (5, 6)
+        or "locked" in text
+        or "busy" in text
+    ):
+        return StudioStorageError(
+            "storage_busy",
+            "Studio storage is temporarily busy. Please try again in a moment.",
+            status=503,
+            retryable=True,
+            retry_after=1,
+            detail=detail,
+        )
+
+    if (
+        err_name.startswith("SQLITE_FULL")
+        or primary_code == 13
+        or "disk is full" in text
+        or "database or disk is full" in text
+        or "no space left" in text
+    ):
+        return StudioStorageError(
+            "storage_full",
+            "Studio storage could not be saved because the disk is full. Free up disk space and try again.",
+            status=500,
+            retryable=False,
+            detail=detail,
+        )
+
+    if (
+        err_name.startswith("SQLITE_READONLY")
+        or err_name.startswith("SQLITE_PERM")
+        or err_name.startswith("SQLITE_CANTOPEN")
+        or primary_code in (3, 8, 14)
+        or "readonly" in text
+        or "read-only" in text
+        or "read only" in text
+        or "permission denied" in text
+        or "unable to open database file" in text
+    ):
+        return StudioStorageError(
+            "storage_readonly",
+            "Studio storage is read-only or inaccessible. Check folder permissions for your ComfyUI user directory and try again.",
+            status=500,
+            retryable=False,
+            detail=detail,
+        )
+
+    if (
+        err_name.startswith("SQLITE_CORRUPT")
+        or err_name.startswith("SQLITE_NOTADB")
+        or primary_code in (11, 26)
+        or "malformed" in text
+        or "corrupt" in text
+        or "not a database" in text
+        or "file is encrypted" in text
+    ):
+        return StudioStorageError(
+            "storage_corrupt",
+            "Studio storage database appears damaged or unreadable. Check your ComfyUI user directory or restart ComfyUI.",
+            status=500,
+            retryable=False,
+            detail=detail,
+        )
+
+    if (
+        err_name.startswith("SQLITE_IOERR")
+        or primary_code == 10
+        or "disk i/o error" in text
+        or "i/o error" in text
+    ):
+        return StudioStorageError(
+            "storage_io_error",
+            "Studio storage encountered a disk I/O error. Check available disk space and folder permissions, then try again.",
+            status=500,
+            retryable=False,
+            detail=detail,
+        )
+
+    return StudioStorageError(
+        "storage_error",
+        "Studio storage encountered a database error. Check disk space and folder permissions, or inspect the ComfyUI server logs.",
+        status=500,
+        retryable=False,
+        detail=detail,
+    )
+
 _SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS studio_meta (
     key TEXT PRIMARY KEY,
@@ -358,22 +488,29 @@ def connect(path: str | None = None):
     """Short-lived read-only SQLite connection (PRAGMA query_only=ON, BEGIN DEFERRED), closed immediately on exit."""
     target = path or db_path()
     real_path = _canonical_path(target)
-    _ensure_initialized(target, real_path)
+    try:
+        _ensure_initialized(target, real_path)
+    except sqlite3.Error as exc:
+        raise classify_sqlite_error(exc) from exc
     is_wal = real_path in _WAL_PATHS
     lock_ctx = nullcontext() if is_wal else _lock_for(real_path)
     with lock_ctx:
-        conn = _open_raw(target, wal=is_wal)
+        conn = None
         try:
+            conn = _open_raw(target, wal=is_wal)
             conn.execute("PRAGMA query_only=ON")
             conn.execute("BEGIN DEFERRED")
             yield conn
+        except sqlite3.Error as exc:
+            raise classify_sqlite_error(exc) from exc
         finally:
-            try:
-                if conn.in_transaction:
-                    conn.execute("ROLLBACK")
-            except sqlite3.Error:
-                pass
-            conn.close()
+            if conn is not None:
+                try:
+                    if conn.in_transaction:
+                        conn.execute("ROLLBACK")
+                except sqlite3.Error:
+                    pass
+                conn.close()
 
 
 @contextmanager
@@ -381,43 +518,71 @@ def transaction(path: str | None = None):
     """Short-lived BEGIN IMMEDIATE write transaction, committed or rolled back and closed on exit."""
     target = path or db_path()
     real_path = _canonical_path(target)
-    _ensure_initialized(target, real_path)
+    try:
+        _ensure_initialized(target, real_path)
+    except sqlite3.Error as exc:
+        raise classify_sqlite_error(exc) from exc
     with _lock_for(real_path):
-        conn = _open_raw(target, wal=real_path in _WAL_PATHS)
+        conn = None
         try:
+            conn = _open_raw(target, wal=real_path in _WAL_PATHS)
             conn.execute("BEGIN IMMEDIATE")
             yield conn
             conn.execute("COMMIT")
+        except sqlite3.Error as exc:
+            if conn is not None:
+                try:
+                    if conn.in_transaction:
+                        conn.execute("ROLLBACK")
+                except sqlite3.Error:
+                    pass
+            raise classify_sqlite_error(exc) from exc
         except BaseException:
-            try:
-                if conn.in_transaction:
-                    conn.execute("ROLLBACK")
-            except sqlite3.Error:
-                pass
+            if conn is not None:
+                try:
+                    if conn.in_transaction:
+                        conn.execute("ROLLBACK")
+                except sqlite3.Error:
+                    pass
             raise
         finally:
-            conn.close()
+            if conn is not None:
+                conn.close()
 
 
 @contextmanager
 def _schema_transaction(target: str, real_path: str):
     """Transaction that initializes schema only (used by migration entrypoints)."""
-    _ensure_schema(target, real_path)
+    try:
+        _ensure_schema(target, real_path)
+    except sqlite3.Error as exc:
+        raise classify_sqlite_error(exc) from exc
     with _lock_for(real_path):
-        conn = _open_raw(target, wal=real_path in _WAL_PATHS)
+        conn = None
         try:
+            conn = _open_raw(target, wal=real_path in _WAL_PATHS)
             conn.execute("BEGIN IMMEDIATE")
             yield conn
             conn.execute("COMMIT")
+        except sqlite3.Error as exc:
+            if conn is not None:
+                try:
+                    if conn.in_transaction:
+                        conn.execute("ROLLBACK")
+                except sqlite3.Error:
+                    pass
+            raise classify_sqlite_error(exc) from exc
         except BaseException:
-            try:
-                if conn.in_transaction:
-                    conn.execute("ROLLBACK")
-            except sqlite3.Error:
-                pass
+            if conn is not None:
+                try:
+                    if conn.in_transaction:
+                        conn.execute("ROLLBACK")
+                except sqlite3.Error:
+                    pass
             raise
         finally:
-            conn.close()
+            if conn is not None:
+                conn.close()
 
 
 def _encode_json(value: Any, *, compact: bool = False) -> str:
@@ -1555,8 +1720,8 @@ def prompt_preset_insert(
     ts_updated = float(now if updated is None else updated)
     ts_created = float(ts_updated if created is None else created)
     encoded = _encode_json(fields)
-    try:
-        with transaction(path) as db:
+    with transaction(path) as db:
+        try:
             db.execute(
                 """
                 INSERT INTO prompt_presets (id, title, category, description, fields_json, created, updated)
@@ -1564,8 +1729,8 @@ def prompt_preset_insert(
                 """,
                 (preset_id, title, category, description, encoded, ts_created, ts_updated),
             )
-    except sqlite3.IntegrityError as exc:
-        raise FileExistsError(f"Prompt preset already exists: {preset_id}") from exc
+        except sqlite3.IntegrityError as exc:
+            raise FileExistsError(f"Prompt preset already exists: {preset_id}") from exc
     return {
         "id": preset_id,
         "title": title,
