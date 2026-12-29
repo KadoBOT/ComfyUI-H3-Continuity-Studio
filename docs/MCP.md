@@ -24,7 +24,7 @@ For installation, local/remote URLs, credentials and client setup (Codex, Claude
 - **Managed document shape**: `{name,timeline,settings,assets,consumer,semantic_boxes?}`. Creation also needs an available `profile`; existing projects keep their pinned profile/digest.
 - **Executable snapshots**: A native workflow snapshot is `{ui:<editor workflow>,api:<ComfyUI API prompt>}` with matching Timeline node identity. `h3_register_workflow` requires the current revision when replacing an existing snapshot. Supported literal/Primitive widget bindings update without detaching links; computed or changed wiring requires recapture. For timed text with `audio_sha256`, native planning derives a verified asset binding from the saved file-backed audio clip or direct literal `LoadAudio` source.
 
-## Tool catalog (70 tools)
+## Tool catalog (73 tools)
 
 Safety annotations: `RO` (read-only), `WRITE` (mutating, non-destructive), `DESTRUCTIVE` (destructive or irreversible), `IDEM` (idempotent), `OPEN` (calls external/open-world LLM or vision backend).
 
@@ -220,9 +220,9 @@ Safety annotations: `RO` (read-only), `WRITE` (mutating, non-destructive), `DEST
 
 #### `h3_timeline_build_video`
 - **Safety**: `WRITE`, `IDEM`
-- **Parameters**: `target` (native or managed), `expected_revision`, `quality` (`draft` | `master`, default `draft`), `profile?` (`h264_mp4` | `hevc_mp4` | `prores_422_mov` | `prores_422_hq_mov` | `dnxhr_hq_mov` | `ffv1_mkv`), `container?` (`mp4` | `mov` | `mkv`), `video_codec?` (`h264` | `hevc` | `prores_422` | `prores_422_hq` | `dnxhr_hq` | `dnxhr_hqx` | `ffv1`), `crf?`, `video_bitrate?`, `audio_format?` (`aac` | `pcm_s24le` | `pcm_s16le` | `flac`), `audio_bitrate?`, `audio_routing?` (`replace` | `mix` | `generated_only`), `generated_gain_db?`, `soundtrack_gain_db?`, `export_stems` (default `false`), `stem_format` (`wav` | `flac`, default `wav`), `export_subtitles` (default `false`), `subtitle_format` (`srt` | `vtt` | `both`, default `srt`), `subtitle_source` (`dialogue` | `timed_text` | `both`, default `both`), `subtitle_include_speakers` (default `false`), `burn_in_captions` (default `false`), `in_frame?` (int >= 0), `out_frame?` (int > `in_frame`)
+- **Parameters**: `target` (native or managed), `expected_revision`, `quality` (`draft` | `master`, default `draft`), `profile?` (`h264_mp4` | `hevc_mp4` | `prores_422_mov` | `prores_422_hq_mov` | `dnxhr_hq_mov` | `ffv1_mkv`), `container?` (`mp4` | `mov` | `mkv`), `video_codec?` (`h264` | `hevc` | `prores_422` | `prores_422_hq` | `dnxhr_hq` | `dnxhr_hqx` | `ffv1`), `crf?`, `video_bitrate?`, `audio_format?` (`aac` | `pcm_s24le` | `pcm_s16le` | `flac`), `audio_bitrate?`, `audio_routing?` (`replace` | `mix` | `generated_only`), `generated_gain_db?`, `soundtrack_gain_db?`, `loudness_preset?` (`off` | `streaming_14` | `podcast_16` | `broadcast_24`), `loudness_target_lufs?` (float `-36` to `-5`), `export_stems` (default `false`), `stem_format` (`wav` | `flac`, default `wav`), `export_subtitles` (default `false`), `subtitle_format` (`srt` | `vtt` | `both`, default `srt`), `subtitle_source` (`dialogue` | `timed_text` | `both`, default `both`), `subtitle_include_speakers` (default `false`), `burn_in_captions` (default `false`), `in_frame?` (int >= 0), `out_frame?` (int > `in_frame`)
 - **Routes**: `POST /h3c/timeline/video/build`, `POST /h3c/api/v1/projects/{project_id}/export`
-- **Behavior**: Triggers on-demand build of a timeline's fast `draft` preview / video-so-far / partial video, final seam-blended `master` MP4, or custom PyAV mezzanine delivery video (H.264/HEVC MP4, ProRes 422 / ProRes 422 HQ / DNxHR HQ / DNxHR HQX MOV, FFV1 lossless MKV) with configurable audio bus routing (`replace`, `mix`, `generated_only`), per-bus dB gains with clipping protection, optional lossless 24-bit WAV/FLAC stems, optional paired `.srt`/`.vtt` sidecar subtitles (`export_subtitles`), and optional Pillow-rendered burned-in open captions (`burn_in_captions`). When optional `in_frame` and `out_frame` bounds are provided together (`0 <= in_frame < out_frame <= total_frames`), exports only the `[in_frame, out_frame)` slice (validating readiness, missing media, and pending stacks only for clips overlapping that range so unrendered clips outside the range do not block export, storing the result under `delivery_video`/`track_delivery` without overwriting cached full-timeline `full_video`). When seamless looping (`loop_to_start: true` on the last clip, without trimming off the closing frame) is active on a complete sequence with > 1 total frame (and no In/Out range is active), full/draft/delivery assembly automatically trims the final duplicate wrap frame (1 timeline frame = `1/24` s, preserving interpolated 48/72 fps midpoints) and applies a 35 ms raised-cosine cyclic audio crossfade so playback wraps cleanly into Clip 1 frame 0 without a 1-frame freeze or audio click. On managed targets, snapshots verified `.mp4`/`.mov`/`.mkv`, optional `.wav`/`.flac` stem artifacts, and optional `.srt`/`.vtt` subtitle artifacts via `/h3c/api/v1/projects/{project_id}/export`.
+- **Behavior**: Triggers on-demand build of a timeline's fast `draft` preview / video-so-far / partial video, final seam-blended `master` MP4, or custom PyAV mezzanine delivery video (H.264/HEVC MP4, ProRes 422 / ProRes 422 HQ / DNxHR HQ / DNxHR HQX MOV, FFV1 lossless MKV) with configurable audio bus routing (`replace`, `mix`, `generated_only`), per-bus dB gains with clipping protection, optional ITU-R BS.1770-4 LUFS loudness normalization (`streaming_14` `-14`, `podcast_16` `-16`, `broadcast_24` `-24`, or custom `loudness_target_lufs` with `-1.0` dBTP ceiling and measured `loudness` metadata), optional lossless 24-bit WAV/FLAC stems, optional paired `.srt`/`.vtt` sidecar subtitles (`export_subtitles`), and optional Pillow-rendered burned-in open captions (`burn_in_captions`). When optional `in_frame` and `out_frame` bounds are provided together (`0 <= in_frame < out_frame <= total_frames`), exports only the `[in_frame, out_frame)` slice (validating readiness, missing media, and pending stacks only for clips overlapping that range so unrendered clips outside the range do not block export, storing the result under `delivery_video`/`track_delivery` without overwriting cached full-timeline `full_video`). When seamless looping (`loop_to_start: true` on the last clip, without trimming off the closing frame) is active on a complete sequence with > 1 total frame (and no In/Out range is active), full/draft/delivery assembly automatically trims the final duplicate wrap frame (1 timeline frame = `1/24` s, preserving interpolated 48/72 fps midpoints) and applies a 35 ms raised-cosine cyclic audio crossfade so playback wraps cleanly into Clip 1 frame 0 without a 1-frame freeze or audio click. On managed targets, snapshots verified `.mp4`/`.mov`/`.mkv`, optional `.wav`/`.flac` stem artifacts, and optional `.srt`/`.vtt` subtitle artifacts via `/h3c/api/v1/projects/{project_id}/export`.
 
 #### `h3_export_subtitles`
 - **Safety**: `WRITE`, `IDEM`
@@ -232,9 +232,9 @@ Safety annotations: `RO` (read-only), `WRITE` (mutating, non-destructive), `DEST
 
 #### `h3_export_stems`
 - **Safety**: `WRITE`, `IDEM`
-- **Parameters**: `target` (native or managed), `expected_revision`, `stem_format` (`wav` | `flac`, default `wav`), `audio_routing` (`replace` | `mix` | `generated_only`, default `mix`), `generated_gain_db` (default `0.0`), `soundtrack_gain_db` (default `0.0`)
+- **Parameters**: `target` (native or managed), `expected_revision`, `stem_format` (`wav` | `flac`, default `wav`), `audio_routing` (`replace` | `mix` | `generated_only`, default `mix`), `generated_gain_db` (default `0.0`), `soundtrack_gain_db` (default `0.0`), `loudness_preset?` (`off` | `streaming_14` | `podcast_16` | `broadcast_24`), `loudness_target_lufs?` (float `-36` to `-5`)
 - **Routes**: `POST /h3c/timeline/export/stems`, `POST /h3c/api/v1/projects/{project_id}/export`
-- **Behavior**: Exports standalone lossless 24-bit WAV (`pcm_s24le`) or FLAC (`flac`) audio stems for the generated clip bus, each soundtrack slot, and the combined mix with per-bus dB gain controls and soft-knee clipping protection. On managed targets, snapshots verified `.wav`/`.flac` artifacts.
+- **Behavior**: Exports standalone lossless 24-bit WAV (`pcm_s24le`) or FLAC (`flac`) audio stems for the generated clip bus, each soundtrack slot, and the combined mix with per-bus dB gain controls, soft-knee clipping protection, and optional ITU-R BS.1770-4 LUFS loudness normalization (`streaming_14`, `podcast_16`, `broadcast_24`, or custom `loudness_target_lufs`, `-1.0` dBTP 4x true-peak ceiling) applied to the combined `mix` stem (leaving `generated` and `soundtrack` stems un-normalized for DAW mixing) and returning measured `loudness` metadata. On managed targets, snapshots verified `.wav`/`.flac` artifacts.
 
 #### `h3_export_interchange`
 - **Safety**: `WRITE`, `IDEM`
@@ -497,6 +497,26 @@ Safety annotations: `RO` (read-only), `WRITE` (mutating, non-destructive), `DEST
 - **Parameters**: `job` (`JobHandle`), `reason`, `confirm_prompt_id?`
 - **Routes**: `POST /h3c/api/v1/jobs/{job_id}/abandon`
 - **Behavior**: Human-attested abandonment of a held managed job. Requires an explicit human `reason` and matching `confirm_prompt_id`; never call automatically.
+
+### Prompt preset tools
+
+#### `h3_list_prompt_presets`
+- **Safety**: `RO`, `IDEM`
+- **Parameters**: `q?`, `category?`, `scope` (`all` | `workspace` | `builtin`, default `all`)
+- **Routes**: `GET /h3c/prompt-presets`
+- **Behavior**: Lists workspace-persisted and read-only built-in prompt presets containing partial canonical `prompt_spec` shot fields (`style`, `composition`, `camera_chain`, `lighting`), with optional substring search, category filter, and scope filter.
+
+#### `h3_save_prompt_preset`
+- **Safety**: `WRITE`
+- **Parameters**: `title`, `fields` (object of partial `prompt_spec` shot fields: `style`, `composition`, `camera_chain`, `lighting`), `category?` (default `"look"` on create; omit on `PUT` updates to preserve existing), `description?` (default `""` on create; omit on `PUT` updates to preserve existing), `preset_id?` (omit to create a new preset; pass an existing workspace id to update)
+- **Routes**: `POST /h3c/prompt-presets`, `PUT /h3c/prompt-presets/{id}`
+- **Behavior**: Creates or updates a workspace-persisted prompt preset in `studio.sqlite3`. Rejects empty titles, unsupported field groups, and edits to read-only `builtin:` presets.
+
+#### `h3_delete_prompt_preset`
+- **Safety**: `DESTRUCTIVE`
+- **Parameters**: `preset_id`
+- **Routes**: `DELETE /h3c/prompt-presets/{id}`
+- **Behavior**: Permanently deletes a user-created workspace prompt preset by id. Rejects attempts to delete read-only `builtin:` presets.
 
 ## MCP Prompts (3)
 

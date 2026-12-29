@@ -11,11 +11,11 @@ import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_bat
 import { templateRow } from './h3c_templates.mjs?v=f06546885f92';
 import { ideaImagesRow } from './h3c_idea_images.mjs?v=4b4e31ba783d';
 import { formatCastChanges } from './h3c_story_client.mjs?v=55d9da64a690';
-import { addBox, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, removeBridge, soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=c579bc7e4b07';
+import { addBox, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, removeBridge, snapFrames, soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=c579bc7e4b07';
 import * as tracks from './h3c_tracks.mjs?v=2beaad31d4e1';
 
 import { draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=eb7b336d0590';
-import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3c_sequence_player.mjs?v=0e7e53de1d63';
+import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3c_sequence_player.mjs?v=ddd7e1ef75dc';
 import { ComparePlayer } from './h3c_compare_player.mjs?v=3b128d5cb1ad';
 import {historyShortcut} from './h3c_history.mjs?v=1d2e1d039419';
 import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
@@ -26,11 +26,12 @@ import {createModalFocusManager, getActiveModalLayers} from './h3c_focus_trap.mj
 import {createConfirmDialog, openConfirmDialog} from './h3c_confirm_dialog.mjs?v=d5cb64f29666';
 import {createAsyncLock, runAsyncAction} from './h3c_async.mjs?v=39940d9948c7';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
-import {StageTransport} from './h3c_transport.mjs?v=8cde555a347f';
+import {StageTransport} from './h3c_transport.mjs?v=176ce20860d8';
 import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=6d2d582a5383';
 import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=4442a683ee0d';
 import {CONTINUOUS_EXPORT_COPY, DATASET_EXPORT_COPY, OPTIONAL_SOCKET_COPY, formatUnwiredSocketGuidance, formatUserError} from './h3c_copy.mjs?v=fd024fecd04d';
 import {scopesMatch} from './h3c_continuous_export_client.mjs?v=b80a051ff4b3';
+import {buildStarterClipSpec, getStarterTemplate, listStarterTemplates} from './h3c_starter_templates.mjs?v=cdcb08c1ce31';
 
 function findActiveNestedDialog(studio) {
   const docBody = typeof document !== 'undefined' ? document.body : null;
@@ -294,7 +295,20 @@ const CSS = `
 .h3cx-starter-cta{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;padding:10px 12px;border:1px solid #354764;border-radius:6px;background:#1a2230;color:#d6e5ff;font-size:13px}
 .h3cx-starter-cta-text{flex:1 1 220px;min-width:0}
 .h3cx-starter-cta-actions{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap}
+.h3cx-starter-templates{display:flex;flex-direction:column;gap:6px;margin-top:2px}
+.h3cx-starter-templates-head{font-size:11px;font-weight:600;letter-spacing:.02em;color:#aeb8cc}
+.h3cx-starter-templates-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+@media (max-width:760px){.h3cx-starter-templates-grid{grid-template-columns:1fr}}
+.h3cx-starter-template-card{display:flex;flex-direction:column;align-items:flex-start;gap:4px;padding:9px 10px;border:1px solid #303746;border-radius:6px;background:#171a20;color:#e2e6f0;text-align:left;cursor:pointer;transition:background-color .15s,border-color .15s}
+.h3cx-starter-template-card:hover:not(:disabled){background:#1f242e;border-color:#5373a8}
+.h3cx-starter-template-card:disabled{opacity:.5;cursor:not-allowed}
+.h3cx-starter-template-title{font-size:12px;font-weight:600;color:#e8ecf5}
+.h3cx-starter-template-desc{font-size:11px;line-height:1.4;color:#a7b2c6}
 .h3cx-empty-inspector{display:flex;flex-direction:column;align-items:flex-start;gap:8px}
+.h3cx-empty-inspector-templates{display:flex;flex-direction:column;gap:5px;width:100%;padding-top:6px;border-top:1px solid #2b303b}
+.h3cx-empty-inspector-templates-label{font-size:11px;font-weight:600;color:#aeb8cc}
+.h3cx-empty-inspector-templates-list{display:flex;flex-wrap:wrap;gap:6px}
+.h3cx-template-desc-hint{margin:4px 0 0;font-size:11px;color:#aeb8cc}
 .h3cx-story-pane .h3cs-title{font-size:15px}
 #h3cx-story-pane-outline .h3cs-heading{display:none}
 .h3cx-story-pane .h3cs-part{gap:4px}
@@ -1778,8 +1792,26 @@ export class Studio {
     this.starterCastBtn.hidden = true;
     starterActions.append(this.starterClipBtn, this.starterSecondClipBtn, this.starterStoryBtn, this.starterCastBtn);
     this.starterCta.append(starterText, starterActions);
+    this.starterTemplatesRow = el('div', 'h3cx-starter-templates');
+    this.starterTemplatesRow.hidden = true;
+    const starterTemplatesHead = el('span', 'h3cx-starter-templates-head', 'Starter templates');
+    const starterTemplatesGrid = el('div', 'h3cx-starter-templates-grid');
+    this.starterTemplateCards = [];
+    for (const tpl of listStarterTemplates()) {
+      const card = el('button', 'h3cx-starter-template-card');
+      card.type = 'button';
+      card.dataset.starterTemplate = tpl.id;
+      card.title = `Start from ${tpl.shortLabel}: ${tpl.description}`;
+      const titleEl = el('span', 'h3cx-starter-template-title', tpl.shortLabel);
+      const descEl = el('span', 'h3cx-starter-template-desc', tpl.description);
+      card.append(titleEl, descEl);
+      card.addEventListener('click', () => this.applyStarterTemplate(tpl.id));
+      this.starterTemplateCards.push(card);
+      starterTemplatesGrid.append(card);
+    }
+    this.starterTemplatesRow.append(starterTemplatesHead, starterTemplatesGrid);
     this.player = player;
-    player.append(views, this.continuousExportBar, stage, this.starterCta, this.hint, this.pinNote, this.soundtrackNote);
+    player.append(views, this.continuousExportBar, stage, this.starterCta, this.starterTemplatesRow, this.hint, this.pinNote, this.soundtrackNote);
 
     this.library = el('aside', 'h3cx-library');
     this.library.id = 'h3cx-references';
@@ -1878,9 +1910,21 @@ export class Studio {
     this.emptyInspectorStoryBtn = button('Write full story with AI', 'Open the AI Story workspace to generate clips, Cast, and prompts', () => this.openFocus('story'));
     this.emptyInspectorStoryBtn.hidden = true;
     emptyInspectorActions.append(this.emptyInspectorClipBtn, this.emptyInspectorStoryBtn);
+    const emptyInspectorTemplates = el('div', 'h3cx-empty-inspector-templates');
+    const emptyInspectorTemplatesLabel = el('span', 'h3cx-empty-inspector-templates-label', 'Or start from a starter template:');
+    const emptyInspectorTemplatesList = el('div', 'h3cx-empty-inspector-templates-list');
+    this.emptyInspectorTemplateBtns = [];
+    for (const tpl of listStarterTemplates()) {
+      const tplBtn = button(tpl.shortLabel, `Start from ${tpl.shortLabel}: ${tpl.description}`, () => this.applyStarterTemplate(tpl.id));
+      tplBtn.dataset.starterTemplate = tpl.id;
+      this.emptyInspectorTemplateBtns.push(tplBtn);
+      emptyInspectorTemplatesList.append(tplBtn);
+    }
+    emptyInspectorTemplates.append(emptyInspectorTemplatesLabel, emptyInspectorTemplatesList);
     this.emptyInspector.append(
       el('span', null, 'Start with Clip 1 or drop a video file onto the Timeline lane.'),
       emptyInspectorActions,
+      emptyInspectorTemplates,
     );
     this.clipSizeMatchEl = el('div', 'h3cx-size-match-notice');
     this.clipSizeMatchEl.hidden = true;
@@ -2419,11 +2463,34 @@ export class Studio {
     populateFolderOptions(seedFolders, defaultFolder, initialFolder, {preserveMissing: true});
     folderField.append(folderLabel, folderSelect, newFolderInput);
 
+    const starterField = el('div', 'h3cx-field');
+    const starterSelectId = 'h3cx-new-project-starter';
+    const starterLabel = el('label', 'h3cx-label', 'Starter template');
+    starterLabel.setAttribute('for', starterSelectId);
+    const starterSelect = el('select', 'h3cx-new-project-starter');
+    starterSelect.id = starterSelectId;
+    starterSelect.setAttribute('aria-label', 'Starter sequence template');
+    const blankOpt = el('option', null, 'Blank project (0 clips)');
+    blankOpt.value = '';
+    starterSelect.append(blankOpt);
+    for (const tpl of listStarterTemplates()) {
+      const opt = el('option', null, tpl.shortLabel);
+      opt.value = tpl.id;
+      starterSelect.append(opt);
+    }
+    const starterHint = el('p', 'h3cx-template-desc-hint', 'Start with an empty timeline, or pick an offline multi-clip starter sequence.');
+    starterSelect.addEventListener('change', () => {
+      const chosen = getStarterTemplate(starterSelect.value);
+      setText(starterHint, chosen ? chosen.description : 'Start with an empty timeline, or pick an offline multi-clip starter sequence.');
+    });
+    starterField.append(starterLabel, starterSelect, starterHint);
+
     dialog.append(Object.assign(el('h2', 'h3cx-title', 'New project'), {id:'h3cx-new-project-title'}),
-      el('p', null, "Start a new blank project in this workflow. Timeline clips, Cast, generated Story results and selected references are cleared. Uploaded pictures, RefMods, connected images and audio stay available. Generated files are kept."),
+      el('p', null, "Start a new project in this workflow. Timeline clips, Cast, generated Story results and selected references are cleared. Uploaded pictures, RefMods, connected images and audio stay available. Generated files are kept."),
       el('p', null, 'Unapplied form drafts for the old Timeline are cleared.'),
       titleField,
-      folderField);
+      folderField,
+      starterField);
     const message = el('p', 'h3cx-note');
     message.setAttribute('aria-live', 'polite');
     const cancel = button('Cancel', 'Keep this project open', () => dialog.close());
@@ -2451,6 +2518,7 @@ export class Studio {
           title: titleInput.value.trim(),
           folder: chosenFolder,
           ...(isCreatingFolder ? {createFolder: true} : {}),
+          ...(starterSelect.value ? {starterTemplateId: starterSelect.value} : {}),
         });
         dialog.close();
       } catch (error) {
@@ -4471,6 +4539,12 @@ export class Studio {
       fcpxml: {id: 'fcpxml', label: 'Final Cut Pro XML (FCPXML 1.11)', extension: '.fcpxml', mime_type: 'application/xml', version: '1.11', available: true},
       edl: {id: 'edl', label: 'CMX 3600 EDL', extension: '.edl', mime_type: 'text/plain', version: 'CMX 3600', available: true},
     };
+    const defaultLoudnessPresets = {
+      off: {id: 'off', label: 'Off (no normalization)', target_lufs: null},
+      streaming_14: {id: 'streaming_14', label: 'Streaming / YouTube (-14 LUFS)', target_lufs: -14},
+      podcast_16: {id: 'podcast_16', label: 'Podcast / Mobile (-16 LUFS)', target_lufs: -16},
+      broadcast_24: {id: 'broadcast_24', label: 'Broadcast EBU R128 (-24 LUFS)', target_lufs: -24},
+    };
     const defaultSubtitleFormats = {
       srt: {id: 'srt', label: 'SubRip (.srt)', extension: '.srt', mime_type: 'application/x-subrip', available: true},
       vtt: {id: 'vtt', label: 'WebVTT (.vtt)', extension: '.vtt', mime_type: 'text/vtt', available: true},
@@ -4494,6 +4568,8 @@ export class Studio {
     const codecs = Object.keys(parsedCodecs).length ? parsedCodecs : defaultCodecs;
     const parsedInterchangeFormats = normalizeById(caps?.interchange_formats);
     const interchangeFormats = Object.keys(parsedInterchangeFormats).length ? parsedInterchangeFormats : defaultInterchangeFormats;
+    const parsedLoudnessPresets = normalizeById(caps?.loudness_presets);
+    const loudnessPresets = Object.keys(parsedLoudnessPresets).length ? parsedLoudnessPresets : defaultLoudnessPresets;
     const parsedSubtitleFormats = normalizeById(caps?.subtitle_formats);
     const subtitleFormats = Object.keys(parsedSubtitleFormats).length ? parsedSubtitleFormats : defaultSubtitleFormats;
     const resolveCodecKey = raw => {
@@ -4617,6 +4693,17 @@ export class Studio {
     stemFormatSelect.setAttribute('data-export-field', 'stem_format');
     addOptions(stemFormatSelect, [['wav', '24-bit WAV (.wav)'], ['flac', 'FLAC (.flac)']]);
 
+    const loudnessSelect = el('select');
+    loudnessSelect.setAttribute('data-export-field', 'loudness_preset');
+    addOptions(loudnessSelect, Object.entries(loudnessPresets).map(([key, item]) => [
+      key,
+      item.label || key,
+      false,
+    ]));
+    loudnessSelect.value = Object.prototype.hasOwnProperty.call(loudnessPresets, 'off')
+      ? 'off'
+      : (Object.keys(loudnessPresets)[0] || 'off');
+
     const syncCrfState = () => {
       const key = resolveCodecKey(codecSelect.value);
       const c = key ? codecs[key] : null;
@@ -4660,8 +4747,14 @@ export class Studio {
       makeField('Stem format', stemFormatSelect),
       makeField('Generated gain (dB)', genGainInput),
       makeField('Soundtrack gain (dB)', stGainInput),
+      makeField('Loudness normalization', loudnessSelect, 'h3cx-export-field-wide'),
     );
-    audioSection.append(audioGrid, stemsRow);
+    const loudnessScopeNote = el(
+      'p',
+      'h3cx-note',
+      'Loudness normalization (ITU-R BS.1770-4, -1.0 dBTP 4x true-peak ceiling) applies to the combined mix stem; individual generated and soundtrack stems remain un-normalized for DAW mixing.',
+    );
+    audioSection.append(audioGrid, stemsRow, loudnessScopeNote);
 
     const interchangeFormatSelect = el('select');
     interchangeFormatSelect.setAttribute('data-export-field', 'format');
@@ -4783,6 +4876,33 @@ export class Studio {
       statusLine.classList.toggle('is-error', Boolean(error));
     };
 
+    const renderLoudnessSummary = (loudness) => {
+      if (!loudness || typeof loudness !== 'object') return;
+      const note = el('p', 'h3cx-note h3cx-export-loudness');
+      if (loudness.applied && Number.isFinite(Number(loudness.output_lufs))) {
+        const outStr = `${Number(loudness.output_lufs).toFixed(1)} LUFS`;
+        const inStr = Number.isFinite(Number(loudness.input_lufs))
+          ? `${Number(loudness.input_lufs).toFixed(1)} LUFS`
+          : 'n/a';
+        const gainVal = Number(loudness.gain_db);
+        const gainStr = Number.isFinite(gainVal)
+          ? `${gainVal >= 0 ? '+' : ''}${gainVal.toFixed(1)} dB`
+          : '0.0 dB';
+        const peakPart = Number.isFinite(Number(loudness.peak_dbfs))
+          ? `, peak ${Number(loudness.peak_dbfs).toFixed(1)} dBFS`
+          : '';
+        note.textContent = `Loudness: ${outStr} (input ${inStr}, ${gainStr}${peakPart})`;
+      } else if (loudness.applied === false) {
+        const tgt = Number.isFinite(Number(loudness.target_lufs))
+          ? `${Number(loudness.target_lufs).toFixed(1)} LUFS`
+          : 'target';
+        note.textContent = `Loudness: ${tgt} skipped (silent / below -70 LUFS gate, 0.0 dB)`;
+      } else {
+        return;
+      }
+      resultsBox.append(note);
+    };
+
     const renderDeliveryResults = (dv) => {
       resultsBox.textContent = '';
       if (dv?.file) {
@@ -4802,6 +4922,7 @@ export class Studio {
           if (subLink) resultsBox.append(subLink);
         }
       }
+      renderLoudnessSummary(dv?.loudness);
     };
 
     const resolveSubtitleCueCounts = (status) => {
@@ -4838,6 +4959,7 @@ export class Studio {
         audio_routing: routingSelect.value,
         generated_gain_db: Number(genGainInput.value) || 0,
         soundtrack_gain_db: Number(stGainInput.value) || 0,
+        loudness_preset: loudnessSelect.value || 'off',
         export_stems: Boolean(stemsCheckbox.checked),
         stem_format: stemFormatSelect.value,
       };
@@ -4874,7 +4996,8 @@ export class Studio {
       if (!dv) return '';
       const stems = (dv.stems || []).map((s) => `${s?.role ?? ''}:${s?.file ?? ''}`).join(',');
       const subs = (dv.subtitles || []).map((s) => `${s?.format ?? ''}:${s?.file ?? s?.filename ?? ''}`).join(',');
-      return `${Boolean(dv.building)}|${dv.error || ''}|${dv.file?.filename || ''}|${stems}|${subs}`;
+      const lufs = dv.loudness?.output_lufs ?? '';
+      return `${Boolean(dv.building)}|${dv.error || ''}|${dv.file?.filename || ''}|${stems}|${subs}|${lufs}`;
     };
 
     let exportVideoBtn;
@@ -5064,6 +5187,7 @@ export class Studio {
           audio_routing: routingSelect.value,
           generated_gain_db: Number(genGainInput.value) || 0,
           soundtrack_gain_db: Number(stGainInput.value) || 0,
+          loudness_preset: loudnessSelect.value || 'off',
         });
         if (!res || res.ok === false) {
           setStatusText(formatUserError(res?.error, 'Audio stem export failed.'), {error: true});
@@ -5079,6 +5203,7 @@ export class Studio {
             if (a) resultsBox.append(a);
           }
         }
+        renderLoudnessSummary(res?.loudness);
       } catch (error) {
         setStatusText(formatUserError(error, 'Audio stem export failed.'), {error: true});
       } finally {
@@ -7663,6 +7788,9 @@ export class Studio {
       hasClip: Boolean(editor?.state?.boxes?.length),
       readOnly: Boolean(editor?.readOnly?.length),
     });
+    if (!playing) {
+      this.transport.updateAudioLevel?.(null);
+    }
   }
 
   // Player
@@ -8180,6 +8308,7 @@ export class Studio {
       const showStarter = !watch?.running && !takeUrl && !fullUrl && !hasSequence
         && isStarterBlankTimeline(editor?.state, (item) => editor?.statusOf?.(item));
       this.starterCta.hidden = !showStarter;
+      if (this.starterTemplatesRow) this.starterTemplatesRow.hidden = !showStarter;
     }
     this.syncStarterCta();
     this.syncTransport?.();
@@ -8267,10 +8396,68 @@ export class Studio {
   syncStarterCta() {
     const aiReady = this._hasStarterAi();
     const hasCast = this._hasStarterCastContext();
+    const readOnly = Boolean(this.host?.editor?.readOnly?.length);
     if (this.starterStoryBtn) this.starterStoryBtn.hidden = !aiReady;
     if (this.starterCastBtn) this.starterCastBtn.hidden = !hasCast;
     if (this.emptyInspectorStoryBtn) this.emptyInspectorStoryBtn.hidden = !aiReady;
+    for (const card of this.starterTemplateCards ?? []) card.disabled = readOnly;
+    for (const btn of this.emptyInspectorTemplateBtns ?? []) btn.disabled = readOnly;
     this.syncSocketSetupBanners();
+  }
+
+  applyStarterTemplate(templateId) {
+    const editor = this.host?.editor;
+    if (!editor || editor.readOnly?.length) return false;
+    if (editor.promptDraftsReady?.() === false) return false;
+    const template = getStarterTemplate(templateId);
+    if (!template) return false;
+    const context = this.host?.context?.() ?? 0;
+    this.host?.undoStep?.();
+    const reuseBlankFirst = editor.state.boxes.length === 1
+      && isStarterBlankTimeline(editor.state, (item) => editor?.statusOf?.(item));
+    const firstIndex = reuseBlankFirst ? 0 : editor.state.boxes.length;
+    const affectedTracks = new Set();
+    for (let i = 0; i < template.clips.length; i++) {
+      const clipDef = template.clips[i];
+      const isCut = i > 0 && Boolean(clipDef.cut);
+      let box;
+      let boxIdx;
+      if (i === 0 && reuseBlankFirst) {
+        boxIdx = 0;
+        box = editor.state.boxes[0];
+        box.cut = false;
+        box.frames = snapFrames(clipDef.frames, true, context);
+      } else {
+        boxIdx = addBox(editor.state, context, clipDef.frames);
+        box = editor.state.boxes[boxIdx];
+        if (isCut) box.cut = true;
+        box.frames = snapFrames(clipDef.frames, boxIdx === 0 || Boolean(box.cut), context);
+      }
+      if (box.track) affectedTracks.add(box.track);
+      const {prompt_spec, prompt} = buildStarterClipSpec(clipDef);
+      box.prompt_spec = prompt_spec;
+      box.prompt = prompt;
+      if ((clipDef.spec?.shot?.dialogue?.length ?? 0) > 0) box.dialogue = 'manual';
+      else delete box.dialogue;
+    }
+    if (tracks.enabled(editor.state)) {
+      if (affectedTracks.size) {
+        for (const trackId of affectedTracks) {
+          tracks.resolveOverlaps(editor.state, { trackId, duration: (_, j) => visibleFrames(editor.state, j) });
+        }
+      } else {
+        tracks.resolveOverlaps(editor.state, { duration: (_, j) => visibleFrames(editor.state, j) });
+      }
+    }
+    editor.selected = firstIndex;
+    editor.selectionAnchor = firstIndex;
+    const firstBox = editor.state.boxes[firstIndex];
+    editor.selectedIds = firstBox ? new Set([firstBox.id]) : new Set();
+    editor.commit?.();
+    this.host?.undoStep?.();
+    this.inspect({ kind: 'clip', box: firstBox?.id ?? null, reveal: true });
+    editor.focusClipPrompt?.();
+    return true;
   }
 
   startWritingClip1() {
@@ -8525,6 +8712,7 @@ export class Studio {
       }
       this.screen.replaceChildren(...nodes);
     }
+    this.transport?.setAudioMeterAvailable?.(Boolean(keepSequence));
     if (!this.host?.editor?.state?.boxes?.length) this.host?.editor?.setPlayhead?.(null);
     this.syncTransport?.();
   }
@@ -8702,6 +8890,9 @@ export class Studio {
         onTimeUpdate: () => {
           if (!player._region && this._clearRegionPlayback) this._clearRegionPlayback();
           this.syncPlayhead(player);
+        },
+        onAudioLevel: (level) => {
+          this.transport?.updateAudioLevel?.(level);
         },
         onPlayStateChange: (playing) => {
           if (!playing) {
