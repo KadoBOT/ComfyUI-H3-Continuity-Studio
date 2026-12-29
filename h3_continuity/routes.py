@@ -834,11 +834,14 @@ async def still_prepare(request):
 
 async def still_prepare_batch(request):
     body = await _object(request)
-    if isinstance(body, dict) and isinstance(body.get('items'), list) and body['items']:
+    validated = await _run(_SEQUENCE_EXECUTOR, stills.validate_batch_context, body)
+    if not validated['ok']:
+        return web.json_response(validated, status=400)
+    state = validated['state']
+    if body.get('items'):
         default_cont = body.get('continuity')
         needs_vl = any(
-            isinstance(item, dict)
-            and (item.get('continuity') if item.get('continuity') is not None else default_cont) != 'off'
+            (item.get('continuity') if item.get('continuity') is not None else default_cont) != 'off'
             and not item.get('vl_summary')
             for item in body['items']
         )
@@ -847,7 +850,10 @@ async def still_prepare_batch(request):
             from . import image_descriptions
             if await _run(_FAST_EXECUTOR, image_descriptions.has_continuity_vision, workflow):
                 try:
-                    contexts = await _run(_SEQUENCE_EXECUTOR, stills.resolve_continuity_contexts_batch, body)
+                    contexts = await _run(
+                        _SEQUENCE_EXECUTOR,
+                        lambda: stills.resolve_continuity_contexts_batch(body, state=state),
+                    )
                     if contexts:
                         updated_items = list(body['items'])
                         for idx, plan, folder, prev_prompt, target_prompt in contexts:
@@ -878,7 +884,7 @@ async def still_prepare_batch(request):
                         body = dict(body, items=updated_items)
                 except (ValueError, OSError, TypeError, KeyError, RuntimeError):
                     pass
-    result = await _run(_SEQUENCE_EXECUTOR, stills.prepare_batch, body)
+    result = await _run(_SEQUENCE_EXECUTOR, lambda: stills.prepare_batch(body, state=state))
     return web.json_response(result, status=200 if result['ok'] else 400)
 
 

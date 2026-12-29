@@ -390,6 +390,55 @@ class StillWorkflowTest(unittest.TestCase):
                 self.assertFalse(bad_data["ok"])
                 self.assertEqual(bad_data["item_index"], 1)
 
+                # Forbidden per-item shared key rejected with HTTP 400 + item_index.
+                forbid_payload = dict(payload, items=[
+                    {"box": "b1", "target": {"kind": "first"}, "request_id": "req-1"},
+                    {"box": "b2", "target": {"kind": "first"}, "request_id": "req-2", "timeline": "{}"},
+                ])
+                forbid_resp = asyncio.run(routes.still_prepare_batch(FakeRequest(forbid_payload)))
+                forbid_data = json.loads(forbid_resp.text)
+                self.assertEqual(forbid_resp.status, 400)
+                self.assertFalse(forbid_data["ok"])
+                self.assertEqual(forbid_data["item_index"], 1)
+
+                # Malformed recipe (non-dict) returns HTTP 400 instead of 500.
+                bad_recipe_payload = dict(payload, items=[
+                    {"box": "b1", "target": {"kind": "first"}, "request_id": "req-1", "recipe": ["bad"]},
+                ])
+                bad_recipe_resp = asyncio.run(routes.still_prepare_batch(FakeRequest(bad_recipe_payload)))
+                self.assertEqual(bad_recipe_resp.status, 400)
+                self.assertFalse(json.loads(bad_recipe_resp.text)["ok"])
+
+                # Explicit None on optional overrides (continuity, size, recipe) preserves top-level defaults.
+                none_override_payload = dict(
+                    payload,
+                    continuity="off",
+                    size={"width": 640, "height": 480},
+                    items=[
+                        {"box": "b1", "target": {"kind": "first"}, "request_id": "req-none",
+                         "continuity": None, "size": None, "recipe": None},
+                    ],
+                )
+                none_resp = asyncio.run(routes.still_prepare_batch(FakeRequest(none_override_payload)))
+                none_data = json.loads(none_resp.text)
+                self.assertEqual(none_resp.status, 200, none_data)
+                self.assertEqual(none_data["items"][0]["provenance"]["width"], 640)
+                self.assertEqual(none_data["items"][0]["provenance"]["height"], 480)
+                self.assertEqual(none_data["items"][0]["provenance"]["continuity"]["mode"], "off")
+
+                # Invalid item N-1 fails fast BEFORE any VL describe_continuity calls run on items 0..N-2.
+                with mock.patch.object(image_descriptions, "has_continuity_vision", return_value=True) as spy_has_vl, \
+                     mock.patch.object(image_descriptions, "describe_continuity") as spy_desc:
+                    invalid_last = dict(payload, items=[
+                        {"box": "b1", "target": {"kind": "first"}, "request_id": "req-1"},
+                        {"box": "missing_box", "target": {"kind": "first"}, "request_id": "req-2"},
+                    ])
+                    inv_resp = asyncio.run(routes.still_prepare_batch(FakeRequest(invalid_last)))
+                    self.assertEqual(inv_resp.status, 400)
+                    self.assertEqual(json.loads(inv_resp.text)["item_index"], 1)
+                    self.assertEqual(spy_has_vl.call_count, 0)
+                    self.assertEqual(spy_desc.call_count, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

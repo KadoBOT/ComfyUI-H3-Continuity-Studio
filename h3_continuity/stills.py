@@ -678,18 +678,32 @@ _BATCH_SHARED_KEYS = (
     'name', 'timeline', 'settings', 'project_id', 'timeline_node',
     'workflow', 'recipe', 'size', 'continuity',
 )
+_BATCH_FORBIDDEN_ITEM_KEYS = frozenset({
+    'name', 'timeline', 'workflow', 'settings', 'project_id', 'timeline_node',
+})
+_BATCH_OPTIONAL_OVERRIDE_KEYS = frozenset({
+    'continuity', 'size', 'recipe',
+})
 
 
 def _merge_batch_item(body, item):
+    forbidden = sorted(_BATCH_FORBIDDEN_ITEM_KEYS & item.keys())
+    if forbidden:
+        raise ValueError(
+            f"H3 batch still item cannot override shared key(s): {', '.join(forbidden)}"
+        )
     merged = {k: body[k] for k in _BATCH_SHARED_KEYS if k in body}
-    merged.update(item)
+    for k, v in item.items():
+        if k in _BATCH_OPTIONAL_OVERRIDE_KEYS and v is None:
+            continue
+        merged[k] = v
     return merged
 
 
 def _prepare_one(
     body, parsed, folder, name, *,
     document=None, manifest=_UNSET, saved_takes=_UNSET, box_index_map=None,
-    ref_catalog_rows=None, ref_doc_rows=None,
+    ref_catalog_rows=None,
 ):
     index = (
         box_index_map.get(body.get('box'))
@@ -745,11 +759,13 @@ def _prepare_one(
     body = dict(body, prompt=effective_input_prompt, _original_prompt=raw_prompt, _duration_s=duration_s)
     from . import reference_assets
     reference_assets.require_ready(doc, parsed.boxes[index].id, body, parsed=parsed, rows=ref_catalog_rows)
-    recipe = body['recipe']
+    recipe = body.get('recipe')
+    if not isinstance(recipe, dict):
+        raise ValueError('H3 still recipe must be a JSON object')
     if recipe.get('version') == 2 and recipe.get('adapter') == 'pixels':
         return _prepare_pixels(
             body, parsed, index, frame, name, reference_text, entities, folder=folder,
-            document=doc, manifest=manifest, saved_takes=saved_takes, ref_doc_rows=ref_doc_rows,
+            document=doc, manifest=manifest, saved_takes=saved_takes, ref_catalog_rows=ref_catalog_rows,
         )
     if isinstance(body.get('target'), dict) and body['target'].get('kind') == 'patch_frame':
         raise ValueError('Fix Still Frame requires a pixel image generator (such as MiniMax H3 Image Still or a connected still_image workflow).')
@@ -937,8 +953,8 @@ def prepare(body):
         return {'ok': False, 'error': str(error)}
 
 
-def prepare_batch(body):
-    """Parse shared timeline/workflow/manifest once and prepare an ordered list of still graphs."""
+def validate_batch_context(body):
+    """Validate shared and per-item batch inputs once before any VL calls or graph builds."""
     try:
         if not isinstance(body, dict):
             raise ValueError('H3 batch still request must be a JSON object')
@@ -949,26 +965,103 @@ def prepare_batch(body):
         workflow = body.get('workflow')
         if not isinstance(workflow, dict) or not isinstance(workflow.get('api'), dict):
             raise ValueError('H3 batch still request requires a workflow with an api graph')
+        top_recipe = body.get('recipe')
+        if top_recipe is not None and not isinstance(top_recipe, dict):
+            raise ValueError('H3 still recipe must be a JSON object')
         document = json.loads(body['timeline']) if body.get('timeline') else {}
         box_index_map = {box.id: i for i, box in enumerate(parsed.boxes)}
         manifest = store.load_manifest(folder) if folder and os.path.isdir(folder) else None
         saved_takes = takes.saved_takes(folder) if folder and os.path.isdir(folder) else None
         from . import reference_assets
         ref_catalog_rows = reference_assets.catalog(document, body, parsed=parsed) if items else None
-        ref_doc_rows = reference_assets.catalog(document) if items else None
     except (ValueError, OSError, TypeError, KeyError, IndexError) as error:
         return {'ok': False, 'error': str(error)}
+
+    context = int((body.get('settings') or {}).get('context_frames') or 39)
+    for idx, item in enumerate(items):
+        if not isinstance(item, dict):
+            return {'ok': False, 'error': 'H3 batch still item must be a JSON object', 'item_index': idx}
+        try:
+            item_body = _merge_batch_item(body, item)
+            index = box_index_map.get(item_body.get('box'))
+            if index is None:
+                raise ValueError('H3 still target box is missing')
+            target = item_body.get('target') or {'kind': 'first'}
+            if isinstance(target, dict) and target.get('kind') == 'last':
+                after = rules.continuing_follower(parsed, index)
+                if after is not None:
+                    raise ValueError(
+                        f"Clip {index + 1}'s Last frame is disabled because Clip {after + 1} continues it; "
+                        f"generate Clip {after + 1}'s First frame instead."
+                    )
+                if rules.is_loop_closing(parsed, index):
+                    first_idx = rules.first_clip_index(parsed)
+                    first_clip = (first_idx + 1) if first_idx is not None else 1
+                    raise ValueError(
+                        f"Clip {index + 1}'s Last frame is disabled by Loop to start (linked to Clip {first_clip}'s First frame); "
+                        f"edit Clip {first_clip}'s First frame or disable Loop to start."
+                    )
+            raw_prompt, _ = _resolve_still_prompt(item_body, parsed, index, target)
+            if not raw_prompt.strip():
+                raise ValueError('Enter a frame image prompt or a clip video prompt before generating candidates.')
+            _target_frame(parsed, index, target, context)
+            recipe = item_body.get('recipe')
+            if not isinstance(recipe, dict):
+                raise ValueError('H3 still recipe must be a JSON object')
+            if item_body.get('seed') is not None and type(item_body['seed']) is not int:
+                raise ValueError('H3 still seed binding is invalid')
+            size = item_body.get('size')
+            if size is not None and (not isinstance(size, dict) or set(size) != {'width', 'height'}):
+                raise ValueError('H3 still size needs width and height')
+        except (ValueError, OSError, TypeError, KeyError, IndexError) as error:
+            return {
+                'ok': False, 'error': str(error), 'item_index': idx,
+                'box': item.get('box'), 'target': item.get('target'),
+            }
+
+    return {
+        'ok': True,
+        'state': {
+            'parsed': parsed,
+            'folder': folder,
+            'name': name,
+            'document': document,
+            'box_index_map': box_index_map,
+            'manifest': manifest,
+            'saved_takes': saved_takes,
+            'ref_catalog_rows': ref_catalog_rows,
+        },
+    }
+
+
+def prepare_batch(body, *, state=None):
+    """Parse shared timeline/workflow/manifest once and prepare an ordered list of still graphs."""
+    if state is None:
+        validated = validate_batch_context(body)
+        if not validated['ok']:
+            return validated
+        state = validated['state']
+
+    items = body.get('items') or []
+    parsed = state['parsed']
+    folder = state['folder']
+    name = state['name']
+    document = state['document']
+    box_index_map = state['box_index_map']
+    manifest = state['manifest']
+    saved_takes = state['saved_takes']
+    ref_catalog_rows = state['ref_catalog_rows']
 
     results = []
     for idx, item in enumerate(items):
         if not isinstance(item, dict):
             return {'ok': False, 'error': 'H3 batch still item must be a JSON object', 'item_index': idx}
-        item_body = _merge_batch_item(body, item)
         try:
+            item_body = _merge_batch_item(body, item)
             res = _prepare_one(
                 item_body, parsed, folder, name,
                 document=document, manifest=manifest, saved_takes=saved_takes, box_index_map=box_index_map,
-                ref_catalog_rows=ref_catalog_rows, ref_doc_rows=ref_doc_rows,
+                ref_catalog_rows=ref_catalog_rows,
             )
         except (ValueError, OSError, TypeError, KeyError, IndexError) as error:
             return {
@@ -1465,15 +1558,22 @@ def resolve_continuity_context(body):
     return _resolve_continuity_context_one(body, parsed, folder, index)
 
 
-def resolve_continuity_contexts_batch(body):
+def resolve_continuity_contexts_batch(body, *, state=None):
     """Resolve VL continuity contexts for all eligible items in a batch using one shared timeline/manifest load."""
-    parsed, folder, _ = _sequence(body)
     items = body.get('items')
     if not isinstance(items, list):
         return []
-    box_index_map = {box.id: i for i, box in enumerate(parsed.boxes)}
-    manifest = store.load_manifest(folder) if folder and os.path.isdir(folder) else None
-    saved_takes = takes.saved_takes(folder) if folder and os.path.isdir(folder) else None
+    if state is not None:
+        parsed = state['parsed']
+        folder = state['folder']
+        box_index_map = state['box_index_map']
+        manifest = state['manifest']
+        saved_takes = state['saved_takes']
+    else:
+        parsed, folder, _ = _sequence(body)
+        box_index_map = {box.id: i for i, box in enumerate(parsed.boxes)}
+        manifest = store.load_manifest(folder) if folder and os.path.isdir(folder) else None
+        saved_takes = takes.saved_takes(folder) if folder and os.path.isdir(folder) else None
     contexts = []
     for idx, item in enumerate(items):
         if not isinstance(item, dict):
@@ -1637,16 +1737,16 @@ def composite_patch_still(
 
 def _prepare_pixels(
     body, parsed, index, frame, name, reference_text=None, entities=None, folder=None, *,
-    document=None, manifest=_UNSET, saved_takes=_UNSET, ref_doc_rows=None,
+    document=None, manifest=_UNSET, saved_takes=_UNSET, ref_catalog_rows=None,
 ):
     selection = dict(body, prompt=body['prompt'] if reference_text is None else reference_text)
     from . import reference_assets
     document = document if document is not None else json.loads(body['timeline'])
     prepared = reference_assets.references(
         document, parsed.boxes[index].id, dict(body, frame=frame),
-        entities=entities, parsed=parsed, rows=ref_doc_rows,
+        entities=entities, parsed=parsed, rows=ref_catalog_rows,
     )
-    identity = reference_assets.identity_slots(document, parsed.boxes[index].id, entities=entities, rows=ref_doc_rows)
+    identity = reference_assets.identity_slots(document, parsed.boxes[index].id, entities=entities, rows=ref_catalog_rows)
     selection['prompt'] += ' ' + ' '.join('@' + slot for slot in identity)
     refs = prepared + _pixel_references(selection, parsed, index, frame, body['workflow']['api'])
     for ref in refs:
