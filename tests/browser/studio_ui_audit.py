@@ -465,5 +465,37 @@ with sync_playwright() as p:
         page.set_viewport_size(dict(width=390, height=844))
         page.get_by_role('button', name='Clip', exact=True).click()
         capture('mobile-clip.png')
+    if not only or 'mobile' in only or 'shortcuts' in only:
+        page.set_viewport_size(dict(width=320, height=640))
+        page.evaluate('studio.openShortcutsDialog()')
+        page.wait_for_timeout(120)
+        shortcuts_320 = page.evaluate('''() => {
+            const dlg = document.querySelector('dialog.h3cx-shortcuts');
+            if (!dlg || !dlg.open) return { open: false };
+            const rect = dlg.getBoundingClientRect();
+            return {
+                open: true,
+                scrollWidth: dlg.scrollWidth,
+                clientWidth: dlg.clientWidth,
+                rectWidth: Math.round(rect.width * 10) / 10,
+                rectRight: Math.round(rect.right * 10) / 10,
+            };
+        }''')
+        assert shortcuts_320.get('open'), f"Expected dialog.h3cx-shortcuts to open at 320x640: {shortcuts_320}"
+        assert shortcuts_320['scrollWidth'] <= shortcuts_320['clientWidth'], (
+            f"dialog.h3cx-shortcuts horizontal overflow at 320x640: {shortcuts_320}"
+        )
+        assert shortcuts_320['rectRight'] <= 321, f"dialog.h3cx-shortcuts exceeds 320px viewport: {shortcuts_320}"
+        page.set_viewport_size(dict(width=1280, height=800))
+        page.wait_for_timeout(120)
+        shortcuts_1280 = page.evaluate('''() => {
+            const grid = document.querySelector('dialog.h3cx-shortcuts .h3cx-shortcuts-grid');
+            if (!grid) return { cols: 0 };
+            const cols = getComputedStyle(grid).gridTemplateColumns.trim().split(/\\s+/).filter(Boolean).length;
+            return { cols };
+        }''')
+        assert shortcuts_1280['cols'] >= 2, f"Expected multi-column shortcuts grid at 1280x800, got {shortcuts_1280}"
+        page.evaluate('studio.closeShortcutsDialog()')
+        page.wait_for_timeout(80)
     print(json.dumps(dict(captures=len(list(OUT.glob('*.png'))), overflow=overflow, page_errors=errors, a11y=a11y_report), indent=1))
     browser.close()
