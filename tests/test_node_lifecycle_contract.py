@@ -366,7 +366,22 @@ def _install_comfy_stubs_if_needed() -> None:
 
 EXPECTED_DEPRECATED = frozenset({"H3C_Sequence", "H3C_Continue", "H3C_Story"})
 LINKED_ONLY_OR_SHIM = frozenset({"H3C_Story"})
+RUNTIME_ONLY_DEFAULTS = frozenset({"H3C_ChunkMediaSource"})
 SCALAR_WIDGET_KINDS = frozenset({"INT", "FLOAT", "COMBO"})
+
+
+def _schema_defaults(schema) -> dict:
+    """Build a kwargs dict of static schema defaults for both _Port stubs and real comfy_api.latest.io inputs."""
+    defaults = {}
+    for inp in schema.inputs:
+        default = getattr(inp, "default", None)
+        if default is not None:
+            defaults[inp.id] = default
+        else:
+            options = getattr(inp, "options", None)
+            if isinstance(options, (list, tuple)) and options:
+                defaults[inp.id] = options[0]
+    return defaults
 
 
 def _schema_input_kind(inp) -> str | None:
@@ -424,6 +439,10 @@ class SharedValidationHelperTest(unittest.TestCase):
         self.assertIsNone(validation.validate_segment_range(1, 0))
         self.assertIsNone(validation.validate_segment_range(2, 5))
         self.assertIsNotNone(validation.validate_segment_range(5, 2))
+        choose_stub = mock.Mock(side_effect=lambda component, name: name if name == "ok.safetensors" else (_ for _ in ()).throw(ValueError("missing")))
+        self.assertIsNone(validation.validate_model_file("(none installed)", choose_stub, "vae", allow_placeholders=("(none installed)",)))
+        self.assertIsNotNone(validation.validate_model_file("unknown.safetensors", choose_stub, "vae", allow_placeholders=("(none installed)",)))
+        self.assertIsNotNone(validation.validate_model_file("   ", choose_stub, "vae", allow_placeholders=("(none installed)",)))
 
 
 class NodeLifecycleContractTest(unittest.TestCase):
@@ -543,6 +562,43 @@ class NodeLifecycleContractTest(unittest.TestCase):
                     f"{name}.validate_inputs is missing INT/FLOAT/COMBO schema parameters: {missing}",
                 )
 
+    def test_all_lazy_valid_nodes_pass_validate_inputs_with_schema_defaults(self):
+        self.assertTrue(RUNTIME_ONLY_DEFAULTS.issubset(self.by_name))
+        with mock.patch("folder_paths.get_filename_list", lambda folder: []):
+            for node_cls in self.node_classes:
+                name = node_cls.__name__
+                if name in LINKED_ONLY_OR_SHIM:
+                    continue
+                schema = node_cls.define_schema()
+                defaults = _schema_defaults(schema)
+                with self.subTest(node=name, state="defaults"):
+                    if name in RUNTIME_ONLY_DEFAULTS:
+                        self._assert_invalid(node_cls, **defaults)
+                    else:
+                        self._assert_valid(node_cls, **defaults)
+
+        # Explicitly verify both still nodes with MISSING placeholders and with installed models.
+        still_cases = (
+            (ph3_image_nodes.H3C_PH3ImageStill, ph3_image_nodes.MISSING, PH3_FILES),
+            (minimax_image_nodes.H3C_MiniMaxH3ImageStill, minimax_image_nodes.MISSING, MINIMAX_FILES),
+        )
+        for node_cls, missing_placeholder, installed_files in still_cases:
+            with self.subTest(node=node_cls.__name__, state="missing_models"):
+                with mock.patch("folder_paths.get_filename_list", lambda folder: []):
+                    defaults = _schema_defaults(node_cls.define_schema())
+                    self.assertEqual(defaults["prompt"], "")
+                    for key in ("diffusion_model", "text_encoder", "vae"):
+                        self.assertEqual(defaults[key], missing_placeholder)
+                    self._assert_valid(node_cls, **defaults)
+
+            with self.subTest(node=node_cls.__name__, state="installed_models"):
+                with mock.patch("folder_paths.get_filename_list", lambda folder, files=installed_files: files.get(folder, [])):
+                    defaults = _schema_defaults(node_cls.define_schema())
+                    self.assertEqual(defaults["prompt"], "")
+                    for key in ("diffusion_model", "text_encoder", "vae"):
+                        self.assertNotEqual(defaults[key], missing_placeholder)
+                    self._assert_valid(node_cls, **defaults)
+
     def _assert_valid(self, node_cls, **kwargs):
         result = node_cls.validate_inputs(**kwargs)
         self.assertIs(result, True, f"{node_cls.__name__}.validate_inputs({kwargs}) expected True, got {result!r}")
@@ -566,13 +622,52 @@ class NodeLifecycleContractTest(unittest.TestCase):
                 prompt_enhancer="off",
             )
             self._assert_valid(minimax_image_nodes.H3C_MiniMaxH3ImageStill, **valid)
+            self._assert_valid(minimax_image_nodes.H3C_MiniMaxH3ImageStill, **{**valid, "prompt": ""})
+            self._assert_valid(minimax_image_nodes.H3C_MiniMaxH3ImageStill, **{**valid, "prompt": "   "})
+            self._assert_valid(
+                minimax_image_nodes.H3C_MiniMaxH3ImageStill,
+                **{
+                    **valid,
+                    "diffusion_model": minimax_image_nodes.MISSING,
+                    "text_encoder": minimax_image_nodes.MISSING,
+                    "vae": minimax_image_nodes.MISSING,
+                    "prompt": "",
+                },
+            )
             self._assert_valid(minimax_image_nodes.H3C_MiniMaxH3ImageStill, **{**valid, "prompt_enhancer": "auto"})
             self._assert_valid(minimax_image_nodes.H3C_MiniMaxH3ImageStill, **{**valid, "width": 1000, "height": 500, "megapixels": 4.0})
             self._assert_invalid(minimax_image_nodes.H3C_MiniMaxH3ImageStill, **{**valid, "diffusion_model": "missing.safetensors"})
             self._assert_invalid(minimax_image_nodes.H3C_MiniMaxH3ImageStill, **{**valid, "width": 1000})
-            self._assert_invalid(minimax_image_nodes.H3C_MiniMaxH3ImageStill, **{**valid, "prompt": "   "})
+            self._assert_invalid(minimax_image_nodes.H3C_MiniMaxH3ImageStill, **{**valid, "prompt": 123})
             self._assert_invalid(minimax_image_nodes.H3C_MiniMaxH3ImageStill, **{**valid, "megapixels": -1.0})
             self._assert_invalid(minimax_image_nodes.H3C_MiniMaxH3ImageStill, **{**valid, "prompt_enhancer": "missing_qwen.safetensors"})
+
+            # Direct execute() still rejects empty/whitespace prompts and MISSING models before building a graph.
+            with mock.patch("nodes.NODE_CLASS_MAPPINGS", {"MiniMaxH3ImageConditioning": object}), \
+                 mock.patch.object(minimax_image_nodes, "GraphBuilder", side_effect=AssertionError("must not build graph")):
+                for bad_prompt in ("", "   "):
+                    with self.assertRaisesRegex(ValueError, "MiniMax H3 Image needs a prompt"):
+                        minimax_image_nodes.H3C_MiniMaxH3ImageStill.execute(
+                            diffusion_model=valid["diffusion_model"],
+                            text_encoder=valid["text_encoder"],
+                            vae=valid["vae"],
+                            prompt=bad_prompt,
+                            instruction="",
+                            seed=42,
+                            width=2048,
+                            height=2048,
+                        )
+                with self.assertRaisesRegex(ValueError, "is not installed"):
+                    minimax_image_nodes.H3C_MiniMaxH3ImageStill.execute(
+                        diffusion_model=minimax_image_nodes.MISSING,
+                        text_encoder=valid["text_encoder"],
+                        vae=valid["vae"],
+                        prompt="A sunlit studio.",
+                        instruction="",
+                        seed=42,
+                        width=2048,
+                        height=2048,
+                    )
 
         self._assert_valid(minimax_image_nodes.H3C_MiniMaxPromptCaption, text='{"expanded_caption": "ok"}')
         self._assert_invalid(minimax_image_nodes.H3C_MiniMaxPromptCaption, text="   ")
@@ -591,15 +686,54 @@ class NodeLifecycleContractTest(unittest.TestCase):
                 studio_resolution="8 MP",
             )
             self._assert_valid(ph3_image_nodes.H3C_PH3ImageStill, **valid)
+            self._assert_valid(ph3_image_nodes.H3C_PH3ImageStill, **{**valid, "prompt": ""})
+            self._assert_valid(ph3_image_nodes.H3C_PH3ImageStill, **{**valid, "prompt": "   "})
+            self._assert_valid(
+                ph3_image_nodes.H3C_PH3ImageStill,
+                **{
+                    **valid,
+                    "diffusion_model": ph3_image_nodes.MISSING,
+                    "text_encoder": ph3_image_nodes.MISSING,
+                    "vae": ph3_image_nodes.MISSING,
+                    "prompt": "",
+                },
+            )
             self._assert_invalid(ph3_image_nodes.H3C_PH3ImageStill, **{**valid, "vae": "wrong_vae.safetensors"})
             self._assert_invalid(ph3_image_nodes.H3C_PH3ImageStill, **{**valid, "height": 1000})
-            self._assert_invalid(ph3_image_nodes.H3C_PH3ImageStill, **{**valid, "prompt": ""})
+            self._assert_invalid(ph3_image_nodes.H3C_PH3ImageStill, **{**valid, "prompt": 123})
             self._assert_invalid(ph3_image_nodes.H3C_PH3ImageStill, **{**valid, "prompt_upsampler": "missing.safetensors"})
             self._assert_invalid(ph3_image_nodes.H3C_PH3ImageStill, **{**valid, "studio_resolution": "99 MP"})
             self._assert_invalid(
                 ph3_image_nodes.H3C_PH3ImageStill,
                 **{**valid, "prompt_upsampler": PH3_FILES["text_encoders"][1], "images": {"image_1": object()}},
             )
+
+            # Direct execute() still rejects empty/whitespace prompts and MISSING models before building a graph.
+            with mock.patch("nodes.NODE_CLASS_MAPPINGS", {"PH3ImageConditioning": object, "MiniMaxH3SigmaShift": object}), \
+                 mock.patch.object(ph3_image_nodes, "build", side_effect=AssertionError("must not build graph")):
+                for bad_prompt in ("", "   "):
+                    with self.assertRaisesRegex(ValueError, "P-H3-Image needs a prompt"):
+                        ph3_image_nodes.H3C_PH3ImageStill.execute(
+                            diffusion_model=valid["diffusion_model"],
+                            text_encoder=valid["text_encoder"],
+                            vae=valid["vae"],
+                            prompt=bad_prompt,
+                            instruction="",
+                            seed=1,
+                            width=3872,
+                            height=2176,
+                        )
+                with self.assertRaisesRegex(ValueError, "P-H3-Image diffusion model is missing"):
+                    ph3_image_nodes.H3C_PH3ImageStill.execute(
+                        diffusion_model=ph3_image_nodes.MISSING,
+                        text_encoder=valid["text_encoder"],
+                        vae=valid["vae"],
+                        prompt="A quiet street.",
+                        instruction="",
+                        seed=1,
+                        width=3872,
+                        height=2176,
+                    )
 
         self._assert_valid(ph3_image_nodes.H3C_PH3StillSize, width=1024, height=576, resolution="8 MP")
         self._assert_invalid(ph3_image_nodes.H3C_PH3StillSize, width=1000, height=576, resolution="8 MP")
