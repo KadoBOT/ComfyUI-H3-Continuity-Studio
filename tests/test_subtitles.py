@@ -695,6 +695,8 @@ class CaptionBurnInRenderTest(unittest.TestCase):
             ],
             disabled_refs=set(),
             reference_replacements={},
+            pictures=[],
+            voice_clips=[],
             dialogue={
                 "version": 1,
                 "cues": [
@@ -814,6 +816,8 @@ class CaptionBurnInRenderTest(unittest.TestCase):
             ],
             disabled_refs=set(),
             reference_replacements={},
+            pictures=[],
+            voice_clips=[],
             dialogue={
                 "version": 1,
                 "cues": [
@@ -879,6 +883,8 @@ class CaptionBurnInRenderTest(unittest.TestCase):
             ],
             disabled_refs=set(),
             reference_replacements={},
+            pictures=[],
+            voice_clips=[],
             dialogue={
                 "version": 1,
                 "cues": [
@@ -920,6 +926,255 @@ class CaptionBurnInRenderTest(unittest.TestCase):
         spec_unrendered = subtitles.attach_subtitle_digest(spec, timeline, active_bridges=set())
         spec_rendered = subtitles.attach_subtitle_digest(spec, timeline, active_bridges={"b2"})
         self.assertNotEqual(spec_unrendered["subtitle_digest"], spec_rendered["subtitle_digest"])
+
+    def test_trimmed_box_windows_and_multitrack_cutaway_without_insert_bridge(self):
+        from h3_continuity import subtitles
+
+        rec_file = {"type": "input", "subfolder": "", "filename": "trim_no_bridge.wav"}
+        # Legacy mode (no tracks, no insert bridge):
+        # b1 has played=96f (4.0s), trim_in=24f (1.0s), trim_out=72f (3.0s) => visible 48f (2.0s) at output [0.0, 2.0).
+        # Source 0.0..4.0 is locked to b1 starting at offset 0.0:
+        # - head cue [0.25, 0.75) is trimmed off by trim_in=1.0s -> must NOT leak
+        # - visible cue [1.5, 2.0) is 0.5s into visible b1 -> output [0.5, 1.0) (NOT shifted to [1.5, 2.0))
+        # - tail cue [3.25, 3.75) is trimmed off by trim_out=3.0s -> must NOT leak
+        legacy_tl = SimpleNamespace(
+            tracks=None,
+            placements=None,
+            boxes=[SimpleNamespace(id="b1", frames=96)],
+            trim_in=[24],
+            trim_out=[72],
+            all_bridges=[],
+            bridges=[],
+            overlap_switches=[],
+            audio_clips=[
+                {
+                    "slot": "audio1",
+                    "file": rec_file,
+                    "start": 0.0,
+                    "source_start": 0.0,
+                    "duration": 4.0,
+                    "box_windows": {
+                        "version": 1,
+                        "source": rec_file,
+                        "placement": {"start": 0.0, "source_start": 0.0, "duration": 4.0},
+                        "by_box": {
+                            "b1": {"offset": 0.0, "source_start": 0.0, "duration": 4.0},
+                        },
+                    },
+                }
+            ],
+            disabled_refs=set(),
+            reference_replacements={},
+            pictures=[],
+            voice_clips=[],
+            dialogue={
+                "version": 1,
+                "cues": [
+                    {
+                        "id": "d_head",
+                        "recording": {"slot": "audio1", "file": rec_file},
+                        "start": 0.25,
+                        "end": 0.75,
+                        "text": "Trimmed head",
+                        "speaker": "",
+                        "portrayal": "on_screen",
+                    },
+                    {
+                        "id": "d_vis",
+                        "recording": {"slot": "audio1", "file": rec_file},
+                        "start": 1.5,
+                        "end": 2.0,
+                        "text": "Visible middle",
+                        "speaker": "",
+                        "portrayal": "on_screen",
+                    },
+                    {
+                        "id": "d_tail",
+                        "recording": {"slot": "audio1", "file": rec_file},
+                        "start": 3.25,
+                        "end": 3.75,
+                        "text": "Trimmed tail",
+                        "speaker": "",
+                        "portrayal": "on_screen",
+                    },
+                ],
+                "observed": [],
+            },
+            timed_text={
+                "enabled": True,
+                "sync_audio": True,
+                "audio_slot": "audio1",
+                "cues": [
+                    {"id": "t_head", "start": 0.25, "end": 0.75, "text": "Trimmed head text"},
+                    {"id": "t_vis", "start": 1.5, "end": 2.0, "text": "Visible middle text"},
+                    {"id": "t_tail", "start": 3.25, "end": 3.75, "text": "Trimmed tail text"},
+                ],
+            },
+            text_lanes=[],
+        )
+
+        cues = subtitles.collect_cues(legacy_tl, source="both")
+        by_id = {c["id"]: c for c in cues}
+        self.assertEqual(set(by_id.keys()), {"d_vis", "t_vis"})
+        self.assertEqual((by_id["d_vis"]["start_ms"], by_id["d_vis"]["end_ms"]), (500, 1000))
+        self.assertEqual((by_id["t_vis"]["start_ms"], by_id["t_vis"]["end_ms"]), (500, 1000))
+
+        # Disabled audio slot must be honored in timed_text on_output branch too.
+        legacy_tl.disabled_refs = {"audio1"}
+        self.assertEqual(subtitles.collect_cues(legacy_tl, source="both"), [])
+
+        # Multi-track cutaway WITHOUT any insert bridge:
+        # V1: b1 [0, 96) (4.0s) with box_windows audio covering 0.0..4.0.
+        # V2 (top track): b2 [24, 48) (1.0s cutaway occluding b1 from 1.0..2.0s).
+        # Cue inside [1.25, 1.75) on b1 is occluded by V2 and must NOT leak; cue [2.5, 3.0) survives at 2.5..3.0s.
+        cutaway_tl = SimpleNamespace(
+            tracks=[
+                {"id": "v1", "type": "video", "name": "V1"},
+                {"id": "v2", "type": "video", "name": "V2"},
+            ],
+            placements={
+                "b1": {"id": "b1", "track": "v1", "start": 0, "end": 96},
+                "b2": {"id": "b2", "track": "v2", "start": 24, "end": 48},
+            },
+            boxes=[
+                SimpleNamespace(id="b1", frames=96),
+                SimpleNamespace(id="b2", frames=24),
+            ],
+            trim_in=[0, 0],
+            trim_out=[None, None],
+            all_bridges=[],
+            bridges=[],
+            overlap_switches=[],
+            audio_clips=[
+                {
+                    "slot": "audio1",
+                    "file": rec_file,
+                    "start": 0.0,
+                    "source_start": 0.0,
+                    "duration": 4.0,
+                    "box_windows": {
+                        "version": 1,
+                        "source": rec_file,
+                        "placement": {"start": 0.0, "source_start": 0.0, "duration": 4.0},
+                        "by_box": {
+                            "b1": {"offset": 0.0, "source_start": 0.0, "duration": 4.0},
+                        },
+                    },
+                }
+            ],
+            disabled_refs=set(),
+            reference_replacements={},
+            pictures=[],
+            voice_clips=[],
+            dialogue={
+                "version": 1,
+                "cues": [
+                    {
+                        "id": "d_occluded",
+                        "recording": {"slot": "audio1", "file": rec_file},
+                        "start": 1.25,
+                        "end": 1.75,
+                        "text": "Occluded by V2",
+                        "speaker": "",
+                        "portrayal": "on_screen",
+                    },
+                    {
+                        "id": "d_after",
+                        "recording": {"slot": "audio1", "file": rec_file},
+                        "start": 2.5,
+                        "end": 3.0,
+                        "text": "After V2 cutaway",
+                        "speaker": "",
+                        "portrayal": "on_screen",
+                    },
+                ],
+                "observed": [],
+            },
+            timed_text={
+                "enabled": True,
+                "sync_audio": True,
+                "audio_slot": "audio1",
+                "cues": [
+                    {"id": "t_occluded", "start": 1.25, "end": 1.75, "text": "Occluded text"},
+                    {"id": "t_after", "start": 2.5, "end": 3.0, "text": "After cutaway text"},
+                ],
+            },
+            text_lanes=[],
+        )
+        cutaway_cues = subtitles.collect_cues(cutaway_tl, source="both")
+        cutaway_by_id = {c["id"]: c for c in cutaway_cues}
+        self.assertEqual(set(cutaway_by_id.keys()), {"d_after", "t_after"})
+        self.assertEqual((cutaway_by_id["d_after"]["start_ms"], cutaway_by_id["d_after"]["end_ms"]), (2500, 3000))
+        self.assertEqual((cutaway_by_id["t_after"]["start_ms"], cutaway_by_id["t_after"]["end_ms"]), (2500, 3000))
+
+    def test_track_mode_range_export_with_unrendered_insert_bridge_before_in_frame(self):
+        from h3_continuity import subtitles
+
+        rec_file = {"type": "input", "subfolder": "", "filename": "track_range.wav"}
+        # Track mode: b1 [0, 48) (2.0s), unrendered insert bridge 24f (1.0s) before b2, b2 [48, 96) (2.0s).
+        # tracks.output_spans allocates output frames [0, 48) for b1, [48, 72) for bridge, [72, 120) for b2
+        # regardless of active_bridges (matching track_output.py and _range_scope()).
+        timeline = SimpleNamespace(
+            tracks=[{"id": "v1", "type": "video", "name": "V1"}],
+            placements={
+                "b1": {"id": "b1", "track": "v1", "start": 0, "end": 48},
+                "b2": {"id": "b2", "track": "v1", "start": 48, "end": 96},
+            },
+            boxes=[
+                SimpleNamespace(id="b1", frames=48),
+                SimpleNamespace(id="b2", frames=48),
+            ],
+            trim_in=[0, 0],
+            trim_out=[None, None],
+            all_bridges=[{"before": "b2", "mode": "insert", "frames": 24, "bypass": False}],
+            bridges=[{"before": "b2", "mode": "insert", "frames": 24, "bypass": False}],
+            overlap_switches=[],
+            audio_clips=[
+                {
+                    "slot": "audio1",
+                    "file": rec_file,
+                    "start": 0.0,
+                    "source_start": 0.0,
+                    "duration": 4.0,
+                    "through_bridges": False,
+                }
+            ],
+            disabled_refs=set(),
+            reference_replacements={},
+            pictures=[],
+            voice_clips=[],
+            dialogue={
+                "version": 1,
+                "cues": [
+                    {
+                        "id": "d_b2",
+                        "recording": {"slot": "audio1", "file": rec_file},
+                        "start": 2.5,
+                        "end": 3.0,
+                        "text": "Dialogue on b2",
+                        "speaker": "",
+                        "portrayal": "on_screen",
+                    }
+                ],
+                "observed": [],
+            },
+            timed_text=None,
+            text_lanes=[],
+        )
+
+        # Even with active_bridges=set() (bridge unrendered), track mode allocates [48, 72) for the bridge,
+        # so d_b2 sits at output [3.5, 4.0) (frames 84..96).
+        # Exporting range [in_frame=72, out_frame=120) (output [3.0, 5.0)) zero-shifts d_b2 to [0.5, 1.0).
+        cues = subtitles.collect_cues(
+            timeline,
+            source="dialogue",
+            in_frame=72,
+            out_frame=120,
+            active_bridges=set(),
+        )
+        self.assertEqual(len(cues), 1)
+        self.assertEqual(cues[0]["id"], "d_b2")
+        self.assertEqual((cues[0]["start_ms"], cues[0]["end_ms"]), (500, 1000))
 
 
 if __name__ == "__main__":

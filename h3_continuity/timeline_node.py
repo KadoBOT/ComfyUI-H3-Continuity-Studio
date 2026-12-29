@@ -548,7 +548,10 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
             status["video_export"] = video_export
         from . import delivery as _delivery, subtitles as _subtitles
         status["delivery_capabilities"] = _delivery.probe_capabilities()
-        status["subtitle_cues"] = _subtitles.count_cues(parsed)
+        status["subtitle_cues"] = _subtitles.count_cues(
+            parsed,
+            active_bridges={e["box"] for e in spliced if isinstance(e, dict) and e.get("box")},
+        )
         delivery_rec = manifest.get("track_delivery" if track_mode else "delivery_video")
         delivery_state = continuity.full_video_state(folder, "delivery")
         if track_mode and not delivery_state.get("building"):

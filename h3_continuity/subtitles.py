@@ -329,22 +329,14 @@ def _box_placements(timeline: Any) -> list[dict[str, Any]]:
 
 def _output_spans(timeline: Any, *, active_bridges: Any = None) -> list[dict[str, Any]]:
     """Compute output spans mapping Timeline frames to output video frames (including active inserted bridges)."""
-    active_set = set(active_bridges) if active_bridges is not None else None
     if getattr(timeline, "tracks", None) is not None and getattr(timeline, "placements", None):
-        doc = tracks.document(timeline)
-        if active_set is not None:
-            doc = dict(
-                doc,
-                bridges=[
-                    b for b in (doc.get("bridges") or ())
-                    if b.get("before") in active_set
-                ],
-            )
-        return tracks.output_spans(doc)
+        return tracks.output_spans(tracks.document(timeline))
 
+    active_set = set(active_bridges) if active_bridges is not None else None
     box_spans = _box_placements(timeline)
     if not box_spans:
         return []
+    end = max((p["end"] for p in box_spans), default=0)
     bridges = getattr(timeline, "all_bridges", None)
     if bridges is None:
         bridges = getattr(timeline, "bridges", None) or ()
@@ -363,7 +355,11 @@ def _output_spans(timeline: Any, *, active_bridges: Any = None) -> list[dict[str
         key=lambda item: item["at"],
     )
     if not events:
-        return []
+        return (
+            [{"start": 0, "end": end, "outputStart": 0, "outputEnd": end, "bridgeId": None}]
+            if end > 0
+            else []
+        )
     result: list[dict[str, Any]] = []
     frame = 0
     output = 0
@@ -545,6 +541,7 @@ def _collect_timed_text_attachment(
     spans: list[dict[str, Any]] | None = None,
     parts: list[dict[str, Any]] | None = None,
     audio_boxes: list[dict[str, Any]] | None = None,
+    disabled_refs: Any = None,
 ) -> list[dict[str, Any]]:
     if not isinstance(attachment, dict) or not attachment.get("enabled"):
         return []
@@ -552,20 +549,25 @@ def _collect_timed_text_attachment(
     if not effective.get("resolved"):
         return []
     has_inserted = bool(spans and any(s.get("bridgeId") for s in spans))
+    disabled_set = set(disabled_refs or ())
     synced_clip = None
     if attachment.get("sync_audio"):
-        synced_clip = next(
-            (clip for clip in (audio_clips or ()) if isinstance(clip, dict) and clip.get("slot") == attachment.get("audio_slot")),
-            None,
-        )
+        slot = attachment.get("audio_slot")
+        if slot not in disabled_set:
+            synced_clip = next(
+                (clip for clip in (audio_clips or ()) if isinstance(clip, dict) and clip.get("slot") == slot),
+                None,
+            )
     already_on_output = False
     windows = None
     if (
-        has_inserted
-        and synced_clip is not None
+        synced_clip is not None
         and parts is not None
         and audio_boxes is not None
-        and ("box_windows" in synced_clip or synced_clip.get("through_bridges") is True)
+        and (
+            "box_windows" in synced_clip
+            or (has_inserted and synced_clip.get("through_bridges") is True)
+        )
     ):
         resolved = audio_windows.resolve(synced_clip, audio_boxes)
         windows = audio_windows.coalesce(audio_windows.on_output(synced_clip, resolved, parts))
@@ -658,11 +660,6 @@ def _projected_dialogue(
     active_bridges: Any = None,
 ) -> list[dict[str, Any]]:
     has_inserted = bool(spans and any(s.get("bridgeId") for s in spans))
-    if not has_inserted and active_bridges is None:
-        try:
-            return dialogue.projected(timeline)
-        except ImportError:
-            pass
     result: list[dict[str, Any]] = []
     for cue in dialogue.cues(timeline):
         state, clip = _dialogue_binding(cue, timeline)
@@ -684,7 +681,10 @@ def _projected_dialogue(
             "box_windows" in clip or clip.get("through_bridges") is True
         ):
             resolved = audio_windows.resolve(clip, audio_boxes)
-            if has_inserted and parts is not None:
+            if parts is not None and (
+                "box_windows" in clip
+                or (has_inserted and clip.get("through_bridges") is True)
+            ):
                 out_windows = audio_windows.coalesce(audio_windows.on_output(clip, resolved, parts))
             else:
                 out_windows = audio_windows.coalesce(resolved)
@@ -769,8 +769,7 @@ def collect_cues(
     in_f, out_f = _parse_range(in_frame, out_frame)
     box_placements = _box_placements(timeline)
     spans = _output_spans(timeline, active_bridges=active_bridges)
-    has_inserted = any(s.get("bridgeId") for s in spans)
-    parts = _output_parts(timeline, box_placements, spans) if has_inserted else None
+    parts = _output_parts(timeline, box_placements, spans) if (box_placements and spans) else None
     audio_boxes = _audio_box_spans_from_spans(box_placements, spans) if box_placements else None
     raw: list[dict[str, Any]] = []
 
@@ -809,6 +808,7 @@ def collect_cues(
             active_bridges=active_bridges,
         )
         audio_clips = getattr(timeline, "audio_clips", None) or ()
+        disabled_refs = getattr(timeline, "disabled_refs", None)
         text_lanes = getattr(timeline, "text_lanes", None) or ()
         if text_lanes:
             for lane in text_lanes:
@@ -823,6 +823,7 @@ def collect_cues(
                             spans=spans,
                             parts=parts,
                             audio_boxes=audio_boxes,
+                            disabled_refs=disabled_refs,
                         )
                     )
         else:
@@ -834,6 +835,7 @@ def collect_cues(
                     spans=spans,
                     parts=parts,
                     audio_boxes=audio_boxes,
+                    disabled_refs=disabled_refs,
                 )
             )
 
