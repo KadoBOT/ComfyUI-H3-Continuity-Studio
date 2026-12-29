@@ -392,6 +392,79 @@ def _spatial_mask_stamp(spatial_mask: dict | None):
     ]
 
 
+def patch_raw_latent_eligible(
+    patch: dict | None,
+    start_frame: int,
+    end_frame: int,
+    *,
+    allowed_kinds: tuple[str, ...] = ("ai_chunk", "keyframe_chunk"),
+    allowed_audio_modes: tuple[str, ...] | None = None,
+) -> bool:
+    """Return True when raw patch latents may safely substitute for composited frames across `[start_frame, end_frame)`.
+
+    Rejects any patch with an active `spatial_mask`, an overlapping temporal fade, unsupported kind/audio_mode,
+    or incomplete coverage of the requested frame span.
+    """
+    if not isinstance(patch, dict):
+        return False
+    if patch.get("kind") not in allowed_kinds:
+        return False
+    if patch.get("spatial_mask") is not None:
+        return False
+    if allowed_audio_modes is not None and normalize_audio_mode(patch.get("audio_mode")) not in allowed_audio_modes:
+        return False
+    in_frame = patch.get("in_frame")
+    out_frame = patch.get("out_frame")
+    if in_frame is None or out_frame is None:
+        return False
+    start_f = int(start_frame)
+    end_f = int(end_frame)
+    if end_f <= start_f:
+        return False
+    in_f = int(in_frame)
+    out_f = int(out_frame)
+    if in_f > start_f or out_f < end_f:
+        return False
+    fade_in = int(patch.get("fade_in") or 0)
+    fade_out = int(patch.get("fade_out") or 0)
+    if fade_in < 0 or fade_out < 0:
+        return False
+    if fade_in > 0 and in_f + fade_in > start_f:
+        return False
+    if fade_out > 0 and out_f - fade_out < end_f:
+        return False
+    return True
+
+
+def patch_digest_record(
+    patch: dict,
+    patch_entry: dict | None = None,
+    *,
+    bound_keys: tuple[str, str] = ("in_frame", "out_frame"),
+    include_source_take: bool = True,
+) -> dict:
+    """Build a normalized digest entry for `patch`, attaching `spatial_mask` only when set to preserve
+    digest backward compatibility for unmasked patches."""
+    in_key, out_key = bound_keys
+    record = {
+        "id": patch.get("id"),
+        "kind": patch.get("kind"),
+        in_key: patch["in_frame"],
+        out_key: patch["out_frame"],
+        "fade_in": int(patch.get("fade_in") or 0),
+        "fade_out": int(patch.get("fade_out") or 0),
+        "audio_mode": normalize_audio_mode(patch.get("audio_mode")),
+        "gain_db": patch.get("gain_db"),
+        "created": (patch_entry or {}).get("created"),
+    }
+    if include_source_take:
+        record["source_take"] = patch.get("source_take")
+    spatial_mask = patch.get("spatial_mask")
+    if spatial_mask is not None:
+        record["spatial_mask"] = _spatial_mask_stamp(spatial_mask)
+    return record
+
+
 def _affine_mask_coefficients(
     width: int,
     height: int,
