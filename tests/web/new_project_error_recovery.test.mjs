@@ -256,8 +256,10 @@ test('showProjectError formats raw errors and offers a Close button that keeps S
   assert.doesNotMatch(alertEl.textContent, /Queue lookup|HTTP|503/i);
   assert.match(alertEl.textContent, /temporarily unavailable|busy/i);
 
-  const closeBtn = findAll(dialog, (n) => n.tagName === 'BUTTON')[0];
-  assert.equal(closeBtn.textContent, 'Close');
+  const buttons = findAll(dialog, (n) => n.tagName === 'BUTTON');
+  assert.ok(!buttons.some((b) => /Back to graph/i.test(b.textContent)), 'showProjectError must not offer Back to graph');
+  const closeBtn = buttons.find((b) => b.textContent === 'Close');
+  assert.ok(closeBtn, 'showProjectError must offer a Close button');
   closeBtn.click();
 
   assert.equal(studio.projectErrorDialog, null);
