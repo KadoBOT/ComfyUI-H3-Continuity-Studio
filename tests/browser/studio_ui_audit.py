@@ -466,34 +466,126 @@ with sync_playwright() as p:
         page.get_by_role('button', name='Clip', exact=True).click()
         capture('mobile-clip.png')
     if not only or 'mobile' in only or 'shortcuts' in only:
+        def inspect_shortcuts(scroll_top=0):
+            return page.evaluate('''(scrollTop) => {
+                const dlg = document.querySelector('dialog.h3cx-shortcuts');
+                if (!dlg || !dlg.open) return { open: false };
+                const header = dlg.querySelector('.h3cx-shortcuts-header');
+                const body = dlg.querySelector('.h3cx-shortcuts-body');
+                const grid = dlg.querySelector('.h3cx-shortcuts-grid');
+                if (!header || !body || !grid) return { open: true, missingStructure: true };
+                body.scrollTop = scrollTop;
+                const rect = dlg.getBoundingClientRect();
+                const headerRect = header.getBoundingClientRect();
+                const bodyRect = body.getBoundingClientRect();
+                const rows = [...dlg.querySelectorAll('.h3cx-shortcuts-row')];
+                let clippedRows = 0;
+                const orphanRows = [];
+                const splitCombos = [];
+                for (const row of rows) {
+                    const rr = row.getBoundingClientRect();
+                    if (rr.bottom > bodyRect.bottom + 1 || rr.top < bodyRect.top - 1) clippedRows += 1;
+                    const dt = row.querySelector('.h3cx-shortcuts-keys');
+                    const dd = row.querySelector('.h3cx-shortcuts-desc');
+                    if (dt && dd && window.innerWidth > 480) {
+                        const dtr = dt.getBoundingClientRect();
+                        const ddr = dd.getBoundingClientRect();
+                        if (ddr.top >= dtr.bottom - 1) {
+                            orphanRows.push(dd.innerText.trim());
+                        }
+                    }
+                    for (const combo of row.querySelectorAll('.h3cx-shortcuts-combo')) {
+                        const kbds = [...combo.querySelectorAll('kbd')];
+                        if (kbds.length > 1) {
+                            const tops = kbds.map(k => Math.round(k.getBoundingClientRect().top));
+                            if (Math.max(...tops) - Math.min(...tops) > 4) {
+                                splitCombos.push(combo.innerText.trim());
+                            }
+                        }
+                    }
+                }
+                const cols = getComputedStyle(grid).gridTemplateColumns.trim().split(/\\s+/).filter(Boolean).length;
+                return {
+                    open: true,
+                    scrollWidth: dlg.scrollWidth,
+                    clientWidth: dlg.clientWidth,
+                    bodyScrollWidth: body.scrollWidth,
+                    bodyClientWidth: body.clientWidth,
+                    bodyScrollHeight: body.scrollHeight,
+                    bodyClientHeight: body.clientHeight,
+                    bodyScrollTop: Math.round(body.scrollTop),
+                    rectWidth: Math.round(rect.width * 10) / 10,
+                    rectRight: Math.round(rect.right * 10) / 10,
+                    headerTop: Math.round(headerRect.top * 10) / 10,
+                    headerBottom: Math.round(headerRect.bottom * 10) / 10,
+                    cols,
+                    clippedRows,
+                    orphanRows,
+                    splitCombos,
+                };
+            }''', scroll_top)
+
         page.set_viewport_size(dict(width=320, height=640))
-        page.evaluate('studio.openShortcutsDialog()')
+        page.evaluate('studio.setShortcutMode("single", { announce: false }); studio.openShortcutsDialog()')
         page.wait_for_timeout(120)
-        shortcuts_320 = page.evaluate('''() => {
-            const dlg = document.querySelector('dialog.h3cx-shortcuts');
-            if (!dlg || !dlg.open) return { open: false };
-            const rect = dlg.getBoundingClientRect();
-            return {
-                open: true,
-                scrollWidth: dlg.scrollWidth,
-                clientWidth: dlg.clientWidth,
-                rectWidth: Math.round(rect.width * 10) / 10,
-                rectRight: Math.round(rect.right * 10) / 10,
-            };
-        }''')
-        assert shortcuts_320.get('open'), f"Expected dialog.h3cx-shortcuts to open at 320x640: {shortcuts_320}"
-        assert shortcuts_320['scrollWidth'] <= shortcuts_320['clientWidth'], (
-            f"dialog.h3cx-shortcuts horizontal overflow at 320x640: {shortcuts_320}"
+        for mode in ('single', 'modifier'):
+            page.evaluate('(m) => studio.setShortcutMode(m, { announce: false })', mode)
+            page.wait_for_timeout(80)
+            shortcuts_320 = inspect_shortcuts(0)
+            assert shortcuts_320.get('open') and not shortcuts_320.get('missingStructure'), (
+                f"Expected dialog.h3cx-shortcuts structure at 320x640 ({mode}): {shortcuts_320}"
+            )
+            assert shortcuts_320['scrollWidth'] <= shortcuts_320['clientWidth'], (
+                f"dialog.h3cx-shortcuts horizontal overflow at 320x640 ({mode}): {shortcuts_320}"
+            )
+            assert shortcuts_320['bodyScrollWidth'] <= shortcuts_320['bodyClientWidth'], (
+                f".h3cx-shortcuts-body horizontal overflow at 320x640 ({mode}): {shortcuts_320}"
+            )
+            assert shortcuts_320['rectRight'] <= 321, f"dialog.h3cx-shortcuts exceeds 320px viewport ({mode}): {shortcuts_320}"
+            assert not shortcuts_320['splitCombos'], f"Multi-key combo split at 320x640 ({mode}): {shortcuts_320}"
+
+        page.evaluate('studio.setShortcutMode("single", { announce: false })')
+        page.set_viewport_size(dict(width=1440, height=900))
+        page.wait_for_timeout(120)
+        shortcuts_1440 = inspect_shortcuts(0)
+        assert shortcuts_1440['cols'] >= 2, f"Expected multi-column shortcuts grid at 1440x900: {shortcuts_1440}"
+        assert shortcuts_1440['clippedRows'] == 0, f"Expected zero clipped rows at 1440x900: {shortcuts_1440}"
+        assert shortcuts_1440['bodyScrollHeight'] <= shortcuts_1440['bodyClientHeight'] + 1, (
+            f"Expected .h3cx-shortcuts-body to fit without scrolling at 1440x900: {shortcuts_1440}"
         )
-        assert shortcuts_320['rectRight'] <= 321, f"dialog.h3cx-shortcuts exceeds 320px viewport: {shortcuts_320}"
+        assert not shortcuts_1440['orphanRows'], f"Wrapped orphan descriptions at 1440x900: {shortcuts_1440}"
+        assert not shortcuts_1440['splitCombos'], f"Split key combos at 1440x900: {shortcuts_1440}"
+
+        for vp_w, vp_h in ((1280, 720), (1024, 768)):
+            page.set_viewport_size(dict(width=vp_w, height=vp_h))
+            page.wait_for_timeout(120)
+            top_state = inspect_shortcuts(0)
+            scrolled_state = inspect_shortcuts(120)
+            assert top_state['bodyScrollHeight'] > top_state['bodyClientHeight'], (
+                f"Expected scrollable .h3cx-shortcuts-body at {vp_w}x{vp_h}: {top_state}"
+            )
+            assert scrolled_state['bodyScrollTop'] > 0, (
+                f"Expected .h3cx-shortcuts-body to scroll at {vp_w}x{vp_h}: {scrolled_state}"
+            )
+            assert abs(scrolled_state['headerTop'] - top_state['headerTop']) <= 1 and abs(
+                scrolled_state['headerBottom'] - top_state['headerBottom']
+            ) <= 1, f"Expected pinned .h3cx-shortcuts-header at {vp_w}x{vp_h}: top={top_state} scrolled={scrolled_state}"
+            assert not top_state['orphanRows'], f"Wrapped orphan descriptions at {vp_w}x{vp_h}: {top_state}"
+            assert not top_state['splitCombos'], f"Split key combos at {vp_w}x{vp_h}: {top_state}"
+
+        page.evaluate('studio.setShortcutMode("modifier", { announce: false })')
+        page.wait_for_timeout(80)
+        shortcuts_1024_mod = inspect_shortcuts(0)
+        assert shortcuts_1024_mod['bodyScrollWidth'] <= shortcuts_1024_mod['bodyClientWidth'], (
+            f".h3cx-shortcuts-body horizontal overflow at 1024x768 (modifier): {shortcuts_1024_mod}"
+        )
+        assert not shortcuts_1024_mod['orphanRows'], f"Wrapped orphan descriptions at 1024x768 (modifier): {shortcuts_1024_mod}"
+        assert not shortcuts_1024_mod['splitCombos'], f"Split key combos at 1024x768 (modifier): {shortcuts_1024_mod}"
+
+        page.evaluate('studio.setShortcutMode("single", { announce: false })')
         page.set_viewport_size(dict(width=1280, height=800))
         page.wait_for_timeout(120)
-        shortcuts_1280 = page.evaluate('''() => {
-            const grid = document.querySelector('dialog.h3cx-shortcuts .h3cx-shortcuts-grid');
-            if (!grid) return { cols: 0 };
-            const cols = getComputedStyle(grid).gridTemplateColumns.trim().split(/\\s+/).filter(Boolean).length;
-            return { cols };
-        }''')
+        shortcuts_1280 = inspect_shortcuts(0)
         assert shortcuts_1280['cols'] >= 2, f"Expected multi-column shortcuts grid at 1280x800, got {shortcuts_1280}"
         page.evaluate('studio.closeShortcutsDialog()')
         page.wait_for_timeout(80)

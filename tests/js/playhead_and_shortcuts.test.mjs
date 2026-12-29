@@ -2507,10 +2507,20 @@ test('STUDIO_SHORTCUTS registry and modal: ? opens/toggles, Esc dismisses, resto
       'registry includes Shift+Delete lift delete',
     );
 
-    // 2) Dialog DOM renders all categories and <kbd> badges from STUDIO_SHORTCUTS
+    // 2) Dialog DOM renders pinned header, scrollable body, categories, combos, and <kbd> badges from STUDIO_SHORTCUTS
     assert.ok(studio.shortcutsDialog, 'Studio builds shortcutsDialog');
     assert.equal(studio.shortcutsDialog.tagName, 'DIALOG');
     assert.equal(studio.shortcutsDialog.classList.contains('h3cx-shortcuts'), true);
+    const shortcutsHeader = findAll(studio.shortcutsDialog, (n) => n.classList?.contains?.('h3cx-shortcuts-header'));
+    const shortcutsBody = findAll(studio.shortcutsDialog, (n) => n.classList?.contains?.('h3cx-shortcuts-body'));
+    const shortcutsCombos = findAll(studio.shortcutsDialog, (n) => n.classList?.contains?.('h3cx-shortcuts-combo'));
+    assert.equal(shortcutsHeader.length, 1, 'shortcutsDialog renders a single .h3cx-shortcuts-header');
+    assert.equal(shortcutsBody.length, 1, 'shortcutsDialog renders a single .h3cx-shortcuts-body');
+    assert.equal(shortcutsHeader[0].contains(studio._shortcutsCloseBtn), true, 'Close button lives in pinned header');
+    assert.equal(shortcutsHeader[0].contains(studio._shortcutsModeGroup), true, 'Mode radiogroup lives in pinned header');
+    assert.equal(shortcutsHeader[0].contains(studio._shortcutsNote), true, 'Shortcut note lives in pinned header');
+    assert.equal(shortcutsBody[0].contains(studio._shortcutsGrid), true, 'Shortcuts grid lives in scrollable body');
+    assert.ok(shortcutsCombos.length >= allItems.length, 'Every shortcut key sequence renders inside .h3cx-shortcuts-combo');
     const headings = findAll(studio.shortcutsDialog, (n) => n.tagName === 'H3').map((n) => n.textContent);
     assert.deepEqual(headings, STUDIO_SHORTCUTS.map((g) => g.category));
     const kbds = findAll(studio.shortcutsDialog, (n) => n.tagName === 'KBD').map((n) => n.textContent);
