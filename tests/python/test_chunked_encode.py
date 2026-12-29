@@ -795,11 +795,33 @@ class ChunkedEncodeTests(unittest.TestCase):
         self.assertEqual(chunked_encode._resolve_encode_sample_rate(asym), 32000)
         self.assertEqual(chunked_encode._resolve_encode_hop(asym, 32000), 800)
 
-        # Explicit downsample_ratio / encode_hop_length takes priority over everything else.
+        # Explicit downscale_ratio / downsample_ratio / encode_hop_length takes priority over everything else.
+        explicit_dsc = SimpleNamespace(audio_sample_rate=32000, audio_sample_rate_output=44100, upscale_ratio=1102, downscale_ratio=800)
+        self.assertEqual(chunked_encode._resolve_encode_hop(explicit_dsc, 32000), 800)
+        explicit_dsc_fsm = SimpleNamespace(
+            audio_sample_rate=32000,
+            audio_sample_rate_output=44100,
+            upscale_ratio=1102,
+            downscale_ratio=True,
+            first_stage_model=SimpleNamespace(downscale_ratio=720),
+        )
+        self.assertEqual(chunked_encode._resolve_encode_hop(explicit_dsc_fsm, 32000), 720)
         explicit_ds = SimpleNamespace(audio_sample_rate=32000, audio_sample_rate_output=44100, upscale_ratio=1102, downsample_ratio=640)
         self.assertEqual(chunked_encode._resolve_encode_hop(explicit_ds, 32000), 640)
         explicit_eh = SimpleNamespace(audio_sample_rate=32000, audio_sample_rate_output=44100, upscale_ratio=1102, encode_hop_length=960)
         self.assertEqual(chunked_encode._resolve_encode_hop(explicit_eh, 32000), 960)
+
+        # Fallback _resample_audio must not divide by zero when wave.shape[1] <= 1 or n_out <= 1.
+        with mock.patch.dict(sys.modules, {"comfy.audio": None}):
+            w_single = torch.tensor([[0.25], [-0.5]], dtype=torch.float32)
+            out_up = chunked_encode._resample_audio(w_single, 16000, 48000)
+            self.assertEqual(tuple(out_up.shape), (2, 3))
+            self.assertTrue(torch.allclose(out_up, w_single.repeat(1, 3)))
+
+            w_short = torch.tensor([[0.4, 0.8], [-0.2, -0.6]], dtype=torch.float32)
+            out_down = chunked_encode._resample_audio(w_short, 48000, 16000)
+            self.assertEqual(tuple(out_down.shape), (2, 1))
+            self.assertTrue(torch.allclose(out_down, w_short[:, :1]))
 
         # Multi-chunk vs single-chunk on asymmetric 32k/44.1k Audio VAE must agree across all ticks.
         grid_frames = 209
@@ -1045,7 +1067,9 @@ class ChunkedEncodeTests(unittest.TestCase):
         self.assertIn("context", elig_ctx.reason)
 
         # flatten.request(..., dry_run=True) must return ok=True, blocked=True (HTTP 200), not an HTTP 400 error.
-        with mock.patch("h3_continuity.timeline_api.service.authorize_sequence"), \
+        from h3_continuity.timeline_api import service as timeline_api_service
+
+        with mock.patch.object(timeline_api_service, "authorize_sequence"), \
              mock.patch.object(timeline_node, "read_request", return_value=(tl_over, self.root, {}, 39)), \
              mock.patch.object(timeline_node, "saved_manifest", return_value=manifest):
             dry_resp = flatten.request({"name": "seq_over", "box": "clip1", "dry_run": True})

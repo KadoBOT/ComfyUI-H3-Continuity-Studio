@@ -607,18 +607,18 @@ def _resolve_encode_sample_rate(audio_vae) -> int:
 def _resolve_encode_hop(audio_vae, vae_sr: int) -> int:
     """Resolve samples-per-latent-tick for Audio VAE encoding.
 
-    Prefers explicit encoder attributes (``downsample_ratio`` / ``encode_hop_length``) and
-    only falls back to decode ``upscale_ratio`` when encoder input and decoder output sample
-    rates match, preventing sample-offset drift on asymmetric Audio VAEs (e.g. 32 kHz in /
-    44.1 kHz out).
+    Prefers explicit encoder attributes (``downscale_ratio`` / ``downsample_ratio`` /
+    ``encode_hop_length``) and only falls back to decode ``upscale_ratio`` when encoder input
+    and decoder output sample rates match, preventing sample-offset drift on asymmetric Audio
+    VAEs (e.g. 32 kHz in / 44.1 kHz out).
     """
-    for attr in ("downsample_ratio", "encode_hop_length"):
+    for attr in ("downscale_ratio", "downsample_ratio", "encode_hop_length"):
         raw = getattr(audio_vae, attr, None)
         if isinstance(raw, int) and not isinstance(raw, bool) and raw > 0:
             return raw
     fsm = getattr(audio_vae, "first_stage_model", None)
     if fsm is not None:
-        for attr in ("downsample_ratio", "encode_hop_length"):
+        for attr in ("downscale_ratio", "downsample_ratio", "encode_hop_length"):
             raw = getattr(fsm, attr, None)
             if isinstance(raw, int) and not isinstance(raw, bool) and raw > 0:
                 return raw
@@ -636,6 +636,8 @@ def _resample_audio(wave: torch.Tensor, src_sr: int, dst_sr: int, *, check_cance
         return comfy.audio.resample(wave, int(src_sr), int(dst_sr))
     except ImportError:
         n_out = max(1, round(int(wave.shape[1]) * int(dst_sr) / int(src_sr)))
+        if wave.shape[1] <= 1 or n_out <= 1:
+            return wave[:, :1].repeat(1, n_out)
         return audio_halo._sinc_resample(wave, n_out, check_cancel=check_cancel)
 
 
