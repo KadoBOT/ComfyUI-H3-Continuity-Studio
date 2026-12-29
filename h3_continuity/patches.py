@@ -661,6 +661,113 @@ def resolve_spatial_mask_at_frame(spatial_mask: dict, frame: float | None = None
     }
 
 
+def _same_spatial_mask_file(a, b) -> bool:
+    if not isinstance(a, dict) or not isinstance(b, dict):
+        return False
+    a_sub = "" if a.get("subfolder") is None else a.get("subfolder")
+    b_sub = "" if b.get("subfolder") is None else b.get("subfolder")
+    a_type = "output" if a.get("type") is None else a.get("type")
+    b_type = "output" if b.get("type") is None else b.get("type")
+    return a.get("filename") == b.get("filename") and a_sub == b_sub and a_type == b_type
+
+
+def rebase_spatial_mask_keyframes(patch_copy: dict, keep_in: int, keep_out: int, shift: int = 0) -> None:
+    """Rebase `patch_copy["spatial_mask"]["keyframes"]` onto `[keep_in, keep_out)` shifted by `-shift`.
+
+    Matches `rebaseSpatialMaskKeyframes` in `web/h3c_timeline_model.mjs`: filters valid integer
+    keyframes, interpolates boundary keyframes at `keep_in` and `keep_out - 1` when keyframes
+    existed outside the kept window, preserves override `file` hold-forward semantics, shifts
+    remaining frame indices by `-shift`, and drops `keyframes` when empty.
+    """
+    if not isinstance(patch_copy, dict):
+        return
+    mask = patch_copy.get("spatial_mask")
+    if not isinstance(mask, dict):
+        return
+    raw_keyframes = mask.get("keyframes")
+    if not isinstance(raw_keyframes, list) or not raw_keyframes:
+        return
+    if not _is_int(keep_in) or not _is_int(keep_out) or keep_out <= keep_in:
+        return
+
+    orig_kfs = sorted(
+        (kf for kf in raw_keyframes if isinstance(kf, dict) and _is_int(kf.get("frame"))),
+        key=lambda kf: kf["frame"],
+    )
+    next_mask = copy.deepcopy(mask)
+    if not orig_kfs:
+        next_mask.pop("keyframes", None)
+        patch_copy["spatial_mask"] = next_mask
+        return
+
+    last_keep_frame = keep_out - 1
+    has_before = any(kf["frame"] < keep_in for kf in orig_kfs)
+    has_after = any(kf["frame"] >= keep_out for kf in orig_kfs)
+
+    kept_by_frame: dict[int, dict] = {}
+    for kf in orig_kfs:
+        frame = kf["frame"]
+        if keep_in <= frame < keep_out and frame not in kept_by_frame:
+            kept_by_frame[frame] = copy.deepcopy(kf)
+
+    base_file = mask.get("file")
+    can_resolve = isinstance(base_file, dict)
+    resolved_mask = {**mask, "keyframes": orig_kfs} if can_resolve else None
+
+    if has_before and can_resolve:
+        resolved_start = resolve_spatial_mask_at_frame(resolved_mask, keep_in)
+        resolved_start_file = resolved_start.get("file")
+        has_override_file = isinstance(resolved_start_file, dict) and not _same_spatial_mask_file(
+            resolved_start_file, base_file
+        )
+        existing = kept_by_frame.get(keep_in)
+        if existing is not None:
+            if not isinstance(existing.get("file"), dict) and has_override_file:
+                existing["file"] = copy.deepcopy(resolved_start_file)
+        else:
+            start_entry = {
+                "frame": keep_in,
+                "tx": resolved_start["tx"],
+                "ty": resolved_start["ty"],
+                "sx": resolved_start["sx"],
+                "sy": resolved_start["sy"],
+                "rot_deg": resolved_start["rot_deg"],
+            }
+            if has_override_file:
+                start_entry["file"] = copy.deepcopy(resolved_start_file)
+            kept_by_frame[keep_in] = start_entry
+
+    if has_after and last_keep_frame not in kept_by_frame and can_resolve:
+        resolved_end = resolve_spatial_mask_at_frame(resolved_mask, last_keep_frame)
+        resolved_end_file = resolved_end.get("file")
+        had_earlier = len(kept_by_frame) > 0
+        end_entry = {
+            "frame": last_keep_frame,
+            "tx": resolved_end["tx"],
+            "ty": resolved_end["ty"],
+            "sx": resolved_end["sx"],
+            "sy": resolved_end["sy"],
+            "rot_deg": resolved_end["rot_deg"],
+        }
+        if (
+            not had_earlier
+            and isinstance(resolved_end_file, dict)
+            and not _same_spatial_mask_file(resolved_end_file, base_file)
+        ):
+            end_entry["file"] = copy.deepcopy(resolved_end_file)
+        kept_by_frame[last_keep_frame] = end_entry
+
+    rebased = [
+        {**kf, "frame": kf["frame"] - shift}
+        for kf in sorted(kept_by_frame.values(), key=lambda kf: kf["frame"])
+    ]
+    if rebased:
+        next_mask["keyframes"] = rebased
+    else:
+        next_mask.pop("keyframes", None)
+    patch_copy["spatial_mask"] = next_mask
+
+
 def parse_patches(raw_box: dict, *, rendered_frames: int | None = None) -> list[dict]:
     """Validate and normalize `raw_box["patches"]`.
 
