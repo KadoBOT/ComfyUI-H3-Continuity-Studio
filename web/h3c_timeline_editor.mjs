@@ -7528,6 +7528,8 @@ export class TimelineEditor {
 
     const choices = this.loraChoices ?? [];
     const choicesLoaded = Array.isArray(this.loraChoices) && !this.loraLoading;
+    const normalizeLoraName = (name) => String(name ?? '').replaceAll('\\', '/');
+    const normalizedChoices = new Set(choices.map(normalizeLoraName));
     const missingNames = [];
     const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
     for (let i = 0; i < overrides.length; i++) {
@@ -7544,8 +7546,13 @@ export class TimelineEditor {
       item.select.disabled = locked;
       item.select.setAttribute('aria-label', `LoRA ${i + 1}`);
       const names = [...choices];
-      const isMissing = Boolean(choicesLoaded && entry.name && !choices.includes(entry.name));
-      if (entry.name && !names.includes(entry.name)) names.unshift(entry.name);
+      const normalizedEntryName = entry.name ? normalizeLoraName(entry.name) : '';
+      const isMissing = Boolean(choicesLoaded && entry.name && !normalizedChoices.has(normalizedEntryName));
+      if (entry.name && !names.includes(entry.name)) {
+        const equivIdx = names.findIndex((c) => normalizeLoraName(c) === normalizedEntryName);
+        if (equivIdx >= 0) names[equivIdx] = entry.name;
+        else names.unshift(entry.name);
+      }
       if (isMissing && !missingNames.includes(entry.name)) missingNames.push(entry.name);
       item.row.classList.toggle('is-missing', isMissing);
       item.select.classList.toggle('is-missing', isMissing);

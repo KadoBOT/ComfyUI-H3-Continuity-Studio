@@ -229,11 +229,15 @@ def validate_lora_overrides(raw, *, path="/settings/lora_overrides"):
 
 
 def _validate_timeline_lora_overrides(timeline_obj):
-    """Validate any per-box lora_overrides in a timeline payload against models/loras."""
+    """Validate any per-box lora_overrides in a timeline payload against models/loras.
+
+    Returns (has_model_box_loras, has_clip_box_loras).
+    """
     boxes = timeline_obj.get("boxes") if isinstance(timeline_obj, dict) else None
     if not isinstance(boxes, list):
-        return False
-    has_any = False
+        return False, False
+    has_model = False
+    has_clip = False
     for index, box in enumerate(boxes):
         if not isinstance(box, dict):
             continue
@@ -241,9 +245,12 @@ def _validate_timeline_lora_overrides(timeline_obj):
         if raw is None or raw == []:
             continue
         validated = validate_lora_overrides(raw, path=f"/timeline/boxes/{index}/lora_overrides")
-        if timeline_rules.active_lora_overrides(validated):
-            has_any = True
-    return has_any
+        for entry in timeline_rules.active_lora_overrides(validated):
+            if float(entry.get("strength_model", 1.0)) != 0.0:
+                has_model = True
+            if float(entry.get("strength_clip") or 0.0) != 0.0:
+                has_clip = True
+    return has_model, has_clip
 
 
 def _next_api_node_id(api):
@@ -270,11 +277,22 @@ _MODEL_LOADER_TYPES = (
     "CheckpointLoader",
     "UnetLoaderGGUF",
     "UNETLoaderGGUF",
-    "LoraLoader",
-    "LoraLoaderModelOnly",
-    "H3C_ContinuationModel",
-    "H3C_ClipLoraRouter",
 )
+
+
+def _is_valid_link(value, api=None):
+    """Return True if value is a well-formed ComfyUI API link [node_id: str, slot: int]."""
+    if not (
+        isinstance(value, list)
+        and len(value) == 2
+        and isinstance(value[0], str)
+        and isinstance(value[1], int)
+        and not isinstance(value[1], bool)
+    ):
+        return False
+    if api is not None and not isinstance(api.get(value[0]), dict):
+        return False
+    return True
 
 
 def _timeline_downstream_nodes(api, timeline_node_id):
@@ -287,7 +305,7 @@ def _timeline_downstream_nodes(api, timeline_node_id):
         if not isinstance(inputs, dict):
             continue
         for val in inputs.values():
-            if isinstance(val, list) and len(val) == 2 and isinstance(val[0], str):
+            if _is_valid_link(val):
                 outgoing.setdefault(val[0], set()).add(nid)
     visited = set()
     queue = [timeline_node_id]
@@ -303,7 +321,7 @@ def _timeline_downstream_nodes(api, timeline_node_id):
 def _upstream_has_class(api, link, class_types):
     """Return True if walking upstream model/continuation_model links reaches any class in class_types."""
     visited = set()
-    stack = [link[0]] if isinstance(link, list) and len(link) == 2 and isinstance(link[0], str) else []
+    stack = [link[0]] if _is_valid_link(link) else []
     while stack:
         nid = stack.pop()
         if nid in visited:
@@ -319,32 +337,32 @@ def _upstream_has_class(api, link, class_types):
             continue
         for key in ("model", "continuation_model"):
             val = inputs.get(key)
-            if isinstance(val, list) and len(val) == 2 and isinstance(val[0], str):
+            if _is_valid_link(val):
                 stack.append(val[0])
     return False
 
 
 def _find_upstream_model_link(api, link, forbidden_nodes):
-    """Walk upstream model/continuation_model links to find a link whose source node is not in forbidden_nodes."""
+    """Walk upstream model/continuation_model links to find a link whose source node exists and is not in forbidden_nodes."""
     visited = set()
-    queue = [link] if isinstance(link, list) and len(link) == 2 and isinstance(link[0], str) else []
+    queue = [link] if _is_valid_link(link) else []
     while queue:
         cur = queue.pop(0)
         nid = cur[0]
+        node = api.get(nid)
+        if not isinstance(node, dict):
+            continue
         if nid not in forbidden_nodes:
             return list(cur)
         if nid in visited:
             continue
         visited.add(nid)
-        node = api.get(nid)
-        if not isinstance(node, dict):
-            continue
         inputs = node.get("inputs")
         if not isinstance(inputs, dict):
             continue
         for key in ("model", "continuation_model"):
             val = inputs.get(key)
-            if isinstance(val, list) and len(val) == 2 and isinstance(val[0], str):
+            if _is_valid_link(val):
                 queue.append(val)
     return None
 
@@ -360,7 +378,7 @@ def _find_cycle_safe_model_link(api, forbidden_nodes, downstream, outgoing):
             continue
         for key in ("model", "continuation_model"):
             val = inputs.get(key)
-            if isinstance(val, list) and len(val) == 2 and isinstance(val[0], str):
+            if _is_valid_link(val):
                 candidate = _find_upstream_model_link(api, val, forbidden_nodes)
                 if candidate is not None:
                     if nid in downstream:
@@ -380,10 +398,10 @@ def _find_cycle_safe_model_link(api, forbidden_nodes, downstream, outgoing):
     return None
 
 
-def _inject_lora_overrides(workflow, *, settings_loras=None, has_box_loras=False):
+def _inject_lora_overrides(workflow, *, settings_loras=None, has_box_loras=False, has_clip_box_loras=False):
     """Chain settings-level LoraLoader/LoraLoaderModelOnly nodes and/or H3C_ClipLoraRouter into a cloned API graph."""
     active_settings = timeline_rules.active_lora_overrides(settings_loras)
-    if not active_settings and not has_box_loras:
+    if not active_settings and not has_box_loras and not has_clip_box_loras:
         return workflow
     api = workflow.get("api")
     target = workflow.get("timeline_node")
@@ -400,7 +418,7 @@ def _inject_lora_overrides(workflow, *, settings_loras=None, has_box_loras=False
         ct = node.get("class_type")
         inputs = node.get("inputs") if isinstance(node.get("inputs"), dict) else {}
         model_in = inputs.get("model")
-        if ct in _MODEL_CONSUMER_TYPES and isinstance(model_in, list) and len(model_in) == 2:
+        if ct in _MODEL_CONSUMER_TYPES and _is_valid_link(model_in):
             if ct == "MiniMaxH3SigmaShift":
                 tier = 0
             elif _upstream_has_class(api, model_in, ("H3C_ContinuationModel", "H3C_ClipLoraRouter")):
@@ -422,7 +440,14 @@ def _inject_lora_overrides(workflow, *, settings_loras=None, has_box_loras=False
 
     tl_inputs = api[target].get("inputs") if isinstance(api[target].get("inputs"), dict) else {}
     tl_clip_link = tl_inputs.get("clip")
-    has_tl_clip = isinstance(tl_clip_link, list) and len(tl_clip_link) == 2 and isinstance(tl_clip_link[0], str)
+    has_tl_clip = _is_valid_link(tl_clip_link)
+    if has_clip_box_loras and not has_tl_clip:
+        raise APIError(
+            "lora_injection_unsupported",
+            "Cannot apply per-clip CLIP LoRA overrides because H3C_Timeline has no connected clip input.",
+            status=422,
+            path="/timeline",
+        )
     forbidden_clip_sources = downstream | {target}
 
     if not candidates:
@@ -482,9 +507,11 @@ def _inject_lora_overrides(workflow, *, settings_loras=None, has_box_loras=False
     ]
 
     source_is_cycle_safe = source_link[0] not in forbidden_clip_sources
-    clip_model_link = (
-        None if source_is_cycle_safe else _find_upstream_model_link(api, source_link, forbidden_clip_sources)
-    )
+    clip_model_link = None
+    if not source_is_cycle_safe:
+        clip_model_link = _find_upstream_model_link(api, source_link, forbidden_clip_sources)
+        if clip_model_link is None:
+            clip_model_link = _find_cycle_safe_model_link(api, forbidden_clip_sources, downstream, outgoing)
 
     current_link = source_link
     current_clip_link = list(tl_clip_link) if has_tl_clip else None
@@ -522,7 +549,7 @@ def _inject_lora_overrides(workflow, *, settings_loras=None, has_box_loras=False
                 current_clip_link = [clip_loader_id, 1]
                 if entry_model == 0.0:
                     continue
-            elif entry_model == 0.0:
+            else:
                 reason = (
                     "H3C_Timeline has no connected clip input"
                     if not has_tl_clip
@@ -530,7 +557,7 @@ def _inject_lora_overrides(workflow, *, settings_loras=None, has_box_loras=False
                 )
                 raise APIError(
                     "lora_injection_unsupported",
-                    f"Cannot inject clip-only LoRA override '{entry['name']}' because {reason}.",
+                    f"Cannot inject CLIP LoRA override '{entry['name']}' because {reason}.",
                     status=422,
                     path="/settings/lora_overrides",
                 )
@@ -789,7 +816,8 @@ class Profiles:
         production = None
         raw_settings = copy.deepcopy(body.get("settings", {}))
         validated_settings_loras = None
-        has_box_loras = False
+        has_model_box_loras = False
+        has_clip_box_loras = False
         try:
             if profile.get("immutable_settings") is True and raw_settings:
                 production = production_size(profile, raw_settings)
@@ -797,12 +825,15 @@ class Profiles:
                 validated_settings_loras = validate_lora_overrides(
                     raw_settings.pop("lora_overrides"), path="/settings/lora_overrides"
                 )
-            has_box_loras = _validate_timeline_lora_overrides(body.get("timeline"))
+            has_model_box_loras, has_clip_box_loras = _validate_timeline_lora_overrides(body.get("timeline"))
         except ProductionSizeError as error:
             raise APIError(error.code, str(error), status=error.status, path=error.path, details=error.details) from None
         workflow = production["workflow"] if production else copy.deepcopy(profile["workflow"])
         workflow = _inject_lora_overrides(
-            workflow, settings_loras=validated_settings_loras, has_box_loras=has_box_loras
+            workflow,
+            settings_loras=validated_settings_loras,
+            has_box_loras=has_model_box_loras,
+            has_clip_box_loras=has_clip_box_loras,
         )
         request = {"version": 1, "name": sequence, "timeline": copy.deepcopy(body["timeline"]),
                    "settings": raw_settings, "workflow": workflow,

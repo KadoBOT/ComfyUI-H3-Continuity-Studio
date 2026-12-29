@@ -154,6 +154,91 @@ class ContinuityWeightsDiscoveryTest(unittest.TestCase):
         self.assertEqual(len(bundled), 3)
         self.assertTrue(all(item["available"] and item["sha256_verified"] for item in bundled))
 
+    def test_malformed_manifest_and_bad_paths_never_crash(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            # Non-dict JSON root (list / null)
+            for raw in ("[]", "null", "123", "{invalid"):
+                (root / "manifest.json").write_text(raw, encoding="utf-8")
+                self.assertEqual(weights_manifest.list_continuity_weights(weights_dir=root), [])
+
+            # Non-list/string compatible_nodes, whitespace sha256, and NUL-byte filename/path
+            ok_bytes = b"good-bytes"
+            (root / "ok.safetensors").write_bytes(ok_bytes)
+            manifest = {
+                "manifest_version": 1,
+                "artifacts": {
+                    "ok.safetensors": {
+                        "filename": "ok.safetensors",
+                        "kind": "dit_lora",
+                        "version": "v1",
+                        "storage": "bundled",
+                        "compatible_nodes": "H3C_Timeline",
+                        "sha256": f"  {hashlib.sha256(ok_bytes).hexdigest()}  ",
+                    },
+                    "mixed_nodes.safetensors": {
+                        "filename": "mixed_nodes.safetensors",
+                        "kind": "dit_lora",
+                        "version": "v1",
+                        "storage": "bundled",
+                        "compatible_nodes": ["H3C_Timeline", 42, None],
+                        "sha256": "   ",
+                    },
+                    "bad_path": {
+                        "filename": "bad\x00name.safetensors",
+                        "kind": "dit_lora",
+                        "version": "v1",
+                        "storage": "bundled",
+                        "compatible_nodes": 123,
+                    },
+                    "ext_bad": {
+                        "filename": "ext_bad.safetensors",
+                        "kind": "dit_lora",
+                        "version": "v1",
+                        "storage": "external",
+                        "external_status": "unpublished",
+                    },
+                },
+            }
+            (root / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+            items = weights_manifest.list_continuity_weights(
+                weights_dir=root,
+                installed_loras=["ext_bad.safetensors"],
+                lora_path_resolver=lambda name: "bad\x00path.safetensors",
+            )
+            by_name = {item["filename"]: item for item in items}
+            self.assertEqual(by_name["ok.safetensors"]["compatible_nodes"], [])
+            self.assertEqual(by_name["ok.safetensors"]["sha256"], hashlib.sha256(ok_bytes).hexdigest())
+            self.assertTrue(by_name["ok.safetensors"]["sha256_verified"])
+            self.assertEqual(by_name["mixed_nodes.safetensors"]["compatible_nodes"], ["H3C_Timeline"])
+            self.assertIsNone(by_name["mixed_nodes.safetensors"]["sha256"])
+            self.assertFalse(by_name["bad\x00name.safetensors"]["available"])
+            self.assertEqual(by_name["bad\x00name.safetensors"]["compatible_nodes"], [])
+            self.assertTrue(by_name["ext_bad.safetensors"]["available"])
+            self.assertFalse(by_name["ext_bad.safetensors"]["sha256_verified"])
+
+    def test_routes_installed_loras_preserves_loras_when_manifest_reader_raises(self):
+        fake_fp = types.ModuleType("folder_paths")
+        fake_fp.get_filename_list = lambda kind: ["style.safetensors"] if kind == "loras" else []
+        fake_fp.get_full_path = lambda kind, name: None
+
+        routes_source = (ROOT / "h3_continuity" / "routes.py").read_text(encoding="utf-8")
+        tree = ast.parse(routes_source)
+        func_node = next(
+            node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "_installed_loras"
+        )
+        broken_manifest = types.SimpleNamespace(
+            list_continuity_weights=lambda **kwargs: (_ for _ in ()).throw(RuntimeError("boom"))
+        )
+        ns = {"weights_manifest": broken_manifest}
+        exec(compile(ast.Module(body=[func_node], type_ignores=[]), "routes.py", "exec"), ns)
+
+        with mock.patch.dict(sys.modules, {"folder_paths": fake_fp}):
+            payload = ns["_installed_loras"]()
+        self.assertEqual(payload["loras"], ["style.safetensors"])
+        self.assertEqual(payload["entries"], [{"name": "style.safetensors"}])
+        self.assertEqual(payload["continuity_weights"], [])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1020,10 +1020,13 @@ def _installed_loras():
         names = sorted(str(item) for item in (folder_paths.get_filename_list("loras") or []) if item)
     except Exception:
         names = []
-    continuity_weights = weights_manifest.list_continuity_weights(
-        installed_loras=names,
-        lora_path_resolver=lambda filename: folder_paths.get_full_path("loras", filename),
-    )
+    try:
+        continuity_weights = weights_manifest.list_continuity_weights(
+            installed_loras=names,
+            lora_path_resolver=lambda filename: folder_paths.get_full_path("loras", filename),
+        )
+    except Exception:
+        continuity_weights = []
     return {
         "loras": names,
         "entries": [{"name": name} for name in names],

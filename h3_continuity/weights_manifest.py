@@ -26,6 +26,13 @@ def _file_sha256(path: Path) -> str:
     return result
 
 
+def _safe_is_file(path: Path) -> bool:
+    try:
+        return path.is_file()
+    except (OSError, ValueError):
+        return False
+
+
 def _resolve_external_path(
     filename: str,
     installed_loras: Iterable[str] | None,
@@ -46,8 +53,11 @@ def _resolve_external_path(
             except Exception:
                 resolved = None
             if resolved:
-                candidate_path = Path(resolved)
-                if candidate_path.is_file():
+                try:
+                    candidate_path = Path(resolved)
+                except (OSError, ValueError, TypeError):
+                    continue
+                if _safe_is_file(candidate_path):
                     return True, candidate_path
     return matched_name is not None, None
 
@@ -65,6 +75,8 @@ def list_continuity_weights(
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     except (OSError, ValueError, TypeError):
         return []
+    if not isinstance(manifest, dict):
+        return []
     artifacts = manifest.get("artifacts")
     if not isinstance(artifacts, dict):
         return []
@@ -75,7 +87,14 @@ def list_continuity_weights(
             continue
         filename = str(entry.get("filename") or key)
         storage = str(entry.get("storage") or "bundled")
-        expected_sha256 = entry.get("sha256")
+        raw_sha256 = entry.get("sha256")
+        expected_sha256 = raw_sha256.strip() if isinstance(raw_sha256, str) and raw_sha256.strip() else None
+        raw_compatible = entry.get("compatible_nodes")
+        compatible_nodes = (
+            [item for item in raw_compatible if isinstance(item, str)]
+            if isinstance(raw_compatible, list)
+            else []
+        )
         size_bytes = entry.get("size_bytes")
         available = False
         sha256_verified = False
@@ -88,15 +107,18 @@ def list_continuity_weights(
                 lora_path_resolver,
             )
         else:
-            candidate = root / filename
-            if candidate.is_file():
+            try:
+                candidate = root / filename
+            except (OSError, ValueError, TypeError):
+                candidate = None
+            if candidate is not None and _safe_is_file(candidate):
                 available = True
                 file_path = candidate
 
         if file_path is not None:
             try:
                 size_bytes = file_path.stat().st_size
-                if isinstance(expected_sha256, str) and expected_sha256:
+                if expected_sha256:
                     sha256_verified = _file_sha256(file_path).lower() == expected_sha256.lower()
             except OSError:
                 available = False
@@ -107,7 +129,7 @@ def list_continuity_weights(
             "kind": entry.get("kind"),
             "version": entry.get("version"),
             "storage": storage,
-            "compatible_nodes": list(entry.get("compatible_nodes") or []),
+            "compatible_nodes": compatible_nodes,
             "available": available,
             "size_bytes": size_bytes,
             "sha256": expected_sha256,
