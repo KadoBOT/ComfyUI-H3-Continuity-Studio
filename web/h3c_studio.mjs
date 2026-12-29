@@ -1,13 +1,13 @@
 import {decorateIcon, icon, setIconLabel} from './h3c_icons.mjs?v=e91c97b6efd3';
-import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=bdc90e659a29';
-import {LibraryManager} from './h3c_library_manager.mjs?v=1c5e242a8769';
+import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=c792a61384db';
+import {LibraryManager} from './h3c_library_manager.mjs?v=bc7f92fed91c';
 import {rememberDisclosures} from './h3c_switch_section.mjs?v=04e3bb4043b7';
 // The Studio: the page's one full-window view of a Timeline. While open it holds the editor's regions, and the linked
 // Story's actions, story and files, in its own layout, and it gives each one back to the place it came from when it
 // closes, opens another Timeline or the Timeline's Story changes. Its Story page edits the Story node's inputs.
 import { estimateRemainingMs, formatDuration, liveBadge, progressText, watchStatus } from './h3c_render_watch.mjs?v=e592a2b8749a';
 import { isBatchActive, isBatchNotice, isBatchPaused, isBatchPausedOnError, isBatchRecoverable } from './h3c_batch_client.mjs?v=f49f78d53758';
-import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=2ef0e1e24fd7';
+import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=5087294bece0';
 import { templateRow } from './h3c_templates.mjs?v=f06546885f92';
 import { ideaImagesRow } from './h3c_idea_images.mjs?v=4b4e31ba783d';
 import { formatCastChanges } from './h3c_story_client.mjs?v=55d9da64a690';
@@ -19,15 +19,15 @@ import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3
 import { ComparePlayer } from './h3c_compare_player.mjs?v=3b128d5cb1ad';
 import {historyShortcut} from './h3c_history.mjs?v=1d2e1d039419';
 import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
-import {ensureThemeStyle} from './h3c_theme.mjs?v=5d148575dc93';
+import {ensureThemeStyle} from './h3c_theme.mjs?v=7372258896e8';
 import {captureFocusOrigin, focusSurface, restoreFocus} from './h3c_focus.mjs?v=f52e67a0f441';
 import {bindActionButton, bindSplitter, bindTablist, createLiveAnnouncer, wireRadioGroup} from './h3c_a11y.mjs?v=86429c164546';
 import {createModalFocusManager, getActiveModalLayers} from './h3c_focus_trap.mjs?v=b350e23a78be';
 import {createConfirmDialog, openConfirmDialog} from './h3c_confirm_dialog.mjs?v=d5cb64f29666';
 import {createAsyncLock, runAsyncAction} from './h3c_async.mjs?v=39940d9948c7';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
-import {StageTransport} from './h3c_transport.mjs?v=176ce20860d8';
-import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=6d2d582a5383';
+import {StageTransport} from './h3c_transport.mjs?v=2e3302ed25a4';
+import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=426458535c77';
 import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=4442a683ee0d';
 import {CONTINUOUS_EXPORT_COPY, DATASET_EXPORT_COPY, OPTIONAL_SOCKET_COPY, formatUnwiredSocketGuidance, formatUserError} from './h3c_copy.mjs?v=fd024fecd04d';
 import {scopesMatch} from './h3c_continuous_export_client.mjs?v=b80a051ff4b3';
@@ -157,7 +157,8 @@ const CSS = `
 @media(pointer:coarse){.h3cx-studio .h3ct-panel-tabs [role=tab]{min-height:44px}}
 .h3cx-studio .h3ct-panel-tabs{flex:0 0 auto}
 .h3cx-activity.h3cx-empty{display:none}
-:root, .h3cx-studio{--h3c-text-muted:#9ca5b5;--h3c-text-subtle:#8e98ab;--h3c-icon-muted:#8892a4}
+:root, .h3cx-studio{--h3c-text-muted:#9ca5b5;--h3c-text-subtle:#8e98ab;--h3c-icon-muted:#8892a4;--h3c-border-control:#6b768c;--h3c-state-active-border:#5b84c9}
+@media (forced-colors: active){:root, .h3cx-studio{--h3c-border-control:ButtonBorder;--h3c-state-active-border:Highlight}}
 .h3cx-studio{--h3b-bg:#252a33;--h3b-line:#3a414d;--h3b-hover:#2e343f;--h3b-hover-line:#4b5363;--h3b-text:#dfe3ea;--h3b-muted:#aab1bd;--h3b-accent:#3d6bb8;--h3b-accent-line:#5283d6;--h3b-pressed:#2a3a55;--h3b-pressed-line:#5b84c9;--h3c-target-min:24px;--h3c-target-coarse:44px;--h3c-target-gap:4px}
 .h3cx-studio :is(.h3ct-button,.h3cs-button):not([role=tab],.h3ct-target,.h3ct-image-thumbnail,.h3ct-still){display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:28px;padding:3px 10px;
   border:1px solid var(--h3b-line);border-radius:5px;background:var(--h3b-bg);color:var(--h3b-text);font-size:13px;font-weight:500;line-height:1.25;cursor:pointer;filter:none;
@@ -173,8 +174,8 @@ const CSS = `
 .h3cx-studio .h3ci-button:has(>.h3ci-caption){padding:3px 10px 3px 8px!important}
 .h3cx-studio .h3ci-sr{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 .h3cx-studio .h3ci-button:not([role=tab]):has(>.h3ci-sr){color:var(--h3b-muted);background:transparent;border-color:transparent;border-radius:5px;padding:4px!important}
-.h3cx-studio .h3ci-button:not([role=tab]):has(>.h3ci-sr):hover:not(:disabled){color:#e8ecf2;background:#ffffff12;border-color:transparent}
-.h3cx-studio .h3ci-button:not([role=tab]):has(>.h3ci-sr):is([aria-pressed=true],[aria-expanded=true]){color:#9dbef1;background:#9dbef11a}
+.h3cx-studio .h3ci-button:not([role=tab]):has(>.h3ci-sr):not([aria-pressed=true]):not([aria-expanded=true]):hover:not(:disabled){color:#e8ecf2;background:#ffffff12;border-color:transparent}
+.h3cx-studio .h3ci-button:not([role=tab]):has(>.h3ci-sr):is([aria-pressed=true],[aria-expanded=true]){color:#9dbef1;background:#9dbef11a;border-color:var(--h3c-state-active-border,#5b84c9)}
 .h3cx-studio .h3ci-button.h3ct-primary:has(>.h3ci-sr){color:#8fbcff}
 .h3cx-studio .h3ci-button.h3ct-primary:has(>.h3ci-sr):hover:not(:disabled){color:#c5dcff;background:#3f6fbf33}
 .h3cx-studio .h3ci-button:disabled{opacity:.35}
@@ -206,7 +207,7 @@ const CSS = `
 .h3cx-story-pane{display:flex;flex-direction:column;gap:12px;padding-top:12px;max-width:820px}
 .h3cx-story-section{display:flex;flex-direction:column;gap:8px;padding:12px;border:1px solid #2c313c;border-radius:6px;background:#1a1d24}
 .h3cx-story-section :is(select,input[type="text"],input[type="password"],input[type="number"]){min-height:30px}
-.h3cx-story-section .h3cx-inputs>:is(select,input[type="text"],input[type="password"],input[type="number"]){width:100%;min-width:0;padding:4px 6px;font:inherit;color:inherit;background:var(--comfy-input-bg,#14161a);border:1px solid var(--border-color,#333);border-radius:4px}
+.h3cx-story-section .h3cx-inputs>:is(select,input[type="text"],input[type="password"],input[type="number"]){width:100%;min-width:0;padding:4px 6px;font:inherit;color:inherit;background:var(--comfy-input-bg,#14161a);border:1px solid var(--h3c-border-control,#6b768c);border-radius:4px}
 .h3cx-story-section .h3cx-inputs>.h3ct-button,.h3cx-story-pane>.h3ct-button{align-self:flex-start}
 .h3cx-story-section-head{margin:0;font-size:13px;font-weight:600;color:#dfe3ea}
 .h3cx-story-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:8px;align-items:end}
@@ -226,7 +227,7 @@ const CSS = `
 .h3cx-beat-pill.is-warn{border-color:#9e7830;background:#322814;color:#f0c674}
 .h3cx-beat-actions{display:inline-flex;align-items:center;gap:2px;margin-left:auto;flex-wrap:wrap}
 .h3cx-studio .h3ci-button.h3cx-beat-delete:not([role=tab]):has(>.h3ci-sr):hover:not(:disabled){color:#ffb3b3;background:rgba(201,84,84,.18)}
-.h3cx-beat-card textarea{width:100%;min-height:48px;padding:6px 8px;font:13px/1.45 system-ui,sans-serif;color:inherit;background:#14161a;border:1px solid #343a46;border-radius:4px;resize:vertical}
+.h3cx-beat-card textarea{width:100%;min-height:48px;padding:6px 8px;font:13px/1.45 system-ui,sans-serif;color:inherit;background:#14161a;border:1px solid var(--h3c-border-control,#6b768c);border-radius:4px;resize:vertical}
 .h3cx-beat-cast{display:flex;flex-wrap:wrap;gap:var(--h3c-target-gap,4px)}
 .h3cx-beat-cast .h3ct-button{min-width:var(--h3c-target-min,24px);min-height:var(--h3c-target-min,24px);padding:2px 7px;font-size:11px}
 .h3cx-starter-cta{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;padding:10px 12px;border:1px solid #354764;border-radius:6px;background:#1a2230;color:#d6e5ff;font-size:13px}
@@ -255,7 +256,7 @@ const CSS = `
 .h3cx-story-pane .h3cs-notes{font-size:12px;gap:4px}
 .h3cx-story-pane>.h3cs-library>summary{display:none}
 .h3cx-story-pane>.h3cs-library{display:flex;flex-direction:column;gap:8px}
-.h3cx-story-pane>.h3cs-library select{margin-top:0;max-width:420px;min-height:30px;border:1px solid var(--h3b-line);border-radius:5px}
+.h3cx-story-pane>.h3cs-library select{margin-top:0;max-width:420px;min-height:30px;border:1px solid var(--h3c-border-control,#6b768c);border-radius:5px}
 .h3cx-story-pane>.h3cs-library .h3cs-row{margin-top:0}
 .h3cx-story-page .h3cx-idea-add,.h3cx-story-page .h3cx-field>button{align-self:flex-start}
 .h3cx-page[data-page=assets] > .h3cx-page > details{border:0;padding:0;margin:0 0 16px;background:none}
@@ -371,7 +372,7 @@ const CSS = `
 .h3cx-export-field-wide { grid-column:1 / -1; }
 .h3cx-export-field.is-disabled { opacity:.55; }
 .h3cx-export-field select, .h3cx-export-field input { height:32px; background:var(--h3c-surface-recessed,#12151b); color:var(--h3c-text,#dfe3ea);
-  border:1px solid var(--h3c-border-strong,#414754); border-radius:var(--h3c-control-radius,6px); padding:0 10px; font-size:12px; color-scheme:dark; }
+  border:1px solid var(--h3c-border-control,#6b768c); border-radius:var(--h3c-control-radius,6px); padding:0 10px; font-size:12px; color-scheme:dark; }
 .h3cx-export-field select:disabled, .h3cx-export-field input:disabled { cursor:not-allowed; color:#8c909f; }
 .h3cx-export-section { border-top:1px solid var(--h3c-border-strong,#414754); padding-top:12px; margin-top:2px; display:flex; flex-direction:column; gap:10px; }
 .h3cx-export-actions { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:8px; align-items:center; padding-top:4px; }
@@ -462,8 +463,8 @@ const CSS = `
 .h3cx-check { flex-direction: row; align-items: center; gap: 6px; }
 .h3cx-label, .h3cx-linked, .h3cx-note { color: #aab1bd; }
 .h3cx-linked, .h3cx-note { margin: 0; }
-.h3cx-field textarea, .h3cx-field select, .h3cx-field input[type="number"], .h3cx-field input[type="text"] { padding: 4px 6px; font: inherit; color: inherit;
-  background: var(--comfy-input-bg, #14161a); border: 1px solid var(--border-color, #333); border-radius: 4px; }
+.h3cx-field textarea, .h3cx-field select, .h3cx-field input[type="number"], .h3cx-field input[type="text"], .h3cx-field input[type="password"] { padding: 4px 6px; font: inherit; color: inherit;
+  background: var(--comfy-input-bg, #14161a); border: 1px solid var(--h3c-border-control, #6b768c); border-radius: 4px; }
 .h3cx-field textarea { width: 100%; min-height: 72px; resize: vertical; }
 .h3cx-field input[type="number"] { width: 120px; }
 .h3cx-template { display: flex; flex-direction: column; gap: 4px; }
@@ -760,7 +761,6 @@ const CSS = `
 .h3cx-sync-notice-text { flex:1 1 auto; min-width:0; }
 .h3cx-sync-notice-dismiss { margin-left:auto; min-width:var(--h3c-target-min, 24px); min-height:var(--h3c-target-min, 24px); padding:2px 6px; }
 .h3cx-autosave-row, .h3cx-ai-check { display:inline-flex; align-items:center; gap:6px; font-size:12px; color:#c9d1dd; cursor:pointer; }
-.h3cx-ai-check input[type="checkbox"] { margin:0; }
 .h3cx-key-meta { display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
 .h3cx-ai-options { display:flex; align-items:flex-end; gap:10px 16px; flex-wrap:wrap; }
 .h3cx-ai-options > .h3cx-ai-check { min-height:30px; }
