@@ -868,7 +868,7 @@ def run_mobile_and_narrow_regression(browser):
         page.evaluate(settle_fn)
         page.wait_for_timeout(120)
 
-        for label, tab in [('Viewer', 'viewer'), ('Clip', 'clip'), ('References', 'references'), ('Timeline', 'timeline'), ('More', 'more')]:
+        for label, tab in [('Viewer', 'viewer'), ('Clip', 'clip'), ('Slots', 'references'), ('Timeline', 'timeline'), ('More', 'more')]:
             page.locator('.h3cx-mobile-nav button', has_text=label).click()
             page.evaluate(settle_fn)
             page.wait_for_timeout(80)
