@@ -1266,22 +1266,32 @@ def _cast_entities(timeline_dict: dict) -> list[dict]:
     return [e for e in bible["entities"] if isinstance(e, dict) and isinstance(e.get("id"), str)]
 
 
-def _entity_look_for_box(entity: dict, boxes: list[dict], box_index: int) -> tuple[str, list[str]]:
-    desc = str(entity.get("description") or "").strip()
-    pics = [p for p in (entity.get("pictures") or []) if isinstance(p, str)]
-    pos_by_id = {str(b.get("id") or ""): i for i, b in enumerate(boxes) if isinstance(b, dict)}
-    best_at = -1
-    for look in entity.get("looks") or []:
-        if not isinstance(look, dict):
-            continue
-        at = pos_by_id.get(str(look.get("from") or ""))
-        if at is not None and best_at < at <= box_index:
-            best_at = at
-            if isinstance(look.get("description"), str) and look["description"].strip():
-                desc = look["description"].strip()
-            look_pics = [p for p in (look.get("pictures") or []) if isinstance(p, str)]
-            if look_pics:
-                pics = look_pics
+def _entity_look_for_box(
+    entity: dict,
+    boxes: list[dict],
+    box_index: int,
+    *,
+    scope: dict | None = None,
+) -> tuple[str, list[str]]:
+    normalized = {
+        "description": str(entity.get("description") or "").strip(),
+        "pictures": [p for p in (entity.get("pictures") or []) if isinstance(p, str)],
+        "looks": [
+            {
+                "from": str(look.get("from") or ""),
+                "description": str(look.get("description") or "").strip(),
+                "pictures": [p for p in (look.get("pictures") or []) if isinstance(p, str)],
+            }
+            for look in (entity.get("looks") or [])
+            if isinstance(look, dict)
+        ],
+    }
+    ids = [str(b.get("id") or "") for b in boxes if isinstance(b, dict)]
+    if not (0 <= box_index < len(ids)):
+        return normalized["description"], list(normalized["pictures"])
+    active_scope = scope if (scope is not None and len(scope["track"]) == len(ids)) else None
+    desc = story_bible.wording(normalized, ids, box_index, scope=active_scope).strip() or normalized["description"]
+    pics = story_bible.pictures_at(normalized, ids, box_index, scope=active_scope)
     return desc, pics
 
 
@@ -1460,8 +1470,9 @@ def _apply_cast_bindings(
     cast_map = {}
     subject_num = 1
     uses_subject_tokens = bool(re.search(r"<Subject [1-9]\d*>", prompt))
+    scope = story_bible.track_scope(timeline_dict)
     for entity in matched:
-        desc, pics = _entity_look_for_box(entity, boxes, box_index)
+        desc, pics = _entity_look_for_box(entity, boxes, box_index, scope=scope)
         usable_pics = [p for p in pics if p in allowed.get("image", set())]
         selected_pics = []
         for p in usable_pics:
@@ -1860,8 +1871,9 @@ def _apply_cast_bindings_to_spec(
     subject_defs = []
     cast_map = {}
     subject_num = 1
+    scope = story_bible.track_scope(timeline_dict)
     for entity in matched:
-        desc, pics = _entity_look_for_box(entity, boxes, box_index)
+        desc, pics = _entity_look_for_box(entity, boxes, box_index, scope=scope)
         usable_pics = [p for p in pics if p in allowed.get("image", set())]
         selected_pics = []
         for p in usable_pics:
@@ -2009,10 +2021,11 @@ def _format_cast_block(
             lines.append("Cast & Locations: (empty — create characters, places, and key props via cast_updates.upsert)")
         return "\n".join(lines)
     boxes = timeline_dict.get("boxes") or []
+    scope = story_bible.track_scope(timeline_dict) if box_index is not None else None
     lines.append("Cast & Locations:")
     for entity in entities:
         if box_index is not None:
-            desc, pics = _entity_look_for_box(entity, boxes, box_index)
+            desc, pics = _entity_look_for_box(entity, boxes, box_index, scope=scope)
         else:
             desc = str(entity.get("description") or "").strip()
             pics = [p for p in (entity.get("pictures") or []) if isinstance(p, str)]
@@ -4265,6 +4278,19 @@ async def ripple_downstream(
                 total=len(target_indices),
             )
 
+        if job is not None and story_vram.is_turn_interrupted(getattr(job, "turn", None)):
+            if updated:
+                job.result = {
+                    "timeline": working,
+                    "updated": updated,
+                    "expanded_box_ids": list(updated),
+                    "skipped": skipped,
+                    "failed": failed,
+                    "notes": notes,
+                    "cast_changes": cast_changes,
+                }
+            raise story_vram.TurnInterruptedError()
+
         try:
             res = await expand_clip(
                 working,
@@ -4278,6 +4304,18 @@ async def ripple_downstream(
             updated.append(bid)
             _merge_cast_changes(cast_changes, res.get("cast_changes"))
             notes.extend(res.get("notes") or [])
+        except story_vram.TurnInterruptedError:
+            if job is not None and updated:
+                job.result = {
+                    "timeline": working,
+                    "updated": updated,
+                    "expanded_box_ids": list(updated),
+                    "skipped": skipped,
+                    "failed": failed,
+                    "notes": notes,
+                    "cast_changes": cast_changes,
+                }
+            raise
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -4379,6 +4417,18 @@ async def write_story(
                 current=step,
                 total=total_targets,
             )
+        if job is not None and story_vram.is_turn_interrupted(getattr(job, "turn", None)):
+            if expanded_box_ids or clean_scope == "full":
+                job.result = {
+                    "timeline": working,
+                    "title": str((working.get("story") or {}).get("title") or ""),
+                    "notes": notes,
+                    "suggestions": suggestions,
+                    "cast_changes": cast_changes,
+                    "expanded_box_ids": expanded_box_ids,
+                    "failed": failed,
+                }
+            raise story_vram.TurnInterruptedError()
         try:
             res = await expand_clip(
                 working,
@@ -4392,6 +4442,18 @@ async def write_story(
             expanded_box_ids.append(bid)
             _merge_cast_changes(cast_changes, res.get("cast_changes"))
             notes.extend(res.get("notes") or [])
+        except story_vram.TurnInterruptedError:
+            if job is not None and (expanded_box_ids or clean_scope == "full"):
+                job.result = {
+                    "timeline": working,
+                    "title": str((working.get("story") or {}).get("title") or ""),
+                    "notes": notes,
+                    "suggestions": suggestions,
+                    "cast_changes": cast_changes,
+                    "expanded_box_ids": expanded_box_ids,
+                    "failed": failed,
+                }
+            raise
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -6155,6 +6217,11 @@ class WriterJobs:
                 job.state = "cancelled"
                 job.progress = "Cancelled."
                 job.message = "Cancelled."
+            except story_vram.TurnInterruptedError:
+                job.state = "failed"
+                job.error = story_vram.ENDED
+                job.progress = "Stopped."
+                job.message = story_vram.ENDED
             except ValueError as err:
                 job.state = "failed"
                 job.error = str(err)

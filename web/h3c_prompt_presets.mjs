@@ -3,7 +3,7 @@
 // camera_chain, lighting) without overwriting subject_state, action_chain, or dialogue.
 
 import {readPromptFields, writePromptField} from './h3c_prompt_fields.mjs?v=943fd306aba3';
-import {createEmptyPromptSpec, normalizePromptSpec} from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
+import {createEmptyPromptSpec, normalizePromptSpec} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 
 export const PROMPT_PRESETS_URL = '/h3c/prompt-presets';
 

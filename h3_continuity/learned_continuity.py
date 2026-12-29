@@ -23,6 +23,7 @@ import copy
 import hashlib
 import json
 import math
+import os
 import threading
 import weakref
 from pathlib import Path
@@ -891,11 +892,34 @@ class H3SeamTransitionAdapter(nn.Module):
 
 _CACHE_LOCK = threading.Lock()
 _CACHED_CALIBRATOR_PAIR: tuple[PhasePhotometricProjector, H3LatentRoundtripCalibrator] | None = None
-_CACHED_CALIBRATOR_PATH: Path | None = None
+_CACHED_CALIBRATOR_KEY: tuple[str, int | None, int | None, int | None, int | None] | None = None
 _CACHED_SEAM_ADAPTER: H3SeamTransitionAdapter | None = None
-_CACHED_SEAM_ADAPTER_PATH: Path | None = None
+_CACHED_SEAM_ADAPTER_KEY: tuple[str, int | None, int | None, int | None, int | None] | None = None
 _CACHED_SEAM_LORA: dict[str, torch.Tensor] | None = None
-_CACHED_SEAM_LORA_PATH: Path | None = None
+_CACHED_SEAM_LORA_KEY: tuple[str, int | None, int | None, int | None, int | None] | None = None
+
+
+def _weight_cache_key(path: Path) -> tuple[str, int | None, int | None, int | None, int | None]:
+    """Build a cache key from resolved path and stat metadata, falling back for virtual/mocked paths."""
+    try:
+        st = os.stat(path)
+        return (os.path.realpath(path), st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino)
+    except OSError:
+        return (str(path), None, None, None, None)
+
+
+def clear_weight_caches() -> None:
+    """Clear all in-memory bundled weight caches in a thread-safe manner."""
+    global _CACHED_CALIBRATOR_PAIR, _CACHED_CALIBRATOR_KEY
+    global _CACHED_SEAM_ADAPTER, _CACHED_SEAM_ADAPTER_KEY
+    global _CACHED_SEAM_LORA, _CACHED_SEAM_LORA_KEY
+    with _CACHE_LOCK:
+        _CACHED_CALIBRATOR_PAIR = None
+        _CACHED_CALIBRATOR_KEY = None
+        _CACHED_SEAM_ADAPTER = None
+        _CACHED_SEAM_ADAPTER_KEY = None
+        _CACHED_SEAM_LORA = None
+        _CACHED_SEAM_LORA_KEY = None
 
 
 def _strip_prefix(sd: dict[str, torch.Tensor], prefix: str) -> dict[str, torch.Tensor]:
@@ -920,6 +944,12 @@ def save_vae_calibrator_bundle(
     for k, v in calibrator.state_dict().items():
         tensors[f"calibrator.{k}"] = v.detach().float().cpu().contiguous()
     save_file(tensors, str(dst), metadata=metadata or {})
+    global _CACHED_CALIBRATOR_PAIR, _CACHED_CALIBRATOR_KEY
+    dst_real = os.path.realpath(dst)
+    with _CACHE_LOCK:
+        if path is None or (_CACHED_CALIBRATOR_KEY is not None and _CACHED_CALIBRATOR_KEY[0] == dst_real):
+            _CACHED_CALIBRATOR_PAIR = None
+            _CACHED_CALIBRATOR_KEY = None
     return dst
 
 
@@ -930,7 +960,7 @@ def load_vae_roundtrip_calibrator(
     verify_hash: bool = False,
 ) -> tuple[PhasePhotometricProjector, H3LatentRoundtripCalibrator]:
     """Load bundled ``(PhasePhotometricProjector, H3LatentRoundtripCalibrator)`` on CPU in eval mode."""
-    global _CACHED_CALIBRATOR_PAIR, _CACHED_CALIBRATOR_PATH
+    global _CACHED_CALIBRATOR_PAIR, _CACHED_CALIBRATOR_KEY
     entry: dict[str, Any] | None = None
     if path is None:
         src, entry = _resolve_manifest_weight_entry("vae_calibrator", VAE_CALIBRATOR_FILENAME)
@@ -942,9 +972,11 @@ def load_vae_roundtrip_calibrator(
     if verify_hash:
         _verify_weight_sha256(src, entry)
 
+    cache_key: tuple[str, int | None, int | None] | None = None
     if path is None and use_cache:
+        cache_key = _weight_cache_key(src)
         with _CACHE_LOCK:
-            if _CACHED_CALIBRATOR_PAIR is not None and _CACHED_CALIBRATOR_PATH == src:
+            if _CACHED_CALIBRATOR_PAIR is not None and _CACHED_CALIBRATOR_KEY == cache_key:
                 return _CACHED_CALIBRATOR_PAIR
 
     sd = load_file(str(src), device="cpu")
@@ -966,7 +998,7 @@ def load_vae_roundtrip_calibrator(
     if path is None and use_cache:
         with _CACHE_LOCK:
             _CACHED_CALIBRATOR_PAIR = (projector, calibrator)
-            _CACHED_CALIBRATOR_PATH = src
+            _CACHED_CALIBRATOR_KEY = cache_key
     return projector, calibrator
 
 
@@ -1014,6 +1046,12 @@ def save_seam_transition_adapter(
         for k, v in adapter.state_dict().items()
     }
     save_file(tensors, str(dst), metadata=metadata or {})
+    global _CACHED_SEAM_ADAPTER, _CACHED_SEAM_ADAPTER_KEY
+    dst_real = os.path.realpath(dst)
+    with _CACHE_LOCK:
+        if path is None or (_CACHED_SEAM_ADAPTER_KEY is not None and _CACHED_SEAM_ADAPTER_KEY[0] == dst_real):
+            _CACHED_SEAM_ADAPTER = None
+            _CACHED_SEAM_ADAPTER_KEY = None
     return dst
 
 
@@ -1024,7 +1062,7 @@ def load_seam_transition_adapter(
     verify_hash: bool = False,
 ) -> H3SeamTransitionAdapter:
     """Load bundled ``H3SeamTransitionAdapter`` on CPU in eval mode."""
-    global _CACHED_SEAM_ADAPTER, _CACHED_SEAM_ADAPTER_PATH
+    global _CACHED_SEAM_ADAPTER, _CACHED_SEAM_ADAPTER_KEY
     entry: dict[str, Any] | None = None
     if path is None:
         src, entry = _resolve_manifest_weight_entry("seam_adapter", SEAM_ADAPTER_FILENAME)
@@ -1036,9 +1074,11 @@ def load_seam_transition_adapter(
     if verify_hash:
         _verify_weight_sha256(src, entry)
 
+    cache_key: tuple[str, int | None, int | None] | None = None
     if path is None and use_cache:
+        cache_key = _weight_cache_key(src)
         with _CACHE_LOCK:
-            if _CACHED_SEAM_ADAPTER is not None and _CACHED_SEAM_ADAPTER_PATH == src:
+            if _CACHED_SEAM_ADAPTER is not None and _CACHED_SEAM_ADAPTER_KEY == cache_key:
                 return _CACHED_SEAM_ADAPTER
 
     sd = _strip_prefix(load_file(str(src), device="cpu"), "seam_adapter.")
@@ -1051,7 +1091,7 @@ def load_seam_transition_adapter(
     if path is None and use_cache:
         with _CACHE_LOCK:
             _CACHED_SEAM_ADAPTER = adapter
-            _CACHED_SEAM_ADAPTER_PATH = src
+            _CACHED_SEAM_ADAPTER_KEY = cache_key
     return adapter
 
 
@@ -1086,7 +1126,7 @@ def load_seam_continuity_lora_tensors(
     verify_hash: bool = False,
 ) -> dict[str, torch.Tensor]:
     """Load ComfyUI-format Rank-4 MiniMax H3 DiT seam-continuity LoRA state dict."""
-    global _CACHED_SEAM_LORA, _CACHED_SEAM_LORA_PATH
+    global _CACHED_SEAM_LORA, _CACHED_SEAM_LORA_KEY
     entry: dict[str, Any] | None = None
     if path is None:
         src, entry = _resolve_manifest_weight_entry("dit_lora", SEAM_LORA_FILENAME)
@@ -1098,16 +1138,18 @@ def load_seam_continuity_lora_tensors(
     if verify_hash:
         _verify_weight_sha256(src, entry)
 
+    cache_key: tuple[str, int | None, int | None] | None = None
     if path is None and use_cache:
+        cache_key = _weight_cache_key(src)
         with _CACHE_LOCK:
-            if _CACHED_SEAM_LORA is not None and _CACHED_SEAM_LORA_PATH == src:
+            if _CACHED_SEAM_LORA is not None and _CACHED_SEAM_LORA_KEY == cache_key:
                 return _CACHED_SEAM_LORA
 
     sd = load_file(str(src), device="cpu")
     if path is None and use_cache:
         with _CACHE_LOCK:
             _CACHED_SEAM_LORA = sd
-            _CACHED_SEAM_LORA_PATH = src
+            _CACHED_SEAM_LORA_KEY = cache_key
     return sd
 
 
