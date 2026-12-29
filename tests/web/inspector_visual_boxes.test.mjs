@@ -723,3 +723,159 @@ test('test_patch_inspector_prerender_dirty_sync_and_letterboxed_brush_coords', a
   assert.ok(stroke.points[0].x < 1, `expected pillarbox left edge to map near x=0, got ${stroke.points[0].x}`);
   assert.ok(Math.abs(stroke.points[0].y - 320) < 2, `expected vertical midpoint to map near y=320, got ${stroke.points[0].y}`);
 });
+
+test('test_closing_inspector_and_deleting_patch_unmounts_stage_overlays', async () => {
+  const changeBox = {
+    id: 1,
+    intent: 'change',
+    note: 'remove pole',
+    keyframes: [{ frame: 10, bbox: [0.1, 0.2, 0.3, 0.4], visible: true }],
+  };
+  const doc = {
+    version: 1,
+    prompt: '',
+    settings: { width: 1280, height: 720 },
+    boxes: [{
+      id: 'c1',
+      frames: 73,
+      prompt: 'Street scene',
+      patches: [{
+        id: 'p1',
+        kind: 'ai_chunk',
+        in_frame: 0,
+        out_frame: 50,
+        prompt: 'Remove pole',
+        visual_boxes: [changeBox],
+      }],
+    }],
+  };
+  const statusWithStack = {
+    ok: true,
+    boxes: [{
+      id: 'c1',
+      status: 'done',
+      video: { file: { filename: 'c1_base.mp4', subfolder: 'h3_previews', type: 'output' } },
+      stack: { file: { filename: 'c1_stacked.mp4', subfolder: 'h3_previews', type: 'output' } },
+    }],
+  };
+
+  const { studio, editor } = await makeStudioHarness(doc, { status: statusWithStack });
+  const activeVideoSrc = () => studio.activeVideo()?.src || studio.activeVideo()?.getAttribute?.('src') || '';
+
+  studio.inspect({ kind: 'patch', boxId: 'c1', patchId: 'p1', reveal: true });
+  const pi = studio.patchInspector;
+  assert.match(activeVideoSrc(), /c1_stacked\.mp4/);
+
+  // 1. Closing Inspector while Stage box overlay is open unmounts overlay and restores stacked Stage playback
+  pi.visualBoxesToggleBtn.click();
+  assert.equal(studio._stageAnnotations.isOpen(), true);
+  assert.match(activeVideoSrc(), /c1_base\.mp4/);
+
+  studio.setInspectorVisible(false);
+  assert.equal(studio._stageAnnotations.isOpen(), false, 'Closing inspector must unmount open Stage box overlay');
+  assert.equal(studio._forceBaseTake, false, 'Closing inspector must release _forceBaseTake');
+  assert.match(activeVideoSrc(), /c1_stacked\.mp4/);
+  assert.equal(studio.activeVideo()?.dataset?.stacked, '1');
+
+  // 2. Closing Inspector while Advanced brush mask overlay is open unmounts mask overlay and restores stacked playback
+  studio.setInspectorVisible(true);
+  pi.openMaskEditor();
+  assert.equal(pi._maskOpen, true);
+  assert.match(activeVideoSrc(), /c1_base\.mp4/);
+
+  studio.setInspectorVisible(false);
+  assert.equal(pi._maskOpen, false, 'Closing inspector must unmount open Advanced brush mask overlay');
+  assert.equal(studio._forceBaseTake, false);
+  assert.match(activeVideoSrc(), /c1_stacked\.mp4/);
+
+  // 3. Deleting the inspected patch while Stage box overlay is open closes overlay and restores stacked playback on render()
+  studio.setInspectorVisible(true);
+  pi.visualBoxesToggleBtn.click();
+  assert.equal(studio._stageAnnotations.isOpen(), true);
+  assert.match(activeVideoSrc(), /c1_base\.mp4/);
+
+  editor.state.boxes[0].patches = [];
+  pi.render();
+  assert.equal(studio._stageAnnotations.isOpen(), false, 'Deleting inspected patch must close open Stage box overlay');
+  assert.equal(studio._forceBaseTake, false);
+  assert.match(activeVideoSrc(), /c1_stacked\.mp4/);
+});
+
+test('test_trimmed_multi_clip_raw_base_take_local_frame_and_chip_jump', async () => {
+  const preTrimBox = {
+    id: 1,
+    intent: 'change',
+    note: 'fix pre-trim frame 12',
+    keyframes: [{ frame: 12, bbox: [0.2, 0.2, 0.3, 0.3], visible: true }],
+  };
+  const doc = {
+    version: 1,
+    prompt: '',
+    settings: { width: 1280, height: 720 },
+    boxes: [
+      { id: 'c1', frames: 48, prompt: 'First clip' },
+      {
+        id: 'c2',
+        frames: 96,
+        trim_in: 24,
+        trim_out: 80,
+        prompt: 'Trimmed second clip',
+        patches: [{
+          id: 'p_trim',
+          kind: 'ai_chunk',
+          in_frame: 0,
+          out_frame: 90,
+          prompt: 'Fix pre-trim frame',
+          visual_boxes: [preTrimBox],
+        }],
+      },
+    ],
+  };
+  const statusMulti = {
+    ok: true,
+    full_video: { file: { filename: 'full.mp4', subfolder: 'h3_previews', type: 'output' }, ready: true },
+    boxes: [
+      {
+        id: 'c1',
+        status: 'done',
+        video: { file: { filename: 'c1_base.mp4', subfolder: 'h3_previews', type: 'output' } },
+      },
+      {
+        id: 'c2',
+        status: 'done',
+        video: { file: { filename: 'c2_base.mp4', subfolder: 'h3_previews', type: 'output' } },
+        stack: { file: { filename: 'c2_stacked.mp4', subfolder: 'h3_previews', type: 'output' } },
+      },
+    ],
+  };
+
+  const { studio, editor } = await makeStudioHarness(doc, { status: statusMulti });
+  editor.select(1);
+  studio.inspect({ kind: 'patch', boxId: 'c2', patchId: 'p_trim', reveal: true });
+  const pi = studio.patchInspector;
+
+  // Open Draw boxes on Stage -> raw base take of trimmed clip c2 (dataset.stacked === '')
+  pi.visualBoxesToggleBtn.click();
+  const video = studio.activeVideo();
+  assert.ok(video, 'Stage should mount raw base-take video');
+  assert.equal(video.dataset.box, 'c2');
+  assert.equal(video.dataset.view, 'take');
+  assert.equal(video.dataset.stacked, '');
+
+  // Scrubbing raw base take to untrimmed frame 12 (< trim_in=24) must report exact local frame 12
+  video.currentTime = 12 / 24;
+  studio.syncPlayhead(video);
+  assert.equal(studio.clipLocalFrameFor('c2'), 12, 'clipLocalFrameFor must return exact untrimmed base-take frame 12');
+
+  // Move video elsewhere, then click chip #1 (at f12) -> must seek directly on raw base take and stay in 'take' view
+  video.currentTime = 40 / 24;
+  const chipBtn = pi.visualBoxesChipsEl.querySelector('.h3cp-box-chip-btn');
+  assert.ok(chipBtn, 'Box chip button should be rendered');
+  chipBtn.click();
+
+  assert.equal(studio.view, 'take', 'Chip jump on raw base take must not eject Stage to full view');
+  assert.equal(studio.activeVideo(), video);
+  assert.ok(Math.abs(video.currentTime - 12 / 24) < 1e-6, `expected video.currentTime=0.5, got ${video.currentTime}`);
+  assert.equal(studio.clipLocalFrameFor('c2'), 12);
+  assert.equal(studio._stageAnnotations._currentFrame, 12);
+});

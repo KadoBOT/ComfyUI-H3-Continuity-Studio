@@ -2172,11 +2172,11 @@ export class PatchInspector {
     return true;
   }
 
-  closeVisualBoxesOverlay() {
+  closeVisualBoxesOverlay({rerender = true} = {}) {
     if (!this._boxesOverlayOpen) return false;
     this._boxesOverlayOpen = false;
     this.studio?.closeStageBoxOverlay?.();
-    if (this.target) this.render();
+    if (rerender && this.target) this.render();
     return true;
   }
 
@@ -3358,6 +3358,7 @@ export class PatchInspector {
   render() {
     const ctx = this._resolve();
     if (!ctx) {
+      this.closeVisualBoxesOverlay({rerender: false});
       this.closeMaskEditor({restoreFocus: false});
       if (this._maskTargetKey !== null) {
         this._resetMaskCanvasState({resetParams: true});
@@ -3371,6 +3372,7 @@ export class PatchInspector {
     }
     const currentKey = `${ctx.box.id}:${ctx.patch.id}`;
     if (this._maskTargetKey !== currentKey) {
+      this.closeVisualBoxesOverlay({rerender: false});
       this.closeMaskEditor({restoreFocus: false});
       this._resetMaskCanvasState({resetParams: true});
       this._maskTargetKey = currentKey;
