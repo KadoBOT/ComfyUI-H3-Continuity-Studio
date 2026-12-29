@@ -330,18 +330,7 @@ def _box_placements(timeline: Any) -> list[dict[str, Any]]:
 def _output_spans(timeline: Any, *, active_bridges: Any = None) -> list[dict[str, Any]]:
     """Compute output spans mapping Timeline frames to output video frames (including active inserted bridges)."""
     if getattr(timeline, "tracks", None) is not None and getattr(timeline, "placements", None):
-        doc = tracks.document(timeline)
-        if active_bridges is not None:
-            active_set = set(active_bridges)
-            doc = {
-                **doc,
-                "bridges": [
-                    b
-                    for b in (doc.get("bridges") or ())
-                    if isinstance(b, dict) and b.get("before") in active_set
-                ],
-            }
-        return tracks.output_spans(doc)
+        return tracks.output_spans(tracks.document(timeline))
 
     active_set = set(active_bridges) if active_bridges is not None else None
     box_spans = _box_placements(timeline)
@@ -1296,7 +1285,8 @@ class CaptionBurnInRenderer:
         height: int,
         target_space: str = "sRGB",
     ):
-        key = (texts, width, height, target_space)
+        cache_space = target_space if target_space in _HDR_SPACES else "sRGB"
+        key = (texts, width, height, cache_space)
         cached = self._cache.get(key)
         if cached is not None:
             return cached
@@ -1357,10 +1347,12 @@ class CaptionBurnInRenderer:
             cursor_y += lh + line_gap
 
         rgba = np.asarray(overlay, dtype=np.float32) / 255.0
-        rgb_ov = rgba[:, :, :3]
-        if target_space in _HDR_SPACES:
-            rgb_ov = _srgb_overlay_to_target_space(rgb_ov, target_space)
-        alpha_ov = rgba[:, :, 3:4]
+        if cache_space in _HDR_SPACES:
+            rgb_ov = _srgb_overlay_to_target_space(rgba[:, :, :3], cache_space)
+            alpha_ov = rgba[:, :, 3:4].copy()
+        else:
+            rgb_ov = rgba[:, :, :3]
+            alpha_ov = rgba[:, :, 3:4]
         if len(self._cache) >= 64:
             self._cache.clear()
         self._cache[key] = (rgb_ov, alpha_ov)

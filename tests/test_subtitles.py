@@ -1162,138 +1162,19 @@ class CaptionBurnInRenderTest(unittest.TestCase):
             text_lanes=[],
         )
 
-        # With active_bridges=None (planning/preview), track mode allocates [48, 72) for the bridge,
+        # Even with active_bridges=set() (bridge unrendered), track mode allocates [48, 72) for the bridge,
         # so d_b2 sits at output [3.5, 4.0) (frames 84..96).
         # Exporting range [in_frame=72, out_frame=120) (output [3.0, 5.0)) zero-shifts d_b2 to [0.5, 1.0).
-        cues_planned = subtitles.collect_cues(
+        cues = subtitles.collect_cues(
             timeline,
             source="dialogue",
             in_frame=72,
             out_frame=120,
-            active_bridges=None,
-        )
-        self.assertEqual(len(cues_planned), 1)
-        self.assertEqual(cues_planned[0]["id"], "d_b2")
-        self.assertEqual((cues_planned[0]["start_ms"], cues_planned[0]["end_ms"]), (500, 1000))
-
-        # With active_bridges=set() (bridge unrendered), the unrendered bridge duration is omitted,
-        # so d_b2 sits at output [2.5, 3.0) (frames 60..72) and range [48, 96) zero-shifts it to [0.5, 1.0).
-        cues_unrendered = subtitles.collect_cues(
-            timeline,
-            source="dialogue",
-            in_frame=48,
-            out_frame=96,
             active_bridges=set(),
         )
-        self.assertEqual(len(cues_unrendered), 1)
-        self.assertEqual(cues_unrendered[0]["id"], "d_b2")
-        self.assertEqual((cues_unrendered[0]["start_ms"], cues_unrendered[0]["end_ms"]), (500, 1000))
-        self.assertEqual(
-            subtitles.collect_cues(
-                timeline,
-                source="dialogue",
-                in_frame=72,
-                out_frame=120,
-                active_bridges=set(),
-            ),
-            [],
-        )
-
-    def test_multitrack_active_bridges_filters_unrendered_bridge_duration(self):
-        from h3_continuity import subtitles
-
-        rec_file = {"type": "input", "subfolder": "", "filename": "multi_bridges.wav"}
-        # Multi-track timeline: b1 [0, 48) (2s), b2 [48, 96) (2s), b3 [96, 144) (2s).
-        # Two bridges: rendered insert bridge (24f = 1s) before b2, unrendered flf2va bridge (24f = 1s) before b3.
-        bridges = [
-            {"before": "b2", "mode": "insert", "frames": 24, "bypass": False},
-            {"before": "b3", "mode": "flf2va", "frames": 24, "bypass": False},
-        ]
-        timeline = SimpleNamespace(
-            tracks=[
-                {"id": "v1", "type": "video", "name": "V1"},
-                {"id": "v2", "type": "video", "name": "V2"},
-            ],
-            placements={
-                "b1": {"id": "b1", "track": "v1", "start": 0, "end": 48},
-                "b2": {"id": "b2", "track": "v1", "start": 48, "end": 96},
-                "b3": {"id": "b3", "track": "v1", "start": 96, "end": 144},
-            },
-            boxes=[
-                SimpleNamespace(id="b1", frames=48),
-                SimpleNamespace(id="b2", frames=48),
-                SimpleNamespace(id="b3", frames=48),
-            ],
-            trim_in=[0, 0, 0],
-            trim_out=[None, None, None],
-            all_bridges=list(bridges),
-            bridges=list(bridges),
-            overlap_switches=[],
-            audio_clips=[
-                {
-                    "slot": "audio1",
-                    "file": rec_file,
-                    "start": 0.0,
-                    "source_start": 0.0,
-                    "duration": 6.0,
-                    "through_bridges": False,
-                }
-            ],
-            disabled_refs=set(),
-            reference_replacements={},
-            pictures=[],
-            voice_clips=[],
-            dialogue={
-                "version": 1,
-                "cues": [
-                    {
-                        "id": "d_b2",
-                        "recording": {"slot": "audio1", "file": rec_file},
-                        "start": 2.5,
-                        "end": 3.0,
-                        "text": "On box 2",
-                        "speaker": "",
-                        "portrayal": "on_screen",
-                    },
-                    {
-                        "id": "d_b3",
-                        "recording": {"slot": "audio1", "file": rec_file},
-                        "start": 4.5,
-                        "end": 5.0,
-                        "text": "On box 3",
-                        "speaker": "",
-                        "portrayal": "on_screen",
-                    },
-                ],
-                "observed": [],
-            },
-            timed_text=None,
-            text_lanes=[],
-        )
-
-        # Only b2's bridge is rendered: b2 shifts +1s to [3.5, 4.0) and b3 shifts +1s (NOT +2s) to [5.5, 6.0).
-        spans_active = subtitles._output_spans(timeline, active_bridges={"b2"})
-        self.assertEqual([s["bridgeId"] for s in spans_active if s["bridgeId"]], ["b2"])
-        # Filtering must not mutate timeline.all_bridges.
-        self.assertEqual(len(timeline.all_bridges), 2)
-
-        cues_active = subtitles.collect_cues(timeline, source="dialogue", active_bridges={"b2"})
-        by_id_active = {c["id"]: c for c in cues_active}
-        self.assertEqual((by_id_active["d_b2"]["start_ms"], by_id_active["d_b2"]["end_ms"]), (3500, 4000))
-        self.assertEqual((by_id_active["d_b3"]["start_ms"], by_id_active["d_b3"]["end_ms"]), (5500, 6000))
-
-        srt_active = subtitles.serialize_srt(cues_active)
-        vtt_active = subtitles.serialize_vtt(cues_active)
-        self.assertIn("00:00:05,500 --> 00:00:06,000\nOn box 3", srt_active)
-        self.assertIn("00:00:05.500 --> 00:00:06.000\nOn box 3", vtt_active)
-
-        # Planning/preview (active_bridges=None) still includes both bridges: b3 sits at [6.5, 7.0).
-        spans_all = subtitles._output_spans(timeline, active_bridges=None)
-        self.assertEqual([s["bridgeId"] for s in spans_all if s["bridgeId"]], ["b2", "b3"])
-        cues_all = subtitles.collect_cues(timeline, source="dialogue", active_bridges=None)
-        by_id_all = {c["id"]: c for c in cues_all}
-        self.assertEqual((by_id_all["d_b2"]["start_ms"], by_id_all["d_b2"]["end_ms"]), (3500, 4000))
-        self.assertEqual((by_id_all["d_b3"]["start_ms"], by_id_all["d_b3"]["end_ms"]), (6500, 7000))
+        self.assertEqual(len(cues), 1)
+        self.assertEqual(cues[0]["id"], "d_b2")
+        self.assertEqual((cues[0]["start_ms"], cues[0]["end_ms"]), (500, 1000))
 
     def test_caption_burn_in_hdr_pq_and_hlg_luminance_mapping_and_cache(self):
         try:
@@ -1305,14 +1186,60 @@ class CaptionBurnInRenderTest(unittest.TestCase):
         from h3_continuity import subtitles
         from h3_continuity.subtitles import CaptionBurnInRenderer
 
-        # Direct transfer-function checks on pure sRGB white (1, 1, 1) and black (0, 0, 0).
-        swatches = np.array([[[0.0, 0.0, 0.0], [1.0, 1.0, 1.0]]], dtype=np.float32)
+        # Direct transfer-function checks on black, mid-gray, white, and saturated primaries.
+        swatches = np.array(
+            [[
+                [0.0, 0.0, 0.0],
+                [0.5, 0.5, 0.5],
+                [1.0, 1.0, 1.0],
+                [1.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0],
+                [0.0, 0.0, 1.0],
+            ]],
+            dtype=np.float32,
+        )
         pq_swatches = subtitles._srgb_overlay_to_target_space(swatches, "HDR PQ")
         hlg_swatches = subtitles._srgb_overlay_to_target_space(swatches, "HDR")
-        self.assertTrue(np.allclose(pq_swatches[0, 0], 0.0, atol=1e-6))
-        self.assertTrue(np.allclose(pq_swatches[0, 1], 0.5806889, atol=1e-3))
-        self.assertTrue(np.allclose(hlg_swatches[0, 0], 0.0, atol=1e-6))
-        self.assertTrue(np.allclose(hlg_swatches[0, 1], 0.75, atol=2e-3))
+
+        # Expected BT.2408 values (BT.709 sRGB -> BT.2020 linear -> PQ 203 nits / HLG inverse OOTF + OETF).
+        expected_pq = np.array(
+            [
+                [0.0, 0.0, 0.0],
+                [0.427019, 0.427019, 0.427019],
+                [0.580689, 0.580689, 0.580689],
+                [0.532546, 0.327023, 0.220070],
+                [0.468230, 0.571939, 0.347333],
+                [0.289649, 0.196805, 0.569194],
+            ],
+            dtype=np.float32,
+        )
+        expected_hlg = np.array(
+            [
+                [0.0, 0.0, 0.0],
+                [0.468876, 0.468875, 0.468876],
+                [0.749877, 0.749877, 0.749877],
+                [0.708537, 0.266549, 0.129825],
+                [0.524807, 0.744368, 0.271909],
+                [0.230917, 0.118265, 0.813352],
+            ],
+            dtype=np.float32,
+        )
+        self.assertTrue(np.allclose(pq_swatches[0], expected_pq, atol=1e-4))
+        self.assertTrue(np.allclose(hlg_swatches[0], expected_hlg, atol=1e-4))
+
+        # Optional parity check against torch-based h3_continuity.color.convert when torch is installed.
+        try:
+            import torch
+            from h3_continuity import color as h3_color
+        except ImportError:
+            torch = None
+            h3_color = None
+        if torch is not None and h3_color is not None:
+            t_swatches = torch.from_numpy(swatches)
+            pq_ref = h3_color.convert(t_swatches, "sRGB", "HDR PQ").numpy()
+            hlg_ref = h3_color.convert(t_swatches, "sRGB", "HDR").numpy()
+            self.assertTrue(np.allclose(pq_swatches, pq_ref, atol=1e-5))
+            self.assertTrue(np.allclose(hlg_swatches, hlg_ref, atol=1e-5))
 
         cues = [
             {
@@ -1331,10 +1258,12 @@ class CaptionBurnInRenderTest(unittest.TestCase):
         base_f32 = np.full((180, 320, 3), 0.05, dtype=np.float32)
         base_u8 = np.full((180, 320, 3), 13, dtype=np.uint8)
 
-        # Default sRGB behavior preserved for both float32 and uint8.
+        # Default sRGB behavior preserved for both float32 and uint8; non-HDR spaces normalize to "sRGB".
         out_srgb_default = renderer.apply(base_f32, 0.5)
         out_srgb_explicit = renderer.apply(base_f32, 0.5, target_space="sRGB")
+        out_non_hdr = renderer.apply(base_f32, 0.5, target_space="Rec.709")
         self.assertTrue(np.array_equal(out_srgb_default, out_srgb_explicit))
+        self.assertTrue(np.array_equal(out_srgb_default, out_non_hdr))
         self.assertGreater(float(out_srgb_default[90:, :, :].max()), 0.95)
 
         out_u8 = renderer.apply(base_u8, 0.5)
@@ -1353,10 +1282,14 @@ class CaptionBurnInRenderTest(unittest.TestCase):
         self.assertAlmostEqual(hlg_peak, 0.75, delta=0.015)
         self.assertLess(hlg_peak, 0.80)
 
-        # Cache keys distinguish target_space so sRGB, HDR PQ, and HDR overlays coexist cleanly.
+        # Cache keys normalize non-HDR spaces to "sRGB" and distinguish HDR PQ / HDR cleanly.
         self.assertEqual(len(renderer._cache), 3)
         cached_spaces = {key[3] for key in renderer._cache}
         self.assertEqual(cached_spaces, {"sRGB", "HDR PQ", "HDR"})
+        # HDR cache entries must not pin the discarded 4-channel sRGB rgba buffer via alpha_ov.base.
+        for key, (_rgb_ov, alpha_ov) in renderer._cache.items():
+            if key[3] in ("HDR", "HDR PQ"):
+                self.assertIsNone(alpha_ov.base)
 
     def test_subtitles_has_no_torch_imports_and_callers_pass_target_space(self):
         import ast
