@@ -71,6 +71,7 @@ test('TimelineEditor Shots target buttons and stills strip satisfy SC 2.5.3 and 
   const editor = new TimelineEditor(host);
 
   // Shots tab target buttons
+  editor.setTab('still');
   const targets = findAll(editor.stripEl, (n) => n.classList?.contains('h3ct-target'));
   assert.ok(targets.length >= 2);
   const firstTarget = targets.find((n) => n.dataset.target === 'first');
