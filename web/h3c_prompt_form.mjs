@@ -1,10 +1,10 @@
 import {readPromptFields,writePromptField,SECTION_TITLES,RETENTION_VISUAL,RETENTION_AUDIO,SUMMARY_TASKS,SHOT_FIELDS} from './h3c_prompt_fields.mjs?v=943fd306aba3';
 import {promptSections,promptShots,replacePromptRanges} from './h3c_prompt_sections.mjs?v=1f35473e5668';
 import {SwitchSection} from './h3c_switch_section.mjs?v=04e3bb4043b7';
-import {MentionLayer} from './h3c_mentions.mjs?v=cc8a9617de97';
-import {shotTiming,editPromptShot} from './h3c_prompt_shots.mjs?v=ad277aefac92';
+import {MentionLayer} from './h3c_mentions.mjs?v=dfdb98dd655b';
+import {shotTiming,editPromptShot} from './h3c_prompt_shots.mjs?v=19224f62e769';
 import {decorateIcon,icon,iconButton} from './h3c_icons.mjs?v=e91c97b6efd3';
-import {FieldAssistController,LEAVE_ASSIST_MESSAGE} from './h3c_field_assist.mjs?v=5ce6b68c21f0';
+import {FieldAssistController,LEAVE_ASSIST_MESSAGE} from './h3c_field_assist.mjs?v=1a757ba15a51';
 import {CAMERA_CUE_KEYS,CameraPickerModal,recommendCameraSubjects,summarizeShotCamera} from './h3c_camera_picker.mjs?v=0c194af629be';
 import {compilePromptSpec,createEmptyPromptSpec,lintPromptSpec,normalizePromptSpec} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import {setAccessibleLabel,setText,syncChildren} from './h3c_dom.mjs?v=59dbfd6fe908';
@@ -1009,12 +1009,15 @@ export class PromptFormPanel {
     wrap.append(labelRow);
     if(suggestions){const list=el('datalist');list.id=input.id+'-options';for(const s of suggestions){const o=el('option');o.value=s;list.append(o);}input.setAttribute('list',list.id);wrap.append(list);}
     const inputWrap=el('div','h3pf-input-wrap');
-    if(area&&this.editor.mentionHooks){const mark=new MentionLayer(input,this.editor.mentionHooks());this.marks.push(mark);inputWrap.append(mark.root);}
+    let mark=null;
+    if(area&&this.editor.mentionHooks){mark=new MentionLayer(input,this.editor.mentionHooks());this.marks.push(mark);inputWrap.append(mark.root);}
     else inputWrap.append(input);
     wrap.append(inputWrap);
     input.addEventListener('focus',()=>{this.editor.activePromptEl=input;});
     if(assist)this.assist.attach(wrap,labelRow,input,assist,inputWrap);
-    parent.append(wrap);this.controls.set(label,input);return input;
+    parent.append(wrap);
+    mark?.render();
+    this.controls.set(label,input);return input;
   }
   edit(section,index,key,kind,patch,newShot=null,{structural=false}={}) {
     const source=this.editor.video().prompt;
