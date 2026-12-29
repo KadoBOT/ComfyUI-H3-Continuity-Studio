@@ -4,7 +4,7 @@ import {createModalFocusManager} from './h3c_focus_trap.mjs?v=a396242629cf';
 import {canCombineMovements} from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
 import {bindTablist} from './h3c_a11y.mjs?v=86429c164546';
 import {ensureFocusStyle} from './h3c_dom.mjs?v=59dbfd6fe908';
-import {ensureThemeStyle} from './h3c_theme.mjs?v=00b3e6fb7449';
+import {ensureThemeStyle} from './h3c_theme.mjs?v=b9c4bb341fe6';
 import {PROMPT_MODE_LABELS, formatCameraBadge} from './h3c_copy.mjs?v=b1a75346ebe4';
 
 let nextCameraPickerId = 0;
@@ -372,8 +372,8 @@ function injectStyle() {
 .h3cam-vrow{display:flex;align-items:center;flex-wrap:wrap;gap:6px}.h3cam-vlabel{font-size:12px;font-weight:600;color:#aab6c9;margin-right:4px}
 .h3cam-vchip{padding:4px 10px;border-radius:999px;border:1px solid #384152;background:#1e232e;color:#cdd7e6;font:12px/1.3 inherit;font-weight:500;cursor:pointer}
 .h3cam-vchip:hover{background:#272e3d;color:#f3f7ff}.h3cam-vchip[aria-pressed=true]{background:#263c5e;border-color:#6ea5ff;color:#f3f8ff}
-.h3cam-overlap{display:flex;align-items:center;gap:8px;padding:6px 10px;border-radius:6px;background:#1e2330;border:1px solid #343d50;font-size:12px;color:#cdd7e6}
-.h3cam-overlap input{width:15px;height:15px;margin:0;accent-color:var(--h3b-accent)}.h3cam-overlap-hint{color:#8f9db3}
+.h3cam-overlap{display:flex;align-items:center;justify-content:flex-start;gap:8px;padding:6px 10px;border-radius:6px;background:#1e2330;border:1px solid #343d50;font-size:12px;color:#cdd7e6}
+.h3cam-overlap-hint{color:#8f9db3}
 .h3cam-cue-details{background:#11141b;border:1px solid #2a3140;border-radius:6px;font-size:12px}
 .h3cam-cue-summary{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 10px;cursor:pointer;list-style:none;color:#c5d3e8}
 .h3cam-cue-summary::-webkit-details-marker{display:none}.h3cam-cue-toggle{color:#7da6e8;font-weight:500;white-space:nowrap}
@@ -1842,7 +1842,7 @@ export class CameraPickerModal {
 
     const activeRigPos = this._activeRigPosition();
     if (this._hasRigConflict() && activeRigPos) {
-      const overlap = el('label', 'h3cam-overlap');
+      const overlap = el('label', 'h3cam-overlap h3c-checkbox-target');
       const chk = el('input');
       chk.type = 'checkbox';
       chk.checked = this.includeRigPosition;

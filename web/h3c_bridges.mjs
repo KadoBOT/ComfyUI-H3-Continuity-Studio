@@ -4,7 +4,7 @@
 import * as model from './h3c_timeline_model.mjs?v=bf2ff3d82452';
 import * as tracks from './h3c_tracks.mjs?v=4b50c85b60ed';
 import {decorateIcon} from './h3c_icons.mjs?v=e91c97b6efd3';
-import {CameraPickerModal} from './h3c_camera_picker.mjs?v=f4a35199c05f';
+import {CameraPickerModal} from './h3c_camera_picker.mjs?v=aecf6ee66574';
 import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {markCommittedNumberInput} from './h3c_history.mjs?v=b15ea56fe9b4';
 

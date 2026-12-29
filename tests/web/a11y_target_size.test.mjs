@@ -80,10 +80,16 @@ test('Shared 24px target utility classes in h3c_theme.mjs are applied to seconda
   assert.match(theme, /\.h3c-target-24\s*\{[^}]*min-width:\s*var\(--h3c-target-min,\s*24px\)[^}]*min-height:\s*var\(--h3c-target-min,\s*24px\)/i);
   assert.match(theme, /\.h3c-checkbox-target\s*\{[^}]*gap:\s*var\(--h3c-target-gap,\s*4px\)[^}]*min-width:\s*var\(--h3c-target-min,\s*24px\)[^}]*min-height:\s*var\(--h3c-target-min,\s*24px\)/i);
   assert.match(theme, /\.h3c-checkbox-target\s*>\s*input\[type="checkbox"\]\s*\{[^}]*min-width:\s*var\(--h3c-target-min,\s*24px\)[^}]*min-height:\s*var\(--h3c-target-min,\s*24px\)/i);
+  assert.match(theme, /\.h3c-checkbox-target\s*>\s*input\[type="checkbox"\]::before\s*\{[^}]*width:\s*16px;[^}]*height:\s*16px;[^}]*border:\s*1\.5px\s+solid\s+var\(--h3c-border-control,\s*#6b768c\)/i);
+  assert.match(theme, /\.h3c-checkbox-target\s*>\s*input\[type="checkbox"\]:checked::before\s*\{[^}]*data:image\/svg\+xml/i);
+  assert.match(theme, /\.h3c-checkbox-target\s*>\s*input\[type="checkbox"\]:indeterminate::before\s*\{[^}]*data:image\/svg\+xml/i);
+  assert.doesNotMatch(theme, /\.h3c-checkbox-target\s*>\s*input\[type="checkbox"\]:checked::after/i);
+  assert.match(theme, /@media\s*\(forced-colors:\s*active\)\s*\{[\s\S]*\.h3c-checkbox-target\s*>\s*input\[type="checkbox"\][\s\S]*appearance:\s*auto;[\s\S]*content:\s*none;[\s\S]*opacity:\s*1;/i);
 
   const camera = readWeb('h3c_camera_picker.mjs');
   assert.match(camera, /el\('button',\s*'h3cam-slot-rm h3c-target-24'/);
   assert.match(camera, /el\('button',\s*'h3c-target-24',\s*'×'\)/);
+  assert.match(camera, /el\('label',\s*'h3cam-overlap h3c-checkbox-target'\)/);
 
   const patch = readWeb('h3c_patch_inspector.mjs');
   assert.match(patch, /ensureThemeStyle\(\)/);

@@ -8,7 +8,7 @@ import * as tracks from './h3c_tracks.mjs?v=4b50c85b60ed';
 import {MAX_TAKES, TakesPanel} from './h3c_takes.mjs?v=f8614c5b4a2a';
 import {parseJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {ensureFocusStyle, setAccessibleLabel, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
-import {ensureThemeStyle} from './h3c_theme.mjs?v=00b3e6fb7449';
+import {ensureThemeStyle} from './h3c_theme.mjs?v=b9c4bb341fe6';
 import {createModalFocusManager, getActiveModalLayers} from './h3c_focus_trap.mjs?v=a396242629cf';
 import {markCommittedNumberInput} from './h3c_history.mjs?v=b15ea56fe9b4';
 
