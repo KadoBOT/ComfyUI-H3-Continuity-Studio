@@ -67,6 +67,12 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Export continuing segments only (requires carried_from or context_frames > 0).",
     )
     parser.add_argument(
+        "--include-lineage-parents",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Automatically include missing immediate carried_from parent clips as context-only records for continuation pairs (default: enabled).",
+    )
+    parser.add_argument(
         "--include-kind",
         dest="include_kinds",
         action="append",
@@ -132,6 +138,7 @@ def main(argv: list[str] | None = None) -> int:
                     excluded_tags=args.excluded_tags,
                     active_only=args.active_only,
                     continuation_only=args.continuation_only,
+                    include_lineage_parents=args.include_lineage_parents,
                     include_kinds=args.include_kinds,
                     include_partial_patches=args.include_partial_patches,
                     include_video=not args.no_video,
@@ -150,6 +157,7 @@ def main(argv: list[str] | None = None) -> int:
                     excluded_tags=args.excluded_tags,
                     active_only=args.active_only,
                     continuation_only=args.continuation_only,
+                    include_lineage_parents=args.include_lineage_parents,
                     include_kinds=args.include_kinds,
                     include_partial_patches=args.include_partial_patches,
                     include_video=not args.no_video,
@@ -199,6 +207,7 @@ def main(argv: list[str] | None = None) -> int:
                     excluded_tags=args.excluded_tags,
                     active_only=args.active_only,
                     continuation_only=args.continuation_only,
+                    include_lineage_parents=args.include_lineage_parents,
                     include_kinds=args.include_kinds,
                     include_partial_patches=args.include_partial_patches,
                     include_video=not args.no_video,
@@ -219,6 +228,7 @@ def main(argv: list[str] | None = None) -> int:
                     excluded_tags=args.excluded_tags,
                     active_only=args.active_only,
                     continuation_only=args.continuation_only,
+                    include_lineage_parents=args.include_lineage_parents,
                     include_kinds=args.include_kinds,
                     include_partial_patches=args.include_partial_patches,
                     include_video=not args.no_video,

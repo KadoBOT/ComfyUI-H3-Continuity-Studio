@@ -157,9 +157,13 @@ class DomainTest(unittest.TestCase):
         self.assertEqual(captured_dataset_body['required_tags'], ['keeper'])
         self.assertEqual(captured_dataset_body['excluded_tags'], ['blurry'])
         self.assertTrue(captured_dataset_body['continuation_only'])
+        self.assertTrue(captured_dataset_body['include_lineage_parents'])
         self.assertEqual(captured_dataset_body['include_kinds'], ['box', 'layer', 'patch'])
         self.assertTrue(captured_dataset_body['include_partial_patches'])
         self.assertEqual(captured_dataset_body['link_mode'], 'hardlink')
+
+        self.tools.h3_export_dataset('p1', continuation_only=True, include_lineage_parents=False)
+        self.assertFalse(captured_dataset_body['include_lineage_parents'])
         with self.assertRaises(StudioError):
             self.tools.h3_export_dataset('   ')
         with self.assertRaises(StudioError):

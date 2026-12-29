@@ -141,7 +141,7 @@ It links all eight skills (Windows junctions), preserving ordinary existing fold
 | Category | Tools |
 | --- | --- |
 | **Host & discovery** | `h3_capabilities`, `h3_read_guidance`, `h3_inspect_nodes`, `h3_list_refmods`, `h3_list_loras`, `h3_inspect_audio` |
-| **Projects & checkpoints** | `h3_list_projects`, `h3_get_project`, `h3_create_project`, `h3_save_project`, `h3_register_workflow`, `h3_export_workflow`, `h3_project_export_json`, `h3_export_dataset`, `h3_project_import_json`, `h3_project_manage`, `h3_checkpoints` |
+| **Projects & checkpoints** | `h3_list_projects`, `h3_get_project`, `h3_create_project`, `h3_save_project`, `h3_register_workflow`, `h3_export_workflow`, `h3_project_export_json`, `h3_export_dataset` (`include_lineage_parents=True` by default; reports `lineage_parent_count`, `verified_pair_count`, `orphaned_continuation_count`), `h3_project_import_json`, `h3_project_manage`, `h3_checkpoints` |
 | **Library Manager** | `h3_library_search`, `h3_library_update_meta`, `h3_library_lifecycle`, `h3_library_folders` |
 | **Timeline & render** | `h3_timeline_status`, `h3_timeline_regeneration`, `h3_timeline_edit`, `h3_plan_video`, `h3_render_video`, `h3_timeline_build_video`, `h3_export_stems`, `h3_export_interchange`, `h3_export_subtitles`, `h3_timeline_flatten` |
 | **Media & visual review** | `h3_upload_media` (including `kind="mask"` for spatial patch masks), `h3_import_video`, `h3_extract_frame`, `h3_download_media`, `h3_view_image` |

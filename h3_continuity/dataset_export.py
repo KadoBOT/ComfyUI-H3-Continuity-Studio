@@ -309,6 +309,7 @@ def _validate_filters(
     excluded_tags: Any,
     active_only: bool,
     continuation_only: bool,
+    include_lineage_parents: bool = True,
     include_kinds: Any,
     include_partial_patches: bool,
     include_video: bool,
@@ -322,6 +323,8 @@ def _validate_filters(
         raise ValueError("active_only must be a boolean.")
     if not isinstance(continuation_only, bool):
         raise ValueError("continuation_only must be a boolean.")
+    if not isinstance(include_lineage_parents, bool):
+        raise ValueError("include_lineage_parents must be a boolean.")
     if not isinstance(include_partial_patches, bool):
         raise ValueError("include_partial_patches must be a boolean.")
     if not isinstance(include_video, bool):
@@ -341,6 +344,7 @@ def _validate_filters(
         "excluded_tags": exc,
         "active_only": active_only,
         "continuation_only": continuation_only,
+        "include_lineage_parents": include_lineage_parents,
         "include_kinds": kinds,
         "include_partial_patches": include_partial_patches,
         "include_video": include_video,
@@ -707,8 +711,11 @@ def _filter_sequence_candidates(
     exc_tags = filters["excluded_tags"]
     active_only = filters["active_only"]
     continuation_only = filters["continuation_only"]
+    include_lineage_parents = filters.get("include_lineage_parents", True)
     allowed_kinds = set(filters["include_kinds"])
     allow_partial_patches = filters["include_partial_patches"]
+
+    curation_skipped_by_created: dict[str, list[tuple[int, dict[str, Any]]]] = {}
 
     for item in candidates:
         source = item["source"]
@@ -716,7 +723,7 @@ def _filter_sequence_candidates(
         entry = item["entry"]
         kind = _classify_take_kind(entry) if isinstance(entry, dict) else None
 
-        def _skip(reason: str) -> None:
+        def _skip(reason: str, *, curation_eligible: bool = False) -> None:
             tl = entry.get("timeline") if isinstance(entry, dict) and isinstance(entry.get("timeline"), dict) else {}
             rec: dict[str, Any] = {
                 "source": source,
@@ -731,10 +738,15 @@ def _filter_sequence_candidates(
                 rec["project_id"] = project_id
             if sequence_name is not None:
                 rec["sequence"] = sequence_name
+            skip_idx = len(skipped)
             skipped.append(rec)
+            if curation_eligible and isinstance(entry, dict):
+                cand_created = entry.get("created")
+                if isinstance(cand_created, str) and cand_created:
+                    curation_skipped_by_created.setdefault(cand_created, []).append((skip_idx, item))
 
         if source == "take" and active_only:
-            _skip("active_only")
+            _skip("active_only", curation_eligible=True)
             continue
         if item.get("header_error") == "invalid_safetensors_header":
             _skip("invalid_safetensors_header")
@@ -772,21 +784,21 @@ def _filter_sequence_candidates(
         tag = str(mark_rec.get("tag", "")) if isinstance(mark_rec, dict) else ""
 
         if rating < min_rating:
-            _skip("rating_below_min")
+            _skip("rating_below_min", curation_eligible=True)
             continue
 
         tag_tokens = _tag_tokens(tag)
         if req_tags and not all(req in tag_tokens for req in req_tags):
-            _skip("missing_required_tag")
+            _skip("missing_required_tag", curation_eligible=True)
             continue
         if exc_tags and any(exc in tag_tokens for exc in exc_tags):
-            _skip("excluded_tag")
+            _skip("excluded_tag", curation_eligible=True)
             continue
 
         carried_from = entry.get("carried_from")
         context_frames = int(entry.get("context_frames") or 0)
         if continuation_only and not (carried_from or context_frames > 0):
-            _skip("not_continuation")
+            _skip("not_continuation", curation_eligible=True)
             continue
 
         if item.get("header_checked"):
@@ -812,6 +824,7 @@ def _filter_sequence_candidates(
                 "directory": item["directory"],
                 "entry": entry,
                 "kind": kind,
+                "sample_role": "primary",
                 "latent_is_full_clip": bool(entry.get("latent_is_full_clip", True)),
                 "trim_fields": trim_fields,
                 "latent_path": latent_path,
@@ -822,6 +835,79 @@ def _filter_sequence_candidates(
                 "prompt_spec": validated_spec,
             }
         )
+
+    # Pass 2: Pull in missing immediate carried_from parents as context-only lineage_parent records.
+    if include_lineage_parents and matched:
+        promoted_skip_indices: set[int] = set()
+        primary_matches = list(matched)
+        for sample in primary_matches:
+            child_entry = sample["entry"]
+            parent_created = child_entry.get("carried_from")
+            if not isinstance(parent_created, str) or not parent_created.strip():
+                continue
+            parent_created = parent_created.strip()
+            if parent_created == child_entry.get("created") or parent_created in seen:
+                continue
+            for skip_idx, p_item in curation_skipped_by_created.get(parent_created, ()):
+                if skip_idx in promoted_skip_indices:
+                    continue
+                p_entry = p_item["entry"]
+                if p_item.get("header_error") == "invalid_safetensors_header":
+                    continue
+                if not isinstance(p_entry, dict):
+                    continue
+                if p_entry.get("imported"):
+                    continue
+                if p_entry.get("latent_is_full_clip") is False and not allow_partial_patches:
+                    continue
+                p_kind = _classify_take_kind(p_entry)
+                if p_kind not in allowed_kinds:
+                    continue
+                p_latent_path = p_item["latent_path"]
+                if not p_latent_path or not os.path.isfile(p_latent_path):
+                    continue
+                p_norm_latent = os.path.normcase(os.path.realpath(os.path.abspath(p_latent_path)))
+                if p_norm_latent in seen_latents:
+                    continue
+                if p_item.get("header_checked"):
+                    p_tensors = p_item.get("tensors") or []
+                    p_header_error = p_item.get("header_error")
+                else:
+                    _, _, p_tensors, p_header_error = _inspect_safetensors(p_latent_path)
+                if p_header_error is not None:
+                    continue
+
+                seen.add(parent_created)
+                seen_latents.add(p_norm_latent)
+                promoted_skip_indices.add(skip_idx)
+
+                p_mark = marks_map.get(parent_created)
+                p_rating = int(p_mark.get("rating", 0)) if isinstance(p_mark, dict) else 0
+                p_tag = str(p_mark.get("tag", "")) if isinstance(p_mark, dict) else ""
+                p_prompt, p_spec = _resolve_prompt(p_entry, boxes_by_id, layers_by_key)
+                p_trim_fields = _resolve_trim_fields(p_entry, p_item["source"], boxes_by_id)
+                matched.append(
+                    {
+                        "source": p_item["source"],
+                        "source_folder": p_item["source_folder"],
+                        "directory": p_item["directory"],
+                        "entry": p_entry,
+                        "kind": p_kind,
+                        "sample_role": "lineage_parent",
+                        "latent_is_full_clip": bool(p_entry.get("latent_is_full_clip", True)),
+                        "trim_fields": p_trim_fields,
+                        "latent_path": p_latent_path,
+                        "tensors": p_tensors,
+                        "rating": p_rating,
+                        "tag": p_tag,
+                        "prompt": p_prompt,
+                        "prompt_spec": p_spec,
+                    }
+                )
+                break
+
+        if promoted_skip_indices:
+            skipped = [rec for idx, rec in enumerate(skipped) if idx not in promoted_skip_indices]
 
     return manifest, matched, skipped, len(candidates)
 
@@ -867,19 +953,20 @@ def _snapshot_sequence_candidates(
 
     for sample in matched:
         entry = sample["entry"]
+        is_context_parent = sample.get("sample_role") == "lineage_parent"
         pinned: dict[str, _PinnedFile] = {
             "latent": pin_manager.pin(sample["latent_path"], sequence_folder),
         }
 
         video_meta = entry.get("video") if isinstance(entry.get("video"), dict) else None
-        if include_video and video_meta:
+        if include_video and not is_context_parent and video_meta:
             video_name = _safe_filename(video_meta.get("file"))
             if video_name:
                 video_src = os.path.join(sample["directory"], video_name)
                 if os.path.isfile(video_src):
                     pinned["video"] = pin_manager.pin(video_src, sequence_folder)
 
-        if include_overlap:
+        if include_overlap and not is_context_parent:
             overlap_name = _resolve_overlap_filename(entry, sample["latent_path"])
             if overlap_name:
                 overlap_src = os.path.join(sample["directory"], overlap_name)
@@ -933,9 +1020,11 @@ def _stage_sample_record(
             )
         )
     files_map: dict[str, str] = {"latent": latent_rel}
+    sample_role = sample.get("sample_role") or "primary"
+    is_context_parent = sample_role == "lineage_parent"
 
     video_meta = entry.get("video") if isinstance(entry.get("video"), dict) else None
-    if include_video and video_meta:
+    if include_video and not is_context_parent and video_meta:
         if pinned_files is not None:
             pinned_video = pinned_files.get("video")
             if pinned_video is not None:
@@ -955,7 +1044,7 @@ def _stage_sample_record(
                     )
                     files_map["video"] = video_rel
 
-    if include_overlap:
+    if include_overlap and not is_context_parent:
         if pinned_files is not None:
             pinned_overlap = pinned_files.get("overlap")
             if pinned_overlap is not None:
@@ -980,6 +1069,7 @@ def _stage_sample_record(
     record: dict[str, Any] = {
         "sample_id": sample_id,
         **(extra_fields or {}),
+        "sample_role": sample_role,
         "source": sample["source"],
         "source_folder": sample["source_folder"],
         "kind": sample["kind"],
@@ -1015,6 +1105,37 @@ def _stage_sample_record(
     return record
 
 
+def _summarize_lineage_counts(records: list[dict[str, Any]]) -> tuple[int, int, int]:
+    """Return `(lineage_parent_count, verified_pair_count, orphaned_continuation_count)` for exported records."""
+    created_by_seq: dict[str, set[str]] = {}
+    lineage_parent_count = 0
+    for rec in records:
+        if rec.get("sample_role") == "lineage_parent":
+            lineage_parent_count += 1
+        seq_key = str(rec.get("sequence") or "")
+        created = rec.get("created")
+        if isinstance(created, str) and created:
+            created_by_seq.setdefault(seq_key, set()).add(created)
+
+    verified_pair_count = 0
+    orphaned_continuation_count = 0
+    for rec in records:
+        if rec.get("sample_role") == "lineage_parent":
+            continue
+        carried_from = rec.get("carried_from")
+        context_frames = int(rec.get("context_frames") or 0)
+        if context_frames <= 0 or not isinstance(carried_from, str) or not carried_from.strip():
+            continue
+        parent_id = carried_from.strip()
+        seq_key = str(rec.get("sequence") or "")
+        if parent_id != rec.get("created") and parent_id in created_by_seq.get(seq_key, ()):
+            verified_pair_count += 1
+        else:
+            orphaned_continuation_count += 1
+
+    return lineage_parent_count, verified_pair_count, orphaned_continuation_count
+
+
 def export_sequence_dataset(
     sequence_folder: str,
     output_dir: str | None,
@@ -1027,6 +1148,7 @@ def export_sequence_dataset(
     excluded_tags: list[str] | tuple[str, ...] | None = None,
     active_only: bool = False,
     continuation_only: bool = False,
+    include_lineage_parents: bool = True,
     include_kinds: list[str] | tuple[str, ...] | None = None,
     include_partial_patches: bool = False,
     include_video: bool = True,
@@ -1050,6 +1172,7 @@ def export_sequence_dataset(
         excluded_tags=excluded_tags,
         active_only=active_only,
         continuation_only=continuation_only,
+        include_lineage_parents=include_lineage_parents,
         include_kinds=include_kinds,
         include_partial_patches=include_partial_patches,
         include_video=include_video,
@@ -1115,6 +1238,8 @@ def export_sequence_dataset(
         manifest_text = ("\n".join(manifest_lines) + "\n") if manifest_lines else ""
         _write_text_fsync(os.path.join(staging_dir, MANIFEST_FILENAME), manifest_text)
 
+        lineage_parent_count, verified_pair_count, orphaned_continuation_count = _summarize_lineage_counts(records)
+
         metadata = {
             "format": DATASET_FORMAT,
             "version": DATASET_VERSION,
@@ -1130,6 +1255,9 @@ def export_sequence_dataset(
             "counts": {
                 "candidates": candidate_count,
                 "exported": len(records),
+                "lineage_parent_count": lineage_parent_count,
+                "verified_pair_count": verified_pair_count,
+                "orphaned_continuation_count": orphaned_continuation_count,
                 "skipped": len(skipped),
             },
             "manifest_file": MANIFEST_FILENAME,
@@ -1157,6 +1285,9 @@ def export_sequence_dataset(
         "manifest_path": os.path.join(destination, MANIFEST_FILENAME),
         "metadata_path": os.path.join(destination, METADATA_FILENAME),
         "sample_count": len(records),
+        "lineage_parent_count": lineage_parent_count,
+        "verified_pair_count": verified_pair_count,
+        "orphaned_continuation_count": orphaned_continuation_count,
         "skipped_count": len(skipped),
         "skipped": skipped,
         "filters": {k: v for k, v in filters.items() if k != "overwrite"},
@@ -1176,6 +1307,7 @@ def export_project_dataset(
     excluded_tags: list[str] | tuple[str, ...] | None = None,
     active_only: bool = False,
     continuation_only: bool = False,
+    include_lineage_parents: bool = True,
     include_kinds: list[str] | tuple[str, ...] | None = None,
     include_partial_patches: bool = False,
     include_video: bool = True,
@@ -1220,6 +1352,7 @@ def export_project_dataset(
         excluded_tags=excluded_tags,
         active_only=active_only,
         continuation_only=continuation_only,
+        include_lineage_parents=include_lineage_parents,
         include_kinds=include_kinds,
         include_partial_patches=include_partial_patches,
         include_video=include_video,
@@ -1240,6 +1373,7 @@ def export_sequences_dataset(
     excluded_tags: list[str] | tuple[str, ...] | None = None,
     active_only: bool = False,
     continuation_only: bool = False,
+    include_lineage_parents: bool = True,
     include_kinds: list[str] | tuple[str, ...] | None = None,
     include_partial_patches: bool = False,
     include_video: bool = True,
@@ -1270,6 +1404,7 @@ def export_sequences_dataset(
         excluded_tags=excluded_tags,
         active_only=active_only,
         continuation_only=continuation_only,
+        include_lineage_parents=include_lineage_parents,
         include_kinds=include_kinds,
         include_partial_patches=include_partial_patches,
         include_video=include_video,
@@ -1468,6 +1603,8 @@ def export_sequences_dataset(
         manifest_text = ("\n".join(manifest_lines) + "\n") if manifest_lines else ""
         _write_text_fsync(os.path.join(staging_dir, MANIFEST_FILENAME), manifest_text)
 
+        lineage_parent_count, verified_pair_count, orphaned_continuation_count = _summarize_lineage_counts(records)
+
         train_sequences = [s for s in unique_sequences if sequence_splits.get(s) == "train"]
         test_sequences = [s for s in unique_sequences if sequence_splits.get(s) == "test"]
         splits_summary = {
@@ -1513,6 +1650,9 @@ def export_sequences_dataset(
             "counts": {
                 "candidates": total_candidates,
                 "exported": len(records),
+                "lineage_parent_count": lineage_parent_count,
+                "verified_pair_count": verified_pair_count,
+                "orphaned_continuation_count": orphaned_continuation_count,
                 "skipped": len(all_skipped),
             },
             "manifest_file": MANIFEST_FILENAME,
@@ -1545,6 +1685,9 @@ def export_sequences_dataset(
         "manifest_path": os.path.join(destination, MANIFEST_FILENAME),
         "metadata_path": os.path.join(destination, METADATA_FILENAME),
         "sample_count": len(records),
+        "lineage_parent_count": lineage_parent_count,
+        "verified_pair_count": verified_pair_count,
+        "orphaned_continuation_count": orphaned_continuation_count,
         "skipped_count": len(all_skipped),
         "skipped": all_skipped,
         "filters": metadata["filters"],
@@ -1562,6 +1705,7 @@ def export_corpus_dataset(
     excluded_tags: list[str] | tuple[str, ...] | None = None,
     active_only: bool = False,
     continuation_only: bool = False,
+    include_lineage_parents: bool = True,
     include_kinds: list[str] | tuple[str, ...] | None = None,
     include_partial_patches: bool = False,
     include_video: bool = True,
@@ -1651,6 +1795,7 @@ def export_corpus_dataset(
         excluded_tags=excluded_tags,
         active_only=active_only,
         continuation_only=continuation_only,
+        include_lineage_parents=include_lineage_parents,
         include_kinds=include_kinds,
         include_partial_patches=include_partial_patches,
         include_video=include_video,

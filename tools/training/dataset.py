@@ -14,10 +14,13 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import logging
 import os
 import pickle
 from pathlib import Path
 from typing import Any, Iterable
+
+logger = logging.getLogger(__name__)
 
 H3C_DATASET_FORMAT = "h3c-dataset-v1"
 H3C_METADATA_FILENAME = "dataset.json"
@@ -220,102 +223,143 @@ def _load_h3c_bundles(
     import torch
     from safetensors import safe_open
 
-    bundle_specs: list[tuple[Path, dict[str, Any], str]] = []
+    bundle_entries: list[tuple[Path, str, dict[str, list[dict[str, Any]]]]] = []
+    all_seq_names: list[str] = []
+    explicit_splits: dict[str, str] = {}
+
     for bdir in bundle_dirs:
         meta = json.loads((bdir / H3C_METADATA_FILENAME).read_text(encoding="utf-8"))
         proj = meta.get("project") if isinstance(meta.get("project"), dict) else {}
-        seq_name = str(proj.get("sequence") or proj.get("title") or bdir.name).strip() or bdir.name
-        bundle_specs.append((bdir, meta, seq_name))
-
-    splits = assign_sequence_splits(
-        [seq_name for _, _, seq_name in bundle_specs],
-        held_out_sequences=held_out_sequences,
-        test_fraction=test_fraction,
-        seed=split_seed,
-    )
-
-    clips: list[dict[str, Any]] = []
-    continuation_pairs: list[dict[str, Any]] = []
-    loaded_by_seq: dict[str, list[dict[str, Any]]] = {}
-
-    for bdir, meta, seq_name in bundle_specs:
-        split_label = splits.get(seq_name, "train")
+        bundle_seq_name = str(proj.get("sequence") or proj.get("title") or bdir.name).strip() or bdir.name
         manifest_name = str(meta.get("manifest_file") or H3C_MANIFEST_FILENAME)
         samples_dir = str(meta.get("samples_dir") or H3C_SAMPLES_DIRNAME)
         manifest_path = bdir / manifest_name
         if not manifest_path.is_file():
             continue
 
-        records: list[dict[str, Any]] = []
+        records_by_seq: dict[str, list[dict[str, Any]]] = {}
         for raw_line in manifest_path.read_text(encoding="utf-8").splitlines():
             line = raw_line.strip()
             if not line:
                 continue
             rec = json.loads(line)
-            if isinstance(rec, dict):
-                records.append(rec)
-
-        if max_per_sequence is not None:
-            records = records[: int(max_per_sequence)]
-
-        seq_samples = loaded_by_seq.setdefault(seq_name, [])
-        for rec in records:
-            st_path = _resolve_bundle_latent_path(bdir, rec, samples_dir)
-            if st_path is None:
+            if not isinstance(rec, dict):
                 continue
-            with safe_open(str(st_path), framework="pt", device="cpu") as f:
-                if "video" not in f.keys():
-                    continue
-                v = f.get_tensor("video")[:1].to(torch.float16).contiguous()
+            rec_seq = str(rec.get("sequence") or bundle_seq_name).strip() or bundle_seq_name
+            records_by_seq.setdefault(rec_seq, []).append(rec)
+            rec_split = rec.get("split")
+            if rec_split in ("train", "test") and rec_seq not in explicit_splits:
+                explicit_splits[rec_seq] = str(rec_split)
 
-            v_crop, t_tok, lh, lw, y0, x0, ch, cw = _crop_video_latent(
-                v, crop_h=crop_h, crop_w=crop_w, max_tokens=max_tokens
-            )
-            ctx_frames = int(rec.get("context_frames") or 0)
-            idx_val = int(rec["index"]) if rec.get("index") is not None else 0
-            sample_id = str(rec.get("sample_id") or rec.get("stem") or f"seg_{idx_val:04d}")
-            created = rec.get("created") if isinstance(rec.get("created"), str) and rec.get("created") else None
-            carried_from = (
-                rec.get("carried_from") if isinstance(rec.get("carried_from"), str) and rec.get("carried_from") else None
-            )
-            rating = int(rec.get("rating") or 0)
-            tag = str(rec.get("tag") or "")
-            source = str(rec.get("source") or "active")
-            prompt = str(rec.get("prompt") or "")
-            prompt_spec = rec.get("prompt_spec") if isinstance(rec.get("prompt_spec"), dict) else None
+        if records_by_seq:
+            all_seq_names.extend(records_by_seq.keys())
+            bundle_entries.append((bdir, samples_dir, records_by_seq))
+        else:
+            all_seq_names.append(bundle_seq_name)
+            bundle_entries.append((bdir, samples_dir, {}))
 
-            clip_rec = {
-                "seq": seq_name,
-                "bundle": bdir.name,
-                "split": split_label,
-                "sample_id": sample_id,
-                "index": idx_val,
-                "stem": str(rec.get("stem") or sample_id),
-                "frames": int(rec.get("frames") or 0),
-                "context_frames": ctx_frames,
-                "full_shape": (1, 24, t_tok, lh, lw),
-                "video": v_crop,
-                "rating": rating,
-                "tag": tag,
-                "source": source,
-                "prompt": prompt,
-                "prompt_spec": prompt_spec,
-                "created": created,
-                "carried_from": carried_from,
-            }
-            clips.append(clip_rec)
-            seq_samples.append(
-                {
-                    "sample_id": sample_id,
-                    "index": idx_val,
-                    "context_frames": ctx_frames,
-                    "created": created,
-                    "carried_from": carried_from,
-                    "rating": rating,
-                    "crop_box": (y0, x0, ch, cw),
-                    "video_full": v,
+    splits = assign_sequence_splits(
+        all_seq_names,
+        held_out_sequences=held_out_sequences,
+        test_fraction=test_fraction,
+        seed=split_seed,
+    )
+    if not held_out_sequences and explicit_splits:
+        for s_name, s_label in explicit_splits.items():
+            splits[s_name] = s_label
+
+    clips: list[dict[str, Any]] = []
+    continuation_pairs: list[dict[str, Any]] = []
+    loaded_by_seq: dict[str, list[dict[str, Any]]] = {}
+    num_lineage_parents = 0
+    num_orphaned_continuations = 0
+
+    for bdir, samples_dir, records_by_seq in bundle_entries:
+        for seq_name, seq_records in records_by_seq.items():
+            split_label = splits.get(seq_name, "train")
+            primary_records = [r for r in seq_records if (r.get("sample_role") or "primary") != "lineage_parent"]
+            parent_records = [r for r in seq_records if r.get("sample_role") == "lineage_parent"]
+
+            if max_per_sequence is not None:
+                primary_records = primary_records[: int(max_per_sequence)]
+                needed_parents = {
+                    r["carried_from"].strip()
+                    for r in primary_records
+                    if isinstance(r.get("carried_from"), str) and r["carried_from"].strip()
                 }
-            )
+                parent_records = [
+                    r
+                    for r in parent_records
+                    if isinstance(r.get("created"), str) and r["created"] in needed_parents
+                ]
+
+            selected_records = primary_records + parent_records
+            seq_samples = loaded_by_seq.setdefault(seq_name, [])
+            for rec in selected_records:
+                st_path = _resolve_bundle_latent_path(bdir, rec, samples_dir)
+                if st_path is None:
+                    continue
+                with safe_open(str(st_path), framework="pt", device="cpu") as f:
+                    if "video" not in f.keys():
+                        continue
+                    v = f.get_tensor("video")[:1].to(torch.float16).contiguous()
+
+                v_crop, t_tok, lh, lw, y0, x0, ch, cw = _crop_video_latent(
+                    v, crop_h=crop_h, crop_w=crop_w, max_tokens=max_tokens
+                )
+                ctx_frames = int(rec.get("context_frames") or 0)
+                idx_val = int(rec["index"]) if rec.get("index") is not None else 0
+                sample_id = str(rec.get("sample_id") or rec.get("stem") or f"seg_{idx_val:04d}")
+                created = rec.get("created") if isinstance(rec.get("created"), str) and rec.get("created") else None
+                carried_from = (
+                    rec.get("carried_from")
+                    if isinstance(rec.get("carried_from"), str) and rec.get("carried_from")
+                    else None
+                )
+                rating = int(rec.get("rating") or 0)
+                tag = str(rec.get("tag") or "")
+                source = str(rec.get("source") or "active")
+                sample_role = str(rec.get("sample_role") or "primary")
+                prompt = str(rec.get("prompt") or "")
+                prompt_spec = rec.get("prompt_spec") if isinstance(rec.get("prompt_spec"), dict) else None
+
+                if sample_role == "lineage_parent":
+                    num_lineage_parents += 1
+                else:
+                    clip_rec = {
+                        "seq": seq_name,
+                        "bundle": bdir.name,
+                        "split": split_label,
+                        "sample_id": sample_id,
+                        "index": idx_val,
+                        "stem": str(rec.get("stem") or sample_id),
+                        "frames": int(rec.get("frames") or 0),
+                        "context_frames": ctx_frames,
+                        "full_shape": (1, 24, t_tok, lh, lw),
+                        "video": v_crop,
+                        "rating": rating,
+                        "tag": tag,
+                        "source": source,
+                        "prompt": prompt,
+                        "prompt_spec": prompt_spec,
+                        "created": created,
+                        "carried_from": carried_from,
+                    }
+                    clips.append(clip_rec)
+
+                seq_samples.append(
+                    {
+                        "sample_id": sample_id,
+                        "sample_role": sample_role,
+                        "index": idx_val,
+                        "context_frames": ctx_frames,
+                        "created": created,
+                        "carried_from": carried_from,
+                        "rating": rating,
+                        "crop_box": (y0, x0, ch, cw),
+                        "video_full": v,
+                    }
+                )
 
     # Pass 2: Build lineage-verified continuation_pairs per sequence
     for seq_name, seq_samples in loaded_by_seq.items():
@@ -324,11 +368,20 @@ def _load_h3c_bundles(
             s["created"]: s for s in seq_samples if isinstance(s.get("created"), str) and s["created"]
         }
         for curr in seq_samples:
+            if curr.get("sample_role") == "lineage_parent":
+                continue
             carried_from = curr.get("carried_from")
             if curr["context_frames"] <= 0 or not carried_from:
                 continue
             parent = by_created.get(carried_from)
             if parent is None or parent is curr:
+                num_orphaned_continuations += 1
+                logger.warning(
+                    "Continuation sample %s in sequence %s could not resolve carried_from parent %r; skipping pair.",
+                    curr.get("sample_id"),
+                    seq_name,
+                    carried_from,
+                )
                 continue
             pair = _build_continuation_pair(
                 seq_name=seq_name,
@@ -347,10 +400,12 @@ def _load_h3c_bundles(
         "continuation_pairs": continuation_pairs,
         "meta": {
             "dataset_format": H3C_DATASET_FORMAT,
-            "bundle_count": len(bundle_specs),
+            "bundle_count": len(bundle_dirs),
             "num_clips": len(clips),
             "num_train_clips": sum(1 for c in clips if c["split"] == "train"),
             "num_test_clips": sum(1 for c in clips if c["split"] == "test"),
+            "num_lineage_parents": num_lineage_parents,
+            "num_orphaned_continuations": num_orphaned_continuations,
             "num_continuation_pairs": len(continuation_pairs),
             "num_verified_continuation_pairs": sum(1 for p in continuation_pairs if p.get("lineage_verified")),
             "train_sequences": train_seqs,

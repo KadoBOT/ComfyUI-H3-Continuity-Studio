@@ -310,15 +310,47 @@ class DatasetExportTest(unittest.TestCase):
             include_overlap=True,
             link_mode="copy",
         )
-        self.assertEqual(res["sample_count"], 1)
+        # Default include_lineage_parents=True pulls in seg_0001 as context-only lineage_parent
+        self.assertEqual(res["sample_count"], 2)
+        self.assertEqual(res["lineage_parent_count"], 1)
+        self.assertEqual(res["verified_pair_count"], 1)
+        self.assertEqual(res["orphaned_continuation_count"], 0)
         records = self._read_jsonl(res["manifest_path"])
-        self.assertEqual(records[0]["created"], "2026-11-04T07:31:00")
-        self.assertNotIn("video", records[0]["files"])
-        self.assertIn("overlap", records[0]["files"])
+        by_created = {r["created"]: r for r in records}
+        child_rec = by_created["2026-11-04T07:31:00"]
+        parent_rec = by_created["2026-11-04T07:30:00"]
+        self.assertEqual(child_rec["sample_role"], "primary")
+        self.assertEqual(parent_rec["sample_role"], "lineage_parent")
+        self.assertNotIn("video", child_rec["files"])
+        self.assertIn("overlap", child_rec["files"])
+        # Context-only parent skips optional video and overlap sidecars
+        self.assertNotIn("video", parent_rec["files"])
+        self.assertNotIn("overlap", parent_rec["files"])
         # Copy mode creates a distinct inode
         src_stat = os.stat(os.path.join(self.seq_dir, "seg_0002.safetensors"))
-        dst_stat = os.stat(os.path.join(out_cont, records[0]["files"]["latent"]))
+        dst_stat = os.stat(os.path.join(out_cont, child_rec["files"]["latent"]))
         self.assertNotEqual(src_stat.st_ino, dst_stat.st_ino)
+
+        # include_lineage_parents=False restores strict single-clip export and reports orphan
+        out_strict = os.path.join(self.tmp.name, "exports", "cont_active_strict")
+        res_strict = dataset_export.export_sequence_dataset(
+            self.seq_dir,
+            out_strict,
+            timeline=self.timeline,
+            active_only=True,
+            continuation_only=True,
+            include_lineage_parents=False,
+            include_video=False,
+            include_overlap=True,
+            link_mode="copy",
+        )
+        self.assertEqual(res_strict["sample_count"], 1)
+        self.assertEqual(res_strict["lineage_parent_count"], 0)
+        self.assertEqual(res_strict["verified_pair_count"], 0)
+        self.assertEqual(res_strict["orphaned_continuation_count"], 1)
+        strict_records = self._read_jsonl(res_strict["manifest_path"])
+        self.assertEqual(strict_records[0]["created"], "2026-11-04T07:31:00")
+        self.assertEqual(strict_records[0]["sample_role"], "primary")
 
         # Excluded tag filters out alt take
         out_exc = os.path.join(self.tmp.name, "exports", "excluded")
@@ -1956,6 +1988,195 @@ class DatasetExportTest(unittest.TestCase):
         self.assertEqual(sorted(os.listdir(out_dir)), ["dataset.json", "manifest.jsonl", "samples"])
         # Clean up simulated locked pin dir.
         shutil.rmtree(pin_dir, ignore_errors=True)
+
+    def test_lineage_parent_closure_across_curation_filters_and_deduplication(self):
+        """Pulls in immediate parent across rating/tag/active_only/excluded_tag, deduplicates, and skips parent sidecars."""
+        seq_dir = os.path.join(self.tmp.name, "h3_sequences", "lineage_seq")
+        os.makedirs(seq_dir, exist_ok=True)
+
+        # Chain: seg1 (root, rating 1, excluded tag) -> seg2 (cont, rating 2) -> seg3 (cont, rating 5, keeper)
+        # Plus archived take parent_take (rating 1) -> seg4 (active cont, rating 5, keeper)
+        # Plus orphaned seg5 (active cont, rating 5, keeper, carried_from missing)
+        seg1 = {
+            "index": 1, "stem": "seg_0001", "frames": 81, "context_frames": 0, "played": 81,
+            "created": "2026-11-05T01:00:00", "timeline": {"box": "b1", "seed": 1},
+            "video": {"file": "seg_0001.mp4", "fps": 24, "width": 832, "height": 480, "frames": 81},
+        }
+        seg2 = {
+            "index": 2, "stem": "seg_0002", "frames": 97, "context_frames": 16, "played": 81,
+            "created": "2026-11-05T01:01:00", "carried_from": "2026-11-05T01:00:00",
+            "timeline": {"box": "b2", "seed": 2},
+            "video": {
+                "file": "seg_0002.mp4", "fps": 24, "width": 832, "height": 480, "frames": 81,
+                "overlap": {"file": "seg_0002_overlap.mp4", "frames": 4, "fps": 24},
+            },
+        }
+        seg3 = {
+            "index": 3, "stem": "seg_0003", "frames": 97, "context_frames": 16, "played": 81,
+            "created": "2026-11-05T01:02:00", "carried_from": "2026-11-05T01:01:00",
+            "timeline": {"box": "b3", "seed": 3},
+            "video": {"file": "seg_0003.mp4", "fps": 24, "width": 832, "height": 480, "frames": 81},
+        }
+        seg3_alt = {
+            "index": 3, "stem": "seg_0003_alt", "frames": 97, "context_frames": 16, "played": 81,
+            "created": "2026-11-05T01:02:30", "carried_from": "2026-11-05T01:01:00",
+            "timeline": {"box": "b3", "seed": 30},
+        }
+        parent_take = {
+            "index": 4, "stem": "seg_0004_old", "frames": 81, "context_frames": 0, "played": 81,
+            "created": "2026-11-05T01:03:00", "timeline": {"box": "b4", "seed": 4},
+            "video": {"file": "seg_0004_old.mp4", "fps": 24, "width": 832, "height": 480, "frames": 81},
+        }
+        seg4 = {
+            "index": 5, "stem": "seg_0005", "frames": 97, "context_frames": 16, "played": 81,
+            "created": "2026-11-05T01:04:00", "carried_from": "2026-11-05T01:03:00",
+            "timeline": {"box": "b5", "seed": 5},
+        }
+        seg5_orphan = {
+            "index": 6, "stem": "seg_0006", "frames": 97, "context_frames": 16, "played": 81,
+            "created": "2026-11-05T01:05:00", "carried_from": "2026-11-05T99:99:99",
+            "timeline": {"box": "b6", "seed": 6},
+        }
+
+        manifest = {"version": 1, "name": "lineage_seq", "segments": [seg1, seg2, seg3, seg3_alt, seg4, seg5_orphan], "takes": []}
+        with open(os.path.join(seq_dir, "manifest.json"), "w", encoding="utf-8") as handle:
+            json.dump(manifest, handle)
+        for seg in (seg1, seg2, seg3, seg3_alt, seg4, seg5_orphan):
+            _write_fake_safetensors(os.path.join(seq_dir, f"{seg['stem']}.safetensors"), seg)
+        with open(os.path.join(seq_dir, "seg_0002.mp4"), "wb") as handle:
+            handle.write(b"MP4_SEG2")
+        with open(os.path.join(seq_dir, "seg_0002_overlap.mp4"), "wb") as handle:
+            handle.write(b"MP4_SEG2_OVL")
+        with open(os.path.join(seq_dir, "seg_0003.mp4"), "wb") as handle:
+            handle.write(b"MP4_SEG3")
+
+        take_dir = os.path.join(seq_dir, "takes", "2026-11-05T01-03-00")
+        _write_fake_safetensors(os.path.join(take_dir, "seg_0004_old.safetensors"), parent_take)
+        with open(os.path.join(take_dir, "seg_0004_old.mp4"), "wb") as handle:
+            handle.write(b"MP4_TAKE4")
+
+        marks = {
+            "version": 1,
+            "takes": {
+                "2026-11-05T01:00:00": {"rating": 1, "tag": "blurry"},
+                "2026-11-05T01:01:00": {"rating": 2, "tag": "blurry"},
+                "2026-11-05T01:02:00": {"rating": 5, "tag": "keeper"},
+                "2026-11-05T01:02:30": {"rating": 4, "tag": "keeper"},
+                "2026-11-05T01:03:00": {"rating": 1, "tag": "draft"},
+                "2026-11-05T01:04:00": {"rating": 5, "tag": "keeper"},
+                "2026-11-05T01:05:00": {"rating": 5, "tag": "keeper"},
+            },
+        }
+        with open(os.path.join(seq_dir, "takes_marks.json"), "w", encoding="utf-8") as handle:
+            json.dump(marks, handle)
+
+        out_dir = os.path.join(self.tmp.name, "exports", "lineage_closure")
+        res = dataset_export.export_sequence_dataset(
+            seq_dir,
+            out_dir,
+            min_rating=4,
+            required_tags=["keeper"],
+            excluded_tags=["blurry"],
+            active_only=True,
+            continuation_only=True,
+            include_video=True,
+            include_overlap=True,
+        )
+        self.assertTrue(res["ok"])
+        # Primary: seg3, seg3_alt, seg4, seg5_orphan (4)
+        # Lineage parents: seg2 (deduplicated for seg3 & seg3_alt, NOT seg1!) + parent_take (from archived take!) (2)
+        self.assertEqual(res["sample_count"], 6)
+        self.assertEqual(res["lineage_parent_count"], 2)
+        self.assertEqual(res["verified_pair_count"], 3)
+        self.assertEqual(res["orphaned_continuation_count"], 1)
+
+        records = self._read_jsonl(res["manifest_path"])
+        by_created = {r["created"]: r for r in records}
+        # Non-recursive: seg1 is NOT pulled in
+        self.assertNotIn("2026-11-05T01:00:00", by_created)
+        self.assertEqual(by_created["2026-11-05T01:01:00"]["sample_role"], "lineage_parent")
+        self.assertEqual(by_created["2026-11-05T01:03:00"]["sample_role"], "lineage_parent")
+        # Context-only parents omit video and overlap sidecars even when include_video/include_overlap=True
+        self.assertNotIn("video", by_created["2026-11-05T01:01:00"]["files"])
+        self.assertNotIn("overlap", by_created["2026-11-05T01:01:00"]["files"])
+        self.assertNotIn("video", by_created["2026-11-05T01:03:00"]["files"])
+        # Primary keeps its video sidecar
+        self.assertIn("video", by_created["2026-11-05T01:02:00"]["files"])
+
+        with open(res["metadata_path"], encoding="utf-8") as handle:
+            meta = json.load(handle)
+        self.assertEqual(meta["counts"]["lineage_parent_count"], 2)
+        self.assertEqual(meta["counts"]["verified_pair_count"], 3)
+        self.assertEqual(meta["counts"]["orphaned_continuation_count"], 1)
+        self.assertTrue(meta["filters"]["include_lineage_parents"])
+
+    def test_corpus_export_keeps_lineage_parents_in_child_sequence_split_and_cli_flag(self):
+        """Pulled-in parents share their child's sequence split and CLI --no-include-lineage-parents works."""
+        sources = []
+        for idx in range(4):
+            seq_name = f"corp_seq_{idx:02d}"
+            seq_dir = os.path.join(self.tmp.name, "h3_sequences", seq_name)
+            os.makedirs(seq_dir, exist_ok=True)
+            t1 = f"2026-11-0{idx + 1}T10:00:00"
+            t2 = f"2026-11-0{idx + 1}T10:01:00"
+            seg1 = {"index": 1, "stem": "seg_0001", "frames": 81, "context_frames": 0, "played": 81, "created": t1}
+            seg2 = {
+                "index": 2, "stem": "seg_0002", "frames": 97, "context_frames": 22, "played": 75,
+                "created": t2, "carried_from": t1,
+            }
+            with open(os.path.join(seq_dir, "manifest.json"), "w", encoding="utf-8") as handle:
+                json.dump({"version": 1, "name": seq_name, "segments": [seg1, seg2], "takes": []}, handle)
+            _write_fake_safetensors(os.path.join(seq_dir, "seg_0001.safetensors"), seg1)
+            _write_fake_safetensors(os.path.join(seq_dir, "seg_0002.safetensors"), seg2)
+            with open(os.path.join(seq_dir, "takes_marks.json"), "w", encoding="utf-8") as handle:
+                json.dump({"version": 1, "takes": {t1: {"rating": 2, "tag": ""}, t2: {"rating": 5, "tag": ""}}}, handle)
+            sources.append({"sequence_folder": seq_dir, "project_metadata": {"id": f"p_{idx}", "sequence": seq_name}})
+
+        out_dir = os.path.join(self.tmp.name, "exports", "corpus_lineage")
+        res = dataset_export.export_sequences_dataset(
+            sources,
+            out_dir,
+            min_rating=4,
+            continuation_only=True,
+            test_fraction=0.25,
+            split_seed=42,
+        )
+        self.assertEqual(res["sample_count"], 8)
+        self.assertEqual(res["lineage_parent_count"], 4)
+        self.assertEqual(res["verified_pair_count"], 4)
+        self.assertEqual(res["orphaned_continuation_count"], 0)
+        records = self._read_jsonl(res["manifest_path"])
+        by_seq_role: dict[str, dict[str, str]] = {}
+        for r in records:
+            by_seq_role.setdefault(r["sequence"], {})[r["sample_role"]] = r["split"]
+        for seq_name, role_splits in by_seq_role.items():
+            self.assertEqual(role_splits["primary"], role_splits["lineage_parent"], f"Split mismatch for {seq_name}")
+
+        # Verify CLI --no-include-lineage-parents disables parent closure
+        cli_out = os.path.join(self.tmp.name, "exports", "cli_no_parents")
+        script = os.path.join(os.path.dirname(os.path.dirname(__file__)), "tools", "export_dataset.py")
+        proc = subprocess.run(
+            [
+                sys.executable,
+                script,
+                "--sequence-dir",
+                sources[0]["sequence_folder"],
+                "--output",
+                cli_out,
+                "--min-rating",
+                "4",
+                "--continuation-only",
+                "--no-include-lineage-parents",
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        cli_res = json.loads(proc.stdout)
+        self.assertEqual(cli_res["sample_count"], 1)
+        self.assertEqual(cli_res["lineage_parent_count"], 0)
+        self.assertEqual(cli_res["verified_pair_count"], 0)
+        self.assertEqual(cli_res["orphaned_continuation_count"], 1)
 
 
 if __name__ == "__main__":

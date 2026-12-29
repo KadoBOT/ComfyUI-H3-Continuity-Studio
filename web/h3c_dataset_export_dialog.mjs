@@ -4,7 +4,7 @@ import {ensureFocusStyle} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=7372258896e8';
 import {createLiveAnnouncer} from './h3c_a11y.mjs?v=86429c164546';
 import {openAccessibleModalDialog} from './h3c_focus_trap.mjs?v=b350e23a78be';
-import {DATASET_EXPORT_COPY, formatUserError} from './h3c_copy.mjs?v=fd024fecd04d';
+import {DATASET_EXPORT_COPY, formatUserError} from './h3c_copy.mjs?v=f5d4c571c35a';
 
 let nextDatasetDialogId = 0;
 const STYLE_ID = 'h3c-dataset-export-dialog-style';
@@ -83,6 +83,7 @@ const CSS = `
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px;
   word-break: break-all; color: #f0f3f8;
 }
+.h3cd-result-pairs { font-size: 12px; color: #d5f2df; }
 .h3cd-result-splits { font-size: 12px; color: #c5ccd8; }
 
 .h3cd-foot {
@@ -338,6 +339,9 @@ export class DatasetExportDialog {
         const res = await onExport(payload);
         const exported = res?.sample_count ?? 0;
         const skipped = res?.skipped_count ?? 0;
+        const lineageParents = Number(res?.lineage_parent_count ?? 0);
+        const verifiedPairs = Number(res?.verified_pair_count ?? 0);
+        const orphaned = Number(res?.orphaned_continuation_count ?? 0);
         const dest = res?.output_dir ?? '';
         resultBox.hidden = false;
         resultBox.removeAttribute('data-error');
@@ -345,6 +349,22 @@ export class DatasetExportDialog {
         resultBox.append(
           el('div', null, summaryText),
         );
+        const hasPairCounts =
+          res?.verified_pair_count !== undefined
+          || res?.lineage_parent_count !== undefined
+          || res?.orphaned_continuation_count !== undefined;
+        let pairSummaryText = '';
+        if (hasPairCounts && (verifiedPairs > 0 || lineageParents > 0 || orphaned > 0)) {
+          const parts = [`${verifiedPairs} verified ${verifiedPairs === 1 ? 'pair' : 'pairs'}`];
+          if (lineageParents > 0) {
+            parts.push(`${lineageParents} parent ${lineageParents === 1 ? 'clip' : 'clips'} included for pairs`);
+          }
+          if (orphaned > 0) {
+            parts.push(`${orphaned} ${orphaned === 1 ? 'continuation' : 'continuations'} missing parent clip`);
+          }
+          pairSummaryText = `${parts.join(' · ')}.`;
+          resultBox.append(el('div', 'h3cd-result-pairs', pairSummaryText));
+        }
         if (dest) {
           resultBox.append(el('div', 'h3cd-result-path', dest));
         }
@@ -356,7 +376,10 @@ export class DatasetExportDialog {
           const splitText = `Splits — Train: ${trainSeqs.length} seq (${trainCount} samples)${trainSeqs.length ? ` [${trainSeqs.join(', ')}]` : ''} · Test: ${testSeqs.length} seq (${testCount} samples)${testSeqs.length ? ` [${testSeqs.join(', ')}]` : ''}`;
           resultBox.append(el('div', 'h3cd-result-splits', splitText));
         }
-        this.announcer?.announce(summaryText, {politeness: 'polite'});
+        this.announcer?.announce(
+          pairSummaryText ? `${summaryText} ${pairSummaryText}` : summaryText,
+          {politeness: 'polite'},
+        );
         onSuccess?.(res);
       } catch (err) {
         const errorText = formatUserError(err, DATASET_EXPORT_COPY.defaultError);
