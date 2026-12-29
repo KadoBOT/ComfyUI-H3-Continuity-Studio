@@ -42,6 +42,7 @@ from . import (
     studio_batches,
     takes,
     timeline_prepare as preparation,
+    weights_manifest,
 )
 from .timeline_api.contracts import APIError
 
@@ -988,14 +989,25 @@ def _installed_loras():
         names = sorted(str(item) for item in (folder_paths.get_filename_list("loras") or []) if item)
     except Exception:
         names = []
-    return {"loras": names, "entries": [{"name": name} for name in names]}
+    continuity_weights = weights_manifest.list_continuity_weights(
+        installed_loras=names,
+        lora_path_resolver=lambda filename: folder_paths.get_full_path("loras", filename),
+    )
+    return {
+        "loras": names,
+        "entries": [{"name": name} for name in names],
+        "continuity_weights": continuity_weights,
+    }
 
 
 async def lora_library(request):
     try:
         return web.json_response(await _run(_FAST_EXECUTOR, _installed_loras))
     except (ValueError, OSError) as error:
-        return web.json_response({"loras": [], "entries": [], "error": str(error)}, status=400)
+        return web.json_response(
+            {"loras": [], "entries": [], "continuity_weights": [], "error": str(error)},
+            status=400,
+        )
 
 
 async def refmod_thumbnail(request):

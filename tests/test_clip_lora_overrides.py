@@ -1190,6 +1190,135 @@ class ProfilesClipLorasTest(unittest.TestCase):
         self.assertNotIn("20", downstream)
         self.assertNotIn(tl_clip[0], downstream)
 
+    def test_inject_lora_overrides_supports_all_ten_studio_model_consumers(self):
+        for consumer_type in (
+            "H3C_ContinuityProtection",
+            "DualCFGGuider",
+            "SamplerCustom",
+            "SamplerCustomAdvanced",
+        ):
+            with self.subTest(consumer_type=consumer_type):
+                workflow = {
+                    "timeline_node": "20",
+                    "api": {
+                        "10": {"class_type": "UNETLoader", "inputs": {"unet_name": "video_model.safetensors"}},
+                        "11": {"class_type": "CLIPLoader", "inputs": {"clip_name": "clip.safetensors"}},
+                        "20": {"class_type": "H3C_Timeline", "inputs": {"clip": ["11", 0]}},
+                        "21": {
+                            "class_type": consumer_type,
+                            "inputs": {
+                                "model": ["10", 0],
+                                "positive": ["20", 0],
+                            },
+                        },
+                    },
+                }
+                updated = profiles._inject_lora_overrides(
+                    workflow,
+                    settings_loras=[{"name": "style.safetensors", "strength_model": 0.75, "enabled": True}],
+                    has_box_loras=True,
+                )
+                api = updated["api"]
+                router_id = next(
+                    nid for nid, n in api.items() if isinstance(n, dict) and n.get("class_type") == "H3C_ClipLoraRouter"
+                )
+                self.assertEqual(api["21"]["inputs"]["model"], [router_id, 0])
+                lora_id = api[router_id]["inputs"]["model"][0]
+                self.assertEqual(api[lora_id]["class_type"], "LoraLoaderModelOnly")
+                self.assertEqual(api[lora_id]["inputs"]["model"], ["10", 0])
+
+    def test_inject_lora_overrides_raises_api_error_when_no_model_consumer_found(self):
+        base_workflow = {
+            "timeline_node": "20",
+            "api": {
+                "10": {"class_type": "UNETLoader", "inputs": {"unet_name": "video_model.safetensors"}},
+                "11": {"class_type": "CLIPLoader", "inputs": {"clip_name": "clip.safetensors"}},
+                "20": {"class_type": "H3C_Timeline", "inputs": {"clip": ["11", 0]}},
+                "21": {
+                    "class_type": "CustomUnrecognizedSampler",
+                    "inputs": {"model": ["10", 0], "positive": ["20", 0]},
+                },
+            },
+        }
+        with self.assertRaises(profiles.APIError) as ctx_model:
+            profiles._inject_lora_overrides(
+                copy.deepcopy(base_workflow),
+                settings_loras=[{"name": "style.safetensors", "strength_model": 0.8, "enabled": True}],
+                has_box_loras=False,
+            )
+        self.assertEqual(ctx_model.exception.code, "lora_injection_unsupported")
+        self.assertEqual(ctx_model.exception.status, 422)
+        self.assertEqual(ctx_model.exception.path, "/settings/lora_overrides")
+
+        with self.assertRaises(profiles.APIError) as ctx_box:
+            profiles._inject_lora_overrides(
+                copy.deepcopy(base_workflow),
+                settings_loras=[],
+                has_box_loras=True,
+            )
+        self.assertEqual(ctx_box.exception.code, "lora_injection_unsupported")
+        self.assertEqual(ctx_box.exception.status, 422)
+        self.assertEqual(ctx_box.exception.path, "/timeline")
+
+    def test_inject_lora_overrides_clip_only_patches_timeline_clip_or_raises(self):
+        workflow = {
+            "timeline_node": "20",
+            "api": {
+                "10": {"class_type": "UNETLoader", "inputs": {"unet_name": "video_model.safetensors"}},
+                "11": {"class_type": "CLIPLoader", "inputs": {"clip_name": "clip.safetensors"}},
+                "20": {"class_type": "H3C_Timeline", "inputs": {"clip": ["11", 0]}},
+                "21": {
+                    "class_type": "CustomUnrecognizedSampler",
+                    "inputs": {"model": ["10", 0], "positive": ["20", 0]},
+                },
+            },
+        }
+        updated = profiles._inject_lora_overrides(
+            copy.deepcopy(workflow),
+            settings_loras=[{"name": "clip_only.safetensors", "strength_model": 0.0, "strength_clip": 0.5, "enabled": True}],
+            has_box_loras=False,
+        )
+        api = updated["api"]
+        tl_clip = api["20"]["inputs"]["clip"]
+        self.assertNotEqual(tl_clip, ["11", 0])
+        loader = api[tl_clip[0]]
+        self.assertEqual(loader["class_type"], "LoraLoader")
+        self.assertEqual(loader["inputs"]["model"], ["10", 0])
+        self.assertEqual(loader["inputs"]["clip"], ["11", 0])
+        self.assertEqual(loader["inputs"]["strength_model"], 0.0)
+        self.assertEqual(loader["inputs"]["strength_clip"], 0.5)
+        # Unrecognized sampler model link stays untouched.
+        self.assertEqual(api["21"]["inputs"]["model"], ["10", 0])
+
+        # Missing H3C_Timeline.clip raises APIError instead of silently dropping.
+        no_clip_workflow = copy.deepcopy(workflow)
+        del no_clip_workflow["api"]["20"]["inputs"]["clip"]
+        with self.assertRaises(profiles.APIError) as ctx_no_clip:
+            profiles._inject_lora_overrides(
+                no_clip_workflow,
+                settings_loras=[{"name": "clip_only.safetensors", "strength_model": 0.0, "strength_clip": 0.5, "enabled": True}],
+                has_box_loras=False,
+            )
+        self.assertEqual(ctx_no_clip.exception.code, "lora_injection_unsupported")
+        self.assertEqual(ctx_no_clip.exception.status, 422)
+
+        # No cycle-safe upstream model link raises APIError instead of silently dropping.
+        no_model_workflow = {
+            "timeline_node": "20",
+            "api": {
+                "11": {"class_type": "CLIPLoader", "inputs": {"clip_name": "clip.safetensors"}},
+                "20": {"class_type": "H3C_Timeline", "inputs": {"clip": ["11", 0]}},
+            },
+        }
+        with self.assertRaises(profiles.APIError) as ctx_no_model:
+            profiles._inject_lora_overrides(
+                no_model_workflow,
+                settings_loras=[{"name": "clip_only.safetensors", "strength_model": 0.0, "strength_clip": 0.5, "enabled": True}],
+                has_box_loras=False,
+            )
+        self.assertEqual(ctx_no_model.exception.code, "lora_injection_unsupported")
+        self.assertEqual(ctx_no_model.exception.status, 422)
+
 
 class VramFitClipLorasTest(unittest.TestCase):
     def setUp(self):
