@@ -175,6 +175,7 @@ class MultiAnchorKeyframeGuidesUnitTests(unittest.TestCase):
         ns = {
             "Any": object,
             "copy": copy,
+            "patches": self.patches,
             "_is_int": lambda v: type(v) is int,
             "_is_finite_number": lambda v: isinstance(v, (int, float)) and type(v) is not bool,
         }
