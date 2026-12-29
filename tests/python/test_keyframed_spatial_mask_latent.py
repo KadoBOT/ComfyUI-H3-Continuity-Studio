@@ -49,14 +49,25 @@ if "comfy" not in sys.modules:
     _comfy.nested_tensor = _nt
     sys.modules["comfy"] = _comfy
     sys.modules["comfy.nested_tensor"] = _nt
-elif not hasattr(sys.modules["comfy.nested_tensor"].NestedTensor, "is_nested"):
-    class _FakeNestedTensor:
-        is_nested = True
+else:
+    _nt_mod = sys.modules.get("comfy.nested_tensor")
+    _nt_cls = getattr(_nt_mod, "NestedTensor", None) if _nt_mod is not None else None
+    try:
+        _nt_ok = _nt_cls is not None and bool(getattr(_nt_cls([]), "is_nested", False))
+    except Exception:
+        _nt_ok = False
+    if not _nt_ok:
+        class _FakeNestedTensor:
+            is_nested = True
 
-        def __init__(self, tensors):
-            self.tensors = tuple(tensors)
+            def __init__(self, tensors):
+                self.tensors = tuple(tensors)
 
-    sys.modules["comfy.nested_tensor"].NestedTensor = _FakeNestedTensor
+        if _nt_mod is None:
+            _nt_mod = types.ModuleType("comfy.nested_tensor")
+            sys.modules["comfy.nested_tensor"] = _nt_mod
+            sys.modules["comfy"].nested_tensor = _nt_mod
+        _nt_mod.NestedTensor = _FakeNestedTensor
 
 if "comfy_api" not in sys.modules:
     class _CallableType:
@@ -117,6 +128,7 @@ if "comfy_execution" not in sys.modules:
     _cx.__path__ = []
     _gu = types.ModuleType("comfy_execution.graph_utils")
     _gu.ExecutionBlocker = type("ExecutionBlocker", (), {"__init__": lambda self, *a, **kw: None})
+    _gu.is_link = lambda value: isinstance(value, list) and len(value) == 2
     _cx.graph_utils = _gu
     sys.modules["comfy_execution"] = _cx
     sys.modules["comfy_execution.graph_utils"] = _gu
