@@ -1728,6 +1728,84 @@ class ManagedExportWorkflowTest(unittest.TestCase):
         self.assertIn('spec.get("audio_clip_protection", True)', nodes_src)
         self.assertIn("clip_protect=bool(spec.get('audio_clip_protection', True))", track_src)
 
+    def test_zero_gain_replace_and_generated_only_enforce_effective_clip_protect(self):
+        sr = 48000
+        hot = ([[1.6] * 64, [-1.6] * 64], sr)
+        gen = ([[0.2] * 64, [0.2] * 64], sr)
+
+        # replace with soundtrack_gain_db=0.0 must still apply tanh protection when clip_protect=True
+        rep_lim, _ = delivery.mix_audio_buses(gen, hot, mode="replace", soundtrack_gain_db=0.0, clip_protect=True)
+        rep_raw, _ = delivery.mix_audio_buses(gen, hot, mode="replace", soundtrack_gain_db=0.0, clip_protect=False)
+        self.assertLessEqual(max(abs(x) for ch in rep_lim for x in ch), 1.0)
+        self.assertGreater(max(abs(x) for ch in rep_lim for x in ch), 0.98)
+        self.assertAlmostEqual(max(abs(x) for ch in rep_raw for x in ch), 1.6, places=5)
+
+        # generated_only with generated_gain_db=0.0 must also honor clip_protect
+        go_lim, _ = delivery.mix_audio_buses(hot, None, mode="generated_only", generated_gain_db=0.0, clip_protect=True)
+        go_raw, _ = delivery.mix_audio_buses(hot, None, mode="generated_only", generated_gain_db=0.0, clip_protect=False)
+        self.assertLessEqual(max(abs(x) for ch in go_lim for x in ch), 1.0)
+        self.assertAlmostEqual(max(abs(x) for ch in go_raw for x in ch), 1.6, places=5)
+
+        # replace fallback to generated (soundtrack=None) with generated_gain_db=0.0 must also honor clip_protect
+        fb_lim, _ = delivery.mix_audio_buses(hot, None, mode="replace", generated_gain_db=0.0, clip_protect=True)
+        fb_raw, _ = delivery.mix_audio_buses(hot, None, mode="replace", generated_gain_db=0.0, clip_protect=False)
+        self.assertLessEqual(max(abs(x) for ch in fb_lim for x in ch), 1.0)
+        self.assertAlmostEqual(max(abs(x) for ch in fb_raw for x in ch), 1.6, places=5)
+
+    def test_lufs_normalization_hot_soundtrack_bus_skips_pre_tanh_limiting(self):
+        sr = 48000
+        n = int(sr * 1.2)
+        # Hot stereo 1 kHz sine with peak 2.0 (exceeds 1.0 by +6 dB)
+        ch = [2.0 * math.sin(2.0 * math.pi * 1000.0 * i / sr) for i in range(n)]
+        hot_sine = [ch, list(ch)]
+
+        # Reference: normalizing the un-shaped sine directly without any prior tanh distortion
+        expected_norm, expected_rep = delivery.normalize_audio_loudness(hot_sine, sr, -24.0, preset="broadcast_24")
+
+        report = {}
+        out, out_sr = delivery.mix_audio_buses(
+            None,
+            (hot_sine, sr),
+            mode="replace",
+            soundtrack_gain_db=0.0,
+            clip_protect=True,
+            loudness_target_lufs=-24.0,
+            loudness_preset="broadcast_24",
+            loudness_report=report,
+        )
+        self.assertEqual(out_sr, sr)
+        self.assertTrue(report["applied"])
+        self.assertAlmostEqual(report["input_lufs"], expected_rep["input_lufs"], places=4)
+        self.assertAlmostEqual(report["output_lufs"], expected_rep["output_lufs"], places=4)
+        # Sample-identical to clean LUFS normalization (proving tanh did not pre-shape the peaks)
+        for idx in (0, 12, 100, 1234, n // 2, n - 1):
+            self.assertAlmostEqual(out[0][idx], expected_norm[0][idx], places=6)
+
+    def test_apply_clip_mix_envelope_partial_fades_across_range_boundaries(self):
+        sr = 100
+        # Full 4.0s clip [0.0, 4.0] with 1.5s fade-in and 1.5s fade-out
+        full = delivery.apply_clip_mix_envelope(
+            [[1.0] * (4 * sr)],
+            sr,
+            window_start_sec=0.0,
+            clip_start_sec=0.0,
+            clip_end_sec=4.0,
+            fade_in_sec=1.5,
+            fade_out_sec=1.5,
+        )
+        # Marked range [1.0, 3.0] -> clip_start_sec=-1.0, clip_end_sec=3.0
+        sliced = delivery.apply_clip_mix_envelope(
+            [[1.0] * (2 * sr)],
+            sr,
+            window_start_sec=0.0,
+            clip_start_sec=-1.0,
+            clip_end_sec=3.0,
+            fade_in_sec=1.5,
+            fade_out_sec=1.5,
+        )
+        for i in range(2 * sr):
+            self.assertAlmostEqual(sliced[0][i], full[0][sr + i], places=6)
+
 
 class LoudnessNormalizationTest(unittest.TestCase):
     def _stereo_sine(self, amplitude, *, freq=1000.0, sr=48000, duration_sec=1.2):
@@ -1947,6 +2025,63 @@ class LoudnessNormalizationTest(unittest.TestCase):
             # Output should be pure sine at -24 LUFS (no prior tanh distortion), so peak ~ 0.089
             self.assertAlmostEqual(report["output_lufs"], -24.0, delta=0.05)
             self.assertLess(delivery._waveform_peak_linear(out), 0.15)
+
+    def test_mix_audio_buses_below_gate_lufs_fallback_applies_clip_protection(self):
+        sr = 48000
+        # 2.0s smooth Hann-windowed subsonic pulse peaking at 2.0: K-weighting high-pass rejects subsonic energy
+        # below the -70 LUFS gate (measure_integrated_lufs -> None), while raw sample peaks exceed 1.0.
+        n = 2 * sr
+        hann_hot = [2.0 * 0.5 * (1.0 - math.cos(2.0 * math.pi * i / n)) for i in range(n)]
+        hot_subsonic = [hann_hot, list(hann_hot)]
+        rep_prot = {}
+        out_prot, out_sr = delivery.mix_audio_buses(
+            None,
+            (hot_subsonic, sr),
+            mode="replace",
+            soundtrack_gain_db=0.0,
+            clip_protect=True,
+            loudness_target_lufs=-14.0,
+            loudness_preset="web_14",
+            loudness_report=rep_prot,
+        )
+        self.assertEqual(out_sr, sr)
+        self.assertFalse(rep_prot["applied"])
+        self.assertEqual(rep_prot["skipped_reason"], "below_gate")
+        self.assertTrue(rep_prot["peak_limited"])
+        self.assertLessEqual(delivery._waveform_peak_linear(out_prot), 1.0)
+        self.assertIsNotNone(rep_prot["peak_dbfs"])
+        self.assertLessEqual(rep_prot["peak_dbfs"], 0.0)
+
+        # clip_protect=False preserves > 1.0 peaks untouched when LUFS skips
+        rep_raw = {}
+        out_raw, _ = delivery.mix_audio_buses(
+            None,
+            (hot_subsonic, sr),
+            mode="replace",
+            soundtrack_gain_db=0.0,
+            clip_protect=False,
+            loudness_target_lufs=-14.0,
+            loudness_preset="web_14",
+            loudness_report=rep_raw,
+        )
+        self.assertFalse(rep_raw["applied"])
+        self.assertFalse(rep_raw["peak_limited"])
+        self.assertGreater(delivery._waveform_peak_linear(out_raw), 1.9)
+
+        # Quiet below-gate signal stays un-limited (peak_limited=False)
+        hann_quiet = [0.001 * 0.5 * (1.0 - math.cos(2.0 * math.pi * i / n)) for i in range(n)]
+        quiet_subsonic = [hann_quiet, list(hann_quiet)]
+        rep_quiet = {}
+        delivery.mix_audio_buses(
+            None,
+            (quiet_subsonic, sr),
+            mode="replace",
+            clip_protect=True,
+            loudness_target_lufs=-14.0,
+            loudness_report=rep_quiet,
+        )
+        self.assertFalse(rep_quiet["applied"])
+        self.assertFalse(rep_quiet["peak_limited"])
 
     def test_3d_batch_waveform_squeeze_in_to_channel_lists_and_lufs(self):
         sr = 48000
