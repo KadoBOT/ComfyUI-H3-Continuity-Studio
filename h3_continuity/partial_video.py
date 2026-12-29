@@ -12,7 +12,7 @@ import threading
 from safetensors import safe_open
 from safetensors.torch import save_file
 
-from . import atomic_io, audio_tracks, media, store, timing
+from . import atomic_io, audio_tracks, delivery, media, store, timing
 from . import timeline as rules
 from .nodes import _notify, _prune_video_files, sequence_lock
 
@@ -174,11 +174,12 @@ def wait(folder, timeout=None):
 
 def _build_audio(folder, parsed, source, found, soundtrack):
     if soundtrack:
-        return audio_tracks.soundtrack_audio(
+        wave, rate = audio_tracks.soundtrack_audio(
             soundtrack,
             [dict(frames=count, coverage=[dict(box=parsed.boxes[index].id, first=0, frames=count)])
              for index, (_, _, count) in enumerate(found)],
         )
+        return delivery._scale_and_clip_protect(wave, 0.0, clip_protect=True), rate
     heard, pieces = _source_audio(folder, source), []
     idx = 0
     while idx < len(found):

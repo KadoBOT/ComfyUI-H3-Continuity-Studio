@@ -342,6 +342,61 @@ export function computeTrackMixGain(track, tracksList, outputTimeSec) {
   return baseGain * env;
 }
 
+function computeUnslicedSpanSec(clip, resolved, spanProjected, isFullOutput) {
+  if (!spanProjected.length) return {spanStartSec: 0, spanEndSec: 0};
+  let firstW = spanProjected[0];
+  let lastW = spanProjected[0];
+  let lastEnd = (Number(lastW.start) || 0) + (Number(lastW.duration) || 0);
+  for (let i = 1; i < spanProjected.length; i++) {
+    const w = spanProjected[i];
+    const wStart = Number(w.start) || 0;
+    const wEnd = wStart + (Number(w.duration) || 0);
+    if (wStart < (Number(firstW.start) || 0)) firstW = w;
+    if (wEnd > lastEnd) {
+      lastW = w;
+      lastEnd = wEnd;
+    }
+  }
+  const boxResolved = Array.isArray(resolved) ? resolved.filter((w) => w && w.box != null) : [];
+  if (boxResolved.length > 0) {
+    if (isFullOutput) {
+      return {spanStartSec: Number(firstW.start) || 0, spanEndSec: lastEnd};
+    }
+    const byBox = new Map(boxResolved.map((w) => [w.box, w]));
+    const resStart = Math.min(...boxResolved.map((w) => Number(w.start) || 0));
+    const resEnd = Math.max(...boxResolved.map((w) => (Number(w.start) || 0) + (Number(w.duration) || 0)));
+    const rFirst = byBox.get(firstW.box);
+    let spanStartSec;
+    if (rFirst) {
+      const firstTl = (Number(rFirst.start) || 0) + ((Number(firstW.offset) || 0) - (Number(rFirst.offset) || 0));
+      spanStartSec = (Number(firstW.start) || 0) - (firstTl - resStart);
+    } else {
+      const resSrcStart = Math.min(...boxResolved.map((w) => Number(w.source_start) || 0));
+      spanStartSec = (Number(firstW.start) || 0) - ((Number(firstW.source_start) || 0) - resSrcStart);
+    }
+    const rLast = byBox.get(lastW.box);
+    let spanEndSec;
+    if (rLast) {
+      const lastTlEnd = (Number(rLast.start) || 0)
+        + ((Number(lastW.offset) || 0) - (Number(rLast.offset) || 0))
+        + (Number(lastW.duration) || 0);
+      spanEndSec = lastEnd + (resEnd - lastTlEnd);
+    } else {
+      const resSrcEnd = Math.max(...boxResolved.map((w) => (Number(w.source_start) || 0) + (Number(w.duration) || 0)));
+      spanEndSec = lastEnd + (resSrcEnd - ((Number(lastW.source_start) || 0) + (Number(lastW.duration) || 0)));
+    }
+    return {spanStartSec, spanEndSec};
+  }
+  const clipSrcStart = Number(clip.source_start) || 0;
+  const clipSrcEnd = clipSrcStart + (Number(clip.duration) || 0);
+  const elapsedBefore = (Number(firstW.source_start) || 0) - clipSrcStart;
+  const remainingAfter = clipSrcEnd - ((Number(lastW.source_start) || 0) + (Number(lastW.duration) || 0));
+  return {
+    spanStartSec: (Number(firstW.start) || 0) - elapsedBefore,
+    spanEndSec: lastEnd + remainingAfter,
+  };
+}
+
 function buildAudioTracks(state, status, viewUrl, trackIndex, parts, totalDuration) {
   const marked = [...(state.audio_clips ?? [])]
     .filter((clip) => clip && clip.in_full_video === true)
@@ -349,6 +404,7 @@ function buildAudioTracks(state, status, viewUrl, trackIndex, parts, totalDurati
   if (!marked.length) return {audioTracks: [], replacesClipAudio: false};
 
   const boxSpans = buildAudioBoxSpans(state, trackIndex);
+  const fullParts = !tracks.enabled(state) ? timelineAudioParts(state) : null;
   const audioTracks = [];
   for (const clip of marked) {
     const file = resolveSoundtrackFile(state, status, clip);
@@ -357,6 +413,14 @@ function buildAudioTracks(state, status, viewUrl, trackIndex, parts, totalDurati
     if (!url) continue;
     const resolved = resolveWindows(clip, boxSpans);
     const projected = coalesceWindows(outputWindows(clip, resolved, parts));
+    const fullProjected = fullParts ? coalesceWindows(outputWindows(clip, resolved, fullParts)) : null;
+    const useFull = Boolean(fullProjected && fullProjected.length > 0);
+    const {spanStartSec, spanEndSec} = computeUnslicedSpanSec(
+      clip,
+      resolved,
+      useFull ? fullProjected : projected,
+      useFull,
+    );
     const windows = [];
     for (const w of projected) {
       const rawStart = Number(w.start) || 0;
@@ -368,8 +432,6 @@ function buildAudioTracks(state, status, viewUrl, trackIndex, parts, totalDurati
       const sourceStartSec = (Number(w.source_start) || 0) + (outputStartSec - rawStart);
       windows.push({outputStartSec, outputEndSec, sourceStartSec});
     }
-    const spanStartSec = windows.length ? Math.min(...windows.map((w) => w.outputStartSec)) : 0;
-    const spanEndSec = windows.length ? Math.max(...windows.map((w) => w.outputEndSec)) : 0;
     const gainDb = Number.isFinite(Number(clip.gain_db)) ? clamp(Number(clip.gain_db), -60, 24) : 0;
     const fadeInSec = Number.isFinite(Number(clip.fade_in_sec)) && Number(clip.fade_in_sec) > 0 ? Number(clip.fade_in_sec) : 0;
     const fadeOutSec = Number.isFinite(Number(clip.fade_out_sec)) && Number(clip.fade_out_sec) > 0 ? Number(clip.fade_out_sec) : 0;
@@ -839,6 +901,7 @@ export function buildSequencePlaylist(state, status, viewUrl) {
   )).join(';');
   const audioSig = audioTracks.map((t) => (
     `${t.slot}|${t.url}|${(t.gainDb ?? 0).toFixed(3)}|${(t.fadeInSec ?? 0).toFixed(4)}|${(t.fadeOutSec ?? 0).toFixed(4)}|`
+    + `${(t.spanStartSec ?? 0).toFixed(4)}:${(t.spanEndSec ?? 0).toFixed(4)}|`
     + `${t.muted ? 1 : 0}|${t.solo ? 1 : 0}|${t.windows.map((w) => (
       `${w.outputStartSec.toFixed(4)}:${w.outputEndSec.toFixed(4)}:${w.sourceStartSec.toFixed(4)}`
     )).join(',')}`
