@@ -625,12 +625,15 @@ const CSS = `
 .h3cx-history-list button { width:100%; text-align:left; padding:8px; }
 .h3cx-history-list [aria-current="step"] { background:#293e60; border-color:#729cdd; }
 .h3cx-history-list .h3cx-future { opacity:.65; }
-.h3cx-shortcuts { box-sizing:border-box; width:min(780px,calc(100vw - 24px)); max-height:84dvh; overflow:auto; padding:18px 20px;
-  background:#1d2027; color:var(--input-text,#ddd); border:1px solid #535b6c; border-radius:8px; font:14px/1.45 system-ui,sans-serif; }
+.h3cx-shortcuts { box-sizing:border-box; width:min(920px,calc(100vw - 24px)); max-height:88dvh; overflow:hidden; padding:0;
+  background:var(--h3c-surface, #1d2027); color:var(--h3c-text, #dfe3ea); border:1px solid var(--h3c-border-strong, #535b6c); border-radius:8px; font:14px/1.45 system-ui,sans-serif; }
+.h3cx-shortcuts[open] { display:flex; flex-direction:column; }
 .h3cx-shortcuts::backdrop { background:#0009; }
-.h3cx-shortcuts-head { display:flex; justify-content:space-between; align-items:center; gap:12px; margin-bottom:4px; }
-.h3cx-shortcuts-mode { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px 12px;
-  margin:10px 0 8px; padding:10px 12px; border:1px solid #2e3440; border-radius:6px; background:#161920; }
+.h3cx-shortcuts-header { flex:0 0 auto; padding:14px 18px 10px; border-bottom:1px solid var(--h3c-border, #2e3440); background:var(--h3c-surface, #1d2027); }
+.h3cx-shortcuts-header .h3cx-note { margin:0; font-size:12px; }
+.h3cx-shortcuts-head { display:flex; justify-content:space-between; align-items:center; gap:12px; margin-bottom:2px; }
+.h3cx-shortcuts-mode { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:6px 12px;
+  margin:8px 0 6px; padding:7px 10px; border:1px solid var(--h3c-border, #2e3440); border-radius:6px; background:var(--h3c-surface-low, #161920); }
 .h3cx-shortcuts-mode-label { font-size:12px; font-weight:700; letter-spacing:.03em; text-transform:uppercase; color:#9fb3d4; }
 .h3cx-shortcuts-mode-group { display:inline-flex; flex-wrap:wrap; gap:6px; }
 .h3cx-studio .h3cx-shortcuts-mode-group .h3ct-button.h3cx-shortcuts-mode-btn { min-height:30px; padding:4px 10px;
@@ -639,25 +642,51 @@ const CSS = `
 .h3cx-studio .h3cx-shortcuts-mode-group .h3ct-button.h3cx-shortcuts-mode-btn[aria-checked="true"],
 .h3cx-studio .h3cx-shortcuts-mode-group .h3ct-button.h3cx-shortcuts-mode-btn[aria-checked="true"]:hover:not(:disabled) {
   background:#293e60; border-color:#729cdd; color:#eef2f8; }
-.h3cx-shortcuts-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(320px,100%),1fr)); gap:18px 26px; margin-top:14px; }
+.h3cx-shortcuts-body { flex:1 1 auto; min-height:0; overflow-y:auto; padding:12px 18px 16px;
+  background-color:var(--h3c-surface, #1d2027);
+  background-image:
+    linear-gradient(var(--h3c-surface, #1d2027) 45%, transparent),
+    linear-gradient(transparent, var(--h3c-surface, #1d2027) 55%),
+    radial-gradient(farthest-side at 50% 0, rgba(0,0,0,.48), rgba(0,0,0,0)),
+    radial-gradient(farthest-side at 50% 100%, rgba(0,0,0,.48), rgba(0,0,0,0));
+  background-position:center top, center bottom, center top, center bottom;
+  background-repeat:no-repeat;
+  background-size:100% 28px, 100% 28px, 100% 12px, 100% 12px;
+  background-attachment:local, local, scroll, scroll; }
+.h3cx-shortcuts-body:focus-visible { outline:var(--h3c-focus-width, 2px) solid var(--h3c-focus-color, #8fbcff); outline-offset:var(--h3c-focus-offset-inset, -2px); }
+.h3cx-shortcuts-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(360px,100%),1fr)); gap:14px 24px; margin-top:0; }
 .h3cx-shortcuts-section { min-width:0; }
-.h3cx-shortcuts-cat { margin:0 0 8px; padding-bottom:5px; border-bottom:1px solid #2e3440; font-size:12px; font-weight:700;
+.h3cx-shortcuts-cat { margin:0 0 6px; padding-bottom:4px; border-bottom:1px solid var(--h3c-border, #2e3440); font-size:12px; font-weight:700;
   letter-spacing:.04em; text-transform:uppercase; color:#9fb3d4; }
-.h3cx-shortcuts-list { margin:0; padding:0; display:flex; flex-direction:column; gap:8px; }
-.h3cx-shortcuts-row { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:4px 12px; }
+.h3cx-shortcuts-list { margin:0; padding:0; display:grid; grid-template-columns:fit-content(45%) minmax(0,1fr); column-gap:12px; row-gap:6px; }
+.h3cx-shortcuts-row { grid-column:1 / -1; display:grid; grid-template-columns:subgrid; align-items:baseline; row-gap:4px; }
 .h3cx-shortcuts-row.is-disabled .h3cx-shortcuts-desc { color:#9aa3b2; }
-.h3cx-shortcuts-keys { display:inline-flex; flex-wrap:wrap; align-items:center; gap:4px; flex:0 1 auto; margin:0; }
+.h3cx-shortcuts-keys { display:flex; flex-wrap:wrap; align-items:center; gap:4px; min-width:0; max-width:100%; margin:0; }
+.h3cx-shortcuts-combo { display:inline-flex; align-items:center; gap:4px; white-space:nowrap; }
 .h3cx-shortcuts-keys kbd { display:inline-flex; align-items:center; justify-content:center; min-width:22px; padding:2px 6px;
-  border:1px solid #535b6c; border-bottom-width:2px; border-radius:4px; background:#2a2f3a; color:#eef2f8;
+  border:1px solid var(--h3c-border-strong, #535b6c); border-bottom-width:2px; border-radius:4px; background:#2a2f3a; color:#eef2f8;
   font:600 12px/1.2 ui-monospace,SFMono-Regular,Menlo,monospace; white-space:nowrap; }
 .h3cx-shortcuts-off { display:inline-flex; align-items:center; padding:2px 7px; border:1px dashed #5d677a; border-radius:4px;
   color:#9aa3b2; font-size:11px; font-weight:600; letter-spacing:.02em; }
 .h3cx-shortcuts-sep, .h3cx-shortcuts-or { font-size:11px; color:#8f98a8; }
-.h3cx-shortcuts-desc { margin:0; flex:1 1 150px; min-width:0; text-align:right; color:#d3d8e2; font-size:13px; overflow-wrap:break-word; }
+.h3cx-shortcuts-desc { margin:0; min-width:0; text-align:left; color:var(--h3c-text, #d3d8e2); font-size:13px; overflow-wrap:break-word; }
 @media(max-width:480px) {
- .h3cx-shortcuts { padding:14px 12px; }
- .h3cx-shortcuts-row { flex-direction:column; align-items:flex-start; gap:4px; }
- .h3cx-shortcuts-desc { flex:0 1 auto; width:100%; text-align:left; }
+ .h3cx-shortcuts-header { padding:12px 12px 8px; }
+ .h3cx-shortcuts-body { padding:10px 12px 14px; }
+ .h3cx-shortcuts-list { grid-template-columns:minmax(0,1fr); }
+ .h3cx-shortcuts-row { grid-column:auto; grid-template-columns:minmax(0,1fr); align-items:start; row-gap:4px; }
+ .h3cx-shortcuts-desc { text-align:left; }
+}
+@media(max-height:500px) {
+ .h3cx-shortcuts { max-height:calc(100dvh - 16px); }
+ .h3cx-shortcuts-header { padding:8px 14px 6px; }
+ .h3cx-shortcuts-head { margin-bottom:0; }
+ .h3cx-shortcuts-mode { margin:4px 0 4px; padding:4px 8px; gap:4px 8px; }
+ .h3cx-shortcuts-body { padding:8px 14px 12px; }
+}
+@media(max-height:440px) {
+ .h3cx-shortcuts[open] { display:block; overflow-y:auto; }
+ .h3cx-shortcuts-body { overflow-y:visible; background-image:none; }
 }
 .h3cx-mobile-nav, .h3cx-mobile-more { display:none; }
 .h3cx-focus-body { flex:1; min-width:0; }
@@ -3922,10 +3951,12 @@ export class Studio {
     const grid = this._shortcutsGrid;
     if (!grid) return;
     const appendKeySeq = (container, seq) => {
+      const combo = el('span', 'h3cx-shortcuts-combo');
       seq.forEach((keyLabel, index) => {
-        if (index > 0) container.append(el('span', 'h3cx-shortcuts-sep', '+'));
-        container.append(el('kbd', null, keyLabel));
+        if (index > 0) combo.append(el('span', 'h3cx-shortcuts-sep', '+'));
+        combo.append(el('kbd', null, keyLabel));
       });
+      container.append(combo);
     };
     const sections = [];
     for (const group of STUDIO_SHORTCUTS) {
@@ -3985,10 +4016,18 @@ export class Studio {
     modeBar.append(modeLabel, modeGroup);
 
     const note = this._shortcutsNote = el('p', 'h3cx-note', shortcutsDialogNote(this.shortcutMode()));
+    const header = el('div', 'h3cx-shortcuts-header');
+    header.append(head, modeBar, note);
     const grid = this._shortcutsGrid = el('div', 'h3cx-shortcuts-grid');
     this._renderShortcutsDialogContent();
+    const body = this._shortcutsBody = el('div', 'h3cx-shortcuts-body');
+    body.tabIndex = 0;
+    body.setAttribute('tabindex', '0');
+    body.setAttribute('role', 'region');
+    body.setAttribute('aria-label', 'Keyboard shortcuts list');
+    body.append(grid);
 
-    dialog.append(head, modeBar, note, grid);
+    dialog.append(header, body);
     dialog.addEventListener?.('cancel', (event) => {
       event.preventDefault?.();
       this.closeShortcutsDialog();
