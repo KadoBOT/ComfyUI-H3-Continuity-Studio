@@ -6,9 +6,9 @@ import {SceneMapSection} from './h3c_scene_map_panel.mjs?v=31ef2fd70730';
 import * as tracks from './h3c_tracks.mjs?v=2beaad31d4e1';
 // The H3 Timeline editor: a track of boxes, the selected box and the shared prompt.
 // Plain DOM without ComfyUI imports; the host object connects it to the node.
-import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=78cceaaa2321';
+import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=c1bf0eb88056';
 import { promptSections, promptShots, writePromptSections } from './h3c_prompt_sections.mjs?v=1f35473e5668';
-import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=3a11dad98ffc';
+import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=211b0d56b2ae';
 import {compilePromptSpec, normalizePromptSpec, rawToPromptSpec} from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
 import * as model from './h3c_timeline_model.mjs?v=af74e40351b4';
 import * as videoLayers from './h3c_layers.mjs?v=af74e40351b4';

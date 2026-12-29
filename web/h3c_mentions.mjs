@@ -16,7 +16,7 @@ const COPIED = ['boxSizing', 'overflowX', 'overflowY', 'scrollbarWidth', 'scroll
   'borderLeftWidth', 'borderTopLeftRadius', 'borderTopRightRadius', 'borderBottomRightRadius',
   'borderBottomLeftRadius'];
 const CSS = `
-.h3cm-wrap { position: relative; overflow: hidden; box-sizing: border-box; }
+.h3cm-wrap { position: relative; box-sizing: border-box; }
 .h3cm-wrap > textarea { position: relative; display: block; margin: 0; }
 .h3cm-layer { position: absolute; inset: 0; margin: 0; overflow: hidden; box-sizing: border-box; border-style: solid; border-color: transparent;
   color: transparent; white-space: pre-wrap; overflow-wrap: break-word; pointer-events: none; user-select: none; }

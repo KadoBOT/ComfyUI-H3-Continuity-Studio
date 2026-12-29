@@ -192,7 +192,8 @@ def main():
         assert structured['layerPaddingRight'] == '32px', structured
         assert structured['layerBoxSizing'] == 'border-box', structured
         assert structured['wrapBoxSizing'] == 'border-box', structured
-        assert structured['wrapOverflow'] == 'hidden', structured
+        assert structured['wrapOverflow'] == 'visible', structured
+        assert structured['layerOverflow'] != 'visible', structured
         assert structured['topDelta'] <= 1.0, structured
         assert structured['leftDelta'] <= 1.0, structured
         assert structured['widthDelta'] <= 1.0, structured
@@ -207,6 +208,38 @@ def main():
         # 3. Toggle to Raw mode with both _rawBannerEl and _triggerNoticeSlot.root visible.
         page.get_by_role('button', name='Raw text').click()
         page.evaluate('window.nextFrames(3)')
+
+        # Verify automatic reveal sync BEFORE calling resync() manually.
+        pre_resync = page.evaluate('''() => {
+            const area = editor.promptEl;
+            const layer = editor.promptMarks.layer;
+            const areaRect = area.getBoundingClientRect();
+            const layerRect = layer.getBoundingClientRect();
+            const layerStyle = getComputedStyle(layer);
+            const areaStyle = getComputedStyle(area);
+            return {
+                painted: editor.promptMarks.painted,
+                styleDirty: editor.promptMarks._styleDirty,
+                topDelta: Math.abs(layerRect.top - areaRect.top),
+                leftDelta: Math.abs(layerRect.left - areaRect.left),
+                widthDelta: Math.abs(layerRect.width - areaRect.width),
+                heightDelta: Math.abs(layerRect.height - areaRect.height),
+                layerBoxSizing: layerStyle.boxSizing,
+                layerFontSize: layerStyle.fontSize,
+                areaFontSize: areaStyle.fontSize,
+                markCount: layer.querySelectorAll('.h3cm-mark').length,
+            };
+        }''')
+        assert pre_resync['painted'] is True, f'Expected raw MentionLayer painted automatically on reveal before resync(): {pre_resync}'
+        assert pre_resync['styleDirty'] is False, f'Expected clean style state after reveal before resync(): {pre_resync}'
+        assert pre_resync['topDelta'] <= 1.0, pre_resync
+        assert pre_resync['leftDelta'] <= 1.0, pre_resync
+        assert pre_resync['widthDelta'] <= 1.0, pre_resync
+        assert pre_resync['heightDelta'] <= 1.0, pre_resync
+        assert pre_resync['layerBoxSizing'] == 'border-box', pre_resync
+        assert pre_resync['layerFontSize'] == pre_resync['areaFontSize'], pre_resync
+        assert pre_resync['markCount'] >= 4, pre_resync
+
         raw = page.evaluate('''() => {
             const area = editor.promptEl;
             const wrap = editor.promptMarks.root;
@@ -248,6 +281,7 @@ def main():
                 wrapTopDelta: Math.abs(wrapRect.top - areaRect.top),
                 wrapBottomDelta: Math.abs(wrapRect.bottom - areaRect.bottom),
                 wrapOverflow: wrapStyle.overflow,
+                layerOverflow: layerStyle.overflow,
                 layerBoxSizing: layerStyle.boxSizing,
                 scrollHeight: area.scrollHeight,
                 clientHeight: area.clientHeight,
@@ -268,7 +302,8 @@ def main():
         assert raw['widthDelta'] <= 1.0, raw
         assert raw['heightDelta'] <= 1.0, raw
         assert raw['wrapTopDelta'] <= 1.0 and raw['wrapBottomDelta'] <= 1.0, raw
-        assert raw['wrapOverflow'] == 'hidden', raw
+        assert raw['wrapOverflow'] == 'visible', raw
+        assert raw['layerOverflow'] != 'visible', raw
         assert raw['layerBoxSizing'] == 'border-box', raw
         assert raw['areaScrollTop'] > 0, f'Expected raw textarea to scroll: {raw}'
         assert abs(raw['layerScrollTop'] - raw['areaScrollTop']) <= 1.0, raw

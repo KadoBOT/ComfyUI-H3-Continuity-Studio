@@ -103,7 +103,7 @@ test('CSS enforces overflow clipping and border-box sizing, and COPIED syncs box
 
   const styleEl = document.getElementById('h3cm-style');
   assert.ok(styleEl);
-  assert.match(styleEl.textContent, /\.h3cm-wrap\s*\{[^}]*overflow:\s*hidden/);
+  assert.doesNotMatch(styleEl.textContent, /\.h3cm-wrap\s*\{[^}]*overflow:\s*hidden/);
   assert.match(styleEl.textContent, /\.h3cm-wrap\s*\{[^}]*box-sizing:\s*border-box/);
   assert.match(styleEl.textContent, /\.h3cm-layer\s*\{[^}]*overflow:\s*hidden/);
   assert.match(styleEl.textContent, /\.h3cm-layer\s*\{[^}]*box-sizing:\s*border-box/);
