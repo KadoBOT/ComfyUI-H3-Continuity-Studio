@@ -2659,5 +2659,248 @@ test('Minimizing Expanded Timeline during active forward shuttle (2x/4x) resets 
   }
 });
 
+test('Expanding Timeline pauses active ComparePlayer, restores compact 2x shuttle rate, and syncs transport on compact -2x reverse shuttle', () => {
+  setupStudioDom();
+  const studio = new Studio();
+  document.body.append(studio.root);
+  const host = makeRichStudioHost();
+  const editor = host.editor;
+  editor.statusOf = (box) => ({ video: { file: { filename: `${box.id}.mp4`, type: 'output' } } });
+  studio.host = host;
+  studio.borrow();
+
+  try {
+    studio.setPlaybackRate(1.5);
+
+    // 1. Expanding from active ComparePlayer playback pauses ComparePlayer, restores playbackRate, and syncs transport
+    let comparePausedCalls = 0;
+    const fakeCompare = {
+      paused: false,
+      currentTime: 1,
+      duration: 5,
+      playbackRate: 2,
+      pause() {
+        comparePausedCalls += 1;
+        this.paused = true;
+      },
+      play() {
+        this.paused = false;
+        return Promise.resolve();
+      },
+    };
+    studio.activePlayer = () => ({ kind: 'compare', player: fakeCompare });
+    studio.shuttleSpeed = 2;
+    studio.syncTransport();
+    assert.equal(studio.transport.playing, true);
+    assert.equal(studio.transport.playButton.getAttribute('aria-pressed'), 'true');
+    assert.equal(studio.transport.playButton.title, 'Pause (Space)');
+    assert.equal(studio.transport.fwdSpeedEl.hidden, false);
+    assert.equal(studio.transport.fwdSpeedEl.textContent, '2×');
+    assert.equal(studio.transport.fwdButton.getAttribute('aria-pressed'), 'true');
+
+    studio.setTimelineExpanded(true);
+    assert.equal(studio.isTimelineExpanded(), true);
+    assert.equal(comparePausedCalls, 1, 'ComparePlayer.pause() must be called when expanding Timeline');
+    assert.equal(fakeCompare.paused, true);
+    assert.equal(fakeCompare.playbackRate, 1.5, 'ComparePlayer.playbackRate restored to baseRate');
+    assert.equal(studio.shuttleSpeed, 0);
+    assert.equal(studio.transport.playing, false, 'syncTransport updates playing to false');
+    assert.equal(studio.transport.playButton.getAttribute('aria-pressed'), 'false');
+    assert.equal(studio.transport.playButton.title, 'Play (Space)');
+    assert.equal(studio.transport.fwdSpeedEl.hidden, true);
+    assert.equal(studio.transport.fwdButton.getAttribute('aria-pressed'), 'false');
+
+    // 2. Expanding from compact 2x forward shuttle restores video defaultPlaybackRate & playbackRate without relying on async pause event
+    studio.setTimelineExpanded(false);
+    let vidPauseCalls = 0;
+    const compactVid = {
+      paused: true,
+      currentTime: 0,
+      duration: 10,
+      defaultPlaybackRate: 1.5,
+      playbackRate: 1.5,
+      play() { this.paused = false; return Promise.resolve(); },
+      pause() { vidPauseCalls += 1; this.paused = true; },
+    };
+    studio.activePlayer = () => ({ kind: 'video', video: compactVid });
+    studio.shuttle(1);
+    studio.shuttle(1);
+    assert.equal(studio.shuttleSpeed, 2);
+    assert.equal(compactVid.playbackRate, 2);
+    assert.equal(studio.transport.fwdSpeedEl.hidden, false);
+    assert.equal(studio.transport.fwdButton.getAttribute('aria-pressed'), 'true');
+
+    studio.setTimelineExpanded(true);
+    assert.equal(vidPauseCalls, 1, 'compact video paused on expand');
+    assert.equal(compactVid.defaultPlaybackRate, 1.5, 'compact video defaultPlaybackRate restored to baseRate');
+    assert.equal(compactVid.playbackRate, 1.5, 'compact video playbackRate restored to baseRate');
+    assert.equal(studio.shuttleSpeed, 0);
+    assert.equal(studio.transport.fwdSpeedEl.hidden, true);
+    assert.equal(studio.transport.fwdButton.getAttribute('aria-pressed'), 'false');
+
+    // 3. Expanding from compact -2x reverse shuttle stops reverse timer and clears revSpeedEl / aria-pressed via syncTransport()
+    studio.setTimelineExpanded(false);
+    compactVid.currentTime = 4;
+    studio.shuttle(-1);
+    studio.shuttle(-1);
+    assert.equal(studio.shuttleSpeed, -2);
+    assert.equal(studio.transport.revSpeedEl.hidden, false);
+    assert.equal(studio.transport.revSpeedEl.textContent, '2×');
+    assert.equal(studio.transport.revButton.getAttribute('aria-pressed'), 'true');
+    assert.equal(studio.transport.playing, true);
+    assert.equal(studio.transport.playButton.getAttribute('aria-pressed'), 'true');
+
+    studio.setTimelineExpanded(true);
+    assert.equal(studio._reverseTimer, null, 'reverse timer cleared on expand');
+    assert.equal(studio.shuttleSpeed, 0);
+    assert.equal(studio.transport.revSpeedEl.hidden, true, 'revSpeedEl hidden after expanding from compact reverse shuttle');
+    assert.equal(studio.transport.revButton.getAttribute('aria-pressed'), 'false', 'revButton aria-pressed cleared');
+    assert.equal(studio.transport.playing, false, 'playing restored to false');
+    assert.equal(studio.transport.playButton.getAttribute('aria-pressed'), 'false', 'play button aria-pressed restored to false');
+  } finally {
+    studio.shuttle(0);
+    editor.destroy();
+  }
+});
+
+test('Bridge Composer preview video syncs transport on play/pause/ended and cleans up active 2x/4x shuttle on closeComposer() and composer replacement', () => {
+  setupStudioDom();
+  const studio = new Studio();
+  document.body.append(studio.root);
+  const host = makeRichStudioHost();
+  const editor = host.editor;
+  editor.statusOf = (box) => ({ video: { file: { filename: `${box.id}.mp4`, type: 'output' } } });
+  editor.bridgeStatusOf = (before) => (before === 'c3'
+    ? { video: { file: { filename: 'bridge_c3.mp4', type: 'output' } } }
+    : null);
+  studio.host = host;
+  studio.borrow();
+  studio.setTimelineExpanded(true);
+
+  const et = editor.expandedTimeline;
+  const wireMockCompVid = (vid) => {
+    vid.paused = true;
+    vid.ended = false;
+    vid.pauseCalls = 0;
+    vid.play = () => { vid.paused = false; vid.ended = false; return Promise.resolve(); };
+    vid.pause = () => { vid.pauseCalls += 1; vid.paused = true; };
+    return vid;
+  };
+
+  try {
+    studio.setPlaybackRate(1.25);
+    const brSpan = et._spans?.bridgeSpans?.c3;
+    const brEntry = et._bridgeNodes.get('c3');
+    assert.ok(brSpan && brEntry, 'bridge c3 span and node exist');
+
+    // Open Bridge Composer without manually setting _selectedBridgeBefore (e.g. via Clip Composer's "Edit bridge" button)
+    et._selectedBridgeBefore = null;
+    et._bridgeNodes.delete('c3');
+    et.openBridgeComposer('c3', brSpan.boxIndex, brEntry.card);
+    assert.equal(et._selectedBridgeBefore, 'c3', 'openBridgeComposer sets _selectedBridgeBefore');
+
+    const compVid = wireMockCompVid(et._composerEl?.querySelector?.('[data-bridge-preview-video="c3"]'));
+    assert.ok(compVid, 'composer bridge preview video exists');
+
+    // 1. Native pause during 2x shuttle resets shuttleSpeed, restores playbackRate, clears badge, and next L starts at 1x
+    studio.shuttle(1);
+    studio.shuttle(1);
+    assert.equal(studio.shuttleSpeed, 2);
+    assert.equal(compVid.playbackRate, 2);
+    assert.equal(studio.transport.fwdSpeedEl.hidden, false);
+    assert.equal(studio.transport.fwdSpeedEl.textContent, '2×');
+    assert.equal(studio.transport.fwdButton.getAttribute('aria-pressed'), 'true');
+
+    compVid.paused = true;
+    compVid.dispatchEvent({ type: 'pause', target: compVid });
+    assert.equal(studio.shuttleSpeed, 0, 'native pause resets shuttleSpeed');
+    assert.equal(compVid.playbackRate, 1.25, 'native pause restores compVid.playbackRate to baseRate');
+    assert.equal(compVid.defaultPlaybackRate, 1.25, 'native pause restores compVid.defaultPlaybackRate to baseRate');
+    assert.equal(studio.transport.fwdSpeedEl.hidden, true);
+    assert.equal(studio.transport.fwdButton.getAttribute('aria-pressed'), 'false');
+
+    // Next L press starts at 1x (not 4x)
+    studio.shuttle(1);
+    assert.equal(studio.shuttleSpeed, 1, 'next L press after native pause starts at 1x');
+    assert.equal(compVid.playbackRate, 1);
+
+    // 2. Native ended during 4x shuttle resets shuttleSpeed, restores playbackRate, and clears badge
+    studio.shuttle(1);
+    studio.shuttle(1);
+    assert.equal(studio.shuttleSpeed, 4);
+    assert.equal(compVid.playbackRate, 4);
+    assert.equal(studio.transport.fwdSpeedEl.textContent, '4×');
+
+    compVid.paused = true;
+    compVid.ended = true;
+    compVid.dispatchEvent({ type: 'ended', target: compVid });
+    assert.equal(studio.shuttleSpeed, 0, 'ended resets shuttleSpeed');
+    assert.equal(compVid.playbackRate, 1.25, 'ended restores compVid.playbackRate to baseRate');
+    assert.equal(compVid.defaultPlaybackRate, 1.25);
+    assert.equal(studio.transport.fwdSpeedEl.hidden, true);
+    assert.equal(studio.transport.fwdButton.getAttribute('aria-pressed'), 'false');
+
+    // 3. Native play event while reverse shuttle is active stops reverse shuttle
+    editor.setPlayhead(10);
+    studio.shuttle(-1);
+    studio.shuttle(-1);
+    assert.equal(studio.shuttleSpeed, -2);
+    compVid.paused = false;
+    compVid.ended = false;
+    compVid.dispatchEvent({ type: 'play', target: compVid });
+    assert.equal(studio._reverseTimer, null, 'native play stops active reverse shuttle');
+    assert.equal(studio.shuttleSpeed, 0);
+    assert.equal(studio.transport.revSpeedEl.hidden, true);
+    assert.equal(studio.transport.playing, true);
+    assert.equal(studio.transport.playButton.getAttribute('aria-pressed'), 'true');
+
+    // 4. closeComposer() during 2x/4x shuttle pauses compVid and clears shuttle state & badges
+    studio.shuttle(1);
+    studio.shuttle(1);
+    assert.equal(studio.shuttleSpeed, 2);
+    assert.equal(studio.transport.fwdSpeedEl.hidden, false);
+    const pauseCountBeforeClose = compVid.pauseCalls;
+    et.closeComposer();
+    assert.equal(compVid.pauseCalls, pauseCountBeforeClose + 1, 'closeComposer pauses playing compVid');
+    assert.equal(compVid.paused, true);
+    assert.equal(et.isInlinePlaying(), false);
+    assert.equal(studio.shuttleSpeed, 0, 'closeComposer resets shuttleSpeed');
+    assert.equal(studio.transport.fwdSpeedEl.hidden, true);
+    assert.equal(studio.transport.fwdButton.getAttribute('aria-pressed'), 'false');
+
+    // 5. Replacing a playing compVid inside _renderComposer() (re-render or switch to Clip Composer) pauses it and clears shuttle
+    et.openBridgeComposer('c3', brSpan.boxIndex, brEntry.card);
+    const compVid2 = wireMockCompVid(et._composerEl?.querySelector?.('[data-bridge-preview-video="c3"]'));
+    studio.shuttle(1);
+    studio.shuttle(1);
+    studio.shuttle(1);
+    assert.equal(studio.shuttleSpeed, 4);
+    assert.equal(studio.transport.fwdSpeedEl.textContent, '4×');
+
+    et._renderComposer();
+    assert.equal(compVid2.pauseCalls, 1, '_renderComposer pauses replaced compVid');
+    assert.equal(compVid2.paused, true);
+    assert.equal(studio.shuttleSpeed, 0, '_renderComposer resets shuttleSpeed when replacing playing compVid');
+    assert.equal(studio.transport.fwdSpeedEl.hidden, true);
+    assert.equal(studio.transport.fwdButton.getAttribute('aria-pressed'), 'false');
+
+    // Also test switching from Bridge Composer to Clip Composer while compVid is playing at 2x
+    const compVid3 = wireMockCompVid(et._composerEl?.querySelector?.('[data-bridge-preview-video="c3"]'));
+    studio.shuttle(1);
+    studio.shuttle(1);
+    assert.equal(studio.shuttleSpeed, 2);
+    et.openClipComposer(0);
+    assert.equal(compVid3.pauseCalls, 1, 'switching to Clip Composer pauses playing compVid');
+    assert.equal(studio.shuttleSpeed, 0);
+    assert.equal(studio.transport.fwdSpeedEl.hidden, true);
+    assert.equal(studio.transport.fwdButton.getAttribute('aria-pressed'), 'false');
+    et.closeComposer();
+  } finally {
+    studio.shuttle(0);
+    editor.destroy();
+  }
+});
+
+
 
 

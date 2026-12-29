@@ -6801,6 +6801,7 @@ export class ExpandedTimeline {
   }
 
   openBridgeComposer(beforeBoxId, boxIndex, anchorEl = null) {
+    this._selectedBridgeBefore = beforeBoxId;
     this._composerTarget = { kind: 'bridge', before: beforeBoxId, boxIndex };
     this._composerAnchor = anchorEl ?? this._promptNodes.get(`bridge:${beforeBoxId}`)?.cell ?? null;
     this._composerDraggedPos = null;
@@ -6812,12 +6813,14 @@ export class ExpandedTimeline {
     this._endComposerDrag?.();
     if (!this._composerEl && !this._composerTarget) return false;
     this._closeSubPopover();
+    const wasCompPlaying = this._pauseComposerPreviewVideo();
     this._composerEl?.remove?.();
     this._composerEl = null;
     this._composerFocus?.deactivate?.({ restoreFocus: shouldRestore });
     this._composerTarget = null;
     this._composerAnchor = null;
     this._composerDraggedPos = null;
+    if (wasCompPlaying) this.editor?.onPlayheadChange?.(this._playheadFrame);
     if (this.active && this.editor?.state) {
       this._renderControlBar(this.editor.state, this._activeClipIndex(), this._activeBox());
     }
@@ -7218,7 +7221,9 @@ export class ExpandedTimeline {
       body.append(this._buildMoreDrawer(state, box, idx, layer, layerId, video, summary, clipRefs, connected, renderIndex, readOnly));
     }
 
+    const wasCompPlaying = this._pauseComposerPreviewVideo();
     panel.replaceChildren(head, body);
+    if (wasCompPlaying) this.editor?.onPlayheadChange?.(this._playheadFrame);
     if (savedScrollTop > 0) body.scrollTop = savedScrollTop;
     showImages(panel);
     this._syncLivePreviewDom();
@@ -8841,6 +8846,10 @@ export class ExpandedTimeline {
       this._applyVideoPlaybackRate(vid);
       vid.src = videoUrl;
       vid.dataset.bridgePreviewVideo = before;
+      const syncCompTransport = () => this.editor?.onPlayheadChange?.(this._playheadFrame);
+      vid.addEventListener('play', syncCompTransport);
+      vid.addEventListener('pause', syncCompTransport);
+      vid.addEventListener('ended', syncCompTransport);
       body.append(vid);
     }
 
@@ -8932,7 +8941,9 @@ export class ExpandedTimeline {
     chips.append(bypassBtn, rmBtn, el('span', 'h3cet-grow'), genBtn);
     body.append(chips);
 
+    const wasCompPlaying = this._pauseComposerPreviewVideo();
     panel.replaceChildren(head, body);
+    if (wasCompPlaying) this.editor?.onPlayheadChange?.(this._playheadFrame);
     this._syncLivePreviewDom();
   }
 
@@ -10150,6 +10161,14 @@ export class ExpandedTimeline {
     return this._composerEl.querySelector(sel) ?? null;
   }
 
+  _pauseComposerPreviewVideo() {
+    const compVid = this._composerPreviewVideo();
+    if (!compVid) return false;
+    const wasPlaying = compVid.paused === false && !compVid.ended;
+    try { compVid.pause?.(); } catch { /* ignore */ }
+    return wasPlaying;
+  }
+
   setPlaybackRate(rate) {
     const next = (rate == null || rate === '' || !Number.isFinite(Number(rate)))
       ? 1
@@ -10163,7 +10182,7 @@ export class ExpandedTimeline {
   isInlinePlaying() {
     if ((this._playingBoxId || this._playingKey) && this._inlineVideoEl) return true;
     const compVid = this._composerPreviewVideo();
-    return Boolean(compVid && compVid.paused === false);
+    return Boolean(compVid && compVid.paused === false && !compVid.ended);
   }
 
   hasAnyPlayableClip() {

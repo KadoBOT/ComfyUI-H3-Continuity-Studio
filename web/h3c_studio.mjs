@@ -2239,8 +2239,15 @@ export class Studio {
         this._stopReverseShuttle?.();
         this._clearRegionPlayback?.();
         const active = this.activePlayer?.();
-        const media = active ? (active.kind === 'sequence' ? active.player : active.video) : null;
+        const media = this._mediaOf?.(active) ?? null;
         if (media && !media.paused) media.pause?.();
+        if (media) {
+          const baseRate = this._effectivePlaybackRate();
+          try {
+            if (active.kind === 'video') media.defaultPlaybackRate = baseRate;
+            media.playbackRate = baseRate;
+          } catch { /* ignore */ }
+        }
         this.shuttleSpeed = 0;
       }
       this.root.classList.toggle('h3cx-timeline-expanded', effective);
@@ -2296,6 +2303,7 @@ export class Studio {
           }
         }
       }
+      if (effective && !wasEffective) this.syncTransport?.();
       if (!forceCompact) this._syncLivePip?.(this.host?.watch?.() ?? null);
     } finally {
       this._inApplyExpanded = false;
