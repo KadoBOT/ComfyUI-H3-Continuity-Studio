@@ -6,6 +6,7 @@ from .host import HostTools
 from .jobs import JobTools
 from .library import LibraryTools
 from .media import MediaTools
+from .presets import PresetTools
 from .projects import ProjectTools
 from .registry import BoundToolSpec, ToolDefinition, ToolGroup, ToolServices, extract_group_definitions
 from .stills import StillsTools
@@ -21,6 +22,7 @@ TOOL_GROUPS: tuple[type[ToolGroup], ...] = (
     MediaTools,
     TakesTools,
     StoryTools,
+    PresetTools,
     StillsTools,
     JobTools,
 )

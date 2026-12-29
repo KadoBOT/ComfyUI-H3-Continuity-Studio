@@ -571,6 +571,8 @@ def _status(name, folder, parsed, manifest, is_done, reasons=None, materialize=F
             if has_delivery_file:
                 delivery_payload["file"] = _view(name, delivery_rec["file"], delivery_rec.get("sources", ""))
                 delivery_payload["delivery"] = delivery_rec.get("delivery")
+                if delivery_rec.get("loudness"):
+                    delivery_payload["loudness"] = delivery_rec.get("loudness")
                 delivery_payload["stems"] = [
                     {**s, "view": _view(name, s["file"], delivery_rec.get("sources", ""))}
                     for s in (delivery_rec.get("stems") or [])
@@ -3347,6 +3349,7 @@ def request_export_stems(body, *, managed_owner=None, cancelled=None):
 
         # Run stacks.substitute(..., make=True) and audio encoding outside sequence_lock
         _check_cancelled(cancelled)
+        loudness_report = {}
         if track_mode:
             active_bridge_ids = {e["box"] for e in spliced}
             final_audio, gen_audio, slot_audios = track_output.assemble_audio(
@@ -3358,6 +3361,7 @@ def request_export_stems(body, *, managed_owner=None, cancelled=None):
                 mode="full",
                 active_bridges=active_bridge_ids,
                 delivery=spec,
+                loudness_report=loudness_report,
             )
         else:
             view = manifest
@@ -3377,6 +3381,7 @@ def request_export_stems(body, *, managed_owner=None, cancelled=None):
                 manifest=joined,
                 timeline=parsed,
                 delivery=spec,
+                loudness_report=loudness_report,
             )
         stems = _delivery.export_audio_stems(
             folder,
@@ -3396,7 +3401,10 @@ def request_export_stems(body, *, managed_owner=None, cancelled=None):
             }
             for s in stems
         ]
-        return {"ok": True, "format": spec["stem_format"], "audio_routing": spec["audio_routing"], "stems": items}
+        out = {"ok": True, "format": spec["stem_format"], "audio_routing": spec["audio_routing"], "stems": items}
+        if loudness_report:
+            out["loudness"] = loudness_report
+        return out
     except (AttributeError, OverflowError, TypeError, ValueError, OSError) as error:
         return {"ok": False, "error": str(error)}
 

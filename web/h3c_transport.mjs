@@ -8,6 +8,21 @@ import { bindActionButton, syncToggleButton } from './h3c_a11y.mjs?v=86429c16454
 const STYLE_ID = 'h3c-transport-style';
 const FPS = 24;
 export const PLAYBACK_RATES = [0.25, 0.5, 0.75, 1, 1.5, 2, 4];
+export const METER_FLOOR_DB = -60;
+export const METER_CEIL_DB = 0;
+
+export function dbToMeterPercent(db, floorDb = METER_FLOOR_DB, ceilDb = METER_CEIL_DB) {
+  const value = Number(db);
+  if (!Number.isFinite(value) || value <= floorDb) return 0;
+  if (value >= ceilDb) return 100;
+  return ((value - floorDb) / (ceilDb - floorDb)) * 100;
+}
+
+export function formatMeterDb(db, floorDb = METER_FLOOR_DB) {
+  const value = Number(db);
+  if (!Number.isFinite(value) || value <= floorDb + 0.05) return '-∞ dB';
+  return `${value >= -0.05 ? '0.0' : value.toFixed(1)} dB`;
+}
 
 function clampPlaybackRate(rate, fallback = 1) {
   if (rate == null || rate === '') return fallback;
@@ -55,10 +70,10 @@ const CSS = `
   background: #111318; border: 1px solid #2c313c; color: #e6ecf5; font: 500 12px/1.25 ui-monospace, SFMono-Regular, Menlo, monospace;
   font-variant-numeric: tabular-nums; white-space: nowrap; }
 .h3cx-studio .h3c-transport .h3c-tr-rate, .h3c-transport .h3c-tr-rate { min-height: 26px; padding: 2px 6px; border-radius: 4px;
-  background: #111318; border: 1px solid #2c313c; color: #e6ecf5;
+  background: #111318; border: 1px solid var(--h3c-border-control, #6b768c); color: #e6ecf5;
   font: 500 12px/1.2 ui-monospace, SFMono-Regular, Menlo, monospace; font-variant-numeric: tabular-nums; cursor: pointer; }
 .h3cx-studio .h3c-transport .h3c-tr-rate:hover:not(:disabled), .h3c-transport .h3c-tr-rate:hover:not(:disabled) {
-  border-color: #526078; background: #1a1e27; }
+  border-color: var(--h3c-state-active-border, #5b84c9); background: #1a1e27; }
 .h3cx-studio .h3c-transport .h3c-tr-rate:focus-visible, .h3c-transport .h3c-tr-rate:focus-visible {
   outline: 2px solid #8fbcff; outline-offset: 1px; }
 .h3cx-studio .h3c-transport .h3c-tr-rate:disabled, .h3c-transport .h3c-tr-rate:disabled {
@@ -72,6 +87,33 @@ const CSS = `
 .h3cx-studio .h3c-transport .h3c-tr-range-clear:hover:not(:disabled), .h3c-transport .h3c-tr-range-clear:hover:not(:disabled) { background: #ffffff1a; color: #fff; }
 .h3c-tr-range-clear:focus-visible { outline: 2px solid #8fbcff; outline-offset: 1px; }
 .h3c-tr-edit-chunk { font-weight: 600; }
+.h3c-meter { display: inline-flex; align-items: center; gap: 6px; padding: 2px 6px; border-radius: 4px;
+  background: #111318; border: 1px solid #2c313c; }
+.h3c-meter-bars { display: flex; flex-direction: column; gap: 3px; width: 76px; }
+.h3c-meter-row { display: flex; align-items: center; gap: 4px; height: 7px; }
+.h3c-meter-ch { font: 600 9px/1 ui-monospace, SFMono-Regular, Menlo, monospace; color: #9aa5b6; width: 8px; text-align: center; flex: 0 0 8px; }
+.h3c-meter-track { position: relative; flex: 1 1 auto; height: 6px; border-radius: 2px; background: #1e232d; overflow: hidden; }
+.h3c-meter-peak-bar { position: absolute; inset: 0 auto 0 0; width: 0%; opacity: 0.48;
+  background: linear-gradient(90deg, #2fb36d 0%, #44c77b 66%, #e4b840 84%, #e5534b 100%);
+  transition: width 90ms ease-out; }
+.h3c-meter-rms-bar { position: absolute; inset: 0 auto 0 0; width: 0%;
+  background: linear-gradient(90deg, #34c77b 0%, #58d68d 66%, #f0c54d 84%, #f06057 100%);
+  transition: width 90ms ease-out; }
+.h3c-meter-hold { position: absolute; top: 0; bottom: 0; left: 0%; width: 2px; background: #eef3fb;
+  transform: translateX(-1px); pointer-events: none; transition: left 90ms ease-out, opacity 120ms ease-out; }
+.h3c-meter-hold[hidden] { display: none !important; }
+.h3c-meter-readout { font: 500 10px/1.1 ui-monospace, SFMono-Regular, Menlo, monospace; font-variant-numeric: tabular-nums;
+  color: #b9c4d4; min-width: 44px; text-align: right; white-space: nowrap; }
+.h3cx-studio .h3c-transport .h3c-meter-clip, .h3c-transport .h3c-meter-clip {
+  min-width: var(--h3c-target-min, 24px); min-height: var(--h3c-target-min, 24px); padding: 1px 5px;
+  font: 700 9px/1 ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: 0.04em;
+  background: #1b2029; border: 1px solid #303847; color: #7e8a9c; border-radius: 3px; cursor: pointer; }
+.h3cx-studio .h3c-transport .h3c-meter-clip.is-clipped, .h3c-transport .h3c-meter-clip.is-clipped {
+  background: #b92b27; border-color: #ff6b6b; color: #ffffff; }
+.h3cx-studio .h3c-transport .h3c-meter-clip:hover:not(:disabled), .h3c-transport .h3c-meter-clip:hover:not(:disabled) {
+  border-color: #6b7a94; color: #dfe6f2; }
+.h3cx-studio .h3c-transport .h3c-meter-clip.is-clipped:hover:not(:disabled), .h3c-transport .h3c-meter-clip.is-clipped:hover:not(:disabled) {
+  background: #cf3530; border-color: #ff8787; color: #ffffff; }
 @media (max-width: 899px) {
   .h3c-tr-group + .h3c-tr-group { padding-left: 0; border-left: 0; }
   .h3c-tr-actions { margin-left: 0; }
@@ -174,6 +216,18 @@ export class StageTransport {
     this.loop = false;
     this.readOnly = false;
     this.extraActions = new Map();
+    this._audioClipLatched = false;
+    this._audioHold = { leftDb: METER_FLOOR_DB, rightDb: METER_FLOOR_DB, leftAt: 0, rightAt: 0 };
+    this._audioLevel = {
+      leftPeakDb: METER_FLOOR_DB,
+      rightPeakDb: METER_FLOOR_DB,
+      leftRmsDb: METER_FLOOR_DB,
+      rightRmsDb: METER_FLOOR_DB,
+      leftClip: false,
+      rightClip: false,
+      clipped: false,
+      active: false,
+    };
 
     const root = this.root = el('div', 'h3c-transport');
     root.setAttribute('role', 'toolbar');
@@ -261,6 +315,46 @@ export class StageTransport {
     const playbackGroup = el('div', 'h3c-tr-group h3c-tr-playback');
     playbackGroup.append(this.revButton, this.stepBackButton, this.playButton, this.stepFwdButton, this.fwdButton, this.timecodeEl, this.rateSelect);
 
+    // 1b. Live stereo dBFS audio level meter
+    const makeMeterRow = (chLabel) => {
+      const row = el('div', 'h3c-meter-row');
+      const ch = el('span', 'h3c-meter-ch', chLabel);
+      const track = el('span', 'h3c-meter-track');
+      const peakBar = el('span', 'h3c-meter-peak-bar');
+      const rmsBar = el('span', 'h3c-meter-rms-bar');
+      const hold = el('span', 'h3c-meter-hold');
+      hold.hidden = true;
+      track.append(peakBar, rmsBar, hold);
+      row.append(ch, track);
+      return { row, peakBar, rmsBar, hold };
+    };
+    this.audioMeterLeft = makeMeterRow('L');
+    this.audioMeterRight = makeMeterRow('R');
+    const meterBars = el('div', 'h3c-meter-bars');
+    meterBars.append(this.audioMeterLeft.row, this.audioMeterRight.row);
+
+    this.audioMeterReadoutEl = el('span', 'h3c-meter-readout', formatMeterDb(METER_FLOOR_DB));
+    this.audioMeterClipButton = btn(
+      'CLIP',
+      'Audio peak clip indicator (click to clear)',
+      () => this.resetAudioMeterClip(),
+      'h3c-meter-clip',
+    );
+    this.audioMeterClipButton.setAttribute('aria-label', 'Reset audio clip indicator');
+    this.audioMeterClipButton.setAttribute('aria-pressed', 'false');
+    this.audioMeterClipButton.dataset.clipped = 'false';
+
+    this.audioMeterEl = el('div', 'h3c-meter');
+    this.audioMeterEl.setAttribute('role', 'group');
+    this.audioMeterEl.setAttribute('aria-label', 'Stereo audio level meter');
+    this.audioMeterEl.title = 'Stereo audio level: -∞ dBFS';
+    this.audioMeterEl.append(meterBars, this.audioMeterReadoutEl, this.audioMeterClipButton);
+
+    const meterGroup = el('div', 'h3c-tr-group h3c-tr-meter');
+    meterGroup.append(this.audioMeterEl);
+    this.audioMeterGroup = meterGroup;
+    this._audioMeterAvailable = true;
+
     // 2. Range [In, Out] & Loop controls
     this.inButton = iconBtn('markIn', 'Mark In', 'Mark In at playhead (I)', () => {
       emit('h3c-range-set', { kind: 'in', frame: this.frame ?? 0 });
@@ -318,7 +412,103 @@ export class StageTransport {
     const actionsGroup = el('div', 'h3c-tr-group h3c-tr-actions');
     actionsGroup.append(this.splitButton, this.branchButton, this.freezeButton, this.toolsSlot, toolSep, this.editChunkButton, this.extraActionsSlot);
 
-    root.append(playbackGroup, rangeGroup, actionsGroup);
+    root.append(playbackGroup, meterGroup, rangeGroup, actionsGroup);
+  }
+
+  setAudioMeterAvailable(available) {
+    const active = Boolean(available);
+    this._audioMeterAvailable = active;
+    if (this.audioMeterGroup) this.audioMeterGroup.hidden = !active;
+    if (!active) this.updateAudioLevel(null);
+  }
+
+  resetAudioMeterClip() {
+    this._audioClipLatched = false;
+    this.audioMeterClipButton.classList.remove('is-clipped');
+    this.audioMeterClipButton.setAttribute('aria-pressed', 'false');
+    this.audioMeterClipButton.dataset.clipped = 'false';
+    this.audioMeterClipButton.title = 'Audio peak clip indicator (click to clear)';
+  }
+
+  updateAudioLevel(level = null) {
+    const active = Boolean(level && level.active);
+    const clampDb = (v) => {
+      const n = Number(v);
+      if (!Number.isFinite(n)) return METER_FLOOR_DB;
+      return Math.max(METER_FLOOR_DB, Math.min(METER_CEIL_DB, n));
+    };
+    const rawLeftPeak = Number(level?.leftPeakDb);
+    const rawRightPeak = Number(level?.rightPeakDb);
+    const leftPeakDb = active ? clampDb(level.leftPeakDb) : METER_FLOOR_DB;
+    const rightPeakDb = active ? clampDb(level.rightPeakDb) : METER_FLOOR_DB;
+    const leftRmsDb = active ? clampDb(level.leftRmsDb) : METER_FLOOR_DB;
+    const rightRmsDb = active ? clampDb(level.rightRmsDb) : METER_FLOOR_DB;
+    const leftClip = active && (Boolean(level.leftClip) || (Number.isFinite(rawLeftPeak) && rawLeftPeak > METER_CEIL_DB));
+    const rightClip = active && (Boolean(level.rightClip) || (Number.isFinite(rawRightPeak) && rawRightPeak > METER_CEIL_DB));
+    const clipped = active && (Boolean(level.clipped) || leftClip || rightClip);
+    if (clipped) this._audioClipLatched = true;
+
+    const now = typeof performance !== 'undefined' && typeof performance.now === 'function' ? performance.now() : Date.now();
+    const prevAt = Number.isFinite(this._audioHold.lastAt) && this._audioHold.lastAt > 0 ? this._audioHold.lastAt : now;
+    const dtSec = Math.max(0, Math.min(0.25, (now - prevAt) / 1000));
+    const decayDb = 24 * dtSec;
+    if (!active) {
+      this._audioHold.leftDb = METER_FLOOR_DB;
+      this._audioHold.rightDb = METER_FLOOR_DB;
+      this._audioHold.leftAt = 0;
+      this._audioHold.rightAt = 0;
+      this._audioHold.lastAt = 0;
+    } else {
+      this._audioHold.lastAt = now;
+      if (leftPeakDb >= this._audioHold.leftDb) {
+        this._audioHold.leftDb = leftPeakDb;
+        this._audioHold.leftAt = now;
+      } else if (now - this._audioHold.leftAt > 900) {
+        this._audioHold.leftDb = Math.max(leftPeakDb, this._audioHold.leftDb - decayDb);
+      }
+      if (rightPeakDb >= this._audioHold.rightDb) {
+        this._audioHold.rightDb = rightPeakDb;
+        this._audioHold.rightAt = now;
+      } else if (now - this._audioHold.rightAt > 900) {
+        this._audioHold.rightDb = Math.max(rightPeakDb, this._audioHold.rightDb - decayDb);
+      }
+    }
+
+    this._audioLevel = {
+      leftPeakDb,
+      rightPeakDb,
+      leftRmsDb,
+      rightRmsDb,
+      leftClip,
+      rightClip,
+      clipped: this._audioClipLatched,
+      active,
+    };
+
+    const applyChannel = (row, peakDb, rmsDb, holdDb) => {
+      const peakPct = dbToMeterPercent(peakDb);
+      const rmsPct = dbToMeterPercent(rmsDb);
+      const holdPct = dbToMeterPercent(holdDb);
+      row.peakBar.style.width = `${peakPct.toFixed(1)}%`;
+      row.rmsBar.style.width = `${rmsPct.toFixed(1)}%`;
+      row.hold.hidden = holdPct <= 0.5;
+      row.hold.style.left = `${holdPct.toFixed(1)}%`;
+    };
+    applyChannel(this.audioMeterLeft, leftPeakDb, leftRmsDb, this._audioHold.leftDb);
+    applyChannel(this.audioMeterRight, rightPeakDb, rightRmsDb, this._audioHold.rightDb);
+
+    const maxPeakDb = Math.max(leftPeakDb, rightPeakDb);
+    setText(this.audioMeterReadoutEl, formatMeterDb(maxPeakDb));
+    this.audioMeterEl.title = active
+      ? `L: ${formatMeterDb(leftPeakDb)} (RMS ${formatMeterDb(leftRmsDb)}) · R: ${formatMeterDb(rightPeakDb)} (RMS ${formatMeterDb(rightRmsDb)})`
+      : 'Stereo audio level: -∞ dBFS';
+
+    this.audioMeterClipButton.classList.toggle('is-clipped', this._audioClipLatched);
+    this.audioMeterClipButton.setAttribute('aria-pressed', String(this._audioClipLatched));
+    this.audioMeterClipButton.dataset.clipped = String(this._audioClipLatched);
+    this.audioMeterClipButton.title = this._audioClipLatched
+      ? 'Audio clipped (≥ 0 dBFS) — click to clear'
+      : 'Audio peak clip indicator (click to clear)';
   }
 
   snapshot() {

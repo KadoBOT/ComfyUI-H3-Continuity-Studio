@@ -95,7 +95,7 @@ function makeMediaDom() {
 
 const { ComparePlayer, DRIFT_THRESHOLD_SEC, COMPARE_FPS, formatCompareTimecode } = await import('../../web/h3c_compare_player.mjs');
 const { TakesPanel } = await import('../../web/h3c_takes.mjs');
-const { Studio, isEditableTarget, shouldNativeSpacePassThrough } = await import('../../web/h3c_studio.mjs');
+const { Studio, isEditableTarget, isPlaybackScrubber, shouldNativeSpacePassThrough } = await import('../../web/h3c_studio.mjs');
 const { idleWatch } = await import('../../web/h3c_render_watch.mjs');
 
 const output = (filename) => ({ filename, subfolder: 'h3c', type: 'output' });
@@ -1547,14 +1547,15 @@ test('Non-scrubber range sliders remain editable targets and block Studio.key() 
 
     const player = new ComparePlayer({ srcA: '/a.mp4', srcB: '/b.mp4' });
 
-    // Non-scrubber range slider is treated as editable and passes Space natively
+    // Non-scrubber range slider is treated as editable, not a playback scrubber, and passes Space natively
     assert.equal(isEditableTarget(bridgeSlider), true);
+    assert.equal(isPlaybackScrubber(bridgeSlider), false);
     assert.equal(shouldNativeSpacePassThrough(bridgeSlider), true);
 
-    // Playback scrubbers remain exempt so Space and J/K/L work while focused
-    assert.equal(isEditableTarget(player.scrubber), false);
+    // Playback scrubbers are classified by isPlaybackScrubber so Space and J/K/L work while focused
+    assert.equal(isPlaybackScrubber(player.scrubber), true);
     assert.equal(shouldNativeSpacePassThrough(player.scrubber), false);
-    assert.equal(isEditableTarget(seqScrubber), false);
+    assert.equal(isPlaybackScrubber(seqScrubber), true);
     assert.equal(shouldNativeSpacePassThrough(seqScrubber), false);
 
     // Studio.key() must NOT intercept ArrowLeft, ArrowRight, Delete, Backspace, Space, or J/K/L on a non-scrubber range slider
