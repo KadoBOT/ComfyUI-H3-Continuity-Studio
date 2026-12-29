@@ -2347,7 +2347,7 @@ def _soundtrack_audio(folder, soundtrack, parts, ordered, *, loop_wrap=False, mo
 
 
 def _assemble_routed_audio(folder, soundtrack, parts_for_soundtrack, ordered, *, loop_wrap=False, manifest=None,
-                           timeline=None, delivery=None, movie_offset=0):
+                           timeline=None, delivery=None, movie_offset=0, loudness_report=None):
     """Assemble final audio according to `delivery['audio_routing']` (`replace`, `mix`, `generated_only`),
     returning `(final_audio, generated_audio, soundtrack_slot_audios)`."""
     spec = delivery or {}
@@ -2378,6 +2378,9 @@ def _assemble_routed_audio(folder, soundtrack, parts_for_soundtrack, ordered, *,
         generated_gain_db=gen_gain,
         soundtrack_gain_db=st_gain,
         clip_protect=clip_protect,
+        loudness_target_lufs=spec.get("loudness_target_lufs"),
+        loudness_preset=spec.get("loudness_preset", "off"),
+        loudness_report=loudness_report,
     )
     return final_audio, gen_audio, slot_audios
 
@@ -2765,6 +2768,7 @@ def _plan_full_video(folder, name, manifest, crf, spliced, soundtrack, replaced,
     deferred_audio = None
     gen_audio = None
     slot_audios = {}
+    loudness_report = {}
     if defer_audio:
         audio = None
         deferred_audio = (
@@ -2787,6 +2791,7 @@ def _plan_full_video(folder, name, manifest, crf, spliced, soundtrack, replaced,
                 timeline=timeline,
                 delivery=spec,
                 movie_offset=movie_offset,
+                loudness_report=loudness_report,
             )
         except ValueError as error:
             return None, _not_rebuilt(error)
@@ -2808,7 +2813,7 @@ def _plan_full_video(folder, name, manifest, crf, spliced, soundtrack, replaced,
             "seams": raw_seams if blend_seams else None,
             "transitions": raw_transitions if has_active_transitions else None,
             "audio": audio, "_generated_audio": gen_audio, "_slot_audios": slot_audios,
-            "_deferred_audio": deferred_audio,
+            "_deferred_audio": deferred_audio, "_loudness_report": loudness_report,
             "crf": crf, "heard": audio_tracks.named(soundtrack) if soundtrack else ""}, ""
 
 
@@ -2870,6 +2875,7 @@ def _finish_full_video(plan):
     audio = plan["audio"]
     gen_audio = plan.get("_generated_audio")
     slot_audios = plan.get("_slot_audios") or {}
+    loudness_report = dict(plan.get("_loudness_report") or {})
     deferred = plan.get("_deferred_audio")
     if audio is None and deferred is not None:
         soundtrack, parts_for_soundtrack, ordered = deferred[:3]
@@ -2887,6 +2893,7 @@ def _finish_full_video(plan):
                 timeline=deferred_timeline,
                 delivery=spec,
                 movie_offset=deferred_movie_offset,
+                loudness_report=loudness_report,
             )
         except ValueError as error:
             return _not_rebuilt(error)
@@ -2979,6 +2986,8 @@ def _finish_full_video(plan):
                 record["boxes"] = len(plan["segments"])
             if not spec.get("is_default_mp4", True):
                 record["delivery"] = {k: v for k, v in spec.items() if k != "is_default_mp4"}
+            if loudness_report:
+                record["loudness"] = dict(loudness_report)
             if stems:
                 record["stems"] = [{k: v for k, v in s.items() if k != "path"} for s in stems]
             latest[key] = record

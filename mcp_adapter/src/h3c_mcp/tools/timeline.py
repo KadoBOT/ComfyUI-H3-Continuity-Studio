@@ -2347,12 +2347,14 @@ class TimelineTools(ToolGroup):
         audio_routing: Literal['replace', 'mix', 'generated_only'] | None = None,
         generated_gain_db: float | None = None,
         soundtrack_gain_db: float | None = None,
+        loudness_preset: Literal['off', 'streaming_14', 'podcast_16', 'broadcast_24'] | None = None,
+        loudness_target_lufs: float | None = None,
         export_stems: bool = False,
         stem_format: Literal['wav', 'flac'] = 'wav',
         in_frame: StrictInt | None = None,
         out_frame: StrictInt | None = None,
     ) -> dict[str, Any]:
-        """Trigger on-demand build of a timeline's draft preview, blended master MP4, or custom mezzanine delivery video (H.264, HEVC, ProRes 422/HQ, DNxHR, FFV1) with optional In/Out range bounds, audio bus routing, and lossless stems."""
+        """Trigger on-demand build of a timeline's draft preview, blended master MP4, or custom mezzanine delivery video (H.264, HEVC, ProRes 422/HQ, DNxHR, FFV1) with optional In/Out range bounds, audio bus routing, LUFS loudness normalization, and lossless stems."""
         extra: dict[str, Any] = {'quality': quality}
         for key, value in (
             ('profile', profile),
@@ -2365,6 +2367,8 @@ class TimelineTools(ToolGroup):
             ('audio_routing', audio_routing),
             ('generated_gain_db', generated_gain_db),
             ('soundtrack_gain_db', soundtrack_gain_db),
+            ('loudness_preset', loudness_preset),
+            ('loudness_target_lufs', loudness_target_lufs),
             ('in_frame', in_frame),
             ('out_frame', out_frame),
         ):
@@ -2398,14 +2402,20 @@ class TimelineTools(ToolGroup):
         audio_routing: Literal['replace', 'mix', 'generated_only'] = 'mix',
         generated_gain_db: float = 0.0,
         soundtrack_gain_db: float = 0.0,
+        loudness_preset: Literal['off', 'streaming_14', 'podcast_16', 'broadcast_24'] | None = None,
+        loudness_target_lufs: float | None = None,
     ) -> dict[str, Any]:
-        """Export standalone lossless 24-bit WAV or FLAC audio stems (generated clip bus, each soundtrack slot, and combined mix)."""
+        """Export standalone lossless 24-bit WAV or FLAC audio stems (generated clip bus, each soundtrack slot, and combined mix) with optional LUFS loudness normalization."""
         extra: dict[str, Any] = {
             'stem_format': stem_format,
             'audio_routing': audio_routing,
             'generated_gain_db': generated_gain_db,
             'soundtrack_gain_db': soundtrack_gain_db,
         }
+        if loudness_preset is not None:
+            extra['loudness_preset'] = loudness_preset
+        if loudness_target_lufs is not None:
+            extra['loudness_target_lufs'] = loudness_target_lufs
         if target.kind == 'managed':
             return self.post(
                 managed_project_path(target, '/export'),

@@ -311,7 +311,7 @@ def _prepare_rows(folder, name, parsed, manifest, crf, mode='full', *, active_br
 
 
 def _assemble_rows_audio(folder, parsed, manifest, entries, rows, *, loop_trim=False, spec=None, source=None,
-                         box_index=None, tr_by_box=None):
+                         box_index=None, tr_by_box=None, loudness_report=None):
     """Assemble multi-track generated, soundtrack, routed mix, and per-slot stem audio without decoding video frames."""
     spec = spec or {}
     if box_index is None:
@@ -441,6 +441,9 @@ def _assemble_rows_audio(folder, parsed, manifest, entries, rows, *, loop_trim=F
         generated_gain_db=spec.get('generated_gain_db', 0.0),
         soundtrack_gain_db=spec.get('soundtrack_gain_db', 0.0),
         clip_protect=bool(spec.get('audio_clip_protection', True)),
+        loudness_target_lufs=spec.get('loudness_target_lufs'),
+        loudness_preset=spec.get('loudness_preset', 'off'),
+        loudness_report=loudness_report,
     )
     slot_audios = (
         audio_tracks.soundtrack_slot_audios(soundtrack, coverage, loop_wrap=loop_trim, movie_offset=movie_offset)
@@ -450,7 +453,8 @@ def _assemble_rows_audio(folder, parsed, manifest, entries, rows, *, loop_trim=F
     return sound, generated_sound, slot_audios
 
 
-def assemble_audio(folder, name, parsed, manifest, crf, mode='full', *, active_bridges=None, delivery=None):
+def assemble_audio(folder, name, parsed, manifest, crf, mode='full', *, active_bridges=None, delivery=None,
+                   loudness_report=None):
     """Assemble multi-track routed mix, generated bus, and soundtrack slot stems without decoding video frames."""
     spec = delivery or media.resolve_delivery_spec(None, default_crf=crf, check_available=False)
     view, entries, rows, loop_trim, note = _prepare_rows(
@@ -467,6 +471,7 @@ def assemble_audio(folder, name, parsed, manifest, crf, mode='full', *, active_b
         loop_trim=loop_trim,
         spec=spec,
         source=manifest.get('source'),
+        loudness_report=loudness_report,
     )
 
 
@@ -556,6 +561,7 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
                                        (width, height), sig_by_id[identity][5], target_space,
                                        check_cancel=check_cancel)
                for identity, frames in picks.items()}
+    loudness_report = {}
     sound, generated_sound, slot_audios = _assemble_rows_audio(
         folder,
         parsed,
@@ -567,6 +573,7 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
         source=manifest.get('source'),
         box_index=box_index,
         tr_by_box=tr_by_box,
+        loudness_report=loudness_report,
     )
     stems = []
     if spec.get('export_stems'):
@@ -783,6 +790,8 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
                   clock=clock,mode=mode,note=note)
     if not spec.get('is_default_mp4'):
         record['delivery'] = {k: v for k, v in spec.items() if k != 'is_default_mp4'}
+    if loudness_report:
+        record['loudness'] = dict(loudness_report)
     if stems:
         record['stems'] = [{k: v for k, v in s.items() if k != 'path'} for s in stems]
     return record, note

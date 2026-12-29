@@ -1729,5 +1729,124 @@ class ManagedExportWorkflowTest(unittest.TestCase):
         self.assertIn("clip_protect=bool(spec.get('audio_clip_protection', True))", track_src)
 
 
+class LoudnessNormalizationTest(unittest.TestCase):
+    def _stereo_sine(self, amplitude, *, freq=1000.0, sr=48000, duration_sec=1.2):
+        n = int(round(sr * duration_sec))
+        ch = [amplitude * math.sin(2.0 * math.pi * freq * i / sr) for i in range(n)]
+        return [ch, list(ch)]
+
+    def test_probe_capabilities_and_resolve_loudness_presets(self):
+        caps = delivery.probe_capabilities()
+        preset_ids = [p["id"] for p in caps["loudness_presets"]]
+        self.assertEqual(preset_ids, ["off", "streaming_14", "podcast_16", "broadcast_24"])
+
+        default_spec = delivery.resolve_delivery_spec({"quality": "master"}, check_available=False)
+        self.assertTrue(default_spec["is_default_mp4"])
+        self.assertEqual(default_spec["loudness_preset"], "off")
+        self.assertIsNone(default_spec["loudness_target_lufs"])
+        self.assertIsNone(delivery.delivery_fingerprint_key(default_spec))
+
+        for preset, expected_lufs in (("streaming_14", -14.0), ("podcast_16", -16.0), ("broadcast_24", -24.0)):
+            spec = delivery.resolve_delivery_spec({"loudness_preset": preset}, check_available=False)
+            self.assertFalse(spec["is_default_mp4"])
+            self.assertEqual(spec["loudness_preset"], preset)
+            self.assertEqual(spec["loudness_target_lufs"], expected_lufs)
+            fp_key = delivery.delivery_fingerprint_key(spec)
+            self.assertEqual(fp_key["loudness_preset"], preset)
+            self.assertEqual(fp_key["loudness_target_lufs"], expected_lufs)
+
+        custom = delivery.resolve_delivery_spec({"loudness_target_lufs": -18.5}, check_available=False)
+        self.assertEqual(custom["loudness_preset"], "custom")
+        self.assertEqual(custom["loudness_target_lufs"], -18.5)
+
+        with self.assertRaises(ValueError):
+            delivery.resolve_delivery_spec({"loudness_preset": "unknown_preset"}, check_available=False)
+        with self.assertRaises(ValueError):
+            delivery.resolve_delivery_spec({"loudness_target_lufs": -2.0}, check_available=False)
+
+    def test_lufs_normalization_hits_targets_within_1lu_and_stays_in_bounds(self):
+        sr = 48000
+        # Quiet stereo 1 kHz sine (~ -27 LUFS input)
+        wave = self._stereo_sine(0.05, freq=1000.0, sr=sr, duration_sec=1.2)
+        for preset, target in (("streaming_14", -14.0), ("podcast_16", -16.0), ("broadcast_24", -24.0)):
+            report = {}
+            out, out_sr = delivery.mix_audio_buses(
+                (wave, sr),
+                None,
+                mode="generated_only",
+                loudness_target_lufs=target,
+                loudness_preset=preset,
+                loudness_report=report,
+            )
+            self.assertEqual(out_sr, sr)
+            self.assertTrue(report["applied"])
+            self.assertEqual(report["preset"], preset)
+            self.assertEqual(report["target_lufs"], target)
+            measured = delivery.measure_integrated_lufs(out, sr)
+            self.assertIsNotNone(measured)
+            self.assertLessEqual(abs(measured - target), 1.0, f"{preset}: measured {measured} vs target {target}")
+            self.assertLessEqual(abs(report["output_lufs"] - target), 1.0)
+            peak = max(abs(s) for ch in out for s in ch)
+            self.assertLessEqual(peak, 1.0)
+
+    def test_lufs_normalization_numpy_path_and_true_peak_ceiling(self):
+        np = delivery._get_numpy()
+        if np is None:
+            self.skipTest("numpy not installed")
+        sr = 48000
+        n = int(sr * 1.2)
+        t = np.arange(n, dtype=np.float32) / float(sr)
+        # Mix a quiet body with a sharp high-crest transient to exercise -1.0 dBTP limiting
+        sig = (0.04 * np.sin(2.0 * np.pi * 1000.0 * t)).astype(np.float32)
+        sig[10000:10020] = 0.85
+        arr = np.stack([sig, sig], axis=0)
+        report = {}
+        out, _ = delivery.mix_audio_buses(
+            (arr, sr),
+            None,
+            mode="generated_only",
+            loudness_target_lufs=-14.0,
+            loudness_preset="streaming_14",
+            loudness_report=report,
+        )
+        self.assertIsInstance(out, np.ndarray)
+        self.assertTrue(report["applied"])
+        self.assertLessEqual(float(np.max(np.abs(out))), 1.0)
+        self.assertLessEqual(float(np.max(np.abs(out))), delivery.LOUDNESS_TRUE_PEAK_CEILING + 1e-4)
+        self.assertLessEqual(abs(report["output_lufs"] - (-14.0)), 1.0)
+
+    def test_lufs_normalization_skips_silent_audio_with_zero_boost(self):
+        sr = 48000
+        silent = [[0.0] * sr, [0.0] * sr]
+        report = {}
+        out, _ = delivery.mix_audio_buses(
+            (silent, sr),
+            None,
+            mode="generated_only",
+            loudness_target_lufs=-14.0,
+            loudness_preset="streaming_14",
+            loudness_report=report,
+        )
+        self.assertFalse(report["applied"])
+        self.assertEqual(report["gain_db"], 0.0)
+        self.assertEqual(report.get("skipped_reason"), "below_gate")
+        self.assertEqual(max(abs(s) for ch in out for s in ch), 0.0)
+
+        # Near-silent noise floor below -70 LUFS also receives zero boost
+        tiny = [[1e-5] * sr, [1e-5] * sr]
+        report2 = {}
+        out2, _ = delivery.mix_audio_buses(
+            (tiny, sr),
+            None,
+            mode="generated_only",
+            loudness_target_lufs=-14.0,
+            loudness_preset="streaming_14",
+            loudness_report=report2,
+        )
+        self.assertFalse(report2["applied"])
+        self.assertEqual(report2["gain_db"], 0.0)
+        self.assertAlmostEqual(max(abs(s) for ch in out2 for s in ch), 1e-5, places=8)
+
+
 if __name__ == "__main__":
     unittest.main()

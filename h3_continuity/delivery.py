@@ -23,6 +23,58 @@ DEFAULT_AUDIO_BIT_RATE = 192000
 AUDIO_ROUTING_MODES = ("replace", "mix", "generated_only")
 STEM_FORMATS = ("wav", "flac")
 
+LOUDNESS_TRUE_PEAK_DBTP = -1.0
+LOUDNESS_TRUE_PEAK_CEILING = math.pow(10.0, LOUDNESS_TRUE_PEAK_DBTP / 20.0)
+LOUDNESS_ABSOLUTE_GATE_LUFS = -70.0
+LOUDNESS_RELATIVE_GATE_OFFSET_LU = -10.0
+LOUDNESS_TARGET_MIN_LUFS = -36.0
+LOUDNESS_TARGET_MAX_LUFS = -5.0
+
+LOUDNESS_PRESETS: dict[str, dict[str, Any]] = {
+    "off": {
+        "id": "off",
+        "label": "Off (no normalization)",
+        "target_lufs": None,
+        "true_peak_dbtp": None,
+    },
+    "streaming_14": {
+        "id": "streaming_14",
+        "label": "Streaming / YouTube (-14 LUFS)",
+        "target_lufs": -14.0,
+        "true_peak_dbtp": LOUDNESS_TRUE_PEAK_DBTP,
+    },
+    "podcast_16": {
+        "id": "podcast_16",
+        "label": "Podcast / Mobile (-16 LUFS)",
+        "target_lufs": -16.0,
+        "true_peak_dbtp": LOUDNESS_TRUE_PEAK_DBTP,
+    },
+    "broadcast_24": {
+        "id": "broadcast_24",
+        "label": "Broadcast EBU R128 (-24 LUFS)",
+        "target_lufs": -24.0,
+        "true_peak_dbtp": LOUDNESS_TRUE_PEAK_DBTP,
+    },
+}
+
+_LOUDNESS_PRESET_ALIASES: dict[str, str] = {
+    "none": "off",
+    "disabled": "off",
+    "-14": "streaming_14",
+    "-14_lufs": "streaming_14",
+    "youtube": "streaming_14",
+    "streaming": "streaming_14",
+    "-16": "podcast_16",
+    "-16_lufs": "podcast_16",
+    "podcast": "podcast_16",
+    "mobile": "podcast_16",
+    "-24": "broadcast_24",
+    "-24_lufs": "broadcast_24",
+    "broadcast": "broadcast_24",
+    "ebu_r128": "broadcast_24",
+    "r128": "broadcast_24",
+}
+
 CONTAINERS: dict[str, dict[str, Any]] = {
     "mp4": {
         "id": "mp4",
@@ -307,6 +359,7 @@ def probe_capabilities(*, force: bool = False) -> dict[str, Any]:
         "containers": containers,
         "profiles": profiles,
         "audio_routing_modes": list(AUDIO_ROUTING_MODES),
+        "loudness_presets": [copy.deepcopy(spec) for spec in LOUDNESS_PRESETS.values()],
         "stem_formats": [
             {"id": "wav", "label": "24-bit WAV", "extension": ".wav", "available": audio_formats["pcm_s24le"]["available"]},
             {"id": "flac", "label": "FLAC (lossless)", "extension": ".flac", "available": audio_formats["flac"]["available"]},
@@ -466,6 +519,46 @@ def resolve_delivery_spec(
     else:
         raise ValueError("audio_clip_protection must be a boolean.")
 
+    raw_loudness_preset = raw.get("loudness_preset")
+    raw_loudness_target = raw.get("loudness_target_lufs")
+    has_loudness_target = raw_loudness_target is not None and raw_loudness_target != ""
+    if raw_loudness_preset is not None and raw_loudness_preset != "":
+        preset_norm = str(raw_loudness_preset).strip().lower()
+        preset_norm = _LOUDNESS_PRESET_ALIASES.get(preset_norm, preset_norm)
+        if preset_norm == "custom":
+            if not has_loudness_target:
+                raise ValueError("loudness_preset='custom' requires loudness_target_lufs.")
+            loudness_preset = "custom"
+        elif preset_norm in LOUDNESS_PRESETS:
+            loudness_preset = preset_norm
+        else:
+            raise ValueError(
+                f"Unknown loudness_preset {raw_loudness_preset!r}; choose one of {', '.join(LOUDNESS_PRESETS)} or 'custom'."
+            )
+    else:
+        loudness_preset = "custom" if has_loudness_target else "off"
+
+    if has_loudness_target:
+        if isinstance(raw_loudness_target, bool):
+            raise ValueError("loudness_target_lufs must be a number between -36 and -5 LUFS.")
+        try:
+            loudness_target_lufs: float | None = round(float(raw_loudness_target), 2)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("loudness_target_lufs must be a number between -36 and -5 LUFS.") from exc
+        if not math.isfinite(loudness_target_lufs) or not (
+            LOUDNESS_TARGET_MIN_LUFS <= loudness_target_lufs <= LOUDNESS_TARGET_MAX_LUFS
+        ):
+            raise ValueError(
+                f"loudness_target_lufs must be between {LOUDNESS_TARGET_MIN_LUFS:g} and {LOUDNESS_TARGET_MAX_LUFS:g} LUFS, "
+                f"got {loudness_target_lufs}."
+            )
+        if loudness_preset == "off":
+            loudness_preset = "custom"
+    elif loudness_preset in LOUDNESS_PRESETS:
+        loudness_target_lufs = LOUDNESS_PRESETS[loudness_preset]["target_lufs"]
+    else:
+        loudness_target_lufs = None
+
     in_raw = raw.get("in_frame")
     out_raw = raw.get("out_frame")
     has_in = in_raw is not None and in_raw != ""
@@ -519,6 +612,8 @@ def resolve_delivery_spec(
         and generated_gain_db == 0.0
         and soundtrack_gain_db == 0.0
         and audio_clip_protection
+        and loudness_preset == "off"
+        and loudness_target_lufs is None
         and not export_stems
         and not has_range
     )
@@ -537,6 +632,8 @@ def resolve_delivery_spec(
         "generated_gain_db": round(generated_gain_db, 3),
         "soundtrack_gain_db": round(soundtrack_gain_db, 3),
         "audio_clip_protection": audio_clip_protection,
+        "loudness_preset": loudness_preset,
+        "loudness_target_lufs": loudness_target_lufs,
         "export_stems": export_stems,
         "stem_format": stem_format,
         "in_frame": in_frame,
@@ -563,6 +660,9 @@ def delivery_fingerprint_key(spec: dict[str, Any] | None) -> dict[str, Any] | No
         "export_stems": spec["export_stems"],
         "stem_format": spec["stem_format"] if spec["export_stems"] else None,
     }
+    if spec.get("loudness_target_lufs") is not None:
+        key["loudness_preset"] = spec.get("loudness_preset", "custom")
+        key["loudness_target_lufs"] = spec.get("loudness_target_lufs")
     if spec.get("in_frame") is not None or spec.get("out_frame") is not None:
         key["in_frame"] = spec.get("in_frame")
         key["out_frame"] = spec.get("out_frame")
@@ -634,19 +734,20 @@ def _resample_linear_lists(channels: list[list[float]], src_rate: int, dst_rate:
     return out
 
 
-def _apply_clip_protection(channels: list[list[float]], *, threshold: float = 0.98) -> list[list[float]]:
-    """Soft-knee limiter / peak protection keeping all samples strictly within [-1.0, 1.0]."""
+def _apply_clip_protection(channels: list[list[float]], *, threshold: float = 0.98, ceiling: float = 1.0) -> list[list[float]]:
+    """Soft-knee limiter / peak protection keeping all samples strictly within [-ceiling, ceiling]."""
     peak = 0.0
     for ch in channels:
         for s in ch:
             a = abs(s)
             if a > peak:
                 peak = a
-    if peak <= 1.0:
+    ceil_val = max(0.1, min(1.0, float(ceiling)))
+    if peak <= ceil_val:
         return channels
-    # Soft-knee tanh limiting above `threshold` with guaranteed [-1, 1] ceiling.
-    knee = max(0.5, min(0.99, threshold))
-    headroom = 1.0 - knee
+    # Soft-knee tanh limiting above `threshold` with guaranteed [-ceiling, ceiling] ceiling.
+    knee = max(0.1, min(ceil_val - 1e-4, float(threshold)))
+    headroom = ceil_val - knee
     out: list[list[float]] = []
     for ch in channels:
         limited = []
@@ -658,7 +759,7 @@ def _apply_clip_protection(channels: list[list[float]], *, threshold: float = 0.
                 sign = 1.0 if s >= 0.0 else -1.0
                 excess = (a - knee) / headroom
                 val = knee + headroom * math.tanh(excess)
-                limited.append(sign * min(1.0, val))
+                limited.append(sign * min(ceil_val, val))
         out.append(limited)
     return out
 
@@ -776,31 +877,33 @@ def apply_clip_mix_envelope(
     return _from_channel_lists(out, as_torch=was_torch)
 
 
-def _apply_clip_protection_tensor(waveform: Any, *, threshold: float = 0.98) -> Any:
-    """Vectorized PyTorch soft-knee limiter keeping all samples within [-1.0, 1.0]."""
-    if waveform.numel() == 0 or float(waveform.abs().max().item()) <= 1.0:
+def _apply_clip_protection_tensor(waveform: Any, *, threshold: float = 0.98, ceiling: float = 1.0) -> Any:
+    """Vectorized PyTorch soft-knee limiter keeping all samples within [-ceiling, ceiling]."""
+    ceil_val = max(0.1, min(1.0, float(ceiling)))
+    if waveform.numel() == 0 or float(waveform.abs().max().item()) <= ceil_val:
         return waveform
     import torch
-    knee = max(0.5, min(0.99, float(threshold)))
-    headroom = 1.0 - knee
+    knee = max(0.1, min(ceil_val - 1e-4, float(threshold)))
+    headroom = ceil_val - knee
     abs_m = waveform.abs()
     excess = (abs_m - knee).clamp(min=0.0) / headroom
     limited = knee + headroom * torch.tanh(excess)
-    return torch.where(abs_m <= knee, waveform, waveform.sign() * limited).clamp(-1.0, 1.0)
+    return torch.where(abs_m <= knee, waveform, waveform.sign() * limited).clamp(-ceil_val, ceil_val)
 
 
-def _apply_clip_protection_numpy(waveform: Any, *, threshold: float = 0.98) -> Any:
-    """Vectorized NumPy soft-knee limiter keeping all samples within [-1.0, 1.0]."""
+def _apply_clip_protection_numpy(waveform: Any, *, threshold: float = 0.98, ceiling: float = 1.0) -> Any:
+    """Vectorized NumPy soft-knee limiter keeping all samples within [-ceiling, ceiling]."""
     np = _get_numpy()
     arr = np.asarray(waveform, dtype=np.float32)
-    if arr.size == 0 or float(np.max(np.abs(arr))) <= 1.0:
+    ceil_val = max(0.1, min(1.0, float(ceiling)))
+    if arr.size == 0 or float(np.max(np.abs(arr))) <= ceil_val:
         return arr
-    knee = max(0.5, min(0.99, float(threshold)))
-    headroom = 1.0 - knee
+    knee = max(0.1, min(ceil_val - 1e-4, float(threshold)))
+    headroom = ceil_val - knee
     abs_m = np.abs(arr)
     excess = np.maximum(abs_m - knee, 0.0) / headroom
     limited = knee + headroom * np.tanh(excess)
-    return np.clip(np.where(abs_m <= knee, arr, np.sign(arr) * limited), -1.0, 1.0).astype(np.float32)
+    return np.clip(np.where(abs_m <= knee, arr, np.sign(arr) * limited), -ceil_val, ceil_val).astype(np.float32)
 
 
 def _scale_and_clip_protect(
@@ -809,6 +912,7 @@ def _scale_and_clip_protect(
     *,
     clip_protect: bool = True,
     threshold: float = 0.98,
+    ceiling: float = 1.0,
 ) -> Any:
     """Apply dB gain and optional soft-knee clip protection using vectorized fast paths when available."""
     gain = _db_to_linear(gain_db)
@@ -818,7 +922,7 @@ def _scale_and_clip_protect(
             t = t.unsqueeze(0)
         scaled = t * gain
         if clip_protect:
-            scaled = _apply_clip_protection_tensor(scaled, threshold=threshold)
+            scaled = _apply_clip_protection_tensor(scaled, threshold=threshold, ceiling=ceiling)
         return scaled
     if _is_numpy_array(waveform):
         np = _get_numpy()
@@ -827,13 +931,250 @@ def _scale_and_clip_protect(
             arr = arr[np.newaxis, :]
         scaled = arr * np.float32(gain)
         if clip_protect:
-            scaled = _apply_clip_protection_numpy(scaled, threshold=threshold)
+            scaled = _apply_clip_protection_numpy(scaled, threshold=threshold, ceiling=ceiling)
         return scaled
     channels, was_torch = _to_channel_lists(waveform)
     scaled = [[s * gain for s in ch] for ch in channels]
     if clip_protect:
-        scaled = _apply_clip_protection(scaled, threshold=threshold)
+        scaled = _apply_clip_protection(scaled, threshold=threshold, ceiling=ceiling)
     return _from_channel_lists(scaled, as_torch=was_torch)
+
+
+# ---------------------------------------------------------------------------
+# ITU-R BS.1770-4 K-weighted gated loudness measurement & LUFS normalization
+# ---------------------------------------------------------------------------
+
+def _k_weighting_biquads(sample_rate: int) -> tuple[tuple[float, float, float, float, float], tuple[float, float, float, float, float]]:
+    """Return the two cascaded BS.1770-4 K-weighting biquad filters `(b0, b1, b2, a1, a2)` for `sample_rate`."""
+    fs = max(8000.0, float(sample_rate))
+    # Stage 1: pre-filter high-shelf (+4 dB above ~1681.97 Hz)
+    f0_hs = 1681.974450955533
+    g_hs = 3.999843853973347
+    q_hs = 0.7071752369554196
+    k_hs = math.tan(math.pi * f0_hs / fs)
+    vh = math.pow(10.0, g_hs / 20.0)
+    vb = math.pow(vh, 0.4996667741545416)
+    a0_hs = 1.0 + k_hs / q_hs + k_hs * k_hs
+    stage1 = (
+        (vh + vb * k_hs / q_hs + k_hs * k_hs) / a0_hs,
+        2.0 * (k_hs * k_hs - vh) / a0_hs,
+        (vh - vb * k_hs / q_hs + k_hs * k_hs) / a0_hs,
+        2.0 * (k_hs * k_hs - 1.0) / a0_hs,
+        (1.0 - k_hs / q_hs + k_hs * k_hs) / a0_hs,
+    )
+    # Stage 2: RLB high-pass filter (~38.14 Hz)
+    f0_hp = 38.13547087602444
+    q_hp = 0.5003270373238773
+    k_hp = math.tan(math.pi * f0_hp / fs)
+    a0_hp = 1.0 + k_hp / q_hp + k_hp * k_hp
+    stage2 = (
+        1.0 / a0_hp,
+        -2.0 / a0_hp,
+        1.0 / a0_hp,
+        2.0 * (k_hp * k_hp - 1.0) / a0_hp,
+        (1.0 - k_hp / q_hp + k_hp * k_hp) / a0_hp,
+    )
+    return stage1, stage2
+
+
+def _biquad_filter_1d(samples: Any, b0: float, b1: float, b2: float, a1: float, a2: float) -> list[float]:
+    """Direct Form II Transposed biquad filter over a 1D iterable of samples."""
+    z1 = 0.0
+    z2 = 0.0
+    out: list[float] = []
+    append = out.append
+    for x in samples:
+        xf = float(x)
+        y = b0 * xf + z1
+        z1 = b1 * xf - a1 * y + z2
+        z2 = b2 * xf - a2 * y
+        append(y)
+    return out
+
+
+def _waveform_peak_linear(waveform: Any) -> float:
+    """Return peak absolute sample value across all channels."""
+    if _is_torch_tensor(waveform):
+        return float(waveform.detach().abs().max().item()) if waveform.numel() > 0 else 0.0
+    if _is_numpy_array(waveform):
+        np = _get_numpy()
+        arr = np.asarray(waveform)
+        return float(np.max(np.abs(arr))) if arr.size > 0 else 0.0
+    channels, _ = _to_channel_lists(waveform)
+    peak = 0.0
+    for ch in channels:
+        for s in ch:
+            a = abs(s)
+            if a > peak:
+                peak = a
+    return peak
+
+
+def measure_integrated_lufs(waveform: Any, sample_rate: int) -> float | None:
+    """Measure ITU-R BS.1770-4 K-weighted gated integrated loudness (LUFS).
+
+    Returns `None` when the waveform is empty or all gating blocks fall below the `-70` LUFS absolute gate.
+    Works across PyTorch tensors, NumPy arrays, and nested Python channel lists with zero extra dependencies.
+    """
+    sr = max(1, int(sample_rate))
+    channels, _ = _to_channel_lists(waveform)
+    if not channels:
+        return None
+    n_samples = len(channels[0])
+    if n_samples == 0:
+        return None
+
+    stage1, stage2 = _k_weighting_biquads(sr)
+    filtered: list[list[float]] = []
+    for ch in channels:
+        y1 = _biquad_filter_1d(ch, *stage1)
+        y2 = _biquad_filter_1d(y1, *stage2)
+        filtered.append(y2)
+
+    n_ch = len(filtered)
+    # ITU-R BS.1770-4 channel weights (L, R, C = 1.0; Ls, Rs = 1.41; LFE at index 3 in 5.1 skipped if 6ch)
+    if n_ch <= 3:
+        weights = [1.0] * n_ch
+    elif n_ch == 4:
+        weights = [1.0, 1.0, 1.41, 1.41]
+    elif n_ch == 5:
+        weights = [1.0, 1.0, 1.0, 1.41, 1.41]
+    else:
+        weights = [1.0, 1.0, 1.0, 0.0, 1.41, 1.41] + [1.0] * (n_ch - 6)
+
+    block_len = max(1, int(round(0.400 * sr)))
+    hop = max(1, int(round(0.100 * sr)))
+
+    # Precompute prefix sums of weighted squared samples for O(1) per-block energy
+    np = _get_numpy()
+    if np is not None:
+        arr = np.asarray(filtered, dtype=np.float64)
+        w = np.asarray(weights, dtype=np.float64)[:, np.newaxis]
+        weighted_sq = np.sum(w * (arr * arr), axis=0)
+        csum = np.empty(n_samples + 1, dtype=np.float64)
+        csum[0] = 0.0
+        np.cumsum(weighted_sq, out=csum[1:])
+        if n_samples < block_len:
+            block_energies = [float(csum[n_samples] / float(n_samples))]
+        else:
+            starts = np.arange(0, n_samples - block_len + 1, hop, dtype=np.int64)
+            energies = (csum[starts + block_len] - csum[starts]) / float(block_len)
+            block_energies = energies.tolist()
+    else:
+        prefix = [0.0] * (n_samples + 1)
+        acc = 0.0
+        for i in range(n_samples):
+            val = 0.0
+            for c in range(n_ch):
+                wc = weights[c]
+                if wc > 0.0:
+                    s = filtered[c][i]
+                    val += wc * s * s
+            acc += val
+            prefix[i + 1] = acc
+        if n_samples < block_len:
+            block_energies = [prefix[n_samples] / float(n_samples)]
+        else:
+            inv_block = 1.0 / float(block_len)
+            block_energies = [
+                (prefix[start + block_len] - prefix[start]) * inv_block
+                for start in range(0, n_samples - block_len + 1, hop)
+            ]
+
+    # Stage 1: absolute gate (-70 LUFS)
+    abs_gate_energy = math.pow(10.0, (LOUDNESS_ABSOLUTE_GATE_LUFS + 0.691) / 10.0)
+    abs_blocks = [e for e in block_energies if e > abs_gate_energy]
+    if not abs_blocks:
+        return None
+
+    # Stage 2: relative gate (-10 LU below ungated mean of blocks passing absolute gate)
+    mean_abs = sum(abs_blocks) / float(len(abs_blocks))
+    if mean_abs <= 0.0:
+        return None
+    rel_gate_lufs = -0.691 + 10.0 * math.log10(mean_abs) + LOUDNESS_RELATIVE_GATE_OFFSET_LU
+    rel_gate_energy = math.pow(10.0, (rel_gate_lufs + 0.691) / 10.0)
+    rel_blocks = [e for e in abs_blocks if e > rel_gate_energy]
+    gated = rel_blocks if rel_blocks else abs_blocks
+    mean_gated = sum(gated) / float(len(gated))
+    if mean_gated <= 0.0:
+        return None
+    return -0.691 + 10.0 * math.log10(mean_gated)
+
+
+def normalize_audio_loudness(
+    waveform: Any,
+    sample_rate: int,
+    target_lufs: float,
+    *,
+    preset: str = "custom",
+    true_peak_dbtp: float = LOUDNESS_TRUE_PEAK_DBTP,
+) -> tuple[Any, dict[str, Any]]:
+    """Normalize `waveform` to `target_lufs` (ITU-R BS.1770-4) with `-1.0` dBTP soft-knee ceiling protection.
+
+    Silent or near-silent audio (below the `-70` LUFS gate) is returned untouched with zero gain boost.
+    Returns `(normalized_waveform, report_dict)`.
+    """
+    target = float(target_lufs)
+    ceiling_dbtp = min(0.0, float(true_peak_dbtp))
+    ceiling_lin = _db_to_linear(ceiling_dbtp)
+    input_lufs = measure_integrated_lufs(waveform, sample_rate)
+    if input_lufs is None:
+        peak_lin = _waveform_peak_linear(waveform)
+        peak_db = round(20.0 * math.log10(peak_lin), 2) if peak_lin > 0.0 else None
+        return waveform, {
+            "preset": preset,
+            "target_lufs": round(target, 2),
+            "input_lufs": None,
+            "output_lufs": None,
+            "gain_db": 0.0,
+            "peak_dbfs": peak_db,
+            "true_peak_ceiling_dbtp": round(ceiling_dbtp, 2),
+            "applied": False,
+            "skipped_reason": "below_gate",
+        }
+
+    total_gain_db = max(-36.0, min(36.0, target - input_lufs))
+    knee_threshold = ceiling_lin * 0.95
+    normalized = _scale_and_clip_protect(
+        waveform,
+        total_gain_db,
+        clip_protect=True,
+        threshold=knee_threshold,
+        ceiling=ceiling_lin,
+    )
+    output_lufs = measure_integrated_lufs(normalized, sample_rate)
+    for _ in range(2):
+        if output_lufs is None:
+            break
+        err_db = target - output_lufs
+        if abs(err_db) <= 0.25:
+            break
+        step_db = max(-12.0, min(12.0, err_db))
+        next_total = max(-36.0, min(36.0, total_gain_db + step_db))
+        if abs(next_total - total_gain_db) < 0.05:
+            break
+        total_gain_db = next_total
+        normalized = _scale_and_clip_protect(
+            waveform,
+            total_gain_db,
+            clip_protect=True,
+            threshold=knee_threshold,
+            ceiling=ceiling_lin,
+        )
+        output_lufs = measure_integrated_lufs(normalized, sample_rate)
+    peak_lin = _waveform_peak_linear(normalized)
+    peak_db = round(20.0 * math.log10(peak_lin), 2) if peak_lin > 0.0 else None
+    report = {
+        "preset": preset,
+        "target_lufs": round(target, 2),
+        "input_lufs": round(input_lufs, 2),
+        "output_lufs": round(output_lufs, 2) if output_lufs is not None else None,
+        "gain_db": round(total_gain_db, 2),
+        "peak_dbfs": peak_db,
+        "true_peak_ceiling_dbtp": round(ceiling_dbtp, 2),
+        "applied": True,
+    }
+    return normalized, report
 
 
 def mix_audio_buses(
@@ -844,6 +1185,9 @@ def mix_audio_buses(
     generated_gain_db: float = 0.0,
     soundtrack_gain_db: float = 0.0,
     clip_protect: bool = True,
+    loudness_target_lufs: float | None = None,
+    loudness_preset: str = "off",
+    loudness_report: dict[str, Any] | None = None,
 ) -> tuple[Any, int] | None:
     """Route and mix generated clip audio and soundtrack audio buses.
 
@@ -856,38 +1200,69 @@ def mix_audio_buses(
         generated_gain_db: Gain in dB for generated bus (default 0.0).
         soundtrack_gain_db: Gain in dB for soundtrack bus (default 0.0).
         clip_protect: If True, apply soft-knee clipping protection so samples stay in [-1, 1].
+        loudness_target_lufs: Optional ITU-R BS.1770-4 integrated LUFS target (e.g. -14, -16, -24).
+        loudness_preset: Optional preset name recorded in `loudness_report`.
+        loudness_report: Optional dict populated in-place with measured input/output LUFS metadata.
     """
     if mode not in AUDIO_ROUTING_MODES:
         raise ValueError(f"Unknown audio_routing mode {mode!r}; choose one of {', '.join(AUDIO_ROUTING_MODES)}.")
+
+    def _finalize(result: tuple[Any, int] | None) -> tuple[Any, int] | None:
+        if result is None or loudness_target_lufs is None:
+            return result
+        norm_wave, rep = normalize_audio_loudness(
+            result[0],
+            int(result[1]),
+            float(loudness_target_lufs),
+            preset=loudness_preset if loudness_preset and loudness_preset != "off" else "custom",
+        )
+        if isinstance(loudness_report, dict):
+            loudness_report.clear()
+            loudness_report.update(rep)
+        return norm_wave, int(result[1])
 
     if mode == "generated_only":
         if generated is None:
             return None
         if generated_gain_db == 0.0:
-            return generated
-        return _scale_and_clip_protect(generated[0], generated_gain_db, clip_protect=clip_protect), int(generated[1])
+            return _finalize(generated)
+        return _finalize((_scale_and_clip_protect(generated[0], generated_gain_db, clip_protect=clip_protect), int(generated[1])))
 
     if mode == "replace":
         if soundtrack is not None:
             if soundtrack_gain_db == 0.0:
-                return soundtrack
-            return _scale_and_clip_protect(soundtrack[0], soundtrack_gain_db, clip_protect=clip_protect), int(soundtrack[1])
+                return _finalize(soundtrack)
+            return _finalize((_scale_and_clip_protect(soundtrack[0], soundtrack_gain_db, clip_protect=clip_protect), int(soundtrack[1])))
         if generated is None:
             return None
         if generated_gain_db == 0.0:
-            return generated
-        return _scale_and_clip_protect(generated[0], generated_gain_db, clip_protect=clip_protect), int(generated[1])
+            return _finalize(generated)
+        return _finalize((_scale_and_clip_protect(generated[0], generated_gain_db, clip_protect=clip_protect), int(generated[1])))
 
     # mode == "mix"
     if generated is None and soundtrack is None:
         return None
     if generated is None:
         return mix_audio_buses(
-            None, soundtrack, mode="replace", soundtrack_gain_db=soundtrack_gain_db, clip_protect=clip_protect
+            None,
+            soundtrack,
+            mode="replace",
+            soundtrack_gain_db=soundtrack_gain_db,
+            clip_protect=clip_protect,
+            loudness_target_lufs=loudness_target_lufs,
+            loudness_preset=loudness_preset,
+            loudness_report=loudness_report,
         )
     if soundtrack is None:
         return mix_audio_buses(
-            generated, None, mode="generated_only", generated_gain_db=generated_gain_db, clip_protect=clip_protect
+            generated,
+            None,
+            mode="generated_only",
+            generated_gain_db=generated_gain_db,
+            clip_protect=clip_protect,
+            loudness_target_lufs=loudness_target_lufs,
+            loudness_preset=loudness_preset,
+            loudness_report=loudness_report,
         )
 
     gen_wave, gen_sr = generated
@@ -921,9 +1296,9 @@ def mix_audio_buses(
         if s.shape[-1] < length:
             s = torch.nn.functional.pad(s, (0, length - s.shape[-1]))
         mixed = g * _db_to_linear(generated_gain_db) + s * _db_to_linear(soundtrack_gain_db)
-        if clip_protect:
+        if clip_protect and loudness_target_lufs is None:
             mixed = _apply_clip_protection_tensor(mixed)
-        return mixed, target_sr
+        return _finalize((mixed, target_sr))
 
     # Fast NumPy path when NumPy is available and arrays were supplied
     if _is_numpy_array(gen_wave) and _is_numpy_array(st_wave):
@@ -955,9 +1330,9 @@ def mix_audio_buses(
         if s.shape[-1] < length:
             s = np.pad(s, ((0, 0), (0, length - s.shape[-1])))
         mixed = g * np.float32(_db_to_linear(generated_gain_db)) + s * np.float32(_db_to_linear(soundtrack_gain_db))
-        if clip_protect:
+        if clip_protect and loudness_target_lufs is None:
             mixed = _apply_clip_protection_numpy(mixed)
-        return mixed, target_sr
+        return _finalize((mixed, target_sr))
 
     # Pure Python fallback (no torch/numpy needed)
     gen_ch, was_torch_g = _to_channel_lists(gen_wave)
@@ -983,9 +1358,9 @@ def mix_audio_buses(
             for i in range(length)
         ]
         mixed_ch.append(out_c)
-    if clip_protect:
+    if clip_protect and loudness_target_lufs is None:
         mixed_ch = _apply_clip_protection(mixed_ch)
-    return _from_channel_lists(mixed_ch, as_torch=(was_torch_g or was_torch_s)), target_sr
+    return _finalize((_from_channel_lists(mixed_ch, as_torch=(was_torch_g or was_torch_s)), target_sr))
 
 
 def _normalize_audio_waveform(waveform: Any) -> tuple[Any, int, int, bool]:
