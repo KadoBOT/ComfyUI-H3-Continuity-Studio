@@ -46,6 +46,11 @@ class RuntimePlan:
     vram_gb: float
 
 
+def is_low_vram_plan(plan: RuntimePlan) -> bool:
+    """Return True when ``plan`` targets a <=16 GB GPU (excluding CPU where ``vram_gb == 0.0``)."""
+    return bool(0.0 < float(plan.vram_gb) <= LOW_VRAM_THRESHOLD_GB)
+
+
 @dataclass(frozen=True)
 class TrainingRecipe:
     """Validated training recipe parsed from ``configs/training/*.yaml``."""
