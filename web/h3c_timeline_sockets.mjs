@@ -322,3 +322,140 @@ export function formatTriggerWordsNotice(info) {
     signature,
   };
 }
+
+function hasNonEmptyString(value) {
+  return typeof value === 'string' && value.trim().length > 0;
+}
+
+function hasNonEmptyArray(value) {
+  return Array.isArray(value) && value.length > 0;
+}
+
+function hasNonEmptyObject(value) {
+  return Boolean(value && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).length > 0);
+}
+
+export function hasConnectedReferences(host) {
+  const connected = host?.connected?.();
+  if (!connected || typeof connected !== 'object') return false;
+  return ['images', 'audios', 'videos', 'video_audios'].some((key) => hasNonEmptyArray(connected[key]));
+}
+
+export function hasReferencesData(host, state) {
+  if (hasConnectedReferences(host)) return true;
+  if (!state || typeof state !== 'object') return false;
+  return Boolean(
+    hasNonEmptyArray(state.pictures)
+    || hasNonEmptyArray(state.refmods)
+    || hasNonEmptyArray(state.reference_preparation?.assets)
+    || hasNonEmptyObject(state.reference_descriptions)
+    || hasNonEmptyObject(state.reference_replacements),
+  );
+}
+
+export function hasTextAiCapability(host) {
+  if (!host || typeof host !== 'object') return false;
+  return Boolean(host.story?.() || host.hasTextGenerator?.() || host.hasTextAi?.());
+}
+
+export function hasStoryData(state) {
+  if (!state || typeof state !== 'object') return false;
+  const story = state.story;
+  if (story && typeof story === 'object') {
+    if (
+      hasNonEmptyString(story.title)
+      || hasNonEmptyString(story.premise)
+      || hasNonEmptyString(story.rules)
+      || hasNonEmptyString(story.template)
+      || hasNonEmptyString(story.continuity_notes)
+      || hasNonEmptyArray(story.idea_images)
+      || hasNonEmptyArray(story.checkpoints)
+      || hasNonEmptyArray(story.outline)
+      || hasNonEmptyArray(story.beats)
+    ) {
+      return true;
+    }
+  }
+  return Array.isArray(state.boxes) && state.boxes.some((box) => hasNonEmptyString(box?.beat));
+}
+
+export function hasCastData(state) {
+  if (!state || typeof state !== 'object') return false;
+  const bible = state.bible;
+  if (bible && typeof bible === 'object') {
+    if (
+      hasNonEmptyArray(bible.entities)
+      || hasNonEmptyString(bible.style)
+      || hasNonEmptyString(bible.visual_style)
+      || hasNonEmptyString(bible.setting)
+      || hasNonEmptyString(bible.world)
+      || hasNonEmptyString(bible.notes)
+    ) {
+      return true;
+    }
+  }
+  if (hasNonEmptyArray(state.reference_preparation?.assets)) return true;
+  return Array.isArray(state.boxes) && state.boxes.some((box) => (
+    hasNonEmptyObject(box?.cast)
+    || hasNonEmptyArray(box?.cast)
+    || hasNonEmptyArray(box?.plate_changes)
+  ));
+}
+
+export function hasStillImageCapability(host) {
+  if (!host || typeof host !== 'object') return false;
+  return Boolean(host.hasStillImageInput?.());
+}
+
+export function hasStillData(state) {
+  if (!state || typeof state !== 'object') return false;
+  if (hasNonEmptyArray(state.still_prompt_preparation?.prompts)) return true;
+  if (hasNonEmptyArray(state.still_requests)) return true;
+  return Array.isArray(state.boxes) && state.boxes.some((box) => Boolean(
+    hasNonEmptyArray(box?.previews)
+    || hasNonEmptyString(box?.first)
+    || hasNonEmptyString(box?.last)
+    || (Array.isArray(box?.layers) && box.layers.some((layer) => Boolean(
+      hasNonEmptyArray(layer?.previews)
+      || hasNonEmptyString(layer?.first)
+      || hasNonEmptyString(layer?.last),
+    ))),
+  ));
+}
+
+export function hasActiveStillJob(host) {
+  if (!host || typeof host !== 'object') return false;
+  return Boolean(host.stillBatch?.() || host.stillPromptJob?.());
+}
+
+export function computeStudioCapabilities(host, state = host?.editor?.state ?? null) {
+  const connectedReferences = hasConnectedReferences(host);
+  const referencesData = hasReferencesData(host, state);
+  const textAi = hasTextAiCapability(host);
+  const storyData = hasStoryData(state);
+  const castData = hasCastData(state);
+  const stillImage = hasStillImageCapability(host);
+  const stillData = hasStillData(state);
+  const activeStillJob = hasActiveStillJob(host);
+  const hasRefmods = hasNonEmptyArray(state?.refmods);
+  const showStills = stillImage || activeStillJob || stillData;
+
+  return {
+    connectedReferences,
+    referencesData,
+    textAi,
+    storyData,
+    castData,
+    stillImage,
+    stillData,
+    activeStillJob,
+    showReferencesSidebarDefault: connectedReferences || hasRefmods,
+    showStoryTab: textAi || storyData,
+    showCastTab: castData || stillImage,
+    showReferencesTab: referencesData || stillImage,
+    showStoryQuickButton: textAi || storyData,
+    showStillsControls: showStills,
+    showStillShotsTab: showStills,
+  };
+}
+

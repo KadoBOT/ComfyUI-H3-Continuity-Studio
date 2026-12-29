@@ -152,6 +152,7 @@ const host = {
   hasVideo: () => true,
   queue: async () => {},
   generationHistory: async () => ({ ok: true, generations: [] }),
+  hasStillImageInput: () => true,
   prepareStillPrompts: async () => null,
   takes: async (op) => {
     if (op === 'list') return structuredClone(SAMPLE_TAKES);
@@ -485,12 +486,12 @@ def main():
 
         # 1b. Verify non-text contrast (>= 3.0:1) on pressed icon-only pane toggles and transport rate select
         page.evaluate('''() => {
-          studio.setLibraryVisible?.(true);
+          studio.setReferencesVisible?.(true, { user: true });
           studio.setTimelineVisible?.(true);
           studio.setInspectorVisible?.(true);
           studio.refresh?.();
         }''')
-        page.wait_for_timeout(120)
+        page.wait_for_timeout(250)
         for toggle_key, toggle_sel in [
             ('nontext_library_toggle_pressed', '.h3cx-studio .h3cx-library-toggle[aria-pressed="true"]'),
             ('nontext_timeline_toggle_pressed', '.h3cx-studio .h3cx-timeline-toggle[aria-pressed="true"]'),

@@ -271,12 +271,21 @@ test('inspector tabs order Clip, Continuity, Takes, Still shots with preserved D
   assert.equal(stillTab.getAttribute('aria-controls'), editor.tabPanels.still.id);
   assert.equal(editor.tabPanels.still.getAttribute('aria-labelledby'), stillTab.id);
 
-  // Keyboard navigation: prompt -> ArrowRight -> box -> ArrowRight -> takes -> ArrowRight -> still
+  // Starter workflow (still_image unwired, zero stills): Still shots is hidden and keyboard nav wraps across 3 visible tabs
+  assert.equal(stillTab.hidden, true, 'Still shots tab is hidden when still_image is unwired and zero stills exist');
   editor.setTab('prompt');
   editor.tabButtons.prompt.dispatchEvent({ type: 'keydown', key: 'ArrowRight', preventDefault() {}, stopPropagation() {} });
   assert.equal(editor.activeTab, 'box');
   editor.tabButtons.box.dispatchEvent({ type: 'keydown', key: 'ArrowRight', preventDefault() {}, stopPropagation() {} });
   assert.equal(editor.activeTab, 'takes');
+  editor.tabButtons.takes.dispatchEvent({ type: 'keydown', key: 'ArrowRight', preventDefault() {}, stopPropagation() {} });
+  assert.equal(editor.activeTab, 'prompt');
+
+  // When still_image is wired, Still shots tab promotes and participates in keyboard navigation
+  editor.host.hasStillImageInput = () => true;
+  editor.syncInspectorTabCapabilities();
+  assert.equal(stillTab.hidden, false, 'Still shots tab is visible when still_image is wired');
+  editor.setTab('takes');
   editor.tabButtons.takes.dispatchEvent({ type: 'keydown', key: 'ArrowRight', preventDefault() {}, stopPropagation() {} });
   assert.equal(editor.activeTab, 'still');
 

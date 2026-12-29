@@ -338,9 +338,13 @@ test('Blank Studio starter CTA and empty Inspector default to core clip writing 
   assert.ok(starterCastBtn);
   assert.equal(starterCastBtn.hidden, true, 'Open Cast is hidden when no references or Cast entities exist');
 
-  // Top Story & Cast workspace tabs remain visible for explicit opt-in
-  assert.equal(studio.pageButtons.story.hidden, false);
-  assert.equal(studio.pageButtons.cast.hidden, false);
+  // Unwired Story & Cast workspace tabs move into the compact + Tools menu until wired or populated
+  assert.equal(studio.pageButtons.story.hidden, true);
+  assert.equal(studio.pageButtons.cast.hidden, true);
+  assert.equal(studio.toolsMenuWrap.hidden, false);
+  assert.equal(studio.toolsMenuItems.story.hidden, false);
+  assert.equal(studio.toolsMenuItems.cast.hidden, false);
+  assert.equal(studio.storyQuickButton.hidden, true);
 
   // Empty Inspector primary button is + Add Clip 1, and Write full story with AI is hidden
   assert.equal(studio.emptyInspector.hidden, false, 'emptyInspector is visible on 0-clip timeline');
