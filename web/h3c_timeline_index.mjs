@@ -68,7 +68,7 @@ const CSS = `
   min-height: var(--h3c-target-min, 24px);
   padding: 3px 8px 3px 26px;
   border-radius: 5px;
-  border: 1px solid #353c4a;
+  border: 1px solid var(--h3c-border-control, #6b768c);
   background: #14171d;
   color: #e6ebf2;
   font: 12px/1.3 system-ui, sans-serif;
@@ -406,6 +406,13 @@ const CSS = `
   .h3cti-action-btn,
   .h3cti-row {
     min-height: var(--h3c-target-coarse, 44px);
+  }
+}
+@media (forced-colors: active) {
+  .h3cti-toggle[aria-expanded="true"],
+  .h3cti-tab[aria-selected="true"],
+  .h3cti-pill[aria-pressed="true"] {
+    border-color: Highlight;
   }
 }
 `;

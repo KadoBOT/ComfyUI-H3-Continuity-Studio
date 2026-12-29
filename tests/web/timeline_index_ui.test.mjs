@@ -576,4 +576,17 @@ test('compact timeline dimming updates immediately after prompt commit and statu
   };
   editor.commit();
   assert.equal(indexRenderCalls, 1, 'batched Expanded commit() should call timelineIndex.render() exactly once');
+
+  // 5. Contrast tokens: .h3cti-search uses --h3c-border-control and forced-colors active Highlight borders
+  const indexStyle = document.getElementById('h3cti-style')?.textContent || '';
+  assert.match(
+    indexStyle,
+    /\.h3cti-search\s*\{[^}]*border:\s*1px\s+solid\s+var\(--h3c-border-control,\s*#6b768c\)/i,
+    '.h3cti-search input border must use --h3c-border-control token for WCAG 2.2 SC 1.4.11 contrast',
+  );
+  assert.match(
+    indexStyle,
+    /@media\s*\(forced-colors:\s*active\)\s*\{[^}]*\.h3cti-toggle\[aria-expanded="true"\][^}]*\.h3cti-tab\[aria-selected="true"\][^}]*\.h3cti-pill\[aria-pressed="true"\][^}]*border-color:\s*Highlight/i,
+    'active toggle/tab/pill borders should use Highlight in forced-colors: active',
+  );
 });
