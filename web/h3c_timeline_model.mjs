@@ -5,9 +5,9 @@ import {reconcileSceneAnchors} from './h3c_still_scene.mjs?v=0906bb5de9d7';
 // decide how a box runs. Mirrors h3_continuity/timeline.py.
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=e208a8947e2d';
 import {imageDescriptionPrompt, imageDescriptionSource} from './h3c_image_descriptions.mjs?v=5f858b2b6a5a';
-import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=c579bc7e4b07';
+import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=a9749476488a';
 import {AUDIO_WINDOWS_FEATURE, THROUGH_BRIDGES_FEATURE, pruneWindows, resolveWindows, splitWindows, audioSourceLocked, sourceOrigin} from './h3c_audio_windows.mjs?v=fc9c8dd8079e';
-import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=c579bc7e4b07';
+import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=a9749476488a';
 import {FEATURE as STRUCTURED_PROMPTS_TOKEN, normalizePromptSpec, compilePromptSpec, canCombineMovements} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 export const FPS = 24;
 export const AUDIO_TICKS_PER_SECOND = 40;
@@ -4390,6 +4390,7 @@ function splitPatchesAt(state, patches, cutFrame, patchCreatedById = null, alloc
 }
 
 function cloneClipMeta(box) {
+  const loraOverrides = Array.isArray(box.lora_overrides) ? normalizeLoraOverrides(box.lora_overrides) : [];
   return {
     prompt: typeof box.prompt === 'string' ? box.prompt : '',
     ...(record(box.prompt_spec) ? { prompt_spec: structuredClone(box.prompt_spec) } : {}),
@@ -4400,6 +4401,7 @@ function cloneClipMeta(box) {
     ...(box.exact ? { exact: true } : {}),
     ...(box.flf_refmods ? { flf_refmods: true } : {}),
     ...(box.memory ? { memory: box.memory } : {}),
+    ...(Array.isArray(box.memories) ? { memories: structuredClone(box.memories).filter(record) } : {}),
     ...(record(box.cast) ? { cast: structuredClone(box.cast) } : {}),
     ...(record(box.schedule) ? { schedule: structuredClone(box.schedule) } : {}),
     ...(typeof box.beat === 'string' && box.beat ? { beat: box.beat } : {}),
@@ -4408,6 +4410,7 @@ function cloneClipMeta(box) {
     ...(box.dialogue === 'manual' ? { dialogue: 'manual' } : {}),
     ...(box.imported === true ? { imported: true } : {}),
     ...(typeof box.import_name === 'string' && box.import_name ? { import_name: box.import_name } : {}),
+    ...(loraOverrides.length ? { lora_overrides: loraOverrides } : {}),
   };
 }
 
@@ -4849,10 +4852,7 @@ export function insertFreezeFrame(state, index, clipLocalFrame, activeTakeCreate
       shiftTrackClips(state, box.track, freezeStart, holdFrames, new Set([box.id]));
     }
     state.boxes.splice(index + 1, 0, freezeBox);
-    if (tracks.enabled(state)) {
-      tracks.reconcileOverlapSwitches(state, { duration: (_, i) => visibleFrames(state, i) });
-    }
-    clearNonLastLoop(state);
+    normalize(state);
     return {
       freezeIndex: index + 1,
       freezeId: freezeBox.id,
@@ -4864,29 +4864,43 @@ export function insertFreezeFrame(state, index, clipLocalFrame, activeTakeCreate
   }
 
   if (f === tIn) {
+    const wasCut = !!box.cut;
     const freezeStart = tracks.enabled(state) ? box.start : undefined;
     const freezeBox = makeFreezeBox(freezeStart);
     if (tracks.enabled(state)) {
       shiftTrackClips(state, box.track, freezeStart, holdFrames);
     }
     state.boxes.splice(index, 0, freezeBox);
-    if (tracks.enabled(state)) {
-      tracks.reconcileOverlapSwitches(state, { duration: (_, i) => visibleFrames(state, i) });
+    if (wasCut) {
+      for (const bridge of state.bridges ?? []) {
+        if (bridge?.before === box.id) bridge.before = freezeBox.id;
+      }
+      for (const tr of state.cut_transitions ?? []) {
+        if (tr?.before === box.id) tr.before = freezeBox.id;
+      }
+    } else if (box.frames !== playedFrames(box.frames, false, true)) {
+      box.exact = true;
     }
-    clearNonLastLoop(state);
+    box.cut = true;
+    normalize(state);
     return { freezeIndex: index, freezeId: freezeBox.id, split: false };
   }
 
+  const followerIndex = tracks.followingIndex(state, index, (_, i) => visibleFrames(state, i));
+  const follower = followerIndex !== null ? state.boxes[followerIndex] : null;
   const freezeStart = tracks.enabled(state) ? box.start + (tOut - tIn) : undefined;
   const freezeBox = makeFreezeBox(freezeStart);
   if (tracks.enabled(state)) {
     shiftTrackClips(state, box.track, freezeStart, holdFrames, new Set([box.id]));
   }
   state.boxes.splice(index + 1, 0, freezeBox);
-  if (tracks.enabled(state)) {
-    tracks.reconcileOverlapSwitches(state, { duration: (_, i) => visibleFrames(state, i) });
+  if (follower && !follower.cut) {
+    follower.cut = true;
+    if (follower.frames !== playedFrames(follower.frames, false, true)) {
+      follower.exact = true;
+    }
   }
-  clearNonLastLoop(state);
+  normalize(state);
   return { freezeIndex: index + 1, freezeId: freezeBox.id, split: false };
 }
 
