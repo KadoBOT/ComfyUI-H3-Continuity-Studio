@@ -16,7 +16,7 @@ import * as tracks from './h3c_tracks.mjs?v=4b50c85b60ed';
 
 import { draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=11a534247514';
 import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3c_sequence_player.mjs?v=2071da180eb4';
-import { ComparePlayer } from './h3c_compare_player.mjs?v=ee26f1e267f7';
+import { ComparePlayer } from './h3c_compare_player.mjs?v=698276f2c12f';
 import {historyShortcut} from './h3c_history.mjs?v=b15ea56fe9b4';
 import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=eeb671e712ec';
@@ -27,7 +27,7 @@ import {createConfirmDialog, openConfirmDialog} from './h3c_confirm_dialog.mjs?v
 import {createAsyncLock, runAsyncAction} from './h3c_async.mjs?v=39940d9948c7';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {StageTransport} from './h3c_transport.mjs?v=8cde555a347f';
-import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=3b73ce4af0dc';
+import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=5ce502898326';
 import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=c7068307791d';
 import {CONTINUOUS_EXPORT_COPY, DATASET_EXPORT_COPY, formatUserError} from './h3c_copy.mjs?v=b1a75346ebe4';
 import {scopesMatch} from './h3c_continuous_export_client.mjs?v=b80a051ff4b3';
@@ -48,11 +48,17 @@ function findActiveNestedDialog(studio) {
 }
 
 // Strict input-focus guard for NLE keyboard shortcuts (INPUT|TEXTAREA|SELECT or contenteditable).
+// Range sliders (e.g. compare scrubber) are exempt so Space and J/K/L remain active while their own keydown handles arrows/Home/End/PageUp/PageDown.
 export function isEditableTarget(node) {
   let cur = node;
   while (cur && typeof cur === 'object') {
     const tag = String(cur.tagName || '').toUpperCase();
-    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+    if (tag === 'INPUT') {
+      const type = String(cur.type || cur.getAttribute?.('type') || '').toLowerCase();
+      if (type !== 'range') return true;
+    } else if (tag === 'TEXTAREA' || tag === 'SELECT') {
+      return true;
+    }
     if (cur.isContentEditable === true) return true;
     const ce = typeof cur.getAttribute === 'function' ? cur.getAttribute('contenteditable') : null;
     if (ce != null && String(ce).toLowerCase() !== 'false') return true;
@@ -61,12 +67,15 @@ export function isEditableTarget(node) {
   return false;
 }
 
-// Native <Space> should only pass through on links, selects, summaries, checkboxes/radios/switches, or buttons inside dialogs/forms.
+// Native <Space> should only pass through on links, selects, summaries, checkboxes/radios/switches, non-range inputs, or buttons inside dialogs/forms.
 export function shouldNativeSpacePassThrough(node) {
   if (!node || typeof node !== 'object') return false;
   const tag = String(node.tagName || '').toUpperCase();
   if (tag === 'A' || tag === 'SELECT' || tag === 'SUMMARY') return true;
-  if (tag === 'INPUT') return true;
+  if (tag === 'INPUT') {
+    const type = String(node.type || node.getAttribute?.('type') || '').toLowerCase();
+    return type !== 'range';
+  }
   if (tag === 'BUTTON') {
     if (node.closest?.('dialog, form')) return true;
     return false;
@@ -7901,7 +7910,7 @@ export class Studio {
     const section = chosen.patch ? panel.patchSection : (chosen.bridge ? panel.bridgeSection : panel.boxSection);
     const list = panel.list;
     const part = chosen.patch
-      ? (list?.patch === chosen.patch ? list.found?.patch : null)
+      ? (list?.box === chosen.box && list?.patch === chosen.patch ? list.found?.patch : null)
       : (list?.box === chosen.box ? list.found?.[chosen.bridge ? 'bridge' : 'box'] : null);
     const takes = part?.takes ?? [];
     const matched = takes.find((item) => (chosen.take && item.folder === chosen.take)
@@ -7954,7 +7963,8 @@ export class Studio {
   async useComparedTake() {
     const chosen = this.chosen;
     const editor = this.host?.editor;
-    if (!chosen || !editor || this._promotingComparedTake) return false;
+    if (!chosen || !editor) return false;
+    if (this._activePromoteToken != null && this._activePromoteChosen === chosen) return false;
     if (!this._canUseComparedTake(chosen)) {
       this._syncCompareUseButton(chosen);
       this._notifyCompare(this._useComparedTakeTitle(chosen));
@@ -7975,20 +7985,26 @@ export class Studio {
         return false;
       }
 
-      this._promotingComparedTake = true;
+      const token = (this._promoteCompareToken ?? 0) + 1;
+      this._promoteCompareToken = token;
+      this._activePromoteToken = token;
+      this._activePromoteChosen = chosen;
       this.comparePlayer?.setUseBusy?.(true);
       let fetchError = null;
       try {
-        if (chosen.patch) await panel.askPatch(chosen.box, chosen.patch);
-        else await panel.ask(chosen.box);
+        if (chosen.patch) await panel.askPatch(chosen.box, chosen.patch, undefined, undefined, {shield: true});
+        else await panel.ask(chosen.box, undefined, undefined, {shield: true});
       } catch (err) {
         fetchError = err?.message ?? String(err);
       } finally {
-        this._promotingComparedTake = false;
-        this.comparePlayer?.setUseBusy?.(false);
+        if (this._activePromoteToken === token) {
+          this._activePromoteToken = null;
+          this._activePromoteChosen = null;
+          this.comparePlayer?.setUseBusy?.(false);
+        }
       }
 
-      if (this.chosen !== chosen) return false;
+      if (this.chosen !== chosen || this._promoteCompareToken !== token) return false;
       if (fetchError) {
         this._syncCompareUseButton(chosen);
         this._notifyCompare(`Couldn’t load takes to promote Take B: ${fetchError}`);
@@ -8005,7 +8021,7 @@ export class Studio {
       if (!found) {
         const list = panel.list;
         const listMatches = chosen.patch
-          ? list?.patch === chosen.patch
+          ? list?.box === chosen.box && list?.patch === chosen.patch
           : list?.box === chosen.box;
         const listFailed = !listMatches || list?.found?.ok === false || Boolean(list?.found?.busy);
         if (listFailed) {
@@ -8061,6 +8077,10 @@ export class Studio {
   }
 
   exitCompare() {
+    this._promoteCompareToken = (this._promoteCompareToken ?? 0) + 1;
+    this._activePromoteToken = null;
+    this._activePromoteChosen = null;
+    this.comparePlayer?.setUseBusy?.(false);
     if (this.view !== 'compare') return;
     this.switchTake();
   }
@@ -8435,9 +8455,13 @@ export class Studio {
       player.updateSources({srcA, srcB, labelA, labelB, canUseB, useBTitle, dataset});
     }
     this.syncVideoLoop(player);
-    const preservingForwardShuttle = !mountedFresh && !player.paused && (this.shuttleSpeed ?? 0) > 1;
+    const preservingForwardShuttle = !mountedFresh && !player.paused && (this.shuttleSpeed ?? 0) >= 1;
     if (!preservingForwardShuttle) {
+      if (mountedFresh && (this.shuttleSpeed ?? 0) < 0) this._stopReverseShuttle?.();
+      const resetShuttle = (mountedFresh || (this.shuttleSpeed ?? 0) > 0) && (this.shuttleSpeed ?? 0) !== 0;
+      if (resetShuttle) this.shuttleSpeed = 0;
       player.playbackRate = this._effectivePlaybackRate();
+      if (resetShuttle) this.syncTransport?.();
     }
     if (resume) {
       player.seek(Number.isFinite(resume.time) ? resume.time : 0);

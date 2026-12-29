@@ -248,6 +248,9 @@ export class ComparePlayer {
     this._useBTitle = useBTitle || 'Promote Take B to active take';
     this._useBusy = false;
     this._useBusyLabel = 'Loading takes…';
+    this._scrubbing = false;
+    this._scrubPointerId = null;
+    this._lastScrubSeekTime = null;
     this.dataset = { view: 'compare', ...dataset };
 
     const root = this.root = el('div', 'h3ccmp-root');
@@ -367,6 +370,8 @@ export class ComparePlayer {
   _bindVideoEvents() {
     const onMetaA = () => {
       if (this._destroyed) return;
+      if (this.videoA.defaultPlaybackRate !== this._playbackRate) this.videoA.defaultPlaybackRate = this._playbackRate;
+      if (this.videoA.playbackRate !== this._playbackRate) this.videoA.playbackRate = this._playbackRate;
       if (this._pendingTimeA != null) {
         const t = clampToDuration(this._pendingTimeA, this.videoA.duration);
         this._pendingTimeA = null;
@@ -377,6 +382,8 @@ export class ComparePlayer {
     };
     const onMetaB = () => {
       if (this._destroyed) return;
+      if (this.videoB.defaultPlaybackRate !== this._playbackRate) this.videoB.defaultPlaybackRate = this._playbackRate;
+      if (this.videoB.playbackRate !== this._playbackRate) this.videoB.playbackRate = this._playbackRate;
       const target = this._pendingTimeB != null ? this._pendingTimeB : (Number(this.videoA.currentTime) || 0);
       this._pendingTimeB = null;
       this.videoB.currentTime = clampToDuration(target, this.videoB.duration);
@@ -414,6 +421,8 @@ export class ComparePlayer {
       if (this._destroyed) return;
       const rate = Number(this.videoA.playbackRate) || 1;
       this._playbackRate = rate;
+      if (this.videoA.defaultPlaybackRate !== rate) this.videoA.defaultPlaybackRate = rate;
+      if (this.videoB.defaultPlaybackRate !== rate) this.videoB.defaultPlaybackRate = rate;
       if (this.videoB.playbackRate !== rate) this.videoB.playbackRate = rate;
       this._onStateChange?.();
     };
@@ -435,10 +444,36 @@ export class ComparePlayer {
   }
 
   _bindScrubber() {
+    const onPointerDown = (event) => {
+      if (this._destroyed) return;
+      if (event.button != null && event.button !== 0) return;
+      this._scrubbing = true;
+      this._scrubPointerId = event.pointerId ?? null;
+      this._lastScrubSeekTime = null;
+    };
+    const onPointerUp = (event) => {
+      if (!this._scrubbing) return;
+      if (this._scrubPointerId != null && event.pointerId != null && event.pointerId !== this._scrubPointerId) return;
+      this._scrubbing = false;
+      this._scrubPointerId = null;
+    };
     const onInput = () => {
       if (this._destroyed) return;
       const target = Number(this.scrubber.value);
-      if (Number.isFinite(target)) this.seek(target);
+      if (!Number.isFinite(target)) return;
+      this._lastScrubSeekTime = target;
+      this.seek(target, { fromScrubber: true });
+    };
+    const onChange = () => {
+      if (this._destroyed) return;
+      const target = Number(this.scrubber.value);
+      if (!Number.isFinite(target)) return;
+      if (this._lastScrubSeekTime != null && Math.abs(target - this._lastScrubSeekTime) < 1e-6) {
+        this._lastScrubSeekTime = null;
+        return;
+      }
+      this._lastScrubSeekTime = null;
+      this.seek(target, { fromScrubber: true });
     };
     const onKeyDown = (event) => {
       if (this._destroyed) return;
@@ -459,11 +494,19 @@ export class ComparePlayer {
       event.stopPropagation?.();
       this.seek(target);
     };
+    const win = this.scrubber.ownerDocument?.defaultView ?? (typeof window !== 'undefined' ? window : null);
     this._scrubberListeners = [
+      [this.scrubber, 'pointerdown', onPointerDown],
       [this.scrubber, 'input', onInput],
-      [this.scrubber, 'change', onInput],
+      [this.scrubber, 'change', onChange],
       [this.scrubber, 'keydown', onKeyDown],
     ];
+    if (win && typeof win.addEventListener === 'function') {
+      this._scrubberListeners.push(
+        [win, 'pointerup', onPointerUp],
+        [win, 'pointercancel', onPointerUp],
+      );
+    }
     for (const [node, type, fn] of this._scrubberListeners) node.addEventListener(type, fn);
   }
 
@@ -475,14 +518,20 @@ export class ComparePlayer {
     return 0;
   }
 
-  _syncScrubber(time = this.currentTime) {
+  _syncScrubber(time = this.currentTime, { fromScrubber = false } = {}) {
     if (!this.scrubber) return;
     const dur = this._scrubberDuration();
     const safeTime = dur > 0 ? clamp(time, 0, dur) : Math.max(0, Number(time) || 0);
     this.scrubber.max = String(dur > 0 ? dur : 0);
     this.scrubber.disabled = !(dur > 0);
-    this.scrubber.value = String(safeTime);
-    const curText = formatCompareTimecode(safeTime);
+    if (!this._scrubbing || fromScrubber) {
+      this.scrubber.value = String(safeTime);
+    }
+    const rawScrub = Number(this.scrubber.value);
+    const displayTime = (this._scrubbing && !fromScrubber && Number.isFinite(rawScrub))
+      ? (dur > 0 ? clamp(rawScrub, 0, dur) : Math.max(0, rawScrub))
+      : safeTime;
+    const curText = formatCompareTimecode(displayTime);
     const durText = dur > 0 ? formatCompareTimecode(dur) : formatCompareTimecode(NaN);
     setText(this.timeCurrentEl, curText);
     setText(this.timeDurationEl, durText);
@@ -668,6 +717,10 @@ export class ComparePlayer {
       this._labelB = labelB;
       setText(this.tagB, labelB);
     }
+    const srcBChanged = Boolean(srcB && this.videoB.getAttribute('src') !== srcB);
+    if (srcBChanged) {
+      this._useBusy = false;
+    }
     if (typeof canUseB === 'boolean') this._canUseB = canUseB;
     if (useBTitle != null) this._useBTitle = useBTitle;
     this._applyUseBButton();
@@ -675,7 +728,7 @@ export class ComparePlayer {
       this._pendingTimeA = null;
       this.videoA.src = srcA;
     }
-    if (srcB && this.videoB.getAttribute('src') !== srcB) {
+    if (srcBChanged) {
       this._pendingTimeB = null;
       this.videoB.src = srcB;
     }
@@ -742,8 +795,14 @@ export class ComparePlayer {
   set playbackRate(rate) {
     const next = Number.isFinite(rate) && rate > 0 ? rate : 1;
     this._playbackRate = next;
-    if (this.videoA) this.videoA.playbackRate = next;
-    if (this.videoB) this.videoB.playbackRate = next;
+    if (this.videoA) {
+      this.videoA.defaultPlaybackRate = next;
+      this.videoA.playbackRate = next;
+    }
+    if (this.videoB) {
+      this.videoB.defaultPlaybackRate = next;
+      this.videoB.playbackRate = next;
+    }
   }
 
   get loop() {
@@ -757,8 +816,9 @@ export class ComparePlayer {
     if (this.videoB) this.videoB.loop = false;
   }
 
-  seek(time) {
+  seek(time, { fromScrubber = false } = {}) {
     if (this._destroyed) return;
+    if (!fromScrubber) this._lastScrubSeekTime = null;
     const safe = Number.isFinite(time) ? Math.max(0, time) : 0;
     const targetA = clampToDuration(safe, this.videoA.duration);
     const targetB = clampToDuration(targetA, this.videoB.duration);
@@ -777,14 +837,16 @@ export class ComparePlayer {
       this._pendingTimeB = targetB;
     }
 
-    this._syncScrubber(targetA);
+    this._syncScrubber(targetA, { fromScrubber });
     this._onTimeChange?.(targetA);
   }
 
   play() {
     if (this._destroyed) return Promise.resolve();
     this._applyAudio();
+    this.videoA.defaultPlaybackRate = this._playbackRate;
     this.videoA.playbackRate = this._playbackRate;
+    this.videoB.defaultPlaybackRate = this._playbackRate;
     this.videoB.playbackRate = this._playbackRate;
     this._syncFollower({ force: true });
     const masterTime = Number(this.videoA.currentTime) || 0;
@@ -821,6 +883,9 @@ export class ComparePlayer {
   destroy() {
     if (this._destroyed) return;
     this._destroyed = true;
+    this._scrubbing = false;
+    this._scrubPointerId = null;
+    this._lastScrubSeekTime = null;
     this.release();
     for (const [node, type, fn] of this._listeners ?? []) {
       node?.removeEventListener?.(type, fn);
