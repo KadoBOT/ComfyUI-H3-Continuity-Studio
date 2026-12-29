@@ -26,7 +26,7 @@ import {createModalFocusManager, getActiveModalLayers} from './h3c_focus_trap.mj
 import {createConfirmDialog, openConfirmDialog} from './h3c_confirm_dialog.mjs?v=d5cb64f29666';
 import {createAsyncLock, runAsyncAction} from './h3c_async.mjs?v=39940d9948c7';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
-import {StageTransport} from './h3c_transport.mjs?v=2e3302ed25a4';
+import {StageTransport} from './h3c_transport.mjs?v=0ed64068cda1';
 import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=c233624b99c6';
 import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=4442a683ee0d';
 import {CONTINUOUS_EXPORT_COPY, DATASET_EXPORT_COPY, OPTIONAL_SOCKET_COPY, formatUnwiredSocketGuidance, formatUserError} from './h3c_copy.mjs?v=fd024fecd04d';
@@ -471,7 +471,7 @@ const CSS = `
 .h3cx-template select { width: 100%; }
 .h3cx-template-details p, .h3cx-template-folder { margin: 0; font-size: 12px; color: #aab1bd; }
 .h3cx-template-folder { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; overflow-wrap: anywhere; }
-.h3cx-track { display: flex; flex-direction: column; flex: 0 0 clamp(168px, var(--h3cx-track-h, min(28vh, 220px)), 60vh); min-height: 0; max-height: max(168px, 60vh); overflow-y: auto; padding: 6px 10px 8px;
+.h3cx-track { display: flex; flex-direction: column; flex: 0 0 clamp(168px, var(--h3cx-track-h, min(30vh, 252px)), 60vh); min-height: 0; max-height: max(168px, 60vh); overflow-y: auto; padding: 6px 10px 8px;
   background: #1d2027; border-top: 1px solid #2c313c; }
 .h3cx-track .h3ct-hint { margin-top: 4px; }
 .h3cx-track .h3ct-ruler { height: 24px; }
@@ -3617,6 +3617,7 @@ export class Studio {
     }
     if (this.host !== host) {
       this.giveBack();
+      this.invalidateSequencePlaylist();
       this.host = host;
       this.historySignature = null;
       this.libraryPage = 'references';
@@ -3719,7 +3720,7 @@ export class Studio {
     this.view = ['full','take','chosen','compare','bridge','candidate'].includes(snapshot.view) ? snapshot.view : null;
     if (((this.view === 'chosen' || this.view === 'compare') && !this.chosen) || (this.view === 'bridge' && !this.bridgeBox)
       || (this.view === 'candidate' && !this.candidate)) this.view = 'take';
-    const hasFullPlayable = !editor.fullLink.hidden || this.currentSequencePlaylist().segments.length > 0;
+    const hasFullPlayable = !editor.fullLink.hidden || this.hasSequencePlayable();
     const mediaValid = this.view === snapshot.view && (this.view === 'full' ? hasFullPlayable
       : (this.view === 'chosen' || this.view === 'compare') ? !!this.chosen
       : this.view === 'bridge' ? !!this.bridgeBox : this.view === 'candidate' ? !!this.candidate
@@ -3959,6 +3960,7 @@ export class Studio {
     this.focusedField = null;
     this.remembered = {host:this.host, snapshot:this.snapshot()};
     this.giveBack();
+    this.invalidateSequencePlaylist();
     this.root.hidden = true;
     closingHost?.saved?.syncPolling?.();
     this.cover?.(false);
@@ -4333,10 +4335,39 @@ export class Studio {
     this.refresh();
   }
 
+  invalidateSequencePlaylist() {
+    this._sequencePlaylistCache = null;
+  }
+
   currentSequencePlaylist() {
-    const editor = this.host?.editor;
+    const host = this.host ?? null;
+    const editor = host?.editor ?? null;
+    const state = editor?.state ?? null;
     const status = editor?.status && editor.status.ok !== false ? editor.status : null;
-    return buildSequencePlaylist(editor?.state ?? null, status, (file) => this.host?.viewUrl?.(file) ?? '');
+    const canCache = state == null || typeof editor?.editRevision === 'number';
+    const stateVersion = typeof editor?.editRevision === 'number' ? editor.editRevision : null;
+    const viewUrl = host?.viewUrl ?? null;
+    if (canCache) {
+      const cache = this._sequencePlaylistCache;
+      if (
+        cache
+        && cache.host === host
+        && cache.editor === editor
+        && cache.state === state
+        && cache.stateVersion === stateVersion
+        && cache.status === status
+        && cache.viewUrl === viewUrl
+      ) {
+        return cache.playlist;
+      }
+    }
+    const playlist = buildSequencePlaylist(state, status, (file) => this.host?.viewUrl?.(file) ?? '');
+    if (canCache) {
+      this._sequencePlaylistCache = {host, editor, state, stateVersion, status, viewUrl, playlist};
+    } else {
+      this._sequencePlaylistCache = null;
+    }
+    return playlist;
   }
 
   hasSequencePlayable() {
@@ -4385,8 +4416,7 @@ export class Studio {
       this.setView('full');
       return;
     }
-    const playlist = this.currentSequencePlaylist();
-    if (playlist.segments.length > 0) {
+    if (this.hasSequencePlayable()) {
       this.pendingFullPlay = true;
       this.setView('full');
       return;
@@ -7544,7 +7574,7 @@ export class Studio {
         return;
       }
       const editor = this.host?.editor;
-      const hasFullPlayable = Boolean(editor && (!editor.fullLink?.hidden || this.currentSequencePlaylist().segments.length > 0));
+      const hasFullPlayable = Boolean(editor && (!editor.fullLink?.hidden || this.hasSequencePlayable()));
       if (!hasFullPlayable) {
         this.syncTransport?.();
         return;
@@ -7556,7 +7586,7 @@ export class Studio {
     this._stopReverseShuttle();
     const editor = this.host?.editor;
     let active = this.activePlayer();
-    if (!active && editor && (!editor.fullLink?.hidden || this.currentSequencePlaylist().segments.length > 0)) {
+    if (!active && editor && (!editor.fullLink?.hidden || this.hasSequencePlayable())) {
       this.seekTimeline(this.currentPlayheadFrame());
       active = this.activePlayer();
     }
@@ -7770,8 +7800,8 @@ export class Studio {
     const range = editor?.activeRange?.();
     if (!editor || !range) return;
     const cls = editor.classifyActiveRange(range);
-    const playlist = this.currentSequencePlaylist();
-    const hasFull = !editor.fullLink?.hidden || playlist.segments.length > 0;
+    const hasSequence = this.hasSequencePlayable();
+    const hasFull = !editor.fullLink?.hidden || hasSequence;
     let active = this.activePlayer();
     const shown = active?.kind === 'video' ? active.video : null;
     const preferTake = (this.view === 'take' || shown?.dataset?.view === 'take' || !hasFull)
@@ -7800,9 +7830,10 @@ export class Studio {
     if (hasFull) {
       const exportState = videoExport(editor.status);
       const hasCurrentMp4 = Boolean(!editor.fullLink?.hidden && exportState?.ready !== false);
-      const clock = hasCurrentMp4 || (playlist.segments.length === 0 && !editor.fullLink?.hidden)
+      const playlist = (hasCurrentMp4 || !hasSequence) ? null : this.currentSequencePlaylist();
+      const clock = hasCurrentMp4 || (!hasSequence && !editor.fullLink?.hidden)
         ? (editor.videoClock ?? (editor.state?.boxes?.length ? videoClock(editor.state, (item, i) => visibleFrames(editor.state, i)) : null))
-        : (playlist.clock?.length ? playlist.clock : (editor.state?.boxes?.length ? videoClock(editor.state, (item, i) => visibleFrames(editor.state, i)) : null));
+        : (playlist?.clock?.length ? playlist.clock : (editor.state?.boxes?.length ? videoClock(editor.state, (item, i) => visibleFrames(editor.state, i)) : null));
       const startSec = videoSeconds(clock, range.inFrame);
       const endSec = videoSeconds(clock, Math.max(range.inFrame, range.outFrame - 1));
       if (startSec != null && endSec != null) {
@@ -7821,7 +7852,7 @@ export class Studio {
       this._clearRegionPlayback();
       return;
     }
-    const hasFull = !editor.fullLink?.hidden || this.currentSequencePlaylist().segments.length > 0;
+    const hasFull = !editor.fullLink?.hidden || this.hasSequencePlayable();
     const cls = editor.classifyActiveRange(range);
     const key = cls?.kind === 'clip' && (this.view === 'take' || !hasFull)
       ? `${range.inFrame}:${range.outFrame}:${editor.state.boxes[cls.boxIndex]?.id ?? ''}:take`
@@ -8254,9 +8285,10 @@ export class Studio {
     // The video so far plays once asked for; the take of the selected clip stays the default while clips render.
     const soFar = fullUrl ? editor.previewVideo : null;
     const exportState = videoExport(editor.status);
-    const playlist = this.currentSequencePlaylist();
-    const hasSequence = playlist.segments.length > 0;
     const hasCurrentFullMp4 = Boolean(fullUrl && exportState?.ready !== false);
+    const view = this.view ?? 'take';
+    const hasSequence = this.hasSequencePlayable();
+    const playlist = (!hasSequence || hasCurrentFullMp4) ? null : this.currentSequencePlaylist();
     const attached = editor.host?.projectAttached === true;
     const building = !!(exportState?.building || editor.status?.preview_video_building || editor.status?.partial_video_building || editor.status?.full_video_building);
     const exportError = exportState?.error || editor.status?.preview_error || editor.status?.export_error || '';
@@ -8276,7 +8308,6 @@ export class Studio {
       : contBusy ? CONTINUOUS_EXPORT_COPY.exportingNotice
       : exportError;
     this._syncExportToast({building: building || contBusy, exportError, message: exportMsg});
-    const view = this.view ?? 'take';
     this.fullButton.setAttribute('aria-pressed', String(view === 'full'));
     this.takeButton.setAttribute('aria-pressed', String(view === 'take'));
     setText(this.takeButton, layer ? `Video ${editor.pickedLabel()} · take` : box?.layers?.length
@@ -8288,15 +8319,15 @@ export class Studio {
     const fullLabel = (useMp4Label && partial) ? `Partial video · ${partial.rendered}/${partial.boxes}`
       : (useMp4Label && soFar) ? previewLabel(soFar)
       : exportState?.mode === 'partial' ? videoButtonLabel(editor.status)
-      : playlist.mode === 'so_far' ? `Video so far · ${playlist.renderedBoxes}/${playlist.totalBoxes}`
-      : playlist.mode === 'full' ? 'Full video'
+      : playlist?.mode === 'so_far' ? `Video so far · ${playlist.renderedBoxes}/${playlist.totalBoxes}`
+      : playlist?.mode === 'full' ? 'Full video'
       : videoButtonLabel(editor.status);
     setText(this.fullButton, fullLabel);
-    const seqSpan = playlist.renderedBoxes === 1 ? 'clip 1' : `clips 1–${playlist.renderedBoxes}`;
+    const seqSpan = playlist && playlist.renderedBoxes === 1 ? 'clip 1' : `clips 1–${playlist?.renderedBoxes ?? 0}`;
     this.fullButton.title = partial ? `Play the partial video: ${partialTitle(partial)}`
       : soFar ? previewTitle(soFar)
       : hasCurrentFullMp4 ? 'Play the whole Timeline'
-      : hasSequence ? (playlist.mode === 'so_far'
+      : hasSequence && playlist ? (playlist.mode === 'so_far'
         ? `Play ${seqSpan} of ${playlist.totalBoxes} instantaneously in the browser`
         : 'Play all rendered clips instantaneously in the browser')
       : fullUrl ? 'Play the whole Timeline'
@@ -8320,7 +8351,7 @@ export class Studio {
         : 'Assemble a downloadable MP4 of the video rendered so far';
     }
     if (this.continuousExportButton) {
-      const hasRenderedSegments = playlist.renderedBoxes > 0
+      const hasRenderedSegments = (playlist ? playlist.renderedBoxes > 0 : hasSequence)
         || Boolean(exportState?.can_build || exportState?.ready || exportState?.master_ready);
       const showContinuous = !attached && hasRenderedSegments;
       this.continuousExportButton.hidden = !showContinuous;

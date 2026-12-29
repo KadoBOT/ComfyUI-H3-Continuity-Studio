@@ -35,7 +35,7 @@ import { attachAccessibleSlider, formatFrameTime, formatTimecode, preserveHandle
 import { formatCastChanges } from './h3c_story_client.mjs?v=55d9da64a690';
 import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=4442a683ee0d';
 import { openBatchRenderDialog } from './h3c_batch_render.mjs?v=ac5559011353';
-import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=6bfaf5112868';
+import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=39e941a1b39c';
 import { TimelineIndex } from './h3c_timeline_index.mjs?v=6af825e06025';
 import { bindPointerDrag, isSnapBypass, resolveSnap, resolveSnapFrame } from './h3c_timeline_interactions.mjs?v=64e0da60bcee';
 import { markCommittedNumberInput } from './h3c_history.mjs?v=1d2e1d039419';
@@ -1049,6 +1049,7 @@ export class TimelineEditor {
     this.host = host;
     this.card = new MentionCard();
     this.state = model.parseState(host.read());
+    this.editRevision = 0;
     this.replacements = new ReferenceReplacements(this);
     this.selected = 0;
     this.selectionAnchor = 0;
@@ -2325,6 +2326,7 @@ export class TimelineEditor {
       this.host.write(text, typing);
       return true;
     }
+    this.editRevision=(this.editRevision??0)+1;
     this.state = model.parseState(this.host.read());
     syncTargets(this.state, this.host.context());
     this.selected = Math.min(this.selected, Math.max(0, this.state.boxes.length - 1));
@@ -2651,6 +2653,7 @@ export class TimelineEditor {
       try {
         tracks.validate(this.state, (_, i) => model.visibleFrames(this.state, i));
       } catch (error) {
+        this.editRevision = (this.editRevision ?? 0) + 1;
         this._switchReconcileNotice = '';
         this.followNote = error?.message ?? String(error);
         this.renderHint();
