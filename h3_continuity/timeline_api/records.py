@@ -516,6 +516,62 @@ class Records:
                 db.execute("INSERT INTO blobs VALUES (?,?,?)",(kind,record["id"],_text(record)))
         return copy.deepcopy(record)
 
+    def put_immutable_blob_records(self, kind, records):
+        items = list(records)
+        if not items:
+            return []
+        by_id = {}
+        for record in items:
+            identifier = record["id"]
+            if identifier in by_id:
+                if by_id[identifier] != record:
+                    raise APIError("immutable_conflict", "Immutable metadata cannot be replaced.", status=409)
+            else:
+                by_id[identifier] = record
+        unique_ids = list(by_id)
+        existing = {}
+        with self.read_transaction() as db:
+            for start in range(0, len(unique_ids), 500):
+                chunk = unique_ids[start:start + 500]
+                placeholders = ",".join("?" for _ in chunk)
+                rows = db.execute(
+                    f"SELECT id, data FROM blobs WHERE kind=? AND id IN ({placeholders})",
+                    (kind, *chunk),
+                ).fetchall()
+                for row in rows:
+                    existing[row["id"]] = json.loads(row["data"])
+        missing_ids = []
+        for identifier, record in by_id.items():
+            if identifier in existing:
+                if existing[identifier] != record:
+                    raise APIError("immutable_conflict", "Immutable metadata cannot be replaced.", status=409)
+            else:
+                missing_ids.append(identifier)
+        if not missing_ids:
+            return [copy.deepcopy(record) for record in items]
+        with self.transaction() as db:
+            still_existing = {}
+            for start in range(0, len(missing_ids), 500):
+                chunk = missing_ids[start:start + 500]
+                placeholders = ",".join("?" for _ in chunk)
+                rows = db.execute(
+                    f"SELECT id, data FROM blobs WHERE kind=? AND id IN ({placeholders})",
+                    (kind, *chunk),
+                ).fetchall()
+                for row in rows:
+                    still_existing[row["id"]] = json.loads(row["data"])
+            to_insert = []
+            for identifier in missing_ids:
+                record = by_id[identifier]
+                if identifier in still_existing:
+                    if still_existing[identifier] != record:
+                        raise APIError("immutable_conflict", "Immutable metadata cannot be replaced.", status=409)
+                else:
+                    to_insert.append((kind, identifier, _text(record)))
+            if to_insert:
+                db.executemany("INSERT INTO blobs VALUES (?,?,?)", to_insert)
+        return [copy.deepcopy(record) for record in items]
+
 # static-configuration-interop-v1
 
 # captured-api-delivery-v2
