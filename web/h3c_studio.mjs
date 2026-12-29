@@ -4474,23 +4474,52 @@ export class Studio {
       return null;
     };
     const markedRange = resolveMarkedRange();
-    const resolveTimelineOutputLayout = () => {
+    const resolveBridgeStatus = (id, currentStatus) => {
+      if (currentStatus && currentStatus !== editor?.status) {
+        if (Array.isArray(currentStatus.bridges)) {
+          return currentStatus.bridges.find((entry) => entry && entry.box === id) ?? null;
+        }
+      }
+      const fromEditor = editor?.bridgeStatusOf?.(id);
+      if (fromEditor) return fromEditor;
+      return Array.isArray(currentStatus?.bridges)
+        ? currentStatus.bridges.find((entry) => entry && entry.box === id) ?? null
+        : null;
+    };
+    const isCurrentLegacyBridge = (br, entry) => Boolean(
+      br && br.bypass !== true && (br.mode ?? 'insert') !== 'replace'
+      && entry?.status === 'done' && entry?.edge_stale !== true
+      && (entry?.video?.file || entry?.video?.filename),
+    );
+    const resolveTimelineOutputLayout = (statusOverride = undefined) => {
       const boxes = editor?.state?.boxes;
       if (!Array.isArray(boxes) || !boxes.length) {
-        return {trackIndex: null, outSpans: [], totalOutputFrames: 0};
+        return {trackIndex: null, outSpans: [], totalOutputFrames: 0, effectiveBridges: []};
       }
-      const trackIndex = tracks.buildIndex(editor.state, (_, i) => visibleFrames(editor.state, i));
-      const outSpans = tracks.outputSpans(editor.state, trackIndex);
+      const currentStatus = statusOverride !== undefined ? statusOverride : editor?.status;
+      const isTrackMode = tracks.enabled(editor.state);
+      const rawBridges = Array.isArray(editor.state.bridges) ? editor.state.bridges : [];
+      const effectiveBridges = isTrackMode
+        ? rawBridges
+        : rawBridges.filter((br) => isCurrentLegacyBridge(br, resolveBridgeStatus(br?.before, currentStatus)));
+      const effectiveState = isTrackMode || effectiveBridges.length === rawBridges.length
+        ? editor.state
+        : {...editor.state, bridges: effectiveBridges};
+      const trackIndex = tracks.buildIndex(effectiveState, (_, i) => visibleFrames(effectiveState, i));
+      const outSpans = tracks.outputSpans(effectiveState, trackIndex);
       const totalOutputFrames = outSpans.length
         ? outSpans[outSpans.length - 1].outputEnd
-        : Math.max(0, totalFrames(editor.state, trackIndex));
-      return {trackIndex, outSpans, totalOutputFrames};
+        : Math.max(0, totalFrames(effectiveState, trackIndex));
+      return {trackIndex, outSpans, totalOutputFrames, effectiveBridges};
     };
+    const formatFullOptionLabel = (frames) => (
+      frames > 0
+        ? `Full timeline (f0–f${frames}, ${frames}f · ${(frames / timelineFps).toFixed(2)}s at ${fpsLabel} fps)`
+        : 'Full timeline'
+    );
     const initialLayout = resolveTimelineOutputLayout();
     const fullFrames = initialLayout.totalOutputFrames;
-    const fullOptionLabel = fullFrames > 0
-      ? `Full timeline (f0–f${fullFrames}, ${fullFrames}f · ${(fullFrames / timelineFps).toFixed(2)}s at ${fpsLabel} fps)`
-      : 'Full timeline';
+    const fullOptionLabel = formatFullOptionLabel(fullFrames);
     const scopeSelect = el('select');
     scopeSelect.setAttribute('data-export-field', 'export_scope');
     if (markedRange) {
@@ -4505,6 +4534,7 @@ export class Studio {
       ['full', fullOptionLabel],
       ['range', rangeOptionLabel, !markedRange],
     ]);
+    const fullOptionEl = scopeSelect.children?.[0] ?? null;
     scopeSelect.value = markedRange ? 'range' : 'full';
 
     const rangeWarning = el('div', 'h3cx-export-warning');
@@ -4518,8 +4548,8 @@ export class Studio {
 
     const evaluateExportReadiness = (scope, statusOverride = undefined) => {
       const boxes = editor?.state?.boxes;
-      const layout = resolveTimelineOutputLayout();
       const currentStatus = statusOverride !== undefined ? statusOverride : editor?.status;
+      const layout = resolveTimelineOutputLayout(currentStatus);
       if (!currentStatus?.ok) {
         return {
           statusLoaded: false,
@@ -4591,15 +4621,16 @@ export class Studio {
             }
           }
         }
-        if (!tracks.enabled(editor.state) && Array.isArray(editor.state.bridges) && tlIntervals.length) {
-          for (const br of editor.state.bridges) {
+        if (!tracks.enabled(editor.state) && layout.effectiveBridges.length && tlIntervals.length) {
+          for (const br of layout.effectiveBridges) {
             if (!br || br.mode !== 'edit' || br.bypass === true) continue;
             const afterIdx = layout.trackIndex.indexById.get(br.before);
             const beforeIdx = afterIdx != null ? tracks.previousIndex(editor.state, afterIdx, true, layout.trackIndex) : null;
             if (afterIdx == null || beforeIdx == null) continue;
             const cut = layout.trackIndex.placements[afterIdx]?.start ?? 0;
-            const leftN = Math.max(0, Number(br.left) || 0);
-            const rightN = Math.max(0, Number(br.right) || 0);
+            const brStatus = resolveBridgeStatus(br.before, currentStatus);
+            const leftN = Math.max(0, Number(br.left ?? brStatus?.left) || 0);
+            const rightN = Math.max(0, Number(br.right ?? brStatus?.right) || 0);
             for (const [tlStart, tlEnd] of tlIntervals) {
               if (cut - leftN < tlEnd && cut + rightN > tlStart) {
                 activeIds.add(boxes[beforeIdx].id);
@@ -4611,13 +4642,28 @@ export class Studio {
         }
       }
 
+      const useOverrideBoxes = Boolean(
+        statusOverride && statusOverride !== editor?.status && Array.isArray(statusOverride.boxes),
+      );
+      const overrideBoxById = useOverrideBoxes
+        ? new Map(statusOverride.boxes.filter(Boolean).map((entry) => [entry.id, entry]))
+        : null;
+      const resolveBoxStatus = (box) => {
+        if (useOverrideBoxes) return overrideBoxById.get(box.id) ?? null;
+        const fromEditor = editor.statusOf?.(box);
+        if (fromEditor !== undefined) return fromEditor;
+        return Array.isArray(currentStatus?.boxes)
+          ? currentStatus.boxes.find((entry) => entry && entry.id === box.id) ?? null
+          : null;
+      };
+
       const unrendered = [];
       const missing = [];
       for (let i = 0; i < boxes.length; i++) {
         const box = boxes[i];
         if (!box) continue;
         if (activeIds && !activeIds.has(box.id)) continue;
-        const boxStatus = editor.statusOf?.(box);
+        const boxStatus = resolveBoxStatus(box);
         const rendered = boxStatus?.status === 'done'
           || boxStatus?.status === 'outdated'
           || Boolean(boxStatus?.video?.file);
@@ -4976,6 +5022,9 @@ export class Studio {
 
     const updateRangeReadiness = (statusOverride = undefined) => {
       readiness = evaluateExportReadiness(scopeSelect.value, statusOverride);
+      if (fullOptionEl) {
+        setText(fullOptionEl, formatFullOptionLabel(readiness.totalOutputFrames));
+      }
       const blocked = isExportBlocked();
       rangeWarning.hidden = !blocked;
       if (blocked) {

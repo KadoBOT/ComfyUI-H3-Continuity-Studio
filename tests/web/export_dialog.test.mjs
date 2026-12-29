@@ -844,7 +844,7 @@ test('Studio Export dialog does not block when status is unloaded and distinguis
   studio.closeExportDialog();
 });
 
-test('Studio Export dialog uses output-frame coordinates with active insert bridges and blocks out-of-bounds ranges', () => {
+test('Studio Export dialog uses output-frame coordinates for rendered legacy insert/edit bridges and ignores unrendered ones', () => {
   const {studio, editor} = makeExportStudio({ok: true});
   editor.state = {
     version: 1,
@@ -862,8 +862,14 @@ test('Studio Export dialog uses output-frame coordinates with active insert brid
       : {status: 'pending'}
   );
 
-  // Output spans: clip1 [0,30), bridge [30,50), clip2 [50,80); totalOutputFrames = 80
-  // Range [0, 40) only touches clip1 + bridge (not clip2) -> NOT blocked
+  // 1) Rendered legacy insert bridge: output spans clip1 [0,30), bridge [30,50), clip2 [50,80); totalOutputFrames = 80
+  editor.bridgeStatusOf = (id) => (
+    id === 'clip2'
+      ? {box: 'clip2', status: 'done', edge_stale: false, video: {file: {filename: 'bridge_clip2.mp4'}}}
+      : null
+  );
+
+  // Range [0, 40) only touches clip1 + rendered insert bridge (not clip2) -> NOT blocked
   editor.rangeIn = 0;
   editor.rangeOut = 40;
   let dialog = studio.openExportDialog();
@@ -896,6 +902,90 @@ test('Studio Export dialog uses output-frame coordinates with active insert brid
   assert.equal(warning.hidden, false);
   assert.equal(exportVideoBtn.disabled, true);
   assert.match(warning.textContent, /exceeds timeline length \(80 frames\)/i);
+  studio.closeExportDialog();
+
+  // 2) Unrendered (pending or edge_stale) legacy insert bridge: ignored, so totalOutputFrames = 60
+  editor.bridgeStatusOf = (id) => (
+    id === 'clip2'
+      ? {box: 'clip2', status: 'pending'}
+      : null
+  );
+  // Range [0, 40) now overlaps clip2 [30, 60) -> blocked naming Clip 2, and full timeline is 60f
+  editor.rangeIn = 0;
+  editor.rangeOut = 40;
+  dialog = studio.openExportDialog();
+  scopeSel = findAll(dialog, n => n.getAttribute?.('data-export-field') === 'export_scope')[0];
+  fullOpt = findAll(scopeSel, n => n.tagName === 'OPTION')[0];
+  warning = findAll(dialog, n => n.getAttribute?.('data-export-warning') === 'unrendered-range')[0];
+  exportVideoBtn = findAll(dialog, n => n.tagName === 'BUTTON' && n.textContent === 'Export video')[0];
+  assert.match(fullOpt.textContent, /f0–f60, 60f/);
+  assert.equal(warning.hidden, false);
+  assert.equal(exportVideoBtn.disabled, true);
+  assert.match(warning.textContent, /Clip 2/);
+  studio.closeExportDialog();
+
+  // Range [0, 70) exceeds unrendered-bridge timeline length (60 frames) -> blocked with bounds warning
+  editor.rangeIn = 0;
+  editor.rangeOut = 70;
+  dialog = studio.openExportDialog();
+  warning = findAll(dialog, n => n.getAttribute?.('data-export-warning') === 'unrendered-range')[0];
+  exportVideoBtn = findAll(dialog, n => n.tagName === 'BUTTON' && n.textContent === 'Export video')[0];
+  assert.equal(warning.hidden, false);
+  assert.equal(exportVideoBtn.disabled, true);
+  assert.match(warning.textContent, /exceeds timeline length \(60 frames\)/i);
+  studio.closeExportDialog();
+
+  // 3) Legacy edit bridge: unrendered edit bridge does NOT expand [cut - left, cut + right), rendered one DOES
+  editor.state = {
+    version: 1,
+    boxes: [
+      {id: 'clip1', frames: 30, imported: true},
+      {id: 'clip2', frames: 30, imported: true},
+    ],
+    bridges: [
+      {before: 'clip2', mode: 'edit', left: 10, right: 10},
+    ],
+  };
+  editor.rangeIn = 20;
+  editor.rangeOut = 28;
+
+  // Unrendered edit bridge: [20, 28) is purely in rendered clip1 -> NOT blocked
+  editor.bridgeStatusOf = () => ({box: 'clip2', status: 'pending'});
+  dialog = studio.openExportDialog();
+  warning = findAll(dialog, n => n.getAttribute?.('data-export-warning') === 'unrendered-range')[0];
+  exportVideoBtn = findAll(dialog, n => n.tagName === 'BUTTON' && n.textContent === 'Export video')[0];
+  assert.equal(warning.hidden, true);
+  assert.equal(exportVideoBtn.disabled, false);
+
+  // Rendered edit bridge via syncExportDialog statusOverride (also verifies statusOverride.boxes resolution):
+  // Bridge becomes rendered -> [20, 28) overlaps [cut-10, cut+10) = [20, 40) -> pulls in unrendered clip2
+  studio.syncExportDialog({
+    ok: true,
+    boxes: [
+      {id: 'clip1', status: 'done', video: {file: {filename: 'clip1.mp4'}}},
+      {id: 'clip2', status: 'pending'},
+    ],
+    bridges: [
+      {box: 'clip2', status: 'done', edge_stale: false, video: {file: {filename: 'edit_bridge.mp4'}}},
+    ],
+  });
+  assert.equal(warning.hidden, false);
+  assert.equal(exportVideoBtn.disabled, true);
+  assert.match(warning.textContent, /Clip 2/);
+
+  // And when statusOverride.boxes marks clip2 as done (even while editor.statusOf still says pending), unblocks!
+  studio.syncExportDialog({
+    ok: true,
+    boxes: [
+      {id: 'clip1', status: 'done', video: {file: {filename: 'clip1.mp4'}}},
+      {id: 'clip2', status: 'done', video: {file: {filename: 'clip2.mp4'}}},
+    ],
+    bridges: [
+      {box: 'clip2', status: 'done', edge_stale: false, video: {file: {filename: 'edit_bridge.mp4'}}},
+    ],
+  });
+  assert.equal(warning.hidden, true);
+  assert.equal(exportVideoBtn.disabled, false);
   studio.closeExportDialog();
 });
 
