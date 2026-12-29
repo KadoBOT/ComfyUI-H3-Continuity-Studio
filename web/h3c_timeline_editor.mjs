@@ -1057,6 +1057,7 @@ export class TimelineEditor {
     this.host = host;
     this.card = new MentionCard();
     this.state = model.parseState(host.read());
+    this.editRevision = 0;
     this.replacements = new ReferenceReplacements(this);
     this.selected = 0;
     this.selectionAnchor = 0;
@@ -2412,6 +2413,7 @@ export class TimelineEditor {
       this.host.write(text, typing);
       return true;
     }
+    this.editRevision=(this.editRevision??0)+1;
     this.state = model.parseState(this.host.read());
     syncTargets(this.state, this.host.context());
     this.selected = Math.min(this.selected, Math.max(0, this.state.boxes.length - 1));
@@ -2738,6 +2740,7 @@ export class TimelineEditor {
       try {
         tracks.validate(this.state, (_, i) => model.visibleFrames(this.state, i));
       } catch (error) {
+        this.editRevision = (this.editRevision ?? 0) + 1;
         this._switchReconcileNotice = '';
         this.followNote = error?.message ?? String(error);
         this.renderHint();
