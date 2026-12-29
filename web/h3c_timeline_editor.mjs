@@ -14,7 +14,7 @@ import * as model from './h3c_timeline_model.mjs?v=c579bc7e4b07';
 import * as videoLayers from './h3c_layers.mjs?v=c579bc7e4b07';
 import { AudioLanes } from './h3c_audio_lanes.mjs?v=949662a12ee5';
 import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides, resolveLoopTargetInfo } from './h3c_shot_preview.mjs?v=c579bc7e4b07';
-import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=e9767c6f66c5';
+import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=34d2faee4e10';
 import {StillBatchControl} from './h3c_still_batch.mjs?v=55556a0d8337';
 import { splitBox, splitTiming } from './h3c_shot_split.mjs?v=387ccbf5adaf';
 import { fillReferenceSwitches } from './h3c_reference_switches.mjs?v=d63226c7d6bc';
@@ -5868,6 +5868,7 @@ export class TimelineEditor {
   openBridgeFor(index) {
     const box = this.state.boxes[index];
     if (!box) return;
+    if (index !== this.selected && this.promptDraftsReady?.() === false) return;
     this.setTab('box', { flush: false });
     this.bridgeDetails.open = true;
     const hostEl = this.laneEl?.isConnected ? this.laneEl : (this.trackEl?.isConnected ? this.trackEl : this.root);
@@ -5882,6 +5883,7 @@ export class TimelineEditor {
   openCutTransitionFor(index) {
     const box = this.state.boxes[index];
     if (!box) return;
+    if (index !== this.selected && this.promptDraftsReady?.() === false) return;
     this.setTab('box', { flush: false });
     if (this.cutTransitionDetails) this.cutTransitionDetails.open = true;
     const hostEl = this.laneEl?.isConnected ? this.laneEl : (this.trackEl?.isConnected ? this.trackEl : this.root);
@@ -7634,6 +7636,10 @@ export class TimelineEditor {
     const box = this.box();
     if (this.expandedTimeline?.active) {
       this._panelDirty = true;
+      if (this.sharedEl && this.sharedEl.value !== this.state.prompt) {
+        this.sharedEl.value = this.state.prompt;
+        this.sharedMarks?.render();
+      }
       if (this.promptEl && box) {
         const video = this.video();
         const nextPrompt = video?.prompt ?? '';
@@ -7657,6 +7663,10 @@ export class TimelineEditor {
     this.card.hide();
     this.panelEl.hidden = !box;
     this.frameImages.renderRecovery();
+    const sharedBorrowed = this.sharedRoot?.parentNode !== this.tabPanels?.prompt;
+    const sharedChanged = this.sharedEl.value !== this.state.prompt;
+    if (sharedChanged) this.sharedEl.value = this.state.prompt;
+    if (sharedChanged || sharedBorrowed) this.sharedMarks.render();
     const isBulk = Boolean(box) && this.selectedIds.size > 1;
     if (this.bulkInspector) this.bulkInspector.root.hidden = !isBulk;
     if (this._panelHeadEl) this._panelHeadEl.hidden = isBulk;
@@ -7675,8 +7685,6 @@ export class TimelineEditor {
     this._markAllTabsDirty();
     this.renderVideoPicker();
     if (!box) {
-      if (this.sharedEl.value !== this.state.prompt) this.sharedEl.value = this.state.prompt;
-      this.sharedMarks.render();
       if (this.expandedTimeline?.active) this.expandedTimeline.render();
       return;
     }
@@ -7688,14 +7696,14 @@ export class TimelineEditor {
     this.duplicateButton.disabled = locked;
     this.deleteButton.disabled = locked;
     const cache = this._panelCache();
-    if (this.activeTab === 'prompt') this.renderPromptTab(cache);
+    if (this.activeTab === 'prompt') this.renderPromptTab(cache, { sharedSynced: sharedChanged || sharedBorrowed });
     else if (this.activeTab === 'box') this.renderBoxTab(cache);
     else if (this.activeTab === 'still') this.renderStillTab(cache);
     this.renderPanelInfo(cache);
     if (this.expandedTimeline?.active) this.expandedTimeline.render();
   }
 
-  renderPromptTab(cache = null) {
+  renderPromptTab(cache = null, { sharedSynced = false } = {}) {
     const box = this.box();
     if (!box) return;
     const panelCache = cache ?? this._panelCache();
@@ -7703,8 +7711,11 @@ export class TimelineEditor {
     const trackIndex = renderIndex.trackIndex;
     const video = this.video();
     const bible = !!this.state.bible, locked = this.readOnly.length > 0, kind = model.joinKind(box);
-    if (this.sharedEl.value !== this.state.prompt) this.sharedEl.value = this.state.prompt;
-    this.sharedMarks.render();
+    const sharedChanged = this.sharedEl.value !== this.state.prompt;
+    if (sharedChanged) this.sharedEl.value = this.state.prompt;
+    if (sharedChanged || (!sharedSynced && this.sharedRoot?.parentNode === this.tabPanels?.prompt)) {
+      this.sharedMarks.render();
+    }
     this.renderCastChips();
     this.renderPrompt(panelCache);
     this.renderReferenceOverview(panelCache);

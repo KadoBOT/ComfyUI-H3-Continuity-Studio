@@ -1024,6 +1024,125 @@ test('TimelineEditor review regressions: Raw->Sections chip insert, Expanded->Co
   await editor.frameImages.controlsReady;
 });
 
+test('TimelineEditor merge-interaction regressions: borrowed shared prompt sync, FrameImages.open retry after stillControls failure, and bridge/cut-transition draft guards', async () => {
+  const {TimelineEditor} = await import('../../web/h3c_timeline_editor.mjs');
+  let failControls = true;
+  let stillControlsCalls = 0;
+  const docA = {
+    version: 2,
+    prompt: 'Project A shared prompt with @image1.',
+    boxes: [
+      {id: 'c1', frames: 73, exact: true, cut: true, seed: 101, prompt: 'Clip 1'},
+      {id: 'c2', frames: 73, exact: true, cut: true, seed: 202, prompt: 'Clip 2'},
+    ],
+  };
+  const docB = {
+    version: 2,
+    prompt: 'Project B shared prompt with @image2.',
+    boxes: [
+      {id: 'c1', frames: 73, exact: true, cut: true, seed: 101, prompt: 'Clip 1'},
+      {id: 'c2', frames: 73, exact: true, cut: true, seed: 202, prompt: 'Clip 2'},
+    ],
+  };
+  const host = {
+    text: JSON.stringify(docA),
+    read() { return this.text; },
+    write(v) { this.text = v; },
+    context: () => 39,
+    connected: () => ({
+      images: [
+        {name: 'image1', title: 'Gate', preview: 'data:image/png;base64,a', file: {filename: 'g.png', subfolder: '', type: 'input'}},
+        {name: 'image2', title: 'Bridge', preview: 'data:image/png;base64,b', file: {filename: 'b.png', subfolder: '', type: 'input'}},
+      ],
+      audios: [],
+      videos: [],
+      video_audios: [],
+    }),
+    viewUrl: (f) => `/view?filename=${f.filename}`,
+    changed() {},
+    async stillControls() {
+      stillControlsCalls += 1;
+      if (failControls) throw new Error('transient controls failure');
+      return {adapter: 'pixels', label: 'H3 Image'};
+    },
+    async queue() {},
+  };
+  const editor = new TimelineEditor(host);
+
+  // 1. Simulate Studio.borrow() moving sharedRoot out of tabPanels.prompt onto Project page
+  const studioProjectSlot = document.createElement('div');
+  studioProjectSlot.append(editor.sharedRoot);
+  assert.notEqual(editor.sharedRoot.parentNode, editor.tabPanels.prompt);
+
+  let sharedMarksRenders = 0;
+  const origSharedMarksRender = editor.sharedMarks.render.bind(editor.sharedMarks);
+  editor.sharedMarks.render = (...args) => {
+    sharedMarksRenders += 1;
+    return origSharedMarksRender(...args);
+  };
+
+  for (const tab of ['box', 'takes', 'still']) {
+    editor.setTab(tab);
+    sharedMarksRenders = 0;
+    const nextPrompt = `Updated shared prompt while on ${tab} tab.`;
+    host.text = JSON.stringify({...docB, prompt: nextPrompt});
+    editor.load();
+    assert.equal(editor.sharedEl.value, nextPrompt, `borrowed sharedEl.value must sync on load() when activeTab="${tab}"`);
+    assert.ok(sharedMarksRenders >= 1, `borrowed sharedMarks.render() must run on load() when activeTab="${tab}"`);
+    // Typing in borrowed sharedEl after load() must append to the new prompt, never overwrite with stale text
+    editor.sharedEl.value += ' Extra.';
+    editor.sharedEl.fire('input');
+    assert.equal(editor.state.prompt, `${nextPrompt} Extra.`);
+  }
+
+  // 2. FrameImages.open() retries a failed stillControls() probe when returning to a dirtied Stills tab on the same clip
+  await editor.frameImages.controlsReady?.catch(() => {});
+  failControls = true;
+  stillControlsCalls = 0;
+  editor.setTab('prompt');
+  editor.select(1);
+  editor.setTab('still');
+  await editor.frameImages.controlsReady.catch(() => {});
+  assert.equal(stillControlsCalls, 1, 'initial Stills tab open triggers stillControls once');
+  assert.equal(editor.frameImages.recipeAvailable, undefined, 'failed probe leaves recipeAvailable undefined');
+  assert.equal(editor.frameImages.controlsLoading, false);
+
+  // Switch away, dirty the Stills tab via an edit on Prompt tab, then return to the same clip on Stills tab
+  failControls = false;
+  editor.setTab('prompt');
+  editor.state.boxes[1].prompt = 'Edited clip 2 prompt.';
+  editor.renderPanel();
+  assert.equal(editor._tabDirty.still, true, 'renderPanel on prompt tab must dirty still tab');
+
+  editor.setTab('still');
+  await editor.frameImages.controlsReady;
+  assert.equal(stillControlsCalls, 2, 'FrameImages.open() must retry stillControls after transient failure on dirtied Stills tab');
+  assert.equal(editor.frameImages.recipeAvailable, true, 'recovered stillControls probe must initialize recipeAvailable');
+
+  // 3. openBridgeFor() and openCutTransitionFor() must guard promptDraftsReady() before switching tabs
+  editor.setTab('prompt');
+  editor.select(0);
+  editor.bridgeDetails.open = false;
+  if (editor.cutTransitionDetails) editor.cutTransitionDetails.open = false;
+  const origDraftsReady = editor.promptDraftsReady.bind(editor);
+  editor.promptDraftsReady = () => false;
+  try {
+    editor.openBridgeFor(1);
+    assert.equal(editor.activeTab, 'prompt', 'openBridgeFor must not switch activeTab when promptDraftsReady() is false');
+    assert.equal(editor.selected, 0, 'openBridgeFor must not change selected clip when promptDraftsReady() is false');
+    assert.equal(editor.bridgeDetails.open, false, 'openBridgeFor must not open bridgeDetails when aborted');
+
+    editor.openCutTransitionFor(1);
+    assert.equal(editor.activeTab, 'prompt', 'openCutTransitionFor must not switch activeTab when promptDraftsReady() is false');
+    assert.equal(editor.selected, 0, 'openCutTransitionFor must not change selected clip when promptDraftsReady() is false');
+    if (editor.cutTransitionDetails) {
+      assert.equal(editor.cutTransitionDetails.open, false, 'openCutTransitionFor must not open cutTransitionDetails when aborted');
+    }
+  } finally {
+    editor.promptDraftsReady = origDraftsReady;
+  }
+});
+
 test('slotNumber matches regex digit extraction across edge cases', () => {
   const regexSlotNumber = (name) => Number(name.replace(/\D/g, ''));
   const samples = [

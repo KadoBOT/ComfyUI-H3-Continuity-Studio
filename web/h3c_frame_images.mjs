@@ -259,7 +259,7 @@ export class FrameImages {
     }
     this.render();
     if (!active) return;
-    if (moved||this.pendingControls) {
+    if (moved||this.pendingControls||(this.recipeAvailable===undefined&&!this.controlsLoading)) {
       this.pendingControls=false;
       this.refreshControls();
     }
