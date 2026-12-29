@@ -890,13 +890,13 @@ async def reference_result(request):
 
 
 async def image_description(request):
-    from . import image_descriptions
+    from . import image_descriptions, story_vram
     try:
         body = await _object(request)
         if body is None:
             raise ValueError('The image description request must be a JSON object.')
         return web.json_response(await image_descriptions.handle(body))
-    except (ValueError, OSError, TypeError, KeyError) as error:
+    except (ValueError, OSError, TypeError, KeyError, story_vram.TurnInterruptedError) as error:
         return web.json_response({'ok': False, 'error': str(error)}, status=400)
 
 

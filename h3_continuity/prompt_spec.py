@@ -1420,6 +1420,105 @@ def _iter_non_camera_strings(spec: dict):
         yield shot_num, f"{prefix}.scene_sound", shot.get("scene_sound") or ""
 
 
+_TOP_LEVEL_PATH_LABELS = {
+    "style": "Clip style",
+    "summary": "Summary",
+    "overall_soundscape": "Soundscape",
+    "non_diegetic_music": "Background music",
+}
+
+_SHOT_PATH_LABELS = {
+    "style": "Style",
+    "scene_sound": "Scene sound",
+    "composition.shot_size": "Shot size",
+    "composition.framing": "Composition",
+    "camera_chain.position": "Camera position",
+    "camera_chain.movement": "Camera movement",
+    "camera_chain.direction": "Camera direction",
+    "camera_chain.secondary_movement": "Secondary movement",
+    "camera_chain.secondary_direction": "Secondary direction",
+    "camera_chain.speed": "Camera speed",
+    "camera_chain.amplitude": "Camera amplitude",
+    "camera_chain.subject_followed": "Camera subject",
+    "camera_chain.focus": "Focus",
+    "camera_chain.depth_of_field": "Depth of field",
+    "subject_state.summary": "Subject / Scene",
+    "subject_state.gaze": "Gaze",
+    "subject_state.expression": "Expression",
+    "subject_state.breathing": "Breathing",
+    "subject_state.posture": "Posture",
+    "subject_state.hands": "Hands",
+    "action_chain.initial_state": "Initial state",
+    "action_chain.trigger": "Trigger",
+    "action_chain.primary_action": "Main Action",
+    "action_chain.displacement": "Displacement / momentum",
+    "action_chain.contact_or_reaction": "Contact or reaction",
+    "action_chain.final_state": "Final state",
+    "environment_feedback.physical_response": "Physical response",
+    "lighting.lighting": "Lighting",
+    "lighting.light_direction": "Light direction",
+    "lighting.colour_contrast": "Colour and contrast",
+    "lighting.reflections": "Reflections",
+    "lighting.atmosphere": "Atmosphere",
+    "lighting.materials": "Materials",
+    "continuity.continuity": "Continuity",
+    "continuity.recovery": "Recovery",
+}
+
+_SUB_DESC_PATH_RE = re.compile(r"^subject_definitions\[(\d+)\]\.description$")
+_RET_DETAIL_PATH_RE = re.compile(r"^retention_analysis\[(\d+)\]\.detail$")
+_SHOT_PATH_RE = re.compile(r"^shots\[(\d+)\]\.(.+)$")
+_EXTRA_ACT_PATH_RE = re.compile(r"^action_chain\.additional_actions\[(\d+)\]$")
+_EFF_PATH_RE = re.compile(r"^environment_feedback\.effects\[(\d+)\]\.(trigger|effect|motion|response)$")
+_DLG_PATH_RE = re.compile(r"^dialogue\[(\d+)\]\.(identity|delivery|text)$")
+
+
+def format_prompt_spec_path(path: str, spec: dict | None = None) -> str:
+    if not path or not isinstance(path, str):
+        return "Prompt"
+    if path in _TOP_LEVEL_PATH_LABELS:
+        return _TOP_LEVEL_PATH_LABELS[path]
+
+    sub_match = _SUB_DESC_PATH_RE.match(path)
+    if sub_match:
+        idx = int(sub_match.group(1))
+        defs = (spec or {}).get("subject_definitions") or ()
+        target = defs[idx].get("target") if idx < len(defs) and isinstance(defs[idx], dict) else ""
+        return f"Subjects & references · {target} description" if target else f"Subjects & references · Subject {idx + 1} description"
+
+    ret_match = _RET_DETAIL_PATH_RE.match(path)
+    if ret_match:
+        idx = int(ret_match.group(1))
+        items = (spec or {}).get("retention_analysis") or ()
+        target = items[idx].get("target") if idx < len(items) and isinstance(items[idx], dict) else ""
+        return f"Reference retention · {target} details" if target else f"Reference retention · Entry {idx + 1} details"
+
+    shot_match = _SHOT_PATH_RE.match(path)
+    if shot_match:
+        shot_num = int(shot_match.group(1)) + 1
+        rest = shot_match.group(2)
+        if rest in _SHOT_PATH_LABELS:
+            return f"Shot {shot_num} · {_SHOT_PATH_LABELS[rest]}"
+        extra_act = _EXTRA_ACT_PATH_RE.match(rest)
+        if extra_act:
+            return f"Shot {shot_num} · Action {int(extra_act.group(1)) + 2}"
+        eff_match = _EFF_PATH_RE.match(rest)
+        if eff_match:
+            eff_num = int(eff_match.group(1)) + 1
+            sub = eff_match.group(2)
+            suffix = f"Effect {eff_num}" if sub == "effect" else f"Effect {eff_num} {sub}"
+            return f"Shot {shot_num} · {suffix}"
+        dlg_match = _DLG_PATH_RE.match(rest)
+        if dlg_match:
+            dlg_num = int(dlg_match.group(1)) + 1
+            sub = dlg_match.group(2)
+            part = "speaker" if sub == "identity" else "words" if sub == "text" else "delivery"
+            return f"Shot {shot_num} · Dialogue {dlg_num} {part}"
+        return f"Shot {shot_num}"
+
+    return path
+
+
 def lint_prompt_spec(spec: dict, *, allowed_context: str = "", shared_prompt: str = "") -> list[dict]:
     norm = normalize_prompt_spec(spec)
     warnings = []
@@ -1525,6 +1624,7 @@ def lint_prompt_spec(spec: dict, *, allowed_context: str = "", shared_prompt: st
             if token in allowed_fx or (path, token) in seen_fx:
                 continue
             seen_fx.add((path, token))
+            label = format_prompt_spec_path(path, norm)
             warnings.append({
                 "code": "unsolicited_screen_fx",
                 "severity": "warning",
@@ -1532,7 +1632,7 @@ def lint_prompt_spec(spec: dict, *, allowed_context: str = "", shared_prompt: st
                 "path": path,
                 "token": token,
                 "match": matched,
-                "message": f"Unsolicited screen-FX trigger {matched!r} ({token}) at {path}; under CFG=1 this can introduce spontaneous vignette, grain, crackle, or overlays.",
+                "message": f"{label} — Avoid '{matched}' here so the render stays clean without unintended vignette, grain, or overlays.",
             })
 
     # 6. Unbound <Subject N> references
@@ -1549,13 +1649,14 @@ def lint_prompt_spec(spec: dict, *, allowed_context: str = "", shared_prompt: st
         for tag in _SUBJECT_TAG_RE.findall(text):
             if tag not in defined_subjects and (path, tag) not in seen_unbound:
                 seen_unbound.add((path, tag))
+                label = format_prompt_spec_path(path, norm)
                 warnings.append({
                     "code": "unbound_subject_ref",
                     "severity": "warning",
                     "shot": shot_num,
                     "path": path,
                     "subject": tag,
-                    "message": f"{tag} referenced at {path} is not defined in subject_definitions or shared timeline prompt.",
+                    "message": f"{label} — {tag} is not defined yet. Add it in Subjects & references or the shared timeline prompt.",
                 })
 
     # 7. Non-camera field camera leak (at most 1 warning per path; skips summary, composition, camera_chain, dialogue)
@@ -1568,13 +1669,14 @@ def lint_prompt_spec(spec: dict, *, allowed_context: str = "", shared_prompt: st
             continue
         seen_camera_leak.add(path)
         matched = m.group(0)
+        label = format_prompt_spec_path(path, norm)
         warnings.append({
             "code": "non_camera_field_camera_leak",
             "severity": "warning",
             "shot": shot_num,
             "path": path,
             "match": matched,
-            "message": f"Non-camera field {path} contains camera/framing/lens phrasing ('{matched}'); move camera, lens, and focus wording into composition or camera_chain so camera edits never contradict this field.",
+            "message": f"{label} — Move camera or lens wording ('{matched}') to Camera so camera edits stay consistent.",
         })
 
     return warnings
