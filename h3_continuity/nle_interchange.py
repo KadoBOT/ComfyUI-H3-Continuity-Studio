@@ -443,6 +443,53 @@ class _BridgeProjector:
         return pieces
 
 
+def multitrack_range_scope(
+    parsed: Any,
+    manifest: dict[str, Any],
+    active_bridges: set[str] | None,
+    in_frame: int,
+    out_frame: int,
+) -> tuple[int, set[int]]:
+    """Compute `(total_frames, box_indices)` across all multi-track placements intersecting `[in_frame, out_frame)`.
+
+    Projects every placement through `_BridgeProjector` built from rendered `active_bridges`
+    so occluded lower-track clips are included and unrendered insert bridges do not shift coordinates.
+    """
+    _, bridge_map = _manifest_entries(manifest)
+    active_brs = _active_bridges_list(parsed, active_bridges)
+    mt_inserted_events: list[dict[str, Any]] = []
+    placements = getattr(parsed, "placements", None) or {}
+    for br in active_brs:
+        bid = br["before"]
+        b_mode = br.get("mode", "insert")
+        if b_mode in ("insert", "flf2va") and bid in placements:
+            b_entry = bridge_map.get(bid)
+            b_played = _entry_played_frames(b_entry) if b_entry else 0
+            b_frames = int(br.get("frames") or b_played or 1)
+            mt_inserted_events.append({
+                "at": placements[bid]["start"],
+                "frames": b_frames,
+                "id": bid,
+            })
+    doc = tracks.document(parsed)
+    projector = _BridgeProjector(mt_inserted_events, tracks.duration_frames(doc))
+    total_frames = projector.output_end
+    if out_frame > total_frames:
+        return total_frames, set()
+    box_idx_by_id = {box.id: idx for idx, box in enumerate(getattr(parsed, "boxes", None) or ())}
+    range_boxes: set[int] = set()
+    for p in placements.values():
+        idx = box_idx_by_id.get(p["id"])
+        if idx is None:
+            continue
+        for out_s, seg_s, seg_e in projector.split_interval(p["start"], p["end"]):
+            out_e = out_s + (seg_e - seg_s)
+            if out_s < out_frame and out_e > in_frame:
+                range_boxes.add(idx)
+                break
+    return total_frames, range_boxes
+
+
 def _finite_float(val: Any, default: float = 0.0) -> float:
     if isinstance(val, (int, float)) and type(val) is not bool:
         f = float(val)

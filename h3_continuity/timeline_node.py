@@ -3340,9 +3340,9 @@ def request_export_stems(body, *, managed_owner=None, cancelled=None):
             out_frame = spec.get("out_frame")
             has_range = in_frame is not None and out_frame is not None
             waiting = []
-            if parsed.layers or has_edits:
+            if not has_range and (parsed.layers or has_edits):
                 _, waiting = stacks.substitute(
-                    folder, parsed, manifest, count, FULL_VIDEO_CRF, partial=has_range, make=False
+                    folder, parsed, manifest, count, FULL_VIDEO_CRF, partial=False, make=False
                 )
             track_mode = parsed.tracks is not None
             soundtrack = audio_tracks.marked(parsed, manifest.get('reference_audio'))
@@ -3458,6 +3458,10 @@ def request_export_interchange(body, *, managed_owner=None, cancelled=None):
         in_frame, out_frame = nle_interchange.resolve_range_bounds(
             body.get("in_frame"), body.get("out_frame")
         )
+        raw_tc = body.get("start_tc_frames")
+        if isinstance(raw_tc, bool):
+            raise ValueError("H3 Interchange: start_tc_frames must be an integer.")
+        start_tc_frames = int(raw_tc or 0)
         _check_cancelled(cancelled)
         parsed, folder, known, context = read_request(body)
         from .timeline_api.service import authorize_sequence
@@ -3479,12 +3483,18 @@ def request_export_interchange(body, *, managed_owner=None, cancelled=None):
             soundtrack = audio_tracks.marked(parsed, manifest.get('reference_audio'))
         _check_cancelled(cancelled)
         count = len(parsed.boxes)
+        active_bridge_ids = {e["box"] for e in spliced} if spliced else set()
         has_range = in_frame is not None and out_frame is not None
         range_boxes = None
         if has_range:
-            total_frames, range_boxes, _range_spliced, _range_replaced = _range_scope(
-                parsed, manifest, spliced, [], in_frame, out_frame
-            )
+            if parsed.tracks is not None:
+                total_frames, range_boxes = nle_interchange.multitrack_range_scope(
+                    parsed, manifest, active_bridge_ids, in_frame, out_frame
+                )
+            else:
+                total_frames, range_boxes, _range_spliced, _range_replaced = _range_scope(
+                    parsed, manifest, spliced, [], in_frame, out_frame
+                )
             if out_frame > total_frames:
                 return {
                     "ok": False,
@@ -3528,15 +3538,20 @@ def request_export_interchange(body, *, managed_owner=None, cancelled=None):
                 orig_to[i] if (i in stacked_indices and i < len(orig_to)) else None
                 for i in range(count)
             ]
+            sub_kwargs = {
+                "partial": has_range,
+                "make": True,
+                "take_index": take_index,
+            }
+            if has_range:
+                sub_kwargs["indices"] = stacked_indices
             manifest, sub_waiting = stacks.substitute(
                 folder,
                 stack_parsed,
                 manifest,
                 count,
                 FULL_VIDEO_CRF,
-                partial=has_range,
-                make=True,
-                take_index=take_index,
+                **sub_kwargs,
             )
             if not has_range and sub_waiting:
                 return {"ok": False, "error": " ".join(sub_waiting)}
@@ -3559,7 +3574,6 @@ def request_export_interchange(body, *, managed_owner=None, cancelled=None):
                         sc_entry[key] = sc[key]
                 soundtrack_clips.append(sc_entry)
         placed_manifest = {**manifest, "segments": store.placed(manifest, count)}
-        active_bridge_ids = {e["box"] for e in spliced} if spliced else set()
         stems_list = None
         if body.get("include_stems") and fmt == "fcpxml":
             # Validate range/media readiness before writing or pruning any audio stem files on disk
@@ -3598,7 +3612,7 @@ def request_export_interchange(body, *, managed_owner=None, cancelled=None):
             active_bridges=active_bridge_ids,
             soundtrack_clips=soundtrack_clips,
             stems=stems_list,
-            start_tc_frames=int(body.get("start_tc_frames") or 0),
+            start_tc_frames=start_tc_frames,
             media_path_mode=media_path_mode,
             in_frame=in_frame,
             out_frame=out_frame,

@@ -1025,6 +1025,137 @@ class RequestVideoBuildAndServiceForwardingTest(unittest.TestCase):
             finally:
                 delivery.export_audio_stems = orig_export_stems
 
+    def test_multitrack_request_export_interchange_includes_occluded_v1_and_ignores_unrendered_bridge(self):
+        import copy as _copy
+        doc = {
+            "version": 1,
+            "requires": ["timeline-tracks-1"],
+            "tracks": [
+                {"id": "v1", "type": "video", "name": "V1"},
+                {"id": "v2", "type": "video", "name": "V2"},
+            ],
+            "boxes": [
+                {"id": "v1_a", "track": "v1", "start": 0, "frames": 24, "cut": True, "exact": True, "prompt": "a"},
+                {"id": "v1_b", "track": "v1", "start": 24, "frames": 24, "cut": True, "exact": True, "prompt": "b"},
+                {"id": "v1_c", "track": "v1", "start": 48, "frames": 24, "cut": True, "exact": True, "prompt": "c"},
+                {"id": "v2_top", "track": "v2", "start": 24, "frames": 24, "cut": True, "exact": True, "prompt": "top"},
+            ],
+            # Unrendered insert bridge before v1_b: NOT in spliced, so it must NOT shift interchange range coordinates
+            "bridges": [{"before": "v1_b", "frames": 12, "mode": "insert"}],
+        }
+        parsed = timeline.parse(json.dumps(doc))
+        # Out-of-range v1_a has a layer; in-range occluded v1_b is frozen (index 1)
+        parsed = _copy.copy(parsed)
+        parsed.layers = {"v1_a": [{"id": "l1"}]}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            for fn in ("v1_b.mp4", "v2_top.mp4"):
+                with open(os.path.join(tmp, fn), "wb") as fh:
+                    fh.write(b"x")
+            manifest = {
+                "segments": [
+                    {"index": 1, "stem": "v1_a", "frames": 24, "context_frames": 0, "video": {"file": "v1_a.mp4", "fps": 24}, "timeline": {"box": "v1_a"}},
+                    {"index": 2, "stem": "v1_b", "frames": 24, "context_frames": 0, "video": {"file": "v1_b.mp4", "fps": 24}, "timeline": {"box": "v1_b"}},
+                    {"index": 3, "stem": "v1_c", "frames": 24, "context_frames": 0, "video": {"file": "v1_c.mp4", "fps": 24}, "timeline": {"box": "v1_c"}},
+                    {"index": 4, "stem": "v2_top", "frames": 24, "context_frames": 0, "video": {"file": "v2_top.mp4", "fps": 24}, "timeline": {"box": "v2_top"}},
+                ],
+            }
+            waiting_calls = []
+            substitute_calls = []
+            stem_calls = []
+
+            class _FakeLock:
+                def __enter__(self): return None
+                def __exit__(self, *a): return False
+
+            _load_module("h3_continuity.nle_interchange", "h3_continuity/nle_interchange.py")
+            sys.modules["h3_continuity.timeline_api"] = types.ModuleType("h3_continuity.timeline_api")
+            sys.modules["h3_continuity.timeline_api.service"] = types.SimpleNamespace(
+                authorize_sequence=lambda *a, **kw: None
+            )
+
+            def _fake_substitute(fld, p, mf, cnt, crf=16, **kw):
+                substitute_calls.append(dict(kw))
+                return mf, []
+
+            ns = {
+                "os": os,
+                "copy": _copy,
+                "rules": timeline,
+                "store": types.SimpleNamespace(
+                    load_manifest=lambda folder: _copy.deepcopy(manifest),
+                    align=lambda m, ids: False,
+                    placed=lambda m, count: list(m.get("segments", []))[:count],
+                    played_frames=_FakeStore.played_frames,
+                ),
+                "stacks": types.SimpleNamespace(
+                    TakeIndex=lambda folder, cancelled=None: None,
+                    waiting=lambda *a, **kw: (waiting_calls.append(kw.get("indices")), [])[1],
+                    substitute=_fake_substitute,
+                    # Mark occluded v1_b (index 1) as frozen so it must be discovered & substituted
+                    _box_freeze=lambda p, i: {"source_frame": 0} if i == 1 else None,
+                    _box_source_take=lambda *a, **kw: None,
+                    _box_audio_source_take=lambda *a, **kw: None,
+                    _box_patches=lambda *a, **kw: [],
+                ),
+                "FULL_VIDEO_CRF": 18,
+                "continuity": types.SimpleNamespace(sequence_read_lock=lambda folder: _FakeLock()),
+                "bridges": types.SimpleNamespace(
+                    settings=lambda *a, **kw: {},
+                    splice=lambda *a, **kw: [],
+                    spliced=lambda *a, **kw: [],
+                ),
+                "audio_tracks": types.SimpleNamespace(marked=lambda p, ref: []),
+                "_check_cancelled": lambda c: None,
+                "read_request": lambda body: (parsed, tmp, {"width": 1280, "height": 720}, 0),
+                "request_export_stems": lambda body, **kw: (
+                    stem_calls.append(dict(body)),
+                    {"ok": True, "stems": []},
+                )[1],
+                "_invalidate_disk_bytes_cache": lambda folder: None,
+                "_view": lambda name, filename, tag: {"filename": filename, "subfolder": name, "type": "output"},
+            }
+            funcs = _extract_functions("h3_continuity/timeline_node.py", ["_range_scope", "request_export_interchange"], ns)
+
+            # Range [24, 48): v2_top completely occludes v1_b on V1, and unrendered insert bridge precedes v1_b.
+            # Both v1_b (1) and v2_top (3) must be in range_boxes; out-of-range stacked v1_a (0) must NOT be substituted.
+            res = funcs["request_export_interchange"]({
+                "name": "mt_demo",
+                "format": "fcpxml",
+                "in_frame": 24,
+                "out_frame": 48,
+            })
+            self.assertTrue(res["ok"], res)
+            self.assertEqual(res["in_frame"], 24)
+            self.assertEqual(res["out_frame"], 48)
+            self.assertEqual(waiting_calls[-1], {1, 3})
+            self.assertEqual(len(substitute_calls), 1)
+            self.assertEqual(substitute_calls[0].get("indices"), {1})
+            self.assertTrue(substitute_calls[0].get("partial"))
+
+            # Unrendered insert bridge does not inflate total_frames (72, not 84)
+            oob = funcs["request_export_interchange"]({
+                "name": "mt_demo",
+                "format": "fcpxml",
+                "in_frame": 24,
+                "out_frame": 80,
+            })
+            self.assertFalse(oob["ok"])
+            self.assertIn("exceeds timeline length (72 frames)", oob["error"])
+
+            # Invalid start_tc_frames fails upfront BEFORE calling request_export_stems
+            for bad_tc in ("not-an-int", True):
+                bad = funcs["request_export_interchange"]({
+                    "name": "mt_demo",
+                    "format": "fcpxml",
+                    "include_stems": True,
+                    "start_tc_frames": bad_tc,
+                    "in_frame": 24,
+                    "out_frame": 48,
+                })
+                self.assertFalse(bad["ok"])
+            self.assertEqual(len(stem_calls), 0)
+
 
 if __name__ == "__main__":
     unittest.main()
