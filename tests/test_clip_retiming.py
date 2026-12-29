@@ -50,28 +50,38 @@ _FALLBACK_SUBMODULES = (
 )
 
 
+_SAVED_PKG_ATTRS: dict[str, object] | None = None
+_MISSING_ATTR = object()
+
+
 def _load_submodule(name: str, rel_path: str):
     if name in sys.modules:
-        return sys.modules[name]
-    spec = importlib.util.spec_from_file_location(name, ROOT / rel_path)
-    mod = importlib.util.module_from_spec(spec)
-    sys.modules[name] = mod
-    spec.loader.exec_module(mod)
+        mod = sys.modules[name]
+    else:
+        spec = importlib.util.spec_from_file_location(name, ROOT / rel_path)
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[name] = mod
+        spec.loader.exec_module(mod)
+    if name.startswith("h3_continuity.") and "h3_continuity" in sys.modules:
+        setattr(sys.modules["h3_continuity"], name.split(".", 1)[1], mod)
     return mod
 
 
 def _try_import_real_modules() -> bool:
     global timeline, audio_retime, nle_interchange, _REAL_STACKS, _REAL_STORE
     try:
+        store_mod = importlib.import_module("h3_continuity.store")
+        if not hasattr(store_mod, "validate_name"):
+            return False
+        importlib.import_module("h3_continuity.reference_assets")
         timeline = importlib.import_module("h3_continuity.timeline")
         audio_retime = importlib.import_module("h3_continuity.audio_retime")
         nle_interchange = importlib.import_module("h3_continuity.nle_interchange")
+        _REAL_STORE = store_mod
         try:
             _REAL_STACKS = importlib.import_module("h3_continuity.stacks")
-            _REAL_STORE = importlib.import_module("h3_continuity.store")
         except Exception:
             _REAL_STACKS = None
-            _REAL_STORE = None
         return True
     except Exception:
         return False
@@ -88,7 +98,7 @@ _HAS_STACKS_RUNTIME = (
 
 
 def setUpModule():
-    global timeline, audio_retime, nle_interchange, _USING_FALLBACK_STUBS, _SAVED_SYS_MODULES
+    global timeline, audio_retime, nle_interchange, _USING_FALLBACK_STUBS, _SAVED_SYS_MODULES, _SAVED_PKG_ATTRS
     if _HAS_REAL_MODULES:
         return
     touched = [
@@ -99,23 +109,38 @@ def setUpModule():
         *(name for name, _ in _FALLBACK_SUBMODULES),
     ]
     _SAVED_SYS_MODULES = {k: sys.modules.get(k) for k in touched}
+    existing_pkg = sys.modules.get("h3_continuity")
+    if existing_pkg is not None:
+        _SAVED_PKG_ATTRS = {
+            name.split(".", 1)[1]: getattr(existing_pkg, name.split(".", 1)[1], _MISSING_ATTR)
+            for name in touched
+            if name.startswith("h3_continuity.")
+        }
+    else:
+        _SAVED_PKG_ATTRS = None
     _USING_FALLBACK_STUBS = True
 
     if "h3_continuity" not in sys.modules:
         pkg = types.ModuleType("h3_continuity")
         pkg.__path__ = [str(ROOT / "h3_continuity")]
         sys.modules["h3_continuity"] = pkg
+    pkg = sys.modules["h3_continuity"]
 
-    if "h3_continuity.store" not in sys.modules:
+    existing_store = sys.modules.get("h3_continuity.store")
+    if existing_store is None or not hasattr(existing_store, "validate_name"):
         stub_store = types.ModuleType("h3_continuity.store")
         stub_store.box_of = lambda entry: ((entry.get("timeline") or {}).get("box") if isinstance(entry, dict) else None)
+        stub_store.validate_name = lambda name: name
         sys.modules["h3_continuity.store"] = stub_store
+        setattr(pkg, "store", stub_store)
 
-    if "h3_continuity.reference_assets" not in sys.modules:
+    existing_ref = sys.modules.get("h3_continuity.reference_assets")
+    if existing_ref is None or not hasattr(existing_ref, "validate"):
         stub_ref = types.ModuleType("h3_continuity.reference_assets")
         stub_ref.validate = lambda value: value
         stub_ref.native_prompt = lambda *a, **kw: ""
         sys.modules["h3_continuity.reference_assets"] = stub_ref
+        setattr(pkg, "reference_assets", stub_ref)
 
     for mod_name, rel_path in _FALLBACK_SUBMODULES:
         _load_submodule(mod_name, rel_path)
@@ -126,7 +151,7 @@ def setUpModule():
 
 
 def tearDownModule():
-    global _USING_FALLBACK_STUBS, _SAVED_SYS_MODULES
+    global _USING_FALLBACK_STUBS, _SAVED_SYS_MODULES, _SAVED_PKG_ATTRS
     if not _USING_FALLBACK_STUBS or _SAVED_SYS_MODULES is None:
         return
     for k, prev in _SAVED_SYS_MODULES.items():
@@ -134,7 +159,16 @@ def tearDownModule():
             sys.modules.pop(k, None)
         else:
             sys.modules[k] = prev
+    pkg = sys.modules.get("h3_continuity")
+    if pkg is not None and _SAVED_PKG_ATTRS is not None:
+        for attr, prev_val in _SAVED_PKG_ATTRS.items():
+            if prev_val is _MISSING_ATTR:
+                if hasattr(pkg, attr):
+                    delattr(pkg, attr)
+            else:
+                setattr(pkg, attr, prev_val)
     _SAVED_SYS_MODULES = None
+    _SAVED_PKG_ATTRS = None
     _USING_FALLBACK_STUBS = False
 
 
@@ -436,6 +470,101 @@ class ClipRetimingInterchangeTest(unittest.TestCase):
             # Slice 1 starts at frame 34 (3400/2400s), slice 2 starts at frame 10 (1000/2400s)
             self.assertEqual(lane_clips[0].attrib["start"], "3400/2400s")
             self.assertEqual(lane_clips[1].attrib["start"], "1000/2400s")
+
+    def test_range_export_slices_retimed_and_reversed_clips_in_fcpxml_and_edl(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            (folder / "seg_001.mp4").write_bytes(b"\x00\x00\x00\x18ftypmp42")
+            (folder / "seg_002.mp4").write_bytes(b"\x00\x00\x00\x18ftypmp42")
+
+            # Single-track:
+            # b1: 96 src frames @ 2.0x forward -> 48 visible frames [0, 48)
+            # b2: 96 src frames @ 2.0x reverse -> 48 visible frames [48, 96)
+            # Range export [12, 84) trims 12f off start of b1 and 12f off end of b2:
+            # - b1 surviving: timeline [0, 36), duration=36, source [24, 96) (src_start=24, src_dur=72)
+            # - b2 surviving: timeline [36, 72), duration=36, reversed source [24, 96) (src_start=24, src_dur=72 -> 96..24)
+            doc = {
+                "version": 1,
+                "requires": ["clip-edits-1"],
+                "boxes": [
+                    {"id": "b1", "frames": 96, "exact": True, "speed": 2.0, "prompt": "Fast"},
+                    {"id": "b2", "frames": 96, "exact": True, "cut": True, "speed": 2.0, "reverse": True, "prompt": "FastRev"},
+                ],
+            }
+            parsed = timeline.parse(json.dumps(doc))
+            manifest = {
+                "segments": [
+                    {"timeline": {"box": "b1"}, "played": 96, "audio_sample_rate": 48000, "video": {"file": "seg_001.mp4", "fps": 24, "width": 1280, "height": 720}},
+                    {"timeline": {"box": "b2"}, "played": 96, "audio_sample_rate": 48000, "video": {"file": "seg_002.mp4", "fps": 24, "width": 1280, "height": 720}},
+                ]
+            }
+
+            xml_text, meta = nle_interchange.build_fcpxml(
+                str(folder), "retime_range", parsed, manifest, in_frame=12, out_frame=84
+            )
+            self.assertEqual(meta["duration_frames"], 72)
+            root = ET.fromstring(xml_text.split("<!DOCTYPE fcpxml>\n", 1)[1])
+            clips = root.findall(".//spine/asset-clip")
+            self.assertEqual(len(clips), 2)
+
+            # b1: start=2400/2400s (24f), duration=3600/2400s (36f), timeMap 0s->24f, 36f->96f
+            self.assertEqual(clips[0].attrib["start"], "2400/2400s")
+            self.assertEqual(clips[0].attrib["duration"], "3600/2400s")
+            pts0 = clips[0].findall("./timeMap/timept")
+            self.assertEqual(len(pts0), 2)
+            self.assertEqual(pts0[0].attrib["value"], "2400/2400s")
+            self.assertEqual(pts0[1].attrib["time"], "3600/2400s")
+            self.assertEqual(pts0[1].attrib["value"], "9600/2400s")
+
+            # b2: start=2400/2400s (24f), duration=3600/2400s (36f), timeMap 0s->96f, 36f->24f
+            self.assertEqual(clips[1].attrib["start"], "2400/2400s")
+            self.assertEqual(clips[1].attrib["duration"], "3600/2400s")
+            pts1 = clips[1].findall("./timeMap/timept")
+            self.assertEqual(len(pts1), 2)
+            self.assertEqual(pts1[0].attrib["value"], "9600/2400s")
+            self.assertEqual(pts1[1].attrib["time"], "3600/2400s")
+            self.assertEqual(pts1[1].attrib["value"], "2400/2400s")
+
+            # EDL: verify M2 speed lines and source in/out match [24, 96) = 00:00:01:00 -> 00:00:04:00
+            edl_text, edl_meta = nle_interchange.build_edl(
+                str(folder), "retime_range", parsed, manifest, in_frame=12, out_frame=84
+            )
+            self.assertEqual(edl_meta["duration_frames"], 72)
+            self.assertIn("00:00:01:00 00:00:04:00 00:00:00:00 00:00:01:12", edl_text)
+            self.assertIn("00:00:01:00 00:00:04:00 00:00:01:12 00:00:03:00", edl_text)
+            self.assertIn("048.0", edl_text)
+            self.assertIn("-48.0", edl_text)
+
+            # Multi-track connected V2 reversed clip sliced by range [12, 36):
+            # V2 b_rev: 48 src frames reversed @ 1.0x on [0, 48) -> surviving [12, 36) plays source [12, 36) reversed (36..12)
+            doc_mt = {
+                "version": 1,
+                "requires": ["clip-edits-1", "timeline-tracks-1"],
+                "tracks": [{"id": "t1", "name": "V1", "type": "video"}, {"id": "t2", "name": "V2", "type": "video"}],
+                "boxes": [
+                    {"id": "b_v1", "track": "t1", "start": 0, "frames": 48, "exact": True, "prompt": "V1"},
+                    {"id": "b_rev", "track": "t2", "start": 0, "frames": 48, "exact": True, "reverse": True, "prompt": "V2Rev"},
+                ],
+            }
+            parsed_mt = timeline.parse(json.dumps(doc_mt))
+            manifest_mt = {
+                "segments": [
+                    {"timeline": {"box": "b_v1"}, "played": 48, "audio_sample_rate": 48000, "video": {"file": "seg_001.mp4", "fps": 24, "width": 1280, "height": 720}},
+                    {"timeline": {"box": "b_rev"}, "played": 48, "audio_sample_rate": 48000, "video": {"file": "seg_002.mp4", "fps": 24, "width": 1280, "height": 720}},
+                ]
+            }
+            xml_mt, _ = nle_interchange.build_fcpxml(
+                str(folder), "mt_retime_range", parsed_mt, manifest_mt, in_frame=12, out_frame=36
+            )
+            root_mt = ET.fromstring(xml_mt.split("<!DOCTYPE fcpxml>\n", 1)[1])
+            lane_clips = [c for c in root_mt.findall(".//asset-clip") if c.attrib.get("lane") == "1"]
+            self.assertEqual(len(lane_clips), 1)
+            self.assertEqual(lane_clips[0].attrib["start"], "1200/2400s")
+            self.assertEqual(lane_clips[0].attrib["duration"], "2400/2400s")
+            pts_mt = lane_clips[0].findall("./timeMap/timept")
+            self.assertEqual(len(pts_mt), 2)
+            self.assertEqual(pts_mt[0].attrib["value"], "3600/2400s")
+            self.assertEqual(pts_mt[1].attrib["value"], "1200/2400s")
 
 
 def _exec_defs(rel_path: str, names: tuple[str, ...], extra_globals: dict | None = None) -> dict:

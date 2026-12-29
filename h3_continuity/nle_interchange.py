@@ -321,6 +321,35 @@ def _trim_bounds(parsed: Any, idx: int, base_frames: int) -> tuple[int, int, int
     return ti, trimmed, vis, speed, reverse, pitch
 
 
+def _slice_item_source(
+    item: dict[str, Any],
+    lead_trim: int,
+    trail_trim: int,
+    new_duration: int,
+) -> tuple[int, int | None]:
+    """Compute `(source_start, source_duration)` when slicing an item by `lead_trim` / `trail_trim` timeline frames."""
+    orig_src_start = int(item.get("source_start", 0) or 0)
+    has_src_dur = "source_duration" in item
+    orig_src_dur = int(item.get("source_duration", item["duration"]) or item["duration"])
+    speed = float(item.get("speed", 1.0) or 1.0)
+    reverse = bool(item.get("reverse", False))
+    if lead_trim == 0 and trail_trim == 0:
+        return orig_src_start, (orig_src_dur if has_src_dur else None)
+    if speed == 1.0 and not reverse:
+        return orig_src_start + lead_trim, (new_duration if has_src_dur else None)
+    new_src_dur = max(1, math.floor(new_duration * speed + 0.5))
+    rel_src = math.floor(lead_trim * speed + 0.5) if speed != 1.0 else lead_trim
+    if reverse:
+        src_end = orig_src_start + orig_src_dur - rel_src
+        new_src_start = max(orig_src_start, src_end - new_src_dur)
+        new_src_dur = max(1, src_end - new_src_start)
+    else:
+        new_src_start = orig_src_start + rel_src
+        max_avail = max(1, (orig_src_start + orig_src_dur) - new_src_start)
+        new_src_dur = min(new_src_dur, max_avail)
+    return new_src_start, new_src_dur
+
+
 def _active_bridges_list(parsed: Any, active_bridges: set[str] | None) -> list[dict[str, Any]]:
     raw = getattr(parsed, "all_bridges", None)
     if raw is None:
@@ -1579,11 +1608,15 @@ def _collect_interchange_model(
                 continue
             lead_trim = lo - item_start
             trail_trim = item_end - hi
+            new_dur = hi - lo
             new_item = dict(item)
             new_item["timeline_start"] = lo - resolved_in
-            new_item["duration"] = hi - lo
+            new_item["duration"] = new_dur
             if new_item["kind"] != "gap":
-                new_item["source_start"] = item.get("source_start", 0) + lead_trim
+                new_src_start, new_src_dur = _slice_item_source(item, lead_trim, trail_trim, new_dur)
+                new_item["source_start"] = new_src_start
+                if new_src_dur is not None:
+                    new_item["source_duration"] = new_src_dur
                 if lead_trim > 0:
                     new_item["audio_offset_in"] = 0
                     new_item["audio_crossfade"] = 0
@@ -1664,10 +1697,16 @@ def _collect_interchange_model(
             hi = min(resolved_out, vc_end)
             if hi <= lo:
                 continue
+            lead_trim = lo - vc_start
+            trail_trim = vc_end - hi
+            new_dur = hi - lo
             new_vc = dict(vc)
             new_vc["timeline_start"] = lo - resolved_in
-            new_vc["duration"] = hi - lo
-            new_vc["source_start"] = vc.get("source_start", 0) + (lo - vc_start)
+            new_vc["duration"] = new_dur
+            new_src_start, new_src_dur = _slice_item_source(vc, lead_trim, trail_trim, new_dur)
+            new_vc["source_start"] = new_src_start
+            if new_src_dur is not None:
+                new_vc["source_duration"] = new_src_dur
             sliced_connected_video.append(new_vc)
 
         # 4. Project soundtrack audio clips onto [resolved_in, resolved_out)

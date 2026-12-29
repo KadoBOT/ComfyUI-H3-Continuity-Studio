@@ -95,7 +95,7 @@ import {
   extractClipAttributes,
   openPasteAttributesDialog,
   selectedBoxIndices,
-} from './h3c_bulk_inspector.mjs?v=23f8097a7e9e';
+} from './h3c_bulk_inspector.mjs?v=34206d698a82';
 
 export { MAX_TAKES, H3_MODE_LABELS, describeH3Mode };
 
