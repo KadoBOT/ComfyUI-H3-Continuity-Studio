@@ -1,0 +1,424 @@
+// Workspace & built-in prompt presets for H3 Continuity Studio.
+// Stores and applies partial canonical `prompt_spec` shot fields (style, composition,
+// camera_chain, lighting) without overwriting subject_state, action_chain, or dialogue.
+
+import {readPromptFields, writePromptField} from './h3c_prompt_fields.mjs?v=943fd306aba3';
+import {createEmptyPromptSpec, normalizePromptSpec} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
+
+export const PROMPT_PRESETS_URL = '/h3c/prompt-presets';
+
+export const PRESET_CATEGORIES = Object.freeze([
+  {value: 'look', label: 'Look'},
+  {value: 'style', label: 'Style'},
+  {value: 'lighting', label: 'Lighting'},
+  {value: 'camera', label: 'Camera'},
+]);
+
+const COMPOSITION_KEYS = ['framing_id', 'shot_size', 'framing'];
+const CAMERA_KEYS = [
+  'movement_id', 'variant_id', 'position', 'movement', 'direction', 'speed',
+  'amplitude', 'subject_followed', 'secondary_movement_id', 'secondary_variant_id',
+  'secondary_movement', 'secondary_direction', 'focus', 'depth_of_field',
+];
+const CAMERA_MOTION_RESET_KEYS = [
+  'movement_id', 'variant_id', 'movement', 'direction', 'speed', 'amplitude',
+  'secondary_movement_id', 'secondary_variant_id', 'secondary_movement', 'secondary_direction',
+];
+const LIGHTING_KEYS = [
+  'lighting', 'light_direction', 'colour_contrast', 'reflections', 'atmosphere', 'materials',
+];
+
+export const BUILTIN_PROMPT_PRESETS = Object.freeze([
+  Object.freeze({
+    id: 'builtin:warm-golden-hour',
+    title: 'Warm Golden Hour',
+    category: 'look',
+    description: 'Warm golden hour cinema look with amber key light and slow push-in.',
+    builtin: true,
+    fields: Object.freeze({
+      style: 'Live-action cinema, warm amber color grade, rich natural texture',
+      lighting: Object.freeze({
+        lighting: 'Warm golden hour key, soft bounced fill, rim highlight',
+        light_direction: 'Low warm directional backlight',
+        atmosphere: 'Soft golden haze',
+      }),
+      camera_chain: Object.freeze({
+        movement_id: 'move-push-pull',
+        movement: 'Push in',
+        speed: 'slow',
+        depth_of_field: 'Shallow depth of field',
+      }),
+    }),
+  }),
+  Object.freeze({
+    id: 'builtin:crisp-studio-product',
+    title: 'Crisp Studio Product',
+    category: 'look',
+    description: 'Clean commercial digital look with soft even studio lighting and gentle orbit.',
+    builtin: true,
+    fields: Object.freeze({
+      style: 'Modern digital',
+      composition: Object.freeze({
+        shot_size: 'Medium close-up',
+        framing: 'Centered hero composition with clean studio backdrop',
+      }),
+      lighting: Object.freeze({
+        lighting: 'Soft even key',
+        colour_contrast: 'Clean neutral contrast with crisp specular highlights',
+        reflections: 'Controlled softbox reflections',
+      }),
+      camera_chain: Object.freeze({
+        movement_id: 'move-orbit-360',
+        movement: 'Orbit',
+        speed: 'slow',
+        depth_of_field: 'Crisp focus on subject with softly separated background',
+      }),
+    }),
+  }),
+  Object.freeze({
+    id: 'builtin:handheld-documentary',
+    title: 'Handheld Documentary',
+    category: 'look',
+    description: 'Natural live-action realism with daylight lighting and organic handheld motion.',
+    builtin: true,
+    fields: Object.freeze({
+      style: 'Live-action',
+      lighting: Object.freeze({
+        lighting: 'Natural daylight',
+        colour_contrast: 'True-to-life documentary tones',
+      }),
+      camera_chain: Object.freeze({
+        movement_id: 'move-handheld',
+        movement: 'Handheld',
+        amplitude: 'small',
+        focus: 'Natural reactive focus',
+      }),
+    }),
+  }),
+  Object.freeze({
+    id: 'builtin:moody-neon-noir',
+    title: 'Moody Neon Noir',
+    category: 'lighting',
+    description: 'High-contrast nocturnal look with side key lighting and wet surface reflections.',
+    builtin: true,
+    fields: Object.freeze({
+      style: 'Neo-noir live-action cinematography, deep shadows, crisp nocturnal detail',
+      lighting: Object.freeze({
+        lighting: 'Side light',
+        colour_contrast: 'High contrast cool shadows and warm neon accents',
+        reflections: 'Glossy wet reflections',
+        atmosphere: 'Light nocturnal mist',
+      }),
+    }),
+  }),
+  Object.freeze({
+    id: 'builtin:locked-dialogue-frame',
+    title: 'Locked Dialogue Frame',
+    category: 'camera',
+    description: 'Eye-level over-the-shoulder framing with a locked-off camera and shallow focus.',
+    builtin: true,
+    fields: Object.freeze({
+      composition: Object.freeze({
+        shot_size: 'Medium close-up',
+        framing: 'Over-the-shoulder framing with balanced eyeline',
+      }),
+      camera_chain: Object.freeze({
+        movement_id: 'move-static',
+        movement: 'Static',
+        depth_of_field: 'Shallow depth of field isolating the speaker',
+      }),
+    }),
+  }),
+]);
+
+function cleanStr(value) {
+  return typeof value === 'string' ? value.trim() : '';
+}
+
+function cleanSubdict(raw, keys) {
+  if (!raw || typeof raw !== 'object') return null;
+  const out = {};
+  for (const key of keys) {
+    const val = cleanStr(raw[key]);
+    if (val) out[key] = val;
+  }
+  return Object.keys(out).length ? out : null;
+}
+
+export function normalizePresetFields(fields) {
+  if (!fields || typeof fields !== 'object') return {};
+  const out = {};
+  const style = cleanStr(fields.style);
+  if (style) out.style = style;
+  const composition = cleanSubdict(fields.composition, COMPOSITION_KEYS);
+  if (composition) out.composition = composition;
+  const camera_chain = cleanSubdict(fields.camera_chain, CAMERA_KEYS);
+  if (camera_chain) out.camera_chain = camera_chain;
+  const lighting = cleanSubdict(fields.lighting, LIGHTING_KEYS);
+  if (lighting) out.lighting = lighting;
+  return out;
+}
+
+export function presetFieldBadges(fields) {
+  const f = fields && typeof fields === 'object' ? fields : {};
+  const parts = [];
+  if (cleanStr(f.style)) parts.push('Style');
+  if (f.lighting && Object.values(f.lighting).some(v => cleanStr(v))) parts.push('Lighting');
+  if (f.camera_chain && Object.values(f.camera_chain).some(v => cleanStr(v))) parts.push('Camera');
+  if (f.composition && Object.values(f.composition).some(v => cleanStr(v))) parts.push('Framing');
+  return parts.join(' + ') || 'Look';
+}
+
+export function filterPresets(presets, {q = '', scope = 'all', category = ''} = {}) {
+  const needle = cleanStr(q).toLowerCase();
+  const cleanScope = cleanStr(scope).toLowerCase() || 'all';
+  const cleanCat = cleanStr(category).toLowerCase();
+  return (presets ?? []).filter(preset => {
+    if (!preset || typeof preset !== 'object') return false;
+    const isBuiltin = Boolean(preset.builtin);
+    if (cleanScope === 'workspace' && isBuiltin) return false;
+    if (cleanScope === 'builtin' && !isBuiltin) return false;
+    if (cleanCat && String(preset.category || 'look').toLowerCase() !== cleanCat) return false;
+    if (!needle) return true;
+    const f = preset.fields ?? {};
+    const parts = [
+      preset.title ?? '',
+      preset.category ?? '',
+      preset.description ?? '',
+      presetFieldBadges(f),
+      f.style ?? '',
+      ...Object.values(f.composition ?? {}),
+      ...Object.values(f.camera_chain ?? {}),
+      ...Object.values(f.lighting ?? {}),
+    ];
+    return parts.join(' ').toLowerCase().includes(needle);
+  });
+}
+
+export function extractPresetFieldsFromClip(video, {shotIndex = 0, tags = [], include = null} = {}) {
+  const allow = include ? new Set(include) : null;
+  const want = group => !allow || allow.has(group);
+  const raw = {};
+  if (video?.prompt_spec && typeof video.prompt_spec === 'object') {
+    const spec = normalizePromptSpec(video.prompt_spec);
+    const shot = spec.shots[shotIndex] ?? spec.shots[0];
+    if (shot) {
+      if (want('style')) {
+        const styleVal = cleanStr(shot.style) || cleanStr(spec.style);
+        if (styleVal) raw.style = styleVal;
+      }
+      if (want('composition')) raw.composition = shot.composition;
+      if (want('camera_chain')) raw.camera_chain = shot.camera_chain;
+      if (want('lighting')) raw.lighting = shot.lighting;
+    }
+    return normalizePresetFields(raw);
+  }
+  const source = String(video?.prompt ?? '');
+  if (!source.trim()) return {};
+  const parsed = readPromptFields(source, {tags});
+  const shotNum = shotIndex + 1;
+  const cues = parsed.sections
+    .filter(s => s.key === 'detailed_description' || s.key === 'integrated_multimodal_description')
+    .flatMap(s => s.entries)
+    .filter(e => e.kind === 'cue' && (e.shot === shotNum || (shotNum === 1 && !e.shot)));
+  const getCue = key => cleanStr(cues.find(e => e.value?.key === key)?.value?.text);
+  if (want('style')) {
+    const s = getCue('style');
+    if (s) raw.style = s;
+  }
+  if (want('composition')) {
+    raw.composition = {
+      shot_size: getCue('shot_size'),
+      framing: getCue('composition'),
+    };
+  }
+  if (want('camera_chain')) {
+    raw.camera_chain = {
+      position: getCue('camera_position'),
+      movement: getCue('camera_movement'),
+      direction: getCue('camera_direction'),
+      speed: getCue('camera_speed').toLowerCase(),
+      amplitude: getCue('camera_amplitude').toLowerCase(),
+      subject_followed: getCue('camera_subject'),
+      focus: getCue('focus'),
+      depth_of_field: getCue('depth_of_field'),
+    };
+  }
+  if (want('lighting')) {
+    raw.lighting = {
+      lighting: getCue('lighting'),
+      light_direction: getCue('light_direction'),
+      colour_contrast: getCue('colour_contrast'),
+      reflections: getCue('reflections'),
+      atmosphere: getCue('atmosphere'),
+      materials: getCue('materials'),
+    };
+  }
+  return normalizePresetFields(raw);
+}
+
+// Merge ONLY the look keys defined in `preset.fields` into `spec.shots[shotIndex]`.
+// Never overwrites subject_state, action_chain, or dialogue.
+export function applyPresetToSpec(spec, preset, {shotIndex = 0} = {}) {
+  const base = spec && typeof spec === 'object' ? normalizePromptSpec(spec) : createEmptyPromptSpec();
+  const fields = preset?.fields && typeof preset.fields === 'object' ? preset.fields : {};
+  const idx = Math.max(0, Math.min(shotIndex, base.shots.length - 1));
+  const shot = base.shots[idx];
+  if (!shot) return base;
+
+  if (typeof fields.style === 'string' && fields.style.trim()) {
+    const nextStyle = fields.style.trim();
+    shot.style = nextStyle;
+    base.style = base.shots.length <= 1 ? nextStyle : '';
+  }
+  if (fields.composition && typeof fields.composition === 'object') {
+    const overridesFraming = Boolean(cleanStr(fields.composition.shot_size) || cleanStr(fields.composition.framing));
+    if (overridesFraming && !cleanStr(fields.composition.framing_id)) {
+      shot.composition.framing_id = '';
+    }
+    for (const key of COMPOSITION_KEYS) {
+      const val = cleanStr(fields.composition[key]);
+      if (val) shot.composition[key] = val;
+    }
+  }
+  if (fields.camera_chain && typeof fields.camera_chain === 'object') {
+    const overridesPrimaryMotion = Boolean(
+      cleanStr(fields.camera_chain.movement) || cleanStr(fields.camera_chain.movement_id),
+    );
+    if (overridesPrimaryMotion) {
+      for (const key of CAMERA_MOTION_RESET_KEYS) {
+        shot.camera_chain[key] = '';
+      }
+    }
+    for (const key of CAMERA_KEYS) {
+      const val = cleanStr(fields.camera_chain[key]);
+      if (val) shot.camera_chain[key] = val;
+    }
+  }
+  if (fields.lighting && typeof fields.lighting === 'object') {
+    for (const key of LIGHTING_KEYS) {
+      const val = cleanStr(fields.lighting[key]);
+      if (val) shot.lighting[key] = val;
+    }
+  }
+  return normalizePromptSpec(base);
+}
+
+const LEGACY_CUE_MAP = [
+  ['style', f => cleanStr(f.style)],
+  ['shot_size', f => cleanStr(f.composition?.shot_size)],
+  ['composition', f => cleanStr(f.composition?.framing)],
+  ['camera_position', f => cleanStr(f.camera_chain?.position)],
+  ['camera_movement', f => cleanStr(f.camera_chain?.movement)],
+  ['camera_direction', f => cleanStr(f.camera_chain?.direction)],
+  ['camera_speed', f => {
+    const s = cleanStr(f.camera_chain?.speed);
+    return s ? s[0].toUpperCase() + s.slice(1).toLowerCase() : '';
+  }],
+  ['camera_amplitude', f => {
+    const a = cleanStr(f.camera_chain?.amplitude);
+    return a ? a[0].toUpperCase() + a.slice(1).toLowerCase() : '';
+  }],
+  ['camera_subject', f => cleanStr(f.camera_chain?.subject_followed)],
+  ['focus', f => cleanStr(f.camera_chain?.focus)],
+  ['depth_of_field', f => cleanStr(f.camera_chain?.depth_of_field)],
+  ['lighting', f => cleanStr(f.lighting?.lighting)],
+  ['light_direction', f => cleanStr(f.lighting?.light_direction)],
+  ['colour_contrast', f => cleanStr(f.lighting?.colour_contrast)],
+  ['reflections', f => cleanStr(f.lighting?.reflections)],
+  ['atmosphere', f => cleanStr(f.lighting?.atmosphere)],
+  ['materials', f => cleanStr(f.lighting?.materials)],
+];
+
+// Non-destructively update only the cues defined in `preset.fields` on a legacy raw text prompt.
+// Leaves narrative prose, action cues, and dialogue lines untouched.
+export function applyPresetToLegacyPrompt(rawPrompt, preset, {shot = 1, tags = []} = {}) {
+  const fields = preset?.fields && typeof preset.fields === 'object' ? preset.fields : {};
+  let next = String(rawPrompt ?? '');
+  for (const [cueKey, getter] of LEGACY_CUE_MAP) {
+    const text = getter(fields);
+    if (!text) continue;
+    const parsed = readPromptFields(next, {tags});
+    const visual = parsed.sections.some(s => s.key === 'detailed_description')
+      || (parsed.sections.some(s => ['subject_definitions', 'summary', 'retention_analysis'].includes(s.key))
+        && !parsed.sections.some(s => s.key === 'integrated_multimodal_description'))
+      ? 'detailed_description' : 'integrated_multimodal_description';
+    const shotEntries = parsed.sections.filter(s => s.key === visual).flatMap(s => s.entries);
+    const existing = shotEntries.find(e => e.kind === 'cue' && e.shot === shot && e.value?.key === cueKey) ?? null;
+    next = writePromptField(next, {
+      expectedSource: next,
+      section: visual,
+      kind: 'cue',
+      shot,
+      entry: existing,
+      value: {key: cueKey, text, index: null},
+    }, {tags});
+  }
+  return next;
+}
+
+async function parseJsonSafe(response) {
+  try {
+    return await response.json();
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchPromptPresets(fetchImpl, {q = '', category = '', scope = 'all'} = {}) {
+  if (typeof fetchImpl !== 'function') {
+    return {
+      ok: true,
+      presets: filterPresets(BUILTIN_PROMPT_PRESETS.map(p => structuredClone(p)), {q, category, scope}),
+      offline: true,
+    };
+  }
+  const params = new URLSearchParams();
+  if (q) params.set('q', q);
+  if (category) params.set('category', category);
+  if (scope && scope !== 'all') params.set('scope', scope);
+  const url = params.toString() ? `${PROMPT_PRESETS_URL}?${params}` : PROMPT_PRESETS_URL;
+  const response = await fetchImpl(url, {method: 'GET'});
+  const data = await parseJsonSafe(response);
+  if (!response.ok || data?.ok === false) {
+    throw new Error(data?.error || 'Could not load prompt presets.');
+  }
+  return data;
+}
+
+export async function savePromptPreset(fetchImpl, payload) {
+  if (typeof fetchImpl !== 'function') {
+    throw new Error('Saving workspace presets requires a live Studio backend.');
+  }
+  const hasId = typeof payload?.id === 'string' && payload.id.trim().length > 0;
+  const url = hasId ? `${PROMPT_PRESETS_URL}/${encodeURIComponent(payload.id.trim())}` : PROMPT_PRESETS_URL;
+  const response = await fetchImpl(url, {
+    method: hasId ? 'PUT' : 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({
+      title: payload.title,
+      category: payload.category || 'look',
+      description: payload.description || '',
+      fields: payload.fields,
+    }),
+  });
+  const data = await parseJsonSafe(response);
+  if (!response.ok || data?.ok === false) {
+    throw new Error(data?.error || 'Could not save prompt preset.');
+  }
+  return data;
+}
+
+export async function deletePromptPreset(fetchImpl, presetId) {
+  if (typeof fetchImpl !== 'function') {
+    throw new Error('Deleting workspace presets requires a live Studio backend.');
+  }
+  const response = await fetchImpl(`${PROMPT_PRESETS_URL}/${encodeURIComponent(String(presetId))}`, {
+    method: 'DELETE',
+  });
+  const data = await parseJsonSafe(response);
+  if (!response.ok || data?.ok === false) {
+    throw new Error(data?.error || 'Could not delete prompt preset.');
+  }
+  return data;
+}

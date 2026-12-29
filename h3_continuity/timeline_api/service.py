@@ -567,7 +567,10 @@ class TimelineAPI:
             }
 
         if kind == "stems":
-            stem_fields = ("stem_format", "audio_routing", "generated_gain_db", "soundtrack_gain_db", "audio_clip_protection")
+            stem_fields = (
+                "stem_format", "audio_routing", "generated_gain_db", "soundtrack_gain_db",
+                "audio_clip_protection", "loudness_preset", "loudness_target_lufs",
+            )
             req = {**native, **{k: body[k] for k in stem_fields if k in body and body[k] is not None}}
             res = timeline_node.request_export_stems(req)
             if not res.get("ok"):
@@ -582,7 +585,7 @@ class TimelineAPI:
                         project, export_job, desc, expected_frames=0, kind=f"audio_stem_{item['role']}"
                     ),
                 })
-            return {
+            stem_out = {
                 "api_version": 1,
                 "project_id": project_id,
                 "revision": project["revision"],
@@ -591,12 +594,16 @@ class TimelineAPI:
                 "audio_routing": res["audio_routing"],
                 "stems": stem_artifacts,
             }
+            if res.get("loudness"):
+                stem_out["loudness"] = res["loudness"]
+            return stem_out
 
         # kind == "video"
         video_fields = (
             "quality", "profile", "container", "video_codec", "crf", "video_bitrate",
             "audio_format", "audio_bitrate", "audio_routing", "generated_gain_db",
-            "soundtrack_gain_db", "audio_clip_protection", "export_stems", "stem_format",
+            "soundtrack_gain_db", "audio_clip_protection", "loudness_preset",
+            "loudness_target_lufs", "export_stems", "stem_format",
             "export_subtitles", "subtitle_format", "subtitle_source",
             "subtitle_include_speakers", "burn_in_captions",
             "in_frame", "out_frame",
@@ -722,7 +729,7 @@ class TimelineAPI:
                     project, export_job, sub_desc, expected_frames=0, kind=f"subtitles_{item['format']}"
                 ),
             })
-        return {
+        video_out = {
             "api_version": 1,
             "project_id": project_id,
             "revision": project["revision"],
@@ -732,6 +739,9 @@ class TimelineAPI:
             "stems": stem_artifacts,
             "subtitles": subtitle_artifacts,
         }
+        if rec.get("loudness"):
+            video_out["loudness"] = rec["loudness"]
+        return video_out
 
 # static-configuration-interop-v1
 
