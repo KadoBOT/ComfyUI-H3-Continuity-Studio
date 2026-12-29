@@ -1340,8 +1340,9 @@ def _load_loop_target_image(folder, parsed, manifest, loop_info, images, loaded,
         freeze = loop_info["freeze"]
         patches_at_start = loop_info["patches_at_start"]
         has_layers = bool(loop_info["has_layers"])
+        is_retimed = stacks._is_retimed(parsed, first_idx)
         img = None
-        if trim_in == 0 and freeze is None and not patches_at_start and not has_layers:
+        if trim_in == 0 and freeze is None and not patches_at_start and not has_layers and not is_retimed:
             ctx = int(base_entry.get("context_frames") or 0)
             if ctx == 0:
                 img = store.load_first_guide_frame(base_dir, base_entry)
@@ -1356,7 +1357,7 @@ def _load_loop_target_image(folder, parsed, manifest, loop_info, images, loaded,
         elif freeze is not None and not patches_at_start and not has_layers:
             source_frame = int(freeze.get("source_frame") or 0)
             img = _read_video_frame_srgb(base_dir, base_entry, source_frame)
-        elif trim_in > 0 and not patches_at_start and not has_layers:
+        elif trim_in > 0 and not patches_at_start and not has_layers and not is_retimed:
             ctx = int(base_entry.get("context_frames") or 0)
             mem = store.load_memory_frames(base_dir, base_entry, [ctx + trim_in])
             if mem is not None and mem.shape[0] > 0:
@@ -1368,7 +1369,12 @@ def _load_loop_target_image(folder, parsed, manifest, loop_info, images, loaded,
             if stack_entry is not None:
                 img = _read_video_frame_srgb(folder, stack_entry, 0)
             if img is None:
-                img = _read_video_frame_srgb(base_dir, base_entry, trim_in)
+                if stacks._box_reverse(parsed, first_idx) and freeze is None:
+                    _, trim_end, _ = stacks._box_trim(parsed, first_idx)
+                    fallback_frame = max(trim_in, trim_end - 1)
+                else:
+                    fallback_frame = trim_in
+                img = _read_video_frame_srgb(base_dir, base_entry, fallback_frame)
         if img is None:
             raise ValueError(f"H3 Timeline: could not read box {first_idx + 1}'s opening frame for Loop to start")
         return img[:1, ..., :3].float().cpu()

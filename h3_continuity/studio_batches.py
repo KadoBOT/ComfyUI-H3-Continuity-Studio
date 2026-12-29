@@ -572,7 +572,8 @@ def _max_frames(state: dict[str, Any]) -> int:
 
 def _visible_length_raw(box: dict[str, Any]) -> int:
     freeze = box.get("freeze")
-    if isinstance(freeze, dict) and _is_int(freeze.get("frames")):
+    is_freeze = isinstance(freeze, dict) and _is_int(freeze.get("frames"))
+    if is_freeze:
         rendered = freeze["frames"]
     else:
         raw_frames = box.get("frames")
@@ -581,7 +582,15 @@ def _visible_length_raw(box: dict[str, Any]) -> int:
     t_in = trim_in if _is_int(trim_in) and trim_in > 0 else 0
     trim_out = box.get("trim_out")
     t_out = min(rendered, trim_out) if _is_int(trim_out) else rendered
-    return max(0, t_out - t_in)
+    trimmed = max(0, t_out - t_in)
+    if is_freeze or trimmed <= 0:
+        return trimmed
+    speed = box.get("speed")
+    if _is_finite_number(speed) and rules.MIN_CLIP_SPEED <= float(speed) <= rules.MAX_CLIP_SPEED:
+        spd = float(speed)
+        if abs(spd - rules.DEFAULT_CLIP_SPEED) > 1e-6:
+            return rules.retimed_frames(trimmed, spd)
+    return trimmed
 
 
 def _tracks_previous_index(state: dict[str, Any], index: int, *, adjacent: bool = True) -> int | None:
@@ -693,6 +702,13 @@ def _has_renderable_clip_edits(state: dict[str, Any], index: int) -> bool:
     audio_source_take = box.get("audio_source_take")
     if isinstance(audio_source_take, str) and audio_source_take.strip():
         return True
+    speed = box.get("speed")
+    if _is_finite_number(speed) and abs(float(speed) - rules.DEFAULT_CLIP_SPEED) > 1e-6:
+        return True
+    if box.get("reverse") is True:
+        return True
+    if box.get("audio_pitch_preserve") is False:
+        return True
     rendered = _rendered_frames(state, index)
     trim_in = box.get("trim_in")
     trim_out = box.get("trim_out")
@@ -792,11 +808,24 @@ def _commit_clip_edits_for_render(state: dict[str, Any], index: int, context: in
     trim_out = box.get("trim_out")
     t_in = trim_in if _is_int(trim_in) and trim_in > 0 else 0
     t_out = min(rendered, trim_out) if _is_int(trim_out) else rendered
-    visible = max(1, t_out - t_in)
+    trimmed = max(1, t_out - t_in)
+    is_freeze = bool(box.get("freeze"))
+    raw_speed = box.get("speed")
+    speed = (
+        float(raw_speed)
+        if (not is_freeze and _is_finite_number(raw_speed) and rules.MIN_CLIP_SPEED <= float(raw_speed) <= rules.MAX_CLIP_SPEED)
+        else rules.DEFAULT_CLIP_SPEED
+    )
+    is_retimed = (not is_freeze) and (
+        abs(speed - rules.DEFAULT_CLIP_SPEED) > 1e-6
+        or box.get("reverse") is True
+        or box.get("audio_pitch_preserve") is False
+    )
+    visible = max(1, trimmed if is_freeze else rules.retimed_frames(trimmed, speed))
     fresh = _is_fresh(state, index)
     most = _max_frames(state)
     was_imported = box.get("imported") is True
-    was_trimmed = t_in > 0 or t_out < rendered or bool(box.get("freeze"))
+    was_trimmed = t_in > 0 or t_out < rendered or is_freeze or is_retimed
     following = _tracks_following_index(state, index)
     has_continuing_follower = following is not None and not _is_fresh(state, following)
 
@@ -816,7 +845,19 @@ def _commit_clip_edits_for_render(state: dict[str, Any], index: int, context: in
         box.pop("exact", None)
 
     box["frames"] = next_frames
-    for key in ("trim_in", "trim_out", "source_take", "audio_source_take", "source_box", "freeze", "imported", "import_name"):
+    for key in (
+        "trim_in",
+        "trim_out",
+        "source_take",
+        "audio_source_take",
+        "source_box",
+        "freeze",
+        "imported",
+        "import_name",
+        "speed",
+        "reverse",
+        "audio_pitch_preserve",
+    ):
         box.pop(key, None)
     if was_trimmed or next_frames != rendered:
         _rebase_after_length_change(box, t_in, next_frames, fresh)
@@ -928,7 +969,19 @@ def prepare_batch_step(
                 set_fields["exact"] = box["exact"]
             else:
                 delete_fields.append("exact")
-            for key in ("trim_in", "trim_out", "source_take", "audio_source_take", "source_box", "freeze", "imported", "import_name"):
+            for key in (
+                "trim_in",
+                "trim_out",
+                "source_take",
+                "audio_source_take",
+                "source_box",
+                "freeze",
+                "imported",
+                "import_name",
+                "speed",
+                "reverse",
+                "audio_pitch_preserve",
+            ):
                 delete_fields.append(key)
             for key in ("patches", "previews", "plate_changes"):
                 if key in before_box and box.get(key) != before_box.get(key):

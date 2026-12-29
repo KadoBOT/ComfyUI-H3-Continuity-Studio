@@ -1682,3 +1682,51 @@ class TimelineEditTest(unittest.TestCase):
             ],
         )
         self.assertEqual(res2['revision']['project'], 3)
+
+    def test_retime_box_and_split_box_reconcile_overlap_switches_and_upsert_box_syncs_requires(self):
+        self.doc['timeline'] = {
+            'version': 1,
+            'requires': ['timeline-tracks-1', 'clip-edits-1'],
+            'tracks': [
+                {'id': 'v1', 'type': 'video', 'name': 'V1'},
+                {'id': 'v2', 'type': 'video', 'name': 'V2'},
+            ],
+            'boxes': [
+                {'id': 'b1', 'track': 'v1', 'start': 0, 'frames': 48, 'exact': True, 'seed': 1, 'prompt': 'A', 'speed': 0.5},
+                {'id': 'b2', 'track': 'v2', 'start': 40, 'frames': 48, 'exact': True, 'cut': True, 'seed': 2, 'prompt': 'B'},
+            ],
+            'overlap_switches': [
+                {'id': 'sw1', 'from': 'b1', 'to': 'b2', 'at': 60, 'fade': 8, 'sound': 'screen'},
+            ],
+        }
+        # Speeding b1 up from 0.5x (96f) to 1.0x (48f) shrinks overlap [40, 96) -> [40, 48); sw1 must clamp!
+        res = self.tools.h3_timeline_edit(
+            self.target,
+            copy.deepcopy(self.rev),
+            [TimelineOperation(op='retime_box', box_id='b1', speed=1.0)],
+        )
+        saved = json.loads(res['document_json'])
+        sw = saved['timeline']['overlap_switches'][0]
+        self.assertGreater(sw['at'], 40)
+        self.assertLess(sw['at'], 48)
+        self.assertGreaterEqual(sw['at'] - sw['fade'] // 2, 40)
+        self.assertLessEqual(sw['at'] + (sw['fade'] + 1) // 2, 48)
+
+        # Speeding b1 up to 2.0x (24f) eliminates overlap with b2 [40, 88); sw1 must be pruned!
+        res2 = self.tools.h3_timeline_edit(
+            self.target,
+            {'project': 2, 'snapshot': 1},
+            [TimelineOperation(op='retime_box', box_id='b1', speed=2.0)],
+        )
+        saved2 = json.loads(res2['document_json'])
+        self.assertEqual(saved2['timeline']['overlap_switches'], [])
+
+        # Resetting retiming via upsert_box strips clip-edits-1 from requires when no edits remain
+        res3 = self.tools.h3_timeline_edit(
+            self.target,
+            {'project': 3, 'snapshot': 1},
+            [TimelineOperation(op='upsert_box', box={'id': 'b1', 'speed': 1.0})],
+        )
+        saved3 = json.loads(res3['document_json'])
+        self.assertNotIn('clip-edits-1', saved3['timeline'].get('requires', []))
+

@@ -976,6 +976,7 @@ def _collect_interchange_model(
                 rel_src = math.floor(left_trim * speed + 0.5) if speed != 1.0 else left_trim
                 src_end = ba["trim_in"] + ba["source_duration"] - rel_src
                 src_start = max(ba["trim_in"], src_end - src_dur)
+                src_dur = max(1, src_end - src_start)
             else:
                 src_start = ba["trim_in"] + (math.floor(left_trim * speed + 0.5) if speed != 1.0 else left_trim)
             item = {
@@ -1169,6 +1170,7 @@ def _collect_interchange_model(
                     rel_src = math.floor(seg_rel * speed + 0.5) if speed != 1.0 else seg_rel
                     src_end = ba["trim_in"] + ba["source_duration"] - rel_src
                     src_start = max(ba["trim_in"], src_end - src_dur)
+                    src_dur = max(1, src_end - src_start)
                 else:
                     src_start = ba["trim_in"] + (math.floor(seg_rel * speed + 0.5) if speed != 1.0 else seg_rel)
                 raw_primary.append({
@@ -1303,6 +1305,7 @@ def _collect_interchange_model(
                     rel_src = math.floor(seg_rel * speed + 0.5) if speed != 1.0 else seg_rel
                     src_end = ba["trim_in"] + ba["source_duration"] - rel_src
                     src_start = max(ba["trim_in"], src_end - src_dur)
+                    src_dur = max(1, src_end - src_start)
                 else:
                     src_start = ba["trim_in"] + (math.floor(seg_rel * speed + 0.5) if speed != 1.0 else seg_rel)
                 connected_video.append({

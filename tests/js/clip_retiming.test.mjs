@@ -174,7 +174,7 @@ test('item 6: timelineOffsetToSourceFrame, locateClipAtFrame, splitClipAt, trimC
       { id: 'b1', frames: 48, exact: true, reverse: true, source_take: 'T1', prompt: 'Rev' },
     ],
   }));
-  model.branchFromFrame(brState, 0, 20, { activeTakeCreated: 'T1' });
+  model.branchFromFrame(brState, 0, 20, 39, { activeTakeCreated: 'T1' });
   assert.equal(brState.boxes[0].trim_in, 20);
   assert.equal(brState.boxes[0].trim_out, undefined);
 
@@ -185,7 +185,7 @@ test('item 6: timelineOffsetToSourceFrame, locateClipAtFrame, splitClipAt, trimC
       { id: 'b1', frames: 48, exact: true, speed: 0.5, reverse: true, source_take: 'T1', prompt: 'Slow rev' },
     ],
   }));
-  model.insertFreezeFrame(frState, 0, 20, 24, 'T1');
+  model.insertFreezeFrame(frState, 0, 20, 'T1', 24);
   assert.equal(frState.boxes.length, 3);
   assert.equal(frState.boxes[0].trim_in, 20);
   assert.equal(frState.boxes[1].freeze.source_frame, 20);
@@ -243,4 +243,111 @@ test('item 13: bridgeBadges reports edited badge for retimed clip', () => {
   const badges = bridgeBadges(state, 1, { id: 'b2', bridge: { status: 'missing' } }, { before: 'b2', frames: 12 });
   assert.ok(badges.some((b) => b.kind === 'edited'));
 });
+
+test('round 2: branchFromFrame reversed bounds reject tOut and accept tIn without 0-frame clip', () => {
+  const base = {
+    version: 1,
+    requires: ['clip-edits-1'],
+    boxes: [{ id: 'b1', frames: 100, exact: true, reverse: true, source_take: 'T1', prompt: 'Rev' }],
+  };
+  const sStart = model.parseState(JSON.stringify(base));
+  assert.throws(() => model.branchFromFrame(sStart, 0, 100, 39, { activeTakeCreated: 'T1' }));
+
+  const sEnd = model.parseState(JSON.stringify(base));
+  const res = model.branchFromFrame(sEnd, 0, 0, 39, { activeTakeCreated: 'T1' });
+  assert.equal(res.branchIndex, 1);
+  assert.equal(sEnd.boxes[0].trim_in, undefined);
+  assert.equal(sEnd.boxes[0].trim_out, undefined);
+  assert.equal(model.visibleFrames(sEnd, 0), 100);
+});
+
+test('round 2: splitClipAt in tracks mode resolves 1-frame superadditive overlap on 0.75x midpoint split', () => {
+  const state = model.parseState(JSON.stringify({
+    version: 1,
+    requires: ['clip-edits-1', 'timeline-tracks-1'],
+    tracks: [{ id: 'v1', type: 'video', name: 'V1' }],
+    boxes: [
+      { id: 'b1', track: 'v1', start: 0, frames: 124, exact: true, speed: 0.75, source_take: 'T1', prompt: 'Slow' },
+      { id: 'b2', track: 'v1', start: 165, frames: 48, exact: true, cut: true, prompt: 'Next' },
+    ],
+  }));
+  // Midpoint 62f splits 124f -> 62f + 62f -> 83f + 83f = 166f visible (1f superadditive)
+  model.splitClipAt(state, 0, 62, 'T1');
+  const b0End = state.boxes[0].start + model.visibleFrames(state, 0);
+  const b1End = state.boxes[1].start + model.visibleFrames(state, 1);
+  assert.equal(state.boxes[1].start, b0End);
+  assert.ok(state.boxes[2].start >= b1End, `expected b2.start (${state.boxes[2].start}) >= b1End (${b1End})`);
+});
+
+test('round 2: classifyRangeSelection and promotePatchToClip respect speed and reverse', () => {
+  const state = model.parseState(JSON.stringify({
+    version: 1,
+    requires: ['clip-edits-1', 'timeline-tracks-1'],
+    tracks: [{ id: 'v1', type: 'video', name: 'V1' }],
+    boxes: [
+      {
+        id: 'b1',
+        track: 'v1',
+        start: 0,
+        frames: 100,
+        exact: true,
+        speed: 0.5,
+        reverse: true,
+        source_take: 'T1',
+        prompt: 'Slow rev',
+        patches: [{ id: 'p1', kind: 'ai_chunk', in_frame: 20, out_frame: 40, source_take: 'TP1' }],
+      },
+    ],
+  }));
+  // Timeline [0, 40) on 0.5x reversed [0, 100) maps to source [80, 100)
+  const cls = model.classifyRangeSelection(state, 0, 40);
+  assert.equal(cls.kind, 'clip');
+  assert.equal(cls.localIn, 80);
+  assert.equal(cls.localOut, 100);
+
+  // Promoting [20, 40) on reversed 0.5x clip puts [40, 100) first (120f), [20, 40) middle (40f), [0, 20) last (40f)
+  const promoted = model.promotePatchToClip(state, 0, 'p1', 'T1', 'TP1');
+  assert.equal(promoted.indices.length, 3);
+  assert.equal(state.boxes[0].trim_in, 40);
+  assert.equal(state.boxes[0].trim_out, undefined);
+  assert.equal(state.boxes[0].start, 0);
+  assert.equal(state.boxes[1].trim_in, 20);
+  assert.equal(state.boxes[1].trim_out, 40);
+  assert.equal(state.boxes[1].start, 120);
+  assert.equal(state.boxes[2].trim_in, undefined);
+  assert.equal(state.boxes[2].trim_out, 20);
+  assert.equal(state.boxes[2].start, 160);
+});
+
+test('round 2: SequencePlayer playlist key changes on 1x reverse toggle and isLoopTrimActive skips reversed closing clip', () => {
+  const fwdState = model.parseState(JSON.stringify({
+    version: 1,
+    requires: ['clip-edits-1'],
+    boxes: [
+      { id: 'b1', frames: 48, exact: true, prompt: 'A' },
+      { id: 'b2', frames: 48, exact: true, cut: true, loop_to_start: true, prompt: 'B' },
+    ],
+  }));
+  const revState = model.parseState(JSON.stringify({
+    version: 1,
+    requires: ['clip-edits-1'],
+    boxes: [
+      { id: 'b1', frames: 48, exact: true, reverse: true, prompt: 'A' },
+      { id: 'b2', frames: 48, exact: true, cut: true, loop_to_start: true, reverse: true, prompt: 'B' },
+    ],
+  }));
+  assert.equal(model.isLoopTrimActive(fwdState), true);
+  assert.equal(model.isLoopTrimActive(revState), false);
+
+  const status = {
+    boxes: [
+      { id: 'b1', has_video: true, frames: 48, video: { filename: 'seg_001.mp4', type: 'output' } },
+      { id: 'b2', has_video: true, frames: 48, video: { filename: 'seg_002.mp4', type: 'output' } },
+    ],
+  };
+  const plFwd = buildSequencePlaylist(fwdState, status, (f) => `/view/${f?.filename ?? f}`);
+  const plRev = buildSequencePlaylist(revState, status, (f) => `/view/${f?.filename ?? f}`);
+  assert.notEqual(plFwd.key, plRev.key);
+});
+
 

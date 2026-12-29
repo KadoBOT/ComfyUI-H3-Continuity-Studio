@@ -5,9 +5,9 @@ import {reconcileSceneAnchors} from './h3c_still_scene.mjs?v=0906bb5de9d7';
 // decide how a box runs. Mirrors h3_continuity/timeline.py.
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=e208a8947e2d';
 import {imageDescriptionPrompt, imageDescriptionSource} from './h3c_image_descriptions.mjs?v=5f858b2b6a5a';
-import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=154145195084';
+import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=395eb87cec7f';
 import {AUDIO_WINDOWS_FEATURE, THROUGH_BRIDGES_FEATURE, pruneWindows, resolveWindows, splitWindows, audioSourceLocked, sourceOrigin} from './h3c_audio_windows.mjs?v=43b18ba14a92';
-import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=154145195084';
+import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=395eb87cec7f';
 import {FEATURE as STRUCTURED_PROMPTS_TOKEN, normalizePromptSpec, compilePromptSpec, canCombineMovements} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import {normalizeVisualBoxes, rebaseVisualBoxesForRange} from './h3c_stage_annotations.mjs?v=b6797c5e03d0';
 export const FPS = 24;
@@ -165,6 +165,7 @@ export function isLoopTrimActive(state, trackIndex = null) {
   const box = state.boxes[last];
   const rendered = renderedFrames(state, last);
   if (Number.isInteger(box.trim_out) && box.trim_out < rendered) return false;
+  if (clipReverse(box)) return false;
   const visible = visibleFrames(state, last);
   if (visible < 1) return false;
   return totalFrames(state, trackIndex) > 1;
@@ -4824,6 +4825,7 @@ export function splitClipAt(state, index, clipLocalFrame, activeTakeCreated = nu
     state.boxes.splice(index + 1, 0, rightBox);
     if (tracks.enabled(state)) {
       tracks.retargetSplitOverlapSwitches(state, box.id, box.id, rightId, { duration: (_, i) => visibleFrames(state, i) });
+      tracks.resolveOverlaps(state, { trackId: box.track, duration: (_, i) => visibleFrames(state, i) });
       tracks.reconcileOverlapSwitches(state, { duration: (_, i) => visibleFrames(state, i) });
     }
     clearNonLastLoop(state);
@@ -4904,6 +4906,7 @@ export function splitClipAt(state, index, clipLocalFrame, activeTakeCreated = nu
   state.boxes.splice(index + 1, 0, rightBox);
   if (tracks.enabled(state)) {
     tracks.retargetSplitOverlapSwitches(state, box.id, box.id, rightId, { duration: (_, i) => visibleFrames(state, i) });
+    tracks.resolveOverlaps(state, { trackId: box.track, duration: (_, i) => visibleFrames(state, i) });
     tracks.reconcileOverlapSwitches(state, { duration: (_, i) => visibleFrames(state, i) });
   }
   clearNonLastLoop(state);
@@ -4920,16 +4923,20 @@ export function branchFromFrame(state, index, clipLocalFrame, contextFrames = 39
   const rendered = renderedFrames(state, index);
   const tIn = Number.isInteger(box.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
   const tOut = Number.isInteger(box.trim_out) ? Math.min(rendered, box.trim_out) : rendered;
+  const retimed = isClipRetimed(box);
+  const rev = clipReverse(box);
+  const spd = clipSpeed(box);
   const rawFrame = Math.round(Number(clipLocalFrame));
-  if (!Number.isInteger(rawFrame) || rawFrame <= tIn || rawFrame > tOut) {
-    throw new Error(`Branch frame ${clipLocalFrame} must lie inside (${tIn}, ${tOut}].`);
+  if (!Number.isInteger(rawFrame) || (rev ? (rawFrame < tIn || rawFrame >= tOut) : (rawFrame <= tIn || rawFrame > tOut))) {
+    throw new Error(
+      rev
+        ? `Branch frame ${clipLocalFrame} must lie inside [${tIn}, ${tOut}).`
+        : `Branch frame ${clipLocalFrame} must lie inside (${tIn}, ${tOut}].`,
+    );
   }
 
   const ctx = Number.isInteger(contextFrames) && contextFrames >= 0 ? contextFrames : 0;
   const savedCtx = isFresh(state, index) ? 0 : ctx;
-  const retimed = isClipRetimed(box);
-  const rev = clipReverse(box);
-  const spd = clipSpeed(box);
   let branchFrame = rawFrame;
   if (!exact && !retimed) {
     const fL = savedCtx + rawFrame;
@@ -5027,7 +5034,8 @@ export function branchFromFrame(state, index, clipLocalFrame, contextFrames = 39
   }
 
   if (tailBox) {
-    splitWindows(state, box.id, box.id, tailBox.id, branchFrame / FPS, { preserveOffset: true });
+    const splitWindowSec = (!rev && spd === DEFAULT_CLIP_SPEED ? branchFrame : keptVis) / FPS;
+    splitWindows(state, box.id, box.id, tailBox.id, splitWindowSec, { preserveOffset: true });
     state.boxes.splice(index + 1, 0, branchBox, tailBox);
   } else state.boxes.splice(index + 1, 0, branchBox);
   if (tracks.enabled(state)) {
@@ -5408,12 +5416,23 @@ export function promotePatchToClip(state, boxIndex, patchId, baseCreated = null,
   const wasLoopedLast = isLoopClosing(state, boxIndex);
   const rootSourceBox = box.source_box ?? box.id;
   const freshExact = Boolean(box.exact || rendered !== playedFrames(rendered, false, true));
+  const rev = clipReverse(box);
+  const spd = clipSpeed(box);
+  const hasFirst = rev ? hasAfter : hasBefore;
+  const hasLast = rev ? hasBefore : hasAfter;
+  const firstSrcIn = rev ? sOut : tIn;
+  const firstSrcOut = rev ? tOut : sIn;
+  const lastSrcIn = rev ? tIn : sOut;
+  const lastSrcOut = rev ? sIn : tOut;
+  const firstVis = hasFirst ? retimedFrames(firstSrcOut - firstSrcIn, spd) : 0;
+  const midVis = retimedFrames(sOut - sIn, spd);
+  const isUntimedForward = !rev && spd === DEFAULT_CLIP_SPEED;
 
-  const makeMiddle = (cutFlag, middlePatches = []) => {
+  const makeMiddle = (cutFlag, middlePatches = [], startOffset = firstVis) => {
     const midFresh = cutFlag || isFresh(state, boxIndex);
     const midExact = Boolean(box.exact || rendered !== playedFrames(rendered, false, midFresh));
     const mid = {
-      ...(tracks.enabled(state) ? { track: box.track, start: origStart + (sIn - tIn) } : {}),
+      ...(tracks.enabled(state) ? { track: box.track, start: origStart + startOffset } : {}),
       id: newId(state),
       frames: rendered,
       ...cloneClipMeta(box),
@@ -5431,15 +5450,17 @@ export function promotePatchToClip(state, boxIndex, patchId, baseCreated = null,
     return mid;
   };
 
-  if (hasBefore && hasAfter) {
+  if (hasFirst && hasLast) {
     if (!baseTake) throw new Error('Base clip take id is required to split the trailing half on promotion.');
     const allocated = new Set();
     const splitIn = splitPatchesAt(state, others, sIn, patchCreatedById, allocated);
     const splitOut = splitPatchesAt(state, splitIn.right, sOut, patchCreatedById, allocated);
-    const middleBox = makeMiddle(true, splitOut.left);
+    const firstPatches = rev ? splitOut.right : splitIn.left;
+    const lastPatches = rev ? splitIn.left : splitOut.right;
+    const middleBox = makeMiddle(true, splitOut.left, firstVis);
     const afterId = newId({ ...state, boxes: [...state.boxes, middleBox] });
     const afterBox = {
-      ...(tracks.enabled(state) ? { track: box.track, start: origStart + (sOut - tIn) } : {}),
+      ...(tracks.enabled(state) ? { track: box.track, start: origStart + firstVis + midVis } : {}),
       id: afterId,
       frames: rendered,
       ...cloneClipMeta(box),
@@ -5449,57 +5470,69 @@ export function promotePatchToClip(state, boxIndex, patchId, baseCreated = null,
       source_take: baseTake,
       ...(existingAudioTake ? { audio_source_take: existingAudioTake } : {}),
       source_box: rootSourceBox,
-      ...(splitOut.right.length ? { patches: splitOut.right } : {}),
+      ...(lastPatches.length ? { patches: lastPatches } : {}),
     };
     if (wasLoopedLast) delete box.loop_to_start;
-    setTrimFields(box, tIn, sIn, rendered);
-    setTrimFields(afterBox, sOut, tOut, rendered);
-    if (splitIn.left.length) box.patches = splitIn.left;
+    setTrimFields(box, firstSrcIn, firstSrcOut, rendered);
+    setTrimFields(afterBox, lastSrcIn, lastSrcOut, rendered);
+    if (firstPatches.length) box.patches = firstPatches;
     else delete box.patches;
-    splitWindows(state, box.id, box.id, middleBox.id, sIn / FPS, { preserveOffset: true });
-    splitWindows(state, middleBox.id, middleBox.id, afterBox.id, sOut / FPS, { preserveOffset: true });
+    const split1Sec = (isUntimedForward ? sIn : firstVis) / FPS;
+    const split2Sec = (isUntimedForward ? sOut : (firstVis + midVis)) / FPS;
+    splitWindows(state, box.id, box.id, middleBox.id, split1Sec, { preserveOffset: true });
+    splitWindows(state, middleBox.id, middleBox.id, afterBox.id, split2Sec, { preserveOffset: true });
     state.boxes.splice(boxIndex + 1, 0, middleBox, afterBox);
     if (tracks.enabled(state)) {
       tracks.retargetSplitOverlapSwitches(state, box.id, [box.id, middleBox.id, afterBox.id], { duration: (_, i) => visibleFrames(state, i) });
+      tracks.resolveOverlaps(state, { trackId: box.track, duration: (_, i) => visibleFrames(state, i) });
       tracks.reconcileOverlapSwitches(state, { duration: (_, i) => visibleFrames(state, i) });
     }
     clearNonLastLoop(state);
     return { promotedIndex: boxIndex + 1, promotedId: middleBox.id, indices: [boxIndex, boxIndex + 1, boxIndex + 2] };
   }
 
-  if (hasBefore) {
-    const splitIn = splitPatchesAt(state, others, sIn, patchCreatedById);
-    const middleBox = makeMiddle(true, splitIn.right);
+  if (hasFirst) {
+    const splitBoundary = rev ? sOut : sIn;
+    const split = splitPatchesAt(state, others, splitBoundary, patchCreatedById);
+    const firstPatches = rev ? split.right : split.left;
+    const middlePatches = rev ? split.left : split.right;
+    const middleBox = makeMiddle(true, middlePatches, firstVis);
     if (wasLoopedLast) {
       delete box.loop_to_start;
       middleBox.loop_to_start = true;
     }
-    setTrimFields(box, tIn, sIn, rendered);
-    if (splitIn.left.length) box.patches = splitIn.left;
+    setTrimFields(box, firstSrcIn, firstSrcOut, rendered);
+    if (firstPatches.length) box.patches = firstPatches;
     else delete box.patches;
-    splitWindows(state, box.id, box.id, middleBox.id, sIn / FPS, { preserveOffset: true });
+    const splitSec = (isUntimedForward ? sIn : firstVis) / FPS;
+    splitWindows(state, box.id, box.id, middleBox.id, splitSec, { preserveOffset: true });
     state.boxes.splice(boxIndex + 1, 0, middleBox);
     if (tracks.enabled(state)) {
       tracks.retargetSplitOverlapSwitches(state, box.id, [box.id, middleBox.id], { duration: (_, i) => visibleFrames(state, i) });
+      tracks.resolveOverlaps(state, { trackId: box.track, duration: (_, i) => visibleFrames(state, i) });
       tracks.reconcileOverlapSwitches(state, { duration: (_, i) => visibleFrames(state, i) });
     }
     clearNonLastLoop(state);
     return { promotedIndex: boxIndex + 1, promotedId: middleBox.id, indices: [boxIndex, boxIndex + 1] };
   }
 
-  // Only after exists: insert Middle at boxIndex and keep original box as After at boxIndex + 1.
-  const splitOut = splitPatchesAt(state, others, sOut, patchCreatedById);
-  const middleBox = makeMiddle(!!box.cut, splitOut.left);
+  // Only trailing piece exists: insert Middle at boxIndex and keep original box as trailing at boxIndex + 1.
+  const splitBoundary = rev ? sIn : sOut;
+  const split = splitPatchesAt(state, others, splitBoundary, patchCreatedById);
+  const middlePatches = rev ? split.right : split.left;
+  const lastPatches = rev ? split.left : split.right;
+  const middleBox = makeMiddle(!!box.cut, middlePatches, 0);
   if (box.cut && box.new_scene) middleBox.new_scene = true;
   box.frames = rendered;
   box.cut = true;
   if (freshExact) box.exact = true;
   delete box.new_scene;
-  setTrimFields(box, sOut, tOut, rendered);
-  if (tracks.enabled(state)) box.start = origStart + (sOut - tIn);
-  if (splitOut.right.length) box.patches = splitOut.right;
+  setTrimFields(box, lastSrcIn, lastSrcOut, rendered);
+  if (tracks.enabled(state)) box.start = origStart + midVis;
+  if (lastPatches.length) box.patches = lastPatches;
   else delete box.patches;
-  splitWindows(state, box.id, middleBox.id, box.id, sOut / FPS, { preserveOffset: true });
+  const splitSec = (isUntimedForward ? sOut : midVis) / FPS;
+  splitWindows(state, box.id, middleBox.id, box.id, splitSec, { preserveOffset: true });
   for (const bridge of state.bridges ?? []) {
     if (bridge?.before === box.id) bridge.before = middleBox.id;
   }
@@ -5509,6 +5542,7 @@ export function promotePatchToClip(state, boxIndex, patchId, baseCreated = null,
   state.boxes.splice(boxIndex, 0, middleBox);
   if (tracks.enabled(state)) {
     tracks.retargetSplitOverlapSwitches(state, box.id, [middleBox.id, box.id], { duration: (_, i) => visibleFrames(state, i) });
+    tracks.resolveOverlaps(state, { trackId: box.track, duration: (_, i) => visibleFrames(state, i) });
     tracks.reconcileOverlapSwitches(state, { duration: (_, i) => visibleFrames(state, i) });
   }
   clearNonLastLoop(state);
@@ -5594,8 +5628,12 @@ export function classifyRangeSelection(state, inGlobalFrame, outGlobalFrame, { t
     const rendered = renderedFrames(state, hit.index);
     const tIn = Number.isInteger(box.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
     const tOut = Number.isInteger(box.trim_out) ? Math.min(rendered, box.trim_out) : rendered;
-    const localIn = Math.max(tIn, Math.min(tOut - 1, tIn + (a - hit.start)));
-    const localOut = Math.max(localIn + 1, Math.min(tOut, tIn + (b - hit.start)));
+    const mappedA = timelineOffsetToSourceFrame(state, hit.index, a - hit.start);
+    const mappedB = timelineOffsetToSourceFrame(state, hit.index, b - hit.start);
+    const rawLo = Math.min(mappedA, mappedB);
+    const rawHi = Math.max(mappedA, mappedB);
+    const localIn = Math.max(tIn, Math.min(tOut - 1, rawLo));
+    const localOut = Math.max(localIn + 1, Math.min(tOut, rawHi));
     return { kind: 'clip', boxIndex: hit.index, boxId: hit.id, inFrame: a, outFrame: b, localIn, localOut };
   }
 

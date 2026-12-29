@@ -1,6 +1,6 @@
 // Instant client-side sequential full-video player (<= 2 concurrent <video> elements + synced soundtrack <audio>).
 // Zero ComfyUI imports: pure DOM + timeline model so it runs cleanly in both browsers and Node tests.
-import {FPS, visibleFrames, isLoopTrimActive} from './h3c_timeline_model.mjs?v=154145195084';
+import {FPS, visibleFrames, isLoopTrimActive} from './h3c_timeline_model.mjs?v=395eb87cec7f';
 import * as tracks from './h3c_tracks.mjs?v=12ff6c1e738c';
 import {timelineAudioParts, resolveWindows, outputWindows, coalesceWindows} from './h3c_audio_windows.mjs?v=43b18ba14a92';
 import {icon} from './h3c_icons.mjs?v=e91c97b6efd3';
@@ -883,8 +883,15 @@ export function buildSequencePlaylist(state, status, viewUrl) {
     const lastPart = segmentAudioParts[segmentAudioParts.length - 1];
     if (lastRow && lastRow[3] === 1) {
       if (lastRow[1] > 1) {
+        const lastRate = Number.isFinite(Number(lastSeg.playbackRate)) && Number(lastSeg.playbackRate) > 0
+          ? Number(lastSeg.playbackRate)
+          : 1;
         lastRow[1] -= 1;
-        lastSeg.sourceEndSec = Math.max(lastSeg.sourceStartSec, lastSeg.sourceEndSec - 1 / FPS);
+        if (lastSeg.reverse) {
+          lastSeg.sourceStartSec = Math.min(lastSeg.sourceEndSec, lastSeg.sourceStartSec + lastRate / FPS);
+        } else {
+          lastSeg.sourceEndSec = Math.max(lastSeg.sourceStartSec, lastSeg.sourceEndSec - lastRate / FPS);
+        }
         lastSeg.outputEndSec = Math.max(lastSeg.outputStartSec, lastSeg.outputEndSec - 1 / FPS);
         lastSeg.timelineFrames = Math.max(0, lastSeg.timelineFrames - 1);
         lastPart.frames -= 1;
@@ -928,7 +935,8 @@ export function buildSequencePlaylist(state, status, viewUrl) {
   // 8. Deterministic signature for live updatePlaylist() diffing.
   const segSig = segments.map((s) => (
     `${s.id}|${s.kind}|${s.url ?? ''}|${s.sourceStartSec.toFixed(4)}|${s.sourceEndSec.toFixed(4)}|`
-    + `${s.outputStartSec.toFixed(4)}|${s.outputEndSec.toFixed(4)}|${s.timelineStartFrame}|${s.timelineFrames}|${s.movesTimeline ? 1 : 0}`
+    + `${s.outputStartSec.toFixed(4)}|${s.outputEndSec.toFixed(4)}|${s.timelineStartFrame}|${s.timelineFrames}|${s.movesTimeline ? 1 : 0}|`
+    + `${(Number(s.playbackRate) || 1).toFixed(4)}|${s.reverse ? 1 : 0}`
   )).join(';');
   const audioSig = audioTracks.map((t) => (
     `${t.slot}|${t.url}|${(t.gainDb ?? 0).toFixed(3)}|${(t.fadeInSec ?? 0).toFixed(4)}|${(t.fadeOutSec ?? 0).toFixed(4)}|`
@@ -1057,6 +1065,8 @@ export class SequencePlayer {
     this._scrubbing = false;
     this._gapAnchorPerfMs = 0;
     this._gapAnchorTime = 0;
+    this._revAnchorPerfMs = 0;
+    this._revAnchorTime = 0;
     this._lastAudioSyncMs = -Infinity;
     this._audioElements = new Map();
     this._audioNodes = new Map();
@@ -1298,10 +1308,15 @@ export class SequencePlayer {
     const prevRate = this._playbackRate;
     this._playbackRate = clamp(num, 0.25, 4);
     const seg = this.playlist?.segments?.[this._activeIndex];
-    if (seg?.kind === 'gap' && this._playing && prevRate !== this._playbackRate) {
+    if ((seg?.kind === 'gap' || seg?.reverse) && this._playing && prevRate !== this._playbackRate) {
       const now = performance.now();
-      this._gapAnchorTime = this._outputTime;
-      this._gapAnchorPerfMs = now;
+      if (seg.kind === 'gap') {
+        this._gapAnchorTime = this._outputTime;
+        this._gapAnchorPerfMs = now;
+      } else {
+        this._revAnchorTime = this._outputTime;
+        this._revAnchorPerfMs = now;
+      }
     }
     this._applyAudioSettings();
   }
@@ -1556,16 +1571,34 @@ export class SequencePlayer {
     }
   }
 
+  _segRate(seg) {
+    const r = Number(seg?.playbackRate);
+    return Number.isFinite(r) && r > 0 ? r : 1;
+  }
+
+  _segOutputToSource(seg, localOffsetSec) {
+    const rate = this._segRate(seg);
+    const offset = Math.max(0, Number(localOffsetSec) || 0);
+    const raw = seg?.reverse
+      ? (seg.sourceEndSec - offset * rate)
+      : (seg.sourceStartSec + offset * rate);
+    return clamp(raw, seg.sourceStartSec, seg.sourceEndSec);
+  }
+
   _applyAudioSettings() {
     const replaces = Boolean(this.playlist?.replacesClipAudio);
     const active = this._activeSlot();
     const standby = this._standbySlot();
+    const activeSeg = this.playlist?.segments?.[this._activeIndex] ?? null;
+    const standbySeg = this._standbyMeta ? (this.playlist?.segments?.[this._standbyMeta.index] ?? null) : null;
+    const activeRate = clamp(this._playbackRate * this._segRate(activeSeg), 0.0625, 16);
+    const standbyRate = clamp(this._playbackRate * this._segRate(standbySeg), 0.0625, 16);
     const hasPreFaderBus = Boolean(this._mixBus && this._masterGain);
     if (this._masterGain) {
       this._setGainValue(this._masterGain, this._muted ? 0 : clamp(this._volume, 0, 1));
     }
     if (active) {
-      active.playbackRate = this._playbackRate;
+      active.playbackRate = activeRate;
       const chain = this._videoNodes.get(active) ?? (this._webAudioArmed ? this._ensureVideoAudioChain(active) : null);
       if (chain?.gainNode?.gain) {
         const activeGain = hasPreFaderBus
@@ -1580,7 +1613,7 @@ export class SequencePlayer {
       }
     }
     if (standby) {
-      standby.playbackRate = this._playbackRate;
+      standby.playbackRate = standbyRate;
       const chain = this._videoNodes.get(standby) ?? (this._webAudioArmed ? this._ensureVideoAudioChain(standby) : null);
       if (chain?.gainNode?.gain) {
         standby.muted = false;
@@ -1627,7 +1660,19 @@ export class SequencePlayer {
 
   _syncVideoToMasterAudio(active, seg, masterAudioTime) {
     if (!active || !seg || seg.kind === 'gap') return;
-    const baseRate = this._playbackRate;
+    if (seg.reverse) {
+      if (masterAudioTime != null && Math.abs(masterAudioTime - this._outputTime) > 0.1) {
+        this._outputTime = clamp(masterAudioTime, seg.outputStartSec, seg.outputEndSec);
+        this._revAnchorTime = this._outputTime;
+        this._revAnchorPerfMs = performance.now();
+        if (!active.seeking && (active.readyState ?? 0) >= 2) {
+          safeSetCurrentTime(active, this._segOutputToSource(seg, this._outputTime - seg.outputStartSec));
+        }
+      }
+      return;
+    }
+    const segRate = this._segRate(seg);
+    const baseRate = clamp(this._playbackRate * segRate, 0.0625, 16);
     if (masterAudioTime == null) {
       if (Math.abs((Number(active.playbackRate) || baseRate) - baseRate) > 0.005) {
         active.playbackRate = baseRate;
@@ -1636,7 +1681,7 @@ export class SequencePlayer {
     }
     const drift = masterAudioTime - this._outputTime; // > 0 means audio is ahead of video
     if (drift > 0.25 && !active.seeking && (active.readyState ?? 0) >= 2) {
-      const targetSource = seg.sourceStartSec + Math.max(0, masterAudioTime - seg.outputStartSec);
+      const targetSource = seg.sourceStartSec + Math.max(0, masterAudioTime - seg.outputStartSec) * segRate;
       if (targetSource < seg.sourceEndSec - 0.05) {
         safeSetCurrentTime(active, targetSource);
         this._outputTime = clamp(masterAudioTime, seg.outputStartSec, seg.outputEndSec);
@@ -1648,9 +1693,9 @@ export class SequencePlayer {
     }
     let desiredRate = baseRate;
     if (drift > VIDEO_RATE_CATCHUP_DEADBAND_SEC) {
-      desiredRate = clamp(baseRate * (1 + Math.min(0.25, drift * 1.5)), 0.25, 4);
+      desiredRate = clamp(baseRate * (1 + Math.min(0.25, drift * 1.5)), 0.0625, 16);
     } else if (drift < -VIDEO_RATE_CATCHUP_DEADBAND_SEC) {
-      desiredRate = clamp(baseRate * Math.max(0.92, 1 + drift * 0.8), 0.25, 4);
+      desiredRate = clamp(baseRate * Math.max(0.92, 1 + drift * 0.8), 0.0625, 16);
     }
     if (Math.abs((Number(active.playbackRate) || baseRate) - desiredRate) > 0.005) {
       active.playbackRate = desiredRate;
@@ -1772,9 +1817,10 @@ export class SequencePlayer {
       this._clearStandby();
       return;
     }
+    const nextInitialSource = this._segOutputToSource(nextSeg, 0);
     if (this._standbyMeta && this._standbyMeta.index === nextIdx
       && this._standbyMeta.url === nextSeg.url
-      && Math.abs(this._standbyMeta.sourceStartSec - nextSeg.sourceStartSec) < 1e-4) {
+      && Math.abs(this._standbyMeta.sourceStartSec - nextInitialSource) < 1e-4) {
       return;
     }
 
@@ -1782,12 +1828,12 @@ export class SequencePlayer {
     standby.pause?.();
     standby.muted = true;
     standby.preload = 'auto';
-    this._standbyMeta = {index: nextIdx, url: nextSeg.url, sourceStartSec: nextSeg.sourceStartSec};
+    this._standbyMeta = {index: nextIdx, url: nextSeg.url, sourceStartSec: nextInitialSource};
     if (standby.getAttribute('src') === nextSeg.url) {
-      safeSetCurrentTime(standby, nextSeg.sourceStartSec);
+      safeSetCurrentTime(standby, nextInitialSource);
     } else {
       setMediaSrc(standby, nextSeg.url);
-      if ((standby.readyState ?? 0) >= 1) safeSetCurrentTime(standby, nextSeg.sourceStartSec);
+      if ((standby.readyState ?? 0) >= 1) safeSetCurrentTime(standby, nextInitialSource);
     }
   }
 
@@ -1802,7 +1848,7 @@ export class SequencePlayer {
 
   _loadSegmentIntoActive(seg, idx, localOffsetSec) {
     const active = this._activeSlot();
-    const targetSourceSec = seg.sourceStartSec + localOffsetSec;
+    const targetSourceSec = this._segOutputToSource(seg, localOffsetSec);
     this._activeIndex = idx;
     if (seg.kind === 'gap') {
       active.pause?.();
@@ -1825,7 +1871,13 @@ export class SequencePlayer {
       safeSetCurrentTime(active, targetSourceSec);
     }
     this._applyAudioSettings();
-    if (this._playing) safePlay(active);
+    if (seg.reverse) {
+      active.pause?.();
+      this._revAnchorPerfMs = performance.now();
+      this._revAnchorTime = seg.outputStartSec + localOffsetSec;
+    } else if (this._playing) {
+      safePlay(active);
+    }
     this._maybePreloadStandby();
   }
 
@@ -1841,13 +1893,19 @@ export class SequencePlayer {
     this._applySlotClasses();
 
     const newActive = this._activeSlot();
-    const targetSourceSec = seg.sourceStartSec + localOffsetSec;
+    const targetSourceSec = this._segOutputToSource(seg, localOffsetSec);
     this._pendingActiveSeek = (newActive.readyState ?? 0) === 0 ? targetSourceSec : null;
     if (Math.abs((Number(newActive.currentTime) || 0) - targetSourceSec) > 0.03) {
       safeSetCurrentTime(newActive, targetSourceSec);
     }
     this._applyAudioSettings();
-    if (this._playing) safePlay(newActive);
+    if (seg.reverse) {
+      newActive.pause?.();
+      this._revAnchorPerfMs = performance.now();
+      this._revAnchorTime = seg.outputStartSec + localOffsetSec;
+    } else if (this._playing) {
+      safePlay(newActive);
+    }
     this._maybePreloadStandby();
   }
 
@@ -1918,12 +1976,18 @@ export class SequencePlayer {
         this._scrubDeferredTarget = null;
       }
       const active = this._activeSlot();
-      const targetSourceSec = seg.sourceStartSec + localOffset;
+      const targetSourceSec = this._segOutputToSource(seg, localOffset);
       this._gapOverlay.hidden = true;
       this._pendingActiveSeek = (active.readyState ?? 0) === 0 ? targetSourceSec : null;
       safeSetCurrentTime(active, targetSourceSec);
       this._applyAudioSettings();
-      if (this._playing) safePlay(active);
+      if (seg.reverse) {
+        active.pause?.();
+        this._revAnchorPerfMs = performance.now();
+        this._revAnchorTime = seg.outputStartSec + localOffset;
+      } else if (this._playing) {
+        safePlay(active);
+      }
       this._maybePreloadStandby();
     } else if (scrubbing) {
       this._scrubDeferredTarget = target;
@@ -2007,6 +2071,11 @@ export class SequencePlayer {
       const active = this._activeSlot();
       if (!active.getAttribute('src')) {
         this._loadSegmentIntoActive(seg, this._activeIndex, Math.max(0, this._outputTime - seg.outputStartSec));
+      } else if (seg.reverse) {
+        active.pause?.();
+        this._revAnchorPerfMs = performance.now();
+        this._revAnchorTime = this._outputTime;
+        this._applyAudioSettings();
       } else {
         this._applyAudioSettings();
         safePlay(active);
@@ -2076,6 +2145,13 @@ export class SequencePlayer {
     if (seg.kind === 'gap') {
       const elapsed = Math.max(0, (performance.now() - this._gapAnchorPerfMs) / 1000) * this._playbackRate;
       this._outputTime = Math.min(seg.outputEndSec, this._gapAnchorTime + elapsed);
+    } else if (seg.reverse) {
+      const elapsed = Math.max(0, (performance.now() - this._revAnchorPerfMs) / 1000) * this._playbackRate;
+      this._outputTime = Math.min(seg.outputEndSec, this._revAnchorTime + elapsed);
+      const targetSource = this._segOutputToSource(seg, this._outputTime - seg.outputStartSec);
+      if (!active.seeking && Math.abs((Number(active.currentTime) || 0) - targetSource) >= 0.5 / FPS) {
+        safeSetCurrentTime(active, targetSource);
+      }
     } else {
       const pendingSeek = this._pendingActiveSeek;
       const curSource = Number(active.currentTime) || 0;
@@ -2091,9 +2167,10 @@ export class SequencePlayer {
         if (this._playing) this._startTick();
         return;
       }
-      const segDur = Math.max(0, seg.sourceEndSec - seg.sourceStartSec);
-      const rawLocal = curSource - seg.sourceStartSec;
-      const clampedLocal = clamp(rawLocal, 0, segDur);
+      const segRate = this._segRate(seg);
+      const outputDur = Math.max(0, seg.outputEndSec - seg.outputStartSec);
+      const rawLocal = (curSource - seg.sourceStartSec) / segRate;
+      const clampedLocal = clamp(rawLocal, 0, outputDur);
       this._outputTime = seg.outputStartSec + clampedLocal;
     }
 
@@ -2115,8 +2192,8 @@ export class SequencePlayer {
     // Check segment end boundary.
     const masterAudioTime = this._masterAudioOutputTime();
     const audioPassedEnd = masterAudioTime != null && masterAudioTime >= seg.outputEndSec - 0.005;
-    const atSegEnd = seg.kind === 'gap'
-      ? this._outputTime >= seg.outputEndSec - GAP_END_EPSILON_SEC
+    const atSegEnd = (seg.kind === 'gap' || seg.reverse)
+      ? (this._outputTime >= seg.outputEndSec - GAP_END_EPSILON_SEC || audioPassedEnd)
       : ((Number(active.currentTime) || 0) >= seg.sourceEndSec - SEGMENT_END_EPSILON_SEC || Boolean(active.ended) || audioPassedEnd);
 
     if (atSegEnd) {
@@ -2254,7 +2331,9 @@ export class SequencePlayer {
       && prevActiveSeg.url === newSeg.url
       && Math.abs(prevActiveSeg.sourceStartSec - newSeg.sourceStartSec) < 1e-4
       && Math.abs(prevActiveSeg.sourceEndSec - newSeg.sourceEndSec) < 1e-4
-      && Math.abs(prevActiveSeg.outputStartSec - newSeg.outputStartSec) < 1e-4,
+      && Math.abs(prevActiveSeg.outputStartSec - newSeg.outputStartSec) < 1e-4
+      && Math.abs(this._segRate(prevActiveSeg) - this._segRate(newSeg)) < 1e-4
+      && Boolean(prevActiveSeg.reverse) === Boolean(newSeg.reverse),
     );
 
     if (sameActive) {

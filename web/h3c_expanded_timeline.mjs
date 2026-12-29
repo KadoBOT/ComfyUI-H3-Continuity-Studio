@@ -1,11 +1,11 @@
 // Pure model, routing helpers, and high-performance Full-Screen Expanded Timeline + Floating Composer.
 // Zero DOM dependencies in exported pure helpers; projects strictly existing Timeline schema fields.
-import * as model from './h3c_timeline_model.mjs?v=154145195084';
+import * as model from './h3c_timeline_model.mjs?v=395eb87cec7f';
 import * as tracks from './h3c_tracks.mjs?v=12ff6c1e738c';
-import { continueAfterStack, onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=154145195084';
-import { CUT_TRANSITION_TYPE_OPTIONS, WIPE_DIRECTION_OPTIONS, bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=c81cb40391d6';
+import { continueAfterStack, onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=395eb87cec7f';
+import { CUT_TRANSITION_TYPE_OPTIONS, WIPE_DIRECTION_OPTIONS, bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=b5e20b685501';
 import { outputWindows, resolveWindows, timelineAudioParts } from './h3c_audio_windows.mjs?v=43b18ba14a92';
-import { removeAudioClip } from './h3c_audio_lanes.mjs?v=8ecb92d530c5';
+import { removeAudioClip } from './h3c_audio_lanes.mjs?v=5f7c8d509b15';
 import {
   applyAudioLaneMixClasses,
   attachAudioMixOverlay,
@@ -16,21 +16,21 @@ import {
   syncAudioMixInspectorInput,
   toggleAudioClipMute,
   toggleAudioClipSolo,
-} from './h3c_audio_mix_overlay.mjs?v=0a3d85e58e55';
+} from './h3c_audio_mix_overlay.mjs?v=089ad55448e0';
 import { compilePromptSpec, createEmptyPromptSpec, normalizePromptSpec, rawToPromptSpec } from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import { readPromptFields } from './h3c_prompt_fields.mjs?v=943fd306aba3';
-import { shotTiming } from './h3c_prompt_shots.mjs?v=e2d7d84d10d6';
+import { shotTiming } from './h3c_prompt_shots.mjs?v=c0a295f7015f';
 import { CAMERA_CUE_KEYS as PICKER_CAMERA_KEYS, computeCameraCuePatch, summarizeShotCamera } from './h3c_camera_picker.mjs?v=0c194af629be';
 import CAMERA_CATALOG from './h3c_camera_catalog.mjs?v=4490ff3449e4';
-import { picturesAt, scheduleFor, scheduleWithout } from './h3c_cast.mjs?v=e2970175b1f6';
+import { picturesAt, scheduleFor, scheduleWithout } from './h3c_cast.mjs?v=4f4d08e6c481';
 import { ensureFocusStyle, replaceChanged, setAccessibleLabel, setText, showImages } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { attachAccessibleSlider, formatFrameTime, preserveHandleFocus } from './h3c_accessible_handle.mjs?v=ec4a56eec0b8';
 import { createModalFocusManager } from './h3c_focus_trap.mjs?v=b350e23a78be';
 import { icon } from './h3c_icons.mjs?v=e91c97b6efd3';
 import { bindMenuPopover, bindSelectableGroup } from './h3c_a11y.mjs?v=86429c164546';
-import { adoptEndpointGuides } from './h3c_shot_preview.mjs?v=154145195084';
+import { adoptEndpointGuides } from './h3c_shot_preview.mjs?v=395eb87cec7f';
 import { loadAudio, loaded } from './h3c_waveform.mjs?v=162256e10b5b';
-import { hasVideoDragFiles, isVideoFile } from './h3c_video_import.mjs?v=0a16a9a1d21e';
+import { hasVideoDragFiles, isVideoFile } from './h3c_video_import.mjs?v=33a1e1fcc8c8';
 import { markCommittedNumberInput } from './h3c_history.mjs?v=eddff104de8d';
 import {
   MEMORY_MODES,
@@ -47,8 +47,8 @@ import {
   isSnapBypass,
   createPixelTrackAdapter,
   bindPointerDrag,
-} from './h3c_timeline_interactions.mjs?v=9d7bfb867a1c';
-import { placeClip } from './h3c_track_editor.mjs?v=61dd0167f39c';
+} from './h3c_timeline_interactions.mjs?v=e50e9eacc082';
+import { placeClip } from './h3c_track_editor.mjs?v=17acb8845cd0';
 
 function scheduleScrubRaf(cb) {
   if (typeof globalThis.requestAnimationFrame === 'function') {
@@ -4482,9 +4482,20 @@ export class ExpandedTimeline {
             },
             hintKind: 'trim',
             isDisabled: () => (this.editor?.readOnly?.length ?? 0) > 0,
-            getMin: () => this._edgeBounds(boxId).minIn,
-            getMax: () => Math.max(this._edgeBounds(boxId).minIn, this._edgeBounds(boxId).origOut - 1),
-            getValue: () => this._edgeBounds(boxId).origIn,
+            getMin: () => {
+              const b = this._edgeBounds(boxId);
+              return b.rev ? (b.renderedTotal - b.maxOut) : b.minIn;
+            },
+            getMax: () => {
+              const b = this._edgeBounds(boxId);
+              const lo = b.rev ? (b.renderedTotal - b.maxOut) : b.minIn;
+              const hi = b.rev ? (b.renderedTotal - (b.origIn + 1)) : (b.origOut - 1);
+              return Math.max(lo, hi);
+            },
+            getValue: () => {
+              const b = this._edgeBounds(boxId);
+              return b.rev ? (b.renderedTotal - b.origOut) : b.origIn;
+            },
             step: 1,
             coarseStep: 10,
             formatValue: (v) => `In ${formatFrameTime(v, model.FPS)}`,
@@ -4503,9 +4514,18 @@ export class ExpandedTimeline {
             },
             hintKind: 'trim',
             isDisabled: () => (this.editor?.readOnly?.length ?? 0) > 0,
-            getMin: () => this._edgeBounds(boxId).origIn + 1,
-            getMax: () => this._edgeBounds(boxId).maxOut,
-            getValue: () => this._edgeBounds(boxId).origOut,
+            getMin: () => {
+              const b = this._edgeBounds(boxId);
+              return b.rev ? (b.renderedTotal - (b.origOut - 1)) : (b.origIn + 1);
+            },
+            getMax: () => {
+              const b = this._edgeBounds(boxId);
+              return b.rev ? (b.renderedTotal - b.minIn) : b.maxOut;
+            },
+            getValue: () => {
+              const b = this._edgeBounds(boxId);
+              return b.rev ? (b.renderedTotal - b.origIn) : b.origOut;
+            },
             step: 1,
             coarseStep: 10,
             formatValue: (v) => `Out ${formatFrameTime(v, model.FPS)}`,
@@ -5186,13 +5206,15 @@ export class ExpandedTimeline {
     const state = editor.state;
     const idx = state.boxes.findIndex((b) => b.id === boxId);
     if (idx < 0) {
-      return { idx: -1, origIn: 0, origOut: 1, origVis: 1, minIn: 0, maxOut: 1, resizeMin: 1, resizeMax: model.MAX_FRAMES, trackMaxPlayed: Infinity, fresh: true, ctx: 39, maxF: model.MAX_FRAMES };
+      return { idx: -1, origIn: 0, origOut: 1, origVis: 1, minIn: 0, maxOut: 1, spd: 1, rev: false, resizeMin: 1, resizeMax: model.MAX_FRAMES, trackMaxPlayed: Infinity, fresh: true, ctx: 39, maxF: model.MAX_FRAMES };
     }
     const box = state.boxes[idx];
     const renderedTotal = model.renderedFrames(state, idx);
     const origVis = model.visibleFrames(state, idx);
     const origIn = Number.isInteger(box.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
     const origOut = Number.isInteger(box.trim_out) ? Math.min(renderedTotal, box.trim_out) : renderedTotal;
+    const spd = box.freeze ? 1 : model.clipSpeed(box);
+    const rev = box.freeze ? false : model.clipReverse(box);
     const fresh = model.isFresh(state, idx);
     const ctx = editor.host?.context?.() ?? 39;
     const maxF = model.maxFrames(state);
@@ -5210,15 +5232,21 @@ export class ExpandedTimeline {
         if (p.end <= curStart && p.end > minStart) minStart = p.end;
         if (p.start >= curEnd && p.start < maxEnd) maxEnd = p.start;
       }
-      const origin = curStart - origIn;
-      minIn = Math.max(0, minStart - origin);
-      maxOut = Number.isFinite(maxEnd) ? Math.min(renderedTotal, maxEnd - origin) : renderedTotal;
+      const leftHeadroomSrc = Math.floor(Math.max(0, curStart - minStart) * spd);
+      const rightHeadroomSrc = Number.isFinite(maxEnd) ? Math.floor(Math.max(0, maxEnd - curEnd) * spd) : Infinity;
+      if (rev) {
+        maxOut = Math.min(renderedTotal, origOut + leftHeadroomSrc);
+        minIn = Number.isFinite(rightHeadroomSrc) ? Math.max(0, origIn - rightHeadroomSrc) : 0;
+      } else {
+        minIn = Math.max(0, origIn - leftHeadroomSrc);
+        maxOut = Number.isFinite(rightHeadroomSrc) ? Math.min(renderedTotal, origOut + rightHeadroomSrc) : renderedTotal;
+      }
       if (Number.isFinite(maxEnd)) trackMaxPlayed = Math.max(origVis, maxEnd - curStart);
     }
     const lim = model.limits(fresh, ctx, maxF);
     const resizeMin = box.exact ? 1 : lim.min;
     const resizeMax = Number.isFinite(trackMaxPlayed) ? Math.min(lim.max, trackMaxPlayed) : lim.max;
-    return { idx, box, renderedTotal, origIn, origOut, origVis, minIn, maxOut, resizeMin, resizeMax, trackMaxPlayed, fresh, ctx, maxF };
+    return { idx, box, renderedTotal, origIn, origOut, origVis, minIn, maxOut, spd, rev, resizeMin, resizeMax, trackMaxPlayed, fresh, ctx, maxF };
   }
 
   _nudgeEdge(boxId, mode, targetVal) {
@@ -5228,19 +5256,37 @@ export class ExpandedTimeline {
     const b = this._edgeBounds(boxId);
     if (b.idx < 0 || !b.box) return;
     if (mode === 'trim-left') {
-      const nextVal = Math.max(b.minIn, Math.min(b.origOut - 1, Math.round(targetVal)));
-      if (nextVal === b.origIn) return;
-      editor.host?.undoStep?.();
-      model.trimClip(state, b.idx, { trim_in: nextVal });
-      editor.commit();
-      editor.host?.undoStep?.();
+      if (b.rev) {
+        const nextOut = Math.max(b.origIn + 1, Math.min(b.maxOut, b.renderedTotal - Math.round(targetVal)));
+        if (nextOut === b.origOut) return;
+        editor.host?.undoStep?.();
+        model.trimClip(state, b.idx, { trim_out: nextOut });
+        editor.commit();
+        editor.host?.undoStep?.();
+      } else {
+        const nextVal = Math.max(b.minIn, Math.min(b.origOut - 1, Math.round(targetVal)));
+        if (nextVal === b.origIn) return;
+        editor.host?.undoStep?.();
+        model.trimClip(state, b.idx, { trim_in: nextVal });
+        editor.commit();
+        editor.host?.undoStep?.();
+      }
     } else if (mode === 'trim-right') {
-      const nextVal = Math.max(b.origIn + 1, Math.min(b.maxOut, Math.round(targetVal)));
-      if (nextVal === b.origOut) return;
-      editor.host?.undoStep?.();
-      model.trimClip(state, b.idx, { trim_out: nextVal });
-      editor.commit();
-      editor.host?.undoStep?.();
+      if (b.rev) {
+        const nextIn = Math.max(b.minIn, Math.min(b.origOut - 1, b.renderedTotal - Math.round(targetVal)));
+        if (nextIn === b.origIn) return;
+        editor.host?.undoStep?.();
+        model.trimClip(state, b.idx, { trim_in: nextIn });
+        editor.commit();
+        editor.host?.undoStep?.();
+      } else {
+        const nextVal = Math.max(b.origIn + 1, Math.min(b.maxOut, Math.round(targetVal)));
+        if (nextVal === b.origOut) return;
+        editor.host?.undoStep?.();
+        model.trimClip(state, b.idx, { trim_out: nextVal });
+        editor.commit();
+        editor.host?.undoStep?.();
+      }
     } else if (mode === 'resize') {
       let nextVal;
       if (b.box.exact) {
@@ -5296,39 +5342,23 @@ export class ExpandedTimeline {
     if (!box) return;
     const renderedTotal = model.renderedFrames(state, idx);
     if ((mode === 'trim-left' || mode === 'trim-right') && renderedTotal < 1) return;
+    const bounds = this._edgeBounds(box.id);
     const g = this._layout?.geom?.[box.id];
-    const origVis = model.visibleFrames(state, idx);
+    const origVis = bounds.origVis;
     const origW = g?.w || 160;
     const pxPerFrame = Math.max(0.5, origW / Math.max(1, origVis));
-    const origIn = Number.isInteger(box.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
-    const origOut = Number.isInteger(box.trim_out) ? Math.min(renderedTotal, box.trim_out) : renderedTotal;
-    const fresh = model.isFresh(state, idx);
-    const ctx = editor.host?.context?.() ?? 39;
-    const maxF = model.maxFrames(state);
-    const clipStart = tracks.startFrame(state, box.id);
+    const origIn = bounds.origIn;
+    const origOut = bounds.origOut;
+    const spd = bounds.spd;
+    const rev = bounds.rev;
+    const fresh = bounds.fresh;
+    const ctx = bounds.ctx;
+    const maxF = bounds.maxF;
+    const clipStart = tracks.startFrame(state, box.id, (_, i) => model.visibleFrames(state, i));
     const clipEnd = clipStart + origVis;
-    let minIn = 0;
-    let maxOut = renderedTotal;
-    let trackMaxPlayed = Infinity;
-    if (tracks.enabled(state)) {
-      const spans = tracks.placements(state, (_, i) => model.visibleFrames(state, i));
-      const curStart = box.start;
-      const curEnd = curStart + origVis;
-      let minStart = 0;
-      let maxEnd = Infinity;
-      for (const p of spans) {
-        if (p.id === box.id || p.track !== box.track) continue;
-        if (p.end <= curStart && p.end > minStart) minStart = p.end;
-        if (p.start >= curEnd && p.start < maxEnd) maxEnd = p.start;
-      }
-      if (mode === 'trim-left' || mode === 'trim-right') {
-        const origin = curStart - origIn;
-        minIn = Math.max(0, minStart - origin);
-        maxOut = Number.isFinite(maxEnd) ? Math.min(renderedTotal, maxEnd - origin) : renderedTotal;
-      } else if (Number.isFinite(maxEnd)) {
-        trackMaxPlayed = Math.max(origVis, maxEnd - curStart);
-      }
-    }
+    const minIn = bounds.minIn;
+    const maxOut = bounds.maxOut;
+    const trackMaxPlayed = bounds.trackMaxPlayed;
 
     const nodeEntry = this._videoNodes.get(box.id);
     const col = nodeEntry?.col ?? null;
@@ -5346,7 +5376,7 @@ export class ExpandedTimeline {
       guideOffsetX: RAIL_WIDTH,
     });
     const overlays = this._createDragOverlays();
-    let nextVal = mode === 'trim-left' ? origIn : mode === 'trim-right' ? origOut : origVis;
+    let nextVal = mode === 'trim-left' ? (rev ? origOut : origIn) : mode === 'trim-right' ? (rev ? origIn : origOut) : origVis;
     const origDurText = `${model.seconds(origVis)} s`;
     const restoreDom = () => {
       if (col) {
@@ -5378,21 +5408,31 @@ export class ExpandedTimeline {
             edge: 'start',
           });
           const snappedDelta = snapped.start - clipStart;
-          nextVal = Math.max(minIn, Math.min(origOut - 1, origIn + snappedDelta));
-          const deltaIn = nextVal - origIn;
-          const newVis = origOut - nextVal;
-          const newW = Math.max(44, origW - deltaIn * pxPerFrame);
+          const srcDelta = spd === 1 ? snappedDelta : Math.round(snappedDelta * spd);
+          let newVis;
+          let labelKey;
+          if (rev) {
+            nextVal = Math.max(origIn + 1, Math.min(maxOut, origOut - srcDelta));
+            newVis = model.retimedFrames(nextVal - origIn, spd);
+            labelKey = 'trim_out';
+          } else {
+            nextVal = Math.max(minIn, Math.min(origOut - 1, origIn + srcDelta));
+            newVis = model.retimedFrames(origOut - nextVal, spd);
+            labelKey = 'trim_in';
+          }
+          const deltaVis = origVis - newVis;
+          const newW = Math.max(44, origW - deltaVis * pxPerFrame);
           if (isMultitrack) {
-            adapter.applyCardGeometry(col, { leftPx: origLeftPx + deltaIn * pxPerFrame, widthPx: newW });
+            adapter.applyCardGeometry(col, { leftPx: origLeftPx + deltaVis * pxPerFrame, widthPx: newW });
           } else {
             adapter.applyCardGeometry(col, { widthPx: newW });
-            if (card) card.style.marginLeft = `${Math.round(deltaIn * pxPerFrame)}px`;
+            if (card) card.style.marginLeft = `${Math.round(deltaVis * pxPerFrame)}px`;
           }
           setText(durEl, `${model.seconds(newVis)} s`);
-          const edgeFrame = clipStart + deltaIn;
+          const edgeFrame = clipStart + deltaVis;
           adapter.placeGuide(overlays.guide, snapped.guide !== null ? edgeFrame : null);
           const snapTag = snapped.guideKind ? ` · ${snapped.guideKind}` : '';
-          overlays.showReadout(`${newVis}f · trim_in ${nextVal} · ${model.seconds(newVis)}s${snapTag}`, adapter.frameToX(edgeFrame));
+          overlays.showReadout(`${newVis}f · ${labelKey} ${nextVal} · ${model.seconds(newVis)}s${snapTag}`, adapter.frameToX(edgeFrame));
         } else if (mode === 'trim-right') {
           const snapped = resolveSnap(state, {
             id: box.id,
@@ -5406,16 +5446,26 @@ export class ExpandedTimeline {
             edge: 'end',
           });
           const snappedDelta = snapped.end - clipEnd;
-          nextVal = Math.max(origIn + 1, Math.min(maxOut, origOut + snappedDelta));
-          const deltaOut = nextVal - origOut;
-          const newVis = nextVal - origIn;
-          const newW = Math.max(44, origW + deltaOut * pxPerFrame);
+          const srcDelta = spd === 1 ? snappedDelta : Math.round(snappedDelta * spd);
+          let newVis;
+          let labelKey;
+          if (rev) {
+            nextVal = Math.max(minIn, Math.min(origOut - 1, origIn - srcDelta));
+            newVis = model.retimedFrames(origOut - nextVal, spd);
+            labelKey = 'trim_in';
+          } else {
+            nextVal = Math.max(origIn + 1, Math.min(maxOut, origOut + srcDelta));
+            newVis = model.retimedFrames(nextVal - origIn, spd);
+            labelKey = 'trim_out';
+          }
+          const deltaVis = newVis - origVis;
+          const newW = Math.max(44, origW + deltaVis * pxPerFrame);
           adapter.applyCardGeometry(col, { widthPx: newW });
           setText(durEl, `${model.seconds(newVis)} s`);
           const edgeFrame = clipStart + newVis;
           adapter.placeGuide(overlays.guide, snapped.guide !== null ? edgeFrame : null);
           const snapTag = snapped.guideKind ? ` · ${snapped.guideKind}` : '';
-          overlays.showReadout(`${newVis}f · trim_out ${nextVal} · ${model.seconds(newVis)}s${snapTag}`, adapter.frameToX(edgeFrame));
+          overlays.showReadout(`${newVis}f · ${labelKey} ${nextVal} · ${model.seconds(newVis)}s${snapTag}`, adapter.frameToX(edgeFrame));
         } else {
           const snapped = resolveSnap(state, {
             id: box.id,
@@ -5452,14 +5502,14 @@ export class ExpandedTimeline {
         this._endDrag = null;
         overlays.destroy();
         this._suppressClickAfterDrag({ edge: true });
-        if (mode === 'trim-left' && nextVal !== origIn) {
+        if (mode === 'trim-left' && (rev ? nextVal !== origOut : nextVal !== origIn)) {
           editor.host?.undoStep?.();
-          model.trimClip(state, idx, { trim_in: nextVal });
+          model.trimClip(state, idx, rev ? { trim_out: nextVal } : { trim_in: nextVal });
           editor.commit();
           editor.host?.undoStep?.();
-        } else if (mode === 'trim-right' && nextVal !== origOut) {
+        } else if (mode === 'trim-right' && (rev ? nextVal !== origIn : nextVal !== origOut)) {
           editor.host?.undoStep?.();
-          model.trimClip(state, idx, { trim_out: nextVal });
+          model.trimClip(state, idx, rev ? { trim_in: nextVal } : { trim_out: nextVal });
           editor.commit();
           editor.host?.undoStep?.();
         } else if (mode === 'resize' && nextVal !== origVis) {

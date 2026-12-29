@@ -1899,6 +1899,8 @@ def is_loop_trim_active(timeline):
         return False
     if is_loop_tail_trimmed(timeline, last_idx):
         return False
+    if clip_reverse(timeline, last_idx):
+        return False
     if visible_frames(timeline, last_idx) < 1:
         return False
     return total_timeline_frames(timeline) > 1

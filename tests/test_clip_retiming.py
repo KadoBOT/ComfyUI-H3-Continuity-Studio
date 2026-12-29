@@ -4,9 +4,11 @@
 - nle_interchange.py FCPXML 1.11 <timeMap> and CMX 3600 EDL M2 speed statements
 """
 
+import importlib
 import importlib.util
 import json
 import math
+import os
 import subprocess
 import sys
 import tempfile
@@ -16,35 +18,19 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 
+_REAL_STACKS = None
+_REAL_STORE = None
+_USING_FALLBACK_STUBS = False
+_SAVED_SYS_MODULES: dict[str, object] | None = None
 
-def _load_submodule(name: str, rel_path: str):
-    if name in sys.modules:
-        return sys.modules[name]
-    spec = importlib.util.spec_from_file_location(name, ROOT / rel_path)
-    mod = importlib.util.module_from_spec(spec)
-    sys.modules[name] = mod
-    spec.loader.exec_module(mod)
-    return mod
+timeline = None
+audio_retime = None
+nle_interchange = None
 
-
-if "h3_continuity" not in sys.modules:
-    _pkg = types.ModuleType("h3_continuity")
-    _pkg.__path__ = [str(ROOT / "h3_continuity")]
-    sys.modules["h3_continuity"] = _pkg
-
-if "h3_continuity.store" not in sys.modules:
-    _stub_store = types.ModuleType("h3_continuity.store")
-    _stub_store.box_of = lambda entry: ((entry.get("timeline") or {}).get("box") if isinstance(entry, dict) else None)
-    sys.modules["h3_continuity.store"] = _stub_store
-
-if "h3_continuity.reference_assets" not in sys.modules:
-    _stub_ref = types.ModuleType("h3_continuity.reference_assets")
-    _stub_ref.validate = lambda value: value
-    _stub_ref.native_prompt = lambda *a, **kw: ""
-    sys.modules["h3_continuity.reference_assets"] = _stub_ref
-
-for _mod_name, _rel_path in (
+_FALLBACK_SUBMODULES = (
     ("h3_continuity.atomic_io", "h3_continuity/atomic_io.py"),
     ("h3_continuity.timing", "h3_continuity/timing.py"),
     ("h3_continuity.tracks", "h3_continuity/tracks.py"),
@@ -61,12 +47,95 @@ for _mod_name, _rel_path in (
     ("h3_continuity.timeline", "h3_continuity/timeline.py"),
     ("h3_continuity.audio_retime", "h3_continuity/audio_retime.py"),
     ("h3_continuity.nle_interchange", "h3_continuity/nle_interchange.py"),
-):
-    _load_submodule(_mod_name, _rel_path)
+)
 
-timeline = sys.modules["h3_continuity.timeline"]
-audio_retime = sys.modules["h3_continuity.audio_retime"]
-nle_interchange = sys.modules["h3_continuity.nle_interchange"]
+
+def _load_submodule(name: str, rel_path: str):
+    if name in sys.modules:
+        return sys.modules[name]
+    spec = importlib.util.spec_from_file_location(name, ROOT / rel_path)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _try_import_real_modules() -> bool:
+    global timeline, audio_retime, nle_interchange, _REAL_STACKS, _REAL_STORE
+    try:
+        timeline = importlib.import_module("h3_continuity.timeline")
+        audio_retime = importlib.import_module("h3_continuity.audio_retime")
+        nle_interchange = importlib.import_module("h3_continuity.nle_interchange")
+        try:
+            _REAL_STACKS = importlib.import_module("h3_continuity.stacks")
+            _REAL_STORE = importlib.import_module("h3_continuity.store")
+        except Exception:
+            _REAL_STACKS = None
+            _REAL_STORE = None
+        return True
+    except Exception:
+        return False
+
+
+_HAS_REAL_MODULES = _try_import_real_modules()
+_HAS_STACKS_RUNTIME = (
+    _REAL_STACKS is not None
+    and _REAL_STORE is not None
+    and importlib.util.find_spec("torch") is not None
+    and importlib.util.find_spec("numpy") is not None
+    and importlib.util.find_spec("av") is not None
+)
+
+
+def setUpModule():
+    global timeline, audio_retime, nle_interchange, _USING_FALLBACK_STUBS, _SAVED_SYS_MODULES
+    if _HAS_REAL_MODULES:
+        return
+    touched = [
+        "h3_continuity",
+        "h3_continuity.store",
+        "h3_continuity.reference_assets",
+        "h3_continuity.bridges",
+        *(name for name, _ in _FALLBACK_SUBMODULES),
+    ]
+    _SAVED_SYS_MODULES = {k: sys.modules.get(k) for k in touched}
+    _USING_FALLBACK_STUBS = True
+
+    if "h3_continuity" not in sys.modules:
+        pkg = types.ModuleType("h3_continuity")
+        pkg.__path__ = [str(ROOT / "h3_continuity")]
+        sys.modules["h3_continuity"] = pkg
+
+    if "h3_continuity.store" not in sys.modules:
+        stub_store = types.ModuleType("h3_continuity.store")
+        stub_store.box_of = lambda entry: ((entry.get("timeline") or {}).get("box") if isinstance(entry, dict) else None)
+        sys.modules["h3_continuity.store"] = stub_store
+
+    if "h3_continuity.reference_assets" not in sys.modules:
+        stub_ref = types.ModuleType("h3_continuity.reference_assets")
+        stub_ref.validate = lambda value: value
+        stub_ref.native_prompt = lambda *a, **kw: ""
+        sys.modules["h3_continuity.reference_assets"] = stub_ref
+
+    for mod_name, rel_path in _FALLBACK_SUBMODULES:
+        _load_submodule(mod_name, rel_path)
+
+    timeline = sys.modules["h3_continuity.timeline"]
+    audio_retime = sys.modules["h3_continuity.audio_retime"]
+    nle_interchange = sys.modules["h3_continuity.nle_interchange"]
+
+
+def tearDownModule():
+    global _USING_FALLBACK_STUBS, _SAVED_SYS_MODULES
+    if not _USING_FALLBACK_STUBS or _SAVED_SYS_MODULES is None:
+        return
+    for k, prev in _SAVED_SYS_MODULES.items():
+        if prev is None:
+            sys.modules.pop(k, None)
+        else:
+            sys.modules[k] = prev
+    _SAVED_SYS_MODULES = None
+    _USING_FALLBACK_STUBS = False
 
 
 def _estimate_dominant_freq_hz(samples: list[float], sample_rate: int) -> float:
@@ -752,6 +821,142 @@ class ClipRetimingReviewRegressionTests(unittest.TestCase):
         self.assertIn("stack_parsed.audio_pitch_preserve = [", tn_src)
         self.assertIn("orig_spd[i] if (i in stacked_indices and i < len(orig_spd)) else 1.0", tn_src)
 
+    def test_round2_is_loop_trim_active_skips_reversed_closing_clip(self):
+        base = {
+            "version": 1,
+            "requires": ["clip-edits-1"],
+            "boxes": [
+                {"id": "b1", "frames": 48, "exact": True, "prompt": "Open", "seed": 1},
+                {"id": "b2", "frames": 48, "exact": True, "cut": True, "loop_to_start": True, "prompt": "Close", "seed": 2},
+            ],
+        }
+        parsed_fwd = timeline.parse(json.dumps(base))
+        self.assertTrue(timeline.is_loop_trim_active(parsed_fwd))
+
+        rev_doc = json.loads(json.dumps(base))
+        rev_doc["boxes"][1]["reverse"] = True
+        parsed_rev = timeline.parse(json.dumps(rev_doc))
+        self.assertFalse(timeline.is_loop_trim_active(parsed_rev))
+
+    def test_round2_load_loop_target_image_gates_fast_paths_on_retiming(self):
+        tn_src = (ROOT / "h3_continuity/timeline_node.py").read_text(encoding="utf-8")
+        self.assertIn("is_retimed = stacks._is_retimed(parsed, first_idx)", tn_src)
+        self.assertIn("if trim_in == 0 and freeze is None and not patches_at_start and not has_layers and not is_retimed:", tn_src)
+        self.assertIn("elif trim_in > 0 and not patches_at_start and not has_layers and not is_retimed:", tn_src)
+        self.assertIn("fallback_frame = max(trim_in, trim_end - 1)", tn_src)
+
+    def test_round2_studio_batches_retiming_commit_matches_batch_plan(self):
+        from typing import Any
+
+        sb_ns = _exec_defs(
+            "h3_continuity/studio_batches.py",
+            ("_is_int", "_is_finite_number", "_visible_length_raw"),
+            {"Any": Any, "math": math, "rules": timeline},
+        )
+        self.assertEqual(sb_ns["_visible_length_raw"]({"frames": 48, "speed": 0.5}), 96)
+        self.assertEqual(sb_ns["_visible_length_raw"]({"frames": 48, "trim_in": 10, "trim_out": 15, "speed": 2.0}), 3)
+        self.assertEqual(
+            sb_ns["_visible_length_raw"]({"frames": 48, "speed": 0.5, "freeze": {"frames": 24, "source_frame": 0}}),
+            24,
+        )
+        sb_src = (ROOT / "h3_continuity/studio_batches.py").read_text(encoding="utf-8")
+        self.assertIn('"audio_pitch_preserve"', sb_src)
+        self.assertIn("rules.retimed_frames(trimmed, speed)", sb_src)
+
+
+@unittest.skipUnless(_HAS_STACKS_RUNTIME, "requires ComfyUI Python runtime (torch, numpy, av, h3_continuity.stacks)")
+class StacksEndToEndRetimingTest(unittest.TestCase):
+    def test_stacks_substitute_and_build_end_to_end_untrimmed_retimed_reversed_clip(self):
+        import av
+        import numpy as np
+        import torch
+
+        stacks_mod = _REAL_STACKS
+        store_mod = _REAL_STORE
+        fps = 24
+        num_frames = 24
+        width, height = 64, 64
+        sr = 48000
+
+        with tempfile.TemporaryDirectory() as folder:
+            mp4_name = "seg_001.mp4"
+            mp4_path = os.path.join(folder, mp4_name)
+            with av.open(mp4_path, mode="w") as container:
+                stream = container.add_stream("libx264", rate=fps)
+                stream.width = width
+                stream.height = height
+                stream.pix_fmt = "yuv420p"
+                for i in range(num_frames):
+                    luma = 16 + int((220 * i) / (num_frames - 1))
+                    img = np.full((height, width, 3), luma, dtype=np.uint8)
+                    frame = av.VideoFrame.from_ndarray(img, format="rgb24")
+                    for pkt in stream.encode(frame):
+                        container.mux(pkt)
+                for pkt in stream.encode(None):
+                    container.mux(pkt)
+
+            t = torch.arange(sr, dtype=torch.float32) / float(sr)
+            waveform = torch.sin(2.0 * math.pi * 440.0 * t).unsqueeze(0).repeat(2, 1)
+            seg_entry = {
+                "index": 1,
+                "stem": "seg_001",
+                "frames": num_frames,
+                "context_frames": 0,
+                "played": num_frames,
+                "video": {
+                    "file": mp4_name,
+                    "fps": fps,
+                    "width": width,
+                    "height": height,
+                    "frames": num_frames,
+                    "color_space": "bt709",
+                    "codec": "H.264",
+                },
+                "audio_sample_rate": sr,
+                "created": "2026-12-29T00:00:00",
+                "timeline": {"box": "b1"},
+            }
+            store_mod.save_segment(
+                folder,
+                seg_entry,
+                torch.zeros(1, 1, 1, 1, 1),
+                torch.zeros(1, 1, 1, 1),
+                waveform,
+            )
+            manifest = {"segments": [seg_entry], "stacks": [], "patches": [], "layers": []}
+            parsed = timeline.parse(json.dumps({
+                "version": 1,
+                "requires": ["clip-edits-1"],
+                "boxes": [{
+                    "id": "b1",
+                    "frames": num_frames,
+                    "exact": True,
+                    "speed": 2.0,
+                    "reverse": True,
+                    "prompt": "Fast reversed",
+                    "seed": 7,
+                }],
+            }))
+
+            view, _ = stacks_mod.substitute(folder, parsed, manifest, 1)
+            out_entry = view["segments"][0]
+            self.assertEqual(out_entry["frames"], 12)
+            self.assertEqual(out_entry["played"], 12)
+            stack_mp4 = os.path.join(folder, out_entry["video"]["file"])
+            self.assertTrue(os.path.isfile(stack_mp4))
+
+            decoded_means = []
+            with av.open(stack_mp4) as container:
+                for frame in container.decode(video=0):
+                    decoded_means.append(float(frame.to_ndarray(format="rgb24").mean()))
+            self.assertEqual(len(decoded_means), 12)
+            # Reversed: opening frame must be significantly brighter than closing frame
+            self.assertGreater(decoded_means[0] - decoded_means[-1], 100.0)
+
+            out_audio = store_mod.load_waveform(folder, out_entry)
+            self.assertIsNotNone(out_audio)
+            expected_samples = int(round((12 / float(fps)) * sr))
+            self.assertLessEqual(abs(int(out_audio.shape[-1]) - expected_samples), sr // fps)
 
 
 if __name__ == "__main__":

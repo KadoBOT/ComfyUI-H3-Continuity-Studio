@@ -825,6 +825,83 @@ def _mcp_box_visible_frames(box: dict[str, Any]) -> int:
     return trimmed
 
 
+def _reconcile_overlap_switches(tl: dict[str, Any]) -> None:
+    """Pure-Python mirror of h3_continuity/tracks.py:reconcile_overlap_switches (zero host imports)."""
+    if (
+        not isinstance(tl, dict)
+        or not isinstance(tl.get('tracks'), list)
+        or not isinstance(tl.get('overlap_switches'), list)
+        or not tl['overlap_switches']
+    ):
+        return
+
+    by_id: dict[str, dict[str, Any]] = {}
+    used_ids: set[str] = set()
+    for track in tl.get('tracks') or []:
+        if isinstance(track, dict) and isinstance(track.get('id'), str) and track['id']:
+            used_ids.add(track['id'])
+    for box in tl.get('boxes') or []:
+        if not isinstance(box, dict):
+            continue
+        bid = box.get('id')
+        if isinstance(bid, str) and bid:
+            used_ids.add(bid)
+            if type(box.get('start')) is int:
+                start = box['start']
+                by_id[bid] = {
+                    'id': bid,
+                    'track': box.get('track'),
+                    'start': start,
+                    'end': start + _mcp_box_visible_frames(box),
+                }
+        for layer in box.get('layers') or []:
+            if isinstance(layer, dict) and isinstance(layer.get('id'), str) and layer['id']:
+                used_ids.add(layer['id'])
+
+    windows: list[tuple[int, int, set[str]]] = []
+    kept: list[dict[str, Any]] = []
+    for sw in tl['overlap_switches']:
+        if not isinstance(sw, dict) or not isinstance(sw.get('id'), str) or not sw['id'] or sw['id'] in used_ids:
+            continue
+        sw_from = sw.get('from')
+        sw_to = sw.get('to')
+        a = by_id.get(sw_from) if isinstance(sw_from, str) else None
+        b = by_id.get(sw_to) if isinstance(sw_to, str) else None
+        if not a or not b or a['track'] == b['track']:
+            continue
+        start, end = max(a['start'], b['start']), min(a['end'], b['end'])
+        if end - start < 2:
+            continue
+        pair = {sw_from, sw_to}
+        if any(s < end and start < e and (pair & existing) for s, e, existing in windows):
+            continue
+
+        prev_fade = sw.get('fade')
+        prev_at = sw.get('at')
+        prev_sound = sw.get('sound')
+        fade = max(0, min(12, prev_fade if type(prev_fade) is int else 0))
+        min_at, max_at = start + 1, end - 1
+        while fade >= 0:
+            min_at = max(start + 1, start + fade // 2)
+            max_at = min(end - 1, end - (fade + 1) // 2)
+            if min_at <= max_at:
+                break
+            fade -= 1
+        if fade < 0 or min_at > max_at:
+            continue
+        base_at = prev_at if type(prev_at) is int else (start + end) // 2
+        next_at = max(min_at, min(max_at, base_at))
+        next_sound = prev_sound if prev_sound in ('screen', sw_from, sw_to) else 'screen'
+        sw['fade'] = fade
+        sw['at'] = next_at
+        sw['sound'] = next_sound
+        used_ids.add(sw['id'])
+        windows.append((start, end, pair))
+        kept.append(sw)
+
+    tl['overlap_switches'] = kept
+
+
 def _resolve_track_overlaps(tl: dict[str, Any], track_id: str | None) -> None:
     if not _tracks_enabled(tl) or not track_id:
         return
@@ -838,6 +915,7 @@ def _resolve_track_overlaps(tl: dict[str, Any], track_id: str | None) -> None:
         if b['start'] < cursor:
             b['start'] = cursor
         cursor = b['start'] + _mcp_box_visible_frames(b)
+    _reconcile_overlap_switches(tl)
 
 
 _VISUAL_BOX_PATCH_KINDS = frozenset({'ai_chunk', 'keyframe_chunk'})
@@ -1615,8 +1693,7 @@ def apply_timeline_operations(
             if requested_loop is True:
                 _validate_loop_target(tl, target_idx)
             _cleanup_loop_flags(tl)
-            if _box_has_clip_edits(boxes[target_idx]):
-                _ensure_requires(tl, 'clip-edits-1')
+            _sync_clip_edits_requires(tl)
             _sync_structured_prompts_requires(tl)
             _sync_clip_loras_requires(tl)
             applied.append(f'upsert_box:{box_id}')
