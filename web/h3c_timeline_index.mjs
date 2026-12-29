@@ -5,8 +5,8 @@ import { hasCheckIssue } from './h3c_check.mjs?v=0ce2b765017c';
 import { compilePromptSpec } from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import { icon } from './h3c_icons.mjs?v=e91c97b6efd3';
 import { setText, ensureFocusStyle } from './h3c_dom.mjs?v=59dbfd6fe908';
-import { formatTimecode } from './h3c_accessible_handle.mjs?v=0c0a3f43526f';
-import { ensureThemeStyle } from './h3c_theme.mjs?v=eeb671e712ec';
+import { formatTimecode } from './h3c_accessible_handle.mjs?v=ec4a56eec0b8';
+import { ensureThemeStyle } from './h3c_theme.mjs?v=d91a967528b4';
 import { bindTablist } from './h3c_a11y.mjs?v=86429c164546';
 
 const STYLE_ID = 'h3cti-style';

@@ -3,24 +3,35 @@
 import * as model from './h3c_timeline_model.mjs?v=c579bc7e4b07';
 import * as tracks from './h3c_tracks.mjs?v=2beaad31d4e1';
 import { continueAfterStack, onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=c579bc7e4b07';
-import { CUT_TRANSITION_TYPE_OPTIONS, WIPE_DIRECTION_OPTIONS, bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=137ec2b108fa';
+import { CUT_TRANSITION_TYPE_OPTIONS, WIPE_DIRECTION_OPTIONS, bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=bf2c6451e28b';
 import { outputWindows, resolveWindows, timelineAudioParts } from './h3c_audio_windows.mjs?v=fc9c8dd8079e';
-import { removeAudioClip } from './h3c_audio_lanes.mjs?v=baf6ea2bb2c5';
+import { removeAudioClip } from './h3c_audio_lanes.mjs?v=22a611e422a8';
+import {
+  applyAudioLaneMixClasses,
+  attachAudioMixOverlay,
+  commitAudioMixEdit,
+  createAudioLaneControls,
+  nudgeAudioClipFade,
+  nudgeAudioClipGain,
+  syncAudioMixInspectorInput,
+  toggleAudioClipMute,
+  toggleAudioClipSolo,
+} from './h3c_audio_mix_overlay.mjs?v=1dd520284445';
 import { compilePromptSpec, createEmptyPromptSpec, normalizePromptSpec, rawToPromptSpec } from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import { readPromptFields } from './h3c_prompt_fields.mjs?v=943fd306aba3';
 import { shotTiming } from './h3c_prompt_shots.mjs?v=ad277aefac92';
-import { CAMERA_CUE_KEYS as PICKER_CAMERA_KEYS, computeCameraCuePatch, summarizeShotCamera } from './h3c_camera_picker.mjs?v=8c94ec85c815';
+import { CAMERA_CUE_KEYS as PICKER_CAMERA_KEYS, computeCameraCuePatch, summarizeShotCamera } from './h3c_camera_picker.mjs?v=1483f296fd80';
 import CAMERA_CATALOG from './h3c_camera_catalog.mjs?v=4490ff3449e4';
-import { picturesAt, scheduleFor, scheduleWithout } from './h3c_cast.mjs?v=9eb63e309ac4';
+import { picturesAt, scheduleFor, scheduleWithout } from './h3c_cast.mjs?v=c3dae603149f';
 import { ensureFocusStyle, replaceChanged, setAccessibleLabel, setText, showImages } from './h3c_dom.mjs?v=59dbfd6fe908';
-import { attachAccessibleSlider, formatFrameTime, preserveHandleFocus } from './h3c_accessible_handle.mjs?v=0c0a3f43526f';
+import { attachAccessibleSlider, formatFrameTime, preserveHandleFocus } from './h3c_accessible_handle.mjs?v=ec4a56eec0b8';
 import { createModalFocusManager } from './h3c_focus_trap.mjs?v=a396242629cf';
 import { icon } from './h3c_icons.mjs?v=e91c97b6efd3';
 import { bindMenuPopover, bindSelectableGroup } from './h3c_a11y.mjs?v=86429c164546';
 import { adoptEndpointGuides } from './h3c_shot_preview.mjs?v=c579bc7e4b07';
 import { loadAudio, loaded } from './h3c_waveform.mjs?v=162256e10b5b';
 import { hasVideoDragFiles, isVideoFile } from './h3c_video_import.mjs?v=4442a683ee0d';
-import { markCommittedNumberInput } from './h3c_history.mjs?v=b15ea56fe9b4';
+import { markCommittedNumberInput } from './h3c_history.mjs?v=649d3b60ab37';
 import {
   MEMORY_MODES,
   MEMORY_MODE_MAP,
@@ -37,7 +48,7 @@ import {
   createPixelTrackAdapter,
   bindPointerDrag,
 } from './h3c_timeline_interactions.mjs?v=64e0da60bcee';
-import { placeClip } from './h3c_track_editor.mjs?v=3ca85c34f42f';
+import { placeClip } from './h3c_track_editor.mjs?v=c0c48b629a59';
 
 function scheduleScrubRaf(cb) {
   if (typeof globalThis.requestAnimationFrame === 'function') {
@@ -1420,18 +1431,52 @@ const CSS = `
 .h3cet-calm-mem.mem-scene, .h3cet-calm-mem.mem-scene_tail { border-color: rgba(86,204,138,0.55); color: #a8efc3; background: rgba(86,204,138,0.14); }
 .h3cet-calm-mem.mem-cast { border-color: rgba(180,142,240,0.6); color: #dfc8ff; background: rgba(180,142,240,0.16); }
 .h3cet-calm-mem.mem-selected { border-color: rgba(142,224,104,0.6); color: #c8f7b5; background: rgba(142,224,104,0.14); }
-.h3cet-audio-row { display: flex; min-height: 52px; background: #11161c; border-bottom: 1px solid #262b38; position: relative; flex-shrink: 0; }
+.h3cet-audio-row { display: flex; min-height: 60px; background: #11161c; border-bottom: 1px solid #262b38; position: relative; flex-shrink: 0; }
+.h3cet-audio-rail.has-lanes { justify-content: flex-start; padding: 6px 5px; gap: 5px; }
+.h3cet-audio-lane-head { width: 100%; height: 48px; display: flex; flex-direction: column; justify-content: center; gap: 2px; box-sizing: border-box; }
+.h3cet-audio-lane-head.is-muted .h3cet-audio-rail-slot, .h3cet-audio-lane-head.is-dimmed .h3cet-audio-rail-slot { color: #8f9ead; }
+.h3cet-audio-rail-slot { font-size: 10px; font-weight: 600; color: var(--h3c-text-muted, #9ca5b5); line-height: 1.2; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
 .h3cet-audio-track { flex: 1; padding: 6px 10px; position: relative; display: flex; flex-direction: column; gap: 5px; min-width: 0; }
 .h3cet-audio-empty { font-size: 11px; color: var(--h3c-text-subtle, #8e98ab); padding: 8px 4px; }
-.h3cet-audio-lane { position: relative; height: 38px; width: 100%; }
+.h3cet-audio-lane { position: relative; height: 48px; width: 100%; }
 .h3cet-audio-clip { position: absolute; top: 0; bottom: 0; background: rgba(79,167,196,0.14); border: 1px solid rgba(79,167,196,0.45); border-radius: 5px; overflow: hidden; cursor: grab; contain: layout style; touch-action: none; }
+.h3cet-audio-clip.is-disabled,
+.h3cet-audio-lane.is-muted .h3cet-audio-clip,
+.h3cet-audio-lane.is-dimmed .h3cet-audio-clip { background: #1f272b; border-color: #5c7078; border-style: dashed; }
+.h3cet-audio-clip.is-disabled .h3cet-audio-wave,
+.h3cet-audio-clip.is-disabled .h3ct-audio-mix-overlay,
+.h3cet-audio-lane.is-muted .h3cet-audio-clip .h3cet-audio-wave,
+.h3cet-audio-lane.is-muted .h3cet-audio-clip .h3ct-audio-mix-overlay,
+.h3cet-audio-lane.is-dimmed .h3cet-audio-clip .h3cet-audio-wave,
+.h3cet-audio-lane.is-dimmed .h3cet-audio-clip .h3ct-audio-mix-overlay { opacity: 0.32; filter: grayscale(0.85); }
+.h3cet-audio-clip.is-disabled .h3cet-audio-meta,
+.h3cet-audio-lane.is-muted .h3cet-audio-meta,
+.h3cet-audio-lane.is-dimmed .h3cet-audio-meta { color: #d7e2e6; background: #141c20; border-color: #5c7078; }
 .h3cet-audio-select { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; padding: 0; border: 0; border-radius: inherit; background: transparent; cursor: inherit; z-index: 2; }
 .h3cet-audio-select:focus-visible { outline: 2px solid #8fbcff; outline-offset: -2px; }
 .h3cet-audio-clip svg, .h3cet-audio-meta { pointer-events: none; }
 .h3cet-audio-clip:hover { border-color: #7cd0ec; }
-.h3cet-audio-clip.is-disabled { opacity: 0.42; border-style: dashed; }
 .h3cet-audio-clip.is-dragging { border-color: #9fe6ff; box-shadow: 0 0 0 1.5px rgba(124,208,236,0.65); cursor: grabbing; z-index: 6; }
-.h3cet-audio-handle { position: absolute; top: 0; bottom: 0; width: min(var(--h3c-target-min, 24px), 35%); cursor: ew-resize; z-index: 5; background: transparent; }
+.h3cet-audio-handle { position: absolute; top: 0; bottom: 0; width: min(var(--h3c-target-min, 24px), 35%); cursor: ew-resize; z-index: 4; background: transparent; }
+.h3cet-root .h3ct-audio-lane-controls { display: inline-flex; align-items: center; gap: var(--h3c-target-gap, 4px); }
+.h3cet-root .h3ct-audio-lane-btn { width: var(--h3c-target-min, 24px); height: var(--h3c-target-min, 24px); min-width: var(--h3c-target-min, 24px); min-height: var(--h3c-target-min, 24px); padding: 0; border-radius: 3px; border: 1px solid #486064; background: rgba(18, 24, 28, 0.88); color: #cfe0e2; font: 700 10px/1 system-ui, sans-serif; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; }
+.h3cet-root .h3ct-audio-lane-btn:hover:not(:disabled) { border-color: #7ec8bc; color: #fff; }
+.h3cet-root .h3ct-audio-lane-btn:focus-visible { outline: 2px solid #ffd166; outline-offset: 1px; }
+.h3cet-root .h3ct-audio-lane-btn.h3ct-audio-mute.is-active { background: #b83b3b; border-color: #f08a8a; color: #fff; }
+.h3cet-root .h3ct-audio-lane-btn.h3ct-audio-solo.is-active { background: #c28e1c; border-color: #ffd166; color: #111; }
+.h3cet-root .h3ct-audio-mix-overlay { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 2; }
+.h3cet-root .h3ct-audio-fade-mask { fill: rgba(11, 16, 20, 0.58); }
+.h3cet-root .h3ct-audio-gain-curve { fill: none; stroke: #ffd166; stroke-width: 1.8; vector-effect: non-scaling-stroke; opacity: 0.92; }
+.h3cet-root .h3ct-audio-gain-bar { position: absolute; left: min(var(--h3c-target-min, 24px), 35%); right: min(var(--h3c-target-min, 24px), 35%); height: var(--h3c-target-min, 24px); min-height: var(--h3c-target-min, 24px); transform: translateY(-50%); cursor: ns-resize; z-index: 3; touch-action: none; background: transparent; }
+.h3cet-root .h3ct-audio-gain-bar::after { content: ''; position: absolute; left: 0; right: 0; top: 50%; height: 2px; transform: translateY(-50%); background: rgba(255, 209, 102, 0.82); border-radius: 1px; pointer-events: none; transition: background-color .12s ease, height .12s ease; }
+.h3cet-root .h3ct-audio-gain-bar:hover::after, .h3cet-root .h3ct-audio-gain-bar:active::after { height: 3px; background: #ffe08a; }
+.h3cet-root .h3ct-audio-fade-handle { position: absolute; top: 0; width: var(--h3c-target-min, 24px); height: var(--h3c-target-min, 24px); min-width: var(--h3c-target-min, 24px); min-height: var(--h3c-target-min, 24px); cursor: ew-resize; z-index: 5; touch-action: none; background: transparent; }
+.h3cet-root .h3ct-audio-fade-handle::after { content: ''; position: absolute; top: 2px; width: 8px; height: 8px; border-radius: 2px; background: #ffd166; border: 1px solid #101218; pointer-events: none; transition: transform .12s ease, background-color .12s ease; }
+.h3cet-root .h3ct-audio-fade-handle.fade-in::after { left: 2px; }
+.h3cet-root .h3ct-audio-fade-handle.fade-out::after { right: 2px; }
+.h3cet-root .h3ct-audio-fade-handle[data-fade-active="1"]::after { left: 50%; right: auto; transform: translateX(-50%); }
+.h3cet-root .h3ct-audio-fade-handle:hover::after, .h3cet-root .h3ct-audio-fade-handle:active::after { background: #fff0b3; transform: scale(1.15); }
+.h3cet-root .h3ct-audio-fade-handle[data-fade-active="1"]:hover::after, .h3cet-root .h3ct-audio-fade-handle[data-fade-active="1"]:active::after { background: #fff0b3; transform: translateX(-50%) scale(1.15); }
 .h3cet-audio-handle.left { left: 0; }
 .h3cet-audio-handle.right { right: 0; }
 .h3cet-audio-handle::after { content: ""; position: absolute; top: 50%; left: 50%; width: 2px; height: 14px; transform: translate(-50%,-50%); border-radius: 2px; background: #9fe6ff; opacity: 0; pointer-events: none; }
@@ -2057,9 +2102,10 @@ export class ExpandedTimeline {
 
     // 7. Audio Lane
     this.audioRow = el('div', 'h3cet-audio-row');
-    const audioRail = el('div', 'h3cet-rail');
+    const audioRail = this.audioRail = el('div', 'h3cet-rail h3cet-audio-rail');
+    this.audioRailTitle = el('span', 'h3cet-rail-name', 'Audio');
     this.audioRailSub = el('span', 'h3cet-rail-sub');
-    audioRail.append(el('span', 'h3cet-rail-name', 'Audio'), this.audioRailSub);
+    audioRail.append(this.audioRailTitle, this.audioRailSub);
     this.audioTrack = el('div', 'h3cet-audio-track');
     this.audioRow.append(audioRail, this.audioTrack);
 
@@ -6179,6 +6225,8 @@ export class ExpandedTimeline {
     if (!clips.length) {
       this._audioStructKey = '';
       this._audioLayoutState = null;
+      this.audioRail?.classList?.remove('has-lanes');
+      this.audioRail?.replaceChildren(this.audioRailTitle, this.audioRailSub);
       this.audioTrack.replaceChildren(el('div', 'h3cet-audio-empty', 'No soundtrack clips — add audio in Timeline settings.'));
       return;
     }
@@ -6246,19 +6294,44 @@ export class ExpandedTimeline {
       };
     });
 
-    const readOnlyAudio = (this.editor?.readOnly?.length ?? 0) > 0;
+    const readOnlyAudio = (this.editor?.readOnly?.length ?? 0) > 0 || this.editor?.promptDraftsReady?.() === false;
     const structKey = JSON.stringify([readOnlyAudio, clipModels.map((m) => [
       m.clip.slot, m.title, m.isBoxLocked, m.disabled, Boolean(m.clip.in_full_video),
+      Number.isFinite(Number(m.clip.gain_db)) ? Number(m.clip.gain_db) : 0,
+      Number.isFinite(Number(m.clip.fade_in_sec)) ? Number(m.clip.fade_in_sec) : 0,
+      Number.isFinite(Number(m.clip.fade_out_sec)) ? Number(m.clip.fade_out_sec) : 0,
+      m.clip.muted === true,
+      m.clip.solo === true,
       m.peaks?.length ?? 0, m.srcDur, m.segments,
     ])]);
 
     if (structKey !== this._audioStructKey) {
       this._audioStructKey = structKey;
       const lanes = [];
+      const railHeads = [];
       const laneRecords = [];
+      const anySolo = clipModels.some((m) => m.clip.solo === true);
+      const editorRef = this.editor;
       for (const m of clipModels) {
+        const laneHead = el('div', 'h3cet-audio-lane-head');
+        laneHead.dataset.audioSlot = m.clip.slot;
+        applyAudioLaneMixClasses(laneHead, { muted: m.clip.muted === true, solo: m.clip.solo === true, anySolo });
+        laneHead.append(el('span', 'h3cet-audio-rail-slot', `@${m.clip.slot}`));
+        const { controls: laneControls } = createAudioLaneControls({
+          slot: m.clip.slot,
+          muted: m.clip.muted === true,
+          solo: m.clip.solo === true,
+          disabled: readOnlyAudio,
+          handleKeyPrefix: 'expanded-audio',
+          onToggleMute: (slot) => toggleAudioClipMute(editorRef, slot),
+          onToggleSolo: (slot) => toggleAudioClipSolo(editorRef, slot),
+        });
+        laneHead.append(laneControls);
+        railHeads.push(laneHead);
+
         const lane = el('div', 'h3cet-audio-lane');
         lane.dataset.audioSlot = m.clip.slot;
+        applyAudioLaneMixClasses(lane, { muted: m.clip.muted === true, solo: m.clip.solo === true, anySolo });
         const barEntries = [];
         for (let segIdx = 0; segIdx < m.segments.length; segIdx += 1) {
           const seg = m.segments[segIdx];
@@ -6284,14 +6357,44 @@ export class ExpandedTimeline {
           });
           bar.classList.toggle('is-disabled', m.disabled);
           bar.append(audioSelectBtn, buildAudioWaveSvg(m.peaks, seg.sourceStart, seg.duration, m.srcDur));
+          const mixOverlay = attachAudioMixOverlay({
+            clipEl: bar,
+            recording: m.clip,
+            clipDuration: seg.duration,
+            handleKeyPrefix: m.segments.length > 1 ? `expanded-audio-${segIdx}` : 'expanded-audio',
+            isDisabled: () => (editorRef?.readOnly?.length ?? 0) > 0 || editorRef?.promptDraftsReady?.() === false,
+            getClip: (slot) => (editorRef?.state?.audio_clips ?? []).find((c) => c.slot === slot),
+            getFallbackWidth: (dur) => Math.max(36, this._secToTrackX(seg.start + dur, { end: true }) - this._secToTrackX(seg.start)),
+            listenerTarget: globalThis.window,
+            onSelect: (slot) => {
+              if (editorRef?.audioLanes) {
+                editorRef.audioLanes.selected = slot;
+                editorRef.audioLanes.renderSettings?.();
+              }
+            },
+            onSyncInput: (slot, key, value) => syncAudioMixInspectorInput(editorRef, slot, key, value),
+            onCommit: () => commitAudioMixEdit(editorRef),
+            onNudgeGain: (slot, deltaDb) => nudgeAudioClipGain(editorRef, slot, deltaDb),
+            onNudgeFade: (slot, field, deltaSec, maxDuration) => nudgeAudioClipFade(editorRef, slot, field, deltaSec, { maxDuration }),
+            onDragStart: (abort) => {
+              this._endDrag?.();
+              this._endDrag = () => abort?.();
+              bar.classList.add('is-dragging');
+            },
+            onDragEnd: () => {
+              bar.classList.remove('is-dragging');
+              this._endDrag = null;
+            },
+          });
+          bar.append(mixOverlay.svg);
           const flags = [];
+          if (mixOverlay.gainDb !== 0) flags.push(`${mixOverlay.gainDb > 0 ? '+' : ''}${mixOverlay.gainDb.toFixed(1)} dB`);
           if (m.clip.in_full_video === true) flags.push('In full video');
           if (m.isBoxLocked) flags.push('Clip-locked');
           const metaText = `@${m.clip.slot} · ${m.title} · ${seg.duration.toFixed(1)} s${flags.length ? ` · ${flags.join(' · ')}` : ''}`;
           bar.append(el('span', 'h3cet-audio-meta', metaText));
+          bar.append(mixOverlay.gainBar, mixOverlay.fadeInHandle, mixOverlay.fadeOutHandle);
 
-          const editorRef = this.editor;
-          const readOnlyAudio = (editorRef?.readOnly?.length ?? 0) > 0;
           if (!readOnlyAudio && !m.isBoxLocked) {
             if (model.audioSourceDuration(m.clip) !== null) {
               const slot = m.clip.slot;
@@ -6342,14 +6445,14 @@ export class ExpandedTimeline {
               }
             }
             bar.addEventListener('pointerdown', (event) => {
-              if (event.button !== 0 || event.target?.closest?.('.h3cet-audio-handle')) return;
+              if (event.button !== 0 || event.target?.closest?.('.h3cet-audio-handle, .h3ct-audio-gain-bar, .h3ct-audio-fade-handle')) return;
               this._audioDragStart(event, m.clip, event.shiftKey ? 'source' : 'move', bar);
             });
           }
 
           const onSelectAudio = (event) => {
             event.stopPropagation();
-            if (bar._suppressNextAudioClick || event.target?.closest?.('.h3cet-audio-handle')) return;
+            if (bar._suppressNextAudioClick || event.target?.closest?.('.h3cet-audio-handle, .h3ct-audio-gain-bar, .h3ct-audio-fade-handle')) return;
             this._openAudioPopover(m.clip, m.title, seg, bar);
           };
           const onAudioKeyDown = (event) => {
@@ -6394,7 +6497,7 @@ export class ExpandedTimeline {
           audioSelectBtn.addEventListener('click', onSelectAudio);
           audioSelectBtn.addEventListener('keydown', onAudioKeyDown);
           bar.addEventListener('click', (event) => {
-            if (event.target?.closest?.('button, .h3cet-audio-handle')) return;
+            if (event.target?.closest?.('button, .h3cet-audio-handle, .h3ct-audio-gain-bar, .h3ct-audio-fade-handle')) return;
             onSelectAudio(event);
           });
           bar.addEventListener('keydown', (event) => {
@@ -6414,7 +6517,9 @@ export class ExpandedTimeline {
         laneRecords.push({ slot: m.clip.slot, lane, barEntries, sliceHost, slicePool: [] });
       }
       this._audioLayoutState = { totalSec, laneRecords };
-      preserveHandleFocus(this.audioTrack, () => {
+      preserveHandleFocus(this.audioRow, () => {
+        this.audioRail?.classList?.add('has-lanes');
+        this.audioRail?.replaceChildren(...railHeads);
         this.audioTrack.replaceChildren(...lanes);
       });
     } else if (this._audioLayoutState) {
