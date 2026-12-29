@@ -163,10 +163,71 @@ def _is_zero(value) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool) and value == 0
 
 
+def _default_cuda_index() -> int:
+    try:
+        import torch
+
+        if torch.cuda.is_available():
+            idx = torch.cuda.current_device()
+            if isinstance(idx, int) and not isinstance(idx, bool) and idx >= 0:
+                return idx
+    except (ImportError, RuntimeError, AttributeError, AssertionError, TypeError, ValueError):
+        pass
+    return 0
+
+
+def normalize_device(dev):
+    """Normalize device strings and unindexed CUDA devices to a concrete device object."""
+    if dev is None:
+        return None
+    if isinstance(dev, str):
+        try:
+            import torch
+
+            dev = torch.device(dev)
+        except (ImportError, RuntimeError, TypeError, ValueError):
+            return None
+    dev_type = getattr(dev, "type", None)
+    if not isinstance(dev_type, str):
+        return dev
+    if dev_type == "cuda" and getattr(dev, "index", None) is None:
+        try:
+            import torch
+
+            return torch.device("cuda", _default_cuda_index())
+        except (ImportError, RuntimeError, TypeError, ValueError):
+            return dev
+    return dev
+
+
+def normalize_device_key(dev) -> tuple[str, int | None] | None:
+    """Return a canonical `(type, index)` key for device comparisons (unindexed `cuda` -> current CUDA device or 0)."""
+    norm = normalize_device(dev)
+    dev_type = getattr(norm, "type", None)
+    if not isinstance(dev_type, str):
+        return None
+    dev_index = getattr(norm, "index", None)
+    if dev_type == "cuda" and dev_index is None:
+        dev_index = _default_cuda_index()
+    return (dev_type, dev_index)
+
+
+def devices_match(dev_a, dev_b) -> bool:
+    """Compare two devices after normalizing strings and unindexed CUDA devices."""
+    if dev_a is None or dev_b is None:
+        return True
+    key_a = normalize_device_key(dev_a)
+    key_b = normalize_device_key(dev_b)
+    if key_a is not None and key_b is not None:
+        return key_a == key_b
+    return dev_a == dev_b
+
+
 def _resolve_gpu_device(model_management, dev=None):
     if model_management.cpu_mode() or model_management.mps_mode():
         return None
-    target = model_management.get_torch_device() if dev is None else dev
+    raw_target = model_management.get_torch_device() if dev is None else dev
+    target = normalize_device(raw_target)
     if getattr(target, "type", None) in (None, "cpu", "mps"):
         return None
     return target
@@ -174,13 +235,15 @@ def _resolve_gpu_device(model_management, dev=None):
 
 def _comfy_reclaimable_bytes(dev, *, raise_on_error: bool = False) -> int:
     reclaimable = 0
+    dev = normalize_device(dev)
     try:
         import comfy.memory_management as memory_management
 
         if getattr(memory_management, "aimdo_enabled", False):
             import comfy_aimdo.model_vbar as model_vbar
 
-            aimdo_dev = dev.index if getattr(dev, "type", None) == "cuda" else None
+            dev_key = normalize_device_key(dev)
+            aimdo_dev = dev_key[1] if dev_key is not None and dev_key[0] == "cuda" else None
             reclaimable += max(0, int(model_vbar.vbars_analyze(aimdo_dev) or 0))
     except (ImportError, AttributeError, RuntimeError, TypeError, ValueError, OSError) as exc:
         if raise_on_error:
@@ -192,7 +255,7 @@ def _comfy_reclaimable_bytes(dev, *, raise_on_error: bool = False) -> int:
 
         for lm in list(getattr(model_management, "current_loaded_models", None) or ()):
             lm_dev = getattr(lm, "device", None)
-            if dev is not None and lm_dev is not None and lm_dev != dev:
+            if dev is not None and lm_dev is not None and not devices_match(dev, lm_dev):
                 continue
             patcher = getattr(lm, "model", None)
             if patcher is None:
@@ -266,7 +329,7 @@ def comfy_has_loaded_models(dev=None) -> bool:
             return True
         for lm in list(getattr(model_management, "current_loaded_models", None) or ()):
             lm_dev = getattr(lm, "device", None)
-            if lm_dev is not None and lm_dev != target:
+            if lm_dev is not None and not devices_match(target, lm_dev):
                 continue
             if getattr(lm, "model", None) is None:
                 continue

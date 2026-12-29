@@ -145,13 +145,9 @@ def _source_hashes(document, row, slots, body, *, parsed=None):
     return {slot:hashes.get(slot) for slot in slots}
 
 
-def _look_from(entity, position, index):
-    chosen, start = None, -1
-    for look in entity['looks']:
-        at = position.get(look['from'])
-        if at is not None and start < at <= index:
-            chosen, start = look['from'], at
-    return chosen
+def _look_from(entity, ids, index, *, position=None, scope=None):
+    look = story_bible.look_at(entity, ids, index, position=position, scope=scope)
+    return entity['looks'][look - 1]['from'] if look else None
 
 
 def catalog(document, body=None, *, parsed=None):
@@ -160,6 +156,7 @@ def catalog(document, body=None, *, parsed=None):
     boxes = document.get('boxes', [])
     ids = [box['id'] for box in boxes]
     position = {box_id: idx for idx, box_id in enumerate(ids)}
+    scope = story_bible.track_scope(document)
     entities = story_bible.entities(document['bible']) if document.get('bible') else []
     disabled = set(document.get('disabled_refs', []))
     box_used = []
@@ -171,7 +168,7 @@ def catalog(document, body=None, *, parsed=None):
         category = {'character':'cast', 'place':'locations', 'prop':'props'}[entity['kind']]
         eid = entity['id']
         visible = [i for i, used in enumerate(box_used) if eid in used]
-        look_starts = {i: _look_from(entity, position, i) for i in visible}
+        look_starts = {i: _look_from(entity, ids, i, position=position, scope=scope) for i in visible}
         versions = [(None, entity), *[(look['from'],look) for look in entity['looks']]]
         for start,version in versions:
             key = 'entity:' + eid + (':look:' + start if start else '')
@@ -443,12 +440,12 @@ def result(body):
     return answer
 
 
-def require_ready(document, box_id, body=None):
-    catalog_rows = catalog(document, body)
+def require_ready(document, box_id, body=None, *, parsed=None, rows=None):
+    catalog_rows = catalog(document, body, parsed=parsed) if rows is None else rows
     missing = required(document, box_id, body, rows=catalog_rows)
     if missing:
-        rows = {r['key']:r for r in catalog_rows}
-        raise ValueError('Prepare and approve references before generating this still: '+', '.join(rows[k]['name'] for k in missing)+'. Or disable their preparation requirement.')
+        by_key = {r['key']:r for r in catalog_rows}
+        raise ValueError('Prepare and approve references before generating this still: '+', '.join(by_key[k]['name'] for k in missing)+'. Or disable their preparation requirement.')
 
 
 def _candidate(row):
@@ -456,12 +453,12 @@ def _candidate(row):
     return next((c for c in row.get('candidates',[]) if c['id']==accepted.get('candidate_id')),None)
 
 
-def references(document, box_id, body=None, *, entities=None):
+def references(document, box_id, body=None, *, entities=None, parsed=None, rows=None):
     if not document.get('reference_preparation') and body is None:
         return []
     disabled = document.get('disabled_refs', [])
     refs = []
-    rows = catalog(document)
+    rows = catalog(document) if rows is None else list(rows)
     if entities is not None:
         locations = {row['key'] for row in rows if row['role']=='location' and row.get('entity') in entities
                      and box_id in row['clips']}
@@ -480,7 +477,8 @@ def references(document, box_id, body=None, *, entities=None):
         owners = [(row, slot) for row in rows if box_id in row['clips'] for slot in row.get('pictures', [])
                   if slot != row.get('slot') and slot not in disabled]
         if owners:
-            parsed = rules.parse(body['timeline'])
+            if parsed is None:
+                parsed = rules.parse(body['timeline'])
             index = next(i for i, box in enumerate(parsed.boxes) if box.id == box_id)
             selection = dict(body, prompt=' '.join('@'+slot for _,slot in owners))
             pixels = {r['slot']:r for r in stills._pixel_references(selection, parsed, index, body.get('frame', 0), body['workflow']['api'])}
@@ -489,10 +487,11 @@ def references(document, box_id, body=None, *, entities=None):
     return refs
 
 
-def identity_slots(document, box_id, *, entities=None):
+def identity_slots(document, box_id, *, entities=None, rows=None):
     if not document.get('reference_preparation'):
         return []
-    return list(dict.fromkeys(slot for row in catalog(document) if row['role']=='appearance' and _candidate(row)
+    catalog_rows = catalog(document) if rows is None else rows
+    return list(dict.fromkeys(slot for row in catalog_rows if row['role']=='appearance' and _candidate(row)
                              and (entities is None or row.get('entity') in entities)
                              and box_id in row['clips'] and row.get('slot') not in document.get('disabled_refs',[])
                              for slot in row['identity_pictures']))
@@ -605,6 +604,7 @@ def _native_prompt_map(parsed):
     disabled = set(parsed.disabled_refs)
     ids = [box.id for box in parsed.boxes]
     position = {box_id: idx for idx, box_id in enumerate(ids)}
+    scope = story_bible.track_scope(parsed)
     entities = story_bible.entities(parsed.bible) if parsed.bible else []
     box_used = []
     for i, box in enumerate(parsed.boxes):
@@ -629,7 +629,7 @@ def _native_prompt_map(parsed):
         category = {'character': 'cast', 'place': 'locations', 'prop': 'props'}[entity['kind']]
         eid = entity['id']
         visible = [i for i, used in enumerate(box_used) if eid in used]
-        look_starts = {i: _look_from(entity, position, i) for i in visible}
+        look_starts = {i: _look_from(entity, ids, i, position=position, scope=scope) for i in visible}
         versions = [(None, entity), *[(look['from'], look) for look in entity['looks']]]
         for start, _ in versions:
             key = 'entity:' + eid + (':look:' + start if start else '')

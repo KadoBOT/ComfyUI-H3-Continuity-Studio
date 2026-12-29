@@ -1,11 +1,12 @@
-import {ReferencePreparationPanel} from './h3c_reference_preparation.mjs?v=6cfd2974bdc7';
+import {ReferencePreparationPanel} from './h3c_reference_preparation.mjs?v=09b7247a63ab';
 // The Studio's Cast page: a pure Entity Registry of characters, places and props, their reference pictures,
 // looks over time, voice clips, and pinned frames. Cast edits update the registry without rewriting clip prompts.
-import * as model from './h3c_timeline_model.mjs?v=bf2ff3d82452';
-import { fillPicturePicker, openImageLightbox, referenceChip } from './h3c_reference_pictures.mjs?v=1ed9acc114e7';
-import { LONG_CLIP_SECONDS, dropVoiceClip, freeVoiceSlot, setVoiceClip, voiceClipOf } from './h3c_voices.mjs?v=eee51fc4355f';
+import * as model from './h3c_timeline_model.mjs?v=c579bc7e4b07';
+import * as tracks from './h3c_tracks.mjs?v=2beaad31d4e1';
+import { fillPicturePicker, openImageLightbox, referenceChip } from './h3c_reference_pictures.mjs?v=f0a33354b276';
+import { LONG_CLIP_SECONDS, dropVoiceClip, freeVoiceSlot, setVoiceClip, voiceClipOf } from './h3c_voices.mjs?v=1c2412f64164';
 import { drawsSame, ensureFocusStyle, setAccessibleLabel, setText } from './h3c_dom.mjs?v=59dbfd6fe908';
-import { createModalFocusManager } from './h3c_focus_trap.mjs?v=a396242629cf';
+import { createModalFocusManager } from './h3c_focus_trap.mjs?v=b350e23a78be';
 import { decorateIcon, icon } from './h3c_icons.mjs?v=e91c97b6efd3';
 import { formatCastChanges } from './h3c_story_client.mjs?v=55d9da64a690';
 
@@ -340,14 +341,14 @@ export function castRows(bible, view, boxes) {
   });
 }
 
-export function stripCells(entity, view, boxes) {
+export function stripCells(entity, view, boxes, trackIndex = null) {
   const subjects = (view?.subjects ?? []).filter((item) => item.entity === entity.id);
   const activeLooks = view?.in_force?.[entity.id];
   return boxes.map((box, index) => {
     const here = subjects.filter((item) => item.box === box.id);
     const scheduled = box.schedule?.entities?.includes(entity.id) || box.schedule?.place === entity.id;
     const look = here.length ? here[0].look
-      : scheduled ? (activeLooks?.[index] ?? model.lookAt(entity, boxes, index)) : null;
+      : scheduled ? (activeLooks?.[index] ?? model.lookAt(entity, boxes, index, null, trackIndex)) : null;
     return {box: box.id, number: index + 1, look};
   });
 }
@@ -383,7 +384,21 @@ export function replacePicture(entity, from, to) {
 
 // The entity's pictures at box `index`: those of its latest look starting at or before the box that has pictures,
 // else its own. A look whose box is missing has no effect.
-export function picturesAt(entity, boxes, index) {
+export function picturesAt(entity, boxes, index, trackIndex = null) {
+  const ti = trackIndex?.trackIndex ?? trackIndex;
+  if (ti?.enabled) {
+    const target = ti.placements[index];
+    if (!target) return [...entity.pictures];
+    let chosen = entity.pictures, bestStart = -Infinity;
+    for (const look of (entity.looks ?? [])) {
+      const at = ti.indexById.get(look.from);
+      if (!look.pictures?.length || at === undefined) continue;
+      const p = ti.placements[at];
+      if (!p || p.track !== target.track) continue;
+      if (p.start <= target.start && p.start > bestStart) [chosen, bestStart] = [look.pictures, p.start];
+    }
+    return [...chosen];
+  }
   let chosen = entity.pictures, start = -1;
   for (const look of (entity.looks ?? [])) {
     const at = boxes.findIndex((box) => box.id === look.from);
@@ -404,7 +419,7 @@ export function withLook(entity, boxId, description, boxes,
 }
 
 // The look from `boxId` showing `picture`, or no picture of its own when it is empty.
-export function withLookPicture(entity, boxId, picture, boxes) {
+export function withLookPicture(entity, boxId, picture, boxes, trackIndex = null) {
   const looks = (entity.looks ?? []).map((look) => {
     const copy = structuredClone(look);
     if (look.from !== boxId) return copy;
@@ -415,7 +430,7 @@ export function withLookPicture(entity, boxId, picture, boxes) {
   next.looks = looks.map((look) => {
     const index = boxes.findIndex((box) => box.id === look.from);
     if (index < 0) return look;
-    const [before, after] = [picturesAt(entity, boxes, index), picturesAt(next, boxes, index)];
+    const [before, after] = [picturesAt(entity, boxes, index, trackIndex), picturesAt(next, boxes, index, trackIndex)];
     const swaps = Object.fromEntries(before.map((name, k) => [name, after[k]]).filter(([name, to]) => to && to !== name));
     return {...look, description: swapMentions(look.description, swaps)};
   });
@@ -1260,7 +1275,8 @@ export class CastPage {
       if (body.action === 'assign') {
         if (answer.changed === false) { this.editor.promptForm?.focusSubject(answer.subject); return true; }
         const index = now.boxes.findIndex((b) => b.id === body.box), entity = now.bible.entities.find((e) => e.id === body.entity);
-        const pictures = picturesAt(entity, now.boxes, index);
+        const ti = tracks.enabled(now) ? tracks.buildIndex(now) : null;
+        const pictures = picturesAt(entity, now.boxes, index, ti);
         const refs = this.editor.referenceOptions?.();
         const problem = refs && pictures.find((name) => !model.referenceEnabled(now, name)
           || !refs.some((ref) => ref.name === name && !ref.problem && !ref.conflict));
@@ -1324,15 +1340,17 @@ export class CastPage {
       entities: entities.map((item) => item.id === next.id ? next : structuredClone(item))}}, options);
   }
 
-  // What box `index` can pin: its scheduled characters, then its place. Nothing remembers props.
+  // What clip `index` can pin: its scheduled characters, then scheduled props, then its place.
   pinTargets(index) {
     const {bible, boxes} = this.editor.state;
     if (!bible || !boxes[index]) return [];
     const schedule = scheduleFor(boxes[index], bible);
     const known = new Map((Array.isArray(bible.entities) ? bible.entities : []).map((entity) => [entity.id, entity]));
-    const characters = (Array.isArray(schedule.entities) ? schedule.entities : []).map((id) => known.get(id)).filter((entity) => entity?.kind === 'character');
+    const scheduled = (Array.isArray(schedule.entities) ? schedule.entities : []).map((id) => known.get(id));
+    const characters = scheduled.filter((entity) => entity?.kind === 'character');
+    const props = scheduled.filter((entity) => entity?.kind === 'prop');
     const place = known.get(schedule.place);
-    return [...characters, ...(place ? [place] : [])].map(({id, name}) => ({id, name}));
+    return [...characters, ...props, ...(place ? [place] : [])].map(({id, name}) => ({id, name}));
   }
 
   // Pins `seconds` into box `boxId`'s take for entity `entityId`, as one Cast edit. Returns whether it landed.
@@ -1460,7 +1478,8 @@ export class CastPage {
     const boxes = this.editor.state?.boxes ?? [];
     const boxIndex = boxId ? boxes.findIndex((b) => b.id === boxId) : -1;
     const baseSlots = Array.isArray(entity.pictures) ? entity.pictures : [];
-    const atSlots = boxIndex >= 0 && Array.isArray(entity.pictures) ? picturesAt(entity, boxes, boxIndex) : [];
+    const ti = tracks.enabled(this.editor.state) ? tracks.buildIndex(this.editor.state) : null;
+    const atSlots = boxIndex >= 0 && Array.isArray(entity.pictures) ? picturesAt(entity, boxes, boxIndex, ti) : [];
     const slots = [...new Set([...atSlots, ...baseSlots])];
     const refs = this.pictures();
     for (const slot of slots) {
@@ -2077,10 +2096,11 @@ export class CastPage {
   // The picture of the look from box `at`, or the hint when its boxes keep another one, and the picker to choose it.
   lookPicture(entity, look, at, images) {
     const boxes = this.editor.state.boxes;
+    const ti = tracks.enabled(this.editor.state) ? tracks.buildIndex(this.editor.state) : null;
     const shown = look.pictures?.[0] ?? '';
     const part = el('div', 'h3cc-pictures h3cc-look-picture');
     if (shown) part.append(referenceChip(images.find((ref) => ref.name === shown) ?? {name: shown, missing: true}));
-    else if (picturesAt(entity, boxes, at - 1).length) {
+    else if (picturesAt(entity, boxes, at - 1, ti).length) {
       part.append(el('span', 'h3cc-hint', `No picture: these clips keep ${entity.name}'s picture and say the change in words.`));
     }
     const choose = button('Picture…', 'Choose the picture that shows this look', () => {
@@ -2094,14 +2114,15 @@ export class CastPage {
     fillPicturePicker(picker, {value: shown, refs: images, none: true, label: `Picture for the look from clip ${at}`},
       (value) => {
         this.choosingLook = null;
-        if (value !== shown) this.applyEntity(withLookPicture(entity, look.from, value, boxes));
+        if (value !== shown) this.applyEntity(withLookPicture(entity, look.from, value, boxes, ti));
         else this.render();
       });
     const upload = this.uploadInto('Upload a picture into the Timeline and make it the picture of this look', (slot) => {
       this.choosingLook = null;
       const now = this.entityNow(entity.id);
+      const liveTi = tracks.enabled(this.editor.state) ? tracks.buildIndex(this.editor.state) : null;
       return now?.looks.some((item) => item.from === look.from)
-        ? this.applyEntity(withLookPicture(now, look.from, slot, this.editor.state.boxes)) : false;
+        ? this.applyEntity(withLookPicture(now, look.from, slot, this.editor.state.boxes, liveTi)) : false;
     });
     return [part, picker, upload];
   }
@@ -2385,7 +2406,8 @@ export class CastPage {
 
     const strip = el('div', 'h3cc-strip');
     strip.setAttribute('aria-label', `Where ${entity.name} appears`);
-    for (const cell of stripCells(entity, this.view, boxes)) {
+    const stripTrackIndex = tracks.enabled(this.editor.state) ? tracks.buildIndex(this.editor.state) : null;
+    for (const cell of stripCells(entity, this.view, boxes, stripTrackIndex)) {
       const look = cell.look ? `look from clip ${numberOf(boxes, (entity.looks ?? [])[cell.look - 1]?.from)}` : 'description';
       const title = cell.look == null ? `Clip ${cell.number} · not scheduled` : `Clip ${cell.number} · ${look}`;
       const node = button(String(cell.number), title, () => this.editor.select(cell.number - 1), 'h3cc-cell');
@@ -2474,7 +2496,7 @@ export class CastPage {
       () => this.applyEntity(withLook(entity, box.id, this.wordingAt(entity, index), boxes)));
     addLook.disabled = !box || (entity.looks ?? []).some((look) => look.from === box.id);
     parts.push(addLook);
-    if (entity.kind !== 'prop' || entity.pins?.length) parts.push(this.pinList(entity));
+    parts.push(this.pinList(entity));
 
     const merge = el('select', 'h3ct-select');
     merge.dataset.key = 'merge';

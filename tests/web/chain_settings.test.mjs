@@ -16,7 +16,7 @@ function editor(extra = {}, videos = []) {
 
 const video = (name, extra = {}) => ({name, title: `${name}.mp4`, ...extra});
 const slices = (panel) => findAll(panel.slicesEl, (node) => node.tagName === 'INPUT');
-const KEYS = ['context_noise', 'continuation_guide', 'audio_feather', 'audio_continuation', 'video_slices'];
+const KEYS = ['context_noise', 'continuation_guide', 'audio_feather', 'audio_continuation', 'vae_calibrator_strength', 'video_slices'];
 
 test('a Timeline without the keys shows the defaults and saves none of them', () => {
   const target = editor();
@@ -28,6 +28,7 @@ test('a Timeline without the keys shows the defaults and saves none of them', ()
   assert.equal(panel.featherInput.value, '0');
   assert.equal(panel.audioContinuationInput.value, 'freeze');
   assert.equal(panel.featherInput.disabled, false);
+  assert.equal(panel.vaeCalibratorInput.value, '0');
   assert.deepEqual(slices(panel), []);
   assert.match(panel.slicesEl.textContent, /Connect a video/);
   assert.deepEqual(KEYS.filter((key) => key in target.saved()), []);
@@ -46,10 +47,11 @@ test('saved values are drawn', () => {
   autoMode.render();
   assert.equal(autoMode.guideInput.value, 'auto');
 
-  const guideMode = new ChainSettings(editor({audio_continuation: 'guide', audio_feather: 6}));
+  const guideMode = new ChainSettings(editor({audio_continuation: 'guide', audio_feather: 6, vae_calibrator_strength: 0.45}));
   guideMode.render();
   assert.equal(guideMode.audioContinuationInput.value, 'guide');
   assert.equal(guideMode.featherInput.disabled, true);
+  assert.equal(guideMode.vaeCalibratorInput.value, '0.45');
 });
 
 test('context noise and the last-frame guide write their key only when not the default', () => {
@@ -116,4 +118,19 @@ test('audio continuation writes guide only when active and disables audio feathe
   panel.render();
   assert.equal('audio_continuation' in target.saved(), false);
   assert.equal(panel.featherInput.disabled, false);
+});
+
+test('vae calibrator strength round-trips in (0, 1] and omits 0 or empty', () => {
+  const target = editor({vae_calibrator_strength: 0.5});
+  assert.equal(target.saved().vae_calibrator_strength, 0.5);
+  const panel = new ChainSettings(target);
+  panel.render();
+  assert.equal(panel.vaeCalibratorInput.value, '0.5');
+  for (const [typed, saved] of [['0.35', 0.35], ['1.5', 1], ['-0.2', undefined], ['0', undefined], ['', undefined]]) {
+    panel.vaeCalibratorInput.value = typed;
+    panel.vaeCalibratorInput.fire('change');
+    assert.equal(target.saved().vae_calibrator_strength, saved, typed);
+    assert.equal(panel.vaeCalibratorInput.value, String(saved ?? 0), typed);
+    if (saved === undefined) assert.equal('vae_calibrator_strength' in target.saved(), false, typed);
+  }
 });
