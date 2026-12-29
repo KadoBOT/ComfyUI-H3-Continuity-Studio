@@ -54,6 +54,18 @@ const CSS = `
   max-width: 240px;
   flex: 1 1 180px;
 }
+.h3cti-bar.is-compact .h3cti-search-wrap {
+  min-width: 172px;
+  width: 184px;
+  flex: 1 1 184px;
+}
+@media (max-width: 600px), (max-width: 1100px) and (max-height: 500px) {
+  .h3cti-bar.is-compact .h3cti-search-wrap {
+    min-width: 136px;
+    width: auto;
+    flex: 1 1 148px;
+  }
+}
 .h3cti-search-icon {
   position: absolute;
   left: 8px;
@@ -75,6 +87,14 @@ const CSS = `
   box-sizing: border-box;
 }
 .h3cti-search::placeholder { color: #8b95a5; }
+.h3cx-studio .h3cti-search,
+.h3cx-studio .h3cti-toggle,
+.h3cx-studio .h3cti-tab { font-size: 12px; }
+.h3cx-studio .h3cti-action-btn,
+.h3cx-studio .h3cti-pill { font-size: 11px; }
+@media (max-width: 600px), (max-width: 1100px) and (max-height: 500px) {
+  .h3cx-studio .h3cti-search { font-size: 16px; }
+}
 .h3cti-search:focus-visible {
   outline: var(--h3c-focus-width, 2px) solid var(--h3c-focus-color, #8fbcff);
   outline-offset: 1px;
@@ -131,9 +151,20 @@ const CSS = `
 .h3cti-host { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .h3cti-host[hidden] { display: none !important; }
 .h3cti-host.is-compact {
+  --h3cti-drawer-max-h: min(420px, 52vh, var(--h3cti-max-h, 420px));
   flex: 0 0 auto;
   margin-bottom: 6px;
   overflow: hidden;
+}
+.h3cx-studio > .h3cti-host.is-compact {
+  position: absolute;
+  left: 12px;
+  bottom: calc(clamp(168px, var(--h3cx-track-h, min(30vh, 252px)), 60vh) + 8px);
+  z-index: 38;
+  width: min(680px, calc(100% - 24px));
+  max-width: calc(100% - 24px);
+  margin-bottom: 0;
+  overflow: visible;
 }
 .h3cti-drawer {
   display: flex;
@@ -152,7 +183,14 @@ const CSS = `
 }
 .h3cti-drawer[hidden] { display: none !important; }
 .h3cti-host.is-compact .h3cti-drawer {
-  max-height: 180px;
+  max-height: var(--h3cti-drawer-max-h);
+}
+.h3cx-studio > .h3cti-host.is-compact .h3cti-drawer {
+  background: rgba(22, 27, 36, 0.96);
+  backdrop-filter: blur(10px);
+  border-color: #2f384a;
+  border-radius: 8px;
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.72);
 }
 .h3cti-drawer-head {
   display: flex;
@@ -163,6 +201,13 @@ const CSS = `
   padding-bottom: 6px;
   border-bottom: 1px solid #282e3a;
   flex-shrink: 0;
+}
+.h3cti-head-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
 }
 .h3cti-tabs {
   display: inline-flex;
@@ -223,6 +268,29 @@ const CSS = `
 }
 .h3cti-action-btn.is-primary:hover:not(:disabled) { background: #334e78; }
 .h3cti-action-btn[hidden] { display: none !important; }
+.h3cti-filters-toggle svg { width: 13px; height: 13px; flex-shrink: 0; }
+.h3cti-filters-toggle[aria-expanded="true"],
+.h3cti-filters-toggle.has-active {
+  background: #253652;
+  border-color: #628fd6;
+  color: #eef5ff;
+}
+.h3cti-filter-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: #3d6bb8;
+  color: #ffffff;
+  font-size: 10px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+.h3cti-filter-badge[hidden] { display: none !important; }
 .h3cti-close svg { width: 14px; height: 14px; }
 
 .h3cti-filters {
@@ -231,12 +299,25 @@ const CSS = `
   gap: 5px;
   flex-shrink: 0;
 }
+.h3cti-host.is-compact .h3cti-filters {
+  max-height: min(160px, calc(max(0px, var(--h3cti-drawer-max-h) - 52px) * 0.45));
+  overflow-y: auto;
+  flex-shrink: 0;
+}
+@media (max-height: 500px) {
+  .h3cet-index-host .h3cti-filters {
+    max-height: min(45%, 36vh);
+    overflow-y: auto;
+    flex-shrink: 0;
+  }
+}
 .h3cti-filters[hidden] { display: none !important; }
 .h3cti-pill-row {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 4px;
+  flex-shrink: 0;
 }
 .h3cti-pill-row[hidden] { display: none !important; }
 .h3cti-pill-label {
@@ -371,6 +452,21 @@ const CSS = `
   overflow: hidden;
   text-overflow: ellipsis;
 }
+@media (min-width: 640px) {
+  .h3cx-studio > .h3cti-host.is-compact .h3cti-row.is-clip {
+    flex-direction: row;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 10px;
+  }
+  .h3cx-studio > .h3cti-host.is-compact .h3cti-row.is-clip .h3cti-row-top {
+    flex-shrink: 0;
+  }
+  .h3cx-studio > .h3cti-host.is-compact .h3cti-row.is-clip .h3cti-row-preview {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+}
 .h3cti-marker-dot {
   width: 9px;
   height: 9px;
@@ -411,7 +507,9 @@ const CSS = `
 @media (forced-colors: active) {
   .h3cti-toggle[aria-expanded="true"],
   .h3cti-tab[aria-selected="true"],
-  .h3cti-pill[aria-pressed="true"] {
+  .h3cti-pill[aria-pressed="true"],
+  .h3cti-filters-toggle[aria-expanded="true"],
+  .h3cti-filters-toggle.has-active {
     border-color: Highlight;
   }
 }
@@ -422,6 +520,26 @@ function el(tag, className, text) {
   if (className) node.className = className;
   if (text !== undefined) node.textContent = text;
   return node;
+}
+
+function filterIcon() {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  for (const [key, value] of Object.entries({
+    viewBox: '0 0 24 24',
+    width: '14',
+    height: '14',
+    fill: 'none',
+    stroke: 'currentColor',
+    'stroke-width': '1.8',
+    'stroke-linecap': 'round',
+    'stroke-linejoin': 'round',
+    'aria-hidden': 'true',
+    focusable: 'false',
+  })) svg.setAttribute(key, value);
+  const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+  path.setAttribute('d', 'M3 4h18l-7 8v6l-4 2v-8z');
+  svg.append(path);
+  return svg;
 }
 
 export function ensureTimelineIndexStyle() {
@@ -746,12 +864,15 @@ export class TimelineIndex {
     this.debounceMs = debounceMs;
     this._uid = ++nextInstanceId;
     this.drawerId = `h3cti-drawer-${this._uid}`;
+    this.filtersId = `h3cti-filters-${this._uid}`;
     this.query = '';
     this.statuses = new Set();
     this.joinKinds = new Set();
     this.mentions = new Set();
     this.tab = 'clips';
     this.open = false;
+    this.filtersExpanded = false;
+    this.onDrawerLayoutChange = null;
     this._searchTimer = null;
     this._bars = [];
     this._lastEntries = [];
@@ -820,8 +941,9 @@ export class TimelineIndex {
     searchIcon.append(icon('search'));
     const input = el('input', 'h3cti-search');
     input.type = 'search';
-    input.placeholder = 'Search clips, @mentions, markers…';
-    input.setAttribute('aria-label', 'Search timeline clips and markers');
+    input.placeholder = 'Search clips…';
+    input.setAttribute('aria-label', 'Search clips, @mentions, markers');
+    input.title = 'Search clips, @mentions, markers';
     input.value = this.query;
     input.addEventListener('input', () => {
       const next = input.value;
@@ -878,6 +1000,7 @@ export class TimelineIndex {
     drawer.hidden = !this.open;
 
     const head = el('div', 'h3cti-drawer-head');
+    const headLeft = el('div', 'h3cti-head-left');
     const tabs = el('div', 'h3cti-tabs');
     this._tabButtons = {};
     for (const [key, label] of [['clips', 'Clips'], ['markers', 'Markers']]) {
@@ -895,6 +1018,25 @@ export class TimelineIndex {
       this._tabButtons[key] = { btn, cnt };
       tabs.append(btn);
     }
+
+    this.filtersToggleBtn = el('button', 'h3cti-action-btn h3cti-filters-toggle');
+    this.filtersToggleBtn.type = 'button';
+    this.filtersToggleBtn.dataset.action = 'toggle-filters';
+    this.filtersToggleBtn.setAttribute('aria-controls', this.filtersId);
+    this.filtersToggleBtn.setAttribute('aria-expanded', String(this.filtersExpanded));
+    this.filtersToggleBtn.setAttribute('aria-label', 'Filters');
+    this.filtersToggleBtn.title = 'Show or hide clip filter pills';
+    const filtersLbl = el('span', null, 'Filters');
+    this.filtersBadgeEl = el('span', 'h3cti-filter-badge', '');
+    this.filtersBadgeEl.setAttribute('aria-hidden', 'true');
+    this.filtersBadgeEl.hidden = true;
+    this.filtersToggleBtn.append(filterIcon(), filtersLbl, this.filtersBadgeEl);
+    this.filtersToggleBtn.addEventListener('click', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      this.setFiltersExpanded(!this.filtersExpanded);
+    });
+    headLeft.append(tabs, this.filtersToggleBtn);
 
     const actions = el('div', 'h3cti-head-actions');
     this.selectMatchingBtn = el('button', 'h3cti-action-btn is-primary', 'Select matching');
@@ -931,10 +1073,11 @@ export class TimelineIndex {
     });
 
     actions.append(this.selectMatchingBtn, this.clearBtn, this.closeBtn);
-    head.append(tabs, actions);
+    head.append(headLeft, actions);
 
     // Filter rows (status, cut/join, @mentions)
     this.filtersEl = el('div', 'h3cti-filters');
+    this.filtersEl.id = this.filtersId;
 
     const statusRow = this.statusRowEl = el('div', 'h3cti-pill-row');
     statusRow.dataset.facet = 'status';
@@ -1002,6 +1145,45 @@ export class TimelineIndex {
     });
   }
 
+  _isCompactHost() {
+    return this._drawerHost === this.compactDrawerHost;
+  }
+
+  getActiveFilterCount() {
+    return this.statuses.size + this.joinKinds.size + this.mentions.size;
+  }
+
+  setFiltersExpanded(expanded) {
+    const next = Boolean(expanded);
+    const active = typeof document !== 'undefined' ? document.activeElement : null;
+    const focusWasInFilters = !next && Boolean(active && this.filtersEl?.contains?.(active));
+    this.filtersExpanded = next;
+    this._syncFiltersVisibility();
+    if (focusWasInFilters && this.filtersToggleBtn && !this.filtersToggleBtn.hidden) {
+      this.filtersToggleBtn.focus?.();
+    }
+    if (this.open) this.onDrawerLayoutChange?.();
+  }
+
+  _syncFiltersVisibility() {
+    const compact = this._isCompactHost();
+    const isClips = this.tab === 'clips';
+    const activeCount = this.getActiveFilterCount();
+    if (this.filtersToggleBtn) {
+      this.filtersToggleBtn.hidden = !compact || !isClips;
+      this.filtersToggleBtn.setAttribute('aria-expanded', String(this.filtersExpanded));
+      this.filtersToggleBtn.setAttribute('aria-label', activeCount > 0 ? `Filters (${activeCount} active)` : 'Filters');
+      this.filtersToggleBtn.classList.toggle('has-active', activeCount > 0);
+    }
+    if (this.filtersBadgeEl) {
+      this.filtersBadgeEl.hidden = activeCount === 0;
+      setText(this.filtersBadgeEl, activeCount > 0 ? String(activeCount) : '');
+    }
+    if (this.filtersEl) {
+      this.filtersEl.hidden = !isClips || (compact && !this.filtersExpanded);
+    }
+  }
+
   mountDrawer(hostEl) {
     if (!hostEl) return;
     if (this._drawerHost && this._drawerHost !== hostEl) {
@@ -1013,6 +1195,8 @@ export class TimelineIndex {
     }
     hostEl.hidden = !this.open;
     this.drawerEl.hidden = !this.open;
+    this._syncFiltersVisibility();
+    if (this.open) this.onDrawerLayoutChange?.();
   }
 
   _syncInputs(value, exceptInput = null) {
@@ -1114,13 +1298,20 @@ export class TimelineIndex {
 
   setOpen(open, { focusInput = false } = {}) {
     const next = Boolean(open);
+    const active = typeof document !== 'undefined' ? document.activeElement : null;
+    const focusWasInside = !next && Boolean(active && this.drawerEl?.contains?.(active));
     this.open = next;
     this.drawerEl.hidden = !next;
     if (this._drawerHost) this._drawerHost.hidden = !next;
     for (const bar of this._bars) {
       bar.toggle.setAttribute('aria-expanded', String(next));
     }
-    if (next) this.render();
+    if (next) {
+      this.render();
+    } else if (focusWasInside && !focusInput) {
+      this._getActiveBar()?.toggle?.focus?.();
+    }
+    this.onDrawerLayoutChange?.();
     if (focusInput) this.focusSearch({ openDrawer: false });
   }
 
@@ -1246,7 +1437,7 @@ export class TimelineIndex {
     this.selectMatchingBtn.disabled = matchedClips === 0;
     setText(this.selectMatchingBtn, matchedClips > 0 ? `Select matching (${matchedClips})` : 'Select matching');
 
-    this.filtersEl.hidden = this.tab !== 'clips';
+    this._syncFiltersVisibility();
 
     if (!this.open) return;
 
@@ -1513,6 +1704,7 @@ export class TimelineIndex {
       clearTimeout(this._searchTimer);
       this._searchTimer = null;
     }
+    this.onDrawerLayoutChange = null;
     this._tablist?.destroy?.();
     this._tablist = null;
   }
