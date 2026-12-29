@@ -86,6 +86,8 @@ test('ensureThemeStyle injects #h3c-theme-style idempotently with :root tokens a
     '.h3c-input',
     '.h3c-btn',
     '.h3c-btn-primary',
+    '.h3c-target-24',
+    '.h3c-checkbox-target',
   ]) {
     assert.ok(css.includes(cls), `Missing shared class ${cls}`);
   }
