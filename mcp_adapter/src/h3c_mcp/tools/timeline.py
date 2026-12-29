@@ -2,6 +2,7 @@
 import copy
 import math
 import re
+from collections.abc import Callable
 from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StrictInt
@@ -25,6 +26,7 @@ from ..jobs import (
     _tracks_enabled,
 )
 from ..transport import StudioError, encoded
+from ..visual_boxes import has_change_box, validate_visual_boxes
 from .registry import ToolGroup, studio_tool
 
 
@@ -447,6 +449,90 @@ def _validate_patch_spatial_mask(kind: str | None, mask: Any) -> None:
         bx, by, bw, bh = (float(v) for v in bbox)
         if not (0.0 <= bx <= 1.0 and 0.0 <= by <= 1.0 and bw > 0.0 and bh > 0.0 and bx + bw <= 1.0 + 1e-6 and by + bh <= 1.0 + 1e-6):
             raise StudioError('spatial_mask.bbox must stay normalized within [0, 1].', code='invalid_arguments')
+
+
+_VISUAL_BOX_PATCH_KINDS = frozenset({'ai_chunk', 'keyframe_chunk'})
+_DEFAULT_MASK_WIDTH = 768
+_DEFAULT_MASK_HEIGHT = 448
+
+
+def _patch_frame_bounds(patch: dict[str, Any], box: dict[str, Any] | None = None) -> tuple[int, int | None]:
+    raw_in = patch.get('in_frame')
+    raw_out = patch.get('out_frame')
+    min_f = raw_in if type(raw_in) is int and raw_in >= 0 else 0
+    max_f = raw_out if type(raw_out) is int and raw_out > min_f else None
+    if max_f is None and isinstance(box, dict):
+        frames = box.get('frames')
+        if type(frames) is int and frames > min_f:
+            max_f = frames
+    return min_f, max_f
+
+
+def _validate_patch_visual_boxes_and_lock(
+    kind: str | None,
+    patch: dict[str, Any],
+    *,
+    box: dict[str, Any] | None = None,
+    updates: dict[str, Any] | None = None,
+) -> None:
+    """Validate and normalize `visual_boxes` and `lock_to_boxes` on a patch."""
+    source = updates if updates is not None else patch
+    has_vb_in_source = 'visual_boxes' in source
+    has_lock_in_source = 'lock_to_boxes' in source
+
+    if kind is not None and kind not in _VISUAL_BOX_PATCH_KINDS:
+        if has_vb_in_source and source.get('visual_boxes') is not None:
+            raise StudioError(
+                'visual_boxes is only supported on ai_chunk and keyframe_chunk patches.',
+                code='invalid_arguments',
+            )
+        if has_lock_in_source:
+            raw_lock = source.get('lock_to_boxes')
+            if raw_lock is not None and type(raw_lock) is not bool:
+                raise StudioError('lock_to_boxes must be a boolean.', code='invalid_arguments')
+            if raw_lock is True:
+                raise StudioError(
+                    'lock_to_boxes is only supported on ai_chunk and keyframe_chunk patches.',
+                    code='invalid_arguments',
+                )
+        patch.pop('visual_boxes', None)
+        patch.pop('lock_to_boxes', None)
+        return
+
+    if has_lock_in_source:
+        raw_lock = source.get('lock_to_boxes')
+        if raw_lock is not None and type(raw_lock) is not bool:
+            raise StudioError('lock_to_boxes must be a boolean.', code='invalid_arguments')
+        patch['lock_to_boxes'] = bool(raw_lock) if raw_lock is not None else False
+
+    min_f, max_f = _patch_frame_bounds(patch, box)
+    if has_vb_in_source:
+        raw_vb = source.get('visual_boxes')
+        if raw_vb is None:
+            patch['visual_boxes'] = None
+        else:
+            validated = validate_visual_boxes(
+                raw_vb,
+                min_frame=min_f,
+                max_frame=max_f,
+                label='visual_boxes',
+            )
+            patch['visual_boxes'] = validated if validated else None
+    elif patch.get('visual_boxes') is not None and (
+        updates is not None and ('in_frame' in updates or 'out_frame' in updates)
+    ):
+        patch['visual_boxes'] = validate_visual_boxes(
+            patch['visual_boxes'],
+            min_frame=min_f,
+            max_frame=max_f,
+            label='visual_boxes',
+        )
+
+    if patch.get('lock_to_boxes') is True and not has_change_box(patch.get('visual_boxes')):
+        raise StudioError(
+            'lock_to_boxes=True requires at least one visual box with intent="change".',
+            code='invalid_arguments',
+        )
 
 
 def _validate_loop_target(tl: dict[str, Any], idx: int) -> None:
@@ -920,7 +1006,12 @@ def _validate_box_patch_channels(box: dict[str, Any]) -> None:
                 )
 
 
-def apply_timeline_operations(document: dict[str, Any], operations: list[TimelineOperation]) -> list[str]:
+def apply_timeline_operations(
+    document: dict[str, Any],
+    operations: list[TimelineOperation],
+    *,
+    compile_mask: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
+) -> list[str]:
     """Apply typed NLE/settings edits to an authored document dict in-place, preserving uint64 seeds & opaque fields."""
     if not operations:
         raise StudioError('Provide at least one timeline operation.', code='invalid_arguments')
@@ -930,6 +1021,7 @@ def apply_timeline_operations(document: dict[str, Any], operations: list[Timelin
     tl.setdefault('boxes', [])
     applied: list[str] = []
     patch_touched_box_ids: set[str] = set()
+    box_mask_compile_targets: dict[tuple[str, str], tuple[dict[str, Any], dict[str, Any]]] = {}
 
     for item in operations:
         op = item.op
@@ -1108,6 +1200,8 @@ def apply_timeline_operations(document: dict[str, Any], operations: list[Timelin
                 raise StudioError('delete_box requires box_id.', code='invalid_arguments')
             idx, _ = _find_box(tl, item.box_id)
             tl['boxes'].pop(idx)
+            for key in [k for k in box_mask_compile_targets if k[0] == item.box_id]:
+                box_mask_compile_targets.pop(key, None)
             if isinstance(tl.get('bridges'), list):
                 tl['bridges'] = [b for b in tl['bridges'] if not (isinstance(b, dict) and b.get('before') == item.box_id)]
             _cleanup_loop_flags(tl)
@@ -1189,12 +1283,16 @@ def apply_timeline_operations(document: dict[str, Any], operations: list[Timelin
             _, box = _find_box(tl, item.box_id)
             patch = copy.deepcopy(item.patch)
             _normalize_seed_in_dict(patch)
+            explicit_nonnull_mask = 'spatial_mask' in patch and patch.get('spatial_mask') is not None
             if 'spatial_mask' in patch:
                 _validate_patch_spatial_mask(patch.get('kind'), patch.get('spatial_mask'))
+            _validate_patch_visual_boxes_and_lock(patch.get('kind'), patch, box=box)
             patches = box.setdefault('patches', [])
             if any(isinstance(p, dict) and p.get('id') == patch['id'] for p in patches):
                 raise StudioError(f"Patch id {patch['id']!r} already exists on box {item.box_id!r}.", code='invalid_arguments')
             patches.append(patch)
+            if patch.get('lock_to_boxes') is True and not explicit_nonnull_mask:
+                box_mask_compile_targets[(item.box_id, patch['id'])] = (box, patch)
             patch_touched_box_ids.add(item.box_id)
             _ensure_requires(tl, 'clip-edits-1')
             applied.append(f"add_patch:{item.box_id}/{patch['id']}")
@@ -1210,10 +1308,35 @@ def apply_timeline_operations(document: dict[str, Any], operations: list[Timelin
                 raise StudioError(f'Patch {pid!r} not found on box {item.box_id!r}.', code='invalid_arguments')
             updates = copy.deepcopy(item.patch)
             _normalize_seed_in_dict(updates)
-            if 'spatial_mask' in updates:
-                next_kind = updates.get('kind', target_patch.get('kind'))
+            next_kind = updates.get('kind', target_patch.get('kind'))
+            was_box_locked = target_patch.get('lock_to_boxes') is True
+            explicit_mask_in_updates = 'spatial_mask' in updates
+            explicit_nonnull_mask = explicit_mask_in_updates and updates.get('spatial_mask') is not None
+            if explicit_mask_in_updates:
                 _validate_patch_spatial_mask(next_kind, updates.get('spatial_mask'))
-            target_patch.update(updates)
+            candidate = copy.deepcopy(target_patch)
+            candidate.update(updates)
+            if explicit_nonnull_mask and 'lock_to_boxes' not in updates and was_box_locked:
+                candidate['lock_to_boxes'] = False
+            _validate_patch_visual_boxes_and_lock(next_kind, candidate, box=box, updates=updates)
+            if was_box_locked and updates.get('lock_to_boxes') is False and not explicit_mask_in_updates:
+                candidate['spatial_mask'] = None
+            target_patch.clear()
+            target_patch.update(candidate)
+            if target_patch.get('lock_to_boxes') is True:
+                if explicit_nonnull_mask:
+                    box_mask_compile_targets.pop((item.box_id, pid), None)
+                elif (
+                    not was_box_locked
+                    or 'visual_boxes' in updates
+                    or 'in_frame' in updates
+                    or 'out_frame' in updates
+                    or updates.get('lock_to_boxes') is True
+                    or target_patch.get('spatial_mask') is None
+                ):
+                    box_mask_compile_targets[(item.box_id, pid)] = (box, target_patch)
+            else:
+                box_mask_compile_targets.pop((item.box_id, pid), None)
             patch_touched_box_ids.add(item.box_id)
             _ensure_requires(tl, 'clip-edits-1')
             applied.append(f'update_patch:{item.box_id}/{pid}')
@@ -1230,6 +1353,7 @@ def apply_timeline_operations(document: dict[str, Any], operations: list[Timelin
                 box['patches'] = remaining
             else:
                 box.pop('patches', None)
+            box_mask_compile_targets.pop((item.box_id, item.patch_id), None)
             applied.append(f'remove_patch:{item.box_id}/{item.patch_id}')
 
         elif op == 'add_marker':
@@ -1997,6 +2121,51 @@ def apply_timeline_operations(document: dict[str, Any], operations: list[Timelin
             if isinstance(box, dict) and box.get('id') in patch_touched_box_ids:
                 _validate_box_patch_channels(box)
 
+    if box_mask_compile_targets:
+        doc_settings = document.get('settings') if isinstance(document.get('settings'), dict) else {}
+        raw_w = doc_settings.get('width')
+        raw_h = doc_settings.get('height')
+        mask_width = raw_w if type(raw_w) is int and raw_w > 0 else _DEFAULT_MASK_WIDTH
+        mask_height = raw_h if type(raw_h) is int and raw_h > 0 else _DEFAULT_MASK_HEIGHT
+        for (_, _), (box, patch) in box_mask_compile_targets.items():
+            if patch.get('lock_to_boxes') is not True:
+                continue
+            boxes_list = patch.get('visual_boxes')
+            if not has_change_box(boxes_list):
+                raise StudioError(
+                    'lock_to_boxes=True requires at least one visual box with intent="change".',
+                    code='invalid_arguments',
+                )
+            if compile_mask is None:
+                raise StudioError(
+                    'Compiling spatial_mask from visual_boxes requires a Studio host connection.',
+                    code='invalid_arguments',
+                )
+            in_f, out_f = _patch_frame_bounds(patch, box)
+            if out_f is None:
+                max_kf = max(kf['frame'] for b in boxes_list for kf in b['keyframes'])
+                out_f = max(in_f + 1, max_kf + 1)
+            prev_mask = patch.get('spatial_mask') if isinstance(patch.get('spatial_mask'), dict) else {}
+            feather_px = prev_mask.get('feather_px', 16.0)
+            invert = bool(prev_mask.get('invert', False))
+            reply = compile_mask({
+                'visual_boxes': boxes_list,
+                'width': mask_width,
+                'height': mask_height,
+                'in_frame': in_f,
+                'out_frame': out_f,
+                'feather_px': feather_px,
+                'invert': invert,
+            })
+            compiled = reply.get('spatial_mask') if isinstance(reply, dict) else None
+            if not isinstance(compiled, dict):
+                raise StudioError(
+                    'Host /h3c/patches/mask-from-boxes response did not include spatial_mask.',
+                    code='invalid_response',
+                )
+            _validate_patch_spatial_mask(patch.get('kind'), compiled)
+            patch['spatial_mask'] = compiled
+
     return applied
 
 
@@ -2212,6 +2381,7 @@ class TimelineTools(ToolGroup):
         routes=(
             'POST /h3c/agent/projects/read',
             'POST /h3c/agent/projects/save',
+            'POST /h3c/patches/mask-from-boxes',
             'GET /h3c/api/v1/projects/{project_id}',
             'PUT /h3c/api/v1/projects/{project_id}',
         ),
@@ -2222,7 +2392,8 @@ class TimelineTools(ToolGroup):
         expected_revision: dict[str, StrictInt],
         operations: list[TimelineOperation],
     ) -> dict[str, Any]:
-        """Revision-checked, uint64-safe NLE, Structured Prompt JSON (prompt_spec), Join Bridges, Cast/Bible & Story editor: boxes, seamless loop, long-chain settings (set_chain_settings), trims, splits, freezes, patches, markers, layers, bridges (insert/flf2va/edit with 1- or 2-axis bridge_camera including optional secondary_movement_id/secondary_variant_id/secondary_movement/secondary_direction), prompt_spec (set/patch/detach incl. shots[].camera_chain secondary_* — default for new/advanced-mode clips; keep all camera/framing/lens/focus/bokeh strictly inside shots[].composition + shots[].camera_chain), audio, scene maps, Cast entities/style/links/schedules, and timeline.story. Native saves surface `prompt_warnings` whenever structured clips have lint warnings."""
+        """Revision-checked, uint64-safe NLE, Structured Prompt JSON (prompt_spec), Join Bridges, Cast/Bible & Story editor: boxes, seamless loop, long-chain settings (set_chain_settings), trims, splits, freezes, patches (including `visual_boxes` and `lock_to_boxes`, which auto-compiles `spatial_mask` via `/h3c/patches/mask-from-boxes`), markers, layers, bridges (insert/flf2va/edit with 1- or 2-axis bridge_camera including optional secondary_movement_id/secondary_variant_id/secondary_movement/secondary_direction), prompt_spec (set/patch/detach incl. shots[].camera_chain secondary_* — default for new/advanced-mode clips; keep all camera/framing/lens/focus/bokeh strictly inside shots[].composition + shots[].camera_chain), audio, scene maps, Cast entities/style/links/schedules, and timeline.story. Native saves surface `prompt_warnings` whenever structured clips have lint warnings."""
+        compile_mask = lambda payload: self.post('/h3c/patches/mask-from-boxes', payload)
         if target.kind == 'managed':
             project = self.client.json(managed_project_path(target))
             expected_num = managed_revision(expected_revision)
@@ -2231,7 +2402,7 @@ class TimelineTools(ToolGroup):
                                   code='revision_conflict', status=409,
                                   details={'current_revision': {'project': project.get('revision')}})
             doc = {key: project[key] for key in ('name', 'timeline', 'settings', 'assets', 'consumer', 'semantic_boxes') if key in project}
-            applied = apply_timeline_operations(doc, operations)
+            applied = apply_timeline_operations(doc, operations, compile_mask=compile_mask)
             saved = self.client.json(
                 managed_project_path(target),
                 method='PUT',
@@ -2245,7 +2416,7 @@ class TimelineTools(ToolGroup):
                               code='revision_conflict', status=409,
                               details={'current_revision': view.get('revision')})
         doc = parse_json_object(view['document_json'])
-        applied = apply_timeline_operations(doc, operations)
+        applied = apply_timeline_operations(doc, operations, compile_mask=compile_mask)
         saved = self.post(
             '/h3c/agent/projects/save',
             dict(target=target.wire(), expected_revision=expected_revision, document=doc),

@@ -88,7 +88,7 @@ export async function outline(payload = {}, opts = {}) {
   return request('/outline', {...opts, method: 'POST', body: payload, checkOkField: true});
 }
 
-// Payload supports {timeline, box_id, force, instruction, update_premise, update_cast, advanced, context_frames, snapshot, timeline_id, sequence, project_id}.
+// Payload supports {timeline, box_id, force, instruction, update_premise, update_cast, advanced, context_frames, snapshot, timeline_id, sequence, project_id, visual_boxes, chunk_media_mode}.
 export async function expandClip(payload = {}, opts = {}) {
   return request('/expand', {...opts, method: 'POST', body: payload, checkOkField: true});
 }
@@ -133,7 +133,7 @@ export function formatCastChanges(castChanges) {
   return line[0].toUpperCase() + line.slice(1);
 }
 
-// Payload supports {timeline, sequence, box_id, patch_id, patch_kind, instruction, history, snapshot, timeline_id, chunk_media_mode}.
+// Payload supports {timeline, sequence, box_id, patch_id, patch_kind, instruction, history, snapshot, timeline_id, chunk_media_mode, visual_boxes}.
 export async function chunkEdit(payload = {}, opts = {}) {
   return request('/chunk-edit', {...opts, method: 'POST', body: payload, checkOkField: true});
 }

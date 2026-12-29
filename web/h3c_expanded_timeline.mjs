@@ -1,11 +1,11 @@
 // Pure model, routing helpers, and high-performance Full-Screen Expanded Timeline + Floating Composer.
 // Zero DOM dependencies in exported pure helpers; projects strictly existing Timeline schema fields.
-import * as model from './h3c_timeline_model.mjs?v=c579bc7e4b07';
+import * as model from './h3c_timeline_model.mjs?v=0194171aef99';
 import * as tracks from './h3c_tracks.mjs?v=2beaad31d4e1';
-import { continueAfterStack, onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=c579bc7e4b07';
-import { CUT_TRANSITION_TYPE_OPTIONS, WIPE_DIRECTION_OPTIONS, bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=a3d9dfc9b531';
+import { continueAfterStack, onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=0194171aef99';
+import { CUT_TRANSITION_TYPE_OPTIONS, WIPE_DIRECTION_OPTIONS, bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=9b7c5f36a950';
 import { outputWindows, resolveWindows, timelineAudioParts } from './h3c_audio_windows.mjs?v=fc9c8dd8079e';
-import { removeAudioClip } from './h3c_audio_lanes.mjs?v=949662a12ee5';
+import { removeAudioClip } from './h3c_audio_lanes.mjs?v=e5d1a414c34f';
 import {
   applyAudioLaneMixClasses,
   attachAudioMixOverlay,
@@ -16,21 +16,21 @@ import {
   syncAudioMixInspectorInput,
   toggleAudioClipMute,
   toggleAudioClipSolo,
-} from './h3c_audio_mix_overlay.mjs?v=1dd520284445';
+} from './h3c_audio_mix_overlay.mjs?v=24a2ac09f8a3';
 import { compilePromptSpec, createEmptyPromptSpec, normalizePromptSpec, rawToPromptSpec } from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import { readPromptFields } from './h3c_prompt_fields.mjs?v=943fd306aba3';
-import { shotTiming } from './h3c_prompt_shots.mjs?v=ad277aefac92';
+import { shotTiming } from './h3c_prompt_shots.mjs?v=19224f62e769';
 import { CAMERA_CUE_KEYS as PICKER_CAMERA_KEYS, computeCameraCuePatch, summarizeShotCamera } from './h3c_camera_picker.mjs?v=0c194af629be';
 import CAMERA_CATALOG from './h3c_camera_catalog.mjs?v=4490ff3449e4';
-import { picturesAt, scheduleFor, scheduleWithout } from './h3c_cast.mjs?v=fe2eb0f4e26d';
+import { picturesAt, scheduleFor, scheduleWithout } from './h3c_cast.mjs?v=132e398b1467';
 import { ensureFocusStyle, replaceChanged, setAccessibleLabel, setText, showImages } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { attachAccessibleSlider, formatFrameTime, preserveHandleFocus } from './h3c_accessible_handle.mjs?v=ec4a56eec0b8';
 import { createModalFocusManager } from './h3c_focus_trap.mjs?v=b350e23a78be';
 import { icon } from './h3c_icons.mjs?v=e91c97b6efd3';
 import { bindMenuPopover, bindSelectableGroup } from './h3c_a11y.mjs?v=86429c164546';
-import { adoptEndpointGuides } from './h3c_shot_preview.mjs?v=c579bc7e4b07';
+import { adoptEndpointGuides } from './h3c_shot_preview.mjs?v=0194171aef99';
 import { loadAudio, loaded } from './h3c_waveform.mjs?v=162256e10b5b';
-import { hasVideoDragFiles, isVideoFile } from './h3c_video_import.mjs?v=4442a683ee0d';
+import { hasVideoDragFiles, isVideoFile } from './h3c_video_import.mjs?v=2ef2ff03450b';
 import { markCommittedNumberInput } from './h3c_history.mjs?v=1d2e1d039419';
 import {
   MEMORY_MODES,
@@ -47,8 +47,8 @@ import {
   isSnapBypass,
   createPixelTrackAdapter,
   bindPointerDrag,
-} from './h3c_timeline_interactions.mjs?v=64e0da60bcee';
-import { placeClip } from './h3c_track_editor.mjs?v=c0c48b629a59';
+} from './h3c_timeline_interactions.mjs?v=55989c89deeb';
+import { placeClip } from './h3c_track_editor.mjs?v=cb954fca6cd0';
 
 function scheduleScrubRaf(cb) {
   if (typeof globalThis.requestAnimationFrame === 'function') {
@@ -1133,10 +1133,16 @@ function collectTextCues(state) {
 }
 
 const STYLE_ID = 'h3cet-style';
+const COMPACT_BAR_WIDTH = 1260;
+const COMPACT_BAR_TAKES_WIDTH = 1400;
 const CSS = `
 .h3cet-root { position: relative; display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; min-width: 0; overflow: hidden; background: #10131a; color: #e2e6ef; font-size: 12px; contain: layout style; }
 .h3cet-root[hidden], .h3cet-root [hidden] { display: none !important; }
 .h3cet-bar { display: flex; align-items: center; gap: 8px; padding: 5px 10px; min-height: 36px; background: #171b24; border-bottom: 1px solid #282e3c; flex-shrink: 0; overflow-x: auto; }
+.h3cet-bar > .h3cti-bar { flex: 0 1 auto; min-width: auto; }
+.h3cet-bar > .h3cti-bar .h3cti-search-wrap { min-width: 84px; }
+.h3cet-bar > .h3cti-bar .h3cti-count,
+.h3cet-bar > .h3cti-bar .h3cti-toggle { flex-shrink: 0; }
 .h3cet-group { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; }
 .h3cet-lbl { font-size: 11px; color: var(--h3c-text-muted, #9ca5b5); white-space: nowrap; }
 .h3cet-seg { display: inline-flex; align-items: center; background: #0f1219; border: 1px solid #2e3444; border-radius: 6px; padding: 2px; gap: 2px; }
@@ -1152,6 +1158,7 @@ const CSS = `
 .h3cet-root .h3cet-btn.is-danger { background: #331e20; border-color: #7c4240; color: #ffb3ad; }
 .h3cet-root .h3cet-btn.is-danger:hover:not(:disabled) { background: #472527; border-color: #a95a54; }
 .h3cet-root .h3cet-btn.is-primary { background: #2b456d; border-color: #5e89cc; color: #f2f7ff; }
+.h3cet-root .h3cet-btn.is-open { border-color: var(--h3c-state-active-border, #5e89cc); background: #25344f; color: #eef5ff; }
 .h3cet-root .h3cet-btn.is-icon { padding: 3px 5px; }
 .h3cet-stepper { display: inline-flex; align-items: center; background: #1b202a; border: 1px solid #343b4c; border-radius: 5px; overflow: hidden; }
 .h3cet-root .h3cet-stepper button { display: inline-flex; align-items: center; justify-content: center; min-width: var(--h3c-target-min, 24px); min-height: var(--h3c-target-min, 24px); box-sizing: border-box; border: none; background: transparent; color: #d0d7e5; padding: 3px 6px; cursor: pointer; font-size: 11px; line-height: 1.2; }
@@ -1598,9 +1605,14 @@ const CSS = `
 .h3cet-menu-head { padding: 2px 8px 1px; font-size: 10px; font-weight: 600; color: #8b93a1; letter-spacing: 0.02em; }
 .h3cet-menu-head:not(:first-child) { margin-top: 2px; padding-top: 3px; border-top: 1px solid #2d3444; }
 .h3cet-root .h3cet-menu-row { display: flex; align-items: center; gap: 7px; width: 100%; padding: 3px 8px; border: 0; border-radius: 6px; background: transparent; color: #dfe3ea; font-family: inherit; font-size: 11.5px; line-height: 1.2; font-weight: 600; text-align: left; cursor: pointer; }
-.h3cet-root .h3cet-menu-row:hover { background: #2d3444; color: #fff; }
+.h3cet-root .h3cet-ctx-more-menu .h3cet-menu-row { min-height: var(--h3c-target-min, 24px); box-sizing: border-box; }
+.h3cet-root .h3cet-menu-row:hover:not(:disabled) { background: #2d3444; color: #fff; }
+.h3cet-root .h3cet-menu-row:disabled { opacity: 0.45; cursor: default; }
 .h3cet-root .h3cet-menu-row.is-empty { color: #8b93a1; font-weight: 400; }
 .h3cet-root .h3cet-menu-row.is-active { background: #24334b; color: #eef5ff; }
+.h3cet-root .h3cet-menu-row.is-danger { color: #ffb3ad; }
+.h3cet-root .h3cet-menu-row.is-danger:hover:not(:disabled) { background: #472527; color: #ffd9d7; }
+.h3cet-ctx-more-sep { height: 1px; background: #2d3444; margin: 3px 4px; }
 .h3cet-menu-check { width: 13px; text-align: center; font-size: 11px; color: #9dbef1; flex-shrink: 0; }
 .h3cet-sec-dot { width: 6px; height: 6px; border-radius: 50%; background: #45b8a8; display: inline-block; flex-shrink: 0; }
 .h3cet-menu-note { margin-left: auto; font-size: 10.5px; font-weight: 400; color: #7e8798; }
@@ -1665,6 +1677,7 @@ const CSS = `
 .h3cet-pin-row { display: flex; align-items: center; gap: 6px; padding: 4px 7px; border-radius: 6px; background: #18231a; border: 1px solid rgba(142,224,104,0.32); font-size: 11.5px; color: #d5f6c6; }
 .h3cet-popover { position: absolute; z-index: 55; min-width: 230px; max-width: 310px; max-height: calc(100% - 16px); overflow-y: auto; box-sizing: border-box; background: #1d212a; border: 1px solid #4b5363; border-radius: 10px; padding: 8px; box-shadow: 0 16px 40px -8px rgba(0,0,0,0.75); display: flex; flex-direction: column; gap: 6px; }
 .h3cet-popover.h3cet-sec-menu { min-width: 216px; padding: 4px; gap: 1px; }
+.h3cet-popover.h3cet-ctx-more-menu { min-width: 184px; }
 .h3cet-popover.h3cet-mem-menu { min-width: 310px; max-width: min(360px, calc(100% - 16px)); }
 .h3cet-mem-menu .h3cet-pop-list { max-height: 360px; }
 .h3cet-pop-title { font-size: 11.5px; font-weight: 600; color: #e6ecf7; padding: 0 2px; }
@@ -1894,6 +1907,7 @@ export class ExpandedTimeline {
     this._composerDraggedPos = null;
 
     // Inline card video playback state
+    this.playbackRate = 1;
     this._playingBoxId = null;
     this._playingKey = null;
     this._playingLayerId = null;
@@ -1931,6 +1945,8 @@ export class ExpandedTimeline {
     this._lastVpWidth = 0;
     this._lastVpHeight = 0;
     this._lastSpanCount = 0;
+    this._lastCompactBar = false;
+    this._ctxMoreMenuItems = null;
     this.onAutoZoomCheck = null;
 
     this.root = el('div', 'h3cet-root');
@@ -2170,7 +2186,7 @@ export class ExpandedTimeline {
         return;
       }
       if (this._activePopover?.el && !this._activePopover.el.contains(event.target)) {
-        this.closePopover();
+        this._closeSubPopover({ restoreFocus: false });
         return;
       }
       if (this._composerEl && !this._composerEl.contains(event.target)
@@ -2457,6 +2473,9 @@ export class ExpandedTimeline {
     if (w > 0) this._lastVpWidth = w;
     const h = this.root.clientHeight || this.viewportEl.clientHeight || 0;
     if (h > 0) this._lastVpHeight = h;
+    if (this.editor?.state && this._isCompactControlBar() !== this._lastCompactBar) {
+      this._renderControlBar(this.editor.state, this._activeClipIndex(), this._activeBox());
+    }
     if (this._spans) {
       this.render({ zoomOnly: true });
     } else {
@@ -2592,6 +2611,11 @@ export class ExpandedTimeline {
 
   stopInlinePlayback() {
     this._stopInlineVideo();
+    const compVid = this._composerPreviewVideo();
+    if (compVid && compVid.paused === false) {
+      try { compVid.pause?.(); } catch { /* ignore */ }
+      this.editor?.onPlayheadChange?.(this._playheadFrame);
+    }
   }
 
   syncQueuingState() {
@@ -3470,13 +3494,11 @@ export class ExpandedTimeline {
 
     this._ctxDupBtn = el('button', 'h3cet-btn', 'Duplicate');
     this._ctxDupBtn.type = 'button';
+    this._ctxDupBtn.dataset.action = 'duplicate';
+    this._ctxDupBtn.title = 'Duplicate selected clip(s)';
     this._ctxDupBtn.addEventListener('click', (e) => {
       e.stopPropagation();
-      if (guardEdit()) return;
-      editor.duplicate();
-      if (this._composerTarget?.kind === 'clip' && editor.box?.()) {
-        this.openClipComposer(editor.selected, null, this._promptNodes.get(editor.box().id)?.cell ?? this._ctxEditBtn, { preserveMore: true });
-      }
+      this._triggerDuplicate(guardEdit);
     });
 
     this._ctxCopyAttrsBtn = el('button', 'h3cet-btn', 'Copy Attrs');
@@ -3510,7 +3532,29 @@ export class ExpandedTimeline {
 
     this._ctxDelBtn = el('button', 'h3cet-btn is-danger', 'Delete');
     this._ctxDelBtn.type = 'button';
+    this._ctxDelBtn.dataset.action = 'delete';
+    this._ctxDelBtn.title = 'Delete selected clip(s)';
     this._ctxDelBtn.addEventListener('click', (e) => { e.stopPropagation(); if (!guardEdit()) editor.remove(); });
+
+    this._ctxMoreBtn = el('button', 'h3cet-btn h3cet-ctx-more');
+    this._ctxMoreBtn.type = 'button';
+    this._ctxMoreBtn.dataset.action = 'ctx-more';
+    this._ctxMoreBtn.setAttribute('aria-haspopup', 'menu');
+    this._ctxMoreBtn.setAttribute('aria-expanded', 'false');
+    this._ctxMoreBtn.title = 'More clip actions';
+    this._ctxMoreBtn.append(el('span', null, 'More'), icon('chevron'));
+    this._ctxMoreBtn.hidden = true;
+    this._ctxMoreBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this._openCtxMoreMenu();
+    });
+    this._ctxMoreBtn.addEventListener('keydown', (e) => {
+      if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+      e.preventDefault?.();
+      e.stopPropagation?.();
+      if (this._activePopover?.key === 'ctx-more') return;
+      this._openCtxMoreMenu({ focus: e.key === 'ArrowUp' ? 'last' : 'first' });
+    });
 
     this._ctxDeselBtn = el('button', 'h3cet-btn', 'Deselect');
     this._ctxDeselBtn.type = 'button';
@@ -3545,9 +3589,148 @@ export class ExpandedTimeline {
       this._ctxPasteAttrsBtn,
       this._ctxRenderSelBtn,
       this._ctxDelBtn,
+      this._ctxMoreBtn,
       this._ctxDeselBtn,
       this._ctxAddClipBtn,
     );
+  }
+
+  _triggerDuplicate(guardEdit) {
+    const editor = this.editor;
+    if (guardEdit()) return;
+    editor.duplicate();
+    if (this._composerTarget?.kind === 'clip' && editor.box?.()) {
+      this.openClipComposer(editor.selected, null, this._promptNodes.get(editor.box().id)?.cell ?? this._ctxEditBtn, { preserveMore: true });
+    }
+  }
+
+  _hasVisibleTakes(activeBox = this._activeBox(), hasSel = Boolean(activeBox && this._activeClipIndex() != null)) {
+    if (!hasSel || !activeBox) return false;
+    const layer = this.editor?.pickedLayer?.() ?? null;
+    return !layer && this._clipTakes(activeBox).length > 1;
+  }
+
+  _isCompactControlBar(hasTakes = this._hasVisibleTakes()) {
+    const w = this.controlBar?.clientWidth || this.root?.clientWidth || this._lastVpWidth || 0;
+    const threshold = hasTakes ? COMPACT_BAR_TAKES_WIDTH : COMPACT_BAR_WIDTH;
+    return w > 0 && w < threshold;
+  }
+
+  _secondaryBarSpecs() {
+    const editor = this.editor;
+    const guardEdit = () => Boolean(editor.readOnly?.length || editor.promptDraftsReady?.() === false);
+    return [
+      {
+        btn: this._ctxCopyAttrsBtn,
+        danger: false,
+        run: () => {
+          this._closeSubPopover({ restoreFocus: true });
+          editor.copyAttributes?.();
+        },
+      },
+      {
+        btn: this._ctxPasteAttrsBtn,
+        danger: false,
+        run: () => {
+          this._closeSubPopover({ restoreFocus: true });
+          if (guardEdit()) return;
+          editor.pasteAttributes?.({ opener: this._ctxMoreBtn });
+        },
+      },
+      {
+        btn: this._ctxRenderSelBtn,
+        danger: false,
+        run: () => {
+          this._closeSubPopover({ restoreFocus: true });
+          if (guardEdit()) return;
+          editor.queueSelected?.();
+        },
+      },
+      {
+        btn: this._ctxDupBtn,
+        danger: false,
+        sepBefore: true,
+        run: () => {
+          this._closeSubPopover({ restoreFocus: true });
+          this._triggerDuplicate(guardEdit);
+        },
+      },
+      {
+        btn: this._ctxDelBtn,
+        danger: true,
+        run: () => {
+          this._closeSubPopover({ restoreFocus: true });
+          if (!guardEdit()) editor.remove();
+        },
+      },
+    ];
+  }
+
+  _syncCtxMoreMenu() {
+    if (!this._ctxMoreMenuItems || this._activePopover?.key !== 'ctx-more') return;
+    for (const { item, btn } of this._ctxMoreMenuItems) {
+      setText(item, btn.textContent ?? '');
+      item.disabled = Boolean(btn.disabled);
+      item.title = btn.title ?? '';
+      if (btn.dataset?.action) item.dataset.action = btn.dataset.action;
+    }
+  }
+
+  _openCtxMoreMenu({ focus = 'first' } = {}) {
+    const specs = this._secondaryBarSpecs();
+    const menuItems = [];
+    const pairs = [];
+    this._openAnchoredPopover('ctx-more', this._ctxMoreBtn, (pop) => {
+      for (const spec of specs) {
+        if (spec.sepBefore) {
+          const sep = el('div', 'h3cet-ctx-more-sep');
+          sep.setAttribute('role', 'separator');
+          pop.append(sep);
+        }
+        const row = el('button', `h3cet-menu-row${spec.danger ? ' is-danger' : ''}`);
+        row.type = 'button';
+        row.setAttribute('role', 'menuitem');
+        setText(row, spec.btn.textContent ?? '');
+        row.disabled = Boolean(spec.btn.disabled);
+        row.title = spec.btn.title ?? '';
+        if (spec.btn.dataset?.action) row.dataset.action = spec.btn.dataset.action;
+        row.addEventListener('click', (e) => {
+          e.stopPropagation();
+          if (row.disabled) return;
+          spec.run();
+        });
+        menuItems.push(row);
+        pairs.push({ item: row, btn: spec.btn });
+        pop.append(row);
+      }
+      this._ctxMoreMenuItems = pairs;
+    }, {
+      className: 'h3cet-sec-menu h3cet-ctx-more-menu',
+      align: 'right',
+      role: 'menu',
+      ariaLabel: 'More clip actions',
+      onMount: (pop) => {
+        const enabled = menuItems.filter((item) => !item.disabled && !item.hidden);
+        const initialFocus = focus === 'last'
+          ? (enabled[enabled.length - 1] ?? null)
+          : (enabled[0] ?? null);
+        const handle = bindMenuPopover({
+          menu: pop,
+          trigger: this._ctxMoreBtn,
+          items: menuItems,
+          itemRole: 'menuitem',
+          label: 'More clip actions',
+          initialFocus,
+          onClose: ({ restoreFocus } = {}) => this._closeSubPopover({ restoreFocus }),
+        });
+        return {
+          destroy: (opts) => {
+            this._ctxMoreMenuItems = null;
+            handle.destroy(opts);
+          },
+        };
+      },
+    });
   }
 
   _renderControlBar(state, selIdx, activeBox) {
@@ -3560,15 +3743,38 @@ export class ExpandedTimeline {
     const editor = this.editor;
     const readOnly = (editor.readOnly?.length ?? 0) > 0;
     const hasSel = Boolean(activeBox && selIdx != null);
+    const layer = hasSel ? (editor.pickedLayer?.() ?? null) : null;
+    const takes = (hasSel && !layer) ? this._clipTakes(activeBox) : [];
+    const hasTakes = takes.length > 1;
+    const compact = this._isCompactControlBar(hasTakes);
+    this._lastCompactBar = compact;
+    this.controlBar.classList.toggle('is-compact', compact);
     let bannerVisible = false;
 
-    for (const node of [this._ctxClipTag, this._ctxEditBtn, this._ctxMoveGroup, this._ctxAddVidBtn, this._ctxDupBtn, this._ctxCopyAttrsBtn, this._ctxPasteAttrsBtn, this._ctxRenderSelBtn, this._ctxDelBtn, this._ctxDeselBtn]) {
+    const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+    const secondaryInlineBtns = [
+      this._ctxDupBtn,
+      this._ctxCopyAttrsBtn,
+      this._ctxPasteAttrsBtn,
+      this._ctxRenderSelBtn,
+      this._ctxDelBtn,
+    ];
+    const focusOnSecondaryInline = Boolean(activeEl && secondaryInlineBtns.includes(activeEl));
+    const focusOnMoreBtn = Boolean(activeEl && activeEl === this._ctxMoreBtn);
+    const focusInMorePopover = Boolean(
+      activeEl && this._activePopover?.key === 'ctx-more' && this._activePopover.el?.contains?.(activeEl),
+    );
+
+    for (const node of [this._ctxClipTag, this._ctxEditBtn, this._ctxMoveGroup, this._ctxAddVidBtn, this._ctxDeselBtn]) {
       node.hidden = !hasSel;
     }
+    for (const node of secondaryInlineBtns) {
+      node.hidden = !hasSel || compact;
+    }
+    this._ctxMoreBtn.hidden = !hasSel || !compact;
     this._ctxTakeGroup.hidden = true;
 
     if (hasSel) {
-      const layer = editor.pickedLayer?.() ?? null;
       const selIds = editor.selectedIds ?? new Set();
       const selIndices = state.boxes.map((b, i) => (selIds.has(b.id) ? i : -1)).filter((i) => i >= 0);
       const multiCount = selIndices.length > 1 ? selIndices.length : 0;
@@ -3590,8 +3796,7 @@ export class ExpandedTimeline {
       this._ctxRenderSelBtn.disabled = readOnly || draftsBlocked || Boolean(editor.batchBusy) || Boolean(editor.queuing)
         || Boolean(editor.host?.feeding?.()) || editor.host?.hasVideo?.() === false;
 
-      const takes = !layer ? this._clipTakes(activeBox) : [];
-      if (takes.length > 1) {
+      if (hasTakes) {
         const viewIdx = this._previewTake?.boxId === activeBox.id
           ? Math.max(0, Math.min(takes.length - 1, this._previewTake.index))
           : 0;
@@ -3617,6 +3822,25 @@ export class ExpandedTimeline {
     }
 
     this._ctxAddClipBtn.disabled = readOnly;
+
+    if (this._activePopover?.key === 'ctx-more') {
+      if (!hasSel || !compact) {
+        this._closeSubPopover({ restoreFocus: false });
+      } else {
+        this._syncCtxMoreMenu();
+      }
+    }
+
+    if ((focusInMorePopover && (!hasSel || !compact)) || (focusOnMoreBtn && this._ctxMoreBtn.hidden)) {
+      const nextFocus = [this._ctxCopyAttrsBtn, this._ctxEditBtn, this._ctxAddClipBtn]
+        .find((btn) => btn && !btn.hidden && !btn.disabled);
+      nextFocus?.focus?.();
+    } else if (focusOnSecondaryInline && activeEl.hidden) {
+      const nextFocus = [this._ctxMoreBtn, this._ctxEditBtn, this._ctxAddClipBtn]
+        .find((btn) => btn && !btn.hidden && !btn.disabled);
+      nextFocus?.focus?.();
+    }
+
     this.takeBanner.hidden = !bannerVisible;
     if (!bannerVisible && this.takeBanner.childNodes.length) this.takeBanner.replaceChildren();
   }
@@ -6795,6 +7019,7 @@ export class ExpandedTimeline {
   }
 
   openBridgeComposer(beforeBoxId, boxIndex, anchorEl = null) {
+    this._selectedBridgeBefore = beforeBoxId;
     this._composerTarget = { kind: 'bridge', before: beforeBoxId, boxIndex };
     this._composerAnchor = anchorEl ?? this._promptNodes.get(`bridge:${beforeBoxId}`)?.cell ?? null;
     this._composerDraggedPos = null;
@@ -6806,12 +7031,14 @@ export class ExpandedTimeline {
     this._endComposerDrag?.();
     if (!this._composerEl && !this._composerTarget) return false;
     this._closeSubPopover();
+    const wasCompPlaying = this._pauseComposerPreviewVideo();
     this._composerEl?.remove?.();
     this._composerEl = null;
     this._composerFocus?.deactivate?.({ restoreFocus: shouldRestore });
     this._composerTarget = null;
     this._composerAnchor = null;
     this._composerDraggedPos = null;
+    if (wasCompPlaying) this.editor?.onPlayheadChange?.(this._playheadFrame);
     if (this.active && this.editor?.state) {
       this._renderControlBar(this.editor.state, this._activeClipIndex(), this._activeBox());
     }
@@ -7212,7 +7439,9 @@ export class ExpandedTimeline {
       body.append(this._buildMoreDrawer(state, box, idx, layer, layerId, video, summary, clipRefs, connected, renderIndex, readOnly));
     }
 
+    const wasCompPlaying = this._pauseComposerPreviewVideo();
     panel.replaceChildren(head, body);
+    if (wasCompPlaying) this.editor?.onPlayheadChange?.(this._playheadFrame);
     if (savedScrollTop > 0) body.scrollTop = savedScrollTop;
     showImages(panel);
     this._syncLivePreviewDom();
@@ -8832,8 +9061,16 @@ export class ExpandedTimeline {
       vid.controls = true;
       vid.playsInline = true;
       vid.preload = 'metadata';
+      this._applyVideoPlaybackRate(vid);
       vid.src = videoUrl;
       vid.dataset.bridgePreviewVideo = before;
+      const syncCompTransport = () => this.editor?.onPlayheadChange?.(this._playheadFrame);
+      vid.addEventListener('play', () => {
+        this._stopInlineVideo();
+        syncCompTransport();
+      });
+      vid.addEventListener('pause', syncCompTransport);
+      vid.addEventListener('ended', syncCompTransport);
       body.append(vid);
     }
 
@@ -8925,7 +9162,9 @@ export class ExpandedTimeline {
     chips.append(bypassBtn, rmBtn, el('span', 'h3cet-grow'), genBtn);
     body.append(chips);
 
+    const wasCompPlaying = this._pauseComposerPreviewVideo();
     panel.replaceChildren(head, body);
+    if (wasCompPlaying) this.editor?.onPlayheadChange?.(this._playheadFrame);
     this._syncLivePreviewDom();
   }
 
@@ -9481,7 +9720,7 @@ export class ExpandedTimeline {
 
   _positionPopover(pop, anchorEl, { preferUp = false, align = 'center' } = {}) {
     const rRoot = this.root.getBoundingClientRect?.() ?? { left: 0, top: 0, width: 0, height: 0 };
-    const rAnchor = anchorEl.getBoundingClientRect?.() ?? { left: 100, top: 100, bottom: 120, width: 60 };
+    const rAnchor = anchorEl.getBoundingClientRect?.() ?? { left: 100, right: 160, top: 100, bottom: 120, width: 60 };
     const rPop = pop.getBoundingClientRect?.();
     const popW = (rPop && rPop.width > 0) ? rPop.width : 270;
     const popH = (rPop && rPop.height > 0) ? rPop.height : 200;
@@ -9490,9 +9729,12 @@ export class ExpandedTimeline {
     const effH = typeof window !== 'undefined' && window.innerHeight > 0
       ? Math.min(rootH, Math.max(140, window.innerHeight - rRoot.top))
       : rootH;
+    const anchorRight = Number.isFinite(rAnchor.right) ? rAnchor.right : (rAnchor.left + (rAnchor.width ?? 0));
     const rawLeft = align === 'left'
       ? (rAnchor.left - rRoot.left)
-      : (rAnchor.left - rRoot.left + rAnchor.width / 2 - popW / 2);
+      : align === 'right'
+        ? (anchorRight - rRoot.left - popW)
+        : (rAnchor.left - rRoot.left + rAnchor.width / 2 - popW / 2);
     const left = Math.max(8, Math.min(Math.max(8, rootW - popW - 8), rawLeft));
     const maxTop = Math.max(8, effH - popH - (effH > popH + 56 ? 38 : 8));
     const belowTop = rAnchor.bottom - rRoot.top + 6;
@@ -10123,8 +10365,48 @@ export class ExpandedTimeline {
 
   // ==================== INLINE PLAYBACK & TRANSPORT ====================
 
+  _effectivePlaybackRate() {
+    const num = Number(this.playbackRate);
+    if (this.playbackRate == null || this.playbackRate === '' || !Number.isFinite(num)) return 1;
+    return Math.min(4, Math.max(0.25, num));
+  }
+
+  _applyVideoPlaybackRate(vid, rate = this._effectivePlaybackRate()) {
+    if (!vid) return;
+    try {
+      vid.defaultPlaybackRate = rate;
+      vid.playbackRate = rate;
+    } catch { /* ignore */ }
+  }
+
+  _composerPreviewVideo(before = null) {
+    if (!this._composerEl?.querySelector) return null;
+    const sel = before ? `[data-bridge-preview-video="${before}"]` : '[data-bridge-preview-video]';
+    return this._composerEl.querySelector(sel) ?? null;
+  }
+
+  _pauseComposerPreviewVideo() {
+    const compVid = this._composerPreviewVideo();
+    if (!compVid) return false;
+    const wasPlaying = compVid.paused === false && !compVid.ended;
+    try { compVid.pause?.(); } catch { /* ignore */ }
+    return wasPlaying;
+  }
+
+  setPlaybackRate(rate) {
+    const next = (rate == null || rate === '' || !Number.isFinite(Number(rate)))
+      ? 1
+      : Math.min(4, Math.max(0.25, Number(rate)));
+    this.playbackRate = next;
+    this._applyVideoPlaybackRate(this._inlineVideoEl, next);
+    this._applyVideoPlaybackRate(this._composerPreviewVideo(), next);
+    return next;
+  }
+
   isInlinePlaying() {
-    return Boolean((this._playingBoxId || this._playingKey) && this._inlineVideoEl);
+    if ((this._playingBoxId || this._playingKey) && this._inlineVideoEl) return true;
+    const compVid = this._composerPreviewVideo();
+    return Boolean(compVid && compVid.paused === false && !compVid.ended);
   }
 
   hasAnyPlayableClip() {
@@ -10171,7 +10453,7 @@ export class ExpandedTimeline {
 
   toggleSelectedPlayback() {
     if (this.isInlinePlaying()) {
-      this._stopInlineVideo();
+      this.stopInlinePlayback();
       return true;
     }
     if (!this._spans) return false;
@@ -10184,10 +10466,12 @@ export class ExpandedTimeline {
         this._playBridge(brSpan, brEntry.card, brEntry.thumb);
         return true;
       }
-      const compVid = this._composerEl?.querySelector?.(`[data-bridge-preview-video="${before}"]`);
+      const compVid = this._composerPreviewVideo(before);
       if (compVid) {
-        if (compVid.paused) compVid.play?.()?.catch?.(() => {});
-        else compVid.pause?.();
+        if (compVid.paused !== false) {
+          this._applyVideoPlaybackRate(compVid);
+          compVid.play?.()?.catch?.(() => {});
+        } else compVid.pause?.();
         return true;
       }
       if (brSt?.video?.file) {
@@ -10217,7 +10501,7 @@ export class ExpandedTimeline {
 
   togglePlaybackAtPlayhead() {
     if (this.isInlinePlaying()) {
-      this._stopInlineVideo();
+      this.stopInlinePlayback();
       return true;
     }
     if (!this._spans?.items?.length) return false;
@@ -10250,6 +10534,52 @@ export class ExpandedTimeline {
     return true;
   }
 
+  startInlinePlayback() {
+    if ((this._playingBoxId || this._playingKey) && this._inlineVideoEl) return this._inlineVideoEl;
+    const openCompVid = this._composerPreviewVideo();
+    if (openCompVid && openCompVid.paused === false && !openCompVid.ended) return openCompVid;
+    if (!this._spans) return null;
+    if (this._selectedBridgeBefore) {
+      const before = this._selectedBridgeBefore;
+      const brEntry = this._bridgeNodes.get(before) ?? null;
+      const brSpan = this._spans.bridgeSpans?.[before] ?? brEntry?.descriptor ?? null;
+      const brSt = this.editor?.bridgeStatusOf?.(before) ?? null;
+      if (brSpan && brEntry && brSt?.video?.file) {
+        this._playBridge(brSpan, brEntry.card, brEntry.thumb);
+        return this._inlineVideoEl;
+      }
+      const compVid = this._composerPreviewVideo(before);
+      if (compVid) {
+        if (compVid.paused !== false) {
+          this._applyVideoPlaybackRate(compVid);
+          compVid.play?.()?.catch?.(() => {});
+        }
+        return compVid;
+      }
+    }
+    const idx = this._activeClipIndex();
+    if (idx != null) {
+      const box = this.editor?.state?.boxes?.[idx];
+      const spanItem = box ? this._spans.boxSpans[box.id] : null;
+      const entry = box ? this._videoNodes.get(box.id) : null;
+      if (box && spanItem && entry) {
+        const pickedLayerId = this.editor?.picked ?? null;
+        if (pickedLayerId && this.editor?.videoStatusOf?.(box, pickedLayerId)?.video?.file) {
+          this._playClip(spanItem, entry.card, entry.thumb, pickedLayerId);
+          return this._inlineVideoEl;
+        }
+        if (this.editor?.statusOf?.(box)?.video?.file) {
+          this._playClip(spanItem, entry.card, entry.thumb);
+          return this._inlineVideoEl;
+        }
+      }
+    }
+    if (this.togglePlaybackAtPlayhead()) {
+      return this._inlineVideoEl;
+    }
+    return null;
+  }
+
   _playBridge(spanItem, cardEl = null, thumbEl = null) {
     const editor = this.editor;
     if (!editor || !spanItem) return;
@@ -10271,6 +10601,7 @@ export class ExpandedTimeline {
       return;
     }
     this._stopInlineVideo();
+    if (this._pauseComposerPreviewVideo()) editor.onPlayheadChange?.(this._playheadFrame);
 
     if (videoFile && thumb && typeof editor.host?.viewUrl === 'function') {
       const vid = el('video');
@@ -10279,6 +10610,7 @@ export class ExpandedTimeline {
       vid.loop = true;
       vid.playsInline = true;
       vid.preload = 'auto';
+      this._applyVideoPlaybackRate(vid);
       vid.style.position = 'absolute';
       vid.style.inset = '0';
       vid.style.zIndex = '2';
@@ -10329,6 +10661,7 @@ export class ExpandedTimeline {
       return;
     }
     this._stopInlineVideo();
+    if (this._pauseComposerPreviewVideo()) editor.onPlayheadChange?.(this._playheadFrame);
 
     if (videoFile && thumb && typeof editor.host?.viewUrl === 'function') {
       const renderedTotal = model.renderedFrames(editor.state, spanItem.index);
@@ -10344,6 +10677,7 @@ export class ExpandedTimeline {
       vid.loop = !isTrimmed;
       vid.playsInline = true;
       vid.preload = 'auto';
+      this._applyVideoPlaybackRate(vid);
       vid.style.position = 'absolute';
       vid.style.inset = '0';
       vid.style.zIndex = '2';
