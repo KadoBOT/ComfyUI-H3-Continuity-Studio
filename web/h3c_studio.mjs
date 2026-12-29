@@ -28,7 +28,7 @@ import {createConfirmDialog, openConfirmDialog} from './h3c_confirm_dialog.mjs?v
 import {createAsyncLock, runAsyncAction} from './h3c_async.mjs?v=39940d9948c7';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {StageTransport} from './h3c_transport.mjs?v=d9f67bd82390';
-import {CHUNK_MEDIA_MODES, PatchInspector, drawMaskWithAffineTransform, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=932c77bd1c47';
+import {CHUNK_MEDIA_MODES, PatchInspector, drawMaskWithAffineTransform, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=97ad585a970d';
 import {StageAnnotationsOverlay} from './h3c_stage_annotations.mjs?v=b6797c5e03d0';
 import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=2ef2ff03450b';
 import {CONTINUOUS_EXPORT_COPY, DATASET_EXPORT_COPY, OPTIONAL_SOCKET_COPY, formatUnwiredSocketGuidance, formatUserError} from './h3c_copy.mjs?v=fd024fecd04d';
@@ -2354,7 +2354,10 @@ export class Studio {
 
   setTimelineExpanded(on) {
     const next = Boolean(on);
-    if (next) this.closeStageOverlays({restoreFocus: false});
+    if (next) {
+      this.closeStageOverlays({restoreFocus: false});
+      this._hideStageMaskPreview?.();
+    }
     const leavingFocus = next && Boolean(this.focusPage);
     if (next && this.layout.minimized) this.layout.minimized = false;
     if (this.layout.expanded === next && !leavingFocus) {
@@ -2376,6 +2379,8 @@ export class Studio {
           this._playerDirty = false;
           this._inspectorDirty = false;
           this.refresh();
+        } else {
+          this.syncStageMaskPreview?.();
         }
       }
     }
@@ -2410,6 +2415,7 @@ export class Studio {
           } catch { /* ignore */ }
         }
         this.shuttleSpeed = 0;
+        this._hideStageMaskPreview?.();
       }
       this.root.classList.toggle('h3cx-timeline-expanded', effective);
       if (this.track.parentNode !== this.root) {
@@ -2459,6 +2465,8 @@ export class Studio {
               this._playerDirty = false;
               this._inspectorDirty = false;
               this.refresh();
+            } else if (!forceCompact) {
+              this.syncStageMaskPreview?.();
             }
             this.syncTransport?.();
           }
@@ -3383,6 +3391,8 @@ export class Studio {
     this.hideStatusToast();
     this.hideActivity();
     this._resetLivePip?.();
+    this._hideStageMaskPreview?.();
+    this._clearStageMaskImageCache?.();
     this.setScreen();
     this.view = this.chosen = this.candidate = this.bridgeBox = this.resumeAt = this.remembered = this.inUseSeen = null;
     this.historySignature = null;
@@ -4144,6 +4154,7 @@ export class Studio {
     this.focusedField = null;
     this.remembered = {host:this.host, snapshot:this.snapshot()};
     this.giveBack();
+    this._clearStageMaskImageCache?.();
     this.invalidateSequencePlaylist();
     this.root.hidden = true;
     closingHost?.saved?.syncPolling?.();
@@ -4658,11 +4669,13 @@ export class Studio {
     syncProgressControls(this, host, watch, {batch, batchActive, batchPaused, batchPausedError, batchWarn, managed});
     if (this.isTimelineExpanded?.()) {
       this._playerDirty = true;
+      this._hideStageMaskPreview?.();
       this._syncExpandedLivePreview?.(watch);
       this._syncLivePip?.(watch);
     } else {
       this._playerDirty = false;
       this.refreshPlayer(watch);
+      this.syncStageMaskPreview?.();
       this._syncLivePip?.(watch);
     }
   }
@@ -6726,6 +6739,7 @@ export class Studio {
     this._clearRegionPlayback?.();
     this._resetLivePip?.();
     this._hideStageMaskPreview?.();
+    this._clearStageMaskImageCache?.();
     this.applyTimelineExpanded({forceCompact: true});
     if (this.host?.editor) {
       this.host.editor.closeMarkerPopover?.({ restoreFocus: false });
@@ -9321,6 +9335,7 @@ export class Studio {
     if (this.host?.editor) {
       this.refreshPlayer(this.host.watch?.() ?? { running: false, preview: null });
     }
+    this.syncStageMaskPreview?.();
   }
 
   openStageBoxOverlay(config = {}) {
@@ -9372,15 +9387,18 @@ export class Studio {
             }
           }
         }
+        this.syncStageMaskPreview?.();
         userOnClose?.();
       },
     });
+    this.syncStageMaskPreview?.();
     return true;
   }
 
   closeStageBoxOverlay() {
     if (this._stageAnnotations?.isOpen?.()) {
       this._stageAnnotations.close();
+      this.syncStageMaskPreview?.();
       return true;
     }
     return false;
@@ -9836,6 +9854,7 @@ export class Studio {
       );
       if (holdingLive) {
         this.syncTransport?.();
+        this.syncStageMaskPreview?.();
         return;
       }
       this.endLive();
@@ -9843,6 +9862,7 @@ export class Studio {
       if (editor.status == null && this.activePlayer()) {
         this.syncVideoLoop();
         this.syncTransport?.();
+        this.syncStageMaskPreview?.();
         return;
       }
       const src = view === 'full' ? fullUrl : takeUrl;
@@ -9922,6 +9942,7 @@ export class Studio {
     }
     this.syncStarterCta();
     this.syncTransport?.();
+    this.syncStageMaskPreview?.();
   }
 
   _hasStarterAi() {
@@ -10491,6 +10512,97 @@ export class Studio {
     this.syncStageMaskPreview?.();
   }
 
+  _clearStageMaskImageCache() {
+    this._stageMaskImageCache?.clear?.();
+    this._stageMaskLoadTicket = (this._stageMaskLoadTicket || 0) + 1;
+  }
+
+  _setStageMaskCache(fileKey, img) {
+    const cache = this._stageMaskImageCache;
+    if (!cache || !fileKey || !img) return;
+    if (cache.has(fileKey)) cache.delete(fileKey);
+    cache.set(fileKey, img);
+    const maxEntries = 32;
+    while (cache.size > maxEntries) {
+      const oldestKey = cache.keys().next().value;
+      if (oldestKey === undefined) break;
+      cache.delete(oldestKey);
+    }
+  }
+
+  _stageMaskTargetVideo() {
+    if (this._isSequenceMounted?.()) {
+      return this.sequencePlayer?._activeSlot?.()
+        ?? this.sequencePlayer?.root?.querySelector?.('video.h3csp-active')
+        ?? null;
+    }
+    if (this._isCompareMounted?.()) return null;
+    const active = this.activeVideo?.();
+    if (active) return active;
+    const direct = this.screen?.firstElementChild;
+    if (direct && String(direct.tagName || '').toLowerCase() === 'video' && !direct.classList?.contains?.('h3cx-live')) {
+      return direct;
+    }
+    const videos = this.screen?.querySelectorAll?.('video') ?? [];
+    for (const v of videos) {
+      if (!v.classList?.contains?.('h3cx-live') && !v.classList?.contains?.('h3csp-video') && !v.classList?.contains?.('h3ccmp-video')) {
+        return v;
+      }
+    }
+    return null;
+  }
+
+  _canShowStageMaskPreview() {
+    if (
+      this.root?.hidden
+      || !this.host?.editor
+      || this.patchInspector?._maskOpen
+      || this.inspectorTarget?.kind !== 'patch'
+      || this.moving
+      || this.view === 'compare'
+      || this.view === 'bridge'
+      || this.view === 'candidate'
+      || this.isTimelineExpanded?.()
+      || this._isCompareMounted?.()
+      || this.screen?.querySelector?.('.h3cx-live')
+    ) {
+      return false;
+    }
+    if (this.view === 'chosen' && (this.chosen?.bridge || this.chosen?.patch)) {
+      return false;
+    }
+    return true;
+  }
+
+  _alignStageMaskPreview(stageVideo) {
+    const canvas = this.stageMaskPreview;
+    if (!canvas?.style) return;
+    const refEl = this._isSequenceMounted?.()
+      ? (this.sequencePlayer?._stage ?? this.sequencePlayer?.root?.querySelector?.('.h3csp-stage') ?? stageVideo)
+      : stageVideo;
+    const stageRect = this.stage?.getBoundingClientRect?.();
+    const refRect = refEl?.getBoundingClientRect?.();
+    if (
+      stageRect && refRect
+      && stageRect.width > 0 && stageRect.height > 0
+      && refRect.width > 0 && refRect.height > 0
+    ) {
+      canvas.style.left = `${refRect.left - stageRect.left}px`;
+      canvas.style.top = `${refRect.top - stageRect.top}px`;
+      canvas.style.right = 'auto';
+      canvas.style.bottom = 'auto';
+      canvas.style.width = `${refRect.width}px`;
+      canvas.style.height = `${refRect.height}px`;
+    } else {
+      canvas.style.left = '';
+      canvas.style.top = '';
+      canvas.style.right = '';
+      canvas.style.bottom = '';
+      canvas.style.width = '';
+      canvas.style.height = '';
+    }
+  }
+
   _hideStageMaskPreview() {
     this._stageMaskLoadTicket = (this._stageMaskLoadTicket || 0) + 1;
     const canvas = this.stageMaskPreview;
@@ -10516,9 +10628,10 @@ export class Studio {
     return {width: 640, height: 360};
   }
 
-  _drawStageMaskPreview(img, resolved, dims) {
+  _drawStageMaskPreview(img, resolved, dims, stageVideo = null) {
     const canvas = this.stageMaskPreview;
     if (!canvas) return;
+    this._alignStageMaskPreview(stageVideo);
     if (canvas.width !== dims.width) canvas.width = dims.width;
     if (canvas.height !== dims.height) canvas.height = dims.height;
     const ctx2d = typeof canvas.getContext === 'function' ? canvas.getContext('2d') : null;
@@ -10537,19 +10650,11 @@ export class Studio {
   syncStageMaskPreview() {
     const canvas = this.stageMaskPreview;
     if (!canvas) return;
-    const editor = this.host?.editor;
-    if (
-      this.root?.hidden
-      || !editor
-      || this.patchInspector?._maskOpen
-      || this.inspectorTarget?.kind !== 'patch'
-      || this.view === 'compare'
-      || this.view === 'bridge'
-      || this.isTimelineExpanded?.()
-    ) {
+    if (!this._canShowStageMaskPreview()) {
       this._hideStageMaskPreview();
       return;
     }
+    const editor = this.host.editor;
     const {boxId, patchId} = this.inspectorTarget;
     const boxes = editor.state?.boxes ?? [];
     const boxIndex = boxes.findIndex((b) => b.id === boxId);
@@ -10567,10 +10672,45 @@ export class Studio {
       this._hideStageMaskPreview();
       return;
     }
-    const globalFrame = this.currentPlayheadFrame();
-    const clipStart = tracks.startFrame(editor.state, box.id, (item, i) => visibleFrames(editor.state, i));
-    const trimIn = Number.isInteger(box.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
-    const localFrame = trimIn + Math.round(globalFrame - clipStart);
+    const stageVideo = this._stageMaskTargetVideo();
+    if (!stageVideo) {
+      this._hideStageMaskPreview();
+      return;
+    }
+    const seqMounted = Boolean(this._isSequenceMounted?.());
+    const videoView = seqMounted ? 'full' : (stageVideo.dataset?.view ?? this.view ?? 'take');
+    if (videoView === 'compare' || videoView === 'bridge' || videoView === 'candidate') {
+      this._hideStageMaskPreview();
+      return;
+    }
+    if (videoView === 'chosen' && (this.chosen?.bridge || this.chosen?.patch)) {
+      this._hideStageMaskPreview();
+      return;
+    }
+    if ((videoView === 'take' || videoView === 'chosen') && stageVideo.dataset?.box !== boxId) {
+      this._hideStageMaskPreview();
+      return;
+    }
+    const isUnstackedRawTake = !seqMounted
+      && (videoView === 'take' || videoView === 'chosen')
+      && stageVideo.dataset?.box === boxId
+      && stageVideo.dataset?.stacked !== '1';
+    let localFrame;
+    if (isUnstackedRawTake) {
+      localFrame = this.activeVideo?.()
+        ? this.clipLocalFrameFor(boxId)
+        : Math.max(0, Math.round((Number(stageVideo.currentTime) || 0) * FPS));
+    } else {
+      const globalFrame = this.currentPlayheadFrame();
+      const clipStart = tracks.startFrame(editor.state, box.id, (item, i) => visibleFrames(editor.state, i));
+      const visible = visibleFrames(editor.state, boxIndex);
+      if (!Number.isFinite(globalFrame) || globalFrame < clipStart || globalFrame >= clipStart + visible) {
+        this._hideStageMaskPreview();
+        return;
+      }
+      const trimIn = Number.isInteger(box.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
+      localFrame = trimIn + Math.round(globalFrame - clipStart);
+    }
     if (!Number.isFinite(localFrame) || localFrame < patch.in_frame || localFrame >= patch.out_frame) {
       this._hideStageMaskPreview();
       return;
@@ -10581,13 +10721,14 @@ export class Studio {
       this._hideStageMaskPreview();
       return;
     }
-    const stageVideo = this.stage?.querySelector?.('video') ?? null;
     const dims = this._stageMaskPreviewDims(stageVideo);
     const fileKey = `${file.type ?? 'output'}:${file.subfolder ?? ''}:${file.filename}`;
     const ticket = ++this._stageMaskLoadTicket;
     const cached = this._stageMaskImageCache?.get(fileKey);
     if (cached) {
-      this._drawStageMaskPreview(cached, resolved, dims);
+      this._stageMaskImageCache.delete(fileKey);
+      this._stageMaskImageCache.set(fileKey, cached);
+      this._drawStageMaskPreview(cached, resolved, dims, stageVideo);
       return;
     }
     const url = editor.host?.viewUrl?.(file)
@@ -10600,11 +10741,28 @@ export class Studio {
     const img = new globalThis.Image();
     img.crossOrigin = 'anonymous';
     img.onload = () => {
-      this._stageMaskImageCache?.set(fileKey, img);
+      this._setStageMaskCache(fileKey, img);
       if (ticket !== this._stageMaskLoadTicket) return;
-      if (this.root?.hidden || this.patchInspector?._maskOpen || this.inspectorTarget?.kind !== 'patch') return;
-      const liveVideo = this.stage?.querySelector?.('video') ?? null;
-      this._drawStageMaskPreview(img, resolved, this._stageMaskPreviewDims(liveVideo));
+      if (!this._canShowStageMaskPreview()) {
+        this._hideStageMaskPreview();
+        return;
+      }
+      const liveVideo = this._stageMaskTargetVideo();
+      if (!liveVideo) {
+        this._hideStageMaskPreview();
+        return;
+      }
+      const liveSeq = Boolean(this._isSequenceMounted?.());
+      const liveView = liveSeq ? 'full' : (liveVideo.dataset?.view ?? this.view ?? 'take');
+      if (
+        liveView === 'compare' || liveView === 'bridge' || liveView === 'candidate'
+        || (liveView === 'chosen' && (this.chosen?.bridge || this.chosen?.patch))
+        || ((liveView === 'take' || liveView === 'chosen') && liveVideo.dataset?.box !== boxId)
+      ) {
+        this._hideStageMaskPreview();
+        return;
+      }
+      this._drawStageMaskPreview(img, resolved, this._stageMaskPreviewDims(liveVideo), liveVideo);
     };
     img.onerror = () => {
       if (ticket !== this._stageMaskLoadTicket) return;

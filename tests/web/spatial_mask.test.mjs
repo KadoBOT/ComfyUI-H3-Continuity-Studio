@@ -1628,11 +1628,13 @@ test('PatchInspector applies active keyframe transform and override file in mask
     },
     commit: () => {}, sync: () => {},
   };
+  const seekCalls = [];
   const studio = {
     stage: stageEl,
     editor,
     currentPlayheadFrame: () => 10,
     refresh: () => {},
+    seekClipLocalFrame: (boxId, frame) => { seekCalls.push({ boxId, frame }); },
     syncStageMaskPreview: () => { stagePreviewSyncs += 1; },
   };
 
@@ -1640,21 +1642,35 @@ test('PatchInspector applies active keyframe transform and override file in mask
   document.body.append(inspector.root);
   inspector.show('b1', 'p_kf');
 
-  // 1. Opening mask editor on keyframed patch applies active keyframe transform (f10)
+  // 1a. Opening base mask editor (keyframeFrame=null) on keyframed patch loads base file with identity transform
   inspector.openMaskEditor();
+  assert.equal(inspector._maskSaveTargetFrame, null);
+  assert.equal(inspector._maskBaseTransform, null, 'base mask edit must use identity transform');
+  assert.equal(inspector._maskBaseImage?.src, '/view?filename=base_mask.png');
+  const baseOps = inspector._maskCanvasEl._ops;
+  assert.equal(baseOps.some(([op]) => op === 'rotate'), false, 'base mask edit must not bake keyframe rotation');
+  inspector.closeMaskEditor({ restoreFocus: false });
+
+  // 1b. Opening keyframe mask editor (keyframeFrame=10) applies active keyframe transform (f10)
+  inspector.openMaskEditor({ keyframeFrame: 10 });
   const ops10 = inspector._maskCanvasEl._ops;
   assert.ok(ops10.some(([op, x, y]) => op === 'translate' && x === 344 && y === 168), 'translates to (cx + tx, cy + ty)');
   assert.ok(ops10.some(([op, rad]) => op === 'rotate' && Math.abs(rad - (30 * Math.PI) / 180) < 1e-6), 'rotates by rot_deg');
   assert.ok(ops10.some(([op, sx, sy]) => op === 'scale' && sx === 1.5 && sy === 0.75), 'scales by (sx, sy)');
   inspector.closeMaskEditor({ restoreFocus: false });
 
-  // 2. Initially no override file -> Clear disabled, Paint/Upload enabled
+  // 2. Initially no override file -> Clear disabled, Paint/Upload enabled, accessible group/labels set
+  assert.equal(inspector.maskKfFileActionsEl.getAttribute('role'), 'group');
+  assert.equal(inspector.maskKfPaintBtn.getAttribute('aria-label'), 'Paint mask override for f10');
+  assert.equal(inspector.maskKfUploadBtn.getAttribute('aria-label'), 'Upload mask override PNG for f10');
+  assert.equal(inspector.maskKfClearFileBtn.getAttribute('aria-label'), 'Clear mask override for f10');
   assert.equal(inspector.maskKfClearFileBtn.disabled, true);
   assert.equal(inspector.maskKfPaintBtn.disabled, false);
   assert.equal(inspector.maskKfUploadBtn.disabled, false);
 
   // 3. Upload override file on f30
   inspector.selectMaskKeyframe(30);
+  assert.equal(inspector.maskKfPaintBtn.getAttribute('aria-label'), 'Paint mask override for f30');
   await inspector.uploadMaskKeyframeFile(new Blob([new Uint8Array([1, 2, 3])], { type: 'image/png' }));
   assert.deepEqual(clip.patches[0].spatial_mask.keyframes[1].file, uploadedOverride);
   assert.deepEqual(clip.patches[0].spatial_mask.file, baseFile, 'base mask file preserved');
@@ -1662,19 +1678,26 @@ test('PatchInspector applies active keyframe transform and override file in mask
   assert.equal(inspector.maskKfFileBadgeEl.textContent, 'File override: uploaded_kf.png');
   assert.equal(inspector.maskKfClearFileBtn.disabled, false);
 
-  // Opening mask editor on f30 loads the override file
-  inspector.openMaskEditor();
+  // Opening keyframe mask editor on f30 loads the override file
+  inspector.openMaskEditor({ keyframeFrame: 30 });
   assert.equal(inspector._maskBaseImage?.src, '/view?filename=uploaded_kf.png');
   inspector.closeMaskEditor({ restoreFocus: false });
 
-  // 4. Paint override on f10
+  // 4. Paint override on f10 seeks Stage, saves override, and resets affine transform to identity (no double-transform)
   inspector.selectMaskKeyframe(10);
   inspector.maskKfPaintBtn.click();
   assert.equal(inspector._maskOpen, true);
   assert.equal(inspector._maskSaveTargetFrame, 10);
   assert.equal(inspector._maskSaveOverlayBtn.textContent, 'Save mask (f10)');
+  assert.deepEqual(seekCalls.at(-1), { boxId: 'b1', frame: 10 }, 'paintMaskKeyframe seeks Stage to targetFrame');
   await inspector.saveSpatialMask();
   assert.deepEqual(clip.patches[0].spatial_mask.keyframes[0].file, paintedOverride);
+  assert.equal(clip.patches[0].spatial_mask.keyframes[0].tx, 0, 'painted keyframe resets tx to 0');
+  assert.equal(clip.patches[0].spatial_mask.keyframes[0].ty, 0, 'painted keyframe resets ty to 0');
+  assert.equal(clip.patches[0].spatial_mask.keyframes[0].sx, 1, 'painted keyframe resets sx to 1');
+  assert.equal(clip.patches[0].spatial_mask.keyframes[0].sy, 1, 'painted keyframe resets sy to 1');
+  assert.equal(clip.patches[0].spatial_mask.keyframes[0].rot_deg, 0, 'painted keyframe resets rot_deg to 0');
+  assert.equal(inspector._maskBaseTransform, null, '_maskBaseTransform reset to null after painted save');
   assert.deepEqual(clip.patches[0].spatial_mask.file, baseFile, 'base mask file still preserved');
   inspector.closeMaskEditor({ restoreFocus: false });
 
@@ -1683,11 +1706,13 @@ test('PatchInspector applies active keyframe transform and override file in mask
   assert.deepEqual(validated.keyframes[0].file, paintedOverride);
   assert.deepEqual(validated.keyframes[1].file, uploadedOverride);
 
-  // 5. Clear override on f10 removes keyframes[0].file and returns to inherited base mask
+  // 5. Clear override on f10 removes keyframes[0].file, returns to inherited base mask, and restores focus from disabled Clear btn
+  inspector.maskKfClearFileBtn.focus();
   inspector.maskKfClearFileBtn.click();
   assert.equal('file' in clip.patches[0].spatial_mask.keyframes[0], false);
   assert.equal(inspector.maskKfFileBadgeEl.hidden, true);
   assert.equal(inspector.maskKfClearFileBtn.disabled, true);
+  assert.equal(document.activeElement, inspector.maskKfUploadBtn, 'focus restored to Upload after Clear disables');
   assert.ok(stagePreviewSyncs > 0, 'Stage preview notified on keyframe mask edits');
 });
 
@@ -1860,6 +1885,322 @@ test('Studio live Stage mask preview renders interpolated transforms, switches h
     globalThis.innerHeight = origInnerHeight;
   }
 });
+
+test('PatchInspector closeMaskEditor ordering and keyframe switch/rename/remove sync while painting', async () => {
+  setupDomWithCanvas();
+  const { PatchInspector } = await import('../../web/h3c_patch_inspector.mjs');
+
+  const stageEl = document.createElement('div');
+  stageEl.classList.add('h3cx-stage');
+  document.body.append(stageEl);
+
+  const patch = {
+    id: 'p_sync',
+    kind: 'ai_chunk',
+    in_frame: 0,
+    out_frame: 50,
+    prompt: 'Sync',
+    audio_mode: 'keep_original',
+    bypass: false,
+    spatial_mask: {
+      file: { filename: 'base.png', subfolder: 'h3_previews', type: 'output' },
+      feather_px: 8,
+      invert: false,
+      keyframes: [
+        { frame: 10, tx: 5, ty: 0, sx: 1, sy: 1, rot_deg: 0 },
+        { frame: 30, tx: 20, ty: 0, sx: 1, sy: 1, rot_deg: 0 },
+      ],
+    },
+  };
+  const clip = { id: 'b1', frames: 60, patches: [patch] };
+  const state = { version: 1, prompt: '', boxes: [clip] };
+  const editor = {
+    state, status: {}, readOnly: [], playheadFrame: 10,
+    host: { viewUrl: (f) => `/view?filename=${f.filename}`, connected: () => true, context: () => 39, runningBox: () => null },
+    commit: () => {}, sync: () => {},
+  };
+  const callOrder = [];
+  const studio = {
+    stage: stageEl,
+    editor,
+    currentPlayheadFrame: () => 10,
+    refresh: () => {},
+    seekClipLocalFrame: (boxId, frame) => { callOrder.push(`seek:${boxId}:${frame}`); },
+    setForceBaseTake: (enabled) => { callOrder.push(`forceBase:${enabled}`); },
+    syncStageMaskPreview: () => { callOrder.push('syncPreview'); },
+  };
+
+  const inspector = new PatchInspector({ editor, studio });
+  document.body.append(inspector.root);
+  inspector.show('b1', 'p_sync');
+
+  // Paint keyframe f10 -> seeks to 10 after setForceBaseTake(true)
+  inspector.paintMaskKeyframe(10);
+  assert.equal(inspector._maskSaveTargetFrame, 10);
+  assert.equal(inspector._maskSaveOverlayBtn.textContent, 'Save mask (f10)');
+  assert.ok(callOrder.includes('forceBase:true'));
+  assert.ok(callOrder.includes('seek:b1:10'));
+
+  // Add a stroke then switch keyframe to f30 -> target updates, strokes clear, button updates, seeks to 30
+  inspector._maskStrokes.push({ tool: 'brush', radius: 10, points: [{ x: 10, y: 10 }] });
+  inspector.selectMaskKeyframe(30);
+  assert.equal(inspector._maskSaveTargetFrame, 30);
+  assert.equal(inspector._maskSaveOverlayBtn.textContent, 'Save mask (f30)');
+  assert.equal(inspector._maskStrokes.length, 0, 'lingering strokes cleared on keyframe switch');
+  assert.equal(callOrder.at(-2), 'seek:b1:30');
+
+  // Rename keyframe f30 -> f35 -> target & button update to f35
+  inspector._updateMaskKeyframeField('frame', '35', inspector.maskKfFrameInput);
+  assert.equal(inspector._maskSaveTargetFrame, 35);
+  assert.equal(inspector._maskSaveOverlayBtn.textContent, 'Save mask (f35)');
+
+  // Remove keyframe f35 -> target falls back to remaining f10 and strokes clear
+  inspector._maskStrokes.push({ tool: 'brush', radius: 10, points: [{ x: 20, y: 20 }] });
+  inspector.removeMaskKeyframe(35);
+  assert.equal(inspector._maskSaveTargetFrame, 10);
+  assert.equal(inspector._maskSaveOverlayBtn.textContent, 'Save mask (f10)');
+  assert.equal(inspector._maskStrokes.length, 0);
+
+  // Remove last keyframe f10 -> target resets to null (base mask) and button says 'Save mask'
+  inspector.removeMaskKeyframe(10);
+  assert.equal(inspector._maskSaveTargetFrame, null);
+  assert.equal(inspector._maskSaveOverlayBtn.textContent, 'Save mask');
+
+  // closeMaskEditor calls setForceBaseTake(false) BEFORE syncStageMaskPreview()
+  callOrder.length = 0;
+  inspector.closeMaskEditor({ restoreFocus: false });
+  const forceIdx = callOrder.indexOf('forceBase:false');
+  const syncIdx = callOrder.indexOf('syncPreview');
+  assert.ok(forceIdx >= 0 && syncIdx > forceIdx, `expected forceBase:false before syncPreview, got ${JSON.stringify(callOrder)}`);
+});
+
+test('Studio Stage mask preview enforces trimmed clip bounds, raw take localFrame, view/live exclusions, SequencePlayer slot & alignment, cache bounds/clear, and Expanded Timeline transitions', async () => {
+  setupDomWithCanvas();
+  const origMatchMedia = globalThis.matchMedia;
+  const origMutationObserver = globalThis.MutationObserver;
+  const origResizeObserver = globalThis.ResizeObserver;
+  const origInnerWidth = globalThis.innerWidth;
+  const origInnerHeight = globalThis.innerHeight;
+  globalThis.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
+  globalThis.MutationObserver = class { observe() {} disconnect() {} };
+  globalThis.ResizeObserver = class { observe() {} disconnect() {} };
+  globalThis.innerWidth = 1280;
+  globalThis.innerHeight = 800;
+  const { Studio } = await import('../../web/h3c_studio.mjs');
+
+  const origImage = globalThis.Image;
+  const pendingImages = [];
+  let deferImages = false;
+  globalThis.Image = class TrackedImage {
+    set src(v) {
+      this._src = v;
+      if (deferImages) pendingImages.push(this);
+      else this.onload?.();
+    }
+    get src() { return this._src; }
+  };
+
+  try {
+    const patch = {
+      id: 'p1',
+      kind: 'ai_chunk',
+      in_frame: 0,
+      out_frame: 50,
+      prompt: 'Trimmed clip patch',
+      audio_mode: 'keep_original',
+      bypass: false,
+      spatial_mask: {
+        file: { filename: 'base.png', subfolder: 'h3_previews', type: 'output' },
+        feather_px: 8,
+        invert: false,
+      },
+    };
+    // Clip 1: 60 frames trimmed to [10, 40) => visibleFrames = 30, clipStart = 0
+    // Clip 2: 60 frames => clipStart = 30
+    const clip1 = { id: 'b1', frames: 60, trim_in: 10, trim_out: 40, patches: [patch] };
+    const clip2 = { id: 'b2', frames: 60, patches: [] };
+    const state = { version: 1, prompt: '', boxes: [clip1, clip2], settings: { width: 640, height: 360 } };
+
+    let playheadFrame = 0;
+    const editor = {
+      state,
+      status: {},
+      statusOf: () => ({}),
+      readOnly: [],
+      selected: 0,
+      get playheadFrame() { return playheadFrame; },
+      setPlayhead(f) { playheadFrame = f; this.onPlayheadChange?.(); },
+      box: () => clip1,
+      setLaneView: () => {},
+      renderTrack: () => {},
+      renderHint: () => {},
+      renderPanelInfo: () => {},
+      flushHiddenViews: () => {},
+      regions: () => ({}),
+      host: {
+        viewUrl: (f) => `/view?filename=${f.filename}`,
+        timelineSize: () => [640, 360],
+        connected: () => true,
+        context: () => 39,
+        runningBox: () => null,
+      },
+      commit: () => {},
+      sync: () => {},
+    };
+
+    const studio = new Studio();
+    studio.root.hidden = false;
+    studio.host = {
+      editor,
+      title: () => 'Test Project',
+      viewUrl: editor.host.viewUrl,
+      timelineSize: editor.host.timelineSize,
+      watch: () => ({ running: false, preview: null }),
+    };
+    studio.refreshPlayer = () => {};
+    studio.refreshNativeStory = () => {};
+    studio.refreshCheckpoints = () => {};
+    studio.refresh = () => {};
+    studio.inspectorTarget = { kind: 'patch', boxId: 'b1', patchId: 'p1' };
+    studio.view = 'full';
+
+    // 1. Trimmed clip in full view must NOT bleed onto clip 2 at globalFrame = 30 (clipStart=0, visible=30)
+    const fullVideo = document.createElement('video');
+    fullVideo.videoWidth = 640;
+    fullVideo.videoHeight = 360;
+    fullVideo.dataset.view = 'full';
+    studio.screen.replaceChildren(fullVideo);
+    playheadFrame = 29;
+    studio.syncStageMaskPreview();
+    assert.equal(studio.stageMaskPreview.hidden, false, 'visible on last visible frame of trimmed clip 1');
+    playheadFrame = 30;
+    studio.syncStageMaskPreview();
+    assert.equal(studio.stageMaskPreview.hidden, true, 'must hide at clip 2 start instead of bleeding');
+
+    // 2. Unstacked raw take uses clipLocalFrameFor(boxId) even before trim_in (raw frame 5 < trim_in 10)
+    const rawVideo = document.createElement('video');
+    rawVideo.videoWidth = 640;
+    rawVideo.videoHeight = 360;
+    rawVideo.dataset.view = 'take';
+    rawVideo.dataset.box = 'b1';
+    rawVideo.currentTime = 5 / 24;
+    studio.view = 'take';
+    studio.screen.replaceChildren(rawVideo);
+    playheadFrame = 0;
+    studio.syncStageMaskPreview();
+    assert.equal(studio.stageMaskPreview.hidden, false, 'raw take frame 5 inside patch [0, 50) is visible');
+
+    // Mismatched video.dataset.box in take view -> hidden
+    rawVideo.dataset.box = 'b2';
+    studio.syncStageMaskPreview();
+    assert.equal(studio.stageMaskPreview.hidden, true, 'hidden when take video belongs to a different clip');
+    rawVideo.dataset.box = 'b1';
+
+    // 3. Excluded views and states: candidate, chosen.bridge, chosen.patch, .h3cx-live, moving, unrendered
+    studio.view = 'candidate';
+    studio.syncStageMaskPreview();
+    assert.equal(studio.stageMaskPreview.hidden, true, 'hidden on candidate view');
+
+    studio.view = 'chosen';
+    rawVideo.dataset.view = 'chosen';
+    studio.chosen = { box: 'b1', bridge: true };
+    studio.syncStageMaskPreview();
+    assert.equal(studio.stageMaskPreview.hidden, true, 'hidden on chosen bridge take');
+    studio.chosen = { box: 'b1', patch: 'p1' };
+    studio.syncStageMaskPreview();
+    assert.equal(studio.stageMaskPreview.hidden, true, 'hidden on chosen patch take');
+    studio.chosen = null;
+
+    studio.view = 'take';
+    rawVideo.dataset.view = 'take';
+    const liveImg = document.createElement('img');
+    liveImg.classList.add('h3cx-live');
+    studio.screen.replaceChildren(liveImg);
+    studio.syncStageMaskPreview();
+    assert.equal(studio.stageMaskPreview.hidden, true, 'hidden on live preview img.h3cx-live');
+
+    const unrenderedMsg = document.createElement('div');
+    unrenderedMsg.textContent = 'Not rendered yet';
+    studio.screen.replaceChildren(unrenderedMsg);
+    studio.syncStageMaskPreview();
+    assert.equal(studio.stageMaskPreview.hidden, true, 'hidden on unrendered message state');
+
+    studio.screen.replaceChildren(rawVideo);
+    studio.moving = true;
+    studio.syncStageMaskPreview();
+    assert.equal(studio.stageMaskPreview.hidden, true, 'hidden when moving');
+    studio.moving = false;
+
+    // 4. SequencePlayer: picks _activeSlot() (_slots[1]) and aligns canvas rect to .h3csp-stage
+    const seqRoot = document.createElement('div');
+    seqRoot.className = 'h3csp-root';
+    const seqStage = document.createElement('div');
+    seqStage.className = 'h3csp-stage';
+    const slot0 = document.createElement('video');
+    slot0.className = 'h3csp-video h3csp-standby';
+    slot0.videoWidth = 640;
+    slot0.videoHeight = 360;
+    const slot1 = document.createElement('video');
+    slot1.className = 'h3csp-video h3csp-active';
+    slot1.videoWidth = 1080;
+    slot1.videoHeight = 1920;
+    seqStage.append(slot0, slot1);
+    seqRoot.append(seqStage);
+    studio.stage.getBoundingClientRect = () => ({ left: 10, top: 20, width: 800, height: 500 });
+    seqStage.getBoundingClientRect = () => ({ left: 10, top: 20, width: 800, height: 460 });
+    studio.sequencePlayer = { root: seqRoot, _stage: seqStage, _activeSlot: () => slot1 };
+    studio.screen.replaceChildren(seqRoot);
+    studio.view = 'full';
+    playheadFrame = 15;
+    studio.syncStageMaskPreview();
+    assert.equal(studio.stageMaskPreview.hidden, false);
+    assert.equal(studio.stageMaskPreview.width, 1080, 'uses active slot1 videoWidth');
+    assert.equal(studio.stageMaskPreview.height, 1920, 'uses active slot1 videoHeight');
+    assert.equal(studio.stageMaskPreview.style.height, '460px', 'aligned to .h3csp-stage height excluding controls');
+    studio.sequencePlayer = null;
+
+    // 5. Expanded Timeline transition & async img.onload race
+    studio.screen.replaceChildren(rawVideo);
+    studio.view = 'take';
+    studio._stageMaskImageCache.clear();
+    deferImages = true;
+    studio.syncStageMaskPreview();
+    assert.equal(pendingImages.length, 1);
+    const racedImg = pendingImages.pop();
+    studio.setTimelineExpanded(true);
+    assert.equal(studio.stageMaskPreview.hidden, true, 'setTimelineExpanded(true) hides preview');
+    racedImg.onload?.();
+    assert.equal(studio.stageMaskPreview.hidden, true, 'img.onload does not unhide while timeline expanded');
+    deferImages = false;
+    studio._playerDirty = false;
+    studio._inspectorDirty = false;
+    studio.setTimelineExpanded(false);
+    assert.equal(studio.stageMaskPreview.hidden, false, 'setTimelineExpanded(false) restores preview even when clean');
+
+    // 6. _stageMaskImageCache LRU cap (<= 32) and cleared on onProjectSwitched / giveBack / close
+    for (let i = 0; i < 40; i++) {
+      studio._setStageMaskCache(`output::mask_${i}.png`, { src: `/view?filename=mask_${i}.png` });
+    }
+    assert.equal(studio._stageMaskImageCache.size, 32, 'cache capped at 32 entries');
+    assert.equal(studio._stageMaskImageCache.has('output::mask_0.png'), false, 'oldest entry evicted');
+    assert.equal(studio._stageMaskImageCache.has('output::mask_39.png'), true, 'newest entry retained');
+
+    studio.onProjectSwitched();
+    assert.equal(studio._stageMaskImageCache.size, 0, 'onProjectSwitched clears mask image cache');
+
+    studio._setStageMaskCache('output::again.png', { src: '/view?filename=again.png' });
+    studio.giveBack();
+    assert.equal(studio._stageMaskImageCache.size, 0, 'giveBack clears mask image cache');
+  } finally {
+    globalThis.Image = origImage;
+    globalThis.matchMedia = origMatchMedia;
+    globalThis.MutationObserver = origMutationObserver;
+    globalThis.ResizeObserver = origResizeObserver;
+    globalThis.innerWidth = origInnerWidth;
+    globalThis.innerHeight = origInnerHeight;
+  }
+});
+
 
 
 
