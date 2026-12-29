@@ -216,19 +216,20 @@ class H3C_PH3ImageStill(io.ComfyNode):
                         seed=None, width=None, height=None, prompt_upsampler=None, images=None,
                         studio_resolution=None, lora_stack=None, **kwargs):
         checks = [
-            validation.validate_model_file(diffusion_model, choose, "diffusion_model"),
-            validation.validate_model_file(text_encoder, choose, "text_encoder"),
-            validation.validate_model_file(vae, choose, "vae"),
+            validation.validate_model_file(diffusion_model, choose, "diffusion_model", allow_placeholders=(MISSING,)),
+            validation.validate_model_file(text_encoder, choose, "text_encoder", allow_placeholders=(MISSING,)),
+            validation.validate_model_file(vae, choose, "vae", allow_placeholders=(MISSING,)),
             validation.validate_dimension(width, label="width", min_value=MIN_SIZE, max_value=8192,
                                           multiple=MULTIPLE, node="P-H3-Image"),
             validation.validate_dimension(height, label="height", min_value=MIN_SIZE, max_value=8192,
                                           multiple=MULTIPLE, node="P-H3-Image"),
-            validation.validate_non_empty_text(prompt, label="prompt", node="P-H3-Image"),
             validation.validate_int_range(seed, label="seed", min_value=0, max_value=0xffffffffffffffff,
                                           node="P-H3-Image"),
             validation.validate_choice(studio_resolution, STUDIO_RESOLUTIONS, label="studio_resolution",
                                        node="P-H3-Image"),
         ]
+        if prompt is not None and not isinstance(prompt, str):
+            checks.append("P-H3-Image: prompt must be a string.")
         if prompt_upsampler is not None and prompt_upsampler != OFF:
             checks.append(validation.validate_model_file(prompt_upsampler, choose, "prompt_upsampler"))
         if isinstance(images, dict):
