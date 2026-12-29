@@ -7,10 +7,11 @@ Verifies:
   and `H3C_DiskCache` compute deterministic fingerprints that invalidate on disk mutations or
   `mode="refresh"`, remain stable when unchanged (including Run 1 -> Run 2 continuous export),
   and return `float("nan")` on linked, unparseable, or missing inputs.
-- `H3C_StoryTurn` and `H3C_ReleaseLocalAI` declare `not_idempotent=True`, while
-  `H3C_ContinuityProtection` remains upstream-driven (preserving sampler cache on `enabled=False`,
-  passthrough segments, and downstream-only re-runs) and `H3C_DiskCache.check_lazy_status` keeps
-  lazy sampler gating intact.
+- `H3C_StoryTurn` and `H3C_ReleaseLocalAI` declare `not_idempotent=True`,
+  `H3C_ContinuityProtection` and `H3C_ContextAVDecode` fingerprint their bundled weights while
+  `GraphHasher` preserves passthrough sampling cache hits on `H3C_ContinuityProtection`
+  (`enabled=False`, fresh, bridge, replacement, or layer segments), and
+  `H3C_DiskCache.check_lazy_status` keeps lazy sampler gating intact.
 - Non-NaN fingerprints are compatible with `GraphHasher` (`disk_cache._is_nan` and `disk_cache._literal`).
 """
 
@@ -46,9 +47,11 @@ FINGERPRINTED_NODES = {
     "H3C_StillConditioning",
     "H3C_StillImageSource",
     "H3C_DiskCache",
-    # LoRA / seam-weight disk-reading nodes
+    # LoRA / bundled-weight disk-reading nodes
     "H3C_ContinuationModel",
     "H3C_ClipLoraRouter",
+    "H3C_ContinuityProtection",
+    "H3C_ContextAVDecode",
 }
 
 NOT_IDEMPOTENT_NODES = {
@@ -58,12 +61,8 @@ NOT_IDEMPOTENT_NODES = {
 
 # Pure/stateless or strictly upstream-linked nodes that do not read mutable disk state by name/path
 # or perform independent side effects without upstream invalidation.
-# H3C_ContinuityProtection is upstream-driven by H3C_Timeline (which already fingerprints manifest &
-# source stamps) and reuses completed ProtectionReceipts across downstream-only re-runs without
-# forcing full GPU re-sampling.
 PURE_OR_UPSTREAM_DRIVEN_NODES = {
     "H3C_Continue",
-    "H3C_ContinuityProtection",
     "H3C_SigmasTail",
     "H3C_SaveSegment",
     "H3C_Story",
@@ -73,7 +72,6 @@ PURE_OR_UPSTREAM_DRIVEN_NODES = {
     "H3C_PH3StillSize",
     "H3C_MiniMaxH3ImageStill",
     "H3C_MiniMaxPromptCaption",
-    "H3C_ContextAVDecode",
 }
 
 
@@ -269,6 +267,7 @@ class _ComfyStubContext:
         torch_mod.bfloat16 = float
         torch_mod.dtype = object
         torch_nn = types.ModuleType("torch.nn")
+        torch_nn.Module = type("Module", (), {})
         torch_nn_f = types.ModuleType("torch.nn.functional")
         torch_nn.functional = torch_nn_f
         torch_mod.nn = torch_nn
@@ -412,6 +411,7 @@ class NodeFingerprintAndNotIdempotentBehaviorTest(unittest.TestCase):
         cls.still_nodes = importlib.import_module("h3_continuity.still_nodes")
         cls.disk_cache = importlib.import_module("h3_continuity.disk_cache")
         cls.protection = importlib.import_module("h3_continuity.protection")
+        cls.learned_continuity = importlib.import_module("h3_continuity.learned_continuity")
 
     @classmethod
     def tearDownClass(cls):
@@ -494,6 +494,14 @@ class NodeFingerprintAndNotIdempotentBehaviorTest(unittest.TestCase):
             fp_other_suffix = H3C_ExportContinuousLatent.fingerprint_inputs("seq_exp", output_suffix="_master")
             self.assertNotEqual(fp_other_suffix, fp_run1)
 
+            # Changing vae_calibrator_strength changes the fingerprint.
+            fp_cal = H3C_ExportContinuousLatent.fingerprint_inputs("seq_exp", vae_calibrator_strength=0.5)
+            self.assertNotEqual(fp_cal, fp_run1)
+            self.assertEqual(
+                H3C_ExportContinuousLatent.fingerprint_inputs("seq_exp", vae_calibrator_strength=0.0),
+                fp_run1,
+            )
+
             # Updating a segment latent invalidates fingerprint.
             _touch_with_delta(os.path.join(folder, "seg_0001.safetensors"), b"latent-1-new")
             fp_seg_changed = H3C_ExportContinuousLatent.fingerprint_inputs("seq_exp")
@@ -504,11 +512,15 @@ class NodeFingerprintAndNotIdempotentBehaviorTest(unittest.TestCase):
             fp_seg_added = H3C_ExportContinuousLatent.fingerprint_inputs("seq_exp")
             self.assertNotEqual(fp_seg_added, fp_seg_changed)
 
-            # Linked, reserved suffix, or missing sequence/manifest returns NaN.
+            # Linked, reserved suffix, non-finite/bool strength, or missing sequence/manifest returns NaN.
             self.assertTrue(math.isnan(H3C_ExportContinuousLatent.fingerprint_inputs(None)))
             self.assertTrue(math.isnan(H3C_ExportContinuousLatent.fingerprint_inputs("seq_exp", first_segment=None)))
             self.assertTrue(math.isnan(H3C_ExportContinuousLatent.fingerprint_inputs("seq_exp", output_suffix=None)))
             self.assertTrue(math.isnan(H3C_ExportContinuousLatent.fingerprint_inputs("seq_exp", output_suffix="_full")))
+            self.assertTrue(math.isnan(H3C_ExportContinuousLatent.fingerprint_inputs("seq_exp", vae_calibrator_strength=None)))
+            self.assertTrue(math.isnan(H3C_ExportContinuousLatent.fingerprint_inputs("seq_exp", vae_calibrator_strength=True)))
+            self.assertTrue(math.isnan(H3C_ExportContinuousLatent.fingerprint_inputs("seq_exp", vae_calibrator_strength=float("nan"))))
+            self.assertTrue(math.isnan(H3C_ExportContinuousLatent.fingerprint_inputs("seq_exp", vae_calibrator_strength=float("inf"))))
             self.assertTrue(math.isnan(H3C_ExportContinuousLatent.fingerprint_inputs("no_such_seq")))
 
     def test_still_conditioning_fingerprint_tracks_refmods_replacements_guides_and_pins(self):
@@ -1055,6 +1067,350 @@ class NodeFingerprintAndNotIdempotentBehaviorTest(unittest.TestCase):
                 self.assertTrue(math.isnan(H3C_ClipLoraRouter.fingerprint_inputs(lora_stack=None, seam_lora_strength=0.0)))
             finally:
                 H3C_ClipLoraRouter.hidden = old_hidden
+
+    def test_continuity_protection_fingerprint_tracks_seam_adapter_and_stays_stable_when_off(self):
+        H3C_ContinuityProtection = self.protection.H3C_ContinuityProtection
+        self.assertFalse(getattr(H3C_ContinuityProtection.define_schema(), "not_idempotent", False))
+
+        adapter_file = Path(self.tmp) / "h3_seam_transition_adapter_v1.safetensors"
+        adapter_file.write_bytes(b"seam-adapter-v1" * 16)
+
+        with mock.patch.object(self.continuity_resolution, "seam_adapter_path", return_value=adapter_file):
+            # Off (default, seam_adapter_strength=0.0, or enabled=False): deterministic off-sentinel
+            fp_default = H3C_ContinuityProtection.fingerprint_inputs()
+            fp_zero = H3C_ContinuityProtection.fingerprint_inputs(enabled=True, seam_adapter_strength=0.0)
+            fp_disabled = H3C_ContinuityProtection.fingerprint_inputs(enabled=False, seam_adapter_strength=0.8)
+            fp_linked_disabled = H3C_ContinuityProtection.fingerprint_inputs(enabled=False, seam_adapter_strength=None)
+            fp_enabled_linked_zero = H3C_ContinuityProtection.fingerprint_inputs(enabled=None, seam_adapter_strength=0.0)
+            self.assertFalse(self.disk_cache._is_nan(fp_default))
+            self.assertEqual(fp_default, fp_zero)
+            self.assertEqual(fp_default, fp_disabled)
+            self.assertEqual(fp_default, fp_linked_disabled)
+            self.assertEqual(fp_default, fp_enabled_linked_zero)
+            self.assertIsInstance(self.disk_cache._literal(fp_default), str)
+
+            # Active positive strength or linked strength/enabled: stamps adapter file
+            fp_on_1 = H3C_ContinuityProtection.fingerprint_inputs(enabled=True, seam_adapter_strength=0.6)
+            fp_on_2 = H3C_ContinuityProtection.fingerprint_inputs(enabled=True, seam_adapter_strength=0.6)
+            fp_linked_str = H3C_ContinuityProtection.fingerprint_inputs(enabled=True, seam_adapter_strength=None)
+            fp_linked_en = H3C_ContinuityProtection.fingerprint_inputs(enabled=None, seam_adapter_strength=0.6)
+            fp_linked_both = H3C_ContinuityProtection.fingerprint_inputs(enabled=None, seam_adapter_strength=None)
+            self.assertFalse(self.disk_cache._is_nan(fp_on_1))
+            self.assertEqual(fp_on_1, fp_on_2)
+            self.assertEqual(fp_on_1, fp_linked_str)
+            self.assertEqual(fp_on_1, fp_linked_en)
+            self.assertEqual(fp_on_1, fp_linked_both)
+            self.assertNotEqual(fp_on_1, fp_default)
+            self.assertIsInstance(self.disk_cache._literal(fp_on_1), str)
+
+            # Overwriting adapter file leaves off-sentinels unchanged and invalidates active/linked stamps
+            _touch_with_delta(str(adapter_file), b"seam-adapter-v2-retrained" * 16)
+            self.assertEqual(
+                H3C_ContinuityProtection.fingerprint_inputs(enabled=False, seam_adapter_strength=0.8),
+                fp_disabled,
+            )
+            self.assertEqual(
+                H3C_ContinuityProtection.fingerprint_inputs(enabled=True, seam_adapter_strength=0.0),
+                fp_zero,
+            )
+            fp_on_v2 = H3C_ContinuityProtection.fingerprint_inputs(enabled=True, seam_adapter_strength=0.6)
+            fp_linked_v2 = H3C_ContinuityProtection.fingerprint_inputs(enabled=None, seam_adapter_strength=None)
+            self.assertNotEqual(fp_on_v2, fp_on_1)
+            self.assertEqual(fp_linked_v2, fp_on_v2)
+
+            # Invalid / boolean / non-finite inputs fall back to NaN
+            self.assertTrue(math.isnan(H3C_ContinuityProtection.fingerprint_inputs(enabled=True, seam_adapter_strength=True)))
+            self.assertTrue(math.isnan(H3C_ContinuityProtection.fingerprint_inputs(enabled=True, seam_adapter_strength=float("nan"))))
+            self.assertTrue(math.isnan(H3C_ContinuityProtection.fingerprint_inputs(enabled=True, seam_adapter_strength=float("inf"))))
+            self.assertTrue(math.isnan(H3C_ContinuityProtection.fingerprint_inputs(enabled=True, seam_adapter_strength="bad")))
+            self.assertTrue(math.isnan(H3C_ContinuityProtection.fingerprint_inputs(enabled="bad", seam_adapter_strength=0.5)))
+
+    def test_graph_hasher_ignores_is_changed_on_passthrough_continuity_protection(self):
+        H3C_ContinuityProtection = self.protection.H3C_ContinuityProtection
+
+        class _DynPrompt:
+            def __init__(self, nodes_map):
+                self._nodes = nodes_map
+
+            def has_node(self, node_id):
+                return node_id in self._nodes
+
+            def get_node(self, node_id):
+                return self._nodes[node_id]
+
+        def _make_graph(*, enabled=True, seam_adapter_strength=0.0, is_changed="OMIT"):
+            protect_node = {
+                "class_type": "H3C_ContinuityProtection",
+                "inputs": {
+                    "model": ["model", 0],
+                    "latent": ["tl", 1],
+                    "segment": ["tl", 3],
+                    "enabled": enabled,
+                    "strength": 0.70,
+                    "mode": "full",
+                    "feature_guard": 0.0,
+                    "tail_noise_aug": 0.0,
+                    "seam_adapter_strength": seam_adapter_strength,
+                },
+            }
+            if is_changed != "OMIT":
+                protect_node["is_changed"] = is_changed
+            return _DynPrompt({
+                "model": {"class_type": "TestModel", "inputs": {}},
+                "tl": {"class_type": "TestTimeline", "inputs": {}},
+                "protect": protect_node,
+            })
+
+        fresh_segment = types.SimpleNamespace(carried_video=None, context_frames=0, timeline={}, protection_source=None)
+        bridge_segment = types.SimpleNamespace(carried_video="carried", context_frames=4, timeline={"bridge": "b"}, protection_source=None)
+
+        def _hash_protect(dynprompt, segment):
+            def _outputs(nid):
+                if nid == "tl":
+                    return (None, None, None, [segment])
+                return None
+
+            hasher = self.disk_cache.GraphHasher(dynprompt, {("tl", 1): "key0"}, _outputs)
+            return hasher.node("protect")
+
+        with mock.patch.object(
+            self.disk_cache,
+            "node_class",
+            side_effect=lambda name: H3C_ContinuityProtection if name == "H3C_ContinuityProtection" else None,
+        ):
+            # 1. Fresh passthrough: varying seam_adapter_strength and is_changed (or omitting is_changed) hashes identically.
+            h_fresh_off = _hash_protect(_make_graph(enabled=True, seam_adapter_strength=0.0, is_changed=("seam_adapter", "off")), fresh_segment)
+            h_fresh_on = _hash_protect(_make_graph(enabled=True, seam_adapter_strength=0.5, is_changed=("seam_adapter", "f.safetensors", "abc123")), fresh_segment)
+            h_fresh_missing = _hash_protect(_make_graph(enabled=True, seam_adapter_strength=0.5, is_changed="OMIT"), fresh_segment)
+            self.assertEqual(h_fresh_off, h_fresh_on)
+            self.assertEqual(h_fresh_off, h_fresh_missing)
+
+            # 2. Disabled passthrough: ignores is_changed (even if missing or NaN).
+            h_disabled_off = _hash_protect(_make_graph(enabled=False, seam_adapter_strength=0.0, is_changed=("seam_adapter", "off")), bridge_segment)
+            h_disabled_nan = _hash_protect(_make_graph(enabled=False, seam_adapter_strength=0.8, is_changed=float("nan")), bridge_segment)
+            h_disabled_missing = _hash_protect(_make_graph(enabled=False, seam_adapter_strength=0.8, is_changed="OMIT"), bridge_segment)
+            self.assertEqual(h_disabled_off, h_disabled_nan)
+            self.assertEqual(h_disabled_off, h_disabled_missing)
+
+            # 3. Bridge passthrough: ignores is_changed.
+            h_bridge_a = _hash_protect(_make_graph(enabled=True, seam_adapter_strength=0.0, is_changed=("seam_adapter", "off")), bridge_segment)
+            h_bridge_b = _hash_protect(_make_graph(enabled=True, seam_adapter_strength=0.7, is_changed=("seam_adapter", "f.safetensors", "def456")), bridge_segment)
+            self.assertEqual(h_bridge_a, h_bridge_b)
+
+    def test_context_av_decode_fingerprint_tracks_vae_calibrator_and_stays_stable_when_off(self):
+        H3C_ContextAVDecode = self.continuous_decode.H3C_ContextAVDecode
+        self.assertFalse(getattr(H3C_ContextAVDecode.define_schema(), "not_idempotent", False))
+
+        cal_file = Path(self.tmp) / "h3_vae_roundtrip_calibrator_v1.safetensors"
+        cal_file.write_bytes(b"vae-calibrator-v1" * 16)
+
+        with mock.patch.object(self.continuity_resolution, "vae_calibrator_path", return_value=cal_file):
+            # Off (default or 0.0): deterministic off-sentinel, invariant to calibrator file edits
+            fp_default = H3C_ContextAVDecode.fingerprint_inputs()
+            fp_zero = H3C_ContextAVDecode.fingerprint_inputs(vae_calibrator_strength=0.0)
+            self.assertFalse(self.disk_cache._is_nan(fp_default))
+            self.assertEqual(fp_default, fp_zero)
+            self.assertIsInstance(self.disk_cache._literal(fp_default), str)
+
+            # Positive or linked strength: deterministic and invalidates when calibrator file changes
+            fp_on_1 = H3C_ContextAVDecode.fingerprint_inputs(vae_calibrator_strength=0.5)
+            fp_on_2 = H3C_ContextAVDecode.fingerprint_inputs(vae_calibrator_strength=0.5)
+            fp_linked_1 = H3C_ContextAVDecode.fingerprint_inputs(vae_calibrator_strength=None)
+            self.assertFalse(self.disk_cache._is_nan(fp_on_1))
+            self.assertEqual(fp_on_1, fp_on_2)
+            self.assertEqual(fp_on_1, fp_linked_1)
+            self.assertNotEqual(fp_on_1, fp_zero)
+            self.assertIsInstance(self.disk_cache._literal(fp_on_1), str)
+
+            _touch_with_delta(str(cal_file), b"vae-calibrator-v2-retrained" * 16)
+            self.assertEqual(H3C_ContextAVDecode.fingerprint_inputs(vae_calibrator_strength=0.0), fp_zero)
+            fp_on_v2 = H3C_ContextAVDecode.fingerprint_inputs(vae_calibrator_strength=0.5)
+            fp_linked_v2 = H3C_ContextAVDecode.fingerprint_inputs(vae_calibrator_strength=None)
+            self.assertNotEqual(fp_on_v2, fp_on_1)
+            self.assertEqual(fp_linked_v2, fp_on_v2)
+
+            # Invalid / boolean / non-finite inputs fall back to NaN
+            self.assertTrue(math.isnan(H3C_ContextAVDecode.fingerprint_inputs(vae_calibrator_strength=True)))
+            self.assertTrue(math.isnan(H3C_ContextAVDecode.fingerprint_inputs(vae_calibrator_strength=float("nan"))))
+            self.assertTrue(math.isnan(H3C_ContextAVDecode.fingerprint_inputs(vae_calibrator_strength=float("inf"))))
+            self.assertTrue(math.isnan(H3C_ContextAVDecode.fingerprint_inputs(vae_calibrator_strength="bad")))
+
+    def test_learned_continuity_weight_loaders_stat_keyed_cache_and_invalidation(self):
+        lc = self.learned_continuity
+        lc.clear_weight_caches()
+        self.addCleanup(lc.clear_weight_caches)
+
+        weights_dir = Path(self.tmp) / "weights"
+        weights_dir.mkdir(parents=True, exist_ok=True)
+        cal_file = weights_dir / lc.VAE_CALIBRATOR_FILENAME
+        adapter_file = weights_dir / lc.SEAM_ADAPTER_FILENAME
+        lora_file = weights_dir / lc.SEAM_LORA_FILENAME
+        cal_file.write_bytes(b"cal-v1")
+        adapter_file.write_bytes(b"adapter-v1")
+        lora_file.write_bytes(b"lora-v1")
+
+        class _FakeTensor:
+            def __init__(self, payload: bytes):
+                self.payload = payload
+                self.shape = (4,)
+
+            def detach(self):
+                return self
+
+            def float(self):
+                return self
+
+            def cpu(self):
+                return self
+
+            def contiguous(self):
+                return self
+
+        class _FakeProjector:
+            def __init__(self, hidden_dim=48):
+                self.hidden_dim = hidden_dim
+                self.sd = None
+
+            def load_state_dict(self, sd, strict=True):
+                self.sd = sd
+
+            def state_dict(self):
+                return {"w": _FakeTensor(b"saved-proj")}
+
+            def refresh_pinv(self):
+                pass
+
+            def eval(self):
+                return self
+
+        class _FakeCalibrator:
+            def __init__(self, hidden_channels=64):
+                self.hidden_channels = hidden_channels
+                self.sd = None
+
+            def load_state_dict(self, sd, strict=True):
+                self.sd = sd
+
+            def state_dict(self):
+                return {"w": _FakeTensor(b"saved-cal")}
+
+            def eval(self):
+                return self
+
+        class _FakeAdapter:
+            def __init__(self, window_tokens=6, rank_channels=32):
+                self.window_tokens = window_tokens
+                self.rank_channels = rank_channels
+                self.sd = None
+
+            def load_state_dict(self, sd, strict=True):
+                self.sd = sd
+
+            def state_dict(self):
+                return {"w": _FakeTensor(b"saved-adapter")}
+
+            def eval(self):
+                return self
+
+        load_calls: list[str] = []
+
+        def _fake_load_file(path_str: str, device="cpu"):
+            load_calls.append(path_str)
+            raw = Path(path_str).read_bytes()
+            if path_str.endswith(lc.VAE_CALIBRATOR_FILENAME):
+                return {"photometric.w": _FakeTensor(raw), "calibrator.w": _FakeTensor(raw)}
+            if path_str.endswith(lc.SEAM_ADAPTER_FILENAME):
+                return {"seam_adapter.w": _FakeTensor(raw)}
+            return {"lora.w": _FakeTensor(raw)}
+
+        def _fake_save_file(tensors, path_str: str, metadata=None):
+            _touch_with_delta(path_str, b"saved-payload-" + str(len(tensors)).encode())
+
+        def _resolve(kind: str, fallback: str):
+            return weights_dir / fallback, None
+
+        with (
+            mock.patch.object(lc, "WEIGHTS_DIR", weights_dir),
+            mock.patch.object(lc, "_resolve_manifest_weight_entry", side_effect=_resolve),
+            mock.patch.object(lc, "load_file", side_effect=_fake_load_file),
+            mock.patch.object(lc, "save_file", side_effect=_fake_save_file),
+            mock.patch.object(lc, "PhasePhotometricProjector", _FakeProjector),
+            mock.patch.object(lc, "H3LatentRoundtripCalibrator", _FakeCalibrator),
+            mock.patch.object(lc, "H3SeamTransitionAdapter", _FakeAdapter),
+        ):
+            # 1. VAE calibrator: cache hit when unchanged, reload on in-place overwrite, uncached for explicit path
+            pair_1 = lc.load_vae_roundtrip_calibrator()
+            pair_1_cached = lc.load_vae_roundtrip_calibrator()
+            self.assertIs(pair_1[0], pair_1_cached[0])
+            self.assertIs(pair_1[1], pair_1_cached[1])
+            self.assertEqual(pair_1[1].sd["w"].payload, b"cal-v1")
+            self.assertEqual(len(load_calls), 1)
+
+            _touch_with_delta(str(cal_file), b"cal-v2-retrained")
+            pair_2 = lc.load_vae_roundtrip_calibrator()
+            self.assertIsNot(pair_2[0], pair_1[0])
+            self.assertIsNot(pair_2[1], pair_1[1])
+            self.assertEqual(pair_2[1].sd["w"].payload, b"cal-v2-retrained")
+            self.assertEqual(len(load_calls), 2)
+
+            # Explicit path override stays uncached
+            pair_explicit = lc.load_vae_roundtrip_calibrator(path=cal_file)
+            self.assertIsNot(pair_explicit[1], pair_2[1])
+            self.assertEqual(len(load_calls), 3)
+
+            # save_vae_calibrator_bundle invalidates cached calibrator slot
+            lc.save_vae_calibrator_bundle(_FakeProjector(), _FakeCalibrator())
+            self.assertIsNone(lc._CACHED_CALIBRATOR_PAIR)
+            pair_3 = lc.load_vae_roundtrip_calibrator()
+            self.assertIsNot(pair_3[1], pair_2[1])
+            self.assertEqual(len(load_calls), 4)
+
+            # 2. Seam transition adapter: cache hit, reload on overwrite, save invalidation
+            adapter_1 = lc.load_seam_transition_adapter()
+            self.assertIs(adapter_1, lc.load_seam_transition_adapter())
+            self.assertEqual(adapter_1.sd["w"].payload, b"adapter-v1")
+            self.assertEqual(len(load_calls), 5)
+
+            _touch_with_delta(str(adapter_file), b"adapter-v2-retrained")
+            adapter_2 = lc.load_seam_transition_adapter()
+            self.assertIsNot(adapter_2, adapter_1)
+            self.assertEqual(adapter_2.sd["w"].payload, b"adapter-v2-retrained")
+            self.assertEqual(len(load_calls), 6)
+
+            lc.save_seam_transition_adapter(_FakeAdapter())
+            self.assertIsNone(lc._CACHED_SEAM_ADAPTER)
+            adapter_3 = lc.load_seam_transition_adapter()
+            self.assertIsNot(adapter_3, adapter_2)
+            self.assertEqual(len(load_calls), 7)
+
+            # 3. Seam continuity LoRA tensors: cache hit, reload on overwrite, clear_weight_caches()
+            lora_1 = lc.load_seam_continuity_lora_tensors()
+            self.assertIs(lora_1, lc.load_seam_continuity_lora_tensors())
+            self.assertEqual(lora_1["lora.w"].payload, b"lora-v1")
+            self.assertEqual(len(load_calls), 8)
+
+            _touch_with_delta(str(lora_file), b"lora-v2-retrained")
+            lora_2 = lc.load_seam_continuity_lora_tensors()
+            self.assertIsNot(lora_2, lora_1)
+            self.assertEqual(lora_2["lora.w"].payload, b"lora-v2-retrained")
+            self.assertEqual(len(load_calls), 9)
+
+            # Same-size atomic os.replace preserving st_mtime_ns still invalidates via st_ino / st_ctime_ns
+            orig_st = os.stat(lora_file)
+            replacement_tmp = weights_dir / "lora_replacement.tmp"
+            replacement_tmp.write_bytes(b"lora-v3-samesize!")
+            self.assertEqual(os.path.getsize(replacement_tmp), orig_st.st_size)
+            os.utime(replacement_tmp, ns=(orig_st.st_atime_ns, orig_st.st_mtime_ns))
+            os.replace(replacement_tmp, lora_file)
+            lora_2b = lc.load_seam_continuity_lora_tensors()
+            self.assertIsNot(lora_2b, lora_2)
+            self.assertEqual(lora_2b["lora.w"].payload, b"lora-v3-samesize!")
+            self.assertEqual(len(load_calls), 10)
+
+            lc.clear_weight_caches()
+            lora_3 = lc.load_seam_continuity_lora_tensors()
+            self.assertIsNot(lora_3, lora_2b)
+            self.assertEqual(len(load_calls), 11)
 
 
 if __name__ == "__main__":
