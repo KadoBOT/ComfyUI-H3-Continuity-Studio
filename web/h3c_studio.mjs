@@ -7,7 +7,7 @@ import {rememberDisclosures} from './h3c_switch_section.mjs?v=04e3bb4043b7';
 // closes, opens another Timeline or the Timeline's Story changes. Its Story page edits the Story node's inputs.
 import { estimateRemainingMs, formatDuration, liveBadge, progressText, watchStatus } from './h3c_render_watch.mjs?v=e592a2b8749a';
 import { isBatchActive, isBatchNotice, isBatchPaused, isBatchPausedOnError, isBatchRecoverable } from './h3c_batch_client.mjs?v=f49f78d53758';
-import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=363b759119ee';
+import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=6560841eaeba';
 import { templateRow } from './h3c_templates.mjs?v=f06546885f92';
 import { ideaImagesRow } from './h3c_idea_images.mjs?v=4b4e31ba783d';
 import { formatCastChanges } from './h3c_story_client.mjs?v=04c9216e258e';
@@ -18,22 +18,22 @@ import * as tracks from './h3c_tracks.mjs?v=12ff6c1e738c';
 import { draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=a3112c7ce258';
 import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3c_sequence_player.mjs?v=70ec47487402';
 import { ComparePlayer } from './h3c_compare_player.mjs?v=4953a1a394d9';
-import {historyShortcut} from './h3c_history.mjs?v=1d2e1d039419';
+import {historyShortcut} from './h3c_history.mjs?v=eddff104de8d';
 import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=7372258896e8';
-import {captureFocusOrigin, focusSurface, restoreFocus} from './h3c_focus.mjs?v=f52e67a0f441';
+import {captureFocusOrigin, focusSurface, restoreFocus} from './h3c_focus.mjs?v=6ff91d818c20';
 import {bindActionButton, bindMenuPopover, bindSplitter, bindTablist, createLiveAnnouncer, wireRadioGroup} from './h3c_a11y.mjs?v=86429c164546';
 import {createModalFocusManager, getActiveModalLayers} from './h3c_focus_trap.mjs?v=b350e23a78be';
 import {createConfirmDialog, openConfirmDialog} from './h3c_confirm_dialog.mjs?v=d5cb64f29666';
 import {createAsyncLock, createAsyncResource, renderAsyncStatus, runAsyncAction} from './h3c_async.mjs?v=9ef6072a2be3';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {StageTransport} from './h3c_transport.mjs?v=d9f67bd82390';
-import {CHUNK_MEDIA_MODES, PatchInspector, drawMaskWithAffineTransform, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=f78dff328be8';
+import {CHUNK_MEDIA_MODES, PatchInspector, drawMaskWithAffineTransform, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=16f220a90ad8';
 import {StageAnnotationsOverlay} from './h3c_stage_annotations.mjs?v=b6797c5e03d0';
 import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=0a16a9a1d21e';
 import {CONTINUOUS_EXPORT_COPY, DATASET_EXPORT_COPY, OPTIONAL_SOCKET_COPY, formatUnwiredSocketGuidance, formatUserError} from './h3c_copy.mjs?v=fd024fecd04d';
 import {scopesMatch} from './h3c_continuous_export_client.mjs?v=b80a051ff4b3';
-import {buildStarterClipSpec, getStarterTemplate, listStarterTemplates} from './h3c_starter_templates.mjs?v=878a90a2d861';
+import {buildStarterClipSpec, getStarterTemplate, listStarterTemplates} from './h3c_starter_templates.mjs?v=cbc10730ffaa';
 import {
   SHORTCUT_MODE_OPTIONS,
   STUDIO_SHORTCUTS,
@@ -67,7 +67,7 @@ function findActiveNestedDialog(studio) {
   return null;
 }
 
-const LIBRARY = ['references', 'cast', 'story', 'pictures', 'refmods', 'assets'];
+const LIBRARY = ['references', 'cast', 'story', 'prepare', 'pictures', 'refmods', 'assets'];
 const CENTER = ['viewer', 'story', 'cast', 'assets'];
 const FOCUS = ['cast', 'story', 'assets', 'project'];
 const CORE_HINT = 'For a moving preview, add KJNodes’ Model Preview Override before the sampler.';
@@ -91,6 +91,7 @@ const boxStart = (state, index) => {
   return tracks.startFrame(state, box.id, (item, i) => visibleFrames(state, i));
 };
 const STORY_TABS = [['brief', 'Brief'], ['outline', 'Outline'], ['continuity', 'Continuity'], ['saved', 'Checkpoints']];
+const REFERENCES_TABS = [['prepare', 'Prepare'], ['pictures', 'Pictures'], ['refmods', 'RefMods']];
 const STORY_FORMAT_PRESETS = ['Short film', 'Commercial', 'Trailer', 'Sci-Fi loop', 'Music video', 'Anime', 'Documentary', 'Product showcase'];
 const DURATION_PRESETS = [[0, 'Auto'], [15, '15s'], [30, '30s'], [60, '60s'], [120, '120s']];
 const PACING_OPTIONS = [['auto', 'Auto'], ['fast', 'Fast (2–4s)'], ['balanced', 'Balanced (4–6s)'], ['slow', 'Slow / Cinematic (6–10s)']];
@@ -239,15 +240,14 @@ const CSS = `
 .h3cx-starter-templates-head{font-size:11px;font-weight:600;letter-spacing:.02em;color:#aeb8cc}
 .h3cx-starter-templates-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
 @media (max-width:760px){.h3cx-starter-templates-grid{grid-template-columns:1fr}}
-.h3cx-starter-template-card{display:flex;flex-direction:column;align-items:flex-start;gap:4px;padding:9px 10px;border:1px solid #303746;border-radius:6px;background:#171a20;color:#e2e6f0;text-align:left;cursor:pointer;transition:background-color .15s,border-color .15s}
+.h3cx-starter-template-card{display:flex;flex-direction:column;justify-content:space-between;align-items:flex-start;gap:4px;padding:10px 11px;border:1px solid #303746;border-radius:6px;background:#171a20;color:#e2e6f0;text-align:left;cursor:pointer;transition:background-color .15s,border-color .15s}
 .h3cx-starter-template-card:hover:not(:disabled){background:#1f242e;border-color:#5373a8}
 .h3cx-starter-template-card:disabled{opacity:.5;cursor:not-allowed}
+.h3cx-starter-template-body{display:flex;flex-direction:column;gap:4px}
 .h3cx-starter-template-title{font-size:12px;font-weight:600;color:#e8ecf5}
 .h3cx-starter-template-desc{font-size:11px;line-height:1.4;color:#a7b2c6}
-.h3cx-empty-inspector{display:flex;flex-direction:column;align-items:flex-start;gap:8px}
-.h3cx-empty-inspector-templates{display:flex;flex-direction:column;gap:5px;width:100%;padding-top:6px;border-top:1px solid #2b303b}
-.h3cx-empty-inspector-templates-label{font-size:11px;font-weight:600;color:#aeb8cc}
-.h3cx-empty-inspector-templates-list{display:flex;flex-wrap:wrap;gap:6px}
+.h3cx-starter-template-meta{width:100%;margin-top:6px;padding-top:6px;border-top:1px solid #262c38;font-size:10.5px;line-height:1.35;color:#8e99ad}
+.h3cx-empty-inspector{display:flex;flex-direction:column;align-items:flex-start;gap:10px;padding:12px;border:1px solid #2b303b;border-radius:6px;background:#191d28;color:#a7b2c6;font-size:12px;line-height:1.5}
 .h3cx-template-desc-hint{margin:4px 0 0;font-size:11px;color:#aeb8cc}
 .h3cx-story-pane .h3cs-title{font-size:15px}
 #h3cx-story-pane-outline .h3cs-heading{display:none}
@@ -261,8 +261,8 @@ const CSS = `
 .h3cx-story-pane>.h3cs-library select{margin-top:0;max-width:420px;min-height:30px;border:1px solid var(--h3c-border-control,#6b768c);border-radius:5px}
 .h3cx-story-pane>.h3cs-library .h3cs-row{margin-top:0}
 .h3cx-story-page .h3cx-idea-add,.h3cx-story-page .h3cx-field>button{align-self:flex-start}
-.h3cx-page[data-page=assets] > .h3cx-page > details{border:0;padding:0;margin:0 0 16px;background:none}
-.h3cx-page[data-page=assets] > .h3cx-page > details > summary{display:none}
+.h3cx-page[data-page=assets] .h3cx-page > details{border:0;padding:0;margin:0 0 16px;background:none}
+.h3cx-page[data-page=assets] .h3cx-page > details > summary{display:none}
 .h3cx-focus .h3cr-preparation{border:0;padding:0}
 .h3cx-focus .h3cr-preparation>summary{display:none}
 .h3cx-focus .h3cr-body{padding-top:0}
@@ -575,6 +575,12 @@ const CSS = `
 .h3cx-conn-pill.is-stalled { background:#3b2d15; border:1px solid #b58632; color:#f5cf82; }
 .h3cx-title { margin:0; font-size:14px; font-weight:600; overflow-wrap:anywhere; }
 .h3cx-library { min-width:0; min-height:0; overflow:auto; padding:12px; border-right:1px solid #2c313c; background:#1a1c22; }
+.h3cx-slots-actions { display:flex; align-items:center; gap:6px; margin:0 0 10px; }
+.h3cx-slots-manage-refs { width:100%; justify-content:center; font-size:12px !important; }
+.h3cx-references-bar { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px; margin-bottom:12px; }
+.h3cx-references-slots-btn { flex:0 0 auto; font-size:12px !important; }
+.h3cx-references-pane { display:flex; flex-direction:column; gap:10px; min-width:0; }
+.h3cx-references-pane[hidden] { display:none !important; }
 .h3cx-library-nav { display:flex; flex-wrap:wrap; gap:6px; margin:10px 0; }
 .h3cx-library-nav button[aria-selected="true"] { background:#293e60; border-color:#729cdd; }
 .h3cx-library .h3ct-row, .h3cx-library .h3cr-actions { flex-wrap:wrap; }
@@ -711,7 +717,8 @@ const CSS = `
  .h3cx-bar { min-height:48px; flex-wrap:nowrap; padding:4px 10px; }
  .h3cx-bar .h3cx-library-nav { display:none; }
  .h3cx-bar .h3cx-pane-toggles, .h3cx-bar .h3cx-library-toggle, .h3cx-bar .h3cx-timeline-toggle, .h3cx-bar .h3cx-inspector-toggle,
- .h3cx-studio .h3cx-bar .h3cx-library-toggle, .h3cx-studio .h3cx-bar .h3cx-timeline-toggle, .h3cx-studio .h3cx-bar .h3cx-inspector-toggle { display:none; }
+ .h3cx-studio .h3cx-bar .h3cx-library-toggle, .h3cx-studio .h3cx-bar .h3cx-timeline-toggle, .h3cx-studio .h3cx-bar .h3cx-inspector-toggle,
+ .h3cx-studio .h3cx-references-bar .h3cx-references-slots-btn { display:none; }
  .h3cx-bar .h3cx-name { flex:1; max-width:none; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
  .h3cx-bar .h3cx-grow { display:none; }
  .h3cx-toasts { bottom:64px; left:8px; right:8px; transform:none; max-width:none; align-items:stretch; }
@@ -733,6 +740,8 @@ const CSS = `
  .h3cx-focus-head { padding:8px 12px; }
  .h3cx-focus-body { padding:12px; scroll-padding:12px; }
  .h3cx-studio .h3cx-track, .h3cx-track, .h3cx-split-h { display:none; }
+ .h3cx-studio:not([data-mobile-page="timeline"]) > .h3cti-host.is-compact { display:none !important; }
+ .h3cx-studio[data-mobile-page="timeline"] > .h3cti-host.is-compact { left:8px; right:8px; width:auto; max-width:none; bottom:calc(64px + env(safe-area-inset-bottom)); --h3cti-drawer-max-h:min(420px, calc(var(--h3cx-viewport-height, 100dvh) - 136px), calc(var(--h3cx-viewport-height, 100dvh) * 0.52)); }
  .h3cx-studio[data-mobile-page="timeline"] .h3cx-main { display:none; }
  .h3cx-studio[data-mobile-page="timeline"] .h3cx-track { display:flex; flex-direction:column; flex:1; min-height:0; max-height:none; padding:6px 8px; overflow-y:auto; }
  .h3cx-studio[data-mobile-page="timeline"] .h3cx-track > .h3ct-lane { flex:1 0 auto; min-height:220px; }
@@ -851,7 +860,8 @@ const CSS = `
  .h3cx-studio[data-mobile-page="timeline"] .h3cx-track > .h3ct-lane { min-height:170px; }
 }
 .h3cx-studio.h3cx-timeline-hidden > .h3cx-track,
-.h3cx-studio.h3cx-timeline-hidden > .h3cx-split-h { display:none !important; }
+.h3cx-studio.h3cx-timeline-hidden > .h3cx-split-h,
+.h3cx-studio.h3cx-timeline-hidden > .h3cti-host.is-compact { display:none !important; }
 .h3cx-studio.h3cx-timeline-expanded .h3cx-main,
 .h3cx-studio.h3cx-timeline-expanded .h3cx-split-h,
 .h3cx-studio.h3cx-timeline-expanded .h3cx-pane-toggles,
@@ -1086,6 +1096,7 @@ export class Studio {
     window.visualViewport?.addEventListener('scroll', () => this.resizeViewport());
     window.addEventListener?.('resize', () => {
       this.syncSplitters();
+      this.positionCompactIndexDrawer();
       if (this._livePipPos && this.livePip && !this.livePip.hidden) {
         this._applyLivePipPosition(this._livePipPos.left, this._livePipPos.top);
       }
@@ -1380,7 +1391,7 @@ export class Studio {
     this.shortcutsButton = button('Keyboard shortcuts', shortcutsLabel, () => this.toggleShortcutsDialog(), 'h3cx-shortcuts-button');
     this.shortcutsButton.setAttribute('aria-haspopup', 'dialog');
     this.referencesVisible = innerWidth >= 900;
-    this.libraryToggle = button('References', 'Show or hide References sidebar', () => this.setReferencesVisible(!this.referencesVisible), 'h3cx-library-toggle');
+    this.libraryToggle = button('Slots', 'Show or hide Slots sidebar', () => this.setReferencesVisible(!this.referencesVisible), 'h3cx-library-toggle');
     this.libraryToggle.setAttribute('aria-controls', 'h3cx-references');
     this.timelineToggle = button('Timeline', 'Show or hide Timeline dock', () => this.setTimelineMinimized(!this.isTimelineMinimized()), 'h3cx-timeline-toggle');
     this.timelineToggle.setAttribute('aria-controls', 'h3cx-track');
@@ -1395,7 +1406,7 @@ export class Studio {
     this.paneToggles = el('div', 'h3cx-pane-toggles');
     this.paneToggles.setAttribute('role', 'group');
     this.paneToggles.setAttribute('aria-label', 'Panels');
-    for(const [control,name,label] of [[close,'close','Close the Studio'],[this.undoButton,'undo','Undo'],[this.redoButton,'redo','Redo'],[this.historyButton,'history','History'],[this.newProjectButton,'new','New project'],[this.projectButton,'settings','Project settings'],[this.downloadVideo,'download','Download video'],[this.shortcutsButton,'help',shortcutsLabel],[this.libraryToggle,'panelLeft','Toggle references sidebar'],[this.timelineToggle,'panelBottom','Toggle timeline dock'],[this.inspectorToggle,'panelRight','Toggle inspector sidebar']])decorateIcon(control,name,label);
+    for(const [control,name,label] of [[close,'close','Close the Studio'],[this.undoButton,'undo','Undo'],[this.redoButton,'redo','Redo'],[this.historyButton,'history','History'],[this.newProjectButton,'new','New project'],[this.projectButton,'settings','Project settings'],[this.downloadVideo,'download','Download video'],[this.shortcutsButton,'help',shortcutsLabel],[this.libraryToggle,'panelLeft','Toggle Slots sidebar'],[this.timelineToggle,'panelBottom','Toggle timeline dock'],[this.inspectorToggle,'panelRight','Toggle inspector sidebar']])decorateIcon(control,name,label);
     this.projectActions.append(this.undoButton, this.redoButton, this.historyButton,
       this.newProjectButton, this.projectButton, this.downloadVideo, this.shortcutsButton);
     this.paneToggles.append(this.libraryToggle, this.timelineToggle, this.inspectorToggle);
@@ -1931,6 +1942,7 @@ export class Studio {
     const starterActions = el('span', 'h3cx-starter-cta-actions');
     this.starterClipBtn = button('Start writing Clip 1', 'Create or select Clip 1 and focus its prompt', () => this.startWritingClip1(), 'h3ct-primary');
     this.starterSecondClipBtn = button('+ Add second clip', 'Ensure Clip 1 exists and append a continuing Clip 2', () => this.addSecondClip());
+    this.starterSecondClipBtn.hidden = true;
     this.starterStoryBtn = button('Write full story with AI', 'Open the AI Story workspace to generate clips, Cast, and prompts', () => this.openFocus('story'));
     this.starterStoryBtn.hidden = true;
     this.starterCastBtn = button('Open Cast', 'Open the Cast workspace to build characters, places, and visual style', () => this.openFocus('cast'));
@@ -1946,10 +1958,18 @@ export class Studio {
       const card = el('button', 'h3cx-starter-template-card');
       card.type = 'button';
       card.dataset.starterTemplate = tpl.id;
-      card.title = `Start from ${tpl.shortLabel}: ${tpl.description}`;
+      card.title = tpl.joinSummary
+        ? `Start from ${tpl.shortLabel}: ${tpl.description} (${tpl.joinSummary})`
+        : `Start from ${tpl.shortLabel}: ${tpl.description}`;
+      const bodyEl = el('span', 'h3cx-starter-template-body');
       const titleEl = el('span', 'h3cx-starter-template-title', tpl.shortLabel);
       const descEl = el('span', 'h3cx-starter-template-desc', tpl.description);
-      card.append(titleEl, descEl);
+      bodyEl.append(titleEl, descEl);
+      card.append(bodyEl);
+      if (tpl.joinSummary) {
+        const metaEl = el('span', 'h3cx-starter-template-meta', tpl.joinSummary);
+        card.append(metaEl);
+      }
       card.addEventListener('click', () => this.applyStarterTemplate(tpl.id));
       this.starterTemplateCards.push(card);
       starterTemplatesGrid.append(card);
@@ -1960,7 +1980,7 @@ export class Studio {
 
     this.library = el('aside', 'h3cx-library');
     this.library.id = 'h3cx-references';
-    this.library.setAttribute('aria-label', 'References');
+    this.library.setAttribute('aria-label', 'Slots');
     const nav = this.workspaceNav;
     this.pageButtons = {};
     this.pages = {};
@@ -1993,13 +2013,53 @@ export class Studio {
     this.referencesSocketBanner = this._createSocketSetupBanner('still_image', 'referencesBanner');
     this.castSocketBanner = this._createSocketSetupBanner('still_image', 'referencesBanner');
     this.storySocketBanner = this._createSocketSetupBanner('text_generator', 'storyBanner');
-    this.pages.assets.append(this.referencesSocketBanner, el('h2','h3cx-title','Pictures'),this.pages.pictures,el('h2','h3cx-title','RefMods'),this.pages.refmods);
+    this.referencesBar = el('div', 'h3cx-references-bar');
+    this.referencesTabs = el('div', 'h3cx-subtabs');
+    this.referencesTabButtons = {};
+    this.referencesPanes = {};
+    this.referencesTab = 'prepare';
+    const referencesTabEntries = [];
+    for (const [name, label] of REFERENCES_TABS) {
+      const tab = this.referencesTabButtons[name] = button(label, `Show ${label}`, () => this.setReferencesTab(name), 'h3cx-subtab');
+      tab.id = `h3cx-references-tab-${name}`;
+      const pane = this.referencesPanes[name] = el('div', 'h3cx-references-pane');
+      pane.id = `h3cx-references-pane-${name}`;
+      referencesTabEntries.push({key: name, tab, panel: pane});
+      this.referencesTabs.append(tab);
+    }
+    this.referencesTablist = bindTablist({
+      container: this.referencesTabs,
+      tabs: referencesTabEntries,
+      activeKey: this.referencesTab,
+      prefix: 'h3cx-references',
+      label: 'References sections',
+      onSelect: (name) => this.setReferencesTab(name),
+    });
+    this.referencesSlotsBtn = button(
+      'Graph Slots',
+      'Show or hide Slots sidebar',
+      () => (this.mobileMedia.matches
+        ? this.setMobilePage(this.mobilePage === 'references' ? (this.focusPage ? 'focus' : 'viewer') : 'references')
+        : this.setReferencesVisible(!this.referencesVisible)),
+      'h3cx-references-slots-btn',
+    );
+    this.referencesSlotsBtn.setAttribute('aria-controls', 'h3cx-references');
+    this.referencesBar.append(this.referencesTabs, this.referencesSlotsBtn);
+    this.referencesPrepareEmpty = el('p', 'h3cx-note', 'Reference image preparation is unavailable on this host.');
+    this.referencesPanes.prepare.append(this.referencesPrepareEmpty);
+    this.referencesPanes.pictures.append(this.pages.pictures);
+    this.referencesPanes.refmods.append(this.pages.refmods);
+    this.pages.assets.append(this.referencesBar, this.referencesSocketBanner, ...Object.values(this.referencesPanes));
+    this.setReferencesTab('prepare');
     this.pages.cast.append(this.castSocketBanner);
     this.libraryHead = el('div', 'h3cx-sidebar-head h3cx-library-head');
-    this.libraryCloseBtn = button('', 'Close references sidebar', () => this.setReferencesVisible(false), 'h3cx-sidebar-close h3cx-library-close');
-    decorateIcon(this.libraryCloseBtn, 'close', 'Close references');
-    this.libraryHead.append(el('h2', 'h3cx-title', 'References'), this.libraryCloseBtn);
-    this.library.append(this.libraryHead, this.pages.timeline);
+    this.libraryCloseBtn = button('', 'Close Slots sidebar', () => this.setReferencesVisible(false), 'h3cx-sidebar-close h3cx-library-close');
+    decorateIcon(this.libraryCloseBtn, 'close', 'Close Slots');
+    this.libraryHead.append(el('h2', 'h3cx-title', 'Slots'), this.libraryCloseBtn);
+    const libraryActions = el('div', 'h3cx-slots-actions');
+    this.libraryManageRefsBtn = button('Manage References', 'Open the References workspace', () => this.openFocus('assets'), 'h3cx-slots-manage-refs');
+    libraryActions.append(this.libraryManageRefsBtn);
+    this.library.append(this.libraryHead, libraryActions, this.pages.timeline);
     this.storyPage = el('div', 'h3cx-story-page');
     this.storyTabs = el('div', 'h3cx-subtabs');
     this.storyTabs.setAttribute('role', 'tablist');
@@ -2050,26 +2110,11 @@ export class Studio {
     });
     this.clipPromptButton.setAttribute('aria-label', 'Inspect selected clip prompt');
     this.emptyInspector = el('div', 'h3cx-note h3cx-empty-inspector');
-    const emptyInspectorActions = el('span', 'h3cx-starter-cta-actions');
-    this.emptyInspectorClipBtn = button('+ Add Clip 1', 'Create Clip 1 and open its prompt in the Clip Inspector', () => this.startWritingClip1(), 'h3ct-primary');
-    this.emptyInspectorStoryBtn = button('Write full story with AI', 'Open the AI Story workspace to generate clips, Cast, and prompts', () => this.openFocus('story'));
-    this.emptyInspectorStoryBtn.hidden = true;
-    emptyInspectorActions.append(this.emptyInspectorClipBtn, this.emptyInspectorStoryBtn);
-    const emptyInspectorTemplates = el('div', 'h3cx-empty-inspector-templates');
-    const emptyInspectorTemplatesLabel = el('span', 'h3cx-empty-inspector-templates-label', 'Or start from a starter template:');
-    const emptyInspectorTemplatesList = el('div', 'h3cx-empty-inspector-templates-list');
-    this.emptyInspectorTemplateBtns = [];
-    for (const tpl of listStarterTemplates()) {
-      const tplBtn = button(tpl.shortLabel, `Start from ${tpl.shortLabel}: ${tpl.description}`, () => this.applyStarterTemplate(tpl.id));
-      tplBtn.dataset.starterTemplate = tpl.id;
-      this.emptyInspectorTemplateBtns.push(tplBtn);
-      emptyInspectorTemplatesList.append(tplBtn);
-    }
-    emptyInspectorTemplates.append(emptyInspectorTemplatesLabel, emptyInspectorTemplatesList);
+    this.emptyInspectorClipBtn = button('+ Add Clip 1', 'Create Clip 1 and open its prompt in the Clip Inspector', () => this.startWritingClip1(), 'h3ct-primary h3cx-empty-inspector-mobile-action');
+    this.emptyInspectorClipBtn.hidden = !Boolean(this.mobileMedia?.matches);
     this.emptyInspector.append(
-      el('span', null, 'Start with Clip 1 or drop a video file onto the Timeline lane.'),
-      emptyInspectorActions,
-      emptyInspectorTemplates,
+      el('span', null, 'Select a clip on the Timeline or choose a starter sequence in the Viewer to edit prompts, timing, and joins.'),
+      this.emptyInspectorClipBtn,
     );
     this.clipSizeMatchEl = el('div', 'h3cx-size-match-notice');
     this.clipSizeMatchEl.hidden = true;
@@ -2126,7 +2171,7 @@ export class Studio {
     this.focus.append(focusHead, this.focusBody);
     const center = this.center = el('section', 'h3cx-center');
     center.append(player, this.focus);
-    const main = el('div', 'h3cx-main');
+    const main = this.main = el('div', 'h3cx-main');
     main.append(this.library, center, this.inspector);
     this.mobileMore = el('section', 'h3cx-mobile-more');
     this.mobileMore.setAttribute('aria-label', 'More Studio tools');
@@ -2143,7 +2188,7 @@ export class Studio {
     this.mobileNav = el('nav', 'h3cx-mobile-nav');
     this.mobileNav.setAttribute('aria-label', 'Mobile Studio views');
     this.mobileButtons = {};
-    for (const [page, label] of [['viewer','Viewer'],['clip','Clip'],['references','References'],['timeline','Timeline'],['more','More']]) {
+    for (const [page, label] of [['viewer','Viewer'],['clip','Clip'],['references','Slots'],['timeline','Timeline'],['more','More']]) {
       const control = this.mobileButtons[page] = button(label, `Open ${label}`, () => {
         if (page === 'viewer') this.backToViewer();
         else if (page === 'clip') this.setPage('box');
@@ -2195,7 +2240,7 @@ export class Studio {
     toolbar.append(el('h2', 'h3cx-title', 'Timeline'), toolbarActions, this.searchSlot, this.mobileEditClipBtn, zoom, this.minimizeTrackBtn, this.expandTrackBtn);
     this.track.append(toolbar, this.transport.root);
     this._splitters = [];
-    main.append(this.splitter('lib', 'v', 'References width'), this.splitter('insp', 'v', 'Inspector width'));
+    main.append(this.splitter('lib', 'v', 'Slots width'), this.splitter('insp', 'v', 'Inspector width'));
     this.splitTrack = this.splitter('track', 'h', 'Timeline height');
     this.buildLivePip();
     this.toasts = el('div', 'h3cx-toasts');
@@ -2234,7 +2279,11 @@ export class Studio {
     this.page = 'box';
     this.setReferencesVisible(this.referencesVisible);
     this.setInspectorVisible(this.inspectorVisible);
-    if (typeof ResizeObserver === 'function') new ResizeObserver(() => this.trackResized()).observe(this.track);
+    if (typeof ResizeObserver === 'function') {
+      const trackObserver = new ResizeObserver(() => this.trackResized());
+      trackObserver.observe(this.track);
+      if (this.main) trackObserver.observe(this.main);
+    }
     this._onStageMaskPreviewResize = () => {
       if (this.stageMaskPreview && !this.stageMaskPreview.hidden) {
         this._alignStageMaskPreview(this._stageMaskTargetVideo());
@@ -2331,6 +2380,7 @@ export class Studio {
     this.applyTimelineMinimized();
     this.syncZoomControls();
     this.applyLaneView();
+    this.positionCompactIndexDrawer();
   }
 
   setTimelineMinimized(on) {
@@ -2362,6 +2412,7 @@ export class Studio {
       this.timelineToggle.setAttribute('aria-expanded', String(!effective));
       this.timelineToggle.setAttribute('aria-pressed', String(!effective));
     }
+    this.positionCompactIndexDrawer();
   }
 
   setTimelineExpanded(on) {
@@ -2664,14 +2715,18 @@ export class Studio {
     blankOpt.value = '';
     starterSelect.append(blankOpt);
     for (const tpl of listStarterTemplates()) {
-      const opt = el('option', null, tpl.shortLabel);
+      const optLabel = tpl.joinLabel ? `${tpl.shortLabel} — ${tpl.joinLabel}` : tpl.shortLabel;
+      const opt = el('option', null, optLabel);
       opt.value = tpl.id;
       starterSelect.append(opt);
     }
     const starterHint = el('p', 'h3cx-template-desc-hint', 'Start with an empty timeline, or pick an offline multi-clip starter sequence.');
     starterSelect.addEventListener('change', () => {
       const chosen = getStarterTemplate(starterSelect.value);
-      setText(starterHint, chosen ? chosen.description : 'Start with an empty timeline, or pick an offline multi-clip starter sequence.');
+      const text = chosen
+        ? (chosen.joinSummary ? `${chosen.description} ${chosen.joinSummary}.` : chosen.description)
+        : 'Start with an empty timeline, or pick an offline multi-clip starter sequence.';
+      setText(starterHint, text);
     });
     starterField.append(starterLabel, starterSelect, starterHint);
 
@@ -3866,7 +3921,8 @@ export class Studio {
     const activeMedia = this._mediaOf(active);
     const activeTime = activeMedia ? activeMedia.currentTime : null;
     return {
-      libraryPage:this.libraryPage, focusPage:this.focusPage, inspectorTarget:{...this.inspectorTarget},
+      libraryPage:this.libraryPage, focusPage:this.focusPage, referencesTab:this.referencesTab,
+      inspectorTarget:{...this.inspectorTarget},
       referencesVisible:this.referencesVisible,
       inspectorVisible:this.inspectorVisible,
       mobilePage:this.mobilePage,
@@ -3902,11 +3958,18 @@ export class Studio {
       editor.audioLanes.selectText();
       this.inspectorTarget = {kind:'text'};
     } else this.inspectorTarget = fallback;
+    const rawFocus = snapshot.focusPage ?? (FOCUS.includes(snapshot.page) || ['prepare', 'pictures', 'refmods'].includes(snapshot.page) ? snapshot.page : null);
+    const focusRefTab = ['prepare', 'pictures', 'refmods'].includes(rawFocus) ? rawFocus : null;
+    const focus = focusRefTab ? 'assets' : rawFocus;
+    const targetRefTab = focusRefTab ?? (['prepare', 'pictures', 'refmods'].includes(snapshot.referencesTab) ? snapshot.referencesTab : 'prepare');
+    this.referencesTab = targetRefTab;
     this.setLibrary(snapshot.libraryPage ?? 'references', {link, refreshCast: false});
-    let focus = snapshot.focusPage ?? (FOCUS.includes(snapshot.page) ? snapshot.page : null);
-    if(focus==='pictures'||focus==='refmods')focus='assets';
-    if (FOCUS.includes(focus)) this.openFocus(focus, {link, refreshCast: false});
-    else this.backToViewer();
+    if (FOCUS.includes(focus)) {
+      this.openFocus(focus === 'assets' ? targetRefTab : focus, {link, refreshCast: false});
+    } else {
+      this.backToViewer();
+      this.setReferencesTab(targetRefTab);
+    }
     this.setReferencesVisible(snapshot.referencesVisible ?? true);
     this.setInspectorVisible(snapshot.inspectorVisible ?? innerWidth >= 900);
     this.setMobilePage(snapshot.mobilePage ?? (focus ? 'focus' : 'viewer'));
@@ -4201,9 +4264,14 @@ export class Studio {
     this.root.classList.toggle('h3cx-library-open', this.referencesVisible);
     this.libraryToggle.setAttribute('aria-expanded', String(this.referencesVisible));
     this.libraryToggle.setAttribute('aria-pressed', String(this.referencesVisible));
+    if (this.referencesSlotsBtn) {
+      const slotsOpen = this.mobileMedia.matches ? this.mobilePage === 'references' : this.referencesVisible;
+      this.referencesSlotsBtn.setAttribute('aria-expanded', String(slotsOpen));
+      this.referencesSlotsBtn.setAttribute('aria-pressed', String(slotsOpen));
+    }
     if (visible && (innerWidth < 900 || this.mobileMedia.matches) && this.inspectorVisible) this.setInspectorVisible(false);
     if (this.mobileMedia.matches && visible) this.setMobilePage('references');
-    else if (this.mobilePage === 'references' && !visible) this.setMobilePage('viewer');
+    else if (this.mobilePage === 'references' && !visible) this.setMobilePage(this.focusPage ? 'focus' : 'viewer');
   }
 
   setInspectorVisible(visible) {
@@ -4225,7 +4293,7 @@ export class Studio {
     else if (!next && wasVisible && this.mobileMedia?.matches) {
       const origin = this._mobileDrawerReturnEl;
       this._mobileDrawerReturnEl = null;
-      restoreFocus(origin);
+      restoreFocus(origin, null, {stopAt: this.root?.hidden ? this.root : null});
     }
   }
 
@@ -4248,7 +4316,7 @@ export class Studio {
     } else if (this.mobileMedia?.matches && page === 'viewer' && prevPage === 'clip') {
       const origin = this._mobileDrawerReturnEl;
       this._mobileDrawerReturnEl = null;
-      restoreFocus(origin);
+      restoreFocus(origin, null, {stopAt: this.root?.hidden ? this.root : null});
     }
     if (page === 'timeline' && this.mobileMedia?.matches) {
       this.trackWidth = 0;
@@ -4283,6 +4351,9 @@ export class Studio {
   renderMobile() {
     if (!this.mobileNav) return;
     const mobile = this.mobileMedia.matches;
+    if (this.emptyInspectorClipBtn) {
+      this.emptyInspectorClipBtn.hidden = !mobile;
+    }
     this.root.dataset.mobilePage = this.mobilePage;
     this.mobileMore.hidden = !mobile || this.mobilePage !== 'more';
     this._syncActivityVisibility();
@@ -4290,6 +4361,11 @@ export class Studio {
     if (this.projectActions.parentNode !== actionParent) actionParent.append(this.projectActions);
     for (const [page, control] of Object.entries(this.mobileButtons))
       control.setAttribute('aria-pressed', String(page === (this.mobilePage === 'focus' ? 'more' : this.mobilePage)));
+    if (this.referencesSlotsBtn) {
+      const slotsOpen = mobile ? this.mobilePage === 'references' : this.referencesVisible;
+      this.referencesSlotsBtn.setAttribute('aria-expanded', String(slotsOpen));
+      this.referencesSlotsBtn.setAttribute('aria-pressed', String(slotsOpen));
+    }
     this.root.style.setProperty('--h3cx-track-width', `${Math.max(480, (this.host?.editor.state.boxes.length ?? 0) * 124)}px`);
     const editor = this.host?.editor;
     if (editor) {
@@ -4299,6 +4375,7 @@ export class Studio {
     this.resizeViewport();
     this.applyTimelineExpanded();
     this.applyTimelineMinimized();
+    this.positionCompactIndexDrawer();
   }
 
   resizeViewport() {
@@ -4311,8 +4388,8 @@ export class Studio {
   }
 
   openFocus(page, {link = true, refreshCast = true, moveFocus = true} = {}) {
-    const referenceSection=page==='pictures'||page==='refmods'?page:null;
-    if(referenceSection)page='assets';
+    const referenceSection = page === 'prepare' || page === 'pictures' || page === 'refmods' ? page : null;
+    if (referenceSection) page = 'assets';
     if (!FOCUS.includes(page)) return;
     this.closeStageOverlays({restoreFocus: false});
     const active = typeof document !== 'undefined' ? document.activeElement : null;
@@ -4328,11 +4405,14 @@ export class Studio {
     this.page = page;
     this.focusTitle.textContent = page === 'assets' ? 'References' : page === 'project' ? 'Project settings'
       : page[0].toUpperCase() + page.slice(1);
-    if(page==='assets'&&this.host){this.host.editor.pictures.root.open=true;this.host.editor.refmodsEl.open=true;}
-    if(referenceSection)this.pages[referenceSection].scrollIntoView?.({block:'nearest'});
-    if(page==='cast'){const preparation=this.host?.editor.cast?.preparation;if(preparation){if(!preparation.root.open)preparation.root.open=true;else preparation.refresh();}if(refreshCast)this.host?.editor.cast?.refresh({link});}
+    if (page === 'assets') {
+      if (this.host?.editor?.pictures?.root) this.host.editor.pictures.root.open = true;
+      if (this.host?.editor?.refmodsEl) this.host.editor.refmodsEl.open = true;
+      this.setReferencesTab(referenceSection ?? this.referencesTab ?? 'prepare');
+    }
+    if (page === 'cast' && refreshCast) this.host?.editor.cast?.refresh({link});
     if (this.mobileMedia.matches) this.setMobilePage('focus');
-    // Below 900 px the Inspector and References float over the centre, where this page opens.
+    // Below 900 px the Inspector and Slots float over the centre, where this page opens.
     else if (this.narrowMedia.matches) { this.setInspectorVisible(false); this.setReferencesVisible(false); }
     this.renderNavigation();
     if (moveFocus) focusSurface(this.focus, {preferred: this.focusTitle});
@@ -4352,7 +4432,13 @@ export class Studio {
     if (wasFocus) {
       const origin = this._focusReturnEl;
       this._focusReturnEl = null;
-      if (shouldRestoreFocus) restoreFocus(origin);
+      if (shouldRestoreFocus) {
+        const stopAt = this.root?.hidden ? this.root : null;
+        const fallback = this.mobileMedia?.matches
+          ? (this.mobileButtons?.viewer ?? this.root)
+          : (this.pageButtons?.viewer ?? this.libraryToggle ?? this.root);
+        if (!restoreFocus(origin, fallback, {stopAt})) restoreFocus(this.root, null, {stopAt});
+      }
     }
   }
 
@@ -4395,7 +4481,7 @@ export class Studio {
   }
 
   setPage(page, {link = true} = {}) {
-    if (FOCUS.includes(page)||page==='pictures'||page==='refmods') return this.openFocus(page, {link});
+    if (FOCUS.includes(page) || page === 'prepare' || page === 'pictures' || page === 'refmods') return this.openFocus(page, {link});
     if (page === 'timeline') { this.backToViewer(); this.setLibrary('references'); return; }
     this.backToViewer();
     this.inspect({kind: 'clip', box: this.host?.editor.box()?.id ?? null, reveal: true});
@@ -6692,6 +6778,8 @@ export class Studio {
     this.place(regions.panel, this.pages.box);
     this.place(regions.cast, this.pages.cast);
     this.place(regions.references, this.pages.timeline);
+    if (regions.referencePreparation) this.place(regions.referencePreparation, this.referencesPanes.prepare);
+    if (this.referencesPrepareEmpty) this.referencesPrepareEmpty.hidden = Boolean(regions.referencePreparation);
     this.place(regions.pictures, this.pages.pictures);
     this.place(regions.refmods, this.pages.refmods);
     this.place(regions.sharedPrompt, this.projectPrompt);
@@ -6702,7 +6790,7 @@ export class Studio {
     if (regions.stillBatch) this.place(regions.stillBatch, this.actionsSlot);
     if(regions.stillInstructions)this.place(regions.stillInstructions,this.projectStill);
     if (regions.searchBar) this.place(regions.searchBar, this.searchSlot);
-    if (regions.indexDrawer) this.place(regions.indexDrawer, this.track);
+    if (regions.indexDrawer) this.place(regions.indexDrawer, this.root);
     this.place(regions.lane, this.track);
     if (regions.expandedLane) this.place(regions.expandedLane, this.track);
     this.place(regions.laneFooter, this.track);
@@ -6735,6 +6823,10 @@ export class Studio {
       this.syncTransport?.();
       this.syncStageMaskPreview?.();
     };
+    if (this.host.editor.timelineIndex) {
+      this.host.editor.timelineIndex.onDrawerLayoutChange = () => this.positionCompactIndexDrawer();
+    }
+    this.positionCompactIndexDrawer();
     if (!this.isTimelineExpanded()) this.host.editor.renderTrack();
     if (this.host.editor.playheadFrame == null && this.host.editor.state?.boxes?.length > 0) {
       this.host.editor.setPlayhead(0);
@@ -6761,6 +6853,13 @@ export class Studio {
     this.applyTimelineExpanded({forceCompact: true});
     if (this.host?.editor) {
       this.host.editor.closeMarkerPopover?.({ restoreFocus: false });
+      const compactIndexHost = this.host.editor.timelineIndex?.compactDrawerHost;
+      if (compactIndexHost?.style) {
+        compactIndexHost.style.removeProperty('left');
+        compactIndexHost.style.removeProperty('bottom');
+        compactIndexHost.style.removeProperty('--h3cti-max-h');
+      }
+      if (this.host.editor.timelineIndex) this.host.editor.timelineIndex.onDrawerLayoutChange = null;
       if (this.host.editor.expandedTimeline) this.host.editor.expandedTimeline.onAutoZoomCheck = null;
       this.host.editor.onPlayheadChange = null;
       this.host.editor.setPlayhead?.(null);
@@ -6769,11 +6868,13 @@ export class Studio {
     this._restoreLinkIcons();
     this.restore(this.borrowed);
     this.borrowed = [];
+    if (this.referencesPrepareEmpty) this.referencesPrepareEmpty.hidden = false;
     this.endLive();
     this.setScreen();
     const editor = this.host?.editor;
     editor?.setLaneView();
     this.host = null;
+    this.setReferencesTab('prepare');
     this.emptyImportMismatch = null;
     this.closeExportMenu?.();
     this.closeGrabFrameMenu?.();
@@ -6793,7 +6894,33 @@ export class Studio {
     editor?.renderPanelInfo?.();
   }
 
+  positionCompactIndexDrawer() {
+    const index = this.host?.editor?.timelineIndex;
+    const host = index?.compactDrawerHost;
+    if (!host || host.parentNode !== this.root) return;
+    if (this.mobileMedia?.matches || this.isTimelineExpanded?.() || this.isTimelineMinimized?.() || !index.isOpen || host.hidden) {
+      host.style.removeProperty('left');
+      host.style.removeProperty('bottom');
+      host.style.removeProperty('--h3cti-max-h');
+      return;
+    }
+    const rootRect = this.root.getBoundingClientRect?.();
+    const trackRect = this.track?.getBoundingClientRect?.();
+    if (!rootRect || !trackRect || !rootRect.width || !rootRect.height || !trackRect.height) return;
+    const gap = 8;
+    const barBottom = this.bar?.getBoundingClientRect?.()?.bottom ?? rootRect.top;
+    const mainTop = !this.main?.hidden ? this.main?.getBoundingClientRect?.()?.top : null;
+    const topBound = Number.isFinite(mainTop) ? Math.max(barBottom, mainTop) : barBottom;
+    const bottomOffset = Math.max(gap, Math.round(rootRect.bottom - trackRect.top + gap));
+    const availAbove = Math.max(0, Math.floor(trackRect.top - topBound - gap * 2));
+    const maxH = Math.min(420, Math.floor(rootRect.height * 0.52), availAbove);
+    host.style.removeProperty('left');
+    host.style.bottom = `${bottomOffset}px`;
+    host.style.setProperty('--h3cti-max-h', `${maxH}px`);
+  }
+
   trackResized() {
+    this.positionCompactIndexDrawer();
     const width = this.track.clientWidth;
     if (!this.host || !width || width === this.trackWidth) return;
     this.trackWidth = width;
@@ -7981,6 +8108,36 @@ export class Studio {
     this.syncStoryTabs();
   }
 
+  destroy() {
+    this.close?.();
+    this.workspaceTabs?.destroy?.();
+    this.referencesTablist?.destroy?.();
+    this.announcer?.destroy?.();
+  }
+
+  setReferencesTab(name) {
+    if (!this.referencesTabButtons?.[name] || this.referencesTabButtons[name].hidden) name = 'prepare';
+    this.referencesTab = name;
+    this.referencesTablist?.sync(name);
+    if (this.referencesPanes) {
+      for (const [key, pane] of Object.entries(this.referencesPanes)) {
+        pane.hidden = key !== name;
+      }
+    }
+    if (name === 'prepare' && this.focusPage === 'assets') {
+      const preparation = this.host?.editor?.cast?.preparation;
+      if (preparation) {
+        if (!preparation.root.open) preparation.root.open = true;
+        else preparation.refresh?.();
+      }
+    } else if (name === 'pictures' && this.host?.editor?.pictures?.root) {
+      this.host.editor.pictures.root.open = true;
+    } else if (name === 'refmods' && this.host?.editor?.refmodsEl) {
+      this.host.editor.refmodsEl.open = true;
+    }
+    this.syncSocketSetupBanners?.();
+  }
+
   setStoryTab(name) {
     if (!this.storyTabButtons[name] || this.storyTabButtons[name].hidden) name = 'brief';
     this.storyTab = name;
@@ -8116,9 +8273,16 @@ export class Studio {
           field.blur();
           this.root.focus();
         }
-      } else if (this.host?.editor?.timelineIndex?.isOpen) {
-        this.host.editor.timelineIndex.setOpen(false);
-        this.root.focus();
+      } else if (
+        this.host?.editor?.timelineIndex?.isOpen
+        && !this.isTimelineMinimized?.()
+        && (!this.mobileMedia?.matches || this.mobilePage === 'timeline')
+      ) {
+        const index = this.host.editor.timelineIndex;
+        const active = document.activeElement;
+        const focusInDrawer = Boolean(active && index.drawerEl?.contains?.(active));
+        index.setOpen(false);
+        if (!focusInDrawer) this.root.focus();
       } else if (this.focusPage) this.backToViewer();
       else if (
         this.host?.editor?.selectedIds?.size > 1
@@ -10174,12 +10338,12 @@ export class Studio {
         prepRoot.addEventListener?.('toggle', this._onCastPrepToggle);
       }
     }
-    const refPrepOpen = Boolean(prepRoot?.open);
+    const prepActiveAndOpen = this.referencesTab === 'prepare' && Boolean(prepRoot?.open);
     if (this.castSocketBanner) {
-      this.castSocketBanner.hidden = !(canReveal && hasStillCheck && !stillWired && !refPrepOpen);
+      this.castSocketBanner.hidden = !(canReveal && hasStillCheck && !stillWired);
     }
     if (this.referencesSocketBanner) {
-      this.referencesSocketBanner.hidden = !(canReveal && hasStillCheck && !stillWired);
+      this.referencesSocketBanner.hidden = !(canReveal && hasStillCheck && !stillWired && !prepActiveAndOpen);
     }
     this._storyAiControls?.syncBackendReveal?.();
   }
@@ -10188,11 +10352,20 @@ export class Studio {
     const aiReady = this._hasStarterAi();
     const hasCast = this._hasStarterCastContext();
     const readOnly = Boolean(this.host?.editor?.readOnly?.length);
+    const boxCount = this.host?.editor?.state?.boxes?.length ?? 0;
+    const mobile = Boolean(this.mobileMedia?.matches);
+    if (this.starterClipBtn) this.starterClipBtn.disabled = readOnly;
+    if (this.starterSecondClipBtn) {
+      this.starterSecondClipBtn.hidden = boxCount === 0;
+      this.starterSecondClipBtn.disabled = readOnly;
+    }
     if (this.starterStoryBtn) this.starterStoryBtn.hidden = !aiReady;
     if (this.starterCastBtn) this.starterCastBtn.hidden = !hasCast;
-    if (this.emptyInspectorStoryBtn) this.emptyInspectorStoryBtn.hidden = !aiReady;
+    if (this.emptyInspectorClipBtn) {
+      this.emptyInspectorClipBtn.hidden = !mobile;
+      this.emptyInspectorClipBtn.disabled = readOnly;
+    }
     for (const card of this.starterTemplateCards ?? []) card.disabled = readOnly;
-    for (const btn of this.emptyInspectorTemplateBtns ?? []) btn.disabled = readOnly;
     this.syncSocketSetupBanners();
   }
 
@@ -10216,7 +10389,7 @@ export class Studio {
       if (i === 0 && reuseBlankFirst) {
         boxIdx = 0;
         box = editor.state.boxes[0];
-        box.cut = false;
+        box.cut = tracks.enabled(editor.state);
         box.frames = snapFrames(clipDef.frames, true, context);
       } else {
         boxIdx = addBox(editor.state, context, clipDef.frames);
@@ -10244,6 +10417,11 @@ export class Studio {
     editor.selectionAnchor = firstIndex;
     const firstBox = editor.state.boxes[firstIndex];
     editor.selectedIds = firstBox ? new Set([firstBox.id]) : new Set();
+    if (firstBox) {
+      if ('rawPrompt' in editor) editor.rawPrompt = false;
+      if (editor._lastPromptVideoId === firstBox.id) editor._lastPromptVideoId = null;
+      if (editor.promptEl && editor.activePromptEl === editor.promptEl) editor.activePromptEl = null;
+    }
     editor.commit?.();
     this.host?.undoStep?.();
     this.inspect({ kind: 'clip', box: firstBox?.id ?? null, reveal: true });
@@ -10253,7 +10431,7 @@ export class Studio {
 
   startWritingClip1() {
     const editor = this.host?.editor;
-    if (!editor) return;
+    if (!editor || editor.readOnly?.length) return;
     if ((editor.state?.boxes?.length ?? 0) === 0) {
       editor.addBox();
     } else if (editor.selected !== 0 && typeof editor.select === 'function') {
@@ -10266,7 +10444,7 @@ export class Studio {
 
   addSecondClip() {
     const editor = this.host?.editor;
-    if (!editor) return;
+    if (!editor || editor.readOnly?.length) return;
     if ((editor.state?.boxes?.length ?? 0) === 0) {
       editor.addBox();
     }
@@ -10277,6 +10455,7 @@ export class Studio {
     }
     const boxId = editor.box()?.id ?? editor.state?.boxes?.[1]?.id ?? null;
     this.inspect({ kind: 'clip', box: boxId, reveal: true });
+    editor.focusClipPrompt?.();
   }
 
   chosenLabel(chosen) {
