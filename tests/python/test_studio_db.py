@@ -927,6 +927,124 @@ class StudioDbTest(unittest.TestCase):
         )
         self.assertEqual(studio_db.kv_read("workflow", "deferred-state-g1", "workflow")["revision"], 9)
 
+    def test_connect_reads_concurrently_without_blocking_on_active_transaction(self):
+        studio_db.setting_set("concurrency_key", {"stage": "before"})
+
+        writer_started = threading.Barrier(2)
+        reader_finished = threading.Barrier(2)
+        events: list[str] = []
+        read_payload: list[dict] = []
+        errors: list[BaseException] = []
+
+        def writer():
+            try:
+                with studio_db.transaction() as db:
+                    db.execute(
+                        "UPDATE studio_settings SET value_json = ? WHERE key = ?",
+                        (json.dumps({"stage": "after"}), "concurrency_key"),
+                    )
+                    events.append("writer_updated")
+                    writer_started.wait(timeout=5)
+                    # Hold the write transaction open until the concurrent reader finishes.
+                    reader_finished.wait(timeout=5)
+                    events.append("writer_committing")
+            except BaseException as exc:
+                errors.append(exc)
+
+        def reader():
+            try:
+                writer_started.wait(timeout=5)
+                with studio_db.connect() as db:
+                    row = db.execute(
+                        "SELECT value_json FROM studio_settings WHERE key = ?",
+                        ("concurrency_key",),
+                    ).fetchone()
+                    read_payload.append(json.loads(row["value_json"]))
+                events.append("reader_finished")
+                reader_finished.wait(timeout=5)
+            except BaseException as exc:
+                errors.append(exc)
+
+        t_writer = threading.Thread(target=writer)
+        t_reader = threading.Thread(target=reader)
+        t_writer.start()
+        t_reader.start()
+        t_writer.join(timeout=10)
+        t_reader.join(timeout=10)
+
+        self.assertFalse(t_writer.is_alive())
+        self.assertFalse(t_reader.is_alive())
+        self.assertEqual(errors, [])
+        self.assertEqual(read_payload, [{"stage": "before"}])
+        self.assertEqual(events, ["writer_updated", "reader_finished", "writer_committing"])
+        self.assertEqual(studio_db.setting_get("concurrency_key"), {"stage": "after"})
+
+    def test_connect_enforces_query_only_read_only_guardrail(self):
+        studio_db.setting_set("guard_key", {"v": 1})
+
+        with studio_db.connect() as db:
+            self.assertEqual(db.execute("PRAGMA query_only").fetchone()[0], 1)
+            with self.assertRaises(sqlite3.OperationalError):
+                db.execute(
+                    "INSERT INTO studio_settings (key, value_json, updated) VALUES (?, ?, ?)",
+                    ("blocked_insert", "{}", 1.0),
+                )
+            with self.assertRaises(sqlite3.OperationalError):
+                db.execute(
+                    "UPDATE studio_settings SET value_json = ? WHERE key = ?",
+                    ('{"v": 2}', "guard_key"),
+                )
+
+        self.assertEqual(studio_db.setting_get("guard_key"), {"v": 1})
+        self.assertIsNone(studio_db.setting_get("blocked_insert"))
+
+    def test_synchronous_normal_under_wal_and_full_fallback_when_wal_unavailable(self):
+        with studio_db.connect() as db:
+            self.assertEqual(db.execute("PRAGMA journal_mode").fetchone()[0].lower(), "wal")
+            self.assertEqual(db.execute("PRAGMA synchronous").fetchone()[0], 1)  # NORMAL
+            self.assertEqual(db.execute("PRAGMA busy_timeout").fetchone()[0], 5000)
+            self.assertEqual(db.execute("PRAGMA foreign_keys").fetchone()[0], 1)
+        with studio_db.transaction() as db:
+            self.assertEqual(db.execute("PRAGMA synchronous").fetchone()[0], 1)  # NORMAL
+
+        # Simulate a filesystem or SQLite build that refuses WAL mode and stays in DELETE mode.
+        fallback_db = str(self.root / "non_wal" / "studio.sqlite3")
+        real_fallback = studio_db._canonical_path(fallback_db)
+        studio_db._SCHEMA_READY.discard(real_fallback)
+        studio_db._MIGRATED_PATHS.discard(real_fallback)
+        studio_db._WAL_PATHS.discard(real_fallback)
+
+        orig_open_raw = studio_db._open_raw
+
+        class _NonWalCursor:
+            def fetchone(self):
+                return ("delete",)
+
+        class _NonWalConnProxy:
+            def __init__(self, inner):
+                self._inner = inner
+
+            def execute(self, sql, *args):
+                if sql.strip().upper() == "PRAGMA JOURNAL_MODE=WAL":
+                    return _NonWalCursor()
+                return self._inner.execute(sql, *args)
+
+            def __getattr__(self, name):
+                return getattr(self._inner, name)
+
+        with mock.patch.object(
+            studio_db,
+            "_open_raw",
+            side_effect=lambda target, **kw: _NonWalConnProxy(orig_open_raw(target, **kw)),
+        ):
+            studio_db._ensure_schema(fallback_db, real_fallback)
+
+        self.assertNotIn(real_fallback, studio_db._WAL_PATHS)
+        with studio_db.connect(fallback_db) as db:
+            self.assertEqual(db.execute("PRAGMA synchronous").fetchone()[0], 2)  # FULL
+        with studio_db.transaction(fallback_db) as db:
+            self.assertEqual(db.execute("PRAGMA synchronous").fetchone()[0], 2)  # FULL
+
 
 class SqliteBackedModulesTest(unittest.TestCase):
     def setUp(self):

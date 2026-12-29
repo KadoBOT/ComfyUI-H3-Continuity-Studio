@@ -33,6 +33,7 @@ _LOCKS_GUARD = threading.Lock()
 _DB_LOCKS: dict[str, threading.RLock] = {}
 _SCHEMA_READY: set[str] = set()
 _MIGRATED_PATHS: set[str] = set()
+_WAL_PATHS: set[str] = set()
 
 _SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS studio_meta (
@@ -202,12 +203,13 @@ def _lock_for(real_path: str) -> threading.RLock:
         return lock
 
 
-def _open_raw(target: str) -> sqlite3.Connection:
+def _open_raw(target: str, *, wal: bool | None = None) -> sqlite3.Connection:
+    is_wal = (_canonical_path(target) in _WAL_PATHS) if wal is None else bool(wal)
     conn = sqlite3.connect(target, timeout=5.0, isolation_level=None)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA busy_timeout=5000")
     conn.execute("PRAGMA foreign_keys=ON")
-    conn.execute("PRAGMA synchronous=FULL")
+    conn.execute("PRAGMA synchronous=NORMAL" if is_wal else "PRAGMA synchronous=FULL")
     return conn
 
 
@@ -218,9 +220,11 @@ def _ensure_schema(target: str, real_path: str) -> None:
         if real_path in _SCHEMA_READY and os.path.isfile(real_path):
             return
         os.makedirs(os.path.dirname(real_path), exist_ok=True)
-        conn = _open_raw(target)
+        conn = _open_raw(target, wal=False)
         try:
-            conn.execute("PRAGMA journal_mode=WAL")
+            mode_row = conn.execute("PRAGMA journal_mode=WAL").fetchone()
+            is_wal = bool(mode_row is not None and str(mode_row[0]).lower() == "wal")
+            conn.execute("PRAGMA synchronous=NORMAL" if is_wal else "PRAGMA synchronous=FULL")
             conn.executescript(_SCHEMA_SQL)
             project_cols = {
                 row["name"] for row in conn.execute("PRAGMA table_info(projects)").fetchall()
@@ -261,9 +265,13 @@ def _ensure_schema(target: str, real_path: str) -> None:
                         pass
                     raise
             conn.execute("PRAGMA foreign_keys=ON")
-            conn.execute("PRAGMA synchronous=FULL")
+            conn.execute("PRAGMA synchronous=NORMAL" if is_wal else "PRAGMA synchronous=FULL")
         finally:
             conn.close()
+        if is_wal:
+            _WAL_PATHS.add(real_path)
+        else:
+            _WAL_PATHS.discard(real_path)
         _SCHEMA_READY.add(real_path)
 
 
@@ -330,16 +338,16 @@ def _ensure_initialized(target: str, real_path: str) -> None:
 
 @contextmanager
 def connect(path: str | None = None):
-    """Short-lived read/write SQLite connection, closed immediately on exit."""
+    """Short-lived read-only SQLite connection (PRAGMA query_only=ON), closed immediately on exit."""
     target = path or db_path()
     real_path = _canonical_path(target)
     _ensure_initialized(target, real_path)
-    with _lock_for(real_path):
-        conn = _open_raw(target)
-        try:
-            yield conn
-        finally:
-            conn.close()
+    conn = _open_raw(target, wal=real_path in _WAL_PATHS)
+    try:
+        conn.execute("PRAGMA query_only=ON")
+        yield conn
+    finally:
+        conn.close()
 
 
 @contextmanager
@@ -349,7 +357,7 @@ def transaction(path: str | None = None):
     real_path = _canonical_path(target)
     _ensure_initialized(target, real_path)
     with _lock_for(real_path):
-        conn = _open_raw(target)
+        conn = _open_raw(target, wal=real_path in _WAL_PATHS)
         try:
             conn.execute("BEGIN IMMEDIATE")
             yield conn
@@ -370,7 +378,7 @@ def _schema_transaction(target: str, real_path: str):
     """Transaction that initializes schema only (used by migration entrypoints)."""
     _ensure_schema(target, real_path)
     with _lock_for(real_path):
-        conn = _open_raw(target)
+        conn = _open_raw(target, wal=real_path in _WAL_PATHS)
         try:
             conn.execute("BEGIN IMMEDIATE")
             yield conn
