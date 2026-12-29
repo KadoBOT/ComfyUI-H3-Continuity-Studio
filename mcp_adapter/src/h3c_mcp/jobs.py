@@ -762,7 +762,7 @@ class NativeJobs:
         prepared = self.prepare(target, revision, selection)
         return self.submit_video(target, revision, selection, prepared['plan_sha256'], request_key)
 
-    def _submit_locked(self, key, request_hash, target, kind, graph, ui, outputs, metadata=None, identity=None, result_receipt=None):
+    def _submit_locked(self, key, request_hash, target, kind, graph, ui, outputs, metadata=None, identity=None, result_receipt=None, *, sync=True):
         identity = identity or str(uuid.uuid4())
         provenance = dict(request_id=identity, graph_sha256=digest(graph), target=target.wire())
         body = dict(prompt_id=identity, prompt=graph, client_id='h3c-mcp', partial_execution_targets=outputs,
@@ -774,7 +774,7 @@ class NativeJobs:
         )
         if result_receipt is not None:
             record['result_receipt'] = result_receipt
-        self.store.write(key, record)
+        self.store.write(key, record, sync=sync)
         try:
             reply = self._post('/prompt', body)
             if reply.get('prompt_id') != identity:
@@ -782,7 +782,7 @@ class NativeJobs:
             record['state'] = 'accepted'
         except StudioError as error:
             record.update(state='needs_reconciliation', delivery_error=error.result())
-        self.store.write(key, record)
+        self.store.write(key, record, sync=sync)
         return self._result(record)
 
     def _result(self, record, *, include_history=False):
@@ -1131,39 +1131,72 @@ class NativeJobs:
 
         # Phase 1: Verify idempotency hashes & prepare all unsubmitted items before queueing any /prompt job.
         prepared_entries = []
+        to_prepare = []
         for item in planned:
             req_hash = digest(dict(kind='still', target=target.wire(), revision=revision, args=item['args']))
             existing = self.store.load(item['request_key'])
             if existing is not None:
                 if existing.get('request_sha256') != req_hash:
                     raise StudioError('Request key already belongs to different content.', code='idempotency_conflict')
-                prepared_entries.append((item, req_hash, None, None))
+                prepared_entries.append([item, req_hash, None, None])
                 continue
-            body = {**copy.deepcopy(base_body), **copy.deepcopy(item['args'])}
-            body['request_id'] = str(uuid.uuid4())
-            prepared = self._post('/h3c/stills/prepare', body, timeout=self.client.long_timeout)
-            prepared_entries.append((item, req_hash, body['request_id'], prepared))
+            request_id = str(uuid.uuid4())
+            entry_idx = len(prepared_entries)
+            prepared_entries.append([item, req_hash, request_id, None])
+            to_prepare.append((entry_idx, item, request_id))
 
-        # Phase 2: Claim receipts and submit prepared graphs in chronological order.
+        if to_prepare:
+            batch_items = []
+            for _, item, request_id in to_prepare:
+                item_payload = {
+                    k: v for k, v in item['args'].items()
+                    if k != 'recipe' and not (k == 'size' and size is not None and v == size)
+                }
+                item_payload['request_id'] = request_id
+                batch_items.append(item_payload)
+            batch_body = {**base_body, 'recipe': recipe, 'items': batch_items}
+            if size is not None:
+                batch_body['size'] = size
+            try:
+                reply = self._post('/h3c/stills/prepare-batch', batch_body, timeout=self.client.long_timeout)
+            except StudioError as error:
+                if error.status not in (404, 405):
+                    raise
+                for entry_idx, item, request_id in to_prepare:
+                    body = {**base_body, **item['args'], 'request_id': request_id}
+                    prepared_entries[entry_idx][3] = self._post('/h3c/stills/prepare', body, timeout=self.client.long_timeout)
+            else:
+                prepared_list = reply.get('items')
+                if not isinstance(prepared_list, list) or len(prepared_list) != len(to_prepare):
+                    raise StudioError('Batch still prepare returned an unexpected item count.', code='invalid_response')
+                for (entry_idx, _, _), prepared in zip(to_prepare, prepared_list):
+                    prepared_entries[entry_idx][3] = prepared
+
+        # Phase 2: Claim receipts and submit prepared graphs in chronological order with coalesced durability flushes.
         jobs = []
         ui_workflow = context['workflow']['ui']
-        for item, req_hash, request_id, prepared in prepared_entries:
-            with self.store.claim(item['request_key'], req_hash) as record:
-                if record is not None:
-                    jobs.append(self._result(record))
-                    continue
-                if prepared is None:
-                    body = {**copy.deepcopy(base_body), **copy.deepcopy(item['args'])}
-                    request_id = str(uuid.uuid4())
-                    body['request_id'] = request_id
-                    prepared = self._post('/h3c/stills/prepare', body, timeout=self.client.long_timeout)
-                receipt = dict(request_id=request_id, prompt_id=prepared['prompt_id'], provenance=prepared['provenance'])
-                metadata = {**receipt, 'collector': 'h3c_still_output'}
-                jobs.append(self._submit_locked(
-                    item['request_key'], req_hash, target, 'still', prepared['prompt'],
-                    ui_workflow, prepared['outputs'], metadata={'h3c_still': metadata},
-                    identity=prepared['prompt_id'], result_receipt=receipt,
-                ))
+        wrote_receipt = False
+        try:
+            for item, req_hash, request_id, prepared in prepared_entries:
+                with self.store.claim(item['request_key'], req_hash) as record:
+                    if record is not None:
+                        jobs.append(self._result(record))
+                        continue
+                    if prepared is None:
+                        request_id = str(uuid.uuid4())
+                        body = {**base_body, **item['args'], 'request_id': request_id}
+                        prepared = self._post('/h3c/stills/prepare', body, timeout=self.client.long_timeout)
+                    receipt = dict(request_id=request_id, prompt_id=prepared['prompt_id'], provenance=prepared['provenance'])
+                    metadata = {**receipt, 'collector': 'h3c_still_output'}
+                    wrote_receipt = True
+                    jobs.append(self._submit_locked(
+                        item['request_key'], req_hash, target, 'still', prepared['prompt'],
+                        ui_workflow, prepared['outputs'], metadata={'h3c_still': metadata},
+                        identity=prepared['prompt_id'], result_receipt=receipt, sync=False,
+                    ))
+        finally:
+            if wrote_receipt:
+                self.store.sync()
 
         return {
             'dry_run': False,

@@ -832,6 +832,56 @@ async def still_prepare(request):
     return web.json_response(result, status=200 if result['ok'] else 400)
 
 
+async def still_prepare_batch(request):
+    body = await _object(request)
+    if isinstance(body, dict) and isinstance(body.get('items'), list) and body['items']:
+        default_cont = body.get('continuity')
+        needs_vl = any(
+            isinstance(item, dict)
+            and (item.get('continuity') if item.get('continuity') is not None else default_cont) != 'off'
+            and not item.get('vl_summary')
+            for item in body['items']
+        )
+        if needs_vl:
+            workflow = body.get('workflow') or body.get('prompt')
+            from . import image_descriptions
+            if await _run(_FAST_EXECUTOR, image_descriptions.has_continuity_vision, workflow):
+                try:
+                    contexts = await _run(_SEQUENCE_EXECUTOR, stills.resolve_continuity_contexts_batch, body)
+                    if contexts:
+                        updated_items = list(body['items'])
+                        for idx, plan, folder, prev_prompt, target_prompt in contexts:
+                            try:
+                                vl_result = await image_descriptions.describe_continuity(
+                                    plan['sources'],
+                                    folder,
+                                    workflow,
+                                    previous_prompt=prev_prompt,
+                                    target_prompt=target_prompt,
+                                    target_kind=plan.get('target_kind', 'first'),
+                                    duration_s=plan.get('duration_seconds'),
+                                )
+                                if isinstance(vl_result, dict):
+                                    facts = str(vl_result.get('facts') or '').strip()
+                                    conflicts = list(vl_result.get('conflicting_phrases') or [])
+                                else:
+                                    facts = str(vl_result or '').strip()
+                                    conflicts = []
+                                if facts or conflicts:
+                                    updated_items[idx] = dict(
+                                        updated_items[idx],
+                                        vl_summary=facts,
+                                        vl_conflicting_phrases=conflicts,
+                                    )
+                            except (ValueError, OSError, TypeError, KeyError, RuntimeError):
+                                pass
+                        body = dict(body, items=updated_items)
+                except (ValueError, OSError, TypeError, KeyError, RuntimeError):
+                    pass
+    result = await _run(_SEQUENCE_EXECUTOR, stills.prepare_batch, body)
+    return web.json_response(result, status=200 if result['ok'] else 400)
+
+
 async def reference_catalog(request):
     try:
         body = await _object(request)
@@ -2005,6 +2055,7 @@ def register():
     routes.post("/h3c/stills/pin")(still_pin)
     routes.post("/h3c/stills/sources")(still_sources)
     routes.post("/h3c/stills/prepare")(still_prepare)
+    routes.post("/h3c/stills/prepare-batch")(still_prepare_batch)
     routes.post("/h3c/stills/result")(still_result)
     routes.get("/h3c/refmods")(refmod_library)
     routes.get("/h3c/refmods/thumbnail")(refmod_thumbnail)

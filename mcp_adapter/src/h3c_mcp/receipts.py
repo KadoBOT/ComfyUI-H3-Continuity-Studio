@@ -24,18 +24,34 @@ class ReceiptStore:
         except FileNotFoundError:
             return None
 
-    def write(self, key, value):
+    def write(self, key, value, *, sync=True):
         path = self._path(key)
         fd, temporary = tempfile.mkstemp(dir=self.root, suffix='.tmp')
         try:
             with os.fdopen(fd, 'wb') as stream:
                 stream.write(encoded(value))
                 stream.flush()
-                os.fsync(stream.fileno())
+                if sync:
+                    os.fsync(stream.fileno())
             os.replace(temporary, path)
         finally:
             if os.path.exists(temporary):
                 os.unlink(temporary)
+
+    def sync(self):
+        """Coalesced durability barrier for receipt writes made with sync=False."""
+        if os.name == 'nt':
+            return
+        try:
+            dir_fd = os.open(self.root, os.O_RDONLY)
+        except OSError:
+            return
+        try:
+            os.fsync(dir_fd)
+        except OSError:
+            pass
+        finally:
+            os.close(dir_fd)
 
     @contextmanager
     def locked(self, key):

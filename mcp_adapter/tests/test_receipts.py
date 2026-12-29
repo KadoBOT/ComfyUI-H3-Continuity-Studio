@@ -51,3 +51,23 @@ class ReceiptTest(unittest.TestCase):
             with store.locked('key') as record:
                 self.assertEqual(record['state'], 'queued')
             self.assertEqual(loads, 1)
+
+    def test_write_sync_false_is_atomic_and_coalesces_fsync(self):
+        import os
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as directory:
+            store = ReceiptStore(Path(directory), 'host')
+            with mock.patch('os.fsync', wraps=os.fsync) as spy_fsync:
+                for idx in range(10):
+                    store.write(f'key-{idx}', dict(request_sha256='a' * 64, state='submitting', idx=idx), sync=False)
+                self.assertEqual(spy_fsync.call_count, 0)
+                store.sync()
+                self.assertLessEqual(spy_fsync.call_count, 1)
+                if os.name != 'nt':
+                    self.assertEqual(spy_fsync.call_count, 1)
+            for idx in range(10):
+                loaded = store.load(f'key-{idx}')
+                self.assertEqual(loaded['idx'], idx)
+                self.assertEqual(loaded['state'], 'submitting')
+

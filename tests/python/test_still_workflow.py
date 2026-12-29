@@ -336,6 +336,60 @@ class StillWorkflowTest(unittest.TestCase):
                 self.assertEqual(desc.call_count, 1)
                 self.assertEqual(data_off["provenance"]["effective_prompt"], prompt_with_conflict)
 
+    def test_still_prepare_batch_route_parses_once_preserves_order_and_fails_fast(self):
+        import asyncio
+        import json
+        import tempfile
+        from h3_continuity import image_descriptions, routes, stills, timeline as rules
+
+        class FakeRequest:
+            def __init__(self, payload):
+                self._payload = payload
+            async def json(self):
+                return self._payload
+
+        with tempfile.TemporaryDirectory() as root:
+            doc = {"boxes": [
+                {"id": "b1", "frames": 48, "cut": True, "prompt": "Opening lobby."},
+                {"id": "b2", "frames": 48, "cut": True, "prompt": "Stairs descent."},
+            ]}
+            wf = workflow()
+            payload = {
+                "name": "seq_batch",
+                "timeline": json.dumps(doc),
+                "workflow": wf,
+                "recipe": recipe([], size=True),
+                "items": [
+                    {"box": "b1", "target": {"kind": "first"}, "request_id": "req-1", "seed": 11},
+                    {"box": "b1", "target": {"kind": "last"}, "request_id": "req-2", "seed": 22},
+                    {"box": "b2", "target": {"kind": "first"}, "request_id": "req-3", "seed": 33},
+                ],
+            }
+            with mock.patch("h3_continuity.nodes.sequences_root", return_value=root), \
+                 mock.patch.dict(nodes.NODE_CLASS_MAPPINGS, CLASSES), \
+                 mock.patch.object(rules, "parse", wraps=rules.parse) as spy_parse, \
+                 mock.patch.object(image_descriptions, "has_continuity_vision", return_value=False) as spy_vl:
+                resp = asyncio.run(routes.still_prepare_batch(FakeRequest(payload)))
+                data = json.loads(resp.text)
+                self.assertEqual(resp.status, 200, data)
+                self.assertTrue(data["ok"])
+                self.assertEqual(len(data["items"]), 3)
+                self.assertEqual([item["provenance"]["request_id"] for item in data["items"]], ["req-1", "req-2", "req-3"])
+                self.assertEqual([item["provenance"]["box"] for item in data["items"]], ["b1", "b1", "b2"])
+                self.assertEqual(spy_parse.call_count, 1)
+                self.assertEqual(spy_vl.call_count, 1)
+
+                # Invalid item fails the whole batch with HTTP 400 and item_index.
+                bad_payload = dict(payload, items=[
+                    {"box": "b1", "target": {"kind": "first"}, "request_id": "req-1"},
+                    {"box": "missing_box", "target": {"kind": "first"}, "request_id": "req-bad"},
+                ])
+                bad_resp = asyncio.run(routes.still_prepare_batch(FakeRequest(bad_payload)))
+                bad_data = json.loads(bad_resp.text)
+                self.assertEqual(bad_resp.status, 400)
+                self.assertFalse(bad_data["ok"])
+                self.assertEqual(bad_data["item_index"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

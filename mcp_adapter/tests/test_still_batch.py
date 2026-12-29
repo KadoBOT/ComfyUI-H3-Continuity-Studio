@@ -360,6 +360,137 @@ class StillBatchTest(unittest.TestCase):
         self.assertTrue(_is_last_frame_disabled(self.context['timeline'], 2))
         self.assertFalse(_is_last_frame_disabled(self.context['timeline'], 0))
 
+    def _prepare_batch(self, request):
+        body = json.loads(request['body'])
+        self.prepared_bodies.append(body)
+        results = []
+        for item in body['items']:
+            self.prompt_counter += 1
+            pid = f'00000000-0000-4000-8000-{self.prompt_counter:012d}'
+            results.append(dict(
+                ok=True,
+                prompt_id=pid,
+                prompt={'h3c_still_output': {'class_type': 'SaveImage', 'inputs': {'filename_prefix': f'h3_previews/still_{pid}'}}},
+                outputs=['h3c_still_output'],
+                provenance=dict(box=item['box'], target=item.get('target'), prompt=item.get('prompt'), request_id=item.get('request_id')),
+            ))
+        return 200, dict(ok=True, items=results)
+
+    def _make_40_still_timeline(self):
+        boxes = [
+            dict(id=f'c{i + 1:02d}', frames=73, cut=True, prompt=f'Clip {i + 1} action.')
+            for i in range(20)
+        ]
+        line = dict(version=1, boxes=boxes)
+        self.context['timeline'] = line
+        self.context['workflow']['api'] = {'2': dict(class_type='H3C_Timeline', inputs=dict(name='seq1', timeline=json.dumps(line)))}
+        self.context['native_status'] = {'boxes': [dict(id=b['id'], status='pending') for b in boxes], 'bridges': []}
+        return boxes
+
+    def test_40_still_batch_uses_single_prepare_batch_at_most_two_fsyncs_and_falls_back_on_404_405(self):
+        import os
+        from unittest import mock
+
+        self._make_40_still_timeline()
+        self.host.routes[('POST', '/h3c/stills/prepare-batch')] = self._prepare_batch
+
+        with mock.patch('os.fsync', wraps=os.fsync) as spy_fsync:
+            res = self.jobs.start_still_batch(
+                self.target, self.revision, self.recipe, 'batch-40', scope='missing', dry_run=False,
+            )
+
+        self.assertEqual(res['total'], 40)
+        self.assertEqual(res['submitted_count'], 40)
+        self.assertEqual(len(res['jobs']), 40)
+        self.assertEqual(len(self._posts('/h3c/stills/prepare-batch')), 1)
+        self.assertEqual(len(self._posts('/h3c/stills/prepare')), 0)
+        self.assertEqual(len(self._posts('/prompt')), 40)
+        self.assertLessEqual(spy_fsync.call_count, 2)
+
+        # Verify strict chronological /prompt submission order (c01:first, c01:last, ..., c20:last).
+        expected_order = [(f'c{i + 1:02d}', kind) for i in range(20) for kind in ('first', 'last')]
+        submitted_order = [
+            (json.loads(req['body'])['extra_data']['h3c_still']['provenance']['box'],
+             json.loads(req['body'])['extra_data']['h3c_still']['provenance']['target']['kind'])
+            for req in self._posts('/prompt')
+        ]
+        self.assertEqual(submitted_order, expected_order)
+
+        # Verify shared recipe sent once at top-level, not repeated per item.
+        batch_req = json.loads(self._posts('/h3c/stills/prepare-batch')[0]['body'])
+        self.assertEqual(batch_req['recipe'], self.recipe)
+        self.assertEqual(len(batch_req['items']), 40)
+        self.assertTrue(all('recipe' not in item for item in batch_req['items']))
+
+        # Idempotent retry sends zero prepare/prompt requests and zero fsyncs.
+        with mock.patch('os.fsync', wraps=os.fsync) as retry_fsync:
+            retry = self.jobs.start_still_batch(
+                self.target, self.revision, self.recipe, 'batch-40', scope='missing', dry_run=False,
+            )
+        self.assertEqual(retry_fsync.call_count, 0)
+        self.assertEqual(len(self._posts('/h3c/stills/prepare-batch')), 1)
+        self.assertEqual(len(self._posts('/prompt')), 40)
+        self.assertEqual([j['job']['id'] for j in retry['jobs']], [j['job']['id'] for j in res['jobs']])
+
+        # Fallback on HTTP 404 (older host without /h3c/stills/prepare-batch).
+        self.host.routes.pop(('POST', '/h3c/stills/prepare-batch'))
+        self.host.requests.clear()
+        with mock.patch('os.fsync', wraps=os.fsync) as fb404_fsync:
+            fb404 = self.jobs.start_still_batch(
+                self.target, self.revision, self.recipe, 'batch-40-fb404', scope='missing',
+                box_ids=['c01', 'c02'], dry_run=False,
+            )
+        self.assertEqual(fb404['submitted_count'], 4)
+        self.assertEqual(len(self._posts('/h3c/stills/prepare-batch')), 1)
+        self.assertEqual(len(self._posts('/h3c/stills/prepare')), 4)
+        self.assertEqual(len(self._posts('/prompt')), 4)
+        self.assertLessEqual(fb404_fsync.call_count, 2)
+
+        # Fallback on HTTP 405 as well.
+        self.host.routes[('POST', '/h3c/stills/prepare-batch')] = lambda r: (405, {'error': 'Method Not Allowed'})
+        self.host.requests.clear()
+        fb405 = self.jobs.start_still_batch(
+            self.target, self.revision, self.recipe, 'batch-40-fb405', scope='missing',
+            box_ids=['c03'], dry_run=False,
+        )
+        self.assertEqual(fb405['submitted_count'], 2)
+        self.assertEqual(len(self._posts('/h3c/stills/prepare-batch')), 1)
+        self.assertEqual(len(self._posts('/h3c/stills/prepare')), 2)
+        self.assertEqual(len(self._posts('/prompt')), 2)
+
+    def test_prepare_batch_validation_error_submits_zero_prompts_and_prompt_failure_marks_reconciliation(self):
+        self.host.routes[('POST', '/h3c/stills/prepare-batch')] = lambda r: (
+            400, {'ok': False, 'error': 'Reference @image1 is not connected', 'item_index': 1},
+        )
+        with self.assertRaises(StudioError):
+            self.jobs.start_still_batch(
+                self.target, self.revision, self.recipe, 'batch-fail-val', scope='missing', dry_run=False,
+            )
+        self.assertEqual(self._posts('/h3c/stills/prepare'), [])
+        self.assertEqual(self._posts('/prompt'), [])
+
+        # Restore working prepare-batch, fail /prompt on item 2 -> needs_reconciliation retained on disk.
+        self.host.routes[('POST', '/h3c/stills/prepare-batch')] = self._prepare_batch
+        prompt_calls = 0
+
+        def fail_second_prompt(request):
+            nonlocal prompt_calls
+            prompt_calls += 1
+            if prompt_calls == 2:
+                return 500, {'error': 'queue error'}
+            return self._accept_prompt(request)
+
+        self.host.routes[('POST', '/prompt')] = fail_second_prompt
+        res = self.jobs.start_still_batch(
+            self.target, self.revision, self.recipe, 'batch-recon', scope='missing',
+            box_ids=['b1'], dry_run=False,
+        )
+        self.assertEqual(res['submitted_count'], 2)
+        self.assertEqual(res['jobs'][0]['state'], 'accepted')
+        self.assertEqual(res['jobs'][1]['state'], 'needs_reconciliation')
+        stored = self.jobs.store.load(res['jobs'][1]['job']['request_key'])
+        self.assertEqual(stored['state'], 'needs_reconciliation')
+
 
 if __name__ == '__main__':
     unittest.main()
