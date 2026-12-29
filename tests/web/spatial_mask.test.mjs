@@ -110,6 +110,9 @@ function setupDomWithCanvas() {
         globalCompositeOperation: 'source-over',
         save() { ops.push(['save']); },
         restore() { ops.push(['restore']); },
+        translate(...a) { ops.push(['translate', ...a]); },
+        rotate(...a) { ops.push(['rotate', ...a]); },
+        scale(...a) { ops.push(['scale', ...a]); },
         clearRect(...a) { ops.push(['clearRect', ...a]); },
         fillRect(...a) { ops.push(['fillRect', ...a]); },
         strokeRect(...a) { ops.push(['strokeRect', ...a]); },
@@ -1302,6 +1305,392 @@ test('PatchInspector Dilation px input and inline Mask keyframes controls add, e
   assert.equal('keyframes' in clip.patches[1].spatial_mask, false);
   assert.equal(inspector.maskKfEditorEl.hidden, true);
   assert.equal(inspector.maskKfRemoveBtn.disabled, true);
+});
+
+test('contain-box pointer projection maps all four corners within 1px for 9:16 portrait, 1:1 square, and 21:9 ultrawide clips', async () => {
+  setupDomWithCanvas();
+  const { PatchInspector, computeContainRect } = await import('../../web/h3c_patch_inspector.mjs');
+
+  const cases = [
+    { label: '9:16 portrait', vw: 1080, vh: 1920, box: { left: 40, top: 20, width: 640, height: 360 } },
+    { label: '1:1 square', vw: 512, vh: 512, box: { left: 10, top: 15, width: 640, height: 360 } },
+    { label: '21:9 ultrawide', vw: 2520, vh: 1080, box: { left: 100, top: 50, width: 640, height: 360 } },
+  ];
+
+  for (const tc of cases) {
+    const stageEl = document.createElement('div');
+    stageEl.classList.add('h3cx-stage');
+    const video = document.createElement('video');
+    video.videoWidth = tc.vw;
+    video.videoHeight = tc.vh;
+    stageEl.append(video);
+    document.body.append(stageEl);
+
+    const patch = {
+      id: 'p1', kind: 'ai_chunk', in_frame: 0, out_frame: 30,
+      prompt: 'test', audio_mode: 'keep_original', bypass: false,
+    };
+    const state = { version: 1, prompt: '', boxes: [{ id: 'b1', frames: 60, patches: [patch] }] };
+    const editor = {
+      state, status: {}, readOnly: [], playheadFrame: 10,
+      host: { viewUrl: (f) => `/view?filename=${f.filename}`, connected: () => true, context: () => 39, runningBox: () => null },
+      commit: () => {}, sync: () => {},
+    };
+    const studio = { stage: stageEl, editor, currentPlayheadFrame: () => 10, refresh: () => {} };
+    const inspector = new PatchInspector({ editor, studio });
+    document.body.append(inspector.root);
+    inspector.show('b1', 'p1');
+    inspector.openMaskEditor();
+
+    const canvas = inspector._maskCanvasEl;
+    assert.equal(canvas.width, tc.vw, `${tc.label}: canvas width`);
+    assert.equal(canvas.height, tc.vh, `${tc.label}: canvas height`);
+    canvas.getBoundingClientRect = () => tc.box;
+
+    const inner = computeContainRect(tc.box, tc.vw, tc.vh);
+    const corners = [
+      { clientX: inner.left, clientY: inner.top, expectX: 0, expectY: 0 },
+      { clientX: inner.left + inner.width, clientY: inner.top, expectX: tc.vw, expectY: 0 },
+      { clientX: inner.left, clientY: inner.top + inner.height, expectX: 0, expectY: tc.vh },
+      { clientX: inner.left + inner.width, clientY: inner.top + inner.height, expectX: tc.vw, expectY: tc.vh },
+    ];
+
+    for (const c of corners) {
+      inspector._maskStrokes = [];
+      canvas.dispatchEvent({
+        type: 'pointerdown', clientX: c.clientX, clientY: c.clientY, pointerId: 1, button: 0, preventDefault() {},
+      });
+      canvas.dispatchEvent({
+        type: 'pointerup', clientX: c.clientX, clientY: c.clientY, pointerId: 1, button: 0, preventDefault() {},
+      });
+      const pt = inspector._maskStrokes[0]?.points?.[0];
+      assert.ok(pt, `${tc.label}: stroke recorded`);
+      assert.ok(Math.abs(pt.x - c.expectX) <= 1, `${tc.label}: x=${pt.x} expected ${c.expectX}`);
+      assert.ok(Math.abs(pt.y - c.expectY) <= 1, `${tc.label}: y=${pt.y} expected ${c.expectY}`);
+    }
+    inspector.closeMaskEditor({ restoreFocus: false });
+  }
+});
+
+test('mask editor attaches loadedmetadata listener on fallback 640x360 and resizes canvas and reticle when video dimensions arrive', async () => {
+  setupDomWithCanvas();
+  const { PatchInspector } = await import('../../web/h3c_patch_inspector.mjs');
+
+  const stageEl = document.createElement('div');
+  stageEl.classList.add('h3cx-stage');
+  const video = document.createElement('video');
+  video.videoWidth = 0;
+  video.videoHeight = 0;
+  stageEl.append(video);
+  document.body.append(stageEl);
+
+  const patch = {
+    id: 'p1', kind: 'ai_chunk', in_frame: 0, out_frame: 30,
+    prompt: 'test', audio_mode: 'keep_original', bypass: false,
+  };
+  const state = { version: 1, prompt: '', boxes: [{ id: 'b1', frames: 60, patches: [patch] }] };
+  const editor = {
+    state, status: {}, readOnly: [], playheadFrame: 10,
+    host: { viewUrl: (f) => `/view?filename=${f.filename}`, connected: () => true, context: () => 39, runningBox: () => null },
+    commit: () => {}, sync: () => {},
+  };
+  const studio = { stage: stageEl, editor, currentPlayheadFrame: () => 10, refresh: () => {} };
+  const inspector = new PatchInspector({ editor, studio });
+  document.body.append(inspector.root);
+  inspector.show('b1', 'p1');
+  inspector.openMaskEditor();
+
+  // Before metadata loads: falls back to 640x360
+  assert.equal(inspector._maskCanvasEl.width, 640);
+  assert.equal(inspector._maskCanvasEl.height, 360);
+  assert.equal(inspector._maskReticleCanvasEl.width, 640);
+  assert.equal(inspector._maskReticleCanvasEl.height, 360);
+
+  // Metadata arrives with 9:16 portrait dimensions
+  video.videoWidth = 1080;
+  video.videoHeight = 1920;
+  video.dispatchEvent({ type: 'loadedmetadata', target: video });
+
+  assert.equal(inspector._maskCanvasEl.width, 1080);
+  assert.equal(inspector._maskCanvasEl.height, 1920);
+  assert.equal(inspector._maskReticleCanvasEl.width, 1080);
+  assert.equal(inspector._maskReticleCanvasEl.height, 1920);
+  assert.equal(inspector._maskVideoMetaTarget, null, 'listener detached after resize');
+});
+
+test('PatchInspector applies active keyframe transform and override file in mask editor and supports Paint, Upload, and Clear overrides', async () => {
+  setupDomWithCanvas();
+  const { PatchInspector } = await import('../../web/h3c_patch_inspector.mjs');
+  const { normalizeSpatialMask } = await import('../../web/h3c_timeline_model.mjs');
+
+  const stageEl = document.createElement('div');
+  stageEl.classList.add('h3cx-stage');
+  document.body.append(stageEl);
+
+  const baseFile = { filename: 'base_mask.png', subfolder: 'h3_previews', type: 'output' };
+  const uploadedOverride = { filename: 'uploaded_kf.png', subfolder: 'h3_previews', type: 'output' };
+  const paintedOverride = { filename: 'painted_kf.png', subfolder: 'h3_previews', type: 'output' };
+  const uploadQueue = [uploadedOverride, paintedOverride];
+  let stagePreviewSyncs = 0;
+
+  const patch = {
+    id: 'p_kf',
+    kind: 'ai_chunk',
+    in_frame: 10,
+    out_frame: 40,
+    prompt: 'Track object',
+    audio_mode: 'keep_original',
+    bypass: false,
+    spatial_mask: {
+      file: structuredClone(baseFile),
+      feather_px: 10,
+      invert: false,
+      keyframes: [
+        { frame: 10, tx: 24, ty: -12, sx: 1.5, sy: 0.75, rot_deg: 30 },
+        { frame: 30, tx: -10, ty: 8, sx: 1, sy: 1, rot_deg: 0 },
+      ],
+    },
+  };
+  const clip = { id: 'b1', frames: 60, patches: [patch] };
+  const state = { version: 1, prompt: '', boxes: [clip] };
+  const editor = {
+    state, status: {}, readOnly: [], playheadFrame: 10,
+    host: {
+      viewUrl: (f) => `/view?filename=${f.filename}`,
+      uploadPatchMask: async () => uploadQueue.shift(),
+      connected: () => true, context: () => 39, runningBox: () => null,
+    },
+    commit: () => {}, sync: () => {},
+  };
+  const studio = {
+    stage: stageEl,
+    editor,
+    currentPlayheadFrame: () => 10,
+    refresh: () => {},
+    syncStageMaskPreview: () => { stagePreviewSyncs += 1; },
+  };
+
+  const inspector = new PatchInspector({ editor, studio });
+  document.body.append(inspector.root);
+  inspector.show('b1', 'p_kf');
+
+  // 1. Opening mask editor on keyframed patch applies active keyframe transform (f10)
+  inspector.openMaskEditor();
+  const ops10 = inspector._maskCanvasEl._ops;
+  assert.ok(ops10.some(([op, x, y]) => op === 'translate' && x === 344 && y === 168), 'translates to (cx + tx, cy + ty)');
+  assert.ok(ops10.some(([op, rad]) => op === 'rotate' && Math.abs(rad - (30 * Math.PI) / 180) < 1e-6), 'rotates by rot_deg');
+  assert.ok(ops10.some(([op, sx, sy]) => op === 'scale' && sx === 1.5 && sy === 0.75), 'scales by (sx, sy)');
+  inspector.closeMaskEditor({ restoreFocus: false });
+
+  // 2. Initially no override file -> Clear disabled, Paint/Upload enabled
+  assert.equal(inspector.maskKfClearFileBtn.disabled, true);
+  assert.equal(inspector.maskKfPaintBtn.disabled, false);
+  assert.equal(inspector.maskKfUploadBtn.disabled, false);
+
+  // 3. Upload override file on f30
+  inspector.selectMaskKeyframe(30);
+  await inspector.uploadMaskKeyframeFile(new Blob([new Uint8Array([1, 2, 3])], { type: 'image/png' }));
+  assert.deepEqual(clip.patches[0].spatial_mask.keyframes[1].file, uploadedOverride);
+  assert.deepEqual(clip.patches[0].spatial_mask.file, baseFile, 'base mask file preserved');
+  assert.equal(inspector.maskKfFileBadgeEl.hidden, false);
+  assert.equal(inspector.maskKfFileBadgeEl.textContent, 'File override: uploaded_kf.png');
+  assert.equal(inspector.maskKfClearFileBtn.disabled, false);
+
+  // Opening mask editor on f30 loads the override file
+  inspector.openMaskEditor();
+  assert.equal(inspector._maskBaseImage?.src, '/view?filename=uploaded_kf.png');
+  inspector.closeMaskEditor({ restoreFocus: false });
+
+  // 4. Paint override on f10
+  inspector.selectMaskKeyframe(10);
+  inspector.maskKfPaintBtn.click();
+  assert.equal(inspector._maskOpen, true);
+  assert.equal(inspector._maskSaveTargetFrame, 10);
+  assert.equal(inspector._maskSaveOverlayBtn.textContent, 'Save mask (f10)');
+  await inspector.saveSpatialMask();
+  assert.deepEqual(clip.patches[0].spatial_mask.keyframes[0].file, paintedOverride);
+  assert.deepEqual(clip.patches[0].spatial_mask.file, baseFile, 'base mask file still preserved');
+  inspector.closeMaskEditor({ restoreFocus: false });
+
+  // Schema validates strictly against patch bounds
+  const validated = normalizeSpatialMask(clip.patches[0].spatial_mask, { id: 'p_kf', strict: true, inFrame: 10, outFrame: 40 });
+  assert.deepEqual(validated.keyframes[0].file, paintedOverride);
+  assert.deepEqual(validated.keyframes[1].file, uploadedOverride);
+
+  // 5. Clear override on f10 removes keyframes[0].file and returns to inherited base mask
+  inspector.maskKfClearFileBtn.click();
+  assert.equal('file' in clip.patches[0].spatial_mask.keyframes[0], false);
+  assert.equal(inspector.maskKfFileBadgeEl.hidden, true);
+  assert.equal(inspector.maskKfClearFileBtn.disabled, true);
+  assert.ok(stagePreviewSyncs > 0, 'Stage preview notified on keyframe mask edits');
+});
+
+test('Studio live Stage mask preview renders interpolated transforms, switches hold-forward files, caches images, guards stale loads, and hides outside range or during painting', async () => {
+  setupDomWithCanvas();
+  const origMatchMedia = globalThis.matchMedia;
+  const origMutationObserver = globalThis.MutationObserver;
+  const origResizeObserver = globalThis.ResizeObserver;
+  const origInnerWidth = globalThis.innerWidth;
+  const origInnerHeight = globalThis.innerHeight;
+  globalThis.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
+  globalThis.MutationObserver = class { observe() {} disconnect() {} };
+  globalThis.ResizeObserver = class { observe() {} disconnect() {} };
+  globalThis.innerWidth = 1280;
+  globalThis.innerHeight = 800;
+  const { Studio } = await import('../../web/h3c_studio.mjs');
+
+  const origImage = globalThis.Image;
+  const loadedUrls = [];
+  const pendingImages = [];
+  let deferImages = false;
+  globalThis.Image = class TrackedImage {
+    set src(v) {
+      this._src = v;
+      loadedUrls.push(v);
+      if (deferImages) {
+        pendingImages.push(this);
+      } else {
+        this.onload?.();
+      }
+    }
+    get src() { return this._src; }
+  };
+
+  try {
+    const baseFile = { filename: 'base.png', subfolder: 'h3_previews', type: 'output' };
+    const overrideFile = { filename: 'mid_override.png', subfolder: 'h3_previews', type: 'output' };
+    const patch = {
+      id: 'p1',
+      kind: 'ai_chunk',
+      in_frame: 10,
+      out_frame: 40,
+      prompt: 'Track',
+      audio_mode: 'keep_original',
+      bypass: false,
+      spatial_mask: {
+        file: baseFile,
+        feather_px: 8,
+        invert: false,
+        keyframes: [
+          { frame: 10, tx: 0, ty: 0, sx: 1, sy: 1, rot_deg: 0 },
+          { frame: 30, tx: 40, ty: -20, sx: 2, sy: 1.5, rot_deg: 20, file: overrideFile },
+        ],
+      },
+    };
+    const clip = { id: 'b1', frames: 60, patches: [patch] };
+    const state = { version: 1, prompt: '', boxes: [clip], settings: { width: 640, height: 360 } };
+
+    let playheadFrame = 5;
+    const editor = {
+      state,
+      status: {},
+      readOnly: [],
+      selected: 0,
+      get playheadFrame() { return playheadFrame; },
+      setPlayhead(f) { playheadFrame = f; this.onPlayheadChange?.(); },
+      box: () => clip,
+      host: {
+        viewUrl: (f) => `/view?filename=${f.filename}`,
+        timelineSize: () => [640, 360],
+        connected: () => true,
+        context: () => 39,
+        runningBox: () => null,
+      },
+      commit: () => {},
+      sync: () => {},
+    };
+
+    const studio = new Studio();
+    studio.root.hidden = false;
+    studio.host = { editor, viewUrl: editor.host.viewUrl, timelineSize: editor.host.timelineSize };
+    studio.inspectorTarget = { kind: 'patch', boxId: 'b1', patchId: 'p1' };
+    studio.view = 'take';
+    studio.patchInspector.show('b1', 'p1');
+
+    // Mount a stage video element so syncPlayhead works
+    const video = document.createElement('video');
+    video.videoWidth = 640;
+    video.videoHeight = 360;
+    video.dataset.view = 'take';
+    video.dataset.box = 'b1';
+    video.currentTime = 5 / 24;
+    studio.screen.append(video);
+
+    // Preview canvas is present and non-interactive (aria-hidden + pointer-events: none in CSS)
+    assert.ok(studio.stageMaskPreview);
+    assert.equal(studio.stageMaskPreview.getAttribute('aria-hidden'), 'true');
+    const styleEl = document.getElementById('h3cx-style');
+    assert.match(styleEl?.textContent ?? '', /\.h3cx-stage-mask-preview[^}]*pointer-events:\s*none/);
+
+    // 1. Outside patch range (frame 5 < 10) -> hidden
+    studio.syncPlayhead(video);
+    assert.equal(studio.stageMaskPreview.hidden, true);
+
+    // 2. Inside patch range at midpoint frame 20 -> visible with interpolated transform (tx=20, ty=-10, sx=1.5, sy=1.25, rot=10)
+    studio.stageMaskPreview._ops.length = 0;
+    video.currentTime = 20 / 24;
+    studio.syncPlayhead(video);
+    assert.equal(studio.stageMaskPreview.hidden, false);
+    assert.deepEqual(loadedUrls, ['/view?filename=base.png']);
+    const midOps = studio.stageMaskPreview._ops;
+    assert.ok(midOps.some(([op, x, y]) => op === 'translate' && Math.abs(x - 340) < 1e-6 && Math.abs(y - 170) < 1e-6));
+    assert.ok(midOps.some(([op, rad]) => op === 'rotate' && Math.abs(rad - (10 * Math.PI) / 180) < 1e-6));
+    assert.ok(midOps.some(([op, sx, sy]) => op === 'scale' && Math.abs(sx - 1.5) < 1e-6 && Math.abs(sy - 1.25) < 1e-6));
+
+    // 3. Scrubbing to frame 30 switches to hold-forward override file
+    video.currentTime = 30 / 24;
+    studio.syncPlayhead(video);
+    assert.equal(studio.stageMaskPreview.hidden, false);
+    assert.deepEqual(loadedUrls, ['/view?filename=base.png', '/view?filename=mid_override.png']);
+
+    // 4. Scrubbing back to frame 20 hits image cache (no new Image request)
+    video.currentTime = 20 / 24;
+    studio.syncPlayhead(video);
+    assert.equal(loadedUrls.length, 2, 'cached mask image reused without reloading');
+
+    // 5. Editing a numeric keyframe input updates Stage preview immediately without closing inspector
+    studio.stageMaskPreview._ops.length = 0;
+    studio.patchInspector.selectMaskKeyframe(10);
+    studio.patchInspector.maskKfTxInput.value = '10';
+    studio.patchInspector.maskKfTxInput.dispatchEvent({ type: 'change', target: studio.patchInspector.maskKfTxInput });
+    // At frame 20 (midpoint between tx=10 at f10 and tx=40 at f30) -> tx=25 -> cx+tx = 345
+    assert.ok(
+      studio.stageMaskPreview._ops.some(([op, x]) => op === 'translate' && Math.abs(x - 345) < 1e-6),
+      'numeric keyframe edit immediately updates Stage preview',
+    );
+
+    // 6. Opening interactive paint overlay hides Stage preview; closing restores it
+    studio.patchInspector.openMaskEditor();
+    assert.equal(studio.stageMaskPreview.hidden, true);
+    studio.patchInspector.closeMaskEditor({ restoreFocus: false });
+    assert.equal(studio.stageMaskPreview.hidden, false);
+
+    // 7. Past out_frame (frame 40) -> hidden
+    video.currentTime = 40 / 24;
+    studio.syncPlayhead(video);
+    assert.equal(studio.stageMaskPreview.hidden, true);
+
+    // 8. Request-ticket guard: stale async Image load does not overwrite newer state
+    studio._stageMaskImageCache.clear();
+    deferImages = true;
+    video.currentTime = 15 / 24;
+    studio.syncPlayhead(video);
+    assert.equal(pendingImages.length, 1);
+    const staleImg = pendingImages[0];
+    // Move outside patch range before stale image resolves
+    video.currentTime = 45 / 24;
+    studio.syncPlayhead(video);
+    assert.equal(studio.stageMaskPreview.hidden, true);
+    staleImg.onload?.();
+    assert.equal(studio.stageMaskPreview.hidden, true, 'stale async Image load must not unhide preview');
+  } finally {
+    globalThis.Image = origImage;
+    globalThis.matchMedia = origMatchMedia;
+    globalThis.MutationObserver = origMutationObserver;
+    globalThis.ResizeObserver = origResizeObserver;
+    globalThis.innerWidth = origInnerWidth;
+    globalThis.innerHeight = origInnerHeight;
+  }
 });
 
 
