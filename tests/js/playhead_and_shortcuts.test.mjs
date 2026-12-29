@@ -3096,6 +3096,36 @@ test('Grab Frame transport action: enables without In/Out range, supports access
     assert.equal(studio._resolveClipGrabTarget(), null, 'SequencePlayer on gap must not resolve clip target');
     studio.syncTransport();
     assert.equal(grabBtn.disabled, true, 'Grab frame disabled on SequencePlayer gap');
+
+    // SequencePlayer on a join bridge segment falls back to canvas capture instead of extracting base clip
+    studio.sequencePlayer = {
+      _gapOverlay: { hidden: true },
+      _segments: [{ kind: 'bridge', boxId: 'a' }],
+      _activeIndex: 0,
+      _activeSlot: () => video,
+    };
+    assert.equal(studio._resolveClipGrabTarget(), null, 'SequencePlayer on bridge segment must not resolve base clip target');
+    assert.equal(studio._activeCaptureVideo(), video, 'SequencePlayer on bridge segment exposes active video for canvas capture');
+    const beforeBridgeExtract = extractedPayloads.length;
+    const bridgeSeqRes = await studio.grabCurrentFrame({ mode: 'download' });
+    assert.equal(bridgeSeqRes.source, 'canvas', 'SequencePlayer bridge segment grabs via canvas');
+    assert.equal(extractedPayloads.length, beforeBridgeExtract, 'SequencePlayer bridge segment must not call extractPatchFrame');
+
+    // SequencePlayer on mismatched box segment falls back to canvas capture; matching box segment resolves clip target
+    studio.sequencePlayer = {
+      _gapOverlay: { hidden: true },
+      _segments: [{ kind: 'box', boxId: 'b' }],
+      _activeIndex: 0,
+      _activeSlot: () => video,
+    };
+    assert.equal(studio._resolveClipGrabTarget(), null, 'SequencePlayer on mismatched boxId must not resolve base clip target');
+    studio.sequencePlayer = {
+      _gapOverlay: { hidden: true },
+      _segments: [{ kind: 'box', boxId: 'a' }],
+      _activeIndex: 0,
+      _activeSlot: () => video,
+    };
+    assert.equal(studio._resolveClipGrabTarget()?.box?.id, 'a', 'SequencePlayer on matching box segment resolves clip target');
     studio._isSequenceMounted = origIsSeq;
     studio.sequencePlayer = origSeqPlayer;
 
@@ -3141,6 +3171,35 @@ test('Grab Frame transport action: enables without In/Out range, supports access
     assert.equal(studio._grabFrameBusy, false, 'busy flag resets cleanly on stale bail');
     studio.host = savedHost;
     studio.root.hidden = false;
+    studio.syncTransport();
+
+    // 8b) onProjectSwitched on the same host cancels in-flight grab and closes grabFrameMenu
+    studio.openGrabFrameMenu();
+    assert.equal(studio.grabFrameMenu.hidden, false);
+    let resolveSwitch;
+    nextExtractDeferred = new Promise((resolve) => { resolveSwitch = resolve; });
+    const picsBeforeSwitch = editor.state.pictures.length;
+    const switchGrab = studio.grabCurrentFrame({ mode: 'stills' });
+    assert.equal(studio._grabFrameBusy, true);
+    studio.onProjectSwitched();
+    assert.equal(studio.grabFrameMenu.hidden, true, 'onProjectSwitched must close grabFrameMenu');
+    assert.equal(studio._grabFrameBusy, false, 'onProjectSwitched resets busy flag');
+    resolveSwitch({ ok: true, file: { filename: 'switched.png', subfolder: 'h3_previews', type: 'output' } });
+    const switchResult = await switchGrab;
+    assert.equal(switchResult, null, 'in-flight grab must bail cleanly when onProjectSwitched fires on same host');
+    assert.equal(editor.state.pictures.length, picsBeforeSwitch, 'cancelled grab after project switch must not mutate new project state.pictures');
+
+    // 8c) Re-checking editor.readOnly after await prevents writing to state.pictures if timeline becomes read-only mid-grab
+    let resolveRo;
+    nextExtractDeferred = new Promise((resolve) => { resolveRo = resolve; });
+    const picsBeforeRo = editor.state.pictures.length;
+    const roGrab = studio.grabCurrentFrame({ mode: 'stills' });
+    Object.defineProperty(editor, 'readOnly', { value: ['future-feature'], configurable: true });
+    resolveRo({ ok: true, file: { filename: 'became_ro.png', subfolder: 'h3_previews', type: 'output' } });
+    const roResult = await roGrab;
+    assert.equal(roResult, null, 'grab must abort save when timeline becomes read-only mid-grab');
+    assert.equal(editor.state.pictures.length, picsBeforeRo, 'mid-grab read-only transition must not mutate state.pictures');
+    delete editor.readOnly;
 
     // 9) Shift+G keyboard shortcut triggers Download PNG, respecting input-focus and modal guards
     editor.playheadFrame = 15;
