@@ -985,17 +985,31 @@ class SmokeSpecsAndRequirementsIsolationTests(unittest.TestCase):
         self.assertTrue(specs)
         for sp in specs:
             spec = json.loads(sp.read_text(encoding="utf-8"))
-            report = smoke.validate_spec_weights(spec, manifest_path=MANIFEST_PATH, root=REPO_ROOT)
-            self.assertTrue(report["ok"], f"Smoke weight validation failed for {sp.name}")
+            report = smoke.validate_spec_weights(
+                spec, manifest_path=MANIFEST_PATH, root=REPO_ROOT, allow_unpublished=True
+            )
+            self.assertTrue(report["ok"], f"Smoke weight metadata validation failed for {sp.name}")
 
         for required_name in ("s1_antiburn03.json", "s1_phase2.json"):
             spec = json.loads((smoke_dir / required_name).read_text(encoding="utf-8"))
             refs = smoke.extract_weight_references(spec)
             self.assertIn("h3_antiburn_universal_v1.safetensors", refs)
-            report = smoke.validate_spec_weights(spec, manifest_path=MANIFEST_PATH, root=REPO_ROOT)
-            self.assertEqual(report["weights"][0]["recipe"], "configs/training/antiburn_universal_lora.yaml")
-            self.assertEqual(report["weights"][0]["external_status"], "unpublished")
-            self.assertFalse(report["weights"][0]["local_verified"])
+            # Default validation fails closed when unpublished external LoRA is absent locally
+            strict_report = smoke.validate_spec_weights(spec, manifest_path=MANIFEST_PATH, root=REPO_ROOT)
+            self.assertFalse(strict_report["ok"])
+            self.assertEqual(strict_report["weights"][0]["recipe"], "configs/training/antiburn_universal_lora.yaml")
+            self.assertEqual(strict_report["weights"][0]["external_status"], "unpublished")
+            self.assertFalse(strict_report["weights"][0]["local_verified"])
+            self.assertIn("--external-dir", strict_report["weights"][0]["remediation"])
+            self.assertIn("configs/training/antiburn_universal_lora.yaml", strict_report["weights"][0]["remediation"])
+
+            # Metadata-only opt-in allows unpublished external LoRA without local file
+            meta_report = smoke.validate_spec_weights(
+                spec, manifest_path=MANIFEST_PATH, root=REPO_ROOT, allow_unpublished=True
+            )
+            self.assertTrue(meta_report["ok"])
+            self.assertEqual(meta_report["weights"][0]["external_status"], "unpublished")
+            self.assertFalse(meta_report["weights"][0]["local_verified"])
 
         # Local external LoRA verification via validate_spec_weights
         with tempfile.TemporaryDirectory() as tmp:
