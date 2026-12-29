@@ -559,13 +559,18 @@ test('Studio keeps Story, Cast, and References tabs visible and shows inline set
   assert.equal(studio.castSocketBanner.hidden, false);
   assert.equal(studio.referencesSocketBanner.hidden, false);
 
-  // Opening ReferencePreparationPanel hides castSocketBanner so the Cast page never stacks duplicate callouts
+  // Opening ReferencePreparationPanel hides referencesSocketBanner while Prepare is active so References never stacks duplicate callouts
   prepRoot.open = true;
   prepRoot.dispatchEvent({ type: 'toggle', target: prepRoot });
-  assert.equal(studio.castSocketBanner.hidden, true, 'castSocketBanner hides while ReferencePreparationPanel is open');
+  assert.equal(studio.referencesSocketBanner.hidden, true, 'referencesSocketBanner hides while ReferencePreparationPanel is open on Prepare');
+  assert.equal(studio.castSocketBanner.hidden, false, 'castSocketBanner stays visible on Cast since ReferencePreparationPanel moved to References');
+  studio.setReferencesTab('pictures');
+  assert.equal(studio.referencesSocketBanner.hidden, false, 'referencesSocketBanner reappears when switching to Pictures sub-tab');
+  studio.setReferencesTab('prepare');
+  assert.equal(studio.referencesSocketBanner.hidden, true, 'referencesSocketBanner hides again when returning to Prepare with panel open');
   prepRoot.open = false;
   prepRoot.dispatchEvent({ type: 'toggle', target: prepRoot });
-  assert.equal(studio.castSocketBanner.hidden, false, 'castSocketBanner reappears when ReferencePreparationPanel closes');
+  assert.equal(studio.referencesSocketBanner.hidden, false, 'referencesSocketBanner reappears when ReferencePreparationPanel closes');
 
   const revealTextBtn = buttonNamed(studio.projectTextGeneratorBanner, OPTIONAL_SOCKET_COPY.text_generator.revealLabel);
   const revealStillBtn = buttonNamed(studio.referencesSocketBanner, OPTIONAL_SOCKET_COPY.still_image.revealLabel);

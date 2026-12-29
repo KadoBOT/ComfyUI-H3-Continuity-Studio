@@ -21,17 +21,17 @@ Until every clip is rendered, the Studio's **Full video** and **Download video**
 
 The Timeline also exposes `IMAGE` outputs `image_1`, `image_2`… that match the selected clip's final native `<Picture 1>`, `<Picture 2>` order, including uploaded pictures, replacements and accepted guides. They are useful for feeding a still generator or an upscaler.
 
-## The References pane
+## The Slots sidebar
 
-The Studio's left column lists every reference with its `@imageN` name.
+The Studio's left **Slots** sidebar lists every connected and uploaded reference with its `@imageN` name.
 
-[![The References pane](../assets/screens/references-panel.png){ align=right width=200 }](../assets/screens/references-panel.png)
+[![The Slots sidebar](../assets/screens/references-panel.png){ align=right width=200 }](../assets/screens/references-panel.png)
 
 - **Enabled** references are above **Disabled** ones. Use **Disable all** or **Enable all**.
 - Click a thumbnail to preview it. Each reference has an **Enabled** switch and **Replace**.
 - **Replace** swaps in any available reference of the same type, including disabled ones. Prompt mentions, frame assignments and Cast picture choices follow the swap, and the whole switch undoes and redoes.
 - **Clear all cached descriptions** forgets the writer's cached descriptions of your pictures.
-- Hide the pane with the top bar's **References** button when you want the full width.
+- Hide the sidebar with the top bar's **Slots** toggle when you want the full width.
 
 ## Pictures saved in the Timeline
 
@@ -39,7 +39,7 @@ Wired inputs need a Load Image node. For most work, upload pictures into the Tim
 
 [![The Pictures page](../assets/screens/pictures.png)](../assets/screens/pictures.png)
 
-1. Open **Pictures** (centre tabs) and press **+ Picture**. Pick one or more files.
+1. Open **References → Pictures** and press **+ Picture**. Pick one or more files.
 2. They take the next free slots from `@image17` up, after the node's 16 wired inputs, in file-name order, with no upper limit.
 3. Give each a **Title**. It replaces the file name everywhere, and the Story writer uses it as the reference's name.
 
