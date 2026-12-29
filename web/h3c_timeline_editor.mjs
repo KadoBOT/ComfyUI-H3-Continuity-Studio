@@ -2,7 +2,7 @@ import {decorateIcon,icon,setIconLabel} from './h3c_icons.mjs?v=e91c97b6efd3';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=eeb671e712ec';
 import {TrackEditor} from './h3c_track_editor.mjs?v=16fa8cf5f21d';
 import {Pins, SwitchSection} from './h3c_switch_section.mjs?v=04e3bb4043b7';
-import {SceneMapSection} from './h3c_scene_map_panel.mjs?v=1d3f5d98d899';
+import {SceneMapSection} from './h3c_scene_map_panel.mjs?v=e08acbab2c8b';
 import * as tracks from './h3c_tracks.mjs?v=4b50c85b60ed';
 // The H3 Timeline editor: a track of boxes, the selected box and the shared prompt.
 // Plain DOM without ComfyUI imports; the host object connects it to the node.
@@ -34,7 +34,7 @@ import { attachAccessibleSlider, formatFrameTime, formatTimecode, preserveHandle
 import { formatCastChanges } from './h3c_story_client.mjs?v=55d9da64a690';
 import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=77fbb327b39c';
 import { openBatchRenderDialog } from './h3c_batch_render.mjs?v=e0cfc0ce1f34';
-import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=072607b09187';
+import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=cbabae912b81';
 import { bindPointerDrag, isSnapBypass, resolveSnap, resolveSnapFrame } from './h3c_timeline_interactions.mjs?v=cf039971c218';
 import { markCommittedNumberInput } from './h3c_history.mjs?v=b15ea56fe9b4';
 import { formatTriggerWordsNotice } from './h3c_timeline_sockets.mjs?v=66def88fd31e';
@@ -52,7 +52,7 @@ import {
   extractClipAttributes,
   openPasteAttributesDialog,
   selectedBoxIndices,
-} from './h3c_bulk_inspector.mjs?v=6e779ecc287f';
+} from './h3c_bulk_inspector.mjs?v=4682c6f5c77b';
 
 export { MAX_TAKES, H3_MODE_LABELS, describeH3Mode };
 
@@ -501,7 +501,12 @@ const CSS = `
 .h3ct-lora-body { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 .h3ct-lora-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 6px 8px;
   border: 1px solid #343a46; border-radius: 6px; background: #14171d; min-width: 0; }
-.h3ct-lora-toggle { width: 15px; height: 15px; margin: 0; accent-color: var(--h3b-accent); cursor: pointer; flex: 0 0 auto; }
+.h3ct-lora-toggle { appearance: none; -webkit-appearance: none; box-sizing: border-box; width: var(--h3c-target-min, 24px); height: var(--h3c-target-min, 24px); min-width: var(--h3c-target-min, 24px); min-height: var(--h3c-target-min, 24px); margin: 0; padding: 0; border: 0; border-radius: 5px; background: transparent; display: inline-grid; place-items: center; cursor: pointer; flex: 0 0 auto; }
+.h3ct-lora-toggle::before { content: ""; width: 16px; height: 16px; box-sizing: border-box; border-radius: 4px; border: 1.5px solid #647084; background: #14171d; transition: background-color .12s ease, border-color .12s ease; }
+.h3ct-lora-toggle:hover:not(:disabled)::before { border-color: #8493ab; }
+.h3ct-lora-toggle:checked::before { border-color: var(--h3b-accent-line, #5283d6); background-color: var(--h3b-accent, #3d6bb8); background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.2 6.2 4.8 8.8 9.8 3.3' fill='none' stroke='%23ffffff' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E"); background-repeat: no-repeat; background-position: center; background-size: 12px 12px; }
+.h3ct-lora-toggle:focus-visible { outline: var(--h3c-focus-width, 2px) solid var(--h3c-focus-color, #8fbcff); outline-offset: var(--h3c-focus-offset, 1px); }
+.h3ct-lora-toggle:disabled { opacity: 0.45; cursor: default; }
 .h3ct-lora-select { flex: 1 1 160px; min-width: 120px; max-width: 100%; height: 28px; padding: 2px 6px;
   font: inherit; color: #e3e7ee; background: var(--comfy-input-bg, #101218);
   border: 1px solid var(--border-color, #3a414d); border-radius: 4px; }

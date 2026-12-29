@@ -79,7 +79,54 @@ const CSS = `
 .h3ct-bulk-field {
   display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: #dfe3ea;
 }
-.h3ct-bulk-field input[type="checkbox"] { margin: 0; accent-color: var(--h3b-accent); }
+.h3ct-bulk-field input[type="checkbox"],
+.h3cb-paste-item input[type="checkbox"],
+.h3ct-bulk-panel .h3ct-lora-toggle {
+  appearance: none; -webkit-appearance: none; box-sizing: border-box;
+  width: var(--h3c-target-min, 24px); height: var(--h3c-target-min, 24px);
+  min-width: var(--h3c-target-min, 24px); min-height: var(--h3c-target-min, 24px);
+  margin: 0; padding: 0; border: 0; border-radius: 5px; background: transparent;
+  display: inline-grid; place-items: center; flex: 0 0 auto; cursor: pointer;
+}
+.h3ct-bulk-field input[type="checkbox"]::before,
+.h3cb-paste-item input[type="checkbox"]::before,
+.h3ct-bulk-panel .h3ct-lora-toggle::before {
+  content: ""; width: 16px; height: 16px; box-sizing: border-box;
+  border-radius: 4px; border: 1.5px solid #647084; background: #14171d;
+  transition: background-color .12s ease, border-color .12s ease;
+}
+.h3ct-bulk-field input[type="checkbox"]:hover:not(:disabled)::before,
+.h3cb-paste-item input[type="checkbox"]:hover:not(:disabled)::before,
+.h3ct-bulk-panel .h3ct-lora-toggle:hover:not(:disabled)::before {
+  border-color: #8493ab;
+}
+.h3ct-bulk-field input[type="checkbox"]:checked::before,
+.h3cb-paste-item input[type="checkbox"]:checked::before,
+.h3ct-bulk-panel .h3ct-lora-toggle:checked::before {
+  border-color: var(--h3b-accent-line, #5283d6);
+  background-color: var(--h3b-accent, #3d6bb8);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.2 6.2 4.8 8.8 9.8 3.3' fill='none' stroke='%23ffffff' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat; background-position: center; background-size: 12px 12px;
+}
+.h3ct-bulk-field input[type="checkbox"]:indeterminate::before,
+.h3cb-paste-item input[type="checkbox"]:indeterminate::before,
+.h3ct-bulk-panel .h3ct-lora-toggle:indeterminate::before {
+  border-color: var(--h3b-accent-line, #5283d6);
+  background-color: var(--h3b-accent, #3d6bb8);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 6h7' fill='none' stroke='%23ffffff' stroke-width='1.8' stroke-linecap='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat; background-position: center; background-size: 12px 12px;
+}
+.h3ct-bulk-field input[type="checkbox"]:focus-visible,
+.h3cb-paste-item input[type="checkbox"]:focus-visible,
+.h3ct-bulk-panel .h3ct-lora-toggle:focus-visible {
+  outline: var(--h3c-focus-width, 2px) solid var(--h3c-focus-color, #8fbcff);
+  outline-offset: var(--h3c-focus-offset, 1px);
+}
+.h3ct-bulk-field input[type="checkbox"]:disabled,
+.h3cb-paste-item input[type="checkbox"]:disabled,
+.h3ct-bulk-panel .h3ct-lora-toggle:disabled {
+  opacity: 0.45; cursor: default;
+}
 .h3ct-bulk-hint { margin: 0; font-size: 11px; color: #9aa4b4; line-height: 1.35; }
 .h3ct-bulk-hint[hidden] { display: none !important; }
 .h3ct-bulk-lora-list { display: flex; flex-direction: column; gap: 6px; }
@@ -120,10 +167,13 @@ const CSS = `
   padding: 8px 16px; border-bottom: 1px solid #2c313c; background: #1a1c22; font-size: 12px;
 }
 .h3cb-paste-link {
-  padding: 0; border: 0; background: transparent; color: #8fbcff;
+  display: inline-flex; align-items: center; justify-content: center;
+  min-width: var(--h3c-target-min, 24px); min-height: var(--h3c-target-min, 24px);
+  padding: 0 4px; border: 0; border-radius: 4px; background: transparent; color: #8fbcff;
   font: 500 12px/1.3 system-ui, sans-serif; cursor: pointer;
 }
 .h3cb-paste-link:hover { text-decoration: underline; }
+.h3cb-paste-link:focus-visible { outline: var(--h3c-focus-width, 2px) solid var(--h3c-focus-color, #8fbcff); outline-offset: var(--h3c-focus-offset, 1px); }
 .h3cb-paste-body {
   flex: 1 1 auto; min-height: 0; overflow-y: auto;
   display: flex; flex-direction: column; gap: 6px; padding: 12px 16px;
@@ -132,7 +182,7 @@ const CSS = `
   display: flex; align-items: flex-start; gap: 8px; padding: 8px 10px;
   border: 1px solid #2c313c; border-radius: 6px; background: #15171c; cursor: pointer;
 }
-.h3cb-paste-item input[type="checkbox"] { margin: 3px 0 0; accent-color: var(--h3b-accent); flex: 0 0 auto; }
+.h3cb-paste-item input[type="checkbox"] { margin: 0; }
 .h3cb-paste-item-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
 .h3cb-paste-item-label { font-size: 13px; font-weight: 600; color: #dfe3ea; }
 .h3cb-paste-item-preview { font-size: 12px; color: #aab1bd; }
