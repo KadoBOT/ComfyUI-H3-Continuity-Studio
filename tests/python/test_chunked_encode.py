@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import atexit
 import contextlib
 import json
 import math
@@ -73,6 +74,7 @@ def _bootstrap_comfy_or_stubs():
     if "folder_paths" not in sys.modules:
         fp = types.ModuleType("folder_paths")
         fp._output_dir = tempfile.mkdtemp(prefix="h3c-chunked-encode-stub-")
+        atexit.register(shutil.rmtree, fp._output_dir, True)
         fp.get_output_directory = lambda: fp._output_dir
         fp.get_input_directory = lambda: fp._output_dir
         fp.get_temp_directory = lambda: fp._output_dir
@@ -322,12 +324,8 @@ class _FiniteRFAudioVAE:
 class ChunkedEncodeTests(unittest.TestCase):
     def setUp(self):
         self.root = tempfile.mkdtemp(prefix="h3c-chunked-encode-")
-        _MM._interrupted = False
-        _MM._free_memory = 16 * 1024**3
 
     def tearDown(self):
-        _MM._interrupted = False
-        _MM._free_memory = 16 * 1024**3
         shutil.rmtree(self.root, ignore_errors=True)
 
     def test_variant_detection_and_chunk_plan_token_invariants(self):
@@ -514,75 +512,86 @@ class ChunkedEncodeTests(unittest.TestCase):
         mp4 = os.path.join(self.root, "cancel_90f.mp4")
         _write_test_mp4(mp4, 64, 48, frames=90, fps=24)
 
-        # 1. Cancel during PyAV frame decoding (triggers at 16-frame interval)
-        decode_checks = {"n": 0}
+        interrupted = [False]
 
-        def _cancel_during_decode():
-            decode_checks["n"] += 1
-            if decode_checks["n"] >= 3:
-                _MM._interrupted = True
-            check_interrupted()
+        def _fake_throw_if_interrupted():
+            if interrupted[0]:
+                raise _MM.InterruptProcessingException("Processing interrupted")
 
-        vae = _GenericVideoVAE()
-        with self.assertRaises(_MM.InterruptProcessingException):
-            chunked_encode.encode_video_file(
-                mp4,
-                start_frame=0,
-                frame_count=90,
-                grid_frames=90,
-                width=64,
-                height=48,
-                vae=vae,
-                max_chunk_frames=90,
-                check_cancel=_cancel_during_decode,
-            )
-        self.assertEqual(len(vae.encode_calls), 0)
-        _MM._interrupted = False
+        with mock.patch.object(
+            _MM,
+            "throw_exception_if_processing_interrupted",
+            side_effect=_fake_throw_if_interrupted,
+        ):
+            # 1. Cancel during PyAV frame decoding (triggers at 16-frame interval)
+            decode_checks = {"n": 0}
 
-        # 2. Cancel between video VAE chunks
-        class _CancelAfterFirstChunkVAE(_GenericVideoVAE):
-            def encode(self, frames: torch.Tensor) -> torch.Tensor:
-                out = super().encode(frames)
-                _MM._interrupted = True
-                return out
+            def _cancel_during_decode():
+                decode_checks["n"] += 1
+                if decode_checks["n"] >= 3:
+                    interrupted[0] = True
+                check_interrupted()
 
-        vae_cancel = _CancelAfterFirstChunkVAE()
-        with self.assertRaises(_MM.InterruptProcessingException):
-            chunked_encode.encode_video_file(
-                mp4,
-                start_frame=0,
-                frame_count=90,
-                grid_frames=90,
-                width=64,
-                height=48,
-                vae=vae_cancel,
-                max_chunk_frames=39,
-                check_cancel=check_interrupted,
-            )
-        self.assertEqual(len(vae_cancel.encode_calls), 1)
-        _MM._interrupted = False
+            vae = _GenericVideoVAE()
+            with self.assertRaises(_MM.InterruptProcessingException):
+                chunked_encode.encode_video_file(
+                    mp4,
+                    start_frame=0,
+                    frame_count=90,
+                    grid_frames=90,
+                    width=64,
+                    height=48,
+                    vae=vae,
+                    max_chunk_frames=90,
+                    check_cancel=_cancel_during_decode,
+                )
+            self.assertEqual(len(vae.encode_calls), 0)
+            interrupted[0] = False
 
-        # 3. Cancel between audio VAE chunks
-        class _CancelAfterFirstAudioChunkVAE(_FiniteRFAudioVAE):
-            def encode(self, wave_blc: torch.Tensor) -> torch.Tensor:
-                out = super().encode(wave_blc)
-                _MM._interrupted = True
-                return out
+            # 2. Cancel between video VAE chunks
+            class _CancelAfterFirstChunkVAE(_GenericVideoVAE):
+                def encode(self, frames: torch.Tensor) -> torch.Tensor:
+                    out = super().encode(frames)
+                    interrupted[0] = True
+                    return out
 
-        audio_cancel = _CancelAfterFirstAudioChunkVAE()
-        wave = torch.zeros((2, timing.sample_at_frame(209, 32000)), dtype=torch.float32)
-        with self.assertRaises(_MM.InterruptProcessingException):
-            chunked_encode.encode_audio_chunked(
-                audio_cancel,
-                wave,
-                32000,
-                209,
-                core_ticks=128,
-                halo_ticks=40,
-                check_cancel=check_interrupted,
-            )
-        self.assertEqual(len(audio_cancel.encode_calls), 1)
-        _MM._interrupted = False
+            vae_cancel = _CancelAfterFirstChunkVAE()
+            with self.assertRaises(_MM.InterruptProcessingException):
+                chunked_encode.encode_video_file(
+                    mp4,
+                    start_frame=0,
+                    frame_count=90,
+                    grid_frames=90,
+                    width=64,
+                    height=48,
+                    vae=vae_cancel,
+                    max_chunk_frames=39,
+                    check_cancel=check_interrupted,
+                )
+            self.assertEqual(len(vae_cancel.encode_calls), 1)
+            interrupted[0] = False
+
+            # 3. Cancel between audio VAE chunks
+            class _CancelAfterFirstAudioChunkVAE(_FiniteRFAudioVAE):
+                def encode(self, wave_blc: torch.Tensor) -> torch.Tensor:
+                    out = super().encode(wave_blc)
+                    interrupted[0] = True
+                    return out
+
+            audio_cancel = _CancelAfterFirstAudioChunkVAE()
+            wave = torch.zeros((2, timing.sample_at_frame(209, 32000)), dtype=torch.float32)
+            with self.assertRaises(_MM.InterruptProcessingException):
+                chunked_encode.encode_audio_chunked(
+                    audio_cancel,
+                    wave,
+                    32000,
+                    209,
+                    core_ticks=128,
+                    halo_ticks=40,
+                    check_cancel=check_interrupted,
+                )
+            self.assertEqual(len(audio_cancel.encode_calls), 1)
+            interrupted[0] = False
 
     def test_build_gpu_flatten_plan_enforces_991_frame_cap(self):
         self.assertEqual(flatten.MAX_GPU_FLATTEN_FRAMES, rules.LONG_MAX_FRAMES)
