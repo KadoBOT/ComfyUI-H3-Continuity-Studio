@@ -351,6 +351,7 @@ def probe_capabilities(*, force: bool = False) -> dict[str, Any]:
         })
 
     from .nle_interchange import INTERCHANGE_FORMATS
+    from .subtitles import SUBTITLE_FORMATS, SUBTITLE_SOURCES, pillow_available
 
     result = {
         "pyav_version": getattr(av, "__version__", ""),
@@ -365,6 +366,9 @@ def probe_capabilities(*, force: bool = False) -> dict[str, Any]:
             {"id": "flac", "label": "FLAC (lossless)", "extension": ".flac", "available": audio_formats["flac"]["available"]},
         ],
         "interchange_formats": [copy.deepcopy(spec) for spec in INTERCHANGE_FORMATS.values()],
+        "subtitle_formats": [copy.deepcopy(spec) for spec in SUBTITLE_FORMATS.values()],
+        "subtitle_sources": list(SUBTITLE_SOURCES),
+        "caption_burn_in": pillow_available(),
     }
     with _CAPABILITIES_LOCK:
         _CAPABILITIES_CACHE = result
@@ -511,6 +515,13 @@ def resolve_delivery_spec(
     if stem_format not in STEM_FORMATS:
         raise ValueError(f"Unknown stem_format {stem_format!r}; choose one of {', '.join(STEM_FORMATS)}.")
 
+    from . import subtitles as _subtitles
+    export_subtitles = bool(raw.get("export_subtitles", False))
+    subtitle_format = _subtitles.normalize_sidecar_format(raw.get("subtitle_format"))
+    subtitle_source = _subtitles.normalize_source(raw.get("subtitle_source"))
+    subtitle_include_speakers = bool(raw.get("subtitle_include_speakers", False))
+    burn_in_captions = bool(raw.get("burn_in_captions", False))
+
     clip_in = raw.get("audio_clip_protection")
     if clip_in is None:
         audio_clip_protection = True
@@ -599,6 +610,10 @@ def resolve_delivery_spec(
             stem_encoder = "pcm_s24le" if stem_format == "wav" else "flac"
             if not caps["audio_formats"][stem_encoder]["available"]:
                 raise ValueError(f"Stem audio encoder {stem_encoder!r} is unavailable in this PyAV build.")
+        if burn_in_captions and not caps.get("caption_burn_in", False):
+            raise ValueError(
+                "Caption burn-in requires Pillow (PIL), which is unavailable in this Python environment."
+            )
 
     is_default_mp4 = (
         profile_id in (None, "h264_mp4")
@@ -615,6 +630,8 @@ def resolve_delivery_spec(
         and loudness_preset == "off"
         and loudness_target_lufs is None
         and not export_stems
+        and not export_subtitles
+        and not burn_in_captions
         and not has_range
     )
 
@@ -636,6 +653,11 @@ def resolve_delivery_spec(
         "loudness_target_lufs": loudness_target_lufs,
         "export_stems": export_stems,
         "stem_format": stem_format,
+        "export_subtitles": export_subtitles,
+        "subtitle_format": subtitle_format,
+        "subtitle_source": subtitle_source,
+        "subtitle_include_speakers": subtitle_include_speakers,
+        "burn_in_captions": burn_in_captions,
         "in_frame": in_frame,
         "out_frame": out_frame,
         "is_default_mp4": is_default_mp4,
@@ -663,6 +685,14 @@ def delivery_fingerprint_key(spec: dict[str, Any] | None) -> dict[str, Any] | No
     if spec.get("loudness_target_lufs") is not None:
         key["loudness_preset"] = spec.get("loudness_preset", "custom")
         key["loudness_target_lufs"] = spec.get("loudness_target_lufs")
+    if spec.get("export_subtitles") or spec.get("burn_in_captions"):
+        key["export_subtitles"] = bool(spec.get("export_subtitles", False))
+        key["subtitle_format"] = spec.get("subtitle_format", "srt") if spec.get("export_subtitles") else None
+        key["burn_in_captions"] = bool(spec.get("burn_in_captions", False))
+        key["subtitle_source"] = spec.get("subtitle_source", "both")
+        key["subtitle_include_speakers"] = bool(spec.get("subtitle_include_speakers", False))
+        if spec.get("subtitle_digest"):
+            key["subtitle_digest"] = spec["subtitle_digest"]
     if spec.get("in_frame") is not None or spec.get("out_frame") is not None:
         key["in_frame"] = spec.get("in_frame")
         key["out_frame"] = spec.get("out_frame")

@@ -286,7 +286,8 @@
       "tools": [
         "h3_timeline_build_video",
         "h3_export_stems",
-        "h3_export_interchange"
+        "h3_export_interchange",
+        "h3_export_subtitles"
       ]
     },
     "POST /h3c/api/v1/projects/{project_id}/jobs": {
@@ -693,6 +694,12 @@
       "status": "mcp_covered",
       "tools": [
         "h3_export_stems"
+      ]
+    },
+    "POST /h3c/timeline/export/subtitles": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_export_subtitles"
       ]
     },
     "POST /h3c/timeline/takes/delete": {
@@ -1160,7 +1167,8 @@
       "tools": [
         "h3_timeline_build_video",
         "h3_export_stems",
-        "h3_export_interchange"
+        "h3_export_interchange",
+        "h3_export_subtitles"
       ],
       "source": "docs/TIMELINE-FULL-VIDEO.md"
     },

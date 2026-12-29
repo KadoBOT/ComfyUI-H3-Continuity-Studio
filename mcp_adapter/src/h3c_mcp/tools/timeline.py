@@ -2367,10 +2367,15 @@ class TimelineTools(ToolGroup):
         loudness_target_lufs: Annotated[float | None, Field(ge=-36.0, le=-5.0)] = None,
         export_stems: bool = False,
         stem_format: Literal['wav', 'flac'] = 'wav',
+        export_subtitles: bool = False,
+        subtitle_format: Literal['srt', 'vtt', 'both'] = 'srt',
+        subtitle_source: Literal['dialogue', 'timed_text', 'both'] = 'both',
+        subtitle_include_speakers: bool = False,
+        burn_in_captions: bool = False,
         in_frame: StrictInt | None = None,
         out_frame: StrictInt | None = None,
     ) -> dict[str, Any]:
-        """Trigger on-demand build of a timeline's draft preview, blended master MP4, or custom mezzanine delivery video (H.264, HEVC, ProRes 422/HQ, DNxHR, FFV1) with optional In/Out range bounds, audio bus routing, LUFS loudness normalization, and lossless stems."""
+        """Trigger on-demand build of a timeline's draft preview, blended master MP4, or custom mezzanine delivery video (H.264, HEVC, ProRes 422/HQ, DNxHR, FFV1) with optional In/Out range bounds, audio bus routing, LUFS loudness normalization, lossless stems, subtitle sidecars (SRT/VTT), and open caption burn-in."""
         extra: dict[str, Any] = {'quality': quality}
         for key, value in (
             ('profile', profile),
@@ -2393,6 +2398,14 @@ class TimelineTools(ToolGroup):
         if export_stems:
             extra['export_stems'] = True
             extra['stem_format'] = stem_format
+        if export_subtitles:
+            extra['export_subtitles'] = True
+            extra['subtitle_format'] = subtitle_format
+        if burn_in_captions:
+            extra['burn_in_captions'] = True
+        if export_subtitles or burn_in_captions:
+            extra['subtitle_source'] = subtitle_source
+            extra['subtitle_include_speakers'] = subtitle_include_speakers
         if target.kind == 'managed':
             return self.post(
                 managed_project_path(target, '/export'),
@@ -2401,6 +2414,43 @@ class TimelineTools(ToolGroup):
             )
         _, body = self.ctx.domain(target, expected_revision, extra)
         return self.post('/h3c/timeline/video/build', body, timeout=self.client.long_timeout)
+
+    @studio_tool(
+        'h3_export_subtitles',
+        read_only=False,
+        destructive=False,
+        idempotent=True,
+        open_world=False,
+        routes=('POST /h3c/timeline/export/subtitles', 'POST /h3c/api/v1/projects/{project_id}/export'),
+    )
+    def h3_export_subtitles(
+        self,
+        target: Target,
+        expected_revision: dict[str, StrictInt],
+        format: Literal['srt', 'vtt'] = 'srt',
+        source: Literal['dialogue', 'timed_text', 'both'] = 'both',
+        include_speakers: bool = False,
+        in_frame: StrictInt | None = None,
+        out_frame: StrictInt | None = None,
+    ) -> dict[str, Any]:
+        """Export sequence-aligned UTF-8 SRT or WebVTT sidecar subtitles from bound dialogue cues and/or enabled timed text without re-encoding video."""
+        extra: dict[str, Any] = {
+            'format': format,
+            'source': source,
+            'include_speakers': include_speakers,
+        }
+        if in_frame is not None:
+            extra['in_frame'] = in_frame
+        if out_frame is not None:
+            extra['out_frame'] = out_frame
+        if target.kind == 'managed':
+            return self.post(
+                managed_project_path(target, '/export'),
+                {'kind': 'subtitles', 'expected_revision': managed_revision(expected_revision), **extra},
+                timeout=self.client.long_timeout,
+            )
+        _, body = self.ctx.domain(target, expected_revision, extra)
+        return self.post('/h3c/timeline/export/subtitles', body, timeout=self.client.long_timeout)
 
     @studio_tool(
         'h3_export_stems',

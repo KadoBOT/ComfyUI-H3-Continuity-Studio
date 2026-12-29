@@ -17,6 +17,7 @@ from .timing import FPS
 _LOCK = threading.RLock()
 _JOBS = {}
 _TRACK_STEM_RE = re.compile(r'_tracks_[0-9a-f]{8}_stem_')
+_TRACK_SUBTITLE_RE = re.compile(r'_tracks_[0-9a-f]{8}\.(?:srt|vtt)$')
 
 
 def _trim_offset(parsed, entries, box_id, box_idx_by_id=None):
@@ -384,7 +385,12 @@ def fingerprint(folder, parsed, manifest, mode, crf=16, quality='master', *, act
     ct_fp = cut_transitions.fingerprint_payload(getattr(parsed, 'cut_transitions', None))
     if ct_fp:
         payload['cut_transitions'] = ct_fp
-    dkey = media.delivery_fingerprint_key(delivery)
+    from . import subtitles as _subtitles
+    effective_delivery = (
+        _subtitles.attach_subtitle_digest(delivery, parsed, active_bridges=active_bridges)
+        if delivery else delivery
+    )
+    dkey = media.delivery_fingerprint_key(effective_delivery)
     if dkey is not None:
         payload['delivery'] = dkey
     return rules._digest(payload)
@@ -657,10 +663,13 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
     """Write a CPU-composed movie, return its record and a user-facing note. Does not mutate the manifest."""
     if check_cancel is not None:
         check_cancel()
+    from . import subtitles as _subtitles
     spec = delivery or media.resolve_delivery_spec(None, default_crf=crf, check_available=False)
+    spec = _subtitles.attach_subtitle_digest(spec, parsed, active_bridges=active_bridges)
     effective_crf = spec['crf'] if spec.get('crf') is not None else crf
     key = fingerprint(folder, parsed, manifest, mode, effective_crf, quality=quality,
                       active_bridges=active_bridges, delivery=spec)
+    caption_renderer = _subtitles.make_burn_in_renderer(parsed, spec, active_bridges=active_bridges)
     view, entries, rows, loop_trim, note = _prepare_rows(
         folder, name, parsed, manifest, crf, mode=mode, active_bridges=active_bridges, delivery=spec
     )
@@ -792,6 +801,7 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
     target_audio_fmt = spec.get('audio_format', 'aac')
     black_rgb = np.zeros((height, width, 3), dtype=np.float32)
     encoded_frames = 0
+    out_rate_float = float(out_rate)
     try:
         with av.open(temporary, mode='w') as container:
             video = media._add_video_stream(container, out_rate, width, height, effective_crf, target_space, target_codec,
@@ -800,6 +810,13 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
             audio = (media._add_audio_stream(container, *sound, audio_format=target_audio_fmt,
                                              audio_bitrate=spec.get('audio_bitrate'))
                      if sound is not None else None)
+
+            def _emit_rgb(rgb_arr):
+                nonlocal encoded_frames
+                if caption_renderer is not None:
+                    rgb_arr = caption_renderer.apply(rgb_arr, encoded_frames / out_rate_float)
+                container.mux(video.encode(media._rgb_to_frame(rgb_arr, video, target_space, hdr)))
+                encoded_frames += 1
             decay_box_id = None
             incoming_gain, decay_pos = 1.0, 0
             pending_cut = None  # (cut_tr, left, right, a_tail, a_post_handles, a_edge)
@@ -872,8 +889,7 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
                                 blended = cut_transitions.blend_frame(
                                     a_rgb, b_ref, tr_type, prog, tr_dir, space=target_space
                                 )
-                                container.mux(video.encode(media._rgb_to_frame(blended, video, target_space, hdr)))
-                                encoded_frames += 1
+                                _emit_rgb(blended)
                             active_cut = (cut_tr, cut_left, cut_right, [], a_post_handles, a_edge)
                         if pos < cut_right:
                             a_ref = a_post_handles[pos] if pos < len(a_post_handles) else a_edge
@@ -887,16 +903,14 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
                     if tail_keep > 0 and pos >= tail_start:
                         tail_buf.append(rgb.copy())
                     else:
-                        container.mux(video.encode(media._rgb_to_frame(rgb, video, target_space, hdr)))
-                        encoded_frames += 1
+                        _emit_rgb(rgb)
                     if has_next_cut and pos == out_count - 1:
                         last_rgb = rgb.copy()
                 if active_cut is not None and active_cut[3]:
                     for a_idx, a_rgb in enumerate(active_cut[3]):
                         if check_cancel is not None and (a_idx % media._CANCEL_CHECK_INTERVAL == 0):
                             check_cancel()
-                        container.mux(video.encode(media._rgb_to_frame(a_rgb, video, target_space, hdr)))
-                        encoded_frames += 1
+                        _emit_rgb(a_rgb)
                 if has_next_cut:
                     a_post_handles = (
                         [next(streams[curr_id]) for _ in range(next_cut_span[1])]
@@ -912,21 +926,28 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
                     for b_idx, rgb in enumerate(blended):
                         if check_cancel is not None and (b_idx % media._CANCEL_CHECK_INTERVAL == 0):
                             check_cancel()
-                        container.mux(video.encode(media._rgb_to_frame(rgb, video, target_space, hdr)))
-                        encoded_frames += 1
+                        _emit_rgb(rgb)
                     if applied:
                         incoming_gain, decay_pos = gain_delta, 0
                         decay_box_id = next_row['sources'][0]['id']
             if pending_cut is not None and pending_cut[3]:
                 for a_rgb in pending_cut[3]:
-                    container.mux(video.encode(media._rgb_to_frame(a_rgb, video, target_space, hdr)))
-                    encoded_frames += 1
+                    _emit_rgb(a_rgb)
             container.mux(video.encode(None))
             if audio is not None: media._mux_audio(container,audio,*sound,audio_format=target_audio_fmt)
         os.replace(temporary,path)
     finally:
         for stream in streams.values(): stream.close()
         if os.path.exists(temporary): os.remove(temporary)
+    subtitles_out = []
+    if spec.get('export_subtitles'):
+        subtitles_out = _subtitles.export_delivery_subtitles(
+            folder,
+            f'{name}_tracks_{key[:8]}',
+            parsed,
+            spec,
+            active_bridges=active_bridges,
+        )
     from . import export_seams
     seam_boundaries = export_seams.boundaries_from_track_rows(
         rows,
@@ -971,6 +992,8 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
         record['loudness'] = dict(loudness_report)
     if stems:
         record['stems'] = [{k: v for k, v in s.items() if k != 'path'} for s in stems]
+    if subtitles_out:
+        record['subtitles'] = [{k: v for k, v in s.items() if k != 'path'} for s in subtitles_out]
     return record, note
 
 
@@ -1043,6 +1066,7 @@ def ensure(folder, name, parsed, manifest, crf, mode='full', make=True, quality=
                     from .nodes import sequence_lock
                     discard_file = None
                     discard_stems = []
+                    discard_subtitles = []
                     with sequence_lock(folder):
                         latest = store.load_manifest(folder)
                         if fingerprint(folder, parsed, latest, mode, effective_crf, quality=quality,
@@ -1059,10 +1083,16 @@ def ensure(folder, name, parsed, manifest, crf, mode='full', make=True, quality=
                             if master_current:
                                 discard_file = os.path.join(folder, record['file'])
                                 kept_stems = _kept_stem_files(latest)
+                                kept_subtitles = _kept_subtitle_files(latest)
                                 discard_stems = [
                                     os.path.join(folder, s['file'])
                                     for s in (record.get('stems') or ())
                                     if isinstance(s, dict) and s.get('file') and s['file'] not in kept_stems
+                                ]
+                                discard_subtitles = [
+                                    os.path.join(folder, s['file'])
+                                    for s in (record.get('subtitles') or ())
+                                    if isinstance(s, dict) and s.get('file') and s['file'] not in kept_subtitles
                                 ]
                             else:
                                 latest[record_key] = record
@@ -1073,17 +1103,23 @@ def ensure(folder, name, parsed, manifest, crf, mode='full', make=True, quality=
                         else:
                             discard_file = os.path.join(folder, record['file'])
                             kept_stems = _kept_stem_files(latest)
+                            kept_subtitles = _kept_subtitle_files(latest)
                             discard_stems = [
                                 os.path.join(folder, s['file'])
                                 for s in (record.get('stems') or ())
                                 if isinstance(s, dict) and s.get('file') and s['file'] not in kept_stems
+                            ]
+                            discard_subtitles = [
+                                os.path.join(folder, s['file'])
+                                for s in (record.get('subtitles') or ())
+                                if isinstance(s, dict) and s.get('file') and s['file'] not in kept_subtitles
                             ]
                     if discard_file:
                         try:
                             os.remove(discard_file)
                         except OSError:
                             pass
-                    for stem_path in discard_stems:
+                    for stem_path in (*discard_stems, *discard_subtitles):
                         try:
                             os.remove(stem_path)
                         except OSError:
@@ -1118,12 +1154,23 @@ def _kept_stem_files(manifest):
     return kept
 
 
+def _kept_subtitle_files(manifest):
+    kept = set()
+    for record in (manifest or {}).values():
+        if isinstance(record, dict):
+            for item in record.get('subtitles') or ():
+                if isinstance(item, dict) and item.get('file'):
+                    kept.add(item['file'])
+    return kept
+
+
 def discard_superseded(folder, manifest):
     """Outputs are named by content, so every edit writes a new file; only the recorded ones are kept. A file a
     player still holds (Windows) stays until a later edit."""
     kept = {record['file'] for key, record in manifest.items()
             if key.startswith('track_') and isinstance(record, dict) and record.get('file')}
     kept.update(_kept_stem_files(manifest))
+    kept.update(_kept_subtitle_files(manifest))
     try:
         entries = os.listdir(folder)
     except OSError:
@@ -1131,7 +1178,8 @@ def discard_superseded(folder, manifest):
     for file in entries:
         is_video = file.startswith('tracks@') and file.endswith(('.mp4', '.mov', '.mkv'))
         is_stem = file.endswith(('.wav', '.flac')) and bool(_TRACK_STEM_RE.search(file))
-        if (is_video or is_stem) and file not in kept:
+        is_subtitle = bool(_TRACK_SUBTITLE_RE.search(file))
+        if (is_video or is_stem or is_subtitle) and file not in kept:
             try:
                 os.remove(os.path.join(folder, file))
             except OSError:
