@@ -733,6 +733,144 @@ test('TimelineEditor gates FrameImages.open by activeTab, activates lazily, avoi
   assert.equal(editor.boxRenderButton.disabled, false);
 });
 
+test('Studio playlist memoization avoids redundant builds across repeated refreshPlayer ticks and invalidates on TimelineEditor commit/status', async () => {
+  const {Studio} = await import('../../web/h3c_studio.mjs');
+  const {idleWatch} = await import('../../web/h3c_render_watch.mjs');
+
+  const clipCount = 100;
+  const boxes = [];
+  const statusBoxes = [];
+  for (let i = 0; i < clipCount; i++) {
+    const id = `b${i + 1}`;
+    boxes.push({id, frames: 72, exact: true, cut: i === 0});
+    statusBoxes.push({id, status: 'done', video: {file: {filename: `${id}.mp4`}, frames: 72, fps: 24}});
+  }
+  const audio_clips = [];
+  for (let t = 0; t < 30; t++) {
+    const by_box = {};
+    for (let i = 0; i < clipCount; i++) by_box[`b${i + 1}`] = {offset: 0, duration: 2.5, source_start: 0};
+    audio_clips.push({
+      slot: `audio${t + 1}`,
+      file: {filename: `track_${t + 1}.wav`},
+      start: 0,
+      source_start: 0,
+      duration: clipCount * 3,
+      source_duration: clipCount * 3,
+      in_full_video: true,
+      box_windows: {by_box},
+    });
+  }
+
+  let storedText = JSON.stringify({version: 1, boxes, audio_clips});
+  const editor = new TimelineEditor({
+    read: () => storedText,
+    write: (text) => { storedText = text; },
+    context: () => 39,
+    connected: () => ({images: [], audios: [], videos: [], video_audios: []}),
+    queue: () => {},
+    viewUrl: (f) => `/view/${f.filename}`,
+    changed: () => {},
+    refresh: () => Promise.resolve(),
+  });
+  assert.equal(editor.editRevision, 0, 'TimelineEditor initializes numeric editRevision');
+
+  const status1 = {
+    ok: true,
+    full_video: null,
+    boxes: statusBoxes,
+    video_export: {mode: 'full', can_build: true, boxes: clipCount, total: clipCount, ready: false, quality: null, master_ready: false, needs_master: true, building: false},
+  };
+  editor.setStatus(status1);
+
+  const studio = Object.create(Studio.prototype);
+  for (const name of [
+    'screen', 'badge', 'hint', 'fullButton', 'exportMasterButton', 'continuousExportButton',
+    'takeButton', 'switchButton', 'fullLinks', 'takeLinks', 'takeOpen', 'takeDownload',
+    'pinButton', 'pinMenu', 'pinNote', 'soundtrackNote', 'exportStatus', 'exportProgress', 'exportMessage',
+  ]) {
+    studio[name] = document.createElement('div');
+  }
+  studio.mobileMedia = {matches: false};
+  studio.root = {hidden: false};
+  studio.view = 'take';
+  studio.sequencePlayer = null;
+  studio.pendingFullPlay = false;
+  studio.pendingRegion = null;
+  studio.syncTransport = () => {};
+  studio.syncVideoLoop = () => {};
+  studio.syncStarterCta = () => {};
+  studio.showVideo = () => {};
+  studio.host = {editor, runningBox: () => null, viewUrl: (f) => `/view/${f.filename}`};
+
+  // Warm up and verify hasSequencePlayable is fast (< 1 ms per call even on 100 clips x 30 locked tracks).
+  assert.equal(studio.hasSequencePlayable(), true);
+  const t0 = performance.now();
+  for (let i = 0; i < 200; i++) assert.equal(studio.hasSequencePlayable(), true);
+  const perPlayableMs = (performance.now() - t0) / 200;
+  assert.ok(perPlayableMs < 1, `hasSequencePlayable should stay well under 1 ms (got ${perPlayableMs.toFixed(4)} ms)`);
+
+  // First refreshPlayer populates the memoized playlist; 25 subsequent ticks reuse the exact same object.
+  studio.refreshPlayer(idleWatch());
+  const firstCached = studio._sequencePlaylistCache?.playlist;
+  assert.ok(firstCached && firstCached.segments.length === clipCount);
+  const tRefresh = performance.now();
+  for (let i = 0; i < 25; i++) studio.refreshPlayer(idleWatch());
+  const refreshMs = (performance.now() - tRefresh) / 25;
+  assert.strictEqual(studio._sequencePlaylistCache?.playlist, firstCached, 'repeated refreshPlayer ticks must reuse memoized playlist');
+  assert.ok(refreshMs < 5, `memoized refreshPlayer ticks should stay fast (got ${refreshMs.toFixed(3)} ms/tick)`);
+
+  // Mutating timeline state via editor.commit() bumps editRevision and invalidates the cached playlist.
+  const revBefore = editor.editRevision;
+  editor.state.boxes[0].trim_in = 24;
+  editor.commit(false);
+  assert.equal(editor.editRevision, revBefore + 1);
+  const afterEdit = studio.currentSequencePlaylist();
+  assert.notStrictEqual(afterEdit, firstCached, 'editor.commit() must invalidate memoized playlist');
+  assert.ok(afterEdit.totalDuration < firstCached.totalDuration);
+
+  // Updating render status via editor.setStatus() invalidates the cached playlist.
+  editor.setStatus({...status1, boxes: [...statusBoxes.slice(0, 50), ...statusBoxes.slice(50).map((b) => ({id: b.id, status: 'pending'}))]});
+  const afterStatus = studio.currentSequencePlaylist();
+  assert.notStrictEqual(afterStatus, afterEdit, 'editor.setStatus() must invalidate memoized playlist');
+  assert.equal(afterStatus.renderedBoxes, 50);
+});
+
+test('TimelineEditor.writeState increments editRevision even when tracks.validate throws and returns false', () => {
+  const initialState = {
+    version: 1,
+    prompt: '',
+    tracks: [
+      {id: 'v1', type: 'video', name: 'Video 1'},
+      {id: 'v2', type: 'video', name: 'Video 2'},
+    ],
+    boxes: [
+      {id: 'c1', track: 'v1', start: 0, frames: 48, cut: true, prompt: 'a'},
+      {id: 'c2', track: 'v1', start: 48, frames: 48, cut: true, prompt: 'b'},
+    ],
+  };
+  let text = JSON.stringify(initialState);
+  let saveCalls = 0;
+  const editor = new TimelineEditor({
+    read: () => text,
+    write: (v) => { text = v; saveCalls += 1; },
+    context: () => 39,
+    connected: () => ({images: [], audios: [], videos: [], video_audios: []}),
+    viewUrl: (f) => `/view/${f.filename}`,
+    changed() {},
+    async refresh() {},
+    async preflight() { return null; },
+    async queue() {},
+  });
+  const revBefore = editor.editRevision;
+  const savesBefore = saveCalls;
+  // Point clip 2 at a nonexistent track so tracks.validate() throws after in-place state mutation.
+  editor.state.boxes[1].track = 'missing-track';
+  const ok = editor.writeState();
+  assert.equal(ok, false, 'invalid track reference must fail tracks.validate and return false');
+  assert.equal(saveCalls, savesBefore, 'failed writeState must not call save()');
+  assert.equal(editor.editRevision, revBefore + 1, 'failed writeState must still increment editRevision');
+});
+
 test('TimelineEditor defers hidden tabs, collapsed references disclosure, and hidden raw prompt compilation until opened', async () => {
   const {TimelineEditor} = await import('../../web/h3c_timeline_editor.mjs');
   const makeSpec = (action) => ({
