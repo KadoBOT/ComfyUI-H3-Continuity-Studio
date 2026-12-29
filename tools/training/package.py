@@ -127,16 +127,94 @@ def save_manifest(manifest: dict[str, Any], manifest_path: str | Path = MANIFEST
     return path
 
 
-def extract_metrics_payload(payload: dict[str, Any] | None) -> dict[str, Any]:
-    """Normalize a flat metrics dict, an ``evaluate.py`` report (``manifest_metrics``), or a ``train.py`` results JSON."""
+def _validate_bundled_budget(raw_budget: Any) -> int:
+    """Validate and clamp bundled weight budget against ``MAX_BUNDLED_BYTES`` (5 MiB)."""
+    if not isinstance(raw_budget, int) or isinstance(raw_budget, bool):
+        raise ValueError(
+            f"Invalid bundled_budget_bytes: {raw_budget!r}; expected positive integer <= {MAX_BUNDLED_BYTES}"
+        )
+    if raw_budget <= 0 or raw_budget > MAX_BUNDLED_BYTES:
+        raise ValueError(
+            f"Invalid bundled_budget_bytes: {raw_budget} (must be in 1..{MAX_BUNDLED_BYTES})"
+        )
+    return min(raw_budget, MAX_BUNDLED_BYTES)
+
+
+def extract_metrics_payload(
+    payload: dict[str, Any] | None,
+    *,
+    expected_recipe: str | None = None,
+    expected_sha256: str | None = None,
+    require_passed: bool = False,
+) -> dict[str, Any]:
+    """Normalize and validate a flat metrics dict, an ``evaluate.py`` report, or a ``train.py`` results JSON."""
     if payload is None:
         return {}
     if not isinstance(payload, dict):
         raise ValueError(f"Expected a JSON object for metrics, got {type(payload).__name__}")
-    if "manifest_metrics" in payload and isinstance(payload["manifest_metrics"], dict):
-        return dict(payload["manifest_metrics"])
-    if "metrics" in payload and isinstance(payload["metrics"], dict) and "recipe" in payload:
-        return dict(payload["metrics"])
+
+    is_eval_report = any(
+        key in payload
+        for key in ("manifest_metrics", "invariants_passed", "passed", "sequence_benchmark", "dataset_evaluation")
+    )
+    is_train_results = (
+        not is_eval_report
+        and "metrics" in payload
+        and isinstance(payload["metrics"], dict)
+        and "recipe" in payload
+    )
+
+    if is_eval_report or is_train_results:
+        if "passed" in payload and payload["passed"] is not True:
+            raise ValueError(
+                f"Refusing to package: evaluation report did not pass (passed={payload['passed']!r})"
+            )
+        if "invariants_passed" in payload and payload["invariants_passed"] is not True:
+            raise ValueError(
+                "Refusing to package: evaluation report failed invariants "
+                f"(invariants_passed={payload['invariants_passed']!r})"
+            )
+        seq_bench = payload.get("sequence_benchmark")
+        if isinstance(seq_bench, dict):
+            gates = seq_bench.get("gates")
+            if isinstance(gates, dict) and "passed" in gates and gates["passed"] is not True:
+                raise ValueError(
+                    "Refusing to package: evaluation report sequence benchmark gates failed "
+                    f"(passed={gates['passed']!r})"
+                )
+
+        if is_eval_report and require_passed and payload.get("passed") is not True:
+            raise ValueError(
+                "Refusing to package under --require-metrics: structured evaluation report must include passed=true"
+            )
+
+        if expected_recipe is not None:
+            if "recipe" in payload:
+                report_recipe = str(payload["recipe"] or "").strip()
+                if report_recipe != expected_recipe:
+                    raise ValueError(
+                        f"Evaluation report recipe mismatch: expected {expected_recipe!r}, got {report_recipe!r}"
+                    )
+            elif is_eval_report:
+                raise ValueError(
+                    f"Evaluation report missing 'recipe' provenance field (expected {expected_recipe!r})"
+                )
+
+        if expected_sha256 is not None and "sha256" in payload and payload["sha256"] is not None:
+            report_sha = str(payload["sha256"]).strip().lower()
+            if report_sha != expected_sha256.strip().lower():
+                raise ValueError(
+                    f"Evaluation report sha256 mismatch: expected {expected_sha256}, got {payload['sha256']!r}"
+                )
+
+        if "manifest_metrics" in payload:
+            if not isinstance(payload["manifest_metrics"], dict):
+                raise ValueError("Expected 'manifest_metrics' in evaluation report to be a JSON object")
+            return dict(payload["manifest_metrics"])
+        if is_train_results:
+            return dict(payload["metrics"])
+        return {}
+
     return dict(payload)
 
 
@@ -272,7 +350,15 @@ def package_artifact(
     if src.suffix != ".safetensors":
         raise ValueError(f"Expected a .safetensors file, got {src}")
 
-    resolved_metrics = extract_metrics_payload(metrics)
+    size_bytes = src.stat().st_size
+    digest = sha256_file(src)
+
+    resolved_metrics = extract_metrics_payload(
+        metrics,
+        expected_recipe=recipe.name,
+        expected_sha256=digest,
+        require_passed=require_metrics,
+    )
     if not resolved_metrics:
         msg = (
             f"Packaging artifact {recipe.artifact_filename!r} with an empty metrics object. "
@@ -282,14 +368,28 @@ def package_artifact(
             raise ValueError(msg)
         warnings.warn(msg, UserWarning, stacklevel=2)
 
-    _validate_artifact_before_packaging(recipe, src)
+    resolved_url: str | None = None
+    resolved_status: str | None = None
+    if recipe.storage == "external":
+        resolved_url = download_url if download_url is not None else recipe.artifact.get("download_url")
+        if resolved_url is not None:
+            resolved_url = str(resolved_url).strip() or None
+        resolved_status = external_status if external_status is not None else ("published" if resolved_url else "unpublished")
+        if resolved_status not in VALID_EXTERNAL_STATUS:
+            raise ValueError(
+                f"Invalid external_status {resolved_status!r}; expected one of {sorted(VALID_EXTERNAL_STATUS)}"
+            )
+        if resolved_status == "published" and not resolved_url:
+            raise ValueError(
+                f"External artifact {recipe.artifact_filename!r} cannot be marked 'published' without a non-empty download_url"
+            )
 
-    size_bytes = src.stat().st_size
-    digest = sha256_file(src)
+    _validate_artifact_before_packaging(recipe, src)
 
     manifest = load_manifest(manifest_path)
     artifacts = manifest.setdefault("artifacts", {})
-    budget = int(manifest.get("bundled_budget_bytes", MAX_BUNDLED_BYTES))
+    budget = _validate_bundled_budget(manifest.get("bundled_budget_bytes", MAX_BUNDLED_BYTES))
+    manifest["bundled_budget_bytes"] = budget
 
     if recipe.storage == "bundled":
         other_bundled = sum(
@@ -329,14 +429,6 @@ def package_artifact(
         "metrics": resolved_metrics,
     }
     if recipe.storage == "external":
-        resolved_url = download_url if download_url is not None else recipe.artifact.get("download_url")
-        if resolved_url is not None:
-            resolved_url = str(resolved_url).strip() or None
-        resolved_status = external_status if external_status is not None else ("published" if resolved_url else "unpublished")
-        if resolved_status not in VALID_EXTERNAL_STATUS:
-            raise ValueError(
-                f"Invalid external_status {resolved_status!r}; expected one of {sorted(VALID_EXTERNAL_STATUS)}"
-            )
         entry["external_status"] = resolved_status
         entry["download_url"] = resolved_url
     if recipe.artifact.get("storage_note"):
@@ -374,7 +466,7 @@ def verify_manifest(
     if int(manifest.get("manifest_version", 0)) != 1:
         raise ValueError(f"Unsupported manifest_version: {manifest.get('manifest_version')!r}")
 
-    budget = int(manifest.get("bundled_budget_bytes", MAX_BUNDLED_BYTES))
+    budget = _validate_bundled_budget(manifest.get("bundled_budget_bytes", MAX_BUNDLED_BYTES))
     artifacts = manifest.get("artifacts")
     if not isinstance(artifacts, dict) or not artifacts:
         raise ValueError("Manifest contains no artifacts")
@@ -382,16 +474,37 @@ def verify_manifest(
     bundled_total = 0
     bundled_verified: list[str] = []
     external_verified: list[str] = []
+    external_locally_verified: list[str] = []
+    external_metadata_only: list[str] = []
     external_unpublished: list[str] = []
 
     for filename, entry in artifacts.items():
         if entry.get("filename") != filename:
             raise ValueError(f"Manifest key mismatch for {filename!r}: entry.filename={entry.get('filename')!r}")
         recipe_rel = entry.get("recipe")
-        if not recipe_rel or not (root_path / recipe_rel).is_file():
+        recipe_path = root_path / recipe_rel if recipe_rel else None
+        if not recipe_rel or recipe_path is None or not recipe_path.is_file():
             raise FileNotFoundError(f"Manifest entry {filename!r} references missing recipe: {recipe_rel!r}")
         if not isinstance(entry.get("base_checkpoints"), dict) or not entry["base_checkpoints"]:
             raise ValueError(f"Manifest entry {filename!r} missing base_checkpoints")
+
+        recipe = load_recipe(recipe_path)
+        expected_loader = str(recipe.artifact.get("comfyui_loader", "learned_continuity"))
+        expected_nodes = list(recipe.artifact.get("compatible_nodes", []))
+        expected_checkpoints = dict(recipe.base_checkpoints)
+        parity_checks = (
+            ("kind", entry.get("kind"), recipe.kind),
+            ("storage", entry.get("storage"), recipe.storage),
+            ("comfyui_loader", entry.get("comfyui_loader"), expected_loader),
+            ("compatible_nodes", entry.get("compatible_nodes"), expected_nodes),
+            ("base_checkpoints", entry.get("base_checkpoints"), expected_checkpoints),
+        )
+        for field_name, actual_val, expected_val in parity_checks:
+            if actual_val != expected_val:
+                raise ValueError(
+                    f"Manifest entry {filename!r} drifted from recipe {recipe_rel!r} on '{field_name}': "
+                    f"manifest={actual_val!r}, recipe={expected_val!r}"
+                )
 
         storage = entry.get("storage")
         if storage == "bundled":
@@ -434,6 +547,7 @@ def verify_manifest(
             elif strict_external:
                 raise ValueError(f"External artifact {filename!r} is unpublished (strict external verification enabled)")
 
+            locally_verified = False
             if ext_dir is not None:
                 ext_fp = ext_dir / filename
                 if ext_fp.is_file():
@@ -455,13 +569,34 @@ def verify_manifest(
                         raise ValueError(
                             f"SHA-256 mismatch for external artifact {filename}: expected {expected_sha}, got {actual_sha}"
                         )
+                    locally_verified = True
+                    external_locally_verified.append(filename)
+                elif ext_status == "published":
+                    raise FileNotFoundError(
+                        f"Published external artifact {filename!r} missing from external_dir: {ext_fp}"
+                    )
 
             if ext_status == "published":
                 external_verified.append(filename)
+                if not locally_verified:
+                    external_metadata_only.append(filename)
             else:
                 external_unpublished.append(filename)
         else:
             raise ValueError(f"Manifest entry {filename!r} has unsupported storage: {storage!r}")
+
+    if w_dir.is_dir():
+        declared_bundled = set(bundled_verified)
+        untracked = sorted(
+            p.relative_to(w_dir).as_posix()
+            for p in w_dir.rglob("*.safetensors")
+            if p.is_file() and p.relative_to(w_dir).as_posix() not in declared_bundled
+        )
+        if untracked:
+            raise ValueError(
+                f"Untracked .safetensors file(s) in {w_dir}: {untracked}. "
+                "Every .safetensors file in the weights directory must be declared as a 'bundled' entry in manifest.json."
+            )
 
     if bundled_total > budget:
         raise ValueError(f"Total bundled weights ({bundled_total} bytes) exceed budget ({budget} bytes)")
@@ -471,9 +606,12 @@ def verify_manifest(
         "manifest": str(m_path),
         "bundled_verified": bundled_verified,
         "external_verified": external_verified,
+        "external_locally_verified": external_locally_verified,
+        "external_metadata_only": external_metadata_only,
         "external_unpublished": external_unpublished,
         "bundled_verified_count": len(bundled_verified),
         "external_verified_count": len(external_verified),
+        "external_locally_verified_count": len(external_locally_verified),
         "external_unpublished_count": len(external_unpublished),
         "artifacts_verified": len(bundled_verified) + len(external_verified),
         "bundled_total_bytes": bundled_total,
@@ -506,41 +644,49 @@ def build_parser() -> argparse.ArgumentParser:
         help="Fail with a non-zero exit code if the resolved metrics object is empty",
     )
     parser.add_argument("--download-url", help="Optional download URL for external artifacts")
+    parser.add_argument(
+        "--external-status",
+        choices=sorted(VALID_EXTERNAL_STATUS),
+        default=None,
+        help="Publication status for external artifacts ('published' requires --download-url; 'unpublished' for local/unreleased)",
+    )
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     if args.verify:
-        result = verify_manifest(
-            args.manifest,
-            external_dir=args.external_dir,
-            strict_external=bool(args.strict_external),
-        )
+        try:
+            result = verify_manifest(
+                args.manifest,
+                external_dir=args.external_dir,
+                strict_external=bool(args.strict_external),
+            )
+        except (ValueError, FileNotFoundError) as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 1
         print(json.dumps(result, indent=2))
         return 0
 
     if not args.config or not args.artifact:
         raise SystemExit("Specify --verify, or provide both --config and --artifact to package a weight file.")
 
-    recipe = load_recipe(args.config)
-    raw_metrics = json.loads(Path(args.metrics_json).read_text(encoding="utf-8")) if args.metrics_json else None
-    metrics = extract_metrics_payload(raw_metrics)
-    if not metrics and args.require_metrics:
-        print(
-            f"Error: refusing to package {recipe.artifact_filename!r} with empty metrics (--require-metrics).",
-            file=sys.stderr,
+    try:
+        recipe = load_recipe(args.config)
+        raw_metrics = json.loads(Path(args.metrics_json).read_text(encoding="utf-8")) if args.metrics_json else None
+        entry = package_artifact(
+            recipe,
+            args.artifact,
+            manifest_path=args.manifest,
+            metrics=raw_metrics,
+            copy_to_weights_dir=bool(args.copy_bundled),
+            require_metrics=bool(args.require_metrics),
+            download_url=args.download_url,
+            external_status=args.external_status,
         )
+    except (ValueError, FileNotFoundError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
         return 1
-    entry = package_artifact(
-        recipe,
-        args.artifact,
-        manifest_path=args.manifest,
-        metrics=metrics,
-        copy_to_weights_dir=bool(args.copy_bundled),
-        require_metrics=bool(args.require_metrics),
-        download_url=args.download_url,
-    )
     print(json.dumps(entry, indent=2))
     return 0
 
