@@ -7,7 +7,7 @@ short-lived connections closed immediately after each operation for Windows temp
 
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import hashlib
 import json
 import os
@@ -206,10 +206,17 @@ def _lock_for(real_path: str) -> threading.RLock:
 def _open_raw(target: str, *, wal: bool | None = None) -> sqlite3.Connection:
     is_wal = (_canonical_path(target) in _WAL_PATHS) if wal is None else bool(wal)
     conn = sqlite3.connect(target, timeout=5.0, isolation_level=None)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA busy_timeout=5000")
-    conn.execute("PRAGMA foreign_keys=ON")
-    conn.execute("PRAGMA synchronous=NORMAL" if is_wal else "PRAGMA synchronous=FULL")
+    try:
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA busy_timeout=5000")
+        conn.execute("PRAGMA foreign_keys=ON")
+        # Deliberate durability trade-off vs timeline_api/records.py (which keeps FULL for
+        # API leases/idempotency): WAL+NORMAL is safe against process crashes and avoids
+        # per-commit fsync overhead on Studio UI state/metadata; falls back to FULL off-WAL.
+        conn.execute("PRAGMA synchronous=NORMAL" if is_wal else "PRAGMA synchronous=FULL")
+    except BaseException:
+        conn.close()
+        raise
     return conn
 
 
@@ -265,7 +272,6 @@ def _ensure_schema(target: str, real_path: str) -> None:
                         pass
                     raise
             conn.execute("PRAGMA foreign_keys=ON")
-            conn.execute("PRAGMA synchronous=NORMAL" if is_wal else "PRAGMA synchronous=FULL")
         finally:
             conn.close()
         if is_wal:
@@ -338,16 +344,25 @@ def _ensure_initialized(target: str, real_path: str) -> None:
 
 @contextmanager
 def connect(path: str | None = None):
-    """Short-lived read-only SQLite connection (PRAGMA query_only=ON), closed immediately on exit."""
+    """Short-lived read-only SQLite connection (PRAGMA query_only=ON, BEGIN DEFERRED), closed immediately on exit."""
     target = path or db_path()
     real_path = _canonical_path(target)
     _ensure_initialized(target, real_path)
-    conn = _open_raw(target, wal=real_path in _WAL_PATHS)
-    try:
-        conn.execute("PRAGMA query_only=ON")
-        yield conn
-    finally:
-        conn.close()
+    is_wal = real_path in _WAL_PATHS
+    lock_ctx = nullcontext() if is_wal else _lock_for(real_path)
+    with lock_ctx:
+        conn = _open_raw(target, wal=is_wal)
+        try:
+            conn.execute("PRAGMA query_only=ON")
+            conn.execute("BEGIN DEFERRED")
+            yield conn
+        finally:
+            try:
+                if conn.in_transaction:
+                    conn.execute("ROLLBACK")
+            except sqlite3.Error:
+                pass
+            conn.close()
 
 
 @contextmanager
