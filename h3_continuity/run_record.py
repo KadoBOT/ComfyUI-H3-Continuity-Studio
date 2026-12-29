@@ -100,7 +100,7 @@ def generation(prompt, node_id=None, continues=False, lora_overrides=None):
     the clip before. Active per-clip `lora_overrides` are appended in order. Without `node_id` every node of the prompt
     counts. Optional keys `vaes`, `clips`, `weight_dtypes`, and `fingerprints` are included only when present or
     resolved."""
-    models, loras, vaes, clips, weight_dtypes = [], [], [], [], []
+    models, loras, vaes, clips, weight_dtypes, bundled_weights = [], [], [], [], [], []
     fingerprints = {}
     upstream = _upstream(prompt, node_id, continues)
     has_lora_router = any(node.get("class_type") == "H3C_ClipLoraRouter" for node in upstream)
@@ -138,14 +138,21 @@ def generation(prompt, node_id=None, continues=False, lora_overrides=None):
             if lora not in loras:
                 loras.append(lora)
             _record_fingerprint(fingerprints, lora["name"], ("loras",))
-        if node.get("class_type") in continuity_resolution.MODEL_BRANCH_NODES:
-            seam_lora = continuity_resolution.resolve_seam_lora(inputs, continues)
-            if seam_lora is not None:
-                entry = seam_lora.run_record_entry()
-                if entry is not None:
-                    if entry not in loras:
-                        loras.append(entry)
-                    _record_path_fingerprint(fingerprints, seam_lora.name, seam_lora.path)
+        for bw in continuity_resolution.resolve_node_bundled_weights(
+            node.get("class_type"), inputs, continues=continues
+        ):
+            entry = bw.run_record_entry()
+            if entry is None:
+                continue
+            spec = continuity_resolution.BUNDLED_WEIGHT_SPECS.get(bw.kind)
+            bucket = spec.provenance_bucket if spec is not None else "bundled_weights"
+            if bucket == "loras":
+                if entry not in loras:
+                    loras.append(entry)
+            else:
+                if entry not in bundled_weights:
+                    bundled_weights.append(entry)
+            _record_path_fingerprint(fingerprints, bw.name, bw.path)
     active_overrides = continuity_resolution.normalize_lora_overrides(lora_overrides)
     if active_overrides:
         skipped_model = 0
@@ -173,6 +180,8 @@ def generation(prompt, node_id=None, continues=False, lora_overrides=None):
         result["clips"] = clips
     if weight_dtypes:
         result["weight_dtypes"] = weight_dtypes
+    if bundled_weights:
+        result["bundled_weights"] = bundled_weights
     if fingerprints:
         result["fingerprints"] = fingerprints
     return result

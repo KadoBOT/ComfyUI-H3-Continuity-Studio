@@ -14,7 +14,7 @@ from comfy_execution.graph_utils import ExecutionBlocker
 from . import conditioning, latents, media, store, timing, shot_preview, refmods, audio_tracks, visual_memory
 from . import box_checks, bridges, dialogue, studio_pictures, voice_clips, reference_replacements, replacement_candidates
 from . import partial_video, patches, replacement, regeneration, layers, stacks, stills, track_output, tracks, imported_videos
-from . import disk_cache
+from . import continuity_resolution, disk_cache
 from . import nodes as continuity
 from . import timeline as rules
 from . import validation
@@ -3782,6 +3782,15 @@ class H3C_Timeline(io.ComfyNode):
                     lora_stamps.append((lora_name, disk_cache.weight_fingerprint(lora_name, ("loras",))))
             if lora_stamps:
                 value += (("clip_loras", lora_stamps),)
+            if parsed.vae_calibrator_strength > 0.0:
+                value += (
+                    disk_cache.bundled_weight_fingerprint(
+                        "vae_calibrator",
+                        continuity_resolution.vae_calibrator_path,
+                        continuity_resolution.vae_calibrator_filename,
+                        parsed.vae_calibrator_strength,
+                    ),
+                )
             if rules.is_loop_enabled(parsed):
                 fp_manifest = saved_manifest(folder, parsed)
                 loop_info = _resolve_loop_source(

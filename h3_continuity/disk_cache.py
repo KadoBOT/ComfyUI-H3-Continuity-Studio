@@ -544,6 +544,13 @@ class GraphHasher:
             if resolved_inputs is None:
                 raise Uncacheable(f"{self.label(node_id)} strength or tail_steps is not available")
             inputs = resolved_inputs
+        elif class_type in continuity_resolution.BUNDLED_WEIGHT_NODES:
+            resolved = continuity_resolution.ResolvedContinuityNode(
+                inputs=inputs,
+                bundled_weights=continuity_resolution.resolve_node_bundled_weights(
+                    class_type, inputs, continues=False
+                ),
+            )
         h = hashlib.sha256(b"class" + class_type.encode())
         if not skip_is_changed and _has_fingerprint(node_class(class_type)):
             changed = node.get("is_changed")
@@ -567,9 +574,16 @@ class GraphHasher:
                     part += f":weight={fp}"
             h.update(f"\0{name}={part}".encode())
         if resolved is not None:
-            if resolved.seam_lora is not None:
-                fp = weight_fingerprint_for_path(resolved.seam_lora.path)
-                h.update(f"\0__seam_lora_weight__:{resolved.seam_lora.name}={fp or 'missing'}".encode())
+            bundled = resolved.bundled_weights
+            if not bundled and resolved.seam_lora is not None:
+                bundled = (resolved.seam_lora,)
+            for bw in bundled:
+                fp = weight_fingerprint_for_path(bw.path)
+                kind = getattr(bw, "kind", "seam_lora")
+                if kind == "seam_lora":
+                    h.update(f"\0__seam_lora_weight__:{bw.name}={fp or 'missing'}".encode())
+                else:
+                    h.update(f"\0__bundled_weight__:{kind}:{bw.name}={fp or 'missing'}".encode())
             if resolved.lora_overrides:
                 overrides_payload = [
                     (
