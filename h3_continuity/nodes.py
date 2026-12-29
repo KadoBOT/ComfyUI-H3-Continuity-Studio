@@ -696,11 +696,7 @@ _CLIP_LORA_CACHE_MAX = 8
 
 def _clip_lora_cache_key(lora_path: str):
     """Build a cache key from resolved path and stat metadata, falling back for virtual/mocked paths."""
-    try:
-        st = os.stat(lora_path)
-        return (os.path.realpath(lora_path), st.st_mtime_ns, st.st_size)
-    except OSError:
-        return (lora_path, None, None)
+    return continuity_resolution.file_stat_key(lora_path)
 
 
 def clear_clip_lora_cache() -> None:
