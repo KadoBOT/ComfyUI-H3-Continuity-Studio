@@ -2115,7 +2115,7 @@ export class ExpandedTimeline {
         return;
       }
       if (this._activePopover?.el && !this._activePopover.el.contains(event.target)) {
-        this.closePopover();
+        this._closeSubPopover({ restoreFocus: false });
         return;
       }
       if (this._composerEl && !this._composerEl.contains(event.target)
@@ -3417,6 +3417,13 @@ export class ExpandedTimeline {
       e.stopPropagation();
       this._openCtxMoreMenu();
     });
+    this._ctxMoreBtn.addEventListener('keydown', (e) => {
+      if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+      e.preventDefault?.();
+      e.stopPropagation?.();
+      if (this._activePopover?.key === 'ctx-more') return;
+      this._openCtxMoreMenu({ focus: e.key === 'ArrowUp' ? 'last' : 'first' });
+    });
 
     this._ctxDeselBtn = el('button', 'h3cet-btn', 'Deselect');
     this._ctxDeselBtn.type = 'button';
@@ -3487,7 +3494,7 @@ export class ExpandedTimeline {
         btn: this._ctxPasteAttrsBtn,
         danger: false,
         run: () => {
-          this._closeSubPopover({ restoreFocus: false });
+          this._closeSubPopover({ restoreFocus: true });
           if (guardEdit()) return;
           editor.pasteAttributes?.({ opener: this._ctxMoreBtn });
         },
@@ -3496,7 +3503,7 @@ export class ExpandedTimeline {
         btn: this._ctxRenderSelBtn,
         danger: false,
         run: () => {
-          this._closeSubPopover({ restoreFocus: false });
+          this._closeSubPopover({ restoreFocus: true });
           if (guardEdit()) return;
           editor.queueSelected?.();
         },
@@ -3531,7 +3538,7 @@ export class ExpandedTimeline {
     }
   }
 
-  _openCtxMoreMenu() {
+  _openCtxMoreMenu({ focus = 'first' } = {}) {
     const specs = this._secondaryBarSpecs();
     const menuItems = [];
     const pairs = [];
@@ -3565,12 +3572,17 @@ export class ExpandedTimeline {
       role: 'menu',
       ariaLabel: 'More clip actions',
       onMount: (pop) => {
+        const enabled = menuItems.filter((item) => !item.disabled && !item.hidden);
+        const initialFocus = focus === 'last'
+          ? (enabled[enabled.length - 1] ?? null)
+          : (enabled[0] ?? null);
         const handle = bindMenuPopover({
           menu: pop,
           trigger: this._ctxMoreBtn,
           items: menuItems,
           itemRole: 'menuitem',
           label: 'More clip actions',
+          initialFocus,
           onClose: ({ restoreFocus } = {}) => this._closeSubPopover({ restoreFocus }),
         });
         return {
@@ -3657,8 +3669,20 @@ export class ExpandedTimeline {
     }
 
     if (this._activePopover?.key === 'ctx-more') {
-      if (!hasSel || !compact) this._closeSubPopover({ restoreFocus: false });
-      else this._syncCtxMoreMenu();
+      if (!hasSel || !compact) {
+        const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+        const focusInMore = Boolean(
+          activeEl && (this._activePopover.el?.contains?.(activeEl) || activeEl === this._ctxMoreBtn),
+        );
+        this._closeSubPopover({ restoreFocus: false });
+        if (focusInMore) {
+          const nextFocus = [this._ctxCopyAttrsBtn, this._ctxEditBtn, this._ctxAddClipBtn]
+            .find((btn) => btn && !btn.hidden && !btn.disabled);
+          nextFocus?.focus?.();
+        }
+      } else {
+        this._syncCtxMoreMenu();
+      }
     }
 
     this._ctxAddClipBtn.disabled = readOnly;
@@ -9455,7 +9479,7 @@ export class ExpandedTimeline {
 
   _positionPopover(pop, anchorEl, { preferUp = false, align = 'center' } = {}) {
     const rRoot = this.root.getBoundingClientRect?.() ?? { left: 0, top: 0, width: 0, height: 0 };
-    const rAnchor = anchorEl.getBoundingClientRect?.() ?? { left: 100, top: 100, bottom: 120, width: 60 };
+    const rAnchor = anchorEl.getBoundingClientRect?.() ?? { left: 100, right: 160, top: 100, bottom: 120, width: 60 };
     const rPop = pop.getBoundingClientRect?.();
     const popW = (rPop && rPop.width > 0) ? rPop.width : 270;
     const popH = (rPop && rPop.height > 0) ? rPop.height : 200;
@@ -9464,9 +9488,12 @@ export class ExpandedTimeline {
     const effH = typeof window !== 'undefined' && window.innerHeight > 0
       ? Math.min(rootH, Math.max(140, window.innerHeight - rRoot.top))
       : rootH;
+    const anchorRight = Number.isFinite(rAnchor.right) ? rAnchor.right : (rAnchor.left + (rAnchor.width ?? 0));
     const rawLeft = align === 'left'
       ? (rAnchor.left - rRoot.left)
-      : (rAnchor.left - rRoot.left + rAnchor.width / 2 - popW / 2);
+      : align === 'right'
+        ? (anchorRight - rRoot.left - popW)
+        : (rAnchor.left - rRoot.left + rAnchor.width / 2 - popW / 2);
     const left = Math.max(8, Math.min(Math.max(8, rootW - popW - 8), rawLeft));
     const maxTop = Math.max(8, effH - popH - (effH > popH + 56 ? 38 : 8));
     const belowTop = rAnchor.bottom - rRoot.top + 6;

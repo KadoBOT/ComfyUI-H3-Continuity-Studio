@@ -527,16 +527,138 @@ test('expanded timeline _renderControlBar() collapses secondary actions into Mor
   et._renderControlBar(editor.state, 1, editor.state.boxes[1]);
   assert.equal(items[1].disabled, false);
 
-  // Widening above 1180px restores inline buttons, hides More, and closes overflow menu
+  // Widening above 1180px restores inline buttons, hides More, closes overflow menu,
+  // and moves focus from the closed menu to a visible inline control instead of dropping it.
+  assert.equal(pop.contains(document.activeElement), true);
   et.controlBar.clientWidth = 1280;
   et._renderControlBar(editor.state, 1, editor.state.boxes[1]);
   assert.equal(et._ctxMoreBtn.hidden, true);
+  assert.equal(et._ctxMoreBtn.getAttribute('aria-expanded'), 'false');
   assert.equal(et._ctxCopyAttrsBtn.hidden, false);
   assert.equal(et._ctxPasteAttrsBtn.hidden, false);
   assert.equal(et._ctxRenderSelBtn.hidden, false);
   assert.equal(et._ctxDupBtn.hidden, false);
   assert.equal(et._ctxDelBtn.hidden, false);
   assert.equal(et._activePopover, null);
+  assert.equal(document.activeElement, et._ctxCopyAttrsBtn);
+});
+
+test('expanded timeline More menu handles aria-expanded, toggle click, ArrowDown/ArrowUp/Escape, outside click, right align, and Render Selected focus', () => {
+  const { editor } = makeHistoryEditor(makeFiveClipDoc());
+  const et = editor.expandedTimeline;
+  et.active = true;
+  et.controlBar.clientWidth = 1004;
+  editor.setSelectedIds(['b2', 'b3']);
+  et._renderControlBar(editor.state, 1, editor.state.boxes[1]);
+
+  // Initial aria-expanded is false
+  assert.equal(et._ctxMoreBtn.getAttribute('aria-expanded'), 'false');
+
+  // Right-aligned popover positioning uses rAnchor.right - rRoot.left - popW
+  et.root.getBoundingClientRect = () => ({ left: 20, top: 10, right: 1024, bottom: 710, width: 1004, height: 700 });
+  et._ctxMoreBtn.getBoundingClientRect = () => ({ left: 760, top: 40, right: 824, bottom: 64, width: 64, height: 24 });
+  const probePop = document.createElement('div');
+  probePop.getBoundingClientRect = () => ({ left: 0, top: 0, right: 180, bottom: 160, width: 180, height: 160 });
+  et._positionPopover(probePop, et._ctxMoreBtn, { align: 'right' });
+  // (824 - 20) - 180 = 624px
+  assert.equal(probePop.style.left, '624px');
+
+  // Toggle click opens and closes menu while syncing aria-expanded and keeping focus on More
+  et._ctxMoreBtn.dispatchEvent({ type: 'click', stopPropagation() {} });
+  assert.ok(et._activePopover?.el);
+  assert.equal(et._ctxMoreBtn.getAttribute('aria-expanded'), 'true');
+  assert.equal(document.activeElement?.dataset?.action, 'copy-attributes');
+
+  et._ctxMoreBtn.dispatchEvent({ type: 'click', stopPropagation() {} });
+  assert.equal(et._activePopover, null);
+  assert.equal(et._ctxMoreBtn.getAttribute('aria-expanded'), 'false');
+  assert.equal(document.activeElement, et._ctxMoreBtn);
+
+  // ArrowDown on More opens menu and focuses first enabled item; Escape closes and restores focus to More
+  let arrowDownPrevented = false;
+  et._ctxMoreBtn.dispatchEvent({
+    type: 'keydown',
+    key: 'ArrowDown',
+    preventDefault() { arrowDownPrevented = true; },
+    stopPropagation() {},
+  });
+  assert.equal(arrowDownPrevented, true);
+  assert.equal(et._ctxMoreBtn.getAttribute('aria-expanded'), 'true');
+  const firstMenu = et._activePopover?.el;
+  assert.ok(firstMenu);
+  assert.equal(document.activeElement?.dataset?.action, 'copy-attributes');
+
+  firstMenu.dispatchEvent({
+    type: 'keydown',
+    key: 'Escape',
+    preventDefault() {},
+    stopPropagation() {},
+  });
+  assert.equal(et._activePopover, null);
+  assert.equal(et._ctxMoreBtn.getAttribute('aria-expanded'), 'false');
+  assert.equal(document.activeElement, et._ctxMoreBtn);
+
+  // ArrowUp on More opens menu and focuses last enabled item (Delete (2))
+  let arrowUpPrevented = false;
+  et._ctxMoreBtn.dispatchEvent({
+    type: 'keydown',
+    key: 'ArrowUp',
+    preventDefault() { arrowUpPrevented = true; },
+    stopPropagation() {},
+  });
+  assert.equal(arrowUpPrevented, true);
+  assert.equal(et._ctxMoreBtn.getAttribute('aria-expanded'), 'true');
+  assert.equal(document.activeElement?.dataset?.action, 'delete');
+
+  // Outside click closes menu without stealing focus back to More
+  const externalBtn = document.createElement('button');
+  document.body.append(externalBtn);
+  externalBtn.focus();
+  et._onDocClick({ target: externalBtn });
+  assert.equal(et._activePopover, null);
+  assert.equal(et._ctxMoreBtn.getAttribute('aria-expanded'), 'false');
+  assert.equal(document.activeElement, externalBtn);
+
+  // ArrowUp skips disabled last item (single clip -> Delete disabled -> focuses Duplicate)
+  const oneClipDoc = makeFiveClipDoc();
+  oneClipDoc.boxes = [oneClipDoc.boxes[0]];
+  const { editor: singleEditor } = makeHistoryEditor(oneClipDoc);
+  const singleEt = singleEditor.expandedTimeline;
+  singleEt.active = true;
+  singleEt.controlBar.clientWidth = 1004;
+  singleEditor.select(0);
+  singleEt._renderControlBar(singleEditor.state, 0, singleEditor.state.boxes[0]);
+  assert.equal(singleEt._ctxDelBtn.disabled, true);
+  singleEt._ctxMoreBtn.dispatchEvent({
+    type: 'keydown',
+    key: 'ArrowUp',
+    preventDefault() {},
+    stopPropagation() {},
+  });
+  assert.equal(document.activeElement?.dataset?.action, 'duplicate');
+  singleEt._closeSubPopover({ restoreFocus: false });
+
+  // Render Selected restores focus to More before queueSelected() and on guarded no-ops
+  let activeDuringQueue = null;
+  editor.queueSelected = () => { activeDuringQueue = document.activeElement; };
+  et._openCtxMoreMenu();
+  const renderItem = findAll(et._activePopover.el, (n) => n.dataset?.action === 'render-selected')[0];
+  assert.ok(renderItem);
+  renderItem.dispatchEvent({ type: 'click', stopPropagation() {} });
+  assert.equal(et._activePopover, null);
+  assert.equal(activeDuringQueue, et._ctxMoreBtn);
+  assert.equal(document.activeElement, et._ctxMoreBtn);
+
+  // Guarded no-op (promptDraftsReady === false) still restores focus to More instead of dropping it
+  let queueCalled = false;
+  editor.queueSelected = () => { queueCalled = true; };
+  et._openCtxMoreMenu();
+  const guardedRenderItem = findAll(et._activePopover.el, (n) => n.dataset?.action === 'render-selected')[0];
+  editor.promptDraftsReady = () => false;
+  guardedRenderItem.dispatchEvent({ type: 'click', stopPropagation() {} });
+  assert.equal(queueCalled, false);
+  assert.equal(et._activePopover, null);
+  assert.equal(document.activeElement, et._ctxMoreBtn);
 });
 
 test('openPasteAttributesDialog traps Tab focus, marks siblings inert, stops keydown propagation, and blocks Studio.key() leaks', async () => {
