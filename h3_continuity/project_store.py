@@ -1800,6 +1800,11 @@ def delete_project(project_id, *, delete_media: bool = False) -> dict:
             if delete_media and media_target and os.path.isdir(media_target):
                 shutil.rmtree(media_target)
                 media_deleted = True
+                try:
+                    from . import library_service
+                    library_service.invalidate_disk_bytes_cache(media_target)
+                except Exception:
+                    pass
 
             result = {"ok": True, "id": pid, "media_deleted": media_deleted}
             if delete_media and not media_deleted and media_kept_reason:
