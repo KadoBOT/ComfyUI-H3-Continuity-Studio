@@ -3,8 +3,14 @@
 // cross-project generation guards, and non-blocking revision mismatch checks.
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {canonicalJson} from './h3c_project_switch.mjs?v=e3bf5f286cd8';
+import {formatUserError, parseRetryAfterMs, readJsonResponseSafe} from './h3c_copy.mjs?v=241e5d5ec826';
 
 const MAX_ERROR_REASON_LEN = 160;
+// Fallback retry delays when no Retry-After header is present; when the server sends
+// Retry-After: 1 (1000 ms), each retry respects that floor up to DEFAULT_MAX_RETRY_DELAY_MS
+// (yielding [1000, 1000] ms across the 2 bounded retry attempts).
+const DEFAULT_SAVE_RETRY_DELAYS_MS = Object.freeze([250, 750]);
+const DEFAULT_MAX_RETRY_DELAY_MS = 1500;
 
 function sanitizeErrorText(raw) {
   const text = String(raw ?? '')
@@ -37,6 +43,9 @@ export function formatPersistenceError(error) {
   }
 
   if (status >= 500) {
+    if (typeof error.error_code === 'string' && error.error_code.startsWith('storage_') && rawMessage) {
+      return rawMessage;
+    }
     if (!rawMessage || rawMessage === `HTTP ${status}` || rawMessage === `Server error ${status}`) {
       return `Server error ${status}`;
     }
@@ -96,11 +105,21 @@ export class ProjectStoreClient {
     debounceMs = 400,
     onStatus = () => {},
     clientId = null,
+    saveRetryDelaysMs = DEFAULT_SAVE_RETRY_DELAYS_MS,
+    maxRetryDelayMs = null,
   } = {}) {
     this._fetch = fetchImpl;
     this._baseUrl = baseUrl.replace(/\/+$/, '');
     this._debounceMs = debounceMs;
     this._onStatus = onStatus;
+    this._saveRetryDelaysMs = Array.isArray(saveRetryDelaysMs)
+      ? saveRetryDelaysMs.map((ms) => Math.max(0, Number(ms) || 0))
+      : [...DEFAULT_SAVE_RETRY_DELAYS_MS];
+    this._maxRetryDelayMs = typeof maxRetryDelayMs === 'number' && maxRetryDelayMs >= 0
+      ? maxRetryDelayMs
+      : (saveRetryDelaysMs === DEFAULT_SAVE_RETRY_DELAYS_MS
+        ? DEFAULT_MAX_RETRY_DELAY_MS
+        : Math.max(0, ...this._saveRetryDelaysMs));
     this.clientId = clientId || (globalThis.crypto?.randomUUID?.()
       ?? `h3c_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`);
     this.projectId = null;
@@ -111,6 +130,8 @@ export class ProjectStoreClient {
     this._saveGen = 0;
     this._saveEpoch = 0;
     this._timer = null;
+    this._retryTimer = null;
+    this._retryCancel = null;
     this._pendingPayload = null;
     this._pendingResolvers = [];
     this._inFlightSave = false;
@@ -123,15 +144,28 @@ export class ProjectStoreClient {
     return id;
   }
 
-  _clearTimer() {
+  _clearDebounceTimer() {
     if (this._timer !== null) {
       clearTimeout(this._timer);
       this._timer = null;
     }
   }
 
+  _clearRetryTimer() {
+    if (this._retryCancel !== null) {
+      const cancel = this._retryCancel;
+      this._retryCancel = null;
+      cancel();
+    }
+    if (this._retryTimer !== null) {
+      clearTimeout(this._retryTimer);
+      this._retryTimer = null;
+    }
+  }
+
   _cancelPendingSaves() {
-    this._clearTimer();
+    this._clearDebounceTimer();
+    this._clearRetryTimer();
     const pending = [...this._pendingResolvers, ...this._queuedResolvers];
     this._pendingPayload = null;
     this._pendingResolvers = [];
@@ -186,7 +220,7 @@ export class ProjectStoreClient {
     }
   }
 
-  async _request(path, {method = 'GET', body, allowConflict = false, keepalive = false} = {}) {
+  async _fetchJson(url, {method = 'GET', body, allowConflict = false, keepalive = false} = {}) {
     const init = {method, headers: {}};
     if (keepalive) {
       init.keepalive = true;
@@ -197,7 +231,7 @@ export class ProjectStoreClient {
     }
     let response;
     try {
-      response = await this._fetch(`${this._baseUrl}${path}`, init);
+      response = await this._fetch(url, init);
     } catch (cause) {
       const reason = sanitizeErrorText(cause?.message) || 'Network error';
       const error = new Error(reason);
@@ -206,28 +240,33 @@ export class ProjectStoreClient {
       error.cause = cause;
       throw error;
     }
-    let data = null;
-    let rawText = '';
-    if (typeof response.text === 'function') {
-      rawText = await response.text();
-      if (rawText) {
-        try {
-          data = parseJSON(rawText);
-        } catch {
-          data = null;
-        }
-      }
-    } else if (typeof response.json === 'function') {
-      data = await response.json();
-    }
+    const {data} = await readJsonResponseSafe(response, {parseJSON});
     if (!response.ok && !(allowConflict && response.status === 409)) {
-      const detail = sanitizeErrorText(data?.error || rawText) || `HTTP ${response.status}`;
+      const structuredError = data && typeof data === 'object' && typeof data.error === 'string'
+        ? sanitizeErrorText(data.error)
+        : '';
+      const detail = structuredError
+        || formatUserError({status: response.status, message: ''}, `HTTP ${response.status}`);
       const error = new Error(detail);
       error.status = response.status;
       error.isNetworkError = false;
+      error.error_code = data && typeof data === 'object' && typeof data.error_code === 'string' && data.error_code
+        ? data.error_code
+        : null;
+      error.retryable = data && typeof data === 'object' && typeof data.retryable === 'boolean'
+        ? data.retryable
+        : (response.status === 503 && error.error_code === 'storage_busy');
+      const retryAfterMs = parseRetryAfterMs(response);
+      if (retryAfterMs !== undefined) {
+        error.retryAfterMs = retryAfterMs;
+      }
       throw error;
     }
     return data;
+  }
+
+  async _request(path, options = {}) {
+    return this._fetchJson(`${this._baseUrl}${path}`, options);
   }
 
   cancelPendingSaves() {
@@ -336,7 +375,7 @@ export class ProjectStoreClient {
     const gen = this._bindGen;
     const saveEpoch = this._saveEpoch;
     this._pendingPayload = this._makeSaveEnvelope(payload, saveEpoch);
-    this._clearTimer();
+    this._clearDebounceTimer();
     this._onStatus('Saving…');
     return new Promise((resolve, reject) => {
       this._pendingResolvers.push({resolve, reject});
@@ -392,7 +431,7 @@ export class ProjectStoreClient {
     const pid = this._requireProjectId();
     const gen = this._bindGen;
     const saveEpoch = envelope.epoch;
-    this._clearTimer();
+    this._clearDebounceTimer();
     const debouncedWaiters = this._pendingResolvers;
     this._pendingPayload = null;
     this._pendingResolvers = [];
@@ -435,6 +474,40 @@ export class ProjectStoreClient {
     return true;
   }
 
+  _sleepForRetry(ms) {
+    return new Promise((resolve) => {
+      let settled = false;
+      let timer = null;
+      const cancel = () => finish(false);
+      const finish = (completed) => {
+        if (settled) return;
+        settled = true;
+        if (timer !== null) {
+          clearTimeout(timer);
+          timer = null;
+        }
+        this._retryTimer = null;
+        if (this._retryCancel === cancel) {
+          this._retryCancel = null;
+        }
+        resolve(completed);
+      };
+      this._retryCancel = cancel;
+      timer = setTimeout(() => finish(true), ms);
+      this._retryTimer = timer;
+    });
+  }
+
+  _canRetrySaveError(error, attempt) {
+    return Boolean(
+      error
+      && !error.isNetworkError
+      && error.status === 503
+      && error.retryable === true
+      && attempt < this._saveRetryDelaysMs.length,
+    );
+  }
+
   async _executeSave(pid, gen, saveEpoch, envelope, extraWaiters = []) {
     this._inFlightSave = true;
     this._saveGen += 1;
@@ -448,71 +521,89 @@ export class ProjectStoreClient {
     delete body.force;
 
     this._onStatus('Saving…');
-    try {
-      const result = await this._request(`/${encodeURIComponent(pid)}/save`, {
-        method: 'POST',
-        body,
-        allowConflict: true,
-      });
-      if (this._isCurrentSave(pid, gen, saveEpoch)) {
-        if (result?.conflict && result.project && this._matchesProject(body, result.project)) {
-          if (typeof result.project.revision === 'number') this.revision = result.project.revision;
-          else if (typeof result.revision === 'number') this.revision = result.revision;
-          if (typeof result.project.disk_sig === 'string' && result.project.disk_sig) this.diskSig = result.project.disk_sig;
-          else if (typeof result.disk_sig === 'string' && result.disk_sig) this.diskSig = result.disk_sig;
-          this.lastLoaded = result.project;
-          this._onStatus('Saved');
-          this._advanceCapturedRevisions(saveEpoch);
-          const absorbed = {
-            ...result,
-            revision: this.revision,
-            updated: result.project.updated ?? result.updated,
-            ...(this.diskSig ? {disk_sig: this.diskSig} : {}),
-            conflict: false,
-            deduped: true,
-          };
-          extraWaiters.forEach(w => w.resolve(absorbed));
-          this._drainQueuedSave(pid, gen, saveEpoch);
-          return absorbed;
+    let attempt = 0;
+    while (true) {
+      try {
+        const result = await this._request(`/${encodeURIComponent(pid)}/save`, {
+          method: 'POST',
+          body,
+          allowConflict: true,
+        });
+        if (this._isCurrentSave(pid, gen, saveEpoch)) {
+          if (result?.conflict && result.project && this._matchesProject(body, result.project)) {
+            if (typeof result.project.revision === 'number') this.revision = result.project.revision;
+            else if (typeof result.revision === 'number') this.revision = result.revision;
+            if (typeof result.project.disk_sig === 'string' && result.project.disk_sig) this.diskSig = result.project.disk_sig;
+            else if (typeof result.disk_sig === 'string' && result.disk_sig) this.diskSig = result.disk_sig;
+            this.lastLoaded = result.project;
+            this._onStatus('Saved');
+            this._advanceCapturedRevisions(saveEpoch);
+            const absorbed = {
+              ...result,
+              revision: this.revision,
+              updated: result.project.updated ?? result.updated,
+              ...(this.diskSig ? {disk_sig: this.diskSig} : {}),
+              conflict: false,
+              deduped: true,
+            };
+            extraWaiters.forEach(w => w.resolve(absorbed));
+            this._drainQueuedSave(pid, gen, saveEpoch);
+            return absorbed;
+          }
+          if (result?.conflict) {
+            this._onStatus('Conflict');
+            const queuedWaiters = this._queuedResolvers;
+            this._queuedPayload = null;
+            this._queuedResolvers = [];
+            this._inFlightSave = false;
+            extraWaiters.forEach(w => w.resolve(result));
+            queuedWaiters.forEach(w => w.resolve(result));
+            return result;
+          } else {
+            if (typeof result?.revision === 'number') this.revision = result.revision;
+            if (typeof result?.disk_sig === 'string' && result.disk_sig) this.diskSig = result.disk_sig;
+            this.lastLoaded = {
+              ...(this.lastLoaded || {}),
+              id: pid,
+              title: body.title ?? this.lastLoaded?.title,
+              sequence: body.sequence ?? this.lastLoaded?.sequence,
+              timeline: body.timeline ?? this.lastLoaded?.timeline,
+              ...(body.story_settings !== undefined ? {story_settings: body.story_settings} : {}),
+              revision: this.revision,
+              updated: result?.updated ?? this.lastLoaded?.updated,
+              ...(this.diskSig ? {disk_sig: this.diskSig} : {}),
+            };
+            this._onStatus('Saved');
+            this._advanceCapturedRevisions(saveEpoch);
+          }
         }
-        if (result?.conflict) {
-          this._onStatus('Conflict');
-          const queuedWaiters = this._queuedResolvers;
-          this._queuedPayload = null;
-          this._queuedResolvers = [];
-          this._inFlightSave = false;
-          extraWaiters.forEach(w => w.resolve(result));
-          queuedWaiters.forEach(w => w.resolve(result));
-          return result;
-        } else {
-          if (typeof result?.revision === 'number') this.revision = result.revision;
-          if (typeof result?.disk_sig === 'string' && result.disk_sig) this.diskSig = result.disk_sig;
-          this.lastLoaded = {
-            ...(this.lastLoaded || {}),
-            id: pid,
-            title: body.title ?? this.lastLoaded?.title,
-            sequence: body.sequence ?? this.lastLoaded?.sequence,
-            timeline: body.timeline ?? this.lastLoaded?.timeline,
-            ...(body.story_settings !== undefined ? {story_settings: body.story_settings} : {}),
-            revision: this.revision,
-            updated: result?.updated ?? this.lastLoaded?.updated,
-            ...(this.diskSig ? {disk_sig: this.diskSig} : {}),
-          };
-          this._onStatus('Saved');
-          this._advanceCapturedRevisions(saveEpoch);
+        extraWaiters.forEach(w => w.resolve(result));
+        this._drainQueuedSave(pid, gen, saveEpoch);
+        return result;
+      } catch (error) {
+        if (this._isCurrentSave(pid, gen, saveEpoch) && this._canRetrySaveError(error, attempt)) {
+          const baseDelay = this._saveRetryDelaysMs[attempt];
+          const delayMs = typeof error.retryAfterMs === 'number'
+            ? Math.min(Math.max(baseDelay, error.retryAfterMs), this._maxRetryDelayMs)
+            : baseDelay;
+          attempt += 1;
+          const completed = await this._sleepForRetry(delayMs);
+          if (!completed || !this._isCurrentSave(pid, gen, saveEpoch)) {
+            const cancelled = {cancelled: true};
+            extraWaiters.forEach(w => w.resolve(cancelled));
+            this._drainQueuedSave(pid, gen, saveEpoch);
+            return cancelled;
+          }
+          continue;
         }
+        if (this._isCurrentSave(pid, gen, saveEpoch)) {
+          const reason = formatPersistenceError(error);
+          this._onStatus(`Save failed: ${reason}`, {kind: 'save-error', error, reason});
+        }
+        extraWaiters.forEach(w => w.reject(error));
+        this._drainQueuedSave(pid, gen, saveEpoch);
+        throw error;
       }
-      extraWaiters.forEach(w => w.resolve(result));
-      this._drainQueuedSave(pid, gen, saveEpoch);
-      return result;
-    } catch (error) {
-      if (this._isCurrentSave(pid, gen, saveEpoch)) {
-        const reason = formatPersistenceError(error);
-        this._onStatus(`Save failed: ${reason}`, {kind: 'save-error', error, reason});
-      }
-      extraWaiters.forEach(w => w.reject(error));
-      this._drainQueuedSave(pid, gen, saveEpoch);
-      throw error;
     }
   }
 
@@ -660,26 +751,7 @@ export class ProjectStoreClient {
       const datasetsUrl = this._baseUrl.endsWith('/projects')
         ? `${this._baseUrl.slice(0, -'/projects'.length)}/datasets/export`
         : '/h3c/datasets/export';
-      const init = {
-        method: 'POST',
-        headers: {'Content-Type': 'application/json'},
-        body: stringifyJSON(payload),
-      };
-      const response = await this._fetch(datasetsUrl, init);
-      let data = null;
-      let rawText = '';
-      if (typeof response.text === 'function') {
-        rawText = await response.text();
-        if (rawText) {
-          try { data = parseJSON(rawText); } catch { data = null; }
-        }
-      } else if (typeof response.json === 'function') {
-        data = await response.json();
-      }
-      if (!response.ok) {
-        throw new Error(data?.error || rawText || `HTTP ${response.status}`);
-      }
-      return data;
+      return this._fetchJson(datasetsUrl, {method: 'POST', body: payload});
     }
     const pid = this._requireProjectId(projectId ?? this.projectId);
     return this._request(`/${encodeURIComponent(pid)}/export-dataset`, {
