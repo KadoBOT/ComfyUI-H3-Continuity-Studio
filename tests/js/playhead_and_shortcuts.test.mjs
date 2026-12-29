@@ -3387,6 +3387,8 @@ test('Grab Frame transport action: enables without In/Out range, supports access
     assert.equal(grabBtn.dataset.actionId, 'grab-frame');
     assert.equal(grabBtn.getAttribute('aria-haspopup'), 'menu');
     assert.equal(grabBtn.getAttribute('aria-expanded'), 'false');
+    assert.equal(studio.root.contains(studio.grabFrameMenu), true, '.h3c-tr-menu must mount inside Studio.root');
+    assert.equal(tr.root.contains(studio.grabFrameMenu), false, '.h3c-tr-menu must mount outside .h3c-transport to avoid overflow clipping');
 
     // 1) Enabled without any In/Out range when playhead is on rendered clip 'a'
     editor.clearRange();
@@ -3397,8 +3399,86 @@ test('Grab Frame transport action: enables without In/Out range, supports access
     assert.equal(audioBtn.disabled, true, 'audio-patch stays disabled without range');
     assert.equal(fixBtn.disabled, true, 'fix-still-frame stays disabled without range');
     assert.equal(grabBtn.disabled, false, 'grab-frame must be enabled without In/Out range on rendered clip');
+    assert.match(grabBtn.title, /\(Shift\+G to download PNG\)$/, 'single shortcutMode shows Shift+G in grab button tooltip');
+    assert.match(studio.grabFrameDownloadItem.title, /\(Shift\+G\)$/, 'single shortcutMode shows Shift+G in Download PNG tooltip');
 
-    // 2) Accessible popover menu keyboard navigation (ArrowDown, ArrowUp, Home, End, Escape)
+    // 2) Accessible popover menu keyboard navigation, fixed viewport positioning, flip-up, and scroll/resize/minimize dismissal
+    const origTriggerRect = grabBtn.getBoundingClientRect;
+    const origMenuRect = studio.grabFrameMenu.getBoundingClientRect;
+    const origInnerW = globalThis.window?.innerWidth;
+    const origInnerH = globalThis.window?.innerHeight;
+    if (globalThis.window) {
+      globalThis.window.innerWidth = 800;
+      globalThis.window.innerHeight = 600;
+    }
+    grabBtn.getBoundingClientRect = () => ({ top: 200, bottom: 232, left: 680, right: 780, width: 100, height: 32 });
+    studio.grabFrameMenu.getBoundingClientRect = () => ({ top: 0, bottom: 72, left: 0, right: 170, width: 170, height: 72 });
+    try {
+      grabBtn.dispatchEvent({ type: 'click', button: 0, preventDefault() {}, stopPropagation() {} });
+      assert.equal(studio.grabFrameMenu.hidden, false, 'clicking Grab frame opens popover menu');
+      assert.equal(grabBtn.getAttribute('aria-expanded'), 'true');
+      assert.equal(studio.grabFrameMenu.style.position, 'fixed', 'portaled menu uses fixed positioning');
+      assert.equal(studio.grabFrameMenu.style.top, '236px', 'menu positions 4px below trigger by default');
+      assert.equal(studio.grabFrameMenu.style.left, '610px', 'menu right-aligns to trigger within viewport');
+      assert.equal(studio.grabFrameMenu.dataset.placement, 'bottom');
+
+      // Flip above trigger when near bottom viewport edge (e.g. short-landscape)
+      grabBtn.getBoundingClientRect = () => ({ top: 550, bottom: 582, left: 680, right: 780, width: 100, height: 32 });
+      studio._positionGrabFrameMenu();
+      assert.equal(studio.grabFrameMenu.dataset.placement, 'top', 'menu flips above trigger near bottom edge');
+      assert.equal(studio.grabFrameMenu.style.top, '474px', 'flipped menu positions above trigger');
+
+      // Pointerdown inside grabFrameMenu or grabFrameButton keeps menu open; outside closes it
+      assert.equal(typeof studio._onGrabFrameMenuOutside, 'function', 'openGrabFrameMenu registers outside pointerdown handler');
+      studio._onGrabFrameMenuOutside({ target: studio.grabFrameSaveItem });
+      assert.equal(studio.grabFrameMenu.hidden, false, 'pointerdown inside portaled menu must not close it');
+      studio._onGrabFrameMenuOutside({ target: grabBtn });
+      assert.equal(studio.grabFrameMenu.hidden, false, 'pointerdown on trigger must not prematurely close via outside handler');
+      studio._onGrabFrameMenuOutside({ target: studio.root });
+      assert.equal(studio.grabFrameMenu.hidden, true, 'pointerdown outside trigger and menu closes menu');
+
+      // Transport scroll dismisses open menu
+      studio.openGrabFrameMenu();
+      assert.equal(studio.grabFrameMenu.hidden, false);
+      tr.root.dispatchEvent({ type: 'scroll' });
+      assert.equal(studio.grabFrameMenu.hidden, true, '.h3c-transport scroll dismisses open menu');
+
+      // Window resize dismisses open menu and removes listener on close
+      const origWinAdd = globalThis.window?.addEventListener;
+      const origWinRemove = globalThis.window?.removeEventListener;
+      const winResizeListeners = new Set();
+      if (globalThis.window) {
+        globalThis.window.addEventListener = (type, fn) => { if (type === 'resize') winResizeListeners.add(fn); };
+        globalThis.window.removeEventListener = (type, fn) => { if (type === 'resize') winResizeListeners.delete(fn); };
+      }
+      try {
+        studio.openGrabFrameMenu();
+        assert.equal(studio.grabFrameMenu.hidden, false);
+        assert.equal(winResizeListeners.size, 1, 'openGrabFrameMenu attaches window resize listener');
+        for (const fn of [...winResizeListeners]) fn({ type: 'resize' });
+        assert.equal(studio.grabFrameMenu.hidden, true, 'window resize dismisses open menu');
+        assert.equal(winResizeListeners.size, 0, 'closeGrabFrameMenu cleans up window resize listener');
+      } finally {
+        if (globalThis.window) {
+          globalThis.window.addEventListener = origWinAdd;
+          globalThis.window.removeEventListener = origWinRemove;
+        }
+      }
+
+      // applyTimelineMinimized dismisses open menu
+      studio.openGrabFrameMenu();
+      assert.equal(studio.grabFrameMenu.hidden, false);
+      studio.applyTimelineMinimized();
+      assert.equal(studio.grabFrameMenu.hidden, true, 'applyTimelineMinimized dismisses open menu');
+    } finally {
+      grabBtn.getBoundingClientRect = origTriggerRect;
+      studio.grabFrameMenu.getBoundingClientRect = origMenuRect;
+      if (globalThis.window) {
+        if (origInnerW !== undefined) globalThis.window.innerWidth = origInnerW;
+        if (origInnerH !== undefined) globalThis.window.innerHeight = origInnerH;
+      }
+    }
+
     grabBtn.dispatchEvent({ type: 'click', button: 0, preventDefault() {}, stopPropagation() {} });
     assert.equal(studio.grabFrameMenu.hidden, false, 'clicking Grab frame opens popover menu');
     assert.equal(grabBtn.getAttribute('aria-expanded'), 'true');
@@ -3511,6 +3591,8 @@ test('Grab Frame transport action: enables without In/Out range, supports access
     };
 
     // Download PNG via extractPatchFrame with trim_in (playhead=15, trim_in=10 => frame=25)
+    // Verify _announceGrabStatus routes to statusToast and preserves active showActivity() banner
+    studio.showActivity({ text: 'Still Batch running (2/5)…', onStop: () => {} });
     const dlFile = await studio.grabCurrentFrame({ mode: 'download' });
     assert.equal(dlFile.filename, 'grab_a_f25.png');
     assert.equal(extractedPayloads.length, 1);
@@ -3520,7 +3602,9 @@ test('Grab Frame transport action: enables without In/Out range, supports access
     assert.equal(downloads[0].download, 'clip_1_f25.png');
     assert.match(downloads[0].href, /grab_a_f25\.png/);
     assert.match(studio.pinNote.textContent, /Downloaded Clip 1 frame f25/);
-    assert.match(studio.writerMessage.textContent, /Downloaded Clip 1 frame f25/, 'confirmation surfaces in visible Studio toast for Expanded Timeline');
+    assert.match(studio.statusToastText.textContent, /Downloaded Clip 1 frame f25/, 'confirmation surfaces in visible Studio statusToast for Expanded Timeline');
+    assert.equal(studio.writerMessage.textContent, 'Still Batch running (2/5)…', 'grab status toast must not overwrite active showActivity banner');
+    studio.showActivity({});
     assert.ok(announcements.some((a) => /Downloaded Clip 1 frame f25/.test(a.text) && a.opts?.politeness === 'polite'), 'confirmation announced via live announcer');
 
     // Clamp clip-local frame to [0, played - 1] when playhead is at end of trimmed clip
@@ -3549,7 +3633,7 @@ test('Grab Frame transport action: enables without In/Out range, supports access
     assert.equal(editor.state.pictures[0].title, 'Clip 1 · f25');
     assert.equal(commitCount, commitsBefore + 1, 'Save to Stills must commit timeline state');
     assert.equal(undoSteps, undoBefore + 1, 'Save to Stills must record an undo step');
-    assert.match(studio.writerMessage.textContent, /Saved Clip 1 frame f25 to Stills \(@image17\)/);
+    assert.match(studio.statusToastText.textContent, /Saved Clip 1 frame f25 to Stills \(@image17\)/);
 
     // Read-only timeline disables Save to Stills while keeping Download PNG enabled
     editor.state.requires = ['future-feature-x'];
@@ -3789,7 +3873,7 @@ test('Grab Frame transport action: enables without In/Out range, supports access
     const corsRes = await studio.grabCurrentFrame({ mode: 'download' });
     assert.equal(corsRes, null);
     assert.equal(studio._grabFrameBusy, false, 'busy flag must not stay stuck after CORS error');
-    assert.match(studio.writerMessage.textContent, /CORS/i);
+    assert.match(studio.statusToastText.textContent, /CORS/i);
     assert.ok(announcements.some((a) => /CORS/i.test(a.text) && a.opts?.politeness === 'assertive'), 'CORS error announced assertively');
     canvasSecurityError = false;
 
@@ -3862,8 +3946,10 @@ test('Grab Frame transport action: enables without In/Out range, supports access
     assert.equal(extractedPayloads.length, beforeShortcutExtracts + 1, 'Shift+G blocked when shortcuts modal is open');
     studio.closeShortcutsDialog();
 
-    // Respects WCAG 2.1.4 shortcutMode gating (modifier requires Alt+Shift+G; off disables both)
+    // Respects WCAG 2.1.4 shortcutMode gating (modifier requires Alt+Shift+G; off disables both) and updates tooltips
     studio.setShortcutMode('modifier', { announce: false });
+    assert.match(grabBtn.title, /\(Alt\+Shift\+G to download PNG\)$/, 'modifier shortcutMode updates grab button tooltip to Alt+Shift+G');
+    assert.match(studio.grabFrameDownloadItem.title, /\(Alt\+Shift\+G\)$/, 'modifier shortcutMode updates Download PNG tooltip to Alt+Shift+G');
     studio.key(makeKeyEvent('G', studio.root, { shiftKey: true }));
     await new Promise((r) => origSetTimeout(r, 0));
     assert.equal(extractedPayloads.length, beforeShortcutExtracts + 1, 'Shift+G blocked in modifier shortcutMode');
@@ -3872,11 +3958,15 @@ test('Grab Frame transport action: enables without In/Out range, supports access
     assert.equal(extractedPayloads.length, beforeShortcutExtracts + 2, 'Alt+Shift+G triggers Download PNG in modifier shortcutMode');
 
     studio.setShortcutMode('off', { announce: false });
+    assert.equal(grabBtn.title, 'Grab current frame as PNG or save to Stills', 'off shortcutMode omits shortcut hint from grab button tooltip');
+    assert.equal(studio.grabFrameDownloadItem.title, 'Download the current frame as a PNG file', 'off shortcutMode omits shortcut hint from Download PNG tooltip');
     studio.key(makeKeyEvent('G', studio.root, { shiftKey: true }));
     studio.key(makeKeyEvent('G', studio.root, { altKey: true, shiftKey: true, code: 'KeyG' }));
     await new Promise((r) => origSetTimeout(r, 0));
     assert.equal(extractedPayloads.length, beforeShortcutExtracts + 2, 'Grab Frame shortcut disabled when shortcutMode is off');
     studio.setShortcutMode('single', { announce: false });
+    assert.match(grabBtn.title, /\(Shift\+G to download PNG\)$/, 'single shortcutMode restores Shift+G in grab button tooltip');
+    assert.match(studio.grabFrameDownloadItem.title, /\(Shift\+G\)$/, 'single shortcutMode restores Shift+G in Download PNG tooltip');
   } finally {
     globalThis.setTimeout = origSetTimeout;
     document.createElement = origCreateElement;

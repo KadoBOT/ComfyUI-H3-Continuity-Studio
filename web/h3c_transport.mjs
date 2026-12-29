@@ -57,17 +57,20 @@ const CSS = `
 .h3c-tr-extra { display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap; }
 .h3c-tr-extra:empty { display: none; }
 .h3c-tr-menu-wrap { position: relative; display: inline-flex; align-items: center; }
-.h3c-tr-menu { position: absolute; top: calc(100% + 4px); right: 0; z-index: 60; min-width: 170px;
+.h3c-tr-menu { position: fixed; top: 0; left: 0; z-index: 1600; min-width: 170px; max-width: calc(100vw - 16px);
   padding: 4px; border-radius: 6px; background: #181c24; border: 1px solid #3a4252;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45); display: flex; flex-direction: column; gap: 2px; }
+.h3c-tr-menu-wrap > .h3c-tr-menu { position: absolute; top: calc(100% + 4px); left: auto; right: 0; z-index: 60; }
 .h3c-tr-menu[hidden] { display: none !important; }
-.h3cx-studio .h3c-transport .h3c-tr-menu-item, .h3c-transport .h3c-tr-menu-item {
-  width: 100%; justify-content: flex-start; text-align: left; padding: 5px 8px; border-radius: 4px;
-  border-color: transparent; background: transparent; color: #dfe3ea; font-size: 12px; }
-.h3cx-studio .h3c-transport .h3c-tr-menu-item:hover:not(:disabled),
-.h3c-transport .h3c-tr-menu-item:hover:not(:disabled) { background: #272d3a; border-color: #3a4457; color: #fff; }
-.h3cx-studio .h3c-transport .h3c-tr-menu-item:focus-visible,
-.h3c-transport .h3c-tr-menu-item:focus-visible { outline: 2px solid #8fbcff; outline-offset: -2px; }
+.h3cx-studio .h3c-tr-menu .h3c-tr-menu-item, .h3c-tr-menu .h3c-tr-menu-item {
+  width: 100%; min-height: max(var(--h3c-target-min, 24px), 26px);
+  justify-content: flex-start; text-align: left; padding: 5px 8px; border-radius: 4px;
+  border-color: transparent; background: transparent; color: #dfe3ea; font-size: 12px;
+  line-height: 1.2; white-space: nowrap; }
+.h3cx-studio .h3c-tr-menu .h3c-tr-menu-item:hover:not(:disabled),
+.h3c-tr-menu .h3c-tr-menu-item:hover:not(:disabled) { background: #272d3a; border-color: #3a4457; color: #fff; }
+.h3cx-studio .h3c-tr-menu .h3c-tr-menu-item:focus-visible,
+.h3c-tr-menu .h3c-tr-menu-item:focus-visible { outline: 2px solid #8fbcff; outline-offset: -2px; }
 .h3cx-studio .h3c-transport .h3ct-button, .h3c-transport .h3ct-button { min-height: 26px; padding: 2px 8px; font-size: 12px; line-height: 1.2; white-space: nowrap; }
 .h3cx-studio .h3c-transport .h3ci-button:has(>.h3ci-sr), .h3c-transport .h3ci-button:has(>.h3ci-sr) { min-width: 26px; min-height: 26px; padding: 4px !important; }
 .h3c-transport .h3ci-button svg { width: 15px; height: 15px; flex: 0 0 15px; }
@@ -163,6 +166,10 @@ const CSS = `
   }
   .h3cx-studio .h3c-transport .h3c-tr-rate {
     min-height: 32px; padding: 2px 5px; font-size: 11px;
+  }
+  .h3cx-studio .h3c-tr-menu .h3c-tr-menu-item,
+  .h3c-tr-menu .h3c-tr-menu-item {
+    min-height: max(var(--h3c-target-min, 24px), 32px); padding: 5px 8px; font-size: 12px;
   }
 }
 @media (pointer: coarse) {
@@ -545,7 +552,7 @@ export class StageTransport {
   }
 
   // Clean extension point for Milestone 2 quick-create buttons (e.g. `Audio`, `Fix frame`, `Grab frame`).
-  registerAction({ id, label, icon: iconName = '', title = '', className = '', onClick = null, event = null, isEnabled = null, getTitle = null, menu = null } = {}) {
+  registerAction({ id, label, icon: iconName = '', title = '', className = '', onClick = null, event = null, isEnabled = null, getTitle = null, menu = null, menuHost = null } = {}) {
     if (!id) throw new Error('StageTransport.registerAction requires a nonempty id.');
     this.unregisterAction(id);
     const textLabel = label ?? id;
@@ -561,15 +568,20 @@ export class StageTransport {
     });
     let wrap = null;
     if (menu) {
-      wrap = el('span', 'h3c-tr-menu-wrap');
       node.setAttribute('aria-haspopup', 'menu');
       node.setAttribute('aria-expanded', 'false');
-      wrap.append(node, menu);
-      this.extraActionsSlot.append(wrap);
+      if (menuHost) {
+        this.extraActionsSlot.append(node);
+        menuHost.append(menu);
+      } else {
+        wrap = el('span', 'h3c-tr-menu-wrap');
+        wrap.append(node, menu);
+        this.extraActionsSlot.append(wrap);
+      }
     } else {
       this.extraActionsSlot.append(node);
     }
-    this.extraActions.set(id, { button: node, wrap, isEnabled, getTitle });
+    this.extraActions.set(id, { button: node, wrap, menu: menuHost ? menu : null, isEnabled, getTitle });
     const snap = this.snapshot();
     if (typeof isEnabled === 'function') node.disabled = !isEnabled(snap);
     else node.disabled = this.readOnly;
@@ -581,6 +593,7 @@ export class StageTransport {
     const existing = this.extraActions.get(id);
     if (!existing) return false;
     (existing.wrap ?? existing.button).remove();
+    existing.menu?.remove?.();
     this.extraActions.delete(id);
     return true;
   }

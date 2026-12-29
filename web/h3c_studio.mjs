@@ -27,7 +27,7 @@ import {createModalFocusManager, getActiveModalLayers} from './h3c_focus_trap.mj
 import {createConfirmDialog, openConfirmDialog} from './h3c_confirm_dialog.mjs?v=d5cb64f29666';
 import {createAsyncLock, runAsyncAction} from './h3c_async.mjs?v=39940d9948c7';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
-import {StageTransport} from './h3c_transport.mjs?v=28c59281e9b2';
+import {StageTransport} from './h3c_transport.mjs?v=d9f67bd82390';
 import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=c233624b99c6';
 import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=4442a683ee0d';
 import {CONTINUOUS_EXPORT_COPY, DATASET_EXPORT_COPY, OPTIONAL_SOCKET_COPY, formatUnwiredSocketGuidance, formatUserError} from './h3c_copy.mjs?v=fd024fecd04d';
@@ -1802,11 +1802,12 @@ export class Studio {
     this._grabFrameToken = 0;
     this._grabFrameMenuBinding = null;
     this._onGrabFrameMenuOutside = null;
+    this._onGrabFrameMenuDismiss = null;
     this.grabFrameMenu = el('div', 'h3c-tr-menu');
     this.grabFrameMenu.hidden = true;
     this.grabFrameDownloadItem = button(
       'Download PNG',
-      'Download the current frame as a PNG file (Shift+G)',
+      'Download the current frame as a PNG file',
       () => {
         this.closeGrabFrameMenu();
         this.grabCurrentFrame({ mode: 'download' });
@@ -1828,13 +1829,15 @@ export class Studio {
       id: 'grab-frame',
       label: 'Grab frame',
       icon: 'camera',
-      title: 'Grab current frame as PNG or save to Stills (Shift+G to download PNG)',
+      title: 'Grab current frame as PNG or save to Stills',
       className: 'h3c-tr-grab-frame',
       menu: this.grabFrameMenu,
+      menuHost: this.root,
       onClick: () => this.toggleGrabFrameMenu(),
       isEnabled: () => this._canGrabFrame(),
       getTitle: () => this._grabFrameTooltip(),
     });
+    this._syncGrabFrameMenuItems();
     this.hint = el('p', 'h3cx-hint', CORE_HINT);
     this.pinNote = el('p', 'h3cx-hint h3cx-pin-note');
     this.pinNote.setAttribute('aria-live', 'polite');
@@ -2258,6 +2261,9 @@ export class Studio {
 
   applyTimelineMinimized() {
     if (!this.track || !this.root) return;
+    if (this.grabFrameMenu && !this.grabFrameMenu.hidden) {
+      this.closeGrabFrameMenu({ restoreFocus: false });
+    }
     const effective = Boolean(this.layout?.minimized && !this.isTimelineExpanded() && !this.mobileMedia?.matches);
     this.root.classList.toggle('h3cx-timeline-hidden', effective);
     this.track.hidden = effective;
@@ -3825,6 +3831,7 @@ export class Studio {
     if (this.shortcutsButton) {
       setIconLabel(this.shortcutsButton, shortcutsButtonLabel(next));
     }
+    this.syncTransport?.();
     if (announce && next !== prev) {
       this.announcer?.announce?.(shortcutModeAnnouncement(next));
     }
@@ -8470,14 +8477,30 @@ export class Studio {
     const text = String(message || '');
     this._setPinNote(text);
     if (!text) return;
-    if (typeof this.showActivity === 'function') {
+    if (typeof this.showStatusToast === 'function') {
+      this.showStatusToast(text, { error, autoHideMs: error ? 0 : autoHideMs });
+    } else if (typeof this.showActivity === 'function') {
       this.showActivity({ text, error, autoHideMs: error ? 0 : autoHideMs });
     } else {
       this.announcer?.announce?.(text, { politeness: error ? 'assertive' : 'polite' });
     }
   }
 
+  _grabFrameShortcutLabel() {
+    const mode = this.shortcutMode?.() ?? 'single';
+    const item = STUDIO_SHORTCUTS.flatMap((group) => group.items).find((entry) => entry.action === 'grabFrame')
+      ?? { keys: ['Shift', 'G'], characterKey: true, action: 'grabFrame' };
+    const formatted = formatShortcutItemKeys(item, mode);
+    return formatted.disabled || !formatted.keys?.length ? '' : formatted.keys.join('+');
+  }
+
   _syncGrabFrameMenuItems() {
+    if (this.grabFrameDownloadItem) {
+      const shortcut = this._grabFrameShortcutLabel();
+      this.grabFrameDownloadItem.title = shortcut
+        ? `Download the current frame as a PNG file (${shortcut})`
+        : 'Download the current frame as a PNG file';
+    }
     const isReadOnly = Boolean(this.host?.editor?.readOnly?.length);
     if (this.grabFrameSaveItem) {
       this.grabFrameSaveItem.disabled = isReadOnly;
@@ -8487,12 +8510,52 @@ export class Studio {
     }
   }
 
+  _positionGrabFrameMenu() {
+    const menu = this.grabFrameMenu;
+    const trigger = this.grabFrameButton;
+    if (!menu || !trigger || menu.hidden) return;
+    const rect = trigger.getBoundingClientRect?.();
+    if (!rect) return;
+    const vw = Number(globalThis.window?.innerWidth) || Number(document?.documentElement?.clientWidth) || 0;
+    const vh = Number(globalThis.window?.innerHeight) || Number(document?.documentElement?.clientHeight) || 0;
+    const menuRect = menu.getBoundingClientRect?.();
+    const menuW = Math.max(menuRect?.width || 0, menu.offsetWidth || 0, 170);
+    const menuH = Math.max(menuRect?.height || 0, menu.offsetHeight || 0, 68);
+    const gap = 4;
+    const pad = 8;
+    let left = rect.right - menuW;
+    if (vw > 0) {
+      left = Math.max(pad, Math.min(left, vw - menuW - pad));
+    } else {
+      left = Math.max(pad, left);
+    }
+    let top = rect.bottom + gap;
+    let placement = 'bottom';
+    if (vh > 0 && top + menuH > vh - pad) {
+      const above = rect.top - gap - menuH;
+      if (above >= pad || above > (vh - rect.bottom - gap - menuH)) {
+        top = Math.max(pad, above);
+        placement = 'top';
+      } else {
+        top = Math.max(pad, vh - menuH - pad);
+      }
+    } else {
+      top = Math.max(pad, top);
+    }
+    menu.style.position = 'fixed';
+    menu.style.left = `${Math.round(left)}px`;
+    menu.style.top = `${Math.round(top)}px`;
+    menu.style.right = 'auto';
+    if (menu.dataset) menu.dataset.placement = placement;
+  }
+
   openGrabFrameMenu() {
     if (!this.grabFrameMenu || !this.grabFrameButton || this.grabFrameButton.disabled) return;
     this._syncGrabFrameMenuItems();
     this._grabFrameMenuBinding?.destroy?.({ restoreFocus: false });
     this._grabFrameMenuBinding = null;
     this.grabFrameMenu.hidden = false;
+    this._positionGrabFrameMenu();
     this._grabFrameMenuBinding = bindMenuPopover({
       menu: this.grabFrameMenu,
       trigger: this.grabFrameButton,
@@ -8503,10 +8566,17 @@ export class Studio {
     });
     if (!this._onGrabFrameMenuOutside) {
       this._onGrabFrameMenuOutside = (event) => {
-        if (this.grabFrameButton?.parentNode?.contains?.(event.target)) return;
+        const target = event?.target;
+        if (target === this.grabFrameButton || this.grabFrameButton?.contains?.(target)
+          || target === this.grabFrameMenu || this.grabFrameMenu?.contains?.(target)) return;
         this.closeGrabFrameMenu();
       };
       document.addEventListener?.('pointerdown', this._onGrabFrameMenuOutside, true);
+    }
+    if (!this._onGrabFrameMenuDismiss) {
+      this._onGrabFrameMenuDismiss = () => this.closeGrabFrameMenu({ restoreFocus: false });
+      this.transport?.root?.addEventListener?.('scroll', this._onGrabFrameMenuDismiss, { passive: true });
+      globalThis.window?.addEventListener?.('resize', this._onGrabFrameMenuDismiss);
     }
   }
 
@@ -8514,6 +8584,11 @@ export class Studio {
     if (this._onGrabFrameMenuOutside) {
       document.removeEventListener?.('pointerdown', this._onGrabFrameMenuOutside, true);
       this._onGrabFrameMenuOutside = null;
+    }
+    if (this._onGrabFrameMenuDismiss) {
+      this.transport?.root?.removeEventListener?.('scroll', this._onGrabFrameMenuDismiss);
+      globalThis.window?.removeEventListener?.('resize', this._onGrabFrameMenuDismiss);
+      this._onGrabFrameMenuDismiss = null;
     }
     const hadBinding = Boolean(this._grabFrameMenuBinding);
     if (this._grabFrameMenuBinding) {
@@ -8617,7 +8692,12 @@ export class Studio {
 
   _grabFrameTooltip() {
     if (this._grabFrameBusy) return 'Grabbing frame…';
-    if (this._canGrabFrame()) return 'Grab current frame as PNG or save to Stills (Shift+G to download PNG)';
+    if (this._canGrabFrame()) {
+      const shortcut = this._grabFrameShortcutLabel();
+      return shortcut
+        ? `Grab current frame as PNG or save to Stills (${shortcut} to download PNG)`
+        : 'Grab current frame as PNG or save to Stills';
+    }
     return 'Grab frame unavailable: move playhead onto a rendered clip or load a video first';
   }
 
