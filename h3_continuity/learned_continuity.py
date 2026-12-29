@@ -970,7 +970,7 @@ def load_vae_roundtrip_calibrator(
     if verify_hash:
         _verify_weight_sha256(src, entry)
 
-    cache_key: tuple[str, int | None, int | None] | None = None
+    cache_key: tuple[str, int | None, int | None, int | None, int | None] | None = None
     if path is None and use_cache:
         cache_key = _weight_cache_key(src)
         with _CACHE_LOCK:
@@ -1072,7 +1072,7 @@ def load_seam_transition_adapter(
     if verify_hash:
         _verify_weight_sha256(src, entry)
 
-    cache_key: tuple[str, int | None, int | None] | None = None
+    cache_key: tuple[str, int | None, int | None, int | None, int | None] | None = None
     if path is None and use_cache:
         cache_key = _weight_cache_key(src)
         with _CACHE_LOCK:
@@ -1136,7 +1136,7 @@ def load_seam_continuity_lora_tensors(
     if verify_hash:
         _verify_weight_sha256(src, entry)
 
-    cache_key: tuple[str, int | None, int | None] | None = None
+    cache_key: tuple[str, int | None, int | None, int | None, int | None] | None = None
     if path is None and use_cache:
         cache_key = _weight_cache_key(src)
         with _CACHE_LOCK:

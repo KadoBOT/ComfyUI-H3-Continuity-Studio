@@ -3783,14 +3783,15 @@ class H3C_Timeline(io.ComfyNode):
             if lora_stamps:
                 value += (("clip_loras", lora_stamps),)
             if parsed.vae_calibrator_strength > 0.0:
-                value += (
-                    disk_cache.bundled_weight_fingerprint(
-                        "vae_calibrator",
-                        continuity_resolution.vae_calibrator_path,
-                        continuity_resolution.vae_calibrator_filename,
-                        parsed.vae_calibrator_strength,
-                    ),
+                cal_fp = disk_cache.bundled_weight_fingerprint(
+                    "vae_calibrator",
+                    continuity_resolution.vae_calibrator_path,
+                    continuity_resolution.vae_calibrator_filename,
+                    parsed.vae_calibrator_strength,
                 )
+                if disk_cache._is_nan(cal_fp):
+                    return float("nan")
+                value += (cal_fp,)
             if rules.is_loop_enabled(parsed):
                 fp_manifest = saved_manifest(folder, parsed)
                 loop_info = _resolve_loop_source(

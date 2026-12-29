@@ -60,10 +60,22 @@ def of(node, segment=None):
         metadata = found or None
     continues = getattr(segment, "carried_video", None) is not None
     lora_overrides = getattr(segment, "lora_overrides", None)
+    if segment is None:
+        protection_active = None
+    else:
+        seg_timeline = getattr(segment, "timeline", None)
+        protection_active = bool(
+            getattr(segment, "protection_receipt", None) is not None
+            or (isinstance(seg_timeline, dict) and isinstance(seg_timeline.get("degradation_protection"), dict))
+        )
     return Run(
         metadata,
         None if prompt is None else generation(
-            prompt, getattr(hidden, "unique_id", None), continues, lora_overrides=lora_overrides
+            prompt,
+            getattr(hidden, "unique_id", None),
+            continues,
+            lora_overrides=lora_overrides,
+            protection_active=protection_active,
         ),
     )
 
@@ -93,13 +105,14 @@ def _record_path_fingerprint(fingerprints, name, path):
         fingerprints[name] = fp
 
 
-def generation(prompt, node_id=None, continues=False, lora_overrides=None):
+def generation(prompt, node_id=None, continues=False, lora_overrides=None, protection_active=None):
     """{"models": [name], "loras": [{"name", "strength"?}], ...}: what the nodes that node `node_id` of `prompt` reads
     from loaded, from the farthest loader to the nearest. A LoRA switched off or at strength 0 is left out, and so is
     the model H3 Continuation Model / H3 Clip LoRA Router did not pass on: `continues` says whether this run continued
-    the clip before. Active per-clip `lora_overrides` are appended in order. Without `node_id` every node of the prompt
-    counts. Optional keys `vaes`, `clips`, `weight_dtypes`, and `fingerprints` are included only when present or
-    resolved."""
+    the clip before. Active per-clip `lora_overrides` are appended in order. When `protection_active` is `False`,
+    bundled `seam_adapter` provenance from `H3C_ContinuityProtection` is skipped because protection passed through.
+    Without `node_id` every node of the prompt counts. Optional keys `vaes`, `clips`, `weight_dtypes`,
+    `bundled_weights`, and `fingerprints` are included only when present or resolved."""
     models, loras, vaes, clips, weight_dtypes, bundled_weights = [], [], [], [], [], []
     fingerprints = {}
     upstream = _upstream(prompt, node_id, continues)
@@ -141,6 +154,8 @@ def generation(prompt, node_id=None, continues=False, lora_overrides=None):
         for bw in continuity_resolution.resolve_node_bundled_weights(
             node.get("class_type"), inputs, continues=continues
         ):
+            if bw.kind == "seam_adapter" and protection_active is False:
+                continue
             entry = bw.run_record_entry()
             if entry is None:
                 continue

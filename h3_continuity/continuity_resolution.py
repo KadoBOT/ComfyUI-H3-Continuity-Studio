@@ -172,9 +172,10 @@ class ActiveBundledWeight:
     scoped: bool | None = None
     strength_is_link: bool = False
     scoped_is_link: bool = False
+    enabled_is_link: bool = False
 
     def run_record_entry(self) -> dict[str, Any] | None:
-        if self.strength_is_link or self.strength is None or self.strength <= 0.0:
+        if self.enabled_is_link or self.strength_is_link or self.strength is None or self.strength <= 0.0:
             return None
         if self.kind == "seam_lora":
             return {
@@ -390,15 +391,19 @@ def resolve_bundled_weight(
     spec = BUNDLED_WEIGHT_SPECS[kind]
     if spec.requires_continues and not continues:
         return None
+    enabled_is_link = False
     if spec.enabled_input is not None:
         raw_enabled = inputs.get(spec.enabled_input, True)
-        if not is_link(raw_enabled) and not bool(raw_enabled):
+        if is_link(raw_enabled):
+            enabled_is_link = True
+        elif not bool(raw_enabled):
             return None
 
     if strength_override is not None:
         raw_strength = strength_override
     elif class_type in spec.timeline_json_nodes:
-        raw_strength = _timeline_json_float(inputs, spec.strength_input)
+        raw_tl = inputs.get("timeline")
+        raw_strength = raw_tl if is_link(raw_tl) else _timeline_json_float(inputs, spec.strength_input)
     else:
         raw_strength = inputs.get(spec.strength_input)
 
@@ -415,6 +420,7 @@ def resolve_bundled_weight(
             scoped=scoped,
             strength_is_link=True,
             scoped_is_link=scoped_is_link,
+            enabled_is_link=enabled_is_link,
         )
     strength = _finite_float(raw_strength)
     if strength is None or strength <= 0.0:
@@ -427,6 +433,7 @@ def resolve_bundled_weight(
         scoped=scoped,
         strength_is_link=False,
         scoped_is_link=scoped_is_link,
+        enabled_is_link=enabled_is_link,
     )
 
 

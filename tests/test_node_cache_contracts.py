@@ -511,6 +511,15 @@ class NodeFingerprintAndNotIdempotentBehaviorTest(unittest.TestCase):
                 self.assertEqual(fp_cal_off_v2, fp_cal_off_v1)
                 self.assertNotEqual(fp_cal_on_v2, fp_cal_on_v1)
 
+            # Missing -> present calibrator file transition invalidates active fingerprint only.
+            missing_cal = os.path.join(self.tmp, "missing_export_cal.safetensors")
+            with mock.patch.object(self.continuity_resolution, "vae_calibrator_path", return_value=Path(missing_cal)):
+                fp_cal_missing = H3C_ExportContinuousLatent.fingerprint_inputs("seq_exp", vae_calibrator_strength=0.5)
+                with open(missing_cal, "wb") as f:
+                    f.write(b"cal-export-created" * 16)
+                fp_cal_created = H3C_ExportContinuousLatent.fingerprint_inputs("seq_exp", vae_calibrator_strength=0.5)
+                self.assertNotEqual(fp_cal_missing, fp_cal_created)
+
             # Updating a segment latent invalidates fingerprint.
             _touch_with_delta(os.path.join(folder, "seg_0001.safetensors"), b"latent-1-new")
             fp_seg_changed = H3C_ExportContinuousLatent.fingerprint_inputs("seq_exp")
@@ -771,6 +780,26 @@ class NodeFingerprintAndNotIdempotentBehaviorTest(unittest.TestCase):
             fp_on_v2 = H3C_Timeline.fingerprint_inputs("seq_cal", timeline=tl_on)
             self.assertEqual(fp_off_v2, fp_off_v1)
             self.assertNotEqual(fp_on_v2, fp_on_v1)
+
+            # When bundled_weight_fingerprint returns NaN, H3C_Timeline.fingerprint_inputs must
+            # propagate bare top-level float("nan") rather than a tuple containing NaN.
+            with mock.patch.object(self.disk_cache, "bundled_weight_fingerprint", return_value=float("nan")):
+                fp_nan = H3C_Timeline.fingerprint_inputs("seq_cal", timeline=tl_on)
+                self.assertIsInstance(fp_nan, float)
+                self.assertTrue(math.isnan(fp_nan))
+
+        # Missing -> present calibrator file transition invalidates active H3C_Timeline fingerprint only.
+        missing_cal = os.path.join(self.tmp, "missing_tl_cal.safetensors")
+        with (
+            mock.patch.object(self.timeline_node.continuity, "sequences_root", return_value=seqs_dir),
+            mock.patch.object(self.continuity_resolution, "vae_calibrator_path", return_value=Path(missing_cal)),
+        ):
+            fp_off_missing = H3C_Timeline.fingerprint_inputs("seq_cal", timeline=tl_off)
+            fp_on_missing = H3C_Timeline.fingerprint_inputs("seq_cal", timeline=tl_on)
+            with open(missing_cal, "wb") as fh:
+                fh.write(b"tl-cal-created" * 16)
+            self.assertEqual(H3C_Timeline.fingerprint_inputs("seq_cal", timeline=tl_off), fp_off_missing)
+            self.assertNotEqual(H3C_Timeline.fingerprint_inputs("seq_cal", timeline=tl_on), fp_on_missing)
 
     def test_timeline_fingerprint_tracks_patch_masks_guides_loop_guide_and_clip_loras(self):
         H3C_Timeline = self.timeline_node.H3C_Timeline

@@ -551,7 +551,6 @@ class GraphHasher:
         skip_is_changed = False
         from . import continuity_resolution
         if class_type == 'H3C_ContinuityProtection':
-            protection = _protection_module()
             enabled_val = self._resolve_scalar_input(inputs, "enabled", True, label="continuity protection")
             if not isinstance(enabled_val, bool):
                 raise Uncacheable("continuity protection enabled input must be boolean")
@@ -560,6 +559,7 @@ class GraphHasher:
                 # A disabled protection node returns model/latent unchanged; its segment is not sampled.
                 inputs = continuity_resolution.filter_protection_passthrough_inputs(inputs)
             else:
+                protection = _protection_module()
                 segment_link = inputs.get('segment')
                 if not is_link(segment_link):
                     raise Uncacheable(f"{self.label(node_id)} requires a linked segment output")
@@ -675,10 +675,19 @@ class GraphHasher:
                 raise Uncacheable(f"{self.label(node_id)} strength or tail_steps is not available")
             inputs = resolved_inputs
         elif class_type in continuity_resolution.BUNDLED_WEIGHT_NODES:
+            kinds = continuity_resolution.BUNDLED_WEIGHT_NODES[class_type]
+            needs_continues = any(
+                continuity_resolution.BUNDLED_WEIGHT_SPECS[k].requires_continues for k in kinds
+            )
+            continues = (
+                self._resolve_segment_input(node_id, inputs).carried_video is not None
+                if needs_continues
+                else False
+            )
             resolved = continuity_resolution.ResolvedContinuityNode(
                 inputs=inputs,
                 bundled_weights=continuity_resolution.resolve_node_bundled_weights(
-                    class_type, inputs, continues=False
+                    class_type, inputs, continues=continues
                 ),
             )
         h = hashlib.sha256(b"class" + class_type.encode())

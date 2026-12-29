@@ -1495,6 +1495,68 @@ class ContinuityResolutionGraphHasherTest(unittest.TestCase):
             self.assertEqual(h_exp_zero_v1, self._hash_node(decode_graph("H3C_ExportContinuousLatent", 0.0), "dec"))
             self.assertNotEqual(h_exp_active_v1, self._hash_node(decode_graph("H3C_ExportContinuousLatent", 0.5), "dec"))
 
+            # Linked timeline / vae_calibrator_strength inputs conservatively hash calibrator file changes
+            # while omitting unverified provenance in run_record.generation.
+            linked_tl_prompt = {
+                "tl_src": {"class_type": "StringLiteral", "inputs": {"value": "{}"}},
+                "tl": {"class_type": "H3C_Timeline", "inputs": {"timeline": ["tl_src", 0]}},
+            }
+            bw_linked_tl = continuity_resolution.resolve_bundled_weight(
+                "vae_calibrator", linked_tl_prompt["tl"]["inputs"], class_type="H3C_Timeline"
+            )
+            self.assertIsNotNone(bw_linked_tl)
+            self.assertTrue(bw_linked_tl.strength_is_link)
+            self.assertIsNone(bw_linked_tl.strength)
+            self.assertIsNone(bw_linked_tl.run_record_entry())
+
+            linked_ctx_prompt = {
+                "str_src": {"class_type": "FloatLiteral", "inputs": {"value": 0.5}},
+                "dec": {
+                    "class_type": "H3C_ContextAVDecode",
+                    "inputs": {"vae_calibrator_strength": ["str_src", 0]},
+                },
+            }
+            linked_exp_prompt = {
+                "str_src": {"class_type": "FloatLiteral", "inputs": {"value": 0.5}},
+                "dec": {
+                    "class_type": "H3C_ExportContinuousLatent",
+                    "inputs": {"vae_calibrator_strength": ["str_src", 0]},
+                },
+            }
+            h_linked_tl_v2 = self._hash_node(linked_tl_prompt, "tl")
+            h_linked_ctx_v2 = self._hash_node(linked_ctx_prompt, "dec")
+            h_linked_exp_v2 = self._hash_node(linked_exp_prompt, "dec")
+
+            self._write_file(
+                "weights/h3_vae_roundtrip_calibrator_v1.safetensors",
+                b"cal-v3" * 16,
+                bump_ns=4_000_000,
+            )
+            self.assertNotEqual(h_linked_tl_v2, self._hash_node(linked_tl_prompt, "tl"))
+            self.assertNotEqual(h_linked_ctx_v2, self._hash_node(linked_ctx_prompt, "dec"))
+            self.assertNotEqual(h_linked_exp_v2, self._hash_node(linked_exp_prompt, "dec"))
+
+            self.assertNotIn("bundled_weights", run_record.generation(linked_tl_prompt, "tl"))
+            self.assertNotIn("bundled_weights", run_record.generation(linked_ctx_prompt, "dec"))
+            self.assertNotIn("bundled_weights", run_record.generation(linked_exp_prompt, "dec"))
+
+            # Missing -> present -> missing weight file transitions invalidate active hashes only.
+            missing_cal = Path(self.tmpdir) / "weights" / "missing_cal.safetensors"
+            with mock.patch.object(continuity_resolution, "vae_calibrator_path", return_value=missing_cal):
+                h_tl_missing = self._hash_node(tl_graph(0.5), "tl")
+                h_tl_zero_missing = self._hash_node(tl_graph(0.0), "tl")
+                h_ctx_missing = self._hash_node(decode_graph("H3C_ContextAVDecode", 0.5), "dec")
+                h_exp_missing = self._hash_node(decode_graph("H3C_ExportContinuousLatent", 0.5), "dec")
+
+                missing_cal.write_bytes(b"cal-created" * 16)
+                self.assertEqual(h_tl_zero_missing, self._hash_node(tl_graph(0.0), "tl"))
+                self.assertNotEqual(h_tl_missing, self._hash_node(tl_graph(0.5), "tl"))
+                self.assertNotEqual(h_ctx_missing, self._hash_node(decode_graph("H3C_ContextAVDecode", 0.5), "dec"))
+                self.assertNotEqual(h_exp_missing, self._hash_node(decode_graph("H3C_ExportContinuousLatent", 0.5), "dec"))
+
+                missing_cal.unlink()
+                self.assertEqual(h_tl_missing, self._hash_node(tl_graph(0.5), "tl"))
+
     def test_run_record_and_takes_generation_record_and_omit_seam_adapter_and_vae_calibrator(self):
         import json
 
@@ -1552,6 +1614,66 @@ class ContinuityResolutionGraphHasherTest(unittest.TestCase):
             )
             self.assertNotIn("bundled_weights", gen_disabled)
             self.assertNotIn("fingerprints", gen_disabled)
+
+            # Linked `enabled` on H3C_ContinuityProtection -> ActiveBundledWeight marks enabled_is_link=True
+            # for conservative hashing, while run_record omits unverified seam_adapter provenance.
+            linked_enabled_prompt = build_prompt(prot_enabled=["bool_src", 0], adapter_strength=0.6)
+            linked_enabled_prompt["bool_src"] = {"class_type": "BoolLiteral", "inputs": {"value": False}}
+            bw_linked_en = continuity_resolution.resolve_bundled_weight(
+                "seam_adapter",
+                linked_enabled_prompt["3"]["inputs"],
+                class_type="H3C_ContinuityProtection",
+                continues=True,
+            )
+            self.assertIsNotNone(bw_linked_en)
+            self.assertTrue(bw_linked_en.enabled_is_link)
+            self.assertIsNone(bw_linked_en.run_record_entry())
+            gen_linked_en = run_record.generation(linked_enabled_prompt, "6", continues=True)
+            self.assertNotIn("bundled_weights", gen_linked_en)
+            self.assertNotIn("fingerprints", gen_linked_en)
+
+            # H3C_ContinuityProtection passthrough segments (carried_video present, but no protection_receipt
+            # and no timeline["degradation_protection"] dict) must NOT record seam_adapter via run_record.of().
+            active_prompt = build_prompt(prot_enabled=True, adapter_strength=0.55, ctx_cal_strength=0.7)
+            fake_node = types.SimpleNamespace(
+                hidden=types.SimpleNamespace(prompt=active_prompt, unique_id="6", extra_pnginfo=None)
+            )
+            passthrough_seg = types.SimpleNamespace(
+                carried_video="carried",
+                lora_overrides=None,
+                protection_receipt=None,
+                timeline={"protection_source": {"status": "skip"}},
+            )
+            run_passthrough = run_record.of(fake_node, passthrough_seg)
+            self.assertEqual(
+                run_passthrough.generation["bundled_weights"],
+                [{"kind": "vae_calibrator", "name": continuity_resolution.VAE_CALIBRATOR_FILENAME, "strength": 0.7}],
+            )
+            self.assertNotIn(continuity_resolution.SEAM_ADAPTER_FILENAME, run_passthrough.generation["fingerprints"])
+
+            # Segments with a live protection_receipt OR degradation_protection timeline dict DO record seam_adapter.
+            receipt_seg = types.SimpleNamespace(
+                carried_video="carried",
+                lora_overrides=None,
+                protection_receipt=object(),
+                timeline={},
+            )
+            run_receipt = run_record.of(fake_node, receipt_seg)
+            self.assertTrue(
+                any(item["kind"] == "seam_adapter" for item in run_receipt.generation["bundled_weights"])
+            )
+            self.assertIn(continuity_resolution.SEAM_ADAPTER_FILENAME, run_receipt.generation["fingerprints"])
+
+            timeline_prot_seg = types.SimpleNamespace(
+                carried_video="carried",
+                lora_overrides=None,
+                protection_receipt=None,
+                timeline={"degradation_protection": {"active": True}},
+            )
+            run_tl_prot = run_record.of(fake_node, timeline_prot_seg)
+            self.assertTrue(
+                any(item["kind"] == "seam_adapter" for item in run_tl_prot.generation["bundled_weights"])
+            )
 
             # Active seam_adapter + active vae_calibrator (from H3C_Timeline & H3C_ContextAVDecode).
             gen_active = run_record.generation(
@@ -1740,6 +1862,111 @@ class ContinuitySchemaDriftAstTest(unittest.TestCase):
                     any(item.get("name") == spec.default_filename for item in bucket_items),
                     f"run_record.generation did not record {kind!r} for registered node {node_id}",
                 )
+
+        # 6. Disk cache GraphHasher coverage: every registered bundled-weight node invalidates on weight mutation,
+        # and the generic BUNDLED_WEIGHT_NODES fallback resolves `continues` for requires_continues=True specs.
+        tmpdir = tempfile.mkdtemp(prefix="h3c-guardrail-gh-")
+        self.addCleanup(shutil.rmtree, tmpdir, True)
+        cont_seg = types.SimpleNamespace(carried_video="carried", lora_overrides=[])
+        fresh_seg = types.SimpleNamespace(carried_video=None, lora_overrides=[])
+
+        def _hash(prompt_dict, target_id, outputs_map):
+            hasher = disk_cache.GraphHasher(_MiniPrompt(prompt_dict), set(), lambda nid: outputs_map.get(str(nid)))
+            with mock.patch.object(disk_cache, "node_class", lambda name: None):
+                return hasher.node(target_id)
+
+        fake_prot_mod = types.ModuleType("h3_continuity.protection")
+        fake_prot_mod.passthrough_reason = lambda seg: "Fresh clip." if getattr(seg, "carried_video", None) is None else None
+        fake_prot_mod.CONTEXT_WINDOWS_POLICIES = ("auto", "error")
+        fake_prot_mod.DEFAULT_STRENGTH = 0.70
+        fake_prot_mod.LIGHTING_BLOCKS = "31-33, 36-44, 47"
+        fake_prot_mod.DEFAULT_FEATURE_GUARD = 0.55
+        fake_prot_mod.DEFAULT_TAIL_NOISE_AUG = 0.0
+        fake_prot_mod.cache_descriptor = lambda segment, seam_adapter_strength=0.0, **kw: {
+            "seam_fp": disk_cache.bundled_weight_fingerprint(
+                "seam_adapter",
+                continuity_resolution.seam_adapter_path,
+                continuity_resolution.seam_adapter_filename,
+                seam_adapter_strength,
+            ),
+        }
+
+        path_fn_by_kind = {
+            "seam_lora": "seam_lora_path",
+            "seam_adapter": "seam_adapter_path",
+            "vae_calibrator": "vae_calibrator_path",
+        }
+        for kind, spec in continuity_resolution.BUNDLED_WEIGHT_SPECS.items():
+            weight_file = Path(tmpdir) / f"{kind}.safetensors"
+            weight_file.write_bytes(f"{kind}-v1".encode() * 16)
+            for node_id in spec.nodes:
+                if node_id in spec.timeline_json_nodes:
+                    inputs = {"timeline": f'{{"version": 1, "{spec.strength_input}": 0.5}}'}
+                else:
+                    inputs = {spec.strength_input: 0.5}
+                    if spec.enabled_input:
+                        inputs[spec.enabled_input] = True
+                    if spec.requires_continues:
+                        inputs["model"] = ["m", 0]
+                        inputs["segment"] = ["tl", 3]
+                        if node_id == "H3C_ContinuityProtection":
+                            inputs["latent"] = ["tl", 1]
+                prompt_dict = {
+                    "m": {"class_type": "UNETLoader", "inputs": {"unet_name": "base.safetensors"}},
+                    "tl": {"class_type": "H3C_Timeline", "inputs": {}},
+                    "target": {"class_type": node_id, "inputs": inputs},
+                }
+                outputs_map = {"tl": (None, None, None, [cont_seg])}
+                with (
+                    mock.patch.object(continuity_resolution, path_fn_by_kind[kind], return_value=weight_file),
+                    mock.patch.dict(sys.modules, {"h3_continuity.protection": fake_prot_mod}),
+                ):
+                    h1 = _hash(prompt_dict, "target", outputs_map)
+                    weight_file.write_bytes(f"{kind}-v2".encode() * 16)
+                    st = os.stat(weight_file)
+                    os.utime(weight_file, ns=(st.st_atime_ns, st.st_mtime_ns + 2_000_000))
+                    h2 = _hash(prompt_dict, "target", outputs_map)
+                self.assertNotEqual(
+                    h1,
+                    h2,
+                    f"GraphHasher.node did not invalidate {node_id} when bundled weight {kind!r} changed",
+                )
+
+        # Verify generic BUNDLED_WEIGHT_NODES fallback handles a requires_continues=True node properly.
+        synth_weight = Path(tmpdir) / "synth_cont.safetensors"
+        synth_weight.write_bytes(b"synth-v1" * 16)
+        synth_spec = continuity_resolution.BundledWeightSpec(
+            kind="synth_cont",
+            filename_attr="SYNTH_CONT_FILENAME",
+            default_filename="synth_cont.safetensors",
+            strength_input="synth_strength",
+            nodes=("H3C_SyntheticContWeightNode",),
+            requires_continues=True,
+        )
+        synth_prompt = {
+            "tl": {"class_type": "H3C_Timeline", "inputs": {}},
+            "synth": {
+                "class_type": "H3C_SyntheticContWeightNode",
+                "inputs": {"segment": ["tl", 3], "synth_strength": 0.5},
+            },
+        }
+        with (
+            mock.patch.dict(continuity_resolution.BUNDLED_WEIGHT_SPECS, {"synth_cont": synth_spec}),
+            mock.patch.dict(
+                continuity_resolution.BUNDLED_WEIGHT_NODES,
+                {"H3C_SyntheticContWeightNode": ("synth_cont",)},
+            ),
+            mock.patch.object(continuity_resolution, "bundled_weight_path", return_value=synth_weight),
+        ):
+            h_fresh_1 = _hash(synth_prompt, "synth", {"tl": (None, None, None, [fresh_seg])})
+            h_cont_1 = _hash(synth_prompt, "synth", {"tl": (None, None, None, [cont_seg])})
+            synth_weight.write_bytes(b"synth-v2" * 16)
+            st = os.stat(synth_weight)
+            os.utime(synth_weight, ns=(st.st_atime_ns, st.st_mtime_ns + 2_000_000))
+            h_fresh_2 = _hash(synth_prompt, "synth", {"tl": (None, None, None, [fresh_seg])})
+            h_cont_2 = _hash(synth_prompt, "synth", {"tl": (None, None, None, [cont_seg])})
+        self.assertEqual(h_fresh_1, h_fresh_2)
+        self.assertNotEqual(h_cont_1, h_cont_2)
 
 
 if __name__ == "__main__":
