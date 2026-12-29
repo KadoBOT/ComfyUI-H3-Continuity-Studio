@@ -572,6 +572,7 @@ test('TimelineEditor gates FrameImages.open by activeTab, activates lazily, avoi
   const initial = richState({withTracks: false, count: 8});
   let connectedCalls = 0;
   let refreshCalls = 0;
+  let stillControlsCalls = 0;
   let releasePreflight;
   const host = {
     text: model.serialize(initial),
@@ -589,6 +590,10 @@ test('TimelineEditor gates FrameImages.open by activeTab, activates lazily, avoi
     },
     viewUrl: (f) => `/view?filename=${f.filename}`,
     changed() {},
+    async stillControls() {
+      stillControlsCalls += 1;
+      return {adapter: 'pixels', label: 'MiniMax H3 Image'};
+    },
     async refresh() { refreshCalls += 1; },
     async preflight() {
       return new Promise((resolve) => { releasePreflight = resolve; });
@@ -613,12 +618,21 @@ test('TimelineEditor gates FrameImages.open by activeTab, activates lazily, avoi
   assert.equal(openCalls.length, 0);
   assert.equal(tabActivated, 0);
 
-  // Switching to still tab flushes FrameImages.open once with {active: true} and invokes onTabActivated once; redundant setTab('still') does not re-trigger
+  // Switching to still tab flushes FrameImages.open once with {active: true}, does not double-trigger onTabActivated or stillControls; redundant setTab('still') does not re-trigger
+  stillControlsCalls = 0;
   editor.setTab('still');
   assert.equal(openCalls.length, 1);
   assert.equal(openCalls[0].boxId, 'b2');
   assert.equal(openCalls[0].options?.active, true);
-  assert.equal(tabActivated, 1);
+  assert.equal(tabActivated, 0, 'flushing still tab via renderStillTab must not redundantly invoke onTabActivated');
+  assert.equal(stillControlsCalls, 1, 'setTab("still") must trigger stillControls once, not twice');
+  editor.setTab('still');
+  assert.equal(openCalls.length, 1);
+  assert.equal(tabActivated, 0);
+  assert.equal(stillControlsCalls, 1);
+
+  // Switching away and back without dirtying still invokes onTabActivated once
+  editor.setTab('prompt');
   editor.setTab('still');
   assert.equal(openCalls.length, 1);
   assert.equal(tabActivated, 1);
@@ -630,6 +644,20 @@ test('TimelineEditor gates FrameImages.open by activeTab, activates lazily, avoi
   filmstripButtons[1].click();
   assert.equal(openCalls.length, 1, 'filmstrip target click must not double-call frameImages.open');
   assert.equal(openCalls[0].options?.active, true);
+
+  // openStillTarget from another tab passes {activate: false, flush: false}, calling frameImages.open and stillControls ONCE for the target clip/frame
+  editor.setTab('prompt');
+  tabActivated = 0;
+  openCalls.length = 0;
+  stillControlsCalls = 0;
+  editor.openStillTarget('b3', {kind: 'last'});
+  assert.equal(editor.activeTab, 'still');
+  assert.equal(openCalls.length, 1, 'openStillTarget must call frameImages.open once');
+  assert.equal(openCalls[0].boxId, 'b3');
+  assert.equal(openCalls[0].target.kind, 'last');
+  assert.equal(openCalls[0].options?.active, true);
+  assert.equal(tabActivated, 0, 'openStillTarget must not fire stale onTabActivated');
+  assert.equal(stillControlsCalls, 1, 'openStillTarget must trigger stillControls once for target frame');
 
   // Clicking a timeline still mark from another tab opens with {active: true} ONCE and does not fire stale onTabActivated
   editor.setTab('prompt');
@@ -840,6 +868,160 @@ test('TimelineEditor defers hidden tabs, collapsed references disclosure, and hi
   editor.promptForm.render();
   assert.ok(passedSpec && typeof passedSpec === 'object' && Array.isArray(passedSpec.shots),
     'PromptFormPanel.render must pass pre-normalized spec into _syncWarningsBar');
+});
+
+test('TimelineEditor review regressions: Raw->Sections chip insert, Expanded->Compact tab flush, single Takes render, applyPromptSpec raw guard, and in-flight stillControls guard', async () => {
+  const {TimelineEditor} = await import('../../web/h3c_timeline_editor.mjs');
+  const makeSpec = (action) => ({
+    version: 1,
+    advanced: false,
+    subject_definitions: [],
+    summary: '',
+    task_types: [],
+    retention_analysis: [],
+    style: 'Cinematic',
+    shots: [{
+      number: 1,
+      start_ms: 0,
+      transition: 'cut',
+      composition: {shot_size: 'Medium Shot', framing: ''},
+      camera_chain: {position: '', movement: 'Tracking', direction: '', secondary_movement: '', secondary_direction: '', speed: '', amplitude: '', subject_followed: '', focus: '', depth_of_field: ''},
+      subject_state: {summary: action},
+      action_chain: {primary_action: action},
+      environment_feedback: {physical_response: '', effects: []},
+      lighting: {},
+      continuity: {},
+      style: 'Cinematic',
+      scene_sound: 'Rain',
+      dialogue: [],
+    }],
+    overall_soundscape: '',
+    non_diegetic_music: '',
+    alignment: [],
+  });
+  let stillControlsCalls = 0;
+  let releaseControls;
+  const doc = {
+    version: 2,
+    prompt: 'Shared world.',
+    boxes: [
+      {id: 'c1', frames: 73, exact: true, cut: true, seed: 101, memory: 'off', first: 'image1', prompt: 'CLIP_ONE_RAW_TEXT'},
+      {id: 'c2', frames: 73, exact: true, cut: true, seed: 202, memory: 'scene', first: 'image2', prompt: '@image2 crosses the bridge.', prompt_spec: makeSpec('@image2 Mara crosses the bridge.')},
+    ],
+  };
+  const host = {
+    text: JSON.stringify(doc),
+    read() { return this.text; },
+    write(v) { this.text = v; },
+    context: () => 39,
+    connected: () => ({
+      images: [
+        {name: 'image1', title: 'Gate', preview: 'data:image/png;base64,a', file: {filename: 'g.png', subfolder: '', type: 'input'}},
+        {name: 'image2', title: 'Bridge', preview: 'data:image/png;base64,b', file: {filename: 'b.png', subfolder: '', type: 'input'}},
+      ],
+      audios: [],
+      videos: [],
+      video_audios: [],
+    }),
+    viewUrl: (f) => `/view?filename=${f.filename}`,
+    changed() {},
+    stillControls: () => {
+      stillControlsCalls += 1;
+      return new Promise((resolve) => { releaseControls = () => resolve({adapter: 'pixels', label: 'H3 Image'}); });
+    },
+    async queue() {},
+  };
+  const editor = new TimelineEditor(host);
+
+  // 1. Raw Clip 1 -> Sections Clip 2 -> chipsEl click must NOT overwrite Clip 2 with Clip 1's stale promptEl text
+  assert.equal(editor.rawPrompt, true, 'Clip 1 without prompt_spec starts in Raw mode');
+  assert.equal(editor.activePromptEl, editor.promptEl);
+  assert.equal(editor.promptEl.value, 'CLIP_ONE_RAW_TEXT');
+
+  editor.select(1);
+  assert.equal(editor.rawPrompt, false, 'Clip 2 with prompt_spec switches to Sections mode');
+  assert.notEqual(editor.activePromptEl, editor.promptEl, 'renderPrompt must clear stale activePromptEl when structured is true');
+  assert.equal(editor.promptEl.value, 'CLIP_ONE_RAW_TEXT', 'hidden promptEl stays deferred');
+
+  editor.promptReferencesDetails.open = true;
+  editor.promptReferencesDetails.fire('toggle');
+  const refButtons = editor.chipsEl.children.filter((node) => node.tagName === 'BUTTON');
+  assert.ok(refButtons.length >= 1, 'chipsEl should contain reference chip buttons');
+  refButtons[0].click();
+  assert.equal(editor.promptEl.value, 'CLIP_ONE_RAW_TEXT', 'hidden promptEl must not be edited by chip click in Sections mode');
+  assert.ok(!editor.box().prompt.includes('CLIP_ONE_RAW_TEXT'), 'Clip 2 prompt must never be overwritten with Clip 1 raw text');
+  assert.match(editor.box().prompt, /Mara crosses the bridge\./, 'Clip 2 prompt must retain Clip 2 content');
+  assert.match(editor.box().prompt, /@image1/, 'Chip click must insert @image1 into Clip 2 Sections field');
+
+  // Even if activePromptEl is somehow pointed at hidden readOnly promptEl, insert() falls back to focusClipPrompt()
+  editor.activePromptEl = editor.promptEl;
+  editor.insert('@image2');
+  assert.equal(editor.promptEl.value, 'CLIP_ONE_RAW_TEXT');
+  assert.ok(!editor.box().prompt.includes('CLIP_ONE_RAW_TEXT'));
+
+  // 2. applyPromptSpec in Sections mode skips compiling into hidden promptEl and marks _rawPromptDirty
+  editor._rawPromptDirty = false;
+  editor.applyPromptSpec(makeSpec('Updated structured action.'));
+  assert.equal(editor.promptEl.value, 'CLIP_ONE_RAW_TEXT', 'applyPromptSpec must not update hidden promptEl when !rawPrompt');
+  assert.equal(editor._rawPromptDirty, true, 'applyPromptSpec must mark _rawPromptDirty when !rawPrompt');
+
+  // 3. Expanded -> setTab('box') -> Compact exit flushes the newly active tab
+  editor.select(0);
+  editor.select(1);
+  assert.equal(editor._tabDirty.box, true);
+  editor.expandedTimeline.active = true;
+  editor._panelDirty = false;
+  let boxTabCalls = 0;
+  const origRenderBoxTab = editor.renderBoxTab.bind(editor);
+  editor.renderBoxTab = (...args) => { boxTabCalls += 1; return origRenderBoxTab(...args); };
+  editor.setTab('box');
+  assert.equal(boxTabCalls, 0, 'setTab while expanded must defer Compact tab rendering');
+  assert.equal(editor._tabDirty.box, true);
+  editor.expandedTimeline.active = false;
+  editor.flushHiddenViews();
+  assert.equal(boxTabCalls, 1, 'exiting Expanded Timeline must flush the background-selected Compact tab');
+  assert.equal(editor._tabDirty.box, false);
+  assert.match(editor.frameSettings.stateEl.textContent, /@image2/);
+
+  // 4. Takes tab renders takes.render() and checks.render() ONCE per switch and ONCE per renderPanel()
+  let takesRenderCount = 0;
+  let checksRenderCount = 0;
+  const origTakesRender = editor.takes.render.bind(editor.takes);
+  const origChecksRender = editor.checks.render.bind(editor.checks);
+  editor.takes.render = (...args) => { takesRenderCount += 1; return origTakesRender(...args); };
+  editor.checks.render = (...args) => { checksRenderCount += 1; return origChecksRender(...args); };
+  editor.setTab('takes');
+  assert.equal(takesRenderCount, 1, 'setTab("takes") must call takes.render() exactly once');
+  assert.equal(checksRenderCount, 1, 'setTab("takes") must call checks.render() exactly once');
+  assert.equal(editor._tabDirty.takes, false);
+
+  takesRenderCount = 0;
+  checksRenderCount = 0;
+  editor.renderPanel();
+  assert.equal(takesRenderCount, 1, 'renderPanel() on Takes tab must call takes.render() exactly once');
+  assert.equal(checksRenderCount, 1, 'renderPanel() on Takes tab must call checks.render() exactly once');
+
+  // 5. openBridgeFor / openCutTransitionFor pass {flush: false} so box tab only renders once for target clip
+  editor.setTab('prompt');
+  editor.select(0);
+  boxTabCalls = 0;
+  editor.openBridgeFor(1);
+  assert.equal(boxTabCalls, 1, 'openBridgeFor must render box tab once for target clip, not flush stale clip first');
+
+  editor.setTab('prompt');
+  editor.select(0);
+  boxTabCalls = 0;
+  editor.openCutTransitionFor(1);
+  assert.equal(boxTabCalls, 1, 'openCutTransitionFor must render box tab once for target clip, not flush stale clip first');
+
+  // 6. FrameImages in-flight controlsLoading guard prevents duplicate host.stillControls() if onTabActivated fires while loading
+  stillControlsCalls = 0;
+  editor.setTab('still');
+  assert.equal(stillControlsCalls, 1, 'setTab("still") starts one stillControls request');
+  editor.frameImages.onTabActivated();
+  assert.equal(stillControlsCalls, 1, 'onTabActivated while stillControls is in flight must not start a duplicate request');
+  releaseControls?.();
+  await editor.frameImages.controlsReady;
 });
 
 function makeAudioBridgeBenchState(clipCount, trackCount = 30) {

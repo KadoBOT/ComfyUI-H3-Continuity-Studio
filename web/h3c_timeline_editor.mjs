@@ -14,7 +14,7 @@ import * as model from './h3c_timeline_model.mjs?v=0c9411b835d6';
 import * as videoLayers from './h3c_layers.mjs?v=0c9411b835d6';
 import { AudioLanes } from './h3c_audio_lanes.mjs?v=a6c4b4230dd1';
 import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides, resolveLoopTargetInfo } from './h3c_shot_preview.mjs?v=0c9411b835d6';
-import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=7d896e6693ae';
+import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=ccac550de4ab';
 import {StillBatchControl} from './h3c_still_batch.mjs?v=748a8fc53e8c';
 import { splitBox, splitTiming } from './h3c_shot_split.mjs?v=6f7c7e14080e';
 import { fillReferenceSwitches } from './h3c_reference_switches.mjs?v=d63226c7d6bc';
@@ -1776,22 +1776,22 @@ export class TimelineEditor {
 
   flushActiveTab(cache = null) {
     const box = this.box();
-    if (!box || this.expandedTimeline?.active) return;
+    if (!box || this.expandedTimeline?.active) return false;
     const dirty = this._tabDirtyState();
     const key = this.activeTab;
     const needsTab = Boolean(dirty[key]);
     const needsRefs = key === 'prompt' && Boolean(this.promptReferencesDetails?.open) && Boolean(dirty.references);
-    if (!needsTab && !needsRefs) return;
+    if (!needsTab && !needsRefs) return false;
     const panelCache = cache ?? this._panelCache();
     if (needsTab) {
       if (key === 'prompt') this.renderPromptTab(panelCache);
       else if (key === 'box') this.renderBoxTab(panelCache);
       else if (key === 'still') this.renderStillTab(panelCache);
-      else if (key === 'takes') this.renderTakesTab(panelCache);
-      this.renderPanelInfo(panelCache);
+      this.renderPanelInfo(panelCache, { dirtyOthers: false });
     } else if (needsRefs) {
       this.renderReferenceOverview(panelCache);
     }
+    return needsTab;
   }
 
   setTab(key, {activate = true, flush = true} = {}) {
@@ -1805,16 +1805,12 @@ export class TimelineEditor {
       tab.tabIndex = selected?0:-1;
       this.tabPanels[name].hidden = !selected;
     }
+    let flushedTab = false;
     if (flush && this.box() && !this.expandedTimeline?.active) {
-      this.flushActiveTab();
+      flushedTab = this.flushActiveTab();
     }
-    if (activate && key === 'still' && !wasStill) this.frameImages?.onTabActivated?.();
-    if (key === 'takes') {
-      if (!flush) {
-        this.takes?.render();
-        this.syncTakesEmpty();
-      }
-    } else if (key !== 'box' && this.takes?.listAbort) {
+    if (activate && key === 'still' && !wasStill && !flushedTab) this.frameImages?.onTabActivated?.();
+    if (key !== 'takes' && key !== 'box' && this.takes?.listAbort) {
       this.takes.render();
     }
   }
@@ -1843,13 +1839,36 @@ export class TimelineEditor {
     this.takesEmpty.hidden = !this.takes || !this.takes.root.hidden || !this.takes.bridgeRoot.hidden;
   }
 
+  _isUsablePromptArea(area) {
+    if (!area || area.readOnly) return false;
+    if ('isConnected' in area && !area.isConnected) return false;
+    if (typeof area.closest === 'function') {
+      if (area.closest('[hidden], .h3sw-section:not(.on)')) return false;
+    } else {
+      for (let node = area; node; node = node.parentNode) {
+        if (node.hidden) return false;
+        if (node.classList?.contains?.('h3sw-section') && !node.classList.contains('on')) return false;
+      }
+    }
+    return true;
+  }
+
   focusClipPrompt() {
     if (!this.box()) return null;
     this.setTab('prompt');
-    const usable = (area) => area?.isConnected && !area.closest('[hidden], .h3sw-section:not(.on)');
-    const area = usable(this.activePromptEl) ? this.activePromptEl
-      : this.structureEl.querySelector('.h3sw-section:not([hidden]) textarea') ?? this.structureEl.querySelector('textarea') ?? this.promptEl;
-    const section = area.closest('.h3sw-section')?.h3swSection;
+    let area = this._isUsablePromptArea(this.activePromptEl) ? this.activePromptEl : null;
+    if (!area && !this.structureEl.hidden) {
+      const firstSectionArea = this.structureEl.querySelector('.h3sw-section:not([hidden]) textarea');
+      const firstAnyArea = this.structureEl.querySelector('textarea');
+      area = (this._isUsablePromptArea(firstSectionArea) ? firstSectionArea : null)
+        ?? (this._isUsablePromptArea(firstAnyArea) ? firstAnyArea : null)
+        ?? [...(this.promptForm?.controls?.values() ?? [])].find((ctrl) => ctrl.tagName === 'TEXTAREA' && this._isUsablePromptArea(ctrl))
+        ?? firstSectionArea
+        ?? firstAnyArea
+        ?? null;
+    }
+    if (!area) area = this.promptEl;
+    const section = area.closest?.('.h3sw-section')?.h3swSection;
     if (section && !section.open) { this.pins.set(section.pin, true); section.set(true); }
     this.activePromptEl = area;
     area.focus();
@@ -1866,36 +1885,6 @@ export class TimelineEditor {
     this.inspect({kind: 'clip', box: this.box()?.id ?? null, ...(reveal ? {reveal: true} : {})});
   }
 
-  _runExpandedBatch(fn, renderOpts = undefined) {
-    if (!this.expandedTimeline?.active || this._batchExpandedRender) return fn();
-    this._batchExpandedRender = true;
-    try {
-      return fn();
-    } finally {
-      this._batchExpandedRender = false;
-      if (this.expandedTimeline?.active) this.expandedTimeline.render(renderOpts);
-    }
-  }
-
-  flushHiddenViews() {
-    const trackDirty = Boolean(this._compactTrackDirty);
-    const panelDirty = Boolean(this._panelDirty);
-    const castDirty = Boolean(this._castDirty);
-    const castChangedDirty = Boolean(this._castChangedDirty);
-    const refmodsDirty = Boolean(this._refmodsDirty);
-    this._compactTrackDirty = false;
-    this._panelDirty = false;
-    this._castDirty = false;
-    this._castChangedDirty = false;
-    this._refmodsDirty = false;
-    if (this.expandedTimeline?.active) return;
-    if (refmodsDirty) this.renderRefmods();
-    if (trackDirty) this.renderTrack();
-    if (panelDirty) this.renderPanel();
-    if (trackDirty || panelDirty) this.renderHead();
-    if (castChangedDirty) this.cast?.changed?.();
-    else if (castDirty) this.cast?.render?.();
-  }
   box() {
     return this.state.boxes[this.selected];
   }
@@ -1942,6 +1931,7 @@ export class TimelineEditor {
     if (refmodsDirty) this.renderRefmods();
     if (trackDirty) this.renderTrack();
     if (panelDirty) this.renderPanel();
+    else this.flushActiveTab();
     if (trackDirty || panelDirty) this.renderHead();
     if (castChangedDirty) this.cast?.changed?.();
     else if (castDirty) this.cast?.render?.();
@@ -2167,7 +2157,7 @@ export class TimelineEditor {
     this.selectedIds = new Set([boxId]);
     this.selectedShot = target?.shot ?? 1;
     this.picked = null;
-    if (this.tabButtons) this.setTab('still', {activate: false});
+    if (this.tabButtons) this.setTab('still', {activate: false, flush: false});
     this.frameImages?.open(boxId, target, {active: this.tabButtons ? true : (this.frameImages.isTabActive?.() ?? true)});
     this.renderTrack?.();
     try { this._skipFrameImagesOpen = true; this.renderPanel?.(); } finally { this._skipFrameImagesOpen = false; }
@@ -2377,7 +2367,12 @@ export class TimelineEditor {
     video.prompt_spec = norm;
     video.prompt = compiled;
     if (this.promptEl) {
-      this.promptEl.value = compilePromptSpec(norm, { carryMs: this.promptCarryMs() });
+      if (this.rawPrompt) {
+        this.promptEl.value = compilePromptSpec(norm, { carryMs: this.promptCarryMs() });
+        this._rawPromptDirty = false;
+      } else {
+        this._rawPromptDirty = true;
+      }
     }
     if (structural) {
       this.host?.undoStep?.();
@@ -4543,7 +4538,10 @@ export class TimelineEditor {
   promptDraftsReady() {return this.promptForm?.canLeave()??true;}
 
   insert(text) {
-    const area = this.activePromptEl ?? this.promptEl;
+    const area = this._isUsablePromptArea(this.activePromptEl)
+      ? this.activePromptEl
+      : this.focusClipPrompt();
+    if (!this._isUsablePromptArea(area)) return;
     const start = area.selectionStart ?? area.value.length;
     const end = area.selectionEnd ?? start;
     const before = area.value.slice(0, start);
@@ -4551,10 +4549,14 @@ export class TimelineEditor {
     const lead = before && !/\s$/.test(before) ? ' ' : '';
     const tail = /^\s/.test(after) ? '' : ' ';
     area.focus();
-    area.setSelectionRange(start, end);
+    area.setSelectionRange?.(start, end);
     // Native text insertion keeps reference chips in the textarea's Undo/Redo history.
-    if (!document.execCommand('insertText', false, `${lead}${text}${tail}`)) {
-      area.setRangeText(`${lead}${text}${tail}`, start, end, 'end');
+    if (!document.execCommand?.('insertText', false, `${lead}${text}${tail}`)) {
+      if (typeof area.setRangeText === 'function') {
+        area.setRangeText(`${lead}${text}${tail}`, start, end, 'end');
+      } else {
+        area.value = `${before}${lead}${text}${tail}${after}`;
+      }
       area.dispatchEvent(new Event('input', { bubbles: true }));
     }
   }
@@ -5516,7 +5518,7 @@ export class TimelineEditor {
   openBridgeFor(index) {
     const box = this.state.boxes[index];
     if (!box) return;
-    this.setTab('box');
+    this.setTab('box', { flush: false });
     this.bridgeDetails.open = true;
     const hostEl = this.laneEl?.isConnected ? this.laneEl : (this.trackEl?.isConnected ? this.trackEl : this.root);
     hostEl.dispatchEvent(new CustomEvent('h3c-show-page', { bubbles: true, detail: { page: 'box' } }));
@@ -5530,7 +5532,7 @@ export class TimelineEditor {
   openCutTransitionFor(index) {
     const box = this.state.boxes[index];
     if (!box) return;
-    this.setTab('box');
+    this.setTab('box', { flush: false });
     if (this.cutTransitionDetails) this.cutTransitionDetails.open = true;
     const hostEl = this.laneEl?.isConnected ? this.laneEl : (this.trackEl?.isConnected ? this.trackEl : this.root);
     hostEl.dispatchEvent(new CustomEvent('h3c-show-page', { bubbles: true, detail: { page: 'box' } }));
@@ -7327,7 +7329,6 @@ export class TimelineEditor {
     if (this.activeTab === 'prompt') this.renderPromptTab(cache);
     else if (this.activeTab === 'box') this.renderBoxTab(cache);
     else if (this.activeTab === 'still') this.renderStillTab(cache);
-    else if (this.activeTab === 'takes') this.renderTakesTab(cache);
     this.renderPanelInfo(cache);
     if (this.expandedTimeline?.active) this.expandedTimeline.render();
   }
@@ -7454,14 +7455,6 @@ export class TimelineEditor {
     this.sceneMap.render();
     this.renderVideoSettings();
     this._tabDirtyState().box = false;
-  }
-
-  renderTakesTab() {
-    if (!this.box()) return;
-    this.checks?.render();
-    this.takes?.render();
-    this.syncTakesEmpty();
-    this._tabDirtyState().takes = false;
   }
 
   hasSceneMapData() {
@@ -8125,6 +8118,7 @@ export class TimelineEditor {
       this._rawPromptDirty = false;
       return;
     }
+    if (this.activePromptEl === this.promptEl) this.activePromptEl = null;
     this._rawPromptDirty = true;
 
     this.promptForm ??= new PromptFormPanel(this);
@@ -8675,7 +8669,7 @@ export class TimelineEditor {
     }
   }
 
-  renderPanelInfo(cache = null) {
+  renderPanelInfo(cache = null, { dirtyOthers = true } = {}) {
     const box = this.box();
     if (!box) return;
     this._syncTriggerWordsNotice();
@@ -8900,14 +8894,14 @@ export class TimelineEditor {
       this.cutTransitions?.render();
       this.renderBridgeSwitch();
       this.renderCutTransitionSwitch?.();
-    } else {
+    } else if (dirtyOthers) {
       dirty.box = true;
     }
     if (this.activeTab === 'still') {
       if (!layer && model.isLoopClosing(this.state, this.selected, trackIndex) && this.frameImages?.isLoopLinkedLast?.()) {
         this.frameImages.render();
       }
-    } else {
+    } else if (dirtyOthers) {
       dirty.still = true;
     }
     if (this.activeTab === 'prompt') {
@@ -8920,14 +8914,15 @@ export class TimelineEditor {
           : status?.text_note ?? 'Waiting for current render settings and status.';
         replaceChanged(this.effectivePromptEl, [el('summary', null, 'Effective H3 prompt and text window'), pre]);
       }
-    } else {
+    } else if (dirtyOthers) {
       dirty.prompt = true;
     }
     if (this.activeTab === 'takes') {
-      this.checks.render();
-      this.takes.render();
+      this.checks?.render();
+      this.takes?.render();
       this.syncTakesEmpty();
-    } else {
+      dirty.takes = false;
+    } else if (dirtyOthers) {
       dirty.takes = true;
     }
   }
