@@ -1,8 +1,8 @@
 // Multi-clip bulk inspector, attribute clipboard, and Paste Attributes modal.
 // Zero ComfyUI imports so Node DOM tests run directly with tests/web/fake_dom.mjs.
-import * as model from './h3c_timeline_model.mjs?v=74081599fe56';
-import * as videoLayers from './h3c_layers.mjs?v=74081599fe56';
-import * as tracks from './h3c_tracks.mjs?v=2beaad31d4e1';
+import * as model from './h3c_timeline_model.mjs?v=1595411cd3d7';
+import * as videoLayers from './h3c_layers.mjs?v=1595411cd3d7';
+import * as tracks from './h3c_tracks.mjs?v=12ff6c1e738c';
 import { setText, syncChildren, ensureFocusStyle } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { ensureThemeStyle } from './h3c_theme.mjs?v=ef6afd558258';
 import { createModalFocusManager } from './h3c_focus_trap.mjs?v=b350e23a78be';
@@ -236,6 +236,7 @@ function hasProtectedClipEdits(state, index) {
   if (typeof box.audio_source_take === 'string' && box.audio_source_take.trim()) return true;
   if (typeof box.source_box === 'string' && box.source_box.trim()) return true;
   if (hasPatches(state, index)) return true;
+  if (model.isClipRetimed(box) || box.audio_pitch_preserve === false) return true;
   return hasTrimEdits(state, index);
 }
 
@@ -260,7 +261,7 @@ function formatLengthSkipNotice({ skippedImported = 0, skippedFreeze = 0, skippe
     msgs.push(`Skipped ${skippedFreeze} freeze-frame clip${skippedFreeze === 1 ? '' : 's'} for exact length.`);
   }
   if (skippedProtected > 0) {
-    msgs.push(`Skipped ${skippedProtected} trimmed/take-pinned clip${skippedProtected === 1 ? '' : 's'} to preserve non-destructive edits.`);
+    msgs.push(`Skipped ${skippedProtected} trimmed/retimed/take-pinned clip${skippedProtected === 1 ? '' : 's'} to preserve non-destructive edits.`);
   }
   return msgs;
 }
@@ -1297,7 +1298,7 @@ export class BulkInspector {
     }
     if (summary.protectedLengthCount > 0) {
       lengthHints.push(
-        `${summary.protectedLengthCount} trimmed/take-pinned clip${summary.protectedLengthCount === 1 ? '' : 's'} will be skipped for length edits to preserve non-destructive edits.`,
+        `${summary.protectedLengthCount} trimmed/retimed/take-pinned clip${summary.protectedLengthCount === 1 ? '' : 's'} will be skipped for length edits to preserve non-destructive edits.`,
       );
     }
     if (summary.editableFreezeCount > 0) {

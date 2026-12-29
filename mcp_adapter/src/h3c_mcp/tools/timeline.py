@@ -40,6 +40,7 @@ class TimelineOperation(BaseModel):
         'upsert_box',
         'delete_box',
         'trim_box',
+        'retime_box',
         'split_box',
         'freeze_frame',
         'add_patch',
@@ -86,6 +87,11 @@ class TimelineOperation(BaseModel):
     trim_in: int | None = None
     trim_out: int | None = None
     clear_trim_out: bool = False
+    # retime_box
+    speed: float | None = None
+    reverse: bool | None = None
+    audio_pitch_preserve: bool | None = None
+    reset_retime: bool = False
     # freeze_frame
     freeze: dict[str, Any] | None = None
     # patches
@@ -744,15 +750,172 @@ def _validate_box_freeze_and_trims(box: dict[str, Any], label: str, *, fresh: bo
         if base_frames is not None and trim_out > base_frames:
             raise StudioError(f'{label} trim_out ({trim_out}) exceeds clip frames ({base_frames}).', code='invalid_arguments')
 
+    speed = box.get('speed')
+    if speed is not None:
+        if type(speed) is bool or not isinstance(speed, (int, float)) or not math.isfinite(float(speed)):
+            raise StudioError(f'{label} speed must be a finite number between 0.25 and 4.0.', code='invalid_arguments')
+        spd = float(speed)
+        if spd < 0.25 or spd > 4.0:
+            raise StudioError(f'{label} speed ({spd}) must be between 0.25 and 4.0.', code='invalid_arguments')
+        if freeze is not None and abs(spd - 1.0) > 1e-6:
+            raise StudioError(f'{label} cannot combine freeze with speed retiming.', code='invalid_arguments')
+
+    reverse = box.get('reverse')
+    if reverse is not None:
+        if type(reverse) is not bool:
+            raise StudioError(f'{label} reverse must be a boolean.', code='invalid_arguments')
+        if freeze is not None and reverse is True:
+            raise StudioError(f'{label} cannot combine freeze with reverse retiming.', code='invalid_arguments')
+
+    pitch_preserve = box.get('audio_pitch_preserve')
+    if pitch_preserve is not None:
+        if type(pitch_preserve) is not bool:
+            raise StudioError(f'{label} audio_pitch_preserve must be a boolean.', code='invalid_arguments')
+        if freeze is not None and pitch_preserve is False:
+            raise StudioError(f'{label} cannot combine freeze with audio_pitch_preserve=False.', code='invalid_arguments')
+
 
 def _box_has_clip_edits(box: dict[str, Any]) -> bool:
     patches = box.get('patches')
+    spd = box.get('speed')
+    is_retimed = (
+        (isinstance(spd, (int, float)) and type(spd) is not bool and abs(float(spd) - 1.0) > 1e-6)
+        or box.get('reverse') is True
+        or box.get('audio_pitch_preserve') is False
+    )
     return bool(
         (isinstance(patches, list) and len(patches) > 0)
         or box.get('trim_in') is not None
         or box.get('trim_out') is not None
         or box.get('freeze') is not None
+        or box.get('source_take') is not None
+        or box.get('audio_source_take') is not None
+        or is_retimed
     )
+
+
+def _sync_clip_edits_requires(tl: dict[str, Any]) -> None:
+    boxes = tl.get('boxes') or []
+    markers = tl.get('markers') or []
+    has_any = bool(markers) or any(isinstance(b, dict) and _box_has_clip_edits(b) for b in boxes)
+    if has_any:
+        _ensure_requires(tl, 'clip-edits-1')
+        return
+    reqs = tl.get('requires')
+    if isinstance(reqs, list) and 'clip-edits-1' in reqs:
+        reqs[:] = [r for r in reqs if r != 'clip-edits-1']
+        if not reqs:
+            tl.pop('requires', None)
+
+
+def _mcp_box_visible_frames(box: dict[str, Any]) -> int:
+    freeze = box.get('freeze')
+    if isinstance(freeze, dict) and type(freeze.get('frames')) is int and freeze['frames'] > 0:
+        rendered = freeze['frames']
+        t_in = int(box.get('trim_in') or 0)
+        t_out = min(rendered, int(box['trim_out'])) if box.get('trim_out') is not None else rendered
+        return max(1, t_out - t_in)
+    rendered = max(1, int(box.get('frames') or 1))
+    t_in = int(box.get('trim_in') or 0)
+    t_out = min(rendered, int(box['trim_out'])) if box.get('trim_out') is not None else rendered
+    trimmed = max(1, t_out - t_in)
+    spd = box.get('speed')
+    if isinstance(spd, (int, float)) and type(spd) is not bool and 0.25 <= float(spd) <= 4.0 and float(spd) != 1.0:
+        return max(1, math.floor(trimmed / float(spd) + 0.5))
+    return trimmed
+
+
+def _reconcile_overlap_switches(tl: dict[str, Any]) -> None:
+    """Pure-Python mirror of h3_continuity/tracks.py:reconcile_overlap_switches (zero host imports)."""
+    if (
+        not isinstance(tl, dict)
+        or not isinstance(tl.get('tracks'), list)
+        or not isinstance(tl.get('overlap_switches'), list)
+        or not tl['overlap_switches']
+    ):
+        return
+
+    by_id: dict[str, dict[str, Any]] = {}
+    used_ids: set[str] = set()
+    for track in tl.get('tracks') or []:
+        if isinstance(track, dict) and isinstance(track.get('id'), str) and track['id']:
+            used_ids.add(track['id'])
+    for box in tl.get('boxes') or []:
+        if not isinstance(box, dict):
+            continue
+        bid = box.get('id')
+        if isinstance(bid, str) and bid:
+            used_ids.add(bid)
+            if type(box.get('start')) is int:
+                start = box['start']
+                by_id[bid] = {
+                    'id': bid,
+                    'track': box.get('track'),
+                    'start': start,
+                    'end': start + _mcp_box_visible_frames(box),
+                }
+        for layer in box.get('layers') or []:
+            if isinstance(layer, dict) and isinstance(layer.get('id'), str) and layer['id']:
+                used_ids.add(layer['id'])
+
+    windows: list[tuple[int, int, set[str]]] = []
+    kept: list[dict[str, Any]] = []
+    for sw in tl['overlap_switches']:
+        if not isinstance(sw, dict) or not isinstance(sw.get('id'), str) or not sw['id'] or sw['id'] in used_ids:
+            continue
+        sw_from = sw.get('from')
+        sw_to = sw.get('to')
+        a = by_id.get(sw_from) if isinstance(sw_from, str) else None
+        b = by_id.get(sw_to) if isinstance(sw_to, str) else None
+        if not a or not b or a['track'] == b['track']:
+            continue
+        start, end = max(a['start'], b['start']), min(a['end'], b['end'])
+        if end - start < 2:
+            continue
+        pair = {sw_from, sw_to}
+        if any(s < end and start < e and (pair & existing) for s, e, existing in windows):
+            continue
+
+        prev_fade = sw.get('fade')
+        prev_at = sw.get('at')
+        prev_sound = sw.get('sound')
+        fade = max(0, min(12, prev_fade if type(prev_fade) is int else 0))
+        min_at, max_at = start + 1, end - 1
+        while fade >= 0:
+            min_at = max(start + 1, start + fade // 2)
+            max_at = min(end - 1, end - (fade + 1) // 2)
+            if min_at <= max_at:
+                break
+            fade -= 1
+        if fade < 0 or min_at > max_at:
+            continue
+        base_at = prev_at if type(prev_at) is int else (start + end) // 2
+        next_at = max(min_at, min(max_at, base_at))
+        next_sound = prev_sound if prev_sound in ('screen', sw_from, sw_to) else 'screen'
+        sw['fade'] = fade
+        sw['at'] = next_at
+        sw['sound'] = next_sound
+        used_ids.add(sw['id'])
+        windows.append((start, end, pair))
+        kept.append(sw)
+
+    tl['overlap_switches'] = kept
+
+
+def _resolve_track_overlaps(tl: dict[str, Any], track_id: str | None) -> None:
+    if not _tracks_enabled(tl) or not track_id:
+        return
+    track_boxes = [
+        b for b in (tl.get('boxes') or [])
+        if isinstance(b, dict) and b.get('track') == track_id and type(b.get('start')) is int
+    ]
+    track_boxes.sort(key=lambda b: b['start'])
+    cursor = 0
+    for b in track_boxes:
+        if b['start'] < cursor:
+            b['start'] = cursor
+        cursor = b['start'] + _mcp_box_visible_frames(b)
+    _reconcile_overlap_switches(tl)
 
 
 _VISUAL_BOX_PATCH_KINDS = frozenset({'ai_chunk', 'keyframe_chunk'})
@@ -1325,6 +1488,12 @@ def _snapshot_clip_placements(tl: dict[str, Any]) -> dict[str, Any]:
         cursor = end
         raw_in = box.get('trim_in')
         trim_in = raw_in if type(raw_in) is int and raw_in > 0 else 0
+        rendered = _box_base_frames(box, fresh=_is_fresh(tl, idx)) or int(box.get('frames') or 0)
+        raw_out = box.get('trim_out')
+        trim_out = min(rendered, raw_out) if type(raw_out) is int else rendered
+        is_freeze = box.get('freeze') is not None
+        speed = 1.0 if is_freeze else float(box.get('speed', 1.0) or 1.0)
+        reverse = False if is_freeze else (box.get('reverse') is True)
         item = {
             'id': box['id'],
             'track': box.get('track') or 'legacy',
@@ -1332,6 +1501,9 @@ def _snapshot_clip_placements(tl: dict[str, Any]) -> dict[str, Any]:
             'end': end,
             'visible': vis,
             'trim_in': trim_in,
+            'trim_out': trim_out,
+            'speed': speed,
+            'reverse': reverse,
             'index': idx,
         }
         placements.append(item)
@@ -1401,6 +1573,32 @@ def _reconcile_markers(
             return top
         return next((p for p in before_snapshot['placements'] if p['start'] <= frame < p['end']), None)
 
+    def placement_offset_to_media(p: dict[str, Any], offset: int) -> int:
+        spd = float(p.get('speed') or 1.0)
+        src_off = offset if spd == 1.0 else math.floor(offset * spd + 0.5)
+        return (int(p['trim_out']) - 1 - src_off) if p.get('reverse') else (int(p['trim_in']) + src_off)
+
+    def media_to_placement_offset(
+        p: dict[str, Any],
+        media: int,
+        media_in: int | None = None,
+        media_out: int | None = None,
+    ) -> int:
+        spd = float(p.get('speed') or 1.0)
+        m_in = int(p['trim_in']) if media_in is None else media_in
+        m_out = int(p['trim_out']) if media_out is None else media_out
+        src_dist = (m_out - 1 - media) if p.get('reverse') else (media - m_in)
+        return src_dist if spd == 1.0 else math.floor(src_dist / spd + 0.5)
+
+    def pick_split_seg(segs: list[dict[str, Any]], media: int) -> dict[str, Any]:
+        for s in segs:
+            if s['media_in'] <= media < s['media_out']:
+                return s
+        return min(
+            segs,
+            key=lambda s: (s['media_in'] - media) if media < s['media_in'] else (media - (s['media_out'] - 1)),
+        )
+
     next_markers: list[dict[str, Any]] = []
     for marker in markers:
         if not isinstance(marker, dict):
@@ -1414,16 +1612,15 @@ def _reconcile_markers(
             continue
 
         local_offset = f - old_p['start']
-        local_media = old_p['trim_in'] + local_offset
+        local_media = placement_offset_to_media(old_p, local_offset)
 
         split_segs = split_ranges.get(old_p['id']) if split_ranges else None
         if split_segs:
-            seg = next((s for s in split_segs if s['media_in'] <= local_media < s['media_out']), None)
-            if seg is None:
-                seg = split_segs[0] if local_media < split_segs[0]['media_in'] else split_segs[-1]
+            seg = pick_split_seg(split_segs, local_media)
             child_p = after['by_id'].get(seg['id'])
             if child_p is not None:
-                clamped_off = max(0, min(child_p['visible'] - 1, local_media - seg['media_in'])) if child_p['visible'] > 0 else 0
+                target_off = media_to_placement_offset(child_p, local_media, seg['media_in'], seg['media_out'])
+                clamped_off = max(0, min(child_p['visible'] - 1, target_off)) if child_p['visible'] > 0 else 0
                 marker['frame'] = max(0, min(max_frame, child_p['start'] + clamped_off))
                 next_markers.append(marker)
             continue
@@ -1452,8 +1649,8 @@ def _reconcile_markers(
         if new_p is None:
             continue
 
-        anchor_media = anchor_old['trim_in'] + (f - anchor_old['start'])
-        target_offset = anchor_media - new_p['trim_in']
+        anchor_media = placement_offset_to_media(anchor_old, f - anchor_old['start'])
+        target_offset = media_to_placement_offset(new_p, anchor_media)
         clamped_off = max(0, min(new_p['visible'] - 1, target_offset)) if new_p['visible'] > 0 else 0
         marker['frame'] = max(0, min(max_frame, new_p['start'] + clamped_off))
         next_markers.append(marker)
@@ -1688,8 +1885,7 @@ def apply_timeline_operations(
             if requested_loop is True:
                 _validate_loop_target(tl, target_idx)
             _cleanup_loop_flags(tl)
-            if _box_has_clip_edits(boxes[target_idx]):
-                _ensure_requires(tl, 'clip-edits-1')
+            _sync_clip_edits_requires(tl)
             _sync_structured_prompts_requires(tl)
             _sync_clip_loras_requires(tl)
             clip_op_ran = True
@@ -1772,6 +1968,59 @@ def apply_timeline_operations(
                 _reconcile_markers(tl, before_markers, ripple=True)
             applied.append(f'trim_box:{item.box_id}')
 
+        elif op == 'retime_box':
+            if not item.box_id:
+                raise StudioError('retime_box requires box_id.', code='invalid_arguments')
+            _, box = _find_box(tl, item.box_id)
+            if box.get('freeze') is not None:
+                raise StudioError('retime_box is unavailable on freeze-frame clips.', code='invalid_arguments')
+            before_markers = _snapshot_clip_placements(tl) if ripple_markers and isinstance(tl.get('markers'), list) and tl['markers'] else None
+            if item.reset_retime:
+                box.pop('speed', None)
+                box.pop('reverse', None)
+                box.pop('audio_pitch_preserve', None)
+            else:
+                if (
+                    item.speed is None
+                    and item.reverse is None
+                    and item.audio_pitch_preserve is None
+                ):
+                    raise StudioError(
+                        'retime_box requires at least one of speed, reverse, audio_pitch_preserve, or reset_retime=True.',
+                        code='invalid_arguments',
+                    )
+                if item.speed is not None:
+                    if type(item.speed) is bool or not math.isfinite(float(item.speed)):
+                        raise StudioError('speed must be a finite number between 0.25 and 4.0.', code='invalid_arguments')
+                    spd = float(item.speed)
+                    if spd < 0.25 or spd > 4.0:
+                        raise StudioError('speed must be between 0.25 and 4.0.', code='invalid_arguments')
+                    if spd == 1.0:
+                        box.pop('speed', None)
+                    else:
+                        box['speed'] = spd
+                if item.reverse is not None:
+                    if item.reverse:
+                        box['reverse'] = True
+                    else:
+                        box.pop('reverse', None)
+                if item.audio_pitch_preserve is not None:
+                    eff_spd = float(box.get('speed', 1.0) or 1.0)
+                    if item.audio_pitch_preserve is False and abs(eff_spd - 1.0) > 1e-6:
+                        box['audio_pitch_preserve'] = False
+                    else:
+                        box.pop('audio_pitch_preserve', None)
+                if abs(float(box.get('speed', 1.0) or 1.0) - 1.0) <= 1e-6:
+                    box.pop('audio_pitch_preserve', None)
+            if _tracks_enabled(tl) and isinstance(box.get('track'), str):
+                _resolve_track_overlaps(tl, box.get('track'))
+            _cleanup_loop_flags(tl)
+            _sync_clip_edits_requires(tl)
+            clip_op_ran = True
+            if before_markers is not None:
+                _reconcile_markers(tl, before_markers, ripple=True)
+            applied.append(f'retime_box:{item.box_id}')
+
         elif op == 'split_box':
             if not item.box_id or not item.new_box_id or item.frame is None or item.frame <= 0:
                 raise StudioError('split_box requires box_id, new_box_id, and positive clip-local frame.', code='invalid_arguments')
@@ -1781,19 +2030,38 @@ def apply_timeline_operations(
             idx, left = _find_box(tl, item.box_id)
             was_loop_closing = bool(left.get('loop_to_start') is True) and idx == _last_clip_index(tl)
             old_trim_in = int(left.get('trim_in') or 0)
-            old_trim_out = left.get('trim_out')
-            split_at = old_trim_in + item.frame
-            if old_trim_out is not None and split_at >= int(old_trim_out):
-                raise StudioError('split frame exceeds box trim_out.', code='invalid_arguments')
+            rendered = _box_base_frames(left, fresh=_is_fresh(tl, idx)) or int(left.get('frames') or 0)
+            old_trim_out = int(left['trim_out']) if left.get('trim_out') is not None else rendered
+            is_freeze = left.get('freeze') is not None
+            spd = 1.0 if is_freeze else float(left.get('speed', 1.0) or 1.0)
+            rev = False if is_freeze else (left.get('reverse') is True)
+            scaled_offset = item.frame if spd == 1.0 else math.floor(item.frame * spd + 0.5)
+            split_at = (old_trim_out - scaled_offset) if rev else (old_trim_in + scaled_offset)
+            if split_at <= old_trim_in or (old_trim_out > 0 and split_at >= old_trim_out):
+                raise StudioError('split frame must lie strictly inside the clip visible range.', code='invalid_arguments')
             right = copy.deepcopy(left)
             right['id'] = item.new_box_id
-            right['trim_in'] = split_at
-            if _tracks_enabled(tl) and type(left.get('start')) is int:
-                right['start'] = left['start'] + item.frame
-            if old_trim_out is not None:
-                right['trim_out'] = old_trim_out
+            if rev:
+                left['trim_in'] = split_at
+                if left.get('trim_out') is not None:
+                    left['trim_out'] = old_trim_out
+                if old_trim_in > 0:
+                    right['trim_in'] = old_trim_in
+                else:
+                    right.pop('trim_in', None)
+                right['trim_out'] = split_at
+                left_src_len = max(1, old_trim_out - split_at)
             else:
-                right.pop('trim_out', None)
+                left['trim_out'] = split_at
+                right['trim_in'] = split_at
+                if left.get('trim_out') is not None and old_trim_out != rendered:
+                    right['trim_out'] = old_trim_out
+                elif 'trim_out' in right and old_trim_out == rendered:
+                    right.pop('trim_out', None)
+                left_src_len = max(1, split_at - old_trim_in)
+            left_vis = left_src_len if spd == 1.0 else max(1, math.floor(left_src_len / spd + 0.5))
+            if _tracks_enabled(tl) and type(left.get('start')) is int:
+                right['start'] = left['start'] + left_vis
             if item.seed is not None:
                 right['seed'] = parse_uint64_seed(item.seed)
             if item.source_take:
@@ -1805,8 +2073,9 @@ def apply_timeline_operations(
                 right['loop_to_start'] = True
             else:
                 right.pop('loop_to_start', None)
-            left['trim_out'] = split_at
             tl['boxes'].insert(idx + 1, right)
+            if _tracks_enabled(tl) and isinstance(left.get('track'), str):
+                _resolve_track_overlaps(tl, left.get('track'))
             _cleanup_loop_flags(tl)
             _ensure_requires(tl, 'clip-edits-1')
             clip_op_ran = True
@@ -1817,10 +2086,17 @@ def apply_timeline_operations(
                     before_markers,
                     ripple=True,
                     split_ranges={
-                        item.box_id: [
-                            {'id': item.box_id, 'media_in': old_trim_in, 'media_out': split_at},
-                            {'id': item.new_box_id, 'media_in': split_at, 'media_out': old_out_bound},
-                        ],
+                        item.box_id: (
+                            [
+                                {'id': item.box_id, 'media_in': split_at, 'media_out': old_out_bound},
+                                {'id': item.new_box_id, 'media_in': old_trim_in, 'media_out': split_at},
+                            ]
+                            if rev
+                            else [
+                                {'id': item.box_id, 'media_in': old_trim_in, 'media_out': split_at},
+                                {'id': item.new_box_id, 'media_in': split_at, 'media_out': old_out_bound},
+                            ]
+                        ),
                     },
                 )
             applied.append(f'split_box:{item.box_id}->{item.new_box_id}')

@@ -1,13 +1,13 @@
-import {OverlapInspector} from './h3c_overlap_inspector.mjs?v=46136584559a';
+import {OverlapInspector} from './h3c_overlap_inspector.mjs?v=20099253854f';
 import {hasCheckIssue} from './h3c_check.mjs?v=0ce2b765017c';
-import * as tracks from './h3c_tracks.mjs?v=2beaad31d4e1';
-import * as model from './h3c_timeline_model.mjs?v=74081599fe56';
-import {resolveLoopTargetInfo} from './h3c_shot_preview.mjs?v=74081599fe56';
+import * as tracks from './h3c_tracks.mjs?v=12ff6c1e738c';
+import * as model from './h3c_timeline_model.mjs?v=1595411cd3d7';
+import {resolveLoopTargetInfo} from './h3c_shot_preview.mjs?v=1595411cd3d7';
 import {icon,iconButton} from './h3c_icons.mjs?v=e91c97b6efd3';
 import {replaceChanged} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {attachAccessibleSlider,formatFrameTime,preserveHandleFocus} from './h3c_accessible_handle.mjs?v=ec4a56eec0b8';
-import {isVideoFile,hasVideoDragFiles} from './h3c_video_import.mjs?v=476cbc4c2cbc';
-import {resolveSnap,resolveSnapFrame,isSnapBypass,createPercentTrackAdapter,bindPointerDrag} from './h3c_timeline_interactions.mjs?v=8abf1bd62826';
+import {isVideoFile,hasVideoDragFiles} from './h3c_video_import.mjs?v=7b869e51f10f';
+import {resolveSnap,resolveSnapFrame,isSnapBypass,createPercentTrackAdapter,bindPointerDrag} from './h3c_timeline_interactions.mjs?v=832874cc7cd9';
 const el=(tag,cls,text)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(text!=null)n.textContent=text;return n;};
 // A lane's type as an icon and its number, with the full name for screen readers and as a tooltip.
 function laneLabel(track) {
@@ -743,7 +743,10 @@ export class TrackEditor {
   const rendered=model.renderedFrames(this.editor.state,index);
   const initIn=Number.isInteger(box.trim_in)&&box.trim_in>0?box.trim_in:0;
   const initOut=Number.isInteger(box.trim_out)?Math.min(rendered,box.trim_out):rendered;
-  const initStart=box.start,initEnd=initStart+(initOut-initIn);
+  const initVis=model.visibleFrames(this.editor.state,index);
+  const initStart=box.start,initEnd=initStart+initVis;
+  const spd=box.freeze?1:model.clipSpeed(box);
+  const rev=box.freeze?false:model.clipReverse(box);
   const rect=body.getBoundingClientRect();
   const adapter=createPercentTrackAdapter({span:this.span,widthPx:rect.width});
   const origLeft=item.style.left,origWidth=item.style.width;
@@ -764,9 +767,15 @@ export class TrackEditor {
      edge:edge==='left'?'start':'end',
     });
     if(snapped.guide!==null)delta=edge==='left'?(snapped.start-initStart):(snapped.end-initEnd);
+    const srcDelta=spd===1?delta:Math.round(delta*spd);
+    const trimArgs=rev
+     ?(edge==='left'?{trim_out:initOut-srcDelta}:{trim_in:initIn-srcDelta})
+     :(edge==='left'?{trim_in:initIn+srcDelta}:{trim_out:initOut+srcDelta});
     const trial=structuredClone(this.editor.state);
-    const res=model.trimClip(trial,index,edge==='left'?{trim_in:initIn+delta}:{trim_out:initOut+delta});
-    pendingTrim=edge==='left'?{trim_in:res.trim_in}:{trim_out:res.trim_out};
+    const res=model.trimClip(trial,index,trimArgs);
+    pendingTrim=rev
+     ?(edge==='left'?{trim_out:res.trim_out}:{trim_in:res.trim_in})
+     :(edge==='left'?{trim_in:res.trim_in}:{trim_out:res.trim_out});
     const tBox=trial.boxes[index];
     adapter.applyGeometry(item,{start:tBox.start,frames:res.visible});
     mutatedStyle=true;
@@ -775,7 +784,7 @@ export class TrackEditor {
    },
    onEnd:()=>{
     guide.remove();
-    const changed=pendingTrim&&(edge==='left'?pendingTrim.trim_in!==initIn:pendingTrim.trim_out!==initOut);
+    const changed=pendingTrim&&((pendingTrim.trim_in!==undefined&&pendingTrim.trim_in!==initIn)||(pendingTrim.trim_out!==undefined&&pendingTrim.trim_out!==initOut));
     let committed=false;
     if(changed)committed=this.mutate(state=>{model.trimClip(state,index,pendingTrim);return box.id;});
     if(mutatedStyle&&!committed){restore();this.render(this.span);}

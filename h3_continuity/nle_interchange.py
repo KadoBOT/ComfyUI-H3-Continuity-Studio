@@ -287,17 +287,67 @@ def _resolve_output_fps(
     return max(found) if found else float(FPS)
 
 
-def _trim_bounds(parsed: Any, idx: int, base_frames: int) -> tuple[int, int]:
-    """Return `(trim_in, visible_frames)` for box `idx`."""
+def _trim_bounds(parsed: Any, idx: int, base_frames: int) -> tuple[int, int, int, float, bool, bool]:
+    """Return `(trim_in, trimmed_source_frames, visible_frames, speed, reverse, audio_pitch_preserve)` for box `idx`."""
     trim_in_list = getattr(parsed, "trim_in", None) or []
     trim_out_list = getattr(parsed, "trim_out", None) or []
+    freeze_list = getattr(parsed, "freeze", None) or []
+    freeze = freeze_list[idx] if idx < len(freeze_list) else None
+    is_freeze = isinstance(freeze, dict)
     ti = int(trim_in_list[idx] or 0) if idx < len(trim_in_list) else 0
     to = trim_out_list[idx] if idx < len(trim_out_list) else None
     if to is not None:
-        vis = max(1, int(to) - ti)
+        trimmed = max(1, int(to) - ti)
     else:
-        vis = max(1, int(base_frames) - ti)
-    return ti, vis
+        trimmed = max(1, int(base_frames) - ti)
+    if is_freeze:
+        speed = 1.0
+        reverse = False
+        pitch = True
+        vis = trimmed
+    else:
+        speed_list = getattr(parsed, "speed", None) or []
+        raw_speed = speed_list[idx] if idx < len(speed_list) else 1.0
+        try:
+            speed_val = float(raw_speed)
+        except (TypeError, ValueError):
+            speed_val = 1.0
+        speed = 1.0 if not math.isfinite(speed_val) or speed_val <= 0 else min(4.0, max(0.25, speed_val))
+        rev_list = getattr(parsed, "reverse", None) or []
+        reverse = bool(rev_list[idx]) if idx < len(rev_list) else False
+        pitch_list = getattr(parsed, "audio_pitch_preserve", None) or []
+        pitch = True if idx >= len(pitch_list) else bool(pitch_list[idx])
+        vis = trimmed if abs(speed - 1.0) <= 1e-6 else max(1, math.floor(trimmed / speed + 0.5))
+    return ti, trimmed, vis, speed, reverse, pitch
+
+
+def _slice_item_source(
+    item: dict[str, Any],
+    lead_trim: int,
+    trail_trim: int,
+    new_duration: int,
+) -> tuple[int, int | None]:
+    """Compute `(source_start, source_duration)` when slicing an item by `lead_trim` / `trail_trim` timeline frames."""
+    orig_src_start = int(item.get("source_start", 0) or 0)
+    has_src_dur = "source_duration" in item
+    orig_src_dur = int(item.get("source_duration", item["duration"]) or item["duration"])
+    speed = float(item.get("speed", 1.0) or 1.0)
+    reverse = bool(item.get("reverse", False))
+    if lead_trim == 0 and trail_trim == 0:
+        return orig_src_start, (orig_src_dur if has_src_dur else None)
+    if speed == 1.0 and not reverse:
+        return orig_src_start + lead_trim, (new_duration if has_src_dur else None)
+    new_src_dur = max(1, math.floor(new_duration * speed + 0.5))
+    rel_src = math.floor(lead_trim * speed + 0.5) if speed != 1.0 else lead_trim
+    if reverse:
+        src_end = orig_src_start + orig_src_dur - rel_src
+        new_src_start = max(orig_src_start, src_end - new_src_dur)
+        new_src_dur = max(1, src_end - new_src_start)
+    else:
+        new_src_start = orig_src_start + rel_src
+        max_avail = max(1, (orig_src_start + orig_src_dur) - new_src_start)
+        new_src_dur = min(new_src_dur, max_avail)
+    return new_src_start, new_src_dur
 
 
 def _active_bridges_list(parsed: Any, active_bridges: set[str] | None) -> list[dict[str, Any]]:
@@ -853,13 +903,20 @@ def _collect_interchange_model(
         if entry and entry.get("stack"):
             ti = 0
             audio_trim_in = int(entry.get("trim_in") or 0)
-            vis = played if played > 0 else _trim_bounds(parsed, idx, int(getattr(box, "frames", 0) or 0))[1]
+            _, _, fallback_vis, _, _, _ = _trim_bounds(parsed, idx, int(getattr(box, "frames", 0) or 0))
+            vis = played if played > 0 else fallback_vis
+            trimmed_src = vis
+            speed = 1.0
+            reverse = False
+            pitch = True
             full_src_frames = max(1, vis)
         else:
             played = played or int(getattr(box, "frames", 0) or 0)
-            ti, vis = _trim_bounds(parsed, idx, int(getattr(box, "frames", played) or played))
+            ti, trimmed_src, vis, speed, reverse, pitch = _trim_bounds(
+                parsed, idx, int(getattr(box, "frames", played) or played)
+            )
             audio_trim_in = ti
-            full_src_frames = max(played, ti + vis)
+            full_src_frames = max(played, ti + trimmed_src)
         has_audio = bool(entry.get("audio_sample_rate")) if entry else False
         clip_name = getattr(box, "name", None) or getattr(box, "label", None) or f"Clip {idx + 1} ({box.id})"
         box_assets[box.id] = {
@@ -868,9 +925,13 @@ def _collect_interchange_model(
             "path": None,
             "entry": entry,
             "trim_in": ti,
+            "source_duration": trimmed_src,
             "audio_trim_in": audio_trim_in,
             "visible_frames": vis,
             "source_frames": full_src_frames,
+            "speed": speed,
+            "reverse": reverse,
+            "audio_pitch_preserve": pitch,
             "has_audio": has_audio,
             "audio_sample_rate": (entry.get("audio_sample_rate") if entry else None) or 48000,
             "index": idx,
@@ -1047,8 +1108,21 @@ def _collect_interchange_model(
                 })
                 cursor += dur_tl
 
-            src_start = ba["trim_in"] + edit_left_trim.get(box.id, 0)
-            dur_tl = max(1, ba["visible_frames"] - edit_left_trim.get(box.id, 0) - edit_right_trim.get(box.id, 0))
+            left_trim = edit_left_trim.get(box.id, 0)
+            right_trim = edit_right_trim.get(box.id, 0)
+            speed = ba["speed"]
+            dur_tl = max(1, ba["visible_frames"] - left_trim - right_trim)
+            full_span = left_trim == 0 and right_trim == 0
+            src_dur = ba["source_duration"] if full_span else max(1, math.floor(dur_tl * speed + 0.5))
+            if full_span:
+                src_start = ba["trim_in"]
+            elif ba["reverse"]:
+                rel_src = math.floor(left_trim * speed + 0.5) if speed != 1.0 else left_trim
+                src_end = ba["trim_in"] + ba["source_duration"] - rel_src
+                src_start = max(ba["trim_in"], src_end - src_dur)
+                src_dur = max(1, src_end - src_start)
+            else:
+                src_start = ba["trim_in"] + (math.floor(left_trim * speed + 0.5) if speed != 1.0 else left_trim)
             item = {
                 "kind": "clip",
                 "id": box.id,
@@ -1059,7 +1133,11 @@ def _collect_interchange_model(
                 "timeline_start": cursor,
                 "duration": dur_tl,
                 "source_start": src_start,
+                "source_duration": src_dur,
                 "source_frames": ba["source_frames"],
+                "speed": speed,
+                "reverse": ba["reverse"],
+                "audio_pitch_preserve": ba["audio_pitch_preserve"],
                 "has_audio": ba["has_audio"],
                 "lane": 0,
                 "audio_offset_in": 0,
@@ -1226,6 +1304,19 @@ def _collect_interchange_model(
                 ba = box_assets[p["id"]]
                 out_s = span["outputStart"] + (seg_start - span["start"])
                 dur_tl = seg_end - seg_start
+                speed = ba["speed"]
+                seg_rel = seg_start - p["start"]
+                full_span = seg_start == p["start"] and seg_end == p["end"]
+                src_dur = ba["source_duration"] if full_span else max(1, math.floor(dur_tl * speed + 0.5))
+                if full_span:
+                    src_start = ba["trim_in"]
+                elif ba["reverse"]:
+                    rel_src = math.floor(seg_rel * speed + 0.5) if speed != 1.0 else seg_rel
+                    src_end = ba["trim_in"] + ba["source_duration"] - rel_src
+                    src_start = max(ba["trim_in"], src_end - src_dur)
+                    src_dur = max(1, src_end - src_start)
+                else:
+                    src_start = ba["trim_in"] + (math.floor(seg_rel * speed + 0.5) if speed != 1.0 else seg_rel)
                 raw_primary.append({
                     "kind": "clip",
                     "id": p["id"],
@@ -1235,8 +1326,12 @@ def _collect_interchange_model(
                     "path": ba["path"],
                     "timeline_start": out_s,
                     "duration": dur_tl,
-                    "source_start": ba["trim_in"] + (seg_start - p["start"]),
+                    "source_start": src_start,
+                    "source_duration": src_dur,
                     "source_frames": ba["source_frames"],
+                    "speed": speed,
+                    "reverse": ba["reverse"],
+                    "audio_pitch_preserve": ba["audio_pitch_preserve"],
                     "has_audio": ba["has_audio"],
                     "lane": 0,
                     "audio_offset_in": 0,
@@ -1344,6 +1439,19 @@ def _collect_interchange_model(
             ba = box_assets[p["id"]]
             for out_s, seg_start, seg_end in projector.split_interval(eff_start, eff_end):
                 dur_tl = seg_end - seg_start
+                speed = ba["speed"]
+                seg_rel = seg_start - p["start"]
+                full_span = seg_start == p["start"] and seg_end == p["end"]
+                src_dur = ba["source_duration"] if full_span else max(1, math.floor(dur_tl * speed + 0.5))
+                if full_span:
+                    src_start = ba["trim_in"]
+                elif ba["reverse"]:
+                    rel_src = math.floor(seg_rel * speed + 0.5) if speed != 1.0 else seg_rel
+                    src_end = ba["trim_in"] + ba["source_duration"] - rel_src
+                    src_start = max(ba["trim_in"], src_end - src_dur)
+                    src_dur = max(1, src_end - src_start)
+                else:
+                    src_start = ba["trim_in"] + (math.floor(seg_rel * speed + 0.5) if speed != 1.0 else seg_rel)
                 connected_video.append({
                     "kind": "clip",
                     "id": p["id"],
@@ -1353,8 +1461,12 @@ def _collect_interchange_model(
                     "path": ba["path"],
                     "timeline_start": out_s,
                     "duration": dur_tl,
-                    "source_start": ba["trim_in"] + (seg_start - p["start"]),
+                    "source_start": src_start,
+                    "source_duration": src_dur,
                     "source_frames": ba["source_frames"],
+                    "speed": speed,
+                    "reverse": ba["reverse"],
+                    "audio_pitch_preserve": ba["audio_pitch_preserve"],
                     "has_audio": ba["has_audio"],
                     "lane": lane,
                     "track_id": p["track"],
@@ -1496,11 +1608,15 @@ def _collect_interchange_model(
                 continue
             lead_trim = lo - item_start
             trail_trim = item_end - hi
+            new_dur = hi - lo
             new_item = dict(item)
             new_item["timeline_start"] = lo - resolved_in
-            new_item["duration"] = hi - lo
+            new_item["duration"] = new_dur
             if new_item["kind"] != "gap":
-                new_item["source_start"] = item.get("source_start", 0) + lead_trim
+                new_src_start, new_src_dur = _slice_item_source(item, lead_trim, trail_trim, new_dur)
+                new_item["source_start"] = new_src_start
+                if new_src_dur is not None:
+                    new_item["source_duration"] = new_src_dur
                 if lead_trim > 0:
                     new_item["audio_offset_in"] = 0
                     new_item["audio_crossfade"] = 0
@@ -1581,10 +1697,16 @@ def _collect_interchange_model(
             hi = min(resolved_out, vc_end)
             if hi <= lo:
                 continue
+            lead_trim = lo - vc_start
+            trail_trim = vc_end - hi
+            new_dur = hi - lo
             new_vc = dict(vc)
             new_vc["timeline_start"] = lo - resolved_in
-            new_vc["duration"] = hi - lo
-            new_vc["source_start"] = vc.get("source_start", 0) + (lo - vc_start)
+            new_vc["duration"] = new_dur
+            new_src_start, new_src_dur = _slice_item_source(vc, lead_trim, trail_trim, new_dur)
+            new_vc["source_start"] = new_src_start
+            if new_src_dur is not None:
+                new_vc["source_duration"] = new_src_dur
             sliced_connected_video.append(new_vc)
 
         # 4. Project soundtrack audio clips onto [resolved_in, resolved_out)
@@ -1929,9 +2051,22 @@ def build_fcpxml(
                     attrs["audioStart"] = rational_time(_scale_frames(a_start_tl, fps), fps)
                     attrs["audioDuration"] = rational_time(_scale_frames(a_dur_tl, fps), fps)
             el = ET.SubElement(spine, "asset-clip", attrs)
+            # FCPXML 1.11 DTD requires <note> before <timeMap> inside <asset-clip>.
             if axf > 0:
                 note_el = ET.SubElement(el, "note")
                 note_el.text = f"audio_crossfade={axf}f"
+            item_speed = float(item.get("speed", 1.0) or 1.0)
+            item_reverse = bool(item.get("reverse", False))
+            if item_speed != 1.0 or item_reverse:
+                src_dur_out = _scale_frames(item.get("source_duration", item["duration"]), fps)
+                src_end_out = out_src_start + src_dur_out
+                tm = ET.SubElement(el, "timeMap")
+                if item_reverse:
+                    ET.SubElement(tm, "timept", {"time": "0s", "value": rational_time(src_end_out, fps), "interp": "linear"})
+                    ET.SubElement(tm, "timept", {"time": rational_time(out_dur, fps), "value": rational_time(out_src_start, fps), "interp": "linear"})
+                else:
+                    ET.SubElement(tm, "timept", {"time": "0s", "value": rational_time(out_src_start, fps), "interp": "linear"})
+                    ET.SubElement(tm, "timept", {"time": rational_time(out_dur, fps), "value": rational_time(src_end_out, fps), "interp": "linear"})
             if audio_eclipsed:
                 ET.SubElement(el, "adjust-volume", {"amount": "-96dB"})
 
@@ -1995,6 +2130,18 @@ def build_fcpxml(
                                 {"time": rational_time(kf_time, fps), "value": kf_val},
                             )
             elif kind_tag == "video":
+                c_speed = float(child.get("speed", 1.0) or 1.0)
+                c_reverse = bool(child.get("reverse", False))
+                if c_speed != 1.0 or c_reverse:
+                    c_src_dur = _scale_frames(child.get("source_duration", child["duration"]), fps)
+                    c_src_end = child_src_start + c_src_dur
+                    tm = ET.SubElement(child_el, "timeMap")
+                    if c_reverse:
+                        ET.SubElement(tm, "timept", {"time": "0s", "value": rational_time(c_src_end, fps), "interp": "linear"})
+                        ET.SubElement(tm, "timept", {"time": rational_time(child_dur, fps), "value": rational_time(child_src_start, fps), "interp": "linear"})
+                    else:
+                        ET.SubElement(tm, "timept", {"time": "0s", "value": rational_time(child_src_start, fps), "interp": "linear"})
+                        ET.SubElement(tm, "timept", {"time": rational_time(child_dur, fps), "value": rational_time(c_src_end, fps), "interp": "linear"})
                 covering_switches = sorted(
                     (
                         sw
@@ -2186,7 +2333,10 @@ def build_edl(
         dur_f = _scale_frames(item["duration"], fps)
         rec_out_f = rec_in_f + dur_f
         src_in_f = _scale_frames(item.get("source_start", 0), fps)
-        src_out_f = src_in_f + dur_f
+        item_speed = float(item.get("speed", 1.0) or 1.0)
+        item_reverse = bool(item.get("reverse", False))
+        src_dur_f = _scale_frames(item.get("source_duration", item["duration"]), fps)
+        src_out_f = src_in_f + (src_dur_f if (item_speed != 1.0 or item_reverse) else dur_f)
 
         if item["kind"] == "gap":
             lines.append(
@@ -2230,6 +2380,11 @@ def build_edl(
             )
 
         lines.append(f"* FROM CLIP NAME: {item['name']}")
+        if item_speed != 1.0 or item_reverse:
+            signed_fps = (-fps * item_speed) if item_reverse else (fps * item_speed)
+            lines.append(
+                f"M2   {reel:<8s}       {signed_fps:05.1f}                {frames_to_timecode(src_in_f, fps)}"
+            )
         media_ref = (
             os.path.relpath(item["path"], folder)
             if media_path_mode == "relative"

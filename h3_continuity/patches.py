@@ -1272,6 +1272,9 @@ def _check_flatten_eligibility_core(
     if freeze is not None:
         return FlattenEligibility("gpu", "Freeze frame hold has no native H3 latents; requires GPU VAE flatten.", True)
 
+    if stacks._is_retimed(timeline, box_index):
+        return FlattenEligibility("gpu", "Retimed or reversed clip requires GPU VAE flatten.", True)
+
     context_frames = int(base_entry.get("context_frames", 0)) if base_entry else 0
     active_base_created = base_entry.get("created") if base_entry else source_take
     rendered = rules.played_frames(timeline, box_index)

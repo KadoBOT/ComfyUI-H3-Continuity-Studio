@@ -1,5 +1,5 @@
 """Local Timeline audio files, sample-accurate reference windows, and the soundtrack the full video plays instead of
-H3's audio. No time stretching."""
+H3's audio."""
 
 import hashlib
 import os

@@ -1191,6 +1191,18 @@
       ],
       "source": "docs/MCP.md"
     },
+    "clip_retiming": {
+      "exposure": "tools",
+      "skills": [
+        "h3-continuity-editing"
+      ],
+      "tools": [
+        "h3_timeline_edit",
+        "h3_timeline_build_video",
+        "h3_export_interchange"
+      ],
+      "source": "docs/MCP.md"
+    },
     "delivery_and_stems": {
       "exposure": "tools",
       "skills": [

@@ -15,10 +15,16 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
 def _load_module(name, rel_path):
-    spec = importlib.util.spec_from_file_location(name, REPO_ROOT / rel_path)
-    mod = importlib.util.module_from_spec(spec)
-    sys.modules[name] = mod
-    spec.loader.exec_module(mod)
+    existing = sys.modules.get(name)
+    if existing is not None:
+        mod = existing
+    else:
+        spec = importlib.util.spec_from_file_location(name, REPO_ROOT / rel_path)
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules[name] = mod
+        spec.loader.exec_module(mod)
+    if name.startswith("h3_continuity.") and "h3_continuity" in sys.modules:
+        setattr(sys.modules["h3_continuity"], name.split(".", 1)[1], mod)
     return mod
 
 

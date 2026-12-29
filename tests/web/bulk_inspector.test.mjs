@@ -1201,7 +1201,7 @@ test('applyBulkFrames and applyBulkExact protect non-destructive clip-edits-1 fi
 
   // Selection hint reports protected clips and freeze clip.
   assert.equal(editor.bulkInspector.importedHint.hidden, false);
-  assert.match(editor.bulkInspector.importedHint.textContent, /4 trimmed\/take-pinned clips/);
+  assert.match(editor.bulkInspector.importedHint.textContent, /4 trimmed\/retimed\/take-pinned clips/);
   assert.match(editor.bulkInspector.importedHint.textContent, /1 freeze-frame clip/);
 
   // Bulk frame edit updates b1 (standard) and b6 (freeze.frames), while preserving b2-b5 intact.
@@ -1218,7 +1218,7 @@ test('applyBulkFrames and applyBulkExact protect non-destructive clip-edits-1 fi
   assert.equal(editor.state.boxes[4].frames, 68);
   assert.equal(editor.state.boxes[4].source_box, 'b1');
   assert.deepEqual(editor.state.boxes[5].freeze, { source_take: 'take_f', source_frame: 3, frames: 100 });
-  assert.match(editor.bulkInspector.noticeEl.textContent, /Skipped 4 trimmed\/take-pinned clips/);
+  assert.match(editor.bulkInspector.noticeEl.textContent, /Skipped 4 trimmed\/retimed\/take-pinned clips/);
 
   // Bulk exact edit updates b1 only, skipping freeze b6 and protected b2-b5.
   editor.bulkInspector.exactInput.checked = true;
@@ -1231,7 +1231,7 @@ test('applyBulkFrames and applyBulkExact protect non-destructive clip-edits-1 fi
   assert.equal(editor.state.boxes[4].source_box, 'b1');
   assert.deepEqual(editor.state.boxes[5].freeze, { source_take: 'take_f', source_frame: 3, frames: 100 });
   assert.match(editor.bulkInspector.noticeEl.textContent, /Skipped 1 freeze-frame clip/);
-  assert.match(editor.bulkInspector.noticeEl.textContent, /Skipped 4 trimmed\/take-pinned clips/);
+  assert.match(editor.bulkInspector.noticeEl.textContent, /Skipped 4 trimmed\/retimed\/take-pinned clips/);
 
   // Undo restores both steps cleanly.
   assert.equal(history.undo(), true);
@@ -1678,20 +1678,73 @@ test('trimmed freeze clips avoid contradictory hints, clamp hold duration to IMP
 
   // Selecting only trimmed_freeze + std: shows protected hint, NOT contradictory freeze hold-update hint.
   editor.setSelectedIds(['trimmed_freeze', 'std']);
-  assert.match(editor.bulkInspector.importedHint.textContent, /1 trimmed\/take-pinned clip/);
+  assert.match(editor.bulkInspector.importedHint.textContent, /1 trimmed\/retimed\/take-pinned clip/);
   assert.doesNotMatch(editor.bulkInspector.importedHint.textContent, /will update hold duration only/);
 
   // Pasting length onto trimmed_freeze does NOT double-count it as both skippedFreeze and skippedProtected.
   const clipAttrs = extractClipAttributes(editor.state, 2);
   const pasteRes = applyPasteAttributes(editor.state, [0], clipAttrs, ['length'], 22);
   assert.equal(pasteRes.changed, false);
-  assert.equal(pasteRes.notes.some((n) => /trimmed\/take-pinned/.test(n)), true);
+  assert.equal(pasteRes.notes.some((n) => /trimmed\/retimed\/take-pinned/.test(n)), true);
   assert.equal(pasteRes.notes.some((n) => /freeze-frame/.test(n)), false);
 
   // Clamping hold duration to model.IMPORTED_MAX_FRAMES on editable_freeze.
   const clampRes = applyBulkFrames(editor.state, [1], model.IMPORTED_MAX_FRAMES + 5000, 22);
   assert.equal(clampRes.changed, true);
   assert.equal(editor.state.boxes[1].freeze.frames, model.IMPORTED_MAX_FRAMES);
+});
+
+test('bulk length, exact, and paste-length edits skip untrimmed retimed clips without wiping retiming fields', () => {
+  const doc = {
+    version: 1,
+    prompt: '',
+    requires: ['clip-edits-1'],
+    boxes: [
+      { id: 'std', frames: 73, cut: true, prompt: 'plain', seed: 1 },
+      { id: 'fast', frames: 68, cut: false, prompt: '2x speed', seed: 2, speed: 2.0 },
+      { id: 'rev', frames: 68, cut: false, prompt: 'reversed', seed: 3, reverse: true },
+      { id: 'varispeed', frames: 68, cut: false, prompt: 'pitch off', seed: 4, speed: 0.5, audio_pitch_preserve: false },
+    ],
+  };
+  const { editor } = makeHistoryEditor(doc);
+  editor.setSelectedIds(['std', 'fast', 'rev', 'varispeed']);
+
+  // Selection hint reports 3 protected clips.
+  assert.equal(editor.bulkInspector.importedHint.hidden, false);
+  assert.match(editor.bulkInspector.importedHint.textContent, /3 trimmed\/retimed\/take-pinned clips/);
+
+  // Bulk length edit updates std only and preserves speed/reverse/audio_pitch_preserve on retimed clips.
+  const framesRes = applyBulkFrames(editor.state, [0, 1, 2, 3], 107, 22);
+  assert.equal(framesRes.changed, true);
+  assert.equal(framesRes.skippedProtected, 3);
+  assert.equal(editor.state.boxes[0].frames, 107);
+  assert.equal(editor.state.boxes[1].frames, 68);
+  assert.equal(editor.state.boxes[1].speed, 2.0);
+  assert.equal(editor.state.boxes[2].frames, 68);
+  assert.equal(editor.state.boxes[2].reverse, true);
+  assert.equal(editor.state.boxes[3].frames, 68);
+  assert.equal(editor.state.boxes[3].speed, 0.5);
+  assert.equal(editor.state.boxes[3].audio_pitch_preserve, false);
+
+  // Bulk exact edit updates std only and preserves retiming fields.
+  const exactRes = applyBulkExact(editor.state, [0, 1, 2, 3], true, 22);
+  assert.equal(exactRes.changed, true);
+  assert.equal(exactRes.skippedProtected, 3);
+  assert.equal(Boolean(editor.state.boxes[0].exact), true);
+  assert.equal(Boolean(editor.state.boxes[1].exact), false);
+  assert.equal(editor.state.boxes[1].speed, 2.0);
+  assert.equal(editor.state.boxes[2].reverse, true);
+  assert.equal(editor.state.boxes[3].audio_pitch_preserve, false);
+
+  // Paste length onto retimed clips skips them and reports the retimed notice without wiping fields.
+  const srcAttrs = extractClipAttributes(editor.state, 0);
+  const pasteRes = applyPasteAttributes(editor.state, [1, 2, 3], srcAttrs, ['length'], 22);
+  assert.equal(pasteRes.changed, false);
+  assert.equal(pasteRes.notes.some((n) => /Skipped 3 trimmed\/retimed\/take-pinned clips/.test(n)), true);
+  assert.equal(editor.state.boxes[1].speed, 2.0);
+  assert.equal(editor.state.boxes[2].reverse, true);
+  assert.equal(editor.state.boxes[3].speed, 0.5);
+  assert.equal(editor.state.boxes[3].audio_pitch_preserve, false);
 });
 
 

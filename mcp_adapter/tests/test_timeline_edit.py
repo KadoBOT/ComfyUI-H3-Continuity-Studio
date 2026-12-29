@@ -220,6 +220,101 @@ class TimelineEditTest(unittest.TestCase):
             )
         self.assertEqual(ctx_fade.exception.code, 'invalid_arguments')
 
+    def test_retime_box_manages_clip_edits_and_validates(self):
+        # Set speed, reverse, and audio_pitch_preserve
+        res = self.tools.h3_timeline_edit(
+            self.target, {'project': 1, 'snapshot': 1},
+            [TimelineOperation(op='retime_box', box_id='b1', speed=0.5, reverse=True, audio_pitch_preserve=False)],
+        )
+        saved = json.loads(res['document_json'])['timeline']
+        self.assertIn('clip-edits-1', saved['requires'])
+        self.assertEqual(saved['boxes'][0]['speed'], 0.5)
+        self.assertIs(saved['boxes'][0]['reverse'], True)
+        self.assertIs(saved['boxes'][0]['audio_pitch_preserve'], False)
+        self.assertEqual(res['applied_operations'], ['retime_box:b1'])
+
+        # Resetting omits default fields AND strips clip-edits-1 when no other clip edits remain
+        self.doc['timeline'] = saved
+        reset = self.tools.h3_timeline_edit(
+            self.target, {'project': 2, 'snapshot': 1},
+            [TimelineOperation(op='retime_box', box_id='b1', reset_retime=True)],
+        )
+        saved_reset = json.loads(reset['document_json'])['timeline']
+        self.assertNotIn('speed', saved_reset['boxes'][0])
+        self.assertNotIn('reverse', saved_reset['boxes'][0])
+        self.assertNotIn('audio_pitch_preserve', saved_reset['boxes'][0])
+        self.assertNotIn('clip-edits-1', saved_reset.get('requires') or [])
+
+        # Item 14: audio_pitch_preserve=False at speed=1.0 is dropped
+        self.doc['timeline'] = saved_reset
+        rev_only = self.tools.h3_timeline_edit(
+            self.target, {'project': 3, 'snapshot': 1},
+            [TimelineOperation(op='retime_box', box_id='b1', speed=1.0, reverse=True, audio_pitch_preserve=False)],
+        )
+        saved_rev_only = json.loads(rev_only['document_json'])['timeline']
+        self.assertIs(saved_rev_only['boxes'][0]['reverse'], True)
+        self.assertNotIn('audio_pitch_preserve', saved_rev_only['boxes'][0])
+
+        # Item 12: upsert_box rejects invalid speed/reverse/audio_pitch_preserve and freeze+retime
+        self.doc['timeline'] = saved_reset
+        with self.assertRaises(StudioError) as err_up_spd:
+            self.tools.h3_timeline_edit(
+                self.target, {'project': 4, 'snapshot': 1},
+                [TimelineOperation(op='upsert_box', box={'id': 'b1', 'frames': 48, 'prompt': 'A', 'speed': 10.0})],
+            )
+        self.assertEqual(err_up_spd.exception.code, 'invalid_arguments')
+
+        with self.assertRaises(StudioError) as err_up_frz:
+            self.tools.h3_timeline_edit(
+                self.target, {'project': 4, 'snapshot': 1},
+                [TimelineOperation(op='upsert_box', box={
+                    'id': 'b1', 'frames': 48, 'prompt': 'A', 'speed': 0.5,
+                    'freeze': {'source_take': '2026-01-01T00:00:00', 'source_frame': 0, 'frames': 24},
+                })],
+            )
+        self.assertEqual(err_up_frz.exception.code, 'invalid_arguments')
+
+        # Item 6: split_box on 0.5x and reversed clip in tracks mode keeps non-overlapping start positions
+        self.doc['timeline'] = {
+            'version': 1,
+            'requires': ['clip-edits-1', 'timeline-tracks-1'],
+            'tracks': [{'id': 't1', 'name': 'V1', 'type': 'video'}],
+            'boxes': [
+                {'id': 'b1', 'track': 't1', 'start': 0, 'frames': 48, 'exact': True, 'speed': 0.5, 'reverse': True, 'prompt': 'Slow rev'},
+            ],
+        }
+        split_res = self.tools.h3_timeline_edit(
+            self.target, {'project': 4, 'snapshot': 1},
+            [TimelineOperation(op='split_box', box_id='b1', new_box_id='b1_r', frame=20)],
+        )
+        split_tl = json.loads(split_res['document_json'])['timeline']
+        self.assertEqual(len(split_tl['boxes']), 2)
+        left_b, right_b = split_tl['boxes']
+        # Reversed at 0.5x: visible offset 20 = 10 source frames from end (48 - 10 = 38).
+        # Left plays [38, 48) (10 src -> 20 vis), right plays [0, 38) (38 src -> 76 vis) starting at 20.
+        self.assertEqual(left_b['trim_in'], 38)
+        self.assertEqual(right_b['trim_out'], 38)
+        self.assertEqual(right_b['start'], 20)
+        self.assertEqual(right_b['speed'], 0.5)
+        self.assertIs(right_b['reverse'], True)
+
+        # Reject out-of-range speed and freeze clips
+        self.doc['timeline'] = saved_reset
+        with self.assertRaises(StudioError) as err_spd:
+            self.tools.h3_timeline_edit(
+                self.target, {'project': 5, 'snapshot': 1},
+                [TimelineOperation(op='retime_box', box_id='b1', speed=5.0)],
+            )
+        self.assertEqual(err_spd.exception.code, 'invalid_arguments')
+
+        self.doc['timeline']['boxes'][0]['freeze'] = {'source_take': '2026-01-01T00:00:00', 'source_frame': 0, 'frames': 24}
+        with self.assertRaises(StudioError) as err_frz:
+            self.tools.h3_timeline_edit(
+                self.target, {'project': 5, 'snapshot': 1},
+                [TimelineOperation(op='retime_box', box_id='b1', speed=0.5)],
+            )
+        self.assertEqual(err_frz.exception.code, 'invalid_arguments')
+
     def test_set_loop_and_structural_invariants_linear(self):
         # Single-clip timeline: set_loop defaults to last clip (b1) and omits requires flag.
         res1 = self.tools.h3_timeline_edit(
@@ -1588,6 +1683,53 @@ class TimelineEditTest(unittest.TestCase):
         )
         self.assertEqual(res2['revision']['project'], 3)
 
+    def test_retime_box_and_split_box_reconcile_overlap_switches_and_upsert_box_syncs_requires(self):
+        self.doc['timeline'] = {
+            'version': 1,
+            'requires': ['timeline-tracks-1', 'clip-edits-1'],
+            'tracks': [
+                {'id': 'v1', 'type': 'video', 'name': 'V1'},
+                {'id': 'v2', 'type': 'video', 'name': 'V2'},
+            ],
+            'boxes': [
+                {'id': 'b1', 'track': 'v1', 'start': 0, 'frames': 48, 'exact': True, 'seed': 1, 'prompt': 'A', 'speed': 0.5},
+                {'id': 'b2', 'track': 'v2', 'start': 40, 'frames': 48, 'exact': True, 'cut': True, 'seed': 2, 'prompt': 'B'},
+            ],
+            'overlap_switches': [
+                {'id': 'sw1', 'from': 'b1', 'to': 'b2', 'at': 60, 'fade': 8, 'sound': 'screen'},
+            ],
+        }
+        # Speeding b1 up from 0.5x (96f) to 1.0x (48f) shrinks overlap [40, 96) -> [40, 48); sw1 must clamp!
+        res = self.tools.h3_timeline_edit(
+            self.target,
+            copy.deepcopy(self.rev),
+            [TimelineOperation(op='retime_box', box_id='b1', speed=1.0)],
+        )
+        saved = json.loads(res['document_json'])
+        sw = saved['timeline']['overlap_switches'][0]
+        self.assertGreater(sw['at'], 40)
+        self.assertLess(sw['at'], 48)
+        self.assertGreaterEqual(sw['at'] - sw['fade'] // 2, 40)
+        self.assertLessEqual(sw['at'] + (sw['fade'] + 1) // 2, 48)
+
+        # Speeding b1 up to 2.0x (24f) eliminates overlap with b2 [40, 88); sw1 must be pruned!
+        res2 = self.tools.h3_timeline_edit(
+            self.target,
+            {'project': 2, 'snapshot': 1},
+            [TimelineOperation(op='retime_box', box_id='b1', speed=2.0)],
+        )
+        saved2 = json.loads(res2['document_json'])
+        self.assertEqual(saved2['timeline']['overlap_switches'], [])
+
+        # Resetting retiming via upsert_box strips clip-edits-1 from requires when no edits remain
+        res3 = self.tools.h3_timeline_edit(
+            self.target,
+            {'project': 3, 'snapshot': 1},
+            [TimelineOperation(op='upsert_box', box={'id': 'b1', 'speed': 1.0})],
+        )
+        saved3 = json.loads(res3['document_json'])
+        self.assertNotIn('clip-edits-1', saved3['timeline'].get('requires', []))
+
     def test_timeline_edit_ripples_and_clamps_markers_across_clip_ops(self):
         self.doc['timeline'] = {
             'version': 1,
@@ -1705,6 +1847,60 @@ class TimelineEditTest(unittest.TestCase):
         self.assertEqual(
             [(m['id'], m['frame']) for m in saved['markers']],
             [('m_early', 10), ('m_late', 85), ('m_oob', 109)],
+        )
+
+    def test_retime_box_and_reversed_split_box_reconcile_markers(self):
+        self.doc['timeline'] = {
+            'version': 1,
+            'boxes': [
+                {'id': 'b1', 'frames': 48, 'exact': True, 'seed': 1, 'prompt': 'Shot 1'},
+                {'id': 'b2', 'frames': 48, 'exact': True, 'cut': True, 'seed': 2, 'prompt': 'Shot 2'},
+            ],
+            'markers': [
+                {'id': 'm1', 'frame': 24, 'label': 'Mid b1'},
+                {'id': 'm2', 'frame': 60, 'label': 'In b2'},
+            ],
+        }
+        # 1. Speeding b1 to 2.0x (48 -> 24f): m1 -> 12, m2 -> 36
+        res = self.tools.h3_timeline_edit(
+            self.target,
+            {'project': 1, 'snapshot': 1},
+            [TimelineOperation(op='retime_box', box_id='b1', speed=2.0)],
+        )
+        saved = json.loads(res['document_json'])['timeline']
+        self.assertEqual([(m['id'], m['frame']) for m in saved['markers']], [('m1', 12), ('m2', 36)])
+
+        # 2. Resetting speed + reversing b1 (24 -> 48f): m1 -> 23 (source frame 24 reversed), m2 -> 60
+        res2 = self.tools.h3_timeline_edit(
+            self.target,
+            {'project': 2, 'snapshot': 1},
+            [TimelineOperation(op='retime_box', box_id='b1', speed=1.0, reverse=True)],
+        )
+        saved2 = json.loads(res2['document_json'])['timeline']
+        self.assertEqual([(m['id'], m['frame']) for m in saved2['markers']], [('m1', 23), ('m2', 60)])
+
+        # 3. Splitting reversed b1 at clip-local offset 12 (source 36) keeps m1 at 23 and m2 at 60
+        res3 = self.tools.h3_timeline_edit(
+            self.target,
+            {'project': 3, 'snapshot': 1},
+            [TimelineOperation(op='split_box', box_id='b1', new_box_id='b1_r', frame=12)],
+        )
+        saved3 = json.loads(res3['document_json'])['timeline']
+        self.assertEqual([(m['id'], m['frame']) for m in saved3['markers']], [('m1', 23), ('m2', 60)])
+
+        # 4. ripple_markers=False clamps past shortened sequence end after retime_box
+        self.doc['timeline']['markers'].append({'id': 'm_end', 'frame': 90, 'label': 'Near end'})
+        res4 = self.tools.h3_timeline_edit(
+            self.target,
+            {'project': 4, 'snapshot': 1},
+            [TimelineOperation(op='retime_box', box_id='b2', speed=2.0)],
+            ripple_markers=False,
+        )
+        saved4 = json.loads(res4['document_json'])['timeline']
+        # Total shrinks from 96 (12 + 36 + 48) to 72 (12 + 36 + 24), so max frame is 71
+        self.assertEqual(
+            [(m['id'], m['frame']) for m in saved4['markers']],
+            [('m1', 23), ('m2', 60), ('m_end', 71)],
         )
 
 
