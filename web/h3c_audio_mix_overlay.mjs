@@ -1,6 +1,6 @@
-import * as model from './h3c_timeline_model.mjs?v=0b84b7da3f12';
+import * as model from './h3c_timeline_model.mjs?v=bc05a1184cf2';
 import {attachAccessibleSlider} from './h3c_accessible_handle.mjs?v=ec4a56eec0b8';
-import {bindPointerDrag} from './h3c_timeline_interactions.mjs?v=7ba6baef2553';
+import {bindPointerDrag} from './h3c_timeline_interactions.mjs?v=a1f12ced0dfe';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 

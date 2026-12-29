@@ -270,7 +270,7 @@ def _resolve_convert_source(body: dict) -> tuple[str, str, str]:
     elif isinstance(raw_timeline, dict):
         line = raw_timeline
     else:
-        raise ValueError("Give a prompt, or a timeline with box/box_id (and optional layer/layer_id).")
+        raise ValueError("Give a prompt, or a timeline with a clip (and optional layer).")
 
     if not isinstance(line, dict):
         raise ValueError("timeline must be a JSON object.")
@@ -286,7 +286,7 @@ def _resolve_convert_source(body: dict) -> tuple[str, str, str]:
             None,
         )
     if clip is None:
-        raise ValueError("Choose a box, and optionally one of its layers, from this Timeline.")
+        raise ValueError("Choose a clip, and optionally one of its layers, from this Timeline.")
     return str(clip.get("prompt") or ""), allowed_context, shared_prompt
 
 
@@ -480,7 +480,7 @@ async def timeline_import_video(request):
         folder = store.sequence_dir(continuity.sequences_root(), sequence)
         seq_name = os.path.basename(folder)
         if not box_id or not _BOX_ID_RE.fullmatch(box_id):
-            raise ValueError(f"H3 Timeline: invalid box_id {box_id!r}")
+            raise ValueError(f"H3 Timeline: invalid clip ID {box_id!r}")
         if not saw_video or tmp_path is None or total_bytes <= 0:
             raise ValueError("H3 Timeline: video import requires a non-empty video field")
 
@@ -1231,7 +1231,7 @@ async def story_ripple(request):
             all_unexpanded = bool(body.get("all_unexpanded", False))
             from_box_id = str(body.get("from_box_id") or "").strip() or None
             if not from_box_id and not all_unexpanded:
-                raise ValueError("from_box_id is required.")
+                raise ValueError("Starting clip ID is required.")
             include_protected = bool(body.get("include_protected", False))
             all_later = bool(body.get("all_later", False))
             raw_adv = body.get("advanced")

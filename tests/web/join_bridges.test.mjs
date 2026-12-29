@@ -162,11 +162,11 @@ test('BridgePanel empty state renders 3 mode buttons and allows In-Place Replace
   panel.render();
 
   const editBtn = buttonNamed(panel.field, 'In-Place Replace (0s)');
-  const flfBtn = buttonNamed(panel.field, 'FLF2VA Insert');
-  const insertBtn = buttonNamed(panel.field, 'Latent Insert');
+  const flfBtn = buttonNamed(panel.field, 'First-to-Last Insert');
+  const insertBtn = buttonNamed(panel.field, 'Continuation Insert');
   assert.equal(editBtn.disabled, false, 'In-Place Replace (0s) must remain enabled when audio is locked');
-  assert.equal(flfBtn.disabled, true, 'FLF2VA Insert must be disabled when audio is locked');
-  assert.equal(insertBtn.disabled, true, 'Latent Insert must be disabled when audio is locked');
+  assert.equal(flfBtn.disabled, true, 'First-to-Last Insert must be disabled when audio is locked');
+  assert.equal(insertBtn.disabled, true, 'Continuation Insert must be disabled when audio is locked');
 
   editBtn.click();
   assert.equal(state.bridges.length, 1);
