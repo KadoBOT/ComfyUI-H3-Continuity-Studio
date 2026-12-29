@@ -390,6 +390,32 @@ class GraphHasher:
                 if segment is not None and hasattr(segment, "lora_overrides"):
                     segment_overrides = getattr(segment, "lora_overrides", None)
             resolved = continuity_resolution.resolve_timeline_clip_loras(inputs, segment_overrides)
+        elif class_type == "H3C_ContextWindows":
+            segment_link = inputs.get("segment")
+            if is_link(segment_link):
+                values = self.outputs(str(segment_link[0]))
+                slot = int(segment_link[1])
+                if values is None or slot < 0 or slot >= len(values):
+                    raise Uncacheable(f"{self.label(node_id)} segment output is not available")
+                segment = values[slot]
+                if isinstance(segment, (tuple, list)) and len(segment) == 1:
+                    segment = segment[0]
+                resolved_values = {}
+                for key in ("context_length", "context_overlap", "min_frames"):
+                    raw = inputs.get(key)
+                    if is_link(raw) and str(raw[0]) in self.ran:
+                        src_values = self.outputs(str(raw[0]))
+                        src_slot = int(raw[1])
+                        if src_values is not None and 0 <= src_slot < len(src_values):
+                            val = src_values[src_slot]
+                            if isinstance(val, (tuple, list)) and len(val) == 1:
+                                val = val[0]
+                            resolved_values[key] = val
+                inputs = continuity_resolution.resolve_context_windows(
+                    inputs,
+                    getattr(segment, "frames", None),
+                    resolved_values=resolved_values,
+                )
         h = hashlib.sha256(b"class" + class_type.encode())
         if _has_fingerprint(node_class(class_type)):
             changed = node.get("is_changed")
