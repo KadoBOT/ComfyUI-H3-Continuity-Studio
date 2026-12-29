@@ -848,14 +848,19 @@ class SigmasTailAndMultiWindowProtectionSchedulerTest(unittest.TestCase):
         from tests.python.test_protection_latent import carried
         from tests.python.test_protection_sampling import patcher
 
-        def timeline_output(width, box, manifest, fresh, frames):
+        def timeline_output(width, box, manifest, fresh, frames, cut_memory):
             with torch.random.fork_rng():
                 torch.manual_seed(42)
                 latent, segment, _ = carried()
             segment.frames = frames
-            if fresh:
+            if fresh or cut_memory:
                 segment.carried_video = None
+                segment.carried_audio = None
+                segment.ending_video = None
+                segment.ending_audio = None
                 segment.context_frames = 0
+            if cut_memory:
+                segment.protection_source = {"mode": "cut_memory"}
             return ([[torch.full((1, 3, 4), float(box)), {}]], latent, 7, segment)
 
         class _FakeCoreWindows:
@@ -871,7 +876,14 @@ class SigmasTailAndMultiWindowProtectionSchedulerTest(unittest.TestCase):
         extras = {
             "TestComboTimeline": stand_in(
                 "TestComboTimeline",
-                {"width": "INT", "box": "INT", "manifest": "STRING", "fresh": "BOOLEAN", "frames": "INT"},
+                {
+                    "width": "INT",
+                    "box": "INT",
+                    "manifest": "STRING",
+                    "fresh": "BOOLEAN",
+                    "frames": "INT",
+                    "cut_memory": "BOOLEAN",
+                },
                 ("CONDITIONING", "LATENT", "INT", "H3C_SEGMENT"),
                 timeline_output,
             ),
@@ -919,6 +931,7 @@ class SigmasTailAndMultiWindowProtectionSchedulerTest(unittest.TestCase):
         self,
         *,
         fresh=False,
+        cut_memory=False,
         frames=209,
         manifest="a",
         tail_steps=3,
@@ -926,12 +939,14 @@ class SigmasTailAndMultiWindowProtectionSchedulerTest(unittest.TestCase):
         context_length=124,
         context_overlap=39,
         on_context_windows="auto",
+        prot_enabled=True,
         prot_strength=0.7,
     ):
         graph = prompt(manifest=manifest)
         graph["tl"]["class_type"] = "TestComboTimeline"
         graph["tl"]["inputs"]["fresh"] = fresh
         graph["tl"]["inputs"]["frames"] = frames
+        graph["tl"]["inputs"]["cut_memory"] = cut_memory
         graph["model"] = {"class_type": "TestComboModel", "inputs": {}}
         graph["sigmas"] = {"class_type": "TestComboSigmas", "inputs": {}}
         graph["win"] = {
@@ -953,7 +968,7 @@ class SigmasTailAndMultiWindowProtectionSchedulerTest(unittest.TestCase):
                 "model": ["win", 0],
                 "latent": ["tl", 1],
                 "segment": ["tl", 3],
-                "enabled": True,
+                "enabled": prot_enabled,
                 "strength": prot_strength,
                 "on_context_windows": on_context_windows,
             },
@@ -972,18 +987,24 @@ class SigmasTailAndMultiWindowProtectionSchedulerTest(unittest.TestCase):
         return graph
 
     def test_multi_window_auto_protection_and_sigmas_tail_hit_and_invalidate_cache(self):
-        # Multi-window continuing clip: protection auto-passes through, cache saves and hits on repeat run.
-        run(self._graph(fresh=False, frames=209, tail_strength=0.0, prot_strength=0.7, manifest="a"))
+        # Multi-window pure cut_memory clip: protection auto-passes through, cache saves and hits on repeat run.
+        run(self._graph(cut_memory=True, frames=209, tail_strength=0.0, prot_strength=0.7, manifest="a"))
         self.assertIn("TestComboSampler", RAN)
-        run(self._graph(fresh=False, frames=209, tail_strength=0.0, prot_strength=0.3, manifest="b"))
+        run(self._graph(cut_memory=True, frames=209, tail_strength=0.0, prot_strength=0.3, manifest="b"))
         self.assertNotIn("TestComboSampler", RAN)
 
-        # Enabling SigmasTail on continuing clip misses cache, then hits on repeat run, misses on tail_steps change.
-        run(self._graph(fresh=False, frames=209, tail_strength=0.5, tail_steps=3, manifest="c"))
+        # Multi-window continuing clip with protection enabled: windowed protection requires a live receipt -> bypasses cache.
+        run(self._graph(fresh=False, frames=209, prot_enabled=True, manifest="c0"))
         self.assertIn("TestComboSampler", RAN)
-        run(self._graph(fresh=False, frames=209, tail_strength=0.5, tail_steps=3, manifest="d"))
+        run(self._graph(fresh=False, frames=209, prot_enabled=True, manifest="c1"))
+        self.assertIn("TestComboSampler", RAN)
+
+        # Enabling SigmasTail on continuing clip (protection disabled) misses cache, hits on repeat, misses on tail_steps change.
+        run(self._graph(fresh=False, frames=209, prot_enabled=False, tail_strength=0.5, tail_steps=3, manifest="c"))
+        self.assertIn("TestComboSampler", RAN)
+        run(self._graph(fresh=False, frames=209, prot_enabled=False, tail_strength=0.5, tail_steps=3, manifest="d"))
         self.assertNotIn("TestComboSampler", RAN)
-        run(self._graph(fresh=False, frames=209, tail_strength=0.5, tail_steps=4, manifest="e"))
+        run(self._graph(fresh=False, frames=209, prot_enabled=False, tail_strength=0.5, tail_steps=4, manifest="e"))
         self.assertIn("TestComboSampler", RAN)
 
         # Fresh single-window clip: both ContextWindows and SigmasTail pass through regardless of unused settings.

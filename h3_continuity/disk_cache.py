@@ -391,7 +391,7 @@ class GraphHasher:
                     has_segment=has_segment,
                     resolved_values=cw_resolved,
                 )
-            if ctype == "H3C_ContinuityProtection":
+            if ctype in ("H3C_ContinuityProtection", "MiniMaxH3ContextWindows", "MiniMaxH3ContextWindowsNode"):
                 return None
             if ctype in continuity_resolution.MODEL_BRANCH_NODES:
                 try:
@@ -415,6 +415,7 @@ class GraphHasher:
         class_type = node.get("class_type", "")
         inputs = node.get("inputs", {})
         resolved = None
+        skip_is_changed = False
         from . import continuity_resolution
         if class_type == 'H3C_ContinuityProtection':
             prot_resolved = self._resolve_ran_inputs(inputs, ("enabled", "on_context_windows"))
@@ -432,17 +433,21 @@ class GraphHasher:
                     from .protection import passthrough_reason
                     passed = bool(passthrough_reason(segment))
             if not passed and segment is not None:
-                upstream_cw = self._upstream_context_windows(node_id, inputs)
-                passed = continuity_resolution.protection_skips_for_context_windows(
-                    inputs,
-                    getattr(segment, "frames", None),
-                    upstream_cw,
-                    resolved_values=prot_resolved,
-                )
+                has_windowed_work = continuity_resolution.segment_has_windowed_protection_work(segment)
+                if not has_windowed_work:
+                    upstream_cw = self._upstream_context_windows(node_id, inputs)
+                    passed = continuity_resolution.protection_skips_for_context_windows(
+                        inputs,
+                        getattr(segment, "frames", None),
+                        upstream_cw,
+                        has_windowed_work=has_windowed_work,
+                        resolved_values=prot_resolved,
+                    )
             if not passed:
                 raise Uncacheable('continuity protection requires a live sampling receipt')
             # A disabled/fresh/multi-window passthrough protection node returns model/latent unchanged; its segment is not sampled.
             inputs = continuity_resolution.filter_protection_passthrough_inputs(inputs)
+            skip_is_changed = True
         elif class_type == "H3C_ContinuationModel":
             segment = self._resolve_segment_input(node_id, inputs)
             continues = segment.carried_video is not None
@@ -467,6 +472,9 @@ class GraphHasher:
             resolved = continuity_resolution.resolve_timeline_clip_loras(inputs, segment_overrides)
         elif class_type == "H3C_ContextWindows":
             segment_link = inputs.get("segment")
+            resolved_values = self._resolve_ran_inputs(
+                inputs, ("context_length", "context_overlap", "min_frames")
+            )
             if is_link(segment_link):
                 values = self.outputs(str(segment_link[0]))
                 slot = int(segment_link[1])
@@ -475,14 +483,14 @@ class GraphHasher:
                 segment = values[slot]
                 if isinstance(segment, (tuple, list)) and len(segment) == 1:
                     segment = segment[0]
-                resolved_values = self._resolve_ran_inputs(
-                    inputs, ("context_length", "context_overlap", "min_frames")
-                )
-                inputs = continuity_resolution.resolve_context_windows(
-                    inputs,
-                    getattr(segment, "frames", None),
-                    resolved_values=resolved_values,
-                )
+                segment_frames = getattr(segment, "frames", None)
+            else:
+                segment_frames = None
+            inputs = continuity_resolution.resolve_context_windows(
+                inputs,
+                segment_frames,
+                resolved_values=resolved_values,
+            )
         elif class_type == "H3C_SigmasTail":
             segment_link = inputs.get("segment")
             if is_link(segment_link):
@@ -497,10 +505,10 @@ class GraphHasher:
                 resolved_values=sigmas_resolved,
             )
             if resolved_inputs is None:
-                raise Uncacheable(f"{self.label(node_id)} strength is not available")
+                raise Uncacheable(f"{self.label(node_id)} strength or tail_steps is not available")
             inputs = resolved_inputs
         h = hashlib.sha256(b"class" + class_type.encode())
-        if _has_fingerprint(node_class(class_type)):
+        if not skip_is_changed and _has_fingerprint(node_class(class_type)):
             changed = node.get("is_changed")
             if changed is None or _is_nan(changed):
                 raise Uncacheable(f"{self.label(node_id)} can change from run to run, so its result can't be "

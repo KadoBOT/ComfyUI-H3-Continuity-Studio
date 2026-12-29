@@ -414,10 +414,11 @@ def resolve_context_windows(
     *,
     resolved_values: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Resolve effective H3C_ContextWindows inputs when ``segment`` is connected.
+    """Resolve effective H3C_ContextWindows inputs whether ``segment`` is connected or omitted.
 
     Mirrors ``H3C_ContextWindows.execute()``:
-    - Non-integer, boolean, missing, or non-positive ``segment_frames`` runs windowing.
+    - Non-integer, boolean, missing, or non-positive ``segment_frames`` runs windowing, dropping
+      ``segment`` and ``min_frames`` and snapping ``context_length`` / ``context_overlap`` to 17k+5.
     - When windowing skips (``frames <= min_frames`` or ``window_count <= 1``), returns only
       ``model`` plus a passthrough marker so edits to unused window settings keep cache hits.
     - When windowing runs, drops ``segment`` and ``min_frames`` and keeps the active windowing
@@ -520,17 +521,40 @@ def context_windows_fit(
     return count <= 1, count, snapped_len
 
 
+def segment_has_windowed_protection_work(segment: Any) -> bool:
+    """Return True when ``segment`` carries regions requiring windowed protection hooks on
+    multi-window clips (matching ``H3C_ContinuityProtection.execute``).
+    """
+    if segment is None:
+        return True
+    info = getattr(segment, "protection_source", None)
+    record = getattr(segment, "timeline", None)
+    has_spatial_mask = bool(
+        (isinstance(info, dict) and info.get("has_spatial_mask"))
+        or (isinstance(record, dict) and record.get("has_spatial_mask"))
+    )
+    return (
+        getattr(segment, "carried_video", None) is not None
+        or getattr(segment, "carried_audio", None) is not None
+        or getattr(segment, "ending_video", None) is not None
+        or getattr(segment, "ending_audio", None) is not None
+        or has_spatial_mask
+    )
+
+
 def protection_skips_for_context_windows(
     protection_inputs: dict[str, Any],
     segment_frames: Any,
     upstream_window_settings: tuple[int, int] | None,
     *,
+    has_windowed_work: bool = True,
     resolved_values: dict[str, Any] | None = None,
 ) -> bool:
-    """Return True when ``H3C_ContinuityProtection`` with ``on_context_windows='auto'`` skips
-    protection on a multi-window clip, matching ``protection.py:L1908-L1918``.
+    """Return True when ``H3C_ContinuityProtection`` with ``on_context_windows='auto'`` passes
+    through on a multi-window clip without carried/ending/spatial-mask regions (e.g., pure
+    multi-window ``cut_memory`` clips), matching ``H3C_ContinuityProtection.execute``.
     """
-    if upstream_window_settings is None:
+    if has_windowed_work or upstream_window_settings is None:
         return False
     if resolved_values is not None and "on_context_windows" in resolved_values:
         raw_policy = resolved_values["on_context_windows"]
@@ -546,6 +570,16 @@ def protection_skips_for_context_windows(
     return not fits_one
 
 
+def _integral_int(value: Any) -> int | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return int(value)
+    if isinstance(value, float):
+        return int(value) if math.isfinite(value) and value.is_integer() else None
+    return None
+
+
 def resolve_sigmas_tail(
     inputs: dict[str, Any],
     continues: bool,
@@ -557,9 +591,10 @@ def resolve_sigmas_tail(
     - Passes through (dropping ``segment``, ``tail_steps``, and ``strength``) when ``not continues``
       (``segment.carried_video is None``) or ``strength == 0.0``.
     - Returns ``None`` when ``continues`` is True and ``strength`` is an unavailable link or
-      non-finite value, signaling ``GraphHasher`` to raise ``Uncacheable``.
-    - When active, drops ``segment`` and hashes ``sigmas``, ``tail_steps``, and normalized
-      ``strength``.
+      non-finite value, or ``tail_steps`` is an invalid non-integral/boolean value, signaling
+      ``GraphHasher`` to raise ``Uncacheable``.
+    - When active, drops ``segment`` and hashes ``sigmas``, normalized ``tail_steps``, and
+      normalized ``strength``.
     """
     if not continues:
         skipped: dict[str, Any] = {"__sigmas_tail_skipped__": True}
@@ -585,14 +620,16 @@ def resolve_sigmas_tail(
     active = {key: value for key, value in inputs.items() if key in SIGMAS_TAIL_ACTIVE_INPUTS}
     active["strength"] = strength
     if resolved_values is not None and "tail_steps" in resolved_values:
-        raw_tail = resolved_values["tail_steps"]
-        if isinstance(raw_tail, int) and not isinstance(raw_tail, bool):
-            active["tail_steps"] = raw_tail
-        else:
-            active["tail_steps"] = raw_tail
+        tail_steps = _integral_int(resolved_values["tail_steps"])
+        if tail_steps is None:
+            return None
+        active["tail_steps"] = tail_steps
     elif "tail_steps" not in active:
         active["tail_steps"] = DEFAULT_SIGMAS_TAIL_STEPS
-    elif isinstance(active["tail_steps"], int) and not isinstance(active["tail_steps"], bool):
-        active["tail_steps"] = int(active["tail_steps"])
+    elif not is_link(active["tail_steps"]):
+        tail_steps = _integral_int(active["tail_steps"])
+        if tail_steps is None:
+            return None
+        active["tail_steps"] = tail_steps
     return active
 

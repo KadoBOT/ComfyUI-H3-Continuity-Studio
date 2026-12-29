@@ -471,6 +471,32 @@ class ContinuityResolutionGraphHasherTest(unittest.TestCase):
         self.assertEqual(h_absent, h_zero)
         self.assertEqual(h_zero, h_half)
 
+        # Passthrough skips node["is_changed"] even when H3C_ContinuityProtection defines fingerprint_inputs (#465).
+        class _FingerprintedProtection:
+            @classmethod
+            def fingerprint_inputs(cls, **kwargs):
+                return "seam-fp"
+
+        g_no_ic = graph(enabled=False, seam_adapter_strength=0.0)
+        g_nan_ic = graph(enabled=False, seam_adapter_strength=0.5)
+        g_nan_ic["prot"]["is_changed"] = float("nan")
+        g_v1_ic = graph(enabled=False, seam_adapter_strength=0.0)
+        g_v1_ic["prot"]["is_changed"] = "seam-v1"
+        g_v2_ic = graph(enabled=False, seam_adapter_strength=0.8)
+        g_v2_ic["prot"]["is_changed"] = "seam-v2"
+        with mock.patch.object(
+            disk_cache,
+            "node_class",
+            lambda name: _FingerprintedProtection if name == "H3C_ContinuityProtection" else None,
+        ):
+            h_fp_none = disk_cache.GraphHasher(_MiniPrompt(g_no_ic), set(), lambda _nid: None).node("prot")
+            h_fp_nan = disk_cache.GraphHasher(_MiniPrompt(g_nan_ic), set(), lambda _nid: None).node("prot")
+            h_fp_v1 = disk_cache.GraphHasher(_MiniPrompt(g_v1_ic), set(), lambda _nid: None).node("prot")
+            h_fp_v2 = disk_cache.GraphHasher(_MiniPrompt(g_v2_ic), set(), lambda _nid: None).node("prot")
+            self.assertEqual(h_fp_none, h_fp_nan)
+            self.assertEqual(h_fp_none, h_fp_v1)
+            self.assertEqual(h_fp_v1, h_fp_v2)
+
         # Fresh passthrough (enabled=True, passthrough_reason truthy): also ignores seam_adapter_strength.
         fake_prot_mod = types.ModuleType("h3_continuity.protection")
         fake_prot_mod.passthrough_reason = lambda seg: "Fresh clip." if getattr(seg, "carried_video", None) is None else None
@@ -762,10 +788,15 @@ class ContinuityResolutionGraphHasherTest(unittest.TestCase):
                 self._hash_node(graph(), "win", {"tl": (None, None, None, [bad_seg])}),
             )
 
-        # Unlinked segment preserves existing raw input hashing (including min_frames when present).
+        # Unlinked segment still resolves via resolve_context_windows (drops min_frames and snaps to 17k+5).
         h_unlinked_0 = self._hash_node(graph(link_segment=False, min_frames=0), "win")
         h_unlinked_100 = self._hash_node(graph(link_segment=False, min_frames=100), "win")
-        self.assertNotEqual(h_unlinked_0, h_unlinked_100)
+        h_unlinked_unsnapped = self._hash_node(
+            graph(link_segment=False, context_length=125, context_overlap=40, min_frames=0), "win"
+        )
+        self.assertEqual(h_unlinked_0, h_long)
+        self.assertEqual(h_unlinked_0, h_unlinked_100)
+        self.assertEqual(h_unlinked_0, h_unlinked_unsnapped)
 
         # Unavailable segment output raises Uncacheable.
         with self.assertRaises(disk_cache.Uncacheable):
@@ -975,11 +1006,64 @@ class ContinuityResolutionGraphHasherTest(unittest.TestCase):
         self.assertEqual(h_cont_zero_a, h_ran_zero)
         self.assertEqual(h_active_pos, h_ran_active)
 
+        # tail_steps validation: integral float normalizes to int; bool / non-integral / non-numeric raise Uncacheable.
+        self.assertEqual(
+            h_active_pos,
+            self._hash_node(graph(tail_steps=3.0, strength=0.5), "tail", {"tl": (None, None, None, [continuing])}),
+        )
+        for bad_tail in (True, False, 3.5, float("nan"), "3", object()):
+            with self.assertRaises(disk_cache.Uncacheable):
+                self._hash_node(
+                    graph(tail_steps=bad_tail, strength=0.5), "tail", {"tl": (None, None, None, [continuing])}
+                )
+
+        ran_tail_graph = {
+            "sched": {"class_type": "BasicScheduler", "inputs": {"scheduler": "sched-a"}},
+            "dyn_steps": {"class_type": "IntLiteral", "inputs": {"value": 3}},
+            "tl": {"class_type": "H3C_Timeline", "inputs": {"cfg_in": ["dyn_steps", 0]}},
+            "tail": {
+                "class_type": "H3C_SigmasTail",
+                "inputs": {"sigmas": ["sched", 0], "tail_steps": ["dyn_steps", 0], "strength": 0.5, "segment": ["tl", 3]},
+            },
+        }
+        self.assertEqual(
+            h_active_pos,
+            self._hash_node(ran_tail_graph, "tail", {"dyn_steps": (3.0,), "tl": (None, None, None, [continuing])}),
+        )
+        for bad_tail in (True, False, 3.5, "3", object()):
+            with self.assertRaises(disk_cache.Uncacheable):
+                self._hash_node(
+                    ran_tail_graph, "tail", {"dyn_steps": (bad_tail,), "tl": (None, None, None, [continuing])}
+                )
+
     def test_continuity_protection_multi_window_auto_passthrough(self):
         fake_prot_mod = types.ModuleType("h3_continuity.protection")
-        fake_prot_mod.passthrough_reason = lambda seg: "Fresh clip." if getattr(seg, "carried_video", None) is None else None
-        cont_single = types.SimpleNamespace(carried_video="carried", frames=107)
-        cont_multi = types.SimpleNamespace(carried_video="carried", frames=209)
+
+        def _fake_passthrough_reason(seg):
+            info = getattr(seg, "protection_source", None) or {}
+            if getattr(seg, "carried_video", False) is None and info.get("mode") != "cut_memory":
+                return "Fresh clip."
+            return None
+
+        fake_prot_mod.passthrough_reason = _fake_passthrough_reason
+        cut_single = types.SimpleNamespace(
+            carried_video=None,
+            carried_audio=None,
+            ending_video=None,
+            ending_audio=None,
+            protection_source={"mode": "cut_memory"},
+            timeline={},
+            frames=107,
+        )
+        cut_multi = types.SimpleNamespace(
+            carried_video=None,
+            carried_audio=None,
+            ending_video=None,
+            ending_audio=None,
+            protection_source={"mode": "cut_memory"},
+            timeline={},
+            frames=209,
+        )
 
         def graph(
             *,
@@ -992,6 +1076,7 @@ class ContinuityResolutionGraphHasherTest(unittest.TestCase):
             cw_segment=True,
             include_cw=True,
             indirect_shift=False,
+            native_cw_after=False,
         ):
             g = {
                 "m": {"class_type": "UNETLoader", "inputs": {"unet_name": "base.safetensors"}},
@@ -1012,6 +1097,12 @@ class ContinuityResolutionGraphHasherTest(unittest.TestCase):
                     cw_inputs["segment"] = ["tl", 3]
                 g["cw"] = {"class_type": "H3C_ContextWindows", "inputs": cw_inputs}
                 model_src = ["cw", 0]
+            if native_cw_after:
+                g["native_cw"] = {
+                    "class_type": "MiniMaxH3ContextWindows",
+                    "inputs": {"model": model_src, "context_length": 124, "context_overlap": 39},
+                }
+                model_src = ["native_cw", 0]
             if indirect_shift:
                 g["shift"] = {"class_type": "MiniMaxH3SigmaShift", "inputs": {"model": model_src, "shift": 7.0}}
                 model_src = ["shift", 0]
@@ -1030,57 +1121,88 @@ class ContinuityResolutionGraphHasherTest(unittest.TestCase):
             return g
 
         with mock.patch.dict(sys.modules, {"h3_continuity.protection": fake_prot_mod}):
-            # Multi-window continuing clip with on_context_windows='auto' passes through and ignores unused protection widgets.
-            h_multi_a = self._hash_node(graph(strength=0.7, mode="full"), "prot", {"tl": (None, None, None, [cont_multi])})
+            # Pure multi-window cut_memory clip with on_context_windows='auto' passes through and ignores unused widgets.
+            h_multi_a = self._hash_node(graph(strength=0.7, mode="full"), "prot", {"tl": (None, None, None, [cut_multi])})
             h_multi_b = self._hash_node(
-                graph(strength=0.2, mode="photometric"), "prot", {"tl": (None, None, None, [cont_multi])}
+                graph(strength=0.2, mode="photometric"), "prot", {"tl": (None, None, None, [cut_multi])}
             )
             self.assertEqual(h_multi_a, h_multi_b)
 
             # Changing active upstream ContextWindows settings changes the hash.
             h_multi_cw_changed = self._hash_node(
-                graph(context_length=141), "prot", {"tl": (None, None, None, [cont_multi])}
+                graph(context_length=141), "prot", {"tl": (None, None, None, [cut_multi])}
             )
             self.assertNotEqual(h_multi_a, h_multi_cw_changed)
 
             # Works through intermediate model nodes and when H3C_ContextWindows has no segment linked.
             h_indirect = self._hash_node(
-                graph(indirect_shift=True), "prot", {"tl": (None, None, None, [cont_multi])}
+                graph(indirect_shift=True), "prot", {"tl": (None, None, None, [cut_multi])}
             )
             self.assertIsInstance(h_indirect, str)
             h_unlinked_cw = self._hash_node(
-                graph(cw_segment=False), "prot", {"tl": (None, None, None, [cont_multi])}
+                graph(cw_segment=False), "prot", {"tl": (None, None, None, [cut_multi])}
             )
             self.assertIsInstance(h_unlinked_cw, str)
 
-            # Single-window continuing clips remain Uncacheable (both with and without segment on H3C_ContextWindows).
+            # Multi-window clips WITH carried/ending/spatial-mask work require windowed protection -> Uncacheable.
+            for windowed_seg in (
+                types.SimpleNamespace(carried_video="v", frames=209),
+                types.SimpleNamespace(
+                    carried_video=None, carried_audio="a", protection_source={"mode": "cut_memory"}, frames=209
+                ),
+                types.SimpleNamespace(
+                    carried_video=None, ending_video="ev", protection_source={"mode": "cut_memory"}, frames=209
+                ),
+                types.SimpleNamespace(
+                    carried_video=None, ending_audio="ea", protection_source={"mode": "cut_memory"}, frames=209
+                ),
+                types.SimpleNamespace(
+                    carried_video=None,
+                    protection_source={"mode": "cut_memory", "has_spatial_mask": True},
+                    frames=209,
+                ),
+                types.SimpleNamespace(
+                    carried_video=None,
+                    protection_source={"mode": "cut_memory"},
+                    timeline={"has_spatial_mask": True},
+                    frames=209,
+                ),
+            ):
+                with self.assertRaises(disk_cache.Uncacheable):
+                    self._hash_node(graph(), "prot", {"tl": (None, None, None, [windowed_seg])})
+
+            # Native MiniMaxH3ContextWindows stops upstream traversal cleanly -> Uncacheable.
             with self.assertRaises(disk_cache.Uncacheable):
-                self._hash_node(graph(cw_segment=True), "prot", {"tl": (None, None, None, [cont_single])})
+                self._hash_node(graph(native_cw_after=True), "prot", {"tl": (None, None, None, [cut_multi])})
+
+            # Single-window cut_memory clips remain Uncacheable (both with and without segment on H3C_ContextWindows).
             with self.assertRaises(disk_cache.Uncacheable):
-                self._hash_node(graph(cw_segment=False), "prot", {"tl": (None, None, None, [cont_single])})
+                self._hash_node(graph(cw_segment=True), "prot", {"tl": (None, None, None, [cut_single])})
+            with self.assertRaises(disk_cache.Uncacheable):
+                self._hash_node(graph(cw_segment=False), "prot", {"tl": (None, None, None, [cut_single])})
 
             # Multi-window clip where H3C_ContextWindows skips via min_frames remains Uncacheable.
             with self.assertRaises(disk_cache.Uncacheable):
-                self._hash_node(graph(min_frames=250), "prot", {"tl": (None, None, None, [cont_multi])})
+                self._hash_node(graph(min_frames=250), "prot", {"tl": (None, None, None, [cut_multi])})
 
             # on_context_windows='error' remains Uncacheable even on multi-window clips.
             with self.assertRaises(disk_cache.Uncacheable):
-                self._hash_node(graph(on_context_windows="error"), "prot", {"tl": (None, None, None, [cont_multi])})
+                self._hash_node(graph(on_context_windows="error"), "prot", {"tl": (None, None, None, [cut_multi])})
 
             # No upstream H3C_ContextWindows remains Uncacheable.
             with self.assertRaises(disk_cache.Uncacheable):
-                self._hash_node(graph(include_cw=False), "prot", {"tl": (None, None, None, [cont_multi])})
+                self._hash_node(graph(include_cw=False), "prot", {"tl": (None, None, None, [cut_multi])})
 
             # Unavailable linked on_context_windows or upstream context_length remains Uncacheable.
             g_dyn_policy = graph(on_context_windows=["dyn", 0])
             g_dyn_policy["dyn"] = {"class_type": "StringLiteral", "inputs": {"value": "auto"}}
             with self.assertRaises(disk_cache.Uncacheable):
-                self._hash_node(g_dyn_policy, "prot", {"tl": (None, None, None, [cont_multi])})
+                self._hash_node(g_dyn_policy, "prot", {"tl": (None, None, None, [cut_multi])})
 
             g_dyn_cw = graph(context_length=["dyn_len", 0])
             g_dyn_cw["dyn_len"] = {"class_type": "IntLiteral", "inputs": {"value": 124}}
             with self.assertRaises(disk_cache.Uncacheable):
-                self._hash_node(g_dyn_cw, "prot", {"tl": (None, None, None, [cont_multi])})
+                self._hash_node(g_dyn_cw, "prot", {"tl": (None, None, None, [cut_multi])})
 
     def test_reference_workflow_unbypassed_context_windows_and_sigmas_tail_disk_cache_keys(self):
         import json
@@ -1155,12 +1277,29 @@ class ContinuityResolutionGraphHasherTest(unittest.TestCase):
                 )[0]
 
         fake_prot_mod = types.ModuleType("h3_continuity.protection")
-        fake_prot_mod.passthrough_reason = lambda seg: "Fresh clip." if getattr(seg, "carried_video", None) is None else None
+
+        def _fake_ref_passthrough(seg):
+            info = getattr(seg, "protection_source", None) or {}
+            if getattr(seg, "carried_video", False) is None and info.get("mode") != "cut_memory":
+                return "Fresh clip."
+            return None
+
+        fake_prot_mod.passthrough_reason = _fake_ref_passthrough
 
         fresh_single = types.SimpleNamespace(carried_video=None, frames=107, lora_overrides=[])
         fresh_multi = types.SimpleNamespace(carried_video=None, frames=209, lora_overrides=[])
         cont_single = types.SimpleNamespace(carried_video="carried", frames=107, lora_overrides=[])
         cont_multi = types.SimpleNamespace(carried_video="carried", frames=209, lora_overrides=[])
+        cut_multi = types.SimpleNamespace(
+            carried_video=None,
+            carried_audio=None,
+            ending_video=None,
+            ending_audio=None,
+            protection_source={"mode": "cut_memory"},
+            timeline={},
+            frames=209,
+            lora_overrides=[],
+        )
 
         with mock.patch.dict(sys.modules, {"h3_continuity.protection": fake_prot_mod}):
             base_prompt = build_prompt()
@@ -1211,18 +1350,33 @@ class ContinuityResolutionGraphHasherTest(unittest.TestCase):
             )
             self.assertNotEqual(k_cont_single_off, k_cont_single_tail)
 
-            # 4. Continuing multi-window clip: ContextWindows active -> ContinuityProtection auto-passes through.
-            k_cont_multi = describe(base_prompt, cont_multi)
-            k_cont_multi_prot_unused = describe(
-                build_prompt(overrides={"H3C_ContinuityProtection": {"strength": 0.25, "mode": "contrast_only"}}),
+            # 4. Continuing multi-window clip: windowed protection requires live receipt -> Uncacheable;
+            # when disabled, ContextWindows and SigmasTail are both active in the key.
+            with self.assertRaises(disk_cache.Uncacheable):
+                describe(base_prompt, cont_multi)
+            k_cont_multi_off = describe(
+                build_prompt(overrides={"H3C_ContinuityProtection": {"enabled": False}}),
                 cont_multi,
             )
-            self.assertEqual(k_cont_multi, k_cont_multi_prot_unused)
             k_cont_multi_tail_active = describe(
-                build_prompt(overrides={"H3C_SigmasTail": {"strength": 0.5, "tail_steps": 3}}),
+                build_prompt(
+                    overrides={
+                        "H3C_ContinuityProtection": {"enabled": False},
+                        "H3C_SigmasTail": {"strength": 0.5, "tail_steps": 3},
+                    }
+                ),
                 cont_multi,
             )
-            self.assertNotEqual(k_cont_multi, k_cont_multi_tail_active)
+            self.assertNotEqual(k_cont_multi_off, k_cont_multi_tail_active)
+
+            # 5. Pure multi-window cut_memory clip (no carried/ending/spatial-mask work):
+            # ContextWindows active -> ContinuityProtection auto-passes through and ignores unused widgets.
+            k_cut_multi = describe(base_prompt, cut_multi)
+            k_cut_multi_prot_unused = describe(
+                build_prompt(overrides={"H3C_ContinuityProtection": {"strength": 0.25, "mode": "contrast_only"}}),
+                cut_multi,
+            )
+            self.assertEqual(k_cut_multi, k_cut_multi_prot_unused)
 
 
 class ContinuitySchemaDriftAstTest(unittest.TestCase):
