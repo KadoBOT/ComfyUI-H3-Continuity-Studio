@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import io
 import json
 import pickle
@@ -1262,6 +1263,253 @@ class LoRAFormattingAndManifestTests(unittest.TestCase):
                     with self.assertRaises(ValueError) as ctx:
                         train_pkg.verify_manifest(drift_manifest, root=REPO_ROOT, weights_dir=WEIGHTS_DIR)
                     self.assertIn(field_name, str(ctx.exception))
+
+            # Also verify recipe parity for version, filename, and dit_lora lora_spec
+            drifted_ver = json.loads(json.dumps(base_manifest))
+            drifted_ver["artifacts"]["h3_vae_roundtrip_calibrator_v1.safetensors"]["version"] = "v2"
+            ver_manifest = tmp_dir / "drift_version.json"
+            ver_manifest.write_text(json.dumps(drifted_ver, indent=2), encoding="utf-8")
+            with self.assertRaises(ValueError) as ctx_ver:
+                train_pkg.verify_manifest(ver_manifest, root=REPO_ROOT, weights_dir=WEIGHTS_DIR)
+            self.assertIn("version", str(ctx_ver.exception))
+
+            drifted_lora = json.loads(json.dumps(base_manifest))
+            drifted_lora["artifacts"]["h3_seam_continuity_lora_v1.safetensors"]["lora_spec"]["rank"] = 16
+            lora_manifest = tmp_dir / "drift_lora_spec.json"
+            lora_manifest.write_text(json.dumps(drifted_lora, indent=2), encoding="utf-8")
+            with self.assertRaises(ValueError) as ctx_lora:
+                train_pkg.verify_manifest(lora_manifest, root=REPO_ROOT, weights_dir=WEIGHTS_DIR)
+            self.assertIn("lora_spec", str(ctx_lora.exception))
+
+            drifted_fname = json.loads(json.dumps(base_manifest))
+            cal_copy = drifted_fname["artifacts"].pop("h3_vae_roundtrip_calibrator_v1.safetensors")
+            cal_copy["filename"] = "renamed_calibrator.safetensors"
+            drifted_fname["artifacts"]["renamed_calibrator.safetensors"] = cal_copy
+            fname_manifest = tmp_dir / "drift_filename.json"
+            fname_manifest.write_text(json.dumps(drifted_fname, indent=2), encoding="utf-8")
+            with self.assertRaises(ValueError) as ctx_fname:
+                train_pkg.verify_manifest(fname_manifest, root=REPO_ROOT, weights_dir=WEIGHTS_DIR)
+            self.assertIn("filename", str(ctx_fname.exception))
+
+    def test_extract_metrics_and_package_fail_closed_edge_cases(self) -> None:
+        recipe = train_cfg.load_recipe(CONFIGS_DIR / "seam_continuity_lora.yaml")
+        artifact = WEIGHTS_DIR / "h3_seam_continuity_lora_v1.safetensors"
+        artifact_sha = train_pkg.sha256_file(artifact)
+
+        base_report = {
+            "recipe": recipe.name,
+            "kind": recipe.kind,
+            "sha256": artifact_sha,
+            "invariants_passed": True,
+            "passed": True,
+            "manifest_metrics": {"val_rf_velocity_mse_after": 7.04},
+        }
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            m_path = tmp_dir / "manifest.json"
+            m_path.write_text(MANIFEST_PATH.read_text(encoding="utf-8"), encoding="utf-8")
+            manifest_before = m_path.read_text(encoding="utf-8")
+
+            # 1. sequence_benchmark partial/malformed payloads fail closed
+            bad_seq_cases = [
+                ("seq_empty_dict", {**base_report, "sequence_benchmark": {}}),
+                ("seq_empty_gates", {**base_report, "sequence_benchmark": {"gates": {}}}),
+                ("seq_gates_none", {**base_report, "sequence_benchmark": {"gates": None}}),
+                ("seq_gates_false", {**base_report, "sequence_benchmark": {"gates": {"passed": False}}}),
+                ("seq_non_dict", {**base_report, "sequence_benchmark": "passed"}),
+                ("seq_none", {**base_report, "sequence_benchmark": None}),
+            ]
+            # 2. sha256 null, omitted, or non-string fails closed
+            bad_sha_cases = [
+                ("sha_null", {**base_report, "sha256": None}),
+                ("sha_omitted", {k: v for k, v in base_report.items() if k != "sha256"}),
+                ("sha_int", {**base_report, "sha256": 12345}),
+            ]
+            # 4. omitted passed or invariants_passed fails closed even with require_metrics=False
+            bad_gate_cases = [
+                ("omitted_passed", {k: v for k, v in base_report.items() if k != "passed"}),
+                ("omitted_invariants", {k: v for k, v in base_report.items() if k != "invariants_passed"}),
+            ]
+            # 5. malformed train.py results, hybrid dicts, and flat dicts with stray provenance keys
+            bad_envelope_cases = [
+                ("train_metrics_none_wrong_recipe", {"recipe": "wrong", "metrics": None}),
+                ("train_metrics_none_right_recipe", {"recipe": recipe.name, "metrics": None}),
+                ("train_wrong_recipe", {"recipe": "wrong", "metrics": {"val_loss": 0.1}}),
+                (
+                    "hybrid_passed_and_metrics",
+                    {
+                        "recipe": recipe.name,
+                        "sha256": artifact_sha,
+                        "passed": True,
+                        "invariants_passed": True,
+                        "metrics": {"val_loss": 0.1},
+                    },
+                ),
+                ("flat_stray_recipe", {"recipe": "wrong", "val_loss": 0.1}),
+                ("flat_stray_sha256", {"sha256": "0" * 64, "val_loss": 0.1}),
+            ]
+
+            for label, payload in bad_seq_cases + bad_sha_cases + bad_gate_cases + bad_envelope_cases:
+                with self.subTest(case=label):
+                    for req_metrics in (False, True):
+                        with self.assertRaises(ValueError):
+                            train_pkg.package_artifact(
+                                recipe,
+                                artifact,
+                                manifest_path=m_path,
+                                metrics=payload,
+                                root=REPO_ROOT,
+                                require_metrics=req_metrics,
+                            )
+                    self.assertEqual(m_path.read_text(encoding="utf-8"), manifest_before)
+
+            # Valid sequence_benchmark + uppercase sha256 passes
+            ok_seq_report = {
+                **base_report,
+                "sha256": artifact_sha.upper(),
+                "sequence_benchmark": {"gates": {"passed": True}},
+            }
+            entry_ok = train_pkg.package_artifact(
+                recipe,
+                artifact,
+                manifest_path=m_path,
+                metrics=ok_seq_report,
+                root=REPO_ROOT,
+                require_metrics=True,
+            )
+            self.assertEqual(entry_ok["metrics"], {"val_rf_velocity_mse_after": 7.04})
+
+            # Valid train.py results JSON passes
+            train_results = {"recipe": recipe.name, "metrics": {"val_rf_velocity_mse_after": 6.8}}
+            entry_train = train_pkg.package_artifact(
+                recipe,
+                artifact,
+                manifest_path=m_path,
+                metrics=train_results,
+                root=REPO_ROOT,
+                require_metrics=True,
+            )
+            self.assertEqual(entry_train["metrics"], {"val_rf_velocity_mse_after": 6.8})
+
+    def test_verify_and_package_path_traversal_symlinks_case_manifest_and_external_dir(self) -> None:
+        base_manifest = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
+        cal_recipe = train_cfg.load_recipe(CONFIGS_DIR / "vae_roundtrip_calibrator.yaml")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            w_dir = tmp_dir / "weights"
+            w_dir.mkdir()
+            for fname in (
+                "h3_vae_roundtrip_calibrator_v1.safetensors",
+                "h3_seam_continuity_lora_v1.safetensors",
+                "h3_seam_transition_adapter_v1.safetensors",
+            ):
+                (w_dir / fname).write_bytes((WEIGHTS_DIR / fname).read_bytes())
+
+            m_path = w_dir / "manifest.json"
+            m_path.write_text(json.dumps(base_manifest, indent=2), encoding="utf-8")
+
+            # 8. Nonexistent --external-dir fails even when external entries are unpublished
+            missing_ext = tmp_dir / "does_not_exist"
+            with self.assertRaises(FileNotFoundError):
+                train_pkg.verify_manifest(m_path, root=REPO_ROOT, weights_dir=w_dir, external_dir=missing_ext)
+            self.assertEqual(
+                training_cli.main(["verify-manifest", "--manifest", str(m_path), "--external-dir", str(missing_ext)]),
+                1,
+            )
+
+            # 3a. Case-insensitive untracked .SAFETENSORS detection
+            upper_file = w_dir / "ROGUE_UPPER.SAFETENSORS"
+            upper_file.write_bytes(b"rogue")
+            with self.assertRaises(ValueError) as ctx_upper:
+                train_pkg.verify_manifest(m_path, root=REPO_ROOT, weights_dir=w_dir)
+            self.assertIn("ROGUE_UPPER.SAFETENSORS", str(ctx_upper.exception))
+            upper_file.unlink()
+
+            # 3b. Dangling symlink inside weights_dir is rejected
+            dangling_link = w_dir / "dangling.safetensors"
+            dangling_link.symlink_to(tmp_dir / "nonexistent_target.safetensors")
+            with self.assertRaises(ValueError) as ctx_dangling:
+                train_pkg.verify_manifest(m_path, root=REPO_ROOT, weights_dir=w_dir)
+            self.assertIn("Symlink", str(ctx_dangling.exception))
+            dangling_link.unlink()
+
+            # 3c. Declared bundled entry that is a symlink is rejected
+            outside_file = tmp_dir / "outside.safetensors"
+            outside_file.write_bytes((WEIGHTS_DIR / "h3_seam_transition_adapter_v1.safetensors").read_bytes())
+            adapter_fp = w_dir / "h3_seam_transition_adapter_v1.safetensors"
+            adapter_bytes = adapter_fp.read_bytes()
+            adapter_fp.unlink()
+            adapter_fp.symlink_to(outside_file)
+            with self.assertRaises(ValueError) as ctx_sym:
+                train_pkg.verify_manifest(m_path, root=REPO_ROOT, weights_dir=w_dir)
+            self.assertIn("symlink", str(ctx_sym.exception).lower())
+            adapter_fp.unlink()
+            adapter_fp.write_bytes(adapter_bytes)
+
+            # 3d. Path traversal in manifest filename and recipe_rel is rejected
+            for bad_fname in ("../escape.safetensors", "sub/nested.safetensors", "bad\\name.safetensors", "not_st.pt"):
+                with self.subTest(bad_fname=bad_fname):
+                    bad_m = json.loads(json.dumps(base_manifest))
+                    entry = bad_m["artifacts"].pop("h3_seam_transition_adapter_v1.safetensors")
+                    entry["filename"] = bad_fname
+                    bad_m["artifacts"][bad_fname] = entry
+                    bad_mp = tmp_dir / "bad_fname_manifest.json"
+                    bad_mp.write_text(json.dumps(bad_m, indent=2), encoding="utf-8")
+                    with self.assertRaises(ValueError):
+                        train_pkg.verify_manifest(bad_mp, root=REPO_ROOT, weights_dir=w_dir)
+
+            # Path traversal in recipe.artifact_filename during package_artifact
+            bad_recipe = dataclasses.replace(cal_recipe, artifact={**cal_recipe.artifact, "filename": "../escape.safetensors"})
+            with self.assertRaises(ValueError):
+                train_pkg.package_artifact(
+                    bad_recipe,
+                    WEIGHTS_DIR / "h3_vae_roundtrip_calibrator_v1.safetensors",
+                    manifest_path=m_path,
+                    weights_dir=w_dir,
+                    metrics={"stage_a1_psnr_db": 30.7},
+                    copy_to_weights_dir=True,
+                    root=REPO_ROOT,
+                )
+
+            # Path traversal / non-string / absolute recipe_rel
+            outside_recipe = tmp_dir / "outside_recipe.yaml"
+            outside_recipe.write_text((CONFIGS_DIR / "seam_transition_adapter.yaml").read_text(encoding="utf-8"), encoding="utf-8")
+            for bad_recipe_rel in ("../outside_recipe.yaml", str(outside_recipe), "configs\\training\\seam_transition_adapter.yaml", 123):
+                with self.subTest(bad_recipe_rel=bad_recipe_rel):
+                    bad_m = json.loads(json.dumps(base_manifest))
+                    bad_m["artifacts"]["h3_seam_transition_adapter_v1.safetensors"]["recipe"] = bad_recipe_rel
+                    bad_mp = tmp_dir / "bad_recipe_rel_manifest.json"
+                    bad_mp.write_text(json.dumps(bad_m, indent=2), encoding="utf-8")
+                    with self.assertRaises(ValueError):
+                        train_pkg.verify_manifest(bad_mp, root=REPO_ROOT, weights_dir=w_dir)
+
+            # 7. Loose manifest_version coercion and malformed manifest roots/entries fail closed (including CLI)
+            malformed_manifests = [
+                ("ver_bool", {**base_manifest, "manifest_version": True}),
+                ("ver_str", {**base_manifest, "manifest_version": "1"}),
+                ("ver_float", {**base_manifest, "manifest_version": 1.9}),
+                ("root_list", []),
+                ("artifacts_list", {"manifest_version": 1, "bundled_budget_bytes": 5242880, "artifacts": []}),
+                ("entry_non_dict", {"manifest_version": 1, "bundled_budget_bytes": 5242880, "artifacts": {"a.safetensors": "bad"}}),
+            ]
+            for label, bad_payload in malformed_manifests:
+                with self.subTest(malformed=label):
+                    bad_mp = tmp_dir / f"malformed_{label}.json"
+                    bad_mp.write_text(json.dumps(bad_payload), encoding="utf-8")
+                    with self.assertRaises(ValueError):
+                        train_pkg.verify_manifest(bad_mp, root=REPO_ROOT, weights_dir=w_dir)
+                    with self.assertRaises(ValueError):
+                        train_pkg.package_artifact(
+                            cal_recipe,
+                            WEIGHTS_DIR / "h3_vae_roundtrip_calibrator_v1.safetensors",
+                            manifest_path=bad_mp,
+                            weights_dir=w_dir,
+                            metrics={"stage_a1_psnr_db": 30.7},
+                            root=REPO_ROOT,
+                        )
+                    self.assertEqual(training_cli.main(["verify-manifest", "--manifest", str(bad_mp)]), 1)
 
     def test_evaluate_cli_invariants_on_bundled_weights(self) -> None:
         cases = (
