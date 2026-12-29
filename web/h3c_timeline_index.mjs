@@ -1,6 +1,6 @@
 // Shared timeline search bar and collapsible Edit Index drawer for Compact & Expanded Timelines.
 // Zero ComfyUI imports so Node DOM tests run offline via `node --test tests/js/*.test.mjs tests/web/*.test.mjs`.
-import * as model from './h3c_timeline_model.mjs?v=bf2ff3d82452';
+import * as model from './h3c_timeline_model.mjs?v=f1e0068696b2';
 import { hasCheckIssue } from './h3c_check.mjs?v=0ce2b765017c';
 import { compilePromptSpec } from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
 import { icon } from './h3c_icons.mjs?v=e91c97b6efd3';
@@ -114,7 +114,7 @@ const CSS = `
   white-space: nowrap;
 }
 .h3cti-toggle:hover { background: #2c3342; border-color: #536079; }
-.h3cti-toggle[aria-pressed="true"] {
+.h3cti-toggle[aria-expanded="true"] {
   background: #293e60;
   border-color: #729cdd;
   color: #eef4ff;
@@ -393,6 +393,10 @@ const CSS = `
   text-align: center;
   color: #8f99aa;
   font-size: 12px;
+}
+.h3cti-list[hidden],
+.h3cti-empty[hidden] {
+  display: none;
 }
 @media (pointer: coarse) {
   .h3cti-search,
@@ -845,7 +849,6 @@ export class TimelineIndex {
     const toggle = el('button', 'h3cti-toggle', 'Index');
     toggle.type = 'button';
     toggle.dataset.action = 'toggle-index';
-    toggle.setAttribute('aria-pressed', String(this.open));
     toggle.setAttribute('aria-expanded', String(this.open));
     toggle.setAttribute('aria-controls', this.drawerId);
     toggle.title = 'Toggle Edit Index drawer (Cmd/Ctrl+F)';
@@ -972,8 +975,10 @@ export class TimelineIndex {
     this.panelEl = el('div', 'h3cti-panel');
     this.listEl = el('div', 'h3cti-list');
     this.listEl.setAttribute('role', 'list');
+    this.emptyEl = el('div', 'h3cti-empty');
+    this.emptyEl.hidden = true;
 
-    this.panelEl.append(this.filtersEl, this.listEl);
+    this.panelEl.append(this.filtersEl, this.listEl, this.emptyEl);
     drawer.append(head, this.panelEl);
 
     this._tablist = bindTablist({
@@ -1106,7 +1111,6 @@ export class TimelineIndex {
     this.drawerEl.hidden = !next;
     if (this._drawerHost) this._drawerHost.hidden = !next;
     for (const bar of this._bars) {
-      bar.toggle.setAttribute('aria-pressed', String(next));
       bar.toggle.setAttribute('aria-expanded', String(next));
     }
     if (next) this.render();
@@ -1199,7 +1203,6 @@ export class TimelineIndex {
       for (const bar of this._bars) {
         setText(bar.count, countText);
         bar.count.classList.toggle('is-filtered', false);
-        bar.toggle.setAttribute('aria-pressed', 'false');
         bar.toggle.setAttribute('aria-expanded', 'false');
       }
       return;
@@ -1221,7 +1224,6 @@ export class TimelineIndex {
     for (const bar of this._bars) {
       setText(bar.count, countText);
       bar.count.classList.toggle('is-filtered', active || (this.tab === 'markers' && Boolean(this.query.trim())));
-      bar.toggle.setAttribute('aria-pressed', String(this.open));
       bar.toggle.setAttribute('aria-expanded', String(this.open));
     }
 
@@ -1363,10 +1365,15 @@ export class TimelineIndex {
       const sig = `empty:clips:${msg}`;
       if (this._listKeySig !== sig) {
         this._listKeySig = sig;
-        this.listEl.replaceChildren(el('div', 'h3cti-empty', msg));
+        this.listEl.replaceChildren();
+        this.listEl.hidden = true;
+        setText(this.emptyEl, msg);
+        this.emptyEl.hidden = false;
       }
       return;
     }
+    this.emptyEl.hidden = true;
+    this.listEl.hidden = false;
     const span = Math.max(1, Math.round(this.editor?.span ?? this.editor?.defaultSpan?.() ?? 1));
     const selectedIds = this.editor?.selectedIds ?? new Set();
     const selectedIdx = this.editor?.selected ?? -1;
@@ -1451,10 +1458,15 @@ export class TimelineIndex {
       const sig = `empty:markers:${msg}`;
       if (this._listKeySig !== sig) {
         this._listKeySig = sig;
-        this.listEl.replaceChildren(el('div', 'h3cti-empty', msg));
+        this.listEl.replaceChildren();
+        this.listEl.hidden = true;
+        setText(this.emptyEl, msg);
+        this.emptyEl.hidden = false;
       }
       return;
     }
+    this.emptyEl.hidden = true;
+    this.listEl.hidden = false;
     const nextKeys = new Set();
     const keys = [];
     const items = markers.map((marker) => {

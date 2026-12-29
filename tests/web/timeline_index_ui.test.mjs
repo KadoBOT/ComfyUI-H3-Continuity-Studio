@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { installDom, findAll } from './fake_dom.mjs';
-import * as model from '../../web/h3c_timeline_model.mjs?v=bf2ff3d82452';
+import * as model from '../../web/h3c_timeline_model.mjs?v=f1e0068696b2';
 import { TimelineEditor } from '../../web/h3c_timeline_editor.mjs';
 import { Studio, STUDIO_SHORTCUTS } from '../../web/h3c_studio.mjs';
 
@@ -487,4 +487,93 @@ test('Escape inside debounce window cancels timer and clears input; Cmd/Ctrl+F r
   );
 
   studio.giveBack();
+});
+
+test('compact timeline dimming updates immediately after prompt commit and status change under active filter', () => {
+  setupDom();
+  const { editor } = makeEditor();
+  editor.timelineIndex.setOpen(true);
+
+  // 1. Prompt edit via commit() under active text filter
+  editor.timelineIndex.setQuery('window', { immediate: true });
+  const boxNodes = () => [...editor.trackEl.children].filter((n) => n.classList?.contains?.('h3ct-box'));
+  assert.deepEqual(
+    boxNodes().map((n) => [n.dataset.boxId, n.classList.contains('h3ct-dimmed')]),
+    [
+      ['b1', true],
+      ['b2', false],
+      ['b3', true],
+      ['b4', true],
+    ],
+  );
+
+  // Edit b1's prompt to include "window" and commit()
+  editor.state.boxes[0].prompt = '@hero looks through the diner window';
+  editor.commit();
+  assert.deepEqual(
+    boxNodes().map((n) => [n.dataset.boxId, n.classList.contains('h3ct-dimmed')]),
+    [
+      ['b1', false],
+      ['b2', false],
+      ['b3', true],
+      ['b4', true],
+    ],
+    'compact .h3ct-box dimming must update immediately on commit() without a second render',
+  );
+
+  // 2. Status poll update via setStatus() under active status filter
+  editor.timelineIndex.clearFilters();
+  editor.timelineIndex.toggleStatus('outdated');
+  assert.deepEqual(
+    boxNodes().map((n) => [n.dataset.boxId, n.classList.contains('h3ct-dimmed')]),
+    [
+      ['b1', true],
+      ['b2', false],
+      ['b3', true],
+      ['b4', true],
+    ],
+  );
+
+  // Simulate status poll marking b2 as done and b1 as outdated
+  editor.setStatus({
+    ok: true,
+    boxes: [
+      { id: 'b1', status: 'outdated' },
+      { id: 'b2', status: 'done' },
+      { id: 'b3', status: 'next' },
+      { id: 'b4', status: 'done' },
+    ],
+  });
+  assert.deepEqual(
+    boxNodes().map((n) => [n.dataset.boxId, n.classList.contains('h3ct-dimmed')]),
+    [
+      ['b1', false],
+      ['b2', true],
+      ['b3', true],
+      ['b4', true],
+    ],
+    'compact .h3ct-box dimming must update immediately on status poll under active status filter',
+  );
+
+  // 3. ARIA: .h3cti-empty sits outside role="list" and .h3cti-toggle uses aria-expanded without aria-pressed
+  editor.timelineIndex.setQuery('definitely-no-match-xyz', { immediate: true });
+  assert.equal(editor.timelineIndex.listEl.getAttribute('role'), 'list');
+  assert.equal(editor.timelineIndex.listEl.hidden, true);
+  assert.equal(editor.timelineIndex.listEl.children.length, 0, 'role="list" must not contain non-listitem empty message');
+  assert.equal(editor.timelineIndex.emptyEl.hidden, false);
+  assert.equal(editor.timelineIndex.emptyEl.parentNode, editor.timelineIndex.panelEl);
+  const compactToggle = findAll(editor.timelineIndex.compactBar, (n) => n.classList?.contains?.('h3cti-toggle'))[0];
+  assert.equal(compactToggle.getAttribute('aria-expanded'), 'true');
+  assert.equal(compactToggle.getAttribute('aria-pressed'), null, 'disclosure toggle must not set redundant aria-pressed');
+
+  // 4. Batched Expanded Timeline render does not trigger a redundant uncached timelineIndex.render()
+  editor.expandedTimeline.setActive(true);
+  let indexRenderCalls = 0;
+  const origIndexRender = editor.timelineIndex.render.bind(editor.timelineIndex);
+  editor.timelineIndex.render = (opts) => {
+    indexRenderCalls += 1;
+    return origIndexRender(opts);
+  };
+  editor.commit();
+  assert.equal(indexRenderCalls, 1, 'batched Expanded commit() should call timelineIndex.render() exactly once');
 });
