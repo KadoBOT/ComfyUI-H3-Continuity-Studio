@@ -551,7 +551,6 @@ class GraphHasher:
         skip_is_changed = False
         from . import continuity_resolution
         if class_type == 'H3C_ContinuityProtection':
-            protection = _protection_module()
             enabled_val = self._resolve_scalar_input(inputs, "enabled", True, label="continuity protection")
             if not isinstance(enabled_val, bool):
                 raise Uncacheable("continuity protection enabled input must be boolean")
@@ -560,6 +559,7 @@ class GraphHasher:
                 # A disabled protection node returns model/latent unchanged; its segment is not sampled.
                 inputs = continuity_resolution.filter_protection_passthrough_inputs(inputs)
             else:
+                protection = _protection_module()
                 segment_link = inputs.get('segment')
                 if not is_link(segment_link):
                     raise Uncacheable(f"{self.label(node_id)} requires a linked segment output")
@@ -674,6 +674,22 @@ class GraphHasher:
             if resolved_inputs is None:
                 raise Uncacheable(f"{self.label(node_id)} strength or tail_steps is not available")
             inputs = resolved_inputs
+        elif class_type in continuity_resolution.BUNDLED_WEIGHT_NODES:
+            kinds = continuity_resolution.BUNDLED_WEIGHT_NODES[class_type]
+            needs_continues = any(
+                continuity_resolution.BUNDLED_WEIGHT_SPECS[k].requires_continues for k in kinds
+            )
+            continues = (
+                self._resolve_segment_input(node_id, inputs).carried_video is not None
+                if needs_continues
+                else False
+            )
+            resolved = continuity_resolution.ResolvedContinuityNode(
+                inputs=inputs,
+                bundled_weights=continuity_resolution.resolve_node_bundled_weights(
+                    class_type, inputs, continues=continues
+                ),
+            )
         h = hashlib.sha256(b"class" + class_type.encode())
         if not skip_is_changed and _has_fingerprint(node_class(class_type)):
             changed = node.get("is_changed")
@@ -697,9 +713,16 @@ class GraphHasher:
                     part += f":weight={fp}"
             h.update(f"\0{name}={part}".encode())
         if resolved is not None:
-            if resolved.seam_lora is not None:
-                fp = weight_fingerprint_for_path(resolved.seam_lora.path)
-                h.update(f"\0__seam_lora_weight__:{resolved.seam_lora.name}={fp or 'missing'}".encode())
+            bundled = resolved.bundled_weights
+            if not bundled and resolved.seam_lora is not None:
+                bundled = (resolved.seam_lora,)
+            for bw in bundled:
+                fp = weight_fingerprint_for_path(bw.path)
+                kind = getattr(bw, "kind", "seam_lora")
+                if kind == "seam_lora":
+                    h.update(f"\0__seam_lora_weight__:{bw.name}={fp or 'missing'}".encode())
+                else:
+                    h.update(f"\0__bundled_weight__:{kind}:{bw.name}={fp or 'missing'}".encode())
             if resolved.lora_overrides:
                 overrides_payload = [
                     (

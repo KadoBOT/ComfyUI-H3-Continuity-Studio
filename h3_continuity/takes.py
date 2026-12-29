@@ -594,7 +594,7 @@ def _generation(entry):
              if isinstance(video, dict) and video.get(key)}
     if isinstance(run, dict):
         found.update({key: run[key] for key in ("models", "loras") if isinstance(run.get(key), list)})
-        found.update({key: run[key] for key in ("vaes", "clips", "weight_dtypes")
+        found.update({key: run[key] for key in ("vaes", "clips", "weight_dtypes", "bundled_weights")
                       if isinstance(run.get(key), list) and run[key]})
         if isinstance(run.get("fingerprints"), dict) and run["fingerprints"]:
             found["fingerprints"] = run["fingerprints"]
