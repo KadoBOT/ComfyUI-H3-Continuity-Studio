@@ -35,7 +35,7 @@ import { attachAccessibleSlider, formatFrameTime, formatTimecode, preserveHandle
 import { formatCastChanges } from './h3c_story_client.mjs?v=55d9da64a690';
 import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=4442a683ee0d';
 import { openBatchRenderDialog } from './h3c_batch_render.mjs?v=ac5559011353';
-import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=90a98c15b7de';
+import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=cba7312821b1';
 import { TimelineIndex } from './h3c_timeline_index.mjs?v=6af825e06025';
 import { bindPointerDrag, isSnapBypass, resolveSnap, resolveSnapFrame } from './h3c_timeline_interactions.mjs?v=64e0da60bcee';
 import { markCommittedNumberInput } from './h3c_history.mjs?v=9e5c04d887e8';

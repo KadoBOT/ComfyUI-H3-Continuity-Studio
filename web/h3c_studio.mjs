@@ -26,7 +26,7 @@ import {createModalFocusManager, getActiveModalLayers} from './h3c_focus_trap.mj
 import {createConfirmDialog, openConfirmDialog} from './h3c_confirm_dialog.mjs?v=d5cb64f29666';
 import {createAsyncLock, runAsyncAction} from './h3c_async.mjs?v=39940d9948c7';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
-import {StageTransport} from './h3c_transport.mjs?v=2e3302ed25a4';
+import {StageTransport} from './h3c_transport.mjs?v=0ed64068cda1';
 import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=19fe6c38ea6f';
 import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=4442a683ee0d';
 import {CONTINUOUS_EXPORT_COPY, DATASET_EXPORT_COPY, OPTIONAL_SOCKET_COPY, formatUnwiredSocketGuidance, formatUserError} from './h3c_copy.mjs?v=f5d4c571c35a';
@@ -471,7 +471,7 @@ const CSS = `
 .h3cx-template select { width: 100%; }
 .h3cx-template-details p, .h3cx-template-folder { margin: 0; font-size: 12px; color: #aab1bd; }
 .h3cx-template-folder { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; overflow-wrap: anywhere; }
-.h3cx-track { display: flex; flex-direction: column; flex: 0 0 clamp(168px, var(--h3cx-track-h, min(28vh, 220px)), 60vh); min-height: 0; max-height: max(168px, 60vh); overflow-y: auto; padding: 6px 10px 8px;
+.h3cx-track { display: flex; flex-direction: column; flex: 0 0 clamp(168px, var(--h3cx-track-h, min(30vh, 252px)), 60vh); min-height: 0; max-height: max(168px, 60vh); overflow-y: auto; padding: 6px 10px 8px;
   background: #1d2027; border-top: 1px solid #2c313c; }
 .h3cx-track .h3ct-hint { margin-top: 4px; }
 .h3cx-track .h3ct-ruler { height: 24px; }
