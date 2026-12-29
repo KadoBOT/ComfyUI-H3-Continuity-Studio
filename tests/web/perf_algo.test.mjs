@@ -604,19 +604,21 @@ test('TimelineEditor gates FrameImages.open by activeTab, activates lazily, avoi
   };
   editor.frameImages.onTabActivated = () => { tabActivated += 1; };
 
-  // Prompt tab is active by default: selecting a clip passes {active: false}
+  // Prompt tab is active by default: selecting a clip defers hidden Still tab rendering and FrameImages.open
   editor.setTab('prompt');
   openCalls.length = 0;
   editor.select(1);
-  assert.equal(openCalls.length, 1);
-  assert.equal(openCalls[0].boxId, 'b2');
-  assert.equal(openCalls[0].options?.active, false);
+  assert.equal(openCalls.length, 0);
   assert.equal(tabActivated, 0);
 
-  // Switching to still tab invokes onTabActivated once; redundant setTab('still') does not re-trigger
+  // Switching to still tab flushes FrameImages.open once with {active: true} and invokes onTabActivated once; redundant setTab('still') does not re-trigger
   editor.setTab('still');
+  assert.equal(openCalls.length, 1);
+  assert.equal(openCalls[0].boxId, 'b2');
+  assert.equal(openCalls[0].options?.active, true);
   assert.equal(tabActivated, 1);
   editor.setTab('still');
+  assert.equal(openCalls.length, 1);
   assert.equal(tabActivated, 1);
 
   // Clicking a filmstrip target calls frameImages.open ONCE (no double open from renderPanel)
@@ -699,4 +701,141 @@ test('TimelineEditor gates FrameImages.open by activeTab, activates lazily, avoi
   await pending;
   assert.equal(editor.queueBatch, false);
   assert.equal(editor.boxRenderButton.disabled, false);
+});
+
+test('TimelineEditor defers hidden tabs, collapsed references disclosure, and hidden raw prompt compilation until opened', async () => {
+  const {TimelineEditor} = await import('../../web/h3c_timeline_editor.mjs');
+  const makeSpec = (action) => ({
+    version: 1,
+    advanced: false,
+    subject_definitions: [],
+    summary: '',
+    task_types: [],
+    retention_analysis: [],
+    style: 'Cinematic',
+    shots: [{
+      number: 1,
+      start_ms: 0,
+      transition: 'cut',
+      composition: {shot_size: 'Medium Shot', framing: ''},
+      camera_chain: {position: '', movement: 'Tracking', direction: '', secondary_movement: '', secondary_direction: '', speed: '', amplitude: '', subject_followed: '', focus: '', depth_of_field: ''},
+      subject_state: {summary: action},
+      action_chain: {primary_action: action},
+      environment_feedback: {physical_response: '', effects: []},
+      lighting: {},
+      continuity: {},
+      style: 'Cinematic',
+      scene_sound: 'Rain',
+      dialogue: [],
+    }],
+    overall_soundscape: '',
+    non_diegetic_music: '',
+    alignment: [],
+  });
+  const doc = {
+    version: 2,
+    prompt: 'Shared world.',
+    boxes: [
+      {id: 'c1', frames: 73, exact: true, cut: true, seed: 101, memory: 'off', first: 'image1', prompt: '@image1 opens the gate.', prompt_spec: makeSpec('@image1 Hero opens the gate.')},
+      {id: 'c2', frames: 73, exact: true, cut: true, seed: 202, memory: 'scene', first: 'image2', prompt: '@image2 crosses the bridge.', prompt_spec: makeSpec('@image2 Mara crosses the bridge.')},
+    ],
+  };
+  const host = {
+    text: JSON.stringify(doc),
+    read() { return this.text; },
+    write(v) { this.text = v; },
+    context: () => 39,
+    connected: () => ({
+      images: [
+        {name: 'image1', title: 'Gate', preview: 'data:image/png;base64,a', file: {filename: 'g.png', subfolder: '', type: 'input'}},
+        {name: 'image2', title: 'Bridge', preview: 'data:image/png;base64,b', file: {filename: 'b.png', subfolder: '', type: 'input'}},
+      ],
+      audios: [],
+      videos: [],
+      video_audios: [],
+    }),
+    viewUrl: (f) => `/view?filename=${f.filename}`,
+    changed() {},
+    async queue() {},
+  };
+  const editor = new TimelineEditor(host);
+  assert.equal(editor.activeTab, 'prompt');
+  assert.equal(editor.rawPrompt, false);
+  assert.equal(editor._rawPromptDirty, true);
+
+  const counts = {plates: 0, memory: 0, sceneMap: 0, bridgeSwitch: 0, videoSettings: 0, stillTab: 0, promptMarks: 0, chips: 0};
+  const wrap = (obj, k, name) => {
+    const orig = obj[k].bind(obj);
+    obj[k] = (...a) => { counts[name] += 1; return orig(...a); };
+  };
+  wrap(editor, 'renderPlates', 'plates');
+  wrap(editor, 'renderMemory', 'memory');
+  wrap(editor.sceneMap, 'render', 'sceneMap');
+  wrap(editor, 'renderBridgeSwitch', 'bridgeSwitch');
+  wrap(editor, 'renderVideoSettings', 'videoSettings');
+  wrap(editor, 'renderStillTab', 'stillTab');
+  wrap(editor.promptMarks, 'render', 'promptMarks');
+  wrap(editor, 'renderChips', 'chips');
+
+  // Switch clip while on prompt tab with references disclosure collapsed and structured prompt active
+  editor.promptEl.value = 'STALE_RAW_TEXT';
+  editor.select(1);
+  assert.equal(counts.plates, 0, 'renderPlates must be skipped while Still tab is hidden');
+  assert.equal(counts.memory, 0, 'renderMemory must be skipped while Continuity tab is hidden');
+  assert.equal(counts.sceneMap, 0, 'sceneMap.render must be skipped while Continuity tab is hidden');
+  assert.equal(counts.bridgeSwitch, 0, 'renderBridgeSwitch must be skipped while Continuity tab is hidden');
+  assert.equal(counts.videoSettings, 0, 'renderVideoSettings must be skipped while Continuity tab is hidden');
+  assert.equal(counts.stillTab, 0, 'renderStillTab must be skipped while Still tab is hidden');
+  assert.equal(counts.promptMarks, 0, 'promptMarks.render must be skipped while structured prompt hides raw editor');
+  assert.equal(counts.chips, 0, 'renderChips must be skipped while promptReferencesDetails is closed');
+  assert.equal(editor.promptEl.value, 'STALE_RAW_TEXT', 'promptEl.value must not be compiled while hidden');
+  assert.equal(editor._tabDirty.box, true);
+  assert.equal(editor._tabDirty.still, true);
+  assert.equal(editor._tabDirty.takes, true);
+  assert.equal(editor._tabDirty.references, true);
+  assert.match(editor.promptRefsEl.textContent, /@image2/, 'visible promptRefsEl chips must still update immediately');
+
+  // Opening promptReferencesDetails flushes referenceOverviewEl and chipsEl synchronously
+  editor.promptReferencesDetails.open = true;
+  editor.promptReferencesDetails.fire('toggle');
+  assert.equal(editor._tabDirty.references, false);
+  assert.equal(counts.chips, 1);
+  assert.match(editor.referenceOverviewEl.textContent, /@image2/);
+
+  // Clicking Raw text flushes freshly compiled prompt text and promptMarks
+  editor.rawButton.click();
+  assert.equal(editor._rawPromptDirty, false);
+  assert.equal(counts.promptMarks, 1);
+  assert.match(editor.promptEl.value, /Mara crosses the bridge\./);
+
+  // Switching back to Sections, then to Continuity tab flushes pickers, memory, sceneMap, bridgeSwitch, videoSettings
+  editor.sectionsButton.click();
+  editor.setTab('box');
+  assert.equal(editor._tabDirty.box, false);
+  assert.equal(counts.memory, 1);
+  assert.equal(counts.sceneMap, 1);
+  assert.equal(counts.bridgeSwitch, 1);
+  assert.equal(counts.videoSettings, 1);
+  assert.match(editor.frameSettings.stateEl.textContent, /@image2/);
+
+  // Switching to Still shots tab flushes filmstrip and plates synchronously
+  editor.setTab('still');
+  assert.equal(editor._tabDirty.still, false);
+  assert.equal(counts.stillTab, 1);
+  assert.equal(counts.plates, 1);
+  assert.ok(editor.stripEl.children.length >= 2);
+  assert.equal(editor.stripEl.children[0].dataset.box, 'c2');
+
+  // Switching to Takes tab flushes takes dirty flag
+  editor.setTab('takes');
+  assert.equal(editor._tabDirty.takes, false);
+
+  // PromptFormPanel.render passes normalized spec directly to _syncWarningsBar
+  editor.setTab('prompt');
+  let passedSpec = null;
+  const origSyncWarn = editor.promptForm._syncWarningsBar.bind(editor.promptForm);
+  editor.promptForm._syncWarningsBar = (spec) => { passedSpec = spec; return origSyncWarn(spec); };
+  editor.promptForm.render();
+  assert.ok(passedSpec && typeof passedSpec === 'object' && Array.isArray(passedSpec.shots),
+    'PromptFormPanel.render must pass pre-normalized spec into _syncWarningsBar');
 });

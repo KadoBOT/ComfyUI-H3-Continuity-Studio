@@ -8,7 +8,7 @@ import * as tracks from './h3c_tracks.mjs?v=4b50c85b60ed';
 // Plain DOM without ComfyUI imports; the host object connects it to the node.
 import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=16d779e2a827';
 import { promptSections, promptShots, writePromptSections } from './h3c_prompt_sections.mjs?v=1f35473e5668';
-import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=4c8cf453fda8';
+import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=f1d659e8ef11';
 import {compilePromptSpec, normalizePromptSpec, rawToPromptSpec} from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
 import * as model from './h3c_timeline_model.mjs?v=9130e14dff74';
 import * as videoLayers from './h3c_layers.mjs?v=9130e14dff74';
@@ -1025,6 +1025,8 @@ export class TimelineEditor {
     this._lastPromptVideoId = null;
     this.stillsManual = null;
     this.activeTab = 'prompt';
+    this._tabDirty = { prompt: true, box: true, takes: true, still: true, references: true };
+    this._rawPromptDirty = false;
     this.root = el('div', 'h3ct-root');
     this.root.addEventListener('pointerdown', (event) => event.stopPropagation());
     this.root.addEventListener('keydown', (event) => {
@@ -1240,8 +1242,6 @@ export class TimelineEditor {
     for (const [key, label] of [['prompt', 'Clip'], ['box', 'Continuity'], ['takes', 'Takes'], ['still', 'Still shots']]) {
       const tab = button(label, `${label} settings`, () => {
         this.setTab(key);
-        this.renderPrompt();
-        this.renderReferenceOverview();
       });
       tab.setAttribute('role', 'tab');
       tab.id = `h3ct-tab-${key}-${this.instanceId}`;
@@ -1636,6 +1636,15 @@ export class TimelineEditor {
     this.tabPanels.prompt.append(this.coreStrip, this.beatWrap, promptTabs, this.promptRefsEl, this.structureEl, this.promptMarks.root, this.reviseDetails, shared, this.moreToolsDetails);
     this.effectivePromptEl = el('details');
     this.promptReferencesDetails = disclosure('References mentioned in this clip', this.tabPanels.references);
+    const flushRefsDisclosure = (forceOpen = false) => {
+      if ((forceOpen || this.promptReferencesDetails.open) && this._tabDirtyState().references && this.box() && !this.expandedTimeline?.active) {
+        this.renderReferenceOverview(null, { forceOpen: true });
+      }
+    };
+    this.promptReferencesDetails.firstElementChild?.addEventListener('click', () => {
+      if (!this.promptReferencesDetails.open) flushRefsDisclosure(true);
+    });
+    this.promptReferencesDetails.addEventListener('toggle', () => flushRefsDisclosure(false));
     this.tabPanels.references.append(this.referenceOverviewEl, this.chipsEl,
       button('Accepted appearance plates', 'Open Shots to inspect accepted plates', () => this.setTab('still')));
     this.tabPanels.prompt.append(this.promptReferencesDetails, this.effectivePromptEl);
@@ -1731,7 +1740,7 @@ export class TimelineEditor {
     this.bulkInspector = new BulkInspector(this);
     this.panelEl.append(this.bulkInspector.root, panelHead, this.importMetaEl, this.videoPickerEl, this.panelTabsEl, this.tabButtons.references,
       ...['prompt', 'box', 'takes', 'still'].map(key => this.tabPanels[key]));
-    this.setTab(this.activeTab);
+    this.setTab(this.activeTab, { flush: false });
 
     this.refmodsEl = el('details', 'h3ct-advanced');
     this.referencesEl = el('details', 'h3ct-advanced');
@@ -1744,7 +1753,48 @@ export class TimelineEditor {
     this.renderRefmods();
   }
 
-  setTab(key, {activate = true} = {}) {
+  _tabDirtyState() {
+    return this._tabDirty ?? (this._tabDirty = { prompt: true, box: true, takes: true, still: true, references: true });
+  }
+
+  _markAllTabsDirty() {
+    const dirty = this._tabDirtyState();
+    dirty.prompt = true;
+    dirty.box = true;
+    dirty.takes = true;
+    dirty.still = true;
+    dirty.references = true;
+    return dirty;
+  }
+
+  _panelCache() {
+    const renderIndex = model.buildAudioIndex(this.state);
+    const connected = this.host.connected();
+    const connectedSets = this.connectedSets(connected);
+    return { connected, connectedSets, renderIndex };
+  }
+
+  flushActiveTab(cache = null) {
+    const box = this.box();
+    if (!box || this.expandedTimeline?.active) return;
+    const dirty = this._tabDirtyState();
+    const key = this.activeTab;
+    const needsTab = Boolean(dirty[key]);
+    const needsRefs = key === 'prompt' && Boolean(this.promptReferencesDetails?.open) && Boolean(dirty.references);
+    if (!needsTab && !needsRefs) return;
+    const panelCache = cache ?? this._panelCache();
+    if (needsTab) {
+      if (key === 'prompt') this.renderPromptTab(panelCache);
+      else if (key === 'box') this.renderBoxTab(panelCache);
+      else if (key === 'still') this.renderStillTab(panelCache);
+      else if (key === 'takes') this.renderTakesTab(panelCache);
+      this.renderPanelInfo(panelCache);
+    } else if (needsRefs) {
+      this.renderReferenceOverview(panelCache);
+    }
+  }
+
+  setTab(key, {activate = true, flush = true} = {}) {
     if (key === 'references') { key = 'prompt'; this.promptReferencesDetails.open = true; }
     if (!this.tabButtons[key]) return;
     const wasStill = this.activeTab === 'still';
@@ -1755,9 +1805,18 @@ export class TimelineEditor {
       tab.tabIndex = selected?0:-1;
       this.tabPanels[name].hidden = !selected;
     }
+    if (flush && this.box() && !this.expandedTimeline?.active) {
+      this.flushActiveTab();
+    }
     if (activate && key === 'still' && !wasStill) this.frameImages?.onTabActivated?.();
-    this.takes?.render();
-    this.syncTakesEmpty();
+    if (key === 'takes') {
+      if (!flush) {
+        this.takes?.render();
+        this.syncTakesEmpty();
+      }
+    } else if (key !== 'box' && this.takes?.listAbort) {
+      this.takes.render();
+    }
   }
 
   syncTakesEmpty() {
@@ -2465,7 +2524,10 @@ export class TimelineEditor {
     const title = el('span', 'h3ct-raw-banner-title', labelText);
     title.style.marginRight = 'auto';
     const copyBtn = button('Copy', 'Copy compiled MiniMax-H3 prompt', () => {
-      const text = this.promptEl?.value ?? '';
+      const liveBox = this.video?.() ?? box;
+      const text = liveBox?.prompt_spec && typeof liveBox.prompt_spec === 'object'
+        ? compilePromptSpec(liveBox.prompt_spec, { carryMs: this.promptCarryMs() })
+        : (this.promptEl?.value ?? '');
       globalThis.navigator?.clipboard?.writeText?.(text)?.catch?.(() => {});
     });
     const editBtn = button('Edit in Sections', 'Switch back to structured Sections editor', () => {
@@ -7245,57 +7307,44 @@ export class TimelineEditor {
       if (this.expandedTimeline?.active) this.expandedTimeline.render();
       return;
     }
-    this.setTab(this.activeTab);
-    if (this.sharedEl.value !== this.state.prompt) this.sharedEl.value = this.state.prompt;
-    this.sharedMarks.render();
+    this.setTab(this.activeTab, { flush: false });
+    this._markAllTabsDirty();
     this.renderVideoPicker();
     if (!box) {
+      if (this.sharedEl.value !== this.state.prompt) this.sharedEl.value = this.state.prompt;
+      this.sharedMarks.render();
       if (this.expandedTimeline?.active) this.expandedTimeline.render();
       return;
     }
-    const video = this.video(), layer = this.pickedLayer();
-    this.renderCastChips();
-    const renderIndex = model.buildAudioIndex(this.state);
+    const locked = this.readOnly.length > 0;
+    this.seedInput?.setCustomValidity?.('');
+    this.renderFeedback();
+    this.leftButton.disabled = locked || this.selected === 0;
+    this.rightButton.disabled = locked || this.selected >= this.state.boxes.length - 1;
+    this.duplicateButton.disabled = locked;
+    this.deleteButton.disabled = locked;
+    const cache = this._panelCache();
+    if (this.activeTab === 'prompt') this.renderPromptTab(cache);
+    else if (this.activeTab === 'box') this.renderBoxTab(cache);
+    else if (this.activeTab === 'still') this.renderStillTab(cache);
+    else if (this.activeTab === 'takes') this.renderTakesTab(cache);
+    this.renderPanelInfo(cache);
+    if (this.expandedTimeline?.active) this.expandedTimeline.render();
+  }
+
+  renderPromptTab(cache = null) {
+    const box = this.box();
+    if (!box) return;
+    const panelCache = cache ?? this._panelCache();
+    const { renderIndex } = panelCache;
     const trackIndex = renderIndex.trackIndex;
-    const connected = this.host.connected();
-    const connectedSets = this.connectedSets(connected);
-    const cache = {connected, connectedSets, renderIndex};
-    this.renderPrompt(cache);
-    this.renderPlates(cache);
-    this.renderReferenceOverview(cache);
-    this.renderMemory();
-    const frames = connected.images.filter(ref => !ref.refmod);
-    fillPicturePicker(this.firstPicker, {value: video.first, refs: frames, label: 'First frame'}, (value) => {
-      this.video().first = value;
-      this.commit();
-    });
-    const continuousNext = !layer ? model.continuingFollower(this.state, this.selected, trackIndex) : null;
-    const loopClosing = !layer && continuousNext === null && model.isLoopClosing(this.state, this.selected, trackIndex);
-    const loopFirstNum = loopClosing ? (model.firstClipIndex(this.state, trackIndex) ?? 0) + 1 : null;
-    const lastDisabled = continuousNext !== null || loopClosing;
-    fillPicturePicker(this.lastPicker, {value: video.last, refs: frames, label: 'Last frame'}, (value) => {
-      if (!this.pickedLayer() && model.isLastFrameDisabled(this.state, this.selected)) return;
-      this.video().last = value;
-      this.commit();
-    });
+    const video = this.video();
     const bible = !!this.state.bible, locked = this.readOnly.length > 0, kind = model.joinKind(box);
-    this.lastField.classList.toggle('h3ct-last-disabled-field', lastDisabled);
-    this.lastUploadButton.disabled = locked || lastDisabled;
-    for (const btn of this.lastPicker.querySelectorAll('button')) btn.disabled = locked || lastDisabled;
-    this.firstField.hidden = !layer && !model.isFresh(this.state, this.selected, trackIndex);
-    if (layer) this.firstNote.hidden = this.lastNote.hidden = true;
-    else {
-      this.fillEndpointNote(this.firstNote, this.selected, 'first', cache);
-      this.fillEndpointNote(this.lastNote, this.selected, 'last', cache);
-    }
-    const framesKey = `frames:${video.id}`;
-    this.frameSettings.set(!!(video.first || (!lastDisabled && video.last)) || this.pins.has(framesKey), {disabled: locked,
-      state: [
-        !this.firstField.hidden && video.first && `@${video.first}`,
-        !lastDisabled && video.last && `@${video.last}`,
-        continuousNext !== null && `→ Clip ${continuousNext + 1} First`,
-        loopClosing && `↻ Clip ${loopFirstNum} First`,
-      ].filter(Boolean).join(' · ')});
+    if (this.sharedEl.value !== this.state.prompt) this.sharedEl.value = this.state.prompt;
+    this.sharedMarks.render();
+    this.renderCastChips();
+    this.renderPrompt(panelCache);
+    this.renderReferenceOverview(panelCache);
     this.cutField.hidden = true;
     this.cutInput.checked = !!box.cut;
     this.cutInput.disabled = locked;
@@ -7311,7 +7360,6 @@ export class TimelineEditor {
     setText(this.joinSettings.titleEl, bible ? 'Transition or cut' : 'Cut');
     this.joinSettings.set(kind !== 'continue', {disabled: locked,
       state: kind === 'continue' ? `Continues clip ${this.selected}` : bible ? JOIN_LABELS[kind] : ''});
-    this.refmodFramesInput.checked = !!box.flf_refmods;
     const isImportedBox = model.isImported(this.state, this.selected);
     const isFreshBox = model.isFresh(this.state, this.selected, trackIndex);
     const gridLabel = isFreshBox ? '17k+5' : '17k';
@@ -7349,27 +7397,71 @@ export class TimelineEditor {
     this.seedMode.disabled = locked;
     const randomSeed = box.seed_mode === 'randomize';
     this.seedSettings.set(!randomSeed, {disabled: locked, state: randomSeed ? 'Random each render' : String(video.seed ?? 'auto')});
-    const memory = video.memory ?? 'off';
-    this.memoryDetails.set(memory !== 'off', {disabled: locked,
-      state: {off: 'Off', scene: 'Same scene', scene_tail: 'Scene tail (latest)', selected: 'Selected moments', cast: 'Cast'}[memory] ?? memory});
-    this.syncSceneMapPlacement();
-    this.sceneMap.render();
-    this.renderBridgeSwitch();
-    this.renderFeedback();
-    this.leftButton.disabled = locked || this.selected === 0;
-    this.rightButton.disabled = locked || this.selected >= this.state.boxes.length - 1;
-    this.duplicateButton.disabled = locked;
-    this.deleteButton.disabled = locked;
     this.rollSeedButton.disabled = locked;
     this.reviseInput.disabled = locked;
     this.reviseCastCheckbox.disabled = locked;
     this.revisePremiseCheckbox.disabled = locked;
     this.reviseApplyBtn.disabled = locked;
     this.syncStoryBeat();
-    this.renderChips(connected);
+    this._tabDirtyState().prompt = false;
+  }
+
+  renderBoxTab(cache = null) {
+    const box = this.box();
+    if (!box) return;
+    const panelCache = cache ?? this._panelCache();
+    const { connected, renderIndex } = panelCache;
+    const trackIndex = renderIndex.trackIndex;
+    const video = this.video(), layer = this.pickedLayer();
+    const locked = this.readOnly.length > 0;
+    this.renderMemory();
+    const frames = connected.images.filter(ref => !ref.refmod);
+    fillPicturePicker(this.firstPicker, {value: video.first, refs: frames, label: 'First frame'}, (value) => {
+      this.video().first = value;
+      this.commit();
+    });
+    const continuousNext = !layer ? model.continuingFollower(this.state, this.selected, trackIndex) : null;
+    const loopClosing = !layer && continuousNext === null && model.isLoopClosing(this.state, this.selected, trackIndex);
+    const loopFirstNum = loopClosing ? (model.firstClipIndex(this.state, trackIndex) ?? 0) + 1 : null;
+    const lastDisabled = continuousNext !== null || loopClosing;
+    fillPicturePicker(this.lastPicker, {value: video.last, refs: frames, label: 'Last frame'}, (value) => {
+      if (!this.pickedLayer() && model.isLastFrameDisabled(this.state, this.selected)) return;
+      this.video().last = value;
+      this.commit();
+    });
+    this.lastField.classList.toggle('h3ct-last-disabled-field', lastDisabled);
+    this.lastUploadButton.disabled = locked || lastDisabled;
+    for (const btn of this.lastPicker.querySelectorAll('button')) btn.disabled = locked || lastDisabled;
+    this.firstField.hidden = !layer && !model.isFresh(this.state, this.selected, trackIndex);
+    if (layer) this.firstNote.hidden = this.lastNote.hidden = true;
+    else {
+      this.fillEndpointNote(this.firstNote, this.selected, 'first', panelCache);
+      this.fillEndpointNote(this.lastNote, this.selected, 'last', panelCache);
+    }
+    const framesKey = `frames:${video.id}`;
+    this.frameSettings.set(!!(video.first || (!lastDisabled && video.last)) || this.pins.has(framesKey), {disabled: locked,
+      state: [
+        !this.firstField.hidden && video.first && `@${video.first}`,
+        !lastDisabled && video.last && `@${video.last}`,
+        continuousNext !== null && `→ Clip ${continuousNext + 1} First`,
+        loopClosing && `↻ Clip ${loopFirstNum} First`,
+      ].filter(Boolean).join(' · ')});
+    this.refmodFramesInput.checked = !!box.flf_refmods;
+    const memory = video.memory ?? 'off';
+    this.memoryDetails.set(memory !== 'off', {disabled: locked,
+      state: {off: 'Off', scene: 'Same scene', scene_tail: 'Scene tail (latest)', selected: 'Selected moments', cast: 'Cast'}[memory] ?? memory});
+    this.syncSceneMapPlacement();
+    this.sceneMap.render();
     this.renderVideoSettings();
-    this.renderPanelInfo(cache);
-    if (this.expandedTimeline?.active) this.expandedTimeline.render();
+    this._tabDirtyState().box = false;
+  }
+
+  renderTakesTab() {
+    if (!this.box()) return;
+    this.checks?.render();
+    this.takes?.render();
+    this.syncTakesEmpty();
+    this._tabDirtyState().takes = false;
   }
 
   hasSceneMapData() {
@@ -7853,8 +7945,15 @@ export class TimelineEditor {
     this.promptRefsEl.hidden = !refs.length;
   }
 
-  renderReferenceOverview(cache = null) {
-    this.renderPromptReferences(cache?.connected ?? null);
+  renderReferenceOverview(cache = null, { forceOpen = false } = {}) {
+    const connectedAll = cache?.connected ?? this.host.connected();
+    this.renderPromptReferences(connectedAll);
+    if (!forceOpen && this.promptReferencesDetails && !this.promptReferencesDetails.open) {
+      this._tabDirtyState().references = true;
+      return;
+    }
+    this._tabDirtyState().references = false;
+    this.renderChips(connectedAll);
     const root = this.referenceOverviewEl;
     const box = this.box();
     if (!box) {
@@ -7863,7 +7962,7 @@ export class TimelineEditor {
       return;
     }
     const used = new Set([box.prompt,this.state.prompt].flatMap(text=>model.mentions(text??'').map(ref=>ref.name)));
-    const connected = (cache?.connected ?? this.host.connected()).images.filter(ref=>used.has(ref.name));
+    const connected = connectedAll.images.filter(ref=>used.has(ref.name));
     const byName = new Map(connected.map(ref => [ref.name, ref]));
     const sections = promptSections(box.prompt) ?? [];
     const definitions = sections.find(section => section.key === 'subject_definitions')?.fields ?? [];
@@ -7916,11 +8015,9 @@ export class TimelineEditor {
     root.append(grid);
   }
 
-  renderPrompt(cache = null) {
-    this.card.hide();
-    for (const marks of this.sectionMarks) marks.destroy();
-    this.sectionMarks = [];
-    if (!this.promptForm && this.structureEl.firstChild) this.structureEl.replaceChildren();
+  renderStillTab(cache = null) {
+    const boxObj = this.box();
+    if (!boxObj) return;
     if (!this.stripEl) {
       this.stripEl = el('div', 'h3ct-targets h3ct-filmstrip');
       this.stripEl.setAttribute('aria-label', 'Frames in this clip');
@@ -7943,7 +8040,6 @@ export class TimelineEditor {
     const shots = shotFrames(this.state, this.selected, context, trackIndex);
     const selected = shots.find(s => s.shot === this.selectedShot) ?? shots[0];
     this.selectedShot = selected.shot;
-    const boxObj = this.box();
     if (!this._skipFrameImagesOpen) {
       this.frameImages.open(boxObj.id, this.frameImages.boxId === boxObj.id
         ? this.frameImages.target : {kind:'shot',shot:selected.shot}, {active: this.activeTab === 'still'});
@@ -7993,15 +8089,21 @@ export class TimelineEditor {
         this._savedStillsSlot.replaceChildren(...nextSaved.childNodes);
       }
     }
+    this.renderPlates(cache);
+    this._tabDirtyState().still = false;
+  }
+
+  renderPrompt(cache = null) {
+    this.card.hide();
+    for (const marks of this.sectionMarks) marks.destroy();
+    this.sectionMarks = [];
+    if (!this.promptForm && this.structureEl.firstChild) this.structureEl.replaceChildren();
     const box = this.video();
     const hasSpec = Boolean(box?.prompt_spec && typeof box.prompt_spec === 'object');
     if (this._structuredOptIn && box?.id !== this._lastPromptVideoId) {
       this._lastPromptVideoId = box?.id ?? null;
       this.rawPrompt = !hasSpec && !this._structuredOptIn.has(box?.id);
     }
-    const source = hasSpec
-      ? compilePromptSpec(box.prompt_spec, { carryMs: this.promptCarryMs() })
-      : box.prompt;
     const structured = !this.rawPrompt;
     this.sectionsButton.disabled = false;
     this.sectionsButton.title = 'Sections — Edit optional subjects, shots and sound fields';
@@ -8013,10 +8115,17 @@ export class TimelineEditor {
     this.promptMarks.root.hidden = structured;
     this.promptEl.readOnly = hasSpec || Boolean(this.readOnly.length);
     this._syncRawBanner(box, structured);
-    if (this.promptEl.value !== source) this.promptEl.value = source;
-    this.activePromptEl = this.promptEl;
-    this.promptMarks.render();
-    if (!structured) return;
+    if (!structured) {
+      const source = hasSpec
+        ? compilePromptSpec(box.prompt_spec, { carryMs: this.promptCarryMs() })
+        : box.prompt;
+      if (this.promptEl.value !== source) this.promptEl.value = source;
+      this.activePromptEl = this.promptEl;
+      this.promptMarks.render();
+      this._rawPromptDirty = false;
+      return;
+    }
+    this._rawPromptDirty = true;
 
     this.promptForm ??= new PromptFormPanel(this);
     if(this.promptForm.root.parentNode!==this.structureEl)this.structureEl.append(this.promptForm.root);
@@ -8317,7 +8426,7 @@ export class TimelineEditor {
         const mark = button('', `Clip ${index+1}, ${label}, movie frame ${movieFrame}`, () => {
           if(this.promptDraftsReady?.()===false)return;
           this.selected=index;this.selectedShot=target.shot??1;
-          this.setTab('still',{activate:false});
+          this.setTab('still',{activate:false,flush:false});
           this.frameImages.open(box.id,target,{active:true});
           this.renderTrack();
           try { this._skipFrameImagesOpen = true; this.renderPanel(); } finally { this._skipFrameImagesOpen = false; }
@@ -8717,89 +8826,110 @@ export class TimelineEditor {
       }
     }
     if (this.countInput) this.countInput.disabled = this.boxRenderButton.disabled || !!this.queueBatch;
-    const tags = info.tags.map((item) => `${item.tag} = ${item.name}`).join(', ');
-    const guides = info.guides.map((item) => ` · ${item.name} guides the ${item.frame} frame`).join('');
-    const problems = info.problems.length ? ` · ${info.problems.join(' ')}` : '';
-    const reason = this.stale ? null : this.videoStatusOf(box, this.video().id)?.reason;
-    const rawMode = box.flf_refmods && info.mode === 'FLF2VA' ? 'FLF2VA + RefMods' : info.mode;
-    const modeInfo = describeH3Mode(rawMode);
-    const carry = !info.fresh ? ` · ${this.host.context()} carried frames` : '';
-    const detailText = `${carry}${tags ? `: ${tags}` : ''}${guides}${problems}${reason ? ` · Renders again: ${reason}` : ''}`;
-    if (!this._modeShell) {
-      const prefixEl = el('span', 'h3ct-mode-prefix');
-      const labelEl = el('strong', 'h3ct-mode-label');
-      const codeEl = el('span', 'h3ct-mode-code');
-      const detailEl = el('span', 'h3ct-mode-detail');
-      this._modeShell = { prefixEl, labelEl, codeEl, detailEl };
-      this.modeEl.replaceChildren(prefixEl, labelEl, codeEl, detailEl);
-    }
-    const { prefixEl, labelEl, codeEl, detailEl } = this._modeShell;
-    setText(prefixEl, `${layer ? `Video ${label} runs` : 'Runs'} as `);
-    setText(labelEl, modeInfo.label);
-    labelEl.title = `H3 mode: ${modeInfo.code}`;
-    const showCode = Boolean(modeInfo.code && modeInfo.code !== modeInfo.label);
-    codeEl.hidden = !showCode;
-    if (showCode) {
-      setText(codeEl, modeInfo.code);
-      codeEl.title = `H3 engine mode token: ${modeInfo.code}`;
-    } else {
-      setText(codeEl, '');
-      codeEl.title = '';
-    }
-    detailEl.hidden = !detailText;
-    setText(detailEl, detailText);
-    this.modeEl.title = `H3 mode: ${modeInfo.code}`;
-    this.modeEl.classList.toggle('problem', info.problems.length > 0);
-    this.renderLoopSection(cache);
-    this.renderClipLorasSection(layer);
-    if (!layer && model.isLoopClosing(this.state, this.selected, trackIndex)) {
-      this.fillEndpointNote(this.lastNote, this.selected, 'last', cache);
-      if (this.frameImages?.isLoopLinkedLast?.()) this.frameImages.render();
-    }
-    if (this.refmodFramesInput) this.refmodFramesInput.checked = !!box.flf_refmods;
-    if (this.refmodSection) {
-      this.refmodSection.hidden = !!layer;
-      if (!layer) {
-        const locked = this.readOnly.length > 0;
-        const on = !!box.flf_refmods;
-        const conversion = model.flfConversion(this.state, this.selected, connectedSets, context, renderIndex);
-        const blocked = !conversion.ok;
-        const ref2va = info.mode === 'REF2VA';
-        const disabled = locked || (!on && blocked);
-        const state = on
-          ? (info.mode === 'FLF2VA' ? FLF_REFMODS_COPY.activeState : ref2va ? FLF_REFMODS_COPY.stillReferenceGuidedState : FLF_REFMODS_COPY.waitingForFirstState)
-          : blocked
-            ? (ref2va ? FLF_REFMODS_COPY.unavailableState : FLF_REFMODS_COPY.needsFirstState)
-            : ref2va ? FLF_REFMODS_COPY.convertActionState : '';
-        const title = blocked
-          ? conversion.reason
-          : on
-            ? FLF_REFMODS_COPY.turnOffTooltip
-            : ref2va
-              ? FLF_REFMODS_COPY.turnOnFromRefTooltip
-              : (this.refmodFramesField?.title ?? '');
-        this.refmodSection.set(on, {disabled, title, state});
-        const showProblem = blocked && (on || ref2va);
-        if (this.refmodProblemEl) {
-          this.refmodProblemEl.hidden = !showProblem;
-          setText(this.refmodProblemEl, showProblem ? conversion.reason : '');
+    const dirty = this._tabDirtyState();
+    if (this.activeTab === 'box') {
+      const tags = info.tags.map((item) => `${item.tag} = ${item.name}`).join(', ');
+      const guides = info.guides.map((item) => ` · ${item.name} guides the ${item.frame} frame`).join('');
+      const problems = info.problems.length ? ` · ${info.problems.join(' ')}` : '';
+      const reason = this.stale ? null : this.videoStatusOf(box, this.video().id)?.reason;
+      const rawMode = box.flf_refmods && info.mode === 'FLF2VA' ? 'FLF2VA + RefMods' : info.mode;
+      const modeInfo = describeH3Mode(rawMode);
+      const carry = !info.fresh ? ` · ${this.host.context()} carried frames` : '';
+      const detailText = `${carry}${tags ? `: ${tags}` : ''}${guides}${problems}${reason ? ` · Renders again: ${reason}` : ''}`;
+      if (!this._modeShell) {
+        const prefixEl = el('span', 'h3ct-mode-prefix');
+        const labelEl = el('strong', 'h3ct-mode-label');
+        const codeEl = el('span', 'h3ct-mode-code');
+        const detailEl = el('span', 'h3ct-mode-detail');
+        this._modeShell = { prefixEl, labelEl, codeEl, detailEl };
+        this.modeEl.replaceChildren(prefixEl, labelEl, codeEl, detailEl);
+      }
+      const { prefixEl, labelEl, codeEl, detailEl } = this._modeShell;
+      setText(prefixEl, `${layer ? `Video ${label} runs` : 'Runs'} as `);
+      setText(labelEl, modeInfo.label);
+      labelEl.title = `H3 mode: ${modeInfo.code}`;
+      const showCode = Boolean(modeInfo.code && modeInfo.code !== modeInfo.label);
+      codeEl.hidden = !showCode;
+      if (showCode) {
+        setText(codeEl, modeInfo.code);
+        codeEl.title = `H3 engine mode token: ${modeInfo.code}`;
+      } else {
+        setText(codeEl, '');
+        codeEl.title = '';
+      }
+      detailEl.hidden = !detailText;
+      setText(detailEl, detailText);
+      this.modeEl.title = `H3 mode: ${modeInfo.code}`;
+      this.modeEl.classList.toggle('problem', info.problems.length > 0);
+      this.renderLoopSection(cache);
+      this.renderClipLorasSection(layer);
+      if (!layer && model.isLoopClosing(this.state, this.selected, trackIndex)) {
+        this.fillEndpointNote(this.lastNote, this.selected, 'last', cache);
+      }
+      if (this.refmodFramesInput) this.refmodFramesInput.checked = !!box.flf_refmods;
+      if (this.refmodSection) {
+        this.refmodSection.hidden = !!layer;
+        if (!layer) {
+          const locked = this.readOnly.length > 0;
+          const on = !!box.flf_refmods;
+          const conversion = model.flfConversion(this.state, this.selected, connectedSets, context, renderIndex);
+          const blocked = !conversion.ok;
+          const ref2va = info.mode === 'REF2VA';
+          const disabled = locked || (!on && blocked);
+          const state = on
+            ? (info.mode === 'FLF2VA' ? FLF_REFMODS_COPY.activeState : ref2va ? FLF_REFMODS_COPY.stillReferenceGuidedState : FLF_REFMODS_COPY.waitingForFirstState)
+            : blocked
+              ? (ref2va ? FLF_REFMODS_COPY.unavailableState : FLF_REFMODS_COPY.needsFirstState)
+              : ref2va ? FLF_REFMODS_COPY.convertActionState : '';
+          const title = blocked
+            ? conversion.reason
+            : on
+              ? FLF_REFMODS_COPY.turnOffTooltip
+              : ref2va
+                ? FLF_REFMODS_COPY.turnOnFromRefTooltip
+                : (this.refmodFramesField?.title ?? '');
+          this.refmodSection.set(on, {disabled, title, state});
+          const showProblem = blocked && (on || ref2va);
+          if (this.refmodProblemEl) {
+            this.refmodProblemEl.hidden = !showProblem;
+            setText(this.refmodProblemEl, showProblem ? conversion.reason : '');
+          }
         }
       }
+      this.bridges.render();
+      this.cutTransitions?.render();
+      this.renderBridgeSwitch();
+      this.renderCutTransitionSwitch?.();
+    } else {
+      dirty.box = true;
     }
-    this.effectivePromptEl.hidden = !this.state.timed_text || !!layer;
-    const status = this.stale ? null : this.statusOf(box);
-    const pre = el('pre', 'h3ct-hint'); pre.style.whiteSpace = 'pre-wrap';
-    pre.textContent = status?.effective_prompt != null
-      ? `${status.effective_prompt}\n\nText window:\n${JSON.stringify(status.text_window, null, 2)}`
-      : status?.text_note ?? 'Waiting for current render settings and status.';
-    replaceChanged(this.effectivePromptEl, [el('summary', null, 'Effective H3 prompt and text window'), pre]);
-    this.checks.render();
-    this.bridges.render();
-    this.cutTransitions?.render();
-    this.renderBridgeSwitch();
-    this.renderCutTransitionSwitch?.();
-    this.takes.render();
-    this.syncTakesEmpty();
+    if (this.activeTab === 'still') {
+      if (!layer && model.isLoopClosing(this.state, this.selected, trackIndex) && this.frameImages?.isLoopLinkedLast?.()) {
+        this.frameImages.render();
+      }
+    } else {
+      dirty.still = true;
+    }
+    if (this.activeTab === 'prompt') {
+      this.effectivePromptEl.hidden = !this.state.timed_text || !!layer;
+      if (!this.effectivePromptEl.hidden) {
+        const status = this.stale ? null : this.statusOf(box);
+        const pre = el('pre', 'h3ct-hint'); pre.style.whiteSpace = 'pre-wrap';
+        pre.textContent = status?.effective_prompt != null
+          ? `${status.effective_prompt}\n\nText window:\n${JSON.stringify(status.text_window, null, 2)}`
+          : status?.text_note ?? 'Waiting for current render settings and status.';
+        replaceChanged(this.effectivePromptEl, [el('summary', null, 'Effective H3 prompt and text window'), pre]);
+      }
+    } else {
+      dirty.prompt = true;
+    }
+    if (this.activeTab === 'takes') {
+      this.checks.render();
+      this.takes.render();
+      this.syncTakesEmpty();
+    } else {
+      dirty.takes = true;
+    }
   }
 
   renderChips(connected) {

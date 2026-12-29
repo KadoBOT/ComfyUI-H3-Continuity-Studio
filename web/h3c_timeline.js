@@ -38,7 +38,7 @@ import { ContinuousExportClient, parsePreflightResponse } from './h3c_continuous
 import { studio } from './h3c_studio.mjs?v=54efcab9b7d6';
 import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=41d5c60500b9';
 import { optionalSocketsExpanded, resolveTriggerWords, setOptionalSocketsExpanded, syncOptionalSockets } from './h3c_timeline_sockets.mjs?v=66def88fd31e';
-import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=29481bede3e7';
+import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=9f5451d87666';
 import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=9130e14dff74';
 import {referenceImageFile} from './h3c_reference_sources.mjs?v=0319bbed9099';
 import { pictureRefs } from './h3c_pictures.mjs?v=0bcf2cf33722';

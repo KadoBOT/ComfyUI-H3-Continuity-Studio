@@ -59,6 +59,7 @@ test('plain-language H3 mode labels render for T2VA, REF2VA, FLF2VA, and FLF2VA 
     version: 1,
     boxes: [{ id: 'a', frames: 56, seed: 1, cut: true, prompt: 'A quiet harbor.' }],
   });
+  t2va.editor.setTab('box');
   assert.equal(findAll(t2va.editor.modeEl, (n) => n.classList?.contains('h3ct-mode-label'))[0]?.textContent, 'Text to video');
   const t2vaCode = findAll(t2va.editor.modeEl, (n) => n.classList?.contains('h3ct-mode-code'))[0];
   assert.equal(t2vaCode?.textContent, 'T2VA');
@@ -69,6 +70,7 @@ test('plain-language H3 mode labels render for T2VA, REF2VA, FLF2VA, and FLF2VA 
     { version: 1, boxes: [{ id: 'a', frames: 56, seed: 1, cut: true, prompt: '@image1 walks across the pier.' }] },
     { images: [{ name: 'image1', title: 'Mara' }] },
   );
+  ref2va.editor.setTab('box');
   assert.equal(findAll(ref2va.editor.modeEl, (n) => n.classList?.contains('h3ct-mode-label'))[0]?.textContent, 'Reference-guided video');
   assert.equal(findAll(ref2va.editor.modeEl, (n) => n.classList?.contains('h3ct-mode-code'))[0]?.textContent, 'REF2VA');
 
@@ -77,6 +79,7 @@ test('plain-language H3 mode labels render for T2VA, REF2VA, FLF2VA, and FLF2VA 
     { version: 1, boxes: [{ id: 'a', frames: 56, seed: 1, cut: true, first: 'image1', prompt: 'She opens the door.' }] },
     { images: [{ name: 'image1', title: 'Opening' }] },
   );
+  flf2va.editor.setTab('box');
   assert.equal(findAll(flf2va.editor.modeEl, (n) => n.classList?.contains('h3ct-mode-label'))[0]?.textContent, 'First and last frame video');
   assert.equal(findAll(flf2va.editor.modeEl, (n) => n.classList?.contains('h3ct-mode-code'))[0]?.textContent, 'FLF2VA');
 
@@ -85,6 +88,7 @@ test('plain-language H3 mode labels render for T2VA, REF2VA, FLF2VA, and FLF2VA 
     { version: 1, boxes: [{ id: 'a', frames: 56, seed: 1, cut: true, first: 'image1', flf_refmods: true, prompt: '@image2 walks.' }] },
     { images: [{ name: 'image1', title: 'Opening' }, { name: 'image2', title: 'Mara' }] },
   );
+  flfRef.editor.setTab('box');
   assert.equal(
     findAll(flfRef.editor.modeEl, (n) => n.classList?.contains('h3ct-mode-label'))[0]?.textContent,
     'First and last frame video with cached references',
@@ -246,6 +250,7 @@ test('tabPanels.prompt renders Core Strip at the top and tabPanels.box groups Co
     version: 1,
     boxes: [{ id: 'b1', frames: 56, seed: 1, cut: true, prompt: 'A scene.', scene_map: { on: true, width: 12, height: 8, markers: [] } }],
   });
+  withMap.editor.setTab('box');
   assert.equal(withMap.editor.sceneMap.root.parentNode, withMap.editor.continuitySettingsGroup, 'SceneMapSection stays in Continuity and memory when scene map data exists');
 });
 
