@@ -41,6 +41,7 @@ def resolve_flatten_continuity(
     active,
     *,
     freeze=None,
+    retimed: bool = False,
     switch=None,
     clip_id: str | None = None,
     out_ctx_override: int | None = None,
@@ -79,6 +80,7 @@ def resolve_flatten_continuity(
         valid_ctx
         and int(trim_in or 0) == 0
         and freeze is None
+        and not retimed
         and stacks._patch_origin_frame(base_entry) == 0
         and not frame0_visual_replaced
         and not switch_breaks_video
@@ -220,6 +222,12 @@ def _apply_flattened_box_state(timeline, index: int, out_played: int) -> None:
         timeline.source_box[index] = None
     if index < len(getattr(timeline, "freeze", [])):
         timeline.freeze[index] = None
+    if index < len(getattr(timeline, "speed", [])):
+        timeline.speed[index] = rules.DEFAULT_CLIP_SPEED
+    if index < len(getattr(timeline, "reverse", [])):
+        timeline.reverse[index] = False
+    if index < len(getattr(timeline, "audio_pitch_preserve", [])):
+        timeline.audio_pitch_preserve[index] = True
     if index < len(getattr(timeline, "imported", [])):
         timeline.imported[index] = False
     if index < len(getattr(timeline, "import_name", [])):
@@ -263,6 +271,7 @@ def build_gpu_flatten_plan(folder: str, timeline, manifest: dict, index: int, *,
             trim_in,
             active,
             freeze=stacks._box_freeze(timeline, index),
+            retimed=stacks._is_retimed(timeline, index),
             switch=stacks._switch(timeline, index, None),
             clip_id=box.id,
             require_base_latents=True,
@@ -575,6 +584,7 @@ def flatten_instant_cpu(
             trim_in,
             active,
             freeze=stacks._box_freeze(timeline, index),
+            retimed=stacks._is_retimed(timeline, index),
             switch=stacks._switch(timeline, index, None),
             clip_id=box.id,
             out_ctx_override=out_ctx,

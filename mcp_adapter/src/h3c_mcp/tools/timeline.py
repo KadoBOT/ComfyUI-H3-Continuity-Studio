@@ -38,6 +38,7 @@ class TimelineOperation(BaseModel):
         'upsert_box',
         'delete_box',
         'trim_box',
+        'retime_box',
         'split_box',
         'freeze_frame',
         'add_patch',
@@ -84,6 +85,11 @@ class TimelineOperation(BaseModel):
     trim_in: int | None = None
     trim_out: int | None = None
     clear_trim_out: bool = False
+    # retime_box
+    speed: float | None = None
+    reverse: bool | None = None
+    audio_pitch_preserve: bool | None = None
+    reset_retime: bool = False
     # freeze_frame
     freeze: dict[str, Any] | None = None
     # patches
@@ -1131,6 +1137,54 @@ def apply_timeline_operations(document: dict[str, Any], operations: list[Timelin
             _cleanup_loop_flags(tl)
             _ensure_requires(tl, 'clip-edits-1')
             applied.append(f'trim_box:{item.box_id}')
+
+        elif op == 'retime_box':
+            if not item.box_id:
+                raise StudioError('retime_box requires box_id.', code='invalid_arguments')
+            _, box = _find_box(tl, item.box_id)
+            if box.get('freeze') is not None:
+                raise StudioError('retime_box is unavailable on freeze-frame clips.', code='invalid_arguments')
+            if item.reset_retime:
+                box.pop('speed', None)
+                box.pop('reverse', None)
+                box.pop('audio_pitch_preserve', None)
+            else:
+                if (
+                    item.speed is None
+                    and item.reverse is None
+                    and item.audio_pitch_preserve is None
+                ):
+                    raise StudioError(
+                        'retime_box requires at least one of speed, reverse, audio_pitch_preserve, or reset_retime=True.',
+                        code='invalid_arguments',
+                    )
+                if item.speed is not None:
+                    if type(item.speed) is bool or not math.isfinite(float(item.speed)):
+                        raise StudioError('speed must be a finite number between 0.25 and 4.0.', code='invalid_arguments')
+                    spd = float(item.speed)
+                    if spd < 0.25 or spd > 4.0:
+                        raise StudioError('speed must be between 0.25 and 4.0.', code='invalid_arguments')
+                    if spd == 1.0:
+                        box.pop('speed', None)
+                    else:
+                        box['speed'] = spd
+                if item.reverse is not None:
+                    if item.reverse:
+                        box['reverse'] = True
+                    else:
+                        box.pop('reverse', None)
+                if item.audio_pitch_preserve is not None:
+                    if item.audio_pitch_preserve is False:
+                        box['audio_pitch_preserve'] = False
+                    else:
+                        box.pop('audio_pitch_preserve', None)
+            if (
+                'speed' in box
+                or box.get('reverse') is True
+                or box.get('audio_pitch_preserve') is False
+            ):
+                _ensure_requires(tl, 'clip-edits-1')
+            applied.append(f'retime_box:{item.box_id}')
 
         elif op == 'split_box':
             if not item.box_id or not item.new_box_id or item.frame is None or item.frame <= 0:

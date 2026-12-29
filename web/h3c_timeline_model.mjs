@@ -1,13 +1,13 @@
-import * as tracks from './h3c_tracks.mjs?v=2beaad31d4e1';
-import {FEATURE as SCENE_MAP_FEATURE, normalizeSceneMap} from './h3c_scene_maps.mjs?v=76c8011cfa24';
+import * as tracks from './h3c_tracks.mjs?v=12ff6c1e738c';
+import {FEATURE as SCENE_MAP_FEATURE, normalizeSceneMap} from './h3c_scene_maps.mjs?v=8bade480d8dd';
 import {reconcileSceneAnchors} from './h3c_still_scene.mjs?v=0906bb5de9d7';
 // H3 Timeline editor model: the timeline JSON, lengths on the H3 frame grid, edits, and the rules that
 // decide how a box runs. Mirrors h3_continuity/timeline.py.
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=e208a8947e2d';
 import {imageDescriptionPrompt, imageDescriptionSource} from './h3c_image_descriptions.mjs?v=5f858b2b6a5a';
-import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=c579bc7e4b07';
+import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=e050b4c944b4';
 import {AUDIO_WINDOWS_FEATURE, THROUGH_BRIDGES_FEATURE, pruneWindows, resolveWindows, splitWindows, audioSourceLocked, sourceOrigin} from './h3c_audio_windows.mjs?v=fc9c8dd8079e';
-import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=c579bc7e4b07';
+import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=e050b4c944b4';
 import {FEATURE as STRUCTURED_PROMPTS_TOKEN, normalizePromptSpec, compilePromptSpec, canCombineMovements} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 export const FPS = 24;
 export const AUDIO_TICKS_PER_SECOND = 40;
@@ -18,6 +18,10 @@ export const GRID_BASE = 5;
 export const MAX_PATCH_FADE = 12;
 export const MAX_MASK_FEATHER_PX = 128;
 export const MAX_MASK_DILATION_PX = 128;
+export const MIN_CLIP_SPEED = 0.25;
+export const MAX_CLIP_SPEED = 4.0;
+export const DEFAULT_CLIP_SPEED = 1.0;
+export const CLIP_SPEED_PRESETS = Object.freeze([0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 4]);
 export const DEFAULT_GENERATED = 192;
 export const MAX_REF_IMAGES = 9;
 export const MAX_REF_AUDIOS = 3;
@@ -245,14 +249,56 @@ export function renderedFrames(state, index) {
   return playedFrames(box.frames, box.exact || box.imported === true, isFresh(state, index));
 }
 
-// The frames box `index` visibly plays after non-destructive trim_in/trim_out or freeze hold, mirroring timeline.visible_frames.
+export function clipSpeed(box) {
+  if (!box || box.freeze) return DEFAULT_CLIP_SPEED;
+  const raw = box.speed;
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < MIN_CLIP_SPEED || raw > MAX_CLIP_SPEED) {
+    return DEFAULT_CLIP_SPEED;
+  }
+  return raw;
+}
+
+export function clipReverse(box) {
+  if (!box || box.freeze) return false;
+  return box.reverse === true;
+}
+
+export function clipAudioPitchPreserve(box) {
+  return box?.audio_pitch_preserve !== false;
+}
+
+export function isClipRetimed(box) {
+  if (!box || box.freeze) return false;
+  return clipSpeed(box) !== DEFAULT_CLIP_SPEED || clipReverse(box);
+}
+
+export function formatRetimeBadge(box) {
+  if (!isClipRetimed(box)) return '';
+  const speed = clipSpeed(box);
+  const rev = clipReverse(box);
+  const speedStr = speed !== 1 ? `${Number(speed.toFixed(2))}×` : '';
+  if (rev && speedStr) return `↺ ${speedStr}`;
+  if (rev) return '↺ Rev';
+  return speedStr;
+}
+
+export function retimedFrames(trimmedFrames, speed = DEFAULT_CLIP_SPEED) {
+  if (trimmedFrames <= 0) return 0;
+  const rate = Number(speed);
+  if (!Number.isFinite(rate) || rate === 1) return Math.trunc(trimmedFrames);
+  return Math.max(1, Math.floor(trimmedFrames / rate + 0.5));
+}
+
+// The frames box `index` visibly plays after non-destructive trim_in/trim_out, speed retiming, or freeze hold, mirroring timeline.visible_frames.
 export function visibleFrames(state, index) {
   const box = state?.boxes?.[index];
   if (!box) return 0;
   const rendered = renderedFrames(state, index);
   const trimIn = Number.isInteger(box.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
   const trimOut = Number.isInteger(box.trim_out) ? Math.min(rendered, box.trim_out) : rendered;
-  return Math.max(0, trimOut - trimIn);
+  const trimmed = Math.max(0, trimOut - trimIn);
+  if (box.freeze) return trimmed;
+  return retimedFrames(trimmed, clipSpeed(box));
 }
 
 function hasTrimOutOrPatches(state, index) {
@@ -268,6 +314,7 @@ export function hasRenderableClipEdits(state, index) {
   if (!box) return false;
   if (box.imported === true) return true;
   if (box.freeze) return true;
+  if (isClipRetimed(box) || box.audio_pitch_preserve === false) return true;
   if (typeof box.source_take === 'string' && box.source_take.trim()) return true;
   if (typeof box.audio_source_take === 'string' && box.audio_source_take.trim()) return true;
   const rendered = renderedFrames(state, index);
@@ -471,11 +518,11 @@ export function commitClipEditsForRender(state, index, context) {
   const rendered = renderedFrames(state, index);
   const tIn = Number.isInteger(box.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
   const tOut = Number.isInteger(box.trim_out) ? Math.min(rendered, box.trim_out) : rendered;
-  const visible = Math.max(1, tOut - tIn);
+  const visible = Math.max(1, visibleFrames(state, index));
   const fresh = isFresh(state, index);
   const most = maxFrames(state);
   const wasImported = box.imported === true;
-  const wasTrimmed = tIn > 0 || tOut < rendered || Boolean(box.freeze);
+  const wasTrimmed = tIn > 0 || tOut < rendered || Boolean(box.freeze) || isClipRetimed(box);
   const following = tracks.followingIndex(state, index);
   const hasContinuingFollower = following != null && !isFresh(state, following);
 
@@ -504,6 +551,9 @@ export function commitClipEditsForRender(state, index, context) {
   delete box.audio_source_take;
   delete box.source_box;
   delete box.freeze;
+  delete box.speed;
+  delete box.reverse;
+  delete box.audio_pitch_preserve;
   delete box.imported;
   delete box.import_name;
   if (wasTrimmed || nextFrames !== rendered) rebaseAfterLengthChange(box, tIn, nextFrames, fresh);
@@ -1296,6 +1346,8 @@ function parseMarkers(raw) {
 function parseClipEdits(box) {
   const patches = parsePatches(box.patches);
   const freeze = parseFreeze(box.freeze);
+  const rawSpeed = box.speed;
+  const validSpeed = typeof rawSpeed === 'number' && Number.isFinite(rawSpeed) && rawSpeed >= MIN_CLIP_SPEED && rawSpeed <= MAX_CLIP_SPEED && rawSpeed !== DEFAULT_CLIP_SPEED;
   return {
     ...(Number.isInteger(box.trim_in) && box.trim_in > 0 ? { trim_in: box.trim_in } : {}),
     ...(Number.isInteger(box.trim_out) && box.trim_out > 0 ? { trim_out: box.trim_out } : {}),
@@ -1303,6 +1355,9 @@ function parseClipEdits(box) {
     ...(typeof box.audio_source_take === 'string' && box.audio_source_take.trim() ? { audio_source_take: box.audio_source_take } : {}),
     ...(typeof box.source_box === 'string' && box.source_box.trim() ? { source_box: box.source_box } : {}),
     ...(freeze ? { freeze } : {}),
+    ...(validSpeed ? { speed: rawSpeed } : {}),
+    ...(box.reverse === true ? { reverse: true } : {}),
+    ...(box.audio_pitch_preserve === false ? { audio_pitch_preserve: false } : {}),
     ...(patches.length ? { patches } : {}),
   };
 }
@@ -1310,6 +1365,8 @@ function parseClipEdits(box) {
 function serializeClipEdits(box) {
   const patches = serializePatches(box.patches);
   const freeze = parseFreeze(box.freeze);
+  const rawSpeed = box.speed;
+  const validSpeed = typeof rawSpeed === 'number' && Number.isFinite(rawSpeed) && rawSpeed >= MIN_CLIP_SPEED && rawSpeed <= MAX_CLIP_SPEED && rawSpeed !== DEFAULT_CLIP_SPEED;
   return {
     ...(Number.isInteger(box.trim_in) && box.trim_in > 0 ? { trim_in: box.trim_in } : {}),
     ...(Number.isInteger(box.trim_out) && box.trim_out > 0 ? { trim_out: box.trim_out } : {}),
@@ -1317,6 +1374,9 @@ function serializeClipEdits(box) {
     ...(typeof box.audio_source_take === 'string' && box.audio_source_take.trim() ? { audio_source_take: box.audio_source_take } : {}),
     ...(typeof box.source_box === 'string' && box.source_box.trim() ? { source_box: box.source_box } : {}),
     ...(freeze ? { freeze } : {}),
+    ...(validSpeed ? { speed: rawSpeed } : {}),
+    ...(box.reverse === true ? { reverse: true } : {}),
+    ...(box.audio_pitch_preserve === false ? { audio_pitch_preserve: false } : {}),
     ...(patches.length ? { patches } : {}),
   };
 }
@@ -1675,6 +1735,8 @@ export function hasClipEdits(state) {
     || (typeof box?.source_take === 'string' && box.source_take.trim().length > 0)
     || (typeof box?.audio_source_take === 'string' && box.audio_source_take.trim().length > 0)
     || box?.freeze != null
+    || isClipRetimed(box)
+    || box?.audio_pitch_preserve === false
     || (Array.isArray(box?.patches) && box.patches.length > 0));
 }
 
@@ -4172,6 +4234,12 @@ export function lengthLabel(state, index, context) {
     const suffix = visible < rendered ? ` · freeze (trimmed from ${(rendered / FPS).toFixed(2)} s)` : ' · freeze';
     return `${time} · ${visible} frame${visible === 1 ? '' : 's'}${suffix}`;
   }
+  if (isClipRetimed(box)) {
+    const time = `${(visible / FPS).toFixed(2)} s`;
+    const badge = formatRetimeBadge(box);
+    const pitchNote = clipSpeed(box) !== 1 && !clipAudioPitchPreserve(box) ? ' · varispeed' : '';
+    return `${time} · ${visible} frame${visible === 1 ? '' : 's'} · ${badge}${pitchNote} (source ${(rendered / FPS).toFixed(2)} s)`;
+  }
   if (visible < rendered) {
     const time = `${(visible / FPS).toFixed(2)} s`;
     const following = tracks.followingIndex(state, index);
@@ -4418,6 +4486,43 @@ function shiftTrackClips(state, trackId, fromStart, delta, excludeIds = new Set(
       box.start = Math.max(0, box.start + delta);
     }
   }
+}
+
+// Non-destructive constant speed & reverse (`clip-edits-1`). Ignored/disallowed on freeze clips.
+export function setClipRetime(state, index, { speed, reverse, audio_pitch_preserve, reset = false } = {}) {
+  const box = state?.boxes?.[index];
+  if (!box || box.freeze) return null;
+  if (reset) {
+    delete box.speed;
+    delete box.reverse;
+    delete box.audio_pitch_preserve;
+  } else {
+    if (speed !== undefined) {
+      const n = Number(speed);
+      if (Number.isFinite(n)) {
+        const clamped = Math.round(Math.min(MAX_CLIP_SPEED, Math.max(MIN_CLIP_SPEED, n)) * 100) / 100;
+        if (clamped === DEFAULT_CLIP_SPEED) delete box.speed;
+        else box.speed = clamped;
+      }
+    }
+    if (reverse !== undefined) {
+      if (reverse === true) box.reverse = true;
+      else delete box.reverse;
+    }
+    if (audio_pitch_preserve !== undefined) {
+      if (audio_pitch_preserve === false) box.audio_pitch_preserve = false;
+      else delete box.audio_pitch_preserve;
+    }
+  }
+  if (tracks.enabled(state)) {
+    tracks.resolveOverlaps(state, { trackId: box.track, duration: (_, i) => visibleFrames(state, i) });
+  }
+  return {
+    speed: clipSpeed(box),
+    reverse: clipReverse(box),
+    audio_pitch_preserve: clipAudioPitchPreserve(box),
+    visible_frames: visibleFrames(state, index),
+  };
 }
 
 // Non-destructive left/right trim. In `tracks` mode, left-trim advances `box.start` by Δtrim_in (B3).

@@ -1,43 +1,43 @@
 import {decorateIcon,icon,setIconLabel} from './h3c_icons.mjs?v=e91c97b6efd3';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=7372258896e8';
-import {TrackEditor} from './h3c_track_editor.mjs?v=c0c48b629a59';
+import {TrackEditor} from './h3c_track_editor.mjs?v=83a9f192455f';
 import {Pins, SwitchSection} from './h3c_switch_section.mjs?v=04e3bb4043b7';
-import {SceneMapSection} from './h3c_scene_map_panel.mjs?v=4bce5f253f32';
-import * as tracks from './h3c_tracks.mjs?v=2beaad31d4e1';
+import {SceneMapSection} from './h3c_scene_map_panel.mjs?v=0041bb2a826a';
+import * as tracks from './h3c_tracks.mjs?v=12ff6c1e738c';
 // The H3 Timeline editor: a track of boxes, the selected box and the shared prompt.
 // Plain DOM without ComfyUI imports; the host object connects it to the node.
-import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=99669dce077b';
+import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=2b255d4e4247';
 import { promptSections, promptShots, writePromptSections } from './h3c_prompt_sections.mjs?v=1f35473e5668';
-import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=94d8edf062d9';
+import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=0684f7807a2d';
 import {compilePromptSpec, normalizePromptSpec, rawToPromptSpec} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
-import * as model from './h3c_timeline_model.mjs?v=c579bc7e4b07';
-import * as videoLayers from './h3c_layers.mjs?v=c579bc7e4b07';
-import { AudioLanes } from './h3c_audio_lanes.mjs?v=949662a12ee5';
-import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides, resolveLoopTargetInfo } from './h3c_shot_preview.mjs?v=c579bc7e4b07';
-import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=34d2faee4e10';
-import {StillBatchControl} from './h3c_still_batch.mjs?v=5087294bece0';
-import { splitBox, splitTiming } from './h3c_shot_split.mjs?v=387ccbf5adaf';
+import * as model from './h3c_timeline_model.mjs?v=e050b4c944b4';
+import * as videoLayers from './h3c_layers.mjs?v=e050b4c944b4';
+import { AudioLanes } from './h3c_audio_lanes.mjs?v=fe094d714dab';
+import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides, resolveLoopTargetInfo } from './h3c_shot_preview.mjs?v=e050b4c944b4';
+import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=fba25f27965f';
+import {StillBatchControl} from './h3c_still_batch.mjs?v=10a843f55651';
+import { splitBox, splitTiming } from './h3c_shot_split.mjs?v=039cfea2777d';
 import { fillReferenceSwitches } from './h3c_reference_switches.mjs?v=f8306515bc8a';
-import { ReferenceReplacements } from './h3c_reference_replacements.mjs?v=c2c6533aebda';
+import { ReferenceReplacements } from './h3c_reference_replacements.mjs?v=edb7e104257a';
 import { fillPicturePicker, mentionedReferences, referenceChip } from './h3c_reference_pictures.mjs?v=f0a33354b276';
-import { CastPage } from './h3c_cast.mjs?v=fe2eb0f4e26d';
-import { PicturesPanel, highestSlot } from './h3c_pictures.mjs?v=d355eb606224';
+import { CastPage } from './h3c_cast.mjs?v=1bf2bdde3579';
+import { PicturesPanel, highestSlot } from './h3c_pictures.mjs?v=c55cf44012b2';
 import { CheckPanel, hasCheckIssue } from './h3c_check.mjs?v=0ce2b765017c';
-import { BridgePanel, CutTransitionPanel, bridgeLine } from './h3c_bridges.mjs?v=a3d9dfc9b531';
-import { DialoguePanel } from './h3c_dialogue.mjs?v=8c679635d48f';
+import { BridgePanel, CutTransitionPanel, bridgeLine } from './h3c_bridges.mjs?v=0727d9f9036e';
+import { DialoguePanel } from './h3c_dialogue.mjs?v=57af5dd466b0';
 import { ChainSettings } from './h3c_chain_settings.mjs?v=e72e3cb1aedd';
-import { exportedVideo, joinRegion, videoClock, videoSeconds } from './h3c_partial_video.mjs?v=eb7b336d0590';
-import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=356b597402ba';
+import { exportedVideo, joinRegion, videoClock, videoSeconds } from './h3c_partial_video.mjs?v=65cd0a218384';
+import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=d8bcc4fe05e7';
 import { drawsSame, replaceChanged, setAccessibleLabel, setText, showImages, syncChildren } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { bindSelectableGroup } from './h3c_a11y.mjs?v=86429c164546';
 import { focusSurface } from './h3c_focus.mjs?v=f52e67a0f441';
 import { attachAccessibleSlider, formatFrameTime, formatTimecode, preserveHandleFocus, syncAccessibleSlider } from './h3c_accessible_handle.mjs?v=ec4a56eec0b8';
 import { formatCastChanges } from './h3c_story_client.mjs?v=55d9da64a690';
-import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=4442a683ee0d';
+import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=9c473407cc55';
 import { openBatchRenderDialog } from './h3c_batch_render.mjs?v=ac5559011353';
-import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=032e1b53d287';
-import { TimelineIndex } from './h3c_timeline_index.mjs?v=6af825e06025';
-import { bindPointerDrag, isSnapBypass, resolveSnap, resolveSnapFrame } from './h3c_timeline_interactions.mjs?v=64e0da60bcee';
+import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=7dccf6408a35';
+import { TimelineIndex } from './h3c_timeline_index.mjs?v=1fc9f5adabe8';
+import { bindPointerDrag, isSnapBypass, resolveSnap, resolveSnapFrame } from './h3c_timeline_interactions.mjs?v=26f86960970f';
 import { markCommittedNumberInput } from './h3c_history.mjs?v=1d2e1d039419';
 import { formatTriggerWordsNotice } from './h3c_timeline_sockets.mjs?v=8f12e076c7cb';
 import {
@@ -54,7 +54,7 @@ import {
   extractClipAttributes,
   openPasteAttributesDialog,
   selectedBoxIndices,
-} from './h3c_bulk_inspector.mjs?v=7cb007f5240f';
+} from './h3c_bulk_inspector.mjs?v=c098498615b9';
 
 export { MAX_TAKES, H3_MODE_LABELS, describeH3Mode };
 
@@ -511,6 +511,14 @@ const CSS = `
 .h3ct-loop-badge { display: inline-flex; align-items: center; margin-left: 3px; padding: 0 5px; border-radius: 999px;
   background: rgba(24,52,70,.88); border: 1px solid #5292b8; color: #cdeeff; font-size: 10px; font-weight: 600; line-height: 14px; }
 .h3ct-loop-badge.warn, .h3ct-loop-badge.stale { background: #4a3216; border-color: #d9a04a; color: #f6e3bf; }
+.h3ct-retime-badge { display: inline-flex; align-items: center; margin-left: 3px; padding: 0 5px; border-radius: 999px;
+  background: rgba(54,36,78,.92); border: 1px solid #9b74e8; color: #e5d8ff; font-size: 10px; font-weight: 600; line-height: 14px; }
+.h3ct-retime-body { display: flex; flex-direction: column; gap: 6px; }
+.h3ct-retime-speed-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.h3ct-retime-speed-row select { flex: 1 1 auto; min-width: 0; }
+.h3ct-retime-speed-row input.h3ct-number { width: 72px; flex: 0 0 72px; }
+.h3ct-retime-checks { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.h3ct-retime-check { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: #cfd6e3; cursor: pointer; }
 .h3ct-loop-body { display: flex; flex-direction: column; gap: 8px; }
 .h3ct-loop-card { display: grid; grid-template-columns: 88px minmax(0, 1fr); gap: 8px; align-items: center; padding: 6px;
   border: 1px solid #343a46; border-radius: 6px; background: #14171d; }
@@ -1550,6 +1558,84 @@ export class TimelineEditor {
       model.setExact(this.state, this.selected, on, this.host.context());
       this.commit();
     }, this.framesField, this.lengthGridBadge);
+
+    this.retimeSpeedSelect = el('select', 'h3ct-select');
+    this.retimeSpeedSelect.setAttribute('aria-label', 'Clip speed preset');
+    for (const preset of model.CLIP_SPEED_PRESETS) {
+      const opt = el('option', null, `${preset}×`);
+      opt.value = String(preset);
+      this.retimeSpeedSelect.append(opt);
+    }
+    const customOpt = el('option', null, 'Custom');
+    customOpt.value = 'custom';
+    this.retimeSpeedSelect.append(customOpt);
+    this.retimeSpeedInput = el('input', 'h3ct-number');
+    this.retimeSpeedInput.type = 'number';
+    this.retimeSpeedInput.min = String(model.MIN_CLIP_SPEED);
+    this.retimeSpeedInput.max = String(model.MAX_CLIP_SPEED);
+    this.retimeSpeedInput.step = '0.05';
+    this.retimeSpeedInput.setAttribute('aria-label', 'Clip speed multiplier');
+    this.retimeSpeedInput.title = 'Constant clip speed (0.25× to 4×). Separate from preview transport shuttling.';
+    this.retimeReverseInput = el('input');
+    this.retimeReverseInput.type = 'checkbox';
+    this.retimeReverseInput.setAttribute('aria-label', 'Reverse clip playback');
+    const retimeReverseLabel = el('label', 'h3ct-retime-check');
+    retimeReverseLabel.title = 'Play this clip backward (non-destructive CPU stack rebuild)';
+    retimeReverseLabel.append(this.retimeReverseInput, el('span', null, 'Reverse'));
+    this.retimePitchInput = el('input');
+    this.retimePitchInput.type = 'checkbox';
+    this.retimePitchInput.checked = true;
+    this.retimePitchInput.setAttribute('aria-label', 'Preserve audio pitch');
+    const retimePitchLabel = el('label', 'h3ct-retime-check');
+    retimePitchLabel.title = 'Keep original audio pitch with FFmpeg atempo (uncheck for varispeed pitch shift)';
+    retimePitchLabel.append(this.retimePitchInput, el('span', null, 'Preserve pitch'));
+    const applyClipRetime = (patch) => {
+      if (this.readOnly.length) return;
+      const res = model.setClipRetime(this.state, this.selected, patch);
+      if (res) this.commit();
+    };
+    this.retimeSpeedSelect.addEventListener('change', () => {
+      if (this.retimeSpeedSelect.value === 'custom') {
+        this.retimeSpeedInput.focus?.();
+        return;
+      }
+      applyClipRetime({ speed: Number(this.retimeSpeedSelect.value) });
+    });
+    this.retimeSpeedInput.addEventListener('change', () => {
+      const val = Number(this.retimeSpeedInput.value);
+      if (!Number.isFinite(val)) return;
+      applyClipRetime({ speed: val });
+    });
+    this.retimeReverseInput.addEventListener('change', () => {
+      applyClipRetime({ reverse: this.retimeReverseInput.checked });
+    });
+    this.retimePitchInput.addEventListener('change', () => {
+      applyClipRetime({ audio_pitch_preserve: this.retimePitchInput.checked });
+    });
+    const retimeSpeedRow = el('div', 'h3ct-retime-speed-row');
+    retimeSpeedRow.append(this.retimeSpeedSelect, this.retimeSpeedInput);
+    const retimeChecksRow = el('div', 'h3ct-retime-checks');
+    retimeChecksRow.append(retimeReverseLabel, retimePitchLabel);
+    const retimeBody = el('div', 'h3ct-retime-body');
+    retimeBody.append(field('Speed', retimeSpeedRow), retimeChecksRow);
+    this._retimeOptIn = new Set();
+    this.retimeSettings = section('Speed & reverse', (on) => {
+      const box = this.box();
+      if (!box) return;
+      if (!on) {
+        this._retimeOptIn.delete(box.id);
+        applyClipRetime({ reset: true });
+      } else {
+        this._retimeOptIn.add(box.id);
+        this.retimeSettings.set(true, {
+          disabled: false,
+          state: model.isClipRetimed(box) ? model.formatRetimeBadge(box) : '1×',
+        });
+        this.retimeSpeedSelect.focus?.();
+      }
+    }, retimeBody);
+    this.retimeSettings.root.dataset.retimeSection = '1';
+    this.retimeSettings.titleEl.title = 'Non-destructive constant speed (0.25×–4×) and reverse on CPU without re-running H3.';
     this.seedSettings = section('Fixed seed', (on) => {
       if (on) { delete this.box().seed_mode; this.video().seed = 42; }
       else this.box().seed_mode = 'randomize';
@@ -1692,6 +1778,7 @@ export class TimelineEditor {
     this.coreStrip.append(
       this.joinSettings.root,
       this.lengthSettings.root,
+      this.retimeSettings.root,
       this.seedSettings.root,
     );
     this.coreSettingsGroup = this.coreStrip;
@@ -3758,6 +3845,9 @@ export class TimelineEditor {
     if (box.freeze) {
       return { mode: 'gpu', reason: FLATTEN_COPY.freezeFrame, needs_audio_vae: true };
     }
+    if (model.isClipRetimed(box)) {
+      return { mode: 'gpu', reason: 'Retimed or reversed clips need a full flatten render.', needs_audio_vae: true };
+    }
     const rendered = model.renderedFrames(this.state, index);
     const ctx = model.isFresh(this.state, index) ? 0 : (this.host.context?.() ?? 39);
     const savedTotalL = ctx + rendered + model.droppedFrames(this.state, index);
@@ -3858,6 +3948,9 @@ export class TimelineEditor {
     delete box.source_take;
     delete box.source_box;
     delete box.freeze;
+    delete box.speed;
+    delete box.reverse;
+    delete box.audio_pitch_preserve;
     delete box.layers;
     delete box.switch;
     if (Number.isInteger(frames) && frames > 0) {
@@ -6279,6 +6372,19 @@ export class TimelineEditor {
             : `Loop to start: closes seamlessly into ${loopInfo?.sourceLabel ?? 'Clip 1 frame 0'}`;
         label.append(badge);
       }
+      const retimeBadgeText = model.formatRetimeBadge(box);
+      if (retimeBadgeText) {
+        const retimeBadge = el('span', 'h3ct-retime-badge', retimeBadgeText);
+        const spd = model.clipSpeed(box);
+        const rev = model.clipReverse(box);
+        const pitch = model.clipAudioPitchPreserve(box);
+        retimeBadge.title = [
+          spd !== 1 ? `Speed ${Number(spd.toFixed(2))}×` : '',
+          rev ? 'Reversed' : '',
+          spd !== 1 ? (pitch ? 'Pitch preserved' : 'Varispeed pitch') : '',
+        ].filter(Boolean).join(' · ');
+        label.append(retimeBadge);
+      }
       item.append(label);
       if (isMissing && !this.readOnly.length && typeof this.host.importVideo === 'function') {
         const relink = button('Relink video', 'Upload a replacement video for this missing imported clip', () => {
@@ -7877,6 +7983,30 @@ export class TimelineEditor {
       : '';
     this.framesInput.value = String(visibleLen);
     this.framesInput.dataset.h3cCommittedValue = this.framesInput.value;
+    const isFreezeBox = Boolean(box.freeze);
+    const curSpeed = model.clipSpeed(box);
+    const curReverse = model.clipReverse(box);
+    const curPitch = model.clipAudioPitchPreserve(box);
+    const retimed = model.isClipRetimed(box);
+    const retimeDisabled = locked || isFreezeBox;
+    const matchedPreset = model.CLIP_SPEED_PRESETS.find((p) => Math.abs(p - curSpeed) < 1e-6);
+    this.retimeSpeedSelect.value = matchedPreset !== undefined ? String(matchedPreset) : 'custom';
+    this.retimeSpeedSelect.disabled = retimeDisabled;
+    this.retimeSpeedInput.value = String(Number(curSpeed.toFixed(2)));
+    this.retimeSpeedInput.disabled = retimeDisabled;
+    this.retimeReverseInput.checked = curReverse;
+    this.retimeReverseInput.disabled = retimeDisabled;
+    this.retimePitchInput.checked = curPitch;
+    this.retimePitchInput.disabled = retimeDisabled;
+    const retimeOpen = !isFreezeBox && (retimed || this._retimeOptIn?.has(box.id));
+    this.retimeSettings.set(retimeOpen, {
+      disabled: retimeDisabled,
+      state: isFreezeBox
+        ? 'Unavailable on freeze clips'
+        : retimed
+          ? `${model.formatRetimeBadge(box)}${curSpeed !== 1 && !curPitch ? ' · varispeed' : ''}`
+          : '1×',
+    });
     this.seedInput.setCustomValidity('');
     this.seedInput.value = video.seed ?? '';
     this.seedInput.disabled = locked;

@@ -220,6 +220,47 @@ class TimelineEditTest(unittest.TestCase):
             )
         self.assertEqual(ctx_fade.exception.code, 'invalid_arguments')
 
+    def test_retime_box_manages_clip_edits_and_validates(self):
+        # Set speed, reverse, and audio_pitch_preserve
+        res = self.tools.h3_timeline_edit(
+            self.target, {'project': 1, 'snapshot': 1},
+            [TimelineOperation(op='retime_box', box_id='b1', speed=0.5, reverse=True, audio_pitch_preserve=False)],
+        )
+        saved = json.loads(res['document_json'])['timeline']
+        self.assertIn('clip-edits-1', saved['requires'])
+        self.assertEqual(saved['boxes'][0]['speed'], 0.5)
+        self.assertIs(saved['boxes'][0]['reverse'], True)
+        self.assertIs(saved['boxes'][0]['audio_pitch_preserve'], False)
+        self.assertEqual(res['applied_operations'], ['retime_box:b1'])
+
+        # Resetting omits default fields
+        self.doc['timeline'] = saved
+        reset = self.tools.h3_timeline_edit(
+            self.target, {'project': 2, 'snapshot': 1},
+            [TimelineOperation(op='retime_box', box_id='b1', reset_retime=True)],
+        )
+        saved_reset = json.loads(reset['document_json'])['timeline']
+        self.assertNotIn('speed', saved_reset['boxes'][0])
+        self.assertNotIn('reverse', saved_reset['boxes'][0])
+        self.assertNotIn('audio_pitch_preserve', saved_reset['boxes'][0])
+
+        # Reject out-of-range speed and freeze clips
+        self.doc['timeline'] = saved_reset
+        with self.assertRaises(StudioError) as err_spd:
+            self.tools.h3_timeline_edit(
+                self.target, {'project': 3, 'snapshot': 1},
+                [TimelineOperation(op='retime_box', box_id='b1', speed=5.0)],
+            )
+        self.assertEqual(err_spd.exception.code, 'invalid_arguments')
+
+        self.doc['timeline']['boxes'][0]['freeze'] = {'source_take': '2026-01-01T00:00:00', 'source_frame': 0, 'frames': 24}
+        with self.assertRaises(StudioError) as err_frz:
+            self.tools.h3_timeline_edit(
+                self.target, {'project': 3, 'snapshot': 1},
+                [TimelineOperation(op='retime_box', box_id='b1', speed=0.5)],
+            )
+        self.assertEqual(err_frz.exception.code, 'invalid_arguments')
+
     def test_set_loop_and_structural_invariants_linear(self):
         # Single-clip timeline: set_loop defaults to last clip (b1) and omits requires flag.
         res1 = self.tools.h3_timeline_edit(

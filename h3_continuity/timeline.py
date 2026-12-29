@@ -67,6 +67,9 @@ CLIP_LORAS_FEATURE = "clip-loras-1"
 AUDIO_MIX_FEATURE = "audio-mix-1"
 AUDIO_GAIN_MIN_DB = -60.0
 AUDIO_GAIN_MAX_DB = 24.0
+MIN_CLIP_SPEED = 0.25
+MAX_CLIP_SPEED = 4.0
+DEFAULT_CLIP_SPEED = 1.0
 # Reader features a Timeline can name in "requires"; an editor writes them when the file depends on them.
 REQUIRES = ("dialogue-cues-1", "replacement-bridges-1", audio_windows.FEATURE, audio_windows.THROUGH,
             layers.FEATURE, tracks.FEATURE, scene_maps.FEATURE, CLIP_EDITS_FEATURE, IMPORTED_VIDEOS_FEATURE,
@@ -193,6 +196,9 @@ class Timeline:
     audio_source_take: list = field(default_factory=list)
     source_box: list = field(default_factory=list)
     freeze: list = field(default_factory=list)
+    speed: list = field(default_factory=list)
+    reverse: list = field(default_factory=list)
+    audio_pitch_preserve: list = field(default_factory=list)
     patches: list = field(default_factory=list)
     markers: list = field(default_factory=list)
     # Imported video clips (`imported-videos-1`): parallel to boxes, excluded from Box so metadata never alters layout_key.
@@ -364,6 +370,9 @@ def parse(text):
     parsed.audio_source_take = [_optional_nonempty_str(raw, "audio_source_take", n) for n, raw in enumerate(boxes, 1)]
     parsed.source_box = [_optional_nonempty_str(raw, "source_box", n) for n, raw in enumerate(boxes, 1)]
     parsed.freeze = [_freeze(raw, n) for n, raw in enumerate(boxes, 1)]
+    parsed.speed = [_speed(raw, n) for n, raw in enumerate(boxes, 1)]
+    parsed.reverse = [_reverse(raw, n) for n, raw in enumerate(boxes, 1)]
+    parsed.audio_pitch_preserve = [_audio_pitch_preserve(raw, n) for n, raw in enumerate(boxes, 1)]
     parsed.markers = _markers(data.get("markers"))
     tracks.validate(parsed, data, lambda box, index: visible_frames(parsed, index))
     parsed.patches = []
@@ -1296,6 +1305,36 @@ def _freeze(raw, n):
     return {"source_take": source_take, "source_frame": source_frame, "frames": frames}
 
 
+def _speed(raw, n):
+    value = raw.get("speed")
+    if value is None:
+        return DEFAULT_CLIP_SPEED
+    if type(value) is bool or not isinstance(value, (int, float)):
+        raise _error(f"box {n} speed must be a number between {MIN_CLIP_SPEED} and {MAX_CLIP_SPEED}")
+    speed = float(value)
+    if not math.isfinite(speed) or speed < MIN_CLIP_SPEED or speed > MAX_CLIP_SPEED:
+        raise _error(f"box {n} speed ({value}) must be between {MIN_CLIP_SPEED} and {MAX_CLIP_SPEED}")
+    return speed
+
+
+def _reverse(raw, n):
+    value = raw.get("reverse")
+    if value is None:
+        return False
+    if type(value) is not bool:
+        raise _error(f"box {n} reverse must be true or false")
+    return value
+
+
+def _audio_pitch_preserve(raw, n):
+    value = raw.get("audio_pitch_preserve")
+    if value is None:
+        return True
+    if type(value) is not bool:
+        raise _error(f"box {n} audio_pitch_preserve must be true or false")
+    return value
+
+
 def _markers(raw):
     if raw is None:
         return []
@@ -1911,15 +1950,56 @@ def played_frames(timeline, index):
             else snap_frames(box.frames, is_fresh(timeline, index)))
 
 
+def clip_speed(timeline, index):
+    """Effective constant playback speed for box `index` (1.0 for freeze clips or unset)."""
+    freeze = timeline.freeze[index] if index < len(getattr(timeline, "freeze", ())) else None
+    if isinstance(freeze, dict):
+        return DEFAULT_CLIP_SPEED
+    speeds = getattr(timeline, "speed", ())
+    if index < len(speeds) and speeds[index] is not None:
+        return float(speeds[index])
+    return DEFAULT_CLIP_SPEED
+
+
+def clip_reverse(timeline, index):
+    """Effective reverse flag for box `index` (False for freeze clips or unset)."""
+    freeze = timeline.freeze[index] if index < len(getattr(timeline, "freeze", ())) else None
+    if isinstance(freeze, dict):
+        return False
+    reverses = getattr(timeline, "reverse", ())
+    return bool(reverses[index]) if index < len(reverses) else False
+
+
+def clip_audio_pitch_preserve(timeline, index):
+    """Whether box `index` preserves audio pitch when retimed (default True)."""
+    flags = getattr(timeline, "audio_pitch_preserve", ())
+    if index < len(flags) and flags[index] is not None:
+        return bool(flags[index])
+    return True
+
+
+def retimed_frames(trimmed_frames, speed):
+    """Output frame count for `trimmed_frames` played at constant `speed` (half-up rounding matching JS Math.floor(x + 0.5))."""
+    if trimmed_frames <= 0:
+        return 0
+    rate = float(speed)
+    if rate == 1.0:
+        return int(trimmed_frames)
+    return max(1, math.floor(trimmed_frames / rate + 0.5))
+
+
 def visible_frames(timeline, index):
-    """The frames box `index` visibly plays after non-destructive trim_in/trim_out (or freeze hold)."""
+    """The frames box `index` visibly plays after non-destructive trim_in/trim_out, speed retiming, or freeze hold."""
     freeze = timeline.freeze[index] if index < len(timeline.freeze) else None
     rendered = (freeze["frames"] if isinstance(freeze, dict) and type(freeze.get("frames")) is int
                 else played_frames(timeline, index))
     trim_in = timeline.trim_in[index] if index < len(timeline.trim_in) else 0
     trim_out = timeline.trim_out[index] if index < len(timeline.trim_out) else None
     end = rendered if trim_out is None else min(rendered, trim_out)
-    return max(0, end - trim_in)
+    trimmed = max(0, end - trim_in)
+    if isinstance(freeze, dict):
+        return trimmed
+    return retimed_frames(trimmed, clip_speed(timeline, index))
 
 
 def _has_trim_out_or_patches(timeline, index):
