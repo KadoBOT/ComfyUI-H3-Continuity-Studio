@@ -241,6 +241,43 @@ def weight_fingerprint(filename, folders=WEIGHT_FOLDERS):
     return weight_fingerprint_for_path(path)
 
 
+def bundled_weight_fingerprint(
+    tag: str,
+    path_or_fn,
+    filename_or_fn,
+    strength=0.0,
+    *,
+    enabled=True,
+):
+    """Return a deterministic off-sentinel when inactive, stamp the bundled weight when active/linked, or NaN on invalid input."""
+    from . import continuity_resolution
+
+    def _compute():
+        if enabled is not None and not continuity_resolution.is_link(enabled):
+            if not isinstance(enabled, bool):
+                raise TypeError("enabled must be a boolean")
+            if not enabled:
+                return (tag, "off")
+        if strength is None or continuity_resolution.is_link(strength):
+            resolved_path = path_or_fn() if callable(path_or_fn) else path_or_fn
+            resolved_name = filename_or_fn() if callable(filename_or_fn) else filename_or_fn
+            fp = weight_fingerprint_for_path(resolved_path)
+            return (tag, resolved_name, fp)
+        if isinstance(strength, bool):
+            raise TypeError("strength must be a number")
+        val = float(strength)
+        if not math.isfinite(val):
+            return float("nan")
+        if val <= 0.0:
+            return (tag, "off")
+        resolved_path = path_or_fn() if callable(path_or_fn) else path_or_fn
+        resolved_name = filename_or_fn() if callable(filename_or_fn) else filename_or_fn
+        fp = weight_fingerprint_for_path(resolved_path)
+        return (tag, resolved_name, fp)
+
+    return validation.safe_fingerprint(_compute)
+
+
 def _combine_lora_fingerprints(lora_items, single_value=False):
     fps = []
     seen = set()

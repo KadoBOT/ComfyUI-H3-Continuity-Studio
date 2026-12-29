@@ -22,6 +22,8 @@ from . import timing
 
 WEIGHTS_DIR = Path(__file__).resolve().parent / "weights"
 SEAM_LORA_FILENAME = "h3_seam_continuity_lora_v1.safetensors"
+SEAM_ADAPTER_FILENAME = "h3_seam_transition_adapter_v1.safetensors"
+VAE_CALIBRATOR_FILENAME = "h3_vae_roundtrip_calibrator_v1.safetensors"
 
 # Explicit per-node input classification for schema-drift guardrails.
 # Every input declared in `define_schema` for these continuity nodes MUST be listed here.
@@ -199,6 +201,34 @@ def seam_lora_path() -> Path:
     if lc is not None and hasattr(lc, "WEIGHTS_DIR") and hasattr(lc, "SEAM_LORA_FILENAME"):
         return Path(lc.WEIGHTS_DIR) / str(lc.SEAM_LORA_FILENAME)
     return WEIGHTS_DIR / SEAM_LORA_FILENAME
+
+
+def seam_adapter_filename() -> str:
+    lc = sys.modules.get("h3_continuity.learned_continuity")
+    if lc is not None and hasattr(lc, "SEAM_ADAPTER_FILENAME"):
+        return str(lc.SEAM_ADAPTER_FILENAME)
+    return SEAM_ADAPTER_FILENAME
+
+
+def seam_adapter_path() -> Path:
+    lc = sys.modules.get("h3_continuity.learned_continuity")
+    if lc is not None and hasattr(lc, "WEIGHTS_DIR") and hasattr(lc, "SEAM_ADAPTER_FILENAME"):
+        return Path(lc.WEIGHTS_DIR) / str(lc.SEAM_ADAPTER_FILENAME)
+    return WEIGHTS_DIR / SEAM_ADAPTER_FILENAME
+
+
+def vae_calibrator_filename() -> str:
+    lc = sys.modules.get("h3_continuity.learned_continuity")
+    if lc is not None and hasattr(lc, "VAE_CALIBRATOR_FILENAME"):
+        return str(lc.VAE_CALIBRATOR_FILENAME)
+    return VAE_CALIBRATOR_FILENAME
+
+
+def vae_calibrator_path() -> Path:
+    lc = sys.modules.get("h3_continuity.learned_continuity")
+    if lc is not None and hasattr(lc, "WEIGHTS_DIR") and hasattr(lc, "VAE_CALIBRATOR_FILENAME"):
+        return Path(lc.WEIGHTS_DIR) / str(lc.VAE_CALIBRATOR_FILENAME)
+    return WEIGHTS_DIR / VAE_CALIBRATOR_FILENAME
 
 
 def active_model_input(inputs: dict[str, Any], continues: bool) -> str:

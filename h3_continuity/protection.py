@@ -10,7 +10,7 @@ from typing import NamedTuple
 import torch
 import torch.nn.functional as F
 
-from . import latents, store, timeline, timing, validation
+from . import continuity_resolution, disk_cache, latents, store, timeline, timing, validation
 
 METHOD = 'h3c-continuity-protection-v1'
 WHO = 'H3 Continuity Protection'
@@ -2475,6 +2475,16 @@ class H3C_ContinuityProtection(io.ComfyNode):
             else:
                 checks.append(validation.validate_callable(parse_blocks, attention_blocks))
         return validation.first_error(*checks)
+
+    @classmethod
+    def fingerprint_inputs(cls, enabled=True, seam_adapter_strength=0.0, **kwargs):
+        return disk_cache.bundled_weight_fingerprint(
+            "seam_adapter",
+            continuity_resolution.seam_adapter_path,
+            continuity_resolution.seam_adapter_filename,
+            seam_adapter_strength,
+            enabled=enabled,
+        )
 
     @classmethod
     def execute(cls, model, latent, segment, enabled=True, strength=DEFAULT_STRENGTH, mode='full',
