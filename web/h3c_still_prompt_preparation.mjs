@@ -1,6 +1,7 @@
 import {decorateIcon,setIconLabel} from './h3c_icons.mjs?v=e91c97b6efd3';
 // One explicit batch owns the editable prompts; previews and render jobs do not invalidate its source.
 import {replaceChanged,setText} from './h3c_dom.mjs?v=59dbfd6fe908';
+import {hasStillData,hasStillImageCapability} from './h3c_timeline_sockets.mjs?v=710043208cf0';
 const canonical = target => target?.kind==='shot'&&target.shot===1?{kind:'first'}:target;
 const sameTarget = (a,b) => {a=canonical(a);b=canonical(b);return a?.kind===b?.kind&&a?.shot===b?.shot;};
 const copy = value => structuredClone(value);
@@ -127,9 +128,11 @@ export class StillPromptPreparation {
       this.context=context;this.busy=null;this.cancelling=null;this.instructionsLoading=null;this.instructionsLoaded=false;this.invalidate();
       this.instructionsEl.value=this.editor.state.still_prompt_preparation?.instructions??'';
     }
-    this.root.hidden=!this.host.prepareStillPrompts;this.instructionsRoot.hidden=this.root.hidden;
     const saved=this.editor.state.still_prompt_preparation;
     const knownJob=this.host.stillPromptJob?.();
+    const stillCapable=hasStillImageCapability(this.host)||Boolean(this.busy||knownJob)||hasStillData(this.editor?.state);
+    this.root.hidden=!(typeof this.host.prepareStillPrompts==='function'&&stillCapable);
+    this.instructionsRoot.hidden=this.root.hidden;
     this.cancelButton.hidden=!this.busy&&!knownJob;
     this.cancelButton.disabled=!!this.cancelling||!this.host.cancelStillPrompts;
     this.useAllButton.hidden=!manualPrompts(this.editor.state).some(row=>row.prompts.some(item=>preparedStillPrompt(this.editor.state,row.box,item.target)));
@@ -153,7 +156,7 @@ export class StillPromptPreparation {
       }
     }
     replaceChanged(this.componentBody,body);
-    this.loadInstructions();
+    if(!this.root.hidden)this.loadInstructions();
   }
   async prepare() {
     if(this.busy||this.cancelling||this.instructionsLoading)return false;

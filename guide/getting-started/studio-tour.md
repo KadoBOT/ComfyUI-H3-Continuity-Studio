@@ -13,21 +13,22 @@ Press **Open Studio** on the Timeline node. The Studio fills the window in a cla
 | *Project name, story switcher and status* | The sequence name, quick switcher for saved projects in `h3c_projects/`, clip count, length, render state, and active seam warning count. |
 | **Saved · Checkpoints ▾** | Shows debounced autosave status and opens the lightweight JSON [Checkpoints](../output/full-video-and-projects.md#checkpoints-and-autosave) controls. |
 | **Undo / Redo / History** | Step backward or forward through Timeline edits, or jump directly to any retained session state. |
-| **AI Story / Write Story** | Quick-jump button in the Studio toolbar (and starter CTA in empty or single-blank-clip projects) that opens the **Story** tab to generate a full timed story and Cast with AI. |
+| **AI Story / Write Story** | Quick-jump button in the Studio toolbar (and starter CTA in empty or single-blank-clip projects) that opens the **Story** tab to generate a full timed story and Cast with AI. Shown automatically when a text AI socket or External AI API is configured, or when saved Story data exists. |
+| **+ Tools** | Compact header menu that holds optional workspace views (**Story**, **Cast**, **References**) while their sockets are unwired and empty. Each view promotes automatically into the main tab bar as soon as its socket connects or saved data appears, and **+ Tools** hides once all three are promoted. |
 | **New project / Project settings / Download** | Start a fresh project, open Project Settings (shared prompt, [long continuing chain settings](../continuity/long-chains.md#in-the-studio), project export/import/duplicate, checkpoints, and still prompt conversion instructions), or download the full video. |
 
 Conditional banners appear directly beneath the header only when active: a **Read-only** notice for Timelines requiring a newer version, a non-blocking **Saved draft differs from workflow** conflict banner (`Keep saved draft` / `Load from workflow`), a live **external update sync** notice, reversible **seam warnings** when a clip edit affects a following continuation, and an **Activity** strip while rendering or running Story tasks.
 
 ## Left: Slots sidebar
 
-Lists connected and uploaded [Pictures](../build/references.md), audio references, video references, and reusable **Cached references** wired into the Timeline's graph slots so you can toggle, inspect, describe, or mention them (`@imageN`, `@audioN`, `@videoN`) while editing clips or patches, with a **Manage References** shortcut to open the full **References** workspace.
+Lists connected and uploaded [Pictures](../build/references.md), audio references, video references, and reusable **Cached references** wired into the Timeline's graph slots so you can toggle, inspect, describe, or mention them (`@imageN`, `@audioN`, `@videoN`) while editing clips or patches, with a **Manage References** shortcut to open the full **References** workspace. On desktop starter workflows with zero connected references, the sidebar starts collapsed (with the top-bar **Slots** toggle ready whenever you want to open it, plus an inline **Reveal references socket** button in the empty state) and opens automatically as soon as references connect unless you explicitly toggled it.
 
 !!! note "Cached references (RefMods)"
     **Cached references** (RefMods) are references stored as encoded H3 conditioning instead of pixels. The **References** view lists them and needs the companion **ComfyUI-MiniMaxH3Mod** node pack (its numbered RefMod encoder); without it the view says to install it. They share the Timeline's reference slots, and a Timeline picture cannot take a cached reference's slot. This guide does not cover cached references in depth.
 
 ## Centre: Viewer, Story, Cast, and References
 
-Four top tabs switch the centre workspace while the Timeline dock and its transport bar remain visible along the bottom:
+Top tabs switch the centre workspace while the Timeline dock and its transport bar remain visible along the bottom. **Viewer** is always visible; **Story**, **Cast**, and **References** start tucked inside the compact **+ Tools** popover on unwired starter workflows and promote automatically to the main tab bar when their sockets connect (or External AI is configured for **Story**) or when saved data is present:
 
 | View | Use it to |
 | --- | --- |
@@ -48,7 +49,7 @@ When inspecting a **Clip**, four tabs organize its controls:
 | Tab | Contents |
 | --- | --- |
 | **Prompt** | Compact editable **Story Beat**, Sections or raw-text [clip prompt](../build/prompts.md), **Revise clip with AI** (with **Allow AI to create/update Cast**), shared reference chips, and **Takes (1–6)** + **Render clip N** in the clip header (plus **Play join** on continuing/cut joins). |
-| **Shots** | First, Last, and timed-shot [frame guides](../build/frame-guides.md), plus **Scene maps** ([Scene maps](../build/scene-maps.md)) and shot splitting. |
+| **Shots / Still shots** | First, Last, and timed-shot [frame guides](../build/frame-guides.md), plus **Scene maps** ([Scene maps](../build/scene-maps.md)) and shot splitting. Hidden alongside the Stills toolbar controls when `still_image` is unwired and no stills exist, and promotes automatically when `still_image` connects, a still job is running, still data exists, or you jump directly into a frame guide (for example from Loop to start or the Expanded Composer). |
 | **Takes** | Saved [takes](../continuity/takes.md) with ratings, tags, **Add to Comp** (`kind: "take"`), take switching, delete protection, and the [continuity check](../continuity/check.md). |
 | **Settings** | Length, **Exact length**, Seed, Join with previous clip, **Bridge** controls (**Insert bridge** + **AI Draft Bridge**), [Visual memory](../continuity/visual-memory.md), **+ Video** layers, and **First & Last Frame + Cached References**. |
 

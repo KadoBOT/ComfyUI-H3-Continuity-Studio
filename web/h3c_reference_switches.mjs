@@ -59,7 +59,7 @@ const CSS = `
 }
 `;
 
-export function fillReferenceSwitches(root, refs, disabled, changed, {replace, restore, preview: showPreview, clearDescriptions, replacementProblem} = {}) {
+export function fillReferenceSwitches(root, refs, disabled, changed, {replace, restore, preview: showPreview, clearDescriptions, replacementProblem, revealReferences} = {}) {
   const element = (tag, text) => { const node = document.createElement(tag); if (text) node.textContent = text; return node; };
   ensureThemeStyle();
   if (!document.getElementById?.('h3cr-style')) {
@@ -75,7 +75,20 @@ export function fillReferenceSwitches(root, refs, disabled, changed, {replace, r
   }
   if (!unique.length) {
     const hint = element('p', 'Connect references to the linked Timeline to enable or disable them here.');
-    hint.className = 'h3cr-hint'; root.append(hint); return;
+    hint.className = 'h3cr-hint';
+    root.append(hint);
+    if (typeof revealReferences === 'function') {
+      const actions = element('div');
+      actions.className = 'h3cr-actions';
+      const revealBtn = element('button', 'Reveal references socket');
+      revealBtn.type = 'button';
+      revealBtn.className = 'h3ct-button h3cr-reveal-socket';
+      revealBtn.title = 'Close Studio, expose the hidden images socket on H3C_Timeline, and center the canvas on it';
+      revealBtn.addEventListener('click', () => revealReferences());
+      actions.append(revealBtn);
+      root.append(actions);
+    }
+    return;
   }
   const groups = {};
   for (const name of ['enabled', 'disabled']) {

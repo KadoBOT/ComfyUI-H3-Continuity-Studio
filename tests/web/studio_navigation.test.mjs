@@ -404,7 +404,9 @@ test('Inspector and References sidebars are toggleable at desktop/tablet with di
   studio.inspect({kind: 'audio', slot: 'audio1'});
   assert.equal(studio.inspectorVisible, true);
 
-  // References close button hides references
+  // References starts collapsed when zero references are connected; toggle opens it and close button hides it
+  assert.equal(studio.referencesVisible, false);
+  studio.libraryToggle.click();
   assert.equal(studio.referencesVisible, true);
   studio.libraryCloseBtn.click();
   assert.equal(studio.referencesVisible, false);

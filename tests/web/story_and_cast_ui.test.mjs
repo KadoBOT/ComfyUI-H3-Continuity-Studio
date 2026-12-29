@@ -345,9 +345,13 @@ test('Blank Studio starter CTA and empty Inspector default to core clip writing 
     assert.ok(card.textContent.includes('continue'), 'stage template card shows continuing join metadata');
   }
 
-  // Top Story & Cast workspace tabs remain visible for explicit opt-in
-  assert.equal(studio.pageButtons.story.hidden, false);
-  assert.equal(studio.pageButtons.cast.hidden, false);
+  // Unwired Story & Cast workspace tabs move into the compact + Tools menu until wired or populated
+  assert.equal(studio.pageButtons.story.hidden, true);
+  assert.equal(studio.pageButtons.cast.hidden, true);
+  assert.equal(studio.toolsMenuWrap.hidden, false);
+  assert.equal(studio.toolsMenuItems.story.hidden, false);
+  assert.equal(studio.toolsMenuItems.cast.hidden, false);
+  assert.equal(studio.storyQuickButton.hidden, true);
 
   // Empty Inspector on desktop is calm guidance only (no duplicate starter template buttons, + Add Clip 1 hidden on desktop)
   assert.equal(studio.emptyInspector.hidden, false, 'emptyInspector is visible on 0-clip timeline');
