@@ -1957,6 +1957,200 @@ class DatasetExportTest(unittest.TestCase):
         # Clean up simulated locked pin dir.
         shutil.rmtree(pin_dir, ignore_errors=True)
 
+    def test_folder_corpus_skips_unrendered_projects_while_explicit_ids_stay_strict(self):
+        """Folder export skips draft/unrendered projects and reports skipped_projects; explicit project_ids fails fast."""
+        _seq_a_dir, _meta_a, tl_a = self._build_extra_sequence("alpha_seq")
+        datasets_dir = os.path.join(self.tmp.name, "h3_datasets")
+
+        projects_by_id = {
+            "proj_a": {"id": "proj_a", "title": "Alpha Rendered", "sequence": "alpha_seq", "revision": 1, "timeline": tl_a},
+            "proj_draft_no_seq": {"id": "proj_draft_no_seq", "title": "Draft Idea", "sequence": "", "revision": 1, "timeline": {}},
+            "proj_missing_dir": {"id": "proj_missing_dir", "title": "Imported Plan", "sequence": "never_rendered_seq", "revision": 1, "timeline": {}},
+        }
+
+        fake_project_store = types.SimpleNamespace(
+            LOCK=contextlib.nullcontext(),
+            _validate_id=lambda pid, label="project_id": pid,
+            load_current=lambda pid: projects_by_id.get(pid),
+        )
+        fake_nodes = types.SimpleNamespace(
+            sequences_root=lambda: os.path.join(self.tmp.name, "h3_sequences"),
+            sequence_read_lock=lambda folder: contextlib.nullcontext(),
+        )
+        fake_store = types.SimpleNamespace(
+            sequence_dir=lambda root, name: os.path.join(root, name),
+        )
+        fake_folder_paths = types.SimpleNamespace(
+            get_output_directory=lambda: self.tmp.name,
+        )
+
+        folder_listings = {
+            "General": [{"id": "proj_a"}, {"id": "proj_draft_no_seq"}, {"id": "proj_missing_dir"}],
+            "DraftsOnly": [{"id": "proj_draft_no_seq"}, {"id": "proj_missing_dir"}],
+        }
+        fake_library_service = types.SimpleNamespace(
+            list_projects=lambda **kwargs: {"projects": folder_listings.get(kwargs.get("folder"), [])},
+        )
+
+        with mock.patch.dict(
+            sys.modules,
+            {
+                "folder_paths": fake_folder_paths,
+                "h3_continuity.project_store": fake_project_store,
+                "h3_continuity.nodes": fake_nodes,
+                "h3_continuity.store": fake_store,
+                "h3_continuity.library_service": fake_library_service,
+            },
+        ):
+            res = dataset_export.export_corpus_dataset(
+                folder="General",
+                output_dir="general_corpus",
+                min_rating=4,
+            )
+            self.assertTrue(res["ok"])
+            self.assertFalse(res["dry_run"])
+            self.assertEqual(res["sample_count"], 2)
+            self.assertEqual(res["project_ids"], ["proj_a"])
+            self.assertEqual(len(res["skipped_projects"]), 2)
+            skipped_by_id = {p["id"]: p for p in res["skipped_projects"]}
+            self.assertEqual(skipped_by_id["proj_draft_no_seq"]["reason"], "no_sequence")
+            self.assertEqual(skipped_by_id["proj_missing_dir"]["reason"], "missing_sequence_folder")
+            self.assertEqual(skipped_by_id["proj_missing_dir"]["sequence"], "never_rendered_seq")
+
+            with open(os.path.join(datasets_dir, "general_corpus", "dataset.json"), encoding="utf-8") as handle:
+                meta = json.load(handle)
+            self.assertEqual(len(meta["skipped_projects"]), 2)
+
+            # Folder with zero exportable projects raises ValueError
+            with self.assertRaises(ValueError):
+                dataset_export.export_corpus_dataset(folder="DraftsOnly", output_dir="drafts_only")
+
+            # Explicit project_ids remains strict and fails fast on missing sequence directory
+            with self.assertRaises(ValueError):
+                dataset_export.export_corpus_dataset(
+                    project_ids=["proj_a", "proj_missing_dir"],
+                    output_dir="strict_fail",
+                )
+
+    def test_splits_assigned_after_filtering_exclude_empty_sequences(self):
+        """With 3 populated sequences and 1 empty sequence (test_fraction=0.25, split_seed=1), a populated sequence gets test."""
+        seq_a_dir, meta_a, tl_a = self._build_extra_sequence("seq_alpha")
+        seq_b_dir, meta_b, tl_b = self._build_extra_sequence("seq_beta")
+        seq_c_dir, meta_c, tl_c = self._build_extra_sequence("seq_gamma")
+
+        # Create an empty sequence folder (no rendered segments)
+        empty_seq_dir = os.path.join(self.tmp.name, "h3_sequences", "seq_empty")
+        os.makedirs(empty_seq_dir, exist_ok=True)
+        with open(os.path.join(empty_seq_dir, "manifest.json"), "w", encoding="utf-8") as handle:
+            json.dump({"version": 1, "name": "seq_empty", "segments": [], "takes": []}, handle)
+
+        out_dir = os.path.join(self.tmp.name, "exports", "post_filter_splits")
+        res = dataset_export.export_sequences_dataset(
+            [
+                {"sequence_folder": seq_a_dir, "project_metadata": {"id": "p_a", "title": "A", "sequence": "seq_alpha"}, "timeline": tl_a},
+                {"sequence_folder": seq_b_dir, "project_metadata": {"id": "p_b", "title": "B", "sequence": "seq_beta"}, "timeline": tl_b},
+                {"sequence_folder": seq_c_dir, "project_metadata": {"id": "p_c", "title": "C", "sequence": "seq_gamma"}, "timeline": tl_c},
+                {"sequence_folder": empty_seq_dir, "project_metadata": {"id": "p_e", "title": "Empty", "sequence": "seq_empty"}, "timeline": {}},
+            ],
+            out_dir,
+            min_rating=4,
+            test_fraction=0.25,
+            split_seed=1,
+        )
+
+        self.assertTrue(res["ok"])
+        splits = res["splits"]
+        self.assertEqual(len(splits["test_sequences"]), 1)
+        self.assertNotIn("seq_empty", splits["test_sequences"])
+        self.assertNotIn("seq_empty", splits["train_sequences"])
+        self.assertNotIn("seq_empty", splits["sequence_splits"])
+        self.assertGreater(splits["counts"]["test"], 0)
+        self.assertGreater(splits["counts"]["train"], 0)
+
+        by_pid = {p["id"]: p for p in res["projects"]}
+        self.assertIsNone(by_pid["p_e"]["split"])
+        self.assertEqual(by_pid["p_e"]["sample_count"], 0)
+        for pid in ("p_a", "p_b", "p_c"):
+            self.assertIn(by_pid[pid]["split"], ("train", "test"))
+
+    def test_dry_run_writes_no_files_skips_overwrite_check_and_locks_sequences(self):
+        """dry_run=True across single, project, corpus, and CLI creates no files/temp dirs and works when output_dir exists."""
+        seq_b_dir, _meta_b, tl_b = self._build_extra_sequence("beta_seq")
+        exports_parent = os.path.join(self.tmp.name, "dry_run_parent")
+        existing_out = os.path.join(exports_parent, "already_exists")
+        os.makedirs(existing_out, exist_ok=True)
+        sentinel = os.path.join(existing_out, "keep.txt")
+        with open(sentinel, "w", encoding="utf-8") as handle:
+            handle.write("do not touch")
+
+        # 1. Single sequence dry_run on existing non-empty destination without overwrite=True
+        lock_calls: list[str] = []
+
+        @contextlib.contextmanager
+        def _track_lock(folder: str):
+            lock_calls.append(os.path.basename(folder))
+            yield
+
+        res_single = dataset_export.export_sequence_dataset(
+            self.seq_dir,
+            existing_out,
+            project_metadata=self.project_meta,
+            timeline=self.timeline,
+            min_rating=4,
+            overwrite=False,
+            dry_run=True,
+            lock_factory=_track_lock,
+        )
+        self.assertTrue(res_single["ok"])
+        self.assertTrue(res_single["dry_run"])
+        self.assertEqual(res_single["sample_count"], 3)
+        self.assertGreater(res_single["skipped_count"], 0)
+        self.assertEqual(res_single["skipped_projects"], [])
+        self.assertIsNone(res_single["manifest_path"])
+        self.assertIsNone(res_single["metadata_path"])
+        self.assertEqual(lock_calls, ["demo_seq"])
+        self.assertEqual(os.listdir(exports_parent), ["already_exists"])
+        self.assertEqual(os.listdir(existing_out), ["keep.txt"])
+
+        # 2. Multi-sequence dry_run against a brand-new parent dir must not even create parent_dir
+        uncreated_parent = os.path.join(self.tmp.name, "never_created_parent")
+        uncreated_out = os.path.join(uncreated_parent, "bundle")
+        lock_calls.clear()
+        res_multi = dataset_export.export_sequences_dataset(
+            [
+                {"sequence_folder": self.seq_dir, "project_metadata": self.project_meta, "timeline": self.timeline},
+                {"sequence_folder": seq_b_dir, "project_metadata": {"id": "proj_b", "title": "Beta", "sequence": "beta_seq"}, "timeline": tl_b},
+            ],
+            uncreated_out,
+            min_rating=4,
+            dry_run=True,
+            lock_factory=_track_lock,
+        )
+        self.assertTrue(res_multi["ok"])
+        self.assertTrue(res_multi["dry_run"])
+        self.assertEqual(res_multi["sample_count"], 5)
+        self.assertEqual(res_multi["skipped_projects"], [])
+        self.assertEqual(len(res_multi["projects"]), 2)
+        self.assertGreater(res_multi["splits"]["counts"]["train"], 0)
+        self.assertGreater(res_multi["splits"]["counts"]["test"], 0)
+        self.assertEqual(lock_calls, ["beta_seq", "demo_seq"])
+        self.assertFalse(os.path.exists(uncreated_parent))
+
+        # 3. CLI --dry-run without --output succeeds and writes nothing
+        cli_script = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "tools", "export_dataset.py"))
+        proc = subprocess.run(
+            [sys.executable, cli_script, "--sequence-dir", self.seq_dir, "--min-rating", "4", "--dry-run"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+        cli_data = json.loads(proc.stdout)
+        self.assertTrue(cli_data["ok"])
+        self.assertTrue(cli_data["dry_run"])
+        self.assertEqual(cli_data["sample_count"], 3)
+        self.assertIsNone(cli_data["output_dir"])
+
 
 if __name__ == "__main__":
     unittest.main()

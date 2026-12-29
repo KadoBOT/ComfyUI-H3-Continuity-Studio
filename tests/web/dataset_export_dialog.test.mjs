@@ -124,6 +124,8 @@ test('DatasetExportDialog collects options, displays split summary on success, a
     excluded_tags: ['blurry'],
     active_only: false,
     continuation_only: true,
+    include_kinds: ['box', 'layer'],
+    include_partial_patches: false,
     include_video: false,
     include_overlap: true,
     link_mode: 'hardlink',
@@ -146,6 +148,106 @@ test('DatasetExportDialog collects options, displays split summary on success, a
   assert.equal(dialogCtrl.isOpen, true);
   assert.equal(resultBox.getAttribute('data-error'), 'true');
   assert.match(resultBox.textContent, /Destination exists/);
+
+  dialogCtrl.destroy();
+});
+
+test('DatasetExportDialog exposes include_kinds, dependent include_partial_patches, Preview dry_run, and skip diagnostics', async () => {
+  const calls = [];
+  let successCalls = 0;
+  const dialogCtrl = new DatasetExportDialog();
+  const dialog = dialogCtrl.open({
+    mode: 'folder',
+    label: 'Folder: General',
+    onExport: async (payload) => {
+      calls.push(payload);
+      return {
+        ok: true,
+        dry_run: Boolean(payload.dry_run),
+        sample_count: 4,
+        skipped_count: 3,
+        output_dir: '/out/h3_datasets/corpus_General',
+        splits: {
+          train_sequences: ['seq_a', 'seq_b'],
+          test_sequences: ['seq_c'],
+          counts: {train: 3, test: 1},
+        },
+        skipped_projects: [
+          {id: 'proj_draft', title: 'Unrendered Draft', sequence: null, reason: 'no_sequence'},
+          {id: 'proj_imp', title: 'Imported Plan', sequence: 'plan_seq', reason: 'missing_sequence_folder'},
+        ],
+        skipped: [
+          {stem: 'seg_0001', kind: 'box', sequence: 'seq_a', reason: 'rating_below_min'},
+          {stem: 'seg_0002', kind: 'bridge', sequence: 'seq_b', reason: 'excluded_kind'},
+          {stem: 'seg_0003', kind: 'box', sequence: 'seq_c', reason: 'rating_below_min'},
+        ],
+      };
+    },
+    onSuccess: () => { successCalls += 1; },
+  });
+
+  const kindBox = (k) => findAll(dialog, (n) => n.getAttribute?.('data-dataset-kind') === k)[0];
+  const partialCheck = findAll(dialog, (n) => n.getAttribute?.('data-dataset-field') === 'include_partial_patches')[0];
+
+  // Defaults: box & layer checked; bridge & patch unchecked; partial patches disabled
+  assert.equal(kindBox('box').checked, true);
+  assert.equal(kindBox('layer').checked, true);
+  assert.equal(kindBox('bridge').checked, false);
+  assert.equal(kindBox('patch').checked, false);
+  assert.equal(partialCheck.disabled, true);
+
+  // Enabling patch enables include_partial_patches; unchecking patch disables & resets it
+  kindBox('patch').checked = true;
+  kindBox('patch').fire('change');
+  assert.equal(partialCheck.disabled, false);
+  partialCheck.checked = true;
+
+  kindBox('bridge').checked = true;
+
+  const previewBtn = findAll(dialog, (n) => n.getAttribute?.('data-dataset-action') === 'preview')[0];
+  assert.ok(previewBtn, 'Preview button is rendered');
+  previewBtn.click();
+  await flush();
+
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].dry_run, true);
+  assert.deepEqual(calls[0].include_kinds, ['box', 'layer', 'bridge', 'patch']);
+  assert.equal(calls[0].include_partial_patches, true);
+  assert.equal(successCalls, 0, 'Preview must not invoke onSuccess');
+
+  const resultBox = dialog.querySelector('.h3cd-result');
+  assert.equal(resultBox.hidden, false);
+  assert.equal(resultBox.getAttribute('data-preview'), 'true');
+  assert.match(resultBox.textContent, /Preview: 4 samples would be exported \(3 skipped\)/);
+  assert.match(resultBox.textContent, /Skipped 2 unrendered projects/);
+  assert.match(resultBox.textContent, /Unrendered Draft — No rendered sequence/);
+  assert.match(resultBox.textContent, /Imported Plan \(plan_seq\) — Sequence folder missing/);
+
+  const chips = findAll(resultBox, (n) => n.classList?.contains?.('h3cd-skip-chip'));
+  assert.equal(chips.length, 2);
+  assert.match(chips[0].textContent, /Below minimum rating: 2/);
+  assert.match(chips[1].textContent, /Excluded take kind: 1/);
+
+  const details = findAll(resultBox, (n) => n.tagName === 'DETAILS')[0];
+  assert.ok(details, 'Expandable skip details element is rendered');
+  assert.match(details.textContent, /seg_0001 \[box\] · seq_a — rating_below_min/);
+  assert.match(details.textContent, /seg_0002 \[bridge\] · seq_b — excluded_kind/);
+
+  // Unchecking patch disables & unchecks partial patches
+  kindBox('patch').checked = false;
+  kindBox('patch').fire('change');
+  assert.equal(partialCheck.disabled, true);
+  assert.equal(partialCheck.checked, false);
+
+  // Unchecking all kinds shows inline error without calling onExport
+  kindBox('box').checked = false;
+  kindBox('layer').checked = false;
+  kindBox('bridge').checked = false;
+  previewBtn.click();
+  await flush();
+  assert.equal(calls.length, 1);
+  assert.equal(resultBox.getAttribute('data-error'), 'true');
+  assert.match(resultBox.textContent, /Select at least one take kind/);
 
   dialogCtrl.destroy();
 });

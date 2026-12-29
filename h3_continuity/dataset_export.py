@@ -408,10 +408,13 @@ def _validate_destination(
     sequence_folder: str | None = None,
     sequence_folders: Iterable[str] | None = None,
     overwrite: bool,
-) -> str:
+    dry_run: bool = False,
+) -> str | None:
     """Validate and resolve the destination directory against path traversal and unsafe overwrites."""
     if output_dir is None or (isinstance(output_dir, str) and not output_dir.strip()):
         if not allowed_root:
+            if dry_run:
+                return None
             raise ValueError("output_dir is required.")
         safe_name = _safe_token(default_name, "dataset")
         raw_target = os.path.join(allowed_root, safe_name)
@@ -454,7 +457,7 @@ def _validate_destination(
         if seq_common in (real_seq, resolved):
             raise ValueError("output_dir cannot be inside or enclose the source sequence folder.")
 
-    if os.path.exists(resolved):
+    if not dry_run and os.path.exists(resolved):
         if not os.path.isdir(resolved):
             raise ValueError(f"Destination exists and is not a directory: {resolved!r}")
         with os.scandir(resolved) as it:
@@ -1033,6 +1036,7 @@ def export_sequence_dataset(
     include_overlap: bool = True,
     link_mode: str = "hardlink",
     overwrite: bool = False,
+    dry_run: bool = False,
     lock_factory: Callable[[str], contextlib.AbstractContextManager[Any]] | None = None,
 ) -> dict[str, Any]:
     """Export a filtered dataset bundle from `sequence_folder` to `output_dir`.
@@ -1040,9 +1044,12 @@ def export_sequence_dataset(
     Never decodes latents or re-encodes video. Snapshots metadata and pins matched source
     files under `lock_factory(sequence_folder)` (when provided), then releases the lock
     before copying/linking files, fsyncing manifests, and atomically committing `output_dir`.
+    When `dry_run=True`, runs candidate filtering under `lock_factory` without writing any files.
     """
     if not isinstance(sequence_folder, str) or not os.path.isdir(sequence_folder):
         raise ValueError(f"Sequence folder does not exist: {sequence_folder!r}")
+    if not isinstance(dry_run, bool):
+        raise ValueError("dry_run must be a boolean.")
 
     filters = _validate_filters(
         min_rating=min_rating,
@@ -1066,8 +1073,50 @@ def export_sequence_dataset(
         default_name=default_name,
         sequence_folder=sequence_folder,
         overwrite=overwrite,
+        dry_run=dry_run,
     )
 
+    public_filters = {k: v for k, v in filters.items() if k != "overwrite"}
+    if dry_run:
+        lock_ctx = lock_factory(sequence_folder) if lock_factory is not None else contextlib.nullcontext()
+        with lock_ctx:
+            manifest, matched, skipped, _candidate_count = _filter_sequence_candidates(
+                sequence_folder,
+                timeline=timeline,
+                filters=filters,
+                project_id=proj_meta.get("id"),
+                sequence_name=proj_meta.get("sequence"),
+            )
+        seq_name = proj_meta.get("sequence") or manifest.get("name") or os.path.basename(sequence_folder)
+        project_summary = {
+            "id": proj_meta.get("id"),
+            "title": proj_meta.get("title") or manifest.get("name") or os.path.basename(sequence_folder),
+            "sequence": seq_name,
+            "revision": proj_meta.get("revision"),
+            "split": None,
+            "sample_count": len(matched),
+            "skipped_count": len(skipped),
+        }
+        return {
+            "ok": True,
+            "dry_run": True,
+            "format": DATASET_FORMAT,
+            "version": DATASET_VERSION,
+            "project_id": proj_meta.get("id"),
+            "sequence": seq_name,
+            "projects": [project_summary],
+            "skipped_projects": [],
+            "splits": None,
+            "output_dir": destination,
+            "manifest_path": None,
+            "metadata_path": None,
+            "sample_count": len(matched),
+            "skipped_count": len(skipped),
+            "skipped": skipped,
+            "filters": public_filters,
+        }
+
+    assert destination is not None
     parent_dir = os.path.dirname(destination)
     os.makedirs(parent_dir, exist_ok=True)
     staging_dir = tempfile.mkdtemp(dir=parent_dir, prefix=f".{os.path.basename(destination)}.export.")
@@ -1125,7 +1174,7 @@ def export_sequence_dataset(
                 "sequence": proj_meta.get("sequence") or manifest.get("name") or os.path.basename(sequence_folder),
                 "revision": proj_meta.get("revision"),
             },
-            "filters": {k: v for k, v in filters.items() if k != "overwrite"},
+            "filters": public_filters,
             "link_modes_used": sorted(actual_link_modes),
             "counts": {
                 "candidates": candidate_count,
@@ -1149,6 +1198,7 @@ def export_sequence_dataset(
 
     return {
         "ok": True,
+        "dry_run": False,
         "format": DATASET_FORMAT,
         "version": DATASET_VERSION,
         "project_id": proj_meta.get("id"),
@@ -1159,7 +1209,8 @@ def export_sequence_dataset(
         "sample_count": len(records),
         "skipped_count": len(skipped),
         "skipped": skipped,
-        "filters": {k: v for k, v in filters.items() if k != "overwrite"},
+        "skipped_projects": [],
+        "filters": public_filters,
     }
 
 
@@ -1182,6 +1233,7 @@ def export_project_dataset(
     include_overlap: bool = True,
     link_mode: str = "hardlink",
     overwrite: bool = False,
+    dry_run: bool = False,
 ) -> dict[str, Any]:
     """Export a curated dataset bundle for a saved Studio project under its sequence read lock."""
     from . import nodes, project_store, store
@@ -1226,6 +1278,7 @@ def export_project_dataset(
         include_overlap=include_overlap,
         link_mode=link_mode,
         overwrite=overwrite,
+        dry_run=dry_run,
         lock_factory=nodes.sequence_read_lock,
     )
 
@@ -1246,9 +1299,11 @@ def export_sequences_dataset(
     include_overlap: bool = True,
     link_mode: str = "hardlink",
     overwrite: bool = False,
+    dry_run: bool = False,
     test_fraction: float = 0.25,
     split_seed: int = 42,
     folder: str | None = None,
+    skipped_projects: list[dict[str, Any]] | tuple[dict[str, Any], ...] | None = None,
     lock_factory: Callable[[str], contextlib.AbstractContextManager[Any]] | None = None,
 ) -> dict[str, Any]:
     """Package one or more sequence folders into one atomic multi-sequence `h3c-dataset-v1` corpus.
@@ -1259,10 +1314,14 @@ def export_sequences_dataset(
       - `timeline` (optional): project timeline dict
 
     Snapshots one sequence folder at a time under `lock_factory(sequence_folder)` (when provided),
-    pins matched source files, and runs all file staging, manifest fsyncs, and atomic commit unlocked.
+    pins matched source files, assigns train/test splits across populated sequences, and runs all
+    file staging, manifest fsyncs, and atomic commit unlocked. When `dry_run=True`, runs Phase 1
+    candidate filtering without creating temporary directories, pinning files, or writing output.
     """
     if not isinstance(sequence_sources, (list, tuple)) or not sequence_sources:
         raise ValueError("At least one sequence source is required.")
+    if not isinstance(dry_run, bool):
+        raise ValueError("dry_run must be a boolean.")
 
     filters = _validate_filters(
         min_rating=min_rating,
@@ -1278,6 +1337,7 @@ def export_sequences_dataset(
         overwrite=overwrite,
     )
     frac, seed_int = _validate_split_options(test_fraction=test_fraction, split_seed=split_seed)
+    skipped_projects_list = [dict(item) for item in (skipped_projects or ())]
 
     normalized_sources: list[dict[str, Any]] = []
     for raw in sequence_sources:
@@ -1332,10 +1392,10 @@ def export_sequences_dataset(
         default_name=default_name,
         sequence_folders=[s["sequence_folder"] for s in normalized_sources],
         overwrite=overwrite,
+        dry_run=dry_run,
     )
 
     unique_sequences = sorted({s["sequence"] for s in normalized_sources})
-    sequence_splits = assign_sequence_splits(unique_sequences, test_fraction=frac, seed=seed_int)
 
     # Build collision-free safe prefixes per unique sequence name
     seq_prefixes: dict[str, str] = {}
@@ -1353,60 +1413,59 @@ def export_sequences_dataset(
         used_prefixes.add(prefix)
         seq_prefixes[seq_name] = prefix
 
-    parent_dir = os.path.dirname(destination)
-    os.makedirs(parent_dir, exist_ok=True)
-    staging_dir = tempfile.mkdtemp(dir=parent_dir, prefix=f".{os.path.basename(destination)}.export.")
-    pin_manager = _PinManager(parent_dir, prefix=f".{os.path.basename(destination)}.pins.")
+    folder_groups: dict[str, list[tuple[int, dict[str, Any]]]] = {}
+    for src_idx, src in enumerate(normalized_sources):
+        norm_folder = os.path.normcase(os.path.realpath(os.path.abspath(src["sequence_folder"])))
+        folder_groups.setdefault(norm_folder, []).append((src_idx, src))
 
-    try:
-        # Phase 1: Snapshot metadata and pin matched source files, locking one sequence folder at a time.
-        folder_groups: dict[str, list[tuple[int, dict[str, Any]]]] = {}
-        for src_idx, src in enumerate(normalized_sources):
-            norm_folder = os.path.normcase(os.path.realpath(os.path.abspath(src["sequence_folder"])))
-            folder_groups.setdefault(norm_folder, []).append((src_idx, src))
+    public_filters = {
+        **{k: v for k, v in filters.items() if k != "overwrite"},
+        "test_fraction": frac,
+        "split_seed": seed_int,
+    }
 
-        per_source_results: dict[int, tuple[dict[str, Any], list[dict[str, Any]], list[dict[str, Any]], int]] = {}
-        for norm_folder in sorted(folder_groups):
-            group = folder_groups[norm_folder]
-            lock_folder = group[0][1]["sequence_folder"]
-            folder_seen_created: set[str] = set()
-            folder_seen_latents: set[str] = set()
-            lock_ctx = lock_factory(lock_folder) if lock_factory is not None else contextlib.nullcontext()
-            with lock_ctx:
-                for src_idx, src in group:
-                    proj_meta = src["project_metadata"]
-                    seq_name = src["sequence"]
-                    pid = proj_meta.get("id")
-                    per_source_results[src_idx] = _snapshot_sequence_candidates(
-                        src["sequence_folder"],
-                        timeline=src["timeline"],
-                        filters=filters,
-                        pin_manager=pin_manager,
-                        project_id=pid,
-                        sequence_name=seq_name,
-                        seen_created=folder_seen_created,
-                        seen_latent_paths=folder_seen_latents,
-                    )
+    def _summarize_phase1(
+        per_source_results: dict[int, tuple[dict[str, Any], list[dict[str, Any]], list[dict[str, Any]], int]],
+    ) -> tuple[
+        list[dict[str, Any]],
+        list[dict[str, Any]],
+        list[dict[str, Any]],
+        dict[str, Any],
+        dict[str, Any],
+        int,
+    ]:
+        # Assign splits only across sequences with at least one matched sample
+        populated_sequences = sorted(
+            {
+                normalized_sources[src_idx]["sequence"]
+                for src_idx in range(len(normalized_sources))
+                if per_source_results[src_idx][1]
+            }
+        )
+        sequence_splits = assign_sequence_splits(populated_sequences, test_fraction=frac, seed=seed_int)
 
         all_matched: list[dict[str, Any]] = []
         all_skipped: list[dict[str, Any]] = []
         projects_summary: list[dict[str, Any]] = []
+        split_counts = {"train": 0, "test": 0}
         total_candidates = 0
 
         for src_idx, src in enumerate(normalized_sources):
             proj_meta = src["project_metadata"]
             seq_name = src["sequence"]
             pid = proj_meta.get("id")
-            split_label = sequence_splits.get(seq_name, "train")
             manifest, matched, skipped, cand_count = per_source_results[src_idx]
             total_candidates += cand_count
             all_skipped.extend(skipped)
 
+            split_label = sequence_splits.get(seq_name)
             for sample in matched:
+                sample_split = split_label or "train"
                 sample["project_id"] = pid
                 sample["sequence"] = seq_name
-                sample["split"] = split_label
+                sample["split"] = sample_split
                 sample["seq_prefix"] = seq_prefixes[seq_name]
+                split_counts[sample_split] = split_counts.get(sample_split, 0) + 1
                 all_matched.append(sample)
 
             projects_summary.append(
@@ -1421,55 +1480,8 @@ def export_sequences_dataset(
                 }
             )
 
-        # Phase 2: Stage pinned files, write manifests with fsync, and commit unlocked.
-        samples_dir = os.path.join(staging_dir, SAMPLES_DIRNAME)
-        os.makedirs(samples_dir, exist_ok=True)
-
-        records: list[dict[str, Any]] = []
-        actual_link_modes: set[str] = set()
-        split_counts = {"train": 0, "test": 0}
-        used_sample_ids: set[str] = set()
-
-        for idx, sample in enumerate(all_matched, start=1):
-            entry = sample["entry"]
-            stem = _safe_filename(entry.get("stem")) or f"seg_{idx:04d}"
-            base_id = f"{sample['seq_prefix']}_{idx:04d}_{stem}"
-            sample_id = base_id
-            disambig = 2
-            while sample_id in used_sample_ids:
-                sample_id = f"{base_id}_{disambig}"
-                disambig += 1
-            used_sample_ids.add(sample_id)
-
-            split_label = sample["split"]
-            split_counts[split_label] = split_counts.get(split_label, 0) + 1
-            records.append(
-                _stage_sample_record(
-                    sample,
-                    sample_id=sample_id,
-                    stem=stem,
-                    staging_dir=staging_dir,
-                    include_video=include_video,
-                    include_overlap=include_overlap,
-                    link_mode=link_mode,
-                    actual_link_modes=actual_link_modes,
-                    extra_fields={
-                        "project_id": sample["project_id"],
-                        "sequence": sample["sequence"],
-                        "split": split_label,
-                    },
-                )
-            )
-
-        manifest_lines = [
-            json.dumps(rec, ensure_ascii=False, allow_nan=False, sort_keys=True, separators=(",", ":"))
-            for rec in records
-        ]
-        manifest_text = ("\n".join(manifest_lines) + "\n") if manifest_lines else ""
-        _write_text_fsync(os.path.join(staging_dir, MANIFEST_FILENAME), manifest_text)
-
-        train_sequences = [s for s in unique_sequences if sequence_splits.get(s) == "train"]
-        test_sequences = [s for s in unique_sequences if sequence_splits.get(s) == "test"]
+        train_sequences = [s for s in populated_sequences if sequence_splits.get(s) == "train"]
+        test_sequences = [s for s in populated_sequences if sequence_splits.get(s) == "test"]
         splits_summary = {
             "strategy": "sequence_hash",
             "test_fraction": frac,
@@ -1496,19 +1508,146 @@ def export_sequences_dataset(
                 "revision": None,
             }
 
+        return all_matched, all_skipped, projects_summary, splits_summary, primary_project, total_candidates
+
+    if dry_run:
+        per_source_results: dict[int, tuple[dict[str, Any], list[dict[str, Any]], list[dict[str, Any]], int]] = {}
+        for norm_folder in sorted(folder_groups):
+            group = folder_groups[norm_folder]
+            lock_folder = group[0][1]["sequence_folder"]
+            folder_seen_created: set[str] = set()
+            folder_seen_latents: set[str] = set()
+            lock_ctx = lock_factory(lock_folder) if lock_factory is not None else contextlib.nullcontext()
+            with lock_ctx:
+                for src_idx, src in group:
+                    proj_meta = src["project_metadata"]
+                    seq_name = src["sequence"]
+                    pid = proj_meta.get("id")
+                    per_source_results[src_idx] = _filter_sequence_candidates(
+                        src["sequence_folder"],
+                        timeline=src["timeline"],
+                        filters=filters,
+                        project_id=pid,
+                        sequence_name=seq_name,
+                        seen_created=folder_seen_created,
+                        seen_latent_paths=folder_seen_latents,
+                    )
+
+        all_matched, all_skipped, projects_summary, splits_summary, primary_project, _total_candidates = (
+            _summarize_phase1(per_source_results)
+        )
+        return {
+            "ok": True,
+            "dry_run": True,
+            "format": DATASET_FORMAT,
+            "version": DATASET_VERSION,
+            "project_id": primary_project["id"],
+            "project_ids": [p["id"] for p in projects_summary if p.get("id")],
+            "folder": folder,
+            "sequence": primary_project["sequence"],
+            "sequences": unique_sequences,
+            "projects": projects_summary,
+            "skipped_projects": skipped_projects_list,
+            "splits": splits_summary,
+            "output_dir": destination,
+            "manifest_path": None,
+            "metadata_path": None,
+            "sample_count": len(all_matched),
+            "skipped_count": len(all_skipped),
+            "skipped": all_skipped,
+            "filters": public_filters,
+        }
+
+    assert destination is not None
+    parent_dir = os.path.dirname(destination)
+    os.makedirs(parent_dir, exist_ok=True)
+    staging_dir = tempfile.mkdtemp(dir=parent_dir, prefix=f".{os.path.basename(destination)}.export.")
+    pin_manager = _PinManager(parent_dir, prefix=f".{os.path.basename(destination)}.pins.")
+
+    try:
+        # Phase 1: Snapshot metadata and pin matched source files, locking one sequence folder at a time.
+        per_source_results = {}
+        for norm_folder in sorted(folder_groups):
+            group = folder_groups[norm_folder]
+            lock_folder = group[0][1]["sequence_folder"]
+            folder_seen_created = set()
+            folder_seen_latents = set()
+            lock_ctx = lock_factory(lock_folder) if lock_factory is not None else contextlib.nullcontext()
+            with lock_ctx:
+                for src_idx, src in group:
+                    proj_meta = src["project_metadata"]
+                    seq_name = src["sequence"]
+                    pid = proj_meta.get("id")
+                    per_source_results[src_idx] = _snapshot_sequence_candidates(
+                        src["sequence_folder"],
+                        timeline=src["timeline"],
+                        filters=filters,
+                        pin_manager=pin_manager,
+                        project_id=pid,
+                        sequence_name=seq_name,
+                        seen_created=folder_seen_created,
+                        seen_latent_paths=folder_seen_latents,
+                    )
+
+        all_matched, all_skipped, projects_summary, splits_summary, primary_project, total_candidates = (
+            _summarize_phase1(per_source_results)
+        )
+
+        # Phase 2: Stage pinned files, write manifests with fsync, and commit unlocked.
+        samples_dir = os.path.join(staging_dir, SAMPLES_DIRNAME)
+        os.makedirs(samples_dir, exist_ok=True)
+
+        records: list[dict[str, Any]] = []
+        actual_link_modes: set[str] = set()
+        used_sample_ids: set[str] = set()
+
+        for idx, sample in enumerate(all_matched, start=1):
+            entry = sample["entry"]
+            stem = _safe_filename(entry.get("stem")) or f"seg_{idx:04d}"
+            base_id = f"{sample['seq_prefix']}_{idx:04d}_{stem}"
+            sample_id = base_id
+            disambig = 2
+            while sample_id in used_sample_ids:
+                sample_id = f"{base_id}_{disambig}"
+                disambig += 1
+            used_sample_ids.add(sample_id)
+
+            split_label = sample["split"]
+            records.append(
+                _stage_sample_record(
+                    sample,
+                    sample_id=sample_id,
+                    stem=stem,
+                    staging_dir=staging_dir,
+                    include_video=include_video,
+                    include_overlap=include_overlap,
+                    link_mode=link_mode,
+                    actual_link_modes=actual_link_modes,
+                    extra_fields={
+                        "project_id": sample["project_id"],
+                        "sequence": sample["sequence"],
+                        "split": split_label,
+                    },
+                )
+            )
+
+        manifest_lines = [
+            json.dumps(rec, ensure_ascii=False, allow_nan=False, sort_keys=True, separators=(",", ":"))
+            for rec in records
+        ]
+        manifest_text = ("\n".join(manifest_lines) + "\n") if manifest_lines else ""
+        _write_text_fsync(os.path.join(staging_dir, MANIFEST_FILENAME), manifest_text)
+
         metadata = {
             "format": DATASET_FORMAT,
             "version": DATASET_VERSION,
             "exported": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
             "project": primary_project,
             "projects": projects_summary,
+            "skipped_projects": skipped_projects_list,
             "folder": folder,
             "splits": splits_summary,
-            "filters": {
-                **{k: v for k, v in filters.items() if k != "overwrite"},
-                "test_fraction": frac,
-                "split_seed": seed_int,
-            },
+            "filters": public_filters,
             "link_modes_used": sorted(actual_link_modes),
             "counts": {
                 "candidates": total_candidates,
@@ -1532,6 +1671,7 @@ def export_sequences_dataset(
 
     return {
         "ok": True,
+        "dry_run": False,
         "format": DATASET_FORMAT,
         "version": DATASET_VERSION,
         "project_id": primary_project["id"],
@@ -1540,6 +1680,7 @@ def export_sequences_dataset(
         "sequence": primary_project["sequence"],
         "sequences": unique_sequences,
         "projects": projects_summary,
+        "skipped_projects": skipped_projects_list,
         "splits": splits_summary,
         "output_dir": destination,
         "manifest_path": os.path.join(destination, MANIFEST_FILENAME),
@@ -1547,7 +1688,7 @@ def export_sequences_dataset(
         "sample_count": len(records),
         "skipped_count": len(all_skipped),
         "skipped": all_skipped,
-        "filters": metadata["filters"],
+        "filters": public_filters,
     }
 
 
@@ -1568,13 +1709,15 @@ def export_corpus_dataset(
     include_overlap: bool = True,
     link_mode: str = "hardlink",
     overwrite: bool = False,
+    dry_run: bool = False,
     test_fraction: float = 0.25,
     split_seed: int = 42,
 ) -> dict[str, Any]:
     """Export one or more Studio projects (by explicit IDs or library folder) into one atomic corpus bundle.
 
     Acquires `sequence_read_lock` for one sequence folder at a time in sorted order during
-    metadata snapshotting and file pinning, then stages and commits unlocked.
+    metadata snapshotting and file pinning, then stages and commits unlocked. In folder mode,
+    projects lacking a rendered sequence directory are skipped and reported in `skipped_projects`.
     """
     from . import library_service, nodes, project_store, store
 
@@ -1616,16 +1759,47 @@ def export_corpus_dataset(
                 target_ids.append(pid)
 
     sources: list[dict[str, Any]] = []
+    skipped_projects: list[dict[str, Any]] = []
     with project_store.LOCK:
         for pid in target_ids:
             current = project_store.load_current(pid)
             if current is None:
+                if has_folder:
+                    skipped_projects.append(
+                        {
+                            "id": pid,
+                            "title": pid,
+                            "sequence": None,
+                            "reason": "project_not_found",
+                        }
+                    )
+                    continue
                 raise ValueError(f"Project {pid!r} not found.")
             sequence_name = current.get("sequence") or ""
             if not sequence_name:
+                if has_folder:
+                    skipped_projects.append(
+                        {
+                            "id": current.get("id") or pid,
+                            "title": current.get("title") or "Untitled project",
+                            "sequence": None,
+                            "reason": "no_sequence",
+                        }
+                    )
+                    continue
                 raise ValueError(f"Project {pid!r} has no associated sequence folder.")
             seq_folder = store.sequence_dir(nodes.sequences_root(), sequence_name)
             if not os.path.isdir(seq_folder):
+                if has_folder:
+                    skipped_projects.append(
+                        {
+                            "id": current.get("id") or pid,
+                            "title": current.get("title") or "Untitled project",
+                            "sequence": sequence_name,
+                            "reason": "missing_sequence_folder",
+                        }
+                    )
+                    continue
                 raise ValueError(f"Sequence folder for project {pid!r} ({sequence_name!r}) does not exist.")
             sources.append(
                 {
@@ -1639,6 +1813,11 @@ def export_corpus_dataset(
                     "timeline": current.get("timeline") if isinstance(current.get("timeline"), dict) else {},
                 }
             )
+
+    if not sources:
+        raise ValueError(
+            f"No exportable projects with rendered sequence folders found in folder {resolved_folder!r}."
+        )
 
     root = datasets_root() if allowed_root is _UNSET else allowed_root
 
@@ -1657,8 +1836,10 @@ def export_corpus_dataset(
         include_overlap=include_overlap,
         link_mode=link_mode,
         overwrite=overwrite,
+        dry_run=dry_run,
         test_fraction=test_fraction,
         split_seed=split_seed,
         folder=resolved_folder,
+        skipped_projects=skipped_projects,
         lock_factory=nodes.sequence_read_lock,
     )
