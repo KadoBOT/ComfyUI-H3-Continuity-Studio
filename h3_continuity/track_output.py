@@ -17,6 +17,7 @@ from .timing import FPS
 _LOCK = threading.RLock()
 _JOBS = {}
 _TRACK_STEM_RE = re.compile(r'_tracks_[0-9a-f]{8}_stem_')
+_TRACK_SUBTITLE_RE = re.compile(r'_tracks_[0-9a-f]{8}\.(?:srt|vtt)$')
 
 
 def _trim_offset(parsed, entries, box_id, box_idx_by_id=None):
@@ -329,7 +330,10 @@ def fingerprint(folder, parsed, manifest, mode, crf=16, quality='master', *, act
     if ct_fp:
         payload['cut_transitions'] = ct_fp
     from . import subtitles as _subtitles
-    effective_delivery = _subtitles.attach_subtitle_digest(delivery, parsed) if delivery else delivery
+    effective_delivery = (
+        _subtitles.attach_subtitle_digest(delivery, parsed, active_bridges=active_bridges)
+        if delivery else delivery
+    )
     dkey = media.delivery_fingerprint_key(effective_delivery)
     if dkey is not None:
         payload['delivery'] = dkey
@@ -600,11 +604,11 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
         check_cancel()
     from . import subtitles as _subtitles
     spec = delivery or media.resolve_delivery_spec(None, default_crf=crf, check_available=False)
-    spec = _subtitles.attach_subtitle_digest(spec, parsed)
+    spec = _subtitles.attach_subtitle_digest(spec, parsed, active_bridges=active_bridges)
     effective_crf = spec['crf'] if spec.get('crf') is not None else crf
     key = fingerprint(folder, parsed, manifest, mode, effective_crf, quality=quality,
                       active_bridges=active_bridges, delivery=spec)
-    caption_renderer = _subtitles.make_burn_in_renderer(parsed, spec)
+    caption_renderer = _subtitles.make_burn_in_renderer(parsed, spec, active_bridges=active_bridges)
     view, entries, rows, loop_trim, note = _prepare_rows(
         folder, name, parsed, manifest, crf, mode=mode, active_bridges=active_bridges, delivery=spec
     )
@@ -703,14 +707,6 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
             soundtrack_slots=slot_audios,
             mixed=sound,
             stem_format=spec.get('stem_format', 'wav'),
-        )
-    subtitles_out = []
-    if spec.get('export_subtitles'):
-        subtitles_out = _subtitles.export_delivery_subtitles(
-            folder,
-            f'{name}_tracks_{key[:8]}',
-            parsed,
-            spec,
         )
     ext = spec.get('extension', '.mp4')
     filename = f'tracks@{key}{ext}'
@@ -880,6 +876,15 @@ def build(folder, name, parsed, manifest, crf, mode='full', quality='master', *,
     finally:
         for stream in streams.values(): stream.close()
         if os.path.exists(temporary): os.remove(temporary)
+    subtitles_out = []
+    if spec.get('export_subtitles'):
+        subtitles_out = _subtitles.export_delivery_subtitles(
+            folder,
+            f'{name}_tracks_{key[:8]}',
+            parsed,
+            spec,
+            active_bridges=active_bridges,
+        )
     from . import export_seams
     seam_boundaries = export_seams.boundaries_from_track_rows(
         rows,
@@ -996,6 +1001,7 @@ def ensure(folder, name, parsed, manifest, crf, mode='full', make=True, quality=
                     from .nodes import sequence_lock
                     discard_file = None
                     discard_stems = []
+                    discard_subtitles = []
                     with sequence_lock(folder):
                         latest = store.load_manifest(folder)
                         if fingerprint(folder, parsed, latest, mode, effective_crf, quality=quality,
@@ -1012,10 +1018,16 @@ def ensure(folder, name, parsed, manifest, crf, mode='full', make=True, quality=
                             if master_current:
                                 discard_file = os.path.join(folder, record['file'])
                                 kept_stems = _kept_stem_files(latest)
+                                kept_subtitles = _kept_subtitle_files(latest)
                                 discard_stems = [
                                     os.path.join(folder, s['file'])
                                     for s in (record.get('stems') or ())
                                     if isinstance(s, dict) and s.get('file') and s['file'] not in kept_stems
+                                ]
+                                discard_subtitles = [
+                                    os.path.join(folder, s['file'])
+                                    for s in (record.get('subtitles') or ())
+                                    if isinstance(s, dict) and s.get('file') and s['file'] not in kept_subtitles
                                 ]
                             else:
                                 latest[record_key] = record
@@ -1026,17 +1038,23 @@ def ensure(folder, name, parsed, manifest, crf, mode='full', make=True, quality=
                         else:
                             discard_file = os.path.join(folder, record['file'])
                             kept_stems = _kept_stem_files(latest)
+                            kept_subtitles = _kept_subtitle_files(latest)
                             discard_stems = [
                                 os.path.join(folder, s['file'])
                                 for s in (record.get('stems') or ())
                                 if isinstance(s, dict) and s.get('file') and s['file'] not in kept_stems
+                            ]
+                            discard_subtitles = [
+                                os.path.join(folder, s['file'])
+                                for s in (record.get('subtitles') or ())
+                                if isinstance(s, dict) and s.get('file') and s['file'] not in kept_subtitles
                             ]
                     if discard_file:
                         try:
                             os.remove(discard_file)
                         except OSError:
                             pass
-                    for stem_path in discard_stems:
+                    for stem_path in (*discard_stems, *discard_subtitles):
                         try:
                             os.remove(stem_path)
                         except OSError:
@@ -1071,12 +1089,23 @@ def _kept_stem_files(manifest):
     return kept
 
 
+def _kept_subtitle_files(manifest):
+    kept = set()
+    for record in (manifest or {}).values():
+        if isinstance(record, dict):
+            for item in record.get('subtitles') or ():
+                if isinstance(item, dict) and item.get('file'):
+                    kept.add(item['file'])
+    return kept
+
+
 def discard_superseded(folder, manifest):
     """Outputs are named by content, so every edit writes a new file; only the recorded ones are kept. A file a
     player still holds (Windows) stays until a later edit."""
     kept = {record['file'] for key, record in manifest.items()
             if key.startswith('track_') and isinstance(record, dict) and record.get('file')}
     kept.update(_kept_stem_files(manifest))
+    kept.update(_kept_subtitle_files(manifest))
     try:
         entries = os.listdir(folder)
     except OSError:
@@ -1084,7 +1113,8 @@ def discard_superseded(folder, manifest):
     for file in entries:
         is_video = file.startswith('tracks@') and file.endswith(('.mp4', '.mov', '.mkv'))
         is_stem = file.endswith(('.wav', '.flac')) and bool(_TRACK_STEM_RE.search(file))
-        if (is_video or is_stem) and file not in kept:
+        is_subtitle = bool(_TRACK_SUBTITLE_RE.search(file))
+        if (is_video or is_stem or is_subtitle) and file not in kept:
             try:
                 os.remove(os.path.join(folder, file))
             except OSError:

@@ -2715,8 +2715,13 @@ def _plan_full_video(folder, name, manifest, crf, spliced, soundtrack, replaced,
                      layout_spliced=None):
     """(what to encode, None), or (None, why the full video can't be built). Holds no files open."""
     from . import subtitles as _subtitles
+    active_bridge_ids = {
+        e["box"]
+        for e in (layout_spliced if layout_spliced is not None else spliced)
+        if isinstance(e, dict) and e.get("box")
+    }
     spec = delivery or media.resolve_delivery_spec(None, default_crf=crf, check_available=False)
-    spec = _subtitles.attach_subtitle_digest(spec, timeline)
+    spec = _subtitles.attach_subtitle_digest(spec, timeline, active_bridges=active_bridge_ids)
     dkey = media.delivery_fingerprint_key(spec)
     in_frame = spec.get("in_frame")
     out_frame = spec.get("out_frame")
@@ -2805,6 +2810,7 @@ def _plan_full_video(folder, name, manifest, crf, spliced, soundtrack, replaced,
             "blend_seams": blend_seams, "preset": preset, "has_active_seams": has_active_seams,
             "has_active_transitions": has_active_transitions, "cut_transitions": ct_fp,
             "loop_trim": bool(loop_trim), "delivery": spec, "timeline": timeline,
+            "active_bridges": active_bridge_ids,
             "windows": _video_windows(folder, ordered),
             "seam_boundaries": seam_boundaries,
             "seams": raw_seams if blend_seams else None,
@@ -2825,6 +2831,17 @@ def _kept_manifest_stems(manifest):
     return kept
 
 
+def _kept_manifest_subtitles(manifest):
+    """Return the set of paired subtitle sidecar filenames referenced by manifest video records."""
+    kept = set()
+    for record in (manifest or {}).values():
+        if isinstance(record, dict):
+            for item in record.get("subtitles") or ():
+                if isinstance(item, dict) and item.get("file"):
+                    kept.add(item["file"])
+    return kept
+
+
 def _prune_video_stem_files(folder, name, keep_files=()):
     """Remove superseded `{name}_{fp8}_stem_*.wav`/`.flac` files not in `keep_files`."""
     pattern = re.compile(rf"^{re.escape(name)}_[0-9a-f]{{8}}_stem_")
@@ -2835,6 +2852,22 @@ def _prune_video_stem_files(folder, name, keep_files=()):
         return
     for file in entries:
         if file not in keep and file.endswith((".wav", ".flac")) and pattern.match(file):
+            try:
+                os.remove(os.path.join(folder, file))
+            except OSError:
+                pass
+
+
+def _prune_video_subtitle_files(folder, name, keep_files=()):
+    """Remove superseded paired `{name}_{fp8}.srt`/`.vtt` files not in `keep_files`."""
+    pattern = re.compile(rf"^{re.escape(name)}_[0-9a-f]{{8}}\.(?:srt|vtt)$")
+    keep = set(keep_files)
+    try:
+        entries = os.listdir(folder)
+    except OSError:
+        return
+    for file in entries:
+        if file not in keep and pattern.match(file):
             try:
                 os.remove(os.path.join(folder, file))
             except OSError:
@@ -2903,16 +2936,12 @@ def _finish_full_video(plan):
             mixed=audio,
             stem_format=spec.get("stem_format", "wav"),
         )
-    subtitles_out = []
-    if spec.get("export_subtitles") and plan.get("timeline") is not None:
-        subtitles_out = _subtitles.export_delivery_subtitles(
-            folder,
-            f"{name}_{plan['fingerprint'][:8]}",
-            plan["timeline"],
-            spec,
-        )
     caption_renderer = (
-        _subtitles.make_burn_in_renderer(plan.get("timeline"), spec)
+        _subtitles.make_burn_in_renderer(
+            plan.get("timeline"),
+            spec,
+            active_bridges=plan.get("active_bridges"),
+        )
         if spec.get("burn_in_captions") else None
     )
     temporary = os.path.join(folder, f"{name}{suffix.removesuffix(ext)}.{threading.get_ident()}.tmp{ext}")
@@ -2942,6 +2971,15 @@ def _finish_full_video(plan):
                                            plan["crf"], **kwargs)
     if written is None:
         return note
+    subtitles_out = []
+    if spec.get("export_subtitles") and plan.get("timeline") is not None:
+        subtitles_out = _subtitles.export_delivery_subtitles(
+            folder,
+            f"{name}_{plan['fingerprint'][:8]}",
+            plan["timeline"],
+            spec,
+            active_bridges=plan.get("active_bridges"),
+        )
     promoted = (kind == "draft" and spec.get("is_default_mp4", True) and report.get("copy") is True
                 and not plan.get("has_active_seams") and not plan.get("has_active_transitions")
                 and plan.get("master_fingerprint") is not None)
@@ -2951,6 +2989,7 @@ def _finish_full_video(plan):
     discarded_written = False
     record = None
     kept_stems = set()
+    kept_subtitles = set()
     with sequence_lock(folder):
         latest = store.load_manifest(folder)
         restack = plan.get("restack")
@@ -2966,11 +3005,13 @@ def _finish_full_video(plan):
                 blend_seams=verify_blend, loop_trim=loop_trim, cut_transitions=ct_fp, delivery_key=dkey) != expected_fp):
             discarded_written = True
             kept_stems = _kept_manifest_stems(latest)
+            kept_subtitles = _kept_manifest_subtitles(latest)
         elif kind == "draft" and store.current_full_video(
                 folder, {**view, "segments": joined}, plan["bridges"], plan["sources"],
                 key="full_video", blend_seams=True, loop_trim=loop_trim, cut_transitions=ct_fp) is not None:
             discarded_written = True
             kept_stems = _kept_manifest_stems(latest)
+            kept_subtitles = _kept_manifest_subtitles(latest)
             existing = latest["full_video"]["file"]
             try:
                 os.remove(written)
@@ -2978,6 +3019,12 @@ def _finish_full_video(plan):
                 pass
             for s in stems:
                 if isinstance(s, dict) and s.get("file") and s["file"] not in kept_stems:
+                    try:
+                        os.remove(os.path.join(folder, s["file"]))
+                    except OSError:
+                        pass
+            for s in subtitles_out:
+                if isinstance(s, dict) and s.get("file") and s["file"] not in kept_subtitles:
                     try:
                         os.remove(os.path.join(folder, s["file"]))
                     except OSError:
@@ -3007,6 +3054,7 @@ def _finish_full_video(plan):
             store.write_manifest(folder, latest)
             plan["manifest"][key] = record
             kept_stems = _kept_manifest_stems(latest)
+            kept_subtitles = _kept_manifest_subtitles(latest)
     if discarded_written:
         try:
             os.remove(written)
@@ -3018,12 +3066,19 @@ def _finish_full_video(plan):
                     os.remove(os.path.join(folder, s["file"]))
                 except OSError:
                     pass
+        for s in subtitles_out:
+            if isinstance(s, dict) and s.get("file") and s["file"] not in kept_subtitles:
+                try:
+                    os.remove(os.path.join(folder, s["file"]))
+                except OSError:
+                    pass
         return "Full video not recorded: the saved boxes changed while it was built; it is built again from them."
     if kind != "delivery":
         _prune_video_files(folder, name, suffix, keep_file=record["file"])
     if key == "full_video":
         _prune_video_files(folder, name, VIDEO_KINDS["draft"][1], keep_file=None)
     _prune_video_stem_files(folder, name, keep_files=kept_stems)
+    _prune_video_subtitle_files(folder, name, keep_files=kept_subtitles)
     seam_boundaries = plan.get("seam_boundaries") or []
     if seam_boundaries:
         from . import export_seams

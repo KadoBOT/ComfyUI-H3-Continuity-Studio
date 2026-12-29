@@ -770,3 +770,32 @@ test('Studio Export dialog warns and disables Export SRT / VTT when no cues exis
   assert.ok(videoLinks.some(a => /demo_captioned\.vtt/.test(a.textContent)));
   studio.closeExportDialog();
 });
+
+test('Studio Export dialog disables caption burn-in when Pillow is unavailable and falls back to editor.state cue counts', () => {
+  const {studio, editor} = makeExportStudio({
+    ok: true,
+    delivery_capabilities: {
+      caption_burn_in: false,
+      subtitle_formats: [
+        {id: 'srt', label: 'SubRip (.srt)', extension: '.srt', available: true},
+        {id: 'vtt', label: 'WebVTT (.vtt)', extension: '.vtt', available: true},
+      ],
+    },
+  });
+  editor.state = {
+    dialogue: {cues: [{id: 'd1', text: 'Hi'}]},
+    timed_text: {enabled: true, cues: [{id: 't1', text: 'Title'}]},
+  };
+  const dialog = studio.openExportDialog({focusSection: 'subtitles'});
+  const byField = name => findAll(dialog, n => n.getAttribute?.('data-export-field') === name)[0];
+  const burnInCb = byField('burn_in_captions');
+  const exportSubBtn = findAll(dialog, n => n.tagName === 'BUTTON' && n.textContent === 'Export SRT / VTT')[0];
+  const note = findAll(dialog, n => n.getAttribute?.('data-export-subtitle-note') !== null)[0];
+
+  assert.equal(burnInCb.disabled, true);
+  assert.equal(burnInCb.checked, false);
+  assert.match(burnInCb.title, /Pillow/i);
+  assert.equal(exportSubBtn.disabled, false);
+  assert.match(note.textContent, /2 subtitle cues ready/i);
+  studio.closeExportDialog();
+});

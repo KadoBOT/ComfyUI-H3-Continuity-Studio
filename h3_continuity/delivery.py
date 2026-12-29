@@ -299,7 +299,7 @@ def probe_capabilities(*, force: bool = False) -> dict[str, Any]:
         })
 
     from .nle_interchange import INTERCHANGE_FORMATS
-    from .subtitles import SUBTITLE_FORMATS, SUBTITLE_SOURCES
+    from .subtitles import SUBTITLE_FORMATS, SUBTITLE_SOURCES, pillow_available
 
     result = {
         "pyav_version": getattr(av, "__version__", ""),
@@ -315,7 +315,7 @@ def probe_capabilities(*, force: bool = False) -> dict[str, Any]:
         "interchange_formats": [copy.deepcopy(spec) for spec in INTERCHANGE_FORMATS.values()],
         "subtitle_formats": [copy.deepcopy(spec) for spec in SUBTITLE_FORMATS.values()],
         "subtitle_sources": list(SUBTITLE_SOURCES),
-        "caption_burn_in": True,
+        "caption_burn_in": pillow_available(),
     }
     with _CAPABILITIES_LOCK:
         _CAPABILITIES_CACHE = result
@@ -517,6 +517,10 @@ def resolve_delivery_spec(
             stem_encoder = "pcm_s24le" if stem_format == "wav" else "flac"
             if not caps["audio_formats"][stem_encoder]["available"]:
                 raise ValueError(f"Stem audio encoder {stem_encoder!r} is unavailable in this PyAV build.")
+        if burn_in_captions and not caps.get("caption_burn_in", False):
+            raise ValueError(
+                "Caption burn-in requires Pillow (PIL), which is unavailable in this Python environment."
+            )
 
     is_default_mp4 = (
         profile_id in (None, "h264_mp4")

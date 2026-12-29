@@ -2899,7 +2899,10 @@ def expected_video_export(body, manifest, delivery_spec):
     loop_trim = False if has_range else rules.is_loop_trim_active(parsed)
     from . import cut_transitions as ct, subtitles as _subtitles
     ct_fp = ct.fingerprint_payload(getattr(parsed, "cut_transitions", None))
-    delivery_spec = _subtitles.attach_subtitle_digest(delivery_spec, parsed)
+    active_bridge_ids = {e["box"] for e in spliced if isinstance(e, dict) and e.get("box")}
+    delivery_spec = _subtitles.attach_subtitle_digest(
+        delivery_spec, parsed, active_bridges=active_bridge_ids
+    )
     dkey = media.delivery_fingerprint_key(delivery_spec)
     if not is_default_mp4:
         fp = store.full_video_fingerprint(
@@ -3370,7 +3373,7 @@ def request_export_subtitles(body, *, managed_owner=None, cancelled=None):
             "include_speakers": result["include_speakers"],
             "in_frame": result["in_frame"],
             "out_frame": result["out_frame"],
-            "view": _view(name, result["filename"], str(result["size"])),
+            "view": _view(name, result["filename"], result["digest"]),
         }
     except (AttributeError, OverflowError, TypeError, ValueError, OSError) as error:
         return {"ok": False, "error": str(error)}

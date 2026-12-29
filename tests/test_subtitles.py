@@ -6,14 +6,32 @@ import tempfile
 import types
 import unittest
 from fractions import Fraction
+from unittest import mock
 
 
-def _mock_timeline(*, dialogue_obj=None, timed_text_obj=None, text_lanes=None, audio_clips=None, disabled_refs=None):
+def _mock_timeline(
+    *,
+    dialogue_obj=None,
+    timed_text_obj=None,
+    text_lanes=None,
+    audio_clips=None,
+    disabled_refs=None,
+    boxes=None,
+    bridges=None,
+    tracks_list=None,
+    placements=None,
+):
     return types.SimpleNamespace(
         dialogue=dialogue_obj,
         timed_text=timed_text_obj,
         text_lanes=text_lanes or [],
         audio_clips=audio_clips or [],
+        boxes=boxes or [],
+        bridges=bridges or [],
+        all_bridges=bridges or [],
+        tracks=tracks_list,
+        placements=placements or {},
+        overlap_switches=[],
         pictures=[],
         voice_clips=[],
         disabled_refs=set(disabled_refs or ()),
@@ -103,9 +121,23 @@ class PurePythonSubtitlesTest(unittest.TestCase):
         self.assertIn("2\n00:00:01,000 --> 00:00:02,500\nElena: Hello world!", srt)
         self.assertIn("3\n00:00:03,000 --> 00:00:04,500\nMarcus: Welcome back.", srt)
 
-        vtt = subtitles.serialize_vtt(both_cues, include_speakers=False)
-        self.assertTrue(vtt.startswith("WEBVTT\n\n"))
-        self.assertIn("00:00:01.000 --> 00:00:02.500\nElena: Hello world!", vtt)
+        vtt_no_spk = subtitles.serialize_vtt(both_cues, include_speakers=False)
+        self.assertTrue(vtt_no_spk.startswith("WEBVTT\n\n"))
+        self.assertIn("00:00:01.000 --> 00:00:02.500\nHello world!", vtt_no_spk)
+        self.assertNotIn("Elena: Hello world!", vtt_no_spk)
+
+        srt_no_spk = subtitles.serialize_srt(both_cues, include_speakers=False)
+        self.assertIn("2\n00:00:01,000 --> 00:00:02,500\nHello world!", srt_no_spk)
+        self.assertNotIn("Elena: Hello world!", srt_no_spk)
+
+        self.assertEqual(
+            subtitles.active_captions_at(both_cues, 1.5, include_speakers=False),
+            ["Hello world!"],
+        )
+        self.assertEqual(
+            subtitles.active_captions_at(both_cues, 1.5, include_speakers=True),
+            ["Elena: Hello world!"],
+        )
 
         # Dialogue-only without speakers
         dlg_only = subtitles.collect_cues(tl, source="dialogue", include_speakers=False)
@@ -188,6 +220,219 @@ class PurePythonSubtitlesTest(unittest.TestCase):
             empty_tl = _mock_timeline()
             with self.assertRaises(ValueError):
                 subtitles.export_subtitles(tmp, "empty", empty_tl, fmt="srt")
+
+            # Equal byte-size text edit produces a different cue digest for cache busting
+            tl_same_len = _mock_timeline(timed_text_obj={
+                **timed_text_obj,
+                "cues": [{"id": "c1", "start": 0.5, "end": 1.5, "text": "Café — résumè"}],
+            })
+            res_srt_2 = subtitles.export_subtitles(tmp, "demo2", tl_same_len, fmt="srt", source="timed_text")
+            self.assertEqual(res_srt["size"], res_srt_2["size"])
+            self.assertNotEqual(res_srt["digest"], res_srt_2["digest"])
+
+    def test_vtt_escaping_and_srt_sequential_numbering(self):
+        from h3_continuity import subtitles
+
+        cues = [
+            {"start_ms": 0, "end_ms": 1000, "text": "A & B <sigh> a --> b", "speaker": ""},
+            {"start_ms": 1000, "end_ms": 2000, "text": "   \n  \n  ", "speaker": ""},
+            {"start_ms": 2000, "end_ms": 3000, "text": "Third cue", "speaker": ""},
+        ]
+        vtt = subtitles.serialize_vtt(cues)
+        self.assertIn("A &amp; B &lt;sigh&gt; a --&gt; b", vtt)
+        self.assertNotIn("\u200b", vtt)
+        self.assertIn("00:00:02.000 --> 00:00:03.000\nThird cue", vtt)
+
+        srt = subtitles.serialize_srt(cues)
+        self.assertIn("1\n00:00:00,000 --> 00:00:01,000\nA & B <sigh> a --> b", srt)
+        self.assertIn("2\n00:00:02,000 --> 00:00:03,000\nThird cue", srt)
+        self.assertNotIn("\n3\n", srt)
+
+    def test_insert_bridges_and_in_out_range_output_projection(self):
+        from h3_continuity import subtitles
+
+        audio_file = {"type": "input", "subfolder": "", "filename": "dlg.wav"}
+        boxes = [
+            types.SimpleNamespace(id="b1", frames=48),  # Timeline [0, 48) = [0s, 2s)
+            types.SimpleNamespace(id="b2", frames=48),  # Timeline [48, 96) = [2s, 4s)
+        ]
+        # Active 24-frame (1.0s) insert bridge before b2 => Output: b1 [0, 2s), bridge [2s, 3s), b2 [3s, 5s)
+        bridges = [
+            {"before": "b2", "frames": 24, "mode": "insert", "bypass": False},
+        ]
+        audio_clips = [
+            {"slot": "audio1", "file": audio_file, "start": 0.0, "source_start": 0.0, "duration": 4.0},
+        ]
+        dialogue_obj = {
+            "version": 1,
+            "cues": [
+                {
+                    "id": "before_br",
+                    "recording": {"slot": "audio1", "file": audio_file},
+                    "start": 0.5,
+                    "end": 1.5,
+                    "text": "Before bridge",
+                    "speaker": "Elena",
+                    "portrayal": "on_screen",
+                },
+                {
+                    "id": "after_br",
+                    "recording": {"slot": "audio1", "file": audio_file},
+                    "start": 2.5,
+                    "end": 3.5,
+                    "text": "After bridge",
+                    "speaker": "Marcus",
+                    "portrayal": "on_screen",
+                },
+            ],
+            "observed": [],
+        }
+        timed_text_obj = {
+            "version": 1,
+            "source_name": "tt.json",
+            "source_sha256": "d" * 64,
+            "enabled": True,
+            "audio_slot": "audio1",
+            "sync_audio": False,
+            "start": 0.0,
+            "source_start": 0.0,
+            "duration": 4.0,
+            "direction": "",
+            "cues": [
+                {"id": "tt_after", "start": 2.25, "end": 3.25, "text": "Title after bridge"},
+            ],
+        }
+        tl = _mock_timeline(
+            dialogue_obj=dialogue_obj,
+            timed_text_obj=timed_text_obj,
+            audio_clips=audio_clips,
+            boxes=boxes,
+            bridges=bridges,
+        )
+
+        full_cues = subtitles.collect_cues(tl, source="both")
+        by_id = {c["id"]: c for c in full_cues}
+        # Before bridge: unchanged [0.5, 1.5]
+        self.assertEqual((by_id["before_br"]["start_ms"], by_id["before_br"]["end_ms"]), (500, 1500))
+        # After 1.0s inserted bridge: shifted by +1.0s => [3.5, 4.5] and [3.25, 4.25]
+        self.assertEqual((by_id["after_br"]["start_ms"], by_id["after_br"]["end_ms"]), (3500, 4500))
+        self.assertEqual((by_id["tt_after"]["start_ms"], by_id["tt_after"]["end_ms"]), (3250, 4250))
+
+        # In/Out range in OUTPUT frames: [72, 120) = [3.0s, 5.0s) (all of b2 after the 1.0s bridge)
+        ranged = subtitles.collect_cues(tl, source="both", in_frame=72, out_frame=120)
+        r_by_id = {c["id"]: c for c in ranged}
+        self.assertNotIn("before_br", r_by_id)
+        # Shifted to zero relative to 3.0s => tt_after [0.25s, 1.25s], after_br [0.5s, 1.5s]
+        self.assertEqual((r_by_id["tt_after"]["start_ms"], r_by_id["tt_after"]["end_ms"]), (250, 1250))
+        self.assertEqual((r_by_id["after_br"]["start_ms"], r_by_id["after_br"]["end_ms"]), (500, 1500))
+
+        # Bypassed bridge does not shift
+        tl_bypass = _mock_timeline(
+            dialogue_obj=dialogue_obj,
+            audio_clips=audio_clips,
+            boxes=boxes,
+            bridges=[{"before": "b2", "frames": 24, "mode": "insert", "bypass": True}],
+        )
+        bypass_by_id = {c["id"]: c for c in subtitles.collect_cues(tl_bypass, source="dialogue")}
+        self.assertEqual((bypass_by_id["after_br"]["start_ms"], bypass_by_id["after_br"]["end_ms"]), (2500, 3500))
+
+        # Track timeline with through_bridges=True audio clip keeps cue during inserted bridge continuous
+        tl_through = _mock_timeline(
+            dialogue_obj={
+                "version": 1,
+                "cues": [
+                    {
+                        "id": "during_br",
+                        "recording": {"slot": "audio1", "file": audio_file},
+                        "start": 2.2,
+                        "end": 2.8,
+                        "text": "Spoken over bridge",
+                        "speaker": "Elena",
+                        "portrayal": "voiceover",
+                    },
+                ],
+                "observed": [],
+            },
+            audio_clips=[
+                {"slot": "audio1", "file": audio_file, "start": 0.0, "source_start": 0.0, "duration": 5.0, "through_bridges": True},
+            ],
+            boxes=boxes,
+            bridges=bridges,
+            tracks_list=[{"id": "v1", "type": "video", "name": "V1"}],
+            placements={
+                "b1": {"id": "b1", "track": "v1", "start": 0, "end": 48},
+                "b2": {"id": "b2", "track": "v1", "start": 48, "end": 96},
+            },
+        )
+        through_cues = subtitles.collect_cues(tl_through, source="dialogue")
+        self.assertEqual(len(through_cues), 1)
+        self.assertEqual((through_cues[0]["start_ms"], through_cues[0]["end_ms"]), (2200, 2800))
+
+    def test_missing_pillow_probed_and_rejected_upfront(self):
+        from h3_continuity import subtitles
+
+        orig_find_spec = subtitles.importlib.util.find_spec
+
+        def _no_pil(name, *args, **kwargs):
+            if name == "PIL":
+                return None
+            return orig_find_spec(name, *args, **kwargs)
+
+        tl = _mock_timeline(timed_text_obj={
+            "version": 1, "source_name": "a.json", "source_sha256": "a" * 64, "enabled": True,
+            "audio_slot": "audio1", "sync_audio": False, "start": 0.0, "source_start": 0.0, "duration": 2.0,
+            "direction": "", "cues": [{"id": "c1", "start": 0.0, "end": 1.0, "text": "Hello"}],
+        })
+        with mock.patch("h3_continuity.subtitles.importlib.util.find_spec", side_effect=_no_pil):
+            self.assertFalse(subtitles.pillow_available())
+            with self.assertRaises(ValueError):
+                subtitles.make_burn_in_renderer(tl, {"burn_in_captions": True})
+            try:
+                from h3_continuity import delivery
+            except ImportError:
+                delivery = None
+            if delivery is not None:
+                try:
+                    caps = delivery.probe_capabilities(force=True)
+                    self.assertFalse(caps["caption_burn_in"])
+                    with self.assertRaises(ValueError):
+                        delivery.resolve_delivery_spec({"burn_in_captions": True}, check_available=True)
+                finally:
+                    delivery.probe_capabilities(force=True)
+
+    def test_cjk_detection_font_candidates_and_long_token_wrapping(self):
+        from h3_continuity import subtitles
+
+        self.assertTrue(subtitles._has_cjk("こんにちは世界"))
+        self.assertFalse(subtitles._has_cjk("Hello world"))
+        with mock.patch.dict(os.environ, {"WINDIR": "D:/CustomWin"}, clear=False):
+            cjk_fonts = subtitles._font_candidates(cjk=True)
+            latin_fonts = subtitles._font_candidates(cjk=False)
+        self.assertTrue(any("meiryo.ttc" in p and "CustomWin" in p for p in cjk_fonts))
+        self.assertTrue(any("PingFang.ttc" in p for p in cjk_fonts))
+        self.assertTrue(any("arialbd.ttf" in p and "CustomWin" in p for p in latin_fonts))
+
+        # Mock draw where every character is 10px wide + 2 * stroke_width
+        class _FakeDraw:
+            def __init__(self):
+                self.seen_strokes = []
+
+            def textbbox(self, xy, text, font=None, stroke_width=0):
+                self.seen_strokes.append(stroke_width)
+                w = len(text) * 10 + (2 * stroke_width if text else 0)
+                return (0, 0, w, 16)
+
+        draw = _FakeDraw()
+        # Space-free CJK string (10 chars * 10px + 4px stroke = 104px > 54px max_width => 5 chars per line)
+        wrapped_cjk = subtitles._wrap_text(draw, "日本語の字幕テスト文字列", None, 54, stroke_width=2)
+        self.assertTrue(len(wrapped_cjk) >= 2)
+        self.assertEqual("".join(wrapped_cjk), "日本語の字幕テスト文字列")
+        self.assertTrue(all(s == 2 for s in draw.seen_strokes))
+
+        # Space-free long URL token
+        wrapped_url = subtitles._wrap_text(draw, "https://example.com/very/long/path", None, 100, stroke_width=0)
+        self.assertTrue(len(wrapped_url) >= 3)
+        self.assertEqual("".join(wrapped_url), "https://example.com/very/long/path")
 
 
 class DeliverySubtitlesSpecTest(unittest.TestCase):

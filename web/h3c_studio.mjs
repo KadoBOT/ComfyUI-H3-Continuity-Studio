@@ -4616,10 +4616,17 @@ export class Studio {
     const exportSubtitlesRow = el('label', 'h3cx-autosave-row');
     exportSubtitlesRow.append(exportSubtitlesCheckbox, el('span', null, 'Also export subtitle sidecar alongside video'));
 
-    const burnInCaptionsCheckbox = Object.assign(el('input'), {type: 'checkbox', checked: false});
+    const burnInAvailable = caps?.caption_burn_in !== false;
+    const burnInCaptionsCheckbox = Object.assign(el('input'), {type: 'checkbox', checked: false, disabled: !burnInAvailable});
     burnInCaptionsCheckbox.setAttribute('data-export-field', 'burn_in_captions');
     const burnInCaptionsRow = el('label', 'h3cx-autosave-row');
     burnInCaptionsRow.append(burnInCaptionsCheckbox, el('span', null, 'Burn in open captions onto exported video frames'));
+    if (!burnInAvailable) {
+      const tip = 'Caption burn-in requires Pillow (PIL) on the ComfyUI server.';
+      burnInCaptionsRow.classList.add('is-disabled');
+      burnInCaptionsRow.title = tip;
+      burnInCaptionsCheckbox.title = tip;
+    }
 
     const subtitleCueNote = el('p', 'h3cx-note h3cx-export-subtitle-note');
     subtitleCueNote.setAttribute('data-export-subtitle-note', '');
@@ -4690,7 +4697,7 @@ export class Studio {
         const timedTextCount = Math.max(0, Number(fromStatus.timed_text) || 0);
         return {dialogue: dialogueCount, timed_text: timedTextCount, total: dialogueCount + timedTextCount};
       }
-      const doc = editor?.doc ?? editor?.timeline ?? null;
+      const doc = editor?.state ?? editor?.doc ?? editor?.timeline ?? null;
       if (doc && typeof doc === 'object') {
         const dialogueCount = Array.isArray(doc.dialogue?.cues) ? doc.dialogue.cues.length : 0;
         let timedTextCount = 0;

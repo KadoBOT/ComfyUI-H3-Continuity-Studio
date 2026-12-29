@@ -8,7 +8,9 @@ captions onto video frames.
 from __future__ import annotations
 
 import copy
+import glob
 import hashlib
+import importlib.util
 import json
 import math
 import os
@@ -16,7 +18,7 @@ import re
 import tempfile
 from typing import Any
 
-from . import dialogue, timed_text
+from . import audio_windows, dialogue, timed_text, tracks
 from .timing import FPS
 
 EPSILON = 1e-6
@@ -50,15 +52,52 @@ _FORMAT_ALIASES: dict[str, str] = {
     "webvtt": "vtt",
 }
 
-_FONT_CANDIDATES: tuple[str, ...] = (
-    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
-    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-    "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
-    "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
-    "/System/Library/Fonts/Helvetica.ttc",
-    "C:/Windows/Fonts/arialbd.ttf",
-    "C:/Windows/Fonts/arial.ttf",
-)
+_CJK_RE = re.compile(r"[\u3000-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uf900-\ufaff\uff00-\uffef]")
+
+
+def pillow_available() -> bool:
+    """Return True if Pillow (PIL) is importable in the current Python environment."""
+    return importlib.util.find_spec("PIL") is not None
+
+
+def _has_cjk(text: str) -> bool:
+    return bool(_CJK_RE.search(text or ""))
+
+
+def _font_candidates(*, cjk: bool = False) -> list[str]:
+    windir = os.environ.get("WINDIR") or "C:/Windows"
+    win_fonts = os.path.join(windir, "Fonts")
+    latin = [
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+        "/System/Library/Fonts/Helvetica.ttc",
+        os.path.join(win_fonts, "arialbd.ttf"),
+        os.path.join(win_fonts, "arial.ttf"),
+    ]
+    if not cjk:
+        return latin
+    cjk_fonts = [
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/truetype/noto/NotoSansCJK-Bold.ttc",
+        "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/noto-cjk/NotoSansCJK-Bold.ttc",
+        "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+        "/System/Library/Fonts/PingFang.ttc",
+        "/System/Library/Fonts/Hiragino Sans GB.ttc",
+        os.path.join(win_fonts, "meiryo.ttc"),
+        os.path.join(win_fonts, "msyh.ttc"),
+        os.path.join(win_fonts, "malgun.ttf"),
+    ]
+    seen = set(cjk_fonts)
+    if os.path.isdir("/usr/share/fonts"):
+        for found in sorted(glob.glob("/usr/share/fonts/**/NotoSansCJK*", recursive=True)):
+            if found not in seen and os.path.isfile(found):
+                cjk_fonts.append(found)
+                seen.add(found)
+    return cjk_fonts + latin
 
 
 def normalize_format(fmt: Any) -> str:
@@ -163,19 +202,234 @@ def _resolve_placements(timeline: Any, placements: Any) -> Any:
         return None
 
 
+def _box_placements(timeline: Any) -> list[dict[str, Any]]:
+    """Return Timeline-frame box placements `[{'id', 'start', 'end'}]` in pure Python."""
+    if getattr(timeline, "tracks", None) is not None and getattr(timeline, "placements", None):
+        return [
+            {"id": p["id"], "start": int(p["start"]), "end": int(p["end"])}
+            for p in timeline.placements.values()
+        ]
+    boxes = getattr(timeline, "boxes", None) or ()
+    if not boxes:
+        return []
+    rules = None
+    try:
+        from . import timeline as _rules
+        rules = _rules
+    except ImportError:
+        pass
+    cursor = 0
+    result: list[dict[str, Any]] = []
+    for idx, box in enumerate(boxes):
+        bid = box["id"] if isinstance(box, dict) else getattr(box, "id", f"box_{idx}")
+        vis = None
+        if rules is not None and not isinstance(box, dict):
+            try:
+                vis = int(rules.visible_frames(timeline, idx))
+            except Exception:
+                vis = None
+        if vis is None:
+            frames = int(box.get("frames", 0) if isinstance(box, dict) else getattr(box, "frames", 0))
+            trim_in = int(box.get("trim_in", 0) if isinstance(box, dict) else getattr(box, "trim_in", 0) or 0)
+            trim_out = int(box.get("trim_out", 0) if isinstance(box, dict) else getattr(box, "trim_out", 0) or 0)
+            vis = max(0, frames - trim_in - trim_out)
+        result.append({"id": bid, "start": cursor, "end": cursor + vis})
+        cursor += vis
+    return result
+
+
+def _output_spans(timeline: Any, *, active_bridges: Any = None) -> list[dict[str, Any]]:
+    """Compute output spans mapping Timeline frames to output video frames (including active inserted bridges)."""
+    active_set = set(active_bridges) if active_bridges is not None else None
+    if getattr(timeline, "tracks", None) is not None and getattr(timeline, "placements", None):
+        doc = tracks.document(timeline)
+        if active_set is not None:
+            doc = dict(
+                doc,
+                bridges=[
+                    b for b in (doc.get("bridges") or ())
+                    if b.get("before") in active_set
+                ],
+            )
+        return tracks.output_spans(doc)
+
+    box_spans = _box_placements(timeline)
+    if not box_spans:
+        return []
+    bridges = getattr(timeline, "all_bridges", None)
+    if bridges is None:
+        bridges = getattr(timeline, "bridges", None) or ()
+    start_by_id = {p["id"]: p["start"] for p in box_spans}
+    events = sorted(
+        (
+            {"at": start_by_id[b["before"]], "frames": int(b.get("frames") or 0), "id": b["before"]}
+            for b in bridges
+            if isinstance(b, dict)
+            and b.get("mode", "insert") in ("insert", "flf2va")
+            and not b.get("bypass")
+            and b.get("before") in start_by_id
+            and int(b.get("frames") or 0) > 0
+            and (active_set is None or b.get("before") in active_set)
+        ),
+        key=lambda item: item["at"],
+    )
+    if not events:
+        return []
+    result: list[dict[str, Any]] = []
+    frame = 0
+    output = 0
+    for event in events:
+        at = event["at"]
+        if at > frame:
+            result.append({
+                "start": frame,
+                "end": at,
+                "outputStart": output,
+                "outputEnd": output + at - frame,
+                "bridgeId": None,
+            })
+            output += at - frame
+        result.append({
+            "start": at,
+            "end": at,
+            "outputStart": output,
+            "outputEnd": output + event["frames"],
+            "bridgeId": event["id"],
+        })
+        output += event["frames"]
+        frame = at
+    end = max((p["end"] for p in box_spans), default=0)
+    if end > frame:
+        result.append({
+            "start": frame,
+            "end": end,
+            "outputStart": output,
+            "outputEnd": output + end - frame,
+            "bridgeId": None,
+        })
+    return result
+
+
+def _output_parts(box_placements: list[dict[str, Any]], spans: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Build ordered output parts (`{frames, coverage, inserted}`) for `audio_windows.on_output`."""
+    parts: list[dict[str, Any]] = []
+    for span in spans:
+        if span.get("bridgeId"):
+            frames = span["outputEnd"] - span["outputStart"]
+            if frames > 0:
+                parts.append({"frames": frames, "coverage": [], "inserted": True})
+            continue
+        s0, s1 = span["start"], span["end"]
+        if s1 <= s0:
+            continue
+        cuts = {s0, s1}
+        for p in box_placements:
+            if p["start"] < s1 and p["end"] > s0:
+                cuts.add(max(s0, p["start"]))
+                cuts.add(min(s1, p["end"]))
+        ordered_cuts = sorted(cuts)
+        for a, b in zip(ordered_cuts, ordered_cuts[1:]):
+            if b <= a:
+                continue
+            cov = [
+                {"box": p["id"], "first": a - p["start"], "frames": b - a}
+                for p in box_placements
+                if p["start"] < b and p["end"] > a
+            ]
+            parts.append({"frames": b - a, "coverage": cov, "inserted": False})
+    return parts
+
+
+def _audio_box_spans_from_spans(
+    box_placements: list[dict[str, Any]],
+    spans: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Build `{id, start, duration, inserted}` in seconds for `audio_windows.resolve`."""
+    bridge_events = [
+        (s["start"], s["outputEnd"] - s["outputStart"])
+        for s in spans
+        if s.get("bridgeId")
+    ]
+    result: list[dict[str, Any]] = []
+    for p in box_placements:
+        inserted_frames = sum(frames for at, frames in bridge_events if at <= p["start"])
+        item: dict[str, Any] = {
+            "id": p["id"],
+            "start": p["start"] / float(FPS),
+            "duration": (p["end"] - p["start"]) / float(FPS),
+        }
+        if inserted_frames:
+            item["inserted"] = inserted_frames / float(FPS)
+        result.append(item)
+    return result
+
+
+def _project_interval_to_output(
+    start: float,
+    end: float,
+    spans: list[dict[str, Any]],
+) -> list[tuple[float, float]]:
+    """Project a Timeline-second interval `[start, end)` onto output video seconds."""
+    if not spans or not any(s.get("bridgeId") for s in spans):
+        return [(start, end)]
+    projected: list[tuple[float, float]] = []
+    for span in spans:
+        if span.get("bridgeId"):
+            continue
+        s0 = span["start"] / float(FPS)
+        s1 = span["end"] / float(FPS)
+        lo = max(start, s0)
+        hi = min(end, s1)
+        if hi - lo > EPSILON:
+            shift = (span["outputStart"] - span["start"]) / float(FPS)
+            projected.append((lo + shift, hi + shift))
+    last = spans[-1]
+    last_end = last["end"] / float(FPS)
+    if end > last_end + EPSILON:
+        lo = max(start, last_end)
+        tail_shift = (last["outputEnd"] - last["end"]) / float(FPS)
+        if end - lo > EPSILON:
+            projected.append((lo + tail_shift, end + tail_shift))
+    return projected
+
+
 def _collect_timed_text_attachment(
     attachment: dict[str, Any] | None,
     audio_clips: Any,
     placements: Any,
     *,
     id_prefix: str = "",
+    spans: list[dict[str, Any]] | None = None,
+    parts: list[dict[str, Any]] | None = None,
+    audio_boxes: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     if not isinstance(attachment, dict) or not attachment.get("enabled"):
         return []
     effective = timed_text.clock(attachment, audio_clips)
     if not effective.get("resolved"):
         return []
-    windows = timed_text._per_box(attachment, effective, placements)
+    has_inserted = bool(spans and any(s.get("bridgeId") for s in spans))
+    synced_clip = None
+    if attachment.get("sync_audio"):
+        synced_clip = next(
+            (clip for clip in (audio_clips or ()) if isinstance(clip, dict) and clip.get("slot") == attachment.get("audio_slot")),
+            None,
+        )
+    already_on_output = False
+    windows = None
+    if (
+        has_inserted
+        and synced_clip is not None
+        and parts is not None
+        and audio_boxes is not None
+        and ("box_windows" in synced_clip or synced_clip.get("through_bridges") is True)
+    ):
+        resolved = audio_windows.resolve(synced_clip, audio_boxes)
+        windows = audio_windows.coalesce(audio_windows.on_output(synced_clip, resolved, parts))
+        already_on_output = True
+    else:
+        windows = timed_text._per_box(attachment, effective, placements)
+
     items: list[dict[str, Any]] = []
     if windows is not None:
         for window in windows:
@@ -211,57 +465,139 @@ def _collect_timed_text_attachment(
         end = float(item["movie_end"])
         if end - start <= EPSILON:
             continue
-        out.append({
-            "id": f"{id_prefix}{item['id']}",
-            "source": "timed_text",
-            "start": start,
-            "end": end,
-            "text": text,
-            "speaker": "",
-        })
+        intervals = (
+            [(start, end)]
+            if (already_on_output or not has_inserted or not spans)
+            else _project_interval_to_output(start, end, spans)
+        )
+        for seg_start, seg_end in intervals:
+            if seg_end - seg_start <= EPSILON:
+                continue
+            out.append({
+                "id": f"{id_prefix}{item['id']}",
+                "source": "timed_text",
+                "start": seg_start,
+                "end": seg_end,
+                "text": text,
+                "speaker": "",
+            })
     return out
 
 
-def _projected_dialogue(timeline: Any) -> list[dict[str, Any]]:
+def _dialogue_binding(cue: dict[str, Any], timeline: Any) -> tuple[str, dict[str, Any] | None]:
     try:
-        return dialogue.projected(timeline)
+        return dialogue.binding(cue, timeline)
     except ImportError:
         pass
-    # Pure-Python fallback when optional runtime dependencies (e.g. numpy via timeline/store)
-    # are not installed. Mirrors dialogue.binding + dialogue.projected for standard clips.
     audio_clips = getattr(timeline, "audio_clips", None) or ()
     disabled_refs = set(getattr(timeline, "disabled_refs", None) or ())
     replacements = getattr(timeline, "reference_replacements", None) or {}
+    slot = cue["recording"]["slot"]
+    clip = next((item for item in audio_clips if item.get("slot") == slot), None)
+    if clip is None or slot in disabled_refs:
+        return "missing", None
+    slot_file = replacements.get(slot)
+    if isinstance(slot_file, dict) and "file" in slot_file:
+        slot_file = slot_file["file"]
+    elif slot_file is None:
+        slot_file = clip.get("file")
+    if not dialogue._same_file(slot_file, cue["recording"]["file"]):
+        return "changed", clip
+    return "bound", clip
+
+
+def _projected_dialogue(
+    timeline: Any,
+    *,
+    spans: list[dict[str, Any]] | None = None,
+    parts: list[dict[str, Any]] | None = None,
+    audio_boxes: list[dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
+    has_inserted = bool(spans and any(s.get("bridgeId") for s in spans))
+    if not has_inserted:
+        try:
+            return dialogue.projected(timeline)
+        except ImportError:
+            pass
     result: list[dict[str, Any]] = []
     for cue in dialogue.cues(timeline):
-        slot = cue["recording"]["slot"]
-        clip = next((item for item in audio_clips if item.get("slot") == slot), None)
-        if clip is None or slot in disabled_refs:
-            state = "missing"
-            clip = None
+        state, clip = _dialogue_binding(cue, timeline)
+        if state != "bound" or clip is None:
+            result.append({
+                "id": cue["id"],
+                "cue": cue,
+                "state": state,
+                "slot": cue["recording"]["slot"],
+                "aligned": dialogue.is_aligned(cue),
+                "placed": False,
+                "cut": False,
+                "sequence": None,
+                "frames": None,
+                "segments": [],
+            })
+            continue
+        if has_inserted and parts is not None and audio_boxes is not None and (
+            "box_windows" in clip or clip.get("through_bridges") is True
+        ):
+            resolved = audio_windows.resolve(clip, audio_boxes)
+            out_windows = audio_windows.coalesce(audio_windows.on_output(clip, resolved, parts))
+            places = [where for win in out_windows if (where := dialogue.placed(cue, win)) is not None]
+            for where in places or [None]:
+                result.append({
+                    "id": cue["id"],
+                    "cue": cue,
+                    "state": state,
+                    "slot": cue["recording"]["slot"],
+                    "aligned": dialogue.is_aligned(cue),
+                    "placed": where is not None,
+                    "cut": bool(where and where["cut"]),
+                    "sequence": where and where["sequence"],
+                    "frames": where and where["frames"],
+                    "segments": where["segments"] if where else [],
+                })
         else:
-            slot_file = replacements.get(slot)
-            if isinstance(slot_file, dict) and "file" in slot_file:
-                slot_file = slot_file["file"]
-            elif slot_file is None:
-                slot_file = clip.get("file")
-            if not dialogue._same_file(slot_file, cue["recording"]["file"]):
-                state = "changed"
+            where = dialogue.placed(cue, clip)
+            if where is None:
+                result.append({
+                    "id": cue["id"],
+                    "cue": cue,
+                    "state": state,
+                    "slot": cue["recording"]["slot"],
+                    "aligned": dialogue.is_aligned(cue),
+                    "placed": False,
+                    "cut": False,
+                    "sequence": None,
+                    "frames": None,
+                    "segments": [],
+                })
+            elif has_inserted and spans:
+                s0, e0 = where["sequence"]
+                for ps, pe in _project_interval_to_output(s0, e0, spans):
+                    result.append({
+                        "id": cue["id"],
+                        "cue": cue,
+                        "state": state,
+                        "slot": cue["recording"]["slot"],
+                        "aligned": dialogue.is_aligned(cue),
+                        "placed": True,
+                        "cut": bool(where["cut"]),
+                        "sequence": (ps, pe),
+                        "frames": (dialogue.frame_floor(ps), dialogue.frame_ceil(pe)),
+                        "segments": where["segments"],
+                    })
             else:
-                state = "bound"
-        where = dialogue.placed(cue, clip) if state == "bound" and clip is not None else None
-        result.append({
-            "id": cue["id"],
-            "cue": cue,
-            "state": state,
-            "slot": slot,
-            "aligned": dialogue.is_aligned(cue),
-            "placed": where is not None,
-            "cut": bool(where and where["cut"]),
-            "sequence": where and where["sequence"],
-            "frames": where and where["frames"],
-            "segments": where["segments"] if where else [],
-        })
+                result.append({
+                    "id": cue["id"],
+                    "cue": cue,
+                    "state": state,
+                    "slot": cue["recording"]["slot"],
+                    "aligned": dialogue.is_aligned(cue),
+                    "placed": True,
+                    "cut": bool(where["cut"]),
+                    "sequence": where["sequence"],
+                    "frames": where["frames"],
+                    "segments": where["segments"],
+                })
     return result
 
 
@@ -273,18 +609,26 @@ def collect_cues(
     in_frame: int | None = None,
     out_frame: int | None = None,
     placements: Any = None,
+    active_bridges: Any = None,
 ) -> list[dict[str, Any]]:
-    """Collect sequence-aligned subtitle cues from dialogue and/or timed_text.
+    """Collect output-timeline-aligned subtitle cues from dialogue and/or timed_text.
 
-    When `in_frame` and `out_frame` are provided, clips cues to `[in_frame / FPS, out_frame / FPS)`
-    and shifts surviving timestamps to zero relative to `in_frame / FPS`.
+    Accounts for active inserted bridges (`insert`/`flf2va`) so timestamps match exported video
+    seconds. When `in_frame` and `out_frame` are provided, clips cues to output frames
+    `[in_frame / FPS, out_frame / FPS)` and shifts surviving timestamps to zero relative to
+    `in_frame / FPS`.
     """
     src = normalize_source(source)
     in_f, out_f = _parse_range(in_frame, out_frame)
+    box_placements = _box_placements(timeline)
+    spans = _output_spans(timeline, active_bridges=active_bridges)
+    has_inserted = any(s.get("bridgeId") for s in spans)
+    parts = _output_parts(box_placements, spans) if has_inserted else None
+    audio_boxes = _audio_box_spans_from_spans(box_placements, spans) if has_inserted else None
     raw: list[dict[str, Any]] = []
 
     if src in ("dialogue", "both"):
-        for item in _projected_dialogue(timeline):
+        for item in _projected_dialogue(timeline, spans=spans, parts=parts, audio_boxes=audio_boxes):
             if not item.get("placed") or not item.get("sequence"):
                 continue
             start, end = float(item["sequence"][0]), float(item["sequence"][1])
@@ -314,13 +658,24 @@ def collect_cues(
                     prefix = f"{lane.get('track', 'text')}:"
                     raw.extend(
                         _collect_timed_text_attachment(
-                            lane["attachment"], audio_clips, resolved_placements, id_prefix=prefix
+                            lane["attachment"],
+                            audio_clips,
+                            resolved_placements,
+                            id_prefix=prefix,
+                            spans=spans,
+                            parts=parts,
+                            audio_boxes=audio_boxes,
                         )
                     )
         else:
             raw.extend(
                 _collect_timed_text_attachment(
-                    getattr(timeline, "timed_text", None), audio_clips, resolved_placements
+                    getattr(timeline, "timed_text", None),
+                    audio_clips,
+                    resolved_placements,
+                    spans=spans,
+                    parts=parts,
+                    audio_boxes=audio_boxes,
                 )
             )
 
@@ -358,10 +713,10 @@ def collect_cues(
     return result
 
 
-def count_cues(timeline: Any, *, placements: Any = None) -> dict[str, int]:
+def count_cues(timeline: Any, *, placements: Any = None, active_bridges: Any = None) -> dict[str, int]:
     """Return lightweight sequence-aligned cue counts per source for UI readiness."""
-    dlg = len(collect_cues(timeline, source="dialogue", placements=placements))
-    tt = len(collect_cues(timeline, source="timed_text", placements=placements))
+    dlg = len(collect_cues(timeline, source="dialogue", placements=placements, active_bridges=active_bridges))
+    tt = len(collect_cues(timeline, source="timed_text", placements=placements, active_bridges=active_bridges))
     return {"dialogue": dlg, "timed_text": tt, "total": dlg + tt}
 
 
@@ -370,6 +725,12 @@ def format_cue_text(text: str, speaker: str = "", *, include_speakers: bool = Fa
     if include_speakers and speaker:
         return f"{speaker.strip()}: {clean}"
     return clean
+
+
+def _cue_text(cue: dict[str, Any], *, include_speakers: bool = False) -> str:
+    if "text" in cue:
+        return format_cue_text(cue["text"], cue.get("speaker", ""), include_speakers=include_speakers)
+    return str(cue.get("display_text") or "").strip()
 
 
 def cue_digest(
@@ -382,7 +743,7 @@ def cue_digest(
         [
             c["start_ms"],
             c["end_ms"],
-            format_cue_text(c["text"], c.get("speaker", ""), include_speakers=include_speakers),
+            _cue_text(c, include_speakers=include_speakers),
         ]
         for c in cues
     ]
@@ -394,6 +755,7 @@ def attach_subtitle_digest(
     timeline: Any,
     *,
     placements: Any = None,
+    active_bridges: Any = None,
 ) -> dict[str, Any]:
     """Return a copy of `spec` annotated with `subtitle_digest` when subtitles or burn-in are active."""
     if not isinstance(spec, dict) or timeline is None:
@@ -407,6 +769,7 @@ def attach_subtitle_digest(
         in_frame=spec.get("in_frame"),
         out_frame=spec.get("out_frame"),
         placements=placements,
+        active_bridges=active_bridges,
     )
     updated = dict(spec)
     updated["subtitle_digest"] = cue_digest(
@@ -421,25 +784,21 @@ def _sanitize_cue_lines(text: str, *, vtt: bool = False) -> str:
     lines = [line for line in lines if line]
     joined = "\n".join(lines)
     if vtt:
-        joined = joined.replace("-->", "-\u200b->")
+        joined = joined.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
     return joined
 
 
 def serialize_srt(cues: list[dict[str, Any]], *, include_speakers: bool = False) -> str:
     """Serialize projected cues into a valid UTF-8 SubRip (.srt) string."""
     blocks: list[str] = []
-    for idx, cue in enumerate(cues, 1):
-        text = cue.get("display_text") if not include_speakers else format_cue_text(
-            cue["text"], cue.get("speaker", ""), include_speakers=True
-        )
-        if not text:
-            text = format_cue_text(cue["text"], cue.get("speaker", ""), include_speakers=include_speakers)
+    for cue in cues:
+        text = _cue_text(cue, include_speakers=include_speakers)
         body = _sanitize_cue_lines(text, vtt=False)
         if not body:
             continue
         start_tc = format_srt_timestamp(cue["start_ms"])
         end_tc = format_srt_timestamp(cue["end_ms"])
-        blocks.append(f"{idx}\n{start_tc} --> {end_tc}\n{body}")
+        blocks.append(f"{len(blocks) + 1}\n{start_tc} --> {end_tc}\n{body}")
     return ("\n\n".join(blocks) + "\n") if blocks else ""
 
 
@@ -447,11 +806,7 @@ def serialize_vtt(cues: list[dict[str, Any]], *, include_speakers: bool = False)
     """Serialize projected cues into a valid UTF-8 WebVTT (.vtt) string."""
     blocks: list[str] = []
     for cue in cues:
-        text = cue.get("display_text") if not include_speakers else format_cue_text(
-            cue["text"], cue.get("speaker", ""), include_speakers=True
-        )
-        if not text:
-            text = format_cue_text(cue["text"], cue.get("speaker", ""), include_speakers=include_speakers)
+        text = _cue_text(cue, include_speakers=include_speakers)
         body = _sanitize_cue_lines(text, vtt=True)
         if not body:
             continue
@@ -505,10 +860,11 @@ def export_subtitles(
     in_frame: int | None = None,
     out_frame: int | None = None,
     placements: Any = None,
+    active_bridges: Any = None,
     file_prefix: str | None = None,
     allow_empty: bool = False,
 ) -> dict[str, Any]:
-    """Export sequence-aligned cues to a UTF-8 `.srt` or `.vtt` file inside `folder`."""
+    """Export output-timeline-aligned cues to a UTF-8 `.srt` or `.vtt` file inside `folder`."""
     resolved_fmt = normalize_format(fmt)
     resolved_src = normalize_source(source)
     in_f, out_f = _parse_range(in_frame, out_frame)
@@ -519,6 +875,7 @@ def export_subtitles(
         in_frame=in_f,
         out_frame=out_f,
         placements=placements,
+        active_bridges=active_bridges,
     )
     if not cues and not allow_empty:
         raise ValueError(
@@ -530,6 +887,7 @@ def export_subtitles(
     path = os.path.join(folder, filename)
     text = serialize_subtitles(cues, fmt=resolved_fmt, include_speakers=bool(include_speakers))
     size = _atomic_write_utf8(path, text)
+    digest = cue_digest(cues, include_speakers=bool(include_speakers))
     return {
         "format": resolved_fmt,
         "source": resolved_src,
@@ -540,6 +898,7 @@ def export_subtitles(
         "mime_type": spec["mime_type"],
         "cues": len(cues),
         "size": size,
+        "digest": digest,
         "include_speakers": bool(include_speakers),
         "in_frame": in_f,
         "out_frame": out_f,
@@ -553,6 +912,7 @@ def export_delivery_subtitles(
     spec: dict[str, Any],
     *,
     placements: Any = None,
+    active_bridges: Any = None,
 ) -> list[dict[str, Any]]:
     """Export paired `.srt` and/or `.vtt` sidecar(s) for a delivery video build."""
     if not isinstance(spec, dict) or not spec.get("export_subtitles") or timeline is None:
@@ -570,6 +930,7 @@ def export_delivery_subtitles(
         in_frame=in_f,
         out_frame=out_f,
         placements=placements,
+        active_bridges=active_bridges,
     )
     if not cues:
         return []
@@ -586,6 +947,7 @@ def export_delivery_subtitles(
                 in_frame=in_f,
                 out_frame=out_f,
                 placements=placements,
+                active_bridges=active_bridges,
                 file_prefix=file_prefix,
                 allow_empty=False,
             )
@@ -608,21 +970,17 @@ def active_captions_at(
     active: list[str] = []
     for cue in cues:
         if cue["start"] - EPSILON <= t < cue["end"] - EPSILON:
-            text = cue.get("display_text") if not include_speakers else format_cue_text(
-                cue["text"], cue.get("speaker", ""), include_speakers=True
-            )
-            if not text:
-                text = format_cue_text(cue["text"], cue.get("speaker", ""), include_speakers=include_speakers)
+            text = _cue_text(cue, include_speakers=include_speakers)
             if text:
                 active.append(text)
     return active
 
 
-def _load_caption_font(size_px: int):
+def _load_caption_font(size_px: int, *, cjk: bool = False):
     from PIL import ImageFont
 
     size = max(12, int(size_px))
-    for candidate in _FONT_CANDIDATES:
+    for candidate in _font_candidates(cjk=cjk):
         if os.path.isfile(candidate):
             try:
                 return ImageFont.truetype(candidate, size=size)
@@ -634,22 +992,52 @@ def _load_caption_font(size_px: int):
         return ImageFont.load_default()
 
 
-def _wrap_text(draw: Any, text: str, font: Any, max_width: int) -> list[str]:
+def _wrap_text(
+    draw: Any,
+    text: str,
+    font: Any,
+    max_width: int,
+    *,
+    stroke_width: int = 0,
+) -> list[str]:
+    def _measure(sample: str) -> int:
+        bbox = draw.textbbox((0, 0), sample, font=font, stroke_width=stroke_width)
+        return int(bbox[2] - bbox[0])
+
+    def _split_token(token: str) -> list[str]:
+        if _measure(token) <= max_width or len(token) <= 1:
+            return [token]
+        pieces: list[str] = []
+        buf = ""
+        for ch in token:
+            trial = buf + ch
+            if buf and _measure(trial) > max_width:
+                pieces.append(buf)
+                buf = ch
+            else:
+                buf = trial
+        if buf:
+            pieces.append(buf)
+        return pieces
+
     lines: list[str] = []
     for paragraph in str(text).replace("\r\n", "\n").replace("\r", "\n").split("\n"):
         words = paragraph.split()
         if not words:
             continue
-        current = words[0]
-        for word in words[1:]:
-            trial = f"{current} {word}"
-            bbox = draw.textbbox((0, 0), trial, font=font)
-            if (bbox[2] - bbox[0]) <= max_width:
-                current = trial
-            else:
-                lines.append(current)
-                current = word
-        lines.append(current)
+        current = ""
+        for word in words:
+            pieces = _split_token(word)
+            for idx, piece in enumerate(pieces):
+                if not current:
+                    current = piece
+                elif idx == 0 and _measure(f"{current} {piece}") <= max_width:
+                    current = f"{current} {piece}"
+                else:
+                    lines.append(current)
+                    current = piece
+        if current:
+            lines.append(current)
     return lines
 
 
@@ -664,7 +1052,7 @@ class CaptionBurnInRenderer:
         self.cues = list(cues)
         self.include_speakers = bool(include_speakers)
         self._cache: dict[tuple[tuple[str, ...], int, int], tuple[Any, Any]] = {}
-        self._fonts: dict[int, Any] = {}
+        self._fonts: dict[tuple[int, bool], Any] = {}
 
     @property
     def has_cues(self) -> bool:
@@ -678,12 +1066,13 @@ class CaptionBurnInRenderer:
     def has_caption_at(self, time_sec: float) -> bool:
         return bool(self.active_texts(time_sec))
 
-    def _font_for(self, height: int):
+    def _font_for(self, height: int, *, cjk: bool = False):
         size = max(14, int(round(height * 0.045)))
-        font = self._fonts.get(size)
+        cache_key = (size, bool(cjk))
+        font = self._fonts.get(cache_key)
         if font is None:
-            font = _load_caption_font(size)
-            self._fonts[size] = font
+            font = _load_caption_font(size, cjk=cjk)
+            self._fonts[cache_key] = font
         return font, size
 
     def _render_overlay(self, texts: tuple[str, ...], width: int, height: int):
@@ -697,18 +1086,19 @@ class CaptionBurnInRenderer:
 
         overlay = Image.new("RGBA", (width, height), (0, 0, 0, 0))
         draw = ImageDraw.Draw(overlay)
-        font, font_size = self._font_for(height)
+        needs_cjk = any(_has_cjk(t) for t in texts)
+        font, font_size = self._font_for(height, cjk=needs_cjk)
+        stroke_w = max(1, font_size // 12)
         max_text_w = max(40, int(width * 0.86))
         wrapped: list[str] = []
         for t in texts:
-            wrapped.extend(_wrap_text(draw, t, font, max_text_w))
+            wrapped.extend(_wrap_text(draw, t, font, max_text_w, stroke_width=stroke_w))
         if not wrapped:
             empty = (None, None)
             self._cache[key] = empty
             return empty
 
         line_metrics = []
-        stroke_w = max(1, font_size // 12)
         for line in wrapped:
             bbox = draw.textbbox((0, 0), line, font=font, stroke_width=stroke_w)
             lw = max(1, bbox[2] - bbox[0])
@@ -778,10 +1168,15 @@ def make_burn_in_renderer(
     spec: dict[str, Any] | None,
     *,
     placements: Any = None,
+    active_bridges: Any = None,
 ) -> CaptionBurnInRenderer | None:
     """Create a CaptionBurnInRenderer for `spec` if burn-in is enabled and cues exist."""
     if timeline is None or not isinstance(spec, dict) or not spec.get("burn_in_captions"):
         return None
+    if not pillow_available():
+        raise ValueError(
+            "H3 Subtitles: caption burn-in requires Pillow (PIL), which is unavailable in this Python environment."
+        )
     include_speakers = bool(spec.get("subtitle_include_speakers", False))
     cues = collect_cues(
         timeline,
@@ -790,6 +1185,7 @@ def make_burn_in_renderer(
         in_frame=spec.get("in_frame"),
         out_frame=spec.get("out_frame"),
         placements=placements,
+        active_bridges=active_bridges,
     )
     if not cues:
         return None
