@@ -306,7 +306,119 @@ with sync_playwright() as p:
         assert page.evaluate('document.activeElement?.textContent?.trim() === "Clip"'), 'Closing mobile Clip drawer should restore focus to the Clip trigger button'
         page.set_viewport_size(dict(width=1440, height=1000))
         page.wait_for_timeout(100)
-        return dict(layout_1280=layout_1280, contrast=contrast_results, drawer_labels=drawer_labels)
+
+        # 7. Target sizes >= 24x24px for Clip Inspector, Bulk Inspector, Paste Dialog, Export Dialog, and Scene Map
+        def check_min_targets(root_selector, label, control_selector='button, input, select, textarea, a[href], [role="button"], [tabindex]:not([tabindex="-1"])'):
+            res = page.evaluate('''([rootSel, ctrlSel]) => {
+                const root = document.querySelector(rootSel);
+                if (!root) return { missing: true, count: 0, bad: [] };
+                const bad = [];
+                let count = 0;
+                for (const el of root.querySelectorAll(ctrlSel)) {
+                    const style = getComputedStyle(el);
+                    if (style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity) === 0) continue;
+                    const rect = el.getBoundingClientRect();
+                    if (rect.width === 0 || rect.height === 0) continue;
+                    count += 1;
+                    if (rect.width < 23.5 || rect.height < 23.5) {
+                        bad.push(`${el.tagName.toLowerCase()}${el.type ? `[type=${el.type}]` : ''}.${[...el.classList].join('.')} (${rect.width.toFixed(1)}x${rect.height.toFixed(1)})`);
+                    }
+                }
+                return { missing: false, count, bad };
+            }''', [root_selector, control_selector])
+            assert not res['missing'], f"{label}: missing container {root_selector}"
+            assert res['count'] > 0, f"{label}: expected visible controls in {root_selector}"
+            assert not res['bad'], f"{label} controls below 24x24px: {res['bad']}"
+            return res['count']
+
+        page.evaluate('studio.setPage("viewer"); studio.backToViewer?.(); editor.select(5); editor.inspectClip(); studio.refresh();')
+        tab('Clip')
+        page.evaluate('''() => {
+            const d = document.querySelector(".h3cx-inspector .h3ct-revise-details");
+            if (d) d.open = true;
+            editor.joinSettings.set(true);
+            editor.sceneField.hidden = false;
+        }''')
+        page.wait_for_timeout(120)
+        clip_cb_count = check_min_targets('.h3cx-inspector', 'Clip Inspector checkboxes', 'input[type="checkbox"]')
+        assert clip_cb_count >= 3, f"Expected >= 3 Clip Inspector checkboxes (New scene + AI revise), got {clip_cb_count}"
+        page.evaluate('''() => {
+            const d = document.querySelector(".h3cx-inspector .h3ct-revise-details");
+            if (d) d.open = false;
+            editor.renderPanel();
+        }''')
+
+        # Bulk Inspector (select clips 1 and 2, including mixed/indeterminate checkbox states)
+        page.evaluate('''() => {
+            editor.select(1);
+            editor.selectedIds = new Set([editor.state.boxes[0].id, editor.state.boxes[1].id]);
+            editor.renderPanel();
+        }''')
+        page.wait_for_timeout(120)
+        bulk_cb_count = check_min_targets('.h3ct-bulk-panel', 'Bulk Inspector checkboxes', 'input[type="checkbox"]')
+
+        # Paste Attributes Dialog (checkboxes + .h3cb-paste-link buttons)
+        page.evaluate('''() => {
+            editor.copyAttributes();
+            window._pastePromise = editor.pasteAttributes();
+        }''')
+        page.wait_for_timeout(120)
+        paste_ctrl_count = check_min_targets('.h3cb-paste-dialog[open]', 'Paste Attributes Dialog', 'input[type="checkbox"], button.h3cb-paste-link')
+        page.keyboard.press('Escape')
+        page.wait_for_timeout(100)
+        page.evaluate('editor.clearSelection(); editor.select(1); editor.renderPanel();')
+        page.wait_for_timeout(100)
+
+        # Export Dialog checkboxes
+        page.evaluate('studio.openExportDialog();')
+        page.wait_for_timeout(120)
+        export_cb_count = check_min_targets('.h3cx-export-dialog[open]', 'Export Dialog checkboxes', 'input[type="checkbox"]')
+        page.evaluate('studio.closeExportDialog();')
+        page.wait_for_timeout(100)
+
+        # Scene Map Editor checkboxes (Legend + selected marker In legend)
+        page.evaluate('''async () => {
+            const { SceneMapEditor } = await import('/web/h3c_scene_map_editor.mjs');
+            const host = document.createElement('div');
+            host.id = 'h3c-audit-scene-map';
+            host.style.cssText = 'position:fixed;inset:20px;z-index:2000;background:#15171c;';
+            document.body.append(host);
+            const mapEd = new SceneMapEditor({
+                layout: JSON.stringify({
+                    version: 1,
+                    markers: [{ id: 'm1', label: 'Mara', icon: 'dot', color: '#e0352b', x: 0.5, y: 0.5, size: 1, legend: true }],
+                    camera: { x: 0.2, y: 0.8, tx: 0.5, ty: 0.5, fov: 50, height: 1.6, label: 'Cam' },
+                    legend: { show: true, position: 'top-left' },
+                    scale: 1,
+                }),
+                image: '',
+                onLayout: () => {},
+                onImage: () => {},
+                linked: () => false,
+                api: { apiURL: p => p, fetchApi: async () => ({ ok: true, json: async () => [] }) },
+            });
+            host.append(mapEd.root);
+            mapEd.select({ kind: 'marker', index: 0 });
+            window._auditMapEd = mapEd;
+        }''')
+        page.wait_for_timeout(120)
+        scene_map_cb_count = check_min_targets('#h3c-audit-scene-map .h3csm', 'Scene Map checkboxes', 'input[type="checkbox"]')
+        assert scene_map_cb_count >= 2, f"Expected >= 2 Scene Map checkboxes (Legend + In legend), got {scene_map_cb_count}"
+        page.evaluate('window._auditMapEd?.destroy?.(); document.getElementById("h3c-audit-scene-map")?.remove(); delete window._auditMapEd;')
+        page.wait_for_timeout(100)
+
+        return dict(
+            layout_1280=layout_1280,
+            contrast=contrast_results,
+            drawer_labels=drawer_labels,
+            target_counts=dict(
+                clip_inspector_checkboxes=clip_cb_count,
+                bulk_inspector_checkboxes=bulk_cb_count,
+                paste_dialog_controls=paste_ctrl_count,
+                export_dialog_checkboxes=export_cb_count,
+                scene_map_checkboxes=scene_map_cb_count,
+            ),
+        )
 
     only = set(sys.argv[1:])
     a11y_report = None
@@ -353,5 +465,37 @@ with sync_playwright() as p:
         page.set_viewport_size(dict(width=390, height=844))
         page.get_by_role('button', name='Clip', exact=True).click()
         capture('mobile-clip.png')
+    if not only or 'mobile' in only or 'shortcuts' in only:
+        page.set_viewport_size(dict(width=320, height=640))
+        page.evaluate('studio.openShortcutsDialog()')
+        page.wait_for_timeout(120)
+        shortcuts_320 = page.evaluate('''() => {
+            const dlg = document.querySelector('dialog.h3cx-shortcuts');
+            if (!dlg || !dlg.open) return { open: false };
+            const rect = dlg.getBoundingClientRect();
+            return {
+                open: true,
+                scrollWidth: dlg.scrollWidth,
+                clientWidth: dlg.clientWidth,
+                rectWidth: Math.round(rect.width * 10) / 10,
+                rectRight: Math.round(rect.right * 10) / 10,
+            };
+        }''')
+        assert shortcuts_320.get('open'), f"Expected dialog.h3cx-shortcuts to open at 320x640: {shortcuts_320}"
+        assert shortcuts_320['scrollWidth'] <= shortcuts_320['clientWidth'], (
+            f"dialog.h3cx-shortcuts horizontal overflow at 320x640: {shortcuts_320}"
+        )
+        assert shortcuts_320['rectRight'] <= 321, f"dialog.h3cx-shortcuts exceeds 320px viewport: {shortcuts_320}"
+        page.set_viewport_size(dict(width=1280, height=800))
+        page.wait_for_timeout(120)
+        shortcuts_1280 = page.evaluate('''() => {
+            const grid = document.querySelector('dialog.h3cx-shortcuts .h3cx-shortcuts-grid');
+            if (!grid) return { cols: 0 };
+            const cols = getComputedStyle(grid).gridTemplateColumns.trim().split(/\\s+/).filter(Boolean).length;
+            return { cols };
+        }''')
+        assert shortcuts_1280['cols'] >= 2, f"Expected multi-column shortcuts grid at 1280x800, got {shortcuts_1280}"
+        page.evaluate('studio.closeShortcutsDialog()')
+        page.wait_for_timeout(80)
     print(json.dumps(dict(captures=len(list(OUT.glob('*.png'))), overflow=overflow, page_errors=errors, a11y=a11y_report), indent=1))
     browser.close()

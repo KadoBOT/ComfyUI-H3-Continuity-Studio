@@ -149,6 +149,8 @@
 .h3w-mono {
   font-family: var(--h3w-mono);
   font-size: 0.8em;
+  overflow-wrap: anywhere;
+  max-width: 100%;
 }
 
 .h3w-muted {
@@ -162,6 +164,11 @@
   justify-content: space-between;
   gap: 0.5rem 1rem;
   margin-bottom: 0.85rem;
+}
+
+.h3w-section-head > * {
+  min-width: 0;
+  max-width: 100%;
 }
 
 .h3w-section-head h2,
@@ -436,6 +443,11 @@
   margin-top: 0.9rem;
   padding-top: 0.75rem;
   border-top: 1px solid var(--h3w-border);
+}
+
+.h3w-step-footer > * {
+  min-width: 0;
+  max-width: 100%;
 }
 
 .h3w-recipe-block {

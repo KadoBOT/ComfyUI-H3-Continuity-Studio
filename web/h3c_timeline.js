@@ -1,9 +1,9 @@
 import {ReferenceClient,applyReferenceApproval,applyReferenceApprovals,requiredAssets,preparationOf} from './h3c_reference_preparation.mjs?v=09b7247a63ab';
 // Mounts the H3 Timeline face on H3C_Timeline nodes, edits the Timeline in the Studio, and keeps its status in sync
 // with the server. Browsers may cache the .mjs helpers, so their ?v= tags come from node tools/module_versions.mjs --write.
-import { freshProject } from './h3c_new_project.mjs?v=bc7a1f0df913';
+import { freshProject } from './h3c_new_project.mjs?v=676cc41c9a0a';
 import { app } from '../../scripts/app.js';
-import {syncImageOutputs,compileImageOutputs} from './h3c_timeline_images.mjs?v=a1068383101c';
+import {syncImageOutputs,compileImageOutputs} from './h3c_timeline_images.mjs?v=6c4806a64d3c';
 import { api } from '../../scripts/api.js';
 import {
   ProjectStoreClient,
@@ -12,7 +12,7 @@ import {
   isProjectNotFoundError,
 } from './h3c_project_store.mjs?v=b6732e6e94ab';
 import { generateProjectId, bindProjectState, switchTimelineProject, createTimelineProject, shouldSyncProjectEvent, syncExternalProjectUpdate, sameExternalProjectState, canonicalJson, createExternalSyncNotifier, isBlankProjectDraft, isMatchableWorkflowSequence, handleCurrentProjectRemoved, resolveUnboundWorkflowProject, flushActiveEdits, resetEditorForProject } from './h3c_project_switch.mjs?v=e3bf5f286cd8';
-import { StoryClient } from './h3c_story_client.mjs?v=55d9da64a690';
+import { StoryClient } from './h3c_story_client.mjs?v=04c9216e258e';
 import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import { showOwnElement } from './h3c_dom_widget.mjs?v=961e6d7f3bb7';
 import { WATCH_EVENTS, estimateRemainingMs, formatDuration, idleWatch, progressText, stageLabel, statusRetryDelay, watchEvent, watchForPrompt, watchStatus } from './h3c_render_watch.mjs?v=e592a2b8749a';
@@ -35,22 +35,22 @@ import {
 } from './h3c_batch_client.mjs?v=f49f78d53758';
 import { DEFAULT_AHEAD, QueueFeed, feedNote, lookupRunState, lookupRunStates, queueAhead } from './h3c_queue_feed.mjs?v=e716477f6f11';
 import { ContinuousExportClient, parsePreflightResponse } from './h3c_continuous_export_client.mjs?v=b80a051ff4b3';
-import { studio } from './h3c_studio.mjs?v=e91ff6555308';
-import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=70f1a6794a1a';
+import { studio } from './h3c_studio.mjs?v=677caa974cf2';
+import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=a357b2552eda';
 import { optionalSocketsExpanded, resolveTriggerWords, revealOptionalSocket as revealOptionalSocketOnNode, setOptionalSocketsExpanded, syncOptionalSockets } from './h3c_timeline_sockets.mjs?v=8f12e076c7cb';
 import { unwiredSocketError } from './h3c_copy.mjs?v=fd024fecd04d';
-import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=635fbc3633f6';
-import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=c579bc7e4b07';
-import {referenceImageFile} from './h3c_reference_sources.mjs?v=f0c84847cc71';
-import { pictureRefs } from './h3c_pictures.mjs?v=d355eb606224';
-import { voiceRefs } from './h3c_voices.mjs?v=1c2412f64164';
+import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=11da450a9b58';
+import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=0194171aef99';
+import {referenceImageFile} from './h3c_reference_sources.mjs?v=e3ade8730580';
+import { pictureRefs } from './h3c_pictures.mjs?v=7c3cfd121447';
+import { voiceRefs } from './h3c_voices.mjs?v=6870a292314f';
 import {captureRecipe,captureTimelineId,captureStillBody,stillTimelineBody,recipeControls,StillClient,isolateVideoPrompt,videoOutputs,hasVideoOutput as compiledVideoOutput,graphWiring} from './h3c_stills.mjs?v=827b2c80533c';
-import {StillBatchClient} from './h3c_still_batch.mjs?v=5087294bece0';
-import {boundarySnapshot} from './h3c_frame_images.mjs?v=34d2faee4e10';
+import {StillBatchClient} from './h3c_still_batch.mjs?v=8c7736d92f0a';
+import {boundarySnapshot} from './h3c_frame_images.mjs?v=ac47ec60a9f8';
 import {stillPromptSource,sameStillPromptSource} from './h3c_still_prompt_preparation.mjs?v=6cd6f4691384';
-import { TakesClient, reconcileMissingNote } from './h3c_takes.mjs?v=b75d2772d6b0';
+import { TakesClient, reconcileMissingNote } from './h3c_takes.mjs?v=4eb6876b40ea';
 import {ProjectSession, cloneJSON, forkProject, parseJSON, projectErrorMessage, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
-import {registerProjectAssets} from './h3c_project_assets.mjs?v=85cbc1f035df';
+import {registerProjectAssets} from './h3c_project_assets.mjs?v=ec5c33754528';
 import {TimelineHistory, activeTakesDiff, dropReceipts, withLiveReceipts} from './h3c_history.mjs?v=1d2e1d039419';
 import {confirmRegeneration} from './h3c_regeneration.mjs?v=66a6c378db9f';
 import {openConfirmDialog} from './h3c_confirm_dialog.mjs?v=d5cb64f29666';
@@ -435,6 +435,7 @@ export class TimelineHost {
       preflight: (box, count, rebuild) => this.prepareRegeneration(box, count, rebuild),
       draftBridge: (payload) => this.draftBridge(payload),
       chunkEdit: (payload) => this.chunkEdit(payload),
+      compilePatchMaskFromBoxes: (payload) => this.compilePatchMaskFromBoxes(payload),
       flatten: (body) => this.flatten(body),
       storyClient: this.storyClient,
       refresh: () => this.refresh(),
@@ -464,6 +465,17 @@ export class TimelineHost {
       showUndoToast: (message, options = {}) => {
         const shown = studio();
         if (shown.host === this) shown.showUndoToast(message, {onUndo: () => this.undo(), ...options});
+      },
+      showStatusToast: (message, options = {}) => {
+        const shown = studio();
+        if (shown.host === this) {
+          const text = String(message ?? '').trim();
+          if (text) shown.showStatusToast(text, options);
+        }
+      },
+      hideStatusToast: () => {
+        const shown = studio();
+        if (shown.host === this) shown.hideStatusToast();
       },
       editStory: (edit, onProgress) => this.editStory(edit, onProgress),
       runStoryCast: (opts) => this.runStoryCast(opts),
@@ -2146,8 +2158,10 @@ export class TimelineHost {
   }
 
   async editStory(edit = {}, onProgress) {
+    const visualBoxes = Array.isArray(edit?.visualBoxes) && edit.visualBoxes.length ? edit.visualBoxes : null;
+    const hasBoxNote = Boolean(visualBoxes?.some((b) => String(b?.note ?? '').trim()));
     const text = String(edit?.text ?? '').trim();
-    if (!text) throw new Error('Type feedback describing how to revise this clip.');
+    if (!text && !hasBoxNote) throw new Error('Type feedback describing how to revise this clip.');
     const boxId = edit?.box || this.editor?.box?.()?.id;
     if (!boxId) throw new Error('Select a clip to revise first.');
     return this.runStoryExpand(boxId, {
@@ -2155,6 +2169,8 @@ export class TimelineHost {
       instruction: text,
       updateCast: edit?.updateCast !== false,
       advanced: Boolean(edit?.advanced),
+      ...(visualBoxes ? { visualBoxes } : {}),
+      ...(edit?.chunkMediaMode ? { chunkMediaMode: edit.chunkMediaMode } : {}),
       onProgress,
     });
   }
@@ -2255,16 +2271,19 @@ export class TimelineHost {
     updatePremise = false,
     updateCast = true,
     advanced = false,
+    visualBoxes = null,
+    chunkMediaMode = null,
     onProgress,
   } = {}) {
     await this.saved.flush();
     const { snapshot, timelineId } = await this.captureSnapshotForStory();
     const timeline = parseJSON(this.widget.value || '{}');
     const cleanInstruction = String(instruction || '').trim();
+    const hasBoxes = Array.isArray(visualBoxes) && visualBoxes.length > 0;
     const body = {
       timeline,
       box_id: boxId,
-      force: Boolean(force || cleanInstruction),
+      force: Boolean(force || cleanInstruction || hasBoxes),
       update_cast: updateCast !== false,
       context_frames: this.editor.host.context(),
       snapshot,
@@ -2275,6 +2294,8 @@ export class TimelineHost {
     if (cleanInstruction) body.instruction = cleanInstruction;
     if (updatePremise) body.update_premise = true;
     if (advanced) body.advanced = true;
+    if (hasBoxes) body.visual_boxes = visualBoxes;
+    if (chunkMediaMode) body.chunk_media_mode = chunkMediaMode;
     return this._runStoryJob(
       this.storyClient.expandClip(body),
       onProgress,
@@ -2359,6 +2380,24 @@ export class TimelineHost {
       ...(this.projectId ? { project_id: this.projectId } : {}),
       ...payload,
     });
+  }
+
+  async compilePatchMaskFromBoxes(payload = {}) {
+    const response = await api.fetchApi('/h3c/patches/mask-from-boxes', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: stringifyJSON(payload),
+    });
+    let data = null;
+    try {
+      data = await response.json();
+    } catch {
+      data = null;
+    }
+    if (!response.ok || !data?.ok || !data.spatial_mask) {
+      throw new Error(data?.error || `HTTP ${response.status}: Could not compile spatial mask from visual regions.`);
+    }
+    return data.spatial_mask;
   }
 
   async assistPromptField(payload = {}, { signal } = {}) {
