@@ -7569,7 +7569,7 @@ export class Studio {
     const player = this.sequencePlayer;
     if (!player) return false;
     if (player._gapOverlay && !player._gapOverlay.hidden) return true;
-    const seg = player._segments?.[player._activeIndex];
+    const seg = player.playlist?.segments?.[player._activeIndex];
     if (seg?.kind === 'gap') return true;
     return false;
   }
@@ -7603,6 +7603,7 @@ export class Studio {
     if (activeVideo?.dataset?.view && !['full', 'take'].includes(activeVideo.dataset.view)) {
       return null;
     }
+    if (activeVideo?.dataset?.stacked === '1') return null;
     if (view === 'take' && editor.pickedLayer?.()) return null;
     const globalFrame = this.currentPlayheadFrame();
     if (!Number.isFinite(globalFrame)) return null;
@@ -7616,8 +7617,8 @@ export class Studio {
     }
     if (!span?.id) return null;
     if (this._isSequenceMounted()) {
-      const seg = this.sequencePlayer?._segments?.[this.sequencePlayer._activeIndex];
-      if (seg && (seg.kind !== 'box' || seg.boxId !== span.id)) return null;
+      const seg = this.sequencePlayer?.playlist?.segments?.[this.sequencePlayer._activeIndex];
+      if (!seg || seg.kind !== 'box' || seg.boxId !== span.id) return null;
     }
     if (view === 'take') {
       const displayedBoxId = activeVideo?.dataset?.box || boxes[editor.selected]?.id || null;
@@ -7626,6 +7627,7 @@ export class Studio {
     const boxIndex = boxes.findIndex((b) => b.id === span.id);
     if (boxIndex < 0 || !editor.isClipRendered?.(boxIndex)) return null;
     const box = boxes[boxIndex];
+    if (box.freeze || editor.statusOf?.(box)?.stack?.file) return null;
     const clipStart = tracks.startFrame(editor.state, box.id, duration);
     const trimIn = Number.isInteger(box.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
     const played = Math.max(1, renderedFrames(editor.state, boxIndex));
@@ -7784,9 +7786,16 @@ export class Studio {
           this._announceGrabStatus('Saving to Stills is unavailable on read-only timelines.', { error: true });
           return null;
         }
-        const uploadPicture = editor?.host?.uploadPicture ?? host.uploadPicture;
-        const importGuide = editor?.host?.importGuide ?? host.importGuide;
-        if (typeof uploadPicture !== 'function' && typeof importGuide !== 'function') {
+        const uploadFn = typeof editor?.host?.uploadPicture === 'function'
+          ? (file) => editor.host.uploadPicture(file)
+          : typeof host.uploadPicture === 'function'
+            ? (file) => host.uploadPicture(file)
+            : typeof editor?.host?.importGuide === 'function'
+              ? (file) => editor.host.importGuide(file)
+              : typeof host.importGuide === 'function'
+                ? (file) => host.importGuide(file)
+                : null;
+        if (!uploadFn) {
           throw new Error('Saving to Stills is unavailable.');
         }
         let uploadBlob = blob;
@@ -7798,9 +7807,7 @@ export class Studio {
         const fileObj = typeof File === 'function'
           ? new File([uploadBlob], filename, { type: 'image/png' })
           : uploadBlob;
-        const uploaded = typeof uploadPicture === 'function'
-          ? await uploadPicture(fileObj)
-          : await importGuide(fileObj);
+        const uploaded = await uploadFn(fileObj);
         if (isStale()) return null;
         if (editor?.readOnly?.length) {
           this._announceGrabStatus('Saving to Stills is unavailable on read-only timelines.', { error: true });

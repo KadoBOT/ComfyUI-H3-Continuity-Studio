@@ -3088,7 +3088,7 @@ test('Grab Frame transport action: enables without In/Out range, supports access
     studio._isSequenceMounted = () => true;
     studio.sequencePlayer = {
       _gapOverlay: { hidden: false },
-      _segments: [{ kind: 'gap' }],
+      playlist: { segments: [{ kind: 'gap' }] },
       _activeIndex: 0,
       _activeSlot: () => video,
     };
@@ -3097,10 +3097,30 @@ test('Grab Frame transport action: enables without In/Out range, supports access
     studio.syncTransport();
     assert.equal(grabBtn.disabled, true, 'Grab frame disabled on SequencePlayer gap');
 
+    // SequencePlayer with hidden gap overlay still detects gap via playlist.segments
+    studio.sequencePlayer = {
+      _gapOverlay: { hidden: true },
+      playlist: { segments: [{ kind: 'gap' }] },
+      _activeIndex: 0,
+      _activeSlot: () => video,
+    };
+    assert.equal(studio._isSequenceOnGap(), true, 'SequencePlayer gap detected via playlist.segments');
+    assert.equal(studio._activeCaptureVideo(), null, 'SequencePlayer on playlist gap must not expose capture video');
+    assert.equal(studio._resolveClipGrabTarget(), null, 'SequencePlayer on playlist gap must not resolve clip target');
+
+    // SequencePlayer with uninitialized _activeIndex (-1) falls back instead of extracting base clip
+    studio.sequencePlayer = {
+      _gapOverlay: { hidden: true },
+      playlist: { segments: [{ kind: 'box', boxId: 'a' }] },
+      _activeIndex: -1,
+      _activeSlot: () => video,
+    };
+    assert.equal(studio._resolveClipGrabTarget(), null, 'SequencePlayer with _activeIndex: -1 must not resolve clip target');
+
     // SequencePlayer on a join bridge segment falls back to canvas capture instead of extracting base clip
     studio.sequencePlayer = {
       _gapOverlay: { hidden: true },
-      _segments: [{ kind: 'bridge', boxId: 'a' }],
+      playlist: { segments: [{ kind: 'bridge', boxId: 'a' }] },
       _activeIndex: 0,
       _activeSlot: () => video,
     };
@@ -3114,20 +3134,65 @@ test('Grab Frame transport action: enables without In/Out range, supports access
     // SequencePlayer on mismatched box segment falls back to canvas capture; matching box segment resolves clip target
     studio.sequencePlayer = {
       _gapOverlay: { hidden: true },
-      _segments: [{ kind: 'box', boxId: 'b' }],
+      playlist: { segments: [{ kind: 'box', boxId: 'b' }] },
       _activeIndex: 0,
       _activeSlot: () => video,
     };
     assert.equal(studio._resolveClipGrabTarget(), null, 'SequencePlayer on mismatched boxId must not resolve base clip target');
     studio.sequencePlayer = {
       _gapOverlay: { hidden: true },
-      _segments: [{ kind: 'box', boxId: 'a' }],
+      playlist: { segments: [{ kind: 'box', boxId: 'a' }] },
       _activeIndex: 0,
       _activeSlot: () => video,
     };
     assert.equal(studio._resolveClipGrabTarget()?.box?.id, 'a', 'SequencePlayer on matching box segment resolves clip target');
     studio._isSequenceMounted = origIsSeq;
     studio.sequencePlayer = origSeqPlayer;
+
+    // Freeze-frame clips (box.freeze) fall back to canvas capture instead of calling extractPatchFrame
+    editor.state.boxes[0].freeze = { source_take: 'clip_001.mp4', frame: 5 };
+    assert.equal(studio._resolveClipGrabTarget(), null, 'freeze-frame clip must not resolve to extractPatchFrame');
+    const beforeFreezeExtract = extractedPayloads.length;
+    const freezeRes = await studio.grabCurrentFrame({ mode: 'download' });
+    assert.equal(freezeRes.source, 'canvas', 'freeze-frame clip falls back to canvas capture');
+    assert.equal(extractedPayloads.length, beforeFreezeExtract, 'freeze-frame clip must not call extractPatchFrame');
+    delete editor.state.boxes[0].freeze;
+
+    // Composited/stacked previews fall back to canvas capture instead of extracting uncomposited base take
+    video.dataset.stacked = '1';
+    assert.equal(studio._resolveClipGrabTarget(), null, 'activeVideo with dataset.stacked="1" must fall back to canvas');
+    video.dataset.stacked = '';
+    const origStatusOf = editor.statusOf;
+    editor.statusOf = (box) => (box?.id === 'a' ? { stack: { file: { filename: 'stacked_a.mp4' } } } : null);
+    assert.equal(studio._resolveClipGrabTarget(), null, 'clip with statusOf(box).stack.file must fall back to canvas');
+    editor.statusOf = origStatusOf;
+
+    // Prototype host.uploadPicture fallback preserves `this` binding in strict ESM
+    const origEditorUpload = editor.host.uploadPicture;
+    const origEditorImport = editor.host.importGuide;
+    const targetHost = studio.host;
+    const origHostProto = Object.getPrototypeOf(targetHost);
+    let boundThis = null;
+    class BoundHostProto {
+      async uploadPicture(file) {
+        boundThis = this;
+        return { filename: `bound_${file.name || 'frame.png'}`, subfolder: 'h3_guides', type: 'input' };
+      }
+    }
+    delete editor.host.uploadPicture;
+    delete editor.host.importGuide;
+    Object.setPrototypeOf(targetHost, BoundHostProto.prototype);
+    try {
+      editor.playheadFrame = 60;
+      const boundRes = await studio.grabCurrentFrame({ mode: 'stills' });
+      assert.equal(boundThis, targetHost, 'host.uploadPicture prototype fallback must preserve `this` binding');
+      assert.ok(boundRes?.slot, 'bound host.uploadPicture fallback saves grabbed frame to Stills');
+    } finally {
+      Object.setPrototypeOf(targetHost, origHostProto);
+      editor.host.uploadPicture = origEditorUpload;
+      editor.host.importGuide = origEditorImport;
+      editor.playheadFrame = 15;
+    }
 
     // ComparePlayer falls back to videoA when videoB readyState < 2
     const origIsCmp = studio._isCompareMounted.bind(studio);
