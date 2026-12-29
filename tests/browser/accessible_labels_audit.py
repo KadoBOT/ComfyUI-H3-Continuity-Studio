@@ -168,7 +168,7 @@ def main() -> None:
         page.goto("https://h3c.test/fixture")
         page.wait_for_function("window.ready === true")
         page.evaluate("showStudio()")
-        page.get_by_role("tab", name="Cast", exact=True).click()
+        page.get_by_role("tab", name="References", exact=True).click()
         page.wait_for_function("editor.cast.preparation.rows.length === 2")
 
         panel = page.locator(".h3cr-preparation")
