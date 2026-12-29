@@ -92,10 +92,13 @@ python -m tools.training package \
   --require-metrics \
   --copy-bundled
 
-# Verify manifest & smoke spec weight mappings
+# Verify manifest & smoke spec weight mappings (metadata-only on fresh checkouts without external LoRA files)
 python -m tools.training verify-manifest
-python tools/smoke.py --check-weights --spec examples/prefixstream_scenes/smoke/s1_antiburn03.json
-python tools/smoke.py --check-weights --spec examples/prefixstream_scenes/smoke/s1_phase2.json
+python tools/smoke.py --check-weights --allow-unpublished-external --spec examples/prefixstream_scenes/smoke/s1_antiburn03.json
+python tools/smoke.py --check-weights --allow-unpublished-external --spec examples/prefixstream_scenes/smoke/s1_phase2.json
+
+# Or strictly verify local external weights against manifest metadata
+python tools/smoke.py --check-weights --external-dir /path/to/ComfyUI/models/loras --spec examples/prefixstream_scenes/smoke/s1_antiburn03.json
 ```
 
 ## Storage Policy for Bundled vs. External Weights

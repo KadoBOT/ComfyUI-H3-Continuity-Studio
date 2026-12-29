@@ -150,8 +150,22 @@ def _load_dataset_splits(
     train_pairs = [dict(p) for p in cont_pairs if p.get("split", "train") == "train"]
     test_pairs = [dict(p) for p in cont_pairs if p.get("split") == "test"]
 
+    train_seq_set = {str(c["seq"]) for c in train_clips if c.get("seq")}
+    test_seq_set = {str(c["seq"]) for c in test_clips if c.get("seq")}
+    overlap = sorted(train_seq_set & test_seq_set)
+    if overlap:
+        raise ValueError(
+            f"Dataset {dataset_path} has sequence overlap between train and test splits: {overlap}."
+        )
+
+    unique_sequences = sorted(train_seq_set | test_seq_set)
     split_mode = "sequence"
     if not test_clips and len(train_clips) >= 2:
+        if len(unique_sequences) > 1:
+            raise ValueError(
+                f"Dataset {dataset_path} contains {len(unique_sequences)} unique sequences "
+                f"({unique_sequences}) but zero test clips; refusing clip_fallback to prevent sequence leakage."
+            )
         split_mode = "clip_fallback"
         split_at = max(1, int(len(train_clips) * 0.75))
         test_clips = train_clips[split_at:]
@@ -185,6 +199,7 @@ def _load_dataset_splits(
         "split_assignments": dict(meta.get("split_assignments") or {}),
         "split_seed": int(meta.get("split_seed", ds_cfg.get("split_seed", 42))),
         "split_mode": split_mode,
+        "split_source": str(meta.get("split_source") or "bundle"),
     }
     return train_clips, test_clips, train_pairs, test_pairs, dataset_summary
 
@@ -208,6 +223,7 @@ def train_vae_calibrator(
     from h3_continuity.learned_continuity import (
         LATENT_CHANNELS,
         NUM_PHASES,
+        PHOTO_RIDGE_LAMBDA,
         H3LatentRoundtripCalibrator,
         PhasePhotometricProjector,
         save_vae_calibrator_bundle,
@@ -248,7 +264,11 @@ def train_vae_calibrator(
         gt_srgb = pool_decoded_frames_to_tokens(vae.decode_01(z_gpu), int(z_gpu.shape[2]))
         test_pairs.append((z_gpu.detach(), gt_srgb.detach()))
 
-    projector = PhasePhotometricProjector(hidden_dim=int(mdl.get("projector_hidden_dim", 48))).to(device)
+    ridge_lambda = float(mdl.get("ridge_lambda", PHOTO_RIDGE_LAMBDA))
+    projector = PhasePhotometricProjector(
+        hidden_dim=int(mdl.get("projector_hidden_dim", 48)),
+        ridge_lambda=ridge_lambda,
+    ).to(device)
     with torch.no_grad():
         for p in range(NUM_PHASES):
             xs_list, ys_list = [], []
@@ -267,7 +287,7 @@ def train_vae_calibrator(
             sol = torch.linalg.solve(x_aug.T @ x_aug + reg * (x_all.shape[0] / 1000.0), x_aug.T @ y_all)
             projector.rgb_factors.data[p].copy_(sol[:LATENT_CHANNELS])
             projector.rgb_bias.data[p].copy_(sol[LATENT_CHANNELS])
-        projector.refresh_pinv(ridge_lambda=float(mdl.get("ridge_lambda", 0.015)))
+        projector.refresh_pinv(ridge_lambda=ridge_lambda)
 
     a1_steps = int(tr.get("stage_a1_steps", 400))
     opt = torch.optim.AdamW(projector.parameters(), lr=float(tr.get("stage_a1_lr", 3e-3)), weight_decay=1e-4)
@@ -289,7 +309,7 @@ def train_vae_calibrator(
         torch.nn.utils.clip_grad_norm_(projector.parameters(), 1.0)
         opt.step()
         sched.step()
-    projector.refresh_pinv(ridge_lambda=float(mdl.get("ridge_lambda", 0.015)))
+    projector.refresh_pinv(ridge_lambda=ridge_lambda)
     projector.eval()
     a1_eval = evaluate_photometric_pairs(projector, test_pairs, device)
 
@@ -422,6 +442,7 @@ def train_vae_calibrator(
             "vae_checkpoint": recipe.base_checkpoints["vae"],
             "version": str(recipe.artifact.get("version", "v1")),
             "calibrated_strength": str(sweep["calibrated_strength"]),
+            "ridge_lambda": str(ridge_lambda),
         },
     )
     metrics = {
