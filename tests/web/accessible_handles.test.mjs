@@ -214,6 +214,46 @@ test('shared accessible slider helper supports keyboard nudging, Shift slide, bo
   assert.equal(formatTimecode(36, 192, 24), '00:01:12 (frame 36 of 192)');
 });
 
+test('shared accessible slider helper supports vertical orientation and preserves it across keyboard and stepper updates', () => {
+  setupDom();
+  let gain = 0;
+  const verticalEl = document.createElement('div');
+  document.body.append(verticalEl);
+  attachAccessibleSlider(verticalEl, {
+    handleKey: 'unit-vertical-gain',
+    label: 'Audio gain',
+    orientation: 'vertical',
+    hintKind: 'audioGain',
+    getMin: () => -36,
+    getMax: () => 12,
+    getValue: () => gain,
+    step: 1,
+    coarseStep: 6,
+    formatValue: (v) => `${v >= 0 ? '+' : ''}${v} dB`,
+    onStep: (delta) => { gain = Math.max(-36, Math.min(12, gain + delta)); },
+  });
+
+  assert.equal(verticalEl.getAttribute('role'), 'slider');
+  assert.equal(verticalEl.getAttribute('aria-orientation'), 'vertical');
+
+  keydown(verticalEl, 'ArrowUp');
+  assert.equal(gain, 1);
+  assert.equal(verticalEl.getAttribute('aria-orientation'), 'vertical');
+
+  keydown(verticalEl, 'ArrowDown');
+  assert.equal(gain, 0);
+  assert.equal(verticalEl.getAttribute('aria-orientation'), 'vertical');
+
+  verticalEl.click();
+  const stepper = getActiveHandleStepper();
+  assert.ok(stepper, 'stepper popover opens on vertical slider click');
+  const incBtn = findAll(stepper, (n) => n.tagName === 'BUTTON' && n.dataset.step === 'inc')[0];
+  incBtn.click();
+  assert.equal(gain, 1);
+  assert.equal(verticalEl.getAttribute('aria-orientation'), 'vertical');
+  closeHandleStepper();
+});
+
 test('Classic Timeline: trim, resize, seam slide, patch fade, and playhead handles work via keyboard and single-pointer steppers with focus preserved', () => {
   setupDom();
   const state = {
