@@ -45,7 +45,7 @@ import {
   shortcutsButtonLabel,
   shortcutsDialogNote,
   shouldNativeSpacePassThrough,
-} from './h3c_shortcuts.mjs?v=10f7720ae0b2';
+} from './h3c_shortcuts.mjs?v=7b94f0ed74a9';
 
 export { STUDIO_SHORTCUTS, isEditableTarget, isPlaybackScrubber, shouldNativeSpacePassThrough };
 
@@ -6904,9 +6904,15 @@ export class Studio {
           this.addOrEditMarkerAtPlayhead();
           return;
         }
+        if (matchesCharacterShortcut(event, 'prevMarker', shortcutMode)) {
+          event.preventDefault();
+          event.stopPropagation();
+          this.jumpToMarker(-1);
+          return;
+        }
         // Alt+M (or macOS Option+M / KeyM) jumps to next marker
         if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey
-          && (lower === 'm' || event.code === 'KeyM') && !event.repeat) {
+          && (lower === 'm' || (event.code === 'KeyM' && !/^[\x21-\x7e]$/.test(lower))) && !event.repeat) {
           event.preventDefault();
           event.stopPropagation();
           this.jumpToMarker(1);
@@ -6918,12 +6924,6 @@ export class Studio {
             event.stopPropagation();
             const dir = event.key === 'ArrowRight' ? 1 : -1;
             this.stepFrames(dir * (event.shiftKey ? 17 : 1));
-            return;
-          }
-          if ((lower === 'm' || event.code === 'KeyM') && event.shiftKey && !event.repeat) {
-            event.preventDefault();
-            event.stopPropagation();
-            this.jumpToMarker(-1);
             return;
           }
           if ((event.key === 'Delete' || event.key === 'Backspace') && !event.repeat) {

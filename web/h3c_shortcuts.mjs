@@ -19,7 +19,7 @@ export const SHORTCUT_MODE_OPTIONS = Object.freeze([
   Object.freeze({
     id: 'off',
     label: 'Off',
-    description: 'Disable single-character shortcuts; Space, Arrows, Delete, Ctrl/Cmd, Alt+X, and Esc stay active.',
+    description: 'Disable single-character shortcuts; Space, Arrows, Delete, Ctrl/Cmd, Alt+X, Alt+M, and Esc stay active.',
   }),
 ]);
 
@@ -32,11 +32,18 @@ export const CHARACTER_SHORTCUTS = Object.freeze({
   markOut: Object.freeze({ key: 'o', code: 'KeyO', allowShiftInSingle: false }),
   split: Object.freeze({ key: 's', code: 'KeyS', allowShiftInSingle: false }),
   marker: Object.freeze({ key: 'm', code: 'KeyM', allowShiftInSingle: false }),
+  prevMarker: Object.freeze({ key: 'm', code: 'KeyM', requireShiftInSingle: true, singleOnly: true }),
 });
 
 const CHARACTER_SHORTCUT_BY_KEY = Object.freeze(
-  Object.fromEntries(Object.values(CHARACTER_SHORTCUTS).map((spec) => [spec.key, spec])),
+  Object.fromEntries(
+    Object.values(CHARACTER_SHORTCUTS)
+      .filter((spec) => !spec.requireShiftInSingle)
+      .map((spec) => [spec.key, spec]),
+  ),
 );
+
+const PRINTABLE_ASCII_KEY_RE = /^[\x21-\x7e]$/;
 
 // Single source of truth for keyboard shortcuts handled by Studio.key().
 export const STUDIO_SHORTCUTS = Object.freeze([
@@ -66,7 +73,7 @@ export const STUDIO_SHORTCUTS = Object.freeze([
       Object.freeze({ keys: Object.freeze(['Alt', 'X']), description: 'Clear marked In / Out range' }),
       Object.freeze({ keys: Object.freeze(['S']), characterKey: true, action: 'split', description: 'Split clip at playhead' }),
       Object.freeze({ keys: Object.freeze(['M']), characterKey: true, action: 'marker', description: 'Add or edit marker at playhead' }),
-      Object.freeze({ keys: Object.freeze(['Shift', 'M']), description: 'Jump to previous marker' }),
+      Object.freeze({ keys: Object.freeze(['Shift', 'M']), characterKey: true, singleOnly: true, action: 'prevMarker', description: 'Jump to previous marker' }),
       Object.freeze({ keys: Object.freeze(['Alt', 'M']), description: 'Jump to next marker' }),
       Object.freeze({ keys: Object.freeze(['Delete']), altKeys: Object.freeze(['Backspace']), description: 'Ripple delete selected clip, bridge, or patch' }),
       Object.freeze({ keys: Object.freeze(['Shift', 'Delete']), altKeys: Object.freeze(['Shift', 'Backspace']), description: 'Lift delete selected clip (leave gap)' }),
@@ -171,9 +178,11 @@ export function isPlaybackScrubber(node) {
   const type = String(node.type ?? node.getAttribute?.('type') ?? '').toLowerCase();
   if (type !== 'range') return false;
   if (hasClass(node, 'h3csp-scrubber') || hasClass(node, 'h3ccmp-scrubber')) return true;
-  if (typeof node.hasAttribute === 'function' && node.hasAttribute('data-playback-scrubber')) return true;
-  if (typeof node.getAttribute === 'function' && node.getAttribute('data-playback-scrubber') != null) return true;
-  if (node.dataset && Object.prototype.hasOwnProperty.call(node.dataset, 'playbackScrubber')) return true;
+  const attr = typeof node.getAttribute === 'function' ? node.getAttribute('data-playback-scrubber') : null;
+  if (attr != null) return String(attr).toLowerCase() !== 'false';
+  if (node.dataset && Object.prototype.hasOwnProperty.call(node.dataset, 'playbackScrubber')) {
+    return String(node.dataset.playbackScrubber ?? '').toLowerCase() !== 'false';
+  }
   return false;
 }
 
@@ -216,17 +225,24 @@ export function matchesCharacterShortcut(event, actionOrKey, mode = 'single') {
   const lower = String(event.key ?? '').toLowerCase();
 
   if (normalizedMode === 'modifier') {
+    if (spec.singleOnly) return false;
     if (!event.altKey || !event.shiftKey) return false;
     if (lower === spec.key) return true;
     if (spec.altKeyChar && lower === spec.altKeyChar) return true;
     // Restrict event.code fallback to non-ASCII / composed / dead event.key values
-    // (e.g. macOS Option+Shift symbols) so non-QWERTY layouts (Dvorak/Colemak/AZERTY) never misfire.
-    if (spec.code && event.code === spec.code && !/^[a-z0-9?/]$/i.test(lower)) return true;
+    // (e.g. macOS Option+Shift symbols) so non-QWERTY layouts (Dvorak/Colemak/AZERTY/QWERTZ) never misfire.
+    if (spec.code && event.code === spec.code && !PRINTABLE_ASCII_KEY_RE.test(lower)) return true;
     return false;
   }
 
   // Default 'single' mode
   if (event.altKey) return false;
+  if (spec.requireShiftInSingle) {
+    if (!event.shiftKey) return false;
+    if (lower === spec.key) return true;
+    if (spec.code && event.code === spec.code && !PRINTABLE_ASCII_KEY_RE.test(lower)) return true;
+    return false;
+  }
   if (!spec.allowShiftInSingle && event.shiftKey) return false;
   return lower === spec.key;
 }
@@ -240,7 +256,7 @@ export function formatShortcutItemKeys(item, mode = 'single') {
       disabled: false,
     };
   }
-  if (normalizedMode === 'off') {
+  if (normalizedMode === 'off' || (normalizedMode === 'modifier' && item.singleOnly)) {
     return {
       keys: [],
       altKeys: null,
@@ -274,7 +290,7 @@ export function shortcutsDialogNote(mode = 'single') {
     return 'Character shortcuts require Alt+Shift outside text inputs and modal dialogs. Press Alt+Shift+? or Esc to close.';
   }
   if (normalizedMode === 'off') {
-    return 'Single-character shortcuts are off. Space, Arrow keys, Delete, Ctrl/Cmd, Alt+X, and Esc stay active. Press Esc to close.';
+    return 'Single-character shortcuts are off. Space, Arrow keys, Delete, Ctrl/Cmd, Alt+X, Alt+M, and Esc stay active. Press Esc to close.';
   }
   return 'Shortcuts are active outside text inputs and modal dialogs. Press ? or Esc to close.';
 }

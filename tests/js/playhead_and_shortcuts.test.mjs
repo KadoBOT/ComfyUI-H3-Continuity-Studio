@@ -2775,12 +2775,14 @@ test('StageTransport playback speed selector (0.25x..4x) emits h3c-transport-rat
 test('h3c_shortcuts shared module: persistence, character matcher (incl. macOS event.code & non-QWERTY guard), playback scrubbers, and shouldNativeSpacePassThrough', async () => {
   const {
     SHORTCUTS_PREFS_KEY,
+    SHORTCUT_MODE_OPTIONS,
     loadShortcutPrefs,
     saveShortcutPrefs,
     matchesCharacterShortcut,
     isPlaybackScrubber,
     shouldNativeSpacePassThrough,
     formatShortcutItemKeys,
+    shortcutsDialogNote,
   } = await import('../../web/h3c_shortcuts.mjs');
 
   // 1) Persistence under h3cx-shortcuts-prefs with safe fallback on malformed/missing/throwing storage
@@ -2858,6 +2860,28 @@ test('h3c_shortcuts shared module: persistence, character matcher (incl. macOS e
   assert.equal(matchesCharacterShortcut({ key: '?', code: 'Slash', shiftKey: true }, 'help', 'off'), false);
   assert.equal(matchesCharacterShortcut({ key: 's', code: 'KeyS', altKey: true, shiftKey: true }, 'split', 'off'), false);
   assert.equal(matchesCharacterShortcut({ key: 's', code: 'KeyS', repeat: true }, 'split', 'single'), false);
+  // Tightened printable ASCII punctuation guard: '-', '_', '!', ';' on QWERTZ/AZERTY must not fall back to event.code
+  for (const ch of ['-', '_', '!', ';']) {
+    assert.equal(
+      matchesCharacterShortcut({ key: ch, code: 'Slash', altKey: true, shiftKey: true }, 'help', 'modifier'),
+      false,
+      `printable ASCII '${ch}' (code Slash) must not misfire help in modifier mode`,
+    );
+    assert.equal(
+      matchesCharacterShortcut({ key: ch, code: 'KeyS', altKey: true, shiftKey: true }, 'split', 'modifier'),
+      false,
+      `printable ASCII '${ch}' (code KeyS) must not misfire split in modifier mode`,
+    );
+  }
+  // WCAG 2.1.4 Shift+M (prevMarker): active only in 'single' mode, suppressed in 'modifier' and 'off', and never misfires on AZERTY '?'
+  assert.equal(matchesCharacterShortcut({ key: 'M', code: 'KeyM', shiftKey: true }, 'prevMarker', 'single'), true);
+  assert.equal(matchesCharacterShortcut({ key: 'm', code: 'KeyM', shiftKey: false }, 'prevMarker', 'single'), false);
+  assert.equal(matchesCharacterShortcut({ key: 'm', code: 'KeyM', shiftKey: false }, 'm', 'single'), true, 'lookup by key "m" still resolves marker, not prevMarker');
+  assert.equal(matchesCharacterShortcut({ key: 'M', code: 'KeyM', shiftKey: true }, 'prevMarker', 'modifier'), false);
+  assert.equal(matchesCharacterShortcut({ key: 'M', code: 'KeyM', altKey: true, shiftKey: true }, 'prevMarker', 'modifier'), false);
+  assert.equal(matchesCharacterShortcut({ key: 'M', code: 'KeyM', shiftKey: true }, 'prevMarker', 'off'), false);
+  assert.equal(matchesCharacterShortcut({ key: '?', code: 'KeyM', shiftKey: true }, 'prevMarker', 'single'), false, 'AZERTY Shift+? (code KeyM) must not misfire prevMarker');
+  assert.equal(matchesCharacterShortcut({ key: '?', code: 'KeyM', shiftKey: true }, 'prevMarker', 'off'), false, 'AZERTY Shift+? (code KeyM) must not misfire prevMarker in off mode');
 
   // 3) formatShortcutItemKeys adapts character items per mode while keeping non-character items intact
   assert.deepEqual(formatShortcutItemKeys({ keys: ['S'], characterKey: true }, 'modifier'), {
@@ -2870,11 +2894,29 @@ test('h3c_shortcuts shared module: persistence, character matcher (incl. macOS e
     altKeys: null,
     disabled: true,
   });
+  assert.deepEqual(formatShortcutItemKeys({ keys: ['Shift', 'M'], characterKey: true, singleOnly: true }, 'single'), {
+    keys: ['Shift', 'M'],
+    altKeys: null,
+    disabled: false,
+  });
+  assert.deepEqual(formatShortcutItemKeys({ keys: ['Shift', 'M'], characterKey: true, singleOnly: true }, 'modifier'), {
+    keys: [],
+    altKeys: null,
+    disabled: true,
+  });
+  assert.deepEqual(formatShortcutItemKeys({ keys: ['Shift', 'M'], characterKey: true, singleOnly: true }, 'off'), {
+    keys: [],
+    altKeys: null,
+    disabled: true,
+  });
   assert.deepEqual(formatShortcutItemKeys({ keys: ['Space'] }, 'off'), {
     keys: ['Space'],
     altKeys: null,
     disabled: false,
   });
+  const offOption = SHORTCUT_MODE_OPTIONS.find((opt) => opt.id === 'off');
+  assert.match(offOption.description, /Alt\+X.*Alt\+M|Alt\+M.*Alt\+X/, 'Off mode option mentions both Alt+X and Alt+M');
+  assert.match(shortcutsDialogNote('off'), /Alt\+X.*Alt\+M|Alt\+M.*Alt\+X/, 'Off mode dialog note mentions both Alt+X and Alt+M');
 
   // 4) shouldNativeSpacePassThrough covers all <button> elements and interactive ARIA roles,
   // while preserving Space-to-play on timeline clip focus targets and playback scrubbers
@@ -2908,6 +2950,10 @@ test('h3c_shortcuts shared module: persistence, character matcher (incl. macOS e
   const cmpScrubber = Object.assign(document.createElement('input'), { type: 'range', className: 'h3ccmp-scrubber' });
   const dataScrubber = Object.assign(document.createElement('input'), { type: 'range' });
   dataScrubber.setAttribute('data-playback-scrubber', '');
+  const dataScrubberFalse = Object.assign(document.createElement('input'), { type: 'range' });
+  dataScrubberFalse.setAttribute('data-playback-scrubber', 'false');
+  const dataScrubberDatasetFalse = Object.assign(document.createElement('input'), { type: 'range' });
+  dataScrubberDatasetFalse.dataset.playbackScrubber = 'FALSE';
   const splitSlider = Object.assign(document.createElement('input'), { type: 'range', className: 'h3cb-split-slider' });
   const textWithClass = Object.assign(document.createElement('input'), { type: 'text', className: 'h3csp-scrubber' });
 
@@ -2915,6 +2961,9 @@ test('h3c_shortcuts shared module: persistence, character matcher (incl. macOS e
     assert.equal(isPlaybackScrubber(scrubber), true, `${scrubber.className || 'data-playback-scrubber'} is recognized as playback scrubber`);
     assert.equal(shouldNativeSpacePassThrough(scrubber), false, `${scrubber.className || 'data-playback-scrubber'} allows Space-to-play`);
   }
+  assert.equal(isPlaybackScrubber(dataScrubberFalse), false, 'data-playback-scrubber="false" must opt out');
+  assert.equal(shouldNativeSpacePassThrough(dataScrubberFalse), true, 'data-playback-scrubber="false" keeps native Space pass-through');
+  assert.equal(isPlaybackScrubber(dataScrubberDatasetFalse), false, 'dataset.playbackScrubber="FALSE" must opt out');
   assert.equal(isPlaybackScrubber(splitSlider), false, 'non-scrubber range slider is NOT a playback scrubber');
   assert.equal(shouldNativeSpacePassThrough(splitSlider), true, 'non-scrubber range slider keeps native Space pass-through');
   assert.equal(isPlaybackScrubber(textWithClass), false, 'non-range input is never a playback scrubber');
@@ -3408,6 +3457,51 @@ test('Inline marker editor popover (save, color, notes, delete, Escape, promptFn
     const countAtStart = seekCalls.length;
     studio.key(makeKeyEvent('M', studio.root, { shiftKey: true, code: 'KeyM' }));
     assert.equal(seekCalls.length, countAtStart, 'Shift+M at first marker is a no-op');
+
+    // 6b) WCAG 2.1.4: Shift+M is gated through shortcutMode (active in 'single', suppressed in 'off' & 'modifier', and never misfires on AZERTY '?')
+    editor.setPlayhead(140);
+    // In 'single' mode, AZERTY '?' (code KeyM + shiftKey) opens shortcuts dialog and does NOT jump to previous marker
+    const countBeforeAzerty = seekCalls.length;
+    studio.key(makeKeyEvent('?', studio.root, { shiftKey: true, code: 'KeyM' }));
+    assert.equal(seekCalls.length, countBeforeAzerty, 'AZERTY ? (code KeyM) in single mode must not jump to previous marker');
+    assert.equal(studio.shortcutsDialog.open, true, 'AZERTY ? opens shortcuts dialog in single mode');
+    studio.key(makeKeyEvent('Escape', studio.shortcutsDialog));
+    assert.equal(studio.shortcutsDialog.open, false);
+
+    // In 'off' mode: Shift+M and AZERTY ? are suppressed, Alt+M stays active, and dialog shows Off badge for Shift+M
+    studio.setShortcutMode('off', { announce: false });
+    const prevMarkerRowsOff = findAll(studio._shortcutsGrid, (n) => n.classList?.contains?.('h3cx-shortcuts-row'))
+      .find((r) => /Jump to previous marker/i.test(r.textContent));
+    assert.ok(prevMarkerRowsOff?.classList?.contains('is-disabled'), 'Shift+M row is marked disabled in Off mode');
+    assert.equal(findAll(prevMarkerRowsOff, (n) => n.tagName === 'KBD').length, 0, 'Shift+M row shows Off badge without <kbd> in Off mode');
+    const shiftMOff = makeKeyEvent('M', studio.root, { shiftKey: true, code: 'KeyM' });
+    studio.key(shiftMOff);
+    assert.equal(shiftMOff.defaultPrevented, false, 'Shift+M must be suppressed in Off mode');
+    assert.equal(editor.playheadFrame, 140);
+    const azertyOff = makeKeyEvent('?', studio.root, { shiftKey: true, code: 'KeyM' });
+    studio.key(azertyOff);
+    assert.equal(azertyOff.defaultPrevented, false, 'AZERTY ? (code KeyM) must be suppressed in Off mode');
+    assert.equal(editor.playheadFrame, 140);
+    editor.setPlayhead(0);
+    const altMOff = makeKeyEvent('m', studio.root, { altKey: true, code: 'KeyM' });
+    studio.key(altMOff);
+    assert.equal(altMOff.defaultPrevented, true, 'Alt+M stays active in Off mode');
+    assert.equal(seekCalls.at(-1), 24);
+
+    // In 'modifier' mode: Shift+M is suppressed and shows Off badge, while Alt+M stays active
+    studio.setShortcutMode('modifier', { announce: false });
+    const prevMarkerRowMod = findAll(studio._shortcutsGrid, (n) => n.classList?.contains?.('h3cx-shortcuts-row'))
+      .find((r) => /Jump to previous marker/i.test(r.textContent));
+    assert.ok(prevMarkerRowMod?.classList?.contains('is-disabled'), 'Shift+M row is marked disabled in Require Alt+Shift mode');
+    assert.equal(findAll(prevMarkerRowMod, (n) => n.tagName === 'KBD').length, 0, 'Shift+M row shows Off badge without <kbd> in Require Alt+Shift mode');
+    editor.setPlayhead(140);
+    const shiftMMod = makeKeyEvent('M', studio.root, { shiftKey: true, code: 'KeyM' });
+    studio.key(shiftMMod);
+    assert.equal(shiftMMod.defaultPrevented, false, 'Shift+M must be suppressed in Require Alt+Shift mode');
+    assert.equal(editor.playheadFrame, 140);
+
+    // Restore 'single' mode for remaining assertions
+    studio.setShortcutMode('single', { announce: false });
 
     // 7) Regression: Studio.key() blocks timeline shortcuts (Delete/Backspace/J/K/L/M/Arrows) while non-input controls inside markerPopover are focused
     editor.setPlayhead(24);
