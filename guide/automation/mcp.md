@@ -136,17 +136,18 @@ python "C:\AI Tools\Continuity Studio\skills\install.py" --target "$env:USERPROF
 
 It links all eight skills (Windows junctions), preserving ordinary existing folders. Remote host guidance takes precedence over an older local copy. Detailed per-tool parameter contracts and verification evidence are in [docs/MCP.md](https://github.com/KadoBOT/ComfyUI-H3-Continuity-Studio/blob/main/docs/MCP.md).
 
-## Tool reference (68 tools)
+## Tool reference (73 tools)
 
 | Category | Tools |
 | --- | --- |
 | **Host & discovery** | `h3_capabilities`, `h3_read_guidance`, `h3_inspect_nodes`, `h3_list_refmods`, `h3_list_loras`, `h3_inspect_audio` |
 | **Projects & checkpoints** | `h3_list_projects`, `h3_get_project`, `h3_create_project`, `h3_save_project`, `h3_register_workflow`, `h3_export_workflow`, `h3_project_export_json`, `h3_export_dataset`, `h3_project_import_json`, `h3_project_manage`, `h3_checkpoints` |
 | **Library Manager** | `h3_library_search`, `h3_library_update_meta`, `h3_library_lifecycle`, `h3_library_folders` |
-| **Timeline & render** | `h3_timeline_status`, `h3_timeline_regeneration`, `h3_timeline_edit`, `h3_plan_video`, `h3_render_video`, `h3_timeline_build_video`, `h3_export_stems`, `h3_export_interchange`, `h3_timeline_flatten` |
+| **Timeline & render** | `h3_timeline_status`, `h3_timeline_regeneration`, `h3_timeline_edit`, `h3_plan_video`, `h3_render_video`, `h3_timeline_build_video`, `h3_export_stems`, `h3_export_interchange`, `h3_export_subtitles`, `h3_timeline_flatten` |
 | **Media & visual review** | `h3_upload_media` (including `kind="mask"` for spatial patch masks), `h3_import_video`, `h3_extract_frame`, `h3_download_media`, `h3_view_image` |
 | **Takes** | `h3_takes_list`, `h3_takes_use`, `h3_takes_clear`, `h3_takes_rate`, `h3_takes_delete` |
 | **Story & Prompt AI** | `h3_story_templates`, `h3_story_settings_get`, `h3_story_settings_update`, `h3_story_run`, `h3_story_draft`, `h3_story_bible_status`, `h3_story_bible_update`, `h3_prompt_fields`, `h3_prompt_convert`, `h3_prompt_assist` |
+| **Prompt presets** | `h3_list_prompt_presets`, `h3_save_prompt_preset`, `h3_delete_prompt_preset` |
 | **Stills, references & scene maps** | `h3_stills_sources`, `h3_stills_pin`, `h3_stills_prepare`, `h3_stills_generate`, `h3_stills_generate_batch` (prepares batches in chunked `POST /h3c/stills/prepare-batch` requests with automatic 404/405 fallback), `h3_references_catalog`, `h3_references_prepare`, `h3_references_generate`, `h3_references_approve`, `h3_still_prompt_instructions`, `h3_image_description_read`, `h3_image_description_update`, `h3_scene_map_images`, `h3_scene_map_preview` |
 | **Jobs** | `h3_batch_jobs`, `h3_job_status`, `h3_cancel_job`, `h3_resume_job`, `h3_abandon_job` |
 
@@ -190,4 +191,4 @@ A lost acknowledgement stays `needs_reconciliation` until queue/history or Story
 | Resource changed | Refresh the manifest and reread the host file. |
 | No client skill activation | Read guidance via `h3_read_guidance` or install the filesystem pack. |
 
-Generated Story/still results remain retrievable proposals until saved (`h3_save_project` or `h3_timeline_edit`); late results never replace newer authored data. Inspect resulting frames (`h3_extract_frame` + `h3_view_image`) and build full/draft video or bounded In/Out range slices (`h3_timeline_build_video` with optional `in_frame`/`out_frame`) before creative acceptance. Legacy `mode: "replace"` replacement bridge generation, retired guide splitting/recheck, secret API key writes, browser playback/layout/Undo and browser beat/waveform analysis remain outside MCP.
+Generated Story/still results remain retrievable proposals until saved (`h3_save_project` or `h3_timeline_edit`); late results never replace newer authored data. Inspect resulting frames (`h3_extract_frame` + `h3_view_image`) and build full/draft video, bounded In/Out range slices, or LUFS-normalized deliverables and stems (`h3_timeline_build_video` / `h3_export_stems` with optional `in_frame`/`out_frame`, `loudness_preset`, or `loudness_target_lufs`) before creative acceptance. Legacy `mode: "replace"` replacement bridge generation, retired guide splitting/recheck, secret API key writes, browser playback/layout/Undo and browser beat/waveform analysis remain outside MCP.

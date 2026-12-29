@@ -26,6 +26,7 @@ from . import (
     nodes as continuity,
     project_store,
     prompt_fields,
+    prompt_presets,
     prompt_spec,
     reference_assets,
     refmods,
@@ -159,6 +160,7 @@ IMPORT_VIDEO_ROUTE = "/h3c/timeline/import-video"
 VIDEO_BUILD_ROUTE = "/h3c/timeline/video/build"
 EXPORT_STEMS_ROUTE = "/h3c/timeline/export/stems"
 EXPORT_INTERCHANGE_ROUTE = "/h3c/timeline/export/interchange"
+EXPORT_SUBTITLES_ROUTE = "/h3c/timeline/export/subtitles"
 REGENERATION_ROUTE = "/h3c/timeline/regeneration"
 BATCH_PLAN_ROUTE = "/h3c/timeline/batch-plan"
 BATCHES_ROUTE = "/h3c/timeline/batches"
@@ -194,6 +196,8 @@ TEMPLATES_ROUTE = "/h3c/story/templates"
 FIELD_ASSIST_ROUTE = "/h3c/prompt/field-assist"
 BLOCK_ASSIST_ROUTE = "/h3c/prompt/block-assist"
 CONVERT_PROMPT_ROUTE = "/h3c/prompts/convert"
+PROMPT_PRESETS_ROUTE = "/h3c/prompt-presets"
+PROMPT_PRESET_ITEM_ROUTE = "/h3c/prompt-presets/{id}"
 
 
 async def prompt_field_view(request):
@@ -498,6 +502,16 @@ async def timeline_export_interchange(request):
     except ValueError:
         return web.json_response({"ok": False, "error": "H3 Timeline: the interchange export request is not JSON"}, status=400)
     result = await _run_cancellable(_SEQUENCE_EXECUTOR, timeline_node.request_export_interchange, body)
+    return web.json_response(result, status=200 if result.get("ok") else 400)
+
+
+async def timeline_export_subtitles(request):
+    from . import timeline_node
+    try:
+        body = await request.json()
+    except ValueError:
+        return web.json_response({"ok": False, "error": "H3 Timeline: the subtitle export request is not JSON"}, status=400)
+    result = await _run_cancellable(_SEQUENCE_EXECUTOR, timeline_node.request_export_subtitles, body)
     return web.json_response(result, status=200 if result.get("ok") else 400)
 
 
@@ -2014,6 +2028,76 @@ async def library_folders_manage(request):
         return web.json_response({"ok": False, "error": str(error)}, status=400)
 
 
+async def prompt_presets_list(request):
+    try:
+        q = request.query.get("q", "")
+        category = request.query.get("category", "")
+        scope = request.query.get("scope", "all")
+        result = await _run(
+            _FAST_EXECUTOR,
+            lambda: prompt_presets.list_presets(q=q, category=category, scope=scope),
+        )
+        return web.json_response(result)
+    except (ValueError, TypeError, OSError) as error:
+        return web.json_response({"ok": False, "error": str(error)}, status=400)
+
+
+async def prompt_presets_create(request):
+    try:
+        body = await _object(request)
+        if body is None:
+            return web.json_response({"ok": False, "error": "Request body must be a JSON object."}, status=400)
+        result = await _run(
+            _FAST_EXECUTOR,
+            lambda: prompt_presets.create_preset(
+                title=body.get("title", ""),
+                fields=body.get("fields"),
+                category=body.get("category", "look"),
+                description=body.get("description", ""),
+                preset_id=body.get("id"),
+            ),
+        )
+        return web.json_response(result, status=201)
+    except FileExistsError as error:
+        return web.json_response({"ok": False, "error": str(error)}, status=409)
+    except (ValueError, TypeError, KeyError, OSError) as error:
+        return web.json_response({"ok": False, "error": str(error)}, status=400)
+
+
+async def prompt_presets_update(request):
+    try:
+        preset_id = request.match_info.get("id", "")
+        body = await _object(request)
+        if body is None:
+            return web.json_response({"ok": False, "error": "Request body must be a JSON object."}, status=400)
+        result = await _run(
+            _FAST_EXECUTOR,
+            lambda: prompt_presets.update_preset(
+                preset_id,
+                title=body.get("title") if "title" in body else None,
+                fields=body.get("fields") if "fields" in body else None,
+                category=body.get("category") if "category" in body else None,
+                description=body.get("description") if "description" in body else None,
+            ),
+        )
+        return web.json_response(result)
+    except LookupError as error:
+        return web.json_response({"ok": False, "error": str(error)}, status=404)
+    except (ValueError, TypeError, KeyError, OSError) as error:
+        return web.json_response({"ok": False, "error": str(error)}, status=400)
+
+
+async def prompt_presets_delete(request):
+    try:
+        preset_id = request.match_info.get("id", "")
+        result = await _run(_FAST_EXECUTOR, lambda: prompt_presets.delete_preset(preset_id))
+        return web.json_response(result)
+    except LookupError as error:
+        return web.json_response({"ok": False, "error": str(error)}, status=404)
+    except (ValueError, TypeError, OSError) as error:
+        return web.json_response({"ok": False, "error": str(error)}, status=400)
+
+
 def register():
     """Adds the routes to the running ComfyUI server; returns False when there is none."""
     try:
@@ -2030,6 +2114,7 @@ def register():
     routes.post(VIDEO_BUILD_ROUTE)(timeline_video_build)
     routes.post(EXPORT_STEMS_ROUTE)(timeline_export_stems)
     routes.post(EXPORT_INTERCHANGE_ROUTE)(timeline_export_interchange)
+    routes.post(EXPORT_SUBTITLES_ROUTE)(timeline_export_subtitles)
     routes.post(REGENERATION_ROUTE)(timeline_regeneration)
     routes.post(BATCH_PLAN_ROUTE)(timeline_batch_plan)
     routes.get(BATCHES_ROUTE)(timeline_batches_list)
@@ -2090,6 +2175,10 @@ def register():
     routes.post(CONVERT_PROMPT_ROUTE)(prompt_convert)
     routes.post(FIELD_ASSIST_ROUTE)(prompt_field_assist)
     routes.post(BLOCK_ASSIST_ROUTE)(prompt_block_assist)
+    routes.get(PROMPT_PRESETS_ROUTE)(prompt_presets_list)
+    routes.post(PROMPT_PRESETS_ROUTE)(prompt_presets_create)
+    routes.put(PROMPT_PRESET_ITEM_ROUTE)(prompt_presets_update)
+    routes.delete(PROMPT_PRESET_ITEM_ROUTE)(prompt_presets_delete)
     routes.get("/h3c/projects")(projects_list)
     routes.get("/h3c/projects/by-sequence/{sequence}")(project_by_sequence)
     routes.post("/h3c/projects/import")(project_import)
