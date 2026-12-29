@@ -741,6 +741,85 @@ class ChunkedEncodeTests(unittest.TestCase):
             self.assertEqual(tuple(v_lat.shape), (1, 24, timing.tokens_for_frames(73), 3, 4))
             self.assertEqual(tuple(a_lat.shape), (1, 32, 2, timing.ticks_for_frames(73)))
 
+    def test_timeline_flatten_encodes_600f_imported_clip_on_standard_timeline(self):
+        from h3_continuity import stacks, timeline_node
+
+        mp4 = os.path.join(self.root, "stack@imp600.mp4")
+        _write_test_mp4(mp4, 64, 48, frames=600, fps=24)
+        wave = torch.full((2, timing.sample_at_frame(600, 32000)), 0.15, dtype=torch.float32)
+
+        tl_doc = {
+            "version": 1,
+            "requires": ["imported-videos-1"],
+            "boxes": [
+                {
+                    "id": "imp600",
+                    "frames": 600,
+                    "prompt": "",
+                    "cut": True,
+                    "exact": True,
+                    "imported": True,
+                    "import_name": "long_600f.mp4",
+                    "seed": 42,
+                }
+            ],
+        }
+        parsed = rules.parse(json.dumps(tl_doc))
+        self.assertEqual(parsed.max_frames, 362)
+        base_entry = {
+            "index": 1,
+            "stem": "seg_0001",
+            "created": "2026-12-01T00:00:00",
+            "frames": 600,
+            "played": 600,
+            "context_frames": 0,
+            "imported": True,
+            "audio_sample_rate": 32000,
+            "video": {"file": "stack@imp600.mp4", "frames": 600, "fps": 24, "width": 64, "height": 48},
+        }
+        manifest = {"version": 1, "name": "seq_imp_600", "segments": [base_entry], "patches": [], "takes": []}
+        stack_entry = {
+            "index": 1,
+            "stem": "stack@imp600",
+            "frames": 600,
+            "played": 600,
+            "context_frames": 0,
+            "audio_sample_rate": 32000,
+            "video": {"file": "stack@imp600.mp4", "frames": 600, "fps": 24, "width": 64, "height": 48},
+        }
+        vae = _FiniteRFNonCausalVideoVAE()
+        audio_vae = _FiniteRFAudioVAE()
+
+        with mock.patch.object(stacks, "ensure_clip_stack", return_value=stack_entry), \
+             mock.patch.object(store, "load_waveform", return_value=wave), \
+             mock.patch.object(chunked_encode, "encode_video_file", wraps=chunked_encode.encode_video_file) as spy_v, \
+             mock.patch.object(chunked_encode, "encode_audio_chunked", wraps=chunked_encode.encode_audio_chunked) as spy_a:
+            out = timeline_node.H3C_Timeline.flatten(
+                0,
+                parsed,
+                "seq_imp_600",
+                self.root,
+                manifest,
+                64,
+                48,
+                39,
+                True,
+                768,
+                0,
+                None,
+                vae,
+                audio_vae,
+                None,
+            )
+            self.assertEqual(spy_v.call_count, 1)
+            self.assertEqual(spy_a.call_count, 1)
+            self.assertEqual(spy_v.call_args.kwargs["frame_count"], 600)
+            self.assertEqual(spy_v.call_args.kwargs["grid_frames"], 600)
+            latent_dict = out[2]
+            v_lat, a_lat = latent_dict["samples"].tensors
+            self.assertEqual(tuple(v_lat.shape), (1, 24, timing.tokens_for_frames(600), 3, 4))
+            self.assertEqual(tuple(a_lat.shape), (1, 32, 2, timing.ticks_for_frames(600)))
+
     def test_nonzero_start_frame_streaming_matches_single_pass_without_fit_frame_count(self):
         mp4 = os.path.join(self.root, "window_130f.mp4")
         _write_test_mp4(mp4, 64, 48, frames=130, fps=24)

@@ -4918,7 +4918,7 @@ class H3C_Timeline(io.ComfyNode):
                 width,
                 height,
                 run_frames,
-                start_clip_frame=window.output_start_l - base_ctx,
+                start_clip_frame=window.output_start_l - eff_base_ctx,
             )
             latent = latents.apply_spatial_mask(
                 latent,

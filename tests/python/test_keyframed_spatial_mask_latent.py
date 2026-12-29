@@ -117,6 +117,7 @@ if "comfy_execution" not in sys.modules:
     _cx.__path__ = []
     _gu = types.ModuleType("comfy_execution.graph_utils")
     _gu.ExecutionBlocker = type("ExecutionBlocker", (), {"__init__": lambda self, *a, **kw: None})
+    _gu.is_link = lambda v: isinstance(v, list) and len(v) == 2
     _cx.graph_utils = _gu
     sys.modules["comfy_execution"] = _cx
     sys.modules["comfy_execution.graph_utils"] = _gu
@@ -348,6 +349,184 @@ class BinaryLatentSpatialMaskTests(unittest.TestCase):
         self.assertTrue(torch.allclose(out_v[:, :, :, 0, 0], torch.full_like(out_v[:, :, :, 0, 0], 7.5)))
         # Inside edit span & inside spatial mask [1:3, 1:3] is active (1.0)
         self.assertEqual(float(out_vm[0, 0, :, 1:3, 1:3].max()), 1.0)
+
+    def test_render_ai_chunk_patch_continuing_clip_spatial_mask_origin_uses_eff_base_ctx(self):
+        w, h = 64, 64  # 4x4 latent grid
+        mask = Image.new("L", (w, h), 0)
+        # Single 16x16 cell at latent (y=1, x=0) -> pixels y=[16,32), x=[0,16)
+        for y in range(16, 32):
+            for x in range(0, 16):
+                mask.putpixel((x, y), 255)
+        mask_desc = stills.import_mask(_png_bytes(mask))
+
+        # Keyframe translates +32px in X from frame 17 to frame 33 (inside patch [17, 34)).
+        kf_spatial_mask = {
+            "file": mask_desc,
+            "feather_px": 0,
+            "invert": False,
+            "keyframes": [
+                {"frame": 17, "tx": 0, "ty": 0, "sx": 1, "sy": 1, "rot_deg": 0},
+                {"frame": 33, "tx": 32, "ty": 0, "sx": 1, "sy": 1, "rot_deg": 0},
+            ],
+        }
+
+        base_ctx = 39
+        played_frames = 51  # continuing clip: base_ctx (39) + 51 = 90 (17*5 + 5)
+        parsed = rules.parse(json.dumps({
+            "version": 1,
+            "prompt": "continuing clip",
+            "boxes": [
+                {"id": "b0", "frames": 56, "prompt": "intro"},
+                {
+                    "id": "b1",
+                    "frames": played_frames,
+                    "prompt": "continuation",
+                    "patches": [{
+                        "id": "p1",
+                        "kind": "ai_chunk",
+                        "in_frame": 17,
+                        "out_frame": 34,
+                        "prompt": "replace prop",
+                        "exit_mode": "keep_ending",
+                        "ref_mode": "no_video_ref",
+                        "spatial_mask": kf_spatial_mask,
+                    }],
+                },
+            ],
+        }))
+        patch = parsed.patches[1][0]
+        base_entry = {
+            "stem": "seg_002",
+            "index": 2,
+            "created": "2026-12-01T00:00:00",
+            "frames": base_ctx + played_frames,
+            "played": played_frames,
+            "context_frames": base_ctx,
+            "video": {"file": "seg_002.mp4", "fps": 24},
+        }
+        manifest = {"segments": [base_entry], "patches": []}
+        known = {"width": w, "height": h, "context_frames": 17, "carry_audio": True}
+
+        def _fake_encode_chunk(_prompt, run_frames, *_a, **_kw):
+            t = timing.tokens_for_frames(run_frames)
+            tk = timing.ticks_for_frames(run_frames)
+            v = torch.zeros((1, 24, t, h // 16, w // 16), dtype=torch.float32)
+            a = torch.zeros((1, 32, 2, tk), dtype=torch.float32)
+            return [[torch.zeros((1, 1)), {}]], {"samples": comfy.nested_tensor.NestedTensor((v, a))}
+
+        # 1. Continuing clip missing saved latents (base_is_imported=True):
+        #    resolve_visual_patch_latents pads played_frames (51 -> 56) onto the 17k+5 grid
+        #    and calls patches.compute_window(..., context_frames=0), so output_start_l=0
+        #    and start_clip_frame must be 0 (NOT -base_ctx = -39).
+        fallback_win = timeline_node.patches.compute_window(
+            rendered_frames=56,
+            context_frames=0,
+            in_frame=patch["in_frame"],
+            out_frame=patch["out_frame"],
+            exit_mode="keep_ending",
+            carry_budget=17,
+            max_frames=parsed.max_frames,
+        )
+        self.assertEqual(fallback_win.output_start_l, 0)
+        fb_tokens = timing.tokens_for_frames(fallback_win.output_end_l - fallback_win.output_start_l)
+        fb_ticks = timing.ticks_for_frames(fallback_win.output_end_l - fallback_win.output_start_l)
+        fb_video = torch.full((1, 24, fb_tokens, h // 16, w // 16), 3.0, dtype=torch.float32)
+        fb_audio = torch.full((1, 32, 2, fb_ticks), 0.1, dtype=torch.float32)
+
+        with (
+            mock.patch.object(timeline_node.stacks, "_resolve_base_entry", return_value=(self.tmp.name, base_entry)),
+            mock.patch.object(timeline_node.store, "has_segment_latents", return_value=False),
+            mock.patch.object(timeline_node.store, "has_segment_media", return_value=True),
+            mock.patch.object(
+                timeline_node.imported_videos,
+                "resolve_visual_patch_latents",
+                return_value=(fb_video, fb_audio, fallback_win, False),
+            ),
+            mock.patch.object(timeline_node.conditioning, "encode_chunk", side_effect=_fake_encode_chunk),
+            mock.patch.object(timeline_node, "_status", return_value={}),
+            mock.patch.object(
+                timeline_node.latents,
+                "project_spatial_mask_to_latent",
+                wraps=latents.project_spatial_mask_to_latent,
+            ) as spy_proj,
+        ):
+            out_fb = timeline_node.H3C_Timeline._render_ai_chunk_patch(
+                1,
+                patch,
+                parsed,
+                name="seq",
+                folder=self.tmp.name,
+                manifest=manifest,
+                by_index={1: base_entry},
+                is_done=set(),
+                known=known,
+                ref_image_size=768,
+                complete=False,
+                media=lambda _p, _i: ({}, {}),
+                clip=None,
+                vae=None,
+                audio_vae=None,
+                negative=[[torch.zeros((1, 1)), {}]],
+            )
+
+        self.assertEqual(spy_proj.call_count, 1)
+        self.assertEqual(spy_proj.call_args.kwargs["start_clip_frame"], 0)
+        out_fb_vm, _ = out_fb.args[2]["noise_mask"].tensors
+        self.assertTrue(set(out_fb_vm.unique().tolist()).issubset({0.0, 1.0}))
+        # With start_clip_frame=0, frame 33 (tx=+32px -> latent x=2) is active in the edit span;
+        # a -base_ctx (-39) shift would clamp all edit frames to frame 17 (tx=0) and leave x=2 at 0.0.
+        self.assertEqual(float(out_fb_vm[0, 0, :, 1, 2].max()), 1.0)
+
+        # 2. Native continuing clip with saved latents (base_is_imported=False):
+        #    start_clip_frame remains window.output_start_l - base_ctx.
+        native_total = base_ctx + played_frames
+        nat_tokens = timing.tokens_for_frames(native_total)
+        nat_ticks = timing.ticks_for_frames(native_total)
+        nat_video = torch.full((1, 24, nat_tokens, h // 16, w // 16), 5.0, dtype=torch.float32)
+        nat_audio = torch.full((1, 32, 2, nat_ticks), 0.2, dtype=torch.float32)
+        native_win = timeline_node.patches.compute_window(
+            rendered_frames=timing.frames_for_tokens(nat_tokens) - base_ctx,
+            context_frames=base_ctx,
+            in_frame=patch["in_frame"],
+            out_frame=patch["out_frame"],
+            exit_mode="keep_ending",
+            carry_budget=17,
+            max_frames=parsed.max_frames,
+        )
+
+        with (
+            mock.patch.object(timeline_node.stacks, "_resolve_base_entry", return_value=(self.tmp.name, base_entry)),
+            mock.patch.object(timeline_node.store, "has_segment_latents", return_value=True),
+            mock.patch.object(timeline_node.store, "load_segment_latents", return_value=(nat_video, nat_audio)),
+            mock.patch.object(timeline_node.conditioning, "encode_chunk", side_effect=_fake_encode_chunk),
+            mock.patch.object(timeline_node, "_status", return_value={}),
+            mock.patch.object(
+                timeline_node.latents,
+                "project_spatial_mask_to_latent",
+                wraps=latents.project_spatial_mask_to_latent,
+            ) as spy_proj_native,
+        ):
+            timeline_node.H3C_Timeline._render_ai_chunk_patch(
+                1,
+                patch,
+                parsed,
+                name="seq",
+                folder=self.tmp.name,
+                manifest=manifest,
+                by_index={1: base_entry},
+                is_done=set(),
+                known=known,
+                ref_image_size=768,
+                complete=False,
+                media=lambda _p, _i: ({}, {}),
+                clip=None,
+                vae=None,
+                audio_vae=None,
+                negative=[[torch.zeros((1, 1)), {}]],
+            )
+
+        self.assertEqual(spy_proj_native.call_count, 1)
+        self.assertEqual(spy_proj_native.call_args.kwargs["start_clip_frame"], native_win.output_start_l - base_ctx)
 
     def test_still_workflow_mask_binding_wires_h3c_mask_nodes(self):
         w, h = 64, 64
