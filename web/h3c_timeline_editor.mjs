@@ -1,41 +1,41 @@
 import {decorateIcon,icon,setIconLabel} from './h3c_icons.mjs?v=e91c97b6efd3';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=eeb671e712ec';
-import {TrackEditor} from './h3c_track_editor.mjs?v=d2475dd0a81b';
+import {TrackEditor} from './h3c_track_editor.mjs?v=ee8d2990fe24';
 import {Pins, SwitchSection} from './h3c_switch_section.mjs?v=04e3bb4043b7';
-import {SceneMapSection} from './h3c_scene_map_panel.mjs?v=787be4075393';
-import * as tracks from './h3c_tracks.mjs?v=69a4869d103e';
+import {SceneMapSection} from './h3c_scene_map_panel.mjs?v=31ef2fd70730';
+import * as tracks from './h3c_tracks.mjs?v=2beaad31d4e1';
 // The H3 Timeline editor: a track of boxes, the selected box and the shared prompt.
 // Plain DOM without ComfyUI imports; the host object connects it to the node.
-import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=9cde8b4c34b7';
+import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=c29ae9d13d32';
 import { promptSections, promptShots, writePromptSections } from './h3c_prompt_sections.mjs?v=1f35473e5668';
-import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=c76484a31e07';
+import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=505bad7b268f';
 import {compilePromptSpec, normalizePromptSpec, rawToPromptSpec} from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
-import * as model from './h3c_timeline_model.mjs?v=7ecef53508b1';
-import * as videoLayers from './h3c_layers.mjs?v=7ecef53508b1';
-import { AudioLanes } from './h3c_audio_lanes.mjs?v=e380df3e3f04';
-import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides, resolveLoopTargetInfo } from './h3c_shot_preview.mjs?v=7ecef53508b1';
-import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=b92e454d382f';
-import {StillBatchControl} from './h3c_still_batch.mjs?v=5835b022d06e';
-import { splitBox, splitTiming } from './h3c_shot_split.mjs?v=25b7fc973029';
+import * as model from './h3c_timeline_model.mjs?v=06788375bff0';
+import * as videoLayers from './h3c_layers.mjs?v=06788375bff0';
+import { AudioLanes } from './h3c_audio_lanes.mjs?v=9daab363b096';
+import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides, resolveLoopTargetInfo } from './h3c_shot_preview.mjs?v=06788375bff0';
+import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=4646386ad8e2';
+import {StillBatchControl} from './h3c_still_batch.mjs?v=9eb0411677e2';
+import { splitBox, splitTiming } from './h3c_shot_split.mjs?v=5f285b3c3809';
 import { fillReferenceSwitches } from './h3c_reference_switches.mjs?v=d63226c7d6bc';
-import { ReferenceReplacements } from './h3c_reference_replacements.mjs?v=6be072fc66ac';
+import { ReferenceReplacements } from './h3c_reference_replacements.mjs?v=0006cc0e8e12';
 import { fillPicturePicker, mentionedReferences, referenceChip } from './h3c_reference_pictures.mjs?v=1ed9acc114e7';
-import { CastPage } from './h3c_cast.mjs?v=3535ce92ac35';
-import { PicturesPanel, highestSlot } from './h3c_pictures.mjs?v=839b80d5c310';
+import { CastPage } from './h3c_cast.mjs?v=b01e5e815886';
+import { PicturesPanel, highestSlot } from './h3c_pictures.mjs?v=3c6393ef4179';
 import { CheckPanel, hasCheckIssue } from './h3c_check.mjs?v=0ce2b765017c';
-import { BridgePanel, CutTransitionPanel, bridgeLine } from './h3c_bridges.mjs?v=f9a2b602dde5';
-import { DialoguePanel } from './h3c_dialogue.mjs?v=ded0a4fd70f1';
+import { BridgePanel, CutTransitionPanel, bridgeLine } from './h3c_bridges.mjs?v=79093ff9c4b6';
+import { DialoguePanel } from './h3c_dialogue.mjs?v=e52915f81520';
 import { ChainSettings } from './h3c_chain_settings.mjs?v=41c81387ebb4';
-import { exportedVideo, joinRegion, videoClock, videoSeconds } from './h3c_partial_video.mjs?v=e192d708183f';
-import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=bc8238ac3769';
+import { exportedVideo, joinRegion, videoClock, videoSeconds } from './h3c_partial_video.mjs?v=0cada40aebe1';
+import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=4cbe8a2ed148';
 import { drawsSame, replaceChanged, setAccessibleLabel, setText, showImages, syncChildren } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { bindSelectableGroup } from './h3c_a11y.mjs?v=86429c164546';
 import { attachAccessibleSlider, formatFrameTime, formatTimecode, preserveHandleFocus, syncAccessibleSlider } from './h3c_accessible_handle.mjs?v=0c0a3f43526f';
 import { formatCastChanges } from './h3c_story_client.mjs?v=55d9da64a690';
-import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=ce6202cea023';
+import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=55f30c9c2ec5';
 import { openBatchRenderDialog } from './h3c_batch_render.mjs?v=e0cfc0ce1f34';
-import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=581872935069';
-import { bindPointerDrag, isSnapBypass, resolveSnap, resolveSnapFrame } from './h3c_timeline_interactions.mjs?v=8cf1f8d60310';
+import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=58943607a600';
+import { bindPointerDrag, isSnapBypass, resolveSnap, resolveSnapFrame } from './h3c_timeline_interactions.mjs?v=53a705bc314e';
 import { markCommittedNumberInput } from './h3c_history.mjs?v=b15ea56fe9b4';
 import { formatTriggerWordsNotice } from './h3c_timeline_sockets.mjs?v=66def88fd31e';
 import {
@@ -52,7 +52,7 @@ import {
   extractClipAttributes,
   openPasteAttributesDialog,
   selectedBoxIndices,
-} from './h3c_bulk_inspector.mjs?v=31fda4f9a6e9';
+} from './h3c_bulk_inspector.mjs?v=44ee7e2d1d35';
 
 export { MAX_TAKES, H3_MODE_LABELS, describeH3Mode };
 
@@ -7713,7 +7713,7 @@ export class TimelineEditor {
       : box.memory === 'scene_tail'
       ? 'Remembers only the latest 5-frame moment of the preceding clip in this scene (instead of frame 0 at scene start), avoiding outdated posture/blocking from earlier continuations. Never replays the preceding clip.'
       : box.memory === 'cast'
-      ? "Same-scene cuts without speech also receive a trailing replay (up to 22 frames) of the preceding shot for layout and movement, even when character pictures are supplied. When someone speaks on either side of the cut, they remember the last 5 frames instead, because H3 would copy the earlier lip movement. Cast adds earlier character and place views. A new scene skips the previous scene's replay and follows its new setting prompt; a clip without a schedule uses Same scene."
+      ? "Same-scene cuts without speech also receive a trailing replay (up to 22 frames) of the preceding shot for layout and movement, even when character pictures are supplied. When someone speaks on either side of the cut, they remember the last 5 frames instead, because H3 would copy the earlier lip movement. Cast adds earlier character, prop, and place views from the same track. A new scene skips the previous scene's replay and follows its new setting prompt; a clip without a schedule uses Same scene."
       : 'Same-scene cuts without speech receive a trailing replay (up to 22 frames) of the preceding shot for layout, object appearance and movement. When someone speaks on either side of the cut, they remember the last 5 frames instead, because H3 would copy the earlier lip movement. Same scene also remembers its establishing view; a new scene starts fresh and follows its new setting prompt. Selected moments add chosen earlier views.');
     const viewState = layer ? videoLayers.layerView(this.state, this.selected, layer.id) : this.state;
     const sources = model.memorySources(viewState, this.selected);

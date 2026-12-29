@@ -161,7 +161,7 @@ def track_scope(timeline):
         items = timeline.get("boxes") or []
         if any(type(box.get("start")) is not int for box in items):
             return None
-        spans = tracks.placements(timeline, duration=lambda box, _i: box.get("frames", 0))
+        spans = tracks.placements(timeline, duration=lambda _box, _i: 0)
         return {"track": [span["track"] for span in spans], "start": [span["start"] for span in spans]}
     if getattr(timeline, "tracks", None) is None:
         return None

@@ -1,25 +1,25 @@
 // Pure model, routing helpers, and high-performance Full-Screen Expanded Timeline + Floating Composer.
 // Zero DOM dependencies in exported pure helpers; projects strictly existing Timeline schema fields.
-import * as model from './h3c_timeline_model.mjs?v=7ecef53508b1';
-import * as tracks from './h3c_tracks.mjs?v=69a4869d103e';
-import { continueAfterStack, onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=7ecef53508b1';
-import { CUT_TRANSITION_TYPE_OPTIONS, WIPE_DIRECTION_OPTIONS, bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=f9a2b602dde5';
+import * as model from './h3c_timeline_model.mjs?v=06788375bff0';
+import * as tracks from './h3c_tracks.mjs?v=2beaad31d4e1';
+import { continueAfterStack, onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=06788375bff0';
+import { CUT_TRANSITION_TYPE_OPTIONS, WIPE_DIRECTION_OPTIONS, bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=79093ff9c4b6';
 import { outputWindows, resolveWindows, timelineAudioParts } from './h3c_audio_windows.mjs?v=fc9c8dd8079e';
-import { removeAudioClip } from './h3c_audio_lanes.mjs?v=e380df3e3f04';
+import { removeAudioClip } from './h3c_audio_lanes.mjs?v=9daab363b096';
 import { compilePromptSpec, createEmptyPromptSpec, normalizePromptSpec, rawToPromptSpec } from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
 import { readPromptFields } from './h3c_prompt_fields.mjs?v=943fd306aba3';
-import { shotTiming } from './h3c_prompt_shots.mjs?v=1038921a0a5f';
+import { shotTiming } from './h3c_prompt_shots.mjs?v=982bfdc2e209';
 import { CAMERA_CUE_KEYS as PICKER_CAMERA_KEYS, computeCameraCuePatch, summarizeShotCamera } from './h3c_camera_picker.mjs?v=939390983770';
 import CAMERA_CATALOG from './h3c_camera_catalog.mjs?v=4490ff3449e4';
-import { picturesAt, scheduleFor, scheduleWithout } from './h3c_cast.mjs?v=3535ce92ac35';
+import { picturesAt, scheduleFor, scheduleWithout } from './h3c_cast.mjs?v=b01e5e815886';
 import { ensureFocusStyle, replaceChanged, setAccessibleLabel, setText, showImages } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { attachAccessibleSlider, formatFrameTime, preserveHandleFocus } from './h3c_accessible_handle.mjs?v=0c0a3f43526f';
 import { createModalFocusManager } from './h3c_focus_trap.mjs?v=a396242629cf';
 import { icon } from './h3c_icons.mjs?v=e91c97b6efd3';
 import { bindMenuPopover, bindSelectableGroup } from './h3c_a11y.mjs?v=86429c164546';
-import { adoptEndpointGuides } from './h3c_shot_preview.mjs?v=7ecef53508b1';
+import { adoptEndpointGuides } from './h3c_shot_preview.mjs?v=06788375bff0';
 import { loadAudio, loaded } from './h3c_waveform.mjs?v=162256e10b5b';
-import { hasVideoDragFiles, isVideoFile } from './h3c_video_import.mjs?v=ce6202cea023';
+import { hasVideoDragFiles, isVideoFile } from './h3c_video_import.mjs?v=55f30c9c2ec5';
 import { markCommittedNumberInput } from './h3c_history.mjs?v=b15ea56fe9b4';
 import {
   MEMORY_MODES,
@@ -29,15 +29,15 @@ import {
   buildMemoryDiagramRow,
   fitSvgPillLabel,
   measureSvgPillWidth,
-} from './h3c_visual_memory_diagrams.mjs?v=a3c31a8dc41c';
+} from './h3c_visual_memory_diagrams.mjs?v=e72a39ab0e04';
 import {
   resolveSnap,
   resolveSnapFrame,
   isSnapBypass,
   createPixelTrackAdapter,
   bindPointerDrag,
-} from './h3c_timeline_interactions.mjs?v=8cf1f8d60310';
-import { placeClip } from './h3c_track_editor.mjs?v=d2475dd0a81b';
+} from './h3c_timeline_interactions.mjs?v=53a705bc314e';
+import { placeClip } from './h3c_track_editor.mjs?v=ee8d2990fe24';
 
 function scheduleScrubRaf(cb) {
   if (typeof globalThis.requestAnimationFrame === 'function') {
@@ -396,10 +396,10 @@ function rawPromptMentions(state, video) {
   return model.mentions(parts.join('\n'));
 }
 
-function buildEntityRefItem(state, entity, index, meta) {
+function buildEntityRefItem(state, entity, index, meta, ti = null) {
   const boxes = state?.boxes ?? [];
-  const ti = tracks.enabled(state) ? tracks.buildIndex(state) : null;
-  const activePics = entityPicturesAt(entity, boxes, index, ti);
+  const trackIndex = ti ?? (tracks.enabled(state) ? tracks.buildIndex(state) : null);
+  const activePics = entityPicturesAt(entity, boxes, index, trackIndex);
   const allSlots = [...new Set([...activePics, ...entityOwnedSlots(entity)])];
   const slot = activePics[0] ?? allSlots[0] ?? null;
   let preview = null;
@@ -468,10 +468,11 @@ export function clipReferenceSlots(state, index, connected = null, layerId = nul
   const items = [];
   const addedEntityIds = new Set();
   const claimedImageSlots = new Set();
+  const ti = tracks.enabled(state) ? tracks.buildIndex(state) : null;
   const addEntity = (entity) => {
     if (!entity || addedEntityIds.has(entity.id)) return;
     addedEntityIds.add(entity.id);
-    const item = buildEntityRefItem(state, entity, index, meta);
+    const item = buildEntityRefItem(state, entity, index, meta, ti);
     for (const s of item.slots) claimedImageSlots.add(s);
     items.push(item);
   };
@@ -508,8 +509,9 @@ export function availablePlugItems(state, index, connected = null) {
     byKey.add(item.key);
     items.push(item);
   };
+  const ti = tracks.enabled(state) ? tracks.buildIndex(state) : null;
   for (const entity of entities) {
-    const item = buildEntityRefItem(state, entity, index, meta);
+    const item = buildEntityRefItem(state, entity, index, meta, ti);
     for (const s of item.slots) ownedImageSlots.add(s);
     push(item);
   }

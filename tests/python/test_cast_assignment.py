@@ -602,4 +602,114 @@ class CastTrackScopingAndPropsTest(unittest.TestCase):
             ],
         )
 
+    def test_reference_assets_and_story_writer_scope_looks_by_track(self):
+        import json
+        from h3_continuity import reference_assets, story_writer, timeline as rules
+
+        doc = {
+            'version': 1,
+            'requires': ['timeline-tracks-1'],
+            'tracks': [
+                {'id': 'v1', 'type': 'video', 'name': 'Video 1'},
+                {'id': 'v2', 'type': 'video', 'name': 'Video 2'},
+            ],
+            'prompt': '',
+            'bible': {
+                'entities': [
+                    {
+                        'id': 'e1', 'kind': 'character', 'name': 'Mara',
+                        'pictures': ['image1'], 'description': 'Mara base coat',
+                        'looks': [
+                            {'from': 'v2_look', 'description': 'Mara track 2 disguise', 'pictures': ['image2']},
+                            {'from': 'v1_early', 'description': 'Mara track 1 early', 'pictures': ['image3']},
+                        ],
+                    },
+                ],
+            },
+            'boxes': [
+                {
+                    'id': 'v2_look', 'track': 'v2', 'start': 0, 'frames': 48, 'exact': True, 'seed': 1, 'cut': True,
+                    'prompt': 'Track 2 disguise.',
+                    'schedule': {'entities': ['e1'], 'place': None},
+                },
+                {
+                    'id': 'v1_late', 'track': 'v1', 'start': 48, 'frames': 48, 'exact': True, 'seed': 2, 'cut': True,
+                    'prompt': 'Track 1 later clip.',
+                    'schedule': {'entities': ['e1'], 'place': None},
+                },
+                {
+                    'id': 'v1_early', 'track': 'v1', 'start': 0, 'frames': 48, 'exact': True, 'seed': 3, 'cut': True,
+                    'prompt': 'Track 1 earlier clip.',
+                    'schedule': {'entities': ['e1'], 'place': None},
+                },
+            ],
+            'reference_preparation': {
+                'version': 1,
+                'assets': [
+                    {
+                        'key': 'entity:e1:look:v2_look',
+                        'category': 'cast',
+                        'role': 'appearance',
+                        'approved': {'candidate_id': 'cand_v2', 'revision': 1},
+                        'slot': 'image2',
+                        'candidates': [{
+                            'id': 'cand_v2',
+                            'file': {'filename': 'v2.png', 'subfolder': 'h3_previews', 'type': 'output'},
+                            'sha256': 'a' * 64,
+                            'input_fingerprint': 'b' * 64,
+                        }],
+                    },
+                    {
+                        'key': 'entity:e1:look:v1_early',
+                        'category': 'cast',
+                        'role': 'appearance',
+                        'approved': {'candidate_id': 'cand_v1', 'revision': 1},
+                        'slot': 'image3',
+                        'candidates': [{
+                            'id': 'cand_v1',
+                            'file': {'filename': 'v1.png', 'subfolder': 'h3_previews', 'type': 'output'},
+                            'sha256': 'c' * 64,
+                            'input_fingerprint': 'd' * 64,
+                        }],
+                    },
+                ],
+            },
+        }
+        parsed = rules.parse(json.dumps(doc))
+
+        # reference_assets.catalog must assign v1_late and v1_early to look:v1_early, never look:v2_look
+        rows = {row['key']: row for row in reference_assets.catalog(doc)}
+        self.assertEqual(rows['entity:e1:look:v2_look']['clips'], ['v2_look'])
+        self.assertEqual(rows['entity:e1:look:v1_early']['clips'], ['v1_late', 'v1_early'])
+
+        # reference_assets.native_prompt must not leak Track 2 approved look (@image2) into Track 1 (v1_late)
+        v1_late_prompt = reference_assets.native_prompt(parsed, 1)
+        self.assertIn('@image3', v1_late_prompt)
+        self.assertNotIn('@image2', v1_late_prompt)
+        v2_prompt = reference_assets.native_prompt(parsed, 0)
+        self.assertIn('@image2', v2_prompt)
+        self.assertNotIn('@image3', v2_prompt)
+
+        # story_writer._entity_look_for_box & _format_cast_block must respect track + chronological box.start
+        scope = story_bible.track_scope(doc)
+        entity = doc['bible']['entities'][0]
+        self.assertEqual(
+            story_writer._entity_look_for_box(entity, doc['boxes'], 1, scope=scope),
+            ('Mara track 1 early', ['image3']),
+        )
+        cast_block = story_writer._format_cast_block(doc, box_index=1)
+        self.assertIn('Mara track 1 early', cast_block)
+        self.assertIn('@image3', cast_block)
+        self.assertNotIn('Mara track 2 disguise', cast_block)
+        self.assertNotIn('@image2', cast_block)
+
+        # track_scope must handle boxes with "frames": None without raising TypeError
+        null_frames_doc = json.loads(json.dumps(doc))
+        null_frames_doc['boxes'][0]['frames'] = None
+        self.assertEqual(
+            story_bible.track_scope(null_frames_doc),
+            {'track': ['v2', 'v1', 'v1'], 'start': [0, 48, 0]},
+        )
+
+
 

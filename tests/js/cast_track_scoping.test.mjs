@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import * as model from '../../web/h3c_timeline_model.mjs?v=7ecef53508b1';
-import * as tracks from '../../web/h3c_tracks.mjs?v=69a4869d103e';
-import * as cast from '../../web/h3c_cast.mjs?v=3535ce92ac35';
+import * as model from '../../web/h3c_timeline_model.mjs?v=06788375bff0';
+import * as tracks from '../../web/h3c_tracks.mjs?v=2beaad31d4e1';
+import * as cast from '../../web/h3c_cast.mjs?v=b01e5e815886';
 
 test('castSources includes scheduled props with pin or earlier appearance unless active picture is mentioned', () => {
   const state = model.parseState(JSON.stringify({
@@ -228,3 +228,78 @@ test('multi-track out-of-order array indices resolve strictly by chronological s
   assert.deepEqual(model.memorySources(state, 1), expected);
   assert.deepEqual(model.memorySources(state, 1, ri), expected);
 });
+
+test('applyImageDescription scopes look picture propagation per track and chronological start', () => {
+  const state = model.parseState(JSON.stringify({
+    version: 1,
+    requires: ['timeline-tracks-1'],
+    tracks: [
+      {id: 'v1', type: 'video', name: 'Video 1'},
+      {id: 'v2', type: 'video', name: 'Video 2'},
+    ],
+    pictures: [
+      {slot: 'image1', file: 'base.png', title: 'Base'},
+      {slot: 'image2', file: 'track2.png', title: 'Track 2'},
+    ],
+    bible: {
+      entities: [
+        {
+          id: 'e1', kind: 'character', name: 'Mara',
+          pictures: ['image1'], description: 'Mara base',
+          looks: [
+            {from: 'v2_look', description: 'Track 2 disguise', pictures: ['image2']},
+            {from: 'v1_late', description: 'Track 1 later look', pictures: []},
+          ],
+        },
+      ],
+    },
+    boxes: [
+      {id: 'v2_look', track: 'v2', start: 0, frames: 48, exact: true, seed: 1, cut: true, prompt: 'Track 2.'},
+      {id: 'v1_late', track: 'v1', start: 48, frames: 48, exact: true, seed: 2, cut: true, prompt: 'Track 1 late.'},
+      {id: 'v1_early', track: 'v1', start: 0, frames: 48, exact: true, seed: 3, cut: true, prompt: 'Track 1 early.'},
+    ],
+  }));
+
+  model.applyImageDescription(state, 'image2', {text: 'Red cloak'});
+  const [mara] = state.bible.entities;
+  assert.equal(mara.looks[0].description, 'Red cloak');
+  // Track 1 look inherits Track 1 base picture (image1), NOT Track 2's image2.
+  assert.equal(mara.looks[1].description, 'Track 1 later look');
+});
+
+test('removeBox migrates looks to the next chronological clip on the same track or drops them', () => {
+  const state = model.parseState(JSON.stringify({
+    version: 1,
+    requires: ['timeline-tracks-1'],
+    tracks: [
+      {id: 'v1', type: 'video', name: 'Video 1'},
+      {id: 'v2', type: 'video', name: 'Video 2'},
+    ],
+    bible: {
+      entities: [
+        {
+          id: 'e1', kind: 'character', name: 'Mara',
+          pictures: [], description: 'Mara base',
+          looks: [
+            {from: 'v1_first', description: 'Look A', pictures: []},
+            {from: 'v2_only', description: 'Look B', pictures: []},
+          ],
+        },
+      ],
+    },
+    boxes: [
+      {id: 'v1_first', track: 'v1', start: 0, frames: 48, exact: true, seed: 1, cut: true, prompt: 'V1 first.'},
+      {id: 'v2_only', track: 'v2', start: 0, frames: 48, exact: true, seed: 2, cut: true, prompt: 'V2 only.'},
+      {id: 'v1_second', track: 'v1', start: 96, frames: 48, exact: true, seed: 3, cut: true, prompt: 'V1 second.'},
+    ],
+  }));
+
+  // Removing v1_first (index 0) must migrate Look A to v1_second (next on v1), NOT v2_only (flat index 1).
+  model.removeBox(state, 0);
+  assert.deepEqual(state.bible.entities[0].looks.map((l) => l.from), ['v1_second', 'v2_only']);
+
+  // Removing v2_only (now index 0) has no later clip on v2, so Look B must be dropped rather than migrating to v1_second.
+  model.removeBox(state, 0);
+  assert.deepEqual(state.bible.entities[0].looks.map((l) => l.from), ['v1_second']);
+});
+

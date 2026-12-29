@@ -53,7 +53,7 @@ export function buildIndex(state, duration = length) {
     startById.set(box.id, start);
     endById.set(box.id, end);
     indexById.set(box.id, i);
-    const groupKey = isTracks ? box.track : 'legacy';
+    const groupKey = isTracks ? track : 'legacy';
     let group = byTrack.get(groupKey);
     if (!group) { group = []; byTrack.set(groupKey, group); }
     group.push(i);

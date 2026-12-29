@@ -1,13 +1,13 @@
-import * as tracks from './h3c_tracks.mjs?v=69a4869d103e';
-import {FEATURE as SCENE_MAP_FEATURE, normalizeSceneMap} from './h3c_scene_maps.mjs?v=5c36965604c9';
+import * as tracks from './h3c_tracks.mjs?v=2beaad31d4e1';
+import {FEATURE as SCENE_MAP_FEATURE, normalizeSceneMap} from './h3c_scene_maps.mjs?v=76c8011cfa24';
 import {reconcileSceneAnchors} from './h3c_still_scene.mjs?v=0906bb5de9d7';
 // H3 Timeline editor model: the timeline JSON, lengths on the H3 frame grid, edits, and the rules that
 // decide how a box runs. Mirrors h3_continuity/timeline.py.
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=e208a8947e2d';
 import {imageDescriptionPrompt, imageDescriptionSource} from './h3c_image_descriptions.mjs?v=5f858b2b6a5a';
-import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=7ecef53508b1';
+import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=06788375bff0';
 import {AUDIO_WINDOWS_FEATURE, THROUGH_BRIDGES_FEATURE, pruneWindows, resolveWindows, splitWindows, audioSourceLocked, sourceOrigin} from './h3c_audio_windows.mjs?v=fc9c8dd8079e';
-import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=7ecef53508b1';
+import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=06788375bff0';
 import {FEATURE as STRUCTURED_PROMPTS_TOKEN, normalizePromptSpec, compilePromptSpec, canCombineMovements} from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
 export const FPS = 24;
 export const AUDIO_TICKS_PER_SECOND = 40;
@@ -2642,9 +2642,18 @@ export function addImportedBox(state, { id = null, frames, importName = '', star
 }
 
 export function removeBox(state, index, context) {
+  const isTracks = tracks.enabled(state);
+  let next = null;
+  if (isTracks) {
+    const ti = tracks.buildIndex(state);
+    const group = tracks.trackIndices(state, index, ti);
+    const pos = group.indexOf(index);
+    const nextIdx = pos >= 0 && pos + 1 < group.length ? group[pos + 1] : null;
+    next = nextIdx != null ? state.boxes[nextIdx] : null;
+  }
   const [removed] = state.boxes.splice(index, 1);
   pruneWindows(state);
-  const next = state.boxes[index];
+  if (!isTracks) next = state.boxes[index] ?? null;
   for (const entity of Array.isArray(state.bible?.entities) ? state.bible.entities : []) {
     if (Array.isArray(entity?.pins)) entity.pins = entity.pins.filter((pin) => pin?.box !== removed.id);
     if (!Array.isArray(entity?.looks)) continue;
@@ -3293,15 +3302,56 @@ export function applyImageDescription(state, slot, description) {
   }
   const text = description?.text ?? '';
   const positions = new Map(state.boxes.map((box,index)=>[box.id,index]));
-  for (const entity of state.bible?.entities ?? []) {
+  const ti = tracks.enabled(state) ? tracks.buildIndex(state) : null;
+  const effectivePicturesAt = (entity, boxIndex) => {
     let pictures = entity.pictures ?? [];
-    const wording = refs => text || refs.map(name => `"@${name}"`).join(' and ');
-    if (pictures.includes(slot) && entity.description !== slot) {
-      entity.description = wording(pictures);
+    if (boxIndex == null || boxIndex < 0) return pictures;
+    if (!ti?.enabled) {
+      let bestAt = -1;
+      for (const look of entity.looks ?? []) {
+        const at = positions.get(look.from);
+        if (look.pictures?.length && at !== undefined && bestAt < at && at <= boxIndex) {
+          bestAt = at;
+          pictures = look.pictures;
+        }
+      }
+      return pictures;
     }
-    for (const look of [...entity.looks ?? []].sort((a,b)=>(positions.get(a.from)??-1)-(positions.get(b.from)??-1))) {
-      if (look.pictures?.length) pictures = look.pictures;
-      if (pictures.includes(slot)) look.description = wording(pictures);
+    const target = ti.placements[boxIndex];
+    if (!target) return pictures;
+    let bestStart = -Infinity;
+    for (const look of entity.looks ?? []) {
+      const at = positions.get(look.from);
+      if (!look.pictures?.length || at === undefined) continue;
+      const p = ti.placements[at];
+      if (!p || p.track !== target.track) continue;
+      if (p.start <= target.start && p.start > bestStart) {
+        bestStart = p.start;
+        pictures = look.pictures;
+      }
+    }
+    return pictures;
+  };
+  for (const entity of state.bible?.entities ?? []) {
+    const basePictures = entity.pictures ?? [];
+    const wording = refs => text || refs.map(name => `"@${name}"`).join(' and ');
+    if (basePictures.includes(slot) && entity.description !== slot) {
+      entity.description = wording(basePictures);
+    }
+    if (!ti?.enabled) {
+      let pictures = basePictures;
+      for (const look of [...entity.looks ?? []].sort((a,b)=>(positions.get(a.from)??-1)-(positions.get(b.from)??-1))) {
+        if (look.pictures?.length) pictures = look.pictures;
+        if (pictures.includes(slot)) look.description = wording(pictures);
+      }
+    } else {
+      for (const look of entity.looks ?? []) {
+        const at = positions.get(look.from);
+        const pictures = at !== undefined
+          ? effectivePicturesAt(entity, at)
+          : (look.pictures?.length ? look.pictures : basePictures);
+        if (pictures.includes(slot)) look.description = wording(pictures);
+      }
     }
   }
   const updateSpecDesc = (video) => {
@@ -3326,12 +3376,10 @@ export function applyImageDescription(state, slot, description) {
   for (const box of [...state.boxes, ...state.bridges ?? []]) {
     updateSpecDesc(box);
     for (const layer of box.layers ?? []) updateSpecDesc(layer);
-    const entities = (state.bible?.entities ?? []).filter(entity => {
-      let pictures = entity.pictures ?? [];
-      for (const look of [...entity.looks ?? []].sort((a,b)=>(positions.get(a.from)??-1)-(positions.get(b.from)??-1)))
-        if (look.pictures?.length && positions.has(look.from) && positions.get(look.from) <= (positions.get(box.id)??-1)) pictures = look.pictures;
-      return pictures.includes(slot);
-    }).map(entity=>entity.id);
+    const boxIndex = positions.get(box.id);
+    const entities = (state.bible?.entities ?? []).filter(entity =>
+      effectivePicturesAt(entity, boxIndex).includes(slot)
+    ).map(entity=>entity.id);
     imageDescriptionSource(box.source, slot, text, entities);
   }
 }

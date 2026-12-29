@@ -1,10 +1,10 @@
 import {ReferencePreparationPanel} from './h3c_reference_preparation.mjs?v=6cfd2974bdc7';
 // The Studio's Cast page: a pure Entity Registry of characters, places and props, their reference pictures,
 // looks over time, voice clips, and pinned frames. Cast edits update the registry without rewriting clip prompts.
-import * as model from './h3c_timeline_model.mjs?v=7ecef53508b1';
-import * as tracks from './h3c_tracks.mjs?v=69a4869d103e';
+import * as model from './h3c_timeline_model.mjs?v=06788375bff0';
+import * as tracks from './h3c_tracks.mjs?v=2beaad31d4e1';
 import { fillPicturePicker, openImageLightbox, referenceChip } from './h3c_reference_pictures.mjs?v=1ed9acc114e7';
-import { LONG_CLIP_SECONDS, dropVoiceClip, freeVoiceSlot, setVoiceClip, voiceClipOf } from './h3c_voices.mjs?v=f03c478cfe6c';
+import { LONG_CLIP_SECONDS, dropVoiceClip, freeVoiceSlot, setVoiceClip, voiceClipOf } from './h3c_voices.mjs?v=daf85cb1ee44';
 import { drawsSame, ensureFocusStyle, setAccessibleLabel, setText } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { createModalFocusManager } from './h3c_focus_trap.mjs?v=a396242629cf';
 import { decorateIcon, icon } from './h3c_icons.mjs?v=e91c97b6efd3';
@@ -1340,15 +1340,17 @@ export class CastPage {
       entities: entities.map((item) => item.id === next.id ? next : structuredClone(item))}}, options);
   }
 
-  // What box `index` can pin: its scheduled characters, then its place. Nothing remembers props.
+  // What clip `index` can pin: its scheduled characters, then scheduled props, then its place.
   pinTargets(index) {
     const {bible, boxes} = this.editor.state;
     if (!bible || !boxes[index]) return [];
     const schedule = scheduleFor(boxes[index], bible);
     const known = new Map((Array.isArray(bible.entities) ? bible.entities : []).map((entity) => [entity.id, entity]));
-    const characters = (Array.isArray(schedule.entities) ? schedule.entities : []).map((id) => known.get(id)).filter((entity) => entity?.kind === 'character');
+    const scheduled = (Array.isArray(schedule.entities) ? schedule.entities : []).map((id) => known.get(id));
+    const characters = scheduled.filter((entity) => entity?.kind === 'character');
+    const props = scheduled.filter((entity) => entity?.kind === 'prop');
     const place = known.get(schedule.place);
-    return [...characters, ...(place ? [place] : [])].map(({id, name}) => ({id, name}));
+    return [...characters, ...props, ...(place ? [place] : [])].map(({id, name}) => ({id, name}));
   }
 
   // Pins `seconds` into box `boxId`'s take for entity `entityId`, as one Cast edit. Returns whether it landed.
@@ -2118,8 +2120,9 @@ export class CastPage {
     const upload = this.uploadInto('Upload a picture into the Timeline and make it the picture of this look', (slot) => {
       this.choosingLook = null;
       const now = this.entityNow(entity.id);
+      const liveTi = tracks.enabled(this.editor.state) ? tracks.buildIndex(this.editor.state) : null;
       return now?.looks.some((item) => item.from === look.from)
-        ? this.applyEntity(withLookPicture(now, look.from, slot, this.editor.state.boxes)) : false;
+        ? this.applyEntity(withLookPicture(now, look.from, slot, this.editor.state.boxes, liveTi)) : false;
     });
     return [part, picker, upload];
   }
@@ -2493,7 +2496,7 @@ export class CastPage {
       () => this.applyEntity(withLook(entity, box.id, this.wordingAt(entity, index), boxes)));
     addLook.disabled = !box || (entity.looks ?? []).some((look) => look.from === box.id);
     parts.push(addLook);
-    if (entity.kind !== 'prop' || entity.pins?.length) parts.push(this.pinList(entity));
+    parts.push(this.pinList(entity));
 
     const merge = el('select', 'h3ct-select');
     merge.dataset.key = 'merge';
