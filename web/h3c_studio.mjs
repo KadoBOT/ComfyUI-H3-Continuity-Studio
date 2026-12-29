@@ -361,7 +361,7 @@ const CSS = `
 .h3cx-studio .h3cx-tools-btn:hover:not(:disabled) { background:#272d3a; border-color:var(--h3c-text-subtle, #8e98ab); }
 .h3cx-studio .h3cx-tools-btn[aria-expanded="true"],
 .h3cx-studio .h3cx-tools-btn.is-active { background:#232a36; border-color:var(--h3c-state-active-border, #5b84c9); color:#e3edff; }
-.h3cx-tools-menu { position:absolute; top:calc(100% + 6px); left:0; z-index:55; min-width:212px;
+.h3cx-tools-menu { position:absolute; top:0; left:0; z-index:55; min-width:212px;
   display:flex; flex-direction:column; gap:2px; padding:6px; border-radius:8px;
   background:#161b22; border:1px solid #303848; box-shadow:0 16px 36px rgba(0,0,0,.62); }
 .h3cx-tools-menu[hidden] { display:none !important; }
@@ -739,7 +739,7 @@ const CSS = `
 @media ${MOBILE_QUERY} {
  .h3cx-studio { height:var(--h3cx-viewport-height,100dvh); top:var(--h3cx-viewport-top,0px); bottom:auto; padding-top:env(safe-area-inset-top); }
  .h3cx-bar { min-height:48px; flex-wrap:nowrap; padding:4px 10px; }
- .h3cx-bar .h3cx-library-nav, .h3cx-bar .h3cx-tools-wrap { display:none; }
+ .h3cx-bar .h3cx-library-nav, .h3cx-bar .h3cx-tools-wrap, .h3cx-tools-menu { display:none; }
  .h3cx-bar .h3cx-pane-toggles, .h3cx-bar .h3cx-library-toggle, .h3cx-bar .h3cx-timeline-toggle, .h3cx-bar .h3cx-inspector-toggle,
  .h3cx-studio .h3cx-bar .h3cx-library-toggle, .h3cx-studio .h3cx-bar .h3cx-timeline-toggle, .h3cx-studio .h3cx-bar .h3cx-inspector-toggle,
  .h3cx-studio .h3cx-references-bar .h3cx-references-slots-btn { display:none; }
@@ -1475,7 +1475,7 @@ export class Studio {
       this.toolsMenuItems[name] = item;
       this.toolsMenu.append(item);
     }
-    this.toolsMenuWrap.append(this.toolsMenuButton, this.toolsMenu);
+    this.toolsMenuWrap.append(this.toolsMenuButton);
     this.projectActions = el('div', 'h3cx-project-actions');
     this.paneToggles = el('div', 'h3cx-pane-toggles');
     this.paneToggles.setAttribute('role', 'group');
@@ -2321,7 +2321,7 @@ export class Studio {
     this.toasts.setAttribute('role', 'region');
     this.toasts.setAttribute('aria-label', 'Studio notifications');
     this.toasts.append(this.undoToast, this.statusToast, this.syncNoticeBanner, this.sizeMatchBanner, this.errorToast, activity, this.exportStatus);
-    root.append(bar, this.persistenceErrorBanner, this.conflictBanner, this.preflightBanner, this.notice, main, this.splitTrack, this.track, this.mobileNav, this.toasts, this.livePip);
+    root.append(bar, this.persistenceErrorBanner, this.conflictBanner, this.preflightBanner, this.notice, main, this.splitTrack, this.track, this.mobileNav, this.toasts, this.livePip, this.toolsMenu);
     this.announcer = createLiveAnnouncer({container: root});
     this._lastExportAnnouncement = '';
     this.applyLayout();
@@ -4027,7 +4027,7 @@ export class Studio {
     const index = byId >= 0 ? byId : Math.max(0, Math.min(boxes.length - 1,
       Number.isInteger(snapshot.selectedIndex) ? snapshot.selectedIndex : 0));
     editor.select(index);
-    editor.setTab(snapshot.tab ?? 'prompt', { optIn: false });
+    editor.setTab(snapshot.tab ?? 'prompt', { activate: false, flush: false, optIn: false });
     const box = editor.box(), fallback = {kind:'clip',box:box?.id ?? null};
     const target = snapshot.inspectorTarget;
     if (target?.kind === 'audio' && editor.audioLanes.clips.some(clip => clip.slot === target.slot)) {
@@ -4882,11 +4882,43 @@ export class Studio {
     }
   }
 
+  _positionToolsMenu() {
+    const menu = this.toolsMenu;
+    const trigger = this.toolsMenuButton;
+    if (!menu || !trigger || menu.hidden) return;
+    const triggerRect = trigger.getBoundingClientRect?.();
+    if (!triggerRect) return;
+    const rootRect = this.root?.getBoundingClientRect?.() ?? { left: 0, top: 0, width: 0, height: 0 };
+    const menuRect = menu.getBoundingClientRect?.();
+    const rootW = Number(rootRect.width) || Number(globalThis.window?.innerWidth) || 0;
+    const rootH = Number(rootRect.height) || Number(globalThis.window?.innerHeight) || 0;
+    const menuW = Math.max(menuRect?.width || 0, menu.offsetWidth || 0, 212);
+    const menuH = Math.max(menuRect?.height || 0, menu.offsetHeight || 0, 0);
+    const gap = 6;
+    const pad = 8;
+    let left = triggerRect.left - rootRect.left;
+    if (rootW > 0) {
+      left = Math.max(pad, Math.min(left, rootW - menuW - pad));
+    } else {
+      left = Math.max(0, left);
+    }
+    let top = triggerRect.bottom - rootRect.top + gap;
+    if (rootH > 0 && menuH > 0 && top + menuH > rootH - pad) {
+      top = Math.max(pad, rootH - menuH - pad);
+    } else {
+      top = Math.max(0, top);
+    }
+    menu.style.left = `${Math.round(left)}px`;
+    menu.style.top = `${Math.round(top)}px`;
+    menu.style.right = 'auto';
+  }
+
   openToolsMenu({ initialFocus = 0 } = {}) {
     if (!this.toolsMenu || !this.toolsMenuButton || this.toolsMenuWrap?.hidden) return;
     this._toolsMenuBinding?.destroy?.({ restoreFocus: false });
     this._toolsMenuBinding = null;
     this.toolsMenu.hidden = false;
+    this._positionToolsMenu();
     const items = ['story', 'cast', 'assets']
       .map((key) => this.toolsMenuItems?.[key])
       .filter((item) => item && !item.hidden && !item.disabled);
@@ -4902,10 +4934,24 @@ export class Studio {
     });
     if (!this._onToolsMenuOutside) {
       this._onToolsMenuOutside = (event) => {
-        if (this.toolsMenuWrap?.contains?.(event.target)) return;
+        const target = event?.target;
+        if (target === this.toolsMenuButton || this.toolsMenuWrap?.contains?.(target)
+          || target === this.toolsMenu || this.toolsMenu?.contains?.(target)) return;
         this.closeToolsMenu();
       };
       document.addEventListener?.('pointerdown', this._onToolsMenuOutside, true);
+    }
+    if (!this._onToolsMenuReposition) {
+      this._onToolsMenuReposition = () => {
+        if (!this.toolsMenu || this.toolsMenu.hidden) return;
+        if (this.mobileMedia?.matches || this.toolsMenuWrap?.hidden) {
+          this.closeToolsMenu();
+          return;
+        }
+        this._positionToolsMenu();
+      };
+      this.bar?.addEventListener?.('scroll', this._onToolsMenuReposition, { passive: true });
+      globalThis.window?.addEventListener?.('resize', this._onToolsMenuReposition);
     }
   }
 
@@ -4913,6 +4959,11 @@ export class Studio {
     if (this._onToolsMenuOutside) {
       document.removeEventListener?.('pointerdown', this._onToolsMenuOutside, true);
       this._onToolsMenuOutside = null;
+    }
+    if (this._onToolsMenuReposition) {
+      this.bar?.removeEventListener?.('scroll', this._onToolsMenuReposition);
+      globalThis.window?.removeEventListener?.('resize', this._onToolsMenuReposition);
+      this._onToolsMenuReposition = null;
     }
     this._toolsMenuBinding?.destroy?.({ restoreFocus: false });
     this._toolsMenuBinding = null;
@@ -4972,8 +5023,12 @@ export class Studio {
     }
     if (this.toolsMenuWrap) {
       const willHide = hiddenCount === 0;
-      const wasFocusedInside = willHide && typeof document !== 'undefined'
-        && this.toolsMenuWrap.contains?.(document.activeElement);
+      const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+      const wasFocusedInside = willHide && Boolean(activeEl) && (
+        this.toolsMenuWrap.contains?.(activeEl)
+        || activeEl === this.toolsMenu
+        || this.toolsMenu?.contains?.(activeEl)
+      );
       this.toolsMenuWrap.hidden = willHide;
       if (willHide && this.toolsMenu && !this.toolsMenu.hidden) {
         this.closeToolsMenu();
@@ -4986,7 +5041,14 @@ export class Studio {
         const firstVisibleItem = ['story', 'cast', 'assets']
           .map((key) => this.toolsMenuItems?.[key])
           .find((item) => item && !item.hidden && !item.disabled);
-        (firstVisibleItem ?? this.toolsMenuButton)?.focus?.();
+        if (firstVisibleItem) {
+          if (!this._toolsMenuBinding?.focusItem?.(firstVisibleItem)) firstVisibleItem.focus?.();
+        } else {
+          this.toolsMenuButton?.focus?.();
+        }
+      }
+      if (!willHide && this.toolsMenu && !this.toolsMenu.hidden) {
+        this._positionToolsMenu();
       }
     }
     if (this.storyQuickButton) {

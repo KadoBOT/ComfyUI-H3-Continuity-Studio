@@ -657,6 +657,51 @@ test('Round-2 Item 4: single-item promotion while + Tools menu is open moves foc
   assert.equal(studio.toolsMenuWrap.hidden, false, '+ Tools remains visible while Cast and References are unpromoted');
   assert.equal(studio.toolsMenuItems.story.hidden, true, 'Promoted Story item hides from + Tools');
   assert.equal(document.activeElement, studio.toolsMenuItems.cast, 'Focus moves from newly hidden item to first remaining visible menuitem');
+  assert.equal(studio.toolsMenuItems.cast.tabIndex, 0, 'Roving tabIndex updates on newly focused menuitem via bindMenuPopover');
+  assert.equal(studio.toolsMenuItems.story.tabIndex, -1, 'Hidden promoted item tabIndex resets to -1');
 });
+
+test('Round-3: #h3cx-tools-menu is portaled onto Studio root, positioned from trigger rect, and preserves outside-click & focus checks', () => {
+  setupDom();
+  const { host } = makeStarterHost();
+  const studio = new Studio();
+  studio.open(host);
+
+  assert.equal(studio.toolsMenu.parentNode, studio.root, '#h3cx-tools-menu must be mounted directly on Studio root');
+  assert.equal(studio.bar.contains(studio.toolsMenu), false, '#h3cx-tools-menu must not live inside .h3cx-bar');
+  assert.equal(studio.toolsMenuWrap.contains(studio.toolsMenu), false, '#h3cx-tools-menu must not live inside .h3cx-tools-wrap');
+
+  // Position relative to Studio root and clamp inside narrow tablet width (760px)
+  studio.root.getBoundingClientRect = () => ({ left: 20, top: 10, width: 760, height: 900, right: 780, bottom: 910 });
+  studio.toolsMenuButton.getBoundingClientRect = () => ({ left: 640, top: 18, width: 80, height: 28, right: 720, bottom: 46 });
+  studio.toolsMenu.getBoundingClientRect = () => ({ left: 0, top: 0, width: 220, height: 150, right: 220, bottom: 150 });
+
+  studio.openToolsMenu();
+  assert.equal(studio.toolsMenu.hidden, false);
+  // Clamped left: min(640 - 20 = 620, 760 - 220 - 8 = 532) = 532px; top: 46 - 10 + 6 = 42px
+  assert.equal(studio.toolsMenu.style.left, '532px', 'Popover left clamps within Studio root width');
+  assert.equal(studio.toolsMenu.style.top, '42px', 'Popover top aligns 6px below trigger relative to Studio root');
+
+  // Outside-click handler keeps menu open for clicks on portaled menu or trigger, closes on outside click
+  studio._onToolsMenuOutside({ target: studio.toolsMenuItems.cast });
+  assert.equal(studio.toolsMenu.hidden, false, 'Clicking inside portaled menu keeps it open');
+  studio._onToolsMenuOutside({ target: studio.toolsMenuButton });
+  assert.equal(studio.toolsMenu.hidden, false, 'Clicking trigger does not prematurely close via outside handler');
+  studio._onToolsMenuOutside({ target: studio.root });
+  assert.equal(studio.toolsMenu.hidden, true, 'Clicking outside both trigger and portaled menu closes it');
+
+  // Focus inside portaled menu transfers to visible tab when all items promote and + Tools hides
+  studio.openToolsMenu();
+  studio.toolsMenuItems.assets.focus();
+  assert.equal(document.activeElement, studio.toolsMenuItems.assets);
+  host.setTextGenerator(true);
+  host.setStillImage(true);
+  host.setConnected({ images: [{ name: 'image1', title: 'Hero', file: 'hero.png' }], audios: [], videos: [], video_audios: [] });
+  studio.refresh();
+  assert.equal(studio.toolsMenuWrap.hidden, true);
+  assert.equal(studio.toolsMenu.hidden, true);
+  assert.equal(document.activeElement, studio.pageButtons.viewer, 'Focus inside portaled menu transfers to visible Viewer tab when + Tools hides');
+});
+
 
 

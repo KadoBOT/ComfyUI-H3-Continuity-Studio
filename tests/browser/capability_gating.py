@@ -70,6 +70,33 @@ with sync_playwright() as p:
     assert page.evaluate('document.activeElement === studio.toolsMenuButton') is True
     assert tools_btn.inner_text().strip() == '+ Tools'
 
+    # 2b. Tablet width (760x900): portaled #h3cx-tools-menu stays unclipped above .h3cx-bar overflow-x:auto.
+    page.set_viewport_size(dict(width=760, height=900))
+    page.wait_for_timeout(100)
+    tools_btn.click()
+    assert page.locator('#h3cx-tools-menu').is_visible()
+    tablet_metrics = page.evaluate("""() => {
+      const menu = document.getElementById('h3cx-tools-menu');
+      const rect = menu.getBoundingClientRect();
+      const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+      return {
+        parentIsRoot: menu.parentElement === studio.root,
+        width: rect.width,
+        height: rect.height,
+        top: rect.top,
+        bottom: rect.bottom,
+        left: rect.left,
+        right: rect.right,
+        hitInsideMenu: Boolean(hit && (hit === menu || menu.contains(hit))),
+      };
+    }""")
+    assert tablet_metrics['parentIsRoot'] is True, tablet_metrics
+    assert tablet_metrics['height'] >= 100 and tablet_metrics['right'] <= 760, tablet_metrics
+    assert tablet_metrics['hitInsideMenu'] is True, tablet_metrics
+    page.keyboard.press('Escape')
+    page.set_viewport_size(dict(width=1440, height=900))
+    page.wait_for_timeout(100)
+
     # 3. Explicit openStillTarget keeps Still shots tab visible & active on unwired host.
     page.evaluate("editor.openStillTarget('a1', {kind: 'first'})")
     assert page.evaluate("editor.activeTab") == 'still'
