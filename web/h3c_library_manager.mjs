@@ -3,7 +3,7 @@
 import {icon} from './h3c_icons.mjs?v=e91c97b6efd3';
 import {ensureFocusStyle} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=eeb671e712ec';
-import {bindTablist} from './h3c_a11y.mjs?v=86429c164546';
+import {bindMenuPopover, bindTablist} from './h3c_a11y.mjs?v=86429c164546';
 import {createModalFocusManager} from './h3c_focus_trap.mjs?v=a396242629cf';
 import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=ce020774815f';
 
@@ -418,6 +418,8 @@ export class LibraryManager {
     this._renderedRows = [];
     this.renamingId = null;
     this.menuOpenId = null;
+    this._activeMenuHandle = null;
+    this._tabCloseTimer = null;
     this.moveOpenId = null;
     this.pendingMoveId = null;
     this.folderEditor = null; // { mode: 'create' | 'rename', oldName?: string, moveProjectId?: string, moveProjectIds?: string[] }
@@ -664,6 +666,34 @@ export class LibraryManager {
     return Boolean(this.renamingId || this.confirmState || this.folderEditor || this.menuOpenId || this.moveOpenId);
   }
 
+  _destroyActiveMenu({restoreFocus = false} = {}) {
+    if (this._tabCloseTimer != null) {
+      clearTimeout(this._tabCloseTimer);
+      this._tabCloseTimer = null;
+    }
+    const handle = this._activeMenuHandle;
+    this._activeMenuHandle = null;
+    handle?.destroy?.({restoreFocus});
+  }
+
+  _closeMenu({restoreFocus = false, reason = null} = {}) {
+    const closedProjectId = this.menuOpenId;
+    this.menuOpenId = null;
+    this._destroyActiveMenu({restoreFocus: false});
+    const rerender = () => {
+      this._tabCloseTimer = null;
+      this.renderList();
+      if (restoreFocus && closedProjectId) {
+        this._findMoreButton(closedProjectId)?.focus?.();
+      }
+    };
+    if (reason === 'tab') {
+      this._tabCloseTimer = setTimeout(rerender, 0);
+    } else {
+      rerender();
+    }
+  }
+
   dismissSubState() {
     if (this.renamingId) {
       this.renamingId = null;
@@ -681,9 +711,14 @@ export class LibraryManager {
       return;
     }
     if (this.menuOpenId || this.moveOpenId) {
+      const closedMenuId = this.menuOpenId;
       this.menuOpenId = null;
       this.moveOpenId = null;
+      this._destroyActiveMenu({restoreFocus: false});
       this.renderList();
+      if (closedMenuId) {
+        this._findMoreButton(closedMenuId)?.focus?.();
+      }
     }
   }
 
@@ -695,6 +730,7 @@ export class LibraryManager {
     this.projects = [];
     this.renamingId = null;
     this.menuOpenId = null;
+    this._destroyActiveMenu({restoreFocus: false});
     this.moveOpenId = null;
     this.folderEditor = null;
     this.confirmState = null;
@@ -718,6 +754,7 @@ export class LibraryManager {
     this.searchTimer = null;
     this.renamingId = null;
     this.menuOpenId = null;
+    this._destroyActiveMenu({restoreFocus: false});
     this.moveOpenId = null;
     this.folderEditor = null;
     this.confirmState = null;
@@ -1133,6 +1170,7 @@ export class LibraryManager {
   }
 
   renderList() {
+    this._destroyActiveMenu({restoreFocus: false});
     this._renderedRows = [];
     if (this.isFolderFirstMode()) {
       this.renderFolderGroups();
@@ -1154,6 +1192,7 @@ export class LibraryManager {
       this._renderedRows.push(row);
       this.listEl.append(row);
     }
+    this._activeMenuHandle?.focusItem(0);
   }
 
   _focusedFolderSummaryName() {
@@ -1177,7 +1216,18 @@ export class LibraryManager {
     return null;
   }
 
+  _findMoreButton(projectId) {
+    if (!this.listEl || !projectId) return null;
+    for (const row of this.listEl.querySelectorAll?.('.h3cl-row') ?? []) {
+      if (row?.dataset?.id === projectId) {
+        return row.querySelector?.('.h3cl-more-btn') ?? null;
+      }
+    }
+    return null;
+  }
+
   renderFolderGroups() {
+    this._destroyActiveMenu({restoreFocus: false});
     const focusedSummaryFolder = this._focusedFolderSummaryName();
     this.listEl.replaceChildren();
     this.listEl.removeAttribute('role');
@@ -1268,7 +1318,9 @@ export class LibraryManager {
 
       this.listEl.append(group);
     }
-    if (focusedSummaryFolder && !this.renamingId) {
+    if (this._activeMenuHandle) {
+      this._activeMenuHandle.focusItem(0);
+    } else if (focusedSummaryFolder && !this.renamingId) {
       this._findFolderSummary(focusedSummaryFolder)?.focus?.();
     }
   }
@@ -1448,23 +1500,36 @@ export class LibraryManager {
       }
 
       const moreBtn = makeButton('', 'h3cl-btn h3cl-btn-quiet h3cl-more-btn', () => {
-        this.menuOpenId = isMenuOpen ? null : project.id;
-        this.moveOpenId = null;
-        this.renderList();
+        if (isMenuOpen) {
+          this._closeMenu({restoreFocus: true, reason: 'toggle'});
+        } else {
+          this.menuOpenId = project.id;
+          this.moveOpenId = null;
+          this.renderList();
+        }
       }, {title: 'More actions', ariaLabel: `More actions for ${title}`, iconName: 'more'});
+      moreBtn.setAttribute('aria-haspopup', 'menu');
       moreBtn.setAttribute('aria-expanded', String(isMenuOpen));
       actions.append(moreBtn);
 
       if (isMenuOpen) {
         const menu = el('div', 'h3cl-menu');
-        menu.setAttribute('role', 'menu');
-        menu.append(
+        const items = [
           makeButton('Duplicate', 'h3cl-btn h3cl-btn-quiet', () => this.duplicateProject(project.id)),
           makeButton(project.archived ? 'Unarchive' : 'Archive', 'h3cl-btn h3cl-btn-quiet', () =>
             this.setArchived(project.id, !project.archived)),
           makeButton('Move to Trash', 'h3cl-btn h3cl-btn-danger-quiet', () => this.trashProject(project.id)),
-        );
+        ];
+        menu.append(...items);
         actions.append(menu);
+        this._activeMenuHandle = bindMenuPopover({
+          menu,
+          trigger: moreBtn,
+          items,
+          itemRole: 'menuitem',
+          label: `More actions for ${title}`,
+          onClose: ({restoreFocus, reason} = {}) => this._closeMenu({restoreFocus, reason}),
+        });
       }
     }
 
