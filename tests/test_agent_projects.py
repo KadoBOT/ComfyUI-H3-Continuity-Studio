@@ -870,10 +870,69 @@ class NativeProjectsTest(unittest.TestCase):
         self.assertIsNone(legacy_2['next_cursor'])
 
         # Invalid cursors are rejected cleanly
-        for bad in ('-1', 'not-a-cursor', 'k1_', 'k1_!!!', True):
+        valid_cursor = projects._encode_cursor('proj-a', '10')
+        tampered_cursor = valid_cursor[:7] + '!!!@@@' + valid_cursor[7:] + '$%^'
+        for bad in (
+            '-1',
+            -1,
+            'not-a-cursor',
+            'k1_',
+            'k1_!!!',
+            tampered_cursor,
+            valid_cursor + '=',
+            'k1_' + 'A' * 1024,
+            '1' * 1025,
+            1.9,
+            0.0,
+            '1_0',
+            '+1',
+            ' 1',
+            '1 ',
+            '²',
+            True,
+            False,
+        ):
             with self.subTest(bad_cursor=bad), self.assertRaises(projects.APIError) as ctx:
                 projects.list_projects(cursor=bad, limit=2)
             self.assertEqual(ctx.exception.code, 'invalid_request')
+
+        # Valid non-negative int cursors remain supported
+        self.assertEqual(
+            [(r['target']['project_id'], r['target']['timeline_node']) for r in projects.list_projects(cursor=2, limit=2)['projects']],
+            [('proj-a', '30'), ('proj-b', '1')],
+        )
+
+    def test_list_projects_handles_unhashable_links_and_malformed_ui_per_project(self):
+        # 1. Unhashable link ID in links list and unhashable link pointer on widget port
+        ui_unhashable, api_unhashable = fixture('p01-unhashable')
+        ui_unhashable['links'] = [[['bad-link-id'], 99, 0, 2, 0, 'INT']]
+        ui_unhashable['nodes'][0]['inputs'][0]['link'] = {'nested': 'pointer'}
+        project_store.save_current(
+            'p01-unhashable',
+            title='Unhashable Link',
+            sequence='seq_p01',
+            timeline=json.loads(api_unhashable['2']['inputs']['timeline']),
+        )
+        project_store.save_workflow_snapshot('p01-unhashable', ui_unhashable, api_unhashable, extra={'timeline_node': '2'})
+
+        # 2. Malformed UI structure that fails _prepare_ui_readiness_context (e.g. non-list inputs on timeline node)
+        ui_malformed, api_malformed = fixture('p02-malformed')
+        ui_malformed['nodes'][0]['inputs'] = None
+        project_store.save_current(
+            'p02-malformed',
+            title='Malformed UI',
+            sequence='seq_p02',
+            timeline=json.loads(api_malformed['2']['inputs']['timeline']),
+        )
+        project_store.save_workflow_snapshot('p02-malformed', ui_malformed, api_malformed, extra={'timeline_node': '2'})
+
+        # 3. Valid project after malformed ones should still be returned cleanly
+        ui_valid, api_valid = fixture('p03-valid')
+        projects.register({'kind': 'native', 'project_id': 'p03-valid', 'timeline_node': '2'}, ui_valid, api_valid)
+
+        listed = projects.list_projects(cursor=None, limit=50)['projects']
+        ids = [row['target']['project_id'] for row in listed]
+        self.assertEqual(ids, ['p01-unhashable', 'p03-valid'])
 
     def test_list_projects_execution_ready_equivalence_across_workflow_variants(self):
         # 1. Single-node execution-ready

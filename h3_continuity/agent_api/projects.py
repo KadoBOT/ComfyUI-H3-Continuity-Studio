@@ -105,10 +105,13 @@ def _index_ui_graph(ui):
     for row in ui.get('links', []):
         if isinstance(row, list) and len(row) == 6:
             link_id = row[0]
-            if link_id in links_by_id:
-                links_by_id[link_id] = None
-            else:
-                links_by_id[link_id] = row
+            try:
+                if link_id in links_by_id:
+                    links_by_id[link_id] = None
+                else:
+                    links_by_id[link_id] = row
+            except TypeError:
+                continue
     primitives_by_id = {}
     for node in ui.get('nodes', []):
         if isinstance(node, dict) and node.get('type') in PRIMITIVES and 'id' in node:
@@ -135,7 +138,10 @@ def _primitive_widget_overrides(ui, ui_index=None):
             pointer = port.get('link')
             if pointer is None:
                 continue
-            link = links_by_id.get(pointer)
+            try:
+                link = links_by_id.get(pointer)
+            except TypeError:
+                continue
             if link is None or link[2] != 0:
                 continue
             source = primitives_by_id.get(str(link[1]))
@@ -686,6 +692,7 @@ def _text_audio_assets(line, api, timeline_node):
 
 
 _CURSOR_PREFIX = 'k1_'
+_MAX_CURSOR_LENGTH = 1024
 
 
 def _encode_cursor(project_id, timeline_node):
@@ -697,31 +704,36 @@ def _encode_cursor(project_id, timeline_node):
 def _parse_cursor(cursor):
     if cursor is None or cursor == '':
         return 'keyset', None, None
-    if isinstance(cursor, str) and cursor.startswith(_CURSOR_PREFIX):
-        token = cursor[len(_CURSOR_PREFIX):]
-        if not token:
+    if isinstance(cursor, str):
+        if len(cursor) > _MAX_CURSOR_LENGTH:
             raise APIError('invalid_request', 'Invalid native project cursor.')
-        try:
-            padded = token + '=' * ((-len(token)) % 4)
-            decoded = json.loads(base64.urlsafe_b64decode(padded.encode('ascii')).decode('utf-8'))
-        except (ValueError, UnicodeDecodeError) as error:
-            raise APIError('invalid_request', 'Invalid native project cursor.') from error
-        if (not isinstance(decoded, list) or len(decoded) != 2
-                or not isinstance(decoded[0], str) or not decoded[0]
-                or not isinstance(decoded[1], str) or not decoded[1]):
-            raise APIError('invalid_request', 'Invalid native project cursor.')
-        return 'keyset', decoded[0], decoded[1]
-    if isinstance(cursor, bool):
+        if cursor.startswith(_CURSOR_PREFIX):
+            token = cursor[len(_CURSOR_PREFIX):]
+            if not token or '=' in token:
+                raise APIError('invalid_request', 'Invalid native project cursor.')
+            try:
+                padded = token + '=' * ((-len(token)) % 4)
+                decoded = json.loads(
+                    base64.b64decode(padded.encode('ascii'), altchars=b'-_', validate=True).decode('utf-8')
+                )
+            except (ValueError, UnicodeDecodeError) as error:
+                raise APIError('invalid_request', 'Invalid native project cursor.') from error
+            if (not isinstance(decoded, list) or len(decoded) != 2
+                    or not isinstance(decoded[0], str) or not decoded[0]
+                    or not isinstance(decoded[1], str) or not decoded[1]):
+                raise APIError('invalid_request', 'Invalid native project cursor.')
+            return 'keyset', decoded[0], decoded[1]
+        if cursor.isascii() and cursor.isdigit():
+            offset = int(cursor)
+            if offset == 0:
+                return 'keyset', None, None
+            return 'offset', offset, None
         raise APIError('invalid_request', 'Invalid native project cursor.')
-    try:
-        offset = int(cursor)
-    except (ValueError, TypeError) as error:
-        raise APIError('invalid_request', 'Invalid native project cursor.') from error
-    if offset < 0:
-        raise APIError('invalid_request', 'Invalid native project cursor.')
-    if offset == 0:
-        return 'keyset', None, None
-    return 'offset', offset, None
+    if type(cursor) is int and cursor >= 0:
+        if cursor == 0:
+            return 'keyset', None, None
+        return 'offset', cursor, None
+    raise APIError('invalid_request', 'Invalid native project cursor.')
 
 
 def _fetch_saved_project_rows(after_id=None, *, inclusive=False, batch_size=50):
@@ -755,14 +767,6 @@ def _parse_workflow_snapshot(raw_snapshot):
     return parsed if isinstance(parsed, dict) else None
 
 
-def _parse_timeline_json(raw_timeline):
-    try:
-        parsed = json.loads(raw_timeline or '{}')
-    except ValueError:
-        return {}
-    return parsed if isinstance(parsed, dict) else {}
-
-
 def _discover_timeline_nodes(snapshot):
     timeline_nodes = []
     if isinstance(snapshot, dict):
@@ -784,8 +788,11 @@ def _discover_timeline_nodes(snapshot):
 def _prepare_ui_readiness_context(ui_raw):
     if not isinstance(ui_raw.get('nodes'), list) or not isinstance(ui_raw.get('links'), list):
         raise APIError('invalid_workflow', 'Workflow must be a valid ComfyUI graph object.')
-    widgets = _widgets(ui_raw)
-    primitive_overrides = _primitive_widget_overrides(ui_raw)
+    try:
+        widgets = _widgets(ui_raw)
+        primitive_overrides = _primitive_widget_overrides(ui_raw)
+    except (KeyError, TypeError, AttributeError, IndexError) as error:
+        raise APIError('invalid_workflow', 'Workflow must be a valid ComfyUI graph object.') from error
     return widgets, primitive_overrides
 
 
@@ -870,7 +877,15 @@ def list_projects(cursor=None, limit=50):
                 }
                 ui_raw = snapshot['workflow_ui']
                 if isinstance(ui_raw.get('nodes'), list) and isinstance(ui_raw.get('links'), list):
-                    ui_context = _prepare_ui_readiness_context(ui_raw)
+                    try:
+                        ui_context = _prepare_ui_readiness_context(ui_raw)
+                    except APIError as error:
+                        logging.warning(
+                            "Skipping unreadable native project %s: %s",
+                            pid,
+                            error,
+                        )
+                        continue
 
             for tnode in timeline_nodes:
                 target = {'kind': 'native', 'project_id': pid, 'timeline_node': tnode}
