@@ -23,6 +23,7 @@ from . import interrupt, llm, story_keys, vram_fit
 _log = logging.getLogger(__name__)
 
 TURN_POLL_SECONDS = 0.1
+TURN_INTERRUPT_POLL_SECONDS = 0.05
 UNLOAD_SECONDS = 10
 STATUS_SECONDS = 2.0
 LLM_KVCACHE_HEADROOM_BYTES = 2 * 1024 ** 3
@@ -67,12 +68,20 @@ class UnloadResult:
 
 _STATE_LOCK = threading.RLock()
 _RESIDENT: ResidentLLM | None = None
+_RESIDENT_CLEAR_GEN: int = 0
 _ACTIVE_AI_CALLS: int = 0
 _AI_IDLE = threading.Event()
 _AI_IDLE.set()
 _RELEASE_DONE: threading.Event | None = None
 _suppress_prompt_hook = contextvars.ContextVar("h3c_suppress_release_hook", default=False)
 RELEASES: dict[str, ReleaseRequest] = {}
+
+
+class TurnInterruptedError(RuntimeError):
+    """Raised when a local AI turn (`H3C_StoryTurn`) is interrupted by ComfyUI."""
+
+    def __init__(self, message: str = ENDED):
+        super().__init__(message)
 
 
 @contextlib.contextmanager
@@ -102,9 +111,29 @@ def mark_resident(base_url: str, model: str, key: str | None = None) -> Resident
 
 def clear_resident(expected: ResidentLLM | None = None) -> None:
     with _STATE_LOCK:
-        global _RESIDENT
+        global _RESIDENT, _RESIDENT_CLEAR_GEN
         if expected is None or _RESIDENT == expected:
             _RESIDENT = None
+            _RESIDENT_CLEAR_GEN += 1
+
+
+def resident_clear_generation() -> int:
+    with _STATE_LOCK:
+        return _RESIDENT_CLEAR_GEN
+
+
+def mark_resident_if_unreleased(
+    base_url: str,
+    model: str,
+    key: str | None = None,
+    *,
+    clear_gen: int,
+) -> ResidentLLM | None:
+    """Mark `model` resident only if no release is active or has cleared residency since `clear_gen`."""
+    with _STATE_LOCK:
+        if _RELEASE_DONE is not None or _RESIDENT_CLEAR_GEN != clear_gen:
+            return None
+        return mark_resident(base_url, model, key)
 
 
 def get_resident() -> ResidentLLM | None:
@@ -355,6 +384,61 @@ def end_turn(comfy, write_id):
     turn.over.set()
     if turn.prompt_id and not turn.ready.is_set():
         comfy.cancel(turn.prompt_id)
+
+
+def is_turn_interrupted(turn) -> bool:
+    """Return True iff `turn` has a `threading.Event` `interrupted` flag that is currently set."""
+    event = getattr(turn, "interrupted", None)
+    return isinstance(event, threading.Event) and event.is_set()
+
+
+async def run_with_turn(turn, coro, *, poll_seconds: float | None = None):
+    """Await `coro` while watching `turn.interrupted`; cancel `coro` and raise `TurnInterruptedError` on interrupt."""
+    event = getattr(turn, "interrupted", None)
+    if not isinstance(event, threading.Event):
+        return await coro
+    if event.is_set():
+        if hasattr(coro, "close"):
+            coro.close()
+        raise TurnInterruptedError()
+
+    interval = TURN_INTERRUPT_POLL_SECONDS if poll_seconds is None else max(0.005, float(poll_seconds))
+
+    async def _watch_interrupted():
+        while not event.is_set():
+            await asyncio.sleep(interval)
+
+    task = asyncio.create_task(coro)
+    watcher = asyncio.create_task(_watch_interrupted())
+    try:
+        done, _pending = await asyncio.wait(
+            {task, watcher},
+            return_when=asyncio.FIRST_COMPLETED,
+        )
+        if task in done:
+            watcher.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await watcher
+            return task.result()
+
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+        except Exception:
+            pass
+        raise TurnInterruptedError()
+    except BaseException:
+        if not watcher.done():
+            watcher.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await watcher
+        if not task.done():
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await task
+        raise
 
 
 def _reason(text, status):

@@ -90,3 +90,47 @@ test('Shared theme checkboxes and Paste Attributes link buttons enforce 24px tar
   assert.match(bulk, /\.h3cb-paste-link\s*\{[^}]*min-width:\s*var\(--h3c-target-min,\s*24px\)[^}]*min-height:\s*var\(--h3c-target-min,\s*24px\)/i);
 });
 
+test('Audio mix Mute/Solo, gain bar, and fade handles meet 24px minimum target size and WCAG 1.4.3 contrast in Compact and Expanded Timelines', () => {
+  const tl = readWeb('h3c_timeline_editor.mjs');
+  const expanded = readWeb('h3c_expanded_timeline.mjs');
+  const studio = readWeb('h3c_studio.mjs');
+
+  for (const [label, css] of [['Compact Timeline', tl], ['Expanded Timeline', expanded]]) {
+    assert.match(css, /\.h3ct-audio-lane-btn\s*\{[^}]*width:\s*var\(--h3c-target-min,\s*24px\)[^}]*height:\s*var\(--h3c-target-min,\s*24px\)/i, `${label} Mute/Solo >= 24x24px`);
+    assert.match(css, /\.h3ct-audio-gain-bar\s*\{[^}]*left:\s*min\(var\(--h3c-target-min,\s*24px\),\s*35%\)[^}]*right:\s*min\(var\(--h3c-target-min,\s*24px\),\s*35%\)/i, `${label} gain bar clears 24px trim handles`);
+    assert.match(css, /\.h3ct-audio-gain-bar\s*\{[^}]*height:\s*var\(--h3c-target-min,\s*24px\)/i, `${label} gain bar >= 24px tall`);
+    assert.match(css, /\.h3ct-audio-gain-bar::after\s*\{[^}]*height:\s*2px/i, `${label} gain bar visual line stays 2px`);
+    assert.match(css, /\.h3ct-audio-fade-handle\s*\{[^}]*width:\s*var\(--h3c-target-min,\s*24px\)[^}]*height:\s*var\(--h3c-target-min,\s*24px\)/i, `${label} fade handles >= 24x24px`);
+    assert.match(css, /\.h3ct-audio-fade-handle::after\s*\{[^}]*width:\s*8px[^}]*height:\s*8px/i, `${label} fade handles keep compact 8x8px visual indicator`);
+  }
+
+  // Compact Timeline layout, isolation, multi-track delete height, and non-opacity contrast
+  assert.match(tl, /\.h3ct-audio-lane\s*\{[^}]*height:\s*48px/i);
+  assert.match(tl, /\.h3ct-audio-lane-head\s*\{[^}]*position:\s*sticky[^}]*left:\s*0/i);
+  assert.match(tl, /\.h3ct-lane\.h3ct-has-audio-head\s*>\s*\.h3ct-track::before\s*\{[^}]*position:\s*sticky[^}]*left:\s*0/i);
+  assert.match(tl, /\.h3ct-audio-clip\s*\{[^}]*isolation:\s*isolate/i);
+  assert.match(tl, /\.h3ct-audio-lane-head\s+\.h3ct-lane-header\.in-audio-head\s*\{[^}]*min-height:\s*var\(--h3c-target-min,\s*24px\)/i);
+  const compactMutedRule = /\.h3ct-audio-clip\.disabled,\s*\.h3ct-audio-lane\.is-muted\s+\.h3ct-audio-clip,\s*\.h3ct-audio-lane\.is-dimmed\s+\.h3ct-audio-clip\s*\{[^}]*\}/.exec(tl)?.[0] ?? '';
+  assert.ok(compactMutedRule, 'Compact Timeline muted/dimmed/disabled clip rule exists');
+  assert.doesNotMatch(compactMutedRule, /opacity:/i);
+  assert.match(compactMutedRule, /background:\s*#1f272b/i);
+  assert.match(compactMutedRule, /border-color:\s*#5c7078/i);
+  assert.match(compactMutedRule, /border-style:\s*dashed/i);
+  assert.match(tl, /\.h3ct-audio-lane\.is-dimmed\s+\.h3ct-audio-label\s*\{[^}]*color:\s*#d7e2e6/i);
+
+  // Expanded Timeline layout and non-opacity contrast
+  assert.match(expanded, /\.h3cet-audio-lane\s*\{[^}]*height:\s*48px/i);
+  assert.match(expanded, /\.h3cet-audio-lane-head\s*\{[^}]*height:\s*48px/i);
+  assert.doesNotMatch(expanded, /\.h3cet-audio-lane-head\.is-muted\s+\.h3cet-audio-rail-slot[^{]*\{[^}]*opacity:/i);
+  const expandedMutedRule = /\.h3cet-audio-clip\.is-disabled,\s*\.h3cet-audio-lane\.is-muted\s+\.h3cet-audio-clip,\s*\.h3cet-audio-lane\.is-dimmed\s+\.h3cet-audio-clip\s*\{[^}]*\}/.exec(expanded)?.[0] ?? '';
+  assert.ok(expandedMutedRule, 'Expanded Timeline muted/dimmed/disabled clip rule exists');
+  assert.doesNotMatch(expandedMutedRule, /opacity:/i);
+  assert.match(expandedMutedRule, /background:\s*#1f272b/i);
+  assert.match(expandedMutedRule, /border-color:\s*#5c7078/i);
+  assert.match(expandedMutedRule, /border-style:\s*dashed/i);
+  assert.match(expanded, /\.h3cet-audio-lane\.is-dimmed\s+\.h3cet-audio-meta\s*\{[^}]*color:\s*#d7e2e6/i);
+
+  // Mobile Studio rules keep video track aligned with 68px audio head and prevent M/S clipping
+  assert.match(studio, /\.h3cx-track\s+\.h3ct-lane\.h3ct-has-audio-head\s*>\s*\.h3ct-track\s*\{[^}]*min-width:\s*calc\(var\(--h3cx-track-width,\s*480px\)\s*-\s*var\(--h3ct-track-head,\s*68px\)\)/i);
+  assert.match(studio, /\.h3cx-studio\s+\.h3ct-audio-lane-btn\s*\{[^}]*min-width:\s*var\(--h3c-target-min,\s*24px\)[^}]*min-height:\s*var\(--h3c-target-min,\s*24px\)[^}]*padding:\s*0/i);
+});
