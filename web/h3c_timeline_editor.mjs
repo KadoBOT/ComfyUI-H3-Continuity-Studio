@@ -8,7 +8,7 @@ import * as tracks from './h3c_tracks.mjs?v=2beaad31d4e1';
 // Plain DOM without ComfyUI imports; the host object connects it to the node.
 import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=56bede1e66bf';
 import { promptSections, promptShots, writePromptSections } from './h3c_prompt_sections.mjs?v=1f35473e5668';
-import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=87692c44e7ca';
+import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=83a430ce50b4';
 import {PromptPresetsBar} from './h3c_prompt_presets_bar.mjs?v=58ead39f389f';
 import {compilePromptSpec, normalizePromptSpec, rawToPromptSpec} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import * as model from './h3c_timeline_model.mjs?v=da335b074d8c';
@@ -92,7 +92,7 @@ import {
   extractClipAttributes,
   openPasteAttributesDialog,
   selectedBoxIndices,
-} from './h3c_bulk_inspector.mjs?v=de2bf7e432a6';
+} from './h3c_bulk_inspector.mjs?v=0668c4187159';
 
 export { MAX_TAKES, H3_MODE_LABELS, describeH3Mode };
 
@@ -2530,7 +2530,7 @@ export class TimelineEditor {
   commit(renderPanel = true) {
     clearTimeout(this.typingTimer);
     this.typingTimer = null;
-    if (!this.writeState()) return;
+    if (!this.writeState()) return false;
     this.stale = true;
     this.followNote = this._switchReconcileNotice || '';
     this._switchReconcileNotice = '';
@@ -2544,6 +2544,7 @@ export class TimelineEditor {
     this.host.changed();
     if (this.expandedTimeline?.active) this._castChangedDirty = true;
     else this.cast.changed();
+    return true;
   }
 
   promptCarryMs() {
@@ -3169,16 +3170,29 @@ export class TimelineEditor {
 
   applyBulkMutation(mutator) {
     if (this.readOnly.length || this.promptDraftsReady?.() === false) return false;
+    this.flushTyping?.();
     this.syncSelectedIds();
     const indices = selectedBoxIndices(this.state, this.selectedIds);
     if (!indices.length) return false;
     const before = model.serialize(this.state);
-    mutator(indices);
+    try {
+      mutator(indices);
+    } catch {
+      this.state = model.parseState(before);
+      this.syncSelectedIds();
+      this.renderPanel();
+      return false;
+    }
     const after = model.serialize(this.state);
     const changed = after !== before;
     if (changed) {
       this.host.undoStep?.();
-      this.commit();
+      if (this.commit() === false) {
+        this.state = model.parseState(before);
+        this.syncSelectedIds();
+        this.renderPanel();
+        return false;
+      }
       this.host.undoStep?.();
     } else {
       this.renderPanel();
@@ -7301,15 +7315,16 @@ export class TimelineEditor {
   addVideo() {
     const index = this.selected;
     if (this.addVideoBlocked(index) || this.readOnly.length) return;
-    const switchedContinue = Boolean(videoLayers.continueAfterStack(this.state, index, true));
+    const follower = tracks.followingIndex(this.state, index, (_, i) => model.visibleFrames(this.state, i));
+    const switchedContinue = follower !== null && Boolean(videoLayers.continueAfterStack(this.state, index, true));
     this.host.undoStep?.();
-    if (switchedContinue) this.state.boxes[index + 1].cut = true;
+    if (switchedContinue) this.state.boxes[follower].cut = true;
     delete this.state.boxes[index].loop_to_start;
     this.picked = videoLayers.addVideo(this.state, index);
     this.commit();
     this.host.undoStep?.();
     if (switchedContinue) {
-      this.host.showUndoToast?.(`Added video to clip ${index + 1} and switched clip ${index + 2} to Cut`);
+      this.host.showUndoToast?.(`Added video to clip ${index + 1} and switched clip ${follower + 1} to Cut`);
     }
   }
 

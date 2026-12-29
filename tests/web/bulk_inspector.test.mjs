@@ -1354,3 +1354,344 @@ test('multi-track summarizeBulkSelection and applyBulkJoin skip every track-star
   assert.match(editor.bulkInspector.noticeEl.textContent, /multi-video stack/);
 });
 
+test('TimelineEditor.addVideo switches the true track follower on interleaved and out-of-order multi-track boxes', () => {
+  // Case A: Interleaved boxes [v1_a (0..73), v2_a (0..73, continue/cut), v1_b (73..141, cut: false)]
+  // Selecting v1_a (idx 0) and calling addVideo() must flip v1_b (idx 2), NOT v2_a (idx 1), and announce clip 3.
+  const interleavedToasts = [];
+  const interleavedDoc = {
+    version: 1,
+    prompt: '',
+    requires: ['timeline-tracks-1'],
+    tracks: [
+      { id: 'v1', type: 'video', name: 'Video 1' },
+      { id: 'v2', type: 'video', name: 'Video 2' },
+    ],
+    boxes: [
+      { id: 'v1_a', track: 'v1', start: 0, frames: 73, cut: true, prompt: 'v1 first', seed: 1 },
+      { id: 'v2_a', track: 'v2', start: 0, frames: 73, cut: false, prompt: 'v2 first', seed: 2 },
+      { id: 'v1_b', track: 'v1', start: 73, frames: 68, cut: false, prompt: 'v1 continues', seed: 3 },
+    ],
+  };
+  const { editor: e1 } = makeHistoryEditor(interleavedDoc, {
+    showUndoToast: (msg) => interleavedToasts.push(msg),
+  });
+  e1.select(0);
+  e1.addVideo();
+  assert.equal(e1.state.boxes[0].layers?.length, 1);
+  assert.equal(e1.state.boxes[1].cut, false, 'v2_a at index + 1 must not be mutated');
+  assert.equal(e1.state.boxes[2].cut, true, 'v1_b (true track follower at idx 2) must switch to Cut');
+  assert.equal(interleavedToasts.at(-1), 'Added video to clip 1 and switched clip 3 to Cut');
+
+  // Case B: Out-of-order boxes where the stacked clip is the LAST element of state.boxes
+  // and its adjacent follower on v1 is at index 0. Must not throw TypeError!
+  const outOfOrderToasts = [];
+  const outOfOrderDoc = {
+    version: 1,
+    prompt: '',
+    requires: ['timeline-tracks-1'],
+    tracks: [
+      { id: 'v1', type: 'video', name: 'Video 1' },
+      { id: 'v2', type: 'video', name: 'Video 2' },
+    ],
+    boxes: [
+      { id: 'v1_b', track: 'v1', start: 73, frames: 68, cut: false, prompt: 'v1 follower at idx 0', seed: 1 },
+      { id: 'v2_a', track: 'v2', start: 0, frames: 73, cut: true, prompt: 'v2 clip', seed: 2 },
+      { id: 'v1_a', track: 'v1', start: 0, frames: 73, cut: true, prompt: 'v1 leader at last idx', seed: 3 },
+    ],
+  };
+  const { editor: e2 } = makeHistoryEditor(outOfOrderDoc, {
+    showUndoToast: (msg) => outOfOrderToasts.push(msg),
+  });
+  e2.select(2);
+  e2.addVideo();
+  assert.equal(e2.state.boxes[2].layers?.length, 1);
+  assert.equal(e2.state.boxes[0].cut, true, 'v1_b at idx 0 must switch to Cut');
+  assert.equal(outOfOrderToasts.at(-1), 'Added video to clip 3 and switched clip 1 to Cut');
+});
+
+test('clip-edits-1 protection guards box.patches and explicit trim_out === rendered on standard and freeze clips', () => {
+  const doc = {
+    version: 1,
+    prompt: '',
+    requires: ['clip-edits-1'],
+    boxes: [
+      { id: 'std', frames: 73, cut: true, prompt: 'plain', seed: 1 },
+      {
+        id: 'patched_std',
+        frames: 73,
+        cut: true,
+        prompt: 'patched standard',
+        seed: 2,
+        patches: [{ id: 'p1', kind: 'ai_chunk', in_frame: 10, out_frame: 60 }],
+      },
+      {
+        id: 'patched_freeze',
+        frames: 24,
+        exact: true,
+        cut: true,
+        prompt: 'patched freeze',
+        seed: 3,
+        freeze: { source_take: 'take_f', source_frame: 2, frames: 24 },
+        patches: [{ id: 'p2', kind: 'ai_chunk', in_frame: 0, out_frame: 20 }],
+      },
+      {
+        id: 'explicit_trim_std',
+        frames: 73,
+        cut: true,
+        prompt: 'explicit trim_out === rendered',
+        seed: 4,
+        trim_out: 73,
+      },
+      {
+        id: 'explicit_trim_freeze',
+        frames: 24,
+        exact: true,
+        cut: true,
+        prompt: 'explicit trim_out === freeze.frames',
+        seed: 5,
+        freeze: { source_take: 'take_f2', source_frame: 1, frames: 24 },
+        trim_out: 24,
+      },
+    ],
+  };
+  const { editor } = makeHistoryEditor(doc);
+  const summary = summarizeBulkSelection(editor.state, [0, 1, 2, 3, 4]);
+  assert.deepEqual(summary.framesEligible, [0]);
+  assert.deepEqual(summary.exactEligible, [0]);
+  assert.equal(summary.protectedLengthCount, 4);
+  assert.equal(summary.freezeCount, 2);
+  assert.equal(summary.editableFreezeCount, 0);
+
+  // Shrink to 12 frames: only plain std (idx 0) changes; patched and explicit-trim clips remain untouched.
+  const framesRes = applyBulkFrames(editor.state, [0, 1, 2, 3, 4], 12, 22);
+  assert.equal(framesRes.changed, true);
+  assert.equal(framesRes.skippedProtected, 4);
+  assert.equal(framesRes.updatedFreeze, 0);
+  assert.equal(editor.state.boxes[0].frames, 22); // min fresh 17*1 + 5
+  assert.equal(editor.state.boxes[1].frames, 73);
+  assert.equal(editor.state.boxes[1].patches[0].out_frame, 60);
+  assert.equal(editor.state.boxes[2].freeze.frames, 24);
+  assert.equal(editor.state.boxes[2].patches[0].out_frame, 20);
+  assert.equal(editor.state.boxes[3].frames, 73);
+  assert.equal(editor.state.boxes[3].trim_out, 73);
+  assert.equal(editor.state.boxes[4].freeze.frames, 24);
+  assert.equal(editor.state.boxes[4].trim_out, 24);
+
+  // Exact toggle also skips all 4 protected clips as skippedProtected (no skippedFreeze double-count).
+  const exactRes = applyBulkExact(editor.state, [0, 1, 2, 3, 4], true, 22);
+  assert.equal(exactRes.changed, true);
+  assert.equal(exactRes.skippedProtected, 4);
+  assert.equal(exactRes.skippedFreeze, 0);
+  assert.equal(Boolean(editor.state.boxes[0].exact), true);
+  assert.equal(Boolean(editor.state.boxes[1].exact), false);
+  assert.equal(Boolean(editor.state.boxes[3].exact), false);
+});
+
+test('multi-track applyBulkJoin switches 3+ adjacent Cut clips to Continue cleanly without checkerboard skipping', () => {
+  // Out-of-order boxes on v1: c0 (0..73), c1 (73..146), c2 (146..219), c3 (219..292), plus unselected c4 (292..365).
+  const doc = {
+    version: 1,
+    prompt: '',
+    requires: ['timeline-tracks-1'],
+    tracks: [{ id: 'v1', type: 'video', name: 'Video 1' }],
+    boxes: [
+      { id: 'c2', track: 'v1', start: 146, frames: 73, cut: true, prompt: 'third', seed: 3 },
+      { id: 'c0', track: 'v1', start: 0, frames: 73, cut: true, prompt: 'first', seed: 1 },
+      { id: 'c3', track: 'v1', start: 219, frames: 73, cut: true, prompt: 'fourth', seed: 4 },
+      { id: 'c1', track: 'v1', start: 73, frames: 73, cut: true, prompt: 'second', seed: 2 },
+      { id: 'c4', track: 'v1', start: 292, frames: 73, cut: true, prompt: 'unselected fifth', seed: 5 },
+    ],
+  };
+  const { editor } = makeHistoryEditor(doc);
+  const res = applyBulkJoin(editor.state, [0, 1, 2, 3], 'continue', 22);
+  assert.equal(res.changed, true);
+  assert.equal(res.skippedTrackStartCount, 1);
+  assert.equal(res.skippedGapCount, 0);
+
+  const byId = Object.fromEntries(editor.state.boxes.map((b) => [b.id, b]));
+  assert.equal(byId.c0.cut, true);
+  assert.equal(byId.c0.start, 0);
+  assert.equal(byId.c0.frames, 73);
+  assert.equal(byId.c1.cut, false);
+  assert.equal(byId.c1.start, 73);
+  assert.equal(byId.c1.frames, 68);
+  assert.equal(byId.c2.cut, false);
+  assert.equal(byId.c2.start, 141);
+  assert.equal(byId.c2.frames, 68);
+  assert.equal(byId.c3.cut, false);
+  assert.equal(byId.c3.start, 209);
+  assert.equal(byId.c3.frames, 68);
+  // Unselected c4 stays at 292 untouched.
+  assert.equal(byId.c4.cut, true);
+  assert.equal(byId.c4.start, 292);
+});
+
+test('summarizeBulkSelection and applyBulkJoin allow Cut and New scene on gap-preceded clips while separating gap skips from track-start skips', () => {
+  const doc = {
+    version: 1,
+    prompt: '',
+    requires: ['timeline-tracks-1'],
+    tracks: [{ id: 'v1', type: 'video', name: 'Video 1' }],
+    boxes: [
+      { id: 'c0', track: 'v1', start: 0, frames: 73, cut: true, prompt: 'track start', seed: 1 },
+      // 20-frame gap before c1!
+      { id: 'c1', track: 'v1', start: 93, frames: 73, cut: false, prompt: 'after gap', seed: 2 },
+    ],
+  };
+  const { editor } = makeHistoryEditor(doc);
+  const summary = summarizeBulkSelection(editor.state, [0, 1]);
+  assert.deepEqual(summary.joinEligible, [1]);
+  assert.deepEqual(summary.continueEligible, []);
+  assert.equal(summary.trackStartCount, 1);
+  assert.equal(summary.gapPrecededCount, 1);
+
+  // Hints distinguish track-start from gap-preceded clips.
+  editor.setSelectedIds(['c0', 'c1']);
+  assert.equal(editor.bulkInspector.joinSelect.disabled, false);
+  assert.match(editor.bulkInspector.firstClipHint.textContent, /1 track-start clip/);
+  assert.match(editor.bulkInspector.firstClipHint.textContent, /1 gap-preceded clip/);
+
+  // Bulk 'new_scene' and 'cut' succeed on gap-preceded c1 while skipping track-start c0.
+  const newSceneRes = applyBulkJoin(editor.state, [0, 1], 'new_scene', 22);
+  assert.equal(newSceneRes.changed, true);
+  assert.equal(newSceneRes.skippedTrackStartCount, 1);
+  assert.equal(newSceneRes.skippedGapCount, 0);
+  assert.equal(editor.state.boxes[1].cut, true);
+  assert.equal(editor.state.boxes[1].new_scene, true);
+
+  const cutRes = applyBulkJoin(editor.state, [0, 1], 'cut', 22);
+  assert.equal(cutRes.changed, true);
+  assert.equal(cutRes.skippedTrackStartCount, 1);
+  assert.equal(cutRes.skippedGapCount, 0);
+  assert.equal(editor.state.boxes[1].cut, true);
+  assert.equal(Boolean(editor.state.boxes[1].new_scene), false);
+
+  // Bulk 'continue' skips c0 as track-start and c1 as gap-preceded.
+  editor.bulkInspector.joinSelect.value = 'continue';
+  editor.bulkInspector.joinSelect.fire('change');
+  assert.equal(editor.state.boxes[1].cut, true);
+  assert.match(editor.bulkInspector.noticeEl.textContent, /Skipped 1 track-start clip/);
+  assert.match(editor.bulkInspector.noticeEl.textContent, /Skipped 1 gap-preceded clip/);
+});
+
+test('extractClipAttributes reads updated box.freeze.frames instead of stale box.frames', () => {
+  const doc = {
+    version: 1,
+    prompt: '',
+    requires: ['clip-edits-1'],
+    boxes: [
+      {
+        id: 'f1',
+        frames: 24,
+        exact: true,
+        cut: true,
+        prompt: 'freeze',
+        seed: 1,
+        freeze: { source_take: 'take_a', source_frame: 5, frames: 24 },
+      },
+      { id: 'b2', frames: 73, cut: true, prompt: 'target', seed: 2 },
+    ],
+  };
+  const { editor } = makeHistoryEditor(doc);
+  // Bulk-resize freeze hold in place from 24 to 60 (box.frames remains 24).
+  applyBulkFrames(editor.state, [0], 60, 22);
+  assert.equal(editor.state.boxes[0].freeze.frames, 60);
+
+  const attrs = extractClipAttributes(editor.state, 0);
+  assert.equal(attrs.frames, 60);
+});
+
+test('applyBulkMutation flushes pending typing and rolls back state on mutator error or failed commit', async () => {
+  const undoToasts = [];
+  const { editor, calls } = makeHistoryEditor(makeFiveClipDoc(), {
+    showUndoToast: (msg) => undoToasts.push(msg),
+  });
+  editor.setSelectedIds(['b2', 'b3']);
+
+  // 1. flushTyping() is called before snapshotting `before`.
+  let flushed = 0;
+  const origFlush = editor.flushTyping.bind(editor);
+  editor.flushTyping = () => {
+    flushed += 1;
+    origFlush();
+  };
+  const beforeNoop = model.serialize(editor.state);
+  editor.applyBulkMutation(() => false);
+  assert.equal(flushed, 1);
+  assert.equal(model.serialize(editor.state), beforeNoop);
+
+  // 2. If mutator throws, state is rolled back and applyBulkMutation returns false without committing.
+  const writesBeforeThrow = calls.writes;
+  const undoStepsBeforeThrow = calls.undoStep;
+  const throwRes = editor.applyBulkMutation((indices) => {
+    editor.state.boxes[indices[0]].memory = 'scene_tail';
+    throw new Error('boom');
+  });
+  assert.equal(throwRes, false);
+  assert.equal(editor.state.boxes[1].memory, 'scene', 'state must be restored after mutator throws');
+  assert.equal(calls.writes, writesBeforeThrow);
+  assert.equal(calls.undoStep, undoStepsBeforeThrow);
+
+  // 3. If commit() returns false (failed writeState), state is rolled back, returns false, and pasteAttributes emits no undo toast.
+  editor.select(0);
+  editor.copyAttributes();
+  editor.setSelectedIds(['b2', 'b3']);
+  const origCommit = editor.commit.bind(editor);
+  editor.commit = () => false;
+  const beforeFailedCommit = model.serialize(editor.state);
+  const pasteRes = await editor.pasteAttributes({ groups: ['memory'], skipDialog: true });
+  editor.commit = origCommit;
+  assert.equal(pasteRes, false);
+  assert.equal(model.serialize(editor.state), beforeFailedCommit, 'state must be restored when commit() returns false');
+  assert.equal(undoToasts.length, 0, 'failed commit must not emit a false undo toast');
+});
+
+test('trimmed freeze clips avoid contradictory hints, clamp hold duration to IMPORTED_MAX_FRAMES, and are not double-counted on paste', () => {
+  const doc = {
+    version: 1,
+    prompt: '',
+    requires: ['clip-edits-1'],
+    boxes: [
+      {
+        id: 'trimmed_freeze',
+        frames: 48,
+        exact: true,
+        cut: true,
+        prompt: 'trimmed freeze',
+        seed: 1,
+        trim_in: 4,
+        freeze: { source_take: 't1', source_frame: 0, frames: 48 },
+      },
+      {
+        id: 'editable_freeze',
+        frames: 24,
+        exact: true,
+        cut: true,
+        prompt: 'editable freeze',
+        seed: 2,
+        freeze: { source_take: 't2', source_frame: 0, frames: 24 },
+      },
+      { id: 'std', frames: 73, cut: true, prompt: 'plain', seed: 3 },
+    ],
+  };
+  const { editor } = makeHistoryEditor(doc);
+
+  // Selecting only trimmed_freeze + std: shows protected hint, NOT contradictory freeze hold-update hint.
+  editor.setSelectedIds(['trimmed_freeze', 'std']);
+  assert.match(editor.bulkInspector.importedHint.textContent, /1 trimmed\/take-pinned clip/);
+  assert.doesNotMatch(editor.bulkInspector.importedHint.textContent, /will update hold duration only/);
+
+  // Pasting length onto trimmed_freeze does NOT double-count it as both skippedFreeze and skippedProtected.
+  const clipAttrs = extractClipAttributes(editor.state, 2);
+  const pasteRes = applyPasteAttributes(editor.state, [0], clipAttrs, ['length'], 22);
+  assert.equal(pasteRes.changed, false);
+  assert.equal(pasteRes.notes.some((n) => /trimmed\/take-pinned/.test(n)), true);
+  assert.equal(pasteRes.notes.some((n) => /freeze-frame/.test(n)), false);
+
+  // Clamping hold duration to model.IMPORTED_MAX_FRAMES on editable_freeze.
+  const clampRes = applyBulkFrames(editor.state, [1], model.IMPORTED_MAX_FRAMES + 5000, 22);
+  assert.equal(clampRes.changed, true);
+  assert.equal(editor.state.boxes[1].freeze.frames, model.IMPORTED_MAX_FRAMES);
+});
+
+
