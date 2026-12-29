@@ -370,6 +370,197 @@ class ProtectionSourceTest(unittest.TestCase):
         missing_info = protection.source_info(doc, 1, self.entries, lambda i, e: False, (), 0, folder=self.folder)
         self.assertEqual(missing_info['status'], 'error')
 
+    def test_pinned_archived_root_take_resolves_from_takes_and_bypasses_is_done(self):
+        import datetime
+        t1 = '2026-11-30T01:00:00'
+        t2 = '2026-11-30T01:05:00'
+        v_old = torch.full((1, 24, 27, 4, 4), 1.5, dtype=torch.float32)
+        v_new = torch.full((1, 24, 27, 4, 4), 9.5, dtype=torch.float32)
+        e1_old = dict(index=1, stem='seg_0001', created=t1, frames=90, context_frames=0,
+                      latent_width=64, latent_height=64, timeline=dict(box='a', layout='layout_old'))
+        store.save_segment(self.folder, e1_old, v_old, torch.zeros(1, 32, 2, 150), None)
+        now = datetime.datetime(2026, 11, 30, 1, 5, 0)
+        rel_t1 = store.move_take(self.folder, 'seg_0001', now)
+
+        e1_new = dict(index=1, stem='seg_0001', created=t2, frames=90, context_frames=0,
+                      latent_width=64, latent_height=64, timeline=dict(box='a', layout='layout_new'))
+        store.save_segment(self.folder, e1_new, v_new, torch.zeros(1, 32, 2, 150), None)
+        entries = {1: e1_new, 2: entry(2, 'b'), 3: entry(3, 'c')}
+        manifest = dict(
+            version=1, name='test', segments=list(entries.values()),
+            takes=[dict(index=1, archived=now.isoformat(timespec='seconds'), folder=rel_t1)],
+        )
+        store.write_manifest(self.folder, manifest)
+
+        doc = parsed([
+            dict(id='a', frames=90, prompt='Room', seed=1, source_take=t1),
+            dict(id='b', frames=85, prompt='Continue', seed=2),
+            dict(id='c', frames=90, prompt='Same-scene cut', seed=3, cut=True, memory='scene'),
+        ], requires=['clip-edits-1'])
+
+        # Even with is_done returning False and a newer take in manifest, pinned archived take wins.
+        for idx, expected_mode in ((1, 'continuation'), (2, 'cut_memory')):
+            info = protection.source_info(doc, idx, entries, lambda i, e: False, (), 0, folder=self.folder)
+            self.assertEqual(info['status'], 'ready')
+            self.assertEqual(info['mode'], expected_mode)
+            self.assertEqual(info['source']['created'], t1)
+            self.assertIn('source_dir', info)
+            self.assertTrue(info['source_dir'].endswith(rel_t1))
+            front, back, desc = protection.load_anchors(self.segment(info))
+            self.assertEqual(desc['source_created'], t1)
+            self.assertTrue(torch.equal(front, v_old[:, :, :1]))
+            if expected_mode == 'continuation':
+                self.assertTrue(torch.equal(back, v_old[:, :, 25:26]))
+            anc, off = protection.load_anchor_clip(self.segment(info), desc)
+            self.assertTrue(torch.equal(anc, v_old[:, :, off:off + anc.shape[2]]))
+
+        # Missing pinned take returns error.
+        doc_missing = parsed([
+            dict(id='a', frames=90, prompt='Room', seed=1, source_take='2026-11-30T99:99:99'),
+            dict(id='b', frames=85, prompt='Continue', seed=2),
+        ], requires=['clip-edits-1'])
+        err_info = protection.source_info(doc_missing, 1, entries, lambda i, e: True, (), 0, folder=self.folder)
+        self.assertEqual(err_info['status'], 'error')
+
+    def test_split_clip_with_pinned_archived_take_and_trim_bounds(self):
+        import datetime
+        t1 = '2026-11-30T02:00:00'
+        t2 = '2026-11-30T02:05:00'
+        # 124 frames = 37 tokens (0..36): distinct per-token values to verify slice indices.
+        v_old = torch.arange(37, dtype=torch.float32).view(1, 1, 37, 1, 1).expand(1, 24, 37, 4, 4).clone()
+        v_new = torch.full((1, 24, 37, 4, 4), -99.0, dtype=torch.float32)
+        e1_old = dict(index=1, stem='seg_0001', created=t1, frames=124, context_frames=0,
+                      latent_width=64, latent_height=64, timeline=dict(box='a', layout='layout_old'))
+        store.save_segment(self.folder, e1_old, v_old, torch.zeros(1, 32, 2, 207), None)
+        now = datetime.datetime(2026, 11, 30, 2, 5, 0)
+        rel_t1 = store.move_take(self.folder, 'seg_0001', now)
+
+        e1_new = dict(index=1, stem='seg_0001', created=t2, frames=124, context_frames=0,
+                      latent_width=64, latent_height=64, timeline=dict(box='a', layout='layout_new'))
+        store.save_segment(self.folder, e1_new, v_new, torch.zeros(1, 32, 2, 207), None)
+        entries = {1: e1_new, 2: entry(2, 'a_r'), 3: entry(3, 'c')}
+        store.write_manifest(self.folder, dict(
+            version=1, name='test', segments=list(entries.values()),
+            takes=[dict(index=1, archived=now.isoformat(timespec='seconds'), folder=rel_t1)],
+        ))
+
+        # Split right half `a_r` pins archived take `t1` from `source_box='a'` with visible span [60, 124).
+        doc = parsed([
+            dict(id='a', frames=124, prompt='Left', seed=1, trim_out=60),
+            dict(id='a_r', frames=124, prompt='Right', seed=1, cut=True, new_scene=True,
+                 trim_in=60, trim_out=124, source_take=t1, source_box='a'),
+            dict(id='c', frames=85, prompt='Continue right half', seed=2),
+        ], requires=['clip-edits-1'])
+
+        info = protection.source_info(doc, 2, entries, lambda i, e: False, (), 0, folder=self.folder)
+        self.assertEqual(info['status'], 'ready')
+        self.assertEqual(info['source']['created'], t1)
+        self.assertEqual((info['trim_in'], info['trim_end']), (60, 124))
+        self.assertIn('source_dir', info)
+
+        front, back, desc = protection.load_anchors(self.segment(info))
+        # ceil(60 / 17) = 4 -> frame 68 -> slot 20; (124 - 1) // 17 = 7 -> frame 119 -> slot 35.
+        self.assertTrue(torch.equal(front, v_old[:, :, 20:21]))
+        self.assertTrue(torch.equal(back, v_old[:, :, 35:36]))
+        self.assertEqual((desc['trim_in'], desc['trim_end']), (60, 124))
+
+        anc, off = protection.load_anchor_clip(self.segment(info), desc)
+        # Visible span [60, 124) -> grid_start=20 (frame 68), end_tok=37; same_shot tail = last 12 tokens [25, 37).
+        self.assertGreaterEqual(off, 20)
+        self.assertEqual(off + anc.shape[2], 37)
+        self.assertTrue(torch.equal(anc, v_old[:, :, off:off + anc.shape[2]]))
+
+    def test_trimmed_root_clamps_anchors_to_visible_grid_and_updates_digest(self):
+        # 90 frames = 27 tokens (0..26).
+        doc_untrimmed = parsed([
+            dict(id='a', frames=90, prompt='Room', seed=1),
+            dict(id='b', frames=85, prompt='Continue', seed=2),
+            dict(id='c', frames=90, prompt='Same-scene cut', seed=3, cut=True, memory='scene'),
+        ])
+        doc_trimmed = parsed([
+            dict(id='a', frames=90, prompt='Room', seed=1, trim_in=10, trim_out=70),
+            dict(id='b', frames=85, prompt='Continue', seed=2),
+            dict(id='c', frames=90, prompt='Same-scene cut', seed=3, cut=True, memory='scene'),
+        ], requires=['clip-edits-1'])
+        doc_trimmed_2 = parsed([
+            dict(id='a', frames=90, prompt='Room', seed=1, trim_in=10, trim_out=72),
+            dict(id='b', frames=85, prompt='Continue', seed=2),
+            dict(id='c', frames=90, prompt='Same-scene cut', seed=3, cut=True, memory='scene'),
+        ], requires=['clip-edits-1'])
+        entries = {1: self.entries[1], 2: self.entries[2], 3: entry(3, 'c')}
+
+        info_u = self.info(doc_untrimmed, 1, entries)
+        _, _, desc_u = protection.load_anchors(self.segment(info_u))
+
+        info_t = self.info(doc_trimmed, 1, entries)
+        self.assertEqual((info_t['trim_in'], info_t['trim_end'], info_t['base_frames']), (10, 70, 90))
+        front_t, back_t, desc_t = protection.load_anchors(self.segment(info_t))
+        # trim_in=10 -> ceil(10/17)=1 -> slot 5 (frame 17); trim_out=70 -> 69//17=4 -> slot 20 (frame 68).
+        self.assertTrue(torch.equal(front_t, self.video[:, :, 5:6]))
+        self.assertTrue(torch.equal(back_t, self.video[:, :, 20:21]))
+        self.assertEqual((desc_t['trim_in'], desc_t['trim_end']), (10, 70))
+        self.assertNotEqual(desc_t['source_digest'], desc_u['source_digest'])
+
+        # Changing trim_out from 70 to 72 keeps the same front/cap slots (5, 20) yet MUST change source_digest.
+        info_t2 = self.info(doc_trimmed_2, 1, entries)
+        _, _, desc_t2 = protection.load_anchors(self.segment(info_t2))
+        self.assertNotEqual(desc_t2['source_digest'], desc_t['source_digest'])
+
+        # Cut memory loads full visible anchor_video strictly inside [10, 70):
+        # grid_start=5 (frame 17), frames_for_tokens(21)=69 <= 70, frames_for_tokens(22)=73 > 70 -> [5, 21).
+        info_cut = self.info(doc_trimmed, 2, entries)
+        anc_cut, off_cut = protection.load_anchor_clip(self.segment(info_cut))
+        self.assertEqual(off_cut, 5)
+        self.assertEqual(anc_cut.shape[2], 16)
+        self.assertTrue(torch.equal(anc_cut, self.video[:, :, 5:21]))
+
+    def test_imported_root_falls_back_to_earliest_rendered_native_clip(self):
+        imp0 = dict(index=1, stem='seg_0001', created='imp0', frames=72, context_frames=0,
+                    imported=True, has_latents=False, timeline=dict(box='imp0', imported=True))
+        nat1 = dict(index=2, stem='seg_0002', created='nat1', frames=90, context_frames=39, played=51,
+                    latent_width=64, latent_height=64, timeline=dict(box='nat1', layout='l1'))
+        nat2 = dict(index=3, stem='seg_0003', created='nat2', frames=90, context_frames=39, played=51,
+                    latent_width=64, latent_height=64, timeline=dict(box='nat2', layout='l2'))
+        nat3 = dict(index=4, stem='seg_0004', created='nat3', frames=90, context_frames=39, played=51,
+                    latent_width=64, latent_height=64, timeline=dict(box='nat3', layout='l3'))
+        cut4 = dict(index=5, stem='seg_0005', created='cut4', frames=90, context_frames=0,
+                    latent_width=64, latent_height=64, timeline=dict(box='cut4', layout='l4'))
+        for e in (nat1, nat2, nat3, cut4):
+            store.save_segment(self.folder, e, self.video, torch.zeros(1, 32, 2, 150), None)
+        entries = {1: imp0, 2: nat1, 3: nat2, 4: nat3, 5: cut4}
+        store.write_manifest(self.folder, dict(version=1, name='test', segments=list(entries.values())))
+
+        doc = parsed([
+            dict(id='imp0', frames=72, exact=True, cut=True, imported=True, import_name='clip.mp4'),
+            dict(id='nat1', frames=51, prompt='Continue 1', seed=1),
+            dict(id='nat2', frames=51, prompt='Continue 2', seed=2),
+            dict(id='nat3', frames=51, prompt='Continue 3', seed=3),
+            dict(id='cut4', frames=90, prompt='Same-scene cut', seed=4, cut=True, memory='scene'),
+        ], requires=['imported-videos-1'])
+
+        # First native clip after imported root still skips.
+        inf1 = protection.source_info(doc, 1, entries, lambda i, e: True, (), 0, folder=self.folder)
+        self.assertEqual(inf1['status'], 'skip')
+
+        # Second & third native continuations anchor to nat1 (same_shot=True).
+        for idx in (2, 3):
+            inf = protection.source_info(doc, idx, entries, lambda i, e: True, (), 0, folder=self.folder)
+            self.assertEqual(inf['status'], 'ready')
+            self.assertEqual(inf['mode'], 'continuation')
+            self.assertTrue(inf['same_shot'])
+            self.assertEqual(inf['source']['timeline']['box'], 'nat1')
+
+        # Subsequent same-scene cut also anchors to nat1 (mode='cut_memory', same_shot=False).
+        inf4 = protection.source_info(doc, 4, entries, lambda i, e: True, (), 0, folder=self.folder)
+        self.assertEqual(inf4['status'], 'ready')
+        self.assertEqual(inf4['mode'], 'cut_memory')
+        self.assertFalse(inf4['same_shot'])
+        self.assertEqual(inf4['source']['timeline']['box'], 'nat1')
+
+        # If nat1 is not rendered yet, nat2 has no earlier rendered native clip and skips.
+        inf2_unrendered = protection.source_info(doc, 2, {1: imp0}, lambda i, e: True, (), 0, folder=self.folder)
+        self.assertEqual(inf2_unrendered['status'], 'skip')
+
 
 if __name__ == '__main__':
     unittest.main()
