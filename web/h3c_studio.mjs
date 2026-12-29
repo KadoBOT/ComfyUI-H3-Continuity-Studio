@@ -35,7 +35,7 @@ import {ShortcutsModal, auditionIncomingSeam, canAuditionIncomingSeam, handleExt
 import {NleExportModal} from './h3c_nle_export.mjs?v=eb8afa71a06d';
 import {CACHED_REF_COPY, CONTINUOUS_EXPORT_COPY, DATASET_EXPORT_COPY, OPTIONAL_SOCKET_COPY, formatUnwiredSocketGuidance, formatUserError} from './h3c_copy.mjs?v=d89bc6b31170';
 import {computeStudioCapabilities} from './h3c_timeline_sockets.mjs?v=710043208cf0';
-import {scopesMatch} from './h3c_continuous_export_client.mjs?v=707f37861cd5';
+import {scopesMatch} from './h3c_continuous_export_client.mjs?v=5130148a4442';
 import {buildStarterClipSpec, getStarterTemplate, listStarterTemplates} from './h3c_starter_templates.mjs?v=3c93aada9fb7';
 import {
   SHORTCUT_MODE_OPTIONS,

@@ -36,7 +36,6 @@ async function fetchWithTimeout(fetchFn, url, timeoutMs = DEFAULT_LOOKUP_TIMEOUT
       try { controller?.abort(); } catch { /* ignore */ }
       reject(new Error(`ComfyUI ${url} request timed out (${ms}ms): server is not responding.`));
     }, ms);
-    timer?.unref?.();
   });
   try {
     const req = controller && fetchFn.length >= 2
