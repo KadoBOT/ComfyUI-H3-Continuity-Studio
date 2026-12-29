@@ -64,6 +64,12 @@ class _FakeTensor:
     def clone(self):
         return _FakeTensor(self.shape, self.fill, self.dtype, self.device, self.tag)
 
+    def copy_(self, _src):
+        return self
+
+    def contiguous(self):
+        return self
+
     def to(self, *args, **kwargs):
         dev = kwargs.get("device", self.device)
         dt = kwargs.get("dtype", self.dtype)
@@ -633,17 +639,42 @@ class CalibratedVAETimelineAndExportTests(unittest.TestCase):
         self.assertEqual(wrapped.encode_calls, prev_calls + 1)
         self.assertEqual(clip_v.shape[2], timing.tokens_for_frames(5))
 
-        # Call site 6: imported_videos.encode_clip_window() calls CalibratedVAEWrapper.encode()
-        fake_22f = _FakeTensor((22, 32, 32, 3)) if not _HAS_REAL_TORCH else __import__("torch").zeros((22, 32, 32, 3))
+        # Call site 6: imported_videos.encode_clip_window() -> chunked_encode.encode_video_file() -> CalibratedVAEWrapper.encode()
+        from h3_continuity import chunked_encode
+
+        def _fake_iter_picked_rgb_frames(*_args, **_kwargs):
+            if _HAS_REAL_TORCH:
+                import numpy as real_np
+                for _ in range(22):
+                    yield real_np.zeros((32, 32, 3), dtype=real_np.float32)
+            else:
+                for _ in range(22):
+                    yield _FakeTensor((32, 32, 3))
+
         prev_calls = wrapped.encode_calls
         with (
-            mock.patch.object(imported_videos, "_decode_clip_frames", return_value=fake_22f),
-            mock.patch.object(imported_videos.media, "fit_frame_count", side_effect=lambda f, n: f),
+            mock.patch.object(os.path, "isfile", return_value=True),
+            mock.patch.object(chunked_encode, "_iter_picked_rgb_frames", side_effect=_fake_iter_picked_rgb_frames),
+            mock.patch.object(media, "_signature", return_value=(32, 32, 22, None, Fraction(24), "sRGB")),
+            mock.patch.object(media, "_source_frames", return_value=22),
+            mock.patch.object(media, "_picks", return_value=(list(range(22)), Fraction(0))),
+            mock.patch.object(chunked_encode.torch, "float16", "float16", create=True)
+            if not _HAS_REAL_TORCH else nullcontext(),
+            mock.patch.object(chunked_encode.torch, "dtype", type(None), create=True)
+            if not _HAS_REAL_TORCH else nullcontext(),
+            mock.patch.object(chunked_encode.torch, "empty", side_effect=lambda shape, **kw: _FakeTensor(shape), create=True)
+            if not _HAS_REAL_TORCH else nullcontext(),
+            mock.patch.object(chunked_encode.torch, "from_numpy", side_effect=lambda arr: arr, create=True)
+            if not _HAS_REAL_TORCH else nullcontext(),
+            mock.patch.object(chunked_encode.torch, "no_grad", side_effect=nullcontext, create=True)
+            if not _HAS_REAL_TORCH else nullcontext(),
+            mock.patch.object(chunked_encode.torch, "cat", side_effect=_fake_cat, create=True)
+            if not _HAS_REAL_TORCH else nullcontext(),
             mock.patch.object(imported_videos.torch, "zeros", side_effect=lambda shape, **kw: _FakeTensor(shape), create=True)
             if not _HAS_REAL_TORCH else nullcontext(),
         ):
             imp_v, _, grid_f = imported_videos.encode_clip_window(
-                "/tmp", {}, 0, 22, 32, 32, wrapped, carry_audio=False
+                "/tmp", {"video": {"file": "clip.mp4"}}, 0, 22, 32, 32, wrapped, carry_audio=False
             )
         self.assertEqual(wrapped.encode_calls, prev_calls + 1)
         self.assertEqual(imp_v.shape[2], timing.tokens_for_frames(grid_f))

@@ -308,18 +308,21 @@ class VideoVAEChunkCancellationTest(unittest.TestCase):
             if cancelled:
                 raise InterruptProcessingException("cancel noncausal stream")
 
-        with mock.patch.object(_MM, "get_free_memory", return_value=16 * 1024**3, create=True) as mock_free:
+        with (
+            mock.patch.object(_MM, "get_free_memory", return_value=16 * 1024**3, create=True) as mock_free,
+            mock.patch.object(_MM, "load_models_gpu", create=True),
+        ):
             mode, gen = continuous_decode.iter_video_vae_chunks(vae, z, check_cancel=check_cancel)
-        mock_free.assert_called_once_with(vae.device)
-        self.assertEqual(mode, "noncausal_stream")
-        _ = next(gen)
-        self.assertEqual(fsm.decoder.blocks_decoded, 1)
+            mock_free.assert_called_once_with(vae.device)
+            self.assertEqual(mode, "noncausal_stream")
+            _ = next(gen)
+            self.assertEqual(fsm.decoder.blocks_decoded, 1)
 
-        cancelled = True
-        with self.assertRaises(InterruptProcessingException):
-            next(gen)
-        self.assertEqual(fsm.decoder.closed_count, 1)
-        self.assertIsNone(gen.gi_frame)
+            cancelled = True
+            with self.assertRaises(InterruptProcessingException):
+                next(gen)
+            self.assertEqual(fsm.decoder.closed_count, 1)
+            self.assertIsNone(gen.gi_frame)
 
     def test_iter_noncausal_windowed_cancels_and_closes_inner_decoder(self):
         fsm = _CountingNonCausalFSM(block=5)
@@ -339,19 +342,22 @@ class VideoVAEChunkCancellationTest(unittest.TestCase):
             if cancelled:
                 raise InterruptProcessingException("cancel noncausal windowed")
 
-        with mock.patch.object(_MM, "get_free_memory", return_value=1000, create=True) as mock_free:
+        with (
+            mock.patch.object(_MM, "get_free_memory", return_value=1000, create=True) as mock_free,
+            mock.patch.object(_MM, "load_models_gpu", create=True),
+        ):
             mode, gen = continuous_decode.iter_video_vae_chunks(vae, z, check_cancel=check_cancel)
-        mock_free.assert_called_once_with(vae.device)
-        self.assertEqual(mode, "noncausal_windowed")
-        _ = next(gen)
-        calls_before = fsm.decoder.blocks_decoded
-        self.assertGreaterEqual(calls_before, 1)
+            mock_free.assert_called_once_with(vae.device)
+            self.assertEqual(mode, "noncausal_windowed")
+            _ = next(gen)
+            calls_before = fsm.decoder.blocks_decoded
+            self.assertGreaterEqual(calls_before, 1)
 
-        cancelled = True
-        with self.assertRaises(InterruptProcessingException):
-            next(gen)
-        self.assertGreaterEqual(fsm.decoder.closed_count, 1)
-        self.assertIsNone(gen.gi_frame)
+            cancelled = True
+            with self.assertRaises(InterruptProcessingException):
+                next(gen)
+            self.assertGreaterEqual(fsm.decoder.closed_count, 1)
+            self.assertIsNone(gen.gi_frame)
 
     def test_iter_generic_vae_chunked_cancels_before_next_window(self):
         vae = _CountingGenericVAE()
