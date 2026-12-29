@@ -4443,44 +4443,6 @@ class H3C_Timeline(io.ComfyNode):
         following = by_index.get(following_index+1) if following_index is not None else None
         ending = 0
         if following is not None:
-            def _following_is_outdated(f_index, f_entry):
-                f_record = f_entry.get("timeline") or {}
-                if "layout" not in f_record and "settings" not in f_record:
-                    return False
-                try:
-                    f_plan = plan(f_index)
-                except ValueError:
-                    return True
-                if not rules.segment_matches(
-                    f_entry,
-                    rules.layout_keys(parsed, f_index, context),
-                    {**f_plan.settings, "pin_target_audio": pin_target_audio},
-                    hashes[f_index].of(f_plan.slots),
-                ):
-                    return True
-                try:
-                    expected_memories = visual_memory.records(
-                        parsed, f_index, folder, by_index,
-                        lambda src, ent: True if src == next_index else is_done(src, ent),
-                        width, height, layer_entries, manifest=manifest, take_index=take_index,
-                    )
-                except ValueError:
-                    return True
-                saved_memories = f_record.get("memories", [])
-                mem_shape = lambda items: [
-                    [m.get("box"), m.get("frame"), m.get("label"), m.get("tokens", 2), m.get("frames"),
-                     m.get("new_scene", False), m.get("layer")]
-                    for m in items
-                ]
-                if mem_shape(saved_memories) != mem_shape(expected_memories):
-                    return True
-                for old_m, new_m in zip(saved_memories, expected_memories):
-                    if new_m.get("index") != next_index + 1 and old_m != new_m:
-                        return True
-                if box_checks.stale_continuation_problem(folder, parsed, f_index, f_entry, by_index) is not None:
-                    return True
-                return False
-
             same_box = (following.get("timeline") or {}).get("box") == parsed.boxes[following_index].id
             cut = rules.is_fresh(parsed, following_index)
             saved = by_index.get(next_index+1)
@@ -4515,10 +4477,6 @@ class H3C_Timeline(io.ComfyNode):
             elif same_box and not cut and (references_changed or not references_match(following_index, following)):
                 box.notes.append("References changed; the boxes that continue this one are outdated until you "
                                  "regenerate them.")
-            elif compatible and not cut and _following_is_outdated(following_index, following):
-                box.notes.append("Following continuation is outdated; generating an unfrozen ending until you "
-                                 "regenerate it.")
-                segment.preserve_following = True
             elif compatible and not cut:
                 ending = following["context_frames"]
                 next_video, next_audio = store.load_segment_latents(folder, following)
@@ -4960,7 +4918,7 @@ class H3C_Timeline(io.ComfyNode):
                 width,
                 height,
                 run_frames,
-                start_clip_frame=window.output_start_l - base_ctx,
+                start_clip_frame=window.output_start_l - eff_base_ctx,
             )
             latent = latents.apply_spatial_mask(
                 latent,
@@ -4977,7 +4935,7 @@ class H3C_Timeline(io.ComfyNode):
             else (patch["seed"] if patch.get("seed") is not None else box.seed)
         )
         run_video, _ = latents.split_h3_latent(latent, "H3 Timeline")
-        seg_context = base_ctx if window.is_full_clip else max(0, base_ctx - window.output_start_l)
+        seg_context = eff_base_ctx if window.is_full_clip else max(0, eff_base_ctx - window.output_start_l)
         sequence = continuity.SequenceRef(name, folder, index + 1, base_entry, None, None)
         segment = continuity.SegmentPlan(
             sequence=sequence,
@@ -5893,7 +5851,7 @@ class H3C_Timeline(io.ComfyNode):
         # Build post-flatten timeline view with box `index`'s edits and legacy layers cleared so restacking and
         # layout/settings match the saved native flattened clip cleanly.
         parsed_after = copy.deepcopy(parsed)
-        flatten_mod._apply_flattened_box_state(parsed_after, index, visible)
+        flatten_mod._apply_flattened_box_state(parsed_after, index, visible, out_ctx=out_ctx)
 
         base_tl = {
             k: v
