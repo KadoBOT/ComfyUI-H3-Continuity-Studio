@@ -2625,6 +2625,8 @@ def _layout_payload(timeline, index, context=39, *, round_audio_windows=True):
         value["audio_continuation"] = timeline.audio_continuation
     elif not fresh and timeline.audio_feather:
         value["audio_feather"] = timeline.audio_feather
+    if timeline.vae_calibrator_strength > 0.0:
+        value["vae_calibrator_strength"] = timeline.vae_calibrator_strength
     if timeline.reference_replacements:
         value['reference_replacements'] = timeline.reference_replacements
     dropped = dropped_frames(timeline, index)

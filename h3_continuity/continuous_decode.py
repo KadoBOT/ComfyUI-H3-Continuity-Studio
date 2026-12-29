@@ -959,6 +959,67 @@ def preflight_continuous_export(
     }
 
 
+_CALIBRATE_WINDOW_TOKENS = 25  # Phase-aligned multiple of 5 tokens (H3 5-token cycle)
+_CALIBRATE_HALO_TOKENS = 1     # Matches 3-tap temporal Conv3d radius in H3LatentRoundtripCalibrator
+
+
+def _calibrate_scene_video_windowed(
+    scene_video: torch.Tensor,
+    calibrator: Any,
+    *,
+    strength: float,
+    vae: Any = None,
+    window_tokens: int = _CALIBRATE_WINDOW_TOKENS,
+    halo_tokens: int = _CALIBRATE_HALO_TOKENS,
+    check_cancel: Callable[[], None] | None = None,
+) -> torch.Tensor:
+    """Calibrate stitched `scene_video` in bounded phase-aligned token windows to preserve O(1) RAM streaming."""
+    squeeze_4d = scene_video.ndim == 4
+    z5 = scene_video.unsqueeze(0) if squeeze_4d else scene_video
+    t_total = int(z5.shape[2])
+    if t_total <= 0 or float(strength) <= 0.0:
+        return scene_video
+
+    step = max(5, int(window_tokens))
+    step = ((step + 4) // 5) * 5
+    halo = max(0, int(halo_tokens))
+    target_device = getattr(vae, "device", None)
+    if target_device is None:
+        target_device = z5.device
+
+    chunks = []
+    with torch.no_grad():
+        for start in range(0, t_total, step):
+            if check_cancel is not None:
+                check_cancel()
+            end = min(t_total, start + step)
+            pad_left = min(halo, start)
+            pad_right = min(halo, t_total - end)
+            win_start = start - pad_left
+            win_end = end + pad_right
+
+            window = z5[:, :, win_start:win_end]
+            if target_device is not None and window.device != target_device:
+                window = window.to(device=target_device)
+            calibrated = calibrator(
+                window,
+                abs_offset=win_start,
+                strength=strength,
+                preserve_prefix_tokens=0,
+            )
+            keep_end = (win_end - win_start) - pad_right
+            core = calibrated[:, :, pad_left:keep_end]
+            if core.device != z5.device or core.dtype != z5.dtype:
+                core = core.to(device=z5.device, dtype=z5.dtype)
+            elif hasattr(core, "cpu"):
+                core = core.cpu()
+            chunks.append(core)
+            del window, calibrated
+
+    out = chunks[0] if len(chunks) == 1 else torch.cat(chunks, dim=2)
+    return out.squeeze(0) if squeeze_4d else out
+
+
 def export_continuous_latent(
     folder: str,
     name: str,
@@ -992,7 +1053,7 @@ def export_continuous_latent(
             f"H3 Export Continuous Latent: vae_calibrator_strength must be a finite number from 0.0 to 1.0, got {vae_calibrator_strength!r}."
         )
     cal_strength = float(vae_calibrator_strength)
-    if type(vae).__name__ == "CalibratedVAEWrapper" and hasattr(vae, "_vae"):
+    while vae is not None and type(vae).__name__ == "CalibratedVAEWrapper" and hasattr(vae, "_vae"):
         vae = vae._vae
     norm_profile = _normalize_auto(profile)
     norm_codec = _normalize_auto(codec)
@@ -1192,8 +1253,13 @@ def export_continuous_latent(
                 del scene_audio
 
                 if calibrator is not None:
-                    with torch.no_grad():
-                        scene_video = calibrator(scene_video, strength=cal_strength, preserve_prefix_tokens=0)
+                    scene_video = _calibrate_scene_video_windowed(
+                        scene_video,
+                        calibrator,
+                        strength=cal_strength,
+                        vae=vae,
+                        check_cancel=check_cancel,
+                    )
 
                 dec_mode, chunk_iter = iter_video_vae_chunks(vae, scene_video, check_cancel=check_cancel)
                 if dec_mode not in decoder_modes:

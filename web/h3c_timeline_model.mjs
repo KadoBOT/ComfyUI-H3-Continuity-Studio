@@ -5,9 +5,9 @@ import {reconcileSceneAnchors} from './h3c_still_scene.mjs?v=0906bb5de9d7';
 // decide how a box runs. Mirrors h3_continuity/timeline.py.
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=e208a8947e2d';
 import {imageDescriptionPrompt, imageDescriptionSource} from './h3c_image_descriptions.mjs?v=5f858b2b6a5a';
-import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=0c9411b835d6';
+import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=e880de1b1222';
 import {AUDIO_WINDOWS_FEATURE, THROUGH_BRIDGES_FEATURE, pruneWindows, resolveWindows, splitWindows, audioSourceLocked, sourceOrigin} from './h3c_audio_windows.mjs?v=fc9c8dd8079e';
-import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=0c9411b835d6';
+import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=e880de1b1222';
 import {FEATURE as STRUCTURED_PROMPTS_TOKEN, normalizePromptSpec, compilePromptSpec, canCombineMovements} from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
 export const FPS = 24;
 export const AUDIO_TICKS_PER_SECOND = 40;
@@ -1384,6 +1384,9 @@ export function parseState(text) {
     ...(data.continuation_guide === false || data.continuation_guide === 'auto' ? {continuation_guide: data.continuation_guide} : {}),
     ...(Number.isInteger(data.audio_feather) && data.audio_feather > 0 ? {audio_feather: data.audio_feather} : {}),
     ...(data.audio_continuation === 'guide' ? {audio_continuation: 'guide'} : {}),
+    ...(typeof data.vae_calibrator_strength === 'number' && Number.isFinite(data.vae_calibrator_strength)
+      && data.vae_calibrator_strength > 0 && data.vae_calibrator_strength <= 1
+      ? {vae_calibrator_strength: data.vae_calibrator_strength} : {}),
     ...(videoSlices.length ? {video_slices: videoSlices} : {}),
     ...(Array.isArray(data.disabled_refs) ? { disabled_refs: data.disabled_refs.filter((item) => typeof item === 'string') } : {}),
     ...(Array.isArray(data.refmods) ? { refmods: structuredClone(data.refmods).filter(record) } : {}),
@@ -1466,6 +1469,9 @@ export function serialize(state) {
     ...(state.continuation_guide === false || state.continuation_guide === 'auto' ? {continuation_guide: state.continuation_guide} : {}),
     ...(state.audio_feather > 0 ? {audio_feather: state.audio_feather} : {}),
     ...(state.audio_continuation === 'guide' ? {audio_continuation: 'guide'} : {}),
+    ...(typeof state.vae_calibrator_strength === 'number' && Number.isFinite(state.vae_calibrator_strength)
+      && state.vae_calibrator_strength > 0 && state.vae_calibrator_strength <= 1
+      ? {vae_calibrator_strength: state.vae_calibrator_strength} : {}),
     ...(state.video_slices?.length ? {video_slices: state.video_slices} : {}),
     ...(state.disabled_refs ? { disabled_refs: state.disabled_refs } : {}),
     ...(state.refmods ? { refmods: state.refmods } : {}),
