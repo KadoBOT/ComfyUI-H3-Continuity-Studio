@@ -1,11 +1,12 @@
 // Batch still generation: chronological target planning, sequential ImageJobClient runner, and toolbar/dialog UI.
-import * as model from './h3c_timeline_model.mjs?v=9c04b1e9b8b2';
+import * as model from './h3c_timeline_model.mjs?v=84db4b021698';
 import * as tracks from './h3c_tracks.mjs?v=2beaad31d4e1';
-import {frameTargets, endpointGuide, endpointReference, applyFrameGuide} from './h3c_shot_preview.mjs?v=9c04b1e9b8b2';
-import {preparedStillPrompt} from './h3c_still_prompt_preparation.mjs?v=6cd6f4691384';
+import {frameTargets, endpointGuide, endpointReference, applyFrameGuide} from './h3c_shot_preview.mjs?v=84db4b021698';
+import {preparedStillPrompt} from './h3c_still_prompt_preparation.mjs?v=6f6bd1871633';
 import {acceptSceneAnchor} from './h3c_still_scene.mjs?v=0906bb5de9d7';
 import {preparationOf, requiredAssets} from './h3c_reference_preparation.mjs?v=c13e9b1f9434';
 import {decorateIcon, setIconLabel} from './h3c_icons.mjs?v=e91c97b6efd3';
+import {hasActiveStillJob, hasStillData, hasStillImageCapability} from './h3c_timeline_sockets.mjs?v=710043208cf0';
 import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=ef6afd558258';
 import {createLiveAnnouncer} from './h3c_a11y.mjs?v=86429c164546';
@@ -1372,9 +1373,13 @@ export class StillBatchControl {
       this.selectedKeys = null;
       this.close();
     }
-    const available = typeof this.host?.startStillBatch === 'function';
+    const hasStartFn = typeof this.host?.startStillBatch === 'function';
+    const stillCapable = hasStillImageCapability(this.host)
+      || hasActiveStillJob(this.host)
+      || hasStillData(this.editor?.state);
+    const available = hasStartFn && stillCapable;
     this.root.hidden = !available;
-    if (!available) return;
+    if (!available && !this.dialog.open) return;
 
     const batch = this.host?.stillBatch?.() ?? null;
     const watch = batch ? (this.host?.watch?.() ?? null) : null;

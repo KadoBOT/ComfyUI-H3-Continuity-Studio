@@ -478,6 +478,7 @@ test('StillBatchControl renders toolbar counts, dialog scopes/checklist, disable
     referenceContext: () => 'g1',
     stillBatch: () => null,
     stillBatchOutcome: () => null,
+    hasStillImageInput: () => true,
     startStillBatch: async (items, opts) => {
       started.push({keys: items.map((i) => i.key), opts});
       return {state: 'done', completed: items.length, total: items.length, accepted: 0, skipped: 0, warnings: []};
