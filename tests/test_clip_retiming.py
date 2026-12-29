@@ -698,10 +698,20 @@ class ClipRetimingReviewRegressionTests(unittest.TestCase):
         self.assertEqual(len({fp1, fp2, fp3}), 3)
 
     def test_item7_no_global_comfy_or_folder_paths_stubs_in_sys_modules(self):
-        for forbidden in ("comfy", "comfy.model_management", "folder_paths"):
-            mod = sys.modules.get(forbidden)
-            if mod is not None:
-                self.assertTrue(getattr(mod, "__file__", None), f"{forbidden} must not be a synthetic stub")
+        import subprocess
+
+        code = (
+            "import sys, tests.test_clip_retiming; "
+            "leaked = [n for n in ('comfy', 'comfy.model_management', 'folder_paths') if n in sys.modules]; "
+            "assert not leaked, f'leaked sys.modules entries: {leaked}'"
+        )
+        proc = subprocess.run(
+            [sys.executable, "-c", code],
+            cwd=str(ROOT),
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
 
     def test_item13_batch_plan_simulate_post_commit_bakes_retimed_frames(self):
         import dataclasses
