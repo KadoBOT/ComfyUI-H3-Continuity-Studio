@@ -241,12 +241,13 @@ export function syncAccessibleSlider(element, {
   describedBy = null,
   disabled = false,
   handleKey = null,
+  orientation = 'horizontal',
 } = {}) {
   if (!element) return;
   element.setAttribute('role', 'slider');
   element.tabIndex = 0;
   element.setAttribute('tabindex', '0');
-  element.setAttribute('aria-orientation', 'horizontal');
+  element.setAttribute('aria-orientation', orientation === 'vertical' ? 'vertical' : 'horizontal');
   if (label != null) element.setAttribute('aria-label', String(label));
   if (min != null && Number.isFinite(Number(min))) element.setAttribute('aria-valuemin', String(Math.round(Number(min))));
   if (max != null && Number.isFinite(Number(max))) element.setAttribute('aria-valuemax', String(Math.round(Number(max))));
@@ -337,6 +338,7 @@ function refreshActiveStepper() {
     describedBy: config.describedById ?? null,
     disabled,
     handleKey: config.handleKey ?? handle.dataset?.handleKey ?? null,
+    orientation: config.orientation ?? 'horizontal',
   });
   if (valueEl) valueEl.textContent = text;
   const atMin = disabled || val <= min;
@@ -489,6 +491,7 @@ export function attachAccessibleSlider(element, config = {}) {
     describedBy: describedById,
     disabled: Boolean(fullConfig.isDisabled?.()),
     handleKey: fullConfig.handleKey ?? element.dataset?.handleKey ?? null,
+    orientation: fullConfig.orientation ?? 'horizontal',
   });
 
   element._h3cSliderConfig = fullConfig;
@@ -613,6 +616,7 @@ export function attachAccessibleSlider(element, config = {}) {
       describedBy: describedById,
       disabled: Boolean(fullConfig.isDisabled?.()),
       handleKey: fullConfig.handleKey ?? element.dataset?.handleKey ?? null,
+      orientation: fullConfig.orientation ?? 'horizontal',
     });
     const curStepper = stepperStore().activeStepper;
     if (curStepper && curStepper.handleKey === (fullConfig.handleKey ?? element.dataset?.handleKey)) {
