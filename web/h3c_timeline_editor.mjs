@@ -1,31 +1,31 @@
 import {decorateIcon,icon,setIconLabel} from './h3c_icons.mjs?v=e91c97b6efd3';
-import {ensureThemeStyle} from './h3c_theme.mjs?v=7372258896e8';
+import {ensureThemeStyle} from './h3c_theme.mjs?v=ef6afd558258';
 import {TrackEditor} from './h3c_track_editor.mjs?v=5db877cad548';
 import {Pins, SwitchSection} from './h3c_switch_section.mjs?v=04e3bb4043b7';
-import {SceneMapSection} from './h3c_scene_map_panel.mjs?v=37419e623348';
+import {SceneMapSection} from './h3c_scene_map_panel.mjs?v=1545211a847b';
 import * as tracks from './h3c_tracks.mjs?v=2beaad31d4e1';
 // The H3 Timeline editor: a track of boxes, the selected box and the shared prompt.
 // Plain DOM without ComfyUI imports; the host object connects it to the node.
 import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=41998234de15';
 import { promptSections, promptShots, writePromptSections } from './h3c_prompt_sections.mjs?v=1f35473e5668';
-import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=0e57aa3fb5f6';
+import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=a1e288c70d30';
 import {PromptPresetsBar} from './h3c_prompt_presets_bar.mjs?v=cc5eae0c2393';
 import {compilePromptSpec, normalizePromptSpec, rawToPromptSpec} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import * as model from './h3c_timeline_model.mjs?v=ad5eeaa78f4b';
 import * as videoLayers from './h3c_layers.mjs?v=ad5eeaa78f4b';
-import { AudioLanes } from './h3c_audio_lanes.mjs?v=dae668770e20';
+import { AudioLanes } from './h3c_audio_lanes.mjs?v=aa621915d427';
 import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides, resolveLoopTargetInfo } from './h3c_shot_preview.mjs?v=ad5eeaa78f4b';
-import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=1300d0ddc670';
-import {StillBatchControl} from './h3c_still_batch.mjs?v=2d612da24890';
+import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=188513b46eef';
+import {StillBatchControl} from './h3c_still_batch.mjs?v=664696762562';
 import { splitBox, splitTiming } from './h3c_shot_split.mjs?v=c3ee415db6bd';
-import { fillReferenceSwitches } from './h3c_reference_switches.mjs?v=f8306515bc8a';
-import { ReferenceReplacements } from './h3c_reference_replacements.mjs?v=3339b83fa5a8';
-import { fillPicturePicker, mentionedReferences, referenceChip } from './h3c_reference_pictures.mjs?v=f0a33354b276';
-import { CastPage } from './h3c_cast.mjs?v=7b8da48cfaa3';
-import { PicturesPanel, highestSlot } from './h3c_pictures.mjs?v=c1ddaf0873d7';
+import { fillReferenceSwitches } from './h3c_reference_switches.mjs?v=b68860b6acc3';
+import { ReferenceReplacements } from './h3c_reference_replacements.mjs?v=6aeba7ad1860';
+import { fillPicturePicker, mentionedReferences, referenceChip } from './h3c_reference_pictures.mjs?v=9d9d8af6de3c';
+import { CastPage } from './h3c_cast.mjs?v=04307a581dac';
+import { PicturesPanel, highestSlot } from './h3c_pictures.mjs?v=5e63fb52d7fe';
 import { CheckPanel, hasCheckIssue } from './h3c_check.mjs?v=0ce2b765017c';
-import { BridgePanel, CutTransitionPanel, bridgeLine } from './h3c_bridges.mjs?v=a999c4d9f0d4';
-import { DialoguePanel } from './h3c_dialogue.mjs?v=9db18379a7a3';
+import { BridgePanel, CutTransitionPanel, bridgeLine } from './h3c_bridges.mjs?v=6f4999ad4ee5';
+import { DialoguePanel } from './h3c_dialogue.mjs?v=a71f92364dd3';
 import { ChainSettings } from './h3c_chain_settings.mjs?v=e72e3cb1aedd';
 import { exportedVideo, joinRegion, videoClock, videoSeconds } from './h3c_partial_video.mjs?v=66919e916d58';
 import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=aa24a616e709';
@@ -35,9 +35,9 @@ import { focusSurface } from './h3c_focus.mjs?v=6ff91d818c20';
 import { attachAccessibleSlider, formatFrameTime, formatTimecode, preserveHandleFocus, syncAccessibleSlider } from './h3c_accessible_handle.mjs?v=ec4a56eec0b8';
 import { formatCastChanges } from './h3c_story_client.mjs?v=04c9216e258e';
 import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=171251ec8247';
-import { openBatchRenderDialog } from './h3c_batch_render.mjs?v=ac5559011353';
-import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=c1f2e18c81e6';
-import { TimelineIndex } from './h3c_timeline_index.mjs?v=de585723403d';
+import { openBatchRenderDialog } from './h3c_batch_render.mjs?v=695e46f7a195';
+import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=9422f555af21';
+import { TimelineIndex } from './h3c_timeline_index.mjs?v=859224159da9';
 import { bindPointerDrag, isSnapBypass, resolveSnap, resolveSnapFrame } from './h3c_timeline_interactions.mjs?v=3298c4b9841c';
 import { normalizeVisualBoxes } from './h3c_stage_annotations.mjs?v=b6797c5e03d0';
 
@@ -76,7 +76,7 @@ function clipRenderStamp(entry) {
   if (!active || (!active.filename && !active.download_url)) return '';
   return `${stackFile ? 'stack' : 'base'}:${active.download_url ?? active.filename ?? ''}:${active.subfolder ?? ''}:${active.v ?? ''}:${entry?.created ?? ''}:${entry?.take ?? ''}`;
 }
-import { markCommittedNumberInput } from './h3c_history.mjs?v=eddff104de8d';
+import { markCommittedNumberInput } from './h3c_history.mjs?v=3046854160a6';
 import { formatTriggerWordsNotice } from './h3c_timeline_sockets.mjs?v=8f12e076c7cb';
 import {
   FLATTEN_COPY,
@@ -92,7 +92,7 @@ import {
   extractClipAttributes,
   openPasteAttributesDialog,
   selectedBoxIndices,
-} from './h3c_bulk_inspector.mjs?v=5e98d1d9c2ae';
+} from './h3c_bulk_inspector.mjs?v=336f1eb1641e';
 
 export { MAX_TAKES, H3_MODE_LABELS, describeH3Mode };
 
