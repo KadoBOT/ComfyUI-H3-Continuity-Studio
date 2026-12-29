@@ -5,7 +5,7 @@ import * as model from './h3c_timeline_model.mjs?v=811fcda26840';
 import {visibleLength} from './h3c_tracks.mjs?v=2beaad31d4e1';
 import {resolveWindows,coalesceWindows} from './h3c_audio_windows.mjs?v=72083465956d';
 import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
-import {ensureThemeStyle} from './h3c_theme.mjs?v=7372258896e8';
+import {ensureThemeStyle} from './h3c_theme.mjs?v=ef6afd558258';
 import {DIALOGUE_CUE_COPY} from './h3c_copy.mjs?v=f54c915dfe52';
 
 export const PORTRAYALS = [['on_screen', 'On screen'], ['voiceover', 'Voiceover'], ['unknown', 'Unknown']];

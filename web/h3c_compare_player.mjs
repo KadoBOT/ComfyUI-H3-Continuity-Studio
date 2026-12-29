@@ -2,6 +2,7 @@
 // Zero ComfyUI imports: pure DOM so it runs cleanly in both browsers and Node unit tests.
 import { setText } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { bindActionButton } from './h3c_a11y.mjs?v=86429c164546';
+import { ensureThemeStyle } from './h3c_theme.mjs?v=ef6afd558258';
 
 const STYLE_ID = 'h3ccmp-style';
 export const DRIFT_THRESHOLD_SEC = 0.06;
@@ -18,22 +19,22 @@ const CSS = `
 .h3ccmp-root {
   position: relative; display: flex; flex-direction: column;
   width: 100%; height: 100%; min-width: 0; min-height: 0;
-  background: #000; color: #dfe3ea; font: 12px/1.3 system-ui, sans-serif;
+  background: var(--h3c-media-bg); color: var(--h3c-text); font: 12px/1.3 system-ui, sans-serif;
   user-select: none; --h3ccmp-wipe: 50%;
 }
 .h3ccmp-root * { box-sizing: border-box; }
 .h3ccmp-root [hidden] { display: none !important; }
 .h3ccmp-stage {
   position: relative; flex: 1 1 auto; min-width: 0; min-height: 0;
-  overflow: hidden; background: #000;
+  overflow: hidden; background: var(--h3c-media-bg);
 }
 .h3ccmp-pane {
   position: absolute; inset: 0; width: 100%; height: 100%;
-  min-width: 0; min-height: 0; overflow: hidden; background: #000;
+  min-width: 0; min-height: 0; overflow: hidden; background: var(--h3c-media-bg);
 }
 .h3ccmp-video {
   display: block; width: 100%; height: 100%;
-  object-fit: contain; background: #000;
+  object-fit: contain; background: var(--h3c-media-bg);
 }
 .h3ccmp-root[data-layout="wipe"] .h3ccmp-stage {
   cursor: col-resize;
@@ -48,7 +49,7 @@ const CSS = `
 }
 .h3ccmp-root[data-layout="side-by-side"] .h3ccmp-stage {
   display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px;
-  background: #101217;
+  background: var(--h3c-surface-recessed);
 }
 .h3ccmp-root[data-layout="side-by-side"] .h3ccmp-pane {
   position: relative; inset: auto; clip-path: none;
@@ -60,15 +61,15 @@ const CSS = `
   position: absolute; top: 8px; z-index: 4; max-width: calc(50% - 16px);
   padding: 2px 8px; border-radius: 4px; font-size: 11px; font-weight: 600;
   letter-spacing: .01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-  background: rgba(12, 14, 18, 0.86); border: 1px solid rgba(255, 255, 255, 0.14);
-  color: #e6ecf5; pointer-events: none;
+  background: var(--h3c-overlay-scrim); border: 1px solid rgba(255, 255, 255, 0.14);
+  color: var(--h3c-text-strong); pointer-events: none;
 }
 .h3ccmp-pane-left .h3ccmp-tag { left: 8px; }
 .h3ccmp-pane-right .h3ccmp-tag { right: 8px; }
 .h3ccmp-root[data-layout="side-by-side"] .h3ccmp-tag { max-width: calc(100% - 16px); }
 .h3ccmp-root[data-layout="side-by-side"] .h3ccmp-pane-right .h3ccmp-tag { left: 8px; right: auto; }
-.h3ccmp-tag-a { border-color: rgba(91, 132, 201, 0.65); color: #cfe2ff; }
-.h3ccmp-tag-b { border-color: rgba(108, 191, 147, 0.65); color: #c7f2da; }
+.h3ccmp-tag-a { border-color: var(--h3b-pressed-line); color: var(--h3c-accent-text); }
+.h3ccmp-tag-b { border-color: var(--h3c-success-border); color: var(--h3c-success-text); }
 .h3ccmp-divider {
   position: absolute; top: 0; bottom: 0; left: var(--h3ccmp-wipe); z-index: 5;
   width: 24px; transform: translateX(-50%); cursor: col-resize; touch-action: none;
@@ -82,49 +83,49 @@ const CSS = `
 .h3ccmp-handle {
   position: relative; z-index: 1; display: inline-flex; align-items: center; justify-content: center;
   width: 28px; height: 28px; border-radius: 999px;
-  background: rgba(18, 21, 28, 0.92); border: 1.5px solid #e6ecf5;
-  color: #f3f6fb; font-size: 12px; font-weight: 700; line-height: 1;
+  background: var(--h3c-overlay-scrim); border: 1.5px solid var(--h3c-text-strong);
+  color: var(--h3c-text-strong); font-size: 12px; font-weight: 700; line-height: 1;
   box-shadow: 0 2px 10px rgba(0, 0, 0, 0.65);
   transition: transform .12s ease, border-color .12s ease, background-color .12s ease;
 }
 .h3ccmp-divider:hover .h3ccmp-handle,
 .h3ccmp-divider.is-dragging .h3ccmp-handle {
-  background: #2a3a55; border-color: #8fbcff; transform: scale(1.06);
+  background: var(--h3b-pressed); border-color: var(--h3c-focus-color); transform: scale(1.06);
 }
 .h3ccmp-divider:focus-visible .h3ccmp-handle {
-  outline: 2px solid #8fbcff; outline-offset: 2px; background: #2a3a55; border-color: #8fbcff;
+  outline: var(--h3c-focus-width) solid var(--h3c-focus-color); outline-offset: 2px; background: var(--h3b-pressed); border-color: var(--h3c-focus-color);
 }
 .h3ccmp-scrubber-bar {
   flex: 0 0 auto; display: flex; align-items: center; gap: 10px;
-  padding: 5px 10px; background: rgba(20, 22, 28, 0.96);
-  border-top: 1px solid #2c313c; z-index: 6;
+  padding: 5px 10px; background: var(--h3c-surface-low);
+  border-top: 1px solid var(--h3c-border); z-index: 6;
 }
 .h3ccmp-time {
   flex: 0 0 auto; white-space: nowrap;
   font: 500 11px/1.25 ui-monospace, SFMono-Regular, Menlo, monospace;
   font-variant-numeric: tabular-nums; letter-spacing: .02em;
 }
-.h3ccmp-time-current { color: #e6ecf5; }
-.h3ccmp-time-duration { color: #9aa3b2; }
+.h3ccmp-time-current { color: var(--h3c-text-strong); }
+.h3ccmp-time-duration { color: var(--h3c-text-muted); }
 .h3ccmp-scrubber {
   flex: 1 1 auto; min-width: 60px; width: 100%; height: 18px; margin: 0;
   accent-color: var(--h3b-accent); cursor: pointer;
 }
 .h3ccmp-scrubber:focus-visible {
-  outline: 2px solid #8fbcff; outline-offset: 2px; border-radius: 3px;
+  outline: var(--h3c-focus-width) solid var(--h3c-focus-color); outline-offset: 2px; border-radius: 3px;
 }
 .h3ccmp-scrubber:disabled { opacity: 0.45; cursor: default; }
 .h3ccmp-controls {
   flex: 0 0 auto; display: flex; align-items: center; flex-wrap: wrap; gap: 6px;
-  padding: 5px 8px; background: rgba(20, 22, 28, 0.96);
-  border-top: 1px solid rgba(44, 49, 60, 0.72); z-index: 6;
+  padding: 5px 8px; background: var(--h3c-surface-low);
+  border-top: 1px solid var(--h3c-border); z-index: 6;
 }
 .h3ccmp-group {
   display: inline-flex; align-items: center; gap: 2px; padding: 2px;
-  border-radius: 6px; background: #101217; border: 1px solid #2c313c;
+  border-radius: var(--h3c-control-radius); background: var(--h3c-surface-recessed); border: 1px solid var(--h3c-border);
 }
 .h3ccmp-group-label {
-  padding: 0 5px; font-size: 11px; color: #9aa3b2; white-space: nowrap;
+  padding: 0 5px; font-size: 11px; color: var(--h3c-text-muted); white-space: nowrap;
 }
 .h3ccmp-controls .h3ct-button,
 .h3cx-studio .h3ccmp-controls .h3ct-button:not([role=tab]) {
@@ -133,7 +134,7 @@ const CSS = `
 }
 .h3ccmp-group .h3ct-button,
 .h3cx-studio .h3ccmp-group .h3ct-button:not([role=tab]) {
-  border-color: transparent; background: transparent; color: #b7c0ce;
+  border-color: transparent; background: transparent; color: var(--h3b-muted);
 }
 .h3ccmp-group .h3ct-button:disabled,
 .h3cx-studio .h3ccmp-group .h3ct-button:not([role=tab]):disabled {
@@ -141,26 +142,26 @@ const CSS = `
 }
 .h3ccmp-group .h3ct-button:not([aria-pressed="true"]):hover:not(:disabled),
 .h3cx-studio .h3ccmp-group .h3ct-button:not([role=tab]):not([aria-pressed="true"]):hover:not(:disabled) {
-  color: #eef2f8; background: rgba(255, 255, 255, 0.08); border-color: transparent;
+  color: var(--h3c-text-strong); background: var(--h3c-surface-hover); border-color: transparent;
 }
 .h3ccmp-group .h3ct-button[aria-pressed="true"],
 .h3ccmp-group .h3ct-button[aria-pressed="true"]:hover:not(:disabled),
 .h3cx-studio .h3ccmp-group .h3ct-button:not([role=tab])[aria-pressed="true"],
 .h3cx-studio .h3ccmp-group .h3ct-button:not([role=tab])[aria-pressed="true"]:hover:not(:disabled) {
-  background: var(--h3b-pressed, #2a3a55); border-color: var(--h3b-pressed-line, #5b84c9); color: #e3edff;
+  background: var(--h3b-pressed); border-color: var(--h3b-pressed-line); color: var(--h3c-accent-text);
 }
 .h3ccmp-controls .h3ccmp-swap[aria-pressed="true"],
 .h3cx-studio .h3ccmp-controls .h3ccmp-swap:not([role=tab])[aria-pressed="true"] {
-  background: var(--h3b-pressed, #2a3a55); border-color: var(--h3b-pressed-line, #5b84c9); color: #e3edff;
+  background: var(--h3b-pressed); border-color: var(--h3b-pressed-line); color: var(--h3c-accent-text);
 }
 .h3ccmp-spacer { flex: 1 1 auto; min-width: 4px; }
 .h3ccmp-controls .h3ccmp-use-b,
 .h3cx-studio .h3ccmp-controls .h3ccmp-use-b:not([role=tab]) {
-  background: rgba(61, 107, 184, 0.25); border-color: #4975be; color: #d6e7ff; font-weight: 600;
+  background: var(--h3b-pressed); border-color: var(--h3b-accent-line); color: var(--h3c-accent-text); font-weight: 600;
 }
 .h3ccmp-controls .h3ccmp-use-b:hover:not(:disabled),
 .h3cx-studio .h3ccmp-controls .h3ccmp-use-b:not([role=tab]):hover:not(:disabled) {
-  background: #3d6bb8; border-color: #6396eb; color: #fff;
+  background: var(--h3b-accent); border-color: var(--h3b-accent-hover-line); color: var(--h3c-text-on-accent);
 }
 @media (pointer: coarse) {
   .h3ccmp-divider { width: 44px; }
@@ -170,6 +171,7 @@ const CSS = `
 `;
 
 function ensureStyle() {
+  ensureThemeStyle();
   if (typeof document === 'undefined' || !document.head || document.getElementById(STYLE_ID)) return;
   const style = document.createElement('style');
   style.id = STYLE_ID;

@@ -1,34 +1,34 @@
 import {decorateIcon, icon, setIconLabel} from './h3c_icons.mjs?v=e91c97b6efd3';
-import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=45d1b2ff5359';
-import {LibraryManager} from './h3c_library_manager.mjs?v=664c051bc01f';
+import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=c58293129854';
+import {LibraryManager} from './h3c_library_manager.mjs?v=ff999b7fc5e9';
 import {rememberDisclosures} from './h3c_switch_section.mjs?v=04e3bb4043b7';
 // The Studio: the page's one full-window view of a Timeline. While open it holds the editor's regions, and the linked
 // Story's actions, story and files, in its own layout, and it gives each one back to the place it came from when it
 // closes, opens another Timeline or the Timeline's Story changes. Its Story page edits the Story node's inputs.
 import { estimateRemainingMs, formatDuration, liveBadge, progressText, watchStatus } from './h3c_render_watch.mjs?v=e592a2b8749a';
 import { isBatchActive, isBatchNotice, isBatchPaused, isBatchPausedOnError, isBatchRecoverable } from './h3c_batch_client.mjs?v=57feb7b98290';
-import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=df8645112384';
+import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=9b50c8d5e7b1';
 import { templateRow } from './h3c_templates.mjs?v=f06546885f92';
-import { ideaImagesRow } from './h3c_idea_images.mjs?v=4b4e31ba783d';
+import { ideaImagesRow } from './h3c_idea_images.mjs?v=347534960276';
 import { formatCastChanges } from './h3c_story_client.mjs?v=04c9216e258e';
 import { addBox, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, removeBridge, renderedFrames, resolveSpatialMaskAtFrame, serialize, snapFrames, soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=811fcda26840';
-import { addPictures } from './h3c_pictures.mjs?v=11077cfffd30';
+import { addPictures } from './h3c_pictures.mjs?v=98e25979c1c6';
 import * as tracks from './h3c_tracks.mjs?v=2beaad31d4e1';
 
 import { draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=ef04aacc8f8b';
 import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3c_sequence_player.mjs?v=da4712022b2e';
-import { ComparePlayer } from './h3c_compare_player.mjs?v=4953a1a394d9';
-import {historyShortcut} from './h3c_history.mjs?v=838141d21b07';
+import { ComparePlayer } from './h3c_compare_player.mjs?v=d28c25605279';
+import {historyShortcut} from './h3c_history.mjs?v=25d9bef1e472';
 import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
-import {ensureThemeStyle} from './h3c_theme.mjs?v=7372258896e8';
+import {ensureThemeStyle} from './h3c_theme.mjs?v=ef6afd558258';
 import {captureFocusOrigin, focusSurface, restoreFocus} from './h3c_focus.mjs?v=6ff91d818c20';
 import {bindActionButton, bindMenuPopover, bindSplitter, bindTablist, createLiveAnnouncer, wireRadioGroup} from './h3c_a11y.mjs?v=86429c164546';
-import {createModalFocusManager, getActiveModalLayers} from './h3c_focus_trap.mjs?v=b350e23a78be';
-import {createConfirmDialog, openConfirmDialog} from './h3c_confirm_dialog.mjs?v=d5cb64f29666';
+import {createModalFocusManager, getActiveModalLayers, openAccessibleModalDialog} from './h3c_focus_trap.mjs?v=b350e23a78be';
+import {createConfirmDialog, openConfirmDialog} from './h3c_confirm_dialog.mjs?v=231117165f68';
 import {createAsyncLock, createAsyncResource, renderAsyncStatus, runAsyncAction} from './h3c_async.mjs?v=3aecb7008879';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {StageTransport} from './h3c_transport.mjs?v=d9f67bd82390';
-import {CHUNK_MEDIA_MODES, PatchInspector, drawMaskWithAffineTransform, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=3d3a5e3aff09';
+import {CHUNK_MEDIA_MODES, PatchInspector, drawMaskWithAffineTransform, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=18b93a0f7a94';
 import {StageAnnotationsOverlay} from './h3c_stage_annotations.mjs?v=b6797c5e03d0';
 import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=6c8965d3a75b';
 import {CACHED_REF_COPY, CONTINUOUS_EXPORT_COPY, DATASET_EXPORT_COPY, OPTIONAL_SOCKET_COPY, formatUnwiredSocketGuidance, formatUserError} from './h3c_copy.mjs?v=f54c915dfe52';
@@ -291,10 +291,9 @@ const CSS = `
   overflow: hidden; overflow: clip; background: #15171c; color: var(--input-text, #ddd); font: 14px/1.45 system-ui, sans-serif; }
 .h3cx-studio * { box-sizing: border-box; }
 .h3cx-studio[hidden], .h3cx-studio [hidden] { display: none !important; }
-.h3cx-new-project { max-width: min(620px, calc(100vw - 24px)); max-height: calc(100vh - 24px); overflow:auto; padding:20px; background:var(--h3c-surface,#1d2027); color:var(--h3c-text,#dfe3ea); font:14px/1.45 system-ui,sans-serif; border:1px solid var(--h3c-border-strong,#414754); border-radius:var(--h3c-dialog-radius,12px); box-shadow:var(--h3c-dialog-shadow,0 20px 60px rgba(0,0,0,.6)); }
-.h3cx-new-project::backdrop { background:var(--h3c-backdrop,rgba(10,14,21,.75)); backdrop-filter:var(--h3c-backdrop-blur,blur(2px)); }
-.h3cx-new-project button { margin-right:8px; margin-top:8px; }
-.h3cx-new-project .h3cx-field { margin:10px 0 6px; }
+.h3c-dialog.h3cx-new-project[open] { width: min(620px, calc(100vw - 24px)); max-width: min(620px, calc(100vw - 24px)); max-height: calc(100dvh - 24px); }
+.h3cx-new-project .h3cx-field { margin: 4px 0; }
+.h3cx-new-project .h3c-dialog-body p { margin: 0; }
 .h3cx-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 6px 10px;
   background: #1d2027; border-bottom: 1px solid #2c313c; }
 .h3cx-name { font-weight: 600; white-space: nowrap; }
@@ -422,10 +421,6 @@ const CSS = `
 .h3cx-export-results:empty { display:none; }
 .h3cx-export-results a { color:#adc6ff; text-decoration:none; }
 .h3cx-export-results a:hover { text-decoration:underline; }
-.h3cx-confirm-dialog { max-width:480px; width:min(480px, 92vw); }
-.h3cx-confirm-message { margin:0; font-size:13px; line-height:1.45; color:#e1e2e9; }
-.h3cx-confirm-list { margin:0; padding-left:18px; display:flex; flex-direction:column; gap:4px; font-size:12px; color:#ffb786; }
-.h3cx-confirm-hint { margin:0; font-size:12px; line-height:1.45; color:#c2c6d6; }
 .h3cx-links { display: inline-flex; flex-wrap:wrap; align-items:center; min-width:0; max-width:100%; gap: 2px; margin-left: auto; }
 .h3cx-links.h3cx-pin-menu { margin-left: 4px; gap: var(--h3c-target-gap, 4px); padding: 2px 4px; border-radius: 6px; background: #1a1c22; border: 1px solid #2c313c; }
 .h3cx-links.h3cx-pin-menu .h3ct-button { min-width: var(--h3c-target-min, 24px); min-height: var(--h3c-target-min, 24px); padding: 2px 8px; font-size: 12px; }
@@ -623,76 +618,70 @@ const CSS = `
 .h3cx-inspector .h3ct-panel { min-width:0; }
 .h3cx-inspector input, .h3cx-inspector select, .h3cx-inspector textarea { max-width:100%; }
 .h3cx-project-actions { display:flex; flex-wrap:nowrap; flex-shrink:0; gap:3px; }
-.h3cx-history { width:min(520px,calc(100vw - 24px)); max-height:80dvh; overflow:auto; padding:16px;
-  background:#1d2027; color:var(--input-text,#ddd); border:1px solid #535b6c; border-radius:6px; font:14px/1.45 system-ui,sans-serif; }
-.h3cx-history::backdrop { background:#0009; }
-.h3cx-history-head { display:flex; justify-content:space-between; align-items:center; gap:12px; }
-.h3cx-history-list { display:flex; flex-direction:column; gap:4px; padding:0; list-style:none; }
+.h3c-dialog.h3cx-history[open] { width:min(520px,calc(100vw - 24px)); max-height:80dvh; }
+.h3cx-history-list { display:flex; flex-direction:column; gap:4px; margin:0; padding:0; list-style:none; }
 .h3cx-history-list button { width:100%; text-align:left; padding:8px; }
-.h3cx-history-list [aria-current="step"] { background:#293e60; border-color:#729cdd; }
+.h3cx-history-list [aria-current="step"] { background:var(--h3b-pressed,#2a3a55); border-color:var(--h3b-pressed-line,#5b84c9); }
 .h3cx-history-list .h3cx-future { opacity:.65; }
-.h3cx-shortcuts { box-sizing:border-box; width:min(920px,calc(100vw - 24px)); max-height:88dvh; overflow:hidden; padding:0;
-  background:var(--h3c-surface, #1d2027); color:var(--h3c-text, #dfe3ea); border:1px solid var(--h3c-border-strong, #535b6c); border-radius:8px; font:14px/1.45 system-ui,sans-serif; }
-.h3cx-shortcuts[open] { display:flex; flex-direction:column; }
-.h3cx-shortcuts::backdrop { background:#0009; }
-.h3cx-shortcuts-header { flex:0 0 auto; padding:14px 18px 10px; border-bottom:1px solid var(--h3c-border, #2e3440); background:var(--h3c-surface, #1d2027); }
+.h3c-dialog.h3cx-shortcuts[open] { width:min(920px,calc(100vw - 24px)); max-height:88dvh; }
+.h3c-dialog-head.h3cx-shortcuts-header { display:block; flex:0 0 auto; padding:14px 18px 10px; border-bottom:1px solid var(--h3c-border,#2c313c); background:var(--h3c-surface,#1d2027); }
 .h3cx-shortcuts-header .h3cx-note { margin:0; font-size:12px; }
 .h3cx-shortcuts-head { display:flex; justify-content:space-between; align-items:center; gap:12px; margin-bottom:2px; }
 .h3cx-shortcuts-mode { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:6px 12px;
-  margin:8px 0 6px; padding:7px 10px; border:1px solid var(--h3c-border, #2e3440); border-radius:6px; background:var(--h3c-surface-low, #161920); }
-.h3cx-shortcuts-mode-label { font-size:12px; font-weight:700; letter-spacing:.03em; text-transform:uppercase; color:#9fb3d4; }
+  margin:8px 0 6px; padding:7px 10px; border:1px solid var(--h3c-border,#2c313c); border-radius:var(--h3c-control-radius,6px); background:var(--h3c-surface-low,#181c23); }
+.h3cx-shortcuts-mode-label { font-size:12px; font-weight:700; letter-spacing:.03em; text-transform:uppercase; color:var(--h3c-text-muted,#9ca5b5); }
 .h3cx-shortcuts-mode-group { display:inline-flex; flex-wrap:wrap; gap:6px; }
 .h3cx-studio .h3cx-shortcuts-mode-group .h3ct-button.h3cx-shortcuts-mode-btn { min-height:30px; padding:4px 10px;
-  border:1px solid #495264; border-radius:5px; background:#252a34; color:#d3d8e2; font:600 12px/1.2 system-ui,sans-serif; cursor:pointer; }
-.h3cx-studio .h3cx-shortcuts-mode-group .h3ct-button.h3cx-shortcuts-mode-btn:hover:not(:disabled) { border-color:#729cdd; color:#eef2f8; }
+  border:1px solid var(--h3b-line,#3a414d); border-radius:5px; background:var(--h3b-bg,#252a33); color:var(--h3c-text,#dfe3ea); font:600 12px/1.2 system-ui,sans-serif; cursor:pointer; }
+.h3cx-studio .h3cx-shortcuts-mode-group .h3ct-button.h3cx-shortcuts-mode-btn:hover:not(:disabled) { border-color:var(--h3b-pressed-line,#5b84c9); color:var(--h3c-text-strong,#f0f3f8); }
 .h3cx-studio .h3cx-shortcuts-mode-group .h3ct-button.h3cx-shortcuts-mode-btn[aria-checked="true"],
 .h3cx-studio .h3cx-shortcuts-mode-group .h3ct-button.h3cx-shortcuts-mode-btn[aria-checked="true"]:hover:not(:disabled) {
-  background:#293e60; border-color:#729cdd; color:#eef2f8; }
-.h3cx-shortcuts-body { flex:1 1 auto; min-height:0; overflow-y:auto; padding:12px 18px 16px;
-  background-color:var(--h3c-surface, #1d2027);
+  background:var(--h3b-pressed,#2a3a55); border-color:var(--h3b-pressed-line,#5b84c9); color:var(--h3c-text-strong,#f0f3f8); }
+.h3c-dialog-body.h3cx-shortcuts-body { display:block; flex:1 1 auto; min-height:0; overflow-y:auto; padding:12px 18px 16px;
+  background-color:var(--h3c-surface,#1d2027);
   background-image:
-    linear-gradient(var(--h3c-surface, #1d2027) 45%, transparent),
-    linear-gradient(transparent, var(--h3c-surface, #1d2027) 55%),
+    linear-gradient(var(--h3c-surface,#1d2027) 45%, transparent),
+    linear-gradient(transparent, var(--h3c-surface,#1d2027) 55%),
     radial-gradient(farthest-side at 50% 0, rgba(0,0,0,.48), rgba(0,0,0,0)),
     radial-gradient(farthest-side at 50% 100%, rgba(0,0,0,.48), rgba(0,0,0,0));
   background-position:center top, center bottom, center top, center bottom;
   background-repeat:no-repeat;
   background-size:100% 28px, 100% 28px, 100% 12px, 100% 12px;
   background-attachment:local, local, scroll, scroll; }
-.h3cx-shortcuts-body:focus-visible { outline:var(--h3c-focus-width, 2px) solid var(--h3c-focus-color, #8fbcff); outline-offset:var(--h3c-focus-offset-inset, -2px); }
+.h3cx-shortcuts-body:focus-visible { outline:var(--h3c-focus-width,2px) solid var(--h3c-focus-color,#8fbcff); outline-offset:var(--h3c-focus-offset-inset,-2px); }
 .h3cx-shortcuts-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(360px,100%),1fr)); gap:14px 24px; margin-top:0; }
 .h3cx-shortcuts-section { min-width:0; }
-.h3cx-shortcuts-cat { margin:0 0 6px; padding-bottom:4px; border-bottom:1px solid var(--h3c-border, #2e3440); font-size:12px; font-weight:700;
-  letter-spacing:.04em; text-transform:uppercase; color:#9fb3d4; }
+.h3cx-shortcuts-cat { margin:0 0 6px; padding-bottom:4px; border-bottom:1px solid var(--h3c-border,#2c313c); font-size:12px; font-weight:700;
+  letter-spacing:.04em; text-transform:uppercase; color:var(--h3c-text-muted,#9ca5b5); }
 .h3cx-shortcuts-list { margin:0; padding:0; display:grid; grid-template-columns:fit-content(45%) minmax(0,1fr); column-gap:12px; row-gap:6px; }
 .h3cx-shortcuts-row { grid-column:1 / -1; display:grid; grid-template-columns:subgrid; align-items:baseline; row-gap:4px; }
-.h3cx-shortcuts-row.is-disabled .h3cx-shortcuts-desc { color:#9aa3b2; }
+.h3cx-shortcuts-row.is-disabled .h3cx-shortcuts-desc { color:var(--h3c-text-muted,#9ca5b5); }
 .h3cx-shortcuts-keys { display:flex; flex-wrap:wrap; align-items:center; gap:4px; min-width:0; max-width:100%; margin:0; }
 .h3cx-shortcuts-combo { display:inline-flex; align-items:center; gap:4px; white-space:nowrap; }
 .h3cx-shortcuts-keys kbd { display:inline-flex; align-items:center; justify-content:center; min-width:22px; padding:2px 6px;
-  border:1px solid var(--h3c-border-strong, #535b6c); border-bottom-width:2px; border-radius:4px; background:#2a2f3a; color:#eef2f8;
+  border:1px solid var(--h3c-border-strong,#414754); border-bottom-width:2px; border-radius:4px; background:var(--h3b-bg,#252a33); color:var(--h3c-text-strong,#f0f3f8);
   font:600 12px/1.2 ui-monospace,SFMono-Regular,Menlo,monospace; white-space:nowrap; }
-.h3cx-shortcuts-off { display:inline-flex; align-items:center; padding:2px 7px; border:1px dashed #5d677a; border-radius:4px;
-  color:#9aa3b2; font-size:11px; font-weight:600; letter-spacing:.02em; }
-.h3cx-shortcuts-sep, .h3cx-shortcuts-or { font-size:11px; color:#8f98a8; }
-.h3cx-shortcuts-desc { margin:0; min-width:0; text-align:left; color:var(--h3c-text, #d3d8e2); font-size:13px; overflow-wrap:break-word; }
+.h3cx-shortcuts-off { display:inline-flex; align-items:center; padding:2px 7px; border:1px dashed var(--h3c-border-control,#6b768c); border-radius:4px;
+  color:var(--h3c-text-muted,#9ca5b5); font-size:11px; font-weight:600; letter-spacing:.02em; }
+.h3cx-shortcuts-sep, .h3cx-shortcuts-or { font-size:11px; color:var(--h3c-text-subtle,#8e98ab); }
+.h3cx-shortcuts-desc { margin:0; min-width:0; text-align:left; color:var(--h3c-text,#dfe3ea); font-size:13px; overflow-wrap:break-word; }
 @media(max-width:480px) {
- .h3cx-shortcuts-header { padding:12px 12px 8px; }
- .h3cx-shortcuts-body { padding:10px 12px 14px; }
+ .h3c-dialog-head.h3cx-shortcuts-header { padding:12px 12px 8px; }
+ .h3c-dialog-body.h3cx-shortcuts-body { padding:10px 12px 14px; }
  .h3cx-shortcuts-list { grid-template-columns:minmax(0,1fr); }
  .h3cx-shortcuts-row { grid-column:auto; grid-template-columns:minmax(0,1fr); align-items:start; row-gap:4px; }
  .h3cx-shortcuts-desc { text-align:left; }
 }
 @media(max-height:500px) {
- .h3cx-shortcuts { max-height:calc(100dvh - 16px); }
- .h3cx-shortcuts-header { padding:8px 14px 6px; }
+ .h3c-dialog.h3cx-shortcuts[open] { max-height:calc(100dvh - 16px); }
+ .h3c-dialog-head.h3cx-shortcuts-header { padding:8px 14px 6px; }
  .h3cx-shortcuts-head { margin-bottom:0; }
  .h3cx-shortcuts-mode { margin:4px 0 4px; padding:4px 8px; gap:4px 8px; }
- .h3cx-shortcuts-body { padding:8px 14px 12px; }
+ .h3c-dialog-body.h3cx-shortcuts-body { padding:8px 14px 12px; }
 }
 @media(max-height:440px) {
- .h3cx-shortcuts[open] { display:block; overflow-y:auto; }
- .h3cx-shortcuts-body { overflow-y:visible; background-image:none; }
+ .h3c-dialog.h3cx-shortcuts[open] { display:block; overflow-y:auto; }
+ .h3c-dialog-body.h3cx-shortcuts-body { overflow-y:visible; background-image:none; }
 }
 .h3cx-mobile-nav, .h3cx-mobile-more { display:none; }
 .h3cx-focus-body { flex:1; min-width:0; }
@@ -786,7 +775,6 @@ const CSS = `
  .h3cx-studio input, .h3cx-studio select, .h3cx-studio textarea { font-size:16px; min-width:0; max-width:100%; }
  .h3cx-studio .h3ct-field { flex-wrap:wrap; }
  .h3cx-studio textarea { scroll-margin:12px; }
- .h3cx-new-project { max-height:calc(100dvh - 24px); padding:16px; }
  .h3cx-new-project button, .h3cx-new-project input, .h3cx-new-project select { min-height:44px; font-size:16px; max-width:100%; }
  .h3cx-mobile-nav { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); flex:0 0 auto; gap:2px; padding:6px 4px calc(6px + env(safe-area-inset-bottom)); background:#1d2027; border-top:1px solid #343a46; }
  .h3cx-mobile-nav button { padding:10px 2px; font-size:12px; border-color:transparent; background:transparent; }
@@ -2643,9 +2631,24 @@ export class Studio {
 
   openNewProject(options = {}) {
     if (!this.host || this.newProjectDialog?.open) return;
+    ensureThemeStyle();
     const host = this.host;
-    const dialog = this.newProjectDialog = el('dialog', 'h3cx-new-project');
+    const dialog = this.newProjectDialog = el('dialog', 'h3c-dialog h3cx-new-project');
+    dialog.setAttribute('data-h3c-surface', '');
     dialog.setAttribute('aria-labelledby', 'h3cx-new-project-title');
+    let dialogController = null;
+    const closeDialog = (opts) => {
+      if (dialogController) dialogController.close(opts);
+      else dialog.close?.();
+    };
+    const head = el('div', 'h3c-dialog-head');
+    const titleEl = Object.assign(el('h2', 'h3c-dialog-title', 'New project'), {id: 'h3cx-new-project-title'});
+    const closeX = el('button', 'h3c-dialog-close', '×');
+    closeX.type = 'button';
+    closeX.title = 'Close';
+    closeX.setAttribute('aria-label', 'Close');
+    closeX.addEventListener('click', () => closeDialog());
+    head.append(titleEl, closeX);
     const titleField = el('label', 'h3cx-field');
     const titleInput = Object.assign(el('input'), {type: 'text', placeholder: 'Optional project title'});
     titleInput.setAttribute('aria-label', 'Project title (optional)');
@@ -2730,15 +2733,21 @@ export class Studio {
     });
     starterField.append(starterLabel, starterSelect, starterHint);
 
-    dialog.append(Object.assign(el('h2', 'h3cx-title', 'New project'), {id:'h3cx-new-project-title'}),
+    const body = el('div', 'h3c-dialog-body');
+    const message = el('p', 'h3cx-note');
+    message.setAttribute('aria-live', 'polite');
+    body.append(
       el('p', null, "Start a new project in this workflow. Timeline clips, Cast, generated Story results and selected references are cleared. Uploaded pictures, cached references, connected images and audio stay available. Generated files are kept."),
       el('p', null, 'Unapplied form drafts for the old Timeline are cleared.'),
       titleField,
       folderField,
-      starterField);
-    const message = el('p', 'h3cx-note');
-    message.setAttribute('aria-live', 'polite');
-    const cancel = button('Cancel', 'Keep this project open', () => dialog.close());
+      starterField,
+      message,
+    );
+    const cancel = el('button', 'h3c-btn', 'Cancel');
+    cancel.type = 'button';
+    cancel.title = 'Keep this project open';
+    cancel.addEventListener('click', () => closeDialog());
     const reason = host.newProjectBusy?.();
     folderSelect.addEventListener('change', () => {
       const isNew = folderSelect.value === '__new__';
@@ -2765,15 +2774,16 @@ export class Studio {
           ...(isCreatingFolder ? {createFolder: true} : {}),
           ...(starterSelect.value ? {starterTemplateId: starterSelect.value} : {}),
         });
-        dialog.close();
+        closeDialog();
       } catch (error) {
-        dialog.close();
-        dialog.remove();
-        this.newProjectDialog = null;
+        closeDialog({restoreFocus: false});
         this.showProjectError(error);
       }
     };
-    const create = button('Create project', 'Reset this Timeline inside the current workflow', submit, 'h3ct-primary');
+    const create = el('button', 'h3c-btn h3c-btn-primary', 'Create project');
+    create.type = 'button';
+    create.title = 'Reset this Timeline inside the current workflow';
+    create.addEventListener('click', submit);
     message.textContent = reason ?? '';
     create.disabled = !!reason;
     const submitOnEnter = (event) => {
@@ -2784,11 +2794,19 @@ export class Studio {
     };
     titleInput.addEventListener('keydown', submitOnEnter);
     newFolderInput.addEventListener('keydown', submitOnEnter);
-    dialog.append(message, cancel, create);
-    dialog.addEventListener('close', () => { dialog.remove(); this.newProjectDialog = null; });
-    this.root.append(dialog);
-    dialog.showModal();
-    titleInput.focus?.();
+    const foot = el('div', 'h3c-dialog-foot');
+    foot.append(cancel, create);
+    dialog.append(head, body, foot);
+    dialogController = this._newProjectController = openAccessibleModalDialog(dialog, {
+      mount: this.root,
+      initialFocus: titleInput,
+      fallbackFocus: () => this.root,
+      removeOnClose: true,
+      onClose: () => {
+        if (this.newProjectDialog === dialog) this.newProjectDialog = null;
+        if (this._newProjectController === dialogController) this._newProjectController = null;
+      },
+    });
 
     if (typeof host.libraryRequest === 'function') {
       Promise.resolve(host.libraryRequest('/h3c/library/projects?view=active&include_projects=0'))
@@ -3839,21 +3857,41 @@ export class Studio {
 
   showProjectError(error) {
     ensureFocusStyle();
-    const dialog = this.projectErrorDialog = el('dialog', 'h3cx-new-project');
+    ensureThemeStyle();
+    const dialog = this.projectErrorDialog = el('dialog', 'h3c-dialog h3cx-new-project');
     dialog.setAttribute('data-h3c-surface', '');
     dialog.setAttribute('aria-labelledby', 'h3cx-project-error-title');
+    let controller = null;
+    const head = el('div', 'h3c-dialog-head');
+    const titleEl = Object.assign(el('h2', 'h3c-dialog-title', 'New project failed'), {id: 'h3cx-project-error-title'});
+    const closeX = el('button', 'h3c-dialog-close', '×');
+    closeX.type = 'button';
+    closeX.title = 'Close';
+    closeX.setAttribute('aria-label', 'Close');
+    closeX.addEventListener('click', () => controller?.close());
+    head.append(titleEl, closeX);
+    const body = el('div', 'h3c-dialog-body');
     const message = el('p', null, error?.message ?? String(error));
     message.setAttribute('role', 'alert');
-    dialog.append(Object.assign(el('h2', 'h3cx-title', 'New project failed'), {id:'h3cx-project-error-title'}), message);
-    dialog.append(button('Back to graph', 'Dismiss the error and return to ComfyUI’s workflow tabs', () => { this.close(); dialog.close(); }));
-    dialog.addEventListener('close', () => {
-      dialog.remove();
-      this.projectErrorDialog = null;
-      (this.root.hidden ? document.querySelector('canvas') : this.root)?.focus();
+    body.append(message);
+    const foot = el('div', 'h3c-dialog-foot');
+    const backBtn = el('button', 'h3c-btn h3c-btn-primary', 'Back to graph');
+    backBtn.type = 'button';
+    backBtn.title = 'Dismiss the error and return to ComfyUI’s workflow tabs';
+    backBtn.addEventListener('click', () => { this.close(); controller?.close(); });
+    foot.append(backBtn);
+    dialog.append(head, body, foot);
+    controller = openAccessibleModalDialog(dialog, {
+      mount: document.body,
+      initialFocus: backBtn,
+      removeOnClose: true,
+      restoreFocus: false,
+      stopKeydownPropagation: true,
+      onClose: () => {
+        if (this.projectErrorDialog === dialog) this.projectErrorDialog = null;
+        (this.root.hidden ? document.querySelector('canvas') : this.root)?.focus?.();
+      },
     });
-    document.body.append(dialog);
-    dialog.showModal();
-    dialog.querySelector('button').focus();
   }
 
   // With `link: false` the Cast page leaves boxes without a cast unlinked, as when the Studio follows an Undo.
@@ -3998,14 +4036,24 @@ export class Studio {
   }
 
   buildHistory() {
-    const dialog = this.historyDialog = el('dialog', 'h3cx-history');
+    const dialog = this.historyDialog = el('dialog', 'h3c-dialog h3cx-history');
+    dialog.setAttribute('data-h3c-surface', '');
     dialog.setAttribute('aria-label', 'Timeline history');
-    const head = el('div', 'h3cx-history-head');
-    head.append(el('h2', 'h3cx-title', 'History'), button('Close', 'Close history', () => dialog.close()));
+    const head = el('div', 'h3c-dialog-head h3cx-history-head');
+    const closeBtn = this._historyCloseBtn = el('button', 'h3c-dialog-close', '×');
+    closeBtn.type = 'button';
+    closeBtn.title = 'Close history';
+    closeBtn.setAttribute('aria-label', 'Close history');
+    closeBtn.addEventListener('click', () => this.closeHistory());
+    head.append(el('h2', 'h3c-dialog-title', 'History'), closeBtn);
+    const body = el('div', 'h3c-dialog-body');
     this.historyList = el('ol', 'h3cx-history-list');
-    dialog.append(head, el('p', 'h3cx-note',
-      'Choose a state to restore it. Editing after a jump replaces the later steps. The latest 100 edits are kept for this session.'),
-      this.historyList);
+    body.append(
+      el('p', 'h3cx-note',
+        'Choose a state to restore it. Editing after a jump replaces the later steps. The latest 100 edits are kept for this session.'),
+      this.historyList,
+    );
+    dialog.append(head, body);
     dialog.addEventListener('keydown', event => {
       event.stopPropagation();
       const action = historyShortcut(event);
@@ -4078,12 +4126,17 @@ export class Studio {
   }
 
   buildShortcutsDialog() {
-    const dialog = this.shortcutsDialog = el('dialog', 'h3cx-shortcuts');
+    const dialog = this.shortcutsDialog = el('dialog', 'h3c-dialog h3cx-shortcuts');
+    dialog.setAttribute('data-h3c-surface', '');
     dialog.setAttribute('aria-labelledby', 'h3cx-shortcuts-title');
     const head = el('div', 'h3cx-shortcuts-head');
-    const title = el('h2', 'h3cx-title', 'Keyboard shortcuts');
+    const title = el('h2', 'h3c-dialog-title', 'Keyboard shortcuts');
     title.id = 'h3cx-shortcuts-title';
-    const closeBtn = this._shortcutsCloseBtn = button('Close', 'Close keyboard shortcuts', () => this.closeShortcutsDialog());
+    const closeBtn = this._shortcutsCloseBtn = el('button', 'h3c-dialog-close', '×');
+    closeBtn.type = 'button';
+    closeBtn.title = 'Close keyboard shortcuts';
+    closeBtn.setAttribute('aria-label', 'Close keyboard shortcuts');
+    closeBtn.addEventListener('click', () => this.closeShortcutsDialog());
     head.append(title, closeBtn);
 
     const modeBar = el('div', 'h3cx-shortcuts-mode');
@@ -4107,11 +4160,11 @@ export class Studio {
     modeBar.append(modeLabel, modeGroup);
 
     const note = this._shortcutsNote = el('p', 'h3cx-note', shortcutsDialogNote(this.shortcutMode()));
-    const header = el('div', 'h3cx-shortcuts-header');
+    const header = el('div', 'h3c-dialog-head h3cx-shortcuts-header');
     header.append(head, modeBar, note);
     const grid = this._shortcutsGrid = el('div', 'h3cx-shortcuts-grid');
     this._renderShortcutsDialogContent();
-    const body = this._shortcutsBody = el('div', 'h3cx-shortcuts-body');
+    const body = this._shortcutsBody = el('div', 'h3c-dialog-body h3cx-shortcuts-body');
     body.tabIndex = 0;
     body.setAttribute('tabindex', '0');
     body.setAttribute('role', 'region');
@@ -4119,30 +4172,12 @@ export class Studio {
     body.append(grid);
 
     dialog.append(header, body);
-    dialog.addEventListener?.('cancel', (event) => {
-      event.preventDefault?.();
-      this.closeShortcutsDialog();
-    });
     dialog.addEventListener?.('keydown', (event) => {
       event.stopPropagation?.();
-      if (event.key === 'Escape' || matchesCharacterShortcut(event, 'help', this.shortcutMode())) {
+      if (matchesCharacterShortcut(event, 'help', this.shortcutMode())) {
         event.preventDefault?.();
         this.closeShortcutsDialog();
       }
-    });
-    dialog.addEventListener?.('click', (event) => {
-      if (event.target === dialog) this.closeShortcutsDialog();
-    });
-    dialog.addEventListener?.('close', () => {
-      if (this._shortcutsFocus?.isActive?.()) {
-        this._shortcutsFocus.deactivate({ restoreFocus: true });
-      }
-    });
-    this._shortcutsFocus = createModalFocusManager({
-      container: dialog,
-      inertSiblingsOf: dialog,
-      initialFocus: closeBtn,
-      fallbackFocus: () => this.shortcutsButton ?? this.root,
     });
     this.root.append(dialog);
   }
@@ -4150,15 +4185,27 @@ export class Studio {
   openShortcutsDialog() {
     const dialog = this.shortcutsDialog;
     if (!dialog || dialog.open) return;
+    ensureThemeStyle();
     this._shortcutsModeRadio?.sync?.(this.shortcutMode());
     this._renderShortcutsDialogContent();
-    const previousFocus = typeof document !== 'undefined' ? document.activeElement ?? null : null;
-    if (typeof dialog.showModal === 'function') dialog.showModal();
-    else dialog.open = true;
-    this._shortcutsFocus?.activate?.({ initialFocus: this._shortcutsCloseBtn, previousFocus });
+    this._shortcutsController = openAccessibleModalDialog(dialog, {
+      mount: this.root,
+      initialFocus: this._shortcutsCloseBtn,
+      fallbackFocus: () => this.shortcutsButton ?? this.root,
+      onClose: () => {
+        this._shortcutsController = null;
+      },
+    });
+    this._shortcutsFocus = this._shortcutsController?.focusManager ?? null;
   }
 
   closeShortcutsDialog({ restoreFocus = true } = {}) {
+    const controller = this._shortcutsController;
+    this._shortcutsController = null;
+    if (controller) {
+      controller.close({ restoreFocus });
+      return;
+    }
     const dialog = this.shortcutsDialog;
     if (!dialog) return;
     const wasOpen = Boolean(dialog.open);
@@ -4175,12 +4222,35 @@ export class Studio {
   }
 
   openHistory() {
-    if (!this.host) return;
+    if (!this.host || this.historyDialog?.open) return;
+    ensureThemeStyle();
+    const previousFocus = typeof document !== 'undefined' ? document.activeElement ?? null : null;
     document.activeElement?.blur?.();
     this.host.history.endGroup();
-    this.historyDialog.showModal();
+    this._historyController = openAccessibleModalDialog(this.historyDialog, {
+      mount: this.root,
+      previousFocus,
+      focus: false,
+      fallbackFocus: () => this.historyButton ?? this.root,
+      onClose: () => {
+        this._historyController = null;
+      },
+    });
     this.refreshHistory();
-    this.historyList.querySelector('[aria-current="step"]')?.focus();
+    (this.historyList.querySelector('[aria-current="step"]') ?? this._historyCloseBtn)?.focus?.();
+  }
+
+  closeHistory({ restoreFocus = true } = {}) {
+    const controller = this._historyController;
+    this._historyController = null;
+    if (controller) {
+      controller.close({ restoreFocus });
+      return;
+    }
+    if (this.historyDialog?.open) {
+      try { this.historyDialog.close?.(); } catch {}
+      this.historyDialog.open = false;
+    }
   }
 
   refreshHistory() {
@@ -4216,7 +4286,8 @@ export class Studio {
     this.datasetExportDialog?.close?.();
     this.closeShortcutsDialog({ restoreFocus: false });
     this.host?.editor?.closeMarkerPopover?.({ restoreFocus: false });
-    this.historyDialog.close();
+    this.closeHistory({ restoreFocus: false });
+    this._newProjectController?.close({ restoreFocus: false });
     this.host?.history.endGroup();
     this.hideConflictBanner();
     this.hidePersistenceErrorBanner();
@@ -8204,7 +8275,11 @@ export class Studio {
     }
     if (this.newProjectDialog?.open) {
       event.stopPropagation();
-      if (event.key === 'Escape') { event.preventDefault(); this.newProjectDialog.close(); }
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        if (this._newProjectController) this._newProjectController.close();
+        else this.newProjectDialog.close();
+      }
       return;
     }
     const nestedDialogEl = findActiveNestedDialog(this);

@@ -4,10 +4,10 @@ import * as tracks from './h3c_tracks.mjs?v=2beaad31d4e1';
 import {frameTargets, endpointGuide, endpointReference, applyFrameGuide} from './h3c_shot_preview.mjs?v=811fcda26840';
 import {preparedStillPrompt} from './h3c_still_prompt_preparation.mjs?v=6cd6f4691384';
 import {acceptSceneAnchor} from './h3c_still_scene.mjs?v=0906bb5de9d7';
-import {preparationOf, requiredAssets} from './h3c_reference_preparation.mjs?v=a3dd87b5fe4b';
+import {preparationOf, requiredAssets} from './h3c_reference_preparation.mjs?v=20a2fc377ac5';
 import {decorateIcon, setIconLabel} from './h3c_icons.mjs?v=e91c97b6efd3';
 import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
-import {ensureThemeStyle} from './h3c_theme.mjs?v=7372258896e8';
+import {ensureThemeStyle} from './h3c_theme.mjs?v=ef6afd558258';
 import {createLiveAnnouncer} from './h3c_a11y.mjs?v=86429c164546';
 import {openAccessibleModalDialog} from './h3c_focus_trap.mjs?v=b350e23a78be';
 import {stageLabel, formatDuration, estimateRemainingMs, watchStatus} from './h3c_render_watch.mjs?v=e592a2b8749a';
@@ -18,52 +18,47 @@ const STYLE_ID = 'h3c-still-batch-style';
 const CSS = `
 .h3ct-still-batch{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap}
 .h3ct-still-batch>.h3ct-hint{margin:0;font-size:12px}
-.h3csb-dialog{width:min(640px,calc(100vw - 24px));max-width:calc(100vw - 24px);max-height:85dvh;padding:16px;box-sizing:border-box;
-  background:#1d2027;color:var(--input-text,#dfe3ea);border:1px solid #535b6c;border-radius:8px;font:13px/1.45 system-ui,sans-serif;
-  overflow:hidden}
-.h3csb-dialog[open]{display:flex;flex-direction:column;gap:10px}
-.h3csb-dialog::backdrop{background:#0009}
-.h3csb-head{display:flex;align-items:center;justify-content:space-between;gap:10px}
-.h3csb-head h2{margin:0;font-size:15px;font-weight:600}
-.h3csb-scopes{display:flex;flex-wrap:wrap;gap:4px;padding:2px;border-radius:7px;background:#ffffff08;width:fit-content;max-width:100%}
+.h3c-dialog.h3csb-dialog[open]{width:min(640px,calc(100vw - 24px));max-width:calc(100vw - 24px);max-height:85dvh;font:13px/1.45 system-ui,sans-serif}
+.h3csb-body{gap:10px}
+.h3csb-scopes{display:flex;flex-wrap:wrap;gap:4px;padding:2px;border-radius:7px;background:var(--h3c-surface-recessed);border:1px solid var(--h3c-border);width:fit-content;max-width:100%}
 .h3csb-scopes button{display:inline-flex;align-items:center;gap:6px;min-height:28px;padding:3px 10px;border:0;border-radius:5px;
-  background:transparent;color:#aab1bd;font:inherit;font-size:12px;font-weight:500;cursor:pointer}
-.h3csb-scopes button:hover{color:#e8ecf2;background:#ffffff0d}
-.h3csb-scopes button[aria-pressed="true"]{background:#2a3a55;color:#e3edff}
-.h3csb-kinds{display:flex;flex-wrap:wrap;align-items:center;gap:12px;font-size:12px;color:#c9d1dd}
+  background:transparent;color:var(--h3b-muted);font:inherit;font-size:12px;font-weight:500;cursor:pointer}
+.h3csb-scopes button:hover{color:var(--h3c-text-strong);background:var(--h3c-surface-hover)}
+.h3csb-scopes button[aria-pressed="true"]{background:var(--h3b-pressed);color:var(--h3c-accent-text)}
+.h3csb-kinds{display:flex;flex-wrap:wrap;align-items:center;gap:12px;font-size:12px;color:var(--h3c-text)}
 .h3csb-kinds label,.h3csb-option{display:inline-flex;align-items:center;gap:6px;cursor:pointer}
-.h3csb-list{flex:1 1 auto;min-height:100px;max-height:44vh;overflow-y:auto;border:1px solid #2c313c;border-radius:6px;background:#15171c}
-.h3csb-row{display:flex;align-items:center;gap:8px;padding:6px 10px;border-bottom:1px solid #262b36;font-size:12px;cursor:pointer}
+.h3csb-list{flex:1 1 auto;min-height:100px;max-height:44vh;overflow-y:auto;border:1px solid var(--h3c-border);border-radius:var(--h3c-control-radius);background:var(--h3c-bg)}
+.h3csb-row{display:flex;align-items:center;gap:8px;padding:6px 10px;border-bottom:1px solid var(--h3c-border-subtle);font-size:12px;cursor:pointer}
 .h3csb-row:last-child{border-bottom:0}
 .h3csb-row.disabled{opacity:.58;cursor:default}
-.h3csb-row.is-failed{background:rgba(147,0,10,.22);border-left:2px solid #ff8c82;padding-left:8px}
+.h3csb-row.is-failed{background:var(--h3c-danger-surface);border-left:2px solid var(--h3c-danger-surface-border);padding-left:8px}
 .h3csb-row-main{display:flex;flex-direction:column;gap:2px;flex:1 1 auto;min-width:0}
-.h3csb-row-title{font-weight:500;color:#dfe3ea}
-.h3csb-row-sub{font-size:11px;color:#aab1bd;overflow-wrap:anywhere}
-.h3csb-row-sub.error{color:#ffb4ab}
+.h3csb-row-title{font-weight:500;color:var(--h3c-text)}
+.h3csb-row-sub{font-size:11px;color:var(--h3b-muted);overflow-wrap:anywhere}
+.h3csb-row-sub.error{color:var(--h3c-danger-text)}
 .h3csb-badges{display:inline-flex;align-items:center;gap:4px;flex-wrap:wrap;flex-shrink:0}
-.h3csb-badge{padding:1px 6px;border-radius:9px;background:#ffffff12;color:#c9d1dd;font-size:11px;white-space:nowrap}
-.h3csb-badge.guide{background:#244838;color:#9de2be}
-.h3csb-badge.candidate{background:#2a3a55;color:#c5dcff}
-.h3csb-badge.disabled{background:#343a46;color:#b8c0ce}
-.h3csb-badge.missing{background:#3d2f1e;color:#f0c47a}
-.h3csb-badge.failed{background:#522026;color:#ffb4ab;border:1px solid rgba(255,180,171,.3)}
-.h3csb-option-wrap{display:flex;flex-direction:column;gap:2px;padding:8px 10px;border:1px solid #2c313c;border-radius:6px;background:#15171c}
-.h3csb-option-wrap small{color:#aab1bd;font-size:11px;padding-left:20px}
-.h3csb-progress{display:flex;flex-direction:column;gap:6px;padding:10px 12px;border:1px solid #2c313c;border-radius:6px;background:#15171c}
+.h3csb-badge{padding:1px 6px;border-radius:9px;background:var(--h3c-surface-hover);color:var(--h3c-text);font-size:11px;white-space:nowrap}
+.h3csb-badge.guide{background:var(--h3c-success-surface);color:var(--h3c-success-text)}
+.h3csb-badge.candidate{background:var(--h3b-pressed);color:var(--h3c-accent-text)}
+.h3csb-badge.disabled{background:var(--h3c-border);color:var(--h3b-muted)}
+.h3csb-badge.missing{background:var(--h3c-warning-surface);color:var(--h3c-warning-text)}
+.h3csb-badge.failed{background:var(--h3c-danger-surface);color:var(--h3c-danger-text);border:1px solid var(--h3c-danger-surface-border)}
+.h3csb-option-wrap{display:flex;flex-direction:column;gap:2px;padding:8px 10px;border:1px solid var(--h3c-border);border-radius:var(--h3c-control-radius);background:var(--h3c-bg)}
+.h3csb-option-wrap small{color:var(--h3b-muted);font-size:11px;padding-left:20px}
+.h3csb-progress{display:flex;flex-direction:column;gap:6px;padding:10px 12px;border:1px solid var(--h3c-border);border-radius:var(--h3c-control-radius);background:var(--h3c-bg)}
 .h3csb-progress progress{width:100%;height:7px;accent-color:var(--h3b-accent)}
 .h3csb-progress-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
-.h3csb-status{margin:0;font-size:12px;color:#dfe3ea;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
-.h3csb-status.error{color:#ff9e96}
+.h3csb-status{margin:0;font-size:12px;color:var(--h3c-text);overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+.h3csb-status.error{color:var(--h3c-danger-text)}
 .h3csb-warn-pill{display:inline-flex;align-items:center;gap:4px;padding:1px 8px;border-radius:999px;font-size:11px;font-weight:600;line-height:1.4;white-space:nowrap;flex:0 0 auto;font-variant-numeric:tabular-nums}
-.h3csb-warn-pill.is-reconnecting{background:#472326;border:1px solid #b84a4f;color:#ffd4d2}
-.h3csb-warn-pill.is-stalled{background:#3b2d15;border:1px solid #b58632;color:#f5cf82}
-.h3csb-alert{display:flex;align-items:flex-start;gap:6px;padding:7px 10px;border-radius:5px;background:rgba(202,129,0,.14);border:1px solid rgba(255,185,95,.35);color:#ffb95f;font-size:12px;line-height:1.4;overflow-wrap:anywhere}
+.h3csb-warn-pill.is-reconnecting{background:var(--h3c-danger-surface);border:1px solid var(--h3c-danger-surface-border);color:var(--h3c-danger-text)}
+.h3csb-warn-pill.is-stalled{background:var(--h3c-warning-surface);border:1px solid var(--h3c-warning-border);color:var(--h3c-warning-text)}
+.h3csb-alert{display:flex;align-items:flex-start;gap:6px;padding:7px 10px;border-radius:5px;background:var(--h3c-warning-surface);border:1px solid var(--h3c-warning-border);color:var(--h3c-warning-accent);font-size:12px;line-height:1.4;overflow-wrap:anywhere}
 .h3ct-still-batch[hidden],.h3csb-progress[hidden],.h3csb-warn-pill[hidden],.h3csb-alert[hidden]{display:none}
-.h3csb-warnings{margin:0;padding-left:18px;font-size:11px;color:#f0c47a}
-.h3csb-foot{display:flex;align-items:center;justify-content:flex-end;gap:8px;flex-wrap:wrap;padding-top:4px}
-.h3csb-foot-note{margin-right:auto;font-size:12px;color:#aab1bd;font-variant-numeric:tabular-nums}
-.h3csb-empty{margin:0;padding:18px 12px;text-align:center;color:#aab1bd;font-size:12px}
+.h3csb-warnings{margin:0;padding-left:18px;font-size:11px;color:var(--h3c-warning-text)}
+.h3csb-foot{flex-wrap:wrap}
+.h3csb-foot-note{margin-right:auto;font-size:12px;color:var(--h3b-muted);font-variant-numeric:tabular-nums}
+.h3csb-empty{margin:0;padding:18px 12px;text-align:center;color:var(--h3b-muted);font-size:12px}
 `;
 
 export function canonicalTarget(target) {
@@ -1008,15 +1003,17 @@ export class StillBatchControl {
   }
 
   buildDialog() {
-    const dialog = this.dialog = el('dialog', 'h3csb-dialog');
+    const dialog = this.dialog = el('dialog', 'h3c-dialog h3csb-dialog');
     dialog.setAttribute('data-h3c-surface', '');
     dialog.setAttribute('aria-label', 'Batch generate stills');
 
-    const head = el('div', 'h3csb-head');
-    this.closeTopButton = el('button', 'h3ct-button', 'Close');
+    const head = el('div', 'h3c-dialog-head h3csb-head');
+    this.closeTopButton = el('button', 'h3c-dialog-close', '×');
     this.closeTopButton.type = 'button';
+    this.closeTopButton.title = 'Close';
+    this.closeTopButton.setAttribute('aria-label', 'Close');
     this.closeTopButton.addEventListener('click', () => this.close());
-    head.append(el('h2', null, 'Batch generate stills'), this.closeTopButton);
+    head.append(el('h2', 'h3c-dialog-title', 'Batch generate stills'), this.closeTopButton);
 
     this.scopesEl = el('div', 'h3csb-scopes');
     this.scopesEl.setAttribute('role', 'group');
@@ -1112,42 +1109,49 @@ export class StillBatchControl {
     this.warningsEl = el('ul', 'h3csb-warnings');
     this.warningsEl.hidden = true;
 
-    const foot = el('div', 'h3csb-foot');
+    const body = el('div', 'h3c-dialog-body h3csb-body');
+    body.append(
+      this.scopesEl,
+      this.kindsEl,
+      this.listEl,
+      optionWrap,
+      this.progressWrap,
+      this.dialogStatusEl,
+      this.socketCalloutEl,
+      this.warningsEl,
+    );
+
+    const foot = el('div', 'h3c-dialog-foot h3csb-foot');
     this.footNoteEl = el('span', 'h3csb-foot-note');
-    this.dialogStopButton = el('button', 'h3ct-button', 'Stop after current');
+    this.dialogStopButton = el('button', 'h3c-btn', 'Stop after current');
     this.dialogStopButton.type = 'button';
     this.dialogStopButton.hidden = true;
     this.dialogStopButton.addEventListener('click', () => this.stop());
-    this.closeBottomButton = el('button', 'h3ct-button', 'Close');
-    this.closeBottomButton.type = 'button';
-    this.closeBottomButton.addEventListener('click', () => this.close());
-    this.dialogCancelButton = el('button', 'h3ct-button', 'Cancel');
+    this.dialogCancelButton = el('button', 'h3c-btn', 'Cancel');
     this.dialogCancelButton.type = 'button';
     this.dialogCancelButton.hidden = true;
     this.dialogCancelButton.addEventListener('click', () => this.cancel());
-    this.dialogSkipButton = el('button', 'h3ct-button', 'Skip');
+    this.dialogSkipButton = el('button', 'h3c-btn', 'Skip');
     this.dialogSkipButton.type = 'button';
     this.dialogSkipButton.hidden = true;
     this.dialogSkipButton.addEventListener('click', () => this.skip());
-    this.dialogRetryButton = el('button', 'h3ct-button h3ct-primary', 'Retry');
+    this.dialogRetryButton = el('button', 'h3c-btn h3c-btn-primary', 'Retry');
     this.dialogRetryButton.type = 'button';
     this.dialogRetryButton.hidden = true;
     this.dialogRetryButton.addEventListener('click', () => this.retry());
-    this.runButton = el('button', 'h3ct-button h3ct-primary', 'Generate stills');
+    this.runButton = el('button', 'h3c-btn h3c-btn-primary', 'Generate stills');
     this.runButton.type = 'button';
     this.runButton.addEventListener('click', () => this.start());
     foot.append(
       this.footNoteEl,
       this.dialogStopButton,
-      this.closeBottomButton,
       this.dialogCancelButton,
       this.dialogSkipButton,
       this.dialogRetryButton,
       this.runButton,
     );
 
-    dialog.append(head, this.scopesEl, this.kindsEl, this.listEl, optionWrap, this.progressWrap,
-      this.dialogStatusEl, this.socketCalloutEl, this.warningsEl, foot);
+    dialog.append(head, body, foot);
     this.dialogAnnouncer = createLiveAnnouncer({container: dialog});
     this._lastProgressAlert = '';
     this._lastDialogStatus = '';
