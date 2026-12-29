@@ -45,7 +45,9 @@ class DomainTest(unittest.TestCase):
 
     def test_registry_exposes_all_tools_annotations_and_routes(self):
         defs = get_tool_definitions()
-        self.assertEqual(len(defs), 69)
+        self.assertEqual(len(defs), 72)
+        self.assertTrue(defs['h3_list_prompt_presets'].annotations.read_only_hint)
+        self.assertTrue(defs['h3_delete_prompt_preset'].annotations.destructive_hint)
         self.assertTrue(defs['h3_list_loras'].annotations.read_only_hint)
         self.assertTrue(defs['h3_job_status'].annotations.read_only_hint)
         self.assertFalse(defs['h3_job_status'].annotations.destructive_hint)
@@ -62,6 +64,10 @@ class DomainTest(unittest.TestCase):
         self.assertIn('POST /h3c/timeline/flatten', routes)
         self.assertIn('POST /h3c/prompt/field-assist', routes)
         self.assertIn('POST /h3c/prompts/convert', routes)
+        self.assertIn('GET /h3c/prompt-presets', routes)
+        self.assertIn('POST /h3c/prompt-presets', routes)
+        self.assertIn('PUT /h3c/prompt-presets/{id}', routes)
+        self.assertIn('DELETE /h3c/prompt-presets/{id}', routes)
         self.assertIn('POST /h3c/projects/{id}/export-dataset', routes)
 
     def test_host_tools_need_no_dummy_target_and_filter_nodes(self):
@@ -580,3 +586,43 @@ class DomainTest(unittest.TestCase):
         res = self.tools.h3_story_bible_update('assign', self.target, self.rev, box='a', entity='e1')
         self.assertTrue(res['ok'])
         self.assertEqual(res['prompt_specs'], {'a': spec_delta})
+
+    def test_prompt_preset_tools_list_save_and_delete(self):
+        self.route(
+            'GET',
+            '/h3c/prompt-presets?scope=builtin&q=golden&category=look',
+            {'ok': True, 'presets': [{'id': 'builtin:warm-golden-hour', 'title': 'Warm Golden Hour'}]},
+        )
+        listed = self.tools.h3_list_prompt_presets(q='golden', category='look', scope='builtin')
+        self.assertTrue(listed['ok'])
+        self.assertIn('q=golden', self.host.requests[-1]['path'])
+        self.assertIn('scope=builtin', self.host.requests[-1]['path'])
+
+        self.route('POST', '/h3c/prompt-presets', {'ok': True, 'preset': {'id': 'preset_1', 'title': 'Warm Cinema'}})
+        created = self.tools.h3_save_prompt_preset(
+            title='Warm Cinema',
+            fields={'style': '35mm film', 'lighting': {'lighting': 'Golden hour'}},
+            category='look',
+            description='Warm look',
+        )
+        self.assertEqual(created['preset']['id'], 'preset_1')
+        self.assertEqual(self.host.requests[-1]['method'], 'POST')
+
+        self.route('PUT', '/h3c/prompt-presets/preset_1', {'ok': True, 'preset': {'id': 'preset_1', 'title': 'Warm Cinema v2'}})
+        updated = self.tools.h3_save_prompt_preset(
+            title='Warm Cinema v2',
+            fields={'style': '35mm anamorphic'},
+            preset_id='preset_1',
+        )
+        self.assertEqual(updated['preset']['title'], 'Warm Cinema v2')
+        self.assertEqual(self.host.requests[-1]['method'], 'PUT')
+
+        self.route('DELETE', '/h3c/prompt-presets/preset_1', {'ok': True, 'deleted': True, 'id': 'preset_1'})
+        deleted = self.tools.h3_delete_prompt_preset('preset_1')
+        self.assertTrue(deleted['deleted'])
+        self.assertEqual(self.host.requests[-1]['method'], 'DELETE')
+
+        with self.assertRaises(StudioError):
+            self.tools.h3_save_prompt_preset(title=' ', fields={'style': 'film'})
+        with self.assertRaises(StudioError):
+            self.tools.h3_delete_prompt_preset(' ')

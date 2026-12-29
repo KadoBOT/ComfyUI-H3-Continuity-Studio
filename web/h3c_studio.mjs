@@ -31,6 +31,7 @@ import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_
 import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=77fbb327b39c';
 import {CONTINUOUS_EXPORT_COPY, DATASET_EXPORT_COPY, formatUserError} from './h3c_copy.mjs?v=b1a75346ebe4';
 import {scopesMatch} from './h3c_continuous_export_client.mjs?v=b80a051ff4b3';
+import {buildStarterClipSpec, getStarterTemplate, listStarterTemplates} from './h3c_starter_templates.mjs?v=9fbad8853ab4';
 
 function findActiveNestedDialog(studio) {
   const docBody = typeof document !== 'undefined' ? document.body : null;
@@ -292,7 +293,20 @@ const CSS = `
 .h3cx-starter-cta{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;padding:10px 12px;border:1px solid #354764;border-radius:6px;background:#1a2230;color:#d6e5ff;font-size:13px}
 .h3cx-starter-cta-text{flex:1 1 220px;min-width:0}
 .h3cx-starter-cta-actions{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap}
+.h3cx-starter-templates{display:flex;flex-direction:column;gap:6px;margin-top:2px}
+.h3cx-starter-templates-head{font-size:11px;font-weight:600;letter-spacing:.02em;color:#aeb8cc}
+.h3cx-starter-templates-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+@media (max-width:760px){.h3cx-starter-templates-grid{grid-template-columns:1fr}}
+.h3cx-starter-template-card{display:flex;flex-direction:column;align-items:flex-start;gap:4px;padding:9px 10px;border:1px solid #303746;border-radius:6px;background:#171a20;color:#e2e6f0;text-align:left;cursor:pointer;transition:background-color .15s,border-color .15s}
+.h3cx-starter-template-card:hover:not(:disabled){background:#1f242e;border-color:#5373a8}
+.h3cx-starter-template-card:disabled{opacity:.5;cursor:not-allowed}
+.h3cx-starter-template-title{font-size:12px;font-weight:600;color:#e8ecf5}
+.h3cx-starter-template-desc{font-size:11px;line-height:1.4;color:#a7b2c6}
 .h3cx-empty-inspector{display:flex;flex-direction:column;align-items:flex-start;gap:8px}
+.h3cx-empty-inspector-templates{display:flex;flex-direction:column;gap:5px;width:100%;padding-top:6px;border-top:1px solid #2b303b}
+.h3cx-empty-inspector-templates-label{font-size:11px;font-weight:600;color:#aeb8cc}
+.h3cx-empty-inspector-templates-list{display:flex;flex-wrap:wrap;gap:6px}
+.h3cx-template-desc-hint{margin:4px 0 0;font-size:11px;color:#aeb8cc}
 .h3cx-story-pane .h3cs-title{font-size:15px}
 #h3cx-story-pane-outline .h3cs-heading{display:none}
 .h3cx-story-pane .h3cs-part{gap:4px}
@@ -1706,8 +1720,26 @@ export class Studio {
     this.starterCastBtn.hidden = true;
     starterActions.append(this.starterClipBtn, this.starterSecondClipBtn, this.starterStoryBtn, this.starterCastBtn);
     this.starterCta.append(starterText, starterActions);
+    this.starterTemplatesRow = el('div', 'h3cx-starter-templates');
+    this.starterTemplatesRow.hidden = true;
+    const starterTemplatesHead = el('span', 'h3cx-starter-templates-head', 'Starter templates');
+    const starterTemplatesGrid = el('div', 'h3cx-starter-templates-grid');
+    this.starterTemplateCards = [];
+    for (const tpl of listStarterTemplates()) {
+      const card = el('button', 'h3cx-starter-template-card');
+      card.type = 'button';
+      card.dataset.starterTemplate = tpl.id;
+      card.title = `Start from ${tpl.shortLabel}: ${tpl.description}`;
+      const titleEl = el('span', 'h3cx-starter-template-title', tpl.shortLabel);
+      const descEl = el('span', 'h3cx-starter-template-desc', tpl.description);
+      card.append(titleEl, descEl);
+      card.addEventListener('click', () => this.applyStarterTemplate(tpl.id));
+      this.starterTemplateCards.push(card);
+      starterTemplatesGrid.append(card);
+    }
+    this.starterTemplatesRow.append(starterTemplatesHead, starterTemplatesGrid);
     this.player = player;
-    player.append(views, this.continuousExportBar, stage, this.starterCta, this.hint, this.pinNote, this.soundtrackNote);
+    player.append(views, this.continuousExportBar, stage, this.starterCta, this.starterTemplatesRow, this.hint, this.pinNote, this.soundtrackNote);
 
     this.library = el('aside', 'h3cx-library');
     this.library.id = 'h3cx-references';
@@ -1802,9 +1834,21 @@ export class Studio {
     this.emptyInspectorStoryBtn = button('Write full story with AI', 'Open the AI Story workspace to generate clips, Cast, and prompts', () => this.openFocus('story'));
     this.emptyInspectorStoryBtn.hidden = true;
     emptyInspectorActions.append(this.emptyInspectorClipBtn, this.emptyInspectorStoryBtn);
+    const emptyInspectorTemplates = el('div', 'h3cx-empty-inspector-templates');
+    const emptyInspectorTemplatesLabel = el('span', 'h3cx-empty-inspector-templates-label', 'Or start from a starter template:');
+    const emptyInspectorTemplatesList = el('div', 'h3cx-empty-inspector-templates-list');
+    this.emptyInspectorTemplateBtns = [];
+    for (const tpl of listStarterTemplates()) {
+      const tplBtn = button(tpl.shortLabel, `Start from ${tpl.shortLabel}: ${tpl.description}`, () => this.applyStarterTemplate(tpl.id));
+      tplBtn.dataset.starterTemplate = tpl.id;
+      this.emptyInspectorTemplateBtns.push(tplBtn);
+      emptyInspectorTemplatesList.append(tplBtn);
+    }
+    emptyInspectorTemplates.append(emptyInspectorTemplatesLabel, emptyInspectorTemplatesList);
     this.emptyInspector.append(
       el('span', null, 'Start with Clip 1 or drop a video file onto the Timeline lane.'),
       emptyInspectorActions,
+      emptyInspectorTemplates,
     );
     this.clipSizeMatchEl = el('div', 'h3cx-size-match-notice');
     this.clipSizeMatchEl.hidden = true;
@@ -2342,11 +2386,34 @@ export class Studio {
     populateFolderOptions(seedFolders, defaultFolder, initialFolder, {preserveMissing: true});
     folderField.append(folderLabel, folderSelect, newFolderInput);
 
+    const starterField = el('div', 'h3cx-field');
+    const starterSelectId = 'h3cx-new-project-starter';
+    const starterLabel = el('label', 'h3cx-label', 'Starter template');
+    starterLabel.setAttribute('for', starterSelectId);
+    const starterSelect = el('select', 'h3cx-new-project-starter');
+    starterSelect.id = starterSelectId;
+    starterSelect.setAttribute('aria-label', 'Starter sequence template');
+    const blankOpt = el('option', null, 'Blank project (0 clips)');
+    blankOpt.value = '';
+    starterSelect.append(blankOpt);
+    for (const tpl of listStarterTemplates()) {
+      const opt = el('option', null, tpl.shortLabel);
+      opt.value = tpl.id;
+      starterSelect.append(opt);
+    }
+    const starterHint = el('p', 'h3cx-template-desc-hint', 'Start with an empty timeline, or pick an offline multi-clip starter sequence.');
+    starterSelect.addEventListener('change', () => {
+      const chosen = getStarterTemplate(starterSelect.value);
+      setText(starterHint, chosen ? chosen.description : 'Start with an empty timeline, or pick an offline multi-clip starter sequence.');
+    });
+    starterField.append(starterLabel, starterSelect, starterHint);
+
     dialog.append(Object.assign(el('h2', 'h3cx-title', 'New project'), {id:'h3cx-new-project-title'}),
-      el('p', null, "Start a new blank project in this workflow. Timeline clips, Cast, generated Story results and selected references are cleared. Uploaded pictures, RefMods, connected images and audio stay available. Generated files are kept."),
+      el('p', null, "Start a new project in this workflow. Timeline clips, Cast, generated Story results and selected references are cleared. Uploaded pictures, RefMods, connected images and audio stay available. Generated files are kept."),
       el('p', null, 'Unapplied form drafts for the old Timeline are cleared.'),
       titleField,
-      folderField);
+      folderField,
+      starterField);
     const message = el('p', 'h3cx-note');
     message.setAttribute('aria-live', 'polite');
     const cancel = button('Cancel', 'Keep this project open', () => dialog.close());
@@ -2374,6 +2441,7 @@ export class Studio {
           title: titleInput.value.trim(),
           folder: chosenFolder,
           ...(isCreatingFolder ? {createFolder: true} : {}),
+          ...(starterSelect.value ? {starterTemplateId: starterSelect.value} : {}),
         });
         dialog.close();
       } catch (error) {
@@ -7793,6 +7861,7 @@ export class Studio {
       const showStarter = !watch?.running && !takeUrl && !fullUrl && !hasSequence
         && isStarterBlankTimeline(editor?.state, (item) => editor?.statusOf?.(item));
       this.starterCta.hidden = !showStarter;
+      if (this.starterTemplatesRow) this.starterTemplatesRow.hidden = !showStarter;
     }
     this.syncStarterCta();
     this.syncTransport?.();
@@ -7817,9 +7886,50 @@ export class Studio {
   syncStarterCta() {
     const aiReady = this._hasStarterAi();
     const hasCast = this._hasStarterCastContext();
+    const readOnly = Boolean(this.host?.editor?.readOnly?.length);
     if (this.starterStoryBtn) this.starterStoryBtn.hidden = !aiReady;
     if (this.starterCastBtn) this.starterCastBtn.hidden = !hasCast;
     if (this.emptyInspectorStoryBtn) this.emptyInspectorStoryBtn.hidden = !aiReady;
+    for (const card of this.starterTemplateCards ?? []) card.disabled = readOnly;
+    for (const btn of this.emptyInspectorTemplateBtns ?? []) btn.disabled = readOnly;
+  }
+
+  applyStarterTemplate(templateId) {
+    const editor = this.host?.editor;
+    if (!editor || editor.readOnly?.length) return false;
+    if (editor.promptDraftsReady?.() === false) return false;
+    const template = getStarterTemplate(templateId);
+    if (!template) return false;
+    const context = this.host?.context?.() ?? 0;
+    this.host?.undoStep?.();
+    const reuseBlankFirst = editor.state.boxes.length === 1
+      && isStarterBlankTimeline(editor.state, (item) => editor?.statusOf?.(item));
+    const firstIndex = reuseBlankFirst ? 0 : editor.state.boxes.length;
+    for (let i = 0; i < template.clips.length; i++) {
+      const clipDef = template.clips[i];
+      let box;
+      if (i === 0 && reuseBlankFirst) {
+        box = editor.state.boxes[0];
+        box.frames = clipDef.frames;
+        box.cut = false;
+      } else {
+        const idx = addBox(editor.state, context, clipDef.frames);
+        box = editor.state.boxes[idx];
+      }
+      const {prompt_spec, prompt} = buildStarterClipSpec(clipDef);
+      box.prompt_spec = prompt_spec;
+      box.prompt = prompt;
+      if (i > 0 && clipDef.cut) box.cut = true;
+    }
+    editor.selected = firstIndex;
+    editor.selectionAnchor = firstIndex;
+    const firstBox = editor.state.boxes[firstIndex];
+    editor.selectedIds = firstBox ? new Set([firstBox.id]) : new Set();
+    editor.commit?.();
+    this.host?.undoStep?.();
+    this.inspect({ kind: 'clip', box: firstBox?.id ?? null, reveal: true });
+    editor.focusClipPrompt?.();
+    return true;
   }
 
   startWritingClip1() {

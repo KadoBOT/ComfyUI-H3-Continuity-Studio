@@ -24,7 +24,7 @@ For installation, local/remote URLs, credentials and client setup (Codex, Claude
 - **Managed document shape**: `{name,timeline,settings,assets,consumer,semantic_boxes?}`. Creation also needs an available `profile`; existing projects keep their pinned profile/digest.
 - **Executable snapshots**: A native workflow snapshot is `{ui:<editor workflow>,api:<ComfyUI API prompt>}` with matching Timeline node identity. `h3_register_workflow` requires the current revision when replacing an existing snapshot. Supported literal/Primitive widget bindings update without detaching links; computed or changed wiring requires recapture. For timed text with `audio_sha256`, native planning derives a verified asset binding from the saved file-backed audio clip or direct literal `LoadAudio` source.
 
-## Tool catalog (68 tools)
+## Tool catalog (72 tools)
 
 Safety annotations: `RO` (read-only), `WRITE` (mutating, non-destructive), `DESTRUCTIVE` (destructive or irreversible), `IDEM` (idempotent), `OPEN` (calls external/open-world LLM or vision backend).
 
@@ -491,6 +491,26 @@ Safety annotations: `RO` (read-only), `WRITE` (mutating, non-destructive), `DEST
 - **Parameters**: `job` (`JobHandle`), `reason`, `confirm_prompt_id?`
 - **Routes**: `POST /h3c/api/v1/jobs/{job_id}/abandon`
 - **Behavior**: Human-attested abandonment of a held managed job. Requires an explicit human `reason` and matching `confirm_prompt_id`; never call automatically.
+
+### Prompt preset tools
+
+#### `h3_list_prompt_presets`
+- **Safety**: `RO`, `IDEM`
+- **Parameters**: `q?`, `category?`, `scope` (`all` | `workspace` | `builtin`, default `all`)
+- **Routes**: `GET /h3c/prompt-presets`
+- **Behavior**: Lists workspace-persisted and read-only built-in prompt presets containing partial canonical `prompt_spec` shot fields (`style`, `composition`, `camera_chain`, `lighting`), with optional substring search, category filter, and scope filter.
+
+#### `h3_save_prompt_preset`
+- **Safety**: `WRITE`
+- **Parameters**: `title`, `fields` (object of partial `prompt_spec` shot fields: `style`, `composition`, `camera_chain`, `lighting`), `category` (default `"look"`), `description` (default `""`), `preset_id?` (omit to create a new preset; pass an existing workspace id to update)
+- **Routes**: `POST /h3c/prompt-presets`, `PUT /h3c/prompt-presets/{id}`
+- **Behavior**: Creates or updates a workspace-persisted prompt preset in `studio.sqlite3`. Rejects empty titles, unsupported field groups, and edits to read-only `builtin:` presets.
+
+#### `h3_delete_prompt_preset`
+- **Safety**: `DESTRUCTIVE`, `IDEM`
+- **Parameters**: `preset_id`
+- **Routes**: `DELETE /h3c/prompt-presets/{id}`
+- **Behavior**: Permanently deletes a user-created workspace prompt preset by id. Rejects attempts to delete read-only `builtin:` presets.
 
 ## MCP Prompts (3)
 

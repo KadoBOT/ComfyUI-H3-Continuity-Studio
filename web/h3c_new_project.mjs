@@ -1,13 +1,19 @@
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
+import {buildStarterTimelineBoxes} from './h3c_starter_templates.mjs?v=9fbad8853ab4';
 
 // Reset authored Timeline content; uploaded pictures and source configuration stay available.
-export function freshProject(text, title = '') {
+export function freshProject(text, title = '', options = {}) {
  let old;
  try { old = parseJSON(text); } catch { throw new Error('Repair the Timeline JSON before starting a project.'); }
  if (!old || typeof old !== 'object' || Array.isArray(old)) throw new Error('Repair the Timeline JSON before starting a project.');
  const cleanTitle = String(title ?? '').trim().slice(0, 120);
+ const starterTemplateId = String(options?.starterTemplateId ?? '').trim();
+ const starter = starterTemplateId ? buildStarterTimelineBoxes(starterTemplateId) : null;
  const shortId = crypto.randomUUID().slice(0, 8);
- const timeline = {version:1,prompt:'',boxes:[]};
+ const timeline = {version:1,prompt:'',boxes: starter ? starter.boxes : []};
+ if (starter?.requires?.length) {
+  timeline.requires = [...starter.requires];
+ }
  if (cleanTitle) {
   timeline.story = {title:cleanTitle,premise:'',rules:'',template:'',idea_images:[],continuity_notes:''};
  }
