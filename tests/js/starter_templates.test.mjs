@@ -8,7 +8,10 @@ import {
 } from '../../web/h3c_starter_templates.mjs';
 import {freshProject} from '../../web/h3c_new_project.mjs';
 import {parseJSON} from '../../web/h3c_project.mjs';
-import {FEATURE as STRUCTURED_PROMPTS_FEATURE} from '../../web/h3c_prompt_spec.mjs';
+import {
+  FEATURE as STRUCTURED_PROMPTS_FEATURE,
+  lintPromptSpec,
+} from '../../web/h3c_prompt_spec.mjs';
 import {Studio} from '../../web/h3c_studio.mjs';
 import {visibleFrames} from '../../web/h3c_timeline_model.mjs';
 
@@ -29,6 +32,7 @@ test('starter template catalog exposes 3 offline multi-clip templates with valid
       assert.ok(box.id);
       assert.ok(box.frames > 0);
       assert.equal(box.prompt_spec.version, 1);
+      assert.deepEqual(lintPromptSpec(box.prompt_spec), []);
       assert.ok(box.prompt.trim().length > 0);
       if (i > 0) assert.equal(box.cut, true);
       if ((tpl.clips[i].spec?.shot?.dialogue?.length ?? 0) > 0) {

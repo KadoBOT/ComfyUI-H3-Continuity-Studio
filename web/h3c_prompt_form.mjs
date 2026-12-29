@@ -579,8 +579,8 @@ export class PromptFormPanel {
     popover.setAttribute('role','dialog');
     popover.setAttribute('aria-label','Prompt presets');
     popover.hidden=true;
-    popover.addEventListener('keydown',event=>{
-      if(event.key==='Escape'){
+    root.addEventListener('keydown',event=>{
+      if(this._presetsOpen&&event.key==='Escape'){
         event.preventDefault?.();
         event.stopPropagation?.();
         this._closePresetsPopover();

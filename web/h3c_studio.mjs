@@ -31,7 +31,7 @@ import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_
 import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=4442a683ee0d';
 import {CONTINUOUS_EXPORT_COPY, DATASET_EXPORT_COPY, OPTIONAL_SOCKET_COPY, formatUnwiredSocketGuidance, formatUserError} from './h3c_copy.mjs?v=fd024fecd04d';
 import {scopesMatch} from './h3c_continuous_export_client.mjs?v=b80a051ff4b3';
-import {buildStarterClipSpec, getStarterTemplate, listStarterTemplates} from './h3c_starter_templates.mjs?v=4443715aeae4';
+import {buildStarterClipSpec, getStarterTemplate, listStarterTemplates} from './h3c_starter_templates.mjs?v=cdcb08c1ce31';
 
 function findActiveNestedDialog(studio) {
   const docBody = typeof document !== 'undefined' ? document.body : null;

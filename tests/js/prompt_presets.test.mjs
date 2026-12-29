@@ -399,3 +399,46 @@ test('PromptFormPanel applies updated preset fields when title and badges are un
     globalThis.document.removeEventListener = origRemove;
   }
 });
+
+test('PromptFormPanel presetsBar Escape handler closes open popover from root and ignores Escape when closed', () => {
+  installDom();
+  const spec = makeStructuredSpec();
+  const clip = {id: 'b1', frames: 90, prompt_spec: spec, prompt: compilePromptSpec(spec)};
+  const editor = {
+    readOnly: [],
+    selected: 0,
+    state: {prompt: '', boxes: [clip]},
+    video: () => clip,
+    tags: () => [],
+    pickedInfo: () => ({tags: []}),
+    host: {promptPresetFetch: null, context: () => 39, undoStep: () => {}},
+    applyPromptSpec: () => true,
+    commit: () => {},
+    typed: () => {},
+  };
+
+  const form = new PromptFormPanel(editor);
+  form.render();
+  const bar = form._shell.presetsBar;
+
+  // When closed, Escape on presetsBar.root should not be intercepted
+  let stopped = 0;
+  let prevented = 0;
+  const closedEvt = {key: 'Escape', preventDefault: () => { prevented++; }, stopPropagation: () => { stopped++; }};
+  for (const fn of bar.root.listeners.get('keydown') ?? []) fn(closedEvt);
+  assert.equal(stopped, 0);
+  assert.equal(prevented, 0);
+
+  // When open, Escape on presetsBar.root closes popover, stops propagation, and focuses trigger
+  let triggerFocused = 0;
+  bar.trigger.focus = () => { triggerFocused++; };
+  form._openPresetsPopover('browse');
+  assert.equal(form._presetsOpen, true);
+  const openEvt = {key: 'Escape', preventDefault: () => { prevented++; }, stopPropagation: () => { stopped++; }};
+  for (const fn of bar.root.listeners.get('keydown') ?? []) fn(openEvt);
+  assert.equal(form._presetsOpen, false);
+  assert.equal(bar.popover.hidden, true);
+  assert.equal(stopped, 1);
+  assert.equal(prevented, 1);
+  assert.equal(triggerFocused, 1);
+});

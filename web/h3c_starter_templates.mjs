@@ -52,7 +52,7 @@ export const STARTER_TEMPLATES = Object.freeze([
         frames: 73,
         cut: true,
         spec: Object.freeze({
-          summary: 'Close-up insert highlighting a key tactile detail or action.',
+          summary: 'Tactile detail insert highlighting a key object or small action.',
           style: 'Live-action',
           shot: Object.freeze({
             style: 'Live-action',
@@ -61,7 +61,7 @@ export const STARTER_TEMPLATES = Object.freeze([
               framing: 'Tight detail insert centered on the focal object',
             }),
             action_chain: Object.freeze({
-              primary_action: '[Describe the close-up texture, hands, or small focal movement]',
+              primary_action: '[Describe the tactile texture, hands, or small focal movement]',
             }),
             camera_chain: Object.freeze({
               movement_id: 'move-static',
@@ -72,7 +72,7 @@ export const STARTER_TEMPLATES = Object.freeze([
               lighting: 'Natural daylight',
               materials: 'Crisp surface texture and fine detail',
             }),
-            scene_sound: 'Clear close-up foley matching the detail action.',
+            scene_sound: 'Clear intimate foley matching the detail action.',
           }),
         }),
       }),
@@ -150,7 +150,7 @@ export const STARTER_TEMPLATES = Object.freeze([
         frames: 73,
         cut: true,
         spec: Object.freeze({
-          summary: 'Macro close-up gliding across the product finish and craftsmanship.',
+          summary: 'Detailed texture pass highlighting the product finish and craftsmanship.',
           style: 'Modern digital',
           shot: Object.freeze({
             style: 'Modern digital',
@@ -180,7 +180,7 @@ export const STARTER_TEMPLATES = Object.freeze([
         frames: 90,
         cut: true,
         spec: Object.freeze({
-          summary: 'Smooth studio orbit showcasing the full product profile.',
+          summary: 'Full studio showcase presenting the complete product profile.',
           style: 'Modern digital',
           shot: Object.freeze({
             style: 'Modern digital',
@@ -219,7 +219,7 @@ export const STARTER_TEMPLATES = Object.freeze([
         frames: 107,
         cut: false,
         spec: Object.freeze({
-          summary: 'Over-the-shoulder medium close-up on Speaker A delivering the opening line.',
+          summary: 'Speaker A delivering the opening line in conversation.',
           style: 'Live-action',
           shot: Object.freeze({
             style: 'Live-action',
@@ -261,7 +261,7 @@ export const STARTER_TEMPLATES = Object.freeze([
         frames: 107,
         cut: true,
         spec: Object.freeze({
-          summary: 'Matched reverse over-the-shoulder angle on Speaker B responding.',
+          summary: 'Speaker B listening and delivering the response.',
           style: 'Live-action',
           shot: Object.freeze({
             style: 'Live-action',
