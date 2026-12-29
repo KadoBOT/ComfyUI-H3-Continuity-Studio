@@ -5,6 +5,8 @@ import * as tracks from '../../web/h3c_tracks.mjs';
 import * as model from '../../web/h3c_timeline_model.mjs';
 import * as shotPreview from '../../web/h3c_shot_preview.mjs';
 import {overlapPairs, visibleSpans} from '../../web/h3c_track_editor.mjs';
+import {captureWindows, resolveWindows, outputWindows, timelineAudioParts} from '../../web/h3c_audio_windows.mjs';
+import {buildSequencePlaylist} from '../../web/h3c_sequence_player.mjs';
 
 installDom();
 const element = Object.getPrototypeOf(document.createElement('div'));
@@ -995,3 +997,161 @@ test('multi-track dropConflictBlocker, carryConflictBlocker, and describeBox mat
   assert.equal(slotSortCalls, 2, 'REF2VA describeBox must sort images and audios once each, with no redundant pre-sorts');
 });
 
+function makeAudioBridgeBenchState(clipCount, trackCount = 30) {
+  const boxes = [];
+  const bridges = [];
+  const statusBoxes = [];
+  const statusBridges = [];
+  for (let i = 0; i < clipCount; i++) {
+    const id = `b${i + 1}`;
+    boxes.push({id, frames: 96, cut: true, exact: true, prompt: 'shot', seed: i});
+    statusBoxes.push({id, status: 'done', video: {filename: `${id}.mp4`, subfolder: '', type: 'output'}});
+    if (i > 0 && i % 2 === 0) {
+      bridges.push({before: id, frames: 12, mode: 'insert'});
+      statusBridges.push({box: id, status: 'done', video: {filename: `br_${id}.mp4`, frames: 12}});
+    } else if (i > 0 && i % 5 === 0) {
+      bridges.push({before: id, mode: 'edit', left: 12, right: 12});
+      statusBridges.push({box: id, status: 'done', video: {filename: `eb_${id}.mp4`, frames: 24}});
+    }
+  }
+  const boxSpans = [];
+  let start = 0;
+  let inserted = 0;
+  for (let i = 0; i < clipCount; i++) {
+    const id = boxes[i].id;
+    const br = bridges.find(b => b.before === id && b.mode === 'insert');
+    if (br) inserted += br.frames / 24;
+    boxSpans.push({id, start, duration: 4, ...(inserted ? {inserted} : {})});
+    start += 4;
+  }
+  const audio_clips = [];
+  for (let t = 0; t < trackCount; t++) {
+    const base = {
+      slot: `audio${t + 1}`,
+      file: {filename: `track${t + 1}.wav`, subfolder: '', type: 'input'},
+      start: 0,
+      source_start: 0,
+      duration: clipCount * 4,
+      in_full_video: true,
+      through_bridges: true,
+    };
+    base.box_windows = captureWindows(base, boxSpans, {file: base.file});
+    audio_clips.push(base);
+  }
+  return {
+    state: {version: 1, prompt: '', boxes, bridges, audio_clips},
+    status: {ok: true, boxes: statusBoxes, bridges: statusBridges},
+    boxSpans,
+  };
+}
+
+test('outputWindows, timelineAudioParts, and buildSequencePlaylist preserve exact outputs for overlapping windows, through_bridges gaps, and multi-bridge timelines', () => {
+  const {state, status, boxSpans} = makeAudioBridgeBenchState(12, 4);
+  // Add bypassed and replace bridges, and convert b7 to an edit bridge adjacent to b6's edit bridge
+  state.bridges = state.bridges.filter(b => b.before !== 'b7');
+  status.bridges = status.bridges.filter(b => b.box !== 'b7');
+  state.bridges.push(
+    {before: 'b2', frames: 12, bypass: true},
+    {before: 'b4', mode: 'replace', left: 12, right: 12},
+    {before: 'b7', mode: 'edit', left: 12, right: 12},
+  );
+  status.bridges.push({box: 'b7', status: 'done', video: {filename: 'eb_b7.mp4', frames: 24}});
+
+  // Naive reference for timelineAudioParts
+  const expectedParts = state.boxes.flatMap((box, index) => {
+    const bridge = index > 0 && box.cut
+      ? state.bridges.find(b => b.before === box.id && b.mode !== 'replace' && b.mode !== 'edit' && b.bypass !== true)
+      : null;
+    return [...(bridge ? [{frames: bridge.frames, coverage: []}] : []), {frames: box.frames, coverage: [{box: box.id, first: 0, frames: box.frames}]}];
+  });
+  const parts = timelineAudioParts(state);
+  assert.deepEqual(parts, expectedParts);
+
+  // Overlapping duplicate windows on the same box + through_bridges gaps
+  const clip = state.audio_clips[0];
+  const resolved = resolveWindows(clip, boxSpans);
+  const overlapping = [
+    ...resolved,
+    {box: 'b3', offset: 1, source_start: resolved[2].source_start + 1, duration: 2},
+  ];
+  const naiveOut = (() => {
+    const result = [], empty = []; let output = 0;
+    for (const part of parts) {
+      let cursor = 0;
+      for (const cover of part.coverage) {
+        const first = cover.first / 24, last = (cover.first + cover.frames) / 24;
+        for (const w of overlapping) {
+          if (w.box !== cover.box) continue;
+          const left = Math.max(first, w.offset), right = Math.min(last, w.offset + w.duration);
+          if (right > left) result.push({box: w.box, offset: left, start: output + cursor / 24 + left - first, source_start: w.source_start + left - w.offset, duration: right - left});
+        }
+        cursor += cover.frames;
+      }
+      if (!part.coverage.length && part.frames) empty.push([output, part.frames / 24]);
+      output += part.frames / 24;
+    }
+    for (const [s, d] of empty) {
+      const after = result.find(w => Math.abs(w.start - s - d) < 1e-9);
+      if (after && result.some(w => Math.abs(w.start + w.duration - s) < 1e-9)) result.push({box: null, offset: 0, start: s, source_start: after.source_start - d, duration: d});
+    }
+    return result.sort((a, b) => a.start - b.start);
+  })();
+  assert.deepEqual(outputWindows(clip, overlapping, parts), naiveOut);
+
+  // buildSequencePlaylist splices both insert and edit bridges and keeps through_bridges tracks continuous
+  const playlist = buildSequencePlaylist(state, status, f => `/view/${f.filename}`);
+  assert.equal(playlist.mode, 'full');
+  assert.equal(playlist.audioTracks.length, 4);
+  assert.ok(playlist.segments.some(s => s.kind === 'bridge' && s.movesTimeline === false), 'must include insert bridges');
+  assert.ok(playlist.segments.some(s => s.kind === 'bridge' && s.movesTimeline === true && s.boxId === 'b6'), 'must include edit bridge on b6');
+  assert.ok(playlist.segments.some(s => s.kind === 'bridge' && s.movesTimeline === true && s.boxId === 'b7'), 'must include adjacent edit bridge on b7');
+  // Every through_bridges soundtrack spans the full output duration as one coalesced window
+  for (const track of playlist.audioTracks) {
+    assert.equal(track.windows.length, 1);
+    assert.equal(track.windows[0].outputStartSec, 0);
+    assert.ok(Math.abs(track.windows[0].outputEndSec - playlist.totalDuration) < 1e-6);
+  }
+});
+
+test('outputWindows, timelineAudioParts, and buildSequencePlaylist scale near-linearly from 50 to 400 clips', () => {
+  const s50 = makeAudioBridgeBenchState(50, 30);
+  const s400 = makeAudioBridgeBenchState(400, 30);
+  const p50 = timelineAudioParts(s50.state);
+  const p400 = timelineAudioParts(s400.state);
+  const r50 = s50.state.audio_clips.map(c => resolveWindows(c, s50.boxSpans));
+  const r400 = s400.state.audio_clips.map(c => resolveWindows(c, s400.boxSpans));
+  const viewUrl = f => `/view/${f.filename}`;
+
+  const measureMedian = (fn, runs = 5) => {
+    for (let w = 0; w < 3; w++) fn();
+    const times = [];
+    for (let r = 0; r < runs; r++) {
+      const t0 = performance.now();
+      fn();
+      times.push(performance.now() - t0);
+    }
+    times.sort((a, b) => a - b);
+    return times[Math.floor(times.length / 2)];
+  };
+
+  // 8x more clips (50 -> 400): quadratic would grow ~64x; near-linear stays well under 28x.
+  const out50 = measureMedian(() => {
+    for (let i = 0; i < s50.state.audio_clips.length; i++) outputWindows(s50.state.audio_clips[i], r50[i], p50);
+  });
+  const out400 = measureMedian(() => {
+    for (let i = 0; i < s400.state.audio_clips.length; i++) outputWindows(s400.state.audio_clips[i], r400[i], p400);
+  });
+  const outRatio = out400 / Math.max(out50, 0.25);
+  assert.ok(outRatio < 28, `outputWindows x30 scaling 50->400 should be near-linear, got ${outRatio.toFixed(1)}x (${out50.toFixed(2)}ms -> ${out400.toFixed(2)}ms)`);
+  assert.ok(out400 < 25, `outputWindows x30 on 400 clips should stay well below 25ms, got ${out400.toFixed(2)}ms`);
+
+  const parts50 = measureMedian(() => timelineAudioParts(s50.state));
+  const parts400 = measureMedian(() => timelineAudioParts(s400.state));
+  const partsRatio = parts400 / Math.max(parts50, 0.05);
+  assert.ok(partsRatio < 28, `timelineAudioParts scaling 50->400 should be near-linear, got ${partsRatio.toFixed(1)}x (${parts50.toFixed(2)}ms -> ${parts400.toFixed(2)}ms)`);
+
+  const play50 = measureMedian(() => buildSequencePlaylist(s50.state, s50.status, viewUrl));
+  const play400 = measureMedian(() => buildSequencePlaylist(s400.state, s400.status, viewUrl));
+  const playRatio = play400 / Math.max(play50, 0.5);
+  assert.ok(playRatio < 25, `buildSequencePlaylist scaling 50->400 should be near-linear, got ${playRatio.toFixed(1)}x (${play50.toFixed(2)}ms -> ${play400.toFixed(2)}ms)`);
+});
