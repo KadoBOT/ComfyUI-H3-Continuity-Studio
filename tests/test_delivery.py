@@ -1729,5 +1729,224 @@ class ManagedExportWorkflowTest(unittest.TestCase):
         self.assertIn("clip_protect=bool(spec.get('audio_clip_protection', True))", track_src)
 
 
+class NonTrackVideoDeliveryTest(unittest.TestCase):
+    """Regression tests invoking real timeline_node.expected_video_export and request_video_build."""
+
+    def _load_real_timeline_node(self):
+        import types
+        from unittest import mock
+
+        stubs = {}
+        for name in (
+            "torch", "numpy", "folder_paths", "comfy_api", "comfy_api.latest",
+            "comfy_execution", "comfy_execution.graph_utils", "safetensors",
+        ):
+            if name not in sys.modules:
+                stubs[name] = types.ModuleType(name)
+        if "torch" in stubs:
+            stubs["torch"].Tensor = object
+            stubs["torch"].no_grad = lambda: (lambda fn: fn)
+        if "comfy_api.latest" in stubs:
+            stubs["comfy_api.latest"].io = types.SimpleNamespace(
+                Custom=lambda x: x,
+                ComfyNode=object,
+                NodeOutput=lambda *a, **kw: (a, kw),
+                Schema=lambda **kw: kw,
+            )
+        if "comfy_execution.graph_utils" in stubs:
+            stubs["comfy_execution.graph_utils"].ExecutionBlocker = type("ExecutionBlocker", (), {})
+
+        sub_names = (
+            "atomic_io", "audio_tracks", "box_checks", "bridges", "conditioning", "cut_transitions",
+            "dialogue", "disk_cache", "frame_extraction", "imported_videos", "interrupt", "latents",
+            "media", "nodes", "partial_video", "patches", "reference_replacements", "refmods",
+            "regeneration", "replacement", "replacement_candidates", "run_record", "shot_preview",
+            "stacks", "stills", "store", "studio_pictures", "track_output", "validation",
+            "visual_memory", "voice_clips",
+        )
+        for sub in sub_names:
+            fq = f"h3_continuity.{sub}"
+            stubs[fq] = types.ModuleType(fq)
+
+        stubs["h3_continuity.interrupt"].check_interrupted = lambda: None
+        stubs["h3_continuity.nodes"].SequenceType = "H3C_SEQUENCE"
+        stubs["h3_continuity.nodes"].SegmentType = "H3C_SEGMENT"
+        stubs["h3_continuity.nodes"].FULL_VIDEO_CRF = 16
+        stubs["h3_continuity.nodes"].BUILDING = "building"
+        stubs["h3_continuity.store"].validate_name = lambda x: x
+        stubs["h3_continuity.media"].delivery_fingerprint_key = delivery.delivery_fingerprint_key
+        stubs["h3_continuity.cut_transitions"].fingerprint_payload = lambda ct: ct or None
+
+        sn_stub = types.ModuleType("h3_continuity.story_node")
+        sn_stub.StoryType = "H3C_STORY"
+        stubs["h3_continuity.story_node"] = sn_stub
+
+        stn_stub = types.ModuleType("h3_continuity.still_nodes")
+        stn_stub.StillRecipeType = "H3C_STILL_RECIPE"
+        stubs["h3_continuity.still_nodes"] = stn_stub
+
+        tpkg = types.ModuleType("h3_continuity.timeline_api")
+        tpkg.__path__ = [str(REPO_ROOT / "h3_continuity/timeline_api")]
+        stubs["h3_continuity.timeline_api"] = tpkg
+        service_stub = types.ModuleType("h3_continuity.timeline_api.service")
+        service_stub.authorize_sequence = lambda *a, **kw: None
+        stubs["h3_continuity.timeline_api.service"] = service_stub
+
+        fq_name = "h3_continuity._test_real_timeline_node_delivery"
+        with mock.patch.dict(sys.modules, stubs, clear=False):
+            spec = importlib.util.spec_from_file_location(fq_name, REPO_ROOT / "h3_continuity/timeline_node.py")
+            mod = importlib.util.module_from_spec(spec)
+            mod.__package__ = "h3_continuity"
+            sys.modules[fq_name] = mod
+            try:
+                spec.loader.exec_module(mod)
+            finally:
+                sys.modules.pop(fq_name, None)
+        return mod, stubs
+
+    def _wire_non_track_deps(self, tn, folder, manifest, parsed):
+        import contextlib
+        import copy
+
+        @contextlib.contextmanager
+        def fake_lock(_folder):
+            yield
+
+        tn.read_request = lambda body: (parsed, folder, {"width": 256, "height": 144}, 0)
+        tn.continuity.sequence_lock = fake_lock
+        tn.continuity.sequence_read_lock = fake_lock
+        tn.store.load_manifest = lambda _f: copy.deepcopy(manifest)
+        tn.store.align = lambda _m, _ids: False
+        tn.store.placed = lambda m, c: list(m["segments"][:c])
+        tn.store.has_segment_latents = lambda _f, _e: False
+        tn.status_test = lambda *a, **kw: (lambda i, e: True, {})
+        tn.bridges.settings = lambda *a, **kw: {}
+        tn.bridges.splice = lambda *a, **kw: []
+        tn.bridges.spliced = lambda *a, **kw: []
+        tn.audio_tracks.marked = lambda *a, **kw: []
+        tn.audio_tracks.soundtrack_sources = lambda _st: ()
+        tn.stacks.has_clip_edits = lambda *a, **kw: False
+        tn.stacks._box_source_take = lambda *a, **kw: None
+        tn.stacks._box_freeze = lambda *a, **kw: None
+        tn.replacement_candidates.takes = lambda *a, **kw: {}
+        tn.replacement_states = lambda *a, **kw: ([], [], "")
+        tn.rules.is_imported = lambda *a, **kw: False
+        tn.rules.render_order = lambda p: list(range(len(p.boxes)))
+        tn.rules.is_loop_trim_active = lambda _p: False
+
+    def test_expected_video_export_non_track_default_and_custom_delivery(self):
+        import types
+        from unittest import mock
+
+        tn, stubs = self._load_real_timeline_node()
+        parsed = types.SimpleNamespace(
+            boxes=[types.SimpleNamespace(id="b1")],
+            tracks=None,
+            layers=None,
+            replacements=None,
+            cut_transitions=None,
+            video_slices=None,
+        )
+        manifest = {"segments": [{"index": 1, "stem": "seg1", "timeline": {"box": "b1"}, "video": {"file": "s1.mp4"}}]}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = os.path.join(tmp, "demo_seq")
+            os.makedirs(folder, exist_ok=True)
+            self._wire_non_track_deps(tn, folder, manifest, parsed)
+
+            fp_calls = []
+
+            def fake_full_video_fp(_folder, _joined, _extras, _sources, **kw):
+                fp_calls.append(dict(kw))
+                return f"fp_blend={kw.get('blend_seams')}_dkey={json.dumps(kw.get('delivery_key'), sort_keys=True)}"
+
+            tn.store.full_video_fingerprint = fake_full_video_fp
+
+            with mock.patch.dict(sys.modules, stubs, clear=False):
+                default_spec = delivery.resolve_delivery_spec({"quality": "master"}, default_crf=16, check_available=False)
+                self.assertTrue(default_spec["is_default_mp4"])
+                self.assertIsNone(delivery.delivery_fingerprint_key(default_spec))
+
+                is_track, targets_master = tn.expected_video_export({"name": "demo_seq", "quality": "master"}, manifest, default_spec)
+                self.assertFalse(is_track)
+                self.assertEqual(len(targets_master), 1)
+                self.assertEqual(targets_master[0][0], "full_video")
+
+                is_track_draft, targets_draft = tn.expected_video_export({"name": "demo_seq", "quality": "draft"}, manifest, default_spec)
+                self.assertFalse(is_track_draft)
+                self.assertEqual([k for k, _ in targets_draft], ["full_video", "draft_video"])
+
+                custom_spec = delivery.resolve_delivery_spec(
+                    {"profile": "prores_422_hq_mov", "quality": "master"}, default_crf=16, check_available=False
+                )
+                expected_dkey = delivery.delivery_fingerprint_key(custom_spec)
+                self.assertIsInstance(expected_dkey, dict)
+
+                is_track_custom, targets_custom = tn.expected_video_export({"name": "demo_seq", "quality": "master"}, manifest, custom_spec)
+                self.assertFalse(is_track_custom)
+                self.assertEqual(len(targets_custom), 1)
+                self.assertEqual(targets_custom[0][0], "delivery_video")
+                self.assertEqual(fp_calls[-1]["delivery_key"], expected_dkey)
+                self.assertTrue(fp_calls[-1]["blend_seams"])
+
+    def test_request_video_build_non_track_default_and_custom_delivery(self):
+        import types
+        from unittest import mock
+
+        tn, stubs = self._load_real_timeline_node()
+        parsed = types.SimpleNamespace(
+            boxes=[types.SimpleNamespace(id="b1")],
+            tracks=None,
+            layers=None,
+            replacements=None,
+            cut_transitions=None,
+            video_slices=None,
+        )
+        manifest = {"segments": [{"index": 1, "stem": "seg1", "timeline": {"box": "b1"}, "video": {"file": "s1.mp4"}}]}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = os.path.join(tmp, "demo_seq")
+            os.makedirs(folder, exist_ok=True)
+            self._wire_non_track_deps(tn, folder, manifest, parsed)
+
+            current_calls = []
+            rebuild_calls = []
+
+            def fake_current_full_video(_folder, _joined, _extras, _sources, **kw):
+                current_calls.append(dict(kw))
+                return None
+
+            def fake_rebuild_full_video(_folder, _name, _joined, _crf, _spliced, _soundtrack, **kw):
+                rebuild_calls.append(dict(kw))
+                return tn.continuity.BUILDING
+
+            tn.store.current_full_video = fake_current_full_video
+            tn.continuity.rebuild_full_video = fake_rebuild_full_video
+            tn.continuity.full_video_state = lambda _folder, _kind: {"building": True, "error": None}
+            tn._status = lambda *a, **kw: {"ok": True}
+            tn._finish_status_timed_text = lambda status, _parsed, _context: status
+
+            with mock.patch.dict(sys.modules, stubs, clear=False):
+                # 1. Default MP4 master build (is_default_mp4=True, delivery_fingerprint_key -> None)
+                res_default = tn.request_video_build({"name": "demo_seq", "quality": "master"})
+                self.assertTrue(res_default.get("ok"), res_default)
+                self.assertEqual(current_calls[-1]["key"], "full_video")
+                self.assertNotIn("delivery_key", current_calls[-1])
+                self.assertTrue(rebuild_calls[-1]["delivery"]["is_default_mp4"])
+
+                # 2. Custom delivery profile build (is_default_mp4=False, delivery_fingerprint_key -> dict)
+                res_custom = tn.request_video_build(
+                    {"name": "demo_seq", "quality": "master", "profile": "prores_422_hq_mov"}
+                )
+                self.assertTrue(res_custom.get("ok"), res_custom)
+                expected_spec = delivery.resolve_delivery_spec(
+                    {"quality": "master", "profile": "prores_422_hq_mov"}, default_crf=16, check_available=False
+                )
+                self.assertEqual(current_calls[-1]["key"], "delivery_video")
+                self.assertEqual(current_calls[-1]["delivery_key"], delivery.delivery_fingerprint_key(expected_spec))
+                self.assertFalse(rebuild_calls[-1]["delivery"]["is_default_mp4"])
+                self.assertEqual(rebuild_calls[-1]["delivery"]["profile"], "prores_422_hq_mov")
+
+
 if __name__ == "__main__":
     unittest.main()
