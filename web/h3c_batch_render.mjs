@@ -3,6 +3,7 @@
 // No ComfyUI imports so Node tests run directly with tests/web/fake_dom.mjs.
 import { createLiveAnnouncer } from './h3c_a11y.mjs?v=86429c164546';
 import {ensureFocusStyle} from './h3c_dom.mjs?v=59dbfd6fe908';
+import {openAccessibleModalDialog} from './h3c_focus_trap.mjs?v=b350e23a78be';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=d91a967528b4';
 
 const STYLE_ID = 'h3cb-batch-style';
@@ -720,7 +721,6 @@ export function openBatchRenderDialog({
   let orderExpanded = false;
   let currentResolved = resolveBatchSteps(plan, selectedKeys, resolveOpts);
 
-  const restoreFocus = opener ?? (typeof document !== 'undefined' ? document.activeElement : null);
   const titleId = `h3cb-batch-title-${++dialogSeq}`;
   const dialog = el('dialog', 'h3cb-batch-dialog');
   dialog.setAttribute('data-h3c-surface', '');
@@ -1062,17 +1062,13 @@ export function openBatchRenderDialog({
 
   return new Promise((resolve) => {
     let settled = false;
+    let controller = null;
     const finish = (result) => {
       if (settled) return;
       settled = true;
       announcer.destroy();
-      if (dialog.open) {
-        if (typeof dialog.close === 'function') dialog.close();
-        else dialog.open = false;
-      }
       dialog.returnValue = '';
-      dialog.remove();
-      restoreFocus?.focus?.();
+      controller?.close({restoreFocus: true});
       resolve(result);
     };
 
@@ -1099,40 +1095,14 @@ export function openBatchRenderDialog({
       }
     });
 
-    dialog.addEventListener('keydown', (event) => {
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        event.stopPropagation();
-        finish({action: 'cancel'});
-      }
+    controller = openAccessibleModalDialog(dialog, {
+      mount,
+      previousFocus: opener,
+      initialFocus: () => (primaryBtn.disabled ? cancelBtn : primaryBtn),
+      fallbackFocus: () => mount,
+      stopKeydownPropagation: true,
+      removeOnClose: true,
+      onClose: () => finish({action: 'cancel'}),
     });
-    dialog.addEventListener('cancel', (event) => {
-      event.preventDefault();
-      finish({action: 'cancel'});
-    });
-    dialog.addEventListener('close', () => {
-      finish({action: 'cancel'});
-    });
-
-    // Fallback light dismiss where <dialog closedby="any"> is not supported (e.g., Safari, fake_dom).
-    if (!('closedBy' in (globalThis.HTMLDialogElement?.prototype ?? {}))) {
-      dialog.addEventListener('click', (event) => {
-        if (event.target !== dialog) return;
-        if (typeof dialog.getBoundingClientRect === 'function') {
-          const r = dialog.getBoundingClientRect();
-          if (r && r.width > 0 && r.height > 0) {
-            const inside = event.clientY >= r.top && event.clientY <= r.top + r.height
-              && event.clientX >= r.left && event.clientX <= r.left + r.width;
-            if (inside) return;
-          }
-        }
-        finish({action: 'cancel'});
-      });
-    }
-
-    mount?.append(dialog);
-    if (typeof dialog.showModal === 'function') dialog.showModal();
-    else dialog.open = true;
-    (primaryBtn.disabled ? cancelBtn : primaryBtn).focus?.();
   });
 }

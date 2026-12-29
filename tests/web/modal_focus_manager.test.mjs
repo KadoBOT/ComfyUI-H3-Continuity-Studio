@@ -5,6 +5,7 @@ import {
   createModalFocusManager,
   getActiveModalLayers,
   getFocusableElements,
+  openAccessibleModalDialog,
 } from '../../web/h3c_focus_trap.mjs';
 import { Studio } from '../../web/h3c_studio.mjs';
 import { ExpandedTimeline } from '../../web/h3c_expanded_timeline.mjs';
@@ -12,6 +13,11 @@ import { buildMemoryConnectPopover } from '../../web/h3c_visual_memory_diagrams.
 import { CastPage } from '../../web/h3c_cast.mjs';
 import { LibraryManager } from '../../web/h3c_library_manager.mjs';
 import { CameraPickerModal } from '../../web/h3c_camera_picker.mjs';
+import { openBatchRenderDialog } from '../../web/h3c_batch_render.mjs';
+import { StillBatchControl } from '../../web/h3c_still_batch.mjs';
+import { openImageLightbox } from '../../web/h3c_reference_pictures.mjs';
+import { ReferenceReplacements } from '../../web/h3c_reference_replacements.mjs';
+import { DatasetExportDialog } from '../../web/h3c_dataset_export_dialog.mjs';
 import * as model from '../../web/h3c_timeline_model.mjs';
 
 function setupDom() {
@@ -670,3 +676,452 @@ test('CameraPickerModal delegates focus trap and restoration to shared focus man
   assert.equal(document.activeElement, opener);
   modal.destroy();
 });
+
+test('openAccessibleModalDialog captures previousFocus before showModal, sets ARIA/surface, wraps Tab, supports beforeCancel, and restores focus', () => {
+  const { dispatchKey } = setupDom();
+  const host = document.createElement('div');
+  const opener = document.createElement('button');
+  const fallback = document.createElement('button');
+  host.append(opener, fallback);
+  document.body.append(host);
+  opener.focus();
+
+  const dialog = document.createElement('dialog');
+  const first = document.createElement('button');
+  const last = document.createElement('button');
+  dialog.append(first, last);
+
+  // Simulate browser showModal() shifting focus into the dialog before focus manager activates.
+  dialog.showModal = function showModal() {
+    this.open = true;
+    this.setAttribute('open', '');
+    first.focus();
+  };
+
+  let blockedOnce = true;
+  let closedReasons = [];
+  const ctrl = openAccessibleModalDialog(dialog, {
+    mount: document.body,
+    initialFocus: last,
+    fallbackFocus: fallback,
+    beforeCancel: () => {
+      if (blockedOnce) {
+        blockedOnce = false;
+        return false;
+      }
+      return true;
+    },
+    onClose: ({ reason }) => closedReasons.push(reason),
+  });
+
+  assert.equal(dialog.open, true);
+  assert.equal(dialog.parentNode, document.body);
+  assert.equal(dialog.getAttribute('aria-modal'), 'true');
+  assert.equal(dialog.getAttribute('data-h3c-surface'), '');
+  assert.equal(host.inert, true);
+  assert.equal(ctrl.getPreviousFocus(), opener);
+  assert.equal(document.activeElement, last);
+  assert.equal(getActiveModalLayers().length, 1);
+
+  // Tab and Shift+Tab wrap inside dialog.
+  assert.equal(dispatchKey(last, 'Tab').prevented, true);
+  assert.equal(document.activeElement, first);
+  assert.equal(dispatchKey(first, 'Tab', { shiftKey: true }).prevented, true);
+  assert.equal(document.activeElement, last);
+
+  // First Escape is intercepted by beforeCancel.
+  dispatchKey(dialog, 'Escape');
+  assert.equal(dialog.open, true);
+  assert.equal(getActiveModalLayers().length, 1);
+
+  // Second Escape closes dialog, clears inert, and restores opener (not first!).
+  dispatchKey(dialog, 'Escape');
+  assert.equal(dialog.open, false);
+  assert.equal(host.inert, false);
+  assert.equal(getActiveModalLayers().length, 0);
+  assert.equal(document.activeElement, opener);
+  assert.deepEqual(closedReasons, ['escape']);
+
+  // Idempotent close does not double-fire onClose.
+  assert.equal(ctrl.close(), false);
+  assert.deepEqual(closedReasons, ['escape']);
+
+  // Stale async native `close` event firing after immediate re-open must be ignored while dialog.open is true.
+  opener.focus();
+  const ctrlReopen = openAccessibleModalDialog(dialog, { mount: document.body, initialFocus: first });
+  dialog.dispatchEvent({ type: 'close', bubbles: false });
+  assert.equal(dialog.open, true);
+  assert.equal(getActiveModalLayers().length, 1);
+  ctrlReopen.close();
+  assert.equal(getActiveModalLayers().length, 0);
+  assert.equal(document.activeElement, opener);
+
+  // Fallback without showModal (fake_dom) + detached opener falls back to fallbackFocus.
+  const noShowModalDialog = document.createElement('dialog');
+  noShowModalDialog.showModal = undefined;
+  const okBtn = document.createElement('button');
+  noShowModalDialog.append(okBtn);
+  opener.focus();
+  const ctrl2 = openAccessibleModalDialog(noShowModalDialog, {
+    mount: document.body,
+    fallbackFocus: fallback,
+  });
+  assert.equal(noShowModalDialog.open, true);
+  assert.equal(noShowModalDialog.getAttribute('open'), '');
+  assert.equal(noShowModalDialog.getAttribute('aria-modal'), 'true');
+  assert.equal(noShowModalDialog.getAttribute('data-h3c-surface'), '');
+  opener.remove();
+  ctrl2.close();
+  assert.equal(noShowModalDialog.open, false);
+  assert.equal(noShowModalDialog.getAttribute('open'), null);
+  assert.equal(document.activeElement, fallback);
+  assert.equal(getActiveModalLayers().length, 0);
+});
+
+test('LibraryManager dialog traps Tab/Shift+Tab, exposes aria-modal and data-h3c-surface, stacks confirmBar and DatasetExportDialog, and restores opener focus', async () => {
+  const { dispatchKey } = setupDom();
+  const studioHost = document.createElement('div');
+  const studioOpener = document.createElement('button');
+  studioHost.append(studioOpener);
+  document.body.append(studioHost);
+  studioOpener.focus();
+
+  const manager = new LibraryManager({
+    mount: document.body,
+    adapter: {
+      request: async () => ({
+        ok: true,
+        projects: [{ id: 'p1', title: 'Test Project', folder: 'General', clips: 2, updated: 1 }],
+        folders: [{ name: 'General', count: 1, total: 1 }],
+        counts: { active: 1 },
+      }),
+    },
+  });
+
+  await manager.open();
+  assert.equal(manager.dialog.getAttribute('aria-modal'), 'true');
+  assert.equal(manager.dialog.getAttribute('data-h3c-surface'), '');
+  assert.equal(studioHost.inert, true);
+  assert.equal(document.activeElement, manager.searchInput);
+  assert.equal(getActiveModalLayers().length, 1);
+
+  const focusables = getFocusableElements(manager.dialog);
+  assert.ok(focusables.length >= 2);
+  focusables.at(-1).focus();
+  assert.equal(dispatchKey(focusables.at(-1), 'Tab').prevented, true);
+  assert.equal(document.activeElement, focusables[0]);
+  assert.equal(dispatchKey(focusables[0], 'Tab', { shiftKey: true }).prevented, true);
+  assert.equal(document.activeElement, focusables.at(-1));
+
+  // Nested confirmBar: first Escape dismisses confirmBar only; second Escape closes LibraryManager and restores studioOpener.
+  manager.searchInput.focus();
+  manager.openConfirm({ kind: 'delete', projects: [{ id: 'p1', title: 'Test Project' }] });
+  assert.equal(getActiveModalLayers().length, 2);
+  dispatchKey(manager.confirmBar, 'Escape');
+  assert.equal(manager.confirmBar.hidden, true);
+  assert.equal(manager.dialog.open, true);
+  assert.equal(getActiveModalLayers().length, 1);
+  assert.equal(document.activeElement, manager.searchInput);
+
+  // Nested DatasetExportDialog opened from LibraryManager stacks above it and restores focus back to LibraryManager trigger.
+  const exportTrigger = manager.newProjectButton;
+  exportTrigger.focus();
+  const exportDialog = manager.openDatasetExport({ mode: 'corpus', projectIds: ['p1'] });
+  assert.ok(exportDialog);
+  assert.equal(exportDialog.getAttribute('aria-modal'), 'true');
+  assert.equal(exportDialog.getAttribute('data-h3c-surface'), '');
+  assert.equal(getActiveModalLayers().length, 2);
+  dispatchKey(exportDialog, 'Escape');
+  assert.equal(getActiveModalLayers().length, 1);
+  assert.equal(document.activeElement, exportTrigger);
+
+  // Escape closes LibraryManager and restores focus to studioOpener.
+  dispatchKey(manager.dialog, 'Escape');
+  assert.equal(manager.dialog.open, false);
+  assert.equal(studioHost.inert, false);
+  assert.equal(getActiveModalLayers().length, 0);
+  assert.equal(document.activeElement, studioOpener);
+  manager.destroy();
+});
+
+test('openBatchRenderDialog, StillBatchControl, openImageLightbox, ReferenceReplacements, and DatasetExportDialog trap focus and restore opener', async () => {
+  const { dispatchKey } = setupDom();
+  const host = document.createElement('div');
+  const opener = document.createElement('button');
+  host.append(opener);
+  document.body.append(host);
+
+  // Make showModal() simulate browser focus shift into the dialog's first focusable child.
+  const proto = Object.getPrototypeOf(document.createElement('dialog'));
+  proto.showModal = function showModal() {
+    this.open = true;
+    this.setAttribute('open', '');
+    const first = getFocusableElements(this)[0];
+    if (first) first.focus();
+  };
+
+  const assertDialogCycle = (dialog, triggerDismiss) => {
+    assert.equal(dialog.getAttribute('aria-modal'), 'true');
+    assert.equal(dialog.getAttribute('data-h3c-surface'), '');
+    assert.equal(host.inert, true);
+    assert.equal(getActiveModalLayers().length, 1);
+    const focusables = getFocusableElements(dialog);
+    assert.ok(focusables.length >= 1, 'dialog should have at least one focusable element');
+    const first = focusables[0];
+    const last = focusables.at(-1);
+    last.focus();
+    assert.equal(dispatchKey(last, 'Tab').prevented, true);
+    assert.equal(document.activeElement, first);
+    first.focus();
+    assert.equal(dispatchKey(first, 'Tab', { shiftKey: true }).prevented, true);
+    assert.equal(document.activeElement, last);
+    triggerDismiss();
+    assert.equal(host.inert, false);
+    assert.equal(getActiveModalLayers().length, 0);
+    assert.equal(document.activeElement, opener);
+  };
+
+  // 1. Batch Render dialog
+  opener.focus();
+  const batchPromise = openBatchRenderDialog({
+    plan: {
+      steps: [{ kind: 'box', index: 0, box_id: 'b1', status: 'stale', reason: 'prompt changed' }],
+      unrendered_count: 0,
+      stale_count: 1,
+    },
+    mount: document.body,
+    opener,
+  });
+  const batchDialog = findAll(document.body, (n) => n.tagName === 'DIALOG' && n.classList.contains('h3cb-batch-dialog'))[0];
+  assert.ok(batchDialog);
+  assertDialogCycle(batchDialog, () => dispatchKey(batchDialog, 'Escape'));
+  assert.deepEqual(await batchPromise, { action: 'cancel' });
+
+  // 2. Still Batch dialog
+  opener.focus();
+  const stillCtrl = new StillBatchControl({
+    state: { boxes: [{ id: 'b1', frames: 73, exact: true, seed: 1, prompt: 'A shot.' }] },
+    selected: 0,
+    readOnly: [],
+    statusOf: () => ({ status: 'pending' }),
+    host: {
+      startStillBatch: async () => ({ state: 'complete', completed: 0, total: 0 }),
+      stillBatch: () => null,
+      stillBatchOutcome: () => null,
+      connected: () => ({ images: [] }),
+    },
+  });
+  stillCtrl.open();
+  assertDialogCycle(stillCtrl.dialog, () => dispatchKey(stillCtrl.dialog, 'Escape'));
+  stillCtrl.destroy();
+
+  // 3. Reference Lightbox dialog
+  opener.focus();
+  const lightbox = openImageLightbox({
+    src: '/view?filename=ref.png',
+    title: 'Hero reference',
+    opener,
+    actions: [{ label: 'Use image', onClick: () => {} }],
+  });
+  assertDialogCycle(lightbox, () => dispatchKey(lightbox, 'Escape'));
+
+  // 4. Reference Replacements dialog (including preview -> replace re-entrant open preserving opener)
+  opener.focus();
+  const repEditor = {
+    state: { boxes: [{ id: 'b1', frames: 73, exact: true, prompt: '@image1' }], reference_replacements: {}, disabled_refs: [] },
+    refmodMessage: document.createElement('div'),
+    referenceOptions: () => [{ name: 'image1', title: 'Hero', preview: '/view?filename=hero.png' }],
+    commit() {},
+    renderRefmods() {},
+    host: {
+      connected: () => ({ images: [], audios: [], videos: [], video_audios: [] }),
+      viewUrl: (f) => `/view?filename=${f}`,
+    },
+  };
+  const reps = new ReferenceReplacements(repEditor);
+  reps.open('image1', { preview: true });
+  assert.equal(reps.dialog.getAttribute('aria-modal'), 'true');
+  assert.equal(reps.dialog.getAttribute('data-h3c-surface'), '');
+  assert.equal(getActiveModalLayers().length, 1);
+  // Click "Replace…" to re-entrantly open replace mode while focus is inside the dialog.
+  const replaceBtn = findAll(reps.dialog, (n) => n.tagName === 'BUTTON' && n.textContent === 'Replace…')[0];
+  assert.ok(replaceBtn);
+  replaceBtn.focus();
+  replaceBtn.click();
+  assertDialogCycle(reps.dialog, () => dispatchKey(reps.dialog, 'Escape'));
+  reps.destroy();
+
+  // 5. Dataset Export dialog (previousFocus captured BEFORE showModal shifts focus inside!)
+  opener.focus();
+  const exportCtrl = new DatasetExportDialog();
+  const exportDialog = exportCtrl.open({
+    mode: 'project',
+    label: 'Test Project',
+    onExport: async () => ({ ok: true, sample_count: 1 }),
+  });
+  assertDialogCycle(exportDialog, () => dispatchKey(exportDialog, 'Escape'));
+  exportCtrl.destroy();
+});
+
+test('openAccessibleModalDialog defaults mount to document.body and returns closed no-op for detached mount: null', () => {
+  setupDom();
+  const opener = document.createElement('button');
+  document.body.append(opener);
+  opener.focus();
+
+  // Explicit mount: null on disconnected dialog -> closed no-op, no showModal(), no activeStack push.
+  let showModalCalled = 0;
+  const detached = document.createElement('dialog');
+  detached.showModal = () => { showModalCalled += 1; };
+  detached.append(document.createElement('button'));
+
+  const noopCtrl = openAccessibleModalDialog(detached, { mount: null });
+  assert.equal(noopCtrl.isOpen(), false);
+  assert.equal(noopCtrl.focusManager, null);
+  assert.equal(noopCtrl.close(), false);
+  assert.equal(detached.open, false);
+  assert.equal(detached.parentNode, null);
+  assert.equal(showModalCalled, 0);
+  assert.equal(getActiveModalLayers().length, 0);
+
+  // Omitted mount defaults to document.body.
+  const autoMounted = document.createElement('dialog');
+  autoMounted.append(document.createElement('button'));
+  const ctrl = openAccessibleModalDialog(autoMounted);
+  assert.equal(ctrl.isOpen(), true);
+  assert.equal(autoMounted.parentNode, document.body);
+  assert.equal(getActiveModalLayers().length, 1);
+  ctrl.close();
+  assert.equal(getActiveModalLayers().length, 0);
+  assert.equal(document.activeElement, opener);
+});
+
+test('openAccessibleModalDialog guards IME Escape, nested native dialog Escape, synthetic zero-coordinate backdrop clicks, and double-open leaks', () => {
+  const { dispatchKey } = setupDom();
+  const opener = document.createElement('button');
+  document.body.append(opener);
+  opener.focus();
+
+  const dialog = document.createElement('dialog');
+  const btn = document.createElement('button');
+  dialog.append(btn);
+
+  let firstClosed = 0;
+  const ctrl1 = openAccessibleModalDialog(dialog, {
+    mount: document.body,
+    onClose: () => { firstClosed += 1; },
+  });
+  assert.equal(ctrl1.isOpen(), true);
+  assert.equal(getActiveModalLayers().length, 1);
+
+  // Calling openAccessibleModalDialog a second time on the same dialog tears down ctrl1 without leaking layers or listeners.
+  let secondClosed = 0;
+  const ctrl2 = openAccessibleModalDialog(dialog, {
+    mount: document.body,
+    previousFocus: opener,
+    onClose: () => { secondClosed += 1; },
+  });
+  assert.equal(ctrl1.isOpen(), false);
+  assert.equal(ctrl2.isOpen(), true);
+  assert.equal(getActiveModalLayers().length, 1);
+
+  // IME composition Escape (isComposing or keyCode 229) must not dismiss.
+  dispatchKey(btn, 'Escape', { isComposing: true });
+  assert.equal(ctrl2.isOpen(), true);
+  dispatchKey(btn, 'Escape', { keyCode: 229 });
+  assert.equal(ctrl2.isOpen(), true);
+
+  // Nested open native <dialog> blocks outer Escape handler.
+  const innerDialog = document.createElement('dialog');
+  innerDialog.open = true;
+  innerDialog.setAttribute('open', '');
+  const innerBtn = document.createElement('button');
+  innerDialog.append(innerBtn);
+  dialog.append(innerDialog);
+  dispatchKey(innerBtn, 'Escape');
+  assert.equal(ctrl2.isOpen(), true);
+  innerDialog.open = false;
+  innerDialog.removeAttribute('open');
+  innerDialog.remove();
+
+  // Synthetic zero-coordinate keyboard click on dialog must not trigger backdrop dismiss.
+  dialog.dispatchEvent({ type: 'click', target: dialog, detail: 0, clientX: 0, clientY: 0 });
+  assert.equal(ctrl2.isOpen(), true);
+
+  // Normal Escape dismisses only ctrl2 (ctrl1 listener was detached).
+  dispatchKey(btn, 'Escape');
+  assert.equal(ctrl2.isOpen(), false);
+  assert.equal(firstClosed, 0);
+  assert.equal(secondClosed, 1);
+  assert.equal(getActiveModalLayers().length, 0);
+  assert.equal(document.activeElement, opener);
+});
+
+test('LibraryManager native close while confirmBar is active cleans up confirmFocus before restoring opener focus', async () => {
+  setupDom();
+  const studioHost = document.createElement('div');
+  const studioOpener = document.createElement('button');
+  studioHost.append(studioOpener);
+  document.body.append(studioHost);
+  studioOpener.focus();
+
+  const manager = new LibraryManager({
+    mount: document.body,
+    adapter: {
+      request: async () => ({
+        ok: true,
+        projects: [{ id: 'p1', title: 'Test Project', folder: 'General', clips: 2, updated: 1 }],
+        folders: [{ name: 'General', count: 1, total: 1 }],
+        counts: { active: 1 },
+      }),
+    },
+  });
+
+  await manager.open();
+  manager.openConfirm({ kind: 'delete', projects: [{ id: 'p1', title: 'Test Project' }] });
+  assert.equal(getActiveModalLayers().length, 2);
+  assert.equal(manager.confirmBar.contains(document.activeElement), true);
+
+  // Simulate native close event firing on LibraryManager.dialog while confirmBar is still active.
+  manager.dialog.open = false;
+  manager.dialog.removeAttribute('open');
+  manager.dialog.dispatchEvent({ type: 'close', bubbles: false });
+
+  assert.equal(getActiveModalLayers().length, 0);
+  assert.equal(studioHost.inert, false);
+  assert.equal(document.activeElement, studioOpener);
+  manager.destroy();
+});
+
+test('ReferenceReplacements blocks Escape dismissal while busy and allows it once idle', () => {
+  const { dispatchKey } = setupDom();
+  const opener = document.createElement('button');
+  document.body.append(opener);
+  opener.focus();
+
+  const reps = new ReferenceReplacements({
+    state: { boxes: [{ id: 'b1', frames: 73, exact: true, prompt: '@image1' }], reference_replacements: {}, disabled_refs: [] },
+    refmodMessage: document.createElement('div'),
+    referenceOptions: () => [{ name: 'image1', title: 'Hero', preview: '/view?filename=hero.png' }],
+    commit() {},
+    renderRefmods() {},
+    host: {
+      connected: () => ({ images: [], audios: [], videos: [], video_audios: [] }),
+      viewUrl: (f) => `/view?filename=${f}`,
+    },
+  });
+
+  reps.open('image1');
+  reps.busy = true;
+  dispatchKey(reps.dialog, 'Escape');
+  assert.equal(reps.dialog.open, true);
+  assert.equal(getActiveModalLayers().length, 1);
+
+  reps.busy = false;
+  dispatchKey(reps.dialog, 'Escape');
+  assert.equal(reps.dialog.open, false);
+  assert.equal(getActiveModalLayers().length, 0);
+  assert.equal(document.activeElement, opener);
+  reps.destroy();
+});
+
