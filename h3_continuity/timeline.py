@@ -1316,7 +1316,11 @@ def _markers(raw):
             raise _error(f"marker {marker_id!r} frame must be a nonnegative whole number")
         label = _text(item.get("label"), f"marker {marker_id!r} label")
         color = _text(item.get("color"), f"marker {marker_id!r} color") or "#4EA1F3"
-        result.append({"id": marker_id, "frame": frame, "label": label, "color": color})
+        notes = _text(item.get("notes"), f"marker {marker_id!r} notes").strip()
+        entry = {"id": marker_id, "frame": frame, "label": label, "color": color}
+        if notes:
+            entry["notes"] = notes
+        result.append(entry)
     return result
 
 
