@@ -1112,7 +1112,7 @@ test('test_lazy_per_step_preparation_and_rollback', () => {
   state.bridges[0].bypass = true;
   assert.throws(
     () => prepareBatchStep({state, step: {kind: 'bridge', id: 'b2', number: 2, mode: 'insert', role: 'affected'}, context: 22}),
-    (err) => err.status === 400 && /b2/.test(err.message),
+    (err) => err.status === 400 && /Bridge before Clip 2/.test(err.message) && !/\bb2\b/.test(err.message),
   );
 
   // Step 0 succeeds, then b2 is deleted before Step 1 posts -> throws clear error naming missing clip instead of wrong index.
@@ -1120,7 +1120,7 @@ test('test_lazy_per_step_preparation_and_rollback', () => {
   state.boxes = state.boxes.filter((b) => b.id !== 'b2');
   assert.throws(
     () => prepareBatchStep({state, step: step1, context: 22, nextSeed}),
-    (err) => err.status === 400 && /Clip 2/.test(err.message) && /b2/.test(err.message),
+    (err) => err.status === 400 && /Clip 2/.test(err.message) && !/\bb2\b/.test(err.message),
   );
 });
 
@@ -1216,7 +1216,7 @@ test('test_prepare_batch_step_rejects_mid_batch_ineligible_box_and_layer_without
         commit: () => { commits += 1; },
         nextSeed: () => 9999,
       }),
-      (err) => err.status === 400 && /b2/.test(err.message) && /eligible/i.test(err.message),
+      (err) => err.status === 400 && /Clip 2/.test(err.message) && !/\bb2\b/.test(err.message) && /eligible/i.test(err.message),
       `box step must reject ${label} with status 400`,
     );
     assert.deepEqual(state, before, `box step must leave ${label} clip unmodified`);
@@ -1232,7 +1232,7 @@ test('test_prepare_batch_step_rejects_mid_batch_ineligible_box_and_layer_without
         commit: () => { commits += 1; },
         nextSeed: () => 9999,
       }),
-      (err) => err.status === 400 && /b2/.test(err.message) && /eligible/i.test(err.message),
+      (err) => err.status === 400 && /Clip 2/.test(err.message) && !/\bb2\b/.test(err.message) && /eligible/i.test(err.message),
       `layer step must reject ${label} parent with status 400`,
     );
     assert.deepEqual(state, before, `layer step must leave ${label} parent clip unmodified`);
