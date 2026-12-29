@@ -17,10 +17,12 @@ import math
 import os
 import re
 import shutil
+import stat
 import struct
 import tempfile
 import uuid
-from typing import Any, Iterable
+from dataclasses import dataclass
+from typing import Any, Callable, Iterable
 
 from . import prompt_spec
 
@@ -37,6 +39,100 @@ VALID_TAKE_KINDS = ("box", "bridge", "layer", "patch")
 DEFAULT_TAKE_KINDS = ("box", "layer")
 _MAX_SAFETENSORS_HEADER_BYTES = 100 * 1024 * 1024
 _WINDOWS_DRIVE_RE = re.compile(r"^[A-Za-z]:")
+_MAX_PINNED_FDS = 64
+_FD_COPY_CHUNK_BYTES = 1024 * 1024
+
+
+@dataclass
+class _PinnedFile:
+    """Reference to a source file pinned under a sequence read lock."""
+
+    src_path: str
+    pin_path: str | None = None
+    fd: int | None = None
+
+
+class _PinManager:
+    """Pin matched source files via temporary hardlinks or bounded read-only file descriptors.
+
+    Prefers same-filesystem temporary hardlinks (zero open FDs, preserves inode identity for
+    `hardlink` mode, and survives concurrent unlink/replace of the source path). Falls back
+    to read-only file descriptors capped at `_MAX_PINNED_FDS` when hardlinks are unavailable.
+    """
+
+    def __init__(self, primary_pin_dir: str, *, max_open_fds: int = _MAX_PINNED_FDS) -> None:
+        self._primary_pin_dir = primary_pin_dir
+        self._primary_created = False
+        self._seq_pin_dirs: dict[str, str] = {}
+        self._fds: list[int] = []
+        self._max_open_fds = max(1, int(max_open_fds))
+        self._counter = 0
+
+    def _next_pin_name(self, src_path: str) -> str:
+        self._counter += 1
+        ext = os.path.splitext(src_path)[1]
+        safe_ext = ext if ext and len(ext) <= 16 and "/" not in ext and "\\" not in ext else ""
+        return f"pin_{self._counter:06d}{safe_ext}"
+
+    def _ensure_primary_dir(self) -> str:
+        if not self._primary_created:
+            os.makedirs(self._primary_pin_dir, exist_ok=True)
+            self._primary_created = True
+        return self._primary_pin_dir
+
+    def _ensure_seq_pin_dir(self, sequence_folder: str) -> str:
+        norm = os.path.normcase(os.path.realpath(os.path.abspath(sequence_folder)))
+        existing = self._seq_pin_dirs.get(norm)
+        if existing is not None:
+            return existing
+        created = tempfile.mkdtemp(dir=sequence_folder, prefix=".h3_export_pin.")
+        self._seq_pin_dirs[norm] = created
+        return created
+
+    def pin(self, src_path: str, sequence_folder: str) -> _PinnedFile:
+        pin_name = self._next_pin_name(src_path)
+
+        # 1. Try temporary hardlink in staging pin dir (same volume as destination, zero writes to sequence folder).
+        try:
+            primary_dir = self._ensure_primary_dir()
+            primary_pin = os.path.join(primary_dir, pin_name)
+            os.link(src_path, primary_pin)
+            return _PinnedFile(src_path=src_path, pin_path=primary_pin)
+        except OSError:
+            pass
+
+        # 2. Cross-filesystem fallback: temporary same-volume hardlink inside sequence_folder.
+        try:
+            seq_dir = self._ensure_seq_pin_dir(sequence_folder)
+            seq_pin = os.path.join(seq_dir, pin_name)
+            os.link(src_path, seq_pin)
+            return _PinnedFile(src_path=src_path, pin_path=seq_pin)
+        except OSError:
+            pass
+
+        # 3. Read-only file descriptor fallback (bounded to avoid exhausting OS descriptor limits).
+        if len(self._fds) < self._max_open_fds:
+            flags = os.O_RDONLY | getattr(os, "O_BINARY", 0)
+            fd = os.open(src_path, flags)
+            self._fds.append(fd)
+            return _PinnedFile(src_path=src_path, fd=fd)
+
+        return _PinnedFile(src_path=src_path)
+
+    def close(self) -> None:
+        while self._fds:
+            fd = self._fds.pop()
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        if self._primary_created and os.path.exists(self._primary_pin_dir):
+            shutil.rmtree(self._primary_pin_dir, ignore_errors=True)
+        self._primary_created = False
+        for seq_pin_dir in list(self._seq_pin_dirs.values()):
+            if os.path.exists(seq_pin_dir):
+                shutil.rmtree(seq_pin_dir, ignore_errors=True)
+        self._seq_pin_dirs.clear()
 
 
 def datasets_root() -> str:
@@ -547,7 +643,29 @@ def _collect_candidates(sequence_folder: str, manifest: dict[str, Any]) -> list[
     return candidates
 
 
-def _link_or_copy(src: str, dst: str, link_mode: str) -> str:
+def _copy_from_fd(fd: int, dst: str) -> None:
+    os.lseek(fd, 0, os.SEEK_SET)
+    st = os.fstat(fd)
+    with open(dst, "wb") as out_handle:
+        while True:
+            chunk = os.read(fd, _FD_COPY_CHUNK_BYTES)
+            if not chunk:
+                break
+            out_handle.write(chunk)
+    try:
+        os.chmod(dst, stat.S_IMODE(st.st_mode))
+    except OSError:
+        pass
+    try:
+        os.utime(dst, ns=(st.st_atime_ns, st.st_mtime_ns))
+    except OSError:
+        pass
+
+
+def _link_or_copy(src: str, dst: str, link_mode: str, *, src_fd: int | None = None) -> str:
+    if src_fd is not None:
+        _copy_from_fd(src_fd, dst)
+        return "copy"
     if link_mode == "hardlink":
         try:
             os.link(src, dst)
@@ -740,6 +858,70 @@ def _filter_sequence_candidates(
     return manifest, matched, skipped, len(candidates)
 
 
+def _snapshot_sequence_candidates(
+    sequence_folder: str,
+    *,
+    timeline: dict[str, Any] | None,
+    filters: dict[str, Any],
+    pin_manager: _PinManager,
+    project_id: str | None = None,
+    sequence_name: str | None = None,
+    seen_created: set[str] | None = None,
+    seen_latent_paths: set[str] | None = None,
+    sample_index_offset: int = 0,
+) -> tuple[dict[str, Any], list[dict[str, Any]], list[dict[str, Any]], int]:
+    """Filter candidates and pin every matched source file while the sequence read lock is held."""
+    manifest, matched, skipped, candidate_count = _filter_sequence_candidates(
+        sequence_folder,
+        timeline=timeline,
+        filters=filters,
+        project_id=project_id,
+        sequence_name=sequence_name,
+        seen_created=seen_created,
+        seen_latent_paths=seen_latent_paths,
+    )
+    include_video = filters["include_video"]
+    include_overlap = filters["include_overlap"]
+
+    for local_idx, sample in enumerate(matched, start=1):
+        entry = sample["entry"]
+        stem = _safe_filename(entry.get("stem")) or f"seg_{sample_index_offset + local_idx:04d}"
+        pinned: dict[str, _PinnedFile] = {
+            "latent": pin_manager.pin(sample["latent_path"], sequence_folder),
+        }
+
+        video_meta = entry.get("video") if isinstance(entry.get("video"), dict) else None
+        if include_video and video_meta:
+            video_name = _safe_filename(video_meta.get("file"))
+            if video_name:
+                video_src = os.path.join(sample["directory"], video_name)
+                if os.path.isfile(video_src):
+                    pinned["video"] = pin_manager.pin(video_src, sequence_folder)
+
+        if include_overlap:
+            overlap_meta = video_meta.get("overlap") if isinstance(video_meta, dict) else None
+            overlap_name = (
+                _safe_filename(overlap_meta.get("file"))
+                if isinstance(overlap_meta, dict)
+                else None
+            ) or f"{stem}{OVERLAP_SUFFIX}"
+            overlap_src = os.path.join(sample["directory"], overlap_name)
+            if os.path.isfile(overlap_src):
+                pinned["overlap"] = pin_manager.pin(overlap_src, sequence_folder)
+
+        sample["pinned_files"] = pinned
+
+    return manifest, matched, skipped, candidate_count
+
+
+def _stage_pinned_file(pinned: _PinnedFile, dst: str, link_mode: str) -> str:
+    if pinned.pin_path is not None:
+        return _link_or_copy(pinned.pin_path, dst, link_mode)
+    if pinned.fd is not None:
+        return _link_or_copy(pinned.src_path, dst, link_mode, src_fd=pinned.fd)
+    return _link_or_copy(pinned.src_path, dst, link_mode)
+
+
 def _stage_sample_record(
     sample: dict[str, Any],
     *,
@@ -755,43 +937,71 @@ def _stage_sample_record(
     """Stage latent and optional video/overlap files for one matched sample and build its manifest record."""
     entry = sample["entry"]
     tl = entry.get("timeline") if isinstance(entry.get("timeline"), dict) else {}
+    pinned_files = sample.get("pinned_files") if isinstance(sample.get("pinned_files"), dict) else None
 
     latent_rel = f"{SAMPLES_DIRNAME}/{sample_id}.safetensors"
-    actual_link_modes.add(
-        _link_or_copy(
-            sample["latent_path"],
-            os.path.join(staging_dir, latent_rel),
-            link_mode,
+    if pinned_files is not None and "latent" in pinned_files:
+        actual_link_modes.add(
+            _stage_pinned_file(
+                pinned_files["latent"],
+                os.path.join(staging_dir, latent_rel),
+                link_mode,
+            )
         )
-    )
+    else:
+        actual_link_modes.add(
+            _link_or_copy(
+                sample["latent_path"],
+                os.path.join(staging_dir, latent_rel),
+                link_mode,
+            )
+        )
     files_map: dict[str, str] = {"latent": latent_rel}
 
     video_meta = entry.get("video") if isinstance(entry.get("video"), dict) else None
     if include_video and video_meta:
-        video_name = _safe_filename(video_meta.get("file"))
-        if video_name:
-            video_src = os.path.join(sample["directory"], video_name)
-            if os.path.isfile(video_src):
+        if pinned_files is not None:
+            pinned_video = pinned_files.get("video")
+            if pinned_video is not None:
                 video_rel = f"{SAMPLES_DIRNAME}/{sample_id}.mp4"
                 actual_link_modes.add(
-                    _link_or_copy(video_src, os.path.join(staging_dir, video_rel), link_mode)
+                    _stage_pinned_file(pinned_video, os.path.join(staging_dir, video_rel), link_mode)
                 )
                 files_map["video"] = video_rel
+        else:
+            video_name = _safe_filename(video_meta.get("file"))
+            if video_name:
+                video_src = os.path.join(sample["directory"], video_name)
+                if os.path.isfile(video_src):
+                    video_rel = f"{SAMPLES_DIRNAME}/{sample_id}.mp4"
+                    actual_link_modes.add(
+                        _link_or_copy(video_src, os.path.join(staging_dir, video_rel), link_mode)
+                    )
+                    files_map["video"] = video_rel
 
     if include_overlap:
-        overlap_meta = video_meta.get("overlap") if isinstance(video_meta, dict) else None
-        overlap_name = (
-            _safe_filename(overlap_meta.get("file"))
-            if isinstance(overlap_meta, dict)
-            else None
-        ) or f"{stem}{OVERLAP_SUFFIX}"
-        overlap_src = os.path.join(sample["directory"], overlap_name)
-        if os.path.isfile(overlap_src):
-            overlap_rel = f"{SAMPLES_DIRNAME}/{sample_id}{OVERLAP_SUFFIX}"
-            actual_link_modes.add(
-                _link_or_copy(overlap_src, os.path.join(staging_dir, overlap_rel), link_mode)
-            )
-            files_map["overlap"] = overlap_rel
+        if pinned_files is not None:
+            pinned_overlap = pinned_files.get("overlap")
+            if pinned_overlap is not None:
+                overlap_rel = f"{SAMPLES_DIRNAME}/{sample_id}{OVERLAP_SUFFIX}"
+                actual_link_modes.add(
+                    _stage_pinned_file(pinned_overlap, os.path.join(staging_dir, overlap_rel), link_mode)
+                )
+                files_map["overlap"] = overlap_rel
+        else:
+            overlap_meta = video_meta.get("overlap") if isinstance(video_meta, dict) else None
+            overlap_name = (
+                _safe_filename(overlap_meta.get("file"))
+                if isinstance(overlap_meta, dict)
+                else None
+            ) or f"{stem}{OVERLAP_SUFFIX}"
+            overlap_src = os.path.join(sample["directory"], overlap_name)
+            if os.path.isfile(overlap_src):
+                overlap_rel = f"{SAMPLES_DIRNAME}/{sample_id}{OVERLAP_SUFFIX}"
+                actual_link_modes.add(
+                    _link_or_copy(overlap_src, os.path.join(staging_dir, overlap_rel), link_mode)
+                )
+                files_map["overlap"] = overlap_rel
 
     generation = copy.deepcopy(entry.get("generation")) if isinstance(entry.get("generation"), dict) else {}
 
@@ -851,11 +1061,13 @@ def export_sequence_dataset(
     include_overlap: bool = True,
     link_mode: str = "hardlink",
     overwrite: bool = False,
+    lock_factory: Callable[[str], contextlib.AbstractContextManager[Any]] | None = None,
 ) -> dict[str, Any]:
     """Export a filtered dataset bundle from `sequence_folder` to `output_dir`.
 
-    Never decodes latents or re-encodes video. Uses atomic staging so interrupted runs
-    leave no partial bundle at `output_dir`.
+    Never decodes latents or re-encodes video. Snapshots metadata and pins matched source
+    files under `lock_factory(sequence_folder)` (when provided), then releases the lock
+    before copying/linking files, fsyncing manifests, and atomically committing `output_dir`.
     """
     if not isinstance(sequence_folder, str) or not os.path.isdir(sequence_folder):
         raise ValueError(f"Sequence folder does not exist: {sequence_folder!r}")
@@ -884,17 +1096,23 @@ def export_sequence_dataset(
         overwrite=overwrite,
     )
 
-    manifest, matched, skipped, candidate_count = _filter_sequence_candidates(
-        sequence_folder,
-        timeline=timeline,
-        filters=filters,
-    )
-
     parent_dir = os.path.dirname(destination)
     os.makedirs(parent_dir, exist_ok=True)
     staging_dir = tempfile.mkdtemp(dir=parent_dir, prefix=f".{os.path.basename(destination)}.export.")
+    pin_manager = _PinManager(os.path.join(staging_dir, ".pins"))
 
     try:
+        # Phase 1: Snapshot metadata and pin matched source files under the sequence read lock.
+        lock_ctx = lock_factory(sequence_folder) if lock_factory is not None else contextlib.nullcontext()
+        with lock_ctx:
+            manifest, matched, skipped, candidate_count = _snapshot_sequence_candidates(
+                sequence_folder,
+                timeline=timeline,
+                filters=filters,
+                pin_manager=pin_manager,
+            )
+
+        # Phase 2: Stage pinned files, write manifests with fsync, and commit unlocked.
         samples_dir = os.path.join(staging_dir, SAMPLES_DIRNAME)
         os.makedirs(samples_dir, exist_ok=True)
 
@@ -949,9 +1167,11 @@ def export_sequence_dataset(
         metadata_text = json.dumps(metadata, ensure_ascii=False, allow_nan=False, sort_keys=True, indent=2) + "\n"
         _write_text_fsync(os.path.join(staging_dir, METADATA_FILENAME), metadata_text)
 
+        pin_manager.close()
         _commit_staged_dir(staging_dir, destination, overwrite=overwrite)
         staging_dir = ""
     finally:
+        pin_manager.close()
         if staging_dir and os.path.exists(staging_dir):
             shutil.rmtree(staging_dir, ignore_errors=True)
 
@@ -1017,25 +1237,25 @@ def export_project_dataset(
     }
     timeline = current.get("timeline") if isinstance(current.get("timeline"), dict) else {}
 
-    with nodes.sequence_read_lock(seq_folder):
-        return export_sequence_dataset(
-            seq_folder,
-            output_dir,
-            project_metadata=project_meta,
-            timeline=timeline,
-            allowed_root=root,
-            min_rating=min_rating,
-            required_tags=required_tags,
-            excluded_tags=excluded_tags,
-            active_only=active_only,
-            continuation_only=continuation_only,
-            include_kinds=include_kinds,
-            include_partial_patches=include_partial_patches,
-            include_video=include_video,
-            include_overlap=include_overlap,
-            link_mode=link_mode,
-            overwrite=overwrite,
-        )
+    return export_sequence_dataset(
+        seq_folder,
+        output_dir,
+        project_metadata=project_meta,
+        timeline=timeline,
+        allowed_root=root,
+        min_rating=min_rating,
+        required_tags=required_tags,
+        excluded_tags=excluded_tags,
+        active_only=active_only,
+        continuation_only=continuation_only,
+        include_kinds=include_kinds,
+        include_partial_patches=include_partial_patches,
+        include_video=include_video,
+        include_overlap=include_overlap,
+        link_mode=link_mode,
+        overwrite=overwrite,
+        lock_factory=nodes.sequence_read_lock,
+    )
 
 
 def export_sequences_dataset(
@@ -1057,6 +1277,7 @@ def export_sequences_dataset(
     test_fraction: float = 0.25,
     split_seed: int = 42,
     folder: str | None = None,
+    lock_factory: Callable[[str], contextlib.AbstractContextManager[Any]] | None = None,
 ) -> dict[str, Any]:
     """Package one or more sequence folders into one atomic multi-sequence `h3c-dataset-v1` corpus.
 
@@ -1065,9 +1286,8 @@ def export_sequences_dataset(
       - `project_metadata` (optional): dict with `id`, `title`, `sequence`, `revision`
       - `timeline` (optional): project timeline dict
 
-    Prefixes every `sample_id` with a safe sequence identifier, annotates each `manifest.jsonl`
-    record with `project_id`, `sequence`, and deterministic sequence-level `split` (`train`/`test`),
-    and commits atomically without decoding latents or re-encoding video.
+    Snapshots one sequence folder at a time under `lock_factory(sequence_folder)` (when provided),
+    pins matched source files, and runs all file staging, manifest fsyncs, and atomic commit unlocked.
     """
     if not isinstance(sequence_sources, (list, tuple)) or not sequence_sources:
         raise ValueError("At least one sequence source is required.")
@@ -1096,8 +1316,12 @@ def export_sequences_dataset(
             raise ValueError(f"Sequence folder does not exist: {seq_folder!r}")
         proj_meta = dict(raw.get("project_metadata") or {})
         timeline = raw.get("timeline") if isinstance(raw.get("timeline"), dict) else None
-        manifest = _load_sequence_manifest(seq_folder)
-        seq_name = str(proj_meta.get("sequence") or manifest.get("name") or os.path.basename(os.path.normpath(seq_folder)))
+        explicit_seq = proj_meta.get("sequence")
+        if explicit_seq:
+            seq_name = str(explicit_seq)
+        else:
+            manifest_probe = _load_sequence_manifest(seq_folder)
+            seq_name = str(manifest_probe.get("name") or os.path.basename(os.path.normpath(seq_folder)))
         normalized_sources.append(
             {
                 "sequence_folder": seq_folder,
@@ -1155,58 +1379,75 @@ def export_sequences_dataset(
         used_prefixes.add(prefix)
         seq_prefixes[seq_name] = prefix
 
-    all_matched: list[dict[str, Any]] = []
-    all_skipped: list[dict[str, Any]] = []
-    projects_summary: list[dict[str, Any]] = []
-    total_candidates = 0
-    seen_created_by_folder: dict[str, set[str]] = {}
-    seen_latents_by_folder: dict[str, set[str]] = {}
-
-    for src in normalized_sources:
-        proj_meta = src["project_metadata"]
-        seq_name = src["sequence"]
-        pid = proj_meta.get("id")
-        split_label = sequence_splits.get(seq_name, "train")
-        norm_folder = os.path.normcase(os.path.realpath(os.path.abspath(src["sequence_folder"])))
-        folder_seen_created = seen_created_by_folder.setdefault(norm_folder, set())
-        folder_seen_latents = seen_latents_by_folder.setdefault(norm_folder, set())
-
-        manifest, matched, skipped, cand_count = _filter_sequence_candidates(
-            src["sequence_folder"],
-            timeline=src["timeline"],
-            filters=filters,
-            project_id=pid,
-            sequence_name=seq_name,
-            seen_created=folder_seen_created,
-            seen_latent_paths=folder_seen_latents,
-        )
-        total_candidates += cand_count
-        all_skipped.extend(skipped)
-
-        for sample in matched:
-            sample["project_id"] = pid
-            sample["sequence"] = seq_name
-            sample["split"] = split_label
-            sample["seq_prefix"] = seq_prefixes[seq_name]
-            all_matched.append(sample)
-
-        projects_summary.append(
-            {
-                "id": pid,
-                "title": proj_meta.get("title") or manifest.get("name") or seq_name,
-                "sequence": seq_name,
-                "revision": proj_meta.get("revision"),
-                "split": split_label,
-                "sample_count": len(matched),
-                "skipped_count": len(skipped),
-            }
-        )
-
     parent_dir = os.path.dirname(destination)
     os.makedirs(parent_dir, exist_ok=True)
     staging_dir = tempfile.mkdtemp(dir=parent_dir, prefix=f".{os.path.basename(destination)}.export.")
+    pin_manager = _PinManager(os.path.join(staging_dir, ".pins"))
 
     try:
+        # Phase 1: Snapshot metadata and pin matched source files, locking one sequence folder at a time.
+        folder_groups: dict[str, list[tuple[int, dict[str, Any]]]] = {}
+        for src_idx, src in enumerate(normalized_sources):
+            norm_folder = os.path.normcase(os.path.realpath(os.path.abspath(src["sequence_folder"])))
+            folder_groups.setdefault(norm_folder, []).append((src_idx, src))
+
+        per_source_results: dict[int, tuple[dict[str, Any], list[dict[str, Any]], list[dict[str, Any]], int]] = {}
+        for norm_folder in sorted(folder_groups):
+            group = folder_groups[norm_folder]
+            lock_folder = group[0][1]["sequence_folder"]
+            folder_seen_created: set[str] = set()
+            folder_seen_latents: set[str] = set()
+            lock_ctx = lock_factory(lock_folder) if lock_factory is not None else contextlib.nullcontext()
+            with lock_ctx:
+                for src_idx, src in group:
+                    proj_meta = src["project_metadata"]
+                    seq_name = src["sequence"]
+                    pid = proj_meta.get("id")
+                    per_source_results[src_idx] = _snapshot_sequence_candidates(
+                        src["sequence_folder"],
+                        timeline=src["timeline"],
+                        filters=filters,
+                        pin_manager=pin_manager,
+                        project_id=pid,
+                        sequence_name=seq_name,
+                        seen_created=folder_seen_created,
+                        seen_latent_paths=folder_seen_latents,
+                    )
+
+        all_matched: list[dict[str, Any]] = []
+        all_skipped: list[dict[str, Any]] = []
+        projects_summary: list[dict[str, Any]] = []
+        total_candidates = 0
+
+        for src_idx, src in enumerate(normalized_sources):
+            proj_meta = src["project_metadata"]
+            seq_name = src["sequence"]
+            pid = proj_meta.get("id")
+            split_label = sequence_splits.get(seq_name, "train")
+            manifest, matched, skipped, cand_count = per_source_results[src_idx]
+            total_candidates += cand_count
+            all_skipped.extend(skipped)
+
+            for sample in matched:
+                sample["project_id"] = pid
+                sample["sequence"] = seq_name
+                sample["split"] = split_label
+                sample["seq_prefix"] = seq_prefixes[seq_name]
+                all_matched.append(sample)
+
+            projects_summary.append(
+                {
+                    "id": pid,
+                    "title": proj_meta.get("title") or manifest.get("name") or seq_name,
+                    "sequence": seq_name,
+                    "revision": proj_meta.get("revision"),
+                    "split": split_label,
+                    "sample_count": len(matched),
+                    "skipped_count": len(skipped),
+                }
+            )
+
+        # Phase 2: Stage pinned files, write manifests with fsync, and commit unlocked.
         samples_dir = os.path.join(staging_dir, SAMPLES_DIRNAME)
         os.makedirs(samples_dir, exist_ok=True)
 
@@ -1307,9 +1548,11 @@ def export_sequences_dataset(
         metadata_text = json.dumps(metadata, ensure_ascii=False, allow_nan=False, sort_keys=True, indent=2) + "\n"
         _write_text_fsync(os.path.join(staging_dir, METADATA_FILENAME), metadata_text)
 
+        pin_manager.close()
         _commit_staged_dir(staging_dir, destination, overwrite=overwrite)
         staging_dir = ""
     finally:
+        pin_manager.close()
         if staging_dir and os.path.exists(staging_dir):
             shutil.rmtree(staging_dir, ignore_errors=True)
 
@@ -1356,8 +1599,8 @@ def export_corpus_dataset(
 ) -> dict[str, Any]:
     """Export one or more Studio projects (by explicit IDs or library folder) into one atomic corpus bundle.
 
-    Acquires `sequence_read_lock` in sorted sequence-folder order across all target projects to
-    prevent lock-order deadlocks.
+    Acquires `sequence_read_lock` for one sequence folder at a time in sorted order during
+    metadata snapshotting and file pinning, then stages and commits unlocked.
     """
     from . import library_service, nodes, project_store, store
 
@@ -1425,32 +1668,23 @@ def export_corpus_dataset(
 
     root = datasets_root() if allowed_root is _UNSET else allowed_root
 
-    # Acquire sequence_read_lock in strictly sorted normalized folder order to prevent deadlocks.
-    unique_lock_folders: dict[str, str] = {}
-    for src in sources:
-        norm_key = os.path.normcase(os.path.realpath(os.path.abspath(src["sequence_folder"])))
-        unique_lock_folders.setdefault(norm_key, src["sequence_folder"])
-    ordered_lock_folders = [unique_lock_folders[k] for k in sorted(unique_lock_folders)]
-
-    with contextlib.ExitStack() as stack:
-        for lock_folder in ordered_lock_folders:
-            stack.enter_context(nodes.sequence_read_lock(lock_folder))
-        return export_sequences_dataset(
-            sources,
-            output_dir,
-            allowed_root=root,
-            min_rating=min_rating,
-            required_tags=required_tags,
-            excluded_tags=excluded_tags,
-            active_only=active_only,
-            continuation_only=continuation_only,
-            include_kinds=include_kinds,
-            include_partial_patches=include_partial_patches,
-            include_video=include_video,
-            include_overlap=include_overlap,
-            link_mode=link_mode,
-            overwrite=overwrite,
-            test_fraction=test_fraction,
-            split_seed=split_seed,
-            folder=resolved_folder,
-        )
+    return export_sequences_dataset(
+        sources,
+        output_dir,
+        allowed_root=root,
+        min_rating=min_rating,
+        required_tags=required_tags,
+        excluded_tags=excluded_tags,
+        active_only=active_only,
+        continuation_only=continuation_only,
+        include_kinds=include_kinds,
+        include_partial_patches=include_partial_patches,
+        include_video=include_video,
+        include_overlap=include_overlap,
+        link_mode=link_mode,
+        overwrite=overwrite,
+        test_fraction=test_fraction,
+        split_seed=split_seed,
+        folder=resolved_folder,
+        lock_factory=nodes.sequence_read_lock,
+    )
