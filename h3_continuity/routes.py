@@ -1955,6 +1955,7 @@ async def project_export_dataset(request):
             include_overlap=body.get("include_overlap", True),
             link_mode=body.get("link_mode", "hardlink"),
             overwrite=body.get("overwrite", False),
+            dry_run=body.get("dry_run", False),
         )
         return web.json_response(result)
     except (studio_db.StudioStorageError, sqlite3.Error) as error:
@@ -1985,6 +1986,7 @@ async def datasets_export(request):
             include_overlap=body.get("include_overlap", True),
             link_mode=body.get("link_mode", "hardlink"),
             overwrite=body.get("overwrite", False),
+            dry_run=body.get("dry_run", False),
             test_fraction=body.get("test_fraction", 0.25),
             split_seed=body.get("split_seed", 42),
         )

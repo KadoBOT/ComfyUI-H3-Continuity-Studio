@@ -89,6 +89,11 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--overwrite", action="store_true", help="Replace an existing non-empty destination directory.")
     parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Preview matched counts, splits, and skip reasons without writing any files.",
+    )
+    parser.add_argument(
         "--test-fraction",
         type=float,
         default=0.25,
@@ -138,6 +143,7 @@ def main(argv: list[str] | None = None) -> int:
                     include_overlap=not args.no_overlap,
                     link_mode=args.link_mode,
                     overwrite=args.overwrite,
+                    dry_run=args.dry_run,
                 )
             else:
                 result = dataset_export.export_corpus_dataset(
@@ -156,11 +162,12 @@ def main(argv: list[str] | None = None) -> int:
                     include_overlap=not args.no_overlap,
                     link_mode=args.link_mode,
                     overwrite=args.overwrite,
+                    dry_run=args.dry_run,
                     test_fraction=args.test_fraction,
                     split_seed=args.split_seed,
                 )
         else:
-            if not args.output_dir:
+            if not args.output_dir and not args.dry_run:
                 raise ValueError("--output is required when using --sequence-dir.")
             seq_dirs = list(args.sequence_dirs or [])
             if len(seq_dirs) == 1:
@@ -205,6 +212,7 @@ def main(argv: list[str] | None = None) -> int:
                     include_overlap=not args.no_overlap,
                     link_mode=args.link_mode,
                     overwrite=args.overwrite,
+                    dry_run=args.dry_run,
                 )
             else:
                 if args.project_json or args.timeline_json:
@@ -225,6 +233,7 @@ def main(argv: list[str] | None = None) -> int:
                     include_overlap=not args.no_overlap,
                     link_mode=args.link_mode,
                     overwrite=args.overwrite,
+                    dry_run=args.dry_run,
                     test_fraction=args.test_fraction,
                     split_seed=args.split_seed,
                 )
