@@ -1729,16 +1729,25 @@ def mix_audio_buses(
     def _finalize(result: tuple[Any, int] | None) -> tuple[Any, int] | None:
         if result is None or loudness_target_lufs is None:
             return result
+        sr = int(result[1])
         norm_wave, rep = normalize_audio_loudness(
             result[0],
-            int(result[1]),
+            sr,
             float(loudness_target_lufs),
             preset=loudness_preset if loudness_preset and loudness_preset != "off" else "custom",
         )
+        if not rep.get("applied") and clip_protect:
+            peak_before = _waveform_peak_linear(norm_wave)
+            norm_wave = _scale_and_clip_protect(norm_wave, 0.0, clip_protect=True)
+            peak_after = _waveform_peak_linear(norm_wave)
+            tp_after = measure_true_peak_linear(norm_wave, sr)
+            rep["peak_dbfs"] = round(20.0 * math.log10(peak_after), 2) if peak_after > 0.0 else None
+            rep["true_peak_dbtp"] = round(20.0 * math.log10(tp_after), 2) if tp_after > 0.0 else None
+            rep["peak_limited"] = bool(peak_after < peak_before - 1e-6)
         if isinstance(loudness_report, dict):
             loudness_report.clear()
             loudness_report.update(rep)
-        return norm_wave, int(result[1])
+        return norm_wave, sr
 
     effective_clip_protect = clip_protect and loudness_target_lufs is None
 

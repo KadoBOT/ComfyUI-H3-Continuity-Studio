@@ -661,6 +661,29 @@ class RequestVideoBuildAndServiceForwardingTest(unittest.TestCase):
         self.assertAlmostEqual(windows[0]["source_start"], 1.75)  # 0.25 + 36/24
         self.assertAlmostEqual(windows[0]["duration"], 1.0)
 
+        # Also verify clip_spans_on_output is called on full timeline coverage and shifted by -in_frame/24
+        span_calls = []
+
+        def fake_clip_spans(st, full_cov, *, output_offset_sec=0.0):
+            span_calls.append((st, full_cov, output_offset_sec))
+            return {"audio1": (0.0 - output_offset_sec, 3.5 - output_offset_sec)}
+
+        fake_audio_tracks.clip_spans_on_output = fake_clip_spans
+        funcs["_assemble_rows_audio"](
+            "/tmp",
+            parsed,
+            {"segments": []},
+            {},
+            rows,
+            spec={"in_frame": 48, "out_frame": 72, "audio_routing": "replace", "export_stems": True},
+        )
+        self.assertEqual(len(span_calls), 1)
+        self.assertAlmostEqual(span_calls[0][2], 48 / 24.0)
+        # Full coverage spans all 84 frames (clip_a 24 + bridge 12 + clip_b 24 + clip_c 24)
+        self.assertEqual(sum(p["frames"] for p in span_calls[0][1]), 84)
+        self.assertEqual(audio_calls[-1][2]["clip_spans"], {"audio1": (-2.0, 1.5)})
+        self.assertEqual(stem_calls[-1][2]["clip_spans"], {"audio1": (-2.0, 1.5)})
+
 
 if __name__ == "__main__":
     unittest.main()

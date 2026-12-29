@@ -2026,6 +2026,63 @@ class LoudnessNormalizationTest(unittest.TestCase):
             self.assertAlmostEqual(report["output_lufs"], -24.0, delta=0.05)
             self.assertLess(delivery._waveform_peak_linear(out), 0.15)
 
+    def test_mix_audio_buses_below_gate_lufs_fallback_applies_clip_protection(self):
+        sr = 48000
+        # 2.0s smooth Hann-windowed subsonic pulse peaking at 2.0: K-weighting high-pass rejects subsonic energy
+        # below the -70 LUFS gate (measure_integrated_lufs -> None), while raw sample peaks exceed 1.0.
+        n = 2 * sr
+        hann_hot = [2.0 * 0.5 * (1.0 - math.cos(2.0 * math.pi * i / n)) for i in range(n)]
+        hot_subsonic = [hann_hot, list(hann_hot)]
+        rep_prot = {}
+        out_prot, out_sr = delivery.mix_audio_buses(
+            None,
+            (hot_subsonic, sr),
+            mode="replace",
+            soundtrack_gain_db=0.0,
+            clip_protect=True,
+            loudness_target_lufs=-14.0,
+            loudness_preset="web_14",
+            loudness_report=rep_prot,
+        )
+        self.assertEqual(out_sr, sr)
+        self.assertFalse(rep_prot["applied"])
+        self.assertEqual(rep_prot["skipped_reason"], "below_gate")
+        self.assertTrue(rep_prot["peak_limited"])
+        self.assertLessEqual(delivery._waveform_peak_linear(out_prot), 1.0)
+        self.assertIsNotNone(rep_prot["peak_dbfs"])
+        self.assertLessEqual(rep_prot["peak_dbfs"], 0.0)
+
+        # clip_protect=False preserves > 1.0 peaks untouched when LUFS skips
+        rep_raw = {}
+        out_raw, _ = delivery.mix_audio_buses(
+            None,
+            (hot_subsonic, sr),
+            mode="replace",
+            soundtrack_gain_db=0.0,
+            clip_protect=False,
+            loudness_target_lufs=-14.0,
+            loudness_preset="web_14",
+            loudness_report=rep_raw,
+        )
+        self.assertFalse(rep_raw["applied"])
+        self.assertFalse(rep_raw["peak_limited"])
+        self.assertGreater(delivery._waveform_peak_linear(out_raw), 1.9)
+
+        # Quiet below-gate signal stays un-limited (peak_limited=False)
+        hann_quiet = [0.001 * 0.5 * (1.0 - math.cos(2.0 * math.pi * i / n)) for i in range(n)]
+        quiet_subsonic = [hann_quiet, list(hann_quiet)]
+        rep_quiet = {}
+        delivery.mix_audio_buses(
+            None,
+            (quiet_subsonic, sr),
+            mode="replace",
+            clip_protect=True,
+            loudness_target_lufs=-14.0,
+            loudness_report=rep_quiet,
+        )
+        self.assertFalse(rep_quiet["applied"])
+        self.assertFalse(rep_quiet["peak_limited"])
+
     def test_3d_batch_waveform_squeeze_in_to_channel_lists_and_lufs(self):
         sr = 48000
         stereo = self._stereo_sine(0.1, freq=997.0, sr=sr, duration_sec=0.5)

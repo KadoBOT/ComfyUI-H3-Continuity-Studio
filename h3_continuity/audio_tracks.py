@@ -206,19 +206,20 @@ def soundtrack_sources(clips):
     return sources
 
 
-def _unsliced_clip_span(clip, resolved, windows):
+def _unsliced_clip_span(clip, resolved, windows, *, is_full_output=False):
     """Project `clip`'s unsliced timeline span `(clip_start_sec, clip_end_sec)` into the output range frame.
 
-    `windows` are the range-sliced output windows produced by `audio_windows.on_output`. Anchoring the
-    unsliced timeline endpoints to `windows`' first and last projected segments ensures marked In/Out range
-    exports (and `loop_wrap` tail passes) evaluate the exact same fade ramps as a full-timeline export,
-    for both continuous clips and box-bound or bridge-interrupted clips.
+    `windows` are the output windows produced by `audio_windows.on_output`. When `is_full_output=True`,
+    `windows` already span the entire unsliced output timeline (including any inserted bridges and box trims),
+    so box-bound clips use their exact full-output span directly without trim-offset drift.
     """
     first_w = min(windows, key=lambda w: float(w["start"]))
     last_w = max(windows, key=lambda w: float(w["start"]) + float(w["duration"]))
     last_w_end = float(last_w["start"]) + float(last_w["duration"])
     box_resolved = [w for w in (resolved or ()) if w.get("box") is not None]
     if box_resolved:
+        if is_full_output:
+            return float(first_w["start"]), last_w_end
         by_box = {w["box"]: w for w in box_resolved}
         res_start = min(float(w["start"]) for w in box_resolved)
         res_end = max(float(w["start"]) + float(w["duration"]) for w in box_resolved)
@@ -251,7 +252,22 @@ def _unsliced_clip_span(clip, resolved, windows):
     return span_start, span_end
 
 
-def place(clips, sources, parts, *, loop_wrap=False, movie_offset=0):
+def clip_spans_on_output(clips, full_parts, *, output_offset_sec=0.0):
+    """Compute `{slot: (span_start_sec, span_end_sec)}` for `clips` on the full output timeline,
+    shifted by `-output_offset_sec` into a marked In/Out range's coordinate frame."""
+    spans = {}
+    offset = float(output_offset_sec or 0.0)
+    for clip in clips:
+        resolved = clip.get('windows', audio_windows.resolve(clip, []))
+        full_windows = audio_windows.on_output(clip, resolved, full_parts, movie_offset=0)
+        if not full_windows:
+            continue
+        span_start, span_end = _unsliced_clip_span(clip, resolved, full_windows, is_full_output=True)
+        spans[clip["slot"]] = (span_start - offset, span_end - offset)
+    return spans
+
+
+def place(clips, sources, parts, *, loop_wrap=False, movie_offset=0, clip_spans=None):
     """The full video's audio: `clips` from their decoded `sources` by slot, on the full video's clock.
 
     `parts` holds {frames, coverage} for the full video's boxes and inserted bridges (no coverage) in order, as
@@ -288,7 +304,10 @@ def place(clips, sources, parts, *, loop_wrap=False, movie_offset=0):
             continue
         played += windows
         chunk = samples(dict(waveform=wave, sample_rate=rate), windows, 0, out.shape[-1], clip.get('sample_clock'))
-        span_start, span_end = _unsliced_clip_span(clip, resolved, windows)
+        if clip_spans and clip["slot"] in clip_spans:
+            span_start, span_end = clip_spans[clip["slot"]]
+        else:
+            span_start, span_end = _unsliced_clip_span(clip, resolved, windows)
         chunk = delivery.apply_clip_mix_envelope(
             chunk,
             rate,
@@ -348,7 +367,10 @@ def place(clips, sources, parts, *, loop_wrap=False, movie_offset=0):
                 if any(w['start'] + w['duration'] > boundary_sec + 1e-9 for w in ext_windows):
                     has_tail_coverage = True
                     tail_chunk = samples(dict(waveform=wave, sample_rate=rate), ext_windows, total_samples, tail_end, clip.get('sample_clock'))
-                    span_start, span_end = _unsliced_clip_span(clip, resolved, ext_windows)
+                    if clip_spans and clip["slot"] in clip_spans:
+                        span_start, span_end = clip_spans[clip["slot"]]
+                    else:
+                        span_start, span_end = _unsliced_clip_span(clip, resolved, ext_windows)
                     tail_chunk = delivery.apply_clip_mix_envelope(
                         tail_chunk,
                         rate,
@@ -366,11 +388,18 @@ def place(clips, sources, parts, *, loop_wrap=False, movie_offset=0):
     return out, rate
 
 
-def soundtrack_audio(clips, parts, *, loop_wrap=False, movie_offset=0):
-    return place(clips, {clip["slot"]: read(clip["file"]) for clip in clips}, parts, loop_wrap=loop_wrap, movie_offset=movie_offset)
+def soundtrack_audio(clips, parts, *, loop_wrap=False, movie_offset=0, clip_spans=None):
+    return place(
+        clips,
+        {clip["slot"]: read(clip["file"]) for clip in clips},
+        parts,
+        loop_wrap=loop_wrap,
+        movie_offset=movie_offset,
+        clip_spans=clip_spans,
+    )
 
 
-def soundtrack_slot_audios(clips, parts, *, loop_wrap=False, movie_offset=0, clip_protect=True):
+def soundtrack_slot_audios(clips, parts, *, loop_wrap=False, movie_offset=0, clip_protect=True, clip_spans=None):
     """Return `{slot: (waveform, sample_rate)}` for each active soundtrack clip on the output clock."""
     if not clips:
         return {}
@@ -381,7 +410,14 @@ def soundtrack_slot_audios(clips, parts, *, loop_wrap=False, movie_offset=0, cli
         # Strip bridge `own` audio when rendering isolated soundtrack slot stems.
         slot_parts = [{k: v for k, v in p.items() if k != "own"} for p in parts]
         slot_clip = clip if delivery.is_audio_clip_audible(clip, clips) else {**clip, "muted": True}
-        wave, rate = place([slot_clip], {slot: sources[slot]}, slot_parts, loop_wrap=loop_wrap, movie_offset=movie_offset)
+        wave, rate = place(
+            [slot_clip],
+            {slot: sources[slot]},
+            slot_parts,
+            loop_wrap=loop_wrap,
+            movie_offset=movie_offset,
+            clip_spans=clip_spans,
+        )
         if clip_protect:
             wave = delivery._apply_clip_protection_tensor(wave)
         result[slot] = (wave, rate)

@@ -2354,7 +2354,32 @@ def audio_parts(manifest, ordered, *, timeline=None):
     return result
 
 
-def _soundtrack_audio(folder, soundtrack, parts, ordered, *, loop_wrap=False, movie_offset=0):
+def _virtual_audio_parts(manifest, virtual_parts, *, timeline=None):
+    """Build full-timeline audio parts from `virtual_parts`, including unrendered boxes outside an In/Out range."""
+    box_indices = {box.id: idx for idx, box in enumerate(timeline.boxes)} if timeline is not None else {}
+    ti_list = getattr(timeline, "trim_in", None) or [] if timeline is not None else []
+    result = []
+    for part in virtual_parts:
+        entry, first, count, inserted = part[:4]
+        if entry is not None:
+            result.extend(audio_parts(manifest, [(entry, first, count, inserted)], timeline=timeline))
+        elif inserted:
+            result.append(dict(frames=count, coverage=[]))
+        else:
+            label = part[4] if len(part) > 4 else ""
+            match = re.search(r"\(([^)]+)\)$", label) if isinstance(label, str) else None
+            box_id = match.group(1) if match else None
+            trim_in = 0
+            if box_id in box_indices:
+                b_idx = box_indices[box_id]
+                if b_idx < len(ti_list) and ti_list[b_idx]:
+                    trim_in = int(ti_list[b_idx])
+            cov = [dict(box=box_id, first=trim_in + first, frames=count)] if box_id else []
+            result.append(dict(frames=count, coverage=cov, inserted=False))
+    return result
+
+
+def _soundtrack_audio(folder, soundtrack, parts, ordered, *, loop_wrap=False, movie_offset=0, clip_spans=None):
     """The `soundtrack` clips over `ordered`'s `audio_parts`, with each inserted bridge's own audio over the bridge: a
     bridge pushes the clips, so the box after it starts with the sound it has on the Timeline."""
     heard = []
@@ -2363,11 +2388,13 @@ def _soundtrack_audio(folder, soundtrack, parts, ordered, *, loop_wrap=False, mo
             part = {**part, "own": media.entry_audio_window(entry, first, count, store.load_waveform(folder, entry),
                                                             entry["audio_sample_rate"])}
         heard.append(part)
-    return audio_tracks.soundtrack_audio(soundtrack, heard, loop_wrap=loop_wrap, movie_offset=movie_offset)
+    return audio_tracks.soundtrack_audio(
+        soundtrack, heard, loop_wrap=loop_wrap, movie_offset=movie_offset, clip_spans=clip_spans
+    )
 
 
 def _assemble_routed_audio(folder, soundtrack, parts_for_soundtrack, ordered, *, loop_wrap=False, manifest=None,
-                           timeline=None, delivery=None, movie_offset=0, loudness_report=None):
+                           timeline=None, delivery=None, movie_offset=0, loudness_report=None, clip_spans=None):
     """Assemble final audio according to `delivery['audio_routing']` (`replace`, `mix`, `generated_only`),
     returning `(final_audio, generated_audio, soundtrack_slot_audios)`."""
     spec = delivery or {}
@@ -2386,10 +2413,13 @@ def _assemble_routed_audio(folder, soundtrack, parts_for_soundtrack, ordered, *,
     slot_audios = {}
     if need_st:
         parts = parts_for_soundtrack if parts_for_soundtrack is not None else audio_parts(manifest, ordered, timeline=timeline)
-        st_audio = _soundtrack_audio(folder, soundtrack, parts, ordered, loop_wrap=loop_wrap, movie_offset=movie_offset)
+        st_audio = _soundtrack_audio(
+            folder, soundtrack, parts, ordered, loop_wrap=loop_wrap, movie_offset=movie_offset, clip_spans=clip_spans
+        )
         if need_stems:
             slot_audios = audio_tracks.soundtrack_slot_audios(
-                soundtrack, parts, loop_wrap=loop_wrap, movie_offset=movie_offset, clip_protect=clip_protect
+                soundtrack, parts, loop_wrap=loop_wrap, movie_offset=movie_offset, clip_protect=clip_protect,
+                clip_spans=clip_spans,
             )
     final_audio = media.mix_audio_buses(
         gen_audio,
@@ -2560,9 +2590,12 @@ def write_previews(folder, manifest, candidate, crf, spliced=(), soundtrack=()):
     heard = None
     if soundtrack:
         try:
-            waveform, rate = _soundtrack_audio(folder, soundtrack, audio_parts(manifest, ordered), ordered)
+            preview_parts = audio_parts(manifest, ordered)
+            preview_spans = audio_tracks.clip_spans_on_output(soundtrack, preview_parts, output_offset_sec=0.0)
+            waveform, rate = _soundtrack_audio(folder, soundtrack, preview_parts, ordered, clip_spans=preview_spans)
         except ValueError as error:
             return f"No preview: {str(error).removeprefix('H3 Timeline: ').rstrip('.')}."
+        waveform, rate = media.mix_audio_buses(None, (waveform, rate), mode="replace", clip_protect=True)
         offset = sum(count for _, _, count, _ in ordered[:at - 1]) + before_count - lead
         heard = (waveform[:, timing.sample_at_frame(offset, rate):
                           timing.sample_at_frame(offset + lead + played + tail, rate)], rate)
@@ -2783,9 +2816,22 @@ def _plan_full_video(folder, name, manifest, crf, spliced, soundtrack, replaced,
             )
             ordered = _slice_parts_to_range(virtual_parts, in_frame, out_frame)
             movie_offset = _leading_movie_frames(virtual_parts, in_frame)
+            soundtrack_parts = audio_parts(manifest, ordered, timeline=timeline) if soundtrack else None
+            full_soundtrack_parts = _virtual_audio_parts(manifest, virtual_parts, timeline=timeline) if soundtrack else None
+            soundtrack_clip_spans = (
+                audio_tracks.clip_spans_on_output(
+                    soundtrack, full_soundtrack_parts, output_offset_sec=float(in_frame) / timing.FPS
+                )
+                if soundtrack and full_soundtrack_parts is not None else None
+            )
         else:
             ordered = ordered_parts(manifest, spliced, replaced, timeline=timeline, loop_trim=loop_trim)
             movie_offset = 0
+            soundtrack_parts = audio_parts(manifest, ordered, timeline=timeline) if soundtrack else None
+            soundtrack_clip_spans = (
+                audio_tracks.clip_spans_on_output(soundtrack, soundtrack_parts, output_offset_sec=0.0)
+                if soundtrack and soundtrack_parts is not None else None
+            )
     except ValueError as error:
         return None, _not_rebuilt(error)
     raw_seams = _video_seams(folder, ordered)
@@ -2800,18 +2846,19 @@ def _plan_full_video(folder, name, manifest, crf, spliced, soundtrack, replaced,
         audio = None
         deferred_audio = (
             list(soundtrack),
-            audio_parts(manifest, ordered, timeline=timeline) if soundtrack else None,
+            soundtrack_parts,
             copy.deepcopy(ordered),
             copy.deepcopy(manifest),
             timeline,
             movie_offset,
+            soundtrack_clip_spans,
         )
     else:
         try:
             audio, gen_audio, slot_audios = _assemble_routed_audio(
                 folder,
                 soundtrack,
-                audio_parts(manifest, ordered, timeline=timeline) if soundtrack else None,
+                soundtrack_parts,
                 ordered,
                 loop_wrap=loop_trim,
                 manifest=manifest,
@@ -2819,6 +2866,7 @@ def _plan_full_video(folder, name, manifest, crf, spliced, soundtrack, replaced,
                 delivery=spec,
                 movie_offset=movie_offset,
                 loudness_report=loudness_report,
+                clip_spans=soundtrack_clip_spans,
             )
         except ValueError as error:
             return None, _not_rebuilt(error)
@@ -2937,6 +2985,7 @@ def _finish_full_video(plan):
         deferred_manifest = deferred[3] if len(deferred) > 3 else plan.get("manifest")
         deferred_timeline = deferred[4] if len(deferred) > 4 else None
         deferred_movie_offset = deferred[5] if len(deferred) > 5 else 0
+        deferred_clip_spans = deferred[6] if len(deferred) > 6 else None
         try:
             audio, gen_audio, slot_audios = _assemble_routed_audio(
                 folder,
@@ -2949,6 +2998,7 @@ def _finish_full_video(plan):
                 delivery=spec,
                 movie_offset=deferred_movie_offset,
                 loudness_report=loudness_report,
+                clip_spans=deferred_clip_spans,
             )
         except ValueError as error:
             return _not_rebuilt(error)
