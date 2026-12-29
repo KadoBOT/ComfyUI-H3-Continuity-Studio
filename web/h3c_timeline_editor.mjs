@@ -30,6 +30,7 @@ import { exportedVideo, joinRegion, videoClock, videoSeconds } from './h3c_parti
 import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=b75d2772d6b0';
 import { drawsSame, replaceChanged, setAccessibleLabel, setText, showImages, syncChildren } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { bindSelectableGroup } from './h3c_a11y.mjs?v=86429c164546';
+import { focusSurface } from './h3c_focus.mjs?v=f52e67a0f441';
 import { attachAccessibleSlider, formatFrameTime, formatTimecode, preserveHandleFocus, syncAccessibleSlider } from './h3c_accessible_handle.mjs?v=ec4a56eec0b8';
 import { formatCastChanges } from './h3c_story_client.mjs?v=55d9da64a690';
 import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=4442a683ee0d';
@@ -52,7 +53,7 @@ import {
   extractClipAttributes,
   openPasteAttributesDialog,
   selectedBoxIndices,
-} from './h3c_bulk_inspector.mjs?v=15ece6d2c40b';
+} from './h3c_bulk_inspector.mjs?v=7cb007f5240f';
 
 export { MAX_TAKES, H3_MODE_LABELS, describeH3Mode };
 
@@ -7671,6 +7672,11 @@ export class TimelineEditor {
     if (sharedChanged) this.sharedEl.value = this.state.prompt;
     if (sharedChanged || sharedBorrowed) this.sharedMarks.render();
     const isBulk = Boolean(box) && this.selectedIds.size > 1;
+    const bulkRoot = this.bulkInspector?.root ?? null;
+    const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+    const restoreFocusFromBulk = Boolean(
+      !isBulk && box && bulkRoot && !bulkRoot.hidden && activeEl && bulkRoot.contains?.(activeEl),
+    );
     if (this.bulkInspector) this.bulkInspector.root.hidden = !isBulk;
     if (this._panelHeadEl) this._panelHeadEl.hidden = isBulk;
     if (this.panelTabsEl) this.panelTabsEl.hidden = isBulk;
@@ -7686,6 +7692,9 @@ export class TimelineEditor {
     }
     this.setTab(this.activeTab, { flush: false });
     this._markAllTabsDirty();
+    if (restoreFocusFromBulk) {
+      focusSurface(this.panelEl, {preferred: this.tabButtons?.[this.activeTab] ?? null});
+    }
     this.renderVideoPicker();
     if (!box) {
       if (this.expandedTimeline?.active) this.expandedTimeline.render();
