@@ -5,9 +5,9 @@ import {reconcileSceneAnchors} from './h3c_still_scene.mjs?v=0906bb5de9d7';
 // decide how a box runs. Mirrors h3_continuity/timeline.py.
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=e208a8947e2d';
 import {imageDescriptionPrompt, imageDescriptionSource} from './h3c_image_descriptions.mjs?v=5f858b2b6a5a';
-import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=432d19c9363e';
+import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=c579bc7e4b07';
 import {AUDIO_WINDOWS_FEATURE, THROUGH_BRIDGES_FEATURE, pruneWindows, resolveWindows, splitWindows, audioSourceLocked, sourceOrigin} from './h3c_audio_windows.mjs?v=fc9c8dd8079e';
-import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=432d19c9363e';
+import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=c579bc7e4b07';
 import {FEATURE as STRUCTURED_PROMPTS_TOKEN, normalizePromptSpec, compilePromptSpec, canCombineMovements} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 export const FPS = 24;
 export const AUDIO_TICKS_PER_SECOND = 40;
@@ -36,6 +36,16 @@ export const AUDIO_PATCH_MODES = ['mute', 'duck', 'ai_audio_only'];
 export const REF_MODES = ['video_ref', 'no_video_ref'];
 export const SEED_MODES = ['fixed', 'randomize'];
 export const DEFAULT_MARKER_COLOR = '#4EA1F3';
+export const MARKER_COLORS = Object.freeze([
+  Object.freeze({ color: '#4EA1F3', name: 'Blue' }),
+  Object.freeze({ color: '#4FD1C5', name: 'Cyan' }),
+  Object.freeze({ color: '#52C48A', name: 'Green' }),
+  Object.freeze({ color: '#F0C674', name: 'Yellow' }),
+  Object.freeze({ color: '#E0605A', name: 'Red' }),
+  Object.freeze({ color: '#E879A8', name: 'Pink' }),
+  Object.freeze({ color: '#A78BFA', name: 'Purple' }),
+  Object.freeze({ color: '#E5A97C', name: 'Sand' }),
+]);
 const MENTION = /(?<![\w@])@(image|audio|video_audio|video)(\d+)(?!\w)/gi;
 const IMAGE_SLOT = /^@?image(\d+)$/i;
 const FILE_WIDGETS = { LoadImage: 'image', LoadImageOutput: 'image', LoadAudio: 'audio' };
@@ -1271,11 +1281,13 @@ function parseMarkers(raw) {
     if (!record(item) || typeof item.id !== 'string' || !item.id.trim() || seen.has(item.id)) continue;
     if (!Number.isFinite(Number(item.frame)) || Number(item.frame) < 0) continue;
     seen.add(item.id);
+    const notes = typeof item.notes === 'string' ? item.notes.trim() : '';
     parsed.push({
       id: item.id.trim(),
       frame: Math.max(0, Math.round(Number(item.frame))),
       label: typeof item.label === 'string' ? item.label : '',
       color: typeof item.color === 'string' && item.color.trim() ? item.color.trim() : DEFAULT_MARKER_COLOR,
+      ...(notes ? { notes } : {}),
     });
   }
   return parsed;
@@ -5248,12 +5260,14 @@ export function promotePatchToClip(state, boxIndex, patchId, baseCreated = null,
 }
 
 // Timeline markers (`state.markers[]`), kept sorted by frame.
-export function addMarker(state, frame, label = '', color = DEFAULT_MARKER_COLOR) {
+export function addMarker(state, frame, label = '', color = DEFAULT_MARKER_COLOR, notes = '') {
+  const cleanNotes = typeof notes === 'string' ? notes.trim() : '';
   const marker = {
     id: newMarkerId(state),
     frame: Math.max(0, Math.round(Number(frame) || 0)),
     label: String(label ?? ''),
     color: typeof color === 'string' && color.trim() ? color.trim() : DEFAULT_MARKER_COLOR,
+    ...(cleanNotes ? { notes: cleanNotes } : {}),
   };
   state.markers ??= [];
   state.markers.push(marker);
@@ -5269,6 +5283,11 @@ export function updateMarker(state, id, patch = {}) {
   }
   if (patch.label !== undefined) marker.label = String(patch.label ?? '');
   if (typeof patch.color === 'string' && patch.color.trim()) marker.color = patch.color.trim();
+  if (patch.notes !== undefined) {
+    const cleanNotes = typeof patch.notes === 'string' ? patch.notes.trim() : '';
+    if (cleanNotes) marker.notes = cleanNotes;
+    else delete marker.notes;
+  }
   state.markers.sort((a, b) => a.frame - b.frame);
   return marker;
 }
