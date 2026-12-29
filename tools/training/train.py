@@ -457,6 +457,161 @@ def train_vae_calibrator(
     return out_path, metrics
 
 
+def _seam_loss_win_hi(total_tokens: int, c_tok: int, window_tokens: int) -> int:
+    return min(int(total_tokens), int(c_tok) + int(window_tokens))
+
+
+def _validate_seam_loss_window(total_tokens: int, c_tok: int, window_tokens: int) -> int:
+    c_tok_i = int(c_tok)
+    win_tok_i = int(window_tokens)
+    t_total_i = int(total_tokens)
+    if c_tok_i < 2:
+        raise ValueError(f"Seam loss requires c_tok >= 2, got {c_tok_i}")
+    if win_tok_i < 1:
+        raise ValueError(f"Seam loss requires adapter.window_tokens >= 1, got {win_tok_i}")
+    win_hi = _seam_loss_win_hi(t_total_i, c_tok_i, win_tok_i)
+    if win_hi <= c_tok_i:
+        raise ValueError(
+            f"Seam loss requires win_hi > c_tok (got c_tok={c_tok_i}, total_tokens={t_total_i}, "
+            f"window_tokens={win_tok_i}, win_hi={win_hi})"
+        )
+    return win_hi
+
+
+def _compute_seam_clean_clip_loss(
+    adapter: Any,
+    projector: Any,
+    z_true: Any,
+    z_corrupt: Any,
+    c_tok: int,
+    *,
+    velocity_weight: float,
+    photometric_weight: float,
+    identity_weight: float,
+) -> Any:
+    import torch
+    import torch.nn.functional as F
+
+    c_tok_i = int(c_tok)
+    win_hi = _validate_seam_loss_window(int(z_true.shape[2]), c_tok_i, int(adapter.window_tokens))
+    z_fixed = adapter(z_corrupt, c_tok_i)
+    post_fix = z_fixed[:, :, c_tok_i:win_hi]
+    sub_fix = torch.cat([z_corrupt[:, :, c_tok_i - 1 : c_tok_i].detach(), post_fix], dim=2)
+    sub_true = z_true[:, :, c_tok_i - 1 : win_hi]
+    l_rec = F.l1_loss(post_fix, sub_true[:, :, 1:]) + 0.5 * F.mse_loss(post_fix, sub_true[:, :, 1:])
+    l_vel = F.l1_loss(sub_fix[:, :, 1:] - sub_fix[:, :, :-1], sub_true[:, :, 1:] - sub_true[:, :, :-1])
+    rgb_fix = projector.project_srgb01(sub_fix, abs_offset=c_tok_i - 1, linear_only=True)
+    rgb_true = projector.project_srgb01(sub_true, abs_offset=c_tok_i - 1, linear_only=True)
+    l_rgb = F.l1_loss(rgb_fix, rgb_true) + F.l1_loss(
+        rgb_fix[:, :, 1:] - rgb_fix[:, :, :-1],
+        rgb_true[:, :, 1:] - rgb_true[:, :, :-1],
+    )
+    loss = l_rec + float(velocity_weight) * l_vel + float(photometric_weight) * l_rgb
+    if float(identity_weight) > 0.0:
+        l_id = float(identity_weight) * F.mse_loss(
+            adapter(z_true, c_tok_i)[:, :, c_tok_i:win_hi],
+            z_true[:, :, c_tok_i:win_hi],
+        )
+        loss = loss + l_id
+    return loss
+
+
+def _compute_seam_real_pair_loss(
+    adapter: Any,
+    projector: Any,
+    z_pair: Any,
+    c_tok: int,
+    *,
+    velocity_weight: float,
+    luma_weight: float,
+    anchor_weight: float,
+) -> Any:
+    import torch
+    import torch.nn.functional as F
+
+    from h3_continuity.learned_continuity import NUM_PHASES, _frame_center_time
+
+    c_tok_i = int(c_tok)
+    win_hi = _validate_seam_loss_window(int(z_pair.shape[2]), c_tok_i, int(adapter.window_tokens))
+    z_fixed = adapter(z_pair, c_tok_i)
+    post_fix = z_fixed[:, :, c_tok_i:win_hi]
+    post_in = z_pair[:, :, c_tok_i:win_hi].detach()
+    win_len = int(post_fix.shape[2])
+
+    # Extended sequence [c_tok - 2 : win_hi] with carried prefix detached (zero prefix gradient).
+    prefix_ext = z_pair[:, :, c_tok_i - 2 : c_tok_i].detach()
+    sub_ext = torch.cat([prefix_ext, post_fix], dim=2)
+    rgb_ext = projector.project_srgb01(sub_ext, abs_offset=c_tok_i - 2, linear_only=True)
+    rgb_fix = rgb_ext[:, :, 1:]
+
+    # 1. H3 frame-center dt-normalized temporal acceleration across [c_tok - 2 : win_hi]:
+    #    - Phase-normalized projected sRGB acceleration covers all steps (including Phase-0 boundaries).
+    #    - Raw latent acceleration is computed only on triples that do not straddle Phase-0 (t % 5 == 0)
+    #      so Phase-0's distinct 1-frame latent manifold is never pushed toward Phases 1..4.
+    dts = [
+        max(1.0, _frame_center_time(c_tok_i - 1 + i) - _frame_center_time(c_tok_i - 2 + i))
+        for i in range(win_len + 1)
+    ]
+    dt_t = torch.tensor(dts, device=z_pair.device, dtype=torch.float32).view(1, 1, win_len + 1, 1, 1)
+
+    rgb_vel = (rgb_ext[:, :, 1:] - rgb_ext[:, :, :-1]) / dt_t
+    rgb_accel = rgb_vel[:, :, 1:] - rgb_vel[:, :, :-1]
+    l_rgb_vel = rgb_accel.abs().mean() + 0.5 * rgb_accel[:, :, :1].abs().mean()
+
+    lat_vel = (sub_ext[:, :, 1:] - sub_ext[:, :, :-1]) / dt_t
+    lat_accel = lat_vel[:, :, 1:] - lat_vel[:, :, :-1]
+    non_p0 = [
+        0.0 if any((c_tok_i - 2 + j + d) % NUM_PHASES == 0 for d in (0, 1, 2)) else 1.0
+        for j in range(win_len)
+    ]
+    valid_triples = float(sum(non_p0))
+    if valid_triples > 0.0:
+        non_p0_mask = torch.tensor(non_p0, device=z_pair.device, dtype=torch.float32).view(1, 1, win_len, 1, 1)
+        denom = valid_triples * float(
+            lat_accel.shape[0] * lat_accel.shape[1] * lat_accel.shape[3] * lat_accel.shape[4]
+        )
+        l_lat_vel = (lat_accel.abs() * non_p0_mask).sum() / denom
+        if non_p0[0] > 0.0:
+            l_lat_vel = l_lat_vel + 0.5 * lat_accel[:, :, :1].abs().mean()
+    else:
+        l_lat_vel = torch.zeros((), device=z_pair.device, dtype=torch.float32)
+    l_real_vel = l_rgb_vel + l_lat_vel
+
+    # 2. Projected sRGB luminance step across c_tok - 1 into [c_tok : win_hi]
+    luma_fix = 0.2126 * rgb_fix[:, 0] + 0.7152 * rgb_fix[:, 1] + 0.0722 * rgb_fix[:, 2]
+    luma_mean = luma_fix.mean(dim=(-2, -1))
+    l_real_luma = (
+        (luma_mean[:, 1] - luma_mean[:, 0]).abs().mean()
+        + (luma_mean[:, 1:] - luma_mean[:, :-1]).abs().mean()
+        + 0.5 * (luma_fix[:, 1:] - luma_fix[:, :-1]).abs().mean()
+    )
+
+    # 3. Content-anchor regularizer: preserve spatial detail and anchor window tail to input
+    l_spatial = torch.zeros((), device=z_pair.device, dtype=torch.float32)
+    if int(post_fix.shape[4]) > 1:
+        l_spatial = l_spatial + F.l1_loss(
+            post_fix[:, :, :, :, 1:] - post_fix[:, :, :, :, :-1],
+            post_in[:, :, :, :, 1:] - post_in[:, :, :, :, :-1],
+        )
+    if int(post_fix.shape[3]) > 1:
+        l_spatial = l_spatial + F.l1_loss(
+            post_fix[:, :, :, 1:, :] - post_fix[:, :, :, :-1, :],
+            post_in[:, :, :, 1:, :] - post_in[:, :, :, :-1, :],
+        )
+    if win_len > 1:
+        tail_w = torch.linspace(0.0, 1.0, win_len, device=z_pair.device, dtype=torch.float32).view(1, 1, win_len, 1, 1)
+    else:
+        tail_w = torch.ones((1, 1, 1, 1, 1), device=z_pair.device, dtype=torch.float32)
+    l_tail = ((post_fix - post_in).abs() * tail_w).mean()
+    l_real_anchor = l_tail + 0.5 * l_spatial
+
+    return (
+        float(velocity_weight) * l_real_vel
+        + float(luma_weight) * l_real_luma
+        + float(anchor_weight) * l_real_anchor
+    )
+
+
 def train_seam_adapter(
     recipe: TrainingRecipe,
     plan: RuntimePlan,
@@ -466,7 +621,6 @@ def train_seam_adapter(
     calibrator_path: str | Path | None = None,
 ) -> tuple[Path, dict[str, Any]]:
     import torch
-    import torch.nn.functional as F
 
     from h3_continuity.learned_continuity import (
         H3SeamTransitionAdapter,
@@ -475,6 +629,14 @@ def train_seam_adapter(
     )
     from tools.training.evaluate import evaluate_seam_adapter, simulate_continuation_seam_artifact
     from tools.training.h3_standalone_models import StandaloneMiniMaxH3VideoVAE
+
+    mdl = recipe.model
+    window_tokens = int(mdl.get("window_tokens", 6))
+    rank_channels = int(mdl.get("rank_channels", 32))
+    if window_tokens < 1:
+        raise ValueError(f"train_seam_adapter requires model.window_tokens >= 1, got {window_tokens}")
+    if rank_channels < 1:
+        raise ValueError(f"train_seam_adapter requires model.rank_channels >= 1, got {rank_channels}")
 
     device = torch.device(plan.device)
     train_clips, test_clips, train_pairs, test_pairs, dataset_summary = _load_dataset_splits(dataset_path, recipe=recipe)
@@ -513,14 +675,13 @@ def train_seam_adapter(
     projector, _ = load_vae_roundtrip_calibrator(path=calibrator_path)
     projector = projector.to(device).eval()
 
-    mdl = recipe.model
     tr = recipe.training
     ev = recipe.evaluation
     t0 = time.time()
 
     adapter = H3SeamTransitionAdapter(
-        window_tokens=int(mdl.get("window_tokens", 6)),
-        rank_channels=int(mdl.get("rank_channels", 32)),
+        window_tokens=window_tokens,
+        rank_channels=rank_channels,
     ).to(device)
 
     clip_weights, clip_weighted = _compute_sample_weights(train_long, tr)
@@ -534,42 +695,54 @@ def train_seam_adapter(
     opt = torch.optim.AdamW(adapter.parameters(), lr=float(tr.get("learning_rate", 3e-3)), weight_decay=float(tr.get("weight_decay", 2e-4)))
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=steps, eta_min=float(tr.get("min_learning_rate", 5e-5)))
 
+    w_vel = float(tr.get("velocity_loss_weight", 0.65))
+    w_photo = float(tr.get("photometric_loss_weight", 0.45))
+    w_id = float(tr.get("identity_loss_weight", 0.25))
+    w_real_vel = float(tr.get("real_pair_velocity_loss_weight", 0.60))
+    w_real_luma = float(tr.get("real_pair_luma_loss_weight", 0.50))
+    w_real_anchor = float(tr.get("real_pair_anchor_loss_weight", 0.35))
+
     pair_samples_used = 0
     for _ in range(1, steps + 1):
         opt.zero_grad()
-        batch_items: list[tuple[torch.Tensor, int]] = []
+        batch_items: list[tuple[torch.Tensor, int, bool]] = []
         for _ in range(effective_batch):
             use_pair = bool(verified_train_pairs) and (not train_long or random.random() < pair_prob)
             if use_pair:
                 p_item = _sample_one(verified_train_pairs, pair_weights, pair_weighted)
-                batch_items.append((p_item["video"], int(p_item["ctx_tok"])))
+                batch_items.append((p_item["video"], int(p_item["ctx_tok"]), True))
                 pair_samples_used += 1
             else:
                 c_item = _sample_one(train_long, clip_weights, clip_weighted)
                 z_clip = c_item["video"]
                 c_tok = 7 if int(z_clip.shape[2]) < 17 else random.choice((7, 12))
-                batch_items.append((z_clip, c_tok))
+                batch_items.append((z_clip, c_tok, False))
 
         loss = torch.zeros((), device=device)
-        for z_true, c_tok in batch_items:
-            z_corrupt = simulate_continuation_seam_artifact(z_true, c_tok)
-
-            z_fixed = adapter(z_corrupt, c_tok)
-            win_hi = min(int(z_true.shape[2]), c_tok + 7)
-            sub_fix = z_fixed[:, :, c_tok - 1 : win_hi]
-            sub_true = z_true[:, :, c_tok - 1 : win_hi]
-            l_rec = F.l1_loss(sub_fix[:, :, 1:], sub_true[:, :, 1:]) + 0.5 * F.mse_loss(sub_fix[:, :, 1:], sub_true[:, :, 1:])
-            l_vel = F.l1_loss(sub_fix[:, :, 1:] - sub_fix[:, :, :-1], sub_true[:, :, 1:] - sub_true[:, :, :-1])
-            rgb_fix = projector.project_srgb01(sub_fix, abs_offset=c_tok - 1, linear_only=True)
-            rgb_true = projector.project_srgb01(sub_true, abs_offset=c_tok - 1, linear_only=True)
-            l_rgb = F.l1_loss(rgb_fix, rgb_true) + F.l1_loss(rgb_fix[:, :, 1:] - rgb_fix[:, :, :-1], rgb_true[:, :, 1:] - rgb_true[:, :, :-1])
-            l_id = float(tr.get("identity_loss_weight", 0.25)) * F.mse_loss(adapter(z_true, c_tok)[:, :, c_tok:win_hi], z_true[:, :, c_tok:win_hi])
-            loss = loss + (
-                l_rec
-                + float(tr.get("velocity_loss_weight", 0.65)) * l_vel
-                + float(tr.get("photometric_loss_weight", 0.45)) * l_rgb
-                + l_id
-            ) / len(batch_items)
+        for z_item, c_tok, is_real_pair in batch_items:
+            if is_real_pair:
+                item_loss = _compute_seam_real_pair_loss(
+                    adapter,
+                    projector,
+                    z_item,
+                    c_tok,
+                    velocity_weight=w_real_vel,
+                    luma_weight=w_real_luma,
+                    anchor_weight=w_real_anchor,
+                )
+            else:
+                z_corrupt = simulate_continuation_seam_artifact(z_item, c_tok)
+                item_loss = _compute_seam_clean_clip_loss(
+                    adapter,
+                    projector,
+                    z_item,
+                    z_corrupt,
+                    c_tok,
+                    velocity_weight=w_vel,
+                    photometric_weight=w_photo,
+                    identity_weight=w_id,
+                )
+            loss = loss + item_loss / len(batch_items)
         loss.backward()
         torch.nn.utils.clip_grad_norm_(adapter.parameters(), float(tr.get("grad_clip_norm", 1.0)))
         opt.step()

@@ -414,11 +414,12 @@ def evaluate_seam_adapter(
             carry_diff = float((z_fix[:, :, :c_tok] - z_pert[:, :, :c_tok]).abs().max().item())
             max_carry_err = max(max_carry_err, carry_diff)
 
-            px_true = vae.decode_01(z_true_dev[:, :, :12])
-            px_pert = vae.decode_01(z_pert[:, :, :12])
-            px_fix = vae.decode_01(z_fix[:, :, :12])
+            eval_end = min(int(z_true_dev.shape[2]), max(12, c_tok + int(adapter.window_tokens)))
+            px_true = vae.decode_01(z_true_dev[:, :, :eval_end])
+            px_pert = vae.decode_01(z_pert[:, :, :eval_end])
+            px_fix = vae.decode_01(z_fix[:, :, :eval_end])
             f_total = int(px_true.shape[2])
-            sf = 22 if f_total > 22 else max(1, min(f_total - 1, int(round(f_total * (c_tok / 12.0)))))
+            sf = 22 if f_total > 22 else max(1, min(f_total - 1, int(round(f_total * (c_tok / float(eval_end))))))
             gt_before_psnr.append(compute_psnr(px_pert[:, :, sf:], px_true[:, :, sf:]))
             gt_after_psnr.append(compute_psnr(px_fix[:, :, sf:], px_true[:, :, sf:]))
 
