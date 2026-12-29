@@ -2,6 +2,19 @@
 
 All notable changes to H3 Continuity Studio are recorded here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## [3.0.2] - 2026-12-29
+
+> Inline Expanded Timeline Playback Rate & `J`/`K`/`L` Shuttle (`#421`), Ending-Freeze Skip for Already-Outdated Continuing Followers (`#507`), and ComfyUI Host Test Fixture Parity. *Released from `main` without `release/v3.1.0-rc.1` pre-release changes.*
+
+### Added
+
+- **Inline Expanded Timeline Playback Rate & `J`/`K`/`L` Shuttle (`web/h3c_expanded_timeline.mjs`, `web/h3c_studio.mjs`) (#421).** Propagates Studio's active transport playback rate (`0.25×`–`4×`) to inline Expanded Timeline clips, bridges, and Bridge Composer preview videos, handles `J`/`K`/`L` shuttle directly inside Expanded Timeline without collapsing back to the compact Viewer, pauses `#417` `ComparePlayer` and restores compact playback rate on expand, syncs Bridge Composer preview lifecycle events (`play`/`pause`/`ended`/`closeComposer`), and prevents simultaneous Bridge Composer preview and inline card playback.
+
+### Fixed
+
+- **Skip Ending Freeze on Already-Outdated Continuing Followers (`h3_continuity/timeline_node.py`, `tests/python/test_batch_render_outdated.py`) (#507).** Avoids adding an unnecessary ending freeze when a continuing follower clip is already outdated and queued for regeneration.
+- **ComfyUI Host Test Fixture Parity (`tests/`).** Updates route-registration test doubles (`_FakeRoutes` / `_FakeRouteTable`) for `PUT /h3c/prompt-presets/{id}` (`#455`), adds `_invalidate_disk_bytes_cache` and `sys.modules` isolation in `test_range_export.py` (`#450`), updates `test_delivery.py` and `test_join_bridges_engine.py` for `#456` loudness parameters and `#500` `disk_cache`, and adds `is_link` to the `comfy_execution.graph_utils` stub in `test_keyframed_spatial_mask_latent.py`.
+
 ## [3.0.1] - 2026-12-29
 
 > Stage Bounding-Box Visual Feedback & Lock-to-Boxes Spatial Masking (`#501`), Tabbed Export Modal with Subtitle/Stems/Dataset/NLE Interchange Exports & ITU-R BS.1770-4 Loudness (`#236`, `#275`, `#433`, `#444`, `#451`, `#456`), Clip LoRA Router (`H3C_ClipLoraRouter`) & `trigger_words` Prompt Injection (`#307`, `#455`, `#461`), Compare Scrubber & Edit Index Drawer (`#413`, `#417`, `#425`, `#452`, `#475`), `H3C_DiskCache` on `H3C_ContinuityProtection` & Windowed Protection Hooks (`#270`, `#438`, `#439`, `#467`, `#471`, `#474`, `#500`), and Studio Accessibility & Performance Hardening (`#253`, `#271`, `#284`, `#285`, `#297`, `#429`, `#432`, `#435`, `#450`, `#463`, `#469`, `#470`, `#472`). *Released from `main` without `release/v3.1.0-rc.1` pre-release changes.*

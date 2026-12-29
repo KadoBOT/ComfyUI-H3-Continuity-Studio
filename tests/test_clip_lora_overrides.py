@@ -40,6 +40,10 @@ if "comfy_execution" in sys.modules and "comfy_execution.graph_utils" in sys.mod
     sys.modules["comfy_execution"].graph_utils = sys.modules["comfy_execution.graph_utils"]
     if not hasattr(sys.modules["comfy_execution.graph_utils"], "ExecutionBlocker"):
         sys.modules["comfy_execution.graph_utils"].ExecutionBlocker = object
+    if not hasattr(sys.modules["comfy_execution.graph_utils"], "is_link"):
+        def _stub_is_link(value):
+            return isinstance(value, (list, tuple)) and len(value) == 2 and isinstance(value[0], (str, int)) and isinstance(value[1], int)
+        sys.modules["comfy_execution.graph_utils"].is_link = _stub_is_link
 if "comfy" in sys.modules and "comfy.nested_tensor" in sys.modules:
     sys.modules["comfy"].nested_tensor = sys.modules["comfy.nested_tensor"]
 if "comfy_extras" in sys.modules and "comfy_extras.nodes_audio" in sys.modules:
@@ -467,6 +471,31 @@ class ClipLoraRouterLogicTest(unittest.TestCase):
                 self.assertEqual(len(env["disk_loads"]), 3)
                 self.assertIsNot(env["loaded_sds"][2], env["loaded_sds"][3])
                 self.assertEqual(len(nodes_mod._CLIP_LORA_CACHE), 1)
+
+                # Atomic same-size replacement preserving mtime_ns -> st_ino/st_ctime_ns change must evict stale entry.
+                st_v3 = os.stat(lora_file)
+                tmp_replacement = lora_file.with_suffix(".tmp")
+                tmp_replacement.write_bytes(b"v4-longer-data")
+                os.utime(tmp_replacement, ns=(st_v3.st_atime_ns, st_v3.st_mtime_ns))
+                os.replace(tmp_replacement, lora_file)
+                nodes_mod.apply_clip_loras(base_model, None, segment)
+                self.assertEqual(len(env["disk_loads"]), 4)
+                self.assertIsNot(env["loaded_sds"][3], env["loaded_sds"][4])
+                self.assertEqual(len(nodes_mod._CLIP_LORA_CACHE), 1)
+
+                # Key changes when st_ctime_ns or st_ino changes even with identical st_mtime_ns and st_size.
+                base_st = types.SimpleNamespace(st_mtime_ns=10, st_ctime_ns=20, st_size=14, st_ino=30)
+                ctime_st = types.SimpleNamespace(st_mtime_ns=10, st_ctime_ns=21, st_size=14, st_ino=30)
+                ino_st = types.SimpleNamespace(st_mtime_ns=10, st_ctime_ns=20, st_size=14, st_ino=31)
+                with mock.patch.object(os, "stat", return_value=base_st):
+                    k_base = nodes_mod._clip_lora_cache_key(str(lora_file))
+                with mock.patch.object(os, "stat", return_value=ctime_st):
+                    k_ctime = nodes_mod._clip_lora_cache_key(str(lora_file))
+                with mock.patch.object(os, "stat", return_value=ino_st):
+                    k_ino = nodes_mod._clip_lora_cache_key(str(lora_file))
+                self.assertEqual(len(k_base), 5)
+                self.assertNotEqual(k_base, k_ctime)
+                self.assertNotEqual(k_base, k_ino)
 
     def test_apply_clip_loras_cache_lru_eviction_at_capacity(self):
         env = _make_fake_comfy_modules({

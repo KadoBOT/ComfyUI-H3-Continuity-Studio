@@ -14,7 +14,7 @@ from comfy_execution.graph_utils import ExecutionBlocker
 from . import conditioning, latents, media, store, timing, shot_preview, refmods, audio_tracks, visual_memory
 from . import box_checks, bridges, dialogue, studio_pictures, voice_clips, reference_replacements, replacement_candidates
 from . import partial_video, patches, replacement, regeneration, layers, stacks, stills, track_output, tracks, imported_videos
-from . import disk_cache
+from . import continuity_resolution, disk_cache
 from . import nodes as continuity
 from . import timeline as rules
 from . import validation
@@ -3782,6 +3782,16 @@ class H3C_Timeline(io.ComfyNode):
                     lora_stamps.append((lora_name, disk_cache.weight_fingerprint(lora_name, ("loras",))))
             if lora_stamps:
                 value += (("clip_loras", lora_stamps),)
+            if parsed.vae_calibrator_strength > 0.0:
+                cal_fp = disk_cache.bundled_weight_fingerprint(
+                    "vae_calibrator",
+                    continuity_resolution.vae_calibrator_path,
+                    continuity_resolution.vae_calibrator_filename,
+                    parsed.vae_calibrator_strength,
+                )
+                if disk_cache._is_nan(cal_fp):
+                    return float("nan")
+                value += (cal_fp,)
             if rules.is_loop_enabled(parsed):
                 fp_manifest = saved_manifest(folder, parsed)
                 loop_info = _resolve_loop_source(
@@ -4918,7 +4928,7 @@ class H3C_Timeline(io.ComfyNode):
                 width,
                 height,
                 run_frames,
-                start_clip_frame=window.output_start_l - base_ctx,
+                start_clip_frame=window.output_start_l - eff_base_ctx,
             )
             latent = latents.apply_spatial_mask(
                 latent,
@@ -4935,7 +4945,7 @@ class H3C_Timeline(io.ComfyNode):
             else (patch["seed"] if patch.get("seed") is not None else box.seed)
         )
         run_video, _ = latents.split_h3_latent(latent, "H3 Timeline")
-        seg_context = base_ctx if window.is_full_clip else max(0, base_ctx - window.output_start_l)
+        seg_context = eff_base_ctx if window.is_full_clip else max(0, eff_base_ctx - window.output_start_l)
         sequence = continuity.SequenceRef(name, folder, index + 1, base_entry, None, None)
         segment = continuity.SegmentPlan(
             sequence=sequence,
@@ -5851,7 +5861,7 @@ class H3C_Timeline(io.ComfyNode):
         # Build post-flatten timeline view with box `index`'s edits and legacy layers cleared so restacking and
         # layout/settings match the saved native flattened clip cleanly.
         parsed_after = copy.deepcopy(parsed)
-        flatten_mod._apply_flattened_box_state(parsed_after, index, visible)
+        flatten_mod._apply_flattened_box_state(parsed_after, index, visible, out_ctx=out_ctx)
 
         base_tl = {
             k: v
