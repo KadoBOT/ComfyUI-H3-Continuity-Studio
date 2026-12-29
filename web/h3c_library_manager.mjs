@@ -6,7 +6,7 @@ import {ensureThemeStyle} from './h3c_theme.mjs?v=7372258896e8';
 import {bindMenuPopover, bindTablist} from './h3c_a11y.mjs?v=86429c164546';
 import {createModalFocusManager, openAccessibleModalDialog} from './h3c_focus_trap.mjs?v=b350e23a78be';
 import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=45d1b2ff5359';
-import {createAsyncLock, runAsyncAction} from './h3c_async.mjs?v=39940d9948c7';
+import {createAsyncLock, runAsyncAction} from './h3c_async.mjs?v=3aecb7008879';
 
 let nextLibraryId = 0;
 

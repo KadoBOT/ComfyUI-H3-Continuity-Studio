@@ -35,11 +35,11 @@ import {
 } from './h3c_batch_client.mjs?v=57feb7b98290';
 import { DEFAULT_AHEAD, QueueFeed, feedNote, lookupRunState, lookupRunStates, queueAhead } from './h3c_queue_feed.mjs?v=e716477f6f11';
 import { ContinuousExportClient, parsePreflightResponse } from './h3c_continuous_export_client.mjs?v=b80a051ff4b3';
-import { studio } from './h3c_studio.mjs?v=fcca21ca96db';
+import { studio } from './h3c_studio.mjs?v=ca3a2ab9e98e';
 import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=eb10768f989e';
 import { optionalSocketsExpanded, resolveTriggerWords, revealOptionalSocket as revealOptionalSocketOnNode, setOptionalSocketsExpanded, syncOptionalSockets } from './h3c_timeline_sockets.mjs?v=8f12e076c7cb';
 import { CACHED_REF_COPY, unwiredSocketError } from './h3c_copy.mjs?v=f54c915dfe52';
-import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=92103670bfe7';
+import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=4d4254d99a99';
 import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=811fcda26840';
 import {referenceImageFile} from './h3c_reference_sources.mjs?v=6097a9ee968b';
 import { pictureRefs } from './h3c_pictures.mjs?v=11077cfffd30';
