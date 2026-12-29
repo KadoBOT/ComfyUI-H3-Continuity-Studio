@@ -13,7 +13,7 @@ import os
 import re
 import threading
 from dataclasses import dataclass
-from typing import Callable, Iterator
+from typing import Any, Callable, Iterator
 
 import av
 import numpy as np
@@ -23,7 +23,7 @@ import comfy.model_management
 from comfy_api.latest import io, ui
 from comfy_api.latest._input_impl.video_types import set_video_color_properties
 
-from . import audio_halo, cut_transitions, latents, media, store, timeline as rules, timing, validation, vram_fit
+from . import audio_halo, continuity_resolution, cut_transitions, disk_cache, latents, media, store, timeline as rules, timing, validation, vram_fit
 from .interrupt import check_interrupted
 from .nodes import CATEGORY, SegmentType, sequence_read_lock, sequences_root
 
@@ -2037,6 +2037,15 @@ class H3C_ContextAVDecode(io.ComfyNode):
                 vae_calibrator_strength, label="vae_calibrator_strength", min_value=0.0, max_value=1.0,
                 node="H3 Context AV Decode",
             ),
+        )
+
+    @classmethod
+    def fingerprint_inputs(cls, vae_calibrator_strength=0.0, **kwargs):
+        return disk_cache.bundled_weight_fingerprint(
+            "vae_calibrator",
+            continuity_resolution.vae_calibrator_path,
+            continuity_resolution.vae_calibrator_filename,
+            vae_calibrator_strength,
         )
 
     @classmethod
