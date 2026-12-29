@@ -1,43 +1,80 @@
 import {decorateIcon,icon,setIconLabel} from './h3c_icons.mjs?v=e91c97b6efd3';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=7372258896e8';
-import {TrackEditor} from './h3c_track_editor.mjs?v=c0c48b629a59';
+import {TrackEditor} from './h3c_track_editor.mjs?v=cb954fca6cd0';
 import {Pins, SwitchSection} from './h3c_switch_section.mjs?v=04e3bb4043b7';
 import {SceneMapSection} from './h3c_scene_map_panel.mjs?v=4bce5f253f32';
 import * as tracks from './h3c_tracks.mjs?v=2beaad31d4e1';
 // The H3 Timeline editor: a track of boxes, the selected box and the shared prompt.
 // Plain DOM without ComfyUI imports; the host object connects it to the node.
-import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=99669dce077b';
+import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=dfdb98dd655b';
 import { promptSections, promptShots, writePromptSections } from './h3c_prompt_sections.mjs?v=1f35473e5668';
-import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=94d8edf062d9';
+import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=9a5242a17006';
 import {compilePromptSpec, normalizePromptSpec, rawToPromptSpec} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
-import * as model from './h3c_timeline_model.mjs?v=c579bc7e4b07';
-import * as videoLayers from './h3c_layers.mjs?v=c579bc7e4b07';
-import { AudioLanes } from './h3c_audio_lanes.mjs?v=949662a12ee5';
-import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides, resolveLoopTargetInfo } from './h3c_shot_preview.mjs?v=c579bc7e4b07';
-import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=34d2faee4e10';
-import {StillBatchControl} from './h3c_still_batch.mjs?v=5087294bece0';
-import { splitBox, splitTiming } from './h3c_shot_split.mjs?v=387ccbf5adaf';
+import * as model from './h3c_timeline_model.mjs?v=0194171aef99';
+import * as videoLayers from './h3c_layers.mjs?v=0194171aef99';
+import { AudioLanes } from './h3c_audio_lanes.mjs?v=e5d1a414c34f';
+import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides, resolveLoopTargetInfo } from './h3c_shot_preview.mjs?v=0194171aef99';
+import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=ac47ec60a9f8';
+import {StillBatchControl} from './h3c_still_batch.mjs?v=8c7736d92f0a';
+import { splitBox, splitTiming } from './h3c_shot_split.mjs?v=283e31f7f56b';
 import { fillReferenceSwitches } from './h3c_reference_switches.mjs?v=f8306515bc8a';
-import { ReferenceReplacements } from './h3c_reference_replacements.mjs?v=c2c6533aebda';
+import { ReferenceReplacements } from './h3c_reference_replacements.mjs?v=317bfc94712a';
 import { fillPicturePicker, mentionedReferences, referenceChip } from './h3c_reference_pictures.mjs?v=f0a33354b276';
-import { CastPage } from './h3c_cast.mjs?v=fe2eb0f4e26d';
-import { PicturesPanel, highestSlot } from './h3c_pictures.mjs?v=d355eb606224';
+import { CastPage } from './h3c_cast.mjs?v=132e398b1467';
+import { PicturesPanel, highestSlot } from './h3c_pictures.mjs?v=7c3cfd121447';
 import { CheckPanel, hasCheckIssue } from './h3c_check.mjs?v=0ce2b765017c';
-import { BridgePanel, CutTransitionPanel, bridgeLine } from './h3c_bridges.mjs?v=a3d9dfc9b531';
-import { DialoguePanel } from './h3c_dialogue.mjs?v=8c679635d48f';
+import { BridgePanel, CutTransitionPanel, bridgeLine } from './h3c_bridges.mjs?v=9b7c5f36a950';
+import { DialoguePanel } from './h3c_dialogue.mjs?v=fd41252a77f9';
 import { ChainSettings } from './h3c_chain_settings.mjs?v=e72e3cb1aedd';
-import { exportedVideo, joinRegion, videoClock, videoSeconds } from './h3c_partial_video.mjs?v=eb7b336d0590';
-import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=356b597402ba';
+import { exportedVideo, joinRegion, videoClock, videoSeconds } from './h3c_partial_video.mjs?v=b26d3dab5cf5';
+import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=4eb6876b40ea';
 import { drawsSame, replaceChanged, setAccessibleLabel, setText, showImages, syncChildren } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { bindSelectableGroup } from './h3c_a11y.mjs?v=86429c164546';
 import { focusSurface } from './h3c_focus.mjs?v=f52e67a0f441';
 import { attachAccessibleSlider, formatFrameTime, formatTimecode, preserveHandleFocus, syncAccessibleSlider } from './h3c_accessible_handle.mjs?v=ec4a56eec0b8';
-import { formatCastChanges } from './h3c_story_client.mjs?v=55d9da64a690';
-import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=4442a683ee0d';
+import { formatCastChanges } from './h3c_story_client.mjs?v=04c9216e258e';
+import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=2ef2ff03450b';
 import { openBatchRenderDialog } from './h3c_batch_render.mjs?v=ac5559011353';
-import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=0e1a782d8145';
-import { TimelineIndex } from './h3c_timeline_index.mjs?v=6af825e06025';
-import { bindPointerDrag, isSnapBypass, resolveSnap, resolveSnapFrame } from './h3c_timeline_interactions.mjs?v=64e0da60bcee';
+import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=5ec695c1b027';
+import { TimelineIndex } from './h3c_timeline_index.mjs?v=839f039df25a';
+import { bindPointerDrag, isSnapBypass, resolveSnap, resolveSnapFrame } from './h3c_timeline_interactions.mjs?v=55989c89deeb';
+import { normalizeVisualBoxes } from './h3c_stage_annotations.mjs?v=b6797c5e03d0';
+
+const REVISE_MEDIA_MODES = [
+  ['auto', 'Auto'],
+  ['video_audio', 'Video+Audio'],
+  ['video', 'Video'],
+  ['keyframes', 'Keyframes'],
+];
+
+const REVISE_MEDIA_LABELS = {
+  auto: 'Auto',
+  video_audio: 'Video+Audio',
+  video: 'Video',
+  keyframes: 'Keyframes',
+  none: 'Text only',
+};
+
+function formatReviseMediaRoute(route, selectedMode = 'auto') {
+  if (route && typeof route === 'object' && route.mode) {
+    const label = REVISE_MEDIA_LABELS[route.mode] ?? route.mode;
+    const detail = route.reason || route.clip_name || '';
+    return detail ? `Using ${label} (${detail})` : `Using ${label}`;
+  }
+  const mode = String(selectedMode || 'auto').toLowerCase();
+  if (mode === 'keyframes') return 'Using Keyframes';
+  if (mode === 'video') return 'Using Video';
+  if (mode === 'video_audio') return 'Using Video+Audio';
+  return 'Auto (best available vision input)';
+}
+
+function clipRenderStamp(entry) {
+  const stackFile = entry?.stack?.file ?? null;
+  const videoFile = entry?.video?.file ?? (entry?.video?.filename ? entry.video : null);
+  const active = stackFile ?? videoFile;
+  if (!active || (!active.filename && !active.download_url)) return '';
+  return `${stackFile ? 'stack' : 'base'}:${active.download_url ?? active.filename ?? ''}:${active.subfolder ?? ''}:${active.v ?? ''}:${entry?.created ?? ''}:${entry?.take ?? ''}`;
+}
 import { markCommittedNumberInput } from './h3c_history.mjs?v=1d2e1d039419';
 import { formatTriggerWordsNotice } from './h3c_timeline_sockets.mjs?v=8f12e076c7cb';
 import {
@@ -54,7 +91,7 @@ import {
   extractClipAttributes,
   openPasteAttributesDialog,
   selectedBoxIndices,
-} from './h3c_bulk_inspector.mjs?v=396b26151826';
+} from './h3c_bulk_inspector.mjs?v=a05c307a3b85';
 
 export { MAX_TAKES, H3_MODE_LABELS, describeH3Mode };
 
@@ -927,6 +964,21 @@ const CSS = `
 .h3ct-revise-checks { display: flex; align-items: center; gap: 6px 12px; flex-wrap: wrap; }
 .h3ct-revise-check { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: #aab1bd; cursor: pointer; }
 .h3ct-revise-check input[type="checkbox"] { margin: 0; }
+.h3ct-revise-boxes-bar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.h3ct-revise-boxes-badge { padding: 1px 6px; border-radius: 9px; font-size: 11px; font-weight: 600; background: rgba(255,59,48,.16); color: #ffb3ae; border: 1px solid rgba(255,59,48,.42); font-variant-numeric: tabular-nums; }
+.h3ct-revise-boxes-badge[hidden] { display: none; }
+.h3ct-revise-vision { display: inline-flex; align-items: center; gap: 5px; margin-left: auto; font-size: 11px; color: #aab1bd; }
+.h3ct-revise-vision select { width: auto; min-width: 0; min-height: 24px; padding: 2px 6px; font-size: 11px; }
+.h3ct-revise-route { margin: 0; font-size: 11px; color: #8c95a6; line-height: 1.35; }
+.h3ct-revise-route[hidden] { display: none; }
+.h3ct-revise-box-chips { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.h3ct-revise-box-chips[hidden] { display: none; }
+.h3ct-revise-box-chip { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; border-radius: 4px; border: 1px solid #444d5e; background: #1a1f29; padding: 1px 4px 1px 6px; font-size: 11px; color: #dfe3ea; }
+.h3ct-revise-box-chip.is-change { border-color: rgba(255,59,48,.55); }
+.h3ct-revise-box-chip.is-keep { border-color: rgba(34,197,94,.55); }
+.h3ct-revise-box-chip-btn { background: transparent; border: 0; color: inherit; font: inherit; padding: 2px 0; cursor: pointer; text-align: left; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.h3ct-revise-box-remove { background: transparent; border: 0; color: #9aa4b4; cursor: pointer; padding: 0 3px; font-size: 12px; line-height: 1; }
+.h3ct-revise-box-remove:hover:not(:disabled) { color: #ff8a80; }
 .h3ct-beat-box { display: flex; flex-direction: column; gap: 4px; padding: 6px 8px; border: 1px solid #2e3440; border-radius: 5px; background: rgba(0,0,0,.14); }
 .h3ct-beat-box[hidden] { display: none; }
 .h3ct-beat-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
@@ -1589,8 +1641,57 @@ export class TimelineEditor {
     this.sharedMarks = new MentionLayer(this.sharedEl, this.mentionHooks());
     shared.append(el('span', 'h3ct-label', 'Shared prompt'), this.sharedMarks.root);
 
+    this._reviseBoxesByClip = new Map();
+    this._reviseOverlayClipId = null;
+    this._reviseMediaMode = 'auto';
+    this._reviseDefaultMediaMode = 'auto';
+    this._reviseMediaModeUserSet = false;
+    this._reviseDefaultMediaRoute = null;
+    this._reviseLastMediaRoute = null;
+
     this.reviseDetails = el('details', 'h3ct-revise-details');
     this.reviseSummary = el('summary', null, 'Revise clip with AI');
+    this.reviseBoxesBarEl = el('div', 'h3ct-revise-boxes-bar');
+    this.reviseDrawBoxesBtn = button(
+      'Draw boxes on Stage',
+      'Draw numbered Change/Keep bounding boxes over the rendered clip on Stage',
+      () => this.toggleReviseBoxesOverlay(),
+    );
+    this.reviseDrawBoxesBtn.setAttribute('aria-pressed', 'false');
+    this.reviseBoxesBadgeEl = el('span', 'h3ct-revise-boxes-badge', '');
+    this.reviseBoxesBadgeEl.hidden = true;
+    this.reviseClearBoxesBtn = button('Clear', 'Clear drawn visual boxes for this clip', () => {
+      const box = this.box();
+      if (box) this.clearReviseBoxes(box.id);
+    });
+    this.reviseClearBoxesBtn.hidden = true;
+    const reviseVisionWrap = el('label', 'h3ct-revise-vision');
+    this.reviseMediaModeSelect = el('select', 'h3ct-select');
+    this.reviseMediaModeSelect.setAttribute('aria-label', 'Vision input');
+    for (const [value, label] of REVISE_MEDIA_MODES) {
+      const opt = el('option', null, label);
+      opt.value = value;
+      this.reviseMediaModeSelect.append(opt);
+    }
+    this.reviseMediaModeSelect.value = this._reviseMediaMode;
+    this.reviseMediaModeSelect.addEventListener('change', () => {
+      this._reviseMediaMode = this.reviseMediaModeSelect.value;
+      this._reviseMediaModeUserSet = true;
+      this._reviseLastMediaRoute = null;
+      this.renderReviseBoxes();
+    });
+    reviseVisionWrap.append(el('span', null, 'Vision input'), this.reviseMediaModeSelect);
+    this.reviseBoxesBarEl.append(
+      this.reviseDrawBoxesBtn,
+      this.reviseBoxesBadgeEl,
+      this.reviseClearBoxesBtn,
+      reviseVisionWrap,
+    );
+    this.reviseMediaRouteEl = el('p', 'h3ct-revise-route', '');
+    this.reviseMediaRouteEl.hidden = true;
+    this.reviseBoxChipsEl = el('div', 'h3ct-revise-box-chips');
+    this.reviseBoxChipsEl.hidden = true;
+
     this.reviseInput = el('input', 'h3ct-revise-input');
     this.reviseInput.type = 'text';
     this.reviseInput.placeholder = 'e.g. make her angry, switch to night rain';
@@ -1608,7 +1709,9 @@ export class TimelineEditor {
       const box = this.box();
       if (!box || this.readOnly.length) return;
       const instruction = this.reviseInput.value.trim();
-      if (!instruction) {
+      const visualBoxes = this.getReviseBoxes(box.id);
+      const hasBoxNote = visualBoxes.some((b) => String(b?.note ?? '').trim().length > 0);
+      if (!instruction && !hasBoxNote) {
         this.reviseInput.focus?.();
         return;
       }
@@ -1619,10 +1722,17 @@ export class TimelineEditor {
           boxId: box.id,
           index: this.selected,
           instruction,
+          ...(visualBoxes.length ? { visualBoxes: structuredClone(visualBoxes), chunkMediaMode: this._reviseMediaMode } : {}),
           updatePremise: !!this.revisePremiseCheckbox.checked,
           updateCast: !!this.reviseCastCheckbox.checked,
           advanced: this.isPromptAdvanced(box),
-          onDone: () => { this.reviseInput.value = ''; },
+          onDone: (res) => {
+            this.reviseInput.value = '';
+            if (res?.media_route) {
+              this._reviseLastMediaRoute = res.media_route;
+              this.renderReviseBoxes();
+            }
+          },
         },
       }));
     };
@@ -1639,7 +1749,13 @@ export class TimelineEditor {
     const reviseRow = el('div', 'h3ct-revise-row');
     reviseRow.append(reviseChecks, this.reviseApplyBtn);
     const reviseBody = el('div', 'h3ct-revise-body');
-    reviseBody.append(this.reviseInput, reviseRow);
+    reviseBody.append(
+      this.reviseBoxesBarEl,
+      this.reviseMediaRouteEl,
+      this.reviseBoxChipsEl,
+      this.reviseInput,
+      reviseRow,
+    );
     this.reviseDetails.append(this.reviseSummary, reviseBody);
 
     this.beatWrap = el('div', 'h3ct-beat-box');
@@ -2343,6 +2459,7 @@ export class TimelineEditor {
     this.status = status;
     this.statusById = new Map((status?.ok ? status.boxes : []).map((box) => [box.id, box]));
     this.bridgeById = new Map((status?.ok ? status.bridges ?? [] : []).map((item) => [item.box, item]));
+    this._pruneStaleReviseBoxes();
     if (status?.followed?.length) this.followNote = followNote(this.state, status.followed);
     this.stale = false;
     let flattenedReconciled = false;
@@ -2375,7 +2492,10 @@ export class TimelineEditor {
     this._runExpandedBatch(() => {
       this.renderTrack();
       this.renderHead();
-      if (!this.expandedTimeline?.active) this.renderPanelInfo();
+      if (!this.expandedTimeline?.active) {
+        this.renderPanelInfo();
+        this.renderReviseBoxes();
+      }
       else this._panelDirty = true;
     }, { fromStatusPoll: true });
   }
@@ -2805,6 +2925,9 @@ export class TimelineEditor {
   select(index) {
     if(index!==this.selected&&this.promptDraftsReady?.()===false)return;
     if (this.selected !== index) {
+      if (this._reviseOverlayClipId && this._reviseOverlayClipId !== this.state.boxes[index]?.id) {
+        this.closeReviseBoxesOverlay();
+      }
       this.selectedShot = 1;
       this.picked = null;
     }
@@ -7919,8 +8042,244 @@ export class TimelineEditor {
     this.reviseCastCheckbox.disabled = locked;
     this.revisePremiseCheckbox.disabled = locked;
     this.reviseApplyBtn.disabled = locked;
+    this.renderReviseBoxes();
     this.syncStoryBeat();
     this._tabDirtyState().prompt = false;
+  }
+
+  _clipReviseFrameBounds(box) {
+    if (!box) return { minFrame: 0, maxFrame: 1 };
+    const idx = this.state?.boxes?.findIndex((b) => b.id === box.id) ?? -1;
+    const rendered = idx >= 0 ? model.renderedFrames(this.state, idx) : Math.max(1, Number(box.frames) || 1);
+    const trimIn = Number.isInteger(box.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
+    const trimOut = Number.isInteger(box.trim_out) && box.trim_out > trimIn ? box.trim_out : rendered;
+    return { minFrame: trimIn, maxFrame: Math.max(trimIn + 1, trimOut) };
+  }
+
+  clipRenderStampOf(box) {
+    if (!box) return '';
+    return clipRenderStamp(this.statusOf(box));
+  }
+
+  _pruneStaleReviseBoxes() {
+    if (!this._reviseBoxesByClip?.size) return;
+    const statusLoaded = Boolean(this.status?.ok);
+    const boxesById = new Map((this.state?.boxes ?? []).map((b) => [b.id, b]));
+    for (const [boxId, rec] of [...this._reviseBoxesByClip]) {
+      const box = boxesById.get(boxId);
+      if (!box) {
+        this._reviseBoxesByClip.delete(boxId);
+        if (this._reviseOverlayClipId === boxId) this.closeReviseBoxesOverlay();
+        continue;
+      }
+      if (!statusLoaded) continue;
+      const currentStamp = this.clipRenderStampOf(box);
+      if (!currentStamp || (rec.renderStamp && currentStamp !== rec.renderStamp)) {
+        this._reviseBoxesByClip.delete(boxId);
+        if (this._reviseOverlayClipId === boxId) this.closeReviseBoxesOverlay();
+      }
+    }
+  }
+
+  getReviseBoxes(boxId = this.box()?.id) {
+    this._pruneStaleReviseBoxes();
+    if (!boxId) return [];
+    const rec = this._reviseBoxesByClip?.get(boxId);
+    return Array.isArray(rec?.boxes) ? structuredClone(rec.boxes) : [];
+  }
+
+  setReviseBoxes(boxId, boxes) {
+    if (!boxId) return [];
+    const box = this.state?.boxes?.find((b) => b.id === boxId) ?? null;
+    const bounds = this._clipReviseFrameBounds(box);
+    const normalized = normalizeVisualBoxes(boxes, {
+      minFrame: bounds.minFrame,
+      maxFrame: bounds.maxFrame,
+      strict: false,
+    });
+    if (normalized.length) {
+      this._reviseBoxesByClip.set(boxId, {
+        boxes: normalized,
+        renderStamp: this.clipRenderStampOf(box),
+      });
+    } else {
+      this._reviseBoxesByClip.delete(boxId);
+    }
+    this.renderReviseBoxes();
+    return normalized;
+  }
+
+  clearReviseBoxes(boxId = null) {
+    if (boxId) {
+      this._reviseBoxesByClip.delete(boxId);
+      if (this._reviseOverlayClipId === boxId) {
+        this.panelEl?.dispatchEvent?.(new CustomEvent('h3c-stage-boxes-sync', {
+          bubbles: true,
+          detail: { owner: { kind: 'revise', boxId }, boxes: [] },
+        }));
+      }
+    } else {
+      this._reviseBoxesByClip.clear();
+      if (this._reviseOverlayClipId) this.closeReviseBoxesOverlay();
+    }
+    this.renderReviseBoxes();
+  }
+
+  syncReviseMediaMode(mode, route = null) {
+    if (REVISE_MEDIA_MODES.some(([id]) => id === mode)) {
+      this._reviseDefaultMediaMode = mode;
+      if (!this._reviseMediaModeUserSet) {
+        this._reviseMediaMode = mode;
+        if (this.reviseMediaModeSelect) this.reviseMediaModeSelect.value = mode;
+      }
+    }
+    this._reviseDefaultMediaRoute = route ?? null;
+    this.renderReviseBoxes();
+  }
+
+  _reviseOverlayConfig(box) {
+    const bounds = this._clipReviseFrameBounds(box);
+    const boxId = box.id;
+    return {
+      owner: { kind: 'revise', boxId },
+      boxId,
+      boxes: this.getReviseBoxes(boxId),
+      minFrame: bounds.minFrame,
+      maxFrame: bounds.maxFrame,
+      readOnly: this.readOnly.length > 0,
+      forceBaseTake: false,
+      onChange: (nextBoxes) => {
+        this.setReviseBoxes(boxId, nextBoxes);
+      },
+      onClose: () => {
+        if (this._reviseOverlayClipId === boxId) this._reviseOverlayClipId = null;
+        this.renderReviseBoxes();
+      },
+    };
+  }
+
+  openReviseBoxesOverlay() {
+    const box = this.box();
+    if (!box || this.readOnly.length > 0 || !this.clipRenderStampOf(box)) return false;
+    this._reviseOverlayClipId = box.id;
+    this.panelEl?.dispatchEvent?.(new CustomEvent('h3c-stage-boxes-open', {
+      bubbles: true,
+      detail: this._reviseOverlayConfig(box),
+    }));
+    this.renderReviseBoxes();
+    return true;
+  }
+
+  closeReviseBoxesOverlay() {
+    if (!this._reviseOverlayClipId) return false;
+    this._reviseOverlayClipId = null;
+    this.panelEl?.dispatchEvent?.(new CustomEvent('h3c-stage-boxes-close', {
+      bubbles: true,
+      detail: { owner: { kind: 'revise' } },
+    }));
+    this.renderReviseBoxes();
+    return true;
+  }
+
+  toggleReviseBoxesOverlay() {
+    const box = this.box();
+    if (!box) return false;
+    if (this._reviseOverlayClipId === box.id) return this.closeReviseBoxesOverlay();
+    return this.openReviseBoxesOverlay();
+  }
+
+  renderReviseBoxes() {
+    if (!this.reviseDrawBoxesBtn) return;
+    this._pruneStaleReviseBoxes();
+    const box = this.box();
+    const locked = this.readOnly.length > 0;
+    const hasRendered = Boolean(box && this.clipRenderStampOf(box));
+    const boxes = box ? this.getReviseBoxes(box.id) : [];
+    const isOpen = Boolean(box && this._reviseOverlayClipId === box.id);
+
+    this.reviseDrawBoxesBtn.disabled = locked || !hasRendered;
+    this.reviseDrawBoxesBtn.setAttribute('aria-pressed', String(isOpen));
+    this.reviseDrawBoxesBtn.title = !hasRendered
+      ? 'Render this clip first to draw visual boxes on Stage'
+      : (isOpen ? 'Close Stage visual boxes overlay' : 'Draw numbered Change/Keep bounding boxes over the rendered clip on Stage');
+
+    if (this.reviseBoxesBadgeEl) {
+      this.reviseBoxesBadgeEl.hidden = boxes.length === 0;
+      setText(this.reviseBoxesBadgeEl, boxes.length ? `Boxes (${boxes.length})` : '');
+    }
+    if (this.reviseClearBoxesBtn) {
+      this.reviseClearBoxesBtn.hidden = boxes.length === 0;
+      this.reviseClearBoxesBtn.disabled = locked || boxes.length === 0;
+    }
+    if (this.reviseMediaModeSelect) {
+      this.reviseMediaModeSelect.value = this._reviseMediaMode;
+      this.reviseMediaModeSelect.disabled = locked || !hasRendered || !boxes.length;
+      this.reviseMediaModeSelect.title = !hasRendered
+        ? 'Render this clip first to attach clip media to AI revision'
+        : (!boxes.length
+          ? 'Clip media attaches once at least one visual box is drawn on Stage'
+          : 'Choose how rendered clip media is attached to Vision AI');
+    }
+    if (this.reviseMediaRouteEl) {
+      const effectiveRoute = this._reviseLastMediaRoute
+        ?? ((!this._reviseMediaModeUserSet || this._reviseMediaMode === this._reviseDefaultMediaMode)
+          ? this._reviseDefaultMediaRoute : null);
+      const showRoute = Boolean(boxes.length > 0 || this._reviseLastMediaRoute);
+      this.reviseMediaRouteEl.hidden = !showRoute;
+      setText(this.reviseMediaRouteEl, showRoute ? formatReviseMediaRoute(effectiveRoute, this._reviseMediaMode) : '');
+    }
+    if (this.reviseBoxChipsEl) {
+      this.reviseBoxChipsEl.hidden = boxes.length === 0;
+      if (!boxes.length) {
+        this.reviseBoxChipsEl.replaceChildren();
+      } else {
+        this.reviseBoxChipsEl.replaceChildren(...boxes.map((b) => {
+          const firstFrame = b.keyframes?.[0]?.frame ?? 0;
+          const intentLabel = b.intent === 'keep' ? 'Keep' : 'Change';
+          const notePreview = b.note
+            ? ` · "${b.note.length > 28 ? `${b.note.slice(0, 27)}…` : b.note}"`
+            : '';
+          const chip = el('span', `h3ct-revise-box-chip is-${b.intent === 'keep' ? 'keep' : 'change'}`);
+          const focusBtn = el('button', 'h3ct-revise-box-chip-btn');
+          focusBtn.type = 'button';
+          setText(focusBtn, `#${b.id} ${intentLabel} · f${firstFrame}${notePreview}`);
+          focusBtn.title = `Jump to f${firstFrame} and select box #${b.id}`;
+          focusBtn.disabled = locked || !hasRendered;
+          focusBtn.addEventListener('click', () => {
+            if (!box) return;
+            this._reviseOverlayClipId = box.id;
+            this.panelEl?.dispatchEvent?.(new CustomEvent('h3c-stage-boxes-focus', {
+              bubbles: true,
+              detail: {
+                boxId: box.id,
+                visualBoxId: b.id,
+                frame: firstFrame,
+                openConfig: this._reviseOverlayConfig(box),
+              },
+            }));
+            this.renderReviseBoxes();
+          });
+          const removeBtn = el('button', 'h3ct-revise-box-remove', '×');
+          removeBtn.type = 'button';
+          removeBtn.setAttribute('aria-label', `Remove box #${b.id}`);
+          removeBtn.title = `Remove box #${b.id}`;
+          removeBtn.disabled = locked;
+          removeBtn.addEventListener('click', () => {
+            if (!box) return;
+            const remaining = this.getReviseBoxes(box.id).filter((item) => item.id !== b.id);
+            this.setReviseBoxes(box.id, remaining);
+            if (this._reviseOverlayClipId === box.id) {
+              this.panelEl?.dispatchEvent?.(new CustomEvent('h3c-stage-boxes-sync', {
+                bubbles: true,
+                detail: { owner: { kind: 'revise', boxId: box.id }, boxes: remaining },
+              }));
+            }
+          });
+          chip.append(focusBtn, removeBtn);
+          return chip;
+        }));
+      }
+    }
   }
 
   renderBoxTab(cache = null) {
@@ -8000,6 +8359,7 @@ export class TimelineEditor {
     const showRevise = Boolean(box) && !layer && hasStoryContext;
     this.beatWrap.hidden = !showBeat;
     if (this.reviseDetails) this.reviseDetails.hidden = !showRevise;
+    if (showRevise) this.renderReviseBoxes();
     if (this.moreToolsDetails && this.addBeatButton) {
       const showMoreBeat = Boolean(box) && !layer && !showBeat;
       this.addBeatButton.hidden = !showMoreBeat;
