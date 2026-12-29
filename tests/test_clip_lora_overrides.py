@@ -40,6 +40,10 @@ if "comfy_execution" in sys.modules and "comfy_execution.graph_utils" in sys.mod
     sys.modules["comfy_execution"].graph_utils = sys.modules["comfy_execution.graph_utils"]
     if not hasattr(sys.modules["comfy_execution.graph_utils"], "ExecutionBlocker"):
         sys.modules["comfy_execution.graph_utils"].ExecutionBlocker = object
+    if not hasattr(sys.modules["comfy_execution.graph_utils"], "is_link"):
+        def _stub_is_link(value):
+            return isinstance(value, (list, tuple)) and len(value) == 2 and isinstance(value[0], (str, int)) and isinstance(value[1], int)
+        sys.modules["comfy_execution.graph_utils"].is_link = _stub_is_link
 if "comfy" in sys.modules and "comfy.nested_tensor" in sys.modules:
     sys.modules["comfy"].nested_tensor = sys.modules["comfy.nested_tensor"]
 if "comfy_extras" in sys.modules and "comfy_extras.nodes_audio" in sys.modules:
@@ -467,6 +471,31 @@ class ClipLoraRouterLogicTest(unittest.TestCase):
                 self.assertEqual(len(env["disk_loads"]), 3)
                 self.assertIsNot(env["loaded_sds"][2], env["loaded_sds"][3])
                 self.assertEqual(len(nodes_mod._CLIP_LORA_CACHE), 1)
+
+                # Atomic same-size replacement preserving mtime_ns -> st_ino/st_ctime_ns change must evict stale entry.
+                st_v3 = os.stat(lora_file)
+                tmp_replacement = lora_file.with_suffix(".tmp")
+                tmp_replacement.write_bytes(b"v4-longer-data")
+                os.utime(tmp_replacement, ns=(st_v3.st_atime_ns, st_v3.st_mtime_ns))
+                os.replace(tmp_replacement, lora_file)
+                nodes_mod.apply_clip_loras(base_model, None, segment)
+                self.assertEqual(len(env["disk_loads"]), 4)
+                self.assertIsNot(env["loaded_sds"][3], env["loaded_sds"][4])
+                self.assertEqual(len(nodes_mod._CLIP_LORA_CACHE), 1)
+
+                # Key changes when st_ctime_ns or st_ino changes even with identical st_mtime_ns and st_size.
+                base_st = types.SimpleNamespace(st_mtime_ns=10, st_ctime_ns=20, st_size=14, st_ino=30)
+                ctime_st = types.SimpleNamespace(st_mtime_ns=10, st_ctime_ns=21, st_size=14, st_ino=30)
+                ino_st = types.SimpleNamespace(st_mtime_ns=10, st_ctime_ns=20, st_size=14, st_ino=31)
+                with mock.patch.object(os, "stat", return_value=base_st):
+                    k_base = nodes_mod._clip_lora_cache_key(str(lora_file))
+                with mock.patch.object(os, "stat", return_value=ctime_st):
+                    k_ctime = nodes_mod._clip_lora_cache_key(str(lora_file))
+                with mock.patch.object(os, "stat", return_value=ino_st):
+                    k_ino = nodes_mod._clip_lora_cache_key(str(lora_file))
+                self.assertEqual(len(k_base), 5)
+                self.assertNotEqual(k_base, k_ctime)
+                self.assertNotEqual(k_base, k_ino)
 
     def test_apply_clip_loras_cache_lru_eviction_at_capacity(self):
         env = _make_fake_comfy_modules({
@@ -1189,6 +1218,277 @@ class ProfilesClipLorasTest(unittest.TestCase):
         downstream, _ = profiles._timeline_downstream_nodes(api, "20")
         self.assertNotIn("20", downstream)
         self.assertNotIn(tl_clip[0], downstream)
+
+    def test_inject_lora_overrides_supports_all_ten_studio_model_consumers(self):
+        for consumer_type in (
+            "H3C_ContinuityProtection",
+            "DualCFGGuider",
+            "SamplerCustom",
+            "SamplerCustomAdvanced",
+        ):
+            with self.subTest(consumer_type=consumer_type):
+                workflow = {
+                    "timeline_node": "20",
+                    "api": {
+                        "10": {"class_type": "UNETLoader", "inputs": {"unet_name": "video_model.safetensors"}},
+                        "11": {"class_type": "CLIPLoader", "inputs": {"clip_name": "clip.safetensors"}},
+                        "20": {"class_type": "H3C_Timeline", "inputs": {"clip": ["11", 0]}},
+                        "21": {
+                            "class_type": consumer_type,
+                            "inputs": {
+                                "model": ["10", 0],
+                                "positive": ["20", 0],
+                            },
+                        },
+                    },
+                }
+                updated = profiles._inject_lora_overrides(
+                    workflow,
+                    settings_loras=[{"name": "style.safetensors", "strength_model": 0.75, "enabled": True}],
+                    has_box_loras=True,
+                )
+                api = updated["api"]
+                router_id = next(
+                    nid for nid, n in api.items() if isinstance(n, dict) and n.get("class_type") == "H3C_ClipLoraRouter"
+                )
+                self.assertEqual(api["21"]["inputs"]["model"], [router_id, 0])
+                lora_id = api[router_id]["inputs"]["model"][0]
+                self.assertEqual(api[lora_id]["class_type"], "LoraLoaderModelOnly")
+                self.assertEqual(api[lora_id]["inputs"]["model"], ["10", 0])
+
+    def test_inject_lora_overrides_raises_api_error_when_no_model_consumer_found(self):
+        base_workflow = {
+            "timeline_node": "20",
+            "api": {
+                "10": {"class_type": "UNETLoader", "inputs": {"unet_name": "video_model.safetensors"}},
+                "11": {"class_type": "CLIPLoader", "inputs": {"clip_name": "clip.safetensors"}},
+                "20": {"class_type": "H3C_Timeline", "inputs": {"clip": ["11", 0]}},
+                "21": {
+                    "class_type": "CustomUnrecognizedSampler",
+                    "inputs": {"model": ["10", 0], "positive": ["20", 0]},
+                },
+            },
+        }
+        with self.assertRaises(profiles.APIError) as ctx_model:
+            profiles._inject_lora_overrides(
+                copy.deepcopy(base_workflow),
+                settings_loras=[{"name": "style.safetensors", "strength_model": 0.8, "enabled": True}],
+                has_box_loras=False,
+            )
+        self.assertEqual(ctx_model.exception.code, "lora_injection_unsupported")
+        self.assertEqual(ctx_model.exception.status, 422)
+        self.assertEqual(ctx_model.exception.path, "/settings/lora_overrides")
+
+        with self.assertRaises(profiles.APIError) as ctx_box:
+            profiles._inject_lora_overrides(
+                copy.deepcopy(base_workflow),
+                settings_loras=[],
+                has_box_loras=True,
+            )
+        self.assertEqual(ctx_box.exception.code, "lora_injection_unsupported")
+        self.assertEqual(ctx_box.exception.status, 422)
+        self.assertEqual(ctx_box.exception.path, "/timeline")
+
+    def test_inject_lora_overrides_clip_only_patches_timeline_clip_or_raises(self):
+        workflow = {
+            "timeline_node": "20",
+            "api": {
+                "10": {"class_type": "UNETLoader", "inputs": {"unet_name": "video_model.safetensors"}},
+                "11": {"class_type": "CLIPLoader", "inputs": {"clip_name": "clip.safetensors"}},
+                "20": {"class_type": "H3C_Timeline", "inputs": {"clip": ["11", 0]}},
+                "21": {
+                    "class_type": "CustomUnrecognizedSampler",
+                    "inputs": {"model": ["10", 0], "positive": ["20", 0]},
+                },
+            },
+        }
+        updated = profiles._inject_lora_overrides(
+            copy.deepcopy(workflow),
+            settings_loras=[{"name": "clip_only.safetensors", "strength_model": 0.0, "strength_clip": 0.5, "enabled": True}],
+            has_box_loras=False,
+        )
+        api = updated["api"]
+        tl_clip = api["20"]["inputs"]["clip"]
+        self.assertNotEqual(tl_clip, ["11", 0])
+        loader = api[tl_clip[0]]
+        self.assertEqual(loader["class_type"], "LoraLoader")
+        self.assertEqual(loader["inputs"]["model"], ["10", 0])
+        self.assertEqual(loader["inputs"]["clip"], ["11", 0])
+        self.assertEqual(loader["inputs"]["strength_model"], 0.0)
+        self.assertEqual(loader["inputs"]["strength_clip"], 0.5)
+        # Unrecognized sampler model link stays untouched.
+        self.assertEqual(api["21"]["inputs"]["model"], ["10", 0])
+
+        # Missing H3C_Timeline.clip raises APIError instead of silently dropping.
+        no_clip_workflow = copy.deepcopy(workflow)
+        del no_clip_workflow["api"]["20"]["inputs"]["clip"]
+        with self.assertRaises(profiles.APIError) as ctx_no_clip:
+            profiles._inject_lora_overrides(
+                no_clip_workflow,
+                settings_loras=[{"name": "clip_only.safetensors", "strength_model": 0.0, "strength_clip": 0.5, "enabled": True}],
+                has_box_loras=False,
+            )
+        self.assertEqual(ctx_no_clip.exception.code, "lora_injection_unsupported")
+        self.assertEqual(ctx_no_clip.exception.status, 422)
+
+        # No cycle-safe upstream model link raises APIError instead of silently dropping.
+        no_model_workflow = {
+            "timeline_node": "20",
+            "api": {
+                "11": {"class_type": "CLIPLoader", "inputs": {"clip_name": "clip.safetensors"}},
+                "20": {"class_type": "H3C_Timeline", "inputs": {"clip": ["11", 0]}},
+            },
+        }
+        with self.assertRaises(profiles.APIError) as ctx_no_model:
+            profiles._inject_lora_overrides(
+                no_model_workflow,
+                settings_loras=[{"name": "clip_only.safetensors", "strength_model": 0.0, "strength_clip": 0.5, "enabled": True}],
+                has_box_loras=False,
+            )
+        self.assertEqual(ctx_no_model.exception.code, "lora_injection_unsupported")
+        self.assertEqual(ctx_no_model.exception.status, 422)
+
+    def test_find_cycle_safe_model_link_handles_cycles_dangling_ids_and_root_loader_fallback(self):
+        # Dangling node IDs and boolean slot indices must never be returned.
+        dangling_api = {
+            "20": {"class_type": "H3C_Timeline", "inputs": {"clip": ["11", 0]}},
+            "21": {"class_type": "CustomConsumer", "inputs": {"model": ["999", 0], "positive": ["20", 0]}},
+            "22": {"class_type": "CustomConsumer", "inputs": {"model": ["10", True]}},
+            "10": {"class_type": "UNETLoader", "inputs": {"unet_name": "real.safetensors"}},
+            # Pass-through orphan listed BEFORE UNETLoader must not shadow root loader.
+            "05": {"class_type": "LoraLoader", "inputs": {}},
+        }
+        downstream, outgoing = profiles._timeline_downstream_nodes(dangling_api, "20")
+        forbidden = downstream | {"20"}
+        # Direct dangling lookup returns None.
+        self.assertIsNone(profiles._find_upstream_model_link(dangling_api, ["999", 0], forbidden))
+        self.assertIsNone(profiles._find_upstream_model_link(dangling_api, ["10", True], forbidden))
+        # Fallback skips orphan LoraLoader ("05") and picks true root UNETLoader ("10").
+        self.assertEqual(
+            profiles._find_cycle_safe_model_link(dangling_api, forbidden, downstream, outgoing),
+            ["10", 0],
+        )
+
+        # Pure cycle inside forbidden downstream nodes terminates cleanly and returns None.
+        cyclic_api = {
+            "20": {"class_type": "H3C_Timeline", "inputs": {}},
+            "21": {"class_type": "H3C_ContinuationModel", "inputs": {"model": ["22", 0], "segment": ["20", 3]}},
+            "22": {"class_type": "H3C_ClipLoraRouter", "inputs": {"model": ["21", 0], "segment": ["20", 3]}},
+            "23": {"class_type": "LoraLoaderModelOnly", "inputs": {}},
+        }
+        c_down, c_out = profiles._timeline_downstream_nodes(cyclic_api, "20")
+        c_forbidden = c_down | {"20"}
+        self.assertIsNone(profiles._find_upstream_model_link(cyclic_api, ["21", 0], c_forbidden))
+        self.assertIsNone(profiles._find_cycle_safe_model_link(cyclic_api, c_forbidden, c_down, c_out))
+
+    def test_clip_only_box_loras_succeed_without_model_consumer_and_require_timeline_clip(self):
+        fake_fp = types.ModuleType("folder_paths")
+        fake_fp.get_filename_list = lambda kind: ["clip_style.safetensors"] if kind == "loras" else []
+        fake_fp.get_full_path = lambda kind, name: f"/loras/{name}" if name == "clip_style.safetensors" else None
+
+        timeline_obj = {
+            "version": 1,
+            "requires": ["clip-loras-1"],
+            "boxes": [{
+                "id": "b1",
+                "frames": 48,
+                "seed": 1,
+                "prompt": "Opening",
+                "lora_overrides": [
+                    {"name": "clip_style.safetensors", "strength_model": 0.0, "strength_clip": 0.6, "enabled": True},
+                ],
+            }],
+        }
+        with mock.patch.dict(sys.modules, {"folder_paths": fake_fp}):
+            has_model, has_clip = profiles._validate_timeline_lora_overrides(timeline_obj)
+        self.assertFalse(has_model)
+        self.assertTrue(has_clip)
+
+        workflow = {
+            "timeline_node": "20",
+            "api": {
+                "10": {"class_type": "UNETLoader", "inputs": {"unet_name": "video_model.safetensors"}},
+                "11": {"class_type": "CLIPLoader", "inputs": {"clip_name": "clip.safetensors"}},
+                "20": {"class_type": "H3C_Timeline", "inputs": {"clip": ["11", 0]}},
+                "21": {"class_type": "CustomUnrecognizedSampler", "inputs": {"model": ["10", 0], "positive": ["20", 0]}},
+            },
+        }
+        # Succeeds without raising 422 and without injecting a router.
+        updated = profiles._inject_lora_overrides(
+            copy.deepcopy(workflow),
+            settings_loras=[],
+            has_box_loras=has_model,
+            has_clip_box_loras=has_clip,
+        )
+        self.assertNotIn("H3C_ClipLoraRouter", {n["class_type"] for n in updated["api"].values()})
+
+        # Missing H3C_Timeline.clip raises 422 on /timeline.
+        no_clip_workflow = copy.deepcopy(workflow)
+        del no_clip_workflow["api"]["20"]["inputs"]["clip"]
+        with self.assertRaises(profiles.APIError) as ctx:
+            profiles._inject_lora_overrides(
+                no_clip_workflow,
+                settings_loras=[],
+                has_box_loras=False,
+                has_clip_box_loras=True,
+            )
+        self.assertEqual(ctx.exception.code, "lora_injection_unsupported")
+        self.assertEqual(ctx.exception.status, 422)
+        self.assertEqual(ctx.exception.path, "/timeline")
+
+    def test_mixed_settings_lora_falls_back_to_cycle_safe_model_link_or_raises(self):
+        # Consumer's upstream model chain is downstream of H3C_Timeline with no upstream model link,
+        # but a separate root UNETLoader exists -> falls back to _find_cycle_safe_model_link.
+        fallback_workflow = {
+            "timeline_node": "20",
+            "api": {
+                "1": {"class_type": "UNETLoader", "inputs": {"unet_name": "root.safetensors"}},
+                "3": {"class_type": "CLIPLoader", "inputs": {"clip_name": "clip.safetensors"}},
+                "20": {"class_type": "H3C_Timeline", "inputs": {"clip": ["3", 0]}},
+                "21": {"class_type": "CustomDownstreamModelGen", "inputs": {"segment": ["20", 3]}},
+                "22": {"class_type": "MiniMaxH3SigmaShift", "inputs": {"model": ["21", 0]}},
+            },
+        }
+        updated = profiles._inject_lora_overrides(
+            copy.deepcopy(fallback_workflow),
+            settings_loras=[{"name": "mixed.safetensors", "strength_model": 0.7, "strength_clip": 0.4, "enabled": True}],
+            has_box_loras=False,
+        )
+        api = updated["api"]
+        tl_clip = api["20"]["inputs"]["clip"]
+        self.assertEqual(api[tl_clip[0]]["class_type"], "LoraLoader")
+        self.assertEqual(api[tl_clip[0]]["inputs"]["model"], ["1", 0])
+        self.assertEqual(api[tl_clip[0]]["inputs"]["strength_clip"], 0.4)
+        self.assertEqual(api[tl_clip[0]]["inputs"]["strength_model"], 0.0)
+        shift_model = api["22"]["inputs"]["model"]
+        self.assertEqual(api[shift_model[0]]["class_type"], "LoraLoaderModelOnly")
+        self.assertEqual(api[shift_model[0]]["inputs"]["strength_model"], 0.7)
+
+        # Mixed settings LoRA with disconnected H3C_Timeline.clip must raise 422 rather than silently dropping strength_clip.
+        no_clip_workflow = copy.deepcopy(fallback_workflow)
+        del no_clip_workflow["api"]["20"]["inputs"]["clip"]
+        with self.assertRaises(profiles.APIError) as ctx_no_clip:
+            profiles._inject_lora_overrides(
+                no_clip_workflow,
+                settings_loras=[{"name": "mixed.safetensors", "strength_model": 0.7, "strength_clip": 0.4, "enabled": True}],
+                has_box_loras=False,
+            )
+        self.assertEqual(ctx_no_clip.exception.code, "lora_injection_unsupported")
+        self.assertEqual(ctx_no_clip.exception.status, 422)
+        self.assertEqual(ctx_no_clip.exception.path, "/settings/lora_overrides")
+
+        # Mixed settings LoRA with no cycle-safe model link must also raise 422.
+        no_root_workflow = copy.deepcopy(fallback_workflow)
+        del no_root_workflow["api"]["1"]
+        with self.assertRaises(profiles.APIError) as ctx_no_root:
+            profiles._inject_lora_overrides(
+                no_root_workflow,
+                settings_loras=[{"name": "mixed.safetensors", "strength_model": 0.7, "strength_clip": 0.4, "enabled": True}],
+                has_box_loras=False,
+            )
+        self.assertEqual(ctx_no_root.exception.code, "lora_injection_unsupported")
+        self.assertEqual(ctx_no_root.exception.status, 422)
+        self.assertEqual(ctx_no_root.exception.path, "/settings/lora_overrides")
 
 
 class VramFitClipLorasTest(unittest.TestCase):

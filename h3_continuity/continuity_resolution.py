@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -106,6 +107,90 @@ MODEL_BRANCH_NODES: frozenset[str] = frozenset({"H3C_ContinuationModel", "H3C_Cl
 
 
 @dataclass(frozen=True)
+class BundledWeightSpec:
+    """Declarative descriptor for a bundled continuity weight file."""
+
+    kind: str
+    filename_attr: str
+    default_filename: str
+    strength_input: str
+    nodes: tuple[str, ...]
+    requires_continues: bool = False
+    enabled_input: str | None = None
+    scoped_input: str | None = None
+    timeline_json_nodes: tuple[str, ...] = ()
+    provenance_bucket: str = "bundled_weights"
+
+
+BUNDLED_WEIGHT_SPECS: dict[str, BundledWeightSpec] = {
+    "seam_lora": BundledWeightSpec(
+        kind="seam_lora",
+        filename_attr="SEAM_LORA_FILENAME",
+        default_filename=SEAM_LORA_FILENAME,
+        strength_input="seam_lora_strength",
+        nodes=("H3C_ContinuationModel", "H3C_ClipLoraRouter"),
+        requires_continues=True,
+        scoped_input="seam_lora_scoped",
+        provenance_bucket="loras",
+    ),
+    "seam_adapter": BundledWeightSpec(
+        kind="seam_adapter",
+        filename_attr="SEAM_ADAPTER_FILENAME",
+        default_filename=SEAM_ADAPTER_FILENAME,
+        strength_input="seam_adapter_strength",
+        nodes=("H3C_ContinuityProtection",),
+        requires_continues=True,
+        enabled_input="enabled",
+        provenance_bucket="bundled_weights",
+    ),
+    "vae_calibrator": BundledWeightSpec(
+        kind="vae_calibrator",
+        filename_attr="VAE_CALIBRATOR_FILENAME",
+        default_filename=VAE_CALIBRATOR_FILENAME,
+        strength_input="vae_calibrator_strength",
+        nodes=("H3C_ContextAVDecode", "H3C_ExportContinuousLatent", "H3C_Timeline"),
+        requires_continues=False,
+        timeline_json_nodes=("H3C_Timeline",),
+        provenance_bucket="bundled_weights",
+    ),
+}
+
+BUNDLED_WEIGHT_NODES: dict[str, tuple[str, ...]] = {}
+for _bw_kind, _bw_spec in BUNDLED_WEIGHT_SPECS.items():
+    for _bw_node in _bw_spec.nodes:
+        BUNDLED_WEIGHT_NODES[_bw_node] = BUNDLED_WEIGHT_NODES.get(_bw_node, ()) + (_bw_kind,)
+
+
+@dataclass(frozen=True)
+class ActiveBundledWeight:
+    """Resolved active bundled weight configuration for hashing and run provenance."""
+
+    kind: str
+    name: str
+    path: Path
+    strength: float | None  # None when strength is a linked node output rather than a literal
+    scoped: bool | None = None
+    strength_is_link: bool = False
+    scoped_is_link: bool = False
+    enabled_is_link: bool = False
+
+    def run_record_entry(self) -> dict[str, Any] | None:
+        if self.enabled_is_link or self.strength_is_link or self.strength is None or self.strength <= 0.0:
+            return None
+        if self.kind == "seam_lora":
+            return {
+                "name": self.name,
+                "strength": self.strength,
+                "scoped": bool(self.scoped),
+            }
+        return {
+            "kind": self.kind,
+            "name": self.name,
+            "strength": self.strength,
+        }
+
+
+@dataclass(frozen=True)
 class ActiveSeamLora:
     """Resolved bundled seam continuity LoRA configuration on an active continuing clip."""
 
@@ -165,6 +250,20 @@ class ResolvedContinuityNode:
     lora_overrides: tuple[NormalizedLoraOverride, ...] = ()
     clip_linked: bool = False
     clip_lora_overrides: tuple[NormalizedLoraOverride, ...] = ()
+    bundled_weights: tuple[ActiveBundledWeight, ...] = ()
+
+
+def file_stat_key(path: str | os.PathLike[str]) -> tuple[str, int | None, int | None, int | None, int | None]:
+    """Build a 5-tuple cache key from resolved path and stat metadata, falling back on OSError.
+
+    Includes ``st_ctime_ns`` and ``st_ino`` alongside ``st_mtime_ns`` and ``st_size`` so
+    atomic same-size replacements that preserve mtime still invalidate in-memory weight caches.
+    """
+    try:
+        st = os.stat(path)
+        return (os.path.realpath(path), st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino)
+    except OSError:
+        return (str(path), None, None, None, None)
 
 
 def is_link(value: Any) -> bool:
@@ -234,6 +333,126 @@ def vae_calibrator_path() -> Path:
     if lc is not None and hasattr(lc, "WEIGHTS_DIR") and hasattr(lc, "VAE_CALIBRATOR_FILENAME"):
         return Path(lc.WEIGHTS_DIR) / str(lc.VAE_CALIBRATOR_FILENAME)
     return WEIGHTS_DIR / VAE_CALIBRATOR_FILENAME
+
+
+def bundled_weight_filename(kind: str) -> str:
+    """Resolve the active bundled weight filename for ``kind`` (respecting live module patches)."""
+    if kind == "seam_lora":
+        return seam_lora_filename()
+    if kind == "seam_adapter":
+        return seam_adapter_filename()
+    if kind == "vae_calibrator":
+        return vae_calibrator_filename()
+    spec = BUNDLED_WEIGHT_SPECS[kind]
+    lc = sys.modules.get("h3_continuity.learned_continuity")
+    if lc is not None and hasattr(lc, spec.filename_attr):
+        return str(getattr(lc, spec.filename_attr))
+    return spec.default_filename
+
+
+def bundled_weight_path(kind: str) -> Path:
+    """Resolve the active bundled weight path for ``kind`` (respecting live module patches)."""
+    if kind == "seam_lora":
+        return seam_lora_path()
+    if kind == "seam_adapter":
+        return seam_adapter_path()
+    if kind == "vae_calibrator":
+        return vae_calibrator_path()
+    spec = BUNDLED_WEIGHT_SPECS[kind]
+    lc = sys.modules.get("h3_continuity.learned_continuity")
+    if lc is not None and hasattr(lc, "WEIGHTS_DIR") and hasattr(lc, spec.filename_attr):
+        return Path(lc.WEIGHTS_DIR) / str(getattr(lc, spec.filename_attr))
+    return WEIGHTS_DIR / spec.default_filename
+
+
+def _timeline_json_float(inputs: dict[str, Any], field_name: str) -> Any:
+    """Extract a numeric field from H3C_Timeline's literal ``timeline`` JSON input."""
+    raw_tl = inputs.get("timeline")
+    if not isinstance(raw_tl, str) or not raw_tl.strip():
+        return None
+    try:
+        data = json.loads(raw_tl)
+    except ValueError:
+        return None
+    if not isinstance(data, dict):
+        return None
+    return data.get(field_name)
+
+
+def resolve_bundled_weight(
+    kind: str,
+    inputs: dict[str, Any],
+    *,
+    class_type: str | None = None,
+    continues: bool = False,
+    strength_override: Any = None,
+) -> ActiveBundledWeight | None:
+    """Resolve whether bundled weight ``kind`` is active for ``inputs``."""
+    spec = BUNDLED_WEIGHT_SPECS[kind]
+    if spec.requires_continues and not continues:
+        return None
+    enabled_is_link = False
+    if spec.enabled_input is not None:
+        raw_enabled = inputs.get(spec.enabled_input, True)
+        if is_link(raw_enabled):
+            enabled_is_link = True
+        elif not bool(raw_enabled):
+            return None
+
+    if strength_override is not None:
+        raw_strength = strength_override
+    elif class_type in spec.timeline_json_nodes:
+        raw_tl = inputs.get("timeline")
+        raw_strength = raw_tl if is_link(raw_tl) else _timeline_json_float(inputs, spec.strength_input)
+    else:
+        raw_strength = inputs.get(spec.strength_input)
+
+    raw_scoped = inputs.get(spec.scoped_input, False) if spec.scoped_input is not None else None
+    scoped_is_link = is_link(raw_scoped) if spec.scoped_input is not None else False
+    scoped = (None if scoped_is_link else bool(raw_scoped)) if spec.scoped_input is not None else None
+
+    if is_link(raw_strength):
+        return ActiveBundledWeight(
+            kind=kind,
+            name=bundled_weight_filename(kind),
+            path=bundled_weight_path(kind),
+            strength=None,
+            scoped=scoped,
+            strength_is_link=True,
+            scoped_is_link=scoped_is_link,
+            enabled_is_link=enabled_is_link,
+        )
+    strength = _finite_float(raw_strength)
+    if strength is None or strength <= 0.0:
+        return None
+    return ActiveBundledWeight(
+        kind=kind,
+        name=bundled_weight_filename(kind),
+        path=bundled_weight_path(kind),
+        strength=strength,
+        scoped=scoped,
+        strength_is_link=False,
+        scoped_is_link=scoped_is_link,
+        enabled_is_link=enabled_is_link,
+    )
+
+
+def resolve_node_bundled_weights(
+    class_type: str | None,
+    inputs: dict[str, Any],
+    *,
+    continues: bool = False,
+) -> tuple[ActiveBundledWeight, ...]:
+    """Resolve all active bundled weights for a ComfyUI prompt node."""
+    kinds = BUNDLED_WEIGHT_NODES.get(class_type or "", ())
+    if not kinds:
+        return ()
+    active: list[ActiveBundledWeight] = []
+    for kind in kinds:
+        resolved = resolve_bundled_weight(kind, inputs, class_type=class_type, continues=continues)
+        if resolved is not None:
+            active.append(resolved)
+    return tuple(active)
 
 
 def active_model_input(inputs: dict[str, Any], continues: bool) -> str:
@@ -311,6 +530,7 @@ def resolve_continuation_model(inputs: dict[str, Any], continues: bool) -> Resol
     active = active_model_input(inputs, continues)
     filtered = {key: value for key, value in inputs.items() if key == active}
     seam_lora = resolve_seam_lora(inputs, continues)
+    bundled: tuple[ActiveBundledWeight, ...] = ()
     if seam_lora is not None:
         filtered["seam_lora_strength"] = (
             inputs["seam_lora_strength"] if seam_lora.strength_is_link else seam_lora.strength
@@ -318,10 +538,22 @@ def resolve_continuation_model(inputs: dict[str, Any], continues: bool) -> Resol
         filtered["seam_lora_scoped"] = (
             inputs["seam_lora_scoped"] if seam_lora.scoped_is_link else bool(seam_lora.scoped)
         )
+        bundled = (
+            ActiveBundledWeight(
+                kind="seam_lora",
+                name=seam_lora.name,
+                path=seam_lora.path,
+                strength=seam_lora.strength,
+                scoped=seam_lora.scoped,
+                strength_is_link=seam_lora.strength_is_link,
+                scoped_is_link=seam_lora.scoped_is_link,
+            ),
+        )
     return ResolvedContinuityNode(
         inputs=filtered,
         active_model_input=active,
         seam_lora=seam_lora,
+        bundled_weights=bundled,
     )
 
 
@@ -336,12 +568,24 @@ def resolve_clip_lora_router(
     filtered = {key: value for key, value in inputs.items() if key in keep}
     clip_linked = is_link(inputs.get("clip"))
     seam_lora = resolve_seam_lora(inputs, continues)
+    bundled: tuple[ActiveBundledWeight, ...] = ()
     if seam_lora is not None:
         filtered["seam_lora_strength"] = (
             inputs["seam_lora_strength"] if seam_lora.strength_is_link else seam_lora.strength
         )
         filtered["seam_lora_scoped"] = (
             inputs["seam_lora_scoped"] if seam_lora.scoped_is_link else bool(seam_lora.scoped)
+        )
+        bundled = (
+            ActiveBundledWeight(
+                kind="seam_lora",
+                name=seam_lora.name,
+                path=seam_lora.path,
+                strength=seam_lora.strength,
+                scoped=seam_lora.scoped,
+                strength_is_link=seam_lora.strength_is_link,
+                scoped_is_link=seam_lora.scoped_is_link,
+            ),
         )
     normalized = normalize_lora_overrides(lora_overrides)
     if not clip_linked:
@@ -354,6 +598,7 @@ def resolve_clip_lora_router(
         seam_lora=seam_lora,
         lora_overrides=normalized,
         clip_linked=clip_linked,
+        bundled_weights=bundled,
     )
 
 
@@ -403,6 +648,7 @@ def resolve_timeline_clip_loras(
         inputs=inputs,
         clip_linked=is_link(inputs.get("clip")),
         clip_lora_overrides=clip_overrides,
+        bundled_weights=resolve_node_bundled_weights("H3C_Timeline", inputs, continues=False),
     )
 
 

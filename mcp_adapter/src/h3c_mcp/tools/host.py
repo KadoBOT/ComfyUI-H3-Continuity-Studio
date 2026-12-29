@@ -123,7 +123,7 @@ class HostTools(ToolGroup):
         routes=('GET /h3c/loras',),
     )
     def h3_list_loras(self) -> dict[str, Any]:
-        """List installed LoRA files available under models/loras on the Studio host."""
+        """List installed LoRA files under models/loras and H3 continuity weight manifest status (`continuity_weights`)."""
         return self.client.json('/h3c/loras')
 
     @studio_tool(

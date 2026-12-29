@@ -257,6 +257,8 @@ test('Missing router banner renders Insert H3 Clip LoRA Router button and flips 
   assert.ok(warningCard, 'Amber warning card should render when router is missing');
   assert.equal(warningCard.classList.contains('connected'), false);
   assert.match(warningCard.textContent, /H3 Clip LoRA Router not connected/);
+  assert.match(warningCard.textContent, /Model-weight per-clip LoRAs require H3 Clip LoRA Router/);
+  assert.match(warningCard.textContent, /CLIP-strength LoRAs still apply and record in take metadata when H3C_Timeline has a connected clip input/);
 
   const wireBtn = findAll(warningCard, (n) => n.tagName === 'BUTTON' && n.textContent.includes('Insert H3 Clip LoRA Router'))[0];
   assert.ok(wireBtn, 'Insert H3 Clip LoRA Router button should be present');
@@ -265,6 +267,108 @@ test('Missing router banner renders Insert H3 Clip LoRA Router button and flips 
   assert.equal(wireCalls, 1);
   assert.equal(warningCard.classList.contains('connected'), true);
   assert.match(warningCard.textContent, /H3 Clip LoRA Router connected/);
+});
+
+test('Missing LoRA entries display (missing) label and panel warning without mutating saved entry.name', async () => {
+  const doc = {
+    version: 1,
+    requires: ['clip-loras-1'],
+    boxes: [{
+      id: 'b1',
+      frames: 48,
+      seed: 1,
+      prompt: 'Wide.',
+      lora_overrides: [
+        {name: 'uninstalled_style.safetensors', strength_model: 0.75, enabled: true},
+        {name: 'style.safetensors', strength_model: 0.5, enabled: true},
+      ],
+    }],
+  };
+  const host = {
+    text: JSON.stringify(doc),
+    read() { return this.text; },
+    write(value) { this.text = value; },
+    context: () => 15,
+    connected: () => ({images: [], audios: []}),
+    viewUrl: (file) => `/view?filename=${file.filename}`,
+    listLoras: async () => ['style.safetensors', 'motion.safetensors'],
+    hasClipLoraRouter: () => false,
+    changed() {},
+  };
+  const editor = new TimelineEditor(host);
+  editor.setTab('box');
+  await new Promise((r) => setTimeout(r, 0));
+
+  const rows = findAll(editor.loraBody, (n) => n.classList?.contains?.('h3ct-lora-row'));
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0].classList.contains('is-missing'), true);
+  assert.equal(rows[1].classList.contains('is-missing'), false);
+
+  const firstSelect = findAll(rows[0], (n) => n.tagName === 'SELECT')[0];
+  assert.equal(firstSelect.value, 'uninstalled_style.safetensors');
+  const firstOptions = findAll(firstSelect, (n) => n.tagName === 'OPTION');
+  assert.equal(firstOptions[0].value, 'uninstalled_style.safetensors');
+  assert.equal(firstOptions[0].textContent, 'uninstalled_style.safetensors (missing)');
+  assert.equal(firstOptions[1].textContent, 'style.safetensors');
+
+  const missingWarning = findAll(editor.loraBody, (n) => n.classList?.contains?.('h3ct-lora-missing-warning'))[0];
+  assert.ok(missingWarning, 'Panel warning should render when a referenced LoRA is missing');
+  assert.match(missingWarning.textContent, /Missing LoRA file in models\/loras: uninstalled_style\.safetensors/);
+
+  // Saved clip state must preserve the raw entry.name without mutating it.
+  assert.equal(editor.state.boxes[0].lora_overrides[0].name, 'uninstalled_style.safetensors');
+  const saved = JSON.parse(host.text);
+  assert.equal(saved.boxes[0].lora_overrides[0].name, 'uninstalled_style.safetensors');
+});
+
+test('Windows backslash LoRA paths match forward-slash saved names without flagging (missing)', async () => {
+  const doc = {
+    version: 1,
+    requires: ['clip-loras-1'],
+    boxes: [{
+      id: 'b1',
+      frames: 48,
+      seed: 1,
+      prompt: 'Wide.',
+      lora_overrides: [
+        {name: 'sub/style.safetensors', strength_model: 0.75, enabled: true},
+      ],
+    }],
+  };
+  const host = {
+    text: JSON.stringify(doc),
+    read() { return this.text; },
+    write(value) { this.text = value; },
+    context: () => 15,
+    connected: () => ({images: [], audios: []}),
+    viewUrl: (file) => `/view?filename=${file.filename}`,
+    listLoras: async () => ['sub\\style.safetensors', 'motion.safetensors'],
+    hasClipLoraRouter: () => true,
+    changed() {},
+  };
+  const editor = new TimelineEditor(host);
+  editor.setTab('box');
+  await new Promise((r) => setTimeout(r, 0));
+
+  const rows = findAll(editor.loraBody, (n) => n.classList?.contains?.('h3ct-lora-row'));
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].classList.contains('is-missing'), false);
+
+  const select = findAll(rows[0], (n) => n.tagName === 'SELECT')[0];
+  assert.equal(select.value, 'sub/style.safetensors');
+  const options = findAll(select, (n) => n.tagName === 'OPTION');
+  assert.equal(options.length, 2);
+  assert.equal(options[0].value, 'sub/style.safetensors');
+  assert.equal(options[0].textContent, 'sub/style.safetensors');
+  assert.equal(options[1].value, 'motion.safetensors');
+
+  const missingWarning = findAll(editor.loraBody, (n) => n.classList?.contains?.('h3ct-lora-missing-warning'));
+  assert.equal(missingWarning.length, 0);
+
+  // Saved state preserves raw forward-slash entry.name.
+  assert.equal(editor.state.boxes[0].lora_overrides[0].name, 'sub/style.safetensors');
+  const saved = JSON.parse(host.text);
+  assert.equal(saved.boxes[0].lora_overrides[0].name, 'sub/style.safetensors');
 });
 
 test('wireClipLoraRouterGraph splices standard single-model graph with Undo steps', () => {
