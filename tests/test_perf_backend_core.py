@@ -965,14 +965,17 @@ class ProtectionSpatialMaskPerfTests(unittest.TestCase):
 
         mask_cache = {}
         base_cache = {}
-        to_calls = 0
+        edit_to_calls = 0
         orig_to = torch.Tensor.to
-        tracked_ptrs = {spatial_mask.data_ptr(), spatial_base.data_ptr()}
+        tracked_edit_ptrs = {
+            spatial_mask[:, :, ctx_tok:total_tok].data_ptr(),
+            spatial_base[:, :, ctx_tok:total_tok].data_ptr(),
+        }
 
         def spy_to(tensor, *args, **kwargs):
-            nonlocal to_calls
-            if tensor.data_ptr() in tracked_ptrs:
-                to_calls += 1
+            nonlocal edit_to_calls
+            if tensor.data_ptr() in tracked_edit_ptrs:
+                edit_to_calls += 1
             return orig_to(tensor, *args, **kwargs)
 
         with mock.patch.object(torch.Tensor, "to", spy_to):
@@ -990,19 +993,20 @@ class ProtectionSpatialMaskPerfTests(unittest.TestCase):
                     spatial_mask_cache=mask_cache,
                     spatial_base_cache=base_cache,
                 )
-            # Final internal=False restore (mirrors post-sampler _restored).
-            res_ext = protection._restored(
-                val_b1,
-                shapes_b1,
-                seg,
-                originals,
-                core,
-                internal=False,
-                spatial_mask=spatial_mask,
-                spatial_base=spatial_base,
-                spatial_mask_cache=mask_cache,
-                spatial_base_cache=base_cache,
-            )
+            # Repeated internal=False restores (mirrors post-sampler _restored + cache reuse).
+            for _ in range(2):
+                res_ext = protection._restored(
+                    val_b1,
+                    shapes_b1,
+                    seg,
+                    originals,
+                    core,
+                    internal=False,
+                    spatial_mask=spatial_mask,
+                    spatial_base=spatial_base,
+                    spatial_mask_cache=mask_cache,
+                    spatial_base_cache=base_cache,
+                )
             # Batch-expanded video (B=2) reusing the same caches.
             video_b2 = torch.randn((2, 24, total_tok, h, w), dtype=torch.bfloat16)
             audio_b2 = torch.randn((2, 32, 2, timing.ticks_for_frames(frames)), dtype=torch.bfloat16)
@@ -1019,14 +1023,15 @@ class ProtectionSpatialMaskPerfTests(unittest.TestCase):
                 spatial_base_cache=base_cache,
             )
 
-        # process_in ran once for spatial_base internal=True (plus once per call for originals, which is 11 times total).
+        # process_in ran once for spatial_base internal=True plus once per internal=True call for originals (11 + 1 = 12).
+        self.assertEqual(core.latent_format.calls, 12)
         # Specifically verify spatial_base_cache holds separate entries for internal=True and internal=False.
         self.assertEqual(len(base_cache), 2)
         self.assertIn((str(video_b1.device), torch.bfloat16, True, ctx_tok, total_tok), base_cache)
         self.assertIn((str(video_b1.device), torch.bfloat16, False, ctx_tok, total_tok), base_cache)
-        # spatial_mask (already on CPU) needed 0 .to() calls; spatial_base internal=False needed 1 .to() (float32->bfloat16).
-        # (internal=True produced a new tensor via process_in before .to(), so tracked_ptrs only sees originals/spatial_base).
-        self.assertLessEqual(to_calls, 2)
+        # Sliced spatial_mask (already on CPU) needed 0 .to() calls; sliced spatial_base internal=False needed
+        # exactly 1 .to() (float32->bfloat16) across both internal=False calls.
+        self.assertEqual(edit_to_calls, 1)
 
         # Verify internal=True vs internal=False did NOT mix latent scales on frozen pixels.
         frozen_edit = (spatial_mask[:, :, ctx_tok:total_tok] < 0.5).expand_as(video_b1[:, :, ctx_tok:total_tok])
@@ -1042,6 +1047,69 @@ class ProtectionSpatialMaskPerfTests(unittest.TestCase):
             video_b2[:, :, ctx_tok:total_tok]
         ).masked_select(frozen_b2)
         self.assertTrue(torch.equal(res_b2.tensors[0][:, :, ctx_tok:total_tok].masked_select(frozen_b2), expected_b2))
+
+    def test_restored_one_token_edit_span_without_mask_cache(self):
+        import torch
+        from comfy.nested_tensor import NestedTensor
+
+        torch.manual_seed(59)
+        ctx_tok, gen_tok, h, w = 6, 1, 4, 4
+        total_tok = ctx_tok + gen_tok
+        frames = timing.frames_for_tokens(total_tok)
+        ticks = timing.ticks_for_frames(frames)
+
+        class _FakeFormat:
+            def process_in(self, t):
+                return t * 0.5 + 0.25
+
+        class _FakeCore:
+            def __init__(self):
+                self.latent_format = _FakeFormat()
+
+            def audio_scale(self):
+                return 1.0
+
+        class _FakeSegment:
+            def __init__(self):
+                self.frames = frames
+                self.latent_size = (h, w)
+                self.ending_video = None
+                self.carried_audio = None
+                self.ending_audio = None
+
+        core = _FakeCore()
+        seg = _FakeSegment()
+        spatial_mask = torch.zeros((1, 1, total_tok, h, w), dtype=torch.float32)
+        spatial_mask[:, :, ctx_tok:total_tok, :, w // 2 :] = 1.0
+        spatial_base = torch.randn((1, 24, total_tok, h, w), dtype=torch.float32)
+        originals = spatial_base[:, :, :ctx_tok].clone()
+
+        for batch_size in (1, 2):
+            for internal in (False, True):
+                video = torch.randn((batch_size, 24, total_tok, h, w), dtype=torch.float32)
+                audio = torch.randn((batch_size, 32, 2, ticks), dtype=torch.float32)
+                res = protection._restored(
+                    NestedTensor((video, audio)),
+                    [video.shape, audio.shape],
+                    seg,
+                    originals,
+                    core,
+                    internal=internal,
+                    spatial_mask=spatial_mask,
+                    spatial_base=spatial_base,
+                    spatial_mask_cache=None,
+                    spatial_base_cache=None,
+                )
+                out_video = res.tensors[0]
+                self.assertEqual(tuple(out_video.shape), (batch_size, 24, total_tok, h, w))
+                edit_slice = out_video[:, :, ctx_tok:total_tok]
+                active = (spatial_mask[:, :, ctx_tok:total_tok] > 0.5).expand_as(edit_slice)
+                base_expected = spatial_base[:, :, ctx_tok:total_tok]
+                if internal:
+                    base_expected = core.latent_format.process_in(base_expected)
+                base_expected = base_expected.expand_as(edit_slice)
+                self.assertTrue(torch.equal(edit_slice.masked_select(active), video[:, :, ctx_tok:total_tok].masked_select(active)))
+                self.assertTrue(torch.equal(edit_slice.masked_select(~active), base_expected.masked_select(~active)))
 
     def test_sample_finally_clears_spatial_device_caches_on_return_and_exception(self):
         import types

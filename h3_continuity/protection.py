@@ -961,12 +961,12 @@ def _stats_on_device(stats, device, cache):
     return cache[key]
 
 
-def _spatial_mask_on_device(spatial_mask, ctx_tok, gen_end, target, cache):
+def _spatial_mask_on_device(spatial_mask, ctx_tok, gen_end, target, cache=None):
     """Cache sliced boolean spatial mask [B, 1, T_edit, H, W] on `target.device`."""
     if spatial_mask is None:
         return None
     base_key = (str(target.device), int(ctx_tok), int(gen_end))
-    base_mask = cache.get(base_key)
+    base_mask = cache.get(base_key) if cache is not None else None
     if base_mask is None:
         sl = spatial_mask[:, :, ctx_tok:gen_end]
         if sl.dtype == torch.bool:
@@ -975,8 +975,11 @@ def _spatial_mask_on_device(spatial_mask, ctx_tok, gen_end, target, cache):
             base_mask = (sl if sl.device == target.device else sl.to(device=target.device)) > 0.5
         if base_mask.shape[1] > 1:
             base_mask = base_mask.any(dim=1, keepdim=True)
-        cache[base_key] = base_mask
+        if cache is not None:
+            cache[base_key] = base_mask
     if base_mask.shape[0] == 1 and target.shape[0] > 1:
+        if cache is None:
+            return base_mask.expand(target.shape[0], -1, -1, -1, -1)
         exp_key = (str(target.device), int(ctx_tok), int(gen_end), int(target.shape[0]))
         cached = cache.get(exp_key)
         if cached is None:
@@ -1530,10 +1533,9 @@ def _restored(value, shapes, segment, originals, core, *, internal=False,
         end_tok = segment.ending_video.shape[2] if segment.ending_video is not None else 0
         gen_end = video.shape[2] - end_tok
         if ctx_tok < gen_end:
-            if spatial_mask_cache is not None:
-                edit_mask = _spatial_mask_on_device(spatial_mask, ctx_tok, gen_end, video, spatial_mask_cache)
-            else:
-                edit_mask = _spatial_bool_mask(spatial_mask[:, :, ctx_tok:gen_end], video)
+            edit_mask = _spatial_mask_on_device(
+                spatial_mask, ctx_tok, gen_end, video, cache=spatial_mask_cache,
+            )
             base_slice = _spatial_base_on_device(
                 spatial_base, ctx_tok, gen_end, video, core,
                 internal=internal, cache=spatial_base_cache,
