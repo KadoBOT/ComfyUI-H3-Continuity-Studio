@@ -832,25 +832,115 @@ test('Studio recovery buttons lock with runAsyncAction and surface rejected erro
   assert.equal(studio.retryClipButton.disabled, false);
   assert.equal(studio.retryClipButton.getAttribute('aria-busy'), null);
   assert.equal(studio.retryClipButton.textContent, 'Retry');
-  assert.match(studio.writerMessage.textContent, /Could not retry render: Network offline/);
-  assert.equal(studio.activity.classList.contains('is-error'), true);
-  assert.equal(studio.activity.classList.contains('h3cx-empty'), false);
+  assert.equal(studio.errorToast.hidden, false);
+  assert.equal(studio.errorToast.getAttribute('role'), 'alert');
+  assert.match(studio.errorToastText.textContent, /Could not retry render: Network offline/);
+  assert.equal(studio.errorToastDismissBtn.hidden, false);
 
-  // 2) preflightRetryBtn surfaces rejection in activity bar.
-  studio.hideActivity();
+  // Dismissing the error toast hides it cleanly.
+  studio.errorToastDismissBtn.click();
+  assert.equal(studio.errorToast.hidden, true);
+
+  // 2) preflightRetryBtn surfaces rejection in dismissible error toast.
   studio.preflightRetryBtn.hidden = false;
   studio.preflightRetryBtn.click();
   await flush();
-  assert.match(studio.writerMessage.textContent, /Could not queue render: POST \/prompt failed \(500\)/);
-  assert.equal(studio.activity.classList.contains('is-error'), true);
+  assert.equal(studio.errorToast.hidden, false);
+  assert.match(studio.errorToastText.textContent, /Could not queue render: POST \/prompt failed \(500\)/);
 
-  // 3) preflightProceedBtn surfaces rejection in activity bar.
-  studio.hideActivity();
+  // 3) preflightProceedBtn surfaces rejection in dismissible error toast.
+  studio.hideErrorNotice();
   studio.preflightProceedBtn.hidden = false;
   studio.preflightProceedBtn.click();
   await flush();
-  assert.match(studio.writerMessage.textContent, /Could not queue render: Server queue unavailable/);
-  assert.equal(studio.activity.classList.contains('is-error'), true);
+  assert.equal(studio.errorToast.hidden, false);
+  assert.match(studio.errorToastText.textContent, /Could not queue render: Server queue unavailable/);
+
+  studio.close();
+});
+
+test('Studio _showRecoveryError surfaces dismissible error toast even when host.feedMessage is populated without duplicating text', async () => {
+  setupStudioDom();
+  const studio = new Studio();
+  studio.root.hidden = false;
+  studio.refreshHistory = () => {};
+  studio.showStory = () => {};
+  studio.syncSaveStatus = () => {};
+  studio.refreshProjectTrigger = () => {};
+  studio.renderNavigation = () => {};
+  studio.refreshPlayer = () => {};
+  studio.giveBack = () => {};
+
+  const announcements = [];
+  studio.announcer = {
+    announce(msg, opts) { announcements.push({ msg, opts }); },
+    clear() {},
+  };
+
+  const flush = () => new Promise((r) => setTimeout(r, 0));
+  const host = {
+    feedNote: null,
+    feedMessage: 'Stale earlier status message',
+    watch: () => idleWatch(), // singleClipFailed === false
+    progress() { return this.feedMessage ?? ''; },
+    batchState: () => null,
+    batchActive: () => false,
+    runningBox: () => null,
+    titleOf: () => '',
+    nodeTypeOf: () => '',
+    history: { endGroup() {} },
+    modelPreflightState: () => null,
+    canRetrySingleClipFailure: () => false,
+    recheckModelPreflight: async () => {
+      const err = new Error('POST /prompt failed (500)');
+      host.feedMessage = `Could not queue render: ${err.message}`;
+      studio.refreshProgress();
+      throw err;
+    },
+    proceedWithoutModelPreflight: async () => {
+      const err = new Error('Queue full');
+      // Leave a stale unrelated feedMessage to verify it cannot mask the fresh error.
+      host.feedMessage = 'Stale unrelated warning';
+      throw err;
+    },
+    editor: {
+      host: { projectAttached: false },
+      box: () => null,
+      fullLink: { hidden: true, getAttribute: () => null },
+      fullDownloadLink: { download: '' },
+      partialVideo: null,
+      previewVideo: null,
+      status: null,
+    },
+  };
+  studio.host = host;
+  studio.refresh();
+
+  // 1) Post-preflight queue failure sets host.feedMessage before rethrowing:
+  // Studio must surface the dismissible error toast with assertive announcement and avoid duplicate text in progressEl.
+  studio.preflightRetryBtn.hidden = false;
+  studio.preflightRetryBtn.click();
+  await flush();
+  assert.equal(studio.errorToast.hidden, false);
+  assert.equal(studio.errorToast.getAttribute('role'), 'alert');
+  assert.match(studio.errorToastText.textContent, /Could not queue render: POST \/prompt failed \(500\)/);
+  assert.equal(host.feedMessage, null, 'matching host.feedMessage should be cleared to avoid duplicate text');
+  assert.equal(studio.progressEl.textContent, '', 'progressEl must not duplicate the recovery error');
+  assert.ok(
+    announcements.some((a) => /POST \/prompt failed \(500\)/.test(a.msg) && a.opts?.politeness === 'assertive'),
+    'recovery error must be announced assertively',
+  );
+
+  // Dismiss button hides the error toast.
+  studio.errorToastDismissBtn.click();
+  assert.equal(studio.errorToast.hidden, true);
+
+  // 2) Stale unrelated host.feedMessage must NOT mask a fresh recovery error.
+  studio.preflightProceedBtn.hidden = false;
+  studio.preflightProceedBtn.click();
+  await flush();
+  assert.equal(studio.errorToast.hidden, false);
+  assert.match(studio.errorToastText.textContent, /Could not queue render: Queue full/);
 
   studio.close();
 });

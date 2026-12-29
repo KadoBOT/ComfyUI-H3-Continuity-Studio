@@ -448,15 +448,9 @@ export class StillBatchClient {
     }
   }
 
-  cancel() {
-    if (!this.batch) return this.lastOutcome;
-    if (this.batch.state === 'paused') {
-      return this._finish(this.batch, 'cancelled');
-    }
-    const batch = this.batch;
-    const promptId = batch.currentPromptId;
-    batch.stop = true;
-    if (promptId && typeof this.interruptPrompt === 'function') {
+  _requestInterrupt(batch, promptId) {
+    if (!batch || !promptId) return;
+    if (typeof this.interruptPrompt === 'function') {
       batch._interruptingPromptIds ??= new Set();
       if (!batch._interruptingPromptIds.has(promptId)) {
         batch._interruptingPromptIds.add(promptId);
@@ -470,8 +464,21 @@ export class StillBatchClient {
             }
           });
       }
-    } else if (promptId) {
+    } else {
       this.notifySettled(promptId);
+    }
+  }
+
+  cancel() {
+    if (!this.batch) return this.lastOutcome;
+    if (this.batch.state === 'paused') {
+      return this._finish(this.batch, 'cancelled');
+    }
+    const batch = this.batch;
+    const promptId = batch.currentPromptId;
+    batch.stop = true;
+    if (promptId) {
+      this._requestInterrupt(batch, promptId);
     }
     this.onChange();
     return null;
@@ -807,7 +814,7 @@ export class StillBatchClient {
       try {
         receipt = await this.generateStill(request);
       } catch (err) {
-        if (ctx !== this.context?.() || this.batch !== batch) {
+        if (ctx !== this.context?.() || this.batch !== batch || batch.stop) {
           outcomeState = 'stopped';
           break;
         }
@@ -819,10 +826,17 @@ export class StillBatchClient {
       }
       batch.currentPromptId = receipt?.prompt_id ?? null;
       this.onChange();
+      if (batch.stop && batch.currentPromptId && receipt && !TERMINAL_STATES.has(receipt.state)) {
+        this._requestInterrupt(batch, batch.currentPromptId);
+      }
 
       let missingReceiptPolls = 0;
       while (receipt && !TERMINAL_STATES.has(receipt.state)) {
         if (receipt.state === 'unknown') {
+          if (batch.stop) {
+            outcomeState = 'stopped';
+            break;
+          }
           return this._pause(
             batch,
             item,
@@ -863,6 +877,10 @@ export class StillBatchClient {
         }
       }
       if (ctx !== this.context?.() || this.batch !== batch) {
+        outcomeState = 'stopped';
+        break;
+      }
+      if (outcomeState === 'stopped' || (batch.stop && receipt?.state !== 'complete')) {
         outcomeState = 'stopped';
         break;
       }

@@ -35,16 +35,16 @@ import {
 } from './h3c_batch_client.mjs?v=8826ea740e21';
 import { DEFAULT_AHEAD, QueueFeed, feedNote, lookupRunState, lookupRunStates, queueAhead } from './h3c_queue_feed.mjs?v=e716477f6f11';
 import { ContinuousExportClient, parsePreflightResponse } from './h3c_continuous_export_client.mjs?v=b80a051ff4b3';
-import { studio } from './h3c_studio.mjs?v=879305c9c925';
+import { studio } from './h3c_studio.mjs?v=874bf538ca56';
 import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=e3091eb73b10';
 import { optionalSocketsExpanded, resolveTriggerWords, setOptionalSocketsExpanded, syncOptionalSockets } from './h3c_timeline_sockets.mjs?v=66def88fd31e';
-import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=e71a4880a2f7';
+import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=aa0017bbdeda';
 import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=0c9411b835d6';
 import {referenceImageFile} from './h3c_reference_sources.mjs?v=cc288345ae9e';
 import { pictureRefs } from './h3c_pictures.mjs?v=b4f3988d13dd';
 import { voiceRefs } from './h3c_voices.mjs?v=aabc2a101663';
 import {captureRecipe,captureTimelineId,captureStillBody,stillTimelineBody,recipeControls,StillClient,isolateVideoPrompt,videoOutputs,hasVideoOutput as compiledVideoOutput,graphWiring} from './h3c_stills.mjs?v=827b2c80533c';
-import {StillBatchClient} from './h3c_still_batch.mjs?v=ea58ea193cee';
+import {StillBatchClient} from './h3c_still_batch.mjs?v=1d517ed29aa3';
 import {boundarySnapshot} from './h3c_frame_images.mjs?v=7d896e6693ae';
 import {stillPromptSource,sameStillPromptSource} from './h3c_still_prompt_preparation.mjs?v=6cd6f4691384';
 import { TakesClient, reconcileMissingNote } from './h3c_takes.mjs?v=f16d4c0effdc';
@@ -496,8 +496,19 @@ export class TimelineHost {
             directOnly:true,
           });
         }catch(error){
-          this.feedMessage=`Could not interrupt still: ${error?.message??error}`;
-          this.showProgress();
+          const msg=`Could not interrupt still: ${error?.message??error}`;
+          const shown=studio();
+          if(shown.host===this&&!shown.root?.hidden&&typeof shown.showErrorNotice==='function'){
+            if(this._stillInterruptFeedMessage&&this.feedMessage===this._stillInterruptFeedMessage){
+              this.feedMessage=null;
+            }
+            this._stillInterruptFeedMessage=null;
+            shown.showErrorNotice(msg);
+          }else{
+            this.feedMessage=msg;
+            this._stillInterruptFeedMessage=msg;
+            this.showProgress();
+          }
           throw error;
         }
       },
@@ -510,6 +521,10 @@ export class TimelineHost {
         }
       },
       onChange:()=>{
+        if(!this.stillBatchClient?.batch&&this._stillInterruptFeedMessage){
+          if(this.feedMessage===this._stillInterruptFeedMessage)this.feedMessage=null;
+          this._stillInterruptFeedMessage=null;
+        }
         this.editor?.stillBatch?.render?.();
         const fi=this.editor?.frameImages;
         if(fi?.boxId&&this.editor?.state?.boxes?.some(box=>box.id===fi.boxId)){
