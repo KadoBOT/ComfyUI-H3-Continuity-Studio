@@ -635,3 +635,83 @@ test('Studio scopes h3c-takes-changing teardown to active/chosen takes and falls
   studio.root.dispatchEvent(new CustomEvent('h3c-takes-changing', {bubbles: true}));
   assert.equal(letGoCalls, 1, 'missing event detail must fall back to calling letGo()');
 });
+
+test('Delete unused takes in this sequence button runs dry-run confirmation with protected count and refreshes after apply', async () => {
+  const calls = [];
+  const listPayload = {
+    ok: true,
+    box: {
+      in_use: {created: '2026-12-05T10:00:00', seed: 42},
+      takes: [{folder: 'takes/seg_0001_old', created: '2026-12-05T09:00:00', seed: 11, usable: true}],
+    },
+    bridge: null,
+  };
+  const {panel} = makePanel({
+    takesHandler: async (action, body) => {
+      calls.push({action, body});
+      if (action === 'list') return listPayload;
+      if (action === 'delete' && body.scope === 'unused' && body.apply === false) {
+        return {ok: true, count: 3, bytes: 12 * 1024 * 1024, protected_by_checkpoints: 1};
+      }
+      if (action === 'delete' && body.scope === 'unused' && body.apply === true) {
+        return {ok: true, count: 3, bytes: 12 * 1024 * 1024, protected_by_checkpoints: 1};
+      }
+      return {ok: true};
+    },
+  });
+
+  await panel.ask('b1');
+  const unusedBtn = panel.boxSection.unusedButton;
+  assert.ok(unusedBtn, 'clip takes section must expose unusedButton');
+  assert.equal(unusedBtn.textContent, 'Delete unused takes in this sequence');
+  assert.equal(unusedBtn.disabled, false);
+
+  // Step 1: click triggers dry-run preview and opens confirmation bar.
+  unusedBtn.click();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.deepEqual(calls.at(-1), {action: 'delete', body: {scope: 'unused', apply: false}});
+  assert.equal(panel.boxSection.confirmEl.hidden, false);
+  assert.match(panel.boxSection.askEl.textContent, /Delete 3 takes \(12\.0 MB\)\?/);
+  assert.match(panel.boxSection.askEl.textContent, /1 take protected by checkpoints will be kept/);
+
+  // Step 2: confirm triggers apply: true, updates status note, and refreshes take list.
+  panel.boxSection.yesButton.click();
+  await new Promise((r) => setTimeout(r, 0));
+  const deleteApply = calls.find((c) => c.action === 'delete' && c.body.apply === true);
+  assert.deepEqual(deleteApply, {action: 'delete', body: {scope: 'unused', apply: true}});
+  assert.match(panel.boxSection.noteEl.textContent, /Deleted 3 takes \(12\.0 MB\)/);
+  assert.match(panel.boxSection.noteEl.textContent, /1 take protected by checkpoints kept/);
+  assert.equal(calls.at(-1).action, 'list', 'panel must refresh list after deleting unused takes');
+});
+
+test('TakesPanel surfaces backend protected_note and keeps sequence-wide unused pruning reachable on empty clips', async () => {
+  const noteText = 'Kept 2 takes referenced by split clips, active comps, or checkpoints.';
+  const {panel} = makePanel({
+    takesHandler: async (action, body) => {
+      if (action === 'list') {
+        return {ok: true, busy: false, box: {in_use: null, takes: []}, bridge: null};
+      }
+      if (action === 'delete' && body.scope === 'unused' && body.apply === false) {
+        return {ok: true, count: 2, bytes: 4096, protected_by_checkpoints: 2, protected_note: noteText};
+      }
+      if (action === 'delete' && body.scope === 'unused' && body.apply === true) {
+        return {ok: true, count: 2, bytes: 4096, protected_by_checkpoints: 2, protected_note: noteText};
+      }
+      return {ok: true};
+    },
+  });
+
+  await panel.ask('b1');
+  assert.equal(panel.boxSection.root.hidden, false, 'clip takes section must stay visible for sequence-wide pruning');
+  assert.equal(panel.boxSection.otherButton.hidden, true, 'Delete other takes should hide when clip has no takes');
+  assert.equal(panel.boxSection.unusedButton.hidden, false);
+
+  panel.boxSection.unusedButton.click();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(panel.boxSection.confirmEl.hidden, false);
+  assert.ok(panel.boxSection.askEl.textContent.includes(noteText), `expected protected_note in askEl: ${panel.boxSection.askEl.textContent}`);
+
+  panel.boxSection.yesButton.click();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.ok(panel.boxSection.noteEl.textContent.includes(noteText), `expected protected_note in noteEl: ${panel.boxSection.noteEl.textContent}`);
+});

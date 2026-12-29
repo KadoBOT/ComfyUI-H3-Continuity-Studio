@@ -3231,6 +3231,7 @@ def request_video_build(body, *, managed_owner=None, cancelled=None):
 
         if sync_error:
             return {"ok": False, "error": sync_error}
+        _invalidate_disk_bytes_cache(folder)
         with continuity.sequence_read_lock(folder):
             _check_cancelled(cancelled)
             latest_manifest = store.load_manifest(folder)
@@ -3246,6 +3247,14 @@ def request_video_build(body, *, managed_owner=None, cancelled=None):
         return _finish_status_timed_text(status, parsed, context)
     except (AttributeError, OverflowError, TypeError, ValueError, OSError) as error:
         return {"ok": False, "error": str(error)}
+
+
+def _invalidate_disk_bytes_cache(folder):
+    try:
+        from . import library_service
+        library_service.invalidate_disk_bytes_cache(folder)
+    except Exception:
+        pass
 
 
 def _prune_standalone_stems(folder, name, keep_files=()):
@@ -3368,6 +3377,7 @@ def request_export_stems(body, *, managed_owner=None, cancelled=None):
         )
         written_files = {s["file"] for s in stems if isinstance(s, dict) and s.get("file")}
         _prune_standalone_stems(folder, name, keep_files=written_files)
+        _invalidate_disk_bytes_cache(folder)
         items = [
             {
                 **{k: v for k, v in s.items() if k != "path"},
@@ -3447,6 +3457,7 @@ def request_export_interchange(body, *, managed_owner=None, cancelled=None):
             start_tc_frames=int(body.get("start_tc_frames") or 0),
             media_path_mode=media_path_mode,
         )
+        _invalidate_disk_bytes_cache(folder)
         return {
             "ok": True,
             "format": result["format"],
