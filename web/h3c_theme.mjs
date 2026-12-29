@@ -272,6 +272,81 @@ export const THEME_CSS = `
   background: var(--h3b-accent-hover);
   border-color: var(--h3b-accent-hover-line);
 }
+
+/* Shared 24px minimum pointer-target utilities (WCAG 2.2 SC 2.5.8 / C42) */
+.h3c-target-24 {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: var(--h3c-target-min, 24px);
+  min-height: var(--h3c-target-min, 24px);
+  box-sizing: border-box;
+}
+.h3c-checkbox-target {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--h3c-target-gap, 4px);
+  min-width: var(--h3c-target-min, 24px);
+  min-height: var(--h3c-target-min, 24px);
+  box-sizing: border-box;
+  cursor: pointer;
+}
+.h3c-checkbox-target > input[type="checkbox"] {
+  appearance: none;
+  -webkit-appearance: none;
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--h3c-target-min, 24px);
+  height: var(--h3c-target-min, 24px);
+  min-width: var(--h3c-target-min, 24px);
+  min-height: var(--h3c-target-min, 24px);
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  flex: 0 0 auto;
+  box-sizing: border-box;
+  cursor: pointer;
+}
+.h3c-checkbox-target > input[type="checkbox"]::before {
+  content: '';
+  width: 14px;
+  height: 14px;
+  border-radius: 3px;
+  border: 1px solid var(--h3c-border-strong, #414754);
+  background: var(--h3c-surface-recessed, #12151b);
+  box-sizing: border-box;
+  transition: background-color 0.12s ease, border-color 0.12s ease;
+}
+.h3c-checkbox-target > input[type="checkbox"]:hover:not(:disabled)::before {
+  border-color: var(--h3b-accent-hover-line, #6b97e0);
+}
+.h3c-checkbox-target > input[type="checkbox"]:checked::before {
+  background: var(--h3b-accent, #3d6bb8);
+  border-color: var(--h3b-accent-line, #5283d6);
+}
+.h3c-checkbox-target > input[type="checkbox"]:checked::after {
+  content: '';
+  position: absolute;
+  width: 4px;
+  height: 8px;
+  border: solid #ffffff;
+  border-width: 0 2px 2px 0;
+  transform: translateY(-1px) rotate(45deg);
+  box-sizing: border-box;
+}
+.h3c-checkbox-target > input[type="checkbox"]:focus-visible {
+  outline: var(--h3c-focus-width, 2px) solid var(--h3c-focus-color, #8fbcff);
+  outline-offset: var(--h3c-focus-offset, 1px);
+}
+.h3c-checkbox-target > input[type="checkbox"]:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
 `;
 
 export function ensureThemeStyle() {

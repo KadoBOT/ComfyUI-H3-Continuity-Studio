@@ -8,6 +8,7 @@ import * as tracks from './h3c_tracks.mjs?v=4b50c85b60ed';
 import {MAX_TAKES, TakesPanel} from './h3c_takes.mjs?v=f16d4c0effdc';
 import {parseJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {ensureFocusStyle, setAccessibleLabel, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
+import {ensureThemeStyle} from './h3c_theme.mjs?v=00b3e6fb7449';
 import {createModalFocusManager, getActiveModalLayers} from './h3c_focus_trap.mjs?v=a396242629cf';
 import {markCommittedNumberInput} from './h3c_history.mjs?v=b15ea56fe9b4';
 
@@ -53,6 +54,7 @@ const CSS = `
 .h3cp-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
 .h3cp-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .h3cp-field-inline { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.h3cp-field-inline.h3c-checkbox-target { min-width: var(--h3c-target-min, 24px); min-height: var(--h3c-target-min, 24px); gap: var(--h3c-target-gap, 4px); }
 .h3cp-label { font-size: 12px; color: #aab1bd; }
 .h3cp-prompt { width: 100%; min-height: 82px; resize: vertical; line-height: 1.5; }
 .h3cp-refs-details { border: 0 !important; padding: 0 !important; margin: 0 !important; }
@@ -240,6 +242,7 @@ function option(value, text) {
 
 function injectStyle() {
   ensureFocusStyle();
+  ensureThemeStyle();
   if (typeof document === 'undefined' || document.getElementById(STYLE_ID)) return;
   const style = el('style');
   style.id = STYLE_ID;
@@ -2737,7 +2740,7 @@ export class PatchInspector {
     dilationWrap.append(el('span', 'h3cp-label', 'Dilation px'), this.maskDilationInput);
     setAccessibleLabel(this.maskDilationInput, {description: 'Mask dilation radius in pixels'});
 
-    const invertWrap = el('label', 'h3cp-field-inline');
+    const invertWrap = el('label', 'h3cp-field-inline h3c-checkbox-target');
     this.maskInvertInput = el('input');
     this.maskInvertInput.type = 'checkbox';
     this.maskInvertInput.setAttribute('aria-label', 'Invert spatial mask');

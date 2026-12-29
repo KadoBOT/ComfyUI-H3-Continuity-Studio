@@ -74,3 +74,25 @@ test('Timeline handles and markers keep 24px outer hit boxes without clip-path o
   assert.match(tl, /\.h3ct-tile-relink\s*\{[^}]*min-width:\s*var\(--h3c-target-min,\s*24px\)[^}]*min-height:\s*var\(--h3c-target-min,\s*24px\)/i);
   assert.doesNotMatch(tl, /\.h3ct-tile-relink\s*\{[^}]*!important/i);
 });
+
+test('Shared 24px target utility classes in h3c_theme.mjs are applied to secondary Studio surfaces', () => {
+  const theme = readWeb('h3c_theme.mjs');
+  assert.match(theme, /\.h3c-target-24\s*\{[^}]*min-width:\s*var\(--h3c-target-min,\s*24px\)[^}]*min-height:\s*var\(--h3c-target-min,\s*24px\)/i);
+  assert.match(theme, /\.h3c-checkbox-target\s*\{[^}]*gap:\s*var\(--h3c-target-gap,\s*4px\)[^}]*min-width:\s*var\(--h3c-target-min,\s*24px\)[^}]*min-height:\s*var\(--h3c-target-min,\s*24px\)/i);
+  assert.match(theme, /\.h3c-checkbox-target\s*>\s*input\[type="checkbox"\]\s*\{[^}]*min-width:\s*var\(--h3c-target-min,\s*24px\)[^}]*min-height:\s*var\(--h3c-target-min,\s*24px\)/i);
+
+  const camera = readWeb('h3c_camera_picker.mjs');
+  assert.match(camera, /el\('button',\s*'h3cam-slot-rm h3c-target-24'/);
+  assert.match(camera, /el\('button',\s*'h3c-target-24',\s*'×'\)/);
+
+  const patch = readWeb('h3c_patch_inspector.mjs');
+  assert.match(patch, /ensureThemeStyle\(\)/);
+  assert.match(patch, /el\('label',\s*'h3cp-field-inline h3c-checkbox-target'\)/);
+
+  const refs = readWeb('h3c_reference_switches.mjs');
+  assert.match(refs, /ensureThemeStyle\(\)/);
+  assert.match(refs, /enable\.className\s*=\s*'h3cr-enable h3c-checkbox-target'/);
+  assert.match(refs, /control\.className\s*=\s*'h3cr-card-act h3c-target-24'/);
+  assert.match(refs, /\.h3cr-card-act,[\s\S]*width:\s*var\(--h3c-target-min,\s*24px\);\s*height:\s*var\(--h3c-target-min,\s*24px\)/i);
+});
+
