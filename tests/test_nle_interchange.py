@@ -516,6 +516,68 @@ class CMX3600EDLTests(unittest.TestCase):
             leftovers = [f for f in os.listdir(tmp) if ".tmp" in f]
             self.assertEqual(leftovers, [])
 
+    def test_fcpxml_and_edl_export_user_markers_with_notes_colors_and_clamping(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            parsed, manifest = _single_track_fixture(tmp)
+            # Spine timeline spans: b1=[0,36) src_start=6, b2=[36,72) src_start=12, bridge=[72,96), b3=[96,144)
+            parsed.markers = [
+                {"id": "m1", "frame": 10, "label": "Intro beat", "color": "#4EA1F3"},
+                {"id": "m2", "frame": 50, "label": "VFX Cue", "color": "#E0605A", "notes": "Check sparks\nline 2"},
+                {"id": "m3", "frame": 999, "label": "Past end", "color": "#52C48A", "notes": "Clamped to tail"},
+            ]
+
+            xml_text, xml_stats = nle_interchange.build_fcpxml(str(tmp), "markers_demo", parsed, manifest)
+            self.assertEqual(xml_stats["markers"], 3)
+            root = ET.fromstring(xml_text.split("<!DOCTYPE fcpxml>\n", 1)[1])
+            spine = root.find(".//spine")
+            spine_clips = [c for c in list(spine) if c.tag in ("asset-clip", "gap")]
+            self.assertEqual(len(spine_clips), 4)
+
+            # b1 (index 0): frame 10 -> parent-relative start = 6 + (10 - 0) = 16f
+            m_b1 = spine_clips[0].findall("marker")
+            self.assertEqual(len(m_b1), 1)
+            self.assertEqual(m_b1[0].attrib["value"], "Intro beat")
+            self.assertEqual(m_b1[0].attrib["start"], nle_interchange.rational_time(16, 24))
+            self.assertEqual(m_b1[0].attrib["duration"], nle_interchange.rational_time(1, 24))
+            self.assertNotIn("note", m_b1[0].attrib)
+
+            # b2 (index 1): frame 50 -> parent-relative start = 12 + (50 - 36) = 26f
+            m_b2 = spine_clips[1].findall("marker")
+            self.assertEqual(len(m_b2), 1)
+            self.assertEqual(m_b2[0].attrib["value"], "VFX Cue")
+            self.assertEqual(m_b2[0].attrib["start"], nle_interchange.rational_time(26, 24))
+            self.assertEqual(m_b2[0].attrib["note"], "Check sparks\nline 2")
+
+            # b3 (index 3): frame 999 clamped to last frame of final spine clip (96 + 47 = 143 -> rel 47f)
+            m_b3 = spine_clips[3].findall("marker")
+            self.assertEqual(len(m_b3), 1)
+            self.assertEqual(m_b3[0].attrib["value"], "Past end")
+            self.assertEqual(m_b3[0].attrib["start"], nle_interchange.rational_time(47, 24))
+            self.assertEqual(m_b3[0].attrib["note"], "Clamped to tail")
+
+            # EDL Resolve-compatible marker comments on each covering spine event
+            edl_text, edl_stats = nle_interchange.build_edl(str(tmp), "markers_demo", parsed, manifest)
+            self.assertEqual(edl_stats["markers"], 3)
+            self.assertIn("* |C:ResolveColorBlue |M:Intro beat |D:1", edl_text)
+            self.assertIn("* Check sparks line 2 |C:ResolveColorRed |M:VFX Cue |D:1", edl_text)
+            self.assertIn("* Clamped to tail |C:ResolveColorGreen |M:Past end |D:1", edl_text)
+
+    def test_fcpxml_user_markers_coexist_with_overlap_switch_markers(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            parsed, manifest, _audio_f = _multitrack_fixture(tmp)
+            parsed.markers = [
+                {"id": "u1", "frame": 12, "label": "Director note", "color": "#F0C674", "notes": "Hold framing"},
+            ]
+            xml_text, stats = nle_interchange.build_fcpxml(str(tmp), "mt_markers", parsed, manifest)
+            self.assertEqual(stats["markers"], 1)
+            root = ET.fromstring(xml_text.split("<!DOCTYPE fcpxml>\n", 1)[1])
+            all_markers = root.findall(".//marker")
+            values = [m.attrib.get("value", "") for m in all_markers]
+            self.assertTrue(any(v == "Director note" for v in values), "user marker must be emitted")
+            self.assertTrue(any("Overlap Switch:" in v for v in values), "overlap switch marker must remain intact")
+
 
 class DeliveryCapabilitiesAndTimelineAPIInterchangeTests(unittest.TestCase):
     def test_delivery_probe_capabilities_advertises_interchange_formats(self):

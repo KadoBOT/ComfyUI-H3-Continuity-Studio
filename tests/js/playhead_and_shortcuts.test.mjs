@@ -2771,3 +2771,120 @@ test('StageTransport playback speed selector (0.25x..4x) emits h3c-transport-rat
     editor.destroy();
   }
 });
+
+test('Inline marker editor popover (save, color, notes, delete, Escape, promptFn fallback) and Shift+M / Alt+M marker jump shortcuts', async () => {
+  const { STUDIO_SHORTCUTS } = await import('../../web/h3c_studio.mjs');
+  const editingGroup = STUDIO_SHORTCUTS.find((g) => g.category === 'Editing and Marking');
+  assert.ok(editingGroup, 'Editing and Marking shortcut group must exist');
+  assert.ok(editingGroup.items.some((it) => it.keys.join('+') === 'Shift+M'), 'STUDIO_SHORTCUTS must list Shift+M');
+  assert.ok(editingGroup.items.some((it) => it.keys.join('+') === 'Alt+M'), 'STUDIO_SHORTCUTS must list Alt+M');
+
+  const doc = {
+    version: 1,
+    boxes: [
+      { id: 'a', frames: 96, cut: true, prompt: 'First.', seed: 1 },
+      { id: 'b', frames: 96, cut: true, prompt: 'Second.', seed: 2 },
+    ],
+  };
+  const { editor, studio } = await makeStudioHarness(doc);
+  const prevPrompt = globalThis.prompt;
+  let globalPromptCalls = 0;
+  globalThis.prompt = () => { globalPromptCalls += 1; return 'SHOULD NOT BE CALLED'; };
+  try {
+    document.activeElement = studio.root;
+    editor.setPlayhead(48);
+
+    // 1) Pressing M once drops a marker without stealing focus; pressing M again opens the inline popover without calling globalThis.prompt
+    studio.key(makeKeyEvent('m', studio.root));
+    assert.equal(globalPromptCalls, 0, 'globalThis.prompt must never be called');
+    assert.equal(editor.state.markers.length, 1);
+    assert.equal(editor.markerPopover, null, 'first M press drops marker without stealing focus');
+
+    studio.key(makeKeyEvent('m', studio.root));
+    assert.equal(globalPromptCalls, 0, 'globalThis.prompt must never be called on edit');
+    assert.ok(editor.markerPopover, 'second M press on existing marker opens inline marker popover');
+    assert.equal(editor.markerPopover.el.dataset.markerId, editor.state.markers[0].id);
+
+    // 2) Edit label, pick Red swatch, add notes, click Save
+    editor.markerPopover.labelInput.value = 'VFX Beat';
+    const redSwatch = editor.markerPopover.swatches.find((s) => s.dataset.color === '#E0605A');
+    assert.ok(redSwatch, 'Red color preset swatch must exist');
+    redSwatch.click();
+    assert.equal(redSwatch.getAttribute('aria-pressed'), 'true');
+    editor.markerPopover.notesInput.value = 'Check sparks continuity';
+    editor.markerPopover.saveBtn.click();
+
+    assert.equal(editor.markerPopover, null, 'Save closes inline marker popover');
+    assert.equal(editor.state.markers[0].label, 'VFX Beat');
+    assert.equal(editor.state.markers[0].color, '#E0605A');
+    assert.equal(editor.state.markers[0].notes, 'Check sparks continuity');
+
+    // Tooltip on ruler pin includes notes
+    const pin = findAll(editor.rulerEl, (n) => n.classList?.contains?.('h3ct-marker'))[0];
+    assert.ok(pin, 'ruler marker pin rendered');
+    assert.match(pin.title, /VFX Beat/);
+    assert.match(pin.title, /Check sparks continuity/);
+
+    // 3) Double-click pin reopens popover; Escape via Studio.key() dismisses it without closing Studio
+    pin.dispatchEvent({ type: 'dblclick', preventDefault() {}, stopPropagation() {} });
+    assert.ok(editor.markerPopover, 'double-clicking pin opens inline marker popover');
+    studio.key(makeKeyEvent('Escape', editor.markerPopover.labelInput));
+    assert.equal(editor.markerPopover, null, 'Escape dismisses inline marker popover');
+    assert.equal(studio.root.hidden, false, 'Escape on marker popover must not close Studio');
+
+    // 4) Explicit promptFn parameter still works as headless fallback
+    editor.addOrEditMarkerAt(48, { promptFn: () => 'Prompt Fallback' });
+    assert.equal(editor.state.markers[0].label, 'Prompt Fallback');
+    assert.equal(editor.markerPopover, null, 'promptFn fallback does not open popover');
+
+    // 5) Popover Delete button removes the marker
+    editor.addOrEditMarkerAt(48);
+    assert.ok(editor.markerPopover);
+    editor.markerPopover.deleteBtn.click();
+    assert.equal(editor.markerPopover, null, 'Delete closes popover');
+    assert.equal(editor.state.markers, undefined, 'Delete removes marker');
+
+    // 6) Shift+M (previous marker) and Alt+M / macOS Option+M (KeyM) (next marker) navigation
+    editor.addOrEditMarkerAt(24, { label: 'M1' });
+    editor.addOrEditMarkerAt(72, { label: 'M2' });
+    editor.addOrEditMarkerAt(140, { label: 'M3' });
+
+    const seekCalls = [];
+    const origSeek = studio.seekTimeline.bind(studio);
+    studio.seekTimeline = (frame, opts) => {
+      seekCalls.push(frame);
+      editor.setPlayhead(frame);
+      return origSeek(frame, opts);
+    };
+
+    editor.setPlayhead(0);
+    // Alt+M with macOS Option+M character ('µ') and code 'KeyM'
+    studio.key(makeKeyEvent('µ', studio.root, { altKey: true, code: 'KeyM' }));
+    assert.equal(seekCalls.at(-1), 24, 'Alt+M (KeyM) jumps to first marker after 0');
+
+    studio.key(makeKeyEvent('m', studio.root, { altKey: true, code: 'KeyM' }));
+    assert.equal(seekCalls.at(-1), 72, 'Alt+M jumps to next marker (72)');
+
+    studio.key(makeKeyEvent('m', studio.root, { altKey: true, code: 'KeyM' }));
+    assert.equal(seekCalls.at(-1), 140, 'Alt+M jumps to last marker (140)');
+
+    const countAtEnd = seekCalls.length;
+    studio.key(makeKeyEvent('m', studio.root, { altKey: true, code: 'KeyM' }));
+    assert.equal(seekCalls.length, countAtEnd, 'Alt+M at last marker is a no-op');
+
+    studio.key(makeKeyEvent('M', studio.root, { shiftKey: true, code: 'KeyM' }));
+    assert.equal(seekCalls.at(-1), 72, 'Shift+M jumps to previous marker (72)');
+
+    studio.key(makeKeyEvent('M', studio.root, { shiftKey: true, code: 'KeyM' }));
+    assert.equal(seekCalls.at(-1), 24, 'Shift+M jumps to first marker (24)');
+
+    const countAtStart = seekCalls.length;
+    studio.key(makeKeyEvent('M', studio.root, { shiftKey: true, code: 'KeyM' }));
+    assert.equal(seekCalls.length, countAtStart, 'Shift+M at first marker is a no-op');
+  } finally {
+    globalThis.prompt = prevPrompt;
+    studio.giveBack();
+    editor.destroy();
+  }
+});
+

@@ -7,15 +7,15 @@ import {rememberDisclosures} from './h3c_switch_section.mjs?v=04e3bb4043b7';
 // closes, opens another Timeline or the Timeline's Story changes. Its Story page edits the Story node's inputs.
 import { estimateRemainingMs, formatDuration, liveBadge, progressText, watchStatus } from './h3c_render_watch.mjs?v=e592a2b8749a';
 import { isBatchActive, isBatchNotice, isBatchPaused, isBatchPausedOnError, isBatchRecoverable } from './h3c_batch_client.mjs?v=8826ea740e21';
-import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=580201efc1ea';
+import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=b7c98b15042c';
 import { templateRow } from './h3c_templates.mjs?v=f06546885f92';
 import { ideaImagesRow } from './h3c_idea_images.mjs?v=b10b65eca288';
 import { formatCastChanges } from './h3c_story_client.mjs?v=55d9da64a690';
-import { addBox, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, removeBridge, soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=9130e14dff74';
+import { addBox, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, removeBridge, soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=959a85a35f41';
 import * as tracks from './h3c_tracks.mjs?v=4b50c85b60ed';
 
-import { draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=37397cb14b9d';
-import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3c_sequence_player.mjs?v=e1047eeb86b2';
+import { draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=306d2fe524d0';
+import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3c_sequence_player.mjs?v=100909c213ee';
 import { ComparePlayer } from './h3c_compare_player.mjs?v=005de156faf4';
 import {historyShortcut} from './h3c_history.mjs?v=b15ea56fe9b4';
 import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
@@ -27,8 +27,8 @@ import {createConfirmDialog, openConfirmDialog} from './h3c_confirm_dialog.mjs?v
 import {createAsyncLock, runAsyncAction} from './h3c_async.mjs?v=39940d9948c7';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {StageTransport} from './h3c_transport.mjs?v=8cde555a347f';
-import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=6b1e711835f2';
-import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=77fbb327b39c';
+import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=f6340fe271dd';
+import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=a6c76118cc98';
 import {CONTINUOUS_EXPORT_COPY, DATASET_EXPORT_COPY, formatUserError} from './h3c_copy.mjs?v=b1a75346ebe4';
 import {scopesMatch} from './h3c_continuous_export_client.mjs?v=b80a051ff4b3';
 
@@ -104,6 +104,8 @@ export const STUDIO_SHORTCUTS = Object.freeze([
       Object.freeze({ keys: Object.freeze(['Alt', 'X']), description: 'Clear marked In / Out range' }),
       Object.freeze({ keys: Object.freeze(['S']), description: 'Split clip at playhead' }),
       Object.freeze({ keys: Object.freeze(['M']), description: 'Add or edit marker at playhead' }),
+      Object.freeze({ keys: Object.freeze(['Shift', 'M']), description: 'Jump to previous marker' }),
+      Object.freeze({ keys: Object.freeze(['Alt', 'M']), description: 'Jump to next marker' }),
       Object.freeze({ keys: Object.freeze(['Delete']), altKeys: Object.freeze(['Backspace']), description: 'Ripple delete selected clip, bridge, or patch' }),
       Object.freeze({ keys: Object.freeze(['Shift', 'Delete']), altKeys: Object.freeze(['Shift', 'Backspace']), description: 'Lift delete selected clip (leave gap)' }),
     ]),
@@ -3625,6 +3627,7 @@ export class Studio {
     this.libraryManager?.close();
     this.datasetExportDialog?.close?.();
     this.closeShortcutsDialog({ restoreFocus: false });
+    this.host?.editor?.closeMarkerPopover?.({ restoreFocus: false });
     this.historyDialog.close();
     this.host?.history.endGroup();
     this.hideConflictBanner();
@@ -6632,7 +6635,9 @@ export class Studio {
       event.preventDefault();
       event.stopPropagation();
       const field = event.target?.closest?.('input, textarea, select, [contenteditable]:not([contenteditable="false"])');
-      if (this.host?.editor?.expandedTimeline?.closePopover?.()) {
+      if (this.host?.editor?.closeMarkerPopover?.({ restoreFocus: true })) {
+        return;
+      } else if (this.host?.editor?.expandedTimeline?.closePopover?.()) {
         return;
       } else if (this.host?.editor?.cast?.activePopover) {
         this.host.editor.cast.closePopover?.({restoreFocus: true});
@@ -6701,6 +6706,14 @@ export class Studio {
           this.syncTransport?.();
           return;
         }
+        // Alt+M (or macOS Option+M / KeyM) jumps to next marker
+        if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey
+          && (lower === 'm' || event.code === 'KeyM') && !event.repeat) {
+          event.preventDefault();
+          event.stopPropagation();
+          this.jumpToMarker(1);
+          return;
+        }
         if (!event.ctrlKey && !event.metaKey && !event.altKey) {
           if (lower === 'j' && !event.repeat) {
             event.preventDefault();
@@ -6753,6 +6766,12 @@ export class Studio {
             event.preventDefault();
             event.stopPropagation();
             this.addOrEditMarkerAtPlayhead();
+            return;
+          }
+          if ((lower === 'm' || event.code === 'KeyM') && event.shiftKey && !event.repeat) {
+            event.preventDefault();
+            event.stopPropagation();
+            this.jumpToMarker(-1);
             return;
           }
           if ((event.key === 'Delete' || event.key === 'Backspace') && !event.repeat) {
@@ -7254,6 +7273,33 @@ export class Studio {
     const editor = this.host?.editor;
     if (!editor) return null;
     return editor.addOrEditMarkerAt?.(this.currentPlayheadFrame());
+  }
+
+  jumpToMarker(direction = 1) {
+    const editor = this.host?.editor;
+    const markers = editor?.state?.markers;
+    if (!Array.isArray(markers) || !markers.length) return null;
+    const current = this.currentPlayheadFrame();
+    const sorted = [...markers].sort((a, b) => a.frame - b.frame);
+    let target = null;
+    if (direction < 0) {
+      for (let i = sorted.length - 1; i >= 0; i -= 1) {
+        if (sorted[i].frame < current) {
+          target = sorted[i];
+          break;
+        }
+      }
+    } else {
+      for (let i = 0; i < sorted.length; i += 1) {
+        if (sorted[i].frame > current) {
+          target = sorted[i];
+          break;
+        }
+      }
+    }
+    if (!target) return null;
+    this.seekTimeline(target.frame);
+    return target;
   }
 
   syncTransport() {

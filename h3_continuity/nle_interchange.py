@@ -881,6 +881,25 @@ def _collect_interchange_model(
         })
         audio_lane_cursor -= 1
 
+    markers_out: list[dict[str, Any]] = []
+    for mk in getattr(parsed, "markers", None) or ():
+        if not isinstance(mk, dict):
+            continue
+        frame = mk.get("frame")
+        if type(frame) is not int or frame < 0:
+            continue
+        entry: dict[str, Any] = {
+            "id": str(mk.get("id") or ""),
+            "frame": frame,
+            "label": str(mk.get("label") or ""),
+            "color": str(mk.get("color") or "#4EA1F3"),
+        }
+        notes = str(mk.get("notes") or "").strip()
+        if notes:
+            entry["notes"] = notes
+        markers_out.append(entry)
+    markers_out.sort(key=lambda item: item["frame"])
+
     return {
         "name": name or "H3 Timeline",
         "fps": out_fps,
@@ -893,12 +912,53 @@ def _collect_interchange_model(
         "connected_audio": connected_audio,
         "transitions": transitions_out,
         "overlap_switches": overlap_switches_out,
+        "markers": markers_out,
         "track_count": (
             len([t for t in getattr(parsed, "tracks", None) or () if t.get("type") == "video"])
             if is_multitrack
             else 1
         ),
     }
+
+
+_RESOLVE_MARKER_COLORS: tuple[tuple[str, tuple[int, int, int]], ...] = (
+    ("ResolveColorBlue", (0x4E, 0xA1, 0xF3)),
+    ("ResolveColorCyan", (0x4F, 0xD1, 0xC5)),
+    ("ResolveColorGreen", (0x52, 0xC4, 0x8A)),
+    ("ResolveColorYellow", (0xF0, 0xC6, 0x74)),
+    ("ResolveColorRed", (0xE0, 0x60, 0x5A)),
+    ("ResolveColorPink", (0xE8, 0x79, 0xA8)),
+    ("ResolveColorPurple", (0xA7, 0x8B, 0xFA)),
+    ("ResolveColorSand", (0xE5, 0xA9, 0x7C)),
+)
+
+
+def _resolve_marker_color(hex_color: str | None) -> str:
+    """Map a hex color string to the nearest DaVinci Resolve EDL marker color name."""
+    raw = str(hex_color or "").strip().lstrip("#")
+    if len(raw) == 3 and all(c in "0123456789abcdefABCDEF" for c in raw):
+        raw = "".join(c * 2 for c in raw)
+    if len(raw) != 6 or not all(c in "0123456789abcdefABCDEF" for c in raw):
+        return "ResolveColorBlue"
+    r, g, b = int(raw[0:2], 16), int(raw[2:4], 16), int(raw[4:6], 16)
+    best_name = "ResolveColorBlue"
+    best_dist = float("inf")
+    for name, (cr, cg, cb) in _RESOLVE_MARKER_COLORS:
+        dist = (r - cr) ** 2 + (g - cg) ** 2 + (b - cb) ** 2
+        if dist < best_dist:
+            best_dist = dist
+            best_name = name
+    return best_name
+
+
+def _edl_marker_comment(marker: dict[str, Any]) -> str:
+    """Format a single-line DaVinci Resolve-compatible CMX 3600 EDL marker comment."""
+    color = _resolve_marker_color(marker.get("color"))
+    label = re.sub(r"[\r\n]+", " ", str(marker.get("label") or marker.get("id") or "Marker")).replace("|", "/").strip()
+    notes = re.sub(r"[\r\n]+", " ", str(marker.get("notes") or "")).replace("|", "/").strip()
+    if notes:
+        return f"* {notes} |C:{color} |M:{label} |D:1"
+    return f"* |C:{color} |M:{label} |D:1"
 
 
 def _find_anchor_index(spine: list[dict[str, Any]], timeline_start: int) -> int:
@@ -1010,6 +1070,13 @@ def build_fcpxml(
     for sw in model["overlap_switches"]:
         switches_by_clip.setdefault(sw["to"], []).append(sw)
 
+    # Index user timeline markers by covering spine element (clamping past-end frames to final spine element)
+    markers_by_anchor: dict[int, list[dict[str, Any]]] = {}
+    if model["spine"]:
+        for mk in model["markers"]:
+            aidx = _find_anchor_index(model["spine"], mk["frame"])
+            markers_by_anchor.setdefault(aidx, []).append(mk)
+
     for idx, item in enumerate(model["spine"]):
         out_offset = _scale_frames(item["timeline_start"], fps)
         out_dur = _scale_frames(item["duration"], fps)
@@ -1065,6 +1132,20 @@ def build_fcpxml(
                     "value": f"Overlap Switch: {sw['from']} -> {sw['to']} (fade={sw['fade']}f, sound={sw['sound']})",
                 },
             )
+
+        # Attach user timeline markers anchored to this spine element
+        for mk in markers_by_anchor.get(idx, ()):
+            max_tl = item["timeline_start"] + max(0, item["duration"] - 1)
+            clamped_tl = min(max(mk["frame"], item["timeline_start"]), max_tl)
+            mk_rel = _scale_frames(item.get("source_start", 0) + (clamped_tl - item["timeline_start"]), fps)
+            mk_attrs = {
+                "start": rational_time(max(0, mk_rel), fps),
+                "duration": rational_time(max(1, _scale_frames(1, fps)), fps),
+                "value": mk["label"] or mk["id"] or "Marker",
+            }
+            if mk.get("notes"):
+                mk_attrs["note"] = mk["notes"]
+            ET.SubElement(el, "marker", mk_attrs)
 
         # Attach connected clips anchored to this spine element
         for kind_tag, child in connected_by_anchor.get(idx, ()):
@@ -1151,6 +1232,7 @@ def build_fcpxml(
         "tracks": model["track_count"],
         "transitions": len(model["transitions"]),
         "audio_clips": len(model["connected_audio"]),
+        "markers": len(model["markers"]),
         "duration_frames": total_out_frames,
     }
     return xml_text, stats
@@ -1184,6 +1266,11 @@ def build_edl(
     fps = model["fps"]
     tc_base = max(0, int(start_tc_frames or 0))
     tr_by_before = {tr["before"]: tr for tr in model["transitions"]}
+    markers_by_anchor: dict[int, list[dict[str, Any]]] = {}
+    if model["spine"]:
+        for mk in model["markers"]:
+            aidx = _find_anchor_index(model["spine"], mk["frame"])
+            markers_by_anchor.setdefault(aidx, []).append(mk)
 
     lines: list[str] = [
         f"TITLE: {model['name']}",
@@ -1208,6 +1295,8 @@ def build_edl(
                 f"{frames_to_timecode(0, fps)} {frames_to_timecode(dur_f, fps)} "
                 f"{frames_to_timecode(rec_in_f, fps)} {frames_to_timecode(rec_out_f, fps)}"
             )
+            for mk in markers_by_anchor.get(idx, ()):
+                lines.append(_edl_marker_comment(mk))
             lines.append("")
             event_num += 1
             continue
@@ -1248,6 +1337,8 @@ def build_edl(
             if tr["type"] == "wipe":
                 note = f"wipe ({tr.get('direction', 'left')})"
             lines.append(f"* COMMENT: TRANSITION {note} {tr['frames']}f")
+        for mk in markers_by_anchor.get(idx, ()):
+            lines.append(_edl_marker_comment(mk))
         lines.append("")
         event_num += 1
 
@@ -1261,6 +1352,7 @@ def build_edl(
         "clips": clip_count,
         "tracks": 1,
         "transitions": dissolve_count,
+        "markers": len(model["markers"]),
         "duration_frames": _scale_frames(model["total_tl_frames"], fps),
     }
     return edl_text, stats
