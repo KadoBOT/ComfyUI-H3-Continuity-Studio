@@ -51,6 +51,7 @@ test('the length switch is the exact-length boolean', () => {
 
 test('visual memory has no Off choice: the switch is off, and on starts as Same scene without a bible', () => {
   const editor = panel();
+  editor.setTab('box');
   assert.equal(on(editor, 'Visual memory'), true);
   assert.equal(findAll(editor.memoryEl, (node) => node.tagName === 'OPTION' && node.value === 'off').length, 0);
   heading(editor, 'Visual memory').click();
@@ -62,6 +63,7 @@ test('visual memory has no Off choice: the switch is off, and on starts as Same 
 
 test('turning First & last frame off clears both, and on brings them back', () => {
   const editor = panel();
+  editor.setTab('box');
   assert.equal(on(editor, 'First & last frame'), true);
   heading(editor, 'First & last frame').click();
   assert.equal(saved(editor).boxes[0].first, '');
@@ -72,6 +74,7 @@ test('turning First & last frame off clears both, and on brings them back', () =
 
 test('First & last frame switched on with nothing kept stays on while empty', () => {
   const editor = panel(doc({first: ''}));
+  editor.setTab('box');
   assert.equal(on(editor, 'First & last frame'), false);
   heading(editor, 'First & last frame').click();
   assert.equal(on(editor, 'First & last frame'), true);
@@ -97,6 +100,7 @@ test('Multiple videos is on with other videos, and off keeps only the main video
   state.requires = ['video-layers-1'];
   state.boxes[1].cut = true;
   const editor = panel(state);
+  editor.setTab('box');
   const toasts = [];
   let undoSteps = 0;
   editor.host.undoStep = () => { undoSteps += 1; };
@@ -161,6 +165,7 @@ test('Settings has one unified FLF2VA + cached RefMods switch that converts REF2
     {name: 'image3', kind: 'image', title: 'Opening'},
     {name: 'image4', kind: 'image', title: 'Character'},
   ]);
+  editor.setTab('box');
   const FLF_LABEL = 'First & Last Frame + Cached References';
   const flfButtons = findAll(editor.tabPanels.box, (node) => /First & Last Frame \+ Cached References/i.test(node.textContent ?? '')
     && (node.tagName === 'BUTTON' || node.getAttribute?.('role') === 'switch'));
@@ -194,6 +199,7 @@ test('Settings has one unified FLF2VA + cached RefMods switch that converts REF2
 test('FLF2VA + cached RefMods switch disables with inline reason when REF2VA cannot convert, but stays switchable off if already on', () => {
   const FLF_LABEL = 'First & Last Frame + Cached References';
   const editor = panel(doc({first: '', prompt: '@image3 walks.'}));
+  editor.setTab('box');
   const sw = heading(editor, FLF_LABEL);
   assert.equal(on(editor, FLF_LABEL), false);
   assert.equal(sw.disabled, true);
@@ -219,6 +225,7 @@ test('FLF2VA + cached RefMods is enabled on continuing clips without First frame
   state.boxes[1].cut = false;
   state.boxes[1].prompt = '@image3 looks around.';
   const editor = panel(state);
+  editor.setTab('box');
   editor.select(1);
   const sw = heading(editor, FLF_LABEL);
   assert.equal(editor.refmodSection.hidden, false);
@@ -233,6 +240,7 @@ test('FLF2VA + cached RefMods is enabled on continuing clips without First frame
   layered.boxes[0].id = 'b2x';
   layered.requires = ['video-layers-1'];
   const layerEd = panel(layered);
+  layerEd.setTab('box');
   assert.equal(layerEd.refmodSection.hidden, false);
   layerEd.pick('b2v1');
   assert.equal(layerEd.refmodSection.hidden, true);
