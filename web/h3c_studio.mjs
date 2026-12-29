@@ -1,36 +1,54 @@
-import {decorateIcon, icon} from './h3c_icons.mjs?v=e91c97b6efd3';
-import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=bdc90e659a29';
-import {LibraryManager} from './h3c_library_manager.mjs?v=1c5e242a8769';
+import {decorateIcon, icon, setIconLabel} from './h3c_icons.mjs?v=e91c97b6efd3';
+import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=c792a61384db';
+import {LibraryManager} from './h3c_library_manager.mjs?v=bc7f92fed91c';
 import {rememberDisclosures} from './h3c_switch_section.mjs?v=04e3bb4043b7';
 // The Studio: the page's one full-window view of a Timeline. While open it holds the editor's regions, and the linked
 // Story's actions, story and files, in its own layout, and it gives each one back to the place it came from when it
 // closes, opens another Timeline or the Timeline's Story changes. Its Story page edits the Story node's inputs.
 import { estimateRemainingMs, formatDuration, liveBadge, progressText, watchStatus } from './h3c_render_watch.mjs?v=e592a2b8749a';
 import { isBatchActive, isBatchNotice, isBatchPaused, isBatchPausedOnError, isBatchRecoverable } from './h3c_batch_client.mjs?v=f49f78d53758';
-import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=2ef0e1e24fd7';
+import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=5087294bece0';
 import { templateRow } from './h3c_templates.mjs?v=f06546885f92';
 import { ideaImagesRow } from './h3c_idea_images.mjs?v=4b4e31ba783d';
 import { formatCastChanges } from './h3c_story_client.mjs?v=55d9da64a690';
-import { addBox, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, removeBridge, soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=c579bc7e4b07';
+import { addBox, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, removeBridge, snapFrames, soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=c579bc7e4b07';
 import * as tracks from './h3c_tracks.mjs?v=2beaad31d4e1';
 
 import { draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=eb7b336d0590';
-import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3c_sequence_player.mjs?v=0e7e53de1d63';
+import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3c_sequence_player.mjs?v=ddd7e1ef75dc';
 import { ComparePlayer } from './h3c_compare_player.mjs?v=3b128d5cb1ad';
 import {historyShortcut} from './h3c_history.mjs?v=1d2e1d039419';
 import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
-import {ensureThemeStyle} from './h3c_theme.mjs?v=5d148575dc93';
+import {ensureThemeStyle} from './h3c_theme.mjs?v=7372258896e8';
 import {captureFocusOrigin, focusSurface, restoreFocus} from './h3c_focus.mjs?v=f52e67a0f441';
-import {bindActionButton, bindSplitter, bindTablist, createLiveAnnouncer} from './h3c_a11y.mjs?v=86429c164546';
+import {bindActionButton, bindSplitter, bindTablist, createLiveAnnouncer, wireRadioGroup} from './h3c_a11y.mjs?v=86429c164546';
 import {createModalFocusManager, getActiveModalLayers} from './h3c_focus_trap.mjs?v=b350e23a78be';
 import {createConfirmDialog, openConfirmDialog} from './h3c_confirm_dialog.mjs?v=d5cb64f29666';
 import {createAsyncLock, runAsyncAction} from './h3c_async.mjs?v=39940d9948c7';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
-import {StageTransport} from './h3c_transport.mjs?v=ec27fe1b7178';
-import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=6d2d582a5383';
+import {StageTransport} from './h3c_transport.mjs?v=0ed64068cda1';
+import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=426458535c77';
 import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=4442a683ee0d';
 import {CONTINUOUS_EXPORT_COPY, DATASET_EXPORT_COPY, OPTIONAL_SOCKET_COPY, formatUnwiredSocketGuidance, formatUserError} from './h3c_copy.mjs?v=fd024fecd04d';
 import {scopesMatch} from './h3c_continuous_export_client.mjs?v=b80a051ff4b3';
+import {buildStarterClipSpec, getStarterTemplate, listStarterTemplates} from './h3c_starter_templates.mjs?v=cdcb08c1ce31';
+import {
+  SHORTCUT_MODE_OPTIONS,
+  STUDIO_SHORTCUTS,
+  formatShortcutItemKeys,
+  isEditableTarget,
+  isPlaybackScrubber,
+  loadShortcutPrefs,
+  matchesCharacterShortcut,
+  normalizeShortcutMode,
+  saveShortcutPrefs,
+  shortcutModeAnnouncement,
+  shortcutsButtonLabel,
+  shortcutsDialogNote,
+  shouldNativeSpacePassThrough,
+} from './h3c_shortcuts.mjs?v=7b94f0ed74a9';
+
+export { STUDIO_SHORTCUTS, isEditableTarget, isPlaybackScrubber, shouldNativeSpacePassThrough };
 
 function findActiveNestedDialog(studio) {
   const docBody = typeof document !== 'undefined' ? document.body : null;
@@ -46,86 +64,6 @@ function findActiveNestedDialog(studio) {
   }
   return null;
 }
-
-// Strict input-focus guard for NLE keyboard shortcuts (INPUT|TEXTAREA|SELECT or contenteditable).
-export function isEditableTarget(node) {
-  let cur = node;
-  while (cur && typeof cur === 'object') {
-    const tag = String(cur.tagName || '').toUpperCase();
-    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
-    if (cur.isContentEditable === true) return true;
-    const ce = typeof cur.getAttribute === 'function' ? cur.getAttribute('contenteditable') : null;
-    if (ce != null && String(ce).toLowerCase() !== 'false') return true;
-    cur = cur.parentNode;
-  }
-  return false;
-}
-
-// Native <Space> should only pass through on links, selects, summaries, checkboxes/radios/switches, or buttons inside dialogs/forms.
-export function shouldNativeSpacePassThrough(node) {
-  if (!node || typeof node !== 'object') return false;
-  const tag = String(node.tagName || '').toUpperCase();
-  if (tag === 'A' || tag === 'SELECT' || tag === 'SUMMARY') return true;
-  if (tag === 'INPUT') return true;
-  if (tag === 'BUTTON') {
-    if (node.closest?.('dialog, form')) return true;
-    return false;
-  }
-  const role = typeof node.getAttribute === 'function' ? node.getAttribute('role') : null;
-  if (role === 'checkbox' || role === 'radio' || role === 'switch' || role === 'link') return true;
-  return false;
-}
-
-// Single source of truth for keyboard shortcuts handled by Studio.key().
-export const STUDIO_SHORTCUTS = Object.freeze([
-  Object.freeze({
-    category: 'Playback and Shuttle',
-    items: Object.freeze([
-      Object.freeze({ keys: Object.freeze(['Space']), description: 'Play or pause timeline playback' }),
-      Object.freeze({ keys: Object.freeze(['J']), description: 'Shuttle backward (tap repeatedly to speed up)' }),
-      Object.freeze({ keys: Object.freeze(['K']), description: 'Stop or pause shuttle playback' }),
-      Object.freeze({ keys: Object.freeze(['L']), description: 'Shuttle forward (tap repeatedly to speed up)' }),
-    ]),
-  }),
-  Object.freeze({
-    category: 'Navigation and 17-Frame Stepping',
-    items: Object.freeze([
-      Object.freeze({ keys: Object.freeze(['←']), description: 'Step backward 1 frame' }),
-      Object.freeze({ keys: Object.freeze(['→']), description: 'Step forward 1 frame' }),
-      Object.freeze({ keys: Object.freeze(['Shift', '←']), description: 'Jump backward 17 frames (H3 frame grid)' }),
-      Object.freeze({ keys: Object.freeze(['Shift', '→']), description: 'Jump forward 17 frames (H3 frame grid)' }),
-    ]),
-  }),
-  Object.freeze({
-    category: 'Editing and Marking',
-    items: Object.freeze([
-      Object.freeze({ keys: Object.freeze(['I']), description: 'Mark In point at playhead' }),
-      Object.freeze({ keys: Object.freeze(['O']), description: 'Mark Out point at playhead' }),
-      Object.freeze({ keys: Object.freeze(['Alt', 'X']), description: 'Clear marked In / Out range' }),
-      Object.freeze({ keys: Object.freeze(['S']), description: 'Split clip at playhead' }),
-      Object.freeze({ keys: Object.freeze(['M']), description: 'Add or edit marker at playhead' }),
-      Object.freeze({ keys: Object.freeze(['Shift', 'M']), description: 'Jump to previous marker' }),
-      Object.freeze({ keys: Object.freeze(['Alt', 'M']), description: 'Jump to next marker' }),
-      Object.freeze({ keys: Object.freeze(['Delete']), altKeys: Object.freeze(['Backspace']), description: 'Ripple delete selected clip, bridge, or patch' }),
-      Object.freeze({ keys: Object.freeze(['Shift', 'Delete']), altKeys: Object.freeze(['Shift', 'Backspace']), description: 'Lift delete selected clip (leave gap)' }),
-    ]),
-  }),
-  Object.freeze({
-    category: 'History and Workspace',
-    items: Object.freeze([
-      Object.freeze({ keys: Object.freeze(['Ctrl/Cmd', 'Z']), description: 'Undo last Timeline edit' }),
-      Object.freeze({ keys: Object.freeze(['Ctrl/Cmd', 'Shift', 'Z']), altKeys: Object.freeze(['Ctrl/Cmd', 'Y']), description: 'Redo undone edit' }),
-      Object.freeze({ keys: Object.freeze(['Ctrl/Cmd', 'K']), description: 'Open project library' }),
-      Object.freeze({ keys: Object.freeze(['Esc']), description: 'Dismiss modal or popover, leave field, exit view, or close Studio' }),
-    ]),
-  }),
-  Object.freeze({
-    category: 'Help',
-    items: Object.freeze([
-      Object.freeze({ keys: Object.freeze(['?']), description: 'Open or close keyboard shortcuts' }),
-    ]),
-  }),
-]);
 
 const LIBRARY = ['references', 'cast', 'story', 'pictures', 'refmods', 'assets'];
 const CENTER = ['viewer', 'story', 'cast', 'assets'];
@@ -219,7 +157,8 @@ const CSS = `
 @media(pointer:coarse){.h3cx-studio .h3ct-panel-tabs [role=tab]{min-height:44px}}
 .h3cx-studio .h3ct-panel-tabs{flex:0 0 auto}
 .h3cx-activity.h3cx-empty{display:none}
-:root, .h3cx-studio{--h3c-text-muted:#9ca5b5;--h3c-text-subtle:#8e98ab;--h3c-icon-muted:#8892a4}
+:root, .h3cx-studio{--h3c-text-muted:#9ca5b5;--h3c-text-subtle:#8e98ab;--h3c-icon-muted:#8892a4;--h3c-border-control:#6b768c;--h3c-state-active-border:#5b84c9}
+@media (forced-colors: active){:root, .h3cx-studio{--h3c-border-control:ButtonBorder;--h3c-state-active-border:Highlight}}
 .h3cx-studio{--h3b-bg:#252a33;--h3b-line:#3a414d;--h3b-hover:#2e343f;--h3b-hover-line:#4b5363;--h3b-text:#dfe3ea;--h3b-muted:#aab1bd;--h3b-accent:#3d6bb8;--h3b-accent-line:#5283d6;--h3b-pressed:#2a3a55;--h3b-pressed-line:#5b84c9;--h3c-target-min:24px;--h3c-target-coarse:44px;--h3c-target-gap:4px}
 .h3cx-studio :is(.h3ct-button,.h3cs-button):not([role=tab],.h3ct-target,.h3ct-image-thumbnail,.h3ct-still){display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:28px;padding:3px 10px;
   border:1px solid var(--h3b-line);border-radius:5px;background:var(--h3b-bg);color:var(--h3b-text);font-size:13px;font-weight:500;line-height:1.25;cursor:pointer;filter:none;
@@ -235,8 +174,8 @@ const CSS = `
 .h3cx-studio .h3ci-button:has(>.h3ci-caption){padding:3px 10px 3px 8px!important}
 .h3cx-studio .h3ci-sr{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 .h3cx-studio .h3ci-button:not([role=tab]):has(>.h3ci-sr){color:var(--h3b-muted);background:transparent;border-color:transparent;border-radius:5px;padding:4px!important}
-.h3cx-studio .h3ci-button:not([role=tab]):has(>.h3ci-sr):hover:not(:disabled){color:#e8ecf2;background:#ffffff12;border-color:transparent}
-.h3cx-studio .h3ci-button:not([role=tab]):has(>.h3ci-sr):is([aria-pressed=true],[aria-expanded=true]){color:#9dbef1;background:#9dbef11a}
+.h3cx-studio .h3ci-button:not([role=tab]):has(>.h3ci-sr):not([aria-pressed=true]):not([aria-expanded=true]):hover:not(:disabled){color:#e8ecf2;background:#ffffff12;border-color:transparent}
+.h3cx-studio .h3ci-button:not([role=tab]):has(>.h3ci-sr):is([aria-pressed=true],[aria-expanded=true]){color:#9dbef1;background:#9dbef11a;border-color:var(--h3c-state-active-border,#5b84c9)}
 .h3cx-studio .h3ci-button.h3ct-primary:has(>.h3ci-sr){color:#8fbcff}
 .h3cx-studio .h3ci-button.h3ct-primary:has(>.h3ci-sr):hover:not(:disabled){color:#c5dcff;background:#3f6fbf33}
 .h3cx-studio .h3ci-button:disabled{opacity:.35}
@@ -268,7 +207,7 @@ const CSS = `
 .h3cx-story-pane{display:flex;flex-direction:column;gap:12px;padding-top:12px;max-width:820px}
 .h3cx-story-section{display:flex;flex-direction:column;gap:8px;padding:12px;border:1px solid #2c313c;border-radius:6px;background:#1a1d24}
 .h3cx-story-section :is(select,input[type="text"],input[type="password"],input[type="number"]){min-height:30px}
-.h3cx-story-section .h3cx-inputs>:is(select,input[type="text"],input[type="password"],input[type="number"]){width:100%;min-width:0;padding:4px 6px;font:inherit;color:inherit;background:var(--comfy-input-bg,#14161a);border:1px solid var(--border-color,#333);border-radius:4px}
+.h3cx-story-section .h3cx-inputs>:is(select,input[type="text"],input[type="password"],input[type="number"]){width:100%;min-width:0;padding:4px 6px;font:inherit;color:inherit;background:var(--comfy-input-bg,#14161a);border:1px solid var(--h3c-border-control,#6b768c);border-radius:4px}
 .h3cx-story-section .h3cx-inputs>.h3ct-button,.h3cx-story-pane>.h3ct-button{align-self:flex-start}
 .h3cx-story-section-head{margin:0;font-size:13px;font-weight:600;color:#dfe3ea}
 .h3cx-story-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:8px;align-items:end}
@@ -288,13 +227,26 @@ const CSS = `
 .h3cx-beat-pill.is-warn{border-color:#9e7830;background:#322814;color:#f0c674}
 .h3cx-beat-actions{display:inline-flex;align-items:center;gap:2px;margin-left:auto;flex-wrap:wrap}
 .h3cx-studio .h3ci-button.h3cx-beat-delete:not([role=tab]):has(>.h3ci-sr):hover:not(:disabled){color:#ffb3b3;background:rgba(201,84,84,.18)}
-.h3cx-beat-card textarea{width:100%;min-height:48px;padding:6px 8px;font:13px/1.45 system-ui,sans-serif;color:inherit;background:#14161a;border:1px solid #343a46;border-radius:4px;resize:vertical}
+.h3cx-beat-card textarea{width:100%;min-height:48px;padding:6px 8px;font:13px/1.45 system-ui,sans-serif;color:inherit;background:#14161a;border:1px solid var(--h3c-border-control,#6b768c);border-radius:4px;resize:vertical}
 .h3cx-beat-cast{display:flex;flex-wrap:wrap;gap:var(--h3c-target-gap,4px)}
 .h3cx-beat-cast .h3ct-button{min-width:var(--h3c-target-min,24px);min-height:var(--h3c-target-min,24px);padding:2px 7px;font-size:11px}
 .h3cx-starter-cta{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;padding:10px 12px;border:1px solid #354764;border-radius:6px;background:#1a2230;color:#d6e5ff;font-size:13px}
 .h3cx-starter-cta-text{flex:1 1 220px;min-width:0}
 .h3cx-starter-cta-actions{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap}
+.h3cx-starter-templates{display:flex;flex-direction:column;gap:6px;margin-top:2px}
+.h3cx-starter-templates-head{font-size:11px;font-weight:600;letter-spacing:.02em;color:#aeb8cc}
+.h3cx-starter-templates-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+@media (max-width:760px){.h3cx-starter-templates-grid{grid-template-columns:1fr}}
+.h3cx-starter-template-card{display:flex;flex-direction:column;align-items:flex-start;gap:4px;padding:9px 10px;border:1px solid #303746;border-radius:6px;background:#171a20;color:#e2e6f0;text-align:left;cursor:pointer;transition:background-color .15s,border-color .15s}
+.h3cx-starter-template-card:hover:not(:disabled){background:#1f242e;border-color:#5373a8}
+.h3cx-starter-template-card:disabled{opacity:.5;cursor:not-allowed}
+.h3cx-starter-template-title{font-size:12px;font-weight:600;color:#e8ecf5}
+.h3cx-starter-template-desc{font-size:11px;line-height:1.4;color:#a7b2c6}
 .h3cx-empty-inspector{display:flex;flex-direction:column;align-items:flex-start;gap:8px}
+.h3cx-empty-inspector-templates{display:flex;flex-direction:column;gap:5px;width:100%;padding-top:6px;border-top:1px solid #2b303b}
+.h3cx-empty-inspector-templates-label{font-size:11px;font-weight:600;color:#aeb8cc}
+.h3cx-empty-inspector-templates-list{display:flex;flex-wrap:wrap;gap:6px}
+.h3cx-template-desc-hint{margin:4px 0 0;font-size:11px;color:#aeb8cc}
 .h3cx-story-pane .h3cs-title{font-size:15px}
 #h3cx-story-pane-outline .h3cs-heading{display:none}
 .h3cx-story-pane .h3cs-part{gap:4px}
@@ -304,7 +256,7 @@ const CSS = `
 .h3cx-story-pane .h3cs-notes{font-size:12px;gap:4px}
 .h3cx-story-pane>.h3cs-library>summary{display:none}
 .h3cx-story-pane>.h3cs-library{display:flex;flex-direction:column;gap:8px}
-.h3cx-story-pane>.h3cs-library select{margin-top:0;max-width:420px;min-height:30px;border:1px solid var(--h3b-line);border-radius:5px}
+.h3cx-story-pane>.h3cs-library select{margin-top:0;max-width:420px;min-height:30px;border:1px solid var(--h3c-border-control,#6b768c);border-radius:5px}
 .h3cx-story-pane>.h3cs-library .h3cs-row{margin-top:0}
 .h3cx-story-page .h3cx-idea-add,.h3cx-story-page .h3cx-field>button{align-self:flex-start}
 .h3cx-page[data-page=assets] > .h3cx-page > details{border:0;padding:0;margin:0 0 16px;background:none}
@@ -420,7 +372,7 @@ const CSS = `
 .h3cx-export-field-wide { grid-column:1 / -1; }
 .h3cx-export-field.is-disabled { opacity:.55; }
 .h3cx-export-field select, .h3cx-export-field input { height:32px; background:var(--h3c-surface-recessed,#12151b); color:var(--h3c-text,#dfe3ea);
-  border:1px solid var(--h3c-border-strong,#414754); border-radius:var(--h3c-control-radius,6px); padding:0 10px; font-size:12px; color-scheme:dark; }
+  border:1px solid var(--h3c-border-control,#6b768c); border-radius:var(--h3c-control-radius,6px); padding:0 10px; font-size:12px; color-scheme:dark; }
 .h3cx-export-field select:disabled, .h3cx-export-field input:disabled { cursor:not-allowed; color:#8c909f; }
 .h3cx-export-section { border-top:1px solid var(--h3c-border-strong,#414754); padding-top:12px; margin-top:2px; display:flex; flex-direction:column; gap:10px; }
 .h3cx-export-actions { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:8px; align-items:center; padding-top:4px; }
@@ -511,8 +463,8 @@ const CSS = `
 .h3cx-check { flex-direction: row; align-items: center; gap: 6px; }
 .h3cx-label, .h3cx-linked, .h3cx-note { color: #aab1bd; }
 .h3cx-linked, .h3cx-note { margin: 0; }
-.h3cx-field textarea, .h3cx-field select, .h3cx-field input[type="number"], .h3cx-field input[type="text"] { padding: 4px 6px; font: inherit; color: inherit;
-  background: var(--comfy-input-bg, #14161a); border: 1px solid var(--border-color, #333); border-radius: 4px; }
+.h3cx-field textarea, .h3cx-field select, .h3cx-field input[type="number"], .h3cx-field input[type="text"], .h3cx-field input[type="password"] { padding: 4px 6px; font: inherit; color: inherit;
+  background: var(--comfy-input-bg, #14161a); border: 1px solid var(--h3c-border-control, #6b768c); border-radius: 4px; }
 .h3cx-field textarea { width: 100%; min-height: 72px; resize: vertical; }
 .h3cx-field input[type="number"] { width: 120px; }
 .h3cx-template { display: flex; flex-direction: column; gap: 4px; }
@@ -633,16 +585,29 @@ const CSS = `
   background:#1d2027; color:var(--input-text,#ddd); border:1px solid #535b6c; border-radius:8px; font:14px/1.45 system-ui,sans-serif; }
 .h3cx-shortcuts::backdrop { background:#0009; }
 .h3cx-shortcuts-head { display:flex; justify-content:space-between; align-items:center; gap:12px; margin-bottom:4px; }
+.h3cx-shortcuts-mode { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px 12px;
+  margin:10px 0 8px; padding:10px 12px; border:1px solid #2e3440; border-radius:6px; background:#161920; }
+.h3cx-shortcuts-mode-label { font-size:12px; font-weight:700; letter-spacing:.03em; text-transform:uppercase; color:#9fb3d4; }
+.h3cx-shortcuts-mode-group { display:inline-flex; flex-wrap:wrap; gap:6px; }
+.h3cx-studio .h3cx-shortcuts-mode-group .h3ct-button.h3cx-shortcuts-mode-btn { min-height:30px; padding:4px 10px;
+  border:1px solid #495264; border-radius:5px; background:#252a34; color:#d3d8e2; font:600 12px/1.2 system-ui,sans-serif; cursor:pointer; }
+.h3cx-studio .h3cx-shortcuts-mode-group .h3ct-button.h3cx-shortcuts-mode-btn:hover:not(:disabled) { border-color:#729cdd; color:#eef2f8; }
+.h3cx-studio .h3cx-shortcuts-mode-group .h3ct-button.h3cx-shortcuts-mode-btn[aria-checked="true"],
+.h3cx-studio .h3cx-shortcuts-mode-group .h3ct-button.h3cx-shortcuts-mode-btn[aria-checked="true"]:hover:not(:disabled) {
+  background:#293e60; border-color:#729cdd; color:#eef2f8; }
 .h3cx-shortcuts-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(320px,1fr)); gap:18px 26px; margin-top:14px; }
 .h3cx-shortcuts-section { min-width:0; }
 .h3cx-shortcuts-cat { margin:0 0 8px; padding-bottom:5px; border-bottom:1px solid #2e3440; font-size:12px; font-weight:700;
   letter-spacing:.04em; text-transform:uppercase; color:#9fb3d4; }
 .h3cx-shortcuts-list { margin:0; padding:0; display:flex; flex-direction:column; gap:8px; }
 .h3cx-shortcuts-row { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:4px 12px; }
+.h3cx-shortcuts-row.is-disabled .h3cx-shortcuts-desc { color:#9aa3b2; }
 .h3cx-shortcuts-keys { display:inline-flex; flex-wrap:wrap; align-items:center; gap:4px; flex:0 1 auto; margin:0; }
 .h3cx-shortcuts-keys kbd { display:inline-flex; align-items:center; justify-content:center; min-width:22px; padding:2px 6px;
   border:1px solid #535b6c; border-bottom-width:2px; border-radius:4px; background:#2a2f3a; color:#eef2f8;
   font:600 12px/1.2 ui-monospace,SFMono-Regular,Menlo,monospace; white-space:nowrap; }
+.h3cx-shortcuts-off { display:inline-flex; align-items:center; padding:2px 7px; border:1px dashed #5d677a; border-radius:4px;
+  color:#9aa3b2; font-size:11px; font-weight:600; letter-spacing:.02em; }
 .h3cx-shortcuts-sep, .h3cx-shortcuts-or { font-size:11px; color:#8f98a8; }
 .h3cx-shortcuts-desc { margin:0; flex:1 1 150px; min-width:0; text-align:right; color:#d3d8e2; font-size:13px; overflow-wrap:break-word; }
 .h3cx-mobile-nav, .h3cx-mobile-more { display:none; }
@@ -796,7 +761,6 @@ const CSS = `
 .h3cx-sync-notice-text { flex:1 1 auto; min-width:0; }
 .h3cx-sync-notice-dismiss { margin-left:auto; min-width:var(--h3c-target-min, 24px); min-height:var(--h3c-target-min, 24px); padding:2px 6px; }
 .h3cx-autosave-row, .h3cx-ai-check { display:inline-flex; align-items:center; gap:6px; font-size:12px; color:#c9d1dd; cursor:pointer; }
-.h3cx-ai-check input[type="checkbox"] { margin:0; }
 .h3cx-key-meta { display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
 .h3cx-ai-options { display:flex; align-items:flex-end; gap:10px 16px; flex-wrap:wrap; }
 .h3cx-ai-options > .h3cx-ai-check { min-height:30px; }
@@ -1035,6 +999,7 @@ export class Studio {
     this.playbackRate = 1;
     this._reverseTimer = null;
     this.layout = this.loadLayout();
+    this.shortcutPrefs = loadShortcutPrefs();
     this.build();
     this.mobileMedia.addEventListener('change', () => this.layoutChanged());
     this.narrowMedia.addEventListener('change', () => this.layoutChanged());
@@ -1060,7 +1025,9 @@ export class Studio {
       inertSiblingsOf: () => this.root,
       initialFocus: () => this.root,
     });
-    rememberDisclosures(root);
+    let disclosureStorage = null;
+    try { disclosureStorage = typeof localStorage !== 'undefined' ? localStorage : null; } catch { disclosureStorage = null; }
+    rememberDisclosures(root, disclosureStorage);
     root.addEventListener('keydown', (event) => this.key(event));
     // A button that its own click replaces, such as a take's Use, takes the focus with it to the page, where neither the
     // Studio nor ComfyUI hears keys, so while the Studio is open the page's keys come to it.
@@ -1296,7 +1263,8 @@ export class Studio {
       const download = this.host?.editor.regions().download;
       if (!this.downloadVideo.disabled) download?.click();
     }, 'h3cx-download-video');
-    this.shortcutsButton = button('Keyboard shortcuts', 'Keyboard shortcuts (?)', () => this.toggleShortcutsDialog(), 'h3cx-shortcuts-button');
+    const shortcutsLabel = shortcutsButtonLabel(this.shortcutMode());
+    this.shortcutsButton = button('Keyboard shortcuts', shortcutsLabel, () => this.toggleShortcutsDialog(), 'h3cx-shortcuts-button');
     this.shortcutsButton.setAttribute('aria-haspopup', 'dialog');
     this.referencesVisible = innerWidth >= 900;
     this.libraryToggle = button('References', 'Show or hide References sidebar', () => this.setReferencesVisible(!this.referencesVisible), 'h3cx-library-toggle');
@@ -1314,7 +1282,7 @@ export class Studio {
     this.paneToggles = el('div', 'h3cx-pane-toggles');
     this.paneToggles.setAttribute('role', 'group');
     this.paneToggles.setAttribute('aria-label', 'Panels');
-    for(const [control,name,label] of [[close,'close','Close the Studio'],[this.undoButton,'undo','Undo'],[this.redoButton,'redo','Redo'],[this.historyButton,'history','History'],[this.newProjectButton,'new','New project'],[this.projectButton,'settings','Project settings'],[this.downloadVideo,'download','Download video'],[this.shortcutsButton,'help','Keyboard shortcuts (?)'],[this.libraryToggle,'panelLeft','Toggle references sidebar'],[this.timelineToggle,'panelBottom','Toggle timeline dock'],[this.inspectorToggle,'panelRight','Toggle inspector sidebar']])decorateIcon(control,name,label);
+    for(const [control,name,label] of [[close,'close','Close the Studio'],[this.undoButton,'undo','Undo'],[this.redoButton,'redo','Redo'],[this.historyButton,'history','History'],[this.newProjectButton,'new','New project'],[this.projectButton,'settings','Project settings'],[this.downloadVideo,'download','Download video'],[this.shortcutsButton,'help',shortcutsLabel],[this.libraryToggle,'panelLeft','Toggle references sidebar'],[this.timelineToggle,'panelBottom','Toggle timeline dock'],[this.inspectorToggle,'panelRight','Toggle inspector sidebar']])decorateIcon(control,name,label);
     this.projectActions.append(this.undoButton, this.redoButton, this.historyButton,
       this.newProjectButton, this.projectButton, this.downloadVideo, this.shortcutsButton);
     this.paneToggles.append(this.libraryToggle, this.timelineToggle, this.inspectorToggle);
@@ -1773,8 +1741,26 @@ export class Studio {
     this.starterCastBtn.hidden = true;
     starterActions.append(this.starterClipBtn, this.starterSecondClipBtn, this.starterStoryBtn, this.starterCastBtn);
     this.starterCta.append(starterText, starterActions);
+    this.starterTemplatesRow = el('div', 'h3cx-starter-templates');
+    this.starterTemplatesRow.hidden = true;
+    const starterTemplatesHead = el('span', 'h3cx-starter-templates-head', 'Starter templates');
+    const starterTemplatesGrid = el('div', 'h3cx-starter-templates-grid');
+    this.starterTemplateCards = [];
+    for (const tpl of listStarterTemplates()) {
+      const card = el('button', 'h3cx-starter-template-card');
+      card.type = 'button';
+      card.dataset.starterTemplate = tpl.id;
+      card.title = `Start from ${tpl.shortLabel}: ${tpl.description}`;
+      const titleEl = el('span', 'h3cx-starter-template-title', tpl.shortLabel);
+      const descEl = el('span', 'h3cx-starter-template-desc', tpl.description);
+      card.append(titleEl, descEl);
+      card.addEventListener('click', () => this.applyStarterTemplate(tpl.id));
+      this.starterTemplateCards.push(card);
+      starterTemplatesGrid.append(card);
+    }
+    this.starterTemplatesRow.append(starterTemplatesHead, starterTemplatesGrid);
     this.player = player;
-    player.append(views, this.continuousExportBar, stage, this.starterCta, this.hint, this.pinNote, this.soundtrackNote);
+    player.append(views, this.continuousExportBar, stage, this.starterCta, this.starterTemplatesRow, this.hint, this.pinNote, this.soundtrackNote);
 
     this.library = el('aside', 'h3cx-library');
     this.library.id = 'h3cx-references';
@@ -1873,9 +1859,21 @@ export class Studio {
     this.emptyInspectorStoryBtn = button('Write full story with AI', 'Open the AI Story workspace to generate clips, Cast, and prompts', () => this.openFocus('story'));
     this.emptyInspectorStoryBtn.hidden = true;
     emptyInspectorActions.append(this.emptyInspectorClipBtn, this.emptyInspectorStoryBtn);
+    const emptyInspectorTemplates = el('div', 'h3cx-empty-inspector-templates');
+    const emptyInspectorTemplatesLabel = el('span', 'h3cx-empty-inspector-templates-label', 'Or start from a starter template:');
+    const emptyInspectorTemplatesList = el('div', 'h3cx-empty-inspector-templates-list');
+    this.emptyInspectorTemplateBtns = [];
+    for (const tpl of listStarterTemplates()) {
+      const tplBtn = button(tpl.shortLabel, `Start from ${tpl.shortLabel}: ${tpl.description}`, () => this.applyStarterTemplate(tpl.id));
+      tplBtn.dataset.starterTemplate = tpl.id;
+      this.emptyInspectorTemplateBtns.push(tplBtn);
+      emptyInspectorTemplatesList.append(tplBtn);
+    }
+    emptyInspectorTemplates.append(emptyInspectorTemplatesLabel, emptyInspectorTemplatesList);
     this.emptyInspector.append(
       el('span', null, 'Start with Clip 1 or drop a video file onto the Timeline lane.'),
       emptyInspectorActions,
+      emptyInspectorTemplates,
     );
     this.clipSizeMatchEl = el('div', 'h3cx-size-match-notice');
     this.clipSizeMatchEl.hidden = true;
@@ -2414,11 +2412,34 @@ export class Studio {
     populateFolderOptions(seedFolders, defaultFolder, initialFolder, {preserveMissing: true});
     folderField.append(folderLabel, folderSelect, newFolderInput);
 
+    const starterField = el('div', 'h3cx-field');
+    const starterSelectId = 'h3cx-new-project-starter';
+    const starterLabel = el('label', 'h3cx-label', 'Starter template');
+    starterLabel.setAttribute('for', starterSelectId);
+    const starterSelect = el('select', 'h3cx-new-project-starter');
+    starterSelect.id = starterSelectId;
+    starterSelect.setAttribute('aria-label', 'Starter sequence template');
+    const blankOpt = el('option', null, 'Blank project (0 clips)');
+    blankOpt.value = '';
+    starterSelect.append(blankOpt);
+    for (const tpl of listStarterTemplates()) {
+      const opt = el('option', null, tpl.shortLabel);
+      opt.value = tpl.id;
+      starterSelect.append(opt);
+    }
+    const starterHint = el('p', 'h3cx-template-desc-hint', 'Start with an empty timeline, or pick an offline multi-clip starter sequence.');
+    starterSelect.addEventListener('change', () => {
+      const chosen = getStarterTemplate(starterSelect.value);
+      setText(starterHint, chosen ? chosen.description : 'Start with an empty timeline, or pick an offline multi-clip starter sequence.');
+    });
+    starterField.append(starterLabel, starterSelect, starterHint);
+
     dialog.append(Object.assign(el('h2', 'h3cx-title', 'New project'), {id:'h3cx-new-project-title'}),
-      el('p', null, "Start a new blank project in this workflow. Timeline clips, Cast, generated Story results and selected references are cleared. Uploaded pictures, RefMods, connected images and audio stay available. Generated files are kept."),
+      el('p', null, "Start a new project in this workflow. Timeline clips, Cast, generated Story results and selected references are cleared. Uploaded pictures, RefMods, connected images and audio stay available. Generated files are kept."),
       el('p', null, 'Unapplied form drafts for the old Timeline are cleared.'),
       titleField,
-      folderField);
+      folderField,
+      starterField);
     const message = el('p', 'h3cx-note');
     message.setAttribute('aria-live', 'polite');
     const cancel = button('Cancel', 'Keep this project open', () => dialog.close());
@@ -2446,6 +2467,7 @@ export class Studio {
           title: titleInput.value.trim(),
           folder: chosenFolder,
           ...(isCreatingFolder ? {createFolder: true} : {}),
+          ...(starterSelect.value ? {starterTemplateId: starterSelect.value} : {}),
         });
         dialog.close();
       } catch (error) {
@@ -3609,6 +3631,66 @@ export class Studio {
     this.root.append(dialog);
   }
 
+  shortcutMode() {
+    return normalizeShortcutMode(this.shortcutPrefs?.mode);
+  }
+
+  setShortcutMode(mode, { announce = true } = {}) {
+    const prev = this.shortcutMode();
+    const next = normalizeShortcutMode(mode);
+    this.shortcutPrefs = saveShortcutPrefs({ mode: next });
+    this._shortcutsModeRadio?.sync?.(next);
+    this._renderShortcutsDialogContent();
+    if (this.shortcutsButton) {
+      setIconLabel(this.shortcutsButton, shortcutsButtonLabel(next));
+    }
+    if (announce && next !== prev) {
+      this.announcer?.announce?.(shortcutModeAnnouncement(next));
+    }
+    return next;
+  }
+
+  _renderShortcutsDialogContent() {
+    const mode = this.shortcutMode();
+    if (this._shortcutsNote) {
+      setText(this._shortcutsNote, shortcutsDialogNote(mode));
+    }
+    const grid = this._shortcutsGrid;
+    if (!grid) return;
+    const appendKeySeq = (container, seq) => {
+      seq.forEach((keyLabel, index) => {
+        if (index > 0) container.append(el('span', 'h3cx-shortcuts-sep', '+'));
+        container.append(el('kbd', null, keyLabel));
+      });
+    };
+    const sections = [];
+    for (const group of STUDIO_SHORTCUTS) {
+      const section = el('section', 'h3cx-shortcuts-section');
+      section.append(el('h3', 'h3cx-shortcuts-cat', group.category));
+      const list = el('dl', 'h3cx-shortcuts-list');
+      for (const item of group.items) {
+        const formatted = formatShortcutItemKeys(item, mode);
+        const row = el('div', formatted.disabled ? 'h3cx-shortcuts-row is-disabled' : 'h3cx-shortcuts-row');
+        const dt = el('dt', 'h3cx-shortcuts-keys');
+        if (formatted.disabled) {
+          dt.append(el('span', 'h3cx-shortcuts-off', 'Off'));
+        } else {
+          appendKeySeq(dt, formatted.keys);
+          if (formatted.altKeys?.length) {
+            dt.append(el('span', 'h3cx-shortcuts-or', '/'));
+            appendKeySeq(dt, formatted.altKeys);
+          }
+        }
+        const dd = el('dd', 'h3cx-shortcuts-desc', item.description);
+        row.append(dt, dd);
+        list.append(row);
+      }
+      section.append(list);
+      sections.push(section);
+    }
+    grid.replaceChildren(...sections);
+  }
+
   buildShortcutsDialog() {
     const dialog = this.shortcutsDialog = el('dialog', 'h3cx-shortcuts');
     dialog.setAttribute('aria-labelledby', 'h3cx-shortcuts-title');
@@ -3618,42 +3700,38 @@ export class Studio {
     const closeBtn = this._shortcutsCloseBtn = button('Close', 'Close keyboard shortcuts', () => this.closeShortcutsDialog());
     head.append(title, closeBtn);
 
-    const note = el('p', 'h3cx-note', 'Shortcuts are active outside text inputs and modal dialogs. Press ? or Esc to close.');
-    const grid = el('div', 'h3cx-shortcuts-grid');
-    const appendKeySeq = (container, seq) => {
-      seq.forEach((keyLabel, index) => {
-        if (index > 0) container.append(el('span', 'h3cx-shortcuts-sep', '+'));
-        container.append(el('kbd', null, keyLabel));
-      });
-    };
-    for (const group of STUDIO_SHORTCUTS) {
-      const section = el('section', 'h3cx-shortcuts-section');
-      section.append(el('h3', 'h3cx-shortcuts-cat', group.category));
-      const list = el('dl', 'h3cx-shortcuts-list');
-      for (const item of group.items) {
-        const row = el('div', 'h3cx-shortcuts-row');
-        const dt = el('dt', 'h3cx-shortcuts-keys');
-        appendKeySeq(dt, item.keys);
-        if (item.altKeys?.length) {
-          dt.append(el('span', 'h3cx-shortcuts-or', '/'));
-          appendKeySeq(dt, item.altKeys);
-        }
-        const dd = el('dd', 'h3cx-shortcuts-desc', item.description);
-        row.append(dt, dd);
-        list.append(row);
-      }
-      section.append(list);
-      grid.append(section);
+    const modeBar = el('div', 'h3cx-shortcuts-mode');
+    const modeLabel = el('span', 'h3cx-shortcuts-mode-label', 'Character shortcuts');
+    modeLabel.id = 'h3cx-shortcuts-mode-label';
+    const modeGroup = this._shortcutsModeGroup = el('div', 'h3cx-shortcuts-mode-group');
+    const modeButtons = [];
+    for (const option of SHORTCUT_MODE_OPTIONS) {
+      const modeBtn = button(option.label, option.description, () => this.setShortcutMode(option.id), 'h3cx-shortcuts-mode-btn');
+      modeBtn.dataset.shortcutMode = option.id;
+      modeGroup.append(modeBtn);
+      modeButtons.push({ key: option.id, radio: modeBtn });
     }
+    this._shortcutsModeRadio = wireRadioGroup({
+      container: modeGroup,
+      items: modeButtons,
+      activeKey: this.shortcutMode(),
+      onSelect: (nextMode) => this.setShortcutMode(nextMode),
+    });
+    modeGroup.setAttribute('aria-labelledby', modeLabel.id);
+    modeBar.append(modeLabel, modeGroup);
 
-    dialog.append(head, note, grid);
+    const note = this._shortcutsNote = el('p', 'h3cx-note', shortcutsDialogNote(this.shortcutMode()));
+    const grid = this._shortcutsGrid = el('div', 'h3cx-shortcuts-grid');
+    this._renderShortcutsDialogContent();
+
+    dialog.append(head, modeBar, note, grid);
     dialog.addEventListener?.('cancel', (event) => {
       event.preventDefault?.();
       this.closeShortcutsDialog();
     });
     dialog.addEventListener?.('keydown', (event) => {
       event.stopPropagation?.();
-      if (event.key === 'Escape' || (event.key === '?' && !event.ctrlKey && !event.metaKey && !event.altKey && !event.repeat)) {
+      if (event.key === 'Escape' || matchesCharacterShortcut(event, 'help', this.shortcutMode())) {
         event.preventDefault?.();
         this.closeShortcutsDialog();
       }
@@ -3678,6 +3756,8 @@ export class Studio {
   openShortcutsDialog() {
     const dialog = this.shortcutsDialog;
     if (!dialog || dialog.open) return;
+    this._shortcutsModeRadio?.sync?.(this.shortcutMode());
+    this._renderShortcutsDialogContent();
     const previousFocus = typeof document !== 'undefined' ? document.activeElement ?? null : null;
     if (typeof dialog.showModal === 'function') dialog.showModal();
     else dialog.open = true;
@@ -4466,6 +4546,12 @@ export class Studio {
       fcpxml: {id: 'fcpxml', label: 'Final Cut Pro XML (FCPXML 1.11)', extension: '.fcpxml', mime_type: 'application/xml', version: '1.11', available: true},
       edl: {id: 'edl', label: 'CMX 3600 EDL', extension: '.edl', mime_type: 'text/plain', version: 'CMX 3600', available: true},
     };
+    const defaultLoudnessPresets = {
+      off: {id: 'off', label: 'Off (no normalization)', target_lufs: null},
+      streaming_14: {id: 'streaming_14', label: 'Streaming / YouTube (-14 LUFS)', target_lufs: -14},
+      podcast_16: {id: 'podcast_16', label: 'Podcast / Mobile (-16 LUFS)', target_lufs: -16},
+      broadcast_24: {id: 'broadcast_24', label: 'Broadcast EBU R128 (-24 LUFS)', target_lufs: -24},
+    };
     const defaultSubtitleFormats = {
       srt: {id: 'srt', label: 'SubRip (.srt)', extension: '.srt', mime_type: 'application/x-subrip', available: true},
       vtt: {id: 'vtt', label: 'WebVTT (.vtt)', extension: '.vtt', mime_type: 'text/vtt', available: true},
@@ -4489,6 +4575,8 @@ export class Studio {
     const codecs = Object.keys(parsedCodecs).length ? parsedCodecs : defaultCodecs;
     const parsedInterchangeFormats = normalizeById(caps?.interchange_formats);
     const interchangeFormats = Object.keys(parsedInterchangeFormats).length ? parsedInterchangeFormats : defaultInterchangeFormats;
+    const parsedLoudnessPresets = normalizeById(caps?.loudness_presets);
+    const loudnessPresets = Object.keys(parsedLoudnessPresets).length ? parsedLoudnessPresets : defaultLoudnessPresets;
     const parsedSubtitleFormats = normalizeById(caps?.subtitle_formats);
     const subtitleFormats = Object.keys(parsedSubtitleFormats).length ? parsedSubtitleFormats : defaultSubtitleFormats;
     const resolveCodecKey = raw => {
@@ -4612,6 +4700,17 @@ export class Studio {
     stemFormatSelect.setAttribute('data-export-field', 'stem_format');
     addOptions(stemFormatSelect, [['wav', '24-bit WAV (.wav)'], ['flac', 'FLAC (.flac)']]);
 
+    const loudnessSelect = el('select');
+    loudnessSelect.setAttribute('data-export-field', 'loudness_preset');
+    addOptions(loudnessSelect, Object.entries(loudnessPresets).map(([key, item]) => [
+      key,
+      item.label || key,
+      false,
+    ]));
+    loudnessSelect.value = Object.prototype.hasOwnProperty.call(loudnessPresets, 'off')
+      ? 'off'
+      : (Object.keys(loudnessPresets)[0] || 'off');
+
     const syncCrfState = () => {
       const key = resolveCodecKey(codecSelect.value);
       const c = key ? codecs[key] : null;
@@ -4655,8 +4754,14 @@ export class Studio {
       makeField('Stem format', stemFormatSelect),
       makeField('Generated gain (dB)', genGainInput),
       makeField('Soundtrack gain (dB)', stGainInput),
+      makeField('Loudness normalization', loudnessSelect, 'h3cx-export-field-wide'),
     );
-    audioSection.append(audioGrid, stemsRow);
+    const loudnessScopeNote = el(
+      'p',
+      'h3cx-note',
+      'Loudness normalization (ITU-R BS.1770-4, -1.0 dBTP 4x true-peak ceiling) applies to the combined mix stem; individual generated and soundtrack stems remain un-normalized for DAW mixing.',
+    );
+    audioSection.append(audioGrid, stemsRow, loudnessScopeNote);
 
     const interchangeFormatSelect = el('select');
     interchangeFormatSelect.setAttribute('data-export-field', 'format');
@@ -4778,6 +4883,33 @@ export class Studio {
       statusLine.classList.toggle('is-error', Boolean(error));
     };
 
+    const renderLoudnessSummary = (loudness) => {
+      if (!loudness || typeof loudness !== 'object') return;
+      const note = el('p', 'h3cx-note h3cx-export-loudness');
+      if (loudness.applied && Number.isFinite(Number(loudness.output_lufs))) {
+        const outStr = `${Number(loudness.output_lufs).toFixed(1)} LUFS`;
+        const inStr = Number.isFinite(Number(loudness.input_lufs))
+          ? `${Number(loudness.input_lufs).toFixed(1)} LUFS`
+          : 'n/a';
+        const gainVal = Number(loudness.gain_db);
+        const gainStr = Number.isFinite(gainVal)
+          ? `${gainVal >= 0 ? '+' : ''}${gainVal.toFixed(1)} dB`
+          : '0.0 dB';
+        const peakPart = Number.isFinite(Number(loudness.peak_dbfs))
+          ? `, peak ${Number(loudness.peak_dbfs).toFixed(1)} dBFS`
+          : '';
+        note.textContent = `Loudness: ${outStr} (input ${inStr}, ${gainStr}${peakPart})`;
+      } else if (loudness.applied === false) {
+        const tgt = Number.isFinite(Number(loudness.target_lufs))
+          ? `${Number(loudness.target_lufs).toFixed(1)} LUFS`
+          : 'target';
+        note.textContent = `Loudness: ${tgt} skipped (silent / below -70 LUFS gate, 0.0 dB)`;
+      } else {
+        return;
+      }
+      resultsBox.append(note);
+    };
+
     const renderDeliveryResults = (dv) => {
       resultsBox.textContent = '';
       if (dv?.file) {
@@ -4797,6 +4929,7 @@ export class Studio {
           if (subLink) resultsBox.append(subLink);
         }
       }
+      renderLoudnessSummary(dv?.loudness);
     };
 
     const resolveSubtitleCueCounts = (status) => {
@@ -4833,6 +4966,7 @@ export class Studio {
         audio_routing: routingSelect.value,
         generated_gain_db: Number(genGainInput.value) || 0,
         soundtrack_gain_db: Number(stGainInput.value) || 0,
+        loudness_preset: loudnessSelect.value || 'off',
         export_stems: Boolean(stemsCheckbox.checked),
         stem_format: stemFormatSelect.value,
       };
@@ -4869,7 +5003,8 @@ export class Studio {
       if (!dv) return '';
       const stems = (dv.stems || []).map((s) => `${s?.role ?? ''}:${s?.file ?? ''}`).join(',');
       const subs = (dv.subtitles || []).map((s) => `${s?.format ?? ''}:${s?.file ?? s?.filename ?? ''}`).join(',');
-      return `${Boolean(dv.building)}|${dv.error || ''}|${dv.file?.filename || ''}|${stems}|${subs}`;
+      const lufs = dv.loudness?.output_lufs ?? '';
+      return `${Boolean(dv.building)}|${dv.error || ''}|${dv.file?.filename || ''}|${stems}|${subs}|${lufs}`;
     };
 
     let exportVideoBtn;
@@ -5059,6 +5194,7 @@ export class Studio {
           audio_routing: routingSelect.value,
           generated_gain_db: Number(genGainInput.value) || 0,
           soundtrack_gain_db: Number(stGainInput.value) || 0,
+          loudness_preset: loudnessSelect.value || 'off',
         });
         if (!res || res.ok === false) {
           setStatusText(formatUserError(res?.error, 'Audio stem export failed.'), {error: true});
@@ -5074,6 +5210,7 @@ export class Studio {
             if (a) resultsBox.append(a);
           }
         }
+        renderLoudnessSummary(res?.loudness);
       } catch (error) {
         setStatusText(formatUserError(error, 'Audio stem export failed.'), {error: true});
       } finally {
@@ -6911,9 +7048,12 @@ export class Studio {
   // Keys: Esc leaves a field first, then a mention card, then the Studio. Plain keys stay inside the Studio,
   // so ComfyUI's canvas shortcuts (Delete, Backspace and the rest) do not act on the graph behind it.
   key(event) {
+    const shortcutMode = typeof this.shortcutMode === 'function'
+      ? this.shortcutMode()
+      : normalizeShortcutMode(this.shortcutPrefs?.mode);
     if (this.shortcutsDialog?.open) {
       event.stopPropagation();
-      if (event.key === 'Escape' || (event.key === '?' && !event.ctrlKey && !event.metaKey && !event.altKey && !event.repeat)) {
+      if (event.key === 'Escape' || matchesCharacterShortcut(event, 'help', shortcutMode)) {
         event.preventDefault();
         this.closeShortcutsDialog();
       }
@@ -6949,7 +7089,14 @@ export class Studio {
       return;
     }
     const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
-    const editable = isEditableTarget(event.target) || isEditableTarget(activeEl);
+    const targetEditable = isEditableTarget(event.target);
+    const activeEditable = isEditableTarget(activeEl);
+    const targetIsScrubber = isPlaybackScrubber(event.target);
+    const activeIsScrubber = isPlaybackScrubber(activeEl);
+    const editable = targetEditable || activeEditable;
+    const onPlaybackScrubber = (targetIsScrubber || activeIsScrubber)
+      && (!targetEditable || targetIsScrubber)
+      && (!activeEditable || activeIsScrubber);
     const inModal = Boolean(this.shortcutsDialog?.open || this.historyDialog?.open || this.projectErrorDialog?.open || this.exportDialog?.open || this.exportConfirmDialog?.open || this.host?.editor?.stillBatch?.dialog?.open || this.host?.editor?.markerPopover || openPasteDialog || nestedDialogEl);
     const lower = String(event.key ?? '').toLowerCase();
     if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && lower === 'k') {
@@ -7011,22 +7158,43 @@ export class Studio {
       }
     }
 
+    if ((!editable || onPlaybackScrubber) && !inModal && !event.defaultPrevented && !event.isComposing && !this.focusPage) {
+      if (!event.ctrlKey && !event.metaKey && !event.altKey
+        && (event.key === ' ' || event.code === 'Space') && !event.shiftKey && !event.repeat
+        && !shouldNativeSpacePassThrough(event.target) && !shouldNativeSpacePassThrough(activeEl)) {
+        event.preventDefault();
+        event.stopPropagation();
+        this.togglePlayback();
+        return;
+      }
+      if (matchesCharacterShortcut(event, 'shuttleBack', shortcutMode)) {
+        event.preventDefault();
+        event.stopPropagation();
+        this.shuttle(-1);
+        return;
+      }
+      if (matchesCharacterShortcut(event, 'shuttleStop', shortcutMode)) {
+        event.preventDefault();
+        event.stopPropagation();
+        this.shuttle(0);
+        return;
+      }
+      if (matchesCharacterShortcut(event, 'shuttleForward', shortcutMode)) {
+        event.preventDefault();
+        event.stopPropagation();
+        this.shuttle(1);
+        return;
+      }
+    }
+
     if (!editable && !inModal && !event.defaultPrevented && !event.isComposing) {
-      if (event.key === '?' && !event.ctrlKey && !event.metaKey && !event.altKey && !event.repeat) {
+      if (matchesCharacterShortcut(event, 'help', shortcutMode)) {
         event.preventDefault();
         event.stopPropagation();
         this.toggleShortcutsDialog();
         return;
       }
       if (!this.focusPage) {
-        if (!event.ctrlKey && !event.metaKey && !event.altKey
-          && (event.key === ' ' || event.code === 'Space') && !event.shiftKey && !event.repeat
-          && !shouldNativeSpacePassThrough(event.target) && !shouldNativeSpacePassThrough(activeEl)) {
-          event.preventDefault();
-          event.stopPropagation();
-          this.togglePlayback();
-          return;
-        }
         // Alt+X (or macOS Option+X / KeyX) clears active [In, Out] range
         if (event.altKey && !event.ctrlKey && !event.metaKey && (lower === 'x' || event.code === 'KeyX')) {
           event.preventDefault();
@@ -7036,72 +7204,54 @@ export class Studio {
           this.syncTransport?.();
           return;
         }
+        if (matchesCharacterShortcut(event, 'markIn', shortcutMode)) {
+          event.preventDefault();
+          event.stopPropagation();
+          this.host?.editor?.setRangeIn?.(this.currentPlayheadFrame());
+          this.syncRangeLoopPlayback?.();
+          this.syncTransport?.();
+          return;
+        }
+        if (matchesCharacterShortcut(event, 'markOut', shortcutMode)) {
+          event.preventDefault();
+          event.stopPropagation();
+          this.host?.editor?.setRangeOut?.(this.currentPlayheadFrame());
+          this.syncRangeLoopPlayback?.();
+          this.syncTransport?.();
+          return;
+        }
+        if (matchesCharacterShortcut(event, 'split', shortcutMode)) {
+          event.preventDefault();
+          event.stopPropagation();
+          this.splitAtPlayhead();
+          return;
+        }
+        if (matchesCharacterShortcut(event, 'marker', shortcutMode)) {
+          event.preventDefault();
+          event.stopPropagation();
+          this.addOrEditMarkerAtPlayhead();
+          return;
+        }
+        if (matchesCharacterShortcut(event, 'prevMarker', shortcutMode)) {
+          event.preventDefault();
+          event.stopPropagation();
+          this.jumpToMarker(-1);
+          return;
+        }
         // Alt+M (or macOS Option+M / KeyM) jumps to next marker
         if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey
-          && (lower === 'm' || event.code === 'KeyM') && !event.repeat) {
+          && (lower === 'm' || (event.code === 'KeyM' && !/^[\x21-\x7e]$/.test(lower))) && !event.repeat) {
           event.preventDefault();
           event.stopPropagation();
           this.jumpToMarker(1);
           return;
         }
         if (!event.ctrlKey && !event.metaKey && !event.altKey) {
-          if (lower === 'j' && !event.repeat) {
-            event.preventDefault();
-            event.stopPropagation();
-            this.shuttle(-1);
-            return;
-          }
-          if (lower === 'k' && !event.repeat) {
-            event.preventDefault();
-            event.stopPropagation();
-            this.shuttle(0);
-            return;
-          }
-          if (lower === 'l' && !event.repeat) {
-            event.preventDefault();
-            event.stopPropagation();
-            this.shuttle(1);
-            return;
-          }
           if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
             event.preventDefault();
             event.stopPropagation();
             const dir = event.key === 'ArrowRight' ? 1 : -1;
             this.stepFrames(dir * (event.shiftKey ? 17 : 1));
-            return;
-          }
-          if (lower === 'i' && !event.shiftKey && !event.repeat) {
-            event.preventDefault();
-            event.stopPropagation();
-            this.host?.editor?.setRangeIn?.(this.currentPlayheadFrame());
-            this.syncRangeLoopPlayback?.();
-            this.syncTransport?.();
-            return;
-          }
-          if (lower === 'o' && !event.shiftKey && !event.repeat) {
-            event.preventDefault();
-            event.stopPropagation();
-            this.host?.editor?.setRangeOut?.(this.currentPlayheadFrame());
-            this.syncRangeLoopPlayback?.();
-            this.syncTransport?.();
-            return;
-          }
-          if (lower === 's' && !event.shiftKey && !event.repeat) {
-            event.preventDefault();
-            event.stopPropagation();
-            this.splitAtPlayhead();
-            return;
-          }
-          if (lower === 'm' && !event.shiftKey && !event.repeat) {
-            event.preventDefault();
-            event.stopPropagation();
-            this.addOrEditMarkerAtPlayhead();
-            return;
-          }
-          if ((lower === 'm' || event.code === 'KeyM') && event.shiftKey && !event.repeat) {
-            event.preventDefault();
-            event.stopPropagation();
-            this.jumpToMarker(-1);
             return;
           }
           if ((event.key === 'Delete' || event.key === 'Backspace') && !event.repeat) {
@@ -7658,6 +7808,9 @@ export class Studio {
       hasClip: Boolean(editor?.state?.boxes?.length),
       readOnly: Boolean(editor?.readOnly?.length),
     });
+    if (!playing) {
+      this.transport.updateAudioLevel?.(null);
+    }
   }
 
   // Player
@@ -8175,6 +8328,7 @@ export class Studio {
       const showStarter = !watch?.running && !takeUrl && !fullUrl && !hasSequence
         && isStarterBlankTimeline(editor?.state, (item) => editor?.statusOf?.(item));
       this.starterCta.hidden = !showStarter;
+      if (this.starterTemplatesRow) this.starterTemplatesRow.hidden = !showStarter;
     }
     this.syncStarterCta();
     this.syncTransport?.();
@@ -8262,10 +8416,68 @@ export class Studio {
   syncStarterCta() {
     const aiReady = this._hasStarterAi();
     const hasCast = this._hasStarterCastContext();
+    const readOnly = Boolean(this.host?.editor?.readOnly?.length);
     if (this.starterStoryBtn) this.starterStoryBtn.hidden = !aiReady;
     if (this.starterCastBtn) this.starterCastBtn.hidden = !hasCast;
     if (this.emptyInspectorStoryBtn) this.emptyInspectorStoryBtn.hidden = !aiReady;
+    for (const card of this.starterTemplateCards ?? []) card.disabled = readOnly;
+    for (const btn of this.emptyInspectorTemplateBtns ?? []) btn.disabled = readOnly;
     this.syncSocketSetupBanners();
+  }
+
+  applyStarterTemplate(templateId) {
+    const editor = this.host?.editor;
+    if (!editor || editor.readOnly?.length) return false;
+    if (editor.promptDraftsReady?.() === false) return false;
+    const template = getStarterTemplate(templateId);
+    if (!template) return false;
+    const context = this.host?.context?.() ?? 0;
+    this.host?.undoStep?.();
+    const reuseBlankFirst = editor.state.boxes.length === 1
+      && isStarterBlankTimeline(editor.state, (item) => editor?.statusOf?.(item));
+    const firstIndex = reuseBlankFirst ? 0 : editor.state.boxes.length;
+    const affectedTracks = new Set();
+    for (let i = 0; i < template.clips.length; i++) {
+      const clipDef = template.clips[i];
+      const isCut = i > 0 && Boolean(clipDef.cut);
+      let box;
+      let boxIdx;
+      if (i === 0 && reuseBlankFirst) {
+        boxIdx = 0;
+        box = editor.state.boxes[0];
+        box.cut = false;
+        box.frames = snapFrames(clipDef.frames, true, context);
+      } else {
+        boxIdx = addBox(editor.state, context, clipDef.frames);
+        box = editor.state.boxes[boxIdx];
+        if (isCut) box.cut = true;
+        box.frames = snapFrames(clipDef.frames, boxIdx === 0 || Boolean(box.cut), context);
+      }
+      if (box.track) affectedTracks.add(box.track);
+      const {prompt_spec, prompt} = buildStarterClipSpec(clipDef);
+      box.prompt_spec = prompt_spec;
+      box.prompt = prompt;
+      if ((clipDef.spec?.shot?.dialogue?.length ?? 0) > 0) box.dialogue = 'manual';
+      else delete box.dialogue;
+    }
+    if (tracks.enabled(editor.state)) {
+      if (affectedTracks.size) {
+        for (const trackId of affectedTracks) {
+          tracks.resolveOverlaps(editor.state, { trackId, duration: (_, j) => visibleFrames(editor.state, j) });
+        }
+      } else {
+        tracks.resolveOverlaps(editor.state, { duration: (_, j) => visibleFrames(editor.state, j) });
+      }
+    }
+    editor.selected = firstIndex;
+    editor.selectionAnchor = firstIndex;
+    const firstBox = editor.state.boxes[firstIndex];
+    editor.selectedIds = firstBox ? new Set([firstBox.id]) : new Set();
+    editor.commit?.();
+    this.host?.undoStep?.();
+    this.inspect({ kind: 'clip', box: firstBox?.id ?? null, reveal: true });
+    editor.focusClipPrompt?.();
+    return true;
   }
 
   startWritingClip1() {
@@ -8520,6 +8732,7 @@ export class Studio {
       }
       this.screen.replaceChildren(...nodes);
     }
+    this.transport?.setAudioMeterAvailable?.(Boolean(keepSequence));
     if (!this.host?.editor?.state?.boxes?.length) this.host?.editor?.setPlayhead?.(null);
     this.syncTransport?.();
   }
@@ -8697,6 +8910,9 @@ export class Studio {
         onTimeUpdate: () => {
           if (!player._region && this._clearRegionPlayback) this._clearRegionPlayback();
           this.syncPlayhead(player);
+        },
+        onAudioLevel: (level) => {
+          this.transport?.updateAudioLevel?.(level);
         },
         onPlayStateChange: (playing) => {
           if (!playing) {

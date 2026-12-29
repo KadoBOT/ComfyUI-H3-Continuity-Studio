@@ -14,8 +14,10 @@ proto.load ??= () => {};
 proto.play ??= () => Promise.resolve();
 
 const {TimelineEditor} = await import('../../web/h3c_timeline_editor.mjs');
+const {ExpandedTimeline} = await import('../../web/h3c_expanded_timeline.mjs');
 const {CastPage} = await import('../../web/h3c_cast.mjs');
 const {ReferencePreparationPanel} = await import('../../web/h3c_reference_preparation.mjs');
+const {fillReferenceSwitches} = await import('../../web/h3c_reference_switches.mjs');
 const {formHarness} = await import('./prompt_form_fixture.mjs');
 
 function openTab(h, name) {
@@ -173,4 +175,93 @@ test('ReferencePreparationPanel item buttons expose name and status as accessibl
   assert.equal(items.length, 2);
   assertLabelInName(items[0], 'Mara Missing', 'Edit reference');
   assertLabelInName(items[1], 'The field Approved', 'Edit reference');
+});
+
+test('ExpandedTimeline composer memory chip exposes visible mode phrase as accessible name across mode changes', () => {
+  const state = {
+    version: 1,
+    boxes: [
+      {id: 'b1', frames: 73, exact: true, prompt: 'Opening.', seed: 1, cut: true},
+      {id: 'b2', frames: 73, exact: true, prompt: 'Next.', seed: 2, cut: true, memory: 'scene'},
+    ],
+  };
+  const summary = {
+    shots: [{cameraLabel: ''}],
+    cameraLabel: '',
+    sections: {count: 0, total: 3},
+    layerLabel: '',
+  };
+  const timeline = Object.assign(Object.create(ExpandedTimeline.prototype), {
+    editor: {
+      state,
+      readOnly: [],
+      takeCount: () => 1,
+      statusOf: () => ({status: 'none'}),
+      host: {hasVideo: () => true, context: () => 39},
+    },
+    _activeShotIdx: 0,
+    _composerTarget: {kind: 'clip', boxId: 'b2', layerId: null},
+    _summaryOf: () => summary,
+    _generateButtonText: () => 'Generate clip 2',
+  });
+
+  const row = timeline._buildChipsRow(state, state.boxes[1], 1, null, null, state.boxes[1], summary, false);
+  const memBtn = findAll(row, (n) => n.classList?.contains('h3cet-chip-mem'))[0];
+  assert.ok(memBtn, 'expected composer memory chip button');
+  assert.equal(memBtn.getAttribute('aria-haspopup'), 'menu');
+  assertLabelInName(memBtn, 'Remembers the scene', 'What earlier clips this clip remembers');
+
+  memBtn.querySelector = (sel) => (sel === '.h3cet-chip-v' ? findAll(memBtn, (n) => n.classList?.contains('h3cet-chip-v'))[0] ?? null : null);
+  row.querySelector = (sel) => (sel === '[data-mem-clip="b2"]' ? memBtn : null);
+  timeline._composerEl = row;
+
+  for (const [mode, expectedPhrase] of [
+    ['scene_tail', 'the end of the clip before'],
+    ['cast', 'the Cast'],
+    ['selected', 'moments I choose'],
+    ['off', 'nothing'],
+  ]) {
+    state.boxes[1].memory = mode;
+    timeline._syncComposerChrome();
+    assertLabelInName(memBtn, `Remembers ${expectedPhrase}`, 'What earlier clips this clip remembers');
+  }
+});
+
+test('ReferenceSwitches preview buttons expose visible kind and @slot as accessible name before and after thumbnail load', () => {
+  const root = document.createElement('details');
+  fillReferenceSwitches(
+    root,
+    [
+      {name: 'image1', title: 'Hero portrait', preview: '/view?filename=hero.png'},
+      {name: 'audio1', title: 'Dialogue take'},
+      {name: 'video_audio1', title: 'Clip 1 audio'},
+    ],
+    [],
+    () => {},
+    {preview: () => {}},
+  );
+
+  const previewFor = (name) => {
+    const card = findAll(root, (n) => n.classList?.contains('h3cr-card') && n.dataset?.name === name)[0];
+    assert.ok(card, `expected card for ${name}`);
+    const preview = findAll(card, (n) => n.classList?.contains('h3cr-preview'))[0];
+    assert.ok(preview, `expected preview button for ${name}`);
+    return preview;
+  };
+
+  const imagePreview = previewFor('image1');
+  const img = findAll(imagePreview, (n) => n.tagName === 'IMG')[0];
+  assert.ok(img, 'expected thumbnail img for image1');
+  assert.equal(img.alt, '');
+  assertLabelInName(imagePreview, 'Image @image1', 'Preview reference image1');
+
+  img.fire('load');
+  assert.equal(findAll(imagePreview, (n) => n.classList?.contains('h3cr-kind')).length, 0);
+  assertLabelInName(imagePreview, '@image1', 'Preview reference image1');
+
+  const audioPreview = previewFor('audio1');
+  assertLabelInName(audioPreview, 'Audio @audio1', 'Preview reference audio1');
+
+  const videoAudioPreview = previewFor('video_audio1');
+  assertLabelInName(videoAudioPreview, 'Video soundtrack @video_audio1', 'Preview reference video_audio1');
 });

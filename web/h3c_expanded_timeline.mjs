@@ -3,7 +3,7 @@
 import * as model from './h3c_timeline_model.mjs?v=c579bc7e4b07';
 import * as tracks from './h3c_tracks.mjs?v=2beaad31d4e1';
 import { continueAfterStack, onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=c579bc7e4b07';
-import { CUT_TRANSITION_TYPE_OPTIONS, WIPE_DIRECTION_OPTIONS, bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=6aaa4364584f';
+import { CUT_TRANSITION_TYPE_OPTIONS, WIPE_DIRECTION_OPTIONS, bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=a3d9dfc9b531';
 import { outputWindows, resolveWindows, timelineAudioParts } from './h3c_audio_windows.mjs?v=fc9c8dd8079e';
 import { removeAudioClip } from './h3c_audio_lanes.mjs?v=949662a12ee5';
 import {
@@ -20,7 +20,7 @@ import {
 import { compilePromptSpec, createEmptyPromptSpec, normalizePromptSpec, rawToPromptSpec } from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import { readPromptFields } from './h3c_prompt_fields.mjs?v=943fd306aba3';
 import { shotTiming } from './h3c_prompt_shots.mjs?v=ad277aefac92';
-import { CAMERA_CUE_KEYS as PICKER_CAMERA_KEYS, computeCameraCuePatch, summarizeShotCamera } from './h3c_camera_picker.mjs?v=8715ed0d5c0c';
+import { CAMERA_CUE_KEYS as PICKER_CAMERA_KEYS, computeCameraCuePatch, summarizeShotCamera } from './h3c_camera_picker.mjs?v=0c194af629be';
 import CAMERA_CATALOG from './h3c_camera_catalog.mjs?v=4490ff3449e4';
 import { picturesAt, scheduleFor, scheduleWithout } from './h3c_cast.mjs?v=fe2eb0f4e26d';
 import { ensureFocusStyle, replaceChanged, setAccessibleLabel, setText, showImages } from './h3c_dom.mjs?v=59dbfd6fe908';
@@ -1243,15 +1243,16 @@ const CSS = `
 .h3cet-marker { position: absolute; top: 1px; width: var(--h3c-target-min, 24px); height: var(--h3c-target-min, 24px); min-width: var(--h3c-target-min, 24px); min-height: var(--h3c-target-min, 24px); transform: translateX(-50%); padding: 0; border: 0; background: transparent; cursor: pointer; z-index: 10; display: inline-flex; align-items: center; justify-content: center; }
 .h3cet-marker::before { content: ""; width: 9px; height: 12px; border: 1px solid rgba(255,255,255,0.55); border-radius: 2px 2px 5px 5px; background: var(--h3cet-marker-color, #f0b86c); display: block; transition: transform 120ms ease; }
 .h3cet-marker:hover::before, .h3cet-marker:focus-visible::before { transform: scale(1.15); }
-.h3cet-mem-row { display: flex; position: relative; flex-shrink: 0; background: #11141c; overflow: visible; z-index: 5; }
+.h3cet-root .h3cet-mem-row { box-sizing: content-box; display: flex; position: relative; flex-shrink: 0; background: #11141c; overflow: visible; z-index: 5; }
 .h3cet-mem-row.is-above { border-bottom: 1px solid rgba(110,165,255,0.18); }
 .h3cet-mem-row.is-below { overflow: visible; z-index: 5; border-bottom: 1px solid rgba(180,142,240,0.16); }
 .h3cet-mem-track { flex: 1; position: relative; overflow: visible; }
 .h3cet-mem-svg { display: block; width: 100%; height: 100%; pointer-events: none; overflow: visible; }
 .h3cet-bus-pill { pointer-events: auto; cursor: pointer; }
-.h3cet-bus-pill:hover rect { filter: brightness(1.18); }
+.h3cet-bus-pill-hit { fill: transparent; stroke: none; pointer-events: all; }
+.h3cet-bus-pill:hover rect:not(.h3cet-bus-pill-hit) { filter: brightness(1.18); }
 .h3cet-bus-pill:focus-visible { outline: none; }
-.h3cet-bus-pill:focus-visible rect { stroke: #ffd166; stroke-width: 2; filter: drop-shadow(0 0 4px rgba(255,209,102,0.85)); }
+.h3cet-bus-pill:focus-visible rect:not(.h3cet-bus-pill-hit) { stroke: #ffd166; stroke-width: 2; filter: drop-shadow(0 0 4px rgba(255,209,102,0.85)); }
 .h3cet-video-row { display: flex; background: #14171f; border-bottom: 1px solid #262b38; position: relative; flex-shrink: 0; }
 .h3cet-bridges-row { display: flex; background: #121521; border-bottom: 1px solid #283049; position: relative; flex-shrink: 0; z-index: 6; }
 .h3cet-rail.is-nested { padding-left: 9px; background: #141825; border-left: 2px solid #596ec4; }
@@ -1399,7 +1400,7 @@ const CSS = `
 .h3cet-prompt-slot { display: flex; flex: 0 0 auto; background: #12161e; border-bottom: 1px solid #262b38; }
 .h3cet-prompt-row { display: flex; flex: 1 1 auto; min-width: 0; }
 .h3cet-prompt-rail { justify-content: flex-start; padding-top: 7px; gap: 4px; }
-.h3cet-root .h3cet-prompt-mode { width: 58px; min-height: var(--h3c-target-min, 24px); appearance: none; -webkit-appearance: none; background: #0f1219 url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='8' height='5' viewBox='0 0 8 5'%3E%3Cpath fill='%239aa3b4' d='M0 0l4 5 4-5z'/%3E%3C/svg%3E") no-repeat right 4px center; border: 1px solid #303747; border-radius: 4px; color: #c4cde0; font-family: inherit; font-weight: 500; font-size: 9.5px; line-height: 1.25; padding: 2px 13px 2px 4px; cursor: pointer; box-sizing: border-box; }
+.h3cet-root .h3cet-prompt-mode { width: 58px; min-height: var(--h3c-target-min, 24px); appearance: none; -webkit-appearance: none; background: #0f1219 url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='8' height='5' viewBox='0 0 8 5'%3E%3Cpath fill='%239aa3b4' d='M0 0l4 5 4-5z'/%3E%3C/svg%3E") no-repeat right 4px center; border: 1px solid var(--h3c-border-control, #6b768c); border-radius: 4px; color: #c4cde0; font-family: inherit; font-weight: 500; font-size: 9.5px; line-height: 1.25; padding: 2px 13px 2px 4px; cursor: pointer; box-sizing: border-box; }
 .h3cet-prompt-track { flex: 1; position: relative; padding: 7px 10px 8px; display: flex; min-width: 0; }
 .h3cet-prompt-grid { display: flex; align-items: stretch; position: relative; width: 100%; }
 .h3cet-prompt-seam { width: 16px; min-width: 16px; flex-shrink: 0; display: flex; justify-content: center; }
@@ -6266,19 +6267,22 @@ export class ExpandedTimeline {
           minWidth: 108, maxWidth: 270, fontSize: 10.2, padX: 12,
         }) + extraPin);
         const pillH = 19;
+        const hitH = 24;
         const px = Math.max(6, Math.min(midX - pillW / 2, trackW - pillW - 6));
         const py = railY - pillH / 2;
+        const hitY = railY - hitH / 2;
 
         let gEntry = pool.pills[pillCount];
         if (!gEntry) {
           const g = svgEl('g', { class: 'h3cet-bus-pill', role: 'button', tabindex: '0' });
           const title = svgEl('title');
+          const hit = svgEl('rect', { class: 'h3cet-bus-pill-hit', fill: 'transparent', stroke: 'none' });
           const rect = svgEl('rect', { rx: '9.5', 'stroke-width': '1' });
           const pin = svgEl('circle', { r: '2.5' });
           const txt = svgEl('text', { 'text-anchor': 'middle', 'font-size': '10.2', 'font-weight': '600' });
-          g.append(title, rect, pin, txt);
+          g.append(title, hit, rect, pin, txt);
           pool.pillsLayer.append(g);
-          gEntry = { g, title, rect, pin, txt, bus: null };
+          gEntry = { g, title, hit, rect, pin, txt, bus: null };
           const activatePill = () => {
             const activeBus = gEntry.bus;
             if (!activeBus) return;
@@ -6312,6 +6316,10 @@ export class ExpandedTimeline {
         const pillTitle = bus.note && !bus.label.includes(bus.note) ? `${bus.label} — ${bus.note}` : bus.label;
         gEntry.g.setAttribute('aria-label', pillTitle);
         setText(gEntry.title, pillTitle);
+        gEntry.hit.setAttribute('x', px.toFixed(1));
+        gEntry.hit.setAttribute('y', hitY.toFixed(1));
+        gEntry.hit.setAttribute('width', String(pillW));
+        gEntry.hit.setAttribute('height', String(hitH));
         gEntry.rect.setAttribute('x', px.toFixed(1));
         gEntry.rect.setAttribute('y', py.toFixed(1));
         gEntry.rect.setAttribute('width', String(pillW));
@@ -8056,7 +8064,6 @@ export class ExpandedTimeline {
       memBtn.type = 'button';
       memBtn.dataset.memClip = box.id;
       memBtn.dataset.memMode = memMode;
-      memBtn.setAttribute('aria-label', 'Remembers');
       memBtn.setAttribute('aria-haspopup', 'menu');
       memBtn.title = 'What earlier clips this clip remembers — click for visual modes';
       memBtn.disabled = readOnly;
@@ -8065,6 +8072,7 @@ export class ExpandedTimeline {
         el('span', 'h3cet-chip-v', phrase),
         icon('chevron'),
       );
+      setAccessibleLabel(memBtn, { description: 'What earlier clips this clip remembers' });
       memBtn.addEventListener('click', (e) => {
         e.stopPropagation();
         this._openMemoryModePopover(idx, layerId, memBtn);

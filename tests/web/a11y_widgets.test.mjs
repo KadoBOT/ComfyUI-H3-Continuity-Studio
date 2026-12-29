@@ -861,8 +861,10 @@ test('StageTransport and Studio markerButton preserve keyboard focus, keep stabl
     preventDefault() { spacePrevented = true; },
     stopPropagation() {},
   });
-  assert.equal(spacePrevented, true, 'Studio Space shortcut prevents native button click to avoid double-toggle');
-  assert.equal(playToggles, 1);
+  assert.equal(spacePrevented, false, 'Studio passes Space through on focused <button> so native button activation handles it once');
+  assert.equal(playToggles, 0, 'Studio.key must not double-toggle playback alongside native button activation');
+  studio.transport.playButton.dispatchEvent({type: 'click', detail: 0, bubbles: true, target: studio.transport.playButton, currentTarget: studio.transport.playButton, preventDefault() {}});
+  assert.equal(playToggles, 1, 'Native Space button click toggles playback once');
   assert.equal(document.activeElement, studio.transport.playButton);
 });
 

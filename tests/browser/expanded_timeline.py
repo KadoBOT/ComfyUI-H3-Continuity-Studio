@@ -494,7 +494,7 @@ def run_viewport(browser, width, height, screenshot_dir=None):
     assert len(mem_pills_c4) == 2, f'Expected 2 pinned moment pills in top Memory band on c4, got {mem_pills_c4}'
     assert any('Pinned moment · Clip 1 (1.4 s)' in t for t in mem_pills_c4), mem_pills_c4
     assert any('Pinned moment · Clip 3 (2.8 s)' in t for t in mem_pills_c4), mem_pills_c4
-    pill_rects = page.evaluate("""() => [...document.querySelectorAll('.h3cet-mem-row.is-above [data-bus-pill] rect')].map(r => {
+    pill_rects = page.evaluate("""() => [...document.querySelectorAll('.h3cet-mem-row.is-above [data-bus-pill] rect:not(.h3cet-bus-pill-hit)')].map(r => {
       const b = r.getBoundingClientRect();
       return { top: b.top, bottom: b.bottom };
     })""")
