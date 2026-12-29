@@ -493,7 +493,7 @@ export function openPasteAttributesDialog({
   opener = null,
 } = {}) {
   ensureStyle();
-  if (!clipboard) return Promise.resolve({ action: 'cancel', groups: [] });
+  if (!clipboard || !mount) return Promise.resolve({ action: 'cancel', groups: [] });
 
   const restoreFocus = opener ?? (typeof document !== 'undefined' ? document.activeElement : null);
   const titleId = `h3cb-paste-title-${++pasteDialogSeq}`;
@@ -620,8 +620,8 @@ export function openPasteAttributesDialog({
     });
     dialog.addEventListener('close', () => finish({ action: 'cancel', groups: [] }));
 
-    mount?.append(dialog);
-    if (typeof dialog.showModal === 'function') dialog.showModal();
+    mount.append(dialog);
+    if (dialog.isConnected !== false && typeof dialog.showModal === 'function') dialog.showModal();
     else dialog.open = true;
     focusManager.activate({ initialFocus: pasteBtn, previousFocus: restoreFocus });
   });

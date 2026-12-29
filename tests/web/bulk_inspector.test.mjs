@@ -649,14 +649,33 @@ test('copyAttributes and pasteAttributes emit Studio toasts and announcer messag
   const { editor } = makeHistoryEditor(doc, {
     showStatusToast: (message, options = {}) => {
       statusCalls.push({ message, options });
-      studio.showActivity({ text: message, ...options });
+      studio.showStatusToast(message, options);
+    },
+    hideStatusToast: () => {
+      studio.hideStatusToast();
     },
     showUndoToast: (message, options = {}) => {
       undoCalls.push({ message, options });
       studio.showUndoToast(message, options);
     },
+    undo: () => {
+      undoTriggered += 1;
+    },
   });
-  // Set up minimal Studio DOM stubs needed for toast & announcer verification
+  let undoTriggered = 0;
+  // Save and set up minimal Studio DOM stubs needed for toast & announcer verification
+  const savedGlobals = {
+    docAdd: document.addEventListener,
+    docRemove: document.removeEventListener,
+    window: globalThis.window,
+    innerWidth: globalThis.innerWidth,
+    innerHeight: globalThis.innerHeight,
+    addEventListener: globalThis.addEventListener,
+    removeEventListener: globalThis.removeEventListener,
+    matchMedia: globalThis.matchMedia,
+    MutationObserver: globalThis.MutationObserver,
+    localStorage: globalThis.localStorage,
+  };
   document.addEventListener ??= () => {};
   document.removeEventListener ??= () => {};
   globalThis.window ??= globalThis;
@@ -673,49 +692,103 @@ test('copyAttributes and pasteAttributes emit Studio toasts and announcer messag
   };
   document.body.append(studio.root);
 
-  // 1. Empty clipboard paste emits polite toast instead of failing silently
-  editor.select(0);
-  const emptyResult = await editor.pasteAttributes();
-  assert.equal(emptyResult, false);
-  assert.equal(statusCalls.length, 1);
-  assert.match(statusCalls[0].message, /Copy attributes from a clip first/i);
-  assert.equal(studio.activity.classList.contains('h3cx-empty'), false);
-  assert.equal(studio.activity.classList.contains('is-error'), false);
-  assert.equal(announced.at(-1)?.opts?.politeness, 'polite');
+  try {
+    // Seed an active/paused job in studio.activity to verify transient toasts never clobber it
+    studio.showActivity({ text: 'Generating still batch…', onStop: () => {} });
+    studio._stillBatchActivity = true;
+    studio.stillBatchRetryBtn.hidden = false;
+    assert.equal(studio.activityStopBtn.hidden, false);
 
-  // 2. Copy Attributes in single-clip mode (bulkInspector hidden) updates bulkInspector AND emits Studio status toast + announcer
-  assert.equal(editor.bulkInspector.root.hidden, true);
-  editor.select(1);
-  editor.copyAttributes();
-  assert.equal(statusCalls.at(-1)?.message, 'Copied attributes from Clip 2.');
-  assert.equal(editor.bulkInspector.noticeEl.textContent, 'Copied attributes from Clip 2.');
-  assert.equal(studio.writerMessage.textContent, 'Copied attributes from Clip 2.');
-  assert.equal(announced.at(-1)?.msg, 'Copied attributes from Clip 2.');
-  assert.equal(announced.at(-1)?.opts?.politeness, 'polite');
+    // 1. Empty clipboard paste emits polite statusToast instead of failing silently or clobbering studio.activity
+    editor.select(0);
+    const emptyResult = await editor.pasteAttributes();
+    assert.equal(emptyResult, false);
+    assert.equal(statusCalls.length, 1);
+    assert.match(statusCalls[0].message, /Copy attributes from a clip first/i);
+    assert.equal(studio.statusToast.hidden, false);
+    assert.equal(studio.statusToast.classList.contains('is-error'), false);
+    assert.equal(announced.at(-1)?.opts?.politeness, 'polite');
+    assert.equal(studio._stillBatchActivity, true, 'Transient status toast must not clear _stillBatchActivity');
+    assert.equal(studio.writerMessage.textContent, 'Generating still batch…');
+    assert.equal(studio.activityStopBtn.hidden, false);
+    assert.equal(studio.stillBatchRetryBtn.hidden, false);
 
-  // 3. Paste Attributes in single-clip mode emits Undo toast + announcer
-  editor.select(0);
-  const singleChanged = await editor.pasteAttributes({ groups: ['memory', 'seed_mode'], skipDialog: true });
-  assert.equal(singleChanged, true);
-  assert.equal(undoCalls.at(-1)?.message, 'Pasted attributes onto 1 clip.');
-  assert.equal(studio.undoToast.hidden, false);
-  assert.equal(studio.undoToastText.textContent, 'Pasted attributes onto 1 clip.');
-  assert.equal(announced.at(-1)?.msg, 'Pasted attributes onto 1 clip.');
-  assert.equal(announced.at(-1)?.opts?.politeness, 'polite');
+    // 2. Copy Attributes in single-clip mode updates bulkInspector AND emits Studio statusToast + announcer
+    assert.equal(editor.bulkInspector.root.hidden, true);
+    editor.select(1);
+    editor.copyAttributes();
+    assert.equal(statusCalls.at(-1)?.message, 'Copied attributes from Clip 2.');
+    assert.equal(editor.bulkInspector.noticeEl.textContent, 'Copied attributes from Clip 2.');
+    assert.equal(studio.statusToastText.textContent, 'Copied attributes from Clip 2.');
+    assert.equal(announced.at(-1)?.msg, 'Copied attributes from Clip 2.');
+    assert.equal(announced.at(-1)?.opts?.politeness, 'polite');
+    assert.equal(studio.writerMessage.textContent, 'Generating still batch…');
 
-  // 4. Paste Attributes in Expanded Timeline mode with compatibility warning (skipping imported clip length) emits warning toast + announcer
-  editor.expandedTimeline.active = true;
-  editor.setSelectedIds(['b1', 'b3']);
-  const expandedChanged = await editor.pasteAttributes({ groups: ['length'], skipDialog: true });
-  assert.equal(expandedChanged, true);
-  assert.equal(undoCalls.at(-1)?.message, 'Pasted attributes onto 2 clips.');
-  assert.match(statusCalls.at(-1)?.message ?? '', /Skipped 1 imported clip/i);
-  assert.equal(statusCalls.at(-1)?.options?.error, true);
-  assert.equal(studio.activity.classList.contains('is-error'), true);
-  assert.match(announced.at(-1)?.msg ?? '', /Skipped 1 imported clip/i);
-  assert.match(editor.bulkInspector.noticeEl.textContent, /Skipped 1 imported clip/i);
+    // 3. Paste Attributes in single-clip mode emits Undo toast + announcer
+    editor.select(0);
+    const singleChanged = await editor.pasteAttributes({ groups: ['memory', 'seed_mode'], skipDialog: true });
+    assert.equal(singleChanged, true);
+    assert.equal(undoCalls.at(-1)?.message, 'Pasted attributes onto 1 clip.');
+    assert.equal(studio.undoToast.hidden, false);
+    assert.equal(studio.undoToastText.textContent, 'Pasted attributes onto 1 clip.');
+    assert.equal(announced.at(-1)?.msg, 'Pasted attributes onto 1 clip.');
+    assert.equal(announced.at(-1)?.opts?.politeness, 'polite');
 
-  studio.hideActivity();
-  studio.hideUndoToast();
+    // 3b. No-op paste (already identical attributes) emits polite "No attributes changed." toast
+    const noopChanged = await editor.pasteAttributes({ groups: ['memory', 'seed_mode'], skipDialog: true });
+    assert.equal(noopChanged, false);
+    assert.equal(statusCalls.at(-1)?.message, 'No attributes changed.');
+    assert.equal(studio.statusToast.hidden, false);
+    assert.equal(studio.statusToast.classList.contains('is-error'), false);
+    assert.equal(studio.statusToastText.textContent, 'No attributes changed.');
+
+    // 4. Paste Attributes in Expanded Timeline mode with compatibility warning emits sticky error statusToast;
+    //    clicking Undo clears both the warning statusToast and BulkInspector.noticeEl while leaving live activity intact.
+    editor.expandedTimeline.active = true;
+    editor.setSelectedIds(['b1', 'b3']);
+    const expandedChanged = await editor.pasteAttributes({ groups: ['length'], skipDialog: true });
+    assert.equal(expandedChanged, true);
+    assert.equal(undoCalls.at(-1)?.message, 'Pasted attributes onto 2 clips.');
+    assert.match(statusCalls.at(-1)?.message ?? '', /Skipped 1 imported clip/i);
+    assert.equal(statusCalls.at(-1)?.options?.error, true);
+    assert.equal(studio.statusToast.hidden, false);
+    assert.equal(studio.statusToast.classList.contains('is-error'), true);
+    assert.equal(studio.statusToastDismissBtn.hidden, false);
+    assert.match(announced.at(-1)?.msg ?? '', /Skipped 1 imported clip/i);
+    assert.match(editor.bulkInspector.noticeEl.textContent, /Skipped 1 imported clip/i);
+    assert.equal(studio.activity.classList.contains('is-error'), false, 'Live activity bar is untouched by warning toast');
+    assert.equal(studio._stillBatchActivity, true);
+
+    studio.undoToastActionBtn.dispatchEvent({ type: 'click', target: studio.undoToastActionBtn, preventDefault() {}, stopPropagation() {} });
+    assert.equal(undoTriggered, 1);
+    assert.equal(studio.undoToast.hidden, true);
+    assert.equal(studio.statusToast.hidden, true, 'Undo clears paired warning statusToast');
+    assert.equal(editor.bulkInspector.noticeEl.hidden, true, 'Undo clears BulkInspector notice');
+    assert.equal(editor.bulkInspector.noticeEl.textContent, '');
+
+    // 5. openPasteAttributesDialog returns cancel immediately when mount is null (no detached showModal error)
+    const nullMountRes = await openPasteAttributesDialog({
+      clipboard: editor.attributeClipboard,
+      targetCount: 1,
+      mount: null,
+    });
+    assert.deepEqual(nullMountRes, { action: 'cancel', groups: [] });
+  } finally {
+    studio.hideActivity();
+    studio.hideStatusToast();
+    studio.hideUndoToast();
+    studio.root.remove?.();
+    editor.destroy();
+    document.addEventListener = savedGlobals.docAdd;
+    document.removeEventListener = savedGlobals.docRemove;
+    globalThis.window = savedGlobals.window;
+    globalThis.innerWidth = savedGlobals.innerWidth;
+    globalThis.innerHeight = savedGlobals.innerHeight;
+    globalThis.addEventListener = savedGlobals.addEventListener;
+    globalThis.removeEventListener = savedGlobals.removeEventListener;
+    globalThis.matchMedia = savedGlobals.matchMedia;
+    globalThis.MutationObserver = savedGlobals.MutationObserver;
+    globalThis.localStorage = savedGlobals.localStorage;
+  }
 });
 

@@ -551,6 +551,11 @@ const CSS = `
 .h3cx-studio .h3cx-undo-toast-action:hover:not(:disabled) { background:#282a2e; color:#d8e2ff; border-color:#424754; }
 .h3cx-studio .h3cx-undo-toast-action:focus-visible { outline:2px solid #8fbcff; outline-offset:1px; }
 .h3cx-undo-toast-dismiss { margin-left:0; }
+.h3cx-status-toast { flex:0 0 auto; display:flex; align-items:center; gap:10px; flex-wrap:nowrap; padding:7px 12px; background:rgba(22,26,34,.96); color:#dfe6f2; border:1px solid #353e4f; font-size:12px; }
+.h3cx-status-toast[hidden] { display:none !important; }
+.h3cx-status-toast.is-error { background:#351f23; border-color:#8a454d; color:#ffd8d4; }
+.h3cx-status-toast-text { flex:1 1 auto; min-width:0; overflow-wrap:anywhere; }
+.h3cx-status-toast-dismiss { margin-left:0; }
 .h3cx-notice { flex:0 0 auto; padding:0 10px; }
 .h3cx-notice > .h3ct-hint { margin:6px 0; }
 .h3cx-continuous-bar { display:flex; align-items:center; gap:8px; flex-wrap:wrap; padding:4px 10px; font-size:12px; color:#dfe6f2; }
@@ -1469,6 +1474,38 @@ export class Studio {
       this._resumeUndoToastTimer();
     });
 
+    this.statusToast = el('div', 'h3cx-status-toast');
+    this.statusToast.setAttribute('role', 'status');
+    this.statusToast.setAttribute('aria-live', 'polite');
+    this.statusToast.hidden = true;
+    this.statusToastText = el('span', 'h3cx-status-toast-text', '');
+    this.statusToastDismissBtn = button('×', 'Dismiss status notice', () => {
+      this.hideStatusToast();
+    }, 'h3cx-toast-dismiss h3cx-status-toast-dismiss');
+    this.statusToastDismissBtn.setAttribute('aria-label', 'Dismiss status notice');
+    this.statusToast.append(this.statusToastText, this.statusToastDismissBtn);
+    this._statusToastHover = false;
+    this._statusToastFocus = false;
+    this._statusToastTimer = null;
+    this._statusToastAutoMs = 0;
+    this.statusToast.addEventListener('pointerenter', () => {
+      this._statusToastHover = true;
+      this._pauseStatusToastTimer();
+    });
+    this.statusToast.addEventListener('focusin', () => {
+      this._statusToastFocus = true;
+      this._pauseStatusToastTimer();
+    });
+    this.statusToast.addEventListener('pointerleave', () => {
+      this._statusToastHover = false;
+      this._resumeStatusToastTimer();
+    });
+    this.statusToast.addEventListener('focusout', (event) => {
+      if (event?.relatedTarget && this.statusToast.contains?.(event.relatedTarget)) return;
+      this._statusToastFocus = false;
+      this._resumeStatusToastTimer();
+    });
+
     const activity = el('div', 'h3cx-activity');
     this.writerCancel = el('span', 'h3cx-slot');
     this.writerMessage = el('span', 'h3cx-writer-message');
@@ -1935,7 +1972,7 @@ export class Studio {
     this.toasts = el('div', 'h3cx-toasts');
     this.toasts.setAttribute('role', 'region');
     this.toasts.setAttribute('aria-label', 'Studio notifications');
-    this.toasts.append(this.undoToast, this.syncNoticeBanner, this.sizeMatchBanner, activity, this.exportStatus);
+    this.toasts.append(this.undoToast, this.statusToast, this.syncNoticeBanner, this.sizeMatchBanner, activity, this.exportStatus);
     root.append(bar, this.persistenceErrorBanner, this.conflictBanner, this.preflightBanner, this.notice, main, this.splitTrack, this.track, this.mobileNav, this.toasts, this.livePip);
     this.announcer = createLiveAnnouncer({container: root});
     this._lastExportAnnouncement = '';
@@ -2655,6 +2692,62 @@ export class Studio {
     this._undoToastOnDismiss = null;
     if (this.undoToastText) setText(this.undoToastText, '');
     if (this.undoToast) this.undoToast.hidden = true;
+  }
+
+  _isStatusToastHeld() {
+    return Boolean(this._statusToastHover || this._statusToastFocus
+      || this.statusToast?.matches?.(':hover')
+      || (typeof document !== 'undefined' && document.activeElement && this.statusToast?.contains?.(document.activeElement)));
+  }
+
+  _pauseStatusToastTimer() {
+    if (this._statusToastTimer) {
+      clearTimeout(this._statusToastTimer);
+      this._statusToastTimer = null;
+    }
+  }
+
+  _resumeStatusToastTimer() {
+    if (this.statusToast?.hidden || !(this._statusToastAutoMs > 0) || this._isStatusToastHeld()) return;
+    this._pauseStatusToastTimer();
+    const timer = setTimeout(() => {
+      this._statusToastTimer = null;
+      this.hideStatusToast();
+    }, this._statusToastAutoMs);
+    timer?.unref?.();
+    this._statusToastTimer = timer;
+  }
+
+  showStatusToast(message, {error = false, autoHideMs = 5000} = {}) {
+    const text = String(message ?? '').trim();
+    if (!text) {
+      this.hideStatusToast();
+      return;
+    }
+    this._pauseStatusToastTimer();
+    const isError = Boolean(error);
+    if (this.statusToast) {
+      this.statusToast.setAttribute('role', isError ? 'alert' : 'status');
+      this.statusToast.setAttribute('aria-live', isError ? 'assertive' : 'polite');
+      this.statusToast.classList?.toggle?.('is-error', isError);
+      this.statusToast.hidden = false;
+    }
+    if (this.statusToastText) setText(this.statusToastText, text);
+    this._statusToastAutoMs = (!isError && Number.isFinite(autoHideMs) && autoHideMs > 0) ? autoHideMs : 0;
+    this._resumeStatusToastTimer();
+    this.announcer?.announce(text, {politeness: isError ? 'assertive' : 'polite'});
+  }
+
+  hideStatusToast() {
+    this._pauseStatusToastTimer();
+    this._statusToastAutoMs = 0;
+    this._statusToastHover = false;
+    this._statusToastFocus = false;
+    if (this.statusToastText) setText(this.statusToastText, '');
+    if (this.statusToast) {
+      this.statusToast.classList?.remove?.('is-error');
+      this.statusToast.hidden = true;
+    }
   }
 
   _isActivityHeld() {
@@ -3385,6 +3478,8 @@ export class Studio {
       this.hideConflictBanner();
       this.hidePersistenceErrorBanner();
       this.hideSyncNotice();
+      this.hideUndoToast();
+      this.hideStatusToast();
       this.hideActivity();
       this.borrow();
       if (remembered) this.restoreSnapshot(remembered, {link:false, refreshCast: page == null});
@@ -3634,6 +3729,8 @@ export class Studio {
     this.hidePersistenceErrorBanner();
     this.hideModelPreflightBanner();
     this.hideSyncNotice();
+    this.hideUndoToast();
+    this.hideStatusToast();
     this.hideActivity();
     this.announcer?.clear?.();
     this._lastExportAnnouncement = '';
@@ -6651,7 +6748,10 @@ export class Studio {
         field.blur();
         this.root.focus();
       } else if (this.focusPage) this.backToViewer();
-      else if (this.host?.editor?.selectedIds?.size > 1) this.host.editor.clearSelection?.();
+      else if (
+        this.host?.editor?.selectedIds?.size > 1
+        && !(this.isTimelineExpanded?.() && this.host?.editor?.expandedTimeline?.isCalmDeselected?.())
+      ) this.host.editor.clearSelection?.();
       else if (this.isTimelineExpanded?.()) this.setTimelineExpanded(false);
       else if (this.view === 'compare') this.exitCompare();
       else if (this.mobileMedia?.matches && this.mobilePage !== 'viewer') this.backToViewer();

@@ -835,6 +835,15 @@ test('Escape clears multi-selection before exiting Expanded Timeline or closing 
   studio.key(esc());
   assert.equal(closeCount, 2);
 
+  // 2b. Expanded Timeline calm-deselected: Escape exits Expanded Timeline directly without clearing hidden multi-selection
+  studio.setTimelineExpanded(true);
+  editor.setSelectedIds(['b1', 'b2']);
+  editor.expandedTimeline._calmDeselected = true;
+  studio.key(esc());
+  assert.equal(studio.isTimelineExpanded(), false, 'Escape exits Expanded Timeline when calm-deselected');
+  assert.equal(editor.selectedIds.size, 2, 'Hidden multi-selection is not silently cleared while calm-deselected');
+  editor.expandedTimeline._calmDeselected = false;
+
   // 3. Precedence: focused input blurs before clearing multi-selection
   editor.setSelectedIds(['b1', 'b2']);
   const input = document.createElement('input');
@@ -864,7 +873,19 @@ test('Escape clears multi-selection before exiting Expanded Timeline or closing 
   assert.match(studio.shortcutsDialog.textContent, /Paste attributes/i);
   assert.match(studio.shortcutsDialog.textContent, /clear multi-selection/i);
 
+  // 5. Studio.close() dismisses both undoToast and statusToast
   studio.close = origClose;
+  studio.historyDialog.close ??= () => {};
+  studio.giveBack = () => {};
+  host.history ??= { endGroup() {} };
+  studio.showUndoToast('Pasted attributes onto 2 clips.');
+  studio.showStatusToast('Skipped 1 imported clip.', {error: true});
+  assert.equal(studio.undoToast.hidden, false);
+  assert.equal(studio.statusToast.hidden, false);
+  studio.close();
+  assert.equal(studio.undoToast.hidden, true, 'Studio.close() dismisses undoToast');
+  assert.equal(studio.statusToast.hidden, true, 'Studio.close() dismisses statusToast');
+
   editor.destroy();
 });
 

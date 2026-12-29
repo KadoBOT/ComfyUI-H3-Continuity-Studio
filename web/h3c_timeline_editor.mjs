@@ -52,7 +52,7 @@ import {
   extractClipAttributes,
   openPasteAttributesDialog,
   selectedBoxIndices,
-} from './h3c_bulk_inspector.mjs?v=8c95c6b88ae7';
+} from './h3c_bulk_inspector.mjs?v=b416f877de90';
 
 export { MAX_TAKES, H3_MODE_LABELS, describeH3Mode };
 
@@ -2877,14 +2877,24 @@ export class TimelineEditor {
     }
     if (!chosenGroups?.length) return false;
     let notes = [];
+    let appliedCount = 0;
     const changed = this.applyBulkMutation((targetIndices) => {
+      appliedCount = targetIndices.length;
       const res = applyPasteAttributes(this.state, targetIndices, this.attributeClipboard, chosenGroups, this.host.context());
       notes = res.notes ?? [];
       return res.changed;
     });
-    const summary = `Pasted attributes onto ${indices.length} clip${indices.length === 1 ? '' : 's'}.`;
+    const count = appliedCount || indices.length;
+    const summary = `Pasted attributes onto ${count} clip${count === 1 ? '' : 's'}.`;
     if (changed) {
-      this.host?.showUndoToast?.(summary);
+      const hadNotes = notes.length > 0;
+      this.host?.showUndoToast?.(summary, {
+        onUndo: () => {
+          if (hadNotes) this.host?.hideStatusToast?.();
+          this.bulkInspector?.clearNotice?.();
+          this.host?.undo?.();
+        },
+      });
     }
     if (notes.length) {
       const noteText = notes.join(' ');
@@ -2892,6 +2902,10 @@ export class TimelineEditor {
       this.host?.showStatusToast?.(noteText, { error: true });
     } else if (changed) {
       this.bulkInspector?.setNotice(summary, false);
+    } else {
+      const noopMsg = 'No attributes changed.';
+      this.bulkInspector?.setNotice(noopMsg, false);
+      this.host?.showStatusToast?.(noopMsg);
     }
     if (this.selectedIds.size > 1) this.bulkInspector?.render();
     return changed;
