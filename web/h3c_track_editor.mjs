@@ -5,7 +5,7 @@ import * as model from './h3c_timeline_model.mjs?v=0c9411b835d6';
 import {resolveLoopTargetInfo} from './h3c_shot_preview.mjs?v=0c9411b835d6';
 import {icon,iconButton} from './h3c_icons.mjs?v=e91c97b6efd3';
 import {replaceChanged} from './h3c_dom.mjs?v=59dbfd6fe908';
-import {attachAccessibleSlider,formatFrameTime,preserveHandleFocus} from './h3c_accessible_handle.mjs?v=0c0a3f43526f';
+import {attachAccessibleSlider,formatFrameTime,preserveHandleFocus} from './h3c_accessible_handle.mjs?v=ec4a56eec0b8';
 import {isVideoFile,hasVideoDragFiles} from './h3c_video_import.mjs?v=c7068307791d';
 import {resolveSnap,resolveSnapFrame,isSnapBypass,createPercentTrackAdapter,bindPointerDrag} from './h3c_timeline_interactions.mjs?v=613ded579e6e';
 const el=(tag,cls,text)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(text!=null)n.textContent=text;return n;};
@@ -344,6 +344,9 @@ export class TrackEditor {
     header.classList.add('in-audio-head');
     lane._audioHeadTop.replaceChildren(header);
    }else{
+    if(lane._audioHeadTop&&![...(lane._audioHeadTop.children??[])].some(c=>c.classList?.contains('h3ct-audio-lane-slot'))){
+     lane._audioHeadTop.replaceChildren(el('span','h3ct-audio-lane-slot',`@${recording.slot}`));
+    }
     if(!tracks.enabled(state)){header.style.marginLeft='0';header.style.position='absolute';header.style.right='0';}
     lane.prepend(header);
    }

@@ -5,7 +5,7 @@ import { loadAudio, loaded, beatTimes, drawWave } from './h3c_waveform.mjs?v=162
 import {captureWindows,resolveWindows,unlockWindows,lockEligibility,sourceOrigin,outputWindows,equivalentWindows,timelineAudioParts} from './h3c_audio_windows.mjs?v=fc9c8dd8079e';
 import {replaceChanged, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {bindSelectableGroup} from './h3c_a11y.mjs?v=86429c164546';
-import {attachAccessibleSlider, formatFrameTime, preserveHandleFocus} from './h3c_accessible_handle.mjs?v=0c0a3f43526f';
+import {attachAccessibleSlider, formatFrameTime, preserveHandleFocus} from './h3c_accessible_handle.mjs?v=ec4a56eec0b8';
 import {freeAudioSlot} from './h3c_voices.mjs?v=aabc2a101663';
 import {markCommittedNumberInput} from './h3c_history.mjs?v=b15ea56fe9b4';
 import {resolveSnap, isSnapBypass, createPercentTrackAdapter, bindPointerDrag} from './h3c_timeline_interactions.mjs?v=613ded579e6e';
@@ -21,7 +21,7 @@ import {
   toggleAudioClipSolo,
   nudgeAudioClipGain,
   nudgeAudioClipFade,
-} from './h3c_audio_mix_overlay.mjs?v=6dfddc359821';
+} from './h3c_audio_mix_overlay.mjs?v=4fe04207bbc3';
 
 export {gainDbToPercent, percentToGainDb};
 
@@ -512,7 +512,7 @@ export class AudioLanes {
       const reference = refs.find(ref => ref.name === clip.slot);
       return [reference?.replaced, reference?.title, this.sourceUrl(clip)];
     }), model.audioBoxSpans(this.editor.state), this.span, laneWidth, this.editor.state.disabled_refs,
-    globalThis.devicePixelRatio]);
+    tracks.enabled(this.editor.state), globalThis.devicePixelRatio]);
     if (this.lanesState === this.editor.state && this.lanesKey === key) return;
     this.lanesState = this.editor.state; this.lanesKey = key;
     if (this.header.parentNode === this.lanes) this.lanes.after(this.header);
@@ -562,7 +562,9 @@ export class AudioLanes {
           gap.title=`Clip ${index+1} · no assigned audio in this region`;gap.setAttribute('aria-label',`@${recording.slot}, clip ${index+1}: no assigned audio`);lane.append(gap);
         }
       }
-      for(const clip of recording.box_windows?windows.map(window=>({...recording,...window})):[recording]) {
+      const segments = recording.box_windows ? windows.map(window=>({...recording,...window})) : [recording];
+      for(let segIdx = 0; segIdx < segments.length; segIdx += 1) {
+      const clip = segments[segIdx];
       const item = node('div', 'h3ct-audio-clip');
       item.dataset.audioSlot = clip.slot;
       const audioHandleKey = clip.box ? `audio-clip-${clip.slot}-${clip.box}` : `audio-clip-${clip.slot}`;
@@ -625,11 +627,14 @@ export class AudioLanes {
         item.append(svg);
         if (pending) pending.fallback = svg;
       }
+      const mixHandlePrefix = clip.box
+        ? `audio-${clip.box}`
+        : (segments.length > 1 ? `audio-${segIdx}` : 'audio');
       const mixOverlay = attachAudioMixOverlay({
         clipEl: item,
         recording,
         clipDuration,
-        handleKeyPrefix: 'audio',
+        handleKeyPrefix: mixHandlePrefix,
         isDisabled: () => (this.editor.readOnly?.length ?? 0) > 0 || this.editor.promptDraftsReady?.() === false,
         getClip: (s) => this.clips.find(c => c.slot === s),
         getFallbackWidth: (dur) => ((this.laneTrackWidth() || 800) * dur * model.FPS) / Math.max(1, Number(this.span) || 1),
@@ -639,7 +644,7 @@ export class AudioLanes {
         onSyncInput: (s, key, value) => this._syncInspectorMixInput(s, key, value),
         onCommit: () => this.commitUndoStep(),
         onNudgeGain: (s, deltaDb) => this.nudgeAudioGain(s, deltaDb),
-        onNudgeFade: (s, field, deltaSec) => this.nudgeAudioFade(s, field, deltaSec),
+        onNudgeFade: (s, field, deltaSec, maxDuration) => this.nudgeAudioFade(s, field, deltaSec, maxDuration),
       });
       item.append(mixOverlay.svg);
       const gainText = mixOverlay.gainDb !== 0 ? ` · ${mixOverlay.gainDb > 0 ? '+' : ''}${mixOverlay.gainDb.toFixed(1)} dB` : '';
@@ -771,8 +776,8 @@ export class AudioLanes {
     nudgeAudioClipGain(this.editor, slot, deltaDb, { onCommit: () => this.commitUndoStep() });
   }
 
-  nudgeAudioFade(slot, field, deltaSec) {
-    nudgeAudioClipFade(this.editor, slot, field, deltaSec, { onCommit: () => this.commitUndoStep() });
+  nudgeAudioFade(slot, field, deltaSec, maxDuration) {
+    nudgeAudioClipFade(this.editor, slot, field, deltaSec, { onCommit: () => this.commitUndoStep(), maxDuration });
   }
 
   _syncInspectorMixInput(slot, key, value) {

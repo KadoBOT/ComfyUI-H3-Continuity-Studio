@@ -1,6 +1,6 @@
 import {decorateIcon,icon,setIconLabel} from './h3c_icons.mjs?v=e91c97b6efd3';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=eeb671e712ec';
-import {TrackEditor} from './h3c_track_editor.mjs?v=90b2de2a40f2';
+import {TrackEditor} from './h3c_track_editor.mjs?v=2fa64246417a';
 import {Pins, SwitchSection} from './h3c_switch_section.mjs?v=04e3bb4043b7';
 import {SceneMapSection} from './h3c_scene_map_panel.mjs?v=1d3f5d98d899';
 import * as tracks from './h3c_tracks.mjs?v=4b50c85b60ed';
@@ -12,7 +12,7 @@ import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=f3fd24ee
 import {compilePromptSpec, normalizePromptSpec, rawToPromptSpec} from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
 import * as model from './h3c_timeline_model.mjs?v=0c9411b835d6';
 import * as videoLayers from './h3c_layers.mjs?v=0c9411b835d6';
-import { AudioLanes } from './h3c_audio_lanes.mjs?v=c7dd370cb347';
+import { AudioLanes } from './h3c_audio_lanes.mjs?v=e56ab5b3b17b';
 import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides, resolveLoopTargetInfo } from './h3c_shot_preview.mjs?v=0c9411b835d6';
 import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=7d896e6693ae';
 import {StillBatchControl} from './h3c_still_batch.mjs?v=748a8fc53e8c';
@@ -30,11 +30,11 @@ import { exportedVideo, joinRegion, videoClock, videoSeconds } from './h3c_parti
 import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=f16d4c0effdc';
 import { drawsSame, replaceChanged, setAccessibleLabel, setText, showImages, syncChildren } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { bindSelectableGroup } from './h3c_a11y.mjs?v=86429c164546';
-import { attachAccessibleSlider, formatFrameTime, formatTimecode, preserveHandleFocus, syncAccessibleSlider } from './h3c_accessible_handle.mjs?v=0c0a3f43526f';
+import { attachAccessibleSlider, formatFrameTime, formatTimecode, preserveHandleFocus, syncAccessibleSlider } from './h3c_accessible_handle.mjs?v=ec4a56eec0b8';
 import { formatCastChanges } from './h3c_story_client.mjs?v=55d9da64a690';
 import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=c7068307791d';
 import { openBatchRenderDialog } from './h3c_batch_render.mjs?v=e0cfc0ce1f34';
-import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=024157919d0b';
+import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=b84ec93e9d74';
 import { bindPointerDrag, isSnapBypass, resolveSnap, resolveSnapFrame } from './h3c_timeline_interactions.mjs?v=613ded579e6e';
 import { markCommittedNumberInput } from './h3c_history.mjs?v=b15ea56fe9b4';
 import { formatTriggerWordsNotice } from './h3c_timeline_sockets.mjs?v=66def88fd31e';
@@ -257,6 +257,7 @@ const CSS = `
 .h3ct-lane > .h3ct-stills, .h3ct-lane > .h3ct-ruler, .h3ct-lane > .h3ct-track, .h3ct-lane > .h3ct-stack, .h3ct-lane > .h3ct-audio { width: calc(100% * var(--h3ct-zoom, 1)); }
 .h3ct-lane.h3ct-has-audio-head > .h3ct-track,
 .h3ct-lane.h3ct-has-audio-head > .h3ct-stack:not(.h3ct-stack-tray) { margin-left: var(--h3ct-track-head, 68px); width: calc(100% * var(--h3ct-zoom, 1) - var(--h3ct-track-head, 68px)); }
+.h3ct-lane.h3ct-has-audio-head > .h3ct-track::before { content: ''; position: sticky; display: block; left: 0; margin-left: calc(-1 * var(--h3ct-track-head, 68px)); width: var(--h3ct-track-head, 68px); height: 100%; background: #1c2227; border-right: 1px solid #2c313c; z-index: 7; pointer-events: none; box-sizing: border-box; }
 .h3ct-stack { position: relative; z-index: 6; padding: 6px 0; background: #161920; border-top: 1px solid #262a33; }
 .h3ct-stack[hidden] { display: none; }
 .h3ct-stack.h3ct-stack-tray { position: sticky; left: 0; margin-left: 0; width: 100%; box-sizing: border-box; padding: 8px 10px; background: #161920; border-top: 1px solid #2e3440; }
@@ -402,13 +403,31 @@ const CSS = `
 .h3ct-audio-lanes > .h3ct-audio-lane:not(.h3ct-row) { margin-left: var(--h3ct-track-head, 68px); width: calc(100% - var(--h3ct-track-head, 68px)); overflow: visible; }
 .h3ct-audio-lane-head { position: sticky; left: 0; margin-left: calc(-1 * var(--h3ct-track-head, 68px)); width: var(--h3ct-track-head, 68px); height: 100%; z-index: 7; box-sizing: border-box;
   display: flex; flex-direction: column; justify-content: center; gap: 2px; padding: 2px 6px; background: #1c2227; border-right: 1px solid #2c313c; overflow: hidden; }
-.h3ct-audio-lane-head-top { display: flex; align-items: center; justify-content: space-between; gap: 2px; min-width: 0; height: 14px; }
+.h3ct-audio-lane-head-top { display: flex; align-items: center; justify-content: space-between; gap: 2px; min-width: 0; min-height: 14px; }
 .h3ct-audio-lane-slot { font-size: 10px; font-weight: 600; color: #9eb3b6; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 1.2; }
-.h3ct-audio-lane-head .h3ct-lane-header.in-audio-head { position: static; margin-left: 0; width: 100%; height: 14px; padding: 0; border-right: 0; background: transparent; z-index: auto; }
+.h3ct-audio-lane-head .h3ct-lane-header.in-audio-head { position: static; margin-left: 0; width: 100%; min-height: var(--h3c-target-min, 24px); height: auto; padding: 0; border-right: 0; background: transparent; z-index: auto; overflow: visible; }
+.h3ct-independent .h3ct-audio-lane { height: 54px; }
+.h3ct-independent .h3ct-audio-clip { height: 50px; }
+.h3ct-independent .h3ct-audio-lane-head { padding: 2px 4px; gap: 2px; }
+.h3ct-independent .h3ct-audio-lane-head-top { min-height: var(--h3c-target-min, 24px); }
 .h3ct-audio-video { position: absolute; inset: 0 auto 0 0; border-right: 1px dashed #aaa; background: #283339; }
 .h3ct-audio-clip { position: absolute; height: 44px; top: 2px; min-width: 4px; border: 1px solid #72b8ad;
-  background: #205d54; border-radius: 3px; cursor: grab; touch-action: none; user-select: none; overflow: hidden; }
-.h3ct-audio-clip.disabled { opacity: .4; }
+  background: #205d54; border-radius: 3px; cursor: grab; touch-action: none; user-select: none; overflow: hidden; isolation: isolate; }
+.h3ct-audio-clip.disabled,
+.h3ct-audio-lane.is-muted .h3ct-audio-clip,
+.h3ct-audio-lane.is-dimmed .h3ct-audio-clip { background: #1f272b; border-color: #5c7078; border-style: dashed; }
+.h3ct-audio-clip.disabled canvas,
+.h3ct-audio-clip.disabled svg,
+.h3ct-audio-clip.disabled .h3ct-audio-mix-overlay,
+.h3ct-audio-lane.is-muted .h3ct-audio-clip canvas,
+.h3ct-audio-lane.is-muted .h3ct-audio-clip svg,
+.h3ct-audio-lane.is-muted .h3ct-audio-clip .h3ct-audio-mix-overlay,
+.h3ct-audio-lane.is-dimmed .h3ct-audio-clip canvas,
+.h3ct-audio-lane.is-dimmed .h3ct-audio-clip svg,
+.h3ct-audio-lane.is-dimmed .h3ct-audio-clip .h3ct-audio-mix-overlay { opacity: .32; filter: grayscale(.85); }
+.h3ct-audio-clip.disabled .h3ct-audio-label,
+.h3ct-audio-lane.is-muted .h3ct-audio-label,
+.h3ct-audio-lane.is-dimmed .h3ct-audio-label { color: #d7e2e6; }
 .h3ct-audio-select { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; padding: 0;
   border: 0; border-radius: inherit; background: transparent; cursor: inherit; z-index: 2; }
 .h3ct-audio-select:focus-visible { outline: 2px solid #8fbcff; outline-offset: -2px; }
@@ -423,7 +442,6 @@ const CSS = `
 .h3ct-audio-handle.left { left: 0; } .h3ct-audio-handle.left::after { left: 0; }
 .h3ct-audio-handle.right { right: 0; } .h3ct-audio-handle.right::after { right: 0; }
 .h3ct-audio-handle:hover::after { background: #72b8adaa; }
-.h3ct-audio-lane.is-muted .h3ct-audio-clip, .h3ct-audio-lane.is-dimmed .h3ct-audio-clip { opacity: .38; filter: grayscale(.55); }
 .h3ct-audio-lane-controls { display: inline-flex; align-items: center; gap: var(--h3c-target-gap, 4px); }
 .h3ct-audio-lane-btn { width: var(--h3c-target-min, 24px); height: var(--h3c-target-min, 24px); min-width: var(--h3c-target-min, 24px); min-height: var(--h3c-target-min, 24px); padding: 0; border-radius: 3px; border: 1px solid #486064; background: rgba(18, 24, 28, 0.88);
   color: #cfe0e2; font: 700 10px/1 system-ui, sans-serif; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; }
@@ -434,7 +452,7 @@ const CSS = `
 .h3ct-audio-mix-overlay { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 2; }
 .h3ct-audio-fade-mask { fill: rgba(11, 16, 20, 0.58); }
 .h3ct-audio-gain-curve { fill: none; stroke: #ffd166; stroke-width: 1.8; vector-effect: non-scaling-stroke; opacity: .92; }
-.h3ct-audio-gain-bar { position: absolute; left: 8px; right: 8px; height: var(--h3c-target-min, 24px); min-height: var(--h3c-target-min, 24px); transform: translateY(-50%); cursor: ns-resize; z-index: 3; touch-action: none; background: transparent; }
+.h3ct-audio-gain-bar { position: absolute; left: min(var(--h3c-target-min, 24px), 35%); right: min(var(--h3c-target-min, 24px), 35%); height: var(--h3c-target-min, 24px); min-height: var(--h3c-target-min, 24px); transform: translateY(-50%); cursor: ns-resize; z-index: 3; touch-action: none; background: transparent; }
 .h3ct-audio-gain-bar::after { content: ''; position: absolute; left: 0; right: 0; top: 50%; height: 2px; transform: translateY(-50%);
   background: rgba(255, 209, 102, 0.82); border-radius: 1px; pointer-events: none; transition: background-color .12s ease, height .12s ease; }
 .h3ct-audio-gain-bar:hover::after, .h3ct-audio-gain-bar:active::after { height: 3px; background: #ffe08a; }
@@ -5671,14 +5689,21 @@ export class TimelineEditor {
     const span = this.span ?? this.defaultSpan();
     const independent = tracks.enabled(this.state);
     const hasAudioHead = !independent && (this.state.audio_clips?.length ?? 0) > 0;
+    const hasTrackHead = independent || hasAudioHead;
     if (this.laneEl.classList.contains('h3ct-independent') !== independent) {
       this.laneEl.classList.toggle('h3ct-independent', independent);
     }
     if (this.laneEl.classList.contains('h3ct-has-audio-head') !== hasAudioHead) {
       this.laneEl.classList.toggle('h3ct-has-audio-head', hasAudioHead);
     }
+    if (this.stillsHead && this.stillsHead.hidden !== !hasTrackHead) {
+      this.stillsHead.hidden = !hasTrackHead;
+    }
+    if (this.rulerHead && this.rulerHead.hidden !== !hasTrackHead) {
+      this.rulerHead.hidden = !hasTrackHead;
+    }
     // Measured before drawing: in steady state classList is untouched so zero forced reflow occurs,
-    // while mode transitions update h3ct-independent first so audioLanes.width() and CSS reflect the new mode.
+    // while mode transitions update h3ct-independent/stillsHead first so stillsWidth() and audioLanes.width() reflect the new mode.
     const stillsWidth = this.stillsWidth(), laneWidth = this.audioLanes.width();
     const nodes = [];
     let start = 0;

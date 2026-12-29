@@ -1,5 +1,5 @@
 import * as model from './h3c_timeline_model.mjs?v=0c9411b835d6';
-import {attachAccessibleSlider} from './h3c_accessible_handle.mjs?v=0c0a3f43526f';
+import {attachAccessibleSlider} from './h3c_accessible_handle.mjs?v=ec4a56eec0b8';
 import {bindPointerDrag} from './h3c_timeline_interactions.mjs?v=613ded579e6e';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -49,7 +49,7 @@ export function updateMixOverlay(clipEl, clipDuration, gainDb, fadeInSec, fadeOu
     );
   }
   if (refs.gainBar?.style) {
-    refs.gainBar.style.top = `${yPct.toFixed(2)}%`;
+    refs.gainBar.style.top = `clamp(12px, ${yPct.toFixed(2)}%, calc(100% - 12px))`;
   }
   if (refs.fadeInHandle?.style) {
     refs.fadeInHandle.style.left = inPct > 0
@@ -190,12 +190,14 @@ export function nudgeAudioClipGain(editor, slot, deltaDb, { onCommit } = {}) {
   return true;
 }
 
-export function nudgeAudioClipFade(editor, slot, field, deltaSec, { onCommit } = {}) {
+export function nudgeAudioClipFade(editor, slot, field, deltaSec, { onCommit, maxDuration } = {}) {
   if (!editor || isEditorReadOnly(editor) || !deltaSec) return false;
   const live = (editor.state?.audio_clips ?? []).find((c) => c.slot === slot);
   if (!live) return false;
   const prev = Number.isFinite(Number(live[field])) ? Number(live[field]) : 0;
-  const dur = Number.isFinite(Number(live.duration)) ? Number(live.duration) : 0;
+  const dur = Number.isFinite(Number(maxDuration)) && Number(maxDuration) > 0
+    ? Number(maxDuration)
+    : (Number.isFinite(Number(live.duration)) ? Number(live.duration) : 0);
   const otherField = field === 'fade_in_sec' ? 'fade_out_sec' : 'fade_in_sec';
   const other = Number.isFinite(Number(live[otherField])) ? Number(live[otherField]) : 0;
   const next = Math.max(0, Math.min(Math.max(0, dur - other), Number((prev + deltaSec).toFixed(4))));
@@ -250,6 +252,7 @@ export function startAudioMixDrag({
   };
 
   let abort = null;
+  const cancel = () => abort?.();
   abort = bindPointerDrag({
     target: target ?? event.currentTarget ?? clipEl,
     listenerTarget: listenerTarget ?? globalThis.window,
@@ -257,7 +260,7 @@ export function startAudioMixDrag({
     dragThresholdPx: 0,
     onStart: (e) => {
       e?.preventDefault?.();
-      onDragStart?.(abort);
+      onDragStart?.(cancel);
       onSelect?.(clip.slot);
     },
     onMove: (_e, { dx, dy }) => {
@@ -376,6 +379,7 @@ export function attachAudioMixOverlay({
   attachAccessibleSlider(gainBar, {
     handleKey: `${handleKeyPrefix}-gain-${slot}`,
     label: `Audio @${slot} gain`,
+    orientation: 'vertical',
     hintKind: 'audioGain',
     isDisabled,
     getMin: () => model.AUDIO_GAIN_MIN_DB,
@@ -389,6 +393,14 @@ export function attachAudioMixOverlay({
     formatValue: (v) => `${v >= 0 ? '+' : ''}${Number(v).toFixed(1)} dB`,
     onStep: (deltaDb) => onNudgeGain?.(slot, deltaDb),
   });
+
+  const resolveFadeDuration = (live) => {
+    const segDur = Number.isFinite(Number(clipDuration)) && Number(clipDuration) > 0 ? Number(clipDuration) : 0;
+    if (live?.box_windows && segDur > 0) return segDur;
+    const liveDur = Number(live?.duration);
+    if (Number.isFinite(liveDur) && liveDur > 0) return liveDur;
+    return segDur;
+  };
 
   const fadeInHandle = createNode('div', 'h3ct-audio-fade-handle fade-in');
   fadeInHandle.dataset.audioSlot = slot;
@@ -404,7 +416,7 @@ export function attachAudioMixOverlay({
     getMax: () => {
       const live = getClip?.(slot) ?? recording;
       if (!live) return 0;
-      const dur = Number(live.duration) || 0;
+      const dur = resolveFadeDuration(live);
       const fout = Number(live.fade_out_sec) || 0;
       return Math.max(0, Math.round(Math.max(0, dur - fout) * 10));
     },
@@ -415,7 +427,10 @@ export function attachAudioMixOverlay({
     step: 1,
     coarseStep: 10,
     formatValue: (v) => `Fade in ${(Number(v) / 10).toFixed(1)}s`,
-    onStep: (deltaTenths) => onNudgeFade?.(slot, 'fade_in_sec', deltaTenths / 10),
+    onStep: (deltaTenths) => {
+      const live = getClip?.(slot) ?? recording;
+      onNudgeFade?.(slot, 'fade_in_sec', deltaTenths / 10, resolveFadeDuration(live));
+    },
   });
 
   const fadeOutHandle = createNode('div', 'h3ct-audio-fade-handle fade-out');
@@ -432,7 +447,7 @@ export function attachAudioMixOverlay({
     getMax: () => {
       const live = getClip?.(slot) ?? recording;
       if (!live) return 0;
-      const dur = Number(live.duration) || 0;
+      const dur = resolveFadeDuration(live);
       const fin = Number(live.fade_in_sec) || 0;
       return Math.max(0, Math.round(Math.max(0, dur - fin) * 10));
     },
@@ -443,7 +458,10 @@ export function attachAudioMixOverlay({
     step: 1,
     coarseStep: 10,
     formatValue: (v) => `Fade out ${(Number(v) / 10).toFixed(1)}s`,
-    onStep: (deltaTenths) => onNudgeFade?.(slot, 'fade_out_sec', deltaTenths / 10),
+    onStep: (deltaTenths) => {
+      const live = getClip?.(slot) ?? recording;
+      onNudgeFade?.(slot, 'fade_out_sec', deltaTenths / 10, resolveFadeDuration(live));
+    },
   });
 
   clipEl._mixOverlay = {

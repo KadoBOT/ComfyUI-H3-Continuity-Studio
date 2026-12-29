@@ -5,7 +5,7 @@ import * as tracks from './h3c_tracks.mjs?v=4b50c85b60ed';
 import { continueAfterStack, onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=0c9411b835d6';
 import { CUT_TRANSITION_TYPE_OPTIONS, WIPE_DIRECTION_OPTIONS, bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=1d05f4480151';
 import { outputWindows, resolveWindows, timelineAudioParts } from './h3c_audio_windows.mjs?v=fc9c8dd8079e';
-import { removeAudioClip } from './h3c_audio_lanes.mjs?v=c7dd370cb347';
+import { removeAudioClip } from './h3c_audio_lanes.mjs?v=e56ab5b3b17b';
 import {
   applyAudioLaneMixClasses,
   attachAudioMixOverlay,
@@ -16,7 +16,7 @@ import {
   syncAudioMixInspectorInput,
   toggleAudioClipMute,
   toggleAudioClipSolo,
-} from './h3c_audio_mix_overlay.mjs?v=6dfddc359821';
+} from './h3c_audio_mix_overlay.mjs?v=4fe04207bbc3';
 import { compilePromptSpec, createEmptyPromptSpec, normalizePromptSpec, rawToPromptSpec } from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
 import { readPromptFields } from './h3c_prompt_fields.mjs?v=943fd306aba3';
 import { shotTiming } from './h3c_prompt_shots.mjs?v=4de4871516bd';
@@ -24,7 +24,7 @@ import { CAMERA_CUE_KEYS as PICKER_CAMERA_KEYS, computeCameraCuePatch, summarize
 import CAMERA_CATALOG from './h3c_camera_catalog.mjs?v=4490ff3449e4';
 import { picturesAt, scheduleFor, scheduleWithout } from './h3c_cast.mjs?v=d151256237be';
 import { ensureFocusStyle, replaceChanged, setAccessibleLabel, setText, showImages } from './h3c_dom.mjs?v=59dbfd6fe908';
-import { attachAccessibleSlider, formatFrameTime, preserveHandleFocus } from './h3c_accessible_handle.mjs?v=0c0a3f43526f';
+import { attachAccessibleSlider, formatFrameTime, preserveHandleFocus } from './h3c_accessible_handle.mjs?v=ec4a56eec0b8';
 import { createModalFocusManager } from './h3c_focus_trap.mjs?v=a396242629cf';
 import { icon } from './h3c_icons.mjs?v=e91c97b6efd3';
 import { bindMenuPopover, bindSelectableGroup } from './h3c_a11y.mjs?v=86429c164546';
@@ -48,7 +48,7 @@ import {
   createPixelTrackAdapter,
   bindPointerDrag,
 } from './h3c_timeline_interactions.mjs?v=613ded579e6e';
-import { placeClip } from './h3c_track_editor.mjs?v=90b2de2a40f2';
+import { placeClip } from './h3c_track_editor.mjs?v=2fa64246417a';
 
 function scheduleScrubRaf(cb) {
   if (typeof globalThis.requestAnimationFrame === 'function') {
@@ -1425,18 +1425,28 @@ const CSS = `
 .h3cet-audio-row { display: flex; min-height: 60px; background: #11161c; border-bottom: 1px solid #262b38; position: relative; flex-shrink: 0; }
 .h3cet-audio-rail.has-lanes { justify-content: flex-start; padding: 6px 5px; gap: 5px; }
 .h3cet-audio-lane-head { width: 100%; height: 48px; display: flex; flex-direction: column; justify-content: center; gap: 2px; box-sizing: border-box; }
-.h3cet-audio-lane-head.is-muted .h3cet-audio-rail-slot, .h3cet-audio-lane-head.is-dimmed .h3cet-audio-rail-slot { opacity: 0.6; }
+.h3cet-audio-lane-head.is-muted .h3cet-audio-rail-slot, .h3cet-audio-lane-head.is-dimmed .h3cet-audio-rail-slot { color: #8f9ead; }
 .h3cet-audio-rail-slot { font-size: 10px; font-weight: 600; color: var(--h3c-text-muted, #9ca5b5); line-height: 1.2; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
 .h3cet-audio-track { flex: 1; padding: 6px 10px; position: relative; display: flex; flex-direction: column; gap: 5px; min-width: 0; }
 .h3cet-audio-empty { font-size: 11px; color: var(--h3c-text-subtle, #8e98ab); padding: 8px 4px; }
 .h3cet-audio-lane { position: relative; height: 48px; width: 100%; }
-.h3cet-audio-lane.is-muted .h3cet-audio-clip, .h3cet-audio-lane.is-dimmed .h3cet-audio-clip { opacity: 0.42; filter: grayscale(0.55); }
 .h3cet-audio-clip { position: absolute; top: 0; bottom: 0; background: rgba(79,167,196,0.14); border: 1px solid rgba(79,167,196,0.45); border-radius: 5px; overflow: hidden; cursor: grab; contain: layout style; touch-action: none; }
+.h3cet-audio-clip.is-disabled,
+.h3cet-audio-lane.is-muted .h3cet-audio-clip,
+.h3cet-audio-lane.is-dimmed .h3cet-audio-clip { background: #1f272b; border-color: #5c7078; border-style: dashed; }
+.h3cet-audio-clip.is-disabled .h3cet-audio-wave,
+.h3cet-audio-clip.is-disabled .h3ct-audio-mix-overlay,
+.h3cet-audio-lane.is-muted .h3cet-audio-clip .h3cet-audio-wave,
+.h3cet-audio-lane.is-muted .h3cet-audio-clip .h3ct-audio-mix-overlay,
+.h3cet-audio-lane.is-dimmed .h3cet-audio-clip .h3cet-audio-wave,
+.h3cet-audio-lane.is-dimmed .h3cet-audio-clip .h3ct-audio-mix-overlay { opacity: 0.32; filter: grayscale(0.85); }
+.h3cet-audio-clip.is-disabled .h3cet-audio-meta,
+.h3cet-audio-lane.is-muted .h3cet-audio-meta,
+.h3cet-audio-lane.is-dimmed .h3cet-audio-meta { color: #d7e2e6; background: #141c20; border-color: #5c7078; }
 .h3cet-audio-select { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; padding: 0; border: 0; border-radius: inherit; background: transparent; cursor: inherit; z-index: 2; }
 .h3cet-audio-select:focus-visible { outline: 2px solid #8fbcff; outline-offset: -2px; }
 .h3cet-audio-clip svg, .h3cet-audio-meta { pointer-events: none; }
 .h3cet-audio-clip:hover { border-color: #7cd0ec; }
-.h3cet-audio-clip.is-disabled { opacity: 0.42; border-style: dashed; }
 .h3cet-audio-clip.is-dragging { border-color: #9fe6ff; box-shadow: 0 0 0 1.5px rgba(124,208,236,0.65); cursor: grabbing; z-index: 6; }
 .h3cet-audio-handle { position: absolute; top: 0; bottom: 0; width: min(var(--h3c-target-min, 24px), 35%); cursor: ew-resize; z-index: 4; background: transparent; }
 .h3cet-root .h3ct-audio-lane-controls { display: inline-flex; align-items: center; gap: var(--h3c-target-gap, 4px); }
@@ -1448,7 +1458,7 @@ const CSS = `
 .h3cet-root .h3ct-audio-mix-overlay { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 2; }
 .h3cet-root .h3ct-audio-fade-mask { fill: rgba(11, 16, 20, 0.58); }
 .h3cet-root .h3ct-audio-gain-curve { fill: none; stroke: #ffd166; stroke-width: 1.8; vector-effect: non-scaling-stroke; opacity: 0.92; }
-.h3cet-root .h3ct-audio-gain-bar { position: absolute; left: 8px; right: 8px; height: var(--h3c-target-min, 24px); min-height: var(--h3c-target-min, 24px); transform: translateY(-50%); cursor: ns-resize; z-index: 3; touch-action: none; background: transparent; }
+.h3cet-root .h3ct-audio-gain-bar { position: absolute; left: min(var(--h3c-target-min, 24px), 35%); right: min(var(--h3c-target-min, 24px), 35%); height: var(--h3c-target-min, 24px); min-height: var(--h3c-target-min, 24px); transform: translateY(-50%); cursor: ns-resize; z-index: 3; touch-action: none; background: transparent; }
 .h3cet-root .h3ct-audio-gain-bar::after { content: ''; position: absolute; left: 0; right: 0; top: 50%; height: 2px; transform: translateY(-50%); background: rgba(255, 209, 102, 0.82); border-radius: 1px; pointer-events: none; transition: background-color .12s ease, height .12s ease; }
 .h3cet-root .h3ct-audio-gain-bar:hover::after, .h3cet-root .h3ct-audio-gain-bar:active::after { height: 3px; background: #ffe08a; }
 .h3cet-root .h3ct-audio-fade-handle { position: absolute; top: 0; width: var(--h3c-target-min, 24px); height: var(--h3c-target-min, 24px); min-width: var(--h3c-target-min, 24px); min-height: var(--h3c-target-min, 24px); cursor: ew-resize; z-index: 5; touch-action: none; background: transparent; }
@@ -6288,7 +6298,7 @@ export class ExpandedTimeline {
             onSyncInput: (slot, key, value) => syncAudioMixInspectorInput(editorRef, slot, key, value),
             onCommit: () => commitAudioMixEdit(editorRef),
             onNudgeGain: (slot, deltaDb) => nudgeAudioClipGain(editorRef, slot, deltaDb),
-            onNudgeFade: (slot, field, deltaSec) => nudgeAudioClipFade(editorRef, slot, field, deltaSec),
+            onNudgeFade: (slot, field, deltaSec, maxDuration) => nudgeAudioClipFade(editorRef, slot, field, deltaSec, { maxDuration }),
             onDragStart: (abort) => {
               this._endDrag?.();
               this._endDrag = () => abort?.();
