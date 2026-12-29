@@ -512,6 +512,13 @@
         "h3_stills_prepare"
       ]
     },
+    "POST /h3c/stills/prepare-batch": {
+      "status": "mcp_covered",
+      "tools": [
+        "h3_stills_generate_batch"
+      ],
+      "reason": "Batch still preparation endpoint used by h3_stills_generate_batch to prepare multiple storyboard stills in one request."
+    },
     "POST /h3c/stills/result": {
       "status": "mcp_covered",
       "tools": [

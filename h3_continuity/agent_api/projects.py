@@ -647,6 +647,8 @@ def context(target, expected_revision, operation):
             outputs=outputs,
             fields=fields_map,
         )
+    from .. import image_descriptions
+    result['has_continuity_vision'] = bool(image_descriptions.has_continuity_vision(result['workflow']))
     if operation == 'video_plan':
         from ..timeline_node import request_status
         result['assets'] = _text_audio_assets(document['timeline'], api, tid)
