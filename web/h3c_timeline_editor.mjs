@@ -2,7 +2,7 @@ import {decorateIcon,icon,setIconLabel} from './h3c_icons.mjs?v=e91c97b6efd3';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=7372258896e8';
 import {TrackEditor} from './h3c_track_editor.mjs?v=f0781a25ac10';
 import {Pins, SwitchSection} from './h3c_switch_section.mjs?v=04e3bb4043b7';
-import {SceneMapSection} from './h3c_scene_map_panel.mjs?v=6e6e5a70113c';
+import {SceneMapSection} from './h3c_scene_map_panel.mjs?v=4bce5f253f32';
 import * as tracks from './h3c_tracks.mjs?v=2beaad31d4e1';
 // The H3 Timeline editor: a track of boxes, the selected box and the shared prompt.
 // Plain DOM without ComfyUI imports; the host object connects it to the node.
@@ -34,7 +34,7 @@ import { attachAccessibleSlider, formatFrameTime, formatTimecode, preserveHandle
 import { formatCastChanges } from './h3c_story_client.mjs?v=55d9da64a690';
 import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=4442a683ee0d';
 import { openBatchRenderDialog } from './h3c_batch_render.mjs?v=ac5559011353';
-import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=eb2558f50ca5';
+import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=b47fa441d8eb';
 import { bindPointerDrag, isSnapBypass, resolveSnap, resolveSnapFrame } from './h3c_timeline_interactions.mjs?v=64e0da60bcee';
 import { markCommittedNumberInput } from './h3c_history.mjs?v=1d2e1d039419';
 import { formatTriggerWordsNotice } from './h3c_timeline_sockets.mjs?v=8f12e076c7cb';
@@ -52,7 +52,7 @@ import {
   extractClipAttributes,
   openPasteAttributesDialog,
   selectedBoxIndices,
-} from './h3c_bulk_inspector.mjs?v=c9c9758ef8fd';
+} from './h3c_bulk_inspector.mjs?v=15ece6d2c40b';
 
 export { MAX_TAKES, H3_MODE_LABELS, describeH3Mode };
 
@@ -530,7 +530,6 @@ const CSS = `
 .h3ct-lora-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 6px 8px;
   border: 1px solid #343a46; border-radius: 6px; background: #14171d; min-width: 0; }
 .h3ct-lora-row.is-missing { border-color: #8a6d3b; }
-.h3ct-lora-toggle { width: 15px; height: 15px; margin: 0; accent-color: var(--h3b-accent); cursor: pointer; flex: 0 0 auto; }
 .h3ct-lora-select { flex: 1 1 160px; min-width: 120px; max-width: 100%; height: 28px; padding: 2px 6px;
   font: inherit; color: #e3e7ee; background: var(--comfy-input-bg, #101218);
   border: 1px solid var(--border-color, #3a414d); border-radius: 4px; }
