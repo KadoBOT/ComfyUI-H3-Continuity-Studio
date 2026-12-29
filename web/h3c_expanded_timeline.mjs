@@ -48,7 +48,7 @@ import {
   createPixelTrackAdapter,
   bindPointerDrag,
 } from './h3c_timeline_interactions.mjs?v=64e0da60bcee';
-import { placeClip } from './h3c_track_editor.mjs?v=f0781a25ac10';
+import { placeClip } from './h3c_track_editor.mjs?v=c0c48b629a59';
 
 function scheduleScrubRaf(cb) {
   if (typeof globalThis.requestAnimationFrame === 'function') {
@@ -1204,7 +1204,11 @@ const CSS = `
 .h3cet-ptrack-row { position: relative; height: 84px; }
 .h3cet-ptrack-row > .h3cet-prompt-cell { position: absolute; top: 0; }
 .h3cet-audio-player { width: 100%; height: 30px; margin: 2px 0; }
+.h3cet-body { display: flex; flex: 1 1 auto; min-height: 0; min-width: 0; overflow: hidden; }
 .h3cet-viewport { position: relative; flex: 1 1 auto; min-height: 0; min-width: 0; overflow: auto; background: #0e1117; display: flex; flex-direction: column; contain: layout style; scrollbar-color: #363e52 transparent; }
+.h3cet-index-host { flex: 0 0 min(340px, 40vw); min-width: 240px; max-width: 380px; min-height: 0; display: flex; flex-direction: column; border-left: 1px solid #282e3b; background: #14171e; padding: 6px; box-sizing: border-box; overflow: hidden; }
+.h3cet-index-host[hidden] { display: none !important; }
+.h3cet-index-host > .h3cti-drawer { flex: 1 1 auto; min-height: 0; max-height: none; }
 .h3cet-canvas { position: relative; min-width: 100%; min-height: 100%; flex: 1 0 auto; display: flex; flex-direction: column; background: #12161e; }
 .h3cet-playhead { position: absolute; top: 0; bottom: 0; width: 1.5px; background: #ff6b6b; opacity: 0.92; z-index: 14; pointer-events: none; will-change: left; }
 .h3cet-playhead-cap { position: absolute; top: 0; transform: translateX(-50%); width: 10px; height: 10px; background: #ff6b6b; clip-path: polygon(0 0, 100% 0, 100% 55%, 50% 100%, 0 55%); z-index: 15; pointer-events: none; }
@@ -1310,6 +1314,8 @@ const CSS = `
 .h3cet-mem-drag-pill { position: absolute; z-index: 47; pointer-events: none; transform: translate(-50%, -50%); padding: 3px 9px; border-radius: 999px; background: rgba(18,24,34,0.96); border: 1px solid #9be282; color: #e2ffd4; font-size: 10.5px; font-weight: 600; white-space: nowrap; box-shadow: 0 6px 18px rgba(0,0,0,0.65); }
 .h3cet-clip-card:hover { border-color: #55627c; }
 .h3cet-clip-card.is-selected { border-color: #6ea5ff; box-shadow: 0 0 0 1px #6ea5ff; }
+.h3cet-clip-card.is-dimmed { opacity: 0.28; filter: saturate(0.45); }
+.h3cet-prompt-cell.is-dimmed { opacity: 0.35; }
 .h3cet-clip-card.is-multi-selected:not(.is-selected) { border-color: #6ea5ff; border-style: dashed; }
 .h3cet-clip-card.is-mem-scene { border-color: #56cc8a; }
 .h3cet-clip-card.is-mem-scene_tail { border-color: #56cc8a; border-style: dashed; }
@@ -1954,7 +1960,11 @@ export class ExpandedTimeline {
     connGroup.append(this.connSwitch);
     this.ctxBar = el('div', 'h3cet-ctx');
     this._buildPersistentCtxBar();
-    this.controlBar.append(connGroup, this.ctxBar);
+    if (this.editor?.timelineIndex?.expandedBar) {
+      this.controlBar.append(connGroup, this.editor.timelineIndex.expandedBar, this.ctxBar);
+    } else {
+      this.controlBar.append(connGroup, this.ctxBar);
+    }
 
     this.legendBar = buildLegendBar();
 
@@ -2127,11 +2137,15 @@ export class ExpandedTimeline {
       this.emptyLanesEl,
     );
     this.viewportEl.append(this.canvasEl);
+    this.bodyRow = el('div', 'h3cet-body');
+    this.indexDrawerHost = el('div', 'h3cet-index-host');
+    this.indexDrawerHost.hidden = true;
+    this.bodyRow.append(this.viewportEl, this.indexDrawerHost);
 
     // 10. Slim sticky bottom Add-lane footer bar (matching regular timeline's .h3ct-track-footer)
     this.footerBar = this._buildFooterBar();
 
-    this.root.append(this.controlBar, this.legendBar, this.takeBanner, this.liveBanner, this.viewportEl, this.footerBar);
+    this.root.append(this.controlBar, this.legendBar, this.takeBanner, this.liveBanner, this.bodyRow, this.footerBar);
 
     // Clicking empty track space below lanes closes floating composer / popovers calmly.
     this.viewportEl.addEventListener('click', (event) => {
@@ -2499,15 +2513,64 @@ export class ExpandedTimeline {
     }
     this.active = next;
     this.root.hidden = !next;
+    if (this.editor?.timelineIndex) {
+      this.editor.timelineIndex.mountDrawer(next ? this.indexDrawerHost : this.editor.timelineIndex.compactDrawerHost);
+    }
     if (next) {
       this.zoom = this.editor?.zoom ?? this.zoom ?? 1;
       if (this.editor?.playheadFrame != null) this._playheadFrame = this.editor.playheadFrame;
       this.viewportEl.style?.setProperty?.('--h3ct-zoom', String(this.zoom));
       this._lastVpWidth = this.viewportEl.clientWidth || 0;
       this._lastVpHeight = this.root.clientHeight || this.viewportEl.clientHeight || 0;
-      if (changed && render) this.render();
-      else this._syncLivePreviewDom();
+      if (changed && render) {
+        this.render();
+      } else {
+        this._syncLivePreviewDom();
+        this.editor?.timelineIndex?.render?.();
+        this.applyFilterDimming();
+      }
+    } else if (changed) {
+      this.editor?.timelineIndex?.render?.();
     }
+  }
+
+  applyFilterDimming() {
+    const matchSet = this.editor?.timelineIndex?.getMatchSet?.() ?? null;
+    for (const [id, rec] of this._videoNodes.entries()) {
+      if (!rec?.card || rec.kind === 'bridge' || rec.kind === 'bridge-spacer') continue;
+      const boxId = rec.card.dataset?.clipId ?? id;
+      const dimmed = Boolean(matchSet && boxId && !matchSet.has(boxId));
+      rec.card.classList.toggle('is-dimmed', dimmed);
+      rec.card.dataset.filterMatch = !matchSet ? '' : (dimmed ? '0' : '1');
+    }
+    for (const [id, rec] of this._promptNodes.entries()) {
+      if (rec?.kind === 'bridge') continue;
+      const cell = rec?.cell ?? rec;
+      if (!cell?.classList) continue;
+      const boxId = rec?.boxId ?? id;
+      const dimmed = Boolean(matchSet && boxId && !matchSet.has(boxId));
+      cell.classList.toggle('is-dimmed', dimmed);
+      cell.dataset.filterMatch = !matchSet ? '' : (dimmed ? '0' : '1');
+    }
+  }
+
+  scrollToClip(boxId) {
+    if (!boxId || !this.viewportEl) return;
+    const g = this._layout?.geom?.[boxId];
+    if (g && Number.isFinite(g.x)) {
+      const vpW = this.viewportEl.clientWidth || 0;
+      const target = Math.max(0, Math.round(g.x + (g.w || 0) * 0.5 - vpW * 0.5));
+      this.viewportEl.scrollLeft = target;
+    }
+    const rec = this._videoNodes.get(boxId);
+    rec?.card?.scrollIntoView?.({ inline: 'center', block: 'nearest' });
+  }
+
+  scrollToFrame(frame) {
+    if (!this.viewportEl || !this._spans || !this._layout) return;
+    const x = this._baseFrameToTrackX(Math.max(0, Math.round(Number(frame) || 0)));
+    const vpW = this.viewportEl.clientWidth || 0;
+    this.viewportEl.scrollLeft = Math.max(0, Math.round(x - vpW * 0.5));
   }
 
   setZoom(zoom, { render = true } = {}) {
@@ -3206,6 +3269,7 @@ export class ExpandedTimeline {
       && this._spans.items.reduce((n, it) => n + (it.kind === 'clip' ? 1 : 0), 0) === state.boxes.length
     ) {
       this._updateVisualMemoryAndSelection();
+      this.editor?.timelineIndex?.render?.({ skipRecompute: true });
       return;
     }
 
@@ -3249,6 +3313,8 @@ export class ExpandedTimeline {
       this._syncFooterAndEmptyLanes(state, spans);
       this.placePlayhead(this._playheadFrame);
       this._syncLivePreviewDom();
+      this.editor?.timelineIndex?.render?.({ renderIndex });
+      this.applyFilterDimming();
 
       if (this._composerTarget) {
         const valid = this._composerTarget.kind === 'bridge'
@@ -4065,6 +4131,10 @@ export class ExpandedTimeline {
       const card = el('div', 'h3cet-clip-card');
       card.dataset.clipId = box.id;
       card.dataset.clipIndex = String(idx);
+      const matchSet = editor.timelineIndex?.getMatchSet?.() ?? null;
+      const isDimmed = Boolean(matchSet && !matchSet.has(box.id));
+      card.dataset.filterMatch = !matchSet ? '' : (isDimmed ? '0' : '1');
+      card.classList.toggle('is-dimmed', isDimmed);
       const selectBtn = el('button', 'h3cet-clip-select');
       selectBtn.type = 'button';
       const selectGroup = bindSelectableGroup({

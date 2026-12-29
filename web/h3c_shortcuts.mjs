@@ -75,6 +75,8 @@ export const STUDIO_SHORTCUTS = Object.freeze([
       Object.freeze({ keys: Object.freeze(['M']), characterKey: true, action: 'marker', description: 'Add or edit marker at playhead' }),
       Object.freeze({ keys: Object.freeze(['Shift', 'M']), characterKey: true, singleOnly: true, action: 'prevMarker', description: 'Jump to previous marker' }),
       Object.freeze({ keys: Object.freeze(['Alt', 'M']), description: 'Jump to next marker' }),
+      Object.freeze({ keys: Object.freeze(['Ctrl/Cmd', 'Shift', 'C']), description: 'Copy attributes from selected clip' }),
+      Object.freeze({ keys: Object.freeze(['Ctrl/Cmd', 'Shift', 'V']), description: 'Paste attributes onto selected clip(s)' }),
       Object.freeze({ keys: Object.freeze(['Delete']), altKeys: Object.freeze(['Backspace']), description: 'Ripple delete selected clip, bridge, or patch' }),
       Object.freeze({ keys: Object.freeze(['Shift', 'Delete']), altKeys: Object.freeze(['Shift', 'Backspace']), description: 'Lift delete selected clip (leave gap)' }),
     ]),
@@ -84,8 +86,9 @@ export const STUDIO_SHORTCUTS = Object.freeze([
     items: Object.freeze([
       Object.freeze({ keys: Object.freeze(['Ctrl/Cmd', 'Z']), description: 'Undo last Timeline edit' }),
       Object.freeze({ keys: Object.freeze(['Ctrl/Cmd', 'Shift', 'Z']), altKeys: Object.freeze(['Ctrl/Cmd', 'Y']), description: 'Redo undone edit' }),
+      Object.freeze({ keys: Object.freeze(['Ctrl/Cmd', 'F']), description: 'Search timeline clips & markers / open Edit Index' }),
       Object.freeze({ keys: Object.freeze(['Ctrl/Cmd', 'K']), description: 'Open project library' }),
-      Object.freeze({ keys: Object.freeze(['Esc']), description: 'Dismiss modal or popover, leave field, exit view, or close Studio' }),
+      Object.freeze({ keys: Object.freeze(['Esc']), description: 'Dismiss modal or popover, leave field, clear multi-selection, exit view, or close Studio' }),
     ]),
   }),
   Object.freeze({
