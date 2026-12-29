@@ -18,11 +18,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from . import timing
+
 WEIGHTS_DIR = Path(__file__).resolve().parent / "weights"
 SEAM_LORA_FILENAME = "h3_seam_continuity_lora_v1.safetensors"
 
 # Explicit per-node input classification for schema-drift guardrails.
-# Every input declared in `define_schema` for these three continuity nodes MUST be listed here.
+# Every input declared in `define_schema` for these continuity nodes MUST be listed here.
 CONTINUITY_NODE_INPUTS: dict[str, dict[str, str]] = {
     "H3C_ContinuationModel": {
         "model": "model_branch",
@@ -54,11 +56,25 @@ CONTINUITY_NODE_INPUTS: dict[str, dict[str, str]] = {
         "seam_adapter_strength": "protection_only",
         "on_context_windows": "protection_only",
     },
+    "H3C_ContextWindows": {
+        "model": "passthrough_active",
+        "context_length": "window_setting",
+        "context_overlap": "window_setting",
+        "fuse_method": "window_setting",
+        "freenoise": "window_setting",
+        "split_conds_to_windows": "window_setting",
+        "segment": "segment_selector",
+        "min_frames": "skip_threshold",
+    },
 }
 
 PROTECTION_PASSTHROUGH_ALLOWLIST: frozenset[str] = frozenset(
     name for name, role in CONTINUITY_NODE_INPUTS["H3C_ContinuityProtection"].items()
     if role == "passthrough_active"
+)
+CONTEXT_WINDOWS_ACTIVE_INPUTS: frozenset[str] = frozenset(
+    name for name, role in CONTINUITY_NODE_INPUTS["H3C_ContextWindows"].items()
+    if role in ("passthrough_active", "window_setting")
 )
 ROUTER_PRESERVED_INPUTS: frozenset[str] = frozenset(
     name for name, role in CONTINUITY_NODE_INPUTS["H3C_ClipLoraRouter"].items()
@@ -343,3 +359,75 @@ def resolve_timeline_clip_loras(
 def filter_protection_passthrough_inputs(inputs: dict[str, Any]) -> dict[str, Any]:
     """Keep only allowlisted active passthrough inputs on H3C_ContinuityProtection."""
     return {key: value for key, value in inputs.items() if key in PROTECTION_PASSTHROUGH_ALLOWLIST}
+
+
+def _resolve_context_window_number(
+    inputs: dict[str, Any],
+    key: str,
+    default: int,
+    resolved_values: dict[str, Any] | None,
+) -> tuple[bool, Any]:
+    if resolved_values is not None and key in resolved_values:
+        return True, resolved_values[key]
+    raw = inputs.get(key, default)
+    if is_link(raw):
+        return False, raw
+    return True, raw
+
+
+def resolve_context_windows(
+    inputs: dict[str, Any],
+    segment_frames: Any,
+    *,
+    resolved_values: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Resolve effective H3C_ContextWindows inputs when ``segment`` is connected.
+
+    Mirrors ``H3C_ContextWindows.execute()``:
+    - Non-integer, boolean, missing, or non-positive ``segment_frames`` runs windowing.
+    - When windowing skips (``frames <= min_frames`` or ``window_count <= 1``), returns only
+      ``model`` plus a passthrough marker so edits to unused window settings keep cache hits.
+    - When windowing runs, drops ``segment`` and ``min_frames`` and keeps the active windowing
+      inputs.
+    - When a linked ``context_length``, ``context_overlap``, or ``min_frames`` value is not yet
+      available and skipping cannot be proven, drops ``segment``, keeps remaining inputs, and
+      includes ``segment_frames`` so caching remains sound without raising ``Uncacheable``.
+    """
+    active_inputs = {key: value for key, value in inputs.items() if key in CONTEXT_WINDOWS_ACTIVE_INPUTS}
+    if not isinstance(segment_frames, int) or isinstance(segment_frames, bool) or segment_frames <= 0:
+        return active_inputs
+
+    min_resolved, min_val = _resolve_context_window_number(inputs, "min_frames", 0, resolved_values)
+    if min_resolved:
+        try:
+            threshold = int(min_val or 0)
+        except (TypeError, ValueError):
+            min_resolved = False
+        else:
+            if threshold > 0 and segment_frames <= threshold:
+                skipped: dict[str, Any] = {"__context_windows_skipped__": True}
+                if "model" in inputs:
+                    skipped["model"] = inputs["model"]
+                return skipped
+
+    len_resolved, len_val = _resolve_context_window_number(inputs, "context_length", 124, resolved_values)
+    ovl_resolved, ovl_val = _resolve_context_window_number(inputs, "context_overlap", 39, resolved_values)
+    if len_resolved and ovl_resolved and not isinstance(len_val, bool) and not isinstance(ovl_val, bool):
+        try:
+            length, overlap = timing.window_settings(int(len_val), int(ovl_val))
+            count = timing.window_count(segment_frames, length, overlap)
+        except (TypeError, ValueError):
+            pass
+        else:
+            if count <= 1:
+                skipped = {"__context_windows_skipped__": True}
+                if "model" in inputs:
+                    skipped["model"] = inputs["model"]
+                return skipped
+            if min_resolved:
+                return active_inputs
+
+    fallback = {key: value for key, value in inputs.items() if key != "segment"}
+    fallback["__segment_frames__"] = segment_frames
+    return fallback
+

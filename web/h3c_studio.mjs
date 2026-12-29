@@ -7,16 +7,16 @@ import {rememberDisclosures} from './h3c_switch_section.mjs?v=04e3bb4043b7';
 // closes, opens another Timeline or the Timeline's Story changes. Its Story page edits the Story node's inputs.
 import { estimateRemainingMs, formatDuration, liveBadge, progressText, watchStatus } from './h3c_render_watch.mjs?v=e592a2b8749a';
 import { isBatchActive, isBatchNotice, isBatchPaused, isBatchPausedOnError, isBatchRecoverable } from './h3c_batch_client.mjs?v=8826ea740e21';
-import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=748a8fc53e8c';
+import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=b854775e4775';
 import { templateRow } from './h3c_templates.mjs?v=f06546885f92';
 import { ideaImagesRow } from './h3c_idea_images.mjs?v=b10b65eca288';
 import { formatCastChanges } from './h3c_story_client.mjs?v=55d9da64a690';
-import { addBox, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, removeBridge, soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=0c9411b835d6';
+import { addBox, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, removeBridge, soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=bf2ff3d82452';
 import * as tracks from './h3c_tracks.mjs?v=4b50c85b60ed';
 
-import { draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=11a534247514';
-import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3c_sequence_player.mjs?v=2071da180eb4';
-import { ComparePlayer } from './h3c_compare_player.mjs?v=698276f2c12f';
+import { draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=702829be02c2';
+import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3c_sequence_player.mjs?v=baf2026b90b6';
+import { ComparePlayer } from './h3c_compare_player.mjs?v=4953a1a394d9';
 import {historyShortcut} from './h3c_history.mjs?v=b15ea56fe9b4';
 import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=eeb671e712ec';
@@ -27,8 +27,8 @@ import {createConfirmDialog, openConfirmDialog} from './h3c_confirm_dialog.mjs?v
 import {createAsyncLock, runAsyncAction} from './h3c_async.mjs?v=39940d9948c7';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {StageTransport} from './h3c_transport.mjs?v=8cde555a347f';
-import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=5ce502898326';
-import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=c7068307791d';
+import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=5345071fabba';
+import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=aebc9f3d118c';
 import {CONTINUOUS_EXPORT_COPY, DATASET_EXPORT_COPY, formatUserError} from './h3c_copy.mjs?v=b1a75346ebe4';
 import {scopesMatch} from './h3c_continuous_export_client.mjs?v=b80a051ff4b3';
 
@@ -47,15 +47,31 @@ function findActiveNestedDialog(studio) {
   return null;
 }
 
+function isPlaybackScrubber(node) {
+  if (!node || typeof node !== 'object') return false;
+  const tag = String(node.tagName || '').toUpperCase();
+  if (tag !== 'INPUT') return false;
+  const type = String(node.type || node.getAttribute?.('type') || '').toLowerCase();
+  if (type !== 'range') return false;
+  if (node.dataset?.playbackScrubber === 'true' || node.getAttribute?.('data-playback-scrubber') === 'true') {
+    return true;
+  }
+  const classList = node.classList;
+  if (classList?.contains?.('h3ccmp-scrubber') || classList?.contains?.('h3csp-scrubber')) {
+    return true;
+  }
+  const cls = typeof node.className === 'string' ? node.className : '';
+  return /\b(?:h3ccmp-scrubber|h3csp-scrubber)\b/.test(cls);
+}
+
 // Strict input-focus guard for NLE keyboard shortcuts (INPUT|TEXTAREA|SELECT or contenteditable).
-// Range sliders (e.g. compare scrubber) are exempt so Space and J/K/L remain active while their own keydown handles arrows/Home/End/PageUp/PageDown.
+// Only playback scrubbers (.h3ccmp-scrubber / .h3csp-scrubber / data-playback-scrubber) are exempt so Space and J/K/L remain active while other range sliders keep native keyboard stepping.
 export function isEditableTarget(node) {
   let cur = node;
   while (cur && typeof cur === 'object') {
     const tag = String(cur.tagName || '').toUpperCase();
     if (tag === 'INPUT') {
-      const type = String(cur.type || cur.getAttribute?.('type') || '').toLowerCase();
-      if (type !== 'range') return true;
+      if (!isPlaybackScrubber(cur)) return true;
     } else if (tag === 'TEXTAREA' || tag === 'SELECT') {
       return true;
     }
@@ -67,14 +83,13 @@ export function isEditableTarget(node) {
   return false;
 }
 
-// Native <Space> should only pass through on links, selects, summaries, checkboxes/radios/switches, non-range inputs, or buttons inside dialogs/forms.
+// Native <Space> should only pass through on links, selects, summaries, checkboxes/radios/switches, non-scrubber inputs, or buttons inside dialogs/forms.
 export function shouldNativeSpacePassThrough(node) {
   if (!node || typeof node !== 'object') return false;
   const tag = String(node.tagName || '').toUpperCase();
   if (tag === 'A' || tag === 'SELECT' || tag === 'SUMMARY') return true;
   if (tag === 'INPUT') {
-    const type = String(node.type || node.getAttribute?.('type') || '').toLowerCase();
-    return type !== 'range';
+    return !isPlaybackScrubber(node);
   }
   if (tag === 'BUTTON') {
     if (node.closest?.('dialog, form')) return true;
@@ -3641,6 +3656,7 @@ export class Studio {
     this.hideModelPreflightBanner();
     this.hideSyncNotice();
     this.hideActivity();
+    this._cancelComparePromotion?.();
     this.announcer?.clear?.();
     this._lastExportAnnouncement = '';
     this._clearProgressTick?.();
@@ -4007,6 +4023,9 @@ export class Studio {
 
   setView(view, {autoplay = false} = {}) {
     if (this.host?.pendingRenderStatus) this.host.pendingRenderStatus = null;
+    if (this.view === 'compare' && view !== 'compare') {
+      this._cancelComparePromotion?.();
+    }
     if (view !== 'full') {
       this.pendingFullPlay = false;
       this.pendingRegion = null;
@@ -8004,7 +8023,13 @@ export class Studio {
         }
       }
 
-      if (this.chosen !== chosen || this._promoteCompareToken !== token) return false;
+      if (this.chosen !== chosen
+        || this._promoteCompareToken !== token
+        || this.view !== 'compare'
+        || this.root?.hidden
+        || this.host?.editor !== editor) {
+        return false;
+      }
       if (fetchError) {
         this._syncCompareUseButton(chosen);
         this._notifyCompare(`Couldn’t load takes to promote Take B: ${fetchError}`);
@@ -8076,11 +8101,15 @@ export class Studio {
     this.setView('compare');
   }
 
-  exitCompare() {
+  _cancelComparePromotion() {
     this._promoteCompareToken = (this._promoteCompareToken ?? 0) + 1;
     this._activePromoteToken = null;
     this._activePromoteChosen = null;
     this.comparePlayer?.setUseBusy?.(false);
+  }
+
+  exitCompare() {
+    this._cancelComparePromotion();
     if (this.view !== 'compare') return;
     this.switchTake();
   }
@@ -8457,8 +8486,9 @@ export class Studio {
     this.syncVideoLoop(player);
     const preservingForwardShuttle = !mountedFresh && !player.paused && (this.shuttleSpeed ?? 0) >= 1;
     if (!preservingForwardShuttle) {
+      const hadShuttle = (this.shuttleSpeed ?? 0) !== 0;
       if (mountedFresh && (this.shuttleSpeed ?? 0) < 0) this._stopReverseShuttle?.();
-      const resetShuttle = (mountedFresh || (this.shuttleSpeed ?? 0) > 0) && (this.shuttleSpeed ?? 0) !== 0;
+      const resetShuttle = (mountedFresh && hadShuttle) || (this.shuttleSpeed ?? 0) > 0;
       if (resetShuttle) this.shuttleSpeed = 0;
       player.playbackRate = this._effectivePlaybackRate();
       if (resetShuttle) this.syncTransport?.();

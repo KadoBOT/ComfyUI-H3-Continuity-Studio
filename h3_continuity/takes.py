@@ -205,13 +205,15 @@ class _Sequence:
         self.reload()
 
     def reload(self, *, removed_folder=None, added_folders=()):
+        from . import stacks
         self.manifest = store.load_manifest(self.folder)
         self.aligned = store.align(self.manifest, [item.id for item in self.parsed.boxes])
         self.entries = {entry["index"]: entry for entry in self.manifest["segments"]}
         self.stale_cache = {}
+        self.take_index = stacks.TakeIndex(self.folder, cancelled=self._cancelled)
         self.is_done, self.reasons = timeline_node.status_test(
             self.parsed, self.folder, self.entries, self.known, self.context,
-            stale_cache=self.stale_cache, manifest=self.manifest)
+            stale_cache=self.stale_cache, manifest=self.manifest, take_index=self.take_index)
         if (removed_folder is not None or added_folders) and self._saved is not None:
             added_list = [rel for rel in added_folders if rel]
             try:
@@ -360,7 +362,8 @@ def box_fit(sequence, index, take):
     variant = _parsed_for_native_box_take(sequence.parsed, index, seed, entry)
     problem = timeline_node.box_problem(variant, index, entry, sequence.folder, sequence.entries, sequence.known,
                                         sequence.context, sequence.is_done, files=directory,
-                                        manifest=sequence.manifest)
+                                        manifest=sequence.manifest,
+                                        take_index=getattr(sequence, "take_index", None))
     if problem:
         kind, sentence = problem
         return WHY.get(kind) or sentence[:1].lower() + sentence[1:].removesuffix(".")
@@ -1477,6 +1480,7 @@ def status(body, *, cancelled=None):
     _check_cancelled(cancelled)
     followed = []
     preloaded = None
+    preloaded_take_index = None
     has_takes_dir = os.path.isdir(os.path.join(folder, "takes"))
     try:
         from .timeline_api.service import authorize_sequence
@@ -1504,6 +1508,7 @@ def status(body, *, cancelled=None):
                 if not need_follow:
                     preloaded = (sequence.manifest, sequence.is_done, sequence.reasons,
                                  sequence.stale_cache, sequence.aligned, manifest_stamp)
+                    preloaded_take_index = sequence.take_index
             if need_follow:
                 with continuity.sequence_lock(folder):
                     _check_cancelled(cancelled)
@@ -1511,13 +1516,16 @@ def status(body, *, cancelled=None):
                     followed = _follow_sequence(sequence, cancelled=cancelled)
                     preloaded = (sequence.manifest, sequence.is_done, sequence.reasons,
                                  sequence.stale_cache, sequence.aligned, store.manifest_stamp(folder))
+                    preloaded_take_index = sequence.take_index
     except ERRORS:
         followed = []
         preloaded = None
+        preloaded_take_index = None
     try:
         found = timeline_node._request_status_prepared(
             body.get("name"), parsed, folder, known, context,
-            materialize=True, materialize_video=False, cancelled=cancelled, preloaded=preloaded)
+            materialize=True, materialize_video=False, cancelled=cancelled, preloaded=preloaded,
+            preloaded_take_index=preloaded_take_index)
     except (AttributeError, OverflowError, TypeError, ValueError, OSError) as error:
         return {"ok": False, "error": str(error)}
     if followed and found.get("ok"):

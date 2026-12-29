@@ -266,6 +266,233 @@ test('ComparePlayer split-wipe divider is keyboard accessible and supports point
   }
 });
 
+test('ComparePlayer supports single-pointer stage click positioning and suppresses drag-release click', () => {
+  const media = makeMediaDom();
+  try {
+    const wipeChanges = [];
+    const player = new ComparePlayer({
+      srcA: '/view/a.mp4',
+      srcB: '/view/b.mp4',
+      onWipeChange: (pct) => wipeChanges.push(pct),
+    });
+    player.stage.getBoundingClientRect = () => ({ left: 100, width: 400, top: 0, height: 225 });
+
+    const stageClick = (clientX, { target = player.stage, button = 0 } = {}) => {
+      const ev = new CustomEvent('click', { bubbles: true, cancelable: true });
+      ev.button = button;
+      ev.clientX = clientX;
+      Object.defineProperty(ev, 'target', { value: target });
+      player.stage.dispatchEvent(ev);
+    };
+
+    // Single-pointer stage click in wipe layout repositions divider
+    stageClick(220); // (220 - 100) / 400 = 30%
+    assert.equal(player.wipe, 30);
+    assert.equal(player.divider.getAttribute('aria-valuenow'), '30');
+    assert.equal(player.divider.getAttribute('aria-valuetext'), '30%');
+    assert.deepEqual(wipeChanges, [30]);
+
+    // Click targeting divider or its handle is ignored
+    stageClick(380, { target: player.divider });
+    stageClick(380, { target: player.handle });
+    assert.equal(player.wipe, 30);
+
+    // Non-finite clientX and zero-width stage are ignored
+    stageClick(Number.NaN);
+    stageClick(undefined);
+    assert.equal(player.wipe, 30);
+    player.stage.getBoundingClientRect = () => ({ left: 100, width: 0, top: 0, height: 225 });
+    stageClick(380);
+    assert.equal(player.wipe, 30);
+    player.stage.getBoundingClientRect = () => ({ left: 100, width: 400, top: 0, height: 225 });
+
+    // Side-by-side layout ignores stage clicks
+    player.setLayout('side-by-side');
+    stageClick(380);
+    assert.equal(player.wipe, 30);
+    player.setLayout('wipe');
+
+    // Drag release suppresses the immediate stage click, but subsequent stage clicks work
+    const ptrEv = (type, clientX) => {
+      const ev = new CustomEvent(type, { bubbles: true, cancelable: true });
+      ev.button = 0;
+      ev.pointerId = 1;
+      ev.clientX = clientX;
+      player.divider.dispatchEvent(ev);
+    };
+    ptrEv('pointerdown', 300); // 50%
+    ptrEv('pointermove', 340); // 60%
+    ptrEv('pointerup', 340);
+    assert.equal(player.wipe, 60);
+
+    stageClick(140); // immediately after drag release -> suppressed
+    assert.equal(player.wipe, 60);
+
+    stageClick(140); // subsequent normal click -> 10%
+    assert.equal(player.wipe, 10);
+
+    // pointercancel does NOT suppress the next stage click
+    ptrEv('pointerdown', 300); // 50%
+    ptrEv('pointercancel', 300);
+    stageClick(180); // (180 - 100) / 400 = 20%
+    assert.equal(player.wipe, 20);
+
+    // destroy() removes the stage click listener
+    const callsBeforeDestroy = wipeChanges.length;
+    player.destroy();
+    stageClick(420);
+    assert.equal(player.wipe, 20);
+    assert.equal(wipeChanges.length, callsBeforeDestroy);
+  } finally {
+    media.restore();
+  }
+});
+
+test('ComparePlayer provides single-pointer wipe step and preset toolbar controls', () => {
+  const media = makeMediaDom();
+  try {
+    const wipeChanges = [];
+    const player = new ComparePlayer({
+      srcA: '/view/a.mp4',
+      srcB: '/view/b.mp4',
+      onWipeChange: (pct) => wipeChanges.push(pct),
+    });
+
+    assert.equal(player.wipeGroup.getAttribute('role'), 'group');
+    assert.equal(player.wipeGroup.getAttribute('aria-label'), 'Split wipe position');
+    assert.equal(player.wipeGroup.hidden, false);
+
+    const stepLeft = buttonNamed(player.controls, '-5%');
+    const preset25 = buttonNamed(player.controls, '25%');
+    const preset50 = buttonNamed(player.controls, '50%');
+    const preset75 = buttonNamed(player.controls, '75%');
+    const stepRight = buttonNamed(player.controls, '+5%');
+
+    assert.equal(stepLeft.getAttribute('aria-label'), 'Move split wipe left 5%');
+    assert.equal(preset25.getAttribute('aria-label'), 'Set split wipe to 25%');
+    assert.equal(preset50.getAttribute('aria-label'), 'Set split wipe to 50%');
+    assert.equal(preset75.getAttribute('aria-label'), 'Set split wipe to 75%');
+    assert.equal(stepRight.getAttribute('aria-label'), 'Move split wipe right 5%');
+
+    // Initial state at 50%: 50% pressed, step buttons enabled
+    assert.equal(preset25.getAttribute('aria-pressed'), 'false');
+    assert.equal(preset50.getAttribute('aria-pressed'), 'true');
+    assert.equal(preset75.getAttribute('aria-pressed'), 'false');
+    assert.equal(stepLeft.disabled, false);
+    assert.equal(stepRight.disabled, false);
+
+    // Preset clicks update wipe and aria-pressed
+    preset25.click();
+    assert.equal(player.wipe, 25);
+    assert.equal(preset25.getAttribute('aria-pressed'), 'true');
+    assert.equal(preset50.getAttribute('aria-pressed'), 'false');
+    assert.equal(preset75.getAttribute('aria-pressed'), 'false');
+
+    preset75.click();
+    assert.equal(player.wipe, 75);
+    assert.equal(preset25.getAttribute('aria-pressed'), 'false');
+    assert.equal(preset75.getAttribute('aria-pressed'), 'true');
+
+    // Step buttons move by 5% and clear preset aria-pressed
+    stepRight.click();
+    assert.equal(player.wipe, 80);
+    assert.equal(preset75.getAttribute('aria-pressed'), 'false');
+
+    stepLeft.click();
+    assert.equal(player.wipe, 75);
+    assert.equal(preset75.getAttribute('aria-pressed'), 'true');
+
+    // Preset aria-pressed matches 1-decimal rendered value (< 0.05 tolerance), not integer rounding
+    player.setWipe(50.4);
+    assert.equal(preset50.getAttribute('aria-pressed'), 'false');
+    player.setWipe(49.98);
+    assert.equal(preset50.getAttribute('aria-pressed'), 'true');
+    player.setWipe(50);
+
+    // Boundary disabled states at 0% and 100%
+    player.setWipe(0);
+    assert.equal(stepLeft.disabled, true);
+    assert.equal(stepRight.disabled, false);
+    stepRight.click();
+    assert.equal(player.wipe, 5);
+    assert.equal(stepLeft.disabled, false);
+
+    player.setWipe(100);
+    assert.equal(stepLeft.disabled, false);
+    assert.equal(stepRight.disabled, true);
+    stepLeft.click();
+    assert.equal(player.wipe, 95);
+    assert.equal(stepRight.disabled, false);
+
+    assert.ok(wipeChanges.includes(25));
+    assert.ok(wipeChanges.includes(75));
+    assert.ok(wipeChanges.includes(80));
+
+    // Layout toggle hides wipeGroup in side-by-side and restores it in wipe
+    player.sideBySideButton.click();
+    assert.equal(player.wipeGroup.hidden, true);
+    player.wipeButton.click();
+    assert.equal(player.wipeGroup.hidden, false);
+
+    player.destroy();
+  } finally {
+    media.restore();
+  }
+});
+
+test('ComparePlayer preserves keyboard focus when step buttons disable at 0% and 100%', () => {
+  const media = makeMediaDom();
+  const prevActive = document.activeElement;
+  try {
+    const player = new ComparePlayer({ srcA: '/view/a.mp4', srcB: '/view/b.mp4', wipe: 5 });
+    const stepLeft = player.wipeStepLeftButton;
+    const stepRight = player.wipeStepRightButton;
+
+    // Simulate browser focus + disabling a focused element dropping activeElement to null.
+    const wireBrowserFocus = (node) => {
+      let isDisabled = Boolean(node.disabled);
+      Object.defineProperty(node, 'disabled', {
+        get: () => isDisabled,
+        set: (v) => {
+          isDisabled = Boolean(v);
+          if (isDisabled && document.activeElement === node) document.activeElement = null;
+        },
+        configurable: true,
+      });
+      node.focus = () => {
+        if (!node.disabled) document.activeElement = node;
+      };
+    };
+    wireBrowserFocus(stepLeft);
+    wireBrowserFocus(stepRight);
+    wireBrowserFocus(player.divider);
+
+    // Focusing -5% at 5% and activating it moves wipe to 0%, disables -5%, and moves focus to +5%.
+    stepLeft.focus();
+    assert.equal(document.activeElement, stepLeft);
+    stepLeft.click();
+    assert.equal(player.wipe, 0);
+    assert.equal(stepLeft.disabled, true);
+    assert.equal(stepRight.disabled, false);
+    assert.equal(document.activeElement, stepRight, 'focus moves to +5% before -5% is disabled');
+
+    // Focusing +5% at 95% and activating it moves wipe to 100%, disables +5%, and moves focus to -5%.
+    player.setWipe(95);
+    stepRight.focus();
+    assert.equal(document.activeElement, stepRight);
+    stepRight.click();
+    assert.equal(player.wipe, 100);
+    assert.equal(stepRight.disabled, true);
+    assert.equal(stepLeft.disabled, false);
+    assert.equal(document.activeElement, stepLeft, 'focus moves to -5% before +5% is disabled');
+
+    player.destroy();
+  } finally {
+    document.activeElement = prevActive;
+    media.restore();
+  }
+});
+
 test('ComparePlayer Swap A/B and audio selector enforce mutually exclusive audio', () => {
   const media = makeMediaDom();
   try {
@@ -871,8 +1098,8 @@ test('Compare scrubber range input keeps Space and J/K/L shortcuts active while 
     checkboxInput.type = 'checkbox';
     const textarea = document.createElement('textarea');
 
-    assert.equal(isEditableTarget(rangeInput), false);
-    assert.equal(shouldNativeSpacePassThrough(rangeInput), false);
+    assert.equal(isEditableTarget(rangeInput), true);
+    assert.equal(shouldNativeSpacePassThrough(rangeInput), true);
     assert.equal(isEditableTarget(textInput), true);
     assert.equal(shouldNativeSpacePassThrough(textInput), true);
     assert.equal(isEditableTarget(checkboxInput), true);
@@ -1088,6 +1315,7 @@ test('Studio lazy hydration shields TakesPanel.ask() from background render() ab
 
     const studio = Object.create(Studio.prototype);
     studio.host = { editor };
+    studio.view = 'compare';
     studio.syncNoticeBanner = document.createElement('div');
     studio.syncNoticeBanner.hidden = true;
     studio.syncNoticeText = document.createElement('span');
@@ -1116,6 +1344,7 @@ test('Studio lazy hydration shields TakesPanel.ask() from background render() ab
     // Patch hydration checks BOTH list.box === chosen.box && list.patch === chosen.patch
     const patchStudio = Object.create(Studio.prototype);
     patchStudio.host = { editor };
+    patchStudio.view = 'compare';
     patchStudio.syncNoticeBanner = document.createElement('div');
     patchStudio.syncNoticeBanner.hidden = true;
     patchStudio.syncNoticeText = document.createElement('span');
@@ -1299,6 +1528,276 @@ test('Switching compared Take B or calling exitCompare mid-hydration clears busy
     resolvers[2]();
     assert.equal(await p3, false);
     assert.deepEqual(askedUse, ['takes/t2']);
+  } finally {
+    media.restore();
+  }
+});
+
+test('Non-scrubber range sliders remain editable targets and block Studio.key() ArrowLeft/Delete/Space', () => {
+  const media = makeMediaDom();
+  const prevActive = Object.getOwnPropertyDescriptor(document, 'activeElement');
+  try {
+    const bridgeSlider = document.createElement('input');
+    bridgeSlider.type = 'range';
+    bridgeSlider.className = 'h3cb-split-slider';
+
+    const seqScrubber = document.createElement('input');
+    seqScrubber.type = 'range';
+    seqScrubber.className = 'h3csp-scrubber';
+
+    const player = new ComparePlayer({ srcA: '/a.mp4', srcB: '/b.mp4' });
+
+    // Non-scrubber range slider is treated as editable and passes Space natively
+    assert.equal(isEditableTarget(bridgeSlider), true);
+    assert.equal(shouldNativeSpacePassThrough(bridgeSlider), true);
+
+    // Playback scrubbers remain exempt so Space and J/K/L work while focused
+    assert.equal(isEditableTarget(player.scrubber), false);
+    assert.equal(shouldNativeSpacePassThrough(player.scrubber), false);
+    assert.equal(isEditableTarget(seqScrubber), false);
+    assert.equal(shouldNativeSpacePassThrough(seqScrubber), false);
+
+    // Studio.key() must NOT intercept ArrowLeft, ArrowRight, Delete, Backspace, Space, or J/K/L on a non-scrubber range slider
+    let stepped = 0;
+    let deleted = 0;
+    let toggled = 0;
+    let shuttled = 0;
+    const studio = Object.create(Studio.prototype);
+    studio.root = document.createElement('div');
+    studio.root.hidden = false;
+    studio.focusPage = null;
+    studio.host = {
+      editor: {
+        deleteSelected() { deleted += 1; },
+        removeBox() { deleted += 1; },
+        removePatch() { deleted += 1; },
+      },
+    };
+    studio.stepFrames = () => { stepped += 1; };
+    studio.togglePlayback = () => { toggled += 1; };
+    studio.shuttle = () => { shuttled += 1; };
+    studio.isTimelineExpanded = () => false;
+
+    Object.defineProperty(document, 'activeElement', { value: bridgeSlider, configurable: true });
+    const makeKeyEvent = (key, code = key) => {
+      let prevented = false;
+      let stopped = false;
+      return {
+        key,
+        code,
+        target: bridgeSlider,
+        ctrlKey: false,
+        metaKey: false,
+        altKey: false,
+        shiftKey: false,
+        repeat: false,
+        isComposing: false,
+        get defaultPrevented() { return prevented; },
+        preventDefault() { prevented = true; },
+        stopPropagation() { stopped = true; },
+        get stopped() { return stopped; },
+      };
+    };
+
+    for (const [key, code] of [
+      ['ArrowLeft', 'ArrowLeft'],
+      ['ArrowRight', 'ArrowRight'],
+      ['Delete', 'Delete'],
+      ['Backspace', 'Backspace'],
+      [' ', 'Space'],
+      ['j', 'KeyJ'],
+      ['k', 'KeyK'],
+      ['l', 'KeyL'],
+    ]) {
+      const ev = makeKeyEvent(key, code);
+      studio.key(ev);
+      assert.equal(ev.defaultPrevented, false, `Studio.key() must not intercept ${key} on non-scrubber range slider`);
+    }
+    assert.equal(stepped, 0);
+    assert.equal(deleted, 0);
+    assert.equal(toggled, 0);
+    assert.equal(shuttled, 0);
+    player.destroy();
+  } finally {
+    if (prevActive) Object.defineProperty(document, 'activeElement', prevActive);
+    else delete document.activeElement;
+    media.restore();
+  }
+});
+
+test('Leaving compare view via setView(), switchTake(), or close() mid-hydration cancels Take B promotion', async () => {
+  const media = makeMediaDom();
+  try {
+    const savedTake = { folder: 'takes/t1', created: '2026-12-19T10:01:00', seed: 101, usable: true, video: output('t1.mp4') };
+    const build = () => {
+      const resolvers = [];
+      const askedUse = [];
+      const panel = {
+        list: null,
+        boxSection: { kind: 'box', confirm: false },
+        bridgeSection: { kind: 'bridge', confirm: false },
+        ask() {
+          return new Promise((resolve) => {
+            resolvers.push(() => {
+              panel.list = { box: 'a', found: { ok: true, box: { takes: [savedTake] }, bridge: { takes: [] } } };
+              resolve();
+            });
+          });
+        },
+        askUse(section, take) { askedUse.push(take.folder); },
+      };
+      const editor = {
+        readOnly: [],
+        stale: false,
+        status: { ok: true },
+        host: { projectAttached: false },
+        takes: panel,
+      };
+      const studio = Object.create(Studio.prototype);
+      studio.root = document.createElement('div');
+      studio.root.hidden = false;
+      studio.host = { editor };
+      studio.view = 'compare';
+      studio.refresh = () => {};
+      studio.activePlayer = () => studio.comparePlayer;
+      studio._mediaOf = () => null;
+      studio.chosen = { box: 'a', bridge: false, take: 'takes/t1', usable: true, video: savedTake.video, inUseVideo: output('active.mp4') };
+      studio.comparePlayer = new ComparePlayer({ srcA: '/view/active.mp4', srcB: '/view/t1.mp4', canUseB: true });
+      return { studio, resolvers, askedUse };
+    };
+
+    // 1. setView('take') mid-hydration cancels promotion and clears busy state
+    {
+      const { studio, resolvers, askedUse } = build();
+      const p = studio.useComparedTake();
+      assert.equal(studio.comparePlayer.useBButton.getAttribute('aria-busy'), 'true');
+      studio.setView('take');
+      assert.equal(studio.comparePlayer.useBButton.getAttribute('aria-busy'), 'false');
+      resolvers[0]();
+      assert.equal(await p, false);
+      assert.equal(askedUse.length, 0);
+    }
+
+    // 2. switchTake() mid-hydration (delegates to setView) cancels promotion
+    {
+      const { studio, resolvers, askedUse } = build();
+      const p = studio.useComparedTake();
+      studio.switchTake();
+      assert.equal(studio.view, 'take');
+      assert.equal(studio.comparePlayer.useBButton.getAttribute('aria-busy'), 'false');
+      resolvers[0]();
+      assert.equal(await p, false);
+      assert.equal(askedUse.length, 0);
+    }
+
+    // 3. close() mid-hydration cancels promotion even if view stays 'compare'
+    {
+      const { studio, resolvers, askedUse } = build();
+      studio.host.history = { endGroup() {} };
+      studio.historyDialog = { close() {} };
+      studio.closeShortcutsDialog = () => {};
+      studio.hideConflictBanner = () => {};
+      studio.hidePersistenceErrorBanner = () => {};
+      studio.hideModelPreflightBanner = () => {};
+      studio.hideSyncNotice = () => {};
+      studio.hideActivity = () => {};
+      studio.snapshot = () => ({});
+      studio.giveBack = () => { studio.host = null; };
+      const p = studio.useComparedTake();
+      studio.close();
+      assert.equal(studio.comparePlayer.useBButton.getAttribute('aria-busy'), 'false');
+      resolvers[0]();
+      assert.equal(await p, false);
+      assert.equal(askedUse.length, 0);
+    }
+  } finally {
+    media.restore();
+  }
+});
+
+test('Studio.showCompare() syncs transport on fresh mount when clearing reverse shuttle, and ComparePlayer tolerates throwing playbackRate setters', () => {
+  const media = makeMediaDom();
+  try {
+    // 1. Fresh mount with reverse shuttle (-2) stops reverse shuttle AND still calls syncTransport()
+    const studio = Object.create(Studio.prototype);
+    for (const name of [
+      'screen', 'badge', 'hint', 'fullButton', 'takeButton', 'switchButton',
+      'fullLinks', 'takeLinks', 'takeOpen', 'takeDownload', 'pinButton',
+      'pinMenu', 'pinNote', 'soundtrackNote', 'exportStatus', 'exportProgress', 'exportMessage',
+    ]) {
+      studio[name] = document.createElement('div');
+    }
+    let transportSyncs = 0;
+    let stoppedReverse = 0;
+    studio.syncTransport = () => { transportSyncs += 1; };
+    studio._stopReverseShuttle = () => {
+      stoppedReverse += 1;
+      studio.shuttleSpeed = 0;
+    };
+    studio.view = 'compare';
+    studio.comparePlayer = null;
+    studio.sequencePlayer = null;
+    studio.playbackRate = 1;
+    studio.shuttleSpeed = -2;
+    studio._compareLayout = 'wipe';
+    studio._compareWipe = 50;
+    studio._compareAudio = 'a';
+    studio._compareSwapped = false;
+
+    const activeFile = output('active.mp4');
+    const savedFile = output('t1.mp4');
+    const editor = {
+      selected: 0,
+      playheadFrame: 0,
+      state: { boxes: [{ id: 'a', frames: 120, trim_in: 0, trim_out: 120 }] },
+      status: { ok: true, boxes: [{ id: 'a', status: 'done', video: { file: activeFile } }] },
+      fullLink: Object.assign(document.createElement('a'), { hidden: true }),
+      cast: { pinTargets: () => [] },
+      takes: { list: null },
+      box() { return this.state.boxes[this.selected]; },
+      statusOf(box) { return this.status.boxes.find((b) => b.id === box?.id) ?? null; },
+      setPlayhead(f) { this.playheadFrame = f; },
+    };
+    studio.host = {
+      editor,
+      runningBox: () => null,
+      viewUrl: (file) => `/view/${file.filename}`,
+    };
+    studio.chosen = {
+      box: 'a', bridge: false, take: 'takes/t1', created: '2026-12-19T10:01:00',
+      seed: 101, usable: true, video: savedFile, inUseVideo: activeFile,
+      label: 'Box 1 · take 1', inUseLabel: 'A · Active',
+    };
+
+    studio.refreshPlayer(idleWatch());
+    assert.equal(stoppedReverse, 1);
+    assert.equal(studio.shuttleSpeed, 0);
+    assert.ok(transportSyncs > 0, 'syncTransport() must still run after _stopReverseShuttle() zeroes shuttleSpeed');
+
+    // 2. ComparePlayer wraps defaultPlaybackRate / playbackRate assignments in try/catch
+    const player = new ComparePlayer({ srcA: '/a.mp4', srcB: '/b.mp4' });
+    const throwingVideo = {
+      paused: true,
+      duration: 5,
+      currentTime: 0,
+      readyState: 4,
+      play() { return Promise.resolve(); },
+      pause() {},
+      get defaultPlaybackRate() { return 1; },
+      set defaultPlaybackRate(_v) { throw new Error('NotSupportedError'); },
+      get playbackRate() { return 1; },
+      set playbackRate(_v) { throw new Error('NotSupportedError'); },
+    };
+    assert.doesNotThrow(() => { player._applyVideoRate(throwingVideo, 4); });
+    const origA = player.videoA;
+    const origB = player.videoB;
+    player.videoA = throwingVideo;
+    player.videoB = throwingVideo;
+    assert.doesNotThrow(() => { player.playbackRate = 4; });
+    assert.doesNotThrow(() => { player.play(); });
+    player.videoA = origA;
+    player.videoB = origB;
+    player.destroy();
   } finally {
     media.restore();
   }

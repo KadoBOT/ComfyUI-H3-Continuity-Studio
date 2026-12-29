@@ -7,9 +7,12 @@ const STYLE_ID = 'h3ccmp-style';
 export const DRIFT_THRESHOLD_SEC = 0.06;
 export const COMPARE_FPS = 24;
 const WIPE_STEP = 2;
+const WIPE_TOOLBAR_STEP = 5;
 const WIPE_BIG_STEP = 10;
 const SCRUB_FRAME_STEP = 1 / COMPARE_FPS;
 const SCRUB_BIG_STEP = 1;
+const WIPE_PRESETS = [25, 50, 75];
+const STAGE_CLICK_SUPPRESS_MS = 50;
 
 const CSS = `
 .h3ccmp-root {
@@ -31,6 +34,9 @@ const CSS = `
 .h3ccmp-video {
   display: block; width: 100%; height: 100%;
   object-fit: contain; background: #000;
+}
+.h3ccmp-root[data-layout="wipe"] .h3ccmp-stage {
+  cursor: col-resize;
 }
 .h3ccmp-root[data-layout="wipe"] .h3ccmp-pane-left {
   z-index: 1;
@@ -65,7 +71,7 @@ const CSS = `
 .h3ccmp-tag-b { border-color: rgba(108, 191, 147, 0.65); color: #c7f2da; }
 .h3ccmp-divider {
   position: absolute; top: 0; bottom: 0; left: var(--h3ccmp-wipe); z-index: 5;
-  width: 24px; transform: translateX(-50%); cursor: ew-resize; touch-action: none;
+  width: 24px; transform: translateX(-50%); cursor: col-resize; touch-action: none;
   display: flex; align-items: center; justify-content: center; outline: none;
 }
 .h3ccmp-divider::before {
@@ -122,12 +128,16 @@ const CSS = `
 }
 .h3ccmp-controls .h3ct-button,
 .h3cx-studio .h3ccmp-controls .h3ct-button:not([role=tab]) {
-  min-height: 24px; padding: 2px 8px; font-size: 11px; line-height: 1.2;
+  min-width: 24px; min-height: 24px; padding: 2px 8px; font-size: 11px; line-height: 1.2;
   border-radius: 4px; white-space: nowrap;
 }
 .h3ccmp-group .h3ct-button,
 .h3cx-studio .h3ccmp-group .h3ct-button:not([role=tab]) {
   border-color: transparent; background: transparent; color: #b7c0ce;
+}
+.h3ccmp-group .h3ct-button:disabled,
+.h3cx-studio .h3ccmp-group .h3ct-button:not([role=tab]):disabled {
+  opacity: 0.42; cursor: default;
 }
 .h3ccmp-group .h3ct-button:not([aria-pressed="true"]):hover:not(:disabled),
 .h3cx-studio .h3ccmp-group .h3ct-button:not([role=tab]):not([aria-pressed="true"]):hover:not(:disabled) {
@@ -251,6 +261,7 @@ export class ComparePlayer {
     this._scrubbing = false;
     this._scrubPointerId = null;
     this._lastScrubSeekTime = null;
+    this._suppressStageClickUntil = 0;
     this.dataset = { view: 'compare', ...dataset };
 
     const root = this.root = el('div', 'h3ccmp-root');
@@ -299,6 +310,7 @@ export class ComparePlayer {
     this.scrubber.disabled = true;
     this.scrubber.setAttribute('aria-label', 'Seek comparison playback');
     this.scrubber.setAttribute('aria-valuetext', formatCompareTimecode(0));
+    this.scrubber.dataset.playbackScrubber = 'true';
     this.timeDurationEl = el('span', 'h3ccmp-time h3ccmp-time-duration', formatCompareTimecode(NaN));
     scrubberBar.append(this.timeCurrentEl, this.scrubber, this.timeDurationEl);
     this._bindScrubber();
@@ -326,6 +338,24 @@ export class ComparePlayer {
     this.sideBySideButton = makeBtn('Side by Side', 'Equal-width side-by-side comparison', () => this.setLayout('side-by-side'), 'h3ccmp-layout-sbs');
     layoutGroup.append(this.wipeButton, this.sideBySideButton);
 
+    const wipeGroup = this.wipeGroup = el('div', 'h3ccmp-group h3ccmp-wipe-group');
+    wipeGroup.setAttribute('role', 'group');
+    wipeGroup.setAttribute('aria-label', 'Split wipe position');
+    this.wipeStepLeftButton = makeBtn('-5%', 'Move split wipe left 5%', () => this.setWipe(this._wipe - WIPE_TOOLBAR_STEP), 'h3ccmp-wipe-step-left');
+    this.wipeStepLeftButton.setAttribute('aria-label', 'Move split wipe left 5%');
+    this.wipePresetButtons = WIPE_PRESETS.map((pct) => {
+      const btn = makeBtn(`${pct}%`, `Set split wipe to ${pct}%`, () => this.setWipe(pct), `h3ccmp-wipe-preset h3ccmp-wipe-${pct}`);
+      btn.setAttribute('aria-label', `Set split wipe to ${pct}%`);
+      return { pct, button: btn };
+    });
+    this.wipeStepRightButton = makeBtn('+5%', 'Move split wipe right 5%', () => this.setWipe(this._wipe + WIPE_TOOLBAR_STEP), 'h3ccmp-wipe-step-right');
+    this.wipeStepRightButton.setAttribute('aria-label', 'Move split wipe right 5%');
+    wipeGroup.append(
+      this.wipeStepLeftButton,
+      ...this.wipePresetButtons.map(({ button }) => button),
+      this.wipeStepRightButton,
+    );
+
     this.swapButton = makeBtn('Swap A/B', 'Swap left and right takes', () => this.toggleSwap(), 'h3ccmp-swap');
 
     const audioGroup = el('div', 'h3ccmp-group');
@@ -346,7 +376,7 @@ export class ComparePlayer {
 
     this.exitButton = makeBtn('Exit', 'Exit A/B comparison', () => this._onExit?.(), 'h3ccmp-exit');
 
-    controls.append(layoutGroup, this.swapButton, audioGroup, spacer, this.useBButton, this.exitButton);
+    controls.append(layoutGroup, wipeGroup, this.swapButton, audioGroup, spacer, this.useBButton, this.exitButton);
     root.append(stage, scrubberBar, controls);
 
     this._bindVideoEvents();
@@ -367,11 +397,20 @@ export class ComparePlayer {
     return video;
   }
 
+  _applyVideoRate(video, rate) {
+    if (!video) return;
+    try {
+      if (video.defaultPlaybackRate !== rate) video.defaultPlaybackRate = rate;
+    } catch {}
+    try {
+      if (video.playbackRate !== rate) video.playbackRate = rate;
+    } catch {}
+  }
+
   _bindVideoEvents() {
     const onMetaA = () => {
       if (this._destroyed) return;
-      if (this.videoA.defaultPlaybackRate !== this._playbackRate) this.videoA.defaultPlaybackRate = this._playbackRate;
-      if (this.videoA.playbackRate !== this._playbackRate) this.videoA.playbackRate = this._playbackRate;
+      this._applyVideoRate(this.videoA, this._playbackRate);
       if (this._pendingTimeA != null) {
         const t = clampToDuration(this._pendingTimeA, this.videoA.duration);
         this._pendingTimeA = null;
@@ -382,8 +421,7 @@ export class ComparePlayer {
     };
     const onMetaB = () => {
       if (this._destroyed) return;
-      if (this.videoB.defaultPlaybackRate !== this._playbackRate) this.videoB.defaultPlaybackRate = this._playbackRate;
-      if (this.videoB.playbackRate !== this._playbackRate) this.videoB.playbackRate = this._playbackRate;
+      this._applyVideoRate(this.videoB, this._playbackRate);
       const target = this._pendingTimeB != null ? this._pendingTimeB : (Number(this.videoA.currentTime) || 0);
       this._pendingTimeB = null;
       this.videoB.currentTime = clampToDuration(target, this.videoB.duration);
@@ -421,9 +459,8 @@ export class ComparePlayer {
       if (this._destroyed) return;
       const rate = Number(this.videoA.playbackRate) || 1;
       this._playbackRate = rate;
-      if (this.videoA.defaultPlaybackRate !== rate) this.videoA.defaultPlaybackRate = rate;
-      if (this.videoB.defaultPlaybackRate !== rate) this.videoB.defaultPlaybackRate = rate;
-      if (this.videoB.playbackRate !== rate) this.videoB.playbackRate = rate;
+      this._applyVideoRate(this.videoA, rate);
+      this._applyVideoRate(this.videoB, rate);
       this._onStateChange?.();
     };
 
@@ -590,6 +627,20 @@ export class ComparePlayer {
       if (event.pointerId != null) {
         try { this.divider.releasePointerCapture?.(event.pointerId); } catch {}
       }
+      this._suppressStageClickUntil = event.type === 'pointerup' ? Date.now() + STAGE_CLICK_SUPPRESS_MS : 0;
+    };
+
+    const onStageClick = (event) => {
+      if (this._suppressStageClickUntil > 0) {
+        const suppressed = Date.now() <= this._suppressStageClickUntil;
+        this._suppressStageClickUntil = 0;
+        if (suppressed) return;
+      }
+      if (this._layout !== 'wipe') return;
+      if (event.button != null && event.button !== 0) return;
+      if (event.target && (event.target === this.divider || this.divider.contains?.(event.target))) return;
+      if (!Number.isFinite(event.clientX)) return;
+      updateFromClientX(event.clientX);
     };
 
     const onKeyDown = (event) => {
@@ -612,6 +663,7 @@ export class ComparePlayer {
       [this.divider, 'pointerup', onPointerUp],
       [this.divider, 'pointercancel', onPointerUp],
       [this.divider, 'keydown', onKeyDown],
+      [this.stage, 'click', onStageClick],
     ];
     for (const [node, type, fn] of this._dividerListeners) node.addEventListener(type, fn);
   }
@@ -631,12 +683,28 @@ export class ComparePlayer {
     if (this.divider.style) this.divider.style.left = `${rounded}%`;
     this.divider.setAttribute('aria-valuenow', String(ariaVal));
     this.divider.setAttribute('aria-valuetext', `${ariaVal}%`);
+    const leftDisabled = this._wipe <= 0;
+    const rightDisabled = this._wipe >= 100;
+    if (this.wipeStepLeftButton && !leftDisabled) this.wipeStepLeftButton.disabled = false;
+    if (this.wipeStepRightButton && !rightDisabled) this.wipeStepRightButton.disabled = false;
+    const active = typeof document !== 'undefined' ? document.activeElement : null;
+    if (leftDisabled && this.wipeStepLeftButton && active === this.wipeStepLeftButton) {
+      (this.wipeStepRightButton ?? this.divider)?.focus?.();
+    } else if (rightDisabled && this.wipeStepRightButton && active === this.wipeStepRightButton) {
+      (this.wipeStepLeftButton ?? this.divider)?.focus?.();
+    }
+    if (this.wipeStepLeftButton) this.wipeStepLeftButton.disabled = leftDisabled;
+    if (this.wipeStepRightButton) this.wipeStepRightButton.disabled = rightDisabled;
+    for (const { pct, button } of this.wipePresetButtons ?? []) {
+      button.setAttribute('aria-pressed', String(Math.abs(this._wipe - pct) < 0.05));
+    }
   }
 
   _applyLayout() {
     this.root.dataset.layout = this._layout;
     const isWipe = this._layout === 'wipe';
     this.divider.hidden = !isWipe;
+    if (this.wipeGroup) this.wipeGroup.hidden = !isWipe;
     this.wipeButton.setAttribute('aria-pressed', String(isWipe));
     this.sideBySideButton.setAttribute('aria-pressed', String(!isWipe));
   }
@@ -795,14 +863,8 @@ export class ComparePlayer {
   set playbackRate(rate) {
     const next = Number.isFinite(rate) && rate > 0 ? rate : 1;
     this._playbackRate = next;
-    if (this.videoA) {
-      this.videoA.defaultPlaybackRate = next;
-      this.videoA.playbackRate = next;
-    }
-    if (this.videoB) {
-      this.videoB.defaultPlaybackRate = next;
-      this.videoB.playbackRate = next;
-    }
+    this._applyVideoRate(this.videoA, next);
+    this._applyVideoRate(this.videoB, next);
   }
 
   get loop() {
@@ -844,10 +906,8 @@ export class ComparePlayer {
   play() {
     if (this._destroyed) return Promise.resolve();
     this._applyAudio();
-    this.videoA.defaultPlaybackRate = this._playbackRate;
-    this.videoA.playbackRate = this._playbackRate;
-    this.videoB.defaultPlaybackRate = this._playbackRate;
-    this.videoB.playbackRate = this._playbackRate;
+    this._applyVideoRate(this.videoA, this._playbackRate);
+    this._applyVideoRate(this.videoB, this._playbackRate);
     this._syncFollower({ force: true });
     const masterTime = Number(this.videoA.currentTime) || 0;
     const durB = this.videoB.duration;
@@ -886,6 +946,7 @@ export class ComparePlayer {
     this._scrubbing = false;
     this._scrubPointerId = null;
     this._lastScrubSeekTime = null;
+    this._suppressStageClickUntil = 0;
     this.release();
     for (const [node, type, fn] of this._listeners ?? []) {
       node?.removeEventListener?.(type, fn);
