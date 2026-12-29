@@ -516,11 +516,138 @@ class NodeLifecycleContractTest(unittest.TestCase):
         self.assertTrue(math.isnan(core_nodes.H3C_Sequence.fingerprint_inputs(None, -1)))
         self.assertTrue(math.isnan(core_nodes.H3C_Sequence.fingerprint_inputs("../bad", -1)))
 
-        # H3C_SceneMap (returns JSON string when image is missing, or NaN on unserializable input)
+        # H3C_SceneMap (returns NaN when image is omitted, deterministic JSON string when image is explicit,
+        # or NaN on unserializable input)
+        sm_omitted = scene_map.H3C_SceneMap.fingerprint_inputs(layout="{}", megapixels=1.0)
+        self.assertTrue(math.isnan(sm_omitted))
+        sm_empty = scene_map.H3C_SceneMap.fingerprint_inputs(image="", layout="{}", megapixels=1.0)
+        self.assertIsInstance(sm_empty, str)
+        self.assertEqual(json.loads(sm_empty), ["", None, "{}", 1.0])
+        self.assertEqual(
+            sm_empty,
+            scene_map.H3C_SceneMap.fingerprint_inputs(image="", layout="{}", megapixels=1.0, _extra_kwarg="x"),
+        )
         sm_res = scene_map.H3C_SceneMap.fingerprint_inputs(image="missing.png", layout="{", megapixels=1.0)
         self.assertIsInstance(sm_res, str)
         sm_nan = scene_map.H3C_SceneMap.fingerprint_inputs(image="", layout=object(), megapixels=1.0)
         self.assertTrue(math.isnan(sm_nan))
+
+        # Omitted linked inputs must return NaN across disk-reading nodes
+        self.assertTrue(math.isnan(timeline_node.H3C_Timeline.fingerprint_inputs(name="valid_seq")))
+        self.assertTrue(math.isnan(timeline_node.H3C_Timeline.fingerprint_inputs(timeline="{}")))
+        self.assertTrue(math.isnan(core_nodes.H3C_Sequence.fingerprint_inputs(name="valid_seq")))
+        self.assertTrue(math.isnan(core_nodes.H3C_Sequence.fingerprint_inputs(continue_from=-1)))
+        self.assertTrue(math.isnan(timeline_images.H3C_TimelineImage.fingerprint_inputs(picture=1)))
+        self.assertTrue(math.isnan(timeline_images.H3C_TimelineImage.fingerprint_inputs(timeline="{}")))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            seq_dir = os.path.join(tmp, "demo")
+            os.makedirs(seq_dir, exist_ok=True)
+            with open(os.path.join(seq_dir, "clip.mp4"), "wb") as handle:
+                handle.write(b"0")
+            with mock.patch("h3_continuity.nodes.sequences_root", return_value=tmp):
+                self.assertTrue(math.isnan(
+                    chunk_media_nodes.H3C_ChunkMediaSource.fingerprint_inputs(
+                        video_file="clip.mp4", start_frame=0, end_frame=24, audio_file="",
+                    )
+                ))
+                self.assertTrue(math.isnan(
+                    chunk_media_nodes.H3C_ChunkMediaSource.fingerprint_inputs(
+                        sequence="demo", start_frame=0, end_frame=24, audio_file="",
+                    )
+                ))
+                self.assertTrue(math.isnan(
+                    chunk_media_nodes.H3C_ChunkMediaSource.fingerprint_inputs(
+                        sequence="demo", video_file="clip.mp4", start_frame=0, end_frame=24,
+                    )
+                ))
+                literal_fp = chunk_media_nodes.H3C_ChunkMediaSource.fingerprint_inputs(
+                    sequence="demo", video_file="clip.mp4", start_frame=0, end_frame=24, audio_file="",
+                )
+                self.assertIsInstance(literal_fp, tuple)
+                self.assertEqual(
+                    literal_fp,
+                    chunk_media_nodes.H3C_ChunkMediaSource.fingerprint_inputs(
+                        sequence="demo", video_file="clip.mp4", start_frame=0, end_frame=24, audio_file="",
+                        _extra_kwarg="x",
+                    ),
+                )
+
+    def test_all_lifecycle_hooks_accept_optional_subsets_and_extra_kwargs(self):
+        fingerprinted_nodes = []
+        lazy_nodes = []
+        with mock.patch("h3_continuity.conditioning._core", side_effect=ImportError("missing")):
+            for node_cls in self.node_classes:
+                name = node_cls.__name__
+                schema = node_cls.define_schema()
+                schema_input_ids = [inp.id for inp in schema.inputs]
+
+                if "fingerprint_inputs" in node_cls.__dict__:
+                    fingerprinted_nodes.append(name)
+                    with self.subTest(node=name, hook="fingerprint_inputs"):
+                        sig = inspect.signature(node_cls.fingerprint_inputs)
+                        has_var_kw = any(
+                            p.kind is inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+                        )
+                        self.assertTrue(
+                            has_var_kw,
+                            f"{name}.fingerprint_inputs must accept **kwargs",
+                        )
+                        required = [
+                            p.name
+                            for p in sig.parameters.values()
+                            if p.kind not in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD)
+                            and p.default is inspect.Parameter.empty
+                        ]
+                        self.assertEqual(
+                            required,
+                            [],
+                            f"{name}.fingerprint_inputs must not have required parameters: {required}",
+                        )
+                        node_cls.fingerprint_inputs()
+                        node_cls.fingerprint_inputs(_extra_kwarg="x")
+                        subset_names = {
+                            p.name
+                            for p in sig.parameters.values()
+                            if p.kind not in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD)
+                        } | set(schema_input_ids)
+                        for param_name in sorted(subset_names):
+                            node_cls.fingerprint_inputs(**{param_name: None})
+
+                if "check_lazy_status" in node_cls.__dict__:
+                    lazy_nodes.append(name)
+                    with self.subTest(node=name, hook="check_lazy_status"):
+                        sig = inspect.signature(node_cls.check_lazy_status)
+                        has_var_kw = any(
+                            p.kind is inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+                        )
+                        self.assertTrue(
+                            has_var_kw,
+                            f"{name}.check_lazy_status must accept **kwargs",
+                        )
+                        required = [
+                            p.name
+                            for p in sig.parameters.values()
+                            if p.kind not in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD)
+                            and p.default is inspect.Parameter.empty
+                        ]
+                        self.assertEqual(
+                            required,
+                            [],
+                            f"{name}.check_lazy_status must not have required parameters: {required}",
+                        )
+                        self.assertIsInstance(node_cls.check_lazy_status(), list)
+                        self.assertIsInstance(node_cls.check_lazy_status(_extra_kwarg="x"), list)
+                        subset_names = {
+                            p.name
+                            for p in sig.parameters.values()
+                            if p.kind not in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD)
+                        } | set(schema_input_ids)
+                        for param_name in sorted(subset_names):
+                            self.assertIsInstance(node_cls.check_lazy_status(**{param_name: None}), list)
+
+        self.assertGreaterEqual(len(fingerprinted_nodes), 12)
+        self.assertGreaterEqual(len(lazy_nodes), 5)
 
     def test_all_input_accepting_nodes_implement_validate_inputs_and_skip_omitted_linked_inputs(self):
         for node_cls in self.node_classes:

@@ -1100,9 +1100,12 @@ class H3C_DiskCache(io.ComfyNode):
 
     @classmethod
     def _key(cls, namespace, values):
-        if not NAMESPACE.match(namespace or ""):
+        if not isinstance(namespace, str) or not NAMESPACE.match(namespace):
             raise ValueError("H3 Disk Cache: namespace must be 1-64 letters, digits, _ or -")
-        return describe_key(cls.hidden.dynprompt, cls.hidden.unique_id, namespace, values, cls.hidden.execution_list)
+        hidden = getattr(cls, "hidden", None)
+        if hidden is None or getattr(hidden, "dynprompt", None) is None:
+            raise Uncacheable("missing prompt graph context")
+        return describe_key(hidden.dynprompt, hidden.unique_id, namespace, values, hidden.execution_list)
 
     @classmethod
     def validate_inputs(cls, mode=None, namespace=None, **kwargs):
@@ -1121,7 +1124,7 @@ class H3C_DiskCache(io.ComfyNode):
         values = _unwrap(keys, lazy=True)
         if any(isinstance(value, ExecutionBlocker) for value in values.values()):
             return []
-        if mode != "use":
+        if mode != "use" or not isinstance(namespace, str):
             return ["result"]
         try:
             key, _ = cls._key(namespace, values)

@@ -3468,7 +3468,9 @@ class H3C_Timeline(io.ComfyNode):
         )
 
     @classmethod
-    def fingerprint_inputs(cls, name, **kwargs):
+    def fingerprint_inputs(cls, name=None, **kwargs):
+        if not isinstance(name, str) or "timeline" not in kwargs or kwargs.get("timeline") is None:
+            return float("nan")
         raw_tl = kwargs.get("timeline")
         if isinstance(raw_tl, str) and "render_continuous_export" in raw_tl:
             try:
@@ -3611,6 +3613,8 @@ class H3C_Timeline(io.ComfyNode):
 
     @classmethod
     def check_lazy_status(cls, timeline="{}", images=None, audios=None, videos=None, video_audios=None, **kwargs):
+        if timeline is None:
+            return []
         raw = None
         try:
             if isinstance(timeline, str):
@@ -3624,7 +3628,8 @@ class H3C_Timeline(io.ComfyNode):
         parsed = rules.parse(timeline)
         disabled = parsed.disabled_refs
         replacements = reference_replacements.effective(parsed)
-        context = int(kwargs.get("context_frames", 39))
+        raw_context = kwargs.get("context_frames")
+        context = 39 if raw_context is None else int(raw_context)
         if raw is not None and raw.get("render_patch") is not None:
             patch_id = raw.get("render_patch")
             found_patch = next(
