@@ -101,13 +101,15 @@ class AssemblyTest(unittest.TestCase):
 
     def test_previews_hear_the_soundtrack_at_the_same_moments(self):
         candidate = self.candidate(6, 6)
-        ramp = torch.arange(44 * RATE // 24, dtype=torch.float32).unsqueeze(0)
+        samples = 44 * RATE // 24
+        ramp = torch.arange(samples, dtype=torch.float32).unsqueeze(0) / (2 * samples)
+        clip = {"slot": "audio1", "start": 0.0, "source_start": 0.0, "duration": 2.0}
         heard = []
         with mock.patch.object(nodes, "PREVIEW_FRAMES", 4), \
                 mock.patch.object(audio_tracks, "soundtrack_audio", return_value=(ramp, RATE)) as placed, \
                 mock.patch.object(media, "build_full_video",
                                   side_effect=lambda path, videos, audio, crf: (heard.append(audio), (path, ""))[1]):
-            self.assertEqual(nodes.write_previews(self.folder, self.manifest, candidate, 16, soundtrack=["clip"]), "")
+            self.assertEqual(nodes.write_previews(self.folder, self.manifest, candidate, 16, soundtrack=[clip]), "")
         self.assertEqual(placed.call_args.args[1], [dict(frames=16,coverage=[dict(box='a',first=0,frames=16)]),
             dict(frames=12,coverage=[dict(box='a',first=16,frames=6),dict(box='b',first=0,frames=6)]),
             dict(frames=16,coverage=[dict(box='b',first=6,frames=16)])])
