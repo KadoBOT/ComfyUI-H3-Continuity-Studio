@@ -163,6 +163,7 @@ UNSAVED = (
     "stack_stem",
     "stack_video",
     "patch_ids",
+    "flatten_meta",
     "loop_trim",
     "unfreeze_ending",
 )
@@ -1814,50 +1815,53 @@ class H3C_SaveSegment(io.ComfyNode):
             if segment.box_order is not None:
                 store.align(manifest, segment.box_order)
 
-            # Stage waveform and video copy BEFORE archiving box_id/patches so returning base_entry never moves
-            # source files out from under us or leaves manifest desynced on error.
+            # Stage waveform, video copy, and base _overlap.mp4 BEFORE archiving box_id/patches so returning
+            # base_entry never moves source files out from under us or leaves manifest desynced on error.
+            flatten_meta = record.get("flatten_meta") if isinstance(record.get("flatten_meta"), dict) else {}
+            out_ctx = int(flatten_meta.get("context_frames", segment.context_frames) or 0)
+            out_played = int(record.get("played") or max(1, frames - out_ctx))
             stack_stem = record.get("stack_stem")
             stack_video = record.get("stack_video")
+            stack_dir = flatten_meta.get("stack_dir") or folder
+            audio_dir = flatten_meta.get("audio_dir") or folder
+            audio_entry = flatten_meta.get("audio_entry") if isinstance(flatten_meta.get("audio_entry"), dict) else {}
             if waveform is None and stack_stem:
                 stack_stub = {"stem": stack_stem}
-                if store.has_segment_latents(folder, stack_stub):
-                    from . import takes
-                    raw_wave = store.load_waveform(folder, stack_stub)
-                    stack_meta = takes.read_entry(os.path.join(folder, stack_stem + ".safetensors")) or {}
-                    sample_rate = stack_meta.get("audio_sample_rate")
-                    if raw_wave is not None and sample_rate:
-                        if int(stack_meta.get("context_frames") or 0) > 0:
-                            s_ctx = int(stack_meta["context_frames"])
-                            vis = int(record.get("played") or store.played_frames(stack_meta))
-                            p0 = timing.sample_at_frame(s_ctx, int(sample_rate))
-                            want = timing.sample_at_frame(vis, int(sample_rate))
-                            raw_wave = raw_wave[:, p0:p0 + want]
-                            if raw_wave.shape[1] < want:
-                                raw_wave = torch.nn.functional.pad(raw_wave, (0, want - raw_wave.shape[1]))
-                        waveform = raw_wave
+                if store.has_segment_latents(stack_dir, stack_stub):
+                    from . import flatten as flatten_mod, takes
+                    stack_meta = takes.read_entry(os.path.join(stack_dir, stack_stem + ".safetensors")) or {}
+                    stack_meta = {**stack_meta, "stem": stack_stem}
+                    built_wave, built_sr = flatten_mod._build_flattened_waveform(
+                        folder, stack_dir, stack_meta, audio_dir, audio_entry, out_ctx, out_played
+                    )
+                    if built_wave is not None and built_sr:
+                        waveform, sample_rate = built_wave, built_sr
 
             staged_mp4 = None
+            staged_overlap = None
             staged_first_rgb = None
             staged_last_rgb = None
-            if images is None and isinstance(stack_video, dict) and stack_video.get("file"):
-                src_mp4 = os.path.join(folder, stack_video["file"])
-                if not os.path.isfile(src_mp4):
-                    raise ValueError(f"H3 Save Segment: flattened stack video {stack_video['file']!r} is missing")
-                fd, staged_mp4 = tempfile.mkstemp(dir=folder, prefix=".h3c_flatten_", suffix=".tmp.mp4")
-                os.close(fd)
-                try:
+            overlap_src = flatten_meta.get("overlap_source")
+            overlap_meta = flatten_meta.get("overlap_meta")
+            try:
+                if images is None and isinstance(stack_video, dict) and stack_video.get("file"):
+                    src_mp4 = os.path.join(stack_dir, stack_video["file"])
+                    if not os.path.isfile(src_mp4):
+                        raise ValueError(f"H3 Save Segment: flattened stack video {stack_video['file']!r} is missing")
+                    fd, staged_mp4 = tempfile.mkstemp(dir=folder, prefix=".h3c_flatten_", suffix=".tmp.mp4")
+                    os.close(fd)
                     shutil.copy2(src_mp4, staged_mp4)
                     frame_total = int(stack_video.get("frames") or record.get("played") or frames)
                     last_idx = max(0, frame_total - 1)
                     edge_frames = media.read_frames(staged_mp4, [0, last_idx])
                     staged_first_rgb = edge_frames[0]
                     staged_last_rgb = edge_frames[last_idx]
-                except BaseException:
-                    if os.path.exists(staged_mp4):
-                        os.remove(staged_mp4)
-                    raise
 
-            try:
+                if out_ctx > 0 and isinstance(overlap_src, str) and os.path.isfile(overlap_src):
+                    ofd, staged_overlap = tempfile.mkstemp(dir=folder, prefix=".h3c_flatten_overlap_", suffix=".tmp.mp4")
+                    os.close(ofd)
+                    shutil.copy2(overlap_src, staged_overlap)
+
                 archived = store.archive_box(folder, manifest, box_id, now)
                 patch_ids = set(record.get("patch_ids") or [])
                 if patch_ids and manifest.get("patches"):
@@ -1878,8 +1882,8 @@ class H3C_SaveSegment(io.ComfyNode):
                     "index": sequence.index,
                     "stem": new_stem,
                     "frames": frames,
-                    "context_frames": 0,
-                    "carried_audio": False,
+                    "context_frames": out_ctx,
+                    "carried_audio": bool(out_ctx > 0 and flatten_meta.get("carried_audio")),
                     "latent_width": width,
                     "latent_height": height,
                     "video": None,
@@ -1888,6 +1892,10 @@ class H3C_SaveSegment(io.ComfyNode):
                     "created": created,
                     "timeline": {key: value for key, value in record.items() if key not in UNSAVED},
                 }
+                if out_ctx > 0 and flatten_meta.get("carried_from"):
+                    entry["carried_from"] = flatten_meta["carried_from"]
+                if out_ctx > 0 and flatten_meta.get("audio_pin") is not None:
+                    entry["audio_pin"] = copy.deepcopy(flatten_meta["audio_pin"])
                 if "played" in record and record["played"] is not None:
                     entry["played"] = int(record["played"])
 
@@ -1901,7 +1909,22 @@ class H3C_SaveSegment(io.ComfyNode):
                     staged_mp4 = None
                     store.save_first_frame(folder, entry, torch.from_numpy(staged_first_rgb.astype("float32") / 255.0))
                     store.save_last_frame(folder, entry, torch.from_numpy(staged_last_rgb.astype("float32") / 255.0))
-                    entry["video"] = {**stack_video, "file": dst_file}
+                    entry["video"] = {k: v for k, v in stack_video.items() if k != "overlap"} | {"file": dst_file}
+
+                if staged_overlap is not None and isinstance(entry.get("video"), dict):
+                    dst_overlap_file = new_stem + store.OVERLAP_SUFFIX
+                    dst_overlap_path = os.path.join(folder, dst_overlap_file)
+                    os.replace(staged_overlap, dst_overlap_path)
+                    staged_overlap = None
+                    if isinstance(overlap_meta, dict):
+                        entry["video"]["overlap"] = {**overlap_meta, "file": dst_overlap_file}
+                    else:
+                        entry["video"]["overlap"] = {
+                            "file": dst_overlap_file,
+                            "fps": entry["video"].get("fps") or timing.FPS,
+                            "color_space": entry["video"].get("color_space") or "sRGB",
+                            "codec": entry["video"].get("codec") or "H.264",
+                        }
 
                 store.save_segment(folder, entry, video, audio_latent, waveform)
                 manifest["segments"].append(entry)
@@ -1910,6 +1933,8 @@ class H3C_SaveSegment(io.ComfyNode):
             finally:
                 if staged_mp4 and os.path.exists(staged_mp4):
                     os.remove(staged_mp4)
+                if staged_overlap and os.path.exists(staged_overlap):
+                    os.remove(staged_overlap)
 
             played = store.played_frames(entry)
             info = (f"Flattened clip {sequence.index} of '{sequence.name}' into native segment {new_stem}: "

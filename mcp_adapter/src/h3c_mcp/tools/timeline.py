@@ -322,6 +322,7 @@ _CHAIN_SETTINGS_FIELDS = frozenset({
     'continuation_guide',
     'audio_feather',
     'audio_continuation',
+    'vae_calibrator_strength',
     'video_slices',
 })
 _VIDEO_SLOT_RE = re.compile(r'^video([1-9]\d*)$')
@@ -977,6 +978,21 @@ def apply_timeline_operations(document: dict[str, Any], operations: list[Timelin
                         tl['audio_continuation'] = 'guide'
                     else:
                         raise StudioError("chain_settings.audio_continuation must be 'freeze' or 'guide'.", code='invalid_arguments')
+                elif key == 'vae_calibrator_strength':
+                    if value is None:
+                        tl.pop('vae_calibrator_strength', None)
+                    elif (type(value) is not bool and isinstance(value, (int, float))
+                          and math.isfinite(float(value)) and 0.0 <= float(value) <= 1.0):
+                        strength = float(value)
+                        if strength == 0.0:
+                            tl.pop('vae_calibrator_strength', None)
+                        else:
+                            tl['vae_calibrator_strength'] = strength
+                    else:
+                        raise StudioError(
+                            'chain_settings.vae_calibrator_strength must be a finite number from 0.0 to 1.0.',
+                            code='invalid_arguments',
+                        )
                 elif key == 'video_slices':
                     if value is None or value == []:
                         tl.pop('video_slices', None)
