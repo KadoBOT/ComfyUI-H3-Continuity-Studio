@@ -1,5 +1,5 @@
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
-import {buildStarterTimelineBoxes} from './h3c_starter_templates.mjs?v=3ac38c568ece';
+import {buildStarterTimelineBoxes} from './h3c_starter_templates.mjs?v=c819cf6536a8';
 
 // Reset authored Timeline content; uploaded pictures and source configuration stay available.
 export function freshProject(text, title = '', options = {}) {

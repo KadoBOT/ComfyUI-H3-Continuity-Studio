@@ -36,8 +36,8 @@ import { attachAccessibleSlider, formatFrameTime, formatTimecode, preserveHandle
 import { formatCastChanges } from './h3c_story_client.mjs?v=04c9216e258e';
 import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=cd070ed82ca7';
 import { openBatchRenderDialog } from './h3c_batch_render.mjs?v=ac5559011353';
-import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=8bc0e61a0538';
-import { TimelineIndex } from './h3c_timeline_index.mjs?v=aa9e9a48b5fd';
+import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=5fcbe39f8b42';
+import { TimelineIndex } from './h3c_timeline_index.mjs?v=a41d539bc71c';
 import { bindPointerDrag, isSnapBypass, resolveSnap, resolveSnapFrame } from './h3c_timeline_interactions.mjs?v=73d3a69932ef';
 import { normalizeVisualBoxes } from './h3c_stage_annotations.mjs?v=b6797c5e03d0';
 import { formatTriggerWordsNotice, hasActiveStillJob, hasStillData, hasStillImageCapability } from './h3c_timeline_sockets.mjs?v=710043208cf0';
@@ -1939,7 +1939,7 @@ export class TimelineEditor {
     this.bulkInspector = new BulkInspector(this);
     this.panelEl.append(this.bulkInspector.root, panelHead, this.importMetaEl, this.videoPickerEl, this.panelTabsEl, this.tabButtons.references,
       ...['prompt', 'box', 'takes', 'still'].map(key => this.tabPanels[key]));
-    this.setTab(this.activeTab, { flush: false });
+    this.setTab(this.activeTab, { flush: false, optIn: false });
 
     this.refmodsEl = el('details', 'h3ct-advanced');
     this.referencesEl = el('details', 'h3ct-advanced');
@@ -8052,7 +8052,8 @@ export class TimelineEditor {
       if (this.expandedTimeline?.active) this.expandedTimeline.render();
       return;
     }
-    this.setTab(this.activeTab, { flush: false });
+    this.syncInspectorTabCapabilities();
+    this.setTab(this.activeTab, { flush: false, optIn: false });
     this._markAllTabsDirty();
     if (restoreFocusFromBulk) {
       focusSurface(this.panelEl, {preferred: this.tabButtons?.[this.activeTab] ?? null});

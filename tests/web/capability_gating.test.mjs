@@ -543,3 +543,120 @@ test('Item 5: + Tools popover supports ArrowDown/ArrowUp, active cue, focus rest
   assert.equal(document.activeElement, studio.pageButtons.viewer, 'Focus transfers to visible Viewer tab when + Tools hides');
 });
 
+test('Round-2 Item 1: restoreSnapshot() preserves _referencesUserToggled so Slots auto-opens after connecting sockets', () => {
+  setupDom();
+  const { host } = makeStarterHost();
+  const studio = new Studio();
+  studio.open(host);
+  assert.equal(studio.referencesVisible, false);
+  assert.equal(studio._referencesUserToggled, false);
+
+  // Close Studio (e.g. after Reveal references socket), connect a reference, and reopen Studio
+  studio.close();
+  host.setConnected({ images: [{ name: 'image1', title: 'Hero', file: 'hero.png' }], audios: [], videos: [], video_audios: [] });
+  studio.open(host);
+  assert.equal(studio._referencesUserToggled, false, 'Untoggled starter snapshot preserves _referencesUserToggled = false');
+  assert.equal(studio.referencesVisible, true, 'Slots sidebar auto-opens on reopen after connecting references');
+
+  // If the user explicitly toggles Slots closed, that preference persists across close/reopen
+  studio.setReferencesVisible(false, { user: true });
+  assert.equal(studio._referencesUserToggled, true);
+  studio.close();
+  studio.open(host);
+  assert.equal(studio._referencesUserToggled, true, 'Explicit user toggle persists across snapshot restore');
+  assert.equal(studio.referencesVisible, false, 'Explicitly collapsed Slots sidebar stays closed on reopen');
+});
+
+test('Round-2 Item 2: renderPanel() and restoreSnapshot() do not re-latch _stillTabOptIn on context switch or socket disconnect', () => {
+  setupDom();
+  let ctx = 'project-a';
+  let serialized = JSON.stringify({
+    version: 1,
+    prompt: '',
+    boxes: [{ id: 'b1', frames: 72, cut: true, prompt: 'Project A prompt' }],
+  });
+  const { host, editor } = makeStarterHost({ stillImage: false });
+  editor.host.referenceContext = () => ctx;
+  editor.host.read = () => serialized;
+  editor.load();
+
+  // Explicit openStillTarget opts in, then project switch clears _stillTabOptIn and renders fallback Clip tab on that tick
+  editor.openStillTarget('b1', { kind: 'first' });
+  assert.equal(editor.activeTab, 'still');
+  assert.equal(editor._stillTabOptIn, true);
+  assert.equal(editor.tabButtons.still.hidden, false);
+
+  ctx = 'project-b';
+  serialized = JSON.stringify({
+    version: 1,
+    prompt: '',
+    boxes: [{ id: 'b2', frames: 72, cut: true, prompt: 'Project B fallback prompt' }],
+  });
+  editor.load();
+  assert.equal(editor._stillTabOptIn, false, 'Project context switch clears _stillTabOptIn');
+  assert.equal(editor.activeTab, 'prompt', 'renderPanel() falls back to Clip prompt tab without re-latching _stillTabOptIn');
+  assert.equal(editor.tabButtons.still.hidden, true, 'Still shots tab hides after fallback');
+  assert.equal(editor.promptEl.value, 'Project B fallback prompt', 'Fallback Clip tab renders on the same tick');
+
+  // Closing Studio on Still shots tab, disconnecting still_image, and reopening falls back instead of re-latching
+  host.setStillImage(true);
+  const studio = new Studio();
+  studio.open(host);
+  editor.setTab('still');
+  assert.equal(editor.activeTab, 'still');
+  studio.close();
+
+  host.setStillImage(false);
+  studio.open(host);
+  assert.equal(editor._stillTabOptIn, false, 'restoreSnapshot() does not re-latch _stillTabOptIn');
+  assert.equal(editor.activeTab, 'prompt', 'Reopening after still_image disconnect falls back to Clip prompt tab');
+  assert.equal(editor.tabButtons.still.hidden, true, 'Still shots tab hides on reopen when still_image is disconnected');
+});
+
+test('Round-2 Item 3: Studio.open() stops re-fetching text AI settings once host.aiSettingsChecked() is true, and TimelineHost defines it', async () => {
+  setupDom();
+  let fetchCount = 0;
+  let checked = false;
+  const { host } = makeStarterHost();
+  host.aiSettingsChecked = () => checked;
+  host.refreshTextAiStatus = () => {
+    fetchCount += 1;
+    checked = true;
+    return Promise.resolve(false);
+  };
+  const studio = new Studio();
+  studio.open(host);
+  assert.equal(fetchCount, 1, 'First Studio.open() probes text AI settings when unchecked');
+  studio.close();
+  studio.open(host);
+  assert.equal(fetchCount, 1, 'Subsequent Studio.open() does not re-fetch once aiSettingsChecked() is true');
+
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const timelineJs = fs.readFileSync(path.resolve(import.meta.dirname, '../../web/h3c_timeline.js'), 'utf8');
+  assert.match(
+    timelineJs,
+    /\n  aiSettingsChecked\(\)\s*\{\s*return Boolean\(this\._aiSettingsChecked\);\s*\}/,
+    'TimelineHost defines aiSettingsChecked()',
+  );
+});
+
+test('Round-2 Item 4: single-item promotion while + Tools menu is open moves focus to next visible menuitem', () => {
+  setupDom();
+  const { host } = makeStarterHost();
+  const studio = new Studio();
+  studio.open(host);
+
+  studio.openToolsMenu();
+  studio.toolsMenuItems.story.focus();
+  assert.equal(document.activeElement, studio.toolsMenuItems.story);
+
+  // Promote only Story while Cast and References remain in + Tools
+  host.setTextGenerator(true);
+  studio.refresh();
+  assert.equal(studio.toolsMenuWrap.hidden, false, '+ Tools remains visible while Cast and References are unpromoted');
+  assert.equal(studio.toolsMenuItems.story.hidden, true, 'Promoted Story item hides from + Tools');
+  assert.equal(document.activeElement, studio.toolsMenuItems.cast, 'Focus moves from newly hidden item to first remaining visible menuitem');
+});
+
+
