@@ -465,18 +465,12 @@ _CLIP_STRENGTH_INPUTS = ("strength_clip", "clip_weight", "clip_str")
 
 def _seam_lora_fingerprint(seam_lora_strength=0.0):
     """Return a deterministic off-sentinel when seam_lora_strength <= 0, or stamp the bundled seam LoRA file."""
-    if seam_lora_strength is None or continuity_resolution.is_link(seam_lora_strength):
-        fp = disk_cache.weight_fingerprint_for_path(continuity_resolution.seam_lora_path())
-        return ("seam_lora", continuity_resolution.seam_lora_filename(), fp)
-    if isinstance(seam_lora_strength, bool):
-        raise TypeError("seam_lora_strength must be a number")
-    strength = float(seam_lora_strength)
-    if not math.isfinite(strength):
-        return float("nan")
-    if strength <= 0.0:
-        return ("seam_lora", "off")
-    fp = disk_cache.weight_fingerprint_for_path(continuity_resolution.seam_lora_path())
-    return ("seam_lora", continuity_resolution.seam_lora_filename(), fp)
+    return disk_cache.bundled_weight_fingerprint(
+        "seam_lora",
+        continuity_resolution.seam_lora_path,
+        continuity_resolution.seam_lora_filename,
+        seam_lora_strength,
+    )
 
 
 def _is_lora_stack_link_key(key: str) -> bool:
