@@ -9,7 +9,7 @@ import copy
 import json
 import re
 
-from . import h3_prompt_compile as compiler, prompt_spec as ps_mod, timeline as rules
+from . import h3_prompt_compile as compiler, prompt_spec as ps_mod, timeline as rules, tracks
 
 DEFINITION = re.compile(r"(?m)^(<Subject [1-9]\d*>)\s+is\s+(.+?)\s*$")
 
@@ -151,39 +151,82 @@ def saved_join(kind, note):
     return {"kind": kind, "note": text} if kind == "transition" or text else None
 
 
-def look_at(entity, ids, index, *, position=None):
+def track_scope(timeline):
+    """Per-box track id and chronological start for multi-track timelines, or None for flat single-track timelines."""
+    if timeline is None:
+        return None
+    if isinstance(timeline, dict):
+        if not isinstance(timeline.get("tracks"), list):
+            return None
+        items = timeline.get("boxes") or []
+        if any(type(box.get("start")) is not int for box in items):
+            return None
+        spans = tracks.placements(timeline, duration=lambda _box, _i: 0)
+        return {"track": [span["track"] for span in spans], "start": [span["start"] for span in spans]}
+    if getattr(timeline, "tracks", None) is None:
+        return None
+    return {
+        "track": [timeline.placements[box.id]["track"] for box in timeline.boxes],
+        "start": [rules.box_start(timeline, i) for i in range(len(timeline.boxes))],
+    }
+
+
+def look_at(entity, ids, index, *, position=None, scope=None):
     """0 for the entity's description, or k for looks[k-1]: its latest look starting at or before box `index` of the
-    box ids `ids`. A look whose box is missing has no effect."""
+    box ids `ids`. A look whose box is missing has no effect. When `scope` is given for a multi-track timeline,
+    only looks on the target clip's track are considered and ordered by chronological box start."""
     if not entity["looks"]:
         return 0
     if position is None:
         position = {box: number for number, box in enumerate(ids)}
-    chosen, start = 0, -1
+    if scope is None:
+        chosen, start = 0, -1
+        for number, look in enumerate(entity["looks"], 1):
+            at = position.get(look["from"])
+            if at is not None and start < at <= index:
+                chosen, start = number, at
+        return chosen
+    target_track, target_start = scope["track"][index], scope["start"][index]
+    chosen, best_start = 0, None
     for number, look in enumerate(entity["looks"], 1):
         at = position.get(look["from"])
-        if at is not None and start < at <= index:
-            chosen, start = number, at
+        if at is None or scope["track"][at] != target_track:
+            continue
+        look_start = scope["start"][at]
+        if look_start <= target_start and (best_start is None or look_start > best_start):
+            chosen, best_start = number, look_start
     return chosen
 
 
-def wording(entity, ids, index, *, position=None):
+def wording(entity, ids, index, *, position=None, scope=None):
     """The entity's wording at box `index` of the box ids `ids`."""
-    look = look_at(entity, ids, index, position=position)
+    look = look_at(entity, ids, index, position=position, scope=scope)
     return entity["looks"][look - 1]["description"] if look else entity["description"]
 
 
-def pictures_at(entity, ids, index, *, position=None):
+def pictures_at(entity, ids, index, *, position=None, scope=None):
     """The entity's pictures at box `index` of the box ids `ids`: those of its latest look starting at or before the
     box that has pictures, else its own. A look whose box is missing has no effect."""
     if not entity["looks"]:
         return list(entity["pictures"])
     if position is None:
         position = {box: number for number, box in enumerate(ids)}
-    chosen, start = entity["pictures"], -1
+    if scope is None:
+        chosen, start = entity["pictures"], -1
+        for look in entity["looks"]:
+            at = position.get(look["from"])
+            if look.get("pictures") and at is not None and start < at <= index:
+                chosen, start = look["pictures"], at
+        return list(chosen)
+    target_track, target_start = scope["track"][index], scope["start"][index]
+    chosen, best_start = entity["pictures"], None
     for look in entity["looks"]:
         at = position.get(look["from"])
-        if look.get("pictures") and at is not None and start < at <= index:
-            chosen, start = look["pictures"], at
+        if not look.get("pictures") or at is None or scope["track"][at] != target_track:
+            continue
+        look_start = scope["start"][at]
+        if look_start <= target_start and (best_start is None or look_start > best_start):
+            chosen, best_start = look["pictures"], look_start
     return list(chosen)
 
 
@@ -253,7 +296,8 @@ def status(timeline):
     known = {item["id"]: item for item in known_list}
     ids = [box["id"] for box in items]
     position = {box: number for number, box in enumerate(ids)}
-    in_force = {name: [look_at(entity, ids, index, position=position) for index in range(len(items))]
+    scope = track_scope(timeline)
+    in_force = {name: [look_at(entity, ids, index, position=position, scope=scope) for index in range(len(items))]
                 for name, entity in known.items()}
     subjects = []
     for index, box in enumerate(items):
@@ -330,10 +374,11 @@ def assign(timeline, box_id, entity_id):
         if target == entity_id and label in found:
             return {'prompts': {}, 'prompt_specs': {}, 'casts': {}, 'schedules': {}, 'subject': label, 'changed': False}
     ids = [item['id'] for item in items]
-    pictures = pictures_at(entity, ids, index)
+    scope = track_scope(timeline)
+    pictures = pictures_at(entity, ids, index, scope=scope)
     if any(slot in timeline.get('disabled_refs', []) for slot in pictures):
         raise ValueError('Enable this Cast entry’s pictures before adding it to the clip.')
-    description = wording(entity, ids, index).strip()
+    description = wording(entity, ids, index, scope=scope).strip()
     if not description and not pictures:
         raise ValueError('Add a description or picture to this entry in Cast first.')
 

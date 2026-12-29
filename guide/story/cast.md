@@ -75,11 +75,11 @@ A character can have a **voice clip**: a recording H3 hears in clips where that 
 
 ## Remember the cast
 
-With a bible, a clip's **Visual memory** can be **Cast**: it shows H3 earlier moments of what its pictures don't show (each scheduled character as they look now, and the place).
+With a bible, a clip's **Visual memory** can be **Cast**: it shows H3 earlier moments of what its pictures don't show (each scheduled character and prop as they look now, and the place).
 
-**Pins** choose the moment: play a clip's take in the Studio, pause where a character or place shows well, and press **Pin moment for…** beside **Open in new tab** and **Download**. Buttons for the clip's scheduled characters and place appear; choose one and the Cast page notes it, for example *Pinned clip 1 at 2.0 s for Mara.* Each entity lists its **Pinned moments**, newest first, with **Remove**. The button shows only on a clip's current take. A pin is a Cast edit, so Ctrl+Z undoes it.
+**Pins** choose the moment: play a clip's take in the Studio, pause where a character, prop, or place shows well, and press **Pin moment for…** beside **Open in new tab** and **Download**. Buttons for the clip's scheduled characters, props, and place appear; choose one and the Cast page notes it, for example *Pinned clip 1 at 2.0 s for Mara.* Each entity lists its **Pinned moments**, newest first, with **Remove**. The button shows only on a clip's current take. A pin is a Cast edit, so Ctrl+Z undoes it.
 
-A Cast clip remembers, in order and up to three moments in total: each scheduled character that no picture in the clip shows as they look now (the latest pin since their current look began, otherwise the middle of their last shot in the first clip of that look), then the place (unless the clip continues the clip before at the same place). A moment is remembered once and only moments from the current look count, so a look change drops the older ones. A clip needs a render again when its moments change or a clip it remembers renders again.
+A Cast clip remembers, in order and up to three moments in total: each scheduled character, then each scheduled prop, that no picture in the clip shows as it looks now (the latest pin since its current look began, otherwise the middle of its last shot in the first clip of that look), then the place (unless the clip continues the clip before at the same place). On multi-track timelines, active looks, reference pictures, and pins are scoped to the clip's track and ordered chronologically by clip start. A moment is remembered once and only moments from the current look count, so a look change drops the older ones. A clip needs a render again when its moments change or a clip it remembers renders again.
 
 ## Undo
 

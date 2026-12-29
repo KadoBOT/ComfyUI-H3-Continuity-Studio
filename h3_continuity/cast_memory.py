@@ -22,7 +22,7 @@ def check(timeline):
 
 
 def windows(timeline, index):
-    """Cast box `index`'s windows: each scheduled character no picture shows as it looks now, then (except on a
+    """Cast box `index`'s windows: each scheduled character then prop no picture shows as it looks now, then (except on a
     `new_scene`) its place unless it continues the previous box there, then the moment before a cut at the same
     place. At most 3 less the box's RefMods videos; Same scene's windows without a bible or a schedule."""
     box, schedule = timeline.boxes[index], _saved(timeline, index)["schedule"]
@@ -31,19 +31,21 @@ def windows(timeline, index):
         return [] if box.new_scene else rules.scene_sources(timeline, index)[:budget]
     ids = [item.id for item in timeline.boxes]
     position = {box_id: number for number, box_id in enumerate(ids)}
+    scope = story_bible.track_scope(timeline)
     by_id = {entity["id"]: entity for entity in timeline.bible["entities"]}
+    scheduled = [by_id.get(entity_id) for entity_id in schedule["entities"]]
     found = []
-    for entity_id in schedule["entities"]:
-        entity = by_id.get(entity_id)
-        if entity is not None and entity["kind"] == "character" and not _shown(timeline, index, entity, ids):
-            found.append(_moment(timeline, index, entity, ids, position, _character_box))
+    for kind in ("character", "prop"):
+        for entity in scheduled:
+            if entity is not None and entity["kind"] == kind and not _shown(timeline, index, entity, ids, position, scope):
+                found.append(_moment(timeline, index, entity, ids, position, _character_box, scope))
     if not box.new_scene:
         place = by_id.get(schedule.get("place"))
         before = rules.previous_index(timeline, index, False)
         previous = _saved(timeline, before)["schedule"] if before is not None else None
         at_place = place is not None and previous is not None and previous.get("place") == place["id"]
         if place is not None and not (at_place and not box.cut):
-            found.append(_moment(timeline, index, place, ids, position, _place_box))
+            found.append(_moment(timeline, index, place, ids, position, _place_box, scope))
         if at_place and box.cut:
             found.append((before, _near_end(timeline, before), "the moment before this cut"))
     result = []
@@ -67,23 +69,47 @@ def _near_end(timeline, index):
     return max(0, _own(timeline, index) - 5)
 
 
-def _shown(timeline, index, entity, ids):
+def _before_start(timeline, source, start):
+    if start is None:
+        return False
+    if timeline.tracks is None:
+        return source < start
+    return rules.box_start(timeline, source) < rules.box_start(timeline, start)
+
+
+def _shown(timeline, index, entity, ids, position=None, scope=None):
     """Whether a picture the box mentions shows the entity as it looks now: one of its current look's own pictures,
     or its own for the description."""
-    look = story_bible.look_at(entity, ids, index)
+    look = story_bible.look_at(entity, ids, index, position=position, scope=scope)
     own = entity["looks"][look - 1].get("pictures", []) if look else entity["pictures"]
     mentioned = {slot for kind, slot in rules.mentions(rules.assemble_prompt(timeline, index)) if kind == "image"}
     return bool(mentioned & set(own))
 
 
-def _moment(timeline, index, entity, ids, position, earlier_box):
+def _moment(timeline, index, entity, ids, position, earlier_box, scope=None):
     """The entity's window for box `index`: its latest pin from its current look before this box, else what
     `earlier_box` gives, labeled by the entity's label in the box or else its name. None without either."""
-    look = story_bible.look_at(entity, ids, index)
-    start = position[entity["looks"][look - 1]["from"]] if look else 0
-    pins = [(position[pin["box"]], order, pin["frame"]) for order, pin in enumerate(entity.get("pins", []))
-            if start <= position.get(pin["box"], -1) < index and pin["frame"] < _own(timeline, position[pin["box"]])]
-    moment = max(pins)[::2] if pins else earlier_box(timeline, index, entity, start)
+    look = story_bible.look_at(entity, ids, index, position=position, scope=scope)
+    start = position[entity["looks"][look - 1]["from"]] if look else None
+    track_set = set(rules.track_indices(timeline, index))
+    target_start = rules.box_start(timeline, index)
+    pins = []
+    for order, pin in enumerate(entity.get("pins", [])):
+        source = position.get(pin["box"])
+        if source is None or source == index or source not in track_set:
+            continue
+        if timeline.tracks is None:
+            if source >= index:
+                continue
+            rank = source
+        else:
+            rank = rules.box_start(timeline, source)
+            if rank >= target_start:
+                continue
+        if _before_start(timeline, source, start) or pin["frame"] >= _own(timeline, source):
+            continue
+        pins.append((rank, order, source, pin["frame"]))
+    moment = max(pins)[2:] if pins else earlier_box(timeline, index, entity, start)
     if moment is None:
         return None
     cast = _saved(timeline, index)["cast"]
@@ -92,9 +118,10 @@ def _moment(timeline, index, entity, ids, position, earlier_box):
 
 
 def _character_box(timeline, index, entity, start):
-    """5 frames before the end of the first box of the character's look before `index` that schedules it."""
+    """5 frames before the end of the first box of the entity's look before `index` that schedules it."""
+    target_start = rules.box_start(timeline, index)
     for source in rules.track_indices(timeline, index):
-        if source == index or rules.box_start(timeline, source) >= rules.box_start(timeline, index) or (source < start if timeline.tracks is None else rules.box_start(timeline, source) < rules.box_start(timeline, start)):
+        if source == index or rules.box_start(timeline, source) >= target_start or _before_start(timeline, source, start):
             continue
         schedule = _saved(timeline, source)["schedule"]
         if schedule is not None and entity["id"] in schedule["entities"]:
@@ -104,8 +131,9 @@ def _character_box(timeline, index, entity, start):
 
 def _place_box(timeline, index, entity, start):
     """5 frames before the end of the latest box of the place's look before `index` that is set there."""
+    target_start = rules.box_start(timeline, index)
     for source in reversed(rules.track_indices(timeline, index)):
-        if source == index or rules.box_start(timeline, source) >= rules.box_start(timeline, index) or (source < start if timeline.tracks is None else rules.box_start(timeline, source) < rules.box_start(timeline, start)):
+        if source == index or rules.box_start(timeline, source) >= target_start or _before_start(timeline, source, start):
             continue
         schedule = _saved(timeline, source)["schedule"]
         if schedule is not None and schedule.get("place") == entity["id"]:
