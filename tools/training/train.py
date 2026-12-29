@@ -21,7 +21,14 @@ import time
 from pathlib import Path
 from typing import Any
 
-from tools.training.config import RuntimePlan, TrainingRecipe, load_recipe, resolve_runtime_plan, split_checkpoint_spec
+from tools.training.config import (
+    RuntimePlan,
+    TrainingRecipe,
+    is_low_vram_plan,
+    load_recipe,
+    resolve_runtime_plan,
+    split_checkpoint_spec,
+)
 
 
 def seed_everything(seed: int = 42) -> None:
@@ -147,8 +154,22 @@ def _load_dataset_splits(
     train_pairs = [dict(p) for p in cont_pairs if p.get("split", "train") == "train"]
     test_pairs = [dict(p) for p in cont_pairs if p.get("split") == "test"]
 
+    train_seq_set = {str(c["seq"]) for c in train_clips if c.get("seq")}
+    test_seq_set = {str(c["seq"]) for c in test_clips if c.get("seq")}
+    overlap = sorted(train_seq_set & test_seq_set)
+    if overlap:
+        raise ValueError(
+            f"Dataset {dataset_path} has sequence overlap between train and test splits: {overlap}."
+        )
+
+    unique_sequences = sorted(train_seq_set | test_seq_set)
     split_mode = "sequence"
     if not test_clips and len(train_clips) >= 2:
+        if len(unique_sequences) > 1:
+            raise ValueError(
+                f"Dataset {dataset_path} contains {len(unique_sequences)} unique sequences "
+                f"({unique_sequences}) but zero test clips; refusing clip_fallback to prevent sequence leakage."
+            )
         split_mode = "clip_fallback"
         split_at = max(1, int(len(train_clips) * 0.75))
         test_clips = train_clips[split_at:]
@@ -182,14 +203,15 @@ def _load_dataset_splits(
         "split_assignments": dict(meta.get("split_assignments") or {}),
         "split_seed": int(meta.get("split_seed", ds_cfg.get("split_seed", 42))),
         "split_mode": split_mode,
+        "split_source": str(meta.get("split_source") or "bundle"),
     }
     return train_clips, test_clips, train_pairs, test_pairs, dataset_summary
 
 
 def _precision_to_torch_dtype(precision: str):
-    import torch
+    from tools.training.h3_standalone_models import precision_to_torch_dtype
 
-    return {"bf16": torch.bfloat16, "fp16": torch.float16, "fp32": torch.float32}[precision]
+    return precision_to_torch_dtype(precision)
 
 
 def train_vae_calibrator(
@@ -205,6 +227,7 @@ def train_vae_calibrator(
     from h3_continuity.learned_continuity import (
         LATENT_CHANNELS,
         NUM_PHASES,
+        PHOTO_RIDGE_LAMBDA,
         H3LatentRoundtripCalibrator,
         PhasePhotometricProjector,
         save_vae_calibrator_bundle,
@@ -245,7 +268,11 @@ def train_vae_calibrator(
         gt_srgb = pool_decoded_frames_to_tokens(vae.decode_01(z_gpu), int(z_gpu.shape[2]))
         test_pairs.append((z_gpu.detach(), gt_srgb.detach()))
 
-    projector = PhasePhotometricProjector(hidden_dim=int(mdl.get("projector_hidden_dim", 48))).to(device)
+    ridge_lambda = float(mdl.get("ridge_lambda", PHOTO_RIDGE_LAMBDA))
+    projector = PhasePhotometricProjector(
+        hidden_dim=int(mdl.get("projector_hidden_dim", 48)),
+        ridge_lambda=ridge_lambda,
+    ).to(device)
     with torch.no_grad():
         for p in range(NUM_PHASES):
             xs_list, ys_list = [], []
@@ -264,7 +291,7 @@ def train_vae_calibrator(
             sol = torch.linalg.solve(x_aug.T @ x_aug + reg * (x_all.shape[0] / 1000.0), x_aug.T @ y_all)
             projector.rgb_factors.data[p].copy_(sol[:LATENT_CHANNELS])
             projector.rgb_bias.data[p].copy_(sol[LATENT_CHANNELS])
-        projector.refresh_pinv(ridge_lambda=float(mdl.get("ridge_lambda", 0.015)))
+        projector.refresh_pinv(ridge_lambda=ridge_lambda)
 
     a1_steps = int(tr.get("stage_a1_steps", 400))
     opt = torch.optim.AdamW(projector.parameters(), lr=float(tr.get("stage_a1_lr", 3e-3)), weight_decay=1e-4)
@@ -286,7 +313,7 @@ def train_vae_calibrator(
         torch.nn.utils.clip_grad_norm_(projector.parameters(), 1.0)
         opt.step()
         sched.step()
-    projector.refresh_pinv(ridge_lambda=float(mdl.get("ridge_lambda", 0.015)))
+    projector.refresh_pinv(ridge_lambda=ridge_lambda)
     projector.eval()
     a1_eval = evaluate_photometric_pairs(projector, test_pairs, device)
 
@@ -419,6 +446,7 @@ def train_vae_calibrator(
             "vae_checkpoint": recipe.base_checkpoints["vae"],
             "version": str(recipe.artifact.get("version", "v1")),
             "calibrated_strength": str(sweep["calibrated_strength"]),
+            "ridge_lambda": str(ridge_lambda),
         },
     )
     metrics = {
@@ -427,6 +455,161 @@ def train_vae_calibrator(
         "_dataset_summary": dataset_summary,
     }
     return out_path, metrics
+
+
+def _seam_loss_win_hi(total_tokens: int, c_tok: int, window_tokens: int) -> int:
+    return min(int(total_tokens), int(c_tok) + int(window_tokens))
+
+
+def _validate_seam_loss_window(total_tokens: int, c_tok: int, window_tokens: int) -> int:
+    c_tok_i = int(c_tok)
+    win_tok_i = int(window_tokens)
+    t_total_i = int(total_tokens)
+    if c_tok_i < 2:
+        raise ValueError(f"Seam loss requires c_tok >= 2, got {c_tok_i}")
+    if win_tok_i < 1:
+        raise ValueError(f"Seam loss requires adapter.window_tokens >= 1, got {win_tok_i}")
+    win_hi = _seam_loss_win_hi(t_total_i, c_tok_i, win_tok_i)
+    if win_hi <= c_tok_i:
+        raise ValueError(
+            f"Seam loss requires win_hi > c_tok (got c_tok={c_tok_i}, total_tokens={t_total_i}, "
+            f"window_tokens={win_tok_i}, win_hi={win_hi})"
+        )
+    return win_hi
+
+
+def _compute_seam_clean_clip_loss(
+    adapter: Any,
+    projector: Any,
+    z_true: Any,
+    z_corrupt: Any,
+    c_tok: int,
+    *,
+    velocity_weight: float,
+    photometric_weight: float,
+    identity_weight: float,
+) -> Any:
+    import torch
+    import torch.nn.functional as F
+
+    c_tok_i = int(c_tok)
+    win_hi = _validate_seam_loss_window(int(z_true.shape[2]), c_tok_i, int(adapter.window_tokens))
+    z_fixed = adapter(z_corrupt, c_tok_i)
+    post_fix = z_fixed[:, :, c_tok_i:win_hi]
+    sub_fix = torch.cat([z_corrupt[:, :, c_tok_i - 1 : c_tok_i].detach(), post_fix], dim=2)
+    sub_true = z_true[:, :, c_tok_i - 1 : win_hi]
+    l_rec = F.l1_loss(post_fix, sub_true[:, :, 1:]) + 0.5 * F.mse_loss(post_fix, sub_true[:, :, 1:])
+    l_vel = F.l1_loss(sub_fix[:, :, 1:] - sub_fix[:, :, :-1], sub_true[:, :, 1:] - sub_true[:, :, :-1])
+    rgb_fix = projector.project_srgb01(sub_fix, abs_offset=c_tok_i - 1, linear_only=True)
+    rgb_true = projector.project_srgb01(sub_true, abs_offset=c_tok_i - 1, linear_only=True)
+    l_rgb = F.l1_loss(rgb_fix, rgb_true) + F.l1_loss(
+        rgb_fix[:, :, 1:] - rgb_fix[:, :, :-1],
+        rgb_true[:, :, 1:] - rgb_true[:, :, :-1],
+    )
+    loss = l_rec + float(velocity_weight) * l_vel + float(photometric_weight) * l_rgb
+    if float(identity_weight) > 0.0:
+        l_id = float(identity_weight) * F.mse_loss(
+            adapter(z_true, c_tok_i)[:, :, c_tok_i:win_hi],
+            z_true[:, :, c_tok_i:win_hi],
+        )
+        loss = loss + l_id
+    return loss
+
+
+def _compute_seam_real_pair_loss(
+    adapter: Any,
+    projector: Any,
+    z_pair: Any,
+    c_tok: int,
+    *,
+    velocity_weight: float,
+    luma_weight: float,
+    anchor_weight: float,
+) -> Any:
+    import torch
+    import torch.nn.functional as F
+
+    from h3_continuity.learned_continuity import NUM_PHASES, _frame_center_time
+
+    c_tok_i = int(c_tok)
+    win_hi = _validate_seam_loss_window(int(z_pair.shape[2]), c_tok_i, int(adapter.window_tokens))
+    z_fixed = adapter(z_pair, c_tok_i)
+    post_fix = z_fixed[:, :, c_tok_i:win_hi]
+    post_in = z_pair[:, :, c_tok_i:win_hi].detach()
+    win_len = int(post_fix.shape[2])
+
+    # Extended sequence [c_tok - 2 : win_hi] with carried prefix detached (zero prefix gradient).
+    prefix_ext = z_pair[:, :, c_tok_i - 2 : c_tok_i].detach()
+    sub_ext = torch.cat([prefix_ext, post_fix], dim=2)
+    rgb_ext = projector.project_srgb01(sub_ext, abs_offset=c_tok_i - 2, linear_only=True)
+    rgb_fix = rgb_ext[:, :, 1:]
+
+    # 1. H3 frame-center dt-normalized temporal acceleration across [c_tok - 2 : win_hi]:
+    #    - Phase-normalized projected sRGB acceleration covers all steps (including Phase-0 boundaries).
+    #    - Raw latent acceleration is computed only on triples that do not straddle Phase-0 (t % 5 == 0)
+    #      so Phase-0's distinct 1-frame latent manifold is never pushed toward Phases 1..4.
+    dts = [
+        max(1.0, _frame_center_time(c_tok_i - 1 + i) - _frame_center_time(c_tok_i - 2 + i))
+        for i in range(win_len + 1)
+    ]
+    dt_t = torch.tensor(dts, device=z_pair.device, dtype=torch.float32).view(1, 1, win_len + 1, 1, 1)
+
+    rgb_vel = (rgb_ext[:, :, 1:] - rgb_ext[:, :, :-1]) / dt_t
+    rgb_accel = rgb_vel[:, :, 1:] - rgb_vel[:, :, :-1]
+    l_rgb_vel = rgb_accel.abs().mean() + 0.5 * rgb_accel[:, :, :1].abs().mean()
+
+    lat_vel = (sub_ext[:, :, 1:] - sub_ext[:, :, :-1]) / dt_t
+    lat_accel = lat_vel[:, :, 1:] - lat_vel[:, :, :-1]
+    non_p0 = [
+        0.0 if any((c_tok_i - 2 + j + d) % NUM_PHASES == 0 for d in (0, 1, 2)) else 1.0
+        for j in range(win_len)
+    ]
+    valid_triples = float(sum(non_p0))
+    if valid_triples > 0.0:
+        non_p0_mask = torch.tensor(non_p0, device=z_pair.device, dtype=torch.float32).view(1, 1, win_len, 1, 1)
+        denom = valid_triples * float(
+            lat_accel.shape[0] * lat_accel.shape[1] * lat_accel.shape[3] * lat_accel.shape[4]
+        )
+        l_lat_vel = (lat_accel.abs() * non_p0_mask).sum() / denom
+        if non_p0[0] > 0.0:
+            l_lat_vel = l_lat_vel + 0.5 * lat_accel[:, :, :1].abs().mean()
+    else:
+        l_lat_vel = torch.zeros((), device=z_pair.device, dtype=torch.float32)
+    l_real_vel = l_rgb_vel + l_lat_vel
+
+    # 2. Projected sRGB luminance step across c_tok - 1 into [c_tok : win_hi]
+    luma_fix = 0.2126 * rgb_fix[:, 0] + 0.7152 * rgb_fix[:, 1] + 0.0722 * rgb_fix[:, 2]
+    luma_mean = luma_fix.mean(dim=(-2, -1))
+    l_real_luma = (
+        (luma_mean[:, 1] - luma_mean[:, 0]).abs().mean()
+        + (luma_mean[:, 1:] - luma_mean[:, :-1]).abs().mean()
+        + 0.5 * (luma_fix[:, 1:] - luma_fix[:, :-1]).abs().mean()
+    )
+
+    # 3. Content-anchor regularizer: preserve spatial detail and anchor window tail to input
+    l_spatial = torch.zeros((), device=z_pair.device, dtype=torch.float32)
+    if int(post_fix.shape[4]) > 1:
+        l_spatial = l_spatial + F.l1_loss(
+            post_fix[:, :, :, :, 1:] - post_fix[:, :, :, :, :-1],
+            post_in[:, :, :, :, 1:] - post_in[:, :, :, :, :-1],
+        )
+    if int(post_fix.shape[3]) > 1:
+        l_spatial = l_spatial + F.l1_loss(
+            post_fix[:, :, :, 1:, :] - post_fix[:, :, :, :-1, :],
+            post_in[:, :, :, 1:, :] - post_in[:, :, :, :-1, :],
+        )
+    if win_len > 1:
+        tail_w = torch.linspace(0.0, 1.0, win_len, device=z_pair.device, dtype=torch.float32).view(1, 1, win_len, 1, 1)
+    else:
+        tail_w = torch.ones((1, 1, 1, 1, 1), device=z_pair.device, dtype=torch.float32)
+    l_tail = ((post_fix - post_in).abs() * tail_w).mean()
+    l_real_anchor = l_tail + 0.5 * l_spatial
+
+    return (
+        float(velocity_weight) * l_real_vel
+        + float(luma_weight) * l_real_luma
+        + float(anchor_weight) * l_real_anchor
+    )
 
 
 def train_seam_adapter(
@@ -438,7 +621,6 @@ def train_seam_adapter(
     calibrator_path: str | Path | None = None,
 ) -> tuple[Path, dict[str, Any]]:
     import torch
-    import torch.nn.functional as F
 
     from h3_continuity.learned_continuity import (
         H3SeamTransitionAdapter,
@@ -447,6 +629,14 @@ def train_seam_adapter(
     )
     from tools.training.evaluate import evaluate_seam_adapter, simulate_continuation_seam_artifact
     from tools.training.h3_standalone_models import StandaloneMiniMaxH3VideoVAE
+
+    mdl = recipe.model
+    window_tokens = int(mdl.get("window_tokens", 6))
+    rank_channels = int(mdl.get("rank_channels", 32))
+    if window_tokens < 1:
+        raise ValueError(f"train_seam_adapter requires model.window_tokens >= 1, got {window_tokens}")
+    if rank_channels < 1:
+        raise ValueError(f"train_seam_adapter requires model.rank_channels >= 1, got {rank_channels}")
 
     device = torch.device(plan.device)
     train_clips, test_clips, train_pairs, test_pairs, dataset_summary = _load_dataset_splits(dataset_path, recipe=recipe)
@@ -485,14 +675,13 @@ def train_seam_adapter(
     projector, _ = load_vae_roundtrip_calibrator(path=calibrator_path)
     projector = projector.to(device).eval()
 
-    mdl = recipe.model
     tr = recipe.training
     ev = recipe.evaluation
     t0 = time.time()
 
     adapter = H3SeamTransitionAdapter(
-        window_tokens=int(mdl.get("window_tokens", 6)),
-        rank_channels=int(mdl.get("rank_channels", 32)),
+        window_tokens=window_tokens,
+        rank_channels=rank_channels,
     ).to(device)
 
     clip_weights, clip_weighted = _compute_sample_weights(train_long, tr)
@@ -506,42 +695,54 @@ def train_seam_adapter(
     opt = torch.optim.AdamW(adapter.parameters(), lr=float(tr.get("learning_rate", 3e-3)), weight_decay=float(tr.get("weight_decay", 2e-4)))
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=steps, eta_min=float(tr.get("min_learning_rate", 5e-5)))
 
+    w_vel = float(tr.get("velocity_loss_weight", 0.65))
+    w_photo = float(tr.get("photometric_loss_weight", 0.45))
+    w_id = float(tr.get("identity_loss_weight", 0.25))
+    w_real_vel = float(tr.get("real_pair_velocity_loss_weight", 0.60))
+    w_real_luma = float(tr.get("real_pair_luma_loss_weight", 0.50))
+    w_real_anchor = float(tr.get("real_pair_anchor_loss_weight", 0.35))
+
     pair_samples_used = 0
     for _ in range(1, steps + 1):
         opt.zero_grad()
-        batch_items: list[tuple[torch.Tensor, int]] = []
+        batch_items: list[tuple[torch.Tensor, int, bool]] = []
         for _ in range(effective_batch):
             use_pair = bool(verified_train_pairs) and (not train_long or random.random() < pair_prob)
             if use_pair:
                 p_item = _sample_one(verified_train_pairs, pair_weights, pair_weighted)
-                batch_items.append((p_item["video"], int(p_item["ctx_tok"])))
+                batch_items.append((p_item["video"], int(p_item["ctx_tok"]), True))
                 pair_samples_used += 1
             else:
                 c_item = _sample_one(train_long, clip_weights, clip_weighted)
                 z_clip = c_item["video"]
                 c_tok = 7 if int(z_clip.shape[2]) < 17 else random.choice((7, 12))
-                batch_items.append((z_clip, c_tok))
+                batch_items.append((z_clip, c_tok, False))
 
         loss = torch.zeros((), device=device)
-        for z_true, c_tok in batch_items:
-            z_corrupt = simulate_continuation_seam_artifact(z_true, c_tok)
-
-            z_fixed = adapter(z_corrupt, c_tok)
-            win_hi = min(int(z_true.shape[2]), c_tok + 7)
-            sub_fix = z_fixed[:, :, c_tok - 1 : win_hi]
-            sub_true = z_true[:, :, c_tok - 1 : win_hi]
-            l_rec = F.l1_loss(sub_fix[:, :, 1:], sub_true[:, :, 1:]) + 0.5 * F.mse_loss(sub_fix[:, :, 1:], sub_true[:, :, 1:])
-            l_vel = F.l1_loss(sub_fix[:, :, 1:] - sub_fix[:, :, :-1], sub_true[:, :, 1:] - sub_true[:, :, :-1])
-            rgb_fix = projector.project_srgb01(sub_fix, abs_offset=c_tok - 1, linear_only=True)
-            rgb_true = projector.project_srgb01(sub_true, abs_offset=c_tok - 1, linear_only=True)
-            l_rgb = F.l1_loss(rgb_fix, rgb_true) + F.l1_loss(rgb_fix[:, :, 1:] - rgb_fix[:, :, :-1], rgb_true[:, :, 1:] - rgb_true[:, :, :-1])
-            l_id = float(tr.get("identity_loss_weight", 0.25)) * F.mse_loss(adapter(z_true, c_tok)[:, :, c_tok:win_hi], z_true[:, :, c_tok:win_hi])
-            loss = loss + (
-                l_rec
-                + float(tr.get("velocity_loss_weight", 0.65)) * l_vel
-                + float(tr.get("photometric_loss_weight", 0.45)) * l_rgb
-                + l_id
-            ) / len(batch_items)
+        for z_item, c_tok, is_real_pair in batch_items:
+            if is_real_pair:
+                item_loss = _compute_seam_real_pair_loss(
+                    adapter,
+                    projector,
+                    z_item,
+                    c_tok,
+                    velocity_weight=w_real_vel,
+                    luma_weight=w_real_luma,
+                    anchor_weight=w_real_anchor,
+                )
+            else:
+                z_corrupt = simulate_continuation_seam_artifact(z_item, c_tok)
+                item_loss = _compute_seam_clean_clip_loss(
+                    adapter,
+                    projector,
+                    z_item,
+                    z_corrupt,
+                    c_tok,
+                    velocity_weight=w_vel,
+                    photometric_weight=w_photo,
+                    identity_weight=w_id,
+                )
+            loss = loss + item_loss / len(batch_items)
         loss.backward()
         torch.nn.utils.clip_grad_norm_(adapter.parameters(), float(tr.get("grad_clip_norm", 1.0)))
         opt.step()
@@ -602,11 +803,9 @@ def _prep_dit_windows(
 
 
 def _valid_ctx_tokens(t_len: int, ctx_choices: tuple[int, ...]) -> list[int]:
-    valid = [int(c) for c in ctx_choices if 1 <= int(c) < int(t_len)]
-    if valid:
-        return valid
-    fallback = min(int(c) for c in ctx_choices) if ctx_choices else 7
-    return [max(1, min(fallback, int(t_len) - 1))]
+    from tools.training.evaluate import valid_dit_ctx_tokens
+
+    return valid_dit_ctx_tokens(t_len, ctx_choices)
 
 
 def _compute_seam_token_weights(
@@ -644,14 +843,18 @@ def train_dit_lora(
     *,
     calibrator_path: str | Path | None = None,
 ) -> tuple[Path, dict[str, Any]]:
-    import numpy as np
     import torch
     import torch.nn as nn
     import torch.nn.functional as F
     from safetensors.torch import save_file
 
     from h3_continuity.learned_continuity import load_vae_roundtrip_calibrator
-    from tools.training.h3_standalone_models import StandaloneMiniMaxH3DiT
+    from tools.training.evaluate import (
+        DIT_LORA_EULER_METRIC_KEYS,
+        evaluate_dit_lora_windows,
+        prepare_dit_eval_items,
+    )
+    from tools.training.h3_standalone_models import load_dit_from_runtime_plan
     from tools.training.package import format_comfyui_lora_state_dict
 
     class _LoRALinearSidecar(nn.Module):
@@ -697,18 +900,7 @@ def train_dit_lora(
     rank = int(mdl["lora_rank"])
     alpha = float(mdl.get("lora_alpha", rank))
     grad_from_block = min(target_blocks)
-    cpu_offload_before_block = max(0, 50 - int(plan.gpu_resident_suffix_blocks))
-
-    dit = StandaloneMiniMaxH3DiT.from_safetensors(
-        dit_ckpt,
-        device=device,
-        grad_from_block=grad_from_block,
-        compute_dtype=_precision_to_torch_dtype(plan.precision),
-        fp8_frozen_blocks=bool(plan.block_streaming),
-        cpu_offload_before_block=cpu_offload_before_block,
-    )
-    dit.grad_from_block = grad_from_block
-    dit.use_checkpointing = bool(plan.activation_checkpointing)
+    dit = load_dit_from_runtime_plan(dit_ckpt, plan, grad_from_block=grad_from_block)
 
     lora_modules: dict[tuple[int, str], _LoRALinearSidecar] = {}
     trainable_params: list[nn.Parameter] = []
@@ -761,7 +953,6 @@ def train_dit_lora(
         return out_pairs
 
     train_wins = _prep_windows(train_clips)
-    test_wins = _prep_windows(test_clips)
     verified_train_pairs = _prep_pairs(train_pairs)
     verified_test_pairs = _prep_pairs(test_pairs)
     if not train_wins and not verified_train_pairs:
@@ -775,84 +966,35 @@ def train_dit_lora(
     ctx_choices = tuple(int(c) for c in tr.get("ctx_tokens", (7, 12)))
     sigmas_eval = tuple(float(s) for s in ev.get("eval_sigmas", (0.30, 0.55, 0.75)))
     euler_sigmas = tuple(float(s) for s in ev.get("euler_sigmas", ()))
-    max_eval = int(ev.get("max_eval_windows_16gb", 6) if plan.vram_gb <= 16.5 else ev.get("max_eval_windows", 8))
+    use_16gb_cap = is_low_vram_plan(plan)
+    max_eval = int(ev.get("max_eval_windows_16gb", 6) if use_16gb_cap else ev.get("max_eval_windows", 8))
 
-    eval_items: list[tuple[torch.Tensor, int | None]] = [(w["video"], None) for w in test_wins[:max_eval]]
-    if not eval_items:
-        eval_items = [(p["video"], int(p["ctx_tok"])) for p in verified_test_pairs[:max_eval]]
+    eval_items = prepare_dit_eval_items(
+        [c["video"] for c in test_clips],
+        test_pairs,
+        spatial_tile_cap=plan.spatial_tile_cap,
+        max_tokens=max_tokens,
+        seam_span_tokens=seam_span_cfg,
+        max_eval_windows=max_eval,
+    )
 
     def _eval(enable_lora: bool) -> dict[str, float]:
         for m in lora_modules.values():
             m.enabled = enable_lora
-        rf_losses, x0_mses, vel_errs = [], [], []
-        euler_x0_mses, euler_vel_errs, euler_hf_ratios = [], [], []
-        with torch.no_grad():
-            for wi, (z0_cpu, explicit_c_eval) in enumerate(eval_items):
-                z0 = z0_cpu.to(device)
-                t_len = int(z0.shape[2])
-                eval_ctx_list = (
-                    [explicit_c_eval]
-                    if explicit_c_eval is not None and 1 <= explicit_c_eval < t_len
-                    else _valid_ctx_tokens(t_len, ctx_choices)
-                )
-                for c_eval in eval_ctx_list:
-                    eval_span = min(4, t_len - c_eval)
-                    if eval_span <= 0:
-                        continue
-                    mask = torch.ones((1, 1, t_len, z0.shape[3], z0.shape[4]), device=device)
-                    mask[:, :, :c_eval] = 0.0
-                    for sv in sigmas_eval:
-                        gen = torch.Generator(device="cpu").manual_seed(1000 + wi * 31 + c_eval * 7 + int(sv * 100))
-                        eps = torch.randn(z0.shape, generator=gen, dtype=torch.float32).to(device)
-                        z_noisy = z0.clone()
-                        z_noisy[:, :, c_eval:] = (1.0 - sv) * z0[:, :, c_eval:] + sv * eps[:, :, c_eval:]
-                        v_pred = dit.forward_video_continuation(z_noisy, sv, mask)
-                        v_target = (eps - z0) * mask
-                        rf_losses.append(float(((v_pred[:, :, c_eval:] - v_target[:, :, c_eval:]) ** 2).mean().item()))
-                        x0_hat = z_noisy - sv * v_pred
-                        x0_hat[:, :, :c_eval] = z0[:, :, :c_eval]
-                        x0_mses.append(
-                            float(F.mse_loss(x0_hat[:, :, c_eval : c_eval + eval_span], z0[:, :, c_eval : c_eval + eval_span]).item())
-                        )
-                        vel_pred = x0_hat[:, :, c_eval : c_eval + eval_span] - x0_hat[:, :, c_eval - 1 : c_eval + eval_span - 1]
-                        vel_true = z0[:, :, c_eval : c_eval + eval_span] - z0[:, :, c_eval - 1 : c_eval + eval_span - 1]
-                        vel_errs.append(float(F.l1_loss(vel_pred, vel_true).item()))
-
-                    if len(euler_sigmas) >= 2:
-                        s0 = euler_sigmas[0]
-                        gen_e = torch.Generator(device="cpu").manual_seed(2000 + wi * 31 + c_eval * 7)
-                        eps_e = torch.randn(z0.shape, generator=gen_e, dtype=torch.float32).to(device)
-                        z_roll = z0.clone()
-                        z_roll[:, :, c_eval:] = (1.0 - s0) * z0[:, :, c_eval:] + s0 * eps_e[:, :, c_eval:]
-                        for s_cur, s_next in zip(euler_sigmas[:-1], euler_sigmas[1:]):
-                            v_pred = dit.forward_video_continuation(z_roll, s_cur, mask)
-                            z_roll[:, :, c_eval:] = z_roll[:, :, c_eval:] + (s_next - s_cur) * v_pred[:, :, c_eval:]
-                            z_roll[:, :, :c_eval] = z0[:, :, :c_eval]
-                        euler_x0_mses.append(float(F.mse_loss(z_roll[:, :, c_eval:], z0[:, :, c_eval:]).item()))
-                        e_vel_pred = z_roll[:, :, c_eval : c_eval + eval_span] - z_roll[:, :, c_eval - 1 : c_eval + eval_span - 1]
-                        e_vel_true = z0[:, :, c_eval : c_eval + eval_span] - z0[:, :, c_eval - 1 : c_eval + eval_span - 1]
-                        euler_vel_errs.append(float(F.l1_loss(e_vel_pred, e_vel_true).item()))
-                        gx_p = (z_roll[:, :, c_eval:, :, 1:] - z_roll[:, :, c_eval:, :, :-1]).abs().mean()
-                        gy_p = (z_roll[:, :, c_eval:, 1:, :] - z_roll[:, :, c_eval:, :-1, :]).abs().mean()
-                        gx_r = (z0[:, :, c_eval:, :, 1:] - z0[:, :, c_eval:, :, :-1]).abs().mean()
-                        gy_r = (z0[:, :, c_eval:, 1:, :] - z0[:, :, c_eval:, :-1, :]).abs().mean()
-                        euler_hf_ratios.append(float(((gx_p + gy_p) / (gx_r + gy_r).clamp_min(1e-8)).item()))
-        out: dict[str, float] = {
-            "val_rf_velocity_mse": round(float(np.mean(rf_losses)), 5) if rf_losses else 0.0,
-            "val_post_seam_x0_mse": round(float(np.mean(x0_mses)), 5) if x0_mses else 0.0,
-            "val_cross_seam_velocity_l1": round(float(np.mean(vel_errs)), 5) if vel_errs else 0.0,
-        }
-        if euler_x0_mses:
-            out["val_euler_x0_mse"] = round(float(np.mean(euler_x0_mses)), 5)
-            out["val_euler_cross_seam_velocity_l1"] = round(float(np.mean(euler_vel_errs)), 5)
-            out["val_euler_hf_grad_ratio"] = round(float(np.mean(euler_hf_ratios)), 5)
-        return out
+        return evaluate_dit_lora_windows(
+            dit,
+            eval_items,
+            ctx_choices=ctx_choices,
+            eval_sigmas=sigmas_eval,
+            euler_sigmas=euler_sigmas,
+            device=device,
+        )
 
     before = _eval(enable_lora=False)
     for m in lora_modules.values():
         m.enabled = True
 
-    total_steps = int(tr.get("steps_16gb", 56) if plan.vram_gb <= 16.5 else tr.get("steps", 72))
+    total_steps = int(tr.get("steps_16gb", 56) if use_16gb_cap else tr.get("steps", 72))
     opt = torch.optim.AdamW(
         trainable_params,
         lr=float(tr.get("learning_rate", 1.6e-4)),
@@ -920,12 +1062,22 @@ def train_dit_lora(
         opt.step()
         sched.step()
 
-    after = _eval(enable_lora=True)
-
+    export_dtype_name = str(mdl.get("export_dtype", "float16"))
     lora_sd = format_comfyui_lora_state_dict(
         {k: (m.lora_down.weight, m.lora_up.weight, m.alpha) for k, m in lora_modules.items()},
-        dtype=str(mdl.get("export_dtype", "float16")),
+        dtype=export_dtype_name,
     )
+    with torch.no_grad():
+        for (b_idx, proj_name), mod in lora_modules.items():
+            prefix = f"diffusion_model.blocks.{b_idx}.attn.{proj_name}"
+            mod.lora_down.weight.copy_(
+                lora_sd[f"{prefix}.lora_down.weight"].to(device=device, dtype=mod.lora_down.weight.dtype)
+            )
+            mod.lora_up.weight.copy_(
+                lora_sd[f"{prefix}.lora_up.weight"].to(device=device, dtype=mod.lora_up.weight.dtype)
+            )
+
+    after = _eval(enable_lora=True)
     out_path = out_dir / recipe.artifact_filename
     out_path.parent.mkdir(parents=True, exist_ok=True)
     save_file(
@@ -954,7 +1106,7 @@ def train_dit_lora(
         "rating_weighting_enabled": rating_weighting_enabled,
         "_dataset_summary": dataset_summary,
     }
-    for euler_key in ("val_euler_x0_mse", "val_euler_cross_seam_velocity_l1", "val_euler_hf_grad_ratio"):
+    for euler_key in DIT_LORA_EULER_METRIC_KEYS:
         if euler_key in before and euler_key in after:
             metrics[f"{euler_key}_before"] = before[euler_key]
             metrics[f"{euler_key}_after"] = after[euler_key]

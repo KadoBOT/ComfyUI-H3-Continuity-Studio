@@ -1176,6 +1176,159 @@ class CaptionBurnInRenderTest(unittest.TestCase):
         self.assertEqual(cues[0]["id"], "d_b2")
         self.assertEqual((cues[0]["start_ms"], cues[0]["end_ms"]), (500, 1000))
 
+    def test_caption_burn_in_hdr_pq_and_hlg_luminance_mapping_and_cache(self):
+        try:
+            import numpy as np
+            from PIL import Image  # noqa: F401
+        except ImportError:
+            self.skipTest("numpy or Pillow not available in this Python environment")
+
+        from h3_continuity import subtitles
+        from h3_continuity.subtitles import CaptionBurnInRenderer
+
+        # Direct transfer-function checks on black, mid-gray, white, and saturated primaries.
+        swatches = np.array(
+            [[
+                [0.0, 0.0, 0.0],
+                [0.5, 0.5, 0.5],
+                [1.0, 1.0, 1.0],
+                [1.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0],
+                [0.0, 0.0, 1.0],
+            ]],
+            dtype=np.float32,
+        )
+        pq_swatches = subtitles._srgb_overlay_to_target_space(swatches, "HDR PQ")
+        hlg_swatches = subtitles._srgb_overlay_to_target_space(swatches, "HDR")
+
+        # Expected BT.2408 values (BT.709 sRGB -> BT.2020 linear -> PQ 203 nits / HLG inverse OOTF + OETF).
+        expected_pq = np.array(
+            [
+                [0.0, 0.0, 0.0],
+                [0.427019, 0.427019, 0.427019],
+                [0.580689, 0.580689, 0.580689],
+                [0.532546, 0.327023, 0.220070],
+                [0.468230, 0.571939, 0.347333],
+                [0.289649, 0.196805, 0.569194],
+            ],
+            dtype=np.float32,
+        )
+        expected_hlg = np.array(
+            [
+                [0.0, 0.0, 0.0],
+                [0.468876, 0.468875, 0.468876],
+                [0.749877, 0.749877, 0.749877],
+                [0.708537, 0.266549, 0.129825],
+                [0.524807, 0.744368, 0.271909],
+                [0.230917, 0.118265, 0.813352],
+            ],
+            dtype=np.float32,
+        )
+        self.assertTrue(np.allclose(pq_swatches[0], expected_pq, atol=1e-4))
+        self.assertTrue(np.allclose(hlg_swatches[0], expected_hlg, atol=1e-4))
+
+        # Optional parity check against torch-based h3_continuity.color.convert when torch is installed.
+        try:
+            import torch
+            from h3_continuity import color as h3_color
+        except ImportError:
+            torch = None
+            h3_color = None
+        if torch is not None and h3_color is not None:
+            t_swatches = torch.from_numpy(swatches)
+            pq_ref = h3_color.convert(t_swatches, "sRGB", "HDR PQ").numpy()
+            hlg_ref = h3_color.convert(t_swatches, "sRGB", "HDR").numpy()
+            self.assertTrue(np.allclose(pq_swatches, pq_ref, atol=1e-5))
+            self.assertTrue(np.allclose(hlg_swatches, hlg_ref, atol=1e-5))
+
+        cues = [
+            {
+                "id": "c1",
+                "source": "timed_text",
+                "start": 0.0,
+                "end": 2.0,
+                "start_ms": 0,
+                "end_ms": 2000,
+                "text": "BRIGHT WHITE CAPTION",
+                "speaker": "",
+                "display_text": "BRIGHT WHITE CAPTION",
+            }
+        ]
+        renderer = CaptionBurnInRenderer(cues)
+        base_f32 = np.full((180, 320, 3), 0.05, dtype=np.float32)
+        base_u8 = np.full((180, 320, 3), 13, dtype=np.uint8)
+
+        # Default sRGB behavior preserved for both float32 and uint8; non-HDR spaces normalize to "sRGB".
+        out_srgb_default = renderer.apply(base_f32, 0.5)
+        out_srgb_explicit = renderer.apply(base_f32, 0.5, target_space="sRGB")
+        out_non_hdr = renderer.apply(base_f32, 0.5, target_space="Rec.709")
+        self.assertTrue(np.array_equal(out_srgb_default, out_srgb_explicit))
+        self.assertTrue(np.array_equal(out_srgb_default, out_non_hdr))
+        self.assertGreater(float(out_srgb_default[90:, :, :].max()), 0.95)
+
+        out_u8 = renderer.apply(base_u8, 0.5)
+        self.assertEqual(out_u8.dtype, np.uint8)
+        self.assertGreaterEqual(int(out_u8[90:, :, :].max()), 245)
+
+        # HDR PQ maps white caption text near 0.5807 (203 nits), well below 1.0 peak white.
+        out_pq = renderer.apply(base_f32, 0.5, target_space="HDR PQ")
+        pq_peak = float(out_pq[90:, :, :].max())
+        self.assertAlmostEqual(pq_peak, 0.5807, delta=0.015)
+        self.assertLess(pq_peak, 0.65)
+
+        # HDR (HLG) maps white caption text near 0.75 reference white, well below 1.0 peak signal.
+        out_hlg = renderer.apply(base_f32, 0.5, target_space="HDR")
+        hlg_peak = float(out_hlg[90:, :, :].max())
+        self.assertAlmostEqual(hlg_peak, 0.75, delta=0.015)
+        self.assertLess(hlg_peak, 0.80)
+
+        # Cache keys normalize non-HDR spaces to "sRGB" and distinguish HDR PQ / HDR cleanly.
+        self.assertEqual(len(renderer._cache), 3)
+        cached_spaces = {key[3] for key in renderer._cache}
+        self.assertEqual(cached_spaces, {"sRGB", "HDR PQ", "HDR"})
+        # HDR cache entries must not pin the discarded 4-channel sRGB rgba buffer via alpha_ov.base.
+        for key, (_rgb_ov, alpha_ov) in renderer._cache.items():
+            if key[3] in ("HDR", "HDR PQ"):
+                self.assertIsNone(alpha_ov.base)
+
+    def test_subtitles_has_no_torch_imports_and_callers_pass_target_space(self):
+        import ast
+
+        repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        subtitles_path = os.path.join(repo_root, "h3_continuity", "subtitles.py")
+        with open(subtitles_path, "r", encoding="utf-8") as fh:
+            subtitles_tree = ast.parse(fh.read(), filename=subtitles_path)
+        for node in ast.walk(subtitles_tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    self.assertNotEqual(alias.name.split(".")[0], "torch")
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                self.assertNotEqual(node.module.split(".")[0], "torch")
+
+        # Verify media.py and track_output.py pass target_space into every caption burn-in .apply() call.
+        expected_callers = [
+            (os.path.join(repo_root, "h3_continuity", "media.py"), "caption_burn_in", "space"),
+            (os.path.join(repo_root, "h3_continuity", "track_output.py"), "caption_renderer", "target_space"),
+        ]
+        for path, obj_name, arg_var in expected_callers:
+            with open(path, "r", encoding="utf-8") as fh:
+                tree = ast.parse(fh.read(), filename=path)
+            apply_calls = [
+                node
+                for node in ast.walk(tree)
+                if isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "apply"
+                and isinstance(node.func.value, ast.Name)
+                and node.func.value.id == obj_name
+            ]
+            self.assertGreaterEqual(len(apply_calls), 1, f"Expected {obj_name}.apply call in {path}")
+            for call in apply_calls:
+                kw = {k.arg: k.value for k in call.keywords if k.arg is not None}
+                self.assertIn("target_space", kw, f"{obj_name}.apply in {path} must pass target_space")
+                self.assertIsInstance(kw["target_space"], ast.Name)
+                self.assertEqual(kw["target_space"].id, arg_var)
+
 
 if __name__ == "__main__":
     unittest.main()
