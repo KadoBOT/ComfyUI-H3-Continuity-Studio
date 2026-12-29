@@ -925,7 +925,7 @@ class SmokeBenchmarkIntegrationTest(unittest.TestCase):
         self.assertEqual(len(cand_gate["checks"]), 3)
         self.assertFalse(any(c.get("skipped") for c in cand_gate["checks"]))
 
-    def test_smoke_explicit_baseline_arm_with_only_relative_gates_records_passing_skipped_entry(self):
+    def test_smoke_multi_arm_only_relative_gates_records_passing_skipped_baseline_entry(self):
         root = self.tmp / "output_base_rel_only"
         out = self.tmp / "smoke_out_base_rel_only"
 
@@ -955,15 +955,119 @@ class SmokeBenchmarkIntegrationTest(unittest.TestCase):
             thresholds={"max_delta:mean_delta_e76": 1.0},
             regression_thresholds={"max_delta_e": 1.0},
             baseline_arm="base",
-            gate_arms=["base"],
+            gate_scope="all",
         )
-        self.assertTrue(summary["gates"]["passed"])
+        self.assertTrue(summary["gates"]["passed"], summary["gates"])
         base_gate = summary["gates"]["arms"]["base"]
+        cand_gate = summary["gates"]["arms"]["cand"]
         self.assertTrue(base_gate["passed"])
         self.assertEqual(base_gate["failures"], [])
         self.assertEqual(len(base_gate["checks"]), 2)
         self.assertTrue(all(c.get("skipped") and c.get("passed") for c in base_gate["checks"]))
         self.assertEqual(len(base_gate.get("notes") or []), 2)
+        self.assertTrue(cand_gate["passed"])
+        self.assertEqual(len(cand_gate["checks"]), 2)
+        self.assertFalse(any(c.get("skipped") for c in cand_gate["checks"]))
+
+    def test_smoke_baseline_only_relative_gating_fails_closed(self):
+        root = self.tmp / "output_base_only_fail"
+        out = self.tmp / "smoke_out_base_only_fail"
+
+        def make_render(out_root):
+            def render(server, graph, scene, project, cap):
+                folder = out_root / "h3_sequences" / project
+                _build_sequence_fixture(folder, name=project, include_artifacts=False, drift_step=4)
+                (folder / "full.mp4").write_bytes(project.encode())
+                yield {
+                    "seconds": 1.0,
+                    "status": "success",
+                    "info": [],
+                    "timeline": [{"next": None, "full_video": {"filename": "full.mp4", "subfolder": f"h3_sequences/{project}", "type": "output"}}],
+                }
+            return render
+
+        spec = {"scene": self.scene, "arms": {"base": {}, "cand": {}}}
+        # Case 1: explicit --gate-arm base with only relative/regression gates
+        summary_explicit = smoke.run(
+            spec,
+            self.graph,
+            "s2",
+            out / "explicit",
+            root / "explicit",
+            server="http://x",
+            cap=60,
+            render=make_render(root / "explicit"),
+            probe=lambda path: {"duration": 3.0, "frames": 72, "audio": False},
+            compose=lambda clips, labels, path: Path(path).write_bytes(b"sbs"),
+            thresholds={"max_delta:mean_delta_e76": 1.0},
+            regression_thresholds={"max_delta_e": 1.0},
+            baseline_arm="base",
+            gate_arms=["base"],
+        )
+        self.assertFalse(summary_explicit["gates"]["passed"])
+        self.assertTrue(summary_explicit["gates"].get("failures"))
+        self.assertIn("non-baseline", summary_explicit["gates"]["failures"][0])
+
+        # Case 2: single-arm render (--arm base --baseline-arm base --regression-gate ...)
+        summary_single = smoke.run(
+            spec,
+            self.graph,
+            "s2",
+            out / "single",
+            root / "single",
+            server="http://x",
+            cap=60,
+            arms=["base"],
+            render=make_render(root / "single"),
+            probe=lambda path: {"duration": 3.0, "frames": 72, "audio": False},
+            compose=lambda clips, labels, path: Path(path).write_bytes(b"sbs"),
+            regression_thresholds={"max_delta_e": 1.0},
+            baseline_arm="base",
+        )
+        self.assertFalse(summary_single["gates"]["passed"])
+        self.assertTrue(summary_single["gates"].get("failures"))
+        self.assertIn("non-baseline", summary_single["gates"]["failures"][0])
+
+    def test_smoke_unknown_relative_and_regression_gate_keys_fail_closed_on_baseline(self):
+        root = self.tmp / "output_typo_rel"
+        out = self.tmp / "smoke_out_typo_rel"
+
+        def render(server, graph, scene, project, cap):
+            folder = root / "h3_sequences" / project
+            _build_sequence_fixture(folder, name=project, include_artifacts=False, drift_step=4)
+            (folder / "full.mp4").write_bytes(project.encode())
+            yield {
+                "seconds": 1.0,
+                "status": "success",
+                "info": [],
+                "timeline": [{"next": None, "full_video": {"filename": "full.mp4", "subfolder": f"h3_sequences/{project}", "type": "output"}}],
+            }
+
+        spec = {"scene": self.scene, "arms": {"base": {}, "cand": {}}}
+        summary = smoke.run(
+            spec,
+            self.graph,
+            "s2",
+            out,
+            root,
+            server="http://x",
+            cap=60,
+            render=render,
+            probe=lambda path: {"duration": 3.0, "frames": 72, "audio": False},
+            compose=lambda clips, labels, path: Path(path).write_bytes(b"sbs"),
+            thresholds={"max_delta_e": 15.0, "max_delta:mean_deltae": 1.0},
+            regression_thresholds={"max_deltae": 1.0},
+            baseline_arm="base",
+            gate_scope="all",
+        )
+        self.assertFalse(summary["gates"]["passed"])
+        base_gate = summary["gates"]["arms"]["base"]
+        self.assertFalse(base_gate["passed"])
+        self.assertTrue(any("Unknown gate threshold key" in f for f in base_gate["failures"]))
+        self.assertEqual(
+            len([c for c in base_gate["checks"] if not c["passed"]]),
+            2,
+        )
 
     def test_smoke_run_measure_false_with_gates_fails_closed(self):
         root = self.tmp / "output_nm_gates"

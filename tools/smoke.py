@@ -38,11 +38,31 @@ DEFAULT_GRAPH = ROOT / "examples" / "prefixstream_scenes" / "smoke" / "graphs" /
 
 
 _MODEL_LOADER_CLASSES = ("UNETLoader", "CheckpointLoaderSimple", "CheckpointLoader", "DiffusionModelLoader")
-_BASE_CHECKPOINT_INPUT_KEYS = ("unet_name", "ckpt_name")
+_BASE_CHECKPOINT_LOADER_CLASSES = _MODEL_LOADER_CLASSES + (
+    "VAELoader",
+    "CLIPLoader",
+    "DualCLIPLoader",
+    "TripleCLIPLoader",
+    "CLIPVisionLoader",
+)
+_BASE_CHECKPOINT_ROLES = ("model_loader", "checkpoint", "clip", "video_vae", "audio_vae")
+_BASE_CHECKPOINT_INPUT_KEYS = (
+    "unet_name",
+    "ckpt_name",
+    "vae_name",
+    "clip_name",
+    "clip_name1",
+    "clip_name2",
+    "clip_name3",
+)
 _BASELINE_RELATIVE_PREFIXES = ("max_delta:", "min_delta:", "max_regression:")
 
 
-def _selector_targets_model_loader(selector):
+def _is_base_checkpoint_input_key(key):
+    return key in _BASE_CHECKPOINT_INPUT_KEYS or (isinstance(key, str) and key.startswith("clip_name"))
+
+
+def _selector_targets_base_checkpoint_loader(selector):
     if isinstance(selector, str):
         if not selector.startswith("$select:"):
             return False
@@ -52,27 +72,30 @@ def _selector_targets_model_loader(selector):
             return False
     if not isinstance(selector, dict):
         return False
-    if selector.get("role") in ("model_loader", "checkpoint"):
+    if selector.get("role") in _BASE_CHECKPOINT_ROLES:
         return True
     class_type = selector.get("class_type")
     if isinstance(class_type, str):
-        return class_type in _MODEL_LOADER_CLASSES
+        return class_type in _BASE_CHECKPOINT_LOADER_CLASSES
     if isinstance(class_type, (list, tuple, set)) and class_type:
-        return all(ct in _MODEL_LOADER_CLASSES for ct in class_type)
+        return all(ct in _BASE_CHECKPOINT_LOADER_CLASSES for ct in class_type)
     return False
 
 
-def extract_typed_weight_references(spec):
+def extract_typed_weight_references(spec, *, arms=None):
     """Return sorted unique ``.safetensors`` filenames partitioned into ``managed`` and ``base_checkpoint``."""
     managed = set()
     base_checkpoint = set()
+    selected_arms = set(arms) if arms else None
 
     def _add_weight(value, *, is_base_checkpoint=False):
         if isinstance(value, str) and value.endswith(".safetensors"):
             target = base_checkpoint if is_base_checkpoint else managed
             target.add(Path(value).name)
 
-    for arm in expand_arms(spec).values():
+    for arm_name, arm in expand_arms(spec).items():
+        if selected_arms is not None and arm_name not in selected_arms:
+            continue
         if not isinstance(arm, dict):
             continue
         for node_key, node in (arm.get("graph") or {}).items():
@@ -81,28 +104,30 @@ def extract_typed_weight_references(spec):
             inputs = node.get("inputs")
             if isinstance(inputs, dict):
                 node_is_loader = (
-                    node.get("class_type") in _MODEL_LOADER_CLASSES
-                    or _selector_targets_model_loader(node_key)
+                    node.get("class_type") in _BASE_CHECKPOINT_LOADER_CLASSES
+                    or _selector_targets_base_checkpoint_loader(node_key)
                 )
                 for inp_name, value in inputs.items():
-                    _add_weight(
-                        value,
-                        is_base_checkpoint=node_is_loader or inp_name in _BASE_CHECKPOINT_INPUT_KEYS,
+                    is_base = (
+                        inp_name != "lora_name"
+                        and (node_is_loader or _is_base_checkpoint_input_key(inp_name))
                     )
+                    _add_weight(value, is_base_checkpoint=is_base)
         for op in arm.get("graph_patches") or ():
             if not isinstance(op, dict):
                 continue
             inputs = op.get("inputs")
             if isinstance(inputs, dict):
                 op_is_loader = (
-                    op.get("class_type") in _MODEL_LOADER_CLASSES
-                    or _selector_targets_model_loader(op.get("select"))
+                    op.get("class_type") in _BASE_CHECKPOINT_LOADER_CLASSES
+                    or _selector_targets_base_checkpoint_loader(op.get("select"))
                 )
                 for inp_name, value in inputs.items():
-                    _add_weight(
-                        value,
-                        is_base_checkpoint=op_is_loader or inp_name in _BASE_CHECKPOINT_INPUT_KEYS,
+                    is_base = (
+                        inp_name != "lora_name"
+                        and (op_is_loader or _is_base_checkpoint_input_key(inp_name))
                     )
+                    _add_weight(value, is_base_checkpoint=is_base)
         for field in ("checkpoint", "unet"):
             _add_weight(arm.get(field), is_base_checkpoint=True)
         lora = arm.get("lora")
@@ -116,9 +141,9 @@ def extract_typed_weight_references(spec):
     }
 
 
-def extract_weight_references(spec):
-    """Return sorted unique ``.safetensors`` filenames referenced across all expanded arms."""
-    typed = extract_typed_weight_references(spec)
+def extract_weight_references(spec, *, arms=None):
+    """Return sorted unique ``.safetensors`` filenames referenced across expanded arms."""
+    typed = extract_typed_weight_references(spec, arms=arms)
     return sorted(set(typed["managed"]) | set(typed["base_checkpoint"]))
 
 
@@ -140,9 +165,11 @@ def _find_local_external_weight(filename, *, manifest_path, external_dir=None):
     return None
 
 
-def validate_spec_weights(spec, *, manifest_path=MANIFEST_PATH, root=ROOT, external_dir=None, allow_unpublished=False):
+def validate_spec_weights(
+    spec, *, manifest_path=MANIFEST_PATH, root=ROOT, external_dir=None, allow_unpublished=False, arms=None
+):
     """Verify managed ``.safetensors`` weights against ``manifest.json`` and report base checkpoints."""
-    typed = extract_typed_weight_references(spec)
+    typed = extract_typed_weight_references(spec, arms=arms)
     managed_refs = typed["managed"]
     base_refs = typed["base_checkpoint"]
     if not managed_refs and not base_refs:
@@ -182,6 +209,10 @@ def validate_spec_weights(spec, *, manifest_path=MANIFEST_PATH, root=ROOT, exter
                 })
             elif storage == "external":
                 ext_status = entry.get("external_status") or "unpublished"
+                if ext_status not in ("published", "unpublished"):
+                    raise ValueError(
+                        f"Unknown external_status {ext_status!r} for external weight {filename!r} in {mpath}"
+                    )
                 expected_sha = entry.get("sha256")
                 expected_size = entry.get("size_bytes")
                 download_url = entry.get("download_url")
@@ -221,9 +252,9 @@ def validate_spec_weights(spec, *, manifest_path=MANIFEST_PATH, root=ROOT, exter
                     item["download_url"] = download_url
                 if local_path is not None:
                     item["local_path"] = str(local_path)
-                if ext_status == "unpublished" and not (isinstance(download_url, str) and download_url.strip()) and local_path is None:
+                if ext_status == "unpublished" and local_path is None:
                     remediation = (
-                        f"External weight {filename!r} is unpublished with no download_url and was not found locally. "
+                        f"External weight {filename!r} is unpublished and was not found locally. "
                         f"Train or package it from {recipe_rel} and pass --external-dir <dir> "
                         "(or pass --allow-unpublished-external for metadata-only checks)."
                     )
@@ -236,7 +267,7 @@ def validate_spec_weights(spec, *, manifest_path=MANIFEST_PATH, root=ROOT, exter
                         errors.append(remediation)
                 checked.append(item)
             else:
-                checked.append({"filename": filename, "recipe": recipe_rel, "storage": storage})
+                raise ValueError(f"Unknown storage {storage!r} for weight {filename!r} in {mpath}")
 
     for filename in base_refs:
         checked.append({
@@ -876,34 +907,72 @@ def _partition_thresholds(thresholds):
     return absolute, baseline_relative
 
 
-def _baseline_skipped_checks(rel_thresholds, active_regressions, arm_name):
-    skipped = []
+def _baseline_skipped_checks(bench, rel_thresholds, active_regressions, arm_name):
+    checks = []
+    failures = []
+    notes = []
     for key, limit in rel_thresholds.items():
-        skipped.append({
-            "gate": str(key),
-            "label": str(key),
+        gate_key = str(key)
+        spec = bench._resolve_gate_spec(gate_key)
+        if spec is None:
+            reason = f"Unknown gate threshold key: {gate_key!r}"
+            checks.append({
+                "gate": gate_key,
+                "label": gate_key,
+                "limit": float(limit),
+                "actual": None,
+                "passed": False,
+                "reason": reason,
+            })
+            failures.append(reason)
+            continue
+        reason = f"Baseline-relative gate {gate_key!r} is skipped on baseline arm {arm_name!r}."
+        checks.append({
+            "gate": gate_key,
+            "label": spec[4],
             "limit": float(limit),
             "actual": None,
             "passed": True,
             "skipped": True,
-            "reason": f"Baseline-relative gate {key!r} is skipped on baseline arm {arm_name!r}.",
+            "reason": reason,
         })
+        notes.append(reason)
     for key, limit in active_regressions.items():
+        raw_key = str(key)
         gate_key = (
-            str(key)
-            if str(key).strip().startswith(_BASELINE_RELATIVE_PREFIXES)
+            raw_key
+            if raw_key.strip().startswith(_BASELINE_RELATIVE_PREFIXES)
             else f"regression:{key}"
         )
-        skipped.append({
+        spec = bench._resolve_gate_spec(raw_key)
+        if spec is None:
+            target = bench._resolve_metric_target(raw_key)
+            if target is not None:
+                spec = ("regression", target[0], target[1], ">=" if target[3] else "<=", f"Regression {target[2]}")
+        if spec is None:
+            reason = f"Unknown gate threshold key: {gate_key!r}"
+            checks.append({
+                "gate": gate_key,
+                "label": gate_key,
+                "limit": float(limit),
+                "actual": None,
+                "passed": False,
+                "reason": reason,
+            })
+            failures.append(reason)
+            continue
+        reason = f"Baseline-relative regression gate {gate_key!r} is skipped on baseline arm {arm_name!r}."
+        checks.append({
             "gate": gate_key,
-            "label": gate_key,
+            "label": spec[4],
             "limit": float(limit),
             "actual": None,
             "passed": True,
             "skipped": True,
-            "reason": f"Baseline-relative regression gate {gate_key!r} is skipped on baseline arm {arm_name!r}.",
+            "reason": reason,
         })
-    return skipped
+        notes.append(reason)
+    return checks, failures, notes
 
 
 def _evaluate_arm(seq_folder, default_folder, evaluate, plugins):
@@ -1048,6 +1117,13 @@ def run(spec, graph, scenario, out, output_root, server, cap, arms=None,
                     all_passed = False
                     top_failures.append("No gated arms were evaluated.")
                 abs_thresholds, rel_thresholds = _partition_thresholds(active_thresholds)
+                if (rel_thresholds or active_regressions) and gated_arms and not any(
+                    n != resolved_baseline for n in gated_arms
+                ):
+                    all_passed = False
+                    top_failures.append(
+                        "Baseline-relative or regression gates require at least one non-baseline gated arm to evaluate."
+                    )
                 for name in gated_arms:
                     if name not in summary["arms"]:
                         per_arm_gates[name] = {
@@ -1067,7 +1143,9 @@ def run(spec, graph, scenario, out, output_root, server, cap, arms=None,
                         all_passed = False
                         continue
                     if name == resolved_baseline:
-                        skipped_checks = _baseline_skipped_checks(rel_thresholds, active_regressions, name)
+                        rel_checks, rel_failures, rel_notes = _baseline_skipped_checks(
+                            bench, rel_thresholds, active_regressions, name
+                        )
                         if abs_thresholds:
                             res = bench.evaluate_gates(
                                 arm["benchmark"],
@@ -1076,16 +1154,21 @@ def run(spec, graph, scenario, out, output_root, server, cap, arms=None,
                                 regression_thresholds=None,
                                 allow_missing=allow_missing_metrics,
                             )
-                            if skipped_checks:
-                                res["checks"] = list(res.get("checks") or []) + skipped_checks
-                                res["notes"] = [c["reason"] for c in skipped_checks]
+                            if rel_checks:
+                                res["checks"] = list(res.get("checks") or []) + rel_checks
+                            if rel_failures:
+                                res["failures"] = list(res.get("failures") or []) + rel_failures
+                                res["passed"] = False
+                            if rel_notes:
+                                res["notes"] = rel_notes
                         else:
                             res = {
-                                "passed": True,
-                                "checks": skipped_checks,
-                                "failures": [],
-                                "notes": [c["reason"] for c in skipped_checks],
+                                "passed": not rel_failures,
+                                "checks": rel_checks,
+                                "failures": rel_failures,
                             }
+                            if rel_notes:
+                                res["notes"] = rel_notes
                     else:
                         res = bench.evaluate_gates(
                             arm["benchmark"],
@@ -1181,6 +1264,7 @@ def main(argv=None):
         spec,
         external_dir=args.external_dir,
         allow_unpublished=args.allow_unpublished_external,
+        arms=args.arm,
     )
     if args.check_weights:
         print(json.dumps({"spec": str(spec_path), **weight_report}, indent=2))

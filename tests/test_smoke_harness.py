@@ -450,6 +450,38 @@ class MatrixSweepTest(unittest.TestCase):
                         "$select:role=model_loader": {
                             "inputs": {"unet_name": "diffusion_models/selector_unet.safetensors"},
                         },
+                        "v1": {
+                            "class_type": "VAELoader",
+                            "inputs": {"vae_name": "vae/video_vae.safetensors"},
+                        },
+                        "cl1": {
+                            "class_type": "CLIPLoader",
+                            "inputs": {"clip_name": "text_encoders/clip_main.safetensors"},
+                        },
+                        "cl2": {
+                            "class_type": "DualCLIPLoader",
+                            "inputs": {
+                                "clip_name1": "text_encoders/clip_a.safetensors",
+                                "clip_name2": "text_encoders/clip_b.safetensors",
+                            },
+                        },
+                        "cl3": {
+                            "class_type": "TripleCLIPLoader",
+                            "inputs": {"clip_name3": "text_encoders/clip_c.safetensors"},
+                        },
+                        "cv1": {
+                            "class_type": "CLIPVisionLoader",
+                            "inputs": {"clip_name": "clip_vision/vision.safetensors"},
+                        },
+                        "$select:role=clip": {
+                            "inputs": {"clip_name": "text_encoders/role_clip.safetensors"},
+                        },
+                        "$select:role=video_vae": {
+                            "inputs": {"vae_name": "vae/role_video_vae.safetensors"},
+                        },
+                        "$select:role=audio_vae": {
+                            "inputs": {"vae_name": "vae/role_audio_vae.safetensors"},
+                        },
                         "l1": {
                             "class_type": "LoraLoaderModelOnly",
                             "inputs": {"lora_name": "loras/graph_lora.safetensors"},
@@ -460,6 +492,11 @@ class MatrixSweepTest(unittest.TestCase):
                             "op": "set_inputs",
                             "select": {"class_type": "CheckpointLoader"},
                             "inputs": {"ckpt_name": "checkpoints/patch_ckpt.safetensors"},
+                        },
+                        {
+                            "op": "set_inputs",
+                            "select": {"role": "video_vae"},
+                            "inputs": {"vae_name": "vae/patch_vae.safetensors"},
                         },
                         {
                             "op": "add_node",
@@ -479,6 +516,10 @@ class MatrixSweepTest(unittest.TestCase):
         self.assertEqual(
             typed["base_checkpoint"],
             [
+                "clip_a.safetensors",
+                "clip_b.safetensors",
+                "clip_c.safetensors",
+                "clip_main.safetensors",
                 "explicit_ckpt.safetensors",
                 "explicit_unet.safetensors",
                 "matrix_ckpt_a.safetensors",
@@ -486,7 +527,13 @@ class MatrixSweepTest(unittest.TestCase):
                 "node_ckpt.safetensors",
                 "node_unet.safetensors",
                 "patch_ckpt.safetensors",
+                "patch_vae.safetensors",
+                "role_audio_vae.safetensors",
+                "role_clip.safetensors",
+                "role_video_vae.safetensors",
                 "selector_unet.safetensors",
+                "video_vae.safetensors",
+                "vision.safetensors",
             ],
         )
         self.assertEqual(
@@ -548,27 +595,30 @@ class MatrixSweepTest(unittest.TestCase):
     def test_check_weights_fails_closed_on_missing_unpublished_external_lora(self):
         import contextlib
         import io
+        from unittest import mock
 
         here = Path(__file__).resolve().parents[1]
         spec_path = here / "examples" / "prefixstream_scenes" / "smoke" / "s1_antiburn03.json"
+        env_without_comfy = {k: v for k, v in os.environ.items() if k != "COMFY_ROOT"}
 
-        # Default --check-weights fails closed with exit code 1
-        buf = io.StringIO()
-        with contextlib.redirect_stdout(buf):
-            rc = smoke.main(["--check-weights", "--spec", str(spec_path)])
-        self.assertEqual(rc, 1)
-        payload = json.loads(buf.getvalue())
-        self.assertFalse(payload["ok"])
-        self.assertTrue(payload.get("errors"))
-        self.assertIn("--external-dir", payload["errors"][0])
-        self.assertIn("configs/training/antiburn_universal_lora.yaml", payload["errors"][0])
+        # Default --check-weights fails closed with exit code 1 (even if host has COMFY_ROOT)
+        with mock.patch.dict(os.environ, env_without_comfy, clear=True):
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = smoke.main(["--check-weights", "--spec", str(spec_path)])
+            self.assertEqual(rc, 1)
+            payload = json.loads(buf.getvalue())
+            self.assertFalse(payload["ok"])
+            self.assertTrue(payload.get("errors"))
+            self.assertIn("--external-dir", payload["errors"][0])
+            self.assertIn("configs/training/antiburn_universal_lora.yaml", payload["errors"][0])
 
-        # --allow-unpublished-external opts into metadata-only check and exits 0
-        buf_allow = io.StringIO()
-        with contextlib.redirect_stdout(buf_allow):
-            rc_allow = smoke.main(["--check-weights", "--allow-unpublished-external", "--spec", str(spec_path)])
-        self.assertEqual(rc_allow, 0)
-        self.assertTrue(json.loads(buf_allow.getvalue())["ok"])
+            # --allow-unpublished-external opts into metadata-only check and exits 0
+            buf_allow = io.StringIO()
+            with contextlib.redirect_stdout(buf_allow):
+                rc_allow = smoke.main(["--check-weights", "--allow-unpublished-external", "--spec", str(spec_path)])
+            self.assertEqual(rc_allow, 0)
+            self.assertTrue(json.loads(buf_allow.getvalue())["ok"])
 
         # Providing a local file via --external-dir exits 0
         with tempfile.TemporaryDirectory() as tmp:
@@ -581,6 +631,93 @@ class MatrixSweepTest(unittest.TestCase):
             ext_payload = json.loads(buf_ext.getvalue())
             self.assertTrue(ext_payload["ok"])
             self.assertIn("local_path", ext_payload["weights"][0])
+
+    def test_check_weights_discovers_external_weight_under_comfy_root_loras(self):
+        import contextlib
+        import io
+        from unittest import mock
+
+        here = Path(__file__).resolve().parents[1]
+        spec_path = here / "examples" / "prefixstream_scenes" / "smoke" / "s1_antiburn03.json"
+        with tempfile.TemporaryDirectory() as tmp:
+            loras_dir = Path(tmp) / "models" / "loras"
+            loras_dir.mkdir(parents=True)
+            weight_path = loras_dir / "h3_antiburn_universal_v1.safetensors"
+            weight_path.write_bytes(b"local-comfy-lora")
+            with mock.patch.dict(os.environ, {"COMFY_ROOT": tmp}, clear=False):
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    rc = smoke.main(["--check-weights", "--spec", str(spec_path)])
+            self.assertEqual(rc, 0)
+            payload = json.loads(buf.getvalue())
+            self.assertTrue(payload["ok"])
+            self.assertEqual(payload["weights"][0]["local_path"], str(weight_path))
+
+    def test_validate_spec_weights_rejects_unknown_storage_status_and_unpublished_placeholder_url(self):
+        from unittest import mock
+
+        here = Path(__file__).resolve().parents[1]
+        env_without_comfy = {k: v for k, v in os.environ.items() if k != "COMFY_ROOT"}
+        spec = {
+            "scene": SCENE,
+            "arms": {"a": {"lora": "h3_antiburn_universal_v1.safetensors"}},
+        }
+        base_manifest = json.loads((here / "h3_continuity" / "weights" / "manifest.json").read_text(encoding="utf-8"))
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, env_without_comfy, clear=True):
+            tmp_dir = Path(tmp)
+
+            # Unknown storage raises ValueError
+            bad_storage = json.loads(json.dumps(base_manifest))
+            bad_storage["artifacts"]["h3_antiburn_universal_v1.safetensors"]["storage"] = "s3"
+            mp_storage = tmp_dir / "manifest_storage.json"
+            mp_storage.write_text(json.dumps(bad_storage), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "Unknown storage"):
+                smoke.validate_spec_weights(spec, manifest_path=mp_storage, root=here)
+
+            # Unknown external_status raises ValueError
+            bad_status = json.loads(json.dumps(base_manifest))
+            bad_status["artifacts"]["h3_antiburn_universal_v1.safetensors"]["external_status"] = "draft"
+            mp_status = tmp_dir / "manifest_status.json"
+            mp_status.write_text(json.dumps(bad_status), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "Unknown external_status"):
+                smoke.validate_spec_weights(spec, manifest_path=mp_status, root=here)
+
+            # Unpublished entry with a placeholder download_url still fails closed when missing locally
+            placeholder_url = json.loads(json.dumps(base_manifest))
+            placeholder_url["artifacts"]["h3_antiburn_universal_v1.safetensors"]["external_status"] = "unpublished"
+            placeholder_url["artifacts"]["h3_antiburn_universal_v1.safetensors"]["download_url"] = "https://example.invalid/placeholder"
+            mp_url = tmp_dir / "manifest_url.json"
+            mp_url.write_text(json.dumps(placeholder_url), encoding="utf-8")
+            report = smoke.validate_spec_weights(spec, manifest_path=mp_url, root=here)
+            self.assertFalse(report["ok"])
+            self.assertEqual(report["weights"][0]["status"], "missing_unpublished")
+
+    def test_check_weights_scopes_validation_to_selected_arms(self):
+        import contextlib
+        import io
+        from unittest import mock
+
+        here = Path(__file__).resolve().parents[1]
+        spec_path = here / "examples" / "prefixstream_scenes" / "smoke" / "s1_antiburn03.json"
+        env_without_comfy = {k: v for k, v in os.environ.items() if k != "COMFY_ROOT"}
+
+        with mock.patch.dict(os.environ, env_without_comfy, clear=True):
+            # Selecting only 'base' skips the missing external LoRA used only by 'antiburn03'
+            buf_base = io.StringIO()
+            with contextlib.redirect_stdout(buf_base):
+                rc_base = smoke.main(["--check-weights", "--spec", str(spec_path), "--arm", "base"])
+            self.assertEqual(rc_base, 0)
+            base_payload = json.loads(buf_base.getvalue())
+            self.assertTrue(base_payload["ok"])
+            self.assertEqual(base_payload["weights"], [])
+
+            # Selecting 'antiburn03' still fails closed
+            buf_cand = io.StringIO()
+            with contextlib.redirect_stdout(buf_cand):
+                rc_cand = smoke.main(["--check-weights", "--spec", str(spec_path), "--arm", "antiburn03"])
+            self.assertEqual(rc_cand, 1)
+            self.assertFalse(json.loads(buf_cand.getvalue())["ok"])
 
     def test_main_rejects_no_measure_combined_with_gate_flags(self):
         import contextlib
