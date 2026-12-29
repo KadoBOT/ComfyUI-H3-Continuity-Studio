@@ -103,13 +103,147 @@ class ProtectionSaveTest(unittest.TestCase):
         self.assertNotIn('protection_source',raw)
         self.assertNotIn('degradation_protection',original.timeline)
 
+    def test_cached_receipt_roundtrip_and_strict_validate_save_handshake(self):
+        import copy
+        import os
+        from h3_continuity import disk_cache, timing
+
+        seq_dir = tempfile.TemporaryDirectory()
+        cache_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(seq_dir.cleanup)
+        self.addCleanup(cache_dir.cleanup)
+
+        root_tokens = timing.tokens_for_frames(124)
+        root_video = torch.randn(1, 24, root_tokens, 4, 4) * 0.4 + 0.1
+        root_audio = torch.randn(1, 32, 2, timing.ticks_for_frames(124)) * 0.2
+        root_entry = {
+            'index': 1, 'stem': 'seg_0001', 'frames': 124, 'context_frames': 0,
+            'carried_audio': False, 'latent_width': 64, 'latent_height': 64,
+            'video': None, 'audio_sample_rate': None, 'description': 'root',
+            'created': '2026-12-29T00:00:01', 'timeline': {'box': 'b1', 'layout': 'v1'},
+        }
+        store.save_segment(seq_dir.name, root_entry, root_video, root_audio, None)
+        store.write_manifest(seq_dir.name, {'segments': [root_entry]})
+
+        def make_segment_and_latent(seed=42):
+            with torch.random.fork_rng():
+                torch.manual_seed(seed)
+                lat, seg, _ = carried()
+            seg.sequence = nodes.SequenceRef('test_cached', seq_dir.name, 2, root_entry, root_video, root_audio)
+            seg.timeline = {'box': 'b2', 'seed': seed}
+            seg.protection_source = dict(
+                status='ready', mode='continuation', same_shot=True,
+                source=copy.deepcopy(root_entry), context_noise=False, capstone_suppressed='guide',
+            )
+            return lat, seg
+
+        latent, seg = make_segment_and_latent(42)
+        model, prepared, owned, _ = protection.H3C_ContinuityProtection.execute(
+            patcher(), latent, seg, enabled=True, strength=0.70, mode='photometric',
+            feature_guard=0.55, tail_noise_aug=0.0, seam_adapter_strength=0.0,
+        ).args
+
+        # Incomplete receipt must refuse disk-cache serialization.
+        with self.assertRaises(disk_cache.Uncacheable):
+            protection.serialize_receipt(owned.protection_receipt, prepared['samples'])
+
+        outputs, _ = run(model, prepared, steps=4)
+
+        # Persist and reload via H3C_DiskCache.
+        key = 'b' * 64
+        record = {'version': disk_cache.VERSION, 'namespace': 'first_pass', 'key': key, 'graph': 'g', 'keys': {}}
+        with mock.patch.object(disk_cache, 'cache_root', lambda: cache_dir.name):
+            disk_cache.save('first_pass', key, outputs[0], record)
+            self.assertTrue(disk_cache.has('first_pass', key))
+            loaded = disk_cache.load('first_pass', key)
+
+        cached_receipt = loaded[protection.RECEIPT_KEY]
+        self.assertTrue(cached_receipt.from_cache)
+        self.assertTrue(cached_receipt.complete)
+        self.assertIn(disk_cache.content_digest(loaded['samples']), cached_receipt.accepted)
+
+        # Fresh unsampled segment from a cache-hit H3C_ContinuityProtection execution validates cleanly.
+        latent2, seg2 = make_segment_and_latent(42)
+        _, _, owned_fresh, _ = protection.H3C_ContinuityProtection.execute(
+            patcher(), latent2, seg2, enabled=True, strength=0.70, mode='photometric',
+            feature_guard=0.55, tail_noise_aug=0.0, seam_adapter_strength=0.0,
+        ).args
+        self.assertFalse(owned_fresh.protection_receipt.complete)
+        validated = protection.validate_save(owned_fresh, loaded)
+        self.assertEqual(validated, owned.protection_receipt.descriptor)
+
+        # 1. Tampered cached samples must be rejected.
+        tampered = dict(loaded, samples=loaded['samples'] + 1)
+        with self.assertRaisesRegex(ValueError, 'output|receipt'):
+            protection.validate_save(owned_fresh, tampered)
+
+        # 2. Raw Timeline segment (no protection_receipt) must be rejected.
+        with self.assertRaisesRegex(ValueError, 'segment'):
+            protection.validate_save(seg2, loaded)
+
+        # 3. Live in-memory receipt from a different protection execution (from_cache=False) must be rejected.
+        with self.assertRaisesRegex(ValueError, 'segment'):
+            protection.validate_save(owned_fresh, outputs[0])
+
+        # 4. Mismatched active protection settings on segment must be rejected.
+        for bad_kwargs in (
+            dict(strength=0.35),
+            dict(mode='full'),
+            dict(feature_guard=0.10),
+            dict(tail_noise_aug=0.05),
+            dict(seam_adapter_strength=0.30),
+        ):
+            params = dict(enabled=True, strength=0.70, mode='photometric',
+                          feature_guard=0.55, tail_noise_aug=0.0, seam_adapter_strength=0.0)
+            params.update(bad_kwargs)
+            _, _, owned_diff, _ = protection.H3C_ContinuityProtection.execute(
+                patcher(), latent2, seg2, **params,
+            ).args
+            with self.assertRaisesRegex(ValueError, 'settings|segment|Protection'):
+                protection.validate_save(owned_diff, loaded)
+
+        # 5. Cross-clip misuse (different carried video / input latent) must be rejected.
+        other_lat, other_seg = make_segment_and_latent(99)
+        _, _, owned_other, _ = protection.H3C_ContinuityProtection.execute(
+            patcher(), other_lat, other_seg, enabled=True, strength=0.70, mode='photometric',
+            feature_guard=0.55, tail_noise_aug=0.0, seam_adapter_strength=0.0,
+        ).args
+        with self.assertRaisesRegex(ValueError, 'segment|settings|Protection'):
+            protection.validate_save(owned_other, loaded)
+
+        # 6. Stale root anchor on disk (source_stamp changed after caching) must be rejected.
+        lat_path = store._latent_path(seq_dir.name, root_entry)
+        st = os.stat(lat_path)
+        os.utime(lat_path, ns=(st.st_atime_ns, st.st_mtime_ns + 5_000_000))
+        with self.assertRaisesRegex(ValueError, 'source latent changed'):
+            protection.validate_save(owned_fresh, loaded)
+
+        # 7. Malformed serialized receipts (wrong version, missing prepared, padded hex, missing samples) are rejected.
+        valid_payload = protection.serialize_receipt(owned.protection_receipt, outputs[0]['samples'])
+        for bad_patch in (
+            {'version': 2},
+            {'version': True},
+            {'prepared': None},
+            {'accepted_digest': 'ab' * 16 + ' ' * 32},
+            {'accepted_digest': valid_payload['accepted_digest'].upper()},
+        ):
+            bad = dict(valid_payload, **bad_patch)
+            with self.assertRaises(ValueError):
+                protection.deserialize_receipt(bad)
+        with self.assertRaises(ValueError):
+            disk_cache._validate_spec({'dict': {protection.RECEIPT_KEY: {'protection_receipt': valid_payload}}}, set())
+        cached_receipt.prepared = None
+        with self.assertRaisesRegex(ValueError, 'settings|segment|Protection'):
+            protection.validate_save(owned_fresh, loaded)
+
     def test_node_schema_and_inventory_are_complete(self):
         cls=protection.H3C_ContinuityProtection
         schema=cls.define_schema()
         self.assertEqual(schema.node_id,'H3C_ContinuityProtection')
         self.assertEqual([v.id for v in schema.inputs],
                          ['model','latent','segment','enabled','strength','mode',
-                          'attention_balance','attention_blocks','feature_guard','tail_noise_aug'])
+                          'attention_balance','attention_blocks','feature_guard','tail_noise_aug',
+                          'seam_adapter_strength','on_context_windows'])
         self.assertIs(next(v for v in schema.inputs if v.id == 'enabled').default, True)
         self.assertAlmostEqual(next(v for v in schema.inputs if v.id == 'strength').default, 0.70)
         mode_in = next(v for v in schema.inputs if v.id == 'mode')
