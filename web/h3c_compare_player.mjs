@@ -9,6 +9,7 @@ const WIPE_STEP = 2;
 const WIPE_TOOLBAR_STEP = 5;
 const WIPE_BIG_STEP = 10;
 const WIPE_PRESETS = [25, 50, 75];
+const STAGE_CLICK_SUPPRESS_MS = 50;
 
 const CSS = `
 .h3ccmp-root {
@@ -67,7 +68,7 @@ const CSS = `
 .h3ccmp-tag-b { border-color: rgba(108, 191, 147, 0.65); color: #c7f2da; }
 .h3ccmp-divider {
   position: absolute; top: 0; bottom: 0; left: var(--h3ccmp-wipe); z-index: 5;
-  width: 24px; transform: translateX(-50%); cursor: ew-resize; touch-action: none;
+  width: 24px; transform: translateX(-50%); cursor: col-resize; touch-action: none;
   display: flex; align-items: center; justify-content: center; outline: none;
 }
 .h3ccmp-divider::before {
@@ -216,8 +217,7 @@ export class ComparePlayer {
     this._pendingTimeB = null;
     this._dragging = false;
     this._dragPointerId = null;
-    this._suppressNextStageClick = false;
-    this._suppressStageClickTimer = null;
+    this._suppressStageClickUntil = 0;
     this.dataset = { view: 'compare', ...dataset };
 
     const root = this.root = el('div', 'h3ccmp-root');
@@ -428,14 +428,6 @@ export class ComparePlayer {
       if (Number.isFinite(event.clientX)) updateFromClientX(event.clientX);
     };
 
-    const clearStageClickSuppression = () => {
-      if (this._suppressStageClickTimer != null) {
-        clearTimeout(this._suppressStageClickTimer);
-        this._suppressStageClickTimer = null;
-      }
-      this._suppressNextStageClick = false;
-    };
-
     const onPointerUp = (event) => {
       if (!this._dragging) return;
       if (this._dragPointerId != null && event.pointerId != null && event.pointerId !== this._dragPointerId) return;
@@ -445,18 +437,14 @@ export class ComparePlayer {
       if (event.pointerId != null) {
         try { this.divider.releasePointerCapture?.(event.pointerId); } catch {}
       }
-      clearStageClickSuppression();
-      this._suppressNextStageClick = true;
-      this._suppressStageClickTimer = setTimeout(() => {
-        this._suppressStageClickTimer = null;
-        this._suppressNextStageClick = false;
-      }, 0);
+      this._suppressStageClickUntil = event.type === 'pointerup' ? Date.now() + STAGE_CLICK_SUPPRESS_MS : 0;
     };
 
     const onStageClick = (event) => {
-      if (this._suppressNextStageClick) {
-        clearStageClickSuppression();
-        return;
+      if (this._suppressStageClickUntil > 0) {
+        const suppressed = Date.now() <= this._suppressStageClickUntil;
+        this._suppressStageClickUntil = 0;
+        if (suppressed) return;
       }
       if (this._layout !== 'wipe') return;
       if (event.button != null && event.button !== 0) return;
@@ -505,10 +493,20 @@ export class ComparePlayer {
     if (this.divider.style) this.divider.style.left = `${rounded}%`;
     this.divider.setAttribute('aria-valuenow', String(ariaVal));
     this.divider.setAttribute('aria-valuetext', `${ariaVal}%`);
-    if (this.wipeStepLeftButton) this.wipeStepLeftButton.disabled = this._wipe <= 0;
-    if (this.wipeStepRightButton) this.wipeStepRightButton.disabled = this._wipe >= 100;
+    const leftDisabled = this._wipe <= 0;
+    const rightDisabled = this._wipe >= 100;
+    if (this.wipeStepLeftButton && !leftDisabled) this.wipeStepLeftButton.disabled = false;
+    if (this.wipeStepRightButton && !rightDisabled) this.wipeStepRightButton.disabled = false;
+    const active = typeof document !== 'undefined' ? document.activeElement : null;
+    if (leftDisabled && this.wipeStepLeftButton && active === this.wipeStepLeftButton) {
+      (this.wipeStepRightButton ?? this.divider)?.focus?.();
+    } else if (rightDisabled && this.wipeStepRightButton && active === this.wipeStepRightButton) {
+      (this.wipeStepLeftButton ?? this.divider)?.focus?.();
+    }
+    if (this.wipeStepLeftButton) this.wipeStepLeftButton.disabled = leftDisabled;
+    if (this.wipeStepRightButton) this.wipeStepRightButton.disabled = rightDisabled;
     for (const { pct, button } of this.wipePresetButtons ?? []) {
-      button.setAttribute('aria-pressed', String(ariaVal === pct));
+      button.setAttribute('aria-pressed', String(Math.abs(this._wipe - pct) < 0.05));
     }
   }
 
@@ -746,11 +744,7 @@ export class ComparePlayer {
   destroy() {
     if (this._destroyed) return;
     this._destroyed = true;
-    if (this._suppressStageClickTimer != null) {
-      clearTimeout(this._suppressStageClickTimer);
-      this._suppressStageClickTimer = null;
-    }
-    this._suppressNextStageClick = false;
+    this._suppressStageClickUntil = 0;
     this.release();
     for (const [node, type, fn] of this._listeners ?? []) {
       node?.removeEventListener?.(type, fn);

@@ -331,11 +331,17 @@ test('ComparePlayer supports single-pointer stage click positioning and suppress
     stageClick(140); // subsequent normal click -> 10%
     assert.equal(player.wipe, 10);
 
+    // pointercancel does NOT suppress the next stage click
+    ptrEv('pointerdown', 300); // 50%
+    ptrEv('pointercancel', 300);
+    stageClick(180); // (180 - 100) / 400 = 20%
+    assert.equal(player.wipe, 20);
+
     // destroy() removes the stage click listener
     const callsBeforeDestroy = wipeChanges.length;
     player.destroy();
     stageClick(420);
-    assert.equal(player.wipe, 10);
+    assert.equal(player.wipe, 20);
     assert.equal(wipeChanges.length, callsBeforeDestroy);
   } finally {
     media.restore();
@@ -396,6 +402,13 @@ test('ComparePlayer provides single-pointer wipe step and preset toolbar control
     assert.equal(player.wipe, 75);
     assert.equal(preset75.getAttribute('aria-pressed'), 'true');
 
+    // Preset aria-pressed matches 1-decimal rendered value (< 0.05 tolerance), not integer rounding
+    player.setWipe(50.4);
+    assert.equal(preset50.getAttribute('aria-pressed'), 'false');
+    player.setWipe(49.98);
+    assert.equal(preset50.getAttribute('aria-pressed'), 'true');
+    player.setWipe(50);
+
     // Boundary disabled states at 0% and 100%
     player.setWipe(0);
     assert.equal(stepLeft.disabled, true);
@@ -423,6 +436,59 @@ test('ComparePlayer provides single-pointer wipe step and preset toolbar control
 
     player.destroy();
   } finally {
+    media.restore();
+  }
+});
+
+test('ComparePlayer preserves keyboard focus when step buttons disable at 0% and 100%', () => {
+  const media = makeMediaDom();
+  const prevActive = document.activeElement;
+  try {
+    const player = new ComparePlayer({ srcA: '/view/a.mp4', srcB: '/view/b.mp4', wipe: 5 });
+    const stepLeft = player.wipeStepLeftButton;
+    const stepRight = player.wipeStepRightButton;
+
+    // Simulate browser focus + disabling a focused element dropping activeElement to null.
+    const wireBrowserFocus = (node) => {
+      let isDisabled = Boolean(node.disabled);
+      Object.defineProperty(node, 'disabled', {
+        get: () => isDisabled,
+        set: (v) => {
+          isDisabled = Boolean(v);
+          if (isDisabled && document.activeElement === node) document.activeElement = null;
+        },
+        configurable: true,
+      });
+      node.focus = () => {
+        if (!node.disabled) document.activeElement = node;
+      };
+    };
+    wireBrowserFocus(stepLeft);
+    wireBrowserFocus(stepRight);
+    wireBrowserFocus(player.divider);
+
+    // Focusing -5% at 5% and activating it moves wipe to 0%, disables -5%, and moves focus to +5%.
+    stepLeft.focus();
+    assert.equal(document.activeElement, stepLeft);
+    stepLeft.click();
+    assert.equal(player.wipe, 0);
+    assert.equal(stepLeft.disabled, true);
+    assert.equal(stepRight.disabled, false);
+    assert.equal(document.activeElement, stepRight, 'focus moves to +5% before -5% is disabled');
+
+    // Focusing +5% at 95% and activating it moves wipe to 100%, disables +5%, and moves focus to -5%.
+    player.setWipe(95);
+    stepRight.focus();
+    assert.equal(document.activeElement, stepRight);
+    stepRight.click();
+    assert.equal(player.wipe, 100);
+    assert.equal(stepRight.disabled, true);
+    assert.equal(stepLeft.disabled, false);
+    assert.equal(document.activeElement, stepLeft, 'focus moves to -5% before +5% is disabled');
+
+    player.destroy();
+  } finally {
+    document.activeElement = prevActive;
     media.restore();
   }
 });
