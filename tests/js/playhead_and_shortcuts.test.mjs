@@ -1635,6 +1635,9 @@ test('Ruler Markers (M, click seek, drag, snap target), Multi-Select + Grouped M
   v1Body2.dispatchEvent({ type: 'pointerup', pointerId: 21, clientX: 150 });
   assert.deepEqual(new Set(editor.selectedIds), new Set(['a', 'd']), 'marquee drag on empty lane selects intersected clips');
 
+  // Deleting clip b above removed the orphaned marker at f72; add a fresh marker to test drag, rename, and delete
+  assert.equal(editor.state.markers, undefined, 'deleting clip b removes its orphaned marker');
+  editor.addOrEditMarkerAt(72, { label: 'Beat 1' });
   // Marker drag updates marker.frame and M renames / deletes cleanly
   editor.rulerEl._rect = { left: 0, top: 0, width: 300, height: 16 };
   editor.rulerBody._rect = { left: 0, top: 0, width: 300, height: 16 };

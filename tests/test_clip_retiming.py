@@ -135,9 +135,9 @@ def setUpModule():
         setattr(pkg, "store", stub_store)
 
     existing_ref = sys.modules.get("h3_continuity.reference_assets")
-    if existing_ref is None or not hasattr(existing_ref, "validate"):
+    if existing_ref is None or not hasattr(existing_ref, "validate") or not hasattr(existing_ref, "native_prompt"):
         stub_ref = types.ModuleType("h3_continuity.reference_assets")
-        stub_ref.validate = lambda value: value
+        stub_ref.validate = getattr(existing_ref, "validate", lambda value: value)
         stub_ref.native_prompt = lambda *a, **kw: ""
         sys.modules["h3_continuity.reference_assets"] = stub_ref
         setattr(pkg, "reference_assets", stub_ref)
@@ -146,6 +146,8 @@ def setUpModule():
         _load_submodule(mod_name, rel_path)
 
     timeline = sys.modules["h3_continuity.timeline"]
+    if not hasattr(getattr(timeline, "reference_assets", None), "native_prompt"):
+        timeline.reference_assets = sys.modules["h3_continuity.reference_assets"]
     audio_retime = sys.modules["h3_continuity.audio_retime"]
     nle_interchange = sys.modules["h3_continuity.nle_interchange"]
 

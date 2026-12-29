@@ -1,5 +1,5 @@
 import { promptShots } from './h3c_prompt_sections.mjs?v=1f35473e5668';
-import { clearNonLastLoop, FPS, GRID, isFresh, isLoopClosing, limits, newId, newSeed, visibleFrames } from './h3c_timeline_model.mjs?v=bc05a1184cf2';
+import { clearNonLastLoop, FPS, GRID, isFresh, isLoopClosing, isMarkerReconcileSuppressed, limits, newId, newSeed, reconcileMarkers, snapshotClipPlacements, visibleFrames } from './h3c_timeline_model.mjs?v=1595411cd3d7';
 import * as tracks from './h3c_tracks.mjs?v=12ff6c1e738c';
 import {splitWindows} from './h3c_audio_windows.mjs?v=cfbd7df62e4f';
 import {compilePromptSpec, normalizePromptSpec} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
@@ -300,6 +300,9 @@ function halfPromptSpec(spec, keptShots, shared, localOffsetMs, first, last, dur
 }
 
 export function splitBox(state, index, shotNumber, context) {
+  const beforeMarkers = state.markers?.length && !isMarkerReconcileSuppressed(state)
+    ? snapshotClipPlacements(state)
+    : null;
   const timing = splitTiming(state, index, shotNumber, context);
   const original = state.boxes[index];
   const hasSpec = Boolean(original.prompt_spec && typeof original.prompt_spec === 'object');
@@ -397,5 +400,16 @@ export function splitBox(state, index, shotNumber, context) {
     tracks.resolveOverlaps(state, { trackId: original.track, duration: (_, i) => visibleFrames(state, i) });
   }
   clearNonLastLoop(state);
+  if (beforeMarkers) {
+    const boundary = Math.round(timing.cut);
+    const totalOrig = Math.max(boundary + 1, Number(original.frames) || 0);
+    const segs = timing.left
+      ? [
+        { id: left.id, mediaIn: 0, mediaOut: boundary },
+        { id: right.id, mediaIn: boundary, mediaOut: totalOrig },
+      ]
+      : [{ id: right.id, mediaIn: boundary, mediaOut: totalOrig }];
+    reconcileMarkers(state, beforeMarkers, { splitRanges: new Map([[original.id, segs]]) });
+  }
   return timing;
 }

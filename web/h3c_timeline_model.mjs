@@ -5,9 +5,9 @@ import {reconcileSceneAnchors} from './h3c_still_scene.mjs?v=0906bb5de9d7';
 // decide how a box runs. Mirrors h3_continuity/timeline.py.
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=e208a8947e2d';
 import {imageDescriptionPrompt, imageDescriptionSource} from './h3c_image_descriptions.mjs?v=5f858b2b6a5a';
-import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=bc05a1184cf2';
+import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=1595411cd3d7';
 import {AUDIO_WINDOWS_FEATURE, THROUGH_BRIDGES_FEATURE, pruneWindows, resolveWindows, splitWindows, audioSourceLocked, sourceOrigin} from './h3c_audio_windows.mjs?v=cfbd7df62e4f';
-import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=bc05a1184cf2';
+import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=1595411cd3d7';
 import {FEATURE as STRUCTURED_PROMPTS_TOKEN, normalizePromptSpec, compilePromptSpec, canCombineMovements} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import {normalizeVisualBoxes, rebaseVisualBoxesForRange} from './h3c_stage_annotations.mjs?v=b6797c5e03d0';
 import {CACHED_REF_COPY} from './h3c_copy.mjs?v=d89bc6b31170';
@@ -531,6 +531,7 @@ function rebaseAfterLengthChange(box, tIn, newFrames, fresh) {
 export function commitClipEditsForRender(state, index, context) {
   const box = state?.boxes?.[index];
   if (!box || !hasRenderableClipEdits(state, index)) return false;
+  const beforeMarkers = captureMarkersBefore(state);
   const rendered = renderedFrames(state, index);
   const tIn = Number.isInteger(box.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
   const tOut = Number.isInteger(box.trim_out) ? Math.min(rendered, box.trim_out) : rendered;
@@ -580,20 +581,27 @@ export function commitClipEditsForRender(state, index, context) {
       tracks.reconcileOverlapSwitches(state, { duration: (_, i) => visibleFrames(state, i) });
     }
   }
+  autoReconcileMarkers(state, beforeMarkers, box.id ? { bakedTrimIds: new Set([box.id]) } : undefined);
   return true;
 }
 
 export function setExact(state, index, exact, context) {
-  if (hasRenderableClipEdits(state, index)) commitClipEditsForRender(state, index, context);
+  const beforeMarkers = captureMarkersBefore(state);
+  const hadEdits = hasRenderableClipEdits(state, index);
+  const boxId = state?.boxes?.[index]?.id;
+  if (hadEdits) withSuppressedMarkerReconcile(state, () => commitClipEditsForRender(state, index, context));
   if (exact) state.boxes[index].exact = true;
   else delete state.boxes[index].exact;
   normalize(state, context);
+  autoReconcileMarkers(state, beforeMarkers, hadEdits && boxId ? { bakedTrimIds: new Set([boxId]) } : undefined);
 }
 
 export function setFrames(state, index, frames, context) {
+  const beforeMarkers = captureMarkersBefore(state);
   const hadEdits = hasRenderableClipEdits(state, index);
+  const boxId = state?.boxes?.[index]?.id;
   const prevVisible = tracks.enabled(state) ? visibleFrames(state, index) : 0;
-  if (hadEdits) commitClipEditsForRender(state, index, context);
+  if (hadEdits) withSuppressedMarkerReconcile(state, () => commitClipEditsForRender(state, index, context));
   const box = state.boxes[index], fresh = isFresh(state, index);
   const most = maxFrames(state);
   box.frames = box.exact ? fitExact(frames, fresh, context, most) : snapFrames(frames, fresh, context, most);
@@ -602,6 +610,7 @@ export function setFrames(state, index, frames, context) {
     tracks.resolveOverlaps(state, { trackId: box.track, duration: (_, i) => visibleFrames(state, i) });
     clearNonLastLoop(state);
   }
+  autoReconcileMarkers(state, beforeMarkers, hadEdits && boxId ? { bakedTrimIds: new Set([boxId]) } : undefined);
 }
 
 // The problem when box `index` drops generated frames and the next box continues it, or box `index` continues
@@ -2849,6 +2858,7 @@ export function addImportedBox(state, { id = null, frames, importName = '', star
 }
 
 export function removeBox(state, index, context) {
+  const beforeMarkers = captureMarkersBefore(state);
   const isTracks = tracks.enabled(state);
   let next = null;
   if (isTracks) {
@@ -2869,6 +2879,7 @@ export function removeBox(state, index, context) {
       : taken ? [] : [{ ...look, from: next.id }]);
   }
   normalize(state, context);
+  autoReconcileMarkers(state, beforeMarkers);
   return Math.min(index, state.boxes.length - 1);
 }
 
@@ -2885,13 +2896,16 @@ export function forgetBoxes(state, ids) {
 export function moveBox(state, index, delta, context) {
   const target = index + delta;
   if (target < 0 || target >= state.boxes.length) return index;
+  const beforeMarkers = captureMarkersBefore(state);
   const [box] = state.boxes.splice(index, 1);
   state.boxes.splice(target, 0, box);
   normalize(state, context);
+  autoReconcileMarkers(state, beforeMarkers);
   return target;
 }
 
 export function duplicateBox(state, index, context) {
+  const beforeMarkers = captureMarkersBefore(state);
   state.boxes.splice(index + 1, 0, { ...structuredClone(state.boxes[index]), id: newId(state), seed: newSeed(), cut: false });
   const copy = state.boxes[index + 1];
   delete copy.new_scene;
@@ -2919,16 +2933,19 @@ export function duplicateBox(state, index, context) {
     }
   }
   normalize(state, context);
+  autoReconcileMarkers(state, beforeMarkers);
   return index + 1;
 }
 
 export function setCut(state, index, cut, context) {
+  const beforeMarkers = captureMarkersBefore(state);
   state.boxes[index].cut = cut;
   if (!cut) {
     delete state.boxes[index].new_scene;
     if (state.boxes[index].join && state.boxes[index].join.kind !== 'continue') delete state.boxes[index].join;
   }
   normalize(state, context);
+  autoReconcileMarkers(state, beforeMarkers);
 }
 
 export const JOINS = ['continue', 'transition', 'cut', 'new_scene'];
@@ -4550,9 +4567,10 @@ function shiftTrackClips(state, trackId, fromStart, delta, excludeIds = new Set(
 }
 
 // Non-destructive constant speed & reverse (`clip-edits-1`). Ignored/disallowed on freeze clips.
-export function setClipRetime(state, index, { speed, reverse, audio_pitch_preserve, reset = false } = {}) {
+export function setClipRetime(state, index, { speed, reverse, audio_pitch_preserve, reset = false, rippleMarkers } = {}) {
   const box = state?.boxes?.[index];
   if (!box || box.freeze) return null;
+  const beforeMarkers = captureMarkersBefore(state);
   if (reset) {
     delete box.speed;
     delete box.reverse;
@@ -4586,6 +4604,7 @@ export function setClipRetime(state, index, { speed, reverse, audio_pitch_preser
     tracks.reconcileOverlapSwitches(state, { duration: (_, i) => visibleFrames(state, i) });
   }
   clearNonLastLoop(state);
+  autoReconcileMarkers(state, beforeMarkers, typeof rippleMarkers === 'boolean' ? { ripple: rippleMarkers } : undefined);
   return {
     speed: clipSpeed(box),
     reverse: clipReverse(box),
@@ -4596,11 +4615,12 @@ export function setClipRetime(state, index, { speed, reverse, audio_pitch_preser
 
 // Non-destructive left/right trim. In `tracks` mode, left-trim advances `box.start` by Δtrim_in (B3).
 // Never mutates `box.frames` or any following clip's `cut` flag (B2).
-export function trimClip(state, index, { trim_in, trim_out } = {}) {
+export function trimClip(state, index, { trim_in, trim_out, rippleMarkers } = {}) {
   const box = state?.boxes?.[index];
   if (!box) throw new Error(`Clip ${index + 1} not found.`);
   const rendered = renderedFrames(state, index);
   if (rendered < 1) throw new Error(`Clip ${index + 1} has no frames to trim.`);
+  const beforeMarkers = captureMarkersBefore(state);
   const prevIn = Number.isInteger(box.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
   const prevOut = Number.isInteger(box.trim_out) ? Math.min(rendered, box.trim_out) : rendered;
 
@@ -4679,6 +4699,7 @@ export function trimClip(state, index, { trim_in, trim_out } = {}) {
   if (tracks.enabled(state)) {
     tracks.reconcileOverlapSwitches(state, { duration: (_, i) => visibleFrames(state, i) });
   }
+  autoReconcileMarkers(state, beforeMarkers, typeof rippleMarkers === 'boolean' ? { ripple: rippleMarkers } : undefined);
   return {
     trim_in: nextIn,
     trim_out: nextOut,
@@ -4730,6 +4751,7 @@ export function slideSeam(state, leftIndex, rightIndex, deltaFrames) {
   const requested = Math.round(Number(deltaFrames) || 0);
   const actual = Math.max(minDelta, Math.min(maxDelta, requested));
 
+  const beforeMarkers = captureMarkersBefore(state);
   const nextLeftOut = leftOut + actual;
   const nextRightIn = rightIn + actual;
   setTrimFields(left, leftIn, nextLeftOut, leftRendered);
@@ -4738,6 +4760,7 @@ export function slideSeam(state, leftIndex, rightIndex, deltaFrames) {
     right.start += actual;
     tracks.reconcileOverlapSwitches(state, { duration: (_, i) => visibleFrames(state, i) });
   }
+  autoReconcileMarkers(state, beforeMarkers);
 
   return {
     delta: actual,
@@ -4759,6 +4782,7 @@ export function splitClipAt(state, index, clipLocalFrame, activeTakeCreated = nu
   if (!Number.isInteger(f) || f <= tIn || f >= tOut) {
     throw new Error(`Split frame ${clipLocalFrame} must lie strictly inside visible range (${tIn}, ${tOut}).`);
   }
+  const beforeMarkers = captureMarkersBefore(state);
 
   const pinnedTake = (typeof activeTakeCreated === 'string' && activeTakeCreated.trim())
     ? activeTakeCreated
@@ -4792,6 +4816,9 @@ export function splitClipAt(state, index, clipLocalFrame, activeTakeCreated = nu
       tracks.reconcileOverlapSwitches(state, { duration: (_, i) => visibleFrames(state, i) });
     }
     clearNonLastLoop(state);
+    autoReconcileMarkers(state, beforeMarkers, {
+      splitRanges: new Map([[box.id, [{ id: box.id, mediaIn: tIn, mediaOut: f }, { id: rightId, mediaIn: f, mediaOut: tOut }]]]),
+    });
     return { leftIndex: index, rightIndex: index + 1, leftId: box.id, rightId };
   }
 
@@ -4834,6 +4861,11 @@ export function splitClipAt(state, index, clipLocalFrame, activeTakeCreated = nu
       tracks.reconcileOverlapSwitches(state, { duration: (_, i) => visibleFrames(state, i) });
     }
     clearNonLastLoop(state);
+    autoReconcileMarkers(state, beforeMarkers, {
+      splitRanges: new Map([[box.id, rev
+        ? [{ id: box.id, mediaIn: f, mediaOut: tOut }, { id: rightId, mediaIn: tIn, mediaOut: f }]
+        : [{ id: box.id, mediaIn: tIn, mediaOut: f }, { id: rightId, mediaIn: f, mediaOut: tOut }]]]),
+    });
     return { leftIndex: index, rightIndex: index + 1, leftId: box.id, rightId };
   }
 
@@ -4915,6 +4947,11 @@ export function splitClipAt(state, index, clipLocalFrame, activeTakeCreated = nu
     tracks.reconcileOverlapSwitches(state, { duration: (_, i) => visibleFrames(state, i) });
   }
   clearNonLastLoop(state);
+  autoReconcileMarkers(state, beforeMarkers, {
+    splitRanges: new Map([[box.id, rev
+      ? [{ id: box.id, mediaIn: f, mediaOut: tOut }, { id: rightId, mediaIn: tIn, mediaOut: f }]
+      : [{ id: box.id, mediaIn: tIn, mediaOut: f }, { id: rightId, mediaIn: f, mediaOut: tOut }]]]),
+  });
   return { leftIndex: index, rightIndex: index + 1, leftId: box.id, rightId };
 }
 
@@ -4922,7 +4959,7 @@ export function splitClipAt(state, index, clipLocalFrame, activeTakeCreated = nu
 // (17k + 5 in saved-run space), trims clip `index` to that frame, and inserts a continuing clip (`cut: false`)
 // right after it. Optionally archives the cut tail as an independent cut clip (`archiveTail: true`).
 export function branchFromFrame(state, index, clipLocalFrame, contextFrames = 39, options = {}) {
-  const { archiveTail = false, activeTakeCreated = null, exact = false, patchCreatedById = null, frames = null } = options ?? {};
+  const { archiveTail = false, activeTakeCreated = null, exact = false, patchCreatedById = null, frames = null, rippleMarkers } = options ?? {};
   const box = state?.boxes?.[index];
   if (!box) throw new Error(`Clip ${index + 1} not found.`);
   const rendered = renderedFrames(state, index);
@@ -4939,6 +4976,7 @@ export function branchFromFrame(state, index, clipLocalFrame, contextFrames = 39
         : `Branch frame ${clipLocalFrame} must lie inside (${tIn}, ${tOut}].`,
     );
   }
+  const beforeMarkers = captureMarkersBefore(state);
 
   const ctx = Number.isInteger(contextFrames) && contextFrames >= 0 ? contextFrames : 0;
   const savedCtx = isFresh(state, index) ? 0 : ctx;
@@ -5047,6 +5085,20 @@ export function branchFromFrame(state, index, clipLocalFrame, contextFrames = 39
     tracks.reconcileOverlapSwitches(state, { duration: (_, i) => visibleFrames(state, i) });
   }
   clearNonLastLoop(state);
+  autoReconcileMarkers(state, beforeMarkers, {
+    ...(typeof rippleMarkers === 'boolean' ? { ripple: rippleMarkers } : {}),
+    ...(tailBox ? {
+      splitRanges: new Map([[box.id, rev
+        ? [
+          { id: box.id, mediaIn: branchFrame, mediaOut: tOut },
+          { id: tailBox.id, mediaIn: tIn, mediaOut: branchFrame },
+        ]
+        : [
+          { id: box.id, mediaIn: tIn, mediaOut: branchFrame },
+          { id: tailBox.id, mediaIn: branchFrame, mediaOut: tOut },
+        ]]]),
+    } : {}),
+  });
 
   return {
     branchIndex: index + 1,
@@ -5074,6 +5126,8 @@ export function insertFreezeFrame(state, index, clipLocalFrame, activeTakeCreate
   if (!Number.isInteger(f) || f < tIn || f > tOut) {
     throw new Error(`Freeze frame ${clipLocalFrame} must lie inside [${tIn}, ${tOut}].`);
   }
+  const beforeMarkers = captureMarkersBefore(state);
+  const rippleOpt = typeof options?.rippleMarkers === 'boolean' ? { ripple: options.rippleMarkers } : {};
   const holdFrames = Math.max(1, Math.round(Number(frames ?? FPS) || FPS));
   const sourceFrame = box.freeze && Number.isInteger(box.freeze.source_frame)
     ? box.freeze.source_frame
@@ -5117,7 +5171,7 @@ export function insertFreezeFrame(state, index, clipLocalFrame, activeTakeCreate
     if (played !== playedFrames(played, false, true)) target.exact = true;
   };
   if (f > tIn && f < tOut) {
-    const split = splitClipAt(state, index, f, pinnedTake, options?.patchCreatedById ?? null);
+    const split = withSuppressedMarkerReconcile(state, () => splitClipAt(state, index, f, pinnedTake, options?.patchCreatedById ?? null));
     const freezeStart = tracks.enabled(state) ? box.start + visibleFrames(state, index) : undefined;
     const freezeBox = makeFreezeBox(freezeStart);
     if (tracks.enabled(state)) {
@@ -5125,6 +5179,18 @@ export function insertFreezeFrame(state, index, clipLocalFrame, activeTakeCreate
     }
     state.boxes.splice(index + 1, 0, freezeBox);
     normalize(state, context);
+    autoReconcileMarkers(state, beforeMarkers, {
+      ...rippleOpt,
+      splitRanges: new Map([[box.id, rev
+        ? [
+          { id: box.id, mediaIn: f, mediaOut: tOut },
+          { id: split.rightId, mediaIn: tIn, mediaOut: f },
+        ]
+        : [
+          { id: box.id, mediaIn: tIn, mediaOut: f },
+          { id: split.rightId, mediaIn: f, mediaOut: tOut },
+        ]]]),
+    });
     return {
       freezeIndex: index + 1,
       freezeId: freezeBox.id,
@@ -5164,6 +5230,7 @@ export function insertFreezeFrame(state, index, clipLocalFrame, activeTakeCreate
     }
     box.cut = true;
     normalize(state, context);
+    autoReconcileMarkers(state, beforeMarkers, rippleOpt);
     return { freezeIndex: index, freezeId: freezeBox.id, split: false };
   }
 
@@ -5182,6 +5249,7 @@ export function insertFreezeFrame(state, index, clipLocalFrame, activeTakeCreate
     follower.cut = true;
   }
   normalize(state, context);
+  autoReconcileMarkers(state, beforeMarkers, rippleOpt);
   return { freezeIndex: index + 1, freezeId: freezeBox.id, split: false };
 }
 
@@ -5633,6 +5701,219 @@ export function removeMarker(state, id) {
   state.markers.splice(idx, 1);
   if (!state.markers.length) delete state.markers;
   return true;
+}
+
+// Non-serialized per-state ripple-markers preference (defaults to true) and suppression set for composite edits.
+const _markerRipplePrefs = new WeakMap();
+const _markerReconcileSuppressed = new WeakSet();
+
+export function setMarkerRipple(state, enabled = true) {
+  if (state && typeof state === 'object') _markerRipplePrefs.set(state, Boolean(enabled));
+}
+
+export function getMarkerRipple(state) {
+  if (!state || typeof state !== 'object') return true;
+  return _markerRipplePrefs.has(state) ? _markerRipplePrefs.get(state) : true;
+}
+
+export function withSuppressedMarkerReconcile(state, fn) {
+  if (!state || typeof state !== 'object') return fn();
+  const already = _markerReconcileSuppressed.has(state);
+  if (!already) _markerReconcileSuppressed.add(state);
+  try {
+    return fn();
+  } finally {
+    if (!already) _markerReconcileSuppressed.delete(state);
+  }
+}
+
+export function isMarkerReconcileSuppressed(state) {
+  return Boolean(state && typeof state === 'object' && _markerReconcileSuppressed.has(state));
+}
+
+export function snapshotClipPlacements(state) {
+  const duration = (_, i) => visibleFrames(state, i);
+  const raw = tracks.placements(state, duration);
+  const byId = new Map();
+  const placements = raw.map((p, index) => {
+    const box = state.boxes[index];
+    const rendered = renderedFrames(state, index);
+    const trimIn = Number.isInteger(box?.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
+    const trimOut = Number.isInteger(box?.trim_out) ? Math.min(rendered, box.trim_out) : rendered;
+    const item = {
+      id: p.id,
+      track: p.track,
+      start: p.start,
+      end: p.end,
+      visible: Math.max(0, p.end - p.start),
+      trim_in: trimIn,
+      trim_out: trimOut,
+      rendered,
+      speed: clipSpeed(box),
+      reverse: clipReverse(box),
+      index,
+    };
+    byId.set(item.id, item);
+    return item;
+  });
+  const isTracks = tracks.enabled(state);
+  const visibleSpans = isTracks ? tracks.visibleSpans(state, duration) : null;
+  const trackPriority = isTracks
+    ? new Map((state.tracks ?? []).map((t, i) => [t.id, i]))
+    : null;
+  const total = totalFrames(state);
+  return { placements, byId, isTracks, visibleSpans, trackPriority, total };
+}
+
+function captureMarkersBefore(state) {
+  if (!state?.markers?.length || _markerReconcileSuppressed.has(state)) return null;
+  return snapshotClipPlacements(state);
+}
+
+function autoReconcileMarkers(state, before, options = undefined) {
+  if (!before || !state?.markers?.length || _markerReconcileSuppressed.has(state)) return;
+  reconcileMarkers(state, before, options);
+}
+
+export function clampMarkers(state) {
+  if (!Array.isArray(state?.markers) || !state.markers.length) return [];
+  const maxFrame = Math.max(0, totalFrames(state) - 1);
+  for (const marker of state.markers) {
+    const raw = Number.isFinite(Number(marker.frame)) ? Math.round(Number(marker.frame)) : 0;
+    marker.frame = Math.max(0, Math.min(maxFrame, raw));
+  }
+  state.markers.sort((a, b) => a.frame - b.frame);
+  return state.markers;
+}
+
+// Reconcile `state.markers` across a structural or duration clip edit by comparing pre-edit and post-edit
+// clip placement snapshots. Preserves serialized `{ id, frame, label, color, notes? }` shape.
+export function reconcileMarkers(state, beforeSnapshot, options = {}) {
+  if (!Array.isArray(state?.markers) || !state.markers.length) return [];
+  const ripple = typeof options?.ripple === 'boolean' ? options.ripple : getMarkerRipple(state);
+  const maxFrame = Math.max(0, totalFrames(state) - 1);
+  if (!ripple || !beforeSnapshot) {
+    return clampMarkers(state);
+  }
+
+  const after = snapshotClipPlacements(state);
+  const splitRanges = options?.splitRanges instanceof Map ? options.splitRanges : null;
+  const bakedTrimIds = options?.bakedTrimIds instanceof Set ? options.bakedTrimIds : null;
+
+  const ownerAt = (frame) => {
+    if (beforeSnapshot.isTracks && Array.isArray(beforeSnapshot.visibleSpans)) {
+      const span = beforeSnapshot.visibleSpans.find((s) => s.id && frame >= s.start && frame < s.end);
+      return span ? (beforeSnapshot.byId.get(span.id) ?? null) : null;
+    }
+    return beforeSnapshot.placements.find((p) => frame >= p.start && frame < p.end) ?? null;
+  };
+
+  const placementOffsetToMedia = (p, offset) => {
+    const spd = Number.isFinite(p?.speed) && p.speed > 0 ? p.speed : 1;
+    const srcOff = spd === 1 ? offset : Math.floor(offset * spd + 0.5);
+    return p?.reverse ? (p.trim_out - 1 - srcOff) : (p.trim_in + srcOff);
+  };
+  const mediaToPlacementOffset = (p, media, mediaIn = p.trim_in, mediaOut = p.trim_out) => {
+    const spd = Number.isFinite(p?.speed) && p.speed > 0 ? p.speed : 1;
+    const srcDist = p?.reverse ? (mediaOut - 1 - media) : (media - mediaIn);
+    return spd === 1 ? srcDist : Math.floor(srcDist / spd + 0.5);
+  };
+  const pickSplitSeg = (segs, media) => (
+    segs.find((s) => media >= s.mediaIn && media < s.mediaOut)
+    ?? segs.reduce((best, s) => {
+      const dist = media < s.mediaIn ? s.mediaIn - media : media - (s.mediaOut - 1);
+      const bestDist = media < best.mediaIn ? best.mediaIn - media : media - (best.mediaOut - 1);
+      return dist < bestDist ? s : best;
+    }, segs[0])
+  );
+
+  const nextMarkers = [];
+  for (const marker of state.markers) {
+    const f = Number.isFinite(Number(marker.frame)) ? Math.max(0, Math.round(Number(marker.frame))) : 0;
+    const oldP = ownerAt(f);
+    if (!oldP) {
+      marker.frame = Math.max(0, Math.min(maxFrame, Math.round(f)));
+      nextMarkers.push(marker);
+      continue;
+    }
+
+    const localOffset = f - oldP.start;
+    const localMedia = placementOffsetToMedia(oldP, localOffset);
+
+    const splitSegs = splitRanges?.get(oldP.id);
+    if (splitSegs?.length) {
+      const seg = pickSplitSeg(splitSegs, localMedia);
+      const childP = seg ? after.byId.get(seg.id) : null;
+      if (childP) {
+        const targetOffset = mediaToPlacementOffset(childP, localMedia, seg.mediaIn, seg.mediaOut);
+        const clampedOffset = childP.visible > 0
+          ? Math.max(0, Math.min(childP.visible - 1, targetOffset))
+          : 0;
+        marker.frame = Math.max(0, Math.min(maxFrame, Math.round(childP.start + clampedOffset)));
+        nextMarkers.push(marker);
+      }
+      continue;
+    }
+
+    let anchorOld = oldP;
+    let newP = after.byId.get(oldP.id);
+    if (!newP && beforeSnapshot.isTracks) {
+      // Topmost cutaway clip was deleted: fall back to the highest-priority surviving clip
+      // covering `f` (e.g. underlying v1 beneath a deleted v2 cutaway).
+      const priority = beforeSnapshot.trackPriority;
+      let best = null;
+      let bestPri = -Infinity;
+      for (const cand of beforeSnapshot.placements) {
+        if (cand.id === oldP.id) continue;
+        if (f < cand.start || f >= cand.end) continue;
+        if (!after.byId.has(cand.id) && !splitRanges?.has(cand.id)) continue;
+        const pri = priority?.get(cand.track) ?? -1;
+        if (pri >= bestPri) {
+          bestPri = pri;
+          best = cand;
+        }
+      }
+      if (best) {
+        anchorOld = best;
+        const fallbackSplit = splitRanges?.get(best.id);
+        if (fallbackSplit?.length) {
+          const fallbackMedia = placementOffsetToMedia(best, f - best.start);
+          const seg = pickSplitSeg(fallbackSplit, fallbackMedia);
+          const childP = seg ? after.byId.get(seg.id) : null;
+          if (childP) {
+            const targetOffset = mediaToPlacementOffset(childP, fallbackMedia, seg.mediaIn, seg.mediaOut);
+            const clampedOffset = childP.visible > 0
+              ? Math.max(0, Math.min(childP.visible - 1, targetOffset))
+              : 0;
+            marker.frame = Math.max(0, Math.min(maxFrame, Math.round(childP.start + clampedOffset)));
+            nextMarkers.push(marker);
+          }
+          continue;
+        }
+        newP = after.byId.get(best.id);
+      }
+    }
+    if (!newP) {
+      // No surviving clip covered `f`: drop orphaned marker.
+      continue;
+    }
+
+    const anchorOffset = f - anchorOld.start;
+    const anchorMedia = placementOffsetToMedia(anchorOld, anchorOffset);
+    const targetOffset = bakedTrimIds?.has(anchorOld.id)
+      ? anchorOffset
+      : mediaToPlacementOffset(newP, anchorMedia);
+    const clampedOffset = newP.visible > 0
+      ? Math.max(0, Math.min(newP.visible - 1, targetOffset))
+      : 0;
+    marker.frame = Math.max(0, Math.min(maxFrame, Math.round(newP.start + clampedOffset)));
+    nextMarkers.push(marker);
+  }
+
+  nextMarkers.sort((a, b) => a.frame - b.frame);
+  if (nextMarkers.length) state.markers = nextMarkers;
+  else delete state.markers;
+  return nextMarkers;
 }
 
 // Classify a global [inGlobalFrame, outGlobalFrame) range as within one clip, spanning one adjacent seam (i, i+1),

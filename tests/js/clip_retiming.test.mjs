@@ -350,4 +350,54 @@ test('round 2: SequencePlayer playlist key changes on 1x reverse toggle and isLo
   assert.notEqual(plFwd.key, plRev.key);
 });
 
+test('setClipRetime and reversed splitClipAt reconcile markers accurately', () => {
+  const state = {
+    version: 1,
+    boxes: [
+      { id: 'c1', frames: 48, exact: true, seed: 1, prompt: 'A' },
+      { id: 'c2', frames: 48, exact: true, cut: true, seed: 2, prompt: 'B' },
+    ],
+    markers: [
+      { id: 'm1', frame: 24, label: 'Mid c1' },
+      { id: 'm2', frame: 60, label: 'In c2' },
+    ],
+  };
+
+  // Speeding c1 up to 2.0x halves visible frames (48 -> 24): m1 maps 24 -> 12, m2 ripples 60 -> 36.
+  model.setClipRetime(state, 0, { speed: 2.0 });
+  assert.deepEqual(
+    state.markers.map((m) => [m.id, m.frame]),
+    [['m1', 12], ['m2', 36]],
+  );
+
+  // Slowing c1 down to 0.5x expands visible frames (24 -> 96): m1 maps 12 -> 48, m2 ripples 36 -> 108.
+  model.setClipRetime(state, 0, { speed: 0.5 });
+  assert.deepEqual(
+    state.markers.map((m) => [m.id, m.frame]),
+    [['m1', 48], ['m2', 108]],
+  );
+
+  // Resetting c1 back to 1.0x restores visible frames (96 -> 48): m1 -> 24, m2 -> 60.
+  model.setClipRetime(state, 0, { reset: true });
+  assert.deepEqual(
+    state.markers.map((m) => [m.id, m.frame]),
+    [['m1', 24], ['m2', 60]],
+  );
+
+  // Reversing c1 keeps m1 locked to source frame 24 (offset 47 - 24 = 23) and m2 at 60.
+  model.setClipRetime(state, 0, { reverse: true });
+  assert.deepEqual(
+    state.markers.map((m) => [m.id, m.frame]),
+    [['m1', 23], ['m2', 60]],
+  );
+
+  // Splitting reversed c1 [0, 48) at source frame 36 (timeline offset 12) keeps m1 at frame 23 in right half.
+  model.splitClipAt(state, 0, 36, 'take_1');
+  assert.deepEqual(
+    state.markers.map((m) => [m.id, m.frame]),
+    [['m1', 23], ['m2', 60]],
+  );
+});
+
+
 

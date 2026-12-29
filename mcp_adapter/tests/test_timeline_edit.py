@@ -1730,3 +1730,177 @@ class TimelineEditTest(unittest.TestCase):
         saved3 = json.loads(res3['document_json'])
         self.assertNotIn('clip-edits-1', saved3['timeline'].get('requires', []))
 
+    def test_timeline_edit_ripples_and_clamps_markers_across_clip_ops(self):
+        self.doc['timeline'] = {
+            'version': 1,
+            'boxes': [
+                {'id': 'b1', 'frames': 39, 'seed': 1, 'prompt': 'Shot 1'},
+                {'id': 'b2', 'frames': 34, 'seed': 2, 'prompt': 'Shot 2'},
+                {'id': 'b3', 'frames': 34, 'seed': 3, 'prompt': 'Shot 3'},
+            ],
+            'markers': [
+                {'id': 'm1', 'frame': 10, 'label': 'Clip 1'},
+                {'id': 'm2', 'frame': 50, 'label': 'Clip 2'},
+                {'id': 'm3', 'frame': 85, 'label': 'Clip 3'},
+            ],
+        }
+        # 1. Trim b1 [5, 30) -> visible 25f: m1 -> 5, m2 -> 36 (25 + 11), m3 -> 71 (59 + 12)
+        res = self.tools.h3_timeline_edit(
+            self.target,
+            {'project': 1, 'snapshot': 1},
+            [TimelineOperation(op='trim_box', box_id='b1', trim_in=5, trim_out=30)],
+        )
+        saved = json.loads(res['document_json'])['timeline']
+        self.assertEqual([(m['id'], m['frame']) for m in saved['markers']], [('m1', 5), ('m2', 36), ('m3', 71)])
+
+        # 2. Split b2 at local frame 15 -> m2 (local 11 < 15) stays at 36, m3 stays at 71
+        res2 = self.tools.h3_timeline_edit(
+            self.target,
+            {'project': 2, 'snapshot': 1},
+            [TimelineOperation(op='split_box', box_id='b2', new_box_id='b2_right', frame=15)],
+        )
+        saved2 = json.loads(res2['document_json'])['timeline']
+        self.assertEqual([(m['id'], m['frame']) for m in saved2['markers']], [('m1', 5), ('m2', 36), ('m3', 71)])
+
+        # 3. Delete b2_right (19f) -> m3 shifts left by 19 (71 -> 52)
+        res3 = self.tools.h3_timeline_edit(
+            self.target,
+            {'project': 3, 'snapshot': 1},
+            [TimelineOperation(op='delete_box', box_id='b2_right')],
+        )
+        saved3 = json.loads(res3['document_json'])['timeline']
+        self.assertEqual([(m['id'], m['frame']) for m in saved3['markers']], [('m1', 5), ('m2', 36), ('m3', 52)])
+
+        # 4. ripple_markers=False keeps absolute frames while clamping past shortened sequence end
+        # Current total: 25 + 15 + 34 = 74; deleting b2 (15f) shrinks total to 59 (max frame 58)
+        self.doc['timeline']['markers'].append({'id': 'm_end', 'frame': 70, 'label': 'Near end'})
+        res4 = self.tools.h3_timeline_edit(
+            self.target,
+            {'project': 4, 'snapshot': 1},
+            [TimelineOperation(op='delete_box', box_id='b2')],
+            ripple_markers=False,
+        )
+        saved4 = json.loads(res4['document_json'])['timeline']
+        self.assertEqual(
+            [(m['id'], m['frame']) for m in saved4['markers']],
+            [('m1', 5), ('m2', 36), ('m3', 52), ('m_end', 58)],
+        )
+
+    def test_timeline_edit_multitrack_cutaway_delete_preserves_underlying_marker(self):
+        self.doc['timeline'] = {
+            'version': 1,
+            'tracks': [
+                {'id': 'v1', 'type': 'video', 'name': 'Video 1'},
+                {'id': 'v2', 'type': 'video', 'name': 'Video 2'},
+            ],
+            'boxes': [
+                {'id': 'v1_base', 'track': 'v1', 'start': 0, 'frames': 100, 'exact': True, 'seed': 1, 'prompt': 'Base'},
+                {'id': 'v2_cut', 'track': 'v2', 'start': 30, 'frames': 30, 'exact': True, 'seed': 2, 'prompt': 'Cutaway'},
+                {'id': 'v2_gap', 'track': 'v2', 'start': 110, 'frames': 30, 'exact': True, 'seed': 3, 'prompt': 'Over gap'},
+            ],
+            'markers': [
+                {'id': 'm_cut', 'frame': 45, 'label': 'On cutaway above v1'},
+                {'id': 'm_gap', 'frame': 120, 'label': 'Over gap'},
+            ],
+        }
+        res = self.tools.h3_timeline_edit(
+            self.target,
+            {'project': 1, 'snapshot': 1},
+            [
+                TimelineOperation(op='delete_box', box_id='v2_cut'),
+                TimelineOperation(op='delete_box', box_id='v2_gap'),
+            ],
+        )
+        saved = json.loads(res['document_json'])['timeline']
+        self.assertEqual([(m['id'], m['frame']) for m in saved['markers']], [('m_cut', 45)])
+
+    def test_timeline_edit_ripple_false_defers_bounds_clamping_across_batch(self):
+        self.doc['timeline'] = {
+            'version': 1,
+            'boxes': [
+                {'id': 'b1', 'frames': 40, 'exact': True, 'seed': 1, 'prompt': 'Shot 1'},
+                {'id': 'b2', 'frames': 60, 'exact': True, 'seed': 2, 'prompt': 'Shot 2'},
+            ],
+            'markers': [
+                {'id': 'm_early', 'frame': 10, 'label': 'Early'},
+                {'id': 'm_late', 'frame': 85, 'label': 'Late'},
+                {'id': 'm_oob', 'frame': 120, 'label': 'Past final end'},
+            ],
+        }
+        # Delete b2 (temporarily shortening timeline to 40f), then insert replacement b3 (70f -> final 110f).
+        # With ripple_markers=False, m_late (85) must NOT be prematurely clamped to 39 after delete_box;
+        # only m_oob (120) should clamp to final max frame 109.
+        res = self.tools.h3_timeline_edit(
+            self.target,
+            {'project': 1, 'snapshot': 1},
+            [
+                TimelineOperation(op='delete_box', box_id='b2'),
+                TimelineOperation(
+                    op='upsert_box',
+                    box_id='b3',
+                    box={'frames': 70, 'exact': True, 'seed': 3, 'prompt': 'Replacement'},
+                ),
+            ],
+            ripple_markers=False,
+        )
+        saved = json.loads(res['document_json'])['timeline']
+        self.assertEqual(
+            [(m['id'], m['frame']) for m in saved['markers']],
+            [('m_early', 10), ('m_late', 85), ('m_oob', 109)],
+        )
+
+    def test_retime_box_and_reversed_split_box_reconcile_markers(self):
+        self.doc['timeline'] = {
+            'version': 1,
+            'boxes': [
+                {'id': 'b1', 'frames': 48, 'exact': True, 'seed': 1, 'prompt': 'Shot 1'},
+                {'id': 'b2', 'frames': 48, 'exact': True, 'cut': True, 'seed': 2, 'prompt': 'Shot 2'},
+            ],
+            'markers': [
+                {'id': 'm1', 'frame': 24, 'label': 'Mid b1'},
+                {'id': 'm2', 'frame': 60, 'label': 'In b2'},
+            ],
+        }
+        # 1. Speeding b1 to 2.0x (48 -> 24f): m1 -> 12, m2 -> 36
+        res = self.tools.h3_timeline_edit(
+            self.target,
+            {'project': 1, 'snapshot': 1},
+            [TimelineOperation(op='retime_box', box_id='b1', speed=2.0)],
+        )
+        saved = json.loads(res['document_json'])['timeline']
+        self.assertEqual([(m['id'], m['frame']) for m in saved['markers']], [('m1', 12), ('m2', 36)])
+
+        # 2. Resetting speed + reversing b1 (24 -> 48f): m1 -> 23 (source frame 24 reversed), m2 -> 60
+        res2 = self.tools.h3_timeline_edit(
+            self.target,
+            {'project': 2, 'snapshot': 1},
+            [TimelineOperation(op='retime_box', box_id='b1', speed=1.0, reverse=True)],
+        )
+        saved2 = json.loads(res2['document_json'])['timeline']
+        self.assertEqual([(m['id'], m['frame']) for m in saved2['markers']], [('m1', 23), ('m2', 60)])
+
+        # 3. Splitting reversed b1 at clip-local offset 12 (source 36) keeps m1 at 23 and m2 at 60
+        res3 = self.tools.h3_timeline_edit(
+            self.target,
+            {'project': 3, 'snapshot': 1},
+            [TimelineOperation(op='split_box', box_id='b1', new_box_id='b1_r', frame=12)],
+        )
+        saved3 = json.loads(res3['document_json'])['timeline']
+        self.assertEqual([(m['id'], m['frame']) for m in saved3['markers']], [('m1', 23), ('m2', 60)])
+
+        # 4. ripple_markers=False clamps past shortened sequence end after retime_box
+        self.doc['timeline']['markers'].append({'id': 'm_end', 'frame': 90, 'label': 'Near end'})
+        res4 = self.tools.h3_timeline_edit(
+            self.target,
+            {'project': 4, 'snapshot': 1},
+            [TimelineOperation(op='retime_box', box_id='b2', speed=2.0)],
+            ripple_markers=False,
+        )
+        saved4 = json.loads(res4['document_json'])['timeline']
+        # Total shrinks from 96 (12 + 36 + 48) to 72 (12 + 36 + 24), so max frame is 71
+        self.assertEqual(
+            [(m['id'], m['frame']) for m in saved4['markers']],
+            [('m1', 23), ('m2', 60), ('m_end', 71)],
+        )
+
+
