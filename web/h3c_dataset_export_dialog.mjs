@@ -1,10 +1,10 @@
 // Shared Studio training dataset & multi-project corpus export dialog (<dialog class="h3cd-dialog">).
 // Used by both Studio's Project panel (single project) and the Library Manager (multi-project & folder corpora).
 import {ensureFocusStyle} from './h3c_dom.mjs?v=59dbfd6fe908';
-import {ensureThemeStyle} from './h3c_theme.mjs?v=b9c4bb341fe6';
+import {ensureThemeStyle} from './h3c_theme.mjs?v=5d148575dc93';
 import {createLiveAnnouncer} from './h3c_a11y.mjs?v=86429c164546';
-import {createModalFocusManager} from './h3c_focus_trap.mjs?v=a396242629cf';
-import {DATASET_EXPORT_COPY, formatUserError} from './h3c_copy.mjs?v=b1a75346ebe4';
+import {openAccessibleModalDialog} from './h3c_focus_trap.mjs?v=b350e23a78be';
+import {DATASET_EXPORT_COPY, formatUserError} from './h3c_copy.mjs?v=fd024fecd04d';
 
 let nextDatasetDialogId = 0;
 const STYLE_ID = 'h3c-dataset-export-dialog-style';
@@ -376,58 +376,50 @@ export class DatasetExportDialog {
     dialog.append(head, body, foot);
     this.announcer = createLiveAnnouncer({container: dialog});
 
-    dialog.addEventListener('keydown', (event) => {
-      event.stopPropagation();
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        this.close();
-      }
-    });
-    dialog.addEventListener('click', (event) => {
-      if (event.target === dialog) this.close();
-    });
-
     this._onClose = onClose;
     this.dialog = dialog;
     this.isOpen = true;
-    document.body?.append(dialog);
-    if (typeof dialog.showModal === 'function') {
-      dialog.showModal();
-    } else {
-      dialog.open = true;
-      dialog.setAttribute('open', '');
-    }
-    this.focusManager = createModalFocusManager({
-      container: dialog,
-      fallbackFocus: () => outputInput,
+    this._dialogController = openAccessibleModalDialog(dialog, {
+      mount: typeof document !== 'undefined' ? document.body : null,
+      initialFocus: outputInput,
+      stopKeydownPropagation: true,
+      removeOnClose: true,
+      onClose: () => this._finishClose(),
     });
-    this.focusManager.activate({initialFocus: outputInput});
+    this.focusManager = this._dialogController.focusManager;
     return dialog;
+  }
+
+  _finishClose() {
+    if (!this.dialog) return;
+    const onClose = this._onClose;
+    this.dialog = null;
+    this._onClose = null;
+    this._dialogController = null;
+    this.focusManager = null;
+    this.isOpen = false;
+    this._exporting = false;
+    this.announcer?.destroy?.();
+    this.announcer = null;
+    onClose?.();
   }
 
   close() {
     if (!this.dialog) return;
-    const dialog = this.dialog;
-    const onClose = this._onClose;
-    this.dialog = null;
-    this._onClose = null;
-    this.isOpen = false;
-    this._exporting = false;
-    try {
-      this.focusManager?.deactivate?.();
-    } catch {
-      // ignore focus restoration errors in detached DOMs
+    const controller = this._dialogController;
+    this._dialogController = null;
+    if (controller) {
+      controller.close({restoreFocus: true});
+    } else {
+      const dialog = this.dialog;
+      try {
+        if (typeof dialog.close === 'function' && dialog.open) dialog.close();
+      } catch {
+        dialog.open = false;
+      }
+      dialog.remove?.();
+      this._finishClose();
     }
-    this.focusManager = null;
-    this.announcer?.destroy?.();
-    this.announcer = null;
-    try {
-      if (typeof dialog.close === 'function' && dialog.open) dialog.close();
-    } catch {
-      dialog.open = false;
-    }
-    dialog.remove?.();
-    onClose?.();
   }
 
   destroy() {

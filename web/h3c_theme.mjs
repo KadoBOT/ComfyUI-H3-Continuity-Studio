@@ -117,6 +117,103 @@ export const THEME_CSS = `
 .h3c-dialog:not([open]) {
   display: none;
 }
+
+/* Shared inline optional-socket setup callout (.h3c-socket-callout) */
+.h3c-socket-callout {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--h3c-control-radius, 6px);
+  background: var(--h3c-surface-recessed, #12151b);
+  border: 1px solid var(--h3c-border, #2c313c);
+  border-left: 2px solid #ffb95f;
+  color: var(--h3c-text, #dfe3ea);
+  font-size: 12px;
+  line-height: 1.45;
+  min-width: 0;
+}
+.h3c-socket-callout[hidden] {
+  display: none !important;
+}
+.h3c-socket-callout-body {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+}
+.h3c-socket-callout-icon {
+  flex: 0 0 auto;
+  color: #ffb95f;
+  font-size: 14px;
+  line-height: 1.3;
+  user-select: none;
+}
+.h3c-socket-callout-text {
+  margin: 0;
+  color: var(--h3c-text, #dfe3ea);
+  overflow-wrap: anywhere;
+}
+.h3c-socket-callout-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.h3c-socket-callout.is-stacked .h3c-socket-callout-actions {
+  flex-direction: column;
+  align-items: stretch;
+}
+.h3c-socket-reveal-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 30px;
+  padding: 5px 12px;
+  border: 1px solid var(--h3b-accent-line, #5280cc);
+  border-radius: var(--h3c-control-radius, 6px);
+  background: var(--h3b-accent, #294f8f);
+  color: #ffffff;
+  font: 600 12px/1.25 system-ui, sans-serif;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.15s, border-color 0.15s;
+}
+.h3c-socket-reveal-btn:hover:not(:disabled) {
+  background: var(--h3b-accent-hover, #335ea6);
+  border-color: var(--h3b-accent-hover-line, #6b97e0);
+}
+.h3c-socket-reveal-btn:focus-visible {
+  outline: var(--h3c-focus-width, 2px) solid var(--h3c-focus-color, #8fbcff);
+  outline-offset: var(--h3c-focus-offset, 2px);
+}
+.h3c-socket-callout.is-stacked .h3c-socket-reveal-btn {
+  width: 100%;
+  justify-content: center;
+}
+.h3c-socket-show-all-btn {
+  background: transparent !important;
+  border: 0 !important;
+  padding: 2px 4px !important;
+  min-height: 24px !important;
+  color: var(--h3c-text-muted, #9ca5b5) !important;
+  font-size: 11px !important;
+  font-weight: 500 !important;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+  align-self: center;
+}
+.h3c-socket-show-all-btn:hover:not(:disabled) {
+  color: var(--h3c-focus-color, #8fbcff) !important;
+  background: transparent !important;
+}
+.h3c-socket-show-all-btn:focus-visible {
+  outline: var(--h3c-focus-width, 2px) solid var(--h3c-focus-color, #8fbcff);
+  outline-offset: var(--h3c-focus-offset, 2px);
+  border-radius: 3px;
+}
 .h3c-dialog[open] {
   position: fixed;
   inset: 0;
