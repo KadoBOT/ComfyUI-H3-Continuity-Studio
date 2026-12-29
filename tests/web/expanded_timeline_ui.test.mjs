@@ -2901,6 +2901,92 @@ test('Bridge Composer preview video syncs transport on play/pause/ended and clea
   }
 });
 
+test('Bridge Composer playing preview prevents dual playback on L shuttle and card play buttons with _bridgeNodes intact', () => {
+  setupStudioDom();
+  const studio = new Studio();
+  document.body.append(studio.root);
+  const host = makeRichStudioHost();
+  const editor = host.editor;
+  editor.statusOf = (box) => ({ video: { file: { filename: `${box.id}.mp4`, type: 'output' } } });
+  editor.bridgeStatusOf = (before) => (before === 'c3'
+    ? { video: { file: { filename: 'bridge_c3.mp4', type: 'output' } } }
+    : null);
+  studio.host = host;
+  studio.borrow();
+  studio.setTimelineExpanded(true);
+
+  const et = editor.expandedTimeline;
+  const wireMockCompVid = (vid) => {
+    vid.paused = true;
+    vid.ended = false;
+    vid.pauseCalls = 0;
+    vid.play = () => { vid.paused = false; vid.ended = false; return Promise.resolve(); };
+    vid.pause = () => { vid.pauseCalls += 1; vid.paused = true; };
+    return vid;
+  };
+
+  try {
+    studio.setPlaybackRate(1.25);
+    const brSpan = et._spans?.bridgeSpans?.c3;
+    const brEntry = et._bridgeNodes.get('c3');
+    const clipSpan = et._spans?.boxSpans?.c1;
+    const clipEntry = et._videoNodes.get('c1');
+    assert.ok(brSpan && brEntry, 'bridge c3 span and node exist');
+    assert.ok(clipSpan && clipEntry, 'clip c1 span and node exist');
+
+    // Keep 'c3' in et._bridgeNodes (the normal rendered state)
+    et.openBridgeComposer('c3', brSpan.boxIndex, brEntry.card);
+    assert.equal(et._bridgeNodes.has('c3'), true, 'bridge c3 remains in _bridgeNodes');
+    assert.equal(et._selectedBridgeBefore, 'c3');
+
+    const compVid = wireMockCompVid(et._composerEl?.querySelector?.('[data-bridge-preview-video="c3"]'));
+    assert.ok(compVid, 'composer bridge preview video exists');
+
+    // 1. Native play on compVid followed by L presses reuses compVid and never starts _playBridge concurrently
+    compVid.play();
+    compVid.dispatchEvent({ type: 'play', target: compVid });
+    studio.shuttle(1);
+    assert.equal(et._inlineVideoEl, null, 'first L press does not create obscured bridge card _inlineVideoEl');
+    assert.equal(compVid.paused, false, 'compVid remains playing');
+    assert.equal(studio.shuttleSpeed, 1);
+    assert.equal(compVid.playbackRate, 1);
+
+    studio.shuttle(1);
+    assert.equal(et._inlineVideoEl, null, 'second L press still does not create _inlineVideoEl');
+    assert.equal(compVid.paused, false);
+    assert.equal(studio.shuttleSpeed, 2);
+    assert.equal(compVid.playbackRate, 2);
+    assert.equal(studio.transport.fwdSpeedEl.textContent, '2×');
+
+    // 2. Clicking a clip card play button while compVid is playing at 2x pauses compVid and clears shuttle badge
+    const pausesBeforeClip = compVid.pauseCalls;
+    et._playClip(clipSpan, clipEntry.card, clipEntry.thumb);
+    assert.equal(compVid.pauseCalls, pausesBeforeClip + 1, '_playClip pauses playing compVid');
+    assert.equal(compVid.paused, true, 'compVid is paused when clip card plays');
+    assert.ok(et._inlineVideoEl, 'clip card inline video is playing');
+    assert.equal(et._inlineVideoEl.playbackRate, 1.25, 'clip card plays at base playback rate');
+    assert.equal(studio.shuttleSpeed, 0, 'stale 2x shuttle state cleared when switching to clip card');
+    assert.equal(studio.transport.fwdSpeedEl.hidden, true);
+
+    // 3. Starting compVid natively while clip card _inlineVideoEl is playing stops _inlineVideoEl
+    compVid.play();
+    compVid.dispatchEvent({ type: 'play', target: compVid });
+    assert.equal(et._inlineVideoEl, null, 'native play on compVid stops active card _inlineVideoEl');
+    assert.equal(compVid.paused, false);
+
+    // 4. Clicking bridge card play button while compVid is playing pauses compVid so only bridge card plays
+    const pausesBeforeBridge = compVid.pauseCalls;
+    et._playBridge(brSpan, brEntry.card, brEntry.thumb);
+    assert.equal(compVid.pauseCalls, pausesBeforeBridge + 1, '_playBridge pauses playing compVid');
+    assert.equal(compVid.paused, true, 'compVid is paused when bridge card plays');
+    assert.ok(et._inlineVideoEl, 'bridge card inline video is playing');
+    assert.equal(et._playingKey, brSpan.id || 'bridge:c3');
+  } finally {
+    studio.shuttle(0);
+    editor.destroy();
+  }
+});
+
 
 
 

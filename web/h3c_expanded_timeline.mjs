@@ -8847,7 +8847,10 @@ export class ExpandedTimeline {
       vid.src = videoUrl;
       vid.dataset.bridgePreviewVideo = before;
       const syncCompTransport = () => this.editor?.onPlayheadChange?.(this._playheadFrame);
-      vid.addEventListener('play', syncCompTransport);
+      vid.addEventListener('play', () => {
+        this._stopInlineVideo();
+        syncCompTransport();
+      });
       vid.addEventListener('pause', syncCompTransport);
       vid.addEventListener('ended', syncCompTransport);
       body.append(vid);
@@ -10312,6 +10315,8 @@ export class ExpandedTimeline {
 
   startInlinePlayback() {
     if ((this._playingBoxId || this._playingKey) && this._inlineVideoEl) return this._inlineVideoEl;
+    const openCompVid = this._composerPreviewVideo();
+    if (openCompVid && openCompVid.paused === false && !openCompVid.ended) return openCompVid;
     if (!this._spans) return null;
     if (this._selectedBridgeBefore) {
       const before = this._selectedBridgeBefore;
@@ -10331,8 +10336,6 @@ export class ExpandedTimeline {
         return compVid;
       }
     }
-    const openCompVid = this._composerPreviewVideo();
-    if (openCompVid && openCompVid.paused === false) return openCompVid;
     const idx = this._activeClipIndex();
     if (idx != null) {
       const box = this.editor?.state?.boxes?.[idx];
@@ -10377,6 +10380,7 @@ export class ExpandedTimeline {
       return;
     }
     this._stopInlineVideo();
+    if (this._pauseComposerPreviewVideo()) editor.onPlayheadChange?.(this._playheadFrame);
 
     if (videoFile && thumb && typeof editor.host?.viewUrl === 'function') {
       const vid = el('video');
@@ -10436,6 +10440,7 @@ export class ExpandedTimeline {
       return;
     }
     this._stopInlineVideo();
+    if (this._pauseComposerPreviewVideo()) editor.onPlayheadChange?.(this._playheadFrame);
 
     if (videoFile && thumb && typeof editor.host?.viewUrl === 'function') {
       const renderedTotal = model.renderedFrames(editor.state, spanItem.index);
