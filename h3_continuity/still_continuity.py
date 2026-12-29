@@ -71,12 +71,69 @@ def _file_stamp(path):
     return [stat.st_mtime_ns, stat.st_size]
 
 
+def _box_source_take(parsed, index):
+    source_takes = getattr(parsed, "source_take", None) or ()
+    if 0 <= index < len(source_takes):
+        value = source_takes[index]
+        if isinstance(value, str) and value:
+            return value
+    return None
+
+
+def _trim_window(parsed, index, played):
+    """Return `(trim_in, trim_end)` clamped to `[0, played]` with at least one visible frame."""
+    played = max(1, int(played))
+    ti_list = getattr(parsed, "trim_in", None) or ()
+    to_list = getattr(parsed, "trim_out", None) or ()
+    raw_in = int(ti_list[index] or 0) if 0 <= index < len(ti_list) else 0
+    raw_out = to_list[index] if 0 <= index < len(to_list) else None
+    trim_in = min(max(0, raw_in), played - 1)
+    if raw_out is None:
+        trim_end = played
+    else:
+        trim_end = min(played, max(trim_in + 1, int(raw_out)))
+    return trim_in, trim_end
+
+
+def _get_saved_takes(folder, saved_takes_cache):
+    """Return cached or caller-provided `saved_takes`, scanning `takes/` at most once per resolve()."""
+    if saved_takes_cache is not None and saved_takes_cache["takes"] is not None:
+        return saved_takes_cache["takes"]
+    if not folder:
+        return []
+    from . import takes
+    loaded = takes.saved_takes(folder)
+    if saved_takes_cache is not None:
+        saved_takes_cache["takes"] = loaded
+    return loaded
+
+
+def _find_take_by_created(folder, manifest, created_id, saved_takes_cache=None):
+    """Locate an immutable take by `created` across active manifest sections first, then archived `takes/`."""
+    if not created_id:
+        return None
+    if isinstance(manifest, dict):
+        for section in ("segments", "patches", "layers"):
+            for entry in manifest.get(section) or ():
+                if isinstance(entry, dict) and entry.get("created") == created_id:
+                    return folder, entry
+    for saved in _get_saved_takes(folder, saved_takes_cache):
+        if not isinstance(saved, dict):
+            continue
+        entry = saved.get("entry")
+        if isinstance(entry, dict) and entry.get("created") == created_id:
+            rel = saved.get("folder")
+            entry_dir = os.path.join(folder, rel) if (folder and isinstance(rel, str) and rel) else folder
+            return entry_dir, entry
+    return None
+
+
 def _manifest_entries(parsed, manifest, folder):
     """Map box_id -> newest placed segment entry, and layer_id -> layer entry, without mutating `manifest`."""
     if manifest is None and folder:
         manifest = store.load_manifest(folder)
     if not isinstance(manifest, dict):
-        return {}, {}, ""
+        return {}, {}, "", None
     seq_name = os.path.basename(folder) if folder else str(manifest.get("name") or "")
     ids = {box.id for box in parsed.boxes}
     by_box = {}
@@ -101,7 +158,7 @@ def _manifest_entries(parsed, manifest, folder):
         for entry in (manifest.get("layers", []) or ())
         if isinstance(entry, dict) and entry.get("layer")
     }
-    return by_box, by_layer, seq_name
+    return by_box, by_layer, seq_name, manifest
 
 
 def _scene_start_index(parsed, index):
@@ -237,12 +294,48 @@ def _same_scene_fallback_guide(parsed, index, context_frames, folder):
     return None
 
 
-def _resolve_video_entry(parsed, source_idx, frame, closing, by_box, by_layer, folder, seq_name, label, scope):
+def _resolve_actual_frame(parsed, source_idx, entry, frame, closing, label):
+    """Return `(played, actual_frame, effective_closing)` clamped to the visible trim window, or `None` if suppressed."""
+    played = (
+        store.played_frames(entry)
+        if (isinstance(entry, dict) and ("frames" in entry or "played" in entry))
+        else _box_played(parsed, source_idx)
+    )
+    played = max(1, int(played))
+    trim_in, trim_end = _trim_window(parsed, source_idx, played)
+    visible_len = max(1, trim_end - trim_in)
+    last_visible = max(trim_in, trim_end - 1)
+    if closing:
+        actual_frame = last_visible
+    elif label == MID_ACTION_LABEL:
+        if visible_len < MID_ACTION_MIN_FRAMES:
+            return None
+        actual_frame = trim_in + max(1, int(visible_len * MID_ACTION_RATIO))
+        if actual_frame >= last_visible:
+            return None
+    else:
+        actual_frame = min(max(trim_in, int(frame)), last_visible)
+    effective_closing = (actual_frame == played - 1) and (bool(closing) or played > 1)
+    return played, actual_frame, effective_closing
+
+
+def _resolve_video_entry(
+    parsed,
+    source_idx,
+    frame,
+    closing,
+    by_box,
+    by_layer,
+    folder,
+    seq_name,
+    label,
+    scope,
+    *,
+    manifest=None,
+    saved_takes_cache=None,
+):
     """Resolve one video-memory moment to a ready source dict or a missing record."""
     src_box = parsed.boxes[source_idx]
-    video_id = layers.closing(parsed, source_idx) if closing else layers.on_screen(parsed, source_idx, frame)
-    is_layer = video_id != src_box.id
-    entry = by_layer.get(video_id) if is_layer else by_box.get(src_box.id)
     missing_item = {
         "box": source_idx,
         "box_id": src_box.id,
@@ -250,18 +343,37 @@ def _resolve_video_entry(parsed, source_idx, frame, closing, by_box, by_layer, f
         "label": label,
         "reason": "not_rendered",
     }
-    if entry is None:
-        return None, missing_item
-
-    played = store.played_frames(entry) if ("frames" in entry or "played" in entry) else _box_played(parsed, source_idx)
-    played = max(1, int(played))
-    if closing:
-        actual_frame = max(0, played - 1)
-    elif label == MID_ACTION_LABEL and played >= MID_ACTION_MIN_FRAMES:
-        actual_frame = min(max(1, int(played * MID_ACTION_RATIO)), max(0, played - 1))
+    entry_dir = folder
+    pinned_source = _box_source_take(parsed, source_idx)
+    if pinned_source is not None:
+        resolved = _find_take_by_created(folder, manifest, pinned_source, saved_takes_cache)
+        if resolved is not None:
+            entry_dir, base_entry = resolved
+        else:
+            base_entry = None
     else:
-        actual_frame = min(max(0, int(frame)), played - 1)
-    effective_closing = bool(closing) or (actual_frame == played - 1 and played > 1)
+        base_entry = by_box.get(src_box.id)
+
+    frame_info = _resolve_actual_frame(parsed, source_idx, base_entry, frame, closing, label)
+    if frame_info is None:
+        return None, None
+    played, actual_frame, effective_closing = frame_info
+
+    video_id = layers.on_screen(parsed, source_idx, actual_frame)
+    is_layer = video_id != src_box.id
+    if is_layer:
+        entry = by_layer.get(video_id)
+        entry_dir = folder
+        if entry is None:
+            return None, missing_item
+        layer_frame_info = _resolve_actual_frame(parsed, source_idx, entry, frame, closing, label)
+        if layer_frame_info is None:
+            return None, None
+        played, actual_frame, effective_closing = layer_frame_info
+    else:
+        entry = base_entry
+        if entry is None:
+            return None, missing_item
 
     stem = entry.get("stem") or ""
     video_info = entry.get("video") if isinstance(entry.get("video"), dict) else None
@@ -272,14 +384,14 @@ def _resolve_video_entry(parsed, source_idx, frame, closing, by_box, by_layer, f
     video_path = None
     has_last_png = False
     has_video = False
-    if folder:
+    if entry_dir:
         if stem:
-            candidate_png = os.path.join(folder, stem + "_last.png")
+            candidate_png = os.path.join(entry_dir, stem + "_last.png")
             if os.path.isfile(candidate_png):
                 last_png = candidate_png
                 has_last_png = True
         if isinstance(video_name, str) and video_name and os.path.basename(video_name) == video_name:
-            candidate_mp4 = os.path.join(folder, video_name)
+            candidate_mp4 = os.path.join(entry_dir, video_name)
             if os.path.isfile(candidate_mp4):
                 video_path = candidate_mp4
                 has_video = True
@@ -292,9 +404,9 @@ def _resolve_video_entry(parsed, source_idx, frame, closing, by_box, by_layer, f
 
     latent_stamp = None
     pixel_stamp = None
-    if folder:
-        if store.has_segment_latents(folder, entry):
-            latent_stamp = store.latent_stamp(folder, entry)
+    if entry_dir:
+        if store.has_segment_latents(entry_dir, entry):
+            latent_stamp = store.latent_stamp(entry_dir, entry)
         if has_video:
             pixel_stamp = _file_stamp(video_path)
         elif effective_closing and has_last_png:
@@ -342,14 +454,16 @@ def _raw_memory_candidates(parsed, index, fresh, new_scene, prev_idx):
         if src_idx is None:
             return
         played = _box_played(parsed, src_idx)
-        actual_frame = max(0, played - 1) if closing else min(max(0, int(frame)), played - 1)
+        trim_in, trim_end = _trim_window(parsed, src_idx, played)
+        last = max(trim_in, trim_end - 1)
+        actual_frame = last if closing else min(max(trim_in, int(frame)), last)
         for existing in candidates:
             if existing[0] != src_idx:
                 continue
             # Deduplicate identical frames, and avoid redundant near-end tail when closing frame is already included.
             if existing[1] == actual_frame and existing[2] == closing:
                 return
-            if existing[2] and not closing and actual_frame >= max(0, played - 5):
+            if existing[2] and not closing and actual_frame >= max(trim_in, trim_end - 5):
                 return
         candidates.append((src_idx, actual_frame, bool(closing), label, scope))
 
@@ -357,9 +471,11 @@ def _raw_memory_candidates(parsed, index, fresh, new_scene, prev_idx):
         if src_idx is None:
             return
         played = _box_played(parsed, src_idx)
-        last = max(0, played - 1)
-        if played >= MID_ACTION_MIN_FRAMES:
-            mid = max(1, int(played * MID_ACTION_RATIO))
+        trim_in, trim_end = _trim_window(parsed, src_idx, played)
+        visible_len = max(1, trim_end - trim_in)
+        last = max(trim_in, trim_end - 1)
+        if visible_len >= MID_ACTION_MIN_FRAMES:
+            mid = trim_in + max(1, int(visible_len * MID_ACTION_RATIO))
             if mid < last:
                 add(src_idx, mid, False, MID_ACTION_LABEL, scope)
         add(src_idx, last, True, closing_label, scope)
@@ -379,8 +495,10 @@ def _raw_memory_candidates(parsed, index, fresh, new_scene, prev_idx):
                 src_idx = next((i for i, b in enumerate(parsed.boxes) if b.id == item.get("box")), None)
                 if src_idx is not None:
                     played = _box_played(parsed, src_idx)
-                    frame = int(item["frame"])
-                    add(src_idx, frame, frame >= played - 1, item.get("label") or "visual continuity", "full")
+                    trim_in, trim_end = _trim_window(parsed, src_idx, played)
+                    last = max(trim_in, trim_end - 1)
+                    frame = min(max(trim_in, int(item["frame"])), last)
+                    add(src_idx, frame, frame >= last, item.get("label") or "visual continuity", "full")
         elif box.memory == "cast":
             for src_idx, frame, label in cast_memory.windows(parsed, index):
                 add(src_idx, frame, False, label, "full")
@@ -414,20 +532,25 @@ def _raw_memory_candidates(parsed, index, fresh, new_scene, prev_idx):
         scope = "subject_only" if new_scene else "full"
         if not new_scene and prev_idx is not None:
             prev_played = _box_played(parsed, prev_idx)
+            prev_trim_in, prev_trim_end = _trim_window(parsed, prev_idx, prev_played)
+            prev_last = max(prev_trim_in, prev_trim_end - 1)
             has_near_end = any(
-                item.get("box") == parsed.boxes[prev_idx].id and int(item.get("frame", -1)) >= max(0, prev_played - 5)
+                item.get("box") == parsed.boxes[prev_idx].id
+                and min(max(prev_trim_in, int(item.get("frame", -1))), prev_last) >= max(prev_trim_in, prev_trim_end - 5)
                 for item in box.memories
             )
             if not box.memories:
                 add_predecessor_pair(prev_idx, "moment before this cut", "full")
             elif not has_near_end:
-                add(prev_idx, prev_played - 1, True, "moment before this cut", "full")
+                add(prev_idx, prev_last, True, "moment before this cut", "full")
         for item in box.memories:
             src_idx = next((i for i, b in enumerate(parsed.boxes) if b.id == item.get("box")), None)
             if src_idx is not None:
                 played = _box_played(parsed, src_idx)
-                frame = int(item["frame"])
-                add(src_idx, frame, frame >= played - 1, item.get("label") or "visual continuity", scope)
+                trim_in, trim_end = _trim_window(parsed, src_idx, played)
+                last = max(trim_in, trim_end - 1)
+                frame = min(max(trim_in, int(item["frame"])), last)
+                add(src_idx, frame, frame >= last, item.get("label") or "visual continuity", scope)
         return candidates
 
     if box.memory == "cast":
@@ -446,7 +569,19 @@ def _raw_memory_candidates(parsed, index, fresh, new_scene, prev_idx):
     return []
 
 
-def _resolve_explicit_pin(parsed, pin, by_box, by_layer, folder, seq_name, new_scene, *, saved_takes=None):
+def _resolve_explicit_pin(
+    parsed,
+    pin,
+    by_box,
+    by_layer,
+    folder,
+    seq_name,
+    new_scene,
+    *,
+    manifest=None,
+    saved_takes=None,
+    saved_takes_cache=None,
+):
     if not isinstance(pin, dict):
         return None
     box_id = pin.get("box")
@@ -458,25 +593,36 @@ def _resolve_explicit_pin(parsed, pin, by_box, by_layer, folder, seq_name, new_s
         moment = 0
     closing = bool(pin.get("closing"))
     video_id = pin.get("video_id")
+    pinned_source = _box_source_take(parsed, src_idx)
+    allow_pinned_take = bool(pinned_source) and pin.get("created") == pinned_source
     entry = None
     entry_dir = folder
+    candidates = []
+    if video_id and video_id in by_layer:
+        candidates.append((folder, by_layer[video_id]))
+    if box_id in by_box:
+        candidates.append((folder, by_box[box_id]))
+    if isinstance(manifest, dict):
+        for section in ("segments", "patches", "layers"):
+            for item in manifest.get(section) or ():
+                if isinstance(item, dict):
+                    candidates.append((folder, item))
     if folder:
         # Match against current manifest or archived takes
-        candidates = []
-        if video_id and video_id in by_layer:
-            candidates.append((folder, by_layer[video_id]))
-        if box_id in by_box:
-            candidates.append((folder, by_box[box_id]))
-        if saved_takes is None:
-            from . import takes
-            saved_takes = takes.saved_takes(folder)
-        for saved in saved_takes:
+        if saved_takes_cache is not None:
+            resolved_saved = _get_saved_takes(folder, saved_takes_cache)
+        elif saved_takes is not None:
+            resolved_saved = saved_takes
+        else:
+            resolved_saved = _get_saved_takes(folder, None)
+        for saved in resolved_saved:
             if saved.get("entry"):
                 candidates.append((os.path.join(folder, saved["folder"]), saved["entry"]))
+    if folder or isinstance(manifest, dict):
         for directory, item in candidates:
             item_box = (item.get("timeline") or {}).get("box") or item.get("box")
             if (
-                item_box == box_id
+                (allow_pinned_take or item_box == box_id)
                 and item.get("created") == pin.get("created")
                 and (item.get("timeline") or {}).get("layout") == pin.get("layout")
                 and _take_hash(item) == pin.get("take")
@@ -491,7 +637,7 @@ def _resolve_explicit_pin(parsed, pin, by_box, by_layer, folder, seq_name, new_s
     played = store.played_frames(entry) if ("frames" in entry or "played" in entry) else _box_played(parsed, src_idx)
     played = max(1, int(played))
     actual_frame = min(moment, played - 1)
-    effective_closing = closing or (actual_frame == played - 1 and played > 1)
+    effective_closing = (actual_frame == played - 1) and (closing or played > 1)
     stem = entry.get("stem") or ""
     video_info = entry.get("video") if isinstance(entry.get("video"), dict) else None
     video_name = video_info.get("file") if video_info else None
@@ -610,10 +756,19 @@ def resolve(
 
     fresh = rules.is_fresh(parsed, index)
     prev_idx = rules.previous_index(parsed, index, adjacent=not fresh)
-    by_box, by_layer, seq_name = _manifest_entries(parsed, manifest, folder)
+    by_box, by_layer, seq_name, loaded_manifest = _manifest_entries(parsed, manifest, folder)
+    saved_takes_cache = {"takes": saved_takes}
 
     explicit = _resolve_explicit_pin(
-        parsed, explicit_source, by_box, by_layer, folder, seq_name, new_scene, saved_takes=saved_takes
+        parsed,
+        explicit_source,
+        by_box,
+        by_layer,
+        folder,
+        seq_name,
+        new_scene,
+        manifest=loaded_manifest,
+        saved_takes_cache=saved_takes_cache,
     )
 
     if fresh and box.memory == "off" and explicit is None:
@@ -649,7 +804,18 @@ def resolve(
 
     for src_idx, frame, closing, label, scope in raw_specs:
         ready, missed = _resolve_video_entry(
-            parsed, src_idx, frame, closing, by_box, by_layer, folder, seq_name, label, scope
+            parsed,
+            src_idx,
+            frame,
+            closing,
+            by_box,
+            by_layer,
+            folder,
+            seq_name,
+            label,
+            scope,
+            manifest=loaded_manifest,
+            saved_takes_cache=saved_takes_cache,
         )
         if ready is not None:
             if not any(
