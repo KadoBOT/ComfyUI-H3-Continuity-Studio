@@ -27,6 +27,20 @@ function setupDom() {
   if (!('validity' in proto)) Object.defineProperty(proto, 'validity', { get: () => ({ valid: true }) });
   proto.focus = function focus() { document.activeElement = this; };
   proto.blur = function blur() { if (document.activeElement === this) document.activeElement = null; };
+  proto.close ??= function close() { this.open = false; };
+  proto.showModal ??= function showModal() { this.open = true; };
+  proto.insertBefore ??= function insertBefore(node, ref) {
+    if (!node) return node;
+    if (node.parentNode) node.remove();
+    const idx = ref ? this.children.indexOf(ref) : -1;
+    if (idx < 0) {
+      this.append(node);
+    } else {
+      node.parentNode = this;
+      this.children.splice(idx, 0, node);
+    }
+    return node;
+  };
   proto.matches ??= function matches(selector) {
     const tag = this.tagName?.toLowerCase() ?? '';
     return selector.split(',').some((raw) => {
@@ -147,6 +161,7 @@ function makeStarterHost({
     },
     hasVideo: () => true,
     queue: async () => {},
+    history: { endGroup() {}, flush() {}, capture() {}, undo() {}, redo() {}, list: () => [], index: -1 },
     savedBar: document.createElement('span'),
     // Mutators for live refresh tests
     setConnected(next) { conn = next; },
@@ -350,3 +365,181 @@ test('StillPromptPreparation and StillBatchControl stay visible during active jo
   assert.equal(prep.root.hidden, false);
   assert.equal(batchCtrl.root.hidden, false);
 });
+
+test('Item 1: External HTTP AI is probed on Studio.open() and promotes Story tab and storyQuickButton', async () => {
+  setupDom();
+  const { host } = makeStarterHost();
+  let aiHttpReady = false;
+  let checked = false;
+  let refreshCalls = 0;
+  host.aiSettingsChecked = () => checked;
+  host.hasTextAi = () => Boolean(host.hasTextGenerator() || aiHttpReady);
+  host.setAiHttpReady = (ready) => {
+    checked = true;
+    aiHttpReady = Boolean(ready);
+    studio.renderNavigation();
+  };
+  host.refreshTextAiStatus = async () => {
+    refreshCalls += 1;
+    host.setAiHttpReady(true);
+    return true;
+  };
+
+  const studio = new Studio();
+  studio.open(host);
+  assert.equal(refreshCalls, 1, 'Studio.open() must probe refreshTextAiStatus when not yet checked');
+  await Promise.resolve();
+  assert.equal(studio.pageButtons.story.hidden, false, 'Story tab promotes when External HTTP AI is ready');
+  assert.equal(studio.storyQuickButton.hidden, false, 'storyQuickButton promotes when External HTTP AI is ready');
+  assert.equal(studio.toolsMenuItems.story.hidden, true);
+  assert.match(studio.toolsMenuItems.story.textContent, /Connect socket or AI API/);
+});
+
+test('Item 3: openStillTarget and explicit setTab(still) keep Still shots open on unwired host until leaving tab or switching host', () => {
+  setupDom();
+  const { host, editor } = makeStarterHost({ stillImage: false });
+  const studio = new Studio();
+  studio.open(host);
+
+  assert.equal(editor.tabButtons.still.hidden, true);
+  assert.equal(editor.activeTab, 'prompt');
+
+  // Explicit openStillTarget keeps Still shots tab visible and active across renderPanel/refresh
+  editor.openStillTarget('b1', { kind: 'first' });
+  assert.equal(editor.activeTab, 'still');
+  assert.equal(editor.tabButtons.still.hidden, false);
+  studio.refresh();
+  assert.equal(editor.activeTab, 'still', 'Studio.refresh() must not bounce back to Clip');
+  assert.equal(editor.tabButtons.still.hidden, false);
+
+  // Switching back to Clip clears opt-in and re-hides unwired Still shots
+  editor.setTab('prompt');
+  assert.equal(editor.activeTab, 'prompt');
+  assert.equal(editor.tabButtons.still.hidden, true);
+
+  // Explicit setTab('still') also opts in, and switching host resets opt-in
+  editor.setTab('still');
+  assert.equal(editor.activeTab, 'still');
+  assert.equal(editor.tabButtons.still.hidden, false);
+  const { host: host2, editor: editor2 } = makeStarterHost({ stillImage: false });
+  studio.open(host2);
+  assert.equal(editor2.tabButtons.still.hidden, true);
+});
+
+test('Item 4: saved-data detectors match real Studio schema shapes and multi-shot stills toggle stays in sync', () => {
+  const emptyBoxes = [{ id: 'b1', frames: 56, cut: true, prompt: 'Opening.' }];
+  const unwiredHost = {
+    connected: () => ({ images: [], audios: [], videos: [], video_audios: [] }),
+    story: () => null,
+    hasTextGenerator: () => false,
+    hasStillImageInput: () => false,
+    stillBatch: () => null,
+    stillPromptJob: () => null,
+  };
+
+  // bible.style as { look } object promotes Cast
+  const withStyleObj = computeStudioCapabilities(unwiredHost, {
+    version: 1,
+    boxes: emptyBoxes,
+    bible: { style: { look: '35mm Kodak Portra grain' } },
+  });
+  assert.equal(withStyleObj.showCastTab, true);
+
+  // still_prompt_preparation.instructions promotes Stills
+  const withInstructions = computeStudioCapabilities(unwiredHost, {
+    version: 1,
+    boxes: emptyBoxes,
+    still_prompt_preparation: { version: 1, instructions: 'Keep framing tight.', prompts: [] },
+  });
+  assert.equal(withInstructions.showStillsControls, true);
+  assert.equal(withInstructions.showStillShotsTab, true);
+
+  // Non-default parseStoryMeta fields promote Story, while defaults do not
+  const withDefaultMeta = computeStudioCapabilities(unwiredHost, {
+    version: 1,
+    boxes: emptyBoxes,
+    story: {
+      title: '', premise: '', rules: '', format: '', template: '',
+      continuity_notes: '', total_seconds: 0, pacing: 'auto',
+      clip_count: 0, dialogue_mode: 'auto', dialogue_language: '',
+      audio_mood: '', prompt_detail: 'standard',
+    },
+  });
+  assert.equal(withDefaultMeta.showStoryTab, false);
+
+  for (const patch of [
+    { format: 'short film' },
+    { dialogue_language: 'Japanese' },
+    { audio_mood: 'tense' },
+    { total_seconds: 24 },
+    { clip_count: 4 },
+    { pacing: 'fast' },
+    { dialogue_mode: 'spoken' },
+    { prompt_detail: 'rich' },
+  ]) {
+    const caps = computeStudioCapabilities(unwiredHost, { version: 1, boxes: emptyBoxes, story: patch });
+    assert.equal(caps.showStoryTab, true, `Expected story field ${JSON.stringify(patch)} to promote Story`);
+  }
+
+  // Multi-shot clip keeps stillsToggleButton visible across Studio.refresh()
+  setupDom();
+  const multiShotState = {
+    version: 1,
+    prompt: '',
+    boxes: [{
+      id: 'b1',
+      frames: 72,
+      cut: true,
+      prompt: 'detailed_description:\n[Shot 1] Wide shot.\n[Shot 2] At 00:01.500, Close-up on hands.',
+    }],
+  };
+  const { host, editor } = makeStarterHost({ state: multiShotState, stillImage: false });
+  const studio = new Studio();
+  studio.open(host);
+  editor.renderStills();
+  assert.equal(editor.stillsEl.hidden, false, 'Multi-shot clip opens stills strip');
+  assert.equal(editor.stillsToggleButton.hidden, false, 'Multi-shot clip shows stills toggle');
+  studio.refresh();
+  assert.equal(editor.stillsToggleButton.hidden, false, 'Studio.refresh() keeps stills toggle visible when stills strip is shown');
+});
+
+test('Item 5: + Tools popover supports ArrowDown/ArrowUp, active cue, focus restoration, and focus transfer when hiding', () => {
+  setupDom();
+  const { host } = makeStarterHost();
+  const studio = new Studio();
+  studio.open(host);
+
+  // ArrowDown on + Tools button opens menu and focuses first item; ArrowUp focuses last item
+  studio.toolsMenuButton.focus();
+  studio.toolsMenuButton.dispatchEvent({ type: 'keydown', key: 'ArrowDown', preventDefault() {}, stopPropagation() {} });
+  assert.equal(studio.toolsMenu.hidden, false);
+  assert.equal(document.activeElement, studio.toolsMenuItems.story);
+
+  studio.closeToolsMenu({ restoreFocus: true });
+  assert.equal(document.activeElement, studio.toolsMenuButton);
+
+  studio.toolsMenuButton.dispatchEvent({ type: 'keydown', key: 'ArrowUp', preventDefault() {}, stopPropagation() {} });
+  assert.equal(studio.toolsMenu.hidden, false);
+  assert.equal(document.activeElement, studio.toolsMenuItems.assets);
+
+  // Clicking unpromoted Story shows active cue on + Tools button and restores focus to + Tools on backToViewer()
+  studio.toolsMenuItems.story.click();
+  assert.equal(studio.focusPage, 'story');
+  assert.equal(studio.toolsMenuButton.classList.contains('is-active'), true);
+  assert.equal(studio.toolsMenuButton.getAttribute('aria-current'), 'page');
+  assert.equal(studio.toolsMenuButton.textContent, '+ Tools · Story');
+
+  studio.backToViewer();
+  assert.equal(document.activeElement, studio.toolsMenuButton, 'backToViewer() restores focus to + Tools trigger');
+  assert.equal(studio.toolsMenuButton.classList.contains('is-active'), false);
+  assert.equal(studio.toolsMenuButton.textContent, '+ Tools');
+
+  // If all optional tools promote while + Tools button has focus, focus transfers to a visible tab
+  studio.toolsMenuButton.focus();
+  host.setTextGenerator(true);
+  host.setStillImage(true);
+  studio.refresh();
+  assert.equal(studio.toolsMenuWrap.hidden, true);
+  assert.equal(document.activeElement, studio.pageButtons.viewer, 'Focus transfers to visible Viewer tab when + Tools hides');
+});
+

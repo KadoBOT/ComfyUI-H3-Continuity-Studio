@@ -362,12 +362,23 @@ export function hasStoryData(state) {
   if (!state || typeof state !== 'object') return false;
   const story = state.story;
   if (story && typeof story === 'object') {
+    const pacing = typeof story.pacing === 'string' ? story.pacing.trim().toLowerCase() : '';
+    const dialogueMode = typeof story.dialogue_mode === 'string' ? story.dialogue_mode.trim().toLowerCase() : '';
+    const promptDetail = typeof story.prompt_detail === 'string' ? story.prompt_detail.trim().toLowerCase() : '';
     if (
       hasNonEmptyString(story.title)
       || hasNonEmptyString(story.premise)
       || hasNonEmptyString(story.rules)
+      || hasNonEmptyString(story.format)
       || hasNonEmptyString(story.template)
       || hasNonEmptyString(story.continuity_notes)
+      || hasNonEmptyString(story.dialogue_language)
+      || hasNonEmptyString(story.audio_mood)
+      || Number(story.total_seconds) > 0
+      || Number(story.clip_count) > 0
+      || (pacing && pacing !== 'auto')
+      || (dialogueMode && dialogueMode !== 'auto')
+      || (promptDetail && promptDetail !== 'standard')
       || hasNonEmptyArray(story.idea_images)
       || hasNonEmptyArray(story.checkpoints)
       || hasNonEmptyArray(story.outline)
@@ -385,6 +396,7 @@ export function hasCastData(state) {
   if (bible && typeof bible === 'object') {
     if (
       hasNonEmptyArray(bible.entities)
+      || hasNonEmptyString(bible.style?.look)
       || hasNonEmptyString(bible.style)
       || hasNonEmptyString(bible.visual_style)
       || hasNonEmptyString(bible.setting)
@@ -404,12 +416,14 @@ export function hasCastData(state) {
 
 export function hasStillImageCapability(host) {
   if (!host || typeof host !== 'object') return false;
-  return Boolean(host.hasStillImageInput?.());
+  if (typeof host.hasStillImageInput !== 'function') return false;
+  return Boolean(host.hasStillImageInput());
 }
 
 export function hasStillData(state) {
   if (!state || typeof state !== 'object') return false;
   if (hasNonEmptyArray(state.still_prompt_preparation?.prompts)) return true;
+  if (hasNonEmptyString(state.still_prompt_preparation?.instructions)) return true;
   if (hasNonEmptyArray(state.still_requests)) return true;
   return Array.isArray(state.boxes) && state.boxes.some((box) => Boolean(
     hasNonEmptyArray(box?.previews)

@@ -967,6 +967,50 @@ def main():
             page.screenshot(path=str(screenshot_dir / '06-still-batch-dialog.png'), animations='disabled')
         page.evaluate("() => document.querySelectorAll('[data-h3c-audit-probe]').forEach(n => { n.close?.(); n.remove(); })")
 
+        # 9b. View: Starter + Tools button and menu badge border/text contrast (>= 3.0:1 border, >= 4.5:1 text)
+        page.evaluate('''() => {
+          const prevStill = window.editor.host.hasStillImageInput;
+          const prevStory = window.editor.state.story;
+          const prevBible = window.editor.state.bible;
+          const prevBeats = window.editor.state.boxes.map((b) => b.beat);
+          window.__restoreToolsProbe = () => {
+            window.editor.host.hasStillImageInput = prevStill;
+            window.editor.state.story = prevStory;
+            window.editor.state.bible = prevBible;
+            window.editor.state.boxes.forEach((b, i) => { b.beat = prevBeats[i]; });
+            window.studio.closeToolsMenu?.();
+            window.studio.refresh();
+          };
+          window.editor.host.hasStillImageInput = () => false;
+          delete window.editor.state.story;
+          delete window.editor.state.bible;
+          window.editor.state.boxes.forEach((b) => { delete b.beat; });
+          window.studio.refresh();
+          window.studio.openToolsMenu();
+        }''')
+        page.wait_for_selector('.h3cx-tools-btn')
+        page.wait_for_timeout(80)
+        assert_contrast(
+            report,
+            'nontext_tools_btn_border',
+            page.evaluate("() => window.__measureBorderContrast('.h3cx-tools-btn')"),
+            3.0,
+        )
+        assert_contrast(
+            report,
+            'nontext_tools_badge_border',
+            page.evaluate("() => window.__measureBorderContrast('.h3cx-tools-item-badge')"),
+            3.0,
+        )
+        assert_contrast(
+            report,
+            'tools_badge_text',
+            page.evaluate("() => window.__measureContrast('.h3cx-tools-item-badge')"),
+            4.5,
+        )
+        page.evaluate('window.__restoreToolsProbe?.(); delete window.__restoreToolsProbe;')
+        page.wait_for_timeout(80)
+
         # 10. Verify forced-colors: active media override maps tokens to system colors on both :root and .h3cx-studio
         page.emulate_media(forced_colors='active')
         page.wait_for_timeout(80)

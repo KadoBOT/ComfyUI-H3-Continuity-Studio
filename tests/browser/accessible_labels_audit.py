@@ -66,6 +66,7 @@ window.referenceRows = [
   }
 ];
 host.referenceContext = () => 'fixture';
+host.hasStillImageInput = () => true;
 host.stillControls = async () => ({ adapter: 'pixels', width: 1024, height: 1024 });
 host.openStillGenerator = async () => {};
 host.referenceCatalog = async () => window.referenceRows.map(

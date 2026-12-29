@@ -10,7 +10,7 @@ window.referenceRows=[
  {key:'mara',name:'Mara',category:'cast',role:'character',status:'missing',included:true,input_fingerprint:'mara-v1',prompt:'A traveler in a weathered coat, carrying a canvas satchel.',clips:['a1','b2'],candidates:[],existing_images:[]},
  {key:'field',name:'The field',category:'locations',role:'place',status:'approved',included:true,input_fingerprint:'field-v1',prompt:'Sunlit dry grass beneath the overpass. One open view.',clips:['a1','b2','c3'],candidates:[],existing_images:[{file:{type:'input',filename:'field.png'}}]}
 ];
-host.referenceContext=()=> 'fixture';host.stillControls=async()=>({adapter:'pixels',width:1024,height:1024});host.openStillGenerator=async()=>{};
+host.referenceContext=()=> 'fixture';host.hasStillImageInput=()=>true;host.stillControls=async()=>({adapter:'pixels',width:1024,height:1024});host.openStillGenerator=async()=>{};
 host.referenceCatalog=async()=>window.referenceRows.map(row=>({...row,...JSON.parse(stored).reference_preparation?.assets.find(a=>a.key===row.key)}));
 host.generateReference=async()=>{throw Error('Fixture generator unavailable. Choose another generator or upload an image.');};
 host.generateSelectedReferences=async()=>{};

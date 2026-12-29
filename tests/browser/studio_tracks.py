@@ -4,7 +4,8 @@ from urllib.parse import urlparse,unquote
 from playwright.sync_api import sync_playwright
 import os,json
 ROOT=Path.cwd().resolve()
-from studio_fixture import FIXTURE
+from studio_fixture import FIXTURE as BASE
+FIXTURE=BASE.replace('host.prepareStillPrompts=async()=>null;','host.hasStillImageInput=()=>true;host.prepareStillPrompts=async()=>null;')
 with sync_playwright() as p:
  executable=os.environ.get('PLAYWRIGHT_CHROMIUM_EXECUTABLE') or 'C:/Program Files/Google/Chrome/Application/chrome.exe'
  browser=p.chromium.launch(executable_path=executable,headless=True,args=['--disable-gpu'])
