@@ -1,6 +1,6 @@
 import {decorateIcon, icon, setIconLabel} from './h3c_icons.mjs?v=e91c97b6efd3';
 import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=309038362527';
-import {LibraryManager} from './h3c_library_manager.mjs?v=d7aef14a16dd';
+import {LibraryManager} from './h3c_library_manager.mjs?v=3b1bc8ab56b5';
 import {rememberDisclosures} from './h3c_switch_section.mjs?v=04e3bb4043b7';
 // The Studio: the page's one full-window view of a Timeline. While open it holds the editor's regions, and the linked
 // Story's actions, story and files, in its own layout, and it gives each one back to the place it came from when it
@@ -3289,7 +3289,13 @@ export class Studio {
             this.host._currentFolder = proj.folder.trim();
           }
         },
-        createProject: async (opts) => { this.libraryManager?.close(); this.openNewProject(opts); },
+        createProject: async (opts) => {
+          await this.openNewProject(opts);
+          this.libraryManager?.close();
+          if (this.newProjectDialog?.open) {
+            this.newProjectDialog.querySelector?.('input')?.focus?.();
+          }
+        },
         onCurrentRemoved: async (ids, action) => { await this.host?.handleCurrentProjectRemoved?.(ids, action); },
         clientId: () => this.host?.projectStore?.clientId ?? null,
         onCurrentRenamed: async (title, updatedProject) => {
