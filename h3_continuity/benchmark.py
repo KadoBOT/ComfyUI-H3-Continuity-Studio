@@ -1112,9 +1112,9 @@ def evaluate_gates(
     checks: list[dict[str, Any]] = []
     failures: list[str] = []
 
-    gate_items: list[tuple[str, float, tuple[str, str, str, str, str] | None]] = []
+    gate_items: list[tuple[str, Any, tuple[str, str, str, str, str] | None]] = []
     for key, limit in active_thresholds.items():
-        gate_items.append((str(key), float(limit), _resolve_gate_spec(str(key))))
+        gate_items.append((str(key), limit, _resolve_gate_spec(str(key))))
     for key, limit in active_regressions.items():
         spec = _resolve_gate_spec(str(key))
         if spec is None:
@@ -1128,9 +1128,24 @@ def evaluate_gates(
             # preserving its direction (`>=` means higher is better, `<=` means lower is better).
             _mode, src, field, op, label = spec
             spec = ("regression", src, field, op, f"Regression {label}")
-        gate_items.append((f"regression:{key}" if not str(key).startswith(("max_delta:", "min_delta:", "max_regression:")) else str(key), float(limit), spec))
+        gate_items.append((f"regression:{key}" if not str(key).startswith(("max_delta:", "min_delta:", "max_regression:")) else str(key), limit, spec))
 
-    for gate_key, limit, spec in gate_items:
+    for gate_key, raw_limit, spec in gate_items:
+        limit = _finite_float(raw_limit)
+        if limit is None:
+            label = spec[4] if spec is not None else gate_key
+            reason = f"Gate limit for {gate_key!r} must be a finite number, got {raw_limit!r}."
+            checks.append({
+                "gate": gate_key,
+                "label": label,
+                "limit": None,
+                "actual": None,
+                "passed": False,
+                "reason": reason,
+            })
+            failures.append(reason)
+            continue
+
         if spec is None:
             reason = f"Unknown gate threshold key: {gate_key!r}"
             checks.append({
@@ -1345,10 +1360,16 @@ def add_gate_arguments(parser: Any) -> None:
 def parse_gate_arguments(args: Any) -> tuple[dict[str, float], dict[str, float], bool]:
     """Extract `(thresholds, regression_thresholds, allow_missing)` from parsed CLI args."""
     thresholds: dict[str, float] = {}
-    for _flag, dest, _help in _CLI_GATE_FLAGS:
+    for flag, dest, _help in _CLI_GATE_FLAGS:
         val = getattr(args, dest, None)
         if val is not None:
-            thresholds[dest] = float(val)
+            try:
+                fval = float(val)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"Gate value for {flag!r} must be numeric, got {val!r}.") from exc
+            if not math.isfinite(fval):
+                raise ValueError(f"Gate value for {flag!r} must be finite, got {val!r}.")
+            thresholds[dest] = fval
     thresholds.update(_parse_kv_gates(getattr(args, "extra_gates", None)))
     regression_thresholds = _parse_kv_gates(getattr(args, "regression_gates", None))
     allow_missing = bool(getattr(args, "allow_missing_metrics", False))

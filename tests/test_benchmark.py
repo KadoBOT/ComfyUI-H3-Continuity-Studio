@@ -546,6 +546,45 @@ class GateEvaluatorTest(unittest.TestCase):
         self.assertFalse(res_no_base["passed"])
         self.assertIn("baseline", res_no_base["failures"][0].lower())
 
+    def test_fail_closed_on_non_finite_limits_and_json_safe_output(self):
+        base_rep = benchmark.evaluate_sequence(self.full_base_dir, every=8)
+        cand_rep = benchmark.evaluate_sequence(self.full_cand_dir, every=8)
+
+        for bad_val in (float("inf"), float("-inf"), float("nan")):
+            res = benchmark.evaluate_gates(
+                cand_rep,
+                {"max_delta_e": bad_val},
+                baseline=base_rep,
+                regression_thresholds={"max_mean_delta_e": bad_val},
+                allow_missing=True,
+            )
+            self.assertFalse(res["passed"])
+            self.assertEqual(len(res["failures"]), 2)
+            for reason in res["failures"]:
+                self.assertIn("finite", reason.lower())
+            for chk in res["checks"]:
+                self.assertFalse(chk["passed"])
+                self.assertIsNone(chk["limit"])
+                self.assertIn("finite", chk["reason"].lower())
+            # Must be strictly JSON-serializable without NaN/Infinity tokens.
+            dumped = json.dumps(res, allow_nan=False)
+            self.assertIn('"passed": false', dumped)
+            md = benchmark.format_markdown({**cand_rep, "gates": res})
+            self.assertIn("## Gates (FAILED)", md)
+
+    def test_parse_gate_arguments_rejects_non_finite_cli_flags(self):
+        import argparse
+
+        parser = argparse.ArgumentParser()
+        benchmark.add_gate_arguments(parser)
+
+        for flag in ("--max-delta-e", "--min-ssim", "--max-chroma-step"):
+            for argv in ([flag, "inf"], [f"{flag}=-inf"], [flag, "nan"]):
+                args = parser.parse_args(argv)
+                with self.assertRaises(ValueError) as ctx:
+                    benchmark.parse_gate_arguments(args)
+                self.assertIn("finite", str(ctx.exception).lower())
+
 
 class MeasureCLITest(unittest.TestCase):
     def setUp(self):
@@ -632,6 +671,15 @@ class MeasureCLITest(unittest.TestCase):
             ])
         self.assertEqual(rc_allow, 0)
         self.assertTrue(json.loads(buf_allow.getvalue())["gates"]["passed"])
+
+    def test_measure_cli_rejects_non_finite_gate_flags(self):
+        for gate_argv in (["--max-delta-e", "inf"], ["--max-delta-e=-inf"], ["--max-delta-e", "nan"]):
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                with self.assertRaises(SystemExit) as ctx:
+                    measure_cli.main([str(self.cand_dir), *gate_argv])
+            self.assertEqual(ctx.exception.code, 2)
+            self.assertIn("finite", err.getvalue().lower())
 
 
 class SmokeBenchmarkIntegrationTest(unittest.TestCase):

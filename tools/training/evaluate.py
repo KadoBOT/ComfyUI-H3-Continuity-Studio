@@ -1079,22 +1079,43 @@ def evaluate_artifact_sequence(
     every: int = 8,
     plugins: list[str] | tuple[str, ...] | None = None,
     thresholds: dict[str, float | None] | None = None,
+    regression_thresholds: dict[str, float | None] | None = None,
+    allow_missing: bool = False,
 ) -> dict[str, Any]:
     """Run read-only multi-segment temporal stability benchmark via ``h3_continuity.benchmark``."""
     from h3_continuity import benchmark
 
     seq_report = benchmark.evaluate_sequence(sequence_dir, every=every, plugins=plugins)
+    base_report: dict[str, Any] | None = None
     comparison: dict[str, Any] | None = None
     if baseline_dir is not None:
         base_report = benchmark.evaluate_sequence(baseline_dir, every=every, plugins=plugins)
         comparison = benchmark.compare_reports(base_report, seq_report)
 
     active_thresholds = {
-        k: float(v)
+        k: v
         for k, v in (thresholds or {}).items()
         if v is not None
     }
-    gates = benchmark.evaluate_gates(seq_report, active_thresholds or None)
+    active_regression_thresholds = {
+        k: v
+        for k, v in (regression_thresholds or {}).items()
+        if v is not None
+    }
+    gates = benchmark.evaluate_gates(
+        seq_report,
+        active_thresholds or None,
+        baseline=base_report,
+        regression_thresholds=active_regression_thresholds or None,
+        allow_missing=bool(allow_missing),
+    )
+
+    def _json_safe_limits(mapping: dict[str, Any]) -> dict[str, float | str]:
+        safe: dict[str, float | str] = {}
+        for k, v in mapping.items():
+            fval = benchmark._finite_float(v)
+            safe[str(k)] = fval if fval is not None else str(v)
+        return safe
 
     result: dict[str, Any] = {
         "sequence": str(sequence_dir),
@@ -1109,7 +1130,9 @@ def evaluate_artifact_sequence(
     if comparison is not None:
         result["comparison"] = comparison
     if active_thresholds:
-        result["thresholds"] = active_thresholds
+        result["thresholds"] = _json_safe_limits(active_thresholds)
+    if active_regression_thresholds:
+        result["regression_thresholds"] = _json_safe_limits(active_regression_thresholds)
     return result
 
 
@@ -1184,6 +1207,8 @@ def evaluate_artifact(
     every: int = 8,
     plugins: list[str] | tuple[str, ...] | None = None,
     thresholds: dict[str, float | None] | None = None,
+    regression_thresholds: dict[str, float | None] | None = None,
+    allow_missing: bool = False,
     runtime_overrides: dict[str, Any] | None = None,
     plan: Any | None = None,
     dit: Any | None = None,
@@ -1222,6 +1247,8 @@ def evaluate_artifact(
             every=every,
             plugins=plugins,
             thresholds=thresholds,
+            regression_thresholds=regression_thresholds,
+            allow_missing=allow_missing,
         )
         report["sequence_benchmark"] = benchmark_report
         gates_passed = bool(benchmark_report["gates"]["passed"])
@@ -1235,6 +1262,8 @@ def evaluate_artifact(
 
 
 def build_parser() -> argparse.ArgumentParser:
+    from h3_continuity import benchmark
+
     parser = argparse.ArgumentParser(description="Evaluate a trained H3 continuity weight artifact.")
     parser.add_argument("--config", required=True, help="Path to YAML recipe in configs/training/")
     parser.add_argument("--artifact", required=True, help="Path to .safetensors artifact to evaluate")
@@ -1256,29 +1285,23 @@ def build_parser() -> argparse.ArgumentParser:
     seq_group.add_argument("--baseline", help="Optional baseline sequence folder for delta comparison (requires --sequence)")
     seq_group.add_argument("--every", type=int, default=8, help="Frame sampling stride for sequence benchmark (default: 8)")
     seq_group.add_argument("--plugin", action="append", help="Optional benchmark metric plugin(s): ssim, lpips, face_similarity, all")
-    seq_group.add_argument("--max-delta-e", type=float, default=None, help="Gate: maximum allowed peak ΔE76")
-    seq_group.add_argument("--max-mean-delta-e", type=float, default=None, help="Gate: maximum allowed mean ΔE76")
-    seq_group.add_argument("--max-crackle", type=float, default=None, help="Gate: maximum allowed mean crackle")
-    seq_group.add_argument("--max-crush16", type=float, default=None, help="Gate: maximum allowed mean crush16")
-    seq_group.add_argument("--max-seam-luma-step", type=float, default=None, help="Gate: maximum allowed |seam L* step|")
-    seq_group.add_argument("--max-overlap-mad", type=float, default=None, help="Gate: maximum allowed latent overlap MAD")
+    benchmark.add_gate_arguments(seq_group)
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
+    from h3_continuity import benchmark
+
     parser = build_parser()
     args = parser.parse_args(argv)
-    thresholds = {
-        "max_delta_e": args.max_delta_e,
-        "max_mean_delta_e": args.max_mean_delta_e,
-        "max_crackle": args.max_crackle,
-        "max_crush16": args.max_crush16,
-        "max_seam_luma_step": args.max_seam_luma_step,
-        "max_overlap_mad": args.max_overlap_mad,
-    }
+    try:
+        thresholds, regression_thresholds, allow_missing = benchmark.parse_gate_arguments(args)
+    except ValueError as exc:
+        parser.error(str(exc))
+
     if args.baseline and not args.sequence:
         parser.error("--baseline requires --sequence")
-    if any(v is not None for v in thresholds.values()) and not args.sequence:
+    if (thresholds or regression_thresholds or allow_missing) and not args.sequence:
         parser.error("Threshold gate flags require --sequence")
 
     report = evaluate_artifact(
@@ -1290,6 +1313,8 @@ def main(argv: list[str] | None = None) -> int:
         every=args.every,
         plugins=args.plugin,
         thresholds=thresholds,
+        regression_thresholds=regression_thresholds,
+        allow_missing=allow_missing,
         runtime_overrides={
             "hf_cache_dir": args.hf_cache,
             "target": args.target,
