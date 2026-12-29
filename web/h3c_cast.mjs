@@ -1,15 +1,16 @@
-import {ReferencePreparationPanel} from './h3c_reference_preparation.mjs?v=20a2fc377ac5';
+import {ReferencePreparationPanel} from './h3c_reference_preparation.mjs?v=c13e9b1f9434';
 // The Studio's Cast page: a pure Entity Registry of characters, places and props, their reference pictures,
 // looks over time, voice clips, and pinned frames. Cast edits update the registry without rewriting clip prompts.
-import * as model from './h3c_timeline_model.mjs?v=811fcda26840';
+import * as model from './h3c_timeline_model.mjs?v=66d91291a9f3';
 import * as tracks from './h3c_tracks.mjs?v=2beaad31d4e1';
 import { fillPicturePicker, openImageLightbox, referenceChip } from './h3c_reference_pictures.mjs?v=9d9d8af6de3c';
-import { LONG_CLIP_SECONDS, dropVoiceClip, freeVoiceSlot, setVoiceClip, voiceClipOf } from './h3c_voices.mjs?v=a176dea6dd20';
+import { LONG_CLIP_SECONDS, dropVoiceClip, freeVoiceSlot, setVoiceClip, voiceClipOf } from './h3c_voices.mjs?v=b136ddcdced2';
 import { drawsSame, ensureFocusStyle, setAccessibleLabel, setText } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { ensureThemeStyle } from './h3c_theme.mjs?v=ef6afd558258';
 import { createModalFocusManager } from './h3c_focus_trap.mjs?v=b350e23a78be';
 import { decorateIcon, icon } from './h3c_icons.mjs?v=e91c97b6efd3';
 import { formatCastChanges } from './h3c_story_client.mjs?v=04c9216e258e';
+import { formatUserError } from './h3c_copy.mjs?v=d89bc6b31170';
 
 const EMPTY_CAST = 'Cast holds characters, places, and props with their reference pictures, looks, voice clips, and pinned frames.';
 const STALE = 'The Timeline changed while Cast was updating; try again.';
@@ -981,7 +982,7 @@ class CastFieldAssist {
       if (controller.signal.aborted || err?.name === 'AbortError') {
         session.state = session.hasProposal ? 'preview' : 'compose';
       } else {
-        session.error = String(err?.message || err || 'Could not generate suggestion.');
+        session.error = formatUserError(err, 'Could not generate suggestion.');
         session.state = session.hasProposal ? 'preview' : 'error';
       }
       const live = this.fields.get(session.fieldId) ?? entry;
@@ -1137,7 +1138,7 @@ export class CastPage {
       return res;
     } catch (error) {
       this.aiError = true;
-      this.aiStatus = error?.message || String(error);
+      this.aiStatus = formatUserError(error, 'Could not update Cast with AI. Try again.');
       return null;
     } finally {
       this.aiBusy = false;

@@ -5,12 +5,12 @@ import {reconcileSceneAnchors} from './h3c_still_scene.mjs?v=0906bb5de9d7';
 // decide how a box runs. Mirrors h3_continuity/timeline.py.
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=e208a8947e2d';
 import {imageDescriptionPrompt, imageDescriptionSource} from './h3c_image_descriptions.mjs?v=5f858b2b6a5a';
-import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=811fcda26840';
-import {AUDIO_WINDOWS_FEATURE, THROUGH_BRIDGES_FEATURE, pruneWindows, resolveWindows, splitWindows, audioSourceLocked, sourceOrigin} from './h3c_audio_windows.mjs?v=72083465956d';
-import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=811fcda26840';
+import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=66d91291a9f3';
+import {AUDIO_WINDOWS_FEATURE, THROUGH_BRIDGES_FEATURE, pruneWindows, resolveWindows, splitWindows, audioSourceLocked, sourceOrigin} from './h3c_audio_windows.mjs?v=990a66ab7f45';
+import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=66d91291a9f3';
 import {FEATURE as STRUCTURED_PROMPTS_TOKEN, normalizePromptSpec, compilePromptSpec, canCombineMovements} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import {normalizeVisualBoxes, rebaseVisualBoxesForRange} from './h3c_stage_annotations.mjs?v=b6797c5e03d0';
-import {CACHED_REF_COPY} from './h3c_copy.mjs?v=f54c915dfe52';
+import {CACHED_REF_COPY} from './h3c_copy.mjs?v=d89bc6b31170';
 export const FPS = 24;
 export const AUDIO_TICKS_PER_SECOND = 40;
 export const MAX_FRAMES = 362;
@@ -1779,7 +1779,8 @@ export function renumberEntities(state) {
   return true;
 }
 
-export function normalize(state, context) {
+export function normalize(state, context = 0) {
+  const safeContext = context != null && context !== '' && Number.isFinite(Number(context)) ? Number(context) : 0;
   reconcileSceneAnchors(state);
   const isTracks = tracks.enabled(state);
   const grewTracks = new Set();
@@ -1788,7 +1789,7 @@ export function normalize(state, context) {
     const fresh = isFresh(state, index);
     // Only what the box already plays: normalizing never shortens or lengthens a box (lip sync and beat cuts depend
     // on its length). A box past the limit keeps its length and reports the problem.
-    box.frames = box.frames == null ? defaultFrames(fresh, context) : playedFrames(box.frames, box.exact || box.imported === true, fresh);
+    box.frames = box.frames == null ? defaultFrames(fresh, safeContext) : playedFrames(box.frames, box.exact || box.imported === true, fresh);
     clampSwitch(state, index);
     if (isTracks && box.track && visibleFrames(state, index) > prevVisible) {
       grewTracks.add(box.track);
@@ -4428,6 +4429,7 @@ function splitPatchesAt(state, patches, cutFrame, patchCreatedById = null, alloc
 }
 
 function cloneClipMeta(box) {
+  const loraOverrides = Array.isArray(box.lora_overrides) ? normalizeLoraOverrides(box.lora_overrides) : [];
   return {
     prompt: typeof box.prompt === 'string' ? box.prompt : '',
     ...(record(box.prompt_spec) ? { prompt_spec: structuredClone(box.prompt_spec) } : {}),
@@ -4438,6 +4440,7 @@ function cloneClipMeta(box) {
     ...(box.exact ? { exact: true } : {}),
     ...(box.flf_refmods ? { flf_refmods: true } : {}),
     ...(box.memory ? { memory: box.memory } : {}),
+    ...(Array.isArray(box.memories) ? { memories: structuredClone(box.memories).filter(record) } : {}),
     ...(record(box.cast) ? { cast: structuredClone(box.cast) } : {}),
     ...(record(box.schedule) ? { schedule: structuredClone(box.schedule) } : {}),
     ...(typeof box.beat === 'string' && box.beat ? { beat: box.beat } : {}),
@@ -4446,6 +4449,7 @@ function cloneClipMeta(box) {
     ...(box.dialogue === 'manual' ? { dialogue: 'manual' } : {}),
     ...(box.imported === true ? { imported: true } : {}),
     ...(typeof box.import_name === 'string' && box.import_name ? { import_name: box.import_name } : {}),
+    ...(loraOverrides.length ? { lora_overrides: loraOverrides } : {}),
   };
 }
 
@@ -4881,6 +4885,27 @@ export function insertFreezeFrame(state, index, clipLocalFrame, activeTakeCreate
     source_box: rootSourceBox,
   });
 
+  const context = options?.context != null && options.context !== '' && Number.isFinite(Number(options.context))
+    ? Number(options.context)
+    : 39;
+  const stripIncomingSeams = (boxId) => {
+    if (Array.isArray(state.bridges)) {
+      state.bridges = state.bridges.filter((bridge) => bridge?.before !== boxId);
+    }
+    if (Array.isArray(state.cut_transitions)) {
+      state.cut_transitions = state.cut_transitions.filter((tr) => tr?.before !== boxId);
+    }
+  };
+  // Preserve pre-freeze played length when converting a continuing clip to a cut after a freeze hold.
+  // Intentionally leaves any downstream continuing follower (`B -> C(cut:false)`) untouched rather than
+  // cascading cuts or resizing `B`; existing `drop_conflict` / `carry_conflict` blockers surface the quick-fix choice.
+  const preservePlayedLengthAsCut = (target, wasFresh) => {
+    if (!target || target.freeze || target.imported === true || target.frames == null) return;
+    const played = playedFrames(target.frames, target.exact, wasFresh);
+    target.frames = played;
+    if (played !== playedFrames(played, false, true)) target.exact = true;
+  };
+
   if (f > tIn && f < tOut) {
     const split = splitClipAt(state, index, f, pinnedTake, options?.patchCreatedById ?? null);
     const freezeStart = tracks.enabled(state) ? box.start + (f - tIn) : undefined;
@@ -4889,10 +4914,7 @@ export function insertFreezeFrame(state, index, clipLocalFrame, activeTakeCreate
       shiftTrackClips(state, box.track, freezeStart, holdFrames, new Set([box.id]));
     }
     state.boxes.splice(index + 1, 0, freezeBox);
-    if (tracks.enabled(state)) {
-      tracks.reconcileOverlapSwitches(state, { duration: (_, i) => visibleFrames(state, i) });
-    }
-    clearNonLastLoop(state);
+    normalize(state, context);
     return {
       freezeIndex: index + 1,
       freezeId: freezeBox.id,
@@ -4904,29 +4926,51 @@ export function insertFreezeFrame(state, index, clipLocalFrame, activeTakeCreate
   }
 
   if (f === tIn) {
+    const wasCut = !!box.cut;
+    const wasFresh = isFresh(state, index);
+    const wasSceneStart = index === 0 && !box.new_scene && box.join?.kind !== 'new_scene';
     const freezeStart = tracks.enabled(state) ? box.start : undefined;
     const freezeBox = makeFreezeBox(freezeStart);
     if (tracks.enabled(state)) {
       shiftTrackClips(state, box.track, freezeStart, holdFrames);
     }
     state.boxes.splice(index, 0, freezeBox);
-    if (tracks.enabled(state)) {
-      tracks.reconcileOverlapSwitches(state, { duration: (_, i) => visibleFrames(state, i) });
+    if (wasSceneStart) {
+      for (const anchor of state.continuity?.anchors ?? []) {
+        if (anchor?.scene === box.id) anchor.scene = freezeBox.id;
+      }
     }
-    clearNonLastLoop(state);
+    if (wasCut) {
+      for (const bridge of state.bridges ?? []) {
+        if (bridge?.before === box.id) bridge.before = freezeBox.id;
+      }
+      for (const tr of state.cut_transitions ?? []) {
+        if (tr?.before === box.id) tr.before = freezeBox.id;
+      }
+    } else {
+      stripIncomingSeams(box.id);
+      preservePlayedLengthAsCut(box, wasFresh);
+    }
+    box.cut = true;
+    normalize(state, context);
     return { freezeIndex: index, freezeId: freezeBox.id, split: false };
   }
 
+  const followerIndex = tracks.followingIndex(state, index, (_, i) => visibleFrames(state, i));
+  const follower = followerIndex !== null ? state.boxes[followerIndex] : null;
+  const followerWasFresh = followerIndex !== null ? isFresh(state, followerIndex) : false;
   const freezeStart = tracks.enabled(state) ? box.start + (tOut - tIn) : undefined;
   const freezeBox = makeFreezeBox(freezeStart);
   if (tracks.enabled(state)) {
     shiftTrackClips(state, box.track, freezeStart, holdFrames, new Set([box.id]));
   }
   state.boxes.splice(index + 1, 0, freezeBox);
-  if (tracks.enabled(state)) {
-    tracks.reconcileOverlapSwitches(state, { duration: (_, i) => visibleFrames(state, i) });
+  if (follower && !follower.cut) {
+    stripIncomingSeams(follower.id);
+    preservePlayedLengthAsCut(follower, followerWasFresh);
+    follower.cut = true;
   }
-  clearNonLastLoop(state);
+  normalize(state, context);
   return { freezeIndex: index + 1, freezeId: freezeBox.id, split: false };
 }
 

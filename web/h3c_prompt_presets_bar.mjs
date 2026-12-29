@@ -4,8 +4,8 @@
 
 import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {bindTablist} from './h3c_a11y.mjs?v=86429c164546';
-import {formatUserError} from './h3c_copy.mjs?v=f54c915dfe52';
-import {createAsyncResource, renderAsyncStatus, runAsyncAction} from './h3c_async.mjs?v=3aecb7008879';
+import {formatUserError} from './h3c_copy.mjs?v=d89bc6b31170';
+import {createAsyncResource, renderAsyncStatus, runAsyncAction} from './h3c_async.mjs?v=7a073b12620f';
 import {compilePromptSpec, createEmptyPromptSpec, normalizePromptSpec} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import {
   BUILTIN_PROMPT_PRESETS,
@@ -18,7 +18,7 @@ import {
   filterPresets,
   presetFieldBadges,
   savePromptPreset,
-} from './h3c_prompt_presets.mjs?v=0ba9bc7cd86a';
+} from './h3c_prompt_presets.mjs?v=3b00b998a039';
 
 const STYLE_ID = 'h3pf-presets-style';
 let nextBarId = 0;

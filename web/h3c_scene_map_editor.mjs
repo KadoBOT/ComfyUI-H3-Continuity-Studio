@@ -4,8 +4,8 @@ import {LEGEND_POSITIONS, PALETTE, addMarker, hitTest, iconNames, parseLayout, s
 import {badge, drawLayout} from './h3c_scene_map_draw.mjs?v=7143aaa9f4a0';
 import {ensureFocusStyle} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=ef6afd558258';
-import {formatUserError} from './h3c_copy.mjs?v=f54c915dfe52';
-import {createAsyncResource, renderAsyncStatus, runAsyncAction} from './h3c_async.mjs?v=3aecb7008879';
+import {formatUserError} from './h3c_copy.mjs?v=d89bc6b31170';
+import {createAsyncResource, renderAsyncStatus, runAsyncAction} from './h3c_async.mjs?v=7a073b12620f';
 
 export const HEIGHT = 640;
 const MODES = [['move', 'Move', 'Drag markers, the camera arrow or its aim ring'], ['marker', 'Add marker', 'Click the map to add a marker'],

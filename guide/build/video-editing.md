@@ -111,7 +111,7 @@ When you ask **AI Assist** to inspect a marked chunk, Studio inspects the upstre
 | **Gemma 4** *(non-31B)* | **Video+Audio** | Chunk video (`videos.video1`) and aligned audio (`audios.audio1`, capped at 30 s). |
 | **Qwen3-VL**, **Gemma 4 31B**, unknown CLIP, API LLM nodes, or HTTP endpoint | **Keyframes** | Evenly sampled PNG keyframes (including exact boundary frames) so vision models always see the chunk cleanly. |
 
-You can override the default in **Story → Brief → AI Backend & Settings → Chunk AI media mode** or per patch in **AI Assist → Vision input** (**Auto**, **Video+Audio**, **Video**, or **Keyframes**). A live caption under the selector shows which route was resolved.
+You can override the default in **Story → Brief → AI Provider & Settings → Chunk AI media mode** or per patch in **AI Assist → Vision input** (**Auto**, **Video+Audio**, **Video**, or **Keyframes**). A live caption under the selector shows which route was resolved.
 
 ### Multi-turn AI Assist
 

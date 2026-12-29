@@ -4,6 +4,7 @@
 
 import {readPromptFields, writePromptField} from './h3c_prompt_fields.mjs?v=943fd306aba3';
 import {createEmptyPromptSpec, normalizePromptSpec} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
+import {buildHttpError, readJsonResponseSafe} from './h3c_copy.mjs?v=d89bc6b31170';
 
 export const PROMPT_PRESETS_URL = '/h3c/prompt-presets';
 
@@ -357,14 +358,6 @@ export function applyPresetToLegacyPrompt(rawPrompt, preset, {shot = 1, tags = [
   return next;
 }
 
-async function parseJsonSafe(response) {
-  try {
-    return await response.json();
-  } catch {
-    return null;
-  }
-}
-
 export async function fetchPromptPresets(fetchImpl, {q = '', category = '', scope = 'all'} = {}) {
   if (typeof fetchImpl !== 'function') {
     return {
@@ -379,16 +372,16 @@ export async function fetchPromptPresets(fetchImpl, {q = '', category = '', scop
   if (scope && scope !== 'all') params.set('scope', scope);
   const url = params.toString() ? `${PROMPT_PRESETS_URL}?${params}` : PROMPT_PRESETS_URL;
   const response = await fetchImpl(url, {method: 'GET'});
-  const data = await parseJsonSafe(response);
+  const {data, rawText} = await readJsonResponseSafe(response);
   if (!response.ok || data?.ok === false) {
-    throw new Error(data?.error || 'Could not load prompt presets.');
+    throw buildHttpError(response, {data, rawText, fallback: 'Could not load prompt presets.'});
   }
   return data;
 }
 
 export async function savePromptPreset(fetchImpl, payload) {
   if (typeof fetchImpl !== 'function') {
-    throw new Error('Saving workspace presets requires a live Studio backend.');
+    throw new Error('Saving workspace presets is unavailable while ComfyUI is offline. Start ComfyUI and try again.');
   }
   const hasId = typeof payload?.id === 'string' && payload.id.trim().length > 0;
   const url = hasId ? `${PROMPT_PRESETS_URL}/${encodeURIComponent(payload.id.trim())}` : PROMPT_PRESETS_URL;
@@ -402,23 +395,23 @@ export async function savePromptPreset(fetchImpl, payload) {
       fields: payload.fields,
     }),
   });
-  const data = await parseJsonSafe(response);
+  const {data, rawText} = await readJsonResponseSafe(response);
   if (!response.ok || data?.ok === false) {
-    throw new Error(data?.error || 'Could not save prompt preset.');
+    throw buildHttpError(response, {data, rawText, fallback: 'Could not save prompt preset.'});
   }
   return data;
 }
 
 export async function deletePromptPreset(fetchImpl, presetId) {
   if (typeof fetchImpl !== 'function') {
-    throw new Error('Deleting workspace presets requires a live Studio backend.');
+    throw new Error('Deleting workspace presets is unavailable while ComfyUI is offline. Start ComfyUI and try again.');
   }
   const response = await fetchImpl(`${PROMPT_PRESETS_URL}/${encodeURIComponent(String(presetId))}`, {
     method: 'DELETE',
   });
-  const data = await parseJsonSafe(response);
+  const {data, rawText} = await readJsonResponseSafe(response);
   if (!response.ok || data?.ok === false) {
-    throw new Error(data?.error || 'Could not delete prompt preset.');
+    throw buildHttpError(response, {data, rawText, fallback: 'Could not delete prompt preset.'});
   }
   return data;
 }
