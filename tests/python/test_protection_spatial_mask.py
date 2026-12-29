@@ -295,6 +295,7 @@ class ProtectionSpatialMaskTest(unittest.TestCase):
                     receipt = owned.protection_receipt
                     self.assertTrue(receipt.complete)
                     self.assertIs(receipt.descriptor.get("spatial_mask"), True)
+                    self.assertEqual(receipt.descriptor.get("spatial_mask_reference"), "host_base")
                     self.assertNotIn("spatial_mask_empty", receipt.descriptor)
 
                     vm = prepared["noise_mask"].tensors[0]
@@ -336,9 +337,262 @@ class ProtectionSpatialMaskTest(unittest.TestCase):
         self.assertTrue(receipt.complete)
         self.assertIs(receipt.descriptor.get("spatial_mask"), True)
         self.assertIs(receipt.descriptor.get("spatial_mask_empty"), True)
+        self.assertNotIn("spatial_mask_reference", receipt.descriptor)
         for output in (normal, denoised):
             out_v = output["samples"].tensors[0]
             self.assertTrue(torch.equal(out_v, base_video))
+
+    def test_bimodal_zero_drift_identity_and_photometric_gating_all_modes_and_dtypes(self):
+        """Dark foreground mask (16% area) over bright background produces zero drift at identity."""
+        torch.manual_seed(707)
+        t_len, h_lat, w_lat = 10, 10, 10
+        # Bright background (+1.8) with rich texture, dark foreground (-1.4) covering 4x4 = 16% of frame.
+        base_f32 = torch.randn(1, 24, t_len, h_lat, w_lat) * 0.35 + 1.8
+        mask = torch.zeros((1, 1, t_len, h_lat, w_lat), dtype=torch.float32)
+        mask[:, :, :, 3:7, 3:7] = 1.0
+        fg = torch.randn(1, 24, t_len, 4, 4) * 0.45 - 1.4
+        base_f32[:, :, :, 3:7, 3:7] = fg
+
+        masked_stats = protection.compute_phase_stats(base_f32, abs_offset=12, spatial_mask=mask)
+        active = (mask > 0.5).expand_as(base_f32)
+        frozen = ~active
+
+        for dtype in (torch.float32, torch.bfloat16):
+            atol = 1e-5 if dtype == torch.float32 else 2e-2
+            base = base_f32.to(dtype)
+            for mode in protection.MODES:
+                for pass_base in (True, False):
+                    with self.subTest(dtype=dtype, mode=mode, pass_base=pass_base):
+                        out = protection._stabilize_video(
+                            base,
+                            masked_stats,
+                            abs_offset=12,
+                            strength=0.85,
+                            mean_strength=0.85,
+                            match_mean=(mode == "full"),
+                            photometric=(mode == "photometric"),
+                            seam_ramp=protection.SEAM_RAMP_TOKENS,
+                            end_ramp=protection.SEAM_RAMP_TOKENS,
+                            local_mean=pass_base,
+                            phase1_std_headroom=protection.PHASE1_STD_HEADROOM,
+                            spatial_mask=mask,
+                            spatial_base=base if pass_base else None,
+                        )
+                        self.assertEqual(out.dtype, dtype)
+                        self.assertTrue(bool(torch.isfinite(out).all()))
+                        self.assertTrue(torch.equal(out.masked_select(frozen), base.masked_select(frozen)))
+                        diff = (out.float() - base.float()).abs().max().item()
+                        self.assertLessEqual(diff, atol)
+
+        # Photometric soft gating: large intentional appearance shift (>= PHOTO_GATE_ZERO) passes through.
+        pinv = protection._H3_RGB_RIDGE_PINV
+        big_rgb_shift = (torch.tensor([0.75, -0.55, 0.60]) @ pinv).view(1, 24, 1, 1, 1)
+        small_rgb_shift = (torch.tensor([0.10, 0.10, 0.10]) @ pinv).view(1, 24, 1, 1, 1)
+        big_shifted = base_f32 + big_rgb_shift * mask
+        small_shifted = base_f32 + small_rgb_shift * mask
+
+        out_big = protection._stabilize_video(
+            big_shifted, masked_stats, abs_offset=12, strength=0.85, mean_strength=0.85,
+            match_mean=False, photometric=True, local_mean=True,
+            phase1_std_headroom=protection.PHASE1_STD_HEADROOM,
+            spatial_mask=mask, spatial_base=base_f32,
+        )
+        out_small = protection._stabilize_video(
+            small_shifted, masked_stats, abs_offset=12, strength=0.85, mean_strength=0.85,
+            match_mean=False, photometric=True, local_mean=True,
+            phase1_std_headroom=protection.PHASE1_STD_HEADROOM,
+            spatial_mask=mask, spatial_base=base_f32,
+        )
+        # Intentional large shift is preserved (gate -> 0); small drift is pulled back toward host-base.
+        self.assertLess((out_big - big_shifted).abs().max().item(), 1e-4)
+        err_before = (small_shifted.masked_select(active) - base_f32.masked_select(active)).abs().mean().item()
+        err_after = (out_small.masked_select(active) - base_f32.masked_select(active)).abs().mean().item()
+        self.assertLess(err_after, err_before)
+
+    def test_small_mask_flat_mask_preserves_edge_vs_flat_separation(self):
+        """A <50% spatial mask must compute g_med from active pixels only without collapsing to 0.25."""
+        t_len, h_lat, w_lat = 4, 12, 12
+        # Active 6x6 mask = 25% of frame. Top 4 rows are gentle flat ramp; row 4->5 has a sharp step edge.
+        smooth = torch.zeros((1, 24, t_len, h_lat, w_lat), dtype=torch.float32)
+        mask = torch.zeros((1, 1, t_len, h_lat, w_lat), dtype=torch.float32)
+        mask[:, :, :, 2:8, 2:8] = 1.0
+        for r in range(2, 6):
+            smooth[:, :, :, r, 2:8] = 0.05 * (r - 2)
+        smooth[:, :, :, 6:8, 2:8] = 3.0
+
+        flat_masked = protection._flat_mask_from_smooth(smooth, spatial_mask=mask)
+        # Flat interior rows (r=2,3,4, c=3..6) should remain near 1.0, not pinned to 0.25.
+        flat_interior = flat_masked[:, :, :, 2:5, 3:7].mean().item()
+        # Sharp edge row (r=5, where gy jumps from 0.15 to 3.0) should drop strongly toward 0.25.
+        edge_row = flat_masked[:, :, :, 5, 3:7].mean().item()
+        self.assertGreater(flat_interior, 0.90)
+        self.assertLess(edge_row, 0.40)
+        self.assertGreater(flat_interior - edge_row, 0.50)
+
+        # Contrast with unmasked call on zero-filled exterior: median collapses to 1e-4 floor and pins flats to 0.25.
+        flat_unmasked = protection._flat_mask_from_smooth(smooth * mask)
+        self.assertLess(flat_unmasked[:, :, :, 2:5, 3:7].mean().item(), 0.30)
+
+    def test_mask_perimeter_hf_continuity_has_no_artificial_step_spike(self):
+        """Active pixels matching adjacent frozen host pixels produce no boundary HF spike."""
+        t_len, h_lat, w_lat = 6, 10, 10
+        # Smooth linear spatial ramp across the entire frame with large non-zero DC offset (+2.5).
+        yy = torch.linspace(0.0, 1.0, h_lat).view(1, 1, 1, h_lat, 1)
+        xx = torch.linspace(0.0, 1.0, w_lat).view(1, 1, 1, 1, w_lat)
+        base = (2.5 + 0.4 * yy + 0.3 * xx).expand(1, 24, t_len, h_lat, w_lat).clone()
+        mask = torch.zeros((1, 1, t_len, h_lat, w_lat), dtype=torch.float32)
+        mask[:, :, :, 3:7, 3:7] = 1.0
+
+        stats = protection.compute_phase_stats(base, abs_offset=5, spatial_mask=mask)
+        out = protection._stabilize_video(
+            base, stats, abs_offset=5, strength=0.90, mean_strength=0.90,
+            match_mean=True, local_mean=True,
+            phase1_std_headroom=protection.PHASE1_STD_HEADROOM,
+            spatial_mask=mask, spatial_base=base,
+        )
+        # Zero artificial perimeter spike: output matches smooth host ramp across perimeter and interior.
+        self.assertLess((out - base).abs().max().item(), 1e-5)
+
+        # Even with mild interior HF noise, perimeter HF energy does not exceed interior due to zero bleed.
+        torch.manual_seed(909)
+        noisy = base.clone()
+        noisy[:, :, :, 3:7, 3:7] += torch.randn(1, 24, t_len, 4, 4) * 0.25
+        out_noisy = protection._stabilize_video(
+            noisy, stats, abs_offset=5, strength=0.90, mean_strength=0.90,
+            match_mean=True, local_mean=True,
+            phase1_std_headroom=protection.PHASE1_STD_HEADROOM,
+            spatial_mask=mask, spatial_base=base,
+        )
+        _, high_out = protection._split_hf(out_noisy, kernel_size=3)
+        perim_mask = torch.zeros((h_lat, w_lat), dtype=torch.bool)
+        perim_mask[3:7, 3:7] = True
+        perim_mask[4:6, 4:6] = False
+        interior_mask = torch.zeros((h_lat, w_lat), dtype=torch.bool)
+        interior_mask[4:6, 4:6] = True
+        perim_hf = high_out[:, :, :, perim_mask].abs().mean().item()
+        interior_hf = high_out[:, :, :, interior_mask].abs().mean().item()
+        self.assertLess(perim_hf, interior_hf + 0.10)
+
+    def test_keyframed_moving_spatial_mask_tracks_per_token_footprint(self):
+        """Keyframed moving mask aligns per-token stats to each token's active footprint without halos."""
+        torch.manual_seed(808)
+        t_len, h_lat, w_lat = 10, 10, 10
+        # Spatially varying host clip: left half dark (-1.5), right half bright (+1.5), with rich local variance.
+        base_f32 = torch.randn(1, 24, t_len, h_lat, w_lat) * 0.40
+        base_f32[:, :, :, :, : w_lat // 2] -= 1.5
+        base_f32[:, :, :, :, w_lat // 2 :] += 1.5
+
+        # Moving 3x3 mask shifting across the frame per token, plus one empty token (k=4).
+        mask = torch.zeros((1, 1, t_len, h_lat, w_lat), dtype=torch.float32)
+        for k in range(t_len):
+            if k == 4:
+                continue
+            r0 = (k * 2) % (h_lat - 3)
+            c0 = min(w_lat - 3, k)
+            mask[:, :, k, r0 : r0 + 3, c0 : c0 + 3] = 1.0
+
+        stats = protection.compute_phase_stats(base_f32, abs_offset=10, spatial_mask=mask)
+        active = (mask > 0.5).expand_as(base_f32)
+        frozen = ~active
+
+        for dtype in (torch.float32, torch.bfloat16):
+            atol = 1e-5 if dtype == torch.float32 else 2e-2
+            base = base_f32.to(dtype)
+            for mode in protection.MODES:
+                with self.subTest(dtype=dtype, mode=mode):
+                    out = protection._stabilize_video(
+                        base, stats, abs_offset=10, strength=0.85, mean_strength=0.85,
+                        match_mean=(mode == "full"), photometric=(mode == "photometric"),
+                        local_mean=True, phase1_std_headroom=protection.PHASE1_STD_HEADROOM,
+                        spatial_mask=mask, spatial_base=base,
+                    )
+                    self.assertEqual(out.dtype, dtype)
+                    self.assertTrue(bool(torch.isfinite(out).all()))
+                    self.assertTrue(torch.equal(out.masked_select(frozen), base.masked_select(frozen)))
+                    self.assertLessEqual((out.float() - base.float()).abs().max().item(), atol)
+
+        # Injected per-token drift in full mode is pulled back toward each token's own footprint mean.
+        drifted = base_f32 + 0.8 * mask
+        out_drifted = protection._stabilize_video(
+            drifted, stats, abs_offset=10, strength=0.85, mean_strength=0.85,
+            match_mean=True, photometric=False, local_mean=True,
+            phase1_std_headroom=protection.PHASE1_STD_HEADROOM,
+            spatial_mask=mask, spatial_base=base_f32,
+        )
+        self.assertTrue(bool(torch.isfinite(out_drifted).all()))
+        self.assertTrue(torch.equal(out_drifted.masked_select(frozen), base_f32.masked_select(frozen)))
+        for k in range(t_len):
+            if k == 4:
+                continue
+            mk = (mask[:, :, k] > 0.5).expand_as(base_f32[:, :, k])
+            err_in = (drifted[:, :, k].masked_select(mk).mean() - base_f32[:, :, k].masked_select(mk).mean()).abs().item()
+            err_out = (out_drifted[:, :, k].masked_select(mk).mean() - base_f32[:, :, k].masked_select(mk).mean()).abs().item()
+            self.assertLess(err_out, err_in * 0.35)
+
+    def test_patch_model_uses_host_base_for_spatial_mask_and_unmasked_anchor_for_visual_memory(self):
+        """End-to-end patch_model keeps bimodal zero-drift halo-free while visual-memory refs use unmasked anc_stats."""
+        import comfy.utils
+
+        torch.manual_seed(606)
+        latent, plan, front, _, ctx_tok, gen_end = make_spatial_patch(
+            ending=True, has_spatial_mask=True, mask_pattern="half"
+        )
+        video, audio = latent["samples"].tensors
+        total_tok, h_lat, w_lat = video.shape[2], video.shape[3], video.shape[4]
+
+        # Construct bimodal host base_video: bright background (+2.0), dark 2x2 foreground (-1.5) = 25% of 4x4 grid.
+        bimodal_base = torch.randn_like(video) * 0.25 + 2.0
+        bimodal_base[:, :, :ctx_tok] = plan.carried_video
+        bimodal_base[:, :, gen_end:] = plan.ending_video
+        bimodal_mask = torch.zeros((1, 1, total_tok, h_lat, w_lat), dtype=torch.float32)
+        bimodal_mask[:, :, ctx_tok:gen_end, 1:3, 1:3] = 1.0
+        bimodal_base[:, :, ctx_tok:gen_end, 1:3, 1:3] = (
+            torch.randn(1, 24, gen_end - ctx_tok, 2, 2) * 0.30 - 1.5
+        )
+        latent = latents.apply_spatial_mask(
+            latent, bimodal_base, bimodal_mask, edit_start_token=ctx_tok, edit_end_token=gen_end, node="H3 Timeline"
+        )
+
+        # Contrasting unmasked anchor_clip (+3.0 everywhere) to prove spatial edit uses host-base while memory ref uses anc_stats.
+        anchor_clip = torch.randn(1, 24, 12, h_lat, w_lat) * 0.20 + 3.0
+        mem_ref = torch.randn(1, 24, 4, h_lat, w_lat) * 0.20 - 2.0
+        descriptor = dict(method=protection.METHOD, source_box="box_1", source_index=1, source_stamp=[1, 2])
+
+        for mode in protection.MODES:
+            with self.subTest(mode=mode):
+                base = patcher()
+                payload = {
+                    "refs": [{"latent": mem_ref.clone(), "h3c_memory": True, "kind": "video"}],
+                    "keyframes": [],
+                    "cond_video_latents": [mem_ref.clone()],
+                }
+                with (
+                    mock.patch.object(protection, "load_anchors", return_value=(front, None, descriptor)),
+                    mock.patch.object(protection, "load_anchor_clip", return_value=(anchor_clip, 0)),
+                    mock.patch.object(protection, "_current_source"),
+                ):
+                    model, prepared, owned, _ = protection.H3C_ContinuityProtection.execute(
+                        base, latent, plan, enabled=True, strength=0.80, mode=mode
+                    ).args
+                    # Zero-drift model prediction: returns x (= process_in(bimodal_base)) unchanged.
+                    (_, _), guider = run(model, prepared, steps=3, payload=payload)
+
+                self.assertEqual(owned.protection_receipt.descriptor.get("spatial_mask_reference"), "host_base")
+                # Check post-CFG stabilized denoised x0 has zero drift relative to process_in(bimodal_base).
+                expected_in = model.model.latent_format.process_in(bimodal_base.float())
+                shapes = [tuple(t.shape) for t in prepared["samples"].tensors]
+                for denoised_packed in guider.denoised_outputs:
+                    vid_d, _ = comfy.utils.unpack_latents(denoised_packed, shapes)
+                    self.assertLess((vid_d[:, :, ctx_tok:gen_end] - expected_in[:, :, ctx_tok:gen_end]).abs().max().item(), 1e-4)
+
+                # Verify carried visual-memory ref in evaluate was stabilized using full-frame unmasked anc_stats (+3.0).
+                self.assertTrue(guider.seen_payloads)
+                stab_ref = guider.seen_payloads[0]["cond_video_latents"][0]
+                if mode == "full":
+                    # Mean pulled strongly upward toward +3.0 unmasked anchor (not -1.5 masked host-base).
+                    self.assertGreater(stab_ref.mean().item(), mem_ref.mean().item() + 1.0)
+                else:
+                    self.assertTrue(bool(torch.isfinite(stab_ref).all()))
 
     def test_timeline_ai_and_keyframe_chunk_patches_with_spatial_mask_pass_prepare_latent(self):
         import io
