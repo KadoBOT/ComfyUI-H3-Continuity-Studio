@@ -683,3 +683,35 @@ test('Delete unused takes in this sequence button runs dry-run confirmation with
   assert.match(panel.boxSection.noteEl.textContent, /1 take protected by checkpoints kept/);
   assert.equal(calls.at(-1).action, 'list', 'panel must refresh list after deleting unused takes');
 });
+
+test('TakesPanel surfaces backend protected_note and keeps sequence-wide unused pruning reachable on empty clips', async () => {
+  const noteText = 'Kept 2 takes referenced by split clips, active comps, or checkpoints.';
+  const {panel} = makePanel({
+    takesHandler: async (action, body) => {
+      if (action === 'list') {
+        return {ok: true, busy: false, box: {in_use: null, takes: []}, bridge: null};
+      }
+      if (action === 'delete' && body.scope === 'unused' && body.apply === false) {
+        return {ok: true, count: 2, bytes: 4096, protected_by_checkpoints: 2, protected_note: noteText};
+      }
+      if (action === 'delete' && body.scope === 'unused' && body.apply === true) {
+        return {ok: true, count: 2, bytes: 4096, protected_by_checkpoints: 2, protected_note: noteText};
+      }
+      return {ok: true};
+    },
+  });
+
+  await panel.ask('b1');
+  assert.equal(panel.boxSection.root.hidden, false, 'clip takes section must stay visible for sequence-wide pruning');
+  assert.equal(panel.boxSection.otherButton.hidden, true, 'Delete other takes should hide when clip has no takes');
+  assert.equal(panel.boxSection.unusedButton.hidden, false);
+
+  panel.boxSection.unusedButton.click();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(panel.boxSection.confirmEl.hidden, false);
+  assert.ok(panel.boxSection.askEl.textContent.includes(noteText), `expected protected_note in askEl: ${panel.boxSection.askEl.textContent}`);
+
+  panel.boxSection.yesButton.click();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.ok(panel.boxSection.noteEl.textContent.includes(noteText), `expected protected_note in noteEl: ${panel.boxSection.noteEl.textContent}`);
+});

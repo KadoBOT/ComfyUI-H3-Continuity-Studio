@@ -3,6 +3,7 @@ import json
 import os
 import sys
 import tempfile
+import time
 import types
 import unittest
 from pathlib import Path
@@ -895,8 +896,18 @@ class LibraryServiceTest(unittest.TestCase):
         self.assertGreater(expected_large, expected_small)
 
         # Clear cache before verifying hit/miss behavior.
-        with library_service._DISK_BYTES_CACHE_LOCK:
-            library_service._DISK_BYTES_CACHE.clear()
+        library_service.invalidate_disk_bytes_cache()
+
+        # Fast summary (include_projects=False) on cold cache must NOT walk disk.
+        with mock.patch.object(
+            library_service,
+            "_dir_disk_bytes",
+            side_effect=AssertionError("include_projects=False must not walk disk on cold cache"),
+        ):
+            cold_summary = library_service.list_projects(view="active", include_projects=False)
+        self.assertTrue(cold_summary["ok"])
+        self.assertEqual(cold_summary["projects"], [])
+        self.assertIsNone(cold_summary["total_disk_bytes"])
 
         res_desc = library_service.list_projects(view="active", sort="size", direction="desc")
         self.assertTrue(res_desc["ok"])
@@ -905,6 +916,10 @@ class LibraryServiceTest(unittest.TestCase):
         self.assertEqual(by_id[p_large]["disk_bytes"], expected_large)
         self.assertEqual(by_id[p_shared]["disk_bytes"], expected_large)
         self.assertEqual(by_id[p_empty]["disk_bytes"], 0)
+
+        # _get_item() (used by update_meta/trash/restore/duplicate) also populates disk_bytes.
+        self.assertEqual(library_service._get_item(p_large)["disk_bytes"], expected_large)
+        self.assertEqual(library_service._get_item(p_empty)["disk_bytes"], 0)
 
         # Workspace total counts Seq-Large only once despite p_large and p_shared sharing it.
         self.assertEqual(res_desc["total_disk_bytes"], expected_small + expected_large)
@@ -916,8 +931,13 @@ class LibraryServiceTest(unittest.TestCase):
         res_asc = library_service.list_projects(view="active", sort="size", direction="asc")
         self.assertEqual([p["id"] for p in res_asc["projects"]], [p_empty, p_small, p_large, p_shared])
 
-        # Fast summary (include_projects=False) still includes deduplicated total_disk_bytes.
-        summary = library_service.list_projects(view="active", include_projects=False)
+        # Fast summary (include_projects=False) on warm cache serves deduplicated total without walking disk.
+        with mock.patch.object(
+            library_service,
+            "_dir_disk_bytes",
+            side_effect=AssertionError("warm include_projects=False must not walk disk"),
+        ):
+            summary = library_service.list_projects(view="active", include_projects=False)
         self.assertEqual(summary["projects"], [])
         self.assertEqual(summary["total_disk_bytes"], expected_small + expected_large)
 
@@ -930,15 +950,81 @@ class LibraryServiceTest(unittest.TestCase):
             cached_res = library_service.list_projects(view="active", sort="size", direction="desc")
         self.assertEqual(cached_res["total_disk_bytes"], expected_small + expected_large)
 
-        # Adding a new take folder invalidates the cache stamp and updates disk_bytes.
-        takes_new = large_dir / "takes" / "seg_0001_newer"
-        takes_new.mkdir(parents=True, exist_ok=True)
-        (takes_new / "seg_0001.mp4").write_bytes(b"z" * 1024)
-        # Bump takes dir mtime explicitly in case filesystem granularity is coarse.
-        st = (large_dir / "takes").stat()
-        os.utime(large_dir / "takes", ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000))
+        # Writing to a direct child directory (e.g. exports/) invalidates the stamp and updates disk_bytes.
+        exports_dir = large_dir / "exports"
+        exports_dir.mkdir(parents=True, exist_ok=True)
+        (exports_dir / "master.mp4").write_bytes(b"e" * 1024)
+        st_exp = exports_dir.stat()
+        os.utime(exports_dir, ns=(st_exp.st_atime_ns, st_exp.st_mtime_ns + 1_000_000))
         res_updated = library_service.list_projects(view="active", sort="size", direction="desc")
         self.assertEqual(res_updated["total_disk_bytes"], expected_small + expected_large + 1024)
+
+    def test_disk_bytes_symlink_exclusion_filtered_scans_ttl_bounds_and_invalidation(self):
+        p_a = self._save_project("p-fa", "Folder A Proj", "Seq-FA", rendered_count=1, updated=1000.0)
+        p_b = self._save_project("p-fb", "Folder B Proj", "Seq-FB", rendered_count=1, updated=1001.0)
+        library_service.update_meta(p_a, folder="Alpha")
+        library_service.update_meta(p_b, folder="Beta")
+
+        dir_a = self.seq_root / "Seq-FA"
+        dir_b = self.seq_root / "Seq-FB"
+        (dir_a / "clip.bin").write_bytes(b"a" * 2048)
+        (dir_b / "clip.bin").write_bytes(b"b" * 4096)
+
+        # Create external file & directory and symlink them inside Seq-FA; symlinks must be excluded.
+        external_dir = self.seq_root.parent / "external_media"
+        external_dir.mkdir(parents=True, exist_ok=True)
+        external_file = external_dir / "huge.bin"
+        external_file.write_bytes(b"z" * 10000)
+        try:
+            os.symlink(str(external_file), str(dir_a / "linked_file.bin"))
+            os.symlink(str(external_dir), str(dir_a / "linked_dir"))
+            symlinks_created = True
+        except (OSError, NotImplementedError):
+            symlinks_created = False
+
+        expected_a = sum(
+            p.stat().st_size for p in dir_a.rglob("*") if p.is_file() and not p.is_symlink()
+        )
+        library_service.invalidate_disk_bytes_cache()
+
+        # Filtered query only walks Seq-FA, NOT Seq-FB.
+        walked_dirs = []
+        orig_walk = library_service._dir_disk_bytes
+
+        def tracking_walk(root_dir):
+            walked_dirs.append(os.path.normcase(os.path.abspath(root_dir)))
+            return orig_walk(root_dir)
+
+        with mock.patch.object(library_service, "_dir_disk_bytes", side_effect=tracking_walk):
+            res_alpha = library_service.list_projects(view="active", folder="Alpha", include_projects=True)
+        self.assertEqual([p["id"] for p in res_alpha["projects"]], [p_a])
+        self.assertEqual(res_alpha["projects"][0]["disk_bytes"], expected_a)
+        if symlinks_created:
+            self.assertLess(res_alpha["projects"][0]["disk_bytes"], expected_a + 10000)
+        self.assertEqual(walked_dirs, [os.path.normcase(os.path.abspath(str(dir_a)))])
+
+        # TTL expiration triggers recompute even when directory mtimes don't change (in-place overwrite).
+        (dir_a / "clip.bin").write_bytes(b"a" * 3072)
+        base_mono = time.monotonic()
+        with mock.patch.object(
+            library_service.time,
+            "monotonic",
+            return_value=base_mono + library_service._DISK_BYTES_CACHE_TTL_S + 5.0,
+        ):
+            self.assertEqual(library_service._get_item(p_a)["disk_bytes"], expected_a + 1024)
+
+        # Explicit invalidate_disk_bytes_cache(seq_dir) evicts the cached entry.
+        key_a = os.path.normcase(os.path.abspath(str(dir_a)))
+        self.assertIn(key_a, library_service._DISK_BYTES_CACHE)
+        library_service.invalidate_disk_bytes_cache(str(dir_a))
+        self.assertNotIn(key_a, library_service._DISK_BYTES_CACHE)
+
+        # Cache size is bounded by _DISK_BYTES_CACHE_MAX_ENTRIES.
+        library_service.invalidate_disk_bytes_cache()
+        with mock.patch.object(library_service, "_DISK_BYTES_CACHE_MAX_ENTRIES", 1):
+            library_service._get_item(p_a)
+            library_service._get_item(p_b)
+            self.assertEqual(len(library_service._DISK_BYTES_CACHE), 1)
 
 
 if __name__ == "__main__":

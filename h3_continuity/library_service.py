@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import OrderedDict
 import os
 import threading
 import time
@@ -18,7 +19,9 @@ MAX_TITLE = 120
 _RENDERED_CACHE_LOCK = threading.Lock()
 _RENDERED_CACHE: dict[str, tuple[int, int, int | None]] = {}
 _DISK_BYTES_CACHE_LOCK = threading.Lock()
-_DISK_BYTES_CACHE: dict[str, tuple[tuple[int, int, int, int], int]] = {}
+_DISK_BYTES_CACHE_TTL_S = 20.0
+_DISK_BYTES_CACHE_MAX_ENTRIES = 512
+_DISK_BYTES_CACHE: OrderedDict[str, tuple[tuple[Any, ...], int, float]] = OrderedDict()
 
 _SCALAR_SELECT_SQL = """
     SELECT p.id, p.title, p.sequence, p.box_count, p.duration_s,
@@ -101,7 +104,17 @@ def _dir_disk_bytes(root_dir: str) -> int:
     return total
 
 
-def _disk_bytes_stamp(seq_dir: str) -> tuple[int, int, int, int] | None:
+def invalidate_disk_bytes_cache(seq_dir: str | None = None) -> None:
+    """Invalidate cached sequence disk usage for `seq_dir`, or clear the entire cache when `seq_dir` is None."""
+    with _DISK_BYTES_CACHE_LOCK:
+        if seq_dir is None:
+            _DISK_BYTES_CACHE.clear()
+            return
+        cache_key = os.path.normcase(os.path.abspath(seq_dir))
+        _DISK_BYTES_CACHE.pop(cache_key, None)
+
+
+def _disk_bytes_stamp(seq_dir: str) -> tuple[int, int, int, tuple[tuple[str, int], ...]] | None:
     try:
         dir_st = os.stat(seq_dir)
     except OSError:
@@ -114,13 +127,19 @@ def _disk_bytes_stamp(seq_dir: str) -> tuple[int, int, int, int] | None:
         manifest_size = man_st.st_size
     except OSError:
         pass
-    takes_mtime_ns = 0
+    child_dirs: list[tuple[str, int]] = []
     try:
-        takes_st = os.stat(os.path.join(seq_dir, "takes"))
-        takes_mtime_ns = takes_st.st_mtime_ns
+        with os.scandir(seq_dir) as entries:
+            for entry in entries:
+                try:
+                    if entry.is_dir(follow_symlinks=False):
+                        child_dirs.append((entry.name, entry.stat(follow_symlinks=False).st_mtime_ns))
+                except OSError:
+                    continue
     except OSError:
         pass
-    return (dir_st.st_mtime_ns, manifest_mtime_ns, manifest_size, takes_mtime_ns)
+    child_dirs.sort()
+    return (dir_st.st_mtime_ns, manifest_mtime_ns, manifest_size, tuple(child_dirs))
 
 
 def _sequence_cache_key(sequence: str) -> tuple[str, str] | None:
@@ -151,16 +170,54 @@ def _disk_bytes(sequence: str, cache: dict[str, int] | None = None) -> int:
         if cache is not None:
             cache[sequence] = 0
         return 0
+    now = time.monotonic()
     with _DISK_BYTES_CACHE_LOCK:
         cached = _DISK_BYTES_CACHE.get(cache_key)
-    if cached is not None and cached[0] == stamp:
-        total = cached[1]
-    else:
+        if cached is not None and cached[0] == stamp and (now - cached[2]) < _DISK_BYTES_CACHE_TTL_S:
+            _DISK_BYTES_CACHE.move_to_end(cache_key)
+            total = cached[1]
+            hit = True
+        else:
+            hit = False
+    if not hit:
         total = _dir_disk_bytes(seq_dir)
         with _DISK_BYTES_CACHE_LOCK:
-            _DISK_BYTES_CACHE[cache_key] = (stamp, total)
+            _DISK_BYTES_CACHE[cache_key] = (stamp, total, now)
+            _DISK_BYTES_CACHE.move_to_end(cache_key)
+            while len(_DISK_BYTES_CACHE) > _DISK_BYTES_CACHE_MAX_ENTRIES:
+                _DISK_BYTES_CACHE.popitem(last=False)
     if cache is not None:
         cache[sequence] = total
+    return total
+
+
+def _cached_total_disk_bytes(items: list[dict[str, Any]]) -> int | None:
+    """Return deduplicated workspace disk_bytes using only warm, fresh cache entries (never walks disk)."""
+    seen_seq_keys: set[str] = set()
+    total = 0
+    now = time.monotonic()
+    for item in items:
+        seq = item.get("sequence") or ""
+        if not seq:
+            continue
+        resolved = _sequence_cache_key(seq)
+        if resolved is None:
+            continue
+        seq_dir, norm_key = resolved
+        if norm_key in seen_seq_keys:
+            continue
+        seen_seq_keys.add(norm_key)
+        stamp = _disk_bytes_stamp(seq_dir)
+        if stamp is None:
+            with _DISK_BYTES_CACHE_LOCK:
+                _DISK_BYTES_CACHE.pop(norm_key, None)
+            continue
+        with _DISK_BYTES_CACHE_LOCK:
+            cached = _DISK_BYTES_CACHE.get(norm_key)
+            if cached is None or cached[0] != stamp or (now - cached[2]) >= _DISK_BYTES_CACHE_TTL_S:
+                return None
+            _DISK_BYTES_CACHE.move_to_end(norm_key)
+            total += cached[1]
     return total
 
 
@@ -549,7 +606,6 @@ def list_projects(
         if item["trashed_at"] is None and item["boxes"] == 0:
             item["rendered"] = _rendered(item["sequence"], rendered_cache)
 
-    total_disk_bytes = _populate_disk_bytes(all_items)
     counts = _counts(all_items)
     folders = _folders_summary(all_items, view=view_norm)
 
@@ -560,7 +616,7 @@ def list_projects(
             "folders": folders,
             "counts": counts,
             "default_folder": studio_db.DEFAULT_FOLDER,
-            "total_disk_bytes": total_disk_bytes,
+            "total_disk_bytes": _cached_total_disk_bytes(all_items),
         }
 
     filtered = _filter_by_view(all_items, view_norm)
@@ -572,10 +628,14 @@ def list_projects(
         fts_hits = set(studio_db.fts_search(q_text))
         filtered = [p for p in filtered if p["id"] in fts_hits or _substring_match(p, q_text)]
 
+    filtered_disk_bytes = _populate_disk_bytes(filtered)
     ordered = _sort_items(filtered, view=view_norm, sort=sort_norm, direction=dir_norm)
     for item in ordered:
         if item["rendered"] is None:
             item["rendered"] = _rendered(item["sequence"], rendered_cache)
+
+    cached_workspace_total = _cached_total_disk_bytes(all_items)
+    total_disk_bytes = cached_workspace_total if cached_workspace_total is not None else filtered_disk_bytes
 
     return {
         "ok": True,

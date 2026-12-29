@@ -253,21 +253,21 @@ class TakeClearAndDeleteCurrentTest(unittest.TestCase):
         box_split_ref = self._make_entry(1, "b", 103, "2026-12-05T09:03:00", stem="seg_0002")
         bridge_take = {
             "stem": "bridge_b",
-            "frames": 29,
+            "frames": 22,
             "video": {"file": "bridge_b.mp4"},
             "created": "2026-12-05T09:04:00",
             "timeline": {"bridge": "b", "seed": 201},
         }
         layer_take = {
             "stem": "layer_l1",
-            "frames": 29,
+            "frames": 22,
             "video": {"file": "layer_l1.mp4"},
             "created": "2026-12-05T09:05:00",
             "timeline": {"layer": "l1", "seed": 202},
         }
         patch_take = {
             "stem": "patch_p1",
-            "frames": 29,
+            "frames": 22,
             "patch": "p1",
             "video": {"file": "patch_p1.mp4"},
             "created": "2026-12-05T09:06:00",
@@ -327,6 +327,95 @@ class TakeClearAndDeleteCurrentTest(unittest.TestCase):
         with mock.patch.object(takes, "busy", return_value=True):
             busy_res = takes.delete({**req, "apply": True})
         self.assertEqual(busy_res, {"ok": False, "error": takes.BUSY})
+
+    def test_delete_unused_protects_audio_freeze_patch_duplicate_active_and_unreadable_takes(self):
+        # 1) Referenced by audio_source_take, freeze.source_take, and patch.source_take
+        audio_ref = self._make_entry(0, "a", 301, "2026-12-05T09:11:00", stem="seg_0001")
+        freeze_ref = self._make_entry(0, "a", 302, "2026-12-05T09:12:00", stem="seg_0001")
+        patch_ref = self._make_entry(1, "b", 303, "2026-12-05T09:13:00", stem="seg_0002")
+        # 2) Duplicate active created (matches active seg_0001 created timestamp in setUp)
+        dup_active = self._make_entry(0, "a", 42, "2026-12-05T10:00:00", stem="seg_0001")
+        # 3) Missing / empty created metadata (must fail closed)
+        missing_created = self._make_entry(0, "a", 304, "", stem="seg_0001")
+        missing_created.pop("created", None)
+        # 4) Unreadable metadata (entry=None via transient OSError during safe_open; must fail closed)
+        locked_take = self._make_entry(0, "a", 305, "2026-12-05T09:15:00", stem="seg_0001")
+        # 5) One genuinely unprotected unused take (should be deleted)
+        deletable = self._make_entry(1, "b", 306, "2026-12-05T09:16:00", stem="seg_0002")
+
+        rel_audio = self._archive_take("audio_ref", audio_ref, b"1" * 256)
+        rel_freeze = self._archive_take("freeze_ref", freeze_ref, b"2" * 256)
+        rel_patch = self._archive_take("patch_ref", patch_ref, b"3" * 256)
+        rel_dup = self._archive_take("dup_active", dup_active, b"4" * 256)
+        rel_missing = self._archive_take("missing_created", missing_created, b"5" * 256)
+        rel_locked = self._archive_take("locked_take", locked_take, b"6" * 256)
+        rel_deletable = self._archive_take("deletable", deletable, b"7" * 512)
+
+        locked_latent = os.path.normcase(os.path.abspath(os.path.join(self.folder, rel_locked, "seg_0001.safetensors")))
+        orig_safe_open = takes.safe_open
+        fail_locked = {"active": True}
+
+        def flaky_safe_open(path, *args, **kwargs):
+            if fail_locked["active"] and os.path.normcase(os.path.abspath(path)) == locked_latent:
+                raise PermissionError("transient file lock")
+            return orig_safe_open(path, *args, **kwargs)
+
+        line = document([
+            box(
+                "a",
+                107,
+                seed=42,
+                audio_source_take="2026-12-05T09:11:00",
+                freeze={"source_frame": 0, "source_take": "2026-12-05T09:12:00"},
+            ),
+            box(
+                "b",
+                107,
+                cut=True,
+                seed=99,
+                patches=[
+                    {
+                        "id": "p1",
+                        "kind": "take",
+                        "in_frame": 0,
+                        "out_frame": 22,
+                        "source_take": "2026-12-05T09:13:00",
+                    }
+                ],
+            ),
+        ])
+        req = {
+            "name": self.seq,
+            "timeline": json.dumps(line),
+            "settings": KNOWN,
+            "scope": "unused",
+        }
+
+        takes._ENTRY_CACHE.clear()
+        with mock.patch.object(takes, "safe_open", side_effect=flaky_safe_open), \
+                mock.patch.object(project_store, "referenced_takes", return_value=set()), \
+                mock.patch("h3_continuity.library_service.invalidate_disk_bytes_cache") as mock_invalidate:
+            dry = takes.delete({**req, "apply": False})
+            self.assertTrue(dry["ok"], dry)
+            self.assertEqual(dry["count"], 1)
+            self.assertEqual(dry["protected_by_checkpoints"], 3)
+
+            applied = takes.delete({**req, "apply": True})
+            self.assertTrue(applied["ok"], applied)
+            self.assertEqual(applied["count"], 1)
+            self.assertEqual(applied["protected_by_checkpoints"], 3)
+            mock_invalidate.assert_called_once_with(self.folder)
+
+        # Only the genuinely unprotected unused take was removed.
+        self.assertFalse(os.path.exists(os.path.join(self.folder, rel_deletable)))
+        for rel in (rel_audio, rel_freeze, rel_patch, rel_dup, rel_missing, rel_locked):
+            self.assertTrue(os.path.isdir(os.path.join(self.folder, rel)), f"Expected {rel} to be preserved")
+
+        # Verify read_entry() did NOT cache None on transient OSError: once lock clears, it reads metadata.
+        fail_locked["active"] = False
+        recovered = takes.read_entry(locked_latent)
+        self.assertIsInstance(recovered, dict)
+        self.assertEqual(recovered.get("created"), "2026-12-05T09:15:00")
 
 
 if __name__ == "__main__":

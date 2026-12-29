@@ -107,7 +107,9 @@ def read_entry(path, *, _stat=None):
     try:
         with safe_open(path, framework="pt") as f:
             entry = json.loads((f.metadata() or {})["h3c"])
-    except (OSError, KeyError, ValueError, SafetensorError):
+    except OSError:
+        return None
+    except (KeyError, ValueError, SafetensorError):
         entry = None
     result = entry if isinstance(entry, dict) else None
     _entry_cache_put(key, result)
@@ -933,12 +935,16 @@ def _chosen(sequence, body):
         active_created = {
             entry.get("created")
             for _, _, _, entry in _active_manifest_items(sequence.manifest)
-            if entry.get("created")
+            if isinstance(entry.get("created"), str) and entry.get("created")
         }
-        return [
-            take for take in sequence.saved
-            if not ((take.get("entry") or {}).get("created") in active_created)
-        ]
+        chosen = []
+        for take in sequence.saved:
+            created = (take.get("entry") or {}).get("created")
+            if not (isinstance(created, str) and created):
+                continue
+            if created not in active_created:
+                chosen.append(take)
+        return chosen
     raise ValueError(f"H3 Timeline: there is no takes scope {scope!r}")
 
 
@@ -1398,6 +1404,7 @@ def _delete_current(sequence, box_id, protected, apply):
         if staged:
             shutil.rmtree(os.path.join(sequence.folder, staged), ignore_errors=True)
         sequence.reload()
+        _invalidate_disk_bytes_cache(sequence.folder)
     return {"ok": True, "count": 1, "bytes": total_bytes, "protected_by_checkpoints": 0}
 
 
@@ -1474,6 +1481,15 @@ def _remove(sequence, chosen):
             manifest["takes"] = [item for item in manifest.get("takes", []) if item.get("folder") not in removed]
             store.write_manifest(sequence.folder, manifest)
             sequence.reload()
+            _invalidate_disk_bytes_cache(sequence.folder)
+
+
+def _invalidate_disk_bytes_cache(folder):
+    try:
+        from . import library_service
+        library_service.invalidate_disk_bytes_cache(folder)
+    except Exception:
+        pass
 
 
 def status(body, *, cancelled=None):

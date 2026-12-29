@@ -1844,8 +1844,9 @@ async def library_projects_list(request):
     try:
         query = request.query
         include_projects = str(query.get("include_projects", "1")).strip().lower() not in ("0", "false", "no")
+        executor = _SEQUENCE_EXECUTOR if include_projects else _FAST_EXECUTOR
         result = await _run(
-            _FAST_EXECUTOR,
+            executor,
             library_service.list_projects,
             q=query.get("q", ""),
             view=query.get("view", "active"),
