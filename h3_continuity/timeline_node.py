@@ -11,7 +11,7 @@ import re
 from comfy_api.latest import io
 from comfy_execution.graph_utils import ExecutionBlocker
 
-from . import conditioning, latents, store, timing, shot_preview, refmods, audio_tracks, visual_memory
+from . import conditioning, latents, media, store, timing, shot_preview, refmods, audio_tracks, visual_memory
 from . import box_checks, bridges, dialogue, studio_pictures, voice_clips, reference_replacements, replacement_candidates
 from . import partial_video, patches, replacement, regeneration, layers, stacks, stills, track_output, tracks, imported_videos
 from . import disk_cache
@@ -3606,7 +3606,9 @@ class H3C_Timeline(io.ComfyNode):
         )
 
     @classmethod
-    def fingerprint_inputs(cls, name, **kwargs):
+    def fingerprint_inputs(cls, name=None, **kwargs):
+        if not isinstance(name, str) or "timeline" not in kwargs or kwargs.get("timeline") is None:
+            return float("nan")
         raw_tl = kwargs.get("timeline")
         if isinstance(raw_tl, str) and "render_continuous_export" in raw_tl:
             try:
@@ -3695,8 +3697,6 @@ class H3C_Timeline(io.ComfyNode):
                 value += (("loop", loop_info["source_record"] if loop_info else None, loop_guide_stamp),)
             return (*value, voice_clips.fingerprint(parsed)) if parsed.voice_clips else value
 
-        if not isinstance(name, str):
-            return float("nan")
         return validation.safe_fingerprint(_compute)
 
     @classmethod
@@ -3749,6 +3749,8 @@ class H3C_Timeline(io.ComfyNode):
 
     @classmethod
     def check_lazy_status(cls, timeline="{}", images=None, audios=None, videos=None, video_audios=None, **kwargs):
+        if timeline is None:
+            return []
         raw = None
         try:
             if isinstance(timeline, str):
@@ -3762,7 +3764,8 @@ class H3C_Timeline(io.ComfyNode):
         parsed = rules.parse(timeline)
         disabled = parsed.disabled_refs
         replacements = reference_replacements.effective(parsed)
-        context = int(kwargs.get("context_frames", 39))
+        raw_context = kwargs.get("context_frames")
+        context = 39 if raw_context is None else int(raw_context)
         if raw is not None and raw.get("render_patch") is not None:
             patch_id = raw.get("render_patch")
             found_patch = next(
@@ -4409,7 +4412,9 @@ class H3C_Timeline(io.ComfyNode):
             latent = latents.pin_target_audio(latent, effective_audios[next_index][pin_slot], audio_vae, node="H3 Timeline")
             box.notes.append(f"Target audio pinned from {pin_slot} (audio_noise_mask = 0.0).")
         from . import protection
-        segment.protection_source = protection.source_info(parsed, next_index, by_index, is_done, guides, ending, folder=folder)
+        segment.protection_source = protection.source_info(
+            parsed, next_index, by_index, is_done, guides, ending, folder=folder, manifest=manifest
+        )
         segment.box_order = [item.id for item in parsed.boxes]
         has_edits = any(stacks.has_clip_edits(parsed, i) for i in range(len(parsed.boxes)))
         segment.restack = stacks.restacker(parsed, len(parsed.boxes)) if parsed.layers or parsed.tracks is not None or has_edits else None
@@ -5510,6 +5515,70 @@ class H3C_Timeline(io.ComfyNode):
         return io.NodeOutput(positive, negative, latent, segment, bridge["seed"], plan.prompt, info,
                              ui={"h3c_timeline": [status]})
 
+    @staticmethod
+    def _load_gpu_flatten_context_frames(
+        folder, parsed, manifest, index, base_entry, base_video, out_ctx, width, height, vae
+    ):
+        """Return `(out_ctx, height, width, 3)` float RGB context frames from predecessor tail or `vae.decode`, or None."""
+        from fractions import Fraction
+        import av
+        import numpy as np
+        import torch
+        from . import color as color_mod, media as media_mod
+
+        carried_from = base_entry.get("carried_from") if isinstance(base_entry, dict) else None
+        pred_dir, pred = None, None
+        if carried_from:
+            found = stacks._find_take_by_created(folder, manifest, carried_from)
+            if found is not None:
+                pred_dir, pred = found
+        elif parsed is not None:
+            prev_idx = rules.previous_index(parsed, index, adjacent=True)
+            if prev_idx is not None:
+                found = stacks._resolve_base_entry(folder, parsed, manifest, prev_idx)
+                if found is not None:
+                    pred_dir, pred = found
+
+        if pred_dir and isinstance(pred, dict) and isinstance(pred.get("video"), dict) and pred["video"].get("file"):
+            pred_path = os.path.join(pred_dir, pred["video"]["file"])
+            if os.path.isfile(pred_path):
+                _, _, _, _, pred_rate, pred_space = media_mod._signature(pred_path)
+                pred_count = media_mod._source_frames(pred_path, 0, None)
+                pred_picks, _ = media_mod._picks(0, pred_count, pred_rate, Fraction(timing.FPS), Fraction(0))
+                if pred_picks:
+                    if len(pred_picks) >= out_ctx:
+                        tail_picks = pred_picks[-out_ctx:]
+                    else:
+                        tail_picks = pred_picks[:1] * (out_ctx - len(pred_picks)) + pred_picks
+                    decoded_ctx = []
+                    pos, last_rgb = 0, None
+                    with av.open(pred_path) as container:
+                        for number, frame in enumerate(container.decode(video=0)):
+                            if pos >= len(tail_picks):
+                                break
+                            if number < tail_picks[pos]:
+                                continue
+                            last_rgb = media_mod._frame_to_rgb(frame, pred_space, "sRGB", width, height, color_mod)
+                            while pos < len(tail_picks) and tail_picks[pos] == number:
+                                decoded_ctx.append(last_rgb)
+                                pos += 1
+                    while pos < len(tail_picks) and last_rgb is not None:
+                        decoded_ctx.append(last_rgb)
+                        pos += 1
+                    if len(decoded_ctx) == out_ctx:
+                        return torch.from_numpy(np.stack(decoded_ctx, axis=0)).float()
+
+        if base_video is not None and vae is not None and hasattr(vae, "decode"):
+            ctx_tokens = timing.tokens_for_frames(out_ctx)
+            decoded_px = vae.decode(base_video[:1, :, :ctx_tokens])
+            ctx_t = decoded_px.reshape(-1, *decoded_px.shape[-3:])[..., :3].float().cpu()
+            if ctx_t.shape[1] != height or ctx_t.shape[2] != width:
+                ctx_t = torch.nn.functional.interpolate(
+                    ctx_t.movedim(-1, 1), size=(height, width), mode="bilinear", align_corners=False
+                ).movedim(1, -1)
+            return media_mod.fit_frame_count(ctx_t, out_ctx)
+        return None
+
     @classmethod
     def flatten(cls, index, parsed, name, folder, manifest, width, height, context, carry_audio, ref_image_size,
                 audio_context_frames, clip, vae, audio_vae, negative, *, defer_full_video=False,
@@ -5526,14 +5595,72 @@ class H3C_Timeline(io.ComfyNode):
 
         box = parsed.boxes[index]
         plan = flatten_mod.build_gpu_flatten_plan(folder, parsed, manifest, index)
+        base_pair = stacks._resolve_base_entry(folder, parsed, manifest, index)
+        base_dir, base_entry = base_pair if base_pair is not None else (folder, None)
+        audio_pair = stacks._resolve_audio_base_entry(folder, parsed, manifest, index, base_pair=base_pair)
+        audio_dir, audio_entry = audio_pair if audio_pair is not None else (base_dir, base_entry)
+        trim_in, _, _ = stacks._box_trim(parsed, index)
+        active = stacks._active_patches(folder, parsed, manifest, index, base_entry) if base_entry is not None else []
+        cont = flatten_mod.resolve_flatten_continuity(
+            base_dir,
+            base_entry,
+            audio_entry,
+            trim_in,
+            active,
+            freeze=stacks._box_freeze(parsed, index),
+            switch=stacks._switch(parsed, index, None),
+            clip_id=box.id,
+            require_base_latents=True,
+            require_overlap=True,
+        )
+
         stack_entry = stacks.ensure_clip_stack(folder, parsed, manifest, index, crf=FULL_VIDEO_CRF)
         if stack_entry is None or not stack_entry.get("video"):
             raise ValueError(f"H3 Timeline: clip {index + 1} has no composited video to flatten")
+        stack_dir = folder if stack_entry is not base_entry else base_dir
 
-        video_path = os.path.join(folder, stack_entry["video"]["file"])
-        _, _, _, _, src_rate, src_space = media_mod._signature(video_path)
         visible = plan["visible_frames"]
-        grid_frames = plan["grid_frames"]
+        out_ctx = cont.out_ctx
+        incoming_video_intact = cont.incoming_video_intact
+        incoming_audio_intact = cont.incoming_audio_intact
+        carried_from = cont.carried_from
+        audio_pin = cont.audio_pin
+        overlap_source = cont.overlap_source
+        overlap_meta = cont.overlap_meta
+        base_ctx = int(base_entry.get("context_frames") or 0) if isinstance(base_entry, dict) else 0
+
+        base_video = None
+        ctx_frames_t = None
+        ctx_tokens = 0
+        if out_ctx > 0 and incoming_video_intact and base_entry is not None:
+            ctx_tokens = timing.tokens_for_frames(out_ctx)
+            loaded_v, _ = store.load_segment_latents(base_dir, base_entry)
+            if (
+                loaded_v is not None
+                and loaded_v.ndim == 5
+                and loaded_v.shape[2] >= ctx_tokens
+                and tuple(loaded_v.shape[3:]) == (height // 16, width // 16)
+            ):
+                base_video = loaded_v[:1]
+                ctx_frames_t = cls._load_gpu_flatten_context_frames(
+                    folder, parsed, manifest, index, base_entry, base_video, out_ctx, width, height, vae
+                )
+            if base_video is None or ctx_frames_t is None:
+                out_ctx = 0
+                ctx_tokens = 0
+                incoming_video_intact = False
+                incoming_audio_intact = False
+                carried_from = None
+                audio_pin = None
+                overlap_source = None
+                overlap_meta = None
+                base_video = None
+                ctx_frames_t = None
+
+        grid_frames = flatten_mod._grid_frames_for(out_ctx + visible)
+
+        video_path = os.path.join(stack_dir, stack_entry["video"]["file"])
+        _, _, _, _, src_rate, src_space = media_mod._signature(video_path)
         src_count = media_mod._source_frames(video_path, 0, None)
         picks, _ = media_mod._picks(0, src_count, src_rate, Fraction(timing.FPS), Fraction(0))
         if not picks:
@@ -5556,6 +5683,8 @@ class H3C_Timeline(io.ComfyNode):
             decoded.append(last_rgb)
             position += 1
         frames_t = torch.from_numpy(np.stack(decoded, axis=0)).float()
+        if ctx_frames_t is not None:
+            frames_t = torch.cat([ctx_frames_t, frames_t], dim=0)
         padded = media_mod.fit_frame_count(frames_t, grid_frames)
         video_latent = vae.encode(padded)
         if video_latent.ndim == 4:
@@ -5567,24 +5696,33 @@ class H3C_Timeline(io.ComfyNode):
                 f"H3 Timeline: VAE encoded flattened clip as {tuple(video_latent.shape)}, "
                 f"expected (1, 24, {expected_tokens}, H/16, W/16)"
             )
+        if (
+            out_ctx > 0
+            and base_video is not None
+            and base_video.shape[2] >= ctx_tokens
+            and base_video.shape[3:] == video_latent.shape[3:]
+        ):
+            video_latent = video_latent.clone()
+            video_latent[:, :, :ctx_tokens] = base_video[:1, :, :ctx_tokens].to(
+                device=video_latent.device, dtype=video_latent.dtype
+            )
 
         expected_ticks = timing.ticks_for_frames(grid_frames)
         stack_sr = stack_entry.get("audio_sample_rate")
-        stack_wave = store.load_waveform(folder, stack_entry) if stack_sr else None
+        stack_wave = store.load_waveform(stack_dir, stack_entry) if stack_sr else None
         if stack_wave is not None and stack_sr:
             if plan["needs_audio_vae"]:
                 if audio_vae is None:
                     raise ValueError("H3 Timeline: connect audio_vae to GPU-flatten composited audio")
                 vae_sr = int(getattr(audio_vae, "audio_sample_rate", 32000))
-                wave = stack_wave.float().cpu()
-                if int(stack_entry.get("context_frames") or 0) > 0:
-                    s_ctx = int(stack_entry["context_frames"])
-                    p0 = timing.sample_at_frame(s_ctx, int(stack_sr))
-                    want_vis = timing.sample_at_frame(visible, int(stack_sr))
-                    wave = wave[:, p0:p0 + want_vis]
-                if int(stack_sr) != vae_sr:
+                wave, wave_sr = flatten_mod._build_flattened_waveform(
+                    folder, stack_dir, stack_entry, audio_dir, audio_entry or {}, out_ctx, visible
+                )
+                if wave is None or not wave_sr:
+                    wave, wave_sr = stack_wave.float().cpu(), int(stack_sr)
+                if int(wave_sr) != vae_sr:
                     import comfy.audio
-                    wave = comfy.audio.resample(wave, int(stack_sr), vae_sr)
+                    wave = comfy.audio.resample(wave, int(wave_sr), vae_sr)
                 wave = wave[:2] if wave.shape[0] >= 2 else wave.repeat(2, 1)
                 want_samples = timing.sample_at_frame(grid_frames, vae_sr)
                 if wave.shape[1] < want_samples:
@@ -5596,15 +5734,46 @@ class H3C_Timeline(io.ComfyNode):
                     audio_latent = torch.nn.functional.pad(audio_latent, (0, expected_ticks - audio_latent.shape[-1]))
                 elif audio_latent.shape[-1] > expected_ticks:
                     audio_latent = audio_latent[..., :expected_ticks]
+                if (
+                    out_ctx > 0
+                    and incoming_audio_intact
+                    and audio_entry is not None
+                    and store.has_segment_latents(audio_dir, audio_entry)
+                ):
+                    _, base_audio_raw = store.load_segment_latents(audio_dir, audio_entry)
+                    ctx_ticks = timing.ticks_for_frames(out_ctx)
+                    base_prefix = flatten_mod.slice_audio_latent_window(
+                        base_audio_raw,
+                        audio_entry,
+                        0,
+                        out_ctx,
+                        out_ctx,
+                        base_context_frames=base_ctx,
+                        strict=False,
+                    )
+                    if base_prefix.shape[-1] >= ctx_ticks and audio_latent.shape[-1] >= ctx_ticks:
+                        audio_latent = audio_latent.clone()
+                        audio_latent[..., :ctx_ticks] = base_prefix[..., :ctx_ticks].to(
+                            device=audio_latent.device, dtype=audio_latent.dtype
+                        )
             else:
-                audio_pair = stacks._resolve_audio_base_entry(folder, parsed, manifest, index)
-                if audio_pair is not None and store.has_segment_latents(*audio_pair):
-                    _, base_audio = store.load_segment_latents(*audio_pair)
-                    audio_ctx = int(audio_pair[1].get("context_frames") or 0)
-                    t0 = timing.ticks_for_frames(audio_ctx)
-                    audio_latent = base_audio[:1, ..., t0:t0 + expected_ticks].clone()
+                if audio_entry is not None and store.has_segment_latents(audio_dir, audio_entry):
+                    _, base_audio = store.load_segment_latents(audio_dir, audio_entry)
+                    audio_latent = flatten_mod.slice_audio_latent_window(
+                        base_audio,
+                        audio_entry,
+                        trim_in,
+                        out_ctx,
+                        out_ctx + visible,
+                        base_context_frames=base_ctx,
+                        strict=False,
+                    )
                     if audio_latent.shape[-1] < expected_ticks:
-                        audio_latent = torch.nn.functional.pad(audio_latent, (0, expected_ticks - audio_latent.shape[-1]))
+                        audio_latent = torch.nn.functional.pad(
+                            audio_latent, (0, expected_ticks - audio_latent.shape[-1])
+                        )
+                    elif audio_latent.shape[-1] > expected_ticks:
+                        audio_latent = audio_latent[..., :expected_ticks]
                 else:
                     audio_latent = torch.zeros((1, 32, 2, expected_ticks), dtype=video_latent.dtype, device=video_latent.device)
         else:
@@ -5622,10 +5791,9 @@ class H3C_Timeline(io.ComfyNode):
         parsed_after = copy.deepcopy(parsed)
         flatten_mod._apply_flattened_box_state(parsed_after, index, visible)
 
-        base_pair = stacks._resolve_base_entry(folder, parsed, manifest, index)
         base_tl = {
             k: v
-            for k, v in ((base_pair[1].get("timeline") if base_pair else None) or {}).items()
+            for k, v in ((base_entry.get("timeline") if base_entry else None) or {}).items()
             if k not in continuity.UNSAVED
         }
         slots_after = rules.box_slots(parsed_after, index, context)
@@ -5653,7 +5821,7 @@ class H3C_Timeline(io.ComfyNode):
         sequence = continuity.SequenceRef(name, folder, index + 1, None, None, None)
         segment = continuity.SegmentPlan(
             sequence=sequence,
-            context_frames=0,
+            context_frames=out_ctx,
             carried_ticks=audio_latent.shape[-1],
             frames=grid_frames,
             latent_size=tuple(video_latent.shape[3:]),
@@ -5677,6 +5845,17 @@ class H3C_Timeline(io.ComfyNode):
                 "stack_stem": stack_entry["stem"],
                 "stack_video": copy.deepcopy(stack_entry["video"]),
                 "patch_ids": [p["id"] for p in stacks._box_patches(parsed, index)],
+                "flatten_meta": {
+                    "context_frames": out_ctx,
+                    "carried_audio": bool(out_ctx > 0 and incoming_audio_intact),
+                    "carried_from": carried_from,
+                    "audio_pin": copy.deepcopy(audio_pin) if audio_pin is not None else None,
+                    "overlap_source": overlap_source,
+                    "overlap_meta": copy.deepcopy(overlap_meta) if isinstance(overlap_meta, dict) else None,
+                    "stack_dir": stack_dir,
+                    "audio_dir": audio_dir,
+                    "audio_entry": copy.deepcopy(audio_entry) if isinstance(audio_entry, dict) else None,
+                },
                 "skip_video_decode": True,
                 "use_raw_audio_vae": True,
                 "defer_full_video": defer_full_video,

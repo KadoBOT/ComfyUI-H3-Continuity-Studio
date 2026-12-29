@@ -455,8 +455,8 @@ test('_jumpToWarning enables Advanced, switches to detail_camera, scrolls into v
     pill.click();
 
     if (origScrollTopDesc) Object.defineProperty(scrollParent, 'scrollTop', origScrollTopDesc);
-    assert.equal(panel.advanced, true, `${tc.code}: clicking pill must enable Advanced`);
-    assert.equal(box.prompt_spec.advanced, true, `${tc.code}: spec.advanced must be persisted`);
+    assert.equal(panel.advanced, true, `${tc.code}: clicking pill must reveal Advanced locally`);
+    assert.equal(box.prompt_spec.advanced, false, `${tc.code}: spec.advanced must stay unmutated`);
     assert.equal(panel.section, 'detail_camera', `${tc.code}: must switch to detail_camera`);
     const scrollRestoreIdx = events.lastIndexOf('scrollTop:180');
     const scrollIntoViewIdx = events.indexOf('scrollIntoView:center');

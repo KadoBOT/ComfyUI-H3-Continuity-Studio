@@ -1,41 +1,41 @@
 import {decorateIcon,icon,setIconLabel} from './h3c_icons.mjs?v=e91c97b6efd3';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=eeb671e712ec';
-import {TrackEditor} from './h3c_track_editor.mjs?v=2419906fe7c8';
+import {TrackEditor} from './h3c_track_editor.mjs?v=02078aff9826';
 import {Pins, SwitchSection} from './h3c_switch_section.mjs?v=04e3bb4043b7';
-import {SceneMapSection} from './h3c_scene_map_panel.mjs?v=1d3f5d98d899';
-import * as tracks from './h3c_tracks.mjs?v=4b50c85b60ed';
+import {SceneMapSection} from './h3c_scene_map_panel.mjs?v=31ef2fd70730';
+import * as tracks from './h3c_tracks.mjs?v=2beaad31d4e1';
 // The H3 Timeline editor: a track of boxes, the selected box and the shared prompt.
 // Plain DOM without ComfyUI imports; the host object connects it to the node.
-import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=287c7da474d0';
+import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=cc8a9617de97';
 import { promptSections, promptShots, writePromptSections } from './h3c_prompt_sections.mjs?v=1f35473e5668';
-import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=4720f7110806';
-import {compilePromptSpec, normalizePromptSpec, rawToPromptSpec} from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
-import * as model from './h3c_timeline_model.mjs?v=f1e0068696b2';
-import * as videoLayers from './h3c_layers.mjs?v=f1e0068696b2';
-import { AudioLanes } from './h3c_audio_lanes.mjs?v=68862f0542b9';
-import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides, resolveLoopTargetInfo } from './h3c_shot_preview.mjs?v=f1e0068696b2';
-import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=295de8e5ebb0';
-import {StillBatchControl} from './h3c_still_batch.mjs?v=fa74c2f92bb9';
-import { splitBox, splitTiming } from './h3c_shot_split.mjs?v=98535a40452a';
+import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=a11d7fe2f170';
+import {compilePromptSpec, normalizePromptSpec, rawToPromptSpec} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
+import * as model from './h3c_timeline_model.mjs?v=c579bc7e4b07';
+import * as videoLayers from './h3c_layers.mjs?v=c579bc7e4b07';
+import { AudioLanes } from './h3c_audio_lanes.mjs?v=baf6ea2bb2c5';
+import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides, resolveLoopTargetInfo } from './h3c_shot_preview.mjs?v=c579bc7e4b07';
+import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=58591619dec4';
+import {StillBatchControl} from './h3c_still_batch.mjs?v=d3c441a42246';
+import { splitBox, splitTiming } from './h3c_shot_split.mjs?v=387ccbf5adaf';
 import { fillReferenceSwitches } from './h3c_reference_switches.mjs?v=d63226c7d6bc';
-import { ReferenceReplacements } from './h3c_reference_replacements.mjs?v=1a130683c52b';
+import { ReferenceReplacements } from './h3c_reference_replacements.mjs?v=99f6d45ae1fb';
 import { fillPicturePicker, mentionedReferences, referenceChip } from './h3c_reference_pictures.mjs?v=1ed9acc114e7';
-import { CastPage } from './h3c_cast.mjs?v=571a4b8b73c3';
-import { PicturesPanel, highestSlot } from './h3c_pictures.mjs?v=9d8eda4885fb';
+import { CastPage } from './h3c_cast.mjs?v=9eb63e309ac4';
+import { PicturesPanel, highestSlot } from './h3c_pictures.mjs?v=8c481e90be70';
 import { CheckPanel, hasCheckIssue } from './h3c_check.mjs?v=0ce2b765017c';
-import { BridgePanel, CutTransitionPanel, bridgeLine } from './h3c_bridges.mjs?v=c7622b7df106';
-import { DialoguePanel } from './h3c_dialogue.mjs?v=25d2e459bc06';
+import { BridgePanel, CutTransitionPanel, bridgeLine } from './h3c_bridges.mjs?v=137ec2b108fa';
+import { DialoguePanel } from './h3c_dialogue.mjs?v=175cd5b682c4';
 import { ChainSettings } from './h3c_chain_settings.mjs?v=e72e3cb1aedd';
-import { exportedVideo, joinRegion, videoClock, videoSeconds } from './h3c_partial_video.mjs?v=5d8426c8c242';
-import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=d5aa823da54f';
+import { exportedVideo, joinRegion, videoClock, videoSeconds } from './h3c_partial_video.mjs?v=eb7b336d0590';
+import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=082ed6e47107';
 import { drawsSame, replaceChanged, setAccessibleLabel, setText, showImages, syncChildren } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { bindSelectableGroup } from './h3c_a11y.mjs?v=86429c164546';
 import { attachAccessibleSlider, formatFrameTime, formatTimecode, preserveHandleFocus, syncAccessibleSlider } from './h3c_accessible_handle.mjs?v=0c0a3f43526f';
 import { formatCastChanges } from './h3c_story_client.mjs?v=55d9da64a690';
-import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=1fcf1eb9b800';
+import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=4442a683ee0d';
 import { openBatchRenderDialog } from './h3c_batch_render.mjs?v=e0cfc0ce1f34';
-import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=98ac6b4291d6';
-import { bindPointerDrag, isSnapBypass, resolveSnap, resolveSnapFrame } from './h3c_timeline_interactions.mjs?v=f8b6e1da14ec';
+import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=3450f8cb1313';
+import { bindPointerDrag, isSnapBypass, resolveSnap, resolveSnapFrame } from './h3c_timeline_interactions.mjs?v=64e0da60bcee';
 import { markCommittedNumberInput } from './h3c_history.mjs?v=b15ea56fe9b4';
 import { formatTriggerWordsNotice } from './h3c_timeline_sockets.mjs?v=66def88fd31e';
 import {
@@ -52,7 +52,7 @@ import {
   extractClipAttributes,
   openPasteAttributesDialog,
   selectedBoxIndices,
-} from './h3c_bulk_inspector.mjs?v=cc61bd407706';
+} from './h3c_bulk_inspector.mjs?v=d88170b5ec7e';
 
 export { MAX_TAKES, H3_MODE_LABELS, describeH3Mode };
 
@@ -583,6 +583,31 @@ const CSS = `
 .h3ct-marker:hover { z-index: 5; }
 .h3ct-marker:hover::after { outline: 2px solid #fff; outline-offset: 1px; }
 .h3ct-marker:focus-visible { outline: 2px solid #fff; outline-offset: -2px; z-index: 5; }
+.h3ct-marker-pop { position: absolute; z-index: 80; width: 264px; max-width: calc(100% - 16px); box-sizing: border-box;
+  background: #1d212a; color: #e8ecf4; border: 1px solid #4b5363; border-radius: 10px; padding: 10px;
+  box-shadow: 0 16px 36px -8px rgba(0,0,0,.78); display: flex; flex-direction: column; gap: 8px; color-scheme: dark; }
+.h3ct-marker-pop-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 12px; font-weight: 600; color: #c7d2e4; }
+.h3ct-marker-pop-close { width: 24px; height: 24px; padding: 0; border: 1px solid transparent; border-radius: 5px;
+  background: transparent; color: #b7c2d4; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; font-size: 14px; line-height: 1; }
+.h3ct-marker-pop-close:hover, .h3ct-marker-pop-close:focus-visible { background: #2c3342; border-color: #5b6578; color: #fff; }
+.h3ct-marker-pop-field { display: flex; flex-direction: column; gap: 4px; font-size: 11px; color: #b7c2d4; }
+.h3ct-marker-pop-label, .h3ct-marker-pop-notes { width: 100%; box-sizing: border-box; padding: 6px 8px; border: 1px solid #3c4454;
+  border-radius: 6px; background: #141821; color: #eef2f9; font: inherit; font-size: 12px; }
+.h3ct-marker-pop-label:focus, .h3ct-marker-pop-notes:focus { outline: 2px solid #7aa2f7; outline-offset: 0; border-color: #7aa2f7; }
+.h3ct-marker-pop-notes { resize: vertical; min-height: 48px; }
+.h3ct-marker-pop-colors { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.h3ct-marker-pop-swatch { width: 24px; height: 24px; padding: 0; border: 2px solid transparent; border-radius: 999px;
+  background: transparent; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; }
+.h3ct-marker-pop-swatch::before { content: ''; width: 14px; height: 14px; border-radius: 999px; background: var(--swatch-color, #4EA1F3);
+  border: 1px solid rgba(0,0,0,.45); }
+.h3ct-marker-pop-swatch[aria-pressed="true"] { border-color: #ffffff; background: rgba(255,255,255,.12); }
+.h3ct-marker-pop-swatch:focus-visible { outline: 2px solid #7aa2f7; outline-offset: 1px; }
+.h3ct-marker-pop-actions { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-top: 2px; }
+.h3ct-marker-pop-save, .h3ct-marker-pop-delete { padding: 5px 10px; border-radius: 6px; font-size: 12px; font-weight: 600; cursor: pointer; }
+.h3ct-marker-pop-save { border: 1px solid #5c8df6; background: #2c52a0; color: #f5f8ff; }
+.h3ct-marker-pop-save:hover, .h3ct-marker-pop-save:focus-visible { background: #3662bc; }
+.h3ct-marker-pop-delete { border: 1px solid #7f3939; background: #381e22; color: #f7b7b4; }
+.h3ct-marker-pop-delete:hover, .h3ct-marker-pop-delete:focus-visible { background: #4c252b; border-color: #c75a56; }
 .h3ct-marquee { position: absolute; top: 2px; bottom: 2px; z-index: 6; pointer-events: none;
   background: rgba(122,162,247,.18); border: 1px dashed #8fbcff; border-radius: 2px; }
 .h3ct-seam-banner { display: flex; flex-direction: column; gap: 6px; padding: 7px 10px; border: 1px solid #8a6d3b;
@@ -1748,6 +1773,7 @@ export class TimelineEditor {
     this.cast = new CastPage(this);
     this.castEl = this.cast.root;
     this.expandedTimeline = new ExpandedTimeline(this);
+    this.markerPopover = null;
     this.root.append(head, this.importVideoInput, this.readOnlyEl, this.seamBannerEl, this.feedbackEl, this.referencesEl, this.pictures.root, this.refmodsEl, this.chain.root, this.castEl, this.frameImages.preparation.root, this.stillBatch.root, lane, this.trackEditor.footer, this.hintEl,
       this.panelEl);
     this.renderRefmods();
@@ -1989,6 +2015,7 @@ export class TimelineEditor {
 
   destroy() {
     this._destroyed = true;
+    this.closeMarkerPopover();
     this.cancelPlayheadBoundsSync();
     if (this.promptForm?.dispose) this.promptForm.dispose();
     else this.promptForm?.destroy?.();
@@ -3855,31 +3882,323 @@ export class TimelineEditor {
     return res.guide !== null ? res.frame : null;
   }
 
-  addOrEditMarkerAt(frame = this.playheadFrame ?? 0, { label, color, promptFn } = {}) {
+  closeMarkerPopover({ restoreFocus = false } = {}) {
+    const active = this.markerPopover;
+    if (!active) return false;
+    const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+    const hadFocus = Boolean(
+      activeEl && (
+        activeEl === active.el
+        || activeEl === active.labelInput
+        || activeEl === active.notesInput
+        || active.el?.contains?.(activeEl)
+      )
+    );
+    if (active.onOutsidePointerDown && typeof document?.removeEventListener === 'function') {
+      document.removeEventListener('pointerdown', active.onOutsidePointerDown, true);
+    }
+    active.el?.remove?.();
+    this.markerPopover = null;
+    if (restoreFocus) {
+      const isFocusable = (node) => {
+        if (!node || node.isConnected === false || typeof node.focus !== 'function') return false;
+        if (node.disabled || node.hidden) return false;
+        const tag = String(node.tagName || '').toUpperCase();
+        if (tag === 'BUTTON' || tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA' || tag === 'A' || tag === 'SUMMARY') {
+          return true;
+        }
+        const tabAttr = typeof node.getAttribute === 'function' ? node.getAttribute('tabindex') : null;
+        if (tabAttr != null && tabAttr !== '') return true;
+        if (typeof node.tabIndex === 'number' && node.tabIndex >= 0) return true;
+        const isRealDom = typeof globalThis.HTMLElement === 'function' && node instanceof globalThis.HTMLElement;
+        return !isRealDom && typeof node.tabIndex === 'number' && node.tabIndex === -1;
+      };
+      const markerLayer = (active.inExpanded && this.expandedTimeline?.active)
+        ? this.expandedTimeline?.rulerMarkerLayer
+        : (this.rulerBody ?? this.rulerEl);
+      let livePin = null;
+      for (const child of markerLayer?.children ?? []) {
+        if (child?.dataset?.markerId === active.markerId) {
+          livePin = child;
+          break;
+        }
+      }
+      const prevEl = active.previousActiveEl && active.previousActiveEl !== (typeof document !== 'undefined' ? document.body : null)
+        ? active.previousActiveEl
+        : null;
+      const candidates = [
+        livePin,
+        active.restoreFocusEl,
+        prevEl,
+        active.container,
+        this.laneEl?.closest?.('.h3cx-studio, .h3cs'),
+        this.root,
+      ];
+      let restored = false;
+      for (const target of candidates) {
+        if (isFocusable(target)) {
+          target.focus();
+          restored = true;
+          break;
+        }
+      }
+      if (!restored && hadFocus) activeEl?.blur?.();
+    } else if (hadFocus) {
+      activeEl?.blur?.();
+    }
+    return true;
+  }
+
+  openMarkerPopover(markerId, { anchorEl = null } = {}) {
+    if (this.readOnly.length) return null;
+    const marker = (this.state.markers ?? []).find((m) => m.id === markerId);
+    if (!marker) return null;
+    const rawActive = typeof document !== 'undefined' ? document.activeElement : null;
+    const previousActiveEl = (this.markerPopover?.el?.contains?.(rawActive) || rawActive === this.markerPopover?.el)
+      ? (this.markerPopover.previousActiveEl ?? null)
+      : rawActive;
+    this.closeMarkerPopover();
+
+    const inExpanded = Boolean(this.expandedTimeline?.active && this.expandedTimeline?.root);
+    const container = inExpanded
+      ? this.expandedTimeline.root
+      : (this.laneEl?.closest?.('.h3cx-studio, .h3cs') || this.root);
+    if (!container) return null;
+    if (!container.style?.position && container === this.root) container.style.position = 'relative';
+
+    let resolvedAnchor = anchorEl;
+    if (!resolvedAnchor) {
+      const markerLayer = inExpanded ? this.expandedTimeline?.rulerMarkerLayer : (this.rulerBody ?? this.rulerEl);
+      for (const child of markerLayer?.children ?? []) {
+        if (child?.dataset?.markerId === markerId) {
+          resolvedAnchor = child;
+          break;
+        }
+      }
+      if (!resolvedAnchor) {
+        resolvedAnchor = inExpanded ? this.expandedTimeline?.rulerEl : (this.playheadOverlay && !this.playheadOverlay.hidden ? this.playheadOverlay : this.rulerEl);
+      }
+    }
+
+    const pop = el('div', 'h3ct-marker-pop');
+    pop.setAttribute('role', 'dialog');
+    pop.setAttribute('aria-label', `Edit marker at frame ${marker.frame}`);
+    pop.dataset.markerId = marker.id;
+
+    const head = el('div', 'h3ct-marker-pop-head');
+    head.append(el('span', '', `Marker · f${marker.frame} (${model.seconds(marker.frame)} s)`));
+    const closeBtn = el('button', 'h3ct-marker-pop-close', '×');
+    closeBtn.type = 'button';
+    closeBtn.setAttribute('aria-label', 'Close marker editor');
+    closeBtn.addEventListener('click', () => this.closeMarkerPopover({ restoreFocus: true }));
+    head.append(closeBtn);
+
+    const labelField = el('label', 'h3ct-marker-pop-field');
+    labelField.append(el('span', '', 'Label'));
+    const labelInput = el('input', 'h3ct-marker-pop-label');
+    labelInput.type = 'text';
+    labelInput.value = marker.label || '';
+    labelInput.placeholder = 'Marker label';
+    labelInput.setAttribute('aria-label', 'Marker label');
+    labelField.append(labelInput);
+
+    const colorField = el('div', 'h3ct-marker-pop-field');
+    colorField.append(el('span', '', 'Color'));
+    const colorsRow = el('div', 'h3ct-marker-pop-colors');
+    colorsRow.setAttribute('role', 'group');
+    colorsRow.setAttribute('aria-label', 'Marker color');
+    let selectedColor = marker.color || model.DEFAULT_MARKER_COLOR;
+    const presets = model.MARKER_COLORS?.length
+      ? model.MARKER_COLORS
+      : [{ color: model.DEFAULT_MARKER_COLOR, name: 'Blue' }];
+    const swatches = [];
+    const syncSwatches = () => {
+      for (const btn of swatches) {
+        const active = btn.dataset.color?.toLowerCase() === selectedColor.toLowerCase();
+        btn.setAttribute('aria-pressed', String(active));
+      }
+    };
+    for (const preset of presets) {
+      const swatch = el('button', 'h3ct-marker-pop-swatch');
+      swatch.type = 'button';
+      swatch.dataset.color = preset.color;
+      swatch.title = preset.name;
+      swatch.setAttribute('aria-label', preset.name);
+      if (typeof swatch.style?.setProperty === 'function') swatch.style.setProperty('--swatch-color', preset.color);
+      else swatch.style['--swatch-color'] = preset.color;
+      swatch.addEventListener('click', () => {
+        selectedColor = preset.color;
+        syncSwatches();
+      });
+      swatches.push(swatch);
+      colorsRow.append(swatch);
+    }
+    syncSwatches();
+    colorField.append(colorsRow);
+
+    const notesField = el('label', 'h3ct-marker-pop-field');
+    notesField.append(el('span', '', 'Notes'));
+    const notesInput = el('textarea', 'h3ct-marker-pop-notes');
+    notesInput.rows = 2;
+    notesInput.value = marker.notes || '';
+    notesInput.placeholder = 'Optional notes…';
+    notesInput.setAttribute('aria-label', 'Marker notes');
+    notesField.append(notesInput);
+
+    const actions = el('div', 'h3ct-marker-pop-actions');
+    const deleteBtn = el('button', 'h3ct-marker-pop-delete', 'Delete');
+    deleteBtn.type = 'button';
+    const saveBtn = el('button', 'h3ct-marker-pop-save', 'Save');
+    saveBtn.type = 'button';
+    actions.append(deleteBtn, saveBtn);
+
+    const save = () => {
+      const current = (this.state.markers ?? []).find((m) => m.id === marker.id);
+      if (!current) {
+        this.closeMarkerPopover();
+        return;
+      }
+      this.host.undoStep?.();
+      model.updateMarker(this.state, marker.id, {
+        label: labelInput.value,
+        color: selectedColor || model.DEFAULT_MARKER_COLOR,
+        notes: notesInput.value,
+      });
+      this.commit();
+      this.host.undoStep?.();
+      this.closeMarkerPopover({ restoreFocus: true });
+    };
+
+    const remove = () => {
+      this.removeMarkerById(marker.id);
+      this.closeMarkerPopover({ restoreFocus: true });
+    };
+
+    saveBtn.addEventListener('click', save);
+    deleteBtn.addEventListener('click', remove);
+    labelInput.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        event.stopPropagation();
+        save();
+      }
+    });
+    notesInput.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
+        event.preventDefault();
+        event.stopPropagation();
+        save();
+      }
+    });
+    pop.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        this.closeMarkerPopover({ restoreFocus: true });
+      }
+    });
+
+    pop.append(head, labelField, colorField, notesField, actions);
+    container.append(pop);
+
+    // Position anchored near the marker pin or playhead, flipping above if near container bottom
+    const cRect = container.getBoundingClientRect?.();
+    const aRect = resolvedAnchor?.getBoundingClientRect?.();
+    if (cRect && aRect && cRect.width > 0) {
+      const scrollLeft = Number(container.scrollLeft) || 0;
+      const scrollTop = Number(container.scrollTop) || 0;
+      const popWidth = 264;
+      const popRect = pop.getBoundingClientRect?.();
+      const popHeight = (popRect && popRect.height > 0) ? popRect.height : 240;
+      const rawLeft = (aRect.left - cRect.left) + scrollLeft + (aRect.width / 2) - (popWidth / 2);
+      const minLeft = scrollLeft + 8;
+      const maxLeft = Math.max(minLeft, scrollLeft + cRect.width - popWidth - 8);
+      const left = Math.max(minLeft, Math.min(maxLeft, rawLeft));
+      const belowTop = (aRect.bottom - cRect.top) + scrollTop + 6;
+      const aboveTop = (aRect.top - cRect.top) + scrollTop - popHeight - 6;
+      const minTop = scrollTop + 8;
+      const maxBottom = scrollTop + cRect.height - 8;
+      const top = (cRect.height > 0 && belowTop + popHeight > maxBottom && aboveTop >= minTop)
+        ? aboveTop
+        : Math.max(minTop, belowTop);
+      pop.style.left = `${Math.round(left)}px`;
+      pop.style.top = `${Math.round(top)}px`;
+    } else {
+      pop.style.left = '12px';
+      pop.style.top = '36px';
+    }
+
+    const onOutsidePointerDown = (event) => {
+      const target = event?.target;
+      if (!target) return;
+      if (typeof pop.contains === 'function' && pop.contains(target)) return;
+      this.closeMarkerPopover();
+    };
+    if (typeof document?.addEventListener === 'function') {
+      document.addEventListener('pointerdown', onOutsidePointerDown, true);
+    }
+
+    this.markerPopover = {
+      el: pop,
+      markerId: marker.id,
+      inExpanded,
+      container,
+      labelInput,
+      notesInput,
+      swatches,
+      saveBtn,
+      deleteBtn,
+      closeBtn,
+      onOutsidePointerDown,
+      restoreFocusEl: resolvedAnchor,
+      previousActiveEl,
+    };
+    labelInput.focus?.();
+    labelInput.select?.();
+    return this.markerPopover;
+  }
+
+  addOrEditMarkerAt(frame = this.playheadFrame ?? 0, { label, color, notes, promptFn, anchorEl } = {}) {
     if (this.readOnly.length) return null;
     const f = Math.max(0, Math.round(Number(frame) || 0));
     const existing = (this.state.markers ?? []).find((m) => Math.abs(m.frame - f) <= 2);
+    const hasProgrammaticPatch = label !== undefined || color !== undefined || notes !== undefined;
     if (existing) {
-      let nextLabel = label;
-      if (nextLabel === undefined && typeof (promptFn ?? globalThis.prompt) === 'function') {
-        const ask = promptFn ?? globalThis.prompt;
-        const answer = ask(`Marker at frame ${existing.frame} (leave empty to delete):`, existing.label || '');
+      if (typeof promptFn === 'function' && !hasProgrammaticPatch) {
+        const answer = promptFn(`Marker at frame ${existing.frame} (leave empty to delete):`, existing.label || '');
         if (answer == null) return existing;
-        nextLabel = answer;
-      }
-      if (nextLabel === '') {
+        if (answer === '') {
+          this.host.undoStep?.();
+          model.removeMarker(this.state, existing.id);
+          this.commit();
+          this.host.undoStep?.();
+          return null;
+        }
         this.host.undoStep?.();
-        model.removeMarker(this.state, existing.id);
+        model.updateMarker(this.state, existing.id, { label: answer });
         this.commit();
         this.host.undoStep?.();
-        return null;
+        return existing;
       }
-      if (nextLabel !== undefined) {
+      if (hasProgrammaticPatch) {
+        if (label === '') {
+          this.host.undoStep?.();
+          model.removeMarker(this.state, existing.id);
+          this.commit();
+          this.host.undoStep?.();
+          return null;
+        }
         this.host.undoStep?.();
-        model.updateMarker(this.state, existing.id, { label: nextLabel, ...(color ? { color } : {}) });
+        model.updateMarker(this.state, existing.id, {
+          ...(label !== undefined ? { label } : {}),
+          ...(color ? { color } : {}),
+          ...(notes !== undefined ? { notes } : {}),
+        });
         this.commit();
         this.host.undoStep?.();
+        return existing;
       }
+      this.openMarkerPopover(existing.id, { anchorEl });
       return existing;
     }
     this.host.undoStep?.();
@@ -3888,6 +4207,7 @@ export class TimelineEditor {
       f,
       label ?? `Marker ${(this.state.markers?.length ?? 0) + 1}`,
       color ?? model.DEFAULT_MARKER_COLOR,
+      notes ?? '',
     );
     this.commit();
     this.host.undoStep?.();
@@ -7233,7 +7553,8 @@ export class TimelineEditor {
       pin.dataset.markerId = marker.id;
       pin.dataset.frame = String(marker.frame);
       pin.setAttribute('aria-label', `Marker ${marker.label || marker.id} at frame ${marker.frame}`);
-      pin.title = `${marker.label || 'Marker'} · f${marker.frame} (${model.seconds(marker.frame)} s) — click to seek, drag to move, double-click to rename, Alt+click to delete`;
+      const notesSuffix = marker.notes ? `\n${marker.notes}` : '';
+      pin.title = `${marker.label || 'Marker'} · f${marker.frame} (${model.seconds(marker.frame)} s) — click to seek, drag to move, double-click to edit, Alt+click to delete${notesSuffix}`;
       pin.style.left = percent(marker.frame / span);
       const markerColor = marker.color || model.DEFAULT_MARKER_COLOR;
       if (typeof pin.style?.setProperty === 'function') pin.style.setProperty('--h3ct-marker-color', markerColor);
@@ -7260,7 +7581,7 @@ export class TimelineEditor {
         event.stopPropagation();
         const id = pin.dataset.markerId;
         const current = (this.state.markers ?? []).find((m) => m.id === id);
-        if (current) this.addOrEditMarkerAt(current.frame);
+        if (current) this.openMarkerPopover(current.id, { anchorEl: pin });
       });
       items.push(pin);
     }
@@ -7798,7 +8119,7 @@ export class TimelineEditor {
       : box.memory === 'scene_tail'
       ? 'Remembers only the latest 5-frame moment of the preceding clip in this scene (instead of frame 0 at scene start), avoiding outdated posture/blocking from earlier continuations. Never replays the preceding clip.'
       : box.memory === 'cast'
-      ? "Same-scene cuts without speech also receive a trailing replay (up to 22 frames) of the preceding shot for layout and movement, even when character pictures are supplied. When someone speaks on either side of the cut, they remember the last 5 frames instead, because H3 would copy the earlier lip movement. Cast adds earlier character and place views. A new scene skips the previous scene's replay and follows its new setting prompt; a clip without a schedule uses Same scene."
+      ? "Same-scene cuts without speech also receive a trailing replay (up to 22 frames) of the preceding shot for layout and movement, even when character pictures are supplied. When someone speaks on either side of the cut, they remember the last 5 frames instead, because H3 would copy the earlier lip movement. Cast adds earlier character, prop, and place views from the same track. A new scene skips the previous scene's replay and follows its new setting prompt; a clip without a schedule uses Same scene."
       : 'Same-scene cuts without speech receive a trailing replay (up to 22 frames) of the preceding shot for layout, object appearance and movement. When someone speaks on either side of the cut, they remember the last 5 frames instead, because H3 would copy the earlier lip movement. Same scene also remembers its establishing view; a new scene starts fresh and follows its new setting prompt. Selected moments add chosen earlier views.');
     const viewState = layer ? videoLayers.layerView(this.state, this.selected, layer.id) : this.state;
     const sources = model.memorySources(viewState, this.selected);
