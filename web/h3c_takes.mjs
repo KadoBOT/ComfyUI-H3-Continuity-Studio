@@ -354,8 +354,9 @@ class Section {
     this.actions = el('div', 'h3ctk-head h3ctk-actions');
     this.actions.append(this.otherButton);
     if (this.kind === 'box') {
+      this.unusedButton = button('Delete unused takes in this sequence', '', () => panel.remove(this, {scope: 'unused'}));
       this.unusableButton = button('Delete unusable takes in this sequence', '', () => panel.remove(this, {scope: 'unusable'}));
-      this.actions.append(this.unusableButton);
+      this.actions.append(this.unusedButton, this.unusableButton);
     }
     this.confirmEl = el('div', 'h3ctk-confirm');
     this.askEl = el('span', 'h3ctk-ask');
@@ -374,7 +375,8 @@ class Section {
   // part: the list's {in_use, takes} for this section, {error} when the list failed, or null. off: why Use and the
   // deletes are off, or ''.
   show(part, off) {
-    this.root.hidden = !part || (!part.error && !part.in_use && !part.takes?.length && !this.note);
+    const showSequenceActions = this.kind === 'box' && this.panel.editor.host.projectAttached !== true;
+    this.root.hidden = !part || (!part.error && !part.in_use && !part.takes?.length && !this.note && !showSequenceActions);
     if (this.root.hidden) return;
     setText(this.titleEl, this.patch ? 'Patch takes' : this.bridge ? 'Bridge takes' : 'Clip takes');
     const inUse = part.in_use, inUseNodes = [];
@@ -449,8 +451,13 @@ class Section {
     const beside = [...above.parentNode.children];
     if (beside[beside.indexOf(above) + 1] !== this.confirmEl) above.after(this.confirmEl);
     this.actions.hidden = !!part.error || this.panel.editor.host.projectAttached === true;
+    this.otherButton.hidden = this.kind === 'box' && !part.in_use && !(part.takes?.length > 0);
     this.otherButton.disabled = !!off;
     this.otherButton.title = off || `Delete every saved take of this ${this.patch ? 'patch' : this.bridge ? 'bridge' : 'clip'}, keeping the take in use`;
+    if (this.unusedButton) {
+      this.unusedButton.disabled = !!off;
+      this.unusedButton.title = off || 'Delete every archived take in this sequence, keeping active and protected takes';
+    }
     if (this.unusableButton) {
       this.unusableButton.disabled = !!off;
       this.unusableButton.title = off || 'Delete every saved take in this sequence that can’t be used';
@@ -990,6 +997,8 @@ export class TakesPanel {
     const found = await this.editor.host.takes('delete', {...body, apply: false});
     if (!found?.ok) return this.setNote(section, boxId, found?.error ?? 'Takes unavailable.', true, patchId);
     const protectedCount = Number(found.protected_by_checkpoints) || 0;
+    const backendProtectedNote = typeof found.protected_note === 'string' && found.protected_note.trim()
+      ? found.protected_note.trim() : '';
     const protectedNote = protectedCount > 0
       ? ` (${protectedCount} ${protectedCount === 1 ? 'take' : 'takes'} protected by checkpoints)` : '';
     if (!found.count) {
@@ -999,11 +1008,17 @@ export class TakesPanel {
           false, patchId);
       }
       return this.setNote(section, boxId,
-        request.scope === 'current' ? 'No current take to delete.' : `No takes to delete${protectedNote}.`,
+        request.scope === 'current'
+          ? 'No current take to delete.'
+          : backendProtectedNote
+            ? `No takes to delete. ${backendProtectedNote}`
+            : `No takes to delete${protectedNote}.`,
         false, patchId);
     }
-    const keptNote = protectedCount > 0
-      ? ` ${protectedCount} ${protectedCount === 1 ? 'take' : 'takes'} protected by checkpoints will be kept.` : '';
+    const keptNote = backendProtectedNote
+      ? ` ${backendProtectedNote}`
+      : protectedCount > 0
+        ? ` ${protectedCount} ${protectedCount === 1 ? 'take' : 'takes'} protected by checkpoints will be kept.` : '';
     const askText = request.scope === 'current'
       ? `Delete current take (${size(found.bytes)})? This can’t be undone.`
       : `Delete ${counted(found)}? This can’t be undone.${keptNote}`;
@@ -1031,9 +1046,14 @@ export class TakesPanel {
         }
       }
       const protectedCount = Number(found.protected_by_checkpoints) || 0;
+      const backendProtectedNote = typeof found.protected_note === 'string' && found.protected_note.trim()
+        ? found.protected_note.trim() : '';
       const protectedNote = protectedCount > 0
         ? ` (${protectedCount} ${protectedCount === 1 ? 'take' : 'takes'} protected by checkpoints kept)` : '';
-      return this.setNote(section, boxId, `Deleted ${counted(found)}${protectedNote}.`, false, patchId);
+      const msg = backendProtectedNote
+        ? `Deleted ${counted(found)}. ${backendProtectedNote}`
+        : `Deleted ${counted(found)}${protectedNote}.`;
+      return this.setNote(section, boxId, msg, false, patchId);
     });
     if (section.patch) {
       if (this.patchTarget?.boxId === boxId && this.patchTarget?.patchId === patchId) this.askPatch(boxId, patchId);
