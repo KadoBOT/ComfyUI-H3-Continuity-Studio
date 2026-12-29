@@ -34,9 +34,33 @@ class ClipLorasMcpTest(unittest.TestCase):
             'extra_widgets': {},
         }
         self.host.routes[('GET', '/h3c/loras')] = (200, {
-            'ok': True,
             'loras': ['style.safetensors', 'motion.safetensors'],
-            'count': 2,
+            'entries': [{'name': 'style.safetensors'}, {'name': 'motion.safetensors'}],
+            'continuity_weights': [
+                {
+                    'filename': 'h3_seam_continuity_lora_v1.safetensors',
+                    'kind': 'dit_lora',
+                    'version': 'v1',
+                    'storage': 'bundled',
+                    'compatible_nodes': ['H3C_ContinuationModel', 'H3C_ClipLoraRouter'],
+                    'available': True,
+                    'size_bytes': 2528872,
+                    'sha256': 'b354ea6c5ead0e6a4d1b160fd0e88bb1ddc728729d3c47a2a52bb51468f5c976',
+                    'sha256_verified': True,
+                },
+                {
+                    'filename': 'h3_antiburn_universal_v1.safetensors',
+                    'kind': 'dit_lora',
+                    'version': 'v1',
+                    'storage': 'external',
+                    'external_status': 'unpublished',
+                    'compatible_nodes': ['H3C_ContinuationModel'],
+                    'available': False,
+                    'size_bytes': None,
+                    'sha256': None,
+                    'sha256_verified': False,
+                },
+            ],
         })
         self.host.routes[('POST', '/h3c/agent/projects/read')] = lambda r: (200, {
             'target': self.target.wire(),
@@ -59,7 +83,11 @@ class ClipLorasMcpTest(unittest.TestCase):
     def test_h3_list_loras_calls_get_h3c_loras(self):
         result = self.tools.h3_list_loras()
         self.assertEqual(result['loras'], ['style.safetensors', 'motion.safetensors'])
-        self.assertEqual(result['count'], 2)
+        self.assertEqual(result['entries'], [{'name': 'style.safetensors'}, {'name': 'motion.safetensors'}])
+        self.assertEqual(len(result['continuity_weights']), 2)
+        self.assertTrue(result['continuity_weights'][0]['available'])
+        self.assertTrue(result['continuity_weights'][0]['sha256_verified'])
+        self.assertEqual(result['continuity_weights'][1]['external_status'], 'unpublished')
 
     def test_set_box_loras_sets_overrides_and_syncs_clip_loras_requires(self):
         self.tools.h3_timeline_edit(
