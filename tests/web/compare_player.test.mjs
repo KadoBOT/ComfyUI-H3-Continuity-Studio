@@ -266,6 +266,167 @@ test('ComparePlayer split-wipe divider is keyboard accessible and supports point
   }
 });
 
+test('ComparePlayer supports single-pointer stage click positioning and suppresses drag-release click', () => {
+  const media = makeMediaDom();
+  try {
+    const wipeChanges = [];
+    const player = new ComparePlayer({
+      srcA: '/view/a.mp4',
+      srcB: '/view/b.mp4',
+      onWipeChange: (pct) => wipeChanges.push(pct),
+    });
+    player.stage.getBoundingClientRect = () => ({ left: 100, width: 400, top: 0, height: 225 });
+
+    const stageClick = (clientX, { target = player.stage, button = 0 } = {}) => {
+      const ev = new CustomEvent('click', { bubbles: true, cancelable: true });
+      ev.button = button;
+      ev.clientX = clientX;
+      Object.defineProperty(ev, 'target', { value: target });
+      player.stage.dispatchEvent(ev);
+    };
+
+    // Single-pointer stage click in wipe layout repositions divider
+    stageClick(220); // (220 - 100) / 400 = 30%
+    assert.equal(player.wipe, 30);
+    assert.equal(player.divider.getAttribute('aria-valuenow'), '30');
+    assert.equal(player.divider.getAttribute('aria-valuetext'), '30%');
+    assert.deepEqual(wipeChanges, [30]);
+
+    // Click targeting divider or its handle is ignored
+    stageClick(380, { target: player.divider });
+    stageClick(380, { target: player.handle });
+    assert.equal(player.wipe, 30);
+
+    // Non-finite clientX and zero-width stage are ignored
+    stageClick(Number.NaN);
+    stageClick(undefined);
+    assert.equal(player.wipe, 30);
+    player.stage.getBoundingClientRect = () => ({ left: 100, width: 0, top: 0, height: 225 });
+    stageClick(380);
+    assert.equal(player.wipe, 30);
+    player.stage.getBoundingClientRect = () => ({ left: 100, width: 400, top: 0, height: 225 });
+
+    // Side-by-side layout ignores stage clicks
+    player.setLayout('side-by-side');
+    stageClick(380);
+    assert.equal(player.wipe, 30);
+    player.setLayout('wipe');
+
+    // Drag release suppresses the immediate stage click, but subsequent stage clicks work
+    const ptrEv = (type, clientX) => {
+      const ev = new CustomEvent(type, { bubbles: true, cancelable: true });
+      ev.button = 0;
+      ev.pointerId = 1;
+      ev.clientX = clientX;
+      player.divider.dispatchEvent(ev);
+    };
+    ptrEv('pointerdown', 300); // 50%
+    ptrEv('pointermove', 340); // 60%
+    ptrEv('pointerup', 340);
+    assert.equal(player.wipe, 60);
+
+    stageClick(140); // immediately after drag release -> suppressed
+    assert.equal(player.wipe, 60);
+
+    stageClick(140); // subsequent normal click -> 10%
+    assert.equal(player.wipe, 10);
+
+    // destroy() removes the stage click listener
+    const callsBeforeDestroy = wipeChanges.length;
+    player.destroy();
+    stageClick(420);
+    assert.equal(player.wipe, 10);
+    assert.equal(wipeChanges.length, callsBeforeDestroy);
+  } finally {
+    media.restore();
+  }
+});
+
+test('ComparePlayer provides single-pointer wipe step and preset toolbar controls', () => {
+  const media = makeMediaDom();
+  try {
+    const wipeChanges = [];
+    const player = new ComparePlayer({
+      srcA: '/view/a.mp4',
+      srcB: '/view/b.mp4',
+      onWipeChange: (pct) => wipeChanges.push(pct),
+    });
+
+    assert.equal(player.wipeGroup.getAttribute('role'), 'group');
+    assert.equal(player.wipeGroup.getAttribute('aria-label'), 'Split wipe position');
+    assert.equal(player.wipeGroup.hidden, false);
+
+    const stepLeft = buttonNamed(player.controls, '-5%');
+    const preset25 = buttonNamed(player.controls, '25%');
+    const preset50 = buttonNamed(player.controls, '50%');
+    const preset75 = buttonNamed(player.controls, '75%');
+    const stepRight = buttonNamed(player.controls, '+5%');
+
+    assert.equal(stepLeft.getAttribute('aria-label'), 'Move split wipe left 5%');
+    assert.equal(preset25.getAttribute('aria-label'), 'Set split wipe to 25%');
+    assert.equal(preset50.getAttribute('aria-label'), 'Set split wipe to 50%');
+    assert.equal(preset75.getAttribute('aria-label'), 'Set split wipe to 75%');
+    assert.equal(stepRight.getAttribute('aria-label'), 'Move split wipe right 5%');
+
+    // Initial state at 50%: 50% pressed, step buttons enabled
+    assert.equal(preset25.getAttribute('aria-pressed'), 'false');
+    assert.equal(preset50.getAttribute('aria-pressed'), 'true');
+    assert.equal(preset75.getAttribute('aria-pressed'), 'false');
+    assert.equal(stepLeft.disabled, false);
+    assert.equal(stepRight.disabled, false);
+
+    // Preset clicks update wipe and aria-pressed
+    preset25.click();
+    assert.equal(player.wipe, 25);
+    assert.equal(preset25.getAttribute('aria-pressed'), 'true');
+    assert.equal(preset50.getAttribute('aria-pressed'), 'false');
+    assert.equal(preset75.getAttribute('aria-pressed'), 'false');
+
+    preset75.click();
+    assert.equal(player.wipe, 75);
+    assert.equal(preset25.getAttribute('aria-pressed'), 'false');
+    assert.equal(preset75.getAttribute('aria-pressed'), 'true');
+
+    // Step buttons move by 5% and clear preset aria-pressed
+    stepRight.click();
+    assert.equal(player.wipe, 80);
+    assert.equal(preset75.getAttribute('aria-pressed'), 'false');
+
+    stepLeft.click();
+    assert.equal(player.wipe, 75);
+    assert.equal(preset75.getAttribute('aria-pressed'), 'true');
+
+    // Boundary disabled states at 0% and 100%
+    player.setWipe(0);
+    assert.equal(stepLeft.disabled, true);
+    assert.equal(stepRight.disabled, false);
+    stepRight.click();
+    assert.equal(player.wipe, 5);
+    assert.equal(stepLeft.disabled, false);
+
+    player.setWipe(100);
+    assert.equal(stepLeft.disabled, false);
+    assert.equal(stepRight.disabled, true);
+    stepLeft.click();
+    assert.equal(player.wipe, 95);
+    assert.equal(stepRight.disabled, false);
+
+    assert.ok(wipeChanges.includes(25));
+    assert.ok(wipeChanges.includes(75));
+    assert.ok(wipeChanges.includes(80));
+
+    // Layout toggle hides wipeGroup in side-by-side and restores it in wipe
+    player.sideBySideButton.click();
+    assert.equal(player.wipeGroup.hidden, true);
+    player.wipeButton.click();
+    assert.equal(player.wipeGroup.hidden, false);
+
+    player.destroy();
+  } finally {
+    media.restore();
+  }
+});
+
 test('ComparePlayer Swap A/B and audio selector enforce mutually exclusive audio', () => {
   const media = makeMediaDom();
   try {
