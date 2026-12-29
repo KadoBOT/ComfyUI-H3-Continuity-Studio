@@ -1,4 +1,4 @@
-import {ReferencePreparationPanel} from './h3c_reference_preparation.mjs?v=3729a01f0369';
+import {ReferencePreparationPanel} from './h3c_reference_preparation.mjs?v=a3dd87b5fe4b';
 // The Studio's Cast page: a pure Entity Registry of characters, places and props, their reference pictures,
 // looks over time, voice clips, and pinned frames. Cast edits update the registry without rewriting clip prompts.
 import * as model from './h3c_timeline_model.mjs?v=811fcda26840';
@@ -239,9 +239,11 @@ const CSS = `
 .h3cc-clip { min-width: 0; overflow-wrap: anywhere; }
 .h3cc-voice-clip .h3cc-hint { align-self: flex-start; }
 .h3cc-ai-bar { display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; border: 1px solid #2e3440; border-radius: 6px; background: #1a1d24; }
-.h3cc-ai-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 10px; }
+.h3cc-ai-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 10px; }
+.h3cc-ai-head-text { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; min-width: 0; }
 .h3cc-ai-title { font-size: 12px; font-weight: 600; color: #dfe3ea; }
 .h3cc-ai-sub { font-size: 11px; color: #9ea6b4; }
+.h3cc-prepare-refs-link { flex: 0 0 auto; font-size: 12px; padding: 2px 8px; }
 .h3cc-ai-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
 .h3cc-cast .h3cc-ai-controls :is(input, select) { min-height: 28px; height: 28px; padding: 3px 8px; font-size: 13px; border-radius: 5px; }
 .h3cc-ai-input { flex: 1 1 220px; min-width: 140px; }
@@ -1027,17 +1029,24 @@ export class CastPage {
     this.fieldset = el('fieldset', 'h3cc-fieldset');
     this.root.append(this.aiBar, this.noteEl, this.fieldset);
     this.preparation = editor.host.referenceCatalog ? new ReferencePreparationPanel(editor) : null;
-    if (this.preparation) this.root.prepend(this.preparation.root);
   }
 
   _createAiBar() {
     const section = el('section', 'h3cc-ai-bar');
     section.setAttribute('aria-label', 'AI Cast Director');
     const head = el('div', 'h3cc-ai-head');
-    head.append(
+    const headText = el('div', 'h3cc-ai-head-text');
+    headText.append(
       el('span', 'h3cc-ai-title', 'AI Cast Director'),
       el('span', 'h3cc-ai-sub', 'Create, update, and bind characters, places, and props with AI'),
     );
+    this.prepareReferencesBtn = button(
+      'Prepare references',
+      'Open the References workspace to generate or approve reference images',
+      () => this.root.dispatchEvent(new CustomEvent('h3c-show-page', {bubbles: true, detail: {page: 'prepare'}})),
+      'h3cc-prepare-refs-link',
+    );
+    head.append(headText, this.prepareReferencesBtn);
     const controls = el('div', 'h3cc-ai-controls');
     this.aiInput = el('input', 'h3ct-text h3cc-ai-input');
     this.aiInput.type = 'text';

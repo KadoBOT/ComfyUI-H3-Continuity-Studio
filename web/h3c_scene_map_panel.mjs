@@ -6,7 +6,7 @@ import {drawLayout} from './h3c_scene_map_draw.mjs?v=7143aaa9f4a0';
 import {parseLayout} from './h3c_scene_map_model.mjs?v=e7a88f4152e0';
 import {SwitchSection} from './h3c_switch_section.mjs?v=04e3bb4043b7';
 import {bindActionButton, bindTablist} from './h3c_a11y.mjs?v=86429c164546';
-import {focusSurface} from './h3c_focus.mjs?v=f52e67a0f441';
+import {focusSurface} from './h3c_focus.mjs?v=6ff91d818c20';
 import {createAsyncResource, renderAsyncStatus} from './h3c_async.mjs?v=3aecb7008879';
 
 let nextSceneMapPageId = 0;

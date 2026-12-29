@@ -65,7 +65,7 @@ These instructions apply to existing saved still prompts without rewriting them 
 
 ## Optional reusable references
 
-Open **Studio → Cast → Prepare references** before generating First, Last or Shots. Enable **Generate cast images**, **Generate location images**, and/or **Generate object / prop images**. These switches are independent and start off, including in existing Stories.
+Open **Studio → References → Prepare** (`Prepare | Pictures | Cached references`, also reachable from the **Prepare references** button on **Cast**) before generating First, Last or Shots. Enable **Generate cast images**, **Generate location images**, and/or **Generate object / prop images**. These switches are independent and start off, including in existing Stories.
 
 Each card is one independent Story asset: for example Mei, Dress and Bedroom. The panel does not automatically create character/outfit or character/scene combinations. Uploaded pictures linked to an asset appear as **Uploaded reference — ready** and require no new candidate. An extra can be anything reusable: clothing, a weapon, car, flowers, teddy bear, furniture or another prop. **Add object reference** adds an extra that the Story did not list; choose the current clip or **Use throughout this scene**.
 

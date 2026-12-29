@@ -87,7 +87,7 @@ Each Cast change is one step in the Studio's [editing history](../getting-starte
 
 ## Prepare references
 
-The optional **Prepare references** section creates reviewable image candidates for characters, scheduled looks, locations and arbitrary objects with a native still generator. See [First and last frames](../build/frame-guides.md#optional-reusable-images-for-cast).
+The optional **Prepare references** workflow lives under **References → Prepare** (`Prepare | Pictures | Cached references`), with a **Prepare references** shortcut in the Cast header. It creates reviewable image candidates for characters, scheduled looks, locations and arbitrary objects with a native still generator. See [First and last frames](../build/frame-guides.md#optional-reusable-images-for-cast).
 
 ## Add an entry to a clip
 
