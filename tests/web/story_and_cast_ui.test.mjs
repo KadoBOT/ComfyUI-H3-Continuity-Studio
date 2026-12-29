@@ -323,7 +323,7 @@ test('Blank Studio starter CTA and empty Inspector default to core clip writing 
   const absentStoryBtn = findAll(faceWithoutStory.root, (n) => n.tagName === 'BUTTON' && n.textContent.trim() === 'Story');
   assert.equal(absentStoryBtn.length, 0, 'TimelineFace omits Story button when openStory is absent');
 
-  // Starter CTA shows core clip buttons first and hides unwired AI Story & Cast
+  // Starter CTA shows core clip button first, hides + Add second clip at 0 clips, and hides unwired AI Story & Cast
   assert.equal(studio.starterCta.hidden, false, 'starter CTA is visible on 0-clip blank timeline');
   const startClipBtn = buttonNamed(studio.starterCta, 'Start writing Clip 1');
   const addSecondBtn = buttonNamed(studio.starterCta, '+ Add second clip');
@@ -332,28 +332,43 @@ test('Blank Studio starter CTA and empty Inspector default to core clip writing 
   assert.ok(startClipBtn && startClipBtn.classList.contains('h3ct-primary'), 'Start writing Clip 1 is the primary starter CTA');
   assert.equal(startClipBtn.hidden, false);
   assert.ok(addSecondBtn && !addSecondBtn.classList.contains('h3ct-primary'), '+ Add second clip is a secondary starter CTA');
-  assert.equal(addSecondBtn.hidden, false);
+  assert.equal(addSecondBtn.hidden, true, '+ Add second clip is hidden when timeline has 0 clips');
   assert.ok(starterWriteBtn && !starterWriteBtn.classList.contains('h3ct-primary'), 'Write full story with AI is a secondary button');
   assert.equal(starterWriteBtn.hidden, true, 'Write full story with AI is hidden when no AI backend is ready');
   assert.ok(starterCastBtn);
   assert.equal(starterCastBtn.hidden, true, 'Open Cast is hidden when no references or Cast entities exist');
 
+  // Stage starter template cards appear once with concise join metadata
+  assert.equal(studio.starterTemplatesRow.hidden, false, 'starter templates row is visible on 0-clip timeline');
+  assert.equal(studio.starterTemplateCards.length, 3);
+  for (const card of studio.starterTemplateCards) {
+    assert.ok(card.textContent.includes('continue'), 'stage template card shows continuing join metadata');
+  }
+
   // Top Story & Cast workspace tabs remain visible for explicit opt-in
   assert.equal(studio.pageButtons.story.hidden, false);
   assert.equal(studio.pageButtons.cast.hidden, false);
 
-  // Empty Inspector primary button is + Add Clip 1, and Write full story with AI is hidden
+  // Empty Inspector on desktop is calm guidance only (no duplicate starter template buttons, + Add Clip 1 hidden on desktop)
   assert.equal(studio.emptyInspector.hidden, false, 'emptyInspector is visible on 0-clip timeline');
+  assert.ok(studio.emptyInspector.textContent.includes('Select a clip on the Timeline'), 'emptyInspector shows calm desktop guidance');
+  const emptyTemplateBtns = findAll(studio.emptyInspector, (n) => n.tagName === 'BUTTON' && Boolean(n.dataset?.starterTemplate));
+  assert.equal(emptyTemplateBtns.length, 0, 'emptyInspector does not duplicate starter template buttons');
   const emptyAddClipBtn = buttonNamed(studio.emptyInspector, '+ Add Clip 1');
-  const emptyStoryBtn = buttonNamed(studio.emptyInspector, 'Write full story with AI');
-  assert.ok(emptyAddClipBtn && emptyAddClipBtn.classList.contains('h3ct-primary'), '+ Add Clip 1 is primary in emptyInspector');
-  assert.ok(emptyStoryBtn && !emptyStoryBtn.classList.contains('h3ct-primary'), 'Write full story with AI is secondary in emptyInspector');
-  assert.equal(emptyStoryBtn.hidden, true, 'Write full story with AI is hidden in emptyInspector when AI is unwired');
+  assert.ok(emptyAddClipBtn && emptyAddClipBtn.classList.contains('h3ct-primary'), '+ Add Clip 1 exists for mobile viewports');
+  assert.equal(emptyAddClipBtn.hidden, true, '+ Add Clip 1 is hidden in emptyInspector on desktop viewports');
 
-  // Connecting HTTP AI via setAiHttpReady(true) immediately reveals Write full story with AI as secondary
+  // Mobile viewport reveals the single + Add Clip 1 button inside emptyInspector
+  studio.mobileMedia.matches = true;
+  studio.renderMobile();
+  assert.equal(emptyAddClipBtn.hidden, false, '+ Add Clip 1 is visible in emptyInspector on mobile viewports');
+  studio.mobileMedia.matches = false;
+  studio.renderMobile();
+  assert.equal(emptyAddClipBtn.hidden, true, '+ Add Clip 1 hides again when returning to desktop viewport');
+
+  // Connecting HTTP AI via setAiHttpReady(true) immediately reveals Write full story with AI as secondary in starterCta
   host.setAiHttpReady(true);
   assert.equal(starterWriteBtn.hidden, false, 'setAiHttpReady(true) reveals Write full story with AI in starterCta');
-  assert.equal(emptyStoryBtn.hidden, false, 'setAiHttpReady(true) reveals Write full story with AI in emptyInspector');
   host.setAiHttpReady(false);
   assert.equal(starterWriteBtn.hidden, true, 'setAiHttpReady(false) hides Write full story with AI again');
 
@@ -377,14 +392,16 @@ test('Blank Studio starter CTA and empty Inspector default to core clip writing 
   studio.refresh();
   assert.equal(starterCastBtn.hidden, true);
 
-  // Clicking emptyInspector + Add Clip 1 creates and selects Clip 1 without opening Story
-  emptyAddClipBtn.click();
-  assert.equal(editor.state.boxes.length, 1, '+ Add Clip 1 creates Clip 1');
+  // Clicking Start writing Clip 1 creates and selects Clip 1 without opening Story, and reveals + Add second clip
+  startClipBtn.click();
+  assert.equal(editor.state.boxes.length, 1, 'Start writing Clip 1 creates Clip 1');
   assert.equal(editor.selected, 0);
-  assert.equal(studio.page, 'box', '+ Add Clip 1 stays in Viewer/Clip Inspector instead of opening Story');
+  assert.equal(studio.page, 'box', 'Start writing Clip 1 stays in Viewer/Clip Inspector instead of opening Story');
   assert.equal(studio.focusPage, null);
   assert.equal(studio.emptyInspector.hidden, true);
-  assert.equal(document.activeElement?.tagName, 'TEXTAREA', '+ Add Clip 1 focuses clip prompt textarea');
+  assert.equal(studio.starterCta.hidden, false, 'starter CTA stays visible while Clip 1 is blank');
+  assert.equal(addSecondBtn.hidden, false, '+ Add second clip appears once blank Clip 1 exists');
+  assert.equal(document.activeElement?.tagName, 'TEXTAREA', 'Start writing Clip 1 focuses clip prompt textarea');
 
   // Clicking Start writing Clip 1 on a blank 1-clip timeline keeps Clip 1 selected and focuses prompt
   document.activeElement?.blur?.();
@@ -412,7 +429,7 @@ test('Blank Studio starter CTA and empty Inspector default to core clip writing 
   assert.equal(studio.page, 'story', 'bottom toolbar AI Story button opens Story workspace');
 });
 
-test('Clicking + Add second clip on a 0-clip timeline creates Clip 1 and continuing Clip 2', async () => {
+test('Mobile emptyInspector + Add Clip 1 creates Clip 1 and reveals + Add second clip', async () => {
   const { studio, editor } = await makeHarness(
     { version: 1, prompt: '', boxes: [] },
     {
@@ -422,12 +439,78 @@ test('Clicking + Add second clip on a 0-clip timeline creates Clip 1 and continu
     },
   );
   const addSecondBtn = buttonNamed(studio.starterCta, '+ Add second clip');
+  const emptyAddClipBtn = buttonNamed(studio.emptyInspector, '+ Add Clip 1');
+  assert.equal(addSecondBtn.hidden, true, '+ Add second clip starts hidden at 0 clips');
+  studio.mobileMedia.matches = true;
+  studio.renderMobile();
+  assert.equal(emptyAddClipBtn.hidden, false);
+  emptyAddClipBtn.click();
+  assert.equal(editor.state.boxes.length, 1);
+  assert.equal(addSecondBtn.hidden, false, '+ Add second clip appears after blank Clip 1 is added');
+  document.activeElement?.blur?.();
   addSecondBtn.click();
   assert.equal(editor.state.boxes.length, 2);
   assert.equal(editor.state.boxes[1].cut, false);
   assert.equal(editor.selected, 1);
   assert.equal(studio.page, 'box');
   assert.equal(studio.focusPage, null);
+  assert.equal(studio.starterCta.hidden, true, 'starter CTA hides after Clip 2 is added');
+  assert.equal(document.activeElement?.tagName, 'TEXTAREA', '+ Add second clip restores focus onto Clip 2 prompt textarea');
+});
+
+test('Applying a starter template over a blank Clip 1 exits raw prompt mode into editable structured fields', async () => {
+  const { studio, editor } = await makeHarness(
+    { version: 1, prompt: '', boxes: [] },
+    {
+      hasTextAi: false,
+      connected: { images: [], audios: [], videos: [], video_audios: [] },
+      storySettings: { preferred_backend: 'http', base_url: '', model: '', thinking: 'on', chunk_media_mode: 'auto' },
+    },
+  );
+  const startClipBtn = buttonNamed(studio.starterCta, 'Start writing Clip 1');
+  startClipBtn.click();
+  assert.equal(editor.state.boxes.length, 1);
+  const reusedId = editor.state.boxes[0].id;
+  assert.equal(editor.rawPrompt, true, 'blank Clip 1 starts in raw prompt mode');
+  assert.equal(editor.structureEl.hidden, true);
+
+  const brollCard = studio.starterTemplateCards.find((card) => card.dataset.starterTemplate === 'broll-sequence');
+  assert.ok(brollCard, 'B-roll Sequence starter template card exists');
+  brollCard.click();
+
+  assert.equal(editor.state.boxes.length, 3, 'starter template populates 3 clips reusing blank Clip 1');
+  assert.equal(editor.state.boxes[0].id, reusedId, 'blank Clip 1 is reused in place');
+  assert.equal(editor.rawPrompt, false, 'applying starter template exits raw prompt mode');
+  assert.equal(editor.structureEl.hidden, false, 'structured prompt form is visible');
+  assert.equal(editor.rawPromptEl.hidden, true, 'raw prompt container is hidden');
+  assert.equal(document.activeElement?.tagName, 'TEXTAREA', 'focus lands on a prompt textarea');
+  assert.notEqual(document.activeElement, editor.promptEl, 'focus does not stay trapped in read-only raw textarea');
+  assert.equal(Boolean(document.activeElement?.readOnly), false, 'focused structured prompt textarea is editable');
+});
+
+test('Read-only timelines disable starterClipBtn and starterSecondClipBtn and block mutations', async () => {
+  const { studio, editor } = await makeHarness(
+    { version: 1, requires: ['future-feature-v99'], prompt: '', boxes: [] },
+    {
+      hasTextAi: false,
+      connected: { images: [], audios: [], videos: [], video_audios: [] },
+      storySettings: { preferred_backend: 'http', base_url: '', model: '', thinking: 'on', chunk_media_mode: 'auto' },
+    },
+  );
+  assert.deepEqual(editor.readOnly, ['future-feature-v99']);
+  studio.syncStarterCta();
+
+  assert.equal(studio.starterClipBtn.disabled, true, 'starterClipBtn is disabled when timeline is read-only');
+  assert.equal(studio.starterSecondClipBtn.disabled, true, 'starterSecondClipBtn is disabled when timeline is read-only');
+  assert.equal(studio.emptyInspectorClipBtn.disabled, true, 'emptyInspectorClipBtn is disabled when timeline is read-only');
+  for (const card of studio.starterTemplateCards) {
+    assert.equal(card.disabled, true, 'starter template cards are disabled when timeline is read-only');
+  }
+
+  studio.startWritingClip1();
+  assert.equal(editor.state.boxes.length, 0, 'startWritingClip1 is a no-op when timeline is read-only');
+  studio.addSecondClip();
+  assert.equal(editor.state.boxes.length, 0, 'addSecondClip is a no-op when timeline is read-only');
 });
 
 test('Expanded Story workspace persists duration/pacing/format/audio/detail, two-way syncs Visual Style, runs Write/Outline/Expand, renders Cast/Notes/Suggestions, and saves Thinking effort', async () => {

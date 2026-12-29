@@ -120,7 +120,7 @@ test('dark-theme contrast rules in LibraryManager, DatasetExportDialog, and Stil
   assert.match(exportDialog, /\.h3cd-btn-primary:hover:not\(:disabled\)\s*\{[^}]*background:\s*var\(--h3b-accent-hover,\s*#335ea6\);/);
 
   const stillBatch = readWeb('h3c_still_batch.mjs');
-  assert.match(stillBatch, /\.h3csb-badge\.disabled\{background:#343a46;color:#b8c0ce\}/);
+  assert.match(stillBatch, /\.h3csb-badge\.disabled\{background:var\(--h3c-border\);color:var\(--h3b-muted\)\}/);
 });
 
 test('all nine repaired rules drop outline: none, inset offsets are applied, and .h3cx-studio keeps outline: none', () => {
