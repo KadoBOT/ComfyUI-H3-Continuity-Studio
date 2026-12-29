@@ -1,7 +1,7 @@
 // Mention highlights for the H3 Timeline's text boxes: a layer behind a textarea repeats its text with each @image
 // and @audio mention marked, and a card shows which reference the mention under the pointer is. Plain DOM without
 // ComfyUI imports.
-import { mentionParts } from './h3c_timeline_model.mjs?v=c579bc7e4b07';
+import { mentionParts } from './h3c_timeline_model.mjs?v=0194171aef99';
 
 const STYLE_ID = 'h3cm-style';
 const TEXT_NODE = 3;
@@ -9,16 +9,16 @@ const SHOW_DELAY_MS = 150;
 const GAP = 6;
 // What decides where the textarea's lines wrap. The layer fills the same box, and with the overflow settings copied
 // as well it grows the same scrollbar, so its lines wrap at the same width.
-const COPIED = ['overflowX', 'overflowY', 'scrollbarWidth', 'scrollbarGutter', 'fontFamily', 'fontSize', 'fontStyle',
+const COPIED = ['boxSizing', 'overflowX', 'overflowY', 'scrollbarWidth', 'scrollbarGutter', 'fontFamily', 'fontSize', 'fontStyle',
   'fontVariant', 'fontWeight', 'fontStretch', 'lineHeight', 'letterSpacing', 'wordSpacing', 'textIndent',
   'textTransform', 'textAlign', 'tabSize', 'whiteSpace', 'wordBreak', 'overflowWrap', 'direction', 'paddingTop',
   'paddingRight', 'paddingBottom', 'paddingLeft', 'borderTopWidth', 'borderRightWidth', 'borderBottomWidth',
   'borderLeftWidth', 'borderTopLeftRadius', 'borderTopRightRadius', 'borderBottomRightRadius',
   'borderBottomLeftRadius'];
 const CSS = `
-.h3cm-wrap { position: relative; }
+.h3cm-wrap { position: relative; box-sizing: border-box; }
 .h3cm-wrap > textarea { position: relative; display: block; margin: 0; }
-.h3cm-layer { position: absolute; inset: 0; margin: 0; border-style: solid; border-color: transparent;
+.h3cm-layer { position: absolute; inset: 0; margin: 0; overflow: hidden; box-sizing: border-box; border-style: solid; border-color: transparent;
   color: transparent; white-space: pre-wrap; overflow-wrap: break-word; pointer-events: none; user-select: none; }
 .h3cm-mark { border-radius: 3px; background: rgba(91, 143, 232, .35); }
 .h3cm-mark.missing { background: rgba(224, 96, 90, .35); }
@@ -50,6 +50,24 @@ function inside(rect, x, y) {
   return x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom;
 }
 
+function isHiddenInTree(node) {
+  for (let cur = node; cur; cur = cur.parentNode) {
+    if (cur.hidden) return true;
+  }
+  return false;
+}
+
+function isVisible(area) {
+  if (!area?.isConnected || isHiddenInTree(area)) return false;
+  if (typeof area.getBoundingClientRect === 'function') {
+    const rect = area.getBoundingClientRect();
+    if (rect && (rect.width <= 0 || rect.height <= 0)) return false;
+  } else if (typeof area.offsetWidth === 'number' && typeof area.offsetHeight === 'number') {
+    if (area.offsetWidth <= 0 || area.offsetHeight <= 0) return false;
+  }
+  return true;
+}
+
 // Layers drawn since the last frame. Reading a textarea's style or scroll position after the page changed restyles
 // the whole ComfyUI page, so the layers read theirs together before the next frame, once the redraw has written all
 // of them, and share that one restyle.
@@ -58,7 +76,7 @@ const waiting = new Set();
 function followWaiting() {
   const layers = [...waiting].filter((layer) => layer.area.isConnected);
   waiting.clear();
-  const reads = layers.map((layer) => layer.read(!layer.painted));
+  const reads = layers.map((layer) => layer.read(!layer.painted || layer._styleDirty));
   layers.forEach((layer, index) => layer.apply(reads[index]));
 }
 
@@ -82,6 +100,8 @@ export class MentionLayer {
     this.marks = [];
     this.hovered = null;
     this.painted = false;
+    this._styleDirty = false;
+    this._observedParent = null;
     this.layer = el('div', 'h3cm-layer');
     this.layer.setAttribute('aria-hidden', 'true');
     this.root = el('div', 'h3cm-wrap');
@@ -98,16 +118,34 @@ export class MentionLayer {
       this.observer = new ResizeObserver(() => this.follow());
       this.observer.observe(area);
     }
+    if (typeof MutationObserver === 'function') {
+      this._classObserver = new MutationObserver(() => this.invalidateStyle());
+      const opts = { attributes: true, attributeFilter: ['class', 'hidden'] };
+      this._classObserver.observe(area, opts);
+      this._classObserver.observe(this.root, opts);
+    }
+  }
+
+  _observeWrapper() {
+    if (!this._classObserver) return;
+    const parent = this.root.parentNode;
+    if (parent && parent !== this._observedParent) {
+      this._observedParent = parent;
+      this._classObserver.observe(parent, { attributes: true, attributeFilter: ['class', 'hidden'] });
+    }
   }
 
   destroy() {
     waiting.delete(this);
     this.observer?.disconnect();
+    this._classObserver?.disconnect();
+    this._observedParent = null;
     this.leave();
   }
 
   render() {
     this.leave();
+    this._observeWrapper();
     const live = this.live();
     const parts = mentionParts(this.area.value);
     // a textarea shows a line after a final newline; a div only when that line holds something
@@ -139,17 +177,53 @@ export class MentionLayer {
         this.marks.push({ part, mark });
       }
     }
-    // The textarea's look changes only when it resizes, so once painted the layer follows only its scroll position.
+    // The textarea's look changes only when it resizes or wrapper presentation changes, so once painted the layer
+    // follows only its scroll position.
     followLater(this);
   }
 
+  invalidateStyle() {
+    this._styleDirty = true;
+    followLater(this);
+  }
+
+  resync() {
+    this._styleDirty = true;
+    this._observeWrapper();
+    if (isVisible(this.area)) this.apply(this.read(true));
+    else followLater(this);
+  }
+
   follow() {
-    if (this.area.isConnected) this.apply(this.read(true));
+    this._observeWrapper();
+    if (!this.area.isConnected) return;
+    if (!isVisible(this.area)) {
+      this._styleDirty = true;
+      return;
+    }
+    this.apply(this.read(true));
   }
 
   // What the layer copies from its textarea: the look that decides where lines wrap (`look`), and the scroll position.
   read(look) {
-    const area = this.area, style = look ? getComputedStyle(area) : null;
+    const area = this.area;
+    if (look && !isVisible(area)) {
+      return {
+        background: null,
+        look: null,
+        top: area.scrollTop,
+        left: area.scrollLeft,
+      };
+    }
+    const style = look ? getComputedStyle(area) : null;
+    if (style?.display === 'none') {
+      return {
+        background: null,
+        look: null,
+        top: area.scrollTop,
+        left: area.scrollLeft,
+      };
+    }
     return {
       background: style?.backgroundColor,
       look: style && COPIED.map((name) => style[name]),
@@ -165,6 +239,7 @@ export class MentionLayer {
         this.layer.style.backgroundColor = background;
         this.area.style.backgroundColor = 'transparent';
       }
+      this._styleDirty = false;
       COPIED.forEach((name, index) => { this.layer.style[name] = look[index]; });
     }
     this.layer.scrollTop = top;

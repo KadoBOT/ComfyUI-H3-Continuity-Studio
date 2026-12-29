@@ -48,6 +48,7 @@ function makeEditor({ triggerWords = { wired: false, sourceTitle: '', tokens: ''
     rawButton: document.createElement('button'),
     promptEl: document.createElement('textarea'),
     promptMarks: { root: document.createElement('div'), render() {}, destroy() {} },
+    rawPromptEl: document.createElement('div'),
     video() { return this.state.boxes[this.selected]; },
     box() { return this.video(); },
     pickedLayer: () => null,
@@ -63,6 +64,7 @@ function makeEditor({ triggerWords = { wired: false, sourceTitle: '', tokens: ''
   });
   Object.defineProperty(editor, 'readOnly', { value: [], configurable: true });
   editor.promptMarks.root.append(editor.promptEl);
+  editor.rawPromptEl.append(editor.promptMarks.root);
 
   return {
     editor,
@@ -75,9 +77,10 @@ function makeEditor({ triggerWords = { wired: false, sourceTitle: '', tokens: ''
 test('Studio hides all trigger-word indicators when trigger_words socket is unwired', () => {
   const { editor } = makeEditor({ rawPrompt: true });
   editor.renderPrompt();
-  const rawNotice = findAll(editor.promptMarks.root, (el) => el.className === 'h3ct-trigger-notice')[0];
+  const rawNotice = findAll(editor.rawPromptEl, (el) => el.className === 'h3ct-trigger-notice')[0];
   assert.ok(rawNotice);
   assert.equal(rawNotice.hidden, true);
+  assert.equal(findAll(editor.promptMarks.root, (el) => el.className === 'h3ct-trigger-notice').length, 0);
 
   editor.rawPrompt = false;
   editor.renderPrompt();
@@ -99,9 +102,10 @@ test('Studio shows read-only Trigger words notice in compiled banner and structu
   const beforeJson = model.serialize(editor.state);
 
   editor.renderPrompt();
-  const rawNotice = findAll(editor.promptMarks.root, (el) => el.className === 'h3ct-trigger-notice')[0];
+  const rawNotice = findAll(editor.rawPromptEl, (el) => el.className === 'h3ct-trigger-notice')[0];
   assert.ok(rawNotice);
   assert.equal(rawNotice.hidden, false);
+  assert.equal(findAll(editor.promptMarks.root, (el) => el.className === 'h3ct-trigger-notice').length, 0);
   assert.match(rawNotice.textContent, /Trigger words/);
   assert.match(rawNotice.textContent, /Lora Loader \(LoraManager\)/);
   assert.match(rawNotice.textContent, /watercolor_fx, ink_outline/);

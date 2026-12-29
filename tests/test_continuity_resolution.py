@@ -510,11 +510,39 @@ class ContinuityResolutionGraphHasherTest(unittest.TestCase):
                 graph(enabled=True, seam_adapter_strength=0.5), "prot", {"tl": (None, None, None, [fresh_seg])}
             )
             self.assertEqual(h_fresh_0, h_fresh_5)
-            # Active protection remains uncacheable.
+            # Active protection without cache_descriptor / ready source raises Uncacheable.
             with self.assertRaises(disk_cache.Uncacheable):
                 self._hash_node(
                     graph(enabled=True, seam_adapter_strength=0.5), "prot", {"tl": (None, None, None, [cont_seg])}
                 )
+
+        # Active protection WITH cache_descriptor hashes deterministic descriptor and invalidates on setting/anchor change.
+        ready_prot_mod = types.ModuleType("h3_continuity.protection")
+        ready_prot_mod.passthrough_reason = lambda seg: "Fresh clip." if getattr(seg, "carried_video", None) is None else None
+        ready_prot_mod.CONTEXT_WINDOWS_POLICIES = ("auto", "error")
+        ready_prot_mod.DEFAULT_STRENGTH = 0.70
+        ready_prot_mod.LIGHTING_BLOCKS = "31-33, 36-44, 47"
+        ready_prot_mod.DEFAULT_FEATURE_GUARD = 0.55
+        ready_prot_mod.DEFAULT_TAIL_NOISE_AUG = 0.0
+        anchor_stamp = [[100, 200]]
+
+        def _fake_cache_descriptor(segment, **kwargs):
+            return {"anchor_stamp": list(anchor_stamp[0]), **kwargs}
+
+        ready_prot_mod.cache_descriptor = _fake_cache_descriptor
+        with mock.patch.dict(sys.modules, {"h3_continuity.protection": ready_prot_mod}):
+            h_act_a = self._hash_node(
+                graph(enabled=True, seam_adapter_strength=0.0), "prot", {"tl": (None, None, None, [cont_seg])}
+            )
+            h_act_b = self._hash_node(
+                graph(enabled=True, seam_adapter_strength=0.5), "prot", {"tl": (None, None, None, [cont_seg])}
+            )
+            self.assertNotEqual(h_act_a, h_act_b)
+            anchor_stamp[0] = [100, 201]
+            h_act_anchor = self._hash_node(
+                graph(enabled=True, seam_adapter_strength=0.0), "prot", {"tl": (None, None, None, [cont_seg])}
+            )
+            self.assertNotEqual(h_act_a, h_act_anchor)
 
     def test_run_record_generation_records_and_omits_bundled_seam_lora(self):
         seam_file = self._write_file("weights/h3_seam_continuity_lora_v1.safetensors", b"seam-prov-v1" * 16)
