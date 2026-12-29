@@ -622,16 +622,13 @@ def _assemble_rows_audio(folder, parsed, manifest, entries, rows, *, loop_trim=F
 
         coverage = _rows_to_coverage(rows, own_sound)
         if hasattr(audio_tracks, 'clip_spans_on_output'):
-            if has_range:
-                full_row_list = edit_list(
-                    parsed, view if view is not None else manifest, loop_trim=loop_trim, active_bridges=active_bridges
-                )
-                full_cov = _rows_to_coverage(full_row_list)
-                clip_spans = audio_tracks.clip_spans_on_output(
-                    soundtrack, full_cov, output_offset_sec=float(in_frame) / 24.0
-                )
-            else:
-                clip_spans = audio_tracks.clip_spans_on_output(soundtrack, coverage, output_offset_sec=0.0)
+            full_row_list = edit_list(
+                parsed, view if view is not None else manifest, loop_trim=loop_trim, active_bridges=active_bridges
+            )
+            full_cov = _rows_to_coverage(full_row_list)
+            clip_spans = audio_tracks.clip_spans_on_output(
+                soundtrack, full_cov, output_offset_sec=float(in_frame) / 24.0 if has_range else 0.0
+            )
         if spec.get('audio_routing', 'replace') != 'generated_only':
             st_kwargs = dict(loop_wrap=loop_trim, movie_offset=movie_offset)
             if clip_spans is not None:

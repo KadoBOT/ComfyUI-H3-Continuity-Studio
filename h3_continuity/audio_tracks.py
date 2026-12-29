@@ -258,6 +258,8 @@ def clip_spans_on_output(clips, full_parts, *, output_offset_sec=0.0):
     spans = {}
     offset = float(output_offset_sec or 0.0)
     for clip in clips:
+        if not isinstance(clip, dict) or "slot" not in clip:
+            continue
         resolved = clip.get('windows', audio_windows.resolve(clip, []))
         full_windows = audio_windows.on_output(clip, resolved, full_parts, movie_offset=0)
         if not full_windows:

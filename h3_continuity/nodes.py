@@ -2824,10 +2824,19 @@ def _plan_full_video(folder, name, manifest, crf, spliced, soundtrack, replaced,
             ordered = ordered_parts(manifest, spliced, replaced, timeline=timeline, loop_trim=loop_trim)
             movie_offset = 0
             soundtrack_parts = audio_parts(manifest, ordered, timeline=timeline) if soundtrack else None
-            soundtrack_clip_spans = (
-                audio_tracks.clip_spans_on_output(soundtrack, soundtrack_parts, output_offset_sec=0.0)
-                if soundtrack and soundtrack_parts is not None else None
-            )
+            if soundtrack and soundtrack_parts is not None:
+                if timeline is not None and len(segments) < len(timeline.boxes):
+                    full_virtual = _virtual_parts_for_range(
+                        manifest, spliced, replaced, timeline=timeline, layout_spliced=layout_spliced
+                    )
+                    full_soundtrack_parts = _virtual_audio_parts(manifest, full_virtual, timeline=timeline)
+                else:
+                    full_soundtrack_parts = soundtrack_parts
+                soundtrack_clip_spans = audio_tracks.clip_spans_on_output(
+                    soundtrack, full_soundtrack_parts, output_offset_sec=0.0
+                )
+            else:
+                soundtrack_clip_spans = None
     except ValueError as error:
         return None, _not_rebuilt(error)
     raw_seams = _video_seams(folder, ordered)
