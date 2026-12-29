@@ -145,9 +145,12 @@ Routes continuing clips (and bridges) to a different model, for a LoRA trained f
 | **Guide from the last frame** | `continuation_guide` | on |
 | **Audio continuation** | `audio_continuation` | `freeze` |
 | **Audio feather**, in ticks of 25 ms | `audio_feather` | 0 |
+| **VAE round-trip calibrator** | `vae_calibrator_strength` | 0 |
 | **Split @video1 across clips**, one per reference video | `video_slices` | off; see [References](../build/references.md) |
 
-They apply to every continuing clip; a split video applies to every clip that mentions it. Changing **Context noise**, **Guide from the last frame**, **Audio continuation**, or **Audio feather** marks those clips as changed until they render again. A split changes only the video frames and sound those clips receive, which the Studio cannot see before a run: clips already rendered still show as rendered, and **Run** in the graph renders them again, one clip per run.
+They apply to every continuing clip; a split video applies to every clip that mentions it. Changing **Context noise**, **Guide from the last frame**, **Audio continuation**, **Audio feather**, or **VAE round-trip calibrator** marks affected clips as changed until they render again. A split changes only the video frames and sound those clips receive, which the Studio cannot see before a run: clips already rendered still show as rendered, and **Run** in the graph renders them again, one clip per run.
+
+**VAE round-trip calibrator** (`vae_calibrator_strength`, `0.0–1.0`, default `0.0`) applies the bundled `CalibratedVAEWrapper` inverse round-trip calibrator to `H3C_Timeline` pixel re-encodes (composited tail carries, bridges, GPU flatten, imported clips, and off-grid windows) while leaving first-generation external `@image*`/`@video*`/guide encodes and paired differential `context_noise` raw. Studio's Continuous Export inherits this setting unless overridden per export, and `H3C_ExportContinuousLatent` / `H3C_ContextAVDecode` expose matching `vae_calibrator_strength` inputs.
 
 **Audio continuation** defaults to **`freeze`** (the carried audio stays frozen in the target latent; **Audio feather** lets its last 0–16 ticks regenerate smoothly). Switch to **`guide`** (`"audio_continuation": "guide"`) when continuing clips introduce external `@audio*` references, voice clips, or uploaded audio lanes: video carry stays frozen (`carryErr = 0.0`), while target audio stays free (`audio_mask = 1.0`) and is conditioned via H3's native `cond_audio` keyframe so new voices/music do not collide with a frozen audio prefix. **Audio feather** is ignored in `guide` mode.
 
