@@ -205,6 +205,7 @@ def train_vae_calibrator(
     from h3_continuity.learned_continuity import (
         LATENT_CHANNELS,
         NUM_PHASES,
+        PHOTO_RIDGE_LAMBDA,
         H3LatentRoundtripCalibrator,
         PhasePhotometricProjector,
         save_vae_calibrator_bundle,
@@ -245,7 +246,7 @@ def train_vae_calibrator(
         gt_srgb = pool_decoded_frames_to_tokens(vae.decode_01(z_gpu), int(z_gpu.shape[2]))
         test_pairs.append((z_gpu.detach(), gt_srgb.detach()))
 
-    ridge_lambda = float(mdl.get("ridge_lambda", 0.015))
+    ridge_lambda = float(mdl.get("ridge_lambda", PHOTO_RIDGE_LAMBDA))
     projector = PhasePhotometricProjector(
         hidden_dim=int(mdl.get("projector_hidden_dim", 48)),
         ridge_lambda=ridge_lambda,

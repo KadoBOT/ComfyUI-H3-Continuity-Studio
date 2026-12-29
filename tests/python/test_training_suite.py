@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import pickle
 import shutil
 import subprocess
@@ -2666,6 +2667,18 @@ class EvaluateRecipeAndBenchmarkModesTests(unittest.TestCase):
             self.assertEqual(z_rt.shape[2], z_len, f"encode_01 token mismatch for z_len={z_len} ({expected_frames}f)")
             px_rt = vae.decode_01(z_rt)
             self.assertEqual(px_rt.shape[2], expected_frames, f"round-trip frame mismatch for z_len={z_len}")
+
+        # Non-grid and multi-clip direct encode_01 frame counts (including exact 51f = 3*17f multiple)
+        for total_frames in (2, 4, 6, 16, 21, 51, 56, 73):
+            px_in = torch.rand(1, 3, total_frames, 32, 32, dtype=torch.float32)
+            z_enc = vae.encode_01(px_in)
+            n_clips = math.ceil(total_frames / vae.clip_length)
+            expected_tokens = n_clips * vae.tokens_chunk_size - (n_clips * vae.clip_length - total_frames) // vae.vae_ratio_t
+            self.assertEqual(
+                z_enc.shape[2],
+                expected_tokens,
+                f"encode_01 token count mismatch for non-grid/multi-clip total_frames={total_frames}",
+            )
 
         # Short non-grid clips (including 17f and 34f exact multiples) must evaluate cleanly
         projector = PhasePhotometricProjector(hidden_dim=16)
