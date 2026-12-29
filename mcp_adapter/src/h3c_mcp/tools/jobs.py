@@ -114,10 +114,10 @@ class JobTools(ToolGroup):
             'POST /h3c/timeline/batches/{id}/resume',
         ),
     )
-    def h3_resume_job(self, job: JobHandle) -> dict[str, Any]:
-        """Resume a paused server batch job or reconcile retained evidence for a held job without rerunning failed or uncertain work."""
+    def h3_resume_job(self, job: JobHandle, skip_failed: bool = False) -> dict[str, Any]:
+        """Resume a paused server batch job (retrying or with skip_failed=True skipping a failed/interrupted step) or reconcile retained evidence for a held job without rerunning failed or uncertain work."""
         if job.kind != 'managed':
-            return self.native_jobs.resume(job)
+            return self.native_jobs.resume(job, skip_failed=skip_failed)
         return self.post(PREFIX + '/jobs/' + quote(job.id, safe='') + '/resume', {})
 
     @studio_tool(
