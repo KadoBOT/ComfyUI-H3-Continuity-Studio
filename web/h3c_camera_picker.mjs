@@ -4,7 +4,7 @@ import {createModalFocusManager} from './h3c_focus_trap.mjs?v=b350e23a78be';
 import {canCombineMovements} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import {bindTablist} from './h3c_a11y.mjs?v=86429c164546';
 import {ensureFocusStyle} from './h3c_dom.mjs?v=59dbfd6fe908';
-import {ensureThemeStyle} from './h3c_theme.mjs?v=d91a967528b4';
+import {ensureThemeStyle} from './h3c_theme.mjs?v=5d148575dc93';
 import {PROMPT_MODE_LABELS, formatCameraBadge} from './h3c_copy.mjs?v=fd024fecd04d';
 
 let nextCameraPickerId = 0;
@@ -351,9 +351,9 @@ function injectStyle() {
 .h3cam-slot-label{font-weight:600;color:#9aa6b8;margin-right:2px}
 .h3cam-slot-wrap{display:inline-flex;align-items:center;border-radius:6px;border:1px solid #354055;background:#1a202c;overflow:hidden}
 .h3cam-slot-wrap.active{border-color:#6ea5ff;background:#22314a;box-shadow:0 0 0 1px rgba(110,165,255,.35)}
-.h3cam-slot-btn{border:0;background:transparent;color:#dce6f5;padding:4px 9px;font:12px/1.3 inherit;font-weight:500;cursor:pointer}
+.h3cam-slot-btn{border:0;background:transparent;color:#dce6f5;padding:4px 9px;min-height:var(--h3c-target-min,24px);font:12px/1.3 inherit;font-weight:500;cursor:pointer}
 .h3cam-slot-btn:hover:not(:disabled){color:#fff}
-.h3cam-slot-rm{border:0;border-left:1px solid #303a4e;background:transparent;color:#9eb3d6;padding:4px 7px;font:12px/1.3 inherit;cursor:pointer}
+.h3cam-slot-rm{border:0;border-left:1px solid #303a4e;background:transparent;color:#9eb3d6;padding:0 6px;font:12px/1.3 inherit;cursor:pointer}
 .h3cam-slot-rm:hover:not(:disabled){background:#2d3c56;color:#fff}
 .h3cam-combine-btn{padding:4px 10px;border-radius:6px;border:1px dashed #4a6390;background:#18202e;color:#bed6ff;font:12px/1.3 inherit;font-weight:500;cursor:pointer}
 .h3cam-combine-btn:hover:not(:disabled){border-color:#6ea5ff;background:#202d44;color:#f3f8ff}
@@ -372,8 +372,8 @@ function injectStyle() {
 .h3cam-vrow{display:flex;align-items:center;flex-wrap:wrap;gap:6px}.h3cam-vlabel{font-size:12px;font-weight:600;color:#aab6c9;margin-right:4px}
 .h3cam-vchip{padding:4px 10px;border-radius:999px;border:1px solid #384152;background:#1e232e;color:#cdd7e6;font:12px/1.3 inherit;font-weight:500;cursor:pointer}
 .h3cam-vchip:hover{background:#272e3d;color:#f3f7ff}.h3cam-vchip[aria-pressed=true]{background:#263c5e;border-color:#6ea5ff;color:#f3f8ff}
-.h3cam-overlap{display:flex;align-items:center;gap:8px;padding:6px 10px;border-radius:6px;background:#1e2330;border:1px solid #343d50;font-size:12px;color:#cdd7e6}
-.h3cam-overlap input{width:15px;height:15px;margin:0;accent-color:var(--h3b-accent)}.h3cam-overlap-hint{color:#8f9db3}
+.h3cam-overlap{display:flex;align-items:center;justify-content:flex-start;gap:8px;padding:6px 10px;border-radius:6px;background:#1e2330;border:1px solid #343d50;font-size:12px;color:#cdd7e6}
+.h3cam-overlap-hint{color:#8f9db3}
 .h3cam-cue-details{background:#11141b;border:1px solid #2a3140;border-radius:6px;font-size:12px}
 .h3cam-cue-summary{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 10px;cursor:pointer;list-style:none;color:#c5d3e8}
 .h3cam-cue-summary::-webkit-details-marker{display:none}.h3cam-cue-toggle{color:#7da6e8;font-weight:500;white-space:nowrap}
@@ -383,8 +383,8 @@ function injectStyle() {
 .h3cam-error{margin:0;color:#ffc2bb;font-size:12px}
 .h3cam-bottom{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px}
 .h3cam-staged{display:flex;align-items:center;flex-wrap:wrap;gap:6px;min-width:0}
-.h3cam-pill{display:inline-flex;align-items:center;gap:6px;padding:3px 8px;border-radius:4px;background:#233046;border:1px solid #486492;font-size:12px;color:#e6f0ff}
-.h3cam-pill button{border:0;background:transparent;color:#a9c4ee;cursor:pointer;padding:0 2px;font:inherit}
+.h3cam-pill{display:inline-flex;align-items:center;gap:var(--h3c-target-gap,4px);padding:0 2px 0 8px;min-height:var(--h3c-target-min,24px);border-radius:4px;background:#233046;border:1px solid #486492;font-size:12px;color:#e6f0ff}
+.h3cam-pill button{border:0;background:transparent;color:#a9c4ee;cursor:pointer;padding:0;border-radius:3px;font:inherit}
 .h3cam-pill button:hover{color:#fff}
 .h3cam-actions{display:flex;align-items:center;gap:8px;margin-left:auto}
 .h3cam .h3ct-button{background:var(--h3c-btn-bg,#252a33);border:1px solid var(--h3c-btn-border,#414754);border-radius:var(--h3c-control-radius,6px);color:var(--h3c-text,#dfe3ea);padding:6px 12px;font:inherit;font-weight:500;cursor:pointer}
@@ -955,7 +955,7 @@ export class CameraPickerModal {
     });
     slot1Wrap.append(slot1Btn);
     if (move1) {
-      const rm1 = el('button', 'h3cam-slot-rm', '×');
+      const rm1 = el('button', 'h3cam-slot-rm h3c-target-24', '×');
       rm1.type = 'button';
       rm1.setAttribute('aria-label', 'Remove Move 1');
       rm1.disabled = this.readOnly;
@@ -982,7 +982,7 @@ export class CameraPickerModal {
           this.activeMoveSlot = 2;
           this._syncSelectionUI();
         });
-        const rm2 = el('button', 'h3cam-slot-rm', '×');
+        const rm2 = el('button', 'h3cam-slot-rm h3c-target-24', '×');
         rm2.type = 'button';
         rm2.setAttribute('aria-label', 'Remove Move 2');
         rm2.disabled = this.readOnly;
@@ -1842,7 +1842,7 @@ export class CameraPickerModal {
 
     const activeRigPos = this._activeRigPosition();
     if (this._hasRigConflict() && activeRigPos) {
-      const overlap = el('label', 'h3cam-overlap');
+      const overlap = el('label', 'h3cam-overlap h3c-checkbox-target');
       const chk = el('input');
       chk.type = 'checkbox';
       chk.checked = this.includeRigPosition;
@@ -1912,7 +1912,7 @@ export class CameraPickerModal {
     const framing = this.stagedFramingId ? FRAMING_BY_ID.get(this.stagedFramingId) : null;
     if (framing) {
       const pill = el('span', 'h3cam-pill');
-      const rm = el('button', null, '×');
+      const rm = el('button', 'h3c-target-24', '×');
       rm.type = 'button';
       rm.setAttribute('aria-label', 'Unstage framing');
       rm.addEventListener('click', () => { this.stagedFramingId = null; this._syncSelectionUI(); });
@@ -1922,7 +1922,7 @@ export class CameraPickerModal {
     const extras = [this.stagedSpeed, this.stagedAmplitude].filter(Boolean).join(' · ');
     if (move && variant) {
       const pill = el('span', 'h3cam-pill');
-      const rm = el('button', null, '×');
+      const rm = el('button', 'h3c-target-24', '×');
       rm.type = 'button';
       rm.setAttribute('aria-label', 'Unstage movement');
       rm.addEventListener('click', () => {
@@ -1937,7 +1937,7 @@ export class CameraPickerModal {
     }
     if (secMove && secVariant) {
       const pill2 = el('span', 'h3cam-pill');
-      const rm2 = el('button', null, '×');
+      const rm2 = el('button', 'h3c-target-24', '×');
       rm2.type = 'button';
       rm2.setAttribute('aria-label', 'Unstage 2nd movement');
       rm2.addEventListener('click', () => {
