@@ -156,3 +156,89 @@ test('the audio settings have the choice for every recording, and it is one edit
   lanes.renderSettings(); assert.equal(hint(), undefined);
   assert.equal(Object.hasOwn(state.audio_clips[0], 'through_bridges'), false); assert.equal(editor.commits, 2);
 });
+
+test('outputWindows matches naive scan for duplicate/unsorted box windows, zero-frame parts, and 1e-9 bridge boundaries', () => {
+  const naiveOutputWindows = (clip, windows, parts) => {
+    const result = [], empty = []; let output = 0;
+    for (const part of parts) {
+      let cursor = 0;
+      for (const cover of part.coverage) {
+        const first = cover.first / 24, last = (cover.first + cover.frames) / 24;
+        for (const window of windows) {
+          if (window.box !== cover.box) continue;
+          const left = Math.max(first, window.offset), right = Math.min(last, window.offset + window.duration);
+          if (right > left) result.push({box: window.box, offset: left, start: output + cursor / 24 + left - first, source_start: window.source_start + left - window.offset, duration: right - left});
+        }
+        cursor += cover.frames;
+      }
+      if (!part.coverage.length && part.frames) empty.push([output, part.frames / 24]);
+      output += part.frames / 24;
+    }
+    if (clip.through_bridges === true) {
+      for (const [start, duration] of empty) {
+        const after = result.find(w => Math.abs(w.start - start - duration) < 1e-9);
+        if (after && result.some(w => Math.abs(w.start + w.duration - start) < 1e-9)) result.push({box: null, offset: 0, start, source_start: after.source_start - duration, duration});
+      }
+      result.sort((a, b) => a.start - b.start);
+    }
+    return result;
+  };
+
+  const parts = [
+    {frames: 96, coverage: [{box: 'a', first: 0, frames: 96}]},
+    {frames: 0, coverage: []},
+    {frames: 12, coverage: []},
+    {frames: 96, coverage: [{box: 'b', first: 0, frames: 96}]},
+    {frames: 12, coverage: []},
+    {frames: 96, coverage: [{box: 'c', first: 0, frames: 96}]},
+  ];
+  // Unsorted and duplicate windows on box 'b' (including two starting within 1e-9 of 4.5s, and one outside 1e-9 at 9.0 + 2e-9)
+  const windows = [
+    {box: 'b', offset: 2, source_start: 12, duration: 2 - 5e-10},
+    {box: 'a', offset: 0, source_start: 0, duration: 4 - 5e-10},
+    {box: 'b', offset: 4e-10, source_start: 4.5, duration: 2},
+    {box: 'b', offset: 0, source_start: 99, duration: 1},
+    {box: 'c', offset: 2e-9, source_start: 20, duration: 4},
+  ];
+  for (const through_bridges of [false, true]) {
+    const clip = {slot: 'audio1', box_windows: {version: 1, by_box: {}}, through_bridges};
+    assert.deepEqual(outputWindows(clip, windows, parts), naiveOutputWindows(clip, windows, parts));
+  }
+  // Verify exact tie-break (first matching window in result order wins) and 1e-9 rejection on second bridge
+  const out = outputWindows({slot: 'audio1', box_windows: {version: 1, by_box: {}}, through_bridges: true}, windows, parts);
+  const bridged = out.filter(w => w.box === null);
+  assert.equal(bridged.length, 1);
+  assert.equal(bridged[0].start, 4);
+  assert.equal(bridged[0].source_start, 4.0);
+});
+
+test('timelineAudioParts indexes active inserting bridges while honoring bypass, mode, cut, and first-match precedence', () => {
+  const state = {
+    boxes: [
+      {id: 'a', frames: 96, cut: true},
+      {id: 'b', frames: 96, cut: true},
+      {id: 'c', frames: 96, cut: false},
+      {id: 'd', frames: 96, cut: true, trim_in: 6, trim_out: 90},
+      {id: 'e', frames: 96, cut: true},
+    ],
+    bridges: [
+      {before: 'a', frames: 12}, // ignored on index 0
+      {before: 'b', frames: 24, bypass: true}, // bypassed
+      {before: 'b', frames: 12, mode: 'replace'}, // replace
+      {before: 'b', frames: 12, mode: 'edit'}, // edit
+      {before: 'b', frames: 18}, // first active inserting bridge for b
+      {before: 'b', frames: 30}, // second active inserting bridge for b (ignored, first wins)
+      {before: 'c', frames: 12}, // ignored because c.cut is false
+      {before: 'd', frames: 10}, // active for trimmed d
+    ],
+  };
+  assert.deepEqual(timelineAudioParts(state), [
+    {frames: 96, coverage: [{box: 'a', first: 0, frames: 96}]},
+    {frames: 18, coverage: []},
+    {frames: 96, coverage: [{box: 'b', first: 0, frames: 96}]},
+    {frames: 96, coverage: [{box: 'c', first: 0, frames: 96}]},
+    {frames: 10, coverage: []},
+    {frames: 84, coverage: [{box: 'd', first: 6, frames: 84}]},
+    {frames: 96, coverage: [{box: 'e', first: 0, frames: 96}]},
+  ]);
+});
