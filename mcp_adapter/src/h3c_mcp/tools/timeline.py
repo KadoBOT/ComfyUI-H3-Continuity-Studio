@@ -2,7 +2,7 @@
 import copy
 import math
 import re
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StrictInt
 
@@ -2348,7 +2348,7 @@ class TimelineTools(ToolGroup):
         generated_gain_db: float | None = None,
         soundtrack_gain_db: float | None = None,
         loudness_preset: Literal['off', 'streaming_14', 'podcast_16', 'broadcast_24'] | None = None,
-        loudness_target_lufs: float | None = None,
+        loudness_target_lufs: Annotated[float | None, Field(ge=-36.0, le=-5.0)] = None,
         export_stems: bool = False,
         stem_format: Literal['wav', 'flac'] = 'wav',
         in_frame: StrictInt | None = None,
@@ -2403,9 +2403,9 @@ class TimelineTools(ToolGroup):
         generated_gain_db: float = 0.0,
         soundtrack_gain_db: float = 0.0,
         loudness_preset: Literal['off', 'streaming_14', 'podcast_16', 'broadcast_24'] | None = None,
-        loudness_target_lufs: float | None = None,
+        loudness_target_lufs: Annotated[float | None, Field(ge=-36.0, le=-5.0)] = None,
     ) -> dict[str, Any]:
-        """Export standalone lossless 24-bit WAV or FLAC audio stems (generated clip bus, each soundtrack slot, and combined mix) with optional LUFS loudness normalization."""
+        """Export standalone lossless 24-bit WAV or FLAC audio stems (generated clip bus, each soundtrack slot, and combined mix) with optional LUFS loudness normalization on the combined mix stem (leaving generated and soundtrack stems un-normalized for DAW mixing)."""
         extra: dict[str, Any] = {
             'stem_format': stem_format,
             'audio_routing': audio_routing,

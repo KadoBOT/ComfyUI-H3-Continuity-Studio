@@ -312,6 +312,9 @@ test('SequencePlayer routes audio through Web Audio GainNode chain and updates M
       {slot: 'audio5', file: {filename: 'voice.wav'}, start: 0, source_start: 0, duration: 4, in_full_video: true, gain_db: 6},
     ]);
     const player = new SequencePlayer(playlist1);
+    assert.equal(createdGains.length, 0, 'Web Audio initializes lazily on play()');
+    player.play();
+    player.pause();
     player.seek(2.0);
     const activeVideoBefore = player._activeSlot();
     const videoTimeBefore = activeVideoBefore.currentTime;

@@ -228,7 +228,7 @@ Safety annotations: `RO` (read-only), `WRITE` (mutating, non-destructive), `DEST
 - **Safety**: `WRITE`, `IDEM`
 - **Parameters**: `target` (native or managed), `expected_revision`, `stem_format` (`wav` | `flac`, default `wav`), `audio_routing` (`replace` | `mix` | `generated_only`, default `mix`), `generated_gain_db` (default `0.0`), `soundtrack_gain_db` (default `0.0`), `loudness_preset?` (`off` | `streaming_14` | `podcast_16` | `broadcast_24`), `loudness_target_lufs?` (float `-36` to `-5`)
 - **Routes**: `POST /h3c/timeline/export/stems`, `POST /h3c/api/v1/projects/{project_id}/export`
-- **Behavior**: Exports standalone lossless 24-bit WAV (`pcm_s24le`) or FLAC (`flac`) audio stems for the generated clip bus, each soundtrack slot, and the combined mix with per-bus dB gain controls, soft-knee clipping protection, and optional ITU-R BS.1770-4 LUFS loudness normalization (`streaming_14`, `podcast_16`, `broadcast_24`, or custom `loudness_target_lufs`) returning measured `loudness` metadata. On managed targets, snapshots verified `.wav`/`.flac` artifacts.
+- **Behavior**: Exports standalone lossless 24-bit WAV (`pcm_s24le`) or FLAC (`flac`) audio stems for the generated clip bus, each soundtrack slot, and the combined mix with per-bus dB gain controls, soft-knee clipping protection, and optional ITU-R BS.1770-4 LUFS loudness normalization (`streaming_14`, `podcast_16`, `broadcast_24`, or custom `loudness_target_lufs`, `-1.0` dBTP 4x true-peak ceiling) applied to the combined `mix` stem (leaving `generated` and `soundtrack` stems un-normalized for DAW mixing) and returning measured `loudness` metadata. On managed targets, snapshots verified `.wav`/`.flac` artifacts.
 
 #### `h3_export_interchange`
 - **Safety**: `WRITE`, `IDEM`

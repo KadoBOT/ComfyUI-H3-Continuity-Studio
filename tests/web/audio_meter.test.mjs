@@ -88,10 +88,19 @@ test('linearToDbfs, computeChannelLevel, and meter formatting clamp cleanly to [
   assert.ok(Math.abs(half.rmsDb - (-6.0206)) < 0.01);
   assert.equal(half.clipped, false);
 
-  const hot = computeChannelLevel(new Float32Array([0.2, 1.0, -0.2, 0.0]));
-  assert.equal(hot.peakDb, 0);
-  assert.equal(hot.clipped, true);
-  assert.ok(hot.rmsDb < hot.peakDb);
+  // Isolated full-scale -1.0 / +1.0 PCM sample should NOT false-clip
+  const fullScalePcm = computeChannelLevel(new Float32Array([0.2, -1.0, 0.2, 1.0, 0.0]));
+  assert.equal(fullScalePcm.peakDb, 0);
+  assert.equal(fullScalePcm.clipped, false);
+
+  // Float overshoot (> 1.0) or >= 3 consecutive full-scale samples DOES clip
+  const overshoot = computeChannelLevel(new Float32Array([0.2, 1.05, -0.2, 0.0]));
+  assert.equal(overshoot.peakDb, 0);
+  assert.equal(overshoot.clipped, true);
+  assert.ok(overshoot.rmsDb < overshoot.peakDb);
+
+  const sustainedClip = computeChannelLevel(new Float32Array([0.1, 1.0, 1.0, 1.0, 0.1]));
+  assert.equal(sustainedClip.clipped, true);
 
   assert.equal(dbToMeterPercent(-60), 0);
   assert.equal(dbToMeterPercent(-30), 50);
@@ -121,10 +130,12 @@ test('SequencePlayer routes video and audio through shared master bus + ChannelS
   let rightSampleValue = 0.25;
   const connections = [];
   const createdAnalysers = [];
+  let audioCtxConstructed = 0;
   let closed = false;
 
   class FakeAudioContext {
     constructor() {
+      audioCtxConstructed += 1;
       this.destination = {kind: 'destination'};
       this.currentTime = 0;
       this.state = 'running';
@@ -179,17 +190,21 @@ test('SequencePlayer routes video and audio through shared master bus + ChannelS
       onAudioLevel: (lvl) => levels.push(lvl),
     });
 
+    // Lazy init: AudioContext & createMediaElementSource must NOT be created before play()
+    assert.equal(audioCtxConstructed, 0);
+    assert.equal(createdAnalysers.length, 0);
+
+    // Paused -> silent
+    assert.deepEqual(player.readAudioLevel(), createSilentAudioLevel());
+
+    // Start playback -> lazily initializes AudioContext, pre-fader _mixBus, _masterGain, splitter, and analysers
+    player.play();
+    assert.equal(audioCtxConstructed, 1);
     assert.equal(createdAnalysers.length, 2);
     assert.ok(connections.some(([src]) => src === 'splitter:0'));
     assert.ok(connections.some(([src]) => src === 'splitter:1'));
     assert.ok(connections.some(([src]) => src === 'source:VIDEO'));
     assert.ok(connections.some(([src]) => src === 'source:AUDIO'));
-
-    // Paused -> silent
-    assert.deepEqual(player.readAudioLevel(), createSilentAudioLevel());
-
-    // Start playback and pump one animation frame
-    player.play();
     assert.equal(rafQueue.size, 1);
     const [firstId, firstTick] = [...rafQueue.entries()][0];
     rafQueue.delete(firstId);
@@ -201,6 +216,16 @@ test('SequencePlayer routes video and audio through shared master bus + ChannelS
     assert.ok(Math.abs(last.rightPeakDb - (-12.04)) < 0.05);
     assert.equal(last.clipped, false);
 
+    // Pre-fader metering: lowering monitor volume or muting updates _masterGain without silencing pre-fader meter
+    player.volume = 0.2;
+    assert.equal(player._masterGain.gain.value, 0.2);
+    assert.equal(player.readAudioLevel().active, true);
+    player.muted = true;
+    assert.equal(player._masterGain.gain.value, 0);
+    assert.equal(player.readAudioLevel().active, true);
+    player.muted = false;
+    assert.equal(player._masterGain.gain.value, 0.2);
+
     // Hot left channel triggers clip
     leftSampleValue = 1.05;
     const clippedLevel = player.readAudioLevel();
@@ -208,12 +233,6 @@ test('SequencePlayer routes video and audio through shared master bus + ChannelS
     assert.equal(clippedLevel.rightClip, false);
     assert.equal(clippedLevel.clipped, true);
     assert.equal(clippedLevel.leftPeakDb, 0);
-
-    // Muting emits silence immediately
-    player.muted = true;
-    assert.equal(levels.at(-1).active, false);
-    assert.equal(levels.at(-1).leftPeakDb, METER_FLOOR_DB);
-    player.muted = false;
 
     // Pausing emits silence and cancels any pending RAF so idle CPU stays zero
     player.pause();
@@ -227,6 +246,76 @@ test('SequencePlayer routes video and audio through shared master bus + ChannelS
     globalThis.AudioContext = prevAudioCtx;
     globalThis.requestAnimationFrame = prevRaf;
     globalThis.cancelAnimationFrame = prevCancelRaf;
+  }
+});
+
+test('SequencePlayer cleans up partial Web Audio nodes on init failure and skips cross-origin media without CORS', () => {
+  const prevAudioCtx = globalThis.AudioContext;
+  const prevLocation = globalThis.location;
+  let disconnectedCount = 0;
+
+  class FailingAnalyserAudioContext {
+    constructor() {
+      this.destination = {kind: 'destination'};
+      this.currentTime = 0;
+      this.state = 'running';
+    }
+    createGain() {
+      return {
+        gain: {value: 1, setValueAtTime(v) { this.value = v; }},
+        connect() {},
+        disconnect() { disconnectedCount += 1; },
+      };
+    }
+    createMediaElementSource() {
+      return {connect() {}, disconnect() { disconnectedCount += 1; }};
+    }
+    createChannelSplitter() {
+      return {connect() {}, disconnect() { disconnectedCount += 1; }};
+    }
+    createAnalyser() {
+      throw new Error('analyser init failed');
+    }
+    close() { return Promise.resolve(); }
+  }
+
+  try {
+    globalThis.AudioContext = FailingAnalyserAudioContext;
+    const player = new SequencePlayer(makeFakePlaylist({withSoundtrack: false}));
+    player.play();
+    // mixBus + masterGain + splitter must all have been disconnected on partial failure
+    assert.equal(disconnectedCount, 3);
+    assert.equal(player._mixBus, null);
+    assert.equal(player._masterGain, null);
+    assert.equal(player._splitter, null);
+    player.destroy();
+
+    // Cross-origin guard without CORS
+    globalThis.location = {origin: 'http://127.0.0.1:8188', href: 'http://127.0.0.1:8188/'};
+    let mediaSourcesCreated = 0;
+    class TrackingAudioContext {
+      constructor() {
+        this.destination = {};
+        this.currentTime = 0;
+        this.state = 'running';
+      }
+      createGain() { return {gain: {value: 1, setValueAtTime(v) { this.value = v; }}, connect() {}, disconnect() {}}; }
+      createChannelSplitter() { return {connect() {}, disconnect() {}}; }
+      createAnalyser() { return {fftSize: 1024, getFloatTimeDomainData() {}, disconnect() {}}; }
+      createMediaElementSource() { mediaSourcesCreated += 1; return {connect() {}, disconnect() {}}; }
+      close() { return Promise.resolve(); }
+    }
+    globalThis.AudioContext = TrackingAudioContext;
+    const crossPlaylist = makeFakePlaylist({withSoundtrack: false});
+    crossPlaylist.segments[0].url = 'https://cdn.example.com/clip1.mp4';
+    const crossPlayer = new SequencePlayer(crossPlaylist);
+    crossPlayer.play();
+    assert.equal(mediaSourcesCreated, 0, 'Cross-origin media without CORS must not attach to createMediaElementSource');
+    crossPlayer.destroy();
+  } finally {
+    globalThis.AudioContext = prevAudioCtx;
+    if (prevLocation === undefined) delete globalThis.location;
+    else globalThis.location = prevLocation;
   }
 });
 
@@ -272,7 +361,20 @@ test('StageTransport stereo meter updates L/R peak, RMS, hold, and latches/reset
   assert.equal(tr.audioMeterReadoutEl.textContent, '-12.0 dB');
   assert.equal(tr.audioMeterClipButton.dataset.clipped, 'false');
 
-  // Peak >= 0 dBFS latches clip indicator
+  // 0.0 dBFS without clip flag must NOT false-latch CLIP
+  tr.updateAudioLevel({
+    leftPeakDb: 0,
+    rightPeakDb: -6,
+    leftRmsDb: -6,
+    rightRmsDb: -12,
+    leftClip: false,
+    rightClip: false,
+    clipped: false,
+    active: true,
+  });
+  assert.equal(tr.audioMeterClipButton.dataset.clipped, 'false');
+
+  // Explicit clip flag latches clip indicator
   tr.updateAudioLevel({
     leftPeakDb: 0,
     rightPeakDb: -6,
@@ -299,6 +401,12 @@ test('StageTransport stereo meter updates L/R peak, RMS, hold, and latches/reset
   assert.equal(tr.audioMeterClipButton.dataset.clipped, 'false');
   assert.equal(tr.audioMeterClipButton.classList.contains('is-clipped'), false);
   assert.equal(tr.audioMeterClipButton.getAttribute('aria-pressed'), 'false');
+
+  // setAudioMeterAvailable hides meter when outside SequencePlayer
+  tr.setAudioMeterAvailable(false);
+  assert.equal(tr.audioMeterGroup.hidden, true);
+  tr.setAudioMeterAvailable(true);
+  assert.equal(tr.audioMeterGroup.hidden, false);
 });
 
 test('openExportDialog includes loudness preset selector, forwards it on export, and renders measured LUFS summary', async () => {

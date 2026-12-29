@@ -34,6 +34,8 @@ from .delivery import (
     encode_audio_to_stream,
     export_audio_stems,
     measure_integrated_lufs,
+    measure_true_peak_dbtp,
+    measure_true_peak_linear,
     mix_audio_buses,
     normalize_audio_loudness,
     probe_capabilities,

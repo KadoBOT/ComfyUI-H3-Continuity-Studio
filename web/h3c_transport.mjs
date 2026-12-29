@@ -352,6 +352,8 @@ export class StageTransport {
 
     const meterGroup = el('div', 'h3c-tr-group h3c-tr-meter');
     meterGroup.append(this.audioMeterEl);
+    this.audioMeterGroup = meterGroup;
+    this._audioMeterAvailable = true;
 
     // 2. Range [In, Out] & Loop controls
     this.inButton = iconBtn('markIn', 'Mark In', 'Mark In at playhead (I)', () => {
@@ -413,6 +415,13 @@ export class StageTransport {
     root.append(playbackGroup, meterGroup, rangeGroup, actionsGroup);
   }
 
+  setAudioMeterAvailable(available) {
+    const active = Boolean(available);
+    this._audioMeterAvailable = active;
+    if (this.audioMeterGroup) this.audioMeterGroup.hidden = !active;
+    if (!active) this.updateAudioLevel(null);
+  }
+
   resetAudioMeterClip() {
     this._audioClipLatched = false;
     this.audioMeterClipButton.classList.remove('is-clipped');
@@ -428,33 +437,40 @@ export class StageTransport {
       if (!Number.isFinite(n)) return METER_FLOOR_DB;
       return Math.max(METER_FLOOR_DB, Math.min(METER_CEIL_DB, n));
     };
+    const rawLeftPeak = Number(level?.leftPeakDb);
+    const rawRightPeak = Number(level?.rightPeakDb);
     const leftPeakDb = active ? clampDb(level.leftPeakDb) : METER_FLOOR_DB;
     const rightPeakDb = active ? clampDb(level.rightPeakDb) : METER_FLOOR_DB;
     const leftRmsDb = active ? clampDb(level.leftRmsDb) : METER_FLOOR_DB;
     const rightRmsDb = active ? clampDb(level.rightRmsDb) : METER_FLOOR_DB;
-    const leftClip = active && (Boolean(level.leftClip) || leftPeakDb >= METER_CEIL_DB);
-    const rightClip = active && (Boolean(level.rightClip) || rightPeakDb >= METER_CEIL_DB);
+    const leftClip = active && (Boolean(level.leftClip) || (Number.isFinite(rawLeftPeak) && rawLeftPeak > METER_CEIL_DB));
+    const rightClip = active && (Boolean(level.rightClip) || (Number.isFinite(rawRightPeak) && rawRightPeak > METER_CEIL_DB));
     const clipped = active && (Boolean(level.clipped) || leftClip || rightClip);
     if (clipped) this._audioClipLatched = true;
 
     const now = typeof performance !== 'undefined' && typeof performance.now === 'function' ? performance.now() : Date.now();
+    const prevAt = Number.isFinite(this._audioHold.lastAt) && this._audioHold.lastAt > 0 ? this._audioHold.lastAt : now;
+    const dtSec = Math.max(0, Math.min(0.25, (now - prevAt) / 1000));
+    const decayDb = 24 * dtSec;
     if (!active) {
       this._audioHold.leftDb = METER_FLOOR_DB;
       this._audioHold.rightDb = METER_FLOOR_DB;
       this._audioHold.leftAt = 0;
       this._audioHold.rightAt = 0;
+      this._audioHold.lastAt = 0;
     } else {
+      this._audioHold.lastAt = now;
       if (leftPeakDb >= this._audioHold.leftDb) {
         this._audioHold.leftDb = leftPeakDb;
         this._audioHold.leftAt = now;
       } else if (now - this._audioHold.leftAt > 900) {
-        this._audioHold.leftDb = Math.max(leftPeakDb, this._audioHold.leftDb - 1.5);
+        this._audioHold.leftDb = Math.max(leftPeakDb, this._audioHold.leftDb - decayDb);
       }
       if (rightPeakDb >= this._audioHold.rightDb) {
         this._audioHold.rightDb = rightPeakDb;
         this._audioHold.rightAt = now;
       } else if (now - this._audioHold.rightAt > 900) {
-        this._audioHold.rightDb = Math.max(rightPeakDb, this._audioHold.rightDb - 1.5);
+        this._audioHold.rightDb = Math.max(rightPeakDb, this._audioHold.rightDb - decayDb);
       }
     }
 
