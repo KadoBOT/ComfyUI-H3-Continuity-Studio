@@ -115,6 +115,13 @@ const CSS = `
 .h3cx-studio .h3c-transport .h3c-meter-clip.is-clipped:hover:not(:disabled), .h3c-transport .h3c-meter-clip.is-clipped:hover:not(:disabled) {
   background: #cf3530; border-color: #ff8787; color: #ffffff; }
 @media (max-width: 899px) {
+  .h3cx-studio .h3c-transport, .h3c-transport {
+    flex-wrap: nowrap; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none;
+  }
+  .h3cx-studio .h3c-transport .h3c-tr-group, .h3c-transport .h3c-tr-group,
+  .h3cx-studio .h3c-transport .h3c-tr-extra, .h3c-transport .h3c-tr-extra {
+    flex-wrap: nowrap; flex: 0 0 auto;
+  }
   .h3c-tr-group + .h3c-tr-group { padding-left: 0; border-left: 0; }
   .h3c-tr-actions { margin-left: 0; }
   .h3c-tr-sep { display: none; }

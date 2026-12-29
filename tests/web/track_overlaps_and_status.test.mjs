@@ -446,7 +446,8 @@ test('ExpandedTimeline end-cap + Cut applies join to the live tracks state witho
 const repoRoot = fileURLToPath(new URL('../..', import.meta.url));
 function validatePythonTracks(doc) {
   const script = [
-    'import json, sys',
+    'import json, os, sys',
+    'sys.path.insert(0, os.getcwd())',
     'from h3_continuity import tracks',
     'data = json.loads(sys.stdin.read())',
     'def vis(box, _idx):',
