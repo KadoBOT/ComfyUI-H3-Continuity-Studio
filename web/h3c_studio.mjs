@@ -733,7 +733,7 @@ const CSS = `
  .h3cx-studio .h3cx-track, .h3cx-track, .h3cx-split-h { display:none; }
  .h3cx-studio:not([data-mobile-page="timeline"]) > .h3cti-host.is-compact { display:none !important; }
  .h3cx-studio[data-mobile-page="timeline"] > .h3cti-host.is-compact { left:8px; right:8px; width:auto; max-width:none; bottom:calc(64px + env(safe-area-inset-bottom)); }
- .h3cx-studio[data-mobile-page="timeline"] > .h3cti-host.is-compact .h3cti-drawer { max-height:min(420px, 52dvh); }
+ .h3cx-studio[data-mobile-page="timeline"] > .h3cti-host.is-compact .h3cti-drawer { max-height:min(420px, calc(var(--h3cx-viewport-height, 100dvh) - 136px), calc(var(--h3cx-viewport-height, 100dvh) * 0.52)); }
  .h3cx-studio[data-mobile-page="timeline"] .h3cx-main { display:none; }
  .h3cx-studio[data-mobile-page="timeline"] .h3cx-track { display:flex; flex-direction:column; flex:1; min-height:0; max-height:none; padding:6px 8px; overflow-y:auto; }
  .h3cx-studio[data-mobile-page="timeline"] .h3cx-track > .h3ct-lane { flex:1 0 auto; min-height:220px; }
@@ -1088,6 +1088,7 @@ export class Studio {
     window.visualViewport?.addEventListener('scroll', () => this.resizeViewport());
     window.addEventListener?.('resize', () => {
       this.syncSplitters();
+      this.positionCompactIndexDrawer();
       if (this._livePipPos && this.livePip && !this.livePip.hidden) {
         this._applyLivePipPosition(this._livePipPos.left, this._livePipPos.top);
       }
@@ -2122,7 +2123,7 @@ export class Studio {
     this.focus.append(focusHead, this.focusBody);
     const center = this.center = el('section', 'h3cx-center');
     center.append(player, this.focus);
-    const main = el('div', 'h3cx-main');
+    const main = this.main = el('div', 'h3cx-main');
     main.append(this.library, center, this.inspector);
     this.mobileMore = el('section', 'h3cx-mobile-more');
     this.mobileMore.setAttribute('aria-label', 'More Studio tools');
@@ -2315,6 +2316,7 @@ export class Studio {
     this.applyTimelineMinimized();
     this.syncZoomControls();
     this.applyLaneView();
+    this.positionCompactIndexDrawer();
   }
 
   setTimelineMinimized(on) {
@@ -2346,6 +2348,7 @@ export class Studio {
       this.timelineToggle.setAttribute('aria-expanded', String(!effective));
       this.timelineToggle.setAttribute('aria-pressed', String(!effective));
     }
+    this.positionCompactIndexDrawer();
   }
 
   setTimelineExpanded(on) {
@@ -6723,6 +6726,12 @@ export class Studio {
     this.applyTimelineExpanded({forceCompact: true});
     if (this.host?.editor) {
       this.host.editor.closeMarkerPopover?.({ restoreFocus: false });
+      const compactIndexHost = this.host.editor.timelineIndex?.compactDrawerHost;
+      if (compactIndexHost?.style) {
+        compactIndexHost.style.removeProperty('left');
+        compactIndexHost.style.removeProperty('bottom');
+        compactIndexHost.style.removeProperty('--h3cti-max-h');
+      }
       if (this.host.editor.timelineIndex) this.host.editor.timelineIndex.onDrawerLayoutChange = null;
       if (this.host.editor.expandedTimeline) this.host.editor.expandedTimeline.onAutoZoomCheck = null;
       this.host.editor.onPlayheadChange = null;
@@ -6760,7 +6769,7 @@ export class Studio {
     const index = this.host?.editor?.timelineIndex;
     const host = index?.compactDrawerHost;
     if (!host || host.parentNode !== this.root) return;
-    if (this.mobileMedia?.matches || this.isTimelineExpanded?.() || !index.isOpen || host.hidden) {
+    if (this.mobileMedia?.matches || this.isTimelineExpanded?.() || this.isTimelineMinimized?.() || !index.isOpen || host.hidden) {
       host.style.removeProperty('left');
       host.style.removeProperty('bottom');
       host.style.removeProperty('--h3cti-max-h');
@@ -6770,16 +6779,15 @@ export class Studio {
     const trackRect = this.track?.getBoundingClientRect?.();
     if (!rootRect || !trackRect || !rootRect.width || !rootRect.height || !trackRect.height) return;
     const gap = 8;
-    const pad = 12;
     const barBottom = this.bar?.getBoundingClientRect?.()?.bottom ?? rootRect.top;
+    const mainTop = !this.main?.hidden ? this.main?.getBoundingClientRect?.()?.top : null;
+    const topBound = Number.isFinite(mainTop) ? Math.max(barBottom, mainTop) : barBottom;
     const bottomOffset = Math.max(gap, Math.round(rootRect.bottom - trackRect.top + gap));
-    const availAbove = Math.max(160, Math.floor(trackRect.top - barBottom - gap * 2));
+    const availAbove = Math.max(0, Math.floor(trackRect.top - topBound - gap * 2));
     const maxH = Math.min(420, Math.floor(rootRect.height * 0.52), availAbove);
+    host.style.removeProperty('left');
     host.style.bottom = `${bottomOffset}px`;
     host.style.setProperty('--h3cti-max-h', `${maxH}px`);
-    const drawerWidth = Math.min(680, Math.max(240, rootRect.width - pad * 2));
-    const clampedLeft = Math.max(pad, Math.min(pad, rootRect.width - drawerWidth - pad));
-    host.style.left = `${Math.round(clampedLeft)}px`;
   }
 
   trackResized() {
@@ -7964,7 +7972,11 @@ export class Studio {
           field.blur();
           this.root.focus();
         }
-      } else if (this.host?.editor?.timelineIndex?.isOpen) {
+      } else if (
+        this.host?.editor?.timelineIndex?.isOpen
+        && !this.isTimelineMinimized?.()
+        && (!this.mobileMedia?.matches || this.mobilePage === 'timeline')
+      ) {
         this.host.editor.timelineIndex.setOpen(false);
         this.root.focus();
       } else if (this.focusPage) this.backToViewer();

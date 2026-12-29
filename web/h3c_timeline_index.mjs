@@ -59,7 +59,7 @@ const CSS = `
   width: 184px;
   flex: 1 1 184px;
 }
-@media (max-width: 600px) {
+@media (max-width: 600px), (max-width: 1100px) and (max-height: 500px) {
   .h3cti-bar.is-compact .h3cti-search-wrap {
     min-width: 136px;
     width: auto;
@@ -92,7 +92,7 @@ const CSS = `
 .h3cx-studio .h3cti-tab { font-size: 12px; }
 .h3cx-studio .h3cti-action-btn,
 .h3cx-studio .h3cti-pill { font-size: 11px; }
-@media (max-width: 600px) {
+@media (max-width: 600px), (max-width: 1100px) and (max-height: 500px) {
   .h3cx-studio .h3cti-search { font-size: 16px; }
 }
 .h3cti-search:focus-visible {
@@ -298,6 +298,20 @@ const CSS = `
   gap: 5px;
   flex-shrink: 0;
 }
+.h3cti-host.is-compact .h3cti-filters {
+  max-height: 45%;
+  overflow-y: auto;
+  flex-shrink: 1;
+  min-height: 0;
+}
+@media (max-height: 500px) {
+  .h3cti-filters {
+    max-height: 45%;
+    overflow-y: auto;
+    flex-shrink: 1;
+    min-height: 0;
+  }
+}
 .h3cti-filters[hidden] { display: none !important; }
 .h3cti-pill-row {
   display: flex;
@@ -439,16 +453,16 @@ const CSS = `
   text-overflow: ellipsis;
 }
 @media (min-width: 640px) {
-  .h3cti-host.is-compact .h3cti-row.is-clip {
+  .h3cx-studio > .h3cti-host.is-compact .h3cti-row.is-clip {
     flex-direction: row;
     align-items: center;
     gap: 8px;
     padding: 6px 10px;
   }
-  .h3cti-host.is-compact .h3cti-row.is-clip .h3cti-row-top {
+  .h3cx-studio > .h3cti-host.is-compact .h3cti-row.is-clip .h3cti-row-top {
     flex-shrink: 0;
   }
-  .h3cti-host.is-compact .h3cti-row.is-clip .h3cti-row-preview {
+  .h3cx-studio > .h3cti-host.is-compact .h3cti-row.is-clip .h3cti-row-preview {
     flex: 1 1 auto;
     min-width: 0;
   }
@@ -1010,9 +1024,11 @@ export class TimelineIndex {
     this.filtersToggleBtn.dataset.action = 'toggle-filters';
     this.filtersToggleBtn.setAttribute('aria-controls', this.filtersId);
     this.filtersToggleBtn.setAttribute('aria-expanded', String(this.filtersExpanded));
+    this.filtersToggleBtn.setAttribute('aria-label', 'Filters');
     this.filtersToggleBtn.title = 'Show or hide clip filter pills';
     const filtersLbl = el('span', null, 'Filters');
     this.filtersBadgeEl = el('span', 'h3cti-filter-badge', '');
+    this.filtersBadgeEl.setAttribute('aria-hidden', 'true');
     this.filtersBadgeEl.hidden = true;
     this.filtersToggleBtn.append(filterIcon(), filtersLbl, this.filtersBadgeEl);
     this.filtersToggleBtn.addEventListener('click', (event) => {
@@ -1138,8 +1154,14 @@ export class TimelineIndex {
   }
 
   setFiltersExpanded(expanded) {
-    this.filtersExpanded = Boolean(expanded);
+    const next = Boolean(expanded);
+    const active = typeof document !== 'undefined' ? document.activeElement : null;
+    const focusWasInFilters = !next && Boolean(active && this.filtersEl?.contains?.(active));
+    this.filtersExpanded = next;
     this._syncFiltersVisibility();
+    if (focusWasInFilters && this.filtersToggleBtn && !this.filtersToggleBtn.hidden) {
+      this.filtersToggleBtn.focus?.();
+    }
     if (this.open) this.onDrawerLayoutChange?.();
   }
 
@@ -1150,6 +1172,7 @@ export class TimelineIndex {
     if (this.filtersToggleBtn) {
       this.filtersToggleBtn.hidden = !compact || !isClips;
       this.filtersToggleBtn.setAttribute('aria-expanded', String(this.filtersExpanded));
+      this.filtersToggleBtn.setAttribute('aria-label', activeCount > 0 ? `Filters (${activeCount} active)` : 'Filters');
       this.filtersToggleBtn.classList.toggle('has-active', activeCount > 0);
     }
     if (this.filtersBadgeEl) {
@@ -1275,6 +1298,8 @@ export class TimelineIndex {
 
   setOpen(open, { focusInput = false } = {}) {
     const next = Boolean(open);
+    const active = typeof document !== 'undefined' ? document.activeElement : null;
+    const focusWasInside = !next && Boolean(active && this.drawerEl?.contains?.(active));
     this.open = next;
     this.drawerEl.hidden = !next;
     if (this._drawerHost) this._drawerHost.hidden = !next;
@@ -1283,8 +1308,10 @@ export class TimelineIndex {
     }
     if (next) {
       this.render();
-      this.onDrawerLayoutChange?.();
+    } else if (focusWasInside && !focusInput) {
+      this._getActiveBar()?.toggle?.focus?.();
     }
+    this.onDrawerLayoutChange?.();
     if (focusInput) this.focusSearch({ openDrawer: false });
   }
 
@@ -1677,6 +1704,7 @@ export class TimelineIndex {
       clearTimeout(this._searchTimer);
       this._searchTimer = null;
     }
+    this.onDrawerLayoutChange = null;
     this._tablist?.destroy?.();
     this._tablist = null;
   }

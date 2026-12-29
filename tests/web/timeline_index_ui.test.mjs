@@ -659,3 +659,126 @@ test('Compact Edit Index floats on Studio root, collapses Filters behind toggle 
   studio.giveBack();
   assert.equal(editor.timelineIndex.compactDrawerHost.parentNode, editor.root, 'giveBack restores compactDrawerHost to editor.root');
 });
+
+test('positionCompactIndexDrawer clamps below banners/bar, clears inline styles on close/minimize/giveBack, and Escape ignores hidden compact index', () => {
+  const { editor } = makeEditor();
+  const studio = new Studio();
+  const savedWrap = document.createElement('div');
+  const savedBar = document.createElement('div');
+  savedWrap.append(savedBar);
+  studio.host = { editor, savedBar, hasVideo: () => true, watch: () => null, sync: () => {} };
+  studio.borrow();
+  document.body.append(studio.root);
+
+  const compactHost = editor.timelineIndex.compactDrawerHost;
+
+  // Short desktop viewport (420px tall) with a visible banner pushing studio.main top to 96px and track top to 240px:
+  // Available height above track = 240 - 96 - 16 = 128px (must NOT be forced to 160px over bar/banners).
+  studio.root.getBoundingClientRect = () => ({ left: 0, top: 0, right: 1024, bottom: 420, width: 1024, height: 420 });
+  studio.bar.getBoundingClientRect = () => ({ left: 0, top: 0, right: 1024, bottom: 48, width: 1024, height: 48 });
+  studio.main.getBoundingClientRect = () => ({ left: 0, top: 96, right: 1024, bottom: 240, width: 1024, height: 144 });
+  studio.track.getBoundingClientRect = () => ({ left: 0, top: 240, right: 1024, bottom: 420, width: 1024, height: 180 });
+
+  editor.timelineIndex.setOpen(true);
+  assert.equal(compactHost.style.bottom, '188px');
+  assert.equal(compactHost.style['--h3cti-max-h'], '128px', 'clamps below visible banner without 160px floor');
+  assert.equal(compactHost.style.left, undefined, 'does not stamp redundant inline left');
+
+  // Closing Edit Index clears inline positioning styles via onDrawerLayoutChange
+  editor.timelineIndex.setOpen(false);
+  assert.equal(compactHost.style.bottom, undefined, 'setOpen(false) clears inline bottom');
+  assert.equal(compactHost.style['--h3cti-max-h'], undefined, 'setOpen(false) clears inline --h3cti-max-h');
+
+  // Re-open, then minimize timeline dock -> clears inline styles and Escape does NOT swallow keypress
+  editor.timelineIndex.setOpen(true);
+  assert.equal(compactHost.style.bottom, '188px');
+  studio.setTimelineMinimized(true);
+  assert.equal(compactHost.style.bottom, undefined, 'minimizing timeline clears inline bottom');
+  assert.equal(compactHost.style['--h3cti-max-h'], undefined, 'minimizing timeline clears inline --h3cti-max-h');
+
+  studio.focusPage = 'story';
+  let prevented = false;
+  studio.key({
+    type: 'keydown',
+    key: 'Escape',
+    ctrlKey: false,
+    metaKey: false,
+    shiftKey: false,
+    altKey: false,
+    repeat: false,
+    target: studio.root,
+    preventDefault() { prevented = true; },
+    stopPropagation() {},
+  });
+  assert.equal(prevented, true);
+  assert.equal(editor.timelineIndex.isOpen, true, 'hidden compact Edit Index must not swallow Escape when timeline is minimized');
+  assert.equal(studio.focusPage, null, 'Escape fell through to exit focusPage');
+
+  // Restore timeline, then hide on mobile non-timeline tab -> Escape does not close hidden compact index
+  studio.setTimelineMinimized(false);
+  studio.mobileMedia = { matches: true };
+  studio.mobilePage = 'clip';
+  studio.key({
+    type: 'keydown',
+    key: 'Escape',
+    ctrlKey: false,
+    metaKey: false,
+    shiftKey: false,
+    altKey: false,
+    repeat: false,
+    target: studio.root,
+    preventDefault() {},
+    stopPropagation() {},
+  });
+  assert.equal(editor.timelineIndex.isOpen, true, 'hidden compact Edit Index must not swallow Escape on mobile non-timeline tab');
+  assert.equal(studio.mobilePage, 'viewer', 'Escape fell through to return to mobile viewer');
+
+  // Desktop open -> giveBack() clears inline positioning styles before restoring to editor.root
+  studio.mobileMedia = { matches: false };
+  studio.positionCompactIndexDrawer();
+  assert.equal(compactHost.style.bottom, '188px');
+  assert.equal(compactHost.style['--h3cti-max-h'], '128px');
+
+  studio.giveBack();
+  assert.equal(compactHost.parentNode, editor.root);
+  assert.equal(compactHost.style.left, undefined, 'giveBack clears inline left');
+  assert.equal(compactHost.style.bottom, undefined, 'giveBack clears inline bottom');
+  assert.equal(compactHost.style['--h3cti-max-h'], undefined, 'giveBack clears inline --h3cti-max-h');
+
+  // TimelineIndex.destroy() clears onDrawerLayoutChange
+  editor.timelineIndex.onDrawerLayoutChange = () => {};
+  editor.timelineIndex.destroy();
+  assert.equal(editor.timelineIndex.onDrawerLayoutChange, null, 'destroy() clears onDrawerLayoutChange');
+});
+
+test('Filters toggle badge has aria-hidden + dynamic aria-label, and closing drawer or collapsing filters restores focus', () => {
+  const { editor } = makeEditor();
+  const idx = editor.timelineIndex;
+  const compactToggle = findAll(idx.compactBar, (n) => n.dataset?.action === 'toggle-index')[0];
+
+  idx.setOpen(true);
+  assert.equal(idx.filtersBadgeEl.getAttribute('aria-hidden'), 'true', 'badge count is aria-hidden to avoid reading Filters3');
+  assert.equal(idx.filtersToggleBtn.getAttribute('aria-label'), 'Filters');
+
+  idx.toggleStatus('outdated');
+  idx.toggleJoinKind('cut');
+  assert.equal(idx.filtersToggleBtn.getAttribute('aria-label'), 'Filters (2 active)');
+
+  idx.clearFilters();
+  assert.equal(idx.filtersToggleBtn.getAttribute('aria-label'), 'Filters');
+
+  // Focus inside filtersEl -> collapsing Filters restores focus to filtersToggleBtn
+  idx.setFiltersExpanded(true);
+  const outdatedPill = findAll(idx.filtersEl, (n) => n.dataset?.statusFilter === 'outdated')[0];
+  outdatedPill.focus();
+  assert.equal(document.activeElement, outdatedPill);
+  idx.setFiltersExpanded(false);
+  assert.equal(document.activeElement, idx.filtersToggleBtn, 'collapsing Filters restores focus to Filters toggle button');
+
+  // Focus on closeBtn inside drawerEl -> clicking closeBtn restores focus to active Index toggle button
+  idx.closeBtn.focus();
+  assert.equal(document.activeElement, idx.closeBtn);
+  click(idx.closeBtn);
+  assert.equal(idx.isOpen, false);
+  assert.equal(document.activeElement, compactToggle, 'closing Edit Index via closeBtn restores focus to Index toggle button');
+});
