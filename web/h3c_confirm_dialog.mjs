@@ -1,7 +1,7 @@
 // Shared dark-themed accessible confirmation modal (<dialog>) for Studio and ComfyUI graph fallbacks.
 // Zero-dependency ES module compatible with browsers and node --test fake_dom.
 
-import {createModalFocusManager} from './h3c_focus_trap.mjs?v=a396242629cf';
+import {createModalFocusManager} from './h3c_focus_trap.mjs?v=b350e23a78be';
 
 const STYLE_ID = 'h3c-confirm-dialog-style';
 const CONFIRM_DIALOG_CSS = `
