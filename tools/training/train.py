@@ -1488,6 +1488,15 @@ def train_dit_lora(
         sched.load_state_dict(ckpt_state["scheduler_state_dict"])
         if int(getattr(sched, "T_max", total_steps)) != total_steps:
             sched.T_max = int(total_steps)
+            last_epoch = int(getattr(sched, "last_epoch", resumed_step))
+            eta_min = float(getattr(sched, "eta_min", 0.0))
+            t_max = max(1, int(sched.T_max))
+            realigned_lrs: list[float] = []
+            for group, base_lr in zip(opt.param_groups, sched.base_lrs):
+                lr = eta_min + (float(base_lr) - eta_min) * (1.0 + math.cos(math.pi * last_epoch / t_max)) / 2.0
+                group["lr"] = lr
+                realigned_lrs.append(lr)
+            sched._last_lr = realigned_lrs
         pair_samples_used = int(ckpt_state.get("pair_samples_used", 0))
         start_step = resumed_step + 1
         resumed_from = str(s_path)

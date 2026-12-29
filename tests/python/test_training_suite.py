@@ -5043,8 +5043,9 @@ class DiTLoRACheckpointResumeAndRegressionGateTests(unittest.TestCase):
             # 1) Cross-directory resume into dir_b with total_steps=4 (realigns T_max=4) and regressed steps 3..4
             dir_b = tmp_dir / "dir_b"
             recipe_4 = self._make_fast_dit_recipe(steps=4, checkpoint_every=2, eval_every=2)
+            stderr_b = io.StringIO()
             with (
-                contextlib.redirect_stderr(io.StringIO()),
+                contextlib.redirect_stderr(stderr_b),
                 mock.patch.object(train_mod, "_download_checkpoint", return_value="fake.safetensors"),
                 mock.patch.object(train_mod, "_check_dit_lora_regression", side_effect=_regress_all),
                 mock.patch.object(
@@ -5070,6 +5071,24 @@ class DiTLoRACheckpointResumeAndRegressionGateTests(unittest.TestCase):
             self.assertEqual(metrics_b["_checkpoint_summary"]["exported_source"], "best")
             st4 = torch.load(str(dir_b / "checkpoints" / "step_0004.state.pt"), map_location="cpu", weights_only=True)
             self.assertEqual(st4["scheduler_state_dict"]["T_max"], 4)
+            import math as _math
+            import re as _re
+
+            base_lr = float(recipe_4.training.get("learning_rate", 1.6e-4))
+            eta_min = float(recipe_4.training.get("min_learning_rate", 2e-5))
+            expected_step3_lr = eta_min + (base_lr - eta_min) * (1.0 + _math.cos(_math.pi * 2 / 4)) / 2.0
+            expected_step4_lr = eta_min + (base_lr - eta_min) * (1.0 + _math.cos(_math.pi * 3 / 4)) / 2.0
+            b_logs = stderr_b.getvalue()
+            m_step3 = _re.search(r"\[dit_lora\] step 3/4 .*? lr=([0-9.eE+-]+)", b_logs)
+            m_step4 = _re.search(r"\[dit_lora\] step 4/4 .*? lr=([0-9.eE+-]+)", b_logs)
+            self.assertIsNotNone(m_step3, f"Missing step 3 log line in stderr:\n{b_logs}")
+            self.assertIsNotNone(m_step4, f"Missing step 4 log line in stderr:\n{b_logs}")
+            step3_lr = float(m_step3.group(1))
+            step4_lr = float(m_step4.group(1))
+            self.assertGreater(step3_lr, eta_min)
+            self.assertGreater(step4_lr, eta_min)
+            self.assertAlmostEqual(step3_lr, float(f"{expected_step3_lr:.2e}"), places=10)
+            self.assertAlmostEqual(step4_lr, float(f"{expected_step4_lr:.2e}"), places=10)
 
             # 2) Resuming with resumed_step == total_steps executes 0 steps and populates saved_steps from disk
             stderr_eq = io.StringIO()
@@ -5235,6 +5254,99 @@ class DiTLoRACheckpointResumeAndRegressionGateTests(unittest.TestCase):
                 res["regression_gate"]["reasons"],
                 ["no held-out validation windows available to evaluate"],
             )
+
+    def test_package_extract_metrics_payload_enforces_regression_gate(self) -> None:
+        base_metrics = {"val_rf_velocity_mse_before": 0.4, "val_rf_velocity_mse_after": 0.5}
+
+        # Failed regression gate (not overridden) must fail closed
+        failed_payload = {
+            "recipe": "seam_continuity_lora",
+            "metrics": base_metrics,
+            "regression_gate": {
+                "checked": True,
+                "passed": False,
+                "overridden": False,
+                "reasons": ["val_rf_velocity_mse regressed: 0.4 -> 0.5"],
+            },
+        }
+        with self.assertRaisesRegex(ValueError, "failed regression gate"):
+            train_pkg.extract_metrics_payload(failed_payload, expected_recipe="seam_continuity_lora")
+
+        # Missing overridden or non-True passed when checked is True must fail closed
+        for bad_gate in (
+            {"checked": True, "passed": False},
+            {"checked": True, "passed": None, "overridden": False},
+            {"checked": True, "passed": "yes", "overridden": False},
+            {"checked": True, "passed": False, "overridden": "true"},
+        ):
+            with self.assertRaisesRegex(ValueError, "failed regression gate"):
+                train_pkg.extract_metrics_payload(
+                    {"recipe": "seam_continuity_lora", "metrics": base_metrics, "regression_gate": bad_gate},
+                    expected_recipe="seam_continuity_lora",
+                )
+
+        # Malformed non-dict regression_gate must fail closed
+        for malformed_gate in (None, "passed", [], True, 1):
+            with self.assertRaisesRegex(ValueError, "regression_gate.*JSON object"):
+                train_pkg.extract_metrics_payload(
+                    {"recipe": "seam_continuity_lora", "metrics": base_metrics, "regression_gate": malformed_gate},
+                    expected_recipe="seam_continuity_lora",
+                )
+
+        # Passed, overridden, unchecked, and legacy (no regression_gate key) payloads succeed
+        for ok_payload in (
+            {
+                "recipe": "seam_continuity_lora",
+                "metrics": base_metrics,
+                "regression_gate": {"checked": True, "passed": True, "overridden": False, "reasons": []},
+            },
+            {
+                "recipe": "seam_continuity_lora",
+                "metrics": base_metrics,
+                "regression_gate": {"checked": True, "passed": False, "overridden": True, "reasons": ["regressed"]},
+            },
+            {
+                "recipe": "seam_continuity_lora",
+                "metrics": base_metrics,
+                "regression_gate": {"checked": False, "passed": True, "overridden": False, "reasons": []},
+            },
+            {
+                "recipe": "seam_continuity_lora",
+                "metrics": base_metrics,
+            },
+        ):
+            extracted = train_pkg.extract_metrics_payload(ok_payload, expected_recipe="seam_continuity_lora")
+            self.assertEqual(extracted, base_metrics)
+
+        # Two-step `package --metrics-json <recipe>_results.json` fails closed on failed regression_gate
+        import contextlib
+        import io
+
+        recipe = train_cfg.load_recipe(CONFIGS_DIR / "seam_continuity_lora.yaml")
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            artifact = tmp_dir / recipe.artifact_filename
+            artifact.write_bytes(b"placeholder")
+            manifest_path = tmp_dir / "manifest.json"
+            results_json = tmp_dir / f"{recipe.name}_results.json"
+            results_json.write_text(json.dumps(failed_payload), encoding="utf-8")
+            pkg_stderr = io.StringIO()
+            with contextlib.redirect_stderr(pkg_stderr):
+                rc = train_pkg.main(
+                    [
+                        "--config",
+                        str(CONFIGS_DIR / "seam_continuity_lora.yaml"),
+                        "--artifact",
+                        str(artifact),
+                        "--metrics-json",
+                        str(results_json),
+                        "--manifest",
+                        str(manifest_path),
+                    ]
+                )
+            self.assertNotEqual(rc, 0)
+            self.assertIn("failed regression gate", pkg_stderr.getvalue())
+            self.assertFalse(manifest_path.exists())
 
 
 if __name__ == "__main__":

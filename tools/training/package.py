@@ -267,10 +267,29 @@ def extract_metrics_payload(
                     "Refusing to package: ambiguous payload mixes evaluation report keys with 'metrics' "
                     "without 'manifest_metrics'"
                 )
-        elif not isinstance(payload["metrics"], dict):
-            raise ValueError(
-                f"Expected 'metrics' in training results to be a JSON object, got {type(payload['metrics']).__name__}"
-            )
+        else:
+            if not isinstance(payload["metrics"], dict):
+                raise ValueError(
+                    f"Expected 'metrics' in training results to be a JSON object, got {type(payload['metrics']).__name__}"
+                )
+            if "regression_gate" in payload:
+                gate = payload["regression_gate"]
+                if not isinstance(gate, dict):
+                    raise ValueError(
+                        "Refusing to package: training results 'regression_gate' must be a JSON object "
+                        f"(got {type(gate).__name__})"
+                    )
+                if gate.get("checked") is True and gate.get("passed") is not True and gate.get("overridden") is not True:
+                    reasons = gate.get("reasons")
+                    reason_detail = (
+                        f": {'; '.join(str(r) for r in reasons)}"
+                        if isinstance(reasons, list) and reasons
+                        else ""
+                    )
+                    raise ValueError(
+                        "Refusing to package: training results failed regression gate "
+                        f"(passed={gate.get('passed')!r}, overridden={gate.get('overridden')!r}){reason_detail}"
+                    )
 
         if expected_recipe is not None:
             if "recipe" in payload:
