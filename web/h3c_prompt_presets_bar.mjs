@@ -4,7 +4,7 @@
 
 import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {bindTablist} from './h3c_a11y.mjs?v=86429c164546';
-import {formatUserError} from './h3c_copy.mjs?v=4419ce22c22f';
+import {formatUserError} from './h3c_copy.mjs?v=f54c915dfe52';
 import {compilePromptSpec, createEmptyPromptSpec, normalizePromptSpec} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import {
   BUILTIN_PROMPT_PRESETS,

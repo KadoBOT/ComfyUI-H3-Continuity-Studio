@@ -1,4 +1,5 @@
 // Mirrors audio_windows.py; source ownership never depends on current box order.
+import { CACHED_REF_COPY } from './h3c_copy.mjs?v=f54c915dfe52';
 export const AUDIO_WINDOWS_FEATURE = 'box-audio-windows-1';
 // A clip with "through_bridges" keeps running while an inserted bridge plays, as audio_windows.THROUGH names it.
 export const THROUGH_BRIDGES_FEATURE = 'audio-through-bridges-1';
@@ -300,7 +301,7 @@ export function lockEligibility(state, clip) {
     resolvedSlot=replacement.source;
   }
   if(!replacedByFile && (state.refmods??[]).some(ref=>ref.slot===resolvedSlot && (ref.strength??1)>0)) {
-    conflicts.push('Clip-locked audio cannot use an aliased audio RefMod; restore or switch its source before locking.');
+    conflicts.push(CACHED_REF_COPY.lockedAudioAliasConflict);
   }
   if(clip.in_full_video && !equivalentWindows(outputWindows(clip,resolveWindows(clip,boxes),parts),outputWindows(candidate,resolveWindows(candidate,boxes),parts))) {
     for(let index=1;index<state.boxes.length;index++)if((state.bridges??[]).some(b=>b.before===state.boxes[index].id && b.mode!=='replace' && b.mode!=='edit' && b.bypass!==true)) {

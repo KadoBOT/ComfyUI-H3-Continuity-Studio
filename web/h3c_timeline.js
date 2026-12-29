@@ -1,9 +1,9 @@
-import {ReferenceClient,applyReferenceApproval,applyReferenceApprovals,requiredAssets,preparationOf} from './h3c_reference_preparation.mjs?v=32edc6d520ff';
+import {ReferenceClient,applyReferenceApproval,applyReferenceApprovals,requiredAssets,preparationOf} from './h3c_reference_preparation.mjs?v=3729a01f0369';
 // Mounts the H3 Timeline face on H3C_Timeline nodes, edits the Timeline in the Studio, and keeps its status in sync
 // with the server. Browsers may cache the .mjs helpers, so their ?v= tags come from node tools/module_versions.mjs --write.
-import { freshProject } from './h3c_new_project.mjs?v=a09f1595adb9';
+import { freshProject } from './h3c_new_project.mjs?v=551a170af20c';
 import { app } from '../../scripts/app.js';
-import {syncImageOutputs,compileImageOutputs} from './h3c_timeline_images.mjs?v=d38cd26de1f9';
+import {syncImageOutputs,compileImageOutputs} from './h3c_timeline_images.mjs?v=bd0f2ff75e21';
 import { api } from '../../scripts/api.js';
 import {
   ProjectStoreClient,
@@ -32,26 +32,26 @@ import {
   pauseBatch as pauseServerBatch,
   resumeBatch as resumeServerBatch,
   stopScopedRuns,
-} from './h3c_batch_client.mjs?v=204b2b46754c';
+} from './h3c_batch_client.mjs?v=57feb7b98290';
 import { DEFAULT_AHEAD, QueueFeed, feedNote, lookupRunState, lookupRunStates, queueAhead } from './h3c_queue_feed.mjs?v=e716477f6f11';
 import { ContinuousExportClient, parsePreflightResponse } from './h3c_continuous_export_client.mjs?v=b80a051ff4b3';
-import { studio } from './h3c_studio.mjs?v=77f8047c740f';
-import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=eab6d9ea283c';
+import { studio } from './h3c_studio.mjs?v=fcca21ca96db';
+import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=eb10768f989e';
 import { optionalSocketsExpanded, resolveTriggerWords, revealOptionalSocket as revealOptionalSocketOnNode, setOptionalSocketsExpanded, syncOptionalSockets } from './h3c_timeline_sockets.mjs?v=8f12e076c7cb';
-import { unwiredSocketError } from './h3c_copy.mjs?v=4419ce22c22f';
-import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=7b90fa232e15';
-import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=37006c82e5e7';
-import {referenceImageFile} from './h3c_reference_sources.mjs?v=cb37066ca982';
-import { pictureRefs } from './h3c_pictures.mjs?v=dfea705069ed';
-import { voiceRefs } from './h3c_voices.mjs?v=0a2e220cb954';
+import { CACHED_REF_COPY, unwiredSocketError } from './h3c_copy.mjs?v=f54c915dfe52';
+import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=92103670bfe7';
+import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=811fcda26840';
+import {referenceImageFile} from './h3c_reference_sources.mjs?v=6097a9ee968b';
+import { pictureRefs } from './h3c_pictures.mjs?v=11077cfffd30';
+import { voiceRefs } from './h3c_voices.mjs?v=a176dea6dd20';
 import {captureRecipe,captureTimelineId,captureStillBody,stillTimelineBody,recipeControls,StillClient,isolateVideoPrompt,videoOutputs,hasVideoOutput as compiledVideoOutput,graphWiring} from './h3c_stills.mjs?v=827b2c80533c';
-import {StillBatchClient} from './h3c_still_batch.mjs?v=bfb813cda157';
-import {boundarySnapshot} from './h3c_frame_images.mjs?v=628d7100a679';
+import {StillBatchClient} from './h3c_still_batch.mjs?v=440d1977f1ec';
+import {boundarySnapshot} from './h3c_frame_images.mjs?v=fe9e4a20189e';
 import {stillPromptSource,sameStillPromptSource} from './h3c_still_prompt_preparation.mjs?v=6cd6f4691384';
-import { TakesClient, reconcileMissingNote } from './h3c_takes.mjs?v=91d7c2ee688d';
+import { TakesClient, reconcileMissingNote } from './h3c_takes.mjs?v=e1197fb64dbd';
 import {ProjectSession, cloneJSON, forkProject, parseJSON, projectErrorMessage, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
-import {registerProjectAssets} from './h3c_project_assets.mjs?v=4446ece3ce17';
-import {TimelineHistory, activeTakesDiff, dropReceipts, withLiveReceipts} from './h3c_history.mjs?v=ca73a0981793';
+import {registerProjectAssets} from './h3c_project_assets.mjs?v=6343b7af9807';
+import {TimelineHistory, activeTakesDiff, dropReceipts, withLiveReceipts} from './h3c_history.mjs?v=6125ecdc617e';
 import {confirmRegeneration} from './h3c_regeneration.mjs?v=66a6c378db9f';
 import {openConfirmDialog} from './h3c_confirm_dialog.mjs?v=d5cb64f29666';
 import {findClipLoraRouter, compiledClipLoraRouter, wireClipLoraRouterGraph} from './h3c_lora_router.mjs?v=14c83c3c45f9';
@@ -3101,13 +3101,13 @@ export class TimelineHost {
       const conflict = existing
         ? (ref.kind === 'audio'
           ? (existing.audioClip
-            ? `@${ref.slot} has both a Timeline audio clip and a RefMod.`
+            ? CACHED_REF_COPY.timelineAudioConflict(ref.slot)
             : existing.voiceClip
-              ? `@${ref.slot} has both a voice clip and a RefMod.`
-              : `@${ref.slot} has both an audio input and a RefMod.`)
+              ? CACHED_REF_COPY.voiceClipConflict(ref.slot)
+              : CACHED_REF_COPY.audioInputConflict(ref.slot))
           : (existing.studio
-            ? `@${ref.slot} has both a Studio picture and a RefMod.`
-            : `@${ref.slot} has both an image input and a RefMod.`))
+            ? CACHED_REF_COPY.studioPictureConflict(ref.slot)
+            : CACHED_REF_COPY.imageInputConflict(ref.slot)))
         : false;
       pool.push({name: ref.slot, title: choice?.title || ref.name, refmod: true, conflict,
         preview: choice?.thumbnail ? api.apiURL(`/h3c/refmods/thumbnail?${new URLSearchParams({name: ref.name})}`) : null});
@@ -3693,10 +3693,10 @@ export class TimelineHost {
 
   async loadRefmods() {
     const response = await api.fetchApi('/h3c/refmods');
-    if (response.status === 404) throw new Error('The RefMod route is unavailable. Restart ComfyUI, then refresh the library.');
+    if (response.status === 404) throw new Error(CACHED_REF_COPY.routeUnavailableError);
     const result = await response.json().catch(() => null);
-    if (!response.ok) throw new Error(result?.error || `Could not read the RefMod library (HTTP ${response.status}).`);
-    if (!Array.isArray(result?.entries)) throw new Error('ComfyUI returned an invalid RefMod library.');
+    if (!response.ok) throw new Error(result?.error || CACHED_REF_COPY.loadLibraryError(response.status));
+    if (!Array.isArray(result?.entries)) throw new Error(CACHED_REF_COPY.invalidLibraryError);
     this.refmodChoices = result.entries;
     this.connectedCache = null;
     this.editor.renderRefmods();

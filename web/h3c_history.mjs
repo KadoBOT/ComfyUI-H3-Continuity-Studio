@@ -1,6 +1,7 @@
 // Session-only edit snapshots. Files and running jobs are deliberately not part of an edit.
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
-import {preparationOf} from './h3c_reference_preparation.mjs?v=32edc6d520ff';
+import {preparationOf} from './h3c_reference_preparation.mjs?v=3729a01f0369';
+import {CACHED_REF_COPY} from './h3c_copy.mjs?v=f54c915dfe52';
 
 export function editingSnapshot(timeline) {
   return dropReceipts(structuredClone(timeline));
@@ -145,7 +146,7 @@ export class TimelineHistory extends EditHistory {
 
 const same = (a, b) => a === b || stringifyJSON(a) === stringifyJSON(b);
 const title = key => ({prompt: 'prompt', frames: 'length', previews: 'frame guides', bible: 'cast',
-  refmods: 'RefMods', audio_clips: 'audio', timed_text: 'timed text', timed_texts: 'timed text', seed: 'seed',
+  refmods: CACHED_REF_COPY.historyLabel, audio_clips: 'audio', timed_text: 'timed text', timed_texts: 'timed text', seed: 'seed',
   context_frames: 'context frames', carry_audio: 'carry audio'}[key] ?? key.replaceAll('_', ' '));
 
 function isClipSplit(a, b) {

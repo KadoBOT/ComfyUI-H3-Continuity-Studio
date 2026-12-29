@@ -2,6 +2,7 @@
 import { setAccessibleLabel } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { decorateIcon, icon } from './h3c_icons.mjs?v=e91c97b6efd3';
 import { ensureThemeStyle } from './h3c_theme.mjs?v=7372258896e8';
+import { CACHED_REF_COPY } from './h3c_copy.mjs?v=f54c915dfe52';
 
 const CSS = `
 .h3cr-switches { min-width:0; padding:8px; border:1px solid var(--border-color,#343a46); border-radius:6px; }
@@ -88,11 +89,11 @@ export function fillReferenceSwitches(root, refs, disabled, changed, {replace, r
   }
   for (const ref of unique) {
     const card = element('div'); card.className = 'h3cr-card'; card.dataset.name = ref.name;
-    card.title = `@${ref.name} · ${ref.refmod ? 'RefMod · ' : ''}${ref.title || ref.name}`;
+    card.title = `@${ref.name} · ${ref.refmod ? `${CACHED_REF_COPY.cardTitlePrefix} · ` : ''}${ref.title || ref.name}`;
     const media = element('div'); media.className = 'h3cr-media';
     const preview = element('button'); preview.type = 'button'; preview.className = 'h3cr-preview';
     preview.addEventListener('click', () => showPreview?.(ref));
-    const kindText = ref.refmod ? 'RefMod' : ref.name.startsWith('video_audio') ? 'Video soundtrack'
+    const kindText = ref.refmod ? CACHED_REF_COPY.cardKindLabel : ref.name.startsWith('video_audio') ? 'Video soundtrack'
       : ref.name.startsWith('video') ? 'Video' : ref.name.startsWith('audio') ? 'Audio' : 'Image';
     const kindGlyph = ref.name.startsWith('audio') || ref.name.startsWith('video_audio') ? 'audio'
       : ref.name.startsWith('video') ? 'play' : 'image';

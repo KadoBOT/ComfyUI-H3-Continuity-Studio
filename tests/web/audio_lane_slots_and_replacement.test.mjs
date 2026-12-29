@@ -325,7 +325,7 @@ test('lockEligibility rejects locking an unlocked lane already replaced by an ac
 
   const eligibility = lockEligibility(state, state.audio_clips[0]);
   assert.equal(eligibility.ok, false);
-  assert.match(eligibility.conflicts.join(' '), /RefMod/i);
+  assert.match(eligibility.conflicts.join(' '), /cached audio reference/i);
 });
 
 test('deleting a replaced audio lane via Remove audio or removeTrack cleans up reference_replacements', () => {
@@ -427,12 +427,12 @@ test('describeBox reports accurate conflict wording for audio clips, audio RefMo
   // 4. TimelineEditor.connectedSets preserves specific conflict strings in a Map.
   const {TimelineEditor} = await import('../../web/h3c_timeline_editor.mjs');
   const sets = TimelineEditor.prototype.connectedSets({
-    images: [{name: 'image1', conflict: '@image1 has both an image input and a RefMod.'}],
+    images: [{name: 'image1', conflict: '@image1 has both an image input and a cached reference.'}],
     audios: [{name: 'audio1', conflict: '@audio1 has both a connected audio input and an uploaded audio clip.'}],
     videos: [],
     video_audios: [],
   });
   assert.ok(sets.conflicts instanceof Map);
   assert.equal(sets.conflicts.get('audio1'), '@audio1 has both a connected audio input and an uploaded audio clip.');
-  assert.equal(sets.conflicts.get('image1'), '@image1 has both an image input and a RefMod.');
+  assert.equal(sets.conflicts.get('image1'), '@image1 has both an image input and a cached reference.');
 });

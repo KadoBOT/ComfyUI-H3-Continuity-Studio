@@ -64,7 +64,7 @@ Changing what a clip is asked to say, its words, times, speakers or portrayals, 
 
 **Locked to the sequence clock** in the recording's audio settings, or **Lock recording** in **Dialogue cues**, keeps the recording where it is in the full video, playing without a break. The picture then adapts to the recording:
 
-- no time-inserting bridge (**Latent Insert** or **FLF2VA Insert**) may add time inside it; use **In-Place Replace (0s)** ([Join Bridges](../continuity/joins-and-bridges.md#replacement-bridges)) to bridge cuts inside a locked recording with zero duration change while keeping the recording pinned and in sync;
+- no time-inserting bridge (**Continuation Insert** or **First-to-Last Insert**) may add time inside it; use **In-Place Replace (0s)** ([Join Bridges](../continuity/joins-and-bridges.md#replacement-bridges)) to bridge cuts inside a locked recording with zero duration change while keeping the recording pinned and in sync;
 - the Timeline's hint line names a lock that can't hold, for example:
     - *@audio1 is locked to the sequence clock but isn't in the full video: turn on In the full video, or unlock it.*
     - *@audio1 is locked to the sequence clock, but the bridge before box 4 inserts 1.21 s inside it, so the recording stops there while the bridge plays: switch this bridge to In-Place Replace (0s) to keep recordings in sync, bypass it, or remove the bridge.*

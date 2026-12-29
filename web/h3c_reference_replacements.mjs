@@ -1,9 +1,10 @@
-import {referencePools, referenceType, referenceMediaType, setReferenceReplacement, restoreReferenceReplacement, switchReference, applyImageDescription, effectiveRefmods} from './h3c_timeline_model.mjs?v=37006c82e5e7';
+import {referencePools, referenceType, referenceMediaType, setReferenceReplacement, restoreReferenceReplacement, switchReference, applyImageDescription, effectiveRefmods} from './h3c_timeline_model.mjs?v=811fcda26840';
 import {stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {referenceChip} from './h3c_reference_pictures.mjs?v=f0a33354b276';
 import {ensureFocusStyle} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {openAccessibleModalDialog} from './h3c_focus_trap.mjs?v=b350e23a78be';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=7372258896e8';
+import {CACHED_REF_COPY} from './h3c_copy.mjs?v=f54c915dfe52';
 
 const ACCEPT = {image:'image/*',video:'video/*,.mkv,.mov,.webm,.mp4',audio:'audio/*,.wav,.flac,.mp3,.ogg,.m4a',video_audio:'audio/*,video/*,.wav,.flac,.mp3,.mp4'};
 const element = (tag,text) => { const node=document.createElement(tag); if(text)node.textContent=text; return node; };
@@ -85,7 +86,7 @@ export class ReferenceReplacements {
     const actions=element('div');actions.className='h3cr-replacement-actions';
     this.uploadButton=button('Upload replacement…',()=>this.input.click());
     this.uploadButton.disabled=referenceMediaType(this.state,slot)==='refmod_video';
-    if(this.uploadButton.disabled)this.uploadButton.title='Choose a matching video RefMod from the reference sources.';
+    if(this.uploadButton.disabled)this.uploadButton.title=CACHED_REF_COPY.chooseVideoRefTooltip;
     actions.append(this.uploadButton);
     if(this.state.reference_replacements?.[slot])actions.append(button('Restore original source',()=>this.restore(slot)));
     const choices=element('div');choices.className='h3cr-replacement-choices';

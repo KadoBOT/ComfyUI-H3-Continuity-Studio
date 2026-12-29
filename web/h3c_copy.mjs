@@ -40,7 +40,7 @@ export function describeBridgeBadge(mode) {
 
 export const BRIDGE_COPY = Object.freeze({
   modeSelectTooltip: `${BRIDGE_MODE_LABELS.edit} keeps total duration unchanged; ${BRIDGE_MODE_LABELS.flf2va} and ${BRIDGE_MODE_LABELS.insert} add frames at the cut`,
-  migrateTooltip: `Convert this disabled legacy replacement bridge into an active zero-time ${BRIDGE_MODE_LABELS.edit} bridge`,
+  migrateTooltip: `Convert this disabled legacy replacement bridge into an active ${BRIDGE_MODE_LABELS.edit} bridge`,
   migrateNotice: `Legacy replacement bridge (unavailable) — switch to ${BRIDGE_MODE_LABELS.edit} or remove.`,
   bypassedBelow: 'Bridge bypassed below',
   bridgeBelow(mode) {
@@ -50,7 +50,7 @@ export const BRIDGE_COPY = Object.freeze({
     return `${describeBridgeMode(mode)} bridge before Clip ${clipNumber}${bypassed ? ' (Bypassed)' : ''}`;
   },
   flfInsertedSummary(frames) {
-    return `inserts ${frames}f first-to-last frames across the cut`;
+    return `inserts ${frames}f first-to-last across the cut`;
   },
   flfInsertedState(frames) {
     return `${frames}f first-to-last inserted`;
@@ -96,6 +96,17 @@ export const CACHED_REF_COPY = Object.freeze({
     'This clip still runs as Reference-guided video even with First & Last Frame + Cached References on.',
   videoRefReplaceProblem: 'Replace a cached video reference with a matching cached video reference.',
   lockedAudioAliasProblem: 'Clip-locked audio cannot use an aliased cached audio reference; unlock it first.',
+  lockedAudioAliasConflict: 'Clip-locked audio cannot use an aliased cached audio reference; restore or switch its source before locking.',
+  chooseVideoRefTooltip: 'Choose a matching cached video reference from the reference sources.',
+  cardKindLabel: 'Cached ref',
+  cardTitlePrefix: 'Cached reference',
+  historyLabel: 'cached references',
+  timelineAudioConflict(slot) {
+    return `@${slot} has both a Timeline audio clip and a cached reference.`;
+  },
+  voiceClipConflict(slot) {
+    return `@${slot} has both a voice clip and a cached reference.`;
+  },
   audioInputConflict(slot) {
     return `@${slot} has both an audio input and a cached reference.`;
   },
@@ -108,6 +119,11 @@ export const CACHED_REF_COPY = Object.freeze({
   endpointNeedsImage(what) {
     return `${what} needs an image input, not a cached reference.`;
   },
+  routeUnavailableError: 'The cached references route is unavailable. Restart ComfyUI, then refresh the library.',
+  loadLibraryError(status) {
+    return `Could not read the cached references library (HTTP ${status}).`;
+  },
+  invalidLibraryError: 'ComfyUI returned an invalid cached references library.',
 });
 
 export const CHAIN_GUIDE_COPY = Object.freeze({
@@ -356,13 +372,16 @@ export function sanitizeUserCopy(text) {
   let out = String(text ?? '').replace(/\s+/g, ' ').trim();
   if (!out) return '';
   // Normalize leaked backend clip-ID tokens and standalone "Box"/"box"/"Boxes"/"boxes" terminology
-  // while leaving unrelated snake_case identifiers like box_windows intact.
-  out = out.replace(/(?<![a-zA-Z0-9_])from_box_id(?![a-zA-Z0-9_])/g, 'starting clip ID');
-  out = out.replace(/(?<![a-zA-Z0-9_])box_id(?![a-zA-Z0-9_])/g, 'clip ID');
-  out = out.replace(/(?<![a-zA-Z0-9_])Boxes(?![a-zA-Z0-9_])/g, 'Clips');
-  out = out.replace(/(?<![a-zA-Z0-9_])boxes(?![a-zA-Z0-9_])/g, 'clips');
-  out = out.replace(/(?<![a-zA-Z0-9_])Box(?![a-zA-Z0-9_])/g, 'Clip');
-  out = out.replace(/(?<![a-zA-Z0-9_])box(?![a-zA-Z0-9_])/g, 'clip');
+  // while leaving unrelated snake_case or hyphenated identifiers like box_windows / box-audio-windows-1 intact.
+  const isSentenceStart = (str, offset) => offset === 0 || /[.!?]\s+$/.test(str.slice(0, offset));
+  out = out.replace(/(?<![a-zA-Z0-9_-])from_box_id(?![a-zA-Z0-9_-])/g, (_, offset, str) =>
+    (isSentenceStart(str, offset) ? 'Starting clip ID' : 'starting clip ID'));
+  out = out.replace(/(?<![a-zA-Z0-9_-])box_id(?![a-zA-Z0-9_-])/g, (_, offset, str) =>
+    (isSentenceStart(str, offset) ? 'Clip ID' : 'clip ID'));
+  out = out.replace(/(?<![a-zA-Z0-9_-])Boxes(?![a-zA-Z0-9_-])/g, 'Clips');
+  out = out.replace(/(?<![a-zA-Z0-9_-])boxes(?![a-zA-Z0-9_-])/g, 'clips');
+  out = out.replace(/(?<![a-zA-Z0-9_-])Box(?![a-zA-Z0-9_-])/g, 'Clip');
+  out = out.replace(/(?<![a-zA-Z0-9_-])box(?![a-zA-Z0-9_-])/g, 'clip');
   return out;
 }
 

@@ -25,11 +25,11 @@ import {
   formatCameraBadge,
   formatUserError,
   sanitizeUserCopy,
-} from '../../web/h3c_copy.mjs?v=4419ce22c22f';
+} from '../../web/h3c_copy.mjs?v=f54c915dfe52';
 import {
   H3_MODE_LABELS as EDITOR_H3_MODE_LABELS,
   describeH3Mode as editorDescribeH3Mode,
-} from '../../web/h3c_timeline_editor.mjs?v=7b90fa232e15';
+} from '../../web/h3c_timeline_editor.mjs?v=92103670bfe7';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const readWeb = (name) => fs.readFileSync(path.join(ROOT, 'web', name), 'utf8');
@@ -125,10 +125,52 @@ test('formatUserError maps raw HTTP errors, HTML pages, network failures, and le
 
   assert.equal(formatUserError(null, 'Custom fallback.'), 'Custom fallback.');
   assert.equal(sanitizeUserCopy('box_windows stays intact while Box 1 becomes Clip 1'), 'box_windows stays intact while Clip 1 becomes Clip 1');
+  assert.equal(sanitizeUserCopy('box-audio-windows-1 stays intact while box 2 becomes clip 2'), 'box-audio-windows-1 stays intact while clip 2 becomes clip 2');
   assert.equal(sanitizeUserCopy('H3 Timeline: invalid box_id "bad"'), 'H3 Timeline: invalid clip ID "bad"');
-  assert.equal(sanitizeUserCopy('from_box_id is required.'), 'starting clip ID is required.');
+  assert.equal(sanitizeUserCopy('from_box_id is required.'), 'Starting clip ID is required.');
+  assert.equal(sanitizeUserCopy('box_id is missing. from_box_id must match.'), 'Clip ID is missing. Starting clip ID must match.');
+  assert.equal(sanitizeUserCopy('H3 Timeline: from_box_id is required.'), 'H3 Timeline: starting clip ID is required.');
   assert.doesNotMatch(formatUserError(new Error('from_box_id is required for box_id lookup.')), /\b(?:from_)?box_id\b/);
 });
+
+function stripInlineComment(line) {
+  let quote = null;
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i];
+    if (quote) {
+      if (ch === '\\') { i += 1; continue; }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '\'' || ch === '"' || ch === '`') {
+      quote = ch;
+    } else if (ch === '/' && line[i + 1] === '/') {
+      return line.slice(0, i);
+    }
+  }
+  return line;
+}
+
+function stripInterpolations(str) {
+  let out = '';
+  let i = 0;
+  while (i < str.length) {
+    if (str[i] === '$' && str[i + 1] === '{') {
+      let depth = 1;
+      i += 2;
+      while (i < str.length && depth > 0) {
+        if (str[i] === '{') depth += 1;
+        else if (str[i] === '}') depth -= 1;
+        i += 1;
+      }
+      out += ' ';
+    } else {
+      out += str[i];
+      i += 1;
+    }
+  }
+  return out;
+}
 
 test('targeted UI modules contain no banned internal jargon or raw schema labels', () => {
   const banned = [
@@ -166,11 +208,17 @@ test('targeted UI modules contain no banned internal jargon or raw schema labels
     'h3c_bridges.mjs',
     'h3c_batch_client.mjs',
     'h3c_scene_map_editor.mjs',
+    'h3c_timeline.js',
+    'h3c_audio_windows.mjs',
+    'h3c_reference_switches.mjs',
+    'h3c_reference_replacements.mjs',
+    'h3c_history.mjs',
   ];
   for (const file of files) {
     const codeOnly = readWeb(file)
       .split('\n')
       .filter((line) => !/^\s*(?:\/\/|\/\*|\*)/.test(line))
+      .map(stripInlineComment)
       .join('\n')
       // Preserve the exact H3 engine mode map key used by H3_MODE_LABELS / describeH3Mode.
       .replaceAll("'FLF2VA + RefMods'", "''");
@@ -188,6 +236,12 @@ test('covered frontend modules do not expose user-facing box_id or from_box_id s
     'h3c_chain_settings.mjs',
     'h3c_timeline_model.mjs',
     'h3c_dialogue.mjs',
+    'h3c_studio.mjs',
+    'h3c_timeline.js',
+    'h3c_audio_windows.mjs',
+    'h3c_reference_switches.mjs',
+    'h3c_reference_replacements.mjs',
+    'h3c_history.mjs',
   ];
   const stringLiteralRx = /(['"`])((?:\\.|(?!\1)[^\\])*)\1/g;
   const boxIdRx = /\b(?:from_)?box_id\b/;
@@ -198,10 +252,13 @@ test('covered frontend modules do not expose user-facing box_id or from_box_id s
     lines.forEach((rawLine, idx) => {
       const trimmed = rawLine.trim();
       if (trimmed.startsWith('//') || trimmed.startsWith('*') || trimmed.startsWith('/*')) return;
-      for (const match of rawLine.matchAll(stringLiteralRx)) {
+      const codeLine = stripInlineComment(rawLine);
+      for (const match of codeLine.matchAll(stringLiteralRx)) {
+        const quote = match[1];
         const rawContent = match[2];
-        if (!boxIdRx.test(rawContent)) continue;
-        if (allowedProtocolTokens.has(rawContent.trim())) continue;
+        const content = quote === '`' ? stripInterpolations(rawContent) : rawContent;
+        if (!boxIdRx.test(content)) continue;
+        if (allowedProtocolTokens.has(content.trim())) continue;
         violations.push(`${file}:${idx + 1}: ${rawContent}`);
       }
     });
@@ -212,7 +269,9 @@ test('covered frontend modules do not expose user-facing box_id or from_box_id s
 test('targeted timeline, bridge, audio, picture, check, take, and render modules have no user-facing Box wording', () => {
   const files = [
     'h3c_timeline_model.mjs',
+    'h3c_timeline_editor.mjs',
     'h3c_expanded_timeline.mjs',
+    'h3c_studio.mjs',
     'h3c_bridges.mjs',
     'h3c_chain_settings.mjs',
     'h3c_dialogue.mjs',
@@ -229,26 +288,6 @@ test('targeted timeline, bridge, audio, picture, check, take, and render modules
   // Match string literals containing standalone word Box/box/Boxes/boxes (stripping ${...} code expressions).
   const stringLiteralRx = /(['"`])((?:\\.|(?!\1)[^\\])*)\1/g;
   const boxWordRx = /(?<![a-zA-Z0-9_-])[Bb]ox(?:es)?(?![a-zA-Z0-9_-])/;
-  const stripInterpolations = (str) => {
-    let out = '';
-    let i = 0;
-    while (i < str.length) {
-      if (str[i] === '$' && str[i + 1] === '{') {
-        let depth = 1;
-        i += 2;
-        while (i < str.length && depth > 0) {
-          if (str[i] === '{') depth += 1;
-          else if (str[i] === '}') depth -= 1;
-          i += 1;
-        }
-        out += ' ';
-      } else {
-        out += str[i];
-        i += 1;
-      }
-    }
-    return out;
-  };
   // Exact internal protocol/DOM/CSS/key tokens that are not user-facing copy.
   const allowedTechnicalTokens = new Set([
     'box',
@@ -270,13 +309,16 @@ test('targeted timeline, bridge, audio, picture, check, take, and render modules
       const trimmed = rawLine.trim();
       if (trimmed.startsWith('//') || trimmed.startsWith('*') || trimmed.startsWith('/*')) return;
       if (/\bbox-(?:sizing|shadow)\b|\bcontent-box\b|\bborder-box\b/.test(trimmed)) return;
-      for (const match of rawLine.matchAll(stringLiteralRx)) {
+      const codeLine = stripInlineComment(rawLine);
+      for (const match of codeLine.matchAll(stringLiteralRx)) {
         const quote = match[1];
         const rawContent = match[2];
         const content = quote === '`' ? stripInterpolations(rawContent) : rawContent;
         if (!boxWordRx.test(content)) continue;
         if (allowedTechnicalTokens.has(content.trim())) continue;
         if (/^box\s*$|^box:|^\{"boxes":\[/.test(content.trim())) continue;
+        // Geometric Change/Keep bounding boxes drawn on Stage are literal rectangles, not timeline clips.
+        if (/\b(?:bounding|visual)\s+box(?:es)?\b|Draw boxes on Stage|^Boxes\s*\(\s*\)$|^(?:Jump to f\s+and select|Remove)\s+box\s+#$/.test(content.trim())) continue;
         violations.push(`${file}:${idx + 1}: ${rawContent}`);
       }
     });
