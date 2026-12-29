@@ -91,7 +91,7 @@ const CSS=`
 .h3ct-track-clip:hover{border-color:#749e93;background:#2c463f}
 .h3ct-track-row:nth-child(even) .h3ct-track-clip{background:#473e25;border-color:#847445}
 .h3ct-track-row:nth-child(even) .h3ct-track-clip:hover{border-color:#ad995e;background:#53482b}
-.h3ct-track-clip.selected{outline:2px solid #9dbef1;outline-offset:-2px;border-color:#729cdd}.h3ct-track-clip.multi-selected{outline:2px dashed #9dbef1;outline-offset:-2px}
+.h3ct-track-clip.selected{outline:2px solid #9dbef1;outline-offset:-2px;border-color:#729cdd}.h3ct-track-clip.multi-selected{outline:2px dashed #9dbef1;outline-offset:-2px}.h3ct-track-clip.h3ct-dimmed{opacity:.28;filter:saturate(.45)}
 .h3ct-track-clip.trimmed-left{border-left:2px dotted #9dbef1}.h3ct-track-clip.trimmed-right{border-right:2px dotted #9dbef1}
 .h3ct-track-clip.outdated{border-style:dashed}.h3ct-track-clip.missing{background:#3a2b1c;border-color:#d9a04a;border-style:dashed}.h3ct-track-clip.cut{border-left:3px solid #e6e6e6}.h3ct-track-clip.new-scene{border-left:3px double #f0c674}
 .h3ct-track-body.h3ct-drop-over{outline:2px dashed #729cdd;outline-offset:-2px;background:rgba(114,156,221,.12)}
@@ -561,7 +561,11 @@ export class TrackEditor {
   }):null;
   item.dataset.boxId=box.id;item.dataset.rendered=isRendered?'1':'0';item.dataset.index=String(index);
   item.dataset.loop=!isLoopClosing?'':loopInfo?.stale?'stale':(loopInfo&&!loopInfo.ready)?'warn':'on';
+  const matchSet=this.editor.timelineIndex?.getMatchSet?.()??null;
+  const isDimmed=Boolean(matchSet&&!matchSet.has(box.id));
+  item.dataset.filterMatch=!matchSet?'':(isDimmed?'0':'1');
   if(status)item.classList.add(status.status);
+  item.classList.toggle('h3ct-dimmed',isDimmed);
   item.classList.toggle('imported',isImported);
   item.classList.toggle('loop-closing',isLoopClosing);
   item.classList.toggle('selected',index===this.editor.selected||inSelection);
