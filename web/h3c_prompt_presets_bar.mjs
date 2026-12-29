@@ -3,8 +3,9 @@
 // and structured Sections modes share a single presets control without duplication.
 
 import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
+import {bindTablist} from './h3c_a11y.mjs?v=86429c164546';
 import {formatUserError} from './h3c_copy.mjs?v=fd024fecd04d';
-import {compilePromptSpec, normalizePromptSpec} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
+import {compilePromptSpec, createEmptyPromptSpec, normalizePromptSpec} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import {
   BUILTIN_PROMPT_PRESETS,
   PRESET_CATEGORIES,
@@ -19,6 +20,7 @@ import {
 } from './h3c_prompt_presets.mjs?v=0ba9bc7cd86a';
 
 const STYLE_ID = 'h3pf-presets-style';
+let nextBarId = 0;
 
 const el = (tag, cls, text) => {
   const node = document.createElement(tag);
@@ -39,37 +41,49 @@ function ensurePresetsStyle() {
   const node = el('style');
   node.id = STYLE_ID;
   node.textContent = `
-.h3pf-presets-bar{position:relative;display:flex;align-items:center;gap:6px;margin:0 0 8px;min-width:0}
+.h3pf-presets-bar{position:relative;display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:0 0 8px;min-width:0}
 .h3pf-presets-bar [hidden]{display:none!important}
-.h3pf-presets-bar :is(input,select,button):focus-visible{outline:2px solid #8fbcff;outline-offset:2px}
+.h3pf-presets-bar :is(input,select,button):focus-visible{outline:var(--h3c-focus-width,2px) solid var(--h3c-focus-color,#8fbcff);outline-offset:var(--h3c-focus-offset,1px)}
 .h3pf-presets-bar input[type=checkbox]{width:auto}
-.h3pf-presets-trigger{flex:1 1 auto;min-width:0;display:inline-flex;align-items:center;justify-content:space-between;gap:6px;padding:5px 9px;border:1px solid #3c4b66;border-radius:6px;background:#181c23;color:#e2e8f4;font-size:12px;font-weight:500;cursor:pointer;text-align:left}
-.h3pf-presets-trigger:hover{background:#212733;border-color:#5b7bb0}
-.h3pf-presets-trigger[aria-expanded=true]{border-color:#6ca0ff;background:#1f2735}
+.h3pf-presets-trigger{flex:1 1 130px;min-width:0;min-height:var(--h3c-target-min,24px);box-sizing:border-box;display:inline-flex;align-items:center;justify-content:space-between;gap:6px;padding:5px 9px;border:1px solid var(--h3c-border-control,#6b768c);border-radius:var(--h3c-control-radius,6px);background:var(--h3c-surface-low,#181c23);color:var(--h3c-text,#dfe3ea);font-size:12px;font-weight:500;cursor:pointer;text-align:left}
+.h3pf-presets-trigger:hover{background:var(--h3c-surface-hover,#252a33);border-color:var(--h3c-state-active-border,#5b84c9)}
+.h3pf-presets-trigger[aria-expanded=true]{border-color:var(--h3c-state-active-border,#5b84c9);background:var(--h3b-pressed,#2a3a55);color:var(--h3c-text-strong,#f0f3f8)}
 .h3pf-presets-trigger-label{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.h3pf-presets-save-btn{flex:none;white-space:nowrap}
-.h3pf-presets-popover{position:absolute;left:0;right:0;top:calc(100% + 4px);z-index:40;display:flex;flex-direction:column;gap:8px;padding:10px;border:1px solid #3c4352;border-radius:8px;background:#1e222b;box-shadow:0 12px 28px rgba(0,0,0,.55)}
-.h3pf-presets-search{width:100%;box-sizing:border-box;padding:6px 9px;border:1px solid #343b4a;border-radius:6px;background:#11141a;color:#e4e8f2;font-size:12px}
-.h3pf-presets-search:focus{outline:none;border-color:#6ca0ff}
-.h3pf-presets-tabs{display:flex;align-items:center;gap:4px;padding-bottom:6px;border-bottom:1px solid #2d3340}
-.h3pf-presets-tab{padding:3px 9px;border:1px solid transparent;border-radius:5px;background:transparent;color:#a7b2c6;font-size:11px;font-weight:500;cursor:pointer}
-.h3pf-presets-tab:hover{color:#e2e8f4;background:#272d3a}
-.h3pf-presets-tab[aria-pressed=true]{background:#4d8eff;color:#051d47;font-weight:600}
+.h3pf-presets-save-btn{flex:0 0 auto;min-height:var(--h3c-target-min,24px);box-sizing:border-box;white-space:nowrap}
+.h3pf-presets-popover{position:absolute;left:0;right:0;top:calc(100% + 4px);z-index:40;display:flex;flex-direction:column;gap:8px;padding:10px;border:1px solid var(--h3c-border-control,#6b768c);border-radius:8px;background:var(--h3c-surface,#1d2027);color:var(--h3c-text,#dfe3ea);box-shadow:0 12px 28px rgba(0,0,0,.55)}
+.h3pf-presets-search{width:100%;min-height:var(--h3c-target-min,24px);box-sizing:border-box;padding:6px 9px;border:1px solid var(--h3c-border-control,#6b768c);border-radius:var(--h3c-control-radius,6px);background:var(--h3c-surface-recessed,#12151b);color:var(--h3c-text,#dfe3ea);font-size:12px}
+.h3pf-presets-search::placeholder{color:var(--h3c-placeholder,#9ca5b5)}
+.h3pf-presets-search:focus{border-color:var(--h3c-state-active-border,#5b84c9)}
+.h3pf-presets-tabs{display:flex;flex-wrap:wrap;align-items:center;gap:4px;padding-bottom:6px;border-bottom:1px solid var(--h3c-border-strong,#414754)}
+.h3pf-presets-tab{min-height:var(--h3c-target-min,24px);box-sizing:border-box;padding:3px 9px;border:1px solid transparent;border-radius:5px;background:transparent;color:var(--h3c-text-muted,#9ca5b5);font-size:11px;font-weight:500;cursor:pointer}
+.h3pf-presets-tab:hover{color:var(--h3c-text-strong,#f0f3f8);background:var(--h3c-surface-hover,#252a33)}
+.h3pf-presets-tab[aria-selected=true]{background:var(--h3b-pressed,#2a3a55);border-color:var(--h3c-state-active-border,#5b84c9);color:var(--h3c-text-strong,#f0f3f8);font-weight:600}
 .h3pf-presets-list{display:flex;flex-direction:column;gap:5px;max-height:220px;overflow-y:auto}
-.h3pf-preset-row{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 8px;border:1px solid #2e3442;border-radius:6px;background:#171b22}
-.h3pf-preset-row:hover{border-color:#444f66}
-.h3pf-preset-info{min-width:0;flex:1 1 auto;display:flex;flex-direction:column;gap:3px}
-.h3pf-preset-title{font-size:12px;font-weight:600;color:#e5eaf5;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.h3pf-preset-badge{display:inline-flex;align-items:center;align-self:flex-start;padding:1px 6px;border-radius:4px;border:1px solid #353c4c;background:#12151b;color:#aeb8cc;font-size:10px;font-weight:500}
-.h3pf-preset-actions{display:inline-flex;align-items:center;gap:4px;flex:none}
-.h3pf-preset-empty{margin:4px 0;font-size:12px;color:#9ba6b8}
+.h3pf-preset-row{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;padding:7px 8px;border:1px solid var(--h3c-border-control,#6b768c);border-radius:var(--h3c-control-radius,6px);background:var(--h3c-surface-low,#181c23)}
+.h3pf-preset-row:hover{border-color:var(--h3c-state-active-border,#5b84c9)}
+.h3pf-preset-info{min-width:0;flex:1 1 120px;display:flex;flex-direction:column;gap:3px}
+.h3pf-preset-title{font-size:12px;font-weight:600;color:var(--h3c-text-strong,#f0f3f8);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.h3pf-preset-badge{display:inline-flex;align-items:center;align-self:flex-start;max-width:100%;padding:1px 6px;border-radius:4px;border:1px solid var(--h3c-border-control,#6b768c);background:var(--h3c-surface-recessed,#12151b);color:var(--h3c-text-muted,#9ca5b5);font-size:10px;font-weight:500;white-space:normal;overflow-wrap:anywhere}
+.h3pf-preset-actions{display:inline-flex;flex-wrap:wrap;align-items:center;gap:4px;flex:none}
+.h3pf-preset-actions button,.h3pf-preset-save-actions button{min-height:var(--h3c-target-min,24px);box-sizing:border-box}
+.h3pf-preset-empty{margin:4px 0;font-size:12px;color:var(--h3c-text-muted,#9ca5b5)}
 .h3pf-preset-save-form{display:flex;flex-direction:column;gap:7px}
-.h3pf-preset-save-form label{display:flex;flex-direction:column;gap:3px;font-size:11px;color:#b8c2d4}
-.h3pf-preset-save-form input[type=text],.h3pf-preset-save-form select{width:100%;box-sizing:border-box;padding:5px 8px;border:1px solid #343b4a;border-radius:5px;background:#11141a;color:#e4e8f2;font-size:12px}
+.h3pf-preset-save-form label{display:flex;flex-direction:column;gap:3px;font-size:11px;color:var(--h3c-text-muted,#9ca5b5)}
+.h3pf-preset-save-form input[type=text],.h3pf-preset-save-form select{width:100%;min-height:var(--h3c-target-min,24px);box-sizing:border-box;padding:5px 8px;border:1px solid var(--h3c-border-control,#6b768c);border-radius:5px;background:var(--h3c-surface-recessed,#12151b);color:var(--h3c-text,#dfe3ea);font-size:12px}
 .h3pf-preset-checks{display:flex;flex-wrap:wrap;gap:8px}
-.h3pf-preset-checks label{flex-direction:row;align-items:center;gap:4px;font-size:11px;color:#d0d8e8;cursor:pointer}
-.h3pf-preset-save-actions{display:flex;align-items:center;justify-content:flex-end;gap:6px;margin-top:2px}
+.h3pf-preset-checks label{flex-direction:row;align-items:center;gap:4px;font-size:11px;color:var(--h3c-text,#dfe3ea);cursor:pointer}
+.h3pf-preset-save-actions{display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:6px;margin-top:2px}
 .h3pf-preset-status{margin:0;font-size:11px;color:#f3b0a8}
+@media (pointer: coarse){
+  .h3pf-presets-trigger,.h3pf-presets-save-btn,.h3pf-presets-search,.h3pf-presets-tab,.h3pf-preset-actions button,.h3pf-preset-save-actions button,.h3pf-preset-save-form input[type=text],.h3pf-preset-save-form select{min-height:var(--h3c-target-coarse,44px)}
+  .h3pf-presets-tab,.h3pf-preset-actions button,.h3pf-preset-save-actions button{min-width:var(--h3c-target-coarse,44px)}
+}
+@media (forced-colors: active){
+  .h3pf-presets-popover{border-color:CanvasText;background:Canvas;color:CanvasText}
+  .h3pf-presets-trigger,.h3pf-presets-search,.h3pf-preset-row,.h3pf-preset-badge,.h3pf-preset-save-form input[type=text],.h3pf-preset-save-form select{border-color:ButtonBorder}
+  .h3pf-presets-tab[aria-selected=true]{border-color:Highlight;background:Highlight;color:HighlightText;forced-color-adjust:none}
+  .h3pf-presets-bar :is(input,select,button):focus-visible{outline:2px solid Highlight;outline-offset:2px}
+}
 `;
   document.head.append(node);
 }
@@ -78,6 +92,7 @@ export class PromptPresetsBar {
   constructor(editor) {
     ensurePresetsStyle();
     this.editor = editor;
+    this._uid = ++nextBarId;
     this._presets = BUILTIN_PROMPT_PRESETS.map(p => ({...p, fields: {...p.fields}}));
     this._loaded = false;
     this._loading = false;
@@ -89,7 +104,16 @@ export class PromptPresetsBar {
     this._lastPresetTitle = '';
     this._listSig = '';
     this._videoId = undefined;
+    this._destroyed = false;
+    this._refreshSeq = 0;
+    this._mutationSeq = 0;
+    this._saveSession = 0;
+    this._saving = false;
+    this._deletingIds = new Set();
+    this._opener = null;
     this._outsideHandler = null;
+    this._escapeHandler = null;
+    this._scopeTablist = null;
     this.els = this._build();
     this.root = this.els.root;
   }
@@ -112,11 +136,15 @@ export class PromptPresetsBar {
   }
 
   _build() {
+    const prefix = `h3pf-presets-${this._uid}`;
+    const popoverId = `${prefix}-popover`;
+
     const root = el('div', 'h3pf-presets-bar');
     const trigger = el('button', 'h3pf-presets-trigger');
     trigger.type = 'button';
     trigger.setAttribute('aria-haspopup', 'dialog');
     trigger.setAttribute('aria-expanded', 'false');
+    trigger.setAttribute('aria-controls', popoverId);
     const triggerLabel = el('span', 'h3pf-presets-trigger-label', 'Presets');
     const triggerChevron = el('span', 'h3pf-presets-chevron', '▾');
     triggerChevron.setAttribute('aria-hidden', 'true');
@@ -138,9 +166,13 @@ export class PromptPresetsBar {
       }
     });
     saveBtn.classList.add('h3pf-presets-save-btn');
+    saveBtn.setAttribute('aria-haspopup', 'dialog');
+    saveBtn.setAttribute('aria-expanded', 'false');
+    saveBtn.setAttribute('aria-controls', popoverId);
     saveBtn.title = 'Save active style, lighting, framing, and camera settings as a reusable workspace preset';
 
     const popover = el('div', 'h3pf-presets-popover');
+    popover.id = popoverId;
     popover.setAttribute('role', 'dialog');
     popover.setAttribute('aria-label', 'Prompt presets');
     popover.hidden = true;
@@ -148,8 +180,7 @@ export class PromptPresetsBar {
       if (this._open && event.key === 'Escape') {
         event.preventDefault?.();
         event.stopPropagation?.();
-        this.close();
-        trigger.focus?.();
+        this.close({restoreFocus: true});
       }
     });
 
@@ -165,20 +196,33 @@ export class PromptPresetsBar {
 
     const scopeTabs = el('div', 'h3pf-presets-tabs');
     const scopeBtns = new Map();
+    const tabEntries = [];
     for (const [scopeKey, scopeLabel] of [['all', 'All'], ['workspace', 'Workspace'], ['builtin', 'Built-in']]) {
       const tabBtn = el('button', 'h3pf-presets-tab', scopeLabel);
       tabBtn.type = 'button';
       tabBtn.dataset.scope = scopeKey;
-      tabBtn.setAttribute('aria-pressed', scopeKey === 'all' ? 'true' : 'false');
       tabBtn.addEventListener('click', () => {
         this._scope = scopeKey;
         this._renderPopover();
       });
       scopeBtns.set(scopeKey, tabBtn);
+      tabEntries.push({key: scopeKey, tab: tabBtn});
       scopeTabs.append(tabBtn);
     }
 
     const listEl = el('div', 'h3pf-presets-list');
+    this._scopeTablist = bindTablist({
+      container: scopeTabs,
+      tabs: tabEntries,
+      panel: listEl,
+      activeKey: this._scope,
+      prefix: `${prefix}-scope`,
+      label: 'Preset scope',
+      onSelect: (nextScope) => {
+        this._scope = nextScope;
+        this._renderPopover();
+      },
+    });
     browseWrap.append(searchInput, scopeTabs, listEl);
 
     const saveForm = el('div', 'h3pf-preset-save-form');
@@ -224,7 +268,7 @@ export class PromptPresetsBar {
     saveStatus.hidden = true;
 
     const saveActions = el('div', 'h3pf-preset-save-actions');
-    const cancelSaveBtn = button('Cancel', () => this.close());
+    const cancelSaveBtn = button('Cancel', () => this.close({restoreFocus: true}));
     const confirmSaveBtn = button('Save preset', () => this.savePreset());
     confirmSaveBtn.classList.add('h3ct-primary');
     saveActions.append(cancelSaveBtn, confirmSaveBtn);
@@ -237,31 +281,51 @@ export class PromptPresetsBar {
     popover.append(browseWrap, saveForm, statusEl);
     root.append(trigger, saveBtn, popover);
     return {
-      root, trigger, triggerLabel, saveBtn, popover, browseWrap, searchInput, scopeBtns, listEl,
+      root, trigger, triggerLabel, saveBtn, popover, browseWrap, searchInput, scopeTabs, scopeBtns, listEl,
       saveForm, titleInput, catSelect, descInput, groupChecks, saveStatus, confirmSaveBtn, cancelSaveBtn, statusEl,
     };
   }
 
-  _bindOutsideClick() {
-    if (this._outsideHandler || typeof document === 'undefined' || typeof document.addEventListener !== 'function') return;
-    this._outsideHandler = (event) => {
-      if (!this._open) return;
-      if (typeof this.root.contains === 'function' && this.root.contains(event?.target)) return;
-      this.close();
-    };
-    document.addEventListener('pointerdown', this._outsideHandler, true);
+  _bindDocumentListeners() {
+    if (typeof document === 'undefined' || typeof document.addEventListener !== 'function') return;
+    if (!this._outsideHandler) {
+      this._outsideHandler = (event) => {
+        if (!this._open) return;
+        if (typeof this.root.contains === 'function' && this.root.contains(event?.target)) return;
+        this.close();
+      };
+      document.addEventListener('pointerdown', this._outsideHandler, true);
+    }
+    if (!this._escapeHandler) {
+      this._escapeHandler = (event) => {
+        if (!this._open || event?.key !== 'Escape') return;
+        event.preventDefault?.();
+        event.stopPropagation?.();
+        this.close({restoreFocus: true});
+      };
+      document.addEventListener('keydown', this._escapeHandler, true);
+    }
   }
 
-  _unbindOutsideClick() {
-    if (!this._outsideHandler) return;
+  _unbindDocumentListeners() {
     if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
-      document.removeEventListener('pointerdown', this._outsideHandler, true);
+      if (this._outsideHandler) document.removeEventListener('pointerdown', this._outsideHandler, true);
+      if (this._escapeHandler) document.removeEventListener('keydown', this._escapeHandler, true);
     }
     this._outsideHandler = null;
+    this._escapeHandler = null;
+  }
+
+  _focusOpener(opener = this._opener) {
+    const target = (opener && opener.isConnected !== false && !opener.disabled)
+      ? opener
+      : this.els?.trigger;
+    target?.focus?.();
   }
 
   async refresh({force = false} = {}) {
-    if (this._loading) return;
+    if (this._destroyed) return;
+    if (!force && this._loading) return;
     if (this._loaded && !force) return;
     const fetchImpl = this._presetFetch();
     if (!fetchImpl) {
@@ -269,28 +333,37 @@ export class PromptPresetsBar {
       this._renderPopover();
       return;
     }
+    const reqSeq = ++this._refreshSeq;
+    const mutSeqAtStart = this._mutationSeq;
     this._loading = true;
     try {
       const data = await fetchPromptPresets(fetchImpl);
+      if (this._destroyed || reqSeq !== this._refreshSeq || this._mutationSeq !== mutSeqAtStart) return;
       if (Array.isArray(data?.presets)) {
         this._presets = data.presets;
       }
       this._loaded = true;
       this._error = '';
     } catch (err) {
+      if (this._destroyed || reqSeq !== this._refreshSeq || this._mutationSeq !== mutSeqAtStart) return;
       this._error = formatUserError(err, 'Could not load workspace presets.');
     } finally {
-      this._loading = false;
-      this._renderPopover();
+      if (reqSeq === this._refreshSeq) {
+        this._loading = false;
+        if (!this._destroyed) this._renderPopover();
+      }
     }
   }
 
   open(mode = 'browse') {
+    if (this._destroyed) return;
     if (mode === 'save' && this._isReadOnly()) return;
+    this._opener = mode === 'save' ? this.els.saveBtn : this.els.trigger;
     this._open = true;
     this._mode = mode;
     this._error = '';
-    this._bindOutsideClick();
+    this._saveSession++;
+    this._bindDocumentListeners();
     if (mode === 'save') {
       const video = this.editor?.video?.();
       const extracted = extractPresetFieldsFromClip(video, {shotIndex: 0, tags: this._tags()});
@@ -311,23 +384,31 @@ export class PromptPresetsBar {
     else this.els.searchInput.focus?.();
   }
 
-  close() {
+  close({restoreFocus = false} = {}) {
+    const wasOpen = this._open;
+    const opener = this._opener || this.els?.trigger;
     this._open = false;
     this._error = '';
-    this._unbindOutsideClick();
-    this._renderPopover();
+    this._saveSession++;
+    this._unbindDocumentListeners();
+    if (!this._destroyed) this._renderPopover();
+    if (restoreFocus && wasOpen && !this._destroyed) {
+      this._focusOpener(opener);
+    }
   }
 
   render() {
+    if (this._destroyed) return;
     const video = this.editor?.video?.();
     if (!video) {
       this.root.hidden = true;
-      if (this._open) this.close();
+      if (this._open || this._outsideHandler || this._escapeHandler) this.close();
       return;
     }
     this.root.hidden = false;
     if (this._videoId !== undefined && this._videoId !== video.id) {
       this._lastPresetTitle = '';
+      this._saveSession++;
       if (this._open) this.close();
     }
     this._videoId = video.id;
@@ -335,24 +416,29 @@ export class PromptPresetsBar {
   }
 
   _renderPopover() {
+    if (this._destroyed) return;
     const bar = this.els;
     const readOnly = this._isReadOnly();
+    if (readOnly && this._mode === 'save') {
+      this._mode = 'browse';
+      this._saveSession++;
+    }
+    const isSave = this._open && this._mode === 'save' && !readOnly;
+    const isBrowse = this._open && !isSave;
     setText(bar.triggerLabel, this._lastPresetTitle ? `Presets: ${this._lastPresetTitle}` : 'Presets');
-    bar.trigger.setAttribute('aria-expanded', String(this._open));
+    bar.trigger.setAttribute('aria-expanded', String(isBrowse));
+    bar.saveBtn.setAttribute('aria-expanded', String(isSave));
     bar.saveBtn.disabled = readOnly;
     bar.popover.hidden = !this._open;
     if (!this._open) return;
 
-    const isSave = this._mode === 'save' && !readOnly;
     bar.browseWrap.hidden = isSave;
     bar.saveForm.hidden = !isSave;
-    bar.confirmSaveBtn.disabled = readOnly;
+    bar.confirmSaveBtn.disabled = readOnly || this._saving;
     setText(bar.statusEl, this._error);
     bar.statusEl.hidden = !this._error;
 
-    for (const [scopeKey, tabBtn] of bar.scopeBtns.entries()) {
-      tabBtn.setAttribute('aria-pressed', scopeKey === this._scope ? 'true' : 'false');
-    }
+    this._scopeTablist?.sync?.(this._scope);
     if (!isSave) this._renderList();
   }
 
@@ -362,7 +448,10 @@ export class PromptPresetsBar {
     const items = filterPresets(this._presets, {q: this._query, scope: this._scope});
     const sig = JSON.stringify([
       readOnly,
-      items.map(p => [p.id, p.title, p.description ?? '', Boolean(p.builtin), p.updated ?? 0, p.fields ?? null, presetFieldBadges(p.fields)]),
+      items.map(p => [
+        p.id, p.title, p.description ?? '', Boolean(p.builtin), p.updated ?? 0,
+        p.fields ?? null, presetFieldBadges(p.fields), this._deletingIds.has(p.id),
+      ]),
     ]);
     if (sig === this._listSig && (bar.listEl.childNodes?.length ?? 0) > 0) return;
     this._listSig = sig;
@@ -383,14 +472,21 @@ export class PromptPresetsBar {
       const presetId = preset.id;
       const livePreset = () => this._presets.find(p => p.id === presetId) || preset;
       const actions = el('div', 'h3pf-preset-actions');
-      const applyBtn = button('Apply', () => this.applyPreset(livePreset()));
+      const applyBtn = button('Apply', (event) => {
+        const viaKeyboard = !(Number(event?.detail) > 0);
+        this.applyPreset(livePreset(), {restoreFocus: viaKeyboard});
+      });
       applyBtn.disabled = readOnly;
       applyBtn.title = readOnly ? 'Timeline is read-only' : `Apply "${preset.title}" look fields to this clip`;
       actions.append(applyBtn);
 
       if (!preset.builtin) {
-        const delBtn = button('Delete', () => this.deletePreset(livePreset()));
-        delBtn.disabled = readOnly;
+        const deleting = this._deletingIds.has(preset.id);
+        const delBtn = button('Delete', (event) => {
+          const viaKeyboard = !(Number(event?.detail) > 0);
+          this.deletePreset(livePreset(), {viaKeyboard});
+        });
+        delBtn.disabled = readOnly || deleting;
         delBtn.title = readOnly ? 'Timeline is read-only' : `Delete workspace preset "${preset.title}"`;
         actions.append(delBtn);
       }
@@ -399,13 +495,21 @@ export class PromptPresetsBar {
     }
   }
 
-  applyPreset(preset, {shotIndex = 0} = {}) {
+  applyPreset(preset, {shotIndex = 0, restoreFocus = false} = {}) {
+    if (this._destroyed) return false;
     const video = this.editor?.video?.();
     if (!video || this._isReadOnly() || !preset) return false;
-    if (this.editor?.promptDraftsReady?.() === false) return false;
+    if (this.editor?.promptDraftsReady?.() === false) {
+      if (this._open) this.close();
+      return false;
+    }
+    const useSpec = this._hasSpec(video) || (!this.editor?.rawPrompt && !String(video.prompt ?? '').trim());
     let ok = false;
-    if (this._hasSpec(video)) {
-      const nextSpec = applyPresetToSpec(normalizePromptSpec(video.prompt_spec), preset, {shotIndex});
+    if (useSpec) {
+      const baseSpec = this._hasSpec(video)
+        ? normalizePromptSpec(video.prompt_spec)
+        : createEmptyPromptSpec({advanced: this.editor?.promptForm?.advancedPins?.get?.(video.id) === true});
+      const nextSpec = applyPresetToSpec(baseSpec, preset, {shotIndex});
       if (typeof this.editor.applyPromptSpec === 'function') {
         ok = this.editor.applyPromptSpec(nextSpec, {structural: true}) !== false;
       } else {
@@ -432,21 +536,27 @@ export class PromptPresetsBar {
       }
     }
     if (ok) {
+      const opener = this._opener || this.els?.trigger;
       this._lastPresetTitle = preset.title || '';
       this._open = false;
       this._error = '';
-      this._unbindOutsideClick();
+      this._saveSession++;
+      this._unbindDocumentListeners();
       if (typeof this.editor.renderPrompt === 'function') {
         this.editor.renderPrompt();
       } else {
         this.editor.promptMarks?.render?.();
         this.render();
       }
+      if (restoreFocus && !this._destroyed) {
+        this._focusOpener(opener);
+      }
     }
     return ok;
   }
 
   async savePreset() {
+    if (this._destroyed || this._saving) return false;
     const bar = this.els;
     const video = this.editor?.video?.();
     if (!bar || !video || this._isReadOnly()) return false;
@@ -469,40 +579,79 @@ export class PromptPresetsBar {
     }
     const category = bar.catSelect.value || 'look';
     const description = bar.descInput.value.trim();
+    const videoId = video.id;
+    const saveSession = this._saveSession;
+    this._saving = true;
     bar.confirmSaveBtn.disabled = true;
     setText(bar.saveStatus, '');
     bar.saveStatus.hidden = true;
     try {
       const data = await savePromptPreset(this._presetFetch(), {title, category, description, fields});
+      if (this._destroyed) return false;
+      this._mutationSeq++;
       const saved = data?.preset;
       if (saved) {
         this._presets = [saved, ...this._presets.filter(p => p.id !== saved.id)];
-        this._lastPresetTitle = saved.title;
       }
-      this._mode = 'browse';
-      this._scope = 'all';
-      this._error = '';
-      this._renderPopover();
+      const sameSession = this._videoId === videoId && this._saveSession === saveSession;
+      if (sameSession) {
+        if (saved) this._lastPresetTitle = saved.title;
+        if (this._open && this._mode === 'save') {
+          this._mode = 'browse';
+          this._scope = 'all';
+        }
+        this._error = '';
+        this._renderPopover();
+      } else if (this._open && this._mode === 'browse') {
+        this._renderPopover();
+      }
       return true;
     } catch (err) {
-      setText(bar.saveStatus, formatUserError(err, 'Could not save prompt preset.'));
-      bar.saveStatus.hidden = false;
+      if (this._destroyed) return false;
+      if (this._videoId === videoId && this._saveSession === saveSession) {
+        setText(bar.saveStatus, formatUserError(err, 'Could not save prompt preset.'));
+        bar.saveStatus.hidden = false;
+      }
       return false;
     } finally {
-      bar.confirmSaveBtn.disabled = this._isReadOnly();
+      this._saving = false;
+      if (!this._destroyed && this.els?.confirmSaveBtn) {
+        this.els.confirmSaveBtn.disabled = this._isReadOnly() || this._saving;
+      }
     }
   }
 
-  async deletePreset(preset) {
-    if (!preset || preset.builtin || this._isReadOnly()) return false;
+  async deletePreset(preset, {viaKeyboard = false} = {}) {
+    if (this._destroyed || !preset || preset.builtin || this._isReadOnly()) return false;
+    if (this._deletingIds.has(preset.id)) return false;
+    const rowsBefore = [...(this.els?.listEl?.childNodes ?? [])].filter(n => n?.dataset?.presetId);
+    const prevIdx = rowsBefore.findIndex(r => r.dataset.presetId === preset.id);
+    this._deletingIds.add(preset.id);
+    if (this._open && this._mode !== 'save') this._renderList();
     try {
       await deletePromptPreset(this._presetFetch(), preset.id);
+      this._deletingIds.delete(preset.id);
+      if (this._destroyed) return false;
+      this._mutationSeq++;
       this._presets = this._presets.filter(p => p.id !== preset.id);
       if (this._lastPresetTitle === preset.title) this._lastPresetTitle = '';
       this._error = '';
       this._renderPopover();
+      if (viaKeyboard && this._open && this._mode === 'browse') {
+        const rowsAfter = [...(this.els?.listEl?.childNodes ?? [])].filter(n => n?.dataset?.presetId);
+        if (rowsAfter.length) {
+          const nextRow = rowsAfter[Math.min(Math.max(0, prevIdx), rowsAfter.length - 1)];
+          const actionBtns = [...(nextRow?.childNodes?.[1]?.childNodes ?? [])].filter(b => !b.disabled);
+          const focusTarget = actionBtns[1] || actionBtns[0] || this.els.searchInput;
+          focusTarget?.focus?.();
+        } else {
+          this.els.searchInput?.focus?.();
+        }
+      }
       return true;
     } catch (err) {
+      this._deletingIds.delete(preset.id);
+      if (this._destroyed) return false;
       this._error = formatUserError(err, 'Could not delete prompt preset.');
       this._renderPopover();
       return false;
@@ -510,8 +659,15 @@ export class PromptPresetsBar {
   }
 
   destroy() {
-    this._unbindOutsideClick();
+    this._destroyed = true;
+    this._unbindDocumentListeners();
+    this._scopeTablist?.destroy?.();
+    this._scopeTablist = null;
     this._open = false;
+    this._loading = false;
+    this._saving = false;
+    this._deletingIds.clear();
+    this._saveSession++;
     this._listSig = '';
   }
 }

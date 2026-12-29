@@ -675,3 +675,425 @@ test('TimelineEditor read-only timeline allows browsing/searching presets while 
 
   editor.destroy();
 });
+
+test('Blank clips apply presets via prompt_spec in Sections mode and via legacy raw text in Raw text mode', () => {
+  installEditorDom();
+  const host = makeTimelineHost({
+    version: 1,
+    prompt: '',
+    boxes: [
+      {id: 'c_sec', frames: 56, exact: true, seed: 1, cut: true, prompt: ''},
+      {id: 'c_raw', frames: 56, exact: true, seed: 2, cut: true, prompt: ''},
+    ],
+  });
+  const editor = new TimelineEditor(host);
+  const preset = BUILTIN_PROMPT_PRESETS.find(p => p.id === 'builtin:warm-golden-hour');
+
+  // Blank clip in Sections mode: stays structured (creates prompt_spec, honors advancedPins)
+  editor.select(0);
+  editor.sectionsButton.click();
+  assert.equal(editor.rawPrompt, false);
+  editor.promptForm.advancedPins.set('c_sec', true);
+  assert.equal(editor.promptPresetsBar.applyPreset(preset), true);
+  assert.equal(editor.rawPrompt, false);
+  assert.ok(editor.video().prompt_spec, 'Blank clip in Sections mode should create prompt_spec');
+  assert.equal(editor.video().prompt_spec.advanced, true, 'Should preserve advancedPins for blank clip');
+  assert.equal(editor.video().prompt_spec.shots[0].camera_chain.movement, 'Push in');
+  assert.ok(editor.video().prompt_spec.shots[0].camera_chain.movement_id, 'Should preserve structured movement_id');
+  assert.equal(editor.promptForm._isStructured(editor.video()), true);
+
+  // Blank clip in Raw text mode: stays raw text (no prompt_spec created)
+  editor.select(1);
+  editor.rawButton.click();
+  assert.equal(editor.rawPrompt, true);
+  assert.equal(editor.promptPresetsBar.applyPreset(preset), true);
+  assert.equal(editor.rawPrompt, true);
+  assert.equal(editor.video().prompt_spec, undefined, 'Blank clip in Raw text mode must not create prompt_spec');
+  assert.match(editor.video().prompt, /Style: Live-action cinema/);
+  assert.match(editor.video().prompt, /Lighting: Warm golden hour key/);
+
+  editor.destroy();
+});
+
+test('TimelineEditor closes open presets popover and unbinds document listeners on tab switch, bulk select, expanded timeline, and empty selection', () => {
+  installEditorDom();
+  const docListeners = new Map();
+  const origAdd = globalThis.document.addEventListener;
+  const origRemove = globalThis.document.removeEventListener;
+  globalThis.document.addEventListener = (type, fn) => {
+    if (!docListeners.has(type)) docListeners.set(type, new Set());
+    docListeners.get(type).add(fn);
+  };
+  globalThis.document.removeEventListener = (type, fn) => {
+    docListeners.get(type)?.delete(fn);
+  };
+  try {
+    const host = makeTimelineHost({
+      version: 1,
+      prompt: '',
+      boxes: [
+        {id: 'c1', frames: 56, exact: true, seed: 1, cut: true, prompt: 'Shot one.'},
+        {id: 'c2', frames: 56, exact: true, seed: 2, cut: true, prompt: 'Shot two.'},
+      ],
+    });
+    const editor = new TimelineEditor(host);
+    const bar = editor.promptPresetsBar;
+    editor.select(0);
+
+    const openAndAssertBound = () => {
+      bar.open('browse');
+      assert.equal(bar._open, true);
+      assert.ok(bar._outsideHandler, 'pointerdown listener should be attached while open');
+      assert.ok(bar._escapeHandler, 'keydown listener should be attached while open');
+      assert.equal(docListeners.get('pointerdown')?.has(bar._outsideHandler), true);
+      assert.equal(docListeners.get('keydown')?.has(bar._escapeHandler), true);
+    };
+    const assertClosedAndUnbound = (label) => {
+      assert.equal(bar._open, false, `${label}: popover should close`);
+      assert.equal(bar.els.popover.hidden, true, `${label}: popover should be hidden`);
+      assert.equal(bar._outsideHandler, null, `${label}: pointerdown listener should be unbound`);
+      assert.equal(bar._escapeHandler, null, `${label}: keydown listener should be unbound`);
+      assert.equal(docListeners.get('pointerdown')?.size ?? 0, 0, `${label}: no leaked pointerdown listeners`);
+      assert.equal(docListeners.get('keydown')?.size ?? 0, 0, `${label}: no leaked keydown listeners`);
+    };
+
+    // 1. Leaving Prompt tab via setTab()
+    openAndAssertBound();
+    editor.setTab('box');
+    assertClosedAndUnbound('setTab(box)');
+    editor.setTab('prompt');
+
+    // 2. Entering bulk selection (isBulk)
+    openAndAssertBound();
+    editor.selectedIds = new Set(['c1', 'c2']);
+    editor.renderPanel();
+    assertClosedAndUnbound('isBulk');
+    editor.selectedIds = new Set(['c1']);
+    editor.renderPanel();
+
+    // 3. Activating expanded timeline
+    openAndAssertBound();
+    const origExpanded = editor.expandedTimeline;
+    editor.expandedTimeline = {active: true, render: () => {}};
+    editor.renderPanel();
+    assertClosedAndUnbound('expandedTimeline.active');
+    editor.expandedTimeline = origExpanded;
+    editor.renderPanel();
+
+    // 4. Hiding inspector when !box
+    openAndAssertBound();
+    editor.state.boxes = [];
+    editor.selected = -1;
+    editor.renderPanel();
+    assertClosedAndUnbound('!box');
+
+    editor.destroy();
+  } finally {
+    globalThis.document.addEventListener = origAdd;
+    globalThis.document.removeEventListener = origRemove;
+  }
+});
+
+test('PromptPresetsBar guards async races across refresh, savePreset, deletePreset, clip switch, and destroy', async () => {
+  installDom();
+  const deferred = () => {
+    let resolve, reject;
+    const promise = new Promise((res, rej) => { resolve = res; reject = rej; });
+    return {promise, resolve, reject};
+  };
+
+  const getQueue = [];
+  const postQueue = [];
+  const delQueue = [];
+  let deleteCalls = 0;
+
+  const mockFetch = (url, init = {}) => {
+    const method = (init.method || 'GET').toUpperCase();
+    if (method === 'GET') {
+      const d = deferred();
+      getQueue.push(d);
+      return d.promise;
+    }
+    if (method === 'POST') {
+      const d = deferred();
+      postQueue.push({d, body: JSON.parse(init.body)});
+      return d.promise;
+    }
+    if (method === 'DELETE') {
+      deleteCalls++;
+      const d = deferred();
+      delQueue.push({d, url});
+      return d.promise;
+    }
+    throw new Error(`Unexpected ${method} ${url}`);
+  };
+
+  const clip1Spec = makeStructuredSpec();
+  const clip1 = {id: 'b1', frames: 90, prompt_spec: clip1Spec, prompt: compilePromptSpec(clip1Spec)};
+  const clip2Spec = makeStructuredSpec();
+  const clip2 = {id: 'b2', frames: 90, prompt_spec: clip2Spec, prompt: compilePromptSpec(clip2Spec)};
+  let activeVideo = clip1;
+  const editor = {
+    readOnly: [],
+    rawPrompt: false,
+    video: () => activeVideo,
+    tags: () => [],
+    pickedInfo: () => ({tags: []}),
+    host: {promptPresetFetch: mockFetch, undoStep: () => {}},
+    applyPromptSpec: () => true,
+  };
+
+  const bar = new PromptPresetsBar(editor);
+  bar.render();
+
+  // 1. Force refresh is not dropped while an earlier refresh is pending; older GET is ignored
+  const pGet1 = bar.refresh({force: true});
+  const pGet2 = bar.refresh({force: true});
+  assert.equal(getQueue.length, 2, 'force: true refresh should not be dropped while loading');
+  getQueue[1].resolve({ok: true, json: async () => ({ok: true, presets: [{id: 'newer', title: 'Newer', builtin: false, fields: {style: 'A'}}]})});
+  await pGet2;
+  assert.deepEqual(bar._presets.map(p => p.id), ['newer']);
+  getQueue[0].resolve({ok: true, json: async () => ({ok: true, presets: [{id: 'stale', title: 'Stale', builtin: false, fields: {style: 'B'}}]})});
+  await pGet1;
+  assert.deepEqual(bar._presets.map(p => p.id), ['newer'], 'Stale GET must not overwrite newer GET');
+
+  // 2. Slow GET resolving after POST mutation does not overwrite the saved preset
+  const pSlowGet = bar.refresh({force: true});
+  bar.open('save');
+  bar.els.titleInput.value = 'Fresh Save';
+  const pSave = bar.savePreset();
+  // Concurrent save while already saving is ignored
+  assert.equal(await bar.savePreset(), false);
+  assert.equal(postQueue.length, 1);
+  postQueue[0].d.resolve({ok: true, json: async () => ({ok: true, preset: {id: 'saved_1', title: 'Fresh Save', builtin: false, fields: {style: '35mm'}}})});
+  assert.equal(await pSave, true);
+  getQueue[2].resolve({ok: true, json: async () => ({ok: true, presets: [{id: 'older_list', title: 'Older', builtin: false, fields: {style: 'X'}}]})});
+  await pSlowGet;
+  assert.ok(bar._presets.some(p => p.id === 'saved_1'), 'Slow GET must not clobber newer POST');
+
+  // 3. Double-clicking Delete sends only one DELETE and disables the button while pending
+  bar.open('browse');
+  const getDeleteBtn = () => {
+    const row = bar.els.listEl.childNodes.find(r => r.dataset?.presetId === 'saved_1');
+    return row?.childNodes?.[1]?.childNodes?.[1];
+  };
+  const delBtn = getDeleteBtn();
+  assert.ok(delBtn);
+  const pDel1 = bar.deletePreset(bar._presets.find(p => p.id === 'saved_1'));
+  assert.equal(getDeleteBtn().disabled, true, 'Delete button should be disabled while pending');
+  const pDel2 = bar.deletePreset(bar._presets.find(p => p.id === 'saved_1'));
+  assert.equal(await pDel2, false);
+  assert.equal(deleteCalls, 1, 'Double-clicking Delete must send only one DELETE request');
+  delQueue[0].d.resolve({ok: true, json: async () => ({ok: true, deleted: true, id: 'saved_1'})});
+  assert.equal(await pDel1, true);
+  assert.equal(bar._presets.some(p => p.id === 'saved_1'), false);
+
+  // 4. Switching clips mid-save does not stamp Clip A title or error onto Clip B
+  bar.open('save');
+  bar.els.titleInput.value = 'Clip A Save';
+  const pSaveClipA = bar.savePreset();
+  activeVideo = clip2;
+  bar.render();
+  bar.open('save');
+  bar.els.titleInput.value = 'Clip B Draft';
+  postQueue[1].d.resolve({ok: true, json: async () => ({ok: true, preset: {id: 'saved_a', title: 'Clip A Save', builtin: false, fields: {style: '35mm'}}})});
+  await pSaveClipA;
+  assert.equal(bar._lastPresetTitle, '', 'Clip A save must not stamp _lastPresetTitle onto Clip B');
+  assert.equal(bar._mode, 'save', 'Clip A save must not clobber Clip B Save form');
+  assert.equal(bar.els.titleInput.value, 'Clip B Draft');
+
+  // Failing save on Clip B after switching back to Clip A does not write error to Clip A's form
+  const pFailSave = bar.savePreset();
+  activeVideo = clip1;
+  bar.render();
+  bar.open('save');
+  postQueue[2].d.reject(new Error('Network down'));
+  await pFailSave;
+  assert.equal(bar.els.saveStatus.hidden, true, 'Stale save error must not pollute new clip Save form');
+
+  // 5. destroy() prevents in-flight refresh from mutating state
+  const pAfterDestroy = bar.refresh({force: true});
+  bar.destroy();
+  getQueue.at(-1).resolve({ok: true, json: async () => ({ok: true, presets: [{id: 'ghost', title: 'Ghost', builtin: false, fields: {style: 'G'}}]})});
+  await pAfterDestroy;
+  assert.equal(bar._presets.some(p => p.id === 'ghost'), false);
+});
+
+test('PromptPresetsBar implements WAI-ARIA tablist, dialog ARIA, document Escape, focus restoration, and CSS accessibility tokens', async () => {
+  installDom();
+  const docListeners = new Map();
+  const origAdd = globalThis.document.addEventListener;
+  const origRemove = globalThis.document.removeEventListener;
+  globalThis.document.addEventListener = (type, fn) => {
+    if (!docListeners.has(type)) docListeners.set(type, new Set());
+    docListeners.get(type).add(fn);
+  };
+  globalThis.document.removeEventListener = (type, fn) => {
+    docListeners.get(type)?.delete(fn);
+  };
+
+  try {
+    const db = [
+      {id: 'ws_1', title: 'First WS', builtin: false, fields: {style: '35mm'}},
+      {id: 'ws_2', title: 'Second WS', builtin: false, fields: {style: '65mm'}},
+    ];
+    const spec = makeStructuredSpec();
+    const clip = {id: 'b1', frames: 90, prompt_spec: spec, prompt: compilePromptSpec(spec)};
+    const editor = {
+      readOnly: [],
+      rawPrompt: false,
+      video: () => clip,
+      tags: () => [],
+      pickedInfo: () => ({tags: []}),
+      host: {promptPresetFetch: makePresetFetch(db), undoStep: () => {}},
+      applyPromptSpec: (nextSpec) => { clip.prompt_spec = nextSpec; return true; },
+    };
+
+    const bar = new PromptPresetsBar(editor);
+    bar.render();
+    const {trigger, saveBtn, popover, scopeTabs, scopeBtns, listEl, cancelSaveBtn, searchInput} = bar.els;
+
+    // Dialog ARIA on both trigger and saveBtn
+    assert.ok(popover.id, 'popover should have a unique id');
+    assert.equal(trigger.getAttribute('aria-haspopup'), 'dialog');
+    assert.equal(trigger.getAttribute('aria-controls'), popover.id);
+    assert.equal(saveBtn.getAttribute('aria-haspopup'), 'dialog');
+    assert.equal(saveBtn.getAttribute('aria-controls'), popover.id);
+    assert.equal(saveBtn.getAttribute('aria-expanded'), 'false');
+
+    // WAI-ARIA tablist contract on scopeTabs + listEl
+    assert.equal(scopeTabs.getAttribute('role'), 'tablist');
+    assert.equal(listEl.getAttribute('role'), 'tabpanel');
+    const allTab = scopeBtns.get('all');
+    const wsTab = scopeBtns.get('workspace');
+    assert.equal(allTab.getAttribute('role'), 'tab');
+    assert.equal(allTab.getAttribute('aria-selected'), 'true');
+    assert.equal(allTab.getAttribute('aria-pressed'), null);
+    assert.equal(allTab.getAttribute('aria-controls'), listEl.id);
+    assert.equal(listEl.getAttribute('aria-labelledby'), allTab.id);
+
+    // ArrowRight keyboard navigation on tablist switches scope to workspace
+    let wsFocused = 0;
+    wsTab.focus = () => { wsFocused++; };
+    bar.open('browse');
+    await new Promise(r => setTimeout(r, 0));
+    assert.equal(trigger.getAttribute('aria-expanded'), 'true');
+    assert.equal(saveBtn.getAttribute('aria-expanded'), 'false');
+    allTab.dispatchEvent({type: 'keydown', key: 'ArrowRight', preventDefault() {}, stopPropagation() {}});
+    assert.equal(bar._scope, 'workspace');
+    assert.equal(wsTab.getAttribute('aria-selected'), 'true');
+    assert.equal(allTab.getAttribute('aria-selected'), 'false');
+    assert.equal(wsFocused, 1);
+
+    // Document-level Escape closes popover even when focus is outside root and restores focus to trigger
+    let triggerFocused = 0;
+    trigger.focus = () => { triggerFocused++; };
+    for (const fn of [...(docListeners.get('keydown') ?? [])]) {
+      fn({key: 'Escape', preventDefault() {}, stopPropagation() {}});
+    }
+    assert.equal(bar._open, false);
+    assert.equal(triggerFocused, 1);
+    assert.equal(docListeners.get('keydown')?.size ?? 0, 0, 'document keydown listener should be removed on close');
+
+    // Save mode sets aria-expanded on saveBtn and Cancel restores focus to saveBtn
+    let saveBtnFocused = 0;
+    saveBtn.focus = () => { saveBtnFocused++; };
+    bar.open('save');
+    assert.equal(saveBtn.getAttribute('aria-expanded'), 'true');
+    assert.equal(trigger.getAttribute('aria-expanded'), 'false');
+    cancelSaveBtn.click();
+    assert.equal(bar._open, false);
+    assert.equal(saveBtn.getAttribute('aria-expanded'), 'false');
+    assert.equal(saveBtnFocused, 1);
+
+    // Keyboard Apply restores focus to trigger
+    bar.open('browse');
+    await new Promise(r => setTimeout(r, 0));
+    bar.els.scopeBtns.get('workspace').click();
+    const firstRow = bar.els.listEl.childNodes[0];
+    const applyBtn = firstRow.childNodes[1].childNodes[0];
+    applyBtn.dispatchEvent({type: 'click', detail: 0});
+    assert.equal(bar._open, false);
+    assert.equal(triggerFocused, 2, 'Keyboard Apply should restore focus to trigger');
+
+    // Keyboard Delete focuses next row, and deleting last remaining row focuses searchInput
+    bar.open('browse');
+    await new Promise(r => setTimeout(r, 0));
+    bar.els.scopeBtns.get('workspace').click();
+    let searchFocused = 0;
+    searchInput.focus = () => { searchFocused++; };
+    const ws1 = bar._presets.find(p => p.id === 'ws_1');
+    const ws2 = bar._presets.find(p => p.id === 'ws_2');
+    await bar.deletePreset(ws1, {viaKeyboard: true});
+    assert.equal(bar.els.listEl.childNodes.length, 1);
+    assert.equal(searchFocused, 0, 'Should focus remaining row, not searchInput yet');
+    await bar.deletePreset(ws2, {viaKeyboard: true});
+    assert.equal(searchFocused, 1, 'Deleting last row via keyboard should restore focus to searchInput');
+
+    // CSS tokens, contrast, forced-colors, coarse targets, wrapping, and no outline:none
+    const styleEl = document.getElementById('h3pf-presets-style');
+    assert.ok(styleEl, 'Presets stylesheet should be injected');
+    assert.doesNotMatch(styleEl.textContent, /outline\s*:\s*none/i);
+    assert.match(styleEl.textContent, /--h3c-border-control/);
+    assert.match(styleEl.textContent, /--h3c-state-active-border/);
+    assert.match(styleEl.textContent, /--h3c-focus-color/);
+    assert.match(styleEl.textContent, /--h3c-target-min/);
+    assert.match(styleEl.textContent, /@media\s*\(pointer:\s*coarse\)/);
+    assert.match(styleEl.textContent, /@media\s*\(forced-colors:\s*active\)/);
+    assert.match(styleEl.textContent, /\.h3pf-presets-bar\{[^}]*flex-wrap:wrap/);
+    assert.match(styleEl.textContent, /\.h3pf-presets-tabs\{[^}]*flex-wrap:wrap/);
+    assert.match(styleEl.textContent, /\.h3pf-preset-row\{[^}]*flex-wrap:wrap/);
+    assert.match(styleEl.textContent, /\.h3pf-preset-badge\{[^}]*white-space:normal/);
+
+    bar.destroy();
+  } finally {
+    globalThis.document.addEventListener = origAdd;
+    globalThis.document.removeEventListener = origRemove;
+  }
+});
+
+test('PromptPresetsBar closes popover when promptDraftsReady() blocks Apply and syncs _mode on read-only lock while Save is open', () => {
+  installDom();
+  const spec = makeStructuredSpec();
+  const clip = {id: 'b1', frames: 90, prompt_spec: spec, prompt: compilePromptSpec(spec)};
+  let draftsReady = false;
+  const editor = {
+    readOnly: [],
+    rawPrompt: false,
+    video: () => clip,
+    tags: () => [],
+    pickedInfo: () => ({tags: []}),
+    host: {promptPresetFetch: null, undoStep: () => {}},
+    promptDraftsReady: () => draftsReady,
+    applyPromptSpec: () => true,
+  };
+
+  const bar = new PromptPresetsBar(editor);
+  bar.render();
+
+  // Unsaved drafts block Apply and close the popover so PromptFormPanel's banner is visible
+  bar.open('browse');
+  assert.equal(bar._open, true);
+  assert.equal(bar.applyPreset(BUILTIN_PROMPT_PRESETS[0]), false);
+  assert.equal(bar._open, false, 'Popover should close when promptDraftsReady() returns false');
+  assert.equal(bar.els.popover.hidden, true);
+
+  // Transitioning to read-only while Save is open syncs _mode back to browse
+  draftsReady = true;
+  bar.open('save');
+  assert.equal(bar._mode, 'save');
+  assert.equal(bar.els.saveForm.hidden, false);
+  editor.readOnly = ['future-feature-1'];
+  bar.render();
+  assert.equal(bar._mode, 'browse', '_mode should sync to browse when timeline becomes read-only');
+  assert.equal(bar.els.saveForm.hidden, true);
+  assert.equal(bar.els.browseWrap.hidden, false);
+  assert.equal(bar.els.saveBtn.getAttribute('aria-expanded'), 'false');
+  assert.equal(bar.els.trigger.getAttribute('aria-expanded'), 'true');
+
+  // Clicking trigger now cleanly closes the popover instead of getting stuck
+  bar.els.trigger.click();
+  assert.equal(bar._open, false);
+
+  bar.destroy();
+});

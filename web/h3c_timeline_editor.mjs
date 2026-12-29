@@ -9,7 +9,7 @@ import * as tracks from './h3c_tracks.mjs?v=2beaad31d4e1';
 import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=dfdb98dd655b';
 import { promptSections, promptShots, writePromptSections } from './h3c_prompt_sections.mjs?v=1f35473e5668';
 import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=87692c44e7ca';
-import {PromptPresetsBar} from './h3c_prompt_presets_bar.mjs?v=c472166a38ae';
+import {PromptPresetsBar} from './h3c_prompt_presets_bar.mjs?v=45c317e7feb9';
 import {compilePromptSpec, normalizePromptSpec, rawToPromptSpec} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import * as model from './h3c_timeline_model.mjs?v=0194171aef99';
 import * as videoLayers from './h3c_layers.mjs?v=0194171aef99';
@@ -2002,6 +2002,7 @@ export class TimelineEditor {
       tab.tabIndex = selected?0:-1;
       this.tabPanels[name].hidden = !selected;
     }
+    if (key !== 'prompt') this.promptPresetsBar?.close?.();
     let flushedTab = false;
     if (flush && this.box() && !this.expandedTimeline?.active) {
       flushedTab = this.flushActiveTab();
@@ -7966,6 +7967,7 @@ export class TimelineEditor {
   renderPanel() {
     const box = this.box();
     if (this.expandedTimeline?.active) {
+      this.promptPresetsBar?.close?.();
       this._panelDirty = true;
       if (this.sharedEl && this.sharedEl.value !== this.state.prompt) {
         this.sharedEl.value = this.state.prompt;
@@ -8008,6 +8010,7 @@ export class TimelineEditor {
     if (this._panelHeadEl) this._panelHeadEl.hidden = isBulk;
     if (this.panelTabsEl) this.panelTabsEl.hidden = isBulk;
     if (isBulk) {
+      this.promptPresetsBar?.close?.();
       this.importMetaEl.hidden = true;
       this.videoPickerEl.hidden = true;
       for (const key of ['prompt', 'still', 'takes', 'box']) {
@@ -8024,6 +8027,7 @@ export class TimelineEditor {
     }
     this.renderVideoPicker();
     if (!box) {
+      this.promptPresetsBar?.close?.();
       if (this.expandedTimeline?.active) this.expandedTimeline.render();
       return;
     }
