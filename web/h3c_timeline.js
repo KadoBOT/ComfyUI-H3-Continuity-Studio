@@ -35,7 +35,7 @@ import {
 } from './h3c_batch_client.mjs?v=204b2b46754c';
 import { DEFAULT_AHEAD, QueueFeed, feedNote, lookupRunState, lookupRunStates, queueAhead } from './h3c_queue_feed.mjs?v=e716477f6f11';
 import { ContinuousExportClient, parsePreflightResponse } from './h3c_continuous_export_client.mjs?v=b80a051ff4b3';
-import { studio } from './h3c_studio.mjs?v=2b5c64823b07';
+import { studio } from './h3c_studio.mjs?v=03998bad1376';
 import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=eab6d9ea283c';
 import { optionalSocketsExpanded, resolveTriggerWords, revealOptionalSocket as revealOptionalSocketOnNode, setOptionalSocketsExpanded, syncOptionalSockets } from './h3c_timeline_sockets.mjs?v=8f12e076c7cb';
 import { unwiredSocketError } from './h3c_copy.mjs?v=4419ce22c22f';
