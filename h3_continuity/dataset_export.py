@@ -11,13 +11,13 @@ from __future__ import annotations
 import contextlib
 import copy
 import datetime
+import errno
 import hashlib
 import json
 import math
 import os
 import re
 import shutil
-import stat
 import struct
 import tempfile
 import uuid
@@ -39,33 +39,44 @@ VALID_TAKE_KINDS = ("box", "bridge", "layer", "patch")
 DEFAULT_TAKE_KINDS = ("box", "layer")
 _MAX_SAFETENSORS_HEADER_BYTES = 100 * 1024 * 1024
 _WINDOWS_DRIVE_RE = re.compile(r"^[A-Za-z]:")
-_MAX_PINNED_FDS = 64
-_FD_COPY_CHUNK_BYTES = 1024 * 1024
+_PIN_UNSUPPORTED_ERRNOS = frozenset(
+    code
+    for code in (
+        errno.EXDEV,
+        getattr(errno, "ENOTSUP", None),
+        getattr(errno, "EOPNOTSUPP", None),
+        getattr(errno, "ENOSYS", None),
+    )
+    if code is not None
+)
 
 
 @dataclass
 class _PinnedFile:
-    """Reference to a source file pinned under a sequence read lock."""
+    """Reference to a source file pinned via hardlink or copied under a sequence read lock."""
 
     src_path: str
-    pin_path: str | None = None
-    fd: int | None = None
+    pin_path: str
+    copied_under_lock: bool = False
 
 
 class _PinManager:
-    """Pin matched source files via temporary hardlinks or bounded read-only file descriptors.
+    """Pin matched source files into a destination-volume sibling temp dir under lock.
 
-    Prefers same-filesystem temporary hardlinks (zero open FDs, preserves inode identity for
-    `hardlink` mode, and survives concurrent unlink/replace of the source path). Falls back
-    to read-only file descriptors capped at `_MAX_PINNED_FDS` when hardlinks are unavailable.
+    Prefers same-filesystem hardlinks into a sibling temp directory in `parent_dir`
+    (zero open FDs, zero writes to `sequence_folder`, preserves inode identity for
+    `hardlink` mode, and survives concurrent unlink/replace on POSIX and Windows).
+    When hardlinks fail (e.g. cross-volume `EXDEV` or unsupported filesystem), copies
+    the file into the sibling temp directory while the sequence read lock is still held
+    so no source FDs remain open across unlocked Phase 2 and no file is ever silently
+    left unpinned.
     """
 
-    def __init__(self, primary_pin_dir: str, *, max_open_fds: int = _MAX_PINNED_FDS) -> None:
-        self._primary_pin_dir = primary_pin_dir
-        self._primary_created = False
-        self._seq_pin_dirs: dict[str, str] = {}
-        self._fds: list[int] = []
-        self._max_open_fds = max(1, int(max_open_fds))
+    def __init__(self, parent_dir: str, *, prefix: str = ".h3_export.pins.") -> None:
+        self._parent_dir = parent_dir
+        self._prefix = prefix
+        self._primary_pin_dir: str | None = None
+        self._unpinnable_volumes: set[int | str] = set()
         self._counter = 0
 
     def _next_pin_name(self, src_path: str) -> str:
@@ -75,64 +86,43 @@ class _PinManager:
         return f"pin_{self._counter:06d}{safe_ext}"
 
     def _ensure_primary_dir(self) -> str:
-        if not self._primary_created:
-            os.makedirs(self._primary_pin_dir, exist_ok=True)
-            self._primary_created = True
+        if self._primary_pin_dir is None:
+            self._primary_pin_dir = tempfile.mkdtemp(dir=self._parent_dir, prefix=self._prefix)
         return self._primary_pin_dir
 
-    def _ensure_seq_pin_dir(self, sequence_folder: str) -> str:
-        norm = os.path.normcase(os.path.realpath(os.path.abspath(sequence_folder)))
-        existing = self._seq_pin_dirs.get(norm)
-        if existing is not None:
-            return existing
-        created = tempfile.mkdtemp(dir=sequence_folder, prefix=".h3_export_pin.")
-        self._seq_pin_dirs[norm] = created
-        return created
+    @staticmethod
+    def _volume_key(src_path: str, sequence_folder: str) -> int | str:
+        try:
+            dev = os.stat(src_path).st_dev
+            if dev:
+                return dev
+        except OSError:
+            pass
+        return os.path.normcase(os.path.realpath(os.path.abspath(sequence_folder)))
 
     def pin(self, src_path: str, sequence_folder: str) -> _PinnedFile:
         pin_name = self._next_pin_name(src_path)
+        primary_dir = self._ensure_primary_dir()
+        primary_pin = os.path.join(primary_dir, pin_name)
+        vol_key = self._volume_key(src_path, sequence_folder)
 
-        # 1. Try temporary hardlink in staging pin dir (same volume as destination, zero writes to sequence folder).
-        try:
-            primary_dir = self._ensure_primary_dir()
-            primary_pin = os.path.join(primary_dir, pin_name)
-            os.link(src_path, primary_pin)
-            return _PinnedFile(src_path=src_path, pin_path=primary_pin)
-        except OSError:
-            pass
+        # 1. Try temporary hardlink in destination-volume sibling pin dir (zero writes to sequence_folder).
+        if vol_key not in self._unpinnable_volumes:
+            try:
+                os.link(src_path, primary_pin)
+                return _PinnedFile(src_path=src_path, pin_path=primary_pin, copied_under_lock=False)
+            except OSError as exc:
+                if exc.errno in _PIN_UNSUPPORTED_ERRNOS:
+                    self._unpinnable_volumes.add(vol_key)
 
-        # 2. Cross-filesystem fallback: temporary same-volume hardlink inside sequence_folder.
-        try:
-            seq_dir = self._ensure_seq_pin_dir(sequence_folder)
-            seq_pin = os.path.join(seq_dir, pin_name)
-            os.link(src_path, seq_pin)
-            return _PinnedFile(src_path=src_path, pin_path=seq_pin)
-        except OSError:
-            pass
-
-        # 3. Read-only file descriptor fallback (bounded to avoid exhausting OS descriptor limits).
-        if len(self._fds) < self._max_open_fds:
-            flags = os.O_RDONLY | getattr(os, "O_BINARY", 0)
-            fd = os.open(src_path, flags)
-            self._fds.append(fd)
-            return _PinnedFile(src_path=src_path, fd=fd)
-
-        return _PinnedFile(src_path=src_path)
+        # 2. Cross-volume / unsupported-FS fallback: copy into sibling temp dir while lock is held.
+        shutil.copy2(src_path, primary_pin)
+        return _PinnedFile(src_path=src_path, pin_path=primary_pin, copied_under_lock=True)
 
     def close(self) -> None:
-        while self._fds:
-            fd = self._fds.pop()
-            try:
-                os.close(fd)
-            except OSError:
-                pass
-        if self._primary_created and os.path.exists(self._primary_pin_dir):
+        if self._primary_pin_dir is not None and os.path.exists(self._primary_pin_dir):
             shutil.rmtree(self._primary_pin_dir, ignore_errors=True)
-        self._primary_created = False
-        for seq_pin_dir in list(self._seq_pin_dirs.values()):
-            if os.path.exists(seq_pin_dir):
-                shutil.rmtree(seq_pin_dir, ignore_errors=True)
-        self._seq_pin_dirs.clear()
+        self._primary_pin_dir = None
 
 
 def datasets_root() -> str:
@@ -643,29 +633,7 @@ def _collect_candidates(sequence_folder: str, manifest: dict[str, Any]) -> list[
     return candidates
 
 
-def _copy_from_fd(fd: int, dst: str) -> None:
-    os.lseek(fd, 0, os.SEEK_SET)
-    st = os.fstat(fd)
-    with open(dst, "wb") as out_handle:
-        while True:
-            chunk = os.read(fd, _FD_COPY_CHUNK_BYTES)
-            if not chunk:
-                break
-            out_handle.write(chunk)
-    try:
-        os.chmod(dst, stat.S_IMODE(st.st_mode))
-    except OSError:
-        pass
-    try:
-        os.utime(dst, ns=(st.st_atime_ns, st.st_mtime_ns))
-    except OSError:
-        pass
-
-
-def _link_or_copy(src: str, dst: str, link_mode: str, *, src_fd: int | None = None) -> str:
-    if src_fd is not None:
-        _copy_from_fd(src_fd, dst)
-        return "copy"
+def _link_or_copy(src: str, dst: str, link_mode: str) -> str:
     if link_mode == "hardlink":
         try:
             os.link(src, dst)
@@ -858,6 +826,21 @@ def _filter_sequence_candidates(
     return manifest, matched, skipped, len(candidates)
 
 
+def _resolve_overlap_filename(
+    entry: dict[str, Any],
+    latent_path: str,
+    fallback_stem: str | None = None,
+) -> str | None:
+    video_meta = entry.get("video") if isinstance(entry.get("video"), dict) else None
+    overlap_meta = video_meta.get("overlap") if isinstance(video_meta, dict) else None
+    explicit = _safe_filename(overlap_meta.get("file")) if isinstance(overlap_meta, dict) else None
+    if explicit:
+        return explicit
+    latent_stem = _safe_filename(os.path.splitext(os.path.basename(latent_path))[0])
+    stem = _safe_filename(entry.get("stem")) or latent_stem or fallback_stem
+    return f"{stem}{OVERLAP_SUFFIX}" if stem else None
+
+
 def _snapshot_sequence_candidates(
     sequence_folder: str,
     *,
@@ -868,7 +851,6 @@ def _snapshot_sequence_candidates(
     sequence_name: str | None = None,
     seen_created: set[str] | None = None,
     seen_latent_paths: set[str] | None = None,
-    sample_index_offset: int = 0,
 ) -> tuple[dict[str, Any], list[dict[str, Any]], list[dict[str, Any]], int]:
     """Filter candidates and pin every matched source file while the sequence read lock is held."""
     manifest, matched, skipped, candidate_count = _filter_sequence_candidates(
@@ -883,9 +865,8 @@ def _snapshot_sequence_candidates(
     include_video = filters["include_video"]
     include_overlap = filters["include_overlap"]
 
-    for local_idx, sample in enumerate(matched, start=1):
+    for sample in matched:
         entry = sample["entry"]
-        stem = _safe_filename(entry.get("stem")) or f"seg_{sample_index_offset + local_idx:04d}"
         pinned: dict[str, _PinnedFile] = {
             "latent": pin_manager.pin(sample["latent_path"], sequence_folder),
         }
@@ -899,15 +880,11 @@ def _snapshot_sequence_candidates(
                     pinned["video"] = pin_manager.pin(video_src, sequence_folder)
 
         if include_overlap:
-            overlap_meta = video_meta.get("overlap") if isinstance(video_meta, dict) else None
-            overlap_name = (
-                _safe_filename(overlap_meta.get("file"))
-                if isinstance(overlap_meta, dict)
-                else None
-            ) or f"{stem}{OVERLAP_SUFFIX}"
-            overlap_src = os.path.join(sample["directory"], overlap_name)
-            if os.path.isfile(overlap_src):
-                pinned["overlap"] = pin_manager.pin(overlap_src, sequence_folder)
+            overlap_name = _resolve_overlap_filename(entry, sample["latent_path"])
+            if overlap_name:
+                overlap_src = os.path.join(sample["directory"], overlap_name)
+                if os.path.isfile(overlap_src):
+                    pinned["overlap"] = pin_manager.pin(overlap_src, sequence_folder)
 
         sample["pinned_files"] = pinned
 
@@ -915,11 +892,10 @@ def _snapshot_sequence_candidates(
 
 
 def _stage_pinned_file(pinned: _PinnedFile, dst: str, link_mode: str) -> str:
-    if pinned.pin_path is not None:
-        return _link_or_copy(pinned.pin_path, dst, link_mode)
-    if pinned.fd is not None:
-        return _link_or_copy(pinned.src_path, dst, link_mode, src_fd=pinned.fd)
-    return _link_or_copy(pinned.src_path, dst, link_mode)
+    if pinned.copied_under_lock:
+        os.replace(pinned.pin_path, dst)
+        return "copy"
+    return _link_or_copy(pinned.pin_path, dst, link_mode)
 
 
 def _stage_sample_record(
@@ -989,19 +965,15 @@ def _stage_sample_record(
                 )
                 files_map["overlap"] = overlap_rel
         else:
-            overlap_meta = video_meta.get("overlap") if isinstance(video_meta, dict) else None
-            overlap_name = (
-                _safe_filename(overlap_meta.get("file"))
-                if isinstance(overlap_meta, dict)
-                else None
-            ) or f"{stem}{OVERLAP_SUFFIX}"
-            overlap_src = os.path.join(sample["directory"], overlap_name)
-            if os.path.isfile(overlap_src):
-                overlap_rel = f"{SAMPLES_DIRNAME}/{sample_id}{OVERLAP_SUFFIX}"
-                actual_link_modes.add(
-                    _link_or_copy(overlap_src, os.path.join(staging_dir, overlap_rel), link_mode)
-                )
-                files_map["overlap"] = overlap_rel
+            overlap_name = _resolve_overlap_filename(entry, sample["latent_path"], fallback_stem=stem)
+            if overlap_name:
+                overlap_src = os.path.join(sample["directory"], overlap_name)
+                if os.path.isfile(overlap_src):
+                    overlap_rel = f"{SAMPLES_DIRNAME}/{sample_id}{OVERLAP_SUFFIX}"
+                    actual_link_modes.add(
+                        _link_or_copy(overlap_src, os.path.join(staging_dir, overlap_rel), link_mode)
+                    )
+                    files_map["overlap"] = overlap_rel
 
     generation = copy.deepcopy(entry.get("generation")) if isinstance(entry.get("generation"), dict) else {}
 
@@ -1099,7 +1071,7 @@ def export_sequence_dataset(
     parent_dir = os.path.dirname(destination)
     os.makedirs(parent_dir, exist_ok=True)
     staging_dir = tempfile.mkdtemp(dir=parent_dir, prefix=f".{os.path.basename(destination)}.export.")
-    pin_manager = _PinManager(os.path.join(staging_dir, ".pins"))
+    pin_manager = _PinManager(parent_dir, prefix=f".{os.path.basename(destination)}.pins.")
 
     try:
         # Phase 1: Snapshot metadata and pin matched source files under the sequence read lock.
@@ -1320,7 +1292,9 @@ def export_sequences_dataset(
         if explicit_seq:
             seq_name = str(explicit_seq)
         else:
-            manifest_probe = _load_sequence_manifest(seq_folder)
+            probe_lock = lock_factory(seq_folder) if lock_factory is not None else contextlib.nullcontext()
+            with probe_lock:
+                manifest_probe = _load_sequence_manifest(seq_folder)
             seq_name = str(manifest_probe.get("name") or os.path.basename(os.path.normpath(seq_folder)))
         normalized_sources.append(
             {
@@ -1382,7 +1356,7 @@ def export_sequences_dataset(
     parent_dir = os.path.dirname(destination)
     os.makedirs(parent_dir, exist_ok=True)
     staging_dir = tempfile.mkdtemp(dir=parent_dir, prefix=f".{os.path.basename(destination)}.export.")
-    pin_manager = _PinManager(os.path.join(staging_dir, ".pins"))
+    pin_manager = _PinManager(parent_dir, prefix=f".{os.path.basename(destination)}.pins.")
 
     try:
         # Phase 1: Snapshot metadata and pin matched source files, locking one sequence folder at a time.
