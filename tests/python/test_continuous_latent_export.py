@@ -593,28 +593,114 @@ class ContinuousLatentExportTest(unittest.TestCase):
         ):
             self.assertEqual(continuous_decode._get_free_vram_bytes(vae_dyn_loaded.device, vae=vae_dyn_loaded), 400 * 1024**2)
 
-        # 6. Device normalization: torch.device("cuda") matches torch.device("cuda:0") and not "cuda:1"
+        # 6. End-to-end device normalization with real vram_fit.effective_free_vram:
+        #    unindexed torch.device("cuda") / "cuda" matches cuda:0 (not cuda:1), reverse matches,
+        #    --cuda-device 1 (current_device() == 1) matches cuda:1 (not cuda:0), and device=None
+        #    resolves to get_torch_device() on multi-GPU instead of matching all GPUs.
         vae_cuda = _MockNonCausalVAE(bytes_per_token=10 * 1024**2)
         vae_cuda.device = torch.device("cuda")
         vae_cuda.patcher = _SizedPatcher(
-            model_bytes=300 * 1024**2,
-            loaded_bytes=300 * 1024**2,
+            model_bytes=1 * 1024**3,
+            loaded_bytes=1 * 1024**3,
             load_device=torch.device("cuda:0"),
             dynamic=False,
         )
+        unet_cuda0 = _MockPatcher()
+        unet_cuda1 = _MockPatcher()
+        multi_gpu_loaded = [
+            _LoadedModelEntry(unet_cuda0, 10 * 1024**3, torch.device("cuda:0")),
+            _LoadedModelEntry(vae_cuda.patcher, 1 * 1024**3, torch.device("cuda:0")),
+            _LoadedModelEntry(unet_cuda1, 4 * 1024**3, torch.device("cuda:1")),
+            _LoadedModelEntry(vae_cuda.patcher, 1 * 1024**3, torch.device("cuda:1")),
+        ]
         with (
-            mock.patch.object(vram_fit, "effective_free_vram", return_value=(700 * 1024**2, 16 * 1024**3)),
+            mock.patch.object(memory_management, "aimdo_enabled", False, create=True),
+            mock.patch.object(continuous_decode.comfy.model_management, "cpu_mode", return_value=False, create=True),
+            mock.patch.object(continuous_decode.comfy.model_management, "mps_mode", return_value=False, create=True),
+            mock.patch.object(continuous_decode.comfy.model_management, "get_torch_device", return_value=torch.device("cuda:0"), create=True),
+            mock.patch.object(continuous_decode.comfy.model_management, "get_total_memory", return_value=16 * 1024**3, create=True),
+            mock.patch.object(continuous_decode.comfy.model_management, "get_free_memory", return_value=1 * 1024**3, create=True),
+            mock.patch.object(continuous_decode.comfy.model_management, "current_loaded_models", multi_gpu_loaded, create=True),
+        ):
+            # 1 GiB raw + 10 GiB UNet + 1 GiB resident VAE on cuda:0 - 1 GiB VAE deduction = 11 GiB (not 1 byte!)
+            self.assertEqual(continuous_decode._get_free_vram_bytes(torch.device("cuda"), vae=vae_cuda), 11 * 1024**3)
+            self.assertEqual(continuous_decode._get_free_vram_bytes("cuda", vae=vae_cuda), 11 * 1024**3)
+            # device=None resolves to cuda:0 via get_torch_device() and ignores cuda:1 entries
+            self.assertEqual(continuous_decode._get_free_vram_bytes(None, vae=vae_cuda), 11 * 1024**3)
+
+        # Reverse: device=cuda:0 with unindexed torch.device("cuda") entries in current_loaded_models
+        with (
+            mock.patch.object(memory_management, "aimdo_enabled", False, create=True),
+            mock.patch.object(continuous_decode.comfy.model_management, "cpu_mode", return_value=False, create=True),
+            mock.patch.object(continuous_decode.comfy.model_management, "mps_mode", return_value=False, create=True),
+            mock.patch.object(continuous_decode.comfy.model_management, "get_total_memory", return_value=16 * 1024**3, create=True),
+            mock.patch.object(continuous_decode.comfy.model_management, "get_free_memory", return_value=1 * 1024**3, create=True),
             mock.patch.object(
                 continuous_decode.comfy.model_management,
                 "current_loaded_models",
                 [
-                    _LoadedModelEntry(vae_cuda.patcher, 300 * 1024**2, torch.device("cuda:0")),
-                    _LoadedModelEntry(vae_cuda.patcher, 200 * 1024**2, torch.device("cuda:1")),
+                    _LoadedModelEntry(unet_cuda0, 10 * 1024**3, torch.device("cuda")),
+                    _LoadedModelEntry(vae_cuda.patcher, 1 * 1024**3, torch.device("cuda")),
                 ],
                 create=True,
             ),
         ):
-            self.assertEqual(continuous_decode._get_free_vram_bytes(torch.device("cuda"), vae=vae_cuda), 400 * 1024**2)
+            self.assertEqual(continuous_decode._get_free_vram_bytes(torch.device("cuda:0"), vae=vae_cuda), 11 * 1024**3)
+
+        # --cuda-device 1 (torch.cuda.current_device() == 1): unindexed "cuda" resolves to cuda:1 (not cuda:0)
+        vae_cuda1 = _MockNonCausalVAE(bytes_per_token=10 * 1024**2)
+        vae_cuda1.device = torch.device("cuda")
+        vae_cuda1.patcher = _SizedPatcher(
+            model_bytes=1 * 1024**3,
+            loaded_bytes=1 * 1024**3,
+            load_device=torch.device("cuda:1"),
+            dynamic=False,
+        )
+        with (
+            mock.patch.object(torch.cuda, "is_available", return_value=True),
+            mock.patch.object(torch.cuda, "current_device", return_value=1),
+            mock.patch.object(memory_management, "aimdo_enabled", False, create=True),
+            mock.patch.object(continuous_decode.comfy.model_management, "cpu_mode", return_value=False, create=True),
+            mock.patch.object(continuous_decode.comfy.model_management, "mps_mode", return_value=False, create=True),
+            mock.patch.object(continuous_decode.comfy.model_management, "get_total_memory", return_value=16 * 1024**3, create=True),
+            mock.patch.object(continuous_decode.comfy.model_management, "get_free_memory", return_value=1 * 1024**3, create=True),
+            mock.patch.object(
+                continuous_decode.comfy.model_management,
+                "current_loaded_models",
+                [
+                    _LoadedModelEntry(unet_cuda0, 10 * 1024**3, torch.device("cuda:0")),
+                    _LoadedModelEntry(unet_cuda1, 4 * 1024**3, torch.device("cuda:1")),
+                    _LoadedModelEntry(vae_cuda1.patcher, 1 * 1024**3, torch.device("cuda:1")),
+                ],
+                create=True,
+            ),
+        ):
+            # 1 GiB raw + 4 GiB UNet + 1 GiB VAE on cuda:1 - 1 GiB VAE deduction = 5 GiB
+            self.assertEqual(continuous_decode._get_free_vram_bytes(torch.device("cuda"), vae=vae_cuda1), 5 * 1024**3)
+
+        # 6b. Untracked resident non-dynamic patcher (not in current_loaded_models): deduction == 0
+        vae_untracked = _MockNonCausalVAE(bytes_per_token=10 * 1024**2)
+        vae_untracked.patcher = _SizedPatcher(
+            model_bytes=1 * 1024**3,
+            loaded_bytes=1 * 1024**3,
+            load_device=torch.device("cuda:0"),
+            dynamic=False,
+        )
+        with (
+            mock.patch.object(memory_management, "aimdo_enabled", False, create=True),
+            mock.patch.object(continuous_decode.comfy.model_management, "cpu_mode", return_value=False, create=True),
+            mock.patch.object(continuous_decode.comfy.model_management, "mps_mode", return_value=False, create=True),
+            mock.patch.object(continuous_decode.comfy.model_management, "get_total_memory", return_value=16 * 1024**3, create=True),
+            mock.patch.object(continuous_decode.comfy.model_management, "get_free_memory", return_value=1 * 1024**3, create=True),
+            mock.patch.object(
+                continuous_decode.comfy.model_management,
+                "current_loaded_models",
+                [_LoadedModelEntry(unet_cuda0, 10 * 1024**3, torch.device("cuda:0"))],
+                create=True,
+            ),
+        ):
+            self.assertEqual(continuous_decode._vae_vram_deduction_bytes(vae_untracked, torch.device("cuda:0")), 0)
+            self.assertEqual(continuous_decode._get_free_vram_bytes(torch.device("cuda:0"), vae=vae_untracked), 11 * 1024**3)
 
         # 7. End-to-end with real vram_fit.effective_free_vram:
         #    raw 1 GiB + UNet 10 GiB + VAE 1 GiB (resident non-dynamic) -> 11 GiB net headroom

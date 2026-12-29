@@ -410,31 +410,6 @@ def _coerce_positive_bytes(value) -> int | None:
     return num if num is not None and num > 0 else None
 
 
-def _normalize_device_key(dev) -> tuple[str, int | None] | None:
-    if isinstance(dev, str):
-        try:
-            dev = torch.device(dev)
-        except Exception:
-            return None
-    dev_type = getattr(dev, "type", None)
-    if not isinstance(dev_type, str):
-        return None
-    dev_index = getattr(dev, "index", None)
-    if dev_type == "cuda" and dev_index is None:
-        dev_index = 0
-    return (dev_type, dev_index)
-
-
-def _devices_match(dev_a, dev_b) -> bool:
-    if dev_a is None or dev_b is None:
-        return True
-    key_a = _normalize_device_key(dev_a)
-    key_b = _normalize_device_key(dev_b)
-    if key_a is not None and key_b is not None:
-        return key_a == key_b
-    return dev_a == dev_b
-
-
 def _vae_vram_deduction_bytes(vae, device) -> int:
     """Return `(vae_in_reclaimable + vae_still_to_load)` bytes to deduct from `effective_free_vram`.
 
@@ -448,6 +423,14 @@ def _vae_vram_deduction_bytes(vae, device) -> int:
     patcher = getattr(vae, "patcher", None)
     if patcher is None:
         return 0
+
+    if device is None:
+        try:
+            device = vram_fit._resolve_gpu_device(comfy.model_management, None)
+        except Exception:
+            device = None
+    else:
+        device = vram_fit.normalize_device(device)
 
     is_dynamic = False
     is_dyn_fn = getattr(patcher, "is_dynamic", None)
@@ -469,7 +452,7 @@ def _vae_vram_deduction_bytes(vae, device) -> int:
     clm_loaded = 0
     try:
         for lm in list(getattr(comfy.model_management, "current_loaded_models", None) or ()):
-            if not _devices_match(device, getattr(lm, "device", None)):
+            if not vram_fit.devices_match(device, getattr(lm, "device", None)):
                 continue
             if getattr(lm, "model", None) is not patcher:
                 continue
@@ -482,7 +465,7 @@ def _vae_vram_deduction_bytes(vae, device) -> int:
     loaded_on_device: int | None = None
     loaded_size_fn = getattr(patcher, "loaded_size", None)
     if callable(loaded_size_fn):
-        if _devices_match(device, getattr(patcher, "load_device", None)):
+        if vram_fit.devices_match(device, getattr(patcher, "load_device", None)):
             try:
                 loaded_on_device = _coerce_nonneg_bytes(loaded_size_fn())
             except Exception:
