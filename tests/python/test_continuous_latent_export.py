@@ -393,7 +393,7 @@ class ContinuousLatentExportTest(unittest.TestCase):
         self.assertGreaterEqual(len(vae.calls), 3)
 
     def test_export_continuous_latent_multi_scene_mp4_audio_modes_and_invariants(self):
-        from h3_continuity import continuous_decode
+        from h3_continuity import continuous_decode, export_seams
 
         with tempfile.TemporaryDirectory() as tmp:
             folder = os.path.join(tmp, "demo")
@@ -445,15 +445,30 @@ class ContinuousLatentExportTest(unittest.TestCase):
             audio_vae = _StubAudioVAE()
 
             # 1. Raw export with unsafe output_suffix sanitization
-            out_path, info = continuous_decode.export_continuous_latent(
-                folder, "demo", vae, audio_vae=audio_vae, audio_normalize="raw", output_suffix="../_my_cont"
-            )
+            with mock.patch.object(
+                export_seams,
+                "verify_and_save",
+                wraps=export_seams.verify_and_save,
+            ) as verify_spy:
+                out_path, info = continuous_decode.export_continuous_latent(
+                    folder, "demo", vae, audio_vae=audio_vae, audio_normalize="raw", output_suffix="../_my_cont"
+                )
             self.assertTrue(os.path.isfile(out_path))
             self.assertEqual(os.path.dirname(os.path.abspath(out_path)), os.path.abspath(folder))
             self.assertIn("2 scenes", info)
             self.assertIn("crossfaded", info.lower())
             self.assertIn("post-processing", info.lower())
             self.assertIn("bridges", info.lower())
+            verify_spy.assert_called_once()
+            self.assertEqual(verify_spy.call_args.kwargs.get("export_kind"), "continuous_latent")
+            self.assertEqual(verify_spy.call_args.kwargs.get("out_fps"), timing.FPS)
+            checks_path = os.path.join(folder, "checks.json")
+            self.assertTrue(os.path.isfile(checks_path))
+            with open(checks_path, "r", encoding="utf-8") as cf:
+                checks_doc = json.load(cf)
+            export_meta = (checks_doc.get("exports") or {}).get("continuous_latent") or {}
+            self.assertEqual(export_meta.get("export_kind"), "continuous_latent")
+            self.assertEqual(export_meta.get("seam_count"), 2)
 
             with av.open(out_path) as c:
                 v_frames = sum(1 for _ in c.decode(video=0))
