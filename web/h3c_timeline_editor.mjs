@@ -30,6 +30,7 @@ import { exportedVideo, joinRegion, videoClock, videoSeconds } from './h3c_parti
 import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=f16d4c0effdc';
 import { drawsSame, replaceChanged, setAccessibleLabel, setText, showImages, syncChildren } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { bindSelectableGroup } from './h3c_a11y.mjs?v=86429c164546';
+import { focusSurface } from './h3c_focus.mjs?v=f52e67a0f441';
 import { attachAccessibleSlider, formatFrameTime, formatTimecode, preserveHandleFocus, syncAccessibleSlider } from './h3c_accessible_handle.mjs?v=0c0a3f43526f';
 import { formatCastChanges } from './h3c_story_client.mjs?v=55d9da64a690';
 import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=c7068307791d';
@@ -52,7 +53,7 @@ import {
   extractClipAttributes,
   openPasteAttributesDialog,
   selectedBoxIndices,
-} from './h3c_bulk_inspector.mjs?v=8c95c6b88ae7';
+} from './h3c_bulk_inspector.mjs?v=be2009165aa9';
 
 export { MAX_TAKES, H3_MODE_LABELS, describeH3Mode };
 
@@ -7232,6 +7233,11 @@ export class TimelineEditor {
     this.panelEl.hidden = !box;
     this.frameImages.renderRecovery();
     const isBulk = Boolean(box) && this.selectedIds.size > 1;
+    const bulkRoot = this.bulkInspector?.root ?? null;
+    const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+    const restoreFocusFromBulk = Boolean(
+      !isBulk && box && bulkRoot && !bulkRoot.hidden && activeEl && bulkRoot.contains?.(activeEl),
+    );
     if (this.bulkInspector) this.bulkInspector.root.hidden = !isBulk;
     if (this._panelHeadEl) this._panelHeadEl.hidden = isBulk;
     if (this.panelTabsEl) this.panelTabsEl.hidden = isBulk;
@@ -7246,6 +7252,9 @@ export class TimelineEditor {
       return;
     }
     this.setTab(this.activeTab);
+    if (restoreFocusFromBulk) {
+      focusSurface(this.panelEl, {preferred: this.tabButtons?.[this.activeTab] ?? null});
+    }
     if (this.sharedEl.value !== this.state.prompt) this.sharedEl.value = this.state.prompt;
     this.sharedMarks.render();
     this.renderVideoPicker();

@@ -706,7 +706,7 @@ export class BulkInspector {
     this.framesInput.type = 'number';
     this.framesInput.min = '1';
     this.framesInput.step = '1';
-    this.framesInput.setAttribute('aria-label', 'Bulk frame length');
+    this.framesInput.setAttribute('aria-label', 'Frames (bulk)');
     this.framesInput.addEventListener('change', () => {
       if (this._isBlocked()) return;
       if (this.framesInput.value.trim() === '') return;
@@ -965,7 +965,9 @@ export class BulkInspector {
         scInput: el('input', 'h3ct-lora-strength'),
         removeBtn: null,
       };
+      const rowNum = this._loraRowPool.length + 1;
       item.toggle.type = 'checkbox';
+      item.toggle.setAttribute('aria-label', `Enable shared LoRA ${rowNum}`);
       item.toggle.addEventListener('change', () => {
         if (this._isBlocked() || !item.list) return;
         const next = structuredClone(item.list);
@@ -973,6 +975,7 @@ export class BulkInspector {
         next[item.index].enabled = item.toggle.checked;
         this._applyLoras(next);
       });
+      item.select.setAttribute('aria-label', `Shared LoRA ${rowNum} model`);
       item.select.addEventListener('change', () => {
         if (this._isBlocked() || !item.list) return;
         const next = structuredClone(item.list);
@@ -1131,8 +1134,13 @@ export class BulkInspector {
       for (let i = 0; i < common.length; i += 1) {
         const entry = common[i];
         const item = this._acquireLoraRow(i);
+        const rowNum = i + 1;
+        const toggleLabel = `Enable shared LoRA ${rowNum}`;
+        const selectLabel = `Shared LoRA ${rowNum} model`;
         item.list = common;
         item.index = i;
+        if (item.toggle.getAttribute('aria-label') !== toggleLabel) item.toggle.setAttribute('aria-label', toggleLabel);
+        if (item.select.getAttribute('aria-label') !== selectLabel) item.select.setAttribute('aria-label', selectLabel);
         item.toggle.checked = entry.enabled !== false;
         item.toggle.disabled = blocked || noLoraEligible;
         item.select.disabled = blocked || noLoraEligible;
