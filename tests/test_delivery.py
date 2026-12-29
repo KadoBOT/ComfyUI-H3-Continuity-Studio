@@ -1756,18 +1756,30 @@ class NonTrackVideoDeliveryTest(unittest.TestCase):
         if "comfy_execution.graph_utils" in stubs:
             stubs["comfy_execution.graph_utils"].ExecutionBlocker = type("ExecutionBlocker", (), {})
 
+        pkg = types.ModuleType("h3_continuity")
+        pkg.__path__ = [str(REPO_ROOT / "h3_continuity")]
+        stubs["h3_continuity"] = pkg
+
         sub_names = (
             "atomic_io", "audio_tracks", "box_checks", "bridges", "conditioning", "cut_transitions",
             "dialogue", "disk_cache", "frame_extraction", "imported_videos", "interrupt", "latents",
-            "media", "nodes", "partial_video", "patches", "reference_replacements", "refmods",
+            "layers", "media", "nodes", "partial_video", "patches", "reference_replacements", "refmods",
             "regeneration", "replacement", "replacement_candidates", "run_record", "shot_preview",
-            "stacks", "stills", "store", "studio_pictures", "track_output", "validation",
-            "visual_memory", "voice_clips",
+            "stacks", "stills", "store", "studio_pictures", "timeline", "timing", "track_output",
+            "tracks", "validation", "visual_memory", "voice_clips",
         )
         for sub in sub_names:
             fq = f"h3_continuity.{sub}"
-            stubs[fq] = types.ModuleType(fq)
+            sub_mod = types.ModuleType(fq)
+            stubs[fq] = sub_mod
+            setattr(pkg, sub, sub_mod)
 
+        stubs["h3_continuity.delivery"] = delivery
+        pkg.delivery = delivery
+
+        stubs["h3_continuity.timeline"].IMAGE_SLOTS = list(timeline.IMAGE_SLOTS)
+        stubs["h3_continuity.timeline"].MAX_REF_AUDIOS = timeline.MAX_REF_AUDIOS
+        stubs["h3_continuity.timing"].FPS = timing.FPS
         stubs["h3_continuity.interrupt"].check_interrupted = lambda: None
         stubs["h3_continuity.nodes"].SequenceType = "H3C_SEQUENCE"
         stubs["h3_continuity.nodes"].SegmentType = "H3C_SEGMENT"
@@ -1780,17 +1792,21 @@ class NonTrackVideoDeliveryTest(unittest.TestCase):
         sn_stub = types.ModuleType("h3_continuity.story_node")
         sn_stub.StoryType = "H3C_STORY"
         stubs["h3_continuity.story_node"] = sn_stub
+        pkg.story_node = sn_stub
 
         stn_stub = types.ModuleType("h3_continuity.still_nodes")
         stn_stub.StillRecipeType = "H3C_STILL_RECIPE"
         stubs["h3_continuity.still_nodes"] = stn_stub
+        pkg.still_nodes = stn_stub
 
         tpkg = types.ModuleType("h3_continuity.timeline_api")
         tpkg.__path__ = [str(REPO_ROOT / "h3_continuity/timeline_api")]
         stubs["h3_continuity.timeline_api"] = tpkg
+        pkg.timeline_api = tpkg
         service_stub = types.ModuleType("h3_continuity.timeline_api.service")
         service_stub.authorize_sequence = lambda *a, **kw: None
         stubs["h3_continuity.timeline_api.service"] = service_stub
+        tpkg.service = service_stub
 
         fq_name = "h3_continuity._test_real_timeline_node_delivery"
         with mock.patch.dict(sys.modules, stubs, clear=False):
