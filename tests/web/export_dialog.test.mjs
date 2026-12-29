@@ -585,7 +585,7 @@ test('Studio Export menu includes Export FCPXML / EDL item, supports arrow navig
   assert.equal(real.exportInterchangeButton.disabled, false);
   assert.equal(real.exportInterchangeButton.textContent, 'Export FCPXML / EDL…');
 
-  // ArrowDown / ArrowUp cycles through all 4 visible menu items including exportInterchangeButton
+  // ArrowDown / ArrowUp cycles through all 5 visible menu items including exportInterchangeButton and exportSubtitlesButton
   real.openExportMenu();
   assert.equal(document.activeElement, real.exportMasterButton);
   const key = (k) => real.exportMenu.dispatchEvent({type: 'keydown', key: k, preventDefault() {}, stopPropagation() {}});
@@ -596,7 +596,11 @@ test('Studio Export menu includes Export FCPXML / EDL item, supports arrow navig
   key('ArrowDown');
   assert.equal(document.activeElement, real.exportInterchangeButton);
   key('ArrowDown');
+  assert.equal(document.activeElement, real.exportSubtitlesButton);
+  key('ArrowDown');
   assert.equal(document.activeElement, real.exportMasterButton);
+  key('ArrowUp');
+  assert.equal(document.activeElement, real.exportSubtitlesButton);
   key('ArrowUp');
   assert.equal(document.activeElement, real.exportInterchangeButton);
 
@@ -667,7 +671,7 @@ test('Studio Export dialog enables Marked In/Out range from editor rangeIn/range
   studio.closeExportDialog();
 });
 
-test('Studio Export dialog renders 3 WAI-ARIA tabs with keyboard switching, pinned footer, scope notes, and single contextual primary button', () => {
+test('Studio Export dialog renders 4 WAI-ARIA tabs with keyboard switching, pinned footer, scope notes, and single contextual primary button', () => {
   const {studio} = makeExportStudio({ok: true});
   const dialog = studio.openExportDialog();
 
@@ -685,24 +689,26 @@ test('Studio Export dialog renders 3 WAI-ARIA tabs with keyboard switching, pinn
   assert.equal(foot.parentNode, dialog);
   assert.equal(findAll(body, n => n === foot).length, 0);
 
-  // 3 WAI-ARIA tabs and panels
+  // 4 WAI-ARIA tabs and panels
   const tablist = findAll(dialog, n => n.getAttribute?.('role') === 'tablist')[0];
   assert.ok(tablist);
   const tabs = findAll(tablist, n => n.getAttribute?.('role') === 'tab');
-  assert.deepEqual(tabs.map(t => t.textContent), ['Video Delivery', 'Audio Stems', 'NLE Interchange']);
+  assert.deepEqual(tabs.map(t => t.textContent), ['Video Delivery', 'Audio Stems', 'NLE Interchange', 'Subtitles']);
   const panels = findAll(dialog, n => n.getAttribute?.('role') === 'tabpanel');
-  assert.equal(panels.length, 3);
-  for (let i = 0; i < 3; i++) {
+  assert.equal(panels.length, 4);
+  for (let i = 0; i < 4; i++) {
     assert.equal(tabs[i].getAttribute('aria-controls'), panels[i].id);
     assert.equal(panels[i].getAttribute('aria-labelledby'), tabs[i].id);
   }
 
-  // Export scope lives only in Video Delivery; Audio Stems and NLE Interchange show full-timeline scope notes
+  // Export scope lives only in Video Delivery; other tabs show scope notes
   assert.equal(findAll(panels[0], n => n.getAttribute?.('data-export-field') === 'export_scope').length, 1);
   assert.equal(findAll(panels[1], n => n.getAttribute?.('data-export-field') === 'export_scope').length, 0);
   assert.equal(findAll(panels[2], n => n.getAttribute?.('data-export-field') === 'export_scope').length, 0);
+  assert.equal(findAll(panels[3], n => n.getAttribute?.('data-export-field') === 'export_scope').length, 0);
   assert.match(findAll(panels[1], n => n.classList?.contains('h3cx-export-scope-note'))[0].textContent, /full timeline/i);
   assert.match(findAll(panels[2], n => n.classList?.contains('h3cx-export-scope-note'))[0].textContent, /full timeline/i);
+  assert.match(findAll(panels[3], n => n.classList?.contains('h3cx-export-scope-note'))[0].textContent, /Video Delivery export scope/i);
 
   // Contextual primary button visibility per tab
   const visibleFooterButtons = () => findAll(foot, n => n.tagName === 'BUTTON' && !n.hidden).map(b => b.textContent);
@@ -710,14 +716,16 @@ test('Studio Export dialog renders 3 WAI-ARIA tabs with keyboard switching, pinn
   assert.equal(panels[0].hidden, false);
   assert.equal(panels[1].hidden, true);
   assert.equal(panels[2].hidden, true);
+  assert.equal(panels[3].hidden, true);
   assert.deepEqual(visibleFooterButtons(), ['Close', 'Export video']);
 
-  // ArrowRight switches from Video Delivery -> Audio Stems -> NLE Interchange
+  // ArrowRight switches from Video Delivery -> Audio Stems -> NLE Interchange -> Subtitles
   tabs[0].dispatchEvent({type: 'keydown', key: 'ArrowRight', preventDefault() {}, stopPropagation() {}});
   assert.equal(tabs[1].getAttribute('aria-selected'), 'true');
   assert.equal(panels[0].hidden, true);
   assert.equal(panels[1].hidden, false);
   assert.equal(panels[2].hidden, true);
+  assert.equal(panels[3].hidden, true);
   assert.deepEqual(visibleFooterButtons(), ['Close', 'Export stems only']);
 
   tabs[1].dispatchEvent({type: 'keydown', key: 'ArrowRight', preventDefault() {}, stopPropagation() {}});
@@ -725,12 +733,21 @@ test('Studio Export dialog renders 3 WAI-ARIA tabs with keyboard switching, pinn
   assert.equal(panels[0].hidden, true);
   assert.equal(panels[1].hidden, true);
   assert.equal(panels[2].hidden, false);
+  assert.equal(panels[3].hidden, true);
   assert.deepEqual(visibleFooterButtons(), ['Close', 'Export FCPXML / EDL']);
 
-  // ArrowLeft switches back to Audio Stems
-  tabs[2].dispatchEvent({type: 'keydown', key: 'ArrowLeft', preventDefault() {}, stopPropagation() {}});
-  assert.equal(tabs[1].getAttribute('aria-selected'), 'true');
-  assert.deepEqual(visibleFooterButtons(), ['Close', 'Export stems only']);
+  tabs[2].dispatchEvent({type: 'keydown', key: 'ArrowRight', preventDefault() {}, stopPropagation() {}});
+  assert.equal(tabs[3].getAttribute('aria-selected'), 'true');
+  assert.equal(panels[0].hidden, true);
+  assert.equal(panels[1].hidden, true);
+  assert.equal(panels[2].hidden, true);
+  assert.equal(panels[3].hidden, false);
+  assert.deepEqual(visibleFooterButtons(), ['Close', 'Export SRT / VTT']);
+
+  // ArrowLeft switches back to NLE Interchange
+  tabs[3].dispatchEvent({type: 'keydown', key: 'ArrowLeft', preventDefault() {}, stopPropagation() {}});
+  assert.equal(tabs[2].getAttribute('aria-selected'), 'true');
+  assert.deepEqual(visibleFooterButtons(), ['Close', 'Export FCPXML / EDL']);
 
   studio.closeExportDialog();
 });
@@ -1094,5 +1111,135 @@ test('Studio Export dialog opening NLE Interchange keeps Interchange footer clea
   assert.equal(progressEl.getAttribute('aria-label'), 'Exporting lossless audio stems');
   await new Promise(r => setTimeout(r, 0));
 
+  studio.closeExportDialog();
+});
+
+test('Studio Export dialog warns and disables Export SRT / VTT when no cues exist, and exports subtitles with range and burn-in when cues exist', async () => {
+  // 1. No cues => disabled Export SRT / VTT and warning note
+  const emptyCase = makeExportStudio({ok: true, subtitle_cues: {dialogue: 0, timed_text: 0, total: 0}});
+  const emptyDialog = emptyCase.studio.openExportDialog({focusSection: 'subtitles'});
+  const emptySubBtn = findAll(emptyDialog, n => n.tagName === 'BUTTON' && n.textContent === 'Export SRT / VTT')[0];
+  const emptyNote = findAll(emptyDialog, n => n.getAttribute?.('data-export-subtitle-note') !== null)[0];
+  assert.ok(emptySubBtn);
+  assert.equal(emptySubBtn.disabled, true);
+  assert.match(emptyNote.textContent, /No dialogue or timed text cues/i);
+  emptyCase.studio.closeExportDialog();
+
+  // 2. Cues present => standalone VTT export with In/Out range and speaker labels
+  const subtitleCalls = [];
+  const {studio, editor, calls} = makeExportStudio({
+    ok: true,
+    subtitle_cues: {dialogue: 2, timed_text: 1, total: 3},
+    delivery_capabilities: {
+      subtitle_formats: [
+        {id: 'srt', label: 'SubRip (.srt)', extension: '.srt', available: true},
+        {id: 'vtt', label: 'WebVTT (.vtt)', extension: '.vtt', available: true},
+      ],
+    },
+  });
+  editor.state = {version: 1, boxes: [{id: 'a', frames: 48}, {id: 'b', frames: 48}]};
+  editor.rangeIn = 24;
+  editor.rangeOut = 72;
+  studio.host.exportSubtitles = async (opts) => {
+    subtitleCalls.push(opts);
+    return {
+      ok: true,
+      format: opts.format,
+      cues: 2,
+      filename: `demo.${opts.format}`,
+      view: {filename: `demo.${opts.format}`, subfolder: 'h3_sequences/demo', type: 'output'},
+    };
+  };
+  const dialog = studio.openExportDialog({focusSection: 'subtitles'});
+  const byField = name => findAll(dialog, n => n.getAttribute?.('data-export-field') === name)[0];
+  const fmtSel = byField('subtitle_format');
+  const srcSel = byField('subtitle_source');
+  const spkCb = byField('subtitle_include_speakers');
+  const sidecarCb = byField('export_subtitles');
+  const burnInCb = byField('burn_in_captions');
+  const scopeSel = byField('export_scope');
+  const exportSubBtn = findAll(dialog, n => n.tagName === 'BUTTON' && n.textContent === 'Export SRT / VTT')[0];
+  const exportVideoBtn = findAll(dialog, n => n.tagName === 'BUTTON' && n.textContent === 'Export video')[0];
+
+  assert.equal(exportSubBtn.disabled, false);
+  fmtSel.value = 'vtt';
+  srcSel.value = 'dialogue';
+  srcSel.dispatchEvent({type: 'change'});
+  spkCb.checked = true;
+  scopeSel.value = 'range';
+
+  exportSubBtn.dispatchEvent({type: 'click', preventDefault() {}, stopPropagation() {}});
+  await new Promise(r => setTimeout(r, 0));
+  assert.equal(subtitleCalls.length, 1);
+  assert.deepEqual(subtitleCalls[0], {
+    format: 'vtt',
+    source: 'dialogue',
+    include_speakers: true,
+    in_frame: 24,
+    out_frame: 72,
+  });
+  const links = findAll(dialog, n => n.tagName === 'A');
+  assert.ok(links.some(a => /demo\.vtt/.test(a.textContent)));
+
+  // 3. Paired sidecar + burn-in on Export video forwards subtitle options and renders paired sidecar download link
+  sidecarCb.checked = true;
+  burnInCb.checked = true;
+  studio.host.buildVideo = async (quality, options) => {
+    calls.buildVideo.push({quality, options});
+    return {
+      ok: true,
+      delivery_video: {
+        building: false,
+        file: {filename: 'demo_captioned.mp4', subfolder: 'h3_sequences/demo', type: 'output'},
+        subtitles: [
+          {
+            format: 'vtt',
+            file: 'demo_captioned.vtt',
+            view: {filename: 'demo_captioned.vtt', subfolder: 'h3_sequences/demo', type: 'output'},
+          },
+        ],
+      },
+    };
+  };
+  exportVideoBtn.dispatchEvent({type: 'click', preventDefault() {}, stopPropagation() {}});
+  await new Promise(r => setTimeout(r, 0));
+  assert.equal(calls.buildVideo.length, 1);
+  assert.equal(calls.buildVideo[0].options.export_subtitles, true);
+  assert.equal(calls.buildVideo[0].options.subtitle_format, 'vtt');
+  assert.equal(calls.buildVideo[0].options.burn_in_captions, true);
+  assert.equal(calls.buildVideo[0].options.subtitle_source, 'dialogue');
+  assert.equal(calls.buildVideo[0].options.subtitle_include_speakers, true);
+  const videoLinks = findAll(dialog, n => n.tagName === 'A');
+  assert.ok(videoLinks.some(a => /demo_captioned\.mp4/.test(a.textContent)));
+  assert.ok(videoLinks.some(a => /demo_captioned\.vtt/.test(a.textContent)));
+  studio.closeExportDialog();
+});
+
+test('Studio Export dialog disables caption burn-in when Pillow is unavailable and falls back to editor.state cue counts', () => {
+  const {studio, editor} = makeExportStudio({
+    ok: true,
+    delivery_capabilities: {
+      caption_burn_in: false,
+      subtitle_formats: [
+        {id: 'srt', label: 'SubRip (.srt)', extension: '.srt', available: true},
+        {id: 'vtt', label: 'WebVTT (.vtt)', extension: '.vtt', available: true},
+      ],
+    },
+  });
+  editor.state = {
+    dialogue: {cues: [{id: 'd1', text: 'Hi'}]},
+    timed_text: {enabled: true, cues: [{id: 't1', text: 'Title'}]},
+  };
+  const dialog = studio.openExportDialog({focusSection: 'subtitles'});
+  const byField = name => findAll(dialog, n => n.getAttribute?.('data-export-field') === name)[0];
+  const burnInCb = byField('burn_in_captions');
+  const exportSubBtn = findAll(dialog, n => n.tagName === 'BUTTON' && n.textContent === 'Export SRT / VTT')[0];
+  const note = findAll(dialog, n => n.getAttribute?.('data-export-subtitle-note') !== null)[0];
+
+  assert.equal(burnInCb.disabled, true);
+  assert.equal(burnInCb.checked, false);
+  assert.match(burnInCb.title, /Pillow/i);
+  assert.equal(exportSubBtn.disabled, false);
+  assert.match(note.textContent, /2 subtitle cues ready/i);
   studio.closeExportDialog();
 });
