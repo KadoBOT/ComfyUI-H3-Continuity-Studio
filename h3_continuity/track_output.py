@@ -19,12 +19,15 @@ _JOBS = {}
 _TRACK_STEM_RE = re.compile(r'_tracks_[0-9a-f]{8}_stem_')
 
 
-def _trim_offset(parsed, entries, box_id):
+def _trim_offset(parsed, entries, box_id, box_idx_by_id=None):
     """Base-clip trim_in offset for unstacked entries; 0 for stacks that already sliced `[trim_in : trim_out]`."""
     entry = (entries or {}).get(box_id)
     if entry is not None and 'stack' in entry:
         return 0
     ti_list = getattr(parsed, 'trim_in', None) or []
+    if box_idx_by_id is not None:
+        idx = box_idx_by_id.get(box_id)
+        return int(ti_list[idx] or 0) if idx is not None and idx < len(ti_list) else 0
     for idx, b in enumerate(parsed.boxes):
         if b.id == box_id:
             return int(ti_list[idx] or 0) if idx < len(ti_list) else 0
@@ -37,6 +40,7 @@ def edit_list(parsed, manifest, available=None, *, loop_trim=False, active_bridg
     placement_by_id = {p['id']: p for p in placements}
     box_idx_by_id = {b.id: i for i, b in enumerate(parsed.boxes)}
     entries = _entries(manifest) if isinstance(manifest, dict) and 'segments' in manifest else {}
+    trim_offset_by_id = {b.id: _trim_offset(parsed, entries, b.id, box_idx_by_id) for b in parsed.boxes}
     priority = {t['id']: i for i, t in enumerate(parsed.tracks)}
     edit_bridges = []
     for br in parsed.bridges:
@@ -90,40 +94,157 @@ def edit_list(parsed, manifest, available=None, *, loop_trim=False, active_bridg
                 return
         result.append(row)
 
+    sorted_placements = [p for p in sorted(placements, key=lambda p: priority[p['track']]) if p['end'] > p['start']]
+    n_placements = len(sorted_placements)
+    by_start = sorted(range(n_placements), key=lambda i: sorted_placements[i]['start'])
+    by_end = sorted(range(n_placements), key=lambda i: sorted_placements[i]['end'])
+
+    switches_by_box = {}
+    boundary_set = set()
+    for p in sorted_placements:
+        boundary_set.add(p['start'])
+        boundary_set.add(p['end'])
+    for switch in parsed.overlap_switches:
+        sw_from = switch['from']
+        sw_to = switch['to']
+        switches_by_box.setdefault(sw_from, []).append(switch)
+        if sw_to != sw_from:
+            switches_by_box.setdefault(sw_to, []).append(switch)
+        sw_at = switch['at']
+        boundary_set.add(sw_at)
+        sw_fade = switch.get('fade') or 0
+        if sw_fade > 0:
+            fade_start = sw_at - sw_fade // 2
+            boundary_set.add(fade_start)
+            boundary_set.add(fade_start + sw_fade)
+
+    edit_bridges_by_box = {}
+    for eb in edit_bridges:
+        _, eb_before, eb_after, eb_start, eb_end, _ = eb
+        edit_bridges_by_box.setdefault(eb_before, []).append(eb)
+        if eb_after != eb_before:
+            edit_bridges_by_box.setdefault(eb_after, []).append(eb)
+        boundary_set.add(eb_start)
+        boundary_set.add(eb_end)
+
+    all_boundaries = sorted(boundary_set)
+    n_boundaries = len(all_boundaries)
+    active_ranks = set()
+    active_by_id = {}
+    s_ptr = 0
+    e_ptr = 0
+    b_ptr = 0
+    prev_span_end = None
+
     for span in tracks.output_spans(data):
         if span['bridgeId']:
             count = span['outputEnd']-span['outputStart']
             append(span['start'], span['start']+count, span['outputStart'],
                    [dict(id='bridge:'+span['bridgeId'], first=0, weight=1)], 'bridge:'+span['bridgeId'], span['bridgeId'])
             continue
-        for frame in range(span['start'], span['end']):
-            active = sorted((p for p in placements if p['start'] <= frame < p['end']), key=lambda p: priority[p['track']])
-            sources, sound, frame_bridge = [], None, None
-            if active:
-                top = active[-1]
-                sources = [dict(id=top['id'], first=_trim_offset(parsed, entries, top['id'])+frame-top['start'], weight=1)]
-                sound = top['id']
-                switched = False
-                for switch in parsed.overlap_switches:
-                    a = next((p for p in active if p['id'] == switch['from']), None)
-                    b = next((p for p in active if p['id'] == switch['to']), None)
-                    if not a or not b or top['id'] not in (a['id'], b['id']):
-                        continue
-                    weight = rules.layers.weight(switch, dict(at=switch['at']), frame)
-                    sources = [dict(id=a['id'], first=_trim_offset(parsed, entries, a['id'])+frame-a['start'], weight=1-weight),
-                               dict(id=b['id'], first=_trim_offset(parsed, entries, b['id'])+frame-b['start'], weight=weight)]
-                    sources = [s for s in sources if s['weight'] > 0]
-                    sound = switch['sound'] if switch['sound'] != 'screen' else (b['id'] if frame >= switch['at'] else a['id'])
-                    switched = True
+        span_start = span['start']
+        span_end = span['end']
+        if span_start >= span_end:
+            continue
+        if prev_span_end is not None and span_start < prev_span_end:
+            active_ranks.clear()
+            active_by_id.clear()
+            s_ptr = 0
+            e_ptr = 0
+            b_ptr = 0
+        prev_span_end = span_end
+        span_out_offset = span['outputStart'] - span_start
+
+        while b_ptr < n_boundaries and all_boundaries[b_ptr] <= span_start:
+            b_ptr += 1
+        points = [span_start]
+        while b_ptr < n_boundaries and all_boundaries[b_ptr] < span_end:
+            points.append(all_boundaries[b_ptr])
+            b_ptr += 1
+        points.append(span_end)
+
+        for idx_pt in range(len(points) - 1):
+            seg_start = points[idx_pt]
+            seg_end = points[idx_pt + 1]
+            while s_ptr < n_placements and sorted_placements[by_start[s_ptr]]['start'] <= seg_start:
+                rank = by_start[s_ptr]
+                p = sorted_placements[rank]
+                active_ranks.add(rank)
+                active_by_id[p['id']] = p
+                s_ptr += 1
+            while e_ptr < n_placements and sorted_placements[by_end[e_ptr]]['end'] <= seg_start:
+                rank = by_end[e_ptr]
+                p = sorted_placements[rank]
+                active_ranks.discard(rank)
+                active_by_id.pop(p['id'], None)
+                e_ptr += 1
+
+            if not active_ranks:
+                append(seg_start, seg_end, span_out_offset + seg_start, [], None, None)
+                continue
+
+            top = sorted_placements[max(active_ranks)]
+            top_id = top['id']
+
+            matched_switch = None
+            sw_a = None
+            sw_b = None
+            for switch in switches_by_box.get(top_id, ()):
+                a = active_by_id.get(switch['from'])
+                b = active_by_id.get(switch['to'])
+                if a is not None and b is not None:
+                    matched_switch = switch
+                    sw_a = a
+                    sw_b = b
                     break
-                if not switched and edit_bridges:
-                    for eb_track, eb_before, eb_after, eb_start, eb_end, eb_audio_mode in edit_bridges:
-                        if top['track'] == eb_track and top['id'] in (eb_before, eb_after) and eb_start <= frame < eb_end:
-                            sources = [dict(id='bridge:' + eb_after, first=frame - eb_start, weight=1)]
-                            sound = ('bridge:' + eb_after) if eb_audio_mode == 'regenerate' else top['id']
-                            frame_bridge = eb_after
-                            break
-            append(frame, frame+1, span['outputStart']+frame-span['start'], sources, sound, frame_bridge)
+
+            if matched_switch is not None:
+                sw_at = matched_switch['at']
+                sw_fade = matched_switch.get('fade') or 0
+                sw_sound = matched_switch['sound']
+                sw_meta = dict(at=sw_at)
+                a_id = sw_a['id']
+                b_id = sw_b['id']
+                a_base = trim_offset_by_id.get(a_id, 0) - sw_a['start']
+                b_base = trim_offset_by_id.get(b_id, 0) - sw_b['start']
+                if sw_fade > 0:
+                    fade_start = sw_at - sw_fade // 2
+                    fade_end = fade_start + sw_fade
+                    if fade_start <= seg_start < fade_end:
+                        for frame in range(seg_start, seg_end):
+                            weight = rules.layers.weight(matched_switch, sw_meta, frame)
+                            sources = [
+                                dict(id=a_id, first=a_base + frame, weight=1 - weight),
+                                dict(id=b_id, first=b_base + frame, weight=weight),
+                            ]
+                            sources = [s for s in sources if s['weight'] > 0]
+                            sound = sw_sound if sw_sound != 'screen' else (b_id if frame >= sw_at else a_id)
+                            append(frame, frame + 1, span_out_offset + frame, sources, sound, None)
+                        continue
+                weight = rules.layers.weight(matched_switch, sw_meta, seg_start)
+                sources = [
+                    dict(id=a_id, first=a_base + seg_start, weight=1 - weight),
+                    dict(id=b_id, first=b_base + seg_start, weight=weight),
+                ]
+                sources = [s for s in sources if s['weight'] > 0]
+                sound = sw_sound if sw_sound != 'screen' else (b_id if seg_start >= sw_at else a_id)
+                append(seg_start, seg_end, span_out_offset + seg_start, sources, sound, None)
+                continue
+
+            matched_eb = None
+            for eb in edit_bridges_by_box.get(top_id, ()):
+                if top['track'] == eb[0] and eb[3] <= seg_start < eb[4]:
+                    matched_eb = eb
+                    break
+            if matched_eb is not None:
+                _, _, eb_after, eb_start, _, eb_audio_mode = matched_eb
+                sources = [dict(id='bridge:' + eb_after, first=seg_start - eb_start, weight=1)]
+                sound = ('bridge:' + eb_after) if eb_audio_mode == 'regenerate' else top_id
+                append(seg_start, seg_end, span_out_offset + seg_start, sources, sound, eb_after)
+                continue
+
+            sources = [dict(id=top_id, first=trim_offset_by_id.get(top_id, 0) + seg_start - top['start'], weight=1)]
+            append(seg_start, seg_end, span_out_offset + seg_start, sources, top_id, None)
     has_range = in_frame is not None and out_frame is not None
     if has_range:
         total_frames = result[-1]['outputEnd'] if result else 0
@@ -166,24 +287,78 @@ def _entries(manifest):
     return found
 
 
+def _stamp_entry_files(folder, entry_dir, entry, stamps, *, include_overlap):
+    video = entry.get('video') or {}
+    files = [video.get('file')]
+    if include_overlap:
+        overlap_file = (video.get('overlap') or {}).get('file')
+        if overlap_file:
+            files.append(overlap_file)
+    has_latents_fn = getattr(store, 'has_segment_latents', None)
+    if entry.get('audio_sample_rate') or (has_latents_fn is not None and has_latents_fn(entry_dir, entry)):
+        stem = entry.get('stem')
+        if stem:
+            files.append(stem + '.safetensors')
+    for file in files:
+        if not file:
+            continue
+        full_path = os.path.join(entry_dir, file)
+        label = file if entry_dir == folder else os.path.relpath(full_path, folder)
+        try:
+            stat = os.stat(full_path)
+            stamps.append([label, stat.st_size, stat.st_mtime_ns])
+        except OSError:
+            stamps.append([label, None])
+
+
 def fingerprint(folder, parsed, manifest, mode, crf=16, quality='master', *, active_bridges=None, delivery=None):
     stamps = []
     include_overlap = (quality != 'draft')
-    for entry in [*manifest['segments'], *manifest.get('layers', []), *manifest.get('patches', []), *manifest.get('bridges', [])]:
-        video = entry.get('video') or {}
-        files = [video.get('file')]
-        if include_overlap:
-            overlap_file = (video.get('overlap') or {}).get('file')
-            if overlap_file:
-                files.append(overlap_file)
-        if entry.get('audio_sample_rate'): files.append(entry['stem']+'.safetensors')
-        for file in files:
-            if not file: continue
-            try:
-                stat = os.stat(os.path.join(folder, file))
-                stamps.append([file, stat.st_size, stat.st_mtime_ns])
-            except OSError:
-                stamps.append([file, None])
+    entries = [*manifest['segments'], *manifest.get('layers', []), *manifest.get('patches', []), *manifest.get('bridges', [])]
+    seen_entries = set()
+    for entry in entries:
+        if isinstance(entry, dict):
+            seen_entries.add((os.path.normpath(folder), entry.get('stem'), entry.get('created')))
+        _stamp_entry_files(folder, folder, entry, stamps, include_overlap=include_overlap)
+
+    take_index = None
+    for i, box in enumerate(parsed.boxes):
+        if not ((parsed.layers and parsed.layers.get(box.id)) or stacks.has_clip_edits(parsed, i)):
+            continue
+        if take_index is None:
+            take_index = stacks.TakeIndex(folder)
+        base_pair = stacks._resolve_base_entry(folder, parsed, manifest, i, take_index=take_index)
+        audio_pair = stacks._resolve_audio_base_entry(
+            folder, parsed, manifest, i, base_pair=base_pair, take_index=take_index
+        )
+        for pair in (base_pair, audio_pair):
+            if pair is None:
+                continue
+            p_dir, p_entry = pair
+            if not isinstance(p_entry, dict):
+                continue
+            ekey = (os.path.normpath(p_dir), p_entry.get('stem'), p_entry.get('created'))
+            if ekey not in seen_entries:
+                seen_entries.add(ekey)
+                _stamp_entry_files(folder, p_dir, p_entry, stamps, include_overlap=include_overlap)
+        base_entry = base_pair[1] if base_pair is not None else None
+        if base_entry is not None:
+            for patch, p_dir, p_entry in stacks._active_patches(
+                folder, parsed, manifest, i, base_entry, take_index=take_index
+            ):
+                if isinstance(p_entry, dict):
+                    resolved_dir = p_dir or folder
+                    ekey = (os.path.normpath(resolved_dir), p_entry.get('stem'), p_entry.get('created'))
+                    if ekey not in seen_entries:
+                        seen_entries.add(ekey)
+                        _stamp_entry_files(folder, resolved_dir, p_entry, stamps, include_overlap=include_overlap)
+                if patch.get('spatial_mask') is not None:
+                    stamps.append([
+                        'spatial_mask',
+                        box.id,
+                        patch.get('id'),
+                        stacks._spatial_mask_stamp(patch.get('spatial_mask')),
+                    ])
     source=manifest.get('source') or {}
     for file in [source.get('file'),source.get('audio')]:
         if not file: continue
@@ -195,7 +370,9 @@ def fingerprint(folder, parsed, manifest, mode, crf=16, quality='master', *, act
                    stamps=stamps, soundtrack=audio_tracks.soundtrack_sources(soundtrack), mode=mode, crf=crf)
     if any(stacks.has_clip_edits(parsed, i) for i in range(len(parsed.boxes))):
         payload['clip_edits'] = dict(trim_in=parsed.trim_in, trim_out=parsed.trim_out,
-                                     source_take=parsed.source_take, freeze=parsed.freeze, patches=parsed.patches)
+                                     source_take=parsed.source_take,
+                                     audio_source_take=getattr(parsed, 'audio_source_take', ()),
+                                     freeze=parsed.freeze, patches=parsed.patches)
     if quality != 'master':
         payload['quality'] = quality
     if soundtrack and parsed.bridges:

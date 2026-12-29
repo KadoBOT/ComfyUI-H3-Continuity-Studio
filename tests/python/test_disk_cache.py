@@ -667,12 +667,14 @@ class ClipLoraRouterTest(unittest.TestCase):
 
 class ContinuitySchemaDriftTest(unittest.TestCase):
     def test_every_continuity_node_schema_input_is_classified_by_shared_resolver(self):
-        from h3_continuity import continuity_resolution, protection
+        from h3_continuity import continuity_resolution, protection, windows
 
         node_classes = {
             "H3C_ContinuationModel": continuity.H3C_ContinuationModel,
             "H3C_ClipLoraRouter": continuity.H3C_ClipLoraRouter,
             "H3C_ContinuityProtection": protection.H3C_ContinuityProtection,
+            "H3C_ContextWindows": windows.H3C_ContextWindows,
+            "H3C_SigmasTail": continuity.H3C_SigmasTail,
         }
         for node_id, cls in node_classes.items():
             schema = cls.define_schema()
@@ -740,6 +742,282 @@ class ContinuationModelSchedulerTest(unittest.TestCase):
         self.assertNotIn("TestModelSampler", RAN)
         run(self._graph(continuing=True, base_tag="base-v2", cont_tag="cont-v2", manifest="d"))
         self.assertIn("TestModelSampler", RAN)
+
+
+class ContextWindowsSchedulerTest(unittest.TestCase):
+    def setUp(self):
+        SchedulerTest.setUp(self)
+        from h3_continuity import windows
+
+        def timeline_output(width, box, manifest, frames):
+            seg = types.SimpleNamespace(frames=frames)
+            return ([[torch.full((1, 3, 4), float(box)), {}]], latent_for(box), 7, seg)
+
+        class _FakeCoreWindows:
+            @classmethod
+            def execute(cls, model, length, overlap, fuse_method, freenoise, split_conds_to_windows=False):
+                return types.SimpleNamespace(
+                    args=(f"{model}:win({length},{overlap},{fuse_method},{freenoise},{split_conds_to_windows})",)
+                )
+
+        extras = {
+            "TestWinTimeline": stand_in(
+                "TestWinTimeline",
+                {"width": "INT", "box": "INT", "manifest": "STRING", "frames": "INT"},
+                ("CONDITIONING", "LATENT", "INT", "H3C_SEGMENT"),
+                timeline_output,
+            ),
+            "TestWinModelLoader": stand_in("TestWinModelLoader", {"tag": "STRING"}, ("MODEL",), lambda tag: (tag,)),
+            "TestWinInt": stand_in("TestWinInt", {"value": "INT"}, ("INT",), lambda value: (value,)),
+            "TestWinSampler": stand_in(
+                "TestWinSampler",
+                {"model": "MODEL", "positive": "CONDITIONING", "latent": "LATENT", "seed": "INT", "steps": "INT"},
+                ("LATENT",),
+                lambda model, positive, latent, seed, steps: sampled(positive, latent, seed, steps),
+            ),
+            "H3C_ContextWindows": windows.H3C_ContextWindows,
+        }
+        for patch in (
+            mock.patch.dict(nodes.NODE_CLASS_MAPPINGS, extras),
+            mock.patch.object(windows, "_core", return_value=_FakeCoreWindows),
+        ):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def _graph(
+        self,
+        *,
+        frames=124,
+        context_length=124,
+        context_overlap=39,
+        fuse_method="pyramid",
+        freenoise=True,
+        split_conds_to_windows=False,
+        min_frames=0,
+        manifest="a",
+        linked_length=None,
+    ):
+        graph = prompt(manifest=manifest)
+        graph["tl"]["class_type"] = "TestWinTimeline"
+        graph["tl"]["inputs"]["frames"] = frames
+        graph["model"] = {"class_type": "TestWinModelLoader", "inputs": {"tag": "base-v1"}}
+        win_inputs = {
+            "model": ["model", 0],
+            "context_length": context_length,
+            "context_overlap": context_overlap,
+            "fuse_method": fuse_method,
+            "freenoise": freenoise,
+            "split_conds_to_windows": split_conds_to_windows,
+            "segment": ["tl", 3],
+            "min_frames": min_frames,
+        }
+        if linked_length is not None:
+            graph["len_node"] = {"class_type": "TestWinInt", "inputs": {"value": linked_length}}
+            win_inputs["context_length"] = ["len_node", 0]
+        graph["win"] = {"class_type": "H3C_ContextWindows", "inputs": win_inputs}
+        graph["s1"]["class_type"] = "TestWinSampler"
+        graph["s1"]["inputs"]["model"] = ["win", 0]
+        return graph
+
+    def test_context_windows_with_segment_hits_cache_on_skipped_and_windowed_clips(self):
+        # Short clip (skipped): repeated run hits cache even when unused window settings change.
+        run(self._graph(frames=124, fuse_method="pyramid", freenoise=True, manifest="a"))
+        self.assertIn("TestWinSampler", RAN)
+        run(self._graph(frames=124, fuse_method="flat", freenoise=False, context_overlap=22, manifest="b"))
+        self.assertNotIn("TestWinSampler", RAN)
+
+        # Long clip (windowed): misses cache, then hits when min_frames stays below frames, misses on setting change.
+        run(self._graph(frames=209, fuse_method="pyramid", min_frames=0, manifest="c"))
+        self.assertIn("TestWinSampler", RAN)
+        run(self._graph(frames=209, fuse_method="pyramid", min_frames=100, manifest="d"))
+        self.assertNotIn("TestWinSampler", RAN)
+        run(self._graph(frames=209, fuse_method="flat", min_frames=100, manifest="e"))
+        self.assertIn("TestWinSampler", RAN)
+
+        # Standalone linked numeric input hits cache across runs (consistent between check_lazy_status and execute).
+        run(self._graph(frames=209, linked_length=124, manifest="f"))
+        self.assertIn("TestWinSampler", RAN)
+        run(self._graph(frames=209, linked_length=124, manifest="g"))
+        self.assertNotIn("TestWinSampler", RAN)
+
+
+class SigmasTailAndMultiWindowProtectionSchedulerTest(unittest.TestCase):
+    def setUp(self):
+        SchedulerTest.setUp(self)
+        from h3_continuity import protection, windows
+        from tests.python.test_protection_latent import carried
+        from tests.python.test_protection_sampling import patcher
+
+        def timeline_output(width, box, manifest, fresh, frames, cut_memory):
+            with torch.random.fork_rng():
+                torch.manual_seed(42)
+                latent, segment, _ = carried()
+            segment.frames = frames
+            if fresh or cut_memory:
+                segment.carried_video = None
+                segment.carried_audio = None
+                segment.ending_video = None
+                segment.ending_audio = None
+                segment.context_frames = 0
+            if cut_memory:
+                segment.protection_source = {"mode": "cut_memory"}
+            return ([[torch.full((1, 3, 4), float(box)), {}]], latent, 7, segment)
+
+        class _FakeCoreWindows:
+            @classmethod
+            def execute(cls, model, length, overlap, fuse_method, freenoise, split_conds_to_windows=False):
+                cloned = model.clone()
+                cloned.model_options = dict(getattr(model, "model_options", {}) or {})
+                cloned.model_options["context_handler"] = types.SimpleNamespace(
+                    context_length=length, context_overlap=overlap
+                )
+                return types.SimpleNamespace(args=(cloned,))
+
+        extras = {
+            "TestComboTimeline": stand_in(
+                "TestComboTimeline",
+                {
+                    "width": "INT",
+                    "box": "INT",
+                    "manifest": "STRING",
+                    "fresh": "BOOLEAN",
+                    "frames": "INT",
+                    "cut_memory": "BOOLEAN",
+                },
+                ("CONDITIONING", "LATENT", "INT", "H3C_SEGMENT"),
+                timeline_output,
+            ),
+            "TestComboModel": stand_in("TestComboModel", {}, ("MODEL",), lambda: (patcher(),)),
+            "TestComboSigmas": stand_in(
+                "TestComboSigmas",
+                {},
+                ("SIGMAS",),
+                lambda: (torch.tensor([1.0, 0.7, 0.4, 0.2, 0.0], dtype=torch.float32),),
+            ),
+            "TestComboSampler": stand_in(
+                "TestComboSampler",
+                {
+                    "model": "MODEL",
+                    "positive": "CONDITIONING",
+                    "latent": "LATENT",
+                    "sigmas": "SIGMAS",
+                    "seed": "INT",
+                    "steps": "INT",
+                },
+                ("LATENT",),
+                lambda model, positive, latent, sigmas, seed, steps: sampled(positive, latent, seed, steps),
+            ),
+            "H3C_ContextWindows": windows.H3C_ContextWindows,
+            "H3C_ContinuityProtection": protection.H3C_ContinuityProtection,
+            "H3C_SigmasTail": continuity.H3C_SigmasTail,
+        }
+        for patch in (
+            mock.patch.dict(nodes.NODE_CLASS_MAPPINGS, extras),
+            mock.patch.object(windows, "_core", return_value=_FakeCoreWindows),
+            mock.patch.object(
+                protection,
+                "load_anchors",
+                return_value=(
+                    torch.ones(1, 24, 1, 4, 4),
+                    None,
+                    {"method": protection.METHOD, "source_stamp": [1, 2], "capstone_suppressed": "guide"},
+                ),
+            ),
+        ):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def _graph(
+        self,
+        *,
+        fresh=False,
+        cut_memory=False,
+        frames=209,
+        manifest="a",
+        tail_steps=3,
+        tail_strength=0.0,
+        context_length=124,
+        context_overlap=39,
+        on_context_windows="auto",
+        prot_enabled=True,
+        prot_strength=0.7,
+    ):
+        graph = prompt(manifest=manifest)
+        graph["tl"]["class_type"] = "TestComboTimeline"
+        graph["tl"]["inputs"]["fresh"] = fresh
+        graph["tl"]["inputs"]["frames"] = frames
+        graph["tl"]["inputs"]["cut_memory"] = cut_memory
+        graph["model"] = {"class_type": "TestComboModel", "inputs": {}}
+        graph["sigmas"] = {"class_type": "TestComboSigmas", "inputs": {}}
+        graph["win"] = {
+            "class_type": "H3C_ContextWindows",
+            "inputs": {
+                "model": ["model", 0],
+                "context_length": context_length,
+                "context_overlap": context_overlap,
+                "fuse_method": "pyramid",
+                "freenoise": True,
+                "split_conds_to_windows": False,
+                "segment": ["tl", 3],
+                "min_frames": 0,
+            },
+        }
+        graph["protect"] = {
+            "class_type": "H3C_ContinuityProtection",
+            "inputs": {
+                "model": ["win", 0],
+                "latent": ["tl", 1],
+                "segment": ["tl", 3],
+                "enabled": prot_enabled,
+                "strength": prot_strength,
+                "on_context_windows": on_context_windows,
+            },
+        }
+        graph["tail"] = {
+            "class_type": "H3C_SigmasTail",
+            "inputs": {
+                "sigmas": ["sigmas", 0],
+                "tail_steps": tail_steps,
+                "strength": tail_strength,
+                "segment": ["tl", 3],
+            },
+        }
+        graph["s1"]["class_type"] = "TestComboSampler"
+        graph["s1"]["inputs"].update(model=["protect", 0], latent=["protect", 1], sigmas=["tail", 0])
+        return graph
+
+    def test_multi_window_auto_protection_and_sigmas_tail_hit_and_invalidate_cache(self):
+        # Multi-window pure cut_memory clip: protection auto-passes through, cache saves and hits on repeat run.
+        run(self._graph(cut_memory=True, frames=209, tail_strength=0.0, prot_strength=0.7, manifest="a"))
+        self.assertIn("TestComboSampler", RAN)
+        run(self._graph(cut_memory=True, frames=209, tail_strength=0.0, prot_strength=0.3, manifest="b"))
+        self.assertNotIn("TestComboSampler", RAN)
+
+        # Multi-window continuing clip with protection enabled: windowed protection requires a live receipt -> bypasses cache.
+        run(self._graph(fresh=False, frames=209, prot_enabled=True, manifest="c0"))
+        self.assertIn("TestComboSampler", RAN)
+        run(self._graph(fresh=False, frames=209, prot_enabled=True, manifest="c1"))
+        self.assertIn("TestComboSampler", RAN)
+
+        # Enabling SigmasTail on continuing clip (protection disabled) misses cache, hits on repeat, misses on tail_steps change.
+        run(self._graph(fresh=False, frames=209, prot_enabled=False, tail_strength=0.5, tail_steps=3, manifest="c"))
+        self.assertIn("TestComboSampler", RAN)
+        run(self._graph(fresh=False, frames=209, prot_enabled=False, tail_strength=0.5, tail_steps=3, manifest="d"))
+        self.assertNotIn("TestComboSampler", RAN)
+        run(self._graph(fresh=False, frames=209, prot_enabled=False, tail_strength=0.5, tail_steps=4, manifest="e"))
+        self.assertIn("TestComboSampler", RAN)
+
+        # Fresh single-window clip: both ContextWindows and SigmasTail pass through regardless of unused settings.
+        run(self._graph(fresh=True, frames=107, tail_strength=0.5, tail_steps=3, context_length=124, manifest="f"))
+        self.assertIn("TestComboSampler", RAN)
+        run(self._graph(fresh=True, frames=107, tail_strength=1.2, tail_steps=8, context_length=141, manifest="g"))
+        self.assertNotIn("TestComboSampler", RAN)
+
+        # Single-window continuing clip: protection runs and bypasses disk cache.
+        run(self._graph(fresh=False, frames=107, manifest="h"))
+        self.assertIn("TestComboSampler", RAN)
+        run(self._graph(fresh=False, frames=107, manifest="i"))
+        self.assertIn("TestComboSampler", RAN)
 
 
 class HardeningTest(unittest.TestCase):

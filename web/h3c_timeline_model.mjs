@@ -1,14 +1,14 @@
-import * as tracks from './h3c_tracks.mjs?v=4b50c85b60ed';
-import {FEATURE as SCENE_MAP_FEATURE, normalizeSceneMap} from './h3c_scene_maps.mjs?v=00432df373ba';
+import * as tracks from './h3c_tracks.mjs?v=2beaad31d4e1';
+import {FEATURE as SCENE_MAP_FEATURE, normalizeSceneMap} from './h3c_scene_maps.mjs?v=76c8011cfa24';
 import {reconcileSceneAnchors} from './h3c_still_scene.mjs?v=0906bb5de9d7';
 // H3 Timeline editor model: the timeline JSON, lengths on the H3 frame grid, edits, and the rules that
 // decide how a box runs. Mirrors h3_continuity/timeline.py.
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=e208a8947e2d';
 import {imageDescriptionPrompt, imageDescriptionSource} from './h3c_image_descriptions.mjs?v=5f858b2b6a5a';
-import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=0c9411b835d6';
+import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=432d19c9363e';
 import {AUDIO_WINDOWS_FEATURE, THROUGH_BRIDGES_FEATURE, pruneWindows, resolveWindows, splitWindows, audioSourceLocked, sourceOrigin} from './h3c_audio_windows.mjs?v=fc9c8dd8079e';
-import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=0c9411b835d6';
-import {FEATURE as STRUCTURED_PROMPTS_TOKEN, normalizePromptSpec, compilePromptSpec, canCombineMovements} from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
+import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=432d19c9363e';
+import {FEATURE as STRUCTURED_PROMPTS_TOKEN, normalizePromptSpec, compilePromptSpec, canCombineMovements} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 export const FPS = 24;
 export const AUDIO_TICKS_PER_SECOND = 40;
 export const MAX_FRAMES = 362;
@@ -219,10 +219,11 @@ export function fitExact(frames, fresh, context, limit = MAX_FRAMES) {
   return Math.min(Math.max(1, Math.round(Number(frames) || 0)), limits(fresh, context, limit).max);
 }
 
-export function droppedFrames(state, index) {
+export function droppedFrames(state, index, trackIndex = null) {
   const box = state.boxes[index];
   if (!box || box.imported === true) return 0;
-  return box.exact ? generatedFrames(box.frames, isFresh(state, index)) - box.frames : 0;
+  const ti = trackIndex?.trackIndex ?? trackIndex;
+  return box.exact ? generatedFrames(box.frames, isFresh(state, index, ti)) - box.frames : 0;
 }
 
 // The full rendered/base length of box `index` before non-destructive trim_in/trim_out.
@@ -529,13 +530,14 @@ export function setFrames(state, index, frames, context) {
 
 // The problem when box `index` drops generated frames and the next box continues it, or box `index` continues
 // a box that does; the same sentence on both boxes, as timeline.box_length raises it.
-export function dropConflictBlocker(state, index, context) {
-  for (const source of [tracks.previousIndex(state,index),index]) {
-    const after=source===null?null:tracks.followingIndex(state,source);
-    if (source===null || after===null || isFresh(state,after)) continue;
-    const dropped = droppedFrames(state, source);
+export function dropConflictBlocker(state, index, context, trackIndex = null) {
+  const ti = trackIndex?.trackIndex ?? trackIndex;
+  for (const source of [tracks.previousIndex(state, index, true, ti), index]) {
+    const after = source === null ? null : tracks.followingIndex(state, source, ti);
+    if (source === null || after === null || isFresh(state, after, ti)) continue;
+    const dropped = droppedFrames(state, source, ti);
     if (!dropped || hasTrimOutOrPatches(state, source)) continue;
-    const fresh = isFresh(state, source);
+    const fresh = isFresh(state, source, ti);
     const { min, max } = limits(fresh, context, maxFrames(state));
     const above = generatedFrames(state.boxes[source].frames, fresh);
     const validLengths = [above - GRID, above].filter((length) => min <= length && length <= max);
@@ -555,22 +557,23 @@ export function dropConflictBlocker(state, index, context) {
   return null;
 }
 
-export function dropConflict(state, index, context) {
-  return dropConflictBlocker(state, index, context)?.message ?? '';
+export function dropConflict(state, index, context, trackIndex = null) {
+  return dropConflictBlocker(state, index, context, trackIndex)?.message ?? '';
 }
 
 // The problem when box `index` continues a box that plays fewer frames than it carries, as timeline.carry_conflict words it.
-export function carryConflictBlocker(state, index, context) {
-  const previous=tracks.previousIndex(state,index);
-  if (tracks.enabled(state) && !state.boxes[index].cut && previous===null) {
+export function carryConflictBlocker(state, index, context, trackIndex = null) {
+  const ti = trackIndex?.trackIndex ?? trackIndex;
+  const previous = tracks.previousIndex(state, index, true, ti);
+  if (tracks.enabled(state) && !state.boxes[index].cut && previous === null) {
     const message = 'Continue requires an adjacent preceding clip on this track; choose Cut or New scene.';
     const action = { id: 'set_cut', label: 'Switch to cut', params: { index, cut: true } };
     return { code: 'carry_conflict', message, action, actions: [action] };
   }
-  if (isFresh(state,index) || previous===null) return null;
-  const box=state.boxes[previous];
+  if (isFresh(state, index, ti) || previous === null) return null;
+  const box = state.boxes[previous];
   const hasLeftTrim = Number.isInteger(box.trim_in) && box.trim_in > 0;
-  if (!isFresh(state,previous) && !box.freeze && !hasLeftTrim) return null;
+  if (!isFresh(state, previous, ti) && !box.freeze && !hasLeftTrim) return null;
   const played = visibleFrames(state, previous);
   if (!(played < context)) return null;
   const message = `Clip ${index + 1} continues clip ${previous + 1}, which plays ${played} frames, fewer than the ${context} it carries: `
@@ -578,7 +581,7 @@ export function carryConflictBlocker(state, index, context) {
   const cutAction = { id: 'set_cut', label: 'Switch to cut', params: { index, cut: true } };
   const actions = [cutAction];
   if (!isImported(state, previous)) {
-    const prevFresh = isFresh(state, previous);
+    const prevFresh = isFresh(state, previous, ti);
     const { min, max } = limits(prevFresh, context, maxFrames(state));
     const desired = Math.max(context, min);
     const targetFrames = box.exact
@@ -591,8 +594,8 @@ export function carryConflictBlocker(state, index, context) {
   return { code: 'carry_conflict', message, action: cutAction, actions };
 }
 
-export function carryConflict(state, index, context) {
-  return carryConflictBlocker(state, index, context)?.message ?? '';
+export function carryConflict(state, index, context, trackIndex = null) {
+  return carryConflictBlocker(state, index, context, trackIndex)?.message ?? '';
 }
 
 export function newSeed() {
@@ -1384,6 +1387,9 @@ export function parseState(text) {
     ...(data.continuation_guide === false || data.continuation_guide === 'auto' ? {continuation_guide: data.continuation_guide} : {}),
     ...(Number.isInteger(data.audio_feather) && data.audio_feather > 0 ? {audio_feather: data.audio_feather} : {}),
     ...(data.audio_continuation === 'guide' ? {audio_continuation: 'guide'} : {}),
+    ...(typeof data.vae_calibrator_strength === 'number' && Number.isFinite(data.vae_calibrator_strength)
+      && data.vae_calibrator_strength > 0 && data.vae_calibrator_strength <= 1
+      ? {vae_calibrator_strength: data.vae_calibrator_strength} : {}),
     ...(videoSlices.length ? {video_slices: videoSlices} : {}),
     ...(Array.isArray(data.disabled_refs) ? { disabled_refs: data.disabled_refs.filter((item) => typeof item === 'string') } : {}),
     ...(Array.isArray(data.refmods) ? { refmods: structuredClone(data.refmods).filter(record) } : {}),
@@ -1466,6 +1472,9 @@ export function serialize(state) {
     ...(state.continuation_guide === false || state.continuation_guide === 'auto' ? {continuation_guide: state.continuation_guide} : {}),
     ...(state.audio_feather > 0 ? {audio_feather: state.audio_feather} : {}),
     ...(state.audio_continuation === 'guide' ? {audio_continuation: 'guide'} : {}),
+    ...(typeof state.vae_calibrator_strength === 'number' && Number.isFinite(state.vae_calibrator_strength)
+      && state.vae_calibrator_strength > 0 && state.vae_calibrator_strength <= 1
+      ? {vae_calibrator_strength: state.vae_calibrator_strength} : {}),
     ...(state.video_slices?.length ? {video_slices: state.video_slices} : {}),
     ...(state.disabled_refs ? { disabled_refs: state.disabled_refs } : {}),
     ...(state.refmods ? { refmods: state.refmods } : {}),
@@ -2323,27 +2332,59 @@ function getCastAppearances(state, renderIndex) {
   if (!renderIndex.castAppearances) {
     const characterBoxes = new Map();
     const placeBoxes = new Map();
-    for (let i = 0; i < state.boxes.length; i++) {
-      const schedule = state.boxes[i].schedule;
-      if (!schedule) continue;
-      if (Array.isArray(schedule.entities)) {
-        for (const id of schedule.entities) {
-          let list = characterBoxes.get(id);
-          if (!list) {
-            list = [i];
-            characterBoxes.set(id, list);
-          } else if (list[list.length - 1] !== i) {
-            list.push(i);
+    const ti = renderIndex.trackIndex;
+    if (ti?.enabled) {
+      for (const [track, group] of ti.byTrack.entries()) {
+        for (const i of group) {
+          const schedule = state.boxes[i].schedule;
+          if (!schedule) continue;
+          if (Array.isArray(schedule.entities)) {
+            for (const id of schedule.entities) {
+              const key = `${track}\0${id}`;
+              let list = characterBoxes.get(key);
+              if (!list) {
+                list = [i];
+                characterBoxes.set(key, list);
+              } else if (list[list.length - 1] !== i) {
+                list.push(i);
+              }
+            }
+          }
+          if (schedule.place != null) {
+            const key = `${track}\0${schedule.place}`;
+            let list = placeBoxes.get(key);
+            if (!list) {
+              list = [i];
+              placeBoxes.set(key, list);
+            } else {
+              list.push(i);
+            }
           }
         }
       }
-      if (schedule.place != null) {
-        let list = placeBoxes.get(schedule.place);
-        if (!list) {
-          list = [i];
-          placeBoxes.set(schedule.place, list);
-        } else {
-          list.push(i);
+    } else {
+      for (let i = 0; i < state.boxes.length; i++) {
+        const schedule = state.boxes[i].schedule;
+        if (!schedule) continue;
+        if (Array.isArray(schedule.entities)) {
+          for (const id of schedule.entities) {
+            let list = characterBoxes.get(id);
+            if (!list) {
+              list = [i];
+              characterBoxes.set(id, list);
+            } else if (list[list.length - 1] !== i) {
+              list.push(i);
+            }
+          }
+        }
+        if (schedule.place != null) {
+          let list = placeBoxes.get(schedule.place);
+          if (!list) {
+            list = [i];
+            placeBoxes.set(schedule.place, list);
+          } else {
+            list.push(i);
+          }
         }
       }
     }
@@ -2407,6 +2448,90 @@ export function baseStartFrame(state, index, trackIndex = null) {
   return start - trimIn;
 }
 
+function buildWindowIndex(windows) {
+  const len = windows.length;
+  if (!len) return { windows, sorted: windows, prefixMaxEnd: [] };
+  let isSorted = true;
+  for (let i = 1; i < len; i++) {
+    if (windows[i].start < windows[i - 1].start) { isSorted = false; break; }
+  }
+  const sorted = isSorted ? windows : [...windows].sort((a, b) => a.start - b.start);
+  const prefixMaxEnd = new Array(len);
+  let maxEnd = -Infinity;
+  for (let i = 0; i < len; i++) {
+    const w = sorted[i];
+    const end = w.start + w.duration;
+    if (end > maxEnd) maxEnd = end;
+    prefixMaxEnd[i] = maxEnd;
+  }
+  return { windows, sorted, prefixMaxEnd };
+}
+
+function getClipWindows(clip, renderIndex, spans) {
+  let entry = renderIndex.clipWindows.get(clip);
+  if (!entry) {
+    entry = buildWindowIndex(resolveWindows(clip, spans));
+    renderIndex.clipWindows.set(clip, entry);
+  }
+  return entry;
+}
+
+function windowIndexMaxEndBefore(entry, end) {
+  const { sorted, prefixMaxEnd } = entry;
+  const len = sorted.length;
+  if (!len || !(sorted[0].start < end)) return -Infinity;
+  let lo = 0, hi = len - 1;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (sorted[mid].start < end) lo = mid;
+    else hi = mid - 1;
+  }
+  return prefixMaxEnd[lo];
+}
+
+function activeAudioClipsPair(state, index, context = 0, renderIndex = null) {
+  const audioClips = state.audio_clips ?? [];
+  if (!audioClips.length) return { activeZero: [], activeContext: [] };
+  const ti = renderIndex?.trackIndex ?? null;
+  const box = state.boxes[index];
+  const frames = baseStartFrame(state, index, ti);
+  const rendered = box?.freeze && Number.isInteger(box.freeze.frames) ? box.freeze.frames : box.frames;
+  const start = frames / FPS, end = start + rendered / FPS;
+  const ctx = Number(context) || 0;
+  const afterContext = start - ctx / FPS;
+  let spans = renderIndex?.spans ?? null;
+  const activeZero = [];
+  const activeContext = [];
+  for (let i = 0; i < audioClips.length; i++) {
+    const clip = audioClips[i];
+    if (!referenceEnabled(state, clip.slot)) continue;
+    if (!Object.hasOwn(clip, 'box_windows')) {
+      if (clip.start < end && clip.start + clip.duration > start) {
+        activeZero.push(clip);
+        activeContext.push(clip);
+      }
+      continue;
+    }
+    let maxEnd;
+    if (renderIndex) {
+      maxEnd = windowIndexMaxEndBefore(getClipWindows(clip, renderIndex, spans), end);
+    } else {
+      const windows = resolveWindows(clip, spans ??= audioBoxSpans(state));
+      maxEnd = -Infinity;
+      for (let j = 0; j < windows.length; j++) {
+        const w = windows[j];
+        if (w.start < end) {
+          const wEnd = w.start + w.duration;
+          if (wEnd > maxEnd) maxEnd = wEnd;
+        }
+      }
+    }
+    if (maxEnd > start) activeZero.push(clip);
+    if (maxEnd > afterContext) activeContext.push(clip);
+  }
+  return { activeZero, activeContext };
+}
+
 export function activeAudioClips(state, index, context = 0, renderIndex = null) {
   const audioClips = state.audio_clips ?? [];
   if (!audioClips.length) return [];
@@ -2416,24 +2541,26 @@ export function activeAudioClips(state, index, context = 0, renderIndex = null) 
   const rendered = box?.freeze && Number.isInteger(box.freeze.frames) ? box.freeze.frames : box.frames;
   const start = frames / FPS, end = start + rendered / FPS;
   const fresh = isFresh(state, index, ti);
+  const lockedAfter = start - (!fresh ? context / FPS : 0);
   let spans = renderIndex?.spans ?? null;
-  return audioClips.filter(clip => {
-    if (!referenceEnabled(state, clip.slot)) return false;
-    const after = start - (clip.box_windows && !fresh ? context / FPS : 0);
+  const result = [];
+  for (let i = 0; i < audioClips.length; i++) {
+    const clip = audioClips[i];
+    if (!referenceEnabled(state, clip.slot)) continue;
     // A clip not locked to boxes has one window, its own placement.
-    if (!Object.hasOwn(clip, 'box_windows')) return clip.start < end && clip.start + clip.duration > after;
-    let windows;
-    if (renderIndex) {
-      windows = renderIndex.clipWindows.get(clip);
-      if (!windows) {
-        windows = resolveWindows(clip, spans);
-        renderIndex.clipWindows.set(clip, windows);
-      }
-    } else {
-      windows = resolveWindows(clip, spans ??= audioBoxSpans(state));
+    if (!Object.hasOwn(clip, 'box_windows')) {
+      if (clip.start < end && clip.start + clip.duration > start) result.push(clip);
+      continue;
     }
-    return windows.some(w => w.start < end && w.start + w.duration > after);
-  });
+    const after = clip.box_windows ? lockedAfter : start;
+    if (renderIndex) {
+      if (windowIndexMaxEndBefore(getClipWindows(clip, renderIndex, spans), end) > after) result.push(clip);
+    } else {
+      const windows = resolveWindows(clip, spans ??= audioBoxSpans(state));
+      if (windows.some(w => w.start < end && w.start + w.duration > after)) result.push(clip);
+    }
+  }
+  return result;
 }
 
 // Where each box hears the audio lanes, as timeline.audio_box_spans: {id, start, duration} in seconds, and after an
@@ -2610,9 +2737,18 @@ export function addImportedBox(state, { id = null, frames, importName = '', star
 }
 
 export function removeBox(state, index, context) {
+  const isTracks = tracks.enabled(state);
+  let next = null;
+  if (isTracks) {
+    const ti = tracks.buildIndex(state);
+    const group = tracks.trackIndices(state, index, ti);
+    const pos = group.indexOf(index);
+    const nextIdx = pos >= 0 && pos + 1 < group.length ? group[pos + 1] : null;
+    next = nextIdx != null ? state.boxes[nextIdx] : null;
+  }
   const [removed] = state.boxes.splice(index, 1);
   pruneWindows(state);
-  const next = state.boxes[index];
+  if (!isTracks) next = state.boxes[index] ?? null;
   for (const entity of Array.isArray(state.bible?.entities) ? state.bible.entities : []) {
     if (Array.isArray(entity?.pins)) entity.pins = entity.pins.filter((pin) => pin?.box !== removed.id);
     if (!Array.isArray(entity?.looks)) continue;
@@ -2741,11 +2877,7 @@ function cueFrames(state, cue, renderIndex = null, spans = null) {
   if (!Object.hasOwn(clip, 'box_windows') && clip.through_bridges !== true) {
     windows = [{box: null, offset: 0, start: clip.start, source_start: clip.source_start, duration: clip.duration}];
   } else if (renderIndex) {
-    windows = renderIndex.clipWindows.get(clip);
-    if (!windows) {
-      windows = resolveWindows(clip, renderIndex.spans);
-      renderIndex.clipWindows.set(clip, windows);
-    }
+    windows = getClipWindows(clip, renderIndex, renderIndex.spans).windows;
   } else {
     windows = resolveWindows(clip, spans ?? audioBoxSpans(state));
   }
@@ -2882,8 +3014,22 @@ export function sceneHasPriorContinuation(state, index, trackIndex = null) {
 }
 
 // The entity's look at box `index`: 0 for its description, or k for looks[k-1], as story_bible.look_at.
-export function lookAt(entity, boxes, index, positionMap = null) {
-  const position = positionMap ?? new Map(boxes.map((box, i) => [box.id, i]));
+export function lookAt(entity, boxes, index, positionMap = null, trackIndex = null) {
+  const ti = trackIndex?.trackIndex ?? trackIndex;
+  const position = positionMap ?? ti?.indexById ?? new Map(boxes.map((box, i) => [box.id, i]));
+  if (ti?.enabled) {
+    const target = ti.placements[index];
+    if (!target) return 0;
+    let chosen = 0, bestStart = -Infinity;
+    (entity.looks ?? []).forEach((look, k) => {
+      const at = position.get(look?.from);
+      if (at === undefined) return;
+      const p = ti.placements[at];
+      if (!p || p.track !== target.track) return;
+      if (p.start <= target.start && p.start > bestStart) [chosen, bestStart] = [k + 1, p.start];
+    });
+    return chosen;
+  }
   let chosen = 0, start = -1;
   (entity.looks ?? []).forEach((look, k) => {
     const at = position.get(look?.from);
@@ -2895,29 +3041,34 @@ export function lookAt(entity, boxes, index, positionMap = null) {
 // Cast memory's windows, as h3_continuity/cast_memory.windows.
 function castSources(state, index, renderIndex = null, precomputedMentions = null) {
   const box = state.boxes[index];
-  const ti = renderIndex?.trackIndex ?? null;
+  const ti = renderIndex?.trackIndex ?? (tracks.enabled(state) ? tracks.buildIndex(state, (item, i) => visibleFrames(state, i)) : null);
   const foundMentions = precomputedMentions ?? mentions(assemblePrompt(state, index, renderIndex));
   const budget = Math.max(0, 3 - refmodVideos(state, index, renderIndex, foundMentions));
   const schedule = box.schedule;
-  if (!state.bible || !record(schedule)) return sceneSources(state, index, renderIndex).slice(0, budget);
+  if (!state.bible || !record(schedule)) return box.new_scene ? [] : sceneSources(state, index, renderIndex).slice(0, budget);
   const position = ti ? ti.indexById : new Map(state.boxes.map((item, i) => [item.id, i]));
   const byId = renderIndex ? getEntityMap(state, renderIndex)
     : new Map((Array.isArray(state.bible.entities) ? state.bible.entities : []).filter(record)
       .map((entity) => [entity.id, entity]));
   const mentionedImages = new Set(foundMentions.filter((ref) => ref.kind === 'image').map((ref) => ref.name));
+  const scheduled = (Array.isArray(schedule.entities) ? schedule.entities : []).map((id) => byId.get(id));
   const found = [];
-  for (const id of Array.isArray(schedule.entities) ? schedule.entities : []) {
-    const entity = byId.get(id);
-    if (entity?.kind === 'character' && !shownAt(state, index, entity, position, mentionedImages))
-      found.push(castMoment(state, index, entity, position, characterBox, renderIndex));
+  for (const kind of ['character', 'prop']) {
+    for (const entity of scheduled) {
+      if (entity?.kind === kind && !shownAt(state, index, entity, position, mentionedImages, ti))
+        found.push(castMoment(state, index, entity, position, characterBox, renderIndex, ti));
+    }
   }
-  const place = schedule.place == null ? undefined : byId.get(schedule.place);
-  const previous = index ? state.boxes[index - 1].schedule : undefined;
-  const atPlace = !!place && record(previous) && previous.place === place.id;
-  if (place && !(atPlace && !box.cut)) found.push(castMoment(state, index, place, position, placeBox, renderIndex));
-  if (atPlace && box.cut) {
-    const before = state.boxes[index - 1];
-    found.push({box: before.id, frame: Math.max(0, before.frames - 5), label: 'the moment before this cut'});
+  if (!box.new_scene) {
+    const place = schedule.place == null ? undefined : byId.get(schedule.place);
+    const beforeIndex = tracks.previousIndex(state, index, false, ti);
+    const previous = beforeIndex !== null ? state.boxes[beforeIndex].schedule : undefined;
+    const atPlace = !!place && record(previous) && previous.place === place.id;
+    if (place && !(atPlace && !box.cut)) found.push(castMoment(state, index, place, position, placeBox, renderIndex, ti));
+    if (atPlace && box.cut) {
+      const before = state.boxes[beforeIndex];
+      found.push({box: before.id, frame: Math.max(0, before.frames - 5), label: 'the moment before this cut'});
+    }
   }
   const result = [];
   for (const window of found) {
@@ -2936,36 +3087,90 @@ function refmodVideos(state, index, renderIndex = null, precomputedMentions = nu
     .filter((ref) => ref.kind === 'image' && mods.get(ref.name)?.kind === 'video' && !plates[ref.name]).length;
 }
 
-function shownAt(state, index, entity, positionMap = null, mentionedImages = null) {
-  const look = lookAt(entity, state.boxes, index, positionMap);
+function shownAt(state, index, entity, positionMap = null, mentionedImages = null, trackIndex = null) {
+  const look = lookAt(entity, state.boxes, index, positionMap, trackIndex);
   const own = (look ? entity.looks[look - 1].pictures : entity.pictures) ?? [];
   const mentioned = mentionedImages ?? new Set(mentions(assemblePrompt(state, index)).filter((ref) => ref.kind === 'image').map((ref) => ref.name));
   return own.some((slot) => mentioned.has(slot));
 }
 
-function castMoment(state, index, entity, position, earlierBox, renderIndex = null) {
-  const look = lookAt(entity, state.boxes, index, position);
-  const start = look ? position.get(entity.looks[look - 1].from) : 0;
+function castMoment(state, index, entity, position, earlierBox, renderIndex = null, trackIndex = null) {
+  const ti = trackIndex ?? renderIndex?.trackIndex ?? (tracks.enabled(state) ? tracks.buildIndex(state, (item, i) => visibleFrames(state, i)) : null);
+  const look = lookAt(entity, state.boxes, index, position, ti);
+  const start = look ? position.get(entity.looks[look - 1].from) : null;
   let moment = null;
-  for (const pin of Array.isArray(entity.pins) ? entity.pins : []) {
-    const at = position.get(pin?.box);
-    if (at !== undefined && start <= at && at < index && Number.isInteger(pin.frame) && pin.frame >= 0
-        && pin.frame < state.boxes[at].frames && (!moment || at >= moment.at)) moment = {at, frame: pin.frame};
+  if (ti?.enabled) {
+    const target = ti.placements[index];
+    const lookStart = start != null ? ti.placements[start]?.start : null;
+    let bestStart = -Infinity;
+    for (const pin of Array.isArray(entity.pins) ? entity.pins : []) {
+      const at = position.get(pin?.box);
+      if (at === undefined || at === index) continue;
+      const p = ti.placements[at];
+      if (!p || p.track !== target.track) continue;
+      if (p.start >= target.start || (lookStart != null && p.start < lookStart)) continue;
+      if (!Number.isInteger(pin.frame) || pin.frame < 0 || pin.frame >= state.boxes[at].frames) continue;
+      if (!moment || p.start >= bestStart) {
+        moment = {at, frame: pin.frame};
+        bestStart = p.start;
+      }
+    }
+  } else {
+    const minAt = start ?? 0;
+    for (const pin of Array.isArray(entity.pins) ? entity.pins : []) {
+      const at = position.get(pin?.box);
+      if (at !== undefined && minAt <= at && at < index && Number.isInteger(pin.frame) && pin.frame >= 0
+          && pin.frame < state.boxes[at].frames && (!moment || at >= moment.at)) moment = {at, frame: pin.frame};
+    }
   }
-  moment ??= earlierBox(state, index, entity, start, renderIndex);
+  moment ??= earlierBox(state, index, entity, start, renderIndex, ti);
   if (!moment) return null;
   const label = Object.entries(state.boxes[index].cast ?? {}).find(([, value]) => value === entity.id)?.[0] ?? entity.name;
   return {box: state.boxes[moment.at].id, frame: moment.frame, label: `showing ${label}`};
 }
 
-function characterBox(state, index, entity, start, renderIndex = null) {
+function characterBox(state, index, entity, start, renderIndex = null, trackIndex = null) {
+  const ti = trackIndex ?? renderIndex?.trackIndex ?? (tracks.enabled(state) ? tracks.buildIndex(state, (item, i) => visibleFrames(state, i)) : null);
+  if (ti?.enabled) {
+    const target = ti.placements[index];
+    const targetStart = target.start;
+    const lookStart = start != null ? ti.placements[start]?.start : null;
+    if (renderIndex) {
+      const list = getCastAppearances(state, renderIndex).characterBoxes.get(`${target.track}\0${entity.id}`);
+      if (!list?.length) return null;
+      let lo = 0, hi = list.length;
+      if (lookStart != null) {
+        while (lo < hi) {
+          const mid = (lo + hi) >>> 1;
+          if (ti.placements[list[mid]].start < lookStart) lo = mid + 1;
+          else hi = mid;
+        }
+      }
+      if (lo < list.length && ti.placements[list[lo]].start < targetStart) {
+        const at = list[lo];
+        return {at, frame: Math.max(0, state.boxes[at].frames - 5)};
+      }
+      return null;
+    }
+    for (const at of tracks.trackIndices(state, index, ti)) {
+      if (at === index) continue;
+      const p = ti.placements[at];
+      if (p.start >= targetStart || (lookStart != null && p.start < lookStart)) continue;
+      const box = state.boxes[at];
+      if (Array.isArray(box.schedule?.entities) && box.schedule.entities.includes(entity.id)) {
+        return {at, frame: Math.max(0, box.frames - 5)};
+      }
+    }
+    return null;
+  }
+  const minAt = start ?? 0;
   if (renderIndex) {
     const list = getCastAppearances(state, renderIndex).characterBoxes.get(entity.id);
     if (!list?.length) return null;
     let lo = 0, hi = list.length;
     while (lo < hi) {
       const mid = (lo + hi) >>> 1;
-      if (list[mid] < start) lo = mid + 1;
+      if (list[mid] < minAt) lo = mid + 1;
       else hi = mid;
     }
     if (lo < list.length && list[lo] < index) {
@@ -2974,7 +3179,7 @@ function characterBox(state, index, entity, start, renderIndex = null) {
     }
     return null;
   }
-  for (let at = start; at < index; at++) {
+  for (let at = minAt; at < index; at++) {
     const box = state.boxes[at];
     if (Array.isArray(box.schedule?.entities) && box.schedule.entities.includes(entity.id)) {
       return {at, frame: Math.max(0, box.frames - 5)};
@@ -2983,7 +3188,41 @@ function characterBox(state, index, entity, start, renderIndex = null) {
   return null;
 }
 
-function placeBox(state, index, entity, start, renderIndex = null) {
+function placeBox(state, index, entity, start, renderIndex = null, trackIndex = null) {
+  const ti = trackIndex ?? renderIndex?.trackIndex ?? (tracks.enabled(state) ? tracks.buildIndex(state, (item, i) => visibleFrames(state, i)) : null);
+  if (ti?.enabled) {
+    const target = ti.placements[index];
+    const targetStart = target.start;
+    const lookStart = start != null ? ti.placements[start]?.start : null;
+    if (renderIndex) {
+      const list = getCastAppearances(state, renderIndex).placeBoxes.get(`${target.track}\0${entity.id}`);
+      if (!list?.length) return null;
+      let lo = 0, hi = list.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >>> 1;
+        if (ti.placements[list[mid]].start < targetStart) lo = mid + 1;
+        else hi = mid;
+      }
+      if (lo > 0 && (lookStart == null || ti.placements[list[lo - 1]].start >= lookStart)) {
+        const at = list[lo - 1];
+        return {at, frame: Math.max(0, state.boxes[at].frames - 5)};
+      }
+      return null;
+    }
+    const indices = tracks.trackIndices(state, index, ti);
+    for (let k = indices.length - 1; k >= 0; k--) {
+      const at = indices[k];
+      if (at === index) continue;
+      const p = ti.placements[at];
+      if (p.start >= targetStart || (lookStart != null && p.start < lookStart)) continue;
+      const box = state.boxes[at];
+      if (box.schedule?.place === entity.id) {
+        return {at, frame: Math.max(0, box.frames - 5)};
+      }
+    }
+    return null;
+  }
+  const minAt = start ?? 0;
   if (renderIndex) {
     const list = getCastAppearances(state, renderIndex).placeBoxes.get(entity.id);
     if (!list?.length) return null;
@@ -2993,13 +3232,13 @@ function placeBox(state, index, entity, start, renderIndex = null) {
       if (list[mid] < index) lo = mid + 1;
       else hi = mid;
     }
-    if (lo > 0 && list[lo - 1] >= start) {
+    if (lo > 0 && list[lo - 1] >= minAt) {
       const at = list[lo - 1];
       return {at, frame: Math.max(0, state.boxes[at].frames - 5)};
     }
     return null;
   }
-  for (let at = index - 1; at >= start; at--) {
+  for (let at = index - 1; at >= minAt; at--) {
     if (state.boxes[at].schedule?.place === entity.id) return {at, frame: Math.max(0, state.boxes[at].frames - 5)};
   }
   return null;
@@ -3154,15 +3393,56 @@ export function applyImageDescription(state, slot, description) {
   }
   const text = description?.text ?? '';
   const positions = new Map(state.boxes.map((box,index)=>[box.id,index]));
-  for (const entity of state.bible?.entities ?? []) {
+  const ti = tracks.enabled(state) ? tracks.buildIndex(state) : null;
+  const effectivePicturesAt = (entity, boxIndex) => {
     let pictures = entity.pictures ?? [];
-    const wording = refs => text || refs.map(name => `"@${name}"`).join(' and ');
-    if (pictures.includes(slot) && entity.description !== slot) {
-      entity.description = wording(pictures);
+    if (boxIndex == null || boxIndex < 0) return pictures;
+    if (!ti?.enabled) {
+      let bestAt = -1;
+      for (const look of entity.looks ?? []) {
+        const at = positions.get(look.from);
+        if (look.pictures?.length && at !== undefined && bestAt < at && at <= boxIndex) {
+          bestAt = at;
+          pictures = look.pictures;
+        }
+      }
+      return pictures;
     }
-    for (const look of [...entity.looks ?? []].sort((a,b)=>(positions.get(a.from)??-1)-(positions.get(b.from)??-1))) {
-      if (look.pictures?.length) pictures = look.pictures;
-      if (pictures.includes(slot)) look.description = wording(pictures);
+    const target = ti.placements[boxIndex];
+    if (!target) return pictures;
+    let bestStart = -Infinity;
+    for (const look of entity.looks ?? []) {
+      const at = positions.get(look.from);
+      if (!look.pictures?.length || at === undefined) continue;
+      const p = ti.placements[at];
+      if (!p || p.track !== target.track) continue;
+      if (p.start <= target.start && p.start > bestStart) {
+        bestStart = p.start;
+        pictures = look.pictures;
+      }
+    }
+    return pictures;
+  };
+  for (const entity of state.bible?.entities ?? []) {
+    const basePictures = entity.pictures ?? [];
+    const wording = refs => text || refs.map(name => `"@${name}"`).join(' and ');
+    if (basePictures.includes(slot) && entity.description !== slot) {
+      entity.description = wording(basePictures);
+    }
+    if (!ti?.enabled) {
+      let pictures = basePictures;
+      for (const look of [...entity.looks ?? []].sort((a,b)=>(positions.get(a.from)??-1)-(positions.get(b.from)??-1))) {
+        if (look.pictures?.length) pictures = look.pictures;
+        if (pictures.includes(slot)) look.description = wording(pictures);
+      }
+    } else {
+      for (const look of entity.looks ?? []) {
+        const at = positions.get(look.from);
+        const pictures = at !== undefined
+          ? effectivePicturesAt(entity, at)
+          : (look.pictures?.length ? look.pictures : basePictures);
+        if (pictures.includes(slot)) look.description = wording(pictures);
+      }
     }
   }
   const updateSpecDesc = (video) => {
@@ -3187,12 +3467,10 @@ export function applyImageDescription(state, slot, description) {
   for (const box of [...state.boxes, ...state.bridges ?? []]) {
     updateSpecDesc(box);
     for (const layer of box.layers ?? []) updateSpecDesc(layer);
-    const entities = (state.bible?.entities ?? []).filter(entity => {
-      let pictures = entity.pictures ?? [];
-      for (const look of [...entity.looks ?? []].sort((a,b)=>(positions.get(a.from)??-1)-(positions.get(b.from)??-1)))
-        if (look.pictures?.length && positions.has(look.from) && positions.get(look.from) <= (positions.get(box.id)??-1)) pictures = look.pictures;
-      return pictures.includes(slot);
-    }).map(entity=>entity.id);
+    const boxIndex = positions.get(box.id);
+    const entities = (state.bible?.entities ?? []).filter(entity =>
+      effectivePicturesAt(entity, boxIndex).includes(slot)
+    ).map(entity=>entity.id);
     imageDescriptionSource(box.source, slot, text, entities);
   }
 }
@@ -3323,21 +3601,61 @@ export function withoutDisabledRefs(text, state) {
       : ['audio', 'video_audio'].includes(kind.toLowerCase()) ? 'the described sound' : 'the described subject');
 }
 
-const slotNumber = (name) => Number(name.replace(/\D/g, ''));
+export function slotNumber(name) {
+  let value = 0;
+  for (let i = 0; i < name.length; i++) {
+    const code = name.charCodeAt(i);
+    if (code >= 48 && code <= 57) value = value * 10 + (code - 48);
+  }
+  return value;
+}
+
+const EMPTY_MAP = new Map();
+const KIND_LABELS = {image: 'Picture', video: 'Video', audio: 'Audio'};
+const compareSlot = (a, b) => slotNumber(a) - slotNumber(b);
 
 export function referenceTags(images, audios = [], refmods = [], plates = {}, videos = [], videoAudios = []) {
-  const assigned = new Map(refmods.filter(ref => (ref.strength ?? 1) > 0 && !plates[ref.slot]).map(ref => [ref.slot, ref]));
-  const sort = names => [...names].sort((a, b) => slotNumber(a) - slotNumber(b));
-  const rawImages = sort(images.filter(name => !assigned.has(name)));
-  const rawAudios = sort(audios.filter(name => !assigned.has(name)));
-  const rawVideos = sort(videos), soundtracks = sort(videoAudios);
-  const tags = [...rawImages.map((name, i) => ({name, tag: `<Picture ${i + 1}>`})),
-    ...rawVideos.map((name, i) => ({name, tag: `<Video ${i + 1}>`})),
-    ...[...soundtracks, ...rawAudios].map((name, i) => ({name, tag: `<Audio ${i + 1}>`}))];
-  const counters = {image: rawImages.length, audio: soundtracks.length + rawAudios.length, video: rawVideos.length};
-  for (const name of [...sort(images), ...sort(audios)]) {
-    const ref = assigned.get(name);
-    if (ref) tags.push({name, tag: `<${{image: 'Picture', video: 'Video', audio: 'Audio'}[ref.kind]} ${++counters[ref.kind]}>`});
+  const assigned = refmods.length ? new Map() : EMPTY_MAP;
+  if (refmods.length) {
+    for (let i = 0; i < refmods.length; i++) {
+      const ref = refmods[i];
+      if ((ref.strength ?? 1) > 0 && !plates[ref.slot]) assigned.set(ref.slot, ref);
+    }
+  }
+  const sortedImages = images.length > 1 ? [...images].sort(compareSlot) : images;
+  const sortedAudios = audios.length > 1 ? [...audios].sort(compareSlot) : audios;
+  const rawImages = [];
+  const assignedImages = [];
+  for (let i = 0; i < sortedImages.length; i++) {
+    const name = sortedImages[i];
+    if (assigned.has(name)) assignedImages.push(name);
+    else rawImages.push(name);
+  }
+  const rawAudios = [];
+  const assignedAudios = [];
+  for (let i = 0; i < sortedAudios.length; i++) {
+    const name = sortedAudios[i];
+    if (assigned.has(name)) assignedAudios.push(name);
+    else rawAudios.push(name);
+  }
+  const rawVideos = videos.length > 1 ? [...videos].sort(compareSlot) : videos;
+  const soundtracks = videoAudios.length > 1 ? [...videoAudios].sort(compareSlot) : videoAudios;
+  const tags = [];
+  for (let i = 0; i < rawImages.length; i++) tags.push({name: rawImages[i], tag: `<Picture ${i + 1}>`});
+  for (let i = 0; i < rawVideos.length; i++) tags.push({name: rawVideos[i], tag: `<Video ${i + 1}>`});
+  let audioCount = 0;
+  for (let i = 0; i < soundtracks.length; i++) tags.push({name: soundtracks[i], tag: `<Audio ${++audioCount}>`});
+  for (let i = 0; i < rawAudios.length; i++) tags.push({name: rawAudios[i], tag: `<Audio ${++audioCount}>`});
+  const counters = {image: rawImages.length, audio: audioCount, video: rawVideos.length};
+  for (let i = 0; i < assignedImages.length; i++) {
+    const name = assignedImages[i];
+    const kind = assigned.get(name).kind;
+    tags.push({name, tag: `<${KIND_LABELS[kind]} ${++counters[kind]}>`});
+  }
+  for (let i = 0; i < assignedAudios.length; i++) {
+    const name = assignedAudios[i];
+    const kind = assigned.get(name).kind;
+    tags.push({name, tag: `<${KIND_LABELS[kind]} ${++counters[kind]}>`});
   }
   return tags;
 }
@@ -3402,7 +3720,6 @@ function fxNegated(text, start) {
   return items.every((item) => (item.match(/[\w-]+/g) ?? []).length <= 6);
 }
 
-const EMPTY_MAP = new Map();
 const PROMPT_LINT_CACHE_MAX = 512;
 const fxHitsCache = new Map();
 const continuationFeaturesCache = new Map();
@@ -3615,13 +3932,19 @@ export function describeBox(state, index, connected, context, renderIndex = null
   const first = fresh && referenceEnabled(state, box.first) ? box.first : '';
   const last = nextContinuous === null && !loopClosing && referenceEnabled(state, box.last) ? box.last : '';
   const keyframes = [first, last].filter(Boolean);
-  const activeZero = activeAudioClips(state, index, 0, renderIndex);
+  const hasBoxWindows = renderIndex ? renderIndex.hasBoxWindows
+    : (state.audio_clips ?? []).some((clip) => Object.hasOwn(clip, 'box_windows'));
+  const audioContext = Number(context) || 0;
+  let activeZero, activeForAudios;
+  if (!fresh && audioContext !== 0 && hasBoxWindows) {
+    ({ activeZero, activeContext: activeForAudios } = activeAudioClipsPair(state, index, audioContext, renderIndex));
+  } else {
+    activeZero = activeAudioClips(state, index, 0, renderIndex);
+    activeForAudios = activeZero;
+  }
   const text = assemblePrompt(state, index, renderIndex, activeZero);
   const found = mentions(text);
   const images = found.filter((item) => item.kind === 'image').map((item) => item.name);
-  const activeForAudios = !fresh && (renderIndex ? renderIndex.hasBoxWindows
-    : (state.audio_clips ?? []).some((clip) => Object.hasOwn(clip, 'box_windows')))
-    ? activeAudioClips(state, index, context, renderIndex) : activeZero;
   const audios = [...new Set([...found.filter((item) => item.kind === 'audio').map((item) => item.name),
     ...activeForAudios.map(clip => clip.slot)])];
   const videoAudios = found.filter(item => item.kind === 'video_audio').map(item => item.name);
@@ -3731,8 +4054,6 @@ export function describeBox(state, index, connected, context, renderIndex = null
     }
   } else {
     mode = 'REF2VA';
-    images.sort((a, b) => slotNumber(a) - slotNumber(b));
-    audios.sort((a, b) => slotNumber(a) - slotNumber(b));
     tags = referenceTags(images, audios, refmodsList, effectivePlates(state, index, 0, renderIndex), videos, videoAudios);
     guides = [['first', first], ['last', last]].filter(([, name]) => name).map(([frame, name]) => ({ name, frame }));
     if (loopClosing) {
@@ -3752,12 +4073,12 @@ export function describeBox(state, index, connected, context, renderIndex = null
     const { max } = limits(fresh, context, maxFrames(state));
     if (box.frames > max) problems.push(`Longer than the ${max} frames allowed.`);
   }
-  const conflictBlocker = dropConflictBlocker(state, index, context);
+  const conflictBlocker = dropConflictBlocker(state, index, context, ti);
   if (conflictBlocker) {
     problems.push(conflictBlocker.message);
     blockers.push(conflictBlocker);
   }
-  const carryBlocker = carryConflictBlocker(state, index, context);
+  const carryBlocker = carryConflictBlocker(state, index, context, ti);
   if (carryBlocker) {
     problems.push(carryBlocker.message);
     blockers.push(carryBlocker);

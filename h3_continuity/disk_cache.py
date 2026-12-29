@@ -241,6 +241,43 @@ def weight_fingerprint(filename, folders=WEIGHT_FOLDERS):
     return weight_fingerprint_for_path(path)
 
 
+def bundled_weight_fingerprint(
+    tag: str,
+    path_or_fn,
+    filename_or_fn,
+    strength=0.0,
+    *,
+    enabled=True,
+):
+    """Return a deterministic off-sentinel when inactive, stamp the bundled weight when active/linked, or NaN on invalid input."""
+    from . import continuity_resolution
+
+    def _compute():
+        if enabled is not None and not continuity_resolution.is_link(enabled):
+            if not isinstance(enabled, bool):
+                raise TypeError("enabled must be a boolean")
+            if not enabled:
+                return (tag, "off")
+        if strength is None or continuity_resolution.is_link(strength):
+            resolved_path = path_or_fn() if callable(path_or_fn) else path_or_fn
+            resolved_name = filename_or_fn() if callable(filename_or_fn) else filename_or_fn
+            fp = weight_fingerprint_for_path(resolved_path)
+            return (tag, resolved_name, fp)
+        if isinstance(strength, bool):
+            raise TypeError("strength must be a number")
+        val = float(strength)
+        if not math.isfinite(val):
+            return float("nan")
+        if val <= 0.0:
+            return (tag, "off")
+        resolved_path = path_or_fn() if callable(path_or_fn) else path_or_fn
+        resolved_name = filename_or_fn() if callable(filename_or_fn) else filename_or_fn
+        fp = weight_fingerprint_for_path(resolved_path)
+        return (tag, resolved_name, fp)
+
+    return validation.safe_fingerprint(_compute)
+
+
 def _combine_lora_fingerprints(lora_items, single_value=False):
     fps = []
     seen = set()
@@ -343,6 +380,69 @@ class GraphHasher:
             raise Uncacheable(f"{self.label(node_id)} segment is missing carried_video")
         return segment
 
+    def _resolve_ran_inputs(self, inputs, keys):
+        resolved_values = {}
+        for key in keys:
+            raw = inputs.get(key)
+            if is_link(raw) and str(raw[0]) in self.ran:
+                src_values = self.outputs(str(raw[0]))
+                src_slot = int(raw[1])
+                if src_values is not None and 0 <= src_slot < len(src_values):
+                    val = src_values[src_slot]
+                    if isinstance(val, (tuple, list)) and len(val) == 1:
+                        val = val[0]
+                    resolved_values[key] = val
+        return resolved_values
+
+    def _upstream_context_windows(self, start_node_id, start_inputs):
+        from . import continuity_resolution
+        cur_link = start_inputs.get("model")
+        seen = {str(start_node_id)}
+        while is_link(cur_link):
+            nid = str(cur_link[0])
+            if nid in seen or not self.dynprompt.has_node(nid):
+                return None
+            seen.add(nid)
+            node = self.dynprompt.get_node(nid)
+            ctype = node.get("class_type", "")
+            ninputs = node.get("inputs", {})
+            if ctype == "H3C_ContextWindows":
+                seg_link = ninputs.get("segment")
+                has_segment = is_link(seg_link)
+                cw_frames = None
+                if has_segment:
+                    values = self.outputs(str(seg_link[0]))
+                    slot = int(seg_link[1])
+                    if values is None or slot < 0 or slot >= len(values):
+                        return None
+                    cw_seg = values[slot]
+                    if isinstance(cw_seg, (tuple, list)) and len(cw_seg) == 1:
+                        cw_seg = cw_seg[0]
+                    cw_frames = getattr(cw_seg, "frames", None)
+                cw_resolved = self._resolve_ran_inputs(
+                    ninputs, ("context_length", "context_overlap", "min_frames")
+                )
+                return continuity_resolution.active_context_windows_settings(
+                    ninputs,
+                    cw_frames,
+                    has_segment=has_segment,
+                    resolved_values=cw_resolved,
+                )
+            if ctype in ("H3C_ContinuityProtection", "MiniMaxH3ContextWindows", "MiniMaxH3ContextWindowsNode"):
+                return None
+            if ctype in continuity_resolution.MODEL_BRANCH_NODES:
+                try:
+                    branch_seg = self._resolve_segment_input(nid, ninputs)
+                except Uncacheable:
+                    return None
+                active_key = continuity_resolution.active_model_input(
+                    ninputs, branch_seg.carried_video is not None
+                )
+                cur_link = ninputs.get(active_key)
+                continue
+            cur_link = ninputs.get("model")
+        return None
+
     def node(self, node_id):
         if node_id in self.memo:
             return self.memo[node_id]
@@ -352,22 +452,39 @@ class GraphHasher:
         class_type = node.get("class_type", "")
         inputs = node.get("inputs", {})
         resolved = None
+        skip_is_changed = False
         from . import continuity_resolution
         if class_type == 'H3C_ContinuityProtection':
-            passed = inputs.get('enabled', True) is False
+            prot_resolved = self._resolve_ran_inputs(inputs, ("enabled", "on_context_windows"))
+            enabled_val = prot_resolved.get("enabled", inputs.get("enabled", True))
+            passed = enabled_val is False
+            segment = None
             segment_link = inputs.get('segment')
             if not passed and is_link(segment_link):
                 values = self.outputs(str(segment_link[0]))
-                if values is not None and int(segment_link[1]) < len(values):
-                    segment = values[int(segment_link[1])]
+                slot = int(segment_link[1])
+                if values is not None and 0 <= slot < len(values):
+                    segment = values[slot]
                     if isinstance(segment, (tuple, list)) and len(segment) == 1:
                         segment = segment[0]
                     from .protection import passthrough_reason
                     passed = bool(passthrough_reason(segment))
+            if not passed and segment is not None:
+                has_windowed_work = continuity_resolution.segment_has_windowed_protection_work(segment)
+                if not has_windowed_work:
+                    upstream_cw = self._upstream_context_windows(node_id, inputs)
+                    passed = continuity_resolution.protection_skips_for_context_windows(
+                        inputs,
+                        getattr(segment, "frames", None),
+                        upstream_cw,
+                        has_windowed_work=has_windowed_work,
+                        resolved_values=prot_resolved,
+                    )
             if not passed:
                 raise Uncacheable('continuity protection requires a live sampling receipt')
-            # A disabled/fresh protection node returns model/latent unchanged; its segment is not sampled.
+            # A disabled/fresh/multi-window passthrough protection node returns model/latent unchanged; its segment is not sampled.
             inputs = continuity_resolution.filter_protection_passthrough_inputs(inputs)
+            skip_is_changed = True
         elif class_type == "H3C_ContinuationModel":
             segment = self._resolve_segment_input(node_id, inputs)
             continues = segment.carried_video is not None
@@ -390,8 +507,45 @@ class GraphHasher:
                 if segment is not None and hasattr(segment, "lora_overrides"):
                     segment_overrides = getattr(segment, "lora_overrides", None)
             resolved = continuity_resolution.resolve_timeline_clip_loras(inputs, segment_overrides)
+        elif class_type == "H3C_ContextWindows":
+            segment_link = inputs.get("segment")
+            resolved_values = self._resolve_ran_inputs(
+                inputs, ("context_length", "context_overlap", "min_frames")
+            )
+            if is_link(segment_link):
+                values = self.outputs(str(segment_link[0]))
+                slot = int(segment_link[1])
+                if values is None or slot < 0 or slot >= len(values):
+                    raise Uncacheable(f"{self.label(node_id)} segment output is not available")
+                segment = values[slot]
+                if isinstance(segment, (tuple, list)) and len(segment) == 1:
+                    segment = segment[0]
+                segment_frames = getattr(segment, "frames", None)
+            else:
+                segment_frames = None
+            inputs = continuity_resolution.resolve_context_windows(
+                inputs,
+                segment_frames,
+                resolved_values=resolved_values,
+            )
+        elif class_type == "H3C_SigmasTail":
+            segment_link = inputs.get("segment")
+            if is_link(segment_link):
+                segment = self._resolve_segment_input(node_id, inputs)
+                continues = segment.carried_video is not None
+            else:
+                continues = True
+            sigmas_resolved = self._resolve_ran_inputs(inputs, ("strength", "tail_steps"))
+            resolved_inputs = continuity_resolution.resolve_sigmas_tail(
+                inputs,
+                continues,
+                resolved_values=sigmas_resolved,
+            )
+            if resolved_inputs is None:
+                raise Uncacheable(f"{self.label(node_id)} strength or tail_steps is not available")
+            inputs = resolved_inputs
         h = hashlib.sha256(b"class" + class_type.encode())
-        if _has_fingerprint(node_class(class_type)):
+        if not skip_is_changed and _has_fingerprint(node_class(class_type)):
             changed = node.get("is_changed")
             if changed is None or _is_nan(changed):
                 raise Uncacheable(f"{self.label(node_id)} can change from run to run, so its result can't be "
@@ -1074,9 +1228,12 @@ class H3C_DiskCache(io.ComfyNode):
 
     @classmethod
     def _key(cls, namespace, values):
-        if not NAMESPACE.match(namespace or ""):
+        if not isinstance(namespace, str) or not NAMESPACE.match(namespace):
             raise ValueError("H3 Disk Cache: namespace must be 1-64 letters, digits, _ or -")
-        return describe_key(cls.hidden.dynprompt, cls.hidden.unique_id, namespace, values, cls.hidden.execution_list)
+        hidden = getattr(cls, "hidden", None)
+        if hidden is None or getattr(hidden, "dynprompt", None) is None:
+            raise Uncacheable("missing prompt graph context")
+        return describe_key(hidden.dynprompt, hidden.unique_id, namespace, values, hidden.execution_list)
 
     @classmethod
     def validate_inputs(cls, mode=None, namespace=None, **kwargs):
@@ -1095,7 +1252,7 @@ class H3C_DiskCache(io.ComfyNode):
         values = _unwrap(keys, lazy=True)
         if any(isinstance(value, ExecutionBlocker) for value in values.values()):
             return []
-        if mode != "use":
+        if mode != "use" or not isinstance(namespace, str):
             return ["result"]
         try:
             key, _ = cls._key(namespace, values)

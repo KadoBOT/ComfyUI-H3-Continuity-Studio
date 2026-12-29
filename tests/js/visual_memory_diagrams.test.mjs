@@ -102,7 +102,7 @@ test('applicableMemoryModes enforces adjacency, scene boundaries, tracks, and ca
   assert.equal(adjById.scene.applicable, true);
   assert.match(adjById.cast.detail, /No Cast bible yet/i);
 
-  // 4) Multi-track: clips on different video tracks cannot use scene or scene_tail
+  // 4) Multi-track: clips on different video tracks cannot use scene, scene_tail, or cast
   const multiTrack = {
     version: 1,
     requires: ['timeline-tracks-1'],
@@ -118,8 +118,35 @@ test('applicableMemoryModes enforces adjacency, scene boundaries, tracks, and ca
   const crossTrack = Object.fromEntries(applicableMemoryModes(multiTrack, 0, 1).map((o) => [o.id, o]));
   assert.equal(crossTrack.scene.disabled, true);
   assert.equal(crossTrack.scene_tail.disabled, true);
+  assert.equal(crossTrack.cast.disabled, true);
+  assert.equal(crossTrack.cast.applicable, false);
+  assert.equal(crossTrack.cast.reason, 'Same track only');
   assert.equal(crossTrack.selected.applicable, true);
-  assert.equal(crossTrack.cast.applicable, true);
+  assert.throws(
+    () => applyMemoryConnection(multiTrack, { earlierIdx: 0, laterIdx: 1, mode: 'cast' }),
+    /Same track only/,
+  );
+
+  // 5) Multi-track out-of-order flat indices on the same track compare chronological start
+  const outOfOrder = {
+    version: 1,
+    requires: ['timeline-tracks-1'],
+    tracks: [{ id: 'v1', name: 'V1', type: 'video' }],
+    bible: { entities: [{ id: 'e1', kind: 'character', name: 'Mara' }] },
+    boxes: [
+      { id: 'late', track: 'v1', start: 60, frames: 60, cut: true, memory: 'off', schedule: { entities: ['e1'], place: null } },
+      { id: 'early', track: 'v1', start: 0, frames: 60, cut: true, memory: 'off', schedule: { entities: ['e1'], place: null } },
+    ],
+  };
+  // index 1 (start 0) precedes index 0 (start 60) chronologically, while 0 -> 1 is backwards
+  assert.deepEqual(applicableMemoryModes(outOfOrder, 0, 1), []);
+  const chronoOpts = Object.fromEntries(applicableMemoryModes(outOfOrder, 1, 0).map((o) => [o.id, o]));
+  assert.equal(chronoOpts.cast.applicable, true);
+  assert.equal(chronoOpts.scene_tail.applicable, true);
+  const chronoRes = applyMemoryConnection(outOfOrder, { earlierIdx: 1, laterIdx: 0, mode: 'cast', frame: 12, pinEntityId: 'e1' });
+  assert.equal(chronoRes.earlierId, 'early');
+  assert.equal(chronoRes.laterId, 'late');
+  assert.deepEqual(outOfOrder.bible.entities[0].pins, [{ box: 'early', frame: 12 }]);
 
   // Invalid index pairs return empty list
   assert.deepEqual(applicableMemoryModes(state, 2, 1), []);
