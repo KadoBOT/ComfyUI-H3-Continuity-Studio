@@ -583,6 +583,119 @@ class ImportedVideosAIOpsTests(unittest.TestCase):
         patch_info = protection.patch_source_info(parsed, 0, entry, base_dir=self.folder, folder=self.folder)
         self.assertEqual(patch_info["status"], "skip")
 
+    def test_protection_multi_clip_imported_chain_falls_back_and_executes(self):
+        src = os.path.join(self.src_dir, "prot_chain.mp4")
+        _write_clean_mp4(src, 160, 96, frames=72, fps=24, with_audio=False)
+        imp0 = imported_videos.ingest_video(self.folder, src, box_id="imp_root", source_name="prot_chain.mp4")["entry"]
+
+        # Create native_1 (39f context + 51f new = 90f = 27 tokens, 150 audio ticks) on disk.
+        lat_h, lat_w = 4, 4
+        nat1_video = torch.randn(1, 24, 27, lat_h, lat_w, dtype=torch.float32) * 0.25 + 0.1
+        nat1_audio = torch.zeros(1, 32, 2, 150, dtype=torch.float32)
+        nat1 = {
+            "index": 2,
+            "stem": "seg_0002",
+            "created": "2026-11-30T03:00:00",
+            "frames": 90,
+            "context_frames": 39,
+            "played": 51,
+            "latent_width": lat_w * 16,
+            "latent_height": lat_h * 16,
+            "timeline": {"box": "native_1", "layout": "l1"},
+        }
+        store.save_segment(self.folder, nat1, nat1_video, nat1_audio, None)
+
+        nat2 = dict(nat1, index=3, stem="seg_0003", created="2026-11-30T03:01:00",
+                    timeline={"box": "native_2", "layout": "l2"})
+        store.save_segment(self.folder, nat2, nat1_video.clone(), nat1_audio.clone(), None)
+
+        manifest = store.load_manifest(self.folder)
+        manifest["segments"] = [imp0, nat1, nat2]
+        store.write_manifest(self.folder, manifest)
+        entries = {1: imp0, 2: nat1, 3: nat2}
+
+        parsed = rules.parse(
+            json.dumps(
+                {
+                    "version": 1,
+                    "requires": ["imported-videos-1"],
+                    "boxes": [
+                        {"id": "imp_root", "frames": 72, "exact": True, "cut": True, "imported": True, "import_name": "prot_chain.mp4"},
+                        {"id": "native_1", "frames": 51, "cut": False, "prompt": "Native continuation 1."},
+                        {"id": "native_2", "frames": 51, "cut": False, "prompt": "Native continuation 2."},
+                        {"id": "native_3", "frames": 51, "cut": False, "prompt": "Native continuation 3."},
+                        {"id": "cut_4", "frames": 90, "cut": True, "memory": "scene", "prompt": "Same-scene cut."},
+                    ],
+                }
+            )
+        )
+
+        # native_1 skips; native_2, native_3, and cut_4 anchor to native_1.
+        self.assertEqual(protection.source_info(parsed, 1, entries, lambda i, e: True, [], 0, folder=self.folder)["status"], "skip")
+        info_n2 = protection.source_info(parsed, 2, entries, lambda i, e: True, [], 0, folder=self.folder)
+        info_n3 = protection.source_info(parsed, 3, entries, lambda i, e: True, [], 0, folder=self.folder)
+        info_c4 = protection.source_info(parsed, 4, entries, lambda i, e: True, [], 0, folder=self.folder)
+        for info in (info_n2, info_n3, info_c4):
+            self.assertEqual(info["status"], "ready")
+            self.assertEqual(info["source"]["timeline"]["box"], "native_1")
+        self.assertEqual(info_n2["mode"], "continuation")
+        self.assertTrue(info_n2["same_shot"])
+        self.assertEqual(info_c4["mode"], "cut_memory")
+        self.assertFalse(info_c4["same_shot"])
+
+        # Exercise H3C_ContinuityProtection.execute on native_2 with full stabilization, feature_guard,
+        # tail_noise_aug, and seam_adapter_strength.
+        carried_v = nat1_video[:, :, -12:].clone()
+        latent_v = torch.randn(1, 24, 27, lat_h, lat_w, dtype=torch.float32)
+        latent_v[:, :, :12] = carried_v
+        latent_a = torch.zeros(1, 32, 2, 150, dtype=torch.float32)
+        vm = torch.ones(1, 1, 27, lat_h, lat_w, dtype=torch.float32)
+        vm[:, :, :12] = 0.0
+        am = torch.ones(1, 1, 1, 150, dtype=torch.float32)
+        latent = {"samples": NestedTensor((latent_v, latent_a)), "noise_mask": NestedTensor((vm, am))}
+        from h3_continuity import nodes
+        seq = nodes.SequenceRef("seq", self.folder, 3, nat1, None, None)
+        seg_n2 = nodes.SegmentPlan(
+            seq, 39, 0, 90, (lat_h, lat_w), carried_v, None,
+            protection_source=info_n2,
+        )
+
+        import comfy.model_base
+        import comfy.model_patcher
+        import types
+
+        core = comfy.model_base.MiniMaxH3.__new__(comfy.model_base.MiniMaxH3)
+        torch.nn.Module.__init__(core)
+        core.diffusion_model = types.SimpleNamespace(patch_size=(1, 2, 2), blocks=[object()] * 48)
+        core.latent_format = types.SimpleNamespace(
+            process_in=lambda t: t,
+            process_out=lambda t: t,
+        )
+        core.model_sampling = types.SimpleNamespace(audio_scale=3.0)
+        core.latent_shapes = None
+        if not hasattr(core, "_denoise_mask_values"):
+            core._denoise_mask_values = lambda *a, **k: {}
+        model = comfy.model_patcher.ModelPatcher(core, torch.device("cpu"), torch.device("cpu"))
+
+        out = protection.H3C_ContinuityProtection.execute(
+            model,
+            latent,
+            seg_n2,
+            enabled=True,
+            strength=0.70,
+            mode="full",
+            feature_guard=0.55,
+            tail_noise_aug=0.06,
+            seam_adapter_strength=0.5,
+        )
+        patched_model, prepared, owned_seg, message = out.args
+        self.assertIn("prepared", message)
+        self.assertIn("Feature guard", message)
+        self.assertIn("Tail noise aug", message)
+        self.assertIn(protection.RECEIPT_KEY, prepared)
+        self.assertTrue(patched_model.model_options.get("h3c_protection"))
+        self.assertEqual(owned_seg.protection_source["source"]["timeline"]["box"], "native_1")
+
 
 if __name__ == "__main__":
     unittest.main()
