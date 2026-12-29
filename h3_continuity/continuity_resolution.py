@@ -66,7 +66,18 @@ CONTINUITY_NODE_INPUTS: dict[str, dict[str, str]] = {
         "segment": "segment_selector",
         "min_frames": "skip_threshold",
     },
+    "H3C_SigmasTail": {
+        "sigmas": "passthrough_active",
+        "tail_steps": "tail_setting",
+        "strength": "tail_setting",
+        "segment": "segment_selector",
+    },
 }
+
+DEFAULT_CONTEXT_WINDOW_FRAMES = 124
+DEFAULT_CONTEXT_WINDOW_OVERLAP = 39
+DEFAULT_SIGMAS_TAIL_STEPS = 3
+DEFAULT_SIGMAS_TAIL_STRENGTH = 0.5
 
 PROTECTION_PASSTHROUGH_ALLOWLIST: frozenset[str] = frozenset(
     name for name, role in CONTINUITY_NODE_INPUTS["H3C_ContinuityProtection"].items()
@@ -75,6 +86,10 @@ PROTECTION_PASSTHROUGH_ALLOWLIST: frozenset[str] = frozenset(
 CONTEXT_WINDOWS_ACTIVE_INPUTS: frozenset[str] = frozenset(
     name for name, role in CONTINUITY_NODE_INPUTS["H3C_ContextWindows"].items()
     if role in ("passthrough_active", "window_setting")
+)
+SIGMAS_TAIL_ACTIVE_INPUTS: frozenset[str] = frozenset(
+    name for name, role in CONTINUITY_NODE_INPUTS["H3C_SigmasTail"].items()
+    if role in ("passthrough_active", "tail_setting")
 )
 ROUTER_PRESERVED_INPUTS: frozenset[str] = frozenset(
     name for name, role in CONTINUITY_NODE_INPUTS["H3C_ClipLoraRouter"].items()
@@ -375,59 +390,246 @@ def _resolve_context_window_number(
     return True, raw
 
 
+def _snapped_context_window_settings(
+    inputs: dict[str, Any],
+    resolved_values: dict[str, Any] | None,
+) -> tuple[int, int] | None:
+    len_resolved, len_val = _resolve_context_window_number(
+        inputs, "context_length", DEFAULT_CONTEXT_WINDOW_FRAMES, resolved_values
+    )
+    ovl_resolved, ovl_val = _resolve_context_window_number(
+        inputs, "context_overlap", DEFAULT_CONTEXT_WINDOW_OVERLAP, resolved_values
+    )
+    if not (len_resolved and ovl_resolved) or isinstance(len_val, bool) or isinstance(ovl_val, bool):
+        return None
+    try:
+        return timing.window_settings(int(len_val), int(ovl_val))
+    except (TypeError, ValueError):
+        return None
+
+
 def resolve_context_windows(
     inputs: dict[str, Any],
     segment_frames: Any,
     *,
     resolved_values: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Resolve effective H3C_ContextWindows inputs when ``segment`` is connected.
+    """Resolve effective H3C_ContextWindows inputs whether ``segment`` is connected or omitted.
 
     Mirrors ``H3C_ContextWindows.execute()``:
-    - Non-integer, boolean, missing, or non-positive ``segment_frames`` runs windowing.
+    - Non-integer, boolean, missing, or non-positive ``segment_frames`` runs windowing, dropping
+      ``segment`` and ``min_frames`` and snapping ``context_length`` / ``context_overlap`` to 17k+5.
     - When windowing skips (``frames <= min_frames`` or ``window_count <= 1``), returns only
       ``model`` plus a passthrough marker so edits to unused window settings keep cache hits.
     - When windowing runs, drops ``segment`` and ``min_frames`` and keeps the active windowing
-      inputs.
+      inputs with ``context_length`` and ``context_overlap`` snapped to H3's 17k+5 grid.
     - When a linked ``context_length``, ``context_overlap``, or ``min_frames`` value is not yet
       available and skipping cannot be proven, drops ``segment``, keeps remaining inputs, and
       includes ``segment_frames`` so caching remains sound without raising ``Uncacheable``.
     """
     active_inputs = {key: value for key, value in inputs.items() if key in CONTEXT_WINDOWS_ACTIVE_INPUTS}
+    snapped = _snapped_context_window_settings(inputs, resolved_values)
+    if snapped is not None:
+        active_inputs["context_length"] = snapped[0]
+        active_inputs["context_overlap"] = snapped[1]
+
     if not isinstance(segment_frames, int) or isinstance(segment_frames, bool) or segment_frames <= 0:
         return active_inputs
 
     min_resolved, min_val = _resolve_context_window_number(inputs, "min_frames", 0, resolved_values)
     if min_resolved:
-        try:
-            threshold = int(min_val or 0)
-        except (TypeError, ValueError):
+        if isinstance(min_val, bool):
             min_resolved = False
         else:
-            if threshold > 0 and segment_frames <= threshold:
-                skipped: dict[str, Any] = {"__context_windows_skipped__": True}
-                if "model" in inputs:
-                    skipped["model"] = inputs["model"]
-                return skipped
+            try:
+                threshold = int(min_val or 0)
+            except (TypeError, ValueError):
+                min_resolved = False
+            else:
+                if threshold > 0 and segment_frames <= threshold:
+                    skipped: dict[str, Any] = {"__context_windows_skipped__": True}
+                    if "model" in inputs:
+                        skipped["model"] = inputs["model"]
+                    return skipped
 
-    len_resolved, len_val = _resolve_context_window_number(inputs, "context_length", 124, resolved_values)
-    ovl_resolved, ovl_val = _resolve_context_window_number(inputs, "context_overlap", 39, resolved_values)
-    if len_resolved and ovl_resolved and not isinstance(len_val, bool) and not isinstance(ovl_val, bool):
-        try:
-            length, overlap = timing.window_settings(int(len_val), int(ovl_val))
-            count = timing.window_count(segment_frames, length, overlap)
-        except (TypeError, ValueError):
-            pass
-        else:
-            if count <= 1:
-                skipped = {"__context_windows_skipped__": True}
-                if "model" in inputs:
-                    skipped["model"] = inputs["model"]
-                return skipped
-            if min_resolved:
-                return active_inputs
+    if snapped is not None:
+        length, overlap = snapped
+        count = timing.window_count(segment_frames, length, overlap)
+        if count <= 1:
+            skipped = {"__context_windows_skipped__": True}
+            if "model" in inputs:
+                skipped["model"] = inputs["model"]
+            return skipped
+        if min_resolved:
+            return active_inputs
 
     fallback = {key: value for key, value in inputs.items() if key != "segment"}
     fallback["__segment_frames__"] = segment_frames
     return fallback
+
+
+def active_context_windows_settings(
+    inputs: dict[str, Any],
+    segment_frames: Any,
+    *,
+    has_segment: bool = False,
+    resolved_values: dict[str, Any] | None = None,
+) -> tuple[int, int] | None:
+    """Return snapped ``(context_length, context_overlap)`` when ``H3C_ContextWindows`` provably activates.
+
+    Returns ``None`` when windowing skips for ``segment_frames`` or when any gating widget is an
+    unresolved dynamic link.
+    """
+    snapped = _snapped_context_window_settings(inputs, resolved_values)
+    if snapped is None:
+        return None
+    length, overlap = snapped
+    if has_segment and isinstance(segment_frames, int) and not isinstance(segment_frames, bool) and segment_frames > 0:
+        min_resolved, min_val = _resolve_context_window_number(inputs, "min_frames", 0, resolved_values)
+        if not min_resolved or isinstance(min_val, bool):
+            return None
+        try:
+            threshold = int(min_val or 0)
+        except (TypeError, ValueError):
+            return None
+        if threshold > 0 and segment_frames <= threshold:
+            return None
+        if timing.window_count(segment_frames, length, overlap) <= 1:
+            return None
+    return length, overlap
+
+
+def context_windows_fit(
+    segment_frames: Any,
+    context_length: Any = DEFAULT_CONTEXT_WINDOW_FRAMES,
+    context_overlap: Any = DEFAULT_CONTEXT_WINDOW_OVERLAP,
+) -> tuple[bool, int, int]:
+    """Pure-Python counterpart to ``protection._context_windows_fit`` for H3C_ContextWindows settings.
+
+    Returns ``(fits_one_window, window_count, snapped_window_length)``.
+    """
+    if not isinstance(segment_frames, int) or isinstance(segment_frames, bool) or segment_frames <= 0:
+        return False, 2, DEFAULT_CONTEXT_WINDOW_FRAMES
+    length = context_length
+    overlap = context_overlap
+    if not isinstance(length, int) or isinstance(length, bool) or length <= 0:
+        length = DEFAULT_CONTEXT_WINDOW_FRAMES
+    if not isinstance(overlap, int) or isinstance(overlap, bool) or overlap <= 0:
+        overlap = DEFAULT_CONTEXT_WINDOW_OVERLAP
+    snapped_len, snapped_ov = timing.window_settings(length, overlap)
+    count = timing.window_count(segment_frames, snapped_len, snapped_ov)
+    return count <= 1, count, snapped_len
+
+
+def segment_has_windowed_protection_work(segment: Any) -> bool:
+    """Return True when ``segment`` carries regions requiring windowed protection hooks on
+    multi-window clips (matching ``H3C_ContinuityProtection.execute``).
+    """
+    if segment is None:
+        return True
+    info = getattr(segment, "protection_source", None)
+    record = getattr(segment, "timeline", None)
+    has_spatial_mask = bool(
+        (isinstance(info, dict) and info.get("has_spatial_mask"))
+        or (isinstance(record, dict) and record.get("has_spatial_mask"))
+    )
+    return (
+        getattr(segment, "carried_video", None) is not None
+        or getattr(segment, "carried_audio", None) is not None
+        or getattr(segment, "ending_video", None) is not None
+        or getattr(segment, "ending_audio", None) is not None
+        or has_spatial_mask
+    )
+
+
+def protection_skips_for_context_windows(
+    protection_inputs: dict[str, Any],
+    segment_frames: Any,
+    upstream_window_settings: tuple[int, int] | None,
+    *,
+    has_windowed_work: bool = True,
+    resolved_values: dict[str, Any] | None = None,
+) -> bool:
+    """Return True when ``H3C_ContinuityProtection`` with ``on_context_windows='auto'`` passes
+    through on a multi-window clip without carried/ending/spatial-mask regions (e.g., pure
+    multi-window ``cut_memory`` clips), matching ``H3C_ContinuityProtection.execute``.
+    """
+    if has_windowed_work or upstream_window_settings is None:
+        return False
+    if resolved_values is not None and "on_context_windows" in resolved_values:
+        raw_policy = resolved_values["on_context_windows"]
+    else:
+        raw_policy = protection_inputs.get("on_context_windows", "auto")
+    if is_link(raw_policy):
+        return False
+    policy = "auto" if raw_policy is None else raw_policy
+    if policy != "auto":
+        return False
+    length, overlap = upstream_window_settings
+    fits_one, _, _ = context_windows_fit(segment_frames, length, overlap)
+    return not fits_one
+
+
+def _integral_int(value: Any) -> int | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return int(value)
+    if isinstance(value, float):
+        return int(value) if math.isfinite(value) and value.is_integer() else None
+    return None
+
+
+def resolve_sigmas_tail(
+    inputs: dict[str, Any],
+    continues: bool,
+    *,
+    resolved_values: dict[str, Any] | None = None,
+) -> dict[str, Any] | None:
+    """Resolve effective ``H3C_SigmasTail`` inputs, matching ``H3C_SigmasTail.execute()``.
+
+    - Passes through (dropping ``segment``, ``tail_steps``, and ``strength``) when ``not continues``
+      (``segment.carried_video is None``) or ``strength == 0.0``.
+    - Returns ``None`` when ``continues`` is True and ``strength`` is an unavailable link or
+      non-finite value, or ``tail_steps`` is an invalid non-integral/boolean value, signaling
+      ``GraphHasher`` to raise ``Uncacheable``.
+    - When active, drops ``segment`` and hashes ``sigmas``, normalized ``tail_steps``, and
+      normalized ``strength``.
+    """
+    if not continues:
+        skipped: dict[str, Any] = {"__sigmas_tail_skipped__": True}
+        if "sigmas" in inputs:
+            skipped["sigmas"] = inputs["sigmas"]
+        return skipped
+
+    if resolved_values is not None and "strength" in resolved_values:
+        raw_strength = resolved_values["strength"]
+    else:
+        raw_strength = inputs.get("strength", DEFAULT_SIGMAS_TAIL_STRENGTH)
+    if is_link(raw_strength):
+        return None
+    strength = _finite_float(raw_strength)
+    if strength is None:
+        return None
+    if strength == 0.0:
+        skipped = {"__sigmas_tail_skipped__": True}
+        if "sigmas" in inputs:
+            skipped["sigmas"] = inputs["sigmas"]
+        return skipped
+
+    active = {key: value for key, value in inputs.items() if key in SIGMAS_TAIL_ACTIVE_INPUTS}
+    active["strength"] = strength
+    if resolved_values is not None and "tail_steps" in resolved_values:
+        tail_steps = _integral_int(resolved_values["tail_steps"])
+        if tail_steps is None:
+            return None
+        active["tail_steps"] = tail_steps
+    elif "tail_steps" not in active:
+        active["tail_steps"] = DEFAULT_SIGMAS_TAIL_STEPS
+    elif not is_link(active["tail_steps"]):
+        tail_steps = _integral_int(active["tail_steps"])
+        if tail_steps is None:
+            return None
+        active["tail_steps"] = tail_steps
+    return active
 
