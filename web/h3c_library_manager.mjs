@@ -5,7 +5,8 @@ import {ensureFocusStyle} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=7372258896e8';
 import {bindMenuPopover, bindTablist} from './h3c_a11y.mjs?v=86429c164546';
 import {createModalFocusManager, openAccessibleModalDialog} from './h3c_focus_trap.mjs?v=b350e23a78be';
-import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=c792a61384db';
+import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=309038362527';
+import {formatUserError} from './h3c_copy.mjs?v=b18bd8e6b009';
 
 let nextLibraryId = 0;
 
@@ -1003,8 +1004,10 @@ export class LibraryManager {
   }
 
   showStatus(message, isError = false) {
-    this.statusMessage = message || '';
     this.statusIsError = Boolean(isError);
+    this.statusMessage = message
+      ? (this.statusIsError ? formatUserError(message) : String(message))
+      : '';
     this.statusBanner.hidden = !this.statusMessage;
     this.statusBanner.classList.toggle('h3cl-banner-error', this.statusIsError);
     this.statusBanner.setAttribute('role', this.statusIsError ? 'alert' : 'status');

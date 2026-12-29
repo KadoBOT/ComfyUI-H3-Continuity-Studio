@@ -1,13 +1,13 @@
 import {decorateIcon, icon, setIconLabel} from './h3c_icons.mjs?v=e91c97b6efd3';
-import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=c792a61384db';
-import {LibraryManager} from './h3c_library_manager.mjs?v=a1b9530b184d';
+import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=309038362527';
+import {LibraryManager} from './h3c_library_manager.mjs?v=d7aef14a16dd';
 import {rememberDisclosures} from './h3c_switch_section.mjs?v=04e3bb4043b7';
 // The Studio: the page's one full-window view of a Timeline. While open it holds the editor's regions, and the linked
 // Story's actions, story and files, in its own layout, and it gives each one back to the place it came from when it
 // closes, opens another Timeline or the Timeline's Story changes. Its Story page edits the Story node's inputs.
 import { estimateRemainingMs, formatDuration, liveBadge, progressText, watchStatus } from './h3c_render_watch.mjs?v=e592a2b8749a';
-import { isBatchActive, isBatchNotice, isBatchPaused, isBatchPausedOnError, isBatchRecoverable } from './h3c_batch_client.mjs?v=f49f78d53758';
-import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=8c7736d92f0a';
+import { isBatchActive, isBatchNotice, isBatchPaused, isBatchPausedOnError, isBatchRecoverable } from './h3c_batch_client.mjs?v=1d89011e2674';
+import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=d00dfe05301c';
 import { templateRow } from './h3c_templates.mjs?v=f06546885f92';
 import { ideaImagesRow } from './h3c_idea_images.mjs?v=4b4e31ba783d';
 import { formatCastChanges } from './h3c_story_client.mjs?v=04c9216e258e';
@@ -17,7 +17,7 @@ import * as tracks from './h3c_tracks.mjs?v=2beaad31d4e1';
 import { draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=b26d3dab5cf5';
 import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3c_sequence_player.mjs?v=78572a13566d';
 import { ComparePlayer } from './h3c_compare_player.mjs?v=4953a1a394d9';
-import {historyShortcut} from './h3c_history.mjs?v=1d2e1d039419';
+import {historyShortcut} from './h3c_history.mjs?v=c80c7fd503ea';
 import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=7372258896e8';
 import {captureFocusOrigin, focusSurface, restoreFocus} from './h3c_focus.mjs?v=f52e67a0f441';
@@ -27,10 +27,10 @@ import {createConfirmDialog, openConfirmDialog} from './h3c_confirm_dialog.mjs?v
 import {createAsyncLock, runAsyncAction} from './h3c_async.mjs?v=39940d9948c7';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {StageTransport} from './h3c_transport.mjs?v=0ed64068cda1';
-import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=f5da1f4cb9df';
+import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=de172c6a9e53';
 import {StageAnnotationsOverlay} from './h3c_stage_annotations.mjs?v=b6797c5e03d0';
 import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=2ef2ff03450b';
-import {CONTINUOUS_EXPORT_COPY, DATASET_EXPORT_COPY, OPTIONAL_SOCKET_COPY, formatUnwiredSocketGuidance, formatUserError} from './h3c_copy.mjs?v=fd024fecd04d';
+import {CONTINUOUS_EXPORT_COPY, DATASET_EXPORT_COPY, OPTIONAL_SOCKET_COPY, formatUnwiredSocketGuidance, formatUserError} from './h3c_copy.mjs?v=b18bd8e6b009';
 import {scopesMatch} from './h3c_continuous_export_client.mjs?v=b80a051ff4b3';
 import {buildStarterClipSpec, getStarterTemplate, listStarterTemplates} from './h3c_starter_templates.mjs?v=da67462d3fff';
 import {
@@ -2583,7 +2583,10 @@ export class Studio {
     folderSelect.addEventListener('change', () => {
       const isNew = folderSelect.value === '__new__';
       newFolderInput.hidden = !isNew;
-      if (!reason) message.textContent = '';
+      if (!reason) {
+        message.textContent = '';
+        message.removeAttribute('role');
+      }
       if (isNew) newFolderInput.focus?.();
     });
     const submit = async () => {
@@ -2593,10 +2596,13 @@ export class Studio {
         ? newFolderInput.value.trim()
         : (String(folderSelect.value || '').trim() || defaultFolder);
       if (isCreatingFolder && !chosenFolder) {
+        message.setAttribute('role', 'alert');
         message.textContent = 'Enter a folder name.';
         newFolderInput.focus?.();
         return;
       }
+      message.textContent = '';
+      message.removeAttribute('role');
       create.disabled = true;
       try {
         await host.newProject({
@@ -2607,10 +2613,10 @@ export class Studio {
         });
         dialog.close();
       } catch (error) {
-        dialog.close();
-        dialog.remove();
-        this.newProjectDialog = null;
-        this.showProjectError(error);
+        create.disabled = false;
+        message.setAttribute('role', 'alert');
+        message.textContent = formatUserError(error, 'Could not create the project. Check your inputs and try again.');
+        create.focus?.();
       }
     };
     const create = button('Create project', 'Reset this Timeline inside the current workflow', submit, 'h3ct-primary');
@@ -2969,24 +2975,25 @@ export class Studio {
     this._pauseActivityTimer();
     this._stillBatchActivity = false;
     const isError = Boolean(error);
+    const displayText = text ? (isError ? formatUserError(text) : String(text)) : '';
     const hasStop = typeof onStop === 'function';
     const hasAction = Boolean(actionLabel) && typeof onAction === 'function';
-    this._activityOverride = {text, onStop, actionLabel, onAction, error: isError};
-    setText(this.writerMessage, text);
+    this._activityOverride = {text: displayText, onStop, actionLabel, onAction, error: isError};
+    setText(this.writerMessage, displayText);
     this.activityStopBtn.hidden = !hasStop;
     if (this.stillBatchRetryBtn) this.stillBatchRetryBtn.hidden = true;
     if (this.stillBatchSkipBtn) this.stillBatchSkipBtn.hidden = true;
     if (this.stillBatchCancelBtn) this.stillBatchCancelBtn.hidden = true;
     setText(this.activityActionBtn, actionLabel);
     this.activityActionBtn.hidden = !hasAction;
-    if (this.activityDismissBtn) this.activityDismissBtn.hidden = !text || hasStop;
+    if (this.activityDismissBtn) this.activityDismissBtn.hidden = !displayText || hasStop;
     this.activity?.classList?.toggle?.('is-error', isError);
-    this._activityAutoMs = (!hasStop && !hasAction && !isError && text && Number.isFinite(autoHideMs) && autoHideMs > 0)
+    this._activityAutoMs = (!hasStop && !hasAction && !isError && displayText && Number.isFinite(autoHideMs) && autoHideMs > 0)
       ? autoHideMs : 0;
     this._syncActivityVisibility();
     this._resumeActivityTimer();
-    if (text) {
-      this.announcer?.announce(text, {politeness: isError ? 'assertive' : 'polite'});
+    if (displayText) {
+      this.announcer?.announce(displayText, {politeness: isError ? 'assertive' : 'polite'});
     }
   }
 
@@ -3009,11 +3016,12 @@ export class Studio {
   }
 
   showErrorNotice(message) {
-    const text = String(message ?? '').trim();
-    if (!text) {
+    const raw = String(message ?? '').trim();
+    if (!raw) {
       this.hideErrorNotice();
       return;
     }
+    const text = formatUserError(raw, raw);
     if (this.errorToastText) setText(this.errorToastText, text);
     if (this.errorToast) this.errorToast.hidden = false;
     this.announcer?.announce(text, { politeness: 'assertive' });
@@ -3025,7 +3033,7 @@ export class Studio {
   }
 
   _showRecoveryError(prefix, error) {
-    const detail = String(error?.message ?? error ?? '').trim() || 'Unknown error';
+    const detail = formatUserError(error, 'Something went wrong. Please try again.');
     const message = prefix && !detail.toLowerCase().startsWith(prefix.toLowerCase())
       ? `${prefix}: ${detail}`
       : detail;
@@ -3163,7 +3171,7 @@ export class Studio {
       this.autosaveInput.checked = Boolean(host.isAutosaveEnabled());
     }
     if (status && this.projectActionNote && /Conflict|error|failed/i.test(status)) {
-      setText(this.projectActionNote, status);
+      setText(this.projectActionNote, formatUserError(status, status));
     }
   }
 
@@ -3425,7 +3433,7 @@ export class Studio {
       this.refreshNativeStory({checkpoints: false});
       this.refresh();
     } catch (err) {
-      this.showActivity({text: err?.message ?? String(err), error: true});
+      this.showActivity({text: formatUserError(err), error: true});
     }
   }
 
@@ -3467,7 +3475,7 @@ export class Studio {
           await host.projectStore.saveCheckpoint(name.trim(), host.projectPayload());
           this.projectActionNote.textContent = `Checkpoint “${name.trim()}” saved.`;
           await this.refreshCheckpoints();
-        } catch (err) { this.projectActionNote.textContent = err?.message ?? String(err); }
+        } catch (err) { this.projectActionNote.textContent = formatUserError(err, 'Could not save checkpoint. Try again.'); }
       });
     });
     const dupBtn = button('Duplicate project', 'Create an independent copy with its own sequence folder', () => {
@@ -3481,7 +3489,7 @@ export class Studio {
             this.refreshProjectTrigger();
             await this.refreshCheckpoints();
           }
-        } catch (err) { this.projectActionNote.textContent = err?.message ?? String(err); }
+        } catch (err) { this.projectActionNote.textContent = formatUserError(err, 'Could not duplicate project. Try again.'); }
       });
     });
     const exportBtn = button('Export JSON', 'Download a lightweight JSON archive (metadata, story settings, timeline, Cast)', () => {
@@ -3495,7 +3503,7 @@ export class Studio {
           document.body.append(link); link.click(); link.remove();
           setTimeout(() => URL.revokeObjectURL(url), 1000);
           this.projectActionNote.textContent = 'Exported lightweight project JSON.';
-        } catch (err) { this.projectActionNote.textContent = err?.message ?? String(err); }
+        } catch (err) { this.projectActionNote.textContent = formatUserError(err, 'Could not export project JSON. Try again.'); }
       });
     });
     const exportDatasetBtn = button('Export dataset', DATASET_EXPORT_COPY.buttonTooltip, () => {
@@ -3517,7 +3525,7 @@ export class Studio {
               this.refreshProjectTrigger();
               await this.refreshCheckpoints();
             }
-          } catch (err) { this.projectActionNote.textContent = err?.message ?? String(err); }
+          } catch (err) { this.projectActionNote.textContent = formatUserError(err, 'Could not import project JSON. Try again.'); }
         });
       };
       picker.click();
@@ -3529,7 +3537,7 @@ export class Studio {
           const count = res?.imported?.length ?? 0;
           this.projectActionNote.textContent = count ? `Imported ${count} legacy project(s).` : 'No new legacy projects found.';
           this.refreshProjectTrigger();
-        } catch (err) { this.projectActionNote.textContent = err?.message ?? String(err); }
+        } catch (err) { this.projectActionNote.textContent = formatUserError(err, 'Could not import legacy stories. Try again.'); }
       });
     });
     const deleteStoryBtn = button('Delete story', 'Delete the current saved story from Studio (media renders are kept)', async () => {
@@ -3558,7 +3566,7 @@ export class Studio {
           this.projectActionNote.textContent = `Deleted “${title}”.`;
           this.refreshProjectTrigger();
           await this.refreshCheckpoints();
-        } catch (err) { this.projectActionNote.textContent = err?.message ?? String(err); }
+        } catch (err) { this.projectActionNote.textContent = formatUserError(err, 'Could not delete story. Try again.'); }
       });
     });
     this._projectMutationButtons = [saveCp, dupBtn, importBtn, deleteStoryBtn];
@@ -3623,7 +3631,7 @@ export class Studio {
                 if (res?.project) host.applyLoadedProject(res.project);
                 this.projectActionNote.textContent = `Restored “${cp.name}” (safety checkpoint saved).`;
                 await this.refreshCheckpoints();
-              } catch (err) { this.projectActionNote.textContent = err?.message ?? String(err); }
+              } catch (err) { this.projectActionNote.textContent = formatUserError(err, 'Could not restore checkpoint. Try again.'); }
             });
           });
           const deleteBtn = button('Delete', 'Delete this checkpoint', () => {
@@ -3631,7 +3639,7 @@ export class Studio {
               try {
                 await host.projectStore.deleteCheckpoint(cp.id);
                 await this.refreshCheckpoints();
-              } catch (err) { this.projectActionNote.textContent = err?.message ?? String(err); }
+              } catch (err) { this.projectActionNote.textContent = formatUserError(err, 'Could not delete checkpoint. Try again.'); }
             });
           });
           restoreBtn.disabled = projectLock.busy;
@@ -3670,10 +3678,10 @@ export class Studio {
     const dialog = this.projectErrorDialog = el('dialog', 'h3cx-new-project');
     dialog.setAttribute('data-h3c-surface', '');
     dialog.setAttribute('aria-labelledby', 'h3cx-project-error-title');
-    const message = el('p', null, error?.message ?? String(error));
+    const message = el('p', null, formatUserError(error, 'Could not create the project. Check your inputs and try again.'));
     message.setAttribute('role', 'alert');
     dialog.append(Object.assign(el('h2', 'h3cx-title', 'New project failed'), {id:'h3cx-project-error-title'}), message);
-    dialog.append(button('Back to graph', 'Dismiss the error and return to ComfyUI’s workflow tabs', () => { this.close(); dialog.close(); }));
+    dialog.append(button('Close', 'Dismiss this error and stay in Studio', () => { dialog.close(); }));
     dialog.addEventListener('close', () => {
       dialog.remove();
       this.projectErrorDialog = null;
@@ -6791,8 +6799,9 @@ export class Studio {
     resultsEl.hidden = true;
 
     const setStatus = (msg, {running = false, current = null, total = null, error = false} = {}) => {
-      setText(statusEl, msg || '');
-      setText(this.writerMessage, msg || '');
+      const displayMsg = msg ? (error ? formatUserError(msg) : String(msg)) : '';
+      setText(statusEl, displayMsg);
+      setText(this.writerMessage, displayMsg);
       if (running) {
         progressBar.hidden = false;
         if (Number.isFinite(current) && Number.isFinite(total) && total > 0) {
@@ -6806,8 +6815,8 @@ export class Studio {
       }
       this._syncStoryProgressRow();
       this._syncActivityVisibility();
-      if (msg) {
-        this.announcer?.announce(msg, {
+      if (displayMsg) {
+        this.announcer?.announce(displayMsg, {
           politeness: error ? 'assertive' : 'polite',
           dedupe: !error,
         });
@@ -6844,7 +6853,7 @@ export class Studio {
         this.refreshNativeStory();
         this.refresh();
       } catch (err) {
-        setStatus(err?.message ?? String(err), {running: false, error: true});
+        setStatus(formatUserError(err, 'Story request failed. Try again.'), {running: false, error: true});
       } finally {
         this._storyBusy = false;
         syncActionButtons();
@@ -7235,7 +7244,7 @@ export class Studio {
     );
 
     const aiBox = el('details', 'h3cx-story-section');
-    aiBox.append(el('summary', null, 'AI Backend & Settings'));
+    aiBox.append(el('summary', null, 'AI Provider & Settings'));
     const aiBody = el('div', 'h3cx-inputs');
     const backendNote = el('p', 'h3cx-note', 'Loading AI settings…');
     const backendRevealWrap = el('div', 'h3c-socket-callout-actions');
@@ -7253,8 +7262,8 @@ export class Studio {
     };
     backendRevealWrap.hidden = true;
     const backendSelect = el('select');
-    backendSelect.setAttribute('aria-label', 'AI backend');
-    for (const [val, lbl] of [['auto', 'Auto (ComfyUI node if wired, else API)'], ['comfy_node', 'ComfyUI Generate Text node'], ['http', 'OpenAI-compatible API endpoint']]) {
+    backendSelect.setAttribute('aria-label', 'AI provider');
+    for (const [val, lbl] of [['auto', 'Auto (ComfyUI node if wired, else external AI)'], ['comfy_node', 'ComfyUI Generate Text node'], ['http', 'External AI service (OpenAI-compatible)']]) {
       backendSelect.append(Object.assign(el('option', null, lbl), {value: val}));
     }
     const urlInput = Object.assign(el('input'), {type: 'text', placeholder: 'http://localhost:1234/v1'});
@@ -7288,7 +7297,7 @@ export class Studio {
         keyInput.value = '';
         syncKeyStatus();
         backendNote.textContent = removedHost ? `Forgot API key for ${removedHost}.` : 'API key forgotten.';
-      } catch (err) { backendNote.textContent = err.message; }
+      } catch (err) { backendNote.textContent = formatUserError(err, 'Could not remove the saved API key. Try again.'); }
     });
     forgetKeyBtn.hidden = true;
     const keyMeta = el('div', 'h3cx-key-meta');
@@ -7342,8 +7351,8 @@ export class Studio {
       syncKeyStatus();
       const chosen = this._userToggledBackend ?? res.active_backend ?? backendSelect.value;
       backendNote.textContent = chosen === 'http' && !urlInput.value.trim()
-        ? 'API endpoint selected — enter URL and model, then click Save AI settings.'
-        : `Active backend: ${chosen === 'comfy_node' ? 'ComfyUI Generate Text node' : 'HTTP API endpoint'}`;
+        ? 'External AI service selected — enter a server URL and model, then click Save AI settings.'
+        : `Active AI provider: ${chosen === 'comfy_node' ? 'ComfyUI Generate Text node' : 'External AI service'}`;
       syncBackendReveal();
     };
 
@@ -7354,8 +7363,8 @@ export class Studio {
     backendSelect.addEventListener('change', () => {
       this._userToggledBackend = backendSelect.value;
       backendNote.textContent = backendSelect.value === 'http' && !urlInput.value.trim()
-        ? 'API endpoint selected — enter URL and model, then click Save AI settings.'
-        : `Selected backend: ${backendSelect.value === 'comfy_node' ? 'ComfyUI Generate Text node' : backendSelect.value === 'http' ? 'HTTP API endpoint' : 'Auto'}`;
+        ? 'External AI service selected — enter a server URL and model, then click Save AI settings.'
+        : `Selected AI provider: ${backendSelect.value === 'comfy_node' ? 'ComfyUI Generate Text node' : backendSelect.value === 'http' ? 'External AI service' : 'Auto'}`;
       syncBackendReveal();
     });
 
@@ -7386,7 +7395,7 @@ export class Studio {
           syncKeyStatus();
         }
         backendNote.textContent = 'AI settings saved.';
-      } catch (err) { backendNote.textContent = err.message; }
+      } catch (err) { backendNote.textContent = formatUserError(err, 'Could not save AI settings. Try again.'); }
     });
     aiBody.append(backendNote, backendRevealWrap, backendSelect, urlInput, modelInput, keyInput, keyMeta, aiOptions, chunkMediaField, chunkMediaRouteCaption, saveAiBtn);
     aiBox.append(aiBody);

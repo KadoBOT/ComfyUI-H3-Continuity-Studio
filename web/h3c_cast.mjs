@@ -1,4 +1,4 @@
-import {ReferencePreparationPanel} from './h3c_reference_preparation.mjs?v=09b7247a63ab';
+import {ReferencePreparationPanel} from './h3c_reference_preparation.mjs?v=185aef5f3bdb';
 // The Studio's Cast page: a pure Entity Registry of characters, places and props, their reference pictures,
 // looks over time, voice clips, and pinned frames. Cast edits update the registry without rewriting clip prompts.
 import * as model from './h3c_timeline_model.mjs?v=0194171aef99';
@@ -9,6 +9,7 @@ import { drawsSame, ensureFocusStyle, setAccessibleLabel, setText } from './h3c_
 import { createModalFocusManager } from './h3c_focus_trap.mjs?v=b350e23a78be';
 import { decorateIcon, icon } from './h3c_icons.mjs?v=e91c97b6efd3';
 import { formatCastChanges } from './h3c_story_client.mjs?v=04c9216e258e';
+import { formatUserError } from './h3c_copy.mjs?v=b18bd8e6b009';
 
 const EMPTY_CAST = 'Cast holds characters, places, and props with their reference pictures, looks, voice clips, and pinned frames.';
 const STALE = 'The Timeline changed while Cast was updating; try again.';
@@ -977,7 +978,7 @@ class CastFieldAssist {
       if (controller.signal.aborted || err?.name === 'AbortError') {
         session.state = session.hasProposal ? 'preview' : 'compose';
       } else {
-        session.error = String(err?.message || err || 'Could not generate suggestion.');
+        session.error = formatUserError(err, 'Could not generate suggestion.');
         session.state = session.hasProposal ? 'preview' : 'error';
       }
       const live = this.fields.get(session.fieldId) ?? entry;
@@ -1126,7 +1127,7 @@ export class CastPage {
       return res;
     } catch (error) {
       this.aiError = true;
-      this.aiStatus = error?.message || String(error);
+      this.aiStatus = formatUserError(error, 'Could not update Cast with AI. Try again.');
       return null;
     } finally {
       this.aiBusy = false;

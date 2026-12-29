@@ -4,7 +4,7 @@ import {ensureFocusStyle} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=7372258896e8';
 import {createLiveAnnouncer} from './h3c_a11y.mjs?v=86429c164546';
 import {openAccessibleModalDialog} from './h3c_focus_trap.mjs?v=b350e23a78be';
-import {DATASET_EXPORT_COPY, formatUserError} from './h3c_copy.mjs?v=fd024fecd04d';
+import {DATASET_EXPORT_COPY, formatUserError} from './h3c_copy.mjs?v=b18bd8e6b009';
 
 let nextDatasetDialogId = 0;
 const STYLE_ID = 'h3c-dataset-export-dialog-style';

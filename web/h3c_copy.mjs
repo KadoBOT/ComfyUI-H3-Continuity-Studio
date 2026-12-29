@@ -153,7 +153,7 @@ export const OPTIONAL_SOCKET_COPY = Object.freeze({
     storyBackendFallback:
       'Configure an API URL & model, or reveal the hidden text_generator socket on H3C_Timeline to wire a ComfyUI Generate Text node.',
     storyBanner:
-      'text_generator is hidden by default on the Timeline node. Configure an API endpoint in AI Backend & Settings or reveal text_generator on the node to wire a local ComfyUI Generate Text node.',
+      'text_generator is hidden by default on the Timeline node. Configure an External AI service in AI Provider & Settings or reveal text_generator on the node to wire a local ComfyUI Generate Text node.',
   }),
 });
 
@@ -242,7 +242,7 @@ const HTTP_STATUS_MESSAGES = Object.freeze({
   400: 'The request was rejected because some settings are invalid. Check your inputs and try again.',
   401: 'Authentication is required to complete this action.',
   403: 'Permission was denied for this action.',
-  404: 'The requested item or endpoint could not be found on the ComfyUI server.',
+  404: 'The requested item could not be found on the ComfyUI server.',
   409: 'This action conflicts with an active render or another change. Wait a moment and try again.',
   413: 'The uploaded file or request is too large for the server.',
   422: 'The server could not process the request with the current settings.',
@@ -262,6 +262,10 @@ export function sanitizeUserCopy(text) {
   out = out.replace(/(?<![a-zA-Z0-9_])boxes(?![a-zA-Z0-9_])/g, 'clips');
   out = out.replace(/(?<![a-zA-Z0-9_])Box(?![a-zA-Z0-9_])/g, 'Clip');
   out = out.replace(/(?<![a-zA-Z0-9_])box(?![a-zA-Z0-9_])/g, 'clip');
+  // Replace leaked transport/backend jargon with plain creator language.
+  out = out.replace(/\brequires a live Studio backend\b/gi, 'requires a running ComfyUI server');
+  out = out.replace(/\blive Studio backend\b/gi, 'running ComfyUI server');
+  out = out.replace(/\bendpoint is unavailable\b/gi, 'is unavailable right now');
   return out;
 }
 
@@ -270,7 +274,7 @@ function extractStatusCode(error, rawMessage) {
     const status = Number(error.status ?? error.statusCode);
     if (Number.isInteger(status) && status >= 400 && status <= 599) return status;
   }
-  const match = String(rawMessage ?? '').match(/\b(?:HTTP\s+)?([45]\d{2})\b/i);
+  const match = String(rawMessage ?? '').match(/\b(?:(?:HTTP|Server\s+error)\s+)?([45]\d{2})\b/i);
   if (match) {
     const parsed = Number(match[1]);
     if (Number.isInteger(parsed)) return parsed;
@@ -282,8 +286,11 @@ function isRawHttpOrTransportMessage(text) {
   if (!text) return true;
   if (/^<!doctype\b|^<html\b/i.test(text)) return true;
   if (/^(?:HTTP\s*)?[45]\d{2}(?:\s*[:\-–—]?\s*[A-Za-z][A-Za-z\s-]*)?\.?$/i.test(text)) return true;
+  if (/^Server\s+error\s+[45]\d{2}\.?$/i.test(text)) return true;
+  if (/^(?:Queue|History)\s+lookup\s+HTTP\s+(?:[45]\d{2}|error)\.?$/i.test(text)) return true;
+  if (/\b(?:non-JSON\s+data|invalid\s+JSON)\s*\(\s*HTTP\s+(?:[45]\d{2}|error)\s*\)/i.test(text)) return true;
   if (/^(?:Internal Server Error|Bad Gateway|Service Unavailable|Gateway Timeout|Bad Request|Not Found|Unauthorized|Forbidden|Conflict|Unprocessable Entity|Too Many Requests)\.?$/i.test(text)) return true;
-  if (/^[^:]+failed\s*\(\s*HTTP\s+[45]\d{2}\s*\)\.?$/i.test(text)) return true;
+  if (/^[^:]+failed\s*\(\s*HTTP\s+(?:[45]\d{2}|error)\s*\)\.?$/i.test(text)) return true;
   if (/^\[object\s+[^\]]+\]$/i.test(text)) return true;
   return false;
 }
@@ -302,27 +309,63 @@ export function formatUserError(error, fallback = 'Something went wrong. Please 
   }
   raw = raw.replace(/\s+/g, ' ').trim();
 
-  if (/^(?:TypeError:\s*)?(?:Failed to fetch|NetworkError\b|Load failed\b)/i.test(raw)) {
+  if (/^(?:TypeError:\s*)?(?:Failed to fetch|NetworkError\b|Load failed\b|Network error\s*\(\s*server unreachable\s*\))/i.test(raw)) {
     return 'Could not reach the ComfyUI server. Check that ComfyUI is running and try again.';
   }
 
+  if (/^requires a live Studio backend\.?$/i.test(raw)) {
+    return 'This action requires a running ComfyUI server. Check that ComfyUI is running and try again.';
+  }
+
+  const endpointUnavailable = raw.match(/^(?:(.+?)\s+)?endpoint\s+is\s+unavailable\.?$/i);
+  if (endpointUnavailable) {
+    const subject = sanitizeUserCopy(endpointUnavailable[1] || '');
+    return subject
+      ? `${subject} is unavailable right now. Check that ComfyUI is running and try again.`
+      : 'This action is unavailable right now. Check that ComfyUI is running and try again.';
+  }
+
   const status = extractStatusCode(error, raw);
-  if (isRawHttpOrTransportMessage(raw)) {
+  const statusFallback = () => {
     if (status && HTTP_STATUS_MESSAGES[status]) return HTTP_STATUS_MESSAGES[status];
     if (status && status >= 500) return HTTP_STATUS_MESSAGES[500];
     if (status && status >= 400) return HTTP_STATUS_MESSAGES[400];
     return safeFallback;
+  };
+
+  if (isRawHttpOrTransportMessage(raw)) {
+    if (/\b(?:non-JSON\s+data|invalid\s+JSON)\b/i.test(raw)) {
+      return (status && HTTP_STATUS_MESSAGES[status]) || HTTP_STATUS_MESSAGES[502];
+    }
+    return statusFallback();
   }
 
-  // Strip trailing "(HTTP 500)" or leading "HTTP 500:" wrappers while keeping domain details.
-  let cleaned = raw
-    .replace(/\s*\(\s*HTTP\s+[45]\d{2}\s*\)(?=[.!?]?\s*$)/i, '')
-    .replace(/^HTTP\s+[45]\d{2}\s*[:\-–—]\s*/i, '')
-    .trim();
+  // Unwrap "Server error 500 (detail)" or "HTTP 400 (detail)" while preserving actionable detail.
+  let cleaned = raw;
+  const wrappedStatus = cleaned.match(/^(?:Server\s+error|HTTP)\s+[45]\d{2}\s*\((.+)\)\.?$/i);
+  if (wrappedStatus) {
+    cleaned = wrappedStatus[1].trim();
+  } else {
+    // Handle "<Prefix> failed (HTTP 500): <detail>" where detail may be HTML or raw HTTP text.
+    const prefixedHttp = cleaned.match(/^([^:]+?)\s*\(\s*HTTP\s+(?:[45]\d{2}|error)\s*\)\s*:\s*(.+)$/i);
+    if (prefixedHttp) {
+      const prefix = prefixedHttp[1].trim();
+      const detail = prefixedHttp[2].trim();
+      if (!detail || isRawHttpOrTransportMessage(detail)) {
+        return statusFallback();
+      }
+      cleaned = `${prefix}: ${detail}`;
+    } else {
+      // Strip trailing "(HTTP 500)" or leading "HTTP 500:" / "Server error 500:" wrappers while keeping domain details.
+      cleaned = cleaned
+        .replace(/\s*\(\s*HTTP\s+(?:[45]\d{2}|error)\s*\)(?=[.!?]?\s*$)/i, '')
+        .replace(/^(?:HTTP|Server\s+error)\s+[45]\d{2}\s*[:\-–—]\s*/i, '')
+        .trim();
+    }
+  }
 
   if (!cleaned || isRawHttpOrTransportMessage(cleaned)) {
-    if (status && HTTP_STATUS_MESSAGES[status]) return HTTP_STATUS_MESSAGES[status];
-    return safeFallback;
+    return statusFallback();
   }
 
   cleaned = sanitizeUserCopy(cleaned);

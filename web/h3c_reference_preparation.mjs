@@ -5,7 +5,7 @@ import {stringifyJSON,seedValue} from './h3c_project.mjs?v=e208a8947e2d';
 import {ImageJobClient} from './h3c_image_jobs.mjs?v=23d3e1bb0ccf';
 import {setAccessibleLabel} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {bindTablist,wireRadioGroup} from './h3c_a11y.mjs?v=86429c164546';
-import {OPTIONAL_SOCKET_COPY, missingSocketFromError} from './h3c_copy.mjs?v=fd024fecd04d';
+import {OPTIONAL_SOCKET_COPY, missingSocketFromError} from './h3c_copy.mjs?v=b18bd8e6b009';
 
 let nextRefPrepId = 0;
 export const REFERENCE_CATEGORIES = ['cast','locations','props'];

@@ -9,7 +9,7 @@ import {openImageLightbox} from './h3c_reference_pictures.mjs?v=f0a33354b276';
 import {setText,syncChildren} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {SwitchSection} from './h3c_switch_section.mjs?v=04e3bb4043b7';
 import {promptSections} from './h3c_prompt_sections.mjs?v=1f35473e5668';
-import {OPTIONAL_SOCKET_COPY, formatUnwiredSocketGuidance, missingSocketFromError} from './h3c_copy.mjs?v=fd024fecd04d';
+import {OPTIONAL_SOCKET_COPY, formatUnwiredSocketGuidance, missingSocketFromError} from './h3c_copy.mjs?v=b18bd8e6b009';
 
 const MEMORY_LABELS = {scene: 'Same scene', scene_tail: 'Scene tail', selected: 'Selected moments', cast: 'Cast'};
 const key = target => target?.kind === 'shot' ? `shot:${target.shot}` : (target?.kind ?? '');

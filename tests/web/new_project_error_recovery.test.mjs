@@ -1,0 +1,331 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {findAll, installDom} from './fake_dom.mjs';
+import {Studio} from '../../web/h3c_studio.mjs';
+import {TimelineEditor} from '../../web/h3c_timeline_editor.mjs';
+import {TimelineHistory} from '../../web/h3c_history.mjs';
+import {LibraryManager} from '../../web/h3c_library_manager.mjs';
+import {TakesClient} from '../../web/h3c_takes.mjs';
+import {parseJSON, stringifyJSON} from '../../web/h3c_project.mjs';
+
+function setupStudioDom() {
+  installDom();
+  const body = document.createElement('body');
+  const docEl = document.createElement('html');
+  document.body = body;
+  document.documentElement = docEl;
+  const proto = Object.getPrototypeOf(document.createElement('div'));
+  Object.defineProperty(proto, 'isConnected', {
+    configurable: true,
+    get() {
+      let cur = this;
+      while (cur) {
+        if (cur === document.body || cur === document.head) return true;
+        cur = cur.parentNode;
+      }
+      return false;
+    },
+  });
+  proto.getBoundingClientRect ??= () => ({left: 0, top: 0, right: 900, bottom: 100, width: 900, height: 100});
+  proto.getClientRects ??= () => [proto.getBoundingClientRect()];
+  proto.setCustomValidity ??= () => {};
+  proto.checkValidity ??= () => true;
+  if (!('validity' in proto)) Object.defineProperty(proto, 'validity', {get: () => ({valid: true})});
+  proto.focus = function focus() { document.activeElement = this; };
+  proto.blur = function blur() { if (document.activeElement === this) document.activeElement = null; };
+  proto.close = function close() {
+    if (!this.open) return;
+    this.open = false;
+    this.dispatchEvent({type: 'close', target: this, currentTarget: this});
+  };
+  proto.showModal = function showModal() { this.open = true; };
+  proto.insertBefore ??= function insertBefore(node, ref) {
+    if (node.parentNode) {
+      const prevIdx = node.parentNode.children.indexOf(node);
+      if (prevIdx >= 0) node.parentNode.children.splice(prevIdx, 1);
+    }
+    node.parentNode = this;
+    const idx = ref ? this.children.indexOf(ref) : -1;
+    if (idx >= 0) this.children.splice(idx, 0, node);
+    else this.children.push(node);
+    return node;
+  };
+  proto.matches ??= function matches(selector) {
+    const tag = this.tagName?.toLowerCase() ?? '';
+    return selector.split(',').some((raw) => {
+      const s = raw.trim();
+      if (!s) return false;
+      if (s === tag) return true;
+      if (s.startsWith('.') && this.classList?.contains(s.slice(1))) return true;
+      return false;
+    });
+  };
+  proto.closest ??= function closest(selector) {
+    for (let cur = this; cur; cur = cur.parentNode) {
+      if (cur.matches?.(selector)) return cur;
+    }
+    return null;
+  };
+  proto.querySelectorAll ??= function querySelectorAll(selector) {
+    const parts = selector.split(',').map((p) => p.trim()).filter(Boolean);
+    return findAll(this, (node) => node !== this && parts.some((p) => node.matches?.(p)));
+  };
+  proto.querySelector ??= function querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; };
+  proto.scrollIntoView ??= () => {};
+  proto.setSelectionRange ??= () => {};
+  proto.setRangeText ??= function setRangeText(text) { this.value = (this.value ?? '') + text; };
+  proto.click = function click() {
+    if (!this.disabled) {
+      this.dispatchEvent({
+        type: 'click',
+        bubbles: true,
+        button: 0,
+        target: this,
+        currentTarget: this,
+        preventDefault() {},
+        stopPropagation() {},
+      });
+    }
+  };
+  const patchStyle = (node) => {
+    node.style.setProperty = function setProperty(k, v) { this[k] = v; };
+    node.style.removeProperty = function removeProperty(k) { delete this[k]; };
+    return node;
+  };
+  patchStyle(body);
+  patchStyle(docEl);
+  const origCreate = document.createElement.bind(document);
+  document.createElement = (tag) => patchStyle(origCreate(tag));
+  document.addEventListener ??= () => {};
+  document.removeEventListener ??= () => {};
+  document.execCommand ??= () => false;
+  globalThis.window = globalThis;
+  globalThis.addEventListener ??= () => {};
+  globalThis.removeEventListener ??= () => {};
+  globalThis.innerWidth = 1200;
+  globalThis.innerHeight = 800;
+  globalThis.matchMedia = () => ({matches: false, addEventListener() {}, removeEventListener() {}});
+  globalThis.MutationObserver = class { observe() {} disconnect() {} };
+  globalThis.localStorage = {getItem: () => null, setItem() {}};
+  globalThis.getComputedStyle ??= () => ({overflow: 'visible', getPropertyValue: () => ''});
+  globalThis.CustomEvent ??= class CustomEvent {
+    constructor(type, init = {}) { this.type = type; this.detail = init.detail; }
+  };
+}
+
+function makeHost(overrides = {}) {
+  let stored = JSON.stringify({
+    version: 1,
+    prompt: '',
+    boxes: [{id: 'c1', frames: 48, exact: true, prompt: 'Opening shot.', seed: 1}],
+  });
+  const host = {
+    read: () => stored,
+    write: (text) => { stored = text; },
+    context: () => 39,
+    settings: () => ({width: 512, height: 512, context_frames: 39}),
+    connected: () => ({images: [], audios: [], videos: [], video_audios: []}),
+    viewUrl: (file) => `/view?filename=${file.filename}`,
+    watch: () => ({running: false}),
+    runningBox: () => null,
+    title: () => 'Current project',
+    titleOf: (id) => id,
+    sequenceName: () => 'current_project',
+    changed() {},
+    story: () => null,
+    node: {id: 1, widgets: [], inputs: [], properties: {}},
+    hasVideo: () => true,
+    isAutosaveEnabled: () => true,
+    saved: {
+      bar: document.createElement('div'),
+      syncErrorBanner() {},
+      syncConflictBanner() {},
+      syncNoticeBanner() {},
+      syncPolling() {},
+    },
+    ...overrides,
+  };
+  host.editor = new TimelineEditor(host);
+  document.body.append(host.editor.root);
+  host.history = new TimelineHistory({
+    read: () => ({timeline: parseJSON(stored), settings: {}}),
+    identity: () => host.title(),
+    apply: (value) => { stored = stringifyJSON(value.timeline); host.editor.load(); },
+    notify: () => {},
+    group: () => null,
+    flush: () => {},
+  });
+  host.undoStep = () => host.history.capture();
+  return host;
+}
+
+test('openNewProject keeps dialog open, preserves form values, restores focus, and formats raw HTTP errors inline', async () => {
+  setupStudioDom();
+  let failFirst = true;
+  const calls = [];
+  const host = makeHost({
+    newProject: async (payload) => {
+      calls.push(payload);
+      if (failFirst) {
+        failFirst = false;
+        const err = new Error('Server error 500');
+        err.status = 500;
+        throw err;
+      }
+    },
+  });
+
+  const studio = new Studio();
+  studio.open(host);
+  studio.openNewProject();
+
+  const dialog = studio.newProjectDialog;
+  assert.ok(dialog && dialog.open, 'New Project dialog should open');
+
+  const inputs = findAll(dialog, (n) => n.tagName === 'INPUT');
+  const titleInput = inputs.find((n) => n.getAttribute('aria-label') === 'Project title (optional)');
+  const newFolderInput = inputs.find((n) => n.classList.contains('h3cx-new-folder-input'));
+  const folderSelect = findAll(dialog, (n) => n.classList.contains('h3cx-new-project-folder'))[0];
+  const starterSelect = findAll(dialog, (n) => n.classList.contains('h3cx-new-project-starter'))[0];
+  const message = findAll(dialog, (n) => n.classList.contains('h3cx-note'))[0];
+  const createBtn = findAll(dialog, (n) => n.tagName === 'BUTTON' && n.textContent === 'Create project')[0];
+
+  assert.ok(titleInput && folderSelect && newFolderInput && starterSelect && message && createBtn);
+
+  // Fill every form field including custom folder and starter template.
+  titleInput.value = 'Midnight Chase';
+  folderSelect.value = '__new__';
+  folderSelect.dispatchEvent({type: 'change', target: folderSelect});
+  newFolderInput.value = 'Season 2';
+  const starterOptions = findAll(starterSelect, (n) => n.tagName === 'OPTION');
+  const chosenTemplate = starterOptions.find((o) => o.value)?.value ?? '';
+  starterSelect.value = chosenTemplate;
+
+  // Submit and trigger server failure.
+  createBtn.click();
+  await new Promise((r) => setTimeout(r, 20));
+
+  assert.equal(calls.length, 1);
+  assert.equal(studio.root.hidden, false, 'Studio must remain open on New Project failure');
+  assert.equal(studio.projectErrorDialog ?? null, null, 'Secondary projectErrorDialog must not open');
+  assert.equal(studio.newProjectDialog, dialog, 'New Project dialog reference must be kept');
+  assert.equal(dialog.open, true, 'New Project dialog must stay open on failure');
+  assert.equal(titleInput.value, 'Midnight Chase', 'Title input must be preserved');
+  assert.equal(folderSelect.value, '__new__', 'Folder selection must be preserved');
+  assert.equal(newFolderInput.value, 'Season 2', 'New folder input must be preserved');
+  assert.equal(starterSelect.value, chosenTemplate, 'Starter template selection must be preserved');
+  assert.equal(createBtn.disabled, false, 'Create project button must be re-enabled');
+  assert.equal(document.activeElement, createBtn, 'Focus must return to Create project button');
+  assert.equal(message.getAttribute('aria-live'), 'polite');
+  assert.equal(message.getAttribute('role'), 'alert');
+  assert.doesNotMatch(message.textContent, /Server error 500|HTTP 500|\b500\b/i);
+  assert.match(message.textContent, /internal error|try again/i);
+
+  // Retrying with preserved fields succeeds and closes the dialog cleanly.
+  createBtn.click();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(calls.length, 2);
+  assert.deepEqual(calls[1], {
+    title: 'Midnight Chase',
+    folder: 'Season 2',
+    createFolder: true,
+    ...(chosenTemplate ? {starterTemplateId: chosenTemplate} : {}),
+  });
+  assert.equal(studio.newProjectDialog, null, 'Dialog closes after successful retry');
+  assert.equal(studio.root.hidden, false, 'Studio remains open after successful creation');
+});
+
+test('showProjectError formats raw errors and offers a Close button that keeps Studio open', () => {
+  setupStudioDom();
+  const host = makeHost();
+  const studio = new Studio();
+  studio.open(host);
+
+  studio.showProjectError(new Error('Queue lookup HTTP 503'));
+  const dialog = studio.projectErrorDialog;
+  assert.ok(dialog && dialog.open);
+
+  const alertEl = findAll(dialog, (n) => n.getAttribute('role') === 'alert')[0];
+  assert.ok(alertEl);
+  assert.doesNotMatch(alertEl.textContent, /Queue lookup|HTTP|503/i);
+  assert.match(alertEl.textContent, /temporarily unavailable|busy/i);
+
+  const closeBtn = findAll(dialog, (n) => n.tagName === 'BUTTON')[0];
+  assert.equal(closeBtn.textContent, 'Close');
+  closeBtn.click();
+
+  assert.equal(studio.projectErrorDialog, null);
+  assert.equal(studio.root.hidden, false, 'Closing showProjectError must keep Studio open');
+});
+
+test('Story AI settings use plain provider labels and format forgetKeyBtn failures', async () => {
+  setupStudioDom();
+  const host = makeHost({
+    storyClient: {
+      loadSettings: async () => ({
+        settings: {
+          preferred_backend: 'http',
+          base_url: 'http://localhost:1234/v1',
+          model: 'qwen',
+        },
+        active_backend: 'http',
+        hosts: ['localhost:1234'],
+        host: 'localhost:1234',
+        has_key: true,
+      }),
+      saveApiKey: async () => {
+        const err = new Error('HTTP 503');
+        err.status = 503;
+        throw err;
+      },
+    },
+  });
+
+  const studio = new Studio();
+  studio.open(host);
+  studio.showStory(host);
+  await new Promise((r) => setTimeout(r, 20));
+
+  const summaries = findAll(studio.storyPage, (n) => n.tagName === 'SUMMARY');
+  const aiSummary = summaries.find((s) => /AI Provider/i.test(s.textContent));
+  assert.ok(aiSummary, 'Story AI settings summary should say AI Provider & Settings');
+  assert.equal(aiSummary.textContent, 'AI Provider & Settings');
+
+  const controls = studio._storyAiControls;
+  assert.ok(controls);
+  assert.equal(controls.backendSelect.getAttribute('aria-label'), 'AI provider');
+  const optionTexts = findAll(controls.backendSelect, (n) => n.tagName === 'OPTION').map((o) => o.textContent);
+  assert.ok(optionTexts.some((t) => /External AI service/i.test(t)));
+  assert.ok(optionTexts.every((t) => !/API endpoint/i.test(t)));
+
+  // Trigger forgetKeyBtn failure and verify formatted output in backendNote.
+  assert.equal(controls.forgetKeyBtn.hidden, false);
+  controls.forgetKeyBtn.click();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.doesNotMatch(controls.backendNote.textContent, /HTTP 503|\b503\b/i);
+  assert.match(controls.backendNote.textContent, /temporarily unavailable|busy/i);
+});
+
+test('Shared UI error sinks (Studio.showActivity, LibraryManager.showStatus, TakesClient) normalize raw HTTP errors', async () => {
+  setupStudioDom();
+  const host = makeHost();
+  const studio = new Studio();
+  studio.open(host);
+
+  studio.showActivity({text: 'Server error 502', error: true});
+  assert.doesNotMatch(studio.writerMessage.textContent, /502|Server error/i);
+  assert.match(studio.writerMessage.textContent, /invalid response|ComfyUI/i);
+
+  const lib = new LibraryManager({request: async () => ({ok: true, projects: [], folders: []})});
+  lib.showStatus('Continuous Export preflight returned non-JSON data (HTTP 502): <html>Bad Gateway</html>', true);
+  assert.doesNotMatch(lib.statusMessage, /non-JSON|HTTP|502|<html/i);
+  assert.match(lib.statusMessage, /invalid response|ComfyUI/i);
+
+  const takes = new TakesClient(async () => {
+    throw new Error('History lookup HTTP 500');
+  });
+  const res = await takes.send('use', {box: 'c1'});
+  assert.equal(res.ok, false);
+  assert.doesNotMatch(res.error, /History lookup|HTTP|500/i);
+  assert.match(res.error, /internal error|try again/i);
+});

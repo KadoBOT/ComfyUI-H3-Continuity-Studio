@@ -388,7 +388,7 @@ export async function fetchPromptPresets(fetchImpl, {q = '', category = '', scop
 
 export async function savePromptPreset(fetchImpl, payload) {
   if (typeof fetchImpl !== 'function') {
-    throw new Error('Saving workspace presets requires a live Studio backend.');
+    throw new Error('Saving workspace presets is unavailable while ComfyUI is offline. Start ComfyUI and try again.');
   }
   const hasId = typeof payload?.id === 'string' && payload.id.trim().length > 0;
   const url = hasId ? `${PROMPT_PRESETS_URL}/${encodeURIComponent(payload.id.trim())}` : PROMPT_PRESETS_URL;
@@ -411,7 +411,7 @@ export async function savePromptPreset(fetchImpl, payload) {
 
 export async function deletePromptPreset(fetchImpl, presetId) {
   if (typeof fetchImpl !== 'function') {
-    throw new Error('Deleting workspace presets requires a live Studio backend.');
+    throw new Error('Deleting workspace presets is unavailable while ComfyUI is offline. Start ComfyUI and try again.');
   }
   const response = await fetchImpl(`${PROMPT_PRESETS_URL}/${encodeURIComponent(String(presetId))}`, {
     method: 'DELETE',
