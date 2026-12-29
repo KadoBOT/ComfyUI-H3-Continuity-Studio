@@ -5,9 +5,9 @@ import {reconcileSceneAnchors} from './h3c_still_scene.mjs?v=0906bb5de9d7';
 // decide how a box runs. Mirrors h3_continuity/timeline.py.
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=e208a8947e2d';
 import {imageDescriptionPrompt, imageDescriptionSource} from './h3c_image_descriptions.mjs?v=5f858b2b6a5a';
-import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=f690444356e6';
+import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=e0a20483d866';
 import {AUDIO_WINDOWS_FEATURE, THROUGH_BRIDGES_FEATURE, pruneWindows, resolveWindows, splitWindows, audioSourceLocked, sourceOrigin} from './h3c_audio_windows.mjs?v=767f832d1666';
-import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=f690444356e6';
+import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=e0a20483d866';
 import {FEATURE as STRUCTURED_PROMPTS_TOKEN, normalizePromptSpec, compilePromptSpec, canCombineMovements} from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
 export const FPS = 24;
 export const AUDIO_TICKS_PER_SECOND = 40;
@@ -222,7 +222,8 @@ export function fitExact(frames, fresh, context, limit = MAX_FRAMES) {
 export function droppedFrames(state, index, trackIndex = null) {
   const box = state.boxes[index];
   if (!box || box.imported === true) return 0;
-  return box.exact ? generatedFrames(box.frames, isFresh(state, index, trackIndex)) - box.frames : 0;
+  const ti = trackIndex?.trackIndex ?? trackIndex;
+  return box.exact ? generatedFrames(box.frames, isFresh(state, index, ti)) - box.frames : 0;
 }
 
 // The full rendered/base length of box `index` before non-destructive trim_in/trim_out.
@@ -2440,7 +2441,7 @@ function getClipWindows(clip, renderIndex, spans) {
 function windowIndexMaxEndBefore(entry, end) {
   const { sorted, prefixMaxEnd } = entry;
   const len = sorted.length;
-  if (!len || sorted[0].start >= end) return -Infinity;
+  if (!len || !(sorted[0].start < end)) return -Infinity;
   let lo = 0, hi = len - 1;
   while (lo < hi) {
     const mid = (lo + hi + 1) >> 1;
@@ -2450,7 +2451,7 @@ function windowIndexMaxEndBefore(entry, end) {
   return prefixMaxEnd[lo];
 }
 
-function activeAudioClipsPair(state, index, context, renderIndex = null) {
+function activeAudioClipsPair(state, index, context = 0, renderIndex = null) {
   const audioClips = state.audio_clips ?? [];
   if (!audioClips.length) return { activeZero: [], activeContext: [] };
   const ti = renderIndex?.trackIndex ?? null;
@@ -2458,7 +2459,8 @@ function activeAudioClipsPair(state, index, context, renderIndex = null) {
   const frames = baseStartFrame(state, index, ti);
   const rendered = box?.freeze && Number.isInteger(box.freeze.frames) ? box.freeze.frames : box.frames;
   const start = frames / FPS, end = start + rendered / FPS;
-  const afterContext = start - context / FPS;
+  const ctx = Number(context) || 0;
+  const afterContext = start - ctx / FPS;
   let spans = renderIndex?.spans ?? null;
   const activeZero = [];
   const activeContext = [];
@@ -3415,6 +3417,7 @@ export function slotNumber(name) {
   return value;
 }
 
+const EMPTY_MAP = new Map();
 const KIND_LABELS = {image: 'Picture', video: 'Video', audio: 'Audio'};
 const compareSlot = (a, b) => slotNumber(a) - slotNumber(b);
 
@@ -3524,7 +3527,6 @@ function fxNegated(text, start) {
   return items.every((item) => (item.match(/[\w-]+/g) ?? []).length <= 6);
 }
 
-const EMPTY_MAP = new Map();
 const PROMPT_LINT_CACHE_MAX = 512;
 const fxHitsCache = new Map();
 const continuationFeaturesCache = new Map();
@@ -3739,9 +3741,10 @@ export function describeBox(state, index, connected, context, renderIndex = null
   const keyframes = [first, last].filter(Boolean);
   const hasBoxWindows = renderIndex ? renderIndex.hasBoxWindows
     : (state.audio_clips ?? []).some((clip) => Object.hasOwn(clip, 'box_windows'));
+  const audioContext = Number(context) || 0;
   let activeZero, activeForAudios;
-  if (!fresh && context !== 0 && hasBoxWindows) {
-    ({ activeZero, activeContext: activeForAudios } = activeAudioClipsPair(state, index, context, renderIndex));
+  if (!fresh && audioContext !== 0 && hasBoxWindows) {
+    ({ activeZero, activeContext: activeForAudios } = activeAudioClipsPair(state, index, audioContext, renderIndex));
   } else {
     activeZero = activeAudioClips(state, index, 0, renderIndex);
     activeForAudios = activeZero;

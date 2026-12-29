@@ -957,13 +957,15 @@ test('multi-track dropConflictBlocker, carryConflictBlocker, and describeBox mat
   assert.equal(model.carryConflictBlocker(state, 4, 39, ti)?.code, 'carry_conflict');
 
   for (let i = 0; i < state.boxes.length; i++) {
+    assert.equal(model.droppedFrames(state, i, ti), model.droppedFrames(state, i));
+    assert.equal(model.droppedFrames(state, i, renderIndex), model.droppedFrames(state, i));
     assert.deepEqual(model.dropConflictBlocker(state, i, 39, ti), model.dropConflictBlocker(state, i, 39));
     assert.deepEqual(model.dropConflictBlocker(state, i, 39, renderIndex), model.dropConflictBlocker(state, i, 39));
     assert.equal(model.dropConflict(state, i, 39, ti), model.dropConflict(state, i, 39));
     assert.deepEqual(model.carryConflictBlocker(state, i, 39, ti), model.carryConflictBlocker(state, i, 39));
     assert.deepEqual(model.carryConflictBlocker(state, i, 39, renderIndex), model.carryConflictBlocker(state, i, 39));
     assert.equal(model.carryConflict(state, i, 39, ti), model.carryConflict(state, i, 39));
-    for (const ctx of [0, 39]) {
+    for (const ctx of [undefined, 0, 39]) {
       assert.deepEqual(
         model.describeBox(state, i, connected, ctx, renderIndex),
         model.describeBox(state, i, connected, ctx),
@@ -971,6 +973,9 @@ test('multi-track dropConflictBlocker, carryConflictBlocker, and describeBox mat
       );
     }
   }
+  // Specifically verify a non-fresh box with a box-window-locked audio clip retains its locked audio slot when context is undefined
+  const descUndefined = model.describeBox(state, 3, connected, undefined, renderIndex);
+  assert.ok(descUndefined.tags.some((t) => t.name === 'audio1'), 'box-window-locked audio1 must remain active when context is undefined');
 
   // Verify REF2VA describeBox does not duplicate-sort slot arrays (at most 1 sort for images + 1 for audios)
   let slotSortCalls = 0;
