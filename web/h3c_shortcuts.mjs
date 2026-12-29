@@ -33,6 +33,7 @@ export const CHARACTER_SHORTCUTS = Object.freeze({
   split: Object.freeze({ key: 's', code: 'KeyS', allowShiftInSingle: false }),
   marker: Object.freeze({ key: 'm', code: 'KeyM', allowShiftInSingle: false }),
   prevMarker: Object.freeze({ key: 'm', code: 'KeyM', requireShiftInSingle: true, singleOnly: true }),
+  grabFrame: Object.freeze({ key: 'g', code: 'KeyG', requireShiftInSingle: true }),
 });
 
 const CHARACTER_SHORTCUT_BY_KEY = Object.freeze(
@@ -75,6 +76,7 @@ export const STUDIO_SHORTCUTS = Object.freeze([
       Object.freeze({ keys: Object.freeze(['M']), characterKey: true, action: 'marker', description: 'Add or edit marker at playhead' }),
       Object.freeze({ keys: Object.freeze(['Shift', 'M']), characterKey: true, singleOnly: true, action: 'prevMarker', description: 'Jump to previous marker' }),
       Object.freeze({ keys: Object.freeze(['Alt', 'M']), description: 'Jump to next marker' }),
+      Object.freeze({ keys: Object.freeze(['Shift', 'G']), characterKey: true, action: 'grabFrame', description: 'Grab current frame as PNG' }),
       Object.freeze({ keys: Object.freeze(['Ctrl/Cmd', 'Shift', 'C']), description: 'Copy attributes from selected clip' }),
       Object.freeze({ keys: Object.freeze(['Ctrl/Cmd', 'Shift', 'V']), description: 'Paste attributes onto selected clip(s)' }),
       Object.freeze({ keys: Object.freeze(['Delete']), altKeys: Object.freeze(['Backspace']), description: 'Ripple delete selected clip, bridge, or patch' }),
@@ -267,8 +269,9 @@ export function formatShortcutItemKeys(item, mode = 'single') {
     };
   }
   if (normalizedMode === 'modifier') {
+    const baseKeys = item.keys.filter((k) => k !== 'Shift');
     return {
-      keys: ['Alt', 'Shift', ...item.keys],
+      keys: ['Alt', 'Shift', ...baseKeys],
       altKeys: null,
       disabled: false,
     };
