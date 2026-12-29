@@ -35,17 +35,17 @@ import {
 } from './h3c_batch_client.mjs?v=f49f78d53758';
 import { DEFAULT_AHEAD, QueueFeed, feedNote, lookupRunState, lookupRunStates, queueAhead } from './h3c_queue_feed.mjs?v=e716477f6f11';
 import { ContinuousExportClient, parsePreflightResponse } from './h3c_continuous_export_client.mjs?v=b80a051ff4b3';
-import { studio } from './h3c_studio.mjs?v=e1dcf9c5e459';
+import { studio } from './h3c_studio.mjs?v=808ae3a741f4';
 import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=70f1a6794a1a';
 import { optionalSocketsExpanded, resolveTriggerWords, revealOptionalSocket as revealOptionalSocketOnNode, setOptionalSocketsExpanded, syncOptionalSockets } from './h3c_timeline_sockets.mjs?v=8f12e076c7cb';
 import { unwiredSocketError } from './h3c_copy.mjs?v=fd024fecd04d';
-import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=dc6ac76c4d11';
+import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=26abc1ecbacc';
 import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=c579bc7e4b07';
 import {referenceImageFile} from './h3c_reference_sources.mjs?v=f0c84847cc71';
 import { pictureRefs } from './h3c_pictures.mjs?v=8c481e90be70';
 import { voiceRefs } from './h3c_voices.mjs?v=1c2412f64164';
 import {captureRecipe,captureTimelineId,captureStillBody,stillTimelineBody,recipeControls,StillClient,isolateVideoPrompt,videoOutputs,hasVideoOutput as compiledVideoOutput,graphWiring} from './h3c_stills.mjs?v=827b2c80533c';
-import {StillBatchClient} from './h3c_still_batch.mjs?v=284e0da16735';
+import {StillBatchClient} from './h3c_still_batch.mjs?v=e1006644319d';
 import {boundarySnapshot} from './h3c_frame_images.mjs?v=c4cb68807f9d';
 import {stillPromptSource,sameStillPromptSource} from './h3c_still_prompt_preparation.mjs?v=6cd6f4691384';
 import { TakesClient, reconcileMissingNote } from './h3c_takes.mjs?v=b75d2772d6b0';
@@ -490,6 +490,31 @@ export class TimelineHost {
       readBoundary:(boxId,options)=>this.readBoundary(boxId,options),
       pinGuide:async file=>{const result=await this.stillRequest('/h3c/stills/pin',{file});if(!result.ok)throw Error(result.error??'Cannot verify guide.');return result;},
       writeState:(state,options)=>this.writeStillState(state,options),
+      interruptPrompt:async promptId=>{
+        if(!promptId)return null;
+        try{
+          return await stopScopedRuns({
+            ownPromptIds:[promptId],
+            fetchImpl:this._batchFetch(),
+            directOnly:true,
+          });
+        }catch(error){
+          const msg=`Could not interrupt still: ${error?.message??error}`;
+          const shown=studio();
+          if(shown.host===this&&!shown.root?.hidden&&typeof shown.showErrorNotice==='function'){
+            if(this._stillInterruptFeedMessage&&this.feedMessage===this._stillInterruptFeedMessage){
+              this.feedMessage=null;
+            }
+            this._stillInterruptFeedMessage=null;
+            shown.showErrorNotice(msg);
+          }else{
+            this.feedMessage=msg;
+            this._stillInterruptFeedMessage=msg;
+            this.showProgress();
+          }
+          throw error;
+        }
+      },
       undoStep:recordStep,
       ready:async()=>{
         await this.saved.ready;
@@ -499,6 +524,10 @@ export class TimelineHost {
         }
       },
       onChange:()=>{
+        if(!this.stillBatchClient?.batch&&this._stillInterruptFeedMessage){
+          if(this.feedMessage===this._stillInterruptFeedMessage)this.feedMessage=null;
+          this._stillInterruptFeedMessage=null;
+        }
         this.editor?.stillBatch?.render?.();
         const fi=this.editor?.frameImages;
         if(fi?.boxId&&this.editor?.state?.boxes?.some(box=>box.id===fi.boxId)){
@@ -865,14 +894,30 @@ export class TimelineHost {
   async retrySingleClipFailure() {
     if (!this.canRetrySingleClipFailure()) return null;
     const saved = this._lastDirectRender;
-    this.lastEndedPromptId = null;
+    const prevEndedPromptId = this.lastEndedPromptId;
     this.feedMessage = null;
     this.showProgress();
-    if (saved.kind === 'steps') {
-      return this.queueSteps(cloneJSON(saved.steps));
+    try {
+      let result;
+      if (saved.kind === 'steps') {
+        result = await this.queueSteps(cloneJSON(saved.steps));
+      } else {
+        const [count, box, bridge, receipt, layer, patch, options] = saved.args;
+        result = await this.queue(count, box, bridge, receipt, layer, patch, options ? { ...options } : {});
+      }
+      if (this.lastEndedPromptId === prevEndedPromptId) {
+        this.lastEndedPromptId = null;
+      }
+      this.showProgress();
+      return result;
+    } catch (error) {
+      if (this.lastEndedPromptId == null) {
+        this.lastEndedPromptId = prevEndedPromptId;
+      }
+      this.feedMessage = `Could not retry render: ${error?.message ?? error}`;
+      this.showProgress();
+      throw error;
     }
-    const [count, box, bridge, receipt, layer, patch, options] = saved.args;
-    return this.queue(count, box, bridge, receipt, layer, patch, options ? { ...options } : {});
   }
 
   modelPreflightState() {
@@ -899,33 +944,40 @@ export class TimelineHost {
 
   async recheckModelPreflight({ retry = false } = {}) {
     const pendingAction = this._pendingPreflightAction;
+    let report;
     try {
       const meta = await this.loadObjectInfoMetadata({ force: true });
       const snapshot = await app.graphToPrompt();
       const id = captureTimelineId(snapshot, this.node.id, {root: this.node.graph === (app.rootGraph ?? app.graph)});
       const outputs = videoOutputs(snapshot, id, meta.outputNodes);
       const prompt = isolateVideoPrompt(snapshot, id, outputs);
-      const report = runModelPreflight({
+      report = runModelPreflight({
         promptOutput: prompt.output,
         workflow: prompt.workflow,
         objectInfoMeta: meta,
         titleOf: (nodeId) => this.titleOf(nodeId),
       });
-      if (!report.ok) {
-        this._setModelPreflight(report, pendingAction);
-        return report;
-      }
-      this.feedMessage = null;
-      this._setModelPreflight(null, null);
-      if (retry && typeof pendingAction === 'function') {
-        await pendingAction({ skipPreflight: true });
-      }
-      return report;
     } catch (error) {
-      const report = createUnavailablePreflight(error?.message ?? String(error));
+      const unavailable = createUnavailablePreflight(error?.message ?? String(error));
+      this._setModelPreflight(unavailable, pendingAction);
+      return unavailable;
+    }
+    if (!report.ok) {
       this._setModelPreflight(report, pendingAction);
       return report;
     }
+    this.feedMessage = null;
+    this._setModelPreflight(null, null);
+    if (retry && typeof pendingAction === 'function') {
+      try {
+        await pendingAction({ skipPreflight: true });
+      } catch (error) {
+        this.feedMessage = `Could not queue render: ${error?.message ?? error}`;
+        this.showProgress();
+        throw error;
+      }
+    }
+    return report;
   }
 
   async proceedWithoutModelPreflight() {
@@ -933,7 +985,13 @@ export class TimelineHost {
     this.feedMessage = null;
     this._setModelPreflight(null, null);
     if (typeof pendingAction === 'function') {
-      return pendingAction({ skipIfUnavailable: true });
+      try {
+        return await pendingAction({ skipIfUnavailable: true });
+      } catch (error) {
+        this.feedMessage = `Could not queue render: ${error?.message ?? error}`;
+        this.showProgress();
+        throw error;
+      }
     }
     return null;
   }
