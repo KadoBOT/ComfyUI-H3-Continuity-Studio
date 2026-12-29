@@ -942,13 +942,18 @@ def main():
 
         # 9. View: Still Batch Dialog (.h3csb-badge.disabled >= 6.0:1 and zero axe violations)
         page.evaluate('''async () => {
+          const { ensureThemeStyle } = await import('/web/h3c_theme.mjs');
+          ensureThemeStyle();
           await import('/web/h3c_still_batch.mjs');
           const dlg = document.createElement('dialog');
-          dlg.className = 'h3csb-dialog';
+          dlg.className = 'h3c-dialog h3csb-dialog';
+          dlg.setAttribute('data-h3c-surface', '');
           dlg.dataset.h3cAuditProbe = '1';
-          dlg.innerHTML = '<div class="h3csb-head"><h2>Generate stills</h2></div>'
-            + '<div class="h3csb-list"><div class="h3csb-row"><div class="h3csb-row-main"><div class="h3csb-row-title">Clip 2 · Last</div></div>'
-            + '<div class="h3csb-badges"><span class="h3csb-badge disabled">Disabled</span></div></div></div>';
+          dlg.innerHTML = '<div class="h3c-dialog-head h3csb-head"><h2 class="h3c-dialog-title">Batch generate stills</h2>'
+            + '<button type="button" class="h3c-dialog-close" aria-label="Close">×</button></div>'
+            + '<div class="h3c-dialog-body h3csb-body"><div class="h3csb-list"><div class="h3csb-row">'
+            + '<div class="h3csb-row-main"><div class="h3csb-row-title">Clip 2 · Last</div></div>'
+            + '<div class="h3csb-badges"><span class="h3csb-badge disabled">Disabled</span></div></div></div></div>';
           document.body.append(dlg);
           dlg.showModal();
         }''')
