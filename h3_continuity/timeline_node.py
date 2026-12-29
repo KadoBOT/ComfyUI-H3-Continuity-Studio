@@ -3440,16 +3440,26 @@ def request_export_interchange(body, *, managed_owner=None, cancelled=None):
             soundtrack = audio_tracks.marked(parsed, manifest.get('reference_audio'))
         _check_cancelled(cancelled)
         count = len(parsed.boxes)
-        stacked_indices = {
-            i for i, box in enumerate(parsed.boxes)
+        take_index = stacks.TakeIndex(folder, cancelled=cancelled)
+        waiting = stacks.waiting(folder, parsed, manifest, count)
+        if waiting:
+            return {"ok": False, "error": " ".join(waiting)}
+        layers_map = getattr(parsed, "layers", None) or {}
+        stacked_indices = set()
+        for i, box in enumerate(parsed.boxes):
             if (
-                box.id in (getattr(parsed, "layers", None) or {})
+                bool(layers_map.get(box.id))
                 or stacks._box_freeze(parsed, i) is not None
                 or stacks._box_source_take(parsed, i) is not None
                 or stacks._box_audio_source_take(parsed, i) is not None
-                or any(not p.get("bypass", False) for p in stacks._box_patches(parsed, i))
-            )
-        }
+            ):
+                stacked_indices.add(i)
+                continue
+            if stacks._box_patches(parsed, i):
+                resolved = stacks._resolve_base_entry(folder, parsed, manifest, i, take_index=take_index)
+                main_entry = resolved[1] if resolved is not None else None
+                if stacks._active_patches(folder, parsed, manifest, i, main_entry, take_index=take_index):
+                    stacked_indices.add(i)
         if stacked_indices:
             stack_parsed = copy.copy(parsed)
             orig_ti = list(getattr(parsed, "trim_in", None) or ())
@@ -3463,7 +3473,14 @@ def request_export_interchange(body, *, managed_owner=None, cancelled=None):
                 for i in range(count)
             ]
             manifest, waiting = stacks.substitute(
-                folder, stack_parsed, manifest, count, FULL_VIDEO_CRF, partial=False, make=True
+                folder,
+                stack_parsed,
+                manifest,
+                count,
+                FULL_VIDEO_CRF,
+                partial=False,
+                make=True,
+                take_index=take_index,
             )
             if waiting:
                 return {"ok": False, "error": " ".join(waiting)}
@@ -3491,11 +3508,12 @@ def request_export_interchange(body, *, managed_owner=None, cancelled=None):
             if not stem_res.get("ok"):
                 return {"ok": False, "error": stem_res.get("error", "Stem export failed.")}
             stems_list = stem_res.get("stems") or []
+        placed_manifest = {**manifest, "segments": store.placed(manifest, count)}
         result = nle_interchange.export_interchange(
             folder,
             name,
             parsed,
-            manifest,
+            placed_manifest,
             fmt=fmt,
             output_fps=body.get("output_fps"),
             width=known.get("width"),

@@ -30,9 +30,26 @@ if "h3_continuity" not in sys.modules:
 atomic_io = _load_module("h3_continuity.atomic_io", "h3_continuity/atomic_io.py")
 timing = _load_module("h3_continuity.timing", "h3_continuity/timing.py")
 tracks = _load_module("h3_continuity.tracks", "h3_continuity/tracks.py")
+audio_windows = _load_module("h3_continuity.audio_windows", "h3_continuity/audio_windows.py")
 cut_transitions = _load_module("h3_continuity.cut_transitions", "h3_continuity/cut_transitions.py")
 nle_interchange = _load_module("h3_continuity.nle_interchange", "h3_continuity/nle_interchange.py")
 delivery = _load_module("h3_continuity.delivery", "h3_continuity/delivery.py")
+# Load pure-Python timeline rules for real rules.audio_box_spans() tests (stubbing store if numpy is absent)
+if "h3_continuity.store" not in sys.modules:
+    _stub_store = types.ModuleType("h3_continuity.store")
+    _stub_store.box_of = lambda entry: ((entry.get("timeline") or {}).get("box") if isinstance(entry, dict) else None)
+    sys.modules["h3_continuity.store"] = _stub_store
+for _mod_name, _rel_path in (
+    ("h3_continuity.timed_text", "h3_continuity/timed_text.py"),
+    ("h3_continuity.layers", "h3_continuity/layers.py"),
+    ("h3_continuity.patches", "h3_continuity/patches.py"),
+    ("h3_continuity.prompt_spec", "h3_continuity/prompt_spec.py"),
+    ("h3_continuity.scene_maps", "h3_continuity/scene_maps.py"),
+    ("h3_continuity.timeline", "h3_continuity/timeline.py"),
+):
+    if _mod_name not in sys.modules:
+        _load_module(_mod_name, _rel_path)
+rules = sys.modules["h3_continuity.timeline"]
 
 
 def _touch_media(folder: Path, filename: str) -> str:
@@ -276,7 +293,8 @@ class FCPXMLInterchangeTests(unittest.TestCase):
             self.assertEqual(len(kfs), 2)
 
             aud_clip = lanes["-1"]
-            self.assertEqual(aud_clip.attrib["role"], "music")
+            self.assertEqual(aud_clip.attrib["audioRole"], "music")
+            self.assertNotIn("role", aud_clip.attrib)
             self.assertEqual(aud_clip.attrib["start"], "1200/2400s")  # 0.5s at 24fps = 12f
             self.assertEqual(aud_clip.attrib["duration"], "9600/2400s")  # 4.0s at 24fps = 96f
 
@@ -884,7 +902,7 @@ class BridgeProjectionMixAndStacksTests(unittest.TestCase):
             audio_clips = {
                 el.attrib["name"]: el
                 for el in root.findall(".//spine/asset-clip/asset-clip")
-                if el.attrib.get("role") == "music"
+                if el.attrib.get("audioRole") == "music"
             }
 
             # audio1: solo=True -> audible (no enabled="0"), gain -3.5dB, fade_in=12f, fade_out=24f over 96f
@@ -942,7 +960,7 @@ class BridgeProjectionMixAndStacksTests(unittest.TestCase):
             xml_text, _ = nle_interchange.build_fcpxml(str(tmp), "stems_demo", parsed, manifest, stems=stems)
             root = ET.fromstring(xml_text.split("<!DOCTYPE fcpxml>\n", 1)[1])
             stem_roles = {
-                el.attrib["name"]: el.attrib["role"]
+                el.attrib["name"]: el.attrib["audioRole"]
                 for el in root.findall(".//spine/asset-clip/asset-clip")
                 if el.attrib.get("name", "").startswith("Stem (")
             }
@@ -1138,7 +1156,7 @@ class BridgeProjectionMixAndStacksTests(unittest.TestCase):
             root = ET.fromstring(xml_text.split("<!DOCTYPE fcpxml>\n", 1)[1])
             by_lane: dict[str, list[ET.Element]] = {}
             for clip_el in root.findall(".//spine/asset-clip/asset-clip"):
-                if clip_el.attrib.get("role") == "music":
+                if clip_el.attrib.get("audioRole") == "music":
                     by_lane.setdefault(clip_el.attrib["lane"], []).append(clip_el)
 
             # audio1 (lane="-1"): split into 2 pieces around bridge [72..96)
@@ -1359,20 +1377,31 @@ class BridgeProjectionMixAndStacksTests(unittest.TestCase):
             )
             raw_manifest = {
                 "segments": [
-                    {"timeline": {"box": "b1"}, "frames": 48, "video": {"file": f1, "fps": 24, "width": 1280, "height": 720}},
+                    {"index": 1, "timeline": {"box": "b1"}, "frames": 48, "video": {"file": f1, "fps": 24, "width": 1280, "height": 720}},
                 ],
                 "bridges": [],
             }
 
-            def fake_substitute(folder, stack_parsed, manifest, count, crf, partial=False, make=True):
+            take_index_inits = []
+
+            class FakeTakeIndex:
+                def __init__(self, folder, *, cancelled=None):
+                    self.folder = folder
+                    self.cancelled = cancelled
+                    take_index_inits.append((folder, cancelled))
+
+            def fake_substitute(folder, stack_parsed, manifest, count, crf, partial=False, make=True, take_index=None):
                 self.assertFalse(lock_state["held"], "stacks.substitute(make=True) must run outside sequence_read_lock")
                 self.assertTrue(make)
+                self.assertIsInstance(take_index, FakeTakeIndex)
                 substitute_calls.append({
                     "trim_in": list(stack_parsed.trim_in),
                     "trim_out": list(stack_parsed.trim_out),
+                    "take_index": take_index,
                 })
                 new_manifest = copy.deepcopy(manifest)
                 new_manifest["segments"].append({
+                    "index": 2,
                     "stack": "b2",
                     "timeline": {"box": "b2"},
                     "frames": 24,
@@ -1382,10 +1411,14 @@ class BridgeProjectionMixAndStacksTests(unittest.TestCase):
                 return new_manifest, []
 
             fake_stacks = SimpleNamespace(
+                TakeIndex=FakeTakeIndex,
+                waiting=lambda folder, tl, manifest, count: [],
                 _box_freeze=lambda tl, i: tl.freeze[i],
                 _box_source_take=lambda tl, i: tl.source_take[i],
                 _box_audio_source_take=lambda tl, i: tl.audio_source_take[i],
                 _box_patches=lambda tl, i: tl.patches[i],
+                _resolve_base_entry=lambda folder, tl, manifest, i, take_index=None: None,
+                _active_patches=lambda folder, tl, manifest, i, main_entry, take_index=None: [],
                 substitute=fake_substitute,
             )
             fake_audio_tracks = SimpleNamespace(
@@ -1437,6 +1470,7 @@ class BridgeProjectionMixAndStacksTests(unittest.TestCase):
                     "store": SimpleNamespace(
                         load_manifest=lambda _f: raw_manifest,
                         align=lambda _m, _ids: None,
+                        placed=lambda m, c: [e for e in m["segments"] if 1 <= int(e.get("index", 1)) <= c],
                     ),
                     "stacks": fake_stacks,
                     "audio_tracks": fake_audio_tracks,
@@ -1467,6 +1501,474 @@ class BridgeProjectionMixAndStacksTests(unittest.TestCase):
             self.assertIs(sc_forwarded["solo"], False)
             self.assertIs(sc_forwarded["through_bridges"], True)
             self.assertEqual(len(sc_forwarded["windows"]), 1)
+
+    def test_real_audio_windows_trimmed_single_track_and_overlapping_multitrack(self):
+        """Real audio_windows.resolve(clip, rules.audio_box_spans(parsed)) on trimmed single-track and overlapping multi-track."""
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            f1 = _touch_media(tmp, "st_b1.mp4")
+            f2 = _touch_media(tmp, "st_b2.mp4")
+            sc_file = _touch_media(tmp, "score_real.wav")
+
+            # 1) Trimmed single-track: b1 (frames=48, trim_in=6, trim_out=42 -> vis=36f),
+            #    b2 (frames=48, trim_in=12, trim_out=None -> vis=36f). Total output = 72f (3.0s).
+            st_parsed = SimpleNamespace(
+                boxes=[
+                    SimpleNamespace(id="b1", frames=48, cut=True),
+                    SimpleNamespace(id="b2", frames=48, cut=True),
+                ],
+                tracks=None,
+                placements={},
+                all_bridges=[],
+                bridges=[],
+                overlap_switches=[],
+                cut_transitions=[],
+                trim_in=[6, 12],
+                trim_out=[42, None],
+                freeze=[None, None],
+                exact=[True, True],
+                imported=[],
+                audio_clips=[],
+            )
+            st_manifest = {
+                "segments": [
+                    {"index": 1, "timeline": {"box": "b1"}, "frames": 48, "video": {"file": f1, "fps": 24, "width": 1280, "height": 720}},
+                    {"index": 2, "timeline": {"box": "b2"}, "frames": 48, "video": {"file": f2, "fps": 24, "width": 1280, "height": 720}},
+                ],
+                "bridges": [],
+            }
+            box_spans = rules.audio_box_spans(st_parsed)
+            # Capture box_windows on the untrimmed spans, then resolve
+            raw_clip = {"slot": "audio1", "start": 0.0, "source_start": 0.0, "duration": 3.0}
+            raw_clip["box_windows"] = audio_windows.capture(raw_clip, box_spans, {"file": sc_file})
+            resolved_wins = audio_windows.resolve(raw_clip, box_spans)
+            self.assertEqual(len(resolved_wins), 2)
+
+            xml_text, _ = nle_interchange.build_fcpxml(
+                str(tmp),
+                "real_st_windows",
+                st_parsed,
+                st_manifest,
+                soundtrack_clips=[{
+                    "slot": "audio1",
+                    "path": str(tmp / sc_file),
+                    "start": 0.0,
+                    "source_start": 0.0,
+                    "duration": 3.0,
+                    "windows": resolved_wins,
+                }],
+            )
+            root = ET.fromstring(xml_text.split("<!DOCTYPE fcpxml>\n", 1)[1])
+            aud_els = [
+                el for el in root.findall(".//spine/asset-clip/asset-clip")
+                if el.attrib.get("audioRole") == "music"
+            ]
+            # b1: captured [0..48f) ∩ visible [6..42f) = [6..42f) -> source_start=6f (0.25s), dur=36f
+            # b2: captured [0..36f) ∩ visible [12..48f) = [12..36f) -> source_start=48f (2.0s), dur=24f
+            self.assertEqual(len(aud_els), 2)
+            self.assertEqual(aud_els[0].attrib["start"], "600/2400s")
+            self.assertEqual(aud_els[0].attrib["duration"], "3600/2400s")
+            self.assertEqual(aud_els[1].attrib["start"], "4800/2400s")
+            self.assertEqual(aud_els[1].attrib["duration"], "2400/2400s")
+
+            # 2) Overlapping multi-track with negative base_start:
+            #    V1 c1 at [0..48) with trim_in=6 (base_start = -0.25s, played=54f)
+            #    V2 v2 at [24..72) with trim_in=0 (base_start = 1.0s, played=48f) -> V2 wins [24..48)
+            fc1 = _touch_media(tmp, "mt_c1.mp4")
+            fv2 = _touch_media(tmp, "mt_v2.mp4")
+            mt_parsed = SimpleNamespace(
+                boxes=[
+                    SimpleNamespace(id="c1", frames=54, cut=True),
+                    SimpleNamespace(id="v2", frames=48, cut=True),
+                ],
+                tracks=[
+                    {"id": "t_v1", "type": "video", "name": "Video 1"},
+                    {"id": "t_v2", "type": "video", "name": "Video 2"},
+                ],
+                placements={
+                    "c1": {"id": "c1", "track": "t_v1", "start": 0, "end": 48},
+                    "v2": {"id": "v2", "track": "t_v2", "start": 24, "end": 72},
+                },
+                all_bridges=[],
+                bridges=[],
+                overlap_switches=[],
+                cut_transitions=[],
+                trim_in=[6, 0],
+                trim_out=[None, None],
+                freeze=[None, None],
+                exact=[True, True],
+                imported=[],
+                audio_clips=[],
+            )
+            mt_manifest = {
+                "segments": [
+                    {"index": 1, "timeline": {"box": "c1"}, "frames": 54, "video": {"file": fc1, "fps": 24, "width": 1280, "height": 720}},
+                    {"index": 2, "timeline": {"box": "v2"}, "frames": 48, "video": {"file": fv2, "fps": 24, "width": 1280, "height": 720}},
+                ],
+                "bridges": [],
+            }
+            mt_box_spans = rules.audio_box_spans(mt_parsed)
+            self.assertLess(mt_box_spans[0]["start"], 0.0, "trimmed V1 clip at t=0 must have negative base_start")
+            mt_clip = {"slot": "audio1", "start": 0.0, "source_start": 0.0, "duration": 3.0}
+            mt_clip["box_windows"] = audio_windows.capture(mt_clip, mt_box_spans, {"file": sc_file})
+            mt_resolved = audio_windows.resolve(mt_clip, mt_box_spans)
+            self.assertEqual(len(mt_resolved), 2)
+
+            mt_xml, _ = nle_interchange.build_fcpxml(
+                str(tmp),
+                "real_mt_windows",
+                mt_parsed,
+                mt_manifest,
+                soundtrack_clips=[{
+                    "slot": "audio1",
+                    "path": str(tmp / sc_file),
+                    "start": 0.0,
+                    "source_start": 0.0,
+                    "duration": 3.0,
+                    "windows": mt_resolved,
+                }],
+            )
+            mt_root = ET.fromstring(mt_xml.split("<!DOCTYPE fcpxml>\n", 1)[1])
+            mt_aud = [
+                el for el in mt_root.findall(".//spine//asset-clip")
+                if el.attrib.get("lane") == "-1"
+            ]
+            # c1 owns [0..24f) (src 0..24f) and v2 owns [24..72f) (src 24..72f) -> coalesced to ONE 72f clip, NO overlap!
+            self.assertEqual(len(mt_aud), 1)
+            self.assertEqual(mt_aud[0].attrib["start"], "0s")
+            self.assertEqual(mt_aud[0].attrib["duration"], "7200/2400s")
+
+    def test_superseded_rest_segment_after_store_align_does_not_shadow_baked_stack(self):
+        """Superseded trailing rest segment for the same box must never shadow a freshly baked stack."""
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            f_old = _touch_media(tmp, "seg_old_rest.mp4")
+            f_stack = _touch_media(tmp, "stack_b1.mp4")
+            parsed = SimpleNamespace(
+                boxes=[SimpleNamespace(id="b1", frames=48, cut=True)],
+                tracks=None,
+                placements={},
+                all_bridges=[],
+                bridges=[],
+                overlap_switches=[],
+                cut_transitions=[],
+                trim_in=[6],
+                trim_out=[42],
+                audio_clips=[],
+            )
+            # Simulate manifest after store.align + stacks.substitute:
+            # index=1 is the freshly baked stack; index=2 is the superseded raw `rest` segment for the same box!
+            manifest = {
+                "segments": [
+                    {
+                        "index": 1,
+                        "stack": "b1",
+                        "timeline": {"box": "b1"},
+                        "frames": 36,
+                        "context_frames": 0,
+                        "trim_in": 6,
+                        "video": {"file": f_stack, "fps": 24, "width": 1280, "height": 720},
+                    },
+                    {
+                        "index": 2,
+                        "timeline": {"box": "b1"},
+                        "frames": 48,
+                        "context_frames": 0,
+                        "video": {"file": f_old, "fps": 24, "width": 1280, "height": 720},
+                    },
+                ],
+                "bridges": [],
+            }
+            xml_text, _ = nle_interchange.build_fcpxml(str(tmp), "rest_shadow", parsed, manifest)
+            root = ET.fromstring(xml_text.split("<!DOCTYPE fcpxml>\n", 1)[1])
+            media_rep = root.find("./resources/asset/media-rep")
+            self.assertIsNotNone(media_rep)
+            self.assertIn("stack_b1.mp4", media_rep.attrib["src"])
+            self.assertNotIn("seg_old_rest.mp4", media_rep.attrib["src"])
+            spine_clip = root.find(".//spine/asset-clip")
+            self.assertEqual(spine_clip.attrib["start"], "0s")
+            self.assertEqual(spine_clip.attrib["duration"], "3600/2400s")
+
+    def test_adjacent_multitrack_inserted_bridges_coalesce_with_through_bridges(self):
+        """Two inserted bridges at the same timeline frame coalesce so through_bridges=True stays continuous."""
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            fc1 = _touch_media(tmp, "c1.mp4")
+            fc2 = _touch_media(tmp, "c2.mp4")
+            fv2a = _touch_media(tmp, "v2a.mp4")
+            fv2b = _touch_media(tmp, "v2b.mp4")
+            fbr1 = _touch_media(tmp, "br_c2.mp4")
+            fbr2 = _touch_media(tmp, "br_v2b.mp4")
+            sc_file = _touch_media(tmp, "score_adj.wav")
+
+            parsed = SimpleNamespace(
+                boxes=[
+                    SimpleNamespace(id="c1", frames=48, cut=True),
+                    SimpleNamespace(id="c2", frames=48, cut=True),
+                    SimpleNamespace(id="v2a", frames=48, cut=True),
+                    SimpleNamespace(id="v2b", frames=48, cut=True),
+                ],
+                tracks=[
+                    {"id": "t_v1", "type": "video", "name": "Video 1"},
+                    {"id": "t_v2", "type": "video", "name": "Video 2"},
+                ],
+                placements={
+                    "c1": {"id": "c1", "track": "t_v1", "start": 0, "end": 48},
+                    "c2": {"id": "c2", "track": "t_v1", "start": 48, "end": 96},
+                    "v2a": {"id": "v2a", "track": "t_v2", "start": 0, "end": 48},
+                    "v2b": {"id": "v2b", "track": "t_v2", "start": 48, "end": 96},
+                },
+                all_bridges=[
+                    {"before": "c2", "mode": "insert", "frames": 24, "bypass": False},
+                    {"before": "v2b", "mode": "insert", "frames": 12, "bypass": False},
+                ],
+                bridges=[
+                    {"before": "c2", "mode": "insert", "frames": 24, "bypass": False},
+                    {"before": "v2b", "mode": "insert", "frames": 12, "bypass": False},
+                ],
+                overlap_switches=[],
+                cut_transitions=[],
+                trim_in=[0, 0, 0, 0],
+                trim_out=[None, None, None, None],
+                freeze=[None, None, None, None],
+                exact=[True, True, True, True],
+                imported=[],
+                audio_clips=[],
+            )
+            manifest = {
+                "segments": [
+                    {"index": 1, "timeline": {"box": "c1"}, "frames": 48, "video": {"file": fc1, "fps": 24, "width": 1280, "height": 720}},
+                    {"index": 2, "timeline": {"box": "c2"}, "frames": 48, "video": {"file": fc2, "fps": 24, "width": 1280, "height": 720}},
+                    {"index": 3, "timeline": {"box": "v2a"}, "frames": 48, "video": {"file": fv2a, "fps": 24, "width": 1280, "height": 720}},
+                    {"index": 4, "timeline": {"box": "v2b"}, "frames": 48, "video": {"file": fv2b, "fps": 24, "width": 1280, "height": 720}},
+                ],
+                "bridges": [
+                    {"box": "c2", "frames": 24, "video": {"file": fbr1, "fps": 24, "width": 1280, "height": 720}},
+                    {"box": "v2b", "frames": 12, "video": {"file": fbr2, "fps": 24, "width": 1280, "height": 720}},
+                ],
+            }
+            mt_spans = rules.audio_box_spans(parsed)
+            clip_def = {"slot": "audio1", "start": 0.0, "source_start": 0.0, "duration": 4.0, "through_bridges": True}
+            wins = audio_windows.resolve(clip_def, mt_spans)
+
+            xml_text, stats = nle_interchange.build_fcpxml(
+                str(tmp),
+                "adj_bridges",
+                parsed,
+                manifest,
+                soundtrack_clips=[{
+                    "slot": "audio1",
+                    "path": str(tmp / sc_file),
+                    "start": 0.0,
+                    "source_start": 0.0,
+                    "duration": 4.0,
+                    "through_bridges": True,
+                    "windows": wins,
+                }],
+            )
+            # Total output = 48 + 24 + 12 + 48 = 132 frames
+            self.assertEqual(stats["duration_frames"], 132)
+            root = ET.fromstring(xml_text.split("<!DOCTYPE fcpxml>\n", 1)[1])
+            aud_els = [
+                el for el in root.findall(".//spine//asset-clip")
+                if el.attrib.get("lane") == "-1"
+            ]
+            # Must coalesce into ONE continuous 132f audio clip bridging both adjacent inserts (24f + 12f = 36f)!
+            self.assertEqual(len(aud_els), 1)
+            self.assertEqual(aud_els[0].attrib["start"], "0s")
+            self.assertEqual(aud_els[0].attrib["duration"], "13200/2400s")
+
+    def test_split_soundtrack_fades_clamp_to_total_span_with_intermediate_db_keyframes(self):
+        """Split soundtrack fades clamp once to total projected span and emit exact intermediate dB keyframes."""
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            parsed, manifest = _single_track_fixture(tmp)
+            # Single-track: b1=[0..36), b2=[36..72), inserted bridge [72..96) (1s), b3=[96..144) (2s)
+            # Soundtrack at start=2.0s (48f) dur=3.0s (72f) splits into:
+            #   Piece 1: output [48..72) = [2.0s..3.0s] (dur 1.0s)
+            #   Bridge gap: [72..96) = [3.0s..4.0s]
+            #   Piece 2: output [96..144) = [4.0s..6.0s] (dur 2.0s)
+            # Total projected span = [2.0s..6.0s] (4.0s). With fade_in_sec=2.0s, fade_in spans [2.0s..4.0s]:
+            #   Piece 1 [2.0s..3.0s] ramps from 0 (-96dB) to 0.5 (-6.0206dB), NOT clamped to Piece 1's 1.0s!
+            #   Piece 2 [4.0s..6.0s] starts at t=4.0s (ramp=1.0 -> 0dB), no fade keyframes!
+            sc_file = _touch_media(tmp, "score_split_fade.wav")
+            xml_text, _ = nle_interchange.build_fcpxml(
+                str(tmp),
+                "split_fade_demo",
+                parsed,
+                manifest,
+                soundtrack_clips=[{
+                    "slot": "audio1",
+                    "path": str(tmp / sc_file),
+                    "start": 2.0,
+                    "source_start": 0.0,
+                    "duration": 3.0,
+                    "fade_in_sec": 2.0,
+                    "fade_out_sec": 0.0,
+                }],
+            )
+            root = ET.fromstring(xml_text.split("<!DOCTYPE fcpxml>\n", 1)[1])
+            aud_els = [
+                el for el in root.findall(".//spine//asset-clip")
+                if el.attrib.get("lane") == "-1"
+            ]
+            self.assertEqual(len(aud_els), 2)
+            p1_kfs = [(k.attrib["time"], k.attrib["value"]) for k in aud_els[0].findall(".//keyframe")]
+            self.assertEqual(p1_kfs, [("0s", "-96dB"), ("2400/2400s", "-6.0206dB")])
+            self.assertIsNone(aud_els[1].find("adjust-volume"))
+
+    def test_unrendered_patch_on_trimmed_clip_preserves_raw_handles_and_checks_waiting(self):
+        """Unrendered/stale non-bypassed patch on a trimmed clip must not bake a trim-only stack; waiting short-circuits."""
+        import ast
+        import contextlib
+        import copy
+
+        src_path = REPO_ROOT / "h3_continuity" / "timeline_node.py"
+        src = src_path.read_text(encoding="utf-8")
+        tree = ast.parse(src)
+        fn_node = next(
+            node for node in tree.body
+            if isinstance(node, ast.FunctionDef) and node.name == "request_export_interchange"
+        )
+        fn_src = ast.get_source_segment(src, fn_node)
+        self.assertIsNotNone(fn_src)
+
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            f1 = _touch_media(tmp, "raw_trimmed_patch.mp4")
+
+            @contextlib.contextmanager
+            def fake_read_lock(_folder):
+                yield
+
+            parsed = SimpleNamespace(
+                boxes=[SimpleNamespace(id="b1", frames=48, cut=True)],
+                tracks=None,
+                placements={},
+                all_bridges=[],
+                bridges=[],
+                overlap_switches=[],
+                cut_transitions=[],
+                trim_in=[6],
+                trim_out=[42],
+                freeze=[None],
+                source_take=[None],
+                audio_source_take=[None],
+                # Non-bypassed but UNRENDERED patch -> _active_patches returns []
+                patches=[[{"id": "p1", "kind": "ai_chunk", "bypass": False, "in_frame": 6, "out_frame": 24}]],
+                layers={"b1": []},
+                audio_clips=[],
+            )
+            raw_manifest = {
+                "segments": [
+                    {"index": 1, "timeline": {"box": "b1"}, "frames": 48, "video": {"file": f1, "fps": 24, "width": 1280, "height": 720}},
+                ],
+                "bridges": [],
+            }
+
+            substitute_called = []
+            waiting_result = []
+
+            class FakeTakeIndex:
+                def __init__(self, folder, *, cancelled=None):
+                    self.folder = folder
+                    self.cancelled = cancelled
+
+            def fake_substitute(*args, **kwargs):
+                substitute_called.append((args, kwargs))
+                return raw_manifest, []
+
+            fake_stacks = SimpleNamespace(
+                TakeIndex=FakeTakeIndex,
+                waiting=lambda folder, tl, manifest, count: list(waiting_result),
+                _box_freeze=lambda tl, i: tl.freeze[i],
+                _box_source_take=lambda tl, i: tl.source_take[i],
+                _box_audio_source_take=lambda tl, i: tl.audio_source_take[i],
+                _box_patches=lambda tl, i: tl.patches[i],
+                _resolve_base_entry=lambda folder, tl, manifest, i, take_index=None: (folder, manifest["segments"][0]),
+                _active_patches=lambda folder, tl, manifest, i, main_entry, take_index=None: [],
+                substitute=fake_substitute,
+            )
+
+            fake_service = types.ModuleType("h3_continuity.timeline_api.service")
+            fake_service.authorize_sequence = lambda *a, **kw: None
+            saved_service = sys.modules.get("h3_continuity.timeline_api.service")
+            sys.modules["h3_continuity.timeline_api.service"] = fake_service
+            try:
+                ns = {
+                    "__package__": "h3_continuity",
+                    "os": os,
+                    "copy": copy,
+                    "FULL_VIDEO_CRF": 16,
+                    "_check_cancelled": lambda _c: None,
+                    "read_request": lambda _b: (parsed, str(tmp), {"width": 1280, "height": 720}, 22),
+                    "bridges": SimpleNamespace(
+                        settings=lambda *a, **kw: {},
+                        splice=lambda *a, **kw: [],
+                        spliced=lambda *a, **kw: [],
+                    ),
+                    "continuity": SimpleNamespace(sequence_read_lock=fake_read_lock),
+                    "store": SimpleNamespace(
+                        load_manifest=lambda _f: raw_manifest,
+                        align=lambda _m, _ids: None,
+                        placed=lambda m, c: [e for e in m["segments"] if 1 <= int(e.get("index", 1)) <= c],
+                    ),
+                    "stacks": fake_stacks,
+                    "audio_tracks": SimpleNamespace(MIX_KEYS=(), marked=lambda *a, **kw: []),
+                    "_invalidate_disk_bytes_cache": lambda _f: None,
+                    "_view": lambda n, fn, sz: {"filename": fn, "subfolder": n, "size": sz},
+                }
+                exec(fn_src, ns)
+
+                # Case 1: unrendered patch + empty layers list -> stacks.substitute NOT called; raw trimmed handles kept
+                resp = ns["request_export_interchange"]({"name": "demo", "format": "fcpxml"})
+                self.assertTrue(resp["ok"], resp)
+                self.assertEqual(substitute_called, [], "unrendered patch must not trigger trim-only stack baking")
+
+                # Case 2: stacks.waiting returns a note -> fails early before stacks.substitute
+                waiting_result.append("Clip 1's video Layer 2 has no take yet.")
+                resp_wait = ns["request_export_interchange"]({"name": "demo", "format": "fcpxml"})
+                self.assertFalse(resp_wait["ok"])
+                self.assertIn("no take yet", resp_wait["error"])
+                self.assertEqual(substitute_called, [])
+            finally:
+                if saved_service is None:
+                    sys.modules.pop("h3_continuity.timeline_api.service", None)
+                else:
+                    sys.modules["h3_continuity.timeline_api.service"] = saved_service
+
+    def test_fcpxml_dtd_audio_role_and_single_adjust_blend_before_markers(self):
+        """FCPXML 1.11 DTD: connected audio uses audioRole; connected video emits a single adjust-blend before markers."""
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            parsed, manifest, soundtrack_clips = _multitrack_fixture(tmp)
+            # Add a second faded overlap switch on the same V2 clip c3 to verify single <adjust-blend> before <marker>
+            parsed.overlap_switches.append(
+                {"id": "sw2", "from": "c1", "to": "c3", "at": 48, "fade": 4, "sound": "screen"}
+            )
+            xml_text, _ = nle_interchange.build_fcpxml(
+                str(tmp),
+                "dtd_check",
+                parsed,
+                manifest,
+                soundtrack_clips=soundtrack_clips,
+            )
+            root = ET.fromstring(xml_text.split("<!DOCTYPE fcpxml>\n", 1)[1])
+            connected = root.findall(".//spine/asset-clip/asset-clip")
+            v2_clip = next(c for c in connected if c.attrib.get("lane") == "1")
+            children = list(v2_clip)
+            blend_indices = [i for i, ch in enumerate(children) if ch.tag == "adjust-blend"]
+            marker_indices = [i for i, ch in enumerate(children) if ch.tag == "marker"]
+            self.assertEqual(len(blend_indices), 1, "FCPXML 1.11 DTD allows at most one <adjust-blend> per clip")
+            self.assertEqual(len(marker_indices), 2)
+            self.assertLess(
+                blend_indices[0],
+                min(marker_indices),
+                f"<adjust-blend> must precede <marker> children: {[ch.tag for ch in children]}",
+            )
+            aud_clip = next(c for c in connected if c.attrib.get("lane") == "-1")
+            self.assertEqual(aud_clip.attrib.get("audioRole"), "music")
+            self.assertNotIn("role", aud_clip.attrib)
 
 
 if __name__ == "__main__":
