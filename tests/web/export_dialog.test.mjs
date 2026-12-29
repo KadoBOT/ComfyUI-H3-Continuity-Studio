@@ -666,3 +666,162 @@ test('Studio Export dialog enables Marked In/Out range from editor rangeIn/range
   assert.equal(calls.buildVideo[0].options.out_frame, 36);
   studio.closeExportDialog();
 });
+
+test('Studio Export dialog renders 3 WAI-ARIA tabs with keyboard switching, pinned footer, scope notes, and single contextual primary button', () => {
+  const {studio} = makeExportStudio({ok: true});
+  const dialog = studio.openExportDialog();
+
+  // Single accessible name via aria-labelledby (no redundant aria-label)
+  assert.equal(dialog.getAttribute('aria-labelledby'), 'h3cx-export-modal-title');
+  assert.equal(dialog.getAttribute('aria-label'), null);
+  const heading = findAll(dialog, n => n.id === 'h3cx-export-modal-title')[0];
+  assert.equal(heading.textContent, 'Export');
+
+  // Pinned footer is a direct child of dialog (outside scrollable .h3cx-export-body)
+  const body = findAll(dialog, n => n.classList?.contains('h3cx-export-body'))[0];
+  const foot = findAll(dialog, n => n.classList?.contains('h3cx-export-foot'))[0];
+  assert.ok(body);
+  assert.ok(foot);
+  assert.equal(foot.parentNode, dialog);
+  assert.equal(findAll(body, n => n === foot).length, 0);
+
+  // 3 WAI-ARIA tabs and panels
+  const tablist = findAll(dialog, n => n.getAttribute?.('role') === 'tablist')[0];
+  assert.ok(tablist);
+  const tabs = findAll(tablist, n => n.getAttribute?.('role') === 'tab');
+  assert.deepEqual(tabs.map(t => t.textContent), ['Video Delivery', 'Audio Stems', 'NLE Interchange']);
+  const panels = findAll(dialog, n => n.getAttribute?.('role') === 'tabpanel');
+  assert.equal(panels.length, 3);
+  for (let i = 0; i < 3; i++) {
+    assert.equal(tabs[i].getAttribute('aria-controls'), panels[i].id);
+    assert.equal(panels[i].getAttribute('aria-labelledby'), tabs[i].id);
+  }
+
+  // Export scope lives only in Video Delivery; Audio Stems and NLE Interchange show full-timeline scope notes
+  assert.equal(findAll(panels[0], n => n.getAttribute?.('data-export-field') === 'export_scope').length, 1);
+  assert.equal(findAll(panels[1], n => n.getAttribute?.('data-export-field') === 'export_scope').length, 0);
+  assert.equal(findAll(panels[2], n => n.getAttribute?.('data-export-field') === 'export_scope').length, 0);
+  assert.match(findAll(panels[1], n => n.classList?.contains('h3cx-export-scope-note'))[0].textContent, /full timeline/i);
+  assert.match(findAll(panels[2], n => n.classList?.contains('h3cx-export-scope-note'))[0].textContent, /full timeline/i);
+
+  // Contextual primary button visibility per tab
+  const visibleFooterButtons = () => findAll(foot, n => n.tagName === 'BUTTON' && !n.hidden).map(b => b.textContent);
+  assert.equal(tabs[0].getAttribute('aria-selected'), 'true');
+  assert.equal(panels[0].hidden, false);
+  assert.equal(panels[1].hidden, true);
+  assert.equal(panels[2].hidden, true);
+  assert.deepEqual(visibleFooterButtons(), ['Close', 'Export video']);
+
+  // ArrowRight switches from Video Delivery -> Audio Stems -> NLE Interchange
+  tabs[0].dispatchEvent({type: 'keydown', key: 'ArrowRight', preventDefault() {}, stopPropagation() {}});
+  assert.equal(tabs[1].getAttribute('aria-selected'), 'true');
+  assert.equal(panels[0].hidden, true);
+  assert.equal(panels[1].hidden, false);
+  assert.equal(panels[2].hidden, true);
+  assert.deepEqual(visibleFooterButtons(), ['Close', 'Export stems only']);
+
+  tabs[1].dispatchEvent({type: 'keydown', key: 'ArrowRight', preventDefault() {}, stopPropagation() {}});
+  assert.equal(tabs[2].getAttribute('aria-selected'), 'true');
+  assert.equal(panels[0].hidden, true);
+  assert.equal(panels[1].hidden, true);
+  assert.equal(panels[2].hidden, false);
+  assert.deepEqual(visibleFooterButtons(), ['Close', 'Export FCPXML / EDL']);
+
+  // ArrowLeft switches back to Audio Stems
+  tabs[2].dispatchEvent({type: 'keydown', key: 'ArrowLeft', preventDefault() {}, stopPropagation() {}});
+  assert.equal(tabs[1].getAttribute('aria-selected'), 'true');
+  assert.deepEqual(visibleFooterButtons(), ['Close', 'Export stems only']);
+
+  studio.closeExportDialog();
+});
+
+test('Studio Export dialog pre-selects marked range with timeline fps and warns/disables export for unrendered clips', async () => {
+  const {studio, editor, calls} = makeExportStudio({ok: true});
+  editor.fps = 30;
+  editor.state = {
+    version: 1,
+    boxes: [
+      {id: 'clip1', frames: 30},
+      {id: 'clip2', frames: 60},
+      {id: 'clip3', frames: 30},
+    ],
+  };
+  let clip2Rendered = false;
+  editor.statusOf = (box) => {
+    if (box.id === 'clip2' && !clip2Rendered) return {status: 'empty'};
+    return {status: 'done', video: {file: {filename: `${box.id}.mp4`}}};
+  };
+  editor.rangeIn = 30;
+  editor.rangeOut = 90;
+
+  const dialog = studio.openExportDialog();
+  const byField = name => findAll(dialog, n => n.getAttribute?.('data-export-field') === name)[0];
+  const scopeSel = byField('export_scope');
+  const warning = findAll(dialog, n => n.getAttribute?.('data-export-warning') === 'unrendered-range')[0];
+  const exportVideoBtn = findAll(dialog, n => n.tagName === 'BUTTON' && n.textContent === 'Export video')[0];
+  const statusLine = findAll(dialog, n => n.getAttribute?.('role') === 'status')[0];
+
+  // Pre-selected to marked range and formatted with 30 fps (60f = 2.00s at 30 fps)
+  assert.equal(scopeSel.value, 'range');
+  const opts = findAll(scopeSel, n => n.tagName === 'OPTION');
+  assert.match(opts[1].textContent, /f30–f90/);
+  assert.match(opts[1].textContent, /60f · 2\.00s at 30 fps/);
+
+  // Inline warning names Clip 2 and disables Export video
+  assert.equal(warning.hidden, false);
+  assert.equal(warning.getAttribute('role'), 'alert');
+  assert.match(warning.textContent, /Clip 2/);
+  assert.equal(exportVideoBtn.disabled, true);
+  assert.match(statusLine.textContent, /Clip 2/);
+
+  // Clicking disabled Export video does not submit
+  exportVideoBtn.dispatchEvent({type: 'click', preventDefault() {}, stopPropagation() {}});
+  await new Promise(r => setTimeout(r, 0));
+  assert.equal(calls.buildVideo.length, 0);
+
+  // Switching to Full timeline clears the warning and re-enables Export video
+  scopeSel.value = 'full';
+  scopeSel.dispatchEvent({type: 'change'});
+  assert.equal(warning.hidden, true);
+  assert.equal(exportVideoBtn.disabled, false);
+
+  // Switching back to range re-shows warning until clip 2 finishes rendering
+  scopeSel.value = 'range';
+  scopeSel.dispatchEvent({type: 'change'});
+  assert.equal(warning.hidden, false);
+  assert.equal(exportVideoBtn.disabled, true);
+
+  // Once clip 2 renders and status refreshes, warning hides and Export video enables
+  clip2Rendered = true;
+  studio.refreshPlayer(idleWatch());
+  assert.equal(warning.hidden, true);
+  assert.equal(exportVideoBtn.disabled, false);
+
+  studio.closeExportDialog();
+});
+
+test('Studio Export dialog opening NLE Interchange activates Interchange tab and omits stale MP4 delivery status', () => {
+  const {studio} = makeExportStudio({
+    ok: true,
+    delivery_video: {
+      building: false,
+      file: {filename: 'stale_delivery.mp4', subfolder: 'h3_sequences/demo', type: 'output'},
+    },
+  });
+
+  const dialog = studio.openExportDialog({focusSection: 'interchange'});
+  const tabs = findAll(dialog, n => n.getAttribute?.('role') === 'tab');
+  const panels = findAll(dialog, n => n.getAttribute?.('role') === 'tabpanel');
+  const formatSel = findAll(dialog, n => n.getAttribute?.('data-export-field') === 'format')[0];
+  const statusLine = findAll(dialog, n => n.getAttribute?.('role') === 'status')[0];
+  const resultsBox = findAll(dialog, n => n.classList?.contains('h3cx-export-results'))[0];
+
+  assert.equal(tabs[2].getAttribute('aria-selected'), 'true');
+  assert.equal(panels[2].hidden, false);
+  assert.equal(panels[0].hidden, true);
+  assert.equal(document.activeElement, formatSel);
+  assert.equal(statusLine.textContent, '');
+  assert.equal(findAll(resultsBox, n => n.tagName === 'A').length, 0);
+
+  studio.closeExportDialog();
+});
