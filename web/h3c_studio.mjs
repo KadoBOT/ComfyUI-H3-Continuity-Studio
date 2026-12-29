@@ -1,36 +1,37 @@
 import {decorateIcon, icon} from './h3c_icons.mjs?v=e91c97b6efd3';
-import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=bdc90e659a29';
-import {LibraryManager} from './h3c_library_manager.mjs?v=1c5e242a8769';
+import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=c792a61384db';
+import {LibraryManager} from './h3c_library_manager.mjs?v=bc7f92fed91c';
 import {rememberDisclosures} from './h3c_switch_section.mjs?v=04e3bb4043b7';
 // The Studio: the page's one full-window view of a Timeline. While open it holds the editor's regions, and the linked
 // Story's actions, story and files, in its own layout, and it gives each one back to the place it came from when it
 // closes, opens another Timeline or the Timeline's Story changes. Its Story page edits the Story node's inputs.
 import { estimateRemainingMs, formatDuration, liveBadge, progressText, watchStatus } from './h3c_render_watch.mjs?v=e592a2b8749a';
 import { isBatchActive, isBatchNotice, isBatchPaused, isBatchPausedOnError, isBatchRecoverable } from './h3c_batch_client.mjs?v=f49f78d53758';
-import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=2ef0e1e24fd7';
+import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=5087294bece0';
 import { templateRow } from './h3c_templates.mjs?v=f06546885f92';
 import { ideaImagesRow } from './h3c_idea_images.mjs?v=4b4e31ba783d';
 import { formatCastChanges } from './h3c_story_client.mjs?v=55d9da64a690';
-import { addBox, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, removeBridge, soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=c579bc7e4b07';
+import { addBox, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, removeBridge, snapFrames, soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=c579bc7e4b07';
 import * as tracks from './h3c_tracks.mjs?v=2beaad31d4e1';
 
 import { draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=eb7b336d0590';
-import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3c_sequence_player.mjs?v=0e7e53de1d63';
+import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3c_sequence_player.mjs?v=ddd7e1ef75dc';
 import { ComparePlayer } from './h3c_compare_player.mjs?v=3b128d5cb1ad';
 import {historyShortcut} from './h3c_history.mjs?v=1d2e1d039419';
 import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
-import {ensureThemeStyle} from './h3c_theme.mjs?v=5d148575dc93';
+import {ensureThemeStyle} from './h3c_theme.mjs?v=7372258896e8';
 import {captureFocusOrigin, focusSurface, restoreFocus} from './h3c_focus.mjs?v=f52e67a0f441';
 import {bindActionButton, bindSplitter, bindTablist, createLiveAnnouncer} from './h3c_a11y.mjs?v=86429c164546';
 import {createModalFocusManager, getActiveModalLayers} from './h3c_focus_trap.mjs?v=b350e23a78be';
 import {createConfirmDialog, openConfirmDialog} from './h3c_confirm_dialog.mjs?v=d5cb64f29666';
 import {createAsyncLock, runAsyncAction} from './h3c_async.mjs?v=39940d9948c7';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
-import {StageTransport} from './h3c_transport.mjs?v=8cde555a347f';
-import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=6d2d582a5383';
+import {StageTransport} from './h3c_transport.mjs?v=2e3302ed25a4';
+import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=426458535c77';
 import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=4442a683ee0d';
 import {CONTINUOUS_EXPORT_COPY, DATASET_EXPORT_COPY, OPTIONAL_SOCKET_COPY, formatUnwiredSocketGuidance, formatUserError} from './h3c_copy.mjs?v=fd024fecd04d';
 import {scopesMatch} from './h3c_continuous_export_client.mjs?v=b80a051ff4b3';
+import {buildStarterClipSpec, getStarterTemplate, listStarterTemplates} from './h3c_starter_templates.mjs?v=cdcb08c1ce31';
 
 function findActiveNestedDialog(studio) {
   const docBody = typeof document !== 'undefined' ? document.body : null;
@@ -219,7 +220,8 @@ const CSS = `
 @media(pointer:coarse){.h3cx-studio .h3ct-panel-tabs [role=tab]{min-height:44px}}
 .h3cx-studio .h3ct-panel-tabs{flex:0 0 auto}
 .h3cx-activity.h3cx-empty{display:none}
-:root, .h3cx-studio{--h3c-text-muted:#9ca5b5;--h3c-text-subtle:#8e98ab;--h3c-icon-muted:#8892a4}
+:root, .h3cx-studio{--h3c-text-muted:#9ca5b5;--h3c-text-subtle:#8e98ab;--h3c-icon-muted:#8892a4;--h3c-border-control:#6b768c;--h3c-state-active-border:#5b84c9}
+@media (forced-colors: active){:root, .h3cx-studio{--h3c-border-control:ButtonBorder;--h3c-state-active-border:Highlight}}
 .h3cx-studio{--h3b-bg:#252a33;--h3b-line:#3a414d;--h3b-hover:#2e343f;--h3b-hover-line:#4b5363;--h3b-text:#dfe3ea;--h3b-muted:#aab1bd;--h3b-accent:#3d6bb8;--h3b-accent-line:#5283d6;--h3b-pressed:#2a3a55;--h3b-pressed-line:#5b84c9;--h3c-target-min:24px;--h3c-target-coarse:44px;--h3c-target-gap:4px}
 .h3cx-studio :is(.h3ct-button,.h3cs-button):not([role=tab],.h3ct-target,.h3ct-image-thumbnail,.h3ct-still){display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:28px;padding:3px 10px;
   border:1px solid var(--h3b-line);border-radius:5px;background:var(--h3b-bg);color:var(--h3b-text);font-size:13px;font-weight:500;line-height:1.25;cursor:pointer;filter:none;
@@ -235,8 +237,8 @@ const CSS = `
 .h3cx-studio .h3ci-button:has(>.h3ci-caption){padding:3px 10px 3px 8px!important}
 .h3cx-studio .h3ci-sr{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 .h3cx-studio .h3ci-button:not([role=tab]):has(>.h3ci-sr){color:var(--h3b-muted);background:transparent;border-color:transparent;border-radius:5px;padding:4px!important}
-.h3cx-studio .h3ci-button:not([role=tab]):has(>.h3ci-sr):hover:not(:disabled){color:#e8ecf2;background:#ffffff12;border-color:transparent}
-.h3cx-studio .h3ci-button:not([role=tab]):has(>.h3ci-sr):is([aria-pressed=true],[aria-expanded=true]){color:#9dbef1;background:#9dbef11a}
+.h3cx-studio .h3ci-button:not([role=tab]):has(>.h3ci-sr):not([aria-pressed=true]):not([aria-expanded=true]):hover:not(:disabled){color:#e8ecf2;background:#ffffff12;border-color:transparent}
+.h3cx-studio .h3ci-button:not([role=tab]):has(>.h3ci-sr):is([aria-pressed=true],[aria-expanded=true]){color:#9dbef1;background:#9dbef11a;border-color:var(--h3c-state-active-border,#5b84c9)}
 .h3cx-studio .h3ci-button.h3ct-primary:has(>.h3ci-sr){color:#8fbcff}
 .h3cx-studio .h3ci-button.h3ct-primary:has(>.h3ci-sr):hover:not(:disabled){color:#c5dcff;background:#3f6fbf33}
 .h3cx-studio .h3ci-button:disabled{opacity:.35}
@@ -268,7 +270,7 @@ const CSS = `
 .h3cx-story-pane{display:flex;flex-direction:column;gap:12px;padding-top:12px;max-width:820px}
 .h3cx-story-section{display:flex;flex-direction:column;gap:8px;padding:12px;border:1px solid #2c313c;border-radius:6px;background:#1a1d24}
 .h3cx-story-section :is(select,input[type="text"],input[type="password"],input[type="number"]){min-height:30px}
-.h3cx-story-section .h3cx-inputs>:is(select,input[type="text"],input[type="password"],input[type="number"]){width:100%;min-width:0;padding:4px 6px;font:inherit;color:inherit;background:var(--comfy-input-bg,#14161a);border:1px solid var(--border-color,#333);border-radius:4px}
+.h3cx-story-section .h3cx-inputs>:is(select,input[type="text"],input[type="password"],input[type="number"]){width:100%;min-width:0;padding:4px 6px;font:inherit;color:inherit;background:var(--comfy-input-bg,#14161a);border:1px solid var(--h3c-border-control,#6b768c);border-radius:4px}
 .h3cx-story-section .h3cx-inputs>.h3ct-button,.h3cx-story-pane>.h3ct-button{align-self:flex-start}
 .h3cx-story-section-head{margin:0;font-size:13px;font-weight:600;color:#dfe3ea}
 .h3cx-story-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:8px;align-items:end}
@@ -288,13 +290,26 @@ const CSS = `
 .h3cx-beat-pill.is-warn{border-color:#9e7830;background:#322814;color:#f0c674}
 .h3cx-beat-actions{display:inline-flex;align-items:center;gap:2px;margin-left:auto;flex-wrap:wrap}
 .h3cx-studio .h3ci-button.h3cx-beat-delete:not([role=tab]):has(>.h3ci-sr):hover:not(:disabled){color:#ffb3b3;background:rgba(201,84,84,.18)}
-.h3cx-beat-card textarea{width:100%;min-height:48px;padding:6px 8px;font:13px/1.45 system-ui,sans-serif;color:inherit;background:#14161a;border:1px solid #343a46;border-radius:4px;resize:vertical}
+.h3cx-beat-card textarea{width:100%;min-height:48px;padding:6px 8px;font:13px/1.45 system-ui,sans-serif;color:inherit;background:#14161a;border:1px solid var(--h3c-border-control,#6b768c);border-radius:4px;resize:vertical}
 .h3cx-beat-cast{display:flex;flex-wrap:wrap;gap:var(--h3c-target-gap,4px)}
 .h3cx-beat-cast .h3ct-button{min-width:var(--h3c-target-min,24px);min-height:var(--h3c-target-min,24px);padding:2px 7px;font-size:11px}
 .h3cx-starter-cta{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;padding:10px 12px;border:1px solid #354764;border-radius:6px;background:#1a2230;color:#d6e5ff;font-size:13px}
 .h3cx-starter-cta-text{flex:1 1 220px;min-width:0}
 .h3cx-starter-cta-actions{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap}
+.h3cx-starter-templates{display:flex;flex-direction:column;gap:6px;margin-top:2px}
+.h3cx-starter-templates-head{font-size:11px;font-weight:600;letter-spacing:.02em;color:#aeb8cc}
+.h3cx-starter-templates-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+@media (max-width:760px){.h3cx-starter-templates-grid{grid-template-columns:1fr}}
+.h3cx-starter-template-card{display:flex;flex-direction:column;align-items:flex-start;gap:4px;padding:9px 10px;border:1px solid #303746;border-radius:6px;background:#171a20;color:#e2e6f0;text-align:left;cursor:pointer;transition:background-color .15s,border-color .15s}
+.h3cx-starter-template-card:hover:not(:disabled){background:#1f242e;border-color:#5373a8}
+.h3cx-starter-template-card:disabled{opacity:.5;cursor:not-allowed}
+.h3cx-starter-template-title{font-size:12px;font-weight:600;color:#e8ecf5}
+.h3cx-starter-template-desc{font-size:11px;line-height:1.4;color:#a7b2c6}
 .h3cx-empty-inspector{display:flex;flex-direction:column;align-items:flex-start;gap:8px}
+.h3cx-empty-inspector-templates{display:flex;flex-direction:column;gap:5px;width:100%;padding-top:6px;border-top:1px solid #2b303b}
+.h3cx-empty-inspector-templates-label{font-size:11px;font-weight:600;color:#aeb8cc}
+.h3cx-empty-inspector-templates-list{display:flex;flex-wrap:wrap;gap:6px}
+.h3cx-template-desc-hint{margin:4px 0 0;font-size:11px;color:#aeb8cc}
 .h3cx-story-pane .h3cs-title{font-size:15px}
 #h3cx-story-pane-outline .h3cs-heading{display:none}
 .h3cx-story-pane .h3cs-part{gap:4px}
@@ -304,7 +319,7 @@ const CSS = `
 .h3cx-story-pane .h3cs-notes{font-size:12px;gap:4px}
 .h3cx-story-pane>.h3cs-library>summary{display:none}
 .h3cx-story-pane>.h3cs-library{display:flex;flex-direction:column;gap:8px}
-.h3cx-story-pane>.h3cs-library select{margin-top:0;max-width:420px;min-height:30px;border:1px solid var(--h3b-line);border-radius:5px}
+.h3cx-story-pane>.h3cs-library select{margin-top:0;max-width:420px;min-height:30px;border:1px solid var(--h3c-border-control,#6b768c);border-radius:5px}
 .h3cx-story-pane>.h3cs-library .h3cs-row{margin-top:0}
 .h3cx-story-page .h3cx-idea-add,.h3cx-story-page .h3cx-field>button{align-self:flex-start}
 .h3cx-page[data-page=assets] > .h3cx-page > details{border:0;padding:0;margin:0 0 16px;background:none}
@@ -420,7 +435,7 @@ const CSS = `
 .h3cx-export-field-wide { grid-column:1 / -1; }
 .h3cx-export-field.is-disabled { opacity:.55; }
 .h3cx-export-field select, .h3cx-export-field input { height:32px; background:var(--h3c-surface-recessed,#12151b); color:var(--h3c-text,#dfe3ea);
-  border:1px solid var(--h3c-border-strong,#414754); border-radius:var(--h3c-control-radius,6px); padding:0 10px; font-size:12px; color-scheme:dark; }
+  border:1px solid var(--h3c-border-control,#6b768c); border-radius:var(--h3c-control-radius,6px); padding:0 10px; font-size:12px; color-scheme:dark; }
 .h3cx-export-field select:disabled, .h3cx-export-field input:disabled { cursor:not-allowed; color:#8c909f; }
 .h3cx-export-section { border-top:1px solid var(--h3c-border-strong,#414754); padding-top:12px; margin-top:2px; display:flex; flex-direction:column; gap:10px; }
 .h3cx-export-actions { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:8px; align-items:center; padding-top:4px; }
@@ -511,8 +526,8 @@ const CSS = `
 .h3cx-check { flex-direction: row; align-items: center; gap: 6px; }
 .h3cx-label, .h3cx-linked, .h3cx-note { color: #aab1bd; }
 .h3cx-linked, .h3cx-note { margin: 0; }
-.h3cx-field textarea, .h3cx-field select, .h3cx-field input[type="number"], .h3cx-field input[type="text"] { padding: 4px 6px; font: inherit; color: inherit;
-  background: var(--comfy-input-bg, #14161a); border: 1px solid var(--border-color, #333); border-radius: 4px; }
+.h3cx-field textarea, .h3cx-field select, .h3cx-field input[type="number"], .h3cx-field input[type="text"], .h3cx-field input[type="password"] { padding: 4px 6px; font: inherit; color: inherit;
+  background: var(--comfy-input-bg, #14161a); border: 1px solid var(--h3c-border-control, #6b768c); border-radius: 4px; }
 .h3cx-field textarea { width: 100%; min-height: 72px; resize: vertical; }
 .h3cx-field input[type="number"] { width: 120px; }
 .h3cx-template { display: flex; flex-direction: column; gap: 4px; }
@@ -1616,10 +1631,18 @@ export class Studio {
       }, 'h3cx-export-interchange-btn h3cx-export-menu-item');
     this.exportInterchangeButton.setAttribute('role', 'menuitem');
     this.exportInterchangeButton.hidden = true;
+    this.exportSubtitlesButton = button('Export Subtitles (SRT / VTT)…',
+      'Export sequence-aligned SRT or WebVTT sidecar subtitles or burn captions into video',
+      () => {
+        this.closeExportMenu();
+        this.openExportDialog({focusSection: 'subtitles'});
+      }, 'h3cx-export-subtitles-btn h3cx-export-menu-item');
+    this.exportSubtitlesButton.setAttribute('role', 'menuitem');
+    this.exportSubtitlesButton.hidden = true;
     this.exportMenuWrap = el('div', 'h3cx-export-menu-wrap');
     this.exportMenuWrap.hidden = true;
     this.exportMenuButton = button('Export ▾',
-      'Export master MP4, Continuous Export, delivery presets, audio stems, or FCPXML / EDL interchange',
+      'Export master MP4, Continuous Export, delivery presets, audio stems, FCPXML / EDL, or SRT / WebVTT subtitles',
       () => this.toggleExportMenu(), 'h3cx-export-menu-btn');
     this.exportMenuButton.setAttribute('aria-haspopup', 'menu');
     this.exportMenuButton.setAttribute('aria-expanded', 'false');
@@ -1636,7 +1659,7 @@ export class Studio {
         return;
       }
       if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
-      const items = [this.exportMasterButton, this.continuousExportButton, this.exportDialogButton, this.exportInterchangeButton]
+      const items = [this.exportMasterButton, this.continuousExportButton, this.exportDialogButton, this.exportInterchangeButton, this.exportSubtitlesButton]
         .filter((item) => item && !item.hidden && !item.disabled);
       if (!items.length) return;
       event.preventDefault();
@@ -1646,7 +1669,7 @@ export class Studio {
         : items[(idx - 1 + items.length) % items.length];
       next?.focus?.();
     });
-    this.exportMenu.append(this.exportMasterButton, this.continuousExportButton, this.exportDialogButton, this.exportInterchangeButton);
+    this.exportMenu.append(this.exportMasterButton, this.continuousExportButton, this.exportDialogButton, this.exportInterchangeButton, this.exportSubtitlesButton);
     this.exportMenuWrap.append(this.exportMenuButton, this.exportMenu);
     this.takeButton = button('Clip take', 'Play the selected clip’s active take', () => this.setView('take'));
     viewTrack.append(this.fullButton, this.takeButton);
@@ -1765,8 +1788,26 @@ export class Studio {
     this.starterCastBtn.hidden = true;
     starterActions.append(this.starterClipBtn, this.starterSecondClipBtn, this.starterStoryBtn, this.starterCastBtn);
     this.starterCta.append(starterText, starterActions);
+    this.starterTemplatesRow = el('div', 'h3cx-starter-templates');
+    this.starterTemplatesRow.hidden = true;
+    const starterTemplatesHead = el('span', 'h3cx-starter-templates-head', 'Starter templates');
+    const starterTemplatesGrid = el('div', 'h3cx-starter-templates-grid');
+    this.starterTemplateCards = [];
+    for (const tpl of listStarterTemplates()) {
+      const card = el('button', 'h3cx-starter-template-card');
+      card.type = 'button';
+      card.dataset.starterTemplate = tpl.id;
+      card.title = `Start from ${tpl.shortLabel}: ${tpl.description}`;
+      const titleEl = el('span', 'h3cx-starter-template-title', tpl.shortLabel);
+      const descEl = el('span', 'h3cx-starter-template-desc', tpl.description);
+      card.append(titleEl, descEl);
+      card.addEventListener('click', () => this.applyStarterTemplate(tpl.id));
+      this.starterTemplateCards.push(card);
+      starterTemplatesGrid.append(card);
+    }
+    this.starterTemplatesRow.append(starterTemplatesHead, starterTemplatesGrid);
     this.player = player;
-    player.append(views, this.continuousExportBar, stage, this.starterCta, this.hint, this.pinNote, this.soundtrackNote);
+    player.append(views, this.continuousExportBar, stage, this.starterCta, this.starterTemplatesRow, this.hint, this.pinNote, this.soundtrackNote);
 
     this.library = el('aside', 'h3cx-library');
     this.library.id = 'h3cx-references';
@@ -1865,9 +1906,21 @@ export class Studio {
     this.emptyInspectorStoryBtn = button('Write full story with AI', 'Open the AI Story workspace to generate clips, Cast, and prompts', () => this.openFocus('story'));
     this.emptyInspectorStoryBtn.hidden = true;
     emptyInspectorActions.append(this.emptyInspectorClipBtn, this.emptyInspectorStoryBtn);
+    const emptyInspectorTemplates = el('div', 'h3cx-empty-inspector-templates');
+    const emptyInspectorTemplatesLabel = el('span', 'h3cx-empty-inspector-templates-label', 'Or start from a starter template:');
+    const emptyInspectorTemplatesList = el('div', 'h3cx-empty-inspector-templates-list');
+    this.emptyInspectorTemplateBtns = [];
+    for (const tpl of listStarterTemplates()) {
+      const tplBtn = button(tpl.shortLabel, `Start from ${tpl.shortLabel}: ${tpl.description}`, () => this.applyStarterTemplate(tpl.id));
+      tplBtn.dataset.starterTemplate = tpl.id;
+      this.emptyInspectorTemplateBtns.push(tplBtn);
+      emptyInspectorTemplatesList.append(tplBtn);
+    }
+    emptyInspectorTemplates.append(emptyInspectorTemplatesLabel, emptyInspectorTemplatesList);
     this.emptyInspector.append(
       el('span', null, 'Start with Clip 1 or drop a video file onto the Timeline lane.'),
       emptyInspectorActions,
+      emptyInspectorTemplates,
     );
     this.clipSizeMatchEl = el('div', 'h3cx-size-match-notice');
     this.clipSizeMatchEl.hidden = true;
@@ -2406,11 +2459,34 @@ export class Studio {
     populateFolderOptions(seedFolders, defaultFolder, initialFolder, {preserveMissing: true});
     folderField.append(folderLabel, folderSelect, newFolderInput);
 
+    const starterField = el('div', 'h3cx-field');
+    const starterSelectId = 'h3cx-new-project-starter';
+    const starterLabel = el('label', 'h3cx-label', 'Starter template');
+    starterLabel.setAttribute('for', starterSelectId);
+    const starterSelect = el('select', 'h3cx-new-project-starter');
+    starterSelect.id = starterSelectId;
+    starterSelect.setAttribute('aria-label', 'Starter sequence template');
+    const blankOpt = el('option', null, 'Blank project (0 clips)');
+    blankOpt.value = '';
+    starterSelect.append(blankOpt);
+    for (const tpl of listStarterTemplates()) {
+      const opt = el('option', null, tpl.shortLabel);
+      opt.value = tpl.id;
+      starterSelect.append(opt);
+    }
+    const starterHint = el('p', 'h3cx-template-desc-hint', 'Start with an empty timeline, or pick an offline multi-clip starter sequence.');
+    starterSelect.addEventListener('change', () => {
+      const chosen = getStarterTemplate(starterSelect.value);
+      setText(starterHint, chosen ? chosen.description : 'Start with an empty timeline, or pick an offline multi-clip starter sequence.');
+    });
+    starterField.append(starterLabel, starterSelect, starterHint);
+
     dialog.append(Object.assign(el('h2', 'h3cx-title', 'New project'), {id:'h3cx-new-project-title'}),
-      el('p', null, "Start a new blank project in this workflow. Timeline clips, Cast, generated Story results and selected references are cleared. Uploaded pictures, RefMods, connected images and audio stay available. Generated files are kept."),
+      el('p', null, "Start a new project in this workflow. Timeline clips, Cast, generated Story results and selected references are cleared. Uploaded pictures, RefMods, connected images and audio stay available. Generated files are kept."),
       el('p', null, 'Unapplied form drafts for the old Timeline are cleared.'),
       titleField,
-      folderField);
+      folderField,
+      starterField);
     const message = el('p', 'h3cx-note');
     message.setAttribute('aria-live', 'polite');
     const cancel = button('Cancel', 'Keep this project open', () => dialog.close());
@@ -2438,6 +2514,7 @@ export class Studio {
           title: titleInput.value.trim(),
           folder: chosenFolder,
           ...(isCreatingFolder ? {createFolder: true} : {}),
+          ...(starterSelect.value ? {starterTemplateId: starterSelect.value} : {}),
         });
         dialog.close();
       } catch (error) {
@@ -4261,7 +4338,7 @@ export class Studio {
       };
       document.addEventListener?.('pointerdown', this._onExportMenuOutside, true);
     }
-    const firstItem = [this.exportMasterButton, this.continuousExportButton, this.exportDialogButton, this.exportInterchangeButton]
+    const firstItem = [this.exportMasterButton, this.continuousExportButton, this.exportDialogButton, this.exportInterchangeButton, this.exportSubtitlesButton]
       .find((item) => item && !item.hidden && !item.disabled);
     firstItem?.focus?.();
   }
@@ -4488,6 +4565,16 @@ export class Studio {
       fcpxml: {id: 'fcpxml', label: 'Final Cut Pro XML (FCPXML 1.11)', extension: '.fcpxml', mime_type: 'application/xml', version: '1.11', available: true},
       edl: {id: 'edl', label: 'CMX 3600 EDL', extension: '.edl', mime_type: 'text/plain', version: 'CMX 3600', available: true},
     };
+    const defaultLoudnessPresets = {
+      off: {id: 'off', label: 'Off (no normalization)', target_lufs: null},
+      streaming_14: {id: 'streaming_14', label: 'Streaming / YouTube (-14 LUFS)', target_lufs: -14},
+      podcast_16: {id: 'podcast_16', label: 'Podcast / Mobile (-16 LUFS)', target_lufs: -16},
+      broadcast_24: {id: 'broadcast_24', label: 'Broadcast EBU R128 (-24 LUFS)', target_lufs: -24},
+    };
+    const defaultSubtitleFormats = {
+      srt: {id: 'srt', label: 'SubRip (.srt)', extension: '.srt', mime_type: 'application/x-subrip', available: true},
+      vtt: {id: 'vtt', label: 'WebVTT (.vtt)', extension: '.vtt', mime_type: 'text/vtt', available: true},
+    };
     const normalizeById = raw => {
       const map = {};
       if (Array.isArray(raw)) {
@@ -4507,6 +4594,10 @@ export class Studio {
     const codecs = Object.keys(parsedCodecs).length ? parsedCodecs : defaultCodecs;
     const parsedInterchangeFormats = normalizeById(caps?.interchange_formats);
     const interchangeFormats = Object.keys(parsedInterchangeFormats).length ? parsedInterchangeFormats : defaultInterchangeFormats;
+    const parsedLoudnessPresets = normalizeById(caps?.loudness_presets);
+    const loudnessPresets = Object.keys(parsedLoudnessPresets).length ? parsedLoudnessPresets : defaultLoudnessPresets;
+    const parsedSubtitleFormats = normalizeById(caps?.subtitle_formats);
+    const subtitleFormats = Object.keys(parsedSubtitleFormats).length ? parsedSubtitleFormats : defaultSubtitleFormats;
     const resolveCodecKey = raw => {
       if (!raw) return null;
       if (Object.prototype.hasOwnProperty.call(codecs, raw)) return raw;
@@ -4628,6 +4719,17 @@ export class Studio {
     stemFormatSelect.setAttribute('data-export-field', 'stem_format');
     addOptions(stemFormatSelect, [['wav', '24-bit WAV (.wav)'], ['flac', 'FLAC (.flac)']]);
 
+    const loudnessSelect = el('select');
+    loudnessSelect.setAttribute('data-export-field', 'loudness_preset');
+    addOptions(loudnessSelect, Object.entries(loudnessPresets).map(([key, item]) => [
+      key,
+      item.label || key,
+      false,
+    ]));
+    loudnessSelect.value = Object.prototype.hasOwnProperty.call(loudnessPresets, 'off')
+      ? 'off'
+      : (Object.keys(loudnessPresets)[0] || 'off');
+
     const syncCrfState = () => {
       const key = resolveCodecKey(codecSelect.value);
       const c = key ? codecs[key] : null;
@@ -4671,8 +4773,14 @@ export class Studio {
       makeField('Stem format', stemFormatSelect),
       makeField('Generated gain (dB)', genGainInput),
       makeField('Soundtrack gain (dB)', stGainInput),
+      makeField('Loudness normalization', loudnessSelect, 'h3cx-export-field-wide'),
     );
-    audioSection.append(audioGrid, stemsRow);
+    const loudnessScopeNote = el(
+      'p',
+      'h3cx-note',
+      'Loudness normalization (ITU-R BS.1770-4, -1.0 dBTP 4x true-peak ceiling) applies to the combined mix stem; individual generated and soundtrack stems remain un-normalized for DAW mixing.',
+    );
+    audioSection.append(audioGrid, stemsRow, loudnessScopeNote);
 
     const interchangeFormatSelect = el('select');
     interchangeFormatSelect.setAttribute('data-export-field', 'format');
@@ -4713,6 +4821,64 @@ export class Studio {
     );
     interchangeSection.append(interchangeGrid, includeStemsRow);
 
+    const subtitleFormatSelect = el('select');
+    subtitleFormatSelect.setAttribute('data-export-field', 'subtitle_format');
+    addOptions(subtitleFormatSelect, Object.entries(subtitleFormats).map(([key, f]) => [
+      key,
+      f.available === false ? `${f.label || key} (unavailable)` : (f.label || key),
+      f.available === false,
+    ]));
+    subtitleFormatSelect.value = Object.keys(subtitleFormats)[0] || 'srt';
+
+    const subtitleSourceSelect = el('select');
+    subtitleSourceSelect.setAttribute('data-export-field', 'subtitle_source');
+    addOptions(subtitleSourceSelect, [
+      ['both', 'Dialogue + Timed text'],
+      ['dialogue', 'Dialogue cues only'],
+      ['timed_text', 'Timed text only'],
+    ]);
+    subtitleSourceSelect.value = 'both';
+
+    const subtitleSpeakersCheckbox = Object.assign(el('input'), {type: 'checkbox', checked: false});
+    subtitleSpeakersCheckbox.setAttribute('data-export-field', 'subtitle_include_speakers');
+    const subtitleSpeakersRow = el('label', 'h3cx-autosave-row');
+    subtitleSpeakersRow.append(subtitleSpeakersCheckbox, el('span', null, 'Include speaker labels on dialogue cues'));
+
+    const exportSubtitlesCheckbox = Object.assign(el('input'), {type: 'checkbox', checked: false});
+    exportSubtitlesCheckbox.setAttribute('data-export-field', 'export_subtitles');
+    const exportSubtitlesRow = el('label', 'h3cx-autosave-row');
+    exportSubtitlesRow.append(exportSubtitlesCheckbox, el('span', null, 'Also export subtitle sidecar alongside video'));
+
+    const burnInAvailable = caps?.caption_burn_in !== false;
+    const burnInCaptionsCheckbox = Object.assign(el('input'), {type: 'checkbox', checked: false, disabled: !burnInAvailable});
+    burnInCaptionsCheckbox.setAttribute('data-export-field', 'burn_in_captions');
+    const burnInCaptionsRow = el('label', 'h3cx-autosave-row');
+    burnInCaptionsRow.append(burnInCaptionsCheckbox, el('span', null, 'Burn in open captions onto exported video frames'));
+    if (!burnInAvailable) {
+      const tip = 'Caption burn-in requires Pillow (PIL) on the ComfyUI server.';
+      burnInCaptionsRow.classList.add('is-disabled');
+      burnInCaptionsRow.title = tip;
+      burnInCaptionsCheckbox.title = tip;
+    }
+
+    const subtitleCueNote = el('p', 'h3cx-note h3cx-export-subtitle-note');
+    subtitleCueNote.setAttribute('data-export-subtitle-note', '');
+
+    const subtitlesSection = el('div', 'h3cx-export-section');
+    subtitlesSection.append(el('h3', null, 'Subtitles & Captions (SRT / WebVTT)'));
+    const subtitlesGrid = el('div', 'h3cx-export-grid');
+    subtitlesGrid.append(
+      makeField('Subtitle format', subtitleFormatSelect),
+      makeField('Cue source', subtitleSourceSelect),
+    );
+    subtitlesSection.append(
+      subtitlesGrid,
+      subtitleSpeakersRow,
+      exportSubtitlesRow,
+      burnInCaptionsRow,
+      subtitleCueNote,
+    );
+
     const footer = el('div', 'h3cx-export-footer');
     const statusLine = el('p', 'h3cx-note h3cx-export-status-line');
     statusLine.setAttribute('role', 'status');
@@ -4736,6 +4902,33 @@ export class Studio {
       statusLine.classList.toggle('is-error', Boolean(error));
     };
 
+    const renderLoudnessSummary = (loudness) => {
+      if (!loudness || typeof loudness !== 'object') return;
+      const note = el('p', 'h3cx-note h3cx-export-loudness');
+      if (loudness.applied && Number.isFinite(Number(loudness.output_lufs))) {
+        const outStr = `${Number(loudness.output_lufs).toFixed(1)} LUFS`;
+        const inStr = Number.isFinite(Number(loudness.input_lufs))
+          ? `${Number(loudness.input_lufs).toFixed(1)} LUFS`
+          : 'n/a';
+        const gainVal = Number(loudness.gain_db);
+        const gainStr = Number.isFinite(gainVal)
+          ? `${gainVal >= 0 ? '+' : ''}${gainVal.toFixed(1)} dB`
+          : '0.0 dB';
+        const peakPart = Number.isFinite(Number(loudness.peak_dbfs))
+          ? `, peak ${Number(loudness.peak_dbfs).toFixed(1)} dBFS`
+          : '';
+        note.textContent = `Loudness: ${outStr} (input ${inStr}, ${gainStr}${peakPart})`;
+      } else if (loudness.applied === false) {
+        const tgt = Number.isFinite(Number(loudness.target_lufs))
+          ? `${Number(loudness.target_lufs).toFixed(1)} LUFS`
+          : 'target';
+        note.textContent = `Loudness: ${tgt} skipped (silent / below -70 LUFS gate, 0.0 dB)`;
+      } else {
+        return;
+      }
+      resultsBox.append(note);
+    };
+
     const renderDeliveryResults = (dv) => {
       resultsBox.textContent = '';
       if (dv?.file) {
@@ -4748,6 +4941,39 @@ export class Studio {
           if (sa) resultsBox.append(sa);
         }
       }
+      for (const sub of dv?.subtitles || []) {
+        if (sub?.view) {
+          const fmtTag = String(sub.format || 'srt').toUpperCase();
+          const subLink = renderLink(`Subtitles (${fmtTag}): ${sub.file || sub.filename}`, sub.view, sub.file || sub.filename);
+          if (subLink) resultsBox.append(subLink);
+        }
+      }
+      renderLoudnessSummary(dv?.loudness);
+    };
+
+    const resolveSubtitleCueCounts = (status) => {
+      const fromStatus = status?.subtitle_cues;
+      if (fromStatus && typeof fromStatus === 'object') {
+        const dialogueCount = Math.max(0, Number(fromStatus.dialogue) || 0);
+        const timedTextCount = Math.max(0, Number(fromStatus.timed_text) || 0);
+        return {dialogue: dialogueCount, timed_text: timedTextCount, total: dialogueCount + timedTextCount};
+      }
+      const doc = editor?.state ?? editor?.doc ?? editor?.timeline ?? null;
+      if (doc && typeof doc === 'object') {
+        const dialogueCount = Array.isArray(doc.dialogue?.cues) ? doc.dialogue.cues.length : 0;
+        let timedTextCount = 0;
+        if (Array.isArray(doc.text_lanes) && doc.text_lanes.length) {
+          for (const lane of doc.text_lanes) {
+            if (lane?.attachment?.enabled && Array.isArray(lane.attachment.cues)) {
+              timedTextCount += lane.attachment.cues.length;
+            }
+          }
+        } else if (doc.timed_text?.enabled && Array.isArray(doc.timed_text.cues)) {
+          timedTextCount = doc.timed_text.cues.length;
+        }
+        return {dialogue: dialogueCount, timed_text: timedTextCount, total: dialogueCount + timedTextCount};
+      }
+      return {dialogue: 0, timed_text: 0, total: 0};
     };
 
     const collectOptions = () => {
@@ -4759,9 +4985,21 @@ export class Studio {
         audio_routing: routingSelect.value,
         generated_gain_db: Number(genGainInput.value) || 0,
         soundtrack_gain_db: Number(stGainInput.value) || 0,
+        loudness_preset: loudnessSelect.value || 'off',
         export_stems: Boolean(stemsCheckbox.checked),
         stem_format: stemFormatSelect.value,
       };
+      if (exportSubtitlesCheckbox.checked) {
+        opts.export_subtitles = true;
+        opts.subtitle_format = subtitleFormatSelect.value;
+      }
+      if (burnInCaptionsCheckbox.checked) {
+        opts.burn_in_captions = true;
+      }
+      if (exportSubtitlesCheckbox.checked || burnInCaptionsCheckbox.checked) {
+        opts.subtitle_source = subtitleSourceSelect.value;
+        opts.subtitle_include_speakers = Boolean(subtitleSpeakersCheckbox.checked);
+      }
       if (!crfInput.disabled && crfInput.value !== '') {
         opts.crf = Number(crfInput.value);
       }
@@ -4776,21 +5014,51 @@ export class Studio {
     let pendingDelivery = false;
     let hasStemsOnlyResult = false;
     let hasInterchangeResult = false;
+    let hasSubtitlesResult = false;
     let lastRenderedDeliverySig = '';
+    let latestCueCounts = resolveSubtitleCueCounts(editor.status);
 
     const deliverySignature = (dv) => {
       if (!dv) return '';
       const stems = (dv.stems || []).map((s) => `${s?.role ?? ''}:${s?.file ?? ''}`).join(',');
-      return `${Boolean(dv.building)}|${dv.error || ''}|${dv.file?.filename || ''}|${stems}`;
+      const subs = (dv.subtitles || []).map((s) => `${s?.format ?? ''}:${s?.file ?? s?.filename ?? ''}`).join(',');
+      const lufs = dv.loudness?.output_lufs ?? '';
+      return `${Boolean(dv.building)}|${dv.error || ''}|${dv.file?.filename || ''}|${stems}|${subs}|${lufs}`;
     };
 
     let exportVideoBtn;
     let exportStemsBtn;
     let exportInterchangeBtn;
+    let exportSubtitlesBtn;
 
     const isSelectedInterchangeAvailable = () => {
       const spec = interchangeFormats[interchangeFormatSelect.value];
       return spec ? spec.available !== false : false;
+    };
+
+    const activeSubtitleCueCount = () => {
+      const src = subtitleSourceSelect.value;
+      if (src === 'dialogue') return latestCueCounts.dialogue;
+      if (src === 'timed_text') return latestCueCounts.timed_text;
+      return latestCueCounts.total;
+    };
+
+    const syncSubtitleState = () => {
+      const count = activeSubtitleCueCount();
+      const src = subtitleSourceSelect.value;
+      if (count <= 0) {
+        const msg = src === 'dialogue'
+          ? 'No bound dialogue cues available for subtitle export.'
+          : src === 'timed_text'
+            ? 'No enabled timed text cues available for subtitle export.'
+            : 'No dialogue or timed text cues available for subtitle export.';
+        setText(subtitleCueNote, msg);
+        subtitleCueNote.classList.add('is-warning');
+      } else {
+        setText(subtitleCueNote, `${count} subtitle cue${count === 1 ? '' : 's'} ready for export.`);
+        subtitleCueNote.classList.remove('is-warning');
+      }
+      updateBusyState();
     };
 
     const updateBusyState = () => {
@@ -4807,8 +5075,14 @@ export class Studio {
         exportInterchangeBtn.disabled = locked || !isSelectedInterchangeAvailable();
         exportInterchangeBtn.setAttribute('aria-busy', String(locked));
       }
+      if (exportSubtitlesBtn) {
+        exportSubtitlesBtn.disabled = locked || activeSubtitleCueCount() <= 0;
+        exportSubtitlesBtn.setAttribute('aria-busy', String(locked));
+      }
       progressEl.hidden = !locked;
     };
+
+    subtitleSourceSelect.addEventListener('change', syncSubtitleState);
 
     const syncInterchangeState = () => {
       const stemsAllowed = interchangeFormatSelect.value === 'fcpxml';
@@ -4819,6 +5093,8 @@ export class Studio {
     interchangeFormatSelect.addEventListener('change', syncInterchangeState);
 
     const syncFromStatus = (status, {initial = false} = {}) => {
+      latestCueCounts = resolveSubtitleCueCounts(status);
+      syncSubtitleState();
       if (requestActive) return;
       const dv = status?.delivery_video ?? null;
       const sig = deliverySignature(dv);
@@ -4826,6 +5102,7 @@ export class Studio {
         pendingDelivery = true;
         hasStemsOnlyResult = false;
         hasInterchangeResult = false;
+        hasSubtitlesResult = false;
         lastRenderedDeliverySig = sig;
         setStatusText('Encoding delivery video in background…');
         if (dv.file) renderDeliveryResults(dv);
@@ -4843,7 +5120,7 @@ export class Studio {
         return;
       }
       if (dv?.file) {
-        const shouldRender = pendingDelivery || initial || (!hasStemsOnlyResult && !hasInterchangeResult && sig !== lastRenderedDeliverySig);
+        const shouldRender = pendingDelivery || initial || (!hasStemsOnlyResult && !hasInterchangeResult && !hasSubtitlesResult && sig !== lastRenderedDeliverySig);
         pendingDelivery = false;
         if (shouldRender) {
           lastRenderedDeliverySig = sig;
@@ -4936,6 +5213,7 @@ export class Studio {
           audio_routing: routingSelect.value,
           generated_gain_db: Number(genGainInput.value) || 0,
           soundtrack_gain_db: Number(stGainInput.value) || 0,
+          loudness_preset: loudnessSelect.value || 'off',
         });
         if (!res || res.ok === false) {
           setStatusText(formatUserError(res?.error, 'Audio stem export failed.'), {error: true});
@@ -4951,6 +5229,7 @@ export class Studio {
             if (a) resultsBox.append(a);
           }
         }
+        renderLoudnessSummary(res?.loudness);
       } catch (error) {
         setStatusText(formatUserError(error, 'Audio stem export failed.'), {error: true});
       } finally {
@@ -4987,6 +5266,7 @@ export class Studio {
         }
         hasInterchangeResult = true;
         hasStemsOnlyResult = false;
+        hasSubtitlesResult = false;
         const clipCount = Number(res.clips ?? 0);
         const trackCount = Number(res.tracks ?? 0);
         const formatLabel = String(res.format || fmt).toUpperCase();
@@ -5007,11 +5287,55 @@ export class Studio {
       }
     });
 
+    exportSubtitlesBtn = button('Export SRT / VTT', 'Export UTF-8 SRT or WebVTT sidecar subtitles without re-encoding video', async () => {
+      if (requestActive || pendingDelivery || activeSubtitleCueCount() <= 0) return;
+      requestActive = true;
+      setStatusText('Exporting subtitles…');
+      resultsBox.textContent = '';
+      updateBusyState();
+      try {
+        const fmt = subtitleFormatSelect.value;
+        const payload = {
+          format: fmt,
+          source: subtitleSourceSelect.value,
+          include_speakers: Boolean(subtitleSpeakersCheckbox.checked),
+        };
+        if (scopeSelect.value === 'range' && markedRange) {
+          payload.in_frame = markedRange.inFrame;
+          payload.out_frame = markedRange.outFrame;
+        }
+        const res = await host.exportSubtitles?.(payload);
+        if (!res || res.ok === false) {
+          setStatusText(formatUserError(res?.error, 'Subtitle export failed.'), {error: true});
+          return;
+        }
+        hasSubtitlesResult = true;
+        hasStemsOnlyResult = false;
+        hasInterchangeResult = false;
+        const cueCount = Number(res.cues ?? 0);
+        const formatLabel = String(res.format || fmt).toUpperCase();
+        setStatusText(
+          `Exported ${formatLabel}: ${cueCount} cue${cueCount === 1 ? '' : 's'}.`,
+        );
+        if (res.view) {
+          const filename = res.filename || res.view.filename || `subtitles.${fmt}`;
+          const a = renderLink(`Download ${filename}`, res.view, filename);
+          if (a) resultsBox.append(a);
+        }
+        footer.scrollIntoView?.({block: 'nearest'});
+      } catch (error) {
+        setStatusText(formatUserError(error, 'Subtitle export failed.'), {error: true});
+      } finally {
+        requestActive = false;
+        updateBusyState();
+      }
+    });
+
     const actions = el('div', 'h3cx-export-actions');
     const closeBtn = button('Close', 'Close export dialog', () => this.closeExportDialog());
-    actions.append(closeBtn, exportStemsBtn, exportInterchangeBtn, exportVideoBtn);
+    actions.append(closeBtn, exportStemsBtn, exportInterchangeBtn, exportSubtitlesBtn, exportVideoBtn);
 
-    body.append(videoGrid, audioSection, interchangeSection, actions, footer);
+    body.append(videoGrid, audioSection, subtitlesSection, interchangeSection, actions, footer);
     dialog.append(header, body);
     dialog.addEventListener?.('cancel', (event) => {
       event.preventDefault?.();
@@ -5031,7 +5355,11 @@ export class Studio {
 
     this.exportDialog = dialog;
     this._exportDialogSync = (status) => syncFromStatus(status);
-    const initialFocusTarget = options?.focusSection === 'interchange' ? interchangeFormatSelect : profileSelect;
+    const initialFocusTarget = options?.focusSection === 'interchange'
+      ? interchangeFormatSelect
+      : options?.focusSection === 'subtitles'
+        ? subtitleFormatSelect
+        : profileSelect;
     const focusManager = createModalFocusManager({
       container: dialog,
       inertSiblingsOf: dialog,
@@ -5046,6 +5374,7 @@ export class Studio {
     syncFromStatus(editor.status, {initial: true});
     updateBusyState();
     if (options?.focusSection === 'interchange') interchangeSection.scrollIntoView?.({block: 'nearest'});
+    if (options?.focusSection === 'subtitles') subtitlesSection.scrollIntoView?.({block: 'nearest'});
     focusManager.activate({initialFocus: initialFocusTarget});
     return dialog;
   }
@@ -7486,6 +7815,9 @@ export class Studio {
       hasClip: Boolean(editor?.state?.boxes?.length),
       readOnly: Boolean(editor?.readOnly?.length),
     });
+    if (!playing) {
+      this.transport.updateAudioLevel?.(null);
+    }
   }
 
   // Player
@@ -7824,11 +8156,17 @@ export class Studio {
       this.exportInterchangeButton.hidden = !showInterchangeBtn;
       this.exportInterchangeButton.disabled = !showInterchangeBtn;
     }
+    if (this.exportSubtitlesButton) {
+      const showSubtitlesBtn = !attached && Boolean(exportState?.can_build || editor.status?.ok);
+      this.exportSubtitlesButton.hidden = !showSubtitlesBtn;
+      this.exportSubtitlesButton.disabled = !showSubtitlesBtn;
+    }
     const anyExportVisible = Boolean(
       (this.exportMasterButton && !this.exportMasterButton.hidden)
       || (this.continuousExportButton && !this.continuousExportButton.hidden)
       || (this.exportDialogButton && !this.exportDialogButton.hidden)
-      || (this.exportInterchangeButton && !this.exportInterchangeButton.hidden),
+      || (this.exportInterchangeButton && !this.exportInterchangeButton.hidden)
+      || (this.exportSubtitlesButton && !this.exportSubtitlesButton.hidden),
     );
     const deliveryBuilding = Boolean(editor.status?.delivery_video?.building);
     const anyExportBusy = Boolean(masterExportBusy || contBusy || deliveryBuilding);
@@ -7997,6 +8335,7 @@ export class Studio {
       const showStarter = !watch?.running && !takeUrl && !fullUrl && !hasSequence
         && isStarterBlankTimeline(editor?.state, (item) => editor?.statusOf?.(item));
       this.starterCta.hidden = !showStarter;
+      if (this.starterTemplatesRow) this.starterTemplatesRow.hidden = !showStarter;
     }
     this.syncStarterCta();
     this.syncTransport?.();
@@ -8084,10 +8423,68 @@ export class Studio {
   syncStarterCta() {
     const aiReady = this._hasStarterAi();
     const hasCast = this._hasStarterCastContext();
+    const readOnly = Boolean(this.host?.editor?.readOnly?.length);
     if (this.starterStoryBtn) this.starterStoryBtn.hidden = !aiReady;
     if (this.starterCastBtn) this.starterCastBtn.hidden = !hasCast;
     if (this.emptyInspectorStoryBtn) this.emptyInspectorStoryBtn.hidden = !aiReady;
+    for (const card of this.starterTemplateCards ?? []) card.disabled = readOnly;
+    for (const btn of this.emptyInspectorTemplateBtns ?? []) btn.disabled = readOnly;
     this.syncSocketSetupBanners();
+  }
+
+  applyStarterTemplate(templateId) {
+    const editor = this.host?.editor;
+    if (!editor || editor.readOnly?.length) return false;
+    if (editor.promptDraftsReady?.() === false) return false;
+    const template = getStarterTemplate(templateId);
+    if (!template) return false;
+    const context = this.host?.context?.() ?? 0;
+    this.host?.undoStep?.();
+    const reuseBlankFirst = editor.state.boxes.length === 1
+      && isStarterBlankTimeline(editor.state, (item) => editor?.statusOf?.(item));
+    const firstIndex = reuseBlankFirst ? 0 : editor.state.boxes.length;
+    const affectedTracks = new Set();
+    for (let i = 0; i < template.clips.length; i++) {
+      const clipDef = template.clips[i];
+      const isCut = i > 0 && Boolean(clipDef.cut);
+      let box;
+      let boxIdx;
+      if (i === 0 && reuseBlankFirst) {
+        boxIdx = 0;
+        box = editor.state.boxes[0];
+        box.cut = false;
+        box.frames = snapFrames(clipDef.frames, true, context);
+      } else {
+        boxIdx = addBox(editor.state, context, clipDef.frames);
+        box = editor.state.boxes[boxIdx];
+        if (isCut) box.cut = true;
+        box.frames = snapFrames(clipDef.frames, boxIdx === 0 || Boolean(box.cut), context);
+      }
+      if (box.track) affectedTracks.add(box.track);
+      const {prompt_spec, prompt} = buildStarterClipSpec(clipDef);
+      box.prompt_spec = prompt_spec;
+      box.prompt = prompt;
+      if ((clipDef.spec?.shot?.dialogue?.length ?? 0) > 0) box.dialogue = 'manual';
+      else delete box.dialogue;
+    }
+    if (tracks.enabled(editor.state)) {
+      if (affectedTracks.size) {
+        for (const trackId of affectedTracks) {
+          tracks.resolveOverlaps(editor.state, { trackId, duration: (_, j) => visibleFrames(editor.state, j) });
+        }
+      } else {
+        tracks.resolveOverlaps(editor.state, { duration: (_, j) => visibleFrames(editor.state, j) });
+      }
+    }
+    editor.selected = firstIndex;
+    editor.selectionAnchor = firstIndex;
+    const firstBox = editor.state.boxes[firstIndex];
+    editor.selectedIds = firstBox ? new Set([firstBox.id]) : new Set();
+    editor.commit?.();
+    this.host?.undoStep?.();
+    this.inspect({ kind: 'clip', box: firstBox?.id ?? null, reveal: true });
+    editor.focusClipPrompt?.();
+    return true;
   }
 
   startWritingClip1() {
@@ -8342,6 +8739,7 @@ export class Studio {
       }
       this.screen.replaceChildren(...nodes);
     }
+    this.transport?.setAudioMeterAvailable?.(Boolean(keepSequence));
     if (!this.host?.editor?.state?.boxes?.length) this.host?.editor?.setPlayhead?.(null);
     this.syncTransport?.();
   }
@@ -8519,6 +8917,9 @@ export class Studio {
         onTimeUpdate: () => {
           if (!player._region && this._clearRegionPlayback) this._clearRegionPlayback();
           this.syncPlayhead(player);
+        },
+        onAudioLevel: (level) => {
+          this.transport?.updateAudioLevel?.(level);
         },
         onPlayStateChange: (playing) => {
           if (!playing) {
