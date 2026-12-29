@@ -1,8 +1,8 @@
 // Instant client-side sequential full-video player (<= 2 concurrent <video> elements + synced soundtrack <audio>).
 // Zero ComfyUI imports: pure DOM + timeline model so it runs cleanly in both browsers and Node tests.
-import {FPS, visibleFrames, isLoopTrimActive} from './h3c_timeline_model.mjs?v=9130e14dff74';
+import {FPS, visibleFrames, isLoopTrimActive} from './h3c_timeline_model.mjs?v=0c9411b835d6';
 import * as tracks from './h3c_tracks.mjs?v=4b50c85b60ed';
-import {timelineAudioParts, resolveWindows, outputWindows, coalesceWindows} from './h3c_audio_windows.mjs?v=767f832d1666';
+import {timelineAudioParts, resolveWindows, outputWindows, coalesceWindows} from './h3c_audio_windows.mjs?v=fc9c8dd8079e';
 import {icon} from './h3c_icons.mjs?v=e91c97b6efd3';
 import {setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {bindActionButton, syncToggleButton} from './h3c_a11y.mjs?v=86429c164546';
@@ -187,13 +187,24 @@ function resolveSoundtrackFile(state, status, clip) {
 }
 
 function buildAudioBoxSpans(state, trackIndex) {
-  const insertingBridges = (state.bridges ?? []).filter((b) =>
-    b && b.before && b.bypass !== true && b.mode !== 'replace' && b.mode !== 'edit'
-    && Number.isFinite(Number(b.frames)) && Number(b.frames) > 0);
   const beforePos = new Map();
   for (let i = 0; i < state.boxes.length; i++) {
     const box = state.boxes[i];
     if (box?.cut) beforePos.set(box.id, trackIndex.placements[i].start);
+  }
+  const cutBridges = [];
+  for (const br of state.bridges ?? []) {
+    if (!br || !br.before || br.bypass === true || br.mode === 'replace' || br.mode === 'edit') continue;
+    const frames = Number(br.frames);
+    if (!Number.isFinite(frames) || frames <= 0) continue;
+    const cutAt = beforePos.get(br.before);
+    if (cutAt !== undefined) cutBridges.push({cutAt, frames});
+  }
+  cutBridges.sort((a, b) => a.cutAt - b.cutAt);
+  const prefixFrames = new Array(cutBridges.length + 1);
+  prefixFrames[0] = 0;
+  for (let i = 0; i < cutBridges.length; i++) {
+    prefixFrames[i + 1] = prefixFrames[i] + cutBridges[i].frames;
   }
   return state.boxes.map((box, index) => {
     const p = trackIndex.placements[index];
@@ -203,9 +214,14 @@ function buildAudioBoxSpans(state, trackIndex) {
       ? box.freeze.frames
       : Math.max(vis + tIn, Number(box.frames) || vis);
     let insertedFrames = 0;
-    for (const br of insertingBridges) {
-      const cutAt = beforePos.get(br.before);
-      if (cutAt !== undefined && cutAt <= p.start) insertedFrames += Number(br.frames);
+    if (cutBridges.length) {
+      let lo = 0, hi = cutBridges.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >>> 1;
+        if (cutBridges[mid].cutAt <= p.start) lo = mid + 1;
+        else hi = mid;
+      }
+      insertedFrames = prefixFrames[lo];
     }
     return {
       id: box.id,
@@ -484,15 +500,36 @@ export function buildSequencePlaylist(state, status, viewUrl) {
   insertBridges.sort((a, b) => a.seamFrame - b.seamFrame || a.clipNumber - b.clipNumber);
 
   // 3. Splice rendered edit bridges into prefixSpans (trimming preceding clip by left & advancing following clip by right).
+  const editBridgesByBoxId = new Map();
+  for (const eb of editBridges) {
+    let beforeList = editBridgesByBoxId.get(eb.beforeId);
+    if (!beforeList) {
+      beforeList = [];
+      editBridgesByBoxId.set(eb.beforeId, beforeList);
+    }
+    beforeList.push(eb);
+    if (eb.afterId !== eb.beforeId) {
+      let afterList = editBridgesByBoxId.get(eb.afterId);
+      if (!afterList) {
+        afterList = [];
+        editBridgesByBoxId.set(eb.afterId, afterList);
+      }
+      afterList.push(eb);
+    }
+  }
   const splicedPieces = [];
   for (const span of prefixSpans) {
-    if (span.kind !== 'box' || !editBridges.length) {
+    if (span.kind !== 'box' || !editBridgesByBoxId.size) {
       splicedPieces.push(span);
       continue;
     }
-    const matching = editBridges
-      .filter((eb) => (eb.beforeId === span.boxId || eb.afterId === span.boxId)
-        && eb.ebStart < span.end && eb.ebEnd > span.start)
+    const candidates = editBridgesByBoxId.get(span.boxId);
+    if (!candidates) {
+      splicedPieces.push(span);
+      continue;
+    }
+    const matching = candidates
+      .filter((eb) => eb.ebStart < span.end && eb.ebEnd > span.start)
       .sort((a, b) => a.ebStart - b.ebStart);
     if (!matching.length) {
       splicedPieces.push(span);
