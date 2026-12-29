@@ -330,7 +330,18 @@ def _box_placements(timeline: Any) -> list[dict[str, Any]]:
 def _output_spans(timeline: Any, *, active_bridges: Any = None) -> list[dict[str, Any]]:
     """Compute output spans mapping Timeline frames to output video frames (including active inserted bridges)."""
     if getattr(timeline, "tracks", None) is not None and getattr(timeline, "placements", None):
-        return tracks.output_spans(tracks.document(timeline))
+        doc = tracks.document(timeline)
+        if active_bridges is not None:
+            active_set = set(active_bridges)
+            doc = {
+                **doc,
+                "bridges": [
+                    b
+                    for b in (doc.get("bridges") or ())
+                    if isinstance(b, dict) and b.get("before") in active_set
+                ],
+            }
+        return tracks.output_spans(doc)
 
     active_set = set(active_bridges) if active_bridges is not None else None
     box_spans = _box_placements(timeline)
@@ -1201,17 +1212,60 @@ def _wrap_text(
     return lines
 
 
+_HDR_SPACES = ("HDR", "HDR PQ")
+_BT709_TO_BT2020_ROWS = (
+    (0.6274040, 0.3292820, 0.0433136),
+    (0.0690970, 0.9195400, 0.0113612),
+    (0.0163916, 0.0880132, 0.8955950),
+)
+_BT2020_LUMA_WEIGHTS = (0.2627, 0.6780, 0.0593)
+_HLG_A, _HLG_B, _HLG_C = 0.17883277, 0.28466892, 0.55991073
+_PQ_M1, _PQ_M2, _PQ_C1, _PQ_C2, _PQ_C3 = 0.1593017578125, 78.84375, 0.8359375, 18.8515625, 18.6875
+_HLG_PEAK = 1000.0
+_SDR_WHITE_PQ = 203.0
+
+
+def _srgb_overlay_to_target_space(rgb_ov: Any, target_space: str) -> Any:
+    """Map float32 `[H, W, 3]` sRGB overlay values to `target_space` (`HDR PQ` or `HDR`) using NumPy.
+
+    Matches ITU-R BT.2408 / `h3_continuity.color.convert` (203 nits for PQ, ~75% signal for HLG)
+    without importing `torch`.
+    """
+    if target_space not in _HDR_SPACES:
+        return rgb_ov
+    import numpy as np
+
+    v = np.clip(rgb_ov.astype(np.float32, copy=False), 0.0, 1.0)
+    srgb_lin = np.where(v <= 0.04045, v / 12.92, ((v + 0.055) / 1.055) ** 2.4)
+    bt709_to_bt2020 = np.asarray(_BT709_TO_BT2020_ROWS, dtype=np.float32)
+    linear = np.maximum(srgb_lin @ bt709_to_bt2020.T, 0.0)
+    if target_space == "HDR PQ":
+        y = np.clip((linear * _SDR_WHITE_PQ) / 10000.0, 0.0, 1.0) ** _PQ_M1
+        out = ((_PQ_C1 + _PQ_C2 * y) / (1.0 + _PQ_C3 * y)) ** _PQ_M2
+    else:
+        display = linear * (_SDR_WHITE_PQ / _HLG_PEAK)
+        luma_weights = np.asarray(_BT2020_LUMA_WEIGHTS, dtype=np.float32)
+        luma = np.maximum(np.sum(display * luma_weights, axis=-1, keepdims=True), 1e-9)
+        scene = np.maximum(display * (luma ** (-0.2 / 1.2)), 0.0)
+        out = np.where(
+            scene <= (1.0 / 12.0),
+            np.sqrt(3.0 * scene),
+            _HLG_A * np.log(np.maximum(12.0 * scene - _HLG_B, 1e-12)) + _HLG_C,
+        )
+    return np.clip(out, 0.0, 1.0).astype(np.float32, copy=False)
+
+
 class CaptionBurnInRenderer:
     """Renders wrapped open captions onto float32 RGB `[H, W, 3]` frames using Pillow.
 
-    Caches rendered RGBA overlays by `(active_texts, width, height)` so consecutive
+    Caches rendered RGBA overlays by `(active_texts, width, height, target_space)` so consecutive
     frames displaying the same caption incur only a lightweight array blend.
     """
 
     def __init__(self, cues: list[dict[str, Any]], *, include_speakers: bool = False):
         self.cues = list(cues)
         self.include_speakers = bool(include_speakers)
-        self._cache: dict[tuple[tuple[str, ...], int, int], tuple[Any, Any]] = {}
+        self._cache: dict[tuple[tuple[str, ...], int, int, str], tuple[Any, Any]] = {}
         self._fonts: dict[tuple[int, bool], Any] = {}
 
     @property
@@ -1235,8 +1289,14 @@ class CaptionBurnInRenderer:
             self._fonts[cache_key] = font
         return font, size
 
-    def _render_overlay(self, texts: tuple[str, ...], width: int, height: int):
-        key = (texts, width, height)
+    def _render_overlay(
+        self,
+        texts: tuple[str, ...],
+        width: int,
+        height: int,
+        target_space: str = "sRGB",
+    ):
+        key = (texts, width, height, target_space)
         cached = self._cache.get(key)
         if cached is not None:
             return cached
@@ -1298,13 +1358,15 @@ class CaptionBurnInRenderer:
 
         rgba = np.asarray(overlay, dtype=np.float32) / 255.0
         rgb_ov = rgba[:, :, :3]
+        if target_space in _HDR_SPACES:
+            rgb_ov = _srgb_overlay_to_target_space(rgb_ov, target_space)
         alpha_ov = rgba[:, :, 3:4]
         if len(self._cache) >= 64:
             self._cache.clear()
         self._cache[key] = (rgb_ov, alpha_ov)
         return rgb_ov, alpha_ov
 
-    def apply(self, rgb: Any, time_sec: float) -> Any:
+    def apply(self, rgb: Any, time_sec: float, target_space: str = "sRGB") -> Any:
         """Composite active captions onto a uint8 `[0, 255]` or float32 `[0, 1]` RGB `[H, W, 3]` array."""
         texts = self.active_texts(time_sec)
         if not texts:
@@ -1312,7 +1374,7 @@ class CaptionBurnInRenderer:
         import numpy as np
 
         height, width = int(rgb.shape[0]), int(rgb.shape[1])
-        rgb_ov, alpha_ov = self._render_overlay(texts, width, height)
+        rgb_ov, alpha_ov = self._render_overlay(texts, width, height, target_space=target_space)
         if rgb_ov is None:
             return rgb
         if rgb.dtype == np.uint8:
