@@ -482,46 +482,70 @@ with sync_playwright() as p:
                 let clippedRows = 0;
                 const orphanRows = [];
                 const splitCombos = [];
-                for (const row of rows) {
-                    const rr = row.getBoundingClientRect();
-                    if (rr.bottom > bodyRect.bottom + 1 || rr.top < bodyRect.top - 1) clippedRows += 1;
-                    const dt = row.querySelector('.h3cx-shortcuts-keys');
-                    const dd = row.querySelector('.h3cx-shortcuts-desc');
-                    if (dt && dd && window.innerWidth > 480) {
-                        const dtr = dt.getBoundingClientRect();
-                        const ddr = dd.getBoundingClientRect();
-                        if (ddr.top >= dtr.bottom - 1) {
-                            orphanRows.push(dd.innerText.trim());
+                const misalignedSections = [];
+                let minDescWidth = Infinity;
+                for (const section of dlg.querySelectorAll('.h3cx-shortcuts-section')) {
+                    const descLefts = [];
+                    for (const row of section.querySelectorAll('.h3cx-shortcuts-row')) {
+                        const rr = row.getBoundingClientRect();
+                        if (rr.bottom > bodyRect.bottom + 1 || rr.top < bodyRect.top - 1) clippedRows += 1;
+                        const dt = row.querySelector('.h3cx-shortcuts-keys');
+                        const dd = row.querySelector('.h3cx-shortcuts-desc');
+                        if (dt && dd && window.innerWidth > 480) {
+                            const dtr = dt.getBoundingClientRect();
+                            const ddr = dd.getBoundingClientRect();
+                            if (ddr.top >= dtr.bottom - 1) {
+                                orphanRows.push(dd.innerText.trim());
+                            }
+                            descLefts.push(Math.round(ddr.left));
+                            if (ddr.width < minDescWidth) minDescWidth = ddr.width;
                         }
-                    }
-                    for (const combo of row.querySelectorAll('.h3cx-shortcuts-combo')) {
-                        const kbds = [...combo.querySelectorAll('kbd')];
-                        if (kbds.length > 1) {
-                            const tops = kbds.map(k => Math.round(k.getBoundingClientRect().top));
-                            if (Math.max(...tops) - Math.min(...tops) > 4) {
-                                splitCombos.push(combo.innerText.trim());
+                        for (const combo of row.querySelectorAll('.h3cx-shortcuts-combo')) {
+                            const kbds = [...combo.querySelectorAll('kbd')];
+                            if (kbds.length > 1) {
+                                const tops = kbds.map(k => Math.round(k.getBoundingClientRect().top));
+                                if (Math.max(...tops) - Math.min(...tops) > 4) {
+                                    splitCombos.push(combo.innerText.trim());
+                                }
                             }
                         }
                     }
+                    if (descLefts.length > 1 && Math.max(...descLefts) - Math.min(...descLefts) > 1) {
+                        misalignedSections.push({
+                            cat: section.querySelector('.h3cx-shortcuts-cat')?.innerText?.trim() || '',
+                            lefts: [...new Set(descLefts)],
+                        });
+                    }
                 }
                 const cols = getComputedStyle(grid).gridTemplateColumns.trim().split(/\\s+/).filter(Boolean).length;
+                const dlgStyle = getComputedStyle(dlg);
+                const bodyStyle = getComputedStyle(body);
                 return {
                     open: true,
                     scrollWidth: dlg.scrollWidth,
                     clientWidth: dlg.clientWidth,
+                    scrollHeight: dlg.scrollHeight,
+                    clientHeight: dlg.clientHeight,
+                    dlgScrollTop: Math.round(dlg.scrollTop),
+                    dlgOverflowY: dlgStyle.overflowY,
+                    bodyOverflowY: bodyStyle.overflowY,
                     bodyScrollWidth: body.scrollWidth,
                     bodyClientWidth: body.clientWidth,
                     bodyScrollHeight: body.scrollHeight,
                     bodyClientHeight: body.clientHeight,
                     bodyScrollTop: Math.round(body.scrollTop),
                     rectWidth: Math.round(rect.width * 10) / 10,
+                    rectHeight: Math.round(rect.height * 10) / 10,
                     rectRight: Math.round(rect.right * 10) / 10,
                     headerTop: Math.round(headerRect.top * 10) / 10,
                     headerBottom: Math.round(headerRect.bottom * 10) / 10,
+                    headerHeight: Math.round(headerRect.height * 10) / 10,
                     cols,
                     clippedRows,
                     orphanRows,
                     splitCombos,
+                    misalignedSections,
+                    minDescWidth: Number.isFinite(minDescWidth) ? Math.round(minDescWidth * 10) / 10 : null,
                 };
             }''', scroll_top)
 
@@ -555,6 +579,7 @@ with sync_playwright() as p:
         )
         assert not shortcuts_1440['orphanRows'], f"Wrapped orphan descriptions at 1440x900: {shortcuts_1440}"
         assert not shortcuts_1440['splitCombos'], f"Split key combos at 1440x900: {shortcuts_1440}"
+        assert not shortcuts_1440['misalignedSections'], f"Misaligned description columns at 1440x900: {shortcuts_1440}"
 
         for vp_w, vp_h in ((1280, 720), (1024, 768)):
             page.set_viewport_size(dict(width=vp_w, height=vp_h))
@@ -572,7 +597,78 @@ with sync_playwright() as p:
             ) <= 1, f"Expected pinned .h3cx-shortcuts-header at {vp_w}x{vp_h}: top={top_state} scrolled={scrolled_state}"
             assert not top_state['orphanRows'], f"Wrapped orphan descriptions at {vp_w}x{vp_h}: {top_state}"
             assert not top_state['splitCombos'], f"Split key combos at {vp_w}x{vp_h}: {top_state}"
+            assert not top_state['misalignedSections'], f"Misaligned description columns at {vp_w}x{vp_h}: {top_state}"
 
+        # Keyboard-only scrolling (WCAG 2.2 SC 2.1.1): Tab reaches .h3cx-shortcuts-body and ArrowDown/PageDown scrolls it
+        page.set_viewport_size(dict(width=1280, height=720))
+        page.wait_for_timeout(100)
+        inspect_shortcuts(0)
+        page.evaluate('document.querySelector("dialog.h3cx-shortcuts button")?.focus()')
+        reached_body = False
+        for _ in range(8):
+            page.keyboard.press('Tab')
+            if page.evaluate('Boolean(document.activeElement?.classList?.contains("h3cx-shortcuts-body"))'):
+                reached_body = True
+                break
+        assert reached_body, 'Expected Tab to reach focusable .h3cx-shortcuts-body inside shortcuts dialog'
+        page.keyboard.press('ArrowDown')
+        page.wait_for_timeout(80)
+        after_arrow = page.evaluate('Math.round(document.querySelector(".h3cx-shortcuts-body").scrollTop)')
+        assert after_arrow > 0, f"Expected ArrowDown to scroll focused .h3cx-shortcuts-body, got scrollTop={after_arrow}"
+        page.keyboard.press('PageDown')
+        page.wait_for_timeout(80)
+        after_pagedown = page.evaluate('Math.round(document.querySelector(".h3cx-shortcuts-body").scrollTop)')
+        assert after_pagedown > after_arrow, (
+            f"Expected PageDown to scroll focused .h3cx-shortcuts-body further: arrow={after_arrow}, pagedown={after_pagedown}"
+        )
+
+        # Narrow 2-column & sub-breakpoint widths (840x768, 481x720): aligned columns and non-starved descriptions
+        for vp_w, vp_h, min_expected_desc in ((840, 768, 160), (481, 720, 180)):
+            page.set_viewport_size(dict(width=vp_w, height=vp_h))
+            page.wait_for_timeout(120)
+            narrow_state = inspect_shortcuts(0)
+            assert narrow_state['bodyScrollWidth'] <= narrow_state['bodyClientWidth'], (
+                f".h3cx-shortcuts-body horizontal overflow at {vp_w}x{vp_h}: {narrow_state}"
+            )
+            assert not narrow_state['orphanRows'], f"Wrapped orphan descriptions at {vp_w}x{vp_h}: {narrow_state}"
+            assert not narrow_state['splitCombos'], f"Split key combos at {vp_w}x{vp_h}: {narrow_state}"
+            assert not narrow_state['misalignedSections'], f"Misaligned description columns at {vp_w}x{vp_h}: {narrow_state}"
+            assert (narrow_state['minDescWidth'] or 0) >= min_expected_desc, (
+                f"Description column starved at {vp_w}x{vp_h}: {narrow_state}"
+            )
+
+        # Short-landscape viewports (<= 500px tightens header; <= 440px unpins to whole-dialog scroll)
+        page.set_viewport_size(dict(width=800, height=480))
+        page.wait_for_timeout(120)
+        short_480 = inspect_shortcuts(0)
+        assert short_480['bodyClientHeight'] >= 200, f"Expected generous body height at 800x480: {short_480}"
+        page.set_viewport_size(dict(width=640, height=360))
+        page.wait_for_timeout(120)
+        short_360 = inspect_shortcuts(0)
+        assert short_360['dlgOverflowY'] == 'auto' and short_360['bodyOverflowY'] == 'visible', (
+            f"Expected unpinned whole-dialog scroll at 640x360: {short_360}"
+        )
+        assert short_360['scrollHeight'] > short_360['clientHeight'], (
+            f"Expected scrollable dialog at 640x360: {short_360}"
+        )
+
+        # Theme token isolation: light ComfyUI --input-text must not darken dialog title on dark --h3c-surface
+        theme_check = page.evaluate('''() => {
+            const root = document.documentElement;
+            const prev = root.style.getPropertyValue('--input-text');
+            root.style.setProperty('--input-text', '#111111');
+            const dlg = document.querySelector('dialog.h3cx-shortcuts');
+            const title = dlg?.querySelector('#h3cx-shortcuts-title');
+            const color = title ? getComputedStyle(title).color : '';
+            if (prev) root.style.setProperty('--input-text', prev);
+            else root.style.removeProperty('--input-text');
+            return { color };
+        }''')
+        assert theme_check['color'] != 'rgb(17, 17, 17)', (
+            f"Shortcuts title must use --h3c-text instead of ComfyUI --input-text: {theme_check}"
+        )
+
+        page.set_viewport_size(dict(width=1024, height=768))
         page.evaluate('studio.setShortcutMode("modifier", { announce: false })')
         page.wait_for_timeout(80)
         shortcuts_1024_mod = inspect_shortcuts(0)
@@ -581,6 +677,7 @@ with sync_playwright() as p:
         )
         assert not shortcuts_1024_mod['orphanRows'], f"Wrapped orphan descriptions at 1024x768 (modifier): {shortcuts_1024_mod}"
         assert not shortcuts_1024_mod['splitCombos'], f"Split key combos at 1024x768 (modifier): {shortcuts_1024_mod}"
+        assert not shortcuts_1024_mod['misalignedSections'], f"Misaligned description columns at 1024x768 (modifier): {shortcuts_1024_mod}"
 
         page.evaluate('studio.setShortcutMode("single", { announce: false })')
         page.set_viewport_size(dict(width=1280, height=800))

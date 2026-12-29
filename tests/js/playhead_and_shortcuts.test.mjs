@@ -2511,11 +2511,20 @@ test('STUDIO_SHORTCUTS registry and modal: ? opens/toggles, Esc dismisses, resto
     assert.ok(studio.shortcutsDialog, 'Studio builds shortcutsDialog');
     assert.equal(studio.shortcutsDialog.tagName, 'DIALOG');
     assert.equal(studio.shortcutsDialog.classList.contains('h3cx-shortcuts'), true);
+    const { getFocusableElements } = await import('../../web/h3c_focus_trap.mjs');
     const shortcutsHeader = findAll(studio.shortcutsDialog, (n) => n.classList?.contains?.('h3cx-shortcuts-header'));
     const shortcutsBody = findAll(studio.shortcutsDialog, (n) => n.classList?.contains?.('h3cx-shortcuts-body'));
     const shortcutsCombos = findAll(studio.shortcutsDialog, (n) => n.classList?.contains?.('h3cx-shortcuts-combo'));
     assert.equal(shortcutsHeader.length, 1, 'shortcutsDialog renders a single .h3cx-shortcuts-header');
     assert.equal(shortcutsBody.length, 1, 'shortcutsDialog renders a single .h3cx-shortcuts-body');
+    assert.equal(shortcutsBody[0].getAttribute('tabindex'), '0', '.h3cx-shortcuts-body is keyboard-focusable');
+    assert.equal(shortcutsBody[0].getAttribute('role'), 'region', '.h3cx-shortcuts-body has landmark region role');
+    assert.equal(shortcutsBody[0].getAttribute('aria-label'), 'Keyboard shortcuts list', '.h3cx-shortcuts-body has accessible label');
+    assert.equal(
+      getFocusableElements(studio.shortcutsDialog).includes(shortcutsBody[0]),
+      true,
+      'focus trap includes .h3cx-shortcuts-body in Tab cycle',
+    );
     assert.equal(shortcutsHeader[0].contains(studio._shortcutsCloseBtn), true, 'Close button lives in pinned header');
     assert.equal(shortcutsHeader[0].contains(studio._shortcutsModeGroup), true, 'Mode radiogroup lives in pinned header');
     assert.equal(shortcutsHeader[0].contains(studio._shortcutsNote), true, 'Shortcut note lives in pinned header');
