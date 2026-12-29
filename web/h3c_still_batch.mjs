@@ -4,12 +4,13 @@ import * as tracks from './h3c_tracks.mjs?v=2beaad31d4e1';
 import {frameTargets, endpointGuide, endpointReference, applyFrameGuide} from './h3c_shot_preview.mjs?v=c579bc7e4b07';
 import {preparedStillPrompt} from './h3c_still_prompt_preparation.mjs?v=6cd6f4691384';
 import {acceptSceneAnchor} from './h3c_still_scene.mjs?v=0906bb5de9d7';
-import {preparationOf, requiredAssets} from './h3c_reference_preparation.mjs?v=6cfd2974bdc7';
+import {preparationOf, requiredAssets} from './h3c_reference_preparation.mjs?v=014ff4935234';
 import {decorateIcon, setIconLabel} from './h3c_icons.mjs?v=e91c97b6efd3';
 import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
-import {ensureThemeStyle} from './h3c_theme.mjs?v=eeb671e712ec';
+import {ensureThemeStyle} from './h3c_theme.mjs?v=d91a967528b4';
 import {createLiveAnnouncer} from './h3c_a11y.mjs?v=86429c164546';
 import {stageLabel, formatDuration, estimateRemainingMs, watchStatus} from './h3c_render_watch.mjs?v=e592a2b8749a';
+import {OPTIONAL_SOCKET_COPY, missingSocketFromError, unwiredSocketError} from './h3c_copy.mjs?v=fd024fecd04d';
 
 const TERMINAL_STATES = new Set(['complete', 'failed', 'cancelled']);
 const STYLE_ID = 'h3c-still-batch-style';
@@ -655,7 +656,7 @@ export class StillBatchClient {
       const controls = await this.stillControls();
       if (ctx !== this.context?.()) return {state: 'cancelled', completed: 0, total: items.length, accepted: 0, skipped: 0, warnings: []};
       if (!controls) {
-        throw new Error("Connect an image workflow to this Timeline's still_image input before generating stills.");
+        throw unwiredSocketError('still_image', 'stillBatch');
       }
     }
 
@@ -1034,6 +1035,31 @@ export class StillBatchControl {
 
     this.dialogStatusEl = el('p', 'h3csb-status');
     this.dialogStatusEl.hidden = true;
+    this.socketCalloutEl = el('div', 'h3c-socket-callout');
+    this.socketCalloutEl.hidden = true;
+    const socketBody = el('div', 'h3c-socket-callout-body');
+    const socketIcon = el('span', 'h3c-socket-callout-icon', '⚠');
+    socketIcon.setAttribute('aria-hidden', 'true');
+    this.socketCalloutTextEl = el('p', 'h3c-socket-callout-text');
+    socketBody.append(socketIcon, this.socketCalloutTextEl);
+    const socketActions = el('div', 'h3c-socket-callout-actions');
+    this.socketRevealButton = el('button', 'h3ct-button h3ct-primary h3c-socket-reveal-btn', OPTIONAL_SOCKET_COPY.still_image.revealLabel);
+    this.socketRevealButton.type = 'button';
+    this.socketRevealButton.title = OPTIONAL_SOCKET_COPY.still_image.revealTooltip;
+    this.socketRevealButton.addEventListener('click', () => {
+      const targetSocket = this.missingSocket || 'still_image';
+      this.close();
+      this.host?.revealOptionalSocket?.(targetSocket);
+    });
+    this.socketShowAllButton = el('button', 'h3c-socket-show-all-btn', OPTIONAL_SOCKET_COPY.showAllOptionalLabel);
+    this.socketShowAllButton.type = 'button';
+    this.socketShowAllButton.addEventListener('click', () => {
+      const targetSocket = this.missingSocket || 'still_image';
+      this.close();
+      this.host?.revealOptionalSocket?.(targetSocket, {showAll: true});
+    });
+    socketActions.append(this.socketRevealButton, this.socketShowAllButton);
+    this.socketCalloutEl.append(socketBody, socketActions);
     this.warningsEl = el('ul', 'h3csb-warnings');
     this.warningsEl.hidden = true;
 
@@ -1072,7 +1098,7 @@ export class StillBatchControl {
     );
 
     dialog.append(head, this.scopesEl, this.kindsEl, this.listEl, optionWrap, this.progressWrap,
-      this.dialogStatusEl, this.warningsEl, foot);
+      this.dialogStatusEl, this.socketCalloutEl, this.warningsEl, foot);
     this.dialogAnnouncer = createLiveAnnouncer({container: dialog});
     this._lastProgressAlert = '';
     this._lastDialogStatus = '';
@@ -1119,6 +1145,7 @@ export class StillBatchControl {
     this.selectedKeys = null;
     this.message = '';
     this.error = false;
+    this.missingSocket = null;
     this.dialog.showModal?.();
     this.dialog.open = true;
     this.renderDialog();
@@ -1168,6 +1195,7 @@ export class StillBatchControl {
     if (!this.host?.retryStillBatch) return;
     this.message = '';
     this.error = false;
+    this.missingSocket = null;
     this.render();
     try {
       const outcome = await this.host.retryStillBatch();
@@ -1175,6 +1203,7 @@ export class StillBatchControl {
     } catch (err) {
       this.message = err?.message ?? String(err);
       this.error = true;
+      this.missingSocket = missingSocketFromError(err);
       this._lastDialogStatus = '';
     } finally {
       this.render();
@@ -1185,6 +1214,7 @@ export class StillBatchControl {
     if (!this.host?.skipStillBatchItem) return;
     this.message = '';
     this.error = false;
+    this.missingSocket = null;
     this._lastDialogStatus = '';
     this.render();
     try {
@@ -1193,6 +1223,7 @@ export class StillBatchControl {
     } catch (err) {
       this.message = err?.message ?? String(err);
       this.error = true;
+      this.missingSocket = missingSocketFromError(err);
       this._lastDialogStatus = '';
     } finally {
       this.render();
@@ -1228,6 +1259,7 @@ export class StillBatchControl {
     }
     this.message = '';
     this.error = false;
+    this.missingSocket = null;
     this._lastDialogStatus = '';
     this.render();
     try {
@@ -1236,6 +1268,7 @@ export class StillBatchControl {
     } catch (err) {
       this.message = err?.message ?? String(err);
       this.error = true;
+      this.missingSocket = missingSocketFromError(err);
       this._lastDialogStatus = '';
     } finally {
       this.customSelection = false;
@@ -1455,9 +1488,20 @@ export class StillBatchControl {
     const lastOutcome = !batch ? this.host?.stillBatchOutcome?.() : null;
     const statusText = !batch ? (this.message || lastOutcome?.error || '') : '';
     const isStatusError = Boolean(this.error || lastOutcome?.state === 'failed');
-    this.dialogStatusEl.hidden = !statusText;
+    const missingSocket = !batch ? (this.missingSocket || missingSocketFromError(statusText)) : null;
+    const showSocketCallout = Boolean(statusText && missingSocket && typeof this.host?.revealOptionalSocket === 'function');
+    if (this.socketCalloutEl) {
+      this.socketCalloutEl.hidden = !showSocketCallout;
+      if (showSocketCallout) {
+        const copy = OPTIONAL_SOCKET_COPY[missingSocket] ?? OPTIONAL_SOCKET_COPY.still_image;
+        setText(this.socketCalloutTextEl, statusText);
+        setText(this.socketRevealButton, copy.revealLabel);
+        this.socketRevealButton.title = copy.revealTooltip;
+      }
+    }
+    this.dialogStatusEl.hidden = !statusText || showSocketCallout;
     this.dialogStatusEl.classList.toggle('error', isStatusError);
-    setText(this.dialogStatusEl, statusText);
+    setText(this.dialogStatusEl, showSocketCallout ? '' : statusText);
     const statusKey = statusText ? `${isStatusError ? 'err' : 'info'}:${statusText}` : '';
     if (statusText && statusKey !== this._lastDialogStatus) {
       this._lastDialogStatus = statusKey;
