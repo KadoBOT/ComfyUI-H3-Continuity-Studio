@@ -108,10 +108,10 @@ class WizardCatalogTests(unittest.TestCase):
         cls.extension_nodes = _extract_extension_nodes()
         cls.mcp_tools = _extract_mcp_tools()
 
-    def test_25_nodes_exact_parity(self) -> None:
-        self.assertEqual(len(self.extension_nodes), 25)
+    def test_26_nodes_exact_parity(self) -> None:
+        self.assertEqual(len(self.extension_nodes), 26)
         catalog_nodes = self.catalog["nodes"]
-        self.assertEqual(len(catalog_nodes), 25)
+        self.assertEqual(len(catalog_nodes), 26)
         self.assertEqual(
             {n["id"] for n in catalog_nodes},
             set(self.extension_nodes),
@@ -127,10 +127,10 @@ class WizardCatalogTests(unittest.TestCase):
             self.assertTrue(node["when_to_skip"], node["id"])
             self.assertTrue(node["guide_url"].startswith("../"), node["id"])
 
-    def test_65_mcp_tools_exact_parity(self) -> None:
-        self.assertEqual(len(self.mcp_tools), 65)
+    def test_73_mcp_tools_exact_parity(self) -> None:
+        self.assertEqual(len(self.mcp_tools), 73)
         catalog_tools = self.catalog["tools"]
-        self.assertEqual(len(catalog_tools), 65)
+        self.assertEqual(len(catalog_tools), 73)
         self.assertEqual(
             {t["name"] for t in catalog_tools},
             set(self.mcp_tools.keys()),

@@ -914,6 +914,41 @@ class NodeLifecycleContractTest(unittest.TestCase):
                     chunk_media_nodes.H3C_ChunkMediaSource,
                     sequence="demo", video_file="clip.mp4", start_frame=0, end_frame=24, max_audio_seconds=-1.0,
                 )
+                self._assert_valid(
+                    chunk_media_nodes.H3C_ChunkMediaSource,
+                    sequence="demo", video_file="clip.mp4", start_frame=0, end_frame=24, annotations_json="",
+                )
+                valid_annotations = json.dumps([
+                    {
+                        "id": 1,
+                        "intent": "change",
+                        "note": "remove duplicate",
+                        "keyframes": [{"frame": 4, "bbox": [0.1, 0.2, 0.3, 0.4], "visible": True}],
+                    }
+                ])
+                self._assert_valid(
+                    chunk_media_nodes.H3C_ChunkMediaSource,
+                    sequence="demo", video_file="clip.mp4", start_frame=0, end_frame=24, annotations_json=valid_annotations,
+                )
+                self._assert_invalid(
+                    chunk_media_nodes.H3C_ChunkMediaSource,
+                    sequence="demo", video_file="clip.mp4", start_frame=0, end_frame=24, annotations_json="{not valid json",
+                )
+                self._assert_invalid(
+                    chunk_media_nodes.H3C_ChunkMediaSource,
+                    sequence="demo", video_file="clip.mp4", start_frame=0, end_frame=24, annotations_json='{"not": "a list"}',
+                )
+                self._assert_invalid(
+                    chunk_media_nodes.H3C_ChunkMediaSource,
+                    sequence="demo", video_file="clip.mp4", start_frame=0, end_frame=24, annotations_json=123,
+                )
+                out_of_range_annotations = json.dumps([
+                    {"id": 1, "intent": "change", "keyframes": [{"frame": 30, "bbox": [0.1, 0.2, 0.3, 0.4], "visible": True}]}
+                ])
+                self._assert_invalid(
+                    chunk_media_nodes.H3C_ChunkMediaSource,
+                    sequence="demo", video_file="clip.mp4", start_frame=0, end_frame=24, annotations_json=out_of_range_annotations,
+                )
 
     def test_timeline_and_timeline_image_validate_inputs(self):
         valid_tl = json.dumps({"version": 1, "prompt": "", "boxes": [{"id": "b1", "frames": 124, "prompt": "Hi", "seed": 1}]})
