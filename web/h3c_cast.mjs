@@ -1,4 +1,4 @@
-import {ReferencePreparationPanel} from './h3c_reference_preparation.mjs?v=c81ce3724fd4';
+import {ReferencePreparationPanel} from './h3c_reference_preparation.mjs?v=8cc3a0ac892c';
 // The Studio's Cast page: a pure Entity Registry of characters, places and props, their reference pictures,
 // looks over time, voice clips, and pinned frames. Cast edits update the registry without rewriting clip prompts.
 import * as model from './h3c_timeline_model.mjs?v=0194171aef99';
@@ -10,7 +10,7 @@ import { ensureThemeStyle } from './h3c_theme.mjs?v=ef6afd558258';
 import { createModalFocusManager } from './h3c_focus_trap.mjs?v=b350e23a78be';
 import { decorateIcon, icon } from './h3c_icons.mjs?v=e91c97b6efd3';
 import { formatCastChanges } from './h3c_story_client.mjs?v=04c9216e258e';
-import { formatUserError } from './h3c_copy.mjs?v=b1859ce74ddd';
+import { formatUserError } from './h3c_copy.mjs?v=241e5d5ec826';
 
 const EMPTY_CAST = 'Cast holds characters, places, and props with their reference pictures, looks, voice clips, and pinned frames.';
 const STALE = 'The Timeline changed while Cast was updating; try again.';

@@ -3,9 +3,9 @@
 import * as model from './h3c_timeline_model.mjs?v=0194171aef99';
 import * as tracks from './h3c_tracks.mjs?v=2beaad31d4e1';
 import { continueAfterStack, onScreenBars, setFade, setSwap, videosOf } from './h3c_layers.mjs?v=0194171aef99';
-import { CUT_TRANSITION_TYPE_OPTIONS, WIPE_DIRECTION_OPTIONS, bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=a6590d599ca8';
+import { CUT_TRANSITION_TYPE_OPTIONS, WIPE_DIRECTION_OPTIONS, bridgeBadges, bridgeLine, formatBridgeCamera } from './h3c_bridges.mjs?v=9a729468d10d';
 import { outputWindows, resolveWindows, timelineAudioParts } from './h3c_audio_windows.mjs?v=fc9c8dd8079e';
-import { removeAudioClip } from './h3c_audio_lanes.mjs?v=0a4c317588a2';
+import { removeAudioClip } from './h3c_audio_lanes.mjs?v=ef64edca8266';
 import {
   applyAudioLaneMixClasses,
   attachAudioMixOverlay,
@@ -20,9 +20,9 @@ import {
 import { compilePromptSpec, createEmptyPromptSpec, normalizePromptSpec, rawToPromptSpec } from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import { readPromptFields } from './h3c_prompt_fields.mjs?v=943fd306aba3';
 import { shotTiming } from './h3c_prompt_shots.mjs?v=19224f62e769';
-import { CAMERA_CUE_KEYS as PICKER_CAMERA_KEYS, computeCameraCuePatch, summarizeShotCamera } from './h3c_camera_picker.mjs?v=f25ac88fdb9d';
+import { CAMERA_CUE_KEYS as PICKER_CAMERA_KEYS, computeCameraCuePatch, summarizeShotCamera } from './h3c_camera_picker.mjs?v=7a88cd0b8cad';
 import CAMERA_CATALOG from './h3c_camera_catalog.mjs?v=4490ff3449e4';
-import { picturesAt, scheduleFor, scheduleWithout } from './h3c_cast.mjs?v=2fec03463da7';
+import { picturesAt, scheduleFor, scheduleWithout } from './h3c_cast.mjs?v=a7b47754f2cf';
 import { ensureFocusStyle, replaceChanged, setAccessibleLabel, setText, showImages } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { attachAccessibleSlider, formatFrameTime, preserveHandleFocus } from './h3c_accessible_handle.mjs?v=ec4a56eec0b8';
 import { createModalFocusManager } from './h3c_focus_trap.mjs?v=b350e23a78be';
@@ -31,7 +31,7 @@ import { bindMenuPopover, bindSelectableGroup } from './h3c_a11y.mjs?v=86429c164
 import { adoptEndpointGuides } from './h3c_shot_preview.mjs?v=0194171aef99';
 import { loadAudio, loaded } from './h3c_waveform.mjs?v=162256e10b5b';
 import { hasVideoDragFiles, isVideoFile } from './h3c_video_import.mjs?v=2ef2ff03450b';
-import { markCommittedNumberInput } from './h3c_history.mjs?v=8cb948610859';
+import { markCommittedNumberInput } from './h3c_history.mjs?v=3f481134f879';
 import {
   MEMORY_MODES,
   MEMORY_MODE_MAP,

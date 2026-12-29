@@ -644,6 +644,362 @@ class H3CDatasetV1AndLineageTrainingTests(unittest.TestCase):
             self.assertEqual(ds["bundle_count"], 3)
             self.assertEqual(set(ds["train_sequences"]) & set(ds["held_out_test_sequences"]), set())
 
+    def test_lineage_parent_closure_end_to_end_export_train_eval_and_max_per_sequence(self) -> None:
+        """Exporting 4 sequences with continuation_only=True & min_rating=4 yields 4 verified pairs and 4 primary clips."""
+        import torch.nn as nn
+        import yaml
+        from h3_continuity import dataset_export
+        from tools.training import h3_standalone_models as h3m
+        from tools.training import train as train_mod
+
+        class _TinyAttn(nn.Module):
+            def __init__(self) -> None:
+                super().__init__()
+                self.qkv_proj = nn.Linear(24, 24)
+                self.out_proj = nn.Linear(24, 24)
+
+        class _TinyBlock(nn.Module):
+            def __init__(self) -> None:
+                super().__init__()
+                self.attn = _TinyAttn()
+
+        class _TinyDiT(nn.Module):
+            def __init__(self) -> None:
+                super().__init__()
+                self.blocks = nn.ModuleList([_TinyBlock() for _ in range(50)])
+                self.grad_from_block = 0
+                self.use_checkpointing = False
+
+            def forward_video_continuation(self, z_noisy: torch.Tensor, sigma: float, mask: torch.Tensor) -> torch.Tensor:
+                x = z_noisy.permute(0, 2, 3, 4, 1)
+                for idx in (20, 24, 28, 32, 36, 40, 44, 47):
+                    x = self.blocks[idx].attn.out_proj(self.blocks[idx].attn.qkv_proj(x))
+                return x.permute(0, 4, 1, 2, 3)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            sources = []
+            for seq_idx in range(4):
+                seq_name = f"e2e_seq_{seq_idx:02d}"
+                seq_dir = Path(tmp) / "h3_sequences" / seq_name
+                seq_dir.mkdir(parents=True)
+                t1 = f"2026-07-0{seq_idx + 1}T10:00:00Z"
+                t2 = f"2026-07-0{seq_idx + 1}T10:01:00Z"
+                seg1 = {
+                    "index": 1, "stem": "seg_0001", "frames": 56, "context_frames": 0, "played": 56,
+                    "created": t1, "timeline": {"box": "b1", "seed": 10 + seq_idx},
+                }
+                seg2 = {
+                    "index": 2, "stem": "seg_0002", "frames": 56, "context_frames": 22, "played": 34,
+                    "created": t2, "carried_from": t1, "timeline": {"box": "b2", "seed": 20 + seq_idx},
+                }
+                (seq_dir / "manifest.json").write_text(
+                    json.dumps({"version": 1, "name": seq_name, "segments": [seg1, seg2], "takes": []}),
+                    encoding="utf-8",
+                )
+                torch.manual_seed(100 + seq_idx)
+                save_file(
+                    {"video": torch.randn(1, 24, 17, 16, 24)},
+                    str(seq_dir / "seg_0001.safetensors"),
+                    metadata={"h3c": json.dumps(seg1)},
+                )
+                save_file(
+                    {"video": torch.randn(1, 24, 17, 16, 24)},
+                    str(seq_dir / "seg_0002.safetensors"),
+                    metadata={"h3c": json.dumps(seg2)},
+                )
+                # Root clip rated 1 (below min_rating=4); continuation rated 5
+                (seq_dir / "takes_marks.json").write_text(
+                    json.dumps({"version": 1, "takes": {t1: {"rating": 1, "tag": ""}, t2: {"rating": 5, "tag": ""}}}),
+                    encoding="utf-8",
+                )
+                sources.append({"sequence_folder": str(seq_dir), "project_metadata": {"id": f"p_{seq_idx}", "sequence": seq_name}})
+
+            corpus_dir = Path(tmp) / "exports" / "corpus_4seq"
+            exp = dataset_export.export_sequences_dataset(
+                sources,
+                str(corpus_dir),
+                min_rating=4,
+                continuation_only=True,
+                test_fraction=0.25,
+                split_seed=42,
+            )
+            self.assertEqual(exp["sample_count"], 8)
+            self.assertEqual(exp["lineage_parent_count"], 4)
+            self.assertEqual(exp["verified_pair_count"], 4)
+            self.assertEqual(exp["orphaned_continuation_count"], 0)
+
+            bundle = train_ds.build_dataset_bundle(corpus_dir, test_fraction=0.25, split_seed=42)
+            # Single-clip windows contain ONLY the 4 primary clips; pairs use the 4 context-only parents
+            self.assertEqual(len(bundle["clips"]), 4)
+            self.assertTrue(all(c["rating"] == 5 for c in bundle["clips"]))
+            self.assertEqual(bundle["meta"]["num_clips"], 4)
+            self.assertEqual(bundle["meta"]["num_lineage_parents"], 4)
+            self.assertEqual(bundle["meta"]["num_verified_continuation_pairs"], 4)
+            self.assertEqual(bundle["meta"]["num_orphaned_continuations"], 0)
+
+            # max_per_sequence=1 must NOT drop lineage_parent records needed by retained primaries
+            bundle_capped = train_ds.build_dataset_bundle(corpus_dir, max_per_sequence=1, test_fraction=0.25, split_seed=42)
+            self.assertEqual(len(bundle_capped["clips"]), 4)
+            self.assertEqual(bundle_capped["meta"]["num_verified_continuation_pairs"], 4)
+
+            # 1) train_seam_adapter consumes the 4 verified pairs
+            raw_seam = yaml.safe_load((CONFIGS_DIR / "seam_transition_adapter.yaml").read_text(encoding="utf-8"))
+            raw_seam["training"]["steps"] = 2
+            raw_seam["training"]["batch_size"] = 2
+            seam_recipe = train_cfg.parse_recipe_dict(raw_seam)
+            seam_plan = train_cfg.resolve_runtime_plan(seam_recipe, gpu_info=train_cfg.GPUInfo(cuda_available=False))
+            seam_out = Path(tmp) / "seam_out"
+            with (
+                mock.patch.object(train_mod, "_download_checkpoint", return_value="/fake/vae.safetensors"),
+                mock.patch.object(h3m.StandaloneMiniMaxH3VideoVAE, "from_safetensors", return_value=_MockVideoVAE()),
+            ):
+                seam_artifact, seam_metrics = train_mod.train_seam_adapter(seam_recipe, seam_plan, corpus_dir, seam_out)
+            self.assertTrue(seam_artifact.is_file())
+            self.assertEqual(seam_metrics["train_continuation_pairs"], 3)
+            self.assertEqual(seam_metrics["test_continuation_pairs"], 1)
+
+            # 2) evaluate.py consumes the verified pairs
+            with (
+                mock.patch.object(train_mod, "_download_checkpoint", return_value="/fake/vae.safetensors"),
+                mock.patch.object(h3m.StandaloneMiniMaxH3VideoVAE, "from_safetensors", return_value=_MockVideoVAE()),
+            ):
+                eval_res = train_eval.evaluate_artifact_on_dataset(
+                    CONFIGS_DIR / "seam_transition_adapter.yaml", seam_artifact, corpus_dir
+                )
+            self.assertGreaterEqual(eval_res["real_pairs_evaluated"], 1)
+            self.assertIsNotNone(eval_res["summary"]["real_pairs_seam_pop_ratio_before"])
+            self.assertIsNotNone(eval_res["summary"]["real_pairs_seam_pop_ratio_after"])
+
+            # 3) train_dit_lora consumes the 4 verified pairs
+            lora_recipe = train_cfg.load_recipe(CONFIGS_DIR / "seam_continuity_lora.yaml")
+            fast_lora_tr = dict(lora_recipe.training)
+            fast_lora_tr["steps"] = 2
+            fast_lora_tr["steps_16gb"] = 2
+            fast_lora_tr["continuation_pair_prob"] = 1.0
+            fast_lora = train_cfg.TrainingRecipe(
+                schema_version=lora_recipe.schema_version,
+                name=lora_recipe.name,
+                description=lora_recipe.description,
+                kind=lora_recipe.kind,
+                artifact=lora_recipe.artifact,
+                base_checkpoints=lora_recipe.base_checkpoints,
+                dataset=lora_recipe.dataset,
+                runtime=lora_recipe.runtime,
+                model=lora_recipe.model,
+                training=fast_lora_tr,
+                evaluation={"eval_sigmas": [0.5], "max_eval_windows": 2, "max_eval_windows_16gb": 2},
+                source_path=lora_recipe.source_path,
+            )
+            lora_plan = train_cfg.resolve_runtime_plan(fast_lora, gpu_info=train_cfg.GPUInfo(cuda_available=False))
+            with (
+                mock.patch.object(train_mod, "_download_checkpoint", return_value="fake.safetensors"),
+                mock.patch.object(h3m.StandaloneMiniMaxH3DiT, "from_safetensors", return_value=_TinyDiT()),
+            ):
+                lora_artifact, lora_metrics = train_mod.train_dit_lora(fast_lora, lora_plan, corpus_dir, Path(tmp) / "lora_out")
+            self.assertTrue(lora_artifact.is_file())
+            self.assertEqual(lora_metrics["train_continuation_pairs"], 3)
+            self.assertEqual(lora_metrics["test_continuation_pairs"], 1)
+
+            # 4) include_lineage_parents=False produces orphaned continuations and logs warning in dataset loader
+            strict_dir = Path(tmp) / "exports" / "corpus_strict"
+            exp_strict = dataset_export.export_sequences_dataset(
+                sources,
+                str(strict_dir),
+                min_rating=4,
+                continuation_only=True,
+                include_lineage_parents=False,
+            )
+            self.assertEqual(exp_strict["sample_count"], 4)
+            self.assertEqual(exp_strict["orphaned_continuation_count"], 4)
+            with self.assertLogs("tools.training.dataset", level="WARNING") as cm:
+                strict_bundle = train_ds.build_dataset_bundle(strict_dir)
+            self.assertEqual(strict_bundle["meta"]["num_verified_continuation_pairs"], 0)
+            self.assertEqual(strict_bundle["meta"]["num_orphaned_continuations"], 4)
+            self.assertTrue(any("could not resolve carried_from parent" in msg for msg in cm.output))
+
+    def test_lineage_parent_loader_edge_cases_empty_primary_splits_dedup_whitespace_and_context_frames(self) -> None:
+        import types
+
+        from tools.training import dataset as train_ds
+        from tools.training import train as train_mod
+
+        def _write_bundle(bundle_dir: Path, seq_name: str, records: list[dict[str, Any]], tensors: dict[str, torch.Tensor]) -> None:
+            samples_dir = bundle_dir / "samples"
+            samples_dir.mkdir(parents=True, exist_ok=True)
+            for fname, tensor in tensors.items():
+                save_file({"video": tensor}, str(samples_dir / fname))
+            (bundle_dir / "dataset.json").write_text(
+                json.dumps(
+                    {
+                        "format": "h3c-dataset-v1",
+                        "sequence": seq_name,
+                        "samples_dir": "samples",
+                    }
+                ),
+                encoding="utf-8",
+            )
+            with (bundle_dir / "manifest.jsonl").open("w", encoding="utf-8") as handle:
+                for rec in records:
+                    handle.write(json.dumps(rec) + "\n")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+
+            # 1) Empty-primary sequence with only a lineage_parent must NOT steal the test split slot
+            #    or crash train._load_dataset_splits().
+            splits_root = root / "empty_primary_splits"
+            torch.manual_seed(201)
+            t_lat = torch.randn(1, 24, 17, 16, 24)
+            _write_bundle(
+                splits_root / "b_seq_a",
+                "seq_a",
+                [
+                    {
+                        "sample_id": "seg_0001", "sequence": "seq_a", "index": 1, "frames": 56,
+                        "context_frames": 0, "created": "2026-12-01T00:00:00Z", "sample_role": "primary",
+                        "files": {"latent": "samples/seg_0001.safetensors"},
+                    },
+                ],
+                {"seg_0001.safetensors": t_lat},
+            )
+            _write_bundle(
+                splits_root / "b_seq_b",
+                "seq_b",
+                [
+                    {
+                        "sample_id": "seg_0001", "sequence": "seq_b", "index": 1, "frames": 56,
+                        "context_frames": 0, "created": "2026-12-02T00:00:00Z", "sample_role": "primary",
+                        "files": {"latent": "samples/seg_0001.safetensors"},
+                    },
+                ],
+                {"seg_0001.safetensors": t_lat},
+            )
+            _write_bundle(
+                splits_root / "b_seq_orphan_parent",
+                "seq_orphan_parent",
+                [
+                    {
+                        "sample_id": "seg_0001", "sequence": "seq_orphan_parent", "index": 1, "frames": 56,
+                        "context_frames": 0, "created": "2026-12-03T00:00:00Z", "sample_role": "lineage_parent",
+                        "files": {"latent": "samples/seg_0001.safetensors"},
+                    },
+                ],
+                {"seg_0001.safetensors": t_lat},
+            )
+            ds_splits = train_ds.build_dataset_bundle(
+                splits_root, held_out_sequences=["seq_orphan_parent"], max_per_sequence=None
+            )
+            self.assertEqual(ds_splits["meta"]["num_lineage_parents"], 0)
+            self.assertNotIn("seq_orphan_parent", ds_splits["meta"]["split_assignments"])
+            self.assertGreaterEqual(ds_splits["meta"]["num_train_clips"], 1)
+            self.assertGreaterEqual(ds_splits["meta"]["num_test_clips"], 1)
+            tr_clips, te_clips, _tr_pairs, _te_pairs, _meta = train_mod._load_dataset_splits(
+                splits_root,
+                recipe=types.SimpleNamespace(dataset={"held_out_sequences": ["seq_orphan_parent"]}),  # type: ignore[arg-type]
+            )
+            self.assertGreaterEqual(len(tr_clips), 1)
+            self.assertGreaterEqual(len(te_clips), 1)
+
+            # 2) Cross-bundle dedup: same created as primary in Bundle A and lineage_parent in Bundle B
+            #    must not load lineage_parent twice or overwrite primary in by_created.
+            dedup_root = root / "dedup_bundles"
+            _write_bundle(
+                dedup_root / "bundle_a",
+                "shared_seq",
+                [
+                    {
+                        "sample_id": "seg_0001_primary", "sequence": "shared_seq", "index": 1, "frames": 56,
+                        "context_frames": 0, "created": "2026-12-04T00:00:00Z", "sample_role": "primary",
+                        "files": {"latent": "samples/seg_0001.safetensors"},
+                    },
+                ],
+                {"seg_0001.safetensors": t_lat},
+            )
+            _write_bundle(
+                dedup_root / "bundle_b",
+                "shared_seq",
+                [
+                    {
+                        "sample_id": "seg_0001_parent", "sequence": "shared_seq", "index": 1, "frames": 56,
+                        "context_frames": 0, "created": "2026-12-04T00:00:00Z", "sample_role": "lineage_parent",
+                        "files": {"latent": "samples/seg_0001.safetensors"},
+                    },
+                    {
+                        "sample_id": "seg_0002", "sequence": "shared_seq", "index": 2, "frames": 56,
+                        "context_frames": 22, "created": "2026-12-04T00:01:00Z",
+                        "carried_from": "2026-12-04T00:00:00Z", "sample_role": "primary",
+                        "files": {"latent": "samples/seg_0002.safetensors"},
+                    },
+                ],
+                {"seg_0001.safetensors": t_lat, "seg_0002.safetensors": t_lat},
+            )
+            ds_dedup = train_ds.build_dataset_bundle(dedup_root, max_per_sequence=None)
+            self.assertEqual(ds_dedup["meta"]["num_clips"], 2)
+            self.assertEqual(ds_dedup["meta"]["num_lineage_parents"], 0)
+            self.assertEqual(ds_dedup["meta"]["num_verified_continuation_pairs"], 1)
+            self.assertEqual(ds_dedup["continuation_pairs"][0]["prev_sample_id"], "seg_0001_primary")
+
+            # 3) Whitespace-padded created/carried_from resolves cleanly, context_frames==0 does not load
+            #    unused lineage_parent, and Pass 2 rejects self-reference by value across distinct records.
+            edge_dir = root / "edge_bundle"
+            _write_bundle(
+                edge_dir,
+                "edge_seq",
+                [
+                    # Whitespace-padded parent + child -> verified pair
+                    {
+                        "sample_id": "ws_parent", "sequence": "edge_seq", "index": 1, "frames": 56,
+                        "context_frames": 0, "created": "  2026-12-05T00:00:00Z  ", "sample_role": "lineage_parent",
+                        "files": {"latent": "samples/ws_parent.safetensors"},
+                    },
+                    {
+                        "sample_id": "ws_child", "sequence": "edge_seq", "index": 2, "frames": 56,
+                        "context_frames": 22, "created": " 2026-12-05T00:01:00Z ",
+                        "carried_from": "\t2026-12-05T00:00:00Z ", "sample_role": "primary",
+                        "files": {"latent": "samples/ws_child.safetensors"},
+                    },
+                    # context_frames == 0 with non-empty carried_from -> unused parent must NOT be loaded
+                    {
+                        "sample_id": "unused_parent", "sequence": "edge_seq", "index": 3, "frames": 56,
+                        "context_frames": 0, "created": "2026-12-05T00:02:00Z", "sample_role": "lineage_parent",
+                        "files": {"latent": "samples/unused_parent.safetensors"},
+                    },
+                    {
+                        "sample_id": "zero_ctx_child", "sequence": "edge_seq", "index": 4, "frames": 56,
+                        "context_frames": 0, "created": "2026-12-05T00:03:00Z",
+                        "carried_from": "2026-12-05T00:02:00Z", "sample_role": "primary",
+                        "files": {"latent": "samples/zero_ctx_child.safetensors"},
+                    },
+                    # Distinct primary records sharing the same created value -> Pass 2 rejects self-ref by value
+                    {
+                        "sample_id": "self_a", "sequence": "edge_seq", "index": 5, "frames": 56,
+                        "context_frames": 0, "created": "2026-12-05T00:04:00Z", "sample_role": "primary",
+                        "files": {"latent": "samples/self_a.safetensors"},
+                    },
+                    {
+                        "sample_id": "self_b", "sequence": "edge_seq", "index": 6, "frames": 56,
+                        "context_frames": 22, "created": "2026-12-05T00:04:00Z",
+                        "carried_from": "2026-12-05T00:04:00Z", "sample_role": "primary",
+                        "files": {"latent": "samples/self_b.safetensors"},
+                    },
+                ],
+                {
+                    "ws_parent.safetensors": t_lat,
+                    "ws_child.safetensors": t_lat,
+                    "unused_parent.safetensors": t_lat,
+                    "zero_ctx_child.safetensors": t_lat,
+                    "self_a.safetensors": t_lat,
+                    "self_b.safetensors": t_lat,
+                },
+            )
+            with self.assertLogs("tools.training.dataset", level="WARNING"):
+                ds_edge = train_ds.build_dataset_bundle(edge_dir, max_per_sequence=None)
+            self.assertEqual(ds_edge["meta"]["num_lineage_parents"], 1)
+            self.assertEqual(ds_edge["meta"]["num_verified_continuation_pairs"], 1)
+            self.assertEqual(ds_edge["meta"]["num_orphaned_continuations"], 1)
+            self.assertEqual(ds_edge["continuation_pairs"][0]["curr_sample_id"], "ws_child")
+            self.assertEqual(ds_edge["continuation_pairs"][0]["prev_sample_id"], "ws_parent")
+
     def test_multi_project_corpus_export_preserves_sequences_splits_caps_and_metadata(self) -> None:
         from h3_continuity.dataset_export import export_sequences_dataset
 

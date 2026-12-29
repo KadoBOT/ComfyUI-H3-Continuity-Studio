@@ -141,6 +141,32 @@ test('DatasetExportDialog collects options, displays split summary on success, a
   assert.match(resultBox.textContent, /Train: 1 seq \(3 samples\) \[seq_a\]/);
   assert.match(resultBox.textContent, /Test: 1 seq \(2 samples\) \[seq_b\]/);
 
+  // Pair & orphan summary rendering
+  const pairDialogCtrl = new DatasetExportDialog();
+  const pairDialog = pairDialogCtrl.open({
+    mode: 'project',
+    label: 'Demo',
+    onExport: async () => ({
+      ok: true,
+      sample_count: 8,
+      skipped_count: 1,
+      lineage_parent_count: 4,
+      verified_pair_count: 4,
+      orphaned_continuation_count: 1,
+      output_dir: '/out/h3_datasets/pairs',
+    }),
+  });
+  findAll(pairDialog, (n) => n.getAttribute?.('data-dataset-action') === 'submit')[0].click();
+  await flush();
+  const pairResultBox = pairDialog.querySelector('.h3cd-result');
+  const pairLine = findAll(pairResultBox, (n) => n.className === 'h3cd-result-pairs')[0];
+  assert.ok(pairLine);
+  assert.equal(pairLine.getAttribute('data-has-orphans'), 'true');
+  assert.match(pairResultBox.textContent, /4 verified pairs/);
+  assert.match(pairResultBox.textContent, /4 parent clips included for pairs/);
+  assert.match(pairResultBox.textContent, /1 continuation missing parent clip/);
+  pairDialogCtrl.destroy();
+
   // Error case stays open and displays error banner
   field('output_dir').value = 'fail_me';
   submitBtn.click();
