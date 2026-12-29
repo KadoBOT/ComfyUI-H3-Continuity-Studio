@@ -5271,7 +5271,9 @@ class H3C_Timeline(io.ComfyNode):
                              ui={"h3c_timeline": [status]})
 
     @staticmethod
-    def _load_gpu_flatten_context_frames(folder, manifest, index, base_entry, base_video, out_ctx, width, height, vae):
+    def _load_gpu_flatten_context_frames(
+        folder, parsed, manifest, index, base_entry, base_video, out_ctx, width, height, vae
+    ):
         """Return `(out_ctx, height, width, 3)` float RGB context frames from predecessor tail or `vae.decode`, or None."""
         from fractions import Fraction
         import av
@@ -5279,19 +5281,21 @@ class H3C_Timeline(io.ComfyNode):
         import torch
         from . import color as color_mod, media as media_mod
 
-        segments = manifest.get("segments") or []
         carried_from = base_entry.get("carried_from") if isinstance(base_entry, dict) else None
-        pred = None
+        pred_dir, pred = None, None
         if carried_from:
-            pred = next(
-                (s for s in segments if s.get("created") == carried_from and s.get("index") == index),
-                None,
-            ) or next((s for s in segments if s.get("created") == carried_from), None)
-        if pred is None and index > 0:
-            pred = next((s for s in segments if s.get("index") == index), None)
+            found = stacks._find_take_by_created(folder, manifest, carried_from)
+            if found is not None:
+                pred_dir, pred = found
+        elif parsed is not None:
+            prev_idx = rules.previous_index(parsed, index, adjacent=True)
+            if prev_idx is not None:
+                found = stacks._resolve_base_entry(folder, parsed, manifest, prev_idx)
+                if found is not None:
+                    pred_dir, pred = found
 
-        if isinstance(pred, dict) and isinstance(pred.get("video"), dict) and pred["video"].get("file"):
-            pred_path = os.path.join(folder, pred["video"]["file"])
+        if pred_dir and isinstance(pred, dict) and isinstance(pred.get("video"), dict) and pred["video"].get("file"):
+            pred_path = os.path.join(pred_dir, pred["video"]["file"])
             if os.path.isfile(pred_path):
                 _, _, _, _, pred_rate, pred_space = media_mod._signature(pred_path)
                 pred_count = media_mod._source_frames(pred_path, 0, None)
@@ -5394,7 +5398,7 @@ class H3C_Timeline(io.ComfyNode):
             ):
                 base_video = loaded_v[:1]
                 ctx_frames_t = cls._load_gpu_flatten_context_frames(
-                    folder, manifest, index, base_entry, base_video, out_ctx, width, height, vae
+                    folder, parsed, manifest, index, base_entry, base_video, out_ctx, width, height, vae
                 )
             if base_video is None or ctx_frames_t is None:
                 out_ctx = 0
@@ -5515,10 +5519,16 @@ class H3C_Timeline(io.ComfyNode):
                         audio_entry,
                         trim_in,
                         out_ctx,
-                        grid_frames,
+                        out_ctx + visible,
                         base_context_frames=base_ctx,
                         strict=False,
                     )
+                    if audio_latent.shape[-1] < expected_ticks:
+                        audio_latent = torch.nn.functional.pad(
+                            audio_latent, (0, expected_ticks - audio_latent.shape[-1])
+                        )
+                    elif audio_latent.shape[-1] > expected_ticks:
+                        audio_latent = audio_latent[..., :expected_ticks]
                 else:
                     audio_latent = torch.zeros((1, 32, 2, expected_ticks), dtype=video_latent.dtype, device=video_latent.device)
         else:

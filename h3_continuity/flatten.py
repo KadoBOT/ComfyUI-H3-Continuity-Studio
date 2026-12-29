@@ -103,7 +103,7 @@ def resolve_flatten_continuity(
         out_ctx > 0
         and bool(eff_audio.get("carried_audio"))
         and int(eff_audio.get("context_frames") or 0) >= out_ctx
-        and stacks._patch_origin_frame(eff_audio) == 0
+        and stacks._patch_origin_frame(eff_audio, base_context_frames=base_ctx) == 0
         and not frame0_audio_replaced
         and not switch_breaks_audio
     )

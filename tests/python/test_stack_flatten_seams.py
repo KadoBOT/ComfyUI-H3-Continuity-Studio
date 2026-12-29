@@ -612,9 +612,11 @@ class StackAndFlattenSeamTests(unittest.TestCase):
 
 
 class _FakeVideoVAE:
-    def __init__(self, fill=0.77):
+    def __init__(self, fill=0.77, decode_fill=None):
         self.fill = fill
+        self.decode_fill = decode_fill
         self.calls = 0
+        self.decode_calls = 0
         self.last_frames = None
 
     def encode(self, pixels):
@@ -624,6 +626,15 @@ class _FakeVideoVAE:
         h = pixels.shape[1] // 16
         w = pixels.shape[2] // 16
         return torch.full((1, 24, tokens, h, w), self.fill, dtype=torch.float32)
+
+    def decode(self, latents):
+        self.decode_calls += 1
+        tokens = int(latents.shape[2])
+        frames = 1 if tokens <= 1 else (tokens - 1) * 4 + 1
+        h = int(latents.shape[3]) * 16
+        w = int(latents.shape[4]) * 16
+        val = 0.42 if self.decode_fill is None else self.decode_fill
+        return torch.full((1, frames, h, w, 3), val, dtype=torch.float32)
 
 
 class _FakeAudioVAE:
@@ -1129,6 +1140,245 @@ class GpuFlattenContinuityAndAudioOffsetTests(unittest.TestCase):
         t0 = timing.ticks_for_frames(22)
         avail = a2_no_ov.shape[-1] - t0
         self.assertTrue(torch.allclose(flat_no_ov_a[..., :avail], a2_no_ov[:1, ..., t0:t0 + avail]))
+
+    def test_gpu_flatten_ctx_zero_fallback_strips_stale_stack_overlap_metadata(self):
+        # Base clip has _overlap.mp4 so ensure_clip_stack populates stack_entry["video"]["overlap"].
+        # Resolution mismatch forces out_ctx == 0 fallback in H3C_Timeline.flatten; save_flatten must NOT copy stale overlap.
+        manifest, _, seg2, _, _ = self._setup_continuing_pair(with_overlap=True)
+        self._add_visual_patch(manifest, seg2, patch_id="p_mask")
+        spatial_patch = {
+            "id": "p_mask",
+            "kind": "ai_chunk",
+            "in_frame": 4,
+            "out_frame": 20,
+            "audio_mode": "keep_original",
+            "spatial_mask": self.spatial_mask,
+        }
+        tl_doc = document(
+            [
+                box("a", 56, "First.", cut=True, exact=True),
+                box("b", 34, "Second.", cut=False, exact=True, patches=[spatial_patch]),
+            ],
+            requires=[patches.FEATURE],
+        )
+        tl = rules.parse(json.dumps(tl_doc))
+        stack_preview = stacks.ensure_clip_stack(self.folder, tl, manifest, 1, crf=16)
+        self.assertIn("overlap", stack_preview["video"])
+
+        out = timeline_node.H3C_Timeline.execute(
+            clip=None,
+            vae=_FakeVideoVAE(fill=0.77),
+            audio_vae=None,
+            name="seq_gpu",
+            width=SIZE + 32,
+            height=SIZE + 32,
+            context_frames=22,
+            carry_audio=True,
+            timeline=json.dumps({**tl_doc, "render_flatten": "b"}),
+        )
+        self.assertEqual(out.args[3].context_frames, 0)
+        nodes.H3C_SaveSegment.execute(out.args[3], out.args[2], 24.0, True, 16)
+        nodes.wait_full_video(self.folder, 15)
+
+        flat_entry = store.load_manifest(self.folder)["segments"][1]
+        self.assertEqual(flat_entry["context_frames"], 0)
+        self.assertFalse(flat_entry["carried_audio"])
+        self.assertNotIn("carried_from", flat_entry)
+        self.assertNotIn("overlap", flat_entry["video"])
+        self.assertFalse(store.has_overlap_video(self.folder, flat_entry))
+
+    def test_load_gpu_flatten_context_frames_archived_carried_from_and_multitrack(self):
+        import datetime
+
+        def _solid_frames(count, rgb):
+            arr = torch.zeros((count, SIZE, SIZE, 3), dtype=torch.float32)
+            arr[..., 0] = rgb[0]
+            arr[..., 1] = rgb[1]
+            arr[..., 2] = rgb[2]
+            return arr
+
+        # 1. Archived carried_from take in takes/: must decode archived take, NOT the newly re-rendered active take.
+        t1_orig = "2026-12-02T10:00:00"
+        t1_new = "2026-12-02T10:10:00"
+        t2 = "2026-12-02T10:01:00"
+        w56 = torch.full((2, timing.sample_at_frame(56, RATE)), 0.2, dtype=torch.float32)
+        w34 = torch.full((2, timing.sample_at_frame(34, RATE)), 0.3, dtype=torch.float32)
+
+        seg1_orig = _write_segment(
+            self.folder, "seg_0001", _solid_frames(56, (0.9, 0.1, 0.1)), w56,
+            created=t1_orig, index=1, box_id="a", context_frames=0, played=56,
+        )
+        seg2 = _write_segment(
+            self.folder, "seg_0002", _solid_frames(34, (0.1, 0.9, 0.1)), w34,
+            created=t2, index=2, box_id="b", context_frames=22, played=34,
+            carried_audio=True, carried_from=t1_orig, with_overlap=True,
+        )
+        v2, a2 = _make_latents(22 + 34, h=SIZE // 16, w=SIZE // 16)
+        store.save_segment(self.folder, seg2, v2, a2, w34)
+        manifest = {"version": 1, "name": "seq_gpu", "segments": [seg1_orig, seg2], "patches": [], "takes": []}
+        store.write_manifest(self.folder, manifest)
+
+        # Archive seg1_orig into takes/ and replace active index 1 with a bright-blue re-render.
+        store.archive_box(self.folder, manifest, "a", datetime.datetime(2026, 12, 2, 10, 9, 0))
+        seg1_new = _write_segment(
+            self.folder, "seg_0001_v2", _solid_frames(56, (0.1, 0.1, 0.9)), w56,
+            created=t1_new, index=1, box_id="a", context_frames=0, played=56,
+        )
+        manifest["segments"].insert(0, seg1_new)
+        store.write_manifest(self.folder, manifest)
+
+        tl_single = rules.parse(json.dumps(document(
+            [box("a", 56, "First.", cut=True, exact=True), box("b", 34, "Second.", cut=False, exact=True)],
+            requires=[patches.FEATURE],
+        )))
+        fake_vae = _FakeVideoVAE(fill=0.77, decode_fill=0.42)
+        ctx_archived = timeline_node.H3C_Timeline._load_gpu_flatten_context_frames(
+            self.folder, tl_single, manifest, 1, seg2, v2, 22, SIZE, SIZE, fake_vae
+        )
+        self.assertEqual(fake_vae.decode_calls, 0)
+        self.assertEqual(tuple(ctx_archived.shape), (22, SIZE, SIZE, 3))
+        self.assertGreater(float(ctx_archived[..., 0].mean()), 0.7)
+        self.assertLess(float(ctx_archived[..., 2].mean()), 0.3)
+
+        # 2. Missing carried_from falls straight through to vae.decode (must NOT decode seg1_new at index 1).
+        seg2_missing = {**seg2, "carried_from": "2099-01-01T00:00:00"}
+        fake_vae_missing = _FakeVideoVAE(fill=0.77, decode_fill=0.42)
+        ctx_missing = timeline_node.H3C_Timeline._load_gpu_flatten_context_frames(
+            self.folder, tl_single, manifest, 1, seg2_missing, v2, 22, SIZE, SIZE, fake_vae_missing
+        )
+        self.assertEqual(fake_vae_missing.decode_calls, 1)
+        self.assertTrue(torch.allclose(ctx_missing, torch.full_like(ctx_missing, 0.42)))
+
+        # 3. Multi-track timeline without carried_from: uses rules.previous_index(parsed, index, adjacent=True).
+        # boxes = [a (v1: 0..56, red), c (v2: 0..56, blue), b (v1: 56..90, green)]
+        seg_a = _write_segment(
+            self.folder, "seg_mt_a", _solid_frames(56, (0.9, 0.1, 0.1)), w56,
+            created="2026-12-02T11:00:00", index=1, box_id="a", context_frames=0, played=56,
+        )
+        seg_c = _write_segment(
+            self.folder, "seg_mt_c", _solid_frames(56, (0.1, 0.1, 0.9)), w56,
+            created="2026-12-02T11:01:00", index=2, box_id="c", context_frames=22, played=56,
+        )
+        seg_b = _write_segment(
+            self.folder, "seg_mt_b", _solid_frames(34, (0.1, 0.9, 0.1)), w34,
+            created="2026-12-02T11:02:00", index=3, box_id="b", context_frames=22, played=34,
+        )
+        mt_manifest = {"version": 1, "name": "seq_gpu", "segments": [seg_a, seg_c, seg_b], "patches": [], "takes": []}
+        tl_mt = rules.parse(json.dumps({
+            "version": 1,
+            "requires": ["timeline-tracks-1"],
+            "tracks": [
+                {"id": "v1", "type": "video", "name": "V1"},
+                {"id": "v2", "type": "video", "name": "V2"},
+            ],
+            "boxes": [
+                {"id": "a", "frames": 56, "prompt": "A.", "cut": True, "exact": True, "track": "v1", "start": 0},
+                {"id": "c", "frames": 56, "prompt": "C.", "cut": True, "exact": True, "track": "v2", "start": 0},
+                {"id": "b", "frames": 34, "prompt": "B.", "cut": False, "exact": True, "track": "v1", "start": 56},
+            ],
+        }))
+        # Clip b (index 2 on v1) must resolve same-track adjacent predecessor a (red), NOT flat-array index 2 (c, blue).
+        fake_vae_b = _FakeVideoVAE(fill=0.77, decode_fill=0.42)
+        ctx_b = timeline_node.H3C_Timeline._load_gpu_flatten_context_frames(
+            self.folder, tl_mt, mt_manifest, 2, seg_b, v2, 22, SIZE, SIZE, fake_vae_b
+        )
+        self.assertEqual(fake_vae_b.decode_calls, 0)
+        self.assertGreater(float(ctx_b[..., 0].mean()), 0.7)
+        self.assertLess(float(ctx_b[..., 2].mean()), 0.3)
+
+        # Clip c (index 1 on v2, first clip on its track) has no adjacent same-track predecessor -> falls through to vae.decode.
+        fake_vae_c = _FakeVideoVAE(fill=0.77, decode_fill=0.42)
+        ctx_c = timeline_node.H3C_Timeline._load_gpu_flatten_context_frames(
+            self.folder, tl_mt, mt_manifest, 1, seg_c, v2, 22, SIZE, SIZE, fake_vae_c
+        )
+        self.assertEqual(fake_vae_c.decode_calls, 1)
+        self.assertTrue(torch.allclose(ctx_c, torch.full_like(ctx_c, 0.42)))
+
+    def test_gpu_flatten_on_grid_trim_out_ctx_zero_fallback_zero_pads_audio_tail(self):
+        # On-grid trim_out=34 on clip2_played=51 (ctx=22 -> clip_end_l=56 on 17k+5 grid) with visual-only spatial_mask
+        # yields needs_audio_vae=False. Missing overlap forces out_ctx=0 -> visible=34, grid_frames=39.
+        # Audio ticks [ticks_for_frames(34) .. ticks_for_frames(39)) must be zero-padded, NOT copied from trimmed-out tail.
+        manifest, _, seg2, _, a2 = self._setup_continuing_pair(
+            clip2_played=51, ctx=22, with_overlap=False, tick_ramp_audio=True
+        )
+        # Shift ramp by +10 so every valid tick in base_audio is strictly non-zero.
+        v2_loaded, a2_loaded = store.load_segment_latents(self.folder, seg2)
+        a2_shifted = a2_loaded + 10.0
+        w2_loaded = store.load_waveform(self.folder, seg2)
+        store.save_segment(self.folder, seg2, v2_loaded, a2_shifted, w2_loaded)
+
+        self._add_visual_patch(manifest, seg2, patch_id="p_mask", frames=51)
+        spatial_patch = {
+            "id": "p_mask",
+            "kind": "ai_chunk",
+            "in_frame": 4,
+            "out_frame": 20,
+            "audio_mode": "keep_original",
+            "spatial_mask": self.spatial_mask,
+        }
+        tl_doc = document(
+            [
+                box("a", 56, "First.", cut=True, exact=True),
+                box("b", 51, "Second.", cut=False, exact=True, trim_out=34, patches=[spatial_patch]),
+            ],
+            requires=[patches.FEATURE],
+        )
+        tl = rules.parse(json.dumps(tl_doc))
+        elig = patches.check_flatten_eligibility(tl, 1, self.folder, manifest)
+        self.assertEqual(elig.mode, "gpu")
+        self.assertFalse(elig.needs_audio_vae)
+
+        plan = flatten.build_gpu_flatten_plan(self.folder, tl, manifest, 1)
+        self.assertEqual(plan["context_frames"], 0)
+        self.assertEqual(plan["visible_frames"], 34)
+        self.assertEqual(plan["grid_frames"], 39)
+
+        out = timeline_node.H3C_Timeline.execute(
+            clip=None,
+            vae=_FakeVideoVAE(fill=0.77),
+            audio_vae=None,
+            name="seq_gpu",
+            width=SIZE,
+            height=SIZE,
+            context_frames=22,
+            carry_audio=True,
+            timeline=json.dumps({**tl_doc, "render_flatten": "b"}),
+        )
+        nodes.H3C_SaveSegment.execute(out.args[3], out.args[2], 24.0, True, 16)
+        nodes.wait_full_video(self.folder, 15)
+
+        flat_entry = store.load_manifest(self.folder)["segments"][1]
+        _, flat_a = store.load_segment_latents(self.folder, flat_entry)
+        visible_ticks = timing.ticks_for_frames(34)
+        expected_ticks = timing.ticks_for_frames(39)
+        t0 = timing.ticks_for_frames(22)
+        self.assertEqual(flat_a.shape[-1], expected_ticks)
+        self.assertGreater(expected_ticks, visible_ticks)
+        self.assertTrue(torch.allclose(flat_a[..., :visible_ticks], a2_shifted[:1, ..., t0:t0 + visible_ticks]))
+        self.assertTrue(torch.allclose(flat_a[..., visible_ticks:], torch.zeros_like(flat_a[..., visible_ticks:])))
+
+    def test_resolve_flatten_continuity_legacy_audio_window_passes_base_context_frames(self):
+        _, _, seg2, _, _ = self._setup_continuing_pair(ctx=22, with_overlap=True)
+        legacy_audio_entry = {
+            "stem": "patch@legacy_aud",
+            "context_frames": 22,
+            "carried_audio": True,
+            "audio_pin": {"start_tick": 1, "ticks": 4},
+            "audio_window": {"is_full_clip": False, "output_start_l": 22},
+        }
+        cont = flatten.resolve_flatten_continuity(
+            self.folder,
+            seg2,
+            legacy_audio_entry,
+            0,
+            [],
+            require_base_latents=True,
+            require_overlap=True,
+        )
+        self.assertTrue(cont.incoming_video_intact)
+        self.assertEqual(cont.out_ctx, 22)
+        self.assertTrue(cont.incoming_audio_intact)
+        self.assertEqual(cont.audio_pin, {"start_tick": 1, "ticks": 4})
 
 
 if __name__ == "__main__":

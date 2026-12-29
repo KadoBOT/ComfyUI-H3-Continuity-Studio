@@ -1909,7 +1909,7 @@ class H3C_SaveSegment(io.ComfyNode):
                     staged_mp4 = None
                     store.save_first_frame(folder, entry, torch.from_numpy(staged_first_rgb.astype("float32") / 255.0))
                     store.save_last_frame(folder, entry, torch.from_numpy(staged_last_rgb.astype("float32") / 255.0))
-                    entry["video"] = {**stack_video, "file": dst_file}
+                    entry["video"] = {k: v for k, v in stack_video.items() if k != "overlap"} | {"file": dst_file}
 
                 if staged_overlap is not None and isinstance(entry.get("video"), dict):
                     dst_overlap_file = new_stem + store.OVERLAP_SUFFIX
