@@ -60,9 +60,11 @@ training:
   velocity_loss_weight: 0.35
   photometric_loss_weight: 0.25
   hf_overshoot_weight: 0.0
+  checkpoint_every: 16
 
 evaluation:
   eval_sigmas: [0.30, 0.55, 0.75]
   euler_sigmas: [0.75, 0.50, 0.25, 0.0]
   max_eval_windows: 8
   max_eval_windows_16gb: 6
+  eval_every: 16
