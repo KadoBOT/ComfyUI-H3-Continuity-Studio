@@ -4,12 +4,12 @@ import * as tracks from './h3c_tracks.mjs?v=4b50c85b60ed';
 import {frameTargets, endpointGuide, endpointReference, applyFrameGuide} from './h3c_shot_preview.mjs?v=bf2ff3d82452';
 import {preparedStillPrompt} from './h3c_still_prompt_preparation.mjs?v=6cd6f4691384';
 import {acceptSceneAnchor} from './h3c_still_scene.mjs?v=0906bb5de9d7';
-import {preparationOf, requiredAssets} from './h3c_reference_preparation.mjs?v=68601d01a26b';
+import {preparationOf, requiredAssets} from './h3c_reference_preparation.mjs?v=8b940ff98b54';
 import {decorateIcon, setIconLabel} from './h3c_icons.mjs?v=e91c97b6efd3';
 import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=eeb671e712ec';
 import {createLiveAnnouncer} from './h3c_a11y.mjs?v=86429c164546';
-import {openAccessibleModalDialog} from './h3c_focus_trap.mjs?v=0a2369c81983';
+import {openAccessibleModalDialog} from './h3c_focus_trap.mjs?v=b350e23a78be';
 import {stageLabel, formatDuration, estimateRemainingMs, watchStatus} from './h3c_render_watch.mjs?v=e592a2b8749a';
 
 const TERMINAL_STATES = new Set(['complete', 'failed', 'cancelled']);

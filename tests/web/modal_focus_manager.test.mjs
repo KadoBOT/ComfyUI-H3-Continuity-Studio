@@ -962,3 +962,166 @@ test('openBatchRenderDialog, StillBatchControl, openImageLightbox, ReferenceRepl
   assertDialogCycle(exportDialog, () => dispatchKey(exportDialog, 'Escape'));
   exportCtrl.destroy();
 });
+
+test('openAccessibleModalDialog defaults mount to document.body and returns closed no-op for detached mount: null', () => {
+  setupDom();
+  const opener = document.createElement('button');
+  document.body.append(opener);
+  opener.focus();
+
+  // Explicit mount: null on disconnected dialog -> closed no-op, no showModal(), no activeStack push.
+  let showModalCalled = 0;
+  const detached = document.createElement('dialog');
+  detached.showModal = () => { showModalCalled += 1; };
+  detached.append(document.createElement('button'));
+
+  const noopCtrl = openAccessibleModalDialog(detached, { mount: null });
+  assert.equal(noopCtrl.isOpen(), false);
+  assert.equal(noopCtrl.focusManager, null);
+  assert.equal(noopCtrl.close(), false);
+  assert.equal(detached.open, false);
+  assert.equal(detached.parentNode, null);
+  assert.equal(showModalCalled, 0);
+  assert.equal(getActiveModalLayers().length, 0);
+
+  // Omitted mount defaults to document.body.
+  const autoMounted = document.createElement('dialog');
+  autoMounted.append(document.createElement('button'));
+  const ctrl = openAccessibleModalDialog(autoMounted);
+  assert.equal(ctrl.isOpen(), true);
+  assert.equal(autoMounted.parentNode, document.body);
+  assert.equal(getActiveModalLayers().length, 1);
+  ctrl.close();
+  assert.equal(getActiveModalLayers().length, 0);
+  assert.equal(document.activeElement, opener);
+});
+
+test('openAccessibleModalDialog guards IME Escape, nested native dialog Escape, synthetic zero-coordinate backdrop clicks, and double-open leaks', () => {
+  const { dispatchKey } = setupDom();
+  const opener = document.createElement('button');
+  document.body.append(opener);
+  opener.focus();
+
+  const dialog = document.createElement('dialog');
+  const btn = document.createElement('button');
+  dialog.append(btn);
+
+  let firstClosed = 0;
+  const ctrl1 = openAccessibleModalDialog(dialog, {
+    mount: document.body,
+    onClose: () => { firstClosed += 1; },
+  });
+  assert.equal(ctrl1.isOpen(), true);
+  assert.equal(getActiveModalLayers().length, 1);
+
+  // Calling openAccessibleModalDialog a second time on the same dialog tears down ctrl1 without leaking layers or listeners.
+  let secondClosed = 0;
+  const ctrl2 = openAccessibleModalDialog(dialog, {
+    mount: document.body,
+    previousFocus: opener,
+    onClose: () => { secondClosed += 1; },
+  });
+  assert.equal(ctrl1.isOpen(), false);
+  assert.equal(ctrl2.isOpen(), true);
+  assert.equal(getActiveModalLayers().length, 1);
+
+  // IME composition Escape (isComposing or keyCode 229) must not dismiss.
+  dispatchKey(btn, 'Escape', { isComposing: true });
+  assert.equal(ctrl2.isOpen(), true);
+  dispatchKey(btn, 'Escape', { keyCode: 229 });
+  assert.equal(ctrl2.isOpen(), true);
+
+  // Nested open native <dialog> blocks outer Escape handler.
+  const innerDialog = document.createElement('dialog');
+  innerDialog.open = true;
+  innerDialog.setAttribute('open', '');
+  const innerBtn = document.createElement('button');
+  innerDialog.append(innerBtn);
+  dialog.append(innerDialog);
+  dispatchKey(innerBtn, 'Escape');
+  assert.equal(ctrl2.isOpen(), true);
+  innerDialog.open = false;
+  innerDialog.removeAttribute('open');
+  innerDialog.remove();
+
+  // Synthetic zero-coordinate keyboard click on dialog must not trigger backdrop dismiss.
+  dialog.dispatchEvent({ type: 'click', target: dialog, detail: 0, clientX: 0, clientY: 0 });
+  assert.equal(ctrl2.isOpen(), true);
+
+  // Normal Escape dismisses only ctrl2 (ctrl1 listener was detached).
+  dispatchKey(btn, 'Escape');
+  assert.equal(ctrl2.isOpen(), false);
+  assert.equal(firstClosed, 0);
+  assert.equal(secondClosed, 1);
+  assert.equal(getActiveModalLayers().length, 0);
+  assert.equal(document.activeElement, opener);
+});
+
+test('LibraryManager native close while confirmBar is active cleans up confirmFocus before restoring opener focus', async () => {
+  setupDom();
+  const studioHost = document.createElement('div');
+  const studioOpener = document.createElement('button');
+  studioHost.append(studioOpener);
+  document.body.append(studioHost);
+  studioOpener.focus();
+
+  const manager = new LibraryManager({
+    mount: document.body,
+    adapter: {
+      request: async () => ({
+        ok: true,
+        projects: [{ id: 'p1', title: 'Test Project', folder: 'General', clips: 2, updated: 1 }],
+        folders: [{ name: 'General', count: 1, total: 1 }],
+        counts: { active: 1 },
+      }),
+    },
+  });
+
+  await manager.open();
+  manager.openConfirm({ kind: 'delete', projects: [{ id: 'p1', title: 'Test Project' }] });
+  assert.equal(getActiveModalLayers().length, 2);
+  assert.equal(manager.confirmBar.contains(document.activeElement), true);
+
+  // Simulate native close event firing on LibraryManager.dialog while confirmBar is still active.
+  manager.dialog.open = false;
+  manager.dialog.removeAttribute('open');
+  manager.dialog.dispatchEvent({ type: 'close', bubbles: false });
+
+  assert.equal(getActiveModalLayers().length, 0);
+  assert.equal(studioHost.inert, false);
+  assert.equal(document.activeElement, studioOpener);
+  manager.destroy();
+});
+
+test('ReferenceReplacements blocks Escape dismissal while busy and allows it once idle', () => {
+  const { dispatchKey } = setupDom();
+  const opener = document.createElement('button');
+  document.body.append(opener);
+  opener.focus();
+
+  const reps = new ReferenceReplacements({
+    state: { boxes: [{ id: 'b1', frames: 73, exact: true, prompt: '@image1' }], reference_replacements: {}, disabled_refs: [] },
+    refmodMessage: document.createElement('div'),
+    referenceOptions: () => [{ name: 'image1', title: 'Hero', preview: '/view?filename=hero.png' }],
+    commit() {},
+    renderRefmods() {},
+    host: {
+      connected: () => ({ images: [], audios: [], videos: [], video_audios: [] }),
+      viewUrl: (f) => `/view?filename=${f}`,
+    },
+  });
+
+  reps.open('image1');
+  reps.busy = true;
+  dispatchKey(reps.dialog, 'Escape');
+  assert.equal(reps.dialog.open, true);
+  assert.equal(getActiveModalLayers().length, 1);
+
+  reps.busy = false;
+  dispatchKey(reps.dialog, 'Escape');
+  assert.equal(reps.dialog.open, false);
+  assert.equal(getActiveModalLayers().length, 0);
+  assert.equal(document.activeElement, opener);
+  reps.destroy();
+});
+

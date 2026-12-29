@@ -8,8 +8,8 @@ import * as tracks from './h3c_tracks.mjs?v=4b50c85b60ed';
 import {MAX_TAKES, TakesPanel} from './h3c_takes.mjs?v=f8614c5b4a2a';
 import {parseJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {ensureFocusStyle, setAccessibleLabel, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
-import {createModalFocusManager, getActiveModalLayers} from './h3c_focus_trap.mjs?v=0a2369c81983';
-import {markCommittedNumberInput} from './h3c_history.mjs?v=8e1e5fa52496';
+import {createModalFocusManager, getActiveModalLayers} from './h3c_focus_trap.mjs?v=b350e23a78be';
+import {markCommittedNumberInput} from './h3c_history.mjs?v=784024925936';
 
 const STYLE_ID = 'h3c-patch-inspector-style';
 const CSS = `

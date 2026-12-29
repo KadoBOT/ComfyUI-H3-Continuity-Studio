@@ -4,8 +4,8 @@ import {icon} from './h3c_icons.mjs?v=e91c97b6efd3';
 import {ensureFocusStyle} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=eeb671e712ec';
 import {bindTablist} from './h3c_a11y.mjs?v=86429c164546';
-import {createModalFocusManager, openAccessibleModalDialog} from './h3c_focus_trap.mjs?v=0a2369c81983';
-import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=e9df22cb3b9f';
+import {createModalFocusManager, openAccessibleModalDialog} from './h3c_focus_trap.mjs?v=b350e23a78be';
+import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=bb1194ace6cf';
 
 let nextLibraryId = 0;
 
@@ -705,12 +705,13 @@ export class LibraryManager {
             this.dismissSubState();
             return false;
           }
-          if (reason === 'backdrop') this._cleanupState();
           return true;
+        },
+        onBeforeClose: () => {
+          this._cleanupState();
         },
         onClose: () => {
           this._dialogController = null;
-          this._cleanupState();
         },
       });
     } else {

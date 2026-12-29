@@ -3,7 +3,7 @@
 // No ComfyUI imports so Node tests run directly with tests/web/fake_dom.mjs.
 import { createLiveAnnouncer } from './h3c_a11y.mjs?v=86429c164546';
 import {ensureFocusStyle} from './h3c_dom.mjs?v=59dbfd6fe908';
-import {openAccessibleModalDialog} from './h3c_focus_trap.mjs?v=0a2369c81983';
+import {openAccessibleModalDialog} from './h3c_focus_trap.mjs?v=b350e23a78be';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=eeb671e712ec';
 
 const STYLE_ID = 'h3cb-batch-style';
@@ -1100,6 +1100,7 @@ export function openBatchRenderDialog({
       previousFocus: opener,
       initialFocus: () => (primaryBtn.disabled ? cancelBtn : primaryBtn),
       fallbackFocus: () => mount,
+      stopKeydownPropagation: true,
       removeOnClose: true,
       onClose: () => finish({action: 'cancel'}),
     });

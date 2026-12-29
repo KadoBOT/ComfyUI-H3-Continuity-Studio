@@ -8,8 +8,11 @@ const STATE_KEY = Symbol.for('h3c.modalFocusState');
 const sharedState = globalThis[STATE_KEY] ?? (globalThis[STATE_KEY] = {
   activeStack: [],
   handledKeyEvents: new WeakSet(),
+  activeDialogControllers: new WeakMap(),
 });
 const { activeStack, handledKeyEvents } = sharedState;
+const activeDialogControllers = sharedState.activeDialogControllers
+  ?? (sharedState.activeDialogControllers = new WeakMap());
 
 function resolveNode(value) {
   return typeof value === 'function' ? value() : (value ?? null);
@@ -443,17 +446,33 @@ export function openAccessibleModalDialog(dialog, options = {}) {
   const capturedPreviousFocus = explicitPrev
     ?? (typeof document !== 'undefined' ? document.activeElement ?? null : null);
 
+  const existingEntry = activeDialogControllers.get(dialog);
+  if (existingEntry) {
+    existingEntry.teardown();
+  }
+
+  const mountTarget = options.mount === undefined
+    ? (typeof document !== 'undefined' ? document.body : null)
+    : resolveNode(options.mount);
+  const isDialogConnected = () => ('isConnected' in dialog ? Boolean(dialog.isConnected) : Boolean(dialog.parentNode));
+  if (mountTarget && !isDialogConnected() && dialog.parentNode !== mountTarget) {
+    mountTarget.append?.(dialog);
+  }
+  if (!isDialogConnected() && !dialog.parentNode) {
+    return {
+      dialog,
+      focusManager: null,
+      isOpen: () => false,
+      getPreviousFocus: () => capturedPreviousFocus,
+      close: () => false,
+    };
+  }
+
   if (options.setAriaModal !== false) {
     dialog.setAttribute?.('aria-modal', 'true');
   }
   if (options.setSurface !== false && dialog.getAttribute?.('data-h3c-surface') == null) {
     dialog.setAttribute?.('data-h3c-surface', '');
-  }
-
-  const mountTarget = resolveNode(options.mount);
-  const connected = 'isConnected' in dialog ? Boolean(dialog.isConnected) : Boolean(dialog.parentNode);
-  if (mountTarget && !connected && dialog.parentNode !== mountTarget) {
-    mountTarget.append?.(dialog);
   }
 
   if (!dialog.open) {
@@ -503,7 +522,12 @@ export function openAccessibleModalDialog(dialog, options = {}) {
   const close = ({ restoreFocus, reason = 'programmatic' } = {}) => {
     if (closed) return false;
     closed = true;
+    if (activeDialogControllers.get(dialog)?.controller === controller) {
+      activeDialogControllers.delete(dialog);
+    }
     detach();
+
+    options.onBeforeClose?.({ reason, restoreFocus: restoreFocus !== false });
 
     if (dialog.open || dialog.getAttribute?.('open') != null) {
       try {
@@ -545,6 +569,8 @@ export function openAccessibleModalDialog(dialog, options = {}) {
     if (!event) return;
     if (stopKeydownPropagation) event.stopPropagation?.();
     if (event.key !== 'Escape' || event.defaultPrevented) return;
+    if (event.isComposing || event.keyCode === 229) return;
+    if (hasBlockingNativeDialog(dialog, event.target)) return;
     event.preventDefault?.();
     event.stopPropagation?.();
     requestDismiss('escape', event);
@@ -558,6 +584,7 @@ export function openAccessibleModalDialog(dialog, options = {}) {
 
   const onBackdropClick = (event) => {
     if (!event || event.target !== dialog) return;
+    if (event.detail === 0 && event.clientX === 0 && event.clientY === 0) return;
     if (
       typeof event.clientX === 'number'
       && typeof event.clientY === 'number'
@@ -583,12 +610,30 @@ export function openAccessibleModalDialog(dialog, options = {}) {
   if (closeOnBackdrop) dialog.addEventListener?.('click', onBackdropClick);
   dialog.addEventListener?.('close', onNativeClose);
 
-  return {
+  const controller = {
     dialog,
     focusManager,
     isOpen: () => !closed && Boolean(dialog.open),
     getPreviousFocus: () => capturedPreviousFocus,
     close,
   };
+
+  const teardown = () => {
+    if (closed) return;
+    closed = true;
+    if (activeDialogControllers.get(dialog)?.controller === controller) {
+      activeDialogControllers.delete(dialog);
+    }
+    detach();
+    try {
+      focusManager.deactivate({ restoreFocus: false });
+    } catch {
+      // Ignore focus deactivation errors in detached DOMs.
+    }
+  };
+
+  activeDialogControllers.set(dialog, { controller, teardown });
+
+  return controller;
 }
 
