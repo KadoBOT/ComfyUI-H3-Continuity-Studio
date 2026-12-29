@@ -23,9 +23,11 @@ from .interrupt import check_interrupted
 from .timing import AUDIO_TICKS_PER_SECOND, FPS, GRID_STEP
 
 CANCEL_CHECK_INTERVAL = 16
-HALO_BLOCKS = 1  # 17 frames = 5 tokens per overlap halo side
+HALO_BLOCKS = 1  # 17 frames = 5 tokens outer discard halo per side
 HALO_FRAMES = GRID_STEP * HALO_BLOCKS  # 17
 HALO_TOKENS = 5 * HALO_BLOCKS  # 5
+NONCAUSAL_BLEND_BLOCKS = 1  # 17 frames = 5 tokens inner linear-blend block for noncausal VAEs
+NONCAUSAL_BLEND_TOKENS = 5 * NONCAUSAL_BLEND_BLOCKS  # 5
 GRID_BASE = 5
 
 _DEFAULT_FREE_VRAM_BYTES = 16 * 1024**3
@@ -38,12 +40,14 @@ _FALLBACK_GPU_BYTES_PER_PX_FRAME_NONCAUSAL = 144
 
 @dataclass(frozen=True)
 class VideoEncodeChunk:
-    """One H3 ``17m + 5`` video encode window and the interior token slice to keep."""
+    """One H3 ``17m + 5`` video encode window and the interior token slice to keep/blend."""
 
     start_frame: int
     end_frame: int
     keep_token_start: int
     keep_token_end: int
+    blend_in_tokens: int = 0
+    blend_out_tokens: int = 0
 
     @property
     def frame_count(self) -> int:
@@ -52,6 +56,18 @@ class VideoEncodeChunk:
     @property
     def kept_tokens(self) -> int:
         return self.keep_token_end - self.keep_token_start
+
+
+def _linear_blend_latents(prev_tail: torch.Tensor, cur: torch.Tensor, overlap: int) -> torch.Tensor:
+    """Linearly blend ``prev_tail`` into the leading ``overlap`` tokens of ``cur`` along dim 2."""
+    ov = min(int(overlap), int(prev_tail.shape[2]), int(cur.shape[2]))
+    if ov <= 0:
+        return cur
+    w = torch.linspace(0.0, 1.0, ov, device=cur.device, dtype=cur.dtype).view(1, 1, ov, 1, 1)
+    blended = prev_tail[:, :, -ov:].to(device=cur.device, dtype=cur.dtype) * (1.0 - w) + cur[:, :, :ov] * w
+    if int(cur.shape[2]) == ov:
+        return blended
+    return torch.cat([blended, cur[:, :, ov:]], dim=2)
 
 
 def _get_free_vram_bytes(device) -> int:
@@ -97,21 +113,35 @@ def detect_video_vae_variant(vae) -> str:
 
 def _estimate_encode_vram_bytes(vae, variant: str, frames: int, width: int, height: int) -> int:
     """Estimate GPU VRAM required to encode ``frames`` at ``width x height``."""
-    mem_fn = getattr(vae, "memory_used_encode", None)
-    if callable(mem_fn):
-        dtype = getattr(vae, "vae_dtype", torch.float16)
-        try:
-            est = mem_fn((1, 3, int(frames), int(height), int(width)), dtype)
-            if not isinstance(est, bool) and isinstance(est, (int, float)) and est > 0:
-                return int(est)
-        except Exception:
-            pass
     per_px = (
         _FALLBACK_GPU_BYTES_PER_PX_FRAME_NONCAUSAL
         if variant == "noncausal"
         else _FALLBACK_GPU_BYTES_PER_PX_FRAME_CAUSAL
     )
-    return int(frames) * int(width) * int(height) * per_px
+    fallback_est = int(frames) * int(width) * int(height) * per_px
+
+    dtype = getattr(vae, "vae_dtype", torch.float16)
+    dtype_bytes = dtype.itemsize if isinstance(dtype, torch.dtype) else 2
+    # Minimum sanity floor: input float32 pixel tensor + output 5D video latent tensor bytes.
+    # Protects against 2D VAE.memory_used_encode implementations that only multiply shape[2] * shape[3].
+    input_bytes = int(frames) * int(height) * int(width) * 3 * max(4, dtype_bytes)
+    if int(frames) >= GRID_BASE and (int(frames) - GRID_BASE) % GRID_STEP == 0:
+        out_tokens = timing.tokens_for_frames(int(frames))
+    else:
+        out_tokens = max(1, (int(frames) * 5 + GRID_STEP - 1) // GRID_STEP)
+    output_bytes = 24 * out_tokens * max(1, int(height) // 16) * max(1, int(width) // 16) * max(2, dtype_bytes)
+    min_sanity = input_bytes + output_bytes
+
+    mem_fn = getattr(vae, "memory_used_encode", None)
+    if callable(mem_fn):
+        try:
+            est = mem_fn((1, 3, int(frames), int(height), int(width)), dtype)
+            if not isinstance(est, bool) and isinstance(est, (int, float)) and est > 0:
+                floor = fallback_est if variant == "generic" else min_sanity
+                return max(int(est), floor)
+        except Exception:
+            pass
+    return fallback_est
 
 
 def _select_max_chunk_blocks(
@@ -126,7 +156,9 @@ def _select_max_chunk_blocks(
     max_chunk_cpu_bytes: int = DEFAULT_MAX_CHUNK_CPU_BYTES,
 ) -> int:
     """Choose the largest H3 17-frame block count per chunk fitting inside VRAM and CPU RAM budgets."""
-    min_blocks = 3 if variant == "noncausal" else 2
+    # Non-causal uses 2-block overlap per seam side (1 outer discard + 1 inner blend), requiring >= 4 blocks
+    # (73 frames) so each window advances by at least 1 block (w_blocks - 3 >= 1).
+    min_blocks = 4 if variant == "noncausal" else 2
     if max_chunk_frames is not None:
         requested = max(GRID_BASE, int(max_chunk_frames))
         req_blocks = max(0, (requested - GRID_BASE) // GRID_STEP)
@@ -142,16 +174,17 @@ def _select_max_chunk_blocks(
     bytes_per_frame_cpu = max(1, int(width) * int(height) * 3 * 4)
     total_frames = GRID_STEP * total_blocks + GRID_BASE
 
-    # Single-pass fast path: if the full clip fits within 85% free VRAM and the CPU pixel cap, avoid overlap overhead.
+    # Single-pass fast path: account for transient buf + chunk_tensor copy (2x) in host RAM.
     full_vram = _estimate_encode_vram_bytes(vae, variant, total_frames, width, height)
-    full_cpu = total_frames * bytes_per_frame_cpu
+    full_cpu = total_frames * bytes_per_frame_cpu * 2
     if full_vram < int(0.85 * free_vram) and full_cpu <= int(max_chunk_cpu_bytes):
         return total_blocks
 
-    # Multi-chunk path: choose largest block count >= min_blocks fitting inside 70% free VRAM and CPU pixel cap.
+    # Multi-chunk path: choose largest block count >= min_blocks fitting inside 70% free VRAM and CPU budget.
+    # Account for both chunk_tensor and sliding buf copy/halo (2x frame bytes) so peak host RAM stays bounded.
     vram_budget = int(0.70 * free_vram)
     cpu_budget = max(1, int(max_chunk_cpu_bytes))
-    max_cpu_frames = max(GRID_BASE, cpu_budget // bytes_per_frame_cpu)
+    max_cpu_frames = max(GRID_BASE, cpu_budget // (2 * bytes_per_frame_cpu))
     max_cpu_blocks = max(min_blocks, (max_cpu_frames - GRID_BASE) // GRID_STEP)
     upper_blocks = min(total_blocks, max_cpu_blocks)
 
@@ -206,9 +239,51 @@ def plan_video_encode_chunks(
         ]
 
     chunks: list[VideoEncodeChunk] = []
-    symmetric_halo = variant == "noncausal"
-    core_start = 0
+    if variant == "noncausal":
+        # Mirror continuous_decode._iter_noncausal_windowed: each seam discards 1 outer 5-token block
+        # on both sides and linearly blends the adjacent inner 5-token block (3-block inter-window overlap).
+        emit_block = 0
+        while emit_block < total_blocks:
+            is_first = emit_block == 0
+            lead_discard = 0 if is_first else HALO_BLOCKS
+            blend_in_blocks = 0 if is_first else NONCAUSAL_BLEND_BLOCKS
+            start_block = emit_block - lead_discard
+            if total_blocks - start_block <= max_blocks:
+                end_frame = int(grid_frames)
+                chunk_tokens = timing.tokens_for_frames(end_frame - start_block * GRID_STEP)
+                chunks.append(
+                    VideoEncodeChunk(
+                        start_frame=start_block * GRID_STEP,
+                        end_frame=end_frame,
+                        keep_token_start=lead_discard * 5,
+                        keep_token_end=chunk_tokens,
+                        blend_in_tokens=blend_in_blocks * 5,
+                        blend_out_tokens=0,
+                    )
+                )
+                break
 
+            end_block = start_block + max_blocks
+            keep_end_block = end_block - (HALO_BLOCKS + NONCAUSAL_BLEND_BLOCKS)
+            start_frame = start_block * GRID_STEP
+            end_frame = end_block * GRID_STEP + GRID_BASE
+            keep_start = lead_discard * 5
+            keep_end = (keep_end_block - start_block) * 5
+            chunks.append(
+                VideoEncodeChunk(
+                    start_frame=start_frame,
+                    end_frame=end_frame,
+                    keep_token_start=keep_start,
+                    keep_token_end=keep_end,
+                    blend_in_tokens=blend_in_blocks * 5,
+                    blend_out_tokens=NONCAUSAL_BLEND_BLOCKS * 5,
+                )
+            )
+            emit_block = keep_end_block
+
+        return variant, chunks
+
+    core_start = 0
     while core_start < total_blocks:
         lead_blocks = 0 if core_start == 0 else HALO_BLOCKS
         remaining = total_blocks - core_start
@@ -227,11 +302,10 @@ def plan_video_encode_chunks(
             )
             break
 
-        trail_blocks = HALO_BLOCKS if symmetric_halo else 0
-        avail_core = max(1, max_blocks - lead_blocks - trail_blocks)
-        core_end = min(total_blocks - trail_blocks, core_start + avail_core)
+        avail_core = max(1, max_blocks - lead_blocks)
+        core_end = min(total_blocks, core_start + avail_core)
         start_block = core_start - lead_blocks
-        end_block = core_end + trail_blocks
+        end_block = core_end
         start_frame = start_block * GRID_STEP
         end_frame = end_block * GRID_STEP + GRID_BASE
         keep_start = lead_blocks * 5
@@ -288,6 +362,40 @@ def _iter_picked_rgb_frames(
         pos += 1
 
 
+def _iter_with_prefix(
+    prefix_frames: torch.Tensor,
+    video_iter: Iterator[np.ndarray],
+    width: int,
+    height: int,
+    *,
+    check_cancel: Callable[[], None] | None = check_interrupted,
+) -> Iterator[np.ndarray]:
+    """Yield float32 ``[H, W, 3]`` frames from ``prefix_frames`` followed by ``video_iter``."""
+    try:
+        n_prefix = int(prefix_frames.shape[0])
+        needs_resize = int(prefix_frames.shape[1]) != height or int(prefix_frames.shape[2]) != width
+        for idx in range(n_prefix):
+            if check_cancel is not None and idx % CANCEL_CHECK_INTERVAL == 0:
+                check_cancel()
+            frame_t = prefix_frames[idx].detach().float().cpu()
+            if needs_resize:
+                frame_t = (
+                    torch.nn.functional.interpolate(
+                        frame_t.permute(2, 0, 1).unsqueeze(0),
+                        size=(height, width),
+                        mode="bilinear",
+                        align_corners=False,
+                    )[0]
+                    .permute(1, 2, 0)
+                )
+            yield frame_t.contiguous().numpy()
+        yield from video_iter
+    finally:
+        close = getattr(video_iter, "close", None)
+        if callable(close):
+            close()
+
+
 def encode_video_file(
     video_path: str,
     *,
@@ -297,6 +405,7 @@ def encode_video_file(
     width: int,
     height: int,
     vae,
+    prefix_frames: torch.Tensor | None = None,
     return_frames: bool = False,
     max_chunk_frames: int | None = None,
     free_vram_bytes: int | None = None,
@@ -306,10 +415,12 @@ def encode_video_file(
 ) -> tuple[torch.Tensor, torch.Tensor | None]:
     """Stream-decode ``[start_frame, start_frame + frame_count)`` padded to ``grid_frames`` and VAE-encode in chunks.
 
-    Returns ``(video_latent, frames_or_none)`` where ``video_latent`` has exact shape
-    ``(1, 24, timing.tokens_for_frames(grid_frames), H/16, W/16)``. When ``return_frames=True``,
-    ``frames_or_none`` is float32 CPU ``[frame_count, H, W, 3]``; otherwise ``None`` so full-clip
-    frames are never retained in memory.
+    When ``prefix_frames`` (``[N, H, W, 3]``) is supplied, those ``N`` frames are prepended ahead
+    of the streamed video window (so ``grid_frames >= N + frame_count`` and tail padding covers
+    ``grid_frames - (N + frame_count)``). Returns ``(video_latent, frames_or_none)`` where
+    ``video_latent`` has exact shape ``(1, 24, timing.tokens_for_frames(grid_frames), H/16, W/16)``.
+    When ``return_frames=True``, ``frames_or_none`` is float32 CPU ``[N + frame_count, H, W, 3]``;
+    otherwise ``None`` so full-clip frames are never retained in memory.
     """
     if vae is None or not hasattr(vae, "encode"):
         raise ValueError("H3 Timeline: connect vae to encode video footage.")
@@ -325,8 +436,20 @@ def encode_video_file(
         raise ValueError(f"H3 Timeline: invalid clip window [{start_frame}, +{frame_count}).")
     if width <= 0 or height <= 0:
         raise ValueError(f"H3 Timeline: invalid target dimensions {width}x{height}.")
-    if grid_frames < frame_count:
-        raise ValueError(f"H3 Timeline: grid_frames ({grid_frames}) must be >= frame_count ({frame_count}).")
+
+    prefix_count = 0
+    if prefix_frames is not None:
+        if not isinstance(prefix_frames, torch.Tensor) or prefix_frames.ndim != 4 or int(prefix_frames.shape[-1]) != 3:
+            raise ValueError(
+                f"H3 Timeline: prefix_frames must be a 4D [N, H, W, 3] tensor, got {getattr(prefix_frames, 'shape', None)}."
+            )
+        prefix_count = int(prefix_frames.shape[0])
+
+    total_unpadded = prefix_count + frame_count
+    if grid_frames < total_unpadded:
+        raise ValueError(
+            f"H3 Timeline: grid_frames ({grid_frames}) must be >= prefix + frame_count ({total_unpadded})."
+        )
 
     expected_tokens = timing.tokens_for_frames(grid_frames)
     if check_cancel is not None:
@@ -342,8 +465,8 @@ def encode_video_file(
     if len(picks) < need_len:
         picks = picks + picks[-1:] * (need_len - len(picks))
     window_picks = picks[start_frame : start_frame + frame_count]
-    if grid_frames > frame_count:
-        padded_picks = window_picks + window_picks[-1:] * (grid_frames - frame_count)
+    if grid_frames > total_unpadded:
+        padded_picks = window_picks + window_picks[-1:] * (grid_frames - total_unpadded)
     else:
         padded_picks = window_picks
 
@@ -357,7 +480,7 @@ def encode_video_file(
         max_chunk_cpu_bytes=max_chunk_cpu_bytes,
     )
 
-    frame_iter = _iter_picked_rgb_frames(
+    video_iter = _iter_picked_rgb_frames(
         video_path,
         padded_picks,
         width,
@@ -365,11 +488,17 @@ def encode_video_file(
         src_space,
         check_cancel=check_cancel,
     )
+    frame_iter: Iterator[np.ndarray] = (
+        _iter_with_prefix(prefix_frames, video_iter, width, height, check_cancel=check_cancel)
+        if (prefix_frames is not None and prefix_count > 0)
+        else video_iter
+    )
 
     buf: list[np.ndarray] = []
     buf_start = 0
     collected_frames: list[np.ndarray] | None = [] if return_frames else None
     latent_parts: list[torch.Tensor] = []
+    overlap_tail: torch.Tensor | None = None
 
     try:
         for chunk_idx, chunk in enumerate(chunks):
@@ -380,8 +509,9 @@ def encode_video_file(
                     break
                 global_idx = buf_start + len(buf)
                 buf.append(rgb)
-                if collected_frames is not None and global_idx < frame_count:
+                if collected_frames is not None and global_idx < total_unpadded:
                     collected_frames.append(rgb)
+            rgb = None
 
             if buf_start + len(buf) < chunk.end_frame:
                 raise ValueError(
@@ -402,6 +532,16 @@ def encode_video_file(
             for i in range(chunk_len):
                 chunk_tensor[i].copy_(torch.from_numpy(buf[i]))
 
+            # Immediately prune buf down to the next chunk's overlap halo BEFORE vae.encode()
+            # so peak host RAM during encode stays bounded to chunk_tensor + remaining overlap halo.
+            if chunk_idx + 1 < len(chunks):
+                next_drop = chunks[chunk_idx + 1].start_frame - buf_start
+                if next_drop > 0:
+                    del buf[:next_drop]
+                    buf_start += next_drop
+            else:
+                buf.clear()
+
             with torch.no_grad():
                 z_chunk = vae.encode(chunk_tensor)
             del chunk_tensor
@@ -417,17 +557,15 @@ def encode_video_file(
                 )
 
             z_kept = z_chunk[:, :, chunk.keep_token_start : chunk.keep_token_end]
+            if chunk.blend_in_tokens > 0 and overlap_tail is not None:
+                z_kept = _linear_blend_latents(overlap_tail, z_kept, chunk.blend_in_tokens)
+                overlap_tail = None
+            if chunk.blend_out_tokens > 0:
+                overlap_tail = z_chunk[
+                    :, :, chunk.keep_token_end : chunk.keep_token_end + chunk.blend_out_tokens
+                ].contiguous()
             latent_parts.append(z_kept.contiguous() if len(chunks) > 1 else z_kept)
             del z_chunk
-
-            # Immediately drop frames no longer needed by the next chunk's overlap halo.
-            if chunk_idx + 1 < len(chunks):
-                next_drop = chunks[chunk_idx + 1].start_frame - buf_start
-                if next_drop > 0:
-                    del buf[:next_drop]
-                    buf_start += next_drop
-            else:
-                buf.clear()
     finally:
         close = getattr(frame_iter, "close", None)
         if callable(close):
@@ -442,7 +580,7 @@ def encode_video_file(
 
     frames_out: torch.Tensor | None = None
     if collected_frames is not None:
-        if len(collected_frames) != frame_count:
+        if len(collected_frames) != total_unpadded:
             raise ValueError(
                 f"H3 Timeline: decoded {len(collected_frames)} frames for window "
                 f"[{start_frame}, +{frame_count}) from {os.path.basename(video_path)}."
@@ -464,6 +602,29 @@ def _resolve_encode_sample_rate(audio_vae) -> int:
             if raw:
                 return int(raw)
     return 32000
+
+
+def _resolve_encode_hop(audio_vae, vae_sr: int) -> int:
+    """Resolve samples-per-latent-tick for Audio VAE encoding.
+
+    Prefers explicit encoder attributes (``downsample_ratio`` / ``encode_hop_length``) and
+    only falls back to decode ``upscale_ratio`` when encoder input and decoder output sample
+    rates match, preventing sample-offset drift on asymmetric Audio VAEs (e.g. 32 kHz in /
+    44.1 kHz out).
+    """
+    for attr in ("downsample_ratio", "encode_hop_length"):
+        raw = getattr(audio_vae, attr, None)
+        if isinstance(raw, int) and not isinstance(raw, bool) and raw > 0:
+            return raw
+    fsm = getattr(audio_vae, "first_stage_model", None)
+    if fsm is not None:
+        for attr in ("downsample_ratio", "encode_hop_length"):
+            raw = getattr(fsm, attr, None)
+            if isinstance(raw, int) and not isinstance(raw, bool) and raw > 0:
+                return raw
+    if int(vae_sr) == audio_halo._resolve_sample_rate(audio_vae):
+        return audio_halo._resolve_hop(audio_vae, int(vae_sr))
+    return max(1, round(int(vae_sr) / AUDIO_TICKS_PER_SECOND))
 
 
 def _resample_audio(wave: torch.Tensor, src_sr: int, dst_sr: int, *, check_cancel=None) -> torch.Tensor:
@@ -506,20 +667,22 @@ def encode_audio_chunked(
         check_cancel()
 
     vae_sr = _resolve_encode_sample_rate(audio_vae)
-    hop = audio_halo._resolve_hop(audio_vae, vae_sr)
+    hop = _resolve_encode_hop(audio_vae, vae_sr)
+    want_samples = expected_ticks * hop
 
     w = waveform.detach().float().cpu()
     if w.ndim == 1:
         w = w.unsqueeze(0)
-    if int(src_sample_rate) != vae_sr and w.shape[0] > 0 and w.shape[1] > 0:
-        w = _resample_audio(w, int(src_sample_rate), vae_sr, check_cancel=check_cancel)
-    w = w[:2] if w.shape[0] >= 2 else w.repeat(2, 1)
-
-    want_samples = timing.sample_at_frame(int(grid_frames), vae_sr)
-    if w.shape[1] < want_samples:
-        w = torch.nn.functional.pad(w, (0, want_samples - w.shape[1]))
-    elif w.shape[1] > want_samples:
-        w = w[:, :want_samples]
+    if w.shape[0] == 0:
+        w = torch.zeros((2, want_samples), dtype=torch.float32)
+    else:
+        if int(src_sample_rate) != vae_sr and w.shape[1] > 0:
+            w = _resample_audio(w, int(src_sample_rate), vae_sr, check_cancel=check_cancel)
+        w = w[:2] if w.shape[0] >= 2 else w.repeat(2, 1)
+        if w.shape[1] < want_samples:
+            w = torch.nn.functional.pad(w, (0, want_samples - w.shape[1]))
+        elif w.shape[1] > want_samples:
+            w = w[:, :want_samples]
 
     # Single-chunk fast path: zero overlap overhead.
     if expected_ticks <= core_ticks:

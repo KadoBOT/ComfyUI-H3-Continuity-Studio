@@ -76,6 +76,7 @@ def _bootstrap_comfy_or_stubs():
         fp.get_output_directory = lambda: fp._output_dir
         fp.get_input_directory = lambda: fp._output_dir
         fp.get_temp_directory = lambda: fp._output_dir
+        fp.get_system_user_directory = lambda *_a: fp._output_dir
         sys.modules["folder_paths"] = fp
 
     if "comfy_api.latest" not in sys.modules:
@@ -343,8 +344,10 @@ class ChunkedEncodeTests(unittest.TestCase):
         for grid_frames in (5, 22, 39, 56, 73, 90, 107, 124, 141, 209, 362, 991):
             expected_tokens = timing.tokens_for_frames(grid_frames)
             for vae in (causal, noncausal, generic):
+                variant = chunked_encode.detect_video_vae_variant(vae)
+                max_cf = 73 if variant == "noncausal" else 56
                 _, chunks = chunked_encode.plan_video_encode_chunks(
-                    vae, grid_frames, 64, 64, max_chunk_frames=56
+                    vae, grid_frames, 64, 64, max_chunk_frames=max_cf
                 )
                 self.assertGreaterEqual(len(chunks), 1)
                 self.assertEqual(chunks[0].start_frame, 0)
@@ -355,12 +358,19 @@ class ChunkedEncodeTests(unittest.TestCase):
                     if idx > 0:
                         self.assertGreaterEqual(ch.start_frame, chunks[idx - 1].start_frame)
                         self.assertGreater(ch.end_frame, chunks[idx - 1].end_frame)
-                        # Leading 17-frame (5-token) halo on all chunks after the first.
+                        # Leading 17-frame (5-token) outer discard halo on all chunks after the first.
                         self.assertEqual(ch.keep_token_start, 5)
-                    if idx < len(chunks) - 1 and chunked_encode.detect_video_vae_variant(vae) == "noncausal":
-                        # Trailing 17-frame (5-token) halo + 2 tail tokens discarded on non-final noncausal chunks.
+                        if variant == "noncausal":
+                            self.assertEqual(ch.blend_in_tokens, 5)
+                    else:
+                        self.assertEqual(ch.blend_in_tokens, 0)
+                    if idx < len(chunks) - 1 and variant == "noncausal":
+                        # Trailing 2-block overlap: 5 blend_out tokens + 5 outer discard + 2 tail tokens = 12.
                         chunk_toks = timing.tokens_for_frames(ch.frame_count)
-                        self.assertEqual(chunk_toks - ch.keep_token_end, 7)
+                        self.assertEqual(ch.blend_out_tokens, 5)
+                        self.assertEqual(chunk_toks - (ch.keep_token_end + ch.blend_out_tokens), 7)
+                    else:
+                        self.assertEqual(ch.blend_out_tokens, 0)
 
     def test_vram_bounded_chunk_selection_respects_free_vram_and_single_pass_fast_path(self):
         # Single-pass fast path when full clip fits in VRAM budget
@@ -491,8 +501,14 @@ class ChunkedEncodeTests(unittest.TestCase):
         )
         self.assertGreaterEqual(len(audio_vae_chunked.encode_calls), 3)
         self.assertEqual(tuple(z_chunked.shape), (1, 32, 2, expected_ticks))
-        # Compare interior & full ticks (last ~31 ticks can differ slightly only if right-edge pad differs by <1 tick)
-        self.assertLess(float((z_chunked[..., :-1] - z_ref[..., :-1]).abs().max()), 1e-5)
+        # Compare ALL ticks including the final tick (want_samples = expected_ticks * hop ensures exact parity).
+        self.assertLess(float((z_chunked - z_ref).abs().max()), 1e-5)
+
+        # Guard w.shape[0] == 0 (0-channel empty waveform produces valid stereo silence latent).
+        z_empty_ch = chunked_encode.encode_audio_chunked(
+            audio_vae_ref, torch.zeros((0, 1000), dtype=torch.float32), 32000, 39
+        )
+        self.assertEqual(tuple(z_empty_ch.shape), (1, 32, 2, timing.ticks_for_frames(39)))
 
     def test_cancellation_aborts_pyav_decode_and_between_video_and_audio_chunks(self):
         mp4 = os.path.join(self.root, "cancel_90f.mp4")
@@ -586,6 +602,13 @@ class ChunkedEncodeTests(unittest.TestCase):
                 with self.assertRaises(ValueError) as ctx:
                     flatten.build_gpu_flatten_plan(self.root, tl_over, {}, 0)
                 self.assertIn("991", str(ctx.exception))
+
+            # out_ctx + visible exceeding 991 grid frames must also be rejected.
+            with mock.patch.object(flatten.rules, "visible_frames", return_value=960):
+                with self.assertRaises(ValueError) as ctx:
+                    flatten.build_gpu_flatten_plan(self.root, tl_over, {}, 0, out_ctx=39)
+                self.assertIn("991", str(ctx.exception))
+                self.assertIn("context", str(ctx.exception))
 
     def test_imported_videos_encode_clip_window_delegates_to_chunked_encoder(self):
         mp4 = os.path.join(self.root, "imp_60f.mp4")
@@ -722,14 +745,299 @@ class ChunkedEncodeTests(unittest.TestCase):
                 height=48,
                 vae=vae_stream,
                 return_frames=False,
-                max_chunk_frames=56,
+                max_chunk_frames=73,
             )
         self.assertIsNone(frames_none)
         self.assertGreater(len(vae_stream.encode_calls), 1)
-        self.assertTrue(all(call[0] <= 56 for call in vae_stream.encode_calls))
+        self.assertTrue(all(call[0] <= 73 for call in vae_stream.encode_calls))
         self.assertEqual(tuple(z_stream.shape), tuple(z_ref.shape))
         self.assertEqual(tuple(frames_ref.shape), (80, 48, 64, 3))
         self.assertLess(float((z_stream - z_ref).abs().max()), 1e-5)
+
+    def test_asymmetric_audio_vae_encode_hop_and_alignment(self):
+        class _AsymmetricAudioVAE(_FiniteRFAudioVAE):
+            # 32 kHz encoder input (hop 800 at 40 Hz), 44.1 kHz decoder output (upscale_ratio 1102).
+            audio_sample_rate = 32000
+            audio_sample_rate_output = 44100
+            upscale_ratio = 1102
+
+            def encode(self, wave_blc: torch.Tensor) -> torch.Tensor:
+                self.encode_calls.append(tuple(int(x) for x in wave_blc.shape))
+                b, samples, ch = wave_blc.shape
+                enc_hop = 800
+                ticks = max(1, round(samples / enc_hop))
+                need = ticks * enc_hop
+                x = wave_blc.float().movedim(-1, 1)
+                if x.shape[-1] < need:
+                    x = F.pad(x, (0, need - x.shape[-1]))
+                else:
+                    x = x[..., :need]
+                per_tick = x.reshape(b * ch, 1, ticks, enc_hop).mean(dim=-1)
+                y = F.conv1d(per_tick, self.kernel, padding=self.half_rf)
+                return y.reshape(b, ch, 32, ticks).permute(0, 2, 1, 3).contiguous()
+
+        asym = _AsymmetricAudioVAE(half_rf=31)
+        self.assertEqual(chunked_encode._resolve_encode_sample_rate(asym), 32000)
+        self.assertEqual(chunked_encode._resolve_encode_hop(asym, 32000), 800)
+
+        # Explicit downsample_ratio / encode_hop_length takes priority over everything else.
+        explicit_ds = SimpleNamespace(audio_sample_rate=32000, audio_sample_rate_output=44100, upscale_ratio=1102, downsample_ratio=640)
+        self.assertEqual(chunked_encode._resolve_encode_hop(explicit_ds, 32000), 640)
+        explicit_eh = SimpleNamespace(audio_sample_rate=32000, audio_sample_rate_output=44100, upscale_ratio=1102, encode_hop_length=960)
+        self.assertEqual(chunked_encode._resolve_encode_hop(explicit_eh, 32000), 960)
+
+        # Multi-chunk vs single-chunk on asymmetric 32k/44.1k Audio VAE must agree across all ticks.
+        grid_frames = 209
+        expected_ticks = timing.ticks_for_frames(grid_frames)
+        samples = expected_ticks * 800
+        t = torch.arange(samples, dtype=torch.float32) / 32000.0
+        wave = torch.stack([0.5 * torch.sin(2.0 * math.pi * 180.0 * t), 0.3 * torch.cos(2.0 * math.pi * 270.0 * t)], dim=0)
+
+        z_ref = chunked_encode.encode_audio_chunked(asym, wave, 32000, grid_frames, core_ticks=512, halo_ticks=40)
+        asym_chunked = _AsymmetricAudioVAE(half_rf=31)
+        z_chunked = chunked_encode.encode_audio_chunked(asym_chunked, wave, 32000, grid_frames, core_ticks=128, halo_ticks=40)
+        self.assertGreaterEqual(len(asym_chunked.encode_calls), 3)
+        self.assertEqual(tuple(z_chunked.shape), (1, 32, 2, expected_ticks))
+        self.assertLess(float((z_chunked - z_ref).abs().max()), 1e-5)
+
+    def test_noncausal_smooth_linear_blending_reduces_seam_discontinuity(self):
+        mp4 = os.path.join(self.root, "blend_107f.mp4")
+        _write_test_mp4(mp4, 64, 48, frames=107, fps=24)
+
+        class _BiasedNonCausalVAE(_FiniteRFNonCausalVideoVAE):
+            """Non-causal VAE adding a per-chunk DC offset to simulate >1-block global attention drift."""
+
+            def __init__(self):
+                super().__init__(half_rf=2)
+                self.chunk_idx = 0
+
+            def encode(self, frames: torch.Tensor) -> torch.Tensor:
+                # Return constant latent per chunk equal to chunk_idx (0.0, 1.0, 2.0...) so blend ramp is exact.
+                self.encode_calls.append((int(frames.shape[0]), int(frames.shape[1]), int(frames.shape[2])))
+                toks = timing.tokens_for_frames(int(frames.shape[0]))
+                val = float(self.chunk_idx)
+                self.chunk_idx += 1
+                return torch.full((1, 24, toks, int(frames.shape[1]) // 16, int(frames.shape[2]) // 16), val)
+
+        vae = _BiasedNonCausalVAE()
+        z, _ = chunked_encode.encode_video_file(
+            mp4,
+            start_frame=0,
+            frame_count=107,
+            grid_frames=107,
+            width=64,
+            height=48,
+            vae=vae,
+            max_chunk_frames=73,
+        )
+        # 107f = 6 blocks with max_blocks=4 -> 3 chunks:
+        # Chunk 0 [0, 4): keeps [0:10] (val 0.0), blend_out [10:15] (val 0.0)
+        # Chunk 1 [1, 5): blend_in [5:10] -> tokens [10:15] linearly ramp 0.0 -> 1.0; blend_out [10:15] (val 1.0)
+        # Chunk 2 [2, 6): blend_in [5:10] -> tokens [15:20] linearly ramp 1.0 -> 2.0; keeps [20:32] (val 2.0)
+        self.assertEqual(len(vae.encode_calls), 3)
+        profile = z[0, 0, :, 0, 0]
+        expected_ramp_01 = torch.linspace(0.0, 1.0, 5)
+        expected_ramp_12 = torch.linspace(1.0, 2.0, 5)
+        self.assertTrue(torch.allclose(profile[:10], torch.zeros(10), atol=1e-6))
+        self.assertTrue(torch.allclose(profile[10:15], expected_ramp_01, atol=1e-6))
+        self.assertTrue(torch.allclose(profile[15:20], expected_ramp_12, atol=1e-6))
+        self.assertTrue(torch.allclose(profile[20:], torch.full((12,), 2.0), atol=1e-6))
+        # Max adjacent token jump is 0.25 (4x smoother than a 1.0 hard-cut seam).
+        max_jump = float((profile[1:] - profile[:-1]).abs().max())
+        self.assertAlmostEqual(max_jump, 0.25, places=5)
+
+    def test_buffer_pruned_before_vae_encode_and_cpu_budget_accounts_for_copy(self):
+        import gc
+        import weakref
+
+        mp4 = os.path.join(self.root, "prune_90f.mp4")
+        _write_test_mp4(mp4, 64, 48, frames=90, fps=24)
+
+        # Track yielded frame objects with weakrefs so we can verify buf is pruned BEFORE vae.encode() runs.
+        class _TrackedArray(np.ndarray):
+            pass
+
+        orig_iter = chunked_encode._iter_picked_rgb_frames
+        refs: list[weakref.ref] = []
+
+        def _tracked_iter(*args, **kwargs):
+            for arr in orig_iter(*args, **kwargs):
+                t_arr = arr.view(_TrackedArray)
+                refs.append(weakref.ref(t_arr))
+                yield t_arr
+
+        live_during_encode: list[int] = []
+
+        class _InspectingCausalVAE(_FiniteRFCausalVideoVAE):
+            def encode(self, frames: torch.Tensor) -> torch.Tensor:
+                gc.collect()
+                live_during_encode.append(sum(1 for r in refs if r() is not None))
+                return super().encode(frames)
+
+        vae = _InspectingCausalVAE()
+        with mock.patch.object(chunked_encode, "_iter_picked_rgb_frames", side_effect=_tracked_iter):
+            chunked_encode.encode_video_file(
+                mp4,
+                start_frame=0,
+                frame_count=90,
+                grid_frames=90,
+                width=64,
+                height=48,
+                vae=vae,
+                return_frames=False,
+                max_chunk_frames=56,
+            )
+
+        # 90f = 5 blocks, max_blocks=3 (56f):
+        # Chunk 0 [0, 56): next chunk starts at 34 -> only 22 overlap frames remain in buf during encode (not 56!).
+        # Chunk 1 [34, 90): final chunk -> buf.clear() runs before encode -> at most 1 frame held by suspended generator.
+        self.assertEqual(len(live_during_encode), 2)
+        self.assertLessEqual(live_during_encode[0], 22)
+        self.assertLessEqual(live_during_encode[1], 1)
+
+        # Verify _select_max_chunk_blocks accounts for 2x copy + buf CPU budget.
+        # 107 frames at 64x48 float32 RGB = 107 * 64 * 48 * 3 * 4 = 3,944,448 bytes.
+        # Setting max_chunk_cpu_bytes = 5,000,000 fits 1x (3.94 MB) but NOT 2x (7.89 MB), so it must multi-chunk.
+        vae_cpu = _FiniteRFCausalVideoVAE(memory_per_frame=1000)
+        _, cpu_chunks = chunked_encode.plan_video_encode_chunks(
+            vae_cpu, 107, 64, 48, free_vram_bytes=16 * 1024**3, max_chunk_cpu_bytes=5_000_000
+        )
+        self.assertGreater(len(cpu_chunks), 1)
+
+    def test_encode_video_file_with_prefix_frames_single_and_multi_chunk(self):
+        mp4 = os.path.join(self.root, "prefix_60f.mp4")
+        _write_test_mp4(mp4, 64, 48, frames=60, fps=24)
+
+        gen = torch.Generator().manual_seed(12345)
+        prefix = torch.rand((39, 48, 64, 3), generator=gen, dtype=torch.float32)
+        grid_frames = 107  # 39 prefix + 60 video = 99 -> padded to 107
+
+        # Single-chunk reference with prefix_frames
+        vae_ref = _FiniteRFCausalVideoVAE(rf_tokens=4)
+        z_ref, frames_ref = chunked_encode.encode_video_file(
+            mp4,
+            start_frame=0,
+            frame_count=60,
+            grid_frames=grid_frames,
+            width=64,
+            height=48,
+            vae=vae_ref,
+            prefix_frames=prefix,
+            return_frames=True,
+            max_chunk_frames=200,
+        )
+        self.assertEqual(len(vae_ref.encode_calls), 1)
+        self.assertEqual(tuple(z_ref.shape), (1, 24, timing.tokens_for_frames(grid_frames), 3, 4))
+        self.assertEqual(tuple(frames_ref.shape), (99, 48, 64, 3))
+        self.assertTrue(torch.allclose(frames_ref[:39], prefix, atol=1e-6))
+
+        # Verify direct manual encode matches prefix_frames streaming encode
+        padded_manual = torch.cat([frames_ref, frames_ref[-1:].repeat(grid_frames - 99, 1, 1, 1)], dim=0)
+        z_manual = _FiniteRFCausalVideoVAE(rf_tokens=4).encode(padded_manual)
+        self.assertLess(float((z_ref - z_manual).abs().max()), 1e-5)
+
+        # Multi-chunk causal with prefix_frames and return_frames=False
+        vae_multi = _FiniteRFCausalVideoVAE(rf_tokens=4)
+        z_multi, frames_none = chunked_encode.encode_video_file(
+            mp4,
+            start_frame=0,
+            frame_count=60,
+            grid_frames=grid_frames,
+            width=64,
+            height=48,
+            vae=vae_multi,
+            prefix_frames=prefix,
+            return_frames=False,
+            max_chunk_frames=56,
+        )
+        self.assertIsNone(frames_none)
+        self.assertGreater(len(vae_multi.encode_calls), 1)
+        self.assertLess(float((z_multi - z_ref).abs().max()), 1e-5)
+
+    def test_estimate_encode_vram_floors_2d_memory_used_encode(self):
+        class _TwoDMemoryVAE:
+            """Simulates ComfyUI's default 2D VAE.memory_used_encode multiplying shape[2] * shape[3] (drops width)."""
+
+            vae_dtype = torch.float16
+
+            def __init__(self, *, noncausal=False, generic=False):
+                if not generic:
+                    self.first_stage_model = SimpleNamespace(noncausal=noncausal, tokens_chunk_size=16)
+
+            def memory_used_encode(self, shape, dtype):
+                dtype_size = dtype.itemsize if isinstance(dtype, torch.dtype) else 2
+                # 2D formula: 1767 * shape[2] * shape[3] * dtype_size (ignores shape[4]=width!)
+                return 1767 * int(shape[2]) * int(shape[3]) * dtype_size
+
+            def encode(self, frames):
+                return _frames_to_token_features(frames)
+
+        frames, width, height = 107, 1920, 1080
+        raw_2d = 1767 * frames * height * 2  # ~408 MB (severely underestimates 1080p!)
+        input_bytes = frames * height * width * 3 * 4  # ~2.66 GB
+
+        causal_2d = _TwoDMemoryVAE(noncausal=False, generic=False)
+        est_causal = chunked_encode._estimate_encode_vram_bytes(causal_2d, "causal", frames, width, height)
+        self.assertGreater(est_causal, raw_2d)
+        self.assertGreaterEqual(est_causal, input_bytes)
+
+        generic_2d = _TwoDMemoryVAE(generic=True)
+        est_generic = chunked_encode._estimate_encode_vram_bytes(generic_2d, "generic", frames, width, height)
+        fallback_generic = frames * width * height * chunked_encode._FALLBACK_GPU_BYTES_PER_PX_FRAME_CAUSAL
+        self.assertGreaterEqual(est_generic, fallback_generic)
+
+    def test_flatten_eligibility_and_dry_run_block_above_991_frames(self):
+        from h3_continuity import patches, timeline_node
+
+        # Build a timeline with a freeze hold (> 991 frames -> GPU flatten eligible, must be blocked).
+        tl_over = rules.parse(
+            json.dumps(
+                {
+                    "version": 1,
+                    "boxes": [{"id": "clip1", "frames": 992, "prompt": "Long clip", "cut": True, "exact": True}],
+                }
+            )
+        )
+        tl_over.freeze = [{"frame": 10, "hold": 20}]
+        manifest = {"version": 1, "name": "seq_over", "segments": [], "patches": [], "takes": []}
+        elig = patches.check_flatten_eligibility(tl_over, 0, "", manifest)
+        self.assertEqual(elig.mode, "gpu")
+        self.assertTrue(elig.blocked)
+        self.assertIn("991", elig.reason)
+
+        # Continuing clip where visible <= 991 (960) but out_ctx (39) + visible (960) = 999 > 991 must also block.
+        # Use a legacy layer (which preserves incoming context) to route to GPU flatten.
+        tl_ctx_over = rules.parse(
+            json.dumps(
+                {
+                    "version": 1,
+                    "boxes": [{"id": "clip1", "frames": 960, "prompt": "Long continuing", "cut": False, "exact": True}],
+                }
+            )
+        )
+        tl_ctx_over.layers = {"clip1": [{"id": "layer1"}]}
+        manifest_ctx = {
+            "version": 1,
+            "name": "seq_ctx_over",
+            "segments": [{"index": 1, "stem": "seg_0001", "frames": 999, "context_frames": 39, "timeline": {"box": "clip1"}}],
+            "patches": [],
+            "takes": [],
+        }
+        elig_ctx = patches.check_flatten_eligibility(tl_ctx_over, 0, "", manifest_ctx)
+        self.assertEqual(elig_ctx.mode, "gpu")
+        self.assertTrue(elig_ctx.blocked)
+        self.assertIn("991", elig_ctx.reason)
+        self.assertIn("context", elig_ctx.reason)
+
+        # flatten.request(..., dry_run=True) must return ok=True, blocked=True (HTTP 200), not an HTTP 400 error.
+        with mock.patch("h3_continuity.timeline_api.service.authorize_sequence"), \
+             mock.patch.object(timeline_node, "read_request", return_value=(tl_over, self.root, {}, 39)), \
+             mock.patch.object(timeline_node, "saved_manifest", return_value=manifest):
+            dry_resp = flatten.request({"name": "seq_over", "box": "clip1", "dry_run": True})
+        self.assertTrue(dry_resp["ok"])
+        self.assertTrue(dry_resp["blocked"])
+        self.assertEqual(dry_resp["mode"], "gpu")
+        self.assertIn("991", dry_resp["reason"])
 
 
 if __name__ == "__main__":

@@ -63,7 +63,7 @@ def _apply_flattened_box_state(timeline, index: int, out_played: int) -> None:
 MAX_GPU_FLATTEN_FRAMES = rules.LONG_MAX_FRAMES
 
 
-def build_gpu_flatten_plan(folder: str, timeline, manifest: dict, index: int) -> dict:
+def build_gpu_flatten_plan(folder: str, timeline, manifest: dict, index: int, *, out_ctx: int = 0) -> dict:
     """Return a JSON-serializable GPU Flatten plan for ComfyUI `H3C_Timeline` (`render_flatten`)."""
     if not 0 <= index < len(timeline.boxes):
         raise ValueError(f"H3 Timeline: box index {index} is out of range")
@@ -72,10 +72,16 @@ def build_gpu_flatten_plan(folder: str, timeline, manifest: dict, index: int) ->
     if eligibility.blocked:
         raise ValueError(f"H3 Timeline: {eligibility.reason}")
     visible = max(1, rules.visible_frames(timeline, index))
-    grid_frames = _grid_frames_for(visible)
+    ctx = max(0, int(out_ctx))
+    grid_frames = _grid_frames_for(ctx + visible)
     if grid_frames > MAX_GPU_FLATTEN_FRAMES:
+        span_desc = (
+            f"{visible} visible + {ctx} context frames ({grid_frames} grid frames)"
+            if ctx > 0
+            else f"{visible} visible frames ({grid_frames} grid frames)"
+        )
         raise ValueError(
-            f"H3 Timeline: clip {index + 1} is {visible} visible frames ({grid_frames} grid frames), "
+            f"H3 Timeline: clip {index + 1} is {span_desc}, "
             f"exceeding the GPU Flatten maximum of {MAX_GPU_FLATTEN_FRAMES} frames. "
             "Trim or split the clip before flattening."
         )

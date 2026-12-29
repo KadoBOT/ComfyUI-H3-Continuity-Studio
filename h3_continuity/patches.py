@@ -1001,6 +1001,12 @@ def _spatial_mismatch(
     return False
 
 
+def _gpu_flatten_grid_frames(total_frames: int) -> int:
+    if total_frames <= GRID_BASE:
+        return GRID_BASE
+    return GRID_BASE + GRID_STEP * math.ceil((total_frames - GRID_BASE) / GRID_STEP)
+
+
 def check_flatten_eligibility(
     timeline,
     box_index: int,
@@ -1009,6 +1015,60 @@ def check_flatten_eligibility(
     take_index=None,
 ) -> FlattenEligibility:
     """Decide whether flattening clip `box_index` can run losslessly on CPU (`instant`) or needs GPU VAE (`gpu`)."""
+    res = _check_flatten_eligibility_core(timeline, box_index, folder, manifest, take_index=take_index)
+    if res.mode != "gpu" or res.blocked:
+        return res
+
+    from . import stacks, store, timeline as rules
+
+    visible = max(1, rules.visible_frames(timeline, box_index))
+    trim_in = timeline.trim_in[box_index] if box_index < len(getattr(timeline, "trim_in", [])) else 0
+    freeze = timeline.freeze[box_index] if box_index < len(getattr(timeline, "freeze", [])) else None
+    out_ctx = 0
+    if int(trim_in or 0) == 0 and freeze is None:
+        resolved_base = stacks._resolve_base_entry(folder, timeline, manifest, box_index, take_index=take_index)
+        base_dir, base_entry = resolved_base if resolved_base is not None else (None, None)
+        base_ctx = int(base_entry.get("context_frames") or 0) if isinstance(base_entry, dict) else 0
+        if (
+            base_ctx >= GRID_BASE
+            and (base_ctx - GRID_BASE) % GRID_STEP == 0
+            and stacks._patch_origin_frame(base_entry) == 0
+            and (
+                not folder
+                or (
+                    bool(base_dir)
+                    and store.has_segment_latents(base_dir, base_entry)
+                    and store.has_overlap_video(base_dir, base_entry)
+                )
+            )
+        ):
+            out_ctx = base_ctx
+
+    max_gpu_frames = rules.LONG_MAX_FRAMES
+    grid_frames = _gpu_flatten_grid_frames(out_ctx + visible)
+    if grid_frames > max_gpu_frames:
+        span_desc = (
+            f"{visible} visible + {out_ctx} context frames ({grid_frames} grid frames)"
+            if out_ctx > 0
+            else f"{visible} visible frames ({grid_frames} grid frames)"
+        )
+        return FlattenEligibility(
+            "gpu",
+            f"Clip {box_index + 1} is {span_desc}, exceeding the GPU Flatten maximum of "
+            f"{max_gpu_frames} frames. Trim or split the clip before flattening.",
+            res.needs_audio_vae,
+            blocked=True,
+        )
+    return res
+
+
+def _check_flatten_eligibility_core(
+    timeline,
+    box_index: int,
+    folder: str,
+    manifest: dict,
+    take_index=None,
+) -> FlattenEligibility:
     from . import stacks, store, timeline as rules
 
     source_take = timeline.source_take[box_index] if box_index < len(getattr(timeline, "source_take", [])) else None
