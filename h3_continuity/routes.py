@@ -159,6 +159,7 @@ IMPORT_VIDEO_ROUTE = "/h3c/timeline/import-video"
 VIDEO_BUILD_ROUTE = "/h3c/timeline/video/build"
 EXPORT_STEMS_ROUTE = "/h3c/timeline/export/stems"
 EXPORT_INTERCHANGE_ROUTE = "/h3c/timeline/export/interchange"
+EXPORT_SUBTITLES_ROUTE = "/h3c/timeline/export/subtitles"
 REGENERATION_ROUTE = "/h3c/timeline/regeneration"
 BATCH_PLAN_ROUTE = "/h3c/timeline/batch-plan"
 BATCHES_ROUTE = "/h3c/timeline/batches"
@@ -498,6 +499,16 @@ async def timeline_export_interchange(request):
     except ValueError:
         return web.json_response({"ok": False, "error": "H3 Timeline: the interchange export request is not JSON"}, status=400)
     result = await _run_cancellable(_SEQUENCE_EXECUTOR, timeline_node.request_export_interchange, body)
+    return web.json_response(result, status=200 if result.get("ok") else 400)
+
+
+async def timeline_export_subtitles(request):
+    from . import timeline_node
+    try:
+        body = await request.json()
+    except ValueError:
+        return web.json_response({"ok": False, "error": "H3 Timeline: the subtitle export request is not JSON"}, status=400)
+    result = await _run_cancellable(_SEQUENCE_EXECUTOR, timeline_node.request_export_subtitles, body)
     return web.json_response(result, status=200 if result.get("ok") else 400)
 
 
@@ -1900,8 +1911,10 @@ async def library_projects_list(request):
     try:
         query = request.query
         include_projects = str(query.get("include_projects", "1")).strip().lower() not in ("0", "false", "no")
+        compute_total = str(query.get("compute_total", "0")).strip().lower() in ("1", "true", "yes")
+        executor = _SEQUENCE_EXECUTOR if (include_projects or compute_total) else _FAST_EXECUTOR
         result = await _run(
-            _FAST_EXECUTOR,
+            executor,
             library_service.list_projects,
             q=query.get("q", ""),
             view=query.get("view", "active"),
@@ -1909,6 +1922,7 @@ async def library_projects_list(request):
             sort=query.get("sort", "updated"),
             direction=query.get("dir", "desc"),
             include_projects=include_projects,
+            compute_total=compute_total,
         )
         return web.json_response(result)
     except (ValueError, OSError, KeyError, TypeError, APIError) as error:
@@ -2027,6 +2041,7 @@ def register():
     routes.post(VIDEO_BUILD_ROUTE)(timeline_video_build)
     routes.post(EXPORT_STEMS_ROUTE)(timeline_export_stems)
     routes.post(EXPORT_INTERCHANGE_ROUTE)(timeline_export_interchange)
+    routes.post(EXPORT_SUBTITLES_ROUTE)(timeline_export_subtitles)
     routes.post(REGENERATION_ROUTE)(timeline_regeneration)
     routes.post(BATCH_PLAN_ROUTE)(timeline_batch_plan)
     routes.get(BATCHES_ROUTE)(timeline_batches_list)

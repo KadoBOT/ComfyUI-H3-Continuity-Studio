@@ -350,6 +350,7 @@ test('BridgePanel, TakesPanel, ExpandedTimeline, and syncTakesEmpty show the rea
     assert.equal(expBridge.reason, errMsg);
 
     // Takes empty state shows the real error rather than "No takes yet"
+    ed.setTab('takes');
     assert.match(ed.takesEmptyTitle.textContent, /status error/i);
     assert.equal(ed.takesEmptyBody.textContent, errMsg);
 

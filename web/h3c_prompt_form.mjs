@@ -5,7 +5,7 @@ import {MentionLayer} from './h3c_mentions.mjs?v=cc8a9617de97';
 import {shotTiming,editPromptShot} from './h3c_prompt_shots.mjs?v=ad277aefac92';
 import {decorateIcon,icon,iconButton} from './h3c_icons.mjs?v=e91c97b6efd3';
 import {FieldAssistController,LEAVE_ASSIST_MESSAGE} from './h3c_field_assist.mjs?v=5ce6b68c21f0';
-import {CAMERA_CUE_KEYS,CameraPickerModal,recommendCameraSubjects,summarizeShotCamera} from './h3c_camera_picker.mjs?v=b7b29357d711';
+import {CAMERA_CUE_KEYS,CameraPickerModal,recommendCameraSubjects,summarizeShotCamera} from './h3c_camera_picker.mjs?v=8715ed0d5c0c';
 import {compilePromptSpec,createEmptyPromptSpec,lintPromptSpec,normalizePromptSpec} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import {setAccessibleLabel,setText,syncChildren} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {bindTablist} from './h3c_a11y.mjs?v=86429c164546';
@@ -165,7 +165,7 @@ export class PromptFormPanel {
     const allowedContext=[this.editor.state?.prompt??'',this.editor.state?.bible?.style??''].filter(Boolean).join('\n');
     return lintPromptSpec(spec,{allowedContext,sharedPrompt:this.editor.state?.prompt??''});
   }
-  _syncWarningsBar() {
+  _syncWarningsBar(preNormalizedSpec=null) {
     if(!this._warningsEl)return;
     const video=this.editor.video?.();
     if(!this._isStructured(video)){
@@ -174,7 +174,8 @@ export class PromptFormPanel {
       this._warningsSig='';
       return;
     }
-    const warnings=this._specWarnings(normalizePromptSpec(video.prompt_spec));
+    const spec=preNormalizedSpec??normalizePromptSpec(video.prompt_spec);
+    const warnings=this._specWarnings(spec);
     const sig=warnings.length?warnings.map(w=>`${w.code}|${w.shot??''}|${w.message}`).join('\n'):'';
     if(sig===this._warningsSig){
       this._warningsEl.hidden=!warnings.length;
@@ -2718,7 +2719,7 @@ export class PromptFormPanel {
     if(showNotice)setText(noticeText,this._conversionNotice.text);
     advPeekEl.hidden=!isAdvancedPeek;
 
-    this._syncWarningsBar();
+    this._syncWarningsBar(specMode&&this._isStructured(video)?spec:null);
     this.syncTriggerWords();
     setText(this.note,this.message);
     const hasDrafts=this.hasDrafts();
