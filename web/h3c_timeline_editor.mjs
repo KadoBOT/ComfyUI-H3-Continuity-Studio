@@ -569,9 +569,11 @@ const CSS = `
 .h3ct-lora-body { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 .h3ct-lora-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 6px 8px;
   border: 1px solid #343a46; border-radius: 6px; background: #14171d; min-width: 0; }
+.h3ct-lora-row.is-missing { border-color: #8a6d3b; }
 .h3ct-lora-select { flex: 1 1 160px; min-width: 120px; max-width: 100%; height: 28px; padding: 2px 6px;
   font: inherit; color: #e3e7ee; background: var(--comfy-input-bg, #101218);
   border: 1px solid var(--border-color, #3a414d); border-radius: 4px; }
+.h3ct-lora-select.is-missing { border-color: #c78d3c; color: #f6ddb0; }
 .h3ct-lora-field { display: inline-flex; align-items: center; gap: 5px; flex: 0 0 auto; font-size: 11px; color: #aab1bd; }
 .h3ct-lora-field-label { font-size: 11px; font-weight: 500; color: #aab1bd; white-space: nowrap; }
 .h3ct-lora-strength { width: 66px; height: 28px; padding: 2px 6px; font: inherit; font-variant-numeric: tabular-nums;
@@ -1849,6 +1851,7 @@ export class TimelineEditor {
     this.loraRouterNotice = '';
     this._loraRowPool = [];
     this._loraErrorEl = el('p', 'h3ct-hint problem');
+    this._loraMissingEl = el('p', 'h3ct-hint problem h3ct-lora-missing-warning');
     this._loraNoticeEl = el('p', 'h3ct-hint');
     this._loraAddWrap = el('div', 'h3ct-lora-actions');
     this._loraAddBtn = button('+ Add LoRA', 'Add a LoRA override to this clip', () => this.addClipLoraOverride());
@@ -7571,6 +7574,10 @@ export class TimelineEditor {
     }
 
     const choices = this.loraChoices ?? [];
+    const choicesLoaded = Array.isArray(this.loraChoices) && !this.loraLoading;
+    const normalizeLoraName = (name) => String(name ?? '').replaceAll('\\', '/');
+    const normalizedChoices = new Set(choices.map(normalizeLoraName));
+    const missingNames = [];
     const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
     for (let i = 0; i < overrides.length; i++) {
       const entry = overrides[i];
@@ -7586,8 +7593,17 @@ export class TimelineEditor {
       item.select.disabled = locked;
       item.select.setAttribute('aria-label', `LoRA ${i + 1}`);
       const names = [...choices];
-      if (entry.name && !names.includes(entry.name)) names.unshift(entry.name);
-      const optSig = `${this.loraLoading ? 'L' : 'R'}:${names.join('\0')}`;
+      const normalizedEntryName = entry.name ? normalizeLoraName(entry.name) : '';
+      const isMissing = Boolean(choicesLoaded && entry.name && !normalizedChoices.has(normalizedEntryName));
+      if (entry.name && !names.includes(entry.name)) {
+        const equivIdx = names.findIndex((c) => normalizeLoraName(c) === normalizedEntryName);
+        if (equivIdx >= 0) names[equivIdx] = entry.name;
+        else names.unshift(entry.name);
+      }
+      if (isMissing && !missingNames.includes(entry.name)) missingNames.push(entry.name);
+      item.row.classList.toggle('is-missing', isMissing);
+      item.select.classList.toggle('is-missing', isMissing);
+      const optSig = `${this.loraLoading ? 'L' : (choicesLoaded ? 'R' : 'U')}:${isMissing ? entry.name : ''}:${names.join('\0')}`;
       if (item.optSig !== optSig) {
         item.optSig = optSig;
         const opts = [];
@@ -7597,7 +7613,8 @@ export class TimelineEditor {
           opts.push(opt);
         } else {
           for (const name of names) {
-            const opt = el('option', null, name);
+            const label = isMissing && name === entry.name ? `${name} (missing)` : name;
+            const opt = el('option', null, label);
             opt.value = name;
             opts.push(opt);
           }
@@ -7623,6 +7640,14 @@ export class TimelineEditor {
       bodyChildren.push(item.row);
     }
 
+    if (missingNames.length) {
+      setText(
+        this._loraMissingEl,
+        `Missing LoRA file${missingNames.length === 1 ? '' : 's'} in models/loras: ${missingNames.join(', ')}. Saved name${missingNames.length === 1 ? ' is' : 's are'} preserved until you choose another LoRA or remove it.`,
+      );
+      bodyChildren.push(this._loraMissingEl);
+    }
+
     this._loraAddBtn.disabled = locked || this.loraLoading;
     bodyChildren.push(this._loraAddWrap);
 
@@ -7632,7 +7657,7 @@ export class TimelineEditor {
       setText(this._loraWarningTitle, 'H3 Clip LoRA Router not connected');
       setText(
         this._loraWarningDetail,
-        'Per-clip LoRAs will not apply during render and will be omitted from saved take metadata until a router is wired.',
+        'Model-weight per-clip LoRAs require H3 Clip LoRA Router to apply during render and record in take metadata. CLIP-strength LoRAs still apply and record in take metadata when H3C_Timeline has a connected clip input.',
       );
       const canWire = typeof this.host?.wireClipLoraRouter === 'function';
       this._loraWarningActions.hidden = !canWire;

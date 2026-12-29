@@ -156,8 +156,14 @@ function createHarness(overrides = {}) {
     canOpen: overrides.canOpen ?? (() => true),
     openDisabledReason: overrides.openDisabledReason ?? (() => 'Open from a workflow with an H3C_Story node'),
     supportsDeleteMediaOption: overrides.supportsDeleteMediaOption ?? (() => false),
-    openProject: async (project) => { opened.push(project); },
-    createProject: async (opts) => { createProjectCalls.push(opts); },
+    openProject: async (project) => {
+      opened.push(project);
+      if (overrides.openProject) return overrides.openProject(project);
+    },
+    createProject: async (opts) => {
+      createProjectCalls.push(opts);
+      if (overrides.createProject) return overrides.createProject(opts);
+    },
     onCurrentRemoved: async (ids, action) => { removed.push({ids, action}); },
     onMutated: () => { mutated += 1; },
     searchDebounceMs: 0,
@@ -1864,3 +1870,799 @@ test('Library Manager hides storage total on cold null total_disk_bytes, hydrate
 
   h.manager.destroy();
 });
+
+test('+ New project keeps dialog open on error, disables concurrent actions while pending, and retries cleanly', async () => {
+  let attempt = 0;
+  let resolveFirst = null;
+  let rejectFirst = null;
+  const h = createHarness({
+    createProject: async () => {
+      attempt += 1;
+      if (attempt === 1) {
+        return new Promise((resolve, reject) => {
+          resolveFirst = resolve;
+          rejectFirst = reject;
+        });
+      }
+      return {ok: true};
+    },
+  });
+
+  await h.manager.open();
+  folderSummaryByName(h.manager.dialog, 'Album').click();
+  await flush();
+
+  // Rapid double-click on + New project sends only ONE request and keeps dialog open while pending
+  h.manager.newProjectButton.click();
+  h.manager.newProjectButton.click();
+  assert.equal(h.created, 1, 'rapid double-click on + New project must send only one request');
+  assert.equal(h.manager.isOpen, true, 'dialog stays open while createProject is pending');
+  assert.equal(h.manager.newProjectButton.disabled, true);
+  assert.equal(h.manager.newProjectButton.getAttribute('aria-busy'), 'true');
+  assert.equal(h.manager.newProjectButton.textContent, 'Creating…');
+  assert.equal(h.manager.addFolderButton.disabled, true, 'sibling folder mutation control disabled while lock is busy');
+
+  // Reject first attempt -> dialog remains open with error banner and Retry button
+  rejectFirst(new Error('Disk full'));
+  await flush();
+  assert.equal(h.manager.isOpen, true, 'dialog remains open after createProject rejection');
+  assert.equal(h.manager.newProjectButton.disabled, false);
+  assert.equal(h.manager.newProjectButton.textContent, '+ New project');
+  assert.equal(h.manager.statusBanner.hidden, false);
+  assert.match(h.manager.statusBanner.textContent, /Disk full/);
+  const retryBtn = buttonNamed(h.manager.statusBanner, 'Retry');
+  assert.ok(retryBtn, 'statusBanner renders Retry button on createProject failure');
+
+  // Clicking Retry re-invokes createProject with the same folder and closes dialog on success
+  retryBtn.click();
+  await flush();
+  assert.equal(h.created, 2);
+  assert.deepEqual(h.createProjectCalls, [{folder: 'Album'}, {folder: 'Album'}]);
+  assert.equal(h.manager.isOpen, false, 'dialog closes once createProject succeeds');
+  assert.equal(resolveFirst !== null, true);
+  h.manager.destroy();
+});
+
+test('shared modal mutation lock prevents duplicate requests across project, folder, and bulk mutations and keeps controls disabled across re-renders', async () => {
+  const pending = [];
+  const defer = () => new Promise((resolve) => { pending.push(resolve); });
+  const flushNext = async () => {
+    const fn = pending.shift();
+    if (fn) fn();
+    await flush();
+  };
+
+  let deferPaths = new Set();
+  const h = createHarness({
+    openProject: async () => {
+      if (deferPaths.has('openProject')) await defer();
+    },
+    request: async (path, body) => {
+      if (deferPaths.has(path)) {
+        await defer();
+      }
+      return undefined;
+    },
+  });
+
+  await h.manager.open();
+  folderSummaryByName(h.manager.dialog, 'General').click();
+  await flush();
+
+  const row2 = () => findAll(h.manager.dialog, (n) => n.dataset.id === 'p2')[0];
+
+  // 1. Pin toggle: rapid double-click sends only one /meta request AND re-rendered row stays disabled while busy
+  deferPaths = new Set(['/h3c/library/projects/p2/meta']);
+  row2().querySelector('.h3cl-pin').click();
+  row2().querySelector('.h3cl-pin').click();
+  assert.equal(h.calls.filter((c) => c.path === '/h3c/library/projects/p2/meta').length, 1);
+  assert.equal(row2().querySelector('.h3cl-pin').disabled, true, 're-rendered pin button stays disabled while lock is busy');
+  assert.equal(buttonNamed(row2(), 'Rename').disabled, true, 're-rendered row buttons stay disabled while lock is busy');
+  assert.equal(h.manager.newProjectButton.disabled, true);
+  await flushNext();
+  assert.equal(row2().querySelector('.h3cl-pin').disabled, false);
+
+  // 2. Rename: double-click Save sends only one request
+  buttonNamed(row2(), 'Rename').click();
+  const renameInput = row2().querySelector('.h3cl-rename-input');
+  renameInput.value = 'Renamed Once';
+  const saveBtn = buttonNamed(row2(), 'Save');
+  saveBtn.click();
+  saveBtn.click();
+  assert.equal(h.calls.filter((c) => c.path === '/h3c/library/projects/p2/meta').length, 2);
+  assert.equal(saveBtn.textContent, 'Saving…');
+  await flushNext();
+
+  // 3. Move: concurrent moveProject calls send only one request
+  h.manager.moveProject('p2', 'Shorts');
+  h.manager.moveProject('p2', 'Album');
+  assert.equal(h.calls.filter((c) => c.path === '/h3c/library/projects/p2/meta').length, 3);
+  await flushNext();
+
+  // 4. Duplicate, Archive, Trash: rapid double-clicks send only one request each
+  deferPaths = new Set([
+    '/h3c/library/projects/p2/duplicate',
+    '/h3c/library/projects/p2/meta',
+    '/h3c/library/projects/p2/trash',
+    '/h3c/library/projects/p2/restore',
+    '/h3c/library/bulk',
+    '/h3c/library/folders',
+  ]);
+
+  row2().querySelector('.h3cl-more-btn').click();
+  const dupBtn = buttonNamed(row2(), 'Duplicate');
+  dupBtn.click();
+  dupBtn.click();
+  assert.equal(h.calls.filter((c) => c.path === '/h3c/library/projects/p2/duplicate').length, 1);
+  await flushNext();
+
+  row2().querySelector('.h3cl-more-btn').click();
+  const archiveBtn = buttonNamed(row2(), 'Archive');
+  archiveBtn.click();
+  archiveBtn.click();
+  assert.equal(h.calls.filter((c) => c.path === '/h3c/library/projects/p2/meta').length, 4);
+  await flushNext();
+
+  row2().querySelector('.h3cl-more-btn').click();
+  const trashBtn = buttonNamed(row2(), 'Move to Trash');
+  trashBtn.click();
+  trashBtn.click();
+  assert.equal(h.calls.filter((c) => c.path === '/h3c/library/projects/p2/trash').length, 1);
+  await flushNext();
+
+  // 5. Bulk action: rapid double-click sends only one /bulk request and disables sibling bulk buttons
+  const cb2 = row2().querySelector('.h3cl-check');
+  cb2.checked = true;
+  cb2.fire('change');
+  const bulkArchiveBtn = buttonNamed(h.manager.bulkBar, 'Archive');
+  const bulkTrashBtn = buttonNamed(h.manager.bulkBar, 'Move to Trash');
+  bulkArchiveBtn.click();
+  bulkArchiveBtn.click();
+  bulkTrashBtn.click();
+  assert.equal(h.calls.filter((c) => c.path === '/h3c/library/bulk').length, 1);
+  assert.equal(bulkArchiveBtn.textContent, 'Archiving…');
+  assert.equal(bulkTrashBtn.disabled, true);
+  await flushNext();
+
+  // 6. Folder create submit: rapid double-click sends only one /folders request
+  h.manager.addFolderButton.click();
+  const folderInput = h.manager.folderBar.querySelector('.h3cl-folder-input');
+  folderInput.value = 'Trailers';
+  const createFolderBtn = buttonNamed(h.manager.folderBar, 'Create');
+  createFolderBtn.click();
+  createFolderBtn.click();
+  assert.equal(h.calls.filter((c) => c.path === '/h3c/library/folders').length, 1);
+  assert.equal(createFolderBtn.textContent, 'Creating…');
+  await flushNext();
+
+  // 7. Folder delete confirmation: rapid double-click sends only one /folders delete request
+  buttonNamed(folderHeaderByName(h.manager.dialog, 'Album'), 'Delete').click();
+  const deleteFolderBtn = buttonNamed(h.manager.confirmBar, 'Delete folder');
+  deleteFolderBtn.click();
+  deleteFolderBtn.click();
+  assert.equal(h.calls.filter((c) => c.path === '/h3c/library/folders' && c.body?.action === 'delete').length, 1);
+  assert.equal(deleteFolderBtn.textContent, 'Deleting…');
+  assert.equal(h.manager.confirmBar.hidden, false);
+  await flushNext();
+  assert.equal(h.manager.confirmBar.hidden, true);
+
+  // 8. Open row: rapid double-click invokes openProject once
+  deferPaths = new Set(['openProject']);
+  const mainBtn = row2().querySelector('.h3cl-main');
+  mainBtn.click();
+  mainBtn.click();
+  assert.equal(h.opened.length, 1);
+  assert.equal(mainBtn.disabled, true);
+  assert.equal(mainBtn.getAttribute('aria-busy'), 'true');
+  await flushNext();
+  assert.equal(h.manager.isOpen, false);
+
+  // 9. Restore in Trash view: rapid double-click sends only one /restore request
+  h.setProjects([{...sampleProjects()[1], trashed_at: ts(60)}]);
+  h.setFolders([{name: 'General', count: 1, total: 1}]);
+  await h.manager.open();
+  findAll(h.manager.dialog, (n) => n.dataset.view === 'trash')[0].click();
+  await flush();
+  folderSummaryByName(h.manager.dialog, 'General').click();
+  await flush();
+  deferPaths = new Set(['/h3c/library/projects/p2/restore']);
+  const restoreBtn = buttonNamed(row2(), 'Restore');
+  restoreBtn.click();
+  restoreBtn.click();
+  assert.equal(h.calls.filter((c) => c.path === '/h3c/library/projects/p2/restore').length, 1);
+  assert.equal(restoreBtn.textContent, 'Restoring…');
+  await flushNext();
+
+  h.manager.destroy();
+});
+
+test('confirming Delete permanently keeps confirmBar visible in busy state until deleteSingle or runBulk settles and blocks Escape while locked', async () => {
+  let resolveDelete = null;
+  const h = createHarness({
+    projects: [
+      {...sampleProjects()[1], trashed_at: ts(60)},
+      {...sampleProjects()[2], trashed_at: ts(90)},
+    ],
+    folders: [{name: 'General', count: 2, total: 2}],
+    request: async (path) => {
+      if (path.endsWith('/delete') || path === '/h3c/library/bulk') {
+        await new Promise((resolve) => { resolveDelete = resolve; });
+      }
+      return undefined;
+    },
+  });
+
+  await h.manager.open();
+  findAll(h.manager.dialog, (n) => n.dataset.view === 'trash')[0].click();
+  await flush();
+  folderSummaryByName(h.manager.dialog, 'General').click();
+  await flush();
+
+  // Single permanent delete
+  const row2 = findAll(h.manager.dialog, (n) => n.dataset.id === 'p2')[0];
+  buttonNamed(row2, 'Delete permanently').click();
+  const confirmBtn = buttonNamed(h.manager.confirmBar, 'Delete permanently');
+  const cancelBtn = buttonNamed(h.manager.confirmBar, 'Cancel');
+  confirmBtn.click();
+  confirmBtn.click();
+
+  assert.equal(h.calls.filter((c) => c.path === '/h3c/library/projects/p2/delete').length, 1);
+  assert.equal(h.manager.confirmBar.hidden, false, 'confirmBar stays visible while deleteSingle is pending');
+  assert.ok(h.manager.confirmState, 'confirmState remains set while deleteSingle is pending');
+  assert.equal(confirmBtn.textContent, 'Deleting…');
+  assert.equal(confirmBtn.disabled, true);
+  assert.equal(cancelBtn.disabled, true);
+
+  // Escape must not dismiss confirmBar or close dialog while destructive confirmation is locked
+  h.manager.dialog.dispatchEvent(keyEvent('Escape', {target: h.manager.dialog}));
+  assert.equal(h.manager.isOpen, true);
+  assert.equal(h.manager.confirmBar.hidden, false);
+
+  resolveDelete();
+  await flush();
+  assert.equal(h.manager.confirmState, null, 'confirmState cleared after deleteSingle settles');
+  assert.equal(h.manager.confirmBar.hidden, true);
+
+  // Bulk permanent delete
+  for (const cb of findAll(h.manager.dialog, (n) => n.classList.contains('h3cl-check'))) {
+    cb.checked = true;
+    cb.fire('change');
+  }
+  buttonNamed(h.manager.bulkBar, 'Delete permanently').click();
+  const bulkConfirmBtn = buttonNamed(h.manager.confirmBar, 'Delete permanently');
+  bulkConfirmBtn.click();
+  bulkConfirmBtn.click();
+  assert.equal(h.calls.filter((c) => c.path === '/h3c/library/bulk').length, 1);
+  assert.equal(h.manager.confirmBar.hidden, false, 'confirmBar stays visible while bulk delete is pending');
+  assert.equal(bulkConfirmBtn.textContent, 'Deleting…');
+
+  resolveDelete();
+  await flush();
+  assert.equal(h.manager.confirmState, null);
+  assert.equal(h.manager.confirmBar.hidden, true);
+
+  // Escape works normally when no destructive confirmation is locked
+  h.manager.dialog.dispatchEvent(keyEvent('Escape', {target: h.manager.dialog}));
+  assert.equal(h.manager.isOpen, false);
+  h.manager.destroy();
+});
+
+test('open() and setView() render aria-busy loading indicator without flashing empty-state copy, and refresh() errors expose Retry in banner and empty list', async () => {
+  let pendingFetch = null;
+  let shouldFail = false;
+  const h = createHarness({
+    request: async (path) => {
+      if (path.startsWith('/h3c/library/projects?')) {
+        await new Promise((resolve, reject) => {
+          pendingFetch = {resolve, reject};
+        });
+        if (shouldFail) throw new Error('Backend unavailable');
+      }
+      return undefined;
+    },
+  });
+
+  // Initial open(): listEl is aria-busy="true" with loading text, NOT empty-state copy
+  const openPromise = h.manager.open();
+  assert.equal(h.manager.listEl.getAttribute('aria-busy'), 'true');
+  assert.match(h.manager.listEl.textContent, /Loading projects…/);
+  assert.doesNotMatch(h.manager.listEl.textContent, /No projects yet/);
+
+  pendingFetch.resolve();
+  await openPromise;
+  assert.equal(h.manager.listEl.getAttribute('aria-busy'), null);
+  assert.equal(findAll(h.manager.dialog, (n) => n.classList.contains('h3cl-folder-group')).length, 3);
+
+  // Switch to Archived view while request is pending: shows loading indicator and aria-busy="true", never flashes "No archived projects."
+  const archivedTab = findAll(h.manager.dialog, (n) => n.dataset.view === 'archived')[0];
+  archivedTab.click();
+  assert.equal(h.manager.listEl.getAttribute('aria-busy'), 'true');
+  assert.match(h.manager.listEl.textContent, /Loading projects…/);
+  assert.doesNotMatch(h.manager.listEl.textContent, /No archived projects/);
+
+  // Simulate fetch failure -> both statusBanner and empty listEl render Retry buttons
+  shouldFail = true;
+  pendingFetch.resolve();
+  await flush();
+  assert.equal(h.manager.listEl.getAttribute('aria-busy'), null);
+  assert.equal(h.manager.statusBanner.hidden, false);
+  assert.match(h.manager.statusBanner.textContent, /Backend unavailable/);
+  const bannerRetry = buttonNamed(h.manager.statusBanner, 'Retry');
+  const listRetry = buttonNamed(h.manager.listEl, 'Retry');
+  assert.ok(bannerRetry, 'statusBanner renders Retry button on refresh failure');
+  assert.ok(listRetry, 'empty listEl renders inline Retry button on refresh failure');
+
+  // Clicking inline Retry re-invokes refresh(), shows loading, and clears error banner on success
+  shouldFail = false;
+  listRetry.click();
+  assert.equal(h.manager.listEl.getAttribute('aria-busy'), 'true');
+  pendingFetch.resolve();
+  await flush();
+  assert.equal(h.manager.statusBanner.hidden, true, 'error banner clears after retry succeeds');
+  assert.equal(h.manager.listEl.getAttribute('aria-busy'), null);
+
+  // Flat view (Duplicates) also shows loading and inline Retry on failure
+  const dupTab = findAll(h.manager.dialog, (n) => n.dataset.view === 'duplicates')[0];
+  shouldFail = true;
+  dupTab.click();
+  assert.equal(h.manager.listEl.getAttribute('aria-busy'), 'true');
+  assert.match(h.manager.listEl.textContent, /Loading projects…/);
+  assert.doesNotMatch(h.manager.listEl.textContent, /No duplicate projects/);
+  pendingFetch.resolve();
+  await flush();
+  assert.ok(buttonNamed(h.manager.listEl, 'Retry'), 'flat view renders inline Retry on failure');
+  const bannerRetry2 = buttonNamed(h.manager.statusBanner, 'Retry');
+  shouldFail = false;
+  bannerRetry2.click();
+  pendingFetch.resolve();
+  await flush();
+  assert.equal(h.manager.statusBanner.hidden, true);
+  assert.ok(findAll(h.manager.dialog, (n) => n.classList.contains('h3cl-row')).length > 0);
+
+  // destroy() unsubscribes mutationLock listener
+  let syncCalls = 0;
+  const origSync = h.manager._syncMutationControls.bind(h.manager);
+  h.manager._syncMutationControls = () => { syncCalls += 1; origSync(); };
+  h.manager.destroy();
+  await h.manager.mutationLock.run(async () => {});
+  assert.equal(syncCalls, 0, 'destroy() unsubscribes mutationLock listener');
+});
+
+async function withRealBrowserFocusSemantics(fn) {
+  const prevFocus = FakeElementProto.focus;
+  const prevDisabledDesc = Object.getOwnPropertyDescriptor(FakeElementProto, 'disabled');
+  const prevConnectedDesc = Object.getOwnPropertyDescriptor(FakeElementProto, 'isConnected');
+  const disabledMap = new WeakMap();
+  FakeElementProto.focus = function () {
+    if (this.disabled || this.hidden || this.isConnected === false) return;
+    document.activeElement = this;
+  };
+  Object.defineProperty(FakeElementProto, 'isConnected', {
+    configurable: true,
+    enumerable: true,
+    get() {
+      for (let node = this; node; node = node.parentNode) {
+        if (node === document.body) return true;
+      }
+      return false;
+    },
+  });
+  Object.defineProperty(FakeElementProto, 'disabled', {
+    configurable: true,
+    enumerable: true,
+    get() {
+      return Boolean(disabledMap.get(this));
+    },
+    set(value) {
+      const next = Boolean(value);
+      disabledMap.set(this, next);
+      if (next && document.activeElement && (document.activeElement === this || this.contains?.(document.activeElement))) {
+        document.activeElement = document.body;
+      }
+    },
+  });
+  try {
+    return await fn();
+  } finally {
+    FakeElementProto.focus = prevFocus;
+    if (prevDisabledDesc) {
+      Object.defineProperty(FakeElementProto, 'disabled', prevDisabledDesc);
+    } else {
+      delete FakeElementProto.disabled;
+    }
+    if (prevConnectedDesc) {
+      Object.defineProperty(FakeElementProto, 'isConnected', prevConnectedDesc);
+    } else {
+      delete FakeElementProto.isConnected;
+    }
+  }
+}
+
+test('overflow menu actions preserve real-browser focus restoration, guard busy re-entry, and restore focus to moreBtn or searchInput', async () => {
+  await withRealBrowserFocusSemantics(async () => {
+    let deferAction = null;
+    let shouldFail = false;
+    const h = createHarness({
+      request: async (path) => {
+        if (path.endsWith('/duplicate') || path.endsWith('/trash') || path.endsWith('/meta')) {
+          await new Promise((resolve) => { deferAction = resolve; });
+          if (shouldFail) throw new Error('Mutation failed');
+        }
+        return undefined;
+      },
+    });
+
+    await h.manager.open();
+    folderSummaryByName(h.manager.dialog, 'General').click();
+    await flush();
+
+    const row2 = () => findAll(h.manager.dialog, (n) => n.dataset.id === 'p2')[0];
+
+    // 1. Duplicate from keyboard-focused overflow menu item: closes menu before lock disables moreBtn,
+    // keeps moreBtn icon intact (no busyLabel), and restores focus to new moreBtn after refresh.
+    row2().querySelector('.h3cl-more-btn').click();
+    const moreBtnBefore = row2().querySelector('.h3cl-more-btn');
+    const dupBtn = buttonNamed(row2(), 'Duplicate');
+    dupBtn.focus();
+    assert.equal(document.activeElement, dupBtn);
+
+    dupBtn.click();
+    assert.equal(h.manager.menuOpenId, null, 'menu closes before async mutation runs');
+    assert.equal(moreBtnBefore.getAttribute('aria-busy'), 'true', 'moreBtn reflects aria-busy while action runs');
+    assert.equal(moreBtnBefore.disabled, true);
+    assert.equal(moreBtnBefore.textContent, '', 'icon-only moreBtn must not be clobbered with busyLabel');
+    assert.equal(document.activeElement, document.body, 'disabling moreBtn blurs focus to document.body in real browsers');
+
+    deferAction();
+    await flush();
+    const moreBtnAfter = row2().querySelector('.h3cl-more-btn');
+    assert.equal(moreBtnAfter.disabled, false);
+    assert.equal(document.activeElement, moreBtnAfter, 'focus restores to re-rendered moreBtn on success');
+
+    // 2. Archive failure keeps row mounted and restores focus to the still-connected moreBtn once unlocked.
+    shouldFail = true;
+    moreBtnAfter.click();
+    const moreBtnForArchive = row2().querySelector('.h3cl-more-btn');
+    const archiveBtn = buttonNamed(row2(), 'Archive');
+    archiveBtn.focus();
+    archiveBtn.click();
+    deferAction();
+    await flush();
+    assert.equal(document.activeElement, moreBtnForArchive, 'focus restores to connected moreBtn after error');
+    shouldFail = false;
+
+    // 3. Move to Trash removes row from active list -> focus falls back to searchInput instead of document.body.
+    moreBtnForArchive.click();
+    const trashBtn = buttonNamed(row2(), 'Move to Trash');
+    trashBtn.focus();
+    h.setProjects(sampleProjects().filter((p) => p.id !== 'p2'));
+    trashBtn.click();
+    deferAction();
+    await flush();
+    assert.equal(row2(), undefined, 'trashed row is removed from active list');
+    assert.equal(document.activeElement, h.manager.searchInput, 'focus falls back to searchInput when row is removed');
+
+    h.manager.destroy();
+  });
+});
+
+test('confirmBar restores focus only after mutationLock releases (real-browser disabled semantics) and blocks backdrop click while locked', async () => {
+  await withRealBrowserFocusSemantics(async () => {
+    let resolveReq = null;
+    let failDelete = false;
+    const h = createHarness({
+      projects: [{...sampleProjects()[1], trashed_at: ts(60)}],
+      folders: [
+        {name: 'General', count: 1, total: 1},
+        {name: 'Album', count: 0, total: 0},
+      ],
+      request: async (path) => {
+        if (path === '/h3c/library/folders' || path.endsWith('/delete')) {
+          await new Promise((resolve) => { resolveReq = resolve; });
+          if (failDelete) throw new Error('Delete failed');
+        }
+        return undefined;
+      },
+    });
+
+    await h.manager.open();
+    // 1. Delete folder: confirmBar stays open during post + refresh, blocks backdrop click, and restores focus after lock release
+    const deleteAlbumBtn = buttonNamed(folderHeaderByName(h.manager.dialog, 'Album'), 'Delete');
+    deleteAlbumBtn.focus();
+    deleteAlbumBtn.click();
+    const confirmFolderBtn = buttonNamed(h.manager.confirmBar, 'Delete folder');
+    confirmFolderBtn.focus();
+    h.setFolders([{name: 'General', count: 1, total: 1}]);
+    confirmFolderBtn.click();
+
+    assert.equal(h.manager.mutationLock.busy, true);
+    assert.equal(h.manager.confirmBar.hidden, false);
+    // Backdrop click (clicking dialog itself) must NOT dismiss confirmBar or close dialog while locked
+    h.manager.dialog.dispatchEvent({type: 'click', target: h.manager.dialog, bubbles: true});
+    assert.equal(h.manager.isOpen, true, 'backdrop click blocked while destructive confirmation is locked');
+    assert.equal(h.manager.confirmBar.hidden, false);
+
+    resolveReq();
+    await flush();
+    assert.equal(h.manager.confirmState, null);
+    assert.equal(h.manager.confirmBar.hidden, true);
+    assert.equal(h.manager.mutationLock.busy, false);
+    assert.equal(document.activeElement, h.manager.searchInput, 'focus restores to fallback searchInput after folder deleted and lock released');
+
+    // 2. Delete permanently failure: opener button is still connected and re-enabled before confirmFocus.deactivate restores focus
+    findAll(h.manager.dialog, (n) => n.dataset.view === 'trash')[0].click();
+    await flush();
+    folderSummaryByName(h.manager.dialog, 'General').click();
+    await flush();
+
+    failDelete = true;
+    const row2 = findAll(h.manager.dialog, (n) => n.dataset.id === 'p2')[0];
+    const deletePermOpener = buttonNamed(row2, 'Delete permanently');
+    deletePermOpener.focus();
+    deletePermOpener.click();
+    const confirmPermBtn = buttonNamed(h.manager.confirmBar, 'Delete permanently');
+    confirmPermBtn.focus();
+    confirmPermBtn.click();
+
+    // Backdrop click blocked during permanent delete
+    h.manager.dialog.dispatchEvent({type: 'click', target: h.manager.dialog, bubbles: true});
+    assert.equal(h.manager.isOpen, true);
+    assert.equal(h.manager.confirmBar.hidden, false);
+
+    resolveReq();
+    await flush();
+    assert.equal(h.manager.confirmState, null);
+    assert.equal(deletePermOpener.disabled, false);
+    assert.equal(document.activeElement, deletePermOpener, 'focus restores to enabled opener button after lock releases');
+
+    h.manager.destroy();
+  });
+});
+
+test('stale Retry closures clear across context switches and mutations, and openRow retry re-validates non-trashed project metadata by ID', async () => {
+  let failOpen = true;
+  const h = createHarness({
+    openProject: async () => {
+      if (failOpen) throw new Error('Open failed');
+    },
+  });
+
+  await h.manager.open();
+  folderSummaryByName(h.manager.dialog, 'General').click();
+  await flush();
+
+  // Trigger openRow failure -> statusBanner shows Retry
+  const row2 = () => findAll(h.manager.dialog, (n) => n.dataset.id === 'p2')[0];
+  row2().querySelector('.h3cl-main').click();
+  await flush();
+  assert.equal(h.manager.statusBanner.hidden, false);
+  assert.ok(buttonNamed(h.manager.statusBanner, 'Retry'));
+
+  // View switch clears stale Retry banner
+  h.manager.setView('archived');
+  assert.equal(h.manager.statusBanner.hidden, true, 'setView clears stale mutation Retry banner');
+  await flush();
+
+  // Return to active, trigger openRow failure again
+  h.manager.setView('active');
+  await flush();
+  folderSummaryByName(h.manager.dialog, 'General').click();
+  await flush();
+  row2().querySelector('.h3cl-main').click();
+  await flush();
+  assert.equal(h.manager.statusBanner.hidden, false);
+
+  // Sort change clears stale Retry banner
+  h.manager.sortSelect.value = 'title';
+  h.manager.sortSelect.fire('change');
+  assert.equal(h.manager.statusBanner.hidden, true, 'sort change clears stale mutation Retry banner');
+  await flush();
+
+  // Search input clears stale Retry banner
+  row2().querySelector('.h3cl-main').click();
+  await flush();
+  assert.equal(h.manager.statusBanner.hidden, false);
+  h.manager.searchInput.value = 'Stellar';
+  h.manager.searchInput.fire('input');
+  assert.equal(h.manager.statusBanner.hidden, true, 'search input clears stale mutation Retry banner');
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  await flush();
+
+  // Starting a new mutation (pin) clears stale Retry banner
+  row2().querySelector('.h3cl-main').click();
+  await flush();
+  assert.equal(h.manager.statusBanner.hidden, false);
+  row2().querySelector('.h3cl-pin').click();
+  assert.equal(h.manager.statusBanner.hidden, true, 'starting a new mutation clears stale Retry banner');
+  await flush();
+
+  // openRow retry re-validates project metadata by ID and refuses trashed projects
+  row2().querySelector('.h3cl-main').click();
+  await flush();
+  const retryBtn = buttonNamed(h.manager.statusBanner, 'Retry');
+  assert.ok(retryBtn);
+  const openedCountBefore = h.opened.length;
+  // Mutate current project in place to trashed_at != null
+  const p2Current = h.manager.projects.find((p) => p.id === 'p2');
+  p2Current.trashed_at = ts(5);
+  failOpen = false;
+  retryBtn.click();
+  await flush();
+  assert.equal(h.opened.length, openedCountBefore, 'openRow retry must not open a trashed project');
+  assert.equal(h.manager.statusBanner.hidden, true, 'invalid openRow retry clears stale status banner');
+
+  // If project is still non-trashed with updated metadata, openRow retry passes fresh metadata
+  p2Current.trashed_at = null;
+  failOpen = true;
+  row2().querySelector('.h3cl-main').click();
+  await flush();
+  const retryBtn2 = buttonNamed(h.manager.statusBanner, 'Retry');
+  const updatedProject = {...p2Current, folder: 'Shorts'};
+  h.manager.projects = h.manager.projects.map((p) => (p.id === 'p2' ? updatedProject : p));
+  failOpen = false;
+  retryBtn2.click();
+  await flush();
+  assert.equal(h.opened.at(-1).folder, 'Shorts', 'openRow retry uses current project metadata by ID');
+
+  h.manager.destroy();
+});
+
+test('close/reopen and destroy isolate in-flight mutations so settled old promises never close reopened modal or mutate destroyed instance', async () => {
+  let resolveCreate = null;
+  let resolvePin = null;
+  const h = createHarness({
+    createProject: () => new Promise((resolve) => { resolveCreate = resolve; }),
+    request: async (path) => {
+      if (path.endsWith('/meta')) {
+        await new Promise((resolve) => { resolvePin = resolve; });
+      }
+      return undefined;
+    },
+  });
+
+  await h.manager.open();
+  h.manager.newProjectButton.click();
+  assert.equal(h.manager.isOpen, true);
+
+  // Close and reopen while createProject is still in flight
+  h.manager.close();
+  await h.manager.open();
+  assert.equal(h.manager.isOpen, true);
+
+  // Settling old createProject promise must NOT close the reopened modal
+  resolveCreate();
+  await flush();
+  assert.equal(h.manager.isOpen, true, 'old settled createProject must not close reopened modal');
+
+  // Start a pin mutation, then destroy() before it settles -> onMutated and refresh must not run
+  folderSummaryByName(h.manager.dialog, 'General').click();
+  await flush();
+  const mutatedBefore = h.mutated;
+  const callsBefore = h.calls.length;
+  const row2 = findAll(h.manager.dialog, (n) => n.dataset.id === 'p2')[0];
+  row2.querySelector('.h3cl-pin').click();
+  h.manager.destroy();
+
+  resolvePin();
+  await flush();
+  assert.equal(h.mutated, mutatedBefore, 'destroyed instance must not invoke onMutated');
+  assert.equal(h.calls.length, callsBefore + 1, 'destroyed instance must not trigger post-await refresh');
+});
+
+test('folder collapse clears aria-busy, folder retry shows Loading…, rename Escape is locked, Retry buttons sync & preserve focus, and superseded refresh clears load error', async () => {
+  await withRealBrowserFocusSemantics(async () => {
+    let pendingFetches = [];
+    let failNextFetch = false;
+    let resolveRename = null;
+    const h = createHarness({
+      request: async (path) => {
+        if (path.startsWith('/h3c/library/projects?')) {
+          return new Promise((resolve, reject) => {
+            pendingFetches.push({
+              resolve: () => {
+                if (failNextFetch) {
+                  reject(new Error('Network down'));
+                } else {
+                  resolve(undefined);
+                }
+              },
+            });
+          });
+        }
+        if (path.endsWith('/meta')) {
+          await new Promise((resolve) => { resolveRename = resolve; });
+        }
+        return undefined;
+      },
+    });
+
+    // Initial open
+    const openP = h.manager.open();
+    pendingFetches.shift().resolve();
+    await openP;
+
+    // 1. Collapsing a folder during an in-flight refresh resets loading & aria-busy
+    folderSummaryByName(h.manager.dialog, 'General').click();
+    assert.equal(h.manager.loading, true);
+    assert.equal(h.manager.listEl.getAttribute('aria-busy'), 'true');
+    folderSummaryByName(h.manager.dialog, 'General').click();
+    assert.equal(h.manager.loading, false, 'collapsing folder clears this.loading');
+    assert.equal(h.manager.listEl.getAttribute('aria-busy'), null, 'collapsing folder removes aria-busy');
+    pendingFetches.shift().resolve();
+    await flush();
+    assert.equal(h.manager.expandedFolder, null);
+
+    // 2. Retrying a failed folder expansion shows "Loading…" instead of "No projects in this folder."
+    // and preserves focus on Retry on repeat failure, then first interactive list item on recovery.
+    failNextFetch = true;
+    folderSummaryByName(h.manager.dialog, 'General').click();
+    pendingFetches.shift().resolve();
+    await flush();
+    const generalGroup = () => folderGroupByName(h.manager.dialog, 'General');
+    const inlineRetry = buttonNamed(generalGroup(), 'Retry');
+    const bannerRetry = buttonNamed(h.manager.statusBanner, 'Retry');
+    assert.ok(inlineRetry, 'failed folder expansion renders inline Retry');
+    assert.ok(bannerRetry, 'failed folder expansion renders banner Retry');
+
+    // Sync check: Retry buttons disable when mutationLock is busy
+    let releaseLock = null;
+    const lockRun = h.manager.mutationLock.run(() => new Promise((r) => { releaseLock = r; }));
+    assert.equal(inlineRetry.disabled, true, 'inline Retry button disabled when mutationLock is busy');
+    assert.equal(bannerRetry.disabled, true, 'banner Retry button disabled when mutationLock is busy');
+    releaseLock();
+    await lockRun;
+    assert.equal(inlineRetry.disabled, false);
+    assert.equal(bannerRetry.disabled, false);
+
+    // Click inline Retry (focused) -> shows "Loading…" (never "No projects in this folder.")
+    inlineRetry.focus();
+    inlineRetry.click();
+    assert.match(generalGroup().textContent, /Loading…/, 'folder retry shows Loading…');
+    assert.doesNotMatch(generalGroup().textContent, /No projects in this folder/, 'folder retry never flashes empty folder copy');
+
+    // Repeat failure -> focus moves to newly rendered inline Retry button
+    failNextFetch = true;
+    pendingFetches.shift().resolve();
+    await flush();
+    const newInlineRetry = buttonNamed(generalGroup(), 'Retry');
+    assert.ok(newInlineRetry);
+    assert.equal(document.activeElement, newInlineRetry, 'repeat failure preserves focus on newly rendered Retry button');
+
+    // 3. Superseded refresh still clears stale load-error banner once the latest refresh succeeds
+    failNextFetch = false;
+    newInlineRetry.click(); // refresh #2 (will be superseded)
+    const refresh3 = h.manager.refresh(); // refresh #3 (supersedes #2)
+    pendingFetches.shift().resolve(); // settle superseded #2
+    pendingFetches.shift().resolve(); // settle latest #3
+    await refresh3;
+    await flush();
+    assert.equal(h.manager.statusBanner.hidden, true, 'superseded refresh clears stale load-error banner on success');
+    assert.notEqual(document.activeElement, document.body, 'recovery from retry moves focus to interactive control');
+
+    // 4. dismissSubState() does not tear down in-flight rename on Escape
+    const row2 = () => findAll(h.manager.dialog, (n) => n.dataset.id === 'p2')[0];
+    buttonNamed(row2(), 'Rename').click();
+    const renameInput = row2().querySelector('.h3cl-rename-input');
+    renameInput.value = 'Locked Rename';
+    const saveBtn = buttonNamed(row2(), 'Save');
+    saveBtn.click();
+    assert.equal(h.manager.mutationLock.busy, true);
+    assert.equal(h.manager.renamingId, 'p2');
+    assert.equal(saveBtn.textContent, 'Saving…');
+
+    h.manager.dismissSubState();
+    assert.equal(h.manager.renamingId, 'p2', 'dismissSubState must not tear down rename while mutationLock is busy');
+    assert.equal(saveBtn.textContent, 'Saving…');
+
+    resolveRename();
+    await flush();
+    // Settle post-rename refresh
+    if (pendingFetches.length) pendingFetches.shift().resolve();
+    await flush();
+    assert.equal(h.manager.renamingId, null);
+
+    h.manager.destroy();
+  });
+});
+
+

@@ -46,6 +46,11 @@ class RuntimePlan:
     vram_gb: float
 
 
+def is_low_vram_plan(plan: RuntimePlan) -> bool:
+    """Return True when ``plan`` targets a <=16 GB GPU (excluding CPU where ``vram_gb == 0.0``)."""
+    return bool(0.0 < float(plan.vram_gb) <= LOW_VRAM_THRESHOLD_GB)
+
+
 @dataclass(frozen=True)
 class TrainingRecipe:
     """Validated training recipe parsed from ``configs/training/*.yaml``."""
@@ -167,6 +172,13 @@ def parse_recipe_dict(data: dict[str, Any], *, source_path: Path | None = None) 
             raise ValueError(f"{source}: dit_lora model.target_blocks must be non-empty list of block ints in [0, 49]")
         if not isinstance(projs, list) or not projs:
             raise ValueError(f"{source}: dit_lora model.target_projections must be a non-empty list")
+    elif kind == "seam_adapter":
+        window_tokens = int(model.get("window_tokens", 6))
+        rank_channels = int(model.get("rank_channels", 32))
+        if window_tokens < 1:
+            raise ValueError(f"{source}: seam_adapter requires model.window_tokens >= 1, got {window_tokens}")
+        if rank_channels < 1:
+            raise ValueError(f"{source}: seam_adapter requires model.rank_channels >= 1, got {rank_channels}")
 
     return TrainingRecipe(
         schema_version=schema_version,
