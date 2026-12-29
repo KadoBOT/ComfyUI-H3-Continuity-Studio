@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import contextlib
+import errno
 import io
 import json
 import os
+import shutil
 import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import types
 import unittest
 from unittest import mock
@@ -1144,7 +1147,18 @@ class DatasetExportTest(unittest.TestCase):
             entered = [name for ev, name in lock_events if ev == "enter"]
             exited = [name for ev, name in lock_events if ev == "exit"]
             self.assertEqual(entered, ["alpha_seq", "demo_seq", "zeta_seq"])
-            self.assertEqual(exited, ["zeta_seq", "demo_seq", "alpha_seq"])
+            self.assertEqual(exited, ["alpha_seq", "demo_seq", "zeta_seq"])
+            self.assertEqual(
+                lock_events[:6],
+                [
+                    ("enter", "alpha_seq"),
+                    ("exit", "alpha_seq"),
+                    ("enter", "demo_seq"),
+                    ("exit", "demo_seq"),
+                    ("enter", "zeta_seq"),
+                    ("exit", "zeta_seq"),
+                ],
+            )
 
             res2 = dataset_export.export_corpus_dataset(
                 project_ids=["proj_a", "proj_z", "proj_demo"],
@@ -1370,6 +1384,578 @@ class DatasetExportTest(unittest.TestCase):
         self.assertEqual(all_records["patch_0001"]["kind"], "patch")
         self.assertIs(all_records["patch_0001"]["latent_is_full_clip"], False)
         self.assertNotIn("novid_0001", all_records)
+
+    @staticmethod
+    def _load_sequence_rw_lock_cls():
+        """Load the real _SequenceRWLock class from h3_continuity/nodes.py without importing torch."""
+        repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+        nodes_path = os.path.join(repo_root, "h3_continuity", "nodes.py")
+        with open(nodes_path, encoding="utf-8") as handle:
+            src = handle.read()
+        start = src.index("class _SequenceRWLock:")
+        end = src.index("_SEQUENCE_LOCKS = {}")
+        ns: dict = {"threading": threading}
+        exec(src[start:end], ns)
+        return ns["_SequenceRWLock"]
+
+    def _make_real_rw_nodes_stub(self):
+        rw_cls = self._load_sequence_rw_lock_cls()
+        locks: dict[str, object] = {}
+        locks_guard = threading.Lock()
+
+        def _get_lock(folder: str):
+            key = os.path.normcase(os.path.realpath(os.path.abspath(folder)))
+            with locks_guard:
+                lock = locks.get(key)
+                if lock is None:
+                    lock = rw_cls()
+                    locks[key] = lock
+                return lock
+
+        return types.SimpleNamespace(
+            sequences_root=lambda: os.path.join(self.tmp.name, "h3_sequences"),
+            sequence_lock=_get_lock,
+            sequence_read_lock=lambda folder: _get_lock(folder).read_context(),
+        )
+
+    def test_copy_mode_export_releases_read_lock_before_file_copies(self):
+        """Concurrent writer and subsequent reader must complete before a slowed copy-mode export finishes."""
+        fake_nodes = self._make_real_rw_nodes_stub()
+        fake_project_store = types.SimpleNamespace(
+            LOCK=contextlib.nullcontext(),
+            _validate_id=lambda pid, label="project_id": pid,
+            load_current=lambda pid: {
+                "id": pid,
+                "title": self.project_meta["title"],
+                "sequence": "demo_seq",
+                "revision": 7,
+                "timeline": self.timeline,
+            },
+        )
+        fake_store = types.SimpleNamespace(sequence_dir=lambda root, name: os.path.join(root, name))
+        fake_folder_paths = types.SimpleNamespace(get_output_directory=lambda: self.tmp.name)
+
+        copy_started = threading.Event()
+        allow_copy_finish = threading.Event()
+        real_copy2 = shutil.copy2
+
+        def slowed_copy2(src, dst, *args, **kwargs):
+            if not copy_started.is_set():
+                copy_started.set()
+                if not allow_copy_finish.wait(timeout=5.0):
+                    raise TimeoutError("Timed out waiting for concurrent lock checks")
+            return real_copy2(src, dst, *args, **kwargs)
+
+        export_result: dict = {}
+        export_errors: list[BaseException] = []
+
+        def run_export():
+            try:
+                with mock.patch.dict(
+                    sys.modules,
+                    {
+                        "folder_paths": fake_folder_paths,
+                        "h3_continuity.project_store": fake_project_store,
+                        "h3_continuity.nodes": fake_nodes,
+                        "h3_continuity.store": fake_store,
+                    },
+                ), mock.patch.object(dataset_export.shutil, "copy2", side_effect=slowed_copy2):
+                    export_result["res"] = dataset_export.export_project_dataset(
+                        "proj_demo",
+                        output_dir="concurrent_copy_out",
+                        min_rating=4,
+                        link_mode="copy",
+                    )
+            except BaseException as exc:
+                export_errors.append(exc)
+
+        t_export = threading.Thread(target=run_export)
+        t_export.start()
+        try:
+            self.assertTrue(copy_started.wait(timeout=5.0), "export did not reach copy stage")
+
+            writer_done = threading.Event()
+            reader_done = threading.Event()
+
+            def run_writer():
+                with fake_nodes.sequence_lock(self.seq_dir):
+                    writer_done.set()
+
+            def run_reader():
+                writer_done.wait(timeout=5.0)
+                with fake_nodes.sequence_read_lock(self.seq_dir):
+                    reader_done.set()
+
+            t_writer = threading.Thread(target=run_writer)
+            t_reader = threading.Thread(target=run_reader)
+            t_writer.start()
+            t_reader.start()
+
+            self.assertTrue(
+                writer_done.wait(timeout=2.0),
+                "concurrent sequence_lock writer blocked during copy-mode export",
+            )
+            self.assertTrue(
+                reader_done.wait(timeout=2.0),
+                "subsequent sequence_read_lock reader blocked during copy-mode export",
+            )
+            t_writer.join(timeout=2.0)
+            t_reader.join(timeout=2.0)
+            self.assertTrue(t_export.is_alive(), "export should still be waiting in slowed copy hook")
+        finally:
+            allow_copy_finish.set()
+            t_export.join(timeout=5.0)
+
+        self.assertEqual(export_errors, [])
+        self.assertTrue(export_result["res"]["ok"])
+        self.assertEqual(export_result["res"]["sample_count"], 3)
+
+    def test_corpus_export_locks_one_sequence_at_a_time_and_stages_unlocked(self):
+        """Corpus export must never hold multiple sequence locks together and must stage unlocked."""
+        seq_a_dir, _, tl_a = self._build_extra_sequence("alpha_seq")
+        seq_z_dir, _, tl_z = self._build_extra_sequence("zeta_seq")
+        projects_by_id = {
+            "proj_z": {"id": "proj_z", "title": "Zeta", "sequence": "zeta_seq", "revision": 2, "timeline": tl_z},
+            "proj_demo": {
+                "id": "proj_demo",
+                "title": self.project_meta["title"],
+                "sequence": "demo_seq",
+                "revision": 7,
+                "timeline": self.timeline,
+            },
+            "proj_a": {"id": "proj_a", "title": "Alpha", "sequence": "alpha_seq", "revision": 1, "timeline": tl_a},
+        }
+
+        real_rw_nodes = self._make_real_rw_nodes_stub()
+        active_locks: set[str] = set()
+        max_concurrent_locks = 0
+
+        @contextlib.contextmanager
+        def tracking_read_lock(folder: str):
+            nonlocal max_concurrent_locks
+            with real_rw_nodes.sequence_read_lock(folder):
+                active_locks.add(folder)
+                max_concurrent_locks = max(max_concurrent_locks, len(active_locks))
+                try:
+                    yield
+                finally:
+                    active_locks.discard(folder)
+
+        fake_nodes = types.SimpleNamespace(
+            sequences_root=real_rw_nodes.sequences_root,
+            sequence_lock=real_rw_nodes.sequence_lock,
+            sequence_read_lock=tracking_read_lock,
+        )
+        fake_project_store = types.SimpleNamespace(
+            LOCK=contextlib.nullcontext(),
+            _validate_id=lambda pid, label="project_id": pid,
+            load_current=lambda pid: projects_by_id.get(pid),
+        )
+        fake_store = types.SimpleNamespace(sequence_dir=lambda root, name: os.path.join(root, name))
+        fake_folder_paths = types.SimpleNamespace(get_output_directory=lambda: self.tmp.name)
+
+        copy_started = threading.Event()
+        allow_copy_finish = threading.Event()
+        real_copy2 = shutil.copy2
+
+        def slowed_copy2(src, dst, *args, **kwargs):
+            if not copy_started.is_set():
+                copy_started.set()
+                if not allow_copy_finish.wait(timeout=5.0):
+                    raise TimeoutError("Timed out waiting for corpus concurrent lock checks")
+            return real_copy2(src, dst, *args, **kwargs)
+
+        result_box: dict = {}
+        errors: list[BaseException] = []
+
+        def run_corpus():
+            try:
+                with mock.patch.dict(
+                    sys.modules,
+                    {
+                        "folder_paths": fake_folder_paths,
+                        "h3_continuity.project_store": fake_project_store,
+                        "h3_continuity.nodes": fake_nodes,
+                        "h3_continuity.store": fake_store,
+                        "h3_continuity.library_service": types.SimpleNamespace(),
+                    },
+                ), mock.patch.object(dataset_export.shutil, "copy2", side_effect=slowed_copy2):
+                    result_box["res"] = dataset_export.export_corpus_dataset(
+                        project_ids=["proj_z", "proj_demo", "proj_a"],
+                        output_dir="corpus_concurrent_copy",
+                        min_rating=4,
+                        link_mode="copy",
+                    )
+            except BaseException as exc:
+                errors.append(exc)
+
+        t_export = threading.Thread(target=run_corpus)
+        t_export.start()
+        try:
+            self.assertTrue(copy_started.wait(timeout=5.0), f"corpus export did not reach copy stage: {errors!r}")
+            for folder in (seq_a_dir, self.seq_dir, seq_z_dir):
+                writer_ok = threading.Event()
+                reader_ok = threading.Event()
+
+                def _check(f=folder, w=writer_ok, r=reader_ok):
+                    with real_rw_nodes.sequence_lock(f):
+                        w.set()
+                    with real_rw_nodes.sequence_read_lock(f):
+                        r.set()
+
+                t_chk = threading.Thread(target=_check)
+                t_chk.start()
+                self.assertTrue(writer_ok.wait(timeout=2.0), f"writer blocked on {folder}")
+                self.assertTrue(reader_ok.wait(timeout=2.0), f"reader blocked on {folder}")
+                t_chk.join(timeout=2.0)
+        finally:
+            allow_copy_finish.set()
+            t_export.join(timeout=5.0)
+
+        self.assertEqual(errors, [])
+        self.assertEqual(max_concurrent_locks, 1)
+        self.assertTrue(result_box["res"]["ok"])
+        self.assertEqual(result_box["res"]["sample_count"], 7)
+
+    def test_concurrent_delete_and_replace_after_snapshot_succeeds_cleanly(self):
+        """Deleting or replacing source take paths after snapshot must not corrupt or fail the export."""
+        seg1_latent = os.path.join(self.seq_dir, "seg_0001.safetensors")
+        seg1_video = os.path.join(self.seq_dir, "seg_0001.mp4")
+        take1_dir = os.path.join(self.seq_dir, "takes", "2026-11-04T07-29-00")
+        take1_latent = os.path.join(take1_dir, "seg_0002.safetensors")
+        take1_video = os.path.join(take1_dir, "seg_0002.mp4")
+        take1_overlap = os.path.join(take1_dir, "seg_0002_overlap.mp4")
+
+        with open(seg1_latent, "rb") as h:
+            orig_seg1_latent = h.read()
+        with open(seg1_video, "rb") as h:
+            orig_seg1_video = h.read()
+        with open(take1_latent, "rb") as h:
+            orig_take1_latent = h.read()
+        with open(take1_video, "rb") as h:
+            orig_take1_video = h.read()
+        with open(take1_overlap, "rb") as h:
+            orig_take1_overlap = h.read()
+
+        mutated = False
+        real_link_or_copy = dataset_export._link_or_copy
+
+        def mutate_then_stage(src, dst, link_mode, **kwargs):
+            nonlocal mutated
+            if not mutated:
+                mutated = True
+                # Simulate a concurrent writer atomically replacing active files and deleting an archived take.
+                tmp_rep = seg1_latent + ".new"
+                with open(tmp_rep, "wb") as h:
+                    h.write(b"REPLACED_LATENT_BYTES")
+                os.replace(tmp_rep, seg1_latent)
+
+                tmp_vid = seg1_video + ".new"
+                with open(tmp_vid, "wb") as h:
+                    h.write(b"REPLACED_VIDEO_BYTES")
+                os.replace(tmp_vid, seg1_video)
+
+                shutil.rmtree(take1_dir)
+            return real_link_or_copy(src, dst, link_mode, **kwargs)
+
+        out_dir = os.path.join(self.tmp.name, "exports", "after_delete")
+        with mock.patch.object(dataset_export, "_link_or_copy", side_effect=mutate_then_stage):
+            res = dataset_export.export_sequence_dataset(
+                self.seq_dir,
+                out_dir,
+                project_metadata=self.project_meta,
+                timeline=self.timeline,
+                min_rating=4,
+                link_mode="copy",
+            )
+
+        self.assertTrue(mutated)
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["sample_count"], 3)
+        by_created = {r["created"]: r for r in self._read_jsonl(res["manifest_path"])}
+
+        with open(os.path.join(out_dir, by_created["2026-11-04T07:30:00"]["files"]["latent"]), "rb") as h:
+            self.assertEqual(h.read(), orig_seg1_latent)
+        with open(os.path.join(out_dir, by_created["2026-11-04T07:30:00"]["files"]["video"]), "rb") as h:
+            self.assertEqual(h.read(), orig_seg1_video)
+        with open(os.path.join(out_dir, by_created["2026-11-04T07:29:00"]["files"]["latent"]), "rb") as h:
+            self.assertEqual(h.read(), orig_take1_latent)
+        with open(os.path.join(out_dir, by_created["2026-11-04T07:29:00"]["files"]["video"]), "rb") as h:
+            self.assertEqual(h.read(), orig_take1_video)
+        with open(os.path.join(out_dir, by_created["2026-11-04T07:29:00"]["files"]["overlap"]), "rb") as h:
+            self.assertEqual(h.read(), orig_take1_overlap)
+
+        # Ensure no temporary pin directories leaked into destination or sequence folder
+        self.assertFalse(os.path.exists(os.path.join(out_dir, ".pins")))
+        self.assertFalse(any(name.startswith(".h3_export_pin.") for name in os.listdir(self.seq_dir)))
+
+    def test_cross_volume_fallback_copies_under_lock_caches_exdev_and_survives_delete(self):
+        """Cross-volume EXDEV must copy under lock with zero open FDs, cache EXDEV, and survive deletes."""
+        seg1_latent = os.path.join(self.seq_dir, "seg_0001.safetensors")
+        seg1_video = os.path.join(self.seq_dir, "seg_0001.mp4")
+        take1_dir = os.path.join(self.seq_dir, "takes", "2026-11-04T07-29-00")
+        take1_latent = os.path.join(take1_dir, "seg_0002.safetensors")
+        take1_overlap = os.path.join(take1_dir, "seg_0002_overlap.mp4")
+
+        with open(seg1_latent, "rb") as h:
+            orig_seg1_latent = h.read()
+        with open(seg1_video, "rb") as h:
+            orig_seg1_video = h.read()
+        with open(take1_latent, "rb") as h:
+            orig_take1_latent = h.read()
+        with open(take1_overlap, "rb") as h:
+            orig_take1_overlap = h.read()
+
+        lock_held = False
+        copy_lock_states: list[bool] = []
+        link_attempts = 0
+        real_copy2 = shutil.copy2
+        real_replace = os.replace
+        deleted = False
+
+        @contextlib.contextmanager
+        def tracking_lock(folder: str):
+            nonlocal lock_held
+            lock_held = True
+            try:
+                yield
+            finally:
+                lock_held = False
+
+        def exdev_link(src, dst):
+            nonlocal link_attempts
+            link_attempts += 1
+            raise OSError(errno.EXDEV, "cross-device")
+
+        def track_copy2(src, dst, *args, **kwargs):
+            copy_lock_states.append(lock_held)
+            return real_copy2(src, dst, *args, **kwargs)
+
+        def delete_before_phase2_replace(src, dst):
+            nonlocal deleted
+            if not deleted:
+                deleted = True
+                # Entire source sequence folder can be removed after Phase 1 without WinError 32
+                # because no open source FDs are held across unlocked Phase 2.
+                self.assertFalse(lock_held)
+                shutil.rmtree(self.seq_dir)
+            return real_replace(src, dst)
+
+        out_dir = os.path.join(self.tmp.name, "exports", "cross_vol_ok")
+        with mock.patch.object(dataset_export.os, "link", side_effect=exdev_link), \
+             mock.patch.object(dataset_export.shutil, "copy2", side_effect=track_copy2), \
+             mock.patch.object(dataset_export.os, "replace", side_effect=delete_before_phase2_replace):
+            res = dataset_export.export_sequence_dataset(
+                self.seq_dir,
+                out_dir,
+                project_metadata=self.project_meta,
+                timeline=self.timeline,
+                min_rating=4,
+                link_mode="hardlink",
+                lock_factory=tracking_lock,
+            )
+
+        self.assertTrue(deleted)
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["sample_count"], 3)
+        # Per-volume EXDEV cache must avoid repeated os.link calls across all 7 matched files.
+        self.assertEqual(link_attempts, 1)
+        self.assertGreaterEqual(len(copy_lock_states), 5)
+        self.assertTrue(all(copy_lock_states), "all cross-volume fallback copies must run under lock")
+        self.assertFalse(os.path.exists(os.path.join(out_dir, ".pins")))
+        self.assertEqual(os.listdir(os.path.dirname(out_dir)), ["cross_vol_ok"])
+
+        with open(res["metadata_path"], encoding="utf-8") as h:
+            meta = json.load(h)
+        self.assertEqual(meta["link_modes_used"], ["copy"])
+
+        by_created = {r["created"]: r for r in self._read_jsonl(res["manifest_path"])}
+        with open(os.path.join(out_dir, by_created["2026-11-04T07:30:00"]["files"]["latent"]), "rb") as h:
+            self.assertEqual(h.read(), orig_seg1_latent)
+        with open(os.path.join(out_dir, by_created["2026-11-04T07:30:00"]["files"]["video"]), "rb") as h:
+            self.assertEqual(h.read(), orig_seg1_video)
+        with open(os.path.join(out_dir, by_created["2026-11-04T07:29:00"]["files"]["latent"]), "rb") as h:
+            self.assertEqual(h.read(), orig_take1_latent)
+        with open(os.path.join(out_dir, by_created["2026-11-04T07:29:00"]["files"]["overlap"]), "rb") as h:
+            self.assertEqual(h.read(), orig_take1_overlap)
+
+    def test_cross_volume_fallback_scales_past_64_files_without_unpinned_toctou(self):
+        """More than 64 files under EXDEV must all be copied under lock with no silent unpinned TOCTOU."""
+        big_seq = os.path.join(self.tmp.name, "h3_sequences", "big_seq")
+        os.makedirs(big_seq, exist_ok=True)
+        num_samples = 70
+        segments = []
+        expected_bytes: dict[str, bytes] = {}
+        for i in range(1, num_samples + 1):
+            stem = f"seg_{i:04d}"
+            created = f"2026-11-05T00:{i // 60:02d}:{i % 60:02d}"
+            entry = {
+                "index": i,
+                "stem": stem,
+                "frames": 81,
+                "context_frames": 0,
+                "played": 81,
+                "created": created,
+                "timeline": {"box": f"b{i}", "kind": "box"},
+            }
+            segments.append(entry)
+            latent_path = os.path.join(big_seq, f"{stem}.safetensors")
+            payload = f"SAMPLE_{i:04d}_BYTES".encode("utf-8")
+            _write_fake_safetensors(latent_path, entry, tensors={"video": payload})
+            with open(latent_path, "rb") as h:
+                expected_bytes[created] = h.read()
+
+        with open(os.path.join(big_seq, "manifest.json"), "w", encoding="utf-8") as h:
+            json.dump({"version": 1, "name": "big_seq", "segments": segments, "takes": []}, h)
+
+        link_attempts = 0
+
+        def exdev_link(src, dst):
+            nonlocal link_attempts
+            link_attempts += 1
+            raise OSError(errno.EXDEV, "cross-device")
+
+        mutated = False
+        real_replace = os.replace
+
+        def wipe_sources_in_phase2(src, dst):
+            nonlocal mutated
+            if not mutated:
+                mutated = True
+                # Overwrite every live source file after Phase 1; none should leak into export.
+                for i in range(1, num_samples + 1):
+                    p = os.path.join(big_seq, f"seg_{i:04d}.safetensors")
+                    with open(p, "wb") as h:
+                        h.write(b"CORRUPTED_AFTER_LOCK")
+            return real_replace(src, dst)
+
+        out_dir = os.path.join(self.tmp.name, "exports", "big_cross_vol")
+        with mock.patch.object(dataset_export.os, "link", side_effect=exdev_link), \
+             mock.patch.object(dataset_export.os, "replace", side_effect=wipe_sources_in_phase2):
+            res = dataset_export.export_sequence_dataset(
+                big_seq,
+                out_dir,
+                link_mode="copy",
+            )
+
+        self.assertTrue(mutated)
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["sample_count"], num_samples)
+        self.assertEqual(link_attempts, 1)
+        records = self._read_jsonl(res["manifest_path"])
+        self.assertEqual(len(records), num_samples)
+        for rec in records:
+            with open(os.path.join(out_dir, rec["files"]["latent"]), "rb") as h:
+                self.assertEqual(h.read(), expected_bytes[rec["created"]])
+
+    def test_phase1_pin_exception_releases_lock_and_cleans_temp_dirs(self):
+        """If pin() raises mid-snapshot in Phase 1, the lock must be released and temp dirs cleaned."""
+        real_rw_nodes = self._make_real_rw_nodes_stub()
+        real_pin = dataset_export._PinManager.pin
+        pin_calls = 0
+
+        def fail_on_second_pin(pin_mgr, src_path, sequence_folder):
+            nonlocal pin_calls
+            pin_calls += 1
+            if pin_calls == 2:
+                raise OSError(errno.ENOSPC, "disk full during phase 1")
+            return real_pin(pin_mgr, src_path, sequence_folder)
+
+        out_fail = os.path.join(self.tmp.name, "exports_phase1_fail", "failed_bundle")
+        with mock.patch.object(dataset_export._PinManager, "pin", autospec=True, side_effect=fail_on_second_pin):
+            with self.assertRaises(OSError):
+                dataset_export.export_sequence_dataset(
+                    self.seq_dir,
+                    out_fail,
+                    project_metadata=self.project_meta,
+                    timeline=self.timeline,
+                    min_rating=4,
+                    link_mode="copy",
+                    lock_factory=real_rw_nodes.sequence_read_lock,
+                )
+
+        self.assertEqual(pin_calls, 2)
+        # Sequence read lock must have been released so a writer acquires immediately.
+        writer_acquired = threading.Event()
+
+        def try_write():
+            with real_rw_nodes.sequence_lock(self.seq_dir):
+                writer_acquired.set()
+
+        t = threading.Thread(target=try_write)
+        t.start()
+        self.assertTrue(writer_acquired.wait(timeout=2.0), "sequence read lock leaked after Phase 1 exception")
+        t.join(timeout=2.0)
+
+        # Both staging_dir and sibling pin dir must be removed from parent_dir.
+        self.assertEqual(os.listdir(os.path.dirname(out_fail)), [])
+        self.assertFalse(any(name.startswith(".h3_export_pin.") for name in os.listdir(self.seq_dir)))
+
+    def test_export_sequences_dataset_locks_manifest_probe_when_sequence_omitted(self):
+        """When project_metadata['sequence'] is omitted, the manifest probe must acquire lock_factory."""
+        lock_held = False
+        probe_lock_states: list[bool] = []
+        real_load_manifest = dataset_export._load_sequence_manifest
+
+        @contextlib.contextmanager
+        def tracking_lock(folder: str):
+            nonlocal lock_held
+            lock_held = True
+            try:
+                yield
+            finally:
+                lock_held = False
+
+        def tracked_load_manifest(folder: str):
+            probe_lock_states.append(lock_held)
+            return real_load_manifest(folder)
+
+        out_dir = os.path.join(self.tmp.name, "exports", "locked_probe")
+        with mock.patch.object(dataset_export, "_load_sequence_manifest", side_effect=tracked_load_manifest):
+            res = dataset_export.export_sequences_dataset(
+                [{"sequence_folder": self.seq_dir, "project_metadata": {}, "timeline": self.timeline}],
+                out_dir,
+                min_rating=4,
+                lock_factory=tracking_lock,
+            )
+
+        self.assertTrue(res["ok"])
+        self.assertGreaterEqual(len(probe_lock_states), 2)
+        self.assertTrue(all(probe_lock_states), "manifest probe and snapshot reads must both run under lock")
+
+    def test_sibling_pin_dir_never_leaks_into_committed_destination(self):
+        """Even if pin_manager.close() cannot delete the pin dir (e.g. AV lock), destination stays clean."""
+        created_pin_dirs: list[str] = []
+        real_ensure = dataset_export._PinManager._ensure_primary_dir
+
+        def track_pin_dir(pin_mgr):
+            d = real_ensure(pin_mgr)
+            if d not in created_pin_dirs:
+                created_pin_dirs.append(d)
+            return d
+
+        out_dir = os.path.join(self.tmp.name, "exports", "sibling_pin_check")
+        # Simulate Windows AV/indexer preventing rmtree of the pin dir during close().
+        with mock.patch.object(dataset_export._PinManager, "_ensure_primary_dir", autospec=True, side_effect=track_pin_dir), \
+             mock.patch.object(dataset_export._PinManager, "close", return_value=None):
+            res = dataset_export.export_sequence_dataset(
+                self.seq_dir,
+                out_dir,
+                project_metadata=self.project_meta,
+                timeline=self.timeline,
+                min_rating=4,
+                link_mode="copy",
+            )
+
+        self.assertTrue(res["ok"])
+        self.assertEqual(len(created_pin_dirs), 1)
+        pin_dir = created_pin_dirs[0]
+        # Pin dir must be a sibling inside parent_dir, never inside committed destination.
+        self.assertEqual(os.path.dirname(pin_dir), os.path.dirname(out_dir))
+        self.assertFalse(os.path.exists(os.path.join(out_dir, ".pins")))
+        self.assertEqual(sorted(os.listdir(out_dir)), ["dataset.json", "manifest.jsonl", "samples"])
+        # Clean up simulated locked pin dir.
+        shutil.rmtree(pin_dir, ignore_errors=True)
 
 
 if __name__ == "__main__":
