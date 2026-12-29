@@ -1032,8 +1032,8 @@ def run_mobile_and_narrow_regression(browser):
     assert not errs, f'640->mobile->desktop page errors: {errs}'
     page.close()
 
-    # 4. Compact desktop (1024x768): Expanded .h3cet-bar stays single-row with 0px overflow, + Clip is unclipped,
-    # primary controls stay visible, and secondary bulk actions open and work from the More overflow popover.
+    # 4. Compact & boundary desktop widths (1024px, 1200px, 1280px): Expanded .h3cet-bar stays single-row with 0px overflow,
+    # + Clip is unclipped, .h3cti-toggle ("Index") never overflows or overlaps .h3cet-ctx, and More collapses cleanly below 1260px.
     page = browser.new_page(viewport={'width': 1024, 'height': 768}, device_scale_factor=1)
     page.set_default_timeout(10000)
     errs, console_errs = [], []
@@ -1048,8 +1048,10 @@ def run_mobile_and_narrow_regression(browser):
     page.evaluate(settle_fn)
     page.wait_for_timeout(150)
 
-    compact_bar = page.evaluate("""() => {
+    measure_bar_js = """() => {
       const bar = document.querySelector('.h3cet-bar');
+      const ctx = document.querySelector('.h3cet-ctx');
+      const tog = bar?.querySelector('.h3cti-toggle');
       const addBtn = [...document.querySelectorAll('.h3cet-ctx button')].find((b) => b.textContent.trim() === '+ Clip');
       const moreBtn = document.querySelector('.h3cet-ctx button[data-action="ctx-more"]');
       const editBtn = document.querySelector('.h3cet-ctx button[data-action="open-composer"]');
@@ -1062,6 +1064,8 @@ def run_mobile_and_narrow_regression(browser):
         .some((a) => vis(document.querySelector(`.h3cet-ctx button[data-action="${a}"]`)));
       const br = bar?.getBoundingClientRect();
       const ar = addBtn?.getBoundingClientRect();
+      const tr = tog?.getBoundingClientRect();
+      const cr = ctx?.getBoundingClientRect();
       return {
         ox: document.documentElement.scrollWidth - window.innerWidth,
         barOvf: bar ? bar.scrollWidth - bar.clientWidth : -1,
@@ -1072,13 +1076,20 @@ def run_mobile_and_narrow_regression(browser):
         primaryVis: vis(clipTag) && vis(editBtn) && vis(moveLeft) && vis(addVid) && vis(desel) && vis(addBtn),
         moreVis: vis(moreBtn),
         secondaryInlineVis,
+        togOvf: tog ? tog.scrollWidth - tog.clientWidth : -1,
+        togRight: tr ? tr.right : -1,
+        ctxLeft: cr ? cr.left : -1,
       };
-    }""")
+    }"""
+
+    compact_bar = page.evaluate(measure_bar_js)
     assert compact_bar['ox'] == 0, f'1024x768 document overflow: {compact_bar}'
     assert compact_bar['barOvf'] == 0, f'1024x768 .h3cet-bar overflowed: {compact_bar}'
     assert compact_bar['barHeight'] <= 48, f'1024x768 .h3cet-bar wrapped to multiple rows: {compact_bar}'
     assert compact_bar['addClipInViewport'], f'1024x768 + Clip clipped outside viewport: {compact_bar}'
     assert compact_bar['primaryVis'] and compact_bar['moreVis'] and not compact_bar['secondaryInlineVis'], f'1024x768 toolbar layout mismatch: {compact_bar}'
+    assert compact_bar['togOvf'] <= 0, f'1024x768 .h3cti-toggle overflowed: {compact_bar}'
+    assert compact_bar['togRight'] <= compact_bar['ctxLeft'] + 0.5, f'1024x768 .h3cti-toggle overlapped .h3cet-ctx: {compact_bar}'
 
     # Open More menu, verify all 5 secondary actions and Escape focus restoration
     more_btn = page.locator('.h3cet-ctx button[data-action="ctx-more"]')
@@ -1120,7 +1131,29 @@ def run_mobile_and_narrow_regression(browser):
     page.evaluate(settle_fn)
     assert page.evaluate('editor.state.boxes.length') == before_count, 'Delete from More menu failed'
 
-    assert not errs and not console_errs, f'1024x768 errors: {errs} {console_errs}'
+    # Verify .h3cti-toggle never overflows or overlaps .h3cet-ctx across 1024px, 1200px, and 1280px (single + multi-select)
+    for vw, vh, expect_compact in [(1024, 768, True), (1200, 768, True), (1280, 800, False)]:
+        page.set_viewport_size({'width': vw, 'height': vh})
+        page.evaluate('() => { editor.select(0); }')
+        page.evaluate(settle_fn)
+        page.wait_for_timeout(120)
+        for sel_mode in ('single', 'multi'):
+            if sel_mode == 'multi':
+                page.evaluate('() => { editor.setSelectedIds(editor.state.boxes.slice(0, 2).map((b) => b.id)); }')
+                page.evaluate(settle_fn)
+            m = page.evaluate(measure_bar_js)
+            assert m['ox'] == 0, f'{vw}x{vh} {sel_mode} document overflowed: {m}'
+            assert m['barHeight'] <= 48, f'{vw}x{vh} {sel_mode} bar wrapped: {m}'
+            assert m['togOvf'] <= 0, f'{vw}x{vh} {sel_mode} .h3cti-toggle overflowed: {m}'
+            assert m['togRight'] <= m['ctxLeft'] + 0.5, f'{vw}x{vh} {sel_mode} .h3cti-toggle overlapped .h3cet-ctx: {m}'
+            assert m['moreVis'] is expect_compact and m['secondaryInlineVis'] is (not expect_compact), (
+                f'{vw}x{vh} {sel_mode} compact={expect_compact} mismatch: {m}'
+            )
+            if expect_compact:
+                assert m['barOvf'] == 0, f'{vw}x{vh} {sel_mode} bar overflowed: {m}'
+                assert m['addClipInViewport'], f'{vw}x{vh} {sel_mode} + Clip clipped: {m}'
+
+    assert not errs and not console_errs, f'1024/1200/1280 errors: {errs} {console_errs}'
     page.close()
 
 

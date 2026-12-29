@@ -1133,13 +1133,15 @@ function collectTextCues(state) {
 }
 
 const STYLE_ID = 'h3cet-style';
-const COMPACT_BAR_WIDTH = 1180;
+const COMPACT_BAR_WIDTH = 1260;
 const CSS = `
 .h3cet-root { position: relative; display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; min-width: 0; overflow: hidden; background: #10131a; color: #e2e6ef; font-size: 12px; contain: layout style; }
 .h3cet-root[hidden], .h3cet-root [hidden] { display: none !important; }
 .h3cet-bar { display: flex; align-items: center; gap: 8px; padding: 5px 10px; min-height: 36px; background: #171b24; border-bottom: 1px solid #282e3c; flex-shrink: 0; overflow-x: auto; }
-.h3cet-bar > .h3cti-bar { flex: 0 1 auto; min-width: 0; }
+.h3cet-bar > .h3cti-bar { flex: 0 1 auto; min-width: auto; }
 .h3cet-bar > .h3cti-bar .h3cti-search-wrap { min-width: 84px; }
+.h3cet-bar > .h3cti-bar .h3cti-count,
+.h3cet-bar > .h3cti-bar .h3cti-toggle { flex-shrink: 0; }
 .h3cet-group { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; }
 .h3cet-lbl { font-size: 11px; color: var(--h3c-text-muted, #9ca5b5); white-space: nowrap; }
 .h3cet-seg { display: inline-flex; align-items: center; background: #0f1219; border: 1px solid #2e3444; border-radius: 6px; padding: 2px; gap: 2px; }
@@ -1155,7 +1157,7 @@ const CSS = `
 .h3cet-root .h3cet-btn.is-danger { background: #331e20; border-color: #7c4240; color: #ffb3ad; }
 .h3cet-root .h3cet-btn.is-danger:hover:not(:disabled) { background: #472527; border-color: #a95a54; }
 .h3cet-root .h3cet-btn.is-primary { background: #2b456d; border-color: #5e89cc; color: #f2f7ff; }
-.h3cet-root .h3cet-btn.is-open { border-color: #5e89cc; background: #25344f; color: #eef5ff; }
+.h3cet-root .h3cet-btn.is-open { border-color: var(--h3c-state-active-border, #5e89cc); background: #25344f; color: #eef5ff; }
 .h3cet-root .h3cet-btn.is-icon { padding: 3px 5px; }
 .h3cet-stepper { display: inline-flex; align-items: center; background: #1b202a; border: 1px solid #343b4c; border-radius: 5px; overflow: hidden; }
 .h3cet-root .h3cet-stepper button { display: inline-flex; align-items: center; justify-content: center; min-width: var(--h3c-target-min, 24px); min-height: var(--h3c-target-min, 24px); box-sizing: border-box; border: none; background: transparent; color: #d0d7e5; padding: 3px 6px; cursor: pointer; font-size: 11px; line-height: 1.2; }
@@ -3731,10 +3733,24 @@ export class ExpandedTimeline {
     this.controlBar.classList.toggle('is-compact', compact);
     let bannerVisible = false;
 
+    const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+    const secondaryInlineBtns = [
+      this._ctxDupBtn,
+      this._ctxCopyAttrsBtn,
+      this._ctxPasteAttrsBtn,
+      this._ctxRenderSelBtn,
+      this._ctxDelBtn,
+    ];
+    const focusOnSecondaryInline = Boolean(activeEl && secondaryInlineBtns.includes(activeEl));
+    const focusOnMoreBtn = Boolean(activeEl && activeEl === this._ctxMoreBtn);
+    const focusInMorePopover = Boolean(
+      activeEl && this._activePopover?.key === 'ctx-more' && this._activePopover.el?.contains?.(activeEl),
+    );
+
     for (const node of [this._ctxClipTag, this._ctxEditBtn, this._ctxMoveGroup, this._ctxAddVidBtn, this._ctxDeselBtn]) {
       node.hidden = !hasSel;
     }
-    for (const node of [this._ctxDupBtn, this._ctxCopyAttrsBtn, this._ctxPasteAttrsBtn, this._ctxRenderSelBtn, this._ctxDelBtn]) {
+    for (const node of secondaryInlineBtns) {
       node.hidden = !hasSel || compact;
     }
     this._ctxMoreBtn.hidden = !hasSel || !compact;
@@ -3789,24 +3805,26 @@ export class ExpandedTimeline {
       this._ctxDelBtn.disabled = readOnly || state.boxes.length <= 1;
     }
 
+    this._ctxAddClipBtn.disabled = readOnly;
+
     if (this._activePopover?.key === 'ctx-more') {
       if (!hasSel || !compact) {
-        const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
-        const focusInMore = Boolean(
-          activeEl && (this._activePopover.el?.contains?.(activeEl) || activeEl === this._ctxMoreBtn),
-        );
         this._closeSubPopover({ restoreFocus: false });
-        if (focusInMore) {
-          const nextFocus = [this._ctxCopyAttrsBtn, this._ctxEditBtn, this._ctxAddClipBtn]
-            .find((btn) => btn && !btn.hidden && !btn.disabled);
-          nextFocus?.focus?.();
-        }
       } else {
         this._syncCtxMoreMenu();
       }
     }
 
-    this._ctxAddClipBtn.disabled = readOnly;
+    if ((focusInMorePopover && (!hasSel || !compact)) || (focusOnMoreBtn && this._ctxMoreBtn.hidden)) {
+      const nextFocus = [this._ctxCopyAttrsBtn, this._ctxEditBtn, this._ctxAddClipBtn]
+        .find((btn) => btn && !btn.hidden && !btn.disabled);
+      nextFocus?.focus?.();
+    } else if (focusOnSecondaryInline && activeEl.hidden) {
+      const nextFocus = [this._ctxMoreBtn, this._ctxEditBtn, this._ctxAddClipBtn]
+        .find((btn) => btn && !btn.hidden && !btn.disabled);
+      nextFocus?.focus?.();
+    }
+
     this.takeBanner.hidden = !bannerVisible;
     if (!bannerVisible && this.takeBanner.childNodes.length) this.takeBanner.replaceChildren();
   }

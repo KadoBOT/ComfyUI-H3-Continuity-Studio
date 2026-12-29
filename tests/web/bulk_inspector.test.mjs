@@ -491,7 +491,7 @@ test('expanded timeline _renderControlBar() exposes Copy Attrs, Paste Attrs, and
   assert.equal(et._ctxPasteAttrsBtn.disabled, false);
 });
 
-test('expanded timeline _renderControlBar() collapses secondary actions into More menu below 1180px and keeps state synchronized', () => {
+test('expanded timeline _renderControlBar() collapses secondary actions into More menu below 1260px and keeps state synchronized', () => {
   const { editor } = makeHistoryEditor(makeFiveClipDoc());
   const et = editor.expandedTimeline;
   et.active = true;
@@ -527,7 +527,7 @@ test('expanded timeline _renderControlBar() collapses secondary actions into Mor
   et._renderControlBar(editor.state, 1, editor.state.boxes[1]);
   assert.equal(items[1].disabled, false);
 
-  // Widening above 1180px restores inline buttons, hides More, closes overflow menu,
+  // Widening above 1260px restores inline buttons, hides More, closes overflow menu,
   // and moves focus from the closed menu to a visible inline control instead of dropping it.
   assert.equal(pop.contains(document.activeElement), true);
   et.controlBar.clientWidth = 1280;
@@ -541,6 +541,49 @@ test('expanded timeline _renderControlBar() collapses secondary actions into Mor
   assert.equal(et._ctxDelBtn.hidden, false);
   assert.equal(et._activePopover, null);
   assert.equal(document.activeElement, et._ctxCopyAttrsBtn);
+});
+
+test('expanded timeline _renderControlBar() migrates focus across compact/wide and deselect transitions when More popover is closed', () => {
+  const { editor } = makeHistoryEditor(makeFiveClipDoc());
+  const et = editor.expandedTimeline;
+  et.active = true;
+  editor.setSelectedIds(['b2', 'b3']);
+
+  // 1. Compact with closed popover, focus on More -> widen past 1260px -> moves focus to Copy Attrs
+  et.controlBar.clientWidth = 1200;
+  et._renderControlBar(editor.state, 1, editor.state.boxes[1]);
+  assert.equal(et._ctxMoreBtn.hidden, false);
+  assert.equal(et._activePopover, null);
+  et._ctxMoreBtn.focus();
+  assert.equal(document.activeElement, et._ctxMoreBtn);
+
+  et.controlBar.clientWidth = 1280;
+  et._renderControlBar(editor.state, 1, editor.state.boxes[1]);
+  assert.equal(et._ctxMoreBtn.hidden, true);
+  assert.equal(document.activeElement, et._ctxCopyAttrsBtn);
+
+  // 2. Wide with closed popover, focus on an inline secondary button -> narrow below 1260px -> moves focus to More
+  et._ctxDupBtn.focus();
+  assert.equal(document.activeElement, et._ctxDupBtn);
+  et.controlBar.clientWidth = 1200;
+  et._renderControlBar(editor.state, 1, editor.state.boxes[1]);
+  assert.equal(et._ctxDupBtn.hidden, true);
+  assert.equal(et._ctxMoreBtn.hidden, false);
+  assert.equal(document.activeElement, et._ctxMoreBtn);
+
+  // 3. Compact with closed popover, focus on More -> deselect -> moves focus to + Clip
+  et._renderControlBar(editor.state, null, null);
+  assert.equal(et._ctxMoreBtn.hidden, true);
+  assert.equal(document.activeElement, et._ctxAddClipBtn);
+
+  // 4. Wide with closed popover, focus on inline secondary button -> deselect -> moves focus to + Clip
+  et.controlBar.clientWidth = 1280;
+  et._renderControlBar(editor.state, 1, editor.state.boxes[1]);
+  et._ctxDelBtn.focus();
+  assert.equal(document.activeElement, et._ctxDelBtn);
+  et._renderControlBar(editor.state, null, null);
+  assert.equal(et._ctxDelBtn.hidden, true);
+  assert.equal(document.activeElement, et._ctxAddClipBtn);
 });
 
 test('expanded timeline More menu handles aria-expanded, toggle click, ArrowDown/ArrowUp/Escape, outside click, right align, and Render Selected focus', () => {
