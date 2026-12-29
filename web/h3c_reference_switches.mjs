@@ -1,5 +1,6 @@
 // Shared controls; the linked Timeline owns the saved reference selection.
 import { decorateIcon, icon } from './h3c_icons.mjs?v=e91c97b6efd3';
+import { ensureThemeStyle } from './h3c_theme.mjs?v=5d148575dc93';
 
 const CSS = `
 .h3cr-switches { min-width:0; padding:8px; border:1px solid var(--border-color,#343a46); border-radius:6px; }
@@ -23,16 +24,16 @@ const CSS = `
 .h3cr-kind svg { width:16px; height:16px; opacity:.75; }
 .h3cr-preview img { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; }
 .h3cr-enable { position:absolute; top:4px; left:4px; z-index:2; display:inline-flex; align-items:center; justify-content:center;
-  padding:3px; border-radius:999px; background:rgba(13,15,20,.82); border:1px solid rgba(255,255,255,.16);
-  color:#dfe3ea; font-size:10px; line-height:1; cursor:pointer; }
-.h3cr-enable input { width:13px; height:13px; margin:0; color-scheme:dark; accent-color:var(--h3b-accent); cursor:pointer; }
-.h3cr-card-actions { position:absolute; top:4px; right:4px; z-index:2; display:inline-flex; gap:3px;
+  min-width:var(--h3c-target-min,24px); min-height:var(--h3c-target-min,24px); padding:3px; border-radius:999px; background:rgba(13,15,20,.82); border:1px solid rgba(255,255,255,.16);
+  color:#dfe3ea; font-size:10px; line-height:1; cursor:pointer; box-sizing:border-box; }
+.h3cr-enable.h3c-checkbox-target > input[type="checkbox"] { margin:-3px; color-scheme:dark; accent-color:var(--h3b-accent); cursor:pointer; }
+.h3cr-card-actions { position:absolute; top:4px; right:4px; z-index:2; display:inline-flex; gap:var(--h3c-target-gap,4px);
   opacity:0; pointer-events:none; transition:opacity 120ms ease; }
 .h3cr-card:hover .h3cr-card-actions,
 .h3cr-card:focus-within .h3cr-card-actions { opacity:1; pointer-events:auto; }
 .h3cr-card-act,
 .h3cx-studio .h3cr-card-actions .h3cr-card-act.h3ci-button:not([role=tab]):has(>.h3ci-sr) {
-  width:20px; height:20px; min-width:20px; min-height:20px; padding:0 !important; margin:0;
+  width:var(--h3c-target-min,24px); height:var(--h3c-target-min,24px); min-width:var(--h3c-target-min,24px); min-height:var(--h3c-target-min,24px); padding:0 !important; margin:0;
   display:inline-flex; align-items:center; justify-content:center; border-radius:50%;
   border:1px solid rgba(255,255,255,.2); background:rgba(13,15,20,.86); color:#dfe3ea; cursor:pointer;
   transition:background-color 120ms ease, border-color 120ms ease, color 120ms ease;
@@ -58,6 +59,7 @@ const CSS = `
 
 export function fillReferenceSwitches(root, refs, disabled, changed, {replace, restore, preview: showPreview, clearDescriptions, replacementProblem} = {}) {
   const element = (tag, text) => { const node = document.createElement(tag); if (text) node.textContent = text; return node; };
+  ensureThemeStyle();
   if (!document.getElementById?.('h3cr-style')) {
     const style = element('style', CSS); style.id = 'h3cr-style'; document.head.append(style);
   }
@@ -109,7 +111,7 @@ export function fillReferenceSwitches(root, refs, disabled, changed, {replace, r
       preview.prepend(image);
       image.src = ref.preview;
     }
-    const enable = element('label'); enable.className = 'h3cr-enable';
+    const enable = element('label'); enable.className = 'h3cr-enable h3c-checkbox-target';
     enable.title = input.checked ? `Disable @${ref.name}` : `Enable @${ref.name}`;
     enable.append(input);
     media.append(preview, enable);
@@ -118,7 +120,7 @@ export function fillReferenceSwitches(root, refs, disabled, changed, {replace, r
       const controls = element('div'); controls.className = 'h3cr-card-actions';
       for (const [label, iconName, action] of [['Replace', 'upload', replace], ['Restore', 'restore', ref.replaced && restore]]) {
         if (!action) continue;
-        const control = element('button'); control.type = 'button'; control.className = 'h3cr-card-act';
+        const control = element('button'); control.type = 'button'; control.className = 'h3cr-card-act h3c-target-24';
         decorateIcon(control, iconName, `${label} reference ${ref.name}`);
         const problem = replacementProblem?.(ref) ?? '';
         control.title = problem || `${label} @${ref.name}`;
