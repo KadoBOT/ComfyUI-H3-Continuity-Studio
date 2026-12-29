@@ -1036,6 +1036,115 @@ class ProtectionSamplingTest(unittest.TestCase):
         self.assertEqual(out_segment.protection_receipt.descriptor['strength'], 0.0)
         self.assertIs(out_segment.protection_receipt.descriptor['windowed_protection'], True)
 
+    def test_multi_window_spatial_mask_gates_host_base_stats_and_restores_unmasked_region(self):
+        from h3_continuity import latents, timing
+
+        def make_long_spatial_clip():
+            latent, seg, front = self._carried_long(total_frames=413, context=39)
+            video, _ = latent['samples'].tensors
+            ctx_tok = seg.carried_video.shape[2]
+            total_tok = video.shape[2]
+            h_lat, w_lat = video.shape[3], video.shape[4]
+            base_video = torch.randn_like(video) * 0.5 + 0.2
+            base_video[:, :, :ctx_tok] = seg.carried_video
+            spatial_grid = torch.zeros((1, 1, total_tok, h_lat, w_lat), dtype=torch.float32)
+            spatial_grid[:, :, ctx_tok:, :, w_lat // 2:] = 1.0
+            latent = latents.apply_spatial_mask(
+                latent, base_video, spatial_grid,
+                edit_start_token=ctx_tok, edit_end_token=total_tok, node='H3 Timeline',
+            )
+            seg.timeline = {'patch': 'patch_spatial_mw', 'box': 'box_1', 'patch_kind': 'ai_chunk', 'has_spatial_mask': True}
+            seg.protection_source['has_spatial_mask'] = True
+            return latent, seg, front, base_video, ctx_tok, w_lat
+
+        def run_windowed(model, prepared_lat):
+            fn = model.model_options['model_function_wrapper']
+            guider = CpuGuider(model)
+            core = model.model
+
+            def windowed_outer(noise, latent_image, sampler, sigmas, denoise_mask=None, callback=None,
+                               disable_pbar=False, seed=None, latent_shapes=None):
+                vx, ax = protection._streams(latent_image, latent_shapes)
+                sub_v = vx[:, :, :10]
+                sub_a = ax[..., :timing.ticks_for_frames(timing.frames_for_tokens(10))]
+                sub_x, sub_shapes = comfy.utils.pack_latents((sub_v, sub_a))
+                w0 = types.SimpleNamespace(index_list=list(range(10)))
+                for sigma in sigmas[:-1]:
+                    fn(lambda xx, tt, **cc: xx.clone(), dict(
+                        input=sub_x,
+                        timestep=torch.full((sub_x.shape[0],), float(sigma)),
+                        c=dict(latent_shapes=sub_shapes, transformer_options={'context_window': w0}),
+                        cond_or_uncond=[0],
+                    ))
+                mutated_v = vx + 5.0
+                mutated = NestedTensor((mutated_v, ax)) if getattr(latent_image, 'is_nested', False) else comfy.utils.pack_latents((mutated_v, ax))[0]
+                return core.process_latent_out(mutated)
+
+            guider.outer_sample = windowed_outer
+            noise = types.SimpleNamespace(
+                seed=7,
+                generate_noise=lambda lat: NestedTensor([torch.zeros_like(t) for t in lat['samples'].tensors]),
+            )
+            with mock.patch('latent_preview.prepare_callback', side_effect=lambda m, st, out: None):
+                out_lat, _ = SamplerCustomAdvanced.execute(noise, guider, object(), torch.linspace(1, 0, 3), prepared_lat).args
+            return out_lat
+
+        descriptor = dict(method=protection.METHOD, source_box='a', source_stamp=[1, 2])
+
+        # 1. Upstream H3C_ContextWindows: skips spatial_anc_stats / spatial_photo_targets precomputation at execute().
+        lat_up, seg_up, front_up, base_up, ctx_tok, w_lat = make_long_spatial_clip()
+        base_m_up = patcher()
+        base_m_up.model.diffusion_model.blocks = range(48)
+        base_m_up.model_options['context_handler'] = object()
+        base_m_up.model_options['h3c_context_windows'] = {'context_length': 124, 'context_overlap': 39}
+        with (mock.patch.object(protection, 'load_anchors', return_value=(front_up, front_up, descriptor)),
+              mock.patch.object(protection, '_current_source'),
+              mock.patch.object(protection, 'compute_phase_stats', wraps=protection.compute_phase_stats) as spy_stats,
+              mock.patch.object(protection, '_compute_phase_rgb_photometric_targets',
+                                wraps=protection._compute_phase_rgb_photometric_targets) as spy_photo):
+            prot_up, prep_up, owned_up, _ = protection.H3C_ContinuityProtection.execute(
+                base_m_up, lat_up, seg_up, strength=0.70, mode='photometric', on_context_windows='auto',
+            ).args
+            self.assertFalse(any(call.kwargs.get('spatial_mask') is not None for call in spy_stats.call_args_list))
+            self.assertEqual(spy_photo.call_count, 0)
+            out_up = run_windowed(prot_up, prep_up)
+
+        desc_up = owned_up.protection_receipt.descriptor
+        self.assertTrue(owned_up.protection_receipt.complete)
+        self.assertIs(desc_up['windowed_protection'], True)
+        self.assertEqual(desc_up['strength'], 0.0)
+        self.assertIs(desc_up['spatial_mask'], True)
+        self.assertNotIn('spatial_mask_reference', desc_up)
+        out_vid_up = out_up['samples'].tensors[0]
+        self.assertTrue(torch.equal(out_vid_up[:, :, :ctx_tok], base_up[:, :, :ctx_tok]))
+        self.assertTrue(torch.equal(out_vid_up[:, :, ctx_tok:, :, :w_lat // 2], base_up[:, :, ctx_tok:, :, :w_lat // 2]))
+        self.assertFalse(torch.equal(out_vid_up[:, :, ctx_tok:, :, w_lat // 2:], base_up[:, :, ctx_tok:, :, w_lat // 2:]))
+
+        # 2. Downstream H3C_ContextWindows: switches to windowed at sample(), omits spatial_mask_reference, restores unmasked region.
+        lat_dn, seg_dn, front_dn, base_dn, ctx_tok_dn, w_lat_dn = make_long_spatial_clip()
+        base_m_dn = patcher()
+        base_m_dn.model.diffusion_model.blocks = range(48)
+        with (mock.patch.object(protection, 'load_anchors', return_value=(front_dn, front_dn, descriptor)),
+              mock.patch.object(protection, '_current_source')):
+            prot_dn, prep_dn, owned_dn, _ = protection.H3C_ContinuityProtection.execute(
+                base_m_dn, lat_dn, seg_dn, strength=0.70, mode='full', on_context_windows='auto',
+            ).args
+            cw_dn = prot_dn.clone()
+            cw_dn.model_options['context_handler'] = object()
+            cw_dn.model_options['h3c_context_windows'] = {'context_length': 124, 'context_overlap': 39}
+            out_dn = run_windowed(cw_dn, prep_dn)
+
+        desc_dn = owned_dn.protection_receipt.descriptor
+        self.assertTrue(owned_dn.protection_receipt.complete)
+        self.assertIs(desc_dn['windowed_protection'], True)
+        self.assertEqual(desc_dn['strength'], 0.0)
+        self.assertIs(desc_dn['spatial_mask'], True)
+        self.assertNotIn('spatial_mask_reference', desc_dn)
+        out_vid_dn = out_dn['samples'].tensors[0]
+        self.assertTrue(torch.equal(out_vid_dn[:, :, :ctx_tok_dn], base_dn[:, :, :ctx_tok_dn]))
+        self.assertTrue(torch.equal(out_vid_dn[:, :, ctx_tok_dn:, :, :w_lat_dn // 2], base_dn[:, :, ctx_tok_dn:, :, :w_lat_dn // 2]))
+        self.assertFalse(torch.equal(out_vid_dn[:, :, ctx_tok_dn:, :, w_lat_dn // 2:], base_dn[:, :, ctx_tok_dn:, :, w_lat_dn // 2:]))
+
     def test_strip_context_windows_removes_native_comfy_cw_wrappers_without_mutating_caller(self):
         from comfy_extras.nodes_context_windows import MiniMaxH3ContextWindowsNode
         base = patcher()

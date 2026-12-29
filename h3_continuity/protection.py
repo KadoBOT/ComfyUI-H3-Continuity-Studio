@@ -1707,7 +1707,7 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
     spatial_base_edit_in = None
     spatial_anc_stats = None
     spatial_photo_targets = None
-    if (spatial_video_mask is not None and spatial_base_video is not None
+    if (not windowed and spatial_video_mask is not None and spatial_base_video is not None
             and spatial_edit_has_active and _ctx_tok < _gen_end):
         spatial_base_edit_in = core.latent_format.process_in(
             spatial_base_video[:1, :, _ctx_tok:_gen_end].float()
@@ -2032,7 +2032,7 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
                 final_descriptor['spatial_mask'] = True
                 if not spatial_edit_has_active:
                     final_descriptor['spatial_mask_empty'] = True
-                elif spatial_anc_stats is not None:
+                elif not is_windowed and spatial_anc_stats is not None:
                     final_descriptor['spatial_mask_reference'] = 'host_base'
             receipt.descriptor = final_descriptor
             receipt.complete = True
