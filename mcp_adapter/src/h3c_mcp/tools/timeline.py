@@ -1310,11 +1310,167 @@ def _validate_box_patch_channels(box: dict[str, Any]) -> None:
                 )
 
 
+def _snapshot_clip_placements(tl: dict[str, Any]) -> dict[str, Any]:
+    boxes = tl.get('boxes') or []
+    is_tracks = _tracks_enabled(tl)
+    placements: list[dict[str, Any]] = []
+    by_id: dict[str, dict[str, Any]] = {}
+    cursor = 0
+    for idx, box in enumerate(boxes):
+        if not isinstance(box, dict) or not isinstance(box.get('id'), str):
+            continue
+        vis = max(0, int(_box_visible_frames(box)))
+        start = int(box['start']) if is_tracks and type(box.get('start')) is int else cursor
+        end = start + vis
+        cursor = end
+        raw_in = box.get('trim_in')
+        trim_in = raw_in if type(raw_in) is int and raw_in > 0 else 0
+        item = {
+            'id': box['id'],
+            'track': box.get('track') or 'legacy',
+            'start': start,
+            'end': end,
+            'visible': vis,
+            'trim_in': trim_in,
+            'index': idx,
+        }
+        placements.append(item)
+        by_id[item['id']] = item
+    track_priority = (
+        {
+            t['id']: i
+            for i, t in enumerate(tl.get('tracks') or [])
+            if isinstance(t, dict) and isinstance(t.get('id'), str)
+        }
+        if is_tracks
+        else {}
+    )
+    switches = [s for s in (tl.get('overlap_switches') or []) if isinstance(s, dict)] if is_tracks else []
+    total = max((p['end'] for p in placements), default=0)
+    return {
+        'placements': placements,
+        'by_id': by_id,
+        'is_tracks': is_tracks,
+        'track_priority': track_priority,
+        'switches': switches,
+        'total': total,
+    }
+
+
+def _reconcile_markers(
+    tl: dict[str, Any],
+    before_snapshot: dict[str, Any] | None,
+    *,
+    ripple: bool = True,
+    split_ranges: dict[str, list[dict[str, Any]]] | None = None,
+) -> None:
+    markers = tl.get('markers')
+    if not isinstance(markers, list) or not markers:
+        return
+    after = _snapshot_clip_placements(tl)
+    max_frame = max(0, after['total'] - 1)
+    if not ripple or not before_snapshot:
+        for marker in markers:
+            if not isinstance(marker, dict):
+                continue
+            raw = marker.get('frame', 0)
+            f = round(float(raw)) if _is_finite_number(raw) else 0
+            marker['frame'] = max(0, min(max_frame, f))
+        markers.sort(key=lambda m: int(m.get('frame', 0)) if isinstance(m, dict) else 0)
+        return
+
+    def owner_at(frame: int) -> dict[str, Any] | None:
+        if before_snapshot['is_tracks']:
+            active = [p for p in before_snapshot['placements'] if p['start'] <= frame < p['end']]
+            if not active:
+                return None
+            priority = before_snapshot['track_priority']
+            active.sort(key=lambda p: priority.get(p['track'], -1))
+            top = active[-1]
+            active_ids = {p['id'] for p in active}
+            for sw in before_snapshot['switches']:
+                sw_from, sw_to, sw_at = sw.get('from'), sw.get('to'), sw.get('at')
+                if (
+                    top['id'] in (sw_from, sw_to)
+                    and sw_from in active_ids
+                    and sw_to in active_ids
+                    and _is_finite_number(sw_at)
+                ):
+                    chosen_id = sw_from if frame < float(sw_at) else sw_to
+                    top = next((p for p in active if p['id'] == chosen_id), top)
+            return top
+        return next((p for p in before_snapshot['placements'] if p['start'] <= frame < p['end']), None)
+
+    next_markers: list[dict[str, Any]] = []
+    for marker in markers:
+        if not isinstance(marker, dict):
+            continue
+        raw = marker.get('frame', 0)
+        f = max(0, round(float(raw))) if _is_finite_number(raw) else 0
+        old_p = owner_at(f)
+        if old_p is None:
+            marker['frame'] = max(0, min(max_frame, f))
+            next_markers.append(marker)
+            continue
+
+        local_offset = f - old_p['start']
+        local_media = old_p['trim_in'] + local_offset
+
+        split_segs = split_ranges.get(old_p['id']) if split_ranges else None
+        if split_segs:
+            seg = next((s for s in split_segs if s['media_in'] <= local_media < s['media_out']), None)
+            if seg is None:
+                seg = split_segs[0] if local_media < split_segs[0]['media_in'] else split_segs[-1]
+            child_p = after['by_id'].get(seg['id'])
+            if child_p is not None:
+                clamped_off = max(0, min(child_p['visible'] - 1, local_media - seg['media_in'])) if child_p['visible'] > 0 else 0
+                marker['frame'] = max(0, min(max_frame, child_p['start'] + clamped_off))
+                next_markers.append(marker)
+            continue
+
+        anchor_old = old_p
+        new_p = after['by_id'].get(old_p['id'])
+        if new_p is None and before_snapshot['is_tracks']:
+            priority = before_snapshot['track_priority']
+            best = None
+            best_pri = -10**9
+            for cand in before_snapshot['placements']:
+                if cand['id'] == old_p['id']:
+                    continue
+                if not (cand['start'] <= f < cand['end']):
+                    continue
+                if cand['id'] not in after['by_id']:
+                    continue
+                pri = priority.get(cand['track'], -1)
+                if pri >= best_pri:
+                    best_pri = pri
+                    best = cand
+            if best is not None:
+                anchor_old = best
+                new_p = after['by_id'].get(best['id'])
+
+        if new_p is None:
+            continue
+
+        anchor_media = anchor_old['trim_in'] + (f - anchor_old['start'])
+        target_offset = anchor_media - new_p['trim_in']
+        clamped_off = max(0, min(new_p['visible'] - 1, target_offset)) if new_p['visible'] > 0 else 0
+        marker['frame'] = max(0, min(max_frame, new_p['start'] + clamped_off))
+        next_markers.append(marker)
+
+    next_markers.sort(key=lambda m: int(m.get('frame', 0)))
+    if next_markers:
+        tl['markers'] = next_markers
+    else:
+        tl.pop('markers', None)
+
+
 def apply_timeline_operations(
     document: dict[str, Any],
     operations: list[TimelineOperation],
     *,
     compile_mask: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
+    ripple_markers: bool = True,
 ) -> list[str]:
     """Apply typed NLE/settings edits to an authored document dict in-place, preserving uint64 seeds & opaque fields."""
     if not operations:
@@ -1324,6 +1480,7 @@ def apply_timeline_operations(
         raise StudioError('Document timeline must be a JSON object.', code='invalid_document')
     tl.setdefault('boxes', [])
     applied: list[str] = []
+    clip_op_ran = False
     patch_touched_box_ids: set[str] = set()
     box_mask_compile_targets: dict[tuple[str, str], tuple[dict[str, Any], dict[str, Any]]] = {}
 
@@ -1432,6 +1589,7 @@ def apply_timeline_operations(
             applied.append(f"set_loop:{box['id']}={'on' if item.loop else 'off'}")
 
         elif op == 'upsert_box':
+            before_markers = _snapshot_clip_placements(tl) if ripple_markers and isinstance(tl.get('markers'), list) and tl['markers'] else None
             payload = copy.deepcopy(item.box or {})
             box_id = item.box_id or payload.get('id')
             if not isinstance(box_id, str) or not box_id.strip():
@@ -1534,11 +1692,15 @@ def apply_timeline_operations(
                 _ensure_requires(tl, 'clip-edits-1')
             _sync_structured_prompts_requires(tl)
             _sync_clip_loras_requires(tl)
+            clip_op_ran = True
+            if before_markers is not None:
+                _reconcile_markers(tl, before_markers, ripple=True)
             applied.append(f'upsert_box:{box_id}')
 
         elif op == 'delete_box':
             if not item.box_id:
                 raise StudioError('delete_box requires box_id.', code='invalid_arguments')
+            before_markers = _snapshot_clip_placements(tl) if ripple_markers and isinstance(tl.get('markers'), list) and tl['markers'] else None
             idx, _ = _find_box(tl, item.box_id)
             tl['boxes'].pop(idx)
             for key in [k for k in box_mask_compile_targets if k[0] == item.box_id]:
@@ -1579,11 +1741,15 @@ def apply_timeline_operations(
             _sync_structured_prompts_requires(tl)
             _sync_cut_transitions_requires(tl)
             _sync_clip_loras_requires(tl)
+            clip_op_ran = True
+            if before_markers is not None:
+                _reconcile_markers(tl, before_markers, ripple=True)
             applied.append(f'delete_box:{item.box_id}')
 
         elif op == 'trim_box':
             if not item.box_id:
                 raise StudioError('trim_box requires box_id.', code='invalid_arguments')
+            before_markers = _snapshot_clip_placements(tl) if ripple_markers and isinstance(tl.get('markers'), list) and tl['markers'] else None
             idx, box = _find_box(tl, item.box_id)
             candidate = copy.deepcopy(box)
             if item.trim_in is not None:
@@ -1601,6 +1767,9 @@ def apply_timeline_operations(
             box.update(candidate)
             _cleanup_loop_flags(tl)
             _ensure_requires(tl, 'clip-edits-1')
+            clip_op_ran = True
+            if before_markers is not None:
+                _reconcile_markers(tl, before_markers, ripple=True)
             applied.append(f'trim_box:{item.box_id}')
 
         elif op == 'split_box':
@@ -1608,6 +1777,7 @@ def apply_timeline_operations(
                 raise StudioError('split_box requires box_id, new_box_id, and positive clip-local frame.', code='invalid_arguments')
             if any(isinstance(b, dict) and b.get('id') == item.new_box_id for b in tl['boxes']):
                 raise StudioError(f'Box id {item.new_box_id!r} already exists.', code='invalid_arguments')
+            before_markers = _snapshot_clip_placements(tl) if ripple_markers and isinstance(tl.get('markers'), list) and tl['markers'] else None
             idx, left = _find_box(tl, item.box_id)
             was_loop_closing = bool(left.get('loop_to_start') is True) and idx == _last_clip_index(tl)
             old_trim_in = int(left.get('trim_in') or 0)
@@ -1639,11 +1809,26 @@ def apply_timeline_operations(
             tl['boxes'].insert(idx + 1, right)
             _cleanup_loop_flags(tl)
             _ensure_requires(tl, 'clip-edits-1')
+            clip_op_ran = True
+            if before_markers is not None:
+                old_out_bound = int(old_trim_out) if old_trim_out is not None else max(split_at + 1, old_trim_in + _box_visible_frames(right) + item.frame)
+                _reconcile_markers(
+                    tl,
+                    before_markers,
+                    ripple=True,
+                    split_ranges={
+                        item.box_id: [
+                            {'id': item.box_id, 'media_in': old_trim_in, 'media_out': split_at},
+                            {'id': item.new_box_id, 'media_in': split_at, 'media_out': old_out_bound},
+                        ],
+                    },
+                )
             applied.append(f'split_box:{item.box_id}->{item.new_box_id}')
 
         elif op == 'freeze_frame':
             if not item.box_id:
                 raise StudioError('freeze_frame requires box_id.', code='invalid_arguments')
+            before_markers = _snapshot_clip_placements(tl) if ripple_markers and isinstance(tl.get('markers'), list) and tl['markers'] else None
             idx, box = _find_box(tl, item.box_id)
             candidate = copy.deepcopy(box)
             if item.freeze is None:
@@ -1657,6 +1842,9 @@ def apply_timeline_operations(
             if item.freeze is not None:
                 _ensure_requires(tl, 'clip-edits-1')
             _cleanup_loop_flags(tl)
+            clip_op_ran = True
+            if before_markers is not None:
+                _reconcile_markers(tl, before_markers, ripple=True)
             applied.append(f'freeze_frame:{item.box_id}')
 
         elif op == 'add_patch':
@@ -2573,6 +2761,9 @@ def apply_timeline_operations(
             )
             patch['spatial_mask'] = compiled
 
+    if not ripple_markers and clip_op_ran and isinstance(tl.get('markers'), list) and tl['markers']:
+        _reconcile_markers(tl, None, ripple=False)
+
     return applied
 
 
@@ -2798,8 +2989,9 @@ class TimelineTools(ToolGroup):
         target: Target,
         expected_revision: dict[str, StrictInt],
         operations: list[TimelineOperation],
+        ripple_markers: bool = True,
     ) -> dict[str, Any]:
-        """Revision-checked, uint64-safe NLE, Structured Prompt JSON (prompt_spec), Join Bridges, Cast/Bible & Story editor: boxes, seamless loop, long-chain settings (set_chain_settings), trims, splits, freezes, patches (including `visual_boxes` and `lock_to_boxes`, which auto-compiles `spatial_mask` via `/h3c/patches/mask-from-boxes`), markers, layers, bridges (insert/flf2va/edit with 1- or 2-axis bridge_camera including optional secondary_movement_id/secondary_variant_id/secondary_movement/secondary_direction), prompt_spec (set/patch/detach incl. shots[].camera_chain secondary_* — default for new/advanced-mode clips; keep all camera/framing/lens/focus/bokeh strictly inside shots[].composition + shots[].camera_chain), audio, scene maps, Cast entities/style/links/schedules, and timeline.story. Native saves surface `prompt_warnings` whenever structured clips have lint warnings."""
+        """Revision-checked, uint64-safe NLE, Structured Prompt JSON (prompt_spec), Join Bridges, Cast/Bible & Story editor: boxes, seamless loop, long-chain settings (set_chain_settings), trims, splits, freezes, patches (including `visual_boxes` and `lock_to_boxes`, which auto-compiles `spatial_mask` via `/h3c/patches/mask-from-boxes`), markers (with automatic `ripple_markers=True` marker rippling and sequence-bounds clamping across clip edits), layers, bridges (insert/flf2va/edit with 1- or 2-axis bridge_camera including optional secondary_movement_id/secondary_variant_id/secondary_movement/secondary_direction), prompt_spec (set/patch/detach incl. shots[].camera_chain secondary_* — default for new/advanced-mode clips; keep all camera/framing/lens/focus/bokeh strictly inside shots[].composition + shots[].camera_chain), audio, scene maps, Cast entities/style/links/schedules, and timeline.story. Native saves surface `prompt_warnings` whenever structured clips have lint warnings."""
         compile_mask = lambda payload: self.post('/h3c/patches/mask-from-boxes', payload)
         if target.kind == 'managed':
             project = self.client.json(managed_project_path(target))
@@ -2809,7 +3001,7 @@ class TimelineTools(ToolGroup):
                                   code='revision_conflict', status=409,
                                   details={'current_revision': {'project': project.get('revision')}})
             doc = {key: project[key] for key in ('name', 'timeline', 'settings', 'assets', 'consumer', 'semantic_boxes') if key in project}
-            applied = apply_timeline_operations(doc, operations, compile_mask=compile_mask)
+            applied = apply_timeline_operations(doc, operations, compile_mask=compile_mask, ripple_markers=ripple_markers)
             saved = self.client.json(
                 managed_project_path(target),
                 method='PUT',
@@ -2823,7 +3015,7 @@ class TimelineTools(ToolGroup):
                               code='revision_conflict', status=409,
                               details={'current_revision': view.get('revision')})
         doc = parse_json_object(view['document_json'])
-        applied = apply_timeline_operations(doc, operations, compile_mask=compile_mask)
+        applied = apply_timeline_operations(doc, operations, compile_mask=compile_mask, ripple_markers=ripple_markers)
         saved = self.post(
             '/h3c/agent/projects/save',
             dict(target=target.wire(), expected_revision=expected_revision, document=doc),

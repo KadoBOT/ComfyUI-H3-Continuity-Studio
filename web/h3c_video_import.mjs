@@ -1,6 +1,6 @@
 // Pure helpers for multi-video import, drag-and-drop filtering, resolution/aspect matching,
 // relinking missing imported clips, and applying Takes box_patch updates.
-import * as model from './h3c_timeline_model.mjs?v=84db4b021698';
+import * as model from './h3c_timeline_model.mjs?v=74081599fe56';
 import * as tracks from './h3c_tracks.mjs?v=2beaad31d4e1';
 
 export const VIDEO_EXTENSIONS = new Set(['.mp4', '.mov', '.webm', '.mkv', '.m4v', '.avi']);
@@ -122,6 +122,9 @@ export async function importVideoBatch(
       const frames = Math.max(1, Math.round(Number(result.frames) || existing?.frames || 1));
       const importName = String(result.entry?.source_name || displayName).trim();
       if (existing) {
+        const beforeMarkers = state.markers?.length && !model.isMarkerReconcileSuppressed(state)
+          ? model.snapshotClipPlacements(state)
+          : null;
         const prevVisible = tracks.enabled(state) ? model.visibleFrames(state, relinkIndex) : 0;
         existing.frames = frames;
         existing.exact = true;
@@ -137,6 +140,7 @@ export async function importVideoBatch(
         if (tracks.enabled(state) && model.visibleFrames(state, relinkIndex) > prevVisible) {
           tracks.resolveOverlaps(state, { trackId: existing.track, duration: (_, idx) => model.visibleFrames(state, idx) });
         }
+        if (beforeMarkers) model.reconcileMarkers(state, beforeMarkers);
         imported.push(relinkIndex);
       } else {
         const idx = model.addImportedBox(state, {
