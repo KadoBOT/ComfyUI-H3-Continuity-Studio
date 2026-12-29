@@ -140,7 +140,7 @@ Safety annotations: `RO` (read-only), `WRITE` (mutating, non-destructive), `DEST
 - **Safety**: `RO`, `IDEM`
 - **Parameters**: `q` (default `""`), `view` (`active` | `pinned` | `archived` | `trash` | `duplicates` | `empty` | `all`, default `active`), `folder` (default `""`), `sort` (`updated` | `created` | `title` | `clips` | `size`, default `updated`), `direction` (`asc` | `desc`, default `desc`), `include_projects` (default `true`)
 - **Routes**: `GET /h3c/library/projects`
-- **Behavior**: Searches and filters saved Studio projects using SQLite FTS, views, folders, duplicate/empty detection, per-project sequence `disk_bytes`, deduplicated workspace `total_disk_bytes`, and sort order (including `sort="size"`). Pass `include_projects=false` for a fast folder-first summary (`projects: []`, `default_folder: "General"`, `total_disk_bytes`, view `counts`, and per-view `folders` counts without reading per-project manifests), then expand one folder with `folder="<name>"` and `include_projects=true`.
+- **Behavior**: Searches and filters saved Studio projects using SQLite FTS, views, folders, duplicate/empty detection, per-project sequence `disk_bytes`, deduplicated workspace `total_disk_bytes` (`null` while any workspace sequence is uncached), and sort order (including `sort="size"`). Pass `include_projects=false` for a fast folder-first summary (`projects: []`, `default_folder: "General"`, `total_disk_bytes`, view `counts`, and per-view `folders` counts without reading per-project manifests), then expand one folder with `folder="<name>"` and `include_projects=true`.
 
 #### `h3_library_update_meta`
 - **Safety**: `WRITE`, `IDEM`

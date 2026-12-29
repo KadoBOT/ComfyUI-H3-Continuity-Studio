@@ -898,11 +898,15 @@ class LibraryServiceTest(unittest.TestCase):
         # Clear cache before verifying hit/miss behavior.
         library_service.invalidate_disk_bytes_cache()
 
-        # Fast summary (include_projects=False) on cold cache must NOT walk disk.
+        # Fast summary (include_projects=False) on cold cache must NOT walk disk or scan child dirs.
         with mock.patch.object(
             library_service,
             "_dir_disk_bytes",
             side_effect=AssertionError("include_projects=False must not walk disk on cold cache"),
+        ), mock.patch.object(
+            library_service,
+            "_disk_bytes_stamp",
+            side_effect=AssertionError("include_projects=False must not call _disk_bytes_stamp on cold cache"),
         ):
             cold_summary = library_service.list_projects(view="active", include_projects=False)
         self.assertTrue(cold_summary["ok"])
@@ -1002,6 +1006,20 @@ class LibraryServiceTest(unittest.TestCase):
         if symlinks_created:
             self.assertLess(res_alpha["projects"][0]["disk_bytes"], expected_a + 10000)
         self.assertEqual(walked_dirs, [os.path.normcase(os.path.abspath(str(dir_a)))])
+        # Workspace total_disk_bytes must remain None while Beta is still cold (never misreport Alpha's subset).
+        self.assertIsNone(res_alpha["total_disk_bytes"])
+
+        # A 0-match search on partial/cold cache must also keep total_disk_bytes as None (never 0).
+        res_nomatch = library_service.list_projects(view="active", q="no-such-project-xyz", include_projects=True)
+        self.assertEqual(res_nomatch["projects"], [])
+        self.assertIsNone(res_nomatch["total_disk_bytes"])
+
+        # Once Beta is also warmed, a filtered query reports the full deduplicated workspace total.
+        expected_b = sum(
+            p.stat().st_size for p in dir_b.rglob("*") if p.is_file() and not p.is_symlink()
+        )
+        res_beta = library_service.list_projects(view="active", folder="Beta", include_projects=True)
+        self.assertEqual(res_beta["total_disk_bytes"], expected_a + expected_b)
 
         # TTL expiration triggers recompute even when directory mtimes don't change (in-place overwrite).
         (dir_a / "clip.bin").write_bytes(b"a" * 3072)

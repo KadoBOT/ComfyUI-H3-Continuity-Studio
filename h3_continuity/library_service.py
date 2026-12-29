@@ -207,6 +207,16 @@ def _cached_total_disk_bytes(items: list[dict[str, Any]]) -> int | None:
         if norm_key in seen_seq_keys:
             continue
         seen_seq_keys.add(norm_key)
+        with _DISK_BYTES_CACHE_LOCK:
+            cached = _DISK_BYTES_CACHE.get(norm_key)
+        if cached is None:
+            try:
+                os.stat(seq_dir)
+            except OSError:
+                continue
+            return None
+        if (now - cached[2]) >= _DISK_BYTES_CACHE_TTL_S:
+            return None
         stamp = _disk_bytes_stamp(seq_dir)
         if stamp is None:
             with _DISK_BYTES_CACHE_LOCK:
@@ -635,7 +645,12 @@ def list_projects(
             item["rendered"] = _rendered(item["sequence"], rendered_cache)
 
     cached_workspace_total = _cached_total_disk_bytes(all_items)
-    total_disk_bytes = cached_workspace_total if cached_workspace_total is not None else filtered_disk_bytes
+    if cached_workspace_total is not None:
+        total_disk_bytes: int | None = cached_workspace_total
+    elif view_norm == "all" and not folder_norm and not q_text:
+        total_disk_bytes = filtered_disk_bytes
+    else:
+        total_disk_bytes = None
 
     return {
         "ok": True,
