@@ -339,8 +339,8 @@ class H3C_Sequence(io.ComfyNode):
         )
 
     @classmethod
-    def fingerprint_inputs(cls, name, continue_from, **kwargs):
-        if not isinstance(name, str):
+    def fingerprint_inputs(cls, name=None, continue_from=None, **kwargs):
+        if not isinstance(name, str) or continue_from is None:
             return float("nan")
         return validation.safe_fingerprint(
             lambda: f"{store.manifest_fingerprint(store.sequence_dir(sequences_root(), name))}:{continue_from}"
@@ -1011,8 +1011,9 @@ class H3C_SaveSegment(io.ComfyNode):
         )
 
     @classmethod
-    def check_lazy_status(cls, segment, latent, fps, write_full_video, crf, images=_UNCONNECTED, audio=_UNCONNECTED,
-                          description="", color_space="sRGB", codec="H.264", guide_frames=_UNCONNECTED):
+    def check_lazy_status(cls, segment=None, latent=None, fps=None, write_full_video=None, crf=None,
+                          images=_UNCONNECTED, audio=_UNCONNECTED, description="", color_space="sRGB",
+                          codec="H.264", guide_frames=_UNCONNECTED, **kwargs):
         """Request only connected, unevaluated lazy inputs required by this run.
 
         ComfyUI passes `None` for connected-but-unevaluated lazy inputs and omits unconnected optional inputs.
