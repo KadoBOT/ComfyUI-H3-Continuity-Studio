@@ -1,4 +1,4 @@
-import {ReferenceClient,applyReferenceApproval,applyReferenceApprovals,requiredAssets,preparationOf} from './h3c_reference_preparation.mjs?v=185aef5f3bdb';
+import {ReferenceClient,applyReferenceApproval,applyReferenceApprovals,requiredAssets,preparationOf} from './h3c_reference_preparation.mjs?v=4414061be446';
 // Mounts the H3 Timeline face on H3C_Timeline nodes, edits the Timeline in the Studio, and keeps its status in sync
 // with the server. Browsers may cache the .mjs helpers, so their ?v= tags come from node tools/module_versions.mjs --write.
 import { freshProject } from './h3c_new_project.mjs?v=676cc41c9a0a';
@@ -32,26 +32,26 @@ import {
   pauseBatch as pauseServerBatch,
   resumeBatch as resumeServerBatch,
   stopScopedRuns,
-} from './h3c_batch_client.mjs?v=1d89011e2674';
+} from './h3c_batch_client.mjs?v=d28ef102ebe1';
 import { DEFAULT_AHEAD, QueueFeed, feedNote, lookupRunState, lookupRunStates, queueAhead } from './h3c_queue_feed.mjs?v=e716477f6f11';
 import { ContinuousExportClient, parsePreflightResponse } from './h3c_continuous_export_client.mjs?v=b80a051ff4b3';
-import { studio } from './h3c_studio.mjs?v=975451e8db24';
-import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=bcc5c3a712a3';
+import { studio } from './h3c_studio.mjs?v=a72d072dfb07';
+import { FACE_HEIGHT, TimelineFace } from './h3c_timeline_face.mjs?v=5ef918c0b4f8';
 import { optionalSocketsExpanded, resolveTriggerWords, revealOptionalSocket as revealOptionalSocketOnNode, setOptionalSocketsExpanded, syncOptionalSockets } from './h3c_timeline_sockets.mjs?v=8f12e076c7cb';
-import { formatUserError, unwiredSocketError } from './h3c_copy.mjs?v=b18bd8e6b009';
-import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=1ea6e65593b3';
+import { formatUserError, unwiredSocketError } from './h3c_copy.mjs?v=b1859ce74ddd';
+import { TimelineEditor, buildRunRequest, prepareBatchStep } from './h3c_timeline_editor.mjs?v=8b9d3e49903d';
 import { referenceFile, referenceSource, referencePools, referenceType, effectiveRefmods, parseState, serialize, unknownFeatures, readOnlyNote } from './h3c_timeline_model.mjs?v=0194171aef99';
 import {referenceImageFile} from './h3c_reference_sources.mjs?v=e3ade8730580';
 import { pictureRefs } from './h3c_pictures.mjs?v=7c3cfd121447';
 import { voiceRefs } from './h3c_voices.mjs?v=6870a292314f';
 import {captureRecipe,captureTimelineId,captureStillBody,stillTimelineBody,recipeControls,StillClient,isolateVideoPrompt,videoOutputs,hasVideoOutput as compiledVideoOutput,graphWiring} from './h3c_stills.mjs?v=827b2c80533c';
-import {StillBatchClient} from './h3c_still_batch.mjs?v=d00dfe05301c';
-import {boundarySnapshot} from './h3c_frame_images.mjs?v=0cd2a47decaf';
+import {StillBatchClient} from './h3c_still_batch.mjs?v=9f43cf2de939';
+import {boundarySnapshot} from './h3c_frame_images.mjs?v=0366d9d55261';
 import {stillPromptSource,sameStillPromptSource} from './h3c_still_prompt_preparation.mjs?v=6cd6f4691384';
-import { TakesClient, reconcileMissingNote } from './h3c_takes.mjs?v=29df49db379a';
+import { TakesClient, reconcileMissingNote } from './h3c_takes.mjs?v=2d72e541e60d';
 import {ProjectSession, cloneJSON, forkProject, parseJSON, projectErrorMessage, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {registerProjectAssets} from './h3c_project_assets.mjs?v=ec5c33754528';
-import {TimelineHistory, activeTakesDiff, dropReceipts, withLiveReceipts} from './h3c_history.mjs?v=c80c7fd503ea';
+import {TimelineHistory, activeTakesDiff, dropReceipts, withLiveReceipts} from './h3c_history.mjs?v=9e79d725010a';
 import {confirmRegeneration} from './h3c_regeneration.mjs?v=66a6c378db9f';
 import {openConfirmDialog} from './h3c_confirm_dialog.mjs?v=d5cb64f29666';
 import {findClipLoraRouter, compiledClipLoraRouter, wireClipLoraRouterGraph} from './h3c_lora_router.mjs?v=14c83c3c45f9';
@@ -2116,7 +2116,13 @@ export class TimelineHost {
       if (cleanTitle || starterTemplateId) {
         this.saved.changed();
         try { await this.saved.flush({ifDirty: true}); }
-        catch (error) { throw new Error(`The Timeline was reset, but is not saved yet: ${error?.message ?? error}`); }
+        catch (error) {
+          const detail = formatUserError(error, 'Could not save the new project yet.');
+          const postResetError = new Error(`The Timeline was reset, but is not saved yet: ${detail}`);
+          postResetError.postResetSaveFailure = true;
+          postResetError.cause = error;
+          throw postResetError;
+        }
       } else {
         this._projectStatus?.(this.isAutosaveEnabled() ? '' : AUTOSAVE_OFF);
       }

@@ -32,7 +32,7 @@ Four top tabs switch the centre workspace while the Timeline dock and its transp
 | View | Use it to |
 | --- | --- |
 | **Viewer** | Watch the **Full video** (or **Video so far**), the selected **Clip take**, a rendered **Bridge** (`Bridge → Clip N`), **Compare with active take**, or live denoising previews (with **Stop** and a **PiP** pop-out button to keep watching while editing other tabs), plus **Open in new tab**, **Download**, and **Pin moment for…**. |
-| **Story** | Write a full timed story with AI (**Write Full Story**) or work stage-by-stage with duration/pacing controls, creative brief, synced visual style, idea images, editable [Outline beats, continuity notes, and checkpoints](../story/writer.md) (`Brief | Outline | Continuity | Checkpoints`), and configure the AI backend (**ComfyUI Generate Text node** vs **OpenAI-compatible API endpoint**), **Thinking** effort, and **Chunk AI media mode**. |
+| **Story** | Write a full timed story with AI (**Write Full Story**) or work stage-by-stage with duration/pacing controls, creative brief, synced visual style, idea images, editable [Outline beats, continuity notes, and checkpoints](../story/writer.md) (`Brief | Outline | Continuity | Checkpoints`), and configure the AI provider (**ComfyUI Generate Text node** vs **External AI service**), **Thinking** effort, and **Chunk AI media mode**. |
 | **Cast** | Generate, extract, or sync Cast entries with the **AI Cast Director** and edit the [Cast Entity Registry](../story/cast.md): characters, places, props, visual style, looks, voice clips, AI field assist, and reference image preparation. |
 | **References** | Manage Timeline **Pictures** and **RefMods** in a wider view. |
 

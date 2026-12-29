@@ -281,7 +281,8 @@ test('refreshCheckpoints renders role="alert" error and working guarded Retry bu
   for (const container of [studio.checkpointList, studio.storySavedList]) {
     const alerts = findAll(container, (n) => n.getAttribute?.('role') === 'alert');
     assert.equal(alerts.length, 1, 'should render role="alert" message');
-    assert.match(alerts[0].textContent, /Could not load checkpoints: 502 Bad Gateway/);
+    assert.match(alerts[0].textContent, /Could not load checkpoints:.*invalid response/i);
+    assert.doesNotMatch(alerts[0].textContent, /502 Bad Gateway/);
     const retryBtn = buttonNamed(container, 'Retry');
     assert.ok(retryBtn, 'should render Retry button');
   }

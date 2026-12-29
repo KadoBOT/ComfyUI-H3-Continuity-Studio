@@ -1,13 +1,13 @@
 import {decorateIcon, icon, setIconLabel} from './h3c_icons.mjs?v=e91c97b6efd3';
-import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=ae77ca8bf47e';
-import {LibraryManager} from './h3c_library_manager.mjs?v=464a1d106936';
+import {DatasetExportDialog} from './h3c_dataset_export_dialog.mjs?v=b45cce05203c';
+import {LibraryManager} from './h3c_library_manager.mjs?v=aa69b496e6db';
 import {rememberDisclosures} from './h3c_switch_section.mjs?v=04e3bb4043b7';
 // The Studio: the page's one full-window view of a Timeline. While open it holds the editor's regions, and the linked
 // Story's actions, story and files, in its own layout, and it gives each one back to the place it came from when it
 // closes, opens another Timeline or the Timeline's Story changes. Its Story page edits the Story node's inputs.
 import { estimateRemainingMs, formatDuration, liveBadge, progressText, watchStatus } from './h3c_render_watch.mjs?v=e592a2b8749a';
-import { isBatchActive, isBatchNotice, isBatchPaused, isBatchPausedOnError, isBatchRecoverable } from './h3c_batch_client.mjs?v=1d89011e2674';
-import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=d00dfe05301c';
+import { isBatchActive, isBatchNotice, isBatchPaused, isBatchPausedOnError, isBatchRecoverable } from './h3c_batch_client.mjs?v=d28ef102ebe1';
+import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=9f43cf2de939';
 import { templateRow } from './h3c_templates.mjs?v=f06546885f92';
 import { ideaImagesRow } from './h3c_idea_images.mjs?v=4b4e31ba783d';
 import { formatCastChanges } from './h3c_story_client.mjs?v=04c9216e258e';
@@ -18,20 +18,20 @@ import * as tracks from './h3c_tracks.mjs?v=2beaad31d4e1';
 import { draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=b26d3dab5cf5';
 import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3c_sequence_player.mjs?v=78572a13566d';
 import { ComparePlayer } from './h3c_compare_player.mjs?v=4953a1a394d9';
-import {historyShortcut} from './h3c_history.mjs?v=c80c7fd503ea';
+import {historyShortcut} from './h3c_history.mjs?v=9e79d725010a';
 import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=7372258896e8';
 import {captureFocusOrigin, focusSurface, restoreFocus} from './h3c_focus.mjs?v=f52e67a0f441';
 import {bindActionButton, bindMenuPopover, bindSplitter, bindTablist, createLiveAnnouncer, wireRadioGroup} from './h3c_a11y.mjs?v=86429c164546';
-import {createModalFocusManager, getActiveModalLayers} from './h3c_focus_trap.mjs?v=b350e23a78be';
+import {createModalFocusManager, getActiveModalLayers, openAccessibleModalDialog} from './h3c_focus_trap.mjs?v=b350e23a78be';
 import {createConfirmDialog, openConfirmDialog} from './h3c_confirm_dialog.mjs?v=d5cb64f29666';
 import {createAsyncLock, runAsyncAction} from './h3c_async.mjs?v=39940d9948c7';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {StageTransport} from './h3c_transport.mjs?v=d9f67bd82390';
-import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=de172c6a9e53';
+import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=b0803424aa33';
 import {StageAnnotationsOverlay} from './h3c_stage_annotations.mjs?v=b6797c5e03d0';
 import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=2ef2ff03450b';
-import {CONTINUOUS_EXPORT_COPY, DATASET_EXPORT_COPY, OPTIONAL_SOCKET_COPY, formatUnwiredSocketGuidance, formatUserError} from './h3c_copy.mjs?v=b18bd8e6b009';
+import {CONTINUOUS_EXPORT_COPY, DATASET_EXPORT_COPY, OPTIONAL_SOCKET_COPY, formatUnwiredSocketGuidance, formatUserError} from './h3c_copy.mjs?v=b1859ce74ddd';
 import {scopesMatch} from './h3c_continuous_export_client.mjs?v=b80a051ff4b3';
 import {buildStarterClipSpec, getStarterTemplate, listStarterTemplates} from './h3c_starter_templates.mjs?v=da67462d3fff';
 import {
@@ -1110,6 +1110,7 @@ export class Studio {
     // Studio nor ComfyUI hears keys, so while the Studio is open the page's keys come to it.
     document.addEventListener('keydown', (event) => {
       if (root.hidden || this.libraryManager?.isOpen || this.datasetExportDialog?.isOpen
+        || this.projectErrorDialog?.open
         || document.querySelector?.('dialog.h3cr-lightbox[open], dialog.h3cb-paste-dialog[open]')
         || findActiveNestedDialog(this)
         || (event.target !== document.body && event.target !== document.documentElement)) return;
@@ -2655,32 +2656,61 @@ export class Studio {
       starterField);
     const message = el('p', 'h3cx-note');
     message.setAttribute('aria-live', 'polite');
-    const cancel = button('Cancel', 'Keep this project open', () => dialog.close());
+    let submitting = false;
+    dialog._submitting = false;
+    const cancel = button('Cancel', 'Keep this project open', () => {
+      if (submitting) return;
+      dialog.close();
+    });
     const reason = host.newProjectBusy?.();
+    const setInlineError = (text) => {
+      message.removeAttribute('aria-live');
+      message.setAttribute('role', 'alert');
+      message.textContent = text;
+      this.announcer?.announce(text, {politeness: 'assertive'});
+    };
+    const clearInlineError = () => {
+      if (reason || submitting) return;
+      if (message.getAttribute('role') === 'alert') {
+        message.textContent = '';
+        message.removeAttribute('role');
+        message.setAttribute('aria-live', 'polite');
+      }
+    };
+    const setSubmitting = (active) => {
+      submitting = Boolean(active);
+      dialog._submitting = submitting;
+      create.disabled = submitting || !!reason;
+      cancel.disabled = submitting;
+      titleInput.disabled = submitting;
+      folderSelect.disabled = submitting;
+      newFolderInput.disabled = submitting;
+      starterSelect.disabled = submitting;
+    };
+    dialog.addEventListener('cancel', (event) => {
+      if (submitting) event.preventDefault();
+    });
     folderSelect.addEventListener('change', () => {
       const isNew = folderSelect.value === '__new__';
       newFolderInput.hidden = !isNew;
-      if (!reason) {
-        message.textContent = '';
-        message.removeAttribute('role');
-      }
+      clearInlineError();
       if (isNew) newFolderInput.focus?.();
     });
+    titleInput.addEventListener('input', clearInlineError);
+    newFolderInput.addEventListener('input', clearInlineError);
     const submit = async () => {
-      if (create.disabled) return;
+      if (submitting || create.disabled) return;
       const isCreatingFolder = folderSelect.value === '__new__';
       const chosenFolder = isCreatingFolder
         ? newFolderInput.value.trim()
         : (String(folderSelect.value || '').trim() || defaultFolder);
       if (isCreatingFolder && !chosenFolder) {
-        message.setAttribute('role', 'alert');
-        message.textContent = 'Enter a folder name.';
+        setInlineError('Enter a folder name.');
         newFolderInput.focus?.();
         return;
       }
-      message.textContent = '';
-      message.removeAttribute('role');
-      create.disabled = true;
+      clearInlineError();
+      setSubmitting(true);
       try {
         await host.newProject({
           title: titleInput.value.trim(),
@@ -2688,11 +2718,19 @@ export class Studio {
           ...(isCreatingFolder ? {createFolder: true} : {}),
           ...(starterSelect.value ? {starterTemplateId: starterSelect.value} : {}),
         });
+        setSubmitting(false);
+        if (!dialog.open || this.newProjectDialog !== dialog) return;
         dialog.close();
       } catch (error) {
-        create.disabled = false;
-        message.setAttribute('role', 'alert');
-        message.textContent = formatUserError(error, 'Could not create the project. Check your inputs and try again.');
+        setSubmitting(false);
+        if (error?.postResetSaveFailure) {
+          if (dialog.open) dialog.close();
+          host.saved?.syncErrorBanner?.();
+          this.showErrorNotice(error);
+          return;
+        }
+        if (!dialog.open || this.newProjectDialog !== dialog) return;
+        setInlineError(formatUserError(error, 'Could not create the project. Check your inputs and try again.'));
         create.focus?.();
       }
     };
@@ -2993,13 +3031,15 @@ export class Studio {
   }
 
   showStatusToast(message, {error = false, autoHideMs = 5000} = {}) {
-    const text = String(message ?? '').trim();
+    const isError = Boolean(error);
+    const text = isError
+      ? (message == null || (typeof message === 'string' && !message.trim()) ? '' : formatUserError(message))
+      : String(message ?? '').trim();
     if (!text) {
       this.hideStatusToast();
       return;
     }
     this._pauseStatusToastTimer();
-    const isError = Boolean(error);
     if (this.statusToast) {
       this.statusToast.setAttribute('role', isError ? 'alert' : 'status');
       this.statusToast.setAttribute('aria-live', isError ? 'assertive' : 'polite');
@@ -3093,12 +3133,15 @@ export class Studio {
   }
 
   showErrorNotice(message) {
-    const raw = String(message ?? '').trim();
-    if (!raw) {
+    if (message == null || (typeof message === 'string' && !message.trim())) {
       this.hideErrorNotice();
       return;
     }
-    const text = formatUserError(raw, raw);
+    const text = formatUserError(message);
+    if (!text) {
+      this.hideErrorNotice();
+      return;
+    }
     if (this.errorToastText) setText(this.errorToastText, text);
     if (this.errorToast) this.errorToast.hidden = false;
     this.announcer?.announce(text, { politeness: 'assertive' });
@@ -3742,8 +3785,8 @@ export class Studio {
     } catch (err) {
       if (host !== this.host || host.projectStore?.projectId !== expectedPid) return;
       this._checkpointMutationButtons = [];
-      const detail = err?.message ? `: ${err.message}` : '';
-      const message = `Could not load checkpoints${detail}`;
+      const detail = err ? formatUserError(err, 'Try again.') : '';
+      const message = detail ? `Could not load checkpoints: ${detail}` : 'Could not load checkpoints.';
       const renderErrorInto = (container) => {
         container.replaceChildren();
         const row = el('div', 'h3ct-row h3cx-checkpoint-error');
@@ -3762,21 +3805,41 @@ export class Studio {
 
   showProjectError(error) {
     ensureFocusStyle();
+    const previousFocus = this._projectErrorController?.getPreviousFocus?.() ?? undefined;
+    if (this._projectErrorController) {
+      const prevController = this._projectErrorController;
+      this._projectErrorController = null;
+      prevController.close({restoreFocus: false, reason: 'replaced'});
+    }
+    if (this.projectErrorDialog) {
+      const prevDialog = this.projectErrorDialog;
+      this.projectErrorDialog = null;
+      try { prevDialog.close?.(); } catch {}
+      try { prevDialog.remove?.(); } catch {}
+    }
     const dialog = this.projectErrorDialog = el('dialog', 'h3cx-new-project');
     dialog.setAttribute('data-h3c-surface', '');
     dialog.setAttribute('aria-labelledby', 'h3cx-project-error-title');
     const message = el('p', null, formatUserError(error, 'Could not create the project. Check your inputs and try again.'));
     message.setAttribute('role', 'alert');
-    dialog.append(Object.assign(el('h2', 'h3cx-title', 'New project failed'), {id:'h3cx-project-error-title'}), message);
-    dialog.append(button('Close', 'Dismiss this error and stay in Studio', () => { dialog.close(); }));
-    dialog.addEventListener('close', () => {
-      dialog.remove();
-      this.projectErrorDialog = null;
-      (this.root.hidden ? document.querySelector('canvas') : this.root)?.focus();
+    let controller = null;
+    const closeBtn = button('Close', 'Dismiss this error and stay in Studio', () => {
+      if (controller) controller.close({restoreFocus: true, reason: 'button'});
+      else dialog.close();
     });
+    dialog.append(Object.assign(el('h2', 'h3cx-title', 'New project failed'), {id:'h3cx-project-error-title'}), message, closeBtn);
     document.body.append(dialog);
-    dialog.showModal();
-    dialog.querySelector('button').focus();
+    controller = openAccessibleModalDialog(dialog, {
+      previousFocus,
+      initialFocus: closeBtn,
+      fallbackFocus: () => (this.root && !this.root.hidden ? this.root : document.querySelector?.('canvas')),
+      removeOnClose: true,
+      onClose: () => {
+        if (this.projectErrorDialog === dialog) this.projectErrorDialog = null;
+        if (this._projectErrorController === controller) this._projectErrorController = null;
+      },
+    });
+    this._projectErrorController = controller;
   }
 
   // With `link: false` the Cast page leaves boxes without a cast unlinked, as when the Studio follows an Undo.
@@ -7871,9 +7934,21 @@ export class Studio {
       if (event.key === 'Escape') { event.preventDefault(); this.closeExportDialog(); }
       return;
     }
+    if (this.projectErrorDialog?.open) {
+      event.stopPropagation();
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        if (this._projectErrorController) this._projectErrorController.close({restoreFocus: true, reason: 'escape'});
+        else this.projectErrorDialog.close();
+      }
+      return;
+    }
     if (this.newProjectDialog?.open) {
       event.stopPropagation();
-      if (event.key === 'Escape') { event.preventDefault(); this.newProjectDialog.close(); }
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        if (!this.newProjectDialog._submitting) this.newProjectDialog.close();
+      }
       return;
     }
     const nestedDialogEl = findActiveNestedDialog(this);
@@ -8697,7 +8772,9 @@ export class Studio {
   }
 
   _announceGrabStatus(message, { error = false, autoHideMs = 5000 } = {}) {
-    const text = String(message || '');
+    const text = error
+      ? (message == null || (typeof message === 'string' && !message.trim()) ? '' : formatUserError(message))
+      : String(message || '');
     this._setPinNote(text);
     if (!text) return;
     if (typeof this.showStatusToast === 'function') {
@@ -9197,7 +9274,7 @@ export class Studio {
       if (isStale()) return null;
       const msg = error?.name === 'SecurityError'
         ? 'Cannot capture video frame due to cross-origin (CORS) restrictions.'
-        : (error?.message ?? String(error));
+        : error;
       this._announceGrabStatus(msg, { error: true });
       return null;
     } finally {
@@ -10234,7 +10311,7 @@ export class Studio {
         if (chosen.patch) await panel.askPatch(chosen.box, chosen.patch, undefined, undefined, {shield: true});
         else await panel.ask(chosen.box, undefined, undefined, {shield: true});
       } catch (err) {
-        fetchError = err?.message ?? String(err);
+        fetchError = formatUserError(err, 'Could not load takes.');
       } finally {
         if (this._activePromoteToken === token) {
           this._activePromoteToken = null;

@@ -216,10 +216,16 @@ test('openNewProject keeps dialog open, preserves form values, restores focus, a
   assert.equal(starterSelect.value, chosenTemplate, 'Starter template selection must be preserved');
   assert.equal(createBtn.disabled, false, 'Create project button must be re-enabled');
   assert.equal(document.activeElement, createBtn, 'Focus must return to Create project button');
-  assert.equal(message.getAttribute('aria-live'), 'polite');
+  assert.equal(message.getAttribute('aria-live'), null, 'role=alert element must not also carry conflicting aria-live=polite');
   assert.equal(message.getAttribute('role'), 'alert');
   assert.doesNotMatch(message.textContent, /Server error 500|HTTP 500|\b500\b/i);
   assert.match(message.textContent, /internal error|try again/i);
+
+  // Typing into titleInput clears the stale inline alert and restores polite live region.
+  titleInput.dispatchEvent({type: 'input', target: titleInput});
+  assert.equal(message.textContent, '');
+  assert.equal(message.getAttribute('role'), null);
+  assert.equal(message.getAttribute('aria-live'), 'polite');
 
   // Retrying with preserved fields succeeds and closes the dialog cleanly.
   createBtn.click();
@@ -328,4 +334,135 @@ test('Shared UI error sinks (Studio.showActivity, LibraryManager.showStatus, Tak
   assert.equal(res.ok, false);
   assert.doesNotMatch(res.error, /History lookup|HTTP|500/i);
   assert.match(res.error, /internal error|try again/i);
+});
+
+test('LibraryManager.refresh normalizes raw errors in both statusBanner and inline loadError', async () => {
+  setupStudioDom();
+  const lib = new LibraryManager({
+    request: async () => {
+      const err = new Error('Server error 500');
+      err.status = 500;
+      throw err;
+    },
+  });
+  await lib.refresh();
+  assert.ok(lib.loadError);
+  assert.doesNotMatch(lib.loadError, /Server error 500|HTTP 500|\b500\b/i);
+  assert.match(lib.loadError, /internal error|try again/i);
+  assert.doesNotMatch(lib.statusMessage, /Server error 500|HTTP 500|\b500\b/i);
+  assert.match(lib.statusMessage, /internal error|try again/i);
+
+  const inlineWrap = lib._renderInlineError('TypeError: Failed to fetch');
+  const msgEl = findAll(inlineWrap, (n) => n.classList.contains('h3cl-empty-error-msg'))[0];
+  assert.ok(msgEl);
+  assert.doesNotMatch(msgEl.textContent, /TypeError|Failed to fetch/i);
+  assert.match(msgEl.textContent, /Could not reach the ComfyUI server/i);
+});
+
+test('openNewProject locks Cancel/Escape/inputs while submitting and handles post-reset save failure without double-reset', async () => {
+  setupStudioDom();
+  let rejectSubmit;
+  const host = makeHost({
+    newProject: () => new Promise((_, reject) => { rejectSubmit = reject; }),
+  });
+  let syncErrorBannerCalls = 0;
+  host.saved.syncErrorBanner = () => { syncErrorBannerCalls += 1; };
+
+  const studio = new Studio();
+  studio.open(host);
+  syncErrorBannerCalls = 0;
+  studio.openNewProject();
+
+  const dialog = studio.newProjectDialog;
+  const titleInput = findAll(dialog, (n) => n.tagName === 'INPUT' && n.getAttribute('aria-label') === 'Project title (optional)')[0];
+  const cancelBtn = findAll(dialog, (n) => n.tagName === 'BUTTON' && n.textContent === 'Cancel')[0];
+  const createBtn = findAll(dialog, (n) => n.tagName === 'BUTTON' && n.textContent === 'Create project')[0];
+
+  titleInput.value = 'Draft One';
+  createBtn.click();
+
+  assert.equal(createBtn.disabled, true);
+  assert.equal(cancelBtn.disabled, true);
+  assert.equal(titleInput.disabled, true);
+
+  // Native cancel event and Studio.key Escape must be blocked while submitting.
+  let cancelPrevented = false;
+  dialog.dispatchEvent({type: 'cancel', target: dialog, preventDefault() { cancelPrevented = true; }});
+  assert.equal(cancelPrevented, true, 'Native dialog cancel must be prevented while submitting');
+
+  studio.key({key: 'Escape', preventDefault() {}, stopPropagation() {}, target: dialog});
+  assert.equal(dialog.open, true, 'Escape must not close dialog while submitting');
+
+  // Simulate post-reset save failure: dialog closes to prevent double-reset, persistence banner & error notice surface.
+  const postResetErr = new Error('The Timeline was reset, but is not saved yet: The ComfyUI server encountered an internal error.');
+  postResetErr.postResetSaveFailure = true;
+  rejectSubmit(postResetErr);
+  await new Promise((r) => setTimeout(r, 20));
+
+  assert.equal(dialog.open, false, 'Dialog must close on post-reset save failure to prevent duplicate project creation');
+  assert.equal(syncErrorBannerCalls, 1, 'Persistence error banner must be synced');
+  assert.equal(studio.errorToast.hidden, false, 'Formatted error notice must be shown');
+  assert.match(studio.errorToastText.textContent, /The Timeline was reset, but is not saved yet/i);
+});
+
+test('showProjectError blocks Escape from closing Studio, replaces duplicate dialogs, and restores focus', () => {
+  setupStudioDom();
+  const host = makeHost();
+  const studio = new Studio();
+  studio.open(host);
+
+  const openerBtn = document.createElement('button');
+  studio.root.append(openerBtn);
+  openerBtn.focus();
+
+  studio.showProjectError(new Error('HTTP 500'));
+  const firstDialog = studio.projectErrorDialog;
+  assert.ok(firstDialog && firstDialog.open);
+
+  // Calling showProjectError a second time closes/removes the first dialog without leaking duplicates.
+  studio.showProjectError(new Error('HTTP 503'));
+  const secondDialog = studio.projectErrorDialog;
+  assert.ok(secondDialog && secondDialog.open);
+  assert.notEqual(secondDialog, firstDialog);
+  assert.equal(firstDialog.open, false);
+  assert.equal(firstDialog.isConnected, false);
+
+  // Pressing Escape via Studio.key closes only projectErrorDialog, keeping Studio open and restoring focus.
+  studio.key({key: 'Escape', preventDefault() {}, stopPropagation() {}, target: document.body});
+  assert.equal(studio.projectErrorDialog, null);
+  assert.equal(studio.root.hidden, false, 'Escape on projectErrorDialog must not close Studio');
+  assert.equal(document.activeElement, openerBtn, 'Focus must restore to the element focused before showProjectError');
+});
+
+test('Adjacent Studio sinks normalize Error objects and raw HTTP strings', async () => {
+  setupStudioDom();
+  const host = makeHost({
+    projectStore: {
+      projectId: 'p1',
+      loadProject: async () => {
+        const err = new Error('Server error 500');
+        err.status = 500;
+        throw err;
+      },
+    },
+  });
+  const studio = new Studio();
+  studio.open(host);
+
+  // showErrorNotice with Error object (no "Error: HTTP 500" leak).
+  studio.showErrorNotice(new Error('HTTP 500'));
+  assert.doesNotMatch(studio.errorToastText.textContent, /Error:|HTTP 500|\b500\b/i);
+  assert.match(studio.errorToastText.textContent, /internal error|try again/i);
+
+  // showStatusToast with error: true and Error object.
+  studio.showStatusToast(new Error('Server error 503'), {error: true});
+  assert.doesNotMatch(studio.statusToastText.textContent, /Server error 503|HTTP 503|\b503\b/i);
+  assert.match(studio.statusToastText.textContent, /temporarily unavailable|busy/i);
+
+  // refreshCheckpoints failure normalizes raw server error.
+  await studio.refreshCheckpoints();
+  const cpAlert = findAll(studio.checkpointList, (n) => n.getAttribute('role') === 'alert')[0];
+  assert.ok(cpAlert);
+  assert.doesNotMatch(cpAlert.textContent, /Server error 500|\b500\b/i);
+  assert.match(cpAlert.textContent, /Could not load checkpoints:.*internal error/i);
 });
