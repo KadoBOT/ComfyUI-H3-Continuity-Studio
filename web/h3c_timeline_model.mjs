@@ -5,9 +5,9 @@ import {reconcileSceneAnchors} from './h3c_still_scene.mjs?v=0906bb5de9d7';
 // decide how a box runs. Mirrors h3_continuity/timeline.py.
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=e208a8947e2d';
 import {imageDescriptionPrompt, imageDescriptionSource} from './h3c_image_descriptions.mjs?v=5f858b2b6a5a';
-import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=e880de1b1222';
+import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=f1e0068696b2';
 import {AUDIO_WINDOWS_FEATURE, THROUGH_BRIDGES_FEATURE, pruneWindows, resolveWindows, splitWindows, audioSourceLocked, sourceOrigin} from './h3c_audio_windows.mjs?v=fc9c8dd8079e';
-import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=e880de1b1222';
+import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=f1e0068696b2';
 import {FEATURE as STRUCTURED_PROMPTS_TOKEN, normalizePromptSpec, compilePromptSpec, canCombineMovements} from './h3c_prompt_spec.mjs?v=41bcdb6fe9d4';
 export const FPS = 24;
 export const AUDIO_TICKS_PER_SECOND = 40;
@@ -219,10 +219,11 @@ export function fitExact(frames, fresh, context, limit = MAX_FRAMES) {
   return Math.min(Math.max(1, Math.round(Number(frames) || 0)), limits(fresh, context, limit).max);
 }
 
-export function droppedFrames(state, index) {
+export function droppedFrames(state, index, trackIndex = null) {
   const box = state.boxes[index];
   if (!box || box.imported === true) return 0;
-  return box.exact ? generatedFrames(box.frames, isFresh(state, index)) - box.frames : 0;
+  const ti = trackIndex?.trackIndex ?? trackIndex;
+  return box.exact ? generatedFrames(box.frames, isFresh(state, index, ti)) - box.frames : 0;
 }
 
 // The full rendered/base length of box `index` before non-destructive trim_in/trim_out.
@@ -529,13 +530,14 @@ export function setFrames(state, index, frames, context) {
 
 // The problem when box `index` drops generated frames and the next box continues it, or box `index` continues
 // a box that does; the same sentence on both boxes, as timeline.box_length raises it.
-export function dropConflictBlocker(state, index, context) {
-  for (const source of [tracks.previousIndex(state,index),index]) {
-    const after=source===null?null:tracks.followingIndex(state,source);
-    if (source===null || after===null || isFresh(state,after)) continue;
-    const dropped = droppedFrames(state, source);
+export function dropConflictBlocker(state, index, context, trackIndex = null) {
+  const ti = trackIndex?.trackIndex ?? trackIndex;
+  for (const source of [tracks.previousIndex(state, index, true, ti), index]) {
+    const after = source === null ? null : tracks.followingIndex(state, source, ti);
+    if (source === null || after === null || isFresh(state, after, ti)) continue;
+    const dropped = droppedFrames(state, source, ti);
     if (!dropped || hasTrimOutOrPatches(state, source)) continue;
-    const fresh = isFresh(state, source);
+    const fresh = isFresh(state, source, ti);
     const { min, max } = limits(fresh, context, maxFrames(state));
     const above = generatedFrames(state.boxes[source].frames, fresh);
     const validLengths = [above - GRID, above].filter((length) => min <= length && length <= max);
@@ -555,22 +557,23 @@ export function dropConflictBlocker(state, index, context) {
   return null;
 }
 
-export function dropConflict(state, index, context) {
-  return dropConflictBlocker(state, index, context)?.message ?? '';
+export function dropConflict(state, index, context, trackIndex = null) {
+  return dropConflictBlocker(state, index, context, trackIndex)?.message ?? '';
 }
 
 // The problem when box `index` continues a box that plays fewer frames than it carries, as timeline.carry_conflict words it.
-export function carryConflictBlocker(state, index, context) {
-  const previous=tracks.previousIndex(state,index);
-  if (tracks.enabled(state) && !state.boxes[index].cut && previous===null) {
+export function carryConflictBlocker(state, index, context, trackIndex = null) {
+  const ti = trackIndex?.trackIndex ?? trackIndex;
+  const previous = tracks.previousIndex(state, index, true, ti);
+  if (tracks.enabled(state) && !state.boxes[index].cut && previous === null) {
     const message = 'Continue requires an adjacent preceding clip on this track; choose Cut or New scene.';
     const action = { id: 'set_cut', label: 'Switch to cut', params: { index, cut: true } };
     return { code: 'carry_conflict', message, action, actions: [action] };
   }
-  if (isFresh(state,index) || previous===null) return null;
-  const box=state.boxes[previous];
+  if (isFresh(state, index, ti) || previous === null) return null;
+  const box = state.boxes[previous];
   const hasLeftTrim = Number.isInteger(box.trim_in) && box.trim_in > 0;
-  if (!isFresh(state,previous) && !box.freeze && !hasLeftTrim) return null;
+  if (!isFresh(state, previous, ti) && !box.freeze && !hasLeftTrim) return null;
   const played = visibleFrames(state, previous);
   if (!(played < context)) return null;
   const message = `Clip ${index + 1} continues clip ${previous + 1}, which plays ${played} frames, fewer than the ${context} it carries: `
@@ -578,7 +581,7 @@ export function carryConflictBlocker(state, index, context) {
   const cutAction = { id: 'set_cut', label: 'Switch to cut', params: { index, cut: true } };
   const actions = [cutAction];
   if (!isImported(state, previous)) {
-    const prevFresh = isFresh(state, previous);
+    const prevFresh = isFresh(state, previous, ti);
     const { min, max } = limits(prevFresh, context, maxFrames(state));
     const desired = Math.max(context, min);
     const targetFrames = box.exact
@@ -591,8 +594,8 @@ export function carryConflictBlocker(state, index, context) {
   return { code: 'carry_conflict', message, action: cutAction, actions };
 }
 
-export function carryConflict(state, index, context) {
-  return carryConflictBlocker(state, index, context)?.message ?? '';
+export function carryConflict(state, index, context, trackIndex = null) {
+  return carryConflictBlocker(state, index, context, trackIndex)?.message ?? '';
 }
 
 export function newSeed() {
@@ -2413,6 +2416,90 @@ export function baseStartFrame(state, index, trackIndex = null) {
   return start - trimIn;
 }
 
+function buildWindowIndex(windows) {
+  const len = windows.length;
+  if (!len) return { windows, sorted: windows, prefixMaxEnd: [] };
+  let isSorted = true;
+  for (let i = 1; i < len; i++) {
+    if (windows[i].start < windows[i - 1].start) { isSorted = false; break; }
+  }
+  const sorted = isSorted ? windows : [...windows].sort((a, b) => a.start - b.start);
+  const prefixMaxEnd = new Array(len);
+  let maxEnd = -Infinity;
+  for (let i = 0; i < len; i++) {
+    const w = sorted[i];
+    const end = w.start + w.duration;
+    if (end > maxEnd) maxEnd = end;
+    prefixMaxEnd[i] = maxEnd;
+  }
+  return { windows, sorted, prefixMaxEnd };
+}
+
+function getClipWindows(clip, renderIndex, spans) {
+  let entry = renderIndex.clipWindows.get(clip);
+  if (!entry) {
+    entry = buildWindowIndex(resolveWindows(clip, spans));
+    renderIndex.clipWindows.set(clip, entry);
+  }
+  return entry;
+}
+
+function windowIndexMaxEndBefore(entry, end) {
+  const { sorted, prefixMaxEnd } = entry;
+  const len = sorted.length;
+  if (!len || !(sorted[0].start < end)) return -Infinity;
+  let lo = 0, hi = len - 1;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (sorted[mid].start < end) lo = mid;
+    else hi = mid - 1;
+  }
+  return prefixMaxEnd[lo];
+}
+
+function activeAudioClipsPair(state, index, context = 0, renderIndex = null) {
+  const audioClips = state.audio_clips ?? [];
+  if (!audioClips.length) return { activeZero: [], activeContext: [] };
+  const ti = renderIndex?.trackIndex ?? null;
+  const box = state.boxes[index];
+  const frames = baseStartFrame(state, index, ti);
+  const rendered = box?.freeze && Number.isInteger(box.freeze.frames) ? box.freeze.frames : box.frames;
+  const start = frames / FPS, end = start + rendered / FPS;
+  const ctx = Number(context) || 0;
+  const afterContext = start - ctx / FPS;
+  let spans = renderIndex?.spans ?? null;
+  const activeZero = [];
+  const activeContext = [];
+  for (let i = 0; i < audioClips.length; i++) {
+    const clip = audioClips[i];
+    if (!referenceEnabled(state, clip.slot)) continue;
+    if (!Object.hasOwn(clip, 'box_windows')) {
+      if (clip.start < end && clip.start + clip.duration > start) {
+        activeZero.push(clip);
+        activeContext.push(clip);
+      }
+      continue;
+    }
+    let maxEnd;
+    if (renderIndex) {
+      maxEnd = windowIndexMaxEndBefore(getClipWindows(clip, renderIndex, spans), end);
+    } else {
+      const windows = resolveWindows(clip, spans ??= audioBoxSpans(state));
+      maxEnd = -Infinity;
+      for (let j = 0; j < windows.length; j++) {
+        const w = windows[j];
+        if (w.start < end) {
+          const wEnd = w.start + w.duration;
+          if (wEnd > maxEnd) maxEnd = wEnd;
+        }
+      }
+    }
+    if (maxEnd > start) activeZero.push(clip);
+    if (maxEnd > afterContext) activeContext.push(clip);
+  }
+  return { activeZero, activeContext };
+}
+
 export function activeAudioClips(state, index, context = 0, renderIndex = null) {
   const audioClips = state.audio_clips ?? [];
   if (!audioClips.length) return [];
@@ -2422,24 +2509,26 @@ export function activeAudioClips(state, index, context = 0, renderIndex = null) 
   const rendered = box?.freeze && Number.isInteger(box.freeze.frames) ? box.freeze.frames : box.frames;
   const start = frames / FPS, end = start + rendered / FPS;
   const fresh = isFresh(state, index, ti);
+  const lockedAfter = start - (!fresh ? context / FPS : 0);
   let spans = renderIndex?.spans ?? null;
-  return audioClips.filter(clip => {
-    if (!referenceEnabled(state, clip.slot)) return false;
-    const after = start - (clip.box_windows && !fresh ? context / FPS : 0);
+  const result = [];
+  for (let i = 0; i < audioClips.length; i++) {
+    const clip = audioClips[i];
+    if (!referenceEnabled(state, clip.slot)) continue;
     // A clip not locked to boxes has one window, its own placement.
-    if (!Object.hasOwn(clip, 'box_windows')) return clip.start < end && clip.start + clip.duration > after;
-    let windows;
-    if (renderIndex) {
-      windows = renderIndex.clipWindows.get(clip);
-      if (!windows) {
-        windows = resolveWindows(clip, spans);
-        renderIndex.clipWindows.set(clip, windows);
-      }
-    } else {
-      windows = resolveWindows(clip, spans ??= audioBoxSpans(state));
+    if (!Object.hasOwn(clip, 'box_windows')) {
+      if (clip.start < end && clip.start + clip.duration > start) result.push(clip);
+      continue;
     }
-    return windows.some(w => w.start < end && w.start + w.duration > after);
-  });
+    const after = clip.box_windows ? lockedAfter : start;
+    if (renderIndex) {
+      if (windowIndexMaxEndBefore(getClipWindows(clip, renderIndex, spans), end) > after) result.push(clip);
+    } else {
+      const windows = resolveWindows(clip, spans ??= audioBoxSpans(state));
+      if (windows.some(w => w.start < end && w.start + w.duration > after)) result.push(clip);
+    }
+  }
+  return result;
 }
 
 // Where each box hears the audio lanes, as timeline.audio_box_spans: {id, start, duration} in seconds, and after an
@@ -2747,11 +2836,7 @@ function cueFrames(state, cue, renderIndex = null, spans = null) {
   if (!Object.hasOwn(clip, 'box_windows') && clip.through_bridges !== true) {
     windows = [{box: null, offset: 0, start: clip.start, source_start: clip.source_start, duration: clip.duration}];
   } else if (renderIndex) {
-    windows = renderIndex.clipWindows.get(clip);
-    if (!windows) {
-      windows = resolveWindows(clip, renderIndex.spans);
-      renderIndex.clipWindows.set(clip, windows);
-    }
+    windows = getClipWindows(clip, renderIndex, renderIndex.spans).windows;
   } else {
     windows = resolveWindows(clip, spans ?? audioBoxSpans(state));
   }
@@ -3329,21 +3414,61 @@ export function withoutDisabledRefs(text, state) {
       : ['audio', 'video_audio'].includes(kind.toLowerCase()) ? 'the described sound' : 'the described subject');
 }
 
-const slotNumber = (name) => Number(name.replace(/\D/g, ''));
+export function slotNumber(name) {
+  let value = 0;
+  for (let i = 0; i < name.length; i++) {
+    const code = name.charCodeAt(i);
+    if (code >= 48 && code <= 57) value = value * 10 + (code - 48);
+  }
+  return value;
+}
+
+const EMPTY_MAP = new Map();
+const KIND_LABELS = {image: 'Picture', video: 'Video', audio: 'Audio'};
+const compareSlot = (a, b) => slotNumber(a) - slotNumber(b);
 
 export function referenceTags(images, audios = [], refmods = [], plates = {}, videos = [], videoAudios = []) {
-  const assigned = new Map(refmods.filter(ref => (ref.strength ?? 1) > 0 && !plates[ref.slot]).map(ref => [ref.slot, ref]));
-  const sort = names => [...names].sort((a, b) => slotNumber(a) - slotNumber(b));
-  const rawImages = sort(images.filter(name => !assigned.has(name)));
-  const rawAudios = sort(audios.filter(name => !assigned.has(name)));
-  const rawVideos = sort(videos), soundtracks = sort(videoAudios);
-  const tags = [...rawImages.map((name, i) => ({name, tag: `<Picture ${i + 1}>`})),
-    ...rawVideos.map((name, i) => ({name, tag: `<Video ${i + 1}>`})),
-    ...[...soundtracks, ...rawAudios].map((name, i) => ({name, tag: `<Audio ${i + 1}>`}))];
-  const counters = {image: rawImages.length, audio: soundtracks.length + rawAudios.length, video: rawVideos.length};
-  for (const name of [...sort(images), ...sort(audios)]) {
-    const ref = assigned.get(name);
-    if (ref) tags.push({name, tag: `<${{image: 'Picture', video: 'Video', audio: 'Audio'}[ref.kind]} ${++counters[ref.kind]}>`});
+  const assigned = refmods.length ? new Map() : EMPTY_MAP;
+  if (refmods.length) {
+    for (let i = 0; i < refmods.length; i++) {
+      const ref = refmods[i];
+      if ((ref.strength ?? 1) > 0 && !plates[ref.slot]) assigned.set(ref.slot, ref);
+    }
+  }
+  const sortedImages = images.length > 1 ? [...images].sort(compareSlot) : images;
+  const sortedAudios = audios.length > 1 ? [...audios].sort(compareSlot) : audios;
+  const rawImages = [];
+  const assignedImages = [];
+  for (let i = 0; i < sortedImages.length; i++) {
+    const name = sortedImages[i];
+    if (assigned.has(name)) assignedImages.push(name);
+    else rawImages.push(name);
+  }
+  const rawAudios = [];
+  const assignedAudios = [];
+  for (let i = 0; i < sortedAudios.length; i++) {
+    const name = sortedAudios[i];
+    if (assigned.has(name)) assignedAudios.push(name);
+    else rawAudios.push(name);
+  }
+  const rawVideos = videos.length > 1 ? [...videos].sort(compareSlot) : videos;
+  const soundtracks = videoAudios.length > 1 ? [...videoAudios].sort(compareSlot) : videoAudios;
+  const tags = [];
+  for (let i = 0; i < rawImages.length; i++) tags.push({name: rawImages[i], tag: `<Picture ${i + 1}>`});
+  for (let i = 0; i < rawVideos.length; i++) tags.push({name: rawVideos[i], tag: `<Video ${i + 1}>`});
+  let audioCount = 0;
+  for (let i = 0; i < soundtracks.length; i++) tags.push({name: soundtracks[i], tag: `<Audio ${++audioCount}>`});
+  for (let i = 0; i < rawAudios.length; i++) tags.push({name: rawAudios[i], tag: `<Audio ${++audioCount}>`});
+  const counters = {image: rawImages.length, audio: audioCount, video: rawVideos.length};
+  for (let i = 0; i < assignedImages.length; i++) {
+    const name = assignedImages[i];
+    const kind = assigned.get(name).kind;
+    tags.push({name, tag: `<${KIND_LABELS[kind]} ${++counters[kind]}>`});
+  }
+  for (let i = 0; i < assignedAudios.length; i++) {
+    const name = assignedAudios[i];
+    const kind = assigned.get(name).kind;
+    tags.push({name, tag: `<${KIND_LABELS[kind]} ${++counters[kind]}>`});
   }
   return tags;
 }
@@ -3408,7 +3533,6 @@ function fxNegated(text, start) {
   return items.every((item) => (item.match(/[\w-]+/g) ?? []).length <= 6);
 }
 
-const EMPTY_MAP = new Map();
 const PROMPT_LINT_CACHE_MAX = 512;
 const fxHitsCache = new Map();
 const continuationFeaturesCache = new Map();
@@ -3621,13 +3745,19 @@ export function describeBox(state, index, connected, context, renderIndex = null
   const first = fresh && referenceEnabled(state, box.first) ? box.first : '';
   const last = nextContinuous === null && !loopClosing && referenceEnabled(state, box.last) ? box.last : '';
   const keyframes = [first, last].filter(Boolean);
-  const activeZero = activeAudioClips(state, index, 0, renderIndex);
+  const hasBoxWindows = renderIndex ? renderIndex.hasBoxWindows
+    : (state.audio_clips ?? []).some((clip) => Object.hasOwn(clip, 'box_windows'));
+  const audioContext = Number(context) || 0;
+  let activeZero, activeForAudios;
+  if (!fresh && audioContext !== 0 && hasBoxWindows) {
+    ({ activeZero, activeContext: activeForAudios } = activeAudioClipsPair(state, index, audioContext, renderIndex));
+  } else {
+    activeZero = activeAudioClips(state, index, 0, renderIndex);
+    activeForAudios = activeZero;
+  }
   const text = assemblePrompt(state, index, renderIndex, activeZero);
   const found = mentions(text);
   const images = found.filter((item) => item.kind === 'image').map((item) => item.name);
-  const activeForAudios = !fresh && (renderIndex ? renderIndex.hasBoxWindows
-    : (state.audio_clips ?? []).some((clip) => Object.hasOwn(clip, 'box_windows')))
-    ? activeAudioClips(state, index, context, renderIndex) : activeZero;
   const audios = [...new Set([...found.filter((item) => item.kind === 'audio').map((item) => item.name),
     ...activeForAudios.map(clip => clip.slot)])];
   const videoAudios = found.filter(item => item.kind === 'video_audio').map(item => item.name);
@@ -3737,8 +3867,6 @@ export function describeBox(state, index, connected, context, renderIndex = null
     }
   } else {
     mode = 'REF2VA';
-    images.sort((a, b) => slotNumber(a) - slotNumber(b));
-    audios.sort((a, b) => slotNumber(a) - slotNumber(b));
     tags = referenceTags(images, audios, refmodsList, effectivePlates(state, index, 0, renderIndex), videos, videoAudios);
     guides = [['first', first], ['last', last]].filter(([, name]) => name).map(([frame, name]) => ({ name, frame }));
     if (loopClosing) {
@@ -3758,12 +3886,12 @@ export function describeBox(state, index, connected, context, renderIndex = null
     const { max } = limits(fresh, context, maxFrames(state));
     if (box.frames > max) problems.push(`Longer than the ${max} frames allowed.`);
   }
-  const conflictBlocker = dropConflictBlocker(state, index, context);
+  const conflictBlocker = dropConflictBlocker(state, index, context, ti);
   if (conflictBlocker) {
     problems.push(conflictBlocker.message);
     blockers.push(conflictBlocker);
   }
-  const carryBlocker = carryConflictBlocker(state, index, context);
+  const carryBlocker = carryConflictBlocker(state, index, context, ti);
   if (carryBlocker) {
     problems.push(carryBlocker.message);
     blockers.push(carryBlocker);
