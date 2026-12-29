@@ -300,8 +300,10 @@ def _entries(folder, *, manifest=None, saved=None):
         _contained(real_folder, store.MANIFEST)
     if manifest is None:
         manifest = store.load_manifest(real_folder)
-    for entry in manifest.get('segments', []):
-        yield real_folder, entry
+    for section in ('segments', 'patches', 'layers'):
+        for entry in manifest.get(section, []) or ():
+            if isinstance(entry, dict):
+                yield real_folder, entry
     if saved is None:
         saved = takes.saved_takes(real_folder)
     safe_dirs = _safe_take_dirs(real_folder, saved)
@@ -436,7 +438,8 @@ def resolve_pin(body, pin):
     if not isinstance(pin, dict):
         raise ValueError('H3 still source Pin must be a JSON object')
     label = f"H3 still source {pin.get('box')!r}"
-    if pin.get('sequence') != name or not any(box.id == pin.get('box') for box in parsed.boxes):
+    box_idx = next((i for i, box in enumerate(parsed.boxes) if box.id == pin.get('box')), None)
+    if pin.get('sequence') != name or box_idx is None:
         raise ValueError(label + ' belongs to another sequence or missing box')
     video_id = pin.get('video_id') or pin.get('layer')
     is_layer = bool(video_id) and video_id != pin.get('box')
@@ -447,8 +450,14 @@ def resolve_pin(body, pin):
                    and (entry.get('timeline') or {}).get('layout') == pin.get('layout')
                    and _take(entry) == pin.get('take')]
     else:
+        pinned_source = (
+            parsed.source_take[box_idx]
+            if box_idx < len(getattr(parsed, 'source_take', ()))
+            else None
+        )
+        allow_pinned_take = bool(pinned_source) and pin.get('created') == pinned_source
         matched = [(directory, entry) for directory, entry in _entries(folder)
-                   if (entry.get('timeline') or {}).get('box') == pin.get('box')
+                   if (allow_pinned_take or ((entry.get('timeline') or {}).get('box') or entry.get('box')) == pin.get('box'))
                    and entry.get('created') == pin.get('created')
                    and (entry.get('timeline') or {}).get('layout') == pin.get('layout')
                    and _take(entry) == pin.get('take')]
