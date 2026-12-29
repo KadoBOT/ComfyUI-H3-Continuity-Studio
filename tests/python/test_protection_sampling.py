@@ -833,6 +833,209 @@ class ProtectionSamplingTest(unittest.TestCase):
             self.assertFalse(aug_bad)
             self.assertTrue(torch.equal(v_bad, vx))
 
+        # Non-5D denoise_mask skips tail_noise_aug safely (both windowed and unwindowed).
+        dmask_4d = torch.zeros(1, 1, window_t, 4)
+        for cw_arg in (None, w0):
+            v_4d, m_4d, aug_4d = protection._apply_tail_noise_aug(
+                vx, dmask_4d, clean_prefix, prefix_steps, 0.5, 0.10, 42, {}, context_window=cw_arg)
+            self.assertFalse(aug_4d)
+            self.assertTrue(torch.equal(v_4d, vx))
+            self.assertIs(m_4d, dmask_4d)
+
+        # Non-contiguous local_positions (wrapped index_list) and non-contiguous base_h write back cleanly.
+        w_wrap = types.SimpleNamespace(index_list=[10, 11, 0, 1, 2, 3, 4, 5, 6, 7])
+        h_wrap_contig = base_h.clone()
+        h_wrap_contig_out, app_wc = protection._damp_context_tokens_hf(
+            h_wrap_contig, layout, prefix_steps=prefix_steps, strength=0.8, context_window=w_wrap)
+        self.assertTrue(app_wc)
+        # Local 0, 1 (global 10, 11) and local 8, 9 (global 6, 7) must be untouched.
+        self.assertTrue(torch.equal(h_wrap_contig_out[va:va + 2 * frame_tokens], base_h[va:va + 2 * frame_tokens]))
+        self.assertTrue(torch.equal(h_wrap_contig_out[va + 8 * frame_tokens:vb], base_h[va + 8 * frame_tokens:vb]))
+        # Local 2..7 (global 0..5) must be damped.
+        self.assertFalse(torch.equal(h_wrap_contig_out[va + 2 * frame_tokens:va + 8 * frame_tokens],
+                                     base_h[va + 2 * frame_tokens:va + 8 * frame_tokens]))
+
+        # Non-contiguous base_h (transposed layout view) must NOT silently discard damping.
+        h_noncontig = base_h.clone().t().contiguous().t()
+        self.assertFalse(h_noncontig.is_contiguous())
+        self.assertFalse(h_noncontig[va:vb].is_contiguous())
+        h_nc_out, app_nc = protection._damp_context_tokens_hf(
+            h_noncontig, layout, prefix_steps=prefix_steps, strength=0.8, context_window=w_wrap)
+        self.assertTrue(app_nc)
+        self.assertTrue(torch.allclose(h_nc_out, h_wrap_contig_out, atol=1e-6))
+        self.assertFalse(torch.equal(h_nc_out[va + 2 * frame_tokens:va + 8 * frame_tokens],
+                                     base_h[va + 2 * frame_tokens:va + 8 * frame_tokens]))
+
+        # Non-contiguous base_h with contiguous prefix also writes back cleanly.
+        h_nc_c = base_h.clone().t().contiguous().t()
+        self.assertFalse(h_nc_c.is_contiguous())
+        h_nc_c_out, app_nc_c = protection._damp_context_tokens_hf(
+            h_nc_c, layout, prefix_steps=prefix_steps, strength=0.8, context_window=w0)
+        self.assertTrue(app_nc_c)
+        self.assertTrue(torch.allclose(h_nc_c_out, h_w0_out, atol=1e-6))
+
+    def test_downstream_real_minimax_cw_node_strips_model_patcher_wrappers_on_single_window(self):
+        from comfy_extras.nodes_context_windows import MiniMaxH3ContextWindowsNode
+        latent_124, seg_124, front_124 = carried()
+        base = patcher()
+        base.model.diffusion_model.blocks = range(48)
+        descriptor = dict(method=protection.METHOD, source_box='a', source_stamp=[1, 2])
+        seen_during_outer = []
+
+        with (mock.patch.object(protection, 'load_anchors', return_value=(front_124, front_124, descriptor)),
+              mock.patch.object(protection, '_current_source')):
+            prot_model, prepared, owned, _ = protection.H3C_ContinuityProtection.execute(
+                base, latent_124, seg_124, on_context_windows='auto',
+            ).args
+            cw_model = MiniMaxH3ContextWindowsNode.execute(prot_model, 124, 39, 'pyramid', True, False).args[0]
+            self.assertIn('ContextWindows_sampler_sample', cw_model.wrappers.get(pe.WrappersMP.SAMPLER_SAMPLE, {}))
+            self.assertIn('ContextWindows_prepare_sampling', cw_model.wrappers.get(pe.WrappersMP.PREPARE_SAMPLING, {}))
+            handler_ref = cw_model.model_options['context_handler']
+
+            guider = CpuGuider(cw_model)
+            orig_outer = guider.outer_sample
+
+            def spy_outer(*a, **kw):
+                mp = guider.model_patcher
+                seen_during_outer.append((
+                    'context_handler' in guider.model_options,
+                    'context_handler' in mp.model_options,
+                    'ContextWindows_sampler_sample' in mp.wrappers.get(pe.WrappersMP.SAMPLER_SAMPLE, {}),
+                    'ContextWindows_prepare_sampling' in mp.wrappers.get(pe.WrappersMP.PREPARE_SAMPLING, {}),
+                ))
+                return orig_outer(*a, **kw)
+
+            guider.outer_sample = spy_outer
+            noise = types.SimpleNamespace(
+                seed=7,
+                generate_noise=lambda lat: NestedTensor([torch.zeros_like(t) for t in lat['samples'].tensors]),
+            )
+            with mock.patch('latent_preview.prepare_callback', side_effect=lambda m, st, out: None):
+                SamplerCustomAdvanced.execute(noise, guider, object(), torch.linspace(1, 0, 4), prepared)
+
+        # During outer_sample, both model_options and model_patcher.wrappers were stripped of ContextWindows_*.
+        self.assertEqual(seen_during_outer, [(False, False, False, False)])
+        # After sampling, guider and caller's cw_model remain completely unmutated.
+        self.assertIs(guider.model_patcher, cw_model)
+        self.assertIs(cw_model.model_options.get('context_handler'), handler_ref)
+        self.assertIn('ContextWindows_sampler_sample', cw_model.wrappers.get(pe.WrappersMP.SAMPLER_SAMPLE, {}))
+        self.assertIn('ContextWindows_prepare_sampling', cw_model.wrappers.get(pe.WrappersMP.PREPARE_SAMPLING, {}))
+        self.assertTrue(owned.protection_receipt.complete)
+        self.assertGreater(owned.protection_receipt.post_cfg_calls, 0)
+        self.assertIs(owned.protection_receipt.descriptor['windowed_protection'], False)
+
+        # Fallback: when guider.model_options lacks context_handler but guider.model_patcher.model_options has it.
+        seen_fallback = []
+        with mock.patch.object(protection, '_current_source'):
+            guider2 = CpuGuider(cw_model)
+            guider2.model_options = dict(guider2.model_options)
+            guider2.model_options.pop('context_handler', None)
+            orig_outer2 = guider2.outer_sample
+
+            def spy_outer2(*a, **kw):
+                mp = guider2.model_patcher
+                seen_fallback.append((
+                    'context_handler' in mp.model_options,
+                    'ContextWindows_sampler_sample' in mp.wrappers.get(pe.WrappersMP.SAMPLER_SAMPLE, {}),
+                    'ContextWindows_prepare_sampling' in mp.wrappers.get(pe.WrappersMP.PREPARE_SAMPLING, {}),
+                ))
+                return orig_outer2(*a, **kw)
+
+            guider2.outer_sample = spy_outer2
+            with mock.patch('latent_preview.prepare_callback', side_effect=lambda m, st, out: None):
+                SamplerCustomAdvanced.execute(noise, guider2, object(), torch.linspace(1, 0, 4), prepared)
+        self.assertEqual(seen_fallback, [(False, False, False)])
+        self.assertIs(guider2.model_patcher, cw_model)
+        self.assertIn('ContextWindows_sampler_sample', cw_model.wrappers.get(pe.WrappersMP.SAMPLER_SAMPLE, {}))
+
+    def test_windowed_mode_skips_ref_stabilization_and_multi_window_cut_memory_passes_through(self):
+        from h3_continuity import nodes, timing
+        # 1. Multi-window cut_memory clip (no carried/ending/spatial-mask) passes through cleanly, preserving DiskCache.
+        cm_tokens = timing.tokens_for_frames(413)
+        cm_latent = dict(samples=NestedTensor((
+            torch.randn(1, 24, cm_tokens, 4, 4),
+            torch.randn(1, 32, 2, timing.ticks_for_frames(413)),
+        )))
+        cm_plan = nodes.SegmentPlan(None, 0, 0, 413, (4, 4), None, None,
+                                    protection_source=dict(status='ready', mode='cut_memory', context_noise=False))
+        base = patcher()
+        base.model_options['context_handler'] = object()
+        base.model_options['h3c_context_windows'] = {'context_length': 124, 'context_overlap': 39}
+        out_m, out_lat, out_seg, info = protection.H3C_ContinuityProtection.execute(
+            base, cm_latent, cm_plan, on_context_windows='auto',
+        ).args
+        self.assertIs(out_m, base)
+        self.assertIs(out_lat, cm_latent)
+        self.assertIs(out_seg, cm_plan)
+        self.assertIsNone(out_seg.protection_receipt)
+        self.assertNotIn(protection.RECEIPT_KEY, out_lat)
+        self.assertIn('passed through with warning', info)
+        self.assertIn('Disk sampling cache preserved', info)
+
+        # 2. In windowed mode, evaluate() skips visual-memory ref stabilization (consistent with strength=0.0).
+        latent_413, seg_413, front_413 = self._carried_long(total_frames=413, context=39)
+        base2 = patcher()
+        base2.model.diffusion_model.blocks = range(48)
+        base2.model_options['context_handler'] = object()
+        base2.model_options['h3c_context_windows'] = {'context_length': 124, 'context_overlap': 39}
+        descriptor = dict(method=protection.METHOD, source_box='a', source_stamp=[1, 2])
+        ref_latent = torch.randn(1, 24, 5, 4, 4) * 3.0 + 4.0
+        seen_ref_ids = []
+        seen_ref_unchanged = []
+
+        with (mock.patch.object(protection, 'load_anchors', return_value=(front_413, front_413, descriptor)),
+              mock.patch.object(protection, '_current_source')):
+            out_model, out_latent, out_segment, _ = protection.H3C_ContinuityProtection.execute(
+                base2, latent_413, seg_413, strength=0.70, on_context_windows='auto',
+            ).args
+            fn = out_model.model_options['model_function_wrapper']
+            guider = CpuGuider(out_model)
+            core = out_model.model
+
+            def windowed_outer_with_refs(noise, latent_image, sampler, sigmas, denoise_mask=None, callback=None,
+                                         disable_pbar=False, seed=None, latent_shapes=None):
+                x = latent_image
+                vx, ax = protection._streams(x, latent_shapes)
+                sub_v = vx[:, :, :10]
+                sub_a = ax[..., :timing.ticks_for_frames(timing.frames_for_tokens(10))]
+                sub_x, sub_shapes = comfy.utils.pack_latents((sub_v, sub_a))
+                w0 = types.SimpleNamespace(index_list=list(range(10)))
+                for sigma in sigmas[:-1]:
+                    fresh_ref = ref_latent.clone()
+                    payload = {
+                        'refs': [{'latent': fresh_ref, 'h3c_memory': True, 'kind': 'video'}],
+                        'keyframes': [],
+                        'cond_video_latents': [fresh_ref],
+                    }
+
+                    def predict(xx, tt, **cc):
+                        passed = cc['minimax_payload']['cond_video_latents'][0]
+                        seen_ref_ids.append(id(passed) == id(fresh_ref))
+                        seen_ref_unchanged.append(torch.equal(passed, fresh_ref))
+                        return xx.clone()
+
+                    fn(predict, dict(
+                        input=sub_x,
+                        timestep=torch.full((sub_x.shape[0],), float(sigma)),
+                        c=dict(latent_shapes=sub_shapes, minimax_payload=payload,
+                               transformer_options={'context_window': w0}),
+                        cond_or_uncond=[0],
+                    ))
+                return core.process_latent_out(x)
+
+            guider.outer_sample = windowed_outer_with_refs
+            noise = types.SimpleNamespace(
+                seed=7,
+                generate_noise=lambda lat: NestedTensor([torch.zeros_like(t) for t in lat['samples'].tensors]),
+            )
+            with mock.patch('latent_preview.prepare_callback', side_effect=lambda m, st, out: None):
+                SamplerCustomAdvanced.execute(noise, guider, object(), torch.linspace(1, 0, 3), out_latent)
+
+        self.assertTrue(seen_ref_ids and all(seen_ref_ids))
+        self.assertTrue(seen_ref_unchanged and all(seen_ref_unchanged))
+        self.assertEqual(out_segment.protection_receipt.descriptor['strength'], 0.0)
+        self.assertIs(out_segment.protection_receipt.descriptor['windowed_protection'], True)
+
     def test_strip_context_windows_removes_native_comfy_cw_wrappers_without_mutating_caller(self):
         from comfy_extras.nodes_context_windows import MiniMaxH3ContextWindowsNode
         base = patcher()

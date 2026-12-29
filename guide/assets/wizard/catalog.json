@@ -932,7 +932,7 @@
       "module": "h3_continuity/protection.py",
       "stage": "continuity",
       "role": "Phase-aware latent & DiT feature guard preventing darkening, color burn, and halos",
-      "description": "Sampler-level protection against darkening, color burn, saturation creep and edge halos across continuations and visual-memory cuts. Connect model to the guider, latent to the sampler and the returned segment to Save Segment. Turn off old Context noise. Protected sampling bypasses disk cache. No Context Windows.",
+      "description": "Sampler-level protection against darkening, color burn, saturation creep and edge halos across continuations and visual-memory cuts. Connect model to the guider, latent to the sampler and the returned segment to Save Segment. Turn off old Context noise. Protected sampling bypasses disk cache. Coordinates with Context Windows on mixed-length timelines.",
       "inputs": [
         {
           "name": "model",
@@ -1033,7 +1033,7 @@
             "auto",
             "error"
           ],
-          "note": "Policy when incoming model carries Context Windows: 'auto' (default) strips unused context windows on single-window clips so full protection runs and passes through with a warning on multi-window clips; 'error' raises ValueError."
+          "note": "Policy when Context Windows are attached (upstream or downstream): 'auto' (default) strips unused context windows on single-window clips so full protection runs and switches to windowed protection (feature_guard, tail_noise_aug, seam_adapter, exact restoration) on multi-window clips (or passes through with a warning on multi-window cut-memory clips with no regions to restore); 'error' raises ValueError."
         }
       ],
       "outputs": [
@@ -1076,7 +1076,7 @@
         "H3C_SaveSegment (segment)"
       ],
       "when_to_use": "Recommended for multi-clip continuations, same-scene visual-memory cuts, and visual chunk patches. Wire returned segment into H3C_SaveSegment.",
-      "when_to_skip": "Compatible with H3C_ContextWindows on mixed-length timelines: under on_context_windows='auto' (default), short continuing clips strip unused window handlers and stay fully protected while multi-window clips pass through cleanly with a warning. Skip only if you intentionally disable continuity protection.",
+      "when_to_skip": "Compatible with H3C_ContextWindows (and native MiniMaxH3ContextWindows) in either wiring order: under on_context_windows='auto' (default), single-window clips strip unused window handlers so full protection runs, multi-window continuing clips run windowed protection (window-aware feature_guard, tail_noise_aug, seam_adapter, exact restoration), and multi-window cut-memory clips without carried/ending/spatial-mask regions pass through cleanly with a warning (preserving disk cache). Skip only if you intentionally disable continuity protection.",
       "guide_url": "../reference/nodes/#h3-continuity-protection",
       "is_deprecated": false,
       "is_dev_only": false,

@@ -1207,7 +1207,8 @@ def tail_noise_aug_schedule(p_steps, tail_noise_aug, *, device=None, dtype=torch
 def _apply_tail_noise_aug(video_x, denoise_mask, clean_prefix, prefix_steps, sigma_v,
                           tail_noise_aug, seed, noise_cache, context_window=None):
     """Apply tapered Flow-Matching noise augmentation to carried prefix tokens with honest denoise_mask timestep."""
-    if tail_noise_aug <= 0.0 or prefix_steps <= 0 or denoise_mask is None or sigma_v <= 1e-5:
+    if (tail_noise_aug <= 0.0 or prefix_steps <= 0 or denoise_mask is None
+            or not torch.is_tensor(denoise_mask) or denoise_mask.ndim != 5 or sigma_v <= 1e-5):
         return video_x, denoise_mask, False
     total_prefix = min(int(prefix_steps), int(clean_prefix.shape[2]))
     if total_prefix <= 0:
@@ -1380,8 +1381,10 @@ def _damp_context_tokens_hf(h, layout, prefix_steps, strength, context_window=No
             h[s0:s1].copy_(updated.to(h.dtype))
             return h, True
         out = h.clone() if h.requires_grad else h
-        out_video = out[va:vb].reshape(latent_t, frame_tokens, d_dim)
-        out_video[loc_idx] = updated.reshape(n_sel, frame_tokens, d_dim).to(h.dtype)
+        updated_frames = updated.reshape(n_sel, frame_tokens, d_dim).to(h.dtype)
+        for i, lp in enumerate(local_positions):
+            t0 = va + lp * frame_tokens
+            out[t0:t0 + frame_tokens].copy_(updated_frames[i])
         return out, True
 
 
@@ -1674,7 +1677,7 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
         shapes = c.get('latent_shapes')
         conditions = dict(c, transformer_options=dict(c_options))
 
-        if (anc_stats is not None and strength > 0 and spatial_edit_has_active
+        if (not receipt.windowed and anc_stats is not None and strength > 0 and spatial_edit_has_active
                 and 'minimax_payload' in conditions):
             payload = conditions['minimax_payload']
             refs = payload.get('refs') or ()
@@ -1705,6 +1708,8 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
                                     photometric=photometric,
                                 )
                                 new_cond_lats[idx] = core.latent_format.process_out(ref_stab).to(dtype=ref_t.dtype)
+                        if len(ref_cache) >= 16:
+                            ref_cache.clear()
                         ref_cache[cache_key] = new_cond_lats
                     new_payload = dict(payload)
                     new_payload['cond_video_latents'] = ref_cache[cache_key]
@@ -1735,16 +1740,28 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
         last_restored = None
         guider = getattr(executor, 'class_obj', None)
         orig_guider_options = None
+        orig_guider_patcher = None
         try:
             guider_opts = getattr(guider, 'model_options', None)
+            orig_patcher = getattr(guider, 'model_patcher', None)
+            patcher_opts = getattr(orig_patcher, 'model_options', None)
+            cw_opts = None
             if isinstance(guider_opts, dict) and guider_opts.get('context_handler') is not None:
+                cw_opts = guider_opts
+            elif isinstance(patcher_opts, dict) and patcher_opts.get('context_handler') is not None:
+                cw_opts = patcher_opts
+            if cw_opts is not None:
                 if cw_policy == 'error':
                     raise ValueError(f'{WHO}: Context Windows are not supported (on_context_windows="error"); '
                                      f'use a non-windowed continuing clip or set on_context_windows="auto".')
-                fits_one, _, _ = _context_windows_fit_options(guider_opts, segment)
+                fits_one, _, _ = _context_windows_fit_options(cw_opts, segment)
                 if fits_one:
-                    orig_guider_options = guider_opts
-                    guider.model_options = _strip_context_windows_options(guider_opts)
+                    if isinstance(guider_opts, dict):
+                        orig_guider_options = guider_opts
+                        guider.model_options = _strip_context_windows_options(guider_opts)
+                    if orig_patcher is not None and hasattr(orig_patcher, 'clone'):
+                        orig_guider_patcher = orig_patcher
+                        guider.model_patcher = _strip_context_windows(orig_patcher)
                     receipt.windowed = False
                 else:
                     receipt.windowed = True
@@ -1844,6 +1861,8 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
         finally:
             if orig_guider_options is not None and guider is not None:
                 guider.model_options = orig_guider_options
+            if orig_guider_patcher is not None and guider is not None:
+                guider.model_patcher = orig_guider_patcher
             active_shapes[0] = None
             active_seed[0] = None
             receipt.schedule = None
@@ -2090,6 +2109,22 @@ class H3C_ContinuityProtection(io.ComfyNode):
                 model = _strip_context_windows(model)
                 stripped_windows = True
             else:
+                has_windowed_work = (
+                    segment.carried_video is not None
+                    or segment.carried_audio is not None
+                    or segment.ending_video is not None
+                    or segment.ending_audio is not None
+                    or _has_spatial_mask(segment)
+                )
+                if not has_windowed_work:
+                    frames = getattr(segment, 'frames', None)
+                    return io.NodeOutput(
+                        model, latent, segment,
+                        f'{WHO}: passed through with warning — Context Windows active on a multi-window '
+                        f'cut-memory clip ({frames} frames, {cw_windows} windows of {cw_length} frames); '
+                        f'full-clip x0 stabilization is skipped and no carried/ending/spatial-mask regions '
+                        f'require restoration. Disk sampling cache preserved.',
+                    )
                 windowed_mode = True
         blocks = parse_blocks(attention_blocks)
         owned = replace(segment, timeline=copy.deepcopy(segment.timeline),
@@ -2115,10 +2150,15 @@ class H3C_ContinuityProtection(io.ComfyNode):
             source_label = descriptor.get('source_box') or 'anchor'
         if windowed_mode:
             frames = getattr(owned, 'frames', None)
+            active_note = (
+                'window-aware prefix hooks and exact restoration active.'
+                if originals is not None else
+                'exact ending/spatial-mask restoration active.'
+            )
             message = (f'{WHO}: prepared windowed protection ({mode_note}, anchor box {source_label}, '
                        f'{frames}-frame clip, {cw_windows} windows of {cw_length} frames); '
                        f'full-clip x0 stabilization and attention balance skipped, '
-                       f'window-aware prefix hooks and exact restoration active. '
+                       f'{active_note} '
                        f'Disk sampling cache bypassed.')
         else:
             message = (f'{WHO}: prepared ({mode_note}, anchor box {source_label}, '
