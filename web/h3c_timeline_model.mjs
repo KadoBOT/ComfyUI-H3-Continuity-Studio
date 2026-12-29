@@ -5,10 +5,11 @@ import {reconcileSceneAnchors} from './h3c_still_scene.mjs?v=0906bb5de9d7';
 // decide how a box runs. Mirrors h3_continuity/timeline.py.
 import {parseJSON, stringifyJSON, seedValue} from './h3c_project.mjs?v=e208a8947e2d';
 import {imageDescriptionPrompt, imageDescriptionSource} from './h3c_image_descriptions.mjs?v=5f858b2b6a5a';
-import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=c579bc7e4b07';
+import {acceptedGuideFrames} from './h3c_shot_preview.mjs?v=18bbbd56e744';
 import {AUDIO_WINDOWS_FEATURE, THROUGH_BRIDGES_FEATURE, pruneWindows, resolveWindows, splitWindows, audioSourceLocked, sourceOrigin} from './h3c_audio_windows.mjs?v=fc9c8dd8079e';
-import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=c579bc7e4b07';
+import {LAYER_FIELDS, SWAPS_DONT_FIT, clampSwitch, hasLayers, layerIds, switchFits} from './h3c_layers.mjs?v=18bbbd56e744';
 import {FEATURE as STRUCTURED_PROMPTS_TOKEN, normalizePromptSpec, compilePromptSpec, canCombineMovements} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
+import {normalizeVisualBoxes, rebaseVisualBoxesForRange} from './h3c_stage_annotations.mjs?v=89184200d44e';
 export const FPS = 24;
 export const AUDIO_TICKS_PER_SECOND = 40;
 export const MAX_FRAMES = 362;
@@ -413,6 +414,13 @@ export function rebaseSpatialMaskKeyframes(patchCopy, keepIn, keepOut, shift = 0
   patchCopy.spatial_mask = nextMask;
 }
 
+export function rebaseVisualBoxes(patchCopy, keepIn, keepOut, shift = 0) {
+  if (!record(patchCopy)) return;
+  if (!Array.isArray(patchCopy.visual_boxes) || !patchCopy.visual_boxes.length) return;
+  if (!Number.isInteger(keepIn) || !Number.isInteger(keepOut) || keepOut <= keepIn) return;
+  patchCopy.visual_boxes = rebaseVisualBoxesForRange(patchCopy.visual_boxes, keepIn, keepOut, shift);
+}
+
 function rebaseAfterLengthChange(box, tIn, newFrames, fresh) {
   const maxLocal = Math.max(0, newFrames - (fresh ? 1 : 0));
   if (Array.isArray(box.patches)) {
@@ -425,6 +433,7 @@ function rebaseAfterLengthChange(box, tIn, newFrames, fresh) {
       const copy = { ...raw, in_frame: inF, out_frame: outF, snapped_start: null, snapped_end: null };
       rebaseKeyframeGuides(copy, inF + tIn, outF + tIn, tIn);
       rebaseSpatialMaskKeyframes(copy, inF + tIn, outF + tIn, tIn);
+      rebaseVisualBoxes(copy, inF + tIn, outF + tIn, tIn);
       kept.push(copy);
     }
     if (kept.length) box.patches = kept;
@@ -976,8 +985,27 @@ function normalizePatchRecord(item, { defaultFadeOut = false, strict = false, li
   }
 
   let spatialMask = null;
-  if (isVisual && item.spatial_mask != null) {
-    spatialMask = normalizeSpatialMask(item.spatial_mask, { id, strict, inFrame, outFrame });
+  let visualBoxes = null;
+  let lockToBoxes = false;
+  if (isVisual) {
+    if (item.spatial_mask != null) {
+      spatialMask = normalizeSpatialMask(item.spatial_mask, { id, strict, inFrame, outFrame });
+    }
+    if (item.visual_boxes != null) {
+      const normalizedBoxes = normalizeVisualBoxes(item.visual_boxes, {
+        minFrame: inFrame,
+        maxFrame: outFrame,
+        strict,
+        label: `Patch ${id} visual_boxes`,
+      });
+      visualBoxes = normalizedBoxes.length ? normalizedBoxes : null;
+    }
+    if (item.lock_to_boxes != null) {
+      if (strict && typeof item.lock_to_boxes !== 'boolean') {
+        throw new Error(`Patch ${id} lock_to_boxes must be true or false.`);
+      }
+      lockToBoxes = Boolean(item.lock_to_boxes);
+    }
   }
 
   const parsedSeed = item.seed != null ? (seedValue(item.seed) ?? null) : null;
@@ -1007,6 +1035,8 @@ function normalizePatchRecord(item, { defaultFadeOut = false, strict = false, li
     ...(keyframeGuides !== undefined ? { keyframe_guides: keyframeGuides } : {}),
     gain_db: gainDb,
     spatial_mask: spatialMask,
+    visual_boxes: visualBoxes,
+    lock_to_boxes: lockToBoxes,
   };
 }
 
@@ -4370,6 +4400,7 @@ function splitPatchesAt(state, patches, cutFrame, patchCreatedById = null, alloc
       leftCopy.fade_out = 0;
       rebaseKeyframeGuides(leftCopy, leftCopy.in_frame, cutFrame, 0, { downgradeIfEmpty: true, fallbackGuideFrame: effectiveGuide });
       rebaseSpatialMaskKeyframes(leftCopy, leftCopy.in_frame, cutFrame, 0);
+      rebaseVisualBoxes(leftCopy, leftCopy.in_frame, cutFrame, 0);
       delete leftCopy.active_take;
       left.push(leftCopy);
 
@@ -4382,6 +4413,7 @@ function splitPatchesAt(state, patches, cutFrame, patchCreatedById = null, alloc
       rightCopy.source_take = patch.source_take ?? lookupPatchCreated(patchCreatedById, patch.id) ?? null;
       rebaseKeyframeGuides(rightCopy, cutFrame, rightCopy.out_frame, 0, { downgradeIfEmpty: true, fallbackGuideFrame: effectiveGuide });
       rebaseSpatialMaskKeyframes(rightCopy, cutFrame, rightCopy.out_frame, 0);
+      rebaseVisualBoxes(rightCopy, cutFrame, rightCopy.out_frame, 0);
       delete rightCopy.active_take;
       right.push(rightCopy);
     }
@@ -4636,6 +4668,7 @@ export function splitClipAt(state, index, clipLocalFrame, activeTakeCreated = nu
       if (hasRight) leftCopy.fade_out = 0;
       rebaseKeyframeGuides(leftCopy, lIn, lOut, tIn, { downgradeIfEmpty: true, fallbackGuideFrame: effectiveGuide });
       rebaseSpatialMaskKeyframes(leftCopy, lIn, lOut, tIn);
+      rebaseVisualBoxes(leftCopy, lIn, lOut, tIn);
       leftPatches.push(leftCopy);
     }
     if (hasRight) {
@@ -4653,6 +4686,7 @@ export function splitClipAt(state, index, clipLocalFrame, activeTakeCreated = nu
       rightCopy.snapped_end = null;
       rebaseKeyframeGuides(rightCopy, rIn, rOut, f, { downgradeIfEmpty: true, fallbackGuideFrame: effectiveGuide });
       rebaseSpatialMaskKeyframes(rightCopy, rIn, rOut, f);
+      rebaseVisualBoxes(rightCopy, rIn, rOut, f);
       rightPatches.push(rightCopy);
     }
   }
@@ -4998,6 +5032,19 @@ export function updatePatch(state, boxIndex, patchId, updates, options = {}) {
     const nextOut = typeof rawOut === 'boolean' || rawOut == null ? NaN : Number(rawOut);
     if (Number.isInteger(nextIn) && Number.isInteger(nextOut) && nextIn >= 0 && nextOut > nextIn) {
       rebaseSpatialMaskKeyframes(merged, nextIn, nextOut, 0);
+    }
+  }
+  // When trimming/moving a patch span without explicitly replacing visual_boxes, rebase keyframes to [in_frame, out_frame).
+  if ((Object.hasOwn(rest, 'in_frame') || Object.hasOwn(rest, 'out_frame'))
+      && !Object.hasOwn(rest, 'visual_boxes')
+      && Array.isArray(merged.visual_boxes)
+      && merged.visual_boxes.length) {
+    const rawIn = merged.in_frame;
+    const rawOut = merged.out_frame;
+    const nextIn = typeof rawIn === 'boolean' || rawIn == null ? NaN : Number(rawIn);
+    const nextOut = typeof rawOut === 'boolean' || rawOut == null ? NaN : Number(rawOut);
+    if (Number.isInteger(nextIn) && Number.isInteger(nextOut) && nextIn >= 0 && nextOut > nextIn) {
+      rebaseVisualBoxes(merged, nextIn, nextOut, 0);
     }
   }
   // If switching kind without specifying audio_mode, preserve valid modes for the target kind (e.g. ai_chunk <-> keyframe_chunk).
