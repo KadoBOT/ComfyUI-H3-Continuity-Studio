@@ -1305,6 +1305,20 @@ export class StageAnnotationsOverlay {
     return { x: nx, y: ny };
   }
 
+  _capturePointer(pointerId) {
+    if (pointerId == null || !this._surface?.setPointerCapture) return;
+    try { this._surface.setPointerCapture(pointerId); } catch {}
+  }
+
+  _releasePointer(pointerId) {
+    if (pointerId == null || !this._surface?.releasePointerCapture) return;
+    try {
+      if (this._surface.hasPointerCapture?.(pointerId) !== false) {
+        this._surface.releasePointerCapture(pointerId);
+      }
+    } catch {}
+  }
+
   _onSurfacePointerDown(event) {
     if (event.button != null && event.button !== 0) return;
     event.preventDefault?.();
@@ -1330,7 +1344,7 @@ export class StageAnnotationsOverlay {
       const ev = evaluateBoxAtFrame(box, this._currentFrame);
       const startBbox = ev.bbox ?? fallbackVisibleBbox(box, this._currentFrame);
       if (!startBbox) return;
-      this._surface.setPointerCapture?.(event.pointerId);
+      this._capturePointer(event.pointerId);
       this._drag = {
         mode: 'resize',
         pointerId: event.pointerId,
@@ -1360,7 +1374,7 @@ export class StageAnnotationsOverlay {
         this._render();
         return;
       }
-      this._surface.setPointerCapture?.(event.pointerId);
+      this._capturePointer(event.pointerId);
       this._drag = {
         mode: 'move',
         pointerId: event.pointerId,
@@ -1379,7 +1393,7 @@ export class StageAnnotationsOverlay {
       this._render();
       return;
     }
-    this._surface.setPointerCapture?.(event.pointerId);
+    this._capturePointer(event.pointerId);
     const draftEl = document.createElement('div');
     draftEl.className = `h3csa-draft ${this._draftIntent === 'keep' ? 'h3csa-intent-keep' : 'h3csa-intent-change'}`;
     draftEl.style.left = `${pt.x * 100}%`;
@@ -1451,7 +1465,7 @@ export class StageAnnotationsOverlay {
     if (this._drag.pointerId != null && event.pointerId != null && this._drag.pointerId !== event.pointerId) return;
     const drag = this._drag;
     this._drag = null;
-    this._surface?.releasePointerCapture?.(drag.pointerId);
+    this._releasePointer(drag.pointerId);
 
     if (drag.mode === 'create') {
       if (this._draftEl) {

@@ -621,3 +621,85 @@ test('test_overlay_interactive_drag_resize_occlusion_and_keyboard', async () => 
 
   overlay.close();
 });
+
+test('test_overlay_survives_pointer_capture_errors_on_cancel_and_move', async () => {
+  const { body } = setupOverlayDom();
+  const { StageAnnotationsOverlay } = await import('../../web/h3c_stage_annotations.mjs');
+
+  const stage = document.createElement('div');
+  stage._rect = { left: 0, top: 0, width: 1000, height: 500 };
+  body.append(stage);
+
+  const video = document.createElement('video');
+  video._rect = { left: 0, top: 0, width: 1000, height: 500 };
+  video.videoWidth = 1000;
+  video.videoHeight = 500;
+  stage.append(video);
+
+  let changeCount = 0;
+  let boxes = [{
+    id: 1,
+    intent: 'change',
+    note: 'existing',
+    keyframes: [{ frame: 5, bbox: [0.1, 0.1, 0.2, 0.2], visible: true }],
+  }];
+
+  const overlay = new StageAnnotationsOverlay();
+  overlay.open({
+    stage,
+    getVideo: () => video,
+    getFrame: () => 5,
+    minFrame: 0,
+    maxFrame: 100,
+    boxes,
+    onChange: (next) => {
+      changeCount += 1;
+      boxes = next;
+    },
+  });
+
+  const surface = findAll(stage, (el) => el.classList?.contains('h3csa-surface'))[0];
+  assert.ok(surface);
+
+  const notFound = () => {
+    const err = new Error('No active pointer with the given id is found.');
+    err.name = 'NotFoundError';
+    return err;
+  };
+  surface.setPointerCapture = () => { throw notFound(); };
+  surface.releasePointerCapture = () => { throw notFound(); };
+
+  // 1) pointercancel during drag-create must NOT throw and must remove .h3csa-draft & reset drag state
+  assert.doesNotThrow(() => {
+    surface.dispatchEvent({ type: 'pointerdown', button: 0, pointerId: 7, target: surface, clientX: 500, clientY: 200, preventDefault() {} });
+    surface.dispatchEvent({ type: 'pointermove', pointerId: 7, target: surface, clientX: 700, clientY: 350 });
+  });
+  assert.equal(findAll(surface, (el) => el.classList?.contains('h3csa-draft')).length, 1);
+
+  assert.doesNotThrow(() => {
+    surface.dispatchEvent({ type: 'pointercancel', pointerId: 7, target: surface, clientX: 700, clientY: 350 });
+  });
+  assert.equal(findAll(surface, (el) => el.classList?.contains('h3csa-draft')).length, 0);
+  assert.equal(boxes.length, 1);
+  assert.equal(changeCount, 0);
+
+  // Subsequent pointermove after cancel must be a clean no-op (drag state reset)
+  assert.doesNotThrow(() => {
+    surface.dispatchEvent({ type: 'pointermove', pointerId: 7, target: surface, clientX: 800, clientY: 400 });
+  });
+  assert.equal(findAll(surface, (el) => el.classList?.contains('h3csa-draft')).length, 0);
+
+  // 2) lost-capture pointerup during drag-move must NOT throw and MUST still emit onChange
+  const boxEl = findAll(surface, (el) => el.classList?.contains('h3csa-box'))[0];
+  assert.ok(boxEl);
+  assert.doesNotThrow(() => {
+    surface.dispatchEvent({ type: 'pointerdown', button: 0, pointerId: 8, target: boxEl, clientX: 150, clientY: 100, preventDefault() {} });
+    surface.dispatchEvent({ type: 'pointermove', pointerId: 8, target: boxEl, clientX: 250, clientY: 150 });
+    surface.dispatchEvent({ type: 'pointerup', pointerId: 8, target: boxEl, clientX: 250, clientY: 150 });
+  });
+  assert.equal(changeCount, 1);
+  assert.ok(Math.abs(boxes[0].keyframes[0].bbox[0] - 0.2) < 1e-6);
+  assert.ok(Math.abs(boxes[0].keyframes[0].bbox[1] - 0.2) < 1e-6);
+
+  overlay.close();
+});
