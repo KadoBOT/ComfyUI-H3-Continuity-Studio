@@ -1,5 +1,6 @@
 """Internal media loader node supplying exact sub-clip frames and aligned audio to Generate Text."""
 
+import hashlib
 import json
 import os
 from pathlib import PurePosixPath, PureWindowsPath
@@ -11,7 +12,7 @@ import torch
 from comfy_api.latest import io
 from safetensors import safe_open
 
-from . import media, nodes as continuity, store, timing, validation
+from . import media, nodes as continuity, store, timing, validation, visual_boxes
 
 DEFAULT_AUDIO_SAMPLE_RATE = 32000
 _UNSET = object()
@@ -147,6 +148,26 @@ def _normalize_waveform_2d(wave: torch.Tensor) -> torch.Tensor:
     raise ValueError(f"H3 Chunk Media Source: unsupported waveform shape {tuple(wave.shape)}")
 
 
+def _parse_annotations_json(annotations_json, *, min_frame: int = 0, max_frame: int | None = None) -> list[dict]:
+    if annotations_json is None:
+        return []
+    if not isinstance(annotations_json, str):
+        raise ValueError("H3 Chunk Media Source: annotations_json must be a string.")
+    cleaned = annotations_json.strip()
+    if not cleaned:
+        return []
+    try:
+        parsed = json.loads(cleaned)
+    except ValueError as exc:
+        raise ValueError(f"H3 Chunk Media Source: annotations_json is not valid JSON: {exc}") from None
+    return visual_boxes.validate_visual_boxes(
+        parsed,
+        min_frame=min_frame,
+        max_frame=max_frame,
+        label="annotations_json",
+    )
+
+
 class H3C_ChunkMediaSource(io.ComfyNode):
     @classmethod
     def define_schema(cls):
@@ -162,6 +183,7 @@ class H3C_ChunkMediaSource(io.ComfyNode):
                 io.String.Input("audio_file", default="", optional=True),
                 io.Int.Input("fps", default=timing.FPS, min=1, max=240, optional=True),
                 io.Float.Input("max_audio_seconds", default=0.0, min=0.0, optional=True),
+                io.String.Input("annotations_json", default="", optional=True),
             ],
             outputs=[
                 io.Image.Output(display_name="images"),
@@ -179,9 +201,10 @@ class H3C_ChunkMediaSource(io.ComfyNode):
         audio_file=_UNSET,
         fps=None,
         max_audio_seconds=None,
+        annotations_json=_UNSET,
         **kwargs,
     ):
-        if sequence is None or video_file is None or audio_file is None:
+        if sequence is None or video_file is None or audio_file is None or annotations_json is None:
             return float("nan")
         try:
             video_path = resolve_sequence_media_path(sequence, video_file, label="video_file")
@@ -193,9 +216,17 @@ class H3C_ChunkMediaSource(io.ComfyNode):
                 audio_path = resolve_sequence_media_path(sequence, raw_audio, label="audio_file")
                 audio_stat = os.stat(audio_path)
                 audio_stamp = (audio_stat.st_mtime_ns, audio_stat.st_size)
+            annotations_digest = ""
+            if annotations_json is not _UNSET:
+                min_f = start_frame if type(start_frame) is int and start_frame >= 0 else 0
+                max_f = end_frame if type(end_frame) is int and end_frame > min_f else None
+                boxes = _parse_annotations_json(annotations_json, min_frame=min_f, max_frame=max_f)
+                if boxes:
+                    canonical = json.dumps(boxes, sort_keys=True, separators=(",", ":"))
+                    annotations_digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
         except (OSError, ValueError, TypeError):
             return float("nan")
-        return (video_stamp, audio_stamp)
+        return (video_stamp, audio_stamp, annotations_digest)
 
     @classmethod
     def validate_inputs(
@@ -207,6 +238,7 @@ class H3C_ChunkMediaSource(io.ComfyNode):
         audio_file=None,
         fps=None,
         max_audio_seconds=None,
+        annotations_json=None,
         **kwargs,
     ):
         checks = [
@@ -238,6 +270,14 @@ class H3C_ChunkMediaSource(io.ComfyNode):
                             resolve_sequence_media_path, sequence, audio_file, label="audio_file"
                         )
                     )
+        if annotations_json is not None:
+            min_f = start_frame if type(start_frame) is int and start_frame >= 0 else 0
+            max_f = end_frame if type(end_frame) is int and end_frame > min_f else None
+            checks.append(
+                validation.validate_callable(
+                    _parse_annotations_json, annotations_json, min_frame=min_f, max_frame=max_f
+                )
+            )
         return validation.first_error(*checks)
 
     @classmethod
@@ -250,6 +290,7 @@ class H3C_ChunkMediaSource(io.ComfyNode):
         audio_file="",
         fps=timing.FPS,
         max_audio_seconds=0.0,
+        annotations_json="",
     ) -> io.NodeOutput:
         if isinstance(start_frame, bool) or isinstance(end_frame, bool) or isinstance(fps, bool):
             raise ValueError("H3 Chunk Media Source: start_frame, end_frame, and fps must be integers.")
@@ -263,6 +304,7 @@ class H3C_ChunkMediaSource(io.ComfyNode):
         max_sec = float(max_audio_seconds or 0.0)
         if max_sec < 0.0:
             raise ValueError(f"H3 Chunk Media Source: max_audio_seconds must be >= 0 (got {max_sec}).")
+        boxes = _parse_annotations_json(annotations_json, min_frame=start, max_frame=end)
 
         seq_name = store.validate_name(str(sequence or ""))
         seq_folder = os.path.realpath(store.sequence_dir(continuity.sequences_root(), seq_name))
@@ -273,7 +315,23 @@ class H3C_ChunkMediaSource(io.ComfyNode):
         else:
             indices = [round(frame_idx * rate / timing.FPS) for frame_idx in range(start, end)]
         found = media.read_frames(video_path, indices)
-        stacked = np.stack([found[i] for i in indices], axis=0)
+        if boxes:
+            from PIL import Image
+
+            annotated_frames = []
+            for offset, video_idx in enumerate(indices):
+                timeline_frame = start + offset
+                raw_arr = found[video_idx]
+                if any(visual_boxes.evaluate_box_at_frame(box, timeline_frame)["visible"] for box in boxes):
+                    pil_img = visual_boxes.render_boxes_on_pil_image(
+                        Image.fromarray(raw_arr, mode="RGB"), boxes, timeline_frame
+                    )
+                    annotated_frames.append(np.asarray(pil_img.convert("RGB"), dtype=np.uint8))
+                else:
+                    annotated_frames.append(raw_arr)
+            stacked = np.stack(annotated_frames, axis=0)
+        else:
+            stacked = np.stack([found[i] for i in indices], axis=0)
         images_tensor = torch.from_numpy(stacked.astype(np.float32) / 255.0).clamp(0.0, 1.0).contiguous()
 
         wave = None
