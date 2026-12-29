@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import copy
 import dataclasses
 import io
 import json
 import math
 import os
 import pickle
+import random
 import shutil
 import subprocess
 import sys
@@ -18,6 +20,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 import torch
+import yaml
 from safetensors.torch import save_file
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -2695,6 +2698,607 @@ class SharedCalibrationAndEvaluationTests(unittest.TestCase):
                 self.assertIsNotNone(train_metrics[key])
             self.assertEqual(vae_train.decode_calls, 8)
 
+    def test_train_seam_adapter_dual_branch_skips_corruption_and_identity_for_real_pairs(self) -> None:
+        from h3_continuity.learned_continuity import H3SeamTransitionAdapter
+        from tools.training import h3_standalone_models
+        from tools.training import train as train_mod
+
+        base_recipe = train_cfg.load_recipe(CONFIGS_DIR / "seam_transition_adapter.yaml")
+        self.assertIn("continuation_pair_prob", base_recipe.training)
+        self.assertGreater(float(base_recipe.training["real_pair_velocity_loss_weight"]), 0.0)
+        self.assertGreater(float(base_recipe.training["real_pair_luma_loss_weight"]), 0.0)
+        self.assertGreater(float(base_recipe.training["real_pair_anchor_loss_weight"]), 0.0)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            # Build a bundle with both train clean clips and train verified continuation pairs
+            torch.manual_seed(123)
+            ds_mixed = Path(tmp) / "mixed.pt"
+            torch.save(
+                {
+                    "clips": [
+                        {"seq": f"train_seq_{i}", "split": "train", "video": torch.randn(1, 24, 17, 4, 4)}
+                        for i in range(3)
+                    ]
+                    + [
+                        {"seq": f"test_seq_{i}", "split": "test", "video": torch.randn(1, 24, 17, 4, 4)}
+                        for i in range(2)
+                    ],
+                    "continuation_pairs": [
+                        {
+                            "seq": f"train_seq_{i}",
+                            "split": "train",
+                            "ctx_tok": 7,
+                            "lineage_verified": True,
+                            "prev_tail": torch.randn(1, 24, 12, 4, 4),
+                            "curr_window": torch.randn(1, 24, 17, 4, 4),
+                        }
+                        for i in range(3)
+                    ]
+                    + [
+                        {
+                            "seq": "test_seq_0",
+                            "split": "test",
+                            "ctx_tok": 7,
+                            "lineage_verified": True,
+                            "prev_tail": torch.randn(1, 24, 12, 4, 4),
+                            "curr_window": torch.randn(1, 24, 17, 4, 4),
+                        }
+                    ],
+                    "meta": {},
+                },
+                str(ds_mixed),
+            )
+            # 1) Mixed dataset with continuation_pair_prob=1.0:
+            #    real pairs must NEVER call simulate_continuation_seam_artifact and must NOT run l_id.
+            pair_only_recipe = train_cfg.TrainingRecipe(
+                schema_version=base_recipe.schema_version,
+                name=base_recipe.name,
+                description=base_recipe.description,
+                kind=base_recipe.kind,
+                artifact=dict(base_recipe.artifact),
+                base_checkpoints=dict(base_recipe.base_checkpoints),
+                dataset=dict(base_recipe.dataset),
+                runtime=dict(base_recipe.runtime),
+                model={"window_tokens": 6, "rank_channels": 16},
+                training={
+                    "steps": 3,
+                    "batch_size": 2,
+                    "continuation_pair_prob": 1.0,
+                    "identity_loss_weight": 50.0,
+                },
+                evaluation={"max_eval_clips": 1, "max_real_pairs": 1},
+            )
+            plan = train_cfg.resolve_runtime_plan(pair_only_recipe, gpu_info=train_cfg.GPUInfo(cuda_available=False))
+            orig_forward = H3SeamTransitionAdapter.forward
+            orig_sim = train_eval.simulate_continuation_seam_artifact
+            dummy_eval = {k: 0.0 for k in self.EXPECTED_SEAM_METRIC_KEYS}
+
+            import random
+
+            with (
+                mock.patch.object(train_mod, "_download_checkpoint", return_value="/fake/vae.safetensors"),
+                mock.patch.object(
+                    h3_standalone_models.StandaloneMiniMaxH3VideoVAE,
+                    "from_safetensors",
+                    return_value=_MockVideoVAE(),
+                ),
+                mock.patch.object(train_eval, "evaluate_seam_adapter", return_value=dummy_eval),
+                mock.patch.object(train_eval, "simulate_continuation_seam_artifact", wraps=orig_sim) as spy_sim,
+                mock.patch.object(H3SeamTransitionAdapter, "forward", autospec=True, side_effect=orig_forward) as spy_fwd,
+            ):
+                random.seed(123)
+                torch.manual_seed(123)
+                out_high_id, metrics_pairs = train_mod.train_seam_adapter(
+                    pair_only_recipe, plan, ds_mixed, Path(tmp) / "out_pairs_high_id"
+                )
+                self.assertEqual(spy_sim.call_count, 0, "Real pairs must never be passed to simulate_continuation_seam_artifact")
+                self.assertEqual(
+                    spy_fwd.call_count,
+                    3 * 2,
+                    "Real pairs must run adapter once per item without an extra l_id forward pass",
+                )
+                self.assertEqual(metrics_pairs["continuation_pair_samples_used"], 6)
+
+            # Changing identity_loss_weight to 0.0 must yield identical weights when training only on real pairs
+            pair_zero_id_recipe = train_cfg.TrainingRecipe(
+                schema_version=pair_only_recipe.schema_version,
+                name=pair_only_recipe.name,
+                description=pair_only_recipe.description,
+                kind=pair_only_recipe.kind,
+                artifact=dict(pair_only_recipe.artifact),
+                base_checkpoints=dict(pair_only_recipe.base_checkpoints),
+                dataset=dict(pair_only_recipe.dataset),
+                runtime=dict(pair_only_recipe.runtime),
+                model=dict(pair_only_recipe.model),
+                training={**pair_only_recipe.training, "identity_loss_weight": 0.0},
+                evaluation=dict(pair_only_recipe.evaluation),
+            )
+            with (
+                mock.patch.object(train_mod, "_download_checkpoint", return_value="/fake/vae.safetensors"),
+                mock.patch.object(
+                    h3_standalone_models.StandaloneMiniMaxH3VideoVAE,
+                    "from_safetensors",
+                    return_value=_MockVideoVAE(),
+                ),
+                mock.patch.object(train_eval, "evaluate_seam_adapter", return_value=dummy_eval),
+            ):
+                random.seed(123)
+                torch.manual_seed(123)
+                out_zero_id, _ = train_mod.train_seam_adapter(
+                    pair_zero_id_recipe, plan, ds_mixed, Path(tmp) / "out_pairs_zero_id"
+                )
+            from safetensors.torch import load_file
+
+            sd_high = load_file(str(out_high_id))
+            sd_zero = load_file(str(out_zero_id))
+            for k in sd_high:
+                self.assertTrue(
+                    torch.allclose(sd_high[k], sd_zero[k], atol=1e-6),
+                    f"identity_loss_weight affected real-pair training parameter {k}",
+                )
+
+            # 1b) Pair-only dataset (zero training clips) must also train cleanly without synthetic corruption
+            ds_pairs_only = Path(tmp) / "pairs_only.pt"
+            torch.save(
+                {
+                    "clips": [],
+                    "continuation_pairs": [
+                        {
+                            "seq": f"pair_seq_{i}",
+                            "split": "train",
+                            "ctx_tok": 7,
+                            "lineage_verified": True,
+                            "prev_tail": torch.randn(1, 24, 12, 4, 4),
+                            "curr_window": torch.randn(1, 24, 17, 4, 4),
+                        }
+                        for i in range(2)
+                    ],
+                    "meta": {},
+                },
+                str(ds_pairs_only),
+            )
+            with (
+                mock.patch.object(train_mod, "_download_checkpoint", return_value="/fake/vae.safetensors"),
+                mock.patch.object(
+                    h3_standalone_models.StandaloneMiniMaxH3VideoVAE,
+                    "from_safetensors",
+                    return_value=_MockVideoVAE(),
+                ),
+                mock.patch.object(train_eval, "evaluate_seam_adapter", return_value=dummy_eval),
+                mock.patch.object(train_eval, "simulate_continuation_seam_artifact", wraps=orig_sim) as spy_sim_po,
+            ):
+                out_po, metrics_po = train_mod.train_seam_adapter(
+                    pair_only_recipe, plan, ds_pairs_only, Path(tmp) / "out_pairs_only"
+                )
+                self.assertTrue(out_po.is_file())
+                self.assertEqual(spy_sim_po.call_count, 0)
+                self.assertEqual(metrics_po["continuation_pair_samples_used"], 6)
+
+            # 2) Clean-clip-only branch (continuation_pair_prob=0.0):
+            #    must call simulate_continuation_seam_artifact once per item and adapter twice (corrupted + l_id).
+            clean_only_recipe = train_cfg.TrainingRecipe(
+                schema_version=base_recipe.schema_version,
+                name=base_recipe.name,
+                description=base_recipe.description,
+                kind=base_recipe.kind,
+                artifact=dict(base_recipe.artifact),
+                base_checkpoints=dict(base_recipe.base_checkpoints),
+                dataset=dict(base_recipe.dataset),
+                runtime=dict(base_recipe.runtime),
+                model={"window_tokens": 6, "rank_channels": 16},
+                training={
+                    "steps": 3,
+                    "batch_size": 2,
+                    "continuation_pair_prob": 0.0,
+                    "identity_loss_weight": 0.25,
+                },
+                evaluation={"max_eval_clips": 1, "max_real_pairs": 1},
+            )
+            with (
+                mock.patch.object(train_mod, "_download_checkpoint", return_value="/fake/vae.safetensors"),
+                mock.patch.object(
+                    h3_standalone_models.StandaloneMiniMaxH3VideoVAE,
+                    "from_safetensors",
+                    return_value=_MockVideoVAE(),
+                ),
+                mock.patch.object(train_eval, "evaluate_seam_adapter", return_value=dummy_eval),
+                mock.patch.object(train_eval, "simulate_continuation_seam_artifact", wraps=orig_sim) as spy_sim_clean,
+                mock.patch.object(H3SeamTransitionAdapter, "forward", autospec=True, side_effect=orig_forward) as spy_fwd_clean,
+            ):
+                _, metrics_clean = train_mod.train_seam_adapter(
+                    clean_only_recipe, plan, ds_mixed, Path(tmp) / "out_clean"
+                )
+                self.assertEqual(spy_sim_clean.call_count, 3 * 2)
+                self.assertEqual(spy_fwd_clean.call_count, 2 * 3 * 2)
+                self.assertEqual(metrics_clean["continuation_pair_samples_used"], 0)
+
+    def test_seam_adapter_losses_supervise_exact_dynamic_window_tokens(self) -> None:
+        from h3_continuity.learned_continuity import PhasePhotometricProjector
+        from tools.training import h3_standalone_models
+        from tools.training import train as train_mod
+
+        class _ProbeAdapter(torch.nn.Module):
+            """Probe module with per-token learnable delta to verify exact loss gradient support."""
+
+            def __init__(self, window_tokens: int, shape: tuple[int, ...]) -> None:
+                super().__init__()
+                self.window_tokens = int(window_tokens)
+                self.delta = torch.nn.Parameter(torch.zeros(shape, dtype=torch.float32))
+
+            def forward(self, video_latent: torch.Tensor, ctx_tok: int) -> torch.Tensor:
+                return video_latent + self.delta
+
+        projector = PhasePhotometricProjector(hidden_dim=16).eval()
+
+        # Test window_tokens in (4, 6, 10) for both interior windows and right-clamped windows
+        cases = (
+            (4, 22, 7, 11),
+            (6, 22, 7, 13),
+            (10, 22, 7, 17),
+            (10, 14, 10, 14),  # c_tok + window_tokens > T -> clamps to T
+        )
+        for win_tok, t_len, c_tok, expected_hi in cases:
+            self.assertEqual(train_mod._seam_loss_win_hi(t_len, c_tok, win_tok), expected_hi)
+            torch.manual_seed(100 + win_tok + t_len)
+            z_in = torch.randn(1, 24, t_len, 4, 4)
+
+            # Real-pair branch gradient support must be strictly [c_tok : expected_hi]
+            probe_real = _ProbeAdapter(win_tok, tuple(z_in.shape))
+            loss_real = train_mod._compute_seam_real_pair_loss(
+                probe_real,
+                projector,
+                z_in,
+                c_tok,
+                velocity_weight=0.60,
+                luma_weight=0.50,
+                anchor_weight=0.35,
+            )
+            loss_real.backward()
+            grad_real = probe_real.delta.grad
+            self.assertIsNotNone(grad_real)
+            self.assertEqual(float(grad_real[:, :, :c_tok].abs().max().item()), 0.0)
+            for tok in range(c_tok, expected_hi):
+                self.assertGreater(
+                    float(grad_real[:, :, tok].abs().max().item()),
+                    0.0,
+                    f"Real-pair loss missing gradient at active token {tok} for window_tokens={win_tok}",
+                )
+            if expected_hi < t_len:
+                self.assertEqual(
+                    float(grad_real[:, :, expected_hi:].abs().max().item()),
+                    0.0,
+                    f"Real-pair loss leaked gradient past win_hi={expected_hi} for window_tokens={win_tok}",
+                )
+
+            # Clean-clip branch gradient support must also be strictly [c_tok : expected_hi]
+            z_corrupt = train_eval.simulate_continuation_seam_artifact(z_in, c_tok)
+            probe_clean = _ProbeAdapter(win_tok, tuple(z_in.shape))
+            loss_clean = train_mod._compute_seam_clean_clip_loss(
+                probe_clean,
+                projector,
+                z_in,
+                z_corrupt,
+                c_tok,
+                velocity_weight=0.65,
+                photometric_weight=0.45,
+                identity_weight=0.25,
+            )
+            loss_clean.backward()
+            grad_clean = probe_clean.delta.grad
+            self.assertIsNotNone(grad_clean)
+            self.assertEqual(float(grad_clean[:, :, :c_tok].abs().max().item()), 0.0)
+            for tok in range(c_tok, expected_hi):
+                self.assertGreater(
+                    float(grad_clean[:, :, tok].abs().max().item()),
+                    0.0,
+                    f"Clean-clip loss missing gradient at active token {tok} for window_tokens={win_tok}",
+                )
+            if expected_hi < t_len:
+                self.assertEqual(
+                    float(grad_clean[:, :, expected_hi:].abs().max().item()),
+                    0.0,
+                    f"Clean-clip loss leaked gradient past win_hi={expected_hi} for window_tokens={win_tok}",
+                )
+
+        # End-to-end train_seam_adapter succeeds for window_tokens=4, 6, and 10 (including clamping when T=14)
+        # with both split="train" clips and split="train" continuation pairs so real-pair clamping and mixed
+        # batches are exercised end-to-end.
+        base_recipe = train_cfg.load_recipe(CONFIGS_DIR / "seam_transition_adapter.yaml")
+        with tempfile.TemporaryDirectory() as tmp:
+            ds_path = Path(tmp) / "ds14_mixed.pt"
+            torch.manual_seed(321)
+            torch.save(
+                {
+                    "clips": [
+                        {"seq": f"train_seq_{i}", "split": "train", "video": torch.randn(1, 24, 14, 4, 4)}
+                        for i in range(2)
+                    ]
+                    + [
+                        {"seq": f"test_seq_{i}", "split": "test", "video": torch.randn(1, 24, 14, 4, 4)}
+                        for i in range(2)
+                    ],
+                    "continuation_pairs": [
+                        {
+                            "seq": "train_pair_0",
+                            "split": "train",
+                            "ctx_tok": 7,
+                            "lineage_verified": True,
+                            "prev_tail": torch.randn(1, 24, 12, 4, 4),
+                            "curr_window": torch.randn(1, 24, 14, 4, 4),
+                        },
+                        {
+                            "seq": "train_pair_1",
+                            "split": "train",
+                            "ctx_tok": 10,
+                            "lineage_verified": True,
+                            "prev_tail": torch.randn(1, 24, 12, 4, 4),
+                            "curr_window": torch.randn(1, 24, 14, 4, 4),
+                        },
+                        {
+                            "seq": "test_pair_0",
+                            "split": "test",
+                            "ctx_tok": 7,
+                            "lineage_verified": True,
+                            "prev_tail": torch.randn(1, 24, 12, 4, 4),
+                            "curr_window": torch.randn(1, 24, 14, 4, 4),
+                        },
+                    ],
+                    "meta": {},
+                },
+                str(ds_path),
+            )
+            for win_tok in (4, 6, 10):
+                random.seed(42 + win_tok)
+                recipe_w = train_cfg.TrainingRecipe(
+                    schema_version=base_recipe.schema_version,
+                    name=base_recipe.name,
+                    description=base_recipe.description,
+                    kind=base_recipe.kind,
+                    artifact=dict(base_recipe.artifact),
+                    base_checkpoints=dict(base_recipe.base_checkpoints),
+                    dataset=dict(base_recipe.dataset),
+                    runtime=dict(base_recipe.runtime),
+                    model={"window_tokens": win_tok, "rank_channels": 16},
+                    training={"steps": 4, "batch_size": 4, "continuation_pair_prob": 0.5},
+                    evaluation={"max_eval_clips": 1, "max_real_pairs": 1},
+                )
+                plan_w = train_cfg.resolve_runtime_plan(recipe_w, gpu_info=train_cfg.GPUInfo(cuda_available=False))
+                with (
+                    mock.patch.object(train_mod, "_download_checkpoint", return_value="/fake/vae.safetensors"),
+                    mock.patch.object(
+                        h3_standalone_models.StandaloneMiniMaxH3VideoVAE,
+                        "from_safetensors",
+                        return_value=_MockVideoVAE(),
+                    ),
+                ):
+                    out_p, metrics_w = train_mod.train_seam_adapter(
+                        recipe_w, plan_w, ds_path, Path(tmp) / f"out_w{win_tok}"
+                    )
+                self.assertTrue(out_p.is_file())
+                self.assertEqual(metrics_w["max_carry_err"], 0.0)
+                self.assertEqual(metrics_w["train_continuation_pairs"], 2)
+                self.assertGreater(metrics_w["continuation_pair_samples_used"], 0)
+                self.assertLess(metrics_w["continuation_pair_samples_used"], 4 * 4)
+
+    def test_seam_adapter_boundary_validation_rejects_invalid_window_and_ctok(self) -> None:
+        from h3_continuity.learned_continuity import H3SeamTransitionAdapter, PhasePhotometricProjector
+        from tools.training import train as train_mod
+
+        raw_recipe = yaml.safe_load((CONFIGS_DIR / "seam_transition_adapter.yaml").read_text(encoding="utf-8"))
+        for bad_win in (0, -2):
+            bad_cfg = copy.deepcopy(raw_recipe)
+            bad_cfg["model"]["window_tokens"] = bad_win
+            with self.assertRaises(ValueError):
+                train_cfg.parse_recipe_dict(bad_cfg)
+
+        for bad_rank in (0, -4):
+            bad_cfg = copy.deepcopy(raw_recipe)
+            bad_cfg["model"]["rank_channels"] = bad_rank
+            with self.assertRaises(ValueError):
+                train_cfg.parse_recipe_dict(bad_cfg)
+
+        base_recipe = train_cfg.load_recipe(CONFIGS_DIR / "seam_transition_adapter.yaml")
+        plan = train_cfg.resolve_runtime_plan(base_recipe, gpu_info=train_cfg.GPUInfo(cuda_available=False))
+        with tempfile.TemporaryDirectory() as tmp:
+            ds_path = self._make_dataset_bundle(Path(tmp) / "ds.pt", num_train=1, num_test=1, tokens=14, num_pairs=0)
+            for bad_model in ({"window_tokens": 0, "rank_channels": 16}, {"window_tokens": 6, "rank_channels": 0}):
+                bad_recipe = train_cfg.TrainingRecipe(
+                    schema_version=base_recipe.schema_version,
+                    name=base_recipe.name,
+                    description=base_recipe.description,
+                    kind=base_recipe.kind,
+                    artifact=dict(base_recipe.artifact),
+                    base_checkpoints=dict(base_recipe.base_checkpoints),
+                    dataset=dict(base_recipe.dataset),
+                    runtime=dict(base_recipe.runtime),
+                    model=bad_model,
+                    training=dict(base_recipe.training),
+                    evaluation=dict(base_recipe.evaluation),
+                )
+                with self.assertRaises(ValueError):
+                    train_mod.train_seam_adapter(bad_recipe, plan, ds_path, Path(tmp) / "out_bad")
+
+        projector = PhasePhotometricProjector(hidden_dim=16).eval()
+        adapter = H3SeamTransitionAdapter(window_tokens=6, rank_channels=16)
+        z = torch.randn(1, 24, 10, 4, 4)
+
+        class _BadWindowAdapter(torch.nn.Module):
+            def __init__(self, window_tokens: int) -> None:
+                super().__init__()
+                self.window_tokens = window_tokens
+
+            def forward(self, video_latent: torch.Tensor, ctx_tok: int) -> torch.Tensor:
+                return video_latent
+
+        # c_tok < 2 and win_hi <= c_tok (c_tok >= T) and window_tokens <= 0 must all raise ValueError
+        for bad_c_tok in (0, 1, 10, 12):
+            with self.assertRaises(ValueError):
+                train_mod._compute_seam_clean_clip_loss(
+                    adapter, projector, z, z, bad_c_tok, velocity_weight=0.65, photometric_weight=0.45, identity_weight=0.25
+                )
+            with self.assertRaises(ValueError):
+                train_mod._compute_seam_real_pair_loss(
+                    adapter, projector, z, bad_c_tok, velocity_weight=0.60, luma_weight=0.50, anchor_weight=0.35
+                )
+
+        bad_win_adapter = _BadWindowAdapter(window_tokens=0)
+        with self.assertRaises(ValueError):
+            train_mod._compute_seam_clean_clip_loss(
+                bad_win_adapter, projector, z, z, 5, velocity_weight=0.65, photometric_weight=0.45, identity_weight=0.25
+            )
+        with self.assertRaises(ValueError):
+            train_mod._compute_seam_real_pair_loss(
+                bad_win_adapter, projector, z, 5, velocity_weight=0.60, luma_weight=0.50, anchor_weight=0.35
+            )
+
+    def test_seam_real_pair_velocity_loss_respects_h3_temporal_grid_and_phase0(self) -> None:
+        from h3_continuity.learned_continuity import PhasePhotometricProjector, _frame_center_time
+        from tools.training import train as train_mod
+
+        class _IdentityAdapter(torch.nn.Module):
+            def __init__(self, window_tokens: int) -> None:
+                super().__init__()
+                self.window_tokens = window_tokens
+
+            def forward(self, video_latent: torch.Tensor, ctx_tok: int) -> torch.Tensor:
+                return video_latent
+
+        projector = PhasePhotometricProjector(hidden_dim=16).eval()
+        adapter = _IdentityAdapter(window_tokens=6)
+
+        # Build a sequence with exact constant per-frame velocity in H3 frame-center time on [0..14].
+        # Because rgb_factors is shared across phases at init, constant latent per-frame velocity
+        # produces constant projected sRGB velocity across the (1, 4, 4, 4, 4) grid (2.5f vs 4.0f steps).
+        t_len = 15
+        c_tok = 7  # c_tok - 2 = 5 (Phase-0), c_tok + 3 = 10 (Phase-0)
+        times = torch.tensor([_frame_center_time(t) for t in range(t_len)], dtype=torch.float32).view(1, 1, t_len, 1, 1)
+        z_linear = torch.full((1, 24, t_len, 4, 4), 0.05, dtype=torch.float32) + 0.002 * times
+
+        loss_linear = train_mod._compute_seam_real_pair_loss(
+            adapter, projector, z_linear, c_tok, velocity_weight=1.0, luma_weight=0.0, anchor_weight=0.0
+        )
+        self.assertAlmostEqual(float(loss_linear.item()), 0.0, places=5)
+
+        # Now add a large Phase-0 latent shift in the 21-D nullspace of projector.rgb_factors[0] at t=5 and t=10.
+        # Because Phase-0-straddling triples are excluded from raw latent accel and projected RGB is invariant
+        # to the nullspace shift, l_real_vel must stay ~0.0.
+        w0 = projector.rgb_factors[0].detach().float()  # [24, 3]
+        _, _, vh = torch.linalg.svd(w0.T, full_matrices=True)
+        null_vec = vh[3].view(1, 24, 1, 1, 1)  # orthogonal to all 3 RGB columns
+        z_phase0_shifted = z_linear.clone()
+        z_phase0_shifted[:, :, 5:6] = z_phase0_shifted[:, :, 5:6] + 2.0 * null_vec
+        z_phase0_shifted[:, :, 10:11] = z_phase0_shifted[:, :, 10:11] - 2.0 * null_vec
+
+        loss_shifted = train_mod._compute_seam_real_pair_loss(
+            adapter, projector, z_phase0_shifted, c_tok, velocity_weight=1.0, luma_weight=0.0, anchor_weight=0.0
+        )
+        self.assertAlmostEqual(float(loss_shifted.item()), 0.0, places=5)
+
+    def test_evaluate_seam_adapter_decode_window_scales_with_window_tokens(self) -> None:
+        from h3_continuity.learned_continuity import H3SeamTransitionAdapter
+
+        class _RecordingVAE(_MockVideoVAE):
+            def __init__(self) -> None:
+                super().__init__()
+                self.decoded_lengths: list[int] = []
+
+            def decode_01(self, z: torch.Tensor) -> torch.Tensor:
+                self.decoded_lengths.append(int(z.shape[2]))
+                return super().decode_01(z)
+
+        torch.manual_seed(55)
+        z_t17 = [torch.randn(1, 24, 17, 4, 4)]
+        z_t14 = [torch.randn(1, 24, 14, 4, 4)]
+
+        for win_tok, clips, expected_len in (
+            (4, z_t17, 12),   # max(12, 7 + 4) = 12
+            (6, z_t17, 13),   # max(12, 7 + 6) = 13
+            (10, z_t17, 17),  # max(12, 7 + 10) = 17
+            (10, z_t14, 14),  # min(14, 17) = 14 (clamped)
+        ):
+            vae = _RecordingVAE()
+            adapter = H3SeamTransitionAdapter(window_tokens=win_tok, rank_channels=16)
+            metrics = train_eval.evaluate_seam_adapter(
+                adapter, vae, clips, cont_pairs=[], max_eval_clips=1, max_real_pairs=0, device="cpu"
+            )
+            self.assertEqual(vae.decoded_lengths, [expected_len, expected_len, expected_len])
+            self.assertIsNotNone(metrics["perturbed_seam_psnr_db_after"])
+
+        # Verify edits strictly beyond token 11 (e.g. token 12..15) affect perturbed_seam_psnr_db_after for window_tokens=10
+        class _TailEditAdapter(torch.nn.Module):
+            def __init__(self, window_tokens: int, delta: float) -> None:
+                super().__init__()
+                self.window_tokens = window_tokens
+                self.delta = delta
+                self._dummy = torch.nn.Parameter(torch.zeros(1))
+
+            def forward(self, z: torch.Tensor, c_tok: int) -> torch.Tensor:
+                out = z.clone()
+                out[:, :, 12 : c_tok + self.window_tokens] = out[:, :, 12 : c_tok + self.window_tokens] + self.delta
+                return out
+
+        m_zero = train_eval.evaluate_seam_adapter(
+            _TailEditAdapter(10, 0.0), _MockVideoVAE(), z_t17, cont_pairs=[], max_eval_clips=1, max_real_pairs=0, device="cpu"
+        )
+        m_tail = train_eval.evaluate_seam_adapter(
+            _TailEditAdapter(10, 0.5), _MockVideoVAE(), z_t17, cont_pairs=[], max_eval_clips=1, max_real_pairs=0, device="cpu"
+        )
+        self.assertNotEqual(m_zero["perturbed_seam_psnr_db_after"], m_tail["perturbed_seam_psnr_db_after"])
+
+    def test_seam_adapter_real_pair_loss_smooths_boundary_step_with_zero_carry_err(self) -> None:
+        from h3_continuity.learned_continuity import H3SeamTransitionAdapter, PhasePhotometricProjector
+        from tools.training import train as train_mod
+
+        torch.manual_seed(77)
+        c_tok = 7
+        t_len = 17
+        # Build a synthetic real continuation pair with a steady prefix and a sudden step jump at c_tok
+        base_frame = torch.randn(1, 24, 1, 6, 6) * 0.4
+        drift = torch.randn(1, 24, 1, 6, 6) * 0.02
+        t_idx = torch.arange(t_len, dtype=torch.float32).view(1, 1, t_len, 1, 1)
+        z_pair = base_frame + drift * t_idx
+        step_offset = torch.full((1, 24, 1, 1, 1), 0.35, dtype=torch.float32)
+        z_pair[:, :, c_tok:] = z_pair[:, :, c_tok:] + step_offset
+
+        projector = PhasePhotometricProjector(hidden_dim=16).eval()
+        adapter = H3SeamTransitionAdapter(window_tokens=6, rank_channels=16)
+        opt = torch.optim.AdamW(adapter.parameters(), lr=1e-2)
+
+        with torch.no_grad():
+            raw_boundary_vel = float((z_pair[:, :, c_tok] - z_pair[:, :, c_tok - 1]).abs().mean().item())
+            raw_rgb = projector.project_srgb01(z_pair[:, :, c_tok - 1 : c_tok + 1], abs_offset=c_tok - 1, linear_only=True)
+            raw_luma = (0.2126 * raw_rgb[:, 0] + 0.7152 * raw_rgb[:, 1] + 0.0722 * raw_rgb[:, 2]).mean(dim=(-2, -1))
+            raw_luma_jump = float((raw_luma[:, 1] - raw_luma[:, 0]).abs().item())
+
+        for _ in range(25):
+            opt.zero_grad()
+            loss = train_mod._compute_seam_real_pair_loss(
+                adapter,
+                projector,
+                z_pair,
+                c_tok,
+                velocity_weight=0.60,
+                luma_weight=0.50,
+                anchor_weight=0.35,
+            )
+            loss.backward()
+            opt.step()
+
+        adapter.eval()
+        with torch.no_grad():
+            z_fixed = adapter(z_pair, c_tok)
+            carry_err = float((z_fixed[:, :, :c_tok] - z_pair[:, :, :c_tok]).abs().max().item())
+            fixed_boundary_vel = float((z_fixed[:, :, c_tok] - z_fixed[:, :, c_tok - 1]).abs().mean().item())
+            fixed_rgb = projector.project_srgb01(
+                z_fixed[:, :, c_tok - 1 : c_tok + 1], abs_offset=c_tok - 1, linear_only=True
+            )
+            fixed_luma = (0.2126 * fixed_rgb[:, 0] + 0.7152 * fixed_rgb[:, 1] + 0.0722 * fixed_rgb[:, 2]).mean(dim=(-2, -1))
+            fixed_luma_jump = float((fixed_luma[:, 1] - fixed_luma[:, 0]).abs().item())
+
+        self.assertEqual(carry_err, 0.0)
+        self.assertLess(fixed_boundary_vel, raw_boundary_vel)
+        self.assertLess(fixed_luma_jump, raw_luma_jump)
+
     def test_calibrator_path_cli_flag_routes_to_seam_adapter_and_dit_lora(self) -> None:
         from h3_continuity import learned_continuity as lc
         from tools.training import h3_standalone_models
@@ -3477,10 +4081,12 @@ class EvaluateRecipeAndBenchmarkModesTests(unittest.TestCase):
                 "val_post_seam_x0_mse_after",
                 "val_cross_seam_velocity_l1_before",
                 "val_cross_seam_velocity_l1_after",
-                "val_euler_post_seam_x0_mse_before",
-                "val_euler_post_seam_x0_mse_after",
+                "val_euler_x0_mse_before",
+                "val_euler_x0_mse_after",
                 "val_euler_cross_seam_velocity_l1_before",
                 "val_euler_cross_seam_velocity_l1_after",
+                "val_euler_hf_grad_ratio_before",
+                "val_euler_hf_grad_ratio_after",
             ):
                 self.assertIn(key, r1["manifest_metrics"])
             self.assertNotEqual(
@@ -3511,6 +4117,509 @@ class EvaluateRecipeAndBenchmarkModesTests(unittest.TestCase):
             )
             self.assertEqual(r_16gb["dataset_evaluation"]["windows_evaluated"], 6)
             self.assertTrue(r_16gb["dataset_evaluation"]["evaluation_config"]["used_16gb_cap"])
+
+    def test_evaluate_dit_lora_forwards_runtime_plan_to_from_safetensors(self) -> None:
+        from tools.training import h3_standalone_models as h3m
+
+        recipe = train_cfg.load_recipe(CONFIGS_DIR / "antiburn_universal_lora.yaml")
+
+        class _TinyAttn(torch.nn.Module):
+            def __init__(self) -> None:
+                super().__init__()
+                self.qkv_proj = torch.nn.Linear(24, 24, bias=False)
+                self.out_proj = torch.nn.Linear(24, 24, bias=False)
+
+        class _TinyBlock(torch.nn.Module):
+            def __init__(self) -> None:
+                super().__init__()
+                self.attn = _TinyAttn()
+
+        class _TinyDiT(torch.nn.Module):
+            def __init__(self) -> None:
+                super().__init__()
+                self.blocks = torch.nn.ModuleList([_TinyBlock() for _ in range(50)])
+                self.grad_from_block = 0
+                self.use_checkpointing = True
+
+            def forward_video_continuation(self, z_noisy: torch.Tensor, sigma: float, mask: torch.Tensor) -> torch.Tensor:
+                x = z_noisy.permute(0, 2, 3, 4, 1)
+                attn = self.blocks[recipe.model["target_blocks"][0]].attn
+                y = attn.out_proj(attn.qkv_proj(x))
+                return y.permute(0, 4, 1, 2, 3) * (0.1 * float(sigma) + 0.05)
+
+        captured_kwargs: dict[str, object] = {}
+        tiny_dit = _TinyDiT().eval()
+
+        def _fake_from_safetensors(ckpt_path, device="cuda", **kwargs):
+            captured_kwargs["ckpt_path"] = ckpt_path
+            captured_kwargs["device"] = str(device)
+            captured_kwargs.update(kwargs)
+            return tiny_dit
+
+        plan_16gb = train_cfg.RuntimePlan(
+            environment="colab",
+            device="cpu",
+            precision="bf16",
+            block_streaming=True,
+            activation_checkpointing=True,
+            gpu_resident_suffix_blocks=18,
+            spatial_tile_cap=(12, 16),
+            hf_cache_dir=".tmp/hf_cache",
+            output_dir=".tmp/out",
+            seed=42,
+            vram_gb=16.0,
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            torch.manual_seed(17)
+            modules = {
+                (b, p): (torch.randn(8, 24) * 0.1, torch.randn(24, 8) * 0.1, 8.0)
+                for b in recipe.model["target_blocks"]
+                for p in recipe.model["target_projections"]
+            }
+            lora_path = tmp_dir / "antiburn_lora.safetensors"
+            save_file(train_pkg.format_comfyui_lora_state_dict(modules), str(lora_path))
+            fake_ckpt = tmp_dir / "fake_dit.safetensors"
+            fake_ckpt.write_bytes(b"stub")
+
+            clips = [
+                {"seq": f"test_{i}", "split": "test", "video": torch.randn(1, 24, 17, 12, 16)}
+                for i in range(4)
+            ]
+            bundle_path = tmp_dir / "bundle.pt"
+            torch.save({"clips": clips, "continuation_pairs": [], "meta": {}}, str(bundle_path))
+
+            with mock.patch.object(h3m.StandaloneMiniMaxH3DiT, "from_safetensors", side_effect=_fake_from_safetensors):
+                report = train_eval.evaluate_dit_lora_dataset(
+                    recipe,
+                    lora_path,
+                    bundle_path,
+                    plan=plan_16gb,
+                    dit_checkpoint=fake_ckpt,
+                )
+
+            self.assertEqual(captured_kwargs["ckpt_path"], str(fake_ckpt))
+            self.assertEqual(captured_kwargs["device"], "cpu")
+            self.assertEqual(captured_kwargs["compute_dtype"], torch.bfloat16)
+            self.assertIs(captured_kwargs["fp8_frozen_blocks"], True)
+            self.assertEqual(captured_kwargs["cpu_offload_before_block"], 32)
+            self.assertEqual(captured_kwargs["grad_from_block"], min(recipe.model["target_blocks"]))
+            self.assertFalse(tiny_dit.use_checkpointing)
+            self.assertIn("val_euler_hf_grad_ratio_after", report["summary"])
+
+    def test_train_and_standalone_evaluate_dit_lora_metric_parity_and_pair_fallback(self) -> None:
+        from tools.training import h3_standalone_models as h3m
+        from tools.training import train as train_mod
+
+        base_recipe = train_cfg.load_recipe(CONFIGS_DIR / "antiburn_universal_lora.yaml")
+        fast_model = dict(base_recipe.model)
+        fast_model["export_dtype"] = "float16"
+        fast_training = dict(base_recipe.training)
+        fast_training["steps"] = 3
+        fast_training["steps_16gb"] = 3
+        fast_eval = dict(base_recipe.evaluation)
+        fast_eval["max_eval_windows"] = 4
+        fast_eval["max_eval_windows_16gb"] = 2
+        recipe = train_cfg.TrainingRecipe(
+            schema_version=base_recipe.schema_version,
+            name=base_recipe.name,
+            description=base_recipe.description,
+            kind=base_recipe.kind,
+            artifact=base_recipe.artifact,
+            base_checkpoints=base_recipe.base_checkpoints,
+            dataset=base_recipe.dataset,
+            runtime=base_recipe.runtime,
+            model=fast_model,
+            training=fast_training,
+            evaluation=fast_eval,
+            source_path=base_recipe.source_path,
+        )
+
+        class _TinyAttn(torch.nn.Module):
+            def __init__(self) -> None:
+                super().__init__()
+                self.qkv_proj = torch.nn.Linear(24, 24, bias=False)
+                self.out_proj = torch.nn.Linear(24, 24, bias=False)
+
+        class _TinyBlock(torch.nn.Module):
+            def __init__(self) -> None:
+                super().__init__()
+                self.attn = _TinyAttn()
+
+        class _TinyDiT(torch.nn.Module):
+            def __init__(self) -> None:
+                super().__init__()
+                self.blocks = torch.nn.ModuleList([_TinyBlock() for _ in range(50)])
+                self.grad_from_block = 0
+                self.use_checkpointing = False
+                self.seen_training_modes_in_no_grad: list[bool] = []
+
+            def forward_video_continuation(self, z_noisy: torch.Tensor, sigma: float, mask: torch.Tensor) -> torch.Tensor:
+                if not torch.is_grad_enabled():
+                    self.seen_training_modes_in_no_grad.append(bool(self.training))
+                x = z_noisy.permute(0, 2, 3, 4, 1)
+                for b_idx in recipe.model["target_blocks"]:
+                    attn = self.blocks[b_idx].attn
+                    x = x + 0.01 * attn.out_proj(attn.qkv_proj(x))
+                return x.permute(0, 4, 1, 2, 3) * mask.float()
+
+        torch.manual_seed(99)
+        train_dit = _TinyDiT()
+        eval_dit = _TinyDiT()
+        eval_dit.load_state_dict(train_dit.state_dict())
+
+        # Verify valid_dit_ctx_tokens / train._valid_ctx_tokens edge case for t_len <= 1
+        self.assertEqual(train_eval.valid_dit_ctx_tokens(1, (7, 12)), [])
+        self.assertEqual(train_eval.valid_dit_ctx_tokens(0, (7, 12)), [])
+        self.assertEqual(train_mod._valid_ctx_tokens(1, (7, 12)), [])
+
+        plan_cpu = train_cfg.resolve_runtime_plan(recipe, gpu_info=train_cfg.GPUInfo(cuda_available=False))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            torch.manual_seed(123)
+            ds_path = tmp_dir / "parity_dataset.pt"
+            torch.save(
+                {
+                    "clips": [
+                        {"video": torch.randn(1, 24, 17, 16, 24), "split": "train"},
+                        {"video": torch.randn(1, 24, 22, 16, 24), "split": "train"},
+                        {"video": torch.randn(1, 24, 17, 16, 24), "split": "test"},
+                        {"video": torch.randn(1, 24, 22, 16, 24), "split": "test"},
+                    ],
+                    "continuation_pairs": [],
+                    "meta": {},
+                },
+                str(ds_path),
+            )
+            out_dir = tmp_dir / "out"
+            train_mod.seed_everything(42)
+
+            with (
+                mock.patch.object(train_mod, "_download_checkpoint", return_value="fake_dit.safetensors"),
+                mock.patch.object(h3m.StandaloneMiniMaxH3DiT, "from_safetensors", return_value=train_dit),
+            ):
+                lora_path, train_metrics = train_mod.train_dit_lora(recipe, plan_cpu, ds_path, out_dir)
+
+            # Capture original nn.Linear modules and put eval_dit in train() mode to verify both are restored
+            original_linears = {
+                (b_idx, proj): getattr(eval_dit.blocks[b_idx].attn, proj)
+                for b_idx in recipe.model["target_blocks"]
+                for proj in recipe.model["target_projections"]
+            }
+            eval_dit.train(True)
+            eval_dit.seen_training_modes_in_no_grad.clear()
+
+            eval_report = train_eval.evaluate_dit_lora_dataset(
+                recipe,
+                lora_path,
+                ds_path,
+                plan=plan_cpu,
+                dit=eval_dit,
+            )
+
+            self.assertTrue(eval_dit.training)
+            self.assertTrue(eval_dit.seen_training_modes_in_no_grad)
+            self.assertTrue(all(mode is False for mode in eval_dit.seen_training_modes_in_no_grad))
+            for (b_idx, proj), orig_lin in original_linears.items():
+                self.assertIs(getattr(eval_dit.blocks[b_idx].attn, proj), orig_lin)
+            self.assertIs(eval_report["evaluation_config"]["used_train_split_fallback"], False)
+
+            expected_keys = (
+                "val_rf_velocity_mse_before",
+                "val_rf_velocity_mse_after",
+                "val_post_seam_x0_mse_before",
+                "val_post_seam_x0_mse_after",
+                "val_cross_seam_velocity_l1_before",
+                "val_cross_seam_velocity_l1_after",
+                "val_euler_x0_mse_before",
+                "val_euler_x0_mse_after",
+                "val_euler_cross_seam_velocity_l1_before",
+                "val_euler_cross_seam_velocity_l1_after",
+                "val_euler_hf_grad_ratio_before",
+                "val_euler_hf_grad_ratio_after",
+            )
+            for key in expected_keys:
+                self.assertIn(key, train_metrics)
+                self.assertIn(key, eval_report["summary"])
+                self.assertEqual(
+                    train_metrics[key],
+                    eval_report["summary"][key],
+                    f"float16 metric mismatch for {key}: train={train_metrics[key]} vs eval={eval_report['summary'][key]}",
+                )
+
+            # Verify strict held-out prioritization: when test_clips == [] and train_clips is non-empty,
+            # evaluate_dit_lora_dataset evaluates verified test_pairs (matching train_dit_lora) without
+            # leaking train_clips, and sets used_train_split_fallback=False.
+            pair_ds_path = tmp_dir / "pair_only_dataset.pt"
+            torch.save(
+                {
+                    "clips": [
+                        {"video": torch.randn(1, 24, 17, 12, 16), "split": "train"},
+                    ],
+                    "continuation_pairs": [
+                        {
+                            "curr_window": torch.randn(1, 24, 15, 12, 16),
+                            "ctx_tok": 7,
+                            "split": "test",
+                            "lineage_verified": False,
+                        },
+                        {
+                            "curr_window": torch.randn(1, 24, 15, 12, 16),
+                            "ctx_tok": 7,
+                            "split": "test",
+                            "lineage_verified": True,
+                        },
+                    ],
+                    "meta": {},
+                },
+                str(pair_ds_path),
+            )
+            train_dit_pair = _TinyDiT()
+            train_dit_pair.load_state_dict(eval_dit.state_dict())
+            train_mod.seed_everything(42)
+            with (
+                mock.patch.object(train_mod, "_download_checkpoint", return_value="fake_dit.safetensors"),
+                mock.patch.object(h3m.StandaloneMiniMaxH3DiT, "from_safetensors", return_value=train_dit_pair),
+            ):
+                pair_lora_path, pair_train_metrics = train_mod.train_dit_lora(
+                    recipe, plan_cpu, pair_ds_path, tmp_dir / "out_pair"
+                )
+            pair_eval = train_eval.evaluate_dit_lora_dataset(
+                recipe,
+                pair_lora_path,
+                pair_ds_path,
+                plan=plan_cpu,
+                dit=eval_dit,
+            )
+            self.assertEqual(pair_eval["windows_evaluated"], 1)
+            self.assertIs(pair_eval["evaluation_config"]["used_train_split_fallback"], False)
+            for key in expected_keys:
+                self.assertEqual(pair_train_metrics[key], pair_eval["summary"][key])
+
+            # Verify train-split fallback only triggers when neither test_clips nor test_pairs yield items,
+            # and records used_train_split_fallback=True.
+            train_only_ds_path = tmp_dir / "train_only_dataset.pt"
+            torch.save(
+                {
+                    "clips": [
+                        {"video": torch.randn(1, 24, 17, 12, 16), "split": "train"},
+                    ],
+                    "continuation_pairs": [],
+                    "meta": {},
+                },
+                str(train_only_ds_path),
+            )
+            fallback_eval = train_eval.evaluate_dit_lora_dataset(
+                recipe,
+                lora_path,
+                train_only_ds_path,
+                plan=plan_cpu,
+                dit=eval_dit,
+            )
+            self.assertEqual(fallback_eval["windows_evaluated"], 1)
+            self.assertIs(fallback_eval["evaluation_config"]["used_train_split_fallback"], True)
+
+    def test_low_vram_helper_excludes_cpu_zero_vram_in_train_and_eval(self) -> None:
+        import dataclasses
+        from tools.training import h3_standalone_models as h3m
+        from tools.training import train as train_mod
+
+        base_recipe = train_cfg.load_recipe(CONFIGS_DIR / "seam_continuity_lora.yaml")
+        plan_cpu = train_cfg.resolve_runtime_plan(base_recipe, gpu_info=train_cfg.GPUInfo(cuda_available=False))
+        plan_16gb = train_cfg.RuntimePlan(
+            environment="local_cuda",
+            device="cpu",
+            precision="fp32",
+            block_streaming=True,
+            activation_checkpointing=True,
+            gpu_resident_suffix_blocks=18,
+            spatial_tile_cap=(12, 16),
+            hf_cache_dir=".tmp/hf_cache",
+            output_dir=".tmp/out",
+            seed=42,
+            vram_gb=16.0,
+        )
+        plan_24gb = dataclasses.replace(plan_16gb, vram_gb=24.0)
+
+        self.assertEqual(plan_cpu.vram_gb, 0.0)
+        self.assertFalse(train_cfg.is_low_vram_plan(plan_cpu))
+        self.assertTrue(train_cfg.is_low_vram_plan(plan_16gb))
+        self.assertFalse(train_cfg.is_low_vram_plan(plan_24gb))
+
+        # Verify train_dit_lora uses `steps` (not `steps_16gb`) on CPU (vram_gb == 0.0),
+        # and uses `steps_16gb` on 16.0 GB plans.
+        fast_training = dict(base_recipe.training)
+        fast_training["steps"] = 4
+        fast_training["steps_16gb"] = 2
+        fast_eval = dict(base_recipe.evaluation)
+        fast_eval["eval_sigmas"] = [0.5]
+        fast_eval["euler_sigmas"] = []
+        fast_eval["max_eval_windows"] = 3
+        fast_eval["max_eval_windows_16gb"] = 1
+        recipe = train_cfg.TrainingRecipe(
+            schema_version=base_recipe.schema_version,
+            name=base_recipe.name,
+            description=base_recipe.description,
+            kind=base_recipe.kind,
+            artifact=base_recipe.artifact,
+            base_checkpoints=base_recipe.base_checkpoints,
+            dataset=base_recipe.dataset,
+            runtime=base_recipe.runtime,
+            model=base_recipe.model,
+            training=fast_training,
+            evaluation=fast_eval,
+            source_path=base_recipe.source_path,
+        )
+
+        class _CountingAttn(torch.nn.Module):
+            def __init__(self) -> None:
+                super().__init__()
+                self.qkv_proj = torch.nn.Linear(24, 24, bias=False)
+                self.out_proj = torch.nn.Linear(24, 24, bias=False)
+
+        class _CountingBlock(torch.nn.Module):
+            def __init__(self) -> None:
+                super().__init__()
+                self.attn = _CountingAttn()
+
+        class _CountingDiT(torch.nn.Module):
+            def __init__(self) -> None:
+                super().__init__()
+                self.blocks = torch.nn.ModuleList([_CountingBlock() for _ in range(50)])
+                self.train_calls = 0
+                self.eval_calls = 0
+
+            def forward_video_continuation(self, z_noisy: torch.Tensor, sigma: float, mask: torch.Tensor) -> torch.Tensor:
+                if torch.is_grad_enabled():
+                    self.train_calls += 1
+                else:
+                    self.eval_calls += 1
+                x = z_noisy.permute(0, 2, 3, 4, 1)
+                attn = self.blocks[recipe.model["target_blocks"][0]].attn
+                y = attn.out_proj(attn.qkv_proj(x))
+                return y.permute(0, 4, 1, 2, 3) * mask.float()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            torch.manual_seed(7)
+            ds_path = tmp_dir / "vram_cap_ds.pt"
+            torch.save(
+                {
+                    "clips": [
+                        {"video": torch.randn(1, 24, 12, 12, 16), "split": "train"},
+                        {"video": torch.randn(1, 24, 12, 12, 16), "split": "test"},
+                        {"video": torch.randn(1, 24, 12, 12, 16), "split": "test"},
+                        {"video": torch.randn(1, 24, 12, 12, 16), "split": "test"},
+                    ],
+                    "continuation_pairs": [],
+                    "meta": {},
+                },
+                str(ds_path),
+            )
+
+            cpu_dit = _CountingDiT()
+            with (
+                mock.patch.object(train_mod, "_download_checkpoint", return_value="fake_dit.safetensors"),
+                mock.patch.object(h3m.StandaloneMiniMaxH3DiT, "from_safetensors", return_value=cpu_dit),
+            ):
+                train_mod.train_dit_lora(recipe, plan_cpu, ds_path, tmp_dir / "out_cpu")
+            # 4 training steps; 3 eval windows x 1 ctx (7) x 1 sigma x 2 (before + after) = 6 eval calls
+            self.assertEqual(cpu_dit.train_calls, 4)
+            self.assertEqual(cpu_dit.eval_calls, 6)
+
+            gpu16_dit = _CountingDiT()
+            with (
+                mock.patch.object(train_mod, "_download_checkpoint", return_value="fake_dit.safetensors"),
+                mock.patch.object(h3m.StandaloneMiniMaxH3DiT, "from_safetensors", return_value=gpu16_dit),
+            ):
+                train_mod.train_dit_lora(recipe, plan_16gb, ds_path, tmp_dir / "out_16gb")
+            # 2 training steps; 1 eval window x 1 ctx (7) x 1 sigma x 2 (before + after) = 2 eval calls
+            self.assertEqual(gpu16_dit.train_calls, 2)
+            self.assertEqual(gpu16_dit.eval_calls, 2)
+
+    def test_evaluate_artifact_on_dataset_delegates_and_cli_forwards_runtime_overrides(self) -> None:
+        fake_dataset_report = {
+            "kind": "dit_lora",
+            "dataset": "/tmp/ds.pt",
+            "summary": {
+                "val_rf_velocity_mse_before": 0.42,
+                "val_rf_velocity_mse_after": 0.31,
+                "bad_nan": float("nan"),
+                "note": "ignored",
+            },
+        }
+        with mock.patch.object(train_eval, "evaluate_artifact_dataset", return_value=fake_dataset_report) as m_eval:
+            out = train_eval.evaluate_artifact_on_dataset(
+                CONFIGS_DIR / "seam_continuity_lora.yaml",
+                WEIGHTS_DIR / "h3_seam_continuity_lora_v1.safetensors",
+                "/tmp/ds.pt",
+                hf_cache_dir="/tmp/cache",
+                precision="bf16",
+                dit_checkpoint="/tmp/dit.safetensors",
+            )
+        self.assertEqual(out["kind"], "dit_lora")
+        m_eval.assert_called_once_with(
+            CONFIGS_DIR / "seam_continuity_lora.yaml",
+            WEIGHTS_DIR / "h3_seam_continuity_lora_v1.safetensors",
+            "/tmp/ds.pt",
+            runtime_overrides={"hf_cache_dir": "/tmp/cache", "precision": "bf16"},
+            dit_checkpoint="/tmp/dit.safetensors",
+        )
+
+        # Verify package.extract_metrics_payload & package_artifact unwrap evaluate_artifact_on_dataset reports cleanly
+        unwrapped = train_pkg.extract_metrics_payload(out)
+        self.assertEqual(
+            unwrapped,
+            {
+                "val_rf_velocity_mse_before": 0.42,
+                "val_rf_velocity_mse_after": 0.31,
+            },
+        )
+        recipe = train_cfg.load_recipe(CONFIGS_DIR / "seam_continuity_lora.yaml")
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            entry = train_pkg.package_artifact(
+                recipe,
+                WEIGHTS_DIR / "h3_seam_continuity_lora_v1.safetensors",
+                manifest_path=tmp_dir / "manifest.json",
+                weights_dir=tmp_dir / "weights",
+                metrics=out,
+                require_metrics=True,
+            )
+            self.assertEqual(entry["metrics"], unwrapped)
+
+        with mock.patch.object(train_eval, "evaluate_artifact", return_value={"passed": True}) as m_cli:
+            rc = train_eval.main(
+                [
+                    "--config",
+                    str(CONFIGS_DIR / "antiburn_universal_lora.yaml"),
+                    "--artifact",
+                    str(WEIGHTS_DIR / "h3_seam_continuity_lora_v1.safetensors"),
+                    "--dataset",
+                    "/tmp/ds.pt",
+                    "--block-streaming",
+                    "--vram-budget-gb",
+                    "16.0",
+                ]
+            )
+        self.assertEqual(rc, 0)
+        self.assertEqual(m_cli.call_args.kwargs["runtime_overrides"]["block_streaming"], True)
+        self.assertEqual(m_cli.call_args.kwargs["runtime_overrides"]["vram_budget_gb"], 16.0)
+
+        with mock.patch.object(train_eval, "evaluate_artifact", return_value={"passed": True}) as m_cli_no:
+            rc_no = train_eval.main(
+                [
+                    "--config",
+                    str(CONFIGS_DIR / "antiburn_universal_lora.yaml"),
+                    "--artifact",
+                    str(WEIGHTS_DIR / "h3_seam_continuity_lora_v1.safetensors"),
+                    "--no-block-streaming",
+                ]
+            )
+        self.assertEqual(rc_no, 0)
+        self.assertEqual(m_cli_no.call_args.kwargs["runtime_overrides"]["block_streaming"], False)
 
     def test_dataset_evaluation_vae_calibrator_respects_eval_hops_and_max_clips(self) -> None:
         class _TinyVAE:

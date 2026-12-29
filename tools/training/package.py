@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import re
 import shutil
 import sys
@@ -221,7 +222,7 @@ def extract_metrics_payload(
     expected_recipe: str | None = None,
     expected_sha256: str | None = None,
 ) -> dict[str, Any]:
-    """Normalize and validate a flat metrics dict, an ``evaluate.py`` report, or a ``train.py`` results JSON."""
+    """Normalize and validate a flat metrics dict, an ``evaluate.py`` report (``manifest_metrics`` or dataset ``summary``), or a ``train.py`` results JSON."""
     if payload is None:
         return {}
     if not isinstance(payload, dict):
@@ -322,6 +323,25 @@ def extract_metrics_payload(
         if is_train_results:
             return dict(payload["metrics"])
         return {}
+
+    if "summary" in payload and isinstance(payload["summary"], dict) and "kind" in payload and "dataset" in payload:
+        if expected_recipe is not None and "recipe" in payload:
+            raw_recipe = payload["recipe"]
+            if not isinstance(raw_recipe, str) or raw_recipe.strip() != expected_recipe:
+                raise ValueError(
+                    f"Evaluation report recipe mismatch: expected {expected_recipe!r}, got {raw_recipe!r}"
+                )
+        if expected_sha256 is not None and "sha256" in payload:
+            raw_sha = payload["sha256"]
+            if not isinstance(raw_sha, str) or raw_sha.strip().lower() != expected_sha256.strip().lower():
+                raise ValueError(
+                    f"Evaluation report sha256 mismatch: expected {expected_sha256}, got {raw_sha!r}"
+                )
+        return {
+            str(k): v
+            for k, v in payload["summary"].items()
+            if isinstance(v, (int, float, bool)) and not (isinstance(v, float) and not math.isfinite(v))
+        }
 
     stray_provenance = [k for k in ("recipe", "sha256") if k in payload]
     if stray_provenance:
