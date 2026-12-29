@@ -1,13 +1,13 @@
 import {OverlapInspector} from './h3c_overlap_inspector.mjs?v=46136584559a';
 import {hasCheckIssue} from './h3c_check.mjs?v=0ce2b765017c';
 import * as tracks from './h3c_tracks.mjs?v=2beaad31d4e1';
-import * as model from './h3c_timeline_model.mjs?v=af74e40351b4';
-import {resolveLoopTargetInfo} from './h3c_shot_preview.mjs?v=af74e40351b4';
+import * as model from './h3c_timeline_model.mjs?v=c579bc7e4b07';
+import {resolveLoopTargetInfo} from './h3c_shot_preview.mjs?v=c579bc7e4b07';
 import {icon,iconButton} from './h3c_icons.mjs?v=e91c97b6efd3';
 import {replaceChanged} from './h3c_dom.mjs?v=59dbfd6fe908';
-import {attachAccessibleSlider,formatFrameTime,preserveHandleFocus} from './h3c_accessible_handle.mjs?v=0c0a3f43526f';
-import {isVideoFile,hasVideoDragFiles} from './h3c_video_import.mjs?v=b78af4c6a7fa';
-import {resolveSnap,resolveSnapFrame,isSnapBypass,createPercentTrackAdapter,bindPointerDrag} from './h3c_timeline_interactions.mjs?v=958475250b6f';
+import {attachAccessibleSlider,formatFrameTime,preserveHandleFocus} from './h3c_accessible_handle.mjs?v=ec4a56eec0b8';
+import {isVideoFile,hasVideoDragFiles} from './h3c_video_import.mjs?v=4442a683ee0d';
+import {resolveSnap,resolveSnapFrame,isSnapBypass,createPercentTrackAdapter,bindPointerDrag} from './h3c_timeline_interactions.mjs?v=64e0da60bcee';
 const el=(tag,cls,text)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(text!=null)n.textContent=text;return n;};
 // A lane's type as an icon and its number, with the full name for screen readers and as a tooltip.
 function laneLabel(track) {
@@ -329,7 +329,8 @@ export class TrackEditor {
    const track=state.tracks?.find(t=>t.id===recording.track);
    // Taking a header out and putting a new one in restyles the whole ComfyUI page, so one that already says the same stays.
    const signature=JSON.stringify([recording.slot,recording.track,track?.name??index,tracks.enabled(state)]);
-   if(lane._trackHeader?.parentNode===lane&&lane._trackSignature===signature)continue;
+   const host=tracks.enabled(state)&&lane._audioHeadTop?lane._audioHeadTop:lane;
+   if(lane._trackHeader?.parentNode===host&&lane._trackSignature===signature)continue;
    lane._trackHeader?.remove();
    const header=el('div','h3ct-lane-header');
    header.append(laneLabel({type:'audio',name:track?.name??`Audio ${index+1}`}));
@@ -339,8 +340,17 @@ export class TrackEditor {
     if(ok)this.editor.host?.showUndoToast?.(`Deleted ${track?.name??'audio lane'}`);
    });
    remove.classList.add('h3ct-lane-delete');header.append(remove);
-   if(!tracks.enabled(state)){header.style.marginLeft='0';header.style.position='absolute';header.style.right='0';}
-   lane._trackHeader=header;lane._trackSignature=signature;lane.prepend(header);
+   if(tracks.enabled(state)&&lane._audioHeadTop){
+    header.classList.add('in-audio-head');
+    lane._audioHeadTop.replaceChildren(header);
+   }else{
+    if(lane._audioHeadTop&&![...(lane._audioHeadTop.children??[])].some(c=>c.classList?.contains('h3ct-audio-lane-slot'))){
+     lane._audioHeadTop.replaceChildren(el('span','h3ct-audio-lane-slot',`@${recording.slot}`));
+    }
+    if(!tracks.enabled(state)){header.style.marginLeft='0';header.style.position='absolute';header.style.right='0';}
+    lane.prepend(header);
+   }
+   lane._trackHeader=header;lane._trackSignature=signature;
   }
  }
  render(span, cache = null) {

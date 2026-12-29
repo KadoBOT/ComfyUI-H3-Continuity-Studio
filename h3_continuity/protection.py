@@ -10,7 +10,7 @@ from typing import NamedTuple
 import torch
 import torch.nn.functional as F
 
-from . import latents, store, timeline, timing, validation
+from . import continuity_resolution, disk_cache, latents, store, timeline, timing, validation
 
 METHOD = 'h3c-continuity-protection-v1'
 WHO = 'H3 Continuity Protection'
@@ -150,7 +150,8 @@ def attention_override(previous, receipt, tokens, held, balance, blocks):
         span = next(((a, z) for a, z, kind in getattr(layout, 'segments', ()) if kind == 'video'), None)
         frames = layout.signature[1] if span else 0
         # The late capstone is one extra held latent after the clip's own tokens.
-        if (span and skip_reshape and mask is None and not kwargs.get('skip_output_reshape')
+        if (not receipt.windowed and options.get('context_window') is None
+                and span and skip_reshape and mask is None and not kwargs.get('skip_output_reshape')
                 and options.get('block_index') in blocks and k.shape[-2] == layout.seq_len
                 and frames in (tokens, tokens + 1)):
             rows = (span[1] - span[0]) // frames
@@ -760,7 +761,10 @@ def _flat_mask_from_smooth(smooth, spatial_mask=None):
 
 def _spatial_bool_mask(spatial_mask, target):
     """Normalize binary 5D spatial mask to boolean [B, 1, T, H, W] matching `target`."""
-    m = spatial_mask.to(device=target.device) > 0.5
+    if spatial_mask.dtype == torch.bool:
+        m = spatial_mask if spatial_mask.device == target.device else spatial_mask.to(device=target.device)
+    else:
+        m = (spatial_mask if spatial_mask.device == target.device else spatial_mask.to(device=target.device)) > 0.5
     if m.shape[1] > 1:
         m = m.any(dim=1, keepdim=True)
     if m.shape[0] == 1 and target.shape[0] > 1:
@@ -807,22 +811,32 @@ def _compute_per_token_rgb_mid(x_sub, spatial_mask=None):
     rgb = tok_flat @ a + bias  # [T, N_tok, 3]
     if spatial_mask is not None:
         m_tok = _spatial_bool_mask(spatial_mask, x_sub).permute(2, 0, 3, 4, 1).reshape(t_len, -1)
-        m_all = m_tok.reshape(-1)
-        if not bool(m_all.any()):
-            return torch.zeros((t_len, 3), device=x_sub.device, dtype=torch.float32), 0.0
-        rgb_std = float(rgb.reshape(-1, 3)[m_all].std(dim=0, unbiased=False).mean().item())
+        m_f = m_tok.to(dtype=torch.float32)  # [T, N_tok]
+        m_f3 = m_f.unsqueeze(-1)  # [T, N_tok, 1]
+        tok_count = m_f.sum(dim=-1, keepdim=True)  # [T, 1]
+        tok_has_active = tok_count > 0  # [T, 1]
+        total_count = tok_count.sum()
+        safe_total = total_count.clamp_min(1.0)
+        rgb_clean = rgb.masked_fill(~m_tok.unsqueeze(-1), 0.0)
+        rgb_mean = rgb_clean.sum(dim=(0, 1)) / safe_total  # [3]
+        rgb_diff = (rgb_clean - rgb_mean) * m_f3
+        rgb_var = (rgb_diff * rgb_diff).sum(dim=(0, 1)) / safe_total  # [3]
+        rgb_std_t = torch.where(
+            total_count > 0,
+            torch.sqrt(rgb_var.clamp_min(0.0)).mean(),
+            torch.zeros((), device=x_sub.device, dtype=torch.float32),
+        )
+        rgb_std = float(rgb_std_t.item())
         y = 0.299 * rgb[..., 0] + 0.587 * rgb[..., 1] + 0.114 * rgb[..., 2]  # [T, N_tok]
+        y_masked = y.masked_fill(~m_tok, float('nan'))
         q = torch.tensor([0.20, 0.80], device=y.device, dtype=torch.float32)
-        rgb_mid = torch.zeros((t_len, 3), device=x_sub.device, dtype=torch.float32)
-        for k in range(t_len):
-            mk = m_tok[k]
-            if not bool(mk.any()):
-                continue
-            yk = y[k, mk]
-            rk = rgb[k, mk]
-            qsk = torch.quantile(yk, q)
-            mid_k = (yk >= qsk[0] - 1e-6) & (yk <= qsk[1] + 1e-6)
-            rgb_mid[k] = rk[mid_k].mean(dim=0) if bool(mid_k.any()) else rk.mean(dim=0)
+        qs = torch.nanquantile(y_masked, q, dim=-1)  # [2, T]
+        mid_mask = m_tok & (y >= qs[0].unsqueeze(-1) - 1e-6) & (y <= qs[1].unsqueeze(-1) + 1e-6)  # [T, N_tok]
+        mid_count = mid_mask.sum(dim=-1, keepdim=True)  # [T, 1]
+        mid_rgb = (rgb_clean * mid_mask.unsqueeze(-1)).sum(dim=1) / mid_count.clamp_min(1)  # [T, 3]
+        fallback_rgb = rgb_clean.sum(dim=1) / tok_count.clamp_min(1.0)  # [T, 3]
+        rgb_mid = torch.where(mid_count > 0, mid_rgb, fallback_rgb)
+        rgb_mid = torch.where(tok_has_active, rgb_mid, torch.zeros_like(rgb_mid))
         return rgb_mid, rgb_std
     rgb_std = float(rgb.reshape(-1, 3).std(dim=0, unbiased=False).mean().item())
     y = 0.299 * rgb[..., 0] + 0.587 * rgb[..., 1] + 0.114 * rgb[..., 2]  # [T, N_tok]
@@ -837,26 +851,35 @@ def _compute_per_token_rgb_mid(x_sub, spatial_mask=None):
 
 def _compute_per_token_rgb_photometric_targets(x_sub, spatial_mask):
     """Compute per-token trimmed [p20, p80] rgb_mid ([T, 3]) and y_p15 ([T]) strictly inside `spatial_mask`."""
+    t_len = int(x_sub.shape[2])
+    if t_len == 0:
+        return (
+            torch.zeros((0, 3), device=x_sub.device, dtype=torch.float32),
+            torch.zeros((0,), device=x_sub.device, dtype=torch.float32),
+        )
     a = _H3_LATENT_RGB_FACTORS.to(device=x_sub.device, dtype=torch.float32)
     bias = _H3_LATENT_RGB_BIAS.to(device=x_sub.device, dtype=torch.float32)
-    t_len = int(x_sub.shape[2])
     tok_flat = x_sub.float().permute(2, 0, 3, 4, 1).reshape(t_len, -1, 24)
     rgb = tok_flat @ a + bias  # [T, N_tok, 3]
     y = 0.299 * rgb[..., 0] + 0.587 * rgb[..., 1] + 0.114 * rgb[..., 2]  # [T, N_tok]
     m_tok = _spatial_bool_mask(spatial_mask, x_sub).permute(2, 0, 3, 4, 1).reshape(t_len, -1)
+    tok_count = m_tok.sum(dim=-1, keepdim=True).to(dtype=torch.float32)  # [T, 1]
+    tok_has_active = tok_count > 0  # [T, 1]
+    rgb_clean = rgb.masked_fill(~m_tok.unsqueeze(-1), 0.0)
+    y_masked = y.masked_fill(~m_tok, float('nan'))
     q = torch.tensor([0.15, 0.20, 0.80], device=y.device, dtype=torch.float32)
-    rgb_mid = torch.zeros((t_len, 3), device=x_sub.device, dtype=torch.float32)
-    y_p15 = torch.zeros((t_len,), device=x_sub.device, dtype=torch.float32)
-    for k in range(t_len):
-        mk = m_tok[k]
-        if not bool(mk.any()):
-            continue
-        yk = y[k, mk]
-        rk = rgb[k, mk]
-        qsk = torch.quantile(yk, q)
-        y_p15[k] = qsk[0]
-        mid_k = (yk >= qsk[1] - 1e-6) & (yk <= qsk[2] + 1e-6)
-        rgb_mid[k] = rk[mid_k].mean(dim=0) if bool(mid_k.any()) else rk.mean(dim=0)
+    qs = torch.nanquantile(y_masked, q, dim=-1)  # [3, T]
+    y_p15 = torch.where(
+        tok_has_active.squeeze(-1),
+        qs[0],
+        torch.zeros((t_len,), device=x_sub.device, dtype=torch.float32),
+    )
+    mid_mask = m_tok & (y >= qs[1].unsqueeze(-1) - 1e-6) & (y <= qs[2].unsqueeze(-1) + 1e-6)  # [T, N_tok]
+    mid_count = mid_mask.sum(dim=-1, keepdim=True)  # [T, 1]
+    mid_rgb = (rgb_clean * mid_mask.unsqueeze(-1)).sum(dim=1) / mid_count.clamp_min(1)  # [T, 3]
+    fallback_rgb = rgb_clean.sum(dim=1) / tok_count.clamp_min(1.0)  # [T, 3]
+    rgb_mid = torch.where(mid_count > 0, mid_rgb, fallback_rgb)
+    rgb_mid = torch.where(tok_has_active, rgb_mid, torch.zeros_like(rgb_mid))
     return rgb_mid, y_p15
 
 
@@ -881,7 +904,8 @@ def _compute_phase_rgb_photometric_targets(video, spatial_mask, abs_offset=0):
 
 
 def _apply_rgb_photometric_anchor(x_sub, root_mid, root_y_p15, alpha, *,
-                                  ramp_sub=None, shadow_alpha=PHOTO_SHADOW_ALPHA, spatial_mask=None):
+                                  ramp_sub=None, shadow_alpha=PHOTO_SHADOW_ALPHA, spatial_mask=None,
+                                  spatial_mask_verified=False):
     """Anchor 3D linear RGB subspace ([-1, +1]) to trimmed [p20, p80] midtone and post-lift y_p15 shadow floor.
 
     Uses the Tikhonov ridge pseudoinverse so all 21 orthogonal geometry/texture/motion channels remain
@@ -893,7 +917,7 @@ def _apply_rgb_photometric_anchor(x_sub, root_mid, root_y_p15, alpha, *,
         return x_sub
     t_len = int(x_sub.shape[2])
     m_sp = _spatial_bool_mask(spatial_mask, x_sub) if spatial_mask is not None else None
-    if m_sp is not None and not bool(m_sp.any()):
+    if m_sp is not None and not spatial_mask_verified and not bool(m_sp.any()):
         return x_sub
     m_f = m_sp.to(dtype=torch.float32) if m_sp is not None else None
     per_token = root_mid.ndim == 2 and int(root_mid.shape[0]) == t_len and int(root_mid.shape[1]) == 3
@@ -938,11 +962,9 @@ def _apply_rgb_photometric_anchor(x_sub, root_mid, root_y_p15, alpha, *,
             if m_sp is not None:
                 y_tok = y_map.permute(2, 0, 1, 3, 4).reshape(t_len, -1)
                 m_tok = m_sp.permute(2, 0, 1, 3, 4).reshape(t_len, -1)
-                post_y_p15 = torch.zeros(t_len, device=out.device, dtype=torch.float32)
-                for k in range(t_len):
-                    mk = m_tok[k]
-                    if bool(mk.any()):
-                        post_y_p15[k] = torch.quantile(y_tok[k, mk], 0.15)
+                y_masked = y_tok.masked_fill(~m_tok, float('nan'))
+                post_y_p15 = torch.nanquantile(y_masked, 0.15, dim=-1)
+                post_y_p15 = torch.where(tok_has_active, post_y_p15, torch.zeros_like(post_y_p15))
             else:
                 post_y_p15 = torch.quantile(
                     y_map.permute(2, 0, 1, 3, 4).reshape(t_len, -1), 0.15, dim=-1
@@ -1151,6 +1173,55 @@ def _stats_on_device(stats, device, cache):
     return cache[key]
 
 
+def _spatial_mask_on_device(spatial_mask, ctx_tok, gen_end, target, cache=None):
+    """Cache sliced boolean spatial mask [B, 1, T_edit, H, W] on `target.device`."""
+    if spatial_mask is None:
+        return None
+    base_key = (str(target.device), int(ctx_tok), int(gen_end))
+    base_mask = cache.get(base_key) if cache is not None else None
+    if base_mask is None:
+        sl = spatial_mask[:, :, ctx_tok:gen_end]
+        if sl.dtype == torch.bool:
+            base_mask = sl if sl.device == target.device else sl.to(device=target.device)
+        else:
+            base_mask = (sl if sl.device == target.device else sl.to(device=target.device)) > 0.5
+        if base_mask.shape[1] > 1:
+            base_mask = base_mask.any(dim=1, keepdim=True)
+        if cache is not None:
+            cache[base_key] = base_mask
+    if base_mask.shape[0] == 1 and target.shape[0] > 1:
+        if cache is None:
+            return base_mask.expand(target.shape[0], -1, -1, -1, -1)
+        exp_key = (str(target.device), int(ctx_tok), int(gen_end), int(target.shape[0]))
+        cached = cache.get(exp_key)
+        if cached is None:
+            cached = base_mask.expand(target.shape[0], -1, -1, -1, -1)
+            cache[exp_key] = cached
+        return cached
+    return base_mask
+
+
+def _spatial_base_on_device(spatial_base, ctx_tok, gen_end, target, core, *, internal=False, cache=None):
+    """Cache sliced & optionally process_in-converted spatial base latent per device, dtype, and scale."""
+    if spatial_base is None:
+        return None
+    key = (str(target.device), target.dtype, bool(internal), int(ctx_tok), int(gen_end))
+    base = cache.get(key) if cache is not None else None
+    if base is None:
+        sl = spatial_base[:, :, ctx_tok:gen_end]
+        if internal:
+            sl = core.latent_format.process_in(sl)
+        base = sl if (sl.device == target.device and sl.dtype == target.dtype) else sl.to(
+            device=target.device, dtype=target.dtype
+        )
+        if cache is not None:
+            cache[key] = base
+    target_shape = target[:, :, ctx_tok:gen_end].shape
+    if base.shape != target_shape:
+        return base.expand(target_shape)
+    return base
+
+
 def _smooth_temporal_mean(tok_mean):
     """3-tap [0.25, 0.50, 0.25] replicate-padded temporal smoothing on [B, C, T, 1, 1] token means."""
     if tok_mean.shape[2] <= 1:
@@ -1185,7 +1256,8 @@ def _stabilize_video(video, stats, *, abs_offset=0, strength=1.0, match_mean=Tru
                      mean_strength=None, tail_stats=None, end_stats=None, same_shot=True,
                      seam_feather=0, end_feather=0, seam_ramp=0, end_ramp=0,
                      local_mean=False, phase1_std_headroom=1.0, photometric=False,
-                     spatial_mask=None, spatial_base=None, spatial_photo_targets=None):
+                     spatial_mask=None, spatial_mask_verified=False,
+                     spatial_base=None, spatial_photo_targets=None):
     """Phase-aware per-channel upper-clamped std, seam-feathered mean/photometric anchor, and dual-scale HF damping."""
     orig_dtype = video.dtype
     z = video.float()
@@ -1197,7 +1269,7 @@ def _stabilize_video(video, stats, *, abs_offset=0, strength=1.0, match_mean=Tru
     active = None
     if spatial_mask is not None:
         active = _spatial_bool_mask(spatial_mask, z)
-        if not bool(active.any()):
+        if not spatial_mask_verified and not bool(active.any()):
             return video
     base_z = None
     if spatial_base is not None and active is not None:
@@ -1455,7 +1527,8 @@ def _stabilize_video(video, stats, *, abs_offset=0, strength=1.0, match_mean=Tru
                 photo_ramp = detail_ramp
             phase_out = _apply_rgb_photometric_anchor(
                 phase_out, t_mid, t_y15, alpha=mean_w, ramp_sub=photo_ramp,
-                shadow_alpha=PHOTO_SHADOW_ALPHA * min(1.0, mean_w), spatial_mask=cur_active)
+                shadow_alpha=PHOTO_SHADOW_ALPHA * min(1.0, mean_w), spatial_mask=cur_active,
+                spatial_mask_verified=(cur_active is not None))
 
         out[:, :, idx] = torch.where(cur_active, phase_out, cur) if cur_active is not None else phase_out
 
@@ -1504,6 +1577,24 @@ class ProtectionReceipt:
         self.balanced_blocks = set()
         self.feature_guard_calls = 0
         self.tail_noise_calls = 0
+        self.windowed = False
+
+
+def _window_prefix_pairs(context_window, prefix_steps, window_t):
+    """Return [(local_pos, global_idx), ...] for window tokens with global_idx < prefix_steps, or None if invalid."""
+    if getattr(context_window, 'causal_anchor_index', None) is not None:
+        return None
+    idx_list = getattr(context_window, 'index_list', None)
+    if not isinstance(idx_list, (list, tuple)) or len(idx_list) != int(window_t):
+        return None
+    p_steps = int(prefix_steps)
+    pairs = []
+    for local_pos, global_idx in enumerate(idx_list):
+        if not isinstance(global_idx, int) or isinstance(global_idx, bool) or global_idx < 0:
+            return None
+        if global_idx < p_steps:
+            pairs.append((local_pos, global_idx))
+    return pairs
 
 
 def tail_noise_aug_schedule(p_steps, tail_noise_aug, *, device=None, dtype=torch.float32):
@@ -1520,11 +1611,71 @@ def tail_noise_aug_schedule(p_steps, tail_noise_aug, *, device=None, dtype=torch
 
 
 def _apply_tail_noise_aug(video_x, denoise_mask, clean_prefix, prefix_steps, sigma_v,
-                          tail_noise_aug, seed, noise_cache):
+                          tail_noise_aug, seed, noise_cache, context_window=None):
     """Apply tapered Flow-Matching noise augmentation to carried prefix tokens with honest denoise_mask timestep."""
-    if tail_noise_aug <= 0.0 or prefix_steps <= 0 or denoise_mask is None or sigma_v <= 1e-5:
+    if (tail_noise_aug <= 0.0 or prefix_steps <= 0 or denoise_mask is None
+            or not torch.is_tensor(denoise_mask) or denoise_mask.ndim != 5 or sigma_v <= 1e-5):
         return video_x, denoise_mask, False
-    span = min(int(prefix_steps), int(video_x.shape[2]), int(clean_prefix.shape[2]))
+    total_prefix = min(int(prefix_steps), int(clean_prefix.shape[2]))
+    if total_prefix <= 0:
+        return video_x, denoise_mask, False
+
+    if context_window is not None:
+        if int(denoise_mask.shape[2]) != int(video_x.shape[2]):
+            return video_x, denoise_mask, False
+        pairs = _window_prefix_pairs(context_window, int(prefix_steps), int(video_x.shape[2]))
+        if not pairs:
+            return video_x, denoise_mask, False
+        pairs = [(lp, gp) for lp, gp in pairs if gp < total_prefix]
+        if not pairs:
+            return video_x, denoise_mask, False
+        local_positions = [lp for lp, _ in pairs]
+        global_positions = [gp for _, gp in pairs]
+        n_sel = len(local_positions)
+        full_sigma = tail_noise_aug_schedule(int(prefix_steps), tail_noise_aug, device=video_x.device, dtype=torch.float32)
+        global_idx_v = torch.tensor(global_positions, device=video_x.device, dtype=torch.long)
+        per_step_sigma = full_sigma[global_idx_v]
+        eff_sigma_t = per_step_sigma.clamp(max=float(sigma_v)).view(1, 1, n_sel, 1, 1)
+        if float(eff_sigma_t.max().item()) <= 1e-4:
+            return video_x, denoise_mask, False
+
+        loc_idx_mask = torch.tensor(local_positions, device=denoise_mask.device, dtype=torch.long)
+        prefix_mask = denoise_mask.index_select(2, loc_idx_mask)
+        eff_m_t = (eff_sigma_t / float(sigma_v)).clamp(max=1.0).to(device=prefix_mask.device, dtype=prefix_mask.dtype)
+        needs_aug = (prefix_mask < 0.5) & (prefix_mask < (eff_m_t - 1e-4))
+        if not bool(needs_aug.any()):
+            return video_x, denoise_mask, False
+
+        global_idx_clean = torch.tensor(global_positions, device=clean_prefix.device, dtype=torch.long)
+        clean_slice = clean_prefix.index_select(2, global_idx_clean).to(device=video_x.device, dtype=torch.float32)
+        step_salt = int(round(float(sigma_v) * 10000.0))
+        seed_val = int(seed or 0)
+        full_shape = (int(clean_prefix.shape[0]), int(clean_prefix.shape[1]), total_prefix,
+                      int(clean_prefix.shape[3]), int(clean_prefix.shape[4]))
+        cache_key = (seed_val, step_salt, full_shape)
+        eps_full_cpu = noise_cache.get(cache_key)
+        if eps_full_cpu is None:
+            gen = torch.Generator('cpu').manual_seed((seed_val * 1000003 + 1337 + step_salt * 9973) & 0x7FFFFFFF)
+            eps_full_cpu = torch.randn(full_shape, generator=gen, dtype=torch.float32)
+            if len(noise_cache) >= 32:
+                noise_cache.clear()
+            noise_cache[cache_key] = eps_full_cpu
+        global_idx_cpu = torch.tensor(global_positions, dtype=torch.long)
+        eps = eps_full_cpu.index_select(2, global_idx_cpu).to(device=video_x.device, dtype=torch.float32)
+
+        aug_prefix = ((1.0 - eff_sigma_t) * clean_slice + eff_sigma_t * eps).to(video_x.dtype)
+        video_mod = video_x.clone()
+        loc_idx_v = torch.tensor(local_positions, device=video_x.device, dtype=torch.long)
+        v_sel = video_mod.index_select(2, loc_idx_v)
+        aug_v = needs_aug.to(device=video_x.device).expand_as(v_sel)
+        video_mod[:, :, loc_idx_v] = torch.where(aug_v, aug_prefix.expand_as(v_sel), v_sel)
+
+        eff_mask = denoise_mask.clone()
+        eff_mask[:, :, loc_idx_mask] = torch.where(
+            needs_aug, torch.maximum(prefix_mask, eff_m_t.expand_as(prefix_mask)), prefix_mask)
+        return video_mod, eff_mask, True
+
+    span = min(total_prefix, int(video_x.shape[2]))
     if span <= 0:
         return video_x, denoise_mask, False
     per_step_sigma = tail_noise_aug_schedule(span, tail_noise_aug, device=video_x.device, dtype=torch.float32)
@@ -1561,7 +1712,7 @@ def _apply_tail_noise_aug(video_x, denoise_mask, clean_prefix, prefix_steps, sig
     return video_mod, eff_mask, True
 
 
-def _damp_context_tokens_hf(h, layout, prefix_steps, strength):
+def _damp_context_tokens_hf(h, layout, prefix_steps, strength, context_window=None):
     """Gentle 3x3 spatial HF damping on inherited prefix hidden tokens inside mid-late DiT blocks.
 
     Preserves exact per-frame spatial mean and leaves text, audio, generated video, and ending tokens untouched.
@@ -1583,34 +1734,64 @@ def _damp_context_tokens_hf(h, layout, prefix_steps, strength):
     va, vb, _ = video_seg
     if vb - va != latent_t * frame_tokens:
         return h, False
-    span = min(int(prefix_steps), latent_t)
-    if span <= 0:
-        return h, False
-    s0 = va
-    s1 = va + span * frame_tokens
-    if s1 > h.shape[0]:
+
+    if context_window is not None:
+        pairs = _window_prefix_pairs(context_window, prefix_steps, latent_t)
+        if not pairs:
+            return h, False
+        local_positions = [lp for lp, _ in pairs]
+        global_positions = [gp for _, gp in pairs]
+        total_prefix = int(prefix_steps)
+    else:
+        span = min(int(prefix_steps), latent_t)
+        if span <= 0:
+            return h, False
+        local_positions = list(range(span))
+        global_positions = local_positions
+        total_prefix = span
+
+    n_sel = len(local_positions)
+    contiguous_prefix = (local_positions == list(range(n_sel)))
+    if contiguous_prefix:
+        s0 = va
+        s1 = va + n_sel * frame_tokens
+        if s1 > h.shape[0]:
+            return h, False
+    elif vb > h.shape[0]:
         return h, False
 
     with torch.no_grad():
         d_dim = int(h.shape[1])
-        ctx = h[s0:s1].float().reshape(span, hp, wp, d_dim).permute(0, 3, 1, 2).contiguous()
+        if contiguous_prefix:
+            ctx = h[s0:s1].float().reshape(n_sel, hp, wp, d_dim).permute(0, 3, 1, 2).contiguous()
+        else:
+            loc_idx = torch.tensor(local_positions, device=h.device, dtype=torch.long)
+            video_h = h[va:vb].reshape(latent_t, frame_tokens, d_dim)
+            ctx = video_h[loc_idx].float().reshape(n_sel, hp, wp, d_dim).permute(0, 3, 1, 2).contiguous()
         smooth = F.avg_pool2d(F.pad(ctx, (1, 1, 1, 1), mode='replicate'), kernel_size=3, stride=1)
         fine = ctx - smooth
-        if span == 1:
-            taper = torch.tensor([0.5], device=h.device, dtype=torch.float32)
+        if total_prefix == 1:
+            taper = torch.full((n_sel,), 0.5, device=h.device, dtype=torch.float32)
         else:
-            u = torch.linspace(0.0, 1.0, steps=span, device=h.device, dtype=torch.float32)
+            u = torch.tensor(global_positions, device=h.device, dtype=torch.float32) / float(total_prefix - 1)
             taper = 1.0 - FEATURE_GUARD_SEAM_TAPER * u
         hf_retain = (1.0 - (FEATURE_GUARD_RATE * float(strength)) * taper).clamp(FEATURE_GUARD_MIN_RETAIN, 1.0)
-        hf_retain = hf_retain.view(span, 1, 1, 1)
+        hf_retain = hf_retain.view(n_sel, 1, 1, 1)
         delta = fine * (hf_retain - 1.0)
-        updated = (ctx + delta - delta.mean(dim=(2, 3), keepdim=True)).permute(0, 2, 3, 1).reshape(span * frame_tokens, d_dim)
-        if h.requires_grad:
-            out = h.clone()
-            out[s0:s1] = updated.to(h.dtype)
-            return out, True
-        h[s0:s1].copy_(updated.to(h.dtype))
-        return h, True
+        updated = (ctx + delta - delta.mean(dim=(2, 3), keepdim=True)).permute(0, 2, 3, 1).reshape(n_sel * frame_tokens, d_dim)
+        if contiguous_prefix:
+            if h.requires_grad:
+                out = h.clone()
+                out[s0:s1] = updated.to(h.dtype)
+                return out, True
+            h[s0:s1].copy_(updated.to(h.dtype))
+            return h, True
+        out = h.clone() if h.requires_grad else h
+        updated_frames = updated.reshape(n_sel, frame_tokens, d_dim).to(h.dtype)
+        for i, lp in enumerate(local_positions):
+            t0 = va + lp * frame_tokens
+            out[t0:t0 + frame_tokens].copy_(updated_frames[i])
+        return out, True
 
 
 class _FeatureGuardBlockPatch:
@@ -1626,12 +1807,14 @@ class _FeatureGuardBlockPatch:
 
     def __call__(self, args, extra_args):
         topts = args.get('transformer_options') or {}
-        if (self.receipt.schedule is not None and self.strength > 0.0
-                and topts.get('context_window') is None):
+        if self.receipt.schedule is not None and self.strength > 0.0:
             h_in = args.get('img')
             layout = args.get('layout')
             if layout is not None and torch.is_tensor(h_in):
-                h_out, applied = _damp_context_tokens_hf(h_in, layout, self.prefix_steps, self.strength)
+                h_out, applied = _damp_context_tokens_hf(
+                    h_in, layout, self.prefix_steps, self.strength,
+                    context_window=topts.get('context_window'),
+                )
                 if applied:
                     self.receipt.feature_guard_calls += 1
                     if h_out is not h_in:
@@ -1647,7 +1830,8 @@ def _streams(value, shapes):
 
 
 def _restored(value, shapes, segment, originals, core, *, internal=False,
-              spatial_mask=None, spatial_base=None):
+              spatial_mask=None, spatial_base=None,
+              spatial_mask_cache=None, spatial_base_cache=None):
     from comfy.nested_tensor import NestedTensor
     from comfy.utils import pack_latents
     parts = _streams(value, shapes)
@@ -1671,8 +1855,13 @@ def _restored(value, shapes, segment, originals, core, *, internal=False,
         end_tok = segment.ending_video.shape[2] if segment.ending_video is not None else 0
         gen_end = video.shape[2] - end_tok
         if ctx_tok < gen_end:
-            edit_mask = spatial_mask[:, :, ctx_tok:gen_end].to(device=video.device) > 0.5
-            base_slice = converted(spatial_base[:, :, ctx_tok:gen_end], video).expand_as(video[:, :, ctx_tok:gen_end])
+            edit_mask = _spatial_mask_on_device(
+                spatial_mask, ctx_tok, gen_end, video, cache=spatial_mask_cache,
+            )
+            base_slice = _spatial_base_on_device(
+                spatial_base, ctx_tok, gen_end, video, core,
+                internal=internal, cache=spatial_base_cache,
+            )
             video[:, :, ctx_tok:gen_end] = torch.where(edit_mask, video[:, :, ctx_tok:gen_end], base_slice)
     if segment.carried_audio is not None:
         start = segment.carried_audio_start
@@ -1694,7 +1883,8 @@ def _sample_digest(value, shapes):
 def patch_model(model, prepared, segment, originals, capstone, descriptor, balance=1.0, blocks=frozenset(),
                 *, anchor_video=None, anchor_offset=0, strength=DEFAULT_STRENGTH, mode='full',
                 feature_guard=DEFAULT_FEATURE_GUARD, feature_guard_blocks=FEATURE_GUARD_BLOCKS,
-                tail_noise_aug=DEFAULT_TAIL_NOISE_AUG, seam_adapter_strength=0.0):
+                tail_noise_aug=DEFAULT_TAIL_NOISE_AUG, seam_adapter_strength=0.0,
+                on_context_windows='error', windowed=False):
     import comfy.model_base
     import comfy.patcher_extension as pe
     import comfy.utils
@@ -1704,8 +1894,14 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
     if (not isinstance(core, comfy.model_base.MiniMaxH3) or isinstance(core, comfy.model_base.MiniMaxH3Image)
             or not hasattr(core, '_denoise_mask_values')):
         raise ValueError(f'{WHO}: a current native MiniMax H3 AV model with partial masks is required.')
-    if model.model_options.get('context_handler') is not None:
-        raise ValueError(f'{WHO}: Context Windows are not supported; use a non-windowed continuing clip.')
+    cw_policy = 'error' if on_context_windows is None else on_context_windows
+    if cw_policy not in CONTEXT_WINDOWS_POLICIES:
+        raise ValueError(f'{WHO}: unsupported on_context_windows policy {cw_policy!r}; '
+                         f'expected one of {CONTEXT_WINDOWS_POLICIES}.')
+    windowed = bool(windowed)
+    if model.model_options.get('context_handler') is not None and not windowed:
+        raise ValueError(f'{WHO}: Context Windows are not supported (on_context_windows="{cw_policy}"); '
+                         f'use a non-windowed continuing clip or set on_context_windows="auto".')
     if model.model_options.get('h3c_protection'):
         raise ValueError(f'{WHO}: this model is already protected; connect only one protection node.')
     if mode not in MODES:
@@ -1750,7 +1946,7 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
     else:
         spatial_edit_has_active = True
 
-    balancing = balance != 1 and bool(blocks) and bool(held)
+    balancing = (not windowed) and balance != 1 and bool(blocks) and bool(held)
     if balancing:
         invalid = blocks - set(range(len(core.diffusion_model.blocks)))
         if invalid:
@@ -1800,7 +1996,7 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
     spatial_base_edit_in = None
     spatial_anc_stats = None
     spatial_photo_targets = None
-    if (spatial_video_mask is not None and spatial_base_video is not None
+    if (not windowed and spatial_video_mask is not None and spatial_base_video is not None
             and spatial_edit_has_active and _ctx_tok < _gen_end):
         spatial_base_edit_in = core.latent_format.process_in(
             spatial_base_video[:1, :, _ctx_tok:_gen_end].float()
@@ -1824,6 +2020,8 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
     dev_spatial_photo_cache = {}
     dev_tail_cache = {}
     dev_end_cache = {}
+    dev_spatial_mask_cache = {}
+    dev_spatial_restore_base_cache = {}
     ref_cache = {}
     noise_cache = {}
     use_post_cfg = hasattr(m, 'set_model_sampler_post_cfg_function')
@@ -1837,7 +2035,7 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
     def call_model(apply_model, args):
         receipt.balanced_blocks.clear()
         result = previous(apply_model, args) if previous else apply_model(args['input'], args['timestep'], **args['c'])
-        missing = blocks - receipt.balanced_blocks if balancing else set()
+        missing = blocks - receipt.balanced_blocks if (balancing and not receipt.windowed) else set()
         if missing:
             raise ValueError(f'{WHO}: attention balance never ran on selected blocks {sorted(missing)}; '
                              'another attention patch may be bypassing native attention.')
@@ -1865,7 +2063,9 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
         gen_end = video_x0.shape[2] - end_tok
         if ctx_tok < gen_end:
             edit_spatial_mask = (
-                spatial_video_mask[:, :, ctx_tok:gen_end] if spatial_video_mask is not None else None
+                _spatial_mask_on_device(
+                    spatial_video_mask, ctx_tok, gen_end, video_x0, dev_spatial_mask_cache
+                ) if spatial_video_mask is not None else None
             )
             if spatial_anc_stats is not None:
                 dev_st = _stats_on_device(spatial_anc_stats, video_x0.device, dev_spatial_stats_cache)
@@ -1905,6 +2105,7 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
                 end_ramp=SEAM_RAMP_TOKENS if end_tok > 0 else 0,
                 local_mean=True, phase1_std_headroom=PHASE1_STD_HEADROOM,
                 photometric=photometric, spatial_mask=edit_spatial_mask,
+                spatial_mask_verified=(edit_spatial_mask is not None),
                 spatial_base=dev_spatial_base,
                 spatial_photo_targets=dev_spatial_photo,
             )
@@ -1918,7 +2119,7 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
         return packed
 
     def post_cfg(args):
-        if receipt.schedule is None:
+        if receipt.schedule is None or receipt.windowed:
             return args['denoised']
         sigma_val = args.get('sigma')
         if sigma_val is None:
@@ -1931,7 +2132,7 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
     def evaluate(apply_model, args):
         c = args['c']
         c_options = c.get('transformer_options') or {}
-        if c_options.get('context_window') is not None:
+        if c_options.get('context_window') is not None and not receipt.windowed:
             raise ValueError(f'{WHO}: Context Windows are not supported.')
         if receipt.schedule is None:
             raise ValueError(f'{WHO}: sample this model through the protected sampler path.')
@@ -1944,7 +2145,7 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
         shapes = c.get('latent_shapes')
         conditions = dict(c, transformer_options=dict(c_options))
 
-        if (anc_stats is not None and strength > 0 and spatial_edit_has_active
+        if (not receipt.windowed and anc_stats is not None and strength > 0 and spatial_edit_has_active
                 and 'minimax_payload' in conditions):
             payload = conditions['minimax_payload']
             refs = payload.get('refs') or ()
@@ -1975,6 +2176,8 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
                                     photometric=photometric,
                                 )
                                 new_cond_lats[idx] = core.latent_format.process_out(ref_stab).to(dtype=ref_t.dtype)
+                        if len(ref_cache) >= 16:
+                            ref_cache.clear()
                         ref_cache[cache_key] = new_cond_lats
                     new_payload = dict(payload)
                     new_payload['cond_video_latents'] = ref_cache[cache_key]
@@ -1982,7 +2185,7 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
 
         packed = call_model(apply_model, dict(args, c=conditions))
 
-        if not use_post_cfg:
+        if not use_post_cfg and not receipt.windowed:
             cond_or_uncond = args.get('cond_or_uncond') or [0]
             if 1 not in cond_or_uncond:
                 packed = _stabilize_packed(packed, sigma, shapes)
@@ -1995,6 +2198,7 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
         receipt.complete, receipt.accepted, receipt.descriptor = False, set(), None
         receipt.calls = receipt.post_cfg_calls = receipt.balanced = 0
         receipt.feature_guard_calls = receipt.tail_noise_calls = 0
+        receipt.windowed = False
         receipt.schedule = None
         ref_cache.clear()
         noise_cache.clear()
@@ -2004,10 +2208,38 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
         dev_spatial_photo_cache.clear()
         dev_tail_cache.clear()
         dev_end_cache.clear()
+        dev_spatial_mask_cache.clear()
+        dev_spatial_restore_base_cache.clear()
         last_restored = None
+        guider = getattr(executor, 'class_obj', None)
+        orig_guider_options = None
+        orig_guider_patcher = None
         try:
-            if getattr(executor.class_obj, 'model_options', {}).get('context_handler') is not None:
-                raise ValueError(f'{WHO}: Context Windows are not supported.')
+            guider_opts = getattr(guider, 'model_options', None)
+            orig_patcher = getattr(guider, 'model_patcher', None)
+            patcher_opts = getattr(orig_patcher, 'model_options', None)
+            cw_opts = None
+            if isinstance(guider_opts, dict) and guider_opts.get('context_handler') is not None:
+                cw_opts = guider_opts
+            elif isinstance(patcher_opts, dict) and patcher_opts.get('context_handler') is not None:
+                cw_opts = patcher_opts
+            if cw_opts is not None:
+                if cw_policy == 'error':
+                    raise ValueError(f'{WHO}: Context Windows are not supported (on_context_windows="error"); '
+                                     f'use a non-windowed continuing clip or set on_context_windows="auto".')
+                fits_one, _, _ = _context_windows_fit_options(cw_opts, segment)
+                if fits_one:
+                    if isinstance(guider_opts, dict):
+                        orig_guider_options = guider_opts
+                        guider.model_options = _strip_context_windows_options(guider_opts)
+                    if orig_patcher is not None and hasattr(orig_patcher, 'clone'):
+                        orig_guider_patcher = orig_patcher
+                        guider.model_patcher = _strip_context_windows(orig_patcher)
+                    receipt.windowed = False
+                else:
+                    receipt.windowed = True
+            else:
+                receipt.windowed = windowed
             schedule = sigmas.detach().double().cpu().flatten().tolist()
             if (len(schedule) < 2 or schedule[-1] != 0 or not all(math.isfinite(s) for s in schedule)
                     or not all(a > b >= 0 for a, b in zip(schedule, schedule[1:]))):
@@ -2031,6 +2263,8 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
                 restored = _restored(
                     x0, latent_shapes, segment, originals, core, internal=True,
                     spatial_mask=spatial_video_mask, spatial_base=spatial_base_video,
+                    spatial_mask_cache=dev_spatial_mask_cache,
+                    spatial_base_cache=dev_spatial_restore_base_cache,
                 )
                 last_restored = restored
                 if callback:
@@ -2041,6 +2275,8 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
             result = _restored(
                 result, latent_shapes, segment, originals, core,
                 spatial_mask=spatial_video_mask, spatial_base=spatial_base_video,
+                spatial_mask_cache=dev_spatial_mask_cache,
+                spatial_base_cache=dev_spatial_restore_base_cache,
             )
             if seam_adapter_strength > 0.0 and originals is not None:
                 from comfy.nested_tensor import NestedTensor
@@ -2058,9 +2294,12 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
                     ctx_tok = int(originals.shape[2])
                     gen_end = vid_s.shape[2] - end_tok
                     if ctx_tok < gen_end:
-                        edit_mask = spatial_video_mask[:, :, ctx_tok:gen_end].to(device=vid_s.device) > 0.5
-                        base_slice = spatial_base_video[:, :, ctx_tok:gen_end].to(vid_s).expand_as(
-                            vid_s[:, :, ctx_tok:gen_end]
+                        edit_mask = _spatial_mask_on_device(
+                            spatial_video_mask, ctx_tok, gen_end, vid_s, dev_spatial_mask_cache
+                        )
+                        base_slice = _spatial_base_on_device(
+                            spatial_base_video, ctx_tok, gen_end, vid_s, core,
+                            internal=False, cache=dev_spatial_restore_base_cache,
                         )
                         vid_s[:, :, ctx_tok:gen_end] = torch.where(
                             edit_mask, vid_s[:, :, ctx_tok:gen_end], base_slice
@@ -2069,30 +2308,43 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
                 result = wrapped if getattr(result, 'is_nested', False) else pack_latents(wrapped.tensors)[0]
             if not receipt.calls:
                 raise ValueError(f'{WHO}: the protected model was not evaluated by the sampler.')
-            if balancing and not receipt.balanced:
+            if balancing and not receipt.windowed and not receipt.balanced:
                 raise ValueError(f'{WHO}: attention balance never ran; another attention patch replaces native H3 '
                                  'attention on these blocks. Set attention_balance to 1 or remove that patch.')
             receipt.accepted = {_sample_digest(result, latent_shapes)}
             if last_restored is not None:
                 receipt.accepted.add(_sample_digest(core.process_latent_out(last_restored.cpu()), latent_shapes))
-            final_descriptor = dict(descriptor, strength=strength, protection_mode=mode,
-                                    anchor_offset=int(anchor_offset),
-                                    sampling_steps=len(schedule) - 1,
-                                    attention_balance=float(balance) if balancing else None,
-                                    attention_blocks=sorted(blocks) if balancing else None,
-                                    feature_guard=float(feature_guard) if receipt.feature_guard_calls > 0 else 0.0,
-                                    feature_guard_blocks=list(active_fg_blocks) if receipt.feature_guard_calls > 0 else None,
-                                    tail_noise_aug=float(tail_noise_aug) if receipt.tail_noise_calls > 0 else 0.0)
+            is_windowed = bool(receipt.windowed)
+            final_descriptor = dict(
+                descriptor,
+                strength=0.0 if is_windowed else strength,
+                protection_mode=mode,
+                anchor_offset=int(anchor_offset),
+                sampling_steps=len(schedule) - 1,
+                attention_balance=float(balance) if (balancing and not is_windowed) else None,
+                attention_blocks=sorted(blocks) if (balancing and not is_windowed) else None,
+                feature_guard=float(feature_guard) if receipt.feature_guard_calls > 0 else 0.0,
+                feature_guard_calls=int(receipt.feature_guard_calls),
+                feature_guard_blocks=list(active_fg_blocks) if receipt.feature_guard_calls > 0 else None,
+                tail_noise_aug=float(tail_noise_aug) if receipt.tail_noise_calls > 0 else 0.0,
+                tail_noise_calls=int(receipt.tail_noise_calls),
+                seam_adapter_strength=float(seam_adapter_strength) if (seam_adapter_strength > 0.0 and originals is not None) else 0.0,
+                windowed_protection=is_windowed,
+            )
             if has_spatial_mask:
                 final_descriptor['spatial_mask'] = True
                 if not spatial_edit_has_active:
                     final_descriptor['spatial_mask_empty'] = True
-                elif spatial_anc_stats is not None:
+                elif not is_windowed and spatial_anc_stats is not None:
                     final_descriptor['spatial_mask_reference'] = 'host_base'
             receipt.descriptor = final_descriptor
             receipt.complete = True
             return result
         finally:
+            if orig_guider_options is not None and guider is not None:
+                guider.model_options = orig_guider_options
+            if orig_guider_patcher is not None and guider is not None:
+                guider.model_patcher = orig_guider_patcher
             active_shapes[0] = None
             active_seed[0] = None
             receipt.schedule = None
@@ -2105,6 +2357,8 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
             dev_spatial_photo_cache.clear()
             dev_tail_cache.clear()
             dev_end_cache.clear()
+            dev_spatial_mask_cache.clear()
+            dev_spatial_restore_base_cache.clear()
             receipt.lock.release()
 
     if clean_prefix_cpu is not None:
@@ -2119,7 +2373,8 @@ def patch_model(model, prepared, segment, originals, capstone, descriptor, balan
                 sigma_v = float(timestep.detach().float().flatten()[0].item()) / 1000.0
                 v_mod, m_mod, applied = _apply_tail_noise_aug(
                     x[0], denoise_mask, clean_prefix_cpu, prefix_steps, sigma_v,
-                    tail_noise_aug, active_seed[0], noise_cache)
+                    tail_noise_aug, active_seed[0], noise_cache,
+                    context_window=(transformer_options or {}).get('context_window'))
                 if applied:
                     receipt.tail_noise_calls += 1
                     eff_x = [v_mod, *x[1:]]
@@ -2155,12 +2410,12 @@ from comfy_api.latest import io
 from .nodes import CATEGORY, SegmentType
 
 
-def _context_windows_fit(model, segment):
-    """Return (fits_one_window, window_count, window_length_frames) for a model carrying context_handler."""
+def _context_windows_fit_options(options, segment):
+    """Return (fits_one_window, window_count, window_length_frames) for model_options carrying context_handler."""
     frames = getattr(segment, 'frames', None)
     if not isinstance(frames, int) or isinstance(frames, bool) or frames <= 0:
         return False, 2, DEFAULT_CONTEXT_WINDOW_FRAMES
-    options = getattr(model, 'model_options', None) or {}
+    options = options or {}
     h3c_cw = options.get('h3c_context_windows')
     if isinstance(h3c_cw, dict):
         length = h3c_cw.get('context_length')
@@ -2198,13 +2453,46 @@ def _context_windows_fit(model, segment):
     return count <= 1, count, snapped_len
 
 
+def _context_windows_fit(model, segment):
+    """Return (fits_one_window, window_count, window_length_frames) for a model carrying context_handler."""
+    return _context_windows_fit_options(getattr(model, 'model_options', None), segment)
+
+
+def _strip_context_windows_options(options):
+    """Return a shallow-cloned model_options dict with context_handler and CW sampling wrappers removed."""
+    cleaned = dict(options or {})
+    cleaned.pop('context_handler', None)
+    cleaned.pop('h3c_context_windows', None)
+    t_opts = cleaned.get('transformer_options')
+    if isinstance(t_opts, dict):
+        wrappers = t_opts.get('wrappers')
+        if isinstance(wrappers, dict):
+            cw_keys = (
+                ('sampler_sample', 'ContextWindows_sampler_sample'),
+                ('prepare_sampling', 'ContextWindows_prepare_sampling'),
+            )
+            if any(isinstance(wrappers.get(wtype), dict) and wkey in wrappers[wtype] for wtype, wkey in cw_keys):
+                new_t_opts = dict(t_opts)
+                new_wrappers = dict(wrappers)
+                for wtype, wkey in cw_keys:
+                    bucket = new_wrappers.get(wtype)
+                    if isinstance(bucket, dict) and wkey in bucket:
+                        bucket_copy = dict(bucket)
+                        bucket_copy.pop(wkey, None)
+                        new_wrappers[wtype] = bucket_copy
+                new_t_opts['wrappers'] = new_wrappers
+                cleaned['transformer_options'] = new_t_opts
+    return cleaned
+
+
 def _strip_context_windows(model):
     """Clone model and remove context_handler metadata without mutating the incoming model_options."""
     cloned = model.clone()
-    if getattr(cloned, 'model_options', None) is getattr(model, 'model_options', None):
-        cloned.model_options = dict(model.model_options)
-    cloned.model_options.pop('context_handler', None)
-    cloned.model_options.pop('h3c_context_windows', None)
+    cloned.model_options = _strip_context_windows_options(getattr(cloned, 'model_options', None))
+    if hasattr(cloned, 'remove_wrappers_with_key'):
+        import comfy.patcher_extension as pe
+        cloned.remove_wrappers_with_key(pe.WrappersMP.SAMPLER_SAMPLE, 'ContextWindows_sampler_sample')
+        cloned.remove_wrappers_with_key(pe.WrappersMP.PREPARE_SAMPLING, 'ContextWindows_prepare_sampling')
     return cloned
 
 
@@ -2248,10 +2536,12 @@ class H3C_ContinuityProtection(io.ComfyNode):
                                                         'smoother across post-carry tokens (0 = off; carryErr == 0.0).'),
                                  io.Combo.Input('on_context_windows', options=list(CONTEXT_WINDOWS_POLICIES),
                                                 default='auto', optional=True, advanced=True,
-                                                tooltip="Policy when incoming model carries Context Windows: 'auto' "
-                                                        "(default) strips unused context windows on single-window clips "
-                                                        "so full protection runs and passes through with a warning on "
-                                                        "multi-window clips; 'error' raises ValueError.")],
+                                                tooltip="Policy when Context Windows are attached (upstream or "
+                                                        "downstream): 'auto' (default) strips unused context windows "
+                                                        "on single-window clips so full protection runs and switches "
+                                                        "to windowed protection (feature_guard, tail_noise_aug, "
+                                                        "seam_adapter, exact restoration) on multi-window clips; "
+                                                        "'error' raises ValueError.")],
                          outputs=[io.Model.Output(display_name='model'), io.Latent.Output(display_name='latent'),
                                   SegmentType.Output(display_name='segment'), io.String.Output(display_name='info')])
 
@@ -2281,6 +2571,16 @@ class H3C_ContinuityProtection(io.ComfyNode):
         return validation.first_error(*checks)
 
     @classmethod
+    def fingerprint_inputs(cls, enabled=True, seam_adapter_strength=0.0, **kwargs):
+        return disk_cache.bundled_weight_fingerprint(
+            "seam_adapter",
+            continuity_resolution.seam_adapter_path,
+            continuity_resolution.seam_adapter_filename,
+            seam_adapter_strength,
+            enabled=enabled,
+        )
+
+    @classmethod
     def execute(cls, model, latent, segment, enabled=True, strength=DEFAULT_STRENGTH, mode='full',
                 attention_balance=1.0, attention_blocks=LIGHTING_BLOCKS,
                 feature_guard=DEFAULT_FEATURE_GUARD, tail_noise_aug=DEFAULT_TAIL_NOISE_AUG,
@@ -2293,24 +2593,36 @@ class H3C_ContinuityProtection(io.ComfyNode):
         if reason:
             return io.NodeOutput(model, latent, segment, f'{WHO}: passed through. {reason}')
         stripped_windows = False
+        windowed_mode = False
+        cw_windows = 1
+        cw_length = DEFAULT_CONTEXT_WINDOW_FRAMES
         model_opts = getattr(model, 'model_options', None)
         if isinstance(model_opts, dict) and model_opts.get('context_handler') is not None:
             if policy == 'error':
                 raise ValueError(f'{WHO}: Context Windows are not supported (on_context_windows="error"); '
                                  f'use a non-windowed continuing clip or set on_context_windows="auto".')
             fits_one, cw_windows, cw_length = _context_windows_fit(model, segment)
-            if not fits_one:
-                frames = getattr(segment, 'frames', None)
-                return io.NodeOutput(
-                    model,
-                    latent,
-                    segment,
-                    f'{WHO}: passed through. Warning: Context Windows took precedence for this '
-                    f'{frames}-frame clip ({cw_windows} windows of {cw_length} frames); '
-                    f'continuity protection skipped.',
+            if fits_one:
+                model = _strip_context_windows(model)
+                stripped_windows = True
+            else:
+                has_windowed_work = (
+                    segment.carried_video is not None
+                    or segment.carried_audio is not None
+                    or segment.ending_video is not None
+                    or segment.ending_audio is not None
+                    or _has_spatial_mask(segment)
                 )
-            model = _strip_context_windows(model)
-            stripped_windows = True
+                if not has_windowed_work:
+                    frames = getattr(segment, 'frames', None)
+                    return io.NodeOutput(
+                        model, latent, segment,
+                        f'{WHO}: passed through with warning — Context Windows active on a multi-window '
+                        f'cut-memory clip ({frames} frames, {cw_windows} windows of {cw_length} frames); '
+                        f'full-clip x0 stabilization is skipped and no carried/ending/spatial-mask regions '
+                        f'require restoration. Disk sampling cache preserved.',
+                    )
+                windowed_mode = True
         blocks = parse_blocks(attention_blocks)
         owned = replace(segment, timeline=copy.deepcopy(segment.timeline),
                         protection_source=copy.deepcopy(segment.protection_source))
@@ -2326,15 +2638,29 @@ class H3C_ContinuityProtection(io.ComfyNode):
             anchor_video=anchor_video, anchor_offset=anchor_offset,
             strength=strength, mode=mode,
             feature_guard=feature_guard, tail_noise_aug=tail_noise_aug,
-            seam_adapter_strength=seam_adapter_strength)
+            seam_adapter_strength=seam_adapter_strength,
+            on_context_windows=policy, windowed=windowed_mode)
         prepared[RECEIPT_KEY] = owned.protection_receipt
         mode_note = 'cut memory' if descriptor.get('mode') == 'cut_memory' else 'continuation'
         source_label = descriptor.get('source_index')
         if source_label is None:
             source_label = descriptor.get('source_box') or 'anchor'
-        message = (f'{WHO}: prepared ({mode_note}, anchor box {source_label}, '
-                   f'mode {mode}, strength {float(strength):.2f}); sampler-level stabilization active. '
-                   f'Disk sampling cache bypassed.')
+        if windowed_mode:
+            frames = getattr(owned, 'frames', None)
+            active_note = (
+                'window-aware prefix hooks and exact restoration active.'
+                if originals is not None else
+                'exact ending/spatial-mask restoration active.'
+            )
+            message = (f'{WHO}: prepared windowed protection ({mode_note}, anchor box {source_label}, '
+                       f'{frames}-frame clip, {cw_windows} windows of {cw_length} frames); '
+                       f'full-clip x0 stabilization and attention balance skipped, '
+                       f'{active_note} '
+                       f'Disk sampling cache bypassed.')
+        else:
+            message = (f'{WHO}: prepared ({mode_note}, anchor box {source_label}, '
+                       f'mode {mode}, strength {float(strength):.2f}); sampler-level stabilization active. '
+                       f'Disk sampling cache bypassed.')
         if stripped_windows:
             message += ' Stripped unused Context Windows handler (clip fits in 1 window).'
         if _has_spatial_mask(owned):
@@ -2355,4 +2681,6 @@ class H3C_ContinuityProtection(io.ComfyNode):
             message += f' Feature guard {float(feature_guard):.2f} on {fg_count} blocks.'
         if (t_opts.get('wrappers') or {}).get('diffusion_model', {}).get(METHOD):
             message += f' Tail noise aug {float(tail_noise_aug):.2f}.'
+        if float(seam_adapter_strength) > 0.0 and originals is not None:
+            message += f' Seam adapter {float(seam_adapter_strength):.2f}.'
         return io.NodeOutput(model, prepared, owned, message)

@@ -40,4 +40,9 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+      - name: Check for undefined names in h3_continuity
+        run: uvx "ruff>=0.9,<1" check --select F821,F822,F823 h3_continuity/
       - run: python -m unittest tests.test_mcp_coverage_guardrail tests.test_workflow_schema_guardrail tests.python.test_reference_workflow -v

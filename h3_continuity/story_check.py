@@ -20,7 +20,7 @@ import folder_paths
 import numpy as np
 from PIL import Image
 
-from . import box_checks, check_frames, cut_transitions, export_seams, llm, media, seam_checks, store, story_backend, story_bible, story_keys, timing
+from . import box_checks, check_frames, cut_transitions, export_seams, llm, media, seam_checks, store, story_backend, story_bible, story_keys, story_vram, timing
 from . import studio_pictures, reference_replacements
 from . import h3_prompt_schema as prompt_schema
 from . import nodes as continuity
@@ -915,6 +915,8 @@ async def _check(job, tally):
     ids = [box.id for box in ctx.timeline.boxes]
     firsts = {}
     for position, box_id in enumerate(ctx.boxes, 1):
+        if story_vram.is_turn_interrupted(getattr(job, "turn", None)):
+            raise story_vram.TurnInterruptedError()
         index = ids.index(box_id)
         what = "Checking" if ctx.vision_model else "Measuring drift for"
         job.report(f"{what} box {index + 1} ({position} of {len(ctx.boxes)})...")
@@ -979,6 +981,9 @@ async def run(jobs, job):
         await _check(job, tally)
         vision = bool(ctx.vision_model)
         outcome = {"state": "done", "progress": summary(tally, vision), "result": dict(tally, vision=vision)}
+    except story_vram.TurnInterruptedError:
+        job.stopped = True
+        outcome = {"state": "failed", "error": ENDED}
     except asyncio.CancelledError:
         asyncio.current_task().uncancel()
         outcome = {"state": "failed", "error": ENDED} if job.stopped else {"state": "cancelled", "progress": CANCELLED}
