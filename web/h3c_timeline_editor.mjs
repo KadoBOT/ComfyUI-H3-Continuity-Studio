@@ -1,44 +1,44 @@
 import {decorateIcon,icon,setIconLabel} from './h3c_icons.mjs?v=e91c97b6efd3';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=7372258896e8';
-import {TrackEditor} from './h3c_track_editor.mjs?v=f5dcb5e38173';
+import {TrackEditor} from './h3c_track_editor.mjs?v=3667a1350243';
 import {Pins, SwitchSection} from './h3c_switch_section.mjs?v=04e3bb4043b7';
 import {SceneMapSection} from './h3c_scene_map_panel.mjs?v=4bce5f253f32';
 import * as tracks from './h3c_tracks.mjs?v=2beaad31d4e1';
 // The H3 Timeline editor: a track of boxes, the selected box and the shared prompt.
 // Plain DOM without ComfyUI imports; the host object connects it to the node.
-import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=d3a1197e4005';
+import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=15b3cc3f881e';
 import { promptSections, promptShots, writePromptSections } from './h3c_prompt_sections.mjs?v=1f35473e5668';
-import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=640629555799';
+import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=abb2ef1a2ae5';
 import {PromptPresetsBar} from './h3c_prompt_presets_bar.mjs?v=58ead39f389f';
 import {compilePromptSpec, normalizePromptSpec, rawToPromptSpec} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
-import * as model from './h3c_timeline_model.mjs?v=d5ac7190919f';
-import * as videoLayers from './h3c_layers.mjs?v=d5ac7190919f';
-import { AudioLanes } from './h3c_audio_lanes.mjs?v=5bd4ba138edf';
-import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides, resolveLoopTargetInfo } from './h3c_shot_preview.mjs?v=d5ac7190919f';
-import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=dc75bdcd9b01';
-import {StillBatchControl} from './h3c_still_batch.mjs?v=dc7407b5f534';
-import { splitBox, splitTiming } from './h3c_shot_split.mjs?v=4246b472e945';
+import * as model from './h3c_timeline_model.mjs?v=0881091bc743';
+import * as videoLayers from './h3c_layers.mjs?v=0881091bc743';
+import { AudioLanes } from './h3c_audio_lanes.mjs?v=efc30ef98c92';
+import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides, resolveLoopTargetInfo } from './h3c_shot_preview.mjs?v=0881091bc743';
+import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=7c7ca4691eea';
+import {StillBatchControl} from './h3c_still_batch.mjs?v=ab25bbb70d2a';
+import { splitBox, splitTiming } from './h3c_shot_split.mjs?v=8241186bf656';
 import { fillReferenceSwitches } from './h3c_reference_switches.mjs?v=f8306515bc8a';
-import { ReferenceReplacements } from './h3c_reference_replacements.mjs?v=daf9a33dbd40';
+import { ReferenceReplacements } from './h3c_reference_replacements.mjs?v=74c7181e3444';
 import { fillPicturePicker, mentionedReferences, referenceChip } from './h3c_reference_pictures.mjs?v=f0a33354b276';
-import { CastPage } from './h3c_cast.mjs?v=a2a84e908b92';
-import { PicturesPanel, highestSlot } from './h3c_pictures.mjs?v=8d27b72a2aa1';
+import { CastPage } from './h3c_cast.mjs?v=60a4a7ee2ec7';
+import { PicturesPanel, highestSlot } from './h3c_pictures.mjs?v=2084e0f092d5';
 import { CheckPanel, hasCheckIssue } from './h3c_check.mjs?v=0ce2b765017c';
-import { BridgePanel, CutTransitionPanel, bridgeLine } from './h3c_bridges.mjs?v=e05b92b20831';
-import { DialoguePanel } from './h3c_dialogue.mjs?v=e963b08622f1';
+import { BridgePanel, CutTransitionPanel, bridgeLine } from './h3c_bridges.mjs?v=a565f399110a';
+import { DialoguePanel } from './h3c_dialogue.mjs?v=915ce461eabb';
 import { ChainSettings } from './h3c_chain_settings.mjs?v=e72e3cb1aedd';
-import { exportedVideo, joinRegion, videoClock, videoSeconds } from './h3c_partial_video.mjs?v=29e49ed370e6';
-import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=e66084845d02';
+import { exportedVideo, joinRegion, videoClock, videoSeconds } from './h3c_partial_video.mjs?v=45e109ce97b7';
+import { MAX_TAKES, TakesPanel, followNote, renderLabel } from './h3c_takes.mjs?v=1c7e156950dc';
 import { drawsSame, replaceChanged, setAccessibleLabel, setText, showImages, syncChildren } from './h3c_dom.mjs?v=59dbfd6fe908';
 import { bindSelectableGroup } from './h3c_a11y.mjs?v=86429c164546';
 import { focusSurface } from './h3c_focus.mjs?v=f52e67a0f441';
 import { attachAccessibleSlider, formatFrameTime, formatTimecode, preserveHandleFocus, syncAccessibleSlider } from './h3c_accessible_handle.mjs?v=ec4a56eec0b8';
 import { formatCastChanges } from './h3c_story_client.mjs?v=04c9216e258e';
-import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=af81aacb5a8b';
+import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=62144fbf8a95';
 import { openBatchRenderDialog } from './h3c_batch_render.mjs?v=ac5559011353';
-import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=d2f3fdf3377f';
-import { TimelineIndex } from './h3c_timeline_index.mjs?v=9f498bf1be0a';
-import { bindPointerDrag, isSnapBypass, resolveSnap, resolveSnapFrame } from './h3c_timeline_interactions.mjs?v=e44ac96aa0a4';
+import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=91711523e919';
+import { TimelineIndex } from './h3c_timeline_index.mjs?v=f5943de5ea9a';
+import { bindPointerDrag, isSnapBypass, resolveSnap, resolveSnapFrame } from './h3c_timeline_interactions.mjs?v=5612a78b4687';
 import { normalizeVisualBoxes } from './h3c_stage_annotations.mjs?v=b6797c5e03d0';
 
 const REVISE_MEDIA_MODES = [
@@ -92,7 +92,7 @@ import {
   extractClipAttributes,
   openPasteAttributesDialog,
   selectedBoxIndices,
-} from './h3c_bulk_inspector.mjs?v=5fcb053c192f';
+} from './h3c_bulk_inspector.mjs?v=3214bcf2c33a';
 
 export { MAX_TAKES, H3_MODE_LABELS, describeH3Mode };
 
@@ -3537,6 +3537,7 @@ export class TimelineEditor {
       this.host.undoStep?.();
       const res = model.insertFreezeFrame(this.state, target.index, target.localFrame, activeTake, frames, {
         patchCreatedById: patchMap,
+        context: this.host.context?.(),
       });
       this.selected = res.freezeIndex;
       this.selectionAnchor = res.freezeIndex;
