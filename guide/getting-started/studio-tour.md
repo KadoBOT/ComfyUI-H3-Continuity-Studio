@@ -1,6 +1,6 @@
 # The Studio tour
 
-Press **Open Studio** on the Timeline node. The Studio fills the window in a classic 3-column layout (References on the left, Viewer / Story / Cast / References in the centre, Contextual Inspector on the right) above a full-width Timeline dock. The close icon at the top left returns to the graph, and **Esc** leaves open popovers, fields, or focus views before closing the Studio.
+Press **Open Studio** on the Timeline node. The Studio fills the window in a classic 3-column layout (**Slots** on the left, Viewer / Story / Cast / References in the centre, Contextual Inspector on the right) above a full-width Timeline dock. The close icon at the top left returns to the graph, and **Esc** leaves open popovers, fields, or focus views before closing the Studio.
 
 [![The Studio](../assets/screens/studio-overview.png)](../assets/screens/studio-overview.png)
 
@@ -9,7 +9,7 @@ Press **Open Studio** on the Timeline node. The Studio fills the window in a cla
 | Control | What it does |
 | --- | --- |
 | **✕** | Close the Studio. |
-| **References / Inspector toggles** | Show or hide the left References sidebar and right Contextual Inspector. |
+| **Slots / Inspector toggles** | Show or hide the left **Slots** sidebar and right Contextual Inspector. |
 | *Project name, story switcher and status* | The sequence name, quick switcher for saved projects in `h3c_projects/`, clip count, length, render state, and active seam warning count. |
 | **Saved · Checkpoints ▾** | Shows debounced autosave status and opens the lightweight JSON [Checkpoints](../output/full-video-and-projects.md#checkpoints-and-autosave) controls. |
 | **Undo / Redo / History** | Step backward or forward through Timeline edits, or jump directly to any retained session state. |
@@ -18,9 +18,9 @@ Press **Open Studio** on the Timeline node. The Studio fills the window in a cla
 
 Conditional banners appear directly beneath the header only when active: a **Read-only** notice for Timelines requiring a newer version, a non-blocking **Saved draft differs from workflow** conflict banner (`Keep saved draft` / `Load from workflow`), a live **external update sync** notice, reversible **seam warnings** when a clip edit affects a following continuation, and an **Activity** strip while rendering or running Story tasks.
 
-## Left: References sidebar
+## Left: Slots sidebar
 
-Lists connected and uploaded [Pictures](../build/references.md), audio references, video references, and reusable **RefMods** so you can toggle, inspect, describe, or mention them (`@imageN`, `@audioN`, `@videoN`) while editing clips or patches.
+Lists connected and uploaded [Pictures](../build/references.md), audio references, video references, and reusable **RefMods** wired into the Timeline's graph slots so you can toggle, inspect, describe, or mention them (`@imageN`, `@audioN`, `@videoN`) while editing clips or patches, with a **Manage References** shortcut to open the full **References** workspace.
 
 !!! note "RefMods"
     RefMods are references stored as encoded H3 conditioning instead of pixels. The **References** view lists them and needs the companion **ComfyUI-MiniMaxH3Mod** node pack (its numbered RefMod encoder); without it the view says to install it. They share the Timeline's reference slots, and a Timeline picture cannot take a RefMod's slot. This guide does not cover RefMods in depth.
@@ -33,8 +33,8 @@ Four top tabs switch the centre workspace while the Timeline dock and its transp
 | --- | --- |
 | **Viewer** | Watch the **Full video** (or **Video so far**), the selected **Clip take**, a rendered **Bridge** (`Bridge → Clip N`), **Compare with active take**, or live denoising previews (with **Stop** and a **PiP** pop-out button to keep watching while editing other tabs), plus **Open in new tab**, **Download**, and **Pin moment for…**. |
 | **Story** | Write a full timed story with AI (**Write Full Story**) or work stage-by-stage with duration/pacing controls, creative brief, synced visual style, idea images, editable [Outline beats, continuity notes, and checkpoints](../story/writer.md) (`Brief | Outline | Continuity | Checkpoints`), and configure the AI provider (**ComfyUI Generate Text node** vs **External AI service**), **Thinking** effort, and **Chunk AI media mode**. |
-| **Cast** | Generate, extract, or sync Cast entries with the **AI Cast Director** and edit the [Cast Entity Registry](../story/cast.md): characters, places, props, visual style, looks, voice clips, AI field assist, and reference image preparation. |
-| **References** | Manage Timeline **Pictures** and **RefMods** in a wider view. |
+| **Cast** | Generate, extract, or sync Cast entries with the **AI Cast Director** and edit the [Cast Entity Registry](../story/cast.md): characters, places, props, visual style, looks, voice clips, and AI field assist, with a **Prepare references** shortcut to the **References** workspace. |
+| **References** | Unified reference workspace with sub-tabs for **Prepare** (reusable reference image preparation), **Pictures** (uploaded Timeline pictures), and **RefMods** (`Prepare | Pictures | RefMods`), plus a **Graph Slots** toggle for the left sidebar. |
 
 ## Right: Contextual Inspector
 
@@ -68,7 +68,7 @@ The bottom Timeline dock stays visible across every workspace tab and combines f
 
 ## Mobile layout
 
-On phones (`<= 600px`) and short landscape viewports, the workspace switches to a **5-tab bottom bar** (**Viewer | Clip | References | Timeline | More**) with **44px** minimum touch targets and zero horizontal overflow. **Story**, **Cast**, **References**, **Undo/Redo/History**, and **Project settings** remain reachable under **More**.
+On phones (`<= 600px`) and short landscape viewports, the workspace switches to a **5-tab bottom bar** (**Viewer | Clip | Slots | Timeline | More**) with **44px** minimum touch targets and zero horizontal overflow. **Story**, **Cast**, **References**, **Undo/Redo/History**, and **Project settings** remain reachable under **More**.
 
 ## Undo, redo and history
 

@@ -437,9 +437,9 @@ with sync_playwright() as p:
         ('story-saved', lambda: (page.get_by_role('tab', name='Story', exact=True).click(),
                                  page.locator('.h3cx-subtabs [role=tab]').filter(has_text='Checkpoints').click()), None),
         ('cast', lambda: page.get_by_role('tab', name='Cast', exact=True).click(), None),
-        ('cast-characters', lambda: (page.get_by_role('tab', name='Cast', exact=True).click(),
-                                     page.locator('.h3cr-tabs [role=tab]').filter(has_text='Characters').click()), None),
         ('references', lambda: page.get_by_role('tab', name='References', exact=True).click(), None),
+        ('references-characters', lambda: (page.get_by_role('tab', name='References', exact=True).click(),
+                                           page.locator('.h3cr-tabs [role=tab]').filter(has_text='Characters').click()), None),
         ('project', lambda: page.get_by_role('button', name='Project settings', exact=True).click(), 1500),
     ]
     for name, go, tall in shots:
