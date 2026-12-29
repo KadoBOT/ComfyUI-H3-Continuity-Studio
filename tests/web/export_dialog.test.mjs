@@ -439,6 +439,7 @@ test('Studio Export dialog parses interchange_formats capabilities, disables inc
     audio_routing: 'mix',
     generated_gain_db: -2,
     soundtrack_gain_db: 1.5,
+    loudness_preset: 'off',
   });
   assert.match(statusLine.textContent, /FCPXML/);
   assert.match(statusLine.textContent, /3 clips/);
@@ -1244,6 +1245,77 @@ test('Studio Export dialog disables caption burn-in when Pillow is unavailable a
   studio.closeExportDialog();
 });
 
+test('Studio Export dialog sends in_frame/out_frame on Export stems only and Export FCPXML / EDL in range mode, and forwards loudness_preset when bundling stems', async () => {
+  const {studio, editor, calls} = makeExportStudio({
+    ok: true,
+    delivery_capabilities: {
+      interchange_formats: [
+        {id: 'fcpxml', label: 'FCPXML 1.11 (.fcpxml)', extension: '.fcpxml', available: true},
+        {id: 'edl', label: 'CMX 3600 EDL (.edl)', extension: '.edl', available: true},
+      ],
+    },
+  });
+  editor.rangeIn = 12;
+  editor.rangeOut = 36;
+
+  const dialog = studio.openExportDialog();
+  const byField = name => findAll(dialog, n => n.getAttribute?.('data-export-field') === name)[0];
+  const scopeSel = byField('export_scope');
+  const loudnessSel = byField('loudness_preset');
+  const icFmtSel = byField('format');
+  const includeStemsCb = byField('include_stems');
+  const exportStemsBtn = findAll(dialog, n => n.tagName === 'BUTTON' && n.textContent === 'Export stems only')[0];
+  const exportInterchangeBtn = findAll(dialog, n => n.tagName === 'BUTTON' && n.textContent === 'Export FCPXML / EDL')[0];
+  const click = (btn) => btn.dispatchEvent({type: 'click', preventDefault() {}, stopPropagation() {}});
+
+  // 1. Full timeline mode omits in_frame / out_frame
+  scopeSel.value = 'full';
+  scopeSel.dispatchEvent({type: 'change'});
+  click(exportStemsBtn);
+  await new Promise(r => setTimeout(r, 0));
+  assert.equal(calls.exportStems.length, 1);
+  assert.equal('in_frame' in calls.exportStems[0], false);
+  assert.equal('out_frame' in calls.exportStems[0], false);
+
+  // 2. Range mode attaches in_frame / out_frame to Export stems only
+  scopeSel.value = 'range';
+  scopeSel.dispatchEvent({type: 'change'});
+  loudnessSel.value = 'streaming_14';
+  click(exportStemsBtn);
+  await new Promise(r => setTimeout(r, 0));
+  assert.equal(calls.exportStems.length, 2);
+  assert.equal(calls.exportStems[1].in_frame, 12);
+  assert.equal(calls.exportStems[1].out_frame, 36);
+  assert.equal(calls.exportStems[1].loudness_preset, 'streaming_14');
+
+  // 3. Range mode + Include stems attaches in_frame, out_frame, and loudness_preset to Export FCPXML / EDL
+  icFmtSel.value = 'fcpxml';
+  icFmtSel.dispatchEvent({type: 'change'});
+  includeStemsCb.checked = true;
+  click(exportInterchangeBtn);
+  await new Promise(r => setTimeout(r, 0));
+  assert.equal(calls.exportInterchange.length, 1);
+  assert.equal(calls.exportInterchange[0].format, 'fcpxml');
+  assert.equal(calls.exportInterchange[0].include_stems, true);
+  assert.equal(calls.exportInterchange[0].in_frame, 12);
+  assert.equal(calls.exportInterchange[0].out_frame, 36);
+  assert.equal(calls.exportInterchange[0].loudness_preset, 'streaming_14');
+
+  // 4. Range mode EDL omits loudness_preset (stems disabled) but still attaches in_frame / out_frame
+  icFmtSel.value = 'edl';
+  icFmtSel.dispatchEvent({type: 'change'});
+  click(exportInterchangeBtn);
+  await new Promise(r => setTimeout(r, 0));
+  assert.equal(calls.exportInterchange.length, 2);
+  assert.equal(calls.exportInterchange[1].format, 'edl');
+  assert.equal(calls.exportInterchange[1].include_stems, false);
+  assert.equal(calls.exportInterchange[1].in_frame, 12);
+  assert.equal(calls.exportInterchange[1].out_frame, 36);
+  assert.equal('loudness_preset' in calls.exportInterchange[1], false);
+
+  studio.closeExportDialog();
+});
+
 test('Studio Export dialog updates subtitlesScopeNote dynamically across range and full scopes', () => {
   // 1. With marked In/Out range: opening Subtitles tab surfaces the pre-selected range scope
   const {studio, editor} = makeExportStudio({
@@ -1293,3 +1365,63 @@ test('Studio Export dialog updates subtitlesScopeNote dynamically across range a
   fullCase.studio.closeExportDialog();
 });
 
+test('Studio Export dialog surfaces range readiness warning and gates buttons on Audio Stems and NLE Interchange tabs', async () => {
+  const {studio, editor, calls} = makeExportStudio({
+    ok: true,
+    subtitle_cues: {dialogue: 1, timed_text: 0, total: 1},
+    delivery_capabilities: {
+      interchange_formats: [
+        {id: 'fcpxml', label: 'FCPXML 1.11 (.fcpxml)', extension: '.fcpxml', available: true},
+      ],
+    },
+  });
+  editor.state = {version: 1, boxes: [{id: 'a', frames: 48}, {id: 'b', frames: 48}]};
+  editor.statusOf = (box) => (
+    box.id === 'b'
+      ? {status: 'empty'}
+      : {status: 'done', video: {file: {filename: `${box.id}.mp4`}}}
+  );
+  // Marked range covers unrendered clip b (f24–f72)
+  editor.rangeIn = 24;
+  editor.rangeOut = 72;
+
+  const dialog = studio.openExportDialog({focusSection: 'stems'});
+  const warning = findAll(dialog, n => n.getAttribute?.('data-export-warning') === 'unrendered-range')[0];
+  const exportVideoBtn = findAll(dialog, n => n.tagName === 'BUTTON' && n.textContent === 'Export video')[0];
+  const exportStemsBtn = findAll(dialog, n => n.tagName === 'BUTTON' && n.textContent === 'Export stems only')[0];
+  const exportInterchangeBtn = findAll(dialog, n => n.tagName === 'BUTTON' && n.textContent === 'Export FCPXML / EDL')[0];
+  const stemsTabBtn = findAll(dialog, n => n.getAttribute?.('role') === 'tab' && /Audio Stems/i.test(n.textContent))[0];
+  const icTabBtn = findAll(dialog, n => n.getAttribute?.('role') === 'tab' && /NLE Interchange/i.test(n.textContent))[0];
+  const subTabBtn = findAll(dialog, n => n.getAttribute?.('role') === 'tab' && /Subtitles/i.test(n.textContent))[0];
+  const click = (btn) => btn.dispatchEvent({type: 'click', preventDefault() {}, stopPropagation() {}});
+
+  // Audio Stems tab: warning visible, stems & interchange & video buttons gated
+  assert.equal(warning.hidden, false);
+  assert.match(warning.textContent, /not rendered yet/i);
+  assert.equal(exportVideoBtn.disabled, true);
+  assert.equal(exportStemsBtn.disabled, true);
+  assert.equal(exportInterchangeBtn.disabled, true);
+  assert.match(exportStemsBtn.title, /Render/i);
+  assert.match(exportInterchangeBtn.title, /Render/i);
+
+  // Clicking gated buttons does not invoke host export handlers
+  click(exportStemsBtn);
+  click(exportInterchangeBtn);
+  await new Promise(r => setTimeout(r, 0));
+  assert.equal(calls.exportStems.length, 0);
+  assert.equal(calls.exportInterchange.length, 0);
+
+  // NLE Interchange tab: warning remains visible and button remains disabled
+  click(icTabBtn);
+  assert.equal(warning.hidden, false);
+  assert.equal(exportInterchangeBtn.disabled, true);
+
+  // Subtitles tab: video clip readiness warning hides on Subtitles tab
+  click(subTabBtn);
+  assert.equal(warning.hidden, true);
+
+  // Switching back to Audio Stems tab restores warning visibility
+  click(stemsTabBtn);
+  assert.equal(warning.hidden, false);
+  studio.closeExportDialog();
+});
