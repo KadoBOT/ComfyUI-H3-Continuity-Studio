@@ -245,7 +245,11 @@ def train_vae_calibrator(
         gt_srgb = pool_decoded_frames_to_tokens(vae.decode_01(z_gpu), int(z_gpu.shape[2]))
         test_pairs.append((z_gpu.detach(), gt_srgb.detach()))
 
-    projector = PhasePhotometricProjector(hidden_dim=int(mdl.get("projector_hidden_dim", 48))).to(device)
+    ridge_lambda = float(mdl.get("ridge_lambda", 0.015))
+    projector = PhasePhotometricProjector(
+        hidden_dim=int(mdl.get("projector_hidden_dim", 48)),
+        ridge_lambda=ridge_lambda,
+    ).to(device)
     with torch.no_grad():
         for p in range(NUM_PHASES):
             xs_list, ys_list = [], []
@@ -264,7 +268,7 @@ def train_vae_calibrator(
             sol = torch.linalg.solve(x_aug.T @ x_aug + reg * (x_all.shape[0] / 1000.0), x_aug.T @ y_all)
             projector.rgb_factors.data[p].copy_(sol[:LATENT_CHANNELS])
             projector.rgb_bias.data[p].copy_(sol[LATENT_CHANNELS])
-        projector.refresh_pinv(ridge_lambda=float(mdl.get("ridge_lambda", 0.015)))
+        projector.refresh_pinv(ridge_lambda=ridge_lambda)
 
     a1_steps = int(tr.get("stage_a1_steps", 400))
     opt = torch.optim.AdamW(projector.parameters(), lr=float(tr.get("stage_a1_lr", 3e-3)), weight_decay=1e-4)
@@ -286,7 +290,7 @@ def train_vae_calibrator(
         torch.nn.utils.clip_grad_norm_(projector.parameters(), 1.0)
         opt.step()
         sched.step()
-    projector.refresh_pinv(ridge_lambda=float(mdl.get("ridge_lambda", 0.015)))
+    projector.refresh_pinv(ridge_lambda=ridge_lambda)
     projector.eval()
     a1_eval = evaluate_photometric_pairs(projector, test_pairs, device)
 
@@ -419,6 +423,7 @@ def train_vae_calibrator(
             "vae_checkpoint": recipe.base_checkpoints["vae"],
             "version": str(recipe.artifact.get("version", "v1")),
             "calibrated_strength": str(sweep["calibrated_strength"]),
+            "ridge_lambda": str(ridge_lambda),
         },
     )
     metrics = {

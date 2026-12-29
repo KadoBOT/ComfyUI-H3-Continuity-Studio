@@ -466,13 +466,14 @@ class _SidecarLoRARunner:
 class PhasePhotometricProjector(nn.Module):
     """Learned per-phase 24-ch H3 latent -> RGB/CIELAB projector with 21-D nullspace-safe inverse."""
 
-    def __init__(self, hidden_dim: int = 48):
+    def __init__(self, hidden_dim: int = 48, ridge_lambda: float = PHOTO_RIDGE_LAMBDA):
         super().__init__()
+        self.ridge_lambda = float(ridge_lambda)
         init_w = STATIC_H3_RGB_FACTORS.unsqueeze(0).repeat(NUM_PHASES, 1, 1)
         init_b = STATIC_H3_RGB_BIAS.unsqueeze(0).repeat(NUM_PHASES, 1)
         self.rgb_factors = nn.Parameter(init_w.clone())  # [5, 24, 3]
         self.rgb_bias = nn.Parameter(init_b.clone())  # [5, 3]
-        self.register_buffer("rgb_pinv", compute_ridge_pinv(init_w))  # [5, 3, 24]
+        self.register_buffer("rgb_pinv", compute_ridge_pinv(init_w, ridge_lambda=self.ridge_lambda))  # [5, 3, 24]
 
         self.mlp_in = nn.Linear(LATENT_CHANNELS + NUM_PHASES, hidden_dim)
         self.mlp_out = nn.Linear(hidden_dim, 3)
@@ -482,9 +483,11 @@ class PhasePhotometricProjector(nn.Module):
         nn.init.zeros_(self.mlp_out.weight)
         nn.init.zeros_(self.mlp_out.bias)
 
-    def refresh_pinv(self, ridge_lambda: float = PHOTO_RIDGE_LAMBDA) -> None:
+    def refresh_pinv(self, ridge_lambda: float | None = None) -> None:
+        if ridge_lambda is not None:
+            self.ridge_lambda = float(ridge_lambda)
         with torch.no_grad():
-            self.rgb_pinv.copy_(compute_ridge_pinv(self.rgb_factors.detach(), ridge_lambda=ridge_lambda))
+            self.rgb_pinv.copy_(compute_ridge_pinv(self.rgb_factors.detach(), ridge_lambda=self.ridge_lambda))
 
     def project_rgb(
         self,
@@ -927,6 +930,17 @@ def _strip_prefix(sd: dict[str, torch.Tensor], prefix: str) -> dict[str, torch.T
     return {k[plen:]: v for k, v in sd.items() if k.startswith(prefix)}
 
 
+def _read_safetensors_metadata(path: Path) -> dict[str, str]:
+    try:
+        from safetensors import safe_open
+
+        with safe_open(str(path), framework="pt", device="cpu") as fh:
+            meta = fh.metadata()
+            return dict(meta) if isinstance(meta, dict) else {}
+    except Exception:
+        return {}
+
+
 def save_vae_calibrator_bundle(
     projector: PhasePhotometricProjector,
     calibrator: H3LatentRoundtripCalibrator,
@@ -943,7 +957,9 @@ def save_vae_calibrator_bundle(
         tensors[f"photometric.{k}"] = v.detach().float().cpu().contiguous()
     for k, v in calibrator.state_dict().items():
         tensors[f"calibrator.{k}"] = v.detach().float().cpu().contiguous()
-    save_file(tensors, str(dst), metadata=metadata or {})
+    save_meta = dict(metadata) if metadata else {}
+    save_meta.setdefault("ridge_lambda", str(float(getattr(projector, "ridge_lambda", PHOTO_RIDGE_LAMBDA))))
+    save_file(tensors, str(dst), metadata=save_meta)
     global _CACHED_CALIBRATOR_PAIR, _CACHED_CALIBRATOR_KEY
     dst_real = os.path.realpath(dst)
     with _CACHE_LOCK:
@@ -980,6 +996,7 @@ def load_vae_roundtrip_calibrator(
                 return _CACHED_CALIBRATOR_PAIR
 
     sd = load_file(str(src), device="cpu")
+    meta = _read_safetensors_metadata(src)
     proj_sd = _strip_prefix(sd, "photometric.")
     cal_sd = _strip_prefix(sd, "calibrator.")
 
@@ -987,8 +1004,16 @@ def load_vae_roundtrip_calibrator(
     hidden_cal = int(cal_sd["in_proj.weight"].shape[0]) if "in_proj.weight" in cal_sd else 64
 
     projector = PhasePhotometricProjector(hidden_dim=hidden_mlp)
+    if "ridge_lambda" in meta:
+        try:
+            parsed_lambda = float(meta["ridge_lambda"])
+            if math.isfinite(parsed_lambda) and parsed_lambda >= 0.0:
+                projector.ridge_lambda = parsed_lambda
+        except (TypeError, ValueError):
+            pass
     projector.load_state_dict(proj_sd, strict=True)
-    projector.refresh_pinv()
+    if "rgb_pinv" not in proj_sd:
+        projector.refresh_pinv()
     projector.eval()
 
     calibrator = H3LatentRoundtripCalibrator(hidden_channels=hidden_cal)

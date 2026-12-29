@@ -2539,6 +2539,188 @@ class EvaluateRecipeAndBenchmarkModesTests(unittest.TestCase):
             self.assertEqual(fb_pairs[0]["seq"], "train_s")
             self.assertTrue(fb_pairs[0]["lineage_verified"])
 
+    def test_train_vae_calibrator_preserves_custom_ridge_lambda_on_save_and_load(self) -> None:
+        from safetensors import safe_open
+
+        from h3_continuity.learned_continuity import (
+            PHOTO_RIDGE_LAMBDA,
+            compute_ridge_pinv,
+            load_vae_roundtrip_calibrator,
+        )
+        from tools.training import h3_standalone_models
+        from tools.training import train as train_mod
+
+        custom_lambda = 0.25
+        base_recipe = train_cfg.load_recipe(CONFIGS_DIR / "vae_roundtrip_calibrator.yaml")
+        fast_recipe = train_cfg.TrainingRecipe(
+            schema_version=base_recipe.schema_version,
+            name=base_recipe.name,
+            description=base_recipe.description,
+            kind=base_recipe.kind,
+            artifact=dict(base_recipe.artifact),
+            base_checkpoints=dict(base_recipe.base_checkpoints),
+            dataset=dict(base_recipe.dataset),
+            runtime=dict(base_recipe.runtime),
+            model={"projector_hidden_dim": 16, "calibrator_hidden_channels": 16, "ridge_lambda": custom_lambda},
+            training={
+                "stage_a1_steps": 2,
+                "stage_a1_max_train_clips": 2,
+                "stage_a2_round1_steps": 2,
+                "stage_a2_round2_steps": 2,
+                "stage_a2_max_rollout_clips": 2,
+                "stage_a2_closed_loop_clips": 2,
+                "candidate_strengths": [0.0, 0.5],
+            },
+            evaluation={"eval_hops": [1], "max_eval_clips": 2},
+        )
+        plan = train_cfg.resolve_runtime_plan(fast_recipe, gpu_info=train_cfg.GPUInfo(cuda_available=False))
+        mock_vae = _MockVideoVAE(drift_scale=0.95)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ds_path = Path(tmp) / "ds_ridge.pt"
+            torch.manual_seed(91)
+            clips = [
+                {"seq": f"tr_{i}", "split": "train", "video": torch.randn(1, 24, 12, 4, 4)}
+                for i in range(4)
+            ] + [
+                {"seq": f"te_{i}", "split": "test", "video": torch.randn(1, 24, 12, 4, 4)}
+                for i in range(2)
+            ]
+            torch.save({"clips": clips, "continuation_pairs": [], "meta": {}}, str(ds_path))
+            out_dir = Path(tmp) / "out"
+            with (
+                mock.patch.object(train_mod, "_download_checkpoint", return_value="/fake/vae.safetensors"),
+                mock.patch.object(
+                    h3_standalone_models.StandaloneMiniMaxH3VideoVAE,
+                    "from_safetensors",
+                    return_value=mock_vae,
+                ),
+            ):
+                out_path, _ = train_mod.train_vae_calibrator(fast_recipe, plan, ds_path, out_dir)
+
+            with safe_open(str(out_path), framework="pt", device="cpu") as fh:
+                meta = fh.metadata() or {}
+            self.assertEqual(meta.get("ridge_lambda"), str(custom_lambda))
+
+            loaded_proj, _ = load_vae_roundtrip_calibrator(out_path, use_cache=False)
+            self.assertAlmostEqual(loaded_proj.ridge_lambda, custom_lambda, places=6)
+            expected_pinv = compute_ridge_pinv(loaded_proj.rgb_factors.detach(), ridge_lambda=custom_lambda)
+            default_pinv = compute_ridge_pinv(loaded_proj.rgb_factors.detach(), ridge_lambda=PHOTO_RIDGE_LAMBDA)
+            self.assertTrue(torch.allclose(loaded_proj.rgb_pinv, expected_pinv, atol=1e-6))
+            self.assertFalse(torch.allclose(loaded_proj.rgb_pinv, default_pinv, atol=1e-4))
+
+    def test_standalone_vae_encode_01_dynamic_token_drop_and_short_clip_evaluation(self) -> None:
+        from h3_continuity.learned_continuity import H3LatentRoundtripCalibrator, PhasePhotometricProjector
+        from tools.training import h3_standalone_models
+
+        class _StubStandaloneVAE(h3_standalone_models.StandaloneMiniMaxH3VideoVAE):
+            """Exercises the real decode_01 / encode_01 temporal chunking and token-drop logic on CPU."""
+
+            def __init__(self) -> None:
+                torch.nn.Module.__init__(self)
+                self.vae_ratio = 16
+                self.vae_ratio_t = 4
+                self.clip_length = 17
+                self.token_drop = 3
+                self.frame_pre_padding = (-self.clip_length) % self.vae_ratio_t
+                self.tokens_chunk_size = 5
+                self.token_overlap = (-self.token_drop) % self.tokens_chunk_size
+                self.frame_overlap = max(self.token_overlap * self.vae_ratio_t - self.frame_pre_padding, 0)
+                self.tiling = False
+                self.tile_size = 256
+                self.tile_overlap_min = 64
+                self.quant_conv = torch.nn.Conv3d(48, 48, 1)
+                self.register_buffer("latents_mean", torch.zeros(24, dtype=torch.float32))
+                self.register_buffer("latents_std", torch.ones(24, dtype=torch.float32))
+                self.register_buffer("pixel_mean", torch.full((1, 3, 1, 1, 1), 0.5, dtype=torch.float32))
+                self.register_buffer("pixel_std", torch.full((1, 3, 1, 1, 1), 0.5, dtype=torch.float32))
+
+            def _decode_pixels_tiled(self, z_chunk: torch.Tensor) -> torch.Tensor:
+                b, _, t_lat, h, w = z_chunk.shape
+                rgb = z_chunk[:, :3].repeat_interleave(self.vae_ratio_t, dim=2)
+                return rgb.repeat_interleave(self.vae_ratio, dim=3).repeat_interleave(self.vae_ratio, dim=4)
+
+            def _encode_moments_tiled(self, x_norm: torch.Tensor) -> torch.Tensor:
+                b, _, f_len, hp, wp = x_norm.shape
+                t_tok = 1 if f_len == 1 else (f_len - 1) // self.vae_ratio_t + 1
+                h, w = hp // self.vae_ratio, wp // self.vae_ratio
+                spatial = torch.nn.functional.avg_pool3d(
+                    x_norm,
+                    kernel_size=(1, self.vae_ratio, self.vae_ratio),
+                    stride=(1, self.vae_ratio, self.vae_ratio),
+                )
+                idx = torch.linspace(0, f_len - 1, steps=t_tok, device=x_norm.device).round().long()
+                sampled = spatial[:, :, idx]
+                mom = torch.zeros((b, 48, t_tok, h, w), dtype=x_norm.dtype, device=x_norm.device)
+                mom[:, :3] = sampled * 0.95
+                return mom
+
+        vae = _StubStandaloneVAE()
+        torch.manual_seed(77)
+        for z_len in (1, 2, 3, 4, 5, 6, 7, 10, 12):
+            z = torch.randn(1, 24, z_len, 2, 2, dtype=torch.float32) * 0.25
+            px = vae.decode_01(z)
+            expected_frames = vae._decode_output_frames(z_len)
+            self.assertEqual(px.shape[2], expected_frames, f"decode_01 frame mismatch for z_len={z_len}")
+            z_rt = vae.encode_01(px)
+            self.assertEqual(z_rt.shape[2], z_len, f"encode_01 token mismatch for z_len={z_len} ({expected_frames}f)")
+            px_rt = vae.decode_01(z_rt)
+            self.assertEqual(px_rt.shape[2], expected_frames, f"round-trip frame mismatch for z_len={z_len}")
+
+        # Short non-grid clips (including 17f and 34f exact multiples) must evaluate cleanly
+        projector = PhasePhotometricProjector(hidden_dim=16)
+        calibrator = H3LatentRoundtripCalibrator(hidden_channels=16)
+        short_clips = [torch.randn(1, 24, t, 2, 2, dtype=torch.float32) * 0.25 for t in (3, 4, 5, 6, 8, 10)]
+        sweep = train_eval.select_calibrator_strength(
+            calibrator,
+            vae,
+            short_clips[:4],
+            candidate_strengths=(0.0, 0.5),
+            sweep_hops=(1, 2),
+            device="cpu",
+        )
+        self.assertIn("calibrated_strength", sweep)
+        metrics = train_eval.evaluate_vae_calibrator(
+            projector,
+            calibrator,
+            vae,
+            short_clips,
+            eval_hops=(1, 2),
+            max_eval_clips=6,
+            device="cpu",
+        )
+        self.assertIsNotNone(metrics["stage_a2_hop2_psnr_db"])
+
+        # Misbehaving custom VAE that returns mismatched frame counts must raise a descriptive ValueError
+        class _MismatchedVAE(_StubStandaloneVAE):
+            def encode_01(self, x01: torch.Tensor) -> torch.Tensor:
+                z_out = super().encode_01(x01)
+                return z_out[:, :, :-1] if z_out.shape[2] > 2 else z_out
+
+        bad_vae = _MismatchedVAE()
+        with self.assertRaises(ValueError) as ctx_sweep:
+            train_eval.select_calibrator_strength(
+                calibrator,
+                bad_vae,
+                [torch.randn(1, 24, 5, 2, 2, dtype=torch.float32)],
+                candidate_strengths=(0.5,),
+                sweep_hops=(1,),
+                device="cpu",
+            )
+        self.assertIn("frame count mismatch", str(ctx_sweep.exception))
+
+        with self.assertRaises(ValueError) as ctx_eval:
+            train_eval.evaluate_vae_calibrator(
+                projector,
+                calibrator,
+                bad_vae,
+                [torch.randn(1, 24, 5, 2, 2, dtype=torch.float32)],
+                eval_hops=(1,),
+                max_eval_clips=1,
+                device="cpu",
+            )
+        self.assertIn("frame count mismatch", str(ctx_eval.exception))
+
 
 if __name__ == "__main__":
     unittest.main()

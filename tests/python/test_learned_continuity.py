@@ -871,6 +871,58 @@ class LearnedContinuityTests(unittest.TestCase):
                 f"Expected optimized 80-step runtime ({after_elapsed:.4f}s) < baseline ({before_elapsed:.4f}s)",
             )
 
+    def test_vae_calibrator_bundle_preserves_custom_ridge_lambda_and_legacy_bundles(self) -> None:
+        from safetensors import safe_open
+
+        custom_lambda = 0.25
+        projector = lc.PhasePhotometricProjector(hidden_dim=16, ridge_lambda=custom_lambda)
+        calibrator = lc.H3LatentRoundtripCalibrator(hidden_channels=16)
+        torch.manual_seed(42)
+        with torch.no_grad():
+            projector.rgb_factors.add_(torch.randn_like(projector.rgb_factors) * 0.05)
+        projector.refresh_pinv()
+
+        expected_pinv = lc.compute_ridge_pinv(projector.rgb_factors.detach(), ridge_lambda=custom_lambda)
+        default_pinv = lc.compute_ridge_pinv(projector.rgb_factors.detach(), ridge_lambda=lc.PHOTO_RIDGE_LAMBDA)
+        self.assertTrue(torch.allclose(projector.rgb_pinv, expected_pinv, atol=1e-6))
+        self.assertFalse(torch.allclose(expected_pinv, default_pinv, atol=1e-4))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle_path = Path(tmp) / "custom_ridge.safetensors"
+            lc.save_vae_calibrator_bundle(projector, calibrator, bundle_path)
+
+            with safe_open(str(bundle_path), framework="pt", device="cpu") as fh:
+                meta = fh.metadata() or {}
+            self.assertEqual(meta.get("ridge_lambda"), str(custom_lambda))
+
+            reloaded_proj, _ = lc.load_vae_roundtrip_calibrator(bundle_path, use_cache=False)
+            self.assertAlmostEqual(reloaded_proj.ridge_lambda, custom_lambda, places=6)
+            self.assertTrue(torch.allclose(reloaded_proj.rgb_pinv, expected_pinv, atol=1e-6))
+
+            # Subsequent zero-argument refresh_pinv() must retain the loaded ridge_lambda.
+            reloaded_proj.refresh_pinv()
+            self.assertTrue(torch.allclose(reloaded_proj.rgb_pinv, expected_pinv, atol=1e-6))
+
+            # Legacy bundle without ridge_lambda metadata must preserve stored rgb_pinv and default ridge_lambda.
+            legacy_lambda = 0.4
+            legacy_pinv = lc.compute_ridge_pinv(projector.rgb_factors.detach(), ridge_lambda=legacy_lambda)
+            legacy_tensors: dict[str, torch.Tensor] = {}
+            for k, v in projector.state_dict().items():
+                legacy_tensors[f"photometric.{k}"] = (
+                    legacy_pinv.detach().float().cpu().contiguous()
+                    if k == "rgb_pinv"
+                    else v.detach().float().cpu().contiguous()
+                )
+            for k, v in calibrator.state_dict().items():
+                legacy_tensors[f"calibrator.{k}"] = v.detach().float().cpu().contiguous()
+
+            legacy_path = Path(tmp) / "legacy_no_ridge_meta.safetensors"
+            save_file(legacy_tensors, str(legacy_path), metadata={})
+
+            legacy_proj, _ = lc.load_vae_roundtrip_calibrator(legacy_path, use_cache=False)
+            self.assertAlmostEqual(legacy_proj.ridge_lambda, lc.PHOTO_RIDGE_LAMBDA, places=6)
+            self.assertTrue(torch.allclose(legacy_proj.rgb_pinv, legacy_pinv, atol=1e-6))
+
 
 if __name__ == "__main__":
     unittest.main()
