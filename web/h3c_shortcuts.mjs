@@ -1,0 +1,248 @@
+// Shared keyboard shortcut metadata, mode persistence, key matching, and Space pass-through helpers
+// for H3 Continuity Studio (WCAG 2.2 SC 2.1.4 Character Key Shortcuts & SC 2.1.1 Keyboard).
+
+export const SHORTCUTS_PREFS_KEY = 'h3cx-shortcuts-prefs';
+
+export const SHORTCUT_MODES = Object.freeze(['single', 'modifier', 'off']);
+
+export const SHORTCUT_MODE_OPTIONS = Object.freeze([
+  Object.freeze({
+    id: 'single',
+    label: 'Single key',
+    description: 'Single-character keys (J, K, L, I, O, S, M, ?) are active outside text fields.',
+  }),
+  Object.freeze({
+    id: 'modifier',
+    label: 'Require Alt+Shift',
+    description: 'Require Alt+Shift with character shortcuts to prevent accidental edits.',
+  }),
+  Object.freeze({
+    id: 'off',
+    label: 'Off',
+    description: 'Disable single-character shortcuts; Space, Arrows, Delete, Ctrl/Cmd, Alt+X, and Esc stay active.',
+  }),
+]);
+
+export const CHARACTER_SHORTCUTS = Object.freeze({
+  help: Object.freeze({ key: '?', altKeyChar: '/', code: 'Slash', allowShiftInSingle: true }),
+  shuttleBack: Object.freeze({ key: 'j', code: 'KeyJ', allowShiftInSingle: true }),
+  shuttleStop: Object.freeze({ key: 'k', code: 'KeyK', allowShiftInSingle: true }),
+  shuttleForward: Object.freeze({ key: 'l', code: 'KeyL', allowShiftInSingle: true }),
+  markIn: Object.freeze({ key: 'i', code: 'KeyI', allowShiftInSingle: false }),
+  markOut: Object.freeze({ key: 'o', code: 'KeyO', allowShiftInSingle: false }),
+  split: Object.freeze({ key: 's', code: 'KeyS', allowShiftInSingle: false }),
+  marker: Object.freeze({ key: 'm', code: 'KeyM', allowShiftInSingle: false }),
+});
+
+const CHARACTER_SHORTCUT_BY_KEY = Object.freeze(
+  Object.fromEntries(Object.values(CHARACTER_SHORTCUTS).map((spec) => [spec.key, spec])),
+);
+
+// Single source of truth for keyboard shortcuts handled by Studio.key().
+export const STUDIO_SHORTCUTS = Object.freeze([
+  Object.freeze({
+    category: 'Playback and Shuttle',
+    items: Object.freeze([
+      Object.freeze({ keys: Object.freeze(['Space']), description: 'Play or pause timeline playback' }),
+      Object.freeze({ keys: Object.freeze(['J']), characterKey: true, action: 'shuttleBack', description: 'Shuttle backward (tap repeatedly to speed up)' }),
+      Object.freeze({ keys: Object.freeze(['K']), characterKey: true, action: 'shuttleStop', description: 'Stop or pause shuttle playback' }),
+      Object.freeze({ keys: Object.freeze(['L']), characterKey: true, action: 'shuttleForward', description: 'Shuttle forward (tap repeatedly to speed up)' }),
+    ]),
+  }),
+  Object.freeze({
+    category: 'Navigation and 17-Frame Stepping',
+    items: Object.freeze([
+      Object.freeze({ keys: Object.freeze(['←']), description: 'Step backward 1 frame' }),
+      Object.freeze({ keys: Object.freeze(['→']), description: 'Step forward 1 frame' }),
+      Object.freeze({ keys: Object.freeze(['Shift', '←']), description: 'Jump backward 17 frames (H3 frame grid)' }),
+      Object.freeze({ keys: Object.freeze(['Shift', '→']), description: 'Jump forward 17 frames (H3 frame grid)' }),
+    ]),
+  }),
+  Object.freeze({
+    category: 'Editing and Marking',
+    items: Object.freeze([
+      Object.freeze({ keys: Object.freeze(['I']), characterKey: true, action: 'markIn', description: 'Mark In point at playhead' }),
+      Object.freeze({ keys: Object.freeze(['O']), characterKey: true, action: 'markOut', description: 'Mark Out point at playhead' }),
+      Object.freeze({ keys: Object.freeze(['Alt', 'X']), description: 'Clear marked In / Out range' }),
+      Object.freeze({ keys: Object.freeze(['S']), characterKey: true, action: 'split', description: 'Split clip at playhead' }),
+      Object.freeze({ keys: Object.freeze(['M']), characterKey: true, action: 'marker', description: 'Add or edit marker at playhead' }),
+      Object.freeze({ keys: Object.freeze(['Delete']), altKeys: Object.freeze(['Backspace']), description: 'Ripple delete selected clip, bridge, or patch' }),
+      Object.freeze({ keys: Object.freeze(['Shift', 'Delete']), altKeys: Object.freeze(['Shift', 'Backspace']), description: 'Lift delete selected clip (leave gap)' }),
+    ]),
+  }),
+  Object.freeze({
+    category: 'History and Workspace',
+    items: Object.freeze([
+      Object.freeze({ keys: Object.freeze(['Ctrl/Cmd', 'Z']), description: 'Undo last Timeline edit' }),
+      Object.freeze({ keys: Object.freeze(['Ctrl/Cmd', 'Shift', 'Z']), altKeys: Object.freeze(['Ctrl/Cmd', 'Y']), description: 'Redo undone edit' }),
+      Object.freeze({ keys: Object.freeze(['Ctrl/Cmd', 'K']), description: 'Open project library' }),
+      Object.freeze({ keys: Object.freeze(['Esc']), description: 'Dismiss modal or popover, leave field, exit view, or close Studio' }),
+    ]),
+  }),
+  Object.freeze({
+    category: 'Help',
+    items: Object.freeze([
+      Object.freeze({ keys: Object.freeze(['?']), characterKey: true, action: 'help', description: 'Open or close keyboard shortcuts' }),
+    ]),
+  }),
+]);
+
+const NATIVE_SPACE_ROLES = new Set([
+  'button',
+  'tab',
+  'menuitem',
+  'menuitemcheckbox',
+  'menuitemradio',
+  'option',
+  'checkbox',
+  'radio',
+  'switch',
+  'link',
+]);
+
+export function normalizeShortcutMode(mode) {
+  return SHORTCUT_MODES.includes(mode) ? mode : 'single';
+}
+
+export function loadShortcutPrefs(storage = typeof localStorage !== 'undefined' ? localStorage : null) {
+  let saved = null;
+  try {
+    const raw = storage?.getItem?.(SHORTCUTS_PREFS_KEY);
+    saved = raw ? JSON.parse(raw) : null;
+  } catch {
+    saved = null;
+  }
+  return {
+    mode: normalizeShortcutMode(saved?.mode),
+  };
+}
+
+export function saveShortcutPrefs(prefs, storage = typeof localStorage !== 'undefined' ? localStorage : null) {
+  const normalized = { mode: normalizeShortcutMode(prefs?.mode) };
+  try {
+    storage?.setItem?.(SHORTCUTS_PREFS_KEY, JSON.stringify(normalized));
+  } catch {
+    /* storage may be unavailable */
+  }
+  return normalized;
+}
+
+// Strict input-focus guard for NLE keyboard shortcuts (INPUT|TEXTAREA|SELECT or contenteditable).
+export function isEditableTarget(node) {
+  let cur = node;
+  while (cur && typeof cur === 'object') {
+    const tag = String(cur.tagName || '').toUpperCase();
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+    if (cur.isContentEditable === true) return true;
+    const ce = typeof cur.getAttribute === 'function' ? cur.getAttribute('contenteditable') : null;
+    if (ce != null && String(ce).toLowerCase() !== 'false') return true;
+    cur = cur.parentNode;
+  }
+  return false;
+}
+
+function isTimelineClipContainer(node) {
+  if (!node || typeof node !== 'object') return false;
+  const tag = String(node.tagName || '').toUpperCase();
+  if (tag !== 'DIV') return false;
+  const cl = node.classList;
+  if (cl && typeof cl.contains === 'function') {
+    if (cl.contains('h3ct-track-clip') || cl.contains('h3ct-box')) return true;
+  }
+  const className = typeof node.className === 'string' ? node.className : '';
+  return /\b(?:h3ct-track-clip|h3ct-box)\b/.test(className);
+}
+
+// Native <Space> passes through on buttons, links, inputs, selects, summaries, and interactive ARIA widgets,
+// while timeline clip <div> containers keep Space-to-play behavior.
+export function shouldNativeSpacePassThrough(node) {
+  if (!node || typeof node !== 'object') return false;
+  if (isTimelineClipContainer(node)) return false;
+  const tag = String(node.tagName || '').toUpperCase();
+  if (tag === 'BUTTON' || tag === 'A' || tag === 'SELECT' || tag === 'SUMMARY' || tag === 'INPUT') return true;
+  const role = typeof node.getAttribute === 'function' ? String(node.getAttribute('role') || '').trim().toLowerCase() : '';
+  if (role && NATIVE_SPACE_ROLES.has(role)) return true;
+  return false;
+}
+
+export function matchesCharacterShortcut(event, actionOrKey, mode = 'single') {
+  if (!event || event.repeat) return false;
+  const normalizedMode = normalizeShortcutMode(mode);
+  if (normalizedMode === 'off') return false;
+  if (event.ctrlKey || event.metaKey) return false;
+
+  const spec = typeof actionOrKey === 'string'
+    ? (CHARACTER_SHORTCUTS[actionOrKey] ?? CHARACTER_SHORTCUT_BY_KEY[actionOrKey.toLowerCase()] ?? null)
+    : actionOrKey;
+  if (!spec) return false;
+
+  const lower = String(event.key ?? '').toLowerCase();
+
+  if (normalizedMode === 'modifier') {
+    if (!event.altKey || !event.shiftKey) return false;
+    if (lower === spec.key) return true;
+    if (spec.altKeyChar && lower === spec.altKeyChar) return true;
+    if (spec.code && event.code === spec.code) return true;
+    return false;
+  }
+
+  // Default 'single' mode
+  if (event.altKey) return false;
+  if (!spec.allowShiftInSingle && event.shiftKey) return false;
+  return lower === spec.key;
+}
+
+export function formatShortcutItemKeys(item, mode = 'single') {
+  const normalizedMode = normalizeShortcutMode(mode);
+  if (!item?.characterKey) {
+    return {
+      keys: item?.keys ?? [],
+      altKeys: item?.altKeys ?? null,
+      disabled: false,
+    };
+  }
+  if (normalizedMode === 'off') {
+    return {
+      keys: [],
+      altKeys: null,
+      disabled: true,
+    };
+  }
+  if (normalizedMode === 'modifier') {
+    return {
+      keys: ['Alt', 'Shift', ...item.keys],
+      altKeys: null,
+      disabled: false,
+    };
+  }
+  return {
+    keys: item.keys,
+    altKeys: null,
+    disabled: false,
+  };
+}
+
+export function shortcutsButtonLabel(mode = 'single') {
+  const normalizedMode = normalizeShortcutMode(mode);
+  if (normalizedMode === 'modifier') return 'Keyboard shortcuts (Alt+Shift+?)';
+  if (normalizedMode === 'off') return 'Keyboard shortcuts (character shortcuts off)';
+  return 'Keyboard shortcuts (?)';
+}
+
+export function shortcutsDialogNote(mode = 'single') {
+  const normalizedMode = normalizeShortcutMode(mode);
+  if (normalizedMode === 'modifier') {
+    return 'Character shortcuts require Alt+Shift outside text inputs and modal dialogs. Press Alt+Shift+? or Esc to close.';
+  }
+  if (normalizedMode === 'off') {
+    return 'Single-character shortcuts are off. Space, Arrow keys, Delete, Ctrl/Cmd, Alt+X, and Esc stay active. Press Esc to close.';
+  }
+  return 'Shortcuts are active outside text inputs and modal dialogs. Press ? or Esc to close.';
+}
+
+export function shortcutModeAnnouncement(mode = 'single') {
+  const normalizedMode = normalizeShortcutMode(mode);
+  if (normalizedMode === 'modifier') return 'Character shortcuts set to Require Alt+Shift.';
+  if (normalizedMode === 'off') return 'Character shortcuts turned off.';
+  return 'Character shortcuts set to Single key.';
+}
