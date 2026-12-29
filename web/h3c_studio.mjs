@@ -2359,8 +2359,15 @@ export class Studio {
         this._stopReverseShuttle?.();
         this._clearRegionPlayback?.();
         const active = this.activePlayer?.();
-        const media = active ? (active.kind === 'sequence' ? active.player : active.video) : null;
+        const media = this._mediaOf?.(active) ?? null;
         if (media && !media.paused) media.pause?.();
+        if (media) {
+          const baseRate = this._effectivePlaybackRate();
+          try {
+            if (active.kind === 'video') media.defaultPlaybackRate = baseRate;
+            media.playbackRate = baseRate;
+          } catch { /* ignore */ }
+        }
         this.shuttleSpeed = 0;
       }
       this.root.classList.toggle('h3cx-timeline-expanded', effective);
@@ -2384,6 +2391,7 @@ export class Studio {
         if (regions?.hint) regions.hint.hidden = effective && !regions.hint.classList?.contains?.('problem');
         if (effective) {
           if (!wasEffective || !editor.expandedTimeline?.active) {
+            editor.expandedTimeline?.setPlaybackRate?.(this._effectivePlaybackRate());
             // Unhide expanded root BEFORE computing default zoom so viewportEl.clientWidth is live (not 0).
             editor.expandedTimeline?.setActive?.(true, {render: false});
             const targetZoom = this.currentZoom();
@@ -2394,6 +2402,11 @@ export class Studio {
           }
           this._syncExpandedLivePreview?.(this.host?.watch?.() ?? null);
         } else {
+          if (wasEffective) {
+            this._stopReverseShuttle?.();
+            this.shuttleSpeed = 0;
+            editor.expandedTimeline?.setPlaybackRate?.(this._effectivePlaybackRate());
+          }
           editor.expandedTimeline?.setLivePreview?.(null);
           editor.expandedTimeline?.setActive?.(false);
           if (wasEffective) {
@@ -2406,9 +2419,11 @@ export class Studio {
               this._inspectorDirty = false;
               this.refresh();
             }
+            this.syncTransport?.();
           }
         }
       }
+      if (effective && !wasEffective) this.syncTransport?.();
       if (!forceCompact) this._syncLivePip?.(this.host?.watch?.() ?? null);
     } finally {
       this._inApplyExpanded = false;
@@ -8097,13 +8112,18 @@ export class Studio {
     if ((this.shuttleSpeed ?? 0) < 0) this._stopReverseShuttle();
     const active = this.activePlayer();
     const media = this._mediaOf(active);
+    const et = this.host?.editor?.expandedTimeline;
+    const inlinePlaying = Boolean(this.isTimelineExpanded?.() && et?.isInlinePlaying?.());
     if ((this.shuttleSpeed ?? 0) > 1) {
-      this.shuttleSpeed = media && !media.paused ? 1 : 0;
+      this.shuttleSpeed = (inlinePlaying || (media && !media.paused)) ? 1 : 0;
     }
     if (media) {
-      if (active.kind === 'video') media.defaultPlaybackRate = next;
-      media.playbackRate = next;
+      try {
+        if (active.kind === 'video') media.defaultPlaybackRate = next;
+        media.playbackRate = next;
+      } catch { /* ignore */ }
     }
+    et?.setPlaybackRate?.(next);
     this.syncTransport?.();
     return next;
   }
@@ -8118,8 +8138,22 @@ export class Studio {
 
   togglePlayback() {
     if (this.isTimelineExpanded?.()) {
+      const wasReverse = (this.shuttleSpeed ?? 0) < 0;
+      this._stopReverseShuttle();
+      if (wasReverse) {
+        this.shuttleSpeed = 0;
+        this.syncTransport?.();
+        return;
+      }
       const et = this.host?.editor?.expandedTimeline;
+      const wasInlinePlaying = Boolean(et?.isInlinePlaying?.());
       if (et?.toggleSelectedPlayback?.() || et?.togglePlaybackAtPlayhead?.()) {
+        if (wasInlinePlaying || !et?.isInlinePlaying?.()) {
+          this.shuttleSpeed = 0;
+          et?.setPlaybackRate?.(this._effectivePlaybackRate());
+        } else {
+          this.shuttleSpeed = 1;
+        }
         this.syncTransport?.();
         return;
       }
@@ -8205,21 +8239,79 @@ export class Studio {
   shuttle(dir) {
     const baseRate = this._effectivePlaybackRate();
     if (this.isTimelineExpanded?.()) {
+      const editor = this.host?.editor;
+      const et = editor?.expandedTimeline;
+      this._clearRegionPlayback?.();
       if (dir === 0) {
-        this.host?.editor?.expandedTimeline?.stopInlinePlayback?.();
+        et?.stopInlinePlayback?.();
         this._stopReverseShuttle();
-        this._clearRegionPlayback?.();
         const active = this.activePlayer();
         const media = this._mediaOf(active);
         if (media) {
           media.pause?.();
-          media.playbackRate = baseRate;
+          try { media.playbackRate = baseRate; } catch { /* ignore */ }
         }
+        et?.setPlaybackRate?.(baseRate);
         this.shuttleSpeed = 0;
         this.syncTransport?.();
         return;
       }
-      this.setTimelineExpanded(false);
+      if (dir > 0) {
+        this._stopReverseShuttle();
+        const inlineVid = et?.startInlinePlayback?.() ?? null;
+        if (!inlineVid) {
+          this.shuttleSpeed = 0;
+          this.syncTransport?.();
+          return;
+        }
+        const next = (this.shuttleSpeed ?? 0) >= 1 ? Math.min(4, this.shuttleSpeed * 2) : 1;
+        this.shuttleSpeed = next;
+        try {
+          inlineVid.defaultPlaybackRate = next;
+          inlineVid.playbackRate = next;
+        } catch { /* ignore */ }
+        inlineVid.play?.()?.catch?.(() => {});
+        this.syncTransport?.();
+        return;
+      }
+      // Reverse shuttle (J) in Expanded Timeline: pause inline playback and step playhead backward at -1x/-2x/-4x.
+      if (this._reverseTimer != null) {
+        clearInterval(this._reverseTimer);
+        this._reverseTimer = null;
+      }
+      et?.stopInlinePlayback?.();
+      et?.setPlaybackRate?.(baseRate);
+      if (!editor?.state?.boxes?.length) {
+        this.shuttleSpeed = 0;
+        this.syncTransport?.();
+        return;
+      }
+      const next = (this.shuttleSpeed ?? 0) <= -1 ? Math.max(-4, this.shuttleSpeed * 2) : -1;
+      this.shuttleSpeed = next;
+      const speed = Math.abs(next);
+      const framesPerTick = speed >= 4 ? 2 : 1;
+      const intervalMs = Math.max(16, Math.round((1000 * framesPerTick) / (FPS * speed)));
+      const stepReverse = () => {
+        if (!this.isTimelineExpanded?.() || this.host?.editor !== editor || !editor?.state?.boxes?.length) {
+          this._stopReverseShuttle();
+          this.syncTransport?.();
+          return;
+        }
+        const cur = Number.isFinite(editor.playheadFrame) ? editor.playheadFrame : 0;
+        const nextFrame = Math.max(0, Math.round(cur - framesPerTick));
+        editor.setPlayhead(nextFrame);
+        if (nextFrame <= 0) {
+          this._stopReverseShuttle();
+        }
+        this.syncTransport?.();
+      };
+      stepReverse();
+      if (this.shuttleSpeed < 0 && (Number(editor.playheadFrame) || 0) > 0) {
+        this._reverseTimer = setInterval(stepReverse, intervalMs);
+        this._reverseTimer.unref?.();
+      }
+      this.syncTransport?.();
+      return;
     }
     const active = this.activePlayer();
     const media = this._mediaOf(active);
@@ -8978,6 +9070,14 @@ export class Studio {
     const editorFrame = editor?.playheadFrame;
     const frame = Number.isFinite(editorFrame) ? editorFrame : (media ? this.timelineFrameOf(media) : 0);
     const inlinePlaying = Boolean(this.isTimelineExpanded?.() && editor?.expandedTimeline?.isInlinePlaying?.());
+    if (this.isTimelineExpanded?.()) {
+      if (!inlinePlaying && (this.shuttleSpeed ?? 0) > 0) {
+        this.shuttleSpeed = 0;
+        editor?.expandedTimeline?.setPlaybackRate?.(this._effectivePlaybackRate());
+      } else if (inlinePlaying && (this.shuttleSpeed ?? 0) < 0) {
+        this._stopReverseShuttle();
+      }
+    }
     const playing = inlinePlaying || Boolean(media && !media.paused) || (this.shuttleSpeed ?? 0) < 0;
     const hasInlinePlayable = Boolean(this.isTimelineExpanded?.() && editor?.expandedTimeline?.hasAnyPlayableClip?.());
     const hasVideo = Boolean(media)
