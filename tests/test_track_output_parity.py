@@ -321,6 +321,230 @@ class TrackOutputParityTests(unittest.TestCase):
             fp2 = track_output.fingerprint(str(tmp), parsed_bypassed, manifest, "full", 16)
             self.assertEqual(fp1, fp2)
 
+    def _load_track_output_with_real_stacks(self, mask_root: Path, saved_takes_fn):
+        track_output, _ = self._load_track_output()
+        saved_extra = {}
+
+        def _set_extra(name, mod):
+            if name not in saved_extra:
+                saved_extra[name] = sys.modules.get(name)
+            sys.modules[name] = mod
+
+        def _restore_extra():
+            for name, prev in saved_extra.items():
+                if prev is None:
+                    sys.modules.pop(name, None)
+                else:
+                    sys.modules[name] = prev
+
+        self.addCleanup(_restore_extra)
+
+        # Stub optional ComfyUI/safetensors imports required by stacks.py at import time
+        for pkg_name in ("comfy_api", "comfy_api.latest", "comfy_api.latest._input_impl", "comfy_api.latest._input_impl.video_types"):
+            mod = types.ModuleType(pkg_name)
+            if pkg_name.endswith("video_types"):
+                mod.set_video_color_properties = lambda *a, **kw: None
+            _set_extra(pkg_name, mod)
+        safetensors_mod = types.ModuleType("safetensors")
+        safetensors_mod.safe_open = lambda *a, **kw: None
+        _set_extra("safetensors", safetensors_mod)
+
+        # Wire minimal helpers expected by stacks.py
+        rules_mod = sys.modules["h3_continuity.timeline"]
+        rules_mod.played_frames = lambda timeline, idx: int(timeline.boxes[idx].frames)
+
+        store_mod = sys.modules["h3_continuity.store"]
+        store_mod.has_segment_latents = lambda folder, entry: bool(
+            isinstance(entry, dict)
+            and entry.get("stem")
+            and os.path.isfile(os.path.join(folder, entry["stem"] + ".safetensors"))
+        )
+
+        def _latent_stamp(folder, entry):
+            st = os.stat(os.path.join(folder, entry["stem"] + ".safetensors"))
+            return [st.st_mtime_ns, st.st_size]
+
+        store_mod.latent_stamp = _latent_stamp
+
+        _set_extra("h3_continuity.layers", types.ModuleType("h3_continuity.layers"))
+        _set_extra("h3_continuity.patches", types.ModuleType("h3_continuity.patches"))
+
+        shot_preview_mod = types.ModuleType("h3_continuity.shot_preview")
+
+        def _resolve_mask(file_desc):
+            if not isinstance(file_desc, dict) or not file_desc.get("filename"):
+                raise ValueError("missing filename")
+            return str(mask_root / file_desc["filename"])
+
+        shot_preview_mod.resolve_patch_mask_path = _resolve_mask
+        _set_extra("h3_continuity.shot_preview", shot_preview_mod)
+
+        takes_mod = types.ModuleType("h3_continuity.takes")
+        takes_mod.saved_takes = saved_takes_fn
+        _set_extra("h3_continuity.takes", takes_mod)
+
+        real_stacks = _load_module("h3_continuity.stacks", "h3_continuity/stacks.py")
+        track_output.stacks = real_stacks
+        return track_output, real_stacks
+
+    def test_fingerprint_unchanged_without_audio_takes_or_spatial_masks(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            mask_root = tmp / "masks"
+            mask_root.mkdir()
+            calls = []
+            track_output, _ = self._load_track_output_with_real_stacks(mask_root, lambda folder, **kw: calls.append(folder) or [])
+
+            parsed_base, manifest = self._make_two_clip_multitrack(tmp, with_handles=False, with_transition=False)
+            parsed_base.trim_in = [2, 0]
+            parsed_base.patches = [[], []]
+
+            parsed_empty_audio, _ = self._make_two_clip_multitrack(tmp, with_handles=False, with_transition=False)
+            parsed_empty_audio.trim_in = [2, 0]
+            parsed_empty_audio.patches = [[], []]
+            parsed_empty_audio.audio_source_take = [None, None]
+
+            fp_base = track_output.fingerprint(str(tmp), parsed_base, manifest, "full", 16)
+            fp_empty = track_output.fingerprint(str(tmp), parsed_empty_audio, manifest, "full", 16)
+            self.assertEqual(fp_base, fp_empty)
+            self.assertEqual(calls, [])
+
+    def test_fingerprint_invalidates_on_audio_source_take_swap_and_take_file_change(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            mask_root = tmp / "masks"
+            mask_root.mkdir()
+
+            # Create two archived takes under takes/
+            t1_dir = tmp / "takes" / "20260101_t1"
+            t2_dir = tmp / "takes" / "20260102_t2"
+            t1_dir.mkdir(parents=True)
+            t2_dir.mkdir(parents=True)
+            t1_mp4 = t1_dir / "t1.mp4"
+            t1_lat = t1_dir / "t1.safetensors"
+            t2_lat = t2_dir / "t2.safetensors"
+            t1_mp4.write_bytes(b"video-take-1-v1")
+            t1_lat.write_bytes(b"audio-take-1-v1")
+            t2_lat.write_bytes(b"audio-take-2-v1")
+
+            archived = [
+                {
+                    "folder": os.path.join("takes", "20260101_t1"),
+                    "entry": {
+                        "stem": "t1",
+                        "created": "2026-01-01T00:00:00Z",
+                        "context_frames": 0,
+                        "video": {"file": "t1.mp4", "fps": 24},
+                    },
+                },
+                {
+                    "folder": os.path.join("takes", "20260102_t2"),
+                    "entry": {
+                        "stem": "t2",
+                        "created": "2026-01-02T00:00:00Z",
+                        "context_frames": 0,
+                    },
+                },
+            ]
+            scan_calls = []
+
+            def fake_saved_takes(folder, **kw):
+                scan_calls.append(folder)
+                return archived
+
+            track_output, _ = self._load_track_output_with_real_stacks(mask_root, fake_saved_takes)
+            parsed, manifest = self._make_two_clip_multitrack(tmp, with_handles=False, with_transition=False)
+            parsed.patches = [[], []]
+            parsed.audio_source_take = [None, None]
+            fp_none = track_output.fingerprint(str(tmp), parsed, manifest, "full", 16)
+
+            # Swapping audio_source_take to t1 invalidates fingerprint
+            parsed.audio_source_take = ["2026-01-01T00:00:00Z", None]
+            fp_t1 = track_output.fingerprint(str(tmp), parsed, manifest, "full", 16)
+            self.assertNotEqual(fp_none, fp_t1)
+
+            # Swapping audio_source_take to t2 invalidates fingerprint
+            parsed.audio_source_take = ["2026-01-02T00:00:00Z", None]
+            fp_t2 = track_output.fingerprint(str(tmp), parsed, manifest, "full", 16)
+            self.assertNotEqual(fp_t1, fp_t2)
+
+            # Modifying resolved audio-only take file on disk in place invalidates fingerprint
+            t2_lat.write_bytes(b"audio-take-2-v2-longer")
+            fp_t2_edited = track_output.fingerprint(str(tmp), parsed, manifest, "full", 16)
+            self.assertNotEqual(fp_t2, fp_t2_edited)
+
+            # Modifying resolved video+audio take file on disk in place invalidates fingerprint
+            parsed.audio_source_take = ["2026-01-01T00:00:00Z", None]
+            fp_t1_before = track_output.fingerprint(str(tmp), parsed, manifest, "full", 16)
+            t1_mp4.write_bytes(b"video-take-1-v2-longer")
+            fp_t1_after = track_output.fingerprint(str(tmp), parsed, manifest, "full", 16)
+            self.assertNotEqual(fp_t1_before, fp_t1_after)
+
+            # Multiple clips referencing archived takes reuse a single TakeIndex (at most 1 scan per fingerprint call)
+            scan_calls.clear()
+            parsed.audio_source_take = ["2026-01-01T00:00:00Z", "2026-01-02T00:00:00Z"]
+            fp_both = track_output.fingerprint(str(tmp), parsed, manifest, "full", 16)
+            self.assertEqual(len(scan_calls), 1)
+
+            # Missing or deleted archived takes record None cleanly without raising OSError
+            t2_lat.unlink()
+            fp_deleted_file = track_output.fingerprint(str(tmp), parsed, manifest, "full", 16)
+            self.assertNotEqual(fp_both, fp_deleted_file)
+
+            parsed.audio_source_take = ["missing-take-id", None]
+            fp_missing = track_output.fingerprint(str(tmp), parsed, manifest, "full", 16)
+            self.assertIsInstance(fp_missing, str)
+
+    def test_fingerprint_invalidates_on_spatial_mask_and_keyframe_mask_png_edits(self):
+        with tempfile.TemporaryDirectory() as td:
+            tmp = Path(td)
+            mask_root = tmp / "masks"
+            mask_root.mkdir()
+            base_mask = mask_root / "base_mask.png"
+            kf_mask = mask_root / "kf_mask.png"
+            base_mask.write_bytes(b"png-base-v1")
+            kf_mask.write_bytes(b"png-kf-v1")
+
+            track_output, _ = self._load_track_output_with_real_stacks(mask_root, lambda folder, **kw: [])
+            parsed, manifest = self._make_two_clip_multitrack(tmp, with_handles=False, with_transition=False)
+            patch = {
+                "id": "p1",
+                "kind": "ai_chunk",
+                "in_frame": 0,
+                "out_frame": 8,
+                "bypass": False,
+                "spatial_mask": {
+                    "file": {"filename": "base_mask.png"},
+                    "feather_px": 4,
+                    "invert": False,
+                    "keyframes": [
+                        {"frame": 0, "file": {"filename": "kf_mask.png"}},
+                    ],
+                },
+            }
+            parsed.patches = [[patch], []]
+
+            fp_initial = track_output.fingerprint(str(tmp), parsed, manifest, "full", 16)
+
+            # In-place base mask PNG edit invalidates fingerprint
+            base_mask.write_bytes(b"png-base-v2-updated")
+            fp_base_edited = track_output.fingerprint(str(tmp), parsed, manifest, "full", 16)
+            self.assertNotEqual(fp_initial, fp_base_edited)
+
+            # In-place keyframe mask PNG edit invalidates fingerprint
+            kf_mask.write_bytes(b"png-kf-v2-updated")
+            fp_kf_edited = track_output.fingerprint(str(tmp), parsed, manifest, "full", 16)
+            self.assertNotEqual(fp_base_edited, fp_kf_edited)
+
+            # Bypassed patch mask edits do NOT cause fingerprint churn even when clip_edits is active
+            parsed.trim_in = [2, 0]
+            patch["bypass"] = True
+            fp_bypassed_before = track_output.fingerprint(str(tmp), parsed, manifest, "full", 16)
+            base_mask.write_bytes(b"png-base-v3-ignored-when-bypassed")
+            kf_mask.write_bytes(b"png-kf-v3-ignored-when-bypassed")
+            fp_bypassed_after = track_output.fingerprint(str(tmp), parsed, manifest, "full", 16)
+            self.assertEqual(fp_bypassed_before, fp_bypassed_after)
+
     def test_ensure_pre_spawn_cancel_and_background_isolation(self):
         import contextlib
         import threading

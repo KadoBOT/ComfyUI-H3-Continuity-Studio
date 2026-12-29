@@ -315,8 +315,40 @@ def fingerprint(folder, parsed, manifest, mode, crf=16, quality='master', *, act
     payload = dict(layout=tracks.document(parsed), layers=parsed.layers, switches=parsed.switches,
                    stamps=stamps, soundtrack=audio_tracks.soundtrack_sources(soundtrack), mode=mode, crf=crf)
     if any(stacks.has_clip_edits(parsed, i) for i in range(len(parsed.boxes))):
-        payload['clip_edits'] = dict(trim_in=parsed.trim_in, trim_out=parsed.trim_out,
-                                     source_take=parsed.source_take, freeze=parsed.freeze, patches=parsed.patches)
+        clip_edits = dict(trim_in=parsed.trim_in, trim_out=parsed.trim_out,
+                          source_take=parsed.source_take, freeze=parsed.freeze, patches=parsed.patches)
+        audio_source_take = getattr(parsed, 'audio_source_take', None)
+        if audio_source_take and any(audio_source_take):
+            clip_edits['audio_source_take'] = audio_source_take
+            take_index = stacks.TakeIndex(folder)
+            audio_take_stamps = []
+            for take_id in audio_source_take:
+                if not take_id:
+                    audio_take_stamps.append(None)
+                    continue
+                stamp = None
+                try:
+                    resolved = stacks._find_take_by_created(folder, manifest, take_id, take_index=take_index)
+                    if resolved is not None:
+                        take_dir, take_entry = resolved
+                        stamp = stacks._file_stamp(take_dir, take_entry, require_latents=False, require_video=False)
+                except OSError:
+                    stamp = None
+                audio_take_stamps.append(stamp)
+            clip_edits['audio_take_stamps'] = audio_take_stamps
+        mask_stamps = []
+        for box_idx, box_patches in enumerate(getattr(parsed, 'patches', None) or ()):
+            if not isinstance(box_patches, list):
+                continue
+            for patch in box_patches:
+                if not isinstance(patch, dict) or patch.get('bypass', False) or not patch.get('spatial_mask'):
+                    continue
+                stamp = stacks._spatial_mask_stamp(patch.get('spatial_mask'))
+                if stamp is not None:
+                    mask_stamps.append([box_idx, patch.get('id'), stamp])
+        if mask_stamps:
+            clip_edits['spatial_mask_stamps'] = mask_stamps
+        payload['clip_edits'] = clip_edits
     if quality != 'master':
         payload['quality'] = quality
     if soundtrack and parsed.bridges:
