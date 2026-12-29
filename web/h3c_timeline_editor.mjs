@@ -8,7 +8,8 @@ import * as tracks from './h3c_tracks.mjs?v=2beaad31d4e1';
 // Plain DOM without ComfyUI imports; the host object connects it to the node.
 import { MentionCard, MentionLayer } from './h3c_mentions.mjs?v=dfdb98dd655b';
 import { promptSections, promptShots, writePromptSections } from './h3c_prompt_sections.mjs?v=1f35473e5668';
-import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=81f1cfa70026';
+import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=42ae89429802';
+import {PromptPresetsBar} from './h3c_prompt_presets_bar.mjs?v=58ead39f389f';
 import {compilePromptSpec, normalizePromptSpec, rawToPromptSpec} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import * as model from './h3c_timeline_model.mjs?v=0194171aef99';
 import * as videoLayers from './h3c_layers.mjs?v=0194171aef99';
@@ -1437,6 +1438,7 @@ export class TimelineEditor {
     promptMode.setAttribute('aria-label', 'Clip prompt view');
     promptMode.append(this.sectionsButton, this.rawButton);
     promptTabs.append(el('span', 'h3ct-label', 'Clip prompt'), this.structurePromptButton, promptMode);
+    this.promptPresetsBar = new PromptPresetsBar(this);
     this.promptRefsEl = el('div', 'h3cp-strip');
     this.promptRefsEl.setAttribute('aria-label', 'References in this prompt');
     this.structureEl = el('div', 'h3ct-structure');
@@ -1826,7 +1828,7 @@ export class TimelineEditor {
     const moreToolsBody = el('div', 'h3ct-more-tools-body');
     moreToolsBody.append(this.addBeatButton);
     this.moreToolsDetails.append(el('summary', null, '+ More tools'), moreToolsBody);
-    this.tabPanels.prompt.append(this.coreStrip, this.beatWrap, promptTabs, this.promptRefsEl, this.structureEl, this.rawPromptEl, this.reviseDetails, shared, this.moreToolsDetails);
+    this.tabPanels.prompt.append(this.coreStrip, this.beatWrap, promptTabs, this.promptPresetsBar.root, this.promptRefsEl, this.structureEl, this.rawPromptEl, this.reviseDetails, shared, this.moreToolsDetails);
     this.effectivePromptEl = el('details');
     this.promptReferencesDetails = disclosure('References mentioned in this clip', this.tabPanels.references);
     const flushRefsDisclosure = (forceOpen = false) => {
@@ -2000,6 +2002,7 @@ export class TimelineEditor {
       tab.tabIndex = selected?0:-1;
       this.tabPanels[name].hidden = !selected;
     }
+    if (key !== 'prompt') this.promptPresetsBar?.close?.();
     let flushedTab = false;
     if (flush && this.box() && !this.expandedTimeline?.active) {
       flushedTab = this.flushActiveTab();
@@ -2188,6 +2191,7 @@ export class TimelineEditor {
     this.cancelPlayheadBoundsSync();
     if (this.promptForm?.dispose) this.promptForm.dispose();
     else this.promptForm?.destroy?.();
+    this.promptPresetsBar?.destroy?.();
     clearTimeout(this.typingTimer);
     this.frameImages.destroy();
     this.stillBatch?.destroy?.();
@@ -2551,9 +2555,10 @@ export class TimelineEditor {
   }
 
   applyPrompt(source,next,{structural=false}={}) {
-    if(this.readOnly.length||this.video()?.prompt!==source)return false;
+    const video=this.video?.();
+    if(this.readOnly.length||!video||(video.prompt??'')!==source)return false;
     if(next===source)return true;
-    this.video().prompt=next;
+    video.prompt=next;
     if(this.promptEl)this.promptEl.value=next;
     if(structural){this.host.undoStep?.();this.commit();this.host.undoStep?.();}else this.typed();
     return true;
@@ -7962,6 +7967,7 @@ export class TimelineEditor {
   renderPanel() {
     const box = this.box();
     if (this.expandedTimeline?.active) {
+      this.promptPresetsBar?.close?.();
       this._panelDirty = true;
       if (this.sharedEl && this.sharedEl.value !== this.state.prompt) {
         this.sharedEl.value = this.state.prompt;
@@ -8004,6 +8010,7 @@ export class TimelineEditor {
     if (this._panelHeadEl) this._panelHeadEl.hidden = isBulk;
     if (this.panelTabsEl) this.panelTabsEl.hidden = isBulk;
     if (isBulk) {
+      this.promptPresetsBar?.close?.();
       this.importMetaEl.hidden = true;
       this.videoPickerEl.hidden = true;
       for (const key of ['prompt', 'still', 'takes', 'box']) {
@@ -8020,6 +8027,7 @@ export class TimelineEditor {
     }
     this.renderVideoPicker();
     if (!box) {
+      this.promptPresetsBar?.close?.();
       if (this.expandedTimeline?.active) this.expandedTimeline.render();
       return;
     }
@@ -9054,6 +9062,7 @@ export class TimelineEditor {
     else this.promptMarks.root.hidden = structured;
     this.promptEl.readOnly = hasSpec || Boolean(this.readOnly.length);
     this._syncRawBanner(box, structured);
+    this.promptPresetsBar?.render();
     if (!structured) {
       const source = hasSpec
         ? compilePromptSpec(box.prompt_spec, { carryMs: this.promptCarryMs() })
