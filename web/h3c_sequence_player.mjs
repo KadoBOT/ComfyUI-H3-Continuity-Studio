@@ -1238,7 +1238,7 @@ export class SequencePlayer {
     const rawUrl = String(el.currentSrc || el.getAttribute?.('src') || el.src || '').trim();
     if (!rawUrl) return false;
     if (
-      rawUrl.startsWith('/')
+      (rawUrl.startsWith('/') && !rawUrl.startsWith('//'))
       || rawUrl.startsWith('./')
       || rawUrl.startsWith('../')
       || rawUrl.startsWith('blob:')

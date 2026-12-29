@@ -1982,6 +1982,53 @@ class LoudnessNormalizationTest(unittest.TestCase):
         self.assertEqual(norm_t.ndim, 2)
         self.assertAlmostEqual(rep_t["output_lufs"], -16.0, delta=0.1)
 
+        # mode="mix" must also squeeze 3D [1, C, S] tensors
+        mixed_t, _ = delivery.mix_audio_buses((t_3d, sr), (t_3d, sr), mode="mix")
+        self.assertTrue(isinstance(mixed_t, torch.Tensor))
+        self.assertEqual(mixed_t.ndim, 2)
+        self.assertEqual(mixed_t.shape[0], 2)
+
+    def test_true_peak_limiter_zero_latency_onset_alignment_and_short_clip_preservation(self):
+        # Verify :latency=1 eliminates the +5 ms alimiter delay across sample rates
+        # and preserves sub-5 ms hot clips instead of zeroing them.
+        for sr in (16000, 24000, 44100, 48000, 96000):
+            n = int(sr * 0.5)
+            onset = int(sr * 0.1)
+            ch = [0.0] * n
+            for i in range(onset, min(n, onset + int(sr * 0.05))):
+                ch[i] = 1.4 * math.sin(2.0 * math.pi * 1000.0 * (i - onset) / sr)
+            wave = [ch, list(ch)]
+            limited, tp_after = delivery._apply_true_peak_limiter(wave, sr, delivery.LOUDNESS_TRUE_PEAK_CEILING)
+            self.assertEqual(len(limited[0]), n)
+            self.assertLessEqual(tp_after, delivery.LOUDNESS_TRUE_PEAK_CEILING + 1e-3)
+            # Find first sample exceeding 0.05 amplitude; onset shift must be <= 2 samples
+            first_idx = next((idx for idx, s in enumerate(limited[0]) if abs(s) > 0.05), None)
+            self.assertIsNotNone(first_idx, f"sr={sr}: limited waveform unexpectedly silent")
+            self.assertLessEqual(abs(first_idx - onset), 2, f"sr={sr}: onset shifted from {onset} to {first_idx}")
+
+        # Sub-5 ms hot clip (3 ms at 48 kHz = 144 samples) must be preserved, not zeroed
+        sr = 48000
+        short_n = int(sr * 0.003)
+        short_ch = [1.5 * math.sin(2.0 * math.pi * 1000.0 * i / sr) for i in range(short_n)]
+        short_wave = [short_ch, list(short_ch)]
+        short_lim, short_tp = delivery._apply_true_peak_limiter(short_wave, sr, delivery.LOUDNESS_TRUE_PEAK_CEILING)
+        self.assertEqual(len(short_lim[0]), short_n)
+        self.assertGreater(delivery._waveform_peak_linear(short_lim), 0.3, "Sub-5 ms hot clip must not be zeroed")
+        self.assertLessEqual(short_tp, delivery.LOUDNESS_TRUE_PEAK_CEILING + 1e-3)
+
+    def test_3d_batch_mix_audio_buses_numpy_mode_mix(self):
+        np = delivery._get_numpy()
+        if np is None:
+            self.skipTest("numpy not installed")
+        sr = 48000
+        stereo = self._stereo_sine(0.1, freq=997.0, sr=sr, duration_sec=0.2)
+        arr_3d = np.asarray([stereo], dtype=np.float32)  # [1, 2, S]
+        mixed, out_sr = delivery.mix_audio_buses((arr_3d, sr), (arr_3d, sr), mode="mix")
+        self.assertEqual(out_sr, sr)
+        self.assertIsInstance(mixed, np.ndarray)
+        self.assertEqual(mixed.ndim, 2)
+        self.assertEqual(mixed.shape[0], 2)
+
 
 if __name__ == "__main__":
     unittest.main()

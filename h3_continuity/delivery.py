@@ -1268,16 +1268,17 @@ def measure_true_peak_dbtp(waveform: Any, sample_rate: int) -> float | None:
     return 20.0 * math.log10(tp)
 
 
-def _apply_true_peak_limiter(waveform: Any, sample_rate: int, ceiling_lin: float) -> Any:
+def _apply_true_peak_limiter(waveform: Any, sample_rate: int, ceiling_lin: float) -> tuple[Any, float]:
     """Apply 4x oversampled lookahead gain-envelope true-peak limiting via PyAV `alimiter` (zero `tanh` waveshaping).
 
     Preserves exact input sample count and container type (`torch.Tensor`, `np.ndarray`, or `list[list[float]]`).
+    Returns `(limited_waveform, true_peak_linear_after)` so callers avoid redundant 4x true-peak scans.
     Falls back to peak-constrained linear scaling if the PyAV filter graph is unavailable.
     """
     sr = max(1, int(sample_rate))
     kind, data, n_ch, n_samples = _extract_waveform_2d_info(waveform)
     if n_ch == 0 or n_samples == 0:
-        return waveform
+        return waveform, 0.0
 
     ceil_val = max(0.05, min(1.0, float(ceiling_lin)))
     # Slightly conservative internal alimiter ceiling to absorb downsampling filter ringing,
@@ -1304,7 +1305,7 @@ def _apply_true_peak_limiter(waveform: Any, sample_rate: int, ceiling_lin: float
             graph = av.filter.Graph()
             abuf = graph.add_abuffer(format="fltp", sample_rate=sr, layout=layout)
             r_up = graph.add("aresample", f"{sr * 4}")
-            lim = graph.add("alimiter", f"level=0:limit={limiter_target:.6f}:attack=5:release=50:asc=0")
+            lim = graph.add("alimiter", f"level=0:limit={limiter_target:.6f}:attack=5:release=50:asc=0:latency=1")
             r_dn = graph.add("aresample", f"{sr}")
             afmt = graph.add("aformat", "sample_fmts=fltp")
             sink = graph.add("abuffersink")
@@ -1389,16 +1390,18 @@ def _apply_true_peak_limiter(waveform: Any, sample_rate: int, ceiling_lin: float
         # Final true-peak safety trim if downsampling introduced tiny overshoot above ceiling_lin
         tp_after = measure_true_peak_linear(result, sr)
         if tp_after > ceil_val:
-            trim_db = 20.0 * math.log10((ceil_val * 0.999) / tp_after)
+            trim_scale = (ceil_val * 0.999) / tp_after
+            trim_db = 20.0 * math.log10(trim_scale)
             result = _scale_and_clip_protect(result, trim_db, clip_protect=False)
-        return result
+            tp_after = tp_after * trim_scale
+        return result, tp_after
     except Exception:
         # Clean linear fallback: cap gain strictly so 4x true peak <= ceiling_lin (no tanh distortion)
         tp_now = measure_true_peak_linear(waveform, sr)
         if tp_now > ceil_val:
             trim_db = 20.0 * math.log10(ceil_val / tp_now)
-            return _scale_and_clip_protect(waveform, trim_db, clip_protect=False)
-        return waveform
+            return _scale_and_clip_protect(waveform, trim_db, clip_protect=False), ceil_val
+        return waveform, tp_now
 
 
 def measure_integrated_lufs(waveform: Any, sample_rate: int) -> float | None:
@@ -1620,9 +1623,8 @@ def normalize_audio_loudness(
     else:
         # True-peak limited path: apply linear gain then 4x oversampled lookahead gain-envelope limiter.
         scaled = _scale_and_clip_protect(waveform, total_gain_db, clip_protect=False)
-        normalized = _apply_true_peak_limiter(scaled, sr, ceiling_lin)
+        normalized, output_tp_lin = _apply_true_peak_limiter(scaled, sr, ceiling_lin)
         output_lufs = measure_integrated_lufs(normalized, sr)
-        output_tp_lin = measure_true_peak_linear(normalized, sr)
         # If high-crest transient limiting left output LUFS below target, apply at most one bounded
         # make-up pass (<= +6 dB) through the lookahead gain-envelope limiter (never slamming into waveshaping).
         if output_lufs is not None and abs(target - output_lufs) > 0.35:
@@ -1641,9 +1643,8 @@ def normalize_audio_loudness(
                 if abs(next_total - total_gain_db) >= 0.05:
                     total_gain_db = next_total
                     scaled = _scale_and_clip_protect(waveform, total_gain_db, clip_protect=False)
-                    normalized = _apply_true_peak_limiter(scaled, sr, ceiling_lin)
+                    normalized, output_tp_lin = _apply_true_peak_limiter(scaled, sr, ceiling_lin)
                     output_lufs = measure_integrated_lufs(normalized, sr)
-                    output_tp_lin = measure_true_peak_linear(normalized, sr)
         peak_lin = _waveform_peak_linear(normalized)
         peak_limited = True
 
@@ -1764,6 +1765,10 @@ def mix_audio_buses(
         import torch
         g = gen_wave.detach().float().cpu()
         s = st_wave.detach().float().cpu()
+        if g.ndim == 3 and g.shape[0] == 1:
+            g = g.squeeze(0)
+        if s.ndim == 3 and s.shape[0] == 1:
+            s = s.squeeze(0)
         if g.ndim == 1:
             g = g.unsqueeze(0)
         if s.ndim == 1:
@@ -1794,6 +1799,10 @@ def mix_audio_buses(
         np = _get_numpy()
         g = np.asarray(gen_wave, dtype=np.float32)
         s = np.asarray(st_wave, dtype=np.float32)
+        if g.ndim == 3 and g.shape[0] == 1:
+            g = g[0]
+        if s.ndim == 3 and s.shape[0] == 1:
+            s = s[0]
         if g.ndim == 1:
             g = g[np.newaxis, :]
         if s.ndim == 1:

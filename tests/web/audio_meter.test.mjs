@@ -312,6 +312,14 @@ test('SequencePlayer cleans up partial Web Audio nodes on init failure and skips
     crossPlayer.play();
     assert.equal(mediaSourcesCreated, 0, 'Cross-origin media without CORS must not attach to createMediaElementSource');
     crossPlayer.destroy();
+
+    // Protocol-relative cross-origin URL without CORS must also be rejected
+    const protoRelPlaylist = makeFakePlaylist({withSoundtrack: false});
+    protoRelPlaylist.segments[0].url = '//cdn.example.com/clip1.mp4';
+    const protoRelPlayer = new SequencePlayer(protoRelPlaylist);
+    protoRelPlayer.play();
+    assert.equal(mediaSourcesCreated, 0, 'Protocol-relative cross-origin media without CORS must not attach to createMediaElementSource');
+    protoRelPlayer.destroy();
   } finally {
     globalThis.AudioContext = prevAudioCtx;
     if (prevLocation === undefined) delete globalThis.location;
