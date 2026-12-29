@@ -1240,6 +1240,93 @@ class SmokeBenchmarkIntegrationTest(unittest.TestCase):
             2,
         )
 
+    def test_smoke_baseline_arm_rejects_negative_regression_and_non_finite_or_bool_limits(self):
+        root = self.tmp / "output_base_hardening"
+        out = self.tmp / "smoke_out_base_hardening"
+
+        def make_render(out_root):
+            def render(server, graph, scene, project, cap):
+                folder = out_root / "h3_sequences" / project
+                _build_sequence_fixture(folder, name=project, include_artifacts=False, drift_step=4)
+                (folder / "full.mp4").write_bytes(project.encode())
+                yield {
+                    "seconds": 1.0,
+                    "status": "success",
+                    "info": [],
+                    "timeline": [{"next": None, "full_video": {"filename": "full.mp4", "subfolder": f"h3_sequences/{project}", "type": "output"}}],
+                }
+            return render
+
+        spec = {"scene": self.scene, "arms": {"base": {}, "cand": {}}}
+
+        # 1. Negative regression limits fail closed on BOTH baseline and candidate arms under gate_scope="all".
+        summary_neg = smoke.run(
+            spec,
+            self.graph,
+            "s2",
+            out / "neg",
+            root / "neg",
+            server="http://x",
+            cap=60,
+            render=make_render(root / "neg"),
+            probe=lambda path: {"duration": 3.0, "frames": 72, "audio": False},
+            compose=lambda clips, labels, path: Path(path).write_bytes(b"sbs"),
+            thresholds={"max_delta_e": 15.0, "max_regression:mean_delta_e76": -0.5},
+            regression_thresholds={"max_delta_e": -1.0},
+            baseline_arm="base",
+            gate_scope="all",
+        )
+        self.assertFalse(summary_neg["gates"]["passed"])
+        for arm_name in ("base", "cand"):
+            arm_gate = summary_neg["gates"]["arms"][arm_name]
+            self.assertFalse(arm_gate["passed"], f"Expected {arm_name} to fail on negative regression limits")
+            failed_checks = [c for c in arm_gate["checks"] if not c["passed"]]
+            self.assertEqual(len(failed_checks), 2, arm_gate)
+            for chk in failed_checks:
+                self.assertNotIn("skipped", chk)
+                self.assertIn(">= 0", chk["reason"])
+            # Regression label normalized from absolute spec ("Regression Max ΔE76")
+            reg_chk = next(c for c in failed_checks if c["gate"] == "regression:max_delta_e")
+            self.assertTrue(reg_chk["label"].startswith("Regression "), reg_chk)
+        json.dumps(summary_neg, allow_nan=False)
+
+        # 2. Non-finite, bool, and non-numeric programmatic limits fail closed on baseline & candidate without crashing
+        #    and keep summary.json strictly JSON-safe (no NaN/Infinity tokens).
+        for idx, bad_val in enumerate((float("nan"), float("inf"), float("-inf"), True, False, "not-a-number")):
+            case_out = out / f"bad_{idx}"
+            case_root = root / f"bad_{idx}"
+            summary_bad = smoke.run(
+                spec,
+                self.graph,
+                "s2",
+                case_out,
+                case_root,
+                server="http://x",
+                cap=60,
+                render=make_render(case_root),
+                probe=lambda path: {"duration": 3.0, "frames": 72, "audio": False},
+                compose=lambda clips, labels, path: Path(path).write_bytes(b"sbs"),
+                thresholds={"max_delta:mean_delta_e76": bad_val},
+                regression_thresholds={"max_delta_e": bad_val},
+                baseline_arm="base",
+                gate_scope="all",
+            )
+            self.assertFalse(summary_bad["gates"]["passed"], f"Expected fail closed for {bad_val!r}")
+            for arm_name in ("base", "cand"):
+                arm_gate = summary_bad["gates"]["arms"][arm_name]
+                self.assertFalse(arm_gate["passed"], f"Expected {arm_name} fail closed for {bad_val!r}")
+                self.assertEqual(len(arm_gate["checks"]), 2)
+                for chk in arm_gate["checks"]:
+                    self.assertFalse(chk["passed"])
+                    self.assertIsNone(chk["limit"])
+                    self.assertNotIn("skipped", chk)
+                    self.assertIn("finite", chk["reason"].lower())
+            # Strictly JSON-safe (no NaN/Infinity emitted into summary or summary.json)
+            json.dumps(summary_bad, allow_nan=False)
+            raw_json = (case_out / "summary.json").read_text(encoding="utf-8")
+            self.assertNotIn("NaN", raw_json)
+            self.assertNotIn("Infinity", raw_json)
+
     def test_smoke_run_measure_false_with_gates_fails_closed(self):
         root = self.tmp / "output_nm_gates"
         out = self.tmp / "smoke_out_nm_gates"

@@ -911,33 +911,12 @@ def _baseline_skipped_checks(bench, rel_thresholds, active_regressions, arm_name
     checks = []
     failures = []
     notes = []
-    for key, limit in rel_thresholds.items():
+
+    gate_items = []
+    for key, raw_limit in rel_thresholds.items():
         gate_key = str(key)
-        spec = bench._resolve_gate_spec(gate_key)
-        if spec is None:
-            reason = f"Unknown gate threshold key: {gate_key!r}"
-            checks.append({
-                "gate": gate_key,
-                "label": gate_key,
-                "limit": float(limit),
-                "actual": None,
-                "passed": False,
-                "reason": reason,
-            })
-            failures.append(reason)
-            continue
-        reason = f"Baseline-relative gate {gate_key!r} is skipped on baseline arm {arm_name!r}."
-        checks.append({
-            "gate": gate_key,
-            "label": spec[4],
-            "limit": float(limit),
-            "actual": None,
-            "passed": True,
-            "skipped": True,
-            "reason": reason,
-        })
-        notes.append(reason)
-    for key, limit in active_regressions.items():
+        gate_items.append((gate_key, raw_limit, bench._resolve_gate_spec(gate_key), False))
+    for key, raw_limit in active_regressions.items():
         raw_key = str(key)
         gate_key = (
             raw_key
@@ -948,24 +927,64 @@ def _baseline_skipped_checks(bench, rel_thresholds, active_regressions, arm_name
         if spec is None:
             target = bench._resolve_metric_target(raw_key)
             if target is not None:
-                spec = ("regression", target[0], target[1], ">=" if target[3] else "<=", f"Regression {target[2]}")
-        if spec is None:
-            reason = f"Unknown gate threshold key: {gate_key!r}"
+                src, field, label, higher = target
+                op = ">=" if higher else "<="
+                spec = ("regression", src, field, op, f"Regression {label}")
+        elif spec[0] == "absolute":
+            _mode, src, field, op, label = spec
+            spec = ("regression", src, field, op, f"Regression {label}")
+        gate_items.append((gate_key, raw_limit, spec, True))
+
+    for gate_key, raw_limit, spec, is_regression_arg in gate_items:
+        limit = bench._finite_float(raw_limit)
+        if limit is None:
+            label = spec[4] if spec is not None else gate_key
+            reason = f"Gate limit for {gate_key!r} must be a finite number, got {raw_limit!r}."
             checks.append({
                 "gate": gate_key,
-                "label": gate_key,
-                "limit": float(limit),
+                "label": label,
+                "limit": None,
                 "actual": None,
                 "passed": False,
                 "reason": reason,
             })
             failures.append(reason)
             continue
-        reason = f"Baseline-relative regression gate {gate_key!r} is skipped on baseline arm {arm_name!r}."
+        if spec is None:
+            reason = f"Unknown gate threshold key: {gate_key!r}"
+            checks.append({
+                "gate": gate_key,
+                "label": gate_key,
+                "limit": limit,
+                "actual": None,
+                "passed": False,
+                "reason": reason,
+            })
+            failures.append(reason)
+            continue
+        mode, _source, _field, op, label = spec
+        if mode == "regression" and limit < 0.0:
+            reason = (
+                f"Regression gate limit for {gate_key!r} must be >= 0 "
+                f"(got {limit!r}); use max_delta: or min_delta: for signed deltas."
+            )
+            checks.append({
+                "gate": gate_key,
+                "label": label,
+                "op": op,
+                "limit": limit,
+                "actual": None,
+                "passed": False,
+                "reason": reason,
+            })
+            failures.append(reason)
+            continue
+        kind = "regression gate" if is_regression_arg else "gate"
+        reason = f"Baseline-relative {kind} {gate_key!r} is skipped on baseline arm {arm_name!r}."
         checks.append({
             "gate": gate_key,
-            "label": spec[4],
-            "limit": float(limit),
+            "label": label,
+            "limit": limit,
             "actual": None,
             "passed": True,
             "skipped": True,
@@ -1093,6 +1112,7 @@ def run(spec, graph, scenario, out, output_root, server, cap, arms=None,
         per_arm_gates = {}
         top_failures = []
         all_passed = True
+        bench = None
 
         if not measure:
             all_passed = False
@@ -1181,16 +1201,24 @@ def run(spec, graph, scenario, out, output_root, server, cap, arms=None,
                     if not res["passed"]:
                         all_passed = False
 
+        sanitize = getattr(bench, "sanitize_gate_limits", None)
+        if sanitize is None:
+            try:
+                from h3_continuity.benchmark_gates import sanitize_gate_limits as sanitize
+            except ImportError:
+                sanitize = None
         gates_payload = {
             "passed": all_passed,
             "baseline_arm": resolved_baseline,
             "gate_scope": effective_scope,
             "gated_arms": gated_arms,
-            "thresholds": active_thresholds,
+            "thresholds": sanitize(active_thresholds) if sanitize is not None else active_thresholds,
             "arms": per_arm_gates,
         }
         if active_regressions:
-            gates_payload["regression_thresholds"] = active_regressions
+            gates_payload["regression_thresholds"] = (
+                sanitize(active_regressions) if sanitize is not None else active_regressions
+            )
         if top_failures:
             gates_payload["failures"] = top_failures
         summary["gates"] = gates_payload
