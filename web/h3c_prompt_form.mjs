@@ -196,16 +196,23 @@ export class PromptFormPanel {
   _hasRecordingCues() {
     return Boolean(this.editor.state?.dialogue?.cues?.length);
   }
+  _canEditDialogue(video=this.editor.video?.()) {
+    return Boolean(video)&&(video.dialogue==='manual'||!this._hasRecordingCues());
+  }
+  _isAdvancedOnlyPath(fieldPath) {
+    if(!fieldPath)return false;
+    return /^shots\[\d+\]\.(?:subject_state\.(?:gaze|expression|breathing|posture|hands)|action_chain\.(?:initial_state|trigger|displacement|contact_or_reaction|final_state)|environment_feedback\.|lighting\.(?:light_direction|colour_contrast|reflections|atmosphere|materials)|continuity\.)/.test(fieldPath);
+  }
   _jumpToWarning(w) {
     const shot=w.shot||1;
     let tab='shots';
     let focusKey=null;
-    if(w.code==='summary_camera_leak'||w.path==='summary'){tab='summary';focusKey='Summary';}
+    if(w.code==='unbound_subject_ref'){tab='subject_definitions';}
+    else if(w.code==='summary_camera_leak'||w.path==='summary'){tab='summary';focusKey='Summary';}
     else if(w.path==='style'){tab='shots';focusKey='Clip style';}
     else if(w.path?.startsWith('subject_definitions')){tab='subject_definitions';}
     else if(w.path?.startsWith('retention_analysis')){tab='retention_analysis';}
     else if(w.path?.endsWith('.style')){tab='shots';focusKey=`Shot ${shot} Style`;}
-    else if(w.code==='unbound_subject_ref'){tab='subject_definitions';}
     else if(w.code==='camera_height_clash'){tab='detail_camera';focusKey=`Shot ${shot} Camera position`;}
     else if(w.code==='dof_focus_clash'){tab='detail_camera';focusKey=`Shot ${shot} Depth of field`;}
     else if(w.code==='static_camera_motion_clash'){tab='detail_camera';focusKey=`Shot ${shot} Camera movement`;}
@@ -436,6 +443,17 @@ export class PromptFormPanel {
     const noticeDismiss=button('Dismiss',()=>{this._conversionNotice=null;this.render();});
     noticeEl.append(noticeText,noticeDismiss);
 
+    const advPeekEl=el('div','h3pf-notice h3pf-adv-peek');
+    advPeekEl.hidden=true;
+    const advPeekText=el('span',null,'Advanced is off — previewing hidden fields (edits will not compile until enabled).');
+    const advPeekEnableBtn=button('Enable Advanced',()=>this.toggleAdvanced(true,this._lastCues));
+    const advPeekCloseBtn=button('Close preview',()=>{
+      const v=this.editor.video?.();
+      if(v)this.advancedPins.delete(v.id);
+      this.render();
+    });
+    advPeekEl.append(advPeekText,advPeekEnableBtn,advPeekCloseBtn);
+
     this._warningsEl=el('div','h3pf-warnings');
     this._warningsEl.setAttribute('aria-label','Prompt warnings');
     this._warningsEl.hidden=true;
@@ -445,7 +463,7 @@ export class PromptFormPanel {
 
     const panel=el('div');panel.setAttribute('role','tabpanel');
 
-    this.root.replaceChildren(legend,triggerNotice,legacyBanner,noticeEl,this._warningsEl,this.note,this.discardButton,panel);
+    this.root.replaceChildren(legend,triggerNotice,legacyBanner,noticeEl,advPeekEl,this._warningsEl,this.note,this.discardButton,panel);
     if(typeof globalThis.ResizeObserver==='function') {
       this._tabsResizeObserver=new globalThis.ResizeObserver(syncTabScroll);
       this._tabsResizeObserver.observe(tabs);
@@ -453,7 +471,7 @@ export class PromptFormPanel {
     this._shell={
       legend,advanced,tabsWrap,tabs,prevTabs,nextTabs,syncTabScroll,tabPool:new Map(),
       triggerNotice,triggerLead,triggerSource,triggerTokensPrefix,triggerTokens,triggerTokensSuffix,triggerTail,triggerSig:'',
-      legacyBanner,convertBtn,aiBtn,noticeEl,noticeText,panel,
+      legacyBanner,convertBtn,aiBtn,noticeEl,noticeText,advPeekEl,panel,
     };
     return this._shell;
   }
@@ -601,7 +619,8 @@ export class PromptFormPanel {
     const base=this.drafts.get(key)?.value??entry?.value??this.newRows.find(r=>r.key===key)?.value??{};
     const value=patch===null?null:{...base,...(typeof patch==='function'?patch(base):patch)};
     try {
-      if(kind==='dialogue'&&this.editor.video().dialogue!=='manual')throw new Error('Switch to Typed in the prompt before editing manual dialogue.');
+      const video=this.editor.video();
+      if(kind==='dialogue'&&!this._canEditDialogue(video))throw new Error('Switch to Typed in the prompt before editing manual dialogue.');
       if(value===null&&kind==='definition'&&this.editor.box()?.cast?.[entry.value.target])throw new Error('Unlink this subject from Cast before deleting its definition.');
       const shot=entry?.shot??this.newRows.find(r=>r.key===key)?.shot??newShot;
       const next=writePromptField(source,{expectedSource:source,section,kind,shot,entry,value},{tags:this.tags()});
@@ -613,7 +632,9 @@ export class PromptFormPanel {
       if(removedCue&&entry&&value&&kind==='dialogue') {
         this.newRows.push({section,kind:'dialogue',shot:entry.shot,key:'dialogue:new:'+ ++ids,value});
       }
-      if(this.editor.applyPrompt(source,next,{structural:structural||index==null||value===null||removedCue})===false)throw new Error('This prompt is read-only or changed.');
+      const prevDialogue=video.dialogue;
+      if(kind==='dialogue'&&video.dialogue!=='manual')video.dialogue='manual';
+      if(this.editor.applyPrompt(source,next,{structural:structural||index==null||value===null||removedCue})===false){video.dialogue=prevDialogue;throw new Error('This prompt is read-only or changed.');}
       this.source=next;this.drafts.delete(key);this.message='';
       if(index==null||value===null||removedCue){this.newRows=this.newRows.filter(r=>r.key!==key);this.render();}
       else {const note=this.note; if(note)setText(note,'');}
@@ -688,6 +709,7 @@ export class PromptFormPanel {
     if (source !== this.source) return {ok: false, error: 'The prompt changed. Discard this draft before editing.'};
     const tags = this.tags();
     let next = source;
+    let promotedDialogue = false;
     const committedDraftKeys = new Set();
     const promotedActions = new Set();
     const insertedOrdinals = new Map();
@@ -729,7 +751,8 @@ export class PromptFormPanel {
             entry, value: {text: proposed},
           }, {tags});
         } else if (d.kind === 'dialogue') {
-          if (video.dialogue !== 'manual') throw new Error('Switch to Typed in the prompt before editing manual dialogue.');
+          if (!this._canEditDialogue(video)) throw new Error('Switch to Typed in the prompt before editing manual dialogue.');
+          if (video.dialogue !== 'manual') promotedDialogue = true;
           const secKey = visualSection(parsed, d.section);
           const shotDialogues = parsed.sections.filter((s) => s.key === secKey).flatMap((s) => s.entries)
             .filter((e) => e.kind === 'dialogue' && e.shot === d.shotNumber);
@@ -797,7 +820,10 @@ export class PromptFormPanel {
     if (next === source) return {ok: true};
     editor.flushTyping?.();
     if (pinAdvanced) this.advancedPins.set(video.id, true);
+    const prevDialogue = video.dialogue;
+    if (promotedDialogue) video.dialogue = 'manual';
     if (editor.applyPrompt(source, next, {structural: true}) === false) {
+      video.dialogue = prevDialogue;
       return {ok: false, error: 'This prompt is read-only or changed.'};
     }
     this.source = next;
@@ -1475,7 +1501,7 @@ export class PromptFormPanel {
   }
   dialogueRow(parent,shot,entry,index,key,ordinal,{collector=null,entryOrdinal=null}={}) {
     const value=this.drafts.get(key)?.value??entry.value,title=`Shot ${shot} dialogue ${value.index??ordinal}`;
-    const manual=this.editor.video().dialogue==='manual',videoId=this.editor.video().id;
+    const manual=this._canEditDialogue(this.editor.video()),videoId=this.editor.video().id;
     const row=el('fieldset','h3pf-row h3pf-dlg-row');row.disabled=!manual;row.setAttribute('aria-label',title);
     row.append(el('legend','h3ci-sr',title));
     const edit=patch=>this.edit(this.section,index,key,'dialogue',patch);
@@ -1621,21 +1647,34 @@ export class PromptFormPanel {
     const video=this.editor.video?.();
     if(!video||this.editor.readOnly?.length)return {ok:false,error:'This prompt is read-only or changed.'};
     this.editor.flushTyping?.();
+    const prevDialogue=video.dialogue;
     const ok=this._mutateSpec(draft=>{
       for(const d of descriptors) {
         const current=String(d.getValue?.()??'');
         const proposed=proposalsMap.has(d.id)?String(proposalsMap.get(d.id)??''):current;
         if(proposed===current)continue;
         d.apply?.(draft,proposed);
+        if(!draft.advanced&&this._isAdvancedOnlyPath(d.fieldPath)&&proposed.trim()) {
+          draft.advanced=true;
+          this.advancedPins.delete(video.id);
+        }
       }
     },{structural:true,rerender:true});
+    if(!ok)video.dialogue=prevDialogue;
     return ok?{ok:true}:{ok:false,error:'This prompt is read-only or changed.'};
   }
   _specField(parent,{label,value,fieldKey,fieldPath,shotNumber=null,itemIndex=null,itemLabel='',area=true,suggestions=null,actions=null,placeholder='',apply,collector=null,clearable=true,autocomplete=null}) {
     const videoId=this.editor.video().id;
     const fieldId=`${videoId}:spec:${fieldPath}`;
     const commit=(text,{structural=false}={})=>{
-      this._mutateSpec(draft=>{apply(draft,text);},{structural,rerender:structural});
+      const willAutoEnable=!this._currentSpec().advanced&&this._isAdvancedOnlyPath(fieldPath)&&Boolean(String(text??'').trim());
+      this._mutateSpec(draft=>{
+        apply(draft,text);
+        if(willAutoEnable&&!draft.advanced) {
+          draft.advanced=true;
+          this.advancedPins.delete(videoId);
+        }
+      },{structural,rerender:structural||willAutoEnable});
     };
     const inp=this.field(parent,label,value??'',text=>commit(text,{structural:false}),{
       area,
@@ -1700,18 +1739,28 @@ export class PromptFormPanel {
     return inp;
   }
   _specDialogueRow(parent,shotIdx,shotNum,dlg,dlgIdx,isDraft,draftKey,collector) {
-    const video=this.editor.video(),manual=video.dialogue==='manual',videoId=video.id;
+    const video=this.editor.video(),manual=this._canEditDialogue(video),videoId=video.id;
     const title=`Shot ${shotNum} dialogue ${dlgIdx+1}`;
     const row=el('fieldset','h3pf-row h3pf-dlg-row');row.disabled=!manual;row.setAttribute('aria-label',title);
     row.append(el('legend','h3ci-sr',title));
+    const mutateDialogue=(mutator,opts)=>{
+      const curVideo=this.editor.video?.();
+      if(!curVideo)return false;
+      const prevDialogue=curVideo.dialogue;
+      if(curVideo.dialogue!=='manual')curVideo.dialogue='manual';
+      const ok=this._mutateSpec(mutator,opts);
+      if(!ok)curVideo.dialogue=prevDialogue;
+      return ok;
+    };
     const remove=()=>{
+      if(!manual||this.editor.readOnly?.length)return;
       if(isDraft) {
         this.newRows=this.newRows.filter(r=>r.key!==draftKey);
         this.drafts.delete(draftKey);
         this.render();
         return;
       }
-      this._mutateSpec(draft=>{
+      mutateDialogue(draft=>{
         draft.shots[shotIdx]?.dialogue?.splice(dlgIdx,1);
       },{structural:true,rerender:true});
     };
@@ -1724,9 +1773,9 @@ export class PromptFormPanel {
         const cur=this.drafts.get(draftKey)?.value??dlg;
         const nextVal={...cur,...patch};
         if(nextVal.text?.trim()) {
-          this._mutateSpec(draft=>{
+          if(!mutateDialogue(draft=>{
             draft.shots[shotIdx].dialogue.push(nextVal);
-          },{structural:true,rerender:false});
+          },{structural:true,rerender:false}))return;
           this.newRows=this.newRows.filter(r=>r.key!==draftKey);
           this.drafts.delete(draftKey);
           this.render();
@@ -1737,7 +1786,7 @@ export class PromptFormPanel {
         }
         return;
       }
-      this._mutateSpec(draft=>{
+      mutateDialogue(draft=>{
         const target=draft.shots[shotIdx]?.dialogue?.[dlgIdx];
         if(!target)return;
         Object.assign(target,patch);
@@ -1770,9 +1819,9 @@ export class PromptFormPanel {
     if(!isDraft)this.controlsByPath.set(delivPath,delivInp);
     if(collector&&manual&&!isDraft) {
       collector.push({id:wordsId,fieldKey:'dialogue_words',fieldPath:wordsPath,label:title+' words',shotNumber:shotNum,itemIndex:dlgIdx+1,itemLabel:'',clearable:false,suggestions:null,dialogueMeta,
-        getValue:()=>wordsInp.value,apply:(draft,v)=>{if(draft.shots[shotIdx]?.dialogue?.[dlgIdx])draft.shots[shotIdx].dialogue[dlgIdx].text=v;}});
+        getValue:()=>wordsInp.value,apply:(draft,v)=>{const cur=this.editor.video?.();if(cur&&cur.dialogue!=='manual')cur.dialogue='manual';if(draft.shots[shotIdx]?.dialogue?.[dlgIdx])draft.shots[shotIdx].dialogue[dlgIdx].text=v;}});
       collector.push({id:delivId,fieldKey:'dialogue_delivery',fieldPath:delivPath,label:title+' delivery',shotNumber:shotNum,itemIndex:dlgIdx+1,itemLabel:'',clearable:true,suggestions:deliverySug,dialogueMeta,
-        getValue:()=>delivInp.value,apply:(draft,v)=>{if(draft.shots[shotIdx]?.dialogue?.[dlgIdx])draft.shots[shotIdx].dialogue[dlgIdx].delivery=v;}});
+        getValue:()=>delivInp.value,apply:(draft,v)=>{const cur=this.editor.video?.();if(cur&&cur.dialogue!=='manual')cur.dialogue='manual';if(draft.shots[shotIdx]?.dialogue?.[dlgIdx])draft.shots[shotIdx].dialogue[dlgIdx].delivery=v;}});
     }
     for(const [name,label] of [['voiceover','Off-screen voiceover'],['singing','Singing'],['from_previous','Continues from previous shot'],['to_next','Continues into next shot'],['cutoff','Cut off at the end']]) {
       const wrap=el('label','h3pf-actions'),input=el('input');input.type='checkbox';input.checked=!!value[name];input.setAttribute('aria-label',title+' '+label);
@@ -2586,6 +2635,7 @@ export class PromptFormPanel {
       .filter(({entry})=>entry.kind==='cue'&&SHOT_FIELDS.find(f=>f.key===entry.value.key)?.advanced&&entry.value.text.trim());
     this._lastCues=cues;
     const pin=this.advancedPins.get(video.id);
+    const isAdvancedPeek=specMode&&this._isStructured(video)&&!spec.advanced&&pin===true&&!this.editor.readOnly?.length;
     if(specMode) {
       this.advanced=this.editor.readOnly?.length&&pin!==undefined?pin:(this._isStructured(video)?Boolean(spec.advanced)||pin===true:pin===true);
     } else {
@@ -2608,7 +2658,7 @@ export class PromptFormPanel {
     const hasSceneSound=specMode?false:shotEntries.some(e=>e.kind==='cue'&&e.value.key==='scene_sound'&&e.value.text.trim());
     const shell=this._ensureShell();
     this._a11yPrefix??=`h3pf-${++nextPromptFormId}`;
-    const {legend,tabs,syncTabScroll,tabPool,advanced,legacyBanner,convertBtn,aiBtn,noticeEl,noticeText,panel}=shell;
+    const {legend,tabs,syncTabScroll,tabPool,advanced,legacyBanner,convertBtn,aiBtn,noticeEl,noticeText,advPeekEl,panel}=shell;
     let activeTabEl=null;
     const activeTabs=[];
     const tabEntries=[];
@@ -2635,7 +2685,7 @@ export class PromptFormPanel {
     syncChildren(tabs,activeTabs);
     this.controls.set('Advanced',advanced.head);
     const hiddenCount=specMode?(this._isStructured(video)&&!this.advanced?this._countHiddenAdvancedFields(spec):0):(!this.advanced?cues.length:0);
-    advanced.set(this.advanced,{state:hiddenCount?`${hiddenCount} hidden`:''});
+    advanced.set(isAdvancedPeek?false:this.advanced,{state:isAdvancedPeek?'Preview (off)':(hiddenCount?`${hiddenCount} hidden`:'')});
     const keepActiveTabVisible=()=>{
       if(!activeTabEl||!(tabs.clientWidth||0))return;
       const tabLeft=activeTabEl.offsetLeft||0;
@@ -2666,6 +2716,7 @@ export class PromptFormPanel {
     const showNotice=this._conversionNotice?.videoId===video.id;
     noticeEl.hidden=!showNotice;
     if(showNotice)setText(noticeText,this._conversionNotice.text);
+    advPeekEl.hidden=!isAdvancedPeek;
 
     this._syncWarningsBar();
     this.syncTriggerWords();
@@ -2675,6 +2726,7 @@ export class PromptFormPanel {
     const rootChildren=[legend,this._shell.triggerNotice];
     if(showLegacy)rootChildren.push(legacyBanner);
     if(showNotice)rootChildren.push(noticeEl);
+    if(isAdvancedPeek)rootChildren.push(advPeekEl);
     rootChildren.push(this._warningsEl,this.note);
     if(hasDrafts)rootChildren.push(this.discardButton);
     rootChildren.push(panel);

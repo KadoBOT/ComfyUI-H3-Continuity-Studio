@@ -196,6 +196,25 @@ test('manual dialogue is an explicit choice when recording cues exist and one-cl
   buttonNamed(h.panel.root,'Add dialogue').click();
   assert.equal(h.stored().boxes[0].prompt,prompt);
 });
+test('pre-existing legacy dialogue rows stay editable when video.dialogue is unset and zero recording cues exist',()=>{
+  const prompt='integrated_multimodal_description:\n[Shot 1] She waits. <Subject 1> (S1) says: <d>[English] Hello there.</d>';
+  const h=formHarness({prompt});
+  const row=findAll(h.panel.root,n=>n.tagName==='FIELDSET'&&n.classList?.contains('h3pf-dlg-row'))[0];
+  assert.ok(row,'Expected pre-existing legacy dialogue fieldset');
+  assert.equal(row.disabled,false,'Legacy dialogue fieldset must be enabled when zero cues exist');
+  const removeBtn=findAll(h.panel.root,n=>n.getAttribute?.('aria-label')==='Remove dialogue')[0];
+  assert.equal(removeBtn.disabled,false);
+  assert.notEqual(h.stored().boxes[0].dialogue,'manual');
+  h.input('Shot 1 dialogue 1 words','Hello again.');
+  assert.equal(h.stored().boxes[0].dialogue,'manual');
+  assert.match(h.stored().boxes[0].prompt,/Hello again\./);
+
+  const hDel=formHarness({prompt});
+  assert.notEqual(hDel.stored().boxes[0].dialogue,'manual');
+  findAll(hDel.panel.root,n=>n.getAttribute?.('aria-label')==='Remove dialogue')[0].click();
+  assert.equal(hDel.stored().boxes[0].dialogue,'manual');
+  assert.doesNotMatch(hDel.stored().boxes[0].prompt,/Hello there\./);
+});
 test('dialogue metadata can be filled one field at a time before spoken text is added',()=>{
   const h=formHarness({prompt:'integrated_multimodal_description:\n[Shot 1] She waits.'});
   buttonNamed(h.panel.root,'Add dialogue').click();

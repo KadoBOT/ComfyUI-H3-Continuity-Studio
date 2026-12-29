@@ -883,18 +883,142 @@ test('Warning pills use plain labels, route basic actions to Shots, focus exact 
     p.click();
     assert.equal(h.panel.section, expectedTab);
     assert.equal(h.panel.advanced, true, 'Local UI pin should show advanced tabs');
+    assert.equal(h.advancedSwitch().getAttribute('aria-checked'), 'false', 'Advanced switch must remain OFF during preview');
+    assert.match(h.advancedSwitch().textContent, /Preview \(off\)/, 'Advanced switch must indicate Preview (off)');
+    assert.ok(buttonNamed(h.panel.root, 'Enable Advanced'), 'Preview notice must offer Enable Advanced');
+    assert.ok(buttonNamed(h.panel.root, 'Close preview'), 'Preview notice must offer Close preview');
     assert.equal(h.stored().boxes[0].prompt_spec.advanced, false, 'Must NOT mutate prompt_spec.advanced');
     assert.equal(h.history.entries.length, beforeHistory, 'Must NOT add history entry');
     assert.equal(h.undoSteps.length, beforeUndoSteps, 'Must NOT add undo step');
     assert.equal(lastFocused?.getAttribute?.('aria-label'), expectedLabel);
   }
 
-  // 7. Turning Advanced switch OFF clears local pin without mutating prompt_spec or adding an undo step
-  h.advancedSwitch().click();
+  // 7. Clearing an advanced-only field during preview stays non-mutating for prompt_spec.advanced
+  h.input('Shot 1 Gaze', '');
+  assert.equal(h.stored().boxes[0].prompt_spec.advanced, false, 'Clearing an advanced-only field must not enable advanced');
+  assert.equal(h.advancedSwitch().getAttribute('aria-checked'), 'false');
+
+  // 8. Clicking Close preview clears local pin without mutating prompt_spec.advanced or adding an undo step
+  const histBeforeClose = h.history.entries.length;
+  const stepsBeforeClose = h.undoSteps.length;
+  buttonNamed(h.panel.root, 'Close preview').click();
   assert.equal(h.panel.advanced, false);
   assert.equal(h.stored().boxes[0].prompt_spec.advanced, false);
-  assert.equal(h.history.entries.length, beforeHistory);
-  assert.equal(h.undoSteps.length, beforeUndoSteps);
+  assert.equal(h.history.entries.length, histBeforeClose);
+  assert.equal(h.undoSteps.length, stepsBeforeClose);
+
+  // 9. Clicking Advanced switch during preview enables prompt_spec.advanced = true in one click
+  findPill('non_camera_field_camera_leak', 'Shot 1 · Atmosphere').click();
+  assert.equal(h.advancedSwitch().getAttribute('aria-checked'), 'false');
+  h.advancedSwitch().click();
+  assert.equal(h.stored().boxes[0].prompt_spec.advanced, true);
+  assert.equal(h.advancedSwitch().getAttribute('aria-checked'), 'true');
+  assert.equal(findAll(h.panel.root, (n) => n.classList?.contains('h3pf-adv-peek') && !n.hidden).length, 0);
+
+  // 10. Writing non-empty text into an advanced-only field during preview auto-enables prompt_spec.advanced
+  h.advancedSwitch().click(); // turn OFF
+  assert.equal(h.stored().boxes[0].prompt_spec.advanced, false);
+  findPill('non_camera_field_camera_leak', 'Shot 1 · Continuity').click();
+  assert.equal(h.advancedSwitch().getAttribute('aria-checked'), 'false');
+  h.input('Shot 1 Continuity', 'Keep jacket soaked across the cut');
+  assert.equal(h.stored().boxes[0].prompt_spec.advanced, true, 'Writing non-empty text into advanced-only field must auto-enable advanced');
+  assert.equal(h.advancedSwitch().getAttribute('aria-checked'), 'true');
+  assert.match(h.stored().boxes[0].prompt, /Keep jacket soaked across the cut/);
+});
+
+test('unbound_subject_ref warnings in summary, style, and shot style route to Subjects & references and focus Add subject / reference', () => {
+  const spec = createEmptyPromptSpec({ advanced: false });
+  spec.summary = '<Subject 3> crosses the wet courtyard.';
+  spec.style = 'Painterly portrait of <Subject 4> in dusk light.';
+  spec.shots[0].style = 'High-contrast silhouette of <Subject 5>';
+  const h = makeEditorHarness({
+    boxes: [{ id: 'a', frames: 120, exact: true, seed: 1, cut: true, prompt: '', prompt_spec: spec }],
+  });
+
+  let lastFocused = null;
+  const origRender = h.panel.render.bind(h.panel);
+  h.panel.render = () => {
+    origRender();
+    for (const ctrl of [...h.panel.controls.values(), ...h.panel.controlsByPath.values()]) {
+      if (ctrl && !ctrl._focusSpyInstalled) {
+        ctrl._focusSpyInstalled = true;
+        const origFocus = ctrl.focus?.bind(ctrl);
+        ctrl.focus = (...args) => { lastFocused = ctrl; return origFocus?.(...args); };
+      }
+    }
+  };
+  h.panel.render();
+
+  for (const [needle, subj] of [
+    ['Summary', '<Subject 3>'],
+    ['Clip style', '<Subject 4>'],
+    ['Shot 1 · Style', '<Subject 5>'],
+  ]) {
+    h.openTab('Shots');
+    lastFocused = null;
+    const pill = findAll(h.panel.root, (n) => n.classList?.contains('h3pf-warn-pill') && n.dataset?.code === 'unbound_subject_ref' && n.textContent.includes(needle) && n.textContent.includes(subj))[0];
+    assert.ok(pill, `Expected unbound_subject_ref pill for ${needle} / ${subj}`);
+    pill.click();
+    assert.equal(h.panel.section, 'subject_definitions', `unbound_subject_ref in ${needle} must open Subjects & references`);
+    assert.equal(lastFocused?.textContent, 'Add subject / reference', `unbound_subject_ref in ${needle} must focus Add subject / reference`);
+  }
+});
+
+test('Pre-existing structured dialogue rows stay editable when video.dialogue is unset and zero recording cues exist', () => {
+  const spec = createEmptyPromptSpec({ advanced: false });
+  spec.shots[0].action_chain.primary_action = 'She leans over the railing.';
+  spec.shots[0].dialogue = [
+    { speakers: ['S1'], identity: '<Subject 1>', language: 'English', text: 'Stay back in 35mm film grain.', delivery: 'Quietly', voiceover: false, singing: false, from_previous: false, to_next: false, cutoff: false },
+    { speakers: ['S2'], identity: '', language: 'English', text: 'Too late.', delivery: '', voiceover: false, singing: false, from_previous: false, to_next: false, cutoff: false },
+  ];
+  const h = makeEditorHarness({
+    boxes: [{ id: 'a', frames: 120, exact: true, seed: 1, cut: true, prompt: '', prompt_spec: spec }],
+  });
+  h.openTab('Shots');
+
+  // Pre-existing dialogue rows must not be trapped inside a disabled fieldset
+  const fieldsets = findAll(h.panel.root, (n) => n.tagName === 'FIELDSET' && n.classList?.contains('h3pf-dlg-row'));
+  assert.equal(fieldsets.length, 2);
+  assert.equal(fieldsets[0].disabled, false, 'Pre-existing dialogue fieldset must be enabled when zero cues exist');
+  assert.equal(fieldsets[1].disabled, false);
+  const removeBtns = findAll(h.panel.root, (n) => n.getAttribute?.('aria-label') === 'Remove dialogue');
+  assert.equal(removeBtns.length, 2);
+  assert.equal(removeBtns[0].disabled, false, 'Remove dialogue button must be enabled when zero cues exist');
+
+  // Warning jump focuses the enabled dialogue words input
+  let focusedEl = null;
+  const origRender = h.panel.render.bind(h.panel);
+  h.panel.render = () => {
+    origRender();
+    for (const ctrl of h.panel.controlsByPath.values()) {
+      if (ctrl && !ctrl._focusSpyInstalled) {
+        ctrl._focusSpyInstalled = true;
+        const origFocus = ctrl.focus?.bind(ctrl);
+        ctrl.focus = (...args) => { focusedEl = ctrl; return origFocus?.(...args); };
+      }
+    }
+  };
+  h.panel.render();
+  const fxPill = findAll(h.panel.root, (n) => n.classList?.contains('h3pf-warn-pill') && n.dataset?.code === 'unsolicited_screen_fx')[0];
+  assert.ok(fxPill);
+  fxPill.click();
+  assert.equal(focusedEl?.getAttribute?.('aria-label'), 'Shot 1 dialogue 1 words');
+
+  // Editing an existing row auto-promotes video.dialogue to 'manual'
+  assert.notEqual(h.stored().boxes[0].dialogue, 'manual');
+  h.input('Shot 1 dialogue 1 words', 'Stay back.');
+  assert.equal(h.stored().boxes[0].dialogue, 'manual', 'Editing pre-existing dialogue must auto-promote video.dialogue to manual');
+  assert.equal(h.stored().boxes[0].prompt_spec.shots[0].dialogue[0].text, 'Stay back.');
+
+  // Removing an existing row when video.dialogue is unset also auto-promotes video.dialogue to 'manual'
+  const hDel = makeEditorHarness({
+    boxes: [{ id: 'a', frames: 120, exact: true, seed: 1, cut: true, prompt: '', prompt_spec: structuredClone(spec) }],
+  });
+  hDel.openTab('Shots');
+  assert.notEqual(hDel.stored().boxes[0].dialogue, 'manual');
+  findAll(hDel.panel.root, (n) => n.getAttribute?.('aria-label') === 'Remove dialogue')[1].click();
+  assert.equal(hDel.stored().boxes[0].dialogue, 'manual', 'Removing pre-existing dialogue must auto-promote video.dialogue to manual');
+  assert.equal(hDel.stored().boxes[0].prompt_spec.shots[0].dialogue.length, 1);
 });
 
 test('Structured Shots tab omits recording-cues banner when no cues exist and switches to manual dialogue in one click', () => {
