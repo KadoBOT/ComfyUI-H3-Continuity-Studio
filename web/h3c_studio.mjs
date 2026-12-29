@@ -7,7 +7,7 @@ import {rememberDisclosures} from './h3c_switch_section.mjs?v=04e3bb4043b7';
 // closes, opens another Timeline or the Timeline's Story changes. Its Story page edits the Story node's inputs.
 import { estimateRemainingMs, formatDuration, liveBadge, progressText, watchStatus } from './h3c_render_watch.mjs?v=e592a2b8749a';
 import { isBatchActive, isBatchNotice, isBatchPaused, isBatchPausedOnError, isBatchRecoverable } from './h3c_batch_client.mjs?v=f49f78d53758';
-import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=8c7736d92f0a';
+import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_batch.mjs?v=703a11aef1da';
 import { templateRow } from './h3c_templates.mjs?v=f06546885f92';
 import { ideaImagesRow } from './h3c_idea_images.mjs?v=4b4e31ba783d';
 import { formatCastChanges } from './h3c_story_client.mjs?v=04c9216e258e';
@@ -17,7 +17,7 @@ import * as tracks from './h3c_tracks.mjs?v=2beaad31d4e1';
 import { draftBadge, instantPreviewBadge, partialBadge, partialTitle, previewBadge, previewLabel, previewTitle, takeTimelineFrame, takeVideoSeconds, timelineFrame, videoButtonLabel, videoClock, videoExport, videoSeconds } from './h3c_partial_video.mjs?v=b26d3dab5cf5';
 import { buildSequencePlaylist, hasPlayableSequence, SequencePlayer } from './h3c_sequence_player.mjs?v=78572a13566d';
 import { ComparePlayer } from './h3c_compare_player.mjs?v=4953a1a394d9';
-import {historyShortcut} from './h3c_history.mjs?v=1d2e1d039419';
+import {historyShortcut} from './h3c_history.mjs?v=eddff104de8d';
 import {ensureFocusStyle, setText} from './h3c_dom.mjs?v=59dbfd6fe908';
 import {ensureThemeStyle} from './h3c_theme.mjs?v=7372258896e8';
 import {captureFocusOrigin, focusSurface, restoreFocus} from './h3c_focus.mjs?v=f52e67a0f441';
@@ -27,7 +27,7 @@ import {createConfirmDialog, openConfirmDialog} from './h3c_confirm_dialog.mjs?v
 import {createAsyncLock, runAsyncAction} from './h3c_async.mjs?v=39940d9948c7';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {StageTransport} from './h3c_transport.mjs?v=0ed64068cda1';
-import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=f5da1f4cb9df';
+import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=d6ffc85f3b29';
 import {StageAnnotationsOverlay} from './h3c_stage_annotations.mjs?v=b6797c5e03d0';
 import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=2ef2ff03450b';
 import {CONTINUOUS_EXPORT_COPY, DATASET_EXPORT_COPY, OPTIONAL_SOCKET_COPY, formatUnwiredSocketGuidance, formatUserError} from './h3c_copy.mjs?v=fd024fecd04d';
@@ -66,7 +66,7 @@ function findActiveNestedDialog(studio) {
   return null;
 }
 
-const LIBRARY = ['references', 'cast', 'story', 'pictures', 'refmods', 'assets'];
+const LIBRARY = ['references', 'cast', 'story', 'prepare', 'pictures', 'refmods', 'assets'];
 const CENTER = ['viewer', 'story', 'cast', 'assets'];
 const FOCUS = ['cast', 'story', 'assets', 'project'];
 const CORE_HINT = 'For a moving preview, add KJNodes’ Model Preview Override before the sampler.';
@@ -90,6 +90,7 @@ const boxStart = (state, index) => {
   return tracks.startFrame(state, box.id, (item, i) => visibleFrames(state, i));
 };
 const STORY_TABS = [['brief', 'Brief'], ['outline', 'Outline'], ['continuity', 'Continuity'], ['saved', 'Checkpoints']];
+const REFERENCES_TABS = [['prepare', 'Prepare'], ['pictures', 'Pictures'], ['refmods', 'RefMods']];
 const STORY_FORMAT_PRESETS = ['Short film', 'Commercial', 'Trailer', 'Sci-Fi loop', 'Music video', 'Anime', 'Documentary', 'Product showcase'];
 const DURATION_PRESETS = [[0, 'Auto'], [15, '15s'], [30, '30s'], [60, '60s'], [120, '120s']];
 const PACING_OPTIONS = [['auto', 'Auto'], ['fast', 'Fast (2–4s)'], ['balanced', 'Balanced (4–6s)'], ['slow', 'Slow / Cinematic (6–10s)']];
@@ -572,6 +573,12 @@ const CSS = `
 .h3cx-conn-pill.is-stalled { background:#3b2d15; border:1px solid #b58632; color:#f5cf82; }
 .h3cx-title { margin:0; font-size:14px; font-weight:600; overflow-wrap:anywhere; }
 .h3cx-library { min-width:0; min-height:0; overflow:auto; padding:12px; border-right:1px solid #2c313c; background:#1a1c22; }
+.h3cx-slots-actions { display:flex; align-items:center; gap:6px; margin:0 0 10px; }
+.h3cx-slots-manage-refs { width:100%; justify-content:center; font-size:12px !important; }
+.h3cx-references-bar { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px; margin-bottom:12px; }
+.h3cx-references-slots-btn { flex:0 0 auto; font-size:12px !important; }
+.h3cx-references-pane { display:flex; flex-direction:column; gap:10px; min-width:0; }
+.h3cx-references-pane[hidden] { display:none !important; }
 .h3cx-library-nav { display:flex; flex-wrap:wrap; gap:6px; margin:10px 0; }
 .h3cx-library-nav button[aria-selected="true"] { background:#293e60; border-color:#729cdd; }
 .h3cx-library .h3ct-row, .h3cx-library .h3cr-actions { flex-wrap:wrap; }
@@ -1348,7 +1355,7 @@ export class Studio {
     this.shortcutsButton = button('Keyboard shortcuts', shortcutsLabel, () => this.toggleShortcutsDialog(), 'h3cx-shortcuts-button');
     this.shortcutsButton.setAttribute('aria-haspopup', 'dialog');
     this.referencesVisible = innerWidth >= 900;
-    this.libraryToggle = button('References', 'Show or hide References sidebar', () => this.setReferencesVisible(!this.referencesVisible), 'h3cx-library-toggle');
+    this.libraryToggle = button('Slots', 'Show or hide Slots sidebar', () => this.setReferencesVisible(!this.referencesVisible), 'h3cx-library-toggle');
     this.libraryToggle.setAttribute('aria-controls', 'h3cx-references');
     this.timelineToggle = button('Timeline', 'Show or hide Timeline dock', () => this.setTimelineMinimized(!this.isTimelineMinimized()), 'h3cx-timeline-toggle');
     this.timelineToggle.setAttribute('aria-controls', 'h3cx-track');
@@ -1363,7 +1370,7 @@ export class Studio {
     this.paneToggles = el('div', 'h3cx-pane-toggles');
     this.paneToggles.setAttribute('role', 'group');
     this.paneToggles.setAttribute('aria-label', 'Panels');
-    for(const [control,name,label] of [[close,'close','Close the Studio'],[this.undoButton,'undo','Undo'],[this.redoButton,'redo','Redo'],[this.historyButton,'history','History'],[this.newProjectButton,'new','New project'],[this.projectButton,'settings','Project settings'],[this.downloadVideo,'download','Download video'],[this.shortcutsButton,'help',shortcutsLabel],[this.libraryToggle,'panelLeft','Toggle references sidebar'],[this.timelineToggle,'panelBottom','Toggle timeline dock'],[this.inspectorToggle,'panelRight','Toggle inspector sidebar']])decorateIcon(control,name,label);
+    for(const [control,name,label] of [[close,'close','Close the Studio'],[this.undoButton,'undo','Undo'],[this.redoButton,'redo','Redo'],[this.historyButton,'history','History'],[this.newProjectButton,'new','New project'],[this.projectButton,'settings','Project settings'],[this.downloadVideo,'download','Download video'],[this.shortcutsButton,'help',shortcutsLabel],[this.libraryToggle,'panelLeft','Toggle Slots sidebar'],[this.timelineToggle,'panelBottom','Toggle timeline dock'],[this.inspectorToggle,'panelRight','Toggle inspector sidebar']])decorateIcon(control,name,label);
     this.projectActions.append(this.undoButton, this.redoButton, this.historyButton,
       this.newProjectButton, this.projectButton, this.downloadVideo, this.shortcutsButton);
     this.paneToggles.append(this.libraryToggle, this.timelineToggle, this.inspectorToggle);
@@ -1882,7 +1889,7 @@ export class Studio {
 
     this.library = el('aside', 'h3cx-library');
     this.library.id = 'h3cx-references';
-    this.library.setAttribute('aria-label', 'References');
+    this.library.setAttribute('aria-label', 'Slots');
     const nav = this.workspaceNav;
     this.pageButtons = {};
     this.pages = {};
@@ -1915,13 +1922,52 @@ export class Studio {
     this.referencesSocketBanner = this._createSocketSetupBanner('still_image', 'referencesBanner');
     this.castSocketBanner = this._createSocketSetupBanner('still_image', 'referencesBanner');
     this.storySocketBanner = this._createSocketSetupBanner('text_generator', 'storyBanner');
-    this.pages.assets.append(this.referencesSocketBanner, el('h2','h3cx-title','Pictures'),this.pages.pictures,el('h2','h3cx-title','RefMods'),this.pages.refmods);
+    this.referencesBar = el('div', 'h3cx-references-bar');
+    this.referencesTabs = el('div', 'h3cx-subtabs');
+    this.referencesTabs.setAttribute('role', 'tablist');
+    this.referencesTabs.setAttribute('aria-label', 'References sections');
+    this.referencesTabButtons = {};
+    this.referencesPanes = {};
+    this.referencesTab = 'prepare';
+    for (const [name, label] of REFERENCES_TABS) {
+      const tab = this.referencesTabButtons[name] = button(label, `Show ${label}`, () => this.setReferencesTab(name), 'h3cx-subtab');
+      tab.setAttribute('role', 'tab');
+      tab.id = `h3cx-references-tab-${name}`;
+      tab.setAttribute('aria-controls', `h3cx-references-pane-${name}`);
+      tab.addEventListener('keydown', (event) => {
+        const names = REFERENCES_TABS.map(([key]) => key).filter((key) => !this.referencesTabButtons[key].hidden);
+        if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+        event.preventDefault();
+        const index = names.indexOf(name);
+        const next = event.key === 'Home' ? 0 : event.key === 'End' ? names.length - 1
+          : (index + (event.key === 'ArrowRight' ? 1 : -1) + names.length) % names.length;
+        this.setReferencesTab(names[next]);
+        this.referencesTabButtons[names[next]].focus();
+      });
+      const pane = this.referencesPanes[name] = el('div', 'h3cx-references-pane');
+      pane.id = `h3cx-references-pane-${name}`;
+      pane.setAttribute('role', 'tabpanel');
+      pane.setAttribute('aria-labelledby', tab.id);
+      this.referencesTabs.append(tab);
+    }
+    this.referencesSlotsBtn = button('Graph Slots', 'Show or hide Slots sidebar', () => this.setReferencesVisible(!this.referencesVisible), 'h3cx-references-slots-btn');
+    this.referencesSlotsBtn.setAttribute('aria-controls', 'h3cx-references');
+    this.referencesBar.append(this.referencesTabs, this.referencesSlotsBtn);
+    this.referencesPrepareEmpty = el('p', 'h3cx-note', 'Reference image preparation is unavailable on this host.');
+    this.referencesPanes.prepare.append(this.referencesPrepareEmpty);
+    this.referencesPanes.pictures.append(this.pages.pictures);
+    this.referencesPanes.refmods.append(this.pages.refmods);
+    this.pages.assets.append(this.referencesBar, this.referencesSocketBanner, ...Object.values(this.referencesPanes));
+    this.setReferencesTab('prepare');
     this.pages.cast.append(this.castSocketBanner);
     this.libraryHead = el('div', 'h3cx-sidebar-head h3cx-library-head');
-    this.libraryCloseBtn = button('', 'Close references sidebar', () => this.setReferencesVisible(false), 'h3cx-sidebar-close h3cx-library-close');
-    decorateIcon(this.libraryCloseBtn, 'close', 'Close references');
-    this.libraryHead.append(el('h2', 'h3cx-title', 'References'), this.libraryCloseBtn);
-    this.library.append(this.libraryHead, this.pages.timeline);
+    this.libraryCloseBtn = button('', 'Close Slots sidebar', () => this.setReferencesVisible(false), 'h3cx-sidebar-close h3cx-library-close');
+    decorateIcon(this.libraryCloseBtn, 'close', 'Close Slots');
+    this.libraryHead.append(el('h2', 'h3cx-title', 'Slots'), this.libraryCloseBtn);
+    const libraryActions = el('div', 'h3cx-slots-actions');
+    this.libraryManageRefsBtn = button('Manage References', 'Open the References workspace', () => this.openFocus('assets'), 'h3cx-slots-manage-refs');
+    libraryActions.append(this.libraryManageRefsBtn);
+    this.library.append(this.libraryHead, libraryActions, this.pages.timeline);
     this.storyPage = el('div', 'h3cx-story-page');
     this.storyTabs = el('div', 'h3cx-subtabs');
     this.storyTabs.setAttribute('role', 'tablist');
@@ -2065,7 +2111,7 @@ export class Studio {
     this.mobileNav = el('nav', 'h3cx-mobile-nav');
     this.mobileNav.setAttribute('aria-label', 'Mobile Studio views');
     this.mobileButtons = {};
-    for (const [page, label] of [['viewer','Viewer'],['clip','Clip'],['references','References'],['timeline','Timeline'],['more','More']]) {
+    for (const [page, label] of [['viewer','Viewer'],['clip','Clip'],['references','Slots'],['timeline','Timeline'],['more','More']]) {
       const control = this.mobileButtons[page] = button(label, `Open ${label}`, () => {
         if (page === 'viewer') this.backToViewer();
         else if (page === 'clip') this.setPage('box');
@@ -2117,7 +2163,7 @@ export class Studio {
     toolbar.append(el('h2', 'h3cx-title', 'Timeline'), toolbarActions, this.searchSlot, this.mobileEditClipBtn, zoom, this.minimizeTrackBtn, this.expandTrackBtn);
     this.track.append(toolbar, this.transport.root);
     this._splitters = [];
-    main.append(this.splitter('lib', 'v', 'References width'), this.splitter('insp', 'v', 'Inspector width'));
+    main.append(this.splitter('lib', 'v', 'Slots width'), this.splitter('insp', 'v', 'Inspector width'));
     this.splitTrack = this.splitter('track', 'h', 'Timeline height');
     this.buildLivePip();
     this.toasts = el('div', 'h3cx-toasts');
@@ -4072,6 +4118,10 @@ export class Studio {
     this.root.classList.toggle('h3cx-library-open', this.referencesVisible);
     this.libraryToggle.setAttribute('aria-expanded', String(this.referencesVisible));
     this.libraryToggle.setAttribute('aria-pressed', String(this.referencesVisible));
+    if (this.referencesSlotsBtn) {
+      this.referencesSlotsBtn.setAttribute('aria-expanded', String(this.referencesVisible));
+      this.referencesSlotsBtn.setAttribute('aria-pressed', String(this.referencesVisible));
+    }
     if (visible && (innerWidth < 900 || this.mobileMedia.matches) && this.inspectorVisible) this.setInspectorVisible(false);
     if (this.mobileMedia.matches && visible) this.setMobilePage('references');
     else if (this.mobilePage === 'references' && !visible) this.setMobilePage('viewer');
@@ -4177,8 +4227,8 @@ export class Studio {
   }
 
   openFocus(page, {link = true, refreshCast = true, moveFocus = true} = {}) {
-    const referenceSection=page==='pictures'||page==='refmods'?page:null;
-    if(referenceSection)page='assets';
+    const referenceSection = page === 'prepare' || page === 'pictures' || page === 'refmods' ? page : null;
+    if (referenceSection) page = 'assets';
     if (!FOCUS.includes(page)) return;
     this.closeStageOverlays({restoreFocus: false});
     const active = typeof document !== 'undefined' ? document.activeElement : null;
@@ -4194,11 +4244,14 @@ export class Studio {
     this.page = page;
     this.focusTitle.textContent = page === 'assets' ? 'References' : page === 'project' ? 'Project settings'
       : page[0].toUpperCase() + page.slice(1);
-    if(page==='assets'&&this.host){this.host.editor.pictures.root.open=true;this.host.editor.refmodsEl.open=true;}
-    if(referenceSection)this.pages[referenceSection].scrollIntoView?.({block:'nearest'});
-    if(page==='cast'){const preparation=this.host?.editor.cast?.preparation;if(preparation){if(!preparation.root.open)preparation.root.open=true;else preparation.refresh();}if(refreshCast)this.host?.editor.cast?.refresh({link});}
+    if (page === 'assets') {
+      if (this.host?.editor?.pictures?.root) this.host.editor.pictures.root.open = true;
+      if (this.host?.editor?.refmodsEl) this.host.editor.refmodsEl.open = true;
+      this.setReferencesTab(referenceSection ?? this.referencesTab ?? 'prepare');
+    }
+    if (page === 'cast' && refreshCast) this.host?.editor.cast?.refresh({link});
     if (this.mobileMedia.matches) this.setMobilePage('focus');
-    // Below 900 px the Inspector and References float over the centre, where this page opens.
+    // Below 900 px the Inspector and Slots float over the centre, where this page opens.
     else if (this.narrowMedia.matches) { this.setInspectorVisible(false); this.setReferencesVisible(false); }
     this.renderNavigation();
     if (moveFocus) focusSurface(this.focus, {preferred: this.focusTitle});
@@ -4261,7 +4314,7 @@ export class Studio {
   }
 
   setPage(page, {link = true} = {}) {
-    if (FOCUS.includes(page)||page==='pictures'||page==='refmods') return this.openFocus(page, {link});
+    if (FOCUS.includes(page) || page === 'prepare' || page === 'pictures' || page === 'refmods') return this.openFocus(page, {link});
     if (page === 'timeline') { this.backToViewer(); this.setLibrary('references'); return; }
     this.backToViewer();
     this.inspect({kind: 'clip', box: this.host?.editor.box()?.id ?? null, reveal: true});
@@ -6553,6 +6606,8 @@ export class Studio {
     this.place(regions.panel, this.pages.box);
     this.place(regions.cast, this.pages.cast);
     this.place(regions.references, this.pages.timeline);
+    if (regions.referencePreparation) this.place(regions.referencePreparation, this.referencesPanes.prepare);
+    if (this.referencesPrepareEmpty) this.referencesPrepareEmpty.hidden = Boolean(regions.referencePreparation);
     this.place(regions.pictures, this.pages.pictures);
     this.place(regions.refmods, this.pages.refmods);
     this.place(regions.sharedPrompt, this.projectPrompt);
@@ -7690,6 +7745,29 @@ export class Studio {
     this._storyBusy = false;
     this.story = undefined;
     this.syncStoryTabs();
+  }
+
+  setReferencesTab(name) {
+    if (!this.referencesTabButtons?.[name] || this.referencesTabButtons[name].hidden) name = 'prepare';
+    this.referencesTab = name;
+    for (const [key, tab] of Object.entries(this.referencesTabButtons)) {
+      const selected = key === name;
+      tab.setAttribute('aria-selected', String(selected));
+      tab.tabIndex = selected ? 0 : -1;
+      this.referencesPanes[key].hidden = !selected;
+    }
+    if (name === 'prepare' && this.focusPage === 'assets') {
+      const preparation = this.host?.editor?.cast?.preparation;
+      if (preparation) {
+        if (!preparation.root.open) preparation.root.open = true;
+        else preparation.refresh?.();
+      }
+    } else if (name === 'pictures' && this.host?.editor?.pictures?.root) {
+      this.host.editor.pictures.root.open = true;
+    } else if (name === 'refmods' && this.host?.editor?.refmodsEl) {
+      this.host.editor.refmodsEl.open = true;
+    }
+    this.syncSocketSetupBanners();
   }
 
   setStoryTab(name) {
@@ -9344,12 +9422,12 @@ export class Studio {
         prepRoot.addEventListener?.('toggle', this._onCastPrepToggle);
       }
     }
-    const refPrepOpen = Boolean(prepRoot?.open);
+    const prepActiveAndOpen = this.referencesTab === 'prepare' && Boolean(prepRoot?.open);
     if (this.castSocketBanner) {
-      this.castSocketBanner.hidden = !(canReveal && hasStillCheck && !stillWired && !refPrepOpen);
+      this.castSocketBanner.hidden = !(canReveal && hasStillCheck && !stillWired);
     }
     if (this.referencesSocketBanner) {
-      this.referencesSocketBanner.hidden = !(canReveal && hasStillCheck && !stillWired);
+      this.referencesSocketBanner.hidden = !(canReveal && hasStillCheck && !stillWired && !prepActiveAndOpen);
     }
     this._storyAiControls?.syncBackendReveal?.();
   }

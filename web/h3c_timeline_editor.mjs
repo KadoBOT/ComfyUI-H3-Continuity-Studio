@@ -12,18 +12,18 @@ import {PromptFormPanel, hasAdvancedCues} from './h3c_prompt_form.mjs?v=9a5242a1
 import {compilePromptSpec, normalizePromptSpec, rawToPromptSpec} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
 import * as model from './h3c_timeline_model.mjs?v=0194171aef99';
 import * as videoLayers from './h3c_layers.mjs?v=0194171aef99';
-import { AudioLanes } from './h3c_audio_lanes.mjs?v=e5d1a414c34f';
+import { AudioLanes } from './h3c_audio_lanes.mjs?v=c1e14a392d19';
 import { shotFrames, frameTargets, syncTargets, acceptedGuideFrames, endpointGuide, endpointReference, adoptEndpointGuides, resolveLoopTargetInfo } from './h3c_shot_preview.mjs?v=0194171aef99';
 import {FrameImages, targetLabel, imageDrop} from './h3c_frame_images.mjs?v=ac47ec60a9f8';
-import {StillBatchControl} from './h3c_still_batch.mjs?v=8c7736d92f0a';
+import {StillBatchControl} from './h3c_still_batch.mjs?v=703a11aef1da';
 import { splitBox, splitTiming } from './h3c_shot_split.mjs?v=283e31f7f56b';
 import { fillReferenceSwitches } from './h3c_reference_switches.mjs?v=f8306515bc8a';
 import { ReferenceReplacements } from './h3c_reference_replacements.mjs?v=317bfc94712a';
 import { fillPicturePicker, mentionedReferences, referenceChip } from './h3c_reference_pictures.mjs?v=f0a33354b276';
-import { CastPage } from './h3c_cast.mjs?v=132e398b1467';
+import { CastPage } from './h3c_cast.mjs?v=d3327cb30161';
 import { PicturesPanel, highestSlot } from './h3c_pictures.mjs?v=7c3cfd121447';
 import { CheckPanel, hasCheckIssue } from './h3c_check.mjs?v=0ce2b765017c';
-import { BridgePanel, CutTransitionPanel, bridgeLine } from './h3c_bridges.mjs?v=9b7c5f36a950';
+import { BridgePanel, CutTransitionPanel, bridgeLine } from './h3c_bridges.mjs?v=87160eeb6f0f';
 import { DialoguePanel } from './h3c_dialogue.mjs?v=fd41252a77f9';
 import { ChainSettings } from './h3c_chain_settings.mjs?v=e72e3cb1aedd';
 import { exportedVideo, joinRegion, videoClock, videoSeconds } from './h3c_partial_video.mjs?v=b26d3dab5cf5';
@@ -35,7 +35,7 @@ import { attachAccessibleSlider, formatFrameTime, formatTimecode, preserveHandle
 import { formatCastChanges } from './h3c_story_client.mjs?v=04c9216e258e';
 import { VIDEO_ACCEPT, isVideoFile, sortImportFiles, hasVideoDragFiles, importVideoBatch } from './h3c_video_import.mjs?v=2ef2ff03450b';
 import { openBatchRenderDialog } from './h3c_batch_render.mjs?v=ac5559011353';
-import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=2eb671466e49';
+import { ExpandedTimeline } from './h3c_expanded_timeline.mjs?v=531a4b8f56b8';
 import { TimelineIndex } from './h3c_timeline_index.mjs?v=839f039df25a';
 import { bindPointerDrag, isSnapBypass, resolveSnap, resolveSnapFrame } from './h3c_timeline_interactions.mjs?v=55989c89deeb';
 import { normalizeVisualBoxes } from './h3c_stage_annotations.mjs?v=b6797c5e03d0';
@@ -75,7 +75,7 @@ function clipRenderStamp(entry) {
   if (!active || (!active.filename && !active.download_url)) return '';
   return `${stackFile ? 'stack' : 'base'}:${active.download_url ?? active.filename ?? ''}:${active.subfolder ?? ''}:${active.v ?? ''}:${entry?.created ?? ''}:${entry?.take ?? ''}`;
 }
-import { markCommittedNumberInput } from './h3c_history.mjs?v=1d2e1d039419';
+import { markCommittedNumberInput } from './h3c_history.mjs?v=eddff104de8d';
 import { formatTriggerWordsNotice } from './h3c_timeline_sockets.mjs?v=8f12e076c7cb';
 import {
   FLATTEN_COPY,
@@ -1940,7 +1940,7 @@ export class TimelineEditor {
     this.castEl = this.cast.root;
     this.expandedTimeline = new ExpandedTimeline(this);
     this.markerPopover = null;
-    this.root.append(head, this.importVideoInput, this.readOnlyEl, this.seamBannerEl, this.feedbackEl, this.referencesEl, this.pictures.root, this.refmodsEl, this.chain.root, this.castEl, this.frameImages.preparation.root, this.stillBatch.root, this.timelineIndex.compactDrawerHost, lane, this.trackEditor.footer, this.hintEl,
+    this.root.append(head, this.importVideoInput, this.readOnlyEl, this.seamBannerEl, this.feedbackEl, this.referencesEl, ...(this.cast?.preparation?.root ? [this.cast.preparation.root] : []), this.pictures.root, this.refmodsEl, this.chain.root, this.castEl, this.frameImages.preparation.root, this.stillBatch.root, this.timelineIndex.compactDrawerHost, lane, this.trackEditor.footer, this.hintEl,
       this.panelEl);
     this.renderRefmods();
   }
@@ -2322,7 +2322,7 @@ export class TimelineEditor {
   regions() {
     return {summary: this.summaryEl, searchBar: this.timelineIndex?.compactBar ?? null, indexDrawer: this.timelineIndex?.compactDrawerHost ?? null, add: this.addButton, next: this.renderNextButton, all: this.renderButton, stillsToggle: this.stillsToggleButton,
       open: this.fullLink, download: this.fullDownloadLink, feedback: this.feedbackEl, references: this.referencesEl,
-      pictures: this.pictures.root, refmods: this.refmodsEl, lane: this.laneEl, expandedLane: this.expandedTimeline.root, laneFooter:this.trackEditor.footer, hint: this.hintEl, readOnly: this.readOnlyEl, seamBanner: this.seamBannerEl, panel: this.panelEl,
+      pictures: this.pictures.root, refmods: this.refmodsEl, referencePreparation: this.cast?.preparation?.root ?? null, lane: this.laneEl, expandedLane: this.expandedTimeline.root, laneFooter:this.trackEditor.footer, hint: this.hintEl, readOnly: this.readOnlyEl, seamBanner: this.seamBannerEl, panel: this.panelEl,
       cast: this.castEl, sharedPrompt: this.sharedRoot, clipTakes: this.takes.root, videoPicker: this.videoPickerEl,
       bridgeTakes: this.takes.bridgeRoot, continuity: this.checks.root, bridgeSettings: this.bridges.root,
       overlapSettings:this.trackEditor.overlap.root, audioSettings: this.audioLanes.settings, dialogueSettings: this.dialogue.root, timedTextSettings: this.audioLanes.textSettings,

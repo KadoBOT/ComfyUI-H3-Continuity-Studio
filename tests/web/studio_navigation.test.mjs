@@ -889,3 +889,149 @@ test('Escape clears multi-selection before exiting Expanded Timeline or closing 
   editor.destroy();
 });
 
+test('Studio renames left sidebar to Slots, unifies Prepare/Pictures/RefMods in References tab, and links Cast and Slots cleanly', async () => {
+  setupStudioDom();
+  const studio = new Studio();
+  document.body.append(studio.root);
+
+  // 1. Desktop header has only ONE control labeled References (#h3cx-tab-assets) and labels the left sidebar toggle Slots
+  const headerButtons = findAll(studio.bar, (n) => n.tagName === 'BUTTON');
+  const refsHeaderButtons = headerButtons.filter((btn) => /\bReferences\b/i.test(btn.textContent ?? '') || /\bReferences\b/i.test(btn.getAttribute('aria-label') ?? ''));
+  assert.deepEqual(refsHeaderButtons.map((b) => b.id), ['h3cx-tab-assets'], 'Desktop header must contain exactly one References control');
+  assert.match(studio.libraryToggle.getAttribute('aria-label') ?? '', /Slots/i);
+  assert.doesNotMatch(studio.libraryToggle.getAttribute('aria-label') ?? '', /References/i);
+
+  // 2. Left sidebar is labeled Slots with Manage References bridge
+  assert.equal(studio.library.id, 'h3cx-references', 'Preserve #h3cx-references DOM ID');
+  assert.equal(studio.library.getAttribute('aria-label'), 'Slots');
+  const sidebarTitle = findAll(studio.libraryHead, (n) => n.tagName === 'H2')[0];
+  assert.equal(sidebarTitle?.textContent, 'Slots');
+  assert.match(studio.libraryCloseBtn.getAttribute('aria-label') ?? '', /Close Slots/i);
+  assert.equal(studio.libraryManageRefsBtn?.textContent, 'Manage References');
+
+  // 3. Mobile navigation labels left sidebar Slots and More menu entry References (zero duplicates)
+  const mobileNavLabels = findAll(studio.mobileNav, (n) => n.tagName === 'BUTTON').map((b) => b.textContent);
+  assert.deepEqual(mobileNavLabels, ['Viewer', 'Clip', 'Slots', 'Timeline', 'More']);
+  const mobileMoreWorkspaceLabels = findAll(studio.mobileMore, (n) => n.tagName === 'BUTTON').map((b) => b.textContent);
+  assert.deepEqual(mobileMoreWorkspaceLabels, ['Story', 'Cast', 'References']);
+
+  // 4. References sub-tab bar has Prepare, Pictures, RefMods with ARIA tablist/tabpanel semantics and keyboard nav
+  assert.equal(studio.referencesTabs.getAttribute('role'), 'tablist');
+  const tabKeys = ['prepare', 'pictures', 'refmods'];
+  const expectedLabels = ['Prepare', 'Pictures', 'RefMods'];
+  assert.deepEqual(
+    tabKeys.map((k) => studio.referencesTabButtons[k].textContent),
+    expectedLabels,
+  );
+  for (const key of tabKeys) {
+    const tab = studio.referencesTabButtons[key];
+    const pane = studio.referencesPanes[key];
+    assert.equal(tab.getAttribute('role'), 'tab');
+    assert.equal(tab.getAttribute('aria-controls'), pane.id);
+    assert.equal(pane.getAttribute('role'), 'tabpanel');
+    assert.equal(pane.getAttribute('aria-labelledby'), tab.id);
+  }
+  assert.equal(studio.referencesTab, 'prepare');
+  assert.equal(studio.referencesTabButtons.prepare.getAttribute('aria-selected'), 'true');
+  assert.equal(studio.referencesPanes.prepare.hidden, false);
+  assert.equal(studio.referencesPanes.pictures.hidden, true);
+  assert.equal(studio.referencesPanes.refmods.hidden, true);
+
+  // Keyboard navigation: ArrowRight -> Pictures, End -> RefMods, ArrowLeft -> Pictures, Home -> Prepare
+  const keyEvent = (key) => ({key, preventDefault() {}, stopPropagation() {}});
+  studio.referencesTabButtons.prepare.dispatchEvent({type: 'keydown', ...keyEvent('ArrowRight')});
+  assert.equal(studio.referencesTab, 'pictures');
+  assert.equal(document.activeElement, studio.referencesTabButtons.pictures);
+  studio.referencesTabButtons.pictures.dispatchEvent({type: 'keydown', ...keyEvent('End')});
+  assert.equal(studio.referencesTab, 'refmods');
+  assert.equal(document.activeElement, studio.referencesTabButtons.refmods);
+  studio.referencesTabButtons.refmods.dispatchEvent({type: 'keydown', ...keyEvent('ArrowLeft')});
+  assert.equal(studio.referencesTab, 'pictures');
+  assert.equal(document.activeElement, studio.referencesTabButtons.pictures);
+  studio.referencesTabButtons.pictures.dispatchEvent({type: 'keydown', ...keyEvent('Home')});
+  assert.equal(studio.referencesTab, 'prepare');
+  assert.equal(document.activeElement, studio.referencesTabButtons.prepare);
+
+  // 5. Deep links openFocus('pictures'), openFocus('refmods'), and openFocus('prepare') select matching sub-tabs and refresh preparation
+  let prepRefreshed = 0;
+  const prepRoot = document.createElement('details');
+  prepRoot.open = false;
+  const picturesRoot = document.createElement('details');
+  const refmodsEl = document.createElement('details');
+  studio.host = {
+    editor: {
+      state: {boxes: []},
+      selected: 0,
+      box: () => null,
+      renderHint() {},
+      pictures: {root: picturesRoot},
+      refmodsEl,
+      cast: {
+        preparation: {
+          root: prepRoot,
+          refresh() { prepRefreshed += 1; },
+        },
+        refresh() {},
+      },
+    },
+  };
+
+  studio.openFocus('pictures');
+  assert.equal(studio.focusPage, 'assets');
+  assert.equal(studio.focusTitle.textContent, 'References');
+  assert.equal(studio.referencesTab, 'pictures');
+  assert.equal(studio.referencesPanes.pictures.hidden, false);
+  assert.equal(picturesRoot.open, true);
+
+  studio.openFocus('refmods');
+  assert.equal(studio.focusPage, 'assets');
+  assert.equal(studio.referencesTab, 'refmods');
+  assert.equal(studio.referencesPanes.refmods.hidden, false);
+  assert.equal(refmodsEl.open, true);
+
+  studio.openFocus('prepare');
+  assert.equal(studio.focusPage, 'assets');
+  assert.equal(studio.referencesTab, 'prepare');
+  assert.equal(prepRoot.open, true, 'Opening Prepare sets ReferencePreparationPanel.root.open = true');
+  studio.openFocus('prepare');
+  assert.equal(prepRefreshed, 1, 'Re-selecting Prepare when already open refreshes ReferencePreparationPanel');
+
+  // Manage References button in Slots sidebar opens References tab
+  studio.backToViewer();
+  assert.equal(studio.focusPage, null);
+  studio.libraryManageRefsBtn.click();
+  assert.equal(studio.focusPage, 'assets');
+
+  // Graph Slots button in References bar toggles Slots sidebar
+  const beforeSlots = studio.referencesVisible;
+  studio.referencesSlotsBtn.click();
+  assert.equal(studio.referencesVisible, !beforeSlots);
+
+  // 6. CastPage no longer prepends ReferencePreparationPanel and provides Prepare references button
+  const {CastPage} = await import('../../web/h3c_cast.mjs');
+  const castEditor = {
+    state: {boxes: [], bible: null},
+    readOnly: [],
+    host: {
+      referenceCatalog: async () => [],
+      referenceContext: () => 'fixture',
+      viewUrl: () => '/view',
+    },
+    commit() {},
+  };
+  const castPage = new CastPage(castEditor);
+  assert.ok(castPage.preparation, 'CastPage retains preparation instance for host compatibility');
+  assert.equal(castPage.root.contains(castPage.preparation.root), false, 'CastPage must not prepend ReferencePreparationPanel into Cast root');
+  assert.equal(castPage.prepareReferencesBtn?.textContent, 'Prepare references');
+
+  // Clicking Prepare references inside Studio dispatches h3c-show-page -> opens References on Prepare sub-tab
+  studio.pages.cast.append(castPage.root);
+  studio.openFocus('cast');
+  assert.equal(studio.focusPage, 'cast');
+  studio.setReferencesTab('refmods');
+  castPage.prepareReferencesBtn.click();
+  assert.equal(studio.focusPage, 'assets');
+  assert.equal(studio.referencesTab, 'prepare');
+  castPage.destroy();
+});
+
