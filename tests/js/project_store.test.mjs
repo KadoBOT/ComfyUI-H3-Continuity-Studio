@@ -1383,4 +1383,141 @@ test('test_request_sanitizes_non_json_500_and_cancels_retry_on_project_switch', 
   switchClient.dispose();
 });
 
+test('test_scheduleSave_and_saveNow_during_503_backoff_do_not_deadlock_or_lose_edits', async () => {
+  // 1. scheduleSave during 503 backoff must not cancel the retry timer or deadlock subsequent saves.
+  {
+    const bodies = [];
+    let attempt = 0;
+    const fetchImpl = async (_url, init) => {
+      attempt += 1;
+      const body = JSON.parse(init.body);
+      bodies.push(body);
+      if (attempt === 1) {
+        return {
+          ok: false,
+          status: 503,
+          text: async () => JSON.stringify({
+            ok: false,
+            error: 'Studio storage is temporarily busy. Please try again in a moment.',
+            error_code: 'storage_busy',
+            retryable: true,
+          }),
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({id: 'proj-sched', revision: attempt, updated: attempt * 100}),
+      };
+    };
+    const client = new ProjectStoreClient({
+      fetchImpl,
+      debounceMs: 15,
+      saveRetryDelaysMs: [40, 80],
+    });
+    client.bind('proj-sched', 1);
+
+    const firstPromise = client.saveNow({title: 'V1', sequence: 's1', timeline: {boxes: [{id: 'b1'}]}});
+    await new Promise((r) => setTimeout(r, 10));
+    // Trigger scheduleSave while first save is sleeping in 503 backoff.
+    const secondPromise = client.scheduleSave({title: 'V2', sequence: 's1', timeline: {boxes: [{id: 'b2'}]}});
+
+    const [firstRes, secondRes] = await Promise.all([firstPromise, secondPromise]);
+    assert.equal(firstRes.cancelled, undefined, 'first save should retry and succeed');
+    assert.equal(secondRes.cancelled, undefined, 'scheduled edit during backoff must not be lost');
+    assert.equal(bodies.at(-1).title, 'V2', 'latest scheduled edit must be persisted');
+    assert.equal(client.revision, 3);
+    client.dispose();
+  }
+
+  // 2. saveNow during 503 backoff must queue and drain after the in-flight save settles.
+  {
+    const bodies = [];
+    let attempt = 0;
+    const fetchImpl = async (_url, init) => {
+      attempt += 1;
+      const body = JSON.parse(init.body);
+      bodies.push(body);
+      if (attempt === 1) {
+        return {
+          ok: false,
+          status: 503,
+          text: async () => JSON.stringify({
+            ok: false,
+            error: 'Studio storage is temporarily busy. Please try again in a moment.',
+            error_code: 'storage_busy',
+            retryable: true,
+          }),
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({id: 'proj-now', revision: attempt, updated: attempt * 100}),
+      };
+    };
+    const client = new ProjectStoreClient({
+      fetchImpl,
+      saveRetryDelaysMs: [30, 60],
+    });
+    client.bind('proj-now', 1);
+
+    const p1 = client.saveNow({title: 'First', sequence: 's1', timeline: {boxes: []}});
+    await new Promise((r) => setTimeout(r, 10));
+    const p2 = client.saveNow({title: 'Second', sequence: 's1', timeline: {boxes: [{id: 'x'}]}});
+
+    const [r1, r2] = await Promise.all([p1, p2]);
+    assert.equal(r1.cancelled, undefined);
+    assert.equal(r2.cancelled, undefined);
+    assert.equal(bodies.at(-1).title, 'Second', 'queued saveNow payload must be drained and saved');
+    client.dispose();
+  }
+});
+
+test('test_cancelPendingSaves_during_503_backoff_clears_inflight_and_allows_future_saves', async () => {
+  let attempts = 0;
+  const fetchImpl = async (_url, init) => {
+    attempts += 1;
+    const body = JSON.parse(init.body);
+    if (attempts === 1) {
+      return {
+        ok: false,
+        status: 503,
+        text: async () => JSON.stringify({
+          ok: false,
+          error: 'Studio storage is temporarily busy. Please try again in a moment.',
+          error_code: 'storage_busy',
+          retryable: true,
+        }),
+      };
+    }
+    return {
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify({id: 'proj-cancel', revision: 10, title: body.title, updated: 999}),
+    };
+  };
+
+  const client = new ProjectStoreClient({
+    fetchImpl,
+    saveRetryDelaysMs: [50, 100],
+  });
+  client.bind('proj-cancel', 1);
+
+  const cancelledPromise = client.saveNow({title: 'Aborted', sequence: 's1', timeline: {boxes: []}});
+  await new Promise((r) => setTimeout(r, 10));
+  client.cancelPendingSaves();
+
+  const cancelledRes = await cancelledPromise;
+  assert.equal(cancelledRes.cancelled, true);
+  assert.equal(attempts, 1, 'cancelled retry must not issue another attempt');
+
+  // Subsequent save on the same project must NOT deadlock!
+  const nextRes = await client.saveNow({title: 'RecoveredAfterCancel', sequence: 's1', timeline: {boxes: []}});
+  assert.equal(nextRes.revision, 10);
+  assert.equal(nextRes.title, 'RecoveredAfterCancel');
+  assert.equal(attempts, 2);
+  client.dispose();
+});
+
 

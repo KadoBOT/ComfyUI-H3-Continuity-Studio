@@ -4,7 +4,7 @@
 
 import {readPromptFields, writePromptField} from './h3c_prompt_fields.mjs?v=943fd306aba3';
 import {createEmptyPromptSpec, normalizePromptSpec} from './h3c_prompt_spec.mjs?v=14ec68931b6a';
-import {buildHttpError} from './h3c_copy.mjs?v=89b70b2908cd';
+import {buildHttpError, readJsonResponseSafe} from './h3c_copy.mjs?v=bd1175723300';
 
 export const PROMPT_PRESETS_URL = '/h3c/prompt-presets';
 
@@ -358,33 +358,6 @@ export function applyPresetToLegacyPrompt(rawPrompt, preset, {shot = 1, tags = [
   return next;
 }
 
-async function parseResponseSafe(response) {
-  let rawText = '';
-  if (typeof response?.text === 'function') {
-    try {
-      rawText = await response.text();
-    } catch {
-      rawText = '';
-    }
-    if (rawText) {
-      try {
-        return {data: JSON.parse(rawText), rawText};
-      } catch {
-        return {data: null, rawText};
-      }
-    }
-    return {data: null, rawText: ''};
-  }
-  if (typeof response?.json === 'function') {
-    try {
-      return {data: await response.json(), rawText: ''};
-    } catch {
-      return {data: null, rawText: ''};
-    }
-  }
-  return {data: null, rawText: ''};
-}
-
 export async function fetchPromptPresets(fetchImpl, {q = '', category = '', scope = 'all'} = {}) {
   if (typeof fetchImpl !== 'function') {
     return {
@@ -399,7 +372,7 @@ export async function fetchPromptPresets(fetchImpl, {q = '', category = '', scop
   if (scope && scope !== 'all') params.set('scope', scope);
   const url = params.toString() ? `${PROMPT_PRESETS_URL}?${params}` : PROMPT_PRESETS_URL;
   const response = await fetchImpl(url, {method: 'GET'});
-  const {data, rawText} = await parseResponseSafe(response);
+  const {data, rawText} = await readJsonResponseSafe(response);
   if (!response.ok || data?.ok === false) {
     throw buildHttpError(response, {data, rawText, fallback: 'Could not load prompt presets.'});
   }
@@ -422,7 +395,7 @@ export async function savePromptPreset(fetchImpl, payload) {
       fields: payload.fields,
     }),
   });
-  const {data, rawText} = await parseResponseSafe(response);
+  const {data, rawText} = await readJsonResponseSafe(response);
   if (!response.ok || data?.ok === false) {
     throw buildHttpError(response, {data, rawText, fallback: 'Could not save prompt preset.'});
   }
@@ -436,7 +409,7 @@ export async function deletePromptPreset(fetchImpl, presetId) {
   const response = await fetchImpl(`${PROMPT_PRESETS_URL}/${encodeURIComponent(String(presetId))}`, {
     method: 'DELETE',
   });
-  const {data, rawText} = await parseResponseSafe(response);
+  const {data, rawText} = await readJsonResponseSafe(response);
   if (!response.ok || data?.ok === false) {
     throw buildHttpError(response, {data, rawText, fallback: 'Could not delete prompt preset.'});
   }

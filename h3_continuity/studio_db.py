@@ -36,7 +36,7 @@ _MIGRATED_PATHS: set[str] = set()
 _WAL_PATHS: set[str] = set()
 
 
-class StudioStorageError(RuntimeError):
+class StudioStorageError(Exception):
     """Typed storage error classified from sqlite3.Error at the studio_db boundary."""
 
     def __init__(
@@ -74,15 +74,13 @@ def classify_sqlite_error(exc: BaseException) -> StudioStorageError:
     text = str(exc).lower()
     err_name = str(getattr(exc, "sqlite_errorname", "") or "").upper()
     err_code = getattr(exc, "sqlite_errorcode", None)
-    primary_code = (err_code & 0xFF) if isinstance(err_code, int) else None
+    primary_code = (
+        (err_code & 0xFF)
+        if isinstance(err_code, int) and not isinstance(err_code, bool)
+        else None
+    )
 
-    if (
-        err_name.startswith("SQLITE_BUSY")
-        or err_name.startswith("SQLITE_LOCKED")
-        or primary_code in (5, 6)
-        or "locked" in text
-        or "busy" in text
-    ):
+    def _busy() -> StudioStorageError:
         return StudioStorageError(
             "storage_busy",
             "Studio storage is temporarily busy. Please try again in a moment.",
@@ -92,13 +90,7 @@ def classify_sqlite_error(exc: BaseException) -> StudioStorageError:
             detail=detail,
         )
 
-    if (
-        err_name.startswith("SQLITE_FULL")
-        or primary_code == 13
-        or "disk is full" in text
-        or "database or disk is full" in text
-        or "no space left" in text
-    ):
+    def _full() -> StudioStorageError:
         return StudioStorageError(
             "storage_full",
             "Studio storage could not be saved because the disk is full. Free up disk space and try again.",
@@ -107,17 +99,7 @@ def classify_sqlite_error(exc: BaseException) -> StudioStorageError:
             detail=detail,
         )
 
-    if (
-        err_name.startswith("SQLITE_READONLY")
-        or err_name.startswith("SQLITE_PERM")
-        or err_name.startswith("SQLITE_CANTOPEN")
-        or primary_code in (3, 8, 14)
-        or "readonly" in text
-        or "read-only" in text
-        or "read only" in text
-        or "permission denied" in text
-        or "unable to open database file" in text
-    ):
+    def _readonly() -> StudioStorageError:
         return StudioStorageError(
             "storage_readonly",
             "Studio storage is read-only or inaccessible. Check folder permissions for your ComfyUI user directory and try again.",
@@ -126,15 +108,7 @@ def classify_sqlite_error(exc: BaseException) -> StudioStorageError:
             detail=detail,
         )
 
-    if (
-        err_name.startswith("SQLITE_CORRUPT")
-        or err_name.startswith("SQLITE_NOTADB")
-        or primary_code in (11, 26)
-        or "malformed" in text
-        or "corrupt" in text
-        or "not a database" in text
-        or "file is encrypted" in text
-    ):
+    def _corrupt() -> StudioStorageError:
         return StudioStorageError(
             "storage_corrupt",
             "Studio storage database appears damaged or unreadable. Check your ComfyUI user directory or restart ComfyUI.",
@@ -143,12 +117,7 @@ def classify_sqlite_error(exc: BaseException) -> StudioStorageError:
             detail=detail,
         )
 
-    if (
-        err_name.startswith("SQLITE_IOERR")
-        or primary_code == 10
-        or "disk i/o error" in text
-        or "i/o error" in text
-    ):
+    def _io_error() -> StudioStorageError:
         return StudioStorageError(
             "storage_io_error",
             "Studio storage encountered a disk I/O error. Check available disk space and folder permissions, then try again.",
@@ -156,6 +125,66 @@ def classify_sqlite_error(exc: BaseException) -> StudioStorageError:
             retryable=False,
             detail=detail,
         )
+
+    # 1. Evaluate structured SQLite error names / primary codes across all categories first
+    # so a real SQLITE_READONLY/CORRUPT/IOERR/CONSTRAINT whose message or path mentions
+    # "locked" or "busy" is never misclassified as retryable 503 storage_busy.
+    if (
+        err_name.startswith("SQLITE_BUSY")
+        or err_name.startswith("SQLITE_LOCKED")
+        or primary_code in (5, 6)
+    ):
+        return _busy()
+
+    if err_name.startswith("SQLITE_FULL") or primary_code == 13:
+        return _full()
+
+    if (
+        err_name.startswith("SQLITE_READONLY")
+        or err_name.startswith("SQLITE_PERM")
+        or err_name.startswith("SQLITE_CANTOPEN")
+        or primary_code in (3, 8, 14)
+    ):
+        return _readonly()
+
+    if (
+        err_name.startswith("SQLITE_CORRUPT")
+        or err_name.startswith("SQLITE_NOTADB")
+        or primary_code in (11, 26)
+    ):
+        return _corrupt()
+
+    if err_name.startswith("SQLITE_IOERR") or primary_code == 10:
+        return _io_error()
+
+    # 2. Fall back to message substring heuristics only when structured SQLite codes
+    # are absent or generic (e.g. Python <3.11 or synthetic sqlite3 errors in tests).
+    if not err_name and primary_code in (None, 1):
+        if "locked" in text or "busy" in text:
+            return _busy()
+        if (
+            "disk is full" in text
+            or "database or disk is full" in text
+            or "no space left" in text
+        ):
+            return _full()
+        if (
+            "readonly" in text
+            or "read-only" in text
+            or "read only" in text
+            or "permission denied" in text
+            or "unable to open database file" in text
+        ):
+            return _readonly()
+        if (
+            "malformed" in text
+            or "corrupt" in text
+            or "not a database" in text
+            or "file is encrypted" in text
+        ):
+            return _corrupt()
+        if "disk i/o error" in text or "i/o error" in text:
+            return _io_error()
 
     return StudioStorageError(
         "storage_error",
@@ -1613,6 +1642,31 @@ def fts_delete(project_key: str) -> None:
         fts_delete_in_tx(db, project_key)
 
 
+def _is_fts_query_syntax_error(exc: sqlite3.OperationalError) -> bool:
+    """Return True only for FTS5 query syntax errors, never for storage/lock/I/O/corrupt faults."""
+    err_name = str(getattr(exc, "sqlite_errorname", "") or "").upper()
+    err_code = getattr(exc, "sqlite_errorcode", None)
+    primary_code = (
+        (err_code & 0xFF)
+        if isinstance(err_code, int) and not isinstance(err_code, bool)
+        else None
+    )
+    if err_name and err_name != "SQLITE_ERROR":
+        return False
+    if primary_code not in (None, 1):
+        return False
+    text = str(exc).lower()
+    return any(
+        token in text
+        for token in (
+            "fts5: syntax error",
+            "malformed match expression",
+            "unterminated string",
+            "no such column",
+        )
+    )
+
+
 def fts_search(query: str) -> list[str]:
     match_expr = sanitize_fts_query(query)
     if not match_expr:
@@ -1628,8 +1682,10 @@ def fts_search(query: str) -> list[str]:
                 """,
                 (match_expr,),
             ).fetchall()
-        except sqlite3.OperationalError:
-            return []
+        except sqlite3.OperationalError as exc:
+            if _is_fts_query_syntax_error(exc):
+                return []
+            raise
         return [row["project_key"] for row in rows]
 
 

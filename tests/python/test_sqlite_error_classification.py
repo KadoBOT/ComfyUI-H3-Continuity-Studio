@@ -32,6 +32,13 @@ def _ensure_stub_modules():
         sys.modules["av"] = types.ModuleType("av")
         installed.append("av")
 
+    if "yaml" not in sys.modules:
+        try:
+            importlib.import_module("yaml")
+        except ModuleNotFoundError:
+            sys.modules["yaml"] = types.ModuleType("yaml")
+            installed.append("yaml")
+
     if "aiohttp" not in sys.modules:
         aiohttp_mod = types.ModuleType("aiohttp")
         web_mod = types.ModuleType("aiohttp.web")
@@ -73,8 +80,10 @@ class _RouteImportContext:
     def __init__(self):
         self._stubs = []
         self._route_stubs = []
+        self._preexisting_modules = set()
 
     def __enter__(self):
+        self._preexisting_modules = set(sys.modules.keys())
         self._stubs = _ensure_stub_modules()
         # Stub heavy submodules of h3_continuity that routes.py imports at top level
         # if they aren't already importable in a bare Python environment.
@@ -123,18 +132,36 @@ class _RouteImportContext:
                     elif name.endswith(".project_store"):
                         mod.migrate_h3c_projects_if_needed = lambda *_a, **_kw: 0
                         mod.projects_root = lambda: tempfile.gettempdir()
+                    elif name.endswith(".llm"):
+                        class ChatError(Exception):
+                            pass
+                        mod.ChatError = ChatError
+                    elif name.endswith(".studio_batches"):
+                        class BatchError(Exception):
+                            status = 400
+                            code = "invalid_batch"
+                            details = None
+                        mod.BatchError = BatchError
+                        mod._normalize_request_key = lambda v: v
                     sys.modules[name] = mod
                     self._route_stubs.append(name)
             # Clear partially-imported routes module if any
             sys.modules.pop("h3_continuity.routes", None)
             self.routes = importlib.import_module("h3_continuity.routes")
+        self.agent_routes = importlib.import_module("h3_continuity.agent_api.routes")
         return self
 
     def __exit__(self, *_exc):
         for name in reversed(self._route_stubs):
             sys.modules.pop(name, None)
-        if self._route_stubs:
-            sys.modules.pop("h3_continuity.routes", None)
+        if self._route_stubs or self._stubs:
+            # Evict any h3_continuity.* modules imported while stubs were active so
+            # subsequent tests never inherit modules bound to popped stub objects.
+            for name in list(sys.modules.keys()):
+                if name not in self._preexisting_modules and (
+                    name == "h3_continuity" or name.startswith("h3_continuity.")
+                ):
+                    sys.modules.pop(name, None)
         for name in reversed(self._stubs):
             sys.modules.pop(name, None)
 
@@ -154,12 +181,14 @@ class StudioDbErrorClassificationTest(unittest.TestCase):
         self.addCleanup(self.ctx.__exit__, None, None, None)
         self.studio_db = self.ctx.studio_db
         self.routes = self.ctx.routes
+        self.agent_routes = self.ctx.agent_routes
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
         self.addCleanup(mock.patch.stopall)
-        mock.patch(
-            "folder_paths.get_system_user_directory",
+        mock.patch.object(
+            self.studio_db.folder_paths,
+            "get_system_user_directory",
             side_effect=lambda name="system": str(self.root / name),
         ).start()
 
@@ -460,6 +489,301 @@ class StudioDbErrorClassificationTest(unittest.TestCase):
                     self.assertNotIn("Traceback", data["error"])
                     self.assertNotIn("DatabaseError", data["error"])
                     self.assertNotIn("OperationalError", data["error"])
+
+        asyncio.run(_run_all())
+
+    def test_structured_sqlite_codes_take_precedence_over_substrings_and_bool_guard(self):
+        # StudioStorageError must not inherit from RuntimeError
+        self.assertFalse(issubclass(self.studio_db.StudioStorageError, RuntimeError))
+
+        class _FakeExtendedError(sqlite3.OperationalError):
+            def __init__(self, msg, *, code=None, name=None):
+                super().__init__(msg)
+                self.sqlite_errorcode = code
+                self.sqlite_errorname = name
+
+        # SQLITE_READONLY_DBMOVED (1032, primary 8) whose path/message mentions "locked"
+        # must NOT be misclassified as retryable 503 storage_busy.
+        ro = self.studio_db.classify_sqlite_error(
+            _FakeExtendedError(
+                "attempt to write /tmp/locked/busy/studio.sqlite3",
+                code=1032,
+                name="SQLITE_READONLY_DBMOVED",
+            )
+        )
+        self.assertEqual(ro.code, "storage_readonly")
+        self.assertEqual(ro.status, 500)
+        self.assertFalse(ro.retryable)
+
+        # SQLITE_CONSTRAINT_UNIQUE (2067, primary 19) whose column/message mentions "locked"
+        # must fall through to non-retryable storage_error, never 503 storage_busy.
+        constraint = self.studio_db.classify_sqlite_error(
+            _FakeExtendedError(
+                "UNIQUE constraint failed: locked_busy_column",
+                code=2067,
+                name="SQLITE_CONSTRAINT_UNIQUE",
+            )
+        )
+        self.assertEqual(constraint.code, "storage_error")
+        self.assertEqual(constraint.status, 500)
+        self.assertFalse(constraint.retryable)
+
+        # Boolean sqlite_errorcode must be ignored safely by the int guard.
+        bool_err = self.studio_db.classify_sqlite_error(
+            _FakeExtendedError("database is locked", code=True, name="")
+        )
+        self.assertEqual(bool_err.code, "storage_busy")
+        self.assertEqual(bool_err.status, 503)
+
+    def test_real_sqlite_lock_contention_corrupt_file_and_mid_transaction_error(self):
+        db_file = str(self.root / "h3c_projects" / "real_lock.sqlite3")
+        self.studio_db.setting_set("seed", {"v": 1}, path=db_file)
+
+        # 1. Real SQLite lock contention via an exclusive transaction on a separate connection
+        locker = sqlite3.connect(db_file, isolation_level=None, timeout=0.05)
+        try:
+            locker.execute("BEGIN EXCLUSIVE")
+            orig_open_raw = self.studio_db._open_raw
+
+            def _fast_open(path, *, wal=False):
+                conn = orig_open_raw(path, wal=wal)
+                conn.execute("PRAGMA busy_timeout=50")
+                return conn
+
+            with mock.patch.object(self.studio_db, "_open_raw", side_effect=_fast_open):
+                with self.assertRaises(self.studio_db.StudioStorageError) as ctx:
+                    self.studio_db.setting_set("blocked", {"v": 2}, path=db_file)
+            self.assertEqual(ctx.exception.code, "storage_busy")
+            self.assertEqual(ctx.exception.status, 503)
+            self.assertTrue(ctx.exception.retryable)
+        finally:
+            try:
+                locker.execute("ROLLBACK")
+            except sqlite3.Error:
+                pass
+            locker.close()
+
+        # 2. Real non-DB / corrupt file triggers storage_corrupt
+        corrupt_file = self.root / "h3c_projects" / "corrupt.sqlite3"
+        corrupt_file.parent.mkdir(parents=True, exist_ok=True)
+        corrupt_file.write_bytes(b"not a sqlite database header at all!\x00\xff" * 16)
+        with self.assertRaises(self.studio_db.StudioStorageError) as ctx:
+            self.studio_db.setting_get("seed", path=str(corrupt_file))
+        self.assertEqual(ctx.exception.code, "storage_corrupt")
+        self.assertEqual(ctx.exception.status, 500)
+        self.assertFalse(ctx.exception.retryable)
+
+        # 3. Mid-transaction sqlite3.Error rolls back and translates into StudioStorageError
+        with self.assertRaises(self.studio_db.StudioStorageError) as ctx:
+            with self.studio_db.transaction(db_file) as db:
+                db.execute(
+                    "INSERT OR REPLACE INTO studio_settings (key, value_json, updated) VALUES (?, ?, ?)",
+                    ("uncommitted", '{"ok":true}', 1.0),
+                )
+                raise sqlite3.OperationalError("database or disk is full")
+        self.assertEqual(ctx.exception.code, "storage_full")
+        self.assertIsNone(self.studio_db.setting_get("uncommitted", path=db_file))
+
+    def test_fts_search_re_raises_storage_faults_but_swallows_syntax_errors(self):
+        def _fake_conn(exc):
+            conn = mock.MagicMock()
+            conn.in_transaction = False
+
+            def _exec(sql, *args, **kwargs):
+                if "MATCH" in str(sql):
+                    raise exc
+                return mock.MagicMock()
+
+            conn.execute.side_effect = _exec
+            return conn
+
+        # Lock error during fts_search must propagate as StudioStorageError(storage_busy), not []
+        with mock.patch.object(
+            self.studio_db, "_open_raw", return_value=_fake_conn(sqlite3.OperationalError("database is locked"))
+        ), mock.patch.object(self.studio_db, "_ensure_initialized"):
+            with self.assertRaises(self.studio_db.StudioStorageError) as ctx:
+                self.studio_db.fts_search("cinematic")
+        self.assertEqual(ctx.exception.code, "storage_busy")
+
+        # FTS5 query syntax error returns [] gracefully
+        with mock.patch.object(
+            self.studio_db,
+            "_open_raw",
+            return_value=_fake_conn(sqlite3.OperationalError('fts5: syntax error near "AND"')),
+        ), mock.patch.object(self.studio_db, "_ensure_initialized"):
+            self.assertEqual(self.studio_db.fts_search("cinematic"), [])
+
+    def test_adjacent_agent_and_remaining_studio_db_routes_and_preset_409(self):
+        async def _run_all():
+            # 1. All 5 adjacent project/dataset routes
+            adjacent_cases = [
+                ("project_export", self.routes.project_store, "export_json", _FakeRequest(match_info={"id": "p1"})),
+                (
+                    "project_export_dataset",
+                    self.routes.dataset_export,
+                    "export_project_dataset",
+                    _FakeRequest(match_info={"id": "p1"}, body={}),
+                ),
+                (
+                    "datasets_export",
+                    self.routes.dataset_export,
+                    "export_corpus_dataset",
+                    _FakeRequest(body={"project_ids": ["p1"]}),
+                ),
+                ("project_import", self.routes.project_store, "import_json", _FakeRequest(body={"title": "T"})),
+                ("projects_migrate_legacy", self.routes.project_store, "import_legacy_h3c_state", _FakeRequest()),
+            ]
+            for handler_name, target_mod, attr_name, request in adjacent_cases:
+                handler = getattr(self.routes, handler_name)
+                with mock.patch.object(
+                    target_mod,
+                    attr_name,
+                    side_effect=self.studio_db.StudioStorageError(
+                        "storage_busy",
+                        "Studio storage is temporarily busy. Please try again in a moment.",
+                        status=503,
+                        retryable=True,
+                        retry_after=1,
+                    ),
+                    create=True,
+                ):
+                    resp = await handler(request)
+                data = _response_json(resp)
+                self.assertEqual(resp.status, 503, f"{handler_name} should return 503")
+                self.assertEqual(data.get("error_code"), "storage_busy")
+                self.assertIn("Retry-After", resp.headers)
+
+            # 2. All 5 /h3c/agent/projects* routes
+            registered = {}
+
+            class _FakeRoutes:
+                def get(self, path):
+                    def _dec(fn):
+                        registered[("GET", path)] = fn
+                        return fn
+                    return _dec
+
+                def post(self, path):
+                    def _dec(fn):
+                        registered[("POST", path)] = fn
+                        return fn
+                    return _dec
+
+            fake_instance = types.SimpleNamespace(routes=_FakeRoutes())
+            fake_agent_projects = types.ModuleType("h3_continuity.agent_api.projects")
+            for fn_name in ("list_projects", "read", "save", "register", "context"):
+                setattr(fake_agent_projects, fn_name, mock.MagicMock())
+            with mock.patch.dict(sys.modules, {"h3_continuity.agent_api.projects": fake_agent_projects}):
+                self.agent_routes.register(fake_instance)
+
+            agent_cases = [
+                (("GET", "/h3c/agent/projects"), "list_projects", _FakeRequest(query={})),
+                (("POST", "/h3c/agent/projects/read"), "read", _FakeRequest(body={"graph": "g1"})),
+                (("POST", "/h3c/agent/projects/save"), "save", _FakeRequest(body={"graph": "g1"})),
+                (("POST", "/h3c/agent/projects/register"), "register", _FakeRequest(body={"graph": "g1"})),
+                (("POST", "/h3c/agent/projects/context"), "context", _FakeRequest(body={"graph": "g1"})),
+            ]
+            for route_key, attr_name, request in agent_cases:
+                handler = registered[route_key]
+                with mock.patch.object(
+                    fake_agent_projects,
+                    attr_name,
+                    side_effect=sqlite3.OperationalError("database is locked"),
+                ):
+                    resp = await handler(request)
+                data = _response_json(resp)
+                self.assertEqual(resp.status, 503, f"{route_key} should return 503")
+                self.assertEqual(data.get("error_code"), "storage_busy")
+                self.assertIs(data.get("retryable"), True)
+                self.assertIn("Retry-After", resp.headers)
+
+            # 3. Remaining studio_db-backed routes in routes.py including story_outline (must NOT downgrade to 400)
+            busy_err = self.studio_db.StudioStorageError(
+                "storage_busy",
+                "Studio storage is temporarily busy. Please try again in a moment.",
+                status=503,
+                retryable=True,
+                retry_after=1,
+            )
+            fake_runner = mock.AsyncMock()
+            fake_runner.list_batches.side_effect = busy_err
+            fake_runner.create_batch.side_effect = busy_err
+            fake_runner.get_batch.side_effect = busy_err
+            fake_runner.pause_batch.side_effect = busy_err
+            fake_runner.resume_batch.side_effect = busy_err
+            fake_runner.cancel_batch.side_effect = busy_err
+            with mock.patch.object(self.routes, "_batch_runner", return_value=fake_runner):
+                for handler_name, req in (
+                    ("timeline_batches_list", _FakeRequest()),
+                    ("timeline_batches_create", _FakeRequest(body={"sequence": "s1"})),
+                    ("timeline_batch_get", _FakeRequest(match_info={"id": "b1"})),
+                    ("timeline_batch_pause", _FakeRequest(match_info={"id": "b1"})),
+                    ("timeline_batch_resume", _FakeRequest(match_info={"id": "b1"})),
+                    ("timeline_batch_cancel", _FakeRequest(match_info={"id": "b1"})),
+                ):
+                    resp = await getattr(self.routes, handler_name)(req)
+                    self.assertEqual(resp.status, 503, f"{handler_name} should return 503")
+                    self.assertEqual(_response_json(resp).get("error_code"), "storage_busy")
+
+            with mock.patch.object(self.routes.story_backend, "load_ai_settings", side_effect=busy_err, create=True):
+                resp = await self.routes.story_settings_view(_FakeRequest())
+                self.assertEqual(resp.status, 503)
+                self.assertEqual(_response_json(resp).get("error_code"), "storage_busy")
+
+            with mock.patch.object(self.routes.story_backend, "save_ai_settings", side_effect=busy_err, create=True):
+                resp = await self.routes.story_settings_save(_FakeRequest(body={"model": "m1"}))
+                self.assertEqual(resp.status, 503)
+                self.assertEqual(_response_json(resp).get("error_code"), "storage_busy")
+
+            with mock.patch.object(self.routes.takes, "delete", side_effect=busy_err, create=True):
+                resp = await self.routes.timeline_delete_takes(_FakeRequest(body={"sequence": "s1"}))
+                self.assertEqual(resp.status, 503)
+                self.assertEqual(_response_json(resp).get("error_code"), "storage_busy")
+
+            # story_outline sync path must return 503 storage_busy, NOT HTTP 400
+            with mock.patch.object(
+                self.routes.story_writer,
+                "_resolve_timeline_from_body",
+                return_value=({}, "seq_a"),
+                create=True,
+            ), mock.patch.object(
+                self.routes.story_writer,
+                "_rendered_box_ids_from_sequence",
+                return_value=set(),
+                create=True,
+            ), mock.patch.object(
+                self.routes.story_writer,
+                "_resolve_snapshot_from_body",
+                return_value=None,
+                create=True,
+            ), mock.patch.object(
+                self.routes.story_writer,
+                "WRITER_JOBS",
+                types.SimpleNamespace(comfy=None),
+                create=True,
+            ), mock.patch.object(
+                self.routes.story_writer,
+                "outline",
+                new=mock.AsyncMock(side_effect=busy_err),
+                create=True,
+            ):
+                resp = await self.routes.story_outline(_FakeRequest(body={"sync": True}))
+                self.assertEqual(resp.status, 503)
+                self.assertEqual(_response_json(resp).get("error_code"), "storage_busy")
+                self.assertIn("Retry-After", resp.headers)
+
+            # 4. Route-level HTTP 409 on duplicate prompt preset ID
+            with mock.patch.object(
+                self.routes.prompt_presets,
+                "create_preset",
+                side_effect=FileExistsError("Preset 'dup' already exists."),
+                create=True,
+            ):
+                resp = await self.routes.prompt_presets_create(
+                    _FakeRequest(body={"id": "dup", "title": "Dup", "fields": {"style": "35mm"}})
+                )
+            self.assertEqual(resp.status, 409)
+            self.assertFalse(_response_json(resp).get("ok"))
 
         asyncio.run(_run_all())
 

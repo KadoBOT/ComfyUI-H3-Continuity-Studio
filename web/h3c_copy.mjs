@@ -329,6 +329,42 @@ export function formatUserError(error, fallback = 'Something went wrong. Please 
   return cleaned || safeFallback;
 }
 
+export function parseRetryAfterMs(response, {maxMs = 5000} = {}) {
+  const raw = response?.headers?.get?.('Retry-After') ?? response?.headers?.get?.('retry-after');
+  const trimmed = String(raw ?? '').trim();
+  if (!trimmed) return undefined;
+  const sec = Number(trimmed);
+  if (!Number.isFinite(sec) || sec < 0) return undefined;
+  return Math.min(Math.round(sec * 1000), maxMs);
+}
+
+export async function readJsonResponseSafe(response, {parseJSON = JSON.parse} = {}) {
+  let rawText = '';
+  if (typeof response?.text === 'function') {
+    try {
+      rawText = await response.text();
+    } catch {
+      rawText = '';
+    }
+    if (rawText) {
+      try {
+        return {data: parseJSON(rawText), rawText};
+      } catch {
+        return {data: null, rawText};
+      }
+    }
+    return {data: null, rawText: ''};
+  }
+  if (typeof response?.json === 'function') {
+    try {
+      return {data: await response.json(), rawText: ''};
+    } catch {
+      return {data: null, rawText: ''};
+    }
+  }
+  return {data: null, rawText: ''};
+}
+
 export function buildHttpError(
   response,
   {data = null, rawText = '', fallback = 'Something went wrong. Please try again.'} = {},
@@ -351,14 +387,9 @@ export function buildHttpError(
   error.retryable = data && typeof data === 'object' && typeof data.retryable === 'boolean'
     ? data.retryable
     : (status === 503 && error.error_code === 'storage_busy');
-  const retryAfterRaw = response?.headers?.get?.('Retry-After') ?? response?.headers?.get?.('retry-after');
-  const retryAfterSec = retryAfterRaw != null && retryAfterRaw !== '' ? Number(retryAfterRaw) : NaN;
-  if (Number.isFinite(retryAfterSec) && retryAfterSec >= 0) {
-    error.retryAfterMs = Math.min(Math.round(retryAfterSec * 1000), 5000);
-  }
-  if (!structuredMsg && rawText && !error.status) {
-    // Keep message sanitized via fallback when status is absent.
-    error.message = formatUserError({status: 0, message: ''}, fallback);
+  const retryAfterMs = parseRetryAfterMs(response);
+  if (retryAfterMs !== undefined) {
+    error.retryAfterMs = retryAfterMs;
   }
   return error;
 }
@@ -377,15 +408,9 @@ export async function sendLibraryRequest(
     ? {method: 'GET'}
     : {method: 'POST', headers: {'Content-Type': 'application/json'}, body: stringifyJSON(body)};
   const response = await fetchApi(path, init);
-  const raw = typeof response?.text === 'function' ? await response.text() : '';
-  let data = null;
-  if (raw) {
-    try { data = parseJSON(raw); } catch { data = null; }
-  } else if (typeof response?.json === 'function') {
-    try { data = await response.json(); } catch { data = null; }
-  }
+  const {data, rawText} = await readJsonResponseSafe(response, {parseJSON});
   if (!response?.ok || data?.ok === false) {
-    throw buildHttpError(response, {data, rawText: raw, fallback});
+    throw buildHttpError(response, {data, rawText, fallback});
   }
   return data ?? {ok: true};
 }

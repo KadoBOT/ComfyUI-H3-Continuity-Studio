@@ -559,7 +559,10 @@ async def timeline_regeneration(request):
     body = await _object(request)
     if body is None:
         return web.json_response({"ok": False, "error": "H3 Timeline: regeneration requires a JSON object"}, status=400)
-    return web.json_response(await _run_cancellable(_SEQUENCE_EXECUTOR, regeneration.request, body))
+    try:
+        return web.json_response(await _run_cancellable(_SEQUENCE_EXECUTOR, regeneration.request, body))
+    except (studio_db.StudioStorageError, sqlite3.Error) as error:
+        return _storage_error_response(error, route="timeline_regeneration")
 
 
 async def timeline_batch_plan(request):
@@ -588,6 +591,8 @@ async def timeline_batches_list(request):
         include_finished = str(query.get("include_finished", "")).lower() in ("1", "true", "yes")
         result = await _batch_runner().list_batches(sequence=sequence, include_finished=include_finished)
         return web.json_response(result)
+    except (studio_db.StudioStorageError, sqlite3.Error) as error:
+        return _storage_error_response(error, route="timeline_batches_list")
     except studio_batches.BatchError as error:
         return _batch_error_response(error)
 
@@ -607,6 +612,8 @@ async def timeline_batches_create(request):
         )
         summary, created = await _batch_runner().create_batch(body, request_key=request_key)
         return web.json_response({"ok": True, "batch": summary}, status=201 if created else 200)
+    except (studio_db.StudioStorageError, sqlite3.Error) as error:
+        return _storage_error_response(error, route="timeline_batches_create")
     except studio_batches.BatchError as error:
         return _batch_error_response(error)
 
@@ -615,6 +622,8 @@ async def timeline_batch_get(request):
     try:
         summary = await _batch_runner().get_batch(request.match_info["id"])
         return web.json_response({"ok": True, "batch": summary})
+    except (studio_db.StudioStorageError, sqlite3.Error) as error:
+        return _storage_error_response(error, route="timeline_batch_get")
     except studio_batches.BatchError as error:
         return _batch_error_response(error)
 
@@ -643,6 +652,8 @@ async def timeline_batch_pause(request):
             immediate=bool(body.get("immediate", False)),
         )
         return web.json_response({"ok": True, "batch": summary})
+    except (studio_db.StudioStorageError, sqlite3.Error) as error:
+        return _storage_error_response(error, route="timeline_batch_pause")
     except studio_batches.BatchError as error:
         return _batch_error_response(error)
 
@@ -676,6 +687,8 @@ async def timeline_batch_resume(request):
             skip_failed=bool(body.get("skip_failed", False)),
         )
         return web.json_response({"ok": True, "batch": summary})
+    except (studio_db.StudioStorageError, sqlite3.Error) as error:
+        return _storage_error_response(error, route="timeline_batch_resume")
     except studio_batches.BatchError as error:
         return _batch_error_response(error)
 
@@ -684,6 +697,8 @@ async def timeline_batch_cancel(request):
     try:
         summary = await _batch_runner().cancel_batch(request.match_info["id"])
         return web.json_response({"ok": True, "batch": summary})
+    except (studio_db.StudioStorageError, sqlite3.Error) as error:
+        return _storage_error_response(error, route="timeline_batch_cancel")
     except studio_batches.BatchError as error:
         return _batch_error_response(error)
 
@@ -756,14 +771,20 @@ async def _takes_request(request, action):
     body = await _object(request)
     if body is None:
         return web.json_response({"ok": False, "error": takes.REQUEST})
-    return web.json_response(await _run(_SEQUENCE_EXECUTOR, action, body))
+    try:
+        return web.json_response(await _run(_SEQUENCE_EXECUTOR, action, body))
+    except (studio_db.StudioStorageError, sqlite3.Error) as error:
+        return _storage_error_response(error, route=f"timeline_{getattr(action, '__name__', 'takes')}")
 
 
 async def timeline_takes(request):
     body = await _object(request)
     if body is None:
         return web.json_response({"ok": False, "error": takes.REQUEST})
-    return web.json_response(await _single_flight("takes", body, _SEQUENCE_EXECUTOR, takes.listing))
+    try:
+        return web.json_response(await _single_flight("takes", body, _SEQUENCE_EXECUTOR, takes.listing))
+    except (studio_db.StudioStorageError, sqlite3.Error) as error:
+        return _storage_error_response(error, route="timeline_takes")
 
 
 async def timeline_use_take(request):
@@ -1023,6 +1044,8 @@ async def image_description(request):
         if body is None:
             raise ValueError('The image description request must be a JSON object.')
         return web.json_response(await image_descriptions.handle(body))
+    except (studio_db.StudioStorageError, sqlite3.Error) as error:
+        return _storage_error_response(error, route="image_description")
     except (ValueError, OSError, TypeError, KeyError, story_vram.TurnInterruptedError) as error:
         return web.json_response({'ok': False, 'error': str(error)}, status=400)
 
@@ -1141,7 +1164,10 @@ async def story_outline(request):
                 return None, {"ok": False, "error": str(err)}
             return (tl, sequence, total_seconds, pacing, clip_count, replace_existing, update_cast, context_frames, rendered_ids, snapshot), None
 
-        prepared, error_resp = await _run(_FAST_EXECUTOR, _prepare_sync_outline)
+        try:
+            prepared, error_resp = await _run(_FAST_EXECUTOR, _prepare_sync_outline)
+        except (studio_db.StudioStorageError, sqlite3.Error) as error:
+            return _storage_error_response(error, route="story_outline")
         if error_resp is not None:
             return web.json_response(error_resp, status=400)
         tl, sequence, total_seconds, pacing, clip_count, replace_existing, update_cast, context_frames, rendered_ids, snapshot = prepared
@@ -1169,16 +1195,24 @@ async def story_outline(request):
                 backend_ctx=base_ctx,
             )
             return web.json_response({"ok": True, **result})
+        except (studio_db.StudioStorageError, sqlite3.Error) as error:
+            return _storage_error_response(error, route="story_outline")
         except (ValueError, TypeError, llm.ChatError, RuntimeError) as err:
             return web.json_response({"ok": False, "error": str(err)}, status=400)
-    return web.json_response(story_writer.WRITER_JOBS.start_outline(body))
+    try:
+        return web.json_response(story_writer.WRITER_JOBS.start_outline(body))
+    except (studio_db.StudioStorageError, sqlite3.Error) as error:
+        return _storage_error_response(error, route="story_outline")
 
 
 async def story_expand(request):
     body = await _object(request)
     if body is None:
         return web.json_response({"ok": False, "error": "The expand request is not a JSON object."}, status=400)
-    return web.json_response(story_writer.WRITER_JOBS.start_expand(body))
+    try:
+        return web.json_response(story_writer.WRITER_JOBS.start_expand(body))
+    except (studio_db.StudioStorageError, sqlite3.Error) as error:
+        return _storage_error_response(error, route="story_expand")
 
 
 async def story_ripple(request):
@@ -1211,7 +1245,10 @@ async def story_ripple(request):
             return None, {"ok": False, "error": str(err)}
         return (tl, sequence, from_box_id, include_protected, all_later, advanced, update_cast, all_unexpanded, rendered_ids, snapshot), None
 
-    prepared, error_resp = await _run(_FAST_EXECUTOR, _prepare_ripple)
+    try:
+        prepared, error_resp = await _run(_FAST_EXECUTOR, _prepare_ripple)
+    except (studio_db.StudioStorageError, sqlite3.Error) as error:
+        return _storage_error_response(error, route="story_ripple")
     if error_resp is not None:
         return web.json_response(error_resp)
     jobs.forget()
@@ -1300,7 +1337,10 @@ async def story_write(request):
             return None, {"ok": False, "error": str(err)}
         return (tl, sequence, scope, total_seconds, pacing, clip_count, replace_existing, advanced, update_cast, context_frames, rendered_ids, snapshot), None
 
-    prepared, error_resp = await _run(_FAST_EXECUTOR, _prepare_write)
+    try:
+        prepared, error_resp = await _run(_FAST_EXECUTOR, _prepare_write)
+    except (studio_db.StudioStorageError, sqlite3.Error) as error:
+        return _storage_error_response(error, route="story_write")
     if error_resp is not None:
         return web.json_response(error_resp)
     jobs.forget()
@@ -1365,7 +1405,10 @@ async def story_cast(request):
             return None, {"ok": False, "error": str(err)}
         return (tl, sequence, instruction, mode, bind_clips, snapshot), None
 
-    prepared, error_resp = await _run(_FAST_EXECUTOR, _prepare_cast)
+    try:
+        prepared, error_resp = await _run(_FAST_EXECUTOR, _prepare_cast)
+    except (studio_db.StudioStorageError, sqlite3.Error) as error:
+        return _storage_error_response(error, route="story_cast")
     if error_resp is not None:
         return web.json_response(error_resp)
     jobs.forget()
@@ -1455,6 +1498,8 @@ async def story_chunk_edit(request):
             backend_ctx=backend_ctx,
         )
         return web.json_response(result)
+    except (studio_db.StudioStorageError, sqlite3.Error) as error:
+        return _storage_error_response(error, route="story_chunk_edit")
     except (ValueError, TypeError, KeyError, OSError, llm.ChatError, av.error.FFmpegError) as error:
         return web.json_response({"ok": False, "error": str(error)}, status=400)
 
@@ -1524,6 +1569,8 @@ async def story_bridge_draft(request):
             backend_ctx=backend_ctx,
         )
         return web.json_response(result)
+    except (studio_db.StudioStorageError, sqlite3.Error) as error:
+        return _storage_error_response(error, route="story_bridge_draft")
     except (ValueError, TypeError, KeyError, OSError, llm.ChatError, av.error.FFmpegError) as error:
         return web.json_response({"ok": False, "error": str(error)}, status=400)
 
@@ -1585,7 +1632,10 @@ async def story_check_start(request):
             return None, {"ok": False, "error": str(err)}
         return ctx, None
 
-    ctx, error_resp = await _run(_FAST_EXECUTOR, _prepare_check)
+    try:
+        ctx, error_resp = await _run(_FAST_EXECUTOR, _prepare_check)
+    except (studio_db.StudioStorageError, sqlite3.Error) as error:
+        return _storage_error_response(error, route="story_check_start")
     if error_resp is not None:
         return web.json_response(error_resp)
     jobs.forget()
@@ -1605,7 +1655,10 @@ async def still_prompt_prepare(request):
     body = await _object(request)
     if body is None:
         return web.json_response({'ok': False, 'error': 'The still prompt request is not a JSON object.'})
-    return web.json_response(story_writer.WRITER_JOBS.start_still_prompts(body))
+    try:
+        return web.json_response(story_writer.WRITER_JOBS.start_still_prompts(body))
+    except (studio_db.StudioStorageError, sqlite3.Error) as error:
+        return _storage_error_response(error, route="still_prompt_prepare")
 
 
 async def still_prompt_instructions(request):
@@ -1692,6 +1745,8 @@ async def story_settings_view(request):
         timeline_id = request.query.get("timeline_id")
         payload = await _run(_FAST_EXECUTOR, _story_settings_payload, settings, snapshot=snapshot, timeline_id=timeline_id)
         return web.json_response(payload)
+    except (studio_db.StudioStorageError, sqlite3.Error) as error:
+        return _storage_error_response(error, route="story_settings_view")
     except (ValueError, OSError) as error:
         return web.json_response({"ok": False, "error": str(error)}, status=400)
 
@@ -1724,6 +1779,8 @@ async def story_settings_save(request):
         timeline_id = body.get("timeline_id") or request.query.get("timeline_id")
         payload = await _run(_FAST_EXECUTOR, _story_settings_payload, settings, snapshot=snapshot, timeline_id=timeline_id)
         return web.json_response(payload)
+    except (studio_db.StudioStorageError, sqlite3.Error) as error:
+        return _storage_error_response(error, route="story_settings_save")
     except (ValueError, OSError, TypeError) as error:
         return web.json_response({"ok": False, "error": str(error)}, status=400)
 
