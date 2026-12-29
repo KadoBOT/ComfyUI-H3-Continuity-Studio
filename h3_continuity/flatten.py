@@ -237,7 +237,10 @@ def _apply_flattened_box_state(timeline, index: int, out_played: int) -> None:
     timeline.exact[index] = exact_flag
 
 
-def build_gpu_flatten_plan(folder: str, timeline, manifest: dict, index: int) -> dict:
+MAX_GPU_FLATTEN_FRAMES = rules.LONG_MAX_FRAMES
+
+
+def build_gpu_flatten_plan(folder: str, timeline, manifest: dict, index: int, *, out_ctx: int | None = None) -> dict:
     """Return a JSON-serializable GPU Flatten plan for ComfyUI `H3C_Timeline` (`render_flatten`)."""
     if not 0 <= index < len(timeline.boxes):
         raise ValueError(f"H3 Timeline: box index {index} is out of range")
@@ -246,33 +249,47 @@ def build_gpu_flatten_plan(folder: str, timeline, manifest: dict, index: int) ->
     if eligibility.blocked:
         raise ValueError(f"H3 Timeline: {eligibility.reason}")
     visible = max(1, rules.visible_frames(timeline, index))
-    trim_in, _, _ = stacks._box_trim(timeline, index)
-    base_pair = stacks._resolve_base_entry(folder, timeline, manifest, index)
-    base_dir, base_entry = base_pair if base_pair is not None else (folder, None)
-    audio_pair = stacks._resolve_audio_base_entry(folder, timeline, manifest, index, base_pair=base_pair)
-    audio_entry = audio_pair[1] if audio_pair is not None else base_entry
-    active = stacks._active_patches(folder, timeline, manifest, index, base_entry) if base_entry is not None else []
-    cont = resolve_flatten_continuity(
-        base_dir,
-        base_entry,
-        audio_entry,
-        trim_in,
-        active,
-        freeze=stacks._box_freeze(timeline, index),
-        switch=stacks._switch(timeline, index, None),
-        clip_id=box.id,
-        require_base_latents=True,
-        require_overlap=True,
-    )
-    out_ctx = cont.out_ctx
-    grid_frames = _grid_frames_for(out_ctx + visible)
+    if out_ctx is None:
+        trim_in, _, _ = stacks._box_trim(timeline, index)
+        base_pair = stacks._resolve_base_entry(folder, timeline, manifest, index)
+        base_dir, base_entry = base_pair if base_pair is not None else (folder, None)
+        audio_pair = stacks._resolve_audio_base_entry(folder, timeline, manifest, index, base_pair=base_pair)
+        audio_entry = audio_pair[1] if audio_pair is not None else base_entry
+        active = stacks._active_patches(folder, timeline, manifest, index, base_entry) if base_entry is not None else []
+        cont = resolve_flatten_continuity(
+            base_dir,
+            base_entry,
+            audio_entry,
+            trim_in,
+            active,
+            freeze=stacks._box_freeze(timeline, index),
+            switch=stacks._switch(timeline, index, None),
+            clip_id=box.id,
+            require_base_latents=True,
+            require_overlap=True,
+        )
+        ctx = max(0, int(cont.out_ctx))
+    else:
+        ctx = max(0, int(out_ctx))
+    grid_frames = _grid_frames_for(ctx + visible)
+    if grid_frames > MAX_GPU_FLATTEN_FRAMES:
+        span_desc = (
+            f"{visible} visible + {ctx} context frames ({grid_frames} grid frames)"
+            if ctx > 0
+            else f"{visible} visible frames ({grid_frames} grid frames)"
+        )
+        raise ValueError(
+            f"H3 Timeline: clip {index + 1} is {span_desc}, "
+            f"exceeding the GPU Flatten maximum of {MAX_GPU_FLATTEN_FRAMES} frames. "
+            "Trim or split the clip before flattening."
+        )
     return {
         "box": box.id,
         "index": index + 1,
         "mode": "gpu",
         "reason": eligibility.reason,
         "needs_audio_vae": bool(eligibility.needs_audio_vae),
-        "context_frames": out_ctx,
+        "context_frames": ctx,
         "visible_frames": visible,
         "grid_frames": grid_frames,
         "render_flatten": box.id,
