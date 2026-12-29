@@ -205,6 +205,210 @@ class AudioTracksTorchMixTests(unittest.TestCase):
         self.assertAlmostEqual(float(mixed2[0, 0].item()), 0.5, places=4)
         self.assertAlmostEqual(float(mixed2[0, 2 * rate].item()), 0.5 + expected_music, places=4)
 
+    def test_range_sliced_continuous_clip_matches_full_export_fade_envelope(self):
+        import torch
+        rate = 1200  # 50 samples per 24fps frame
+        clip = _clip("audio4", start=0.0, source_start=0.0, duration=4.0, fade_in_sec=1.5, fade_out_sec=1.5)
+        sources = {"audio4": {"waveform": torch.ones(1, 1, 4 * rate), "sample_rate": rate}}
+        full_parts = [{"frames": 96, "coverage": [{"box": "b1", "first": 0, "frames": 96}]}]
+        full_wave, _ = _audio_tracks.place([clip], sources, full_parts, movie_offset=0)
+
+        # Range [24, 72) = [1.0s, 3.0s]: overlaps tail of fade-in (1.0..1.5s) and head of fade-out (2.5..3.0s)
+        range_parts = [{"frames": 48, "coverage": [{"box": "b1", "first": 24, "frames": 48}]}]
+        range_wave, _ = _audio_tracks.place([clip], sources, range_parts, movie_offset=24)
+        expected_slice = full_wave[:, 1 * rate : 3 * rate]
+        self.assertTrue(torch.allclose(range_wave, expected_slice, atol=1e-5))
+        # Verify partial ramp slope at range edges rather than 0.0 false fades
+        self.assertAlmostEqual(float(range_wave[0, 0].item()), 1.0 / 1.5, places=4)
+        self.assertAlmostEqual(float(range_wave[0, -1].item()), (1.0 + 1.0 / rate) / 1.5, places=3)
+
+        # Middle range [36, 60) = [1.5s, 2.5s]: strictly inside flat sustain -> unity gain everywhere
+        mid_parts = [{"frames": 24, "coverage": [{"box": "b1", "first": 36, "frames": 24}]}]
+        mid_wave, _ = _audio_tracks.place([clip], sources, mid_parts, movie_offset=36)
+        self.assertTrue(torch.allclose(mid_wave, torch.ones_like(mid_wave), atol=1e-5))
+
+    def test_range_sliced_box_bound_and_bridge_interrupted_fades_match_full_export(self):
+        import torch
+        from h3_continuity import audio_windows
+        rate = 1200  # 50 samples per 24fps frame
+        clip = _clip("audio4", start=0.0, source_start=0.0, duration=8.0, fade_in_sec=2.0, fade_out_sec=2.0)
+        box_spans = [{"id": "a", "start": 0.0, "duration": 4.0}, {"id": "b", "start": 4.0, "duration": 4.0}]
+        clip["box_windows"] = audio_windows.capture(clip, box_spans, {"file": clip["file"]})
+        clip["windows"] = audio_windows.resolve(clip, box_spans)
+        sources = {"audio4": {"waveform": torch.ones(1, 1, 10 * rate), "sample_rate": rate}}
+
+        # Full output: box_a (96f = 4.0s) + inserted bridge (12f = 0.5s) + box_b (96f = 4.0s) = 204f (8.5s)
+        full_parts = [
+            {"frames": 96, "coverage": [{"box": "a", "first": 0, "frames": 96}]},
+            {"frames": 12, "coverage": []},
+            {"frames": 96, "coverage": [{"box": "b", "first": 0, "frames": 96}]},
+        ]
+        full_wave, _ = _audio_tracks.place([clip], sources, full_parts, movie_offset=0)
+
+        # Range [24, 180) = [1.0s, 7.5s] spanning across the bridge and overlapping both fades
+        across_parts = [
+            {"frames": 72, "coverage": [{"box": "a", "first": 24, "frames": 72}]},
+            {"frames": 12, "coverage": []},
+            {"frames": 72, "coverage": [{"box": "b", "first": 0, "frames": 72}]},
+        ]
+        across_wave, _ = _audio_tracks.place([clip], sources, across_parts, movie_offset=24)
+        self.assertTrue(torch.allclose(across_wave, full_wave[:, 1 * rate : int(7.5 * rate)], atol=1e-5))
+
+        # Range [132, 204) = [5.5s, 8.5s] strictly after the bridge (movie_offset = 96 + 24 = 120)
+        after_parts = [{"frames": 72, "coverage": [{"box": "b", "first": 24, "frames": 72}]}]
+        after_spans = _audio_tracks.clip_spans_on_output([clip], full_parts, output_offset_sec=132 / 24.0)
+        after_wave, _ = _audio_tracks.place([clip], sources, after_parts, movie_offset=120, clip_spans=after_spans)
+        self.assertTrue(torch.allclose(after_wave, full_wave[:, int(5.5 * rate) : int(8.5 * rate)], atol=1e-5))
+
+        # Cross-bridge fades (fade_in_sec=6.0, fade_out_sec=6.0) with a range strictly BEFORE the bridge [0, 72) = [0s, 3.0s]
+        # Full output span is 8.5s (4.0s + 0.5s bridge + 4.0s), so fades clamp to 4.25s each (NOT 4.0s).
+        for is_box_bound in (False, True):
+            cross_clip = _clip("audio4", start=0.0, source_start=0.0, duration=8.0, fade_in_sec=6.0, fade_out_sec=6.0)
+            if is_box_bound:
+                cross_clip["box_windows"] = audio_windows.capture(cross_clip, box_spans, {"file": cross_clip["file"]})
+                cross_clip["windows"] = audio_windows.resolve(cross_clip, box_spans)
+            full_spans = _audio_tracks.clip_spans_on_output([cross_clip], full_parts, output_offset_sec=0.0)
+            self.assertAlmostEqual(full_spans["audio4"][0], 0.0, places=6)
+            self.assertAlmostEqual(full_spans["audio4"][1], 8.5, places=6)
+            cross_full, _ = _audio_tracks.place([cross_clip], sources, full_parts, movie_offset=0, clip_spans=full_spans)
+
+            before_parts = [{"frames": 72, "coverage": [{"box": "a", "first": 0, "frames": 72}]}]
+            before_spans = _audio_tracks.clip_spans_on_output([cross_clip], full_parts, output_offset_sec=0.0)
+            before_wave, _ = _audio_tracks.place([cross_clip], sources, before_parts, movie_offset=0, clip_spans=before_spans)
+            self.assertTrue(
+                torch.allclose(before_wave, cross_full[:, : 3 * rate], atol=1e-5),
+                f"range strictly before bridge drifted (box_bound={is_box_bound})",
+            )
+
+            after_cross_spans = _audio_tracks.clip_spans_on_output([cross_clip], full_parts, output_offset_sec=132 / 24.0)
+            after_cross_wave, _ = _audio_tracks.place(
+                [cross_clip], sources, after_parts, movie_offset=120, clip_spans=after_cross_spans
+            )
+            self.assertTrue(
+                torch.allclose(after_cross_wave, cross_full[:, int(5.5 * rate) : int(8.5 * rate)], atol=1e-5),
+                f"range strictly after bridge drifted (box_bound={is_box_bound})",
+            )
+
+        # Single-track left-trimmed box_windows (trim_in=24f = 1.0s): full-output span starts at 0.0s, not -1.0s
+        trimmed_clip = _clip("audio4", start=0.0, source_start=0.0, duration=3.0, fade_in_sec=1.0, fade_out_sec=0.0)
+        trimmed_box_spans = [{"id": "a", "start": 0.0, "duration": 3.0}]
+        trimmed_clip["box_windows"] = audio_windows.capture(trimmed_clip, trimmed_box_spans, {"file": trimmed_clip["file"]})
+        trimmed_clip["windows"] = audio_windows.resolve(trimmed_clip, trimmed_box_spans)
+        trimmed_full_parts = [{"frames": 48, "coverage": [{"box": "a", "first": 24, "frames": 48}]}]
+        trimmed_spans = _audio_tracks.clip_spans_on_output([trimmed_clip], trimmed_full_parts, output_offset_sec=0.0)
+        self.assertAlmostEqual(trimmed_spans["audio4"][0], 0.0, places=6)
+        self.assertAlmostEqual(trimmed_spans["audio4"][1], 2.0, places=6)
+        trimmed_wave, _ = _audio_tracks.place([trimmed_clip], sources, trimmed_full_parts, clip_spans=trimmed_spans)
+        # Fade-in begins at t=0.0s (sample 0 == 0.0), not already at unity
+        self.assertAlmostEqual(float(trimmed_wave[0, 0].item()), 0.0, places=4)
+        self.assertAlmostEqual(float(trimmed_wave[0, rate // 2].item()), 0.5, places=3)
+
+    def test_write_previews_clip_protects_hot_soundtrack(self):
+        import ast
+        import os
+        from pathlib import Path
+        import types
+        import torch
+        from h3_continuity import timing
+
+        rate = 1200
+        parts = [
+            {"frames": 24, "coverage": [{"box": "b1", "first": 0, "frames": 24}]},
+            {"frames": 24, "coverage": [{"box": "b2", "first": 0, "frames": 24}]},
+            {"frames": 24, "coverage": [{"box": "b3", "first": 0, "frames": 24}]},
+        ]
+        c1 = _clip("audio4", duration=3.0, gain_db=6.0)
+        c2 = _clip("audio5", duration=3.0, gain_db=6.0)
+        sources = {
+            "audio4": {"waveform": torch.full((1, 1, 3 * rate), 0.9), "sample_rate": rate},
+            "audio5": {"waveform": torch.full((1, 1, 3 * rate), 0.9), "sample_rate": rate},
+        }
+        hot_wave, hot_rate = _audio_tracks.place([c1, c2], sources, parts)
+        self.assertGreater(float(hot_wave.abs().max().item()), 3.0)
+
+        # Extract write_previews from h3_continuity/nodes.py and verify it protects soundtrack audio before encoding
+        repo_root = Path(__file__).resolve().parents[2]
+        src = (repo_root / "h3_continuity" / "nodes.py").read_text(encoding="utf-8")
+        tree = ast.parse(src)
+        wp_node = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "write_previews")
+        captured_audio = []
+        before_entry = {"stem": "b1", "video": {"file": "b1.mp4", "fps": 24.0}, "frames": 24}
+        cand_entry = {"stem": "cand", "video": {"file": "cand.mp4", "fps": 24.0}, "timeline": {"left": 4, "right": 4}}
+        after_entry = {"stem": "b3", "video": {"file": "b3.mp4", "fps": 24.0}, "frames": 24}
+        ns = {
+            "os": os,
+            "PREVIEW_FRAMES": 12,
+            "timing": timing,
+            "store": types.SimpleNamespace(played_frames=lambda e: 24),
+            "ordered_parts": lambda manifest, spliced, cands: [
+                (before_entry, 0, 24, False),
+                (cand_entry, 0, 24, False),
+                (after_entry, 0, 24, False),
+            ],
+            "audio_parts": lambda manifest, ordered: parts,
+            "audio_tracks": _audio_tracks,
+            "_soundtrack_audio": lambda folder, st, p, ordered, **kw: (hot_wave.clone(), hot_rate),
+            "_video_windows": lambda folder, windows: windows,
+            "_generated_audio": lambda folder, windows: None,
+            "media": types.SimpleNamespace(
+                mix_audio_buses=delivery.mix_audio_buses,
+                build_full_video=lambda path, vw, audio, crf: (captured_audio.append(audio), (path, ""))[1],
+            ),
+        }
+        exec(compile(ast.Module(body=[wp_node], type_ignores=[]), "nodes.py", "exec"), ns)
+        err = ns["write_previews"]("/tmp", {"segments": []}, cand_entry, 16, soundtrack=[c1, c2])
+        self.assertEqual(err, "")
+        self.assertEqual(len(captured_audio), 2)
+        for wave_out, sr_out in captured_audio:
+            self.assertEqual(sr_out, rate)
+            max_abs = float(wave_out.abs().max().item())
+            self.assertLessEqual(max_abs, 1.0)
+            self.assertGreater(max_abs, 0.95)
+
+    def test_place_preserves_headroom_loop_wrap_tail_fades_and_mastering_paths(self):
+        import torch
+        from unittest import mock
+        rate = 2400
+        parts = [{"frames": 48, "coverage": [{"box": "b1", "first": 0, "frames": 48}]}]
+        c1 = _clip("audio4", duration=2.5, gain_db=0.0)
+        c2 = _clip("audio5", duration=2.5, gain_db=0.0)
+        sources = {
+            "audio4": {"waveform": torch.full((1, 1, 3 * rate), 0.9), "sample_rate": rate},
+            "audio5": {"waveform": torch.full((1, 1, 3 * rate), 0.9), "sample_rate": rate},
+        }
+        # Overlapping clips sum to 1.8 without premature tanh limiting
+        hot_bus, sr = _audio_tracks.place([c1, c2], sources, parts, loop_wrap=False)
+        self.assertEqual(sr, rate)
+        self.assertAlmostEqual(float(hot_bus.abs().max().item()), 1.8, places=4)
+
+        # loop_wrap=True also preserves floating-point peaks > 1.0 without hard .clamp_(-1, 1)
+        hot_loop, _ = _audio_tracks.place([c1, c2], sources, parts, loop_wrap=True)
+        self.assertGreater(float(hot_loop.abs().max().item()), 1.7)
+
+        # loop_wrap=True with fade_out extending past trimmed final frame evaluates unsliced span smoothly
+        faded = _clip("audio4", start=0.0, source_start=0.0, duration=49 / 24.0, fade_out_sec=1.0)
+        faded_sources = {"audio4": {"waveform": torch.ones(1, 1, 3 * rate), "sample_rate": rate}}
+        faded_plain, _ = _audio_tracks.place([faded], faded_sources, parts, loop_wrap=False)
+        faded_loop, _ = _audio_tracks.place([faded], faded_sources, parts, loop_wrap=True)
+        # Main pass end at 48/24 has 1/24s remaining of 1.0s fade-out -> ~1/24 (~0.0417), NOT 0.0
+        self.assertAlmostEqual(float(faded_plain[0, -1].item()), (1.0 / 24.0 + 1.0 / rate) / 1.0, places=2)
+        self.assertEqual(faded_loop.shape, faded_plain.shape)
+
+        # mix_audio_buses with clip_protect=False retains 1.8 peak; clip_protect=True limits <= 1.0 in zero-gain replace
+        unprot, _ = delivery.mix_audio_buses(None, (hot_bus, rate), mode="replace", soundtrack_gain_db=0.0, clip_protect=False)
+        prot, _ = delivery.mix_audio_buses(None, (hot_bus, rate), mode="replace", soundtrack_gain_db=0.0, clip_protect=True)
+        self.assertAlmostEqual(float(unprot.abs().max().item()), 1.8, places=4)
+        self.assertLessEqual(float(prot.abs().max().item()), 1.0)
+        self.assertGreater(float(prot.abs().max().item()), 0.98)
+
+        # soundtrack_slot_audios honors clip_protect=True vs clip_protect=False
+        hot_clip = _clip("audio4", duration=2.0, gain_db=6.0)
+        with mock.patch.object(_audio_tracks, "read", return_value={"waveform": torch.full((1, 1, 3 * rate), 0.9), "sample_rate": rate}):
+            stems_prot = _audio_tracks.soundtrack_slot_audios([hot_clip], parts, clip_protect=True)
+            stems_raw = _audio_tracks.soundtrack_slot_audios([hot_clip], parts, clip_protect=False)
+        self.assertLessEqual(float(stems_prot["audio4"][0].abs().max().item()), 1.0)
+        self.assertGreater(float(stems_raw["audio4"][0].abs().max().item()), 1.5)
+
 
 if __name__ == "__main__":
     unittest.main()
