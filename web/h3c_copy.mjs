@@ -92,7 +92,7 @@ export const DATASET_EXPORT_COPY = Object.freeze({
   linkFastOption: 'Link files (fast, copies if needed)',
   copyOption: 'Copy files',
   activeOnlyLabel: 'Active timeline clips only (skip archived takes)',
-  continuationOnlyLabel: 'Continuation clips only (clips that continue an earlier clip)',
+  continuationOnlyLabel: 'Continuation clips only (includes parent clips for seam pairs)',
   includeVideoLabel: 'Include played MP4 video clips',
   includeOverlapLabel: 'Include seam overlap clips',
   overwriteLabel: 'Overwrite existing non-empty export folder',
