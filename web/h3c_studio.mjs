@@ -11,7 +11,7 @@ import { stillBatchProgressText, stillBatchProgressValue } from './h3c_still_bat
 import { templateRow } from './h3c_templates.mjs?v=f06546885f92';
 import { ideaImagesRow } from './h3c_idea_images.mjs?v=4b4e31ba783d';
 import { formatCastChanges } from './h3c_story_client.mjs?v=04c9216e258e';
-import { addBox, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, removeBridge, renderedFrames, serialize, snapFrames, soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=0194171aef99';
+import { addBox, defaultFrames, defaultStoryMeta, isLoopEnabled, isStarterBlankTimeline, joinKind, markDownstreamOutdated, newId, newSeed, parseStoryMeta, removeBridge, renderedFrames, resolveSpatialMaskAtFrame, serialize, snapFrames, soundtrackLine, soundtrackSlots, totalFrames, visibleFrames } from './h3c_timeline_model.mjs?v=0194171aef99';
 import { addPictures } from './h3c_pictures.mjs?v=7c3cfd121447';
 import * as tracks from './h3c_tracks.mjs?v=2beaad31d4e1';
 
@@ -28,7 +28,7 @@ import {createConfirmDialog, openConfirmDialog} from './h3c_confirm_dialog.mjs?v
 import {createAsyncLock, runAsyncAction} from './h3c_async.mjs?v=39940d9948c7';
 import {parseJSON, stringifyJSON} from './h3c_project.mjs?v=e208a8947e2d';
 import {StageTransport} from './h3c_transport.mjs?v=d9f67bd82390';
-import {CHUNK_MEDIA_MODES, PatchInspector, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=2326014bc295';
+import {CHUNK_MEDIA_MODES, PatchInspector, drawMaskWithAffineTransform, formatMediaRouteCaption} from './h3c_patch_inspector.mjs?v=b61e448eef3b';
 import {StageAnnotationsOverlay} from './h3c_stage_annotations.mjs?v=b6797c5e03d0';
 import {aspectMismatch, recommendedSize} from './h3c_video_import.mjs?v=2ef2ff03450b';
 import {CONTINUOUS_EXPORT_COPY, DATASET_EXPORT_COPY, OPTIONAL_SOCKET_COPY, formatUnwiredSocketGuidance, formatUserError} from './h3c_copy.mjs?v=fd024fecd04d';
@@ -441,6 +441,8 @@ const CSS = `
   background: #0c0d10; border: 1px solid #2c313c; border-radius: 6px; }
 .h3cx-screen { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: #aab1bd; }
 .h3cx-screen video, .h3cx-screen img { width: 100%; height: 100%; object-fit: contain; background: #000; }
+.h3cx-stage-mask-preview { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain;
+  pointer-events: none; z-index: 4; opacity: 0.45; mix-blend-mode: screen; display: block; }
 .h3cx-badge { position: absolute; top: 8px; left: 8px; z-index: 5; padding: 2px 8px; border-radius: 4px; font-size: 12px;
   background: rgba(12, 13, 16, .85); pointer-events: none; }
 .h3cx-stage-pip { position: absolute; top: 8px; right: 8px; z-index: 6; }
@@ -1848,12 +1850,18 @@ export class Studio {
     this._savedStageForBaseTake = null;
     this._savedStageViewBeforeOverlay = null;
     this.screen = el('div', 'h3cx-screen');
+    this.stageMaskPreview = el('canvas', 'h3cx-stage-mask-preview');
+    this.stageMaskPreview.hidden = true;
+    this.stageMaskPreview.setAttribute('aria-hidden', 'true');
+    this._stageMaskImageCache = new Map();
+    this._stageMaskLoadTicket = 0;
+    this._stageMaskMetadataVideos = new WeakSet();
     this.badge = el('span', 'h3cx-badge');
     this.stagePipButton = button('Pin PiP', 'Pin live preview as a floating window while you work elsewhere in Studio',
       () => this.setLivePipPinned(!this._livePipPinned), 'h3cx-stage-pip');
     this.stagePipButton.hidden = true;
     this.stagePipButton.setAttribute('aria-pressed', 'false');
-    stage.append(this.screen, this.badge, this.stagePipButton);
+    stage.append(this.screen, this.stageMaskPreview, this.badge, this.stagePipButton);
     this.transport = new StageTransport({ fps: FPS });
     this.transport.registerAction({
       id: 'audio-patch',
@@ -2275,6 +2283,18 @@ export class Studio {
     this.setReferencesVisible(this.referencesVisible);
     this.setInspectorVisible(this.inspectorVisible);
     if (typeof ResizeObserver === 'function') new ResizeObserver(() => this.trackResized()).observe(this.track);
+    this._onStageMaskPreviewResize = () => {
+      if (this.stageMaskPreview && !this.stageMaskPreview.hidden) {
+        this._alignStageMaskPreview(this._stageMaskTargetVideo());
+      }
+    };
+    if (typeof ResizeObserver === 'function' && this.stage) {
+      this._stageMaskResizeObserver = new ResizeObserver(this._onStageMaskPreviewResize);
+      this._stageMaskResizeObserver.observe(this.stage);
+    }
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('resize', this._onStageMaskPreviewResize);
+    }
     this.renderNavigation();
   }
 
@@ -2394,7 +2414,10 @@ export class Studio {
 
   setTimelineExpanded(on) {
     const next = Boolean(on);
-    if (next) this.closeStageOverlays({restoreFocus: false});
+    if (next) {
+      this.closeStageOverlays({restoreFocus: false});
+      this._hideStageMaskPreview?.();
+    }
     const leavingFocus = next && Boolean(this.focusPage);
     if (next && this.layout.minimized) this.layout.minimized = false;
     if (this.layout.expanded === next && !leavingFocus) {
@@ -2416,6 +2439,8 @@ export class Studio {
           this._playerDirty = false;
           this._inspectorDirty = false;
           this.refresh();
+        } else {
+          this.syncStageMaskPreview?.();
         }
       }
     }
@@ -2450,6 +2475,7 @@ export class Studio {
           } catch { /* ignore */ }
         }
         this.shuttleSpeed = 0;
+        this._hideStageMaskPreview?.();
       }
       this.root.classList.toggle('h3cx-timeline-expanded', effective);
       if (this.track.parentNode !== this.root) {
@@ -2499,6 +2525,8 @@ export class Studio {
               this._playerDirty = false;
               this._inspectorDirty = false;
               this.refresh();
+            } else if (!forceCompact) {
+              this.syncStageMaskPreview?.();
             }
             this.syncTransport?.();
           }
@@ -3429,6 +3457,8 @@ export class Studio {
     this.hideStatusToast();
     this.hideActivity();
     this._resetLivePip?.();
+    this._hideStageMaskPreview?.();
+    this._clearStageMaskImageCache?.();
     this.setScreen();
     this.view = this.chosen = this.candidate = this.bridgeBox = this.resumeAt = this.remembered = this.inUseSeen = null;
     this.historySignature = null;
@@ -4198,6 +4228,7 @@ export class Studio {
     this.focusedField = null;
     this.remembered = {host:this.host, snapshot:this.snapshot()};
     this.giveBack();
+    this._clearStageMaskImageCache?.();
     this.invalidateSequencePlaylist();
     this.root.hidden = true;
     closingHost?.saved?.syncPolling?.();
@@ -4488,6 +4519,7 @@ export class Studio {
     setText(this.focusContext, editor?.box() ? `Selected clip ${editor.selected + 1}` : 'No clip selected');
     this.renderMobile();
     this._syncLivePip?.(this.host?.watch?.() ?? null);
+    this.syncStageMaskPreview?.();
   }
 
   applyMatchTimelineSize(width, height) {
@@ -4730,11 +4762,13 @@ export class Studio {
     syncProgressControls(this, host, watch, {batch, batchActive, batchPaused, batchPausedError, batchWarn, managed});
     if (this.isTimelineExpanded?.()) {
       this._playerDirty = true;
+      this._hideStageMaskPreview?.();
       this._syncExpandedLivePreview?.(watch);
       this._syncLivePip?.(watch);
     } else {
       this._playerDirty = false;
       this.refreshPlayer(watch);
+      this.syncStageMaskPreview?.();
       this._syncLivePip?.(watch);
     }
   }
@@ -6251,10 +6285,12 @@ export class Studio {
       this._syncExpandedLivePreview?.(watch);
       this._syncLivePip?.(watch);
       this.syncTransport?.();
+      this._hideStageMaskPreview?.();
     } else {
       this._playerDirty = false;
       this.refreshPlayer(watch);
       this._syncLivePip?.(watch);
+      this.syncStageMaskPreview?.();
     }
   }
 
@@ -6772,7 +6808,10 @@ export class Studio {
         }
       };
     }
-    this.host.editor.onPlayheadChange = () => this.syncTransport?.();
+    this.host.editor.onPlayheadChange = () => {
+      this.syncTransport?.();
+      this.syncStageMaskPreview?.();
+    };
     if (!this.isTimelineExpanded()) this.host.editor.renderTrack();
     if (this.host.editor.playheadFrame == null && this.host.editor.state?.boxes?.length > 0) {
       this.host.editor.setPlayhead(0);
@@ -6794,6 +6833,8 @@ export class Studio {
     this._stopReverseShuttle?.();
     this._clearRegionPlayback?.();
     this._resetLivePip?.();
+    this._hideStageMaskPreview?.();
+    this._clearStageMaskImageCache?.();
     this.applyTimelineExpanded({forceCompact: true});
     if (this.host?.editor) {
       this.host.editor.closeMarkerPopover?.({ restoreFocus: false });
@@ -9421,6 +9462,7 @@ export class Studio {
     if (this.host?.editor) {
       this.refreshPlayer(this.host.watch?.() ?? { running: false, preview: null });
     }
+    this.syncStageMaskPreview?.();
   }
 
   openStageBoxOverlay(config = {}) {
@@ -9472,15 +9514,18 @@ export class Studio {
             }
           }
         }
+        this.syncStageMaskPreview?.();
         userOnClose?.();
       },
     });
+    this.syncStageMaskPreview?.();
     return true;
   }
 
   closeStageBoxOverlay() {
     if (this._stageAnnotations?.isOpen?.()) {
       this._stageAnnotations.close();
+      this.syncStageMaskPreview?.();
       return true;
     }
     return false;
@@ -9936,6 +9981,7 @@ export class Studio {
       );
       if (holdingLive) {
         this.syncTransport?.();
+        this.syncStageMaskPreview?.();
         return;
       }
       this.endLive();
@@ -9943,6 +9989,7 @@ export class Studio {
       if (editor.status == null && this.activePlayer()) {
         this.syncVideoLoop();
         this.syncTransport?.();
+        this.syncStageMaskPreview?.();
         return;
       }
       const src = view === 'full' ? fullUrl : takeUrl;
@@ -10022,6 +10069,7 @@ export class Studio {
     }
     this.syncStarterCta();
     this.syncTransport?.();
+    this.syncStageMaskPreview?.();
   }
 
   _hasStarterAi() {
@@ -10588,6 +10636,278 @@ export class Studio {
     this.host?.editor.setPlayhead?.(this.timelineFrameOf(media));
     if (!this.host?.editor?.onPlayheadChange) this.syncTransport?.();
     if (this._stageAnnotations?.isOpen?.()) this._stageAnnotations.syncFrame();
+    this.syncStageMaskPreview?.();
+  }
+
+  _clearStageMaskImageCache() {
+    this._stageMaskImageCache?.clear?.();
+    this._stageMaskLoadTicket = (this._stageMaskLoadTicket || 0) + 1;
+  }
+
+  _setStageMaskCache(fileKey, img) {
+    const cache = this._stageMaskImageCache;
+    if (!cache || !fileKey || !img) return;
+    if (cache.has(fileKey)) cache.delete(fileKey);
+    cache.set(fileKey, img);
+    const maxEntries = 32;
+    while (cache.size > maxEntries) {
+      const oldestKey = cache.keys().next().value;
+      if (oldestKey === undefined) break;
+      cache.delete(oldestKey);
+    }
+  }
+
+  _stageMaskTargetVideo() {
+    if (this._isSequenceMounted?.()) {
+      return this.sequencePlayer?._activeSlot?.()
+        ?? this.sequencePlayer?.root?.querySelector?.('video.h3csp-active')
+        ?? null;
+    }
+    if (this._isCompareMounted?.()) return null;
+    const active = this.activeVideo?.();
+    if (active) return active;
+    const direct = this.screen?.firstElementChild;
+    if (direct && String(direct.tagName || '').toLowerCase() === 'video' && !direct.classList?.contains?.('h3cx-live')) {
+      return direct;
+    }
+    const videos = this.screen?.querySelectorAll?.('video') ?? [];
+    for (const v of videos) {
+      if (!v.classList?.contains?.('h3cx-live') && !v.classList?.contains?.('h3csp-video') && !v.classList?.contains?.('h3ccmp-video')) {
+        return v;
+      }
+    }
+    return null;
+  }
+
+  _canShowStageMaskPreview() {
+    if (
+      this.root?.hidden
+      || !this.host?.editor
+      || this.patchInspector?._maskOpen
+      || this.inspectorTarget?.kind !== 'patch'
+      || this.moving
+      || this.view === 'compare'
+      || this.view === 'bridge'
+      || this.view === 'candidate'
+      || this.isTimelineExpanded?.()
+      || this._isCompareMounted?.()
+      || this.screen?.querySelector?.('.h3cx-live')
+    ) {
+      return false;
+    }
+    if (this.view === 'chosen' && (this.chosen?.bridge || this.chosen?.patch)) {
+      return false;
+    }
+    return true;
+  }
+
+  _clearStageMaskPreviewRect() {
+    const canvas = this.stageMaskPreview;
+    if (!canvas?.style) return;
+    canvas.style.left = '';
+    canvas.style.top = '';
+    canvas.style.right = '';
+    canvas.style.bottom = '';
+    canvas.style.width = '';
+    canvas.style.height = '';
+  }
+
+  _alignStageMaskPreview(stageVideo = null) {
+    const canvas = this.stageMaskPreview;
+    if (!canvas?.style) return;
+    if (!this._isSequenceMounted?.()) {
+      this._clearStageMaskPreviewRect();
+      return;
+    }
+    const refEl = this.sequencePlayer?._stage
+      ?? this.sequencePlayer?.root?.querySelector?.('.h3csp-stage')
+      ?? stageVideo;
+    const stageRect = this.stage?.getBoundingClientRect?.();
+    const refRect = refEl?.getBoundingClientRect?.();
+    if (
+      stageRect && refRect
+      && stageRect.width > 0 && stageRect.height > 0
+      && refRect.width > 0 && refRect.height > 0
+    ) {
+      const borderLeft = Number(this.stage?.clientLeft) || 0;
+      const borderTop = Number(this.stage?.clientTop) || 0;
+      canvas.style.left = `${refRect.left - stageRect.left - borderLeft}px`;
+      canvas.style.top = `${refRect.top - stageRect.top - borderTop}px`;
+      canvas.style.right = 'auto';
+      canvas.style.bottom = 'auto';
+      canvas.style.width = `${refRect.width}px`;
+      canvas.style.height = `${refRect.height}px`;
+    } else {
+      this._clearStageMaskPreviewRect();
+    }
+  }
+
+  _hideStageMaskPreview() {
+    this._stageMaskLoadTicket = (this._stageMaskLoadTicket || 0) + 1;
+    const canvas = this.stageMaskPreview;
+    if (!canvas) return;
+    canvas.hidden = true;
+    const ctx2d = typeof canvas.getContext === 'function' ? canvas.getContext('2d') : null;
+    ctx2d?.clearRect?.(0, 0, canvas.width || 0, canvas.height || 0);
+  }
+
+  _stageMaskPreviewDims(stageVideo) {
+    const vw = Number(stageVideo?.videoWidth) || 0;
+    const vh = Number(stageVideo?.videoHeight) || 0;
+    if (vw >= 16 && vh >= 16) return {width: vw, height: vh};
+    if (stageVideo && typeof stageVideo.addEventListener === 'function' && !this._stageMaskMetadataVideos?.has(stageVideo)) {
+      this._stageMaskMetadataVideos?.add(stageVideo);
+      stageVideo.addEventListener('loadedmetadata', () => this.syncStageMaskPreview?.(), {once: true});
+    }
+    const editor = this.host?.editor;
+    const tlSize = this.host?.timelineSize?.() ?? editor?.host?.timelineSize?.() ?? null;
+    const tw = Array.isArray(tlSize) ? Number(tlSize[0]) : Number(tlSize?.width ?? editor?.state?.settings?.width);
+    const th = Array.isArray(tlSize) ? Number(tlSize[1]) : Number(tlSize?.height ?? editor?.state?.settings?.height);
+    if (tw >= 16 && th >= 16) return {width: tw, height: th};
+    return {width: 640, height: 360};
+  }
+
+  _drawStageMaskPreview(img, resolved, dims, stageVideo = null) {
+    const canvas = this.stageMaskPreview;
+    if (!canvas) return;
+    this._alignStageMaskPreview(stageVideo);
+    if (canvas.width !== dims.width) canvas.width = dims.width;
+    if (canvas.height !== dims.height) canvas.height = dims.height;
+    const ctx2d = typeof canvas.getContext === 'function' ? canvas.getContext('2d') : null;
+    if (ctx2d) {
+      ctx2d.clearRect?.(0, 0, dims.width, dims.height);
+      ctx2d.fillStyle = '#000000';
+      ctx2d.fillRect?.(0, 0, dims.width, dims.height);
+      const rkf = resolved?.keyframes?.[0] ?? null;
+      drawMaskWithAffineTransform(ctx2d, img, dims.width, dims.height, rkf, {
+        invert: Boolean(resolved?.invert),
+      });
+    }
+    canvas.hidden = false;
+  }
+
+  syncStageMaskPreview() {
+    const canvas = this.stageMaskPreview;
+    if (!canvas) return;
+    if (!this._canShowStageMaskPreview()) {
+      this._hideStageMaskPreview();
+      return;
+    }
+    const editor = this.host.editor;
+    const {boxId, patchId} = this.inspectorTarget;
+    const boxes = editor.state?.boxes ?? [];
+    const boxIndex = boxes.findIndex((b) => b.id === boxId);
+    if (boxIndex < 0) {
+      this._hideStageMaskPreview();
+      return;
+    }
+    const box = boxes[boxIndex];
+    const patch = (box.patches ?? []).find((p) => p.id === patchId) ?? null;
+    if (
+      !patch
+      || (patch.kind !== 'ai_chunk' && patch.kind !== 'keyframe_chunk')
+      || !patch.spatial_mask?.file?.filename
+    ) {
+      this._hideStageMaskPreview();
+      return;
+    }
+    const stageVideo = this._stageMaskTargetVideo();
+    if (!stageVideo) {
+      this._hideStageMaskPreview();
+      return;
+    }
+    const seqMounted = Boolean(this._isSequenceMounted?.());
+    const videoView = seqMounted ? 'full' : (stageVideo.dataset?.view ?? this.view ?? 'take');
+    if (videoView === 'compare' || videoView === 'bridge' || videoView === 'candidate') {
+      this._hideStageMaskPreview();
+      return;
+    }
+    if (videoView === 'chosen' && (this.chosen?.bridge || this.chosen?.patch)) {
+      this._hideStageMaskPreview();
+      return;
+    }
+    if ((videoView === 'take' || videoView === 'chosen') && stageVideo.dataset?.box !== boxId) {
+      this._hideStageMaskPreview();
+      return;
+    }
+    const isUnstackedRawTake = !seqMounted
+      && (videoView === 'take' || videoView === 'chosen')
+      && stageVideo.dataset?.box === boxId
+      && stageVideo.dataset?.stacked !== '1';
+    let localFrame;
+    if (isUnstackedRawTake) {
+      localFrame = this.activeVideo?.()
+        ? this.clipLocalFrameFor(boxId)
+        : Math.max(0, Math.round((Number(stageVideo.currentTime) || 0) * FPS));
+    } else {
+      const globalFrame = this.currentPlayheadFrame();
+      const clipStart = tracks.startFrame(editor.state, box.id, (item, i) => visibleFrames(editor.state, i));
+      const visible = visibleFrames(editor.state, boxIndex);
+      if (!Number.isFinite(globalFrame) || globalFrame < clipStart || globalFrame >= clipStart + visible) {
+        this._hideStageMaskPreview();
+        return;
+      }
+      const trimIn = Number.isInteger(box.trim_in) && box.trim_in > 0 ? box.trim_in : 0;
+      localFrame = trimIn + Math.round(globalFrame - clipStart);
+    }
+    if (!Number.isFinite(localFrame) || localFrame < patch.in_frame || localFrame >= patch.out_frame) {
+      this._hideStageMaskPreview();
+      return;
+    }
+    const resolved = resolveSpatialMaskAtFrame(patch.spatial_mask, localFrame);
+    const file = resolved?.file;
+    if (!file?.filename) {
+      this._hideStageMaskPreview();
+      return;
+    }
+    const dims = this._stageMaskPreviewDims(stageVideo);
+    const fileKey = `${file.type ?? 'output'}:${file.subfolder ?? ''}:${file.filename}`;
+    const ticket = ++this._stageMaskLoadTicket;
+    const cached = this._stageMaskImageCache?.get(fileKey);
+    if (cached) {
+      this._stageMaskImageCache.delete(fileKey);
+      this._stageMaskImageCache.set(fileKey, cached);
+      this._drawStageMaskPreview(cached, resolved, dims, stageVideo);
+      return;
+    }
+    const url = editor.host?.viewUrl?.(file)
+      ?? this.host?.viewUrl?.(file)
+      ?? `/view?filename=${encodeURIComponent(file.filename)}&type=${encodeURIComponent(file.type ?? 'output')}${file.subfolder ? `&subfolder=${encodeURIComponent(file.subfolder)}` : ''}`;
+    if (!url || typeof globalThis.Image !== 'function') {
+      this._hideStageMaskPreview();
+      return;
+    }
+    const img = new globalThis.Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => {
+      if (ticket !== this._stageMaskLoadTicket) return;
+      this._setStageMaskCache(fileKey, img);
+      if (!this._canShowStageMaskPreview()) {
+        this._hideStageMaskPreview();
+        return;
+      }
+      const liveVideo = this._stageMaskTargetVideo();
+      if (!liveVideo) {
+        this._hideStageMaskPreview();
+        return;
+      }
+      const liveSeq = Boolean(this._isSequenceMounted?.());
+      const liveView = liveSeq ? 'full' : (liveVideo.dataset?.view ?? this.view ?? 'take');
+      if (
+        liveView === 'compare' || liveView === 'bridge' || liveView === 'candidate'
+        || (liveView === 'chosen' && (this.chosen?.bridge || this.chosen?.patch))
+        || ((liveView === 'take' || liveView === 'chosen') && liveVideo.dataset?.box !== boxId)
+      ) {
+        this._hideStageMaskPreview();
+        return;
+      }
+      this._drawStageMaskPreview(img, resolved, this._stageMaskPreviewDims(liveVideo), liveVideo);
+    };
+    img.onerror = () => {
+      if (ticket !== this._stageMaskLoadTicket) return;
+      this._hideStageMaskPreview();
+    };
+    img.src = url;
   }
 
   // The ruler moved the playhead to Timeline `frame`: the selected clip's take seeks there while the moment is inside
